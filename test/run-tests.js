@@ -5,7 +5,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import WebSocket from 'ws';
 
-import { startBridge, getOrCreateSharedToken } from '../bridge/server.js';
+import { startBridge, getOrCreateSharedToken, closeAllSessions, rememberSession } from '../bridge/server.js';
 import { checkAgyStatus, extractAndValidateAction, buildPrompt, buildObservation, buildSessionPreamble, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
 import { DomainManager } from '../extension/agent/domain-manager.js';
 import { BoundaryGuard, elementAtPoint } from '../extension/agent/boundary-guard.js';
@@ -1976,6 +1976,26 @@ async function testInstantScrollBeforeClick() {
   assert.strictEqual(foundEl._scroll.block, 'center');
   console.log('✓ Smooth-scroll pages click the ref center after an instant scroll.');
 }
+async function testBridgeShutdownClosesSessions() {
+  console.log('\n[TEST] Bridge shutdown closes agy children...');
+  const session = new AgySession({ goal: '요약' });
+  let killed = false;
+  session.proc = {
+    stdin: { end() {} },
+    kill() { killed = true; },
+  };
+  const other = { closed: false, async close() { this.closed = true; } };
+  rememberSession({ id: 'agy' }, session);
+  rememberSession({ id: 'other' }, other);
+  await closeAllSessions();
+  assert.strictEqual(killed, true, 'agy child must be killed');
+  assert.strictEqual(session.proc, null);
+  assert.strictEqual(other.closed, true, 'every tracked session closes');
+  await closeAllSessions();
+  assert.strictEqual(killed, true);
+  console.log('✓ Bridge shutdown closes every session and kills the agy child.');
+}
+
 async function testSessionPathRemains() {
   console.log('\n[TEST] The persistent agy session remains after dropping one-shot...');
   const session = new AgySession({ model: 'gemini-3.8-flash-low', effort: 'low', goal: '요약' });
@@ -2212,6 +2232,7 @@ async function runAll() {
   await testNestedRefCleanup();
   await testEmptyTypeClearsValue();
   await testInstantScrollBeforeClick();
+  await testBridgeShutdownClosesSessions();
   await testSessionPathRemains();
   await testWindowsCmdShimSpawn();
   await testDialogClosedClearsPending();
