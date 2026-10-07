@@ -963,6 +963,15 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
   assert.strictEqual(found.query, 'price');
   const ansi = parseStreamLine('\u001b[32m{"event":"result","result":{"response":"{\\"action\\":\\"done\\",\\"reason\\":\\"ok\\"}"}}\u001b[0m');
   assert.strictEqual(ansi.event, 'result');
+  assert.deepStrictEqual(parseStreamLine('{"event":"ping"}'), { event: 'ping' });
+  assert.deepStrictEqual(parseStreamLine('   \n {"hello": "world"} \t '), { hello: 'world' });
+  assert.strictEqual(parseStreamLine('{"broken": json'), null);
+  assert.strictEqual(parseStreamLine('plain text'), null);
+  assert.strictEqual(parseStreamLine('[1, 2]'), null);
+  assert.strictEqual(parseStreamLine(''), null);
+  assert.strictEqual(parseStreamLine(null), null);
+  assert.strictEqual(parseStreamLine(undefined), null);
+  assert.strictEqual(parseStreamLine(123), null);
 
   const deniedToken = await fetch(`http://127.0.0.1:${port}/token`, {
     headers: { origin: 'https://evil.test' },

@@ -1,7 +1,7 @@
 import assert from 'assert';
 import WebSocket from 'ws';
 import { startBridge, getOrCreateSharedToken } from '../bridge/server.js';
-import { checkAgyStatus, extractAndValidateAction } from '../bridge/agy-client.js';
+import { checkAgyStatus, extractAndValidateAction, parseStreamLine } from '../bridge/agy-client.js';
 import { ensureMockAgy } from './test-helpers.js';
 
 async function runTests() {
@@ -52,6 +52,22 @@ async function runTests() {
   }, /multiple actions/);
 
   console.log('✓ extractAndValidateAction passed');
+
+  console.log('[Test 2b] parseStreamLine...');
+  assert.deepStrictEqual(parseStreamLine('{"event":"ping"}'), { event: 'ping' });
+  assert.deepStrictEqual(
+    parseStreamLine('\u001b[32m{"event":"result","result":{"status":"SUCCESS"}}\u001b[0m'),
+    { event: 'result', result: { status: 'SUCCESS' } }
+  );
+  assert.deepStrictEqual(parseStreamLine('   \n {"key": "value"} \t '), { key: 'value' });
+  assert.strictEqual(parseStreamLine('{"broken": json'), null);
+  assert.strictEqual(parseStreamLine('plain text output'), null);
+  assert.strictEqual(parseStreamLine('[1, 2, 3]'), null);
+  assert.strictEqual(parseStreamLine(''), null);
+  assert.strictEqual(parseStreamLine(null), null);
+  assert.strictEqual(parseStreamLine(undefined), null);
+  assert.strictEqual(parseStreamLine(123), null);
+  console.log('✓ parseStreamLine passed');
 
   // Test 3: WebSocket Bridge Server
   console.log('[Test 3] WebSocket Bridge Connection & Auth...');
