@@ -12,18 +12,34 @@ export class SchedulerManager {
   /**
    * Retrieves all saved shortcuts from storage
    */
+  withShortcutLock(task) {
+    const locks = globalThis.navigator?.locks;
+    if (typeof locks?.request === 'function') {
+      return locks.request('agy-saved-shortcuts', task);
+    }
+    const prev = this._writeChain || Promise.resolve();
+    const run = prev.then(task, task);
+    this._writeChain = run.then(() => {}, () => {});
+    return run;
+  }
+
   async getShortcuts() {
     if (typeof chrome === 'undefined' || !chrome.storage?.local) {
       return [];
     }
     const data = await chrome.storage.local.get(['savedShortcuts']);
-    return data.savedShortcuts || [];
+    const list = data.savedShortcuts || [];
+    return typeof structuredClone === 'function' ? structuredClone(list) : list.map((item) => ({ ...item }));
   }
 
   /**
    * Saves or updates a shortcut
    */
   async saveShortcut(shortcut, now = new Date()) {
+    return this.withShortcutLock(() => this.saveShortcutBody(shortcut, now));
+  }
+
+  async saveShortcutBody(shortcut, now = new Date()) {
     const list = await this.getShortcuts();
     const existingIdx = list.findIndex((s) => s.id === shortcut.id || s.command === shortcut.command);
     const existing = existingIdx === -1 ? null : list[existingIdx];
@@ -71,6 +87,10 @@ export class SchedulerManager {
    * Deletes a shortcut by ID
    */
   async deleteShortcut(id) {
+    return this.withShortcutLock(() => this.deleteShortcutBody(id));
+  }
+
+  async deleteShortcutBody(id) {
     const list = await this.getShortcuts();
     const filtered = list.filter((s) => s.id !== id);
     if (typeof chrome !== 'undefined' && chrome.storage?.local) {
@@ -147,6 +167,10 @@ export class SchedulerManager {
    * Marks shortcut as executed for this period
    */
   async markExecuted(shortcutId, now = new Date()) {
+    return this.withShortcutLock(() => this.markExecutedBody(shortcutId, now));
+  }
+
+  async markExecutedBody(shortcutId, now = new Date()) {
     const list = await this.getShortcuts();
     const item = list.find((s) => s.id === shortcutId);
     if (!item || !item.schedule) return;
