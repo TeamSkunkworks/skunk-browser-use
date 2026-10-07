@@ -174,6 +174,71 @@ async function testBoundaryGuard() {
   console.log('✓ Actions execute without a boundary hold.');
 }
 
+function testAxStateString() {
+  console.log('\n[TEST] axStateString extracts state properties into comma-separated string...');
+  assert.strictEqual(axStateString(null), '');
+  assert.strictEqual(axStateString(undefined), '');
+  assert.strictEqual(axStateString({}), '');
+  assert.strictEqual(axStateString({ properties: [] }), '');
+  assert.strictEqual(axStateString({ properties: null }), '');
+
+  assert.strictEqual(
+    axStateString({
+      properties: [
+        { name: 'disabled', value: { value: true } },
+        { name: 'checked', value: { value: true } },
+      ],
+    }),
+    'disabled,checked'
+  );
+
+  assert.strictEqual(
+    axStateString({
+      properties: [
+        { name: 'expanded', value: { value: 'true' } },
+        { name: 'pressed', value: { value: 'true' } },
+      ],
+    }),
+    'expanded,pressed'
+  );
+
+  assert.strictEqual(
+    axStateString({
+      properties: [
+        { name: 'disabled', value: { value: false } },
+        { name: 'checked', value: { value: 'false' } },
+        { name: 'focused', value: { value: null } },
+        { name: 'pressed', value: { value: undefined } },
+        { name: 'selected', value: {} },
+      ],
+    }),
+    ''
+  );
+
+  assert.strictEqual(
+    axStateString({
+      properties: [
+        { name: 'roledescription', value: { value: true } },
+        { name: 'invalid', value: { value: 'true' } },
+      ],
+    }),
+    ''
+  );
+
+  assert.strictEqual(
+    axStateString({
+      properties: [
+        { name: 'selected', value: { value: true } },
+        { name: 'disabled', value: { value: true } },
+        { name: 'focused', value: { value: true } },
+      ],
+    }),
+    'disabled,focused,selected'
+  );
+
+  console.log('✓ axStateString correctly formats node state properties.');
+}
+
 async function testSensitiveDataMasking() {
   console.log('\n[TEST 4] Page text keeps passwords, cards, and tokens...');
 
@@ -3961,6 +4026,7 @@ async function runAll() {
   await testManifest();
   await testDomainManager();
   await testBoundaryGuard();
+  testAxStateString();
   await testSensitiveDataMasking();
   await testSchedulerAndShortcuts();
   await testResaveKeepsLastRunKey();
