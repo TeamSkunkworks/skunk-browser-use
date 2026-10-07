@@ -81,6 +81,7 @@ const bridgeClient = new BridgeClient();
 
 let currentTab = null;
 let currentAgentLoop = null;
+let runActive = false;
 let agyState = { installed: false, loggedIn: false };
 let currentTurnElements = null;
 let threadTurns = [];
@@ -283,7 +284,7 @@ async function refreshActiveTab() {
 // ==========================================
 async function handleUserSubmit(promptText) {
   const goal = (promptText || promptInput.value || '').trim();
-  if (currentAgentLoop?.isRunning) {
+  if (runActive || currentAgentLoop?.isRunning) {
     if (goal) {
       showSubmitRefusal(goal, '이미 작업이 진행 중입니다. 끝난 뒤 다시 보내거나 중지를 누르세요.', {
         badge: '진행 중',
@@ -301,9 +302,11 @@ async function handleUserSubmit(promptText) {
     });
     return;
   }
+  runActive = true;
 
   await refreshActiveTab();
   if (!currentTab?.id) {
+    runActive = false;
     showSubmitRefusal(goal, '대상 탭을 찾을 수 없습니다.', {
       badge: '시작 안 됨',
       title: '시작할 수 없음',
@@ -373,7 +376,7 @@ async function handleUserSubmit(promptText) {
   } catch (err) {
     renderInThreadError(err.message, turn);
   } finally {
-    void finishRunGif(turn);
+    runActive = false;
     btnSend.classList.remove('hidden');
     btnStop.classList.add('hidden');
     if (turn?.statusBadge) {
@@ -389,8 +392,6 @@ function stopCurrentExecution() {
     currentAgentLoop.stop();
   }
   bridgeClient.stop();
-  btnSend.classList.remove('hidden');
-  btnStop.classList.add('hidden');
   if (currentTurnElements?.statusBadge) {
     currentTurnElements.statusBadge.classList.remove('pulsing');
     currentTurnElements.statusBadge.textContent = '⏹ 중지됨 (Stopped)';

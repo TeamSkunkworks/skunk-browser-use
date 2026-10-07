@@ -1000,7 +1000,11 @@ export class CdpController {
     if (typeof chrome === 'undefined' || !chrome.debugger) {
       throw new Error('chrome.debugger API not available');
     }
-    if (this.session?.tabId === tabId) return;
+    const token = (this.sessionEpoch = (this.sessionEpoch || 0) + 1);
+    if (this.session?.tabId === tabId) {
+      this.session.token = token;
+      return token;
+    }
 
     await this.endSession();
     const target = { tabId };
@@ -1010,7 +1014,7 @@ export class CdpController {
       const msg = String(err?.message || err);
       if (!/already/i.test(msg)) throw err;
     }
-    this.session = { tabId, target };
+    this.session = { tabId, target, token };
     this.pendingDialog = null;
     this.consoleLogs = [];
     this.networkLogs = [];
@@ -1131,9 +1135,11 @@ export class CdpController {
       waitForDebuggerOnStart: false,
       flatten: true,
     }).catch(() => {});
+    return token;
   }
 
-  async endSession() {
+  async endSession(token) {
+    if (token != null && this.session && this.session.token !== token) return;
     if (this._boundEvent && chrome.debugger?.onEvent?.removeListener) {
       try { chrome.debugger.onEvent.removeListener(this._boundEvent); } catch (_) {}
       this._boundEvent = null;

@@ -185,14 +185,16 @@ export class AgentLoop {
 
   async ensureDebugger(tabId) {
     if (typeof this.cdpController.beginSession === 'function') {
-      await this.cdpController.beginSession(tabId);
+      this.debuggerToken = await this.cdpController.beginSession(tabId);
     }
   }
 
   async releaseDebugger() {
+    const token = this.debuggerToken;
+    this.debuggerToken = null;
     if (typeof this.cdpController.endSession === 'function') {
       try {
-        await this.cdpController.endSession();
+        await this.cdpController.endSession(token);
       } catch (_) {}
     }
   }
