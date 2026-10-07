@@ -105,12 +105,19 @@ class MockCdpController {
     });
   }
 
-  async acknowledgeDialog() {
+  async acknowledgeDialog(tabId, accept, promptText) {
     this.dialogs = (this.dialogs || 0) + 1;
+    if (this.failDialog) {
+      if (typeof this.failDialog === 'number') {
+        this.failDialog--;
+      }
+      return { ok: false, reason: 'dialog_failed' };
+    }
     if (this.mockSnapshot) {
       this.mockSnapshot.blockingDialog = null;
       this.mockSnapshot.dialogMessage = '';
     }
+    return { ok: true, detail: accept === false ? 'dismissed' : 'accepted' };
   }
 
   async doubleClick(tabId, params) {
@@ -905,6 +912,48 @@ async function runE2ETests() {
   const tab120 = await chrome.tabs.get(120);
   assert.strictEqual(tab120.historyMove, 'back');
   console.log('✓ Scenario 19 passed: Reading, waiting, search, site tools, and history run');
+
+  console.log('[Scenario 20] Dialog failure keeps pending dialog and blocks non-dialog action');
+  setupMockChrome([{ id: 121, url: 'https://store.example.com/items', title: 'Store' }]);
+  const cdp20 = new MockCdpController();
+  cdp20.mockSnapshot = {
+    url: 'https://store.example.com/items',
+    title: 'Store',
+    visibleText: 'hello',
+    interactiveElements: [{ ref: 1, tag: 'button', text: 'OK', flags: {} }],
+    blockingDialog: { type: 'confirm', message: 'really?' },
+    consoleLogs: [],
+    networkLogs: [],
+    isLoginWall: false,
+  };
+  cdp20.failDialog = 1;
+  const bridge20 = new MockBridgeClient([
+    { action: 'dialog', accept: true, reason: 'Accept dialog' },
+    { action: 'click', ref: 1, reason: 'Click button while dialog open' },
+    { action: 'dialog', accept: true, reason: 'Retry accept dialog' },
+    { action: 'done', message: 'Completed' },
+  ]);
+  const loop20 = new AgentLoop({
+    domainManager: new DomainManager(),
+    boundaryGuard: new BoundaryGuard(),
+    cdpController: cdp20,
+  });
+  const res20 = await loop20.start({
+    goal: '대화상자 처리 후 완료',
+    maxSteps: 6,
+    targetTabId: 121,
+    bridgeClient: bridge20,
+  });
+  assert.strictEqual(res20.success, true);
+  assert.strictEqual(cdp20.dialogs, 2);
+  assert.strictEqual(cdp20.executedActions.filter((item) => item.type === 'click').length, 0);
+  const dialogFail = loop20.history.find((row) => row.action === 'dialog' && row.status === 'failed');
+  assert.ok(dialogFail);
+  assert.ok(String(dialogFail.reason).includes('dialog_failed'));
+  const clickBlocked = loop20.history.find((row) => row.action === 'click' && row.status === 'failed');
+  assert.ok(clickBlocked);
+  assert.ok(String(clickBlocked.reason).includes('A dialog is open'));
+  console.log('✓ Scenario 20 passed: Dialog failure keeps pending dialog and guards subsequent actions');
 
   console.log('\nAll End-to-End Simulation Scenarios Passed Successfully!');
 }

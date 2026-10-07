@@ -2585,7 +2585,7 @@ async function testSessionCloseWaitsForExitAndCleansTempDir() {
     } catch (_) {}
     assert.strictEqual(fs.existsSync(retryDir), false);
     if (nextSession.dir && fs.existsSync(nextSession.dir)) {
-      origRmSync(nextSession.dir, { recursive: true, force: true });
+      try { origRmSync(nextSession.dir, { recursive: true, force: true }); } catch (_) {}
     }
   } finally {
     fs.rmSync = origRmSync;
@@ -2632,6 +2632,64 @@ async function testDialogClosedClearsPending() {
     globalThis.chrome = previous;
   }
   console.log('✓ A user-closed dialog clears pending state and the snapshot cache.');
+}
+async function testAcknowledgeDialogKeepsPendingStateOnFailure() {
+  console.log('\n[TEST] A failed dialog action keeps pending state and returns not ok...');
+  const previous = globalThis.chrome;
+  let failCommand = false;
+  globalThis.chrome = {
+    runtime: { lastError: null },
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: (_target, method, _params, cb) => {
+        if (method === 'Page.handleJavaScriptDialog' && failCommand) {
+          globalThis.chrome.runtime.lastError = { message: 'dialog_cdp_failed' };
+          cb();
+          globalThis.chrome.runtime.lastError = null;
+          return;
+        }
+        cb({});
+      },
+      onEvent: {
+        addListener() {},
+        removeListener() {},
+      },
+    },
+  };
+  try {
+    const cdp = new CdpController();
+    await cdp.beginSession(4);
+    cdp.pendingDialog = { type: 'confirm', message: 'Leave?' };
+    cdp.cachedSnapshot = { stale: true };
+    cdp.cachedFingerprint = 'stale';
+
+    const mismatchRes = await cdp.acknowledgeDialog(9, true);
+    assert.strictEqual(mismatchRes.ok, false);
+    assert.strictEqual(mismatchRes.reason, 'tab_mismatch');
+    assert.strictEqual(cdp.pendingDialog?.message, 'Leave?');
+    assert.ok(cdp.cachedSnapshot);
+
+    failCommand = true;
+    const failRes = await cdp.acknowledgeDialog(4, true);
+    assert.strictEqual(failRes.ok, false);
+    assert.strictEqual(failRes.reason, 'dialog_cdp_failed');
+    assert.strictEqual(cdp.pendingDialog?.message, 'Leave?');
+    assert.ok(cdp.cachedSnapshot);
+
+    failCommand = false;
+    const okRes = await cdp.acknowledgeDialog(4, false);
+    assert.strictEqual(okRes.ok, true);
+    assert.strictEqual(okRes.detail, 'dismissed');
+    assert.strictEqual(cdp.pendingDialog, null);
+    assert.strictEqual(cdp.cachedSnapshot, null);
+    assert.strictEqual(cdp.cachedFingerprint, '');
+
+    await cdp.endSession();
+  } finally {
+    globalThis.chrome = previous;
+  }
+  console.log('✓ Dialog failure preserves pending state and success clears it.');
 }
 async function testShadowClickNotCovered() {
   console.log('\n[TEST] Shadow DOM click is not covered by its host...');
@@ -3260,6 +3318,7 @@ async function runAll() {
   await testSessionCloseWaitsForExitAndCleansTempDir();
   await testWindowsCmdShimSpawn();
   await testDialogClosedClearsPending();
+  await testAcknowledgeDialogKeepsPendingStateOnFailure();
   await testShadowClickNotCovered();
   await testExternalDebuggerDetach();
   await testOldLoopDoesNotDetachNewSession();
