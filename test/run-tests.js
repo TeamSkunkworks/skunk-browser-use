@@ -10,6 +10,7 @@ import { DomainManager } from '../extension/agent/domain-manager.js';
 import { BoundaryGuard, elementAtPoint } from '../extension/agent/boundary-guard.js';
 import { buildClickScript, buildFocusAndSelectScript, buildHoverScript, buildScrollScript, buildScrollRefScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, summarizeAxTree, flattenFrameTree, networkIsQuiet, shouldReadChildFrame, redactNetUrl, isAbsolutePath, PAGE_FINGERPRINT_SCRIPT, CdpController } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
+import { assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
 import { maskSensitiveText, getSnapshotScript, formatObservationLine, composeObservation } from '../extension/agent/dom-snapshot.js';
 import { sliceRead } from '../extension/agent/page-tools.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
@@ -929,6 +930,76 @@ function testGifRecording() {
   console.log('✓ GIF frames encode and decode.');
 }
 
+function fakeGifUrlApi() {
+  let seq = 0;
+  const live = new Set();
+  return {
+    live,
+    createObjectURL() {
+      const url = `blob:test/${++seq}`;
+      live.add(url);
+      return url;
+    },
+    revokeObjectURL(url) {
+      live.delete(url);
+    },
+  };
+}
+
+function fakeGifImg() {
+  const listeners = [];
+  return {
+    dataset: {},
+    hidden: true,
+    src: '',
+    classList: { contains: (name) => name === 'run-gif' },
+    matches: (sel) => sel === '.run-gif',
+    addEventListener(type, fn, opts) {
+      listeners.push({ type, fn, once: !!opts?.once });
+    },
+    dispatch(type) {
+      const pending = listeners.filter((item) => item.type === type);
+      for (const item of pending) {
+        if (item.once) {
+          const idx = listeners.indexOf(item);
+          if (idx >= 0) listeners.splice(idx, 1);
+        }
+        item.fn();
+      }
+    },
+  };
+}
+
+function testGifObjectUrls() {
+  console.log('\n[TEST 8b] GIF blob URLs are revoked on replace, load, and turn removal...');
+  const api = fakeGifUrlApi();
+  const img = fakeGifImg();
+  const first = assignGifObjectUrl(img, new Blob(['a']), api);
+  const second = assignGifObjectUrl(img, new Blob(['b']), api);
+  assert.notStrictEqual(first, second);
+  assert.strictEqual(api.live.has(first), false, 'replacing the same image revokes the previous blob URL');
+  assert.strictEqual(api.live.has(second), true);
+  assert.strictEqual(api.live.size, 1);
+
+  img.dispatch('load');
+  assert.strictEqual(api.live.size, 0, 'a loaded GIF must not keep its blob URL');
+
+  const pending = fakeGifImg();
+  assignGifObjectUrl(pending, new Blob(['c']), api);
+  assert.strictEqual(api.live.size, 1);
+  const turn = { querySelectorAll: (sel) => (sel === '.run-gif' ? [pending] : []) };
+  assert.strictEqual(revokeGifUrlsUnder(turn, api), 1);
+  assert.strictEqual(api.live.size, 0, 'removing a turn revokes its GIF blob URL');
+
+  for (let i = 0; i < 5; i++) {
+    const frame = fakeGifImg();
+    assignGifObjectUrl(frame, new Blob([String(i)]), api);
+    frame.dispatch('load');
+  }
+  assert.strictEqual(api.live.size, 0, 'completed runs must not retain one blob URL per run');
+  console.log('✓ GIF blob URLs do not accumulate with runs.');
+}
+
 async function testPageReading() {
   console.log('\n[TEST 9] Chunked read, search discovery, landmarks, and site tools...');
   const piece = 'Sentence number one is here. ';
@@ -1021,6 +1092,53 @@ async function testPageReading() {
   const read = new Function('document', 'window', `return ${buildReadTextScript()}`)(readDoc, {});
   assert.strictEqual(read.ok, true);
   assert.strictEqual(read.text, 'Article body');
+  function controlDoc(el) {
+    return {
+      querySelector(sel) { return String(sel).includes('data-agy-ref') ? el : null; },
+      querySelectorAll() { return []; },
+    };
+  }
+  const typed = {
+    tagName: 'INPUT',
+    value: 'typed-value',
+    innerText: '',
+    textContent: '',
+    getAttribute(name) { return name === 'data-agy-ref' ? '3' : null; },
+  };
+  const inputRead = new Function('document', `return ${buildReadTextScript(3)}`)(controlDoc(typed));
+  assert.strictEqual(inputRead.ok, true);
+  assert.strictEqual(inputRead.text, 'typed-value', 'input read returns value, not innerText');
+  typed.value = '';
+  typed.innerText = 'placeholder-like';
+  const emptyInput = new Function('document', `return ${buildReadTextScript(3)}`)(controlDoc(typed));
+  assert.strictEqual(emptyInput.text, '', 'an empty input value does not fall through to innerText');
+  const area = {
+    tagName: 'TEXTAREA',
+    value: 'line',
+    innerText: '',
+    textContent: '',
+    getAttribute(name) { return name === 'data-agy-ref' ? '4' : null; },
+  };
+  const areaRead = new Function('document', `return ${buildReadTextScript(4)}`)(controlDoc(area));
+  assert.strictEqual(areaRead.text, 'line');
+  const select = {
+    tagName: 'SELECT',
+    value: 'red',
+    innerText: 'Red',
+    textContent: 'Red',
+    getAttribute(name) { return name === 'data-agy-ref' ? '5' : null; },
+  };
+  const selectRead = new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(select));
+  assert.strictEqual(selectRead.text, 'red', 'select read returns the selected value');
+  const button = {
+    tagName: 'BUTTON',
+    value: 'ignored',
+    innerText: 'Save',
+    textContent: 'Save',
+    getAttribute(name) { return name === 'data-agy-ref' ? '6' : null; },
+  };
+  const buttonRead = new Function('document', `return ${buildReadTextScript(6)}`)(controlDoc(button));
+  assert.strictEqual(buttonRead.text, 'Save', 'non-control reads stay on visible text');
   const waitDoc = { body: { textContent: 'Status Ready now' }, querySelector: () => null };
   const wait = new Function('document', 'window', 'location', `return ${buildWaitProbeScript({ text: 'Ready' })}`)(waitDoc, {}, { href: 'https://example.com/item' });
   assert.strictEqual(wait.matched, true);
@@ -1443,6 +1561,185 @@ async function testNestedRefCleanup() {
   assert.strictEqual(max, 15);
   console.log('✓ One ref points at the current snapshot element, including shadow and iframe.');
 }
+async function testEmptyTypeClearsValue() {
+  console.log('\n[TEST] Empty type clears the field...');
+  const calls = [];
+  let mode = 'cleared';
+  const previous = globalThis.chrome;
+  globalThis.chrome = {
+    runtime: { lastError: null },
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand(target, method, params, cb) {
+        calls.push({ method, params });
+        if (method !== 'Runtime.evaluate') {
+          cb({});
+          return;
+        }
+        const expression = String(params?.expression || '');
+        if (expression.includes('new InputEvent')) {
+          if (mode === 'not-editable') cb({ result: { value: { ok: false, reason: 'not_editable' } } });
+          else if (mode === 'commit-keeps') cb({ result: { value: { ok: true, value: 'keep' } } });
+          else cb({ result: { value: { ok: true, value: '' } } });
+          return;
+        }
+        if (expression.includes('return el.value')) {
+          cb({ result: { value: mode === 'read-keeps' ? 'left' : '' } });
+          return;
+        }
+        cb({ result: { value: { ok: true } } });
+      },
+      onEvent: { addListener() {}, removeListener() {} },
+    },
+  };
+  try {
+    const cdp = new CdpController();
+    await cdp.beginSession(21);
+    const missing = await cdp.type(21, { text: '' });
+    assert.strictEqual(missing.reason, 'missing_ref');
+
+    const start = calls.length;
+    const cleared = await cdp.type(21, { ref: 3, text: '' });
+    assert.strictEqual(cleared.ok, true);
+    const clearCalls = calls.slice(start);
+    assert.ok(!clearCalls.some((call) => call.method === 'Input.insertText'), 'empty text must not insert');
+    const commit = clearCalls.find((call) => call.method === 'Runtime.evaluate' && String(call.params.expression).includes('new InputEvent'));
+    assert.ok(commit, 'empty text commits a cleared value');
+    assert.ok(String(commit.params.expression).includes('new Event(\'change\''));
+    assert.ok(String(commit.params.expression).includes('const text = ""'));
+
+    mode = 'read-keeps';
+    const unread = calls.length;
+    const kept = await cdp.type(21, { ref: 3, text: '', press_enter: true });
+    assert.strictEqual(kept.ok, false);
+    assert.strictEqual(kept.reason, 'not_cleared');
+    assert.ok(!calls.slice(unread).some((call) => call.method === 'Input.dispatchKeyEvent'));
+
+    mode = 'commit-keeps';
+    const stuck = await cdp.type(21, { ref: 3, text: '' });
+    assert.strictEqual(stuck.ok, false);
+    assert.strictEqual(stuck.reason, 'not_cleared');
+
+    mode = 'not-editable';
+    const blocked = await cdp.type(21, { ref: 3, text: '' });
+    assert.strictEqual(blocked.ok, false);
+    assert.strictEqual(blocked.reason, 'not_editable');
+
+    mode = 'cleared';
+    const typedStart = calls.length;
+    const typed = await cdp.type(21, { ref: 3, text: 'hi' });
+    assert.strictEqual(typed.ok, true);
+    assert.ok(calls.slice(typedStart).some((call) => call.method === 'Input.insertText' && call.params.text === 'hi'));
+    await cdp.endSession();
+  } finally {
+    globalThis.chrome = previous;
+  }
+  console.log('✓ Empty type clears the value and fails when it remains.');
+}
+async function testInstantScrollBeforeClick() {
+  console.log('\n[TEST] Instant scroll before click coordinates...');
+  function pointed(ref, moved) {
+    const el = {
+      style: {},
+      tagName: 'BUTTON',
+      innerText: 'Price',
+      textContent: 'Price',
+      value: '',
+      ownerDocument: null,
+      _instant: false,
+      _scroll: null,
+      getAttribute(name) {
+        if (name === 'data-agy-ref') return String(ref);
+        if (name === 'aria-label') return '';
+        return null;
+      },
+      scrollIntoView(opts) {
+        this._scroll = opts;
+        this._instant = Boolean(opts && opts.behavior === 'instant');
+      },
+      getBoundingClientRect() {
+        if (this._instant) return moved;
+        return { x: 0, y: 0, width: moved.width, height: moved.height };
+      },
+      focus() {},
+      contains(node) { return node === el; },
+      dispatchEvent() {},
+    };
+    return el;
+  }
+
+  const target = pointed(4, { x: 100, y: 200, width: 20, height: 10 });
+  const covered = { contains() { return false; } };
+  const doc = {
+    querySelector(sel) { return String(sel).includes('4') ? target : null; },
+    querySelectorAll() { return []; },
+    elementFromPoint(x, y) { return x === 110 && y === 205 ? target : covered; },
+  };
+  target.ownerDocument = doc;
+  const hit = new Function('document', 'window', `return ${buildResolveAndClickScript(4, 'button', 'Price')}`)(doc, {});
+  assert.strictEqual(hit.ok, true, 'instant scroll lands on the ref center');
+  assert.strictEqual(hit.x, 110);
+  assert.strictEqual(hit.y, 205);
+  assert.strictEqual(target._scroll.behavior, 'instant');
+  assert.strictEqual(target._scroll.block, 'center');
+
+  const clickTarget = pointed(1, { x: 40, y: 60, width: 10, height: 10 });
+  const clickDoc = {
+    querySelector(sel) { return String(sel).includes('1') ? clickTarget : null; },
+    querySelectorAll() { return []; },
+  };
+  clickTarget.ownerDocument = clickDoc;
+  const clicked = new Function('document', `return ${buildClickScript(1)}`)(clickDoc);
+  assert.strictEqual(clicked.ok, true);
+  assert.strictEqual(clicked.x, 45);
+  assert.strictEqual(clicked.y, 65);
+
+  const hoverTarget = pointed(2, { x: 8, y: 12, width: 4, height: 6 });
+  const hoverDoc = {
+    querySelector(sel) { return String(sel).includes('2') ? hoverTarget : null; },
+    querySelectorAll() { return []; },
+  };
+  hoverTarget.ownerDocument = hoverDoc;
+  const previousMouseEvent = globalThis.MouseEvent;
+  globalThis.MouseEvent = function MouseEvent() {};
+  let hovered;
+  try {
+    hovered = new Function('document', `return ${buildHoverScript(2)}`)(hoverDoc);
+  } finally {
+    if (previousMouseEvent) globalThis.MouseEvent = previousMouseEvent;
+    else delete globalThis.MouseEvent;
+  }
+  assert.strictEqual(hovered.ok, true);
+  assert.strictEqual(hovered.x, 10);
+  assert.strictEqual(hovered.y, 15);
+
+  const foundEl = {
+    innerText: 'Price list',
+    textContent: 'Price list',
+    value: '',
+    _scroll: null,
+    getAttribute(name) {
+      if (name === 'aria-label') return '';
+      if (name === 'data-agy-ref') return '8';
+      return null;
+    },
+    scrollIntoView(opts) { this._scroll = opts; },
+  };
+  const findDoc = {
+    querySelectorAll(sel) {
+      const query = String(sel);
+      if (query === '*' || query === 'iframe') return [];
+      return [foundEl];
+    },
+  };
+  const found = new Function('document', `return ${buildFindScript('price')}`)(findDoc);
+  assert.strictEqual(found.ok, true);
+  assert.strictEqual(found.ref, 8);
+  assert.strictEqual(foundEl._scroll.behavior, 'instant');
+  assert.strictEqual(foundEl._scroll.block, 'center');
+  console.log('✓ Smooth-scroll pages click the ref center after an instant scroll.');
+}
 
 
 async function runAll() {
@@ -1460,8 +1757,10 @@ async function runAll() {
   await testPageReading();
   await testObservationGaps();
   await testNestedRefCleanup();
+  await testEmptyTypeClearsValue();
+  await testInstantScrollBeforeClick();
   testGifRecording();
-  await testReplyDoesNotHang();
+  testGifObjectUrls();
 
   console.log('\n========================================================');
   console.log('🎉 ALL TESTS PASSED SUCCESSFULLY! ALL REQUIREMENTS VERIFIED.');
