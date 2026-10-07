@@ -677,9 +677,13 @@ export class AgentLoop {
           ...frame,
         });
 
-      case 'dialog':
-        await this.cdpController.acknowledgeDialog(tabId, action.accept !== false, action.text || '');
-        return { ok: true, detail: action.accept === false ? 'dismissed' : 'accepted' };
+      case 'dialog': {
+        const result = await this.cdpController.acknowledgeDialog(tabId, action.accept !== false, action.text || '');
+        if (result && result.ok === false) {
+          return result;
+        }
+        return { ok: true, detail: result?.detail || (action.accept === false ? 'dismissed' : 'accepted') };
+      }
 
       case 'find':
         return this.cdpController.find(tabId, { query: action.query || action.text || '' });

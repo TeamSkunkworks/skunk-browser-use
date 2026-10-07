@@ -2066,15 +2066,20 @@ export class CdpController {
   }
 
   async acknowledgeDialog(tabId, accept, promptText) {
-    if (!this.session || this.session.tabId !== tabId) return;
+    if (!this.session || this.session.tabId !== tabId) {
+      return { ok: false, reason: !this.session ? 'no_session' : 'tab_mismatch' };
+    }
     const dialog = this.pendingDialog;
-    this.pendingDialog = null;
-    this.cachedFingerprint = '';
-    this.cachedSnapshot = null;
     const params = { accept: accept !== false };
     if (dialog?.type === 'prompt' || promptText) params.promptText = String(promptText || '');
     try {
       await this.sendCommand(this.session.target, 'Page.handleJavaScriptDialog', params);
-    } catch (_) {}
+      this.pendingDialog = null;
+      this.cachedFingerprint = '';
+      this.cachedSnapshot = null;
+      return { ok: true, detail: accept === false ? 'dismissed' : 'accepted' };
+    } catch (err) {
+      return { ok: false, reason: err?.message || 'dialog_failed' };
+    }
   }
 }
