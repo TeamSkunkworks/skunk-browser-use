@@ -53,6 +53,55 @@ function normLabel(value) {
   return String(value || '').replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
+function domLabel(el) {
+  return normLabel(el?.ariaLabel || el?.text || el?.placeholder);
+}
+
+function controlRole(el) {
+  const explicit = String(el?.role || '').toLowerCase();
+  if (explicit) return explicit;
+  const tag = String(el?.tag || '').toLowerCase();
+  const type = String(el?.type || '').toLowerCase();
+  if (tag === 'textarea') return 'textbox';
+  if (tag === 'select') return 'combobox';
+  if (tag === 'button' || tag === 'summary') return 'button';
+  if (tag === 'a') return 'link';
+  if (tag === 'option') return 'option';
+  if (tag === 'input') {
+    if (type === 'search') return 'searchbox';
+    if (type === 'checkbox') return 'checkbox';
+    if (type === 'radio') return 'radio';
+    if (type === 'range') return 'slider';
+    if (type === 'number') return 'spinbutton';
+    if (type === 'button' || type === 'submit' || type === 'reset' || type === 'image') return 'button';
+    return 'textbox';
+  }
+  return tag;
+}
+
+function backendId(value) {
+  if (value == null || value === '') return '';
+  return String(value);
+}
+
+function matchObservationElement(pool, used, node, role, name) {
+  const available = (el) => el && !used.has(el.ref);
+  const nodeId = backendId(node?.backendDOMNodeId);
+  if (nodeId) {
+    const byNode = pool.find((el) => available(el) && backendId(el.backendDOMNodeId ?? el.backendNodeId) === nodeId);
+    if (byNode) return byNode;
+  }
+  const wanted = normLabel(name);
+  if (wanted) {
+    const byLabel = pool.find((el) => available(el) && domLabel(el) === wanted);
+    if (byLabel) return byLabel;
+  } else {
+    const byRole = pool.find((el) => available(el) && !domLabel(el) && controlRole(el) === role);
+    if (byRole) return byRole;
+  }
+  return null;
+}
+
 export function composeObservation(elements, axResult) {
   const axNodes = axResult?.nodes || [];
   const pool = Array.isArray(elements) ? elements.slice() : [];
@@ -65,11 +114,7 @@ export function composeObservation(elements, axResult) {
     if (!AX_ROLES.has(role)) continue;
     const name = String(node.name?.value || '');
     if (!name && role !== 'textbox' && role !== 'searchbox') continue;
-    const match = pool.find((el) => {
-      if (!el || used.has(el.ref)) return false;
-      const label = normLabel(el.ariaLabel || el.text || el.placeholder);
-      return label && label === normLabel(name);
-    });
+    const match = matchObservationElement(pool, used, node, role, name);
     if (match?.ref) used.add(match.ref);
     const value = String(node.value?.value || '');
     rows.push({
