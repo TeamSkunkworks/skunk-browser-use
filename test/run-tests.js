@@ -15,7 +15,7 @@ import { assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-
 import { maskSensitiveText, getSnapshotScript, formatObservationLine, composeObservation } from '../extension/agent/dom-snapshot.js';
 import { sliceRead } from '../extension/agent/page-tools.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
-import { shouldPauseForLogin, nextRepeatState, describeRunResult } from '../extension/agent/agent-loop.js';
+import { AgentLoop, shouldPauseForLogin, nextRepeatState, describeRunResult } from '../extension/agent/agent-loop.js';
 import { BridgeClient } from '../extension/bridge-client.js';
 import { slashQuery } from '../extension/slash-query.js';
 import { headerTabId } from '../extension/header-tab.js';
@@ -2368,6 +2368,52 @@ async function testWindowsCmdShimSpawn() {
   }
   console.log('✓ agy.cmd is found on PATH and the prompt is not a raw shell command.');
 }
+async function testOldLoopDoesNotDetachNewSession() {
+  console.log('\n[TEST] A stopped loop does not detach the next debugger session...');
+  const previous = globalThis.chrome;
+  const calls = [];
+  globalThis.chrome = {
+    runtime: { lastError: null },
+    debugger: {
+      attach: async () => { calls.push('attach'); },
+      detach: async () => { calls.push('detach'); },
+      sendCommand: (_target, _method, _params, cb) => cb({}),
+      onEvent: { addListener() {}, removeListener() {} },
+    },
+  };
+  try {
+    const cdp = new CdpController();
+    const first = await cdp.beginSession(4);
+    const second = await cdp.beginSession(4);
+    assert.notStrictEqual(second, first);
+    await cdp.endSession(first);
+    assert.strictEqual(cdp.session.tabId, 4);
+    assert.strictEqual(cdp.session.token, second);
+    assert.deepStrictEqual(calls, ['attach']);
+    await cdp.endSession(second);
+    assert.strictEqual(cdp.session, null);
+    assert.deepStrictEqual(calls, ['attach', 'detach']);
+
+    const loopCdp = {
+      async beginSession(tabId) { return tabId + 10; },
+      async endSession(token) { calls.push(['loop-end', token]); },
+    };
+    const loop = new AgentLoop({
+      cdpController: loopCdp,
+      domainManager: {},
+      boundaryGuard: {},
+      onStepLog() {},
+      onStatusChange() {},
+    });
+    await loop.ensureDebugger(4);
+    await loop.releaseDebugger();
+    assert.deepStrictEqual(calls.at(-1), ['loop-end', 14]);
+  } finally {
+    globalThis.chrome = previous;
+  }
+  console.log('✓ The previous loop releases only the session token it claimed.');
+}
+
 
 
 async function runAll() {
@@ -2398,6 +2444,7 @@ async function runAll() {
   await testDialogClosedClearsPending();
   await testShadowClickNotCovered();
   await testExternalDebuggerDetach();
+  await testOldLoopDoesNotDetachNewSession();
   testGifRecording();
   testFindPrefersInnerRef();
   await testReplyDoesNotHang();
