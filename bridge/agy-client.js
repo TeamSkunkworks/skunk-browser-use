@@ -37,18 +37,31 @@ const ALLOWED_ACTIONS = new Set([
   'done',
 ]);
 
-export function findAgyPath() {
-  if (process.env.AGY_PATH && fs.existsSync(process.env.AGY_PATH)) {
-    return process.env.AGY_PATH;
+function resolveAgyOnPath(pathEnv) {
+  const win = process.platform === 'win32';
+  const sep = win ? ';' : ':';
+  const names = win ? ['agy.exe', 'agy.cmd', 'agy.bat'] : ['agy'];
+  for (const dir of String(pathEnv || '').split(sep)) {
+    if (!dir) continue;
+    for (const name of names) {
+      const full = path.join(dir, name);
+      if (fs.existsSync(full)) return full;
+    }
+  }
+  return '';
+}
+
+export function findAgyPath(env = process.env) {
+  if (env.AGY_PATH && fs.existsSync(env.AGY_PATH)) {
+    return env.AGY_PATH;
   }
 
-  const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+  const localAppData = env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
   const winCandidate = path.join(localAppData, 'agy', 'bin', 'agy.exe');
   if (fs.existsSync(winCandidate)) {
     return winCandidate;
   }
 
-  // Check common bin locations
   const candidates = [
     'agy.exe',
     'agy',
@@ -61,7 +74,46 @@ export function findAgyPath() {
     if (fs.existsSync(cand)) return cand;
   }
 
-  return 'agy';
+  return resolveAgyOnPath(env.PATH) || 'agy';
+}
+
+function percentToken(parts) {
+  let token = 'AGY_PCT';
+  const blob = parts.join('\n');
+  while (blob.includes(`%${token}%`)) token += 'X';
+  return token;
+}
+
+export function agyLaunch(agyPath, args, platform = process.platform) {
+  const list = (Array.isArray(args) ? args : []).map((arg) => String(arg));
+  const isCmd = platform === 'win32' && /\.(cmd|bat)$/i.test(String(agyPath));
+  if (!isCmd) {
+    return { command: agyPath, args: list, shell: false, windowsVerbatimArguments: false, envPatch: null };
+  }
+  const token = percentToken([agyPath, ...list]);
+  const quote = (value) => `"${String(value).replace(/%/g, `%${token}%`).replace(/"/g, '""')}"`;
+  const commandLine = [quote(agyPath), ...list.map(quote)].join(' ');
+  return {
+    command: process.env.ComSpec || 'cmd.exe',
+    args: ['/d', '/s', '/c', `"${commandLine}"`],
+    shell: false,
+    windowsVerbatimArguments: true,
+    envPatch: { [token]: '%' },
+  };
+}
+
+export function spawnAgy(agyPath, args, options = {}) {
+  const spec = agyLaunch(agyPath, args);
+  const { shell, windowsVerbatimArguments, env, ...rest } = options;
+  const childEnv = spec.envPatch
+    ? { ...(env || process.env), ...spec.envPatch }
+    : env;
+  return spawn(spec.command, spec.args, {
+    ...rest,
+    ...(childEnv ? { env: childEnv } : {}),
+    shell: false,
+    windowsVerbatimArguments: spec.windowsVerbatimArguments,
+  });
 }
 
 export let cachedAvailableModels = [];
@@ -105,7 +157,7 @@ export async function checkAgyStatus() {
     let child;
 
     try {
-      child = spawn(agyPath, ['models'], { shell: false });
+      child = spawnAgy(agyPath, ['models']);
     } catch (err) {
       return resolve({
         installed: false,
@@ -238,9 +290,7 @@ function runAgyCommand(promptText, { signal, agyPath = findAgyPath(), model, eff
       return reject(new Error('Operation aborted by user'));
     }
 
-    const child = spawn(agyPath, getAgyArgs(promptText, { model, effort, useSchema }), {
-      shell: false,
-    });
+    const child = spawnAgy(agyPath, getAgyArgs(promptText, { model, effort, useSchema }));
 
     const abortHandler = () => {
       killed = true;
