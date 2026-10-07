@@ -614,6 +614,58 @@ async function testMonthlyScheduleRules() {
   console.log('✓ Monthly schedule target remaining and month-end rules verified.');
 }
 
+function testParseAvailableModels() {
+  console.log('\n[TEST] parseAvailableModels parses model outputs and handles edge cases...');
+
+  // Null, undefined, empty string
+  assert.deepStrictEqual(parseAvailableModels(null), []);
+  assert.deepStrictEqual(parseAvailableModels(undefined), []);
+  assert.deepStrictEqual(parseAvailableModels(''), []);
+  assert.deepStrictEqual(parseAvailableModels('   \n  \t\n  '), []);
+
+  // Fetching status lines ignored
+  assert.deepStrictEqual(parseAvailableModels('Fetching available models...'), []);
+  assert.deepStrictEqual(parseAvailableModels('Fetching models from server\n\n'), []);
+
+  // Valid multi-line output with tabs, spaces, and descriptions
+  const sampleModelsOutput = `Fetching available models...
+gemini-3.8-flash-high\tGemini 3.8 Flash (High)
+gemini-3.8-flash-medium\tGemini 3.8 Flash (Medium)
+gemini-3.8-flash-low\tGemini 3.8 Flash (Low)
+gemini-3.7-flash-high\tGemini 3.7 Flash (High)
+gemini-3.7-flash-medium\tGemini 3.7 Flash (Medium)
+gemini-3.7-flash-low\tGemini 3.7 Flash (Low)
+claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)
+gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
+  const parsedModels = parseAvailableModels(sampleModelsOutput);
+  assert.strictEqual(parsedModels.length, 8);
+  assert.deepStrictEqual(parsedModels, [
+    'gemini-3.8-flash-high',
+    'gemini-3.8-flash-medium',
+    'gemini-3.8-flash-low',
+    'gemini-3.7-flash-high',
+    'gemini-3.7-flash-medium',
+    'gemini-3.7-flash-low',
+    'claude-sonnet-5-5-low',
+    'gpt-oss-120b-medium',
+  ]);
+
+  // Filtering out invalid model IDs (length <= 2, missing hyphen, empty lines)
+  const messyOutput = `
+  Fetching available models...
+  ab-   Valid-Model-1 (Short model ID 'ab-' has length 3 and hyphen)
+  a-    Too short
+  -b    Too short
+  gemini  No hyphen
+  123456  No hyphen
+  claude-sonnet-4-low
+  `;
+  const parsedMessy = parseAvailableModels(messyOutput);
+  assert.deepStrictEqual(parsedMessy, ['ab-', 'claude-sonnet-4-low']);
+
+  console.log('✓ parseAvailableModels correctly extracts model IDs and filters edge cases.');
+}
+
 async function testWeeklyScheduleRules() {
   console.log('\n[TEST] Weekly schedule target date remaining execution...');
   globalThis.chrome.storage.local.clear();
@@ -3312,6 +3364,7 @@ async function runAll() {
   await testResaveKeepsLastRunKey();
   await testMonthlyScheduleRules();
   await testWeeklyScheduleRules();
+  testParseAvailableModels();
   await testBridgeAndBrainLogic();
   await testDebuggerSession();
   await testPageReading();
