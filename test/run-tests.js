@@ -13,7 +13,7 @@ import { buildClickScript, buildFocusAndSelectScript, buildHoverScript, buildScr
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
 import { maskSensitiveText, getSnapshotScript, formatObservationLine, composeObservation } from '../extension/agent/dom-snapshot.js';
-import { sliceRead } from '../extension/agent/page-tools.js';
+import { sliceRead, formatToolsDetail } from '../extension/agent/page-tools.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
 import { AgentLoop, shouldPauseForLogin, nextRepeatState, describeRunResult } from '../extension/agent/agent-loop.js';
 import { BridgeClient } from '../extension/bridge-client.js';
@@ -3298,6 +3298,56 @@ async function testScheduledRunLockPreventsConcurrentExecution() {
 
 
 
+function testFormatToolsDetail() {
+  console.log('\n[TEST] formatToolsDetail formatting and error handling...');
+
+  assert.strictEqual(formatToolsDetail(null), 'api=modelContext');
+  assert.strictEqual(formatToolsDetail(undefined), 'api=modelContext');
+
+  assert.strictEqual(formatToolsDetail({ api: 'customApi', tools: [] }), 'api=customApi');
+
+  const standardResult = {
+    api: 'siteTools',
+    tools: [
+      { name: 'search', description: 'Search items', inputSchema: { type: 'object', properties: { query: { type: 'string' } } } },
+    ],
+  };
+  const standardOutput = formatToolsDetail(standardResult);
+  assert.strictEqual(
+    standardOutput,
+    'api=siteTools\ntool search: Search items schema={"type":"object","properties":{"query":{"type":"string"}}}'
+  );
+
+  const sparseResult = {
+    tools: [
+      { name: 'ping' },
+    ],
+  };
+  assert.strictEqual(formatToolsDetail(sparseResult), 'api=modelContext\ntool ping: ');
+
+  const longSchemaObj = { type: 'object', properties: { field: { type: 'string', description: 'x'.repeat(400) } } };
+  const longResult = {
+    tools: [
+      { name: 'longTool', inputSchema: longSchemaObj },
+    ],
+  };
+  const longOutput = formatToolsDetail(longResult);
+  const expectedSchemaString = JSON.stringify(longSchemaObj).slice(0, 300);
+  assert.strictEqual(expectedSchemaString.length, 300);
+  assert.strictEqual(longOutput, `api=modelContext\ntool longTool:  schema=${expectedSchemaString}`);
+
+  const circularObj = {};
+  circularObj.self = circularObj;
+  const circularResult = {
+    tools: [
+      { name: 'circularTool', description: 'Has circular schema', inputSchema: circularObj },
+    ],
+  };
+  assert.strictEqual(formatToolsDetail(circularResult), 'api=modelContext\ntool circularTool: Has circular schema');
+
+  console.log('✓ formatToolsDetail formats tools and safely handles stringify errors.');
+}
+
 async function runAll() {
   ensureMockAgy();
   console.log('========================================================');
@@ -3345,6 +3395,7 @@ async function runAll() {
   await testScheduledRunRefusalDoesNotAdvanceLastRunKey();
   await testScheduledRunOnlyExecutedOnceWithMultiplePanels();
   await testScheduledRunLockPreventsConcurrentExecution();
+  testFormatToolsDetail();
 
   console.log('\n========================================================');
   console.log('🎉 ALL TESTS PASSED SUCCESSFULLY! ALL REQUIREMENTS VERIFIED.');
