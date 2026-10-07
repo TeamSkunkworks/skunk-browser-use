@@ -6,6 +6,7 @@ import { SchedulerManager } from './agent/scheduler.js';
 import { AgentLoop, describeRunResult } from './agent/agent-loop.js';
 import { encodeGif } from './agent/gif-encoder.js';
 import { assignGifObjectUrl, revokeGifUrlsUnder } from './gif-object-url.js';
+import { slashQuery } from './slash-query.js';
 import { headerTabId } from './header-tab.js';
 
 // Top Nav
@@ -808,11 +809,9 @@ async function handlePromptInput() {
 
   const text = promptInput.value;
   const cursorPos = promptInput.selectionStart;
-  const textBefore = text.slice(0, cursorPos);
-  const slashMatch = textBefore.match(/(?:^|\s)\/([a-zA-Z0-9_\uac00-\ud7a3-]*)$/);
+  const query = slashQuery(text, cursorPos);
 
-  if (slashMatch) {
-    const query = '/' + slashMatch[1];
+  if (query) {
     const matches = await scheduler.searchShortcuts(query);
     renderSlashPopup(matches);
   } else {

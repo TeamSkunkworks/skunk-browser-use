@@ -17,6 +17,7 @@ import { sliceRead } from '../extension/agent/page-tools.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
 import { shouldPauseForLogin, nextRepeatState, describeRunResult } from '../extension/agent/agent-loop.js';
 import { BridgeClient } from '../extension/bridge-client.js';
+import { slashQuery } from '../extension/slash-query.js';
 import { headerTabId } from '../extension/header-tab.js';
 import { AgySession } from '../bridge/agy-session.js';
 
@@ -2024,6 +2025,18 @@ async function testInstantScrollBeforeClick() {
   assert.strictEqual(foundEl._scroll.block, 'center');
   console.log('✓ Smooth-scroll pages click the ref center after an instant scroll.');
 }
+function testComposingHangulKeepsSlashQuery() {
+  console.log('\n[TEST] Composing Hangul keeps the slash popup open...');
+  assert.strictEqual(slashQuery('/news', 5), '/news');
+  assert.strictEqual(slashQuery('/뉴스', 3), '/뉴스');
+  assert.strictEqual(slashQuery('/ㄴ', 2), '/ㄴ');
+  assert.strictEqual(slashQuery('/ㄱㅏ', 3), '/ㄱㅏ');
+  assert.strictEqual(slashQuery('할 일 /ㅇ', 6), '/ㅇ');
+  assert.strictEqual(slashQuery('/news!', 6), null);
+  assert.strictEqual(slashQuery('price/item', 10), null);
+  console.log('✓ A slash token stays open while Hangul is composing.');
+}
+
 function testHeaderFollowsRunTab() {
   console.log('\n[TEST] The header stays on the tab the agent is driving...');
   assert.strictEqual(headerTabId({ running: true, targetTabId: 7, activeTabId: 3 }), 7);
@@ -2289,6 +2302,7 @@ async function runAll() {
   await testNestedRefCleanup();
   await testEmptyTypeClearsValue();
   await testInstantScrollBeforeClick();
+  testComposingHangulKeepsSlashQuery();
   testHeaderFollowsRunTab();
   await testBridgeShutdownClosesSessions();
   await testSessionPathRemains();
