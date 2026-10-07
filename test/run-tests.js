@@ -3104,6 +3104,55 @@ function testExtractAndValidateActionEdgeCases() {
   console.log('✓ extractAndValidateAction edge cases & normalization verified.');
 }
 
+async function testAgyStdoutMultibyteSplitAndStderr() {
+  console.log('\n[TEST] agy stdout multibyte chunk split and stderr surfacing...');
+  const { EventEmitter } = await import('events');
+  const { PassThrough } = await import('stream');
+  const proc = new EventEmitter();
+  proc.stdout = new PassThrough();
+  proc.stderr = new PassThrough();
+  proc.stdin = { write(_l, cb) { cb(); }, end() {}, destroyed: false };
+  proc.kill = () => {};
+  const client = await import('../bridge/agy-client.js');
+  const session = new AgySession({ goal: '요약', agyPath: 'agy' });
+  session.proc = proc;
+  session.dead = false;
+  session.stdoutDecoder = new (await import('string_decoder')).StringDecoder('utf8');
+  session.stderrDecoder = new (await import('string_decoder')).StringDecoder('utf8');
+  session.stderrTail = '';
+  proc.stdout.on('data', (d) => session.onData(session.decodeChunk(session.stdoutDecoder, d)));
+  proc.stderr.on('data', (d) => session.onStderr(d));
+  proc.on('exit', () => {
+    session.dead = true;
+    session.rejectWaiters(new Error(session.endedMessage()));
+  });
+
+  const result = { event: 'result', result: { status: 'SUCCESS', response: '한글 응답입니다' } };
+  const bytes = Buffer.from(JSON.stringify(result) + '\n', 'utf8');
+  const hangulStart = bytes.indexOf(Buffer.from('한'));
+  const waiting = session.waitForResult();
+  proc.stdout.write(bytes.subarray(0, hangulStart + 1));
+  proc.stdout.write(bytes.subarray(hangulStart + 1, hangulStart + 2));
+  proc.stdout.write(bytes.subarray(hangulStart + 2));
+  const event = await waiting;
+  assert.strictEqual(event.result.response, '한글 응답입니다');
+  assert.ok(!event.result.response.includes('�'));
+
+  const failing = session.waitForResult();
+  const errBytes = Buffer.from('인증 실패: token expired', 'utf8');
+  proc.stderr.write(errBytes.subarray(0, 4));
+  proc.stderr.write(errBytes.subarray(4));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  proc.emit('exit', 1);
+  await assert.rejects(failing, (err) => /session ended/.test(err.message) && err.message.includes('인증 실패: token expired'));
+
+  session.stderrTail = '';
+  session.onStderr('x'.repeat(10000));
+  assert.ok(session.stderrTail.length <= 4096);
+  assert.ok(session.stderrSummary().length <= 500);
+  console.log('✓ Multibyte stdout split across chunks parses and stderr surfaces in failure.');
+}
+
 async function testBridgeShutdownClosesSessions() {
   console.log('\n[TEST] Bridge shutdown closes agy children...');
   const session = new AgySession({ goal: '요약' });
@@ -4374,6 +4423,7 @@ async function runAll() {
   testSlashQuery();
   testHeaderFollowsRunTab();
   await testInstallBridgeShutdown();
+  await testAgyStdoutMultibyteSplitAndStderr();
   await testBridgeShutdownClosesSessions();
   await testUnrecoverableQueryErrorClosesSession();
   await testSessionPathRemains();

@@ -1,6 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { StringDecoder } from 'string_decoder';
 import {
   ACTION_SCHEMA,
   actionFromResultEvent,
@@ -12,6 +13,9 @@ import {
   pickDefaultModel,
   spawnAgy,
 } from './agy-client.js';
+
+const STDERR_LIMIT = 4096;
+const STDERR_MESSAGE_LIMIT = 500;
 
 const pendingTempDirs = new Set();
 
@@ -66,6 +70,9 @@ export class AgySession {
     this.dir = '';
     this.proc = null;
     this.buffer = '';
+    this.stdoutDecoder = new StringDecoder('utf8');
+    this.stderrDecoder = new StringDecoder('utf8');
+    this.stderrTail = '';
     this.waiters = [];
     this.discardedResults = 0;
     this.dead = false;
@@ -95,6 +102,9 @@ export class AgySession {
     this.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-browser-'));
     this.dead = false;
     this.buffer = '';
+    this.stdoutDecoder = new StringDecoder('utf8');
+    this.stderrDecoder = new StringDecoder('utf8');
+    this.stderrTail = '';
     // A pty echoes the NDJSON line and agy's stream reader never sees it,
     // so the process stays up and the turn never starts. A stdin pipe does.
     this.proc = spawnAgy(this.agyPath, this.args(), {
@@ -103,17 +113,50 @@ export class AgySession {
       env: process.env,
       windowsHide: true,
     });
-    this.proc.stdout.on('data', (data) => this.onData(data.toString()));
-    this.proc.stderr.on('data', () => {});
-    this.proc.on('error', (err) => {
-      this.dead = true;
-      this.rejectWaiters(err);
+    const proc = this.proc;
+    proc.stdout.on('data', (data) => {
+      if (this.proc === proc) this.onData(this.decodeChunk(this.stdoutDecoder, data));
     });
-    this.proc.on('exit', () => {
+    proc.stderr.on('data', (data) => {
+      if (this.proc === proc) this.onStderr(data);
+    });
+    proc.on('error', (err) => {
+      if (this.proc !== proc) return;
+      this.dead = true;
+      this.rejectWaiters(this.withStderr(err));
+    });
+    proc.on('exit', () => {
+      if (this.proc !== proc) return;
       this.dead = true;
       this.proc = null;
-      this.rejectWaiters(new Error('agy session ended'));
+      this.rejectWaiters(new Error(this.endedMessage()));
     });
+  }
+
+  decodeChunk(decoder, data) {
+    return typeof data === 'string' ? data : decoder.write(data);
+  }
+
+  onStderr(data) {
+    this.stderrTail = (this.stderrTail + this.decodeChunk(this.stderrDecoder, data)).slice(-STDERR_LIMIT);
+  }
+
+  stderrSummary() {
+    const text = this.stderrTail.trim();
+    return text.length > STDERR_MESSAGE_LIMIT ? text.slice(-STDERR_MESSAGE_LIMIT) : text;
+  }
+
+  endedMessage() {
+    const summary = this.stderrSummary();
+    return summary ? `agy session ended: ${summary}` : 'agy session ended';
+  }
+
+  withStderr(err) {
+    const summary = this.stderrSummary();
+    if (summary && err && typeof err.message === 'string' && !err.message.includes(summary)) {
+      err.message = `${err.message}: ${summary}`;
+    }
+    return err;
   }
 
   writeMessage(prompt) {
