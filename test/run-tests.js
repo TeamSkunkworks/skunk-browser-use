@@ -22,6 +22,7 @@ import { slashQuery } from '../extension/slash-query.js';
 import { headerTabId } from '../extension/header-tab.js';
 import { AgySession } from '../bridge/agy-session.js';
 import { createScheduledDispatcher, createScheduledRunner } from '../extension/scheduled-runner.js';
+import { ensureMockAgy } from './test-helpers.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -3230,6 +3231,7 @@ async function testScheduledRunLockPreventsConcurrentExecution() {
 
 
 async function runAll() {
+  ensureMockAgy();
   console.log('========================================================');
   console.log('Running Complete End-to-End agy-browser-use Test Suite');
   console.log('========================================================');
