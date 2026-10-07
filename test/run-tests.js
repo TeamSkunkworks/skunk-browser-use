@@ -1562,6 +1562,84 @@ function testFindPrefersInnerRef() {
   assert.deepStrictEqual(runFindScript('   ', [region]), { ok: false, reason: 'empty' });
   console.log('✓ find selects the innermost ref-bearing element.');
 }
+
+
+async function testEmptyTypeClearsValue() {
+  console.log('\n[TEST] Empty type clears the field...');
+  const calls = [];
+  let mode = 'cleared';
+  const previous = globalThis.chrome;
+  globalThis.chrome = {
+    runtime: { lastError: null },
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand(target, method, params, cb) {
+        calls.push({ method, params });
+        if (method !== 'Runtime.evaluate') {
+          cb({});
+          return;
+        }
+        const expression = String(params?.expression || '');
+        if (expression.includes('new InputEvent')) {
+          if (mode === 'not-editable') cb({ result: { value: { ok: false, reason: 'not_editable' } } });
+          else if (mode === 'commit-keeps') cb({ result: { value: { ok: true, value: 'keep' } } });
+          else cb({ result: { value: { ok: true, value: '' } } });
+          return;
+        }
+        if (expression.includes('return el.value')) {
+          cb({ result: { value: mode === 'read-keeps' ? 'left' : '' } });
+          return;
+        }
+        cb({ result: { value: { ok: true } } });
+      },
+      onEvent: { addListener() {}, removeListener() {} },
+    },
+  };
+  try {
+    const cdp = new CdpController();
+    await cdp.beginSession(21);
+    const missing = await cdp.type(21, { text: '' });
+    assert.strictEqual(missing.reason, 'missing_ref');
+
+    const start = calls.length;
+    const cleared = await cdp.type(21, { ref: 3, text: '' });
+    assert.strictEqual(cleared.ok, true);
+    const clearCalls = calls.slice(start);
+    assert.ok(!clearCalls.some((call) => call.method === 'Input.insertText'), 'empty text must not insert');
+    const commit = clearCalls.find((call) => call.method === 'Runtime.evaluate' && String(call.params.expression).includes('new InputEvent'));
+    assert.ok(commit, 'empty text commits a cleared value');
+    assert.ok(String(commit.params.expression).includes('new Event(\'change\''));
+    assert.ok(String(commit.params.expression).includes('const text = ""'));
+
+    mode = 'read-keeps';
+    const unread = calls.length;
+    const kept = await cdp.type(21, { ref: 3, text: '', press_enter: true });
+    assert.strictEqual(kept.ok, false);
+    assert.strictEqual(kept.reason, 'not_cleared');
+    assert.ok(!calls.slice(unread).some((call) => call.method === 'Input.dispatchKeyEvent'));
+
+    mode = 'commit-keeps';
+    const stuck = await cdp.type(21, { ref: 3, text: '' });
+    assert.strictEqual(stuck.ok, false);
+    assert.strictEqual(stuck.reason, 'not_cleared');
+
+    mode = 'not-editable';
+    const blocked = await cdp.type(21, { ref: 3, text: '' });
+    assert.strictEqual(blocked.ok, false);
+    assert.strictEqual(blocked.reason, 'not_editable');
+
+    mode = 'cleared';
+    const typedStart = calls.length;
+    const typed = await cdp.type(21, { ref: 3, text: 'hi' });
+    assert.strictEqual(typed.ok, true);
+    assert.ok(calls.slice(typedStart).some((call) => call.method === 'Input.insertText' && call.params.text === 'hi'));
+    await cdp.endSession();
+  } finally {
+    globalThis.chrome = previous;
+  }
+  console.log('✓ Empty type clears the value and fails when it remains.');
+}
 async function testInstantScrollBeforeClick() {
   console.log('\n[TEST] Instant scroll before click coordinates...');
   function pointed(ref, moved) {
@@ -1681,6 +1759,7 @@ async function runAll() {
   await testDebuggerSession();
   await testPageReading();
   await testObservationGaps();
+  await testEmptyTypeClearsValue();
   await testInstantScrollBeforeClick();
   testGifRecording();
   testFindPrefersInnerRef();
