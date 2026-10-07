@@ -1021,6 +1021,53 @@ async function testPageReading() {
   const read = new Function('document', 'window', `return ${buildReadTextScript()}`)(readDoc, {});
   assert.strictEqual(read.ok, true);
   assert.strictEqual(read.text, 'Article body');
+  function controlDoc(el) {
+    return {
+      querySelector(sel) { return String(sel).includes('data-agy-ref') ? el : null; },
+      querySelectorAll() { return []; },
+    };
+  }
+  const typed = {
+    tagName: 'INPUT',
+    value: 'typed-value',
+    innerText: '',
+    textContent: '',
+    getAttribute(name) { return name === 'data-agy-ref' ? '3' : null; },
+  };
+  const inputRead = new Function('document', `return ${buildReadTextScript(3)}`)(controlDoc(typed));
+  assert.strictEqual(inputRead.ok, true);
+  assert.strictEqual(inputRead.text, 'typed-value', 'input read returns value, not innerText');
+  typed.value = '';
+  typed.innerText = 'placeholder-like';
+  const emptyInput = new Function('document', `return ${buildReadTextScript(3)}`)(controlDoc(typed));
+  assert.strictEqual(emptyInput.text, '', 'an empty input value does not fall through to innerText');
+  const area = {
+    tagName: 'TEXTAREA',
+    value: 'line',
+    innerText: '',
+    textContent: '',
+    getAttribute(name) { return name === 'data-agy-ref' ? '4' : null; },
+  };
+  const areaRead = new Function('document', `return ${buildReadTextScript(4)}`)(controlDoc(area));
+  assert.strictEqual(areaRead.text, 'line');
+  const select = {
+    tagName: 'SELECT',
+    value: 'red',
+    innerText: 'Red',
+    textContent: 'Red',
+    getAttribute(name) { return name === 'data-agy-ref' ? '5' : null; },
+  };
+  const selectRead = new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(select));
+  assert.strictEqual(selectRead.text, 'red', 'select read returns the selected value');
+  const button = {
+    tagName: 'BUTTON',
+    value: 'ignored',
+    innerText: 'Save',
+    textContent: 'Save',
+    getAttribute(name) { return name === 'data-agy-ref' ? '6' : null; },
+  };
+  const buttonRead = new Function('document', `return ${buildReadTextScript(6)}`)(controlDoc(button));
+  assert.strictEqual(buttonRead.text, 'Save', 'non-control reads stay on visible text');
   const waitDoc = { body: { textContent: 'Status Ready now' }, querySelector: () => null };
   const wait = new Function('document', 'window', 'location', `return ${buildWaitProbeScript({ text: 'Ready' })}`)(waitDoc, {}, { href: 'https://example.com/item' });
   assert.strictEqual(wait.matched, true);
