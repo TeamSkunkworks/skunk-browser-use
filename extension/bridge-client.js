@@ -21,6 +21,10 @@ export class BridgeClient {
     this.token = token;
   }
 
+  setPort(port) {
+    this.port = Number(port) || 8765;
+  }
+
   /**
    * Connects to local bridge server
    */

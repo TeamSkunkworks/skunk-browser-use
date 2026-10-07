@@ -42,6 +42,8 @@ const settingsDrawer = document.getElementById('settingsDrawer');
 const btnCloseSettings = document.getElementById('btnCloseSettings');
 const bridgeAddrText = document.getElementById('bridgeAddrText');
 const agyDrawerBadge = document.getElementById('agyDrawerBadge');
+const drawerPortInput = document.getElementById('drawerPortInput');
+const btnSaveDrawerPort = document.getElementById('btnSaveDrawerPort');
 const drawerTokenInput = document.getElementById('drawerTokenInput');
 const btnSaveDrawerToken = document.getElementById('btnSaveDrawerToken');
 const drawerModelSelect = document.getElementById('drawerModelSelect');
@@ -95,7 +97,11 @@ let threadTurns = [];
 // ==========================================
 async function init() {
   // Load stored settings
-  const stored = await chrome.storage.local.get(['bridgeToken', 'preferredModel', 'preferredEffort', 'visionEnabled']);
+  const stored = await chrome.storage.local.get(['bridgeToken', 'bridgePort', 'preferredModel', 'preferredEffort', 'visionEnabled']);
+  const port = Number(stored.bridgePort) || 8765;
+  bridgeClient.setPort(port);
+  if (drawerPortInput) drawerPortInput.value = port;
+  bridgeAddrText.textContent = `ws://${bridgeClient.host}:${bridgeClient.port}`;
   let token = stored.bridgeToken;
 
   if (stored.preferredModel && drawerModelSelect) {
@@ -110,7 +116,7 @@ async function init() {
 
   if (!token) {
     try {
-      const resp = await fetch('http://127.0.0.1:8765/token');
+      const resp = await fetch(`http://127.0.0.1:${bridgeClient.port}/token`);
       if (resp.ok) {
         const data = await resp.json();
         token = data.token;
@@ -139,7 +145,7 @@ function scheduleAutoReconnect() {
     if (!bridgeClient.isConnected) {
       try {
         if (!bridgeClient.token) {
-          const resp = await fetch('http://127.0.0.1:8765/token');
+          const resp = await fetch(`http://127.0.0.1:${bridgeClient.port}/token`);
           if (resp.ok) {
             const data = await resp.json();
             if (data.token) {
@@ -153,7 +159,6 @@ function scheduleAutoReconnect() {
       } catch (_) {}
 
       if (!bridgeClient.isConnected) {
-        // Exponential backoff: 5s -> 10s -> 20s -> max 30s
         reconnectDelayMs = Math.min(reconnectDelayMs * 2, 30000);
         scheduleAutoReconnect();
       } else {
@@ -184,7 +189,7 @@ async function connectBridge(silent = false) {
   } catch (err) {
     if (!silent) {
       globalStatusDot.className = 'status-indicator-dot offline';
-      agyMetaText.textContent = '⚠️ Bridge offline (127.0.0.1:8765)';
+      agyMetaText.textContent = `⚠️ Bridge offline (127.0.0.1:${bridgeClient.port})`;
       agyDrawerBadge.className = 'setting-value badge';
       agyDrawerBadge.textContent = '브리지 미연결';
       btnSend.disabled = true;
@@ -954,6 +959,16 @@ function setupEventListeners() {
   settingsDrawer.onclick = (e) => {
     if (e.target === settingsDrawer) closeSettingsDrawer();
   };
+
+  if (btnSaveDrawerPort) {
+    btnSaveDrawerPort.onclick = async () => {
+      const p = Number(drawerPortInput.value) || 8765;
+      await chrome.storage.local.set({ bridgePort: p });
+      bridgeClient.setPort(p);
+      bridgeAddrText.textContent = `ws://${bridgeClient.host}:${bridgeClient.port}`;
+      await connectBridge();
+    };
+  }
 
   btnSaveDrawerToken.onclick = async () => {
     const token = drawerTokenInput.value.trim();

@@ -3294,7 +3294,7 @@ async function testOverlappingMessagesAreSerialized() {
   console.log('\n[TEST] Overlapping bridge messages are serialized per connection...');
   const port = 8797;
   const bridge = await startBridge(port);
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/?token=${bridge.token}`);
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/`, wsAuth(bridge.token));
   await new Promise((resolve) => ws.on('open', resolve));
   const serverWs = [...wss.clients].at(-1);
   const results = new Map();
@@ -4471,6 +4471,22 @@ function testFormatToolsDetail() {
   console.log('✓ formatToolsDetail formats tools and safely handles stringify errors.');
 }
 
+async function testConfigurableBridgePort() {
+  console.log('\n[TEST] Configurable bridge port in BridgeClient...');
+  const customPort = 8784;
+  const bridge = await startBridge(customPort);
+  const client = new BridgeClient({ host: '127.0.0.1', port: 8765, token: bridge.token });
+  assert.strictEqual(client.port, 8765);
+  client.setPort(customPort);
+  assert.strictEqual(client.port, customPort);
+
+  const ok = await client.connect();
+  assert.strictEqual(ok, true, 'BridgeClient successfully connects to custom port');
+  client.ws?.close();
+  bridge.server.close();
+  console.log('✓ Configurable bridge port verified.');
+}
+
 async function runAll() {
   ensureMockAgy();
   console.log('========================================================');
@@ -4530,6 +4546,7 @@ async function runAll() {
   await testScheduledRunRefusalDoesNotAdvanceLastRunKey();
   await testScheduledRunOnlyExecutedOnceWithMultiplePanels();
   await testScheduledRunLockPreventsConcurrentExecution();
+  await testConfigurableBridgePort();
   testPickDefaultModelUnit();
 
   console.log('\n========================================================');
