@@ -236,26 +236,38 @@ export function buildFocusAndSelectScript(ref) {
   })()`;
 }
 
+function setTextValueSource() {
+  return `
+    function setElementTextValue(el, text) {
+      if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+        const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+        if (desc && desc.set) desc.set.call(el, text);
+        else el.value = text;
+      } else if (el.isContentEditable) {
+        el.textContent = text;
+      } else {
+        return false;
+      }
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    }
+  `;
+}
+
 export function buildCommitValueScript(ref, text) {
   const cleanRef = sanitizeRef(ref);
   const textJson = JSON.stringify(text ?? '');
   return `(() => {
     ${findRefSource(cleanRef)}
+    ${setTextValueSource()}
     const el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
     const text = ${textJson};
-    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
-      const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-      const desc = Object.getOwnPropertyDescriptor(proto, 'value');
-      if (desc && desc.set) desc.set.call(el, text);
-      else el.value = text;
-    } else if (el.isContentEditable) {
-      el.textContent = text;
-    } else {
+    if (!setElementTextValue(el, text)) {
       return { ok: false, reason: 'not_editable' };
     }
-    el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
     return { ok: true, value: 'value' in el ? el.value : (el.textContent || '') };
   })()`;
 }
@@ -267,6 +279,7 @@ export function buildFormInputScript(ref, text, option, checked) {
   const checkedJson = typeof checked === 'boolean' ? String(checked) : 'null';
   return `(() => {
     ${findRefSource(cleanRef)}
+    ${setTextValueSource()}
     const el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
     const text = ${textJson};
@@ -293,18 +306,9 @@ export function buildFormInputScript(ref, text, option, checked) {
       el.dispatchEvent(new Event('change', { bubbles: true }));
       return { ok: true, value: el.value };
     }
-    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
-      const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-      const desc = Object.getOwnPropertyDescriptor(proto, 'value');
-      if (desc && desc.set) desc.set.call(el, text);
-      else el.value = text;
-    } else if (el.isContentEditable) {
-      el.textContent = text;
-    } else {
+    if (!setElementTextValue(el, text)) {
       return { ok: false, reason: 'not_editable' };
     }
-    el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
     return { ok: true, value: 'value' in el ? String(el.value).slice(0, 40) : '' };
   })()`;
 }
