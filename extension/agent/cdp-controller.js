@@ -1870,7 +1870,8 @@ export class CdpController {
     });
   }
 
-  async waitFor(tabId, { ref, text, url, state, timeoutMs, frameId, sessionId } = {}) {
+  async waitFor(tabId, { ref, text, url, state, timeoutMs, frameId, sessionId, signal } = {}) {
+    if (signal?.aborted) return { ok: false, reason: 'aborted' };
     const timeout = clampInt(timeoutMs, 200, 15000, 5000);
     if (!ref && !String(text || '').trim() && !String(url || '').trim()) {
       return { ok: false, reason: 'bad_wait' };
@@ -1891,12 +1892,31 @@ export class CdpController {
         }
       }
       const started = Date.now();
-      while (true) {
-        const probe = await this.evaluate(scoped.target, expression, { contextId: scoped.contextId });
-        if (probe?.matched) return { ok: true, detail: probe.detail || 'matched' };
-        const left = timeout - (Date.now() - started);
-        if (left <= 0) return { ok: false, reason: 'timeout' };
-        await new Promise((resolve) => setTimeout(resolve, Math.min(150, left)));
+      let onAbort;
+      const aborted = new Promise((resolve) => {
+        onAbort = () => resolve(null);
+        signal?.addEventListener('abort', onAbort, { once: true });
+      });
+      try {
+        while (true) {
+          if (signal?.aborted) return { ok: false, reason: 'aborted' };
+          const probe = await Promise.race([
+            this.evaluate(scoped.target, expression, { contextId: scoped.contextId }),
+            aborted,
+          ]);
+          if (signal?.aborted) return { ok: false, reason: 'aborted' };
+          if (probe?.matched) return { ok: true, detail: probe.detail || 'matched' };
+          const left = timeout - (Date.now() - started);
+          if (left <= 0) return { ok: false, reason: 'timeout' };
+          let timer;
+          await Promise.race([
+            new Promise((resolve) => { timer = setTimeout(resolve, Math.min(150, left)); }),
+            aborted,
+          ]);
+          clearTimeout(timer);
+        }
+      } finally {
+        signal?.removeEventListener('abort', onAbort);
       }
     });
   }

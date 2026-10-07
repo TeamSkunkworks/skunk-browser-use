@@ -165,6 +165,7 @@ export class AgentLoop {
     this.isRunning = false;
     this.isPaused = false;
     this.resumeDetail = null;
+    this.abortController?.abort();
     if (this.resumeResolver) {
       const resolve = this.resumeResolver;
       this.resumeResolver = null;
@@ -211,6 +212,8 @@ export class AgentLoop {
     this.isRunning = true;
     this.isPaused = false;
     this.isStopped = false;
+    const abortController = new AbortController();
+    this.abortController = abortController;
     this.currentStep = 0;
     this.history = [];
     this.followedTabIds = new Set();
@@ -385,6 +388,7 @@ export class AgentLoop {
         try {
           const outcome = await this.executeAction(action, targetElement);
           if (outcome && outcome.ok === false) {
+            if (this.isStopped) break;
             this.recordFailure(snapshot, action, outcome.reason, signature);
             this.onStatusChange({ status: 'running', text: `Step ${this.currentStep} 대상을 다시 찾는 중` });
             continue;
@@ -403,6 +407,7 @@ export class AgentLoop {
 
       return { success: false, reason: '작업이 중지되었습니다.' };
     } finally {
+      abortController.abort();
       await this.releaseDebugger();
       this.isRunning = false;
     }
@@ -630,6 +635,7 @@ export class AgentLoop {
           url: action.url || '',
           state: action.state || 'visible',
           timeoutMs: action.timeoutMs,
+          signal: this.abortController?.signal,
           ...frame,
         });
 
