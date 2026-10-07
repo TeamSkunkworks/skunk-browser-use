@@ -26,8 +26,16 @@ export class SchedulerManager {
   async saveShortcut(shortcut, now = new Date()) {
     const list = await this.getShortcuts();
     const existingIdx = list.findIndex((s) => s.id === shortcut.id || s.command === shortcut.command);
+    const existing = existingIdx === -1 ? null : list[existingIdx];
+    if (shortcut.schedule && existing?.schedule) {
+      if (!shortcut.schedule.lastRunKey && existing.schedule.lastRunKey) {
+        shortcut.schedule.lastRunKey = existing.schedule.lastRunKey;
+      }
+      if (shortcut.schedule.lastRunTimestamp == null && existing.schedule.lastRunTimestamp != null) {
+        shortcut.schedule.lastRunTimestamp = existing.schedule.lastRunTimestamp;
+      }
+    }
 
-    // If schedule is enabled and has no lastRunKey, prevent surprising immediate execution if time has already passed today
     const sched = shortcut.schedule;
     if (sched?.enabled && !sched.lastRunKey) {
       const currentHours = String(now.getHours()).padStart(2, '0');
@@ -42,7 +50,7 @@ export class SchedulerManager {
     }
 
     if (existingIdx !== -1) {
-      list[existingIdx] = { ...list[existingIdx], ...shortcut, updatedAt: Date.now() };
+      list[existingIdx] = { ...existing, ...shortcut, updatedAt: Date.now() };
     } else {
       list.push({
         id: shortcut.id || 'sc_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
