@@ -13,7 +13,7 @@ import { buildClickScript, buildFocusAndSelectScript, buildHoverScript, buildScr
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
 import { maskSensitiveText, getSnapshotScript, formatObservationLine, composeObservation } from '../extension/agent/dom-snapshot.js';
-import { sliceRead } from '../extension/agent/page-tools.js';
+import { clampInt, sliceRead } from '../extension/agent/page-tools.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
 import { AgentLoop, shouldPauseForLogin, nextRepeatState, describeRunResult } from '../extension/agent/agent-loop.js';
 import { BridgeClient } from '../extension/bridge-client.js';
@@ -1360,6 +1360,26 @@ function testGifObjectUrls() {
   }
   assert.strictEqual(api.live.size, 0, 'completed runs must not retain one blob URL per run');
   console.log('✓ GIF blob URLs do not accumulate with runs.');
+}
+
+function testClampInt() {
+  console.log('\n[TEST] clampInt helper bounds and fallbacks...');
+  assert.strictEqual(clampInt(5, 0, 10, 0), 5);
+  assert.strictEqual(clampInt(-5, 0, 10, 0), 0);
+  assert.strictEqual(clampInt(15, 0, 10, 0), 10);
+  assert.strictEqual(clampInt(0, 0, 10, 0), 0);
+  assert.strictEqual(clampInt(10, 0, 10, 0), 10);
+  assert.strictEqual(clampInt(5.4, 0, 10, 0), 5);
+  assert.strictEqual(clampInt(5.6, 0, 10, 0), 6);
+  assert.strictEqual(clampInt('5', 0, 10, 0), 5);
+  assert.strictEqual(clampInt('15', 0, 10, 0), 10);
+  assert.strictEqual(clampInt('abc', 0, 10, 3), 3);
+  assert.strictEqual(clampInt(NaN, 0, 10, 3), 3);
+  assert.strictEqual(clampInt(undefined, 0, 10, 3), 3);
+  assert.strictEqual(clampInt(Infinity, 0, 10, 3), 3);
+  assert.strictEqual(clampInt(-Infinity, 0, 10, 3), 3);
+  assert.strictEqual(clampInt(null, 0, 10, 5), 0);
+  console.log('✓ clampInt correctly limits, rounds, and falls back.');
 }
 
 async function testPageReading() {
@@ -3314,6 +3334,7 @@ async function runAll() {
   await testWeeklyScheduleRules();
   await testBridgeAndBrainLogic();
   await testDebuggerSession();
+  testClampInt();
   await testPageReading();
   await testObservationGaps();
   await testNamelessObservation();
