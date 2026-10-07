@@ -627,6 +627,7 @@ export class AgentLoop {
           url: action.url || '',
           state: action.state || 'visible',
           timeoutMs: action.timeoutMs,
+          ...frame,
         });
 
       case 'find_search':

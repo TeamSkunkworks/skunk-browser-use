@@ -372,6 +372,40 @@ export function networkIsQuiet({ inflight, lastEventAt, now, quietMs }) {
   return now - lastEventAt >= quietMs;
 }
 
+export function frameUrlKey(url) {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch (_) {
+    return String(url || '');
+  }
+}
+
+export function frameListed(frameUrl, pageUrl, hints) {
+  if (!frameUrl || !hints?.length) return false;
+  const want = frameUrlKey(frameUrl);
+  for (const hint of hints) {
+    if (!hint || hint === 'cross-origin-frame') continue;
+    if (hint === frameUrl) return true;
+    try {
+      const abs = new URL(hint, pageUrl || frameUrl).href;
+      if (abs === frameUrl || frameUrlKey(abs) === want) return true;
+    } catch (_) {}
+    if (frameUrlKey(hint) === want) return true;
+  }
+  return false;
+}
+
+export function shouldReadChildFrame(frameUrl, pageUrl, blockedHints) {
+  if (!frameUrl || frameUrl === 'about:blank') return false;
+  let crossOrigin = true;
+  try {
+    crossOrigin = new URL(frameUrl).origin !== new URL(pageUrl).origin;
+  } catch (_) {}
+  if (crossOrigin) return true;
+  return frameListed(frameUrl, pageUrl, blockedHints);
+}
+
 export function redactNetUrl(url) {
   try {
     const parsed = new URL(url);
@@ -407,8 +441,10 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
     url: String(url || '').slice(0, 300),
     state: state === 'hidden' ? 'hidden' : 'visible',
   });
+  const finder = cleanRef ? findRefSource(cleanRef) : 'function findRef() { return null; }';
   return `(() => {
     const want = ${payload};
+    ${finder}
     const href = String(location.href || '');
     if (want.url) {
       const matched = href.includes(want.url);
@@ -421,7 +457,7 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
     }
     function refOk() {
       if (!want.ref) return true;
-      const el = document.querySelector('[data-agy-ref="' + want.ref + '"]');
+      const el = findRef();
       if (!el || !el.getBoundingClientRect) return false;
       const rect = el.getBoundingClientRect();
       if ((rect.width || 0) < 1 || (rect.height || 0) < 1) return false;
@@ -434,6 +470,86 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
     const present = textOk() && refOk();
     const matched = want.state === 'hidden' ? !present : present;
     return { matched, detail: matched ? want.state : 'waiting' };
+  })()`;
+}
+
+export function buildFileInputScript(ref) {
+  const cleanRef = sanitizeRef(ref);
+  return `(() => {
+    ${findRefSource(cleanRef)}
+    function isFileInput(node) {
+      if (!node || String(node.tagName || '').toUpperCase() !== 'INPUT') return false;
+      const type = String((node.getAttribute && node.getAttribute('type')) || node.type || '').toLowerCase();
+      return type === 'file';
+    }
+    function deepFiles(root, out) {
+      if (!root) return;
+      if (isFileInput(root) && out.indexOf(root) === -1) out.push(root);
+      if (root.shadowRoot) deepFiles(root.shadowRoot, out);
+      if (typeof root.querySelectorAll !== 'function') return;
+      let inputs = [];
+      try { inputs = Array.from(root.querySelectorAll('input')); } catch (e) { inputs = []; }
+      for (const node of inputs) {
+        if (isFileInput(node) && out.indexOf(node) === -1) out.push(node);
+      }
+      let hosts = [];
+      try { hosts = Array.from(root.querySelectorAll('*')); } catch (e) { hosts = []; }
+      for (const host of hosts) {
+        if (host.shadowRoot) deepFiles(host.shadowRoot, out);
+      }
+    }
+    function idOf(root, id) {
+      if (!root || !id || typeof root.getElementById !== 'function') return null;
+      try { return root.getElementById(id); } catch (e) { return null; }
+    }
+    function nextParent(node) {
+      if (!node) return null;
+      if (node.parentElement) return node.parentElement;
+      const root = node.getRootNode && node.getRootNode();
+      if (root && root.host && root.host !== node) return root.host;
+      return null;
+    }
+    function fromControl(el) {
+      if (!el) return null;
+      if (isFileInput(el)) return el;
+      if (el.control && isFileInput(el.control)) return el.control;
+      const doc = el.ownerDocument || document;
+      const root = (el.getRootNode && el.getRootNode()) || doc;
+      const forId = el.htmlFor || (el.getAttribute && el.getAttribute('for')) || '';
+      const viaFor = idOf(root, forId) || idOf(doc, forId);
+      if (isFileInput(viaFor)) return viaFor;
+      const controls = String((el.getAttribute && el.getAttribute('aria-controls')) || '').split(/\\s+/);
+      for (const id of controls) {
+        if (!id) continue;
+        const node = idOf(root, id) || idOf(doc, id);
+        if (isFileInput(node)) return node;
+      }
+      const inside = [];
+      deepFiles(el, inside);
+      if (inside.length === 1) return inside[0];
+      const label = el.closest && el.closest('label');
+      if (label && label !== el) {
+        const viaLabel = fromControl(label);
+        if (viaLabel) return viaLabel;
+      }
+      const seen = [];
+      deepFiles(doc, seen);
+      deepFiles(root, seen);
+      for (const input of seen) {
+        const labels = input.labels ? Array.from(input.labels) : [];
+        if (labels.indexOf(el) !== -1) return input;
+      }
+      let parent = nextParent(el);
+      for (let depth = 0; parent && depth < 5; depth += 1) {
+        const found = [];
+        deepFiles(parent, found);
+        if (found.length === 1) return found[0];
+        if (found.length > 1) return null;
+        parent = nextParent(parent);
+      }
+      return null;
+    }
+    return fromControl(findRef());
   })()`;
 }
 
@@ -780,8 +896,8 @@ export class CdpController {
     this.commandTimeoutMs = 60000;
     this._boundEvent = null;
     this.inflight = 0;
+    this.pendingRequests = new Set();
     this.lastNetAt = 0;
-    this.watchingNetwork = false;
     this.consoleLogs = [];
     this.networkLogs = [];
     this.downloads = [];
@@ -805,6 +921,25 @@ export class CdpController {
     if (this.networkLogs.length > 80) this.networkLogs.shift();
   }
 
+  noteRequestStart(requestId) {
+    if (!this.pendingRequests) this.pendingRequests = new Set();
+    if (requestId) {
+      if (this.pendingRequests.has(requestId)) return;
+      this.pendingRequests.add(requestId);
+    } else {
+      this.pendingRequests.add(`anon:${this.pendingRequests.size}:${Date.now()}`);
+    }
+    this.inflight = this.pendingRequests.size;
+    this.lastNetAt = Date.now();
+  }
+
+  noteRequestDone(requestId) {
+    if (!this.pendingRequests) this.pendingRequests = new Set();
+    if (requestId && this.pendingRequests.has(requestId)) this.pendingRequests.delete(requestId);
+    this.inflight = this.pendingRequests.size;
+    this.lastNetAt = Date.now();
+  }
+
   consoleDetail() {
     const lines = this.consoleLogs.slice(-40).map((row) => `${row.level}: ${row.text}`);
     return lines.join('\n') || '(empty)';
@@ -821,12 +956,7 @@ export class CdpController {
   }
 
   frameUrlKey(url) {
-    try {
-      const parsed = new URL(url);
-      return `${parsed.origin}${parsed.pathname}`;
-    } catch (_) {
-      return String(url || '');
-    }
+    return frameUrlKey(url);
   }
 
   findChildSession(url) {
@@ -858,6 +988,9 @@ export class CdpController {
     this.networkLogs = [];
     this.downloads = [];
     this.childSessions = new Map();
+    this.pendingRequests = new Set();
+    this.inflight = 0;
+    this.lastNetAt = 0;
     this.cachedFingerprint = '';
     this.cachedSnapshot = null;
 
@@ -889,10 +1022,7 @@ export class CdpController {
             url: redactNetUrl(params?.request?.url || ''),
             status: '',
           });
-          if (this.watchingNetwork) {
-            this.inflight += 1;
-            this.lastNetAt = Date.now();
-          }
+          this.noteRequestStart(params?.requestId);
           return;
         }
         if (method === 'Network.responseReceived') {
@@ -907,10 +1037,7 @@ export class CdpController {
           if (method === 'Network.loadingFailed') {
             this.pushNetwork({ method: 'ERR', url: '', status: params?.errorText || 'failed' });
           }
-          if (this.watchingNetwork) {
-            this.inflight = Math.max(0, this.inflight - 1);
-            this.lastNetAt = Date.now();
-          }
+          this.noteRequestDone(params?.requestId);
           return;
         }
         if (method === 'Page.downloadWillBegin') {
@@ -937,14 +1064,25 @@ export class CdpController {
           const sessionId = params?.sessionId;
           if (!sessionId) return;
           if (info.type !== 'iframe' && info.type !== 'page') return;
+          const known = this.childSessions.get(sessionId);
+          if (known?.autoAttach) {
+            if (info.url) known.url = info.url;
+            return;
+          }
           this.childSessions.set(sessionId, {
             sessionId,
             url: info.url || '',
             type: info.type,
+            autoAttach: true,
           });
           const child = { tabId, sessionId };
           this.sendCommand(child, 'Runtime.enable').catch(() => {});
           this.sendCommand(child, 'Page.enable').catch(() => {});
+          this.sendCommand(child, 'Target.setAutoAttach', {
+            autoAttach: true,
+            waitForDebuggerOnStart: false,
+            flatten: true,
+          }).catch(() => {});
           return;
         }
         if (method === 'Target.detachedFromTarget') {
@@ -977,6 +1115,9 @@ export class CdpController {
     this.session = null;
     this.pendingDialog = null;
     this.childSessions = new Map();
+    this.pendingRequests = new Set();
+    this.inflight = 0;
+    this.lastNetAt = 0;
     this.cachedFingerprint = '';
     this.cachedSnapshot = null;
     try {
@@ -1149,8 +1290,6 @@ export class CdpController {
     const unread = [];
     const seenUrls = new Set();
     let readCount = 0;
-    let pageOrigin = '';
-    try { pageOrigin = new URL(snapshot.url).origin; } catch (_) {}
 
     const readOne = async (evalTarget, contextId, frameId, sessionId, frameUrl) => {
       const inner = await this.evaluate(evalTarget, getSnapshotScript(), { contextId }) || {};
@@ -1165,10 +1304,7 @@ export class CdpController {
     for (const frame of frames) {
       if (readCount >= MAX_FRAMES) break;
       const frameUrl = frame.url || '';
-      if (!frameUrl || frameUrl === 'about:blank') continue;
-      let crossOrigin = true;
-      try { crossOrigin = new URL(frameUrl).origin !== pageOrigin; } catch (_) {}
-      if (!crossOrigin) continue;
+      if (!shouldReadChildFrame(frameUrl, snapshot.url, snapshot.crossOriginFrames)) continue;
       try {
         const world = await this.sendCommand(target, 'Page.createIsolatedWorld', {
           frameId: frame.id,
@@ -1195,11 +1331,8 @@ export class CdpController {
     if (this.childSessions) {
       for (const child of this.childSessions.values()) {
         if (readCount >= MAX_FRAMES) break;
-        if (!child.url || child.url === 'about:blank') continue;
+        if (!shouldReadChildFrame(child.url, snapshot.url, snapshot.crossOriginFrames)) continue;
         if (seenUrls.has(this.frameUrlKey(child.url))) continue;
-        let childCross = true;
-        try { childCross = new URL(child.url).origin !== pageOrigin; } catch (_) {}
-        if (!childCross) continue;
         try {
           const childTarget = { tabId: target.tabId, sessionId: child.sessionId };
           await readOne(childTarget, undefined, '', child.sessionId, child.url);
@@ -1495,7 +1628,7 @@ export class CdpController {
     });
   }
 
-  async upload(tabId, { ref, path, files, sessionId }) {
+  async upload(tabId, { ref, path, files, sessionId, frameId }) {
     const list = [];
     if (Array.isArray(files)) {
       for (const file of files) list.push(String(file || '').trim());
@@ -1505,18 +1638,44 @@ export class CdpController {
     if (!ref) return { ok: false, reason: 'missing_ref' };
     if (!clean.length) return { ok: false, reason: 'missing_path' };
     if (clean.some((file) => !isAbsolutePath(file))) return { ok: false, reason: 'absolute_path_required' };
+    let expression;
+    try {
+      expression = buildFileInputScript(ref);
+    } catch (_) {
+      return { ok: false, reason: 'bad_ref' };
+    }
     return this.withSession(tabId, async (target) => {
-      const scoped = sessionId ? { tabId: target.tabId, sessionId } : target;
-      const doc = await this.sendCommand(scoped, 'DOM.getDocument', { depth: -1, pierce: true });
-      const rootId = doc?.root?.nodeId;
-      if (!rootId) return { ok: false, reason: 'not_found' };
-      const found = await this.sendCommand(scoped, 'DOM.querySelector', {
-        nodeId: rootId,
-        selector: `[data-agy-ref="${sanitizeRef(ref)}"]`,
-      });
-      if (!found?.nodeId) return { ok: false, reason: 'not_found' };
-      await this.sendCommand(scoped, 'DOM.setFileInputFiles', { nodeId: found.nodeId, files: clean });
-      return { ok: true, detail: `uploaded ${clean.length} file(s)` };
+      let scoped;
+      try {
+        scoped = await this.scopeFor(target, { sessionId, frameId });
+      } catch (_) {
+        return { ok: false, reason: 'not_found' };
+      }
+      let objectId = '';
+      try {
+        await this.sendCommand(scoped.target, 'DOM.getDocument', { depth: 0, pierce: true }).catch(() => {});
+        const evaluated = await this.sendCommand(scoped.target, 'Runtime.evaluate', {
+          expression,
+          returnByValue: false,
+          awaitPromise: true,
+          ...(scoped.contextId ? { contextId: scoped.contextId } : {}),
+        });
+        if (evaluated?.exceptionDetails) return { ok: false, reason: 'not_found' };
+        objectId = evaluated?.result?.objectId || '';
+        if (!objectId || evaluated?.result?.subtype === 'null') return { ok: false, reason: 'not_found' };
+        const node = await this.sendCommand(scoped.target, 'DOM.requestNode', { objectId });
+        if (!node?.nodeId) return { ok: false, reason: 'not_found' };
+        try {
+          await this.sendCommand(scoped.target, 'DOM.setFileInputFiles', { nodeId: node.nodeId, files: clean });
+        } catch (_) {
+          return { ok: false, reason: 'not_file_input' };
+        }
+        return { ok: true, detail: `uploaded ${clean.length} file(s)` };
+      } catch (_) {
+        return { ok: false, reason: 'not_found' };
+      } finally {
+        if (objectId) await this.sendCommand(scoped.target, 'Runtime.releaseObject', { objectId }).catch(() => {});
+      }
     });
   }
 
@@ -1567,7 +1726,7 @@ export class CdpController {
     });
   }
 
-  async waitFor(tabId, { ref, text, url, state, timeoutMs } = {}) {
+  async waitFor(tabId, { ref, text, url, state, timeoutMs, frameId, sessionId } = {}) {
     const timeout = clampInt(timeoutMs, 200, 15000, 5000);
     if (!ref && !String(text || '').trim() && !String(url || '').trim()) {
       return { ok: false, reason: 'bad_wait' };
@@ -1579,9 +1738,17 @@ export class CdpController {
       } catch (_) {
         return { ok: false, reason: 'bad_ref' };
       }
+      let scoped = { target, contextId: undefined };
+      if (ref && (sessionId || frameId)) {
+        try {
+          scoped = await this.scopeFor(target, { sessionId, frameId });
+        } catch (_) {
+          return { ok: false, reason: 'not_found' };
+        }
+      }
       const started = Date.now();
       while (true) {
-        const probe = await this.evaluate(target, expression);
+        const probe = await this.evaluate(scoped.target, expression, { contextId: scoped.contextId });
         if (probe?.matched) return { ok: true, detail: probe.detail || 'matched' };
         const left = timeout - (Date.now() - started);
         if (left <= 0) return { ok: false, reason: 'timeout' };
@@ -1760,25 +1927,23 @@ export class CdpController {
     return 'timeout';
   }
 
-  async waitForSettle(tabId) {
+  async waitForSettle(tabId, options = {}) {
+    const timeoutMs = clampInt(options.timeoutMs, 50, 3000, 3000);
+    const quietMs = clampInt(options.quietMs, 20, 1000, 200);
     return this.withSession(tabId, async (target) => {
-      this.inflight = 0;
-      this.lastNetAt = Date.now();
-      this.watchingNetwork = true;
+      if (!this.inflight) this.lastNetAt = Date.now();
       try {
         await this.sendCommand(target, 'Network.enable').catch(() => {});
         await Promise.race([
           Promise.all([
-            this.evaluate(target, buildSettleScript(200, 3000)).catch(() => 'skipped'),
-            this.waitNetworkQuiet(3000, 200),
+            this.evaluate(target, buildSettleScript(quietMs, timeoutMs)).catch(() => 'skipped'),
+            this.waitNetworkQuiet(timeoutMs, quietMs),
           ]),
-          new Promise((resolve) => setTimeout(() => resolve('timeout'), 3000)),
+          new Promise((resolve) => setTimeout(() => resolve('timeout'), timeoutMs)),
         ]);
         return 'quiet';
       } catch (_) {
         return 'skipped';
-      } finally {
-        this.watchingNetwork = false;
       }
     });
   }

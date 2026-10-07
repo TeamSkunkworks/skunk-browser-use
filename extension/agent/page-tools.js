@@ -20,6 +20,15 @@ export function clampInt(value, min, max, fallback) {
   return Math.max(min, Math.min(max, Math.round(number)));
 }
 
+function snapCut(text, start, index) {
+  if (index >= text.length) return text.length;
+  if (index <= start) return index;
+  const prev = text.charCodeAt(index - 1);
+  if (prev < 0xD800 || prev > 0xDBFF) return index;
+  if (index - 1 > start) return index - 1;
+  return Math.min(text.length, index + 1);
+}
+
 function cutAt(text, start, budget) {
   if (text.length - start <= budget) return text.length;
   const window = text.slice(start, start + budget);
@@ -34,13 +43,13 @@ function cutAt(text, start, budget) {
       if (at >= floor) end = at;
       match = pattern.exec(window);
     }
-    if (end > 0) return start + end;
+    if (end > 0) return snapCut(text, start, start + end);
   }
-  return start + budget;
+  return snapCut(text, start, start + budget);
 }
 
 export function sliceRead(text, { cursor = '', maxLength = 8000 } = {}) {
-  const full = String(text || '').replace(/\s+$/g, '');
+  const full = String(text || '');
   const budget = clampInt(maxLength, 200, 20000, 8000);
   let start = 0;
   if (cursor) {
@@ -51,7 +60,9 @@ export function sliceRead(text, { cursor = '', maxLength = 8000 } = {}) {
     if (textDigest(full.slice(0, start)) !== parsed[2]) return { stale: true, length: full.length };
   }
   const end = cutAt(full, start, budget);
-  const truncated = end < full.length;
+  const atEnd = end >= full.length;
+  const continuableTail = atEnd && start < full.length && /\s$/.test(full);
+  const truncated = end < full.length || continuableTail;
   return {
     content: full.slice(start, end).replace(/\s+$/g, ''),
     offset: start,

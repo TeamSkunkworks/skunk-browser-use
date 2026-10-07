@@ -8,7 +8,7 @@ import { startBridge, getOrCreateSharedToken } from '../bridge/server.js';
 import { checkAgyStatus, extractAndValidateAction, buildPrompt, buildObservation, buildSessionPreamble, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent } from '../bridge/agy-client.js';
 import { DomainManager } from '../extension/agent/domain-manager.js';
 import { BoundaryGuard, elementAtPoint } from '../extension/agent/boundary-guard.js';
-import { buildClickScript, buildFocusAndSelectScript, buildHoverScript, buildScrollScript, buildScrollRefScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFindSearchScript, buildSiteToolScript, summarizeAxTree, flattenFrameTree, networkIsQuiet, redactNetUrl, isAbsolutePath, PAGE_FINGERPRINT_SCRIPT, CdpController } from '../extension/agent/cdp-controller.js';
+import { buildClickScript, buildFocusAndSelectScript, buildHoverScript, buildScrollScript, buildScrollRefScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, summarizeAxTree, flattenFrameTree, networkIsQuiet, shouldReadChildFrame, redactNetUrl, isAbsolutePath, PAGE_FINGERPRINT_SCRIPT, CdpController } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { maskSensitiveText, getSnapshotScript, formatObservationLine, composeObservation } from '../extension/agent/dom-snapshot.js';
 import { sliceRead } from '../extension/agent/page-tools.js';
@@ -940,7 +940,25 @@ async function testPageReading() {
   assert.ok(sliced.cursor);
   const next = sliceRead(text, { cursor: sliced.cursor, maxLength: 5000 });
   assert.ok(next.content.startsWith('Sentence'), 'The cursor continues after the delivered text');
-  assert.strictEqual(next.truncated, false);
+  assert.ok(next.cursor, 'Trailing whitespace keeps a continuation cursor');
+  const settled = sliceRead(text, { cursor: next.cursor, maxLength: 5000 });
+  assert.strictEqual(settled.truncated, false);
+  assert.strictEqual(settled.cursor, '');
+  const appended = sliceRead(`${text}Extra ending.`, { cursor: next.cursor, maxLength: 5000 });
+  assert.notStrictEqual(appended.stale, true, 'Text appended after trailing whitespace stays readable');
+  assert.ok(appended.content.includes('Extra ending.'));
+  const finished = sliceRead('Finished sentence.', { maxLength: 5000 });
+  assert.strictEqual(finished.truncated, false);
+  assert.strictEqual(finished.cursor, '');
+  const emoji = '😀';
+  const packed = `${'a'.repeat(199)}${emoji}tail`;
+  const cut = sliceRead(packed, { maxLength: 200 });
+  assert.ok(cut.truncated);
+  const lastCode = cut.content.charCodeAt(cut.content.length - 1);
+  assert.ok(lastCode < 0xD800 || lastCode > 0xDBFF, 'A cut must not end on a high surrogate');
+  const resumed = sliceRead(packed, { cursor: cut.cursor, maxLength: 200 });
+  assert.notStrictEqual(resumed.stale, true, 'A surrogate-safe cursor stays valid');
+  assert.ok(resumed.content.includes(emoji) || cut.content.includes(emoji));
   const grown = sliceRead(`${text}Extra ending.`, { cursor: sliced.cursor, maxLength: 5000 });
   assert.notStrictEqual(grown.stale, true, 'Text appended after the cursor stays readable');
   assert.ok(grown.content.startsWith('Sentence'));
@@ -1040,6 +1058,290 @@ async function testPageReading() {
   console.log('✓ Chunked read, search, landmarks, and site tools verified.');
 }
 
+async function testObservationGaps() {
+  console.log('\n[TEST 10] Visible overflow, refs, settle, and nested frames...');
+  const evalSnap = (window, document) => new Function('window', 'document', `return ${getSnapshotScript()}`)(window, document);
+  const many = Array.from({ length: 85 }, (_, index) => ({
+    nodeType: 1,
+    tagName: 'BUTTON',
+    id: '',
+    value: '',
+    textContent: `B${index}`,
+    title: '',
+    hasAttribute: () => false,
+    getAttribute: () => null,
+    getBoundingClientRect: () => ({ x: 8, y: 12, width: 40, height: 16, top: 12, left: 8, bottom: 28, right: 48 }),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+  }));
+  const manySnap = evalSnap({
+    location: { href: 'https://example.com/many', pathname: '/many', search: '' },
+    innerHeight: 800,
+    innerWidth: 1280,
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+  }, {
+    title: 'Many',
+    body: { textContent: 'many controls' },
+    querySelector: () => null,
+    querySelectorAll: (sel) => {
+      const query = String(sel);
+      if (query.includes('data-agy-ref') || query.includes('iframe')) return [];
+      return many;
+    },
+  });
+  assert.strictEqual(manySnap.interactiveElements.length, 80);
+  assert.ok(manySnap.overflowNote.includes('5 visible interactive elements were omitted'));
+
+  const control = (tag, attrs, text) => ({
+    nodeType: 1,
+    tagName: tag,
+    id: '',
+    value: '',
+    textContent: text,
+    title: '',
+    hasAttribute: (name) => Object.prototype.hasOwnProperty.call(attrs, name),
+    getAttribute: (name) => (Object.prototype.hasOwnProperty.call(attrs, name) ? attrs[name] : null),
+    getBoundingClientRect: () => ({ x: 4, y: 6, width: 30, height: 16, top: 6, left: 4, bottom: 22, right: 34 }),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+  });
+  const catalog = [
+    control('SUMMARY', {}, 'Details'),
+    control('DIV', { role: 'slider' }, 'Volume'),
+    control('DIV', { role: 'spinbutton' }, 'Qty'),
+    control('DIV', { role: 'option' }, 'Red'),
+    control('DIV', { tabindex: '2' }, 'Jump'),
+    control('DIV', { tabindex: '-1' }, 'Skip'),
+  ];
+  const roleSnap = evalSnap({
+    location: { href: 'https://example.com/roles', pathname: '/roles', search: '' },
+    innerHeight: 800,
+    innerWidth: 1280,
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+  }, {
+    title: 'Roles',
+    body: { textContent: 'roles' },
+    querySelector: () => null,
+    querySelectorAll: (sel) => {
+      const query = String(sel);
+      if (query.includes('data-agy-ref') || query.includes('iframe')) return [];
+      return catalog.filter((el) => {
+        const tag = el.tagName.toLowerCase();
+        const role = el.getAttribute('role');
+        const tab = el.getAttribute('tabindex');
+        if (query.includes(tag) && tag === 'summary') return true;
+        if (role && query.includes(`[role="${role}"]`)) return true;
+        if (tab != null && !String(tab).startsWith('-') && query.includes('[tabindex]:not([tabindex^="-"])')) return true;
+        return false;
+      });
+    },
+  });
+  const names = roleSnap.interactiveElements.map((el) => el.text);
+  assert.deepStrictEqual(names.sort(), ['Details', 'Jump', 'Qty', 'Red', 'Volume']);
+
+  const frame = {
+    tagName: 'IFRAME',
+    src: 'https://example.com/widget',
+    getAttribute: () => '/widget',
+    get contentDocument() { throw new Error('sandbox'); },
+  };
+  const sandSnap = evalSnap({
+    location: { href: 'https://example.com/app', pathname: '/app', search: '' },
+    innerHeight: 800,
+    innerWidth: 1280,
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+  }, {
+    title: 'Sand',
+    body: { textContent: 'sand' },
+    querySelector: () => null,
+    querySelectorAll: (sel) => (String(sel).includes('iframe') ? [frame] : []),
+  });
+  assert.ok(sandSnap.crossOriginFrames.includes('https://example.com/widget'));
+  assert.strictEqual(shouldReadChildFrame('https://example.com/widget', 'https://example.com/app', sandSnap.crossOriginFrames), true);
+  assert.strictEqual(shouldReadChildFrame('https://example.com/widget', 'https://example.com/app', []), false);
+  assert.strictEqual(shouldReadChildFrame('https://other.example/x', 'https://example.com/app', []), true);
+  assert.strictEqual(shouldReadChildFrame('https://example.com/widget', 'https://example.com/app', ['/widget']), true);
+
+  const shadowEl = {
+    getAttribute: (name) => (name === 'data-agy-ref' ? '7' : null),
+    getBoundingClientRect: () => ({ width: 20, height: 12 }),
+  };
+  const shadow = { querySelector: (sel) => (String(sel).includes('7') ? shadowEl : null), querySelectorAll: () => [] };
+  const host = { shadowRoot: shadow };
+  const waitDoc = {
+    body: { textContent: '', innerText: '' },
+    querySelector: () => null,
+    querySelectorAll: (sel) => (sel === '*' ? [host] : []),
+  };
+  const waitWin = { getComputedStyle: () => ({ display: 'block', visibility: 'visible' }) };
+  const shadowWait = new Function('document', 'window', 'location', `return ${buildWaitProbeScript({ ref: 7 })}`)(waitDoc, waitWin, { href: 'https://example.com' });
+  assert.strictEqual(shadowWait.matched, true, 'wait finds a ref inside a shadow root');
+  const frameEl = {
+    getAttribute: (name) => (name === 'data-agy-ref' ? '9' : null),
+    getBoundingClientRect: () => ({ width: 12, height: 8 }),
+  };
+  const frameDoc = {
+    querySelector: (sel) => (String(sel).includes('9') ? frameEl : null),
+    querySelectorAll: () => [],
+  };
+  const iframeWait = new Function('document', 'window', 'location', `return ${buildWaitProbeScript({ ref: 9 })}`)({
+    body: { textContent: '' },
+    querySelector: () => null,
+    querySelectorAll: (sel) => (sel === 'iframe' ? [{ contentDocument: frameDoc }] : []),
+  }, waitWin, { href: 'https://example.com' });
+  assert.strictEqual(iframeWait.matched, true, 'wait finds a ref inside a same-origin iframe');
+
+  const file = { tagName: 'INPUT', type: 'file', getAttribute: (name) => (name === 'type' ? 'file' : null) };
+  const button = {
+    tagName: 'BUTTON',
+    parentElement: null,
+    closest: () => null,
+    shadowRoot: { querySelectorAll: (sel) => (sel === 'input' ? [file] : []) },
+    querySelectorAll: () => [],
+    getAttribute: (name) => (name === 'data-agy-ref' ? '4' : null),
+    getRootNode() { return fileDoc; },
+  };
+  const fileDoc = {
+    querySelector: (sel) => (String(sel).includes('data-agy-ref') ? button : null),
+    querySelectorAll: () => [],
+    getElementById: () => null,
+  };
+  const resolved = new Function('document', `return ${buildFileInputScript(4)}`)(fileDoc);
+  assert.strictEqual(resolved, file, 'upload resolves a hidden file input from the control ref');
+  const siblingFile = { tagName: 'INPUT', type: 'file', getAttribute: (name) => (name === 'type' ? 'file' : null) };
+  const siblingButton = {
+    tagName: 'BUTTON',
+    parentElement: null,
+    closest: () => null,
+    querySelectorAll: () => [],
+    getAttribute: (name) => (name === 'data-agy-ref' ? '5' : null),
+    getRootNode() { return siblingDoc; },
+  };
+  const siblingParent = {
+    parentElement: null,
+    querySelectorAll: (sel) => (sel === 'input' ? [siblingFile] : []),
+    getRootNode() { return siblingDoc; },
+  };
+  siblingButton.parentElement = siblingParent;
+  const siblingDoc = {
+    querySelector: (sel) => (String(sel).includes('data-agy-ref') ? siblingButton : null),
+    querySelectorAll: () => [],
+    getElementById: () => null,
+  };
+  const siblingResolved = new Function('document', `return ${buildFileInputScript(5)}`)(siblingDoc);
+  assert.strictEqual(siblingResolved, siblingFile, 'upload resolves a sibling hidden file input');
+
+
+  const calls = [];
+  let listener = null;
+  globalThis.chrome.runtime = { lastError: null };
+  globalThis.chrome.debugger = {
+    attach: async () => {},
+    detach: async () => {},
+    sendCommand: (target, method, params, cb) => {
+      calls.push({ method, sessionId: target.sessionId || '', frameId: params?.frameId, params });
+      if (method === 'Runtime.evaluate' && params?.returnByValue === false) {
+        cb({ result: { objectId: 'obj-1', type: 'object', subtype: 'node' } });
+        return;
+      }
+      if (method === 'Runtime.evaluate' && String(params?.expression || '').includes('interactiveElements')) {
+        cb({
+          result: {
+            value: {
+              interactiveElements: [{ ref: 1, tag: 'button', text: 'Inside', rect: { x: 1, y: 2, width: 3, height: 4, centerX: 2, centerY: 4 } }],
+            },
+          },
+        });
+        return;
+      }
+      if (method === 'Runtime.evaluate') {
+        cb({ result: { value: { matched: true, detail: 'visible' } } });
+        return;
+      }
+      if (method === 'DOM.requestNode') {
+        cb({ nodeId: 42 });
+        return;
+      }
+      if (method === 'Page.createIsolatedWorld') {
+        cb({ executionContextId: 9 });
+        return;
+      }
+      if (method === 'Page.getFrameTree') {
+        cb({
+          frameTree: {
+            frame: { id: 'root', url: 'https://example.com/app' },
+            childFrames: [{ frame: { id: 'sand', url: 'https://example.com/widget' } }],
+          },
+        });
+        return;
+      }
+      cb({});
+    },
+    onEvent: {
+      addListener(fn) { listener = fn; },
+      removeListener() {},
+    },
+  };
+  const cdp = new CdpController();
+  await cdp.beginSession(12);
+  listener({ tabId: 12 }, 'Target.attachedToTarget', {
+    sessionId: 'grand-child',
+    targetInfo: { type: 'iframe', url: 'https://nested.example/c' },
+  });
+  const childAttach = calls.find((call) => call.method === 'Target.setAutoAttach' && call.sessionId === 'grand-child');
+  assert.ok(childAttach, 'nested iframe sessions re-arm auto-attach');
+  assert.strictEqual(childAttach.params.flatten, true);
+  assert.strictEqual(childAttach.params.autoAttach, true);
+
+  listener({ tabId: 12 }, 'Network.requestWillBeSent', {
+    requestId: 'req-1',
+    request: { method: 'GET', url: 'https://example.com/save' },
+  });
+  assert.strictEqual(cdp.inflight, 1, 'in-flight requests count before settle starts watching');
+  let settled = false;
+  const pending = cdp.waitForSettle(12, { timeoutMs: 800, quietMs: 40 }).then((value) => {
+    settled = true;
+    return value;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 140));
+  assert.strictEqual(settled, false, 'settle waits for the click request');
+  assert.strictEqual(cdp.inflight, 1);
+  listener({ tabId: 12 }, 'Network.loadingFinished', { requestId: 'req-1' });
+  await pending;
+  assert.strictEqual(settled, true);
+  assert.strictEqual(cdp.inflight, 0);
+
+  const beforeUpload = calls.length;
+  const uploaded = await cdp.upload(12, {
+    ref: 4,
+    path: 'C:/Users/me/a.txt',
+    sessionId: 'child-session',
+    frameId: 'frame-9',
+  });
+  assert.strictEqual(uploaded.ok, true);
+  const setFiles = calls.slice(beforeUpload).find((call) => call.method === 'DOM.setFileInputFiles');
+  assert.ok(setFiles);
+  assert.strictEqual(setFiles.sessionId, 'child-session');
+  assert.deepStrictEqual(setFiles.params.files, ['C:/Users/me/a.txt']);
+  const evaluated = calls.slice(beforeUpload).find((call) => call.method === 'Runtime.evaluate' && call.sessionId === 'child-session');
+  assert.ok(String(evaluated.params.expression).includes('shadowRoot'));
+
+  const beforeWait = calls.length;
+  const waited = await cdp.waitFor(12, { ref: 4, frameId: 'frame-2', timeoutMs: 300 });
+  assert.strictEqual(waited.ok, true);
+  assert.ok(calls.slice(beforeWait).some((call) => call.method === 'Page.createIsolatedWorld' && call.params.frameId === 'frame-2'));
+
+  const frameSnap = { url: 'https://example.com/app', interactiveElements: [], crossOriginFrames: ['https://example.com/widget'] };
+  await cdp.collectChildFrames({ tabId: 12 }, frameSnap);
+  assert.ok(frameSnap.interactiveElements.some((el) => el.frameId === 'sand'));
+  await cdp.endSession();
+  console.log('✓ Visible overflow, shadow refs, settle, and nested frames verified.');
+}
+
 async function runAll() {
   console.log('========================================================');
   console.log('Running Complete End-to-End agy-browser-use Test Suite');
@@ -1053,6 +1355,7 @@ async function runAll() {
   await testBridgeAndBrainLogic();
   await testDebuggerSession();
   await testPageReading();
+  await testObservationGaps();
   testGifRecording();
   await testReplyDoesNotHang();
 
