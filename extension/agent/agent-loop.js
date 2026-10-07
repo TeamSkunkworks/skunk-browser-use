@@ -135,14 +135,18 @@ export class AgentLoop {
     }
   }
 
-  resume(detail) {
-    this.resumeDetail = detail || {};
-    this.isPaused = false;
+  resolvePendingResume() {
     if (this.resumeResolver) {
       const resolve = this.resumeResolver;
       this.resumeResolver = null;
       resolve();
     }
+  }
+
+  resume(detail) {
+    this.resumeDetail = detail || {};
+    this.isPaused = false;
+    this.resolvePendingResume();
   }
 
   stop() {
@@ -151,11 +155,7 @@ export class AgentLoop {
     this.isPaused = false;
     this.resumeDetail = null;
     this.abortController?.abort();
-    if (this.resumeResolver) {
-      const resolve = this.resumeResolver;
-      this.resumeResolver = null;
-      resolve();
-    }
+    this.resolvePendingResume();
   }
 
   async waitForUser() {
