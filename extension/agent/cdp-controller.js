@@ -78,7 +78,7 @@ export function buildClickScript(ref) {
       el.style.outline = origOutline;
       el.style.boxShadow = '';
     }, 600);
-    el.scrollIntoView({ block: "center", inline: "center" });
+    el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
     el.focus();
     const rect = el.getBoundingClientRect();
     return { ok: true, x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) };
@@ -120,7 +120,7 @@ export function buildResolveAndClickScript(ref, role, name) {
       }
     }
     if (!el) return { ok: false, reason: 'not_found' };
-    try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) {}
+    try { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); } catch (e) {}
     highlight(el);
     const rect = el.getBoundingClientRect();
     const localX = rect.x + rect.width / 2;
@@ -161,7 +161,7 @@ export function buildFocusAndSelectScript(ref) {
       el.style.outline = origOutline;
       el.style.boxShadow = '';
     }, 700);
-    try { el.scrollIntoView({ block: "center", inline: "center" }); } catch (e) {}
+    try { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); } catch (e) {}
     el.focus();
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
       if (typeof el.select === 'function') el.select();
@@ -214,7 +214,7 @@ export function buildFormInputScript(ref, text, option, checked) {
     const text = ${textJson};
     const option = ${optionJson};
     const checked = ${checkedJson};
-    try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) {}
+    try { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); } catch (e) {}
     try { el.focus(); } catch (e) {}
     const type = (el.getAttribute('type') || '').toLowerCase();
     if (type === 'checkbox' || type === 'radio') {
@@ -270,7 +270,7 @@ export function buildFindScript(query) {
     for (const el of acc) {
       const blob = (((el.getAttribute && el.getAttribute('aria-label')) || '') + ' ' + (el.innerText || el.textContent || el.value || '')).toLowerCase();
       if (!blob.includes(needle)) continue;
-      try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) {}
+      try { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); } catch (e) {}
       const refAttr = el.getAttribute && el.getAttribute('data-agy-ref');
       return { ok: true, ref: refAttr ? Number(refAttr) : null, text: String(el.innerText || el.textContent || '').trim().slice(0, 80) };
     }
@@ -422,7 +422,10 @@ export function buildReadTextScript(ref) {
       ${findRefSource(cleanRef)}
       const el = findRef();
       if (!el) return { ok: false, reason: 'not_found' };
-      const text = el.innerText || el.textContent || '';
+      const tag = String(el.tagName || '').toUpperCase();
+      const text = (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT')
+        ? (el.value == null ? '' : String(el.value))
+        : (el.innerText || el.textContent || '');
       return { ok: true, text: String(text), source: 'ref ${cleanRef}' };
     })()`;
   }
@@ -759,7 +762,7 @@ export function buildHoverScript(ref) {
     const origOutline = el.style.outline;
     el.style.outline = '3px solid #8b5cf6';
     setTimeout(() => { el.style.outline = origOutline; }, 600);
-    try { el.scrollIntoView({ block: "center", inline: "center" }); } catch (e) {}
+    try { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); } catch (e) {}
     const rect = el.getBoundingClientRect();
     const x = rect.x + rect.width / 2;
     const y = rect.y + rect.height / 2;
@@ -855,7 +858,7 @@ export function buildScrollRefScript(ref, deltaX, deltaY) {
       }
       node = node.parentElement;
     }
-    try { el.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch (e) {}
+    try { el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }); } catch (e) {}
     window.scrollBy({ top: dy, left: dx, behavior: 'auto' });
     return { ok: true, target: 'window' };
   })()`;
@@ -1243,13 +1246,28 @@ export class CdpController {
     const script = `(() => {
       const base = ${offset};
       let max = base;
-      document.querySelectorAll('[data-agy-ref]').forEach((el) => {
-        const n = Number(el.getAttribute('data-agy-ref'));
-        if (!n) return;
-        const next = n + base;
-        if (next > max) max = next;
-        el.setAttribute('data-agy-ref', String(next));
-      });
+      function visit(root, seen) {
+        if (!root || seen.has(root) || typeof root.querySelectorAll !== 'function') return;
+        seen.add(root);
+        let marked = [];
+        try { marked = Array.from(root.querySelectorAll('[data-agy-ref]')); } catch (e) {}
+        for (const el of marked) {
+          const n = Number(el.getAttribute('data-agy-ref'));
+          if (!n) continue;
+          const next = n + base;
+          if (next > max) max = next;
+          el.setAttribute('data-agy-ref', String(next));
+        }
+        let hosts = [];
+        try { hosts = Array.from(root.querySelectorAll('*')); } catch (e) {}
+        for (const host of hosts) if (host && host.shadowRoot) visit(host.shadowRoot, seen);
+        let frames = [];
+        try { frames = Array.from(root.querySelectorAll('iframe')); } catch (e) {}
+        for (const frame of frames) {
+          try { if (frame && frame.contentDocument) visit(frame.contentDocument, seen); } catch (e) {}
+        }
+      }
+      visit(document, new Set());
       return max;
     })()`;
     try {
@@ -1798,7 +1816,17 @@ export class CdpController {
       const focused = await this.evaluate(scoped.target, buildFocusAndSelectScript(ref), { userGesture: true, contextId: scoped.contextId });
       if (focused && focused.ok === false) return focused;
 
-      if (text) {
+      if (text === '') {
+        const cleared = await this.evaluate(scoped.target, buildCommitValueScript(ref, ''), { userGesture: true, contextId: scoped.contextId });
+        if (!cleared?.ok || cleared.value !== '') return { ok: false, reason: cleared?.reason || 'not_cleared' };
+        let current = null;
+        try {
+          current = await this.evaluate(scoped.target, buildReadValueScript(ref), { contextId: scoped.contextId });
+        } catch (_) {
+          return { ok: false, reason: 'not_cleared' };
+        }
+        if (current !== '') return { ok: false, reason: 'not_cleared' };
+      } else if (text) {
         await this.sendCommand(scoped.target, 'Input.insertText', { text });
         let current = '';
         try {

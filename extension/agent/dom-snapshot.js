@@ -394,9 +394,26 @@ export function getSnapshotScript() {
     walkRoot(document, 0, 0);
 
     const roots = [];
-    try {
-      document.querySelectorAll('[data-agy-ref]').forEach((el) => el.removeAttribute('data-agy-ref'));
-    } catch (e) {}
+    function clearAgyRefs(root, seen) {
+      if (!root || seen.has(root) || typeof root.querySelectorAll !== 'function') return;
+      seen.add(root);
+      try {
+        root.querySelectorAll('[data-agy-ref]').forEach((el) => el.removeAttribute('data-agy-ref'));
+      } catch (e) {}
+      let hosts = [];
+      try { hosts = Array.from(root.querySelectorAll('*')); } catch (e) {}
+      for (const host of hosts) {
+        if (host && host.shadowRoot) clearAgyRefs(host.shadowRoot, seen);
+      }
+      let frames = [];
+      try { frames = Array.from(root.querySelectorAll('iframe')); } catch (e) {}
+      for (const frame of frames) {
+        try {
+          if (frame && frame.contentDocument) clearAgyRefs(frame.contentDocument, seen);
+        } catch (e) {}
+      }
+    }
+    clearAgyRefs(document, new Set());
 
     const collected = visibleBucket.concat(belowBucket);
     const interactiveList = [];
