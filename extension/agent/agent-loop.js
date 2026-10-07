@@ -332,18 +332,23 @@ export class AgentLoop {
         const modelReason = [action.reason, bridgeResponse.reasoning].filter(Boolean).join('\n');
 
         if (actionType === 'done') {
+          const finalAnswer = (action.message || action.answer || action.text || action.result || '').trim()
+            || action.reason
+            || '목표를 성공적으로 완수했습니다.';
           this.onStepLog({
             step: this.currentStep,
             url: snapshot.url,
             action: 'done',
-            reason: modelReason || action.message || '목표 달성 완료',
+            message: finalAnswer,
+            reason: finalAnswer,
+            thought: modelReason || action.reason || '',
             badge: 'done',
             status: '완료',
             screenshot: snapshot.screenshot,
           });
           this.onStatusChange({ status: 'done', text: '목표 달성 완료' });
           this.stop();
-          return { success: true, message: action.message || action.reason };
+          return { success: true, message: finalAnswer };
         }
 
         if (actionType === 'ask_user') {

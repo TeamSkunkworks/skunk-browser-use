@@ -166,7 +166,7 @@ export const ACTION_SCHEMA = {
       type: 'string',
       enum: ['snapshot', 'click', 'click_at', 'double_click', 'right_click', 'drag', 'type', 'form_input', 'upload', 'scroll', 'press_key', 'hover', 'navigate', 'find', 'list_tabs', 'switch_tab', 'new_tab', 'close_tab', 'javascript', 'read_console', 'read_network', 'dialog', 'read', 'wait', 'history', 'find_search', 'list_tools', 'call_tool', 'done'],
     },
-    reason: { type: 'string' },
+    reason: { type: 'string', description: 'Brief internal rationale for choosing this action' },
     ref: { type: 'integer' },
     text: { type: 'string' },
     url: { type: 'string' },
@@ -175,7 +175,7 @@ export const ACTION_SCHEMA = {
     modifiers: { type: 'array', items: { type: 'string' } },
     direction: { type: 'string', enum: ['down', 'up', 'left', 'right'] },
     amount: { type: 'integer' },
-    message: { type: 'string' },
+    message: { type: 'string', description: 'User-facing answer, summary, or completion message when action is done' },
     question: { type: 'string' },
     x: { type: 'integer' },
     y: { type: 'integer' },
@@ -404,7 +404,7 @@ function normalizeAction(parsed) {
     if (parsed.length === 1) {
       parsed = parsed[0];
     } else {
-      throw new Error(`Received multiple actions (${parsed.length} in array). Only ONE action is permitted per step.`);
+      throw new Error(`Action must be a single JSON object, but received multiple actions (${parsed.length} in array). Only ONE action is permitted per step.`);
     }
   }
 
@@ -437,9 +437,17 @@ function normalizeAction(parsed) {
   // Normalize action name
   parsed.action = actionName;
 
-  // Provide default reason if missing
+  if (actionName === 'done') {
+    if (!parsed.message) {
+      if (parsed.answer) parsed.message = parsed.answer;
+      else if (parsed.text) parsed.message = parsed.text;
+      else if (parsed.result) parsed.message = parsed.result;
+      else if (parsed.summary) parsed.message = parsed.summary;
+    }
+  }
+
   if (!parsed.reason) {
-    parsed.reason = `Perform ${actionName}`;
+    parsed.reason = parsed.message || `Perform ${actionName}`;
   }
 
   return parsed;
@@ -522,7 +530,7 @@ Allowed actions:
 - dialog { accept, text? } answers an open alert, confirm, or prompt. text is the prompt value.
 - done { message }
 Rules:
-- Output exactly one action. A reading task is done immediately, with the answer in done.message.
+- Output exactly one action. When reading, answering questions, or summarizing, complete immediately with done and put the entire final answer or summary in done.message in the user's language. Never leave done.message empty.
 - Keep going until the goal is done. Decide the next step yourself.
 - You may open chrome:// and extension pages, submit forms, press Enter, type passwords, pay, delete, upload, download, send mail, and close tabs when the goal needs it.
 - When a JavaScript dialog is open, answer it with dialog before any other action. accept true continues, accept false cancels.
@@ -539,6 +547,7 @@ export function buildSessionPreamble({ goal, threadContext }) {
 Goal: "${goal}"
 
 ${ACTION_RULES}
+When answering questions or providing summaries about the page, deliver the complete answer in the "message" field of the "done" action in the language used in the Goal.
 `;
   if (threadContext && threadContext.length > 0) {
     prompt += `\nPrevious turns in this conversation:\n`;

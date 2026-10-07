@@ -357,9 +357,10 @@ async function handleUserSubmit(promptText) {
     const reply = describeRunResult(result);
     threadTurns.push({ goal, result: reply.text });
     if (threadTurns.length > 8) threadTurns.shift();
-    if (!turn.isComplete) {
-      if (reply.ok) renderInThreadDone(reply.text, turn);
-      else renderInThreadError(reply.text, turn);
+    if (reply.ok) {
+      renderInThreadDone(reply.text, turn);
+    } else {
+      renderInThreadError(reply.text, turn);
     }
   } catch (err) {
     renderInThreadError(err.message, turn);
@@ -526,26 +527,27 @@ function handleStepLog(entry, turn) {
   if (!turn) return;
   attachStepShot(turn, entry);
 
-  // Update status badge
-  if (entry.badge === 'done') {
-    turn.statusBadge.classList.remove('pulsing');
-    turn.statusBadge.textContent = 'Completed';
-    renderInThreadDone(entry.reason || '작업 완료', turn);
-    return;
-  }
-
-  turn.statusBadge.textContent = `Step ${entry.step}: ${entry.status}`;
-  if (stepMetaText) {
-    stepMetaText.textContent = `Step ${entry.step}`;
-  }
-  if (entry.reason) {
-    const line = `[Step ${entry.step}] ${entry.reason}`;
+  const thoughtText = entry.thought || (entry.badge !== 'done' ? entry.reason : '');
+  if (thoughtText) {
+    const line = `[Step ${entry.step}] ${thoughtText}`;
     if (turn.thoughtBody.dataset.filled === '1') {
       turn.thoughtBody.textContent += `\n${line}`;
     } else {
       turn.thoughtBody.textContent = line;
       turn.thoughtBody.dataset.filled = '1';
     }
+  }
+
+  if (entry.badge === 'done') {
+    turn.statusBadge.classList.remove('pulsing');
+    turn.statusBadge.textContent = 'Completed';
+    renderInThreadDone(entry.message || entry.reason || '작업 완료', turn);
+    return;
+  }
+
+  turn.statusBadge.textContent = `Step ${entry.step}: ${entry.status}`;
+  if (stepMetaText) {
+    stepMetaText.textContent = `Step ${entry.step}`;
   }
 
   // Add action item to timeline
@@ -689,6 +691,13 @@ function showSubmitRefusal(goal, message, options) {
 }
 
 function renderInThreadDone(message, turn) {
+  if (turn.doneCard) {
+    const textEl = turn.doneCard.querySelector('.task-done-message') || turn.doneCard.querySelector('p');
+    if (textEl && message && message !== '작업 완료') {
+      textEl.textContent = message;
+    }
+    return;
+  }
   if (turn.isComplete) return;
   turn.isComplete = true;
 
@@ -696,7 +705,7 @@ function renderInThreadDone(message, turn) {
   card.className = 'inthread-card task-done';
   card.innerHTML = `
     <div class="inthread-card-title">🎉 작업 완료 (Task Completed)</div>
-    <p>${escapeHtml(message)}</p>
+    <div class="task-done-message">${escapeHtml(message)}</div>
     <div class="inthread-actions" style="margin-top: 6px;">
       <button class="btn btn-sm btn-secondary btn-save-prompt-shortcut">⭐ 이 프롬프트 단축키로 저장</button>
     </div>
@@ -714,6 +723,7 @@ function renderInThreadDone(message, turn) {
       }
     };
   }
+  turn.doneCard = card;
   turn.cardsContainer.appendChild(card);
   scrollChatToBottom();
 }
