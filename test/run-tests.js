@@ -4,7 +4,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import WebSocket from 'ws';
 
-import { startBridge, getOrCreateSharedToken } from '../bridge/server.js';
+import { startBridge, getOrCreateSharedToken, closeAllSessions, rememberSession } from '../bridge/server.js';
 import { checkAgyStatus, extractAndValidateAction, buildPrompt, buildObservation, buildSessionPreamble, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent } from '../bridge/agy-client.js';
 import { DomainManager } from '../extension/agent/domain-manager.js';
 import { BoundaryGuard, elementAtPoint } from '../extension/agent/boundary-guard.js';
@@ -16,6 +16,7 @@ import { sliceRead } from '../extension/agent/page-tools.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
 import { shouldPauseForLogin, nextRepeatState, describeRunResult } from '../extension/agent/agent-loop.js';
 import { BridgeClient } from '../extension/bridge-client.js';
+import { AgySession } from '../bridge/agy-session.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1924,6 +1925,26 @@ async function testInstantScrollBeforeClick() {
   assert.strictEqual(foundEl._scroll.block, 'center');
   console.log('✓ Smooth-scroll pages click the ref center after an instant scroll.');
 }
+async function testBridgeShutdownClosesSessions() {
+  console.log('\n[TEST] Bridge shutdown closes agy children...');
+  const session = new AgySession({ goal: '요약' });
+  let killed = false;
+  session.proc = {
+    stdin: { end() {} },
+    kill() { killed = true; },
+  };
+  const other = { closed: false, async close() { this.closed = true; } };
+  rememberSession({ id: 'agy' }, session);
+  rememberSession({ id: 'other' }, other);
+  await closeAllSessions();
+  assert.strictEqual(killed, true, 'agy child must be killed');
+  assert.strictEqual(session.proc, null);
+  assert.strictEqual(other.closed, true, 'every tracked session closes');
+  await closeAllSessions();
+  assert.strictEqual(killed, true);
+  console.log('✓ Bridge shutdown closes every session and kills the agy child.');
+}
+
 
 
 async function runAll() {
@@ -1944,6 +1965,7 @@ async function runAll() {
   await testNestedRefCleanup();
   await testEmptyTypeClearsValue();
   await testInstantScrollBeforeClick();
+  await testBridgeShutdownClosesSessions();
   testGifRecording();
   testFindPrefersInnerRef();
   await testReplyDoesNotHang();
