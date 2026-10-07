@@ -8,6 +8,8 @@
  * - Denied domains and boundary actions halt the scheduled run
  */
 
+let sharedWriteChain = Promise.resolve();
+
 export class SchedulerManager {
   /**
    * Retrieves all saved shortcuts from storage
@@ -17,9 +19,9 @@ export class SchedulerManager {
     if (typeof locks?.request === 'function') {
       return locks.request('agy-saved-shortcuts', task);
     }
-    const prev = this._writeChain || Promise.resolve();
+    const prev = sharedWriteChain;
     const run = prev.then(task, task);
-    this._writeChain = run.then(() => {}, () => {});
+    sharedWriteChain = run.then(() => {}, () => {});
     return run;
   }
 
