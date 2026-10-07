@@ -16,6 +16,7 @@ import { sliceRead } from '../extension/agent/page-tools.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
 import { shouldPauseForLogin, nextRepeatState, describeRunResult } from '../extension/agent/agent-loop.js';
 import { BridgeClient } from '../extension/bridge-client.js';
+import { slashQuery } from '../extension/slash-query.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1924,6 +1925,18 @@ async function testInstantScrollBeforeClick() {
   assert.strictEqual(foundEl._scroll.block, 'center');
   console.log('✓ Smooth-scroll pages click the ref center after an instant scroll.');
 }
+function testComposingHangulKeepsSlashQuery() {
+  console.log('\n[TEST] Composing Hangul keeps the slash popup open...');
+  assert.strictEqual(slashQuery('/news', 5), '/news');
+  assert.strictEqual(slashQuery('/뉴스', 3), '/뉴스');
+  assert.strictEqual(slashQuery('/ㄴ', 2), '/ㄴ');
+  assert.strictEqual(slashQuery('/ㄱㅏ', 3), '/ㄱㅏ');
+  assert.strictEqual(slashQuery('할 일 /ㅇ', 6), '/ㅇ');
+  assert.strictEqual(slashQuery('/news!', 6), null);
+  assert.strictEqual(slashQuery('price/item', 10), null);
+  console.log('✓ A slash token stays open while Hangul is composing.');
+}
+
 
 
 async function runAll() {
@@ -1944,6 +1957,7 @@ async function runAll() {
   await testNestedRefCleanup();
   await testEmptyTypeClearsValue();
   await testInstantScrollBeforeClick();
+  testComposingHangulKeepsSlashQuery();
   testGifRecording();
   testFindPrefersInnerRef();
   await testReplyDoesNotHang();
