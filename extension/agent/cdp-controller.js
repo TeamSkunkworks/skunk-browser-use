@@ -422,7 +422,10 @@ export function buildReadTextScript(ref) {
       ${findRefSource(cleanRef)}
       const el = findRef();
       if (!el) return { ok: false, reason: 'not_found' };
-      const text = el.innerText || el.textContent || '';
+      const tag = String(el.tagName || '').toUpperCase();
+      const text = (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT')
+        ? (el.value == null ? '' : String(el.value))
+        : (el.innerText || el.textContent || '');
       return { ok: true, text: String(text), source: 'ref ${cleanRef}' };
     })()`;
   }
