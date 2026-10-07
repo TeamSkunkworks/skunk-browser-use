@@ -1342,6 +1342,111 @@ async function testObservationGaps() {
   console.log('✓ Visible overflow, shadow refs, settle, and nested frames verified.');
 }
 
+async function testInstantScrollBeforeClick() {
+  console.log('\n[TEST] Instant scroll before click coordinates...');
+  function pointed(ref, moved) {
+    const el = {
+      style: {},
+      tagName: 'BUTTON',
+      innerText: 'Price',
+      textContent: 'Price',
+      value: '',
+      ownerDocument: null,
+      _instant: false,
+      _scroll: null,
+      getAttribute(name) {
+        if (name === 'data-agy-ref') return String(ref);
+        if (name === 'aria-label') return '';
+        return null;
+      },
+      scrollIntoView(opts) {
+        this._scroll = opts;
+        this._instant = Boolean(opts && opts.behavior === 'instant');
+      },
+      getBoundingClientRect() {
+        if (this._instant) return moved;
+        return { x: 0, y: 0, width: moved.width, height: moved.height };
+      },
+      focus() {},
+      contains(node) { return node === el; },
+      dispatchEvent() {},
+    };
+    return el;
+  }
+
+  const target = pointed(4, { x: 100, y: 200, width: 20, height: 10 });
+  const covered = { contains() { return false; } };
+  const doc = {
+    querySelector(sel) { return String(sel).includes('4') ? target : null; },
+    querySelectorAll() { return []; },
+    elementFromPoint(x, y) { return x === 110 && y === 205 ? target : covered; },
+  };
+  target.ownerDocument = doc;
+  const hit = new Function('document', 'window', `return ${buildResolveAndClickScript(4, 'button', 'Price')}`)(doc, {});
+  assert.strictEqual(hit.ok, true, 'instant scroll lands on the ref center');
+  assert.strictEqual(hit.x, 110);
+  assert.strictEqual(hit.y, 205);
+  assert.strictEqual(target._scroll.behavior, 'instant');
+  assert.strictEqual(target._scroll.block, 'center');
+
+  const clickTarget = pointed(1, { x: 40, y: 60, width: 10, height: 10 });
+  const clickDoc = {
+    querySelector(sel) { return String(sel).includes('1') ? clickTarget : null; },
+    querySelectorAll() { return []; },
+  };
+  clickTarget.ownerDocument = clickDoc;
+  const clicked = new Function('document', `return ${buildClickScript(1)}`)(clickDoc);
+  assert.strictEqual(clicked.ok, true);
+  assert.strictEqual(clicked.x, 45);
+  assert.strictEqual(clicked.y, 65);
+
+  const hoverTarget = pointed(2, { x: 8, y: 12, width: 4, height: 6 });
+  const hoverDoc = {
+    querySelector(sel) { return String(sel).includes('2') ? hoverTarget : null; },
+    querySelectorAll() { return []; },
+  };
+  hoverTarget.ownerDocument = hoverDoc;
+  const previousMouseEvent = globalThis.MouseEvent;
+  globalThis.MouseEvent = function MouseEvent() {};
+  let hovered;
+  try {
+    hovered = new Function('document', `return ${buildHoverScript(2)}`)(hoverDoc);
+  } finally {
+    if (previousMouseEvent) globalThis.MouseEvent = previousMouseEvent;
+    else delete globalThis.MouseEvent;
+  }
+  assert.strictEqual(hovered.ok, true);
+  assert.strictEqual(hovered.x, 10);
+  assert.strictEqual(hovered.y, 15);
+
+  const foundEl = {
+    innerText: 'Price list',
+    textContent: 'Price list',
+    value: '',
+    _scroll: null,
+    getAttribute(name) {
+      if (name === 'aria-label') return '';
+      if (name === 'data-agy-ref') return '8';
+      return null;
+    },
+    scrollIntoView(opts) { this._scroll = opts; },
+  };
+  const findDoc = {
+    querySelectorAll(sel) {
+      const query = String(sel);
+      if (query === '*' || query === 'iframe') return [];
+      return [foundEl];
+    },
+  };
+  const found = new Function('document', `return ${buildFindScript('price')}`)(findDoc);
+  assert.strictEqual(found.ok, true);
+  assert.strictEqual(found.ref, 8);
+  assert.strictEqual(foundEl._scroll.behavior, 'instant');
+  assert.strictEqual(foundEl._scroll.block, 'center');
+  console.log('✓ Smooth-scroll pages click the ref center after an instant scroll.');
+}
+
+
 async function runAll() {
   console.log('========================================================');
   console.log('Running Complete End-to-End agy-browser-use Test Suite');
@@ -1356,6 +1461,7 @@ async function runAll() {
   await testDebuggerSession();
   await testPageReading();
   await testObservationGaps();
+  await testInstantScrollBeforeClick();
   testGifRecording();
   await testReplyDoesNotHang();
 
