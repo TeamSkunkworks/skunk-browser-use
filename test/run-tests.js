@@ -3472,6 +3472,45 @@ async function testScheduledRunLockPreventsConcurrentExecution() {
   console.log('✓ Concurrent broadcast runs are rejected by the lock so only one panel executes.');
 }
 
+function testPickDefaultModelUnit() {
+  console.log('\n[TEST] pickDefaultModel selects preferred model, fallback pattern, or empty string...');
+
+  // Non-array and empty array inputs
+  assert.strictEqual(pickDefaultModel(null), '');
+  assert.strictEqual(pickDefaultModel(undefined), '');
+  assert.strictEqual(pickDefaultModel(123), '');
+  assert.strictEqual(pickDefaultModel({ key: 'value' }), '');
+  assert.strictEqual(pickDefaultModel('gemini-3.8-flash-low'), '');
+  assert.strictEqual(pickDefaultModel([]), '');
+
+  // Preferred model selection priority
+  assert.strictEqual(
+    pickDefaultModel(['gemini-3.7-flash-low', 'gemini-3.8-flash-low']),
+    'gemini-3.8-flash-low'
+  );
+  assert.strictEqual(
+    pickDefaultModel(['gemini-3.6-flash-low', 'gemini-3.7-flash-low']),
+    'gemini-3.7-flash-low'
+  );
+  assert.strictEqual(
+    pickDefaultModel(['gemini-3.8-flash-medium', 'gemini-3.6-flash-low']),
+    'gemini-3.6-flash-low'
+  );
+
+  // Fallback matching using regex /-flash-low$/
+  assert.strictEqual(
+    pickDefaultModel(['claude-sonnet-5-5-medium', 'gemini-3.5-flash-low']),
+    'gemini-3.5-flash-low'
+  );
+
+  // No preferred model and no fallback match
+  assert.strictEqual(
+    pickDefaultModel(['claude-sonnet-5-5-medium', 'gpt-4o']),
+    ''
+  );
+
+  console.log('✓ pickDefaultModel selection logic verified.');
+}
 
 
 async function runAll() {
@@ -3523,6 +3562,7 @@ async function runAll() {
   await testScheduledRunRefusalDoesNotAdvanceLastRunKey();
   await testScheduledRunOnlyExecutedOnceWithMultiplePanels();
   await testScheduledRunLockPreventsConcurrentExecution();
+  testPickDefaultModelUnit();
 
   console.log('\n========================================================');
   console.log('🎉 ALL TESTS PASSED SUCCESSFULLY! ALL REQUIREMENTS VERIFIED.');
