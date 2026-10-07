@@ -10,6 +10,17 @@
 
 let sharedWriteChain = Promise.resolve();
 
+const pad2 = (n) => String(n).padStart(2, '0');
+
+function dateKey(date) {
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+}
+
+function weeklyPeriodKey(now, targetDay) {
+  const scheduled = new Date(now.getFullYear(), now.getMonth(), now.getDate() - now.getDay() + targetDay);
+  return dateKey(scheduled);
+}
+
 export class SchedulerManager {
   /**
    * Retrieves all saved shortcuts from storage
@@ -80,7 +91,7 @@ export class SchedulerManager {
           currentDayOfWeek > targetDay ||
           (currentDayOfWeek === targetDay && currentTimeStr >= (sched.time || '00:00'))
         ) {
-          sched.lastRunKey = todayDateKey;
+          sched.lastRunKey = weeklyPeriodKey(now, targetDay);
         }
       } else if (currentTimeStr >= (sched.time || '00:00')) {
         sched.lastRunKey = todayDateKey;
@@ -160,24 +171,22 @@ export class SchedulerManager {
       const sched = item.schedule;
       if (!sched || !sched.enabled) continue;
 
-      // Catch-up safe check: due if scheduled time has arrived and hasn't run yet in this period
       const isPastOrAtTime = currentTimeStr >= (sched.time || '00:00');
-      if (!isPastOrAtTime) continue;
       if (sched.type === 'daily') {
-        // Daily: run if not run today
-        if (sched.lastRunKey !== todayDateKey) {
+        if (isPastOrAtTime && sched.lastRunKey !== todayDateKey) {
           due.push(item);
         }
       } else if (sched.type === 'weekly') {
-        // Weekly: dayOfWeek must match and not run today
-        const targetDay = typeof sched.dayOfWeek === 'number' ? sched.dayOfWeek : 1; // default Monday
-        if (currentDayOfWeek === targetDay && sched.lastRunKey !== todayDateKey) {
+        const targetDay = typeof sched.dayOfWeek === 'number' ? sched.dayOfWeek : 1;
+        const reached = currentDayOfWeek > targetDay || (currentDayOfWeek === targetDay && isPastOrAtTime);
+        if (reached && sched.lastRunKey !== weeklyPeriodKey(now, targetDay)) {
           due.push(item);
         }
       } else if (sched.type === 'monthly') {
         const targetDate = typeof sched.dayOfMonth === 'number' ? sched.dayOfMonth : 1;
         const effectiveTargetDay = Math.max(1, Math.min(targetDate, lastDayOfMonth));
-        if (currentDayOfMonth === effectiveTargetDay && sched.lastRunKey !== thisMonthKey) {
+        const reached = currentDayOfMonth > effectiveTargetDay || (currentDayOfMonth === effectiveTargetDay && isPastOrAtTime);
+        if (reached && sched.lastRunKey !== thisMonthKey) {
           due.push(item);
         }
       }
@@ -200,8 +209,11 @@ export class SchedulerManager {
 
     if (item.schedule.type === 'monthly') {
       item.schedule.lastRunKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    } else if (item.schedule.type === 'weekly') {
+      const targetDay = typeof item.schedule.dayOfWeek === 'number' ? item.schedule.dayOfWeek : 1;
+      item.schedule.lastRunKey = weeklyPeriodKey(now, targetDay);
     } else {
-      item.schedule.lastRunKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      item.schedule.lastRunKey = dateKey(now);
     }
     item.schedule.lastRunTimestamp = Date.now();
 
