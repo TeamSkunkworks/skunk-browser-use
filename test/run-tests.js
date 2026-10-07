@@ -1106,7 +1106,7 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
   assert.ok(!maskToken(token).includes(token));
   await new Promise((resolve) => {
     const queryWs = new WebSocket(`ws://127.0.0.1:${port}/?token=${token}`);
-    queryWs.on('error', resolve);
+    queryWs.on('error', () => resolve());
     queryWs.on('open', () => assert.fail('Query-string token must not authenticate'));
   });
 
@@ -3294,7 +3294,7 @@ async function testOverlappingMessagesAreSerialized() {
   console.log('\n[TEST] Overlapping bridge messages are serialized per connection...');
   const port = 8797;
   const bridge = await startBridge(port);
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/?token=${bridge.token}`);
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/`, wsAuth(bridge.token));
   await new Promise((resolve) => ws.on('open', resolve));
   const serverWs = [...wss.clients].at(-1);
   const results = new Map();
