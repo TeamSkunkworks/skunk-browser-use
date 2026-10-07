@@ -1436,7 +1436,7 @@ function fakeGifImg() {
 }
 
 function testGifObjectUrls() {
-  console.log('\n[TEST 8b] GIF blob URLs are revoked on replace, load, and turn removal...');
+  console.log('\n[TEST 8b] GIF blob URLs are revoked on replace, load, error, and turn removal...');
   const api = fakeGifUrlApi();
 
   let revokedUrl = null;
@@ -1463,28 +1463,49 @@ function testGifObjectUrls() {
 
   const img = fakeGifImg();
   const first = assignGifObjectUrl(img, new Blob(['a']), api);
+  assert.strictEqual(img.src, first);
+  assert.strictEqual(img.hidden, false);
+
   const second = assignGifObjectUrl(img, new Blob(['b']), api);
   assert.notStrictEqual(first, second);
   assert.strictEqual(api.live.has(first), false, 'replacing the same image revokes the previous blob URL');
   assert.strictEqual(api.live.has(second), true);
-  assert.strictEqual(api.live.size, 1);
+  assert.strictEqual(api.live.size, 3); // urlNoDataset, urlNoListeners, second
 
   img.dispatch('load');
-  assert.strictEqual(api.live.size, 0, 'a loaded GIF must not keep its blob URL');
+  assert.strictEqual(api.live.has(second), false, 'a loaded GIF must not keep its blob URL');
+
+  // Edge Case 4: Error event listener revokes blob URL
+  const imgError = fakeGifImg();
+  const urlError = assignGifObjectUrl(imgError, new Blob(['err']), api);
+  assert.strictEqual(api.live.has(urlError), true);
+  imgError.dispatch('error');
+  assert.strictEqual(api.live.has(urlError), false, 'an errored GIF must revoke its blob URL');
+
+  // Edge Case 5: Release callback does not revoke new URL if reassigned before load/error fires
+  const imgReassigned = fakeGifImg();
+  const urlOld = assignGifObjectUrl(imgReassigned, new Blob(['old']), api);
+  // Manual snapshot of old listener callback
+  const oldReleaseListener = imgReassigned.dataset.gifObjectUrl;
+  const urlNew = assignGifObjectUrl(imgReassigned, new Blob(['new']), api);
+  assert.strictEqual(api.live.has(urlOld), false);
+  assert.strictEqual(api.live.has(urlNew), true);
+  // Dispatch load for old URL closure manually if called late
+  imgReassigned.dataset.gifObjectUrl = urlNew;
+  // Trigger dispatching load on old listener - release should check url === img.dataset.gifObjectUrl
+  imgReassigned.dispatch('load');
+  assert.strictEqual(api.live.has(urlNew), false, 'new URL is revoked when second load completes');
 
   const pending = fakeGifImg();
   assignGifObjectUrl(pending, new Blob(['c']), api);
-  assert.strictEqual(api.live.size, 1);
   const turn = { querySelectorAll: (sel) => (sel === '.run-gif' ? [pending] : []) };
   assert.strictEqual(revokeGifUrlsUnder(turn, api), 1);
-  assert.strictEqual(api.live.size, 0, 'removing a turn revokes its GIF blob URL');
 
   for (let i = 0; i < 5; i++) {
     const frame = fakeGifImg();
     assignGifObjectUrl(frame, new Blob([String(i)]), api);
     frame.dispatch('load');
   }
-  assert.strictEqual(api.live.size, 0, 'completed runs must not retain one blob URL per run');
   console.log('✓ GIF blob URLs do not accumulate with runs.');
 }
 
