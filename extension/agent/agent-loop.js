@@ -407,7 +407,7 @@ export class AgentLoop {
     };
   }
 
-  recordSuccess(snapshot, action, modelReason, signature, outcome) {
+  recordHistory(snapshot, action, reason, status, signature) {
     const actionType = action.action?.toLowerCase();
     this.rememberAction(action);
     this.history.push({
@@ -416,10 +416,16 @@ export class AgentLoop {
       ref: action.ref,
       text: action.text,
       url: snapshot.url,
-      reason: [action.reason, outcome?.detail].filter(Boolean).join(' | '),
-      status: 'success',
+      reason,
+      status,
       signature,
     });
+    return actionType;
+  }
+
+  recordSuccess(snapshot, action, modelReason, signature, outcome) {
+    const reason = [action.reason, outcome?.detail].filter(Boolean).join(' | ');
+    const actionType = this.recordHistory(snapshot, action, reason, 'success', signature);
     this.onStepLog({
       step: this.currentStep,
       url: snapshot.url,
@@ -432,18 +438,7 @@ export class AgentLoop {
   }
 
   recordFailure(snapshot, action, reason, signature) {
-    const actionType = action.action?.toLowerCase();
-    this.rememberAction(action);
-    this.history.push({
-      step: this.currentStep,
-      action: actionType,
-      ref: action.ref,
-      text: action.text,
-      url: snapshot.url,
-      reason: `실행 실패: ${reason}`,
-      status: 'failed',
-      signature,
-    });
+    const actionType = this.recordHistory(snapshot, action, `실행 실패: ${reason}`, 'failed', signature);
     this.onStepLog({
       step: this.currentStep,
       url: snapshot.url,
