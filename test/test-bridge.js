@@ -169,6 +169,11 @@ async function runTests() {
   assert.strictEqual(query2Res.aborted, true);
   assert.ok(query3Res, 'Query 3 response should be received');
 
+  concurrentWs.send(JSON.stringify({ type: 'ping' }));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const pingRes = receivedMsgs.find((m) => m.type === 'pong');
+  assert.ok(pingRes, 'Ping response should be received');
+
   concurrentWs.close();
   ws.close();
   bridge.server.close();

@@ -230,6 +230,23 @@ wss.on('connection', (ws, req) => {
       return ws.send(JSON.stringify({ type: 'error', error: 'Invalid JSON message' }));
     }
 
+    if (msg.type === 'auth') {
+      if (msg.token === SHARED_TOKEN) {
+        ws.isAuthenticated = true;
+        return ws.send(JSON.stringify({ type: 'auth_ok' }));
+      }
+      ws.send(JSON.stringify({ type: 'error', error: 'Invalid secret token' }));
+      return ws.close(4401, 'Unauthorized');
+    }
+
+    if (!ws.isAuthenticated) {
+      return ws.send(JSON.stringify({ type: 'error', error: 'Unauthorized: authenticate first' }));
+    }
+
+    if (msg.type === 'ping') {
+      return ws.send(JSON.stringify({ type: 'pong', timestamp: Date.now() }));
+    }
+
     let queryAbortCtrl = null;
     if (msg.type === 'stop' || msg.type === 'query_action') {
       const currentAbort = activeQueries.get(ws);
@@ -245,25 +262,6 @@ wss.on('connection', (ws, req) => {
     }
 
     enqueueMessage(ws, async () => {
-      // Handle authentication message
-      if (msg.type === 'auth') {
-        if (msg.token === SHARED_TOKEN) {
-          ws.isAuthenticated = true;
-          return ws.send(JSON.stringify({ type: 'auth_ok' }));
-        }
-        ws.send(JSON.stringify({ type: 'error', error: 'Invalid secret token' }));
-        return ws.close(4401, 'Unauthorized');
-      }
-
-      // Reject non-authenticated requests
-      if (!ws.isAuthenticated) {
-        return ws.send(JSON.stringify({ type: 'error', error: 'Unauthorized: authenticate first' }));
-      }
-
-      // Handle Ping
-      if (msg.type === 'ping') {
-        return ws.send(JSON.stringify({ type: 'pong', timestamp: Date.now() }));
-      }
 
       // Handle agy status check
       if (msg.type === 'check_status') {
