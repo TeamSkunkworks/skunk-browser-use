@@ -461,6 +461,41 @@ async function testSchedulerAndShortcuts() {
 
   console.log('✓ Shortcuts & Scheduling verified.');
 }
+async function testResaveKeepsLastRunKey() {
+  console.log('\n[TEST] Resaving a shortcut keeps the run already recorded today...');
+  globalThis.chrome.storage.local.clear();
+  const scheduler = new SchedulerManager();
+  const morning = new Date(2026, 9, 6, 8, 0, 0);
+  await scheduler.saveShortcut({
+    id: 'sc_news',
+    command: '/news',
+    title: '뉴스',
+    prompt: '요약',
+    schedule: {
+      enabled: true,
+      type: 'daily',
+      time: '09:00',
+      lastRunKey: '2026-10-06',
+      lastRunTimestamp: 111,
+    },
+  }, morning);
+  await scheduler.saveShortcut({
+    command: '/news',
+    title: '뉴스 수정',
+    prompt: '다시 요약',
+    schedule: { enabled: true, type: 'daily', time: '09:00' },
+  }, morning);
+  const saved = await scheduler.getShortcuts();
+  assert.strictEqual(saved.length, 1);
+  assert.strictEqual(saved[0].schedule.lastRunKey, '2026-10-06');
+  assert.strictEqual(saved[0].schedule.lastRunTimestamp, 111);
+  assert.strictEqual(saved[0].prompt, '다시 요약');
+  const later = new Date(2026, 9, 6, 10, 0, 0);
+  const due = await scheduler.checkDueSchedules(later);
+  assert.strictEqual(due.some((item) => item.command === '/news'), false);
+  console.log('✓ Updating a shortcut does not make today due again.');
+}
+
 
 async function testBridgeAndBrainLogic() {
   console.log('\n[TEST 6] Bridge Server & Action Validation...');
@@ -2345,6 +2380,7 @@ async function runAll() {
   await testBoundaryGuard();
   await testSensitiveDataMasking();
   await testSchedulerAndShortcuts();
+  await testResaveKeepsLastRunKey();
   await testBridgeAndBrainLogic();
   await testDebuggerSession();
   await testPageReading();
