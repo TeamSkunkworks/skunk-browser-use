@@ -9,6 +9,7 @@ import { assignGifObjectUrl, revokeGifUrlsUnder } from './gif-object-url.js';
 import { createSubmitGate } from './submit-gate.js';
 import { slashQuery } from './slash-query.js';
 import { headerTabId } from './header-tab.js';
+import { createScheduledRunner } from './scheduled-runner.js';
 
 // Top Nav
 const globalStatusDot = document.getElementById('globalStatusDot');
@@ -85,6 +86,9 @@ const bridgeClient = new BridgeClient();
 let currentTab = null;
 let currentAgentLoop = null;
 const submitGate = createSubmitGate();
+const scheduledRunner = createScheduledRunner({
+  submit: (prompt, opts) => handleUserSubmit(prompt, opts),
+});
 let runActive = false;
 let agyState = { installed: false, loggedIn: false };
 let currentTurnElements = null;
@@ -307,7 +311,7 @@ async function refreshActiveTab() {
 // ==========================================
 // Conversational Turns & Execution
 // ==========================================
-async function handleUserSubmit(promptText) {
+async function handleUserSubmit(promptText, options = {}) {
   const goal = (promptText || promptInput.value || '').trim();
   if (runActive || currentAgentLoop?.isRunning || !submitGate.tryEnter()) {
     if (goal) {
@@ -316,11 +320,13 @@ async function handleUserSubmit(promptText) {
         title: '안내',
       });
     }
-    return;
+    options?.onRefused?.('busy');
+    return false;
   }
   if (!goal) {
     submitGate.leave();
-    return;
+    options?.onRefused?.('empty_goal');
+    return false;
   }
   if (!agyState.installed || !agyState.loggedIn) {
     submitGate.leave();
@@ -328,7 +334,8 @@ async function handleUserSubmit(promptText) {
       badge: '시작 안 됨',
       title: '시작할 수 없음',
     });
-    return;
+    options?.onRefused?.('agy_not_ready');
+    return false;
   }
   runActive = true;
 
@@ -340,7 +347,8 @@ async function handleUserSubmit(promptText) {
       badge: '시작 안 됨',
       title: '시작할 수 없음',
     });
-    return;
+    options?.onRefused?.('no_tab');
+    return false;
   }
 
   // Clear input
@@ -363,6 +371,7 @@ async function handleUserSubmit(promptText) {
   // Toggle button to Stop
   btnSend.classList.add('hidden');
   btnStop.classList.remove('hidden');
+  options?.onStarted?.();
 
   const selectedModel = drawerModelSelect?.value || 'default';
   const selectedEffort = drawerEffortSelect?.value || 'low';
@@ -415,6 +424,7 @@ async function handleUserSubmit(promptText) {
     if (stepMetaText) stepMetaText.textContent = 'Step';
     await refreshActiveTab();
   }
+  return true;
 }
 
 function stopCurrentExecution() {
@@ -1079,11 +1089,38 @@ function setupEventListeners() {
     }
   });
 
-  // Scheduled task from background
+  let bgPort = null;
+  function connectBackgroundPort() {
+    if (!chrome.runtime?.connect) return;
+    try {
+      bgPort = chrome.runtime.connect({ name: 'agy-sidepanel' });
+      bgPort.onMessage.addListener((message) => {
+        if (message?.type === 'TRIGGER_SCHEDULED_RUN' && message.shortcut) {
+          scheduledRunner.run(message.shortcut, (resp) => {
+            try {
+              bgPort?.postMessage({
+                type: 'SCHEDULED_RUN_RESPONSE',
+                shortcutId: message.shortcut.id,
+                ...resp,
+              });
+            } catch (_) {}
+          });
+        }
+      });
+      bgPort.onDisconnect.addListener(() => {
+        bgPort = null;
+        setTimeout(connectBackgroundPort, 1000);
+      });
+    } catch (_) {
+      bgPort = null;
+    }
+  }
+  connectBackgroundPort();
+
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message.type === 'TRIGGER_SCHEDULED_RUN' && message.shortcut) {
-      sendResponse({ accepted: true });
-      handleUserSubmit(message.shortcut.prompt);
+      scheduledRunner.run(message.shortcut, sendResponse);
+      return true;
     }
   });
 
