@@ -6,7 +6,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import WebSocket from 'ws';
 
-import { startBridge, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss, installBridgeShutdown } from '../bridge/server.js';
+import { startBridge, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss, installBridgeShutdown, extractWsToken } from '../bridge/server.js';
 import { checkAgyStatus, extractAndValidateAction, extractReasoning, buildPrompt, buildObservation, buildSessionPreamble, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
 import { buildClickScript, buildFocusAndSelectScript, buildHoverScript, buildScrollScript, buildScrollRefScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, summarizeAxTree, flattenFrameTree, networkIsQuiet, shouldReadChildFrame, redactNetUrl, isAbsolutePath, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
@@ -3294,7 +3294,7 @@ async function testOverlappingMessagesAreSerialized() {
   console.log('\n[TEST] Overlapping bridge messages are serialized per connection...');
   const port = 8797;
   const bridge = await startBridge(port);
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/?token=${bridge.token}`);
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/`, wsAuth(bridge.token));
   await new Promise((resolve) => ws.on('open', resolve));
   const serverWs = [...wss.clients].at(-1);
   const results = new Map();
@@ -4279,6 +4279,69 @@ async function testScheduledRunLockPreventsConcurrentExecution() {
   console.log('✓ Concurrent broadcast runs are rejected by the lock so only one panel executes.');
 }
 
+function testExtractWsToken() {
+  console.log('\n[TEST] extractWsToken parses headers and subprotocols...');
+
+  assert.strictEqual(
+    extractWsToken({ headers: { 'x-bridge-token': 'secret-token-123' } }),
+    'secret-token-123'
+  );
+
+  assert.strictEqual(
+    extractWsToken({ headers: { 'x-bridge-token': '' } }),
+    ''
+  );
+  assert.strictEqual(
+    extractWsToken({ headers: { 'x-bridge-token': ['token1', 'token2'] } }),
+    ''
+  );
+
+  const protoToken = 'subprotocol-token-456';
+  const encodedProto = 'agy-auth.' + Buffer.from(protoToken).toString('base64url');
+  assert.strictEqual(
+    extractWsToken({ headers: { 'sec-websocket-protocol': encodedProto } }),
+    protoToken
+  );
+
+  const multiProto = `agy-bridge, ${encodedProto}, chat`;
+  assert.strictEqual(
+    extractWsToken({ headers: { 'sec-websocket-protocol': multiProto } }),
+    protoToken
+  );
+
+  const utf8Token = '토큰-secret_123~!';
+  const utf8EncodedProto = 'agy-auth.' + Buffer.from(utf8Token, 'utf8').toString('base64url');
+  assert.strictEqual(
+    extractWsToken({ headers: { 'sec-websocket-protocol': utf8EncodedProto } }),
+    utf8Token
+  );
+
+  assert.strictEqual(
+    extractWsToken({
+      headers: {
+        'x-bridge-token': 'header-token-takes-precedence',
+        'sec-websocket-protocol': encodedProto,
+      },
+    }),
+    'header-token-takes-precedence'
+  );
+
+  assert.strictEqual(
+    extractWsToken({ headers: {} }),
+    ''
+  );
+  assert.strictEqual(
+    extractWsToken({ headers: { 'sec-websocket-protocol': 'agy-bridge, chat' } }),
+    ''
+  );
+  assert.strictEqual(
+    extractWsToken({ headers: { 'sec-websocket-protocol': undefined } }),
+    ''
+  );
+
+  console.log('✓ extractWsToken header parsing and base64url decoding verified.');
+}
+
 function testPickDefaultModelUnit() {
   console.log('\n[TEST] pickDefaultModel selects preferred model, fallback pattern, or empty string...');
 
@@ -4531,6 +4594,7 @@ async function runAll() {
   await testScheduledRunOnlyExecutedOnceWithMultiplePanels();
   await testScheduledRunLockPreventsConcurrentExecution();
   testPickDefaultModelUnit();
+  testExtractWsToken();
 
   console.log('\n========================================================');
   console.log('🎉 ALL TESTS PASSED SUCCESSFULLY! ALL REQUIREMENTS VERIFIED.');
