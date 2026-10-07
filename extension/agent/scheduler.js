@@ -60,8 +60,19 @@ export class SchedulerManager {
       const todayDateKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
       const thisMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 
-      if (currentTimeStr >= (sched.time || '00:00')) {
-        sched.lastRunKey = sched.type === 'monthly' ? thisMonthKey : todayDateKey;
+      if (sched.type === 'monthly') {
+        const targetDate = typeof sched.dayOfMonth === 'number' ? sched.dayOfMonth : 1;
+        const lastDayOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+        const effectiveTargetDay = Math.max(1, Math.min(targetDate, lastDayOfMonth));
+        const currentDayOfMonth = now.getDate();
+        if (
+          currentDayOfMonth > effectiveTargetDay ||
+          (currentDayOfMonth === effectiveTargetDay && currentTimeStr >= (sched.time || '00:00'))
+        ) {
+          sched.lastRunKey = thisMonthKey;
+        }
+      } else if (currentTimeStr >= (sched.time || '00:00')) {
+        sched.lastRunKey = todayDateKey;
       }
     }
 
@@ -130,6 +141,7 @@ export class SchedulerManager {
     const currentTimeStr = `${currentHours}:${currentMinutes}`;
     const currentDayOfWeek = now.getDay(); // 0 = Sun, 1 = Mon ...
     const currentDayOfMonth = now.getDate(); // 1 - 31
+    const lastDayOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
     const todayDateKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(currentDayOfMonth).padStart(2, '0')}`;
     const thisMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 
@@ -152,9 +164,9 @@ export class SchedulerManager {
           due.push(item);
         }
       } else if (sched.type === 'monthly') {
-        // Monthly: dayOfMonth must match and not run this month
-        const targetDate = typeof sched.dayOfMonth === 'number' ? sched.dayOfMonth : 1; // default 1st
-        if (currentDayOfMonth === targetDate && sched.lastRunKey !== thisMonthKey) {
+        const targetDate = typeof sched.dayOfMonth === 'number' ? sched.dayOfMonth : 1;
+        const effectiveTargetDay = Math.max(1, Math.min(targetDate, lastDayOfMonth));
+        if (currentDayOfMonth === effectiveTargetDay && sched.lastRunKey !== thisMonthKey) {
           due.push(item);
         }
       }
