@@ -620,7 +620,38 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
   assert.ok(perceptionPrompt.includes('TAILMARKER'), 'Visible text must keep more than the first 1500 characters');
   assert.ok(perceptionPrompt.includes('(below-fold)'), 'Below-fold elements must be labeled');
   assert.ok(perceptionPrompt.includes('직접 클릭함'), 'The latest user note is included');
-  assert.ok(!perceptionPrompt.includes('UNIQUE_OLD_PAGE'), 'Older page history is not repeated');
+  assert.ok(perceptionPrompt.includes('UNIQUE_OLD_PAGE'), 'Recent step history is included');
+  const boundedHistoryPrompt = buildObservation({
+    step: 15,
+    history: [
+      { step: 1, action: 'snapshot', reason: 'EXPIRED_OLD_STEP', status: 'success' },
+      ...Array.from({ length: 10 }, (_, idx) => ({
+        step: idx + 2,
+        action: 'scroll',
+        reason: `scroll_${idx + 2}`,
+        status: 'success',
+      })),
+    ],
+  });
+  assert.ok(!boundedHistoryPrompt.includes('EXPIRED_OLD_STEP'), 'Steps older than the recent window are omitted');
+  const longHistoryPrompt = buildObservation({
+    step: 5,
+    history: [
+      { step: 1, action: 'click', reason: 'X'.repeat(5000), status: 'failed' },
+    ],
+  });
+  assert.ok(longHistoryPrompt.length < 4000);
+  const multiStepPrompt = buildObservation({
+    step: 4,
+    history: [
+      { step: 1, action: 'navigate', reason: 'navigated to site', status: 'success' },
+      { step: 2, action: 'click', reason: 'element not found', status: 'failed' },
+      { step: 3, action: 'scroll', reason: 'scrolled to bottom', status: 'success' },
+    ],
+  });
+  assert.ok(multiStepPrompt.includes('Step 1: navigate -> success. navigated to site'));
+  assert.ok(multiStepPrompt.includes('Step 2: click -> failed. element not found'));
+  assert.ok(multiStepPrompt.includes('Step 3: scroll -> success. scrolled to bottom'));
   assert.ok(!perceptionPrompt.includes('이전 작업'), 'Earlier turns stay in the preamble');
   assert.ok(!perceptionPrompt.includes('screen.jpg') && !preamble.includes('screen.jpg'), 'The model is not told to read a screenshot file');
   assert.ok(preamble.includes('Do not call tools'), 'The contract forbids the extra tool turn');

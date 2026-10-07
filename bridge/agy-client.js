@@ -513,7 +513,6 @@ export function buildObservation({
     }
   }
 
-  const last = Array.isArray(history) && history.length ? history[history.length - 1] : null;
   let prompt = `Current page. This observation replaces every earlier page snapshot.
 Step ${step}
 URL: ${url}
@@ -536,9 +535,19 @@ ${(snapshotText || '').slice(0, 4000)}
   if (networkText) prompt += `\nRecent network:\n${String(networkText).slice(0, 2000)}\n`;
   if (downloadText) prompt += `\nRecent downloads:\n${String(downloadText).slice(0, 1000)}\n`;
   if (repeatNote) prompt += `\n${repeatNote}\n`;
-  if (last) {
-    const note = last.userNote ? ` User said: ${last.userNote}` : '';
-    prompt += `\nPrevious step result: ${last.action} -> ${last.status || 'success'}. ${last.reason || ''}${note}\n`;
+  if (Array.isArray(history) && history.length) {
+    const recent = history.slice(-8);
+    let historyLines = '';
+    for (const item of recent) {
+      if (!item) continue;
+      const stepPrefix = item.step != null ? `Step ${item.step}: ` : '';
+      const note = item.userNote ? ` User said: ${String(item.userNote).slice(0, 300)}` : '';
+      const reason = item.reason ? `. ${String(item.reason).slice(0, 300)}` : '';
+      historyLines += `- ${stepPrefix}${item.action || 'unknown'} -> ${item.status || 'success'}${reason}${note}\n`;
+    }
+    if (historyLines) {
+      prompt += `\nRecent step results:\n${historyLines.slice(0, 2000)}`;
+    }
   }
   if (previousError) {
     prompt += `\nYour previous response failed validation: ${previousError}\nReturn one corrected action.\n`;
