@@ -1564,6 +1564,86 @@ function testFindPrefersInnerRef() {
 }
 
 
+async function testNamelessObservation() {
+  console.log('\n[TEST] Nameless inputs appear once with a ref...');
+  const linesOf = (composed) => composed.lines.split('\n').filter(Boolean);
+  const nameless = composeObservation(
+    [
+      { ref: 2, tag: 'input', type: 'text', text: '', ariaLabel: '', placeholder: '', inViewport: true },
+      { ref: 3, tag: 'button', role: 'button', text: '', ariaLabel: '', inViewport: true },
+    ],
+    {
+      nodes: [
+        { role: { value: 'textbox' }, name: { value: '' }, properties: [] },
+        { role: { value: 'button' }, name: { value: '' }, properties: [] },
+      ],
+    },
+  );
+  const namelessLines = linesOf(nameless);
+  assert.strictEqual(namelessLines.filter((line) => line.includes('textbox')).length, 1);
+  assert.ok(namelessLines.some((line) => line.startsWith('[2] textbox')));
+  assert.strictEqual(namelessLines.filter((line) => line.includes('[3]')).length, 1);
+  assert.ok(!namelessLines.some((line) => line.startsWith('textbox')));
+
+  const ordered = composeObservation(
+    [
+      { ref: 1, tag: 'input', type: 'text', text: '', inViewport: true },
+      { ref: 4, tag: 'textarea', text: '', inViewport: true },
+    ],
+    {
+      nodes: [
+        { role: { value: 'textbox' }, name: { value: '' } },
+        { role: { value: 'textbox' }, name: { value: '' } },
+      ],
+    },
+  );
+  const orderedLines = linesOf(ordered);
+  assert.strictEqual(orderedLines.length, 2);
+  assert.ok(orderedLines[0].startsWith('[1]'));
+  assert.ok(orderedLines[1].startsWith('[4]'));
+
+  const search = composeObservation(
+    [
+      { ref: 1, tag: 'input', type: 'text', text: '', inViewport: true },
+      { ref: 2, tag: 'input', type: 'search', text: '', inViewport: true },
+    ],
+    {
+      nodes: [
+        { role: { value: 'searchbox' }, name: { value: '' } },
+        { role: { value: 'textbox' }, name: { value: '' } },
+      ],
+    },
+  );
+  const searchLines = linesOf(search);
+  assert.strictEqual(searchLines.length, 2);
+  assert.ok(searchLines.some((line) => line.startsWith('[2] searchbox')));
+  assert.ok(searchLines.some((line) => line.startsWith('[1] textbox')));
+
+  const byNode = composeObservation(
+    [
+      { ref: 1, tag: 'input', type: 'text', text: '', backendDOMNodeId: 10, inViewport: true },
+      { ref: 2, tag: 'input', type: 'text', text: '', backendDOMNodeId: 20, inViewport: true },
+    ],
+    {
+      nodes: [
+        { role: { value: 'textbox' }, name: { value: '' }, backendDOMNodeId: 20 },
+        { role: { value: 'textbox' }, name: { value: '' }, backendDOMNodeId: 10 },
+      ],
+    },
+  );
+  const nodeLines = linesOf(byNode);
+  assert.strictEqual(nodeLines.length, 2);
+  assert.ok(nodeLines[0].startsWith('[2]'));
+  assert.ok(nodeLines[1].startsWith('[1]'));
+
+  const named = composeObservation(
+    [{ ref: 4, tag: 'button', role: 'button', text: 'Delete', region: 'main', inViewport: true }],
+    { nodes: [{ role: { value: 'button' }, name: { value: 'Delete' }, properties: [] }] },
+  );
+  assert.strictEqual(linesOf(named).length, 1);
+  assert.ok(named.lines.includes('[4]'));
+  console.log('✓ A nameless control is observed once, with its ref.');
+}
 async function testNestedRefCleanup() {
   console.log('\n[TEST] Shadow and iframe refs are cleared before reassignment...');
   function tracked(tag, attrs = {}) {
@@ -1860,6 +1940,7 @@ async function runAll() {
   await testDebuggerSession();
   await testPageReading();
   await testObservationGaps();
+  await testNamelessObservation();
   await testNestedRefCleanup();
   await testEmptyTypeClearsValue();
   await testInstantScrollBeforeClick();
