@@ -830,6 +830,56 @@ async function testReplyDoesNotHang() {
   }
   console.log('✓ Failed, timed out, and stopped runs resolve instead of hanging.');
 }
+async function testIdlessBridgeErrorRejectsQuery() {
+  console.log('\n[TEST] A bridge error without an id rejects the waiting query...');
+  const socket = installFakeWebSocket();
+  try {
+    const client = new BridgeClient({ token: 't', queryTimeoutMs: 5000 });
+    await client.connect();
+    const invalid = client.queryAction({ goal: '요약' });
+    socket.FakeWebSocket.latest.onmessage({
+      data: JSON.stringify({ type: 'error', error: 'Invalid JSON message' }),
+    });
+    await assert.rejects(invalid, /Invalid JSON message/);
+
+    const stopped = client.queryAction({ goal: '다시' });
+    socket.FakeWebSocket.latest.onmessage({
+      data: JSON.stringify({ type: 'stopped' }),
+    });
+    await assert.rejects(stopped, /작업이 중지되었습니다/);
+
+    const first = client.queryAction({ goal: '하나' });
+    const second = client.queryAction({ goal: '둘' });
+    const sent = socket.FakeWebSocket.latest.sent;
+    const firstId = sent.at(-2).id;
+    const secondId = sent.at(-1).id;
+    socket.FakeWebSocket.latest.onmessage({
+      data: JSON.stringify({ type: 'error', id: firstId, error: 'rejected' }),
+    });
+    await assert.rejects(first, /rejected/);
+    socket.FakeWebSocket.latest.onmessage({
+      data: JSON.stringify({ type: 'action_result', id: secondId, success: true, action: { action: 'done' } }),
+    });
+    assert.strictEqual((await second).success, true);
+
+    const status = client.checkAgyStatus();
+    client.stop();
+    const stopMsg = socket.FakeWebSocket.latest.sent.at(-1);
+    assert.strictEqual(stopMsg.type, 'stop');
+    assert.ok(stopMsg.id, 'stop request and response share an id');
+    socket.FakeWebSocket.latest.onmessage({
+      data: JSON.stringify({ type: 'stopped', id: stopMsg.id }),
+    });
+    socket.FakeWebSocket.latest.onmessage({
+      data: JSON.stringify({ type: 'status_result', installed: true, loggedIn: true }),
+    });
+    assert.strictEqual((await status).installed, true);
+  } finally {
+    socket.restore();
+  }
+  console.log('✓ Id-less bridge errors reject the waiting query without dropping a status check.');
+}
+
 
 function lzwDecode(bytes, minCodeSize, pixelCount) {
   const clearCode = 1 << minCodeSize;
@@ -2170,6 +2220,7 @@ async function runAll() {
   testGifRecording();
   testFindPrefersInnerRef();
   await testReplyDoesNotHang();
+  await testIdlessBridgeErrorRejectsQuery();
   testGifObjectUrls();
 
   console.log('\n========================================================');
