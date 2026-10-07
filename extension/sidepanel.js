@@ -5,6 +5,7 @@ import { CdpController } from './agent/cdp-controller.js';
 import { SchedulerManager } from './agent/scheduler.js';
 import { AgentLoop, describeRunResult } from './agent/agent-loop.js';
 import { encodeGif } from './agent/gif-encoder.js';
+import { assignGifObjectUrl, revokeGifUrlsUnder } from './gif-object-url.js';
 
 // Top Nav
 const globalStatusDot = document.getElementById('globalStatusDot');
@@ -17,6 +18,13 @@ const btnOpenSettings = document.getElementById('btnOpenSettings');
 const chatViewport = document.getElementById('chatViewport');
 const welcomeHero = document.getElementById('welcomeHero');
 const messageStream = document.getElementById('messageStream');
+if (messageStream && typeof MutationObserver === 'function') {
+  new MutationObserver((records) => {
+    for (const record of records) {
+      for (const node of record.removedNodes) revokeGifUrlsUnder(node);
+    }
+  }).observe(messageStream, { childList: true, subtree: true });
+}
 
 // Bottom Dock
 const promptInput = document.getElementById('promptInput');
@@ -506,8 +514,7 @@ async function finishRunGif(turn) {
     }
     const bytes = encodeGif(encoded, { delayCs: 40 });
     const blob = new Blob([bytes], { type: 'image/gif' });
-    turn.gifImg.src = URL.createObjectURL(blob);
-    turn.gifImg.hidden = false;
+    assignGifObjectUrl(turn.gifImg, blob);
   } catch (_) {}
 }
 
