@@ -1605,7 +1605,13 @@ export class CdpController {
         const composed = composeObservation(snapshot.interactiveElements, ax);
         snapshot.axSummary = composed.lines || summarizeAxTree(ax);
         if (composed.readingText) {
-          snapshot.visibleText = `${composed.readingText}\n${snapshot.visibleText || ''}`.trim().slice(0, 6000);
+          const reading = String(composed.readingText);
+          const covered = reading.replace(/\s+/g, ' ');
+          const extra = String(snapshot.visibleText || '')
+            .split('\n')
+            .filter((line) => line && !covered.includes(line.replace(/\s+/g, ' ').trim()))
+            .join('\n');
+          snapshot.visibleText = `${reading}\n${extra}`.trim().slice(0, 6000);
         }
       } else {
         snapshot.axSummary = snapshot.axSummary || '';

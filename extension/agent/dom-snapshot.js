@@ -449,17 +449,19 @@ export function getSnapshotScript() {
       return where + ' ' + (item.role || item.tag) + ' "' + name + '"' + (item.region ? ' region=' + item.region : '');
     }).join('\n');
 
+    function renderedText(el) {
+      if (!el) return '';
+      const raw = typeof el.innerText === 'string' ? el.innerText : '';
+      return asText(raw.split('\n').map((line) => line.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n').slice(0, 4000));
+    }
+
     let preferred = '';
     try {
-      const main = document.querySelector('main, article, [role="main"]');
-      if (main && main.textContent) {
-        preferred = asText(main.textContent.slice(0, 4000).replace(/\s+/g, ' '));
-      }
+      preferred = renderedText(document.querySelector('main, article, [role="main"]'));
     } catch (e) {}
 
-    const rawBodyText = (document.body ? document.body.textContent : '') || '';
-    const bodyText = asText(rawBodyText.slice(0, 4000).replace(/\s+/g, ' '));
-    const visibleText = preferred ? (preferred + '\n' + bodyText).slice(0, 6000) : bodyText;
+    const bodyText = renderedText(document.body);
+    const visibleText = preferred || bodyText;
 
     const hasPasswordInput = Boolean(document.querySelector('input[type="password"]'));
     const isLoginUrl = /\/(login|signin|sign-in|auth|log-in)(\/|\?|$)/i.test(window.location.pathname + window.location.search);

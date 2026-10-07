@@ -242,7 +242,7 @@ async function testSensitiveDataMasking() {
 
   const mockTabDocument = {
     title: 'Test Shopping Page',
-    body: { textContent: 'User card is 4532 1234 5678 9012, RRN is 900101-1234567' },
+    body: { textContent: 'User card is 4532 1234 5678 9012, RRN is 900101-1234567 hidden-script-text', innerText: 'User card is 4532 1234 5678 9012, RRN is 900101-1234567' },
     querySelectorAll: (sel) => {
       if (sel.includes('data-agy-ref')) return [];
       return [fakeButton, fakePasswordInput];
@@ -259,6 +259,7 @@ async function testSensitiveDataMasking() {
   assert.ok(evalSnapshotResult.visibleText.includes('4532 1234 5678 9012'), 'In-page script keeps the card number');
   assert.ok(evalSnapshotResult.visibleText.includes('900101-1234567'), 'In-page script keeps the resident id');
   assert.ok(!evalSnapshotResult.visibleText.includes('[CARD_NUMBER_MASKED]'));
+  assert.ok(!evalSnapshotResult.visibleText.includes('hidden-script-text'), 'Snapshot text excludes non-rendered text');
 
   // Verify full element loop execution (Pass 1 and Pass 2)
   assert.strictEqual(evalSnapshotResult.interactiveElements.length, 2, 'Must extract both mock interactive elements');
