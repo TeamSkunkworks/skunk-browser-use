@@ -25,80 +25,94 @@ export class BridgeClient {
    * Connects to local bridge server
    */
   connect() {
-    return new Promise((resolve, reject) => {
-      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-        return resolve(true);
-      }
-      if (this.ws) {
-        this.ws.onopen = null;
-        this.ws.onerror = null;
-        this.ws.onclose = null;
-        this.ws.onmessage = null;
-        try { this.ws.close(); } catch (_) {}
-        this.ws = null;
-      }
-      const url = `ws://${this.host}:${this.port}/?token=${encodeURIComponent(this.token)}`;
-      let isSettled = false;
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      return Promise.resolve(true);
+    }
+    if (this.connectPromise) return this.connectPromise;
 
-      try {
-        this.ws = new WebSocket(url);
-      } catch (err) {
-        return reject(new Error('WebSocket 생성 실패: ' + err.message));
-      }
+    if (this.ws) {
+      this.ws.onopen = null;
+      this.ws.onerror = null;
+      this.ws.onclose = null;
+      this.ws.onmessage = null;
+      try { this.ws.close(); } catch (_) {}
+      this.ws = null;
+    }
 
-      this.ws.onopen = () => {
-        isSettled = true;
-        this.isConnected = true;
-        if (this.onStatusChange) this.onStatusChange(true);
-        resolve(true);
-      };
-
-      this.ws.onerror = (evt) => {
-        if (!isSettled) {
-          isSettled = true;
-          reject(new Error('브리지 서버 연결 실패 (127.0.0.1:' + this.port + ' 실행 여부와 토큰을 확인하세요)'));
-        }
-      };
-
-      this.ws.onclose = () => {
-        this.isConnected = false;
-        if (this.onStatusChange) this.onStatusChange(false);
-        const pending = [...this.pendingRequests.values()];
-        this.pendingRequests.clear();
-        for (const handler of pending) {
-          handler.reject(new Error('브리지 연결이 끊어졌습니다.'));
-        }
-      };
-
-      this.ws.onmessage = (event) => {
-        let msg;
-        try {
-          msg = JSON.parse(event.data);
-        } catch (_) {
-          return;
-        }
-
-        if (msg.type === 'action_result' && msg.id) {
-          const handler = this.pendingRequests.get(msg.id);
-          if (handler) handler.resolve(msg);
-        } else if ((msg.type === 'error' || msg.type === 'stopped') && msg.id) {
-          const handler = this.pendingRequests.get(msg.id);
-          if (handler) handler.reject(new Error(msg.error || '작업이 중지되었습니다.'));
-        } else if (msg.type === 'status_result') {
-          const handler = this.pendingRequests.get('check_status');
-          if (handler) {
-            this.pendingRequests.delete('check_status');
-            handler.resolve(msg);
-          }
-        } else if (msg.type === 'pong') {
-          const handler = this.pendingRequests.get('ping');
-          if (handler) {
-            this.pendingRequests.delete('ping');
-            handler.resolve(msg);
-          }
-        }
-      };
+    let settled = false;
+    let resolveConnect;
+    let rejectConnect;
+    const promise = new Promise((resolve, reject) => {
+      resolveConnect = resolve;
+      rejectConnect = reject;
     });
+    this.connectPromise = promise;
+    const finish = (ok, value) => {
+      if (settled) return;
+      settled = true;
+      if (this.connectPromise === promise) this.connectPromise = null;
+      if (ok) resolveConnect(value);
+      else rejectConnect(value);
+    };
+
+    const url = `ws://${this.host}:${this.port}/?token=${encodeURIComponent(this.token)}`;
+    try {
+      this.ws = new WebSocket(url);
+    } catch (err) {
+      finish(false, new Error('WebSocket 생성 실패: ' + err.message));
+      return promise;
+    }
+
+    this.ws.onopen = () => {
+      this.isConnected = true;
+      if (this.onStatusChange) this.onStatusChange(true);
+      finish(true, true);
+    };
+
+    this.ws.onerror = () => {
+      finish(false, new Error('브리지 서버 연결 실패 (127.0.0.1:' + this.port + ' 실행 여부와 토큰을 확인하세요)'));
+    };
+
+    this.ws.onclose = () => {
+      this.isConnected = false;
+      if (this.onStatusChange) this.onStatusChange(false);
+      finish(false, new Error('브리지 서버 연결 실패 (127.0.0.1:' + this.port + ' 실행 여부와 토큰을 확인하세요)'));
+      const pending = [...this.pendingRequests.values()];
+      this.pendingRequests.clear();
+      for (const handler of pending) {
+        handler.reject(new Error('브리지 연결이 끊어졌습니다.'));
+      }
+    };
+
+    this.ws.onmessage = (event) => {
+      let msg;
+      try {
+        msg = JSON.parse(event.data);
+      } catch (_) {
+        return;
+      }
+
+      if (msg.type === 'action_result' && msg.id) {
+        const handler = this.pendingRequests.get(msg.id);
+        if (handler) handler.resolve(msg);
+      } else if ((msg.type === 'error' || msg.type === 'stopped') && msg.id) {
+        const handler = this.pendingRequests.get(msg.id);
+        if (handler) handler.reject(new Error(msg.error || '작업이 중지되었습니다.'));
+      } else if (msg.type === 'status_result') {
+        const handler = this.pendingRequests.get('check_status');
+        if (handler) {
+          this.pendingRequests.delete('check_status');
+          handler.resolve(msg);
+        }
+      } else if (msg.type === 'pong') {
+        const handler = this.pendingRequests.get('ping');
+        if (handler) {
+          this.pendingRequests.delete('ping');
+          handler.resolve(msg);
+        }
+      }
+    };
+    return promise;
   }
 
   /**
