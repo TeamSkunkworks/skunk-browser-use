@@ -1,0 +1,19 @@
+{
+  "name": "agy-browser-use",
+  "type": "module",
+  "description": "Chrome MV3 Side Panel extension and local WebSocket bridge powered by agy CLI",
+  "main": "bridge/server.js",
+  "scripts": {
+    "start": "node bridge/server.js",
+    "bridge": "node bridge/server.js",
+    "test": "node test/run-tests.js && node test/test-agent-e2e.js"
+  },
+  "dependencies": {
+    "node-pty": "^1.1.0",
+    "ws": "^8.18.3"
+  },
+  "devDependencies": {},
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

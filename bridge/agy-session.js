@@ -1,0 +1,204 @@
+import { spawn } from 'child_process';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import {
+  ACTION_SCHEMA,
+  actionFromResultEvent,
+  buildObservation,
+  buildSessionPreamble,
+  cachedAvailableModels,
+  findAgyPath,
+  parseStreamLine,
+  pickDefaultModel,
+} from './agy-client.js';
+
+/**
+ * One agy process for a browser run. The working directory is an empty temp
+ * folder so the model cannot see the repository. Screenshots stay in the panel;
+ * agy stream-json accepts only text, and reading a screenshot file is another model turn.
+ */
+export class AgySession {
+  constructor({ model, effort, goal, threadContext, runId, agyPath } = {}) {
+    this.model = model || '';
+    this.effort = effort || 'low';
+    this.goal = goal || '';
+    this.threadContext = threadContext || [];
+    this.runId = runId || '';
+    this.agyPath = agyPath || findAgyPath();
+    this.dir = '';
+    this.proc = null;
+    this.buffer = '';
+    this.waiters = [];
+    this.dead = false;
+    this.introduced = false;
+    this.revived = false;
+  }
+
+  args() {
+    let model = this.model;
+    if (!model || model === 'default') {
+      model = pickDefaultModel(cachedAvailableModels);
+      if (!model && cachedAvailableModels.length === 0) model = 'gemini-3.8-flash-low';
+    }
+    const args = [
+      '--input-format', 'stream-json',
+      '--output-format', 'stream-json',
+      '--json-schema', JSON.stringify(ACTION_SCHEMA),
+      '--disable-slash-commands',
+      '--effort', this.effort || 'low',
+    ];
+    if (model) args.push('--model', model);
+    return args;
+  }
+
+  async start() {
+    this.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-browser-'));
+    this.dead = false;
+    this.buffer = '';
+    // A pty echoes the NDJSON line and agy's stream reader never sees it,
+    // so the process stays up and the turn never starts. A stdin pipe does.
+    this.proc = spawn(this.agyPath, this.args(), {
+      cwd: this.dir,
+      shell: false,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: process.env,
+      windowsHide: true,
+    });
+    this.proc.stdout.on('data', (data) => this.onData(data.toString()));
+    this.proc.stderr.on('data', () => {});
+    this.proc.on('error', (err) => {
+      this.dead = true;
+      this.rejectWaiters(err);
+    });
+    this.proc.on('exit', () => {
+      this.dead = true;
+      this.proc = null;
+      this.rejectWaiters(new Error('agy session ended'));
+    });
+  }
+
+  writeMessage(prompt) {
+    return new Promise((resolve, reject) => {
+      const stdin = this.proc?.stdin;
+      if (!stdin || this.dead || stdin.destroyed) {
+        reject(new Error('agy session ended'));
+        return;
+      }
+      const line = JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n';
+      stdin.write(line, (err) => (err ? reject(err) : resolve()));
+    });
+  }
+
+  onData(data) {
+    this.buffer += data;
+    let idx = this.buffer.search(/\r?\n/);
+    while (idx !== -1) {
+      const line = this.buffer.slice(0, idx);
+      const width = this.buffer[idx] === '\r' ? 2 : 1;
+      this.buffer = this.buffer.slice(idx + width);
+      const event = parseStreamLine(line);
+      const waiter = this.waiters[0];
+      if (event?.event === 'result' && waiter) {
+        this.waiters.shift();
+        waiter.resolve(event);
+      }
+      idx = this.buffer.search(/\r?\n/);
+    }
+  }
+
+  rejectWaiters(err) {
+    const pending = this.waiters.splice(0);
+    for (const waiter of pending) waiter.reject(err);
+  }
+
+  waitForResult(signal) {
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(new Error('Operation aborted by user'));
+        return;
+      }
+      let settled = false;
+      const waiter = {
+        resolve: (value) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(value);
+        },
+        reject: (err) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          reject(err);
+        },
+      };
+      const timer = setTimeout(() => waiter.reject(new Error('agy session timed out')), 120000);
+      this.waiters.push(waiter);
+      if (signal) {
+        signal.addEventListener('abort', () => waiter.reject(new Error('Operation aborted by user')), { once: true });
+      }
+    });
+  }
+
+  async turn(params, signal) {
+    if (!this.proc || this.dead) throw new Error('agy session ended');
+    const observation = buildObservation(params);
+    let prompt = observation;
+    if (!this.introduced) {
+      const preamble = buildSessionPreamble({
+        goal: this.goal,
+        threadContext: this.threadContext,
+      });
+      prompt = `${this.revived ? 'The previous session ended. Continue the same goal.\n' : ''}${preamble}\n${observation}`;
+      this.introduced = true;
+    }
+    const pending = this.waitForResult(signal);
+    try {
+      await this.writeMessage(prompt);
+    } catch (err) {
+      this.rejectWaiters(err);
+    }
+    const event = await pending;
+    const result = event?.result || {};
+    if (result.status && result.status !== 'SUCCESS' && !result.structured_output && !result.response) {
+      throw new Error(result.error || result.status);
+    }
+    const action = actionFromResultEvent(event);
+    if (!action) throw new Error('No action in agy result');
+    return action;
+  }
+
+  async ask(params, signal) {
+    if (signal?.aborted) throw new Error('Operation aborted by user');
+    let lastError = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (signal?.aborted) throw new Error('Operation aborted by user');
+      try {
+        const action = await this.turn({ ...params, previousError: lastError ? lastError.message : '' }, signal);
+        return { action, attempt: attempt + 1, reasoning: '' };
+      } catch (err) {
+        if (signal?.aborted) throw err;
+        if (/session ended|timed out|aborted/i.test(String(err?.message || ''))) throw err;
+        lastError = err;
+      }
+    }
+    throw new Error(`Failed to get valid action from agy after 3 attempts. Last error: ${lastError?.message}`);
+  }
+
+  async close() {
+    const proc = this.proc;
+    this.proc = null;
+    this.dead = true;
+    this.rejectWaiters(new Error('agy session ended'));
+    if (proc) {
+      try { proc.stdin?.end(); } catch (_) {}
+      try { proc.kill(); } catch (_) {}
+    }
+    if (this.dir) {
+      try { fs.rmSync(this.dir, { recursive: true, force: true }); } catch (_) {}
+      this.dir = '';
+    }
+  }
+}
+

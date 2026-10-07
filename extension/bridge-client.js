@@ -1,0 +1,208 @@
+/**
+ * WebSocket Bridge Client for Chrome Extension
+ * Connects to 127.0.0.1:8765 with shared secret token.
+ * Never sends page data or cookies outside localhost.
+ */
+
+export class BridgeClient {
+  constructor({ host = '127.0.0.1', port = 8765, token = '', queryTimeoutMs = 390000 } = {}) {
+    this.host = host;
+    this.port = port;
+    this.token = token;
+    // Three 120s agy attempts, plus a short margin, before the panel stops waiting.
+    this.queryTimeoutMs = queryTimeoutMs;
+    this.ws = null;
+    this.pendingRequests = new Map();
+    this.onStatusChange = null;
+    this.isConnected = false;
+  }
+
+  setToken(token) {
+    this.token = token;
+  }
+
+  /**
+   * Connects to local bridge server
+   */
+  connect() {
+    return new Promise((resolve, reject) => {
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        return resolve(true);
+      }
+      if (this.ws) {
+        this.ws.onopen = null;
+        this.ws.onerror = null;
+        this.ws.onclose = null;
+        this.ws.onmessage = null;
+        try { this.ws.close(); } catch (_) {}
+        this.ws = null;
+      }
+      const url = `ws://${this.host}:${this.port}/?token=${encodeURIComponent(this.token)}`;
+      let isSettled = false;
+
+      try {
+        this.ws = new WebSocket(url);
+      } catch (err) {
+        return reject(new Error('WebSocket 생성 실패: ' + err.message));
+      }
+
+      this.ws.onopen = () => {
+        isSettled = true;
+        this.isConnected = true;
+        if (this.onStatusChange) this.onStatusChange(true);
+        resolve(true);
+      };
+
+      this.ws.onerror = (evt) => {
+        if (!isSettled) {
+          isSettled = true;
+          reject(new Error('브리지 서버 연결 실패 (127.0.0.1:' + this.port + ' 실행 여부와 토큰을 확인하세요)'));
+        }
+      };
+
+      this.ws.onclose = () => {
+        this.isConnected = false;
+        if (this.onStatusChange) this.onStatusChange(false);
+        const pending = [...this.pendingRequests.values()];
+        this.pendingRequests.clear();
+        for (const handler of pending) {
+          handler.reject(new Error('브리지 연결이 끊어졌습니다.'));
+        }
+      };
+
+      this.ws.onmessage = (event) => {
+        let msg;
+        try {
+          msg = JSON.parse(event.data);
+        } catch (_) {
+          return;
+        }
+
+        if (msg.type === 'action_result' && msg.id) {
+          const handler = this.pendingRequests.get(msg.id);
+          if (handler) handler.resolve(msg);
+        } else if ((msg.type === 'error' || msg.type === 'stopped') && msg.id) {
+          const handler = this.pendingRequests.get(msg.id);
+          if (handler) handler.reject(new Error(msg.error || '작업이 중지되었습니다.'));
+        } else if (msg.type === 'status_result') {
+          const handler = this.pendingRequests.get('check_status');
+          if (handler) {
+            this.pendingRequests.delete('check_status');
+            handler.resolve(msg);
+          }
+        } else if (msg.type === 'pong') {
+          const handler = this.pendingRequests.get('ping');
+          if (handler) {
+            this.pendingRequests.delete('ping');
+            handler.resolve(msg);
+          }
+        }
+      };
+    });
+  }
+
+  /**
+   * Checks whether agy CLI is installed and logged in
+   */
+  async checkAgyStatus() {
+    if (!this.isConnected) {
+      await this.connect();
+    }
+
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        this.pendingRequests.delete('check_status');
+        reject(new Error('agy 상태 확인 응답 시간 초과'));
+      }, 8000);
+
+      this.pendingRequests.set('check_status', {
+        kind: 'status',
+        resolve: (data) => {
+          clearTimeout(timeout);
+          resolve(data);
+        },
+        reject: (err) => {
+          clearTimeout(timeout);
+          reject(err);
+        },
+      });
+
+      this.ws.send(JSON.stringify({ type: 'check_status' }));
+    });
+  }
+
+  /**
+   * Queries bridge for next single action
+   */
+  async queryAction(params) {
+    if (!this.isConnected) {
+      await this.connect();
+    }
+
+    const id = 'req_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const finish = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        this.pendingRequests.delete(id);
+        fn(value);
+      };
+      const timeout = setTimeout(() => {
+        try {
+          if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+            this.ws.send(JSON.stringify({ type: 'stop' }));
+          }
+        } catch (_) {}
+        finish(reject, new Error('agy 응답이 제한 시간 안에 오지 않았습니다.'));
+      }, this.queryTimeoutMs);
+
+      this.pendingRequests.set(id, {
+        kind: 'query',
+        resolve: (data) => finish(resolve, data),
+        reject: (err) => finish(reject, err),
+      });
+
+      try {
+        this.ws.send(JSON.stringify({
+          type: 'query_action',
+          id,
+          ...params,
+        }));
+      } catch (err) {
+        finish(reject, err);
+      }
+    });
+  }
+
+  failQueries(err) {
+    for (const [id, handler] of [...this.pendingRequests.entries()]) {
+      if (handler.kind !== 'query') continue;
+      this.pendingRequests.delete(id);
+      handler.reject(err);
+    }
+  }
+
+  /**
+   * Aborts in-progress query
+   */
+  stop() {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      try { this.ws.send(JSON.stringify({ type: 'stop' })); } catch (_) {}
+    }
+    this.failQueries(new Error('작업이 중지되었습니다.'));
+  }
+
+  /**
+   * Disconnects WebSocket
+   */
+  disconnect() {
+    if (this.ws) {
+      try { this.ws.close(); } catch (_) {}
+      this.ws = null;
+      this.isConnected = false;
+    }
+  }
+}

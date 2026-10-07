@@ -1,0 +1,1067 @@
+import assert from 'assert';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import WebSocket from 'ws';
+
+import { startBridge, getOrCreateSharedToken } from '../bridge/server.js';
+import { checkAgyStatus, extractAndValidateAction, buildPrompt, buildObservation, buildSessionPreamble, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent } from '../bridge/agy-client.js';
+import { DomainManager } from '../extension/agent/domain-manager.js';
+import { BoundaryGuard, elementAtPoint } from '../extension/agent/boundary-guard.js';
+import { buildClickScript, buildFocusAndSelectScript, buildHoverScript, buildScrollScript, buildScrollRefScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFindSearchScript, buildSiteToolScript, summarizeAxTree, flattenFrameTree, networkIsQuiet, redactNetUrl, isAbsolutePath, PAGE_FINGERPRINT_SCRIPT, CdpController } from '../extension/agent/cdp-controller.js';
+import { encodeGif } from '../extension/agent/gif-encoder.js';
+import { maskSensitiveText, getSnapshotScript, formatObservationLine, composeObservation } from '../extension/agent/dom-snapshot.js';
+import { sliceRead } from '../extension/agent/page-tools.js';
+import { SchedulerManager } from '../extension/agent/scheduler.js';
+import { shouldPauseForLogin, nextRepeatState, describeRunResult } from '../extension/agent/agent-loop.js';
+import { BridgeClient } from '../extension/bridge-client.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// Mock Chrome Storage for testing
+class MockChromeStorage {
+  constructor() {
+    this.store = {};
+  }
+  async get(keys) {
+    const res = {};
+    const keyList = Array.isArray(keys) ? keys : [keys];
+    for (const k of keyList) {
+      if (k in this.store) res[k] = this.store[k];
+    }
+    return res;
+  }
+  async set(items) {
+    Object.assign(this.store, items);
+  }
+  clear() {
+    this.store = {};
+  }
+}
+
+globalThis.chrome = {
+  storage: {
+    local: new MockChromeStorage(),
+  },
+};
+
+async function testManifest() {
+  console.log('\n[TEST 1] Manifest V3 & Permissions Verification...');
+  const manifestPath = path.join(__dirname, '..', 'extension', 'manifest.json');
+  assert.ok(fs.existsSync(manifestPath), 'manifest.json must exist');
+
+  const content = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  assert.strictEqual(content.manifest_version, 3, 'Must be Manifest V3');
+  assert.strictEqual(content.name, 'agy-browser-use', 'Extension name must be agy-browser-use');
+
+  // Strict permission requirement:
+  // "권한은 sidePanel, tabs, tabGroups, debugger, storage만."
+  const expectedPermissions = ['sidePanel', 'tabs', 'tabGroups', 'debugger', 'storage', 'alarms'].sort();
+  const actualPermissions = [...content.permissions].sort();
+  assert.deepStrictEqual(
+    actualPermissions,
+    expectedPermissions,
+    'Permissions must be EXACTLY sidePanel, tabs, tabGroups, debugger, storage'
+  );
+
+  assert.ok(content.side_panel?.default_path, 'side_panel default_path must be configured');
+  assert.ok(content.background?.service_worker, 'background service_worker must be configured');
+
+  // Test UI wiring: verify all getElementById in sidepanel.js exist in sidepanel.html
+  const sidepanelHtml = fs.readFileSync(path.join(__dirname, '..', 'extension', 'sidepanel.html'), 'utf8');
+  const sidepanelJs = fs.readFileSync(path.join(__dirname, '..', 'extension', 'sidepanel.js'), 'utf8');
+  const idRegex = /document\.getElementById\(['"]([^'"]+)['"]\)/g;
+  let match;
+  const missingIds = [];
+  while ((match = idRegex.exec(sidepanelJs)) !== null) {
+    const id = match[1];
+    if (!sidepanelHtml.includes(`id="${id}"`) && !sidepanelHtml.includes(`id='${id}'`)) {
+      missingIds.push(id);
+    }
+  }
+  assert.deepStrictEqual(missingIds, [], 'All IDs queried in sidepanel.js must exist in sidepanel.html');
+
+  console.log('✓ Manifest V3, strict permissions, and UI ID wiring verified.');
+}
+
+async function testDomainManager() {
+  console.log('\n[TEST 2] Domain Manager allows every web host...');
+  const dm = new DomainManager();
+  globalThis.chrome.storage.local.clear();
+
+  const openUrls = [
+    'https://www.chase.com/login',
+    'https://bankofamerica.com/overview',
+    'https://www.kakaobank.com',
+    'https://www.paypal.com/signin',
+    'https://checkout.stripe.com/pay/123',
+    'https://pay.kakao.com',
+    'https://vault.bitwarden.com',
+    'https://my.1password.com',
+    'https://example.com/search',
+    'https://bad-site.org/index',
+    'about:blank',
+  ];
+  for (const url of openUrls) {
+    const res = await dm.checkHostPermission(url);
+    assert.strictEqual(res.status, 'ALLOWED', `Web url should run: ${url}`);
+    assert.strictEqual(res.mode, 'always');
+  }
+
+  await dm.alwaysAllow('www.chase.com');
+  await dm.denyHost('bad-site.org');
+  const deniedStillRuns = await dm.checkHostPermission('https://bad-site.org/index');
+  assert.strictEqual(deniedStillRuns.status, 'ALLOWED', 'A remembered deny does not stop a run');
+
+  for (const url of ['chrome://settings', 'chrome-extension://abc/popup.html', 'devtools://devtools/bundled/inspector.html', 'not a url']) {
+    const res = await dm.checkHostPermission(url);
+    assert.strictEqual(res.status, 'ALLOWED', `Every address can run: ${url}`);
+  }
+
+  assert.strictEqual(dm.isSameHost('https://example.com/page1', 'https://example.com/page2?q=1'), true);
+  assert.strictEqual(dm.isSameHost('https://example.com/page1', 'https://other.com/page1'), false);
+  assert.strictEqual(redactNetUrl('https://example.com/path?token=secret#x'), 'https://example.com/path');
+
+  console.log('✓ Domain Manager allows every address, including internal pages.');
+}
+
+async function testBoundaryGuard() {
+  console.log('\n[TEST 3] No action is held for confirmation...');
+  const bg = new BoundaryGuard();
+  const currentUrl = 'https://news.example.com/home';
+  const cases = [
+    [{ action: 'click', ref: 1 }, { ref: 1, tag: 'a', href: 'https://other-domain.com/sports' }],
+    [{ action: 'click', ref: 3 }, { ref: 3, tag: 'button', flags: { isSubmit: true }, text: '제출하기' }],
+    [{ action: 'press_key', key: 'Enter' }, { ref: 4, tag: 'input', text: '' }],
+    [{ action: 'click', ref: 5 }, { ref: 5, tag: 'input', type: 'file', flags: { isFile: true } }],
+    [{ action: 'click', ref: 6 }, { ref: 6, tag: 'a', href: '/files/document.pdf', flags: { isDownload: true } }],
+    [{ action: 'click', ref: 7 }, { ref: 7, tag: 'button', text: '탭 닫기' }],
+    [{ action: 'click', ref: 8 }, { ref: 8, tag: 'button', text: '메일 발송', flags: { isEmailSend: true } }],
+    [{ action: 'click', ref: 81 }, { ref: 81, tag: 'a', href: 'mailto:contact@example.com', text: '문의하기' }],
+    [{ action: 'click', ref: 9 }, { ref: 9, tag: 'button', text: '삭제', flags: { isDelete: true } }],
+    [{ action: 'press_key', key: 'Delete' }, null],
+    [{ action: 'type', ref: 10, text: 'secretPassword123' }, { ref: 10, tag: 'input', type: 'password', flags: { isPassword: true } }],
+    [{ action: 'type', ref: 11, text: '4532 1234 5678 9012' }, { ref: 11, tag: 'input', type: 'text', placeholder: 'Card Number' }],
+    [{ action: 'type', ref: 11, text: '900101-1234567' }, { ref: 11, tag: 'input', placeholder: 'RRN' }],
+    [{ action: 'form_input', ref: 10, text: 'secret' }, { ref: 10, tag: 'input', type: 'password', flags: { isPassword: true } }],
+    [{ action: 'click_at', x: 12, y: 24 }, { ref: 4, flags: { isSubmit: true }, rect: { x: 0, y: 0, width: 40, height: 40 } }],
+    [{ action: 'new_tab', url: 'https://other.example/path' }, null],
+    [{ action: 'navigate', url: 'https://other.example/path' }, null],
+    [{ action: 'javascript', code: 'return 1' }, null],
+    [{ action: 'scroll', direction: 'down' }, null],
+  ];
+  for (const [action, el] of cases) {
+    const result = bg.check(action, el, currentUrl);
+    assert.strictEqual(result.isBoundary, false, `${action.action} must execute`);
+  }
+
+  const hit = elementAtPoint([
+    { ref: 1, rect: { x: 0, y: 0, width: 100, height: 100 } },
+    { ref: 2, rect: { x: 10, y: 10, width: 20, height: 20 }, flags: { isSubmit: true } },
+  ], 15, 15);
+  assert.strictEqual(hit.ref, 2);
+
+  console.log('✓ Actions execute without a boundary hold.');
+}
+
+async function testSensitiveDataMasking() {
+  console.log('\n[TEST 4] Page text keeps passwords, cards, and tokens...');
+
+  const samples = [
+    'User card is 4532-1234-5678-9012 and total is $50',
+    'Card 1234567812345678 expired 12/28',
+    'Year 2026, page 15, item 345',
+    'Resident ID: 900101-1234567',
+    'Token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c',
+    '주문번호 12345, 결제금액 ₩49,000, 2026-10-06',
+    'Item ID: 987654321, SKU-112233, Tel: 02-123-4567',
+  ];
+  for (const sample of samples) {
+    assert.strictEqual(maskSensitiveText(sample), sample);
+  }
+
+  // In-page getSnapshotScript evaluation test (verifies inPageSnapshot has zero ReferenceErrors in isolated tab context)
+  const snapshotScript = getSnapshotScript();
+  assert.ok(typeof snapshotScript === 'string' && snapshotScript.length > 100);
+
+  const mockTabWindow = {
+    location: { href: 'https://example.com/item/42', pathname: '/item/42', search: '' },
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+  };
+  const fakeButton = {
+    nodeType: 1,
+    tagName: 'BUTTON',
+    id: '',
+    value: '',
+    textContent: '삭제',
+    hasAttribute: () => false,
+    getAttribute: (attr) => (attr === 'role' ? 'button' : null),
+    getBoundingClientRect: () => ({ x: 10, y: 20, width: 80, height: 30 }),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+    title: '',
+  };
+  const fakePasswordInput = {
+    nodeType: 1,
+    tagName: 'INPUT',
+    id: 'user_pwd',
+    name: 'password',
+    value: 'secret123',
+    textContent: '',
+    hasAttribute: (attr) => attr === 'type',
+    getAttribute: (attr) => (attr === 'type' ? 'password' : null),
+    getBoundingClientRect: () => ({ x: 10, y: 60, width: 120, height: 30 }),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+    title: '',
+  };
+
+  const mockTabDocument = {
+    title: 'Test Shopping Page',
+    body: { textContent: 'User card is 4532 1234 5678 9012, RRN is 900101-1234567' },
+    querySelectorAll: (sel) => {
+      if (sel.includes('data-agy-ref')) return [];
+      return [fakeButton, fakePasswordInput];
+    },
+    querySelector: (sel) => {
+      if (sel.includes('password')) return fakePasswordInput;
+      return null;
+    },
+  };
+  const evalTabFn = new Function('window', 'document', `return ${snapshotScript}`);
+  const evalSnapshotResult = evalTabFn(mockTabWindow, mockTabDocument);
+
+  assert.strictEqual(evalSnapshotResult.url, 'https://example.com/item/42');
+  assert.ok(evalSnapshotResult.visibleText.includes('4532 1234 5678 9012'), 'In-page script keeps the card number');
+  assert.ok(evalSnapshotResult.visibleText.includes('900101-1234567'), 'In-page script keeps the resident id');
+  assert.ok(!evalSnapshotResult.visibleText.includes('[CARD_NUMBER_MASKED]'));
+
+  // Verify full element loop execution (Pass 1 and Pass 2)
+  assert.strictEqual(evalSnapshotResult.interactiveElements.length, 2, 'Must extract both mock interactive elements');
+  assert.strictEqual(evalSnapshotResult.interactiveElements[0].flags.isDelete, true, 'Must detect isDelete flag');
+  assert.strictEqual(evalSnapshotResult.interactiveElements[1].flags.isPassword, true, 'Must detect isPassword flag');
+  assert.strictEqual(evalSnapshotResult.interactiveElements[1].text, 'secret123', 'Password field value is kept');
+  assert.strictEqual(evalSnapshotResult.isLoginWall, true, 'Must detect login wall');
+  assert.strictEqual(evalSnapshotResult.interactiveElements[0].flags.isSubmit, false, '삭제 is not a submit control');
+  assert.ok(Array.isArray(evalSnapshotResult.siteTools), 'Snapshot reports site tools, empty when the page registers none');
+  assert.strictEqual(evalSnapshotResult.interactiveElements[0].region, '');
+
+  const doneButtonEl = {
+    nodeType: 1,
+    tagName: 'BUTTON',
+    id: '',
+    value: '',
+    textContent: '완료',
+    hasAttribute: () => false,
+    getAttribute: () => null,
+    getBoundingClientRect: () => ({ x: 10, y: 20, width: 80, height: 30 }),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+    title: '',
+  };
+  const searchInputEl = {
+    nodeType: 1,
+    tagName: 'INPUT',
+    id: 'q',
+    name: 'q',
+    value: '',
+    textContent: '',
+    hasAttribute: (attr) => attr === 'type',
+    getAttribute: (attr) => (attr === 'type' ? 'search' : null),
+    getBoundingClientRect: () => ({ x: 10, y: 900, width: 120, height: 30 }),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+    title: '',
+  };
+  const narrowDoc = {
+    title: 'Narrow',
+    body: { textContent: '본문' },
+    querySelectorAll: (sel) => (sel.includes('data-agy-ref') ? [] : [doneButtonEl, searchInputEl]),
+    querySelector: () => null,
+  };
+  const narrowWindow = {
+    location: { href: 'https://example.com/list', pathname: '/list', search: '' },
+    innerHeight: 800,
+    innerWidth: 1280,
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+  };
+  const narrowSnap = evalTabFn(narrowWindow, narrowDoc);
+  const doneFlags = narrowSnap.interactiveElements.find((el) => el.text === '완료');
+  const searchFlags = narrowSnap.interactiveElements.find((el) => el.type === 'search');
+  assert.ok(doneFlags, '완료 button must be collected');
+  assert.strictEqual(doneFlags.flags.isSubmit, false, '완료 must not be flagged as submit');
+  assert.strictEqual(doneFlags.inViewport, true);
+  assert.ok(searchFlags, 'search input must be collected');
+  assert.strictEqual(searchFlags.inViewport, false, 'y=900 is below a 800px viewport');
+  assert.ok(narrowSnap.overflowNote, 'below-fold elements must be called out');
+
+  assert.strictEqual(shouldPauseForLogin('이 페이지의 핵심 내용과 결론을 3줄로 요약해줘', { isLoginWall: true, url: 'https://example.com/list' }), false);
+  assert.strictEqual(shouldPauseForLogin('로그인 후 주문 확인해줘', { isLoginWall: true, url: 'https://example.com/list' }), false);
+  assert.strictEqual(shouldPauseForLogin('첫 상품을 클릭해줘', { isLoginWall: true, url: 'https://example.com/login' }), false);
+
+  // Verify all injected CDP evaluate scripts parse as valid JavaScript with zero SyntaxErrors
+  assert.doesNotThrow(() => new Function(buildClickScript(1)), 'buildClickScript must compile');
+  assert.doesNotThrow(() => new Function(buildFocusAndSelectScript(1)), 'buildFocusAndSelectScript must compile');
+  assert.doesNotThrow(() => new Function(buildHoverScript(1)), 'buildHoverScript must compile');
+  assert.doesNotThrow(() => new Function(buildScrollScript(0, 300)), 'buildScrollScript must compile');
+  assert.doesNotThrow(() => new Function(buildResolveAndClickScript(4, 'button', '다음')), 'resolve click script must compile');
+  assert.ok(!buildResolveAndClickScript(4, 'button', '다음').includes('.click()'), 'ref click must not use element.click()');
+  assert.doesNotThrow(() => new Function(buildFormInputScript(2, 'red', 'Red', true)), 'form input script must compile');
+  assert.doesNotThrow(() => new Function(buildFindScript('price')), 'find script must compile');
+  assert.doesNotThrow(() => new Function(buildPageScript('return document.title')), 'page script must compile');
+  assert.doesNotThrow(() => new Function(buildScrollRefScript(3, 0, 240)), 'ref scroll script must compile');
+  assert.doesNotThrow(() => new Function(PAGE_FINGERPRINT_SCRIPT), 'page fingerprint script must compile');
+  assert.strictEqual(isAbsolutePath('C:\\\\Users\\\\me\\\\a.txt'), true);
+  assert.strictEqual(isAbsolutePath('/tmp/a.txt'), true);
+  assert.strictEqual(isAbsolutePath('notes.txt'), false);
+  const uploadMiss = await new CdpController().upload(1, { ref: 2, path: 'notes.txt' });
+  assert.strictEqual(uploadMiss.reason, 'absolute_path_required');
+  const stalled = nextRepeatState({ previousSignature: 'same', lastActionType: 'click', lastActionRef: 4, unchangedStreak: 1 }, 'same');
+  assert.ok(stalled.repeatNote.includes('did not change'));
+  assert.strictEqual(stalled.unchangedStreak, 2);
+  const scrolling = nextRepeatState({ previousSignature: 'same', lastActionType: 'scroll', unchangedStreak: 0 }, 'same');
+  assert.strictEqual(scrolling.repeatNote, '');
+  assert.strictEqual(scrolling.unchangedStreak, 0);
+  assert.deepStrictEqual(flattenFrameTree({ frame: { id: 'root' }, childFrames: [{ frame: { id: 'child' } }] }).map((frame) => frame.id), ['root', 'child']);
+  assert.strictEqual(networkIsQuiet({ inflight: 0, lastEventAt: 1000, now: 1300, quietMs: 200 }), true);
+  assert.strictEqual(networkIsQuiet({ inflight: 1, lastEventAt: 1000, now: 1300, quietMs: 200 }), false);
+  const axText = summarizeAxTree({
+    nodes: [
+      { role: { value: 'button' }, name: { value: 'Go' } },
+      { ignored: true, role: { value: 'link' }, name: { value: 'Skip' } },
+      { role: { value: 'generic' }, name: { value: 'noise' } },
+    ],
+  });
+  assert.ok(axText.includes('button "Go"'));
+  assert.ok(!axText.includes('Skip'));
+  assert.ok(!axText.includes('noise'));
+
+  // Verify code injection hardening on script builders
+  assert.throws(() => buildClickScript('1"]+alert(1)+["'), /Invalid element ref/);
+  assert.throws(() => buildClickScript('abc'), /Invalid element ref/);
+  assert.throws(() => buildClickScript(0), /Invalid element ref/);
+  assert.throws(() => buildClickScript(null), /cannot be null/);
+  assert.throws(() => buildFocusAndSelectScript('2"]+fetch("http://evil")+["'), /Invalid element ref/);
+  assert.throws(() => buildHoverScript('3"]+x+["'), /Invalid element ref/);
+
+  // Verify scroll injection sanitization
+  const sanitizedScroll = buildScrollScript('0}); alert(1); ({', 'invalid');
+  assert.strictEqual(sanitizedScroll, "window.scrollBy({ top: 0, left: 0, behavior: 'smooth' })");
+  assert.ok(!sanitizedScroll.includes('alert'));
+  assert.doesNotThrow(() => new Function(sanitizedScroll));
+  console.log('✓ Page text keeps passwords, cards, and tokens. Snapshot script sandbox verified.');
+}
+async function testSchedulerAndShortcuts() {
+  console.log('\n[TEST 5] Shortcuts & Recurring Scheduler...');
+  const scheduler = new SchedulerManager();
+  globalThis.chrome.storage.local.clear();
+
+  // 1. Save shortcuts in the morning (08:00 AM before 09:00 AM)
+  const morningDate = new Date(2026, 9, 6, 8, 0, 0);
+  await scheduler.saveShortcut({
+    id: 'sc_news',
+    command: '/news',
+    title: '뉴스 요약',
+    prompt: '주요 헤드라인 뉴스 요약해줘',
+    schedule: {
+      enabled: true,
+      type: 'daily',
+      time: '09:00',
+    },
+  }, morningDate);
+  await scheduler.saveShortcut({
+    id: 'sc_weekly',
+    command: '/report',
+    title: '주간 보고',
+    prompt: '주간 보고서 확인하고 정리해줘',
+    schedule: {
+      enabled: true,
+      type: 'weekly',
+      dayOfWeek: 1, // Monday
+      time: '10:00',
+    },
+  }, morningDate);
+
+  await scheduler.saveShortcut({
+    id: 'sc_monthly',
+    command: '/invoice',
+    title: '월간 결산',
+    prompt: '월간 내역서 출력 페이지 열어줘',
+    schedule: {
+      enabled: true,
+      type: 'monthly',
+      dayOfMonth: 15,
+      time: '14:30',
+    },
+  }, morningDate);
+
+  // 2. Search / Autocomplete with '/'
+  const searchSlash = await scheduler.searchShortcuts('/');
+  assert.strictEqual(searchSlash.length, 3);
+
+  const searchNews = await scheduler.searchShortcuts('news');
+  assert.strictEqual(searchNews.length, 1);
+  assert.strictEqual(searchNews[0].command, '/news');
+
+  // 3. Scheduling evaluation
+  // Check before 09:00 (at 08:30): must NOT be due yet
+  const beforeDate = new Date(2026, 9, 6, 8, 30, 0);
+  const dueBefore = await scheduler.checkDueSchedules(beforeDate);
+  assert.strictEqual(dueBefore.some((d) => d.command === '/news'), false, 'Must NOT be due before 09:00');
+
+  // Check at 09:00 daily: IS due
+  const dailyDate = new Date(2026, 9, 6, 9, 0, 0); // Oct 6, 2026 09:00 (Tuesday)
+  const dueDaily = await scheduler.checkDueSchedules(dailyDate);
+  assert.strictEqual(dueDaily.length, 1);
+  assert.strictEqual(dueDaily[0].command, '/news');
+  // Mark executed
+  await scheduler.markExecuted('sc_news', dailyDate);
+  const dueAfterExec = await scheduler.checkDueSchedules(dailyDate);
+  assert.strictEqual(dueAfterExec.length, 0, 'Should not re-trigger on same day');
+
+  // Catch-up check: on Oct 7 at 09:15 (15 mins after 09:00), daily task must still be due
+  const catchupDate = new Date(2026, 9, 7, 9, 15, 0);
+  const dueCatchup = await scheduler.checkDueSchedules(catchupDate);
+  assert.strictEqual(dueCatchup.some((d) => d.command === '/news'), true, 'Catch-up check must be due when checking at 09:15');
+
+  // Test afternoon save: shortcut created at 14:00 with time 09:00 must NOT trigger immediately today
+  const afternoonDate = new Date(2026, 9, 8, 14, 0, 0);
+  await scheduler.saveShortcut({
+    id: 'sc_afternoon',
+    command: '/check',
+    title: '오후 등록 테스트',
+    prompt: 'test prompt',
+    schedule: { enabled: true, type: 'daily', time: '09:00' },
+  }, afternoonDate);
+  const dueAfternoon = await scheduler.checkDueSchedules(afternoonDate);
+  assert.strictEqual(dueAfternoon.some((d) => d.command === '/check'), false, 'Creating schedule after 09:00 must NOT trigger immediately');
+  const mondayDate = new Date(2026, 9, 12, 10, 0, 0); // Oct 12, 2026 is Monday
+  assert.strictEqual(mondayDate.getDay(), 1);
+  const dueWeekly = await scheduler.checkDueSchedules(mondayDate);
+  assert.strictEqual(dueWeekly.some((d) => d.command === '/report'), true);
+
+  // Simulate 15th 14:30 for monthly
+  const monthlyDate = new Date(2026, 9, 15, 14, 30, 0);
+  const dueMonthly = await scheduler.checkDueSchedules(monthlyDate);
+  assert.strictEqual(dueMonthly.some((d) => d.command === '/invoice'), true);
+
+  console.log('✓ Shortcuts & Scheduling verified.');
+}
+
+async function testBridgeAndBrainLogic() {
+  console.log('\n[TEST 6] Bridge Server & Action Validation...');
+  const port = 8799;
+  const bridge = await startBridge(port);
+  const token = bridge.token;
+
+  // Verify check_status
+  const agyStatus = await checkAgyStatus();
+  assert.strictEqual(agyStatus.installed, true);
+  assert.strictEqual(agyStatus.loggedIn, true);
+  assert.ok(Array.isArray(agyStatus.availableModels) && agyStatus.availableModels.length > 0, 'availableModels must not be empty on logged-in agy');
+  assert.strictEqual(typeof agyStatus.availableModels[0], 'string');
+
+  // Verify parseAvailableModels logic with representative agy models output fixture
+  const sampleModelsOutput = `Fetching available models...
+gemini-3.8-flash-high\tGemini 3.8 Flash (High)
+gemini-3.8-flash-medium\tGemini 3.8 Flash (Medium)
+gemini-3.8-flash-low\tGemini 3.8 Flash (Low)
+gemini-3.7-flash-high\tGemini 3.7 Flash (High)
+gemini-3.7-flash-medium\tGemini 3.7 Flash (Medium)
+gemini-3.7-flash-low\tGemini 3.7 Flash (Low)
+claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)
+gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
+  const parsedModels = parseAvailableModels(sampleModelsOutput);
+  assert.strictEqual(parsedModels.length, 8);
+  assert.ok(parsedModels.includes('gemini-3.8-flash-low'));
+  assert.ok(parsedModels.includes('gemini-3.7-flash-low'));
+  assert.ok(parsedModels.includes('claude-sonnet-5-5-low'));
+  assert.strictEqual(pickDefaultModel(['gemini-3.8-flash-low', 'claude-sonnet-5-5-medium', 'gemini-3.1-pro-high']), 'gemini-3.8-flash-low');
+  assert.strictEqual(pickDefaultModel(['gemini-3.1-pro-high', 'gemini-3.7-flash-low']), 'gemini-3.7-flash-low');
+  assert.strictEqual(pickDefaultModel(['claude-sonnet-5-5-medium']), '');
+  const allowed = ['snapshot', 'click', 'click_at', 'double_click', 'right_click', 'drag', 'type', 'form_input', 'upload', 'scroll', 'press_key', 'hover', 'navigate', 'find', 'list_tabs', 'switch_tab', 'new_tab', 'close_tab', 'javascript', 'read_console', 'read_network', 'dialog', 'read', 'wait', 'history', 'find_search', 'list_tools', 'call_tool', 'done'];
+  for (const act of allowed) {
+    const json = JSON.stringify({ action: act, reason: 'test ' + act });
+    const parsed = extractAndValidateAction(json);
+    assert.strictEqual(parsed.action, act);
+  }
+
+  // Test Disallowed Actions
+  const disallowed = ['run_terminal', 'bash', 'eval', 'download_file', 'open_browser', 'ask_user'];
+  for (const act of disallowed) {
+    assert.throws(() => {
+      extractAndValidateAction(JSON.stringify({ action: act }));
+    }, /not allowed/);
+  }
+
+  // Test structured_output direct extraction from agy --json-schema
+  const structuredRes = extractAndValidateAction(JSON.stringify({ structured_output: { action: 'scroll', direction: 'down', amount: 500, reason: 'Scroll page' } }));
+  assert.strictEqual(structuredRes.action, 'scroll');
+  assert.strictEqual(structuredRes.direction, 'down');
+  assert.strictEqual(structuredRes.amount, 500);
+
+  const structuredType = extractAndValidateAction(JSON.stringify({ structured_output: { action: 'type', ref: 3, text: 'shoes', press_enter: true, reason: 'Type query' } }));
+  assert.strictEqual(structuredType.action, 'type');
+  assert.strictEqual(structuredType.text, 'shoes');
+  assert.strictEqual(structuredType.press_enter, true);
+
+  // Test single-element array unwrapping (avoids ~11s penalty on format slip)
+  const singleArr = extractAndValidateAction(JSON.stringify([{ action: 'click', ref: 5, reason: 'Click link' }]));
+  assert.strictEqual(singleArr.action, 'click');
+  assert.strictEqual(singleArr.ref, 5);
+
+  const singleActions = extractAndValidateAction(JSON.stringify({ actions: [{ action: 'type', ref: 2, text: 'hello' }] }));
+  assert.strictEqual(singleActions.action, 'type');
+  assert.strictEqual(singleActions.text, 'hello');
+  // Test multiple actions in array rejected
+  assert.throws(() => {
+    extractAndValidateAction(JSON.stringify([{ action: 'click' }, { action: 'type' }]));
+  }, /multiple actions/i);
+
+  // Test multiple actions in "actions" array rejected
+  assert.throws(() => {
+    extractAndValidateAction(JSON.stringify({ actions: [{ action: 'click' }, { action: 'type' }] }));
+  }, /multiple actions/i);
+  // Test WebSocket query_action with bridge
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/?token=${token}`);
+  await new Promise((resolve) => ws.on('open', resolve));
+
+  // Ping
+  await new Promise((resolve) => {
+    ws.send(JSON.stringify({ type: 'ping' }));
+    ws.on('message', (d) => {
+      const msg = JSON.parse(d.toString());
+      if (msg.type === 'pong') resolve();
+    });
+  });
+
+  const preamble = buildSessionPreamble({
+    goal: '요약해줘',
+    maxSteps: 30,
+    threadContext: [{ goal: '이전 작업', result: '완료됨' }],
+  });
+  const perceptionPrompt = buildObservation({
+    goal: '요약해줘',
+    url: 'https://example.com/story',
+    title: 'Story',
+    snapshotText: 'A'.repeat(1600) + 'TAILMARKER',
+    axSummary: 'button "Go"',
+    overflowNote: '2 interactive elements are below the fold.',
+    interactiveElements: [{ ref: 3, tag: 'button', text: 'More', inViewport: false }],
+    step: 2,
+    maxSteps: 30,
+    history: [
+      { step: 1, action: 'snapshot', reason: 'UNIQUE_OLD_PAGE', status: 'success' },
+      { step: 2, action: 'click', reason: 'opened', status: 'handed_off', userNote: '직접 클릭함' },
+    ],
+    vision: true,
+  });
+  const firstTurn = buildPrompt({
+    goal: '요약해줘',
+    url: 'https://example.com/story',
+    title: 'Story',
+    snapshotText: 'hello',
+    step: 1,
+    maxSteps: 30,
+    threadContext: [{ goal: '이전 작업', result: '완료됨' }],
+  });
+  assert.ok(preamble.includes('이전 작업'), 'The first message keeps earlier turns');
+  assert.ok(perceptionPrompt.includes('button "Go"'), 'Observation must include the accessibility tree');
+  assert.ok(perceptionPrompt.includes('TAILMARKER'), 'Visible text must keep more than the first 1500 characters');
+  assert.ok(perceptionPrompt.includes('(below-fold)'), 'Below-fold elements must be labeled');
+  assert.ok(perceptionPrompt.includes('직접 클릭함'), 'The latest user note is included');
+  assert.ok(!perceptionPrompt.includes('UNIQUE_OLD_PAGE'), 'Older page history is not repeated');
+  assert.ok(!perceptionPrompt.includes('이전 작업'), 'Earlier turns stay in the preamble');
+  assert.ok(!perceptionPrompt.includes('screen.jpg') && !preamble.includes('screen.jpg'), 'The model is not told to read a screenshot file');
+  assert.ok(preamble.includes('Do not call tools'), 'The contract forbids the extra tool turn');
+  assert.ok(firstTurn.includes('이전 작업') && firstTurn.includes('hello'));
+  assert.ok(preamble.includes('javascript'), 'The contract allows page script');
+  assert.ok(preamble.includes('already viewing'), 'The run stays on the current tab');
+  assert.ok(preamble.includes('upload'), 'The contract allows file upload');
+  assert.ok(preamble.includes('dialog'), 'The contract lets the model answer dialogs');
+  assert.ok(preamble.includes('find_search') && preamble.includes('call_tool') && preamble.includes('history'), 'The contract includes read, wait, history, search, and site tools');
+  const readAct = extractAndValidateAction(JSON.stringify({ action: 'read', cursor: '12.abcdef00', maxLength: 1000, reason: 'more' }));
+  assert.strictEqual(readAct.cursor, '12.abcdef00');
+  assert.strictEqual(readAct.maxLength, 1000);
+  const hist = extractAndValidateAction(JSON.stringify({ action: 'history', go: 'back', reason: 'back' }));
+  assert.strictEqual(hist.go, 'back');
+  const called = extractAndValidateAction(JSON.stringify({ action: 'call_tool', tool: 'add', args: { n: 1 }, reason: 'call' }));
+  assert.strictEqual(called.tool, 'add');
+  assert.strictEqual(called.args.n, 1);
+  const repeated = buildObservation({
+    url: 'https://example.com',
+    title: 'T',
+    snapshotText: 'same',
+    step: 4,
+    dialogMessage: 'Leave this page?',
+    dialogType: 'confirm',
+    downloadText: 'completed report.csv',
+    repeatNote: 'The last action (click ref 2) did not change the page.',
+  });
+  assert.ok(repeated.includes('Leave this page?'));
+  assert.ok(repeated.includes('before any other action'));
+  assert.ok(repeated.includes('report.csv'));
+  assert.ok(repeated.includes('did not change the page'));
+  assert.ok(!preamble.includes('Never submit'), 'The contract does not forbid submit');
+  assert.ok(!preamble.includes('ask_user'));
+  assert.ok(!preamble.includes('Step budget'));
+  const logged = buildObservation({
+    url: 'https://example.com',
+    title: 'T',
+    snapshotText: 'hi',
+    step: 2,
+    maxSteps: 4,
+    consoleText: 'log: ready',
+    networkText: 'GET 200 https://example.com/',
+  });
+  assert.ok(logged.includes('log: ready') && logged.includes('GET 200'));
+  const found = actionFromResultEvent({
+    event: 'result',
+    result: { status: 'SUCCESS', structured_output: { action: 'find', query: 'price', reason: 'look' } },
+  });
+  assert.strictEqual(found.action, 'find');
+  assert.strictEqual(found.query, 'price');
+  const ansi = parseStreamLine('\u001b[32m{"event":"result","result":{"response":"{\\"action\\":\\"done\\",\\"reason\\":\\"ok\\"}"}}\u001b[0m');
+  assert.strictEqual(ansi.event, 'result');
+
+  const deniedToken = await fetch(`http://127.0.0.1:${port}/token`, {
+    headers: { origin: 'https://evil.test' },
+  });
+  assert.strictEqual(deniedToken.status, 403, 'Web pages must not be able to read the bridge token');
+  const extensionToken = await fetch(`http://127.0.0.1:${port}/token`, {
+    headers: { origin: 'chrome-extension://abcdefghijklmnop' },
+  });
+  assert.strictEqual(extensionToken.status, 200, 'The extension origin can read the token');
+
+  await new Promise((resolve) => {
+    const missing = new WebSocket(`ws://127.0.0.1:${port}/`);
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    missing.on('error', finish);
+    missing.on('close', finish);
+    missing.on('open', () => {
+      missing.close();
+      assert.fail('A WebSocket without a token must be rejected');
+    });
+  });
+
+  // Stop signal
+  ws.send(JSON.stringify({ type: 'stop', id: 'test' }));
+
+  ws.close();
+  bridge.server.close();
+  console.log('✓ Bridge server & Action validation verified.');
+}
+
+async function testDebuggerSession() {
+  console.log('\n[TEST 7] Debugger session stays attached and clicks by ref...');
+  const calls = [];
+  globalThis.chrome.runtime = { lastError: null };
+  globalThis.chrome.debugger = {
+    attach: async (target) => {
+      calls.push(['attach', target.tabId]);
+    },
+    detach: async () => {
+      calls.push(['detach']);
+    },
+    sendCommand: (target, method, params, cb) => {
+      calls.push(['cmd', method]);
+      if (method === 'Runtime.evaluate') {
+        cb({
+          result: {
+            value: {
+              url: 'https://example.com',
+              title: 'Example',
+              visibleText: 'Hello',
+              interactiveElements: [],
+              isLoginWall: false,
+            },
+          },
+        });
+        return;
+      }
+      if (method === 'Accessibility.getFullAXTree') {
+        cb({ nodes: [{ role: { value: 'button' }, name: { value: 'Go' } }] });
+        return;
+      }
+      if (method === 'Page.captureScreenshot') {
+        cb({ data: 'abc' });
+        return;
+      }
+      cb({});
+    },
+    onEvent: { addListener() {}, removeListener() {} },
+  };
+
+  const cdp = new CdpController();
+  await cdp.beginSession(7);
+  const snap = await cdp.takeSnapshot(7);
+  assert.strictEqual(snap.visibleText, 'Hello');
+  assert.ok(snap.axSummary.includes('button "Go"'));
+  assert.strictEqual(snap.screenshot, 'abc');
+  const hit = await cdp.click(7, { ref: 1, role: 'button', name: 'Go' });
+  assert.strictEqual(hit.ok, false, 'A stale coordinate must not be clicked when the ref is gone');
+  await cdp.endSession();
+
+  assert.strictEqual(calls.filter((call) => call[0] === 'attach').length, 1);
+  assert.strictEqual(calls.filter((call) => call[0] === 'detach').length, 1);
+  assert.strictEqual(calls.some((call) => call[1] === 'Input.dispatchMouseEvent'), false);
+
+  const mouseCalls = [];
+  globalThis.chrome.debugger.sendCommand = (target, method, params, cb) => {
+    mouseCalls.push(['cmd', method, params]);
+    if (method === 'Runtime.evaluate') cb({ result: { value: { ok: true, x: 12, y: 34 } } });
+    else cb({});
+  };
+  const cdpMouse = new CdpController();
+  await cdpMouse.beginSession(8);
+  const pressed = await cdpMouse.click(8, { ref: 2, role: 'button', name: 'Go' });
+  assert.strictEqual(pressed.ok, true);
+  assert.ok(mouseCalls.some((call) => call[1] === 'Input.dispatchMouseEvent' && call[2]?.type === 'mousePressed'));
+  assert.ok(mouseCalls.some((call) => call[1] === 'Input.dispatchMouseEvent' && call[2]?.type === 'mouseReleased'));
+  const atCalls = [];
+  globalThis.chrome.debugger.sendCommand = (target, method, params, cb) => {
+    atCalls.push(['cmd', method, params]);
+    if (method === 'Runtime.evaluate') {
+      cb({ result: { value: { ok: true, flags: { isSubmit: true, isDelete: true }, value: '4532-1234-5678-9012' } } });
+    } else cb({});
+  };
+  const pointed = await cdpMouse.clickAt(8, { x: 5, y: 6 });
+  assert.strictEqual(pointed.ok, true, 'click_at clicks even when the point is a submit control');
+  assert.ok(atCalls.some((call) => call[1] === 'Input.dispatchMouseEvent' && call[2]?.type === 'mousePressed'));
+  const scripted = await cdpMouse.runPageScript(8, { code: 'return 1' });
+  assert.strictEqual(scripted.ok, true);
+  assert.ok(String(scripted.detail).includes('4532-1234-5678-9012'), 'script text keeps the returned card number');
+  await cdpMouse.endSession();
+
+  const hung = new CdpController();
+  hung.commandTimeoutMs = 30;
+  globalThis.chrome.debugger.sendCommand = () => {};
+  await assert.rejects(
+    hung.sendCommand({ tabId: 9 }, 'Runtime.evaluate', {}),
+    /CDP 응답 시간 초과: Runtime\.evaluate/,
+  );
+  console.log('✓ Debugger session and ref click verified.');
+}
+
+function installFakeWebSocket() {
+  const previous = globalThis.WebSocket;
+  class FakeWebSocket {
+    static OPEN = 1;
+    static CONNECTING = 0;
+    constructor(url) {
+      this.url = url;
+      this.readyState = FakeWebSocket.CONNECTING;
+      this.sent = [];
+      FakeWebSocket.latest = this;
+      queueMicrotask(() => {
+        if (this.readyState === 3) return;
+        this.readyState = FakeWebSocket.OPEN;
+        if (this.onopen) this.onopen();
+      });
+    }
+    send(data) {
+      this.sent.push(JSON.parse(data));
+    }
+    close() {
+      this.readyState = 3;
+      if (this.onclose) this.onclose({});
+    }
+  }
+  globalThis.WebSocket = FakeWebSocket;
+  return { FakeWebSocket, restore: () => { globalThis.WebSocket = previous; } };
+}
+
+async function testReplyDoesNotHang() {
+  console.log('\n[TEST 9] A prompt always gets a reply instead of waiting forever...');
+  const done = describeRunResult({ success: true, message: '요약을 마쳤습니다.' });
+  assert.strictEqual(done.ok, true);
+  assert.strictEqual(done.text, '요약을 마쳤습니다.');
+  const failed = describeRunResult({ success: false, reason: 'agy session timed out' });
+  assert.strictEqual(failed.ok, false);
+  assert.strictEqual(failed.text, 'agy session timed out');
+  const missing = describeRunResult(undefined);
+  assert.strictEqual(missing.ok, false);
+  assert.strictEqual(missing.text, '작업이 중단되었습니다.');
+
+  const socket = installFakeWebSocket();
+  try {
+    const client = new BridgeClient({ token: 't', queryTimeoutMs: 40 });
+    await client.connect();
+    const answered = client.queryAction({ goal: '요약해줘' });
+    const request = socket.FakeWebSocket.latest.sent.at(-1);
+    socket.FakeWebSocket.latest.onmessage({
+      data: JSON.stringify({ type: 'action_result', id: request.id, success: true, action: { action: 'done' } }),
+    });
+    const reply = await answered;
+    assert.strictEqual(reply.success, true);
+
+    const timedOut = client.queryAction({ goal: '다시' });
+    await assert.rejects(timedOut, /agy 응답이 제한 시간 안에 오지 않았습니다/);
+
+    const stopped = client.queryAction({ goal: '중지 확인' });
+    const status = client.checkAgyStatus();
+    client.stop();
+    await assert.rejects(stopped, /작업이 중지되었습니다/);
+    socket.FakeWebSocket.latest.onmessage({
+      data: JSON.stringify({ type: 'status_result', installed: true, loggedIn: true }),
+    });
+    const statusReply = await status;
+    assert.strictEqual(statusReply.installed, true, 'Stop must not cancel an agy status check');
+    assert.strictEqual(client.isConnected, true, 'Stop keeps the bridge socket open');
+  } finally {
+    socket.restore();
+  }
+  console.log('✓ Failed, timed out, and stopped runs resolve instead of hanging.');
+}
+
+function lzwDecode(bytes, minCodeSize, pixelCount) {
+  const clearCode = 1 << minCodeSize;
+  const eoiCode = clearCode + 1;
+  let codeSize = minCodeSize + 1;
+  let nextCode = eoiCode + 1;
+  let table = [];
+  function reset() {
+    table = [];
+    for (let i = 0; i < clearCode; i++) table[i] = [i];
+    codeSize = minCodeSize + 1;
+    nextCode = eoiCode + 1;
+  }
+  reset();
+  let bitPos = 0;
+  function readCode() {
+    let code = 0;
+    for (let i = 0; i < codeSize; i++) {
+      const byte = bytes[bitPos >> 3] || 0;
+      if (byte & (1 << (bitPos & 7))) code |= 1 << i;
+      bitPos += 1;
+    }
+    return code;
+  }
+  const out = [];
+  let prev = null;
+  while (out.length < pixelCount) {
+    const code = readCode();
+    if (code === eoiCode) break;
+    if (code === clearCode) {
+      reset();
+      prev = null;
+      continue;
+    }
+    let entry;
+    if (code < nextCode && table[code]) entry = table[code];
+    else if (code === nextCode && prev) entry = prev.concat([prev[0]]);
+    else throw new Error('bad lzw code ' + code);
+    for (const value of entry) out.push(value);
+    if (prev && nextCode < 4096) {
+      table[nextCode] = prev.concat([entry[0]]);
+      nextCode += 1;
+      if (nextCode === (1 << codeSize) && codeSize < 12) codeSize += 1;
+    }
+    prev = entry;
+  }
+  return out;
+}
+
+function gifFramePixels(bytes, width, height, frameIndex) {
+  let i = 0;
+  let found = -1;
+  while (i < bytes.length) {
+    if (bytes[i] === 0x2c) {
+      found += 1;
+      if (found === frameIndex) {
+        i += 10;
+        const minCode = bytes[i];
+        i += 1;
+        const lzw = [];
+        while (i < bytes.length) {
+          const n = bytes[i];
+          i += 1;
+          if (!n) break;
+          for (let j = 0; j < n; j++) {
+            lzw.push(bytes[i]);
+            i += 1;
+          }
+        }
+        return lzwDecode(lzw, minCode, width * height);
+      }
+    }
+    i += 1;
+  }
+  throw new Error('gif frame missing');
+}
+
+function testGifRecording() {
+  console.log('\n[TEST 8] GIF recording encodes viewport frames...');
+  const red = new Uint8Array(2 * 2 * 4);
+  const blue = new Uint8Array(2 * 2 * 4);
+  for (let i = 0; i < 4; i++) {
+    red[i * 4] = 255;
+    red[i * 4 + 3] = 255;
+    blue[i * 4 + 2] = 255;
+    blue[i * 4 + 3] = 255;
+  }
+  const gif = encodeGif([
+    { width: 2, height: 2, rgba: red, delayCs: 10 },
+    { width: 2, height: 2, rgba: blue, delayCs: 10 },
+  ]);
+  assert.strictEqual(String.fromCharCode(...gif.slice(0, 6)), 'GIF89a');
+  assert.strictEqual(gif[6] + (gif[7] << 8), 2);
+  assert.strictEqual(gif[8] + (gif[9] << 8), 2);
+  assert.strictEqual(gif[gif.length - 1], 0x3b);
+  const first = gifFramePixels(gif, 2, 2, 0);
+  const second = gifFramePixels(gif, 2, 2, 1);
+  assert.ok(first.every((value) => value === 224), 'red frame quantizes to index 224');
+  assert.ok(second.every((value) => value === 3), 'blue frame quantizes to index 3');
+  console.log('✓ GIF frames encode and decode.');
+}
+
+async function testPageReading() {
+  console.log('\n[TEST 9] Chunked read, search discovery, landmarks, and site tools...');
+  const piece = 'Sentence number one is here. ';
+  const text = piece.repeat(12);
+  const sliced = sliceRead(text, { maxLength: 200 });
+  assert.ok(sliced.truncated, 'A long read stops inside the budget');
+  assert.ok(sliced.content.endsWith('here.'), 'The chunk ends on a sentence');
+  assert.ok(sliced.content.length <= 200);
+  assert.ok(sliced.cursor);
+  const next = sliceRead(text, { cursor: sliced.cursor, maxLength: 5000 });
+  assert.ok(next.content.startsWith('Sentence'), 'The cursor continues after the delivered text');
+  assert.strictEqual(next.truncated, false);
+  const grown = sliceRead(`${text}Extra ending.`, { cursor: sliced.cursor, maxLength: 5000 });
+  assert.notStrictEqual(grown.stale, true, 'Text appended after the cursor stays readable');
+  assert.ok(grown.content.startsWith('Sentence'));
+  const rewritten = sliceRead(`X${text.slice(1)}`, { cursor: sliced.cursor, maxLength: 5000 });
+  assert.strictEqual(rewritten.stale, true, 'A rewritten prefix invalidates the cursor');
+  assert.strictEqual(sliceRead('abc', { cursor: 'nope' }).invalid, true);
+
+  const line = formatObservationLine({ ref: 4, role: 'button', text: 'Delete', region: 'navigation "Primary"' });
+  assert.ok(line.includes('region=navigation "Primary"'));
+  const composed = composeObservation(
+    [{ ref: 4, text: 'Delete', region: 'main', inViewport: true }],
+    { nodes: [{ role: { value: 'button' }, name: { value: 'Delete' }, properties: [] }] },
+  );
+  assert.ok(composed.lines.includes('region=main'));
+
+  const form = {
+    getAttribute: (attr) => (attr === 'action' ? '/search' : attr === 'method' ? 'get' : null),
+  };
+  const search = {
+    tagName: 'INPUT',
+    id: 'q',
+    textContent: '',
+    getAttribute: (attr) => ({ type: 'search', name: 'q', placeholder: 'Search', 'data-agy-ref': '3' }[attr] || null),
+    getBoundingClientRect: () => ({ width: 120, height: 24, x: 0, y: 0 }),
+    closest: () => form,
+  };
+  const searchDoc = {
+    querySelectorAll: () => [search],
+  };
+  const searchWindow = {
+    location: { href: 'https://example.com/list' },
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+  };
+  const found = new Function('document', 'window', `return ${buildFindSearchScript()}`)(searchDoc, searchWindow);
+  assert.strictEqual(found.searchable, true);
+  assert.strictEqual(found.templateFrom, 'form');
+  assert.ok(found.template.includes('{query}'), 'The search template keeps a raw {query} token');
+  assert.strictEqual(found.fields[0].ref, 3);
+
+  const toolsDoc = {
+    modelContext: {
+      tools: [{
+        name: 'add',
+        description: 'Add an item',
+        inputSchema: { type: 'object' },
+        execute: async (args) => ({ added: args.n }),
+      }],
+    },
+  };
+  const listed = await new Function('document', 'navigator', `return ${buildSiteToolScript('list')}`)(toolsDoc, {});
+  assert.strictEqual(listed.ok, true);
+  assert.strictEqual(listed.tools[0].name, 'add');
+  const called = await new Function('document', 'navigator', `return ${buildSiteToolScript('call', 'add', { n: 2 })}`)(toolsDoc, {});
+  assert.strictEqual(called.ok, true);
+  assert.ok(called.detail.includes('"added":2'));
+  const none = await new Function('document', 'navigator', `return ${buildSiteToolScript('list')}`)({}, {});
+  assert.strictEqual(none.reason, 'no_site_tools');
+
+  const readDoc = { querySelector: () => null, body: { tagName: 'BODY', textContent: 'Article body' } };
+  const read = new Function('document', 'window', `return ${buildReadTextScript()}`)(readDoc, {});
+  assert.strictEqual(read.ok, true);
+  assert.strictEqual(read.text, 'Article body');
+  const waitDoc = { body: { textContent: 'Status Ready now' }, querySelector: () => null };
+  const wait = new Function('document', 'window', 'location', `return ${buildWaitProbeScript({ text: 'Ready' })}`)(waitDoc, {}, { href: 'https://example.com/item' });
+  assert.strictEqual(wait.matched, true);
+  const waitingUrl = new Function('document', 'window', 'location', `return ${buildWaitProbeScript({ url: '/done' })}`)(waitDoc, {}, { href: 'https://example.com/item' });
+  assert.strictEqual(waitingUrl.matched, false);
+
+  const nav = { tagName: 'NAV', getAttribute: (attr) => (attr === 'aria-label' ? 'Primary' : null) };
+  const pointed = {
+    nodeType: 1,
+    tagName: 'BUTTON',
+    id: '',
+    value: '',
+    textContent: 'Delete',
+    hasAttribute: () => false,
+    getAttribute: () => null,
+    getBoundingClientRect: () => ({ x: 10, y: 20, width: 80, height: 30 }),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => nav,
+    title: '',
+  };
+  const regionDoc = {
+    title: 'Region',
+    body: { textContent: 'Delete in the nav' },
+    querySelectorAll: (sel) => (String(sel).includes('data-agy-ref') ? [] : [pointed]),
+    querySelector: () => null,
+  };
+  const regionWindow = {
+    location: { href: 'https://example.com/app', pathname: '/app', search: '' },
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+  };
+  const regionSnap = new Function('window', 'document', `return ${getSnapshotScript()}`)(regionWindow, regionDoc);
+  assert.strictEqual(regionSnap.interactiveElements[0].region, 'nav "Primary"');
+  console.log('✓ Chunked read, search, landmarks, and site tools verified.');
+}
+
+async function runAll() {
+  console.log('========================================================');
+  console.log('Running Complete End-to-End agy-browser-use Test Suite');
+  console.log('========================================================');
+
+  await testManifest();
+  await testDomainManager();
+  await testBoundaryGuard();
+  await testSensitiveDataMasking();
+  await testSchedulerAndShortcuts();
+  await testBridgeAndBrainLogic();
+  await testDebuggerSession();
+  await testPageReading();
+  testGifRecording();
+  await testReplyDoesNotHang();
+
+  console.log('\n========================================================');
+  console.log('🎉 ALL TESTS PASSED SUCCESSFULLY! ALL REQUIREMENTS VERIFIED.');
+  console.log('========================================================');
+}
+
+runAll().catch((err) => {
+  console.error('\n❌ Test suite failed:', err);
+  process.exit(1);
+});

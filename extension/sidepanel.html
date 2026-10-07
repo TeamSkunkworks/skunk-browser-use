@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>agy-browser-use</title>
+  <link rel="stylesheet" href="sidepanel.css">
+</head>
+<body>
+  <div class="companion-layout">
+    <!-- Top Bar: Clean Assistant Header -->
+    <header class="top-nav">
+      <div class="nav-brand">
+        <div class="brand-avatar">🤖</div>
+        <div class="brand-text">
+          <span class="brand-name">agy</span>
+          <span class="status-indicator-dot online" id="globalStatusDot" title="Ready"></span>
+        </div>
+      </div>
+
+      <!-- Current Page Context Pill (Perplexity / Claude in Chrome style) -->
+      <div class="tab-context-pill" id="tabContextPill" title="Current target tab">
+        <span class="context-icon" id="contextIcon">🌐</span>
+        <span class="context-host" id="contextHost">Loading tab...</span>
+        <span class="context-badge auto" id="contextBadge">Auto-Approve</span>
+      </div>
+
+      <!-- Settings / Preferences Toggle -->
+      <button class="icon-button" id="btnOpenSettings" title="Settings & Schedules">
+        ⚙️
+      </button>
+    </header>
+
+    <!-- Main Conversational Feed -->
+    <main class="chat-viewport" id="chatViewport">
+      <!-- Empty State / Welcome Screen -->
+      <div class="welcome-hero" id="welcomeHero">
+        <div class="hero-avatar">✨</div>
+        <h2 class="hero-title">How can I help on this page?</h2>
+        <p class="hero-subtitle">
+          I'm your local browser assistant powered by <strong>agy CLI</strong>.<br>
+          작업은 지금 보고 있는 탭에서 바로 실행됩니다. 제출, 입력, 삭제도 확인 없이 진행합니다.
+        </p>
+
+        <!-- Quick Prompt Chips -->
+        <div class="quick-chips-grid">
+          <button class="quick-chip" data-prompt="이 페이지의 핵심 내용과 결론을 3줄로 요약해줘">
+            📄 페이지 핵심 요약
+          </button>
+          <button class="quick-chip" data-prompt="페이지에서 주요 항목과 링크 목록을 찾아 정리해줘">
+            🔍 주요 항목 및 링크 정리
+          </button>
+          <button class="quick-chip" data-prompt="첫 번째 검색 결과나 주요 콘텐츠를 클릭해서 내용을 확인해줘">
+            👆 첫 번째 콘텐츠 탐색
+          </button>
+          <button class="quick-chip" data-prompt="아래로 스크롤하면서 새로운 콘텐츠가 있는지 확인해줘">
+            📜 페이지 아래로 탐색
+          </button>
+        </div>
+      </div>
+
+      <!-- Dynamic Message Stream -->
+      <div class="message-stream" id="messageStream"></div>
+    </main>
+
+    <!-- Bottom Floating Input Dock (Perplexity / Claude in Chrome style) -->
+    <footer class="bottom-dock">
+      <!-- Slash Shortcut Dropdown (Floats above dock) -->
+      <div class="slash-popup hidden" id="slashPopup">
+        <div class="slash-popup-header">저장된 단축키 (/ 로 호출)</div>
+        <div class="slash-popup-list" id="slashPopupList"></div>
+      </div>
+
+      <!-- Floating Input Bar -->
+      <div class="dock-input-bar">
+        <textarea
+          id="promptInput"
+          class="prompt-textarea"
+          rows="1"
+          placeholder="Ask agy to browse or take action... (type / for shortcuts)"
+        ></textarea>
+
+        <div class="dock-actions">
+          <button id="btnSend" class="send-button" title="Send (Enter)">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="22" y1="2" x2="11" y2="13"></line>
+              <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+            </svg>
+          </button>
+          <button id="btnStop" class="stop-button hidden" title="Stop Task">
+            <span class="stop-square"></span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Context Subtitle -->
+      <div class="dock-meta-row">
+        <span class="meta-item" id="agyMetaText">⚡ agy CLI connected</span>
+        <span class="meta-divider">•</span>
+        <span class="meta-item" id="stepMetaText">Step</span>
+        <span class="meta-divider">•</span>
+        <span class="meta-item">바로 실행</span>
+      </div>
+    </footer>
+
+    <!-- Settings & Schedules Drawer Modal -->
+    <div class="drawer-overlay hidden" id="settingsDrawer">
+      <div class="drawer-panel">
+        <div class="drawer-header">
+          <h3>설정 및 단축키/예약 관리</h3>
+          <button class="drawer-close" id="btnCloseSettings">&times;</button>
+        </div>
+
+        <div class="drawer-content">
+          <!-- Connection & Bridge Section -->
+          <section class="drawer-section">
+            <h4>🔌 Bridge & agy 연결</h4>
+            <div class="setting-row">
+              <span class="setting-label">브리지 주소:</span>
+              <span class="setting-value" id="bridgeAddrText">ws://127.0.0.1:8765</span>
+            </div>
+            <div class="setting-row">
+              <span class="setting-label">agy CLI 상태:</span>
+              <span class="setting-value badge" id="agyDrawerBadge">확인 중</span>
+            </div>
+            <div class="setting-input-group">
+              <label for="drawerTokenInput">공유 비밀 토큰 (Secret Token):</label>
+              <div class="token-input-row">
+                <input type="password" id="drawerTokenInput" placeholder="Bridge secret token..." />
+                <button id="btnSaveDrawerToken" class="btn btn-sm btn-primary">저장 & 재연결</button>
+              </div>
+            </div>
+          </section>
+
+          <!-- Execution Settings -->
+          <section class="drawer-section">
+            <h4>⚙️ 실행 설정</h4>
+            <div class="setting-input-group">
+              <label for="drawerModelSelect">속도 및 모델 선택:</label>
+              <select id="drawerModelSelect">
+                <option value="gemini-3.8-flash-low" selected>⚡ 초고속 모드 (Gemini 3.8 Flash Low)</option>
+                <option value="gemini-3.7-flash-low">⚖️ 균형 모드 (Gemini 3.7 Flash Low)</option>
+                <option value="default">agy 기본값 (Flash Low)</option>
+              </select>
+            </div>
+            <div class="setting-input-group">
+              <label for="drawerVisionToggle">
+                <input type="checkbox" id="drawerVisionToggle" checked />
+                실행 화면을 패널에 기록 (모델에는 보내지 않음)
+              </label>
+            </div>
+            <div class="setting-input-group">
+              <label for="drawerEffortSelect">추론 강도:</label>
+              <select id="drawerEffortSelect">
+                <option value="low" selected>낮음 (Low)</option>
+                <option value="medium">중간 (Medium)</option>
+                <option value="high">높음 (High)</option>
+              </select>
+            </div>
+          </section>
+
+          <!-- Shortcuts & Recurring Schedules -->
+          <section class="drawer-section">
+            <div class="section-title-row">
+              <h4>📅 프롬프트 단축키 & 반복 예약</h4>
+            </div>
+            <p class="section-subtext">
+              성공한 프롬프트를 단축키로 저장하고 매일/매주/매월 반복 실행할 수 있습니다.<br>
+              예약 실행도 확인 카드 없이, 그 순간 보고 있던 탭에서 같은 방식으로 진행합니다.
+            </p>
+
+            <div class="saved-shortcuts-list" id="savedShortcutsList"></div>
+
+            <!-- Add New Shortcut Box -->
+            <div class="add-shortcut-panel">
+              <h5>+ 신규 단축키 및 반복 예약 등록</h5>
+              <div class="form-field">
+                <label>단축어 (예: /news):</label>
+                <input type="text" id="schedCmd" placeholder="/daily-check" />
+              </div>
+              <div class="form-field">
+                <label>제목:</label>
+                <input type="text" id="schedTitle" placeholder="일일 사이트 점검" />
+              </div>
+              <div class="form-field">
+                <label>프롬프트 목표:</label>
+                <textarea id="schedPrompt" rows="2" placeholder="자연어 목표 프롬프트..."></textarea>
+              </div>
+              <div class="form-field">
+                <label>반복 주기:</label>
+                <select id="schedType">
+                  <option value="none">반복 없음</option>
+                  <option value="daily">매일 (Daily)</option>
+                  <option value="weekly">매주 (Weekly)</option>
+                  <option value="monthly">매월 (Monthly)</option>
+                </select>
+              </div>
+              <div class="form-field" id="schedTimeField">
+                <label>실행 시각 (HH:MM):</label>
+                <input type="time" id="schedTime" value="09:00" />
+              </div>
+              <div class="form-field hidden" id="schedDayOfWeekField">
+                <label>요일:</label>
+                <select id="schedDayOfWeek">
+                  <option value="1">월요일</option>
+                  <option value="2">화요일</option>
+                  <option value="3">수요일</option>
+                  <option value="4">목요일</option>
+                  <option value="5">금요일</option>
+                  <option value="6">토요일</option>
+                  <option value="0">일요일</option>
+                </select>
+              </div>
+              <div class="form-field hidden" id="schedDayOfMonthField">
+                <label>매월 일자 (1~31):</label>
+                <input type="number" id="schedDayOfMonth" min="1" max="31" value="1" />
+              </div>
+              <button id="btnCreateShortcut" class="btn btn-primary btn-block">단축키 등록</button>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="sidepanel.js"></script>
+</body>
+</html>

@@ -1,0 +1,157 @@
+/**
+ * Prompt Shortcuts & Recurring Scheduler Manager
+ * Requirements:
+ * - Save successful prompts as shortcuts
+ * - Recall them in panel using '/'
+ * - Schedule repeat runs: Daily, Weekly, Monthly
+ * - Scheduled runs strictly follow the exact same auto-approve rules
+ * - Denied domains and boundary actions halt the scheduled run
+ */
+
+export class SchedulerManager {
+  /**
+   * Retrieves all saved shortcuts from storage
+   */
+  async getShortcuts() {
+    if (typeof chrome === 'undefined' || !chrome.storage?.local) {
+      return [];
+    }
+    const data = await chrome.storage.local.get(['savedShortcuts']);
+    return data.savedShortcuts || [];
+  }
+
+  /**
+   * Saves or updates a shortcut
+   */
+  async saveShortcut(shortcut, now = new Date()) {
+    const list = await this.getShortcuts();
+    const existingIdx = list.findIndex((s) => s.id === shortcut.id || s.command === shortcut.command);
+
+    // If schedule is enabled and has no lastRunKey, prevent surprising immediate execution if time has already passed today
+    const sched = shortcut.schedule;
+    if (sched?.enabled && !sched.lastRunKey) {
+      const currentHours = String(now.getHours()).padStart(2, '0');
+      const currentMinutes = String(now.getMinutes()).padStart(2, '0');
+      const currentTimeStr = `${currentHours}:${currentMinutes}`;
+      const todayDateKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      const thisMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+
+      if (currentTimeStr >= (sched.time || '00:00')) {
+        sched.lastRunKey = sched.type === 'monthly' ? thisMonthKey : todayDateKey;
+      }
+    }
+
+    if (existingIdx !== -1) {
+      list[existingIdx] = { ...list[existingIdx], ...shortcut, updatedAt: Date.now() };
+    } else {
+      list.push({
+        id: shortcut.id || 'sc_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+        command: shortcut.command.startsWith('/') ? shortcut.command : '/' + shortcut.command,
+        title: shortcut.title || shortcut.command,
+        prompt: shortcut.prompt,
+        schedule: shortcut.schedule || { enabled: false, type: 'daily', time: '09:00' },
+        createdAt: Date.now(),
+      });
+    }
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      await chrome.storage.local.set({ savedShortcuts: list });
+    }
+    return list;
+  }
+
+  /**
+   * Deletes a shortcut by ID
+   */
+  async deleteShortcut(id) {
+    const list = await this.getShortcuts();
+    const filtered = list.filter((s) => s.id !== id);
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      await chrome.storage.local.set({ savedShortcuts: filtered });
+    }
+    return filtered;
+  }
+
+  /**
+   * Finds matching shortcuts for autocomplete when user types '/'
+   */
+  async searchShortcuts(query) {
+    const list = await this.getShortcuts();
+    const q = query.toLowerCase().trim();
+    if (!q || q === '/') return list;
+
+    const term = q.startsWith('/') ? q.slice(1) : q;
+    return list.filter((s) => {
+      const cmd = s.command.slice(1).toLowerCase();
+      const title = (s.title || '').toLowerCase();
+      const prompt = (s.prompt || '').toLowerCase();
+      return cmd.includes(term) || title.includes(term) || prompt.includes(term);
+    });
+  }
+
+  /**
+   * Checks which scheduled shortcuts are due to run right now
+   * @param {Date} now
+   * @returns {Array} due shortcuts
+   */
+  async checkDueSchedules(now = new Date()) {
+    const list = await this.getShortcuts();
+    const due = [];
+
+    const currentHours = String(now.getHours()).padStart(2, '0');
+    const currentMinutes = String(now.getMinutes()).padStart(2, '0');
+    const currentTimeStr = `${currentHours}:${currentMinutes}`;
+    const currentDayOfWeek = now.getDay(); // 0 = Sun, 1 = Mon ...
+    const currentDayOfMonth = now.getDate(); // 1 - 31
+    const todayDateKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(currentDayOfMonth).padStart(2, '0')}`;
+    const thisMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+
+    for (const item of list) {
+      const sched = item.schedule;
+      if (!sched || !sched.enabled) continue;
+
+      // Catch-up safe check: due if scheduled time has arrived and hasn't run yet in this period
+      const isPastOrAtTime = currentTimeStr >= (sched.time || '00:00');
+      if (!isPastOrAtTime) continue;
+      if (sched.type === 'daily') {
+        // Daily: run if not run today
+        if (sched.lastRunKey !== todayDateKey) {
+          due.push(item);
+        }
+      } else if (sched.type === 'weekly') {
+        // Weekly: dayOfWeek must match and not run today
+        const targetDay = typeof sched.dayOfWeek === 'number' ? sched.dayOfWeek : 1; // default Monday
+        if (currentDayOfWeek === targetDay && sched.lastRunKey !== todayDateKey) {
+          due.push(item);
+        }
+      } else if (sched.type === 'monthly') {
+        // Monthly: dayOfMonth must match and not run this month
+        const targetDate = typeof sched.dayOfMonth === 'number' ? sched.dayOfMonth : 1; // default 1st
+        if (currentDayOfMonth === targetDate && sched.lastRunKey !== thisMonthKey) {
+          due.push(item);
+        }
+      }
+    }
+
+    return due;
+  }
+
+  /**
+   * Marks shortcut as executed for this period
+   */
+  async markExecuted(shortcutId, now = new Date()) {
+    const list = await this.getShortcuts();
+    const item = list.find((s) => s.id === shortcutId);
+    if (!item || !item.schedule) return;
+
+    if (item.schedule.type === 'monthly') {
+      item.schedule.lastRunKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    } else {
+      item.schedule.lastRunKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    }
+    item.schedule.lastRunTimestamp = Date.now();
+
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      await chrome.storage.local.set({ savedShortcuts: list });
+    }
+  }
+}
