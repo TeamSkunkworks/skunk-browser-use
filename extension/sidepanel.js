@@ -124,6 +124,22 @@ async function init() {
     bridgeClient.setToken(token);
   }
 
+  bridgeClient.onStatusChange = (connected) => {
+    if (!connected) {
+      globalStatusDot.className = 'status-indicator-dot offline';
+      agyMetaText.textContent = `⚠️ Bridge offline (127.0.0.1:${bridgeClient.port})`;
+      agyDrawerBadge.className = 'setting-value badge';
+      agyDrawerBadge.style.color = '';
+      agyDrawerBadge.textContent = '브리지 미연결';
+      btnSend.disabled = true;
+      scheduleAutoReconnect();
+    } else {
+      globalStatusDot.className = 'status-indicator-dot online';
+      bridgeAddrText.textContent = `ws://${bridgeClient.host}:${bridgeClient.port} (연결됨)`;
+      verifyAgyStatus();
+    }
+  };
+
   await refreshActiveTab();
   await connectBridge();
   setupEventListeners();
@@ -322,6 +338,15 @@ async function handleUserSubmit(promptText, options = {}) {
   if (!goal) {
     submitGate.leave();
     options?.onRefused?.('empty_goal');
+    return false;
+  }
+  if (!bridgeClient.isConnected) {
+    submitGate.leave();
+    if (!options?.silentRefusal) showSubmitRefusal(goal, '브리지 서버에 연결되어 있지 않아 작업을 시작할 수 없습니다.', {
+      badge: '시작 안 됨',
+      title: '시작할 수 없음',
+    });
+    options?.onRefused?.('bridge_offline');
     return false;
   }
   if (!agyState.installed || !agyState.loggedIn) {

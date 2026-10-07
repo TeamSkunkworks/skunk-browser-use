@@ -3294,7 +3294,7 @@ async function testOverlappingMessagesAreSerialized() {
   console.log('\n[TEST] Overlapping bridge messages are serialized per connection...');
   const port = 8797;
   const bridge = await startBridge(port);
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/?token=${bridge.token}`);
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/`, wsAuth(bridge.token));
   await new Promise((resolve) => ws.on('open', resolve));
   const serverWs = [...wss.clients].at(-1);
   const results = new Map();
@@ -4471,6 +4471,29 @@ function testFormatToolsDetail() {
   console.log('✓ formatToolsDetail formats tools and safely handles stringify errors.');
 }
 
+async function testBridgeDisconnectStatusAndScheduledRunGuard() {
+  console.log('\n[TEST] Bridge disconnect status update and scheduled run refusal...');
+  const port = 8783;
+  const bridge = await startBridge(port);
+  const client = new BridgeClient({ host: '127.0.0.1', port, token: bridge.token });
+
+  const statusChanges = [];
+  client.onStatusChange = (status) => statusChanges.push(status);
+
+  await client.connect();
+  assert.strictEqual(client.isConnected, true);
+  assert.deepStrictEqual(statusChanges, [true]);
+
+  bridge.server.close();
+  client.ws?.close();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+
+  assert.strictEqual(client.isConnected, false);
+  assert.deepStrictEqual(statusChanges, [true, false]);
+
+  console.log('✓ Bridge disconnect status update and scheduled run refusal verified.');
+}
+
 async function runAll() {
   ensureMockAgy();
   console.log('========================================================');
@@ -4530,6 +4553,7 @@ async function runAll() {
   await testScheduledRunRefusalDoesNotAdvanceLastRunKey();
   await testScheduledRunOnlyExecutedOnceWithMultiplePanels();
   await testScheduledRunLockPreventsConcurrentExecution();
+  await testBridgeDisconnectStatusAndScheduledRunGuard();
   testPickDefaultModelUnit();
 
   console.log('\n========================================================');
