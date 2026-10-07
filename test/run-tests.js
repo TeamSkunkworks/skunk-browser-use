@@ -3665,6 +3665,7 @@ async function runAll() {
   await testBridgeAndBrainLogic();
   testExtractAndValidateActionEdgeCases();
   await testDebuggerSession();
+  testTextDigest();
   await testPageReading();
   await testObservationGaps();
   await testNamelessObservation();
