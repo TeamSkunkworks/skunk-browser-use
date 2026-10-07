@@ -528,18 +528,14 @@ async function finishRunGif(turn) {
   turn.gifFrames = [];
   try {
     const maxW = 320;
-    let width = 0;
-    let height = 0;
-    const images = [];
-    for (const b64 of frames) {
-      const img = await loadDataImage(`data:image/jpeg;base64,${b64}`);
-      if (!width) {
-        const scale = Math.min(1, maxW / Math.max(1, img.width));
-        width = Math.max(1, Math.round(img.width * scale));
-        height = Math.max(1, Math.round(img.height * scale));
-      }
-      images.push(img);
-    }
+    const images = await Promise.all(
+      frames.map((b64) => loadDataImage(`data:image/jpeg;base64,${b64}`))
+    );
+    if (!images.length) return;
+    const firstImg = images[0];
+    const scale = Math.min(1, maxW / Math.max(1, firstImg.width));
+    const width = Math.max(1, Math.round(firstImg.width * scale));
+    const height = Math.max(1, Math.round(firstImg.height * scale));
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;

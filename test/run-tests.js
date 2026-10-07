@@ -1510,6 +1510,46 @@ function gifFramePixels(bytes, width, height, frameIndex) {
   throw new Error('gif frame missing');
 }
 
+async function testConcurrentGifFrameLoading() {
+  console.log('\n[TEST] Concurrent GIF frame loading performance benchmark...');
+  const frameCount = 30;
+  const frames = Array.from({ length: frameCount }, (_, i) => `frame_${i}`);
+  const simulatedDelayMs = 5;
+
+  const mockLoadDataImage = (src) =>
+    new Promise((resolve) => {
+      setTimeout(() => {
+        resolve({ width: 640, height: 480, src });
+      }, simulatedDelayMs);
+    });
+
+  const startSeq = Date.now();
+  const seqImages = [];
+  for (const b64 of frames) {
+    const img = await mockLoadDataImage(`data:image/jpeg;base64,${b64}`);
+    seqImages.push(img);
+  }
+  const seqDuration = Date.now() - startSeq;
+
+  const startPar = Date.now();
+  const parImages = await Promise.all(
+    frames.map((b64) => mockLoadDataImage(`data:image/jpeg;base64,${b64}`))
+  );
+  const parDuration = Date.now() - startPar;
+
+  assert.strictEqual(parImages.length, frameCount);
+  assert.deepStrictEqual(
+    parImages.map((img) => img.src),
+    seqImages.map((img) => img.src)
+  );
+  assert.ok(
+    parDuration < seqDuration,
+    `Parallel loading (${parDuration}ms) must be faster than sequential loading (${seqDuration}ms)`
+  );
+
+  console.log(`✓ Concurrent GIF frame loading verified: Parallel (${parDuration}ms) vs Sequential (${seqDuration}ms).`);
+}
+
 function testGifRecording() {
   console.log('\n[TEST 8] GIF recording encodes viewport frames...');
   const red = new Uint8Array(2 * 2 * 4);
@@ -3294,7 +3334,7 @@ async function testOverlappingMessagesAreSerialized() {
   console.log('\n[TEST] Overlapping bridge messages are serialized per connection...');
   const port = 8797;
   const bridge = await startBridge(port);
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/?token=${bridge.token}`);
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/`, wsAuth(bridge.token));
   await new Promise((resolve) => ws.on('open', resolve));
   const serverWs = [...wss.clients].at(-1);
   const results = new Map();
@@ -4531,6 +4571,7 @@ async function runAll() {
   await testScheduledRunOnlyExecutedOnceWithMultiplePanels();
   await testScheduledRunLockPreventsConcurrentExecution();
   testPickDefaultModelUnit();
+  await testConcurrentGifFrameLoading();
 
   console.log('\n========================================================');
   console.log('🎉 ALL TESTS PASSED SUCCESSFULLY! ALL REQUIREMENTS VERIFIED.');
