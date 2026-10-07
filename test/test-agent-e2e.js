@@ -631,11 +631,12 @@ async function runE2ETests() {
     maxSteps: 4,
     targetTabId: 110,
     bridgeClient: new MockBridgeClient([
-      { action: 'done', message: '세 줄 요약' },
+      { action: 'done', message: '세 줄 요약', reason: 'The goal is to summarize the core content and conclusion in 3 lines based on the visible page text.' },
     ]),
   });
   assert.strictEqual(loginPaused, false, 'Reading a page must not stop just because a password field exists');
   assert.strictEqual(res10.success, true);
+  assert.strictEqual(res10.message, '세 줄 요약');
   console.log('✓ Scenario 10 passed: Read-only goal ignores a login widget');
 
   console.log('[Scenario 11] ask_user does not wait');

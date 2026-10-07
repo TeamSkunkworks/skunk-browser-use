@@ -442,6 +442,16 @@ body {
   border: 1px solid var(--accent-green);
 }
 
+.inthread-card.task-done .task-done-message {
+  color: #e2e8f0;
+  line-height: 1.5;
+  font-size: 13px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  margin-top: 6px;
+  margin-bottom: 6px;
+}
+
 .inthread-card-title {
   font-weight: 700;
   display: flex;
@@ -453,6 +463,8 @@ body {
 .inthread-card p {
   color: #cbd5e1;
   line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .inthread-actions {
