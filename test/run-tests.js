@@ -3638,6 +3638,56 @@ async function testOldLoopDoesNotDetachNewSession() {
   console.log('✓ The previous loop releases only the session token it claimed.');
 }
 
+async function testStopAbortsInFlightWait() {
+  console.log('\n[TEST] Stop aborts an in-flight wait without waiting for its timeout...');
+  const waitCalls = [];
+  const cdp = {
+    async beginSession(tabId) { return tabId; },
+    async endSession() {},
+    async waitFor(_tabId, params) {
+      waitCalls.push(params);
+      return new Promise((resolve) => {
+        const timer = setTimeout(() => resolve({ ok: false, reason: 'timeout' }), 15000);
+        params.signal.addEventListener('abort', () => {
+          clearTimeout(timer);
+          resolve({ ok: false, reason: 'aborted' });
+        }, { once: true });
+      });
+    },
+  };
+  const loop = new AgentLoop({ cdpController: cdp, domainManager: {}, boundaryGuard: {}, onStepLog() {}, onStatusChange() {} });
+  loop.abortController = new AbortController();
+  const started = Date.now();
+  const pending = loop.executeAction({ action: 'wait', text: 'never', timeoutMs: 15000 }, null);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  loop.stop();
+  const result = await pending;
+  assert.deepStrictEqual({ ok: result.ok, reason: result.reason }, { ok: false, reason: 'aborted' });
+  assert.ok(Date.now() - started < 2000);
+  assert.ok(waitCalls[0].signal instanceof AbortSignal);
+
+  const real = new CdpController();
+  real.withSession = async (_tabId, fn) => fn({ tabId: 1 });
+  let evaluations = 0;
+  real.evaluate = () => {
+    evaluations += 1;
+    return new Promise(() => {});
+  };
+  const controller = new AbortController();
+  const realStarted = Date.now();
+  const realPending = real.waitFor(1, { text: 'never', timeoutMs: 15000, signal: controller.signal });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  controller.abort();
+  const realResult = await realPending;
+  assert.deepStrictEqual(realResult, { ok: false, reason: 'aborted' });
+  assert.ok(Date.now() - realStarted < 2000);
+  assert.strictEqual(evaluations, 1);
+
+  const preAborted = await real.waitFor(1, { text: 'never', signal: AbortSignal.abort() });
+  assert.deepStrictEqual(preAborted, { ok: false, reason: 'aborted' });
+  console.log('✓ Stop cancels an in-flight wait immediately.');
+}
+
 async function testAbortedTurnWaiterDiscarded() {
   console.log('\n[TEST] Aborted turn removes waiter immediately and discards late result...');
   const session = new AgySession({ goal: 'test' });
@@ -4343,6 +4393,7 @@ async function runAll() {
   await testShadowClickNotCovered();
   await testExternalDebuggerDetach();
   await testOldLoopDoesNotDetachNewSession();
+  await testStopAbortsInFlightWait();
   await testAbortedTurnWaiterDiscarded();
   testGifRecording();
   testFindPrefersInnerRef();
