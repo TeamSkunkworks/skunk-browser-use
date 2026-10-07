@@ -13,7 +13,7 @@ import { buildClickScript, buildFocusAndSelectScript, buildHoverScript, buildScr
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
 import { maskSensitiveText, getSnapshotScript, formatObservationLine, composeObservation } from '../extension/agent/dom-snapshot.js';
-import { sliceRead } from '../extension/agent/page-tools.js';
+import { sliceRead, textDigest } from '../extension/agent/page-tools.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
 import { AgentLoop, shouldPauseForLogin, nextRepeatState, describeRunResult } from '../extension/agent/agent-loop.js';
 import { BridgeClient } from '../extension/bridge-client.js';
@@ -1360,6 +1360,37 @@ function testGifObjectUrls() {
   }
   assert.strictEqual(api.live.size, 0, 'completed runs must not retain one blob URL per run');
   console.log('✓ GIF blob URLs do not accumulate with runs.');
+}
+
+function testTextDigest() {
+  console.log('\n[TEST] textDigest pure hash calculation...');
+
+  // Falsy / empty input handling
+  const defaultHash = '811c9dc5'; // 2166136261 >>> 0 in hex
+  assert.strictEqual(textDigest(''), defaultHash);
+  assert.strictEqual(textDigest(null), defaultHash);
+  assert.strictEqual(textDigest(undefined), defaultHash);
+
+  // Deterministic output and format checking
+  const hexPattern = /^[0-9a-f]{8}$/;
+  assert.ok(hexPattern.test(textDigest('hello')));
+  assert.strictEqual(textDigest('hello'), textDigest('hello'));
+
+  // Non-ASCII and Unicode characters
+  const koreanHash = textDigest('안녕하세요');
+  assert.ok(hexPattern.test(koreanHash));
+  const emojiHash = textDigest('🚀🤖');
+  assert.ok(hexPattern.test(emojiHash));
+
+  // Non-string inputs implicitly converted
+  assert.strictEqual(textDigest(12345), textDigest('12345'));
+  assert.strictEqual(textDigest(true), textDigest('true'));
+
+  // Small changes yield distinct hashes
+  assert.notStrictEqual(textDigest('test'), textDigest('Test'));
+  assert.notStrictEqual(textDigest('hello world'), textDigest('hello world!'));
+
+  console.log('✓ textDigest creates deterministic 8-char hex digests for all inputs.');
 }
 
 async function testPageReading() {
@@ -3314,6 +3345,7 @@ async function runAll() {
   await testWeeklyScheduleRules();
   await testBridgeAndBrainLogic();
   await testDebuggerSession();
+  testTextDigest();
   await testPageReading();
   await testObservationGaps();
   await testNamelessObservation();
