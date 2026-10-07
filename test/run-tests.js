@@ -1008,6 +1008,19 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
   console.log('✓ Bridge server & Action validation verified.');
 }
 
+function testStripAnsi() {
+  console.log('\n[TEST] stripAnsi removes ANSI escape codes...');
+  assert.strictEqual(stripAnsi('\u001b[32mHello World\u001b[0m'), 'Hello World');
+  assert.strictEqual(stripAnsi('\u001b[1;31;40mRed Text\u001b[0m'), 'Red Text');
+  assert.strictEqual(stripAnsi('\u001b[31mRed\u001b[0m and \u001b[32mGreen\u001b[0m'), 'Red and Green');
+  assert.strictEqual(stripAnsi('Plain text without ANSI'), 'Plain text without ANSI');
+  assert.strictEqual(stripAnsi(''), '');
+  assert.strictEqual(stripAnsi(null), '');
+  assert.strictEqual(stripAnsi(undefined), '');
+  assert.strictEqual(stripAnsi(12345), '12345');
+  console.log('✓ stripAnsi unit tests verified.');
+}
+
 async function testDebuggerSession() {
   console.log('\n[TEST 7] Debugger session stays attached and clicks by ref...');
   const calls = [];
