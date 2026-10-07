@@ -73,6 +73,15 @@ export class SchedulerManager {
         ) {
           sched.lastRunKey = thisMonthKey;
         }
+      } else if (sched.type === 'weekly') {
+        const targetDay = typeof sched.dayOfWeek === 'number' ? sched.dayOfWeek : 1;
+        const currentDayOfWeek = now.getDay();
+        if (
+          currentDayOfWeek > targetDay ||
+          (currentDayOfWeek === targetDay && currentTimeStr >= (sched.time || '00:00'))
+        ) {
+          sched.lastRunKey = todayDateKey;
+        }
       } else if (currentTimeStr >= (sched.time || '00:00')) {
         sched.lastRunKey = todayDateKey;
       }

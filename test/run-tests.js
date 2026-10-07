@@ -613,6 +613,73 @@ async function testMonthlyScheduleRules() {
   console.log('✓ Monthly schedule target remaining and month-end rules verified.');
 }
 
+async function testWeeklyScheduleRules() {
+  console.log('\n[TEST] Weekly schedule target date remaining execution...');
+  globalThis.chrome.storage.local.clear();
+  const scheduler = new SchedulerManager();
+
+  // Save on Tuesday (2026-10-06) for Friday (dayOfWeek: 5) at 09:00 AM
+  const saveDateTuesday = new Date(2026, 9, 6, 15, 0, 0); // Tuesday 15:00
+  assert.strictEqual(saveDateTuesday.getDay(), 2);
+  await scheduler.saveShortcut({
+    id: 'sc_weekly_future',
+    command: '/weekly_report',
+    title: '주간 보고',
+    prompt: '주간 보고',
+    schedule: {
+      enabled: true,
+      type: 'weekly',
+      dayOfWeek: 5, // Friday
+      time: '09:00',
+    },
+  }, saveDateTuesday);
+
+  const shortcuts = await scheduler.getShortcuts();
+  assert.strictEqual(shortcuts[0].schedule.lastRunKey, undefined);
+
+  // Check on Thursday (2026-10-08): should NOT be due
+  const thursdayDate = new Date(2026, 9, 8, 10, 0, 0);
+  const dueThursday = await scheduler.checkDueSchedules(thursdayDate);
+  assert.strictEqual(dueThursday.some((s) => s.id === 'sc_weekly_future'), false);
+
+  // Check on Friday (2026-10-09) at 08:30 AM: should NOT be due yet
+  const fridayBeforeTime = new Date(2026, 9, 9, 8, 30, 0);
+  const dueFridayBefore = await scheduler.checkDueSchedules(fridayBeforeTime);
+  assert.strictEqual(dueFridayBefore.some((s) => s.id === 'sc_weekly_future'), false);
+
+  // Check on Friday (2026-10-09) at 09:00 AM: SHOULD be due
+  const fridayAtTime = new Date(2026, 9, 9, 9, 0, 0);
+  const dueFridayAt = await scheduler.checkDueSchedules(fridayAtTime);
+  assert.strictEqual(dueFridayAt.some((s) => s.id === 'sc_weekly_future'), true);
+
+  await scheduler.markExecuted('sc_weekly_future', fridayAtTime);
+  const dueAfterExec = await scheduler.checkDueSchedules(fridayAtTime);
+  assert.strictEqual(dueAfterExec.some((s) => s.id === 'sc_weekly_future'), false);
+
+  // Save on Friday (2026-10-09) at 10:00 AM (after 09:00 AM) for Friday
+  const saveAfterTime = new Date(2026, 9, 9, 10, 0, 0);
+  await scheduler.saveShortcut({
+    id: 'sc_weekly_past',
+    command: '/weekly_past',
+    title: '지난 주간 보고',
+    prompt: '주간 보고',
+    schedule: {
+      enabled: true,
+      type: 'weekly',
+      dayOfWeek: 5, // Friday
+      time: '09:00',
+    },
+  }, saveAfterTime);
+
+  const shortcutsPast = await scheduler.getShortcuts();
+  const itemPast = shortcutsPast.find((s) => s.id === 'sc_weekly_past');
+  assert.strictEqual(itemPast.schedule.lastRunKey, '2026-10-09');
+  const duePastDay = await scheduler.checkDueSchedules(saveAfterTime);
+  assert.strictEqual(duePastDay.some((s) => s.id === 'sc_weekly_past'), false);
+
+  console.log('✓ Weekly schedule target remaining rules verified.');
+}
+
 
 async function testBridgeAndBrainLogic() {
   console.log('\n[TEST 6] Bridge Server & Action Validation...');
@@ -3174,6 +3241,7 @@ async function runAll() {
   await testSchedulerAndShortcuts();
   await testResaveKeepsLastRunKey();
   await testMonthlyScheduleRules();
+  await testWeeklyScheduleRules();
   await testBridgeAndBrainLogic();
   await testDebuggerSession();
   await testPageReading();
