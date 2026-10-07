@@ -1,4 +1,3 @@
-import { spawn } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -11,6 +10,7 @@ import {
   findAgyPath,
   parseStreamLine,
   pickDefaultModel,
+  spawnAgy,
 } from './agy-client.js';
 
 /**
@@ -58,9 +58,8 @@ export class AgySession {
     this.buffer = '';
     // A pty echoes the NDJSON line and agy's stream reader never sees it,
     // so the process stays up and the turn never starts. A stdin pipe does.
-    this.proc = spawn(this.agyPath, this.args(), {
+    this.proc = spawnAgy(this.agyPath, this.args(), {
       cwd: this.dir,
-      shell: false,
       stdio: ['pipe', 'pipe', 'pipe'],
       env: process.env,
       windowsHide: true,

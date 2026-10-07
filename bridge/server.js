@@ -101,12 +101,47 @@ const wss = new WebSocketServer({ noServer: true });
 const activeQueries = new Map();
 const sessions = new Map();
 
+export function rememberSession(ws, session) {
+  sessions.set(ws, session);
+  return session;
+}
+
 async function closeSession(ws) {
   const session = sessions.get(ws);
   if (!session) return;
   sessions.delete(ws);
   try { await session.close(); } catch (_) {}
 }
+
+export async function closeAllSessions() {
+  for (const ctrl of activeQueries.values()) {
+    try { ctrl.abort(); } catch (_) {}
+  }
+  activeQueries.clear();
+  await Promise.all([...sessions.keys()].map((ws) => closeSession(ws)));
+}
+
+function shutdownBridge() {
+  closeAllSessions().catch((err) => {
+    console.error('[Bridge] shutdown failed:', err);
+  }).finally(() => {
+    for (const client of wss.clients) {
+      try { client.close(1001, 'bridge shutdown'); } catch (_) {}
+    }
+    if (server.listening) server.close();
+    process.exit(0);
+  });
+}
+
+let shutdownInstalled = false;
+export function installBridgeShutdown() {
+  if (shutdownInstalled) return;
+  shutdownInstalled = true;
+  process.once('SIGINT', shutdownBridge);
+  process.once('SIGTERM', shutdownBridge);
+}
+
+installBridgeShutdown();
 
 function createSession(msg, revived) {
   const session = new AgySession({
@@ -128,7 +163,7 @@ async function askSession(ws, msg, signal) {
       await closeSession(ws);
       session = createSession(msg, revives > 0);
       await session.start();
-      sessions.set(ws, session);
+      rememberSession(ws, session);
     }
     try {
       return await session.ask(msg, signal);
