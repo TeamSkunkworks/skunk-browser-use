@@ -12,7 +12,7 @@ import { BoundaryGuard, elementAtPoint } from '../extension/agent/boundary-guard
 import { buildClickScript, buildFocusAndSelectScript, buildHoverScript, buildScrollScript, buildScrollRefScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, summarizeAxTree, flattenFrameTree, networkIsQuiet, shouldReadChildFrame, redactNetUrl, isAbsolutePath, PAGE_FINGERPRINT_SCRIPT, CdpController } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
-import { maskSensitiveText, getSnapshotScript, formatObservationLine, composeObservation } from '../extension/agent/dom-snapshot.js';
+import { maskSensitiveText, axStateString, getSnapshotScript, formatObservationLine, composeObservation } from '../extension/agent/dom-snapshot.js';
 import { sliceRead } from '../extension/agent/page-tools.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
 import { AgentLoop, shouldPauseForLogin, nextRepeatState, describeRunResult } from '../extension/agent/agent-loop.js';
@@ -171,6 +171,71 @@ async function testBoundaryGuard() {
   assert.strictEqual(hit.ref, 2);
 
   console.log('✓ Actions execute without a boundary hold.');
+}
+
+function testAxStateString() {
+  console.log('\n[TEST] axStateString extracts state properties into comma-separated string...');
+  assert.strictEqual(axStateString(null), '');
+  assert.strictEqual(axStateString(undefined), '');
+  assert.strictEqual(axStateString({}), '');
+  assert.strictEqual(axStateString({ properties: [] }), '');
+  assert.strictEqual(axStateString({ properties: null }), '');
+
+  assert.strictEqual(
+    axStateString({
+      properties: [
+        { name: 'disabled', value: { value: true } },
+        { name: 'checked', value: { value: true } },
+      ],
+    }),
+    'disabled,checked'
+  );
+
+  assert.strictEqual(
+    axStateString({
+      properties: [
+        { name: 'expanded', value: { value: 'true' } },
+        { name: 'pressed', value: { value: 'true' } },
+      ],
+    }),
+    'expanded,pressed'
+  );
+
+  assert.strictEqual(
+    axStateString({
+      properties: [
+        { name: 'disabled', value: { value: false } },
+        { name: 'checked', value: { value: 'false' } },
+        { name: 'focused', value: { value: null } },
+        { name: 'pressed', value: { value: undefined } },
+        { name: 'selected', value: {} },
+      ],
+    }),
+    ''
+  );
+
+  assert.strictEqual(
+    axStateString({
+      properties: [
+        { name: 'roledescription', value: { value: true } },
+        { name: 'invalid', value: { value: 'true' } },
+      ],
+    }),
+    ''
+  );
+
+  assert.strictEqual(
+    axStateString({
+      properties: [
+        { name: 'selected', value: { value: true } },
+        { name: 'disabled', value: { value: true } },
+        { name: 'focused', value: { value: true } },
+      ],
+    }),
+    'disabled,focused,selected'
+  );
+
+  console.log('✓ axStateString correctly formats node state properties.');
 }
 
 async function testSensitiveDataMasking() {
@@ -3307,6 +3372,7 @@ async function runAll() {
   await testManifest();
   await testDomainManager();
   await testBoundaryGuard();
+  testAxStateString();
   await testSensitiveDataMasking();
   await testSchedulerAndShortcuts();
   await testResaveKeepsLastRunKey();
