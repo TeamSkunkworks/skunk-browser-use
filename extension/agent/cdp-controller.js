@@ -236,14 +236,8 @@ export function buildFocusAndSelectScript(ref) {
   })()`;
 }
 
-export function buildCommitValueScript(ref, text) {
-  const cleanRef = sanitizeRef(ref);
-  const textJson = JSON.stringify(text ?? '');
-  return `(() => {
-    ${findRefSource(cleanRef)}
-    const el = findRef();
-    if (!el) return { ok: false, reason: 'not_found' };
-    const text = ${textJson};
+function setElementValueSource() {
+  return `
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
       const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
       const desc = Object.getOwnPropertyDescriptor(proto, 'value');
@@ -256,6 +250,18 @@ export function buildCommitValueScript(ref, text) {
     }
     el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
+  `;
+}
+
+export function buildCommitValueScript(ref, text) {
+  const cleanRef = sanitizeRef(ref);
+  const textJson = JSON.stringify(text ?? '');
+  return `(() => {
+    ${findRefSource(cleanRef)}
+    const el = findRef();
+    if (!el) return { ok: false, reason: 'not_found' };
+    const text = ${textJson};
+    ${setElementValueSource()}
     return { ok: true, value: 'value' in el ? el.value : (el.textContent || '') };
   })()`;
 }
@@ -293,18 +299,7 @@ export function buildFormInputScript(ref, text, option, checked) {
       el.dispatchEvent(new Event('change', { bubbles: true }));
       return { ok: true, value: el.value };
     }
-    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
-      const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-      const desc = Object.getOwnPropertyDescriptor(proto, 'value');
-      if (desc && desc.set) desc.set.call(el, text);
-      else el.value = text;
-    } else if (el.isContentEditable) {
-      el.textContent = text;
-    } else {
-      return { ok: false, reason: 'not_editable' };
-    }
-    el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
+    ${setElementValueSource()}
     return { ok: true, value: 'value' in el ? String(el.value).slice(0, 40) : '' };
   })()`;
 }
