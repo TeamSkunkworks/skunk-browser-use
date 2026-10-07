@@ -5,7 +5,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import WebSocket from 'ws';
 
-import { startBridge, getOrCreateSharedToken, closeAllSessions, rememberSession } from '../bridge/server.js';
+import { startBridge, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss } from '../bridge/server.js';
 import { checkAgyStatus, extractAndValidateAction, buildPrompt, buildObservation, buildSessionPreamble, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
 import { DomainManager } from '../extension/agent/domain-manager.js';
 import { BoundaryGuard, elementAtPoint } from '../extension/agent/boundary-guard.js';
@@ -2184,6 +2184,109 @@ async function testBridgeShutdownClosesSessions() {
   assert.strictEqual(killed, true);
   console.log('✓ Bridge shutdown closes every session and kills the agy child.');
 }
+async function testUnrecoverableQueryErrorClosesSession() {
+  console.log('\n[TEST] Unrecoverable query failure closes session and kills process...');
+  const port = 8798;
+  const bridge = await startBridge(port);
+  const token = bridge.token;
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/?token=${token}`);
+  await new Promise((resolve) => ws.on('open', resolve));
+  const serverWs = [...wss.clients].find((c) => c.readyState === 1) || [...wss.clients][0];
+  let killed = false;
+  let askCount = 0;
+  const fakeSession = {
+    runId: 'run-1',
+    proc: {
+      stdin: { end() {} },
+      kill() { killed = true; },
+    },
+    async start() {},
+    async ask() {
+      askCount += 1;
+      throw new Error('unrecoverable failure');
+    },
+    async close() {
+      if (this.proc) {
+        try { this.proc.kill(); } catch (_) {}
+        this.proc = null;
+      }
+    },
+  };
+
+  rememberSession(serverWs, fakeSession);
+
+  const firstFail = await new Promise((resolve) => {
+    const onMessage = (d) => {
+      const msg = JSON.parse(d.toString());
+      if (msg.type === 'action_result' && msg.id === 'q1') {
+        ws.off('message', onMessage);
+        resolve(msg);
+      }
+    };
+    ws.on('message', onMessage);
+    ws.send(JSON.stringify({
+      type: 'query_action',
+      id: 'q1',
+      runId: 'run-1',
+      step: 1,
+      goal: 'test',
+      url: 'https://example.com',
+    }));
+  });
+
+  assert.strictEqual(firstFail.success, false);
+  assert.strictEqual(firstFail.error, 'unrecoverable failure');
+  assert.strictEqual(killed, true);
+  assert.strictEqual(fakeSession.proc, null);
+  assert.strictEqual(sessions.has(serverWs), false);
+
+  let secondSessionStarted = false;
+  const newFakeSession = {
+    runId: 'run-1',
+    proc: {
+      stdin: { end() {} },
+      kill() {},
+    },
+    async start() {
+      secondSessionStarted = true;
+    },
+    async ask() {
+      return { action: { action: 'done' }, attempt: 1 };
+    },
+    async close() {
+      this.proc = null;
+    },
+  };
+
+  rememberSession(serverWs, newFakeSession);
+
+  const secondSuccess = await new Promise((resolve) => {
+    const onMessage = (d) => {
+      const msg = JSON.parse(d.toString());
+      if (msg.type === 'action_result' && msg.id === 'q2') {
+        ws.off('message', onMessage);
+        resolve(msg);
+      }
+    };
+    ws.on('message', onMessage);
+    ws.send(JSON.stringify({
+      type: 'query_action',
+      id: 'q2',
+      runId: 'run-1',
+      step: 2,
+      goal: 'test',
+      url: 'https://example.com',
+    }));
+  });
+
+  assert.strictEqual(secondSuccess.success, true);
+  assert.strictEqual(secondSuccess.action?.action, 'done');
+  assert.strictEqual(sessions.has(serverWs), false);
+
+  ws.close();
+  bridge.server.close();
+  console.log('✓ Unrecoverable query failure closes session and frees process.');
+}
 
 async function testSessionPathRemains() {
   console.log('\n[TEST] The persistent agy session remains after dropping one-shot...');
@@ -2553,6 +2656,7 @@ async function runAll() {
   testComposingHangulKeepsSlashQuery();
   testHeaderFollowsRunTab();
   await testBridgeShutdownClosesSessions();
+  await testUnrecoverableQueryErrorClosesSession();
   await testSessionPathRemains();
   await testSessionCloseWaitsForExitAndCleansTempDir();
   await testWindowsCmdShimSpawn();
