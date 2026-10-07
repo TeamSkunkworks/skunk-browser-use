@@ -766,6 +766,7 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
   assert.throws(() => {
     extractAndValidateAction(JSON.stringify({ actions: [{ action: 'click' }, { action: 'type' }] }));
   }, /multiple actions/i);
+
   // Test WebSocket query_action with bridge
   const ws = new WebSocket(`ws://127.0.0.1:${port}/?token=${token}`);
   await new Promise((resolve) => ws.on('open', resolve));
@@ -2390,6 +2391,95 @@ function testHeaderFollowsRunTab() {
   console.log('✓ During a run the header is the target tab; afterwards it follows the active tab.');
 }
 
+function testExtractAndValidateActionEdgeCases() {
+  console.log('\n[TEST] extractAndValidateAction comprehensive edge cases & normalization...');
+
+  const directStructured = extractAndValidateAction({
+    structured_output: { action: 'click', ref: 42, reason: 'Direct structured' },
+  });
+  assert.strictEqual(directStructured.action, 'click');
+  assert.strictEqual(directStructured.ref, 42);
+
+  const directAction = extractAndValidateAction({
+    action: 'navigate',
+    url: 'https://example.com',
+  });
+  assert.strictEqual(directAction.action, 'navigate');
+  assert.strictEqual(directAction.reason, 'Perform navigate');
+
+  assert.throws(() => {
+    extractAndValidateAction({ ref: 10 });
+  }, /Missing "action" string field/);
+
+  const agyStructuredJson = JSON.stringify({
+    structured_output: { action: 'hover', ref: 5, reason: 'Hover element' },
+  });
+  const agyStructured = extractAndValidateAction(agyStructuredJson);
+  assert.strictEqual(agyStructured.action, 'hover');
+  assert.strictEqual(agyStructured.ref, 5);
+
+  const agyResponseWithFence = JSON.stringify({
+    response: "Thought process...\n```json\n{\"action\": \"press_key\", \"key\": \"Enter\"}\n```",
+  });
+  const agyFenceRes = extractAndValidateAction(agyResponseWithFence);
+  assert.strictEqual(agyFenceRes.action, 'press_key');
+  assert.strictEqual(agyFenceRes.key, 'Enter');
+
+  const agyResponseRawJson = JSON.stringify({
+    response: "Action chosen: {\"action\": \"double_click\", \"ref\": 8}",
+  });
+  const agyRawRes = extractAndValidateAction(agyResponseRawJson);
+  assert.strictEqual(agyRawRes.action, 'double_click');
+  assert.strictEqual(agyRawRes.ref, 8);
+
+  const jsonFence = "```json\n{\"action\": \"scroll\", \"direction\": \"down\", \"amount\": 300}\n```";
+  assert.strictEqual(extractAndValidateAction(jsonFence).action, 'scroll');
+
+  const plainFence = "```\n{\"action\": \"wait\", \"timeoutMs\": 2000}\n```";
+  assert.strictEqual(extractAndValidateAction(plainFence).action, 'wait');
+
+  const upperFence = "```JSON\n{\"action\": \"javascript\", \"code\": \"return 1\"}\n```";
+  assert.strictEqual(extractAndValidateAction(upperFence).action, 'javascript');
+
+  const surroundingText = "Leading explanation {\"action\": \"list_tabs\"} trailing explanation";
+  assert.strictEqual(extractAndValidateAction(surroundingText).action, 'list_tabs');
+
+  const arrayFirst = "Array first: [{\"action\": \"find\", \"query\": \"search\"}]";
+  const arrayFirstRes = extractAndValidateAction(arrayFirst);
+  assert.strictEqual(arrayFirstRes.action, 'find');
+  assert.strictEqual(arrayFirstRes.query, 'search');
+
+  assert.throws(() => {
+    extractAndValidateAction('Plain text without any json brackets or braces');
+  }, /No JSON object found in response/);
+
+  assert.throws(() => {
+    extractAndValidateAction('```json\n{ action: "click" }\n```');
+  }, /JSON parsing failed/);
+
+  assert.strictEqual(extractAndValidateAction(JSON.stringify({ action: 'done', answer: 'Ans' })).message, 'Ans');
+  assert.strictEqual(extractAndValidateAction(JSON.stringify({ action: 'done', text: 'Txt' })).message, 'Txt');
+  assert.strictEqual(extractAndValidateAction(JSON.stringify({ action: 'done', result: 'Res' })).message, 'Res');
+  assert.strictEqual(extractAndValidateAction(JSON.stringify({ action: 'done', summary: 'Sum' })).message, 'Sum');
+
+  const normalizedCase = extractAndValidateAction(JSON.stringify({ action: '  CLICK  ', ref: 1 }));
+  assert.strictEqual(normalizedCase.action, 'click');
+
+  assert.throws(() => {
+    extractAndValidateAction(JSON.stringify([123]));
+  }, /non-object/);
+
+  assert.throws(() => {
+    extractAndValidateAction(JSON.stringify({ action: 123 }));
+  }, /Missing "action" string field/);
+
+  assert.throws(() => {
+    extractAndValidateAction(JSON.stringify({ action: 'unsupported_action' }));
+  }, /is not allowed/);
+
+  console.log('✓ extractAndValidateAction edge cases & normalization verified.');
+}
+
 async function testBridgeShutdownClosesSessions() {
   console.log('\n[TEST] Bridge shutdown closes agy children...');
   const session = new AgySession({ goal: '요약' });
@@ -3313,6 +3403,7 @@ async function runAll() {
   await testMonthlyScheduleRules();
   await testWeeklyScheduleRules();
   await testBridgeAndBrainLogic();
+  testExtractAndValidateActionEdgeCases();
   await testDebuggerSession();
   await testPageReading();
   await testObservationGaps();
