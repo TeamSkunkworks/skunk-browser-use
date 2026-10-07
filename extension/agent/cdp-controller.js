@@ -1801,7 +1801,17 @@ export class CdpController {
       const focused = await this.evaluate(scoped.target, buildFocusAndSelectScript(ref), { userGesture: true, contextId: scoped.contextId });
       if (focused && focused.ok === false) return focused;
 
-      if (text) {
+      if (text === '') {
+        const cleared = await this.evaluate(scoped.target, buildCommitValueScript(ref, ''), { userGesture: true, contextId: scoped.contextId });
+        if (!cleared?.ok || cleared.value !== '') return { ok: false, reason: cleared?.reason || 'not_cleared' };
+        let current = null;
+        try {
+          current = await this.evaluate(scoped.target, buildReadValueScript(ref), { contextId: scoped.contextId });
+        } catch (_) {
+          return { ok: false, reason: 'not_cleared' };
+        }
+        if (current !== '') return { ok: false, reason: 'not_cleared' };
+      } else if (text) {
         await this.sendCommand(scoped.target, 'Input.insertText', { text });
         let current = '';
         try {
