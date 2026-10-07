@@ -2,7 +2,6 @@ import { spawn } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
-import pty from 'node-pty';
 import { formatObservationLine } from '../extension/agent/dom-snapshot.js';
 
 const ALLOWED_ACTIONS = new Set([
@@ -37,18 +36,31 @@ const ALLOWED_ACTIONS = new Set([
   'done',
 ]);
 
-export function findAgyPath() {
-  if (process.env.AGY_PATH && fs.existsSync(process.env.AGY_PATH)) {
-    return process.env.AGY_PATH;
+function resolveAgyOnPath(pathEnv) {
+  const win = process.platform === 'win32';
+  const sep = win ? ';' : ':';
+  const names = win ? ['agy.exe', 'agy.cmd', 'agy.bat'] : ['agy'];
+  for (const dir of String(pathEnv || '').split(sep)) {
+    if (!dir) continue;
+    for (const name of names) {
+      const full = path.join(dir, name);
+      if (fs.existsSync(full)) return full;
+    }
+  }
+  return '';
+}
+
+export function findAgyPath(env = process.env) {
+  if (env.AGY_PATH && fs.existsSync(env.AGY_PATH)) {
+    return env.AGY_PATH;
   }
 
-  const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+  const localAppData = env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
   const winCandidate = path.join(localAppData, 'agy', 'bin', 'agy.exe');
   if (fs.existsSync(winCandidate)) {
     return winCandidate;
   }
 
-  // Check common bin locations
   const candidates = [
     'agy.exe',
     'agy',
@@ -61,7 +73,46 @@ export function findAgyPath() {
     if (fs.existsSync(cand)) return cand;
   }
 
-  return 'agy';
+  return resolveAgyOnPath(env.PATH) || 'agy';
+}
+
+function percentToken(parts) {
+  let token = 'AGY_PCT';
+  const blob = parts.join('\n');
+  while (blob.includes(`%${token}%`)) token += 'X';
+  return token;
+}
+
+export function agyLaunch(agyPath, args, platform = process.platform) {
+  const list = (Array.isArray(args) ? args : []).map((arg) => String(arg));
+  const isCmd = platform === 'win32' && /\.(cmd|bat)$/i.test(String(agyPath));
+  if (!isCmd) {
+    return { command: agyPath, args: list, shell: false, windowsVerbatimArguments: false, envPatch: null };
+  }
+  const token = percentToken([agyPath, ...list]);
+  const quote = (value) => `"${String(value).replace(/%/g, `%${token}%`).replace(/"/g, '""')}"`;
+  const commandLine = [quote(agyPath), ...list.map(quote)].join(' ');
+  return {
+    command: process.env.ComSpec || 'cmd.exe',
+    args: ['/d', '/s', '/c', `"${commandLine}"`],
+    shell: false,
+    windowsVerbatimArguments: true,
+    envPatch: { [token]: '%' },
+  };
+}
+
+export function spawnAgy(agyPath, args, options = {}) {
+  const spec = agyLaunch(agyPath, args);
+  const { shell, windowsVerbatimArguments, env, ...rest } = options;
+  const childEnv = spec.envPatch
+    ? { ...(env || process.env), ...spec.envPatch }
+    : env;
+  return spawn(spec.command, spec.args, {
+    ...rest,
+    ...(childEnv ? { env: childEnv } : {}),
+    shell: false,
+    windowsVerbatimArguments: spec.windowsVerbatimArguments,
+  });
 }
 
 export let cachedAvailableModels = [];
@@ -105,7 +156,7 @@ export async function checkAgyStatus() {
     let child;
 
     try {
-      child = spawn(agyPath, ['models'], { shell: false });
+      child = spawnAgy(agyPath, ['models']);
     } catch (err) {
       return resolve({
         installed: false,
@@ -201,130 +252,7 @@ export const ACTION_SCHEMA = {
   required: ['action', 'reason'],
 };
 
-function getAgyArgs(promptText, { model, effort, useSchema = true } = {}) {
-  const args = ['-p', promptText, '--output-format', 'json'];
-  const eff = effort || process.env.AGY_EFFORT || 'low';
-  args.push('--effort', eff);
 
-  let targetModel = model || process.env.AGY_MODEL;
-  if (!targetModel || targetModel === 'default') {
-    targetModel = pickDefaultModel(cachedAvailableModels);
-  }
-
-  if (targetModel && targetModel !== 'default') {
-    if (cachedAvailableModels.length === 0 || cachedAvailableModels.includes(targetModel)) {
-      args.push('--model', targetModel);
-    }
-  }
-
-  args.push('--disable-slash-commands');
-  if (useSchema) {
-    args.push('--json-schema', JSON.stringify(ACTION_SCHEMA));
-  }
-  return args;
-}
-
-/**
- * Run agy -p <prompt> --output-format json
- * If stdout is empty, wraps with node-pty.
- */
-function runAgyCommand(promptText, { signal, agyPath = findAgyPath(), model, effort, useSchema = false } = {}) {
-  return new Promise((resolve, reject) => {
-    let stdout = '';
-    let stderr = '';
-    let killed = false;
-
-    if (signal?.aborted) {
-      return reject(new Error('Operation aborted by user'));
-    }
-
-    const child = spawn(agyPath, getAgyArgs(promptText, { model, effort, useSchema }), {
-      shell: false,
-    });
-
-    const abortHandler = () => {
-      killed = true;
-      try { child.kill('SIGTERM'); } catch (_) {}
-      reject(new Error('Operation aborted by user'));
-    };
-
-    if (signal) {
-      signal.addEventListener('abort', abortHandler, { once: true });
-    }
-
-    child.stdout.on('data', (chunk) => {
-      stdout += chunk.toString();
-    });
-
-    child.stderr.on('data', (chunk) => {
-      stderr += chunk.toString();
-    });
-
-    child.on('error', (err) => {
-      if (signal) signal.removeEventListener('abort', abortHandler);
-      reject(err);
-    });
-
-    child.on('close', (code) => {
-      if (signal) signal.removeEventListener('abort', abortHandler);
-      if (killed) return;
-
-      const trimmedStdout = stdout.trim();
-      if (trimmedStdout.length > 0) {
-        return resolve({ stdout: trimmedStdout, usedPty: false, exitCode: code });
-      }
-
-      // stdout is empty! Wrap with pty as required:
-      // "stdout이 비면 pty로 감싼다."
-      runAgyWithPty(promptText, { signal, agyPath, model, effort, useSchema })
-        .then(resolve)
-        .catch(reject);
-    });
-  });
-}
-
-/**
- * Executes agy wrapped with node-pty when stdout is empty
- */
-function runAgyWithPty(promptText, { signal, agyPath = findAgyPath(), model, effort, useSchema = false } = {}) {
-  return new Promise((resolve, reject) => {
-    let output = '';
-    let proc;
-
-    if (signal?.aborted) {
-      return reject(new Error('Operation aborted by user'));
-    }
-
-    try {
-      proc = pty.spawn(agyPath, getAgyArgs(promptText, { model, effort, useSchema }), {
-        cols: 120,
-        rows: 40,
-        cwd: process.cwd(),
-        env: process.env,
-      });
-    } catch (err) {
-      return reject(new Error('Failed to spawn pty: ' + err.message));
-    }
-
-    const abortHandler = () => {
-      try { proc.kill(); } catch (_) {}
-      reject(new Error('Operation aborted by user'));
-    };
-
-    if (signal) {
-      signal.addEventListener('abort', abortHandler, { once: true });
-    }
-
-    proc.onData((data) => {
-      output += data;
-    });
-
-    proc.onExit(({ exitCode }) => {
-      if (signal) signal.removeEventListener('abort', abortHandler);
-      resolve({ stdout: output.trim(), usedPty: true, exitCode });
-    });
-  });
-}
 
 /**
  * Extracts and parses single action JSON from agy response
@@ -627,38 +555,3 @@ export function buildPrompt(params) {
   return `${buildSessionPreamble(params)}\n${buildObservation(params)}`;
 }
 
-/**
- * Queries agy with automatic retry up to 2 times (3 total attempts)
- * if output is invalid or contains multiple actions.
- */
-export async function queryNextAction(params, { signal, agyPath = findAgyPath(), model, effort } = {}) {
-  const maxRetries = 2; // "최대 2회 다시 묻는다" -> up to 2 retries (3 total attempts)
-  let lastError = null;
-
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    if (signal?.aborted) {
-      throw new Error('Operation aborted by user');
-    }
-
-    const promptText = buildPrompt({
-      ...params,
-      previousError: lastError ? lastError.message : null,
-    });
-
-    try {
-      const { stdout } = await runAgyCommand(promptText, { signal, agyPath, model, effort, useSchema: true });
-      const action = extractAndValidateAction(stdout);
-      return {
-        action,
-        attempt: attempt + 1,
-        reasoning: extractReasoning(stdout),
-      };
-    } catch (err) {
-      if (signal?.aborted) throw err;
-      lastError = err;
-      // Retry if attempts remain
-    }
-  }
-
-  throw new Error(`Failed to get valid action from agy after ${maxRetries + 1} attempts. Last error: ${lastError?.message}`);
-}
