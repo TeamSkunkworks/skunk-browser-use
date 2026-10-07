@@ -11,7 +11,7 @@ import { DomainManager } from '../extension/agent/domain-manager.js';
 import { BoundaryGuard, elementAtPoint } from '../extension/agent/boundary-guard.js';
 import { buildClickScript, buildFocusAndSelectScript, buildHoverScript, buildScrollScript, buildScrollRefScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, summarizeAxTree, flattenFrameTree, networkIsQuiet, shouldReadChildFrame, redactNetUrl, isAbsolutePath, PAGE_FINGERPRINT_SCRIPT, CdpController } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
-import { assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
+import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
 import { maskSensitiveText, getSnapshotScript, formatObservationLine, composeObservation } from '../extension/agent/dom-snapshot.js';
 import { sliceRead, formatSearchDetail } from '../extension/agent/page-tools.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
@@ -1409,6 +1409,29 @@ function fakeGifImg() {
 function testGifObjectUrls() {
   console.log('\n[TEST 8b] GIF blob URLs are revoked on replace, load, and turn removal...');
   const api = fakeGifUrlApi();
+
+  let revokedUrl = null;
+  const mockUrlApi = {
+    revokeObjectURL(url) {
+      revokedUrl = url;
+    },
+  };
+
+  assert.strictEqual(revokeGifObjectUrl(null, mockUrlApi), false);
+  assert.strictEqual(revokeGifObjectUrl(undefined, mockUrlApi), false);
+  assert.strictEqual(revokeGifObjectUrl({}, mockUrlApi), false);
+  assert.strictEqual(revokeGifObjectUrl({ dataset: {} }, mockUrlApi), false);
+
+  const nonBlobImg = { dataset: { gifObjectUrl: 'https://example.com/image.gif' } };
+  assert.strictEqual(revokeGifObjectUrl(nonBlobImg, mockUrlApi), false);
+  assert.strictEqual(nonBlobImg.dataset.gifObjectUrl, 'https://example.com/image.gif');
+  assert.strictEqual(revokedUrl, null);
+
+  const blobImg = { dataset: { gifObjectUrl: 'blob:http://example.com/uuid-1234' } };
+  assert.strictEqual(revokeGifObjectUrl(blobImg, mockUrlApi), true);
+  assert.strictEqual('gifObjectUrl' in blobImg.dataset, false);
+  assert.strictEqual(revokedUrl, 'blob:http://example.com/uuid-1234');
+
   const img = fakeGifImg();
   const first = assignGifObjectUrl(img, new Blob(['a']), api);
   const second = assignGifObjectUrl(img, new Blob(['b']), api);
