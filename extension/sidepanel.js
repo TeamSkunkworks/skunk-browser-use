@@ -6,6 +6,7 @@ import { SchedulerManager } from './agent/scheduler.js';
 import { AgentLoop, describeRunResult } from './agent/agent-loop.js';
 import { encodeGif } from './agent/gif-encoder.js';
 import { assignGifObjectUrl, revokeGifUrlsUnder } from './gif-object-url.js';
+import { headerTabId } from './header-tab.js';
 
 // Top Nav
 const globalStatusDot = document.getElementById('globalStatusDot');
@@ -251,13 +252,34 @@ async function verifyAgyStatus() {
 // ==========================================
 async function refreshActiveTab() {
   try {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (!tab) {
-      contextHost.textContent = 'No tab';
+    const running = Boolean(currentAgentLoop?.isRunning && currentAgentLoop.targetTabId);
+    const [active] = running ? [null] : await chrome.tabs.query({ active: true, currentWindow: true });
+    const tabId = headerTabId({
+      running,
+      targetTabId: currentAgentLoop?.targetTabId,
+      activeTabId: active?.id,
+    });
+    if (!tabId) {
+      if (!running) {
+        currentTab = null;
+        contextHost.textContent = 'No tab';
+      }
       return;
     }
+    let tab = active;
+    if (running) {
+      try {
+        tab = await chrome.tabs.get(tabId);
+      } catch (_) {
+        tab = currentTab?.id === tabId ? currentTab : null;
+      }
+    }
+    if (!tab) {
+      if (!running) contextHost.textContent = 'No tab';
+      return;
+    }
+    if (!running) currentTab = tab;
 
-    currentTab = tab;
     let hostname = 'local';
     try {
       hostname = new URL(tab.url).hostname;
@@ -1061,7 +1083,12 @@ function setupEventListeners() {
   // Tab updates
   chrome.tabs.onActivated.addListener(refreshActiveTab);
   chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-    if (changeInfo.status === 'complete' && currentTab && currentTab.id === tabId) {
+    const watched = headerTabId({
+      running: Boolean(currentAgentLoop?.isRunning && currentAgentLoop.targetTabId),
+      targetTabId: currentAgentLoop?.targetTabId,
+      activeTabId: currentTab?.id,
+    });
+    if (changeInfo.status === 'complete' && watched && tabId === watched) {
       refreshActiveTab();
     }
   });
