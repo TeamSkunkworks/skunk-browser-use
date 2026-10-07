@@ -6,15 +6,15 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import WebSocket from 'ws';
 
-import { startBridge, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss } from '../bridge/server.js';
+import { startBridge, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss, installBridgeShutdown } from '../bridge/server.js';
 import { checkAgyStatus, extractAndValidateAction, extractReasoning, buildPrompt, buildObservation, buildSessionPreamble, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
 import { DomainManager } from '../extension/agent/domain-manager.js';
 import { BoundaryGuard, elementAtPoint } from '../extension/agent/boundary-guard.js';
 import { buildClickScript, buildFocusAndSelectScript, buildHoverScript, buildScrollScript, buildScrollRefScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, summarizeAxTree, flattenFrameTree, networkIsQuiet, shouldReadChildFrame, redactNetUrl, isAbsolutePath, PAGE_FINGERPRINT_SCRIPT, CdpController } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
-import { maskSensitiveText, getSnapshotScript, formatObservationLine, composeObservation } from '../extension/agent/dom-snapshot.js';
-import { sliceRead, formatSearchDetail } from '../extension/agent/page-tools.js';
+import { maskSensitiveText, axStateString, getSnapshotScript, formatObservationLine, composeObservation } from '../extension/agent/dom-snapshot.js';
+import { clampInt, sliceRead, textDigest, formatSearchDetail, formatToolsDetail } from '../extension/agent/page-tools.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
 import { AgentLoop, shouldPauseForLogin, nextRepeatState, describeRunResult } from '../extension/agent/agent-loop.js';
 import { BridgeClient } from '../extension/bridge-client.js';
@@ -699,6 +699,58 @@ async function testMonthlyScheduleRules() {
   assert.strictEqual(dueLeapFeb29.some((s) => s.id === 'sc_monthly_31'), true);
 
   console.log('✓ Monthly schedule target remaining and month-end rules verified.');
+}
+
+function testParseAvailableModels() {
+  console.log('\n[TEST] parseAvailableModels parses model outputs and handles edge cases...');
+
+  // Null, undefined, empty string
+  assert.deepStrictEqual(parseAvailableModels(null), []);
+  assert.deepStrictEqual(parseAvailableModels(undefined), []);
+  assert.deepStrictEqual(parseAvailableModels(''), []);
+  assert.deepStrictEqual(parseAvailableModels('   \n  \t\n  '), []);
+
+  // Fetching status lines ignored
+  assert.deepStrictEqual(parseAvailableModels('Fetching available models...'), []);
+  assert.deepStrictEqual(parseAvailableModels('Fetching models from server\n\n'), []);
+
+  // Valid multi-line output with tabs, spaces, and descriptions
+  const sampleModelsOutput = `Fetching available models...
+gemini-3.8-flash-high\tGemini 3.8 Flash (High)
+gemini-3.8-flash-medium\tGemini 3.8 Flash (Medium)
+gemini-3.8-flash-low\tGemini 3.8 Flash (Low)
+gemini-3.7-flash-high\tGemini 3.7 Flash (High)
+gemini-3.7-flash-medium\tGemini 3.7 Flash (Medium)
+gemini-3.7-flash-low\tGemini 3.7 Flash (Low)
+claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)
+gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
+  const parsedModels = parseAvailableModels(sampleModelsOutput);
+  assert.strictEqual(parsedModels.length, 8);
+  assert.deepStrictEqual(parsedModels, [
+    'gemini-3.8-flash-high',
+    'gemini-3.8-flash-medium',
+    'gemini-3.8-flash-low',
+    'gemini-3.7-flash-high',
+    'gemini-3.7-flash-medium',
+    'gemini-3.7-flash-low',
+    'claude-sonnet-5-5-low',
+    'gpt-oss-120b-medium',
+  ]);
+
+  // Filtering out invalid model IDs (length <= 2, missing hyphen, empty lines)
+  const messyOutput = `
+  Fetching available models...
+  ab-   Valid-Model-1 (Short model ID 'ab-' has length 3 and hyphen)
+  a-    Too short
+  -b    Too short
+  gemini  No hyphen
+  123456  No hyphen
+  claude-sonnet-4-low
+  `;
+  const parsedMessy = parseAvailableModels(messyOutput);
+  assert.deepStrictEqual(parsedMessy, ['ab-', 'claude-sonnet-4-low']);
+
+  console.log('✓ parseAvailableModels correctly extracts model IDs and filters edge cases.');
 }
 
 function testExtractReasoning() {
@@ -1540,6 +1592,23 @@ function testGifObjectUrls() {
   assert.strictEqual('gifObjectUrl' in blobImg.dataset, false);
   assert.strictEqual(revokedUrl, 'blob:http://example.com/uuid-1234');
 
+  // Edge Case 1: Null/falsy img parameter returns empty string
+  assert.strictEqual(assignGifObjectUrl(null, new Blob(['test']), api), '');
+  assert.strictEqual(assignGifObjectUrl(undefined, new Blob(['test']), api), '');
+
+  // Edge Case 2: Image without dataset initializes dataset and sets src and hidden
+  const imgNoDataset = { src: '', hidden: true };
+  const urlNoDataset = assignGifObjectUrl(imgNoDataset, new Blob(['nodataset']), api);
+  assert.ok(imgNoDataset.dataset && imgNoDataset.dataset.gifObjectUrl === urlNoDataset);
+  assert.strictEqual(imgNoDataset.src, urlNoDataset);
+  assert.strictEqual(imgNoDataset.hidden, false);
+
+  // Edge Case 3: Image without addEventListener works without throwing
+  const imgNoListeners = { dataset: {}, src: '', hidden: true };
+  const urlNoListeners = assignGifObjectUrl(imgNoListeners, new Blob(['nolisteners']), api);
+  assert.strictEqual(imgNoListeners.src, urlNoListeners);
+  assert.strictEqual(imgNoListeners.hidden, false);
+
   const img = fakeGifImg();
   const first = assignGifObjectUrl(img, new Blob(['a']), api);
   assert.strictEqual(img.src, first);
@@ -1688,6 +1757,57 @@ function testFormatSearchDetail() {
   assert.strictEqual(formatSearchDetail(fullResult), expectedFull);
 
   console.log('✓ formatSearchDetail formatting and fallback edge cases verified.');
+}
+
+function testTextDigest() {
+  console.log('\n[TEST] textDigest pure hash calculation...');
+
+  // Falsy / empty input handling
+  const defaultHash = '811c9dc5'; // 2166136261 >>> 0 in hex
+  assert.strictEqual(textDigest(''), defaultHash);
+  assert.strictEqual(textDigest(null), defaultHash);
+  assert.strictEqual(textDigest(undefined), defaultHash);
+
+  // Deterministic output and format checking
+  const hexPattern = /^[0-9a-f]{8}$/;
+  assert.ok(hexPattern.test(textDigest('hello')));
+  assert.strictEqual(textDigest('hello'), textDigest('hello'));
+
+  // Non-ASCII and Unicode characters
+  const koreanHash = textDigest('안녕하세요');
+  assert.ok(hexPattern.test(koreanHash));
+  const emojiHash = textDigest('🚀🤖');
+  assert.ok(hexPattern.test(emojiHash));
+
+  // Non-string inputs implicitly converted
+  assert.strictEqual(textDigest(12345), textDigest('12345'));
+  assert.strictEqual(textDigest(true), textDigest('true'));
+
+  // Small changes yield distinct hashes
+  assert.notStrictEqual(textDigest('test'), textDigest('Test'));
+  assert.notStrictEqual(textDigest('hello world'), textDigest('hello world!'));
+
+  console.log('✓ textDigest creates deterministic 8-char hex digests for all inputs.');
+}
+
+function testClampInt() {
+  console.log('\n[TEST] clampInt helper bounds and fallbacks...');
+  assert.strictEqual(clampInt(5, 0, 10, 0), 5);
+  assert.strictEqual(clampInt(-5, 0, 10, 0), 0);
+  assert.strictEqual(clampInt(15, 0, 10, 0), 10);
+  assert.strictEqual(clampInt(0, 0, 10, 0), 0);
+  assert.strictEqual(clampInt(10, 0, 10, 0), 10);
+  assert.strictEqual(clampInt(5.4, 0, 10, 0), 5);
+  assert.strictEqual(clampInt(5.6, 0, 10, 0), 6);
+  assert.strictEqual(clampInt('5', 0, 10, 0), 5);
+  assert.strictEqual(clampInt('15', 0, 10, 0), 10);
+  assert.strictEqual(clampInt('abc', 0, 10, 3), 3);
+  assert.strictEqual(clampInt(NaN, 0, 10, 3), 3);
+  assert.strictEqual(clampInt(undefined, 0, 10, 3), 3);
+  assert.strictEqual(clampInt(Infinity, 0, 10, 3), 3);
+  assert.strictEqual(clampInt(-Infinity, 0, 10, 3), 3);
+  assert.strictEqual(clampInt(null, 0, 10, 5), 0);
+  console.log('✓ clampInt correctly limits, rounds, and falls back.');
 }
 
 async function testPageReading() {
@@ -2803,6 +2923,33 @@ function testHeaderFollowsRunTab() {
   assert.strictEqual(headerTabId({ running: true, targetTabId: null, activeTabId: 3 }), 3);
   assert.strictEqual(headerTabId({ running: false, activeTabId: null }), null);
   console.log('✓ During a run the header is the target tab; afterwards it follows the active tab.');
+}
+
+async function testInstallBridgeShutdown() {
+  console.log('\n[TEST] installBridgeShutdown registers process exit handlers idempotently...');
+  assert.strictEqual(typeof installBridgeShutdown, 'function');
+  assert.doesNotThrow(() => installBridgeShutdown());
+
+  const script = `
+    import { installBridgeShutdown } from './bridge/server.js';
+    const sigintBefore = process.listenerCount('SIGINT');
+    const sigtermBefore = process.listenerCount('SIGTERM');
+    installBridgeShutdown();
+    const sigintAfter = process.listenerCount('SIGINT');
+    const sigtermAfter = process.listenerCount('SIGTERM');
+    console.log(JSON.stringify({ sigintBefore, sigtermBefore, sigintAfter, sigtermAfter }));
+  `;
+  const output = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: path.join(__dirname, '..'),
+    encoding: 'utf8',
+  });
+  const res = JSON.parse(output.trim());
+  assert.strictEqual(res.sigintBefore, 1);
+  assert.strictEqual(res.sigtermBefore, 1);
+  assert.strictEqual(res.sigintAfter, 1);
+  assert.strictEqual(res.sigtermAfter, 1);
+
+  console.log('✓ installBridgeShutdown registered SIGINT and SIGTERM handlers idempotently.');
 }
 
 function testExtractAndValidateActionEdgeCases() {
@@ -4098,11 +4245,13 @@ async function runAll() {
   await testResaveKeepsLastRunKey();
   await testMonthlyScheduleRules();
   await testWeeklyScheduleRules();
+  testParseAvailableModels();
   testExtractReasoning();
   await testBridgeAndBrainLogic();
   testExtractAndValidateActionEdgeCases();
   await testDebuggerSession();
   testTextDigest();
+  testClampInt();
   await testPageReading();
   await testObservationGaps();
   await testNamelessObservation();
