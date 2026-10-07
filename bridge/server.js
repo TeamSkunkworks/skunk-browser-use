@@ -95,18 +95,18 @@ const server = http.createServer((req, res) => {
 });
 
 // WebSocket Server
-const wss = new WebSocketServer({ noServer: true });
+export const wss = new WebSocketServer({ noServer: true });
 
 // Map of connection -> AbortController
 const activeQueries = new Map();
-const sessions = new Map();
+export const sessions = new Map();
 
 export function rememberSession(ws, session) {
   sessions.set(ws, session);
   return session;
 }
 
-async function closeSession(ws) {
+export async function closeSession(ws) {
   const session = sessions.get(ws);
   if (!session) return;
   sessions.delete(ws);
@@ -169,7 +169,10 @@ async function askSession(ws, msg, signal) {
       return await session.ask(msg, signal);
     } catch (err) {
       const recoverable = /session ended|timed out/i.test(String(err?.message || ''));
-      if (signal?.aborted || !recoverable) throw err;
+      if (signal?.aborted || !recoverable) {
+        await closeSession(ws);
+        throw err;
+      }
       revives += 1;
       await closeSession(ws);
       if (revives > 2) throw err;
@@ -295,6 +298,7 @@ wss.on('connection', (ws, req) => {
           }));
         }
       } catch (err) {
+        await closeSession(ws);
         activeQueries.delete(ws);
         if (ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({
