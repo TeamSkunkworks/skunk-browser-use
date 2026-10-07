@@ -1,4 +1,5 @@
 import assert from 'assert';
+import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -3876,6 +3877,7 @@ async function runAll() {
   await testShortcutWritesDoNotClobber();
   testSlashQuery();
   testHeaderFollowsRunTab();
+  await testInstallBridgeShutdown();
   await testBridgeShutdownClosesSessions();
   await testUnrecoverableQueryErrorClosesSession();
   await testSessionPathRemains();
