@@ -3647,6 +3647,107 @@ function testPickDefaultModelUnit() {
 }
 
 
+async function testSliceRead() {
+  console.log('\n[TEST 12] Comprehensive unit tests for sliceRead, textDigest, and clampInt...');
+
+  // 1. Pure helper function clampInt
+  assert.strictEqual(clampInt(100, 200, 20000, 8000), 200, 'Clamps value below min to min');
+  assert.strictEqual(clampInt(30000, 200, 20000, 8000), 20000, 'Clamps value above max to max');
+  assert.strictEqual(clampInt(5000, 200, 20000, 8000), 5000, 'Keeps value within range');
+  assert.strictEqual(clampInt('not-a-number', 200, 20000, 8000), 8000, 'Falls back to default on NaN');
+  assert.strictEqual(clampInt(undefined, 200, 20000, 8000), 8000, 'Falls back to default on undefined');
+  assert.strictEqual(clampInt(null, 200, 20000, 8000), 200, 'Number(null) is 0 which is clamped to min');
+
+  // 2. Falsy/default inputs & options
+  assert.deepStrictEqual(sliceRead(null), { content: '', offset: 0, length: 0, truncated: false, cursor: '' });
+  assert.deepStrictEqual(sliceRead(undefined), { content: '', offset: 0, length: 0, truncated: false, cursor: '' });
+  assert.deepStrictEqual(sliceRead(''), { content: '', offset: 0, length: 0, truncated: false, cursor: '' });
+
+  // Short text within maxLength budget
+  const shortRes = sliceRead('Hello world', { maxLength: 8000 });
+  assert.strictEqual(shortRes.content, 'Hello world');
+  assert.strictEqual(shortRes.offset, 0);
+  assert.strictEqual(shortRes.length, 11);
+  assert.strictEqual(shortRes.truncated, false);
+  assert.strictEqual(shortRes.cursor, '');
+
+  // 3. maxLength Clamping behavior
+  // Budget clamped to min 200: text longer than 200 is cut around 200
+  const longText = 'A'.repeat(500);
+  const minClampedRes = sliceRead(longText, { maxLength: 50 });
+  assert.strictEqual(minClampedRes.truncated, true);
+  assert.strictEqual(minClampedRes.content.length, 200);
+
+  // Non-numeric maxLength falls back to 8000
+  const fallbackRes = sliceRead('B'.repeat(10000), { maxLength: 'invalid' });
+  assert.strictEqual(fallbackRes.truncated, true);
+  assert.strictEqual(fallbackRes.content.length, 8000);
+
+  // 4. Cursor validation & error conditions
+  // Malformed cursors
+  assert.strictEqual(sliceRead('some text', { cursor: 'invalid' }).invalid, true);
+  assert.strictEqual(sliceRead('some text', { cursor: '12.345' }).invalid, true);
+  assert.strictEqual(sliceRead('some text', { cursor: 'abc.12345678' }).invalid, true);
+  assert.strictEqual(sliceRead('some text', { cursor: '-5.12345678' }).invalid, true);
+
+  // Stale cursor: offset out of bounds
+  assert.deepStrictEqual(sliceRead('short text', { cursor: '100.00000000' }), { stale: true, length: 10 });
+
+  // Stale cursor: digest mismatch
+  const initialText = 'First paragraph content that is quite long.';
+  const digestBefore = textDigest(initialText.slice(0, 10));
+  const validCursorFormat = `10.${digestBefore}`;
+  // Modify text prefix
+  const modifiedText = 'Xirst paragraph content that is quite long.';
+  assert.deepStrictEqual(sliceRead(modifiedText, { cursor: validCursorFormat }), { stale: true, length: modifiedText.length });
+
+  // Valid cursor resuming read
+  const resumedRes = sliceRead(initialText, { cursor: validCursorFormat, maxLength: 200 });
+  assert.strictEqual(resumedRes.offset, 10);
+  assert.strictEqual(resumedRes.content, initialText.slice(10));
+  assert.strictEqual(resumedRes.truncated, false);
+
+  // 5. Boundary snapping rules in cutAt
+  // Paragraph break snapping (\n\n)
+  const paragraphText = 'P1: ' + 'a'.repeat(100) + '.\n\n' + 'P2: ' + 'b'.repeat(200);
+  const pBreakRes = sliceRead(paragraphText, { maxLength: 200 });
+  assert.strictEqual(pBreakRes.truncated, true);
+  assert.ok(pBreakRes.content.endsWith('a'.repeat(100) + '.'));
+
+  // Sentence punctuation snapping ([.!?。]\s)
+  const sentenceText = 'S1: ' + 'a'.repeat(100) + '. ' + 'S2: ' + 'b'.repeat(200);
+  const sBreakRes = sliceRead(sentenceText, { maxLength: 200 });
+  assert.strictEqual(sBreakRes.truncated, true);
+  assert.ok(sBreakRes.content.endsWith('a'.repeat(100) + '.'));
+
+  // Newline snapping (\n)
+  const newlineText = 'L1: ' + 'a'.repeat(100) + '\n' + 'L2: ' + 'b'.repeat(200);
+  const nBreakRes = sliceRead(newlineText, { maxLength: 200 });
+  assert.strictEqual(nBreakRes.truncated, true);
+  assert.ok(nBreakRes.content.endsWith('a'.repeat(100)));
+
+  // Space snapping (\s)
+  const spaceText = 'W1 ' + 'a'.repeat(100) + ' ' + 'b'.repeat(200);
+  const spBreakRes = sliceRead(spaceText, { maxLength: 200 });
+  assert.strictEqual(spBreakRes.truncated, true);
+  assert.ok(spBreakRes.content.endsWith('a'.repeat(100)));
+
+  // Hard cut fallback when pattern index is below floor (0.4 * budget)
+  const noBreakPatternText = 'a'.repeat(250);
+  const hardCutRes = sliceRead(noBreakPatternText, { maxLength: 200 });
+  assert.strictEqual(hardCutRes.truncated, true);
+  assert.strictEqual(hardCutRes.content.length, 200);
+
+  // 6. Continuable tail with trailing whitespace
+  const trailingSpaceText = 'End with space ';
+  const tailRes = sliceRead(trailingSpaceText, { maxLength: 200 });
+  assert.strictEqual(tailRes.truncated, true);
+  assert.strictEqual(tailRes.content, 'End with space');
+  assert.ok(tailRes.cursor.startsWith('15.'));
+
+  console.log('✓ Comprehensive unit tests for sliceRead passed.');
+}
+
 async function runAll() {
   ensureMockAgy();
   console.log('========================================================');
