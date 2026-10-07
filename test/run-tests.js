@@ -1924,6 +1924,57 @@ async function testInstantScrollBeforeClick() {
   assert.strictEqual(foundEl._scroll.block, 'center');
   console.log('✓ Smooth-scroll pages click the ref center after an instant scroll.');
 }
+async function testShortcutWritesDoNotClobber() {
+  console.log('\n[TEST] Shortcut writes from the panel and background do not clobber...');
+  const previousStorage = globalThis.chrome.storage.local;
+  const store = {
+    savedShortcuts: [
+      { id: 'keep', command: '/keep', title: 'keep', prompt: 'keep', schedule: { enabled: true, type: 'daily', time: '09:00' } },
+      { id: 'drop', command: '/drop', title: 'drop', prompt: 'drop', schedule: { enabled: true, type: 'daily', time: '09:00' } },
+    ],
+  };
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  globalThis.chrome.storage.local = {
+    async get(keys) {
+      await wait(25);
+      const res = {};
+      for (const key of [].concat(keys)) {
+        if (key in store) res[key] = structuredClone(store[key]);
+      }
+      return res;
+    },
+    async set(items) {
+      await wait(25);
+      for (const [key, value] of Object.entries(items)) store[key] = structuredClone(value);
+    },
+  };
+  try {
+    const panel = new SchedulerManager();
+    const background = new SchedulerManager();
+    const when = new Date(2026, 9, 6, 10, 0, 0);
+    await Promise.all([
+      panel.deleteShortcut('drop'),
+      background.markExecuted('keep', when),
+      panel.saveShortcut({
+        id: 'added',
+        command: '/added',
+        title: 'added',
+        prompt: 'added',
+        schedule: { enabled: false },
+      }, when),
+    ]);
+    const list = await panel.getShortcuts();
+    const ids = list.map((item) => item.id).sort();
+    assert.deepStrictEqual(ids, ['added', 'keep']);
+    const kept = list.find((item) => item.id === 'keep');
+    assert.strictEqual(kept.schedule.lastRunKey, '2026-10-06');
+    assert.ok(kept.schedule.lastRunTimestamp);
+  } finally {
+    globalThis.chrome.storage.local = previousStorage;
+  }
+  console.log('✓ A delete, a save, and an execution mark all survive when they overlap.');
+}
+
 
 
 async function runAll() {
@@ -1944,6 +1995,7 @@ async function runAll() {
   await testNestedRefCleanup();
   await testEmptyTypeClearsValue();
   await testInstantScrollBeforeClick();
+  await testShortcutWritesDoNotClobber();
   testGifRecording();
   testFindPrefersInnerRef();
   await testReplyDoesNotHang();
