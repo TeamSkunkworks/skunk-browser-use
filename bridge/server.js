@@ -97,6 +97,17 @@ const server = http.createServer((req, res) => {
 // WebSocket Server
 export const wss = new WebSocketServer({ noServer: true });
 
+const messageQueues = new WeakMap();
+
+function enqueueMessage(ws, handler) {
+  const prevPromise = messageQueues.get(ws) || Promise.resolve();
+  const nextPromise = prevPromise
+    .catch(() => {})
+    .then(() => handler());
+  messageQueues.set(ws, nextPromise);
+  return nextPromise;
+}
+
 // Map of connection -> AbortController
 const activeQueries = new Map();
 export const sessions = new Map();
@@ -211,7 +222,7 @@ server.on('upgrade', (req, socket, head) => {
 wss.on('connection', (ws, req) => {
   console.log('[Bridge] Client connected. Authenticated:', ws.isAuthenticated);
 
-  ws.on('message', async (raw) => {
+  ws.on('message', (raw) => {
     let msg;
     try {
       msg = JSON.parse(raw.toString());
@@ -219,7 +230,6 @@ wss.on('connection', (ws, req) => {
       return ws.send(JSON.stringify({ type: 'error', error: 'Invalid JSON message' }));
     }
 
-    // Handle authentication message
     if (msg.type === 'auth') {
       if (msg.token === SHARED_TOKEN) {
         ws.isAuthenticated = true;
@@ -229,88 +239,99 @@ wss.on('connection', (ws, req) => {
       return ws.close(4401, 'Unauthorized');
     }
 
-    // Reject non-authenticated requests
     if (!ws.isAuthenticated) {
       return ws.send(JSON.stringify({ type: 'error', error: 'Unauthorized: authenticate first' }));
     }
 
-    // Handle Ping
     if (msg.type === 'ping') {
       return ws.send(JSON.stringify({ type: 'pong', timestamp: Date.now() }));
     }
 
-    // Handle agy status check
-    if (msg.type === 'check_status') {
-      const status = await checkAgyStatus();
-      return ws.send(JSON.stringify({
-        type: 'status_result',
-        installed: status.installed,
-        loggedIn: status.loggedIn,
-        error: status.error,
-        details: status.details,
-        availableModels: status.availableModels || [],
-      }));
-    }
-
-    // Handle Stop
-    if (msg.type === 'stop') {
-      console.log('[Bridge] Received stop signal');
-      const abortCtrl = activeQueries.get(ws);
-      if (abortCtrl) {
-        abortCtrl.abort();
+    let queryAbortCtrl = null;
+    if (msg.type === 'stop' || msg.type === 'query_action') {
+      const currentAbort = activeQueries.get(ws);
+      if (currentAbort) {
+        currentAbort.abort();
         activeQueries.delete(ws);
       }
-      await closeSession(ws);
-      return ws.send(JSON.stringify({ type: 'stopped', id: msg.id }));
     }
 
-    // Handle query_action
     if (msg.type === 'query_action') {
-      const { id, step, model } = msg;
-
-      // Abort any existing query for this client
-      const prevAbort = activeQueries.get(ws);
-      if (prevAbort) {
-        prevAbort.abort();
-        await closeSession(ws);
-      }
-
-      const abortCtrl = new AbortController();
-      activeQueries.set(ws, abortCtrl);
-
-      try {
-        console.log(`[Bridge] Querying agy session (${model || 'auto'}) for step ${step} on ${msg.url}`);
-        const result = await askSession(ws, msg, abortCtrl.signal);
-        if (result?.action?.action === 'done') {
-          await closeSession(ws);
-        }
-
-        activeQueries.delete(ws);
-
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({
-            type: 'action_result',
-            id,
-            success: true,
-            action: result.action,
-            attempt: result.attempt,
-            reasoning: result.reasoning || '',
-          }));
-        }
-      } catch (err) {
-        await closeSession(ws);
-        activeQueries.delete(ws);
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({
-            type: 'action_result',
-            id,
-            success: false,
-            error: abortCtrl.signal.aborted ? '작업이 중지되었습니다.' : (err.message || '행동 결정 실패'),
-            aborted: Boolean(abortCtrl.signal.aborted),
-          }));
-        }
-      }
+      queryAbortCtrl = new AbortController();
+      activeQueries.set(ws, queryAbortCtrl);
     }
+
+    enqueueMessage(ws, async () => {
+
+      // Handle agy status check
+      if (msg.type === 'check_status') {
+        const status = await checkAgyStatus();
+        return ws.send(JSON.stringify({
+          type: 'status_result',
+          installed: status.installed,
+          loggedIn: status.loggedIn,
+          error: status.error,
+          details: status.details,
+          availableModels: status.availableModels || [],
+        }));
+      }
+
+      // Handle Stop
+      if (msg.type === 'stop') {
+        console.log('[Bridge] Received stop signal');
+        if (activeQueries.get(ws)) {
+          activeQueries.delete(ws);
+        }
+        await closeSession(ws);
+        return ws.send(JSON.stringify({ type: 'stopped', id: msg.id }));
+      }
+
+      // Handle query_action
+      if (msg.type === 'query_action') {
+        const { id, step, model } = msg;
+        const abortCtrl = queryAbortCtrl;
+
+        try {
+          if (abortCtrl?.signal?.aborted) {
+            throw new Error('Operation aborted by user');
+          }
+          console.log(`[Bridge] Querying agy session (${model || 'auto'}) for step ${step} on ${msg.url}`);
+          const result = await askSession(ws, msg, abortCtrl.signal);
+          if (result?.action?.action === 'done') {
+            await closeSession(ws);
+          }
+
+          if (activeQueries.get(ws) === abortCtrl) {
+            activeQueries.delete(ws);
+          }
+
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({
+              type: 'action_result',
+              id,
+              success: true,
+              action: result.action,
+              attempt: result.attempt,
+              reasoning: result.reasoning || '',
+            }));
+          }
+        } catch (err) {
+          await closeSession(ws);
+          if (activeQueries.get(ws) === abortCtrl) {
+            activeQueries.delete(ws);
+          }
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({
+              type: 'action_result',
+              id,
+              success: false,
+              error: abortCtrl.signal.aborted ? '작업이 중지되었습니다.' : (err.message || '행동 결정 실패'),
+              aborted: Boolean(abortCtrl.signal.aborted),
+            }));
+          }
+        }
+      }
+    });
   });
 
   ws.on('close', () => {
