@@ -6,7 +6,7 @@ import { fileURLToPath } from 'url';
 import WebSocket from 'ws';
 
 import { startBridge, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss } from '../bridge/server.js';
-import { checkAgyStatus, extractAndValidateAction, buildPrompt, buildObservation, buildSessionPreamble, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
+import { checkAgyStatus, extractAndValidateAction, extractReasoning, buildPrompt, buildObservation, buildSessionPreamble, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
 import { DomainManager } from '../extension/agent/domain-manager.js';
 import { BoundaryGuard, elementAtPoint } from '../extension/agent/boundary-guard.js';
 import { buildClickScript, buildFocusAndSelectScript, buildHoverScript, buildScrollScript, buildScrollRefScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, summarizeAxTree, flattenFrameTree, networkIsQuiet, shouldReadChildFrame, redactNetUrl, isAbsolutePath, PAGE_FINGERPRINT_SCRIPT, CdpController } from '../extension/agent/cdp-controller.js';
@@ -612,6 +612,50 @@ async function testMonthlyScheduleRules() {
   assert.strictEqual(dueLeapFeb29.some((s) => s.id === 'sc_monthly_31'), true);
 
   console.log('✓ Monthly schedule target remaining and month-end rules verified.');
+}
+
+function testExtractReasoning() {
+  console.log('\n[TEST] extractReasoning parses JSON response and reasoning fields...');
+  assert.strictEqual(extractReasoning(null), '');
+  assert.strictEqual(extractReasoning(undefined), '');
+  assert.strictEqual(extractReasoning(123), '');
+  assert.strictEqual(extractReasoning(''), '');
+  assert.strictEqual(extractReasoning('invalid json'), '');
+  assert.strictEqual(extractReasoning('{ bad json'), '');
+
+  assert.strictEqual(extractReasoning('123'), '');
+  assert.strictEqual(extractReasoning('"hello"'), '');
+  assert.strictEqual(extractReasoning('[]'), '');
+  assert.strictEqual(extractReasoning('{"foo": "bar"}'), '');
+
+  assert.strictEqual(extractReasoning(JSON.stringify({ response: 'I am reasoning about this.' })), 'I am reasoning about this.');
+  assert.strictEqual(extractReasoning(JSON.stringify({ response: '   trimmed text   ' })), 'trimmed text');
+  assert.strictEqual(extractReasoning(JSON.stringify({ response: '{"action": "click"}' })), '');
+
+  assert.strictEqual(extractReasoning(JSON.stringify({ reasoning: 'Reasoning text' })), 'Reasoning text');
+  assert.strictEqual(extractReasoning(JSON.stringify({ thinking: 'Thinking text' })), 'Thinking text');
+  assert.strictEqual(extractReasoning(JSON.stringify({ thought: 'Thought text' })), 'Thought text');
+
+  const combined = extractReasoning(JSON.stringify({
+    response: 'Step analysis',
+    reasoning: 'Deep reasoning',
+    thinking: 'Deep thinking',
+    thought: 'Deep thought',
+  }));
+  assert.strictEqual(combined, 'Step analysis\nDeep reasoning\nDeep thinking\nDeep thought');
+
+  const ignoredJsonResp = extractReasoning(JSON.stringify({
+    response: '{"action": "click"}',
+    reasoning: 'My rationale',
+  }));
+  assert.strictEqual(ignoredJsonResp, 'My rationale');
+
+  const longText = 'B'.repeat(2000);
+  const truncated = extractReasoning(JSON.stringify({ reasoning: longText }));
+  assert.strictEqual(truncated.length, 1500);
+  assert.strictEqual(truncated, 'B'.repeat(1500));
+
+  console.log('✓ extractReasoning extracts response and reasoning keys correctly.');
 }
 
 async function testWeeklyScheduleRules() {
@@ -3414,6 +3458,7 @@ async function runAll() {
   await testResaveKeepsLastRunKey();
   await testMonthlyScheduleRules();
   await testWeeklyScheduleRules();
+  testExtractReasoning();
   await testBridgeAndBrainLogic();
   await testDebuggerSession();
   await testPageReading();
