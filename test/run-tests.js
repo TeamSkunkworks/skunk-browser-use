@@ -1924,6 +1924,49 @@ async function testInstantScrollBeforeClick() {
   assert.strictEqual(foundEl._scroll.block, 'center');
   console.log('✓ Smooth-scroll pages click the ref center after an instant scroll.');
 }
+async function testExternalDebuggerDetach() {
+  console.log('\n[TEST] Closing the debugger bar clears the stuck session...');
+  const previous = globalThis.chrome;
+  const calls = [];
+  let detachListener = null;
+  globalThis.chrome = {
+    runtime: { lastError: null },
+    debugger: {
+      attach: async (target) => { calls.push(['attach', target.tabId]); },
+      detach: async () => { calls.push(['detach']); },
+      sendCommand: (_target, _method, _params, cb) => cb({}),
+      onEvent: { addListener() {}, removeListener() {} },
+      onDetach: {
+        addListener(fn) { detachListener = fn; },
+        removeListener() { detachListener = null; },
+      },
+    },
+  };
+  try {
+    const cdp = new CdpController();
+    await cdp.beginSession(6);
+    cdp.cachedSnapshot = { stale: true };
+    cdp.cachedFingerprint = 'stale';
+    cdp.pendingDialog = { type: 'alert', message: 'x' };
+    detachListener({ tabId: 2 }, 'canceled_by_user');
+    assert.strictEqual(cdp.session.tabId, 6, 'another tab does not drop this session');
+    detachListener({ tabId: 6 }, 'canceled_by_user');
+    assert.strictEqual(cdp.session, null);
+    assert.strictEqual(cdp.pendingDialog, null);
+    assert.strictEqual(cdp.cachedSnapshot, null);
+    assert.strictEqual(cdp.cachedFingerprint, '');
+    assert.strictEqual(calls.filter((call) => call[0] === 'detach').length, 0, 'an external detach is already gone');
+    await cdp.beginSession(6);
+    assert.strictEqual(calls.filter((call) => call[0] === 'attach').length, 2, 'the next step attaches again');
+    assert.ok(cdp.session);
+    await cdp.endSession();
+    assert.strictEqual(calls.filter((call) => call[0] === 'detach').length, 1);
+  } finally {
+    globalThis.chrome = previous;
+  }
+  console.log('✓ An external debugger detach clears the session so the next step can attach.');
+}
+
 
 
 async function runAll() {
@@ -1944,6 +1987,7 @@ async function runAll() {
   await testNestedRefCleanup();
   await testEmptyTypeClearsValue();
   await testInstantScrollBeforeClick();
+  await testExternalDebuggerDetach();
   testGifRecording();
   testFindPrefersInnerRef();
   await testReplyDoesNotHang();
