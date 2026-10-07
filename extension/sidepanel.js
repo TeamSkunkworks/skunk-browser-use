@@ -1,6 +1,4 @@
 import { BridgeClient } from './bridge-client.js';
-import { DomainManager } from './agent/domain-manager.js';
-import { BoundaryGuard } from './agent/boundary-guard.js';
 import { CdpController } from './agent/cdp-controller.js';
 import { SchedulerManager } from './agent/scheduler.js';
 import { AgentLoop, describeRunResult } from './agent/agent-loop.js';
@@ -77,8 +75,6 @@ const schedDayOfMonth = document.getElementById('schedDayOfMonth');
 const btnCreateShortcut = document.getElementById('btnCreateShortcut');
 
 // Instances
-const domainManager = new DomainManager();
-const boundaryGuard = new BoundaryGuard();
 const cdpController = new CdpController();
 const scheduler = new SchedulerManager();
 const bridgeClient = new BridgeClient();
@@ -378,13 +374,8 @@ async function handleUserSubmit(promptText, options = {}) {
   const priorTurns = threadTurns.slice(-4);
 
   currentAgentLoop = new AgentLoop({
-    domainManager,
-    boundaryGuard,
     cdpController,
     onStepLog: (entry) => handleStepLog(entry, turn),
-    onHostPrompt: (host) => renderInThreadHostPrompt(host, turn),
-    onLoginWall: (info) => renderInThreadLoginWall(info, turn),
-    onBoundaryHalt: (info) => renderInThreadBoundaryHalt(info, turn),
     onObservation: (view) => updateRunView(view, turn),
     onStatusChange: (statusInfo) => {
       if (turn?.statusBadge) {
@@ -618,12 +609,10 @@ function handleStepLog(entry, turn) {
   else if (act.includes('history')) icon = '↩️';
   else if (act.includes('find')) icon = '🔎';
   else if (act.includes('tool')) icon = '🧰';
-  else if (act.includes('host')) icon = '🛡️';
-  else if (act.includes('login')) icon = '🔐';
   else if (act.includes('blocked')) icon = '🛑';
 
-  const badgeType = entry.badge === 'boundary' ? 'boundary' : entry.badge === 'blocked' ? 'blocked' : 'auto';
-  const badgeLabel = entry.badge === 'boundary' ? 'Handoff' : entry.badge === 'blocked' ? 'Blocked' : 'Auto';
+  const badgeType = entry.badge === 'blocked' ? 'blocked' : 'auto';
+  const badgeLabel = entry.badge === 'blocked' ? 'Blocked' : 'Auto';
 
   item.innerHTML = `
     <div class="action-title-row">
@@ -634,99 +623,6 @@ function handleStepLog(entry, turn) {
   `;
 
   turn.actionTimeline.appendChild(item);
-  scrollChatToBottom();
-}
-
-function renderInThreadHostPrompt(host, turn) {
-  return new Promise((resolve) => {
-    const card = document.createElement('div');
-    card.className = 'inthread-card host-prompt';
-    card.innerHTML = `
-      <div class="inthread-card-title">🛡️ 새 호스트 접근 승인 필요</div>
-      <p>에이전트가 <strong>${escapeHtml(host)}</strong>에 접근하려고 합니다.<br>접근을 허용하시겠습니까?</p>
-      <div class="inthread-actions">
-        <button class="btn btn-sm btn-primary btn-allow-once">1회 허용 (Allow once)</button>
-        <button class="btn btn-sm btn-success btn-always-allow">항상 허용 (Always allow)</button>
-        <button class="btn btn-sm btn-danger btn-deny">거절 (Deny)</button>
-      </div>
-    `;
-
-    card.querySelector('.btn-allow-once').onclick = () => {
-      card.innerHTML = `<div class="inthread-card-title">✓ 1회 허용됨 (${escapeHtml(host)})</div>`;
-      resolve('once');
-    };
-    card.querySelector('.btn-always-allow').onclick = () => {
-      card.innerHTML = `<div class="inthread-card-title">✓ 항상 허용 등록됨 (${escapeHtml(host)})</div>`;
-      resolve('always');
-    };
-    card.querySelector('.btn-deny').onclick = () => {
-      card.innerHTML = `<div class="inthread-card-title">✗ 거절됨 (${escapeHtml(host)})</div>`;
-      resolve('deny');
-    };
-
-    turn.cardsContainer.appendChild(card);
-    scrollChatToBottom();
-  });
-}
-
-function renderInThreadLoginWall(info, turn) {
-  const card = document.createElement('div');
-  card.className = 'inthread-card login-wall';
-  card.innerHTML = `
-    <div class="inthread-card-title">🔐 로그인 벽 감지 (로그인 필요)</div>
-    <p>로그인 페이지가 감지되었습니다. 브라우저 탭에서 직접 로그인하신 후 아래 버튼을 눌러주세요.</p>
-    <div class="inthread-actions">
-      <button class="btn btn-sm btn-primary btn-resume-login">✓ 로그인 완료 — 계속 진행</button>
-      <button class="btn btn-sm btn-secondary btn-stop-login">작업 종료</button>
-    </div>
-  `;
-
-  card.querySelector('.btn-resume-login').onclick = () => {
-    card.innerHTML = `<div class="inthread-card-title">✓ 사용자 로그인 완료 — 작업 재개</div>`;
-    if (currentAgentLoop) {
-      currentAgentLoop.resume({ note: '사용자가 로그인을 마치고 계속을 눌렀습니다.' });
-    }
-  };
-
-  card.querySelector('.btn-stop-login').onclick = () => {
-    stopCurrentExecution();
-  };
-
-  turn.cardsContainer.appendChild(card);
-  scrollChatToBottom();
-}
-
-function renderInThreadBoundaryHalt(info, turn) {
-  const isQuestion = info.type === 'ASK_USER';
-  const cardTitle = isQuestion ? '❓ 에이전트 질문 (User Question)' : '🛑 경계 행동 감지 (사용자 위임)';
-  const resumeBtnText = isQuestion ? '확인 및 계속 진행' : '수동 조작 후 계속 진행';
-  const subtext = isQuestion
-    ? '작업을 계속 진행하기 위해 사용자의 확인이나 추가 입력이 필요합니다.'
-    : '안전을 위해 폼 제출, 결제, 파일 업로드, 삭제 등은 자동 실행되지 않고 사용자에게 제어를 넘깁니다.';
-
-  const card = document.createElement('div');
-  card.className = 'inthread-card boundary-halt';
-  card.innerHTML = `
-    <div class="inthread-card-title">${cardTitle}</div>
-    <p><strong>${escapeHtml(info.reason)}</strong></p>
-    <p style="font-size:11px;color:#9ca3af;">${subtext}</p>
-    <textarea class="handoff-note" rows="2" placeholder="${isQuestion ? '답변을 입력하세요' : '직접 한 일을 적어두면 이어서 판단합니다 (선택)'}"></textarea>
-    <div class="inthread-actions">
-      <button class="btn btn-sm btn-primary btn-resume-boundary">${resumeBtnText}</button>
-      <button class="btn btn-sm btn-secondary btn-stop-boundary">작업 종료</button>
-    </div>
-  `;
-
-  card.querySelector('.btn-resume-boundary').onclick = () => {
-    const note = card.querySelector('.handoff-note')?.value?.trim() || '';
-    card.innerHTML = `<div class="inthread-card-title">✓ ${isQuestion ? '사용자 확인 완료 — 작업 재개' : '수동 조작 완료 — 작업 재개'}</div>`;
-    if (currentAgentLoop) currentAgentLoop.resume({ note });
-  };
-  card.querySelector('.btn-stop-boundary').onclick = () => {
-    stopCurrentExecution();
-  };
-
-  turn.cardsContainer.appendChild(card);
   scrollChatToBottom();
 }
 

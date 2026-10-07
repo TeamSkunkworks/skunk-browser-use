@@ -8,15 +8,13 @@ import WebSocket from 'ws';
 
 import { startBridge, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss, installBridgeShutdown } from '../bridge/server.js';
 import { checkAgyStatus, extractAndValidateAction, extractReasoning, buildPrompt, buildObservation, buildSessionPreamble, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
-import { DomainManager } from '../extension/agent/domain-manager.js';
-import { BoundaryGuard, elementAtPoint } from '../extension/agent/boundary-guard.js';
 import { buildClickScript, buildFocusAndSelectScript, buildHoverScript, buildScrollScript, buildScrollRefScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, summarizeAxTree, flattenFrameTree, networkIsQuiet, shouldReadChildFrame, redactNetUrl, isAbsolutePath, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
 import { maskSensitiveText, axStateString, getSnapshotScript, formatObservationLine, composeObservation } from '../extension/agent/dom-snapshot.js';
 import { clampInt, sliceRead, textDigest, formatSearchDetail, formatToolsDetail } from '../extension/agent/page-tools.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
-import { AgentLoop, shouldPauseForLogin, nextRepeatState, describeRunResult } from '../extension/agent/agent-loop.js';
+import { AgentLoop, nextRepeatState, describeRunResult } from '../extension/agent/agent-loop.js';
 import { BridgeClient } from '../extension/bridge-client.js';
 import { createSubmitGate } from '../extension/submit-gate.js';
 import { slashQuery } from '../extension/slash-query.js';
@@ -94,84 +92,10 @@ async function testManifest() {
   console.log('✓ Manifest V3, strict permissions, and UI ID wiring verified.');
 }
 
-async function testDomainManager() {
-  console.log('\n[TEST 2] Domain Manager allows every web host...');
-  const dm = new DomainManager();
-  globalThis.chrome.storage.local.clear();
-
-  const openUrls = [
-    'https://www.chase.com/login',
-    'https://bankofamerica.com/overview',
-    'https://www.kakaobank.com',
-    'https://www.paypal.com/signin',
-    'https://checkout.stripe.com/pay/123',
-    'https://pay.kakao.com',
-    'https://vault.bitwarden.com',
-    'https://my.1password.com',
-    'https://example.com/search',
-    'https://bad-site.org/index',
-    'about:blank',
-  ];
-  for (const url of openUrls) {
-    const res = await dm.checkHostPermission(url);
-    assert.strictEqual(res.status, 'ALLOWED', `Web url should run: ${url}`);
-    assert.strictEqual(res.mode, 'always');
-  }
-
-  await dm.alwaysAllow('www.chase.com');
-  await dm.denyHost('bad-site.org');
-  const deniedStillRuns = await dm.checkHostPermission('https://bad-site.org/index');
-  assert.strictEqual(deniedStillRuns.status, 'ALLOWED', 'A remembered deny does not stop a run');
-
-  for (const url of ['chrome://settings', 'chrome-extension://abc/popup.html', 'devtools://devtools/bundled/inspector.html', 'not a url']) {
-    const res = await dm.checkHostPermission(url);
-    assert.strictEqual(res.status, 'ALLOWED', `Every address can run: ${url}`);
-  }
-
-  assert.strictEqual(dm.isSameHost('https://example.com/page1', 'https://example.com/page2?q=1'), true);
-  assert.strictEqual(dm.isSameHost('https://example.com/page1', 'https://other.com/page1'), false);
+function testRedactNetUrl() {
+  console.log('\n[TEST 2] redactNetUrl strips query and fragment...');
   assert.strictEqual(redactNetUrl('https://example.com/path?token=secret#x'), 'https://example.com/path');
-
-  console.log('✓ Domain Manager allows every address, including internal pages.');
-}
-
-async function testBoundaryGuard() {
-  console.log('\n[TEST 3] No action is held for confirmation...');
-  const bg = new BoundaryGuard();
-  const currentUrl = 'https://news.example.com/home';
-  const cases = [
-    [{ action: 'click', ref: 1 }, { ref: 1, tag: 'a', href: 'https://other-domain.com/sports' }],
-    [{ action: 'click', ref: 3 }, { ref: 3, tag: 'button', flags: { isSubmit: true }, text: '제출하기' }],
-    [{ action: 'press_key', key: 'Enter' }, { ref: 4, tag: 'input', text: '' }],
-    [{ action: 'click', ref: 5 }, { ref: 5, tag: 'input', type: 'file', flags: { isFile: true } }],
-    [{ action: 'click', ref: 6 }, { ref: 6, tag: 'a', href: '/files/document.pdf', flags: { isDownload: true } }],
-    [{ action: 'click', ref: 7 }, { ref: 7, tag: 'button', text: '탭 닫기' }],
-    [{ action: 'click', ref: 8 }, { ref: 8, tag: 'button', text: '메일 발송', flags: { isEmailSend: true } }],
-    [{ action: 'click', ref: 81 }, { ref: 81, tag: 'a', href: 'mailto:contact@example.com', text: '문의하기' }],
-    [{ action: 'click', ref: 9 }, { ref: 9, tag: 'button', text: '삭제', flags: { isDelete: true } }],
-    [{ action: 'press_key', key: 'Delete' }, null],
-    [{ action: 'type', ref: 10, text: 'secretPassword123' }, { ref: 10, tag: 'input', type: 'password', flags: { isPassword: true } }],
-    [{ action: 'type', ref: 11, text: '4532 1234 5678 9012' }, { ref: 11, tag: 'input', type: 'text', placeholder: 'Card Number' }],
-    [{ action: 'type', ref: 11, text: '900101-1234567' }, { ref: 11, tag: 'input', placeholder: 'RRN' }],
-    [{ action: 'form_input', ref: 10, text: 'secret' }, { ref: 10, tag: 'input', type: 'password', flags: { isPassword: true } }],
-    [{ action: 'click_at', x: 12, y: 24 }, { ref: 4, flags: { isSubmit: true }, rect: { x: 0, y: 0, width: 40, height: 40 } }],
-    [{ action: 'new_tab', url: 'https://other.example/path' }, null],
-    [{ action: 'navigate', url: 'https://other.example/path' }, null],
-    [{ action: 'javascript', code: 'return 1' }, null],
-    [{ action: 'scroll', direction: 'down' }, null],
-  ];
-  for (const [action, el] of cases) {
-    const result = bg.check(action, el, currentUrl);
-    assert.strictEqual(result.isBoundary, false, `${action.action} must execute`);
-  }
-
-  const hit = elementAtPoint([
-    { ref: 1, rect: { x: 0, y: 0, width: 100, height: 100 } },
-    { ref: 2, rect: { x: 10, y: 10, width: 20, height: 20 }, flags: { isSubmit: true } },
-  ], 15, 15);
-  assert.strictEqual(hit.ref, 2);
-
-  console.log('✓ Actions execute without a boundary hold.');
+  console.log('✓ redactNetUrl keeps only origin and path.');
 }
 
 function testAxStateString() {
@@ -399,9 +323,6 @@ async function testSensitiveDataMasking() {
   assert.strictEqual(searchFlags.inViewport, false, 'y=900 is below a 800px viewport');
   assert.ok(narrowSnap.overflowNote, 'below-fold elements must be called out');
 
-  assert.strictEqual(shouldPauseForLogin('이 페이지의 핵심 내용과 결론을 3줄로 요약해줘', { isLoginWall: true, url: 'https://example.com/list' }), false);
-  assert.strictEqual(shouldPauseForLogin('로그인 후 주문 확인해줘', { isLoginWall: true, url: 'https://example.com/list' }), false);
-  assert.strictEqual(shouldPauseForLogin('첫 상품을 클릭해줘', { isLoginWall: true, url: 'https://example.com/login' }), false);
 
   // Verify all injected CDP evaluate scripts parse as valid JavaScript with zero SyntaxErrors
   assert.doesNotThrow(() => new Function(buildClickScript(1)), 'buildClickScript must compile');
@@ -3697,8 +3618,6 @@ async function testOldLoopDoesNotDetachNewSession() {
     };
     const loop = new AgentLoop({
       cdpController: loopCdp,
-      domainManager: {},
-      boundaryGuard: {},
       onStepLog() {},
       onStatusChange() {},
     });
@@ -4429,8 +4348,7 @@ async function runAll() {
   console.log('========================================================');
 
   await testManifest();
-  await testDomainManager();
-  await testBoundaryGuard();
+  testRedactNetUrl();
   testAxStateString();
   await testSensitiveDataMasking();
   await testSchedulerAndShortcuts();

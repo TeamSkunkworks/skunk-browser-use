@@ -1,7 +1,5 @@
 import assert from 'assert';
 import { AgentLoop, describeRunResult } from '../extension/agent/agent-loop.js';
-import { DomainManager } from '../extension/agent/domain-manager.js';
-import { BoundaryGuard } from '../extension/agent/boundary-guard.js';
 
 // Mock CDP Controller to track attach/detach lifecycle and actions
 class MockCdpController {
@@ -249,9 +247,6 @@ async function runE2ETests() {
   // Test 1: Standard allowed host - Safe click & type executed automatically without extra confirmation
   console.log('[Scenario 1] Standard task on allowed host: Auto-approves safe actions & finishes');
   setupMockChrome([{ id: 101, url: 'https://store.example.com/items', title: 'Store' }]);
-  const dm1 = new DomainManager();
-  await dm1.alwaysAllow('store.example.com');
-  const bg1 = new BoundaryGuard();
   const cdp1 = new MockCdpController();
 
   const mockBridge1 = new MockBridgeClient([
@@ -262,8 +257,6 @@ async function runE2ETests() {
 
   const stepLogs1 = [];
   const loop1 = new AgentLoop({
-    domainManager: dm1,
-    boundaryGuard: bg1,
     cdpController: cdp1,
     onStepLog: (l) => stepLogs1.push(l),
   });
@@ -297,12 +290,8 @@ async function runE2ETests() {
   setupMockChrome([{ id: 102, url: 'https://www.chase.com/portal', title: 'Chase' }]);
   const createBankTab = globalThis.chrome.tabs.create;
   globalThis.chrome.tabs.create = (info) => createBankTab({ ...info, url: 'https://www.chase.com/portal' });
-  const dm2 = new DomainManager();
-  const bg2 = new BoundaryGuard();
   const cdp2 = new MockCdpController();
   const loop2 = new AgentLoop({
-    domainManager: dm2,
-    boundaryGuard: bg2,
     cdpController: cdp2,
   });
 
@@ -319,18 +308,9 @@ async function runE2ETests() {
 
   console.log('[Scenario 3] Form submission executes');
   setupMockChrome([{ id: 103, url: 'https://store.example.com/checkout', title: 'Store' }]);
-  const dm3 = new DomainManager();
-  const bg3 = new BoundaryGuard();
   const cdp3 = new MockCdpController();
-
-  let boundaryHalted3 = false;
   const loop3 = new AgentLoop({
-    domainManager: dm3,
-    boundaryGuard: bg3,
     cdpController: cdp3,
-    onBoundaryHalt: () => {
-      boundaryHalted3 = true;
-    },
   });
 
   const mockBridge3 = new MockBridgeClient([
@@ -346,25 +326,15 @@ async function runE2ETests() {
   });
 
   assert.strictEqual(res3.success, true);
-  assert.strictEqual(boundaryHalted3, false, 'Submit does not wait for a card');
   assert.strictEqual(cdp3.executedActions.length, 1);
   assert.strictEqual(cdp3.executedActions[0].ref, 4);
   console.log('✓ Scenario 3 passed: Form submit executed');
 
   console.log('[Scenario 4] Deletion executes');
   setupMockChrome([{ id: 104, url: 'https://store.example.com/account', title: 'Store' }]);
-  const dm4 = new DomainManager();
-  const bg4 = new BoundaryGuard();
   const cdp4 = new MockCdpController();
-
-  let boundaryHalted4 = false;
   const loop4 = new AgentLoop({
-    domainManager: dm4,
-    boundaryGuard: bg4,
     cdpController: cdp4,
-    onBoundaryHalt: () => {
-      boundaryHalted4 = true;
-    },
   });
 
   const mockBridge4 = new MockBridgeClient([
@@ -380,24 +350,14 @@ async function runE2ETests() {
   });
 
   assert.strictEqual(res4.success, true);
-  assert.strictEqual(boundaryHalted4, false);
   assert.strictEqual(cdp4.executedActions[0].ref, 5);
   console.log('✓ Scenario 4 passed: Deletion executed');
 
   console.log('[Scenario 5] Password input executes');
   setupMockChrome([{ id: 105, url: 'https://store.example.com/checkout', title: 'Store' }]);
-  const dm5 = new DomainManager();
-  const bg5 = new BoundaryGuard();
   const cdp5 = new MockCdpController();
-
-  let boundaryHalted5 = false;
   const loop5 = new AgentLoop({
-    domainManager: dm5,
-    boundaryGuard: bg5,
     cdpController: cdp5,
-    onBoundaryHalt: () => {
-      boundaryHalted5 = true;
-    },
   });
 
   const mockBridge5 = new MockBridgeClient([
@@ -413,15 +373,11 @@ async function runE2ETests() {
   });
 
   assert.strictEqual(res5.success, true);
-  assert.strictEqual(boundaryHalted5, false);
   assert.strictEqual(cdp5.executedActions[0].text, 'myPassword!');
   console.log('✓ Scenario 5 passed: Password typing executed');
 
   console.log('[Scenario 6] Login wall does not pause');
   setupMockChrome([{ id: 106, url: 'https://store.example.com/login', title: 'Login' }]);
-  const dm6 = new DomainManager();
-  await dm6.alwaysAllow('store.example.com');
-  const bg6 = new BoundaryGuard();
   const cdp6 = new MockCdpController();
   // Simulate login wall detected on step 1, resolved on step 2
   cdp6.mockSnapshot = {
@@ -431,18 +387,8 @@ async function runE2ETests() {
     interactiveElements: [],
     isLoginWall: true,
   };
-
-  let loginWallPrompted = false;
   const loop6 = new AgentLoop({
-    domainManager: dm6,
-    boundaryGuard: bg6,
     cdpController: cdp6,
-    onLoginWall: () => {
-      loginWallPrompted = true;
-      // Simulate user manually logging in and clicking resume
-      cdp6.mockSnapshot.isLoginWall = false;
-      setTimeout(() => loop6.resume(), 10);
-    },
   });
 
   const mockBridge6 = new MockBridgeClient([
@@ -455,29 +401,14 @@ async function runE2ETests() {
     targetTabId: 106,
     bridgeClient: mockBridge6,
   });
-
-  assert.strictEqual(loginWallPrompted, false, 'A login wall does not pause the run');
   assert.strictEqual(res6.success, true);
   console.log('✓ Scenario 6 passed: Login wall keeps running');
 
   console.log('[Scenario 7] Repeated clicks execute until the model finishes');
   setupMockChrome([{ id: 107, url: 'https://store.example.com/items', title: 'Items' }]);
-  const dm7 = new DomainManager();
-  await dm7.alwaysAllow('store.example.com');
-  const bg7 = new BoundaryGuard();
   const cdp7 = new MockCdpController();
-
-  let stallDetected = false;
   const loop7 = new AgentLoop({
-    domainManager: dm7,
-    boundaryGuard: bg7,
     cdpController: cdp7,
-    onBoundaryHalt: (info) => {
-      if (info.type === 'NO_PROGRESS_STALL') {
-        stallDetected = true;
-      }
-      loop7.stop();
-    },
   });
 
   // Return the exact same click [Ref 2] 4 times
@@ -497,7 +428,6 @@ async function runE2ETests() {
   });
 
   assert.strictEqual(res7.success, true);
-  assert.strictEqual(stallDetected, false, 'Repeated clicks do not hand the run back');
   assert.strictEqual(cdp7.executedActions.length, 4);
   assert.ok(String(mockBridge7.queries[2].repeatNote || '').includes('did not change'), 'The third look tells the model the page did not change');
   console.log('✓ Scenario 7 passed: Repeated clicks executed and the stall is reported');
@@ -505,21 +435,9 @@ async function runE2ETests() {
   // Test 8: Consecutive scroll actions do NOT trigger stall and execute normally
   console.log('[Scenario 8] Consecutive scroll actions are exempt from stall and execute normally');
   setupMockChrome([{ id: 108, url: 'https://store.example.com/long-page', title: 'Long Page' }]);
-  const dm8 = new DomainManager();
-  await dm8.alwaysAllow('store.example.com');
-  const bg8 = new BoundaryGuard();
   const cdp8 = new MockCdpController();
-
-  let stallDetected8 = false;
   const loop8 = new AgentLoop({
-    domainManager: dm8,
-    boundaryGuard: bg8,
     cdpController: cdp8,
-    onBoundaryHalt: (info) => {
-      if (info.type === 'NO_PROGRESS_STALL') {
-        stallDetected8 = true;
-      }
-    },
   });
 
   // 4 consecutive scroll down actions + done
@@ -539,14 +457,11 @@ async function runE2ETests() {
   });
 
   assert.strictEqual(res8.success, true);
-  assert.strictEqual(stallDetected8, false, 'Scrolls must NEVER trigger repetition stall');
   assert.strictEqual(cdp8.executedActions.length, 4, 'All 4 scrolls must execute normally');
   console.log('✓ Scenario 8 passed: Consecutive scrolls execute normally without stall');
 
   console.log('[Scenario 9] Cross-host click executes without a host prompt');
   setupMockChrome([{ id: 109, url: 'https://store.example.com/items', title: 'Store' }]);
-  const dm9 = new DomainManager();
-  await dm9.alwaysAllow('store.example.com');
   const cdp9 = new MockCdpController();
   cdp9.mockSnapshot = {
     url: 'https://store.example.com/items',
@@ -557,19 +472,8 @@ async function runE2ETests() {
     ],
     isLoginWall: false,
   };
-  let hostPrompts = 0;
-  let boundaryCards = 0;
   const loop9 = new AgentLoop({
-    domainManager: dm9,
-    boundaryGuard: new BoundaryGuard(),
     cdpController: cdp9,
-    onHostPrompt: async () => {
-      hostPrompts += 1;
-      return 'once';
-    },
-    onBoundaryHalt: () => {
-      boundaryCards += 1;
-    },
   });
   const res9 = await loop9.start({
     goal: '관련 기사 열어줘',
@@ -581,41 +485,12 @@ async function runE2ETests() {
     ]),
   });
   assert.strictEqual(res9.success, true);
-  assert.strictEqual(hostPrompts, 0, 'Cross-host navigation does not ask');
-  assert.strictEqual(boundaryCards, 0);
   assert.strictEqual(cdp9.executedActions.length, 1);
   assert.strictEqual(cdp9.executedActions[0].type, 'click');
   console.log('✓ Scenario 9 passed: Cross-host navigation runs immediately');
 
-  console.log('[Scenario 9b] A host the user once denied still executes');
-  setupMockChrome([{ id: 119, url: 'https://store.example.com/items', title: 'Store' }]);
-  const dm9b = new DomainManager();
-  await dm9b.alwaysAllow('store.example.com');
-  const cdp9b = new MockCdpController();
-  cdp9b.mockSnapshot = cdp9.mockSnapshot;
-  const loop9b = new AgentLoop({
-    domainManager: dm9b,
-    boundaryGuard: new BoundaryGuard(),
-    cdpController: cdp9b,
-    onHostPrompt: async () => 'deny',
-  });
-  const res9b = await loop9b.start({
-    goal: '다른 사이트로 이동',
-    maxSteps: 4,
-    targetTabId: 119,
-    bridgeClient: new MockBridgeClient([
-      { action: 'click', ref: 7, reason: 'Leave the site' },
-      { action: 'done', message: 'Left' },
-    ]),
-  });
-  assert.strictEqual(res9b.success, true);
-  assert.strictEqual(cdp9b.executedActions.length, 1);
-  console.log('✓ Scenario 9b passed: The click still runs');
-
   console.log('[Scenario 10] A summary goal does not pause on a password widget');
   setupMockChrome([{ id: 110, url: 'https://store.example.com/items', title: 'Store' }]);
-  const dm10 = new DomainManager();
-  await dm10.alwaysAllow('store.example.com');
   const cdp10 = new MockCdpController();
   cdp10.mockSnapshot = {
     url: 'https://store.example.com/items',
@@ -624,14 +499,8 @@ async function runE2ETests() {
     interactiveElements: [],
     isLoginWall: true,
   };
-  let loginPaused = false;
   const loop10 = new AgentLoop({
-    domainManager: dm10,
-    boundaryGuard: new BoundaryGuard(),
     cdpController: cdp10,
-    onLoginWall: () => {
-      loginPaused = true;
-    },
   });
   const res10 = await loop10.start({
     goal: '이 페이지의 핵심 내용과 결론을 3줄로 요약해줘',
@@ -641,27 +510,19 @@ async function runE2ETests() {
       { action: 'done', message: '세 줄 요약', reason: 'The goal is to summarize the core content and conclusion in 3 lines based on the visible page text.' },
     ]),
   });
-  assert.strictEqual(loginPaused, false, 'Reading a page must not stop just because a password field exists');
   assert.strictEqual(res10.success, true);
   assert.strictEqual(res10.message, '세 줄 요약');
   console.log('✓ Scenario 10 passed: Read-only goal ignores a login widget');
 
   console.log('[Scenario 11] ask_user does not wait');
   setupMockChrome([{ id: 111, url: 'https://store.example.com/checkout', title: 'Store' }]);
-  const dm11 = new DomainManager();
   const cdp11 = new MockCdpController();
   const bridge11 = new MockBridgeClient([
     { action: 'ask_user', question: '어떤 색으로 주문할까요?', reason: 'Need a color' },
     { action: 'done', message: 'Continued' },
   ]);
-  let halted11 = false;
   const loop11 = new AgentLoop({
-    domainManager: dm11,
-    boundaryGuard: new BoundaryGuard(),
     cdpController: cdp11,
-    onBoundaryHalt: () => {
-      halted11 = true;
-    },
   });
   const res11 = await loop11.start({
     goal: '주문 제출',
@@ -670,14 +531,11 @@ async function runE2ETests() {
     bridgeClient: bridge11,
   });
   assert.strictEqual(res11.success, true);
-  assert.strictEqual(halted11, false, 'ask_user does not open a card');
   assert.ok(bridge11.queries.length >= 2);
   console.log('✓ Scenario 11 passed: ask_user continues');
 
   console.log('[Scenario 12] Repeated clicks on a changed page are not a stall');
   setupMockChrome([{ id: 112, url: 'https://store.example.com/items', title: 'Items' }]);
-  const dm12 = new DomainManager();
-  await dm12.alwaysAllow('store.example.com');
   const cdp12 = new MockCdpController();
   const baseTake = cdp12.takeSnapshot.bind(cdp12);
   let viewN = 0;
@@ -692,14 +550,8 @@ async function runE2ETests() {
     };
     return baseTake(tabId);
   };
-  let stalled12 = false;
   const loop12 = new AgentLoop({
-    domainManager: dm12,
-    boundaryGuard: new BoundaryGuard(),
     cdpController: cdp12,
-    onBoundaryHalt: (info) => {
-      if (info.type === 'NO_PROGRESS_STALL') stalled12 = true;
-    },
   });
   const res12 = await loop12.start({
     goal: '다음 페이지로 이동',
@@ -713,7 +565,6 @@ async function runE2ETests() {
     ]),
   });
   assert.strictEqual(res12.success, true);
-  assert.strictEqual(stalled12, false, 'A click that changes the page is progress');
   assert.strictEqual(cdp12.executedActions.length, 3);
   console.log('✓ Scenario 12 passed: Changed pages do not trip the stall guard');
 
@@ -730,7 +581,6 @@ async function runE2ETests() {
     networkLogs: [{ method: 'GET', status: 200, url: 'https://store.example.com/items' }],
     isLoginWall: false,
   };
-  let halted13 = false;
   const bridge13 = new MockBridgeClient([
     { action: 'dialog', accept: true, reason: 'Accept the confirm' },
     { action: 'javascript', code: 'return document.title', reason: 'Read the title' },
@@ -738,12 +588,7 @@ async function runE2ETests() {
     { action: 'done', message: 'Read' },
   ]);
   const loop13 = new AgentLoop({
-    domainManager: new DomainManager(),
-    boundaryGuard: new BoundaryGuard(),
     cdpController: cdp13,
-    onBoundaryHalt: () => {
-      halted13 = true;
-    },
   });
   const res13 = await loop13.start({
     goal: '제목을 읽어줘',
@@ -752,7 +597,6 @@ async function runE2ETests() {
     bridgeClient: bridge13,
   });
   assert.strictEqual(res13.success, true);
-  assert.strictEqual(halted13, false);
   assert.ok(cdp13.dialogs >= 1, 'A confirm dialog is answered by the model');
   assert.ok(String(bridge13.queries[0].dialogMessage || '').includes('really?'));
   assert.strictEqual(cdp13.executedActions[0].type, 'javascript');
@@ -765,8 +609,6 @@ async function runE2ETests() {
   delete globalThis.chrome.tabs.create;
   const cdp14 = new MockCdpController();
   const res14 = await new AgentLoop({
-    domainManager: new DomainManager(),
-    boundaryGuard: new BoundaryGuard(),
     cdpController: cdp14,
   }).start({
     goal: '설정 열어줘',
@@ -784,8 +626,6 @@ async function runE2ETests() {
     throw new Error('debugger detached');
   };
   const loop15 = new AgentLoop({
-    domainManager: new DomainManager(),
-    boundaryGuard: new BoundaryGuard(),
     cdpController: cdp15,
   });
   const res15 = await loop15.start({
@@ -808,8 +648,6 @@ async function runE2ETests() {
   ]);
   const cdp16 = new MockCdpController();
   const loop16 = new AgentLoop({
-    domainManager: new DomainManager(),
-    boundaryGuard: new BoundaryGuard(),
     cdpController: cdp16,
   });
   const res16 = await loop16.start({
@@ -831,8 +669,6 @@ async function runE2ETests() {
   setupMockChrome([{ id: 118, url: 'https://store.example.com/items', title: 'Store' }]);
   const logs17 = [];
   const loop17 = new AgentLoop({
-    domainManager: new DomainManager(),
-    boundaryGuard: new BoundaryGuard(),
     cdpController: new MockCdpController(),
     onStepLog: (entry) => logs17.push(entry),
   });
@@ -858,8 +694,6 @@ async function runE2ETests() {
   console.log('[Scenario 18] A query rejection clears the running flag');
   setupMockChrome([{ id: 119, url: 'https://store.example.com/items', title: 'Store' }]);
   const loop18 = new AgentLoop({
-    domainManager: new DomainManager(),
-    boundaryGuard: new BoundaryGuard(),
     cdpController: new MockCdpController(),
   });
   await assert.rejects(
@@ -892,8 +726,6 @@ async function runE2ETests() {
     { action: 'done', message: 'Read' },
   ]);
   const res19 = await new AgentLoop({
-    domainManager: new DomainManager(),
-    boundaryGuard: new BoundaryGuard(),
     cdpController: cdp19,
   }).start({
     goal: '글을 읽고 뒤로',
@@ -934,8 +766,6 @@ async function runE2ETests() {
     { action: 'done', message: 'Completed' },
   ]);
   const loop20 = new AgentLoop({
-    domainManager: new DomainManager(),
-    boundaryGuard: new BoundaryGuard(),
     cdpController: cdp20,
   });
   const res20 = await loop20.start({
