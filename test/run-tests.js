@@ -176,7 +176,28 @@ async function testBoundaryGuard() {
 async function testSensitiveDataMasking() {
   console.log('\n[TEST 4] Page text keeps passwords, cards, and tokens...');
 
-  const samples = [
+  const nonStringInputs = [
+    null,
+    undefined,
+    0,
+    123,
+    NaN,
+    true,
+    false,
+    {},
+    [],
+    () => {},
+    Symbol('test'),
+  ];
+  for (const input of nonStringInputs) {
+    assert.strictEqual(maskSensitiveText(input), '');
+  }
+
+  const stringInputs = [
+    '',
+    'hello',
+    '123456',
+    '한글 테스트',
     'User card is 4532-1234-5678-9012 and total is $50',
     'Card 1234567812345678 expired 12/28',
     'Year 2026, page 15, item 345',
@@ -185,7 +206,7 @@ async function testSensitiveDataMasking() {
     '주문번호 12345, 결제금액 ₩49,000, 2026-10-06',
     'Item ID: 987654321, SKU-112233, Tel: 02-123-4567',
   ];
-  for (const sample of samples) {
+  for (const sample of stringInputs) {
     assert.strictEqual(maskSensitiveText(sample), sample);
   }
 
