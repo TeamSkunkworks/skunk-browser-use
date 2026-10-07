@@ -16,6 +16,7 @@ import { sliceRead } from '../extension/agent/page-tools.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
 import { shouldPauseForLogin, nextRepeatState, describeRunResult } from '../extension/agent/agent-loop.js';
 import { BridgeClient } from '../extension/bridge-client.js';
+import { AgySession } from '../bridge/agy-session.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1924,6 +1925,21 @@ async function testInstantScrollBeforeClick() {
   assert.strictEqual(foundEl._scroll.block, 'center');
   console.log('✓ Smooth-scroll pages click the ref center after an instant scroll.');
 }
+async function testSessionPathRemains() {
+  console.log('\n[TEST] The persistent agy session remains after dropping one-shot...');
+  const session = new AgySession({ model: 'gemini-3.8-flash-low', effort: 'low', goal: '요약' });
+  const args = session.args();
+  assert.ok(args.includes('--input-format'));
+  assert.ok(args.includes('stream-json'));
+  assert.ok(!args.includes('-p'), 'the session must not use the one-shot prompt argument');
+  assert.ok(args.includes('--json-schema'));
+  const client = await import('../bridge/agy-client.js');
+  assert.strictEqual(client.queryNextAction, undefined);
+  assert.strictEqual(typeof client.buildObservation, 'function');
+  assert.strictEqual(typeof client.extractAndValidateAction, 'function');
+  console.log('✓ Queries still go through the persistent session, not a one-shot pty spawn.');
+}
+
 
 
 async function runAll() {
@@ -1944,6 +1960,7 @@ async function runAll() {
   await testNestedRefCleanup();
   await testEmptyTypeClearsValue();
   await testInstantScrollBeforeClick();
+  await testSessionPathRemains();
   testGifRecording();
   testFindPrefersInnerRef();
   await testReplyDoesNotHang();
