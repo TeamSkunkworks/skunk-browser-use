@@ -6,6 +6,7 @@ import { SchedulerManager } from './agent/scheduler.js';
 import { AgentLoop, describeRunResult } from './agent/agent-loop.js';
 import { encodeGif } from './agent/gif-encoder.js';
 import { assignGifObjectUrl, revokeGifUrlsUnder } from './gif-object-url.js';
+import { createSubmitGate } from './submit-gate.js';
 
 // Top Nav
 const globalStatusDot = document.getElementById('globalStatusDot');
@@ -81,6 +82,7 @@ const bridgeClient = new BridgeClient();
 
 let currentTab = null;
 let currentAgentLoop = null;
+const submitGate = createSubmitGate();
 let agyState = { installed: false, loggedIn: false };
 let currentTurnElements = null;
 let threadTurns = [];
@@ -283,7 +285,7 @@ async function refreshActiveTab() {
 // ==========================================
 async function handleUserSubmit(promptText) {
   const goal = (promptText || promptInput.value || '').trim();
-  if (currentAgentLoop?.isRunning) {
+  if (currentAgentLoop?.isRunning || !submitGate.tryEnter()) {
     if (goal) {
       showSubmitRefusal(goal, '이미 작업이 진행 중입니다. 끝난 뒤 다시 보내거나 중지를 누르세요.', {
         badge: '진행 중',
@@ -292,9 +294,12 @@ async function handleUserSubmit(promptText) {
     }
     return;
   }
-
-  if (!goal) return;
+  if (!goal) {
+    submitGate.leave();
+    return;
+  }
   if (!agyState.installed || !agyState.loggedIn) {
+    submitGate.leave();
     showSubmitRefusal(goal, 'agy CLI가 없거나 로그인되어 있지 않아 작업을 시작할 수 없습니다.', {
       badge: '시작 안 됨',
       title: '시작할 수 없음',
@@ -304,6 +309,7 @@ async function handleUserSubmit(promptText) {
 
   await refreshActiveTab();
   if (!currentTab?.id) {
+    submitGate.leave();
     showSubmitRefusal(goal, '대상 탭을 찾을 수 없습니다.', {
       badge: '시작 안 됨',
       title: '시작할 수 없음',
@@ -373,7 +379,7 @@ async function handleUserSubmit(promptText) {
   } catch (err) {
     renderInThreadError(err.message, turn);
   } finally {
-    void finishRunGif(turn);
+    submitGate.leave();
     btnSend.classList.remove('hidden');
     btnStop.classList.add('hidden');
     if (turn?.statusBadge) {
