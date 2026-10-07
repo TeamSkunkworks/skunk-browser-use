@@ -133,15 +133,41 @@ export function buildResolveAndClickScript(ref, role, name) {
       x += fr.x;
       y += fr.y;
     }
+    function deepFromPoint(doc, px, py) {
+      if (!doc || typeof doc.elementFromPoint !== 'function') return null;
+      let node = doc.elementFromPoint(px, py);
+      for (let i = 0; node && node.shadowRoot && typeof node.shadowRoot.elementFromPoint === 'function' && i < 8; i++) {
+        const inner = node.shadowRoot.elementFromPoint(px, py);
+        if (!inner || inner === node) break;
+        node = inner;
+      }
+      return node;
+    }
+    function hitOwns(top, el) {
+      if (!top || !el) return false;
+      if (top === el) return true;
+      if (typeof el.contains === 'function' && el.contains(top)) return true;
+      if (typeof top.contains === 'function' && top.contains(el)) return true;
+      let node = top;
+      for (let i = 0; node && i < 24; i++) {
+        if (node === el) return true;
+        if (node.parentElement) {
+          node = node.parentElement;
+          continue;
+        }
+        const root = typeof node.getRootNode === 'function' ? node.getRootNode() : null;
+        if (root && root.host && root.host !== node) {
+          node = root.host;
+          continue;
+        }
+        break;
+      }
+      return false;
+    }
     const inTopDocument = el.ownerDocument === document;
-    if (inTopDocument) {
-      const top = document.elementFromPoint(x, y);
-      const hit = top && (top === el || el.contains(top) || (top.contains && top.contains(el)));
-      if (!hit) return { ok: false, reason: 'covered', x: Math.round(x), y: Math.round(y) };
-    } else if (el.ownerDocument && el.ownerDocument.elementFromPoint) {
-      const local = el.ownerDocument.elementFromPoint(localX, localY);
-      const hit = local && (local === el || el.contains(local) || (local.contains && local.contains(el)));
-      if (!hit) return { ok: false, reason: 'covered', x: Math.round(x), y: Math.round(y) };
+    const top = inTopDocument ? deepFromPoint(document, x, y) : deepFromPoint(el.ownerDocument, localX, localY);
+    if ((inTopDocument || (el.ownerDocument && el.ownerDocument.elementFromPoint)) && !hitOwns(top, el)) {
+      return { ok: false, reason: 'covered', x: Math.round(x), y: Math.round(y) };
     }
     try { el.focus(); } catch (e) {}
     return { ok: true, x: Math.round(x), y: Math.round(y) };
@@ -923,6 +949,7 @@ export class CdpController {
     this.pendingDialog = null;
     this.commandTimeoutMs = 60000;
     this._boundEvent = null;
+    this._boundDetach = null;
     this.inflight = 0;
     this.pendingRequests = new Set();
     this.lastNetAt = 0;
@@ -1000,7 +1027,11 @@ export class CdpController {
     if (typeof chrome === 'undefined' || !chrome.debugger) {
       throw new Error('chrome.debugger API not available');
     }
-    if (this.session?.tabId === tabId) return;
+    const token = (this.sessionEpoch = (this.sessionEpoch || 0) + 1);
+    if (this.session?.tabId === tabId) {
+      this.session.token = token;
+      return token;
+    }
 
     await this.endSession();
     const target = { tabId };
@@ -1010,7 +1041,7 @@ export class CdpController {
       const msg = String(err?.message || err);
       if (!/already/i.test(msg)) throw err;
     }
-    this.session = { tabId, target };
+    this.session = { tabId, target, token };
     this.pendingDialog = null;
     this.consoleLogs = [];
     this.networkLogs = [];
@@ -1027,6 +1058,12 @@ export class CdpController {
         if (!source || source.tabId !== tabId) return;
         if (method === 'Page.javascriptDialogOpening') {
           this.pendingDialog = params || { type: 'alert', message: '' };
+          return;
+        }
+        if (method === 'Page.javascriptDialogClosed') {
+          this.pendingDialog = null;
+          this.cachedFingerprint = '';
+          this.cachedSnapshot = null;
           return;
         }
         if (method === 'Runtime.consoleAPICalled') {
@@ -1119,6 +1156,13 @@ export class CdpController {
       };
       chrome.debugger.onEvent.addListener(this._boundEvent);
     }
+    if (chrome.debugger.onDetach?.addListener) {
+      this._boundDetach = (source) => {
+        if (!source || source.tabId !== tabId) return;
+        this.noteExternalDetach(tabId);
+      };
+      chrome.debugger.onDetach.addListener(this._boundDetach);
+    }
 
     await this.sendCommand(target, 'Page.enable').catch(() => {});
     await this.sendCommand(target, 'Runtime.enable').catch(() => {});
@@ -1131,15 +1175,21 @@ export class CdpController {
       waitForDebuggerOnStart: false,
       flatten: true,
     }).catch(() => {});
+    return token;
   }
 
-  async endSession() {
+  forgetDebuggerListeners() {
     if (this._boundEvent && chrome.debugger?.onEvent?.removeListener) {
       try { chrome.debugger.onEvent.removeListener(this._boundEvent); } catch (_) {}
       this._boundEvent = null;
     }
-    if (!this.session) return;
-    const target = this.session.target;
+    if (this._boundDetach && chrome.debugger?.onDetach?.removeListener) {
+      try { chrome.debugger.onDetach.removeListener(this._boundDetach); } catch (_) {}
+      this._boundDetach = null;
+    }
+  }
+
+  clearAttachedSession() {
     this.session = null;
     this.pendingDialog = null;
     this.childSessions = new Map();
@@ -1148,6 +1198,20 @@ export class CdpController {
     this.lastNetAt = 0;
     this.cachedFingerprint = '';
     this.cachedSnapshot = null;
+  }
+
+  noteExternalDetach(tabId) {
+    if (!this.session || this.session.tabId !== tabId) return;
+    this.forgetDebuggerListeners();
+    this.clearAttachedSession();
+  }
+
+  async endSession(token) {
+    if (token != null && this.session && this.session.token !== token) return;
+    this.forgetDebuggerListeners();
+    if (!this.session) return;
+    const target = this.session.target;
+    this.clearAttachedSession();
     try {
       await this.invokeDebugger(() => chrome.debugger.detach(target), 'detach');
     } catch (_) {}

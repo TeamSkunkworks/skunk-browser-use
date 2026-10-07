@@ -7,6 +7,8 @@ import { AgentLoop, describeRunResult } from './agent/agent-loop.js';
 import { encodeGif } from './agent/gif-encoder.js';
 import { assignGifObjectUrl, revokeGifUrlsUnder } from './gif-object-url.js';
 import { createSubmitGate } from './submit-gate.js';
+import { slashQuery } from './slash-query.js';
+import { headerTabId } from './header-tab.js';
 
 // Top Nav
 const globalStatusDot = document.getElementById('globalStatusDot');
@@ -83,6 +85,7 @@ const bridgeClient = new BridgeClient();
 let currentTab = null;
 let currentAgentLoop = null;
 const submitGate = createSubmitGate();
+let runActive = false;
 let agyState = { installed: false, loggedIn: false };
 let currentTurnElements = null;
 let threadTurns = [];
@@ -253,13 +256,34 @@ async function verifyAgyStatus() {
 // ==========================================
 async function refreshActiveTab() {
   try {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (!tab) {
-      contextHost.textContent = 'No tab';
+    const running = Boolean(currentAgentLoop?.isRunning && currentAgentLoop.targetTabId);
+    const [active] = running ? [null] : await chrome.tabs.query({ active: true, currentWindow: true });
+    const tabId = headerTabId({
+      running,
+      targetTabId: currentAgentLoop?.targetTabId,
+      activeTabId: active?.id,
+    });
+    if (!tabId) {
+      if (!running) {
+        currentTab = null;
+        contextHost.textContent = 'No tab';
+      }
       return;
     }
+    let tab = active;
+    if (running) {
+      try {
+        tab = await chrome.tabs.get(tabId);
+      } catch (_) {
+        tab = currentTab?.id === tabId ? currentTab : null;
+      }
+    }
+    if (!tab) {
+      if (!running) contextHost.textContent = 'No tab';
+      return;
+    }
+    if (!running) currentTab = tab;
 
-    currentTab = tab;
     let hostname = 'local';
     try {
       hostname = new URL(tab.url).hostname;
@@ -285,7 +309,7 @@ async function refreshActiveTab() {
 // ==========================================
 async function handleUserSubmit(promptText) {
   const goal = (promptText || promptInput.value || '').trim();
-  if (currentAgentLoop?.isRunning || !submitGate.tryEnter()) {
+  if (runActive || currentAgentLoop?.isRunning || !submitGate.tryEnter()) {
     if (goal) {
       showSubmitRefusal(goal, '이미 작업이 진행 중입니다. 끝난 뒤 다시 보내거나 중지를 누르세요.', {
         badge: '진행 중',
@@ -306,9 +330,11 @@ async function handleUserSubmit(promptText) {
     });
     return;
   }
+  runActive = true;
 
   await refreshActiveTab();
   if (!currentTab?.id) {
+    runActive = false;
     submitGate.leave();
     showSubmitRefusal(goal, '대상 탭을 찾을 수 없습니다.', {
       badge: '시작 안 됨',
@@ -379,6 +405,7 @@ async function handleUserSubmit(promptText) {
   } catch (err) {
     renderInThreadError(err.message, turn);
   } finally {
+    runActive = false;
     submitGate.leave();
     btnSend.classList.remove('hidden');
     btnStop.classList.add('hidden');
@@ -395,8 +422,6 @@ function stopCurrentExecution() {
     currentAgentLoop.stop();
   }
   bridgeClient.stop();
-  btnSend.classList.remove('hidden');
-  btnStop.classList.add('hidden');
   if (currentTurnElements?.statusBadge) {
     currentTurnElements.statusBadge.classList.remove('pulsing');
     currentTurnElements.statusBadge.textContent = '⏹ 중지됨 (Stopped)';
@@ -792,11 +817,9 @@ async function handlePromptInput() {
 
   const text = promptInput.value;
   const cursorPos = promptInput.selectionStart;
-  const textBefore = text.slice(0, cursorPos);
-  const slashMatch = textBefore.match(/(?:^|\s)\/([a-zA-Z0-9_\uac00-\ud7a3-]*)$/);
+  const query = slashQuery(text, cursorPos);
 
-  if (slashMatch) {
-    const query = '/' + slashMatch[1];
+  if (query) {
     const matches = await scheduler.searchShortcuts(query);
     renderSlashPopup(matches);
   } else {
@@ -1067,7 +1090,12 @@ function setupEventListeners() {
   // Tab updates
   chrome.tabs.onActivated.addListener(refreshActiveTab);
   chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-    if (changeInfo.status === 'complete' && currentTab && currentTab.id === tabId) {
+    const watched = headerTabId({
+      running: Boolean(currentAgentLoop?.isRunning && currentAgentLoop.targetTabId),
+      targetTabId: currentAgentLoop?.targetTabId,
+      activeTabId: currentTab?.id,
+    });
+    if (changeInfo.status === 'complete' && watched && tabId === watched) {
       refreshActiveTab();
     }
   });
