@@ -1,11 +1,12 @@
 import assert from 'assert';
+import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import WebSocket from 'ws';
 
-import { startBridge, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss } from '../bridge/server.js';
+import { startBridge, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss, installBridgeShutdown } from '../bridge/server.js';
 import { checkAgyStatus, extractAndValidateAction, buildPrompt, buildObservation, buildSessionPreamble, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
 import { DomainManager } from '../extension/agent/domain-manager.js';
 import { BoundaryGuard, elementAtPoint } from '../extension/agent/boundary-guard.js';
@@ -2390,6 +2391,33 @@ function testHeaderFollowsRunTab() {
   console.log('✓ During a run the header is the target tab; afterwards it follows the active tab.');
 }
 
+async function testInstallBridgeShutdown() {
+  console.log('\n[TEST] installBridgeShutdown registers process exit handlers idempotently...');
+  assert.strictEqual(typeof installBridgeShutdown, 'function');
+  assert.doesNotThrow(() => installBridgeShutdown());
+
+  const script = `
+    import { installBridgeShutdown } from './bridge/server.js';
+    const sigintBefore = process.listenerCount('SIGINT');
+    const sigtermBefore = process.listenerCount('SIGTERM');
+    installBridgeShutdown();
+    const sigintAfter = process.listenerCount('SIGINT');
+    const sigtermAfter = process.listenerCount('SIGTERM');
+    console.log(JSON.stringify({ sigintBefore, sigtermBefore, sigintAfter, sigtermAfter }));
+  `;
+  const output = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: path.join(__dirname, '..'),
+    encoding: 'utf8',
+  });
+  const res = JSON.parse(output.trim());
+  assert.strictEqual(res.sigintBefore, 1);
+  assert.strictEqual(res.sigtermBefore, 1);
+  assert.strictEqual(res.sigintAfter, 1);
+  assert.strictEqual(res.sigtermAfter, 1);
+
+  console.log('✓ installBridgeShutdown registered SIGINT and SIGTERM handlers idempotently.');
+}
+
 async function testBridgeShutdownClosesSessions() {
   console.log('\n[TEST] Bridge shutdown closes agy children...');
   const session = new AgySession({ goal: '요약' });
@@ -3324,6 +3352,7 @@ async function runAll() {
   await testShortcutWritesDoNotClobber();
   testComposingHangulKeepsSlashQuery();
   testHeaderFollowsRunTab();
+  await testInstallBridgeShutdown();
   await testBridgeShutdownClosesSessions();
   await testUnrecoverableQueryErrorClosesSession();
   await testSessionPathRemains();
