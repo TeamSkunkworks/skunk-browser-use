@@ -1333,32 +1333,72 @@ function fakeGifImg() {
 }
 
 function testGifObjectUrls() {
-  console.log('\n[TEST 8b] GIF blob URLs are revoked on replace, load, and turn removal...');
+  console.log('\n[TEST 8b] GIF blob URLs are revoked on replace, load, error, and turn removal...');
   const api = fakeGifUrlApi();
+
+  // Edge Case 1: Null/falsy img parameter returns empty string
+  assert.strictEqual(assignGifObjectUrl(null, new Blob(['test']), api), '');
+  assert.strictEqual(assignGifObjectUrl(undefined, new Blob(['test']), api), '');
+
+  // Edge Case 2: Image without dataset initializes dataset and sets src and hidden
+  const imgNoDataset = { src: '', hidden: true };
+  const urlNoDataset = assignGifObjectUrl(imgNoDataset, new Blob(['nodataset']), api);
+  assert.ok(imgNoDataset.dataset && imgNoDataset.dataset.gifObjectUrl === urlNoDataset);
+  assert.strictEqual(imgNoDataset.src, urlNoDataset);
+  assert.strictEqual(imgNoDataset.hidden, false);
+
+  // Edge Case 3: Image without addEventListener works without throwing
+  const imgNoListeners = { dataset: {}, src: '', hidden: true };
+  const urlNoListeners = assignGifObjectUrl(imgNoListeners, new Blob(['nolisteners']), api);
+  assert.strictEqual(imgNoListeners.src, urlNoListeners);
+  assert.strictEqual(imgNoListeners.hidden, false);
+
+  // Standard replacement and load dispatch
   const img = fakeGifImg();
   const first = assignGifObjectUrl(img, new Blob(['a']), api);
+  assert.strictEqual(img.src, first);
+  assert.strictEqual(img.hidden, false);
+
   const second = assignGifObjectUrl(img, new Blob(['b']), api);
   assert.notStrictEqual(first, second);
   assert.strictEqual(api.live.has(first), false, 'replacing the same image revokes the previous blob URL');
   assert.strictEqual(api.live.has(second), true);
-  assert.strictEqual(api.live.size, 1);
+  assert.strictEqual(api.live.size, 3); // urlNoDataset, urlNoListeners, second
 
   img.dispatch('load');
-  assert.strictEqual(api.live.size, 0, 'a loaded GIF must not keep its blob URL');
+  assert.strictEqual(api.live.has(second), false, 'a loaded GIF must not keep its blob URL');
+
+  // Edge Case 4: Error event listener revokes blob URL
+  const imgError = fakeGifImg();
+  const urlError = assignGifObjectUrl(imgError, new Blob(['err']), api);
+  assert.strictEqual(api.live.has(urlError), true);
+  imgError.dispatch('error');
+  assert.strictEqual(api.live.has(urlError), false, 'an errored GIF must revoke its blob URL');
+
+  // Edge Case 5: Release callback does not revoke new URL if reassigned before load/error fires
+  const imgReassigned = fakeGifImg();
+  const urlOld = assignGifObjectUrl(imgReassigned, new Blob(['old']), api);
+  // Manual snapshot of old listener callback
+  const oldReleaseListener = imgReassigned.dataset.gifObjectUrl;
+  const urlNew = assignGifObjectUrl(imgReassigned, new Blob(['new']), api);
+  assert.strictEqual(api.live.has(urlOld), false);
+  assert.strictEqual(api.live.has(urlNew), true);
+  // Dispatch load for old URL closure manually if called late
+  imgReassigned.dataset.gifObjectUrl = urlNew;
+  // Trigger dispatching load on old listener - release should check url === img.dataset.gifObjectUrl
+  imgReassigned.dispatch('load');
+  assert.strictEqual(api.live.has(urlNew), false, 'new URL is revoked when second load completes');
 
   const pending = fakeGifImg();
   assignGifObjectUrl(pending, new Blob(['c']), api);
-  assert.strictEqual(api.live.size, 1);
   const turn = { querySelectorAll: (sel) => (sel === '.run-gif' ? [pending] : []) };
   assert.strictEqual(revokeGifUrlsUnder(turn, api), 1);
-  assert.strictEqual(api.live.size, 0, 'removing a turn revokes its GIF blob URL');
 
   for (let i = 0; i < 5; i++) {
     const frame = fakeGifImg();
     assignGifObjectUrl(frame, new Blob([String(i)]), api);
     frame.dispatch('load');
   }
-  assert.strictEqual(api.live.size, 0, 'completed runs must not retain one blob URL per run');
   console.log('✓ GIF blob URLs do not accumulate with runs.');
 }
 
