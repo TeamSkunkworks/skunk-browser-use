@@ -17,6 +17,7 @@ import { sliceRead } from '../extension/agent/page-tools.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
 import { shouldPauseForLogin, nextRepeatState, describeRunResult } from '../extension/agent/agent-loop.js';
 import { BridgeClient } from '../extension/bridge-client.js';
+import { headerTabId } from '../extension/header-tab.js';
 import { AgySession } from '../bridge/agy-session.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -2023,6 +2024,15 @@ async function testInstantScrollBeforeClick() {
   assert.strictEqual(foundEl._scroll.block, 'center');
   console.log('✓ Smooth-scroll pages click the ref center after an instant scroll.');
 }
+function testHeaderFollowsRunTab() {
+  console.log('\n[TEST] The header stays on the tab the agent is driving...');
+  assert.strictEqual(headerTabId({ running: true, targetTabId: 7, activeTabId: 3 }), 7);
+  assert.strictEqual(headerTabId({ running: false, targetTabId: 7, activeTabId: 3 }), 3);
+  assert.strictEqual(headerTabId({ running: true, targetTabId: null, activeTabId: 3 }), 3);
+  assert.strictEqual(headerTabId({ running: false, activeTabId: null }), null);
+  console.log('✓ During a run the header is the target tab; afterwards it follows the active tab.');
+}
+
 async function testBridgeShutdownClosesSessions() {
   console.log('\n[TEST] Bridge shutdown closes agy children...');
   const session = new AgySession({ goal: '요약' });
@@ -2279,6 +2289,7 @@ async function runAll() {
   await testNestedRefCleanup();
   await testEmptyTypeClearsValue();
   await testInstantScrollBeforeClick();
+  testHeaderFollowsRunTab();
   await testBridgeShutdownClosesSessions();
   await testSessionPathRemains();
   await testWindowsCmdShimSpawn();
