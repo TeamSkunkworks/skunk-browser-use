@@ -1271,13 +1271,28 @@ export class CdpController {
     const script = `(() => {
       const base = ${offset};
       let max = base;
-      document.querySelectorAll('[data-agy-ref]').forEach((el) => {
-        const n = Number(el.getAttribute('data-agy-ref'));
-        if (!n) return;
-        const next = n + base;
-        if (next > max) max = next;
-        el.setAttribute('data-agy-ref', String(next));
-      });
+      function visit(root, seen) {
+        if (!root || seen.has(root) || typeof root.querySelectorAll !== 'function') return;
+        seen.add(root);
+        let marked = [];
+        try { marked = Array.from(root.querySelectorAll('[data-agy-ref]')); } catch (e) {}
+        for (const el of marked) {
+          const n = Number(el.getAttribute('data-agy-ref'));
+          if (!n) continue;
+          const next = n + base;
+          if (next > max) max = next;
+          el.setAttribute('data-agy-ref', String(next));
+        }
+        let hosts = [];
+        try { hosts = Array.from(root.querySelectorAll('*')); } catch (e) {}
+        for (const host of hosts) if (host && host.shadowRoot) visit(host.shadowRoot, seen);
+        let frames = [];
+        try { frames = Array.from(root.querySelectorAll('iframe')); } catch (e) {}
+        for (const frame of frames) {
+          try { if (frame && frame.contentDocument) visit(frame.contentDocument, seen); } catch (e) {}
+        }
+      }
+      visit(document, new Set());
       return max;
     })()`;
     try {
