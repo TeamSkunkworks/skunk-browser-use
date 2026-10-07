@@ -3748,6 +3748,56 @@ async function testSliceRead() {
   console.log('✓ Comprehensive unit tests for sliceRead passed.');
 }
 
+function testFormatToolsDetail() {
+  console.log('\n[TEST] formatToolsDetail formatting and error handling...');
+
+  assert.strictEqual(formatToolsDetail(null), 'api=modelContext');
+  assert.strictEqual(formatToolsDetail(undefined), 'api=modelContext');
+
+  assert.strictEqual(formatToolsDetail({ api: 'customApi', tools: [] }), 'api=customApi');
+
+  const standardResult = {
+    api: 'siteTools',
+    tools: [
+      { name: 'search', description: 'Search items', inputSchema: { type: 'object', properties: { query: { type: 'string' } } } },
+    ],
+  };
+  const standardOutput = formatToolsDetail(standardResult);
+  assert.strictEqual(
+    standardOutput,
+    'api=siteTools\ntool search: Search items schema={"type":"object","properties":{"query":{"type":"string"}}}'
+  );
+
+  const sparseResult = {
+    tools: [
+      { name: 'ping' },
+    ],
+  };
+  assert.strictEqual(formatToolsDetail(sparseResult), 'api=modelContext\ntool ping: ');
+
+  const longSchemaObj = { type: 'object', properties: { field: { type: 'string', description: 'x'.repeat(400) } } };
+  const longResult = {
+    tools: [
+      { name: 'longTool', inputSchema: longSchemaObj },
+    ],
+  };
+  const longOutput = formatToolsDetail(longResult);
+  const expectedSchemaString = JSON.stringify(longSchemaObj).slice(0, 300);
+  assert.strictEqual(expectedSchemaString.length, 300);
+  assert.strictEqual(longOutput, `api=modelContext\ntool longTool:  schema=${expectedSchemaString}`);
+
+  const circularObj = {};
+  circularObj.self = circularObj;
+  const circularResult = {
+    tools: [
+      { name: 'circularTool', description: 'Has circular schema', inputSchema: circularObj },
+    ],
+  };
+  assert.strictEqual(formatToolsDetail(circularResult), 'api=modelContext\ntool circularTool: Has circular schema');
+
+  console.log('✓ formatToolsDetail formats tools and safely handles stringify errors.');
+}
+
 async function runAll() {
   ensureMockAgy();
   console.log('========================================================');
