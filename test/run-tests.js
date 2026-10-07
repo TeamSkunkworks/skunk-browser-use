@@ -2548,7 +2548,12 @@ async function testWindowsCmdShimSpawn() {
   const shim = path.join(dir, 'agy.cmd');
   const script = path.join(dir, 'echo-args.js');
   fs.writeFileSync(script, 'process.stdout.write(JSON.stringify(process.argv.slice(2)));\n');
-  fs.writeFileSync(shim, `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`);
+  if (process.platform === 'win32') {
+    fs.writeFileSync(shim, `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`);
+  } else {
+    fs.writeFileSync(shim, `#!/bin/sh\n"${process.execPath}" "${script}" "$@"\n`);
+    fs.chmodSync(shim, 0o755);
+  }
   try {
     const found = findAgyPath({
       PATH: dir,

@@ -39,7 +39,7 @@ const ALLOWED_ACTIONS = new Set([
 function resolveAgyOnPath(pathEnv) {
   const win = process.platform === 'win32';
   const sep = win ? ';' : ':';
-  const names = win ? ['agy.exe', 'agy.cmd', 'agy.bat'] : ['agy'];
+  const names = win ? ['agy.exe', 'agy.cmd', 'agy.bat', 'agy'] : ['agy', 'agy.cmd', 'agy.bat', 'agy.exe'];
   for (const dir of String(pathEnv || '').split(sep)) {
     if (!dir) continue;
     for (const name of names) {
