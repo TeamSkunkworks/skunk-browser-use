@@ -9,7 +9,6 @@
     "test": "node test/run-tests.js && node test/test-agent-e2e.js"
   },
   "dependencies": {
-    "node-pty": "^1.1.0",
     "ws": "^8.18.3"
   },
   "devDependencies": {},
