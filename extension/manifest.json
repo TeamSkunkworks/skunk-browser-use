@@ -3,7 +3,7 @@
   "name": "agy-browser-use",
   "version": "1.0.0",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtjq/0G0tQO4Ewnzf3Uw9/L2uJFjOl5iaQ9+AwiOrSoxf+NwN9ytixMnslMvR7hszKLShO54hVu1VPInMknE6C98plMPAiSIHd9FiKWz9zRviwRZm1cTP8EclhbF8lVf7gMfCZpKpdv4jMIUdfR1+U4aAULGd/w8GFeiQ7w3VjVlspKxEU7I1rbdeJ1zIrO6XxpO/Dmzmawm3oKUQTIzkEAwt8x/1oA7iXM8I0vUwVozcVzK0S9da9iwNA9yA9MAA+ahjhwCM0CxRrmVwboXW7qxN1FCSyRzx7ccYmL55ZajmWX2zLsEFFBy/F91nNA089+3751lWMJyPk1uB6Cu6wQIDAQAB",
-  "description": "Local browser agent driven by agy CLI with auto-approve safety",
+  "description": "Local browser agent driven by agy CLI that acts without per-action approval",
   "permissions": [
     "sidePanel",
     "tabs",
