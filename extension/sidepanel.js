@@ -83,7 +83,7 @@ let currentTab = null;
 let currentAgentLoop = null;
 const submitGate = createSubmitGate();
 const scheduledRunner = createScheduledRunner({
-  submit: (prompt, opts) => handleUserSubmit(prompt, opts),
+  submit: (prompt, opts) => handleUserSubmit(prompt, { ...opts, silentRefusal: true }),
 });
 let runActive = false;
 let agyState = { installed: false, loggedIn: false };
@@ -310,7 +310,7 @@ async function refreshActiveTab() {
 async function handleUserSubmit(promptText, options = {}) {
   const goal = (promptText || promptInput.value || '').trim();
   if (runActive || currentAgentLoop?.isRunning || !submitGate.tryEnter()) {
-    if (goal) {
+    if (goal && !options?.silentRefusal) {
       showSubmitRefusal(goal, '이미 작업이 진행 중입니다. 끝난 뒤 다시 보내거나 중지를 누르세요.', {
         badge: '진행 중',
         title: '안내',
@@ -326,7 +326,7 @@ async function handleUserSubmit(promptText, options = {}) {
   }
   if (!agyState.installed || !agyState.loggedIn) {
     submitGate.leave();
-    showSubmitRefusal(goal, 'agy CLI가 없거나 로그인되어 있지 않아 작업을 시작할 수 없습니다.', {
+    if (!options?.silentRefusal) showSubmitRefusal(goal, 'agy CLI가 없거나 로그인되어 있지 않아 작업을 시작할 수 없습니다.', {
       badge: '시작 안 됨',
       title: '시작할 수 없음',
     });
@@ -339,7 +339,7 @@ async function handleUserSubmit(promptText, options = {}) {
   if (!currentTab?.id) {
     runActive = false;
     submitGate.leave();
-    showSubmitRefusal(goal, '대상 탭을 찾을 수 없습니다.', {
+    if (!options?.silentRefusal) showSubmitRefusal(goal, '대상 탭을 찾을 수 없습니다.', {
       badge: '시작 안 됨',
       title: '시작할 수 없음',
     });
