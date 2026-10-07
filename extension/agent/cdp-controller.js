@@ -114,6 +114,26 @@ function findRefSource(refLiteral) {
   `;
 }
 
+function setElementValueSource() {
+  return `
+    function setElementValue(el, text) {
+      if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+        const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+        if (desc && desc.set) desc.set.call(el, text);
+        else el.value = text;
+      } else if (el.isContentEditable) {
+        el.textContent = text;
+      } else {
+        return false;
+      }
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    }
+  `;
+}
+
 export function buildClickScript(ref) {
   const cleanRef = sanitizeRef(ref);
   return `(() => {
@@ -241,21 +261,11 @@ export function buildCommitValueScript(ref, text) {
   const textJson = JSON.stringify(text ?? '');
   return `(() => {
     ${findRefSource(cleanRef)}
+    ${setElementValueSource()}
     const el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
     const text = ${textJson};
-    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
-      const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-      const desc = Object.getOwnPropertyDescriptor(proto, 'value');
-      if (desc && desc.set) desc.set.call(el, text);
-      else el.value = text;
-    } else if (el.isContentEditable) {
-      el.textContent = text;
-    } else {
-      return { ok: false, reason: 'not_editable' };
-    }
-    el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
+    if (!setElementValue(el, text)) return { ok: false, reason: 'not_editable' };
     return { ok: true, value: 'value' in el ? el.value : (el.textContent || '') };
   })()`;
 }
@@ -267,6 +277,7 @@ export function buildFormInputScript(ref, text, option, checked) {
   const checkedJson = typeof checked === 'boolean' ? String(checked) : 'null';
   return `(() => {
     ${findRefSource(cleanRef)}
+    ${setElementValueSource()}
     const el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
     const text = ${textJson};
@@ -293,18 +304,7 @@ export function buildFormInputScript(ref, text, option, checked) {
       el.dispatchEvent(new Event('change', { bubbles: true }));
       return { ok: true, value: el.value };
     }
-    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
-      const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-      const desc = Object.getOwnPropertyDescriptor(proto, 'value');
-      if (desc && desc.set) desc.set.call(el, text);
-      else el.value = text;
-    } else if (el.isContentEditable) {
-      el.textContent = text;
-    } else {
-      return { ok: false, reason: 'not_editable' };
-    }
-    el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
+    if (!setElementValue(el, text)) return { ok: false, reason: 'not_editable' };
     return { ok: true, value: 'value' in el ? String(el.value).slice(0, 40) : '' };
   })()`;
 }
