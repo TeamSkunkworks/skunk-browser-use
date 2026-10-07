@@ -17,6 +17,7 @@ import { sliceRead } from '../extension/agent/page-tools.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
 import { AgentLoop, shouldPauseForLogin, nextRepeatState, describeRunResult } from '../extension/agent/agent-loop.js';
 import { BridgeClient } from '../extension/bridge-client.js';
+import { createSubmitGate } from '../extension/submit-gate.js';
 import { slashQuery } from '../extension/slash-query.js';
 import { headerTabId } from '../extension/header-tab.js';
 import { AgySession } from '../bridge/agy-session.js';
@@ -2060,6 +2061,38 @@ async function testInstantScrollBeforeClick() {
   assert.strictEqual(foundEl._scroll.block, 'center');
   console.log('✓ Smooth-scroll pages click the ref center after an instant scroll.');
 }
+async function testSubmitReentryIsRejected() {
+  console.log('\n[TEST] A second submit cannot start another loop...');
+  const gate = createSubmitGate();
+  let started = 0;
+  let release;
+  const pending = new Promise((resolve) => { release = resolve; });
+  async function submit(refuseAfterWait) {
+    if (!gate.tryEnter()) return 'busy';
+    try {
+      await Promise.resolve();
+      if (refuseAfterWait) return 'refused';
+      await pending;
+      started += 1;
+      return 'started';
+    } finally {
+      gate.leave();
+    }
+  }
+  const first = submit(false);
+  const second = submit(false);
+  assert.strictEqual(await second, 'busy');
+  assert.strictEqual(started, 0);
+  release();
+  assert.strictEqual(await first, 'started');
+  assert.strictEqual(started, 1);
+  const rejected = submit(true);
+  const duringReject = submit(false);
+  assert.strictEqual(await duringReject, 'busy');
+  assert.strictEqual(await rejected, 'refused');
+  assert.strictEqual(await submit(false), 'started');
+  console.log('✓ The first submit owns the gate until it finishes or is refused.');
+}
 async function testShortcutWritesDoNotClobber() {
   console.log('\n[TEST] Shortcut writes from the panel and background do not clobber...');
   const previousStorage = globalThis.chrome.storage.local;
@@ -2435,6 +2468,7 @@ async function runAll() {
   await testNestedRefCleanup();
   await testEmptyTypeClearsValue();
   await testInstantScrollBeforeClick();
+  await testSubmitReentryIsRejected();
   await testShortcutWritesDoNotClobber();
   testComposingHangulKeepsSlashQuery();
   testHeaderFollowsRunTab();
