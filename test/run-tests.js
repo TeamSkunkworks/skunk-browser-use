@@ -498,6 +498,121 @@ async function testResaveKeepsLastRunKey() {
   console.log('✓ Updating a shortcut does not make today due again.');
 }
 
+async function testMonthlyScheduleRules() {
+  console.log('\n[TEST] Monthly schedule target date remaining and month-end execution...');
+  globalThis.chrome.storage.local.clear();
+  const scheduler = new SchedulerManager();
+
+  const saveDate = new Date(2026, 9, 6, 15, 0, 0);
+  await scheduler.saveShortcut({
+    id: 'sc_monthly_future',
+    command: '/bill',
+    title: '청구서 확인',
+    prompt: '청구서 확인해줘',
+    schedule: {
+      enabled: true,
+      type: 'monthly',
+      dayOfMonth: 15,
+      time: '09:00',
+    },
+  }, saveDate);
+
+  const shortcuts = await scheduler.getShortcuts();
+  assert.strictEqual(shortcuts[0].schedule.lastRunKey, undefined);
+
+  const sameDayLater = new Date(2026, 9, 6, 16, 0, 0);
+  const dueSameDay = await scheduler.checkDueSchedules(sameDayLater);
+  assert.strictEqual(dueSameDay.some((s) => s.id === 'sc_monthly_future'), false);
+
+  const targetDayBeforeTime = new Date(2026, 9, 15, 8, 30, 0);
+  const dueBeforeTime = await scheduler.checkDueSchedules(targetDayBeforeTime);
+  assert.strictEqual(dueBeforeTime.some((s) => s.id === 'sc_monthly_future'), false);
+
+  const targetDayAtTime = new Date(2026, 9, 15, 9, 0, 0);
+  const dueAtTime = await scheduler.checkDueSchedules(targetDayAtTime);
+  assert.strictEqual(dueAtTime.some((s) => s.id === 'sc_monthly_future'), true);
+
+  await scheduler.markExecuted('sc_monthly_future', targetDayAtTime);
+  const dueAfterExec = await scheduler.checkDueSchedules(targetDayAtTime);
+  assert.strictEqual(dueAfterExec.some((s) => s.id === 'sc_monthly_future'), false);
+
+  const saveAfterTime = new Date(2026, 9, 15, 10, 0, 0);
+  await scheduler.saveShortcut({
+    id: 'sc_monthly_past',
+    command: '/report_past',
+    title: '지난 리포트',
+    prompt: '리포트',
+    schedule: {
+      enabled: true,
+      type: 'monthly',
+      dayOfMonth: 15,
+      time: '09:00',
+    },
+  }, saveAfterTime);
+
+  const shortcutsPast = await scheduler.getShortcuts();
+  const itemPast = shortcutsPast.find((s) => s.id === 'sc_monthly_past');
+  assert.strictEqual(itemPast.schedule.lastRunKey, '2026-10');
+  const duePastDay = await scheduler.checkDueSchedules(saveAfterTime);
+  assert.strictEqual(duePastDay.some((s) => s.id === 'sc_monthly_past'), false);
+
+  globalThis.chrome.storage.local.clear();
+  const febSaveDate = new Date(2026, 1, 10, 15, 0, 0);
+  await scheduler.saveShortcut({
+    id: 'sc_monthly_31',
+    command: '/salary',
+    title: '급여 정산',
+    prompt: '급여 정산해줘',
+    schedule: {
+      enabled: true,
+      type: 'monthly',
+      dayOfMonth: 31,
+      time: '09:00',
+    },
+  }, febSaveDate);
+
+  const febShortcuts = await scheduler.getShortcuts();
+  assert.strictEqual(febShortcuts[0].schedule.lastRunKey, undefined);
+
+  const feb27 = new Date(2026, 1, 27, 9, 0, 0);
+  const dueFeb27 = await scheduler.checkDueSchedules(feb27);
+  assert.strictEqual(dueFeb27.some((s) => s.id === 'sc_monthly_31'), false);
+
+  const feb28 = new Date(2026, 1, 28, 9, 0, 0);
+  const dueFeb28 = await scheduler.checkDueSchedules(feb28);
+  assert.strictEqual(dueFeb28.some((s) => s.id === 'sc_monthly_31'), true);
+
+  await scheduler.markExecuted('sc_monthly_31', feb28);
+  const dueFeb28After = await scheduler.checkDueSchedules(feb28);
+  assert.strictEqual(dueFeb28After.some((s) => s.id === 'sc_monthly_31'), false);
+
+  const aprShortcuts = await scheduler.getShortcuts();
+  aprShortcuts[0].schedule.lastRunKey = undefined;
+  await globalThis.chrome.storage.local.set({ savedShortcuts: aprShortcuts });
+
+  const apr29 = new Date(2026, 3, 29, 9, 0, 0);
+  const dueApr29 = await scheduler.checkDueSchedules(apr29);
+  assert.strictEqual(dueApr29.some((s) => s.id === 'sc_monthly_31'), false);
+
+  const apr30 = new Date(2026, 3, 30, 9, 0, 0);
+  const dueApr30 = await scheduler.checkDueSchedules(apr30);
+  assert.strictEqual(dueApr30.some((s) => s.id === 'sc_monthly_31'), true);
+
+  const leapShortcuts = await scheduler.getShortcuts();
+  leapShortcuts[0].schedule.lastRunKey = undefined;
+  await globalThis.chrome.storage.local.set({ savedShortcuts: leapShortcuts });
+
+  const leapFeb28 = new Date(2024, 1, 28, 9, 0, 0);
+  const dueLeapFeb28 = await scheduler.checkDueSchedules(leapFeb28);
+  assert.strictEqual(dueLeapFeb28.some((s) => s.id === 'sc_monthly_31'), false);
+
+  const leapFeb29 = new Date(2024, 1, 29, 9, 0, 0);
+  const dueLeapFeb29 = await scheduler.checkDueSchedules(leapFeb29);
+  assert.strictEqual(dueLeapFeb29.some((s) => s.id === 'sc_monthly_31'), true);
+
+  console.log('✓ Monthly schedule target remaining and month-end rules verified.');
+}
+
 
 async function testBridgeAndBrainLogic() {
   console.log('\n[TEST 6] Bridge Server & Action Validation...');
@@ -3058,6 +3173,7 @@ async function runAll() {
   await testSensitiveDataMasking();
   await testSchedulerAndShortcuts();
   await testResaveKeepsLastRunKey();
+  await testMonthlyScheduleRules();
   await testBridgeAndBrainLogic();
   await testDebuggerSession();
   await testPageReading();
