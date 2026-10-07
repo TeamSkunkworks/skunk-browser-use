@@ -81,9 +81,13 @@ export class BridgeClient {
         if (msg.type === 'action_result' && msg.id) {
           const handler = this.pendingRequests.get(msg.id);
           if (handler) handler.resolve(msg);
-        } else if ((msg.type === 'error' || msg.type === 'stopped') && msg.id) {
-          const handler = this.pendingRequests.get(msg.id);
-          if (handler) handler.reject(new Error(msg.error || '작업이 중지되었습니다.'));
+        } else if (msg.type === 'error' || msg.type === 'stopped') {
+          const handler = msg.id ? this.pendingRequests.get(msg.id) : null;
+          if (handler) {
+            handler.reject(new Error(msg.error || '작업이 중지되었습니다.'));
+          } else if (!msg.id) {
+            this.failQueries(new Error(msg.error || (msg.type === 'stopped' ? '작업이 중지되었습니다.' : '브리지 오류')));
+          }
         } else if (msg.type === 'status_result') {
           const handler = this.pendingRequests.get('check_status');
           if (handler) {
@@ -189,8 +193,9 @@ export class BridgeClient {
    * Aborts in-progress query
    */
   stop() {
+    const id = 'stop_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      try { this.ws.send(JSON.stringify({ type: 'stop' })); } catch (_) {}
+      try { this.ws.send(JSON.stringify({ type: 'stop', id })); } catch (_) {}
     }
     this.failQueries(new Error('작업이 중지되었습니다.'));
   }

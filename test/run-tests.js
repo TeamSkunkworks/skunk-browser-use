@@ -1,11 +1,12 @@
 import assert from 'assert';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import WebSocket from 'ws';
 
 import { startBridge, getOrCreateSharedToken, closeAllSessions, rememberSession } from '../bridge/server.js';
-import { checkAgyStatus, extractAndValidateAction, buildPrompt, buildObservation, buildSessionPreamble, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent } from '../bridge/agy-client.js';
+import { checkAgyStatus, extractAndValidateAction, buildPrompt, buildObservation, buildSessionPreamble, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
 import { DomainManager } from '../extension/agent/domain-manager.js';
 import { BoundaryGuard, elementAtPoint } from '../extension/agent/boundary-guard.js';
 import { buildClickScript, buildFocusAndSelectScript, buildHoverScript, buildScrollScript, buildScrollRefScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, summarizeAxTree, flattenFrameTree, networkIsQuiet, shouldReadChildFrame, redactNetUrl, isAbsolutePath, PAGE_FINGERPRINT_SCRIPT, CdpController } from '../extension/agent/cdp-controller.js';
@@ -829,6 +830,56 @@ async function testReplyDoesNotHang() {
   }
   console.log('✓ Failed, timed out, and stopped runs resolve instead of hanging.');
 }
+async function testIdlessBridgeErrorRejectsQuery() {
+  console.log('\n[TEST] A bridge error without an id rejects the waiting query...');
+  const socket = installFakeWebSocket();
+  try {
+    const client = new BridgeClient({ token: 't', queryTimeoutMs: 5000 });
+    await client.connect();
+    const invalid = client.queryAction({ goal: '요약' });
+    socket.FakeWebSocket.latest.onmessage({
+      data: JSON.stringify({ type: 'error', error: 'Invalid JSON message' }),
+    });
+    await assert.rejects(invalid, /Invalid JSON message/);
+
+    const stopped = client.queryAction({ goal: '다시' });
+    socket.FakeWebSocket.latest.onmessage({
+      data: JSON.stringify({ type: 'stopped' }),
+    });
+    await assert.rejects(stopped, /작업이 중지되었습니다/);
+
+    const first = client.queryAction({ goal: '하나' });
+    const second = client.queryAction({ goal: '둘' });
+    const sent = socket.FakeWebSocket.latest.sent;
+    const firstId = sent.at(-2).id;
+    const secondId = sent.at(-1).id;
+    socket.FakeWebSocket.latest.onmessage({
+      data: JSON.stringify({ type: 'error', id: firstId, error: 'rejected' }),
+    });
+    await assert.rejects(first, /rejected/);
+    socket.FakeWebSocket.latest.onmessage({
+      data: JSON.stringify({ type: 'action_result', id: secondId, success: true, action: { action: 'done' } }),
+    });
+    assert.strictEqual((await second).success, true);
+
+    const status = client.checkAgyStatus();
+    client.stop();
+    const stopMsg = socket.FakeWebSocket.latest.sent.at(-1);
+    assert.strictEqual(stopMsg.type, 'stop');
+    assert.ok(stopMsg.id, 'stop request and response share an id');
+    socket.FakeWebSocket.latest.onmessage({
+      data: JSON.stringify({ type: 'stopped', id: stopMsg.id }),
+    });
+    socket.FakeWebSocket.latest.onmessage({
+      data: JSON.stringify({ type: 'status_result', installed: true, loggedIn: true }),
+    });
+    assert.strictEqual((await status).installed, true);
+  } finally {
+    socket.restore();
+  }
+  console.log('✓ Id-less bridge errors reject the waiting query without dropping a status check.');
+}
+
 
 function lzwDecode(bytes, minCodeSize, pixelCount) {
   const clearCode = 1 << minCodeSize;
@@ -1945,6 +1996,222 @@ async function testBridgeShutdownClosesSessions() {
   console.log('✓ Bridge shutdown closes every session and kills the agy child.');
 }
 
+async function testSessionPathRemains() {
+  console.log('\n[TEST] The persistent agy session remains after dropping one-shot...');
+  const session = new AgySession({ model: 'gemini-3.8-flash-low', effort: 'low', goal: '요약' });
+  const args = session.args();
+  assert.ok(args.includes('--input-format'));
+  assert.ok(args.includes('stream-json'));
+  assert.ok(!args.includes('-p'), 'the session must not use the one-shot prompt argument');
+  assert.ok(args.includes('--json-schema'));
+  const client = await import('../bridge/agy-client.js');
+  assert.strictEqual(client.queryNextAction, undefined);
+  assert.strictEqual(typeof client.buildObservation, 'function');
+  assert.strictEqual(typeof client.extractAndValidateAction, 'function');
+  console.log('✓ Queries still go through the persistent session, not a one-shot pty spawn.');
+}
+
+async function testDialogClosedClearsPending() {
+  console.log('\n[TEST] A dialog the user closes no longer blocks the run...');
+  const previous = globalThis.chrome;
+  let listener = null;
+  globalThis.chrome = {
+    runtime: { lastError: null },
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: (_target, _method, _params, cb) => cb({}),
+      onEvent: {
+        addListener(fn) { listener = fn; },
+        removeListener() { listener = null; },
+      },
+    },
+  };
+  try {
+    const cdp = new CdpController();
+    await cdp.beginSession(4);
+    assert.ok(listener, 'dialog events must be observed');
+    listener({ tabId: 4 }, 'Page.javascriptDialogOpening', { type: 'confirm', message: 'Leave?' });
+    cdp.cachedSnapshot = { stale: true };
+    cdp.cachedFingerprint = 'stale';
+    assert.strictEqual(cdp.pendingDialog.message, 'Leave?');
+    listener({ tabId: 9 }, 'Page.javascriptDialogClosed', {});
+    assert.strictEqual(cdp.pendingDialog.message, 'Leave?', 'another tab must not clear this dialog');
+    listener({ tabId: 4 }, 'Page.javascriptDialogClosed', { result: false });
+    assert.strictEqual(cdp.pendingDialog, null);
+    assert.strictEqual(cdp.cachedSnapshot, null);
+    assert.strictEqual(cdp.cachedFingerprint, '');
+    await cdp.endSession();
+  } finally {
+    globalThis.chrome = previous;
+  }
+  console.log('✓ A user-closed dialog clears pending state and the snapshot cache.');
+}
+async function testShadowClickNotCovered() {
+  console.log('\n[TEST] Shadow DOM click is not covered by its host...');
+  function button(ref) {
+    const el = {
+      style: {},
+      tagName: 'BUTTON',
+      innerText: 'Go',
+      textContent: 'Go',
+      value: '',
+      ownerDocument: null,
+      getAttribute(name) {
+        if (name === 'data-agy-ref') return String(ref);
+        if (name === 'aria-label') return '';
+        return null;
+      },
+      scrollIntoView() {},
+      getBoundingClientRect() { return { x: 10, y: 20, width: 20, height: 10 }; },
+      focus() {},
+      contains(node) { return node === el || node === el.child; },
+    };
+    return el;
+  }
+  function run(ref, doc, el) {
+    el.ownerDocument = doc;
+    return new Function('document', 'window', `return ${buildResolveAndClickScript(ref, 'button', 'Go')}`)(doc, {});
+  }
+  const inner = button(7);
+  const host = {
+    contains() { return false; },
+    shadowRoot: { elementFromPoint() { return inner; } },
+  };
+  const open = run(7, {
+    querySelector(sel) { return String(sel).includes('7') ? inner : null; },
+    querySelectorAll() { return []; },
+    elementFromPoint() { return host; },
+  }, inner);
+  assert.strictEqual(open.ok, true, 'open shadow button is the top hit');
+  assert.strictEqual(open.x, 20);
+  assert.strictEqual(open.y, 25);
+
+  const nested = button(9);
+  const innerHost = {
+    contains() { return false; },
+    shadowRoot: { elementFromPoint() { return nested; } },
+  };
+  const outerHost = {
+    contains() { return false; },
+    shadowRoot: { elementFromPoint() { return innerHost; } },
+  };
+  const deep = run(9, {
+    querySelector(sel) { return String(sel).includes('9') ? nested : null; },
+    querySelectorAll() { return []; },
+    elementFromPoint() { return outerHost; },
+  }, nested);
+  assert.strictEqual(deep.ok, true, 'nested shadow button is the top hit');
+
+  const childHit = button(11);
+  const span = { parentElement: childHit };
+  childHit.child = span;
+  const childHost = {
+    contains() { return false; },
+    shadowRoot: { elementFromPoint() { return span; } },
+  };
+  const child = run(11, {
+    querySelector(sel) { return String(sel).includes('11') ? childHit : null; },
+    querySelectorAll() { return []; },
+    elementFromPoint() { return childHost; },
+  }, childHit);
+  assert.strictEqual(child.ok, true, 'a descendant inside the shadow button is still that button');
+
+  const coveredEl = button(8);
+  const overlay = { contains() { return false; } };
+  const blocked = run(8, {
+    querySelector(sel) { return String(sel).includes('8') ? coveredEl : null; },
+    querySelectorAll() { return []; },
+    elementFromPoint() { return overlay; },
+  }, coveredEl);
+  assert.strictEqual(blocked.ok, false);
+  assert.strictEqual(blocked.reason, 'covered');
+  console.log('✓ Shadow host is pierced; an unrelated overlay still covers the ref.');
+}
+async function testExternalDebuggerDetach() {
+  console.log('\n[TEST] Closing the debugger bar clears the stuck session...');
+  const previous = globalThis.chrome;
+  const calls = [];
+  let detachListener = null;
+  globalThis.chrome = {
+    runtime: { lastError: null },
+    debugger: {
+      attach: async (target) => { calls.push(['attach', target.tabId]); },
+      detach: async () => { calls.push(['detach']); },
+      sendCommand: (_target, _method, _params, cb) => cb({}),
+      onEvent: { addListener() {}, removeListener() {} },
+      onDetach: {
+        addListener(fn) { detachListener = fn; },
+        removeListener() { detachListener = null; },
+      },
+    },
+  };
+  try {
+    const cdp = new CdpController();
+    await cdp.beginSession(6);
+    cdp.cachedSnapshot = { stale: true };
+    cdp.cachedFingerprint = 'stale';
+    cdp.pendingDialog = { type: 'alert', message: 'x' };
+    detachListener({ tabId: 2 }, 'canceled_by_user');
+    assert.strictEqual(cdp.session.tabId, 6, 'another tab does not drop this session');
+    detachListener({ tabId: 6 }, 'canceled_by_user');
+    assert.strictEqual(cdp.session, null);
+    assert.strictEqual(cdp.pendingDialog, null);
+    assert.strictEqual(cdp.cachedSnapshot, null);
+    assert.strictEqual(cdp.cachedFingerprint, '');
+    assert.strictEqual(calls.filter((call) => call[0] === 'detach').length, 0, 'an external detach is already gone');
+    await cdp.beginSession(6);
+    assert.strictEqual(calls.filter((call) => call[0] === 'attach').length, 2, 'the next step attaches again');
+    assert.ok(cdp.session);
+    await cdp.endSession();
+    assert.strictEqual(calls.filter((call) => call[0] === 'detach').length, 1);
+  } finally {
+    globalThis.chrome = previous;
+  }
+  console.log('✓ An external debugger detach clears the session so the next step can attach.');
+}
+async function testWindowsCmdShimSpawn() {
+  console.log('\n[TEST] A Windows agy.cmd shim spawns without a raw shell...');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cmd-'));
+  const shim = path.join(dir, 'agy.cmd');
+  const script = path.join(dir, 'echo-args.js');
+  fs.writeFileSync(script, 'process.stdout.write(JSON.stringify(process.argv.slice(2)));\n');
+  fs.writeFileSync(shim, `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`);
+  try {
+    const found = findAgyPath({
+      PATH: dir,
+      LOCALAPPDATA: path.join(dir, 'missing-local'),
+      AGY_PATH: '',
+    });
+    assert.strictEqual(found, shim);
+    const exe = agyLaunch(path.join(dir, 'agy.exe'), ['models'], 'win32');
+    assert.strictEqual(exe.shell, false);
+    assert.strictEqual(exe.command, path.join(dir, 'agy.exe'));
+    assert.deepStrictEqual(exe.args, ['models']);
+    const prompt = 'hello & echo PWNED %PATH%';
+    const spec = agyLaunch(shim, ['-p', prompt], 'win32');
+    assert.strictEqual(spec.shell, false);
+    assert.ok(String(spec.command).toLowerCase().endsWith('cmd.exe'));
+    assert.deepStrictEqual(spec.args.slice(0, 3), ['/d', '/s', '/c']);
+    assert.strictEqual(spec.args.length, 4);
+    assert.ok(spec.args[3].includes('%AGY_PCT%PATH%AGY_PCT%'));
+    assert.strictEqual(spec.windowsVerbatimArguments, true);
+    const output = await new Promise((resolve, reject) => {
+      const child = spawnAgy(shim, ['-p', prompt], { windowsHide: true });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (chunk) => { stdout += chunk.toString(); });
+      child.stderr.on('data', (chunk) => { stderr += chunk.toString(); });
+      child.on('error', reject);
+      child.on('close', () => resolve(stdout || stderr));
+    });
+    const received = JSON.parse(output);
+    assert.deepStrictEqual(received, ['-p', prompt]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  console.log('✓ agy.cmd is found on PATH and the prompt is not a raw shell command.');
+}
 
 
 async function runAll() {
@@ -1966,9 +2233,15 @@ async function runAll() {
   await testEmptyTypeClearsValue();
   await testInstantScrollBeforeClick();
   await testBridgeShutdownClosesSessions();
+  await testSessionPathRemains();
+  await testWindowsCmdShimSpawn();
+  await testDialogClosedClearsPending();
+  await testShadowClickNotCovered();
+  await testExternalDebuggerDetach();
   testGifRecording();
   testFindPrefersInnerRef();
   await testReplyDoesNotHang();
+  await testIdlessBridgeErrorRejectsQuery();
   testGifObjectUrls();
 
   console.log('\n========================================================');
