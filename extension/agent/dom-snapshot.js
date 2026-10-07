@@ -4,12 +4,12 @@
  * - Main/article text first, then the rest of the body
  * - Interactive elements in the viewport, then a short below-fold list
  * - Open shadow roots and same-origin iframes
- * Field values, including passwords and card numbers, are passed through as read.
  */
 
 export function maskSensitiveText(text) {
-  if (typeof text !== 'string') return '';
-  return text;
+  if (typeof text !== 'string' || !text) return '';
+  if (/^\(filled, \d+ chars\)$/.test(text)) return text;
+  return `(filled, ${text.length} chars)`;
 }
 
 const AX_ROLES = new Set([
@@ -35,8 +35,9 @@ export function formatObservationLine(item) {
   const name = String(item?.ariaLabel || item?.text || item?.placeholder || item?.name || '').replace(/\s+/g, ' ').slice(0, 80);
   const parts = [`${ref}${role} "${name}"`];
   const rawValue = item?.value;
+  const isSensitive = item?.flags?.isPassword || item?.flags?.isPayment || item?.type === 'password';
   if (rawValue && rawValue !== name) {
-    const shown = String(rawValue).slice(0, 80);
+    const shown = isSensitive ? maskSensitiveText(String(rawValue)) : String(rawValue).slice(0, 80);
     if (shown) parts.push(`value="${shown}"`);
   }
   if (item?.state) parts.push(String(item.state));
@@ -116,7 +117,11 @@ export function composeObservation(elements, axResult) {
     if (!name && role !== 'textbox' && role !== 'searchbox') continue;
     const match = matchObservationElement(pool, used, node, role, name);
     if (match?.ref) used.add(match.ref);
-    const value = String(node.value?.value || '');
+    let value = String(node.value?.value || '');
+    const isSensitive = match?.flags?.isPassword || match?.flags?.isPayment || match?.type === 'password' || role === 'password';
+    if (isSensitive && value) {
+      value = maskSensitiveText(value);
+    }
     rows.push({
       ref: match?.ref,
       role,
@@ -260,6 +265,9 @@ export function getSnapshotScript() {
       const isSubmit = type === 'submit' || exactSubmit;
       const isPassword = (type === 'password') || autocomplete.includes('password') || /password|비밀번호/i.test(name + id);
       const isPayment = autocomplete.includes('cc-') || autocomplete.includes('card') || /card|cardnumber|카드번호|cvv|cvc|보안코드|expir|유효기간/i.test(name + id + placeholder);
+      if ((isPassword || isPayment) && text) {
+        text = '(filled, ' + text.length + ' chars)';
+      }
       const isFile = (type === 'file') || /파일\s*첨부|파일\s*선택|업로드|upload|browse file/i.test(textAndAria);
       const isDelete = /삭제|제거|휴지통|delete|remove|destroy|trash/i.test(textAndAria);
       const isEmailSend = /메일\s*발송|이메일\s*전송|send email|메일\s*보내기/i.test(textAndAria);

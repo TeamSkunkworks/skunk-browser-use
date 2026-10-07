@@ -506,6 +506,15 @@ export function buildReadTextScript(ref) {
       const el = findRef();
       if (!el) return { ok: false, reason: 'not_found' };
       const tag = String(el.tagName || '').toUpperCase();
+      const type = String(el.getAttribute('type') || '').toLowerCase();
+      const auto = String(el.getAttribute('autocomplete') || '').toLowerCase();
+      const name = String(el.getAttribute('name') || '').toLowerCase();
+      const id = String(el.id || '').toLowerCase();
+      const isSensitive = type === 'password' || auto.includes('password') || auto.startsWith('cc-') || auto.includes('card') || /password|비밀번호/i.test(name + id) || /card|cardnumber|카드번호|cvv|cvc/i.test(name + id);
+      if (isSensitive) {
+        const val = el.value == null ? '' : String(el.value);
+        return { ok: true, text: val ? ('(filled, ' + val.length + ' chars)') : '', source: 'ref ${cleanRef}' };
+      }
       const text = (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT')
         ? (el.value == null ? '' : String(el.value))
         : (el.innerText || el.textContent || '');

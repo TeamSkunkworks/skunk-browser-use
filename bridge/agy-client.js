@@ -460,7 +460,7 @@ Rules:
 - You may open chrome:// and extension pages, submit forms, press Enter, type passwords, pay, delete, upload, download, send mail, and close tabs when the goal needs it.
 - When a JavaScript dialog is open, answer it with dialog before any other action. accept true continues, accept false cancels.
 - Downloads already in progress are listed in the observation. Click the control that starts a download. Do not invent a download action.
-- Passwords, card numbers, and other field values in the observation are the real text.
+- Passwords and card numbers in the observation are masked as (filled, N chars). Other field values are the real text.
 - Prefer ref click. click_at is for controls that have no ref.
 - An element line may include region=. Use it to tell a control in navigation from the same label in the main content.
 - If this observation lists site tools, prefer call_tool when one of them does the step.
