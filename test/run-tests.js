@@ -1460,6 +1460,107 @@ async function testObservationGaps() {
   console.log('✓ Visible overflow, shadow refs, settle, and nested frames verified.');
 }
 
+async function testNestedRefCleanup() {
+  console.log('\n[TEST] Shadow and iframe refs are cleared before reassignment...');
+  function tracked(tag, attrs = {}) {
+    const store = { ...attrs };
+    return {
+      nodeType: 1,
+      tagName: tag,
+      id: '',
+      value: '',
+      textContent: tag === 'BUTTON' ? 'Go' : '',
+      title: '',
+      shadowRoot: null,
+      hasAttribute: (name) => Object.prototype.hasOwnProperty.call(store, name),
+      getAttribute: (name) => (Object.prototype.hasOwnProperty.call(store, name) ? store[name] : null),
+      setAttribute: (name, value) => { store[name] = String(value); },
+      removeAttribute: (name) => { delete store[name]; },
+      getBoundingClientRect: () => ({ x: 2, y: 2, width: 20, height: 12, top: 2, left: 2, bottom: 14, right: 22 }),
+      checkVisibility: () => true,
+      closest: () => null,
+    };
+  }
+  const shadowInput = tracked('INPUT', { 'data-agy-ref': '5', type: 'text' });
+  const shadow = {
+    querySelectorAll(sel) {
+      const query = String(sel);
+      if (query.includes('data-agy-ref')) return [shadowInput];
+      return [];
+    },
+  };
+  const host = tracked('DIV');
+  host.shadowRoot = shadow;
+  const frameButton = tracked('BUTTON', { 'data-agy-ref': '5' });
+  const frameDoc = {
+    querySelectorAll(sel) {
+      const query = String(sel);
+      if (query.includes('data-agy-ref')) return [frameButton];
+      return [];
+    },
+  };
+  const iframe = tracked('IFRAME');
+  iframe.contentDocument = frameDoc;
+  const blocked = tracked('IFRAME');
+  Object.defineProperty(blocked, 'contentDocument', { get() { throw new Error('cross'); } });
+  const topButton = tracked('BUTTON');
+  const doc = {
+    title: 'Refs',
+    body: { textContent: 'Go' },
+    querySelector: () => null,
+    querySelectorAll(sel) {
+      const query = String(sel);
+      if (query.includes('data-agy-ref')) return [];
+      if (query === '*') return [host, iframe, blocked, topButton];
+      if (query.includes('iframe')) return [iframe, blocked];
+      if (query.includes('button')) return [topButton];
+      return [];
+    },
+  };
+  const win = {
+    location: { href: 'https://example.com/refs', pathname: '/refs', search: '' },
+    innerHeight: 800,
+    innerWidth: 1280,
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+  };
+  const snap = new Function('window', 'document', `return ${getSnapshotScript()}`)(win, doc);
+  assert.strictEqual(shadowInput.getAttribute('data-agy-ref'), null, 'stale shadow ref is removed');
+  assert.strictEqual(frameButton.getAttribute('data-agy-ref'), null, 'stale iframe ref is removed');
+  assert.strictEqual(topButton.getAttribute('data-agy-ref'), '1');
+  assert.strictEqual(snap.interactiveElements.length, 1);
+  assert.strictEqual(snap.interactiveElements[0].ref, 1);
+
+  const shiftedShadow = tracked('BUTTON', { 'data-agy-ref': '5' });
+  const shiftedFrame = tracked('BUTTON', { 'data-agy-ref': '5' });
+  const shiftedLight = tracked('BUTTON', { 'data-agy-ref': '2' });
+  const cdp = new CdpController();
+  cdp.evaluate = async (_target, expression) => {
+    const nestedShadow = {
+      querySelectorAll(sel) { return String(sel).includes('data-agy-ref') ? [shiftedShadow] : []; },
+    };
+    const nestedFrame = {
+      querySelectorAll(sel) { return String(sel).includes('data-agy-ref') ? [shiftedFrame] : []; },
+    };
+    const nestedIframe = { contentDocument: nestedFrame };
+    const nestedHost = { shadowRoot: nestedShadow };
+    const nestedDoc = {
+      querySelectorAll(sel) {
+        const query = String(sel);
+        if (query.includes('data-agy-ref')) return [shiftedLight];
+        if (query === '*') return [nestedHost, nestedIframe];
+        if (query === 'iframe') return [nestedIframe];
+        return [];
+      },
+    };
+    return new Function('document', `return ${expression}`)(nestedDoc);
+  };
+  const max = await cdp.shiftFrameRefs({}, undefined, 10);
+  assert.strictEqual(shiftedLight.getAttribute('data-agy-ref'), '12');
+  assert.strictEqual(shiftedShadow.getAttribute('data-agy-ref'), '15');
+  assert.strictEqual(shiftedFrame.getAttribute('data-agy-ref'), '15');
+  assert.strictEqual(max, 15);
+  console.log('✓ One ref points at the current snapshot element, including shadow and iframe.');
+}
 async function testEmptyTypeClearsValue() {
   console.log('\n[TEST] Empty type clears the field...');
   const calls = [];
@@ -1655,6 +1756,7 @@ async function runAll() {
   await testDebuggerSession();
   await testPageReading();
   await testObservationGaps();
+  await testNestedRefCleanup();
   await testEmptyTypeClearsValue();
   await testInstantScrollBeforeClick();
   testGifRecording();
