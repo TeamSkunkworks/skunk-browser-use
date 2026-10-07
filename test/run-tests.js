@@ -2208,6 +2208,72 @@ function runFindScript(query, children) {
   return new Function('document', `return ${buildFindScript(query)}`)(document);
 }
 
+function testFormatObservationLine() {
+  console.log('\n[TEST] formatObservationLine field formatting & fallbacks...');
+
+  assert.strictEqual(formatObservationLine(null), 'element ""');
+  assert.strictEqual(formatObservationLine(undefined), 'element ""');
+  assert.strictEqual(formatObservationLine({}), 'element ""');
+
+  assert.strictEqual(formatObservationLine({ ref: 5, role: 'button', text: 'OK' }), '[5] button "OK"');
+  assert.strictEqual(formatObservationLine({ ref: 0, role: 'button', text: 'OK' }), 'button "OK"');
+
+  assert.strictEqual(formatObservationLine({ role: 'textbox', tag: 'input', text: 'Search' }), 'textbox "Search"');
+  assert.strictEqual(formatObservationLine({ tag: 'textarea', text: 'Notes' }), 'textarea "Notes"');
+  assert.strictEqual(formatObservationLine({ text: 'Label' }), 'element "Label"');
+
+  assert.strictEqual(formatObservationLine({ ariaLabel: 'Close', text: 'X', placeholder: 'P', name: 'N' }), 'element "Close"');
+  assert.strictEqual(formatObservationLine({ text: 'X', placeholder: 'P', name: 'N' }), 'element "X"');
+  assert.strictEqual(formatObservationLine({ placeholder: 'P', name: 'N' }), 'element "P"');
+  assert.strictEqual(formatObservationLine({ name: 'N' }), 'element "N"');
+
+  assert.strictEqual(formatObservationLine({ text: '  Hello   \n\t World  ' }), 'element " Hello World "');
+  const longName = 'A'.repeat(100);
+  assert.strictEqual(formatObservationLine({ text: longName }), `element "${'A'.repeat(80)}"`);
+
+  assert.strictEqual(formatObservationLine({ text: 'Username', value: 'john_doe' }), 'element "Username" value="john_doe"');
+  assert.strictEqual(formatObservationLine({ text: 'john_doe', value: 'john_doe' }), 'element "john_doe"');
+  assert.strictEqual(formatObservationLine({ text: 'Search', value: '' }), 'element "Search"');
+  assert.strictEqual(formatObservationLine({ text: 'Search', value: null }), 'element "Search"');
+  const longValue = 'V'.repeat(100);
+  assert.strictEqual(formatObservationLine({ text: 'Field', value: longValue }), `element "Field" value="${'V'.repeat(80)}"`);
+
+  assert.strictEqual(formatObservationLine({ role: 'checkbox', text: 'Accept', state: 'checked,disabled' }), 'checkbox "Accept" checked,disabled');
+
+  assert.strictEqual(formatObservationLine({ role: 'link', text: 'Home', region: 'nav "Header"' }), 'link "Home" region=nav "Header"');
+
+  assert.strictEqual(formatObservationLine({ role: 'button', text: 'Submit', rect: { x: 10, y: 20, width: 80, height: 30 } }), 'button "Submit" bounds=10,20,80,30');
+  assert.strictEqual(formatObservationLine({ role: 'button', text: 'Submit', rect: { x: 0, y: 0, width: 0, height: 0 } }), 'button "Submit" bounds=0,0,0,0');
+  assert.strictEqual(formatObservationLine({ role: 'button', text: 'Submit', rect: { x: NaN } }), 'button "Submit"');
+  assert.strictEqual(formatObservationLine({ role: 'button', text: 'Submit', rect: null }), 'button "Submit"');
+
+  assert.strictEqual(formatObservationLine({ role: 'combobox', text: 'Color', options: ['Red', 'Green', 'Blue'] }), 'combobox "Color" options=Red|Green|Blue');
+  assert.strictEqual(formatObservationLine({ role: 'combobox', text: 'Number', options: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] }), 'combobox "Number" options=1|2|3|4|5|6|7|8');
+  assert.strictEqual(formatObservationLine({ role: 'combobox', text: 'Empty', options: [] }), 'combobox "Empty"');
+
+  assert.strictEqual(formatObservationLine({ role: 'button', text: 'Footer', inViewport: false }), 'button "Footer" (below-fold)');
+  assert.strictEqual(formatObservationLine({ role: 'button', text: 'Header', inViewport: true }), 'button "Header"');
+
+  const fullItem = {
+    ref: 42,
+    role: 'combobox',
+    tag: 'select',
+    ariaLabel: 'Country',
+    value: 'KR',
+    state: 'focused',
+    region: 'main "Checkout"',
+    rect: { x: 15, y: 100, width: 200, height: 35 },
+    options: ['US', 'KR', 'JP'],
+    inViewport: false,
+  };
+  assert.strictEqual(
+    formatObservationLine(fullItem),
+    '[42] combobox "Country" value="KR" focused region=main "Checkout" bounds=15,100,200,35 options=US|KR|JP (below-fold)'
+  );
+
+  console.log('✓ formatObservationLine handles all field combinations, fallbacks, and formatting rules.');
+}
+
 function testFindPrefersInnerRef() {
   console.log('\n[TEST 11] find picks the innermost ref, not the parent container...');
   const price = findElement('button', { 'data-agy-ref': '4' }, { innerText: 'price' });
