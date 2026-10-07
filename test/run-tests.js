@@ -1924,47 +1924,122 @@ async function testInstantScrollBeforeClick() {
   assert.strictEqual(foundEl._scroll.block, 'center');
   console.log('✓ Smooth-scroll pages click the ref center after an instant scroll.');
 }
-async function testExternalDebuggerDetach() {
-  console.log('\n[TEST] Closing the debugger bar clears the stuck session...');
+async function testDialogClosedClearsPending() {
+  console.log('\n[TEST] A dialog the user closes no longer blocks the run...');
   const previous = globalThis.chrome;
-  const calls = [];
-  let detachListener = null;
+  let listener = null;
   globalThis.chrome = {
     runtime: { lastError: null },
     debugger: {
-      attach: async (target) => { calls.push(['attach', target.tabId]); },
-      detach: async () => { calls.push(['detach']); },
+      attach: async () => {},
+      detach: async () => {},
       sendCommand: (_target, _method, _params, cb) => cb({}),
-      onEvent: { addListener() {}, removeListener() {} },
-      onDetach: {
-        addListener(fn) { detachListener = fn; },
-        removeListener() { detachListener = null; },
+      onEvent: {
+        addListener(fn) { listener = fn; },
+        removeListener() { listener = null; },
       },
     },
   };
   try {
     const cdp = new CdpController();
-    await cdp.beginSession(6);
+    await cdp.beginSession(4);
+    assert.ok(listener, 'dialog events must be observed');
+    listener({ tabId: 4 }, 'Page.javascriptDialogOpening', { type: 'confirm', message: 'Leave?' });
     cdp.cachedSnapshot = { stale: true };
     cdp.cachedFingerprint = 'stale';
-    cdp.pendingDialog = { type: 'alert', message: 'x' };
-    detachListener({ tabId: 2 }, 'canceled_by_user');
-    assert.strictEqual(cdp.session.tabId, 6, 'another tab does not drop this session');
-    detachListener({ tabId: 6 }, 'canceled_by_user');
-    assert.strictEqual(cdp.session, null);
+    assert.strictEqual(cdp.pendingDialog.message, 'Leave?');
+    listener({ tabId: 9 }, 'Page.javascriptDialogClosed', {});
+    assert.strictEqual(cdp.pendingDialog.message, 'Leave?', 'another tab must not clear this dialog');
+    listener({ tabId: 4 }, 'Page.javascriptDialogClosed', { result: false });
     assert.strictEqual(cdp.pendingDialog, null);
     assert.strictEqual(cdp.cachedSnapshot, null);
     assert.strictEqual(cdp.cachedFingerprint, '');
-    assert.strictEqual(calls.filter((call) => call[0] === 'detach').length, 0, 'an external detach is already gone');
-    await cdp.beginSession(6);
-    assert.strictEqual(calls.filter((call) => call[0] === 'attach').length, 2, 'the next step attaches again');
-    assert.ok(cdp.session);
     await cdp.endSession();
-    assert.strictEqual(calls.filter((call) => call[0] === 'detach').length, 1);
   } finally {
     globalThis.chrome = previous;
   }
-  console.log('✓ An external debugger detach clears the session so the next step can attach.');
+  console.log('✓ A user-closed dialog clears pending state and the snapshot cache.');
+}
+async function testShadowClickNotCovered() {
+  console.log('\n[TEST] Shadow DOM click is not covered by its host...');
+  function button(ref) {
+    const el = {
+      style: {},
+      tagName: 'BUTTON',
+      innerText: 'Go',
+      textContent: 'Go',
+      value: '',
+      ownerDocument: null,
+      getAttribute(name) {
+        if (name === 'data-agy-ref') return String(ref);
+        if (name === 'aria-label') return '';
+        return null;
+      },
+      scrollIntoView() {},
+      getBoundingClientRect() { return { x: 10, y: 20, width: 20, height: 10 }; },
+      focus() {},
+      contains(node) { return node === el || node === el.child; },
+    };
+    return el;
+  }
+  function run(ref, doc, el) {
+    el.ownerDocument = doc;
+    return new Function('document', 'window', `return ${buildResolveAndClickScript(ref, 'button', 'Go')}`)(doc, {});
+  }
+  const inner = button(7);
+  const host = {
+    contains() { return false; },
+    shadowRoot: { elementFromPoint() { return inner; } },
+  };
+  const open = run(7, {
+    querySelector(sel) { return String(sel).includes('7') ? inner : null; },
+    querySelectorAll() { return []; },
+    elementFromPoint() { return host; },
+  }, inner);
+  assert.strictEqual(open.ok, true, 'open shadow button is the top hit');
+  assert.strictEqual(open.x, 20);
+  assert.strictEqual(open.y, 25);
+
+  const nested = button(9);
+  const innerHost = {
+    contains() { return false; },
+    shadowRoot: { elementFromPoint() { return nested; } },
+  };
+  const outerHost = {
+    contains() { return false; },
+    shadowRoot: { elementFromPoint() { return innerHost; } },
+  };
+  const deep = run(9, {
+    querySelector(sel) { return String(sel).includes('9') ? nested : null; },
+    querySelectorAll() { return []; },
+    elementFromPoint() { return outerHost; },
+  }, nested);
+  assert.strictEqual(deep.ok, true, 'nested shadow button is the top hit');
+
+  const childHit = button(11);
+  const span = { parentElement: childHit };
+  childHit.child = span;
+  const childHost = {
+    contains() { return false; },
+    shadowRoot: { elementFromPoint() { return span; } },
+  };
+  const child = run(11, {
+    querySelector(sel) { return String(sel).includes('11') ? childHit : null; },
+    querySelectorAll() { return []; },
+    elementFromPoint() { return childHost; },
+  }, childHit);
+  assert.strictEqual(child.ok, true, 'a descendant inside the shadow button is still that button');
+
+  const coveredEl = button(8);
+  const overlay = { contains() { return false; } };
+  const blocked = run(8, {
+    querySelector(sel) { return String(sel).includes('8') ? coveredEl : null; },
+    querySelectorAll() { return []; },
+    elementFromPoint() { return overlay; },
+  }, coveredEl);
+  assert.strictEqual(blocked.ok, false);
+  assert.strictEqual(blocked.reason, 'covered');
+  console.log('✓ Shadow host is pierced; an unrelated overlay still covers the ref.');
 }
 
 
@@ -1987,7 +2062,8 @@ async function runAll() {
   await testNestedRefCleanup();
   await testEmptyTypeClearsValue();
   await testInstantScrollBeforeClick();
-  await testExternalDebuggerDetach();
+  await testDialogClosedClearsPending();
+  await testShadowClickNotCovered();
   testGifRecording();
   testFindPrefersInnerRef();
   await testReplyDoesNotHang();

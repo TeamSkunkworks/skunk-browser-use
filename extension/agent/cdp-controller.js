@@ -133,15 +133,41 @@ export function buildResolveAndClickScript(ref, role, name) {
       x += fr.x;
       y += fr.y;
     }
+    function deepFromPoint(doc, px, py) {
+      if (!doc || typeof doc.elementFromPoint !== 'function') return null;
+      let node = doc.elementFromPoint(px, py);
+      for (let i = 0; node && node.shadowRoot && typeof node.shadowRoot.elementFromPoint === 'function' && i < 8; i++) {
+        const inner = node.shadowRoot.elementFromPoint(px, py);
+        if (!inner || inner === node) break;
+        node = inner;
+      }
+      return node;
+    }
+    function hitOwns(top, el) {
+      if (!top || !el) return false;
+      if (top === el) return true;
+      if (typeof el.contains === 'function' && el.contains(top)) return true;
+      if (typeof top.contains === 'function' && top.contains(el)) return true;
+      let node = top;
+      for (let i = 0; node && i < 24; i++) {
+        if (node === el) return true;
+        if (node.parentElement) {
+          node = node.parentElement;
+          continue;
+        }
+        const root = typeof node.getRootNode === 'function' ? node.getRootNode() : null;
+        if (root && root.host && root.host !== node) {
+          node = root.host;
+          continue;
+        }
+        break;
+      }
+      return false;
+    }
     const inTopDocument = el.ownerDocument === document;
-    if (inTopDocument) {
-      const top = document.elementFromPoint(x, y);
-      const hit = top && (top === el || el.contains(top) || (top.contains && top.contains(el)));
-      if (!hit) return { ok: false, reason: 'covered', x: Math.round(x), y: Math.round(y) };
-    } else if (el.ownerDocument && el.ownerDocument.elementFromPoint) {
-      const local = el.ownerDocument.elementFromPoint(localX, localY);
-      const hit = local && (local === el || el.contains(local) || (local.contains && local.contains(el)));
-      if (!hit) return { ok: false, reason: 'covered', x: Math.round(x), y: Math.round(y) };
+    const top = inTopDocument ? deepFromPoint(document, x, y) : deepFromPoint(el.ownerDocument, localX, localY);
+    if ((inTopDocument || (el.ownerDocument && el.ownerDocument.elementFromPoint)) && !hitOwns(top, el)) {
+      return { ok: false, reason: 'covered', x: Math.round(x), y: Math.round(y) };
     }
     try { el.focus(); } catch (e) {}
     return { ok: true, x: Math.round(x), y: Math.round(y) };
@@ -1028,6 +1054,12 @@ export class CdpController {
         if (!source || source.tabId !== tabId) return;
         if (method === 'Page.javascriptDialogOpening') {
           this.pendingDialog = params || { type: 'alert', message: '' };
+          return;
+        }
+        if (method === 'Page.javascriptDialogClosed') {
+          this.pendingDialog = null;
+          this.cachedFingerprint = '';
+          this.cachedSnapshot = null;
           return;
         }
         if (method === 'Runtime.consoleAPICalled') {
