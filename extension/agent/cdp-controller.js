@@ -949,6 +949,7 @@ export class CdpController {
     this.pendingDialog = null;
     this.commandTimeoutMs = 60000;
     this._boundEvent = null;
+    this._boundDetach = null;
     this.inflight = 0;
     this.pendingRequests = new Set();
     this.lastNetAt = 0;
@@ -1151,6 +1152,13 @@ export class CdpController {
       };
       chrome.debugger.onEvent.addListener(this._boundEvent);
     }
+    if (chrome.debugger.onDetach?.addListener) {
+      this._boundDetach = (source) => {
+        if (!source || source.tabId !== tabId) return;
+        this.noteExternalDetach(tabId);
+      };
+      chrome.debugger.onDetach.addListener(this._boundDetach);
+    }
 
     await this.sendCommand(target, 'Page.enable').catch(() => {});
     await this.sendCommand(target, 'Runtime.enable').catch(() => {});
@@ -1165,13 +1173,18 @@ export class CdpController {
     }).catch(() => {});
   }
 
-  async endSession() {
+  forgetDebuggerListeners() {
     if (this._boundEvent && chrome.debugger?.onEvent?.removeListener) {
       try { chrome.debugger.onEvent.removeListener(this._boundEvent); } catch (_) {}
       this._boundEvent = null;
     }
-    if (!this.session) return;
-    const target = this.session.target;
+    if (this._boundDetach && chrome.debugger?.onDetach?.removeListener) {
+      try { chrome.debugger.onDetach.removeListener(this._boundDetach); } catch (_) {}
+      this._boundDetach = null;
+    }
+  }
+
+  clearAttachedSession() {
     this.session = null;
     this.pendingDialog = null;
     this.childSessions = new Map();
@@ -1180,6 +1193,19 @@ export class CdpController {
     this.lastNetAt = 0;
     this.cachedFingerprint = '';
     this.cachedSnapshot = null;
+  }
+
+  noteExternalDetach(tabId) {
+    if (!this.session || this.session.tabId !== tabId) return;
+    this.forgetDebuggerListeners();
+    this.clearAttachedSession();
+  }
+
+  async endSession() {
+    this.forgetDebuggerListeners();
+    if (!this.session) return;
+    const target = this.session.target;
+    this.clearAttachedSession();
     try {
       await this.invokeDebugger(() => chrome.debugger.detach(target), 'detach');
     } catch (_) {}
