@@ -108,8 +108,32 @@ function enqueueMessage(ws, handler) {
   return nextPromise;
 }
 
-// Map of connection -> AbortController
 const activeQueries = new Map();
+
+function trackQuery(ws, ctrl) {
+  let ctrls = activeQueries.get(ws);
+  if (!ctrls) {
+    ctrls = new Set();
+    activeQueries.set(ws, ctrls);
+  }
+  ctrls.add(ctrl);
+}
+
+function untrackQuery(ws, ctrl) {
+  const ctrls = activeQueries.get(ws);
+  if (!ctrls) return;
+  ctrls.delete(ctrl);
+  if (ctrls.size === 0) activeQueries.delete(ws);
+}
+
+function abortQueries(ws) {
+  const ctrls = activeQueries.get(ws);
+  if (!ctrls) return;
+  activeQueries.delete(ws);
+  for (const ctrl of ctrls) {
+    try { ctrl.abort(); } catch (_) {}
+  }
+}
 export const sessions = new Map();
 
 export function rememberSession(ws, session) {
@@ -125,10 +149,7 @@ export async function closeSession(ws) {
 }
 
 export async function closeAllSessions() {
-  for (const ctrl of activeQueries.values()) {
-    try { ctrl.abort(); } catch (_) {}
-  }
-  activeQueries.clear();
+  for (const ws of [...activeQueries.keys()]) abortQueries(ws);
   await Promise.all([...sessions.keys()].map((ws) => closeSession(ws)));
 }
 
@@ -248,17 +269,13 @@ wss.on('connection', (ws, req) => {
     }
 
     let queryAbortCtrl = null;
-    if (msg.type === 'stop' || msg.type === 'query_action') {
-      const currentAbort = activeQueries.get(ws);
-      if (currentAbort) {
-        currentAbort.abort();
-        activeQueries.delete(ws);
-      }
+    if (msg.type === 'stop') {
+      abortQueries(ws);
     }
 
     if (msg.type === 'query_action') {
       queryAbortCtrl = new AbortController();
-      activeQueries.set(ws, queryAbortCtrl);
+      trackQuery(ws, queryAbortCtrl);
     }
 
     enqueueMessage(ws, async () => {
@@ -279,9 +296,6 @@ wss.on('connection', (ws, req) => {
       // Handle Stop
       if (msg.type === 'stop') {
         console.log('[Bridge] Received stop signal');
-        if (activeQueries.get(ws)) {
-          activeQueries.delete(ws);
-        }
         await closeSession(ws);
         return ws.send(JSON.stringify({ type: 'stopped', id: msg.id }));
       }
@@ -301,9 +315,7 @@ wss.on('connection', (ws, req) => {
             await closeSession(ws);
           }
 
-          if (activeQueries.get(ws) === abortCtrl) {
-            activeQueries.delete(ws);
-          }
+          untrackQuery(ws, abortCtrl);
 
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({
@@ -317,9 +329,7 @@ wss.on('connection', (ws, req) => {
           }
         } catch (err) {
           await closeSession(ws);
-          if (activeQueries.get(ws) === abortCtrl) {
-            activeQueries.delete(ws);
-          }
+          untrackQuery(ws, abortCtrl);
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({
               type: 'action_result',
@@ -335,12 +345,8 @@ wss.on('connection', (ws, req) => {
   });
 
   ws.on('close', () => {
-    const abortCtrl = activeQueries.get(ws);
-    if (abortCtrl) {
-      abortCtrl.abort();
-      activeQueries.delete(ws);
-    }
-    closeSession(ws);
+    abortQueries(ws);
+    enqueueMessage(ws, () => closeSession(ws));
     console.log('[Bridge] Client disconnected');
   });
 

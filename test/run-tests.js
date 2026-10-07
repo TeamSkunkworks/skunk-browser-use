@@ -3233,6 +3233,73 @@ async function testUnrecoverableQueryErrorClosesSession() {
   console.log('✓ Unrecoverable query failure closes session and frees process.');
 }
 
+async function testOverlappingMessagesAreSerialized() {
+  console.log('\n[TEST] Overlapping bridge messages are serialized per connection...');
+  const port = 8797;
+  const bridge = await startBridge(port);
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/?token=${bridge.token}`);
+  await new Promise((resolve) => ws.on('open', resolve));
+  const serverWs = [...wss.clients].at(-1);
+  const results = new Map();
+  const waiters = new Map();
+  ws.on('message', (d) => {
+    const msg = JSON.parse(d.toString());
+    const key = msg.id || msg.type;
+    results.set(key, msg);
+    waiters.get(key)?.(msg);
+  });
+  const waitFor = (key) => results.has(key)
+    ? Promise.resolve(results.get(key))
+    : new Promise((resolve) => waiters.set(key, resolve));
+  const send = (msg) => ws.send(JSON.stringify(msg));
+
+  const events = [];
+  let releaseFirst;
+  const fakeSession = {
+    runId: 'run-serial',
+    async start() {},
+    async ask(msg, signal) {
+      events.push(`start:${msg.id}`);
+      if (msg.id === 'a1') {
+        await new Promise((resolve) => { releaseFirst = resolve; });
+      } else if (msg.id === 'a3') {
+        await new Promise((resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+        });
+      }
+      events.push(`end:${msg.id}`);
+      return { action: { action: 'click', ref: 1 }, attempt: 1 };
+    },
+    async close() { events.push('close'); },
+  };
+  rememberSession(serverWs, fakeSession);
+
+  send({ type: 'query_action', id: 'a1', runId: 'run-serial', step: 1, goal: 'g', url: 'https://example.com' });
+  send({ type: 'query_action', id: 'a2', runId: 'run-serial', step: 2, goal: 'g', url: 'https://example.com' });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.deepStrictEqual(events, ['start:a1'], 'the second query waits for the in-flight turn');
+  assert.strictEqual(sessions.get(serverWs), fakeSession, 'the live session is not torn down by an overlapping query');
+  releaseFirst();
+  const first = await waitFor('a1');
+  const second = await waitFor('a2');
+  assert.strictEqual(first.success, true, 'the in-flight turn is not rejected by an overlapping query');
+  assert.strictEqual(second.success, true);
+  assert.deepStrictEqual(events, ['start:a1', 'end:a1', 'start:a2', 'end:a2']);
+
+  send({ type: 'query_action', id: 'a3', runId: 'run-serial', step: 3, goal: 'g', url: 'https://example.com' });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  send({ type: 'stop', id: 's1' });
+  const aborted = await waitFor('a3');
+  const stopped = await waitFor('s1');
+  assert.strictEqual(aborted.aborted, true, 'stop ends the current turn');
+  assert.strictEqual(stopped.type, 'stopped');
+  assert.strictEqual(sessions.has(serverWs), false);
+
+  ws.close();
+  bridge.server.close();
+  console.log('✓ Overlapping messages run one at a time and stop only ends the current turn.');
+}
+
 async function testSessionPathRemains() {
   console.log('\n[TEST] The persistent agy session remains after dropping one-shot...');
   const session = new AgySession({ model: 'gemini-3.8-flash-low', effort: 'low', goal: '요약' });
@@ -4335,6 +4402,7 @@ async function runAll() {
   await testInstallBridgeShutdown();
   await testBridgeShutdownClosesSessions();
   await testUnrecoverableQueryErrorClosesSession();
+  await testOverlappingMessagesAreSerialized();
   await testSessionPathRemains();
   await testSessionCloseWaitsForExitAndCleansTempDir();
   await testWindowsCmdShimSpawn();
