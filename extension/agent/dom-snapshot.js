@@ -478,7 +478,7 @@ export function getSnapshotScript() {
     }
 
     function collectSiteToolNames() {
-      const names = [];
+      const names = new Set();
       const bags = [];
       try { if (document.modelContext) bags.push(document.modelContext); } catch (e) {}
       try { if (typeof navigator !== 'undefined' && navigator.modelContext) bags.push(navigator.modelContext); } catch (e) {}
@@ -486,10 +486,10 @@ export function getSnapshotScript() {
         const list = ctx && Array.isArray(ctx.tools) ? ctx.tools : [];
         for (const tool of list) {
           const name = tool && tool.name ? String(tool.name) : '';
-          if (name && names.indexOf(name) === -1) names.push(name);
+          if (name) names.add(name);
         }
       }
-      return names.slice(0, 12);
+      return Array.from(names).slice(0, 12);
     }
 
     return {
