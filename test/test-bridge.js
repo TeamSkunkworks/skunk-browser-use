@@ -2,8 +2,10 @@ import assert from 'assert';
 import WebSocket from 'ws';
 import { startBridge, getOrCreateSharedToken } from '../bridge/server.js';
 import { checkAgyStatus, extractAndValidateAction } from '../bridge/agy-client.js';
+import { ensureMockAgy } from './test-helpers.js';
 
 async function runTests() {
+  ensureMockAgy();
   console.log('--- Testing Bridge & agy Client ---');
 
   // Test 1: checkAgyStatus
