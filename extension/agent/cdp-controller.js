@@ -78,7 +78,7 @@ export function buildClickScript(ref) {
       el.style.outline = origOutline;
       el.style.boxShadow = '';
     }, 600);
-    el.scrollIntoView({ block: "center", inline: "center" });
+    el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
     el.focus();
     const rect = el.getBoundingClientRect();
     return { ok: true, x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) };
@@ -120,7 +120,7 @@ export function buildResolveAndClickScript(ref, role, name) {
       }
     }
     if (!el) return { ok: false, reason: 'not_found' };
-    try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) {}
+    try { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); } catch (e) {}
     highlight(el);
     const rect = el.getBoundingClientRect();
     const localX = rect.x + rect.width / 2;
@@ -161,7 +161,7 @@ export function buildFocusAndSelectScript(ref) {
       el.style.outline = origOutline;
       el.style.boxShadow = '';
     }, 700);
-    try { el.scrollIntoView({ block: "center", inline: "center" }); } catch (e) {}
+    try { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); } catch (e) {}
     el.focus();
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
       if (typeof el.select === 'function') el.select();
@@ -214,7 +214,7 @@ export function buildFormInputScript(ref, text, option, checked) {
     const text = ${textJson};
     const option = ${optionJson};
     const checked = ${checkedJson};
-    try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) {}
+    try { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); } catch (e) {}
     try { el.focus(); } catch (e) {}
     const type = (el.getAttribute('type') || '').toLowerCase();
     if (type === 'checkbox' || type === 'radio') {
@@ -270,7 +270,7 @@ export function buildFindScript(query) {
     for (const el of acc) {
       const blob = (((el.getAttribute && el.getAttribute('aria-label')) || '') + ' ' + (el.innerText || el.textContent || el.value || '')).toLowerCase();
       if (!blob.includes(needle)) continue;
-      try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) {}
+      try { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); } catch (e) {}
       const refAttr = el.getAttribute && el.getAttribute('data-agy-ref');
       return { ok: true, ref: refAttr ? Number(refAttr) : null, text: String(el.innerText || el.textContent || '').trim().slice(0, 80) };
     }
@@ -759,7 +759,7 @@ export function buildHoverScript(ref) {
     const origOutline = el.style.outline;
     el.style.outline = '3px solid #8b5cf6';
     setTimeout(() => { el.style.outline = origOutline; }, 600);
-    try { el.scrollIntoView({ block: "center", inline: "center" }); } catch (e) {}
+    try { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); } catch (e) {}
     const rect = el.getBoundingClientRect();
     const x = rect.x + rect.width / 2;
     const y = rect.y + rect.height / 2;
@@ -855,7 +855,7 @@ export function buildScrollRefScript(ref, deltaX, deltaY) {
       }
       node = node.parentElement;
     }
-    try { el.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch (e) {}
+    try { el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }); } catch (e) {}
     window.scrollBy({ top: dy, left: dx, behavior: 'auto' });
     return { ok: true, target: 'window' };
   })()`;
