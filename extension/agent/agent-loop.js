@@ -55,11 +55,6 @@ function publicTabUrl(url) {
   }
 }
 
-/** Login walls do not pause the run. */
-export function shouldPauseForLogin() {
-  return false;
-}
-
 function pageLogs(snapshot) {
   const consoleText = Array.isArray(snapshot?.consoleLogs)
     ? snapshot.consoleLogs.map((row) => `${row.level || 'log'}: ${row.text || ''}`).join('\n')
@@ -86,23 +81,13 @@ export function describeRunResult(result) {
 
 export class AgentLoop {
   constructor({
-    domainManager,
-    boundaryGuard,
     cdpController,
     onStepLog,
-    onHostPrompt,
-    onLoginWall,
-    onBoundaryHalt,
     onStatusChange,
     onObservation,
   }) {
-    this.domainManager = domainManager;
-    this.boundaryGuard = boundaryGuard;
     this.cdpController = cdpController;
     this.onStepLog = onStepLog || (() => {});
-    this.onHostPrompt = onHostPrompt || (async () => 'deny');
-    this.onLoginWall = onLoginWall || (() => {});
-    this.onBoundaryHalt = onBoundaryHalt || (() => {});
     this.onStatusChange = onStatusChange || (() => {});
     this.onObservation = onObservation || (() => {});
 
@@ -406,41 +391,6 @@ export class AgentLoop {
       await this.releaseDebugger();
       this.isRunning = false;
     }
-  }
-
-  async handoff({ snapshot, action, type, reason, status }) {
-    this.isPaused = true;
-    const actionType = action?.action?.toLowerCase() || type;
-    this.onStepLog({
-      step: this.currentStep,
-      url: snapshot?.url || '',
-      action: actionType === 'ask_user' || actionType === 'dialog' ? actionType : `${actionType} [Ref ${action?.ref || '-'}]`,
-      reason,
-      badge: 'boundary',
-      status,
-      screenshot: snapshot?.screenshot,
-    });
-    this.onStatusChange({
-      status: type === 'ASK_USER' ? 'ask_user' : 'boundary_halt',
-      text: status,
-    });
-    const pending = this.waitForUser();
-    this.onBoundaryHalt({ reason, type, action });
-    const detail = await pending;
-    if (!detail) return null;
-    const note = detail.note || '';
-    this.history.push({
-      step: this.currentStep,
-      action: actionType,
-      ref: action?.ref,
-      url: snapshot?.url || '',
-      status: 'handed_off',
-      reason: note ? `사용자 답변: ${note}` : `사용자가 ${type} 이후 계속을 눌렀습니다.`,
-      userNote: note,
-      signature: 'user-resume',
-    });
-    this.onStatusChange({ status: 'running', text: '작업 재개됨' });
-    return detail;
   }
 
   rememberAction(action) {

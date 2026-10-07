@@ -397,11 +397,6 @@ body {
   color: #34d399;
 }
 
-.action-pill-tag.boundary {
-  background-color: rgba(245, 158, 11, 0.2);
-  color: #fbbf24;
-}
-
 .action-pill-tag.blocked {
   background-color: rgba(239, 68, 68, 0.2);
   color: #f87171;
@@ -420,16 +415,6 @@ body {
   flex-direction: column;
   gap: 8px;
   font-size: 12px;
-}
-
-.inthread-card.host-prompt {
-  background-color: rgba(99, 102, 241, 0.1);
-  border: 1px solid var(--primary-accent);
-}
-
-.inthread-card.login-wall {
-  background-color: rgba(99, 102, 241, 0.08);
-  border: 1px solid var(--accent-purple);
 }
 
 .inthread-card.boundary-halt {
@@ -472,19 +457,6 @@ body {
   flex-wrap: wrap;
   gap: 6px;
   margin-top: 4px;
-}
-
-.handoff-note {
-  width: 100%;
-  box-sizing: border-box;
-  margin-top: 4px;
-  padding: 8px;
-  border-radius: 8px;
-  border: 1px solid var(--border-subtle);
-  background: rgba(15, 23, 42, 0.65);
-  color: #e5e7eb;
-  font: inherit;
-  resize: vertical;
 }
 
 .step-shot,
