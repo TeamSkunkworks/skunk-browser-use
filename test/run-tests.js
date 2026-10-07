@@ -93,9 +93,32 @@ async function testManifest() {
 }
 
 function testRedactNetUrl() {
-  console.log('\n[TEST 2] redactNetUrl strips query and fragment...');
+  console.log('\n[TEST 2] redactNetUrl strips query and fragment and handles edge cases...');
+  // 1. Valid URL with query and fragment
   assert.strictEqual(redactNetUrl('https://example.com/path?token=secret#x'), 'https://example.com/path');
-  console.log('✓ redactNetUrl keeps only origin and path.');
+
+  // 2. Valid URL exceeding 180 characters
+  const longValidUrl = 'https://example.com/' + 'a'.repeat(200) + '?token=secret';
+  const redactedLongValid = redactNetUrl(longValidUrl);
+  assert.strictEqual(redactedLongValid.length, 180);
+  assert.strictEqual(redactedLongValid, ('https://example.com/' + 'a'.repeat(200)).slice(0, 180));
+
+  // 3. Malformed/invalid URL triggering catch block (fallback string splitting on ?)
+  assert.strictEqual(redactNetUrl('not_a_url?token=secret#x'), 'not_a_url');
+  assert.strictEqual(redactNetUrl('/relative/path?key=val'), '/relative/path');
+
+  // 4. Malformed URL exceeding 180 characters in catch block
+  const longMalformedUrl = 'not_a_url_' + 'b'.repeat(200) + '?token=secret';
+  const redactedLongMalformed = redactNetUrl(longMalformedUrl);
+  assert.strictEqual(redactedLongMalformed.length, 180);
+  assert.strictEqual(redactedLongMalformed, ('not_a_url_' + 'b'.repeat(200)).slice(0, 180));
+
+  // 5. Falsy/null/undefined/empty string inputs
+  assert.strictEqual(redactNetUrl(null), '');
+  assert.strictEqual(redactNetUrl(undefined), '');
+  assert.strictEqual(redactNetUrl(''), '');
+
+  console.log('✓ redactNetUrl keeps only origin and path and handles malformed/falsy inputs.');
 }
 
 function testAxStateString() {
@@ -3294,7 +3317,7 @@ async function testOverlappingMessagesAreSerialized() {
   console.log('\n[TEST] Overlapping bridge messages are serialized per connection...');
   const port = 8797;
   const bridge = await startBridge(port);
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/?token=${bridge.token}`);
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/`, wsAuth(bridge.token));
   await new Promise((resolve) => ws.on('open', resolve));
   const serverWs = [...wss.clients].at(-1);
   const results = new Map();
