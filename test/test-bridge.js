@@ -203,8 +203,39 @@ async function runTests() {
   const query3Res = receivedMsgs.find((m) => m.id === 'query-3');
 
   assert.ok(query2Res, 'Query 2 response should be received');
-  assert.strictEqual(query2Res.aborted, true);
+  assert.strictEqual(query2Res.aborted, false, 'A later query_action must not abort the in-flight turn');
   assert.ok(query3Res, 'Query 3 response should be received');
+  assert.strictEqual(query3Res.aborted, false);
+  assert.ok(
+    receivedMsgs.indexOf(query2Res) < receivedMsgs.indexOf(query3Res),
+    'Overlapping query_action messages are answered in arrival order',
+  );
+
+  receivedMsgs.length = 0;
+  for (const n of [4, 5]) {
+    concurrentWs.send(JSON.stringify({
+      type: 'query_action',
+      id: `query-${n}`,
+      runId: 'run-stop-all',
+      step: n,
+      goal: `Stop Test ${n}`,
+      url: 'https://example.com',
+    }));
+  }
+  concurrentWs.send(JSON.stringify({ type: 'stop', id: 'stop-2' }));
+  concurrentWs.send(JSON.stringify({ type: 'ping' }));
+  await new Promise((resolve) => setTimeout(resolve, 800));
+  const query4Res = receivedMsgs.find((m) => m.id === 'query-4');
+  const query5Res = receivedMsgs.find((m) => m.id === 'query-5');
+  const stop2Res = receivedMsgs.find((m) => m.id === 'stop-2');
+  assert.strictEqual(query4Res?.aborted, true, 'Stop aborts the in-flight turn');
+  assert.strictEqual(query5Res?.aborted, true, 'Stop aborts queued turns of the same connection');
+  assert.strictEqual(stop2Res?.type, 'stopped');
+  assert.ok(
+    receivedMsgs.indexOf(query5Res) < receivedMsgs.indexOf(stop2Res),
+    'Stop completes only after the aborted turns have settled',
+  );
+  receivedMsgs.length = 0;
 
   concurrentWs.send(JSON.stringify({ type: 'ping' }));
   await new Promise((resolve) => setTimeout(resolve, 50));
