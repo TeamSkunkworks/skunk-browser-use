@@ -102,6 +102,74 @@ async function runTests() {
     });
   });
 
+  // Test 3e: Concurrent query_action and stop
+  console.log('[Test 3e] Concurrent query_action & stop...');
+  const concurrentWs = new WebSocket(`ws://127.0.0.1:${testPort}/?token=${token}`);
+  await new Promise((resolve, reject) => {
+    concurrentWs.on('open', resolve);
+    concurrentWs.on('error', reject);
+  });
+
+  const receivedMsgs = [];
+  concurrentWs.on('message', (data) => {
+    receivedMsgs.push(JSON.parse(data.toString()));
+  });
+
+  concurrentWs.send(JSON.stringify({
+    type: 'query_action',
+    id: 'query-1',
+    runId: 'run-concurrent',
+    step: 1,
+    goal: 'Concurrent Test 1',
+    url: 'https://example.com',
+  }));
+
+  concurrentWs.send(JSON.stringify({
+    type: 'stop',
+    id: 'stop-1',
+  }));
+
+  await new Promise((resolve) => setTimeout(resolve, 500));
+
+  const query1Res = receivedMsgs.find((m) => m.id === 'query-1');
+  const stop1Res = receivedMsgs.find((m) => m.id === 'stop-1');
+
+  assert.ok(query1Res, 'Query 1 response should be received');
+  assert.strictEqual(query1Res.success, false);
+  assert.strictEqual(query1Res.aborted, true);
+  assert.ok(stop1Res, 'Stop 1 response should be received');
+  assert.strictEqual(stop1Res.type, 'stopped');
+
+  // Test 3f: Consecutive query_action requests
+  receivedMsgs.length = 0;
+  concurrentWs.send(JSON.stringify({
+    type: 'query_action',
+    id: 'query-2',
+    runId: 'run-seq',
+    step: 1,
+    goal: 'Consecutive Test 2',
+    url: 'https://example.com',
+  }));
+
+  concurrentWs.send(JSON.stringify({
+    type: 'query_action',
+    id: 'query-3',
+    runId: 'run-seq',
+    step: 2,
+    goal: 'Consecutive Test 3',
+    url: 'https://example.com',
+  }));
+
+  await new Promise((resolve) => setTimeout(resolve, 800));
+
+  const query2Res = receivedMsgs.find((m) => m.id === 'query-2');
+  const query3Res = receivedMsgs.find((m) => m.id === 'query-3');
+
+  assert.ok(query2Res, 'Query 2 response should be received');
+  assert.strictEqual(query2Res.aborted, true);
+  assert.ok(query3Res, 'Query 3 response should be received');
+
+  concurrentWs.close();
   ws.close();
   bridge.server.close();
   console.log('✓ WebSocket Bridge passed');
