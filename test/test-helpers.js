@@ -18,3 +18,7 @@ export function ensureMockAgy() {
   }
   process.env.AGY_PATH = mockAgy;
 }
+
+export function wsAuth(token) {
+  return ['agy-bridge', `agy-auth.${Buffer.from(token).toString('base64url')}`];
+}

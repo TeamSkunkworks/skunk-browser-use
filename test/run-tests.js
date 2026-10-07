@@ -6,7 +6,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import WebSocket from 'ws';
 
-import { startBridge, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss, installBridgeShutdown } from '../bridge/server.js';
+import { startBridge, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss, installBridgeShutdown } from '../bridge/server.js';
 import { checkAgyStatus, extractAndValidateAction, extractReasoning, buildPrompt, buildObservation, buildSessionPreamble, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
 import { DomainManager } from '../extension/agent/domain-manager.js';
 import { BoundaryGuard, elementAtPoint } from '../extension/agent/boundary-guard.js';
@@ -23,7 +23,7 @@ import { slashQuery } from '../extension/slash-query.js';
 import { headerTabId } from '../extension/header-tab.js';
 import { AgySession } from '../bridge/agy-session.js';
 import { createScheduledDispatcher, createScheduledRunner } from '../extension/scheduled-runner.js';
-import { ensureMockAgy } from './test-helpers.js';
+import { ensureMockAgy, wsAuth } from './test-helpers.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -978,7 +978,7 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
   }, /multiple actions/i);
 
   // Test WebSocket query_action with bridge
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/?token=${token}`);
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/`, wsAuth(token));
   await new Promise((resolve) => ws.on('open', resolve));
 
   // Ping
@@ -1124,9 +1124,22 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
   });
   assert.strictEqual(deniedToken.status, 403, 'Web pages must not be able to read the bridge token');
   const extensionToken = await fetch(`http://127.0.0.1:${port}/token`, {
-    headers: { origin: 'chrome-extension://abcdefghijklmnop' },
+    headers: { origin: `chrome-extension://${DEFAULT_EXTENSION_ID}` },
   });
   assert.strictEqual(extensionToken.status, 200, 'The extension origin can read the token');
+  const noOriginToken = await fetch(`http://127.0.0.1:${port}/token`);
+  assert.strictEqual(noOriginToken.status, 403, 'Requests without Origin must not read the bridge token');
+  const foreignExtensionToken = await fetch(`http://127.0.0.1:${port}/token`, {
+    headers: { origin: 'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
+  });
+  assert.strictEqual(foreignExtensionToken.status, 403, 'Other extensions must not read the bridge token');
+  assert.ok(tokensMatch(token) && !tokensMatch('wrong-token') && !tokensMatch(''));
+  assert.ok(!maskToken(token).includes(token));
+  await new Promise((resolve) => {
+    const queryWs = new WebSocket(`ws://127.0.0.1:${port}/?token=${token}`);
+    queryWs.on('error', resolve);
+    queryWs.on('open', () => assert.fail('Query-string token must not authenticate'));
+  });
 
   await new Promise((resolve) => {
     const missing = new WebSocket(`ws://127.0.0.1:${port}/`);
@@ -3134,7 +3147,7 @@ async function testUnrecoverableQueryErrorClosesSession() {
   const port = 8798;
   const bridge = await startBridge(port);
   const token = bridge.token;
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/?token=${token}`);
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/`, wsAuth(token));
   await new Promise((resolve) => ws.on('open', resolve));
   const serverWs = [...wss.clients].find((c) => c.readyState === 1) || [...wss.clients][0];
   let killed = false;
