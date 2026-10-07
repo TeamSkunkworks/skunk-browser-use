@@ -13,7 +13,7 @@ import { buildClickScript, buildFocusAndSelectScript, buildHoverScript, buildScr
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
 import { maskSensitiveText, getSnapshotScript, formatObservationLine, composeObservation } from '../extension/agent/dom-snapshot.js';
-import { sliceRead } from '../extension/agent/page-tools.js';
+import { sliceRead, formatSearchDetail } from '../extension/agent/page-tools.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
 import { AgentLoop, shouldPauseForLogin, nextRepeatState, describeRunResult } from '../extension/agent/agent-loop.js';
 import { BridgeClient } from '../extension/bridge-client.js';
@@ -1360,6 +1360,108 @@ function testGifObjectUrls() {
   }
   assert.strictEqual(api.live.size, 0, 'completed runs must not retain one blob URL per run');
   console.log('✓ GIF blob URLs do not accumulate with runs.');
+}
+
+function testFormatSearchDetail() {
+  console.log('\n[TEST] formatSearchDetail transforms search results to formatted string...');
+
+  // 1. Non-searchable or falsy inputs
+  assert.strictEqual(
+    formatSearchDetail(null),
+    'searchable=false. This page has no search box, search link, or search URL.'
+  );
+  assert.strictEqual(
+    formatSearchDetail(undefined),
+    'searchable=false. This page has no search box, search link, or search URL.'
+  );
+  assert.strictEqual(
+    formatSearchDetail({}),
+    'searchable=false. This page has no search box, search link, or search URL.'
+  );
+  assert.strictEqual(
+    formatSearchDetail({ searchable: false }),
+    'searchable=false. This page has no search box, search link, or search URL.'
+  );
+
+  // 2. Minimal searchable
+  assert.strictEqual(
+    formatSearchDetail({ searchable: true }),
+    'searchable=true'
+  );
+
+  // 3. Template formatting (default templateFrom = 'url' vs custom templateFrom)
+  assert.strictEqual(
+    formatSearchDetail({ searchable: true, template: 'https://example.com/s?q={query}' }),
+    'searchable=true\ntemplate (url): https://example.com/s?q={query}'
+  );
+  assert.strictEqual(
+    formatSearchDetail({ searchable: true, template: 'https://example.com/s?q={query}', templateFrom: 'form' }),
+    'searchable=true\ntemplate (form): https://example.com/s?q={query}'
+  );
+
+  // 4. Fields with populated and missing/default fallbacks
+  assert.strictEqual(
+    formatSearchDetail({
+      searchable: true,
+      fields: [
+        { ref: 3, hidden: false, label: 'Search Keyword' },
+        { ref: 4, hidden: true, label: 'Category' },
+        {},
+      ],
+    }),
+    'searchable=true\n' +
+    'field ref=3 hidden=false "Search Keyword"\n' +
+    'field ref=4 hidden=true "Category"\n' +
+    'field ref=- hidden=false ""'
+  );
+
+  // 5. Toggles with populated and missing/default fallbacks
+  assert.strictEqual(
+    formatSearchDetail({
+      searchable: true,
+      toggles: [
+        { ref: 5, text: 'Filter by Date' },
+        {},
+      ],
+    }),
+    'searchable=true\n' +
+    'toggle ref=5 "Filter by Date"\n' +
+    'toggle ref=- ""'
+  );
+
+  // 6. Links with populated and missing/default fallbacks
+  assert.strictEqual(
+    formatSearchDetail({
+      searchable: true,
+      links: [
+        { ref: 8, text: 'Advanced Search', href: '/search/advanced' },
+        {},
+      ],
+    }),
+    'searchable=true\n' +
+    'link ref=8 "Advanced Search" /search/advanced\n' +
+    'link ref=- "" '
+  );
+
+  // 7. Complete result with template, fields, toggles, and links
+  const fullResult = {
+    searchable: true,
+    template: 'https://example.com/search?q={query}',
+    templateFrom: 'form',
+    fields: [{ ref: 1, hidden: false, label: 'Query' }],
+    toggles: [{ ref: 2, text: 'Exact match' }],
+    links: [{ ref: 3, text: 'Search help', href: 'https://example.com/help' }],
+  };
+  const expectedFull = [
+    'searchable=true',
+    'template (form): https://example.com/search?q={query}',
+    'field ref=1 hidden=false "Query"',
+    'toggle ref=2 "Exact match"',
+    'link ref=3 "Search help" https://example.com/help',
+  ].join('\n');
+  assert.strictEqual(formatSearchDetail(fullResult), expectedFull);
+
+  console.log('✓ formatSearchDetail formatting and fallback edge cases verified.');
 }
 
 async function testPageReading() {
@@ -3337,6 +3439,7 @@ async function runAll() {
   await testAbortedTurnWaiterDiscarded();
   testGifRecording();
   testFindPrefersInnerRef();
+  testFormatSearchDetail();
   await testReplyDoesNotHang();
   await testOverlappingConnectSettles();
   await testIdlessBridgeErrorRejectsQuery();
