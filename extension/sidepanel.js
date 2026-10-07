@@ -413,6 +413,7 @@ async function handleUserSubmit(promptText, options = {}) {
       turn.statusBadge.classList.remove('pulsing');
     }
     if (stepMetaText) stepMetaText.textContent = 'Step';
+    await finishRunGif(turn);
     await refreshActiveTab();
   }
   return true;
@@ -520,7 +521,11 @@ function loadDataImage(src) {
 
 async function finishRunGif(turn) {
   const frames = turn?.gifFrames || [];
-  if (!frames.length || !turn.gifImg) return;
+  if (!frames.length || !turn.gifImg) {
+    if (turn?.gifFrames) turn.gifFrames = [];
+    return;
+  }
+  turn.gifFrames = [];
   try {
     const maxW = 320;
     let width = 0;
