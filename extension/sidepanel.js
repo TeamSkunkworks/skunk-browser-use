@@ -375,6 +375,9 @@ async function handleUserSubmit(promptText, options = {}) {
 
   currentAgentLoop = new AgentLoop({
     cdpController,
+    isScheduled: Boolean(options?.isScheduled),
+    maxSteps: options?.maxSteps,
+    maxDurationMs: options?.maxDurationMs,
     onStepLog: (entry) => handleStepLog(entry, turn),
     onObservation: (view) => updateRunView(view, turn),
     onStatusChange: (statusInfo) => {
@@ -393,6 +396,9 @@ async function handleUserSubmit(promptText, options = {}) {
       effort: selectedEffort,
       vision: drawerVisionToggle ? drawerVisionToggle.checked : true,
       threadContext: priorTurns,
+      isScheduled: Boolean(options?.isScheduled),
+      maxSteps: options?.maxSteps,
+      maxDurationMs: options?.maxDurationMs,
     });
     const reply = describeRunResult(result);
     threadTurns.push({ goal, result: reply.text });
