@@ -983,17 +983,21 @@ export function summarizeAxTree(axResult) {
 export class CdpController {
   constructor() {
     this.session = null;
-    this.pendingDialog = null;
     this.commandTimeoutMs = 60000;
     this._boundEvent = null;
     this._boundDetach = null;
-    this.inflight = 0;
-    this.pendingRequests = new Set();
-    this.lastNetAt = 0;
+    this.resetSessionState();
+  }
+
+  resetSessionState() {
+    this.pendingDialog = null;
     this.consoleLogs = [];
     this.networkLogs = [];
     this.downloads = [];
     this.childSessions = new Map();
+    this.pendingRequests = new Set();
+    this.inflight = 0;
+    this.lastNetAt = 0;
     this.cachedFingerprint = '';
     this.cachedSnapshot = null;
   }
@@ -1079,16 +1083,7 @@ export class CdpController {
       if (!/already/i.test(msg)) throw err;
     }
     this.session = { tabId, target, token };
-    this.pendingDialog = null;
-    this.consoleLogs = [];
-    this.networkLogs = [];
-    this.downloads = [];
-    this.childSessions = new Map();
-    this.pendingRequests = new Set();
-    this.inflight = 0;
-    this.lastNetAt = 0;
-    this.cachedFingerprint = '';
-    this.cachedSnapshot = null;
+    this.resetSessionState();
 
     if (chrome.debugger.onEvent?.addListener) {
       this._boundEvent = (source, method, params) => {
@@ -1228,13 +1223,7 @@ export class CdpController {
 
   clearAttachedSession() {
     this.session = null;
-    this.pendingDialog = null;
-    this.childSessions = new Map();
-    this.pendingRequests = new Set();
-    this.inflight = 0;
-    this.lastNetAt = 0;
-    this.cachedFingerprint = '';
-    this.cachedSnapshot = null;
+    this.resetSessionState();
   }
 
   noteExternalDetach(tabId) {
