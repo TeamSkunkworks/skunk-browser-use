@@ -415,6 +415,53 @@ async function testSensitiveDataMasking() {
   assert.doesNotThrow(() => new Function(buildPageScript('return document.title')), 'page script must compile');
   assert.doesNotThrow(() => new Function(buildScrollRefScript(3, 0, 240)), 'ref scroll script must compile');
   assert.doesNotThrow(() => new Function(PAGE_FINGERPRINT_SCRIPT), 'page fingerprint script must compile');
+  {
+    const makeEl = (label, { shown = true, top = 10, expanded = '' } = {}) => ({
+      tagName: 'BUTTON',
+      innerText: label,
+      textContent: label,
+      value: '',
+      getAttribute(name) {
+        if (name === 'aria-expanded') return expanded;
+        return null;
+      },
+      getBoundingClientRect() {
+        return shown ? { width: 40, height: 20, top, left: 5, bottom: top + 20 } : { width: 0, height: 0, top: 0, left: 0, bottom: 0 };
+      },
+    });
+    const fingerprintOf = (elements, bodyText = 'page') => {
+      const doc = {
+        title: 'T',
+        scrollingElement: { scrollTop: 0 },
+        body: { textContent: bodyText },
+        createTreeWalker() {
+          let done = false;
+          return { nextNode: () => (done ? null : ((done = true), { nodeValue: bodyText })) };
+        },
+        querySelectorAll: () => elements,
+      };
+      const run = new Function('document', 'location', 'window', 'NodeFilter', `return ${PAGE_FINGERPRINT_SCRIPT}`);
+      return run(doc, { href: 'https://example.com/' }, { innerHeight: 800 }, { SHOW_TEXT: 4 });
+    };
+    const base = () => Array.from({ length: 40 }, (_, i) => makeEl(`item ${i}`, { top: 10 + i * 30 }));
+    const baseline = fingerprintOf(base());
+    assert.strictEqual(fingerprintOf(base()), baseline, 'identical interactive controls must keep the fingerprint');
+    const beyondLimit = base();
+    beyondLimit[30] = makeEl('changed 30', { top: 10 + 30 * 30 });
+    assert.notStrictEqual(fingerprintOf(beyondLimit), baseline, 'a change in a control past the 24th must change the fingerprint');
+    const offscreen = base();
+    offscreen[39] = makeEl('item 39', { top: 5000 });
+    assert.notStrictEqual(fingerprintOf(offscreen), baseline, 'an off-screen control move must change the fingerprint');
+    const withMenu = base();
+    withMenu.push(makeEl('menu item', { shown: false }));
+    const menuClosed = fingerprintOf(withMenu);
+    withMenu[withMenu.length - 1] = makeEl('menu item', { shown: true });
+    assert.notStrictEqual(fingerprintOf(withMenu), menuClosed, 'a collapsed menu opening must change the fingerprint');
+    const toggled = base();
+    toggled[2] = makeEl('item 2', { top: 10 + 2 * 30, expanded: 'true' });
+    assert.notStrictEqual(fingerprintOf(toggled), baseline, 'aria-expanded changes must change the fingerprint');
+    assert.notStrictEqual(fingerprintOf(base(), 'page plus a lot more hidden content below'), baseline, 'off-screen text growth must change the fingerprint');
+  }
   assert.strictEqual(isAbsolutePath('C:\\\\Users\\\\me\\\\a.txt'), true);
   assert.strictEqual(isAbsolutePath('/tmp/a.txt'), true);
   assert.strictEqual(isAbsolutePath('notes.txt'), false);

@@ -905,19 +905,24 @@ export const PAGE_FINGERPRINT_SCRIPT = `(() => {
       node = walker.nextNode();
     }
   }
-  const nodes = document.querySelectorAll('button,a,input,textarea,select,[role="button"],[role="link"]');
-  const bits = [];
-  let n = 0;
+  let hash = 5381;
+  const mix = (str) => {
+    for (let i = 0; i < str.length; i += 1) {
+      hash = ((hash << 5) + hash + str.charCodeAt(i)) | 0;
+    }
+  };
+  let count = 0;
+  const nodes = document.querySelectorAll('button,a,input,textarea,select,summary,[role],[tabindex],[onclick],[contenteditable],[data-agy-ref]');
   for (const el of nodes) {
-    if (n >= 24) break;
+    if (count >= 3000) break;
+    count += 1;
     const r = el.getBoundingClientRect();
-    if (r.width < 1 || r.height < 1) continue;
-    if (r.bottom < 0 || r.top > (window.innerHeight || 800)) continue;
-    const label = String(el.getAttribute('aria-label') || el.value || el.innerText || '').replace(/\\s+/g, ' ').slice(0, 16);
-    bits.push(Math.round(r.top) + ',' + Math.round(r.left) + ',' + label);
-    n += 1;
+    const shown = r.width >= 1 && r.height >= 1 ? 1 : 0;
+    const label = String(el.getAttribute('aria-label') || el.value || el.innerText || el.textContent || '').replace(/\\s+/g, ' ').slice(0, 40);
+    mix(el.tagName + '|' + (el.getAttribute('role') || '') + '|' + (el.getAttribute('href') || '') + '|' + (el.getAttribute('aria-expanded') || '') + '|' + (el.disabled ? 1 : 0) + '|' + (el.checked ? 1 : 0) + '|' + shown + '|' + (shown ? Math.round(r.top) + ',' + Math.round(r.left) : '') + '|' + label + ';');
   }
-  return href + '|' + title + '|' + top + '|' + sample.slice(0, 180) + '|' + bits.join(';');
+  const bodyText = document.body ? String(document.body.textContent || '') : '';
+  return href + '|' + title + '|' + top + '|' + sample.slice(0, 180) + '|' + count + '|' + bodyText.length + '|' + hash;
 })()`;
 
 export function buildScrollRefScript(ref, deltaX, deltaY) {
