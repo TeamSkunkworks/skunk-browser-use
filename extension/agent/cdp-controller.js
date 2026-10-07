@@ -265,16 +265,41 @@ export function buildFindScript(query) {
       try { hosts = Array.from(root.querySelectorAll('*')); } catch (e) {}
       for (const host of hosts) if (host.shadowRoot) walk(host.shadowRoot, acc);
     }
+    function blobOf(el) {
+      return (((el.getAttribute && el.getAttribute('aria-label')) || '') + ' ' + (el.innerText || el.textContent || el.value || '')).toLowerCase();
+    }
+    function refOf(el) {
+      const raw = el.getAttribute && el.getAttribute('data-agy-ref');
+      return raw && /^\\d+$/.test(String(raw)) ? Number(raw) : 0;
+    }
+    function inside(outer, inner) {
+      let node = inner;
+      const seen = new Set();
+      while (node && node !== outer && !seen.has(node)) {
+        seen.add(node);
+        if (node.parentElement) {
+          node = node.parentElement;
+          continue;
+        }
+        const root = node.getRootNode && node.getRootNode();
+        node = root && root.host && root.host !== node ? root.host : null;
+      }
+      return node === outer;
+    }
     const acc = [];
     walk(document, acc);
+    const matches = [];
     for (const el of acc) {
-      const blob = (((el.getAttribute && el.getAttribute('aria-label')) || '') + ' ' + (el.innerText || el.textContent || el.value || '')).toLowerCase();
-      if (!blob.includes(needle)) continue;
-      try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) {}
-      const refAttr = el.getAttribute && el.getAttribute('data-agy-ref');
-      return { ok: true, ref: refAttr ? Number(refAttr) : null, text: String(el.innerText || el.textContent || '').trim().slice(0, 80) };
+      if (blobOf(el).includes(needle)) matches.push(el);
     }
-    return { ok: false, reason: 'not_found' };
+    if (!matches.length) return { ok: false, reason: 'not_found' };
+    const withRef = matches.filter((el) => refOf(el));
+    const pool = withRef.length ? withRef : matches;
+    const leaves = pool.filter((el) => !pool.some((other) => other !== el && inside(el, other)));
+    const el = leaves[0] || pool[0];
+    try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) {}
+    const ref = refOf(el);
+    return { ok: true, ref: ref || null, text: String(el.innerText || el.textContent || '').trim().slice(0, 80) };
   })()`;
 }
 

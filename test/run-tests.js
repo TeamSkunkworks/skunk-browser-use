@@ -1342,6 +1342,109 @@ async function testObservationGaps() {
   console.log('✓ Visible overflow, shadow refs, settle, and nested frames verified.');
 }
 
+function findElement(tag, attrs = {}, extra = {}) {
+  const el = {
+    tagName: tag.toUpperCase(),
+    attrs,
+    children: extra.children || [],
+    shadowRoot: extra.shadowRoot || null,
+    innerText: extra.innerText || '',
+    textContent: extra.textContent ?? extra.innerText ?? '',
+    value: extra.value || '',
+    parentElement: null,
+    scrolled: false,
+    getAttribute(name) {
+      return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null;
+    },
+    scrollIntoView() {
+      this.scrolled = true;
+    },
+    getRootNode() {
+      return this._root || { host: null };
+    },
+    querySelectorAll(selector) {
+      return queryFindAll(this, selector);
+    },
+  };
+  for (const child of el.children) child.parentElement = el;
+  if (el.shadowRoot) {
+    el.shadowRoot.host = el;
+    for (const child of el.shadowRoot.children || []) child._root = el.shadowRoot;
+  }
+  return el;
+}
+
+function findSelectorMatches(el, selector) {
+  return selector.split(',').some((part) => {
+    const token = part.trim();
+    if (token === '*') return true;
+    if (token.startsWith('[') && token.endsWith(']')) return el.getAttribute(token.slice(1, -1)) != null;
+    return el.tagName.toLowerCase() === token;
+  });
+}
+
+function queryFindAll(root, selector) {
+  const out = [];
+  for (const child of root.children || []) {
+    if (findSelectorMatches(child, selector)) out.push(child);
+    out.push(...queryFindAll(child, selector));
+  }
+  return out;
+}
+
+function runFindScript(query, children) {
+  const document = {
+    children,
+    querySelectorAll: (selector) => queryFindAll({ children }, selector),
+  };
+  return new Function('document', `return ${buildFindScript(query)}`)(document);
+}
+
+function testFindPrefersInnerRef() {
+  console.log('\n[TEST 11] find picks the innermost ref, not the parent container...');
+  const price = findElement('button', { 'data-agy-ref': '4' }, { innerText: 'price' });
+  const region = findElement('div', { role: 'region' }, { innerText: 'section price list', children: [price] });
+  const hit = runFindScript('price', [region]);
+  assert.strictEqual(hit.ok, true);
+  assert.strictEqual(hit.ref, 4, 'a ref-bearing child beats the role parent that contains the same text');
+  assert.strictEqual(price.scrolled, true);
+  assert.strictEqual(region.scrolled, false, 'find must not scroll only the parent container');
+
+  const nested = findElement('button', { 'data-agy-ref': '9' }, { innerText: 'price' });
+  const grouped = findElement('div', { role: 'group', 'data-agy-ref': '2' }, { innerText: 'price', children: [nested] });
+  const deeper = runFindScript('price', [grouped]);
+  assert.strictEqual(deeper.ref, 9, 'among ref matches, the innermost element wins');
+  assert.strictEqual(nested.scrolled, true);
+  assert.strictEqual(grouped.scrolled, false);
+
+  const paragraph = findElement('p', {}, { innerText: 'price details' });
+  const labeled = findElement('div', { role: 'group', 'data-agy-ref': '6' }, { innerText: 'price details', children: [paragraph] });
+  const preferred = runFindScript('price', [labeled]);
+  assert.strictEqual(preferred.ref, 6, 'a ref match is returned when the deeper text node has none');
+  assert.strictEqual(labeled.scrolled, true);
+  assert.strictEqual(paragraph.scrolled, false);
+
+  const bare = findElement('p', {}, { innerText: 'price' });
+  const bareParent = findElement('div', { role: 'group' }, { innerText: 'price', children: [bare] });
+  const noRef = runFindScript('price', [bareParent]);
+  assert.strictEqual(noRef.ref, null);
+  assert.strictEqual(bare.scrolled, true, 'without refs, the innermost text match is scrolled');
+  assert.strictEqual(bareParent.scrolled, false);
+
+  const shadowButton = findElement('button', { 'data-agy-ref': '8' }, { innerText: 'price' });
+  const shadow = { children: [shadowButton], host: null, querySelectorAll: (selector) => queryFindAll({ children: [shadowButton] }, selector) };
+  const host = findElement('div', { role: 'region', 'data-agy-ref': '3' }, { innerText: 'price', shadowRoot: shadow });
+  shadowButton.parentElement = null;
+  const shadowed = runFindScript('price', [host]);
+  assert.strictEqual(shadowed.ref, 8, 'a shadow child with a ref beats its host');
+  assert.strictEqual(shadowButton.scrolled, true);
+  assert.strictEqual(host.scrolled, false);
+
+  assert.deepStrictEqual(runFindScript('missing', [region]), { ok: false, reason: 'not_found' });
+  assert.deepStrictEqual(runFindScript('   ', [region]), { ok: false, reason: 'empty' });
+  console.log('✓ find selects the innermost ref-bearing element.');
+}
+
 async function runAll() {
   console.log('========================================================');
   console.log('Running Complete End-to-End agy-browser-use Test Suite');
@@ -1357,6 +1460,7 @@ async function runAll() {
   await testPageReading();
   await testObservationGaps();
   testGifRecording();
+  testFindPrefersInnerRef();
   await testReplyDoesNotHang();
 
   console.log('\n========================================================');
