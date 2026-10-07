@@ -114,19 +114,31 @@ function findRefSource(refLiteral) {
   `;
 }
 
+function highlightSource(outlineColor = '#8b5cf6', boxShadow = '0 0 10px rgba(139, 92, 246, 0.6)', durationMs = 600) {
+  const boxCss = boxShadow ? `el.style.boxShadow = ${JSON.stringify(boxShadow)};` : '';
+  const boxClear = boxShadow ? `el.style.boxShadow = '';` : '';
+  return `
+    function highlight(el) {
+      if (!el) return;
+      const origOutline = el.style.outline;
+      el.style.outline = '3px solid ${outlineColor}';
+      ${boxCss}
+      setTimeout(() => {
+        el.style.outline = origOutline;
+        ${boxClear}
+      }, ${durationMs});
+    }
+  `;
+}
+
 export function buildClickScript(ref) {
   const cleanRef = sanitizeRef(ref);
   return `(() => {
     ${findRefSource(cleanRef)}
+    ${highlightSource('#8b5cf6', '0 0 10px rgba(139, 92, 246, 0.6)', 600)}
     const el = findRef();
     if (!el) throw new Error("Element with ref ${cleanRef} not found");
-    const origOutline = el.style.outline;
-    el.style.outline = '3px solid #8b5cf6';
-    el.style.boxShadow = '0 0 10px rgba(139, 92, 246, 0.6)';
-    setTimeout(() => {
-      el.style.outline = origOutline;
-      el.style.boxShadow = '';
-    }, 600);
+    highlight(el);
     el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
     el.focus();
     const rect = el.getBoundingClientRect();
@@ -142,15 +154,7 @@ export function buildResolveAndClickScript(ref, role, name) {
   const cleanRef = sanitizeRef(ref);
   return `(() => {
     ${findRefSource(cleanRef)}
-    function highlight(el) {
-      const origOutline = el.style.outline;
-      el.style.outline = '3px solid #8b5cf6';
-      el.style.boxShadow = '0 0 12px rgba(139, 92, 246, 0.7)';
-      setTimeout(() => {
-        el.style.outline = origOutline;
-        el.style.boxShadow = '';
-      }, 700);
-    }
+    ${highlightSource('#8b5cf6', '0 0 12px rgba(139, 92, 246, 0.7)', 700)}
     let el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
     try { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); } catch (e) {}
@@ -210,15 +214,10 @@ export function buildFocusAndSelectScript(ref) {
   const cleanRef = sanitizeRef(ref);
   return `(() => {
     ${findRefSource(cleanRef)}
+    ${highlightSource('#6366f1', '0 0 10px rgba(99, 102, 241, 0.6)', 700)}
     const el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
-    const origOutline = el.style.outline;
-    el.style.outline = '3px solid #6366f1';
-    el.style.boxShadow = '0 0 10px rgba(99, 102, 241, 0.6)';
-    setTimeout(() => {
-      el.style.outline = origOutline;
-      el.style.boxShadow = '';
-    }, 700);
+    highlight(el);
     try { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); } catch (e) {}
     el.focus();
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
@@ -840,11 +839,10 @@ export function buildHoverScript(ref) {
   const cleanRef = sanitizeRef(ref);
   return `(() => {
     ${findRefSource(cleanRef)}
+    ${highlightSource('#8b5cf6', '', 600)}
     const el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
-    const origOutline = el.style.outline;
-    el.style.outline = '3px solid #8b5cf6';
-    setTimeout(() => { el.style.outline = origOutline; }, 600);
+    highlight(el);
     try { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); } catch (e) {}
     const rect = el.getBoundingClientRect();
     const x = rect.x + rect.width / 2;
