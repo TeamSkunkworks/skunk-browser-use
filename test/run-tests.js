@@ -743,6 +743,33 @@ async function testWeeklyScheduleRules() {
   const duePastDay = await scheduler.checkDueSchedules(saveAfterTime);
   assert.strictEqual(duePastDay.some((s) => s.id === 'sc_weekly_past'), false);
 
+  await scheduler.saveShortcut({
+    id: 'sc_weekly_missed',
+    command: '/weekly_missed',
+    title: '놓친 주간 보고',
+    prompt: '주간 보고',
+    schedule: { enabled: true, type: 'weekly', dayOfWeek: 1, time: '09:00', lastRunKey: '2026-10-05' },
+  }, new Date(2026, 9, 5, 10, 0, 0));
+  await scheduler.markExecuted('sc_weekly_missed', new Date(2026, 9, 5, 10, 0, 0));
+  const tuesdayNextWeek = new Date(2026, 9, 13, 8, 0, 0);
+  const dueMissed = await scheduler.checkDueSchedules(tuesdayNextWeek);
+  assert.strictEqual(dueMissed.some((s) => s.id === 'sc_weekly_missed'), true, 'Missed weekly run must catch up later in the same week');
+  await scheduler.markExecuted('sc_weekly_missed', tuesdayNextWeek);
+  const dueAfterCatchup = await scheduler.checkDueSchedules(new Date(2026, 9, 14, 8, 0, 0));
+  assert.strictEqual(dueAfterCatchup.some((s) => s.id === 'sc_weekly_missed'), false, 'Caught-up weekly run must not rerun in the same week');
+  const dueNextWeek = await scheduler.checkDueSchedules(new Date(2026, 9, 19, 9, 0, 0));
+  assert.strictEqual(dueNextWeek.some((s) => s.id === 'sc_weekly_missed'), true);
+
+  await scheduler.saveShortcut({
+    id: 'sc_monthly_missed',
+    command: '/monthly_missed',
+    title: '놓친 월간 보고',
+    prompt: '월간 보고',
+    schedule: { enabled: true, type: 'monthly', dayOfMonth: 10, time: '09:00', lastRunKey: '2026-09' },
+  }, new Date(2026, 9, 1, 8, 0, 0));
+  const dueMonthlyMissed = await scheduler.checkDueSchedules(new Date(2026, 9, 12, 8, 0, 0));
+  assert.strictEqual(dueMonthlyMissed.some((s) => s.id === 'sc_monthly_missed'), true, 'Missed monthly run must catch up later in the same month');
+
   console.log('✓ Weekly schedule target remaining rules verified.');
 }
 
