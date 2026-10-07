@@ -153,6 +153,7 @@ export function getSnapshotScript() {
       'input',
       'select',
       'textarea',
+      'summary',
       '[role="button"]',
       '[role="link"]',
       '[role="menuitem"]',
@@ -163,8 +164,11 @@ export function getSnapshotScript() {
       '[role="searchbox"]',
       '[role="textbox"]',
       '[role="combobox"]',
+      '[role="slider"]',
+      '[role="spinbutton"]',
+      '[role="option"]',
       '[onclick]',
-      '[tabindex="0"]',
+      '[tabindex]:not([tabindex^="-"])',
       '[contenteditable="true"]',
       '[contenteditable=""]',
     ].join(',');
@@ -261,6 +265,7 @@ export function getSnapshotScript() {
     const visibleBucket = [];
     const belowBucket = [];
     const crossOriginFrames = [];
+    let omittedVisible = 0;
 
     function consider(el, offsetX, offsetY) {
       if (!el || el.nodeType !== 1 || seen.has(el)) return;
@@ -292,6 +297,8 @@ export function getSnapshotScript() {
         visibleBucket.push(describe(el, rect, true));
       } else if (!inViewport && belowBucket.length < MAX_BELOW) {
         belowBucket.push(describe(el, rect, false));
+      } else if (inViewport) {
+        omittedVisible += 1;
       }
       if (el.shadowRoot) walkRoot(el.shadowRoot, offsetX, offsetY);
     }
@@ -305,7 +312,6 @@ export function getSnapshotScript() {
         nodes = [];
       }
       for (const el of nodes) {
-        if (visibleBucket.length >= MAX_VISIBLE && belowBucket.length >= MAX_BELOW) break;
         consider(el, offsetX || 0, offsetY || 0);
       }
       let frames = [];
@@ -321,12 +327,23 @@ export function getSnapshotScript() {
             const fr = frame.getBoundingClientRect();
             walkRoot(frame.contentDocument, (offsetX || 0) + fr.x, (offsetY || 0) + fr.y);
           } else {
-            crossOriginFrames.push((frame.getAttribute && frame.getAttribute('src')) || frame.src || 'cross-origin-frame');
+            crossOriginFrames.push(frameLabel(frame));
           }
         } catch (e) {
-          crossOriginFrames.push((frame.getAttribute && frame.getAttribute('src')) || 'cross-origin-frame');
+          crossOriginFrames.push(frameLabel(frame));
         }
       }
+    }
+
+    function frameLabel(frame) {
+      try {
+        if (frame && frame.src) return String(frame.src);
+      } catch (e) {}
+      try {
+        const attr = frame && frame.getAttribute && frame.getAttribute('src');
+        if (attr) return String(attr);
+      } catch (e) {}
+      return 'cross-origin-frame';
     }
 
     walkRoot(document, 0, 0);
@@ -388,6 +405,13 @@ export function getSnapshotScript() {
     const isLoginWall = (hasPasswordInput && (hasLoginForm || isLoginUrl)) || (hasPasswordInput && /로그인|sign in|log in/i.test(bodyText.slice(0, 500)));
 
     const belowCount = interactiveList.filter((item) => item.inViewport === false).length;
+    const notes = [];
+    if (omittedVisible > 0) {
+      notes.push(omittedVisible + ' visible interactive elements were omitted from this observation.');
+    }
+    if (belowCount > 0) {
+      notes.push(belowCount + ' interactive elements are below the fold. Scroll to reach them.');
+    }
 
     function collectSiteToolNames() {
       const names = [];
@@ -410,7 +434,7 @@ export function getSnapshotScript() {
       visibleText,
       structureText,
       interactiveElements: interactiveList,
-      overflowNote: belowCount > 0 ? (belowCount + ' interactive elements are below the fold. Scroll to reach them.') : '',
+      overflowNote: notes.join('\n'),
       siteTools: collectSiteToolNames(),
       isLoginWall,
       crossOriginFrames,
