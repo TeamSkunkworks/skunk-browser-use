@@ -1029,6 +1029,12 @@ export class CdpController {
           this.pendingDialog = params || { type: 'alert', message: '' };
           return;
         }
+        if (method === 'Page.javascriptDialogClosed') {
+          this.pendingDialog = null;
+          this.cachedFingerprint = '';
+          this.cachedSnapshot = null;
+          return;
+        }
         if (method === 'Runtime.consoleAPICalled') {
           const args = params?.args || [];
           const text = args.map((arg) => (arg?.value != null ? String(arg.value) : (arg?.description || ''))).join(' ');

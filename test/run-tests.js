@@ -1924,6 +1924,43 @@ async function testInstantScrollBeforeClick() {
   assert.strictEqual(foundEl._scroll.block, 'center');
   console.log('✓ Smooth-scroll pages click the ref center after an instant scroll.');
 }
+async function testDialogClosedClearsPending() {
+  console.log('\n[TEST] A dialog the user closes no longer blocks the run...');
+  const previous = globalThis.chrome;
+  let listener = null;
+  globalThis.chrome = {
+    runtime: { lastError: null },
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: (_target, _method, _params, cb) => cb({}),
+      onEvent: {
+        addListener(fn) { listener = fn; },
+        removeListener() { listener = null; },
+      },
+    },
+  };
+  try {
+    const cdp = new CdpController();
+    await cdp.beginSession(4);
+    assert.ok(listener, 'dialog events must be observed');
+    listener({ tabId: 4 }, 'Page.javascriptDialogOpening', { type: 'confirm', message: 'Leave?' });
+    cdp.cachedSnapshot = { stale: true };
+    cdp.cachedFingerprint = 'stale';
+    assert.strictEqual(cdp.pendingDialog.message, 'Leave?');
+    listener({ tabId: 9 }, 'Page.javascriptDialogClosed', {});
+    assert.strictEqual(cdp.pendingDialog.message, 'Leave?', 'another tab must not clear this dialog');
+    listener({ tabId: 4 }, 'Page.javascriptDialogClosed', { result: false });
+    assert.strictEqual(cdp.pendingDialog, null);
+    assert.strictEqual(cdp.cachedSnapshot, null);
+    assert.strictEqual(cdp.cachedFingerprint, '');
+    await cdp.endSession();
+  } finally {
+    globalThis.chrome = previous;
+  }
+  console.log('✓ A user-closed dialog clears pending state and the snapshot cache.');
+}
+
 
 
 async function runAll() {
@@ -1944,6 +1981,7 @@ async function runAll() {
   await testNestedRefCleanup();
   await testEmptyTypeClearsValue();
   await testInstantScrollBeforeClick();
+  await testDialogClosedClearsPending();
   testGifRecording();
   testFindPrefersInnerRef();
   await testReplyDoesNotHang();
