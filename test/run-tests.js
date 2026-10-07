@@ -730,6 +730,9 @@ function testExtractReasoning() {
   assert.strictEqual(extractReasoning(''), '');
   assert.strictEqual(extractReasoning('invalid json'), '');
   assert.strictEqual(extractReasoning('{ bad json'), '');
+  assert.strictEqual(extractReasoning('{ "unclosed": "string'), '');
+  assert.strictEqual(extractReasoning('{ trailing comma, }'), '');
+  assert.strictEqual(extractReasoning('{ "key": undefined }'), '');
 
   assert.strictEqual(extractReasoning('123'), '');
   assert.strictEqual(extractReasoning('"hello"'), '');
@@ -3294,7 +3297,7 @@ async function testOverlappingMessagesAreSerialized() {
   console.log('\n[TEST] Overlapping bridge messages are serialized per connection...');
   const port = 8797;
   const bridge = await startBridge(port);
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/?token=${bridge.token}`);
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/`, wsAuth(bridge.token));
   await new Promise((resolve) => ws.on('open', resolve));
   const serverWs = [...wss.clients].at(-1);
   const results = new Map();
