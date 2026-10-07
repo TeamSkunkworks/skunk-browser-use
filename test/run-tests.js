@@ -830,6 +830,53 @@ async function testReplyDoesNotHang() {
   }
   console.log('✓ Failed, timed out, and stopped runs resolve instead of hanging.');
 }
+async function testOverlappingConnectSettles() {
+  console.log('\n[TEST] Overlapping bridge connect calls share one result...');
+  const previous = globalThis.WebSocket;
+  const sockets = [];
+  class HeldSocket {
+    static OPEN = 1;
+    static CONNECTING = 0;
+    constructor() {
+      this.readyState = HeldSocket.CONNECTING;
+      this.sent = [];
+      sockets.push(this);
+    }
+    send(data) { this.sent.push(JSON.parse(data)); }
+    close() {
+      this.readyState = 3;
+      if (this.onclose) this.onclose({});
+    }
+  }
+  globalThis.WebSocket = HeldSocket;
+  try {
+    const client = new BridgeClient({ token: 't' });
+    const first = client.connect();
+    const second = client.connect();
+    assert.strictEqual(sockets.length, 1, 'a second connect must not replace the socket');
+    let firstSettled = false;
+    let secondSettled = false;
+    first.then(() => { firstSettled = true; }, () => { firstSettled = true; });
+    second.then(() => { secondSettled = true; }, () => { secondSettled = true; });
+    await Promise.resolve();
+    assert.strictEqual(firstSettled, false);
+    assert.strictEqual(secondSettled, false);
+    sockets[0].readyState = HeldSocket.OPEN;
+    sockets[0].onopen();
+    assert.strictEqual(await first, true);
+    assert.strictEqual(await second, true);
+
+    const again = new BridgeClient({ token: 't' });
+    const failed = again.connect();
+    const failedToo = again.connect();
+    sockets.at(-1).onerror();
+    await assert.rejects(failed, /브리지 서버 연결 실패/);
+    await assert.rejects(failedToo, /브리지 서버 연결 실패/);
+  } finally {
+    globalThis.WebSocket = previous;
+  }
+  console.log('✓ Both connect callers settle when the socket opens or fails.');
+}
 async function testIdlessBridgeErrorRejectsQuery() {
   console.log('\n[TEST] A bridge error without an id rejects the waiting query...');
   const socket = installFakeWebSocket();
@@ -2241,6 +2288,7 @@ async function runAll() {
   testGifRecording();
   testFindPrefersInnerRef();
   await testReplyDoesNotHang();
+  await testOverlappingConnectSettles();
   await testIdlessBridgeErrorRejectsQuery();
   testGifObjectUrls();
 
