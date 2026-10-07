@@ -2369,16 +2369,37 @@ async function testShortcutWritesDoNotClobber() {
   console.log('✓ A delete, a save, and an execution mark all survive when they overlap.');
 }
 
-function testComposingHangulKeepsSlashQuery() {
-  console.log('\n[TEST] Composing Hangul keeps the slash popup open...');
+function testSlashQuery() {
+  console.log('\n[TEST] slashQuery parsing and cursor positioning...');
+  // 1. Basic slash queries
   assert.strictEqual(slashQuery('/news', 5), '/news');
+  assert.strictEqual(slashQuery('/news'), '/news');
+  assert.strictEqual(slashQuery('/test_123-abc'), '/test_123-abc');
+
+  // 2. Korean and Hangul Jamo (composing)
   assert.strictEqual(slashQuery('/뉴스', 3), '/뉴스');
   assert.strictEqual(slashQuery('/ㄴ', 2), '/ㄴ');
   assert.strictEqual(slashQuery('/ㄱㅏ', 3), '/ㄱㅏ');
   assert.strictEqual(slashQuery('할 일 /ㅇ', 6), '/ㅇ');
-  assert.strictEqual(slashQuery('/news!', 6), null);
-  assert.strictEqual(slashQuery('price/item', 10), null);
-  console.log('✓ A slash token stays open while Hangul is composing.');
+  assert.strictEqual(slashQuery('/테스트_1'), '/테스트_1');
+
+  // 3. Cursor positioning
+  assert.strictEqual(slashQuery('/news extra', 5), '/news');
+  assert.strictEqual(slashQuery('hello /news world', 11), '/news');
+  assert.strictEqual(slashQuery('hello /news world', 12), null); // Cursor after space
+  assert.strictEqual(slashQuery('hello /news', 6), null); // Cursor right before slash
+  assert.strictEqual(slashQuery('/news', 0), null); // Cursor before slash at start
+
+  // 4. Null / Invalid inputs & edge cases
+  assert.strictEqual(slashQuery(''), null);
+  assert.strictEqual(slashQuery(null), null);
+  assert.strictEqual(slashQuery(undefined), null);
+  assert.strictEqual(slashQuery('/news!'), null);
+  assert.strictEqual(slashQuery('price/item'), null); // No preceding space
+  assert.strictEqual(slashQuery(' /'), '/');
+  assert.strictEqual(slashQuery('/'), '/');
+
+  console.log('✓ slashQuery parsing, cursor positions, and Hangul composing verified.');
 }
 
 function testHeaderFollowsRunTab() {
@@ -3322,7 +3343,7 @@ async function runAll() {
   await testInstantScrollBeforeClick();
   await testSubmitReentryIsRejected();
   await testShortcutWritesDoNotClobber();
-  testComposingHangulKeepsSlashQuery();
+  testSlashQuery();
   testHeaderFollowsRunTab();
   await testBridgeShutdownClosesSessions();
   await testUnrecoverableQueryErrorClosesSession();
