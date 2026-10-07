@@ -2744,6 +2744,32 @@ async function testInstantScrollBeforeClick() {
   assert.strictEqual(target._scroll.behavior, 'instant');
   assert.strictEqual(target._scroll.block, 'center');
 
+  const ancestor = { contains(node) { return node === target; } };
+  const ancestorDoc = {
+    querySelector(sel) { return String(sel).includes('4') ? target : null; },
+    querySelectorAll() { return []; },
+    elementFromPoint() { return ancestor; },
+  };
+  target.ownerDocument = ancestorDoc;
+  const underAncestor = new Function('document', 'window', `return ${buildResolveAndClickScript(4, 'button', 'Price')}`)(ancestorDoc, {});
+  assert.strictEqual(underAncestor.ok, false, 'a pointer-top ancestor must not count as a hit');
+  assert.strictEqual(underAncestor.reason, 'covered');
+  target.ownerDocument = doc;
+
+  const namedOnly = {
+    ...target,
+    getAttribute(name) { return name === 'aria-label' ? 'Price' : null; },
+  };
+  const fallbackDoc = {
+    querySelector() { return null; },
+    querySelectorAll() { return [namedOnly]; },
+    elementFromPoint() { return namedOnly; },
+  };
+  namedOnly.ownerDocument = fallbackDoc;
+  const missing = new Function('document', 'window', `return ${buildResolveAndClickScript(99, 'button', 'Price')}`)(fallbackDoc, {});
+  assert.strictEqual(missing.ok, false, 'a missing ref must not fall back to a name match');
+  assert.strictEqual(missing.reason, 'not_found');
+
   const clickTarget = pointed(1, { x: 40, y: 60, width: 10, height: 10 });
   const clickDoc = {
     querySelector(sel) { return String(sel).includes('1') ? clickTarget : null; },

@@ -91,12 +91,8 @@ export function buildClickScript(ref) {
  */
 export function buildResolveAndClickScript(ref, role, name) {
   const cleanRef = sanitizeRef(ref);
-  const roleJson = JSON.stringify(role || '');
-  const nameJson = JSON.stringify(String(name || '').slice(0, 80));
   return `(() => {
     ${findRefSource(cleanRef)}
-    const wantedRole = ${roleJson};
-    const wantedName = ${nameJson};
     function highlight(el) {
       const origOutline = el.style.outline;
       el.style.outline = '3px solid #8b5cf6';
@@ -107,18 +103,6 @@ export function buildResolveAndClickScript(ref, role, name) {
       }, 700);
     }
     let el = findRef();
-    if (!el && wantedName) {
-      const needle = wantedName.trim().toLowerCase();
-      const nodes = document.querySelectorAll('button, a, input, textarea, select, [role]');
-      for (const node of nodes) {
-        const role = (node.getAttribute('role') || node.tagName || '').toLowerCase();
-        const label = ((node.getAttribute('aria-label') || '') + ' ' + (node.innerText || node.textContent || node.value || '')).trim().toLowerCase();
-        if (needle && label.includes(needle) && (!wantedRole || role.includes(String(wantedRole).toLowerCase()) || !node.getAttribute('role'))) {
-          el = node;
-          break;
-        }
-      }
-    }
     if (!el) return { ok: false, reason: 'not_found' };
     try { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); } catch (e) {}
     highlight(el);
@@ -147,7 +131,6 @@ export function buildResolveAndClickScript(ref, role, name) {
       if (!top || !el) return false;
       if (top === el) return true;
       if (typeof el.contains === 'function' && el.contains(top)) return true;
-      if (typeof top.contains === 'function' && top.contains(el)) return true;
       let node = top;
       for (let i = 0; node && i < 24; i++) {
         if (node === el) return true;
