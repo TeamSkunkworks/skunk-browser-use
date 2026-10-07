@@ -57,7 +57,6 @@ async function checkSchedules() {
   try {
     const dueList = await scheduler.checkDueSchedules(new Date());
     if (dueList.length === 0) return;
-    console.log('[Background] Due scheduled tasks found:', dueList.map((item) => item.command));
     for (const item of dueList) {
       const accepted = await dispatcher.dispatch(item);
       if (accepted) {
