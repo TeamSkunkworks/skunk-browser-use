@@ -813,7 +813,7 @@ async function renderShortcutsList() {
       if (item.schedule.type === 'daily') schedDesc = `매일 ${item.schedule.time}`;
       else if (item.schedule.type === 'weekly') {
         const days = ['일', '월', '화', '수', '목', '금', '토'];
-        schedDesc = `매주 ${days[item.schedule.dayOfWeek || 1]}요일 ${item.schedule.time}`;
+        schedDesc = `매주 ${days[item.schedule.dayOfWeek ?? 1]}요일 ${item.schedule.time}`;
       } else if (item.schedule.type === 'monthly') {
         schedDesc = `매월 ${item.schedule.dayOfMonth || 1}일 ${item.schedule.time}`;
       }
