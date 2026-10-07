@@ -407,15 +407,24 @@ export class AgentLoop {
     };
   }
 
-  recordSuccess(snapshot, action, modelReason, signature, outcome) {
-    const actionType = action.action?.toLowerCase();
+  pushHistory(snapshot, action, { reason, status, signature }) {
+    const actionType = action?.action?.toLowerCase();
     this.rememberAction(action);
     this.history.push({
       step: this.currentStep,
       action: actionType,
-      ref: action.ref,
-      text: action.text,
-      url: snapshot.url,
+      ref: action?.ref,
+      text: action?.text,
+      url: snapshot?.url,
+      reason,
+      status,
+      signature,
+    });
+    return actionType;
+  }
+
+  recordSuccess(snapshot, action, modelReason, signature, outcome) {
+    const actionType = this.pushHistory(snapshot, action, {
       reason: [action.reason, outcome?.detail].filter(Boolean).join(' | '),
       status: 'success',
       signature,
@@ -432,14 +441,7 @@ export class AgentLoop {
   }
 
   recordFailure(snapshot, action, reason, signature) {
-    const actionType = action.action?.toLowerCase();
-    this.rememberAction(action);
-    this.history.push({
-      step: this.currentStep,
-      action: actionType,
-      ref: action.ref,
-      text: action.text,
-      url: snapshot.url,
+    const actionType = this.pushHistory(snapshot, action, {
       reason: `실행 실패: ${reason}`,
       status: 'failed',
       signature,
