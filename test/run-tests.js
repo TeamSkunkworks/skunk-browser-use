@@ -1,11 +1,12 @@
 import assert from 'assert';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import WebSocket from 'ws';
 
 import { startBridge, getOrCreateSharedToken } from '../bridge/server.js';
-import { checkAgyStatus, extractAndValidateAction, buildPrompt, buildObservation, buildSessionPreamble, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent } from '../bridge/agy-client.js';
+import { checkAgyStatus, extractAndValidateAction, buildPrompt, buildObservation, buildSessionPreamble, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
 import { DomainManager } from '../extension/agent/domain-manager.js';
 import { BoundaryGuard, elementAtPoint } from '../extension/agent/boundary-guard.js';
 import { buildClickScript, buildFocusAndSelectScript, buildHoverScript, buildScrollScript, buildScrollRefScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, summarizeAxTree, flattenFrameTree, networkIsQuiet, shouldReadChildFrame, redactNetUrl, isAbsolutePath, PAGE_FINGERPRINT_SCRIPT, CdpController } from '../extension/agent/cdp-controller.js';
@@ -2083,6 +2084,49 @@ async function testExternalDebuggerDetach() {
   }
   console.log('✓ An external debugger detach clears the session so the next step can attach.');
 }
+async function testWindowsCmdShimSpawn() {
+  console.log('\n[TEST] A Windows agy.cmd shim spawns without a raw shell...');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cmd-'));
+  const shim = path.join(dir, 'agy.cmd');
+  const script = path.join(dir, 'echo-args.js');
+  fs.writeFileSync(script, 'process.stdout.write(JSON.stringify(process.argv.slice(2)));\n');
+  fs.writeFileSync(shim, `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`);
+  try {
+    const found = findAgyPath({
+      PATH: dir,
+      LOCALAPPDATA: path.join(dir, 'missing-local'),
+      AGY_PATH: '',
+    });
+    assert.strictEqual(found, shim);
+    const exe = agyLaunch(path.join(dir, 'agy.exe'), ['models'], 'win32');
+    assert.strictEqual(exe.shell, false);
+    assert.strictEqual(exe.command, path.join(dir, 'agy.exe'));
+    assert.deepStrictEqual(exe.args, ['models']);
+    const prompt = 'hello & echo PWNED %PATH%';
+    const spec = agyLaunch(shim, ['-p', prompt], 'win32');
+    assert.strictEqual(spec.shell, false);
+    assert.ok(String(spec.command).toLowerCase().endsWith('cmd.exe'));
+    assert.deepStrictEqual(spec.args.slice(0, 3), ['/d', '/s', '/c']);
+    assert.strictEqual(spec.args.length, 4);
+    assert.ok(spec.args[3].includes('%AGY_PCT%PATH%AGY_PCT%'));
+    assert.strictEqual(spec.windowsVerbatimArguments, true);
+    const output = await new Promise((resolve, reject) => {
+      const child = spawnAgy(shim, ['-p', prompt], { windowsHide: true });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (chunk) => { stdout += chunk.toString(); });
+      child.stderr.on('data', (chunk) => { stderr += chunk.toString(); });
+      child.on('error', reject);
+      child.on('close', () => resolve(stdout || stderr));
+    });
+    const received = JSON.parse(output);
+    assert.deepStrictEqual(received, ['-p', prompt]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  console.log('✓ agy.cmd is found on PATH and the prompt is not a raw shell command.');
+}
+
 
 
 
@@ -2105,6 +2149,7 @@ async function runAll() {
   await testNestedRefCleanup();
   await testEmptyTypeClearsValue();
   await testInstantScrollBeforeClick();
+  await testWindowsCmdShimSpawn();
   await testDialogClosedClearsPending();
   await testShadowClickNotCovered();
   await testExternalDebuggerDetach();
