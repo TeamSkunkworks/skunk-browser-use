@@ -306,80 +306,6 @@ export function getSnapshotScript() {
       };
     }
 
-    const seen = new Set();
-    const visibleBucket = [];
-    const belowBucket = [];
-    const crossOriginFrames = [];
-    let omittedVisible = 0;
-
-    function consider(el, offsetX, offsetY) {
-      if (!el || el.nodeType !== 1 || seen.has(el)) return;
-      seen.add(el);
-      let rect;
-      try {
-        const raw = el.getBoundingClientRect();
-        const rawTop = raw.top != null ? raw.top : (raw.y || 0);
-        const rawLeft = raw.left != null ? raw.left : (raw.x || 0);
-        rect = {
-          x: (raw.x || 0) + offsetX,
-          y: (raw.y || 0) + offsetY,
-          width: raw.width,
-          height: raw.height,
-          top: rawTop + offsetY,
-          left: rawLeft + offsetX,
-          bottom: (raw.bottom != null ? raw.bottom : rawTop + (raw.height || 0)) + offsetY,
-          right: (raw.right != null ? raw.right : rawLeft + (raw.width || 0)) + offsetX,
-        };
-      } catch (e) {
-        return;
-      }
-      if (!isLaidOut(el, rect)) {
-        if (el.shadowRoot) walkRoot(el.shadowRoot, offsetX, offsetY);
-        return;
-      }
-      const inViewport = isInViewport(rect);
-      if (inViewport && visibleBucket.length < MAX_VISIBLE) {
-        visibleBucket.push(describe(el, rect, true));
-      } else if (!inViewport && belowBucket.length < MAX_BELOW) {
-        belowBucket.push(describe(el, rect, false));
-      } else if (inViewport) {
-        omittedVisible += 1;
-      }
-      if (el.shadowRoot) walkRoot(el.shadowRoot, offsetX, offsetY);
-    }
-
-    function walkRoot(root, offsetX, offsetY) {
-      if (!root || typeof root.querySelectorAll !== 'function') return;
-      let nodes = [];
-      try {
-        nodes = Array.from(root.querySelectorAll(interactiveQuery));
-      } catch (e) {
-        nodes = [];
-      }
-      for (const el of nodes) {
-        consider(el, offsetX || 0, offsetY || 0);
-      }
-      let frames = [];
-      try {
-        frames = Array.from(root.querySelectorAll('iframe'));
-      } catch (e) {
-        frames = [];
-      }
-      for (const frame of frames) {
-        if (!frame || String(frame.tagName || '').toUpperCase() !== 'IFRAME') continue;
-        try {
-          if (frame.contentDocument) {
-            const fr = frame.getBoundingClientRect();
-            walkRoot(frame.contentDocument, (offsetX || 0) + fr.x, (offsetY || 0) + fr.y);
-          } else {
-            crossOriginFrames.push(frameLabel(frame));
-          }
-        } catch (e) {
-          crossOriginFrames.push(frameLabel(frame));
-        }
-      }
-    }
-
     function frameLabel(frame) {
       try {
         if (frame && frame.src) return String(frame.src);
@@ -391,9 +317,90 @@ export function getSnapshotScript() {
       return 'cross-origin-frame';
     }
 
-    walkRoot(document, 0, 0);
+    function collectInteractiveElements() {
+      const seen = new Set();
+      const visibleBucket = [];
+      const belowBucket = [];
+      const crossOriginFrames = [];
+      let omittedVisible = 0;
 
-    const roots = [];
+      function consider(el, offsetX, offsetY) {
+        if (!el || el.nodeType !== 1 || seen.has(el)) return;
+        seen.add(el);
+        let rect;
+        try {
+          const raw = el.getBoundingClientRect();
+          const rawTop = raw.top != null ? raw.top : (raw.y || 0);
+          const rawLeft = raw.left != null ? raw.left : (raw.x || 0);
+          rect = {
+            x: (raw.x || 0) + offsetX,
+            y: (raw.y || 0) + offsetY,
+            width: raw.width,
+            height: raw.height,
+            top: rawTop + offsetY,
+            left: rawLeft + offsetX,
+            bottom: (raw.bottom != null ? raw.bottom : rawTop + (raw.height || 0)) + offsetY,
+            right: (raw.right != null ? raw.right : rawLeft + (raw.width || 0)) + offsetX,
+          };
+        } catch (e) {
+          return;
+        }
+        if (!isLaidOut(el, rect)) {
+          if (el.shadowRoot) walkRoot(el.shadowRoot, offsetX, offsetY);
+          return;
+        }
+        const inViewport = isInViewport(rect);
+        if (inViewport && visibleBucket.length < MAX_VISIBLE) {
+          visibleBucket.push(describe(el, rect, true));
+        } else if (!inViewport && belowBucket.length < MAX_BELOW) {
+          belowBucket.push(describe(el, rect, false));
+        } else if (inViewport) {
+          omittedVisible += 1;
+        }
+        if (el.shadowRoot) walkRoot(el.shadowRoot, offsetX, offsetY);
+      }
+
+      function walkRoot(root, offsetX, offsetY) {
+        if (!root || typeof root.querySelectorAll !== 'function') return;
+        let nodes = [];
+        try {
+          nodes = Array.from(root.querySelectorAll(interactiveQuery));
+        } catch (e) {
+          nodes = [];
+        }
+        for (const el of nodes) {
+          consider(el, offsetX || 0, offsetY || 0);
+        }
+        let frames = [];
+        try {
+          frames = Array.from(root.querySelectorAll('iframe'));
+        } catch (e) {
+          frames = [];
+        }
+        for (const frame of frames) {
+          if (!frame || String(frame.tagName || '').toUpperCase() !== 'IFRAME') continue;
+          try {
+            if (frame.contentDocument) {
+              const fr = frame.getBoundingClientRect();
+              walkRoot(frame.contentDocument, (offsetX || 0) + fr.x, (offsetY || 0) + fr.y);
+            } else {
+              crossOriginFrames.push(frameLabel(frame));
+            }
+          } catch (e) {
+            crossOriginFrames.push(frameLabel(frame));
+          }
+        }
+      }
+
+      walkRoot(document, 0, 0);
+
+      return {
+        collected: visibleBucket.concat(belowBucket),
+        crossOriginFrames,
+        omittedVisible,
+      };
+    }
+
     function clearAgyRefs(root, seen) {
       if (!root || seen.has(root) || typeof root.querySelectorAll !== 'function') return;
       seen.add(root);
@@ -413,9 +420,31 @@ export function getSnapshotScript() {
         } catch (e) {}
       }
     }
+
+    function renderedText(el) {
+      if (!el) return '';
+      const raw = typeof el.innerText === 'string' ? el.innerText : '';
+      return asText(raw.split('\n').map((line) => line.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n').slice(0, 4000));
+    }
+
+    function collectSiteToolNames() {
+      const names = [];
+      const bags = [];
+      try { if (document.modelContext) bags.push(document.modelContext); } catch (e) {}
+      try { if (typeof navigator !== 'undefined' && navigator.modelContext) bags.push(navigator.modelContext); } catch (e) {}
+      for (const ctx of bags) {
+        const list = ctx && Array.isArray(ctx.tools) ? ctx.tools : [];
+        for (const tool of list) {
+          const name = tool && tool.name ? String(tool.name) : '';
+          if (name && names.indexOf(name) === -1) names.push(name);
+        }
+      }
+      return names.slice(0, 12);
+    }
+
     clearAgyRefs(document, new Set());
 
-    const collected = visibleBucket.concat(belowBucket);
+    const { collected, crossOriginFrames, omittedVisible } = collectInteractiveElements();
     const interactiveList = [];
     let refCounter = 1;
     for (const item of collected) {
@@ -440,7 +469,6 @@ export function getSnapshotScript() {
         options: item.options,
         region: item.region || '',
       });
-      roots.push(item.el);
     }
 
     const structureText = interactiveList.map((item) => {
@@ -448,12 +476,6 @@ export function getSnapshotScript() {
       const name = (item.ariaLabel || item.text || item.placeholder || '').slice(0, 60);
       return where + ' ' + (item.role || item.tag) + ' "' + name + '"' + (item.region ? ' region=' + item.region : '');
     }).join('\n');
-
-    function renderedText(el) {
-      if (!el) return '';
-      const raw = typeof el.innerText === 'string' ? el.innerText : '';
-      return asText(raw.split('\n').map((line) => line.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n').slice(0, 4000));
-    }
 
     let preferred = '';
     try {
@@ -475,21 +497,6 @@ export function getSnapshotScript() {
     }
     if (belowCount > 0) {
       notes.push(belowCount + ' interactive elements are below the fold. Scroll to reach them.');
-    }
-
-    function collectSiteToolNames() {
-      const names = [];
-      const bags = [];
-      try { if (document.modelContext) bags.push(document.modelContext); } catch (e) {}
-      try { if (typeof navigator !== 'undefined' && navigator.modelContext) bags.push(navigator.modelContext); } catch (e) {}
-      for (const ctx of bags) {
-        const list = ctx && Array.isArray(ctx.tools) ? ctx.tools : [];
-        for (const tool of list) {
-          const name = tool && tool.name ? String(tool.name) : '';
-          if (name && names.indexOf(name) === -1) names.push(name);
-        }
-      }
-      return names.slice(0, 12);
     }
 
     return {
