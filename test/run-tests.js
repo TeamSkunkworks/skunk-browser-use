@@ -2199,6 +2199,86 @@ async function testSessionPathRemains() {
   assert.strictEqual(typeof client.extractAndValidateAction, 'function');
   console.log('✓ Queries still go through the persistent session, not a one-shot pty spawn.');
 }
+async function testSessionCloseWaitsForExitAndCleansTempDir() {
+  console.log('\n[TEST] Session close waits for exit and cleans temp directories...');
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-browser-test-'));
+  assert.ok(fs.existsSync(tempDir));
+  let exitWaited = false;
+  const exitCallbacks = [];
+  const mockProc = {
+    exitCode: null,
+    signalCode: null,
+    killed: false,
+    stdin: { end() {} },
+    kill() {
+      this.killed = true;
+      setTimeout(() => {
+        exitWaited = true;
+        this.exitCode = 0;
+        for (const cb of exitCallbacks) cb();
+      }, 50);
+    },
+    once(event, cb) {
+      if (event === 'exit' || event === 'close') {
+        exitCallbacks.push(cb);
+      }
+    },
+  };
+  const session = new AgySession({ goal: 'cleanup' });
+  session.dir = tempDir;
+  session.proc = mockProc;
+  await session.close();
+  assert.strictEqual(exitWaited, true);
+  assert.strictEqual(fs.existsSync(tempDir), false);
+  assert.strictEqual(session.dir, '');
+
+  const retryDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-browser-retry-'));
+  assert.ok(fs.existsSync(retryDir));
+  const origRmSync = fs.rmSync;
+  let failRm = true;
+  fs.rmSync = (target, opts) => {
+    if (failRm && typeof target === 'string' && target === retryDir) {
+      throw new Error('EBUSY: resource busy or locked');
+    }
+    return origRmSync(target, opts);
+  };
+  try {
+    const failingSession = new AgySession({ goal: 'retry' });
+    failingSession.dir = retryDir;
+    failingSession.proc = null;
+    await failingSession.close();
+    assert.ok(fs.existsSync(retryDir));
+    assert.strictEqual(failingSession.dir, retryDir);
+
+    failRm = false;
+    const nextSession = new AgySession({ goal: 'next' });
+    const dummyProc = {
+      stdout: { on() {} },
+      stderr: { on() {} },
+      on() {},
+    };
+    const origSpawn = nextSession.proc;
+    const nextSessionDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-browser-dummy-'));
+    nextSession.dir = nextSessionDir;
+    const client = await import('../bridge/agy-client.js');
+    const origSpawnAgy = client.spawnAgy;
+    try {
+      await nextSession.start();
+      if (nextSession.proc?.kill) try { nextSession.proc.kill(); } catch (_) {}
+    } catch (_) {}
+    assert.strictEqual(fs.existsSync(retryDir), false);
+    if (nextSession.dir && fs.existsSync(nextSession.dir)) {
+      origRmSync(nextSession.dir, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync = origRmSync;
+    if (fs.existsSync(retryDir)) {
+      try { origRmSync(retryDir, { recursive: true, force: true }); } catch (_) {}
+    }
+  }
+  console.log('✓ close() waits for exit and startup retries cleaning pending directories.');
+}
+
 
 async function testDialogClosedClearsPending() {
   console.log('\n[TEST] A dialog the user closes no longer blocks the run...');
@@ -2474,6 +2554,7 @@ async function runAll() {
   testHeaderFollowsRunTab();
   await testBridgeShutdownClosesSessions();
   await testSessionPathRemains();
+  await testSessionCloseWaitsForExitAndCleansTempDir();
   await testWindowsCmdShimSpawn();
   await testDialogClosedClearsPending();
   await testShadowClickNotCovered();

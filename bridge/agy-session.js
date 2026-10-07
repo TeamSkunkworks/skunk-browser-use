@@ -13,6 +13,43 @@ import {
   spawnAgy,
 } from './agy-client.js';
 
+const pendingTempDirs = new Set();
+
+function cleanupDir(dirPath) {
+  if (!dirPath) return false;
+  try {
+    fs.rmSync(dirPath, { recursive: true, force: true });
+    pendingTempDirs.delete(dirPath);
+    return true;
+  } catch (_) {
+    pendingTempDirs.add(dirPath);
+    return false;
+  }
+}
+
+function cleanupStaleDirs() {
+  for (const dirPath of Array.from(pendingTempDirs)) {
+    cleanupDir(dirPath);
+  }
+  try {
+    const tmpRoot = os.tmpdir();
+    const entries = fs.readdirSync(tmpRoot);
+    for (const entry of entries) {
+      if (entry.startsWith('agy-browser-')) {
+        cleanupDir(path.join(tmpRoot, entry));
+      }
+    }
+  } catch (_) {}
+}
+
+process.once('exit', () => {
+  for (const dirPath of Array.from(pendingTempDirs)) {
+    try {
+      fs.rmSync(dirPath, { recursive: true, force: true });
+    } catch (_) {}
+  }
+});
+
 /**
  * One agy process for a browser run. The working directory is an empty temp
  * folder so the model cannot see the repository. Screenshots stay in the panel;
@@ -53,6 +90,7 @@ export class AgySession {
   }
 
   async start() {
+    cleanupStaleDirs();
     this.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-browser-'));
     this.dead = false;
     this.buffer = '';
@@ -193,10 +231,26 @@ export class AgySession {
     if (proc) {
       try { proc.stdin?.end(); } catch (_) {}
       try { proc.kill(); } catch (_) {}
+      if (typeof proc.once === 'function') {
+        await new Promise((resolve) => {
+          if (proc.exitCode !== null || (proc.killed && proc.signalCode !== null)) {
+            resolve();
+            return;
+          }
+          const timer = setTimeout(resolve, 3000);
+          const onDone = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+          proc.once('exit', onDone);
+          proc.once('close', onDone);
+        });
+      }
     }
     if (this.dir) {
-      try { fs.rmSync(this.dir, { recursive: true, force: true }); } catch (_) {}
-      this.dir = '';
+      if (cleanupDir(this.dir)) {
+        this.dir = '';
+      }
     }
   }
 }
