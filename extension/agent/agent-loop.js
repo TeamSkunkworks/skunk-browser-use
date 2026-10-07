@@ -483,6 +483,7 @@ export class AgentLoop {
       step: this.currentStep,
       action: actionType,
       ref: action.ref,
+      text: action.text,
       url: snapshot.url,
       reason: `실행 실패: ${reason}`,
       status: 'failed',
