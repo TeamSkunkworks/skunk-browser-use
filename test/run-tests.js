@@ -1215,6 +1215,34 @@ async function testOverlappingConnectSettles() {
   }
   console.log('✓ Both connect callers settle when the socket opens or fails.');
 }
+function testBuildSessionPreambleUnit() {
+  console.log('\n[TEST] buildSessionPreamble formats goal and thread context...');
+  const basicPreamble = buildSessionPreamble({ goal: 'Search for shoes' });
+  assert.ok(basicPreamble.includes('Goal: "Search for shoes"'));
+  assert.ok(basicPreamble.includes('You are a browser automation agent controlling Chrome via a side panel.'));
+  assert.ok(!basicPreamble.includes('Previous turns in this conversation:'));
+
+  const emptyContextPreamble = buildSessionPreamble({ goal: 'Test', threadContext: [] });
+  assert.ok(!emptyContextPreamble.includes('Previous turns in this conversation:'));
+
+  const preambleWithContext = buildSessionPreamble({
+    goal: 'Summarize news',
+    threadContext: [
+      { goal: 'Turn 1', result: 'Result 1' },
+      { goal: 'Turn 2' },
+      { goal: 'Turn 3', result: 'Result 3' },
+      { goal: 'Turn 4', result: 'Result 4' },
+      { goal: 'Turn 5', result: 'Result 5' },
+    ],
+  });
+  assert.ok(preambleWithContext.includes('Goal: "Summarize news"'));
+  assert.ok(preambleWithContext.includes('Previous turns in this conversation:'));
+  assert.ok(!preambleWithContext.includes('- User: Turn 1'));
+  assert.ok(preambleWithContext.includes('- User: Turn 2\n  Result: '));
+  assert.ok(preambleWithContext.includes('- User: Turn 5\n  Result: Result 5'));
+  console.log('✓ buildSessionPreamble unit tests passed.');
+}
+
 async function testIdlessBridgeErrorRejectsQuery() {
   console.log('\n[TEST] A bridge error without an id rejects the waiting query...');
   const socket = installFakeWebSocket();
@@ -3845,6 +3873,7 @@ async function runAll() {
   await testOverlappingConnectSettles();
   await testIdlessBridgeErrorRejectsQuery();
   testGifObjectUrls();
+  testBuildSessionPreambleUnit();
   await testScheduledRunStartsBeforeMark();
   await testScheduledRunRefusalDoesNotAdvanceLastRunKey();
   await testScheduledRunOnlyExecutedOnceWithMultiplePanels();

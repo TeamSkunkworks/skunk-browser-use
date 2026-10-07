@@ -41,6 +41,27 @@ async function runTests() {
     extractAndValidateAction(JSON.stringify({ action: 'launch_missile' }));
   }, /not allowed/);
 
+  // Test buildSessionPreamble
+  const basicPreamble = buildSessionPreamble({ goal: 'Search for shoes' });
+  assert.ok(basicPreamble.includes('Goal: "Search for shoes"'));
+  assert.ok(!basicPreamble.includes('Previous turns in this conversation:'));
+
+  const preambleWithContext = buildSessionPreamble({
+    goal: 'Summarize news',
+    threadContext: [
+      { goal: 'Turn 1', result: 'Result 1' },
+      { goal: 'Turn 2' },
+      { goal: 'Turn 3', result: 'Result 3' },
+      { goal: 'Turn 4', result: 'Result 4' },
+      { goal: 'Turn 5', result: 'Result 5' },
+    ],
+  });
+  assert.ok(preambleWithContext.includes('Goal: "Summarize news"'));
+  assert.ok(preambleWithContext.includes('Previous turns in this conversation:'));
+  assert.ok(!preambleWithContext.includes('- User: Turn 1'));
+  assert.ok(preambleWithContext.includes('- User: Turn 2\n  Result: '));
+  assert.ok(preambleWithContext.includes('- User: Turn 5\n  Result: Result 5'));
+
   // Multiple actions in array
   assert.throws(() => {
     extractAndValidateAction(JSON.stringify([{ action: 'click' }, { action: 'type' }]));
