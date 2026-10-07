@@ -55,9 +55,13 @@ export class BridgeClient {
       else rejectConnect(value);
     };
 
-    const url = `ws://${this.host}:${this.port}/?token=${encodeURIComponent(this.token)}`;
+    const url = `ws://${this.host}:${this.port}/`;
+    const encodedToken = btoa(String.fromCharCode(...new TextEncoder().encode(this.token)))
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '');
     try {
-      this.ws = new WebSocket(url);
+      this.ws = new WebSocket(url, ['agy-bridge', `agy-auth.${encodedToken}`]);
     } catch (err) {
       finish(false, new Error('WebSocket 생성 실패: ' + err.message));
       return promise;

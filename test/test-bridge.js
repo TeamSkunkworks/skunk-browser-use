@@ -1,8 +1,8 @@
 import assert from 'assert';
 import WebSocket from 'ws';
-import { startBridge, getOrCreateSharedToken } from '../bridge/server.js';
-import { checkAgyStatus, extractAndValidateAction, parseStreamLine } from '../bridge/agy-client.js';
-import { ensureMockAgy } from './test-helpers.js';
+import { startBridge, getOrCreateSharedToken, DEFAULT_EXTENSION_ID, tokensMatch, maskToken } from '../bridge/server.js';
+import { checkAgyStatus, extractAndValidateAction, parseStreamLine, buildSessionPreamble } from '../bridge/agy-client.js';
+import { ensureMockAgy, wsAuth } from './test-helpers.js';
 
 async function runTests() {
   ensureMockAgy();
@@ -98,7 +98,7 @@ async function runTests() {
 
   // Test 3a: Connection rejected with wrong token in URL
   await new Promise((resolve) => {
-    const badWs = new WebSocket(`ws://127.0.0.1:${testPort}/?token=wrong-token`);
+    const badWs = new WebSocket(`ws://127.0.0.1:${testPort}/`, wsAuth('wrong-token'));
     badWs.on('error', () => {
       // Expected error on 401 upgrade reject
       resolve();
@@ -109,11 +109,40 @@ async function runTests() {
   });
 
   // Test 3b: Connection accepted with valid token in URL
-  const ws = new WebSocket(`ws://127.0.0.1:${testPort}/?token=${token}`);
+  const ws = new WebSocket(`ws://127.0.0.1:${testPort}/`, wsAuth(token));
   await new Promise((resolve, reject) => {
     ws.on('open', resolve);
     ws.on('error', reject);
   });
+
+  console.log('[Test 3g] /token origin policy & token hygiene...');
+  const fetchToken = (origin) => fetch(`http://127.0.0.1:${testPort}/token`, origin === undefined ? {} : { headers: { Origin: origin } });
+  assert.strictEqual((await fetchToken()).status, 403);
+  assert.strictEqual((await fetchToken('chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')).status, 403);
+  assert.strictEqual((await fetchToken('https://evil.example')).status, 403);
+  const goodTokenRes = await fetchToken(`chrome-extension://${DEFAULT_EXTENSION_ID}`);
+  assert.strictEqual(goodTokenRes.status, 200);
+  assert.strictEqual((await goodTokenRes.json()).token, token);
+
+  assert.ok(tokensMatch(token));
+  assert.ok(!tokensMatch('wrong-token'));
+  assert.ok(!tokensMatch(''));
+  assert.ok(!tokensMatch(undefined));
+  assert.ok(!maskToken(token).includes(token));
+  assert.ok(maskToken(token).length < token.length);
+
+  await new Promise((resolve) => {
+    const queryWs = new WebSocket(`ws://127.0.0.1:${testPort}/?token=${token}`);
+    queryWs.on('error', resolve);
+    queryWs.on('open', () => assert.fail('Query-string token must not authenticate'));
+  });
+
+  const headerWs = new WebSocket(`ws://127.0.0.1:${testPort}/`, { headers: { 'x-bridge-token': token } });
+  await new Promise((resolve, reject) => {
+    headerWs.on('open', resolve);
+    headerWs.on('error', reject);
+  });
+  headerWs.close();
 
   // Test 3c: Ping / Pong
   await new Promise((resolve, reject) => {
@@ -141,7 +170,7 @@ async function runTests() {
 
   // Test 3e: Concurrent query_action and stop
   console.log('[Test 3e] Concurrent query_action & stop...');
-  const concurrentWs = new WebSocket(`ws://127.0.0.1:${testPort}/?token=${token}`);
+  const concurrentWs = new WebSocket(`ws://127.0.0.1:${testPort}/`, wsAuth(token));
   await new Promise((resolve, reject) => {
     concurrentWs.on('open', resolve);
     concurrentWs.on('error', reject);

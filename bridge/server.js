@@ -43,6 +43,50 @@ export function getOrCreateSharedToken() {
 
 const SHARED_TOKEN = getOrCreateSharedToken();
 
+export const DEFAULT_EXTENSION_ID = 'nefibgmnajbbgfafiohbgiekcdfocaci';
+export const AUTH_SUBPROTOCOL = 'agy-bridge';
+export const AUTH_TOKEN_PREFIX = 'agy-auth.';
+
+export function getAllowedExtensionOrigins() {
+  const configured = (process.env.AGY_EXTENSION_ID || '')
+    .split(',')
+    .map((id) => id.trim())
+    .filter(Boolean);
+  const ids = configured.length ? configured : [DEFAULT_EXTENSION_ID];
+  return ids.map((id) => `chrome-extension://${id}`);
+}
+
+export function isAllowedExtensionOrigin(origin) {
+  if (!origin) return false;
+  return getAllowedExtensionOrigins().includes(origin);
+}
+
+export function tokensMatch(provided, expected = SHARED_TOKEN) {
+  if (typeof provided !== 'string' || typeof expected !== 'string' || !provided) return false;
+  const a = crypto.createHash('sha256').update(provided).digest();
+  const b = crypto.createHash('sha256').update(expected).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+export function maskToken(token) {
+  if (!token) return '(none)';
+  return `${String(token).slice(0, 4)}${'*'.repeat(8)}`;
+}
+
+export function extractWsToken(req) {
+  const header = req.headers['x-bridge-token'];
+  if (typeof header === 'string' && header) return header;
+  const protocols = String(req.headers['sec-websocket-protocol'] || '')
+    .split(',')
+    .map((p) => p.trim());
+  for (const proto of protocols) {
+    if (proto.startsWith(AUTH_TOKEN_PREFIX)) {
+      return Buffer.from(proto.slice(AUTH_TOKEN_PREFIX.length), 'base64url').toString('utf8');
+    }
+  }
+  return '';
+}
+
 // HTTP server for local status check and WebSocket upgrade
 const server = http.createServer((req, res) => {
   // Security: only localhost access
@@ -53,7 +97,7 @@ const server = http.createServer((req, res) => {
   }
 
   const origin = req.headers.origin || '';
-  if (origin.startsWith('chrome-extension://')) {
+  if (isAllowedExtensionOrigin(origin)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
   }
@@ -67,8 +111,7 @@ const server = http.createServer((req, res) => {
   }
 
   if (url.pathname === '/token') {
-    const tokenOrigin = req.headers.origin || '';
-    if (tokenOrigin && !tokenOrigin.startsWith('chrome-extension://')) {
+    if (!isAllowedExtensionOrigin(req.headers.origin || '')) {
       res.writeHead(403, { 'Content-Type': 'text/plain' });
       return res.end('Forbidden');
     }
@@ -95,7 +138,10 @@ const server = http.createServer((req, res) => {
 });
 
 // WebSocket Server
-export const wss = new WebSocketServer({ noServer: true });
+export const wss = new WebSocketServer({
+  noServer: true,
+  handleProtocols: (protocols) => (protocols.has(AUTH_SUBPROTOCOL) ? AUTH_SUBPROTOCOL : false),
+});
 
 const messageQueues = new WeakMap();
 
@@ -222,12 +268,9 @@ server.on('upgrade', (req, socket, head) => {
   }
 
   // Token authentication check
-  const url = new URL(req.url, `http://${req.headers.host || '127.0.0.1'}`);
-  const queryToken = url.searchParams.get('token');
-  const headerToken = req.headers['x-bridge-token'];
-  const providedToken = queryToken || headerToken;
+  const providedToken = extractWsToken(req);
 
-  if (!providedToken || providedToken !== SHARED_TOKEN) {
+  if (!tokensMatch(providedToken)) {
     socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
     socket.destroy();
     console.warn('[Bridge] Rejected WebSocket connection: missing or invalid token');
@@ -252,7 +295,7 @@ wss.on('connection', (ws, req) => {
     }
 
     if (msg.type === 'auth') {
-      if (msg.token === SHARED_TOKEN) {
+      if (tokensMatch(msg.token)) {
         ws.isAuthenticated = true;
         return ws.send(JSON.stringify({ type: 'auth_ok' }));
       }
@@ -361,7 +404,7 @@ export function startBridge(port = PORT, host = HOST) {
       console.log(`=================================================`);
       console.log(`agy-browser-use Bridge Server`);
       console.log(`Listening on: ws://${host}:${port}`);
-      console.log(`Shared Token: ${SHARED_TOKEN}`);
+      console.log(`Shared Token: ${maskToken(SHARED_TOKEN)} (full value in bridge/secret.token)`);
       console.log(`=================================================`);
       resolve({ server, port, host, token: SHARED_TOKEN });
     });
