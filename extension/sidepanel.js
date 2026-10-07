@@ -307,8 +307,7 @@ async function refreshActiveTab() {
 // ==========================================
 // Conversational Turns & Execution
 // ==========================================
-async function handleUserSubmit(promptText, options = {}) {
-  const goal = (promptText || promptInput.value || '').trim();
+async function validateSubmitPrerequisites(goal, options) {
   if (runActive || currentAgentLoop?.isRunning || !submitGate.tryEnter()) {
     if (goal && !options?.silentRefusal) {
       showSubmitRefusal(goal, '이미 작업이 진행 중입니다. 끝난 뒤 다시 보내거나 중지를 누르세요.', {
@@ -326,49 +325,55 @@ async function handleUserSubmit(promptText, options = {}) {
   }
   if (!agyState.installed || !agyState.loggedIn) {
     submitGate.leave();
-    if (!options?.silentRefusal) showSubmitRefusal(goal, 'agy CLI가 없거나 로그인되어 있지 않아 작업을 시작할 수 없습니다.', {
-      badge: '시작 안 됨',
-      title: '시작할 수 없음',
-    });
+    if (!options?.silentRefusal) {
+      showSubmitRefusal(goal, 'agy CLI가 없거나 로그인되어 있지 않아 작업을 시작할 수 없습니다.', {
+        badge: '시작 안 됨',
+        title: '시작할 수 없음',
+      });
+    }
     options?.onRefused?.('agy_not_ready');
     return false;
   }
-  runActive = true;
 
   await refreshActiveTab();
   if (!currentTab?.id) {
-    runActive = false;
     submitGate.leave();
-    if (!options?.silentRefusal) showSubmitRefusal(goal, '대상 탭을 찾을 수 없습니다.', {
-      badge: '시작 안 됨',
-      title: '시작할 수 없음',
-    });
+    if (!options?.silentRefusal) {
+      showSubmitRefusal(goal, '대상 탭을 찾을 수 없습니다.', {
+        badge: '시작 안 됨',
+        title: '시작할 수 없음',
+      });
+    }
     options?.onRefused?.('no_tab');
     return false;
   }
 
-  // Clear input
+  return true;
+}
+
+function prepareSubmitUI(goal, options) {
   promptInput.value = '';
   promptInput.style.height = 'auto';
   hideSlashPopup();
 
-  // Hide welcome hero
   if (welcomeHero) {
     welcomeHero.classList.add('hidden');
   }
 
-  // 1. Append User Message
   appendUserMessage(goal);
 
-  // 2. Create Assistant Turn
   const turn = createAssistantTurn();
   turn.goal = goal;
   currentTurnElements = turn;
-  // Toggle button to Stop
+
   btnSend.classList.add('hidden');
   btnStop.classList.remove('hidden');
   options?.onStarted?.();
 
+  return turn;
+}
+
+async function executeAgentTurn(goal, turn, options) {
   const selectedModel = drawerModelSelect?.value || 'default';
   const selectedEffort = drawerEffortSelect?.value || 'low';
   const priorTurns = threadTurns.slice(-4);
@@ -416,6 +421,16 @@ async function handleUserSubmit(promptText, options = {}) {
     await finishRunGif(turn);
     await refreshActiveTab();
   }
+}
+
+async function handleUserSubmit(promptText, options = {}) {
+  const goal = (promptText || promptInput.value || '').trim();
+  const valid = await validateSubmitPrerequisites(goal, options);
+  if (!valid) return false;
+
+  runActive = true;
+  const turn = prepareSubmitUI(goal, options);
+  await executeAgentTurn(goal, turn, options);
   return true;
 }
 
