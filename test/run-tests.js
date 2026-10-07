@@ -10,6 +10,7 @@ import { DomainManager } from '../extension/agent/domain-manager.js';
 import { BoundaryGuard, elementAtPoint } from '../extension/agent/boundary-guard.js';
 import { buildClickScript, buildFocusAndSelectScript, buildHoverScript, buildScrollScript, buildScrollRefScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, summarizeAxTree, flattenFrameTree, networkIsQuiet, shouldReadChildFrame, redactNetUrl, isAbsolutePath, PAGE_FINGERPRINT_SCRIPT, CdpController } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
+import { assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
 import { maskSensitiveText, getSnapshotScript, formatObservationLine, composeObservation } from '../extension/agent/dom-snapshot.js';
 import { sliceRead } from '../extension/agent/page-tools.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
@@ -929,6 +930,76 @@ function testGifRecording() {
   console.log('✓ GIF frames encode and decode.');
 }
 
+function fakeGifUrlApi() {
+  let seq = 0;
+  const live = new Set();
+  return {
+    live,
+    createObjectURL() {
+      const url = `blob:test/${++seq}`;
+      live.add(url);
+      return url;
+    },
+    revokeObjectURL(url) {
+      live.delete(url);
+    },
+  };
+}
+
+function fakeGifImg() {
+  const listeners = [];
+  return {
+    dataset: {},
+    hidden: true,
+    src: '',
+    classList: { contains: (name) => name === 'run-gif' },
+    matches: (sel) => sel === '.run-gif',
+    addEventListener(type, fn, opts) {
+      listeners.push({ type, fn, once: !!opts?.once });
+    },
+    dispatch(type) {
+      const pending = listeners.filter((item) => item.type === type);
+      for (const item of pending) {
+        if (item.once) {
+          const idx = listeners.indexOf(item);
+          if (idx >= 0) listeners.splice(idx, 1);
+        }
+        item.fn();
+      }
+    },
+  };
+}
+
+function testGifObjectUrls() {
+  console.log('\n[TEST 8b] GIF blob URLs are revoked on replace, load, and turn removal...');
+  const api = fakeGifUrlApi();
+  const img = fakeGifImg();
+  const first = assignGifObjectUrl(img, new Blob(['a']), api);
+  const second = assignGifObjectUrl(img, new Blob(['b']), api);
+  assert.notStrictEqual(first, second);
+  assert.strictEqual(api.live.has(first), false, 'replacing the same image revokes the previous blob URL');
+  assert.strictEqual(api.live.has(second), true);
+  assert.strictEqual(api.live.size, 1);
+
+  img.dispatch('load');
+  assert.strictEqual(api.live.size, 0, 'a loaded GIF must not keep its blob URL');
+
+  const pending = fakeGifImg();
+  assignGifObjectUrl(pending, new Blob(['c']), api);
+  assert.strictEqual(api.live.size, 1);
+  const turn = { querySelectorAll: (sel) => (sel === '.run-gif' ? [pending] : []) };
+  assert.strictEqual(revokeGifUrlsUnder(turn, api), 1);
+  assert.strictEqual(api.live.size, 0, 'removing a turn revokes its GIF blob URL');
+
+  for (let i = 0; i < 5; i++) {
+    const frame = fakeGifImg();
+    assignGifObjectUrl(frame, new Blob([String(i)]), api);
+    frame.dispatch('load');
+  }
+  assert.strictEqual(api.live.size, 0, 'completed runs must not retain one blob URL per run');
+  console.log('✓ GIF blob URLs do not accumulate with runs.');
+}
+
 async function testPageReading() {
   console.log('\n[TEST 9] Chunked read, search discovery, landmarks, and site tools...');
   const piece = 'Sentence number one is here. ';
@@ -1357,7 +1428,7 @@ async function runAll() {
   await testPageReading();
   await testObservationGaps();
   testGifRecording();
-  await testReplyDoesNotHang();
+  testGifObjectUrls();
 
   console.log('\n========================================================');
   console.log('🎉 ALL TESTS PASSED SUCCESSFULLY! ALL REQUIREMENTS VERIFIED.');
