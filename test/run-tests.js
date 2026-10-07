@@ -9,7 +9,7 @@ import { startBridge, getOrCreateSharedToken, closeAllSessions, rememberSession,
 import { checkAgyStatus, extractAndValidateAction, extractReasoning, buildPrompt, buildObservation, buildSessionPreamble, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
 import { DomainManager } from '../extension/agent/domain-manager.js';
 import { BoundaryGuard, elementAtPoint } from '../extension/agent/boundary-guard.js';
-import { buildClickScript, buildFocusAndSelectScript, buildHoverScript, buildScrollScript, buildScrollRefScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, summarizeAxTree, flattenFrameTree, networkIsQuiet, shouldReadChildFrame, redactNetUrl, isAbsolutePath, PAGE_FINGERPRINT_SCRIPT, CdpController } from '../extension/agent/cdp-controller.js';
+import { buildClickScript, buildFocusAndSelectScript, buildHoverScript, buildScrollScript, buildScrollRefScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, summarizeAxTree, flattenFrameTree, networkIsQuiet, shouldReadChildFrame, redactNetUrl, isAbsolutePath, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
 import { maskSensitiveText, getSnapshotScript, formatObservationLine, composeObservation } from '../extension/agent/dom-snapshot.js';
@@ -2307,6 +2307,48 @@ async function testNestedRefCleanup() {
   assert.strictEqual(max, 15);
   console.log('✓ One ref points at the current snapshot element, including shadow and iframe.');
 }
+async function testKeyEventsProduceCharEvents() {
+  console.log('\n[TEST] Enter and Space dispatch keyDown with text...');
+  assert.deepStrictEqual(keyDescriptor('Enter'), { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
+  assert.deepStrictEqual(keyDescriptor('space'), { key: ' ', code: 'Space', windowsVirtualKeyCode: 32, text: ' ' });
+  assert.deepStrictEqual(keyDescriptor('a'), { key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, text: 'a' });
+  assert.strictEqual(keyDescriptor('a', 2).text, undefined);
+  assert.strictEqual(keyDescriptor('Tab').text, undefined);
+
+  const calls = [];
+  const previous = globalThis.chrome;
+  globalThis.chrome = {
+    runtime: { lastError: null },
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand(target, method, params, cb) {
+        calls.push({ method, params });
+        cb({});
+      },
+      onEvent: { addListener() {}, removeListener() {} },
+    },
+  };
+  try {
+    const cdp = new CdpController();
+    await cdp.beginSession(31);
+    const start = calls.length;
+    await cdp.pressKey(31, { key: 'Enter' });
+    await cdp.pressKey(31, { key: 'Space' });
+    await cdp.pressKey(31, { key: 'Tab' });
+    const keys = calls.slice(start).filter((call) => call.method === 'Input.dispatchKeyEvent').map((call) => call.params);
+    assert.deepStrictEqual(keys.map((k) => [k.type, k.key, k.text]), [
+      ['keyDown', 'Enter', '\r'], ['keyUp', 'Enter', undefined],
+      ['keyDown', ' ', ' '], ['keyUp', ' ', undefined],
+      ['rawKeyDown', 'Tab', undefined], ['keyUp', 'Tab', undefined],
+    ]);
+    assert.strictEqual(keys[2].code, 'Space');
+    await cdp.endSession();
+  } finally {
+    globalThis.chrome = previous;
+  }
+  console.log('✓ Enter and Space dispatch keyDown with text.');
+}
 async function testEmptyTypeClearsValue() {
   console.log('\n[TEST] Empty type clears the field...');
   const calls = [];
@@ -3670,6 +3712,7 @@ async function runAll() {
   await testNamelessObservation();
   await testNestedRefCleanup();
   await testEmptyTypeClearsValue();
+  await testKeyEventsProduceCharEvents();
   await testInstantScrollBeforeClick();
   await testSubmitReentryIsRejected();
   await testShortcutWritesDoNotClobber();

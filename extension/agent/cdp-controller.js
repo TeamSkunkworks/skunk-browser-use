@@ -34,6 +34,55 @@ export function modifierBits(modifiers) {
   return mod;
 }
 
+const NAMED_KEYS = {
+  enter: { key: 'Enter', code: 'Enter', vk: 13, text: '\r' },
+  tab: { key: 'Tab', code: 'Tab', vk: 9 },
+  escape: { key: 'Escape', code: 'Escape', vk: 27 },
+  esc: { key: 'Escape', code: 'Escape', vk: 27 },
+  backspace: { key: 'Backspace', code: 'Backspace', vk: 8 },
+  arrowdown: { key: 'ArrowDown', code: 'ArrowDown', vk: 40 },
+  arrowup: { key: 'ArrowUp', code: 'ArrowUp', vk: 38 },
+  arrowleft: { key: 'ArrowLeft', code: 'ArrowLeft', vk: 37 },
+  arrowright: { key: 'ArrowRight', code: 'ArrowRight', vk: 39 },
+  pagedown: { key: 'PageDown', code: 'PageDown', vk: 34 },
+  pageup: { key: 'PageUp', code: 'PageUp', vk: 33 },
+  home: { key: 'Home', code: 'Home', vk: 36 },
+  end: { key: 'End', code: 'End', vk: 35 },
+  delete: { key: 'Delete', code: 'Delete', vk: 46 },
+  del: { key: 'Delete', code: 'Delete', vk: 46 },
+  space: { key: ' ', code: 'Space', vk: 32, text: ' ' },
+};
+
+export function keyDescriptor(name, modifiers = 0) {
+  const raw = String(name ?? '');
+  const named = NAMED_KEYS[raw.toLowerCase().trim()] || (raw === ' ' ? NAMED_KEYS.space : null);
+  const shortcut = (modifiers & (1 | 2 | 4)) !== 0;
+  if (named) {
+    return { key: named.key, code: named.code, windowsVirtualKeyCode: named.vk, text: shortcut ? undefined : named.text };
+  }
+  if (raw.length === 1) {
+    const upper = raw.toUpperCase();
+    let code = '';
+    let vk = 0;
+    if (/[a-z]/i.test(raw)) {
+      code = `Key${upper}`;
+      vk = upper.charCodeAt(0);
+    } else if (/[0-9]/.test(raw)) {
+      code = `Digit${raw}`;
+      vk = raw.charCodeAt(0);
+    }
+    return { key: raw, code, windowsVirtualKeyCode: vk, text: shortcut ? undefined : raw };
+  }
+  return { key: raw, code: raw, windowsVirtualKeyCode: 0, text: undefined };
+}
+
+export async function dispatchKeyPress(send, name, modifiers = 0) {
+  const { key, code, windowsVirtualKeyCode, text } = keyDescriptor(name, modifiers);
+  const base = { key, code, windowsVirtualKeyCode, modifiers };
+  await send({ ...base, type: text ? 'keyDown' : 'rawKeyDown', ...(text ? { text } : {}) });
+  await send({ ...base, type: 'keyUp' });
+}
+
 function findRefSource(refLiteral) {
   return `
     const sel = '[data-agy-ref="${refLiteral}"]';
@@ -1927,18 +1976,7 @@ export class CdpController {
       }
 
       if (press_enter) {
-        await this.sendCommand(scoped.target, 'Input.dispatchKeyEvent', {
-          type: 'rawKeyDown',
-          key: 'Enter',
-          code: 'Enter',
-          windowsVirtualKeyCode: 13,
-        });
-        await this.sendCommand(scoped.target, 'Input.dispatchKeyEvent', {
-          type: 'keyUp',
-          key: 'Enter',
-          code: 'Enter',
-          windowsVirtualKeyCode: 13,
-        });
+        await dispatchKeyPress((params) => this.sendCommand(scoped.target, 'Input.dispatchKeyEvent', params), 'Enter');
       }
       return { ok: true };
     });
@@ -1974,43 +2012,7 @@ export class CdpController {
 
   async pressKey(tabId, { key, modifiers }) {
     return this.withSession(tabId, async (target) => {
-      const normalizedKeyMap = {
-        enter: { key: 'Enter', vk: 13 },
-        tab: { key: 'Tab', vk: 9 },
-        escape: { key: 'Escape', vk: 27 },
-        esc: { key: 'Escape', vk: 27 },
-        backspace: { key: 'Backspace', vk: 8 },
-        arrowdown: { key: 'ArrowDown', vk: 40 },
-        arrowup: { key: 'ArrowUp', vk: 38 },
-        arrowleft: { key: 'ArrowLeft', vk: 37 },
-        arrowright: { key: 'ArrowRight', vk: 39 },
-        pagedown: { key: 'PageDown', vk: 34 },
-        pageup: { key: 'PageUp', vk: 33 },
-        home: { key: 'Home', vk: 36 },
-        end: { key: 'End', vk: 35 },
-        delete: { key: 'Delete', vk: 46 },
-        del: { key: 'Delete', vk: 46 },
-        space: { key: 'Space', vk: 32 },
-      };
-      const keyLower = String(key || '').toLowerCase().trim();
-      const lookup = normalizedKeyMap[keyLower];
-      const dispatchKey = lookup?.key || key;
-      const vkCode = lookup?.vk || 0;
-      const mod = modifierBits(modifiers);
-      await this.sendCommand(target, 'Input.dispatchKeyEvent', {
-        type: 'rawKeyDown',
-        key: dispatchKey,
-        code: dispatchKey,
-        windowsVirtualKeyCode: vkCode,
-        modifiers: mod,
-      });
-      await this.sendCommand(target, 'Input.dispatchKeyEvent', {
-        type: 'keyUp',
-        key: dispatchKey,
-        code: dispatchKey,
-        windowsVirtualKeyCode: vkCode,
-        modifiers: mod,
-      });
+      await dispatchKeyPress((params) => this.sendCommand(target, 'Input.dispatchKeyEvent', params), key, modifierBits(modifiers));
       return { ok: true };
     });
   }
