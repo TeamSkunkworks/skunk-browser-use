@@ -7,10 +7,19 @@
  */
 
 import { SchedulerManager } from './agent/scheduler.js';
+import { createScheduledDispatcher } from './scheduled-runner.js';
 
 const scheduler = new SchedulerManager();
 const ALARM_NAME = 'agy-schedule-check';
+const dispatcher = createScheduledDispatcher();
 
+if (chrome.runtime?.onConnect) {
+  chrome.runtime.onConnect.addListener((port) => {
+    if (port.name === 'agy-sidepanel') {
+      dispatcher.addPanel(port);
+    }
+  });
+}
 if (chrome.sidePanel?.setPanelBehavior) {
   chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch((err) => {
     console.warn('sidePanel.setPanelBehavior failed:', err.message);
@@ -39,19 +48,6 @@ if (chrome.alarms?.onAlarm) {
   });
 }
 
-function dispatchToPanel(item) {
-  return new Promise((resolve) => {
-    try {
-      chrome.runtime.sendMessage({ type: 'TRIGGER_SCHEDULED_RUN', shortcut: item }, (resp) => {
-        const err = chrome.runtime?.lastError;
-        if (err || !resp?.accepted) resolve(false);
-        else resolve(true);
-      });
-    } catch (_) {
-      resolve(false);
-    }
-  });
-}
 
 let scheduleCheckRunning = false;
 
@@ -63,7 +59,7 @@ async function checkSchedules() {
     if (dueList.length === 0) return;
     console.log('[Background] Due scheduled tasks found:', dueList.map((item) => item.command));
     for (const item of dueList) {
-      const accepted = await dispatchToPanel(item);
+      const accepted = await dispatcher.dispatch(item);
       if (accepted) {
         await scheduler.markExecuted(item.id, new Date());
       }

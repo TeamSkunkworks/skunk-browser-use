@@ -21,6 +21,7 @@ import { createSubmitGate } from '../extension/submit-gate.js';
 import { slashQuery } from '../extension/slash-query.js';
 import { headerTabId } from '../extension/header-tab.js';
 import { AgySession } from '../bridge/agy-session.js';
+import { createScheduledDispatcher, createScheduledRunner } from '../extension/scheduled-runner.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -2678,6 +2679,341 @@ async function testAbortedTurnWaiterDiscarded() {
   console.log('✓ Aborted turn cleans up waiter and discards late result cleanly.');
 }
 
+async function testScheduledRunStartsBeforeMark() {
+  console.log('\n[TEST] Scheduled run marks executed only after execution starts...');
+  const store = {};
+  const prevStorage = globalThis.chrome.storage.local;
+  globalThis.chrome.storage.local = {
+    async get(keys) {
+      const res = {};
+      for (const k of [].concat(keys)) {
+        if (k in store) res[k] = structuredClone(store[k]);
+      }
+      return res;
+    },
+    async set(items) {
+      for (const [k, v] of Object.entries(items)) store[k] = structuredClone(v);
+    },
+  };
+
+  try {
+    const scheduler = new SchedulerManager();
+    const saveDate = new Date(2026, 9, 8, 8, 0, 0);
+    const runDate = new Date(2026, 9, 8, 9, 0, 0);
+    await scheduler.saveShortcut({
+      id: 'sc_daily',
+      command: '/daily',
+      title: 'Daily Task',
+      prompt: 'Check news',
+      schedule: { enabled: true, type: 'daily', time: '09:00' },
+    }, saveDate);
+
+    let startedCalled = false;
+    let completedCalled = false;
+    let releaseRun;
+    const runGate = new Promise((resolve) => { releaseRun = resolve; });
+
+    const runner = createScheduledRunner({
+      submit: async (prompt, opts) => {
+        opts.onStarted();
+        startedCalled = true;
+        await runGate;
+        completedCalled = true;
+        return true;
+      },
+    });
+
+    const shortcut = (await scheduler.checkDueSchedules(runDate))[0];
+    assert.ok(shortcut);
+
+    let runnerResult = null;
+    runner.run(shortcut, (res) => {
+      runnerResult = res;
+    });
+
+    await Promise.resolve();
+    assert.strictEqual(startedCalled, true);
+    assert.strictEqual(completedCalled, false);
+    assert.deepStrictEqual(runnerResult, { accepted: true });
+
+    if (runnerResult?.accepted) {
+      await scheduler.markExecuted(shortcut.id, runDate);
+    }
+
+    const dueAfterStart = await scheduler.checkDueSchedules(runDate);
+    assert.strictEqual(dueAfterStart.length, 0);
+
+    releaseRun();
+    await Promise.resolve();
+    assert.strictEqual(completedCalled, true);
+  } finally {
+    globalThis.chrome.storage.local = prevStorage;
+  }
+  console.log('✓ Scheduled run marks executed only when execution starts, before completion.');
+}
+
+async function testScheduledRunRefusalDoesNotAdvanceLastRunKey() {
+  console.log('\n[TEST] Rejected scheduled run does not advance lastRunKey and stays due...');
+  const store = {};
+  const prevStorage = globalThis.chrome.storage.local;
+  globalThis.chrome.storage.local = {
+    async get(keys) {
+      const res = {};
+      for (const k of [].concat(keys)) {
+        if (k in store) res[k] = structuredClone(store[k]);
+      }
+      return res;
+    },
+    async set(items) {
+      for (const [k, v] of Object.entries(items)) store[k] = structuredClone(v);
+    },
+  };
+
+  try {
+    const scheduler = new SchedulerManager();
+    const saveDate = new Date(2026, 9, 8, 8, 0, 0);
+    const runDate = new Date(2026, 9, 8, 9, 0, 0);
+    await scheduler.saveShortcut({
+      id: 'sc_retry',
+      command: '/retry',
+      title: 'Retry Task',
+      prompt: 'Check reports',
+      schedule: { enabled: true, type: 'daily', time: '09:00' },
+    }, saveDate);
+
+    const reasons = ['busy', 'no_tab', 'agy_not_ready'];
+    for (const reason of reasons) {
+      const runner = createScheduledRunner({
+        submit: async (prompt, opts) => {
+          opts.onRefused(reason);
+          return false;
+        },
+      });
+
+      const due = await scheduler.checkDueSchedules(runDate);
+      assert.strictEqual(due.length, 1);
+      const shortcut = due[0];
+
+      let runnerResult = null;
+      runner.run(shortcut, (res) => {
+        runnerResult = res;
+      });
+
+      await Promise.resolve();
+      assert.deepStrictEqual(runnerResult, { accepted: false, reason });
+
+      if (runnerResult?.accepted) {
+        await scheduler.markExecuted(shortcut.id, runDate);
+      }
+
+      const dueAfterRefusal = await scheduler.checkDueSchedules(runDate);
+      assert.strictEqual(dueAfterRefusal.length, 1);
+      assert.strictEqual(dueAfterRefusal[0].schedule.lastRunKey, undefined);
+    }
+  } finally {
+    globalThis.chrome.storage.local = prevStorage;
+  }
+  console.log('✓ Rejected scheduled runs keep lastRunKey unchanged so catch-up retries.');
+}
+
+async function testScheduledRunOnlyExecutedOnceWithMultiplePanels() {
+  console.log('\n[TEST] Multiple open panels execute a scheduled run only once...');
+  const store = {};
+  const prevStorage = globalThis.chrome.storage.local;
+  globalThis.chrome.storage.local = {
+    async get(keys) {
+      const res = {};
+      for (const k of [].concat(keys)) {
+        if (k in store) res[k] = structuredClone(store[k]);
+      }
+      return res;
+    },
+    async set(items) {
+      for (const [k, v] of Object.entries(items)) store[k] = structuredClone(v);
+    },
+  };
+
+  function createMockPort(name, behavior) {
+    const messageListeners = [];
+    const disconnectListeners = [];
+    const port = {
+      name,
+      onMessage: {
+        addListener(fn) { messageListeners.push(fn); },
+        removeListener(fn) {
+          const idx = messageListeners.indexOf(fn);
+          if (idx !== -1) messageListeners.splice(idx, 1);
+        },
+      },
+      onDisconnect: {
+        addListener(fn) { disconnectListeners.push(fn); },
+        removeListener(fn) {
+          const idx = disconnectListeners.indexOf(fn);
+          if (idx !== -1) messageListeners.splice(idx, 1);
+        },
+      },
+      postMessage(msg) {
+        Promise.resolve().then(() => {
+          behavior(msg, (reply) => {
+            for (const fn of [...messageListeners]) fn(reply);
+          });
+        });
+      },
+    };
+    return port;
+  }
+
+  try {
+    const scheduler = new SchedulerManager();
+    const saveDate = new Date(2026, 9, 8, 8, 0, 0);
+    const runDate = new Date(2026, 9, 8, 9, 0, 0);
+    await scheduler.saveShortcut({
+      id: 'sc_multi',
+      command: '/multi',
+      title: 'Multi Task',
+      prompt: 'Run multi',
+      schedule: { enabled: true, type: 'daily', time: '09:00' },
+    }, saveDate);
+
+    const due = await scheduler.checkDueSchedules(runDate);
+    assert.strictEqual(due.length, 1);
+    const item = due[0];
+
+    let p1Runs = 0;
+    let p2Runs = 0;
+
+    const port1 = createMockPort('panel1', (msg, reply) => {
+      p1Runs += 1;
+      reply({ type: 'SCHEDULED_RUN_RESPONSE', shortcutId: msg.shortcut.id, accepted: true });
+    });
+    const port2 = createMockPort('panel2', (msg, reply) => {
+      p2Runs += 1;
+      reply({ type: 'SCHEDULED_RUN_RESPONSE', shortcutId: msg.shortcut.id, accepted: true });
+    });
+
+    const dispatcher = createScheduledDispatcher();
+    dispatcher.addPanel(port1);
+    dispatcher.addPanel(port2);
+
+    const accepted = await dispatcher.dispatch(item);
+    assert.strictEqual(accepted, true);
+    assert.strictEqual(p1Runs, 1);
+    assert.strictEqual(p2Runs, 0);
+
+    await scheduler.markExecuted(item.id, runDate);
+    const dueAfter = await scheduler.checkDueSchedules(runDate);
+    assert.strictEqual(dueAfter.length, 0);
+
+    await scheduler.saveShortcut({
+      id: 'sc_fallback',
+      command: '/fallback',
+      title: 'Fallback Task',
+      prompt: 'Run fallback',
+      schedule: { enabled: true, type: 'daily', time: '09:00' },
+    }, saveDate);
+
+    const fallbackItem = (await scheduler.checkDueSchedules(runDate))[0];
+    let p1FallbackRuns = 0;
+    let p2FallbackRuns = 0;
+
+    const busyPort1 = createMockPort('panel1_busy', (msg, reply) => {
+      p1FallbackRuns += 1;
+      reply({ type: 'SCHEDULED_RUN_RESPONSE', shortcutId: msg.shortcut.id, accepted: false });
+    });
+    const freePort2 = createMockPort('panel2_free', (msg, reply) => {
+      p2FallbackRuns += 1;
+      reply({ type: 'SCHEDULED_RUN_RESPONSE', shortcutId: msg.shortcut.id, accepted: true });
+    });
+
+    const dispatcher2 = createScheduledDispatcher();
+    dispatcher2.addPanel(busyPort1);
+    dispatcher2.addPanel(freePort2);
+
+    const acceptedFallback = await dispatcher2.dispatch(fallbackItem);
+    assert.strictEqual(acceptedFallback, true);
+    assert.strictEqual(p1FallbackRuns, 1);
+    assert.strictEqual(p2FallbackRuns, 1);
+
+    await scheduler.markExecuted(fallbackItem.id, runDate);
+    const dueAfterFallback = await scheduler.checkDueSchedules(runDate);
+    assert.strictEqual(dueAfterFallback.length, 0);
+  } finally {
+    globalThis.chrome.storage.local = prevStorage;
+  }
+  console.log('✓ Scheduled run is dispatched to exactly one panel even when multiple panels are open.');
+}
+
+async function testScheduledRunLockPreventsConcurrentExecution() {
+  console.log('\n[TEST] Scheduled run lock prevents concurrent execution across panels...');
+  const heldLocks = new Set();
+  const mockLocks = {
+    async request(name, options, callback) {
+      if (options?.ifAvailable) {
+        if (heldLocks.has(name)) {
+          return callback(null);
+        }
+        heldLocks.add(name);
+        try {
+          return await callback({});
+        } finally {
+          heldLocks.delete(name);
+        }
+      }
+      while (heldLocks.has(name)) {
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      heldLocks.add(name);
+      try {
+        return await callback({});
+      } finally {
+        heldLocks.delete(name);
+      }
+    },
+  };
+
+  let runCount = 0;
+  let release;
+  const barrier = new Promise((resolve) => { release = resolve; });
+
+  const runner1 = createScheduledRunner({
+    locks: mockLocks,
+    submit: async (prompt, opts) => {
+      opts.onStarted();
+      runCount += 1;
+      await barrier;
+      return true;
+    },
+  });
+
+  const runner2 = createScheduledRunner({
+    locks: mockLocks,
+    submit: async (prompt, opts) => {
+      opts.onStarted();
+      runCount += 1;
+      return true;
+    },
+  });
+
+  const item = { id: 'lock_test', prompt: 'test' };
+
+  let r1Result = null;
+  let r2Result = null;
+
+  runner1.run(item, (res) => { r1Result = res; });
+  runner2.run(item, (res) => { r2Result = res; });
+
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.deepStrictEqual(r1Result, { accepted: true });
+  assert.deepStrictEqual(r2Result, { accepted: false, reason: 'locked_by_another_panel' });
+  assert.strictEqual(runCount, 1);
+
+  release();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.strictEqual(runCount, 1);
+  console.log('✓ Concurrent broadcast runs are rejected by the lock so only one panel executes.');
+}
+
 
 
 async function runAll() {
@@ -2719,6 +3055,10 @@ async function runAll() {
   await testOverlappingConnectSettles();
   await testIdlessBridgeErrorRejectsQuery();
   testGifObjectUrls();
+  await testScheduledRunStartsBeforeMark();
+  await testScheduledRunRefusalDoesNotAdvanceLastRunKey();
+  await testScheduledRunOnlyExecutedOnceWithMultiplePanels();
+  await testScheduledRunLockPreventsConcurrentExecution();
 
   console.log('\n========================================================');
   console.log('🎉 ALL TESTS PASSED SUCCESSFULLY! ALL REQUIREMENTS VERIFIED.');
