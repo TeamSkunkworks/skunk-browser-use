@@ -6,7 +6,7 @@ import { fileURLToPath } from 'url';
 import WebSocket from 'ws';
 
 import { startBridge, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss } from '../bridge/server.js';
-import { checkAgyStatus, extractAndValidateAction, buildPrompt, buildObservation, buildSessionPreamble, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
+import { checkAgyStatus, extractAndValidateAction, buildPrompt, buildObservation, buildSessionPreamble, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, findAgyPath, agyLaunch, spawnAgy, stripAnsi } from '../bridge/agy-client.js';
 import { DomainManager } from '../extension/agent/domain-manager.js';
 import { BoundaryGuard, elementAtPoint } from '../extension/agent/boundary-guard.js';
 import { buildClickScript, buildFocusAndSelectScript, buildHoverScript, buildScrollScript, buildScrollRefScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, summarizeAxTree, flattenFrameTree, networkIsQuiet, shouldReadChildFrame, redactNetUrl, isAbsolutePath, PAGE_FINGERPRINT_SCRIPT, CdpController } from '../extension/agent/cdp-controller.js';
@@ -930,6 +930,19 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
   ws.close();
   bridge.server.close();
   console.log('✓ Bridge server & Action validation verified.');
+}
+
+function testStripAnsi() {
+  console.log('\n[TEST] stripAnsi removes ANSI escape codes...');
+  assert.strictEqual(stripAnsi('\u001b[32mHello World\u001b[0m'), 'Hello World');
+  assert.strictEqual(stripAnsi('\u001b[1;31;40mRed Text\u001b[0m'), 'Red Text');
+  assert.strictEqual(stripAnsi('\u001b[31mRed\u001b[0m and \u001b[32mGreen\u001b[0m'), 'Red and Green');
+  assert.strictEqual(stripAnsi('Plain text without ANSI'), 'Plain text without ANSI');
+  assert.strictEqual(stripAnsi(''), '');
+  assert.strictEqual(stripAnsi(null), '');
+  assert.strictEqual(stripAnsi(undefined), '');
+  assert.strictEqual(stripAnsi(12345), '12345');
+  console.log('✓ stripAnsi unit tests verified.');
 }
 
 async function testDebuggerSession() {
@@ -3313,6 +3326,7 @@ async function runAll() {
   await testMonthlyScheduleRules();
   await testWeeklyScheduleRules();
   await testBridgeAndBrainLogic();
+  testStripAnsi();
   await testDebuggerSession();
   await testPageReading();
   await testObservationGaps();
