@@ -258,17 +258,14 @@ export const ACTION_SCHEMA = {
  * Extracts and parses single action JSON from agy response
  */
 export function extractAndValidateAction(rawOutput) {
-  // If already parsed object
-  if (rawOutput && typeof rawOutput === 'object' && !Array.isArray(rawOutput)) {
-    if (rawOutput.structured_output && typeof rawOutput.structured_output === 'object') {
+  if (rawOutput && typeof rawOutput === 'object') {
+    if (!Array.isArray(rawOutput) && rawOutput.structured_output && typeof rawOutput.structured_output === 'object') {
       return normalizeAction(rawOutput.structured_output);
     }
-    if (rawOutput.action) {
-      return normalizeAction(rawOutput);
-    }
+    return normalizeAction(rawOutput);
   }
 
-  let responseText = rawOutput;
+  let responseText = typeof rawOutput === 'string' ? rawOutput : String(rawOutput || '');
 
   // agy JSON output format is {"response": "...", "structured_output": {...}, ...}
   try {
