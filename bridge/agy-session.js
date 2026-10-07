@@ -30,6 +30,7 @@ export class AgySession {
     this.proc = null;
     this.buffer = '';
     this.waiters = [];
+    this.discardedResults = 0;
     this.dead = false;
     this.introduced = false;
     this.revived = false;
@@ -97,18 +98,23 @@ export class AgySession {
       const width = this.buffer[idx] === '\r' ? 2 : 1;
       this.buffer = this.buffer.slice(idx + width);
       const event = parseStreamLine(line);
-      const waiter = this.waiters[0];
-      if (event?.event === 'result' && waiter) {
-        this.waiters.shift();
-        waiter.resolve(event);
+      if (event?.event === 'result') {
+        if (this.discardedResults > 0) {
+          this.discardedResults -= 1;
+        } else if (this.waiters.length > 0) {
+          const waiter = this.waiters.shift();
+          waiter.resolve(event);
+        }
       }
       idx = this.buffer.search(/\r?\n/);
     }
   }
 
   rejectWaiters(err) {
+    this.discardedResults = 0;
     const pending = this.waiters.splice(0);
-    for (const waiter of pending) waiter.reject(err);
+    for (const waiter of pending) waiter.reject(err, false);
+    this.discardedResults = 0;
   }
 
   waitForResult(signal) {
@@ -118,29 +124,40 @@ export class AgySession {
         return;
       }
       let settled = false;
+      let timer = null;
+      let onAbort = null;
       const waiter = {
         resolve: (value) => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
+          if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+          const idx = this.waiters.indexOf(waiter);
+          if (idx !== -1) this.waiters.splice(idx, 1);
           resolve(value);
         },
-        reject: (err) => {
+        reject: (err, discard = true) => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
+          if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+          const idx = this.waiters.indexOf(waiter);
+          if (idx !== -1) this.waiters.splice(idx, 1);
+          if (discard) this.discardedResults += 1;
           reject(err);
         },
       };
-      const timer = setTimeout(() => waiter.reject(new Error('agy session timed out')), 120000);
+      timer = setTimeout(() => waiter.reject(new Error('agy session timed out')), 120000);
       this.waiters.push(waiter);
       if (signal) {
-        signal.addEventListener('abort', () => waiter.reject(new Error('Operation aborted by user')), { once: true });
+        onAbort = () => waiter.reject(new Error('Operation aborted by user'));
+        signal.addEventListener('abort', onAbort, { once: true });
       }
     });
   }
 
   async turn(params, signal) {
+    if (signal?.aborted) throw new Error('Operation aborted by user');
     if (!this.proc || this.dead) throw new Error('agy session ended');
     const observation = buildObservation(params);
     let prompt = observation;
@@ -189,6 +206,7 @@ export class AgySession {
     const proc = this.proc;
     this.proc = null;
     this.dead = true;
+    this.discardedResults = 0;
     this.rejectWaiters(new Error('agy session ended'));
     if (proc) {
       try { proc.stdin?.end(); } catch (_) {}

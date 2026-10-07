@@ -2447,6 +2447,49 @@ async function testOldLoopDoesNotDetachNewSession() {
   console.log('✓ The previous loop releases only the session token it claimed.');
 }
 
+async function testAbortedTurnWaiterDiscarded() {
+  console.log('\n[TEST] Aborted turn removes waiter immediately and discards late result...');
+  const session = new AgySession({ goal: 'test' });
+  session.proc = {
+    stdin: {
+      write(line, cb) {
+        if (cb) cb();
+      },
+    },
+  };
+
+  const controller = new AbortController();
+  const turn1 = session.turn({ url: 'https://example.com' }, controller.signal);
+  assert.strictEqual(session.waiters.length, 1);
+
+  controller.abort();
+  await assert.rejects(turn1, /Operation aborted by user/);
+  assert.strictEqual(session.waiters.length, 0);
+  assert.strictEqual(session.discardedResults, 1);
+
+  session.onData(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'old' } }) + '\n');
+  assert.strictEqual(session.discardedResults, 0);
+  assert.strictEqual(session.waiters.length, 0);
+
+  const turn2 = session.turn({ url: 'https://example.com' });
+  assert.strictEqual(session.waiters.length, 1);
+
+  const expectedAction = { action: 'done' };
+  session.onData(JSON.stringify({
+    event: 'result',
+    result: {
+      status: 'SUCCESS',
+      structured_output: expectedAction,
+    },
+  }) + '\n');
+
+  const action = await turn2;
+  assert.strictEqual(action.action, 'done');
+  assert.strictEqual(session.waiters.length, 0);
+  assert.strictEqual(session.discardedResults, 0);
+  console.log('✓ Aborted turn cleans up waiter and discards late result cleanly.');
+}
+
 
 
 async function runAll() {
@@ -2479,6 +2522,7 @@ async function runAll() {
   await testShadowClickNotCovered();
   await testExternalDebuggerDetach();
   await testOldLoopDoesNotDetachNewSession();
+  await testAbortedTurnWaiterDiscarded();
   testGifRecording();
   testFindPrefersInnerRef();
   await testReplyDoesNotHang();
