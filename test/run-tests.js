@@ -4514,6 +4514,37 @@ function testFormatToolsDetail() {
   console.log('✓ formatToolsDetail formats tools and safely handles stringify errors.');
 }
 
+async function testBridgeTokenSyncAndMismatch() {
+  console.log('\n[TEST] Bridge token sync on mismatch and recovery...');
+  const port = 8785;
+  const bridge = await startBridge(port);
+  const correctToken = bridge.token;
+
+  const client = new BridgeClient({ host: '127.0.0.1', port, token: 'wrong-token' });
+  let failed = false;
+  try {
+    await client.connect();
+  } catch (_) {
+    failed = true;
+  }
+  assert.strictEqual(failed, true, 'Connecting with an outdated token fails');
+
+  const tokenRes = await fetch(`http://127.0.0.1:${port}/token`, {
+    headers: { origin: `chrome-extension://${DEFAULT_EXTENSION_ID}` },
+  });
+  assert.strictEqual(tokenRes.status, 200);
+  const data = await tokenRes.json();
+  assert.strictEqual(data.token, correctToken);
+
+  client.setToken(data.token);
+  const ok = await client.connect();
+  assert.strictEqual(ok, true, 'Connecting with refreshed token succeeds');
+
+  client.ws?.close();
+  bridge.server.close();
+  console.log('✓ Bridge token sync on mismatch and recovery verified.');
+}
+
 async function runAll() {
   ensureMockAgy();
   console.log('========================================================');
@@ -4574,6 +4605,7 @@ async function runAll() {
   await testScheduledRunRefusalDoesNotAdvanceLastRunKey();
   await testScheduledRunOnlyExecutedOnceWithMultiplePanels();
   await testScheduledRunLockPreventsConcurrentExecution();
+  await testBridgeTokenSyncAndMismatch();
   testPickDefaultModelUnit();
 
   console.log('\n========================================================');

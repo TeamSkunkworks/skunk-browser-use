@@ -109,14 +109,11 @@ async function init() {
   }
 
   if (!token) {
-    try {
-      const resp = await fetch('http://127.0.0.1:8765/token');
-      if (resp.ok) {
-        const data = await resp.json();
-        token = data.token;
-        await chrome.storage.local.set({ bridgeToken: token });
-      }
-    } catch (_) {}
+    const fetched = await fetchBridgeToken();
+    if (typeof fetched === 'string') {
+      token = fetched;
+      await chrome.storage.local.set({ bridgeToken: token });
+    }
   }
 
   if (token) {
@@ -132,28 +129,37 @@ async function init() {
 let reconnectTimer = null;
 let reconnectDelayMs = 5000;
 
+async function fetchBridgeToken() {
+  try {
+    const port = bridgeClient.port || 8765;
+    const resp = await fetch(`http://127.0.0.1:${port}/token`);
+    if (resp.ok) {
+      const data = await resp.json();
+      return data.token || null;
+    }
+    if (resp.status === 401 || resp.status === 403) {
+      return { mismatch: true };
+    }
+  } catch (_) {}
+  return null;
+}
+
 function scheduleAutoReconnect() {
   if (reconnectTimer) return;
   reconnectTimer = setTimeout(async () => {
     reconnectTimer = null;
     if (!bridgeClient.isConnected) {
       try {
-        if (!bridgeClient.token) {
-          const resp = await fetch('http://127.0.0.1:8765/token');
-          if (resp.ok) {
-            const data = await resp.json();
-            if (data.token) {
-              bridgeClient.setToken(data.token);
-              drawerTokenInput.value = data.token;
-              await chrome.storage.local.set({ bridgeToken: data.token });
-            }
-          }
+        const fetched = await fetchBridgeToken();
+        if (typeof fetched === 'string' && fetched !== bridgeClient.token) {
+          bridgeClient.setToken(fetched);
+          if (drawerTokenInput) drawerTokenInput.value = fetched;
+          await chrome.storage.local.set({ bridgeToken: fetched });
         }
         await connectBridge(true);
       } catch (_) {}
 
       if (!bridgeClient.isConnected) {
-        // Exponential backoff: 5s -> 10s -> 20s -> max 30s
         reconnectDelayMs = Math.min(reconnectDelayMs * 2, 30000);
         scheduleAutoReconnect();
       } else {
@@ -169,6 +175,7 @@ async function connectBridge(silent = false) {
     agyMetaText.textContent = 'Connecting to bridge...';
   }
 
+  let tokenMismatch = false;
   try {
     await bridgeClient.connect();
     reconnectDelayMs = 5000;
@@ -181,15 +188,48 @@ async function connectBridge(silent = false) {
     bridgeAddrText.textContent = `ws://${bridgeClient.host}:${bridgeClient.port} (연결됨)`;
 
     await verifyAgyStatus();
+    return true;
   } catch (err) {
+    const fetched = await fetchBridgeToken();
+    if (typeof fetched === 'string' && fetched !== bridgeClient.token) {
+      bridgeClient.setToken(fetched);
+      if (drawerTokenInput) drawerTokenInput.value = fetched;
+      await chrome.storage.local.set({ bridgeToken: fetched });
+      try {
+        await bridgeClient.connect();
+        reconnectDelayMs = 5000;
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+        globalStatusDot.className = 'status-indicator-dot online';
+        bridgeAddrText.textContent = `ws://${bridgeClient.host}:${bridgeClient.port} (연결됨)`;
+        await verifyAgyStatus();
+        return true;
+      } catch (_) {
+        tokenMismatch = true;
+      }
+    } else if (fetched?.mismatch || (typeof fetched === 'string' && fetched === bridgeClient.token)) {
+      tokenMismatch = true;
+    }
+
     if (!silent) {
       globalStatusDot.className = 'status-indicator-dot offline';
-      agyMetaText.textContent = '⚠️ Bridge offline (127.0.0.1:8765)';
-      agyDrawerBadge.className = 'setting-value badge';
-      agyDrawerBadge.textContent = '브리지 미연결';
+      if (tokenMismatch) {
+        agyMetaText.textContent = '⚠️ 토큰 불일치 (브리지 토큰을 확인하세요)';
+        agyDrawerBadge.className = 'setting-value badge';
+        agyDrawerBadge.style.color = '#f87171';
+        agyDrawerBadge.textContent = '토큰 불일치';
+      } else {
+        agyMetaText.textContent = `⚠️ Bridge offline (127.0.0.1:${bridgeClient.port})`;
+        agyDrawerBadge.className = 'setting-value badge';
+        agyDrawerBadge.style.color = '';
+        agyDrawerBadge.textContent = '브리지 미연결';
+      }
       btnSend.disabled = true;
       scheduleAutoReconnect();
     }
+    return false;
   }
 }
 
