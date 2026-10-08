@@ -1,7 +1,7 @@
 /**
  * Agent Execution Loop
  * A run stays on the tab the user is already viewing and continues until the model
- * says done or the user presses Stop. There is no step cap and no question card.
+ * says done or the user presses Stop.
  */
 
 import { isUploadPathAllowed } from './cdp-controller.js';
@@ -88,12 +88,20 @@ export class AgentLoop {
     onStatusChange,
     onObservation,
     allowedUploadDirs,
+    isScheduled = false,
+    maxSteps = null,
+    maxDurationMs = null,
+    maxConsecutiveFailures = 3,
   } = {}) {
     this.cdpController = cdpController;
     this.onStepLog = onStepLog || (() => {});
     this.onStatusChange = onStatusChange || (() => {});
     this.onObservation = onObservation || (() => {});
     this.allowedUploadDirs = allowedUploadDirs || [];
+    this.isScheduled = Boolean(isScheduled);
+    this.maxSteps = maxSteps != null ? maxSteps : (this.isScheduled ? 30 : null);
+    this.maxDurationMs = maxDurationMs != null ? maxDurationMs : (this.isScheduled ? 300000 : null);
+    this.maxConsecutiveFailures = maxConsecutiveFailures != null ? maxConsecutiveFailures : 3;
 
     this.isRunning = false;
     this.isPaused = false;
@@ -108,6 +116,7 @@ export class AgentLoop {
     this.threadContext = [];
     this.repeatState = null;
     this.snapshotFailures = 0;
+    this.consecutiveFailures = { key: '', count: 0 };
   }
 
   async ensureAgentTabGroup(tabId) {
@@ -189,7 +198,27 @@ export class AgentLoop {
     }
   }
 
-  async start({ goal, targetTabId, bridgeClient, model, effort, threadContext, vision }) {
+  async start({
+    goal,
+    targetTabId,
+    bridgeClient,
+    model,
+    effort,
+    threadContext,
+    vision,
+    isScheduled,
+    maxSteps,
+    maxDurationMs,
+    maxConsecutiveFailures,
+  }) {
+    if (isScheduled !== undefined) {
+      this.isScheduled = Boolean(isScheduled);
+      if (maxSteps === undefined && this.isScheduled) this.maxSteps = 30;
+      if (maxDurationMs === undefined && this.isScheduled) this.maxDurationMs = 300000;
+    }
+    if (maxSteps !== undefined) this.maxSteps = maxSteps;
+    if (maxDurationMs !== undefined) this.maxDurationMs = maxDurationMs;
+    if (maxConsecutiveFailures !== undefined) this.maxConsecutiveFailures = maxConsecutiveFailures;
     this.goal = goal;
     this.targetTabId = targetTabId;
     this.bridgeClient = bridgeClient;
@@ -208,13 +237,50 @@ export class AgentLoop {
     this.followedTabIds = new Set();
     this.repeatState = null;
     this.snapshotFailures = 0;
+    this.consecutiveFailures = { key: '', count: 0 };
     this.lastElements = [];
     await this.rememberOpenTabs();
 
     this.onStatusChange({ status: 'running', text: '작업 진행 중' });
 
+    const startTime = Date.now();
+
     try {
       while (this.isRunning && !this.isStopped) {
+        if (this.maxSteps && this.currentStep >= this.maxSteps) {
+          const reason = this.isScheduled
+            ? `예약 실행 최대 스텝(${this.maxSteps})에 도달하여 작업을 중단했습니다.`
+            : `최대 스텝(${this.maxSteps})에 도달하여 작업을 중단했습니다.`;
+          this.onStepLog({
+            step: this.currentStep,
+            url: '',
+            action: 'timeout',
+            reason,
+            badge: 'blocked',
+            status: '스텝 초과',
+          });
+          this.onStatusChange({ status: 'error', text: reason });
+          this.stop();
+          return { success: false, reason };
+        }
+
+        if (this.maxDurationMs && (Date.now() - startTime) >= this.maxDurationMs) {
+          const reason = this.isScheduled
+            ? `예약 실행 최대 제한 시간(${Math.round(this.maxDurationMs / 1000)}초)에 도달하여 작업을 중단했습니다.`
+            : `최대 실행 시간을 초과하여 작업을 중단했습니다.`;
+          this.onStepLog({
+            step: this.currentStep,
+            url: '',
+            action: 'timeout',
+            reason,
+            badge: 'blocked',
+            status: '시간 초과',
+          });
+          this.onStatusChange({ status: 'error', text: reason });
+          this.stop();
+          return { success: false, reason };
+        }
+
         this.currentStep++;
 
         if (typeof chrome === 'undefined' || !chrome.tabs) {
@@ -356,12 +422,16 @@ export class AgentLoop {
         }
 
         if (snapshot.blockingDialog && actionType !== 'dialog') {
-          this.recordFailure(
+          const failResult = this.recordFailure(
             snapshot,
             action,
             'A dialog is open. Reply with a dialog action before any other action.',
             signature,
           );
+          if (failResult?.aborted) {
+            this.stop();
+            return { success: false, reason: failResult.reason };
+          }
           this.onStatusChange({ status: 'running', text: `Step ${this.currentStep} 대화상자를 기다리는 중` });
           continue;
         }
@@ -370,7 +440,11 @@ export class AgentLoop {
           const outcome = await this.executeAction(action, targetElement);
           if (outcome && outcome.ok === false) {
             if (this.isStopped) break;
-            this.recordFailure(snapshot, action, outcome.reason, signature);
+            const failResult = this.recordFailure(snapshot, action, outcome.reason, signature);
+            if (failResult?.aborted) {
+              this.stop();
+              return { success: false, reason: failResult.reason };
+            }
             this.onStatusChange({ status: 'running', text: `Step ${this.currentStep} 대상을 다시 찾는 중` });
             continue;
           }
@@ -380,7 +454,11 @@ export class AgentLoop {
           await this.afterAction(snapshot, action);
         } catch (e) {
           if (this.isStopped) break;
-          this.recordFailure(snapshot, action, e.message || 'action_failed', signature);
+          const failResult = this.recordFailure(snapshot, action, e.message || 'action_failed', signature);
+          if (failResult?.aborted) {
+            this.stop();
+            return { success: false, reason: failResult.reason };
+          }
           this.onStatusChange({ status: 'running', text: `Step ${this.currentStep} 실패, 다시 시도` });
           continue;
         }
@@ -419,7 +497,8 @@ export class AgentLoop {
   }
 
   recordSuccess(snapshot, action, modelReason, signature, outcome) {
-    const actionType = action.action?.toLowerCase();
+    this.consecutiveFailures = { key: '', count: 0 };
+    const actionType = action?.action?.toLowerCase() || '';
     this.recordHistory(snapshot, action, 'success', [action.reason, outcome?.detail].filter(Boolean).join(' | '), signature);
     this.onStepLog({
       step: this.currentStep,
@@ -433,20 +512,38 @@ export class AgentLoop {
   }
 
   recordFailure(snapshot, action, reason, signature) {
-    const actionType = action.action?.toLowerCase();
-    this.recordHistory(snapshot, action, 'failed', `실행 실패: ${reason}`, signature);
+    const actionType = action?.action?.toLowerCase() || '';
+    const actionKey = `${actionType}:${action?.ref || ''}:${action?.text || ''}:${action?.tool || ''}:${action?.url || ''}:${action?.go || ''}:${reason || ''}`;
+    if (this.consecutiveFailures?.key === actionKey) {
+      this.consecutiveFailures.count += 1;
+    } else {
+      this.consecutiveFailures = { key: actionKey, count: 1 };
+    }
+
+    const aborted = Boolean(this.maxConsecutiveFailures && this.consecutiveFailures.count >= this.maxConsecutiveFailures);
+    const abortReason = aborted
+      ? `동일한 액션 실패가 ${this.consecutiveFailures.count}회 반복되어 작업을 종료합니다: ${reason || actionType}`
+      : null;
+
+    this.recordHistory(snapshot, action, 'failed', abortReason || `실행 실패: ${reason}`, signature);
     this.onStepLog({
       step: this.currentStep,
-      url: snapshot.url,
+      url: snapshot?.url || '',
       action: actionType,
-      reason: reason === 'timeout'
+      reason: abortReason || (reason === 'timeout'
         ? '기다리는 동안 조건이 맞지 않았습니다 (timeout). 다음 스텝에서 다시 봅니다.'
         : reason === 'no_site_tools'
           ? '이 페이지는 사이트 도구를 등록하지 않았습니다. 다음 스텝에서 ref로 진행합니다.'
-          : `대상을 찾지 못했거나 다른 요소가 가리고 있습니다 (${reason}). 다음 스텝에서 다시 봅니다.`,
+          : `대상을 찾지 못했거나 다른 요소가 가리고 있습니다 (${reason}). 다음 스텝에서 다시 봅니다.`),
       badge: 'blocked',
-      status: '재시도',
+      status: aborted ? '실패로 종료' : '재시도',
     });
+
+    if (aborted) {
+      this.onStatusChange({ status: 'error', text: abortReason });
+      return { aborted: true, reason: abortReason };
+    }
+    return { aborted: false };
   }
 
   async afterAction(snapshotBefore, action) {

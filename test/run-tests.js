@@ -4686,6 +4686,49 @@ async function testUploadPathRestrictionAndUntrustedObservationBoundary() {
   console.log('✓ Upload path restriction and untrusted observation boundary verified.');
 }
 
+async function testLoopFailureCapAndScheduledCaps() {
+  console.log('\n[TEST] AgentLoop consecutive failure cap and scheduled run caps...');
+  const logs = [];
+  const loop = new AgentLoop({
+    cdpController: {},
+    maxConsecutiveFailures: 3,
+    onStepLog(entry) { logs.push(entry); },
+  });
+
+  const fail1 = loop.recordFailure({ url: 'https://example.com' }, { action: 'click', ref: 1 }, 'not_found', 'sig1');
+  assert.strictEqual(fail1.aborted, false);
+  assert.strictEqual(loop.consecutiveFailures.count, 1);
+
+  const fail2 = loop.recordFailure({ url: 'https://example.com' }, { action: 'click', ref: 1 }, 'not_found', 'sig1');
+  assert.strictEqual(fail2.aborted, false);
+  assert.strictEqual(loop.consecutiveFailures.count, 2);
+
+  const fail3 = loop.recordFailure({ url: 'https://example.com' }, { action: 'click', ref: 1 }, 'not_found', 'sig1');
+  assert.strictEqual(fail3.aborted, true);
+  assert.ok(fail3.reason.includes('3회 반복'));
+
+  loop.recordSuccess({ url: 'https://example.com' }, { action: 'scroll' }, '', 'sig2', { ok: true });
+  assert.strictEqual(loop.consecutiveFailures.count, 0);
+
+  const schedLoop = new AgentLoop({
+    cdpController: {},
+    isScheduled: true,
+  });
+  assert.strictEqual(schedLoop.isScheduled, true);
+  assert.strictEqual(schedLoop.maxSteps, 30);
+  assert.strictEqual(schedLoop.maxDurationMs, 300000);
+
+  const manualLoop = new AgentLoop({
+    cdpController: {},
+    isScheduled: false,
+  });
+  assert.strictEqual(manualLoop.isScheduled, false);
+  assert.strictEqual(manualLoop.maxSteps, null);
+  assert.strictEqual(manualLoop.maxDurationMs, null);
+
+  console.log('✓ Consecutive failure abortion and scheduled limits verified.');
+}
+
 async function runAll() {
   ensureMockAgy();
   console.log('========================================================');
@@ -4752,6 +4795,7 @@ async function runAll() {
   await testActiveSessionDirsAreNotCleanedUp();
   await testUploadPathRestrictionAndUntrustedObservationBoundary();
   testPickDefaultModelUnit();
+  await testLoopFailureCapAndScheduledCaps();
 
   console.log('\n========================================================');
   console.log('🎉 ALL TESTS PASSED SUCCESSFULLY! ALL REQUIREMENTS VERIFIED.');

@@ -785,6 +785,55 @@ async function runE2ETests() {
   assert.ok(String(clickBlocked.reason).includes('A dialog is open'));
   console.log('✓ Scenario 20 passed: Dialog failure keeps pending dialog and guards subsequent actions');
 
+  console.log('[Scenario 21] Consecutive identical failures terminate the run');
+  setupMockChrome([{ id: 122, url: 'https://store.example.com/items', title: 'Store' }]);
+  const cdp21 = new MockCdpController();
+  cdp21.click = async () => {
+    return { ok: false, reason: 'element_not_found' };
+  };
+  const loop21 = new AgentLoop({
+    cdpController: cdp21,
+    maxConsecutiveFailures: 3,
+  });
+  const bridge21 = new MockBridgeClient([
+    { action: 'click', ref: 2, reason: 'Click search' },
+    { action: 'click', ref: 2, reason: 'Click search' },
+    { action: 'click', ref: 2, reason: 'Click search' },
+    { action: 'done', message: 'Should not reach done' },
+  ]);
+  const res21 = await loop21.start({
+    goal: '연속 실패 중단 테스트',
+    targetTabId: 122,
+    bridgeClient: bridge21,
+  });
+  assert.strictEqual(res21.success, false);
+  assert.ok(String(res21.reason).includes('동일한 액션 실패가 3회 반복'));
+  assert.strictEqual(loop21.isRunning, false);
+  console.log('✓ Scenario 21 passed: Consecutive identical failures abort execution');
+
+  console.log('[Scenario 22] Scheduled run terminates upon reaching maxSteps');
+  setupMockChrome([{ id: 123, url: 'https://store.example.com/items', title: 'Store' }]);
+  const cdp22 = new MockCdpController();
+  const loop22 = new AgentLoop({
+    cdpController: cdp22,
+    isScheduled: true,
+    maxSteps: 2,
+  });
+  const bridge22 = new MockBridgeClient([
+    { action: 'scroll', direction: 'down', amount: 100, reason: 'Scroll 1' },
+    { action: 'scroll', direction: 'down', amount: 100, reason: 'Scroll 2' },
+    { action: 'scroll', direction: 'down', amount: 100, reason: 'Scroll 3' },
+  ]);
+  const res22 = await loop22.start({
+    goal: '예약 실행 스텝 제한 테스트',
+    targetTabId: 123,
+    bridgeClient: bridge22,
+  });
+  assert.strictEqual(res22.success, false);
+  assert.ok(String(res22.reason).includes('예약 실행 최대 스텝(2)에 도달'));
+  assert.strictEqual(loop22.isRunning, false);
+  console.log('✓ Scenario 22 passed: Scheduled run step cap enforced');
+
   console.log('\nAll End-to-End Simulation Scenarios Passed Successfully!');
 }
 

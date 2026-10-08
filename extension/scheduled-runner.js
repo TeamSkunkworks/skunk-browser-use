@@ -120,6 +120,7 @@ export function createScheduledRunner({
 
     try {
       await submit(shortcut.prompt, {
+        isScheduled: true,
         onStarted: () => reply({ accepted: true }),
         onRefused: (reason) => {
           runningIds.delete(shortcutId);
