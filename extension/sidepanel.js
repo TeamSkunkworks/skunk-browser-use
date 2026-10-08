@@ -42,6 +42,8 @@ const settingsDrawer = document.getElementById('settingsDrawer');
 const btnCloseSettings = document.getElementById('btnCloseSettings');
 const bridgeAddrText = document.getElementById('bridgeAddrText');
 const agyDrawerBadge = document.getElementById('agyDrawerBadge');
+const drawerPortInput = document.getElementById('drawerPortInput');
+const btnSaveDrawerPort = document.getElementById('btnSaveDrawerPort');
 const drawerTokenInput = document.getElementById('drawerTokenInput');
 const btnSaveDrawerToken = document.getElementById('btnSaveDrawerToken');
 const drawerModelSelect = document.getElementById('drawerModelSelect');
@@ -95,7 +97,11 @@ let threadTurns = [];
 // ==========================================
 async function init() {
   // Load stored settings
-  const stored = await chrome.storage.local.get(['bridgeToken', 'preferredModel', 'preferredEffort', 'visionEnabled']);
+  const stored = await chrome.storage.local.get(['bridgeToken', 'bridgePort', 'preferredModel', 'preferredEffort', 'visionEnabled']);
+  const port = Number(stored.bridgePort) || 8765;
+  bridgeClient.setPort(port);
+  if (drawerPortInput) drawerPortInput.value = port;
+  bridgeAddrText.textContent = `ws://${bridgeClient.host}:${bridgeClient.port}`;
   let token = stored.bridgeToken;
 
   if (stored.preferredModel && drawerModelSelect) {
@@ -1001,6 +1007,16 @@ function setupEventListeners() {
   settingsDrawer.onclick = (e) => {
     if (e.target === settingsDrawer) closeSettingsDrawer();
   };
+
+  if (btnSaveDrawerPort) {
+    btnSaveDrawerPort.onclick = async () => {
+      const p = Number(drawerPortInput.value) || 8765;
+      await chrome.storage.local.set({ bridgePort: p });
+      bridgeClient.setPort(p);
+      bridgeAddrText.textContent = `ws://${bridgeClient.host}:${bridgeClient.port}`;
+      await connectBridge();
+    };
+  }
 
   btnSaveDrawerToken.onclick = async () => {
     const token = drawerTokenInput.value.trim();

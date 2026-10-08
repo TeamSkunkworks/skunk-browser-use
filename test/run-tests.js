@@ -4545,6 +4545,22 @@ async function testBridgeTokenSyncAndMismatch() {
   console.log('✓ Bridge token sync on mismatch and recovery verified.');
 }
 
+async function testConfigurableBridgePort() {
+  console.log('\n[TEST] Configurable bridge port in BridgeClient...');
+  const customPort = 8784;
+  const bridge = await startBridge(customPort);
+  const client = new BridgeClient({ host: '127.0.0.1', port: 8765, token: bridge.token });
+  assert.strictEqual(client.port, 8765);
+  client.setPort(customPort);
+  assert.strictEqual(client.port, customPort);
+
+  const ok = await client.connect();
+  assert.strictEqual(ok, true, 'BridgeClient successfully connects to custom port');
+  client.ws?.close();
+  bridge.server.close();
+  console.log('✓ Configurable bridge port verified.');
+}
+
 async function runAll() {
   ensureMockAgy();
   console.log('========================================================');
@@ -4606,6 +4622,7 @@ async function runAll() {
   await testScheduledRunOnlyExecutedOnceWithMultiplePanels();
   await testScheduledRunLockPreventsConcurrentExecution();
   await testBridgeTokenSyncAndMismatch();
+  await testConfigurableBridgePort();
   testPickDefaultModelUnit();
 
   console.log('\n========================================================');

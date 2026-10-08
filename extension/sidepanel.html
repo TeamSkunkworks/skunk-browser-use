@@ -124,6 +124,13 @@
               <span class="setting-value badge" id="agyDrawerBadge">확인 중</span>
             </div>
             <div class="setting-input-group">
+              <label for="drawerPortInput">브리지 포트 (Bridge Port):</label>
+              <div class="token-input-row">
+                <input type="number" id="drawerPortInput" placeholder="8765" min="1024" max="65535" />
+                <button id="btnSaveDrawerPort" class="btn btn-sm btn-secondary">포트 변경</button>
+              </div>
+            </div>
+            <div class="setting-input-group">
               <label for="drawerTokenInput">공유 비밀 토큰 (Secret Token):</label>
               <div class="token-input-row">
                 <input type="password" id="drawerTokenInput" placeholder="Bridge secret token..." />
