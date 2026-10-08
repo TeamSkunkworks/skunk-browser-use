@@ -1,7 +1,7 @@
 import assert from 'assert';
 import WebSocket from 'ws';
 import { startBridge, getOrCreateSharedToken, DEFAULT_EXTENSION_ID, tokensMatch, maskToken } from '../bridge/server.js';
-import { checkAgyStatus, extractAndValidateAction, parseStreamLine, buildSessionPreamble } from '../bridge/agy-client.js';
+import { checkAgyStatus, extractAndValidateAction, extractReasoning, parseStreamLine, buildSessionPreamble } from '../bridge/agy-client.js';
 import { ensureMockAgy, wsAuth } from './test-helpers.js';
 
 async function runTests() {
@@ -74,7 +74,18 @@ async function runTests() {
 
   console.log('✓ extractAndValidateAction passed');
 
-  console.log('[Test 2b] parseStreamLine...');
+  console.log('[Test 2b] extractReasoning...');
+  assert.strictEqual(extractReasoning(null), '');
+  assert.strictEqual(extractReasoning(undefined), '');
+  assert.strictEqual(extractReasoning(123), '');
+  assert.strictEqual(extractReasoning(''), '');
+  assert.strictEqual(extractReasoning('invalid json'), '');
+  assert.strictEqual(extractReasoning('{ bad json'), '');
+  assert.strictEqual(extractReasoning('{ "unclosed": '), '');
+  assert.strictEqual(extractReasoning(JSON.stringify({ reasoning: 'valid reasoning' })), 'valid reasoning');
+  console.log('✓ extractReasoning passed');
+
+  console.log('[Test 2c] parseStreamLine...');
   assert.deepStrictEqual(parseStreamLine('{"event":"ping"}'), { event: 'ping' });
   assert.deepStrictEqual(
     parseStreamLine('\u001b[32m{"event":"result","result":{"status":"SUCCESS"}}\u001b[0m'),

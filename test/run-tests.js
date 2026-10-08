@@ -757,6 +757,9 @@ function testExtractReasoning() {
   assert.strictEqual(extractReasoning(''), '');
   assert.strictEqual(extractReasoning('invalid json'), '');
   assert.strictEqual(extractReasoning('{ bad json'), '');
+  assert.strictEqual(extractReasoning('{ "unclosed": "string'), '');
+  assert.strictEqual(extractReasoning('{ trailing comma, }'), '');
+  assert.strictEqual(extractReasoning('{ "key": undefined }'), '');
 
   assert.strictEqual(extractReasoning('123'), '');
   assert.strictEqual(extractReasoning('"hello"'), '');
