@@ -284,8 +284,6 @@ server.on('upgrade', (req, socket, head) => {
 });
 
 wss.on('connection', (ws, req) => {
-  console.log('[Bridge] Client connected. Authenticated:', ws.isAuthenticated);
-
   ws.on('message', (raw) => {
     let msg;
     try {
