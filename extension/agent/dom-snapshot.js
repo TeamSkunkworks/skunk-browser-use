@@ -42,7 +42,7 @@ export function formatObservationLine(item) {
   }
   if (item?.state) parts.push(String(item.state));
   if (item?.region) parts.push(`region=${item.region}`);
-  if (item?.rect && Number.isFinite(item.rect.x)) {
+  if (!item?.ref && item?.rect && Number.isFinite(item.rect.x)) {
     parts.push(`bounds=${item.rect.x},${item.rect.y},${item.rect.width},${item.rect.height}`);
   }
   if (item?.options?.length) parts.push(`options=${item.options.slice(0, 8).join('|')}`);

@@ -20,6 +20,37 @@ const STDERR_MESSAGE_LIMIT = 500;
 const pendingTempDirs = new Set();
 export const activeSessionDirs = new Set();
 
+const INTERACTION_ACTIONS = new Set([
+  'click',
+  'click_at',
+  'double_click',
+  'right_click',
+  'type',
+  'form_input',
+  'press_key',
+  'hover',
+  'drag',
+  'upload',
+  'dialog',
+  'batch',
+]);
+
+export const REANCHOR_TURN_LIMIT = 5;
+
+function stripHash(url) {
+  if (!url || typeof url !== 'string') return '';
+  const hashIdx = url.indexOf('#');
+  return hashIdx === -1 ? url : url.slice(0, hashIdx);
+}
+
+export function shouldReanchor(session, msg) {
+  if (!session || !session.turns || session.turns < 1) return false;
+  if (session.turns >= REANCHOR_TURN_LIMIT) return true;
+  const msgUrl = stripHash(msg?.url);
+  const sessionUrl = stripHash(session?.lastUrl);
+  return msgUrl !== sessionUrl;
+}
+
 export function isProcessAlive(pid) {
   if (!pid || typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return false;
   try {
@@ -92,7 +123,7 @@ process.once('exit', () => {
  * agy stream-json accepts only text, and reading a screenshot file is another model turn.
  */
 export class AgySession {
-  constructor({ model, effort, goal, threadContext, runId, agyPath } = {}) {
+  constructor({ model, effort, goal, threadContext, runId, agyPath, revived = false, reanchored = false } = {}) {
     this.model = model || '';
     this.effort = effort || 'low';
     this.goal = goal || '';
@@ -109,7 +140,10 @@ export class AgySession {
     this.discardedResults = 0;
     this.dead = false;
     this.introduced = false;
-    this.revived = false;
+    this.revived = Boolean(revived);
+    this.reanchored = Boolean(reanchored);
+    this.turns = 0;
+    this.lastUrl = '';
   }
 
   args() {
@@ -276,19 +310,33 @@ export class AgySession {
   async turn(params, signal) {
     if (signal?.aborted) throw new Error('Operation aborted by user');
     if (!this.proc || this.dead) throw new Error('agy session ended');
-    const observation = buildObservation(params);
+    const lastHistoryAction = Array.isArray(params?.history) && params.history.length > 0
+      ? params.history[params.history.length - 1]?.action
+      : null;
+    const isInteraction = Boolean(lastHistoryAction && INTERACTION_ACTIONS.has(lastHistoryAction));
+    const sameUrl = Boolean(this.lastUrl && stripHash(params?.url) === stripHash(this.lastUrl));
+    const compactText = Boolean(this.introduced && sameUrl && isInteraction);
+    const observation = buildObservation({ ...params, compactText });
     let prompt = observation;
     if (!this.introduced) {
+      let sessionNote;
+      if (this.reanchored) {
+        sessionNote = 'This run is already in progress. Earlier steps are listed under Recent step results. Refs from earlier observations no longer exist; use only refs in the current observation.';
+      } else if (this.revived) {
+        sessionNote = 'The previous session ended. Continue the same goal.';
+      }
       const preamble = buildSessionPreamble({
         goal: this.goal,
         threadContext: this.threadContext,
+        sessionNote,
       });
-      prompt = `${this.revived ? 'The previous session ended. Continue the same goal.\n' : ''}${preamble}\n${observation}`;
+      prompt = `${preamble}\n${observation}`;
       this.introduced = true;
     }
     const pending = this.waitForResult(signal);
     try {
       await this.writeMessage(prompt);
+      this.lastUrl = params?.url || '';
     } catch (err) {
       this.rejectWaiters(err);
     }
@@ -299,6 +347,7 @@ export class AgySession {
     }
     const action = actionFromResultEvent(event);
     if (!action) throw new Error('No action in agy result');
+    this.turns += 1;
     return action;
   }
 

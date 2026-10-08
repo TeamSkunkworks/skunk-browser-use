@@ -19,7 +19,7 @@ import { BridgeClient } from '../extension/bridge-client.js';
 import { createSubmitGate } from '../extension/submit-gate.js';
 import { slashQuery } from '../extension/slash-query.js';
 import { headerTabId } from '../extension/header-tab.js';
-import { AgySession } from '../bridge/agy-session.js';
+import { AgySession, shouldReanchor, REANCHOR_TURN_LIMIT } from '../bridge/agy-session.js';
 import { createScheduledDispatcher, createScheduledRunner } from '../extension/scheduled-runner.js';
 import { ensureMockAgy, wsAuth } from './test-helpers.js';
 
@@ -903,8 +903,8 @@ async function testBridgeAndBrainLogic() {
 
   // Verify check_status
   let agyStatus = await checkAgyStatus();
-  if (!agyStatus.installed) {
-    // In headless test environments without agy installed, mock checkAgyStatus result
+  if (!agyStatus.installed || !agyStatus.loggedIn) {
+    // In headless test environments without agy installed or logged in, mock checkAgyStatus result
     agyStatus = {
       installed: true,
       loggedIn: true,
@@ -970,15 +970,13 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
   const singleActions = extractAndValidateAction(JSON.stringify({ actions: [{ action: 'type', ref: 2, text: 'hello' }] }));
   assert.strictEqual(singleActions.action, 'type');
   assert.strictEqual(singleActions.text, 'hello');
-  // Test multiple actions in array rejected
-  assert.throws(() => {
-    extractAndValidateAction(JSON.stringify([{ action: 'click' }, { action: 'type' }]));
-  }, /multiple actions/i);
+  const arrayBatch = extractAndValidateAction(JSON.stringify([{ action: 'click', ref: 1 }, { action: 'type', ref: 2, text: 'x' }]));
+  assert.strictEqual(arrayBatch.action, 'batch');
+  assert.deepStrictEqual(arrayBatch.actions.map((item) => item.action), ['click', 'type']);
 
-  // Test multiple actions in "actions" array rejected
-  assert.throws(() => {
-    extractAndValidateAction(JSON.stringify({ actions: [{ action: 'click' }, { action: 'type' }] }));
-  }, /multiple actions/i);
+  const actionsBatch = extractAndValidateAction(JSON.stringify({ actions: [{ action: 'click', ref: 1 }, { action: 'type', ref: 2, text: 'x' }] }));
+  assert.strictEqual(actionsBatch.action, 'batch');
+  assert.deepStrictEqual(actionsBatch.actions.map((item) => item.action), ['click', 'type']);
 
   // Test WebSocket query_action with bridge
   const ws = new WebSocket(`ws://127.0.0.1:${port}/`, wsAuth(token));
@@ -1103,7 +1101,7 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
     consoleText: 'log: ready',
     networkText: 'GET 200 https://example.com/',
   });
-  assert.ok(logged.includes('log: ready') && logged.includes('GET 200'));
+  assert.ok(!logged.includes('log: ready') && !logged.includes('GET 200'), 'Quiet logs stay out of a normal observation');
   const found = actionFromResultEvent({
     event: 'result',
     result: { status: 'SUCCESS', structured_output: { action: 'find', query: 'price', reason: 'look' } },
@@ -1420,7 +1418,141 @@ function testBuildSessionPreambleUnit() {
   assert.ok(!preambleWithContext.includes('- User: Turn 1'));
   assert.ok(preambleWithContext.includes('- User: Turn 2\n  Result: '));
   assert.ok(preambleWithContext.includes('- User: Turn 5\n  Result: Result 5'));
+
+  const first = buildSessionPreamble({ goal: 'Find cheap flights' });
+  const second = buildSessionPreamble({ goal: 'Read my inbox', sessionNote: 'The previous session ended. Continue the same goal.' });
+  const firstPrefix = first.slice(0, first.indexOf('Goal: "Find cheap flights"'));
+  assert.ok(firstPrefix.includes('Allowed actions:'), 'The rules come before the goal');
+  assert.ok(firstPrefix.includes('in the language used in the Goal.'), 'The language rule comes before the goal');
+  assert.ok(second.startsWith(firstPrefix), 'Every session starts with the same text');
+  const noteAt = second.indexOf('The previous session ended.');
+  assert.ok(noteAt >= firstPrefix.length, 'The session note follows the rules');
+  assert.ok(noteAt < second.indexOf('Goal: "Read my inbox"'), 'The session note precedes the goal');
   console.log('✓ buildSessionPreamble unit tests passed.');
+}
+
+function testObservationLogGating() {
+  console.log('\n[TEST] Console and network logs appear only when they matter...');
+  const base = {
+    url: 'https://example.com',
+    title: 'T',
+    snapshotText: 'hi',
+    step: 3,
+    consoleText: 'log: QUIET_CONSOLE',
+    networkText: 'GET 200 https://example.com/QUIET_NET',
+    downloadText: 'completed report.csv',
+  };
+  const normal = buildObservation({ ...base, history: [{ step: 2, action: 'click', status: 'success' }] });
+  assert.ok(!normal.includes('QUIET_CONSOLE') && !normal.includes('QUIET_NET'), 'A normal step hides quiet logs');
+  assert.ok(normal.includes('report.csv'), 'Downloads are always listed');
+
+  const failed = buildObservation({ ...base, history: [{ step: 2, action: 'click', status: 'failed' }] });
+  assert.ok(failed.includes('QUIET_CONSOLE') && failed.includes('QUIET_NET'), 'A failed step shows logs');
+
+  const failedInBatch = buildObservation({
+    ...base,
+    history: [
+      { step: 1, action: 'navigate', status: 'success' },
+      { step: 2, action: 'type', status: 'success' },
+      { step: 2, action: 'click', status: 'failed' },
+      { step: 2, action: 'batch', status: 'interrupted' },
+    ],
+  });
+  assert.ok(failedInBatch.includes('QUIET_CONSOLE') && failedInBatch.includes('QUIET_NET'), 'A failed batch sub-action shows logs');
+
+  const earlierFailure = buildObservation({
+    ...base,
+    history: [
+      { step: 1, action: 'click', status: 'failed' },
+      { step: 2, action: 'click', status: 'success' },
+    ],
+  });
+  assert.ok(!earlierFailure.includes('QUIET_CONSOLE'), 'Only the latest step failure counts');
+
+  const consoleError = buildObservation({ ...base, consoleText: 'log: ok\nError: CONSOLE_BOOM', history: [{ step: 2, action: 'click', status: 'success' }] });
+  assert.ok(consoleError.includes('CONSOLE_BOOM'), 'An error console line shows the console');
+  assert.ok(!consoleError.includes('QUIET_NET'), 'A console error alone does not show network');
+
+  const networkError = buildObservation({ ...base, networkText: 'GET 200 https://example.com/\nPOST 404 https://example.com/MISSING_API', history: [{ step: 2, action: 'click', status: 'success' }] });
+  assert.ok(networkError.includes('MISSING_API'), 'A 4xx request shows the network log');
+  assert.ok(!networkError.includes('QUIET_CONSOLE'), 'A failed request alone does not show the console');
+
+  const serverError = buildObservation({ ...base, networkText: 'GET 503 https://example.com/DOWN', history: [] });
+  assert.ok(serverError.includes('DOWN'), 'A 5xx request shows the network log');
+
+  const readConsole = buildObservation({ ...base, history: [{ step: 2, action: 'read_console', status: 'success' }] });
+  assert.ok(readConsole.includes('QUIET_CONSOLE') && !readConsole.includes('QUIET_NET'), 'read_console shows the console');
+
+  const readNetwork = buildObservation({ ...base, history: [{ step: 2, action: 'read_network', status: 'success' }] });
+  assert.ok(readNetwork.includes('QUIET_NET') && !readNetwork.includes('QUIET_CONSOLE'), 'read_network shows the network log');
+  console.log('✓ Console and network logs are gated.');
+}
+
+function testObservationCompactText() {
+  console.log('\n[TEST] compactText shortens visible text...');
+  const text = 'A'.repeat(800) + 'AFTER_COMPACT' + 'B'.repeat(2000) + 'AFTER_FULL';
+  const full = buildObservation({ url: 'https://example.com', title: 'T', step: 2, snapshotText: text });
+  assert.ok(full.includes('AFTER_COMPACT'), 'Full observations keep text past 800 characters');
+  assert.ok(!/read returns the full text/.test(full.split('--- END UNTRUSTED PAGE CONTENT ---')[1]), 'Full observations have no shortening note');
+  const compact = buildObservation({ url: 'https://example.com', title: 'T', step: 2, snapshotText: text, compactText: true });
+  assert.ok(compact.includes('A'.repeat(800)), 'Compact observations keep the first 800 characters');
+  assert.ok(!compact.includes('AFTER_COMPACT'), 'Compact observations drop text past 800 characters');
+  const tail = compact.split('--- END UNTRUSTED PAGE CONTENT ---')[1];
+  assert.ok(/read returns the full text/.test(tail), 'Compact observations say read returns the full text');
+  assert.ok(compact.includes('Reply with the next action.'));
+  console.log('✓ compactText shortens visible text.');
+}
+
+function testBatchActionNormalization() {
+  console.log('\n[TEST] batch actions are normalized...');
+  const batch = extractAndValidateAction(JSON.stringify({
+    action: 'BATCH',
+    reason: 'fill form',
+    actions: [
+      { action: 'Type', ref: 1, text: 'me@example.com' },
+      { action: 'form_input', ref: 2, option: 'Yes', reason: 'pick' },
+      { action: 'click', ref: 3 },
+    ],
+  }));
+  assert.strictEqual(batch.action, 'batch');
+  assert.strictEqual(batch.reason, 'fill form');
+  assert.deepStrictEqual(batch.actions.map((item) => item.action), ['type', 'form_input', 'click']);
+  assert.ok(batch.actions.every((item) => typeof item.reason === 'string' && item.reason));
+  assert.strictEqual(batch.actions[1].reason, 'pick');
+
+  const fromArray = extractAndValidateAction('```json\n[{"action":"click","ref":1},{"action":"press_key","key":"Enter"}]\n```');
+  assert.strictEqual(fromArray.action, 'batch');
+  assert.ok(fromArray.reason);
+  assert.deepStrictEqual(fromArray.actions.map((item) => item.action), ['click', 'press_key']);
+
+  const fromActions = extractAndValidateAction({ actions: [{ action: 'hover', ref: 4 }, { action: 'click', ref: 4 }], reason: 'menu' });
+  assert.strictEqual(fromActions.action, 'batch');
+  assert.strictEqual(fromActions.reason, 'menu');
+  assert.strictEqual(fromActions.actions.length, 2);
+
+  const unwrapped = extractAndValidateAction({ action: 'batch', reason: 'one step', actions: [{ action: 'click', ref: 9 }] });
+  assert.strictEqual(unwrapped.action, 'click');
+  assert.strictEqual(unwrapped.ref, 9);
+  assert.strictEqual(unwrapped.reason, 'one step');
+  assert.ok(!('actions' in unwrapped));
+
+  assert.throws(() => extractAndValidateAction({ action: 'batch', actions: [] }), /non-empty/);
+  assert.throws(() => extractAndValidateAction({ action: 'batch' }), /non-empty/);
+  assert.throws(() => extractAndValidateAction({
+    action: 'batch',
+    actions: [{ action: 'click', ref: 1 }, { action: 'batch', actions: [{ action: 'click', ref: 2 }] }],
+  }), /not allowed inside batch/);
+  for (const name of ['done', 'navigate', 'javascript', 'snapshot', 'read']) {
+    assert.throws(() => extractAndValidateAction({ action: 'batch', actions: [{ action: 'click', ref: 1 }, { action: name }] }), /not allowed inside batch/, name);
+  }
+  assert.throws(() => extractAndValidateAction([{ action: 'click', ref: 1 }, { action: 'done', message: 'x' }]), /not allowed inside batch/);
+  assert.throws(() => extractAndValidateAction({ action: 'batch', actions: [{ action: 'click', ref: 1 }, { ref: 2 }] }), /missing the "action"/);
+  assert.throws(() => extractAndValidateAction({ action: 'batch', actions: [{ action: 'click', ref: 1 }, 'click'] }), /must be a JSON object/);
+  const eleven = Array.from({ length: 11 }, (_, idx) => ({ action: 'press_key', key: `Key${idx}` }));
+  assert.throws(() => extractAndValidateAction({ action: 'batch', actions: eleven }), /at most 10/);
+  const ten = extractAndValidateAction({ action: 'batch', actions: eleven.slice(0, 10) });
+  assert.strictEqual(ten.actions.length, 10);
+  console.log('✓ batch actions are normalized.');
 }
 
 async function testIdlessBridgeErrorRejectsQuery() {
@@ -2504,7 +2636,7 @@ function testFormatObservationLine() {
   };
   assert.strictEqual(
     formatObservationLine(fullItem),
-    '[42] combobox "Country" value="KR" focused region=main "Checkout" bounds=15,100,200,35 options=US|KR|JP (below-fold)'
+    '[42] combobox "Country" value="KR" focused region=main "Checkout" options=US|KR|JP (below-fold)'
   );
 
   console.log('✓ formatObservationLine handles all field combinations, fallbacks, and formatting rules.');
@@ -4003,6 +4135,102 @@ async function testAbortedTurnWaiterDiscarded() {
   console.log('✓ Aborted turn cleans up waiter and discards late result cleanly.');
 }
 
+function testShouldReanchorUnit() {
+  console.log('\n[TEST] shouldReanchor re-anchors on URL change or turn limit...');
+  assert.strictEqual(REANCHOR_TURN_LIMIT, 5);
+
+  const fresh = new AgySession({ goal: 'test' });
+  assert.strictEqual(shouldReanchor(fresh, { url: 'https://example.com/start' }), false);
+  assert.strictEqual(shouldReanchor(fresh, { url: 'https://example.com/other' }), false);
+
+  const oneTurn = new AgySession({ goal: 'test' });
+  oneTurn.turns = 1;
+  oneTurn.lastUrl = 'https://example.com/search?q=1#results';
+
+  assert.strictEqual(shouldReanchor(oneTurn, { url: 'https://example.com/search?q=1#filter' }), false);
+  assert.strictEqual(shouldReanchor(oneTurn, { url: 'https://example.com/search?q=1' }), false);
+
+  assert.strictEqual(shouldReanchor(oneTurn, { url: 'https://example.com/item/42' }), true);
+
+  const limitReached = new AgySession({ goal: 'test' });
+  limitReached.turns = 5;
+  limitReached.lastUrl = 'https://example.com/search?q=1#results';
+  assert.strictEqual(shouldReanchor(limitReached, { url: 'https://example.com/search?q=1#results' }), true);
+  assert.strictEqual(shouldReanchor(limitReached, { url: 'https://example.com/search?q=1' }), true);
+
+  const overLimit = new AgySession({ goal: 'test' });
+  overLimit.turns = 6;
+  overLimit.lastUrl = 'https://example.com/search?q=1';
+  assert.strictEqual(shouldReanchor(overLimit, { url: 'https://example.com/search?q=1' }), true);
+
+  console.log('✓ shouldReanchor unit tests passed.');
+}
+
+async function testAgySessionReanchoredPromptContent() {
+  console.log('\n[TEST] Reanchored session includes note on first message and observation only on second...');
+  const written = [];
+  const session = new AgySession({ goal: 'Find documentation', reanchored: true });
+  session.proc = {
+    stdin: {
+      write(line, cb) {
+        written.push(line);
+        if (cb) cb();
+      },
+    },
+  };
+
+  const t1 = session.turn({
+    url: 'https://example.com/docs',
+    step: 1,
+    title: 'Docs',
+    snapshotText: 'Page content here',
+  });
+  session.onData(JSON.stringify({
+    event: 'result',
+    result: { status: 'SUCCESS', structured_output: { action: 'scroll', direction: 'down' } },
+  }) + '\n');
+  const a1 = await t1;
+  assert.strictEqual(a1.action, 'scroll');
+  assert.strictEqual(session.turns, 1);
+  assert.strictEqual(session.lastUrl, 'https://example.com/docs');
+
+  assert.strictEqual(written.length, 1);
+  const msg1 = JSON.parse(written[0]);
+  const prompt1 = msg1.message?.content || '';
+  const reanchorNote = 'This run is already in progress. Earlier steps are listed under Recent step results. Refs from earlier observations no longer exist; use only refs in the current observation.';
+  assert.ok(prompt1.includes(reanchorNote), 'First message of reanchored session must contain the reanchor note');
+  assert.ok(prompt1.includes('Goal: "Find documentation"'), 'First message must contain the goal');
+  const noteIdx = prompt1.indexOf(reanchorNote);
+  const goalIdx = prompt1.indexOf('Goal: "Find documentation"');
+  assert.ok(noteIdx < goalIdx, 'Reanchor note must appear before Goal');
+  assert.ok(prompt1.includes('Current page. This observation replaces every earlier page snapshot.'), 'First message must include observation');
+
+  const t2 = session.turn({
+    url: 'https://example.com/docs',
+    step: 2,
+    title: 'Docs',
+    snapshotText: 'Updated page content',
+    history: [{ action: 'scroll', status: 'success' }],
+  });
+  session.onData(JSON.stringify({
+    event: 'result',
+    result: { status: 'SUCCESS', structured_output: { action: 'done', message: 'finished' } },
+  }) + '\n');
+  const a2 = await t2;
+  assert.strictEqual(a2.action, 'done');
+  assert.strictEqual(session.turns, 2);
+
+  assert.strictEqual(written.length, 2);
+  const msg2 = JSON.parse(written[1]);
+  const prompt2 = msg2.message?.content || '';
+  assert.ok(!prompt2.includes('Goal: "Find documentation"'), 'Second message must not contain Goal');
+  assert.ok(!prompt2.includes(reanchorNote), 'Second message must not contain reanchor note');
+  assert.ok(!prompt2.includes('You are a browser automation agent'), 'Second message must not contain preamble');
+  assert.ok(prompt2.includes('Current page. This observation replaces every earlier page snapshot.'), 'Second message must contain observation');
+
+  console.log('✓ Reanchored session prompt content verified across turns.');
+}
+
 async function testScheduledRunStartsBeforeMark() {
   console.log('\n[TEST] Scheduled run marks executed only after execution starts...');
   const store = {};
@@ -4920,6 +5148,175 @@ async function testLoopFailureCapAndScheduledCaps() {
   console.log('✓ Consecutive failure abortion and scheduled limits verified.');
 }
 
+async function testAgentLoopBatchExecution() {
+  console.log('\n[TEST] AgentLoop batch execution, interruption, and failure handling...');
+  const previousChrome = globalThis.chrome;
+  try {
+    let currentTab = { id: 101, url: 'https://example.com/page' };
+    globalThis.chrome = {
+      tabs: {
+        get: async (id) => currentTab,
+        query: async () => [currentTab],
+      },
+    };
+
+    const executedActions1 = [];
+    const cdp1 = {
+      async takeSnapshot() {
+        return {
+          url: currentTab.url,
+          interactiveElements: [
+            { ref: 1, tag: 'button' },
+            { ref: 2, tag: 'input' },
+            { ref: 3, tag: 'div' },
+          ],
+        };
+      },
+      async click(_tabId, params) { executedActions1.push({ type: 'click', ...params }); return { ok: true }; },
+      async type(_tabId, params) { executedActions1.push({ type: 'type', ...params }); return { ok: true }; },
+      async scroll(_tabId, params) { executedActions1.push({ type: 'scroll', ...params }); return { ok: true }; },
+      hasBlockingDialog() { return false; },
+    };
+
+    let turns1 = 0;
+    const bridge1 = {
+      async queryAction() {
+        turns1++;
+        if (turns1 === 1) {
+          return {
+            success: true,
+            action: {
+              action: 'batch',
+              actions: [
+                { action: 'click', ref: 1 },
+                { action: 'type', ref: 2, text: 'hello' },
+                { action: 'scroll', y: 100 },
+              ],
+            },
+          };
+        }
+        return { success: true, action: { action: 'done' } };
+      },
+    };
+
+    const loop1 = new AgentLoop({ cdpController: cdp1, onStepLog() {}, onStatusChange() {} });
+    const res1 = await loop1.start({ goal: 'test batch 3', targetTabId: 101, bridgeClient: bridge1 });
+    assert.strictEqual(res1.success, true);
+    assert.strictEqual(executedActions1.length, 3);
+    assert.strictEqual(executedActions1[0].type, 'click');
+    assert.strictEqual(executedActions1[1].type, 'type');
+    assert.strictEqual(executedActions1[2].type, 'scroll');
+    const step1Success = loop1.history.filter((h) => h.step === 1 && h.status === 'success');
+    assert.strictEqual(step1Success.length, 3);
+    assert.strictEqual(step1Success[0].action, 'click');
+    assert.strictEqual(step1Success[1].action, 'type');
+    assert.strictEqual(step1Success[2].action, 'scroll');
+    assert.strictEqual(loop1.history.filter((h) => h.status === 'interrupted').length, 0);
+
+    currentTab = { id: 101, url: 'https://example.com/step1' };
+    const executedActions2 = [];
+    const cdp2 = {
+      async takeSnapshot() {
+        return {
+          url: currentTab.url,
+          interactiveElements: [{ ref: 1 }, { ref: 2 }, { ref: 3 }],
+        };
+      },
+      async click(_tabId, params) {
+        executedActions2.push({ type: 'click', ...params });
+        currentTab = { id: 101, url: 'https://example.com/step2' };
+        return { ok: true };
+      },
+      async type(_tabId, params) { executedActions2.push({ type: 'type', ...params }); return { ok: true }; },
+      async scroll(_tabId, params) { executedActions2.push({ type: 'scroll', ...params }); return { ok: true }; },
+      hasBlockingDialog() { return false; },
+    };
+
+    let turns2 = 0;
+    const bridge2 = {
+      async queryAction() {
+        turns2++;
+        if (turns2 === 1) {
+          return {
+            success: true,
+            action: {
+              action: 'batch',
+              actions: [
+                { action: 'click', ref: 1 },
+                { action: 'type', ref: 2, text: 'skip' },
+                { action: 'scroll' },
+              ],
+            },
+          };
+        }
+        return { success: true, action: { action: 'done' } };
+      },
+    };
+
+    const loop2 = new AgentLoop({ cdpController: cdp2, onStepLog() {}, onStatusChange() {} });
+    await loop2.start({ goal: 'test batch navigation', targetTabId: 101, bridgeClient: bridge2 });
+    assert.strictEqual(executedActions2.length, 1);
+    const interrupted2 = loop2.history.find((h) => h.status === 'interrupted');
+    assert.ok(interrupted2);
+    assert.strictEqual(interrupted2.action, 'batch');
+    assert.strictEqual(interrupted2.step, 1);
+    assert.strictEqual(interrupted2.reason, 'Stopped after 1/3 actions: page navigated. Remaining actions were not run.');
+
+    currentTab = { id: 101, url: 'https://example.com/page' };
+    const executedActions3 = [];
+    const cdp3 = {
+      async takeSnapshot() {
+        return {
+          url: currentTab.url,
+          interactiveElements: [{ ref: 1 }, { ref: 2 }, { ref: 3 }],
+        };
+      },
+      async click(_tabId, params) {
+        executedActions3.push({ type: 'click', ...params });
+        return { ok: false, reason: 'click_failed' };
+      },
+      async type(_tabId, params) { executedActions3.push({ type: 'type', ...params }); return { ok: true }; },
+      hasBlockingDialog() { return false; },
+    };
+
+    let turns3 = 0;
+    const bridge3 = {
+      async queryAction() {
+        turns3++;
+        if (turns3 === 1) {
+          return {
+            success: true,
+            action: {
+              action: 'batch',
+              actions: [
+                { action: 'click', ref: 1 },
+                { action: 'type', ref: 2, text: 'skip' },
+                { action: 'scroll' },
+              ],
+            },
+          };
+        }
+        return { success: true, action: { action: 'done' } };
+      },
+    };
+
+    const loop3 = new AgentLoop({ cdpController: cdp3, onStepLog() {}, onStatusChange() {} });
+    await loop3.start({ goal: 'test batch failure', targetTabId: 101, bridgeClient: bridge3 });
+    assert.strictEqual(executedActions3.length, 1);
+    const failed3 = loop3.history.find((h) => h.status === 'failed');
+    assert.ok(failed3);
+    assert.strictEqual(failed3.action, 'click');
+    const interrupted3 = loop3.history.find((h) => h.status === 'interrupted');
+    assert.ok(interrupted3);
+    assert.strictEqual(interrupted3.action, 'batch');
+    assert.strictEqual(interrupted3.step, 1);
+    assert.strictEqual(interrupted3.reason, 'Stopped after 1/3 actions: action failed. Remaining actions were not run.');
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+  console.log('✓ Batch execution runs in order within one step, halts on navigation, and stops on failure.');
+}
+
 async function runAll() {
   ensureMockAgy();
   console.log('========================================================');
@@ -4968,6 +5365,8 @@ async function runAll() {
   await testOldLoopDoesNotDetachNewSession();
   await testStopAbortsInFlightWait();
   await testAbortedTurnWaiterDiscarded();
+  testShouldReanchorUnit();
+  await testAgySessionReanchoredPromptContent();
   testGifRecording();
   testFindPrefersInnerRef();
   testFormatSearchDetail();
@@ -4976,6 +5375,9 @@ async function runAll() {
   await testIdlessBridgeErrorRejectsQuery();
   testGifObjectUrls();
   testBuildSessionPreambleUnit();
+  testObservationLogGating();
+  testObservationCompactText();
+  testBatchActionNormalization();
   await testScheduledRunStartsBeforeMark();
   await testScheduledRunRefusalDoesNotAdvanceLastRunKey();
   await testScheduledRunOnlyExecutedOnceWithMultiplePanels();
@@ -4987,6 +5389,8 @@ async function runAll() {
   await testUploadPathRestrictionAndUntrustedObservationBoundary();
   testPickDefaultModelUnit();
   await testLoopFailureCapAndScheduledCaps();
+  await testAgentLoopBatchExecution();
+
   testExtractWsToken();
   testIsAllowedExtensionOrigin();
   await testConcurrentGifFrameLoading();

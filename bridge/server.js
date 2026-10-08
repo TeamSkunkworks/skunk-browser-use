@@ -5,7 +5,7 @@ import crypto from 'crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { fileURLToPath } from 'url';
 import { checkAgyStatus, findAgyPath } from './agy-client.js';
-import { AgySession, cleanupStaleDirs } from './agy-session.js';
+import { AgySession, cleanupStaleDirs, shouldReanchor, REANCHOR_TURN_LIMIT } from './agy-session.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -221,16 +221,16 @@ export function installBridgeShutdown() {
 
 installBridgeShutdown();
 
-function createSession(msg, revived) {
-  const session = new AgySession({
+function createSession(msg, { revived = false, reanchored = false } = {}) {
+  return new AgySession({
     model: msg.model,
     effort: msg.effort,
     goal: msg.goal,
     threadContext: msg.threadContext,
     runId: msg.runId,
+    revived,
+    reanchored,
   });
-  session.revived = Boolean(revived);
-  return session;
 }
 
 async function askSession(ws, msg, signal) {
@@ -239,7 +239,14 @@ async function askSession(ws, msg, signal) {
     let session = sessions.get(ws);
     if (!session || session.runId !== msg.runId) {
       await closeSession(ws);
-      session = createSession(msg, revives > 0);
+      session = createSession(msg, { revived: revives > 0 });
+      await session.start();
+      rememberSession(ws, session);
+    } else if (shouldReanchor(session, msg)) {
+      const reason = session.turns >= REANCHOR_TURN_LIMIT ? 'turns' : 'url';
+      console.log(`[Bridge] Re-anchoring agy session (${reason})`);
+      await closeSession(ws);
+      session = createSession(msg, { reanchored: true });
       await session.start();
       rememberSession(ws, session);
     }

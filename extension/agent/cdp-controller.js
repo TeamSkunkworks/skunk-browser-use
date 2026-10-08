@@ -2111,6 +2111,10 @@ export class CdpController {
       }
     });
   }
+  hasBlockingDialog() {
+    return Boolean(this.pendingDialog);
+  }
+
 
   async acknowledgeDialog(tabId, accept, promptText) {
     if (!this.session || this.session.tabId !== tabId) {
