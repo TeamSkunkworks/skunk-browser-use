@@ -114,6 +114,21 @@ function findRefSource(refLiteral) {
   `;
 }
 
+function elementShownSource(minSize = 1) {
+  return `
+    function shown(el) {
+      if (!el || !el.getBoundingClientRect) return false;
+      const rect = el.getBoundingClientRect();
+      if ((rect.width || 0) < ${minSize} || (rect.height || 0) < ${minSize}) return false;
+      try {
+        const style = window.getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden') return false;
+      } catch (e) {}
+      return true;
+    }
+  `;
+}
+
 export function buildClickScript(ref) {
   const cleanRef = sanitizeRef(ref);
   return `(() => {
@@ -541,17 +556,10 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
       const body = document.body ? (document.body.innerText || document.body.textContent || '') : '';
       return String(body).toLowerCase().includes(String(want.text).toLowerCase());
     }
+    ${elementShownSource(1)}
     function refOk() {
       if (!want.ref) return true;
-      const el = findRef();
-      if (!el || !el.getBoundingClientRect) return false;
-      const rect = el.getBoundingClientRect();
-      if ((rect.width || 0) < 1 || (rect.height || 0) < 1) return false;
-      try {
-        const style = window.getComputedStyle(el);
-        if (style.display === 'none' || style.visibility === 'hidden') return false;
-      } catch (e) {}
-      return true;
+      return shown(findRef());
     }
     const present = textOk() && refOk();
     const matched = want.state === 'hidden' ? !present : present;
@@ -644,16 +652,7 @@ export function buildFindSearchScript() {
     function clean(value) {
       return String(value || '').replace(/\\s+/g, ' ').trim();
     }
-    function shown(el) {
-      if (!el || !el.getBoundingClientRect) return false;
-      const rect = el.getBoundingClientRect();
-      if ((rect.width || 0) < 2 || (rect.height || 0) < 2) return false;
-      try {
-        const style = window.getComputedStyle(el);
-        if (style.display === 'none' || style.visibility === 'hidden') return false;
-      } catch (e) {}
-      return true;
-    }
+    ${elementShownSource(2)}
     function refOf(el) {
       const raw = el && el.getAttribute ? el.getAttribute('data-agy-ref') : '';
       return raw && /^\\d+$/.test(raw) ? Number(raw) : 0;
