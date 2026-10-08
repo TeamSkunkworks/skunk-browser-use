@@ -768,18 +768,23 @@ export function buildSiteToolScript(mode, name, args) {
     const entries = contexts();
     if (!entries.length) return { ok: false, reason: 'no_site_tools' };
     if (request.mode === 'list') {
-      for (const entry of entries) {
-        const got = await toolsOf(entry);
-        const tools = [];
-        for (const tool of got.list || []) {
-          if (!tool || !tool.name) continue;
-          tools.push({
-            name: String(tool.name),
-            description: String(tool.description || '').slice(0, 240),
-            inputSchema: tool.inputSchema || tool.parameters || null,
-          });
-        }
-        if (tools.length) return { ok: true, api: entry.api, tools };
+      const results = await Promise.all(
+        entries.map(async (entry) => {
+          const got = await toolsOf(entry);
+          const tools = [];
+          for (const tool of got.list || []) {
+            if (!tool || !tool.name) continue;
+            tools.push({
+              name: String(tool.name),
+              description: String(tool.description || '').slice(0, 240),
+              inputSchema: tool.inputSchema || tool.parameters || null,
+            });
+          }
+          return { entry, tools };
+        })
+      );
+      for (const res of results) {
+        if (res.tools.length) return { ok: true, api: res.entry.api, tools: res.tools };
       }
       return { ok: false, reason: 'no_site_tools' };
     }
