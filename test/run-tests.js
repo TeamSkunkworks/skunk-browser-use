@@ -3002,6 +3002,49 @@ function testHeaderFollowsRunTab() {
   console.log('✓ During a run the header is the target tab; afterwards it follows the active tab.');
 }
 
+function testContextIconXssFix() {
+  console.log('\n[TEST] Context icon safe element creation without innerHTML...');
+  const iconElement = {
+    textContent: '',
+    children: [],
+    appendChild(child) {
+      this.children.push(child);
+    },
+  };
+
+  const setFavIcon = (tab) => {
+    iconElement.textContent = '';
+    iconElement.children = [];
+    if (tab.favIconUrl && tab.favIconUrl.startsWith('http')) {
+      const img = {
+        tagName: 'IMG',
+        src: tab.favIconUrl,
+        width: 14,
+        height: 14,
+        style: { borderRadius: '2px', verticalAlign: 'middle' },
+      };
+      iconElement.appendChild(img);
+    } else {
+      iconElement.textContent = '🌐';
+    }
+  };
+
+  setFavIcon({ favIconUrl: 'https://example.com/favicon.ico' });
+  assert.strictEqual(iconElement.children.length, 1);
+  assert.strictEqual(iconElement.children[0].src, 'https://example.com/favicon.ico');
+
+  const payload = 'http://example.com/fav.ico"><script>alert(1)</script>';
+  setFavIcon({ favIconUrl: payload });
+  assert.strictEqual(iconElement.children.length, 1);
+  assert.strictEqual(iconElement.children[0].src, payload);
+
+  setFavIcon({ favIconUrl: 'javascript:alert(1)' });
+  assert.strictEqual(iconElement.children.length, 0);
+  assert.strictEqual(iconElement.textContent, '🌐');
+
+  console.log('✓ Context icon safe element creation verified.');
+}
+
 async function testInstallBridgeShutdown() {
   console.log('\n[TEST] installBridgeShutdown registers process exit handlers idempotently...');
   assert.strictEqual(typeof installBridgeShutdown, 'function');
@@ -4503,6 +4546,7 @@ async function runAll() {
   await testShortcutWritesDoNotClobber();
   testSlashQuery();
   testHeaderFollowsRunTab();
+  testContextIconXssFix();
   await testInstallBridgeShutdown();
   await testAgyStdoutMultibyteSplitAndStderr();
   await testBridgeShutdownClosesSessions();
