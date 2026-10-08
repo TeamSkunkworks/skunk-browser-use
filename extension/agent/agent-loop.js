@@ -4,6 +4,8 @@
  * says done or the user presses Stop. There is no step cap and no question card.
  */
 
+import { isUploadPathAllowed } from './cdp-controller.js';
+
 const STALL_EXEMPT = new Set([
   'scroll',
   'hover',
@@ -85,11 +87,13 @@ export class AgentLoop {
     onStepLog,
     onStatusChange,
     onObservation,
-  }) {
+    allowedUploadDirs,
+  } = {}) {
     this.cdpController = cdpController;
     this.onStepLog = onStepLog || (() => {});
     this.onStatusChange = onStatusChange || (() => {});
     this.onObservation = onObservation || (() => {});
+    this.allowedUploadDirs = allowedUploadDirs || [];
 
     this.isRunning = false;
     this.isPaused = false;
@@ -612,13 +616,26 @@ export class AgentLoop {
           ...frame,
         });
 
-      case 'upload':
+      case 'upload': {
+        const goalAndContext = [this.goal, ...(this.threadContext || []).map((t) => t.goal || '')].join('\n');
+        const allowedDirs = this.allowedUploadDirs || [];
+        const filesToCheck = [];
+        if (Array.isArray(action.files)) filesToCheck.push(...action.files);
+        if (action.path || action.text) filesToCheck.push(action.path || action.text);
+        for (const file of filesToCheck) {
+          if (!isUploadPathAllowed(file, { allowedContext: goalAndContext, allowedDirs })) {
+            return { ok: false, reason: 'path_not_allowed' };
+          }
+        }
         return this.cdpController.upload(tabId, {
           ref: action.ref,
           path: action.path || action.text || '',
           files: action.files,
+          allowedContext: goalAndContext,
+          allowedDirs,
           ...frame,
         });
+      }
 
       case 'dialog': {
         const result = await this.cdpController.acknowledgeDialog(tabId, action.accept !== false, action.text || '');

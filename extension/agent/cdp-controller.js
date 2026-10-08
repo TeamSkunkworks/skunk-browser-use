@@ -895,6 +895,28 @@ export function isAbsolutePath(file) {
   return /^[A-Za-z]:[\\/]/.test(value) || value.startsWith('\\\\') || value.startsWith('/');
 }
 
+function normalizePathForCheck(p) {
+  return String(p || '').replace(/\\/g, '/').toLowerCase().trim();
+}
+
+export function isUploadPathAllowed(filePath, { allowedContext = '', allowedDirs = [] } = {}) {
+  const normFile = normalizePathForCheck(filePath);
+  if (!normFile) return false;
+  if (allowedContext) {
+    const normContext = normalizePathForCheck(allowedContext);
+    if (normContext.includes(normFile)) return true;
+  }
+  if (Array.isArray(allowedDirs)) {
+    for (const dir of allowedDirs) {
+      const normDir = normalizePathForCheck(dir).replace(/\/+$/, '');
+      if (normDir && (normFile === normDir || normFile.startsWith(normDir + '/'))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export const PAGE_FINGERPRINT_SCRIPT = `(() => {
   const href = String(location.href || '');
   const title = String(document.title || '');
@@ -1773,7 +1795,7 @@ export class CdpController {
     });
   }
 
-  async upload(tabId, { ref, path, files, sessionId, frameId }) {
+  async upload(tabId, { ref, path, files, sessionId, frameId, allowedContext, allowedDirs } = {}) {
     const list = [];
     if (Array.isArray(files)) {
       for (const file of files) list.push(String(file || '').trim());
@@ -1783,6 +1805,11 @@ export class CdpController {
     if (!ref) return { ok: false, reason: 'missing_ref' };
     if (!clean.length) return { ok: false, reason: 'missing_path' };
     if (clean.some((file) => !isAbsolutePath(file))) return { ok: false, reason: 'absolute_path_required' };
+    if (allowedContext !== undefined || (Array.isArray(allowedDirs) && allowedDirs.length)) {
+      if (clean.some((file) => !isUploadPathAllowed(file, { allowedContext, allowedDirs }))) {
+        return { ok: false, reason: 'path_not_allowed' };
+      }
+    }
     let expression;
     try {
       expression = buildFileInputScript(ref);
