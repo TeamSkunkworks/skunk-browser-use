@@ -8,12 +8,11 @@ import { createSubmitGate } from './submit-gate.js';
 import { slashQuery } from './slash-query.js';
 import { headerTabId } from './header-tab.js';
 import { createScheduledRunner } from './scheduled-runner.js';
+import { icon } from './ui-icons.js';
 
-// Top Nav
+// Top Bar
 const globalStatusDot = document.getElementById('globalStatusDot');
-const contextIcon = document.getElementById('contextIcon');
-const contextHost = document.getElementById('contextHost');
-const contextBadge = document.getElementById('contextBadge');
+const btnNewChat = document.getElementById('btnNewChat');
 const btnOpenSettings = document.getElementById('btnOpenSettings');
 
 // Chat Viewport
@@ -29,39 +28,38 @@ if (messageStream && typeof MutationObserver === 'function') {
 }
 
 // Bottom Dock
-const promptInput = document.getElementById('promptInput');
-const btnSend = document.getElementById('btnSend');
-const btnStop = document.getElementById('btnStop');
+const connectionBanner = document.getElementById('connectionBanner');
+const connectionBannerIcon = document.getElementById('connectionBannerIcon');
+const connectionBannerTitle = document.getElementById('connectionBannerTitle');
+const connectionBannerText = document.getElementById('connectionBannerText');
+const connectionBannerMeta = document.getElementById('connectionBannerMeta');
+const btnBannerRetry = document.getElementById('btnBannerRetry');
+const btnBannerSettings = document.getElementById('btnBannerSettings');
 const slashPopup = document.getElementById('slashPopup');
 const slashPopupList = document.getElementById('slashPopupList');
-const agyMetaText = document.getElementById('agyMetaText');
-const stepMetaText = document.getElementById('stepMetaText');
+const promptInput = document.getElementById('promptInput');
+const tabContextPill = document.getElementById('tabContextPill');
+const contextIcon = document.getElementById('contextIcon');
+const contextHost = document.getElementById('contextHost');
+const composerModelSelect = document.getElementById('composerModelSelect');
+const btnSend = document.getElementById('btnSend');
+const btnStop = document.getElementById('btnStop');
+const PROMPT_PLACEHOLDER = promptInput.placeholder;
 
-// Settings Drawer
+// Settings
 const settingsDrawer = document.getElementById('settingsDrawer');
 const btnCloseSettings = document.getElementById('btnCloseSettings');
+const bridgeDot = document.getElementById('bridgeDot');
 const bridgeAddrText = document.getElementById('bridgeAddrText');
+const agyDot = document.getElementById('agyDot');
 const agyDrawerBadge = document.getElementById('agyDrawerBadge');
 const drawerPortInput = document.getElementById('drawerPortInput');
 const btnSaveDrawerPort = document.getElementById('btnSaveDrawerPort');
 const drawerTokenInput = document.getElementById('drawerTokenInput');
 const btnSaveDrawerToken = document.getElementById('btnSaveDrawerToken');
 const drawerModelSelect = document.getElementById('drawerModelSelect');
-const drawerEffortSelect = document.getElementById('drawerEffortSelect');
+const effortGroup = document.getElementById('effortGroup');
 const drawerVisionToggle = document.getElementById('drawerVisionToggle');
-
-function modelOptionLabel(id) {
-  if (id === 'gemini-3.8-flash-low') return `⚡ ${id} (Fastest)`;
-  if (id === 'gemini-3.7-flash-low') return `⚖️ ${id} (Balanced)`;
-  if (id === 'claude-sonnet-5-5-medium') return `${id} (Slow)`;
-  if (id === 'gemini-3.1-pro-high') return `${id} (Slow)`;
-  return id;
-}
-
-function preferredModelId(models) {
-  const order = ['gemini-3.8-flash-low', 'gemini-3.7-flash-low', 'gemini-3.6-flash-low'];
-  return order.find((id) => models.includes(id)) || 'default';
-}
 
 const savedShortcutsList = document.getElementById('savedShortcutsList');
 const schedCmd = document.getElementById('schedCmd');
@@ -71,10 +69,70 @@ const schedType = document.getElementById('schedType');
 const schedTimeField = document.getElementById('schedTimeField');
 const schedTime = document.getElementById('schedTime');
 const schedDayOfWeekField = document.getElementById('schedDayOfWeekField');
-const schedDayOfWeek = document.getElementById('schedDayOfWeek');
 const schedDayOfMonthField = document.getElementById('schedDayOfMonthField');
 const schedDayOfMonth = document.getElementById('schedDayOfMonth');
+const schedFormError = document.getElementById('schedFormError');
 const btnCreateShortcut = document.getElementById('btnCreateShortcut');
+
+function modelOptionLabel(id) {
+  if (id === 'default') return 'agy 기본값';
+  if (id === 'gemini-3.8-flash-low') return `${id} · 빠름`;
+  if (id === 'gemini-3.7-flash-low') return `${id} · 균형`;
+  if (id === 'claude-sonnet-5-5-medium') return `${id} · 느림`;
+  if (id === 'gemini-3.1-pro-high') return `${id} · 느림`;
+  return id;
+}
+
+function modelChipLabel(id) {
+  if (!id || id === 'default') return 'agy 기본값';
+  const words = [];
+  for (const part of String(id).split('-')) {
+    const prev = words[words.length - 1];
+    if (/^\d+$/.test(part) && prev && /^\d+(\.\d+)*$/.test(prev)) {
+      words[words.length - 1] = `${prev}.${part}`;
+    } else {
+      words.push(/^[a-z]/.test(part) ? part[0].toUpperCase() + part.slice(1) : part);
+    }
+  }
+  return words.join(' ');
+}
+
+function preferredModelId(models) {
+  const order = ['gemini-3.8-flash-low', 'gemini-3.7-flash-low', 'gemini-3.6-flash-low'];
+  return order.find((id) => models.includes(id)) || 'default';
+}
+
+function renderModelOptions(models) {
+  const ids = [...models, 'default'];
+  for (const [select, label] of [[drawerModelSelect, modelOptionLabel], [composerModelSelect, modelChipLabel]]) {
+    if (!select) continue;
+    select.innerHTML = '';
+    for (const id of ids) {
+      const opt = document.createElement('option');
+      opt.value = id;
+      opt.textContent = label(id);
+      select.appendChild(opt);
+    }
+  }
+}
+
+function setModelValue(value) {
+  if (drawerModelSelect) drawerModelSelect.value = value;
+  if (composerModelSelect) composerModelSelect.value = value;
+}
+
+function selectedModel() {
+  return drawerModelSelect?.value || 'default';
+}
+
+function radioValue(name) {
+  return document.querySelector(`input[name="${name}"]:checked`)?.value ?? '';
+}
+
+function setRadioValue(name, value) {
+  const input = document.querySelector(`input[name="${name}"][value="${value}"]`);
+  if (input) input.checked = true;
+}
 
 // Instances
 const cdpController = new CdpController();
@@ -92,6 +150,90 @@ let agyState = { installed: false, loggedIn: false };
 let currentTurnElements = null;
 let threadTurns = [];
 
+const CONNECTION_STATES = {
+  ready: { dot: 'online', title: 'agy 준비됨' },
+  connecting: { dot: 'connecting', title: '브리지에 연결 중' },
+  offline: {
+    dot: 'offline',
+    title: '브리지 연결 끊김',
+    banner: {
+      icon: 'plug',
+      title: '브리지에 연결할 수 없어요',
+      text: '터미널에서 <code>npm start</code> 로 브리지를 켜 주세요. 자동으로 다시 연결을 시도합니다.',
+      retry: '다시 연결',
+    },
+  },
+  token: {
+    dot: 'offline',
+    title: '토큰 불일치',
+    banner: {
+      icon: 'key',
+      title: '브리지 토큰이 맞지 않아요',
+      text: '설정에 <code>bridge/secret.token</code> 의 토큰을 붙여 넣으세요.',
+      retry: '다시 연결',
+    },
+  },
+  notInstalled: {
+    dot: 'offline',
+    title: 'agy CLI 미설치',
+    banner: {
+      icon: 'terminal',
+      title: 'agy CLI를 찾을 수 없어요',
+      text: 'agy를 설치하거나 <code>AGY_PATH</code> 를 지정한 뒤 브리지를 다시 시작하세요.',
+      retry: '다시 확인',
+    },
+  },
+  notLoggedIn: {
+    dot: 'warning',
+    title: 'agy CLI 미로그인',
+    banner: {
+      icon: 'key',
+      title: 'agy CLI에 로그인되어 있지 않아요',
+      text: '터미널에서 agy에 로그인한 뒤 다시 확인하세요.',
+      retry: '다시 확인',
+    },
+  },
+  error: {
+    dot: 'offline',
+    title: 'agy 상태 오류',
+    banner: {
+      icon: 'alert',
+      title: 'agy 상태를 확인하지 못했어요',
+      text: '브리지 터미널의 로그를 확인한 뒤 다시 시도하세요.',
+      retry: '다시 확인',
+    },
+  },
+};
+
+function setConnectionState(state) {
+  const config = CONNECTION_STATES[state] || CONNECTION_STATES.error;
+  globalStatusDot.className = `status-dot ${config.dot}`;
+  globalStatusDot.title = config.title;
+  btnSend.disabled = state !== 'ready';
+
+  const banner = config.banner;
+  if (!banner) {
+    connectionBanner.classList.add('hidden');
+    return;
+  }
+  connectionBannerIcon.innerHTML = icon(banner.icon, 16);
+  connectionBannerTitle.textContent = banner.title;
+  connectionBannerText.innerHTML = banner.text;
+  connectionBannerMeta.textContent = `${bridgeClient.host}:${bridgeClient.port}`;
+  btnBannerRetry.innerHTML = `${icon('refresh', 14)}<span>${banner.retry}</span>`;
+  connectionBanner.classList.remove('hidden');
+}
+
+function setBridgeIndicator(connected) {
+  bridgeDot.className = `status-dot ${connected ? 'online' : 'offline'}`;
+  bridgeAddrText.textContent = `ws://${bridgeClient.host}:${bridgeClient.port}`;
+}
+
+function setAgyBadge(text, tone) {
+  agyDot.className = tone ? `status-dot ${tone}` : 'status-dot';
+  agyDrawerBadge.textContent = text;
+}
+
 // ==========================================
 // Initialization
 // ==========================================
@@ -102,17 +244,17 @@ async function init() {
   bridgeClient.setPort(port);
   if (drawerPortInput) drawerPortInput.value = port;
   bridgeAddrText.textContent = `ws://${bridgeClient.host}:${bridgeClient.port}`;
+  contextIcon.innerHTML = icon('globe', 14);
   let token = stored.bridgeToken;
 
-  if (stored.preferredModel && drawerModelSelect) {
-    drawerModelSelect.value = stored.preferredModel;
+  if (stored.preferredModel) {
+    setModelValue(stored.preferredModel);
   }
-  if (drawerEffortSelect) {
-    drawerEffortSelect.value = stored.preferredEffort || 'low';
-  }
+  setRadioValue('effort', stored.preferredEffort || 'low');
   if (drawerVisionToggle) {
     drawerVisionToggle.checked = stored.visionEnabled !== false;
   }
+  toggleSchedFields();
 
   if (!token) {
     const fetched = await fetchBridgeToken();
@@ -129,16 +271,12 @@ async function init() {
 
   bridgeClient.onStatusChange = (connected) => {
     if (!connected) {
-      globalStatusDot.className = 'status-indicator-dot offline';
-      agyMetaText.textContent = `⚠️ Bridge offline (127.0.0.1:${bridgeClient.port})`;
-      agyDrawerBadge.className = 'setting-value badge';
-      agyDrawerBadge.style.color = '';
-      agyDrawerBadge.textContent = '브리지 미연결';
-      btnSend.disabled = true;
+      setBridgeIndicator(false);
+      setAgyBadge('브리지 미연결');
+      setConnectionState('offline');
       scheduleAutoReconnect();
     } else {
-      globalStatusDot.className = 'status-indicator-dot online';
-      bridgeAddrText.textContent = `ws://${bridgeClient.host}:${bridgeClient.port} (연결됨)`;
+      setBridgeIndicator(true);
       verifyAgyStatus();
     }
   };
@@ -193,8 +331,7 @@ function scheduleAutoReconnect() {
 
 async function connectBridge(silent = false) {
   if (!silent) {
-    globalStatusDot.className = 'status-indicator-dot warning';
-    agyMetaText.textContent = 'Connecting to bridge...';
+    setConnectionState('connecting');
   }
 
   let tokenMismatch = false;
@@ -206,9 +343,7 @@ async function connectBridge(silent = false) {
       reconnectTimer = null;
     }
 
-    globalStatusDot.className = 'status-indicator-dot online';
-    bridgeAddrText.textContent = `ws://${bridgeClient.host}:${bridgeClient.port} (연결됨)`;
-
+    setBridgeIndicator(true);
     await verifyAgyStatus();
     return true;
   } catch (err) {
@@ -224,8 +359,7 @@ async function connectBridge(silent = false) {
           clearTimeout(reconnectTimer);
           reconnectTimer = null;
         }
-        globalStatusDot.className = 'status-indicator-dot online';
-        bridgeAddrText.textContent = `ws://${bridgeClient.host}:${bridgeClient.port} (연결됨)`;
+        setBridgeIndicator(true);
         await verifyAgyStatus();
         return true;
       } catch (_) {
@@ -236,19 +370,14 @@ async function connectBridge(silent = false) {
     }
 
     if (!silent) {
-      globalStatusDot.className = 'status-indicator-dot offline';
+      setBridgeIndicator(false);
       if (tokenMismatch) {
-        agyMetaText.textContent = '⚠️ 토큰 불일치 (브리지 토큰을 확인하세요)';
-        agyDrawerBadge.className = 'setting-value badge';
-        agyDrawerBadge.style.color = '#f87171';
-        agyDrawerBadge.textContent = '토큰 불일치';
+        setAgyBadge('토큰 불일치', 'offline');
+        setConnectionState('token');
       } else {
-        agyMetaText.textContent = `⚠️ Bridge offline (127.0.0.1:${bridgeClient.port})`;
-        agyDrawerBadge.className = 'setting-value badge';
-        agyDrawerBadge.style.color = '';
-        agyDrawerBadge.textContent = '브리지 미연결';
+        setAgyBadge('브리지 미연결');
+        setConnectionState('offline');
       }
-      btnSend.disabled = true;
       scheduleAutoReconnect();
     }
     return false;
@@ -261,61 +390,62 @@ async function verifyAgyStatus() {
     agyState = status;
 
     if (!status.installed) {
-      globalStatusDot.className = 'status-indicator-dot offline';
-      agyMetaText.textContent = '❌ agy CLI not installed';
-      agyDrawerBadge.className = 'setting-value badge';
-      agyDrawerBadge.style.color = '#f87171';
-      agyDrawerBadge.textContent = '미설치';
-      btnSend.disabled = true;
+      setAgyBadge('미설치', 'offline');
+      setConnectionState('notInstalled');
     } else if (!status.loggedIn) {
-      globalStatusDot.className = 'status-indicator-dot warning';
-      agyMetaText.textContent = '⚠️ agy CLI not logged in';
-      agyDrawerBadge.className = 'setting-value badge';
-      agyDrawerBadge.style.color = '#fbbf24';
-      agyDrawerBadge.textContent = '미로그인';
-      btnSend.disabled = true;
+      setAgyBadge('미로그인', 'warning');
+      setConnectionState('notLoggedIn');
     } else {
-      globalStatusDot.className = 'status-indicator-dot online';
-      agyMetaText.textContent = '⚡ agy CLI ready';
-      agyDrawerBadge.className = 'setting-value badge';
-      agyDrawerBadge.style.color = '#34d399';
-      agyDrawerBadge.textContent = '로그인 완료';
-      btnSend.disabled = false;
+      setAgyBadge('로그인됨', 'online');
+      setConnectionState('ready');
 
-      // Populate model dropdown dynamically from available models
-      if (status.availableModels && status.availableModels.length > 0 && drawerModelSelect) {
+      if (status.availableModels && status.availableModels.length > 0) {
         const savedVal = (await chrome.storage.local.get(['preferredModel'])).preferredModel;
-        drawerModelSelect.innerHTML = '';
-        for (const m of status.availableModels) {
-          const opt = document.createElement('option');
-          opt.value = m;
-          opt.textContent = modelOptionLabel(m);
-          drawerModelSelect.appendChild(opt);
-        }
-        const defaultOpt = document.createElement('option');
-        defaultOpt.value = 'default';
-        defaultOpt.textContent = '⚙️ Default Model';
-        drawerModelSelect.appendChild(defaultOpt);
+        renderModelOptions(status.availableModels);
 
         const slowSaved = savedVal === 'claude-sonnet-5-5-medium' || savedVal === 'gemini-3.1-pro-high';
         if (savedVal && !slowSaved && (status.availableModels.includes(savedVal) || savedVal === 'default')) {
-          drawerModelSelect.value = savedVal;
+          setModelValue(savedVal);
         } else {
-          drawerModelSelect.value = preferredModelId(status.availableModels);
-          if (slowSaved) chrome.storage.local.set({ preferredModel: drawerModelSelect.value });
+          const preferred = preferredModelId(status.availableModels);
+          setModelValue(preferred);
+          if (slowSaved) chrome.storage.local.set({ preferredModel: preferred });
         }
       }
     }
   } catch (err) {
-    globalStatusDot.className = 'status-indicator-dot offline';
-    agyMetaText.textContent = 'agy status error';
-    btnSend.disabled = true;
+    setConnectionState('error');
+  }
+}
+
+async function retryConnection() {
+  if (bridgeClient.isConnected) {
+    await verifyAgyStatus();
+  } else {
+    await connectBridge();
   }
 }
 
 // ==========================================
 // Tab Context
 // ==========================================
+function showTabIcon(tab) {
+  contextIcon.innerHTML = '';
+  if (tab?.favIconUrl && tab.favIconUrl.startsWith('http')) {
+    const img = document.createElement('img');
+    img.src = tab.favIconUrl;
+    img.alt = '';
+    img.width = 14;
+    img.height = 14;
+    img.onerror = () => {
+      contextIcon.innerHTML = icon('globe', 14);
+    };
+    contextIcon.appendChild(img);
+  } else {
+    contextIcon.innerHTML = icon('globe', 14);
+  }
+}
+
 async function refreshActiveTab() {
   try {
     const running = Boolean(currentAgentLoop?.isRunning && currentAgentLoop.targetTabId);
@@ -328,7 +458,8 @@ async function refreshActiveTab() {
     if (!tabId) {
       if (!running) {
         currentTab = null;
-        contextHost.textContent = 'No tab';
+        contextHost.textContent = '탭 없음';
+        showTabIcon(null);
       }
       return;
     }
@@ -341,35 +472,23 @@ async function refreshActiveTab() {
       }
     }
     if (!tab) {
-      if (!running) contextHost.textContent = 'No tab';
+      if (!running) contextHost.textContent = '탭 없음';
       return;
     }
     if (!running) currentTab = tab;
 
     let hostname = 'local';
     try {
-      hostname = new URL(tab.url).hostname;
+      hostname = new URL(tab.url).hostname || tab.url;
     } catch (_) {
       hostname = tab.url || 'browser';
     }
 
     contextHost.textContent = hostname;
-    contextIcon.textContent = '';
-    if (tab.favIconUrl && tab.favIconUrl.startsWith('http')) {
-      const img = document.createElement('img');
-      img.src = tab.favIconUrl;
-      img.width = 14;
-      img.height = 14;
-      img.style.borderRadius = '2px';
-      img.style.verticalAlign = 'middle';
-      contextIcon.appendChild(img);
-    } else {
-      contextIcon.textContent = '🌐';
-    }
-    contextBadge.className = 'context-badge auto';
-    contextBadge.textContent = '바로 실행';
+    tabContextPill.title = tab.title ? `대상 탭 · ${tab.title}` : '대상 탭';
+    showTabIcon(tab);
   } catch (err) {
-    contextHost.textContent = 'Tab error';
+    contextHost.textContent = '탭 오류';
   }
 }
 
@@ -382,6 +501,7 @@ async function validateSubmitPrerequisites(goal, options) {
       showSubmitRefusal(goal, '이미 작업이 진행 중입니다. 끝난 뒤 다시 보내거나 중지를 누르세요.', {
         badge: '진행 중',
         title: '안내',
+        tone: 'neutral',
       });
     }
     options?.onRefused?.('busy');
@@ -429,9 +549,18 @@ async function validateSubmitPrerequisites(goal, options) {
   return true;
 }
 
+function setRunningUI(running) {
+  btnSend.classList.toggle('hidden', running);
+  btnStop.classList.toggle('hidden', !running);
+  btnNewChat.disabled = running;
+  if (composerModelSelect) composerModelSelect.disabled = running;
+  tabContextPill.classList.toggle('is-live', running);
+  promptInput.placeholder = running ? '끝나면 이어서 시킬 수 있어요' : PROMPT_PLACEHOLDER;
+}
+
 function prepareSubmitUI(goal, options) {
   promptInput.value = '';
-  promptInput.style.height = 'auto';
+  resizePromptInput();
   hideSlashPopup();
 
   if (welcomeHero) {
@@ -444,16 +573,14 @@ function prepareSubmitUI(goal, options) {
   turn.goal = goal;
   currentTurnElements = turn;
 
-  btnSend.classList.add('hidden');
-  btnStop.classList.remove('hidden');
+  setRunningUI(true);
   options?.onStarted?.();
 
   return turn;
 }
 
 async function executeAgentTurn(goal, turn, options) {
-  const selectedModel = drawerModelSelect?.value || 'default';
-  const selectedEffort = drawerEffortSelect?.value || 'low';
+  const selectedEffort = radioValue('effort') || 'low';
   const priorTurns = threadTurns.slice(-4);
 
   currentAgentLoop = new AgentLoop({
@@ -463,11 +590,7 @@ async function executeAgentTurn(goal, turn, options) {
     maxDurationMs: options?.maxDurationMs,
     onStepLog: (entry) => handleStepLog(entry, turn),
     onObservation: (view) => updateRunView(view, turn),
-    onStatusChange: (statusInfo) => {
-      if (turn?.statusBadge) {
-        turn.statusBadge.textContent = statusInfo.text;
-      }
-    },
+    onStatusChange: (statusInfo) => setTurnStatus(turn, statusInfo.text),
   });
 
   try {
@@ -475,7 +598,7 @@ async function executeAgentTurn(goal, turn, options) {
       goal,
       targetTabId: currentTab.id,
       bridgeClient,
-      model: selectedModel,
+      model: selectedModel(),
       effort: selectedEffort,
       vision: drawerVisionToggle ? drawerVisionToggle.checked : true,
       threadContext: priorTurns,
@@ -496,12 +619,8 @@ async function executeAgentTurn(goal, turn, options) {
   } finally {
     runActive = false;
     submitGate.leave();
-    btnSend.classList.remove('hidden');
-    btnStop.classList.add('hidden');
-    if (turn?.statusBadge) {
-      turn.statusBadge.classList.remove('pulsing');
-    }
-    if (stepMetaText) stepMetaText.textContent = 'Step';
+    setRunningUI(false);
+    finishTurn(turn);
     await finishRunGif(turn);
     await refreshActiveTab();
   }
@@ -523,80 +642,272 @@ function stopCurrentExecution() {
     currentAgentLoop.stop();
   }
   bridgeClient.stop();
-  if (currentTurnElements?.statusBadge) {
-    currentTurnElements.statusBadge.classList.remove('pulsing');
-    currentTurnElements.statusBadge.textContent = '⏹ 중지됨 (Stopped)';
-  }
-  if (currentTurnElements?.cardsContainer) {
-    const activeActions = currentTurnElements.cardsContainer.querySelector('.inthread-actions');
-    if (activeActions) {
-      activeActions.parentElement.innerHTML = '<div class="inthread-card-title" style="color:#9ca3af;">⏹ 사용자에 의해 조작이 중지되었습니다.</div>';
-    }
-  }
-  if (stepMetaText) stepMetaText.textContent = 'Step';
+  setTurnStatus(currentTurnElements, '중지하는 중');
+}
+
+function startNewChat() {
+  if (runActive || currentAgentLoop?.isRunning) return;
+  messageStream.innerHTML = '';
+  threadTurns = [];
+  currentTurnElements = null;
+  if (welcomeHero) welcomeHero.classList.remove('hidden');
+  hideSlashPopup();
+  promptInput.focus();
 }
 
 // ==========================================
-// In-Thread UI Builders (Claude / Perplexity style)
+// In-Thread UI Builders
 // ==========================================
+const ACTION_META = {
+  click: ['클릭', 'pointer'],
+  double_click: ['더블 클릭', 'pointer'],
+  right_click: ['우클릭', 'pointer'],
+  click_at: ['좌표 클릭', 'pointer'],
+  drag: ['드래그', 'move'],
+  hover: ['가리키기', 'target'],
+  type: ['입력', 'type'],
+  form_input: ['입력', 'type'],
+  press_key: ['키 입력', 'keyboard'],
+  scroll: ['스크롤', 'scroll'],
+  navigate: ['이동', 'navigate'],
+  history: ['기록 이동', 'undo'],
+  snapshot: ['페이지 확인', 'eye'],
+  read: ['읽기', 'file'],
+  find: ['찾기', 'search'],
+  find_search: ['검색', 'search'],
+  wait: ['대기', 'clock'],
+  javascript: ['스크립트', 'code'],
+  read_console: ['콘솔 확인', 'terminal'],
+  read_network: ['네트워크 확인', 'activity'],
+  list_tools: ['사이트 도구', 'wrench'],
+  call_tool: ['도구 실행', 'wrench'],
+  upload: ['파일 업로드', 'upload'],
+  dialog: ['대화상자', 'message'],
+  list_tabs: ['탭 목록', 'list'],
+  switch_tab: ['탭 전환', 'swap'],
+  new_tab: ['새 탭', 'tabPlus'],
+  close_tab: ['탭 닫기', 'x'],
+  timeout: ['제한 도달', 'clock'],
+};
+
+function describeAction(actionText) {
+  const raw = String(actionText || '').trim();
+  const [type = '', ...rest] = raw.split(/\s+/);
+  const ref = raw.match(/\[Ref ([^\]]+)\]/);
+  let detail = rest.join(' ').replace(/\[Ref [^\]]+\]/g, '').replace(/https?:\/\//g, '').trim();
+  if (!detail && ref) detail = `ref ${ref[1]}`;
+  const [verb, iconName] = ACTION_META[type.toLowerCase()] || [type || '동작', 'zap'];
+  return { verb, iconName, detail };
+}
+
+function formatClock(ms) {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+}
+
+function formatDuration(ms) {
+  const total = Math.max(1, Math.round(ms / 1000));
+  if (total < 60) return `${total}초`;
+  const seconds = total % 60;
+  return seconds ? `${Math.floor(total / 60)}분 ${seconds}초` : `${Math.floor(total / 60)}분`;
+}
+
 function appendUserMessage(text) {
   const div = document.createElement('div');
-  div.className = 'user-turn';
+  div.className = 'user-msg';
   div.textContent = text;
   messageStream.appendChild(div);
   scrollChatToBottom();
 }
 
 function createAssistantTurn() {
-  const turnCard = document.createElement('div');
-  turnCard.className = 'assistant-turn';
+  const turnCard = document.createElement('section');
+  turnCard.className = 'agent-turn is-running';
+  turnCard.setAttribute('aria-label', 'agy 응답');
 
   turnCard.innerHTML = `
-    <div class="assistant-header">
-      <div class="assistant-info">
-        <span class="assistant-name">agy</span>
-      </div>
-      <span class="turn-status-badge pulsing">Thinking...</span>
+    <button type="button" class="turn-summary" aria-expanded="true" disabled>
+      <span class="turn-summary-icon"><span class="spinner"></span></span>
+      <span class="turn-status-text">생각 중</span>
+      <span class="turn-meta">STEP 00 · 0:00</span>
+      ${icon('chevronDown', 14, 'turn-chevron')}
+    </button>
+    <div class="turn-trace">
+      <details class="turn-thought hidden">
+        <summary>생각 과정 ${icon('chevronRight', 14)}</summary>
+        <div class="thought-body"></div>
+      </details>
+      <ol class="step-list"></ol>
     </div>
-
-    <!-- Collapsible Reasoning / Thought disclosure -->
-    <details class="thought-disclosure">
-      <summary>🧠 Reasoning & Planning</summary>
-      <div class="thought-body">Analyzing page structure and visible elements...</div>
-    </details>
-
-    <!-- Sleek vertical action timeline -->
-    <div class="action-timeline"></div>
-
-    <details class="run-logs">
-      <summary>콘솔 · 네트워크</summary>
+    <div class="turn-result"></div>
+    <div class="turn-tools hidden">
+      <button type="button" class="tool-btn tool-copy" aria-label="답변 복사" title="답변 복사">${icon('copy', 16)}</button>
+      <button type="button" class="tool-btn tool-save">${icon('bookmark', 16)}<span>단축키로 저장</span></button>
+      <button type="button" class="tool-btn tool-recording hidden" aria-label="실행 녹화" title="실행 녹화" aria-pressed="true">${icon('film', 16)}</button>
+      <button type="button" class="tool-btn tool-logs" aria-label="콘솔과 네트워크 로그" title="콘솔 · 네트워크" aria-pressed="false">${icon('terminal', 16)}</button>
+    </div>
+    <div class="turn-recording hidden">
+      <button type="button" class="recording-thumb" aria-label="녹화 크게 보기" title="크게 보기"><img class="run-gif" alt="실행 녹화" hidden /></button>
+      <div class="recording-info">
+        <span class="recording-title">실행 녹화</span>
+        <span class="recording-meta"></span>
+      </div>
+      <button type="button" class="icon-btn recording-download" aria-label="녹화 저장" title="녹화 저장">${icon('download', 16)}</button>
+    </div>
+    <div class="turn-logs hidden">
       <div class="log-label">Console</div>
-      <pre class="console-log"></pre>
+      <pre class="console-log">기록 없음</pre>
       <div class="log-label">Network</div>
-      <pre class="network-log"></pre>
-    </details>
-    <img class="run-gif" alt="실행 녹화" hidden />
-
-    <!-- In-thread interactive cards container -->
-    <div class="inthread-cards-container"></div>
+      <pre class="network-log">기록 없음</pre>
+    </div>
   `;
 
   messageStream.appendChild(turnCard);
   scrollChatToBottom();
 
-  return {
+  const turn = {
     card: turnCard,
-    statusBadge: turnCard.querySelector('.turn-status-badge'),
-    thoughtDetails: turnCard.querySelector('.thought-disclosure'),
+    summary: turnCard.querySelector('.turn-summary'),
+    summaryIcon: turnCard.querySelector('.turn-summary-icon'),
+    statusBadge: turnCard.querySelector('.turn-status-text'),
+    metaText: turnCard.querySelector('.turn-meta'),
+    trace: turnCard.querySelector('.turn-trace'),
+    thoughtDetails: turnCard.querySelector('.turn-thought'),
     thoughtBody: turnCard.querySelector('.thought-body'),
-    actionTimeline: turnCard.querySelector('.action-timeline'),
-    cardsContainer: turnCard.querySelector('.inthread-cards-container'),
+    actionTimeline: turnCard.querySelector('.step-list'),
+    cardsContainer: turnCard.querySelector('.turn-result'),
+    tools: turnCard.querySelector('.turn-tools'),
+    recording: turnCard.querySelector('.turn-recording'),
+    recordingMeta: turnCard.querySelector('.recording-meta'),
+    logs: turnCard.querySelector('.turn-logs'),
     consolePre: turnCard.querySelector('.console-log'),
     networkPre: turnCard.querySelector('.network-log'),
     gifImg: turnCard.querySelector('.run-gif'),
     gifFrames: [],
+    gifBlob: null,
+    answerText: '',
+    startedAt: Date.now(),
+    step: 0,
+    stepCount: 0,
+    outcome: null,
     isComplete: false,
+    finished: false,
+    timer: null,
   };
+  turn.timer = setInterval(() => updateTurnMeta(turn), 1000);
+  wireTurnControls(turn);
+  return turn;
+}
+
+function wireTurnControls(turn) {
+  const copyBtn = turn.tools.querySelector('.tool-copy');
+  copyBtn.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(turn.answerText || '');
+      copyBtn.innerHTML = icon('check', 16);
+      setTimeout(() => {
+        copyBtn.innerHTML = icon('copy', 16);
+      }, 1200);
+    } catch (_) {}
+  };
+
+  turn.tools.querySelector('.tool-save').onclick = () => {
+    openSettingsDrawer();
+    if (schedPrompt) schedPrompt.value = turn.goal || currentAgentLoop?.goal || '';
+    if (schedTitle) schedTitle.value = '완료된 작업: ' + (turn.goal || '').slice(0, 20);
+    if (schedCmd) {
+      schedCmd.value = '/task-' + Math.floor(Math.random() * 100);
+      schedCmd.focus();
+    }
+  };
+
+  const recordingBtn = turn.tools.querySelector('.tool-recording');
+  recordingBtn.onclick = () => togglePanel(recordingBtn, turn.recording);
+  const logsBtn = turn.tools.querySelector('.tool-logs');
+  logsBtn.onclick = () => togglePanel(logsBtn, turn.logs);
+
+  turn.card.querySelector('.recording-thumb').onclick = () => {
+    turn.recording.classList.toggle('is-expanded');
+  };
+  turn.card.querySelector('.recording-download').onclick = () => {
+    if (turn.gifBlob) downloadBlob(turn.gifBlob, `agy-run-${Date.now()}.gif`);
+  };
+
+  turn.summary.onclick = () => {
+    if (turn.summary.disabled) return;
+    setTraceOpen(turn, turn.summary.getAttribute('aria-expanded') !== 'true');
+  };
+}
+
+function togglePanel(button, panel) {
+  const open = panel.classList.toggle('hidden') === false;
+  button.setAttribute('aria-pressed', String(open));
+  if (open) panel.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+
+function setTraceOpen(turn, open) {
+  turn.summary.setAttribute('aria-expanded', String(open));
+  turn.trace.classList.toggle('hidden', !open);
+}
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function setTurnStatus(turn, text) {
+  if (!turn?.statusBadge || turn.finished || !text) return;
+  turn.statusBadge.textContent = text;
+}
+
+function updateTurnMeta(turn) {
+  if (!turn?.metaText || turn.finished) return;
+  turn.metaText.textContent = `STEP ${String(turn.step).padStart(2, '0')} · ${formatClock(Date.now() - turn.startedAt)}`;
+}
+
+function finishTurn(turn) {
+  if (!turn || turn.finished) return;
+  turn.finished = true;
+  clearInterval(turn.timer);
+  turn.card.classList.remove('is-running');
+
+  const steps = turn.stepCount;
+  const elapsed = formatDuration(Date.now() - turn.startedAt);
+  const outcome = turn.outcome || 'error';
+  let summaryIcon = 'check';
+  let summaryText = steps ? `${steps}단계 완료 · ${elapsed}` : `완료 · ${elapsed}`;
+  if (outcome === 'stopped') {
+    summaryIcon = 'stop';
+    summaryText = steps ? `${steps}단계 · 중지됨` : '중지됨';
+  } else if (outcome !== 'done') {
+    summaryIcon = 'alert';
+    const label = turn.failureLabel || '중단됨';
+    summaryText = steps ? `${steps}단계 · ${label}` : label;
+  }
+  turn.summaryIcon.innerHTML = icon(summaryIcon, 14);
+  turn.summaryIcon.dataset.tone = outcome;
+  turn.statusBadge.textContent = summaryText;
+
+  const hasTrace = steps > 0 || !turn.thoughtDetails.classList.contains('hidden');
+  if (hasTrace) {
+    turn.card.classList.add('is-collapsible');
+    turn.summary.disabled = false;
+    setTraceOpen(turn, outcome !== 'done');
+  } else {
+    turn.summary.classList.add('hidden');
+    turn.trace.classList.add('hidden');
+  }
+
+  const done = outcome === 'done';
+  turn.tools.querySelector('.tool-copy').classList.toggle('hidden', !done);
+  turn.tools.querySelector('.tool-save').classList.toggle('hidden', !done);
+  if (done || steps > 0) turn.tools.classList.remove('hidden');
 }
 
 function updateRunView(view, turn) {
@@ -647,6 +958,11 @@ async function finishRunGif(turn) {
     const bytes = encodeGif(encoded, { delayCs: 40 });
     const blob = new Blob([bytes], { type: 'image/gif' });
     assignGifObjectUrl(turn.gifImg, blob);
+    turn.gifBlob = blob;
+    turn.recordingMeta.textContent = `GIF · ${images.length} FRAMES`;
+    turn.recording.classList.remove('hidden');
+    turn.tools.classList.remove('hidden');
+    turn.tools.querySelector('.tool-recording').classList.remove('hidden');
   } catch (_) {}
 }
 
@@ -659,7 +975,40 @@ function attachStepShot(turn, entry) {
     img.alt = '에이전트가 본 현재 화면';
     turn.thoughtDetails.appendChild(img);
   }
+  turn.thoughtDetails.classList.remove('hidden');
   img.src = `data:image/jpeg;base64,${entry.screenshot}`;
+}
+
+function appendThought(turn, line) {
+  if (turn.thoughtBody.dataset.filled === '1') {
+    turn.thoughtBody.textContent += `\n${line}`;
+  } else {
+    turn.thoughtBody.textContent = line;
+    turn.thoughtBody.dataset.filled = '1';
+  }
+  turn.thoughtDetails.classList.remove('hidden');
+}
+
+function buildStepItem(entry) {
+  const { verb, iconName, detail } = describeAction(entry.action);
+  const failed = entry.badge === 'blocked';
+  const retrying = failed && (!entry.status || entry.status === '재시도');
+  const item = document.createElement('li');
+  item.className = failed ? `step is-failed${retrying ? '' : ' is-fatal'}` : 'step';
+  item.innerHTML = `
+    <span class="step-icon">${icon(failed ? 'alert' : iconName, 15)}</span>
+    <div class="step-body">
+      <div class="step-head">
+        <span class="step-verb">${escapeHtml(verb)}</span>
+        ${detail ? `<span class="step-target" title="${escapeHtml(detail)}">${escapeHtml(detail)}</span>` : ''}
+      </div>
+      ${entry.reason ? `<div class="step-reason">${escapeHtml(entry.reason)}</div>` : ''}
+    </div>
+    ${failed
+      ? `<span class="step-tag">${escapeHtml(entry.status || '재시도')}</span>`
+      : `<span class="step-state" title="완료">${icon('check', 14)}</span>`}
+  `;
+  return item;
 }
 
 function handleStepLog(entry, turn) {
@@ -668,61 +1017,18 @@ function handleStepLog(entry, turn) {
 
   const thoughtText = entry.thought || (entry.badge !== 'done' ? entry.reason : '');
   if (thoughtText) {
-    const line = `[Step ${entry.step}] ${thoughtText}`;
-    if (turn.thoughtBody.dataset.filled === '1') {
-      turn.thoughtBody.textContent += `\n${line}`;
-    } else {
-      turn.thoughtBody.textContent = line;
-      turn.thoughtBody.dataset.filled = '1';
-    }
+    appendThought(turn, `Step ${entry.step} · ${thoughtText}`);
   }
 
   if (entry.badge === 'done') {
-    turn.statusBadge.classList.remove('pulsing');
-    turn.statusBadge.textContent = 'Completed';
     renderInThreadDone(entry.message || entry.reason || '작업 완료', turn);
     return;
   }
 
-  turn.statusBadge.textContent = `Step ${entry.step}: ${entry.status}`;
-  if (stepMetaText) {
-    stepMetaText.textContent = `Step ${entry.step}`;
-  }
-
-  // Add action item to timeline
-  const item = document.createElement('div');
-  item.className = 'action-item';
-
-  let icon = '⚡';
-  const act = (entry.action || '').toLowerCase();
-  if (act.includes('click')) icon = '👆';
-  else if (act.includes('type')) icon = '⌨️';
-  else if (act.includes('scroll')) icon = '📜';
-  else if (act.includes('press_key')) icon = '⌨️';
-  else if (act.includes('hover')) icon = '🎯';
-  else if (act.includes('snapshot')) icon = '🔍';
-  else if (act.includes('javascript')) icon = '🧩';
-  else if (act.includes('console')) icon = '📋';
-  else if (act.includes('network')) icon = '🌐';
-  else if (act.includes('read')) icon = '📄';
-  else if (act.includes('wait')) icon = '⏳';
-  else if (act.includes('history')) icon = '↩️';
-  else if (act.includes('find')) icon = '🔎';
-  else if (act.includes('tool')) icon = '🧰';
-  else if (act.includes('blocked')) icon = '🛑';
-
-  const badgeType = entry.badge === 'blocked' ? 'blocked' : 'auto';
-  const badgeLabel = entry.badge === 'blocked' ? 'Blocked' : 'Auto';
-
-  item.innerHTML = `
-    <div class="action-title-row">
-      <span class="action-title">${icon} ${escapeHtml(entry.action)}</span>
-      <span class="action-pill-tag ${badgeType}">${badgeLabel}</span>
-    </div>
-    <div class="action-reason">${escapeHtml(entry.reason)}</div>
-  `;
-
-  turn.actionTimeline.appendChild(item);
+  turn.step = entry.step || turn.step;
+  turn.stepCount += 1;
+  updateTurnMeta(turn);
+  turn.actionTimeline.appendChild(buildStepItem(entry));
   scrollChatToBottom();
 }
 
@@ -732,66 +1038,50 @@ function showSubmitRefusal(goal, message, options) {
   if (goal) appendUserMessage(goal);
   const turn = createAssistantTurn();
   renderInThreadError(message, turn, options);
+  finishTurn(turn);
 }
 
 function renderInThreadDone(message, turn) {
   if (turn.doneCard) {
-    const textEl = turn.doneCard.querySelector('.task-done-message') || turn.doneCard.querySelector('p');
-    if (textEl && message && message !== '작업 완료') {
-      textEl.textContent = message;
+    if (message && message !== '작업 완료') {
+      turn.doneCard.textContent = message;
+      turn.answerText = message;
     }
     return;
   }
   if (turn.isComplete) return;
   turn.isComplete = true;
+  turn.outcome = 'done';
 
-  const card = document.createElement('div');
-  card.className = 'inthread-card task-done';
-  card.innerHTML = `
-    <div class="inthread-card-title">🎉 작업 완료 (Task Completed)</div>
-    <div class="task-done-message">${escapeHtml(message)}</div>
-    <div class="inthread-actions" style="margin-top: 6px;">
-      <button class="btn btn-sm btn-secondary btn-save-prompt-shortcut">⭐ 이 프롬프트 단축키로 저장</button>
-    </div>
-  `;
-
-  const btnSaveThis = card.querySelector('.btn-save-prompt-shortcut');
-  if (btnSaveThis) {
-    btnSaveThis.onclick = () => {
-      openSettingsDrawer();
-      if (schedPrompt) schedPrompt.value = turn.goal || currentAgentLoop?.goal || '';
-      if (schedTitle) schedTitle.value = '완료된 작업: ' + (turn.goal || '').slice(0, 20);
-      if (schedCmd) {
-        schedCmd.value = '/task-' + Math.floor(Math.random() * 100);
-        schedCmd.focus();
-      }
-    };
-  }
-  turn.doneCard = card;
-  turn.cardsContainer.appendChild(card);
+  const answer = document.createElement('div');
+  answer.className = 'turn-answer';
+  answer.textContent = message;
+  turn.answerText = message;
+  turn.doneCard = answer;
+  turn.cardsContainer.appendChild(answer);
   scrollChatToBottom();
 }
 
 function renderInThreadError(errorMessage, turn, options = {}) {
   if (!turn || turn.isComplete) return;
   turn.isComplete = true;
-  const badge = options.badge || '중단됨';
-  const title = options.title || (/중지/.test(String(errorMessage || '')) ? '작업 중지' : '실행 중단');
-  if (turn.statusBadge) {
-    turn.statusBadge.classList.remove('pulsing');
-    if (!String(turn.statusBadge.textContent).includes('중지')) {
-      turn.statusBadge.textContent = badge;
-    }
-  }
-  const card = document.createElement('div');
-  card.className = 'inthread-card boundary-halt';
-  card.style.borderColor = '#ef4444';
-  card.innerHTML = `
-    <div class="inthread-card-title" style="color:#f87171;">⚠️ ${escapeHtml(title)}</div>
-    <p>${escapeHtml(errorMessage)}</p>
+  const stopped = /중지/.test(String(errorMessage || ''));
+  const title = options.title || (stopped ? '작업 중지' : '실행 중단');
+  turn.outcome = stopped && !options.title ? 'stopped' : 'error';
+  turn.failureLabel = options.badge || (stopped ? '중지됨' : '중단됨');
+  const neutral = turn.outcome === 'stopped' || options.tone === 'neutral';
+
+  const row = document.createElement('div');
+  row.className = neutral ? 'turn-error is-neutral' : 'turn-error';
+  row.innerHTML = `
+    <span class="turn-error-icon">${icon(turn.outcome === 'stopped' ? 'stop' : neutral ? 'info' : 'alert', 15)}</span>
+    <div class="turn-error-body">
+      <span class="turn-error-title">${escapeHtml(title)}</span>
+      <span class="turn-error-text">${escapeHtml(errorMessage)}</span>
+    </div>
   `;
 
-  turn.cardsContainer.appendChild(card);
+  turn.cardsContainer.appendChild(row);
   scrollChatToBottom();
 }
 
@@ -816,10 +1106,23 @@ function escapeHtml(str) {
 let slashSelectedIndex = -1;
 let slashCurrentItems = [];
 
-async function handlePromptInput() {
-  // Auto-resize
+const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
+
+function describeSchedule(schedule) {
+  if (!schedule?.enabled) return '반복 없음';
+  if (schedule.type === 'daily') return `매일 ${schedule.time}`;
+  if (schedule.type === 'weekly') return `매주 ${WEEKDAYS[schedule.dayOfWeek ?? 1]}요일 ${schedule.time}`;
+  if (schedule.type === 'monthly') return `매월 ${schedule.dayOfMonth || 1}일 ${schedule.time}`;
+  return '반복 없음';
+}
+
+function resizePromptInput() {
   promptInput.style.height = 'auto';
-  promptInput.style.height = Math.min(promptInput.scrollHeight, 120) + 'px';
+  promptInput.style.height = Math.min(promptInput.scrollHeight, 160) + 'px';
+}
+
+async function handlePromptInput() {
+  resizePromptInput();
 
   const text = promptInput.value;
   const cursorPos = promptInput.selectionStart;
@@ -844,14 +1147,19 @@ function renderSlashPopup(items) {
   slashPopupList.innerHTML = '';
 
   items.forEach((item, idx) => {
-    const div = document.createElement('div');
-    div.className = idx === 0 ? 'slash-popup-item selected' : 'slash-popup-item';
-    div.innerHTML = `
+    const option = document.createElement('button');
+    option.type = 'button';
+    option.className = idx === 0 ? 'slash-item selected' : 'slash-item';
+    option.setAttribute('role', 'option');
+    option.setAttribute('aria-selected', String(idx === 0));
+    option.innerHTML = `
       <span class="slash-cmd">${escapeHtml(item.command)}</span>
       <span class="slash-title">${escapeHtml(item.title)}</span>
+      ${item.schedule?.enabled ? `<span class="slash-sched">${icon('clock', 12)}${escapeHtml(describeSchedule(item.schedule))}</span>` : ''}
     `;
-    div.onclick = () => selectSlashItem(item);
-    slashPopupList.appendChild(div);
+    option.onmousedown = (e) => e.preventDefault();
+    option.onclick = () => selectSlashItem(item);
+    slashPopupList.appendChild(option);
   });
 
   slashPopup.classList.remove('hidden');
@@ -859,21 +1167,18 @@ function renderSlashPopup(items) {
 
 function selectSlashItem(item) {
   promptInput.value = item.prompt;
-  promptInput.style.height = 'auto';
-  promptInput.style.height = Math.min(promptInput.scrollHeight, 120) + 'px';
+  resizePromptInput();
   hideSlashPopup();
   promptInput.focus();
 }
 
 function updateSlashSelection() {
-  const children = slashPopupList.querySelectorAll('.slash-popup-item');
+  const children = slashPopupList.querySelectorAll('.slash-item');
   children.forEach((child, idx) => {
-    if (idx === slashSelectedIndex) {
-      child.classList.add('selected');
-      child.scrollIntoView({ block: 'nearest' });
-    } else {
-      child.classList.remove('selected');
-    }
+    const selected = idx === slashSelectedIndex;
+    child.classList.toggle('selected', selected);
+    child.setAttribute('aria-selected', String(selected));
+    if (selected) child.scrollIntoView({ block: 'nearest' });
   });
 }
 
@@ -884,15 +1189,17 @@ function hideSlashPopup() {
 }
 
 // ==========================================
-// Settings Drawer & Shortcuts Manager
+// Settings & Shortcuts Manager
 // ==========================================
 function openSettingsDrawer() {
   settingsDrawer.classList.remove('hidden');
   renderShortcutsList();
+  btnCloseSettings.focus();
 }
 
 function closeSettingsDrawer() {
   settingsDrawer.classList.add('hidden');
+  btnOpenSettings.focus();
 }
 
 async function renderShortcutsList() {
@@ -900,54 +1207,53 @@ async function renderShortcutsList() {
   savedShortcutsList.innerHTML = '';
 
   if (list.length === 0) {
-    savedShortcutsList.innerHTML = '<div style="color:var(--text-dim);font-size:11px;text-align:center;padding:10px;">저장된 단축키가 없습니다.</div>';
+    savedShortcutsList.innerHTML = '<li class="shortcut-empty">저장된 단축키가 없습니다.</li>';
     return;
   }
 
   for (const item of list) {
-    const card = document.createElement('div');
-    card.className = 'action-item';
+    const row = document.createElement('li');
+    row.className = 'shortcut';
+    row.title = item.prompt || '';
+    const scheduled = Boolean(item.schedule?.enabled);
 
-    let schedDesc = '반복 없음';
-    if (item.schedule?.enabled) {
-      if (item.schedule.type === 'daily') schedDesc = `매일 ${item.schedule.time}`;
-      else if (item.schedule.type === 'weekly') {
-        const days = ['일', '월', '화', '수', '목', '금', '토'];
-        schedDesc = `매주 ${days[item.schedule.dayOfWeek ?? 1]}요일 ${item.schedule.time}`;
-      } else if (item.schedule.type === 'monthly') {
-        schedDesc = `매월 ${item.schedule.dayOfMonth || 1}일 ${item.schedule.time}`;
-      }
-    }
-
-    card.innerHTML = `
-      <div class="action-title-row">
-        <span class="action-title" style="color:#a5b4fc;">${escapeHtml(item.command)} (${escapeHtml(item.title)})</span>
-        <button class="btn btn-sm btn-danger btn-del" data-id="${item.id}" style="padding:2px 6px;">삭제</button>
+    row.innerHTML = `
+      <div class="shortcut-main">
+        <div class="shortcut-head">
+          <span class="shortcut-cmd">${escapeHtml(item.command)}</span>
+          <span class="shortcut-title">${escapeHtml(item.title)}</span>
+        </div>
+        <span class="shortcut-sched">${scheduled ? icon('clock', 12) : ''}${escapeHtml(describeSchedule(item.schedule))}</span>
       </div>
-      <div class="action-reason" style="margin-top:2px;">📅 ${schedDesc}</div>
-      <div class="action-reason" style="font-size:10px;color:#6b7280;">${escapeHtml(item.prompt.slice(0, 50))}...</div>
+      <button type="button" class="icon-btn btn-del" aria-label="${escapeHtml(item.command)} 삭제" title="삭제">${icon('trash', 16)}</button>
     `;
 
-    card.querySelector('.btn-del').onclick = async () => {
+    row.querySelector('.btn-del').onclick = async () => {
       await scheduler.deleteShortcut(item.id);
       renderShortcutsList();
     };
 
-    savedShortcutsList.appendChild(card);
+    savedShortcutsList.appendChild(row);
   }
+}
+
+function showFormError(message) {
+  schedFormError.textContent = message;
+  schedFormError.classList.toggle('hidden', !message);
 }
 
 async function handleCreateShortcut() {
   const cmd = schedCmd.value.trim();
   const title = schedTitle.value.trim();
   const prompt = schedPrompt.value.trim();
-  const sType = schedType.value;
+  const sType = radioValue('schedType') || 'none';
   const time = schedTime.value;
 
   if (!cmd || !prompt) {
-    alert('단축어와 프롬프트를 입력해주세요.');
+    showFormError('단축어와 프롬프트를 입력해 주세요.');
     return;
   }
+  showFormError('');
 
   await scheduler.saveShortcut({
     command: cmd.startsWith('/') ? cmd : '/' + cmd,
@@ -957,7 +1263,7 @@ async function handleCreateShortcut() {
       enabled: sType !== 'none',
       type: sType !== 'none' ? sType : 'daily',
       time: time || '09:00',
-      dayOfWeek: parseInt(schedDayOfWeek.value, 10),
+      dayOfWeek: parseInt(radioValue('schedDayOfWeek') || '1', 10),
       dayOfMonth: parseInt(schedDayOfMonth.value, 10),
     },
   });
@@ -965,30 +1271,16 @@ async function handleCreateShortcut() {
   schedCmd.value = '';
   schedTitle.value = '';
   schedPrompt.value = '';
-  schedType.value = 'none';
+  setRadioValue('schedType', 'none');
   toggleSchedFields();
   renderShortcutsList();
 }
 
 function toggleSchedFields() {
-  const type = schedType.value;
-  if (type === 'none') {
-    schedTimeField.classList.add('hidden');
-    schedDayOfWeekField.classList.add('hidden');
-    schedDayOfMonthField.classList.add('hidden');
-  } else if (type === 'daily') {
-    schedTimeField.classList.remove('hidden');
-    schedDayOfWeekField.classList.add('hidden');
-    schedDayOfMonthField.classList.add('hidden');
-  } else if (type === 'weekly') {
-    schedTimeField.classList.remove('hidden');
-    schedDayOfWeekField.classList.remove('hidden');
-    schedDayOfMonthField.classList.add('hidden');
-  } else if (type === 'monthly') {
-    schedTimeField.classList.remove('hidden');
-    schedDayOfWeekField.classList.add('hidden');
-    schedDayOfMonthField.classList.remove('hidden');
-  }
+  const type = radioValue('schedType') || 'none';
+  schedTimeField.classList.toggle('hidden', type === 'none');
+  schedDayOfWeekField.classList.toggle('hidden', type !== 'weekly');
+  schedDayOfMonthField.classList.toggle('hidden', type !== 'monthly');
 }
 
 // ==========================================
@@ -1028,14 +1320,24 @@ function handlePromptKeydown(e) {
   }
 }
 
+async function handleModelChange(e) {
+  setModelValue(e.target.value);
+  await chrome.storage.local.set({ preferredModel: e.target.value });
+}
+
 function setupPromptListeners() {
   promptInput.addEventListener('input', handlePromptInput);
   promptInput.addEventListener('keydown', handlePromptKeydown);
 
   btnSend.onclick = () => handleUserSubmit();
   btnStop.onclick = stopCurrentExecution;
+  btnNewChat.onclick = startNewChat;
+  btnBannerRetry.onclick = retryConnection;
+  btnBannerSettings.onclick = openSettingsDrawer;
 
-  document.querySelectorAll('.quick-chip').forEach((chip) => {
+  if (composerModelSelect) composerModelSelect.onchange = handleModelChange;
+
+  document.querySelectorAll('.suggestion').forEach((chip) => {
     chip.onclick = () => {
       const p = chip.getAttribute('data-prompt');
       handleUserSubmit(p);
@@ -1052,9 +1354,9 @@ function setupPromptListeners() {
 function setupSettingsDrawerListeners() {
   btnOpenSettings.onclick = openSettingsDrawer;
   btnCloseSettings.onclick = closeSettingsDrawer;
-  settingsDrawer.onclick = (e) => {
-    if (e.target === settingsDrawer) closeSettingsDrawer();
-  };
+  settingsDrawer.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeSettingsDrawer();
+  });
 
   if (btnSaveDrawerPort) {
     btnSaveDrawerPort.onclick = async () => {
@@ -1075,15 +1377,11 @@ function setupSettingsDrawerListeners() {
     }
   };
 
-  if (drawerModelSelect) {
-    drawerModelSelect.onchange = async () => {
-      await chrome.storage.local.set({ preferredModel: drawerModelSelect.value });
-    };
-  }
-  if (drawerEffortSelect) {
-    drawerEffortSelect.onchange = async () => {
-      await chrome.storage.local.set({ preferredEffort: drawerEffortSelect.value });
-    };
+  if (drawerModelSelect) drawerModelSelect.onchange = handleModelChange;
+  if (effortGroup) {
+    effortGroup.addEventListener('change', async () => {
+      await chrome.storage.local.set({ preferredEffort: radioValue('effort') || 'low' });
+    });
   }
   if (drawerVisionToggle) {
     drawerVisionToggle.onchange = async () => {
@@ -1091,7 +1389,7 @@ function setupSettingsDrawerListeners() {
     };
   }
 
-  schedType.onchange = toggleSchedFields;
+  schedType.addEventListener('change', toggleSchedFields);
   btnCreateShortcut.onclick = handleCreateShortcut;
 }
 
