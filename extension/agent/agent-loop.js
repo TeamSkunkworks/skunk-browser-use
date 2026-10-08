@@ -342,15 +342,7 @@ export class AgentLoop {
         }
 
         if (actionType === 'ask_user') {
-          this.rememberAction(action);
-          this.history.push({
-            step: this.currentStep,
-            action: 'ask_user',
-            url: snapshot.url,
-            reason: action.question || action.reason || '',
-            status: 'continued',
-            signature,
-          });
+          this.recordHistory(snapshot, action, 'continued', action.question || action.reason || '', signature);
           continue;
         }
 
@@ -407,19 +399,24 @@ export class AgentLoop {
     };
   }
 
-  recordSuccess(snapshot, action, modelReason, signature, outcome) {
-    const actionType = action.action?.toLowerCase();
+  recordHistory(snapshot, action, status, reason, signature) {
+    const actionType = action?.action?.toLowerCase() || '';
     this.rememberAction(action);
     this.history.push({
       step: this.currentStep,
       action: actionType,
-      ref: action.ref,
-      text: action.text,
-      url: snapshot.url,
-      reason: [action.reason, outcome?.detail].filter(Boolean).join(' | '),
-      status: 'success',
+      ref: action?.ref,
+      text: action?.text,
+      url: snapshot?.url,
+      reason,
+      status,
       signature,
     });
+  }
+
+  recordSuccess(snapshot, action, modelReason, signature, outcome) {
+    const actionType = action.action?.toLowerCase();
+    this.recordHistory(snapshot, action, 'success', [action.reason, outcome?.detail].filter(Boolean).join(' | '), signature);
     this.onStepLog({
       step: this.currentStep,
       url: snapshot.url,
@@ -433,17 +430,7 @@ export class AgentLoop {
 
   recordFailure(snapshot, action, reason, signature) {
     const actionType = action.action?.toLowerCase();
-    this.rememberAction(action);
-    this.history.push({
-      step: this.currentStep,
-      action: actionType,
-      ref: action.ref,
-      text: action.text,
-      url: snapshot.url,
-      reason: `실행 실패: ${reason}`,
-      status: 'failed',
-      signature,
-    });
+    this.recordHistory(snapshot, action, 'failed', `실행 실패: ${reason}`, signature);
     this.onStepLog({
       step: this.currentStep,
       url: snapshot.url,

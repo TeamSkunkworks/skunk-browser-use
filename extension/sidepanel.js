@@ -292,8 +292,15 @@ async function refreshActiveTab() {
     }
 
     contextHost.textContent = hostname;
+    contextIcon.textContent = '';
     if (tab.favIconUrl && tab.favIconUrl.startsWith('http')) {
-      contextIcon.innerHTML = `<img src="${escapeHtml(tab.favIconUrl)}" width="14" height="14" style="border-radius:2px;vertical-align:middle;">`;
+      const img = document.createElement('img');
+      img.src = tab.favIconUrl;
+      img.width = 14;
+      img.height = 14;
+      img.style.borderRadius = '2px';
+      img.style.verticalAlign = 'middle';
+      contextIcon.appendChild(img);
     } else {
       contextIcon.textContent = '🌐';
     }

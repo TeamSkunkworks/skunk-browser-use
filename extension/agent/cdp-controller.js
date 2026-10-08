@@ -131,6 +131,21 @@ function highlightSource(outlineColor = '#8b5cf6', boxShadow = '0 0 10px rgba(13
   `;
 }
 
+function elementShownSource(minSize = 1) {
+  return `
+    function shown(el) {
+      if (!el || !el.getBoundingClientRect) return false;
+      const rect = el.getBoundingClientRect();
+      if ((rect.width || 0) < ${minSize} || (rect.height || 0) < ${minSize}) return false;
+      try {
+        const style = window.getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden') return false;
+      } catch (e) {}
+      return true;
+    }
+  `;
+}
+
 export function buildClickScript(ref) {
   const cleanRef = sanitizeRef(ref);
   return `(() => {
@@ -235,26 +250,38 @@ export function buildFocusAndSelectScript(ref) {
   })()`;
 }
 
+function setTextValueSource() {
+  return `
+    function setElementTextValue(el, text) {
+      if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+        const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+        if (desc && desc.set) desc.set.call(el, text);
+        else el.value = text;
+      } else if (el.isContentEditable) {
+        el.textContent = text;
+      } else {
+        return false;
+      }
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    }
+  `;
+}
+
 export function buildCommitValueScript(ref, text) {
   const cleanRef = sanitizeRef(ref);
   const textJson = JSON.stringify(text ?? '');
   return `(() => {
     ${findRefSource(cleanRef)}
+    ${setTextValueSource()}
     const el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
     const text = ${textJson};
-    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
-      const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-      const desc = Object.getOwnPropertyDescriptor(proto, 'value');
-      if (desc && desc.set) desc.set.call(el, text);
-      else el.value = text;
-    } else if (el.isContentEditable) {
-      el.textContent = text;
-    } else {
+    if (!setElementTextValue(el, text)) {
       return { ok: false, reason: 'not_editable' };
     }
-    el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
     return { ok: true, value: 'value' in el ? el.value : (el.textContent || '') };
   })()`;
 }
@@ -266,6 +293,7 @@ export function buildFormInputScript(ref, text, option, checked) {
   const checkedJson = typeof checked === 'boolean' ? String(checked) : 'null';
   return `(() => {
     ${findRefSource(cleanRef)}
+    ${setTextValueSource()}
     const el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
     const text = ${textJson};
@@ -292,18 +320,9 @@ export function buildFormInputScript(ref, text, option, checked) {
       el.dispatchEvent(new Event('change', { bubbles: true }));
       return { ok: true, value: el.value };
     }
-    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
-      const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-      const desc = Object.getOwnPropertyDescriptor(proto, 'value');
-      if (desc && desc.set) desc.set.call(el, text);
-      else el.value = text;
-    } else if (el.isContentEditable) {
-      el.textContent = text;
-    } else {
+    if (!setElementTextValue(el, text)) {
       return { ok: false, reason: 'not_editable' };
     }
-    el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
     return { ok: true, value: 'value' in el ? String(el.value).slice(0, 40) : '' };
   })()`;
 }
@@ -540,17 +559,10 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
       const body = document.body ? (document.body.innerText || document.body.textContent || '') : '';
       return String(body).toLowerCase().includes(String(want.text).toLowerCase());
     }
+    ${elementShownSource(1)}
     function refOk() {
       if (!want.ref) return true;
-      const el = findRef();
-      if (!el || !el.getBoundingClientRect) return false;
-      const rect = el.getBoundingClientRect();
-      if ((rect.width || 0) < 1 || (rect.height || 0) < 1) return false;
-      try {
-        const style = window.getComputedStyle(el);
-        if (style.display === 'none' || style.visibility === 'hidden') return false;
-      } catch (e) {}
-      return true;
+      return shown(findRef());
     }
     const present = textOk() && refOk();
     const matched = want.state === 'hidden' ? !present : present;
@@ -643,16 +655,7 @@ export function buildFindSearchScript() {
     function clean(value) {
       return String(value || '').replace(/\\s+/g, ' ').trim();
     }
-    function shown(el) {
-      if (!el || !el.getBoundingClientRect) return false;
-      const rect = el.getBoundingClientRect();
-      if ((rect.width || 0) < 2 || (rect.height || 0) < 2) return false;
-      try {
-        const style = window.getComputedStyle(el);
-        if (style.display === 'none' || style.visibility === 'hidden') return false;
-      } catch (e) {}
-      return true;
-    }
+    ${elementShownSource(2)}
     function refOf(el) {
       const raw = el && el.getAttribute ? el.getAttribute('data-agy-ref') : '';
       return raw && /^\\d+$/.test(raw) ? Number(raw) : 0;
@@ -768,18 +771,23 @@ export function buildSiteToolScript(mode, name, args) {
     const entries = contexts();
     if (!entries.length) return { ok: false, reason: 'no_site_tools' };
     if (request.mode === 'list') {
-      for (const entry of entries) {
-        const got = await toolsOf(entry);
-        const tools = [];
-        for (const tool of got.list || []) {
-          if (!tool || !tool.name) continue;
-          tools.push({
-            name: String(tool.name),
-            description: String(tool.description || '').slice(0, 240),
-            inputSchema: tool.inputSchema || tool.parameters || null,
-          });
-        }
-        if (tools.length) return { ok: true, api: entry.api, tools };
+      const results = await Promise.all(
+        entries.map(async (entry) => {
+          const got = await toolsOf(entry);
+          const tools = [];
+          for (const tool of got.list || []) {
+            if (!tool || !tool.name) continue;
+            tools.push({
+              name: String(tool.name),
+              description: String(tool.description || '').slice(0, 240),
+              inputSchema: tool.inputSchema || tool.parameters || null,
+            });
+          }
+          return { entry, tools };
+        })
+      );
+      for (const res of results) {
+        if (res.tools.length) return { ok: true, api: res.entry.api, tools: res.tools };
       }
       return { ok: false, reason: 'no_site_tools' };
     }
@@ -981,17 +989,21 @@ export function summarizeAxTree(axResult) {
 export class CdpController {
   constructor() {
     this.session = null;
-    this.pendingDialog = null;
     this.commandTimeoutMs = 60000;
     this._boundEvent = null;
     this._boundDetach = null;
-    this.inflight = 0;
-    this.pendingRequests = new Set();
-    this.lastNetAt = 0;
+    this.resetSessionState();
+  }
+
+  resetSessionState() {
+    this.pendingDialog = null;
     this.consoleLogs = [];
     this.networkLogs = [];
     this.downloads = [];
     this.childSessions = new Map();
+    this.pendingRequests = new Set();
+    this.inflight = 0;
+    this.lastNetAt = 0;
     this.cachedFingerprint = '';
     this.cachedSnapshot = null;
   }
@@ -1077,16 +1089,7 @@ export class CdpController {
       if (!/already/i.test(msg)) throw err;
     }
     this.session = { tabId, target, token };
-    this.pendingDialog = null;
-    this.consoleLogs = [];
-    this.networkLogs = [];
-    this.downloads = [];
-    this.childSessions = new Map();
-    this.pendingRequests = new Set();
-    this.inflight = 0;
-    this.lastNetAt = 0;
-    this.cachedFingerprint = '';
-    this.cachedSnapshot = null;
+    this.resetSessionState();
 
     if (chrome.debugger.onEvent?.addListener) {
       this._boundEvent = (source, method, params) => {
@@ -1226,13 +1229,7 @@ export class CdpController {
 
   clearAttachedSession() {
     this.session = null;
-    this.pendingDialog = null;
-    this.childSessions = new Map();
-    this.pendingRequests = new Set();
-    this.inflight = 0;
-    this.lastNetAt = 0;
-    this.cachedFingerprint = '';
-    this.cachedSnapshot = null;
+    this.resetSessionState();
   }
 
   noteExternalDetach(tabId) {
