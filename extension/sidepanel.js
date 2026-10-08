@@ -139,6 +139,8 @@ const cdpController = new CdpController();
 const scheduler = new SchedulerManager();
 const bridgeClient = new BridgeClient();
 
+const queryTabId = typeof location !== 'undefined' && location.search ? Number(new URLSearchParams(location.search).get('tabId')) : null;
+const boundTabId = Number.isInteger(queryTabId) && queryTabId > 0 ? queryTabId : null;
 let currentTab = null;
 let currentAgentLoop = null;
 const submitGate = createSubmitGate();
@@ -449,7 +451,19 @@ function showTabIcon(tab) {
 async function refreshActiveTab() {
   try {
     const running = Boolean(currentAgentLoop?.isRunning && currentAgentLoop.targetTabId);
-    const [active] = running ? [null] : await chrome.tabs.query({ active: true, currentWindow: true });
+    let active = null;
+    if (!running) {
+      if (boundTabId) {
+        try {
+          active = await chrome.tabs.get(boundTabId);
+        } catch (_) {
+          active = null;
+        }
+      } else {
+        const [queried] = await chrome.tabs.query({ active: true, currentWindow: true });
+        active = queried || null;
+      }
+    }
     const tabId = headerTabId({
       running,
       targetTabId: currentAgentLoop?.targetTabId,
@@ -1398,7 +1412,8 @@ function setupBackgroundCommunication() {
   function connectBackgroundPort() {
     if (!chrome.runtime?.connect) return;
     try {
-      bgPort = chrome.runtime.connect({ name: 'agy-sidepanel' });
+      const portName = boundTabId ? `agy-sidepanel-${boundTabId}` : 'agy-sidepanel';
+      bgPort = chrome.runtime.connect({ name: portName });
       bgPort.onMessage.addListener((message) => {
         if (message?.type === 'TRIGGER_SCHEDULED_RUN' && message.shortcut) {
           scheduledRunner.run(message.shortcut, (resp) => {
@@ -1436,12 +1451,16 @@ function setupBackgroundCommunication() {
 }
 
 function setupTabListeners() {
-  chrome.tabs.onActivated.addListener(refreshActiveTab);
+  chrome.tabs.onActivated.addListener((activeInfo) => {
+    if (!boundTabId || activeInfo.tabId === boundTabId) {
+      refreshActiveTab();
+    }
+  });
   chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
     const watched = headerTabId({
       running: Boolean(currentAgentLoop?.isRunning && currentAgentLoop.targetTabId),
       targetTabId: currentAgentLoop?.targetTabId,
-      activeTabId: currentTab?.id,
+      activeTabId: boundTabId || currentTab?.id,
     });
     if (changeInfo.status === 'complete' && watched && tabId === watched) {
       refreshActiveTab();
