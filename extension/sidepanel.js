@@ -998,48 +998,47 @@ function toggleSchedFields() {
 // ==========================================
 // Event Listeners
 // ==========================================
-function setupEventListeners() {
-  // Input & Submit
-  promptInput.addEventListener('input', handlePromptInput);
-  promptInput.addEventListener('keydown', (e) => {
-    // Keyboard navigation for slash popup
-    if (!slashPopup.classList.contains('hidden') && slashCurrentItems.length > 0) {
-      if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        slashSelectedIndex = (slashSelectedIndex + 1) % slashCurrentItems.length;
-        updateSlashSelection();
-        return;
-      }
-      if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        slashSelectedIndex = (slashSelectedIndex - 1 + slashCurrentItems.length) % slashCurrentItems.length;
-        updateSlashSelection();
-        return;
-      }
-      if (e.key === 'Enter' || e.key === 'Tab') {
-        if (slashSelectedIndex >= 0 && slashSelectedIndex < slashCurrentItems.length) {
-          e.preventDefault();
-          selectSlashItem(slashCurrentItems[slashSelectedIndex]);
-          return;
-        }
-      }
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        hideSlashPopup();
-        return;
-      }
-    }
-
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+function handlePromptKeydown(e) {
+  if (!slashPopup.classList.contains('hidden') && slashCurrentItems.length > 0) {
+    if (e.key === 'ArrowDown') {
       e.preventDefault();
-      handleUserSubmit();
+      slashSelectedIndex = (slashSelectedIndex + 1) % slashCurrentItems.length;
+      updateSlashSelection();
+      return;
     }
-  });
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      slashSelectedIndex = (slashSelectedIndex - 1 + slashCurrentItems.length) % slashCurrentItems.length;
+      updateSlashSelection();
+      return;
+    }
+    if (e.key === 'Enter' || e.key === 'Tab') {
+      if (slashSelectedIndex >= 0 && slashSelectedIndex < slashCurrentItems.length) {
+        e.preventDefault();
+        selectSlashItem(slashCurrentItems[slashSelectedIndex]);
+        return;
+      }
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      hideSlashPopup();
+      return;
+    }
+  }
+
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    handleUserSubmit();
+  }
+}
+
+function setupPromptListeners() {
+  promptInput.addEventListener('input', handlePromptInput);
+  promptInput.addEventListener('keydown', handlePromptKeydown);
 
   btnSend.onclick = () => handleUserSubmit();
   btnStop.onclick = stopCurrentExecution;
 
-  // Quick Chips
   document.querySelectorAll('.quick-chip').forEach((chip) => {
     chip.onclick = () => {
       const p = chip.getAttribute('data-prompt');
@@ -1047,7 +1046,14 @@ function setupEventListeners() {
     };
   });
 
-  // Settings Drawer
+  document.addEventListener('click', (e) => {
+    if (!slashPopup.contains(e.target) && e.target !== promptInput) {
+      hideSlashPopup();
+    }
+  });
+}
+
+function setupSettingsDrawerListeners() {
   btnOpenSettings.onclick = openSettingsDrawer;
   btnCloseSettings.onclick = closeSettingsDrawer;
   settingsDrawer.onclick = (e) => {
@@ -1091,14 +1097,9 @@ function setupEventListeners() {
 
   schedType.onchange = toggleSchedFields;
   btnCreateShortcut.onclick = handleCreateShortcut;
+}
 
-  // Click outside slash popup
-  document.addEventListener('click', (e) => {
-    if (!slashPopup.contains(e.target) && e.target !== promptInput) {
-      hideSlashPopup();
-    }
-  });
-
+function setupBackgroundCommunication() {
   let bgPort = null;
   function connectBackgroundPort() {
     if (!chrome.runtime?.connect) return;
@@ -1134,7 +1135,13 @@ function setupEventListeners() {
     }
   });
 
-  // Tab updates
+  chrome.runtime.sendMessage({ type: 'CHECK_SCHEDULES_NOW' }).catch(() => {});
+  setInterval(() => {
+    chrome.runtime.sendMessage({ type: 'CHECK_SCHEDULES_NOW' }).catch(() => {});
+  }, 30000);
+}
+
+function setupTabListeners() {
   chrome.tabs.onActivated.addListener(refreshActiveTab);
   chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
     const watched = headerTabId({
@@ -1146,12 +1153,13 @@ function setupEventListeners() {
       refreshActiveTab();
     }
   });
+}
 
-  // Proactively request background service worker to check schedules
-  chrome.runtime.sendMessage({ type: 'CHECK_SCHEDULES_NOW' }).catch(() => {});
-  setInterval(() => {
-    chrome.runtime.sendMessage({ type: 'CHECK_SCHEDULES_NOW' }).catch(() => {});
-  }, 30000);
+function setupEventListeners() {
+  setupPromptListeners();
+  setupSettingsDrawerListeners();
+  setupBackgroundCommunication();
+  setupTabListeners();
 }
 
 // Start

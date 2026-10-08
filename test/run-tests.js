@@ -1136,7 +1136,10 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
   assert.ok(!maskToken(token).includes(token));
   await new Promise((resolve) => {
     const queryWs = new WebSocket(`ws://127.0.0.1:${port}/?token=${token}`);
-    queryWs.on('error', resolve);
+    queryWs.on('error', () => {
+      queryWs.on('error', () => {});
+      resolve();
+    });
     queryWs.on('open', () => assert.fail('Query-string token must not authenticate'));
   });
 
@@ -1148,7 +1151,10 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
       settled = true;
       resolve();
     };
-    missing.on('error', finish);
+    missing.on('error', () => {
+      missing.on('error', () => {});
+      finish();
+    });
     missing.on('close', finish);
     missing.on('open', () => {
       missing.close();
