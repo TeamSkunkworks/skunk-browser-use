@@ -4584,6 +4584,45 @@ async function testBridgeDisconnectStatusAndScheduledRunGuard() {
   console.log('✓ Bridge disconnect status update and scheduled run refusal verified.');
 }
 
+async function testActiveSessionDirsAreNotCleanedUp() {
+  console.log('\n[TEST] Active session directories are preserved across new sessions and cleanup...');
+  const { activeSessionDirs, cleanupStaleDirs, isProcessAlive } = await import('../bridge/agy-session.js');
+
+  const s1 = new AgySession({ goal: 's1' });
+  await s1.start();
+  const dir1 = s1.dir;
+  assert.ok(fs.existsSync(dir1), 'Session 1 directory must exist');
+  assert.ok(activeSessionDirs.has(dir1), 'Session 1 directory must be registered as active');
+
+  const pidFile = path.join(dir1, '.owner-pid');
+  assert.ok(fs.existsSync(pidFile), 'Session directory must have .owner-pid');
+  assert.strictEqual(fs.readFileSync(pidFile, 'utf8').trim(), String(process.pid));
+
+  const s2 = new AgySession({ goal: 's2' });
+  await s2.start();
+  const dir2 = s2.dir;
+  assert.ok(fs.existsSync(dir1), 'Session 1 directory must still exist after starting session 2');
+  assert.ok(fs.existsSync(dir2), 'Session 2 directory must exist');
+
+  cleanupStaleDirs();
+  assert.ok(fs.existsSync(dir1), 'Session 1 directory must survive cleanupStaleDirs');
+  assert.ok(fs.existsSync(dir2), 'Session 2 directory must survive cleanupStaleDirs');
+
+  const staleDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-browser-stale-'));
+  fs.writeFileSync(path.join(staleDir, '.owner-pid'), '99999999', 'utf8');
+  assert.strictEqual(isProcessAlive(99999999), false);
+  cleanupStaleDirs();
+  assert.strictEqual(fs.existsSync(staleDir), false, 'Stale directory from dead PID is cleaned up');
+
+  await s1.close();
+  assert.strictEqual(fs.existsSync(dir1), false, 'Session 1 directory is cleaned on close');
+  assert.ok(fs.existsSync(dir2), 'Session 2 directory still exists after closing session 1');
+
+  await s2.close();
+  assert.strictEqual(fs.existsSync(dir2), false, 'Session 2 directory is cleaned on close');
+  console.log('✓ Active session directories are preserved and dead PID dirs cleaned.');
+}
+
 async function runAll() {
   ensureMockAgy();
   console.log('========================================================');
@@ -4647,6 +4686,7 @@ async function runAll() {
   await testBridgeTokenSyncAndMismatch();
   await testConfigurableBridgePort();
   await testBridgeDisconnectStatusAndScheduledRunGuard();
+  await testActiveSessionDirsAreNotCleanedUp();
   testPickDefaultModelUnit();
 
   console.log('\n========================================================');

@@ -18,8 +18,19 @@ const STDERR_LIMIT = 4096;
 const STDERR_MESSAGE_LIMIT = 500;
 
 const pendingTempDirs = new Set();
+export const activeSessionDirs = new Set();
 
-function cleanupDir(dirPath) {
+export function isProcessAlive(pid) {
+  if (!pid || typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === 'EPERM';
+  }
+}
+
+export function cleanupDir(dirPath) {
   if (!dirPath) return false;
   try {
     fs.rmSync(dirPath, { recursive: true, force: true });
@@ -31,19 +42,40 @@ function cleanupDir(dirPath) {
   }
 }
 
-function cleanupStaleDirs() {
+export function cleanupStaleDirs() {
   for (const dirPath of Array.from(pendingTempDirs)) {
-    cleanupDir(dirPath);
+    if (!activeSessionDirs.has(dirPath)) {
+      cleanupDir(dirPath);
+    }
   }
   try {
     const tmpRoot = os.tmpdir();
     const entries = fs.readdirSync(tmpRoot);
     for (const entry of entries) {
       if (entry.startsWith('agy-browser-')) {
-        cleanupDir(path.join(tmpRoot, entry));
+        const fullPath = path.join(tmpRoot, entry);
+        if (activeSessionDirs.has(fullPath)) continue;
+        const pidFile = path.join(fullPath, '.owner-pid');
+        if (fs.existsSync(pidFile)) {
+          try {
+            const pid = parseInt(fs.readFileSync(pidFile, 'utf8').trim(), 10);
+            if (isProcessAlive(pid)) {
+              continue;
+            }
+          } catch (_) {}
+        }
+        cleanupDir(fullPath);
       }
     }
   } catch (_) {}
+}
+
+export function retryPendingCleanup() {
+  for (const dirPath of Array.from(pendingTempDirs)) {
+    if (!activeSessionDirs.has(dirPath)) {
+      cleanupDir(dirPath);
+    }
+  }
 }
 
 process.once('exit', () => {
@@ -98,8 +130,12 @@ export class AgySession {
   }
 
   async start() {
-    cleanupStaleDirs();
+    retryPendingCleanup();
     this.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-browser-'));
+    activeSessionDirs.add(this.dir);
+    try {
+      fs.writeFileSync(path.join(this.dir, '.owner-pid'), String(process.pid), 'utf8');
+    } catch (_) {}
     this.dead = false;
     this.buffer = '';
     this.stdoutDecoder = new StringDecoder('utf8');
@@ -309,6 +345,7 @@ export class AgySession {
       }
     }
     if (this.dir) {
+      activeSessionDirs.delete(this.dir);
       if (cleanupDir(this.dir)) {
         this.dir = '';
       }

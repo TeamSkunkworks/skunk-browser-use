@@ -5,7 +5,7 @@ import crypto from 'crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { fileURLToPath } from 'url';
 import { checkAgyStatus, findAgyPath } from './agy-client.js';
-import { AgySession } from './agy-session.js';
+import { AgySession, cleanupStaleDirs } from './agy-session.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -399,6 +399,7 @@ wss.on('connection', (ws, req) => {
 });
 
 export function startBridge(port = PORT, host = HOST) {
+  cleanupStaleDirs();
   return new Promise((resolve, reject) => {
     server.listen(port, host, () => {
       console.log(`=================================================`);
