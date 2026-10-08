@@ -6,7 +6,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import WebSocket from 'ws';
 
-import { startBridge, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss, installBridgeShutdown, extractWsToken } from '../bridge/server.js';
+import { startBridge, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins } from '../bridge/server.js';
 import { checkAgyStatus, extractAndValidateAction, extractReasoning, buildPrompt, buildObservation, buildSessionPreamble, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
 import { buildClickScript, buildFocusAndSelectScript, buildHoverScript, buildScrollScript, buildScrollRefScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, summarizeAxTree, flattenFrameTree, networkIsQuiet, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
@@ -4488,6 +4488,58 @@ function testPickDefaultModelUnit() {
   console.log('✓ pickDefaultModel selection logic verified.');
 }
 
+function testIsAllowedExtensionOrigin() {
+  console.log('\n[TEST] isAllowedExtensionOrigin and getAllowedExtensionOrigins...');
+
+  const origEnv = process.env.AGY_EXTENSION_ID;
+
+  try {
+    delete process.env.AGY_EXTENSION_ID;
+    assert.deepStrictEqual(
+      getAllowedExtensionOrigins(),
+      [`chrome-extension://${DEFAULT_EXTENSION_ID}`]
+    );
+
+    assert.strictEqual(isAllowedExtensionOrigin(`chrome-extension://${DEFAULT_EXTENSION_ID}`), true);
+
+    assert.strictEqual(isAllowedExtensionOrigin(null), false);
+    assert.strictEqual(isAllowedExtensionOrigin(undefined), false);
+    assert.strictEqual(isAllowedExtensionOrigin(''), false);
+    assert.strictEqual(isAllowedExtensionOrigin(0), false);
+    assert.strictEqual(isAllowedExtensionOrigin(false), false);
+
+    assert.strictEqual(isAllowedExtensionOrigin('https://example.com'), false);
+    assert.strictEqual(isAllowedExtensionOrigin('https://evil.com'), false);
+    assert.strictEqual(isAllowedExtensionOrigin('chrome-extension://otherid123456789012345678901234'), false);
+    assert.strictEqual(isAllowedExtensionOrigin(`chrome-extension://${DEFAULT_EXTENSION_ID}/page.html`), false);
+    assert.strictEqual(isAllowedExtensionOrigin(`http://chrome-extension://${DEFAULT_EXTENSION_ID}`), false);
+
+    process.env.AGY_EXTENSION_ID = 'customextid12345';
+    assert.deepStrictEqual(getAllowedExtensionOrigins(), ['chrome-extension://customextid12345']);
+    assert.strictEqual(isAllowedExtensionOrigin('chrome-extension://customextid12345'), true);
+    assert.strictEqual(isAllowedExtensionOrigin(`chrome-extension://${DEFAULT_EXTENSION_ID}`), false);
+
+    process.env.AGY_EXTENSION_ID = '  ext1 , ext2,ext3  ';
+    assert.deepStrictEqual(getAllowedExtensionOrigins(), [
+      'chrome-extension://ext1',
+      'chrome-extension://ext2',
+      'chrome-extension://ext3',
+    ]);
+    assert.strictEqual(isAllowedExtensionOrigin('chrome-extension://ext1'), true);
+    assert.strictEqual(isAllowedExtensionOrigin('chrome-extension://ext2'), true);
+    assert.strictEqual(isAllowedExtensionOrigin('chrome-extension://ext3'), true);
+    assert.strictEqual(isAllowedExtensionOrigin('chrome-extension://ext4'), false);
+  } finally {
+    if (origEnv !== undefined) {
+      process.env.AGY_EXTENSION_ID = origEnv;
+    } else {
+      delete process.env.AGY_EXTENSION_ID;
+    }
+  }
+
+  console.log('✓ isAllowedExtensionOrigin and getAllowedExtensionOrigins unit tests passed.');
+}
+
 
 async function testSliceRead() {
   console.log('\n[TEST 12] Comprehensive unit tests for sliceRead, textDigest, and clampInt...');
@@ -4892,6 +4944,7 @@ async function runAll() {
   testPickDefaultModelUnit();
   await testLoopFailureCapAndScheduledCaps();
   testExtractWsToken();
+  testIsAllowedExtensionOrigin();
 
   console.log('\n========================================================');
   console.log('🎉 ALL TESTS PASSED SUCCESSFULLY! ALL REQUIREMENTS VERIFIED.');
