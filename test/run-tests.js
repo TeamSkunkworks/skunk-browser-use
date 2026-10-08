@@ -197,7 +197,11 @@ async function testSensitiveDataMasking() {
     'Item ID: 987654321, SKU-112233, Tel: 02-123-4567',
   ];
   for (const sample of stringInputs) {
-    assert.strictEqual(maskSensitiveText(sample), sample);
+    if (!sample) {
+      assert.strictEqual(maskSensitiveText(sample), '');
+    } else {
+      assert.strictEqual(maskSensitiveText(sample), `(filled, ${sample.length} chars)`);
+    }
   }
 
   // In-page getSnapshotScript evaluation test (verifies inPageSnapshot has zero ReferenceErrors in isolated tab context)
@@ -265,7 +269,7 @@ async function testSensitiveDataMasking() {
   assert.strictEqual(evalSnapshotResult.interactiveElements.length, 2, 'Must extract both mock interactive elements');
   assert.strictEqual(evalSnapshotResult.interactiveElements[0].flags.isDelete, true, 'Must detect isDelete flag');
   assert.strictEqual(evalSnapshotResult.interactiveElements[1].flags.isPassword, true, 'Must detect isPassword flag');
-  assert.strictEqual(evalSnapshotResult.interactiveElements[1].text, 'secret123', 'Password field value is kept');
+  assert.strictEqual(evalSnapshotResult.interactiveElements[1].text, '(filled, 9 chars)', 'Password field value is masked');
   assert.strictEqual(evalSnapshotResult.isLoginWall, true, 'Must detect login wall');
   assert.strictEqual(evalSnapshotResult.interactiveElements[0].flags.isSubmit, false, '삭제 is not a submit control');
   assert.ok(Array.isArray(evalSnapshotResult.siteTools), 'Snapshot reports site tools, empty when the page registers none');
@@ -1863,6 +1867,11 @@ async function testPageReading() {
     { nodes: [{ role: { value: 'button' }, name: { value: 'Delete' }, properties: [] }] },
   );
   assert.ok(composed.lines.includes('region=main'));
+  const maskedObs = composeObservation(
+    [{ ref: 10, text: 'Password', type: 'password', flags: { isPassword: true }, inViewport: true }],
+    { nodes: [{ role: { value: 'textbox' }, name: { value: 'Password' }, value: { value: 'secretpass12' }, properties: [] }] },
+  );
+  assert.ok(maskedObs.lines.includes('value="(filled, 12 chars)"'), 'Password value in observation is masked');
 
   const form = {
     getAttribute: (attr) => (attr === 'action' ? '/search' : attr === 'method' ? 'get' : null),
@@ -1958,6 +1967,28 @@ async function testPageReading() {
   };
   const buttonRead = new Function('document', `return ${buildReadTextScript(6)}`)(controlDoc(button));
   assert.strictEqual(buttonRead.text, 'Save', 'non-control reads stay on visible text');
+  const pwdInput = {
+    tagName: 'INPUT',
+    value: 'secret1234',
+    getAttribute(name) {
+      if (name === 'data-agy-ref') return '7';
+      if (name === 'type') return 'password';
+      return null;
+    },
+  };
+  const pwdRead = new Function('document', `return ${buildReadTextScript(7)}`)(controlDoc(pwdInput));
+  assert.strictEqual(pwdRead.text, '(filled, 10 chars)', 'password read is masked');
+  const cardInput = {
+    tagName: 'INPUT',
+    value: '1234567812345678',
+    getAttribute(name) {
+      if (name === 'data-agy-ref') return '8';
+      if (name === 'autocomplete') return 'cc-number';
+      return null;
+    },
+  };
+  const cardRead = new Function('document', `return ${buildReadTextScript(8)}`)(controlDoc(cardInput));
+  assert.strictEqual(cardRead.text, '(filled, 16 chars)', 'card number read is masked');
   const waitDoc = { body: { textContent: 'Status Ready now' }, querySelector: () => null };
   const wait = new Function('document', 'window', 'location', `return ${buildWaitProbeScript({ text: 'Ready' })}`)(waitDoc, {}, { href: 'https://example.com/item' });
   assert.strictEqual(wait.matched, true);
