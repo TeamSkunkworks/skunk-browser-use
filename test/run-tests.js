@@ -53,6 +53,10 @@ globalThis.chrome = {
   },
 };
 
+if (!globalThis.WebSocket) {
+  globalThis.WebSocket = WebSocket;
+}
+
 async function testManifest() {
   console.log('\n[TEST 1] Manifest V3 & Permissions Verification...');
   const manifestPath = path.join(__dirname, '..', 'extension', 'manifest.json');
