@@ -5329,11 +5329,20 @@ function testNormalizeUrlUnit() {
   assert.strictEqual(normalizeUrl('[::1]:8080/test'), 'http://[::1]:8080/test');
   assert.strictEqual(normalizeUrl('//example.com'), 'https://example.com/');
   assert.strictEqual(normalizeUrl('//example.com/test?a=1'), 'https://example.com/test?a=1');
+  assert.strictEqual(normalizeUrl('//localhost:3000'), 'http://localhost:3000/');
+  assert.strictEqual(normalizeUrl('//127.0.0.1:8080'), 'http://127.0.0.1:8080/');
+  assert.strictEqual(normalizeUrl('//[::1]:8080'), 'http://[::1]:8080/');
+  assert.strictEqual(normalizeUrl('///example.com'), null);
+  assert.strictEqual(normalizeUrl('//'), null);
+  assert.strictEqual(normalizeUrl('https://[2001:db8::1]/'), 'https://[2001:db8::1]/');
+  assert.strictEqual(normalizeUrl('[2001:db8::1]'), 'https://[2001:db8::1]/');
+  assert.strictEqual(normalizeUrl('[2001:db8::1]:8080/test'), 'https://[2001:db8::1]:8080/test');
+  assert.strictEqual(normalizeUrl('//[2001:db8::1]:8080'), 'https://[2001:db8::1]:8080/');
   assert.strictEqual(normalizeUrl('http://example.com'), 'http://example.com/');
   assert.strictEqual(normalizeUrl('https://example.com'), 'https://example.com/');
   assert.strictEqual(normalizeUrl('about:blank'), 'about:blank');
   assert.strictEqual(normalizeUrl('chrome://settings'), 'chrome://settings');
-  assert.strictEqual(normalizeUrl('file:///path/to/file'), 'file:///path/to/file');
+  assert.strictEqual(normalizeUrl('file:///path/to/file'), null);
   assert.strictEqual(normalizeUrl('HTTP://example.com'), 'http://example.com/');
   assert.strictEqual(normalizeUrl('HTTPS://naver.com/path'), 'https://naver.com/path');
   assert.strictEqual(normalizeUrl('ABOUT:blank'), 'about:blank');
@@ -5353,6 +5362,11 @@ function testNormalizeUrlUnit() {
   assert.strictEqual(normalizeUrl('garbage non host'), null);
   assert.strictEqual(normalizeUrl('not a url'), null);
   assert.strictEqual(normalizeUrl('...'), null);
+  assert.strictEqual(normalizeUrl('/index.html'), null);
+  assert.strictEqual(normalizeUrl('/accounts.google.com/logout'), null);
+  assert.strictEqual(normalizeUrl('\\index.html'), null);
+  assert.strictEqual(normalizeUrl('?query=1'), null);
+  assert.strictEqual(normalizeUrl('#hash'), null);
   console.log('✓ normalizeUrl validates and normalizes navigation targets.');
 }
 

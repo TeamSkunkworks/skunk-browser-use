@@ -94,7 +94,7 @@ export function describeRunResult(result) {
   return { ok: false, text: result?.reason || '작업이 중단되었습니다.' };
 }
 
-const ALLOWED_SCHEMES = new Set(['http:', 'https:', 'chrome:', 'about:', 'file:']);
+const ALLOWED_SCHEMES = new Set(['http:', 'https:', 'chrome:', 'about:']);
 
 function isLoopback(host) {
   const h = host.toLowerCase().replace(/^\[|\]$/g, '');
@@ -108,6 +108,9 @@ function hasValidHost(hostname) {
     const parts = hostname.split('.').map(Number);
     return parts.every((p) => p >= 0 && p <= 255);
   }
+  if (hostname.startsWith('[') && hostname.endsWith(']')) {
+    return true;
+  }
   return hostname.includes('.') && !hostname.startsWith('.') && !hostname.endsWith('.') && !hostname.includes('..');
 }
 
@@ -118,15 +121,25 @@ export function normalizeUrl(rawUrl) {
 
   let target = trimmed;
   if (target.startsWith('//')) {
-    target = 'https:' + target;
+    if (target.startsWith('///')) return null;
+    const rawHost = target.slice(2);
+    const hostPart = rawHost.startsWith('[')
+      ? (rawHost.slice(0, rawHost.indexOf(']') + 1) || '')
+      : rawHost.split(/[:\/?#\\]/)[0];
+    if (!hostPart) return null;
+    target = (isLoopback(hostPart) ? 'http:' : 'https:') + target;
   } else {
     const schemeMatch = target.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):(.*)$/);
     if (schemeMatch && !/^\d+(?:[\/?#]|$)/.test(schemeMatch[2])) {
       if (!ALLOWED_SCHEMES.has(schemeMatch[1].toLowerCase() + ':')) return null;
     } else {
+      if (/^[\\\/#?]/.test(target)) return null;
+
       const hostPart = target.startsWith('[')
         ? (target.slice(0, target.indexOf(']') + 1) || '')
-        : target.split(/[:\/?#]/)[0];
+        : target.split(/[:\/?#\\]/)[0];
+      if (!hostPart) return null;
+
       target = (isLoopback(hostPart) ? 'http://' : 'https://') + target;
     }
   }
