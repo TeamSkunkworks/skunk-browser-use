@@ -645,7 +645,7 @@ async function testMonthlyScheduleRules() {
   }, saveDate);
 
   const shortcuts = await scheduler.getShortcuts();
-  assert.strictEqual(shortcuts[0].schedule.lastRunKey, undefined);
+  assert.strictEqual(shortcuts[0].schedule.lastRunKey, '2026-09');
 
   const sameDayLater = new Date(2026, 9, 6, 16, 0, 0);
   const dueSameDay = await scheduler.checkDueSchedules(sameDayLater);
@@ -699,7 +699,7 @@ async function testMonthlyScheduleRules() {
   }, febSaveDate);
 
   const febShortcuts = await scheduler.getShortcuts();
-  assert.strictEqual(febShortcuts[0].schedule.lastRunKey, undefined);
+  assert.strictEqual(febShortcuts[0].schedule.lastRunKey, '2026-01');
 
   const feb27 = new Date(2026, 1, 27, 9, 0, 0);
   const dueFeb27 = await scheduler.checkDueSchedules(feb27);
@@ -714,7 +714,8 @@ async function testMonthlyScheduleRules() {
   assert.strictEqual(dueFeb28After.some((s) => s.id === 'sc_monthly_31'), false);
 
   const aprShortcuts = await scheduler.getShortcuts();
-  aprShortcuts[0].schedule.lastRunKey = undefined;
+  aprShortcuts[0].schedule.lastRunKey = '2026-03';
+  aprShortcuts[0].schedule.lastRunTimestamp = new Date(2026, 2, 31, 9, 0, 0).getTime();
   await globalThis.chrome.storage.local.set({ savedShortcuts: aprShortcuts });
 
   const apr29 = new Date(2026, 3, 29, 9, 0, 0);
@@ -726,7 +727,8 @@ async function testMonthlyScheduleRules() {
   assert.strictEqual(dueApr30.some((s) => s.id === 'sc_monthly_31'), true);
 
   const leapShortcuts = await scheduler.getShortcuts();
-  leapShortcuts[0].schedule.lastRunKey = undefined;
+  leapShortcuts[0].schedule.lastRunKey = '2024-01';
+  leapShortcuts[0].schedule.lastRunTimestamp = new Date(2024, 0, 31, 9, 0, 0).getTime();
   await globalThis.chrome.storage.local.set({ savedShortcuts: leapShortcuts });
 
   const leapFeb28 = new Date(2024, 1, 28, 9, 0, 0);
@@ -861,7 +863,7 @@ async function testWeeklyScheduleRules() {
   }, saveDateTuesday);
 
   const shortcuts = await scheduler.getShortcuts();
-  assert.strictEqual(shortcuts[0].schedule.lastRunKey, undefined);
+  assert.strictEqual(shortcuts[0].schedule.lastRunKey, '2026-10-02');
 
   // Check on Thursday (2026-10-08): should NOT be due
   const thursdayDate = new Date(2026, 9, 8, 10, 0, 0);
@@ -931,6 +933,228 @@ async function testWeeklyScheduleRules() {
   assert.strictEqual(dueMonthlyMissed.some((s) => s.id === 'sc_monthly_missed'), true, 'Missed monthly run must catch up later in the same month');
 
   console.log('✓ Weekly schedule target remaining rules verified.');
+}
+
+async function testMissedSchedulePeriodChangeCatchUp() {
+  console.log('\n[TEST] Missed schedule period change catch-up rules (#188)...');
+  const prevStorage = globalThis.chrome.storage.local;
+  const store = {};
+  globalThis.chrome.storage.local = {
+    async get(keys) {
+      const res = {};
+      for (const k of [].concat(keys)) {
+        if (k in store) res[k] = structuredClone(store[k]);
+      }
+      return res;
+    },
+    async set(items) {
+      for (const [k, v] of Object.entries(items)) store[k] = structuredClone(v);
+    },
+    clear() {
+      for (const k of Object.keys(store)) delete store[k];
+    },
+  };
+
+  try {
+    const scheduler = new SchedulerManager();
+
+    const runOct8 = new Date(2026, 9, 8, 23, 0, 0);
+    await scheduler.saveShortcut({
+      id: 'sc_daily_repro',
+      command: '/daily_repro',
+      schedule: { enabled: true, type: 'daily', time: '23:00' },
+    }, runOct8);
+    await scheduler.markExecuted('sc_daily_repro', runOct8);
+
+    const openOct10Morning = new Date(2026, 9, 10, 8, 0, 0);
+    const dueDailyRepro = await scheduler.checkDueSchedules(openOct10Morning);
+    assert.strictEqual(dueDailyRepro.some((s) => s.id === 'sc_daily_repro'), true);
+    await scheduler.markExecuted('sc_daily_repro', openOct10Morning);
+    const dueDailyAfterMark = await scheduler.checkDueSchedules(openOct10Morning);
+    assert.strictEqual(dueDailyAfterMark.some((s) => s.id === 'sc_daily_repro'), false);
+    const dueDailyNoon = await scheduler.checkDueSchedules(new Date(2026, 9, 10, 12, 0, 0));
+    assert.strictEqual(dueDailyNoon.some((s) => s.id === 'sc_daily_repro'), false);
+    const dueDailyNight = await scheduler.checkDueSchedules(new Date(2026, 9, 10, 23, 0, 0));
+    assert.strictEqual(dueDailyNight.some((s) => s.id === 'sc_daily_repro'), true);
+    await scheduler.markExecuted('sc_daily_repro', new Date(2026, 9, 10, 23, 0, 0));
+    assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 10, 23, 5, 0))).some((s) => s.id === 'sc_daily_repro'), false);
+
+    const runSatOct3 = new Date(2026, 9, 3, 22, 0, 0);
+    await scheduler.saveShortcut({
+      id: 'sc_weekly_repro',
+      command: '/weekly_repro',
+      schedule: { enabled: true, type: 'weekly', dayOfWeek: 6, time: '22:00' },
+    }, runSatOct3);
+    await scheduler.markExecuted('sc_weekly_repro', runSatOct3);
+
+    const openSunOct11 = new Date(2026, 9, 11, 9, 0, 0);
+    const dueWeeklyRepro = await scheduler.checkDueSchedules(openSunOct11);
+    assert.strictEqual(dueWeeklyRepro.some((s) => s.id === 'sc_weekly_repro'), true);
+    await scheduler.markExecuted('sc_weekly_repro', openSunOct11);
+    assert.strictEqual((await scheduler.checkDueSchedules(openSunOct11)).some((s) => s.id === 'sc_weekly_repro'), false);
+    assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 17, 21, 59, 0))).some((s) => s.id === 'sc_weekly_repro'), false);
+    assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 17, 22, 0, 0))).some((s) => s.id === 'sc_weekly_repro'), true);
+
+    const runAug31 = new Date(2026, 7, 31, 21, 0, 0);
+    await scheduler.saveShortcut({
+      id: 'sc_monthly_repro',
+      command: '/monthly_repro',
+      schedule: { enabled: true, type: 'monthly', dayOfMonth: 31, time: '21:00' },
+    }, runAug31);
+    await scheduler.markExecuted('sc_monthly_repro', runAug31);
+
+    const openOct1 = new Date(2026, 9, 1, 9, 0, 0);
+    const dueMonthlyRepro = await scheduler.checkDueSchedules(openOct1);
+    assert.strictEqual(dueMonthlyRepro.some((s) => s.id === 'sc_monthly_repro'), true);
+    await scheduler.markExecuted('sc_monthly_repro', openOct1);
+    assert.strictEqual((await scheduler.checkDueSchedules(openOct1)).some((s) => s.id === 'sc_monthly_repro'), false);
+    assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 31, 20, 59, 0))).some((s) => s.id === 'sc_monthly_repro'), false);
+    assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 31, 21, 0, 0))).some((s) => s.id === 'sc_monthly_repro'), true);
+
+    const runMonOct5 = new Date(2026, 9, 5, 9, 0, 0);
+    await scheduler.saveShortcut({
+      id: 'sc_weekly_inweek',
+      command: '/weekly_inweek',
+      schedule: { enabled: true, type: 'weekly', dayOfWeek: 1, time: '09:00' },
+    }, runMonOct5);
+    await scheduler.markExecuted('sc_weekly_inweek', runMonOct5);
+
+    const openWedOct14 = new Date(2026, 9, 14, 9, 0, 0);
+    const dueWeeklyInWeek = await scheduler.checkDueSchedules(openWedOct14);
+    assert.strictEqual(dueWeeklyInWeek.some((s) => s.id === 'sc_weekly_inweek'), true);
+    await scheduler.markExecuted('sc_weekly_inweek', openWedOct14);
+    assert.strictEqual((await scheduler.checkDueSchedules(openWedOct14)).some((s) => s.id === 'sc_weekly_inweek'), false);
+    assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 19, 8, 59, 0))).some((s) => s.id === 'sc_weekly_inweek'), false);
+    assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 19, 9, 0, 0))).some((s) => s.id === 'sc_weekly_inweek'), true);
+
+    const runOct8Midnight = new Date(2026, 9, 8, 23, 30, 0);
+    await scheduler.saveShortcut({
+      id: 'sc_midnight',
+      command: '/midnight',
+      schedule: { enabled: true, type: 'daily', time: '23:30' },
+    }, runOct8Midnight);
+    await scheduler.markExecuted('sc_midnight', runOct8Midnight);
+
+    const openJustAfterMidnight = new Date(2026, 9, 10, 0, 5, 0);
+    const dueMidnight = await scheduler.checkDueSchedules(openJustAfterMidnight);
+    assert.strictEqual(dueMidnight.some((s) => s.id === 'sc_midnight'), true);
+    await scheduler.markExecuted('sc_midnight', openJustAfterMidnight);
+    assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 10, 1, 0, 0))).some((s) => s.id === 'sc_midnight'), false);
+    assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 10, 23, 29, 0))).some((s) => s.id === 'sc_midnight'), false);
+    assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 10, 23, 30, 0))).some((s) => s.id === 'sc_midnight'), true);
+
+    const runSatBoundary = new Date(2026, 9, 3, 22, 0, 0);
+    await scheduler.saveShortcut({
+      id: 'sc_sun_boundary',
+      command: '/sun_boundary',
+      schedule: { enabled: true, type: 'weekly', dayOfWeek: 6, time: '22:00' },
+    }, runSatBoundary);
+    await scheduler.markExecuted('sc_sun_boundary', runSatBoundary);
+
+    const openSunMidnight = new Date(2026, 9, 11, 0, 0, 0);
+    const dueSunMidnight = await scheduler.checkDueSchedules(openSunMidnight);
+    assert.strictEqual(dueSunMidnight.some((s) => s.id === 'sc_sun_boundary'), true);
+
+    const runSun00 = new Date(2026, 9, 4, 0, 0, 0);
+    await scheduler.saveShortcut({
+      id: 'sc_sun00',
+      command: '/sun00',
+      schedule: { enabled: true, type: 'weekly', dayOfWeek: 0, time: '00:00' },
+    }, runSun00);
+    await scheduler.markExecuted('sc_sun00', runSun00);
+
+    assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 10, 23, 59, 0))).some((s) => s.id === 'sc_sun00'), false);
+    assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 11, 0, 0, 0))).some((s) => s.id === 'sc_sun00'), true);
+
+    const runJan31 = new Date(2026, 0, 31, 9, 0, 0);
+    await scheduler.saveShortcut({
+      id: 'sc_feb_catchup',
+      command: '/feb_catchup',
+      schedule: { enabled: true, type: 'monthly', dayOfMonth: 31, time: '09:00' },
+    }, runJan31);
+    await scheduler.markExecuted('sc_feb_catchup', runJan31);
+
+    const openMar1 = new Date(2026, 2, 1, 9, 0, 0);
+    const dueMar1 = await scheduler.checkDueSchedules(openMar1);
+    assert.strictEqual(dueMar1.some((s) => s.id === 'sc_feb_catchup'), true);
+    await scheduler.markExecuted('sc_feb_catchup', openMar1);
+    assert.strictEqual((await scheduler.checkDueSchedules(openMar1)).some((s) => s.id === 'sc_feb_catchup'), false);
+    assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 2, 31, 9, 0, 0))).some((s) => s.id === 'sc_feb_catchup'), true);
+
+    const runSep1 = new Date(2026, 8, 1, 9, 0, 0);
+    await scheduler.saveShortcut({
+      id: 'sc_month_first',
+      command: '/month_first',
+      schedule: { enabled: true, type: 'monthly', dayOfMonth: 1, time: '09:00' },
+    }, runSep1);
+    await scheduler.markExecuted('sc_month_first', runSep1);
+
+    const openOct1Before = new Date(2026, 9, 1, 8, 30, 0);
+    assert.strictEqual((await scheduler.checkDueSchedules(openOct1Before)).some((s) => s.id === 'sc_month_first'), false);
+    const openOct1At = new Date(2026, 9, 1, 9, 0, 0);
+    assert.strictEqual((await scheduler.checkDueSchedules(openOct1At)).some((s) => s.id === 'sc_month_first'), true);
+
+    const runOct5Multi = new Date(2026, 9, 5, 23, 0, 0);
+    await scheduler.saveShortcut({
+      id: 'sc_multi_missed',
+      command: '/multi_missed',
+      schedule: { enabled: true, type: 'daily', time: '23:00' },
+    }, runOct5Multi);
+    await scheduler.markExecuted('sc_multi_missed', runOct5Multi);
+
+    const openOct10Multi = new Date(2026, 9, 10, 8, 0, 0);
+    const dueMultiList = await scheduler.checkDueSchedules(openOct10Multi);
+    const multiMatches = dueMultiList.filter((s) => s.id === 'sc_multi_missed');
+    assert.strictEqual(multiMatches.length, 1);
+    await scheduler.markExecuted('sc_multi_missed', openOct10Multi);
+    assert.strictEqual((await scheduler.checkDueSchedules(openOct10Multi)).some((s) => s.id === 'sc_multi_missed'), false);
+    assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 10, 12, 0, 0))).some((s) => s.id === 'sc_multi_missed'), false);
+    assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 10, 23, 0, 0))).some((s) => s.id === 'sc_multi_missed'), true);
+
+    const runOct10Catchup = new Date(2026, 9, 10, 8, 0, 0);
+    await scheduler.saveShortcut({
+      id: 'sc_not_yet_reached',
+      command: '/not_yet_reached',
+      schedule: {
+        enabled: true,
+        type: 'daily',
+        time: '23:00',
+        lastRunKey: '2026-10-09',
+        lastRunTimestamp: runOct10Catchup.getTime(),
+      },
+    }, new Date(2026, 9, 9, 23, 0, 0));
+
+    const checkOct10Noon = new Date(2026, 9, 10, 12, 0, 0);
+    const dueNotYet = await scheduler.checkDueSchedules(checkOct10Noon);
+    assert.strictEqual(dueNotYet.some((s) => s.id === 'sc_not_yet_reached'), false);
+
+    const saveSunAfterSat = new Date(2026, 9, 11, 9, 0, 0);
+    await scheduler.saveShortcut({
+      id: 'sc_new_sunday_save',
+      command: '/sunday_save',
+      schedule: { enabled: true, type: 'weekly', dayOfWeek: 6, time: '22:00' },
+    }, saveSunAfterSat);
+    assert.strictEqual((await scheduler.checkDueSchedules(saveSunAfterSat)).some((s) => s.id === 'sc_new_sunday_save'), false);
+
+    const saveAfternoonDaily = new Date(2026, 9, 8, 14, 0, 0);
+    await scheduler.saveShortcut({
+      id: 'sc_new_afternoon_save',
+      command: '/afternoon_save',
+      schedule: { enabled: true, type: 'daily', time: '09:00' },
+    }, saveAfternoonDaily);
+    assert.strictEqual((await scheduler.checkDueSchedules(saveAfternoonDaily)).some((s) => s.id === 'sc_new_afternoon_save'), false);
+
+    const saveAfterMonthly = new Date(2026, 9, 16, 10, 0, 0);
+    await scheduler.saveShortcut({
+      id: 'sc_new_monthly_save',
+      command: '/monthly_save',
+      schedule: { enabled: true, type: 'monthly', dayOfMonth: 15, time: '09:00' },
+    }, saveAfterMonthly);
+    assert.strictEqual((await scheduler.checkDueSchedules(saveAfterMonthly)).some((s) => s.id === 'sc_new_monthly_save'), false);
+  } finally {
+    globalThis.chrome.storage.local = prevStorage;
+  }
+  console.log('✓ Missed schedule period change catch-up rules verified.');
 }
 
 
@@ -4491,7 +4715,7 @@ async function testScheduledRunRefusalDoesNotAdvanceLastRunKey() {
 
       const dueAfterRefusal = await scheduler.checkDueSchedules(runDate);
       assert.strictEqual(dueAfterRefusal.length, 1);
-      assert.strictEqual(dueAfterRefusal[0].schedule.lastRunKey, undefined);
+      assert.strictEqual(dueAfterRefusal[0].schedule.lastRunKey, '2026-10-07');
     }
   } finally {
     globalThis.chrome.storage.local = prevStorage;
@@ -5461,6 +5685,7 @@ async function runAll() {
   await testResaveKeepsLastRunKey();
   await testMonthlyScheduleRules();
   await testWeeklyScheduleRules();
+  await testMissedSchedulePeriodChangeCatchUp();
   testParseAvailableModels();
   testExtractReasoning();
   await testBridgeAndBrainLogic();
