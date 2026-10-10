@@ -9,6 +9,7 @@ import { slashQuery } from './slash-query.js';
 import { headerTabId } from './header-tab.js';
 import { createScheduledRunner } from './scheduled-runner.js';
 import { icon } from './ui-icons.js';
+import { createStatusVerifier } from './status-verifier.js';
 
 // Top Bar
 const globalStatusDot = document.getElementById('globalStatusDot');
@@ -273,6 +274,7 @@ async function init() {
 
   bridgeClient.onStatusChange = (connected) => {
     if (!connected) {
+      statusVerifier.reset();
       setBridgeIndicator(false);
       setAgyBadge('브리지 미연결');
       setConnectionState('offline');
@@ -283,9 +285,9 @@ async function init() {
     }
   };
 
+  setupEventListeners();
   await refreshActiveTab();
   await connectBridge();
-  setupEventListeners();
 }
 
 let reconnectTimer = null;
@@ -386,38 +388,29 @@ async function connectBridge(silent = false) {
   }
 }
 
-async function verifyAgyStatus() {
-  try {
-    const status = await bridgeClient.checkAgyStatus();
-    agyState = status;
+const statusVerifier = createStatusVerifier({
+  bridgeClient,
+  onStateChange: (state) => setConnectionState(state),
+  onBadgeChange: (text, tone) => setAgyBadge(text, tone),
+  onModels: async (models) => {
+    const savedVal = (await chrome.storage.local.get(['preferredModel'])).preferredModel;
+    renderModelOptions(models);
 
-    if (!status.installed) {
-      setAgyBadge('미설치', 'offline');
-      setConnectionState('notInstalled');
-    } else if (!status.loggedIn) {
-      setAgyBadge('미로그인', 'warning');
-      setConnectionState('notLoggedIn');
+    const slowSaved = savedVal === 'claude-sonnet-5-5-medium' || savedVal === 'gemini-3.1-pro-high';
+    if (savedVal && !slowSaved && (models.includes(savedVal) || savedVal === 'default')) {
+      setModelValue(savedVal);
     } else {
-      setAgyBadge('로그인됨', 'online');
-      setConnectionState('ready');
-
-      if (status.availableModels && status.availableModels.length > 0) {
-        const savedVal = (await chrome.storage.local.get(['preferredModel'])).preferredModel;
-        renderModelOptions(status.availableModels);
-
-        const slowSaved = savedVal === 'claude-sonnet-5-5-medium' || savedVal === 'gemini-3.1-pro-high';
-        if (savedVal && !slowSaved && (status.availableModels.includes(savedVal) || savedVal === 'default')) {
-          setModelValue(savedVal);
-        } else {
-          const preferred = preferredModelId(status.availableModels);
-          setModelValue(preferred);
-          if (slowSaved) chrome.storage.local.set({ preferredModel: preferred });
-        }
-      }
+      const preferred = preferredModelId(models);
+      setModelValue(preferred);
+      if (slowSaved) chrome.storage.local.set({ preferredModel: preferred });
     }
-  } catch (err) {
-    setConnectionState('error');
-  }
+  },
+});
+
+async function verifyAgyStatus() {
+  const status = await statusVerifier.verify();
+  if (status) agyState = status;
+  return status;
 }
 
 async function retryConnection() {

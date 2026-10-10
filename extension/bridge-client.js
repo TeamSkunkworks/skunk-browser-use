@@ -5,16 +5,18 @@
  */
 
 export class BridgeClient {
-  constructor({ host = '127.0.0.1', port = 8765, token = '', queryTimeoutMs = 390000 } = {}) {
+  constructor({ host = '127.0.0.1', port = 8765, token = '', queryTimeoutMs = 390000, statusTimeoutMs = 8000 } = {}) {
     this.host = host;
     this.port = port;
     this.token = token;
     // Three 120s agy attempts, plus a short margin, before the panel stops waiting.
     this.queryTimeoutMs = queryTimeoutMs;
+    this.statusTimeoutMs = statusTimeoutMs;
     this.ws = null;
     this.pendingRequests = new Map();
     this.onStatusChange = null;
     this.isConnected = false;
+    this.statusPromise = null;
   }
 
   setToken(token) {
@@ -130,31 +132,47 @@ export class BridgeClient {
   /**
    * Checks whether agy CLI is installed and logged in
    */
-  async checkAgyStatus() {
-    if (!this.isConnected) {
-      await this.connect();
+  checkAgyStatus() {
+    if (this.statusPromise) {
+      return this.statusPromise;
     }
 
-    return new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        this.pendingRequests.delete('check_status');
-        reject(new Error('agy 상태 확인 응답 시간 초과'));
-      }, 8000);
+    this.statusPromise = (async () => {
+      if (!this.isConnected) {
+        await this.connect();
+      }
 
-      this.pendingRequests.set('check_status', {
-        kind: 'status',
-        resolve: (data) => {
+      return new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => {
+          this.pendingRequests.delete('check_status');
+          reject(new Error('agy 상태 확인 응답 시간 초과'));
+        }, this.statusTimeoutMs);
+
+        this.pendingRequests.set('check_status', {
+          kind: 'status',
+          resolve: (data) => {
+            clearTimeout(timeout);
+            resolve(data);
+          },
+          reject: (err) => {
+            clearTimeout(timeout);
+            reject(err);
+          },
+        });
+
+        try {
+          this.ws.send(JSON.stringify({ type: 'check_status' }));
+        } catch (err) {
           clearTimeout(timeout);
-          resolve(data);
-        },
-        reject: (err) => {
-          clearTimeout(timeout);
+          this.pendingRequests.delete('check_status');
           reject(err);
-        },
+        }
       });
-
-      this.ws.send(JSON.stringify({ type: 'check_status' }));
+    })().finally(() => {
+      this.statusPromise = null;
     });
+
+    return this.statusPromise;
   }
 
   /**
