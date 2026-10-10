@@ -12,23 +12,6 @@ export function maskSensitiveText(text) {
   return `(filled, ${text.length} chars)`;
 }
 
-const AX_ROLES = new Set([
-  'link', 'button', 'textbox', 'searchbox', 'heading', 'checkbox', 'radio',
-  'combobox', 'menuitem', 'tab', 'listitem', 'switch', 'slider', 'option', 'spinbutton',
-]);
-
-export function axStateString(node) {
-  const props = node?.properties || [];
-  const want = ['disabled', 'checked', 'expanded', 'focused', 'pressed', 'selected'];
-  const bits = [];
-  for (const name of want) {
-    const prop = props.find((item) => item.name === name);
-    const value = prop?.value?.value;
-    if (value === true || value === 'true') bits.push(name);
-  }
-  return bits.join(',');
-}
-
 export function formatObservationLine(item) {
   const ref = item?.ref ? `[${item.ref}] ` : '';
   const role = item?.role || item?.tag || 'element';
@@ -48,118 +31,6 @@ export function formatObservationLine(item) {
   if (item?.options?.length) parts.push(`options=${item.options.slice(0, 8).join('|')}`);
   if (item?.inViewport === false) parts.push('(below-fold)');
   return parts.join(' ');
-}
-
-function normLabel(value) {
-  return String(value || '').replace(/\s+/g, ' ').trim().toLowerCase();
-}
-
-function domLabel(el) {
-  return normLabel(el?.ariaLabel || el?.text || el?.placeholder);
-}
-
-function controlRole(el) {
-  const explicit = String(el?.role || '').toLowerCase();
-  if (explicit) return explicit;
-  const tag = String(el?.tag || '').toLowerCase();
-  const type = String(el?.type || '').toLowerCase();
-  if (tag === 'textarea') return 'textbox';
-  if (tag === 'select') return 'combobox';
-  if (tag === 'button' || tag === 'summary') return 'button';
-  if (tag === 'a') return 'link';
-  if (tag === 'option') return 'option';
-  if (tag === 'input') {
-    if (type === 'search') return 'searchbox';
-    if (type === 'checkbox') return 'checkbox';
-    if (type === 'radio') return 'radio';
-    if (type === 'range') return 'slider';
-    if (type === 'number') return 'spinbutton';
-    if (type === 'button' || type === 'submit' || type === 'reset' || type === 'image') return 'button';
-    return 'textbox';
-  }
-  return tag;
-}
-
-function backendId(value) {
-  if (value == null || value === '') return '';
-  return String(value);
-}
-
-function matchObservationElement(pool, used, node, role, name) {
-  const available = (el) => el && !used.has(el.ref);
-  const nodeId = backendId(node?.backendDOMNodeId);
-  if (nodeId) {
-    const byNode = pool.find((el) => available(el) && backendId(el.backendDOMNodeId ?? el.backendNodeId) === nodeId);
-    if (byNode) return byNode;
-  }
-  const wanted = normLabel(name);
-  if (wanted) {
-    const byLabel = pool.find((el) => available(el) && domLabel(el) === wanted);
-    if (byLabel) return byLabel;
-  } else {
-    const byRole = pool.find((el) => available(el) && !domLabel(el) && controlRole(el) === role);
-    if (byRole) return byRole;
-  }
-  return null;
-}
-
-export function composeObservation(elements, axResult) {
-  const axNodes = axResult?.nodes || [];
-  const pool = Array.isArray(elements) ? elements.slice() : [];
-  const used = new Set();
-  const rows = [];
-
-  for (const node of axNodes) {
-    if (!node || node.ignored) continue;
-    const role = node.role?.value || '';
-    if (!AX_ROLES.has(role)) continue;
-    const name = String(node.name?.value || '');
-    if (!name && role !== 'textbox' && role !== 'searchbox') continue;
-    const match = matchObservationElement(pool, used, node, role, name);
-    if (match?.ref) used.add(match.ref);
-    let value = String(node.value?.value || '');
-    const isSensitive = match?.flags?.isPassword || match?.flags?.isPayment || match?.type === 'password' || role === 'password';
-    if (isSensitive && value) {
-      value = maskSensitiveText(value);
-    }
-    rows.push({
-      ref: match?.ref,
-      role,
-      text: name,
-      value,
-      state: axStateString(node),
-      rect: match?.rect,
-      region: match?.region,
-      inViewport: match ? match.inViewport : true,
-      flags: match?.flags,
-      type: match?.type,
-      options: match?.options,
-    });
-  }
-
-  for (const el of pool) {
-    if (!el || used.has(el.ref)) continue;
-    rows.push(el);
-  }
-
-  rows.sort((a, b) => Number(a.inViewport === false) - Number(b.inViewport === false));
-  const lines = rows.map((row) => formatObservationLine(row)).join('\n').slice(0, 8000);
-
-  const reading = [];
-  for (const node of axNodes) {
-    if (!node || node.ignored) continue;
-    const role = String(node.role?.value || '').toLowerCase();
-    if (role !== 'statictext' && role !== 'heading' && role !== 'paragraph') continue;
-    const name = node.name?.value || '';
-    if (!name) continue;
-    reading.push(name);
-    if (reading.join('\n').length > 5000) break;
-  }
-
-  return {
-    lines,
-    readingText: reading.join('\n').slice(0, 5000),
-  };
 }
 
 /**
@@ -249,14 +120,20 @@ export function getSnapshotScript() {
       return asText(String(raw).replace(/\s+/g, ' ').trim()).slice(0, 80);
     }
 
+    function labelScope(el) {
+      const root = typeof el.getRootNode === 'function' ? el.getRootNode() : null;
+      return root && typeof root.getElementById === 'function' ? root : document;
+    }
+
     function accessibleName(el, ariaLabel) {
       const labelledBy = asText(el.getAttribute('aria-labelledby') || '').trim();
-      if (labelledBy && typeof document.getElementById === 'function') {
+      const scope = labelScope(el);
+      if (labelledBy && typeof scope.getElementById === 'function') {
         const parts = [];
         const ids = labelledBy.split(/\s+/);
         for (let i = 0; i < ids.length; i += 1) {
           let node = null;
-          try { node = document.getElementById(ids[i]); } catch (e) { node = null; }
+          try { node = scope.getElementById(ids[i]); } catch (e) { node = null; }
           const text = nodeLabel(node);
           if (text) parts.push(text);
         }
@@ -296,7 +173,7 @@ export function getSnapshotScript() {
         if (type === 'radio') return 'radio';
         if (type === 'range') return 'slider';
         if (type === 'number') return 'spinbutton';
-        if (type === 'button' || type === 'submit' || type === 'reset' || type === 'image') return 'button';
+        if (type === 'button' || type === 'submit' || type === 'reset' || type === 'image' || type === 'file') return 'button';
         return 'textbox';
       }
       const editable = el.getAttribute('contenteditable');
@@ -310,7 +187,9 @@ export function getSnapshotScript() {
       if (el.checked || el.getAttribute('aria-checked') === 'true') bits.push('checked');
       if (el.getAttribute('aria-expanded') === 'true') bits.push('expanded');
       try {
-        if (document.activeElement === el) bits.push('focused');
+        let active = document.activeElement;
+        while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement;
+        if (active === el) bits.push('focused');
       } catch (e) {}
       if (el.getAttribute('aria-pressed') === 'true') bits.push('pressed');
       if (el.selected || el.getAttribute('aria-selected') === 'true') bits.push('selected');

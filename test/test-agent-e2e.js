@@ -861,11 +861,14 @@ async function runE2ETests() {
   const bridge23 = {
     async queryAction(params) {
       queryStarted = true;
-      assert.strictEqual(shotStarted, false, 'query is sent before screenshot capture starts');
-      assert.strictEqual(params.screenshot, undefined);
-      await Promise.resolve();
-      assert.strictEqual(shotStarted, true, 'screenshot capture overlaps the in-flight query');
-      releaseShot();
+      try {
+        assert.strictEqual(shotStarted, false, 'query is sent before screenshot capture starts');
+        assert.strictEqual(params.screenshot, undefined);
+        await Promise.resolve();
+        assert.strictEqual(shotStarted, true, 'screenshot capture overlaps the in-flight query');
+      } finally {
+        releaseShot();
+      }
       for (let i = 0; i < 4 && !observations.some((view) => view.screenshot === 'frame-jpeg'); i += 1) {
         await Promise.resolve();
       }
@@ -888,8 +891,10 @@ async function runE2ETests() {
   console.log('[Scenario 24] Vision off does not capture a screenshot');
   setupMockChrome([{ id: 125, url: 'https://store.example.com/items', title: 'Store' }]);
   const cdp24 = new MockCdpController();
+  let shotCalls = 0;
   cdp24.capturePanelShot = async () => {
-    throw new Error('vision off must not capture');
+    shotCalls += 1;
+    return 'frame-jpeg';
   };
   const res24 = await new AgentLoop({ cdpController: cdp24 }).start({
     goal: '캡처 생략',
@@ -898,6 +903,7 @@ async function runE2ETests() {
     bridgeClient: new MockBridgeClient([{ action: 'done', message: 'ok' }]),
   });
   assert.strictEqual(res24.success, true);
+  assert.strictEqual(shotCalls, 0, 'vision off must not capture');
   console.log('✓ Scenario 23-24 passed: Screenshot overlaps the query and stays out of the model request');
   console.log('\nAll End-to-End Simulation Scenarios Passed Successfully!');
 }

@@ -3,7 +3,7 @@
  * The debugger stays attached for one agent run and is detached when the run
  * ends, stops, or errors. It is not attached while the agent is idle.
  */
-import { composeObservation, formatObservationLine, getSnapshotScript } from './dom-snapshot.js';
+import { formatObservationLine, getSnapshotScript } from './dom-snapshot.js';
 import { clampInt, formatSearchDetail, formatToolsDetail, sliceRead } from './page-tools.js';
 
 function sanitizeRef(ref) {
@@ -1013,10 +1013,6 @@ export function buildSettleScript(quietMs, timeoutMs) {
   })`;
 }
 
-export function summarizeAxTree(axResult) {
-  return composeObservation([], axResult).lines;
-}
-
 export class CdpController {
   constructor() {
     this.session = null;
@@ -1237,7 +1233,6 @@ export class CdpController {
     await this.sendCommand(target, 'Runtime.enable').catch(() => {});
     await this.sendCommand(target, 'Console.enable').catch(() => {});
     await this.sendCommand(target, 'Network.enable').catch(() => {});
-    await this.sendCommand(target, 'Accessibility.enable').catch(() => {});
     await this.sendCommand(target, 'Page.setDownloadBehavior', { behavior: 'allow', eventsEnabled: true }).catch(() => {});
     await this.sendCommand(target, 'Target.setAutoAttach', {
       autoAttach: true,
@@ -1572,6 +1567,8 @@ export class CdpController {
       } catch (_) {}
 
       snapshot.axSummary = (snapshot.interactiveElements || [])
+        .slice()
+        .sort((a, b) => Number(a.inViewport === false) - Number(b.inViewport === false))
         .map((el) => formatObservationLine(el))
         .join('\n')
         .slice(0, 8000);

@@ -224,7 +224,6 @@ export class AgentLoop {
     }).catch(() => '');
   }
 
-
   async start({
     goal,
     targetTabId,
