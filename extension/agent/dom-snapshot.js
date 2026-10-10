@@ -241,15 +241,95 @@ export function getSnapshotScript() {
       }
     }
 
+    function nodeLabel(node) {
+      if (!node) return '';
+      const raw = typeof node.innerText === 'string' && node.innerText
+        ? node.innerText
+        : (node.textContent || '');
+      return asText(String(raw).replace(/\s+/g, ' ').trim()).slice(0, 80);
+    }
+
+    function accessibleName(el, ariaLabel) {
+      const labelledBy = asText(el.getAttribute('aria-labelledby') || '').trim();
+      if (labelledBy && typeof document.getElementById === 'function') {
+        const parts = [];
+        const ids = labelledBy.split(/\s+/);
+        for (let i = 0; i < ids.length; i += 1) {
+          let node = null;
+          try { node = document.getElementById(ids[i]); } catch (e) { node = null; }
+          const text = nodeLabel(node);
+          if (text) parts.push(text);
+        }
+        if (parts.length) return parts.join(' ').slice(0, 80);
+      }
+      const explicit = asText(ariaLabel || '').replace(/\s+/g, ' ').trim();
+      if (explicit) return explicit.slice(0, 80);
+      if (el.labels && el.labels.length) {
+        const parts = [];
+        for (let i = 0; i < el.labels.length; i += 1) {
+          const text = nodeLabel(el.labels[i]);
+          if (text) parts.push(text);
+        }
+        if (parts.length) return parts.join(' ').slice(0, 80);
+      }
+      let wrapping = null;
+      try { wrapping = typeof el.closest === 'function' ? el.closest('label') : null; } catch (e) { wrapping = null; }
+      const wrappingText = nodeLabel(wrapping);
+      if (wrappingText) return wrappingText;
+      const alt = asText(el.getAttribute('alt') || '').replace(/\s+/g, ' ').trim();
+      if (alt) return alt.slice(0, 80);
+      const title = asText(el.getAttribute('title') || el.title || '').replace(/\s+/g, ' ').trim();
+      if (title) return title.slice(0, 80);
+      return '';
+    }
+
+    function impliedRole(el, tag, type, role) {
+      if (role) return role;
+      if (tag === 'textarea') return 'textbox';
+      if (tag === 'select') return 'combobox';
+      if (tag === 'button' || tag === 'summary') return 'button';
+      if (tag === 'a') return 'link';
+      if (tag === 'option') return 'option';
+      if (tag === 'input') {
+        if (type === 'search') return 'searchbox';
+        if (type === 'checkbox') return 'checkbox';
+        if (type === 'radio') return 'radio';
+        if (type === 'range') return 'slider';
+        if (type === 'number') return 'spinbutton';
+        if (type === 'button' || type === 'submit' || type === 'reset' || type === 'image') return 'button';
+        return 'textbox';
+      }
+      const editable = el.getAttribute('contenteditable');
+      if (editable === '' || editable === 'true') return 'textbox';
+      return role;
+    }
+
+    function controlState(el) {
+      const bits = [];
+      if (el.disabled || el.getAttribute('aria-disabled') === 'true') bits.push('disabled');
+      if (el.checked || el.getAttribute('aria-checked') === 'true') bits.push('checked');
+      if (el.getAttribute('aria-expanded') === 'true') bits.push('expanded');
+      try {
+        if (document.activeElement === el) bits.push('focused');
+      } catch (e) {}
+      if (el.getAttribute('aria-pressed') === 'true') bits.push('pressed');
+      if (el.selected || el.getAttribute('aria-selected') === 'true') bits.push('selected');
+      return bits.join(',');
+    }
+
+
     function describe(el, rect, inViewport) {
       const tag = el.tagName.toLowerCase();
       const type = (el.getAttribute('type') || '').toLowerCase();
-      const role = (el.getAttribute('role') || '').toLowerCase();
+      const explicitRole = (el.getAttribute('role') || '').toLowerCase();
+      const role = impliedRole(el, tag, type, explicitRole);
       const href = el.getAttribute('href') || '';
       const name = el.getAttribute('name') || '';
       const id = el.id || '';
       const placeholder = asText(el.getAttribute('placeholder') || '');
-      const ariaLabel = asText(el.getAttribute('aria-label') || '');
+      let ariaLabel = asText(el.getAttribute('aria-label') || '');
+      const computedName = accessibleName(el, ariaLabel);
+      if (computedName) ariaLabel = computedName;
 
       let text = '';
       if (tag === 'input' || tag === 'textarea') {
@@ -311,6 +391,8 @@ export function getSnapshotScript() {
         },
         options,
         region: landmarkOf(el),
+        state: controlState(el),
+        value: (tag === 'input' || tag === 'textarea') ? text : '',
       };
     }
 
@@ -476,6 +558,8 @@ export function getSnapshotScript() {
         flags: item.flags,
         options: item.options,
         region: item.region || '',
+        state: item.state || '',
+        value: item.value || '',
       });
     }
 

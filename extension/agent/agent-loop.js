@@ -211,6 +211,20 @@ export class AgentLoop {
     }
   }
 
+  startPanelShot(snapshot) {
+    if (!this.vision || typeof this.cdpController?.capturePanelShot !== 'function') {
+      return Promise.resolve('');
+    }
+    return this.cdpController.capturePanelShot(this.targetTabId).then((shot) => {
+      const image = shot || '';
+      if (!image) return '';
+      snapshot.screenshot = image;
+      this.onObservation({ screenshot: image });
+      return image;
+    }).catch(() => '');
+  }
+
+
   async start({
     goal,
     targetTabId,
@@ -313,7 +327,7 @@ export class AgentLoop {
 
         let snapshot;
         try {
-          snapshot = await this.cdpController.takeSnapshot(this.targetTabId, { vision: this.vision });
+          snapshot = await this.cdpController.takeSnapshot(this.targetTabId);
           this.snapshotFailures = 0;
         } catch (e) {
           if (this.isStopped) break;
@@ -350,40 +364,43 @@ export class AgentLoop {
         this.onObservation({
           consoleText: logs.consoleText,
           networkText: logs.networkText,
-          screenshot: snapshot.screenshot || '',
         });
 
         this.onStatusChange({ status: 'thinking', text: 'agy CLI 생각 중...' });
 
+        const queryPromise = this.bridgeClient.queryAction({
+          goal: this.goal,
+          url: snapshot.url,
+          title: snapshot.title,
+          snapshotText: snapshot.visibleText,
+          structureText: snapshot.structureText,
+          axSummary: snapshot.axSummary,
+          overflowNote: snapshot.overflowNote,
+          dialogMessage: snapshot.dialogMessage,
+          interactiveElements: snapshot.interactiveElements,
+          step: this.currentStep,
+          history: this.history,
+          threadContext: this.threadContext,
+          model: this.model,
+          effort: this.effort,
+          runId: this.runId,
+          consoleText: logs.consoleText,
+          networkText: logs.networkText,
+          downloadText: snapshot.downloadText || '',
+          repeatNote: repeat.repeatNote || '',
+          dialogType: snapshot.dialogType || '',
+          siteTools: snapshot.siteTools || [],
+        });
+        const shotPromise = this.startPanelShot(snapshot);
         let bridgeResponse;
         try {
-          bridgeResponse = await this.bridgeClient.queryAction({
-            goal: this.goal,
-            url: snapshot.url,
-            title: snapshot.title,
-            snapshotText: snapshot.visibleText,
-            structureText: snapshot.structureText,
-            axSummary: snapshot.axSummary,
-            overflowNote: snapshot.overflowNote,
-            dialogMessage: snapshot.dialogMessage,
-            interactiveElements: snapshot.interactiveElements,
-            step: this.currentStep,
-            history: this.history,
-            threadContext: this.threadContext,
-            model: this.model,
-            effort: this.effort,
-            runId: this.runId,
-            consoleText: logs.consoleText,
-            networkText: logs.networkText,
-            downloadText: snapshot.downloadText || '',
-            repeatNote: repeat.repeatNote || '',
-            dialogType: snapshot.dialogType || '',
-            siteTools: snapshot.siteTools || [],
-          });
+          bridgeResponse = await queryPromise;
         } catch (e) {
+          await shotPromise;
           if (this.isStopped) break;
           throw new Error('agy CLI 질의 실패: ' + e.message);
         }
+        await shotPromise;
 
         if (this.isStopped) break;
 

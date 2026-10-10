@@ -355,6 +355,121 @@ async function testSensitiveDataMasking() {
   assert.strictEqual(searchFlags.inViewport, false, 'y=900 is below a 800px viewport');
   assert.ok(narrowSnap.overflowNote, 'below-fold elements must be called out');
 
+  const emailInput = {
+    nodeType: 1,
+    tagName: 'INPUT',
+    id: 'user',
+    name: 'user',
+    value: 'kim@example.com',
+    textContent: '',
+    title: '',
+    labels: [{ textContent: 'Email', innerText: 'Email' }],
+    hasAttribute: (attr) => attr === 'type',
+    getAttribute: (attr) => (attr === 'type' ? 'email' : null),
+    getBoundingClientRect: () => ({ x: 10, y: 20, width: 120, height: 24, top: 20, left: 10, bottom: 44, right: 130 }),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+  };
+  const passwordInput = {
+    nodeType: 1,
+    tagName: 'INPUT',
+    id: 'pw',
+    name: 'pw',
+    value: 'secret',
+    textContent: '',
+    title: '',
+    hasAttribute: (attr) => attr === 'type',
+    getAttribute: (attr) => (attr === 'type' ? 'password' : attr === 'aria-labelledby' ? 'pw-label' : null),
+    getBoundingClientRect: () => ({ x: 10, y: 50, width: 120, height: 24, top: 50, left: 10, bottom: 74, right: 130 }),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+  };
+  const imageInput = {
+    nodeType: 1,
+    tagName: 'INPUT',
+    id: '',
+    value: '',
+    textContent: '',
+    title: '',
+    hasAttribute: (attr) => attr === 'type' || attr === 'alt',
+    getAttribute: (attr) => (attr === 'type' ? 'image' : attr === 'alt' ? 'Search' : null),
+    getBoundingClientRect: () => ({ x: 10, y: 80, width: 24, height: 24, top: 80, left: 10, bottom: 104, right: 34 }),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+  };
+  const titledButton = {
+    nodeType: 1,
+    tagName: 'BUTTON',
+    id: '',
+    value: '',
+    textContent: '',
+    title: 'Close',
+    hasAttribute: () => false,
+    getAttribute: (attr) => (attr === 'title' ? 'Close' : null),
+    getBoundingClientRect: () => ({ x: 10, y: 110, width: 24, height: 24, top: 110, left: 10, bottom: 134, right: 34 }),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+  };
+  const agreed = {
+    nodeType: 1,
+    tagName: 'INPUT',
+    id: 'agree',
+    value: '',
+    textContent: '',
+    title: '',
+    disabled: true,
+    checked: true,
+    hasAttribute: (attr) => attr === 'type',
+    getAttribute: (attr) => (attr === 'type' ? 'checkbox' : null),
+    getBoundingClientRect: () => ({ x: 10, y: 140, width: 16, height: 16, top: 140, left: 10, bottom: 156, right: 26 }),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+  };
+  const namedElements = [emailInput, passwordInput, imageInput, titledButton, agreed];
+  const namedDoc = {
+    title: 'Form',
+    activeElement: emailInput,
+    body: { innerText: 'Form body', textContent: 'Form body' },
+    getElementById: (id) => (id === 'pw-label' ? { textContent: 'Password', innerText: 'Password' } : null),
+    querySelectorAll: (sel) => (String(sel).includes('data-agy-ref') || String(sel) === 'iframe' ? [] : namedElements),
+    querySelector: (sel) => (sel === 'input[type="password"]' ? passwordInput : null),
+  };
+  const namedWindow = {
+    location: { href: 'https://example.com/form', pathname: '/form', search: '' },
+    innerHeight: 800,
+    innerWidth: 1280,
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+  };
+  const namedSnap = evalTabFn(namedWindow, namedDoc);
+  const namedById = Object.fromEntries(namedSnap.interactiveElements.map((el) => [el.id || el.ariaLabel || el.type, el]));
+  assert.strictEqual(namedById.user.ariaLabel, 'Email');
+  assert.strictEqual(namedById.user.role, 'textbox');
+  assert.strictEqual(namedById.user.value, 'kim@example.com');
+  assert.ok(namedById.user.state.includes('focused'));
+  assert.strictEqual(namedById.pw.ariaLabel, 'Password');
+  assert.strictEqual(namedById.pw.text, '(filled, 6 chars)');
+  assert.strictEqual(namedById.pw.value, '(filled, 6 chars)');
+  const passwordLine = formatObservationLine(namedById.pw);
+  assert.ok(passwordLine.includes('textbox "Password"'));
+  assert.ok(passwordLine.includes('value="(filled, 6 chars)"'));
+  assert.ok(!passwordLine.includes('secret'));
+  assert.strictEqual(namedById.Search.ariaLabel, 'Search');
+  assert.strictEqual(namedById.Search.role, 'button');
+  assert.strictEqual(namedById.Close.ariaLabel, 'Close');
+  assert.strictEqual(namedById.agree.state, 'disabled,checked');
+  assert.strictEqual(namedById.agree.role, 'checkbox');
+
+
 
   // Verify all injected CDP evaluate scripts parse as valid JavaScript with zero SyntaxErrors
   assert.doesNotThrow(() => new Function(buildClickScript(1)), 'buildClickScript must compile');
@@ -1205,7 +1320,7 @@ async function testDebuggerSession() {
               url: 'https://example.com',
               title: 'Example',
               visibleText: 'Hello',
-              interactiveElements: [],
+              interactiveElements: [{ ref: 1, tag: 'button', role: 'button', text: 'Go', inViewport: true }],
               isLoginWall: false,
             },
           },
@@ -1229,8 +1344,14 @@ async function testDebuggerSession() {
   await cdp.beginSession(7);
   const snap = await cdp.takeSnapshot(7);
   assert.strictEqual(snap.visibleText, 'Hello');
-  assert.ok(snap.axSummary.includes('button "Go"'));
-  assert.strictEqual(snap.screenshot, 'abc');
+  assert.ok(snap.axSummary.includes('[1] button "Go"'));
+  assert.strictEqual(snap.screenshot, '');
+  assert.ok(Number.isFinite(snap.snapshotMs));
+  assert.ok(!calls.some((call) => call[1] === 'Accessibility.getFullAXTree'), 'Snapshot must not fetch the full AX tree');
+  assert.ok(!calls.some((call) => call[1] === 'Page.captureScreenshot'), 'Snapshot must not wait for a screenshot');
+  const shot = await cdp.capturePanelShot(7);
+  assert.strictEqual(shot, 'abc');
+  assert.ok(calls.some((call) => call[1] === 'Page.captureScreenshot'));
   const hit = await cdp.click(7, { ref: 1, role: 'button', name: 'Go' });
   assert.strictEqual(hit.ok, false, 'A stale coordinate must not be clicked when the ref is gone');
   await cdp.endSession();
