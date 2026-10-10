@@ -62,11 +62,11 @@ function startServer() {
 function installChromeDebuggerShim(session) {
   const listeners = new Set();
   const emit = session.emit.bind(session);
-  session.emit = (method, params) => {
+  session.emit = (method, ...args) => {
     if (typeof method === 'string' && method.includes('.')) {
-      for (const listener of listeners) listener({ tabId: TAB_ID }, method, params);
+      for (const listener of listeners) listener({ tabId: TAB_ID }, method, args[0]);
     }
-    return emit(method, params);
+    return emit(method, ...args);
   };
   const runtime = { lastError: undefined };
   globalThis.chrome = {
@@ -122,7 +122,7 @@ async function run(name, scenario) {
   console.log(`✓ ${name}`);
 }
 
-async function expectKnownBug(issue, name, scenario) {
+async function expectKnownBug(issue, name, scenario, expectedPattern) {
   let failure = null;
   try {
     await scenario();
@@ -132,7 +132,11 @@ async function expectKnownBug(issue, name, scenario) {
   if (!failure) {
     throw new Error(`${name}: #${issue} 버그가 더 이상 재현되지 않습니다. expectKnownBug를 run으로 바꾸세요`);
   }
-  console.log(`- ${name} (알려진 버그 #${issue}: ${failure.message.replace(/\s+/g, ' ').slice(0, 200)})`);
+  const message = String(failure.message);
+  if (!expectedPattern.test(message)) {
+    throw new Error(`${name}: #${issue} 예상과 다른 오류로 실패했습니다: ${message}`, { cause: failure });
+  }
+  console.log(`- ${name} (알려진 버그 #${issue}: ${message.replace(/\s+/g, ' ').slice(0, 200)})`);
 }
 
 async function readRefs(page) {
@@ -168,63 +172,86 @@ try {
     }),
   );
 
-  await expectKnownBug(184, '확인 대화상자가 떠 있어도 click과 스냅샷이 응답한다', () =>
-    withController('/dialog', async ({ page, ctl }) => {
-      const box = await page.locator('#b').boundingBox();
-      const result = await ctl.click(TAB_ID, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
-      assert.equal(result.ok, true);
-      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.ok(snapshot.blockingDialog);
-      assert.equal(snapshot.dialogMessage, '정말 삭제할까요?');
-      const ack = await ctl.acknowledgeDialog(TAB_ID, true);
-      assert.equal(ack.ok, true);
-    }),
+  await expectKnownBug(
+    184,
+    '확인 대화상자가 떠 있어도 click과 스냅샷이 응답한다',
+    () =>
+      withController('/dialog', async ({ page, ctl }) => {
+        const box = await page.locator('#b').boundingBox();
+        const result = await ctl.click(TAB_ID, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+        assert.equal(result.ok, true);
+        const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+        assert.ok(snapshot.blockingDialog);
+        assert.equal(snapshot.dialogMessage, '정말 삭제할까요?');
+        const ack = await ctl.acknowledgeDialog(TAB_ID, true);
+        assert.equal(ack.ok, true);
+      }),
+    /CDP 응답 시간 초과/,
   );
 
-  await expectKnownBug(183, '라벨 붙은 비밀번호·카드 입력값은 평문으로 노출되지 않고 ref가 유지된다', () =>
-    withController('/form', async ({ page, ctl }) => {
-      await page.fill('#pw', SECRET_PASSWORD);
-      await page.fill('#pw2', SECRET_PASSWORD);
-      await page.fill('#cc', CARD_NUMBER);
-      const first = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const before = await readRefs(page);
-      const second = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const after = await readRefs(page);
-      for (const snapshot of [first, second]) {
-        const serialized = JSON.stringify(snapshot);
-        assert.ok(!serialized.includes(SECRET_PASSWORD));
-        assert.ok(!serialized.includes(CARD_NUMBER));
-      }
-      for (const id of ['user', 'pw', 'pw2', 'cc']) {
-        assert.ok(before[id], `${id} ref 없음`);
-        assert.equal(after[id], before[id], `${id} ref 변경`);
-      }
-    }),
+  await expectKnownBug(
+    183,
+    '라벨 붙은 비밀번호·카드 입력값은 평문으로 노출되지 않고 ref가 유지된다',
+    () =>
+      withController('/form', async ({ page, ctl }) => {
+        await page.fill('#pw', SECRET_PASSWORD);
+        await page.fill('#pw2', SECRET_PASSWORD);
+        await page.fill('#cc', CARD_NUMBER);
+        const first = await ctl.takeSnapshot(TAB_ID, { vision: false });
+        const before = await readRefs(page);
+        const second = await ctl.takeSnapshot(TAB_ID, { vision: false });
+        const after = await readRefs(page);
+        for (const snapshot of [first, second]) {
+          const serialized = JSON.stringify(snapshot);
+          assert.ok(!serialized.includes(SECRET_PASSWORD), '비밀번호 평문 노출');
+          assert.ok(!serialized.includes(CARD_NUMBER), '카드번호 평문 노출');
+        }
+        for (const id of ['user', 'pw', 'pw2', 'cc']) {
+          assert.ok(before[id], `ref 없음: ${id}`);
+          assert.equal(after[id], before[id], `ref 변경: ${id}`);
+        }
+      }),
+    /평문 노출|ref 없음|ref 변경/,
   );
 
-  await expectKnownBug(189, 'find: span·td·h5 안의 텍스트도 ref로 찾는다', () =>
-    withController('/find', async ({ ctl }) => {
-      await ctl.takeSnapshot(TAB_ID, { vision: false });
-      for (const query of ['가격', '배송 상태', '공지 제목']) {
-        const result = await ctl.find(TAB_ID, { query });
-        assert.equal(result.ok, true, query);
-      }
-    }),
+  await expectKnownBug(
+    189,
+    'find: span·td·h5 안의 텍스트도 ref로 찾는다',
+    () =>
+      withController('/find', async ({ ctl }) => {
+        await ctl.takeSnapshot(TAB_ID, { vision: false });
+        for (const query of ['가격', '배송 상태', '공지 제목']) {
+          const result = await ctl.find(TAB_ID, { query });
+          assert.equal(result.ok, true, `find 실패: ${query}`);
+        }
+      }),
+    /find 실패:/,
   );
 
-  await expectKnownBug(191, 'waitForSettle: SSE·롱폴링·DOM 변화가 있어도 예산 안에 반환한다', async () => {
-    for (const path of ['/sse', '/longpoll', '/ticker']) {
-      await withController(path, async ({ page, ctl }) => {
-        await page.waitForTimeout(300);
-        const started = Date.now();
-        await ctl.waitForSettle(TAB_ID);
-        const elapsed = Date.now() - started;
-        assert.ok(elapsed < SETTLE_BUDGET_MS, `${path} ${elapsed}ms`);
-      });
-    }
-  });
+  for (const [label, path] of [
+    ['SSE 스트림이', '/sse'],
+    ['롱폴링 루프가', '/longpoll'],
+    ['주기적 DOM 변화(ticker)가', '/ticker'],
+  ]) {
+    await expectKnownBug(
+      191,
+      `waitForSettle: ${label} 있어도 예산 안에 반환한다`,
+      () =>
+        withController(path, async ({ page, ctl }) => {
+          await page.waitForTimeout(300);
+          const started = Date.now();
+          await ctl.waitForSettle(TAB_ID);
+          const elapsed = Date.now() - started;
+          assert.ok(elapsed < SETTLE_BUDGET_MS, `settle 예산 초과 ${elapsed}ms`);
+        }),
+      /settle 예산 초과/,
+    );
+  }
 } finally {
-  await browser.close();
-  server.closeAllConnections();
-  server.close();
+  try {
+    await browser.close();
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
 }
