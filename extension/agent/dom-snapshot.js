@@ -12,23 +12,6 @@ export function maskSensitiveText(text) {
   return `(filled, ${text.length} chars)`;
 }
 
-const AX_ROLES = new Set([
-  'link', 'button', 'textbox', 'searchbox', 'heading', 'checkbox', 'radio',
-  'combobox', 'menuitem', 'tab', 'listitem', 'switch', 'slider', 'option', 'spinbutton',
-]);
-
-export function axStateString(node) {
-  const props = node?.properties || [];
-  const want = ['disabled', 'checked', 'expanded', 'focused', 'pressed', 'selected'];
-  const bits = [];
-  for (const name of want) {
-    const prop = props.find((item) => item.name === name);
-    const value = prop?.value?.value;
-    if (value === true || value === 'true') bits.push(name);
-  }
-  return bits.join(',');
-}
-
 export function formatObservationLine(item) {
   const ref = item?.ref ? `[${item.ref}] ` : '';
   const role = item?.role || item?.tag || 'element';
@@ -40,6 +23,7 @@ export function formatObservationLine(item) {
     const shown = isSensitive ? maskSensitiveText(String(rawValue)) : String(rawValue).slice(0, 80);
     if (shown) parts.push(`value="${shown}"`);
   }
+  if (item?.type === 'file') parts.push('file-input');
   if (item?.state) parts.push(String(item.state));
   if (item?.region) parts.push(`region=${item.region}`);
   if (!item?.ref && item?.rect && Number.isFinite(item.rect.x)) {
@@ -48,118 +32,6 @@ export function formatObservationLine(item) {
   if (item?.options?.length) parts.push(`options=${item.options.slice(0, 8).join('|')}`);
   if (item?.inViewport === false) parts.push('(below-fold)');
   return parts.join(' ');
-}
-
-function normLabel(value) {
-  return String(value || '').replace(/\s+/g, ' ').trim().toLowerCase();
-}
-
-function domLabel(el) {
-  return normLabel(el?.ariaLabel || el?.text || el?.placeholder);
-}
-
-function controlRole(el) {
-  const explicit = String(el?.role || '').toLowerCase();
-  if (explicit) return explicit;
-  const tag = String(el?.tag || '').toLowerCase();
-  const type = String(el?.type || '').toLowerCase();
-  if (tag === 'textarea') return 'textbox';
-  if (tag === 'select') return 'combobox';
-  if (tag === 'button' || tag === 'summary') return 'button';
-  if (tag === 'a') return 'link';
-  if (tag === 'option') return 'option';
-  if (tag === 'input') {
-    if (type === 'search') return 'searchbox';
-    if (type === 'checkbox') return 'checkbox';
-    if (type === 'radio') return 'radio';
-    if (type === 'range') return 'slider';
-    if (type === 'number') return 'spinbutton';
-    if (type === 'button' || type === 'submit' || type === 'reset' || type === 'image') return 'button';
-    return 'textbox';
-  }
-  return tag;
-}
-
-function backendId(value) {
-  if (value == null || value === '') return '';
-  return String(value);
-}
-
-function matchObservationElement(pool, used, node, role, name) {
-  const available = (el) => el && !used.has(el.ref);
-  const nodeId = backendId(node?.backendDOMNodeId);
-  if (nodeId) {
-    const byNode = pool.find((el) => available(el) && backendId(el.backendDOMNodeId ?? el.backendNodeId) === nodeId);
-    if (byNode) return byNode;
-  }
-  const wanted = normLabel(name);
-  if (wanted) {
-    const byLabel = pool.find((el) => available(el) && domLabel(el) === wanted);
-    if (byLabel) return byLabel;
-  } else {
-    const byRole = pool.find((el) => available(el) && !domLabel(el) && controlRole(el) === role);
-    if (byRole) return byRole;
-  }
-  return null;
-}
-
-export function composeObservation(elements, axResult) {
-  const axNodes = axResult?.nodes || [];
-  const pool = Array.isArray(elements) ? elements.slice() : [];
-  const used = new Set();
-  const rows = [];
-
-  for (const node of axNodes) {
-    if (!node || node.ignored) continue;
-    const role = node.role?.value || '';
-    if (!AX_ROLES.has(role)) continue;
-    const name = String(node.name?.value || '');
-    if (!name && role !== 'textbox' && role !== 'searchbox') continue;
-    const match = matchObservationElement(pool, used, node, role, name);
-    if (match?.ref) used.add(match.ref);
-    let value = String(node.value?.value || '');
-    const isSensitive = match?.flags?.isPassword || match?.flags?.isPayment || match?.type === 'password' || role === 'password';
-    if (isSensitive && value) {
-      value = maskSensitiveText(value);
-    }
-    rows.push({
-      ref: match?.ref,
-      role,
-      text: name,
-      value,
-      state: axStateString(node),
-      rect: match?.rect,
-      region: match?.region,
-      inViewport: match ? match.inViewport : true,
-      flags: match?.flags,
-      type: match?.type,
-      options: match?.options,
-    });
-  }
-
-  for (const el of pool) {
-    if (!el || used.has(el.ref)) continue;
-    rows.push(el);
-  }
-
-  rows.sort((a, b) => Number(a.inViewport === false) - Number(b.inViewport === false));
-  const lines = rows.map((row) => formatObservationLine(row)).join('\n').slice(0, 8000);
-
-  const reading = [];
-  for (const node of axNodes) {
-    if (!node || node.ignored) continue;
-    const role = String(node.role?.value || '').toLowerCase();
-    if (role !== 'statictext' && role !== 'heading' && role !== 'paragraph') continue;
-    const name = node.name?.value || '';
-    if (!name) continue;
-    reading.push(name);
-    if (reading.join('\n').length > 5000) break;
-  }
-
-  return {
-    lines,
-    readingText: reading.join('\n').slice(0, 5000),
-  };
 }
 
 /**
@@ -241,15 +113,104 @@ export function getSnapshotScript() {
       }
     }
 
+    function nodeLabel(node) {
+      if (!node) return '';
+      const raw = typeof node.innerText === 'string' && node.innerText
+        ? node.innerText
+        : (node.textContent || '');
+      return asText(String(raw).replace(/\s+/g, ' ').trim()).slice(0, 80);
+    }
+
+    function labelScope(el) {
+      const root = typeof el.getRootNode === 'function' ? el.getRootNode() : null;
+      if (root && typeof root.getElementById === 'function') return root;
+      return el.ownerDocument || document;
+    }
+
+    function accessibleName(el, ariaLabel) {
+      const labelledBy = asText(el.getAttribute('aria-labelledby') || '').trim();
+      const scope = labelScope(el);
+      if (labelledBy && typeof scope.getElementById === 'function') {
+        const parts = [];
+        const ids = labelledBy.split(/\s+/);
+        for (let i = 0; i < ids.length; i += 1) {
+          let node = null;
+          try { node = scope.getElementById(ids[i]); } catch (e) { node = null; }
+          const text = nodeLabel(node);
+          if (text) parts.push(text);
+        }
+        if (parts.length) return parts.join(' ').slice(0, 80);
+      }
+      const explicit = asText(ariaLabel || '').replace(/\s+/g, ' ').trim();
+      if (explicit) return explicit.slice(0, 80);
+      if (el.labels && el.labels.length) {
+        const parts = [];
+        for (let i = 0; i < el.labels.length; i += 1) {
+          const text = nodeLabel(el.labels[i]);
+          if (text) parts.push(text);
+        }
+        if (parts.length) return parts.join(' ').slice(0, 80);
+      }
+      let wrapping = null;
+      try { wrapping = typeof el.closest === 'function' ? el.closest('label') : null; } catch (e) { wrapping = null; }
+      const wrappingText = nodeLabel(wrapping);
+      if (wrappingText) return wrappingText;
+      const alt = asText(el.getAttribute('alt') || '').replace(/\s+/g, ' ').trim();
+      if (alt) return alt.slice(0, 80);
+      const title = asText(el.getAttribute('title') || el.title || '').replace(/\s+/g, ' ').trim();
+      if (title) return title.slice(0, 80);
+      return '';
+    }
+
+    function impliedRole(el, tag, type, role) {
+      if (role) return role;
+      if (tag === 'textarea') return 'textbox';
+      if (tag === 'select') return el.multiple || Number(el.size) > 1 ? 'listbox' : 'combobox';
+      if (tag === 'button' || tag === 'summary') return 'button';
+      if (tag === 'a') return 'link';
+      if (tag === 'option') return 'option';
+      if (tag === 'input') {
+        if (type === 'search') return 'searchbox';
+        if (type === 'checkbox') return 'checkbox';
+        if (type === 'radio') return 'radio';
+        if (type === 'range') return 'slider';
+        if (type === 'number') return 'spinbutton';
+        if (type === 'button' || type === 'submit' || type === 'reset' || type === 'image' || type === 'file') return 'button';
+        return 'textbox';
+      }
+      const editable = el.getAttribute('contenteditable');
+      if (editable === '' || editable === 'true') return 'textbox';
+      return role;
+    }
+
+    function controlState(el) {
+      const bits = [];
+      if (el.disabled || el.getAttribute('aria-disabled') === 'true') bits.push('disabled');
+      if (el.checked || el.getAttribute('aria-checked') === 'true') bits.push('checked');
+      if (el.getAttribute('aria-expanded') === 'true') bits.push('expanded');
+      try {
+        let active = (el.ownerDocument || document).activeElement;
+        while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement;
+        if (active === el) bits.push('focused');
+      } catch (e) {}
+      if (el.getAttribute('aria-pressed') === 'true') bits.push('pressed');
+      if (el.selected || el.getAttribute('aria-selected') === 'true') bits.push('selected');
+      return bits.join(',');
+    }
+
+
     function describe(el, rect, inViewport) {
       const tag = el.tagName.toLowerCase();
       const type = (el.getAttribute('type') || '').toLowerCase();
-      const role = (el.getAttribute('role') || '').toLowerCase();
+      const explicitRole = (el.getAttribute('role') || '').toLowerCase();
+      const role = impliedRole(el, tag, type, explicitRole);
       const href = el.getAttribute('href') || '';
       const name = el.getAttribute('name') || '';
       const id = el.id || '';
       const placeholder = asText(el.getAttribute('placeholder') || '');
-      const ariaLabel = asText(el.getAttribute('aria-label') || '');
+      let ariaLabel = asText(el.getAttribute('aria-label') || '');
+      const computedName = accessibleName(el, ariaLabel);
+      if (computedName) ariaLabel = computedName;
 
       let text = '';
       if (tag === 'input' || tag === 'textarea') {
@@ -311,6 +272,8 @@ export function getSnapshotScript() {
         },
         options,
         region: landmarkOf(el),
+        state: controlState(el),
+        value: (tag === 'input' || tag === 'textarea') ? text : '',
       };
     }
 
@@ -353,10 +316,7 @@ export function getSnapshotScript() {
         } catch (e) {
           return;
         }
-        if (!isLaidOut(el, rect)) {
-          if (el.shadowRoot) walkRoot(el.shadowRoot, offsetX, offsetY);
-          return;
-        }
+        if (!isLaidOut(el, rect)) return;
         const inViewport = isInViewport(rect);
         if (inViewport && visibleBucket.length < MAX_VISIBLE) {
           visibleBucket.push(describe(el, rect, true));
@@ -365,7 +325,6 @@ export function getSnapshotScript() {
         } else if (inViewport) {
           omittedVisible += 1;
         }
-        if (el.shadowRoot) walkRoot(el.shadowRoot, offsetX, offsetY);
       }
 
       function walkRoot(root, offsetX, offsetY) {
@@ -378,6 +337,15 @@ export function getSnapshotScript() {
         }
         for (const el of nodes) {
           consider(el, offsetX || 0, offsetY || 0);
+        }
+        let hosts = [];
+        try {
+          hosts = Array.from(root.querySelectorAll('*'));
+        } catch (e) {
+          hosts = [];
+        }
+        for (const host of hosts) {
+          if (host && host.shadowRoot) walkRoot(host.shadowRoot, offsetX || 0, offsetY || 0);
         }
         let frames = [];
         try {
@@ -476,6 +444,8 @@ export function getSnapshotScript() {
         flags: item.flags,
         options: item.options,
         region: item.region || '',
+        state: item.state || '',
+        value: item.value || '',
       });
     }
 

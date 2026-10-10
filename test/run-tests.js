@@ -8,10 +8,10 @@ import WebSocket from 'ws';
 
 import { startBridge, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins } from '../bridge/server.js';
 import { checkAgyStatus, extractAndValidateAction, extractReasoning, buildPrompt, buildObservation, buildSessionPreamble, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
-import { buildClickScript, buildFocusAndSelectScript, buildHoverScript, buildScrollScript, buildScrollRefScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, summarizeAxTree, flattenFrameTree, networkIsQuiet, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor } from '../extension/agent/cdp-controller.js';
+import { buildClickScript, buildFocusAndSelectScript, buildHoverScript, buildScrollScript, buildScrollRefScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
-import { maskSensitiveText, axStateString, getSnapshotScript, formatObservationLine, composeObservation } from '../extension/agent/dom-snapshot.js';
+import { maskSensitiveText, getSnapshotScript, formatObservationLine } from '../extension/agent/dom-snapshot.js';
 import { clampInt, sliceRead, textDigest, formatSearchDetail, formatToolsDetail } from '../extension/agent/page-tools.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
 import { AgentLoop, nextRepeatState, describeRunResult } from '../extension/agent/agent-loop.js';
@@ -123,71 +123,6 @@ function testRedactNetUrl() {
   assert.strictEqual(redactNetUrl(''), '');
 
   console.log('✓ redactNetUrl keeps only origin and path and handles malformed/falsy inputs.');
-}
-
-function testAxStateString() {
-  console.log('\n[TEST] axStateString extracts state properties into comma-separated string...');
-  assert.strictEqual(axStateString(null), '');
-  assert.strictEqual(axStateString(undefined), '');
-  assert.strictEqual(axStateString({}), '');
-  assert.strictEqual(axStateString({ properties: [] }), '');
-  assert.strictEqual(axStateString({ properties: null }), '');
-
-  assert.strictEqual(
-    axStateString({
-      properties: [
-        { name: 'disabled', value: { value: true } },
-        { name: 'checked', value: { value: true } },
-      ],
-    }),
-    'disabled,checked'
-  );
-
-  assert.strictEqual(
-    axStateString({
-      properties: [
-        { name: 'expanded', value: { value: 'true' } },
-        { name: 'pressed', value: { value: 'true' } },
-      ],
-    }),
-    'expanded,pressed'
-  );
-
-  assert.strictEqual(
-    axStateString({
-      properties: [
-        { name: 'disabled', value: { value: false } },
-        { name: 'checked', value: { value: 'false' } },
-        { name: 'focused', value: { value: null } },
-        { name: 'pressed', value: { value: undefined } },
-        { name: 'selected', value: {} },
-      ],
-    }),
-    ''
-  );
-
-  assert.strictEqual(
-    axStateString({
-      properties: [
-        { name: 'roledescription', value: { value: true } },
-        { name: 'invalid', value: { value: 'true' } },
-      ],
-    }),
-    ''
-  );
-
-  assert.strictEqual(
-    axStateString({
-      properties: [
-        { name: 'selected', value: { value: true } },
-        { name: 'disabled', value: { value: true } },
-        { name: 'focused', value: { value: true } },
-      ],
-    }),
-    'disabled,focused,selected'
-  );
-
-  console.log('✓ axStateString correctly formats node state properties.');
 }
 
 async function testSensitiveDataMasking() {
@@ -355,6 +290,121 @@ async function testSensitiveDataMasking() {
   assert.strictEqual(searchFlags.inViewport, false, 'y=900 is below a 800px viewport');
   assert.ok(narrowSnap.overflowNote, 'below-fold elements must be called out');
 
+  const emailInput = {
+    nodeType: 1,
+    tagName: 'INPUT',
+    id: 'user',
+    name: 'user',
+    value: 'kim@example.com',
+    textContent: '',
+    title: '',
+    labels: [{ textContent: 'Email', innerText: 'Email' }],
+    hasAttribute: (attr) => attr === 'type',
+    getAttribute: (attr) => (attr === 'type' ? 'email' : null),
+    getBoundingClientRect: () => ({ x: 10, y: 20, width: 120, height: 24, top: 20, left: 10, bottom: 44, right: 130 }),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+  };
+  const passwordInput = {
+    nodeType: 1,
+    tagName: 'INPUT',
+    id: 'pw',
+    name: 'pw',
+    value: 'secret',
+    textContent: '',
+    title: '',
+    hasAttribute: (attr) => attr === 'type',
+    getAttribute: (attr) => (attr === 'type' ? 'password' : attr === 'aria-labelledby' ? 'pw-label' : null),
+    getBoundingClientRect: () => ({ x: 10, y: 50, width: 120, height: 24, top: 50, left: 10, bottom: 74, right: 130 }),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+  };
+  const imageInput = {
+    nodeType: 1,
+    tagName: 'INPUT',
+    id: '',
+    value: '',
+    textContent: '',
+    title: '',
+    hasAttribute: (attr) => attr === 'type' || attr === 'alt',
+    getAttribute: (attr) => (attr === 'type' ? 'image' : attr === 'alt' ? 'Search' : null),
+    getBoundingClientRect: () => ({ x: 10, y: 80, width: 24, height: 24, top: 80, left: 10, bottom: 104, right: 34 }),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+  };
+  const titledButton = {
+    nodeType: 1,
+    tagName: 'BUTTON',
+    id: '',
+    value: '',
+    textContent: '',
+    title: 'Close',
+    hasAttribute: () => false,
+    getAttribute: (attr) => (attr === 'title' ? 'Close' : null),
+    getBoundingClientRect: () => ({ x: 10, y: 110, width: 24, height: 24, top: 110, left: 10, bottom: 134, right: 34 }),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+  };
+  const agreed = {
+    nodeType: 1,
+    tagName: 'INPUT',
+    id: 'agree',
+    value: '',
+    textContent: '',
+    title: '',
+    disabled: true,
+    checked: true,
+    hasAttribute: (attr) => attr === 'type',
+    getAttribute: (attr) => (attr === 'type' ? 'checkbox' : null),
+    getBoundingClientRect: () => ({ x: 10, y: 140, width: 16, height: 16, top: 140, left: 10, bottom: 156, right: 26 }),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+  };
+  const namedElements = [emailInput, passwordInput, imageInput, titledButton, agreed];
+  const namedDoc = {
+    title: 'Form',
+    activeElement: emailInput,
+    body: { innerText: 'Form body', textContent: 'Form body' },
+    getElementById: (id) => (id === 'pw-label' ? { textContent: 'Password', innerText: 'Password' } : null),
+    querySelectorAll: (sel) => (String(sel).includes('data-agy-ref') || String(sel) === 'iframe' ? [] : namedElements),
+    querySelector: (sel) => (sel === 'input[type="password"]' ? passwordInput : null),
+  };
+  const namedWindow = {
+    location: { href: 'https://example.com/form', pathname: '/form', search: '' },
+    innerHeight: 800,
+    innerWidth: 1280,
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+  };
+  const namedSnap = evalTabFn(namedWindow, namedDoc);
+  const namedById = Object.fromEntries(namedSnap.interactiveElements.map((el) => [el.id || el.ariaLabel || el.type, el]));
+  assert.strictEqual(namedById.user.ariaLabel, 'Email');
+  assert.strictEqual(namedById.user.role, 'textbox');
+  assert.strictEqual(namedById.user.value, 'kim@example.com');
+  assert.ok(namedById.user.state.includes('focused'));
+  assert.strictEqual(namedById.pw.ariaLabel, 'Password');
+  assert.strictEqual(namedById.pw.text, '(filled, 6 chars)');
+  assert.strictEqual(namedById.pw.value, '(filled, 6 chars)');
+  const passwordLine = formatObservationLine(namedById.pw);
+  assert.ok(passwordLine.includes('textbox "Password"'));
+  assert.ok(passwordLine.includes('value="(filled, 6 chars)"'));
+  assert.ok(!passwordLine.includes('secret'));
+  assert.strictEqual(namedById.Search.ariaLabel, 'Search');
+  assert.strictEqual(namedById.Search.role, 'button');
+  assert.strictEqual(namedById.Close.ariaLabel, 'Close');
+  assert.strictEqual(namedById.agree.state, 'disabled,checked');
+  assert.strictEqual(namedById.agree.role, 'checkbox');
+
+
 
   // Verify all injected CDP evaluate scripts parse as valid JavaScript with zero SyntaxErrors
   assert.doesNotThrow(() => new Function(buildClickScript(1)), 'buildClickScript must compile');
@@ -429,17 +479,6 @@ async function testSensitiveDataMasking() {
   assert.deepStrictEqual(flattenFrameTree({ frame: { id: 'root' }, childFrames: [{ frame: { id: 'child' } }] }).map((frame) => frame.id), ['root', 'child']);
   assert.strictEqual(networkIsQuiet({ inflight: 0, lastEventAt: 1000, now: 1300, quietMs: 200 }), true);
   assert.strictEqual(networkIsQuiet({ inflight: 1, lastEventAt: 1000, now: 1300, quietMs: 200 }), false);
-  const axText = summarizeAxTree({
-    nodes: [
-      { role: { value: 'button' }, name: { value: 'Go' } },
-      { ignored: true, role: { value: 'link' }, name: { value: 'Skip' } },
-      { role: { value: 'generic' }, name: { value: 'noise' } },
-    ],
-  });
-  assert.ok(axText.includes('button "Go"'));
-  assert.ok(!axText.includes('Skip'));
-  assert.ok(!axText.includes('noise'));
-
   // Verify code injection hardening on script builders
   assert.throws(() => buildClickScript('1"]+alert(1)+["'), /Invalid element ref/);
   assert.throws(() => buildClickScript('abc'), /Invalid element ref/);
@@ -1205,15 +1244,14 @@ async function testDebuggerSession() {
               url: 'https://example.com',
               title: 'Example',
               visibleText: 'Hello',
-              interactiveElements: [],
+              interactiveElements: [
+                { ref: 2, tag: 'a', role: 'link', text: 'Footer', inViewport: false },
+                { ref: 1, tag: 'button', role: 'button', text: 'Go', inViewport: true },
+              ],
               isLoginWall: false,
             },
           },
         });
-        return;
-      }
-      if (method === 'Accessibility.getFullAXTree') {
-        cb({ nodes: [{ role: { value: 'button' }, name: { value: 'Go' } }] });
         return;
       }
       if (method === 'Page.captureScreenshot') {
@@ -1229,8 +1267,15 @@ async function testDebuggerSession() {
   await cdp.beginSession(7);
   const snap = await cdp.takeSnapshot(7);
   assert.strictEqual(snap.visibleText, 'Hello');
-  assert.ok(snap.axSummary.includes('button "Go"'));
-  assert.strictEqual(snap.screenshot, 'abc');
+  assert.ok(snap.axSummary.includes('[1] button "Go"'));
+  assert.strictEqual(snap.axSummary.split('\n')[0], '[1] button "Go"', 'Visible elements are listed before below-fold ones');
+  assert.strictEqual(snap.screenshot, '');
+  assert.ok(Number.isFinite(snap.snapshotMs));
+  assert.ok(!calls.some((call) => call[1] === 'Accessibility.getFullAXTree'), 'Snapshot must not fetch the full AX tree');
+  assert.ok(!calls.some((call) => call[1] === 'Page.captureScreenshot'), 'Snapshot must not wait for a screenshot');
+  const shot = await cdp.capturePanelShot(7);
+  assert.strictEqual(shot, 'abc');
+  assert.ok(calls.some((call) => call[1] === 'Page.captureScreenshot'));
   const hit = await cdp.click(7, { ref: 1, role: 'button', name: 'Go' });
   assert.strictEqual(hit.ok, false, 'A stale coordinate must not be clicked when the ref is gone');
   await cdp.endSession();
@@ -2070,17 +2115,6 @@ async function testPageReading() {
 
   const line = formatObservationLine({ ref: 4, role: 'button', text: 'Delete', region: 'navigation "Primary"' });
   assert.ok(line.includes('region=navigation "Primary"'));
-  const composed = composeObservation(
-    [{ ref: 4, text: 'Delete', region: 'main', inViewport: true }],
-    { nodes: [{ role: { value: 'button' }, name: { value: 'Delete' }, properties: [] }] },
-  );
-  assert.ok(composed.lines.includes('region=main'));
-  const maskedObs = composeObservation(
-    [{ ref: 10, text: 'Password', type: 'password', flags: { isPassword: true }, inViewport: true }],
-    { nodes: [{ role: { value: 'textbox' }, name: { value: 'Password' }, value: { value: 'secretpass12' }, properties: [] }] },
-  );
-  assert.ok(maskedObs.lines.includes('value="(filled, 12 chars)"'), 'Password value in observation is masked');
-
   const form = {
     getAttribute: (attr) => (attr === 'action' ? '/search' : attr === 'method' ? 'get' : null),
   };
@@ -2621,6 +2655,8 @@ function testFormatObservationLine() {
 
   assert.strictEqual(formatObservationLine({ role: 'button', text: 'Footer', inViewport: false }), 'button "Footer" (below-fold)');
   assert.strictEqual(formatObservationLine({ role: 'button', text: 'Header', inViewport: true }), 'button "Header"');
+  assert.strictEqual(formatObservationLine({ ref: 7, role: 'button', type: 'file', text: 'Choose file' }), '[7] button "Choose file" file-input');
+  assert.strictEqual(formatObservationLine({ ref: 8, role: 'button', type: 'button', text: 'Go' }), '[8] button "Go"');
 
   const fullItem = {
     ref: 42,
@@ -2687,87 +2723,6 @@ function testFindPrefersInnerRef() {
   console.log('✓ find selects the innermost ref-bearing element.');
 }
 
-
-async function testNamelessObservation() {
-  console.log('\n[TEST] Nameless inputs appear once with a ref...');
-  const linesOf = (composed) => composed.lines.split('\n').filter(Boolean);
-  const nameless = composeObservation(
-    [
-      { ref: 2, tag: 'input', type: 'text', text: '', ariaLabel: '', placeholder: '', inViewport: true },
-      { ref: 3, tag: 'button', role: 'button', text: '', ariaLabel: '', inViewport: true },
-    ],
-    {
-      nodes: [
-        { role: { value: 'textbox' }, name: { value: '' }, properties: [] },
-        { role: { value: 'button' }, name: { value: '' }, properties: [] },
-      ],
-    },
-  );
-  const namelessLines = linesOf(nameless);
-  assert.strictEqual(namelessLines.filter((line) => line.includes('textbox')).length, 1);
-  assert.ok(namelessLines.some((line) => line.startsWith('[2] textbox')));
-  assert.strictEqual(namelessLines.filter((line) => line.includes('[3]')).length, 1);
-  assert.ok(!namelessLines.some((line) => line.startsWith('textbox')));
-
-  const ordered = composeObservation(
-    [
-      { ref: 1, tag: 'input', type: 'text', text: '', inViewport: true },
-      { ref: 4, tag: 'textarea', text: '', inViewport: true },
-    ],
-    {
-      nodes: [
-        { role: { value: 'textbox' }, name: { value: '' } },
-        { role: { value: 'textbox' }, name: { value: '' } },
-      ],
-    },
-  );
-  const orderedLines = linesOf(ordered);
-  assert.strictEqual(orderedLines.length, 2);
-  assert.ok(orderedLines[0].startsWith('[1]'));
-  assert.ok(orderedLines[1].startsWith('[4]'));
-
-  const search = composeObservation(
-    [
-      { ref: 1, tag: 'input', type: 'text', text: '', inViewport: true },
-      { ref: 2, tag: 'input', type: 'search', text: '', inViewport: true },
-    ],
-    {
-      nodes: [
-        { role: { value: 'searchbox' }, name: { value: '' } },
-        { role: { value: 'textbox' }, name: { value: '' } },
-      ],
-    },
-  );
-  const searchLines = linesOf(search);
-  assert.strictEqual(searchLines.length, 2);
-  assert.ok(searchLines.some((line) => line.startsWith('[2] searchbox')));
-  assert.ok(searchLines.some((line) => line.startsWith('[1] textbox')));
-
-  const byNode = composeObservation(
-    [
-      { ref: 1, tag: 'input', type: 'text', text: '', backendDOMNodeId: 10, inViewport: true },
-      { ref: 2, tag: 'input', type: 'text', text: '', backendDOMNodeId: 20, inViewport: true },
-    ],
-    {
-      nodes: [
-        { role: { value: 'textbox' }, name: { value: '' }, backendDOMNodeId: 20 },
-        { role: { value: 'textbox' }, name: { value: '' }, backendDOMNodeId: 10 },
-      ],
-    },
-  );
-  const nodeLines = linesOf(byNode);
-  assert.strictEqual(nodeLines.length, 2);
-  assert.ok(nodeLines[0].startsWith('[2]'));
-  assert.ok(nodeLines[1].startsWith('[1]'));
-
-  const named = composeObservation(
-    [{ ref: 4, tag: 'button', role: 'button', text: 'Delete', region: 'main', inViewport: true }],
-    { nodes: [{ role: { value: 'button' }, name: { value: 'Delete' }, properties: [] }] },
-  );
-  assert.strictEqual(linesOf(named).length, 1);
-  assert.ok(named.lines.includes('[4]'));
-  console.log('✓ A nameless control is observed once, with its ref.');
-}
 async function testNestedRefCleanup() {
   console.log('\n[TEST] Shadow and iframe refs are cleared before reassignment...');
   function tracked(tag, attrs = {}) {
@@ -2869,6 +2824,182 @@ async function testNestedRefCleanup() {
   assert.strictEqual(max, 15);
   console.log('✓ One ref points at the current snapshot element, including shadow and iframe.');
 }
+function testShadowAndFileControls() {
+  console.log('\n[TEST] File inputs are buttons; shadow labels and focus resolve inside the shadow root...');
+  const rectAt = (y) => ({ x: 10, y, width: 120, height: 24, top: y, left: 10, bottom: y + 24, right: 130 });
+  const shadowLabel = { nodeType: 1, tagName: 'SPAN', innerText: 'Shadow Name', textContent: 'Shadow Name' };
+  const shadowRoot = {
+    activeElement: null,
+    getElementById: (id) => (id === 'shadow-label' ? shadowLabel : null),
+  };
+  const shadowAttrs = { type: 'text', 'aria-labelledby': 'shadow-label' };
+  const shadowField = {
+    nodeType: 1,
+    tagName: 'INPUT',
+    id: 'shadow-field',
+    value: '',
+    textContent: '',
+    title: '',
+    hasAttribute: () => false,
+    getAttribute: (attr) => shadowAttrs[attr] || null,
+    getRootNode: () => shadowRoot,
+    getBoundingClientRect: () => rectAt(40),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+  };
+  shadowRoot.activeElement = shadowField;
+  const fileInput = {
+    nodeType: 1,
+    tagName: 'INPUT',
+    id: 'upload',
+    value: '',
+    textContent: '',
+    title: '',
+    hasAttribute: () => false,
+    getAttribute: (attr) => (attr === 'type' ? 'file' : null),
+    getBoundingClientRect: () => rectAt(10),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+  };
+  const doc = {
+    title: 'Shadow',
+    activeElement: { shadowRoot },
+    body: { innerText: 'Shadow body', textContent: 'Shadow body' },
+    getElementById: () => null,
+    querySelectorAll: (sel) => (String(sel).includes('data-agy-ref') || String(sel) === 'iframe' ? [] : [fileInput, shadowField]),
+    querySelector: () => null,
+  };
+  const win = {
+    location: { href: 'https://example.com/shadow', pathname: '/shadow', search: '' },
+    innerHeight: 800,
+    innerWidth: 1280,
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+  };
+  const snap = new Function('window', 'document', `return ${getSnapshotScript()}`)(win, doc);
+  const byId = Object.fromEntries(snap.interactiveElements.map((el) => [el.id, el]));
+  assert.strictEqual(byId.upload.role, 'button', 'a file input is announced as a button');
+  assert.strictEqual(byId.upload.flags.isFile, true);
+  assert.ok(formatObservationLine(byId.upload).includes('file-input'), 'the observation line marks file inputs');
+  assert.strictEqual(byId['shadow-field'].ariaLabel, 'Shadow Name', 'aria-labelledby resolves inside the shadow root');
+  assert.ok(byId['shadow-field'].state.includes('focused'), 'focus inside a shadow root is reported');
+  assert.ok(!byId.upload.state.includes('focused'));
+  console.log('✓ File inputs, shadow-root labels, and shadow focus verified.');
+}
+
+function testFrameFocusAndSelectRoles() {
+  console.log('\n[TEST] Focus inside a same-origin iframe and multi-select listbox roles...');
+  const frameControl = (id, tagName, y, attrs = {}, props = {}) => ({
+    nodeType: 1,
+    tagName,
+    id,
+    value: '',
+    textContent: '',
+    title: '',
+    hasAttribute: () => false,
+    getAttribute: (attr) => (attr in attrs ? attrs[attr] : null),
+    getBoundingClientRect: () => ({ x: 10, y, width: 120, height: 24, top: y, left: 10, bottom: y + 24, right: 130 }),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+    ...props,
+  });
+  const frameLabel = {
+    nodeType: 1,
+    tagName: 'LABEL',
+    id: 'field-lbl',
+    innerText: 'Frame Field Label',
+    textContent: 'Frame Field Label',
+  };
+  const frameField = frameControl('frame-field', 'INPUT', 40, { type: 'text', 'aria-labelledby': 'field-lbl' });
+  const frameSelect = frameControl('frame-plain', 'SELECT', 80, {}, { options: [{ label: 'One', value: '1' }] });
+  const frameMulti = frameControl('frame-multi', 'SELECT', 120, {}, { multiple: true, options: [{ label: 'Red', value: 'r' }] });
+  const frameSized = frameControl('frame-sized', 'SELECT', 160, {}, { size: 4, options: [{ label: 'A', value: 'a' }] });
+  const frameControls = [frameField, frameSelect, frameMulti, frameSized];
+  const frameDoc = {
+    title: 'Frame',
+    activeElement: frameField,
+    body: { innerText: 'Frame body', textContent: 'Frame body' },
+    getElementById: (id) => (id === 'field-lbl' ? frameLabel : null),
+    querySelectorAll: (sel) => (String(sel) === 'iframe' || String(sel).includes('data-agy-ref') ? [] : frameControls),
+    querySelector: () => null,
+  };
+  for (const control of frameControls) control.ownerDocument = frameDoc;
+  const iframe = frameControl('frame', 'IFRAME', 200, {}, { contentDocument: frameDoc });
+  const doc = {
+    title: 'Parent',
+    activeElement: iframe,
+    body: { innerText: 'Parent body', textContent: 'Parent body' },
+    getElementById: () => null,
+    querySelectorAll: (sel) => (String(sel) === 'iframe' ? [iframe] : []),
+    querySelector: () => null,
+  };
+  const win = {
+    location: { href: 'https://example.com/frame', pathname: '/frame', search: '' },
+    innerHeight: 800,
+    innerWidth: 1280,
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+  };
+  const snap = new Function('window', 'document', `return ${getSnapshotScript()}`)(win, doc);
+  const byId = Object.fromEntries(snap.interactiveElements.map((el) => [el.id, el]));
+  assert.ok(byId['frame-field'].state.includes('focused'), 'focus inside a same-origin iframe is reported');
+  assert.ok(!byId['frame-plain'].state.includes('focused'));
+  assert.strictEqual(byId['frame-plain'].role, 'combobox', 'a single-choice select stays a combobox');
+  assert.strictEqual(byId['frame-multi'].role, 'listbox', 'a multiple select is a listbox');
+  assert.strictEqual(byId['frame-sized'].role, 'listbox', 'a select showing several rows is a listbox');
+  assert.strictEqual(byId['frame-field'].ariaLabel, 'Frame Field Label', 'aria-labelledby inside iframe resolves via ownerDocument');
+  console.log('✓ Iframe focus and select listbox roles verified.');
+}
+
+function testControlsInsideNonInteractiveShadowHosts() {
+  console.log('\n[TEST] Controls inside shadow roots of non-interactive hosts are listed...');
+  const deepButton = {
+    nodeType: 1,
+    tagName: 'BUTTON',
+    id: 'deep',
+    value: '',
+    textContent: 'Deep Action',
+    title: '',
+    hasAttribute: () => false,
+    getAttribute: () => null,
+    getBoundingClientRect: () => ({ x: 10, y: 30, width: 120, height: 24, top: 30, left: 10, bottom: 54, right: 130 }),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+  };
+  const shadowRoot = {
+    activeElement: null,
+    getElementById: () => null,
+    querySelectorAll: (sel) => (String(sel) === 'iframe' || String(sel) === '*' || String(sel).includes('data-agy-ref') ? [] : [deepButton]),
+  };
+  const host = { shadowRoot };
+  const doc = {
+    title: 'Host',
+    activeElement: null,
+    body: { innerText: 'Host body', textContent: 'Host body' },
+    getElementById: () => null,
+    querySelectorAll: (sel) => (String(sel) === '*' ? [host] : []),
+    querySelector: () => null,
+  };
+  const win = {
+    location: { href: 'https://example.com/host', pathname: '/host', search: '' },
+    innerHeight: 800,
+    innerWidth: 1280,
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+  };
+  const snap = new Function('window', 'document', `return ${getSnapshotScript()}`)(win, doc);
+  const deep = snap.interactiveElements.find((el) => el.id === 'deep');
+  assert.ok(deep, 'a control in a shadow root under a non-interactive host is listed');
+  assert.strictEqual(deep.role, 'button');
+  assert.strictEqual(deep.text, 'Deep Action');
+  console.log('✓ Shadow roots of non-interactive hosts are walked.');
+}
+
 async function testKeyEventsProduceCharEvents() {
   console.log('\n[TEST] Enter and Space dispatch keyDown with text...');
   assert.deepStrictEqual(keyDescriptor('Enter'), { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
@@ -5325,7 +5456,6 @@ async function runAll() {
 
   await testManifest();
   testRedactNetUrl();
-  testAxStateString();
   await testSensitiveDataMasking();
   await testSchedulerAndShortcuts();
   await testResaveKeepsLastRunKey();
@@ -5340,8 +5470,10 @@ async function runAll() {
   testClampInt();
   await testPageReading();
   await testObservationGaps();
-  await testNamelessObservation();
   await testNestedRefCleanup();
+  testShadowAndFileControls();
+  testFrameFocusAndSelectRoles();
+  testControlsInsideNonInteractiveShadowHosts();
   await testEmptyTypeClearsValue();
   await testKeyEventsProduceCharEvents();
   await testInstantScrollBeforeClick();
