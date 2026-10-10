@@ -23,6 +23,9 @@ const PAGES = {
 <label for="cc">Card number</label><input id="cc" autocomplete="cc-number">
 <button type="submit">Sign in</button>
 </body></html>`,
+  '/shadow': `<html><body><div id="host"></div><script>
+    document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<button id="sb">Shadow Action</button>';
+  </script></body></html>`,
   '/find': `<html><body><main>
 <div class="row"><a href="/item/0">상품 0</a> <span>가격 0원</span></div>
 <table><tr><td>배송 상태</td></tr></table>
@@ -164,6 +167,13 @@ try {
     }),
   );
 
+  await run('비대화형 호스트 아래 open shadow root의 버튼도 스냅샷에 포함된다', () =>
+    withController('/shadow', async ({ ctl }) => {
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.ok(snapshot.interactiveElements.some((el) => el.text === 'Shadow Action'), 'shadow button is listed');
+    }),
+  );
+
   await run(`waitForSettle: 정적 페이지는 ${SETTLE_BUDGET_MS}ms 안에 안정화된다`, () =>
     withController('/quiet', async ({ ctl }) => {
       const started = Date.now();
@@ -189,29 +199,25 @@ try {
     /CDP 응답 시간 초과/,
   );
 
-  await expectKnownBug(
-    183,
-    '라벨 붙은 비밀번호·카드 입력값은 평문으로 노출되지 않고 ref가 유지된다',
-    () =>
-      withController('/form', async ({ page, ctl }) => {
-        await page.fill('#pw', SECRET_PASSWORD);
-        await page.fill('#pw2', SECRET_PASSWORD);
-        await page.fill('#cc', CARD_NUMBER);
-        const first = await ctl.takeSnapshot(TAB_ID, { vision: false });
-        const before = await readRefs(page);
-        const second = await ctl.takeSnapshot(TAB_ID, { vision: false });
-        const after = await readRefs(page);
-        for (const snapshot of [first, second]) {
-          const serialized = JSON.stringify(snapshot);
-          assert.ok(!serialized.includes(SECRET_PASSWORD), '비밀번호 평문 노출');
-          assert.ok(!serialized.includes(CARD_NUMBER), '카드번호 평문 노출');
-        }
-        for (const id of ['user', 'pw', 'pw2', 'cc']) {
-          assert.ok(before[id], `ref 없음: ${id}`);
-          assert.equal(after[id], before[id], `ref 변경: ${id}`);
-        }
-      }),
-    /평문 노출|ref 없음|ref 변경/,
+  await run('라벨 붙은 비밀번호·카드 입력값은 평문으로 노출되지 않고 ref가 유지된다', () =>
+    withController('/form', async ({ page, ctl }) => {
+      await page.fill('#pw', SECRET_PASSWORD);
+      await page.fill('#pw2', SECRET_PASSWORD);
+      await page.fill('#cc', CARD_NUMBER);
+      const first = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const before = await readRefs(page);
+      const second = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const after = await readRefs(page);
+      for (const snapshot of [first, second]) {
+        const serialized = JSON.stringify(snapshot);
+        assert.ok(!serialized.includes(SECRET_PASSWORD), '비밀번호 평문 노출');
+        assert.ok(!serialized.includes(CARD_NUMBER), '카드번호 평문 노출');
+      }
+      for (const id of ['user', 'pw', 'pw2', 'cc']) {
+        assert.ok(before[id], `ref 없음: ${id}`);
+        assert.equal(after[id], before[id], `ref 변경: ${id}`);
+      }
+    }),
   );
 
   await expectKnownBug(
