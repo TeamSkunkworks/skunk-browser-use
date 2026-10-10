@@ -1538,8 +1538,10 @@ export class CdpController {
       if (pending.length >= 40) break;
     }
     let nextRef = elements.reduce((max, el) => Math.max(max, el.ref || 0), 0);
+    const validRefs = new Set(elements.map((el) => el.ref).filter((r) => typeof r === 'number'));
     for (let i = 0; i < pending.length; i += 8) {
       const chunk = pending.slice(i, i + 8);
+      const validRefList = Array.from(validRefs);
       const described = await Promise.all(chunk.map(async (node, index) => {
         const ref = nextRef + i + index + 1;
         try {
@@ -1548,9 +1550,12 @@ export class CdpController {
           if (!objectId) return null;
           const called = await this.sendCommand(target, 'Runtime.callFunctionOn', {
             objectId,
-            functionDeclaration: `function(ref) {
+            functionDeclaration: `function(ref, validRefs) {
               const existing = this.getAttribute('data-agy-ref');
-              if (existing) return { existing: true, ref: Number(existing) };
+              const existingNum = existing ? Number(existing) : NaN;
+              if (!Number.isNaN(existingNum) && Array.isArray(validRefs) && validRefs.includes(existingNum)) {
+                return { existing: true, ref: existingNum };
+              }
               this.setAttribute('data-agy-ref', String(ref));
               const rect = this.getBoundingClientRect();
               const type = (this.getAttribute('type') || '').toLowerCase();
@@ -1578,7 +1583,7 @@ export class CdpController {
                 flags: { isPassword: flags.isPassword, isPayment: flags.isPayment },
               };
             }`,
-            arguments: [{ value: String(ref) }],
+            arguments: [{ value: String(ref) }, { value: validRefList }],
             returnByValue: true,
           });
           try { await this.sendCommand(target, 'Runtime.releaseObject', { objectId }); } catch (_) {}
@@ -1600,6 +1605,7 @@ export class CdpController {
           continue;
         }
         elements.push(item);
+        validRefs.add(item.ref);
       }
     }
   }

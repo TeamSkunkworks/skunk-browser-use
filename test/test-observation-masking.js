@@ -136,8 +136,15 @@ async function testObservationMasksSecretsOnRealChrome() {
       if (Date.now() > deadline) throw new Error('Test page did not load');
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
-    await evaluate(FILL);
-
+    await evaluate(`
+      ${FILL}
+      const extra = document.createElement('button');
+      extra.id = 'extra';
+      extra.type = 'button';
+      extra.textContent = 'Extra action';
+      extra.setAttribute('data-agy-ref', '9999');
+      document.body.appendChild(extra);
+    `);
     const controller = new CdpController();
     controller.session = { tabId: 1, target: { tabId: 1, sessionId } };
     const snapshot = await controller.takeSnapshot(1, { vision: false });
@@ -163,15 +170,27 @@ async function testObservationMasksSecretsOnRealChrome() {
     assert.ok(lines.some((line) => line.startsWith(`[${pwRef}] textbox "Password" value="(filled, 15 chars)"`)), `Password row missing:\n${observed}`);
     assert.ok(lines.some((line) => line.startsWith(`[${pw2Ref}] textbox "Confirm password" value="(filled, 15 chars)"`)), `Confirm password row missing:\n${observed}`);
     assert.ok(lines.some((line) => line.startsWith(`[${ccRef}] textbox "Card number" value="(filled, 16 chars)"`)), `Card row missing:\n${observed}`);
+    const extraRef = await refOf('extra');
+    assert.notStrictEqual(extraRef, '9999', `Stale ref was not overwritten:\n${observed}`);
+    assert.ok(lines.some((line) => line.startsWith(`[${extraRef}] button "Extra action"`)), `Extra button missing:\n${observed}`);
     assert.strictEqual(lines.filter((line) => line.includes('textbox "Password"')).length, 1, `Password row duplicated:\n${observed}`);
-
     console.log('✓ Secret values stay out of the observation and every observed ref resolves in the DOM.');
   } finally {
     client.close();
     const exited = new Promise((resolve) => chrome.proc.once('exit', resolve));
     chrome.proc.kill();
     await exited;
-    fs.rmSync(chrome.profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+    for (let attempt = 0; attempt < 20; attempt++) {
+      try {
+        fs.rmSync(chrome.profile, { recursive: true, force: true });
+        break;
+      } catch (_) {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+    }
+    if (fs.existsSync(chrome.profile)) {
+      try { fs.rmSync(chrome.profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch (_) {}
+    }
   }
 }
 
