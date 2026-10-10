@@ -601,7 +601,7 @@ export class AgentLoop {
     };
   }
 
-  recordHistory(snapshot, action, status, reason, signature) {
+  recordHistory(snapshot, action, status, reason, signature, result) {
     const actionType = action?.action?.toLowerCase() || '';
     this.rememberAction(action);
     this.history.push({
@@ -613,6 +613,7 @@ export class AgentLoop {
       reason,
       status,
       signature,
+      result: result ? String(result).slice(0, 200) : undefined,
     });
   }
 
@@ -625,7 +626,7 @@ export class AgentLoop {
         detail: outcome.detail,
       });
     }
-    this.recordHistory(snapshot, action, 'success', action?.reason || '', signature);
+    this.recordHistory(snapshot, action, 'success', action?.reason || '', signature, outcome?.detail);
     this.onStepLog({
       step: this.currentStep,
       url: snapshot.url,
