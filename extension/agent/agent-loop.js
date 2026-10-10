@@ -130,6 +130,7 @@ export class AgentLoop {
     this.repeatState = null;
     this.snapshotFailures = 0;
     this.consecutiveFailures = { key: '', count: 0 };
+    this.lastResults = [];
   }
 
   async ensureAgentTabGroup(tabId) {
@@ -251,6 +252,7 @@ export class AgentLoop {
     this.repeatState = null;
     this.snapshotFailures = 0;
     this.consecutiveFailures = { key: '', count: 0 };
+    this.lastResults = [];
     this.lastElements = [];
     await this.rememberOpenTabs();
 
@@ -355,6 +357,9 @@ export class AgentLoop {
 
         this.onStatusChange({ status: 'thinking', text: 'agy CLI 생각 중...' });
 
+        const currentLastResults = this.lastResults;
+        this.lastResults = [];
+
         let bridgeResponse;
         try {
           bridgeResponse = await this.bridgeClient.queryAction({
@@ -379,6 +384,7 @@ export class AgentLoop {
             repeatNote: repeat.repeatNote || '',
             dialogType: snapshot.dialogType || '',
             siteTools: snapshot.siteTools || [],
+            lastResults: currentLastResults,
           });
         } catch (e) {
           if (this.isStopped) break;
@@ -613,7 +619,13 @@ export class AgentLoop {
   recordSuccess(snapshot, action, modelReason, signature, outcome) {
     this.consecutiveFailures = { key: '', count: 0 };
     const actionType = action?.action?.toLowerCase() || '';
-    this.recordHistory(snapshot, action, 'success', [action.reason, outcome?.detail].filter(Boolean).join(' | '), signature);
+    if (outcome?.detail) {
+      this.lastResults.push({
+        action: actionType,
+        detail: outcome.detail,
+      });
+    }
+    this.recordHistory(snapshot, action, 'success', action?.reason || '', signature);
     this.onStepLog({
       step: this.currentStep,
       url: snapshot.url,

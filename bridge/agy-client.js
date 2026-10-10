@@ -537,7 +537,8 @@ Rules:
 - If this observation lists site tools, prefer call_tool when one of them does the step.
 - If a note says the last action did not change the page, choose a different action.
 - Visible text may be shortened while you keep interacting on the same page. read returns the full text.
-- Recent console lines and network requests appear in the observation only after errors or failed steps. Use read_console or read_network otherwise. Downloads are always listed.`;
+- Recent console lines and network requests appear in the observation only after errors or failed steps. Use read_console or read_network otherwise. Downloads are always listed.
+- The result of read, javascript, call_tool, read_console, read_network, list_tabs, find_search, or list_tools appears in Last action result in the next observation.`;
 
 const PREAMBLE_PREFIX = `You are a browser automation agent controlling Chrome via a side panel.
 
@@ -581,6 +582,47 @@ function selectPageLogs({ history, consoleText, networkText }) {
     networkText: networkText && (failedStep || last?.action === 'read_network' || hasFailedRequestLine(networkText)) ? networkText : '',
   };
 }
+const ACTION_RESULT_CAPS = {
+  javascript: 4000,
+  call_tool: 4000,
+  read_console: 4000,
+  read_network: 4000,
+  list_tabs: 2000,
+  find_search: 2000,
+  list_tools: 4000,
+};
+
+export function formatLastActionResult(lastResults) {
+  if (!Array.isArray(lastResults) || lastResults.length === 0) return '';
+  const formattedEntries = [];
+
+  for (const item of lastResults) {
+    if (!item || typeof item !== 'object') continue;
+    const action = String(item.action || '').toLowerCase().trim();
+    const detail = String(item.detail || '');
+    if (!detail.trim()) continue;
+
+    if (action === 'read') {
+      formattedEntries.push({ action, formattedDetail: detail });
+    } else {
+      const cap = ACTION_RESULT_CAPS[action] || 2000;
+      if (detail.length > cap) {
+        formattedEntries.push({
+          action,
+          formattedDetail: detail.slice(0, cap) + `\n[truncated: showing ${cap} of ${detail.length} chars]`,
+        });
+      } else {
+        formattedEntries.push({ action, formattedDetail: detail });
+      }
+    }
+  }
+
+  if (formattedEntries.length === 0) return '';
+  if (formattedEntries.length === 1) {
+    return formattedEntries[0].formattedDetail;
+  }
+  return formattedEntries.map((e) => `${e.action}:\n${e.formattedDetail}`).join('\n\n');
+}
 
 export function buildObservation({
   url,
@@ -600,6 +642,7 @@ export function buildObservation({
   dialogType,
   siteTools,
   compactText,
+  lastResults,
 }) {
   let lines = String(axSummary || '');
   if (Array.isArray(interactiveElements)) {
@@ -638,6 +681,10 @@ ${(snapshotText || '').slice(0, compactText ? COMPACT_TEXT_LENGTH : FULL_TEXT_LE
   if (logs.networkText) prompt += `\nRecent network:\n${String(logs.networkText).slice(0, 2000)}\n`;
   if (downloadText) prompt += `\nRecent downloads:\n${String(downloadText).slice(0, 1000)}\n`;
   if (repeatNote) prompt += `\n${repeatNote}\n`;
+  const formattedLastResult = formatLastActionResult(lastResults);
+  if (formattedLastResult) {
+    prompt += `\nLast action result:\n${formattedLastResult}\n`;
+  }
   if (Array.isArray(history) && history.length) {
     const recent = history.slice(-8);
     let historyLines = '';

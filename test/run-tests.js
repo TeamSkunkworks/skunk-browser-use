@@ -7,7 +7,7 @@ import { fileURLToPath } from 'url';
 import WebSocket from 'ws';
 
 import { startBridge, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins } from '../bridge/server.js';
-import { checkAgyStatus, extractAndValidateAction, extractReasoning, buildPrompt, buildObservation, buildSessionPreamble, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
+import { checkAgyStatus, extractAndValidateAction, extractReasoning, buildPrompt, buildObservation, buildSessionPreamble, formatLastActionResult, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
 import { buildClickScript, buildFocusAndSelectScript, buildHoverScript, buildScrollScript, buildScrollRefScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, summarizeAxTree, flattenFrameTree, networkIsQuiet, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
@@ -1067,6 +1067,7 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
   assert.ok(preamble.includes('upload'), 'The contract allows file upload');
   assert.ok(preamble.includes('dialog'), 'The contract lets the model answer dialogs');
   assert.ok(preamble.includes('find_search') && preamble.includes('call_tool') && preamble.includes('history'), 'The contract includes read, wait, history, search, and site tools');
+  assert.ok(preamble.includes('Last action result'), 'The contract describes Last action result');
   const readAct = extractAndValidateAction(JSON.stringify({ action: 'read', cursor: '12.abcdef00', maxLength: 1000, reason: 'more' }));
   assert.strictEqual(readAct.cursor, '12.abcdef00');
   assert.strictEqual(readAct.maxLength, 1000);
@@ -5316,6 +5317,226 @@ async function testAgentLoopBatchExecution() {
   }
   console.log('✓ Batch execution runs in order within one step, halts on navigation, and stops on failure.');
 }
+function testLastActionResultObservation() {
+  const readText8000 = 'A'.repeat(8000);
+  const readDetail8000 = `source=page offset=0 length=8000 end\n${readText8000}`;
+  const obsWithRead = buildObservation({
+    step: 2,
+    url: 'https://example.com',
+    title: 'Example',
+    lastResults: [{ action: 'read', detail: readDetail8000 }],
+    history: [
+      { step: 1, action: 'read', status: 'success', reason: 'read main article' },
+    ],
+  });
+  assert.ok(obsWithRead.includes('Last action result:\n' + readDetail8000));
+  assert.ok(obsWithRead.includes('Step 1: read -> success. read main article'));
+  assert.ok(!obsWithRead.includes('read main article | source='));
+
+  const followingObs = buildObservation({
+    step: 3,
+    url: 'https://example.com',
+    title: 'Example',
+    lastResults: [],
+    history: [
+      { step: 1, action: 'read', status: 'success', reason: 'read main article' },
+      { step: 2, action: 'click', status: 'success', reason: 'clicked button' },
+    ],
+  });
+  assert.ok(!followingObs.includes('Last action result'));
+  assert.ok(!followingObs.includes(readText8000));
+
+  const readText6891 = 'B'.repeat(6891);
+  const detail6891 = `source=page offset=0 length=6891 end\n${readText6891}`;
+  const obs6891 = buildObservation({
+    step: 2,
+    url: 'https://example.com',
+    title: 'Example',
+    lastResults: [{ action: 'read', detail: detail6891 }],
+    history: [
+      { step: 1, action: 'read', status: 'success', reason: 'read article' },
+    ],
+  });
+  assert.ok(obs6891.includes(readText6891));
+  assert.ok(obs6891.includes('Step 1: read -> success. read article'));
+  assert.ok(!obs6891.includes('read article | source='));
+
+  const nextObs6891 = buildObservation({
+    step: 3,
+    url: 'https://example.com',
+    title: 'Example',
+    lastResults: [],
+    history: [
+      { step: 1, action: 'read', status: 'success', reason: 'read article' },
+      { step: 2, action: 'click', status: 'success', reason: 'click next' },
+    ],
+  });
+  assert.ok(!nextObs6891.includes(readText6891));
+  assert.ok(!nextObs6891.includes('Last action result'));
+
+  const longJs = 'E'.repeat(6000);
+  const obsJs = buildObservation({
+    step: 2,
+    url: 'https://example.com',
+    title: 'Example',
+    lastResults: [{ action: 'javascript', detail: longJs }],
+  });
+  assert.ok(obsJs.includes('E'.repeat(4000)));
+  assert.ok(!obsJs.includes('E'.repeat(4001)));
+  assert.ok(obsJs.includes('[truncated: showing 4000 of 6000 chars]'));
+
+  const longCall = 'F'.repeat(5000);
+  const obsCall = buildObservation({
+    step: 2,
+    url: 'https://example.com',
+    title: 'Example',
+    lastResults: [{ action: 'call_tool', detail: longCall }],
+  });
+  assert.ok(obsCall.includes('F'.repeat(4000)));
+  assert.ok(!obsCall.includes('F'.repeat(4001)));
+  assert.ok(obsCall.includes('[truncated: showing 4000 of 5000 chars]'));
+
+  const longConsole = 'G'.repeat(5000);
+  const obsConsole = buildObservation({
+    step: 2,
+    url: 'https://example.com',
+    title: 'Example',
+    lastResults: [{ action: 'read_console', detail: longConsole }],
+  });
+  assert.ok(obsConsole.includes('G'.repeat(4000)));
+  assert.ok(!obsConsole.includes('G'.repeat(4001)));
+  assert.ok(obsConsole.includes('[truncated: showing 4000 of 5000 chars]'));
+
+  const obsBatchSingle = buildObservation({
+    step: 2,
+    url: 'https://example.com',
+    title: 'Example',
+    lastResults: [
+      { action: 'read', detail: 'source=page offset=0 length=100 end\nchunk text' },
+    ],
+  });
+  assert.ok(obsBatchSingle.includes('Last action result:\nsource=page offset=0 length=100 end\nchunk text'));
+  assert.ok(!obsBatchSingle.includes('read:'));
+
+  const obsBatchMulti = buildObservation({
+    step: 2,
+    url: 'https://example.com',
+    title: 'Example',
+    lastResults: [
+      { action: 'read', detail: 'chunk text' },
+      { action: 'javascript', detail: 'eval result' },
+    ],
+  });
+  assert.ok(obsBatchMulti.includes('read:\nchunk text'));
+  assert.ok(obsBatchMulti.includes('javascript:\neval result'));
+
+  assert.strictEqual(formatLastActionResult(null), '');
+  assert.strictEqual(formatLastActionResult([]), '');
+  assert.strictEqual(formatLastActionResult([{ action: 'click', detail: '' }]), '');
+}
+
+async function testAgentLoopLastResultLifecycle() {
+  const previousChrome = globalThis.chrome;
+  globalThis.chrome = {
+    tabs: {
+      get: async (id) => ({ id, url: 'https://example.com', title: 'Example' }),
+      group: async () => 1,
+      query: async () => [{ id: 1, url: 'https://example.com', active: true }],
+    },
+    tabGroups: {
+      get: async () => ({ id: 1 }),
+      update: async () => {},
+    },
+  };
+
+  try {
+    const text6891 = 'H'.repeat(6891);
+    const mockCdp = {
+      beginSession: async () => 'token',
+      endSession: async () => {},
+      takeSnapshot: async () => ({
+        url: 'https://example.com',
+        title: 'Example',
+        visibleText: 'content',
+        interactiveElements: [],
+      }),
+      readText: async () => ({
+        ok: true,
+        detail: `source=page offset=0 length=6891 end\n${text6891}`,
+      }),
+      click: async () => ({ ok: true }),
+    };
+
+    const queries = [];
+    const mockBridge = {
+      queryAction: async (params) => {
+        queries.push(params);
+        if (queries.length === 1) {
+          return { success: true, action: { action: 'read', reason: 'read main article' } };
+        }
+        if (queries.length === 2) {
+          return { success: true, action: { action: 'click', ref: 1, reason: 'clicked next' } };
+        }
+        return { success: true, action: { action: 'done', message: 'done' } };
+      },
+    };
+
+    const loop = new AgentLoop({ cdpController: mockCdp });
+    const result = await loop.start({
+      goal: 'read test',
+      targetTabId: 1,
+      bridgeClient: mockBridge,
+    });
+    assert.strictEqual(result.success, true);
+    assert.strictEqual(queries.length, 3);
+    assert.strictEqual(queries[0].lastResults.length, 0);
+    assert.strictEqual(queries[1].lastResults.length, 1);
+    assert.strictEqual(queries[1].lastResults[0].action, 'read');
+    assert.strictEqual(queries[1].lastResults[0].detail, `source=page offset=0 length=6891 end\n${text6891}`);
+    assert.strictEqual(queries[2].lastResults.length, 0);
+
+    const obs2 = buildObservation({ step: 2, ...queries[1] });
+    assert.ok(obs2.includes(text6891));
+    assert.ok(obs2.includes('Step 1: read -> success. read main article'));
+    assert.ok(!obs2.includes('read main article | source='));
+
+    const obs3 = buildObservation({ step: 3, ...queries[2] });
+    assert.ok(!obs3.includes(text6891));
+    assert.ok(!obs3.includes('Last action result'));
+
+    queries.length = 0;
+    const batchMockBridge = {
+      queryAction: async (params) => {
+        queries.push(params);
+        if (queries.length === 1) {
+          return {
+            success: true,
+            action: {
+              action: 'batch',
+              actions: [
+                { action: 'read', reason: 'read batch' },
+                { action: 'click', ref: 1, reason: 'click batch' },
+              ],
+            },
+          };
+        }
+        return { success: true, action: { action: 'done', message: 'done' } };
+      },
+    };
+    const batchLoop = new AgentLoop({ cdpController: mockCdp });
+    const batchRes = await batchLoop.start({
+      goal: 'batch test',
+      targetTabId: 1,
+      bridgeClient: batchMockBridge,
+    });
+    assert.strictEqual(batchRes.success, true);
+    assert.strictEqual(queries[1].lastResults.length, 1);
+    assert.strictEqual(queries[1].lastResults[0].action, 'read');
+    assert.ok(queries[1].lastResults[0].detail.includes(text6891));
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+}
 
 async function runAll() {
   ensureMockAgy();
@@ -5394,6 +5615,8 @@ async function runAll() {
   testExtractWsToken();
   testIsAllowedExtensionOrigin();
   await testConcurrentGifFrameLoading();
+  testLastActionResultObservation();
+  await testAgentLoopLastResultLifecycle();
 
   console.log('\n========================================================');
   console.log('🎉 ALL TESTS PASSED SUCCESSFULLY! ALL REQUIREMENTS VERIFIED.');
