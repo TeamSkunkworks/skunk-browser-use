@@ -5,6 +5,7 @@
  */
 
 import { isUploadPathAllowed } from './cdp-controller.js';
+import { clipSnippet } from './page-tools.js';
 
 const STALL_EXEMPT = new Set([
   'scroll',
@@ -613,7 +614,7 @@ export class AgentLoop {
       reason,
       status,
       signature,
-      result: result ? String(result).slice(0, 200) : undefined,
+      result: result ? clipSnippet(result, 200) : undefined,
     });
   }
 
