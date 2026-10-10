@@ -5,7 +5,7 @@ Chrome MV3 사이드 패널 확장과 로컬 `agy` CLI를 연결하여 웹 브�
 ## 🚀 빠른 시작
 
 ### 1. 준비 사항
-- Node.js (v18+)
+- Node.js (v22+)
 - Chrome 브라우저
 - 로컬 `agy` CLI 로그인 완료 (`agy models` 정상 실행 확인)
 
@@ -68,4 +68,11 @@ npm start
 
 ```bash
 npm test
+```
+
+Chromium 통합 테스트는 실제 Chromium에서 `CdpController`를 실행하므로 Playwright 브라우저가 필요합니다.
+
+```bash
+npx playwright install chromium
+npm run test:chromium
 ```
