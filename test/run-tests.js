@@ -3828,6 +3828,77 @@ async function testAcknowledgeDialogKeepsPendingStateOnFailure() {
   }
   console.log('✓ Dialog failure preserves pending state and success clears it.');
 }
+async function testDialogOpeningRacesInputAndAvoidsEvaluateOnSnapshot() {
+  console.log('\n[TEST] Dialog opening during input resolves immediately and snapshot skips evaluate...');
+  const previous = globalThis.chrome;
+  let listener = null;
+  const commandLog = [];
+  let mouseCallback = null;
+  globalThis.chrome = {
+    runtime: { lastError: null },
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: (target, method, params, cb) => {
+        commandLog.push({ method, params });
+        if (method === 'Input.dispatchMouseEvent') {
+          mouseCallback = cb;
+          return;
+        }
+        cb({});
+      },
+      onEvent: {
+        addListener(fn) { listener = fn; },
+        removeListener() { listener = null; },
+      },
+    },
+    tabs: {
+      get: async (id) => ({ id, url: 'http://example.com/test', title: 'Test Title' }),
+    },
+  };
+  try {
+    const cdp = new CdpController();
+    cdp.commandTimeoutMs = 1000;
+    await cdp.beginSession(4);
+
+    const clickPromise = cdp.click(4, { x: 50, y: 50 });
+    assert.ok(mouseCallback, 'input command must be in flight');
+    listener({ tabId: 4 }, 'Page.javascriptDialogOpening', { type: 'confirm', message: 'Delete?' });
+    const clickResult = await clickPromise;
+    assert.strictEqual(clickResult.ok, true);
+    assert.strictEqual(clickResult.dialog, true);
+    assert.ok(clickResult.detail.includes('confirm'));
+    assert.ok(clickResult.detail.includes('Delete?'));
+
+    const pendingClick = await cdp.click(4, { x: 50, y: 50 });
+    assert.strictEqual(pendingClick.ok, true);
+    assert.strictEqual(pendingClick.dialog, true);
+    await assert.rejects(cdp.sendInputCommand({ tabId: 4 }, 'Input.dispatchMouseEvent', {}), /dialog opened/);
+
+    const evalBeforeSnapshot = commandLog.filter((c) => c.method === 'Runtime.evaluate').length;
+    const snap = await cdp.takeSnapshot(4, { vision: false });
+    const evalAfterSnapshot = commandLog.filter((c) => c.method === 'Runtime.evaluate').length;
+    assert.strictEqual(evalBeforeSnapshot, evalAfterSnapshot, 'takeSnapshot must not call Runtime.evaluate while dialog is open');
+    assert.ok(snap.blockingDialog);
+    assert.strictEqual(snap.dialogType, 'confirm');
+    assert.strictEqual(snap.dialogMessage, 'Delete?');
+    assert.strictEqual(snap.url, 'http://example.com/test');
+    assert.strictEqual(snap.title, 'Test Title');
+
+    const ack = await cdp.acknowledgeDialog(4, true);
+    assert.strictEqual(ack.ok, true);
+    assert.strictEqual(cdp.pendingDialog, null);
+
+    if (mouseCallback) {
+      mouseCallback({});
+    }
+
+    await cdp.endSession();
+  } finally {
+    globalThis.chrome = previous;
+  }
+  console.log('✓ Dialog opening races input and snapshot avoids evaluate.');
+}
 async function testShadowClickNotCovered() {
   console.log('\n[TEST] Shadow DOM click is not covered by its host...');
   function button(ref) {
@@ -5360,6 +5431,7 @@ async function runAll() {
   await testWindowsCmdShimSpawn();
   await testDialogClosedClearsPending();
   await testAcknowledgeDialogKeepsPendingStateOnFailure();
+  await testDialogOpeningRacesInputAndAvoidsEvaluateOnSnapshot();
   await testShadowClickNotCovered();
   await testExternalDebuggerDetach();
   await testOldLoopDoesNotDetachNewSession();

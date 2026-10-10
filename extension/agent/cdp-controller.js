@@ -1037,6 +1037,7 @@ export class CdpController {
     this.lastNetAt = 0;
     this.cachedFingerprint = '';
     this.cachedSnapshot = null;
+    this._dialogWaiters = new Set();
   }
 
   pushConsole(level, text) {
@@ -1127,6 +1128,9 @@ export class CdpController {
         if (!source || source.tabId !== tabId) return;
         if (method === 'Page.javascriptDialogOpening') {
           this.pendingDialog = params || { type: 'alert', message: '' };
+          for (const waiter of this._dialogWaiters) {
+            try { waiter(this.pendingDialog); } catch (_) {}
+          }
           return;
         }
         if (method === 'Page.javascriptDialogClosed') {
@@ -1349,7 +1353,48 @@ export class CdpController {
     });
   }
 
+  sendInputCommand(target, method, params = {}) {
+    if (this.pendingDialog) {
+      const err = new Error(`dialog opened: ${this.pendingDialog.type || 'alert'} "${this.pendingDialog.message || ''}"`);
+      err.isDialogOpened = true;
+      err.dialog = this.pendingDialog;
+      return Promise.reject(err);
+    }
+
+    const commandPromise = this.sendCommand(target, method, params);
+    commandPromise.catch(() => {});
+
+    let onDialog = null;
+    const dialogPromise = new Promise((_, reject) => {
+      onDialog = (dialog) => {
+        const err = new Error(`dialog opened: ${dialog?.type || 'alert'} "${dialog?.message || ''}"`);
+        err.isDialogOpened = true;
+        err.dialog = dialog;
+        reject(err);
+      };
+      this._dialogWaiters.add(onDialog);
+    });
+
+    return Promise.race([commandPromise, dialogPromise]).finally(() => {
+      if (onDialog) this._dialogWaiters.delete(onDialog);
+    });
+  }
+
+  dialogOutcome(err, extra = {}) {
+    if (!err?.isDialogOpened && !this.pendingDialog) return null;
+    const dialog = this.pendingDialog || err?.dialog || { type: 'alert', message: '' };
+    return {
+      ok: true,
+      dialog: true,
+      detail: `dialog opened: ${dialog.type || 'alert'} "${dialog.message || ''}"`,
+      ...extra,
+    };
+  }
+
   async evaluate(target, expression, { userGesture = false, contextId } = {}) {
+    if (this.pendingDialog) {
+      throw new Error(`Runtime.evaluate blocked: JavaScript dialog open (${this.pendingDialog.type || 'alert'})`);
+    }
     const params = {
       expression,
       returnByValue: true,
@@ -1365,6 +1410,7 @@ export class CdpController {
   }
 
   async captureJpeg(target, quality, maxLen) {
+    if (this.pendingDialog) return '';
     let q = quality;
     let data = '';
     while (q >= 25) {
@@ -1585,28 +1631,79 @@ export class CdpController {
     }
   }
 
+  async dialogSnapshot(tabId, target) {
+    let url = '';
+    let title = '';
+    if (typeof chrome !== 'undefined' && chrome.tabs?.get) {
+      try {
+        const tab = await chrome.tabs.get(tabId);
+        if (tab?.url) url = tab.url;
+        if (tab?.title) title = tab.title;
+      } catch (_) {}
+    }
+    if ((!url || !title) && target) {
+      try {
+        const info = await Promise.race([
+          this.sendCommand(target, 'Target.getTargetInfo', {}),
+          new Promise((_, reject) => setTimeout(reject, 300)),
+        ]);
+        if (info?.targetInfo?.url && !url) url = info.targetInfo.url;
+        if (info?.targetInfo?.title && !title) title = info.targetInfo.title;
+      } catch (_) {}
+    }
+    url = url || this.cachedSnapshot?.url || '';
+    title = title || this.cachedSnapshot?.title || '';
+    const dialogType = this.pendingDialog?.type || 'alert';
+    const dialogMessage = this.pendingDialog?.message || '';
+    return {
+      url,
+      title,
+      visibleText: `[JavaScript dialog open (${dialogType}): ${dialogMessage}]`,
+      structureText: '',
+      axSummary: '',
+      interactiveElements: [],
+      overflowNote: '',
+      siteTools: [],
+      isLoginWall: false,
+      crossOriginFrames: [],
+      timestamp: Date.now(),
+      screenshot: '',
+      blockingDialog: {
+        type: dialogType,
+        message: dialogMessage,
+      },
+      dialogMessage,
+      dialogType,
+      consoleLogs: this.consoleLogs.slice(-20),
+      networkLogs: this.networkLogs.slice(-20),
+      downloadText: this.downloadDetail(),
+    };
+  }
+
   async takeSnapshot(tabId, { vision = true } = {}) {
     return this.withSession(tabId, async (target) => {
+      if (this.pendingDialog) {
+        return this.dialogSnapshot(tabId, target);
+      }
+
       let fingerprint = '';
-      if (!this.pendingDialog) {
-        try {
-          const pageFp = await this.evaluate(target, PAGE_FINGERPRINT_SCRIPT);
-          const frameFp = [...(this.childSessions?.values() || [])].map((child) => child.url || '').sort().join(',');
-          fingerprint = `${pageFp || ''}||${frameFp}`;
-        } catch (_) {
-          fingerprint = '';
-        }
-        if (fingerprint && fingerprint === this.cachedFingerprint && this.cachedSnapshot) {
-          return {
-            ...this.cachedSnapshot,
-            consoleLogs: this.consoleLogs.slice(-20),
-            networkLogs: this.networkLogs.slice(-20),
-            downloadText: this.downloadDetail(),
-            blockingDialog: null,
-            dialogMessage: '',
-            dialogType: '',
-          };
-        }
+      try {
+        const pageFp = await this.evaluate(target, PAGE_FINGERPRINT_SCRIPT);
+        const frameFp = [...(this.childSessions?.values() || [])].map((child) => child.url || '').sort().join(',');
+        fingerprint = `${pageFp || ''}||${frameFp}`;
+      } catch (_) {
+        fingerprint = '';
+      }
+      if (fingerprint && fingerprint === this.cachedFingerprint && this.cachedSnapshot) {
+        return {
+          ...this.cachedSnapshot,
+          consoleLogs: this.consoleLogs.slice(-20),
+          networkLogs: this.networkLogs.slice(-20),
+          downloadText: this.downloadDetail(),
+          blockingDialog: null,
+          dialogMessage: '',
+          dialogType: '',
+        };
       }
 
       const script = getSnapshotScript();
@@ -1650,18 +1747,13 @@ export class CdpController {
         } catch (_) {}
       }
 
-      if (this.pendingDialog) {
-        snapshot.blockingDialog = {
-          type: this.pendingDialog.type || 'alert',
-          message: this.pendingDialog.message || '',
-        };
-        snapshot.dialogMessage = this.pendingDialog.message || '';
-        snapshot.dialogType = this.pendingDialog.type || 'alert';
-      }
+      snapshot.blockingDialog = null;
+      snapshot.dialogMessage = '';
+      snapshot.dialogType = '';
       snapshot.consoleLogs = this.consoleLogs.slice(-20);
       snapshot.networkLogs = this.networkLogs.slice(-20);
       snapshot.downloadText = this.downloadDetail();
-      if (fingerprint && !this.pendingDialog) {
+      if (fingerprint) {
         this.cachedFingerprint = fingerprint;
         this.cachedSnapshot = snapshot;
       } else {
@@ -1708,24 +1800,31 @@ export class CdpController {
     const bits = modifierBits(modifiers);
     const fromX = px - 28;
     const fromY = py - 16;
-    for (let step = 1; step <= 4; step += 1) {
-      await this.sendCommand(target, 'Input.dispatchMouseEvent', {
-        type: 'mouseMoved',
-        x: Math.round(fromX + ((px - fromX) * step) / 4),
-        y: Math.round(fromY + ((py - fromY) * step) / 4),
-        modifiers: bits,
-      });
+    const clickExtra = { x: px, y: py, button: name, clickCount: Number(clickCount) || 1, modifiers: bits };
+    try {
+      for (let step = 1; step <= 4; step += 1) {
+        await this.sendInputCommand(target, 'Input.dispatchMouseEvent', {
+          type: 'mouseMoved',
+          x: Math.round(fromX + ((px - fromX) * step) / 4),
+          y: Math.round(fromY + ((py - fromY) * step) / 4),
+          modifiers: bits,
+        });
+      }
+      if (name === 'left' && Number(clickCount) === 2) {
+        await this.sendInputCommand(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: px, y: py, button: 'left', clickCount: 1, buttons: 1, modifiers: bits });
+        await this.sendInputCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: px, y: py, button: 'left', clickCount: 1, buttons: 0, modifiers: bits });
+        await this.sendInputCommand(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: px, y: py, button: 'left', clickCount: 2, buttons: 1, modifiers: bits });
+        await this.sendInputCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: px, y: py, button: 'left', clickCount: 2, buttons: 0, modifiers: bits });
+        return { ok: true, x: px, y: py, button: 'left', clickCount: 2, modifiers: bits };
+      }
+      await this.sendInputCommand(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: px, y: py, button: name, clickCount: 1, buttons, modifiers: bits });
+      await this.sendInputCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: px, y: py, button: name, clickCount: 1, buttons: 0, modifiers: bits });
+      return { ok: true, x: px, y: py, button: name, clickCount: 1, modifiers: bits };
+    } catch (err) {
+      const outcome = this.dialogOutcome(err, clickExtra);
+      if (outcome) return outcome;
+      throw err;
     }
-    if (name === 'left' && Number(clickCount) === 2) {
-      await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: px, y: py, button: 'left', clickCount: 1, buttons: 1, modifiers: bits });
-      await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: px, y: py, button: 'left', clickCount: 1, buttons: 0, modifiers: bits });
-      await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: px, y: py, button: 'left', clickCount: 2, buttons: 1, modifiers: bits });
-      await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: px, y: py, button: 'left', clickCount: 2, buttons: 0, modifiers: bits });
-      return { ok: true, x: px, y: py, button: 'left', clickCount: 2, modifiers: bits };
-    }
-    await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: px, y: py, button: name, clickCount: 1, buttons, modifiers: bits });
-    await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: px, y: py, button: name, clickCount: 1, buttons: 0, modifiers: bits });
-    return { ok: true, x: px, y: py, button: name, clickCount: 1, modifiers: bits };
   }
 
   async dispatchDrag(target, x1, y1, x2, y2) {
@@ -1734,15 +1833,21 @@ export class CdpController {
     const startY = Math.round(Number(y1) || 0);
     const endX = Math.round(Number(x2) || 0);
     const endY = Math.round(Number(y2) || 0);
-    await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: startX, y: startY });
-    await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: startX, y: startY, button: 'left', clickCount: 1, buttons: 1 });
-    for (let i = 1; i <= steps; i += 1) {
-      const x = Math.round(startX + ((endX - startX) * i) / steps);
-      const y = Math.round(startY + ((endY - startY) * i) / steps);
-      await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, buttons: 1 });
+    try {
+      await this.sendInputCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: startX, y: startY });
+      await this.sendInputCommand(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: startX, y: startY, button: 'left', clickCount: 1, buttons: 1 });
+      for (let i = 1; i <= steps; i += 1) {
+        const x = Math.round(startX + ((endX - startX) * i) / steps);
+        const y = Math.round(startY + ((endY - startY) * i) / steps);
+        await this.sendInputCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, buttons: 1 });
+      }
+      await this.sendInputCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: endX, y: endY, button: 'left', clickCount: 1, buttons: 0 });
+      return { ok: true, detail: `dragged to ${endX},${endY}` };
+    } catch (err) {
+      const outcome = this.dialogOutcome(err);
+      if (outcome) return outcome;
+      throw err;
     }
-    await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: endX, y: endY, button: 'left', clickCount: 1, buttons: 0 });
-    return { ok: true, detail: `dragged to ${endX},${endY}` };
   }
 
   async click(tabId, { ref, role, name, frameId, sessionId, x, y, button, clickCount, modifiers }) {
@@ -1999,31 +2104,40 @@ export class CdpController {
       const focused = await this.evaluate(scoped.target, buildFocusAndSelectScript(ref), { userGesture: true, contextId: scoped.contextId });
       if (focused && focused.ok === false) return focused;
 
-      if (text === '') {
-        const cleared = await this.evaluate(scoped.target, buildCommitValueScript(ref, ''), { userGesture: true, contextId: scoped.contextId });
-        if (!cleared?.ok || cleared.value !== '') return { ok: false, reason: cleared?.reason || 'not_cleared' };
-        let current = null;
-        try {
-          current = await this.evaluate(scoped.target, buildReadValueScript(ref), { contextId: scoped.contextId });
-        } catch (_) {
-          return { ok: false, reason: 'not_cleared' };
+      try {
+        if (text === '') {
+          const cleared = await this.evaluate(scoped.target, buildCommitValueScript(ref, ''), { userGesture: true, contextId: scoped.contextId });
+          if (!cleared?.ok || cleared.value !== '') return { ok: false, reason: cleared?.reason || 'not_cleared' };
+          let current = null;
+          try {
+            current = await this.evaluate(scoped.target, buildReadValueScript(ref), { contextId: scoped.contextId });
+          } catch (_) {
+            return { ok: false, reason: 'not_cleared' };
+          }
+          if (current !== '') return { ok: false, reason: 'not_cleared' };
+        } else if (text) {
+          await this.sendInputCommand(scoped.target, 'Input.insertText', { text });
+          if (this.pendingDialog) {
+            return this.dialogOutcome(null);
+          }
+          let current = '';
+          try {
+            current = await this.evaluate(scoped.target, buildReadValueScript(ref), { contextId: scoped.contextId });
+          } catch (_) {}
+          if (typeof current !== 'string' || !current.includes(text)) {
+            await this.evaluate(scoped.target, buildCommitValueScript(ref, text), { userGesture: true, contextId: scoped.contextId });
+          }
         }
-        if (current !== '') return { ok: false, reason: 'not_cleared' };
-      } else if (text) {
-        await this.sendCommand(scoped.target, 'Input.insertText', { text });
-        let current = '';
-        try {
-          current = await this.evaluate(scoped.target, buildReadValueScript(ref), { contextId: scoped.contextId });
-        } catch (_) {}
-        if (typeof current !== 'string' || !current.includes(text)) {
-          await this.evaluate(scoped.target, buildCommitValueScript(ref, text), { userGesture: true, contextId: scoped.contextId });
-        }
-      }
 
-      if (press_enter) {
-        await dispatchKeyPress((params) => this.sendCommand(scoped.target, 'Input.dispatchKeyEvent', params), 'Enter');
+        if (press_enter) {
+          await dispatchKeyPress((params) => this.sendInputCommand(scoped.target, 'Input.dispatchKeyEvent', params), 'Enter');
+        }
+        return { ok: true };
+      } catch (err) {
+        const outcome = this.dialogOutcome(err);
+        if (outcome) return outcome;
+        throw err;
       }
-      return { ok: true };
     });
   }
 
@@ -2057,8 +2171,14 @@ export class CdpController {
 
   async pressKey(tabId, { key, modifiers }) {
     return this.withSession(tabId, async (target) => {
-      await dispatchKeyPress((params) => this.sendCommand(target, 'Input.dispatchKeyEvent', params), key, modifierBits(modifiers));
-      return { ok: true };
+      try {
+        await dispatchKeyPress((params) => this.sendInputCommand(target, 'Input.dispatchKeyEvent', params), key, modifierBits(modifiers));
+        return { ok: true };
+      } catch (err) {
+        const outcome = this.dialogOutcome(err);
+        if (outcome) return outcome;
+        throw err;
+      }
     });
   }
 
@@ -2069,11 +2189,17 @@ export class CdpController {
       const hit = await this.evaluate(scoped.target, buildHoverScript(ref), { userGesture: true, contextId: scoped.contextId });
       if (hit?.ok && typeof hit.x === 'number') {
         const offset = !scoped.local && frameId ? await this.frameOffset(target, frameId) : { x: 0, y: 0 };
-        await this.sendCommand(scoped.local ? scoped.target : target, 'Input.dispatchMouseEvent', {
-          type: 'mouseMoved',
-          x: hit.x + offset.x,
-          y: hit.y + offset.y,
-        });
+        try {
+          await this.sendInputCommand(scoped.local ? scoped.target : target, 'Input.dispatchMouseEvent', {
+            type: 'mouseMoved',
+            x: hit.x + offset.x,
+            y: hit.y + offset.y,
+          });
+        } catch (err) {
+          const outcome = this.dialogOutcome(err);
+          if (outcome) return outcome;
+          throw err;
+        }
       }
       return hit?.ok ? hit : { ok: false, reason: hit?.reason || 'not_found' };
     });
@@ -2092,6 +2218,7 @@ export class CdpController {
   }
 
   async waitForSettle(tabId, options = {}) {
+    if (this.hasBlockingDialog()) return 'dialog';
     const timeoutMs = clampInt(options.timeoutMs, 50, 3000, 3000);
     const quietMs = clampInt(options.quietMs, 20, 1000, 200);
     return this.withSession(tabId, async (target) => {
