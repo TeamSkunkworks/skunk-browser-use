@@ -7,8 +7,8 @@ import { fileURLToPath } from 'url';
 import WebSocket from 'ws';
 
 import { startBridge, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins } from '../bridge/server.js';
-import { checkAgyStatus, extractAndValidateAction, extractReasoning, buildPrompt, buildObservation, buildSessionPreamble, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
-import { buildClickScript, buildFocusAndSelectScript, buildHoverScript, buildScrollScript, buildScrollRefScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, summarizeAxTree, flattenFrameTree, networkIsQuiet, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor } from '../extension/agent/cdp-controller.js';
+import { checkAgyStatus, extractAndValidateAction, buildObservation, buildSessionPreamble, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
+import { buildFocusAndSelectScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, summarizeAxTree, flattenFrameTree, networkIsQuiet, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
 import { maskSensitiveText, axStateString, getSnapshotScript, formatObservationLine, composeObservation } from '../extension/agent/dom-snapshot.js';
@@ -297,7 +297,6 @@ async function testSensitiveDataMasking() {
   assert.strictEqual(evalSnapshotResult.interactiveElements[0].flags.isDelete, true, 'Must detect isDelete flag');
   assert.strictEqual(evalSnapshotResult.interactiveElements[1].flags.isPassword, true, 'Must detect isPassword flag');
   assert.strictEqual(evalSnapshotResult.interactiveElements[1].text, '(filled, 9 chars)', 'Password field value is masked');
-  assert.strictEqual(evalSnapshotResult.isLoginWall, true, 'Must detect login wall');
   assert.strictEqual(evalSnapshotResult.interactiveElements[0].flags.isSubmit, false, '삭제 is not a submit control');
   assert.ok(Array.isArray(evalSnapshotResult.siteTools), 'Snapshot reports site tools, empty when the page registers none');
   assert.strictEqual(evalSnapshotResult.interactiveElements[0].region, '');
@@ -357,10 +356,9 @@ async function testSensitiveDataMasking() {
 
 
   // Verify all injected CDP evaluate scripts parse as valid JavaScript with zero SyntaxErrors
-  assert.doesNotThrow(() => new Function(buildClickScript(1)), 'buildClickScript must compile');
   assert.doesNotThrow(() => new Function(buildFocusAndSelectScript(1)), 'buildFocusAndSelectScript must compile');
   assert.doesNotThrow(() => new Function(buildHoverScript(1)), 'buildHoverScript must compile');
-  assert.doesNotThrow(() => new Function(buildScrollScript(0, 300)), 'buildScrollScript must compile');
+  assert.doesNotThrow(() => new Function(buildSmartScrollScript(0, 300)), 'buildSmartScrollScript must compile');
   assert.doesNotThrow(() => new Function(buildResolveAndClickScript(4, 'button', '다음')), 'resolve click script must compile');
   assert.ok(!buildResolveAndClickScript(4, 'button', '다음').includes('.click()'), 'ref click must not use element.click()');
   assert.doesNotThrow(() => new Function(buildFormInputScript(2, 'red', 'Red', true)), 'form input script must compile');
@@ -441,16 +439,15 @@ async function testSensitiveDataMasking() {
   assert.ok(!axText.includes('noise'));
 
   // Verify code injection hardening on script builders
-  assert.throws(() => buildClickScript('1"]+alert(1)+["'), /Invalid element ref/);
-  assert.throws(() => buildClickScript('abc'), /Invalid element ref/);
-  assert.throws(() => buildClickScript(0), /Invalid element ref/);
-  assert.throws(() => buildClickScript(null), /cannot be null/);
+  assert.throws(() => buildResolveAndClickScript('1"]+alert(1)+["', 'button', 'x'), /Invalid element ref/);
+  assert.throws(() => buildResolveAndClickScript('abc', 'button', 'x'), /Invalid element ref/);
+  assert.throws(() => buildResolveAndClickScript(0, 'button', 'x'), /Invalid element ref/);
+  assert.throws(() => buildResolveAndClickScript(null, 'button', 'x'), /cannot be null/);
   assert.throws(() => buildFocusAndSelectScript('2"]+fetch("http://evil")+["'), /Invalid element ref/);
   assert.throws(() => buildHoverScript('3"]+x+["'), /Invalid element ref/);
 
   // Verify scroll injection sanitization
-  const sanitizedScroll = buildScrollScript('0}); alert(1); ({', 'invalid');
-  assert.strictEqual(sanitizedScroll, "window.scrollBy({ top: 0, left: 0, behavior: 'smooth' })");
+  const sanitizedScroll = buildSmartScrollScript('0}); alert(1); ({', 'invalid');
   assert.ok(!sanitizedScroll.includes('alert'));
   assert.doesNotThrow(() => new Function(sanitizedScroll));
   console.log('✓ Page text keeps passwords, cards, and tokens. Snapshot script sandbox verified.');
@@ -753,53 +750,6 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
   console.log('✓ parseAvailableModels correctly extracts model IDs and filters edge cases.');
 }
 
-function testExtractReasoning() {
-  console.log('\n[TEST] extractReasoning parses JSON response and reasoning fields...');
-  assert.strictEqual(extractReasoning(null), '');
-  assert.strictEqual(extractReasoning(undefined), '');
-  assert.strictEqual(extractReasoning(123), '');
-  assert.strictEqual(extractReasoning(''), '');
-  assert.strictEqual(extractReasoning('invalid json'), '');
-  assert.strictEqual(extractReasoning('{ bad json'), '');
-  assert.strictEqual(extractReasoning('{ "unclosed": "string'), '');
-  assert.strictEqual(extractReasoning('{ trailing comma, }'), '');
-  assert.strictEqual(extractReasoning('{ "key": undefined }'), '');
-
-  assert.strictEqual(extractReasoning('123'), '');
-  assert.strictEqual(extractReasoning('"hello"'), '');
-  assert.strictEqual(extractReasoning('[]'), '');
-  assert.strictEqual(extractReasoning('{"foo": "bar"}'), '');
-
-  assert.strictEqual(extractReasoning(JSON.stringify({ response: 'I am reasoning about this.' })), 'I am reasoning about this.');
-  assert.strictEqual(extractReasoning(JSON.stringify({ response: '   trimmed text   ' })), 'trimmed text');
-  assert.strictEqual(extractReasoning(JSON.stringify({ response: '{"action": "click"}' })), '');
-
-  assert.strictEqual(extractReasoning(JSON.stringify({ reasoning: 'Reasoning text' })), 'Reasoning text');
-  assert.strictEqual(extractReasoning(JSON.stringify({ thinking: 'Thinking text' })), 'Thinking text');
-  assert.strictEqual(extractReasoning(JSON.stringify({ thought: 'Thought text' })), 'Thought text');
-
-  const combined = extractReasoning(JSON.stringify({
-    response: 'Step analysis',
-    reasoning: 'Deep reasoning',
-    thinking: 'Deep thinking',
-    thought: 'Deep thought',
-  }));
-  assert.strictEqual(combined, 'Step analysis\nDeep reasoning\nDeep thinking\nDeep thought');
-
-  const ignoredJsonResp = extractReasoning(JSON.stringify({
-    response: '{"action": "click"}',
-    reasoning: 'My rationale',
-  }));
-  assert.strictEqual(ignoredJsonResp, 'My rationale');
-
-  const longText = 'B'.repeat(2000);
-  const truncated = extractReasoning(JSON.stringify({ reasoning: longText }));
-  assert.strictEqual(truncated.length, 1500);
-  assert.strictEqual(truncated, 'B'.repeat(1500));
-
-  console.log('✓ extractReasoning extracts response and reasoning keys correctly.');
-}
-
 async function testWeeklyScheduleRules() {
   console.log('\n[TEST] Weekly schedule target date remaining execution...');
   globalThis.chrome.storage.local.clear();
@@ -1012,15 +962,6 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
     ],
     vision: true,
   });
-  const firstTurn = buildPrompt({
-    goal: '요약해줘',
-    url: 'https://example.com/story',
-    title: 'Story',
-    snapshotText: 'hello',
-    step: 1,
-    maxSteps: 30,
-    threadContext: [{ goal: '이전 작업', result: '완료됨' }],
-  });
   assert.ok(preamble.includes('이전 작업'), 'The first message keeps earlier turns');
   assert.ok(perceptionPrompt.includes('button "Go"'), 'Observation must include the accessibility tree');
   assert.ok(perceptionPrompt.includes('TAILMARKER'), 'Visible text must keep more than the first 1500 characters');
@@ -1061,7 +1002,6 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
   assert.ok(!perceptionPrompt.includes('이전 작업'), 'Earlier turns stay in the preamble');
   assert.ok(!perceptionPrompt.includes('screen.jpg') && !preamble.includes('screen.jpg'), 'The model is not told to read a screenshot file');
   assert.ok(preamble.includes('Do not call tools'), 'The contract forbids the extra tool turn');
-  assert.ok(firstTurn.includes('이전 작업') && firstTurn.includes('hello'));
   assert.ok(preamble.includes('javascript'), 'The contract allows page script');
   assert.ok(preamble.includes('already viewing'), 'The run stays on the current tab');
   assert.ok(preamble.includes('upload'), 'The contract allows file upload');
@@ -1206,7 +1146,6 @@ async function testDebuggerSession() {
               title: 'Example',
               visibleText: 'Hello',
               interactiveElements: [],
-              isLoginWall: false,
             },
           },
         });
@@ -3059,17 +2998,6 @@ async function testInstantScrollBeforeClick() {
   const missing = new Function('document', 'window', `return ${buildResolveAndClickScript(99, 'button', 'Price')}`)(fallbackDoc, {});
   assert.strictEqual(missing.ok, false, 'a missing ref must not fall back to a name match');
   assert.strictEqual(missing.reason, 'not_found');
-
-  const clickTarget = pointed(1, { x: 40, y: 60, width: 10, height: 10 });
-  const clickDoc = {
-    querySelector(sel) { return String(sel).includes('1') ? clickTarget : null; },
-    querySelectorAll() { return []; },
-  };
-  clickTarget.ownerDocument = clickDoc;
-  const clicked = new Function('document', `return ${buildClickScript(1)}`)(clickDoc);
-  assert.strictEqual(clicked.ok, true);
-  assert.strictEqual(clicked.x, 45);
-  assert.strictEqual(clicked.y, 65);
 
   const hoverTarget = pointed(2, { x: 8, y: 12, width: 4, height: 6 });
   const hoverDoc = {
@@ -5332,7 +5260,6 @@ async function runAll() {
   await testMonthlyScheduleRules();
   await testWeeklyScheduleRules();
   testParseAvailableModels();
-  testExtractReasoning();
   await testBridgeAndBrainLogic();
   testExtractAndValidateActionEdgeCases();
   await testDebuggerSession();

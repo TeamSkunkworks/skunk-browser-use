@@ -146,21 +146,6 @@ function elementShownSource(minSize = 1) {
   `;
 }
 
-export function buildClickScript(ref) {
-  const cleanRef = sanitizeRef(ref);
-  return `(() => {
-    ${findRefSource(cleanRef)}
-    ${highlightSource('#8b5cf6', '0 0 10px rgba(139, 92, 246, 0.6)', 600)}
-    const el = findRef();
-    if (!el) throw new Error("Element with ref ${cleanRef} not found");
-    highlight(el);
-    el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
-    el.focus();
-    const rect = el.getBoundingClientRect();
-    return { ok: true, x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) };
-  })()`;
-}
-
 /**
  * Re-find the element after the model responds and highlight it.
  * Returns viewport coordinates only when elementFromPoint lands on that element.
@@ -377,84 +362,6 @@ export function buildFindScript(query) {
     const ref = refOf(el);
     return { ok: true, ref: ref || null, text: String(el.innerText || el.textContent || '').trim().slice(0, 80) };
   })()`;
-}
-
-export function buildProbePointScript(x, y) {
-  const px = Math.round(Number(x) || 0);
-  const py = Math.round(Number(y) || 0);
-  return `(() => {
-    const x = ${px};
-    const y = ${py};
-    const el = document.elementFromPoint(x, y);
-    if (!el) return { ok: true, x, y, flags: {} };
-    function flagsFor(node) {
-      const tag = (node.tagName || '').toLowerCase();
-      const type = ((node.getAttribute && node.getAttribute('type')) || '').toLowerCase();
-      const href = (node.getAttribute && node.getAttribute('href')) || '';
-      const text = String(node.innerText || node.textContent || node.value || '').trim().slice(0, 80);
-      const aria = (node.getAttribute && node.getAttribute('aria-label')) || '';
-      const label = (text + ' ' + aria).trim();
-      const blob = (label + ' ' + ((node.getAttribute && node.getAttribute('name')) || '') + ' ' + (node.id || '')).toLowerCase();
-      return {
-        isSubmit: type === 'submit' || /^(submit|제출|제출하기)$/i.test(label),
-        isDelete: /삭제|제거|휴지통|delete|remove|destroy|trash/i.test(blob),
-        isDownload: (node.hasAttribute && node.hasAttribute('download')) || /^(download|다운로드)$/i.test(label),
-        isFile: type === 'file',
-        isEmailSend: /메일\\s*발송|이메일\\s*전송|send email|메일\\s*보내기/i.test(blob) || href.toLowerCase().startsWith('mailto:'),
-        isPayment: /card|카드번호|cvv|cvc|보안코드/i.test(blob),
-      };
-    }
-    let node = el;
-    let flagged = null;
-    for (let i = 0; node && i < 5; i++) {
-      const flags = flagsFor(node);
-      if (flags.isSubmit || flags.isDelete || flags.isDownload || flags.isFile || flags.isEmailSend || flags.isPayment) {
-        flagged = node;
-        break;
-      }
-      node = node.parentElement;
-    }
-    const target = flagged || el;
-    return {
-      ok: true,
-      x, y,
-      ref: target.getAttribute && target.getAttribute('data-agy-ref'),
-      tag: (target.tagName || '').toLowerCase(),
-      text: String(target.innerText || target.textContent || '').trim().slice(0, 80),
-      href: (target.getAttribute && target.getAttribute('href')) || '',
-      ariaLabel: (target.getAttribute && target.getAttribute('aria-label')) || '',
-      type: (target.getAttribute && target.getAttribute('type')) || '',
-      flags: flagsFor(target),
-    };
-  })()`;
-}
-
-export function buildBadgeScript(items) {
-  const payload = JSON.stringify((items || []).slice(0, 80).map((item) => ({
-    ref: item.ref,
-    x: Math.round(item.rect?.x || 0),
-    y: Math.round(item.rect?.y || 0),
-  })));
-  return `(() => {
-    const old = document.getElementById('agy-ref-badges');
-    if (old) old.remove();
-    const root = document.createElement('div');
-    root.id = 'agy-ref-badges';
-    root.style.cssText = 'position:fixed;inset:0;z-index:2147483647;pointer-events:none;';
-    const items = ${payload};
-    for (const item of items) {
-      const badge = document.createElement('div');
-      badge.textContent = String(item.ref);
-      badge.style.cssText = 'position:fixed;left:' + item.x + 'px;top:' + item.y + 'px;background:#6d28d9;color:#fff;font:700 11px sans-serif;padding:1px 4px;border-radius:8px;line-height:14px;';
-      root.appendChild(badge);
-    }
-    (document.documentElement || document.body).appendChild(root);
-    return true;
-  })()`;
-}
-
-export function buildRemoveBadgeScript() {
-  return `(() => { const old = document.getElementById('agy-ref-badges'); if (old) old.remove(); return true; })()`;
 }
 
 export function flattenFrameTree(frameTree) {
@@ -868,12 +775,6 @@ export function buildHoverScript(ref) {
     el.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, clientX: x, clientY: y }));
     return { ok: true, x: Math.round(x), y: Math.round(y) };
   })()`;
-}
-
-export function buildScrollScript(deltaX, deltaY) {
-  const x = Number.isFinite(Number(deltaX)) ? Math.trunc(Number(deltaX)) : 0;
-  const y = Number.isFinite(Number(deltaY)) ? Math.trunc(Number(deltaY)) : 0;
-  return `window.scrollBy({ top: ${y}, left: ${x}, behavior: 'smooth' })`;
 }
 
 export function buildSmartScrollScript(deltaX, deltaY) {

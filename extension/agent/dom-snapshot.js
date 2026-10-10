@@ -479,24 +479,12 @@ export function getSnapshotScript() {
       });
     }
 
-    const structureText = interactiveList.map((item) => {
-      const where = item.inViewport ? 'visible' : 'below-fold';
-      const name = (item.ariaLabel || item.text || item.placeholder || '').slice(0, 60);
-      return where + ' ' + (item.role || item.tag) + ' "' + name + '"' + (item.region ? ' region=' + item.region : '');
-    }).join('\n');
-
     let preferred = '';
     try {
       preferred = renderedText(document.querySelector('main, article, [role="main"]'));
     } catch (e) {}
 
-    const bodyText = renderedText(document.body);
-    const visibleText = preferred || bodyText;
-
-    const hasPasswordInput = Boolean(document.querySelector('input[type="password"]'));
-    const isLoginUrl = /\/(login|signin|sign-in|auth|log-in)(\/|\?|$)/i.test(window.location.pathname + window.location.search);
-    const hasLoginForm = Boolean(document.querySelector('form input[type="password"]'));
-    const isLoginWall = (hasPasswordInput && (hasLoginForm || isLoginUrl)) || (hasPasswordInput && /로그인|sign in|log in/i.test(bodyText.slice(0, 500)));
+    const visibleText = preferred || renderedText(document.body);
 
     const belowCount = interactiveList.filter((item) => item.inViewport === false).length;
     const notes = [];
@@ -511,11 +499,9 @@ export function getSnapshotScript() {
       url: window.location.href,
       title: document.title || '',
       visibleText,
-      structureText,
       interactiveElements: interactiveList,
       overflowNote: notes.join('\n'),
       siteTools: collectSiteToolNames(),
-      isLoginWall,
       crossOriginFrames,
       timestamp: Date.now(),
     };

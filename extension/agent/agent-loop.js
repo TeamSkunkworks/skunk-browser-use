@@ -18,7 +18,6 @@ const STALL_EXEMPT = new Set([
   'wait',
   'find_search',
   'list_tools',
-  'ask_user',
 ]);
 
 /**
@@ -117,14 +116,11 @@ export class AgentLoop {
     this.maxConsecutiveFailures = maxConsecutiveFailures != null ? maxConsecutiveFailures : 3;
 
     this.isRunning = false;
-    this.isPaused = false;
     this.isStopped = false;
     this.currentStep = 0;
     this.history = [];
     this.agentGroupId = null;
     this.targetTabId = null;
-    this.resumeResolver = null;
-    this.resumeDetail = null;
     this.followedTabIds = new Set();
     this.threadContext = [];
     this.repeatState = null;
@@ -161,38 +157,10 @@ export class AgentLoop {
     }
   }
 
-  resolvePendingResume() {
-    if (this.resumeResolver) {
-      const resolve = this.resumeResolver;
-      this.resumeResolver = null;
-      resolve();
-    }
-  }
-
-  resume(detail) {
-    this.resumeDetail = detail || {};
-    this.isPaused = false;
-    this.resolvePendingResume();
-  }
-
   stop() {
     this.isStopped = true;
     this.isRunning = false;
-    this.isPaused = false;
-    this.resumeDetail = null;
     this.abortController?.abort();
-    this.resolvePendingResume();
-  }
-
-  async waitForUser() {
-    this.resumeDetail = null;
-    const pending = new Promise((resolve) => {
-      this.resumeResolver = resolve;
-    });
-    if (this.isStopped) return null;
-    await pending;
-    if (this.isStopped) return null;
-    return this.resumeDetail || {};
   }
 
   async ensureDebugger(tabId) {
@@ -241,7 +209,6 @@ export class AgentLoop {
     this.threadContext = Array.isArray(threadContext) ? threadContext : [];
     this.runId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     this.isRunning = true;
-    this.isPaused = false;
     this.isStopped = false;
     const abortController = new AbortController();
     this.abortController = abortController;
@@ -362,7 +329,6 @@ export class AgentLoop {
             url: snapshot.url,
             title: snapshot.title,
             snapshotText: snapshot.visibleText,
-            structureText: snapshot.structureText,
             axSummary: snapshot.axSummary,
             overflowNote: snapshot.overflowNote,
             dialogMessage: snapshot.dialogMessage,
@@ -422,11 +388,6 @@ export class AgentLoop {
           this.onStatusChange({ status: 'done', text: '목표 달성 완료' });
           this.stop();
           return { success: true, message: finalAnswer };
-        }
-
-        if (actionType === 'ask_user') {
-          this.recordHistory(snapshot, action, 'continued', action.question || action.reason || '', signature);
-          continue;
         }
 
         let targetElement = null;
