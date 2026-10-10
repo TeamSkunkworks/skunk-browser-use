@@ -57,6 +57,19 @@ function publicTabUrl(url) {
   }
 }
 
+function urlsEqualIgnoreHash(a, b) {
+  if (!a || !b) return a === b;
+  try {
+    const urlA = new URL(a);
+    const urlB = new URL(b);
+    urlA.hash = '';
+    urlB.hash = '';
+    return urlA.href === urlB.href;
+  } catch (_) {
+    return String(a).split('#')[0] === String(b).split('#')[0];
+  }
+}
+
 function pageLogs(snapshot) {
   const consoleText = Array.isArray(snapshot?.consoleLogs)
     ? snapshot.consoleLogs.map((row) => `${row.level || 'log'}: ${row.text || ''}`).join('\n')
@@ -436,6 +449,16 @@ export class AgentLoop {
           continue;
         }
 
+        if (actionType === 'batch') {
+          const batchResult = await this.runBatch(snapshot, action, modelReason, signature);
+          if (batchResult?.aborted) {
+            this.stop();
+            return { success: false, reason: batchResult.reason };
+          }
+          if (this.isStopped) break;
+          continue;
+        }
+
         try {
           const outcome = await this.executeAction(action, targetElement);
           if (outcome && outcome.ok === false) {
@@ -470,6 +493,97 @@ export class AgentLoop {
       await this.releaseDebugger();
       this.isRunning = false;
     }
+  }
+
+  async runBatch(snapshot, action, modelReason, signature) {
+    const subActions = Array.isArray(action?.actions) ? action.actions : [];
+    const total = subActions.length;
+    const initialTabId = this.targetTabId;
+
+    for (let i = 0; i < total; i++) {
+      if (this.isStopped) break;
+
+      const sub = subActions[i];
+      let targetElement = null;
+      if (sub?.ref && snapshot?.interactiveElements) {
+        targetElement = snapshot.interactiveElements.find((el) => String(el.ref) === String(sub.ref)) || null;
+      }
+
+      let outcome;
+      let failed = false;
+      let failReason = '';
+      try {
+        outcome = await this.executeAction(sub, targetElement);
+        if (outcome && outcome.ok === false) {
+          failed = true;
+          failReason = outcome.reason;
+        }
+      } catch (e) {
+        failed = true;
+        failReason = e.message || 'action_failed';
+      }
+
+      if (this.isStopped) return { ok: false };
+
+      if (failed) {
+        const failResult = this.recordFailure(snapshot, sub, failReason, signature);
+        if (i < total - 1) {
+          this.history.push({
+            step: this.currentStep,
+            action: 'batch',
+            status: 'interrupted',
+            reason: `Stopped after ${i + 1}/${total} actions: action failed. Remaining actions were not run.`,
+            url: snapshot?.url,
+            signature,
+          });
+        }
+        if (failResult?.aborted) {
+          return { aborted: true, reason: failResult.reason };
+        }
+        this.onStatusChange({ status: 'running', text: `Step ${this.currentStep} 실패, 다시 시도` });
+        return { ok: false };
+      }
+
+      this.recordSuccess(snapshot, sub, modelReason, signature, outcome);
+      this.onStatusChange({ status: 'running', text: `Step ${this.currentStep} 완료` });
+      await this.afterAction(snapshot, sub);
+
+      if (this.isStopped) return { ok: false };
+
+      if (i < total - 1) {
+        let interruption = null;
+        if (this.targetTabId !== initialTabId) {
+          interruption = 'new tab opened';
+        } else if (typeof this.cdpController?.hasBlockingDialog === 'function' ? this.cdpController.hasBlockingDialog() : Boolean(this.cdpController?.pendingDialog)) {
+          interruption = 'dialog opened';
+        } else {
+          let currentUrl = null;
+          if (typeof chrome !== 'undefined' && chrome.tabs?.get && this.targetTabId) {
+            try {
+              const tab = await chrome.tabs.get(this.targetTabId);
+              currentUrl = tab?.url || null;
+            } catch (_) {}
+          }
+          if (currentUrl && !urlsEqualIgnoreHash(snapshot?.url, currentUrl)) {
+            interruption = 'page navigated';
+          }
+        }
+
+        if (interruption) {
+          this.history.push({
+            step: this.currentStep,
+            action: 'batch',
+            status: 'interrupted',
+            reason: `Stopped after ${i + 1}/${total} actions: ${interruption}. Remaining actions were not run.`,
+            url: snapshot?.url,
+            signature,
+          });
+          return { ok: false, interrupted: true };
+        }
+      }
+    }
+
+    return { ok: true };
   }
 
   rememberAction(action) {
