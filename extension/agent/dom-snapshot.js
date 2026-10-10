@@ -12,10 +12,17 @@ export function maskSensitiveText(text) {
   return `(filled, ${text.length} chars)`;
 }
 
+export function sensitiveFieldFlags({ type = '', autocomplete = '', name = '', id = '', placeholder = '' } = {}) {
+  const ac = String(autocomplete || '').toLowerCase();
+  const isPassword = String(type || '').toLowerCase() === 'password' || ac.includes('password') || /password|비밀번호/i.test(name + id);
+  const isPayment = ac.includes('cc-') || ac.includes('card') || /card|cardnumber|카드번호|cvv|cvc|보안코드|expir|유효기간/i.test(name + id + placeholder);
+  return { isPassword, isPayment };
+}
+
 export function formatObservationLine(item) {
   const ref = item?.ref ? `[${item.ref}] ` : '';
   const role = item?.role || item?.tag || 'element';
-  const name = String(item?.ariaLabel || item?.text || item?.placeholder || item?.name || '').replace(/\s+/g, ' ').slice(0, 80);
+  const name = String(item?.ariaLabel || item?.placeholder || item?.text || item?.name || '').replace(/\s+/g, ' ').slice(0, 80);
   const parts = [`${ref}${role} "${name}"`];
   const rawValue = item?.value;
   const isSensitive = item?.flags?.isPassword || item?.flags?.isPayment || item?.type === 'password';
@@ -34,11 +41,14 @@ export function formatObservationLine(item) {
   return parts.join(' ');
 }
 
+
 /**
  * Returns script string to be injected via CDP Runtime.evaluate
  */
 export function getSnapshotScript() {
-  return `(${function inPageSnapshot() {
+  return `(function () {
+  const sensitiveFieldFlags = ${sensitiveFieldFlags.toString()};
+  return (${function inPageSnapshot() {
     function asText(str) {
       if (!str || typeof str !== 'string') return '';
       return str;
@@ -157,6 +167,8 @@ export function getSnapshotScript() {
       if (wrappingText) return wrappingText;
       const alt = asText(el.getAttribute('alt') || '').replace(/\s+/g, ' ').trim();
       if (alt) return alt.slice(0, 80);
+      const placeholder = asText(el.getAttribute('placeholder') || '').replace(/\s+/g, ' ').trim();
+      if (placeholder) return placeholder.slice(0, 80);
       const title = asText(el.getAttribute('title') || el.title || '').replace(/\s+/g, ' ').trim();
       if (title) return title.slice(0, 80);
       return '';
@@ -220,12 +232,10 @@ export function getSnapshotScript() {
       }
 
       const textAndAria = (text + ' ' + ariaLabel + ' ' + placeholder + ' ' + (el.title || '')).toLowerCase();
-      const autocomplete = (el.getAttribute('autocomplete') || '').toLowerCase();
       const label = (text + ' ' + ariaLabel).trim();
       const exactSubmit = /^(submit|제출|제출하기)$/i.test(label);
       const isSubmit = type === 'submit' || exactSubmit;
-      const isPassword = (type === 'password') || autocomplete.includes('password') || /password|비밀번호/i.test(name + id);
-      const isPayment = autocomplete.includes('cc-') || autocomplete.includes('card') || /card|cardnumber|카드번호|cvv|cvc|보안코드|expir|유효기간/i.test(name + id + placeholder);
+      const { isPassword, isPayment } = sensitiveFieldFlags({ type, autocomplete: el.getAttribute('autocomplete') || '', name, id, placeholder });
       if ((isPassword || isPayment) && text) {
         text = '(filled, ' + text.length + ' chars)';
       }
@@ -489,5 +499,6 @@ export function getSnapshotScript() {
       crossOriginFrames,
       timestamp: Date.now(),
     };
-  }})()`;
+  }})();
+})()`;
 }
