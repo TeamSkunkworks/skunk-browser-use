@@ -12,10 +12,19 @@ export function maskSensitiveText(text) {
   return `(filled, ${text.length} chars)`;
 }
 
+export function sensitiveFieldFlags({ type = '', autocomplete = '', name = '', id = '', placeholder = '' } = {}) {
+  const ac = String(autocomplete || '').toLowerCase();
+  const isPassword = String(type || '').toLowerCase() === 'password' || ac.includes('password') || /password|비밀번호/i.test(name + id);
+  const isPayment = ac.includes('cc-') || ac.includes('card') || /card|cardnumber|카드번호|cvv|cvc|보안코드|expir|유효기간/i.test(name + id + placeholder);
+  return { isPassword, isPayment };
+}
+
 const AX_ROLES = new Set([
   'link', 'button', 'textbox', 'searchbox', 'heading', 'checkbox', 'radio',
   'combobox', 'menuitem', 'tab', 'listitem', 'switch', 'slider', 'option', 'spinbutton',
 ]);
+
+const VALUE_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton']);
 
 export function axStateString(node) {
   const props = node?.properties || [];
@@ -118,10 +127,8 @@ export function composeObservation(elements, axResult) {
     const match = matchObservationElement(pool, used, node, role, name);
     if (match?.ref) used.add(match.ref);
     let value = String(node.value?.value || '');
-    const isSensitive = match?.flags?.isPassword || match?.flags?.isPayment || match?.type === 'password' || role === 'password';
-    if (isSensitive && value) {
-      value = maskSensitiveText(value);
-    }
+    const sensitive = role === 'password' || (match ? Boolean(match.flags?.isPassword || match.flags?.isPayment || match.type === 'password') : VALUE_ROLES.has(role));
+    if (sensitive && value) value = maskSensitiveText(value);
     rows.push({
       ref: match?.ref,
       role,
@@ -166,7 +173,9 @@ export function composeObservation(elements, axResult) {
  * Returns script string to be injected via CDP Runtime.evaluate
  */
 export function getSnapshotScript() {
-  return `(${function inPageSnapshot() {
+  return `(function () {
+  const sensitiveFieldFlags = ${sensitiveFieldFlags.toString()};
+  return (${function inPageSnapshot() {
     function asText(str) {
       if (!str || typeof str !== 'string') return '';
       return str;
@@ -259,12 +268,10 @@ export function getSnapshotScript() {
       }
 
       const textAndAria = (text + ' ' + ariaLabel + ' ' + placeholder + ' ' + (el.title || '')).toLowerCase();
-      const autocomplete = (el.getAttribute('autocomplete') || '').toLowerCase();
       const label = (text + ' ' + ariaLabel).trim();
       const exactSubmit = /^(submit|제출|제출하기)$/i.test(label);
       const isSubmit = type === 'submit' || exactSubmit;
-      const isPassword = (type === 'password') || autocomplete.includes('password') || /password|비밀번호/i.test(name + id);
-      const isPayment = autocomplete.includes('cc-') || autocomplete.includes('card') || /card|cardnumber|카드번호|cvv|cvc|보안코드|expir|유효기간/i.test(name + id + placeholder);
+      const { isPassword, isPayment } = sensitiveFieldFlags({ type, autocomplete: el.getAttribute('autocomplete') || '', name, id, placeholder });
       if ((isPassword || isPayment) && text) {
         text = '(filled, ' + text.length + ' chars)';
       }
@@ -519,5 +526,6 @@ export function getSnapshotScript() {
       crossOriginFrames,
       timestamp: Date.now(),
     };
-  }})()`;
+  }})();
+})()`;
 }

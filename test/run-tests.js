@@ -2766,6 +2766,12 @@ async function testNamelessObservation() {
   );
   assert.strictEqual(linesOf(named).length, 1);
   assert.ok(named.lines.includes('[4]'));
+  const unmatchedValue = composeObservation(
+    [],
+    { nodes: [{ role: { value: 'textbox' }, name: { value: 'Card number' }, value: { value: '4111111111111111' }, properties: [] }] },
+  );
+  assert.ok(!unmatchedValue.lines.includes('4111111111111111'));
+  assert.ok(unmatchedValue.lines.includes('(filled, 16 chars)'));
   console.log('✓ A nameless control is observed once, with its ref.');
 }
 async function testNestedRefCleanup() {

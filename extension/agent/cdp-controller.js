@@ -3,7 +3,7 @@
  * The debugger stays attached for one agent run and is detached when the run
  * ends, stops, or errors. It is not attached while the agent is idle.
  */
-import { composeObservation, getSnapshotScript } from './dom-snapshot.js';
+import { composeObservation, getSnapshotScript, sensitiveFieldFlags } from './dom-snapshot.js';
 import { clampInt, formatSearchDetail, formatToolsDetail, sliceRead } from './page-tools.js';
 
 function sanitizeRef(ref) {
@@ -1549,14 +1549,25 @@ export class CdpController {
           const called = await this.sendCommand(target, 'Runtime.callFunctionOn', {
             objectId,
             functionDeclaration: `function(ref) {
-              try { this.setAttribute('data-agy-ref', String(ref)); } catch (e) {}
+              const existing = this.getAttribute('data-agy-ref');
+              if (existing) return { existing: true, ref: Number(existing) };
+              this.setAttribute('data-agy-ref', String(ref));
               const rect = this.getBoundingClientRect();
               const type = (this.getAttribute('type') || '').toLowerCase();
+              const flags = (${sensitiveFieldFlags.toString()})({
+                type,
+                autocomplete: this.getAttribute('autocomplete') || '',
+                name: this.getAttribute('name') || '',
+                id: this.id || '',
+                placeholder: this.getAttribute('placeholder') || '',
+              });
+              const raw = String(this.innerText || this.value || '').trim();
+              const sensitive = flags.isPassword || flags.isPayment;
               return {
                 ref: Number(ref),
                 tag: (this.tagName || '').toLowerCase(),
                 type,
-                text: String(this.innerText || this.value || '').trim().slice(0, 80),
+                text: sensitive ? (raw ? '(filled, ' + raw.length + ' chars)' : '') : raw.slice(0, 80),
                 ariaLabel: this.getAttribute('aria-label') || '',
                 href: this.getAttribute('href') || '',
                 name: this.getAttribute('name') || '',
@@ -1564,7 +1575,7 @@ export class CdpController {
                 placeholder: this.getAttribute('placeholder') || '',
                 inViewport: rect.bottom > 0 && rect.top < window.innerHeight && rect.right > 0 && rect.left < window.innerWidth,
                 rect: { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) },
-                flags: {},
+                flags: { isPassword: flags.isPassword, isPayment: flags.isPayment },
               };
             }`,
             arguments: [{ value: String(ref) }],
@@ -1573,14 +1584,22 @@ export class CdpController {
           try { await this.sendCommand(target, 'Runtime.releaseObject', { objectId }); } catch (_) {}
           const value = called?.result?.value;
           if (!value) return null;
+          if (value.existing) return { existing: true, ref: value.ref, backendDOMNodeId: node.backendDOMNodeId };
           value.role = node.role?.value || value.tag;
+          value.backendDOMNodeId = node.backendDOMNodeId;
           return value;
         } catch (_) {
           return null;
         }
       }));
       for (const item of described) {
-        if (item) elements.push(item);
+        if (!item) continue;
+        if (item.existing) {
+          const owner = elements.find((el) => el.ref === item.ref);
+          if (owner) owner.backendDOMNodeId = item.backendDOMNodeId;
+          continue;
+        }
+        elements.push(item);
       }
     }
   }
