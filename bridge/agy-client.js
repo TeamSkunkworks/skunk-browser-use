@@ -506,11 +506,11 @@ Allowed actions:
 - scroll { direction, amount, ref? } ref scrolls that element or the nearest scrollable parent
 - press_key { key, modifiers? } modifiers are ctrl, alt, shift, meta
 - hover { ref }
-- navigate { url }
+- navigate { url } url must be an absolute URL (e.g. https://...)
 - find { query }
 - list_tabs
 - switch_tab { tabId }
-- new_tab { url }
+- new_tab { url } url must be an absolute URL (e.g. https://...)
 - close_tab { tabId? } closes that tab, or the current tab when tabId is omitted
 - javascript { code } runs in the page. Put the value you need in a return statement. The code is the body of an async function.
 - read_console
