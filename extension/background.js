@@ -13,16 +13,56 @@ const scheduler = new SchedulerManager();
 const ALARM_NAME = 'agy-schedule-check';
 const dispatcher = createScheduledDispatcher();
 
+const activePanelTabs = new Set();
+
+async function initDefaultSidePanel() {
+  if (chrome.sidePanel?.setOptions) {
+    await chrome.sidePanel.setOptions({ enabled: false }).catch(() => {});
+  }
+}
+
+initDefaultSidePanel();
+
 if (chrome.runtime?.onConnect) {
   chrome.runtime.onConnect.addListener((port) => {
-    if (port.name === 'agy-sidepanel') {
+    if (port?.name?.startsWith('agy-sidepanel')) {
       dispatcher.addPanel(port);
+      const match = port.name.match(/^agy-sidepanel-(\d+)$/);
+      const tabId = match ? Number(match[1]) : null;
+      if (tabId) {
+        activePanelTabs.add(tabId);
+        port.onDisconnect.addListener(() => {
+          activePanelTabs.delete(tabId);
+        });
+      }
     }
   });
 }
-if (chrome.sidePanel?.setPanelBehavior) {
-  chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch((err) => {
-    console.warn('sidePanel.setPanelBehavior failed:', err.message);
+
+if (chrome.action?.onClicked) {
+  chrome.action.onClicked.addListener(async (tab) => {
+    if (!tab?.id) return;
+    const tabId = tab.id;
+    if (activePanelTabs.has(tabId)) {
+      await chrome.sidePanel.setOptions({ tabId, enabled: false }).catch(() => {});
+      activePanelTabs.delete(tabId);
+    } else {
+      await chrome.sidePanel.setOptions({
+        tabId,
+        path: `sidepanel.html?tabId=${tabId}`,
+        enabled: true,
+      }).catch(() => {});
+      await chrome.sidePanel.open({ tabId }).catch((err) => {
+        console.warn('sidePanel.open failed:', err.message);
+      });
+      activePanelTabs.add(tabId);
+    }
+  });
+}
+
+if (chrome.tabs?.onRemoved) {
+  chrome.tabs.onRemoved.addListener((tabId) => {
+    activePanelTabs.delete(tabId);
   });
 }
 
@@ -33,10 +73,16 @@ function ensureScheduleAlarm() {
 
 ensureScheduleAlarm();
 if (chrome.runtime?.onInstalled) {
-  chrome.runtime.onInstalled.addListener(() => ensureScheduleAlarm());
+  chrome.runtime.onInstalled.addListener(() => {
+    ensureScheduleAlarm();
+    initDefaultSidePanel();
+  });
 }
 if (chrome.runtime?.onStartup) {
-  chrome.runtime.onStartup.addListener(() => ensureScheduleAlarm());
+  chrome.runtime.onStartup.addListener(() => {
+    ensureScheduleAlarm();
+    initDefaultSidePanel();
+  });
 }
 if (chrome.alarms?.onAlarm) {
   chrome.alarms.onAlarm.addListener((alarm) => {
