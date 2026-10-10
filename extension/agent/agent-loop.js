@@ -94,6 +94,67 @@ export function describeRunResult(result) {
   return { ok: false, text: result?.reason || '작업이 중단되었습니다.' };
 }
 
+const ALLOWED_SCHEMES = new Set(['http:', 'https:', 'chrome:', 'about:']);
+
+function isLoopback(host) {
+  const h = host.toLowerCase().replace(/^\[|\]$/g, '');
+  return h === 'localhost' || h === '127.0.0.1' || h === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
+}
+
+function hasValidHost(hostname) {
+  if (!hostname) return false;
+  if (isLoopback(hostname)) return true;
+  if (/^(\d{1,3}\.){3}\d{1,3}$/.test(hostname)) {
+    const parts = hostname.split('.').map(Number);
+    return parts.every((p) => p >= 0 && p <= 255);
+  }
+  if (hostname.startsWith('[') && hostname.endsWith(']')) {
+    return true;
+  }
+  return hostname.includes('.') && !hostname.startsWith('.') && !hostname.endsWith('.') && !hostname.includes('..');
+}
+
+export function normalizeUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+
+  let target = trimmed;
+  if (target.startsWith('//')) {
+    if (target.startsWith('///')) return null;
+    const rawHost = target.slice(2);
+    const hostPart = rawHost.startsWith('[')
+      ? (rawHost.slice(0, rawHost.indexOf(']') + 1) || '')
+      : rawHost.split(/[:\/?#\\]/)[0];
+    if (!hostPart) return null;
+    target = (isLoopback(hostPart) ? 'http:' : 'https:') + target;
+  } else {
+    const schemeMatch = target.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):(.*)$/);
+    if (schemeMatch && !/^\d+(?:[\/?#]|$)/.test(schemeMatch[2])) {
+      if (!ALLOWED_SCHEMES.has(schemeMatch[1].toLowerCase() + ':')) return null;
+    } else {
+      if (/^[\\\/#?]/.test(target)) return null;
+
+      const hostPart = target.startsWith('[')
+        ? (target.slice(0, target.indexOf(']') + 1) || '')
+        : target.split(/[:\/?#\\]/)[0];
+      if (!hostPart) return null;
+
+      target = (isLoopback(hostPart) ? 'http://' : 'https://') + target;
+    }
+  }
+
+  try {
+    const parsed = new URL(target);
+    if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && !hasValidHost(parsed.hostname)) {
+      return null;
+    }
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
 export class AgentLoop {
   constructor({
     cdpController,
@@ -912,9 +973,12 @@ export class AgentLoop {
       }
 
       case 'new_tab': {
-        const dest = String(action.url || '');
-        if (!dest || typeof chrome === 'undefined' || !chrome.tabs?.create) {
+        const dest = normalizeUrl(action.url);
+        if (!dest) {
           return { ok: false, reason: 'bad_url' };
+        }
+        if (typeof chrome === 'undefined' || !chrome.tabs?.create) {
+          return { ok: false, reason: 'tabs_unavailable' };
         }
         const created = await chrome.tabs.create({ url: dest, active: true, openerTabId: tabId });
         this.targetTabId = created.id;
@@ -942,9 +1006,12 @@ export class AgentLoop {
         return this.cdpController.hover(tabId, { ref: action.ref, ...frame });
 
       case 'navigate': {
-        const dest = String(action.url || '');
+        const dest = normalizeUrl(action.url);
         if (!dest) {
           return { ok: false, reason: 'bad_url' };
+        }
+        if (typeof chrome === 'undefined' || !chrome.tabs?.update) {
+          return { ok: false, reason: 'tabs_unavailable' };
         }
         await chrome.tabs.update(tabId, { url: dest });
         return { ok: true };

@@ -14,7 +14,7 @@ import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../e
 import { maskSensitiveText, getSnapshotScript, formatObservationLine } from '../extension/agent/dom-snapshot.js';
 import { clampInt, sliceRead, textDigest, formatSearchDetail, formatToolsDetail } from '../extension/agent/page-tools.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
-import { AgentLoop, nextRepeatState, describeRunResult } from '../extension/agent/agent-loop.js';
+import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl } from '../extension/agent/agent-loop.js';
 import { BridgeClient } from '../extension/bridge-client.js';
 import { createSubmitGate } from '../extension/submit-gate.js';
 import { slashQuery } from '../extension/slash-query.js';
@@ -5672,6 +5672,109 @@ async function testAgentLoopBatchExecution() {
   console.log('✓ Batch execution runs in order within one step, halts on navigation, and stops on failure.');
 }
 
+function testNormalizeUrlUnit() {
+  console.log('\n[TEST] normalizeUrl prepends schemes, handles loopback, and rejects invalid URLs...');
+  assert.strictEqual(normalizeUrl('naver.com'), 'https://naver.com/');
+  assert.strictEqual(normalizeUrl('www.google.com/search?q=test'), 'https://www.google.com/search?q=test');
+  assert.strictEqual(normalizeUrl('localhost:3000'), 'http://localhost:3000/');
+  assert.strictEqual(normalizeUrl('localhost:3000/api'), 'http://localhost:3000/api');
+  assert.strictEqual(normalizeUrl('localhost'), 'http://localhost/');
+  assert.strictEqual(normalizeUrl('127.0.0.1:8080/path'), 'http://127.0.0.1:8080/path');
+  assert.strictEqual(normalizeUrl('127.0.0.1'), 'http://127.0.0.1/');
+  assert.strictEqual(normalizeUrl('[::1]:8080/test'), 'http://[::1]:8080/test');
+  assert.strictEqual(normalizeUrl('//example.com'), 'https://example.com/');
+  assert.strictEqual(normalizeUrl('//example.com/test?a=1'), 'https://example.com/test?a=1');
+  assert.strictEqual(normalizeUrl('//localhost:3000'), 'http://localhost:3000/');
+  assert.strictEqual(normalizeUrl('//127.0.0.1:8080'), 'http://127.0.0.1:8080/');
+  assert.strictEqual(normalizeUrl('//[::1]:8080'), 'http://[::1]:8080/');
+  assert.strictEqual(normalizeUrl('///example.com'), null);
+  assert.strictEqual(normalizeUrl('//'), null);
+  assert.strictEqual(normalizeUrl('https://[2001:db8::1]/'), 'https://[2001:db8::1]/');
+  assert.strictEqual(normalizeUrl('[2001:db8::1]'), 'https://[2001:db8::1]/');
+  assert.strictEqual(normalizeUrl('[2001:db8::1]:8080/test'), 'https://[2001:db8::1]:8080/test');
+  assert.strictEqual(normalizeUrl('//[2001:db8::1]:8080'), 'https://[2001:db8::1]:8080/');
+  assert.strictEqual(normalizeUrl('http://example.com'), 'http://example.com/');
+  assert.strictEqual(normalizeUrl('https://example.com'), 'https://example.com/');
+  assert.strictEqual(normalizeUrl('about:blank'), 'about:blank');
+  assert.strictEqual(normalizeUrl('chrome://settings'), 'chrome://settings');
+  assert.strictEqual(normalizeUrl('file:///path/to/file'), null);
+  assert.strictEqual(normalizeUrl('HTTP://example.com'), 'http://example.com/');
+  assert.strictEqual(normalizeUrl('HTTPS://naver.com/path'), 'https://naver.com/path');
+  assert.strictEqual(normalizeUrl('ABOUT:blank'), 'about:blank');
+  assert.strictEqual(normalizeUrl('CHROME://settings'), 'chrome://settings');
+  assert.strictEqual(normalizeUrl('  naver.com  '), 'https://naver.com/');
+  assert.strictEqual(normalizeUrl(' \n https://example.com \t '), 'https://example.com/');
+  assert.strictEqual(normalizeUrl('javascript:alert(1)'), null);
+  assert.strictEqual(normalizeUrl('JAVASCRIPT:alert(1)'), null);
+  assert.strictEqual(normalizeUrl('data:text/html,<h1>hi</h1>'), null);
+  assert.strictEqual(normalizeUrl('mailto:test@example.com'), null);
+  assert.strictEqual(normalizeUrl('ftp://example.com'), null);
+  assert.strictEqual(normalizeUrl('chrome-extension://someid/index.html'), null);
+  assert.strictEqual(normalizeUrl(''), null);
+  assert.strictEqual(normalizeUrl('   '), null);
+  assert.strictEqual(normalizeUrl(null), null);
+  assert.strictEqual(normalizeUrl(undefined), null);
+  assert.strictEqual(normalizeUrl('garbage non host'), null);
+  assert.strictEqual(normalizeUrl('not a url'), null);
+  assert.strictEqual(normalizeUrl('...'), null);
+  assert.strictEqual(normalizeUrl('/index.html'), null);
+  assert.strictEqual(normalizeUrl('/accounts.google.com/logout'), null);
+  assert.strictEqual(normalizeUrl('\\index.html'), null);
+  assert.strictEqual(normalizeUrl('?query=1'), null);
+  assert.strictEqual(normalizeUrl('#hash'), null);
+  console.log('✓ normalizeUrl validates and normalizes navigation targets.');
+}
+
+async function testAgentLoopNavigateNormalize() {
+  console.log('\n[TEST] AgentLoop navigate normalizes url and rejects javascript: scheme...');
+  const previousChrome = globalThis.chrome;
+  try {
+    const updatedCalls = [];
+    globalThis.chrome = {
+      tabs: {
+        update: async (tabId, updateProps) => {
+          updatedCalls.push({ tabId, ...updateProps });
+          return { id: tabId, ...updateProps };
+        },
+      },
+    };
+    const loop = new AgentLoop({ cdpController: {}, onStepLog() {}, onStatusChange() {} });
+    loop.targetTabId = 42;
+
+    const res1 = await loop.executeAction({ action: 'navigate', url: 'naver.com' }, null);
+    assert.strictEqual(res1.ok, true);
+    assert.strictEqual(updatedCalls.length, 1);
+    assert.strictEqual(updatedCalls[0].tabId, 42);
+    assert.strictEqual(updatedCalls[0].url, 'https://naver.com/');
+
+    const res2 = await loop.executeAction({ action: 'navigate', url: 'javascript:alert(1)' }, null);
+    assert.strictEqual(res2.ok, false);
+    assert.strictEqual(res2.reason, 'bad_url');
+    assert.strictEqual(updatedCalls.length, 1);
+
+    const createdCalls = [];
+    globalThis.chrome.tabs.create = async (props) => {
+      createdCalls.push(props);
+      return { id: 99, ...props };
+    };
+    loop.ensureDebugger = async () => {};
+    loop.ensureAgentTabGroup = async () => {};
+
+    const res3 = await loop.executeAction({ action: 'new_tab', url: 'naver.com' }, null);
+    assert.strictEqual(res3.ok, true);
+    assert.strictEqual(createdCalls.length, 1);
+    assert.strictEqual(createdCalls[0].url, 'https://naver.com/');
+
+    const res4 = await loop.executeAction({ action: 'new_tab', url: 'javascript:alert(1)' }, null);
+    assert.strictEqual(res4.ok, false);
+    assert.strictEqual(res4.reason, 'bad_url');
+    assert.strictEqual(createdCalls.length, 1);
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+  console.log('✓ AgentLoop navigate and new_tab normalize scheme-less URLs and reject unsafe schemes.');
+}
+
 async function runAll() {
   ensureMockAgy();
   console.log('========================================================');
@@ -5747,6 +5850,8 @@ async function runAll() {
   testPickDefaultModelUnit();
   await testLoopFailureCapAndScheduledCaps();
   await testAgentLoopBatchExecution();
+  testNormalizeUrlUnit();
+  await testAgentLoopNavigateNormalize();
 
   testExtractWsToken();
   testIsAllowedExtensionOrigin();
