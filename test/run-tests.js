@@ -8,13 +8,13 @@ import WebSocket from 'ws';
 
 import { startBridge, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins } from '../bridge/server.js';
 import { checkAgyStatus, extractAndValidateAction, buildObservation, buildSessionPreamble, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
-import { buildFocusAndSelectScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, summarizeAxTree, flattenFrameTree, networkIsQuiet, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor } from '../extension/agent/cdp-controller.js';
+import { buildFocusAndSelectScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
-import { maskSensitiveText, axStateString, getSnapshotScript, formatObservationLine, composeObservation } from '../extension/agent/dom-snapshot.js';
+import { maskSensitiveText, getSnapshotScript, formatObservationLine } from '../extension/agent/dom-snapshot.js';
 import { clampInt, sliceRead, textDigest, formatSearchDetail, formatToolsDetail } from '../extension/agent/page-tools.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
-import { AgentLoop, nextRepeatState, describeRunResult } from '../extension/agent/agent-loop.js';
+import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl } from '../extension/agent/agent-loop.js';
 import { BridgeClient } from '../extension/bridge-client.js';
 import { createSubmitGate } from '../extension/submit-gate.js';
 import { slashQuery } from '../extension/slash-query.js';
@@ -123,71 +123,6 @@ function testRedactNetUrl() {
   assert.strictEqual(redactNetUrl(''), '');
 
   console.log('✓ redactNetUrl keeps only origin and path and handles malformed/falsy inputs.');
-}
-
-function testAxStateString() {
-  console.log('\n[TEST] axStateString extracts state properties into comma-separated string...');
-  assert.strictEqual(axStateString(null), '');
-  assert.strictEqual(axStateString(undefined), '');
-  assert.strictEqual(axStateString({}), '');
-  assert.strictEqual(axStateString({ properties: [] }), '');
-  assert.strictEqual(axStateString({ properties: null }), '');
-
-  assert.strictEqual(
-    axStateString({
-      properties: [
-        { name: 'disabled', value: { value: true } },
-        { name: 'checked', value: { value: true } },
-      ],
-    }),
-    'disabled,checked'
-  );
-
-  assert.strictEqual(
-    axStateString({
-      properties: [
-        { name: 'expanded', value: { value: 'true' } },
-        { name: 'pressed', value: { value: 'true' } },
-      ],
-    }),
-    'expanded,pressed'
-  );
-
-  assert.strictEqual(
-    axStateString({
-      properties: [
-        { name: 'disabled', value: { value: false } },
-        { name: 'checked', value: { value: 'false' } },
-        { name: 'focused', value: { value: null } },
-        { name: 'pressed', value: { value: undefined } },
-        { name: 'selected', value: {} },
-      ],
-    }),
-    ''
-  );
-
-  assert.strictEqual(
-    axStateString({
-      properties: [
-        { name: 'roledescription', value: { value: true } },
-        { name: 'invalid', value: { value: 'true' } },
-      ],
-    }),
-    ''
-  );
-
-  assert.strictEqual(
-    axStateString({
-      properties: [
-        { name: 'selected', value: { value: true } },
-        { name: 'disabled', value: { value: true } },
-        { name: 'focused', value: { value: true } },
-      ],
-    }),
-    'disabled,focused,selected'
-  );
-
-  console.log('✓ axStateString correctly formats node state properties.');
 }
 
 async function testSensitiveDataMasking() {
@@ -354,6 +289,121 @@ async function testSensitiveDataMasking() {
   assert.strictEqual(searchFlags.inViewport, false, 'y=900 is below a 800px viewport');
   assert.ok(narrowSnap.overflowNote, 'below-fold elements must be called out');
 
+  const emailInput = {
+    nodeType: 1,
+    tagName: 'INPUT',
+    id: 'user',
+    name: 'user',
+    value: 'kim@example.com',
+    textContent: '',
+    title: '',
+    labels: [{ textContent: 'Email', innerText: 'Email' }],
+    hasAttribute: (attr) => attr === 'type',
+    getAttribute: (attr) => (attr === 'type' ? 'email' : null),
+    getBoundingClientRect: () => ({ x: 10, y: 20, width: 120, height: 24, top: 20, left: 10, bottom: 44, right: 130 }),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+  };
+  const passwordInput = {
+    nodeType: 1,
+    tagName: 'INPUT',
+    id: 'pw',
+    name: 'pw',
+    value: 'secret',
+    textContent: '',
+    title: '',
+    hasAttribute: (attr) => attr === 'type',
+    getAttribute: (attr) => (attr === 'type' ? 'password' : attr === 'aria-labelledby' ? 'pw-label' : null),
+    getBoundingClientRect: () => ({ x: 10, y: 50, width: 120, height: 24, top: 50, left: 10, bottom: 74, right: 130 }),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+  };
+  const imageInput = {
+    nodeType: 1,
+    tagName: 'INPUT',
+    id: '',
+    value: '',
+    textContent: '',
+    title: '',
+    hasAttribute: (attr) => attr === 'type' || attr === 'alt',
+    getAttribute: (attr) => (attr === 'type' ? 'image' : attr === 'alt' ? 'Search' : null),
+    getBoundingClientRect: () => ({ x: 10, y: 80, width: 24, height: 24, top: 80, left: 10, bottom: 104, right: 34 }),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+  };
+  const titledButton = {
+    nodeType: 1,
+    tagName: 'BUTTON',
+    id: '',
+    value: '',
+    textContent: '',
+    title: 'Close',
+    hasAttribute: () => false,
+    getAttribute: (attr) => (attr === 'title' ? 'Close' : null),
+    getBoundingClientRect: () => ({ x: 10, y: 110, width: 24, height: 24, top: 110, left: 10, bottom: 134, right: 34 }),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+  };
+  const agreed = {
+    nodeType: 1,
+    tagName: 'INPUT',
+    id: 'agree',
+    value: '',
+    textContent: '',
+    title: '',
+    disabled: true,
+    checked: true,
+    hasAttribute: (attr) => attr === 'type',
+    getAttribute: (attr) => (attr === 'type' ? 'checkbox' : null),
+    getBoundingClientRect: () => ({ x: 10, y: 140, width: 16, height: 16, top: 140, left: 10, bottom: 156, right: 26 }),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+  };
+  const namedElements = [emailInput, passwordInput, imageInput, titledButton, agreed];
+  const namedDoc = {
+    title: 'Form',
+    activeElement: emailInput,
+    body: { innerText: 'Form body', textContent: 'Form body' },
+    getElementById: (id) => (id === 'pw-label' ? { textContent: 'Password', innerText: 'Password' } : null),
+    querySelectorAll: (sel) => (String(sel).includes('data-agy-ref') || String(sel) === 'iframe' ? [] : namedElements),
+    querySelector: (sel) => (sel === 'input[type="password"]' ? passwordInput : null),
+  };
+  const namedWindow = {
+    location: { href: 'https://example.com/form', pathname: '/form', search: '' },
+    innerHeight: 800,
+    innerWidth: 1280,
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+  };
+  const namedSnap = evalTabFn(namedWindow, namedDoc);
+  const namedById = Object.fromEntries(namedSnap.interactiveElements.map((el) => [el.id || el.ariaLabel || el.type, el]));
+  assert.strictEqual(namedById.user.ariaLabel, 'Email');
+  assert.strictEqual(namedById.user.role, 'textbox');
+  assert.strictEqual(namedById.user.value, 'kim@example.com');
+  assert.ok(namedById.user.state.includes('focused'));
+  assert.strictEqual(namedById.pw.ariaLabel, 'Password');
+  assert.strictEqual(namedById.pw.text, '(filled, 6 chars)');
+  assert.strictEqual(namedById.pw.value, '(filled, 6 chars)');
+  const passwordLine = formatObservationLine(namedById.pw);
+  assert.ok(passwordLine.includes('textbox "Password"'));
+  assert.ok(passwordLine.includes('value="(filled, 6 chars)"'));
+  assert.ok(!passwordLine.includes('secret'));
+  assert.strictEqual(namedById.Search.ariaLabel, 'Search');
+  assert.strictEqual(namedById.Search.role, 'button');
+  assert.strictEqual(namedById.Close.ariaLabel, 'Close');
+  assert.strictEqual(namedById.agree.state, 'disabled,checked');
+  assert.strictEqual(namedById.agree.role, 'checkbox');
+
+
 
   // Verify all injected CDP evaluate scripts parse as valid JavaScript with zero SyntaxErrors
   assert.doesNotThrow(() => new Function(buildFocusAndSelectScript(1)), 'buildFocusAndSelectScript must compile');
@@ -427,17 +477,6 @@ async function testSensitiveDataMasking() {
   assert.deepStrictEqual(flattenFrameTree({ frame: { id: 'root' }, childFrames: [{ frame: { id: 'child' } }] }).map((frame) => frame.id), ['root', 'child']);
   assert.strictEqual(networkIsQuiet({ inflight: 0, lastEventAt: 1000, now: 1300, quietMs: 200 }), true);
   assert.strictEqual(networkIsQuiet({ inflight: 1, lastEventAt: 1000, now: 1300, quietMs: 200 }), false);
-  const axText = summarizeAxTree({
-    nodes: [
-      { role: { value: 'button' }, name: { value: 'Go' } },
-      { ignored: true, role: { value: 'link' }, name: { value: 'Skip' } },
-      { role: { value: 'generic' }, name: { value: 'noise' } },
-    ],
-  });
-  assert.ok(axText.includes('button "Go"'));
-  assert.ok(!axText.includes('Skip'));
-  assert.ok(!axText.includes('noise'));
-
   // Verify code injection hardening on script builders
   assert.throws(() => buildResolveAndClickScript('1"]+alert(1)+["', 'button', 'x'), /Invalid element ref/);
   assert.throws(() => buildResolveAndClickScript('abc', 'button', 'x'), /Invalid element ref/);
@@ -603,7 +642,7 @@ async function testMonthlyScheduleRules() {
   }, saveDate);
 
   const shortcuts = await scheduler.getShortcuts();
-  assert.strictEqual(shortcuts[0].schedule.lastRunKey, undefined);
+  assert.strictEqual(shortcuts[0].schedule.lastRunKey, '2026-09');
 
   const sameDayLater = new Date(2026, 9, 6, 16, 0, 0);
   const dueSameDay = await scheduler.checkDueSchedules(sameDayLater);
@@ -657,7 +696,7 @@ async function testMonthlyScheduleRules() {
   }, febSaveDate);
 
   const febShortcuts = await scheduler.getShortcuts();
-  assert.strictEqual(febShortcuts[0].schedule.lastRunKey, undefined);
+  assert.strictEqual(febShortcuts[0].schedule.lastRunKey, '2026-01');
 
   const feb27 = new Date(2026, 1, 27, 9, 0, 0);
   const dueFeb27 = await scheduler.checkDueSchedules(feb27);
@@ -672,7 +711,8 @@ async function testMonthlyScheduleRules() {
   assert.strictEqual(dueFeb28After.some((s) => s.id === 'sc_monthly_31'), false);
 
   const aprShortcuts = await scheduler.getShortcuts();
-  aprShortcuts[0].schedule.lastRunKey = undefined;
+  aprShortcuts[0].schedule.lastRunKey = '2026-03';
+  aprShortcuts[0].schedule.lastRunTimestamp = new Date(2026, 2, 31, 9, 0, 0).getTime();
   await globalThis.chrome.storage.local.set({ savedShortcuts: aprShortcuts });
 
   const apr29 = new Date(2026, 3, 29, 9, 0, 0);
@@ -684,7 +724,8 @@ async function testMonthlyScheduleRules() {
   assert.strictEqual(dueApr30.some((s) => s.id === 'sc_monthly_31'), true);
 
   const leapShortcuts = await scheduler.getShortcuts();
-  leapShortcuts[0].schedule.lastRunKey = undefined;
+  leapShortcuts[0].schedule.lastRunKey = '2024-01';
+  leapShortcuts[0].schedule.lastRunTimestamp = new Date(2024, 0, 31, 9, 0, 0).getTime();
   await globalThis.chrome.storage.local.set({ savedShortcuts: leapShortcuts });
 
   const leapFeb28 = new Date(2024, 1, 28, 9, 0, 0);
@@ -772,7 +813,7 @@ async function testWeeklyScheduleRules() {
   }, saveDateTuesday);
 
   const shortcuts = await scheduler.getShortcuts();
-  assert.strictEqual(shortcuts[0].schedule.lastRunKey, undefined);
+  assert.strictEqual(shortcuts[0].schedule.lastRunKey, '2026-10-02');
 
   // Check on Thursday (2026-10-08): should NOT be due
   const thursdayDate = new Date(2026, 9, 8, 10, 0, 0);
@@ -842,6 +883,228 @@ async function testWeeklyScheduleRules() {
   assert.strictEqual(dueMonthlyMissed.some((s) => s.id === 'sc_monthly_missed'), true, 'Missed monthly run must catch up later in the same month');
 
   console.log('✓ Weekly schedule target remaining rules verified.');
+}
+
+async function testMissedSchedulePeriodChangeCatchUp() {
+  console.log('\n[TEST] Missed schedule period change catch-up rules (#188)...');
+  const prevStorage = globalThis.chrome.storage.local;
+  const store = {};
+  globalThis.chrome.storage.local = {
+    async get(keys) {
+      const res = {};
+      for (const k of [].concat(keys)) {
+        if (k in store) res[k] = structuredClone(store[k]);
+      }
+      return res;
+    },
+    async set(items) {
+      for (const [k, v] of Object.entries(items)) store[k] = structuredClone(v);
+    },
+    clear() {
+      for (const k of Object.keys(store)) delete store[k];
+    },
+  };
+
+  try {
+    const scheduler = new SchedulerManager();
+
+    const runOct8 = new Date(2026, 9, 8, 23, 0, 0);
+    await scheduler.saveShortcut({
+      id: 'sc_daily_repro',
+      command: '/daily_repro',
+      schedule: { enabled: true, type: 'daily', time: '23:00' },
+    }, runOct8);
+    await scheduler.markExecuted('sc_daily_repro', runOct8);
+
+    const openOct10Morning = new Date(2026, 9, 10, 8, 0, 0);
+    const dueDailyRepro = await scheduler.checkDueSchedules(openOct10Morning);
+    assert.strictEqual(dueDailyRepro.some((s) => s.id === 'sc_daily_repro'), true);
+    await scheduler.markExecuted('sc_daily_repro', openOct10Morning);
+    const dueDailyAfterMark = await scheduler.checkDueSchedules(openOct10Morning);
+    assert.strictEqual(dueDailyAfterMark.some((s) => s.id === 'sc_daily_repro'), false);
+    const dueDailyNoon = await scheduler.checkDueSchedules(new Date(2026, 9, 10, 12, 0, 0));
+    assert.strictEqual(dueDailyNoon.some((s) => s.id === 'sc_daily_repro'), false);
+    const dueDailyNight = await scheduler.checkDueSchedules(new Date(2026, 9, 10, 23, 0, 0));
+    assert.strictEqual(dueDailyNight.some((s) => s.id === 'sc_daily_repro'), true);
+    await scheduler.markExecuted('sc_daily_repro', new Date(2026, 9, 10, 23, 0, 0));
+    assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 10, 23, 5, 0))).some((s) => s.id === 'sc_daily_repro'), false);
+
+    const runSatOct3 = new Date(2026, 9, 3, 22, 0, 0);
+    await scheduler.saveShortcut({
+      id: 'sc_weekly_repro',
+      command: '/weekly_repro',
+      schedule: { enabled: true, type: 'weekly', dayOfWeek: 6, time: '22:00' },
+    }, runSatOct3);
+    await scheduler.markExecuted('sc_weekly_repro', runSatOct3);
+
+    const openSunOct11 = new Date(2026, 9, 11, 9, 0, 0);
+    const dueWeeklyRepro = await scheduler.checkDueSchedules(openSunOct11);
+    assert.strictEqual(dueWeeklyRepro.some((s) => s.id === 'sc_weekly_repro'), true);
+    await scheduler.markExecuted('sc_weekly_repro', openSunOct11);
+    assert.strictEqual((await scheduler.checkDueSchedules(openSunOct11)).some((s) => s.id === 'sc_weekly_repro'), false);
+    assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 17, 21, 59, 0))).some((s) => s.id === 'sc_weekly_repro'), false);
+    assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 17, 22, 0, 0))).some((s) => s.id === 'sc_weekly_repro'), true);
+
+    const runAug31 = new Date(2026, 7, 31, 21, 0, 0);
+    await scheduler.saveShortcut({
+      id: 'sc_monthly_repro',
+      command: '/monthly_repro',
+      schedule: { enabled: true, type: 'monthly', dayOfMonth: 31, time: '21:00' },
+    }, runAug31);
+    await scheduler.markExecuted('sc_monthly_repro', runAug31);
+
+    const openOct1 = new Date(2026, 9, 1, 9, 0, 0);
+    const dueMonthlyRepro = await scheduler.checkDueSchedules(openOct1);
+    assert.strictEqual(dueMonthlyRepro.some((s) => s.id === 'sc_monthly_repro'), true);
+    await scheduler.markExecuted('sc_monthly_repro', openOct1);
+    assert.strictEqual((await scheduler.checkDueSchedules(openOct1)).some((s) => s.id === 'sc_monthly_repro'), false);
+    assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 31, 20, 59, 0))).some((s) => s.id === 'sc_monthly_repro'), false);
+    assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 31, 21, 0, 0))).some((s) => s.id === 'sc_monthly_repro'), true);
+
+    const runMonOct5 = new Date(2026, 9, 5, 9, 0, 0);
+    await scheduler.saveShortcut({
+      id: 'sc_weekly_inweek',
+      command: '/weekly_inweek',
+      schedule: { enabled: true, type: 'weekly', dayOfWeek: 1, time: '09:00' },
+    }, runMonOct5);
+    await scheduler.markExecuted('sc_weekly_inweek', runMonOct5);
+
+    const openWedOct14 = new Date(2026, 9, 14, 9, 0, 0);
+    const dueWeeklyInWeek = await scheduler.checkDueSchedules(openWedOct14);
+    assert.strictEqual(dueWeeklyInWeek.some((s) => s.id === 'sc_weekly_inweek'), true);
+    await scheduler.markExecuted('sc_weekly_inweek', openWedOct14);
+    assert.strictEqual((await scheduler.checkDueSchedules(openWedOct14)).some((s) => s.id === 'sc_weekly_inweek'), false);
+    assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 19, 8, 59, 0))).some((s) => s.id === 'sc_weekly_inweek'), false);
+    assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 19, 9, 0, 0))).some((s) => s.id === 'sc_weekly_inweek'), true);
+
+    const runOct8Midnight = new Date(2026, 9, 8, 23, 30, 0);
+    await scheduler.saveShortcut({
+      id: 'sc_midnight',
+      command: '/midnight',
+      schedule: { enabled: true, type: 'daily', time: '23:30' },
+    }, runOct8Midnight);
+    await scheduler.markExecuted('sc_midnight', runOct8Midnight);
+
+    const openJustAfterMidnight = new Date(2026, 9, 10, 0, 5, 0);
+    const dueMidnight = await scheduler.checkDueSchedules(openJustAfterMidnight);
+    assert.strictEqual(dueMidnight.some((s) => s.id === 'sc_midnight'), true);
+    await scheduler.markExecuted('sc_midnight', openJustAfterMidnight);
+    assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 10, 1, 0, 0))).some((s) => s.id === 'sc_midnight'), false);
+    assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 10, 23, 29, 0))).some((s) => s.id === 'sc_midnight'), false);
+    assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 10, 23, 30, 0))).some((s) => s.id === 'sc_midnight'), true);
+
+    const runSatBoundary = new Date(2026, 9, 3, 22, 0, 0);
+    await scheduler.saveShortcut({
+      id: 'sc_sun_boundary',
+      command: '/sun_boundary',
+      schedule: { enabled: true, type: 'weekly', dayOfWeek: 6, time: '22:00' },
+    }, runSatBoundary);
+    await scheduler.markExecuted('sc_sun_boundary', runSatBoundary);
+
+    const openSunMidnight = new Date(2026, 9, 11, 0, 0, 0);
+    const dueSunMidnight = await scheduler.checkDueSchedules(openSunMidnight);
+    assert.strictEqual(dueSunMidnight.some((s) => s.id === 'sc_sun_boundary'), true);
+
+    const runSun00 = new Date(2026, 9, 4, 0, 0, 0);
+    await scheduler.saveShortcut({
+      id: 'sc_sun00',
+      command: '/sun00',
+      schedule: { enabled: true, type: 'weekly', dayOfWeek: 0, time: '00:00' },
+    }, runSun00);
+    await scheduler.markExecuted('sc_sun00', runSun00);
+
+    assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 10, 23, 59, 0))).some((s) => s.id === 'sc_sun00'), false);
+    assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 11, 0, 0, 0))).some((s) => s.id === 'sc_sun00'), true);
+
+    const runJan31 = new Date(2026, 0, 31, 9, 0, 0);
+    await scheduler.saveShortcut({
+      id: 'sc_feb_catchup',
+      command: '/feb_catchup',
+      schedule: { enabled: true, type: 'monthly', dayOfMonth: 31, time: '09:00' },
+    }, runJan31);
+    await scheduler.markExecuted('sc_feb_catchup', runJan31);
+
+    const openMar1 = new Date(2026, 2, 1, 9, 0, 0);
+    const dueMar1 = await scheduler.checkDueSchedules(openMar1);
+    assert.strictEqual(dueMar1.some((s) => s.id === 'sc_feb_catchup'), true);
+    await scheduler.markExecuted('sc_feb_catchup', openMar1);
+    assert.strictEqual((await scheduler.checkDueSchedules(openMar1)).some((s) => s.id === 'sc_feb_catchup'), false);
+    assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 2, 31, 9, 0, 0))).some((s) => s.id === 'sc_feb_catchup'), true);
+
+    const runSep1 = new Date(2026, 8, 1, 9, 0, 0);
+    await scheduler.saveShortcut({
+      id: 'sc_month_first',
+      command: '/month_first',
+      schedule: { enabled: true, type: 'monthly', dayOfMonth: 1, time: '09:00' },
+    }, runSep1);
+    await scheduler.markExecuted('sc_month_first', runSep1);
+
+    const openOct1Before = new Date(2026, 9, 1, 8, 30, 0);
+    assert.strictEqual((await scheduler.checkDueSchedules(openOct1Before)).some((s) => s.id === 'sc_month_first'), false);
+    const openOct1At = new Date(2026, 9, 1, 9, 0, 0);
+    assert.strictEqual((await scheduler.checkDueSchedules(openOct1At)).some((s) => s.id === 'sc_month_first'), true);
+
+    const runOct5Multi = new Date(2026, 9, 5, 23, 0, 0);
+    await scheduler.saveShortcut({
+      id: 'sc_multi_missed',
+      command: '/multi_missed',
+      schedule: { enabled: true, type: 'daily', time: '23:00' },
+    }, runOct5Multi);
+    await scheduler.markExecuted('sc_multi_missed', runOct5Multi);
+
+    const openOct10Multi = new Date(2026, 9, 10, 8, 0, 0);
+    const dueMultiList = await scheduler.checkDueSchedules(openOct10Multi);
+    const multiMatches = dueMultiList.filter((s) => s.id === 'sc_multi_missed');
+    assert.strictEqual(multiMatches.length, 1);
+    await scheduler.markExecuted('sc_multi_missed', openOct10Multi);
+    assert.strictEqual((await scheduler.checkDueSchedules(openOct10Multi)).some((s) => s.id === 'sc_multi_missed'), false);
+    assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 10, 12, 0, 0))).some((s) => s.id === 'sc_multi_missed'), false);
+    assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 10, 23, 0, 0))).some((s) => s.id === 'sc_multi_missed'), true);
+
+    const runOct10Catchup = new Date(2026, 9, 10, 8, 0, 0);
+    await scheduler.saveShortcut({
+      id: 'sc_not_yet_reached',
+      command: '/not_yet_reached',
+      schedule: {
+        enabled: true,
+        type: 'daily',
+        time: '23:00',
+        lastRunKey: '2026-10-09',
+        lastRunTimestamp: runOct10Catchup.getTime(),
+      },
+    }, new Date(2026, 9, 9, 23, 0, 0));
+
+    const checkOct10Noon = new Date(2026, 9, 10, 12, 0, 0);
+    const dueNotYet = await scheduler.checkDueSchedules(checkOct10Noon);
+    assert.strictEqual(dueNotYet.some((s) => s.id === 'sc_not_yet_reached'), false);
+
+    const saveSunAfterSat = new Date(2026, 9, 11, 9, 0, 0);
+    await scheduler.saveShortcut({
+      id: 'sc_new_sunday_save',
+      command: '/sunday_save',
+      schedule: { enabled: true, type: 'weekly', dayOfWeek: 6, time: '22:00' },
+    }, saveSunAfterSat);
+    assert.strictEqual((await scheduler.checkDueSchedules(saveSunAfterSat)).some((s) => s.id === 'sc_new_sunday_save'), false);
+
+    const saveAfternoonDaily = new Date(2026, 9, 8, 14, 0, 0);
+    await scheduler.saveShortcut({
+      id: 'sc_new_afternoon_save',
+      command: '/afternoon_save',
+      schedule: { enabled: true, type: 'daily', time: '09:00' },
+    }, saveAfternoonDaily);
+    assert.strictEqual((await scheduler.checkDueSchedules(saveAfternoonDaily)).some((s) => s.id === 'sc_new_afternoon_save'), false);
+
+    const saveAfterMonthly = new Date(2026, 9, 16, 10, 0, 0);
+    await scheduler.saveShortcut({
+      id: 'sc_new_monthly_save',
+      command: '/monthly_save',
+      schedule: { enabled: true, type: 'monthly', dayOfMonth: 15, time: '09:00' },
+    }, saveAfterMonthly);
+    assert.strictEqual((await scheduler.checkDueSchedules(saveAfterMonthly)).some((s) => s.id === 'sc_new_monthly_save'), false);
+  } finally {
+    globalThis.chrome.storage.local = prevStorage;
+  }
+  console.log('✓ Missed schedule period change catch-up rules verified.');
 }
 
 
@@ -1145,14 +1408,13 @@ async function testDebuggerSession() {
               url: 'https://example.com',
               title: 'Example',
               visibleText: 'Hello',
-              interactiveElements: [],
+              interactiveElements: [
+                { ref: 2, tag: 'a', role: 'link', text: 'Footer', inViewport: false },
+                { ref: 1, tag: 'button', role: 'button', text: 'Go', inViewport: true },
+              ],
             },
           },
         });
-        return;
-      }
-      if (method === 'Accessibility.getFullAXTree') {
-        cb({ nodes: [{ role: { value: 'button' }, name: { value: 'Go' } }] });
         return;
       }
       if (method === 'Page.captureScreenshot') {
@@ -1168,8 +1430,15 @@ async function testDebuggerSession() {
   await cdp.beginSession(7);
   const snap = await cdp.takeSnapshot(7);
   assert.strictEqual(snap.visibleText, 'Hello');
-  assert.ok(snap.axSummary.includes('button "Go"'));
-  assert.strictEqual(snap.screenshot, 'abc');
+  assert.ok(snap.axSummary.includes('[1] button "Go"'));
+  assert.strictEqual(snap.axSummary.split('\n')[0], '[1] button "Go"', 'Visible elements are listed before below-fold ones');
+  assert.strictEqual(snap.screenshot, '');
+  assert.ok(Number.isFinite(snap.snapshotMs));
+  assert.ok(!calls.some((call) => call[1] === 'Accessibility.getFullAXTree'), 'Snapshot must not fetch the full AX tree');
+  assert.ok(!calls.some((call) => call[1] === 'Page.captureScreenshot'), 'Snapshot must not wait for a screenshot');
+  const shot = await cdp.capturePanelShot(7);
+  assert.strictEqual(shot, 'abc');
+  assert.ok(calls.some((call) => call[1] === 'Page.captureScreenshot'));
   const hit = await cdp.click(7, { ref: 1, role: 'button', name: 'Go' });
   assert.strictEqual(hit.ok, false, 'A stale coordinate must not be clicked when the ref is gone');
   await cdp.endSession();
@@ -2009,17 +2278,6 @@ async function testPageReading() {
 
   const line = formatObservationLine({ ref: 4, role: 'button', text: 'Delete', region: 'navigation "Primary"' });
   assert.ok(line.includes('region=navigation "Primary"'));
-  const composed = composeObservation(
-    [{ ref: 4, text: 'Delete', region: 'main', inViewport: true }],
-    { nodes: [{ role: { value: 'button' }, name: { value: 'Delete' }, properties: [] }] },
-  );
-  assert.ok(composed.lines.includes('region=main'));
-  const maskedObs = composeObservation(
-    [{ ref: 10, text: 'Password', type: 'password', flags: { isPassword: true }, inViewport: true }],
-    { nodes: [{ role: { value: 'textbox' }, name: { value: 'Password' }, value: { value: 'secretpass12' }, properties: [] }] },
-  );
-  assert.ok(maskedObs.lines.includes('value="(filled, 12 chars)"'), 'Password value in observation is masked');
-
   const form = {
     getAttribute: (attr) => (attr === 'action' ? '/search' : attr === 'method' ? 'get' : null),
   };
@@ -2560,6 +2818,8 @@ function testFormatObservationLine() {
 
   assert.strictEqual(formatObservationLine({ role: 'button', text: 'Footer', inViewport: false }), 'button "Footer" (below-fold)');
   assert.strictEqual(formatObservationLine({ role: 'button', text: 'Header', inViewport: true }), 'button "Header"');
+  assert.strictEqual(formatObservationLine({ ref: 7, role: 'button', type: 'file', text: 'Choose file' }), '[7] button "Choose file" file-input');
+  assert.strictEqual(formatObservationLine({ ref: 8, role: 'button', type: 'button', text: 'Go' }), '[8] button "Go"');
 
   const fullItem = {
     ref: 42,
@@ -2626,87 +2886,6 @@ function testFindPrefersInnerRef() {
   console.log('✓ find selects the innermost ref-bearing element.');
 }
 
-
-async function testNamelessObservation() {
-  console.log('\n[TEST] Nameless inputs appear once with a ref...');
-  const linesOf = (composed) => composed.lines.split('\n').filter(Boolean);
-  const nameless = composeObservation(
-    [
-      { ref: 2, tag: 'input', type: 'text', text: '', ariaLabel: '', placeholder: '', inViewport: true },
-      { ref: 3, tag: 'button', role: 'button', text: '', ariaLabel: '', inViewport: true },
-    ],
-    {
-      nodes: [
-        { role: { value: 'textbox' }, name: { value: '' }, properties: [] },
-        { role: { value: 'button' }, name: { value: '' }, properties: [] },
-      ],
-    },
-  );
-  const namelessLines = linesOf(nameless);
-  assert.strictEqual(namelessLines.filter((line) => line.includes('textbox')).length, 1);
-  assert.ok(namelessLines.some((line) => line.startsWith('[2] textbox')));
-  assert.strictEqual(namelessLines.filter((line) => line.includes('[3]')).length, 1);
-  assert.ok(!namelessLines.some((line) => line.startsWith('textbox')));
-
-  const ordered = composeObservation(
-    [
-      { ref: 1, tag: 'input', type: 'text', text: '', inViewport: true },
-      { ref: 4, tag: 'textarea', text: '', inViewport: true },
-    ],
-    {
-      nodes: [
-        { role: { value: 'textbox' }, name: { value: '' } },
-        { role: { value: 'textbox' }, name: { value: '' } },
-      ],
-    },
-  );
-  const orderedLines = linesOf(ordered);
-  assert.strictEqual(orderedLines.length, 2);
-  assert.ok(orderedLines[0].startsWith('[1]'));
-  assert.ok(orderedLines[1].startsWith('[4]'));
-
-  const search = composeObservation(
-    [
-      { ref: 1, tag: 'input', type: 'text', text: '', inViewport: true },
-      { ref: 2, tag: 'input', type: 'search', text: '', inViewport: true },
-    ],
-    {
-      nodes: [
-        { role: { value: 'searchbox' }, name: { value: '' } },
-        { role: { value: 'textbox' }, name: { value: '' } },
-      ],
-    },
-  );
-  const searchLines = linesOf(search);
-  assert.strictEqual(searchLines.length, 2);
-  assert.ok(searchLines.some((line) => line.startsWith('[2] searchbox')));
-  assert.ok(searchLines.some((line) => line.startsWith('[1] textbox')));
-
-  const byNode = composeObservation(
-    [
-      { ref: 1, tag: 'input', type: 'text', text: '', backendDOMNodeId: 10, inViewport: true },
-      { ref: 2, tag: 'input', type: 'text', text: '', backendDOMNodeId: 20, inViewport: true },
-    ],
-    {
-      nodes: [
-        { role: { value: 'textbox' }, name: { value: '' }, backendDOMNodeId: 20 },
-        { role: { value: 'textbox' }, name: { value: '' }, backendDOMNodeId: 10 },
-      ],
-    },
-  );
-  const nodeLines = linesOf(byNode);
-  assert.strictEqual(nodeLines.length, 2);
-  assert.ok(nodeLines[0].startsWith('[2]'));
-  assert.ok(nodeLines[1].startsWith('[1]'));
-
-  const named = composeObservation(
-    [{ ref: 4, tag: 'button', role: 'button', text: 'Delete', region: 'main', inViewport: true }],
-    { nodes: [{ role: { value: 'button' }, name: { value: 'Delete' }, properties: [] }] },
-  );
-  assert.strictEqual(linesOf(named).length, 1);
-  assert.ok(named.lines.includes('[4]'));
-  console.log('✓ A nameless control is observed once, with its ref.');
-}
 async function testNestedRefCleanup() {
   console.log('\n[TEST] Shadow and iframe refs are cleared before reassignment...');
   function tracked(tag, attrs = {}) {
@@ -2808,6 +2987,182 @@ async function testNestedRefCleanup() {
   assert.strictEqual(max, 15);
   console.log('✓ One ref points at the current snapshot element, including shadow and iframe.');
 }
+function testShadowAndFileControls() {
+  console.log('\n[TEST] File inputs are buttons; shadow labels and focus resolve inside the shadow root...');
+  const rectAt = (y) => ({ x: 10, y, width: 120, height: 24, top: y, left: 10, bottom: y + 24, right: 130 });
+  const shadowLabel = { nodeType: 1, tagName: 'SPAN', innerText: 'Shadow Name', textContent: 'Shadow Name' };
+  const shadowRoot = {
+    activeElement: null,
+    getElementById: (id) => (id === 'shadow-label' ? shadowLabel : null),
+  };
+  const shadowAttrs = { type: 'text', 'aria-labelledby': 'shadow-label' };
+  const shadowField = {
+    nodeType: 1,
+    tagName: 'INPUT',
+    id: 'shadow-field',
+    value: '',
+    textContent: '',
+    title: '',
+    hasAttribute: () => false,
+    getAttribute: (attr) => shadowAttrs[attr] || null,
+    getRootNode: () => shadowRoot,
+    getBoundingClientRect: () => rectAt(40),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+  };
+  shadowRoot.activeElement = shadowField;
+  const fileInput = {
+    nodeType: 1,
+    tagName: 'INPUT',
+    id: 'upload',
+    value: '',
+    textContent: '',
+    title: '',
+    hasAttribute: () => false,
+    getAttribute: (attr) => (attr === 'type' ? 'file' : null),
+    getBoundingClientRect: () => rectAt(10),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+  };
+  const doc = {
+    title: 'Shadow',
+    activeElement: { shadowRoot },
+    body: { innerText: 'Shadow body', textContent: 'Shadow body' },
+    getElementById: () => null,
+    querySelectorAll: (sel) => (String(sel).includes('data-agy-ref') || String(sel) === 'iframe' ? [] : [fileInput, shadowField]),
+    querySelector: () => null,
+  };
+  const win = {
+    location: { href: 'https://example.com/shadow', pathname: '/shadow', search: '' },
+    innerHeight: 800,
+    innerWidth: 1280,
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+  };
+  const snap = new Function('window', 'document', `return ${getSnapshotScript()}`)(win, doc);
+  const byId = Object.fromEntries(snap.interactiveElements.map((el) => [el.id, el]));
+  assert.strictEqual(byId.upload.role, 'button', 'a file input is announced as a button');
+  assert.strictEqual(byId.upload.flags.isFile, true);
+  assert.ok(formatObservationLine(byId.upload).includes('file-input'), 'the observation line marks file inputs');
+  assert.strictEqual(byId['shadow-field'].ariaLabel, 'Shadow Name', 'aria-labelledby resolves inside the shadow root');
+  assert.ok(byId['shadow-field'].state.includes('focused'), 'focus inside a shadow root is reported');
+  assert.ok(!byId.upload.state.includes('focused'));
+  console.log('✓ File inputs, shadow-root labels, and shadow focus verified.');
+}
+
+function testFrameFocusAndSelectRoles() {
+  console.log('\n[TEST] Focus inside a same-origin iframe and multi-select listbox roles...');
+  const frameControl = (id, tagName, y, attrs = {}, props = {}) => ({
+    nodeType: 1,
+    tagName,
+    id,
+    value: '',
+    textContent: '',
+    title: '',
+    hasAttribute: () => false,
+    getAttribute: (attr) => (attr in attrs ? attrs[attr] : null),
+    getBoundingClientRect: () => ({ x: 10, y, width: 120, height: 24, top: y, left: 10, bottom: y + 24, right: 130 }),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+    ...props,
+  });
+  const frameLabel = {
+    nodeType: 1,
+    tagName: 'LABEL',
+    id: 'field-lbl',
+    innerText: 'Frame Field Label',
+    textContent: 'Frame Field Label',
+  };
+  const frameField = frameControl('frame-field', 'INPUT', 40, { type: 'text', 'aria-labelledby': 'field-lbl' });
+  const frameSelect = frameControl('frame-plain', 'SELECT', 80, {}, { options: [{ label: 'One', value: '1' }] });
+  const frameMulti = frameControl('frame-multi', 'SELECT', 120, {}, { multiple: true, options: [{ label: 'Red', value: 'r' }] });
+  const frameSized = frameControl('frame-sized', 'SELECT', 160, {}, { size: 4, options: [{ label: 'A', value: 'a' }] });
+  const frameControls = [frameField, frameSelect, frameMulti, frameSized];
+  const frameDoc = {
+    title: 'Frame',
+    activeElement: frameField,
+    body: { innerText: 'Frame body', textContent: 'Frame body' },
+    getElementById: (id) => (id === 'field-lbl' ? frameLabel : null),
+    querySelectorAll: (sel) => (String(sel) === 'iframe' || String(sel).includes('data-agy-ref') ? [] : frameControls),
+    querySelector: () => null,
+  };
+  for (const control of frameControls) control.ownerDocument = frameDoc;
+  const iframe = frameControl('frame', 'IFRAME', 200, {}, { contentDocument: frameDoc });
+  const doc = {
+    title: 'Parent',
+    activeElement: iframe,
+    body: { innerText: 'Parent body', textContent: 'Parent body' },
+    getElementById: () => null,
+    querySelectorAll: (sel) => (String(sel) === 'iframe' ? [iframe] : []),
+    querySelector: () => null,
+  };
+  const win = {
+    location: { href: 'https://example.com/frame', pathname: '/frame', search: '' },
+    innerHeight: 800,
+    innerWidth: 1280,
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+  };
+  const snap = new Function('window', 'document', `return ${getSnapshotScript()}`)(win, doc);
+  const byId = Object.fromEntries(snap.interactiveElements.map((el) => [el.id, el]));
+  assert.ok(byId['frame-field'].state.includes('focused'), 'focus inside a same-origin iframe is reported');
+  assert.ok(!byId['frame-plain'].state.includes('focused'));
+  assert.strictEqual(byId['frame-plain'].role, 'combobox', 'a single-choice select stays a combobox');
+  assert.strictEqual(byId['frame-multi'].role, 'listbox', 'a multiple select is a listbox');
+  assert.strictEqual(byId['frame-sized'].role, 'listbox', 'a select showing several rows is a listbox');
+  assert.strictEqual(byId['frame-field'].ariaLabel, 'Frame Field Label', 'aria-labelledby inside iframe resolves via ownerDocument');
+  console.log('✓ Iframe focus and select listbox roles verified.');
+}
+
+function testControlsInsideNonInteractiveShadowHosts() {
+  console.log('\n[TEST] Controls inside shadow roots of non-interactive hosts are listed...');
+  const deepButton = {
+    nodeType: 1,
+    tagName: 'BUTTON',
+    id: 'deep',
+    value: '',
+    textContent: 'Deep Action',
+    title: '',
+    hasAttribute: () => false,
+    getAttribute: () => null,
+    getBoundingClientRect: () => ({ x: 10, y: 30, width: 120, height: 24, top: 30, left: 10, bottom: 54, right: 130 }),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+  };
+  const shadowRoot = {
+    activeElement: null,
+    getElementById: () => null,
+    querySelectorAll: (sel) => (String(sel) === 'iframe' || String(sel) === '*' || String(sel).includes('data-agy-ref') ? [] : [deepButton]),
+  };
+  const host = { shadowRoot };
+  const doc = {
+    title: 'Host',
+    activeElement: null,
+    body: { innerText: 'Host body', textContent: 'Host body' },
+    getElementById: () => null,
+    querySelectorAll: (sel) => (String(sel) === '*' ? [host] : []),
+    querySelector: () => null,
+  };
+  const win = {
+    location: { href: 'https://example.com/host', pathname: '/host', search: '' },
+    innerHeight: 800,
+    innerWidth: 1280,
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+  };
+  const snap = new Function('window', 'document', `return ${getSnapshotScript()}`)(win, doc);
+  const deep = snap.interactiveElements.find((el) => el.id === 'deep');
+  assert.ok(deep, 'a control in a shadow root under a non-interactive host is listed');
+  assert.strictEqual(deep.role, 'button');
+  assert.strictEqual(deep.text, 'Deep Action');
+  console.log('✓ Shadow roots of non-interactive hosts are walked.');
+}
+
 async function testKeyEventsProduceCharEvents() {
   console.log('\n[TEST] Enter and Space dispatch keyDown with text...');
   assert.deepStrictEqual(keyDescriptor('Enter'), { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
@@ -4288,7 +4643,7 @@ async function testScheduledRunRefusalDoesNotAdvanceLastRunKey() {
 
       const dueAfterRefusal = await scheduler.checkDueSchedules(runDate);
       assert.strictEqual(dueAfterRefusal.length, 1);
-      assert.strictEqual(dueAfterRefusal[0].schedule.lastRunKey, undefined);
+      assert.strictEqual(dueAfterRefusal[0].schedule.lastRunKey, '2026-10-07');
     }
   } finally {
     globalThis.chrome.storage.local = prevStorage;
@@ -5245,6 +5600,109 @@ async function testAgentLoopBatchExecution() {
   console.log('✓ Batch execution runs in order within one step, halts on navigation, and stops on failure.');
 }
 
+function testNormalizeUrlUnit() {
+  console.log('\n[TEST] normalizeUrl prepends schemes, handles loopback, and rejects invalid URLs...');
+  assert.strictEqual(normalizeUrl('naver.com'), 'https://naver.com/');
+  assert.strictEqual(normalizeUrl('www.google.com/search?q=test'), 'https://www.google.com/search?q=test');
+  assert.strictEqual(normalizeUrl('localhost:3000'), 'http://localhost:3000/');
+  assert.strictEqual(normalizeUrl('localhost:3000/api'), 'http://localhost:3000/api');
+  assert.strictEqual(normalizeUrl('localhost'), 'http://localhost/');
+  assert.strictEqual(normalizeUrl('127.0.0.1:8080/path'), 'http://127.0.0.1:8080/path');
+  assert.strictEqual(normalizeUrl('127.0.0.1'), 'http://127.0.0.1/');
+  assert.strictEqual(normalizeUrl('[::1]:8080/test'), 'http://[::1]:8080/test');
+  assert.strictEqual(normalizeUrl('//example.com'), 'https://example.com/');
+  assert.strictEqual(normalizeUrl('//example.com/test?a=1'), 'https://example.com/test?a=1');
+  assert.strictEqual(normalizeUrl('//localhost:3000'), 'http://localhost:3000/');
+  assert.strictEqual(normalizeUrl('//127.0.0.1:8080'), 'http://127.0.0.1:8080/');
+  assert.strictEqual(normalizeUrl('//[::1]:8080'), 'http://[::1]:8080/');
+  assert.strictEqual(normalizeUrl('///example.com'), null);
+  assert.strictEqual(normalizeUrl('//'), null);
+  assert.strictEqual(normalizeUrl('https://[2001:db8::1]/'), 'https://[2001:db8::1]/');
+  assert.strictEqual(normalizeUrl('[2001:db8::1]'), 'https://[2001:db8::1]/');
+  assert.strictEqual(normalizeUrl('[2001:db8::1]:8080/test'), 'https://[2001:db8::1]:8080/test');
+  assert.strictEqual(normalizeUrl('//[2001:db8::1]:8080'), 'https://[2001:db8::1]:8080/');
+  assert.strictEqual(normalizeUrl('http://example.com'), 'http://example.com/');
+  assert.strictEqual(normalizeUrl('https://example.com'), 'https://example.com/');
+  assert.strictEqual(normalizeUrl('about:blank'), 'about:blank');
+  assert.strictEqual(normalizeUrl('chrome://settings'), 'chrome://settings');
+  assert.strictEqual(normalizeUrl('file:///path/to/file'), null);
+  assert.strictEqual(normalizeUrl('HTTP://example.com'), 'http://example.com/');
+  assert.strictEqual(normalizeUrl('HTTPS://naver.com/path'), 'https://naver.com/path');
+  assert.strictEqual(normalizeUrl('ABOUT:blank'), 'about:blank');
+  assert.strictEqual(normalizeUrl('CHROME://settings'), 'chrome://settings');
+  assert.strictEqual(normalizeUrl('  naver.com  '), 'https://naver.com/');
+  assert.strictEqual(normalizeUrl(' \n https://example.com \t '), 'https://example.com/');
+  assert.strictEqual(normalizeUrl('javascript:alert(1)'), null);
+  assert.strictEqual(normalizeUrl('JAVASCRIPT:alert(1)'), null);
+  assert.strictEqual(normalizeUrl('data:text/html,<h1>hi</h1>'), null);
+  assert.strictEqual(normalizeUrl('mailto:test@example.com'), null);
+  assert.strictEqual(normalizeUrl('ftp://example.com'), null);
+  assert.strictEqual(normalizeUrl('chrome-extension://someid/index.html'), null);
+  assert.strictEqual(normalizeUrl(''), null);
+  assert.strictEqual(normalizeUrl('   '), null);
+  assert.strictEqual(normalizeUrl(null), null);
+  assert.strictEqual(normalizeUrl(undefined), null);
+  assert.strictEqual(normalizeUrl('garbage non host'), null);
+  assert.strictEqual(normalizeUrl('not a url'), null);
+  assert.strictEqual(normalizeUrl('...'), null);
+  assert.strictEqual(normalizeUrl('/index.html'), null);
+  assert.strictEqual(normalizeUrl('/accounts.google.com/logout'), null);
+  assert.strictEqual(normalizeUrl('\\index.html'), null);
+  assert.strictEqual(normalizeUrl('?query=1'), null);
+  assert.strictEqual(normalizeUrl('#hash'), null);
+  console.log('✓ normalizeUrl validates and normalizes navigation targets.');
+}
+
+async function testAgentLoopNavigateNormalize() {
+  console.log('\n[TEST] AgentLoop navigate normalizes url and rejects javascript: scheme...');
+  const previousChrome = globalThis.chrome;
+  try {
+    const updatedCalls = [];
+    globalThis.chrome = {
+      tabs: {
+        update: async (tabId, updateProps) => {
+          updatedCalls.push({ tabId, ...updateProps });
+          return { id: tabId, ...updateProps };
+        },
+      },
+    };
+    const loop = new AgentLoop({ cdpController: {}, onStepLog() {}, onStatusChange() {} });
+    loop.targetTabId = 42;
+
+    const res1 = await loop.executeAction({ action: 'navigate', url: 'naver.com' }, null);
+    assert.strictEqual(res1.ok, true);
+    assert.strictEqual(updatedCalls.length, 1);
+    assert.strictEqual(updatedCalls[0].tabId, 42);
+    assert.strictEqual(updatedCalls[0].url, 'https://naver.com/');
+
+    const res2 = await loop.executeAction({ action: 'navigate', url: 'javascript:alert(1)' }, null);
+    assert.strictEqual(res2.ok, false);
+    assert.strictEqual(res2.reason, 'bad_url');
+    assert.strictEqual(updatedCalls.length, 1);
+
+    const createdCalls = [];
+    globalThis.chrome.tabs.create = async (props) => {
+      createdCalls.push(props);
+      return { id: 99, ...props };
+    };
+    loop.ensureDebugger = async () => {};
+    loop.ensureAgentTabGroup = async () => {};
+
+    const res3 = await loop.executeAction({ action: 'new_tab', url: 'naver.com' }, null);
+    assert.strictEqual(res3.ok, true);
+    assert.strictEqual(createdCalls.length, 1);
+    assert.strictEqual(createdCalls[0].url, 'https://naver.com/');
+
+    const res4 = await loop.executeAction({ action: 'new_tab', url: 'javascript:alert(1)' }, null);
+    assert.strictEqual(res4.ok, false);
+    assert.strictEqual(res4.reason, 'bad_url');
+    assert.strictEqual(createdCalls.length, 1);
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+  console.log('✓ AgentLoop navigate and new_tab normalize scheme-less URLs and reject unsafe schemes.');
+}
+
 async function runAll() {
   ensureMockAgy();
   console.log('========================================================');
@@ -5253,12 +5711,12 @@ async function runAll() {
 
   await testManifest();
   testRedactNetUrl();
-  testAxStateString();
   await testSensitiveDataMasking();
   await testSchedulerAndShortcuts();
   await testResaveKeepsLastRunKey();
   await testMonthlyScheduleRules();
   await testWeeklyScheduleRules();
+  await testMissedSchedulePeriodChangeCatchUp();
   testParseAvailableModels();
   await testBridgeAndBrainLogic();
   testExtractAndValidateActionEdgeCases();
@@ -5267,8 +5725,10 @@ async function runAll() {
   testClampInt();
   await testPageReading();
   await testObservationGaps();
-  await testNamelessObservation();
   await testNestedRefCleanup();
+  testShadowAndFileControls();
+  testFrameFocusAndSelectRoles();
+  testControlsInsideNonInteractiveShadowHosts();
   await testEmptyTypeClearsValue();
   await testKeyEventsProduceCharEvents();
   await testInstantScrollBeforeClick();
@@ -5317,6 +5777,8 @@ async function runAll() {
   testPickDefaultModelUnit();
   await testLoopFailureCapAndScheduledCaps();
   await testAgentLoopBatchExecution();
+  testNormalizeUrlUnit();
+  await testAgentLoopNavigateNormalize();
 
   testExtractWsToken();
   testIsAllowedExtensionOrigin();
