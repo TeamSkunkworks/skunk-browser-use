@@ -55,7 +55,9 @@ async function startChrome() {
       throw new Error('Chrome did not expose a DevTools port');
     }
     await new Promise((resolve) => setTimeout(resolve, 100));
-    if (fs.existsSync(portFile)) lines = fs.readFileSync(portFile, 'utf8').split('\n').filter(Boolean);
+    try {
+      if (fs.existsSync(portFile)) lines = fs.readFileSync(portFile, 'utf8').split('\n').filter(Boolean);
+    } catch (_) {}
   }
   return { proc, profile, url: `ws://127.0.0.1:${lines[0]}${lines[1]}` };
 }
