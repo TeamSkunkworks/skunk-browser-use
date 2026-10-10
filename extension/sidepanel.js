@@ -4,7 +4,7 @@ import { SchedulerManager } from './agent/scheduler.js';
 import { AgentLoop, describeRunResult } from './agent/agent-loop.js';
 import { encodeGif } from './agent/gif-encoder.js';
 import { assignGifObjectUrl, revokeGifUrlsUnder } from './gif-object-url.js';
-import { createSubmitGate } from './submit-gate.js';
+import { createSubmitGate, evaluateSubmitPrerequisites } from './submit-gate.js';
 import { slashQuery } from './slash-query.js';
 import { headerTabId } from './header-tab.js';
 import { createScheduledRunner } from './scheduled-runner.js';
@@ -288,6 +288,7 @@ async function init() {
   setupEventListeners();
   await refreshActiveTab();
   await connectBridge();
+  setupBackgroundCommunication();
 }
 
 let reconnectTimer = null;
@@ -503,43 +504,42 @@ async function refreshActiveTab() {
 // Conversational Turns & Execution
 // ==========================================
 async function validateSubmitPrerequisites(goal, options) {
-  if (runActive || currentAgentLoop?.isRunning || !submitGate.tryEnter()) {
-    if (goal && !options?.silentRefusal) {
-      showSubmitRefusal(goal, '이미 작업이 진행 중입니다. 끝난 뒤 다시 보내거나 중지를 누르세요.', {
-        badge: '진행 중',
-        title: '안내',
-        tone: 'neutral',
-      });
-    }
-    options?.onRefused?.('busy');
-    return false;
-  }
-  if (!goal) {
-    submitGate.leave();
-    options?.onRefused?.('empty_goal');
-    return false;
-  }
-  if (!bridgeClient.isConnected) {
-    submitGate.leave();
-    if (!options?.silentRefusal) showSubmitRefusal(goal, '브리지 서버에 연결되어 있지 않아 작업을 시작할 수 없습니다.', {
-      badge: '시작 안 됨',
-      title: '시작할 수 없음',
-    });
-    options?.onRefused?.('bridge_offline');
-    return false;
-  }
-  if (!agyState.installed || !agyState.loggedIn) {
-    submitGate.leave();
-    if (!options?.silentRefusal) {
-      showSubmitRefusal(goal, 'agy CLI가 없거나 로그인되어 있지 않아 작업을 시작할 수 없습니다.', {
-        badge: '시작 안 됨',
-        title: '시작할 수 없음',
-      });
-    }
-    options?.onRefused?.('agy_not_ready');
-    return false;
-  }
+  const evaluation = evaluateSubmitPrerequisites({
+    runActive,
+    isLoopRunning: Boolean(currentAgentLoop?.isRunning),
+    submitGate,
+    goal,
+    isConnected: Boolean(bridgeClient?.isConnected),
+    agyState,
+  });
 
+  if (!evaluation.ok) {
+    if (evaluation.reason === 'busy') {
+      if (goal && !options?.silentRefusal) {
+        showSubmitRefusal(goal, '이미 작업이 진행 중입니다. 끝난 뒤 다시 보내거나 중지를 누르세요.', {
+          badge: '진행 중',
+          title: '안내',
+          tone: 'neutral',
+        });
+      }
+    } else if (evaluation.reason === 'bridge_offline') {
+      if (!options?.silentRefusal) {
+        showSubmitRefusal(goal, '브리지 서버에 연결되어 있지 않아 작업을 시작할 수 없습니다.', {
+          badge: '시작 안 됨',
+          title: '시작할 수 없음',
+        });
+      }
+    } else if (evaluation.reason === 'agy_not_ready') {
+      if (!options?.silentRefusal) {
+        showSubmitRefusal(goal, 'agy CLI가 없거나 로그인되어 있지 않아 작업을 시작할 수 없습니다.', {
+          badge: '시작 안 됨',
+          title: '시작할 수 없음',
+        });
+      }
+    }
+    options?.onRefused?.(evaluation.reason);
+    return false;
+  }
   await refreshActiveTab();
   if (!currentTab?.id) {
     submitGate.leave();
@@ -1464,7 +1464,6 @@ function setupTabListeners() {
 function setupEventListeners() {
   setupPromptListeners();
   setupSettingsDrawerListeners();
-  setupBackgroundCommunication();
   setupTabListeners();
 }
 

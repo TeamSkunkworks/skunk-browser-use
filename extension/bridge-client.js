@@ -16,7 +16,6 @@ export class BridgeClient {
     this.pendingRequests = new Map();
     this.onStatusChange = null;
     this.isConnected = false;
-    this.statusPromise = null;
   }
 
   setToken(token) {
@@ -43,6 +42,11 @@ export class BridgeClient {
       this.ws.onmessage = null;
       try { this.ws.close(); } catch (_) {}
       this.ws = null;
+      const pending = [...this.pendingRequests.values()];
+      this.pendingRequests.clear();
+      for (const handler of pending) {
+        handler.reject(new Error('브리지 연결이 재설정되었습니다.'));
+      }
     }
 
     let settled = false;
@@ -113,9 +117,16 @@ export class BridgeClient {
           this.failQueries(new Error(msg.error || (msg.type === 'stopped' ? '작업이 중지되었습니다.' : '브리지 오류')));
         }
       } else if (msg.type === 'status_result') {
-        const handler = this.pendingRequests.get('check_status');
+        let handler = msg.id ? this.pendingRequests.get(msg.id) : null;
+        if (!handler) {
+          for (const req of this.pendingRequests.values()) {
+            if (req.kind === 'status') {
+              handler = req;
+              break;
+            }
+          }
+        }
         if (handler) {
-          this.pendingRequests.delete('check_status');
           handler.resolve(msg);
         }
       } else if (msg.type === 'pong') {
@@ -132,47 +143,39 @@ export class BridgeClient {
   /**
    * Checks whether agy CLI is installed and logged in
    */
-  checkAgyStatus() {
-    if (this.statusPromise) {
-      return this.statusPromise;
+  async checkAgyStatus() {
+    if (!this.isConnected) {
+      await this.connect();
     }
 
-    this.statusPromise = (async () => {
-      if (!this.isConnected) {
-        await this.connect();
-      }
+    const id = 'status_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
 
-      return new Promise((resolve, reject) => {
-        const timeout = setTimeout(() => {
-          this.pendingRequests.delete('check_status');
-          reject(new Error('agy 상태 확인 응답 시간 초과'));
-        }, this.statusTimeoutMs);
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const finish = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        this.pendingRequests.delete(id);
+        fn(value);
+      };
 
-        this.pendingRequests.set('check_status', {
-          kind: 'status',
-          resolve: (data) => {
-            clearTimeout(timeout);
-            resolve(data);
-          },
-          reject: (err) => {
-            clearTimeout(timeout);
-            reject(err);
-          },
-        });
+      const timeout = setTimeout(() => {
+        finish(reject, new Error('agy 상태 확인 응답 시간 초과'));
+      }, this.statusTimeoutMs);
 
-        try {
-          this.ws.send(JSON.stringify({ type: 'check_status' }));
-        } catch (err) {
-          clearTimeout(timeout);
-          this.pendingRequests.delete('check_status');
-          reject(err);
-        }
+      this.pendingRequests.set(id, {
+        kind: 'status',
+        resolve: (data) => finish(resolve, data),
+        reject: (err) => finish(reject, err),
       });
-    })().finally(() => {
-      this.statusPromise = null;
-    });
 
-    return this.statusPromise;
+      try {
+        this.ws.send(JSON.stringify({ type: 'check_status', id }));
+      } catch (err) {
+        finish(reject, err);
+      }
+    });
   }
 
   /**

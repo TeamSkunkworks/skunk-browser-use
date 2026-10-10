@@ -11,7 +11,7 @@ export function createStatusVerifier({
     const seq = ++verifySeq;
     try {
       const status = await bridgeClient.checkAgyStatus();
-      if (seq < lastAppliedSeq) return status;
+      if (seq < lastAppliedSeq) return;
       lastAppliedSeq = seq;
 
       if (!status?.installed) {
