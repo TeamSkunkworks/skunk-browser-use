@@ -2655,6 +2655,8 @@ function testFormatObservationLine() {
 
   assert.strictEqual(formatObservationLine({ role: 'button', text: 'Footer', inViewport: false }), 'button "Footer" (below-fold)');
   assert.strictEqual(formatObservationLine({ role: 'button', text: 'Header', inViewport: true }), 'button "Header"');
+  assert.strictEqual(formatObservationLine({ ref: 7, role: 'button', type: 'file', text: 'Choose file' }), '[7] button "Choose file" file-input');
+  assert.strictEqual(formatObservationLine({ ref: 8, role: 'button', type: 'button', text: 'Go' }), '[8] button "Go"');
 
   const fullItem = {
     ref: 42,
@@ -2881,10 +2883,113 @@ function testShadowAndFileControls() {
   const byId = Object.fromEntries(snap.interactiveElements.map((el) => [el.id, el]));
   assert.strictEqual(byId.upload.role, 'button', 'a file input is announced as a button');
   assert.strictEqual(byId.upload.flags.isFile, true);
+  assert.ok(formatObservationLine(byId.upload).includes('file-input'), 'the observation line marks file inputs');
   assert.strictEqual(byId['shadow-field'].ariaLabel, 'Shadow Name', 'aria-labelledby resolves inside the shadow root');
   assert.ok(byId['shadow-field'].state.includes('focused'), 'focus inside a shadow root is reported');
   assert.ok(!byId.upload.state.includes('focused'));
   console.log('✓ File inputs, shadow-root labels, and shadow focus verified.');
+}
+
+function testFrameFocusAndSelectRoles() {
+  console.log('\n[TEST] Focus inside a same-origin iframe and multi-select listbox roles...');
+  const frameControl = (id, tagName, y, attrs = {}, props = {}) => ({
+    nodeType: 1,
+    tagName,
+    id,
+    value: '',
+    textContent: '',
+    title: '',
+    hasAttribute: () => false,
+    getAttribute: (attr) => (attr in attrs ? attrs[attr] : null),
+    getBoundingClientRect: () => ({ x: 10, y, width: 120, height: 24, top: y, left: 10, bottom: y + 24, right: 130 }),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+    ...props,
+  });
+  const frameField = frameControl('frame-field', 'INPUT', 40, { type: 'text' });
+  const frameSelect = frameControl('frame-plain', 'SELECT', 80, {}, { options: [{ label: 'One', value: '1' }] });
+  const frameMulti = frameControl('frame-multi', 'SELECT', 120, {}, { multiple: true, options: [{ label: 'Red', value: 'r' }] });
+  const frameSized = frameControl('frame-sized', 'SELECT', 160, {}, { size: 4, options: [{ label: 'A', value: 'a' }] });
+  const frameControls = [frameField, frameSelect, frameMulti, frameSized];
+  const frameDoc = {
+    title: 'Frame',
+    activeElement: frameField,
+    body: { innerText: 'Frame body', textContent: 'Frame body' },
+    getElementById: () => null,
+    querySelectorAll: (sel) => (String(sel) === 'iframe' || String(sel).includes('data-agy-ref') ? [] : frameControls),
+    querySelector: () => null,
+  };
+  for (const control of frameControls) control.ownerDocument = frameDoc;
+  const iframe = frameControl('frame', 'IFRAME', 200, {}, { contentDocument: frameDoc });
+  const doc = {
+    title: 'Parent',
+    activeElement: iframe,
+    body: { innerText: 'Parent body', textContent: 'Parent body' },
+    getElementById: () => null,
+    querySelectorAll: (sel) => (String(sel) === 'iframe' ? [iframe] : []),
+    querySelector: () => null,
+  };
+  const win = {
+    location: { href: 'https://example.com/frame', pathname: '/frame', search: '' },
+    innerHeight: 800,
+    innerWidth: 1280,
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+  };
+  const snap = new Function('window', 'document', `return ${getSnapshotScript()}`)(win, doc);
+  const byId = Object.fromEntries(snap.interactiveElements.map((el) => [el.id, el]));
+  assert.ok(byId['frame-field'].state.includes('focused'), 'focus inside a same-origin iframe is reported');
+  assert.ok(!byId['frame-plain'].state.includes('focused'));
+  assert.strictEqual(byId['frame-plain'].role, 'combobox', 'a single-choice select stays a combobox');
+  assert.strictEqual(byId['frame-multi'].role, 'listbox', 'a multiple select is a listbox');
+  assert.strictEqual(byId['frame-sized'].role, 'listbox', 'a select showing several rows is a listbox');
+  console.log('✓ Iframe focus and select listbox roles verified.');
+}
+
+function testControlsInsideNonInteractiveShadowHosts() {
+  console.log('\n[TEST] Controls inside shadow roots of non-interactive hosts are listed...');
+  const deepButton = {
+    nodeType: 1,
+    tagName: 'BUTTON',
+    id: 'deep',
+    value: '',
+    textContent: 'Deep Action',
+    title: '',
+    hasAttribute: () => false,
+    getAttribute: () => null,
+    getBoundingClientRect: () => ({ x: 10, y: 30, width: 120, height: 24, top: 30, left: 10, bottom: 54, right: 130 }),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+  };
+  const shadowRoot = {
+    activeElement: null,
+    getElementById: () => null,
+    querySelectorAll: (sel) => (String(sel) === 'iframe' || String(sel) === '*' || String(sel).includes('data-agy-ref') ? [] : [deepButton]),
+  };
+  const host = { shadowRoot };
+  const doc = {
+    title: 'Host',
+    activeElement: null,
+    body: { innerText: 'Host body', textContent: 'Host body' },
+    getElementById: () => null,
+    querySelectorAll: (sel) => (String(sel) === '*' ? [host] : []),
+    querySelector: () => null,
+  };
+  const win = {
+    location: { href: 'https://example.com/host', pathname: '/host', search: '' },
+    innerHeight: 800,
+    innerWidth: 1280,
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+  };
+  const snap = new Function('window', 'document', `return ${getSnapshotScript()}`)(win, doc);
+  const deep = snap.interactiveElements.find((el) => el.id === 'deep');
+  assert.ok(deep, 'a control in a shadow root under a non-interactive host is listed');
+  assert.strictEqual(deep.role, 'button');
+  assert.strictEqual(deep.text, 'Deep Action');
+  console.log('✓ Shadow roots of non-interactive hosts are walked.');
 }
 
 async function testKeyEventsProduceCharEvents() {
@@ -5359,6 +5464,8 @@ async function runAll() {
   await testObservationGaps();
   await testNestedRefCleanup();
   testShadowAndFileControls();
+  testFrameFocusAndSelectRoles();
+  testControlsInsideNonInteractiveShadowHosts();
   await testEmptyTypeClearsValue();
   await testKeyEventsProduceCharEvents();
   await testInstantScrollBeforeClick();

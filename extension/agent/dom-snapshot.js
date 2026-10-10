@@ -23,6 +23,7 @@ export function formatObservationLine(item) {
     const shown = isSensitive ? maskSensitiveText(String(rawValue)) : String(rawValue).slice(0, 80);
     if (shown) parts.push(`value="${shown}"`);
   }
+  if (item?.type === 'file') parts.push('file-input');
   if (item?.state) parts.push(String(item.state));
   if (item?.region) parts.push(`region=${item.region}`);
   if (!item?.ref && item?.rect && Number.isFinite(item.rect.x)) {
@@ -163,7 +164,7 @@ export function getSnapshotScript() {
     function impliedRole(el, tag, type, role) {
       if (role) return role;
       if (tag === 'textarea') return 'textbox';
-      if (tag === 'select') return 'combobox';
+      if (tag === 'select') return el.multiple || Number(el.size) > 1 ? 'listbox' : 'combobox';
       if (tag === 'button' || tag === 'summary') return 'button';
       if (tag === 'a') return 'link';
       if (tag === 'option') return 'option';
@@ -187,7 +188,7 @@ export function getSnapshotScript() {
       if (el.checked || el.getAttribute('aria-checked') === 'true') bits.push('checked');
       if (el.getAttribute('aria-expanded') === 'true') bits.push('expanded');
       try {
-        let active = document.activeElement;
+        let active = (el.ownerDocument || document).activeElement;
         while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement;
         if (active === el) bits.push('focused');
       } catch (e) {}
@@ -314,10 +315,7 @@ export function getSnapshotScript() {
         } catch (e) {
           return;
         }
-        if (!isLaidOut(el, rect)) {
-          if (el.shadowRoot) walkRoot(el.shadowRoot, offsetX, offsetY);
-          return;
-        }
+        if (!isLaidOut(el, rect)) return;
         const inViewport = isInViewport(rect);
         if (inViewport && visibleBucket.length < MAX_VISIBLE) {
           visibleBucket.push(describe(el, rect, true));
@@ -326,7 +324,6 @@ export function getSnapshotScript() {
         } else if (inViewport) {
           omittedVisible += 1;
         }
-        if (el.shadowRoot) walkRoot(el.shadowRoot, offsetX, offsetY);
       }
 
       function walkRoot(root, offsetX, offsetY) {
@@ -339,6 +336,15 @@ export function getSnapshotScript() {
         }
         for (const el of nodes) {
           consider(el, offsetX || 0, offsetY || 0);
+        }
+        let hosts = [];
+        try {
+          hosts = Array.from(root.querySelectorAll('*'));
+        } catch (e) {
+          hosts = [];
+        }
+        for (const host of hosts) {
+          if (host && host.shadowRoot) walkRoot(host.shadowRoot, offsetX || 0, offsetY || 0);
         }
         let frames = [];
         try {
