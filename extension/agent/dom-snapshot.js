@@ -123,7 +123,8 @@ export function getSnapshotScript() {
 
     function labelScope(el) {
       const root = typeof el.getRootNode === 'function' ? el.getRootNode() : null;
-      return root && typeof root.getElementById === 'function' ? root : document;
+      if (root && typeof root.getElementById === 'function') return root;
+      return el.ownerDocument || document;
     }
 
     function accessibleName(el, ariaLabel) {

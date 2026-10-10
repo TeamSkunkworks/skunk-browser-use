@@ -2908,7 +2908,14 @@ function testFrameFocusAndSelectRoles() {
     closest: () => null,
     ...props,
   });
-  const frameField = frameControl('frame-field', 'INPUT', 40, { type: 'text' });
+  const frameLabel = {
+    nodeType: 1,
+    tagName: 'LABEL',
+    id: 'field-lbl',
+    innerText: 'Frame Field Label',
+    textContent: 'Frame Field Label',
+  };
+  const frameField = frameControl('frame-field', 'INPUT', 40, { type: 'text', 'aria-labelledby': 'field-lbl' });
   const frameSelect = frameControl('frame-plain', 'SELECT', 80, {}, { options: [{ label: 'One', value: '1' }] });
   const frameMulti = frameControl('frame-multi', 'SELECT', 120, {}, { multiple: true, options: [{ label: 'Red', value: 'r' }] });
   const frameSized = frameControl('frame-sized', 'SELECT', 160, {}, { size: 4, options: [{ label: 'A', value: 'a' }] });
@@ -2917,7 +2924,7 @@ function testFrameFocusAndSelectRoles() {
     title: 'Frame',
     activeElement: frameField,
     body: { innerText: 'Frame body', textContent: 'Frame body' },
-    getElementById: () => null,
+    getElementById: (id) => (id === 'field-lbl' ? frameLabel : null),
     querySelectorAll: (sel) => (String(sel) === 'iframe' || String(sel).includes('data-agy-ref') ? [] : frameControls),
     querySelector: () => null,
   };
@@ -2944,6 +2951,7 @@ function testFrameFocusAndSelectRoles() {
   assert.strictEqual(byId['frame-plain'].role, 'combobox', 'a single-choice select stays a combobox');
   assert.strictEqual(byId['frame-multi'].role, 'listbox', 'a multiple select is a listbox');
   assert.strictEqual(byId['frame-sized'].role, 'listbox', 'a select showing several rows is a listbox');
+  assert.strictEqual(byId['frame-field'].ariaLabel, 'Frame Field Label', 'aria-labelledby inside iframe resolves via ownerDocument');
   console.log('✓ Iframe focus and select listbox roles verified.');
 }
 
