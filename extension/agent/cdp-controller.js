@@ -148,6 +148,15 @@ function elementShownSource(minSize = 1) {
   `;
 }
 
+function refOfSource() {
+  return `
+    function refOf(el) {
+      const raw = el && el.getAttribute ? el.getAttribute('data-agy-ref') : '';
+      return raw && /^\\d+$/.test(String(raw)) ? Number(raw) : 0;
+    }
+  `;
+}
+
 /**
  * Re-find the element after the model responds and highlight it.
  * Returns viewport coordinates only when elementFromPoint lands on that element.
@@ -331,10 +340,7 @@ export function buildFindScript(query) {
     function blobOf(el) {
       return (((el.getAttribute && el.getAttribute('aria-label')) || '') + ' ' + (el.innerText || el.textContent || el.value || '')).toLowerCase();
     }
-    function refOf(el) {
-      const raw = el.getAttribute && el.getAttribute('data-agy-ref');
-      return raw && /^\\d+$/.test(String(raw)) ? Number(raw) : 0;
-    }
+    ${refOfSource()}
     function inside(outer, inner) {
       let node = inner;
       const seen = new Set();
@@ -574,10 +580,7 @@ export function buildFindSearchScript() {
       return String(value || '').replace(/\\s+/g, ' ').trim();
     }
     ${elementShownSource(2)}
-    function refOf(el) {
-      const raw = el && el.getAttribute ? el.getAttribute('data-agy-ref') : '';
-      return raw && /^\\d+$/.test(raw) ? Number(raw) : 0;
-    }
+    ${refOfSource()}
     function labelOf(el) {
       const aria = el.getAttribute && el.getAttribute('aria-label');
       const placeholder = el.getAttribute && el.getAttribute('placeholder');
