@@ -447,23 +447,6 @@ function normalizeBatchItem(item, index, fallbackReason) {
   return item;
 }
 
-export function extractReasoning(rawOutput) {
-  if (!rawOutput || typeof rawOutput !== 'string') return '';
-  try {
-    const agyJson = JSON.parse(rawOutput);
-    const bits = [];
-    if (typeof agyJson.response === 'string' && agyJson.response.trim() && !agyJson.response.trim().startsWith('{')) {
-      bits.push(agyJson.response.trim());
-    }
-    for (const key of ['reasoning', 'thinking', 'thought']) {
-      if (typeof agyJson[key] === 'string' && agyJson[key].trim()) bits.push(agyJson[key].trim());
-    }
-    return bits.join('\n').slice(0, 1500);
-  } catch (_) {
-    return '';
-  }
-}
-
 export function stripAnsi(text) {
   return String(text || '').replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
 }
@@ -658,12 +641,3 @@ ${(snapshotText || '').slice(0, compactText ? COMPACT_TEXT_LENGTH : FULL_TEXT_LE
   prompt += `\nReply with the next action.\n`;
   return prompt;
 }
-
-/**
- * One-shot prompt. A persistent session sends the preamble once, then observations.
- */
-export function buildPrompt(params) {
-  if (params?.step > 1) return buildObservation(params);
-  return `${buildSessionPreamble(params)}\n${buildObservation(params)}`;
-}
-

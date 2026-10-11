@@ -54,7 +54,6 @@ class MockCdpController {
           { ref: 5, tag: 'button', text: '삭제 (Delete)', flags: { isDelete: true } },
           { ref: 6, tag: 'input', type: 'password', text: 'secret123', flags: { isPassword: true } },
         ],
-        isLoginWall: false,
       };
     });
   }
@@ -380,16 +379,14 @@ async function runE2ETests() {
   assert.strictEqual(cdp5.executedActions[0].text, 'myPassword!');
   console.log('✓ Scenario 5 passed: Password typing executed');
 
-  console.log('[Scenario 6] Login wall does not pause');
+  console.log('[Scenario 6] Login page does not pause');
   setupMockChrome([{ id: 106, url: 'https://store.example.com/login', title: 'Login' }]);
   const cdp6 = new MockCdpController();
-  // Simulate login wall detected on step 1, resolved on step 2
   cdp6.mockSnapshot = {
     url: 'https://store.example.com/login',
     title: 'Login',
     visibleText: '로그인이 필요합니다',
     interactiveElements: [],
-    isLoginWall: true,
   };
   const loop6 = new AgentLoop({
     cdpController: cdp6,
@@ -406,7 +403,7 @@ async function runE2ETests() {
     bridgeClient: mockBridge6,
   });
   assert.strictEqual(res6.success, true);
-  console.log('✓ Scenario 6 passed: Login wall keeps running');
+  console.log('✓ Scenario 6 passed: Login page keeps running');
 
   console.log('[Scenario 7] Repeated clicks execute until the model finishes');
   setupMockChrome([{ id: 107, url: 'https://store.example.com/items', title: 'Items' }]);
@@ -474,7 +471,6 @@ async function runE2ETests() {
     interactiveElements: [
       { ref: 7, tag: 'a', href: 'https://news.example.com/a', text: 'News', flags: {} },
     ],
-    isLoginWall: false,
   };
   const loop9 = new AgentLoop({
     cdpController: cdp9,
@@ -493,7 +489,7 @@ async function runE2ETests() {
   assert.strictEqual(cdp9.executedActions[0].type, 'click');
   console.log('✓ Scenario 9 passed: Cross-host navigation runs immediately');
 
-  console.log('[Scenario 10] A summary goal does not pause on a password widget');
+  console.log('[Scenario 10] A summary goal finishes on a page without interactive elements');
   setupMockChrome([{ id: 110, url: 'https://store.example.com/items', title: 'Store' }]);
   const cdp10 = new MockCdpController();
   cdp10.mockSnapshot = {
@@ -501,7 +497,6 @@ async function runE2ETests() {
     title: 'Store',
     visibleText: '상품 설명',
     interactiveElements: [],
-    isLoginWall: true,
   };
   const loop10 = new AgentLoop({
     cdpController: cdp10,
@@ -516,9 +511,9 @@ async function runE2ETests() {
   });
   assert.strictEqual(res10.success, true);
   assert.strictEqual(res10.message, '세 줄 요약');
-  console.log('✓ Scenario 10 passed: Read-only goal ignores a login widget');
+  console.log('✓ Scenario 10 passed: Read-only goal finishes without interactive elements');
 
-  console.log('[Scenario 11] ask_user does not wait');
+  console.log('[Scenario 11] An unsupported action is recorded as a failure and the run continues');
   setupMockChrome([{ id: 111, url: 'https://store.example.com/checkout', title: 'Store' }]);
   const cdp11 = new MockCdpController();
   const bridge11 = new MockBridgeClient([
@@ -536,7 +531,9 @@ async function runE2ETests() {
   });
   assert.strictEqual(res11.success, true);
   assert.ok(bridge11.queries.length >= 2);
-  console.log('✓ Scenario 11 passed: ask_user continues');
+  assert.strictEqual(cdp11.executedActions.length, 0);
+  assert.ok(loop11.history.some((h) => h.status === 'failed'));
+  console.log('✓ Scenario 11 passed: Unsupported action executes nothing and the run continues');
 
   console.log('[Scenario 12] Repeated clicks on a changed page are not a stall');
   setupMockChrome([{ id: 112, url: 'https://store.example.com/items', title: 'Items' }]);
@@ -550,7 +547,6 @@ async function runE2ETests() {
       title: 'Items',
       visibleText: 'page-' + viewN,
       interactiveElements: [{ ref: 2, tag: 'button', text: 'Next', flags: {} }],
-      isLoginWall: false,
     };
     return baseTake(tabId);
   };
@@ -583,7 +579,6 @@ async function runE2ETests() {
     blockingDialog: { type: 'confirm', message: 'really?' },
     consoleLogs: [{ level: 'log', text: 'booted' }],
     networkLogs: [{ method: 'GET', status: 200, url: 'https://store.example.com/items' }],
-    isLoginWall: false,
   };
   const bridge13 = new MockBridgeClient([
     { action: 'dialog', accept: true, reason: 'Accept the confirm' },
@@ -760,7 +755,6 @@ async function runE2ETests() {
     blockingDialog: { type: 'confirm', message: 'really?' },
     consoleLogs: [],
     networkLogs: [],
-    isLoginWall: false,
   };
   cdp20.failDialog = 1;
   const bridge20 = new MockBridgeClient([
