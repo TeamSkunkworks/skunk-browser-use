@@ -375,8 +375,8 @@ export class AgySession {
     this.discardedResults = 0;
     this.rejectWaiters(new Error('agy session ended'));
     if (proc) {
-      try { proc.stdin?.end(); } catch (_) {}
-      try { proc.kill(); } catch (_) {}
+      try { proc.stdin?.end(); } catch (err) { console.error('Error ending process stdin:', err); }
+      try { proc.kill(); } catch (err) { console.error('Error killing process:', err); }
       if (typeof proc.once === 'function') {
         await new Promise((resolve) => {
           if (proc.exitCode !== null || (proc.killed && proc.signalCode !== null)) {
