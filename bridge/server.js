@@ -259,19 +259,37 @@ export function installBridgeShutdown() {
 
 installBridgeShutdown();
 
-function createSession(msg, { revived = false, reanchored = false } = {}) {
-  return new AgySession({
+let sessionFactory = (msg, opts) => new AgySession({
+  model: msg.model,
+  effort: msg.effort,
+  goal: msg.goal,
+  threadContext: msg.threadContext,
+  runId: msg.runId,
+  revived: Boolean(opts?.revived),
+  reanchored: Boolean(opts?.reanchored),
+});
+
+export function setSessionFactory(factory) {
+  sessionFactory = factory;
+}
+
+export function resetSessionFactory() {
+  sessionFactory = (msg, opts) => new AgySession({
     model: msg.model,
     effort: msg.effort,
     goal: msg.goal,
     threadContext: msg.threadContext,
     runId: msg.runId,
-    revived,
-    reanchored,
+    revived: Boolean(opts?.revived),
+    reanchored: Boolean(opts?.reanchored),
   });
 }
 
-async function askSession(ws, msg, signal) {
+function createSession(msg, opts) {
+  return sessionFactory(msg, opts);
+}
+
+export async function askSession(ws, msg, signal) {
   let revives = 0;
   let sessionMs = 0;
   while (true) {
@@ -304,6 +322,7 @@ async function askSession(ws, msg, signal) {
       revives += 1;
       await closeSession(ws);
       if (revives > 2) throw err;
+      console.log(`[Bridge] Reviving agy session (${revives}/2): ${err?.message || 'session error'}`);
     }
   }
 }
@@ -476,13 +495,20 @@ wss.on('connection', (ws, req) => {
         } catch (err) {
           await closeSession(ws);
           untrackQuery(ws, abortCtrl);
+          const aborted = Boolean(abortCtrl?.signal?.aborted);
+          const error = aborted ? '작업이 중지되었습니다.' : (err?.message || '행동 결정 실패');
+          if (aborted) {
+            console.log(`[Bridge] Step ${step ?? '?'} aborted`);
+          } else {
+            console.log(`[Bridge] Step ${step ?? '?'} failed: ${error}`);
+          }
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({
               type: 'action_result',
               id,
               success: false,
-              error: abortCtrl.signal.aborted ? '작업이 중지되었습니다.' : (err.message || '행동 결정 실패'),
-              aborted: Boolean(abortCtrl.signal.aborted),
+              error,
+              aborted,
             }));
           }
         }
