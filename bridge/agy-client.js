@@ -154,6 +154,57 @@ export function pickDefaultModel(models) {
   return list.find((id) => /-flash-low$/.test(id)) || '';
 }
 
+export const EFFORT_LEVELS = ['low', 'medium', 'high'];
+
+const FALLBACK_BASE_MODEL = 'gemini-3.8-flash';
+
+export function splitModelEffort(id) {
+  const text = String(id || '');
+  const match = /-(low|medium|high)$/.exec(text);
+  if (!match) return { base: text, effort: '' };
+  return { base: text.slice(0, match.index), effort: match[1] };
+}
+
+function variantFor(list, base, effort) {
+  const exact = `${base}-${effort}`;
+  if (list.includes(exact)) return exact;
+  const wantedIndex = EFFORT_LEVELS.indexOf(effort);
+  let best = '';
+  let bestDistance = Infinity;
+  for (const id of list) {
+    const parts = splitModelEffort(id);
+    if (parts.base !== base || !parts.effort) continue;
+    const distance = Math.abs(EFFORT_LEVELS.indexOf(parts.effort) - wantedIndex);
+    if (distance < bestDistance) {
+      best = id;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
+export function resolveModelAndEffort(models, requested, effort) {
+  const list = Array.isArray(models) ? models : [];
+  const wanted = EFFORT_LEVELS.includes(effort) ? effort : 'low';
+  const useDefault = !requested || requested === 'default';
+  let base;
+  if (useDefault) {
+    base = splitModelEffort(pickDefaultModel(list)).base;
+    if (!base && list.length === 0) base = FALLBACK_BASE_MODEL;
+  } else {
+    base = splitModelEffort(requested).base;
+  }
+  if (!base) return { model: '', effort: wanted };
+
+  let model = variantFor(list, base, wanted);
+  if (!model) {
+    if (list.includes(base)) model = base;
+    else if (list.length === 0) model = `${base}-${wanted}`;
+    else model = useDefault ? '' : requested;
+  }
+  return { model, effort: splitModelEffort(model).effort || wanted };
+}
+
 export function parseAvailableModels(output) {
   const models = [];
   for (const line of (output || '').split('\n')) {
