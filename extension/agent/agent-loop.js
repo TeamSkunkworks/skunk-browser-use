@@ -191,6 +191,7 @@ export class AgentLoop {
     this.history = [];
     this.agentGroupId = null;
     this.targetTabId = null;
+    this.actionStartedAt = 0;
     this.followedTabIds = new Set();
     this.threadContext = [];
     this.repeatState = null;
@@ -836,7 +837,7 @@ export class AgentLoop {
     await this.timeAction('settleMs', async () => {
       if (!skipSettle && typeof this.cdpController.waitForSettle === 'function') {
         try {
-          await this.cdpController.waitForSettle(this.targetTabId);
+          await this.cdpController.waitForSettle(this.targetTabId, { since: this.actionStartedAt });
         } catch (_) {}
       }
       if (actionType !== 'list_tabs') await this.maybeFollowOpenedTab(snapshotBefore);
@@ -893,6 +894,7 @@ export class AgentLoop {
   }
 
   async executeAction(action, targetElement) {
+    this.actionStartedAt = Date.now();
     const actionType = action.action?.toLowerCase();
     const tabId = this.targetTabId;
     const frame = {

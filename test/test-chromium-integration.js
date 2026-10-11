@@ -6,6 +6,8 @@ import { CdpController } from '../extension/agent/cdp-controller.js';
 const TAB_ID = 1;
 const COMMAND_TIMEOUT_MS = 3000;
 const SETTLE_BUDGET_MS = 1000;
+const SETTLE_RUNS = 3;
+const SLOW_RESPONSE_MS = 400;
 const SECRET_PASSWORD = 'Hunter2-Secret!';
 const CARD_NUMBER = '4111111111111111';
 
@@ -15,6 +17,16 @@ const PAGES = {
   '/sse': `<html><body><script>new EventSource('/events');</script><p>sse</p></body></html>`,
   '/longpoll': `<html><body><script>(function poll(){fetch('/poll').finally(()=>setTimeout(poll,50));})();</script><p>longpoll</p></body></html>`,
   '/ticker': `<html><body><div id="t" data-n="0">0</div><script>let n=0;setInterval(()=>{document.getElementById('t').setAttribute('data-n',String(++n));},100);</script></body></html>`,
+  '/busy': `<html><body><div id="t" data-n="0">0</div><button id="b">불러오기</button><script>
+new EventSource('/events');
+(function poll(){fetch('/poll').finally(()=>setTimeout(poll,50));})();
+let n=0;setInterval(()=>{document.getElementById('t').setAttribute('data-n',String(++n));},100);
+document.getElementById('b').onclick=()=>fetch('/slow').then((r)=>r.text()).then(()=>{document.body.dataset.loaded='1';});
+</script></body></html>`,
+  '/delayed': `<html><body><div id="t" data-n="0">0</div><button id="b">펼치기</button><script>
+let n=0;setInterval(()=>{document.getElementById('t').setAttribute('data-n',String(++n));},100);
+document.getElementById('b').onclick=()=>setTimeout(()=>{const p=document.createElement('p');p.id='result';p.textContent='done';document.body.appendChild(p);},100);
+</script></body></html>`,
   '/dialog': `<html><body>
 <button id="b" onclick="confirm('정말 삭제할까요?')">삭제</button>
 <button id="btn-alert" onclick="alert('경고 안내')">경고</button>
@@ -54,6 +66,14 @@ function startServer() {
         res.writeHead(200);
         res.end('ok');
       }, 20000);
+      req.on('close', () => clearTimeout(timer));
+      return;
+    }
+    if (pathname === '/slow') {
+      const timer = setTimeout(() => {
+        res.writeHead(200);
+        res.end('ok');
+      }, SLOW_RESPONSE_MS);
       req.on('close', () => clearTimeout(timer));
       return;
     }
@@ -289,20 +309,47 @@ try {
     ['롱폴링 루프가', '/longpoll'],
     ['주기적 DOM 변화(ticker)가', '/ticker'],
   ]) {
-    await expectKnownBug(
-      191,
-      `waitForSettle: ${label} 있어도 예산 안에 반환한다`,
-      () =>
-        withController(path, async ({ page, ctl }) => {
-          await page.waitForTimeout(300);
+    await run(`waitForSettle: ${label} 있어도 ${SETTLE_BUDGET_MS}ms 안에 반환한다`, () =>
+      withController(path, async ({ page, ctl }) => {
+        await page.waitForTimeout(300);
+        for (let i = 0; i < SETTLE_RUNS; i++) {
           const started = Date.now();
-          await ctl.waitForSettle(TAB_ID);
+          await ctl.waitForSettle(TAB_ID, { since: started });
           const elapsed = Date.now() - started;
           assert.ok(elapsed < SETTLE_BUDGET_MS, `settle 예산 초과 ${elapsed}ms`);
-        }),
-      /settle 예산 초과/,
+        }
+      }),
     );
   }
+
+  await run('waitForSettle: 장기 요청·주기적 DOM 변화 속에서도 클릭으로 시작된 요청은 기다린다', () =>
+    withController('/busy', async ({ page, ctl }) => {
+      await page.waitForTimeout(300);
+      const box = await page.locator('#b').boundingBox();
+      const since = Date.now();
+      const clicked = await ctl.click(TAB_ID, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+      assert.equal(clicked.ok, true);
+      const started = Date.now();
+      await ctl.waitForSettle(TAB_ID, { since });
+      const elapsed = Date.now() - started;
+      assert.equal(await page.evaluate(() => document.body.dataset.loaded), '1', '클릭으로 시작된 요청을 기다리지 않음');
+      assert.ok(elapsed < SLOW_RESPONSE_MS + SETTLE_BUDGET_MS, `settle 예산 초과 ${elapsed}ms`);
+    }),
+  );
+
+  await run('waitForSettle: 주기적 DOM 변화가 있어도 클릭 뒤 새로 붙는 요소는 기다린다', () =>
+    withController('/delayed', async ({ page, ctl }) => {
+      await page.waitForTimeout(300);
+      const box = await page.locator('#b').boundingBox();
+      const since = Date.now();
+      await ctl.click(TAB_ID, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+      const started = Date.now();
+      await ctl.waitForSettle(TAB_ID, { since });
+      const elapsed = Date.now() - started;
+      assert.equal(await page.locator('#result').count(), 1, '클릭 뒤 DOM 변경을 기다리지 않음');
+      assert.ok(elapsed < SETTLE_BUDGET_MS, `settle 예산 초과 ${elapsed}ms`);
+    }),
+  );
 } finally {
   try {
     await browser.close();
