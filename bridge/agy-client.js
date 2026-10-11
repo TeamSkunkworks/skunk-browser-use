@@ -187,7 +187,7 @@ export async function checkAgyStatus() {
     }
 
     const timer = setTimeout(() => {
-      try { child.kill(); } catch (_) {}
+      try { child.kill(); } catch (err) { console.error('Failed to kill child process:', err); }
       resolve({
         installed: true,
         loggedIn: false,
