@@ -41,6 +41,23 @@ export function formatObservationLine(item) {
   return parts.join(' ');
 }
 
+export function formatObservationLines(items) {
+  const ordered = (Array.isArray(items) ? items : [])
+    .filter((item) => item && typeof item === 'object')
+    .sort((a, b) => Number(a.inViewport === false) - Number(b.inViewport === false));
+  const lines = [];
+  let current = '';
+  for (const item of ordered) {
+    const region = String(item.region || '');
+    if (region !== current) {
+      lines.push(region ? `[${region}]` : '[no region]');
+      current = region;
+    }
+    lines.push(formatObservationLine({ ...item, region: '' }));
+  }
+  return lines.join('\n');
+}
+
 
 /**
  * Returns script string to be injected via CDP Runtime.evaluate
