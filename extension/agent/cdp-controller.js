@@ -4,7 +4,7 @@
  * ends, stops, or errors. It is not attached while the agent is idle.
  */
 import { formatObservationLine, getSnapshotScript } from './dom-snapshot.js';
-import { clampInt, formatSearchDetail, formatToolsDetail, sliceRead } from './page-tools.js';
+import { ACTION_RESULT_CAP, capTextOnce, clampInt, formatSearchDetail, formatToolsDetail, pageTextCapInline, sliceRead } from './page-tools.js';
 
 function sanitizeRef(ref) {
   if (ref === null || ref === undefined) {
@@ -719,7 +719,7 @@ export function buildSiteToolScript(mode, name, args) {
         else return { ok: false, reason: 'not_callable' };
         let text = '';
         try { text = typeof value === 'string' ? value : JSON.stringify(value); } catch (e) { text = String(value); }
-        return { ok: true, detail: String(text == null ? '' : text).slice(0, 4000) };
+        return { ok: true, detail: ${pageTextCapInline('text', ACTION_RESULT_CAP)} };
       } catch (err) {
         return { ok: false, reason: String(err && err.message ? err.message : err).slice(0, 300) };
       }
@@ -741,7 +741,7 @@ export function buildPageScript(code) {
         try { text = JSON.stringify(value); } catch (e) { text = String(value); }
       }
       if (text == null) text = '';
-      return { ok: true, value: String(text).slice(0, 4000) };
+      return { ok: true, value: ${pageTextCapInline('text', ACTION_RESULT_CAP)} };
     } catch (err) {
       return { ok: false, reason: String(err && err.message ? err.message : err).slice(0, 500) };
     }
@@ -1697,7 +1697,7 @@ export class CdpController {
       if (!source.trim()) return { ok: false, reason: 'empty_code' };
       const result = await this.evaluate(target, buildPageScript(source), { userGesture: true });
       if (!result || result.ok === false) return { ok: false, reason: result?.reason || 'script_error' };
-      return { ok: true, detail: String(result.value ?? '').slice(0, 4000) };
+      return { ok: true, detail: capTextOnce(String(result.value ?? ''), ACTION_RESULT_CAP) };
     });
   }
 
@@ -1806,7 +1806,7 @@ export class CdpController {
     return this.withSession(tabId, async (target) => {
       const result = await this.evaluate(target, buildSiteToolScript('call', tool, args));
       if (!result?.ok) return { ok: false, reason: result?.reason || 'tool_not_found' };
-      return { ok: true, detail: result.detail || 'called' };
+      return { ok: true, detail: capTextOnce(result.detail || 'called', ACTION_RESULT_CAP) };
     });
   }
 

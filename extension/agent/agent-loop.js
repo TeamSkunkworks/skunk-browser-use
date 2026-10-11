@@ -5,6 +5,7 @@
  */
 
 import { isUploadPathAllowed } from './cdp-controller.js';
+import { clipSnippet } from './page-tools.js';
 
 const STALL_EXEMPT = new Set([
   'scroll',
@@ -187,6 +188,7 @@ export class AgentLoop {
     this.repeatState = null;
     this.snapshotFailures = 0;
     this.consecutiveFailures = { key: '', count: 0 };
+    this.lastResults = [];
   }
 
   async ensureAgentTabGroup(tabId) {
@@ -292,6 +294,7 @@ export class AgentLoop {
     this.repeatState = null;
     this.snapshotFailures = 0;
     this.consecutiveFailures = { key: '', count: 0 };
+    this.lastResults = [];
     this.lastElements = [];
     await this.rememberOpenTabs();
 
@@ -395,6 +398,9 @@ export class AgentLoop {
 
         this.onStatusChange({ status: 'thinking', text: 'agy CLI 생각 중...' });
 
+        const currentLastResults = this.lastResults;
+        this.lastResults = [];
+
         const queryPromise = this.bridgeClient.queryAction({
           goal: this.goal,
           url: snapshot.url,
@@ -416,6 +422,7 @@ export class AgentLoop {
           repeatNote: repeat.repeatNote || '',
           dialogType: snapshot.dialogType || '',
           siteTools: snapshot.siteTools || [],
+          lastResults: currentLastResults,
         });
         const shotPromise = this.startPanelShot(snapshot);
         let bridgeResponse;
@@ -633,7 +640,7 @@ export class AgentLoop {
     };
   }
 
-  recordHistory(snapshot, action, status, reason, signature) {
+  recordHistory(snapshot, action, status, reason, signature, result) {
     const actionType = action?.action?.toLowerCase() || '';
     this.rememberAction(action);
     this.history.push({
@@ -645,13 +652,20 @@ export class AgentLoop {
       reason,
       status,
       signature,
+      result: result ? clipSnippet(result, 200) : undefined,
     });
   }
 
   recordSuccess(snapshot, action, modelReason, signature, outcome) {
     this.consecutiveFailures = { key: '', count: 0 };
     const actionType = action?.action?.toLowerCase() || '';
-    this.recordHistory(snapshot, action, 'success', [action.reason, outcome?.detail].filter(Boolean).join(' | '), signature);
+    if (outcome?.detail) {
+      this.lastResults.push({
+        action: actionType,
+        detail: outcome.detail,
+      });
+    }
+    this.recordHistory(snapshot, action, 'success', action?.reason || '', signature, outcome?.detail);
     this.onStepLog({
       step: this.currentStep,
       url: snapshot.url,
