@@ -6,7 +6,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { fileURLToPath } from 'url';
 import { getAgyStatus } from './agy-client.js';
 import { AgySession, cleanupStaleDirs, shouldReanchor, REANCHOR_TURN_LIMIT } from './agy-session.js';
-import { isDevMode } from './dev-log.js';
+import { isDevMode, devLog } from './dev-log.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -499,8 +499,21 @@ wss.on('connection', (ws, req) => {
           const error = aborted ? '작업이 중지되었습니다.' : (err?.message || '행동 결정 실패');
           if (aborted) {
             console.log(`[Bridge] Step ${step ?? '?'} aborted`);
+            devLog(`step aborted (step ${step ?? '?'})`, error, {
+              kind: 'error',
+              step,
+              runId: msg?.runId,
+              aborted: true,
+              toConsole: false,
+            });
           } else {
             console.log(`[Bridge] Step ${step ?? '?'} failed: ${error}`);
+            devLog(`step failed (step ${step ?? '?'})`, error, {
+              kind: 'error',
+              step,
+              runId: msg?.runId,
+              toConsole: false,
+            });
           }
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({
