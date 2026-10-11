@@ -93,12 +93,16 @@ export function cleanupStaleDirs() {
             if (isProcessAlive(pid)) {
               continue;
             }
-          } catch (_) {}
+          } catch (_) {
+            /* ignore error reading pid file, assume process is dead */
+          }
         }
         cleanupDir(fullPath);
       }
     }
-  } catch (_) {}
+  } catch (err) {
+    console.error('Error cleaning up stale dirs:', err);
+  }
 }
 
 export function retryPendingCleanup() {
@@ -113,7 +117,9 @@ process.once('exit', () => {
   for (const dirPath of Array.from(pendingTempDirs)) {
     try {
       fs.rmSync(dirPath, { recursive: true, force: true });
-    } catch (_) {}
+    } catch (_) {
+      /* ignore deletion error on exit */
+    }
   }
 });
 
@@ -169,7 +175,9 @@ export class AgySession {
     activeSessionDirs.add(this.dir);
     try {
       fs.writeFileSync(path.join(this.dir, '.owner-pid'), String(process.pid), 'utf8');
-    } catch (_) {}
+    } catch (err) {
+      console.error('Failed to write owner pid file:', err);
+    }
     this.dead = false;
     this.buffer = '';
     this.stdoutDecoder = new StringDecoder('utf8');
@@ -375,8 +383,8 @@ export class AgySession {
     this.discardedResults = 0;
     this.rejectWaiters(new Error('agy session ended'));
     if (proc) {
-      try { proc.stdin?.end(); } catch (_) {}
-      try { proc.kill(); } catch (_) {}
+      try { proc.stdin?.end(); } catch (_) { /* ignore stdin end error */ }
+      try { proc.kill(); } catch (_) { /* ignore kill error */ }
       if (typeof proc.once === 'function') {
         await new Promise((resolve) => {
           if (proc.exitCode !== null || (proc.killed && proc.signalCode !== null)) {
