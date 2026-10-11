@@ -10,6 +10,7 @@ import { headerTabId } from './header-tab.js';
 import { createScheduledRunner } from './scheduled-runner.js';
 import { icon } from './ui-icons.js';
 import { createStatusVerifier } from './status-verifier.js';
+import { renderMarkdown } from './markdown.js';
 
 // Top Bar
 const globalStatusDot = document.getElementById('globalStatusDot');
@@ -408,15 +409,15 @@ const statusVerifier = createStatusVerifier({
   },
 });
 
-async function verifyAgyStatus() {
-  const status = await statusVerifier.verify();
+async function verifyAgyStatus(options) {
+  const status = await statusVerifier.verify(options);
   if (status) agyState = status;
   return status;
 }
 
 async function retryConnection() {
   if (bridgeClient.isConnected) {
-    await verifyAgyStatus();
+    await verifyAgyStatus({ force: true });
   } else {
     await connectBridge();
   }
@@ -808,15 +809,7 @@ function createAssistantTurn() {
 
 function wireTurnControls(turn) {
   const copyBtn = turn.tools.querySelector('.tool-copy');
-  copyBtn.onclick = async () => {
-    try {
-      await navigator.clipboard.writeText(turn.answerText || '');
-      copyBtn.innerHTML = icon('check', 16);
-      setTimeout(() => {
-        copyBtn.innerHTML = icon('copy', 16);
-      }, 1200);
-    } catch (_) {}
-  };
+  copyBtn.onclick = () => copyWithFeedback(copyBtn, turn.answerText || '', 16);
 
   turn.tools.querySelector('.tool-save').onclick = () => {
     openSettingsDrawer();
@@ -844,6 +837,25 @@ function wireTurnControls(turn) {
     if (turn.summary.disabled) return;
     setTraceOpen(turn, turn.summary.getAttribute('aria-expanded') !== 'true');
   };
+}
+
+async function copyWithFeedback(button, text, size) {
+  try {
+    await navigator.clipboard.writeText(text);
+    button.innerHTML = icon('check', size);
+    setTimeout(() => {
+      button.innerHTML = icon('copy', size);
+    }, 1200);
+  } catch (_) {}
+}
+
+function renderAnswer(container, message) {
+  container.replaceChildren(renderMarkdown(message, document));
+  for (const button of container.querySelectorAll('.md-copy')) {
+    const code = button.closest('.md-codeblock')?.querySelector('pre code');
+    button.innerHTML = icon('copy', 14);
+    button.onclick = () => copyWithFeedback(button, code?.textContent || '', 14);
+  }
 }
 
 function togglePanel(button, panel) {
@@ -1051,7 +1063,7 @@ function showSubmitRefusal(goal, message, options) {
 function renderInThreadDone(message, turn) {
   if (turn.doneCard) {
     if (message && message !== '작업 완료') {
-      turn.doneCard.textContent = message;
+      renderAnswer(turn.doneCard, message);
       turn.answerText = message;
     }
     return;
@@ -1062,7 +1074,7 @@ function renderInThreadDone(message, turn) {
 
   const answer = document.createElement('div');
   answer.className = 'turn-answer';
-  answer.textContent = message;
+  renderAnswer(answer, message);
   turn.answerText = message;
   turn.doneCard = answer;
   turn.cardsContainer.appendChild(answer);

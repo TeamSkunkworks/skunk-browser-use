@@ -6,8 +6,9 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import WebSocket from 'ws';
 
-import { startBridge, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins } from '../bridge/server.js';
-import { checkAgyStatus, extractAndValidateAction, buildObservation, buildSessionPreamble, formatLastActionResult, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
+import http from 'http';
+import { startBridge, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins } from '../bridge/server.js';
+import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, extractAndValidateAction, buildObservation, buildSessionPreamble, formatLastActionResult, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
 import { buildFocusAndSelectScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
@@ -2734,6 +2735,8 @@ function findElement(tag, attrs = {}, extra = {}) {
     shadowRoot: extra.shadowRoot || null,
     innerText: extra.innerText || '',
     textContent: extra.textContent ?? extra.innerText ?? '',
+    ownText: extra.ownText || '',
+    visible: extra.visible !== false,
     value: extra.value || '',
     parentElement: null,
     scrolled: false,
@@ -2745,6 +2748,9 @@ function findElement(tag, attrs = {}, extra = {}) {
     },
     getRootNode() {
       return this._root || { host: null };
+    },
+    checkVisibility() {
+      return this.visible;
     },
     querySelectorAll(selector) {
       return queryFindAll(this, selector);
@@ -2776,10 +2782,23 @@ function queryFindAll(root, selector) {
   return out;
 }
 
+function collectFindTextNodes(root, out) {
+  for (const child of root.children || []) {
+    if (child.ownText) out.push({ data: child.ownText, parentElement: child });
+    collectFindTextNodes(child, out);
+  }
+  return out;
+}
+
 function runFindScript(query, children) {
   const document = {
     children,
     querySelectorAll: (selector) => queryFindAll({ children }, selector),
+    createTreeWalker: (root) => {
+      const nodes = collectFindTextNodes(root, []);
+      let index = 0;
+      return { nextNode: () => nodes[index++] || null };
+    },
   };
   return new Function('document', `return ${buildFindScript(query)}`)(document);
 }
@@ -2895,6 +2914,63 @@ function testFindPrefersInnerRef() {
   assert.deepStrictEqual(runFindScript('missing', [region]), { ok: false, reason: 'not_found' });
   assert.deepStrictEqual(runFindScript('   ', [region]), { ok: false, reason: 'empty' });
   console.log('✓ find selects the innermost ref-bearing element.');
+}
+
+function testFindMatchesTextNodesInAnyElement() {
+  console.log('\n[TEST 11b] find searches text nodes inside span, td and h5...');
+  const link = findElement('a', { 'data-agy-ref': '1' }, { innerText: '상품 0', ownText: '상품 0' });
+  const span = findElement('span', {}, { innerText: '가격 0원', ownText: '가격 0원' });
+  const row = findElement('div', {}, { innerText: '상품 0 가격 0원', children: [link, span] });
+  const cell = findElement('td', {}, { innerText: '배송 상태', ownText: '배송 상태' });
+  const table = findElement('table', {}, { innerText: '배송 상태', children: [cell] });
+  const heading = findElement('h5', {}, { innerText: '공지 제목', ownText: '공지 제목' });
+  const main = findElement('main', {}, { children: [row, table, heading] });
+
+  const price = runFindScript('가격', [main]);
+  assert.strictEqual(price.ok, true);
+  assert.strictEqual(price.ref, null, 'text without a ref ancestor resolves to the innermost element');
+  assert.strictEqual(price.text, '가격 0원');
+  assert.strictEqual(span.scrolled, true);
+  assert.strictEqual(row.scrolled, false);
+
+  assert.strictEqual(runFindScript('배송 상태', [main]).ok, true);
+  assert.strictEqual(cell.scrolled, true);
+  assert.strictEqual(runFindScript('공지 제목', [main]).ok, true);
+  assert.strictEqual(heading.scrolled, true);
+
+  const wrapped = findElement('span', {}, { innerText: '배송\n   상태', ownText: '배송\n   상태' });
+  const wrappedHit = runFindScript('배송 상태', [wrapped]);
+  assert.strictEqual(wrappedHit.ok, true, 'line breaks and repeated spaces in a text node are collapsed before matching');
+  assert.strictEqual(wrappedHit.text, '배송 상태');
+
+  const block = findElement('div', {}, { innerText: '안내 문구 가격 0원 세부 설명', ownText: '가격 0원' });
+  assert.strictEqual(runFindScript('가격', [block]).text, '가격 0원', 'a matched text node reports its own text, not the container innerText');
+
+  const linkHit = runFindScript('상품', [main]);
+  assert.strictEqual(linkHit.ref, 1, 'a ref-bearing element still wins over plain text holders');
+
+  const label = findElement('span', {}, { innerText: '합계 3,000원', ownText: '합계 3,000원' });
+  const card = findElement('div', { role: 'button', 'data-agy-ref': '5' }, { innerText: '합계 3,000원', children: [label] });
+  const cardHit = runFindScript('합계', [card]);
+  assert.strictEqual(cardHit.ref, 5, 'text inside a ref-bearing ancestor resolves to that ancestor');
+  assert.strictEqual(card.scrolled, true);
+  assert.strictEqual(label.scrolled, false);
+
+  const hidden = findElement('span', {}, { innerText: '숨김 문구', ownText: '숨김 문구', visible: false });
+  assert.deepStrictEqual(runFindScript('숨김', [hidden]), { ok: false, reason: 'not_found' });
+  const script = findElement('script', {}, { innerText: 'var 가격 = 1', ownText: 'var 가격 = 1' });
+  assert.deepStrictEqual(runFindScript('가격', [script]), { ok: false, reason: 'not_found' });
+
+  const shadowSpan = findElement('span', {}, { innerText: '섀도 가격', ownText: '섀도 가격' });
+  const shadow = { children: [shadowSpan], querySelectorAll: (selector) => queryFindAll({ children: [shadowSpan] }, selector) };
+  const host = findElement('div', { 'data-agy-ref': '7' }, { shadowRoot: shadow });
+  const shadowHit = runFindScript('섀도', [host]);
+  assert.strictEqual(shadowHit.ok, true);
+  assert.strictEqual(shadowHit.ref, 7, 'text inside a shadow root resolves to the ref-bearing host');
+  assert.strictEqual(shadowHit.text, '섀도 가격', 'the reported text is the matched shadow text, not the host innerText');
+  assert.strictEqual(host.scrolled, true, 'text inside a shadow root is searched');
+  assert.strictEqual(shadowSpan.scrolled, false);
+  console.log('✓ find matches visible text nodes and resolves to the closest ref ancestor.');
 }
 
 async function testNestedRefCleanup() {
@@ -5398,6 +5474,100 @@ function testFormatToolsDetail() {
   console.log('✓ formatToolsDetail formats tools and safely handles stringify errors.');
 }
 
+async function testBridgeHostAndStatusGuard() {
+  console.log('\n[TEST] Bridge Host validation, /status auth and status cache...');
+  assert.ok(isAllowedHost('127.0.0.1:8800', 8800));
+  assert.ok(isAllowedHost('localhost:8800', 8800));
+  assert.ok(isAllowedHost('[::1]:8800', 8800));
+  assert.ok(!isAllowedHost('rebind.attacker.example:8800', 8800));
+  assert.ok(!isAllowedHost('127.0.0.1:9999', 8800));
+  assert.ok(!isAllowedHost('127.0.0.1', 8800));
+  assert.ok(!isAllowedHost('', 8800));
+  assert.ok(!isAllowedHost(undefined, 8800));
+
+  const prevAgyPath = process.env.AGY_PATH;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'count-agy-'));
+  const counterFile = path.join(tmpDir, 'count.log');
+  const countingAgy = path.join(tmpDir, process.platform === 'win32' ? 'agy.cmd' : 'agy');
+  if (process.platform === 'win32') {
+    fs.writeFileSync(countingAgy, `@echo off\r\necho x>>"${counterFile}"\r\necho gemini-3.8-flash-low Gemini 3.8 Flash (Low)\r\n`);
+  } else {
+    fs.writeFileSync(countingAgy, `#!/usr/bin/env node\nrequire('fs').appendFileSync(${JSON.stringify(counterFile)}, 'x\\n');\nconsole.log('gemini-3.8-flash-low Gemini 3.8 Flash (Low)');\n`);
+    fs.chmodSync(countingAgy, 0o755);
+  }
+  process.env.AGY_PATH = countingAgy;
+  resetAgyStatusCache();
+  const spawnCount = () => (fs.existsSync(counterFile) ? fs.readFileSync(counterFile, 'utf8').split('\n').filter(Boolean).length : 0);
+
+  const port = 8800;
+  const bridge = await startBridge(port);
+  const request = (headers, pathname = '/status') => new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path: pathname, headers }, (res) => {
+      let body = '';
+      res.on('data', (d) => { body += d; });
+      res.on('end', () => resolve({ status: res.statusCode, body }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  const extOrigin = `chrome-extension://${DEFAULT_EXTENSION_ID}`;
+
+  try {
+    const badHost = await request({ host: 'rebind.attacker.example:8800', origin: extOrigin });
+    assert.strictEqual(badHost.status, 403, 'Foreign Host must be rejected');
+    const badHostHealth = await request({ host: 'rebind.attacker.example:8800' }, '/health');
+    assert.strictEqual(badHostHealth.status, 403, 'Foreign Host must be rejected on every route');
+    assert.strictEqual(spawnCount(), 0);
+
+    const anonymous = await request({ host: `127.0.0.1:${port}` });
+    assert.strictEqual(anonymous.status, 403, '/status requires extension origin or token');
+    const foreign = await request({ host: `127.0.0.1:${port}`, origin: 'https://evil.test' });
+    assert.strictEqual(foreign.status, 403);
+    assert.strictEqual(spawnCount(), 0, 'Unauthorized /status must not spawn agy');
+
+    const results = await Promise.all([
+      request({ host: `127.0.0.1:${port}`, origin: extOrigin }),
+      request({ host: `localhost:${port}`, 'x-bridge-token': bridge.token }),
+      request({ host: `127.0.0.1:${port}`, authorization: `Bearer ${bridge.token}` }),
+    ]);
+    for (const r of results) {
+      assert.strictEqual(r.status, 200);
+      const payload = JSON.parse(r.body);
+      assert.strictEqual(payload.port, port, '/status must report the listening port');
+      assert.ok(!('agyPath' in payload), '/status must not leak the local agy path');
+      assert.ok(!r.body.includes(tmpDir), 'Response must not contain local paths');
+    }
+    await request({ host: `127.0.0.1:${port}`, origin: extOrigin });
+    assert.strictEqual(spawnCount(), 1, 'Concurrent and repeated /status calls share a single agy process');
+
+    await getAgyStatus({ force: true });
+    assert.strictEqual(spawnCount(), 2, 'force bypasses the cache');
+
+    let clock = 1000;
+    resetAgyStatusCache();
+    const before = spawnCount();
+    await getAgyStatus({ now: () => clock });
+    await getAgyStatus({ now: () => clock + 10000 });
+    assert.strictEqual(spawnCount(), before + 1);
+    await getAgyStatus({ now: () => clock + 60000 });
+    assert.strictEqual(spawnCount(), before + 2, 'Cache expires after the TTL');
+
+    const badHostWs = await new Promise((resolve) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/`, wsAuth(bridge.token), { headers: { host: 'rebind.attacker.example:8800' } });
+      ws.on('open', () => { ws.close(); resolve('open'); });
+      ws.on('error', () => resolve('rejected'));
+    });
+    assert.strictEqual(badHostWs, 'rejected', 'WebSocket upgrade with a foreign Host must be rejected');
+  } finally {
+    bridge.server.close();
+    if (prevAgyPath === undefined) delete process.env.AGY_PATH;
+    else process.env.AGY_PATH = prevAgyPath;
+    resetAgyStatusCache();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+  console.log('✓ Bridge Host validation, /status auth and status cache verified.');
+}
+
 async function testBridgeTokenSyncAndMismatch() {
   console.log('\n[TEST] Bridge token sync on mismatch and recovery...');
   const port = 8785;
@@ -6387,6 +6557,7 @@ async function runAll() {
   await testAgySessionReanchoredPromptContent();
   testGifRecording();
   testFindPrefersInnerRef();
+  testFindMatchesTextNodesInAnyElement();
   testFormatSearchDetail();
   await testReplyDoesNotHang();
   await testOverlappingConnectSettles();
@@ -6400,6 +6571,7 @@ async function runAll() {
   await testScheduledRunRefusalDoesNotAdvanceLastRunKey();
   await testScheduledRunOnlyExecutedOnceWithMultiplePanels();
   await testScheduledRunLockPreventsConcurrentExecution();
+  await testBridgeHostAndStatusGuard();
   await testBridgeTokenSyncAndMismatch();
   await testConfigurableBridgePort();
   await testBridgeDisconnectStatusAndScheduledRunGuard();

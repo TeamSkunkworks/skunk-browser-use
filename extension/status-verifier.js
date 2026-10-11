@@ -7,10 +7,10 @@ export function createStatusVerifier({
   let verifySeq = 0;
   let lastAppliedSeq = 0;
 
-  async function verify() {
+  async function verify(options) {
     const seq = ++verifySeq;
     try {
-      const status = await bridgeClient.checkAgyStatus();
+      const status = await bridgeClient.checkAgyStatus(options);
       if (seq < lastAppliedSeq) return;
       lastAppliedSeq = seq;
 
