@@ -160,6 +160,10 @@ class MockCdpController {
     this.executedActions.push({ type: 'call_tool', ...params });
     return { ok: true, detail: 'called' };
   }
+
+  async capturePanelShot() {
+    return '';
+  }
 }
 
 // Mock Bridge Client to simulate agy responses
@@ -834,6 +838,73 @@ async function runE2ETests() {
   assert.strictEqual(loop22.isRunning, false);
   console.log('✓ Scenario 22 passed: Scheduled run step cap enforced');
 
+
+  console.log('[Scenario 23] Screenshot capture overlaps the model query');
+  setupMockChrome([{ id: 124, url: 'https://store.example.com/items', title: 'Store' }]);
+  const cdp23 = new MockCdpController();
+  let queryStarted = false;
+  let shotStarted = false;
+  let releaseShot;
+  const shotGate = new Promise((resolve) => { releaseShot = resolve; });
+  cdp23.capturePanelShot = async () => {
+    shotStarted = true;
+    await shotGate;
+    return 'frame-jpeg';
+  };
+  const observations = [];
+  const stepLogs = [];
+  const loop23 = new AgentLoop({
+    cdpController: cdp23,
+    onObservation: (view) => observations.push({ ...view }),
+    onStepLog: (entry) => stepLogs.push(entry),
+  });
+  const bridge23 = {
+    async queryAction(params) {
+      queryStarted = true;
+      try {
+        assert.strictEqual(shotStarted, false, 'query is sent before screenshot capture starts');
+        assert.strictEqual(params.screenshot, undefined);
+        await Promise.resolve();
+        assert.strictEqual(shotStarted, true, 'screenshot capture overlaps the in-flight query');
+      } finally {
+        releaseShot();
+      }
+      for (let i = 0; i < 4 && !observations.some((view) => view.screenshot === 'frame-jpeg'); i += 1) {
+        await Promise.resolve();
+      }
+      assert.ok(observations.some((view) => view.screenshot === 'frame-jpeg'), 'screenshot arrives while the query is still in flight');
+      return { success: true, action: { action: 'done', message: 'ok' } };
+    },
+    stop() {},
+  };
+  const res23 = await loop23.start({
+    goal: '겹침 확인',
+    targetTabId: 124,
+    bridgeClient: bridge23,
+    vision: true,
+  });
+  assert.strictEqual(res23.success, true);
+  assert.strictEqual(queryStarted, true);
+  assert.ok(observations[0] && !observations[0].screenshot, 'the text observation is delivered without a screenshot');
+  assert.strictEqual(stepLogs.at(-1).screenshot, 'frame-jpeg');
+
+  console.log('[Scenario 24] Vision off does not capture a screenshot');
+  setupMockChrome([{ id: 125, url: 'https://store.example.com/items', title: 'Store' }]);
+  const cdp24 = new MockCdpController();
+  let shotCalls = 0;
+  cdp24.capturePanelShot = async () => {
+    shotCalls += 1;
+    return 'frame-jpeg';
+  };
+  const res24 = await new AgentLoop({ cdpController: cdp24 }).start({
+    goal: '캡처 생략',
+    targetTabId: 125,
+    vision: false,
+    bridgeClient: new MockBridgeClient([{ action: 'done', message: 'ok' }]),
+  });
+  assert.strictEqual(res24.success, true);
+  assert.strictEqual(shotCalls, 0, 'vision off must not capture');
+  console.log('✓ Scenario 23-24 passed: Screenshot overlaps the query and stays out of the model request');
   console.log('\nAll End-to-End Simulation Scenarios Passed Successfully!');
 }
 
