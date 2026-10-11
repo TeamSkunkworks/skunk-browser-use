@@ -36,6 +36,13 @@ export function modifierBits(modifiers) {
 
 const DIALOG_EXEMPT_METHODS = new Set(['Page.handleJavaScriptDialog', 'Target.getTargetInfo']);
 
+const LONG_LIVED_REQUEST_TYPES = new Set(['EventSource', 'WebSocket', 'Ping']);
+const SETTLE_TIMEOUT_MS = 3000;
+const SETTLE_REPEAT_TIMEOUT_MS = 1000;
+const SETTLE_STALE_REQUEST_MS = 1000;
+const SETTLE_REPEAT_LIMIT = 3;
+const SETTLE_POLL_MS = 40;
+
 const NAMED_KEYS = {
   enter: { key: 'Enter', code: 'Enter', vk: 13, text: '\r' },
   tab: { key: 'Tab', code: 'Tab', vk: 9 },
@@ -380,6 +387,12 @@ export function flattenFrameTree(frameTree) {
 export function networkIsQuiet({ inflight, lastEventAt, now, quietMs }) {
   if (inflight > 0) return false;
   return now - lastEventAt >= quietMs;
+}
+
+export function requestBlocksSettle(request, { since = 0, now = Date.now(), staleMs = SETTLE_STALE_REQUEST_MS } = {}) {
+  if (!request || LONG_LIVED_REQUEST_TYPES.has(request.type)) return false;
+  if (request.startedAt < since) return false;
+  return request.type === 'Document' || now - request.startedAt < staleMs;
 }
 
 export function frameUrlKey(url) {
@@ -897,22 +910,41 @@ export function buildSettleScript(quietMs, timeoutMs) {
   const timeout = Number.isFinite(Number(timeoutMs)) ? Math.trunc(Number(timeoutMs)) : 2500;
   return `new Promise((resolve) => {
     let timer;
+    let deadline;
     const root = document.documentElement || document.body;
-    const obs = new MutationObserver(() => {
+    const changes = new WeakMap();
+    const inViewport = (node) => {
+      const el = node && node.nodeType === 1 ? node : node && node.parentElement;
+      if (!el || typeof el.getBoundingClientRect !== 'function') return false;
+      const rect = el.getBoundingClientRect();
+      const height = window.innerHeight || document.documentElement.clientHeight;
+      const width = window.innerWidth || document.documentElement.clientWidth;
+      return rect.bottom > 0 && rect.right > 0 && rect.top < height && rect.left < width;
+    };
+    const obs = new MutationObserver((records) => {
+      const touched = new Map();
+      for (const record of records) {
+        touched.set(record.target, touched.get(record.target) || record.type === 'childList');
+      }
+      let active = false;
+      touched.forEach((childList, node) => {
+        const seen = (changes.get(node) || 0) + 1;
+        changes.set(node, seen);
+        if (seen <= ${SETTLE_REPEAT_LIMIT} && (childList || inViewport(node))) active = true;
+      });
+      if (!active) return;
       clearTimeout(timer);
-      timer = setTimeout(finish, ${quiet});
+      timer = setTimeout(() => finish('quiet'), ${quiet});
     });
-    function finish() {
+    function finish(state) {
+      clearTimeout(timer);
+      clearTimeout(deadline);
       try { obs.disconnect(); } catch (e) {}
-      resolve('quiet');
+      resolve(state);
     }
     if (root) obs.observe(root, { subtree: true, childList: true, attributes: true });
-    timer = setTimeout(finish, ${quiet});
-    setTimeout(() => {
-      clearTimeout(timer);
-      try { obs.disconnect(); } catch (e) {}
-      resolve('timeout');
-    }, ${timeout});
+    timer = setTimeout(() => finish('quiet'), ${quiet});
+    deadline = setTimeout(() => finish('timeout'), ${timeout});
   })`;
 }
 
@@ -931,9 +963,10 @@ export class CdpController {
     this.networkLogs = [];
     this.downloads = [];
     this.childSessions = new Map();
-    this.pendingRequests = new Set();
+    this.pendingRequests = new Map();
     this.inflight = 0;
     this.lastNetAt = 0;
+    this.slowSettleTabId = null;
     this.cachedFingerprint = '';
     this.cachedSnapshot = null;
     this._dialogWaiters = new Set();
@@ -954,23 +987,31 @@ export class CdpController {
     if (this.networkLogs.length > 80) this.networkLogs.shift();
   }
 
-  noteRequestStart(requestId) {
-    if (!this.pendingRequests) this.pendingRequests = new Set();
-    if (requestId) {
-      if (this.pendingRequests.has(requestId)) return;
-      this.pendingRequests.add(requestId);
-    } else {
-      this.pendingRequests.add(`anon:${this.pendingRequests.size}:${Date.now()}`);
-    }
+  noteRequestStart(requestId, type) {
+    if (!this.pendingRequests) this.pendingRequests = new Map();
+    if (requestId && this.pendingRequests.has(requestId)) return;
+    const now = Date.now();
+    const kind = String(type || '');
+    this.pendingRequests.set(requestId || `anon:${this.pendingRequests.size}:${now}`, { startedAt: now, type: kind });
     this.inflight = this.pendingRequests.size;
-    this.lastNetAt = Date.now();
+    if (kind === 'Document') this.slowSettleTabId = null;
+    if (!LONG_LIVED_REQUEST_TYPES.has(kind)) this.lastNetAt = now;
   }
 
   noteRequestDone(requestId) {
-    if (!this.pendingRequests) this.pendingRequests = new Set();
-    if (requestId && this.pendingRequests.has(requestId)) this.pendingRequests.delete(requestId);
+    if (!this.pendingRequests) this.pendingRequests = new Map();
+    const request = requestId ? this.pendingRequests.get(requestId) : null;
+    if (request) this.pendingRequests.delete(requestId);
     this.inflight = this.pendingRequests.size;
-    this.lastNetAt = Date.now();
+    if (!LONG_LIVED_REQUEST_TYPES.has(request?.type)) this.lastNetAt = Date.now();
+  }
+
+  blockingRequestCount(options) {
+    let count = 0;
+    for (const request of this.pendingRequests?.values() || []) {
+      if (requestBlocksSettle(request, options)) count += 1;
+    }
+    return count;
   }
 
   consoleDetail() {
@@ -1059,7 +1100,7 @@ export class CdpController {
             url: redactNetUrl(params?.request?.url || ''),
             status: '',
           });
-          this.noteRequestStart(params?.requestId);
+          this.noteRequestStart(params?.requestId, params?.type);
           return;
         }
         if (method === 'Network.responseReceived') {
@@ -2009,37 +2050,37 @@ export class CdpController {
     });
   }
 
-  async waitNetworkQuiet(timeoutMs, quietMs) {
-    const started = Date.now();
-    this.lastNetAt = this.lastNetAt || started;
-    while (Date.now() - started < timeoutMs) {
-      if (networkIsQuiet({ inflight: this.inflight, lastEventAt: this.lastNetAt, now: Date.now(), quietMs })) {
-        return 'quiet';
-      }
-      await new Promise((resolve) => setTimeout(resolve, 80));
-    }
-    return 'timeout';
+  settleLimit(tabId, timeoutMs) {
+    return this.slowSettleTabId === tabId ? Math.min(timeoutMs, SETTLE_REPEAT_TIMEOUT_MS) : timeoutMs;
   }
 
   async waitForSettle(tabId, options = {}) {
     if (this.hasBlockingDialog()) return 'dialog';
-    const timeoutMs = clampInt(options.timeoutMs, 50, 3000, 3000);
+    const timeoutMs = clampInt(options.timeoutMs, 50, SETTLE_TIMEOUT_MS, SETTLE_TIMEOUT_MS);
     const quietMs = clampInt(options.quietMs, 20, 1000, 200);
+    const since = Number(options.since) || 0;
     return this.withSession(tabId, async (target) => {
-      if (!this.inflight) this.lastNetAt = Date.now();
-      try {
-        await this.sendCommand(target, 'Network.enable').catch(() => {});
-        await Promise.race([
-          Promise.all([
-            this.evaluate(target, buildSettleScript(quietMs, timeoutMs)).catch(() => 'skipped'),
-            this.waitNetworkQuiet(timeoutMs, quietMs),
-          ]),
-          new Promise((resolve) => setTimeout(() => resolve('timeout'), timeoutMs)),
-        ]);
-        return 'quiet';
-      } catch (_) {
-        return 'skipped';
+      const started = Date.now();
+      if (!this.blockingRequestCount({ since, now: started })) this.lastNetAt = started;
+      let dom = 'pending';
+      const domDone = this.evaluate(target, buildSettleScript(quietMs, this.settleLimit(tabId, timeoutMs))).then(
+        (value) => { dom = value; },
+        () => { dom = 'skipped'; },
+      );
+      const pause = () => new Promise((resolve) => setTimeout(resolve, SETTLE_POLL_MS));
+      let outcome = 'timeout';
+      while (Date.now() - started < this.settleLimit(tabId, timeoutMs)) {
+        if (this.hasBlockingDialog()) return 'dialog';
+        const now = Date.now();
+        const inflight = this.blockingRequestCount({ since, now });
+        if (dom !== 'pending' && networkIsQuiet({ inflight, lastEventAt: this.lastNetAt, now, quietMs })) {
+          outcome = dom === 'timeout' ? 'timeout' : 'quiet';
+          break;
+        }
+        await (dom === 'pending' ? Promise.race([domDone, pause()]) : pause());
       }
+      this.slowSettleTabId = outcome === 'timeout' ? tabId : null;
+      return outcome;
     });
   }
   hasBlockingDialog() {

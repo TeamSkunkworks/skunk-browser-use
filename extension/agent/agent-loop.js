@@ -183,6 +183,7 @@ export class AgentLoop {
     this.history = [];
     this.agentGroupId = null;
     this.targetTabId = null;
+    this.actionStartedAt = 0;
     this.followedTabIds = new Set();
     this.threadContext = [];
     this.repeatState = null;
@@ -718,7 +719,7 @@ export class AgentLoop {
     const skipSettle = actionType === 'hover' || actionType === 'scroll' || actionType === 'list_tabs' || actionType === 'snapshot' || actionType === 'read_console' || actionType === 'read_network' || actionType === 'read' || actionType === 'wait' || actionType === 'find_search' || actionType === 'list_tools' || actionType === 'close_tab' || (actionType === 'press_key' && (key === 'escape' || key === 'esc'));
     if (!skipSettle && typeof this.cdpController.waitForSettle === 'function') {
       try {
-        await this.cdpController.waitForSettle(this.targetTabId);
+        await this.cdpController.waitForSettle(this.targetTabId, { since: this.actionStartedAt });
       } catch (_) {}
     }
     if (actionType !== 'list_tabs') await this.maybeFollowOpenedTab(snapshotBefore);
@@ -774,6 +775,7 @@ export class AgentLoop {
   }
 
   async executeAction(action, targetElement) {
+    this.actionStartedAt = Date.now();
     const actionType = action.action?.toLowerCase();
     const tabId = this.targetTabId;
     const frame = {

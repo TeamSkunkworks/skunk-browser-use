@@ -9,7 +9,7 @@ import WebSocket from 'ws';
 import http from 'http';
 import { startBridge, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins } from '../bridge/server.js';
 import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, extractAndValidateAction, buildObservation, buildSessionPreamble, formatLastActionResult, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
-import { buildFocusAndSelectScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor } from '../extension/agent/cdp-controller.js';
+import { buildFocusAndSelectScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
 import { maskSensitiveText, getSnapshotScript, formatObservationLine } from '../extension/agent/dom-snapshot.js';
@@ -479,6 +479,13 @@ async function testSensitiveDataMasking() {
   assert.deepStrictEqual(flattenFrameTree({ frame: { id: 'root' }, childFrames: [{ frame: { id: 'child' } }] }).map((frame) => frame.id), ['root', 'child']);
   assert.strictEqual(networkIsQuiet({ inflight: 0, lastEventAt: 1000, now: 1300, quietMs: 200 }), true);
   assert.strictEqual(networkIsQuiet({ inflight: 1, lastEventAt: 1000, now: 1300, quietMs: 200 }), false);
+  assert.strictEqual(requestBlocksSettle({ startedAt: 1000, type: 'Fetch' }, { since: 900, now: 1300 }), true);
+  assert.strictEqual(requestBlocksSettle({ startedAt: 800, type: 'Fetch' }, { since: 900, now: 1300 }), false);
+  assert.strictEqual(requestBlocksSettle({ startedAt: 1000, type: 'Fetch' }, { since: 900, now: 2000 }), false);
+  assert.strictEqual(requestBlocksSettle({ startedAt: 1000, type: 'Document' }, { since: 900, now: 2500 }), true);
+  for (const type of ['EventSource', 'WebSocket', 'Ping']) {
+    assert.strictEqual(requestBlocksSettle({ startedAt: 1000, type }, { since: 900, now: 1100 }), false, type);
+  }
   // Verify code injection hardening on script builders
   assert.throws(() => buildResolveAndClickScript('1"]+alert(1)+["'), /Invalid element ref/);
   assert.throws(() => buildResolveAndClickScript('abc'), /Invalid element ref/);
@@ -2687,6 +2694,7 @@ async function testObservationGaps() {
     request: { method: 'GET', url: 'https://example.com/save' },
   });
   assert.strictEqual(cdp.inflight, 1, 'in-flight requests count before settle starts watching');
+  const beforeSettle = calls.length;
   let settled = false;
   const pending = cdp.waitForSettle(12, { timeoutMs: 800, quietMs: 40 }).then((value) => {
     settled = true;
@@ -2699,6 +2707,7 @@ async function testObservationGaps() {
   await pending;
   assert.strictEqual(settled, true);
   assert.strictEqual(cdp.inflight, 0);
+  assert.ok(!calls.slice(beforeSettle).some((call) => call.method === 'Network.enable'), 'settle does not re-enable Network');
 
   const beforeUpload = calls.length;
   const uploaded = await cdp.upload(12, {
@@ -6427,6 +6436,67 @@ async function testAgentLoopNavigateNormalize() {
   console.log('✓ AgentLoop navigate and new_tab normalize scheme-less URLs and reject unsafe schemes.');
 }
 
+async function testSettleSkipsLongLivedRequestsAndAdaptsTimeout() {
+  console.log('\n[TEST] waitForSettle ignores long-lived requests and shortens the cap after a timeout...');
+  const cdp = new CdpController();
+  cdp.withSession = (tabId, fn) => fn({ tabId });
+  let domResult = Promise.resolve('quiet');
+  cdp.evaluate = () => domResult;
+
+  cdp.noteRequestStart('sse', 'EventSource');
+  cdp.noteRequestStart('beacon', 'Ping');
+  cdp.noteRequestStart('poll', 'Fetch');
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  let started = Date.now();
+  assert.strictEqual(await cdp.waitForSettle(1, { quietMs: 20, since: started }), 'quiet');
+  assert.ok(Date.now() - started < 400, 'requests opened before the action do not block settle');
+  assert.strictEqual(cdp.inflight, 3);
+
+  started = Date.now();
+  cdp.noteRequestStart('save', 'XHR');
+  setTimeout(() => cdp.noteRequestDone('save'), 150);
+  assert.strictEqual(await cdp.waitForSettle(1, { quietMs: 20, since: started }), 'quiet');
+  assert.ok(Date.now() - started >= 150, 'request started by the action is awaited');
+
+  domResult = new Promise(() => {});
+  assert.strictEqual(await cdp.waitForSettle(1, { timeoutMs: 100 }), 'timeout');
+  assert.strictEqual(cdp.slowSettleTabId, 1);
+  started = Date.now();
+  assert.strictEqual(await cdp.waitForSettle(1), 'timeout');
+  const capped = Date.now() - started;
+  assert.ok(capped >= 900 && capped < 1500, `repeat timeout is capped near 1000ms (got ${capped}ms)`);
+
+  cdp.noteRequestStart('nav', 'Document');
+  assert.strictEqual(cdp.slowSettleTabId, null, 'a new document restores the full timeout');
+  cdp.noteRequestDone('nav');
+
+  cdp.slowSettleTabId = 1;
+  domResult = Promise.resolve('quiet');
+  assert.strictEqual(await cdp.waitForSettle(1, { quietMs: 20 }), 'quiet');
+  assert.strictEqual(cdp.slowSettleTabId, null, 'a quiet settle clears the shortened cap');
+
+  const previousChrome = globalThis.chrome;
+  try {
+    globalThis.chrome = {};
+    const seen = [];
+    const loop = new AgentLoop({
+      cdpController: { waitForSettle: async (tabId, options) => { seen.push({ tabId, options }); } },
+      onStepLog() {},
+      onStatusChange() {},
+    });
+    loop.targetTabId = 7;
+    const before = Date.now();
+    await loop.executeAction({ action: 'snapshot' }, null);
+    await loop.afterAction(null, { action: 'click' });
+    assert.strictEqual(seen.length, 1);
+    assert.strictEqual(seen[0].tabId, 7);
+    assert.ok(seen[0].options.since >= before && seen[0].options.since <= Date.now(), 'afterAction passes the action start time');
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+  console.log('✓ waitForSettle skips long-lived requests, waits for action requests, and adapts its cap.');
+}
+
 async function runAll() {
   ensureMockAgy();
   console.log('========================================================');
@@ -6506,6 +6576,7 @@ async function runAll() {
   await testAgentLoopBatchExecution();
   testNormalizeUrlUnit();
   await testAgentLoopNavigateNormalize();
+  await testSettleSkipsLongLivedRequestsAndAdaptsTimeout();
 
   testExtractWsToken();
   testIsAllowedExtensionOrigin();
