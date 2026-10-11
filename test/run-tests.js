@@ -2987,6 +2987,14 @@ function testFindMatchesTextNodesInAnyElement() {
   assert.strictEqual(runFindScript('공지 제목', [main]).ok, true);
   assert.strictEqual(heading.scrolled, true);
 
+  const wrapped = findElement('span', {}, { innerText: '배송\n   상태', ownText: '배송\n   상태' });
+  const wrappedHit = runFindScript('배송 상태', [wrapped]);
+  assert.strictEqual(wrappedHit.ok, true, 'line breaks and repeated spaces in a text node are collapsed before matching');
+  assert.strictEqual(wrappedHit.text, '배송 상태');
+
+  const block = findElement('div', {}, { innerText: '안내 문구 가격 0원 세부 설명', ownText: '가격 0원' });
+  assert.strictEqual(runFindScript('가격', [block]).text, '가격 0원', 'a matched text node reports its own text, not the container innerText');
+
   const linkHit = runFindScript('상품', [main]);
   assert.strictEqual(linkHit.ref, 1, 'a ref-bearing element still wins over plain text holders');
 
@@ -3003,12 +3011,14 @@ function testFindMatchesTextNodesInAnyElement() {
   assert.deepStrictEqual(runFindScript('가격', [script]), { ok: false, reason: 'not_found' });
 
   const shadowSpan = findElement('span', {}, { innerText: '섀도 가격', ownText: '섀도 가격' });
-  const shadow = { children: [shadowSpan], host: null, querySelectorAll: (selector) => queryFindAll({ children: [shadowSpan] }, selector) };
-  const host = findElement('div', {}, { shadowRoot: shadow });
-  shadowSpan.parentElement = null;
+  const shadow = { children: [shadowSpan], querySelectorAll: (selector) => queryFindAll({ children: [shadowSpan] }, selector) };
+  const host = findElement('div', { 'data-agy-ref': '7' }, { shadowRoot: shadow });
   const shadowHit = runFindScript('섀도', [host]);
   assert.strictEqual(shadowHit.ok, true);
-  assert.strictEqual(shadowSpan.scrolled, true, 'text inside a shadow root is searched');
+  assert.strictEqual(shadowHit.ref, 7, 'text inside a shadow root resolves to the ref-bearing host');
+  assert.strictEqual(shadowHit.text, '섀도 가격', 'the reported text is the matched shadow text, not the host innerText');
+  assert.strictEqual(host.scrolled, true, 'text inside a shadow root is searched');
+  assert.strictEqual(shadowSpan.scrolled, false);
   console.log('✓ find matches visible text nodes and resolves to the closest ref ancestor.');
 }
 

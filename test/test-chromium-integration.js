@@ -223,9 +223,10 @@ try {
   await run('find: span·td·h5 안의 텍스트도 찾는다', () =>
     withController('/find', async ({ ctl }) => {
       await ctl.takeSnapshot(TAB_ID, { vision: false });
-      for (const query of ['가격', '배송 상태', '공지 제목']) {
+      for (const [query, text] of [['가격', '가격 0원'], ['배송 상태', '배송 상태'], ['공지 제목', '공지 제목']]) {
         const result = await ctl.find(TAB_ID, { query });
         assert.equal(result.ok, true, `find 실패: ${query}`);
+        assert.match(result.detail, new RegExp(`^found (?:ref \\d+ )?"${text}"$`), `find가 텍스트 요소를 반환하지 않음: ${query}`);
       }
     }),
   );
