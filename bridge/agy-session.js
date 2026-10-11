@@ -12,8 +12,10 @@ import {
   findAgyPath,
   parseStreamLine,
   pickDefaultModel,
+  reasoningFromStreamEvent,
   spawnAgy,
 } from './agy-client.js';
+import { devLog } from './dev-log.js';
 
 const STDERR_LIMIT = 4096;
 const STDERR_MESSAGE_LIMIT = 500;
@@ -63,6 +65,13 @@ export function addUsage(a, b) {
     sum[key] = (a[key] || 0) + (b[key] || 0);
   }
   return sum;
+}
+
+function logReasoning(reasoning, usage) {
+  const tokens = usage?.thinkingTokens || 0;
+  const suffix = tokens > 0 ? ` (thinking ${tokens} tokens)` : '';
+  if (reasoning) devLog(`agy reasoning${suffix}`, reasoning);
+  else if (tokens > 0) devLog(`agy reasoning not streamed${suffix}`);
 }
 
 export const REANCHOR_TURN_LIMIT = 5;
@@ -172,6 +181,7 @@ export class AgySession {
     this.stdoutDecoder = new StringDecoder('utf8');
     this.stderrDecoder = new StringDecoder('utf8');
     this.stderrTail = '';
+    this.reasoningChunks = [];
     this.waiters = [];
     this.discardedResults = 0;
     this.dead = false;
@@ -214,6 +224,7 @@ export class AgySession {
     this.stdoutDecoder = new StringDecoder('utf8');
     this.stderrDecoder = new StringDecoder('utf8');
     this.stderrTail = '';
+    this.reasoningChunks = [];
     // A pty echoes the NDJSON line and agy's stream reader never sees it,
     // so the process stays up and the turn never starts. A stdin pipe does.
     this.proc = spawnAgy(this.agyPath, this.args(), {
@@ -268,13 +279,14 @@ export class AgySession {
     return err;
   }
 
-  writeMessage(prompt) {
+  writeMessage(prompt, parts = [{ kind: 'message', text: prompt }]) {
     return new Promise((resolve, reject) => {
       const stdin = this.proc?.stdin;
       if (!stdin || this.dead || stdin.destroyed) {
         reject(new Error('agy session ended'));
         return;
       }
+      for (const part of parts) devLog(`agy stdin (${part.kind})`, part.text);
       const line = JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n';
       stdin.write(line, (err) => (err ? reject(err) : resolve()));
     });
@@ -289,12 +301,16 @@ export class AgySession {
       this.buffer = this.buffer.slice(idx + width);
       const event = parseStreamLine(line);
       if (event?.event === 'result') {
+        const reasoning = this.reasoningChunks.splice(0).join('\n').trim();
         if (this.discardedResults > 0) {
           this.discardedResults -= 1;
         } else if (this.waiters.length > 0) {
           const waiter = this.waiters.shift();
-          waiter.resolve(event);
+          waiter.resolve(reasoning ? { ...event, reasoning } : event);
         }
+      } else {
+        const reasoning = reasoningFromStreamEvent(event);
+        if (reasoning) this.reasoningChunks.push(reasoning);
       }
       idx = this.buffer.search(/\r?\n/);
     }
@@ -355,8 +371,7 @@ export class AgySession {
     const isInteraction = Boolean(lastHistoryAction && INTERACTION_ACTIONS.has(lastHistoryAction));
     const sameUrl = Boolean(this.lastUrl && stripHash(params?.url) === stripHash(this.lastUrl));
     const compactText = Boolean(this.introduced && sameUrl && isInteraction);
-    const observation = buildObservation({ ...params, compactText });
-    let prompt = observation;
+    const parts = [{ kind: 'observation', text: buildObservation({ ...params, compactText }) }];
     if (!this.introduced) {
       let sessionNote;
       if (this.reanchored) {
@@ -364,14 +379,16 @@ export class AgySession {
       } else if (this.revived) {
         sessionNote = 'The previous session ended. Continue the same goal.';
       }
-      const preamble = buildSessionPreamble({
-        goal: this.goal,
-        threadContext: this.threadContext,
-        sessionNote,
+      parts.unshift({
+        kind: 'preamble',
+        text: buildSessionPreamble({
+          goal: this.goal,
+          threadContext: this.threadContext,
+          sessionNote,
+        }),
       });
-      prompt = `${preamble}\n${observation}`;
     }
-    return this.exchange(prompt, signal, () => {
+    return this.exchange(parts, signal, () => {
       this.introduced = true;
       this.lastUrl = params?.url || '';
       this.observedProc = this.proc;
@@ -381,22 +398,24 @@ export class AgySession {
   async retry(previousError, signal) {
     if (signal?.aborted) throw new Error('Operation aborted by user');
     if (!this.proc || this.dead) throw new Error('agy session ended');
-    return this.exchange(buildRetryPrompt(previousError), signal);
+    return this.exchange([{ kind: 'retry', text: buildRetryPrompt(previousError) }], signal);
   }
 
-  async exchange(prompt, signal, onWritten) {
+  async exchange(parts, signal, onWritten) {
     const pending = this.waitForResult(signal);
     const sentAt = Date.now();
     let usage = null;
     try {
       try {
-        await this.writeMessage(prompt);
+        await this.writeMessage(parts.map((part) => part.text).join('\n'), parts);
         onWritten?.();
       } catch (err) {
         this.rejectWaiters(err);
       }
       const event = await pending;
       usage = normalizeUsage(event?.result?.usage);
+      const reasoning = event?.reasoning || '';
+      logReasoning(reasoning, usage);
       const result = event?.result || {};
       if (result.status && result.status !== 'SUCCESS' && !result.structured_output && !result.response) {
         throw new Error(result.error || result.status);
@@ -404,7 +423,7 @@ export class AgySession {
       const action = actionFromResultEvent(event);
       if (!action) throw new Error('No action in agy result');
       this.turns += 1;
-      return { action, usage, modelMs: Date.now() - sentAt };
+      return { action, usage, reasoning, modelMs: Date.now() - sentAt };
     } catch (err) {
       err.usage = usage;
       err.modelMs = Date.now() - sentAt;
@@ -425,10 +444,11 @@ export class AgySession {
         if (!lastError) turn = await this.turn(params, signal);
         else if (this.observedProc && this.observedProc === this.proc) turn = await this.retry(lastError.message, signal);
         else turn = await this.turn({ ...params, previousError: lastError.message }, signal);
+        devLog(`agy action (step ${params?.step ?? '?'}, attempt ${attempt + 1})`, JSON.stringify(turn.action));
         return {
           action: turn.action,
           attempt: attempt + 1,
-          reasoning: '',
+          reasoning: turn.reasoning,
           usage: addUsage(usage, turn.usage),
           timings: { modelMs: modelMs + turn.modelMs },
         };

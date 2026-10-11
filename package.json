@@ -6,6 +6,7 @@
   "scripts": {
     "start": "node bridge/server.js",
     "bridge": "node bridge/server.js",
+    "dev": "node --env-file=bridge/dev.env bridge/server.js",
     "test": "node test/test-per-tab-sidepanel.js && node test/run-tests.js && node test/test-agent-e2e.js && node test/test-observation-masking.js && node test/test-markdown.js",
     "test:chromium": "node test/test-chromium-integration.js"
   },

@@ -4,11 +4,12 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { format as formatLog, parseEnv } from 'util';
 import WebSocket from 'ws';
 
 import http from 'http';
 import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins } from '../bridge/server.js';
-import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, extractAndValidateAction, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
+import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, extractAndValidateAction, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
 import { buildFocusAndSelectScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
@@ -22,6 +23,7 @@ import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/subm
 import { slashQuery } from '../extension/slash-query.js';
 import { headerTabId } from '../extension/header-tab.js';
 import { AgySession, shouldReanchor, REANCHOR_TURN_LIMIT } from '../bridge/agy-session.js';
+import { isDevMode, printableText } from '../bridge/dev-log.js';
 import { createScheduledDispatcher, createScheduledRunner } from '../extension/scheduled-runner.js';
 import { createStatusVerifier } from '../extension/status-verifier.js';
 import { ensureMockAgy, wsAuth } from './test-helpers.js';
@@ -5005,6 +5007,273 @@ async function testBridgeActionResultCarriesMetrics() {
   console.log('✓ action_result reports usage and per-phase timings.');
 }
 
+function streamStep(stepType, fields = {}) {
+  return {
+    event: 'step_update',
+    step_update: { conversation_id: 'c1', step_index: 2, state: 'DONE', step_type: stepType, ...fields },
+  };
+}
+
+function streamingAgySession(turns, { runId = '' } = {}) {
+  const written = [];
+  const session = new AgySession({ goal: 'Summarize the portal', runId });
+  session.proc = {
+    stdin: {
+      write(line, cb) {
+        written.push(JSON.parse(line).message?.content || '');
+        cb();
+        const { stream = [], output, usage } = turns.shift();
+        const events = [
+          ...stream,
+          { event: 'result', result: { status: 'SUCCESS', structured_output: output, ...(usage ? { usage } : {}) } },
+        ];
+        setImmediate(() => session.onData(events.map((event) => JSON.stringify(event)).join('\n') + '\n'));
+      },
+      end() {},
+    },
+    kill() {},
+  };
+  return { session, written };
+}
+
+async function captureConsoleLog(fn) {
+  const lines = [];
+  const original = console.log;
+  console.log = (...args) => { lines.push(formatLog(...args)); };
+  try {
+    const value = await fn();
+    return { value, lines };
+  } finally {
+    console.log = original;
+  }
+}
+
+async function withDevMode(value, fn) {
+  const previous = process.env.AGY_BRIDGE_DEV;
+  if (value === undefined) delete process.env.AGY_BRIDGE_DEV;
+  else process.env.AGY_BRIDGE_DEV = value;
+  try {
+    return await fn();
+  } finally {
+    if (previous === undefined) delete process.env.AGY_BRIDGE_DEV;
+    else process.env.AGY_BRIDGE_DEV = previous;
+  }
+}
+
+function testDevSwitchAndStreamReasoningParsing() {
+  console.log('\n[TEST] The dev switch, terminal-safe text, and stream reasoning parsing...');
+  assert.strictEqual(isDevMode({}), false);
+  assert.strictEqual(isDevMode({ AGY_BRIDGE_DEV: '' }), false);
+  assert.strictEqual(isDevMode({ AGY_BRIDGE_DEV: '0' }), false);
+  assert.strictEqual(isDevMode({ AGY_BRIDGE_DEV: 'yes' }), false);
+  assert.strictEqual(isDevMode({ AGY_BRIDGE_DEV: '1' }), true);
+  assert.strictEqual(isDevMode({ AGY_BRIDGE_DEV: ' 1\r' }), true);
+  assert.strictEqual(isDevMode({ AGY_BRIDGE_DEV: 'TRUE' }), true);
+
+  assert.strictEqual(
+    printableText('a\u001b[2Jb\rc\r\nd\te\u0007\u009bf'),
+    'a\\x1b[2Jb\\x0dc\nd\te\\x07\\x9bf',
+  );
+  assert.strictEqual(printableText('평범한 텍스트\n둘째 줄'), '평범한 텍스트\n둘째 줄');
+
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+  const envFile = /--env-file=(\S+)/.exec(pkg.scripts.dev || '');
+  assert.ok(envFile, 'npm run dev loads an env file');
+  assert.ok(pkg.scripts.dev.includes('bridge/server.js'));
+  assert.strictEqual(isDevMode(parseEnv(fs.readFileSync(path.join(__dirname, '..', envFile[1]), 'utf8'))), true);
+  assert.ok(!pkg.scripts.start.includes('env-file') && !pkg.scripts.bridge.includes('env-file'));
+
+  assert.strictEqual(reasoningFromStreamEvent(streamStep('thinking', { text_delta: 'plan the click' })), 'plan the click');
+  assert.strictEqual(reasoningFromStreamEvent(streamStep('reasoning', { text: 'compare the links' })), 'compare the links');
+  assert.strictEqual(reasoningFromStreamEvent(streamStep('agent_response', { thinking: 'inline thought', text_delta: '{"action":"done"}' })), 'inline thought');
+  assert.strictEqual(reasoningFromStreamEvent({ event: 'thinking', text: 'top level' }), 'top level');
+  assert.strictEqual(reasoningFromStreamEvent(streamStep('agent_response', { text_delta: '{"action":"done"}' })), '');
+  assert.strictEqual(reasoningFromStreamEvent(streamStep('tool', { tool_name: 'finish', tool_info: { parameters: { action: 'done' } } })), '');
+  assert.strictEqual(reasoningFromStreamEvent(streamStep('thinking', { duration_seconds: 2 })), '');
+  assert.strictEqual(reasoningFromStreamEvent(streamStep('thinking', { text_delta: 42 })), '');
+  assert.strictEqual(reasoningFromStreamEvent({ event: 'init', init: { model: 'm' } }), '');
+  assert.strictEqual(reasoningFromStreamEvent({ event: 'result', result: { status: 'SUCCESS' }, thinking: 'never' }), '');
+  assert.strictEqual(reasoningFromStreamEvent(null), '');
+  assert.strictEqual(reasoningFromStreamEvent('thinking'), '');
+  console.log('✓ Dev switch parsing, control-character escaping, and thinking event extraction verified.');
+}
+
+async function testAgySessionDevLogsAndReasoning() {
+  console.log('\n[TEST] Dev mode logs what agy receives, its reasoning, and the chosen action...');
+  const params = {
+    url: 'https://portal.example.com/',
+    step: 3,
+    title: 'Portal',
+    snapshotText: 'PORTAL_BODY \u001b]0;pwned\u0007 tail',
+  };
+  const script = () => [
+    {
+      stream: [
+        streamStep('thinking', { text_delta: 'FIRST_THINKING' }),
+        streamStep('agent_response', { text_delta: '{"action":"fly"}' }),
+      ],
+      output: { action: 'fly' },
+    },
+    {
+      stream: [streamStep('thinking', { text_delta: 'SECOND_THINKING' })],
+      output: { action: 'click', ref: 7, reason: 'press submit' },
+      usage: { input_tokens: 100, output_tokens: 10, thinking_tokens: 42, cache_read_tokens: 0 },
+    },
+  ];
+
+  const on = streamingAgySession(script());
+  const dev = await withDevMode('1', () => captureConsoleLog(() => on.session.ask(params)));
+  const log = dev.lines.join('\n');
+  assert.strictEqual(dev.value.attempt, 2);
+  assert.strictEqual(dev.value.action.action, 'click');
+  assert.strictEqual(dev.value.reasoning, 'SECOND_THINKING', 'only the accepted attempt supplies reasoning');
+  const at = (text) => {
+    const index = log.indexOf(text);
+    assert.ok(index !== -1, `dev log should contain: ${text}`);
+    return index;
+  };
+  const order = [
+    at('[Bridge][dev] agy stdin (preamble)\nYou are a browser automation agent'),
+    at('Goal: "Summarize the portal"'),
+    at('[Bridge][dev] agy stdin (observation)\nCurrent page.'),
+    at('PORTAL_BODY'),
+    at('[Bridge][dev] agy reasoning\nFIRST_THINKING'),
+    at('[Bridge][dev] agy stdin (retry)\nYour previous response failed validation: Action "fly" is not allowed'),
+    at('[Bridge][dev] agy reasoning (thinking 42 tokens)\nSECOND_THINKING'),
+    at('[Bridge][dev] agy action (step 3, attempt 2)\n{"action":"click","ref":7,"reason":"press submit"}'),
+  ];
+  assert.deepStrictEqual(order, [...order].sort((a, b) => a - b), 'dev log keeps the order of the exchange');
+  assert.ok(!log.includes('{"action":"fly"}'), 'The raw agent_response is not reasoning');
+  assert.ok(!log.includes('\u001b') && !log.includes('\u0007'), 'Page text cannot inject terminal control characters');
+  assert.ok(log.includes('PORTAL_BODY \\x1b]0;pwned\\x07 tail'));
+  assert.strictEqual(on.written.length, 2);
+
+  const running = streamingAgySession([{ output: { action: 'wait' } }, { output: { action: 'wait' } }]);
+  const steps = await withDevMode('1', () => captureConsoleLog(async () => {
+    await running.session.ask({ ...params, step: 1, snapshotText: 'FIRST_STEP_BODY' });
+    await running.session.ask({ ...params, step: 2, snapshotText: 'SECOND_STEP_BODY' });
+  }));
+  const stepsLog = steps.lines.join('\n');
+  const firstStepEnd = stepsLog.indexOf('agy action (step 1, attempt 1)');
+  assert.ok(stepsLog.slice(0, firstStepEnd).includes('agy stdin (preamble)'), 'The first step sends the preamble');
+  assert.ok(stepsLog.slice(0, firstStepEnd).includes('FIRST_STEP_BODY'));
+  assert.ok(stepsLog.slice(firstStepEnd).includes('agy stdin (observation)\nCurrent page.'));
+  assert.ok(stepsLog.slice(firstStepEnd).includes('SECOND_STEP_BODY'));
+  assert.ok(!stepsLog.slice(firstStepEnd).includes('agy stdin (preamble)'), 'A later step in a running session sends no preamble');
+
+  const quietSession = streamingAgySession(script());
+  const quiet = await withDevMode(undefined, () => captureConsoleLog(() => quietSession.session.ask(params)));
+  const quietLog = quiet.lines.join('\n');
+  assert.ok(!quietLog.includes('[Bridge][dev]'));
+  assert.ok(!quietLog.includes('PORTAL_BODY') && !quietLog.includes('THINKING'));
+  assert.strictEqual(quiet.value.reasoning, 'SECOND_THINKING', 'The panel still gets reasoning without dev mode');
+  assert.strictEqual(quietSession.written.length, 2);
+
+  const silent = streamingAgySession([{ output: { action: 'click', ref: 1 }, usage: { thinking_tokens: 7 } }]);
+  const notice = await withDevMode('true', () => captureConsoleLog(() => silent.session.ask({ ...params, step: 5 })));
+  assert.ok(notice.lines.includes('[Bridge][dev] agy reasoning not streamed (thinking 7 tokens)'));
+  assert.strictEqual(notice.value.reasoning, '');
+
+  const none = streamingAgySession([{ output: { action: 'click', ref: 1 } }]);
+  const noNotice = await withDevMode('1', () => captureConsoleLog(() => none.session.ask({ ...params, step: 6 })));
+  assert.ok(!noNotice.lines.some((line) => line.includes('agy reasoning')), 'No reasoning line when nothing was thought or streamed');
+  console.log('✓ Dev mode logs preamble, observation, retry, reasoning, and action; plain mode logs nothing extra.');
+}
+
+async function testDiscardedTurnReasoningDoesNotLeak() {
+  console.log('\n[TEST] Reasoning from an aborted turn does not leak into the next turn...');
+  const session = new AgySession({ goal: 'leak' });
+  session.proc = { stdin: { write(_line, cb) { cb(); } } };
+  const emit = (event) => session.onData(JSON.stringify(event) + '\n');
+
+  const controller = new AbortController();
+  const aborted = session.turn({ url: 'https://example.com', step: 1 }, controller.signal);
+  controller.abort();
+  await assert.rejects(aborted, /aborted/);
+  assert.strictEqual(session.discardedResults, 1);
+
+  const next = session.turn({ url: 'https://example.com', step: 2 });
+  emit(streamStep('thinking', { text_delta: 'STALE_THINKING' }));
+  emit({ event: 'result', result: { status: 'SUCCESS', structured_output: { action: 'wait' } } });
+  assert.strictEqual(session.discardedResults, 0);
+  emit(streamStep('thinking', { text_delta: 'FRESH_ONE' }));
+  emit(streamStep('thinking', { text_delta: 'FRESH_TWO' }));
+  emit({ event: 'result', result: { status: 'SUCCESS', structured_output: { action: 'done', message: 'ok' } } });
+  const turn = await next;
+  assert.strictEqual(turn.reasoning, 'FRESH_ONE\nFRESH_TWO');
+
+  const after = session.turn({ url: 'https://example.com', step: 3 });
+  emit({ event: 'result', result: { status: 'SUCCESS', structured_output: { action: 'done', message: 'ok' } } });
+  assert.strictEqual((await after).reasoning, '', 'Reasoning is consumed by the result that ends the turn');
+  console.log('✓ Each result carries only the reasoning streamed since the previous result.');
+}
+
+async function testBridgeDevLogging() {
+  console.log('\n[TEST] Bridge dev mode logs agy traffic and plain mode keeps only the summary...');
+  const started = await withDevMode('1', () => captureConsoleLog(() => startBridge(8801)));
+  assert.ok(started.lines.some((line) => line.includes('Dev mode')), 'The banner announces dev mode');
+  const bridge = started.value;
+  const ws = new WebSocket(`ws://127.0.0.1:8801/`, wsAuth(bridge.token));
+  await new Promise((resolve) => ws.on('open', resolve));
+  const serverWs = [...wss.clients].find((c) => c.readyState === 1) || [...wss.clients][0];
+
+  const runId = 'run-dev-log';
+  const { session } = streamingAgySession([
+    {
+      stream: [streamStep('thinking', { text_delta: 'BRIDGE_THINKING' })],
+      output: { action: 'click', ref: 3, reason: 'open it' },
+      usage: { input_tokens: 10, output_tokens: 2, thinking_tokens: 5, cache_read_tokens: 0 },
+    },
+    {
+      stream: [streamStep('thinking', { text_delta: 'QUIET_THINKING' })],
+      output: { action: 'click', ref: 4, reason: 'next' },
+    },
+  ], { runId });
+  rememberSession(serverWs, session);
+
+  const query = (id, step, snapshotText) => new Promise((resolve) => {
+    const onMessage = (data) => {
+      const msg = JSON.parse(data.toString());
+      if (msg.type === 'action_result' && msg.id === id) {
+        ws.off('message', onMessage);
+        resolve(msg);
+      }
+    };
+    ws.on('message', onMessage);
+    ws.send(JSON.stringify({ type: 'query_action', id, runId, step, goal: 'g', url: 'https://example.com/', title: 'Example', snapshotText }));
+  });
+
+  const dev = await withDevMode('1', () => captureConsoleLog(() => query('dev-1', 1, 'DEV_PAGE_BODY')));
+  const devLog = dev.lines.join('\n');
+  assert.strictEqual(dev.value.success, true);
+  assert.strictEqual(dev.value.reasoning, 'BRIDGE_THINKING', 'action_result carries the streamed reasoning');
+  assert.ok(devLog.includes('[Bridge] Querying agy session'));
+  assert.ok(devLog.includes('[Bridge][dev] agy stdin (preamble)'));
+  assert.ok(devLog.includes('[Bridge][dev] agy stdin (observation)'));
+  assert.ok(devLog.includes('DEV_PAGE_BODY'));
+  assert.ok(devLog.includes('[Bridge][dev] agy reasoning (thinking 5 tokens)\nBRIDGE_THINKING'));
+  assert.ok(devLog.includes('[Bridge][dev] agy action (step 1, attempt 1)\n{"action":"click","ref":3,"reason":"open it"}'));
+  assert.ok(devLog.includes('[Bridge] Step 1:'), 'The metrics summary is still logged');
+  assert.ok(!devLog.includes(bridge.token), 'The shared token is never logged');
+
+  const plain = await withDevMode(undefined, () => captureConsoleLog(() => query('plain-2', 2, 'PLAIN_PAGE_BODY')));
+  const plainLog = plain.lines.join('\n');
+  assert.strictEqual(plain.value.success, true);
+  assert.strictEqual(plain.value.reasoning, 'QUIET_THINKING', 'The panel gets reasoning without dev mode');
+  assert.ok(plainLog.includes('[Bridge] Querying agy session'));
+  assert.ok(plainLog.includes('[Bridge] Step 2:'));
+  assert.ok(!plainLog.includes('[Bridge][dev]'));
+  assert.ok(!plainLog.includes('PLAIN_PAGE_BODY'), 'Page content stays out of the plain log');
+  assert.ok(!plainLog.includes('QUIET_THINKING'));
+
+  ws.close();
+  bridge.server.close();
+  const plainStart = await withDevMode(undefined, () => captureConsoleLog(() => startBridge(8802)));
+  assert.ok(!plainStart.lines.some((line) => line.includes('Dev mode')), 'No dev banner without the switch');
+  plainStart.value.server.close();
+  console.log('✓ Dev mode adds prompt, reasoning, and action logs; plain mode keeps the summary only.');
+}
+
 async function testScheduledRunStartsBeforeMark() {
   console.log('\n[TEST] Scheduled run marks executed only after execution starts...');
   const store = {};
@@ -7052,6 +7321,10 @@ async function runAll() {
   await testValidationRetrySendsOnlyError();
   await testAgySessionReportsUsageAndTimings();
   await testBridgeActionResultCarriesMetrics();
+  testDevSwitchAndStreamReasoningParsing();
+  await testAgySessionDevLogsAndReasoning();
+  await testDiscardedTurnReasoningDoesNotLeak();
+  await testBridgeDevLogging();
   testGifRecording();
   testFindPrefersInnerRef();
   testFindMatchesTextNodesInAnyElement();

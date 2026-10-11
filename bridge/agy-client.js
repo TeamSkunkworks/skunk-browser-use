@@ -493,6 +493,26 @@ export function parseStreamLine(line) {
   }
 }
 
+const REASONING_KIND = /think|reason|thought/i;
+const REASONING_FIELDS = ['thinking', 'reasoning', 'thought'];
+const REASONING_KIND_TEXT_FIELDS = ['text_delta', 'text', 'content'];
+
+function firstText(source, fields) {
+  for (const field of fields) {
+    if (typeof source[field] === 'string' && source[field]) return source[field];
+  }
+  return '';
+}
+
+export function reasoningFromStreamEvent(event) {
+  if (!event || typeof event !== 'object' || event.event === 'result') return '';
+  const step = event.step_update && typeof event.step_update === 'object' ? event.step_update : event;
+  const named = firstText(step, REASONING_FIELDS);
+  if (named) return named;
+  const kind = step === event ? event.event : step.step_type;
+  return REASONING_KIND.test(String(kind || '')) ? firstText(step, REASONING_KIND_TEXT_FIELDS) : '';
+}
+
 export function actionFromResultEvent(event) {
   if (!event || event.event !== 'result') return null;
   const result = event.result || {};

@@ -6,6 +6,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { fileURLToPath } from 'url';
 import { getAgyStatus } from './agy-client.js';
 import { AgySession, cleanupStaleDirs, shouldReanchor, REANCHOR_TURN_LIMIT } from './agy-session.js';
+import { isDevMode } from './dev-log.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -508,6 +509,9 @@ export function startBridge(port = PORT, host = HOST) {
       console.log(`agy-browser-use Bridge Server`);
       console.log(`Listening on: ws://${host}:${port}`);
       console.log(`Shared Token: ${maskToken(SHARED_TOKEN)} (full value in bridge/secret.token)`);
+      if (isDevMode()) {
+        console.log('Dev mode: logging agy stdin, reasoning, and actions (page content included)');
+      }
       console.log(`=================================================`);
       resolve({ server, port, host, token: SHARED_TOKEN });
     });

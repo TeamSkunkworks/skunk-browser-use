@@ -15,6 +15,8 @@ npm install
 npm start
 ```
 
+`agy`에 들어간 명령과 추론을 콘솔에서 보면서 개발하려면 `npm start` 대신 `npm run dev`로 실행합니다(아래 **개발용 로그** 참고).
+
 ### 3. 크롬 확장 프로그램 등록
 1. Chrome에서 `chrome://extensions` 접속
 2. 우측 상단 **개발자 모드** 활성화
@@ -51,6 +53,27 @@ npm start
 | `AGY_BRIDGE_HOST` | `127.0.0.1` | 브리지가 바인딩하는 호스트 |
 | `AGY_BRIDGE_PORT` | `8765` | 브리지가 바인딩하는 포트 |
 | `AGY_BRIDGE_TOKEN` | 자동 생성 | 공유 토큰. 지정하면 토큰 파일보다 우선합니다. |
+| `AGY_BRIDGE_DEV` | 꺼짐 | `1` 또는 `true`이면 dev 모드로 `agy`에 보낸 메시지·추론·선택한 액션을 콘솔에 남깁니다. `npm run dev`가 이 값을 켭니다. |
+
+## 🛠️ 개발용 로그 (dev 모드)
+
+```bash
+npm run dev
+```
+
+`npm run dev`는 `bridge/dev.env`의 `AGY_BRIDGE_DEV=1`을 읽어 브리지를 실행합니다. `npm start`와 `npm run bridge`는 지금처럼 턴마다 요약 한 줄만 남깁니다. dev 모드에서는 턴마다 아래 로그가 `[Bridge][dev]` 접두어로 더해집니다.
+
+| 로그 | 내용 |
+| --- | --- |
+| `agy stdin (preamble)` | 세션 첫 메시지의 규칙·목표·이전 대화 프리앰블 |
+| `agy stdin (observation)` | 페이지 관찰 본문 |
+| `agy stdin (retry)` | 액션 검증에 실패한 뒤 보내는 재시도 문장 |
+| `agy reasoning` | `agy` 스트림에서 모은 추론 텍스트와 사고 토큰 수 |
+| `agy action` | 그 턴에서 채택한 액션(JSON), 단계, 시도 횟수 |
+
+- 관찰에는 페이지 내용과 입력칸의 실제 값이 들어가므로 dev 모드는 개발할 때만 켜세요. 공유 토큰은 로그에 남지 않고, 페이지 텍스트에 섞인 제어 문자는 `\x1b`처럼 이스케이프해서 출력합니다.
+- 같은 추론 텍스트는 `action_result.reasoning`으로 확장에 전달되어 패널의 **생각 과정**에 액션의 `reason`과 함께 표시됩니다. 이 값은 dev 모드와 상관없이 채워집니다.
+- 현재 `agy`(1.3.3, Gemini 모델)는 스트림에 추론 문장을 싣지 않고 `thinking_tokens` 수치만 줍니다. 이때는 `agy reasoning not streamed (thinking N tokens)` 한 줄만 남고 `reasoning`은 빈 문자열입니다. 추론 문장은 `step_type`에 `think`·`reason`·`thought`가 들어간 스트림 이벤트(또는 `thinking`·`reasoning`·`thought` 필드)로 오면 자동으로 모아 로그와 패널에 넣습니다.
 
 ## 🔑 공유 토큰
 
