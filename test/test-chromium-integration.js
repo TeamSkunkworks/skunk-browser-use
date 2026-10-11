@@ -20,6 +20,9 @@ const PAGES = {
 <button id="btn-alert" onclick="alert('경고 안내')">경고</button>
 <button id="btn-prompt" onclick="prompt('이름을 입력해 주세요', '기본값')">입력</button>
 </body></html>`,
+  '/dialog-blur': `<html><body>
+<input id="a" aria-label="first" onblur="alert('blur 경고')"><input id="b" aria-label="second">
+</body></html>`,
   '/form': `<html><body>
 <label for="user">Email</label><input id="user" type="email">
 <label for="pw">Password</label><input id="pw" type="password">
@@ -176,56 +179,66 @@ try {
     }),
   );
 
+  const DIALOG_CASES = [
+    { selector: '#b', type: 'confirm', message: '정말 삭제할까요?', promptText: undefined },
+    { selector: '#btn-alert', type: 'alert', message: '경고 안내', promptText: undefined },
+    { selector: '#btn-prompt', type: 'prompt', message: '이름을 입력해 주세요', promptText: '홍길동' },
+  ];
+
   await run('대화상자(confirm·alert·prompt)가 떠도 click과 스냅샷이 즉시 응답하고 처리가 지속된다', () =>
     withController('/dialog', async ({ page, ctl }) => {
-      const confirmBox = await page.locator('#b').boundingBox();
-      const confirmStart = Date.now();
-      const confirmResult = await ctl.click(TAB_ID, { x: confirmBox.x + confirmBox.width / 2, y: confirmBox.y + confirmBox.height / 2 });
-      assert.ok(Date.now() - confirmStart < COMMAND_TIMEOUT_MS);
-      assert.equal(confirmResult.ok, true);
-      assert.ok(confirmResult.dialog);
-      const confirmSnap = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.ok(confirmSnap.blockingDialog);
-      assert.equal(confirmSnap.dialogType, 'confirm');
-      assert.equal(confirmSnap.dialogMessage, '정말 삭제할까요?');
-      const pendingClick = await ctl.click(TAB_ID, { x: 10, y: 10 });
-      assert.equal(pendingClick.ok, true);
-      assert.ok(pendingClick.dialog);
-      await assert.rejects(ctl.sendInputCommand({ tabId: TAB_ID }, 'Input.dispatchMouseEvent', {}), /dialog opened/);
-      const confirmAck = await ctl.acknowledgeDialog(TAB_ID, true);
-      assert.equal(confirmAck.ok, true);
-      const confirmAfterSnap = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.strictEqual(confirmAfterSnap.blockingDialog, null);
+      for (const { selector, type, message, promptText } of DIALOG_CASES) {
+        const box = await page.locator(selector).boundingBox();
+        const started = Date.now();
+        const opened = await ctl.click(TAB_ID, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+        assert.ok(Date.now() - started < COMMAND_TIMEOUT_MS, `${type}: click이 대화상자를 기다리며 멈춤`);
+        assert.equal(opened.ok, true, type);
+        assert.ok(opened.dialog, type);
 
-      const alertBox = await page.locator('#btn-alert').boundingBox();
-      const alertStart = Date.now();
-      const alertResult = await ctl.click(TAB_ID, { x: alertBox.x + alertBox.width / 2, y: alertBox.y + alertBox.height / 2 });
-      assert.ok(Date.now() - alertStart < COMMAND_TIMEOUT_MS);
-      assert.equal(alertResult.ok, true);
-      assert.ok(alertResult.dialog);
-      const alertSnap = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.ok(alertSnap.blockingDialog);
-      assert.equal(alertSnap.dialogType, 'alert');
-      assert.equal(alertSnap.dialogMessage, '경고 안내');
-      const alertAck = await ctl.acknowledgeDialog(TAB_ID, true);
-      assert.equal(alertAck.ok, true);
-      const alertAfterSnap = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.strictEqual(alertAfterSnap.blockingDialog, null);
+        const snap = await ctl.takeSnapshot(TAB_ID, { vision: false });
+        assert.ok(snap.blockingDialog, type);
+        assert.equal(snap.dialogType, type);
+        assert.equal(snap.dialogMessage, message);
 
-      const promptBox = await page.locator('#btn-prompt').boundingBox();
-      const promptStart = Date.now();
-      const promptResult = await ctl.click(TAB_ID, { x: promptBox.x + promptBox.width / 2, y: promptBox.y + promptBox.height / 2 });
-      assert.ok(Date.now() - promptStart < COMMAND_TIMEOUT_MS);
-      assert.equal(promptResult.ok, true);
-      assert.ok(promptResult.dialog);
-      const promptSnap = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.ok(promptSnap.blockingDialog);
-      assert.equal(promptSnap.dialogType, 'prompt');
-      assert.equal(promptSnap.dialogMessage, '이름을 입력해 주세요');
-      const promptAck = await ctl.acknowledgeDialog(TAB_ID, true, '홍길동');
-      assert.equal(promptAck.ok, true);
-      const promptAfterSnap = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.strictEqual(promptAfterSnap.blockingDialog, null);
+        const rejected = await ctl.click(TAB_ID, { x: 10, y: 10 });
+        assert.equal(rejected.ok, false, `${type}: 대화상자 중 전송되지 않은 입력이 성공으로 기록됨`);
+        assert.equal(rejected.reason, 'dialog_open');
+        await assert.rejects(ctl.sendCommand({ tabId: TAB_ID }, 'Input.dispatchMouseEvent', {}), /dialog opened/);
+
+        const ack = await ctl.acknowledgeDialog(TAB_ID, true, promptText);
+        assert.equal(ack.ok, true, type);
+        const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+        assert.strictEqual(after.blockingDialog, null, type);
+      }
+    }),
+  );
+
+  await run('ref 기반 click·type이 blur 대화상자를 만나도 명령 시간 초과까지 멈추지 않는다', () =>
+    withController('/dialog-blur', async ({ page, ctl }) => {
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refs = await readRefs(page);
+      assert.ok(refs.a && refs.b, 'ref 없음');
+
+      await page.focus('#a');
+      const clickStarted = Date.now();
+      const clicked = await ctl.click(TAB_ID, { ref: refs.b });
+      assert.ok(Date.now() - clickStarted < COMMAND_TIMEOUT_MS, 'ref click이 대화상자를 기다리며 멈춤');
+      assert.equal(clicked.ok, true);
+      assert.ok(clicked.dialog);
+      assert.equal((await ctl.takeSnapshot(TAB_ID, { vision: false })).dialogType, 'alert');
+      await ctl.acknowledgeDialog(TAB_ID, true);
+
+      await page.focus('#a');
+      const typeStarted = Date.now();
+      const typed = await ctl.type(TAB_ID, { ref: refs.b, text: 'x' });
+      assert.ok(Date.now() - typeStarted < COMMAND_TIMEOUT_MS, 'ref type이 대화상자를 기다리며 멈춤');
+      assert.equal(typed.ok, true);
+      assert.ok(typed.dialog);
+
+      const uploadStarted = Date.now();
+      const blocked = await ctl.upload(TAB_ID, { ref: refs.b, path: '/tmp/none' });
+      assert.ok(Date.now() - uploadStarted < COMMAND_TIMEOUT_MS, 'upload가 대화상자를 기다리며 멈춤');
+      assert.equal(blocked.reason, 'dialog_open');
     }),
   );
 
