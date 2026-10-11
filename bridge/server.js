@@ -29,8 +29,8 @@ export function getOrCreateSharedToken() {
         return saved;
       }
     }
-  } catch (_) {
-    // Ignore error; fall back to generating a token
+  } catch (err) {
+    console.warn('Could not read saved secret.token file:', err.message);
   }
 
   // Generate a cryptographically secure token
