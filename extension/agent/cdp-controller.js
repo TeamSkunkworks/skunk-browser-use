@@ -332,14 +332,34 @@ export function buildFindScript(query) {
   return `(() => {
     const needle = ${needle}.trim().toLowerCase();
     if (!needle) return { ok: false, reason: 'empty' };
-    function walk(root, acc) {
+    const SKIPPED_TEXT_PARENTS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE']);
+    function textHolderVisible(el) {
+      if (SKIPPED_TEXT_PARENTS.has(el.tagName)) return false;
+      if (typeof el.checkVisibility !== 'function') return true;
+      try { return el.checkVisibility({ visibilityProperty: true, checkVisibilityCSS: true }); } catch (e) { return true; }
+    }
+    function collectTextHolders(root, texts) {
+      const doc = root.ownerDocument || document;
+      if (!doc || typeof doc.createTreeWalker !== 'function') return;
+      let walker = null;
+      try { walker = doc.createTreeWalker(root, 4); } catch (e) {}
+      while (walker) {
+        const node = walker.nextNode();
+        if (!node) break;
+        const holder = node.parentElement;
+        if (!holder || !String(node.data || '').toLowerCase().includes(needle)) continue;
+        if (textHolderVisible(holder)) texts.push(holder);
+      }
+    }
+    function walk(root, acc, texts) {
       if (!root || typeof root.querySelectorAll !== 'function') return;
       let nodes = [];
       try { nodes = Array.from(root.querySelectorAll('a,button,input,textarea,select,h1,h2,h3,h4,p,li,label,[role],[data-agy-ref]')); } catch (e) {}
       for (const el of nodes) acc.push(el);
+      collectTextHolders(root, texts);
       let hosts = [];
       try { hosts = Array.from(root.querySelectorAll('*')); } catch (e) {}
-      for (const host of hosts) if (host.shadowRoot) walk(host.shadowRoot, acc);
+      for (const host of hosts) if (host.shadowRoot) walk(host.shadowRoot, acc, texts);
     }
     function blobOf(el) {
       return (((el.getAttribute && el.getAttribute('aria-label')) || '') + ' ' + (el.innerText || el.textContent || el.value || '')).toLowerCase();
@@ -362,11 +382,31 @@ export function buildFindScript(query) {
       }
       return node === outer;
     }
+    function closestRefOrSelf(el) {
+      let node = el;
+      const seen = new Set();
+      while (node && !seen.has(node)) {
+        seen.add(node);
+        if (refOf(node)) return node;
+        if (node.parentElement) {
+          node = node.parentElement;
+          continue;
+        }
+        const root = node.getRootNode && node.getRootNode();
+        node = root && root.host && root.host !== node ? root.host : null;
+      }
+      return el;
+    }
     const acc = [];
-    walk(document, acc);
+    const texts = [];
+    walk(document, acc, texts);
     const matches = [];
     for (const el of acc) {
       if (blobOf(el).includes(needle)) matches.push(el);
+    }
+    for (const holder of texts) {
+      const target = closestRefOrSelf(holder);
+      if (!matches.includes(target)) matches.push(target);
     }
     if (!matches.length) return { ok: false, reason: 'not_found' };
     const withRef = matches.filter((el) => refOf(el));

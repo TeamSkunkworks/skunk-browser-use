@@ -220,18 +220,14 @@ try {
     }),
   );
 
-  await expectKnownBug(
-    189,
-    'find: span·td·h5 안의 텍스트도 ref로 찾는다',
-    () =>
-      withController('/find', async ({ ctl }) => {
-        await ctl.takeSnapshot(TAB_ID, { vision: false });
-        for (const query of ['가격', '배송 상태', '공지 제목']) {
-          const result = await ctl.find(TAB_ID, { query });
-          assert.equal(result.ok, true, `find 실패: ${query}`);
-        }
-      }),
-    /find 실패:/,
+  await run('find: span·td·h5 안의 텍스트도 찾는다', () =>
+    withController('/find', async ({ ctl }) => {
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      for (const query of ['가격', '배송 상태', '공지 제목']) {
+        const result = await ctl.find(TAB_ID, { query });
+        assert.equal(result.ok, true, `find 실패: ${query}`);
+      }
+    }),
   );
 
   for (const [label, path] of [
