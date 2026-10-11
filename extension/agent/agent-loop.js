@@ -5,6 +5,7 @@
  */
 
 import { isUploadPathAllowed } from './cdp-controller.js';
+import { clipSnippet } from './page-tools.js';
 
 const STALL_EXEMPT = new Set([
   'scroll',
@@ -18,7 +19,6 @@ const STALL_EXEMPT = new Set([
   'wait',
   'find_search',
   'list_tools',
-  'ask_user',
 ]);
 
 /**
@@ -94,6 +94,67 @@ export function describeRunResult(result) {
   return { ok: false, text: result?.reason || '작업이 중단되었습니다.' };
 }
 
+const ALLOWED_SCHEMES = new Set(['http:', 'https:', 'chrome:', 'about:']);
+
+function isLoopback(host) {
+  const h = host.toLowerCase().replace(/^\[|\]$/g, '');
+  return h === 'localhost' || h === '127.0.0.1' || h === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
+}
+
+function hasValidHost(hostname) {
+  if (!hostname) return false;
+  if (isLoopback(hostname)) return true;
+  if (/^(\d{1,3}\.){3}\d{1,3}$/.test(hostname)) {
+    const parts = hostname.split('.').map(Number);
+    return parts.every((p) => p >= 0 && p <= 255);
+  }
+  if (hostname.startsWith('[') && hostname.endsWith(']')) {
+    return true;
+  }
+  return hostname.includes('.') && !hostname.startsWith('.') && !hostname.endsWith('.') && !hostname.includes('..');
+}
+
+export function normalizeUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+
+  let target = trimmed;
+  if (target.startsWith('//')) {
+    if (target.startsWith('///')) return null;
+    const rawHost = target.slice(2);
+    const hostPart = rawHost.startsWith('[')
+      ? (rawHost.slice(0, rawHost.indexOf(']') + 1) || '')
+      : rawHost.split(/[:\/?#\\]/)[0];
+    if (!hostPart) return null;
+    target = (isLoopback(hostPart) ? 'http:' : 'https:') + target;
+  } else {
+    const schemeMatch = target.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):(.*)$/);
+    if (schemeMatch && !/^\d+(?:[\/?#]|$)/.test(schemeMatch[2])) {
+      if (!ALLOWED_SCHEMES.has(schemeMatch[1].toLowerCase() + ':')) return null;
+    } else {
+      if (/^[\\\/#?]/.test(target)) return null;
+
+      const hostPart = target.startsWith('[')
+        ? (target.slice(0, target.indexOf(']') + 1) || '')
+        : target.split(/[:\/?#\\]/)[0];
+      if (!hostPart) return null;
+
+      target = (isLoopback(hostPart) ? 'http://' : 'https://') + target;
+    }
+  }
+
+  try {
+    const parsed = new URL(target);
+    if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && !hasValidHost(parsed.hostname)) {
+      return null;
+    }
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
 export class AgentLoop {
   constructor({
     cdpController,
@@ -117,19 +178,17 @@ export class AgentLoop {
     this.maxConsecutiveFailures = maxConsecutiveFailures != null ? maxConsecutiveFailures : 3;
 
     this.isRunning = false;
-    this.isPaused = false;
     this.isStopped = false;
     this.currentStep = 0;
     this.history = [];
     this.agentGroupId = null;
     this.targetTabId = null;
-    this.resumeResolver = null;
-    this.resumeDetail = null;
     this.followedTabIds = new Set();
     this.threadContext = [];
     this.repeatState = null;
     this.snapshotFailures = 0;
     this.consecutiveFailures = { key: '', count: 0 };
+    this.lastResults = [];
   }
 
   async ensureAgentTabGroup(tabId) {
@@ -161,38 +220,10 @@ export class AgentLoop {
     }
   }
 
-  resolvePendingResume() {
-    if (this.resumeResolver) {
-      const resolve = this.resumeResolver;
-      this.resumeResolver = null;
-      resolve();
-    }
-  }
-
-  resume(detail) {
-    this.resumeDetail = detail || {};
-    this.isPaused = false;
-    this.resolvePendingResume();
-  }
-
   stop() {
     this.isStopped = true;
     this.isRunning = false;
-    this.isPaused = false;
-    this.resumeDetail = null;
     this.abortController?.abort();
-    this.resolvePendingResume();
-  }
-
-  async waitForUser() {
-    this.resumeDetail = null;
-    const pending = new Promise((resolve) => {
-      this.resumeResolver = resolve;
-    });
-    if (this.isStopped) return null;
-    await pending;
-    if (this.isStopped) return null;
-    return this.resumeDetail || {};
   }
 
   async ensureDebugger(tabId) {
@@ -209,6 +240,19 @@ export class AgentLoop {
         await this.cdpController.endSession(token);
       } catch (_) {}
     }
+  }
+
+  startPanelShot(snapshot) {
+    if (!this.vision || typeof this.cdpController?.capturePanelShot !== 'function') {
+      return Promise.resolve('');
+    }
+    return this.cdpController.capturePanelShot(this.targetTabId).then((shot) => {
+      const image = shot || '';
+      if (!image) return '';
+      snapshot.screenshot = image;
+      this.onObservation({ screenshot: image });
+      return image;
+    }).catch(() => '');
   }
 
   async start({
@@ -241,7 +285,6 @@ export class AgentLoop {
     this.threadContext = Array.isArray(threadContext) ? threadContext : [];
     this.runId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     this.isRunning = true;
-    this.isPaused = false;
     this.isStopped = false;
     const abortController = new AbortController();
     this.abortController = abortController;
@@ -251,6 +294,7 @@ export class AgentLoop {
     this.repeatState = null;
     this.snapshotFailures = 0;
     this.consecutiveFailures = { key: '', count: 0 };
+    this.lastResults = [];
     this.lastElements = [];
     await this.rememberOpenTabs();
 
@@ -313,7 +357,7 @@ export class AgentLoop {
 
         let snapshot;
         try {
-          snapshot = await this.cdpController.takeSnapshot(this.targetTabId, { vision: this.vision });
+          snapshot = await this.cdpController.takeSnapshot(this.targetTabId);
           this.snapshotFailures = 0;
         } catch (e) {
           if (this.isStopped) break;
@@ -350,40 +394,46 @@ export class AgentLoop {
         this.onObservation({
           consoleText: logs.consoleText,
           networkText: logs.networkText,
-          screenshot: snapshot.screenshot || '',
         });
 
         this.onStatusChange({ status: 'thinking', text: 'agy CLI 생각 중...' });
 
+        const currentLastResults = this.lastResults;
+        this.lastResults = [];
+
+        const queryPromise = this.bridgeClient.queryAction({
+          goal: this.goal,
+          url: snapshot.url,
+          title: snapshot.title,
+          snapshotText: snapshot.visibleText,
+          axSummary: snapshot.axSummary,
+          overflowNote: snapshot.overflowNote,
+          dialogMessage: snapshot.dialogMessage,
+          interactiveElements: snapshot.interactiveElements,
+          step: this.currentStep,
+          history: this.history,
+          threadContext: this.threadContext,
+          model: this.model,
+          effort: this.effort,
+          runId: this.runId,
+          consoleText: logs.consoleText,
+          networkText: logs.networkText,
+          downloadText: snapshot.downloadText || '',
+          repeatNote: repeat.repeatNote || '',
+          dialogType: snapshot.dialogType || '',
+          siteTools: snapshot.siteTools || [],
+          lastResults: currentLastResults,
+        });
+        const shotPromise = this.startPanelShot(snapshot);
         let bridgeResponse;
         try {
-          bridgeResponse = await this.bridgeClient.queryAction({
-            goal: this.goal,
-            url: snapshot.url,
-            title: snapshot.title,
-            snapshotText: snapshot.visibleText,
-            structureText: snapshot.structureText,
-            axSummary: snapshot.axSummary,
-            overflowNote: snapshot.overflowNote,
-            dialogMessage: snapshot.dialogMessage,
-            interactiveElements: snapshot.interactiveElements,
-            step: this.currentStep,
-            history: this.history,
-            threadContext: this.threadContext,
-            model: this.model,
-            effort: this.effort,
-            runId: this.runId,
-            consoleText: logs.consoleText,
-            networkText: logs.networkText,
-            downloadText: snapshot.downloadText || '',
-            repeatNote: repeat.repeatNote || '',
-            dialogType: snapshot.dialogType || '',
-            siteTools: snapshot.siteTools || [],
-          });
+          bridgeResponse = await queryPromise;
         } catch (e) {
+          await shotPromise;
           if (this.isStopped) break;
           throw new Error('agy CLI 질의 실패: ' + e.message);
         }
+        await shotPromise;
 
         if (this.isStopped) break;
 
@@ -422,11 +472,6 @@ export class AgentLoop {
           this.onStatusChange({ status: 'done', text: '목표 달성 완료' });
           this.stop();
           return { success: true, message: finalAnswer };
-        }
-
-        if (actionType === 'ask_user') {
-          this.recordHistory(snapshot, action, 'continued', action.question || action.reason || '', signature);
-          continue;
         }
 
         let targetElement = null;
@@ -595,7 +640,7 @@ export class AgentLoop {
     };
   }
 
-  recordHistory(snapshot, action, status, reason, signature) {
+  recordHistory(snapshot, action, status, reason, signature, result) {
     const actionType = action?.action?.toLowerCase() || '';
     this.rememberAction(action);
     this.history.push({
@@ -607,13 +652,20 @@ export class AgentLoop {
       reason,
       status,
       signature,
+      result: result ? clipSnippet(result, 200) : undefined,
     });
   }
 
   recordSuccess(snapshot, action, modelReason, signature, outcome) {
     this.consecutiveFailures = { key: '', count: 0 };
     const actionType = action?.action?.toLowerCase() || '';
-    this.recordHistory(snapshot, action, 'success', [action.reason, outcome?.detail].filter(Boolean).join(' | '), signature);
+    if (outcome?.detail) {
+      this.lastResults.push({
+        action: actionType,
+        detail: outcome.detail,
+      });
+    }
+    this.recordHistory(snapshot, action, 'success', action?.reason || '', signature, outcome?.detail);
     this.onStepLog({
       step: this.currentStep,
       url: snapshot.url,
@@ -724,8 +776,6 @@ export class AgentLoop {
   async executeAction(action, targetElement) {
     const actionType = action.action?.toLowerCase();
     const tabId = this.targetTabId;
-    const role = targetElement?.role || targetElement?.tag || '';
-    const name = targetElement?.ariaLabel || targetElement?.text || targetElement?.placeholder || '';
     const frame = {
       frameId: targetElement?.frameId,
       sessionId: targetElement?.sessionId,
@@ -736,20 +786,18 @@ export class AgentLoop {
         return { ok: true };
 
       case 'click':
-        return this.cdpController.click(tabId, { ref: action.ref, role, name, modifiers: action.modifiers, ...frame });
+        return this.cdpController.click(tabId, { ref: action.ref, modifiers: action.modifiers, ...frame });
 
       case 'double_click':
-        return this.cdpController.doubleClick(tabId, { ref: action.ref, role, name, x: action.x, y: action.y, modifiers: action.modifiers, ...frame });
+        return this.cdpController.doubleClick(tabId, { ref: action.ref, x: action.x, y: action.y, modifiers: action.modifiers, ...frame });
 
       case 'right_click':
-        return this.cdpController.rightClick(tabId, { ref: action.ref, role, name, x: action.x, y: action.y, modifiers: action.modifiers, ...frame });
+        return this.cdpController.rightClick(tabId, { ref: action.ref, x: action.x, y: action.y, modifiers: action.modifiers, ...frame });
 
       case 'drag': {
         const toElement = this.elementByRef(action.toRef);
         return this.cdpController.drag(tabId, {
           ref: action.ref,
-          role,
-          name,
           x: action.x,
           y: action.y,
           toRef: action.toRef,
@@ -896,9 +944,12 @@ export class AgentLoop {
       }
 
       case 'new_tab': {
-        const dest = String(action.url || '');
-        if (!dest || typeof chrome === 'undefined' || !chrome.tabs?.create) {
+        const dest = normalizeUrl(action.url);
+        if (!dest) {
           return { ok: false, reason: 'bad_url' };
+        }
+        if (typeof chrome === 'undefined' || !chrome.tabs?.create) {
+          return { ok: false, reason: 'tabs_unavailable' };
         }
         const created = await chrome.tabs.create({ url: dest, active: true, openerTabId: tabId });
         this.targetTabId = created.id;
@@ -926,9 +977,12 @@ export class AgentLoop {
         return this.cdpController.hover(tabId, { ref: action.ref, ...frame });
 
       case 'navigate': {
-        const dest = String(action.url || '');
+        const dest = normalizeUrl(action.url);
         if (!dest) {
           return { ok: false, reason: 'bad_url' };
+        }
+        if (typeof chrome === 'undefined' || !chrome.tabs?.update) {
+          return { ok: false, reason: 'tabs_unavailable' };
         }
         await chrome.tabs.update(tabId, { url: dest });
         return { ok: true };

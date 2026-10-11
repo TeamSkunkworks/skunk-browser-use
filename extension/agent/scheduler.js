@@ -12,6 +12,10 @@ let sharedWriteChain = Promise.resolve();
 
 const pad2 = (n) => String(n).padStart(2, '0');
 
+function toMillis(d) {
+  return d instanceof Date ? d.getTime() : (typeof d === 'number' ? d : Date.now());
+}
+
 function dateKey(date) {
   return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
 }
@@ -19,6 +23,59 @@ function dateKey(date) {
 function weeklyPeriodKey(now, targetDay) {
   const scheduled = new Date(now.getFullYear(), now.getMonth(), now.getDate() - now.getDay() + targetDay);
   return dateKey(scheduled);
+}
+
+function getEffectiveDay(year, month, target) {
+  const lastDay = new Date(year, month + 1, 0).getDate();
+  return Math.max(1, Math.min(target, lastDay));
+}
+
+function getOccurrenceKey(type, occurrence, dayOfWeek) {
+  if (type === 'monthly') {
+    return `${occurrence.getFullYear()}-${pad2(occurrence.getMonth() + 1)}`;
+  }
+  if (type === 'weekly') {
+    const targetDay = typeof dayOfWeek === 'number' ? dayOfWeek : 1;
+    return weeklyPeriodKey(occurrence, targetDay);
+  }
+  return dateKey(occurrence);
+}
+
+function getMostRecentOccurrence(sched, now) {
+  const [targetHours, targetMinutes] = (sched.time || '00:00').split(':').map((n) => parseInt(n, 10) || 0);
+
+  if (sched.type === 'daily') {
+    const candidate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), targetHours, targetMinutes, 0, 0);
+    if (candidate.getTime() <= now.getTime()) {
+      return candidate;
+    }
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, targetHours, targetMinutes, 0, 0);
+  }
+
+  if (sched.type === 'weekly') {
+    const targetDay = typeof sched.dayOfWeek === 'number' ? sched.dayOfWeek : 1;
+    const diff = (now.getDay() - targetDay + 7) % 7;
+    const candidate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - diff, targetHours, targetMinutes, 0, 0);
+    if (candidate.getTime() <= now.getTime()) {
+      return candidate;
+    }
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate() - diff - 7, targetHours, targetMinutes, 0, 0);
+  }
+
+  if (sched.type === 'monthly') {
+    const targetDate = typeof sched.dayOfMonth === 'number' ? sched.dayOfMonth : 1;
+    const dayThisMonth = getEffectiveDay(now.getFullYear(), now.getMonth(), targetDate);
+    const candidateThisMonth = new Date(now.getFullYear(), now.getMonth(), dayThisMonth, targetHours, targetMinutes, 0, 0);
+    if (candidateThisMonth.getTime() <= now.getTime()) {
+      return candidateThisMonth;
+    }
+    const prevYear = now.getFullYear();
+    const prevMonth = now.getMonth() - 1;
+    const dayPrevMonth = getEffectiveDay(prevYear, prevMonth, targetDate);
+    return new Date(prevYear, prevMonth, dayPrevMonth, targetHours, targetMinutes, 0, 0);
+  }
+
+  return null;
 }
 
 export class SchedulerManager {
@@ -67,39 +124,14 @@ export class SchedulerManager {
 
     const sched = shortcut.schedule;
     if (sched?.enabled && !sched.lastRunKey) {
-      const currentHours = String(now.getHours()).padStart(2, '0');
-      const currentMinutes = String(now.getMinutes()).padStart(2, '0');
-      const currentTimeStr = `${currentHours}:${currentMinutes}`;
-      const todayDateKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-      const thisMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-
-      if (sched.type === 'monthly') {
-        const targetDate = typeof sched.dayOfMonth === 'number' ? sched.dayOfMonth : 1;
-        const lastDayOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-        const effectiveTargetDay = Math.max(1, Math.min(targetDate, lastDayOfMonth));
-        const currentDayOfMonth = now.getDate();
-        if (
-          currentDayOfMonth > effectiveTargetDay ||
-          (currentDayOfMonth === effectiveTargetDay && currentTimeStr >= (sched.time || '00:00'))
-        ) {
-          sched.lastRunKey = thisMonthKey;
-        }
-      } else if (sched.type === 'weekly') {
-        const targetDay = typeof sched.dayOfWeek === 'number' ? sched.dayOfWeek : 1;
-        const currentDayOfWeek = now.getDay();
-        if (
-          currentDayOfWeek > targetDay ||
-          (currentDayOfWeek === targetDay && currentTimeStr >= (sched.time || '00:00'))
-        ) {
-          sched.lastRunKey = weeklyPeriodKey(now, targetDay);
-        }
-      } else if (currentTimeStr >= (sched.time || '00:00')) {
-        sched.lastRunKey = todayDateKey;
+      const mostRecent = getMostRecentOccurrence(sched, now);
+      if (mostRecent) {
+        sched.lastRunKey = getOccurrenceKey(sched.type, mostRecent, sched.dayOfWeek);
       }
     }
 
     if (existingIdx !== -1) {
-      list[existingIdx] = { ...existing, ...shortcut, updatedAt: Date.now() };
+      list[existingIdx] = { ...existing, ...shortcut, updatedAt: toMillis(now) };
     } else {
       list.push({
         id: shortcut.id || 'sc_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
@@ -107,7 +139,7 @@ export class SchedulerManager {
         title: shortcut.title || shortcut.command,
         prompt: shortcut.prompt,
         schedule: shortcut.schedule || { enabled: false, type: 'daily', time: '09:00' },
-        createdAt: Date.now(),
+        createdAt: shortcut.createdAt || toMillis(now),
       });
     }
     if (typeof chrome !== 'undefined' && chrome.storage?.local) {
@@ -157,39 +189,22 @@ export class SchedulerManager {
   async checkDueSchedules(now = new Date()) {
     const list = await this.getShortcuts();
     const due = [];
-
-    const currentHours = String(now.getHours()).padStart(2, '0');
-    const currentMinutes = String(now.getMinutes()).padStart(2, '0');
-    const currentTimeStr = `${currentHours}:${currentMinutes}`;
-    const currentDayOfWeek = now.getDay(); // 0 = Sun, 1 = Mon ...
-    const currentDayOfMonth = now.getDate(); // 1 - 31
-    const lastDayOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-    const todayDateKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(currentDayOfMonth).padStart(2, '0')}`;
-    const thisMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-
     for (const item of list) {
       const sched = item.schedule;
       if (!sched || !sched.enabled) continue;
 
-      const isPastOrAtTime = currentTimeStr >= (sched.time || '00:00');
-      if (sched.type === 'daily') {
-        if (isPastOrAtTime && sched.lastRunKey !== todayDateKey) {
-          due.push(item);
-        }
-      } else if (sched.type === 'weekly') {
-        const targetDay = typeof sched.dayOfWeek === 'number' ? sched.dayOfWeek : 1;
-        const reached = currentDayOfWeek > targetDay || (currentDayOfWeek === targetDay && isPastOrAtTime);
-        if (reached && sched.lastRunKey !== weeklyPeriodKey(now, targetDay)) {
-          due.push(item);
-        }
-      } else if (sched.type === 'monthly') {
-        const targetDate = typeof sched.dayOfMonth === 'number' ? sched.dayOfMonth : 1;
-        const effectiveTargetDay = Math.max(1, Math.min(targetDate, lastDayOfMonth));
-        const reached = currentDayOfMonth > effectiveTargetDay || (currentDayOfMonth === effectiveTargetDay && isPastOrAtTime);
-        if (reached && sched.lastRunKey !== thisMonthKey) {
-          due.push(item);
-        }
+      const occurrence = getMostRecentOccurrence(sched, now);
+      if (!occurrence) continue;
+      const occurrenceKey = getOccurrenceKey(sched.type, occurrence, sched.dayOfWeek);
+      if (sched.lastRunKey && sched.lastRunKey >= occurrenceKey) {
+        continue;
       }
+
+      if (sched.lastRunTimestamp != null && toMillis(sched.lastRunTimestamp) >= occurrence.getTime()) {
+        continue;
+      }
+
+      due.push(item);
     }
 
     return due;
@@ -207,16 +222,11 @@ export class SchedulerManager {
     const item = list.find((s) => s.id === shortcutId);
     if (!item || !item.schedule) return;
 
-    if (item.schedule.type === 'monthly') {
-      item.schedule.lastRunKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-    } else if (item.schedule.type === 'weekly') {
-      const targetDay = typeof item.schedule.dayOfWeek === 'number' ? item.schedule.dayOfWeek : 1;
-      item.schedule.lastRunKey = weeklyPeriodKey(now, targetDay);
-    } else {
-      item.schedule.lastRunKey = dateKey(now);
+    const occurrence = getMostRecentOccurrence(item.schedule, now);
+    if (occurrence) {
+      item.schedule.lastRunKey = getOccurrenceKey(item.schedule.type, occurrence, item.schedule.dayOfWeek);
     }
-    item.schedule.lastRunTimestamp = Date.now();
-
+    item.schedule.lastRunTimestamp = toMillis(now);
     if (typeof chrome !== 'undefined' && chrome.storage?.local) {
       await chrome.storage.local.set({ savedShortcuts: list });
     }
