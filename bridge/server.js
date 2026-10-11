@@ -177,7 +177,7 @@ const messageQueues = new WeakMap();
 function enqueueMessage(ws, handler) {
   const prevPromise = messageQueues.get(ws) || Promise.resolve();
   const nextPromise = prevPromise
-    .catch(() => {})
+    .catch((err) => console.error('[Bridge] message queue error:', err))
     .then(() => handler());
   messageQueues.set(ws, nextPromise);
   return nextPromise;
