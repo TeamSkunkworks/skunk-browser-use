@@ -12,7 +12,7 @@ import { createScheduledRunner } from './scheduled-runner.js';
 import { icon } from './ui-icons.js';
 import { createStatusVerifier } from './status-verifier.js';
 import { renderMarkdown } from './markdown.js';
-import { baseModelId, baseModelIds } from './model-options.js';
+import { baseModelId, baseModelIds, nearestEffort, supportedEfforts } from './model-options.js';
 
 // Top Bar
 const globalStatusDot = document.getElementById('globalStatusDot');
@@ -119,10 +119,21 @@ function selectedModel() {
   return composerModelSelect?.value || 'default';
 }
 
-const EFFORT_VALUES = ['low', 'medium', 'high'];
+const EFFORT_LABELS = { low: '낮음', medium: '중간', high: '높음' };
+let availableModels = [];
+let preferredEffort = 'low';
 
-function setEffortValue(value) {
-  if (composerEffortSelect) composerEffortSelect.value = EFFORT_VALUES.includes(value) ? value : 'low';
+function renderEffortOptions() {
+  if (!composerEffortSelect) return;
+  const efforts = supportedEfforts(availableModels, selectedModel());
+  composerEffortSelect.innerHTML = '';
+  for (const effort of efforts) {
+    const opt = document.createElement('option');
+    opt.value = effort;
+    opt.textContent = EFFORT_LABELS[effort];
+    composerEffortSelect.appendChild(opt);
+  }
+  composerEffortSelect.value = nearestEffort(efforts, preferredEffort);
 }
 
 function selectedEffort() {
@@ -265,7 +276,8 @@ async function init() {
   if (stored.preferredModel) {
     setModelValue(baseModelId(stored.preferredModel));
   }
-  setEffortValue(stored.preferredEffort);
+  preferredEffort = nearestEffort([], stored.preferredEffort);
+  renderEffortOptions();
   if (drawerVisionToggle) {
     drawerVisionToggle.checked = stored.visionEnabled !== false;
   }
@@ -415,6 +427,7 @@ const statusVerifier = createStatusVerifier({
     const storedVal = (await chrome.storage.local.get(['preferredModel'])).preferredModel;
     const savedVal = storedVal ? baseModelId(storedVal) : '';
     const baseModels = baseModelIds(models);
+    availableModels = Array.isArray(models) ? models : [];
     renderModelOptions(baseModels);
 
     const slowSaved = savedVal === 'claude-sonnet-5-5' || savedVal === 'gemini-3.1-pro';
@@ -426,6 +439,7 @@ const statusVerifier = createStatusVerifier({
       setModelValue(preferred);
       if (slowSaved) chrome.storage.local.set({ preferredModel: preferred });
     }
+    renderEffortOptions();
   },
 });
 
@@ -1449,12 +1463,13 @@ function handlePromptKeydown(e) {
 
 async function handleModelChange(e) {
   setModelValue(e.target.value);
+  renderEffortOptions();
   await chrome.storage.local.set({ preferredModel: e.target.value });
 }
 
 async function handleEffortChange(e) {
-  setEffortValue(e.target.value);
-  await chrome.storage.local.set({ preferredEffort: selectedEffort() });
+  preferredEffort = e.target.value;
+  await chrome.storage.local.set({ preferredEffort });
 }
 
 function setupPromptListeners() {
