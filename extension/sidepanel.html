@@ -186,6 +186,20 @@
               </div>
               <input type="checkbox" id="drawerVisionToggle" class="switch" role="switch" checked>
             </div>
+            <div class="row">
+              <div class="row-text">
+                <label class="row-label" for="drawerMaxStepsInput">최대 스텝</label>
+                <span class="row-hint">상한 도달 시 진행 결과를 확인하고 계속 여부를 묻습니다</span>
+              </div>
+              <input type="number" id="drawerMaxStepsInput" class="field field-mono field-port" placeholder="50" min="1" max="500">
+            </div>
+            <div class="row">
+              <div class="row-text">
+                <label class="row-label" for="drawerMaxMinutesInput">최대 실행 시간(분)</label>
+                <span class="row-hint">대화형 실행 1회의 최대 시간</span>
+              </div>
+              <input type="number" id="drawerMaxMinutesInput" class="field field-mono field-port" placeholder="15" min="1" max="180">
+            </div>
           </div>
         </section>
 

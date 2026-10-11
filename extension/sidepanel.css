@@ -346,6 +346,10 @@ kbd {
   color: var(--text-2);
 }
 
+.turn-summary-icon[data-tone="paused"] {
+  color: var(--accent);
+}
+
 .turn-status-text {
   flex: 1;
   min-width: 0;
