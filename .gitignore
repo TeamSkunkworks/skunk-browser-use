@@ -1,2 +1,4 @@
 node_modules/
 bridge/secret.token
+*.log
+*.jsonl

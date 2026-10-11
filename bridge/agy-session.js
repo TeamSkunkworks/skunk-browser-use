@@ -67,11 +67,18 @@ export function addUsage(a, b) {
   return sum;
 }
 
-function logReasoning(reasoning, usage) {
+function logReasoning(reasoning, usage, meta, runId) {
   const tokens = usage?.thinkingTokens || 0;
   const suffix = tokens > 0 ? ` (thinking ${tokens} tokens)` : '';
-  if (reasoning) devLog(`agy reasoning${suffix}`, reasoning);
-  else if (tokens > 0) devLog(`agy reasoning not streamed${suffix}`);
+  const context = {
+    kind: 'reasoning',
+    step: meta?.step,
+    attempt: meta?.attempt,
+    runId,
+    tokens,
+  };
+  if (reasoning) devLog(`agy reasoning${suffix}`, reasoning, context);
+  else if (tokens > 0) devLog(`agy reasoning not streamed${suffix}`, '', { ...context, streamed: false });
 }
 
 export function formatRawResponse(result) {
@@ -89,13 +96,19 @@ export function formatRawResponse(result) {
   return '';
 }
 
-export function logRejected(meta, reason, raw) {
+export function logRejected(meta, reason, raw, runId) {
   const step = meta?.step ?? '?';
   const attempt = meta?.attempt ?? 1;
   const parts = [reason, raw]
     .filter((v) => v !== undefined && v !== null && String(v).trim() !== '')
     .map((v) => String(v));
-  devLog(`agy rejected (step ${step}, attempt ${attempt})`, parts.join('\n'));
+  devLog(`agy rejected (step ${step}, attempt ${attempt})`, parts.join('\n'), {
+    kind: 'rejected',
+    step: meta?.step,
+    attempt: meta?.attempt,
+    runId: runId || meta?.runId,
+    data: { reason, raw },
+  });
 }
 
 export const REANCHOR_TURN_LIMIT = 5;
@@ -299,14 +312,21 @@ export class AgySession {
     return err;
   }
 
-  writeMessage(prompt, parts = [{ kind: 'message', text: prompt }]) {
+  writeMessage(prompt, parts = [{ kind: 'message', text: prompt }], meta) {
     return new Promise((resolve, reject) => {
       const stdin = this.proc?.stdin;
       if (!stdin || this.dead || stdin.destroyed) {
         reject(new Error('agy session ended'));
         return;
       }
-      for (const part of parts) devLog(`agy stdin (${part.kind})`, part.text);
+      for (const part of parts) {
+        devLog(`agy stdin (${part.kind})`, part.text, {
+          kind: `stdin.${part.kind}`,
+          step: meta?.step,
+          attempt: meta?.attempt,
+          runId: this.runId,
+        });
+      }
       const line = JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n';
       stdin.write(line, (err) => (err ? reject(err) : resolve()));
     });
@@ -418,7 +438,7 @@ export class AgySession {
   async retry(previousError, signal, meta) {
     if (signal?.aborted) throw new Error('Operation aborted by user');
     if (!this.proc || this.dead) throw new Error('agy session ended');
-    return this.exchange([{ kind: 'retry', text: buildRetryPrompt(previousError) }], signal, null, meta);
+    return this.exchange([{ kind: 'retry', text: buildRetryPrompt(previousError) }], signal, null, meta || { attempt: 1 });
   }
 
   async exchange(parts, signal, onWritten, meta) {
@@ -427,7 +447,7 @@ export class AgySession {
     let usage = null;
     try {
       try {
-        await this.writeMessage(parts.map((part) => part.text).join('\n'), parts);
+        await this.writeMessage(parts.map((part) => part.text).join('\n'), parts, meta);
         onWritten?.();
       } catch (err) {
         this.rejectWaiters(err);
@@ -435,21 +455,21 @@ export class AgySession {
       const event = await pending;
       usage = normalizeUsage(event?.result?.usage);
       const reasoning = event?.reasoning || '';
-      logReasoning(reasoning, usage);
+      logReasoning(reasoning, usage, meta, this.runId);
       const result = event?.result || {};
       if (result.status && result.status !== 'SUCCESS' && !result.structured_output && !result.response) {
-        logRejected(meta, result.status, result.error);
+        logRejected(meta, result.status, result.error, this.runId);
         throw new Error(result.error || result.status);
       }
       let action;
       try {
         action = actionFromResultEvent(event);
       } catch (err) {
-        logRejected(meta, err?.message || String(err), formatRawResponse(result));
+        logRejected(meta, err?.message || String(err), formatRawResponse(result), this.runId);
         throw err;
       }
       if (!action) {
-        logRejected(meta, 'No action in agy result', formatRawResponse(result));
+        logRejected(meta, 'No action in agy result', formatRawResponse(result), this.runId);
         throw new Error('No action in agy result');
       }
       this.turns += 1;
@@ -475,7 +495,13 @@ export class AgySession {
         if (!lastError) turn = await this.turn(params, signal, meta);
         else if (this.observedProc && this.observedProc === this.proc) turn = await this.retry(lastError.message, signal, meta);
         else turn = await this.turn({ ...params, previousError: lastError.message }, signal, meta);
-        devLog(`agy action (step ${params?.step ?? '?'}, attempt ${attempt + 1})`, JSON.stringify(turn.action));
+        devLog(`agy action (step ${params?.step ?? '?'}, attempt ${attempt + 1})`, JSON.stringify(turn.action), {
+          kind: 'action',
+          step: params?.step,
+          attempt: attempt + 1,
+          runId: this.runId,
+          data: turn.action,
+        });
         return {
           action: turn.action,
           attempt: attempt + 1,
@@ -491,7 +517,15 @@ export class AgySession {
         lastError = err;
       }
     }
-    throw new Error(`Failed to get valid action from agy after 3 attempts. Last error: ${lastError?.message}`);
+    const finalError = `Failed to get valid action from agy after 3 attempts. Last error: ${lastError?.message}`;
+    devLog(`step failed (step ${params?.step ?? '?'})`, finalError, {
+      kind: 'error',
+      step: params?.step,
+      attempt: 3,
+      runId: this.runId,
+      toConsole: false,
+    });
+    throw new Error(finalError);
   }
 
   async close() {

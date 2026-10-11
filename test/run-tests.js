@@ -23,7 +23,7 @@ import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/subm
 import { slashQuery } from '../extension/slash-query.js';
 import { headerTabId } from '../extension/header-tab.js';
 import { AgySession, shouldReanchor, REANCHOR_TURN_LIMIT, formatRawResponse, logRejected } from '../bridge/agy-session.js';
-import { isDevMode, printableText } from '../bridge/dev-log.js';
+import { isDevMode, printableText, devLogFilePath, resetDevLog } from '../bridge/dev-log.js';
 import { createScheduledDispatcher, createScheduledRunner } from '../extension/scheduled-runner.js';
 import { createStatusVerifier } from '../extension/status-verifier.js';
 import { baseModelId, baseModelIds, nearestEffort, supportedEfforts } from '../extension/model-options.js';
@@ -5069,6 +5069,22 @@ async function withDevMode(value, fn) {
     else process.env.AGY_BRIDGE_DEV = previous;
   }
 }
+async function withDevLog(devValue, logPath, fn) {
+  const previousDev = process.env.AGY_BRIDGE_DEV;
+  const previousLog = process.env.AGY_BRIDGE_DEV_LOG;
+  if (devValue === undefined) delete process.env.AGY_BRIDGE_DEV;
+  else process.env.AGY_BRIDGE_DEV = devValue;
+  if (logPath === undefined) delete process.env.AGY_BRIDGE_DEV_LOG;
+  else process.env.AGY_BRIDGE_DEV_LOG = logPath;
+  try {
+    return await fn();
+  } finally {
+    if (previousDev === undefined) delete process.env.AGY_BRIDGE_DEV;
+    else process.env.AGY_BRIDGE_DEV = previousDev;
+    if (previousLog === undefined) delete process.env.AGY_BRIDGE_DEV_LOG;
+    else process.env.AGY_BRIDGE_DEV_LOG = previousLog;
+  }
+}
 
 function testDevSwitchAndStreamReasoningParsing() {
   console.log('\n[TEST] The dev switch, terminal-safe text, and stream reasoning parsing...');
@@ -5080,6 +5096,9 @@ function testDevSwitchAndStreamReasoningParsing() {
   assert.strictEqual(isDevMode({ AGY_BRIDGE_DEV: ' 1\r' }), true);
   assert.strictEqual(isDevMode({ AGY_BRIDGE_DEV: 'TRUE' }), true);
 
+  assert.strictEqual(devLogFilePath({}), '');
+  assert.strictEqual(devLogFilePath({ AGY_BRIDGE_DEV_LOG: '' }), '');
+  assert.strictEqual(devLogFilePath({ AGY_BRIDGE_DEV_LOG: '  /tmp/dev.log  ' }), '/tmp/dev.log');
   assert.strictEqual(
     printableText('a\u001b[2Jb\rc\r\nd\te\u0007\u009bf'),
     'a\\x1b[2Jb\\x0dc\nd\te\\x07\\x9bf',
@@ -5384,6 +5403,150 @@ async function testBridgeDevLogging() {
   assert.ok(!plainStart.lines.some((line) => line.includes('Dev mode')), 'No dev banner without the switch');
   plainStart.value.server.close();
   console.log('✓ Dev mode adds prompt, reasoning, and action logs; plain mode keeps the summary only.');
+}
+async function testBridgeDevLogJsonlFile() {
+  console.log('\n[TEST] Bridge dev log file writes structured JSONL events and handles deduplication...');
+  resetDevLog();
+  const tempLogPath = path.join(os.tmpdir(), `agy-dev-test-${Date.now()}-${Math.random().toString(36).slice(2)}.jsonl`);
+  try {
+    await withDevLog(undefined, tempLogPath, async () => {
+      const { session } = streamingAgySession([{ output: { action: 'wait' } }], { runId: 'run-plain' });
+      await session.ask({ step: 1, url: 'https://example.com/', goal: 'g', snapshotText: 'text' });
+    });
+    assert.strictEqual(fs.existsSync(tempLogPath), false, 'Plain mode never creates dev log file even if path specified');
+
+    await withDevLog('1', undefined, async () => {
+      const { session } = streamingAgySession([{ output: { action: 'wait' } }], { runId: 'run-nopath' });
+      await session.ask({ step: 1, url: 'https://example.com/', goal: 'g', snapshotText: 'text' });
+    });
+    assert.strictEqual(fs.existsSync(tempLogPath), false, 'Dev mode without path does not create file');
+
+    const runId = 'run-jsonl-1';
+    const firstPreambleGoal = 'Goal 1: Test JSONL logging with UTF-8 \ud55c\uae00 & control characters';
+    const script = [
+      {
+        stream: [streamStep('thinking', { text_delta: 'STEP_1_THINKING' })],
+        output: { action: 'click', ref: 5, reason: 'proceed' },
+        usage: { input_tokens: 15, output_tokens: 3, thinking_tokens: 8, cache_read_tokens: 0 },
+      },
+      {
+        result: { status: 'ERROR', error: 'quota limit' },
+      },
+      {
+        output: { action: 'type', ref: 6, text: 'hello' },
+      },
+    ];
+
+    const { session } = streamingAgySession(script, { runId });
+    session.goal = firstPreambleGoal;
+
+    await withDevLog('1', tempLogPath, async () => {
+      await session.ask({
+        step: 1,
+        url: 'https://example.com/',
+        goal: firstPreambleGoal,
+        snapshotText: 'BODY_WITH_UNICODE \ud55c\uae00 \u001b[31mred\u0007',
+      });
+
+      await session.ask({
+        step: 2,
+        url: 'https://example.com/',
+        goal: firstPreambleGoal,
+        snapshotText: 'BODY_STEP_2',
+      });
+    });
+
+    assert.ok(fs.existsSync(tempLogPath), 'Dev log file is created');
+    const content = fs.readFileSync(tempLogPath, 'utf8');
+    const rawLines = content.trim().split('\n');
+    assert.ok(rawLines.length >= 6, `Expected multiple events, got ${rawLines.length}`);
+
+    const events = rawLines.map((line) => JSON.parse(line));
+
+    for (const ev of events) {
+      assert.ok(ev.ts && typeof ev.ts === 'string', 'Event has ISO timestamp');
+      assert.strictEqual(ev.runId, runId, 'Event carries runId');
+      assert.ok(typeof ev.step === 'number', 'Event carries step');
+      assert.ok(typeof ev.attempt === 'number', 'Event carries attempt');
+      assert.ok(ev.kind && typeof ev.kind === 'string', 'Event carries kind');
+    }
+
+    const preamble1 = events.find((e) => e.step === 1 && e.kind === 'stdin.preamble');
+    assert.ok(preamble1, 'Step 1 has stdin.preamble');
+    assert.ok(preamble1.hash && preamble1.hash.length === 16, 'Preamble has hash');
+    assert.ok(preamble1.length > 0, 'Preamble has length');
+    assert.ok(preamble1.text.includes(firstPreambleGoal), 'First preamble contains full text');
+
+    const obs1 = events.find((e) => e.step === 1 && e.kind === 'stdin.observation');
+    assert.ok(obs1, 'Step 1 has stdin.observation');
+    assert.ok(obs1.text.includes('\ud55c\uae00'), 'Observation preserves UTF-8 text');
+    assert.ok(obs1.text.includes('\\x1b[31mred\\x07'), 'Observation escapes control characters');
+
+    const reasoning1 = events.find((e) => e.step === 1 && e.kind === 'reasoning');
+    assert.ok(reasoning1, 'Step 1 has reasoning');
+    assert.strictEqual(reasoning1.text, 'STEP_1_THINKING');
+    assert.strictEqual(reasoning1.tokens, 8);
+
+    const action1 = events.find((e) => e.step === 1 && e.kind === 'action');
+    assert.ok(action1, 'Step 1 has action');
+    assert.deepStrictEqual(action1.data, { action: 'click', ref: 5, reason: 'proceed' });
+
+    const rejected2 = events.find((e) => e.step === 2 && e.attempt === 1 && e.kind === 'rejected');
+    assert.ok(rejected2, 'Step 2 attempt 1 was rejected');
+
+    const retry2 = events.find((e) => e.step === 2 && e.attempt === 2 && e.kind === 'stdin.retry');
+    assert.ok(retry2, 'Step 2 attempt 2 sent stdin.retry');
+
+    const action2 = events.find((e) => e.step === 2 && e.attempt === 2 && e.kind === 'action');
+    assert.ok(action2, 'Step 2 attempt 2 action chosen');
+
+    const { session: session2 } = streamingAgySession([{ output: { action: 'wait' } }], { runId: 'run-jsonl-2' });
+    session2.goal = firstPreambleGoal;
+
+    await withDevLog('1', tempLogPath, async () => {
+      await session2.ask({
+        step: 1,
+        url: 'https://example.com/',
+        goal: firstPreambleGoal,
+        snapshotText: 'BODY_NEW',
+      });
+    });
+
+    const updatedLines = fs.readFileSync(tempLogPath, 'utf8').trim().split('\n');
+    const updatedEvents = updatedLines.map((l) => JSON.parse(l));
+    const preamble2 = updatedEvents.find((e) => e.runId === 'run-jsonl-2' && e.kind === 'stdin.preamble');
+    assert.ok(preamble2, 'Second session logged preamble event');
+    assert.strictEqual(preamble2.hash, preamble1.hash, 'Hash matches previous preamble');
+    assert.strictEqual(preamble2.omitted, true, 'Body was omitted on repeated preamble');
+    assert.strictEqual(preamble2.text, undefined, 'Repeated preamble does not contain text');
+
+    const barrierFile = path.join(os.tmpdir(), `barrier-${Date.now()}-${Math.random().toString(36).slice(2)}.tmp`);
+    fs.writeFileSync(barrierFile, 'barrier');
+    const invalidPath = path.join(barrierFile, 'nested', 'log.jsonl');
+    let warnCount = 0;
+    const originalWarn = console.warn;
+    console.warn = () => { warnCount += 1; };
+    try {
+      resetDevLog();
+      await withDevLog('1', invalidPath, async () => {
+        const { session: failSession } = streamingAgySession([
+          { output: { action: 'wait' } },
+          { output: { action: 'wait' } },
+        ], { runId: 'run-fail' });
+        await failSession.ask({ step: 1, url: 'https://example.com/' });
+        await failSession.ask({ step: 2, url: 'https://example.com/' });
+      });
+      assert.strictEqual(warnCount, 1, 'Warns exactly once on write failures without throwing');
+    } finally {
+      console.warn = originalWarn;
+      try { fs.rmSync(barrierFile, { force: true }); } catch (_) {}
+    }
+  } finally {
+    try { fs.rmSync(tempLogPath, { force: true }); } catch (_) {}
+    resetDevLog();
+  }
+
+  console.log('✓ Dev log JSONL file records structured events, UTF-8, escapes control chars, and deduplicates preamble.');
 }
 async function testBridgeQueryFailureAndReviveLogging() {
   console.log('\n[TEST] Bridge logs query failure reason, aborted turn, and session revive...');
@@ -7690,6 +7853,7 @@ async function runAll() {
   await testAgySessionDevLogsAndReasoning();
   await testDiscardedTurnReasoningDoesNotLeak();
   await testBridgeDevLogging();
+  await testBridgeDevLogJsonlFile();
   await testBridgeQueryFailureAndReviveLogging();
   await testAgySessionDevLogsRejectedAttempts();
   testGifRecording();
