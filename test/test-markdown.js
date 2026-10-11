@@ -1,0 +1,163 @@
+import assert from 'assert';
+import { renderMarkdown, parseMarkdown, safeHref } from '../extension/markdown.js';
+
+const VOID_TAGS = new Set(['br', 'hr']);
+
+function escapeText(value) {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+class FakeNode {
+  constructor(tag) {
+    this.tag = tag;
+    this.attrs = [];
+    this.children = [];
+  }
+  setAttribute(name, value) {
+    this.attrs.push([name, String(value)]);
+  }
+  appendChild(child) {
+    this.children.push(child);
+    return child;
+  }
+  get outerHTML() {
+    const inner = this.children.map((c) => c.outerHTML).join('');
+    if (!this.tag) return inner;
+    const attrs = this.attrs.map(([n, v]) => ` ${n}="${escapeText(v).replace(/"/g, '&quot;')}"`).join('');
+    return VOID_TAGS.has(this.tag) ? `<${this.tag}${attrs}>` : `<${this.tag}${attrs}>${inner}</${this.tag}>`;
+  }
+}
+
+const fakeDocument = {
+  createElement: (tag) => new FakeNode(tag),
+  createDocumentFragment: () => new FakeNode(null),
+  createTextNode: (value) => ({ outerHTML: escapeText(value), text: value }),
+};
+
+function html(src) {
+  return renderMarkdown(src, fakeDocument).outerHTML;
+}
+
+function collectTags(node, out = []) {
+  if (node.tag) out.push(node.tag);
+  for (const child of node.children || []) collectTags(child, out);
+  return out;
+}
+
+function testInlineFormatting() {
+  console.log('\n[TEST] markdown inline formatting...');
+  assert.strictEqual(html('**굵게** 그리고 *기울임*'), '<p><strong>굵게</strong> 그리고 <em>기울임</em></p>');
+  assert.strictEqual(html('`npm test` 실행'), '<p><code>npm test</code> 실행</p>');
+  assert.strictEqual(html('```code```'), '<p><code>code</code></p>');
+  assert.strictEqual(html('~~취소~~'), '<p><del>취소</del></p>');
+  assert.strictEqual(html('***둘 다***'), '<p><strong><em>둘 다</em></strong></p>');
+  assert.strictEqual(html('snake_case_name 과 2 * 3 * 4'), '<p>snake_case_name 과 2 * 3 * 4</p>');
+  assert.strictEqual(html('\\*리터럴\\*'), '<p>*리터럴*</p>');
+  assert.strictEqual(html('`**코드 안**`'), '<p><code>**코드 안**</code></p>');
+  assert.strictEqual(html('첫 줄\n둘째 줄'), '<p>첫 줄<br>둘째 줄</p>');
+  console.log('  ✓ bold/italic/code/del/escapes/line breaks render correctly');
+}
+
+function testLinks() {
+  console.log('\n[TEST] markdown links open safely in new tab...');
+  const attrs = 'target="_blank" rel="noopener noreferrer"';
+  assert.strictEqual(html('[문서](https://example.com/a?b=1)'), `<p><a href="https://example.com/a?b=1" ${attrs}>문서</a></p>`);
+  assert.strictEqual(html('참고: https://example.com/x.'), `<p>참고: <a href="https://example.com/x" ${attrs}>https://example.com/x</a>.</p>`);
+  assert.strictEqual(html('(https://example.com/a)'), `<p>(<a href="https://example.com/a" ${attrs}>https://example.com/a</a>)</p>`);
+  assert.strictEqual(html('<https://example.com>'), `<p><a href="https://example.com/" ${attrs}>https://example.com</a></p>`);
+  assert.strictEqual(html('[**굵은 링크**](https://a.com)'), `<p><a href="https://a.com/" ${attrs}><strong>굵은 링크</strong></a></p>`);
+  assert.strictEqual(html('![이미지](https://a.com/x.png)'), `<p><a href="https://a.com/x.png" ${attrs}>이미지</a></p>`);
+  assert.strictEqual(html('[각주] 없음'), '<p>[각주] 없음</p>');
+  console.log('  ✓ links, bare URLs, autolinks and images render as safe anchors');
+}
+
+function testSanitization() {
+  console.log('\n[TEST] markdown rendering blocks script injection...');
+  assert.strictEqual(safeHref('javascript:alert(1)'), null);
+  assert.strictEqual(safeHref(' JaVaScRiPt:alert(1)'), null);
+  assert.strictEqual(safeHref('java\tscript:alert(1)'), null);
+  assert.strictEqual(safeHref('data:text/html,<script>alert(1)</script>'), null);
+  assert.strictEqual(safeHref('vbscript:msgbox'), null);
+  assert.strictEqual(safeHref('/relative/path'), null);
+  assert.strictEqual(safeHref('chrome-extension://abc/page.html'), null);
+  assert.strictEqual(safeHref('mailto:a@b.com'), 'mailto:a@b.com');
+
+  assert.strictEqual(html('[클릭](javascript:alert(1))'), '<p>[클릭](javascript:alert(1))</p>');
+  assert.strictEqual(html('![x](data:image/svg+xml,<svg onload=alert(1)>)'), '<p>![x](data:image/svg+xml,&lt;svg onload=alert(1)&gt;)</p>');
+  assert.strictEqual(html('<script>alert(1)</script>'), '<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>');
+  assert.strictEqual(html('<img src=x onerror=alert(1)>'), '<p>&lt;img src=x onerror=alert(1)&gt;</p>');
+  assert.strictEqual(
+    html('[x](https://a.com/"onmouseover="alert(1))'),
+    '<p><a href="https://a.com/%22onmouseover=%22alert(1)" target="_blank" rel="noopener noreferrer">x</a></p>'
+  );
+
+  const hostile = [
+    '<iframe src="javascript:alert(1)"></iframe>',
+    '```html\n<script>alert(1)</script>\n```',
+    '> <svg/onload=alert(1)>',
+    '| a | <b onclick=x> |\n|---|---|\n| <style>*{}</style> | 1 |',
+    '- [x](javascript:void(0))\n- <a href="javascript:1">y</a>',
+  ].join('\n\n');
+  const fragment = renderMarkdown(hostile, fakeDocument);
+  const allowed = new Set(['p', 'br', 'blockquote', 'div', 'span', 'button', 'pre', 'code', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'ul', 'li']);
+  for (const tag of collectTags(fragment)) assert.ok(allowed.has(tag), `unexpected element <${tag}>`);
+  assert.ok(!/<(script|iframe|svg|img|style)\b/i.test(fragment.outerHTML));
+  console.log('  ✓ raw HTML stays text, unsafe URLs never become anchors');
+}
+
+function testBlocks() {
+  console.log('\n[TEST] markdown block structures...');
+  assert.strictEqual(html('# 제목\n## 부제목'), '<h1>제목</h1><h2>부제목</h2>');
+  assert.strictEqual(html('#해시태그'), '<p>#해시태그</p>');
+  assert.strictEqual(html('- 하나\n- **둘**'), '<ul><li>하나</li><li><strong>둘</strong></li></ul>');
+  assert.strictEqual(html('1. 첫째\n2. 둘째'), '<ol><li>첫째</li><li>둘째</li></ol>');
+  assert.strictEqual(html('3. 셋째\n4. 넷째'), '<ol start="3"><li>셋째</li><li>넷째</li></ol>');
+  assert.strictEqual(html('- 부모\n  - 자식\n- 형제'), '<ul><li>부모<ul><li>자식</li></ul></li><li>형제</li></ul>');
+  assert.strictEqual(html('1. 단계\n  - 세부'), '<ol><li>단계<ul><li>세부</li></ul></li></ol>');
+  assert.strictEqual(html('- 하나\n\n- 둘'), '<ul><li><p>하나</p></li><li><p>둘</p></li></ul>');
+  assert.strictEqual(html('요약:\n- 항목'), '<p>요약:</p><ul><li>항목</li></ul>');
+  assert.strictEqual(html('> 인용\n> 계속'), '<blockquote><p>인용<br>계속</p></blockquote>');
+  assert.strictEqual(html('위\n\n---\n\n아래'), '<p>위</p><hr><p>아래</p>');
+  assert.strictEqual(html('문단 하나\n\n문단 둘'), '<p>문단 하나</p><p>문단 둘</p>');
+
+  assert.strictEqual(
+    html('```js\nconst a = 1 < 2;\n\n**not bold**\n```'),
+    '<div class="md-codeblock"><div class="md-codeblock-head"><span class="md-codeblock-lang">js</span>' +
+      '<button type="button" class="md-copy" aria-label="코드 복사" title="코드 복사"></button></div>' +
+      '<pre><code class="language-js">const a = 1 &lt; 2;\n\n**not bold**</code></pre></div>'
+  );
+  assert.ok(html('```"><x\ncode\n```').includes('<span class="md-codeblock-lang">code</span><button'));
+  assert.ok(html('```\n미종료 코드').includes('<pre><code>미종료 코드</code></pre>'));
+  assert.ok(html('- 설치\n  ```bash\n  npm i\n  ```').startsWith('<ul><li>설치<div class="md-codeblock">'));
+
+  assert.strictEqual(
+    html('| 이름 | 값 |\n|:---|---:|\n| `a` | 1 |\n| b \\| c |'),
+    '<div class="md-table-wrap"><table><thead><tr><th style="text-align: left">이름</th><th style="text-align: right">값</th></tr></thead>' +
+      '<tbody><tr><td style="text-align: left"><code>a</code></td><td style="text-align: right">1</td></tr>' +
+      '<tr><td style="text-align: left">b | c</td><td style="text-align: right"></td></tr></tbody></table></div>'
+  );
+  console.log('  ✓ headings, lists, quotes, rules, code blocks and tables render correctly');
+}
+
+function testRobustness() {
+  console.log('\n[TEST] markdown parser stays bounded on hostile input...');
+  assert.strictEqual(html(''), '');
+  assert.strictEqual(html(null), '');
+  assert.strictEqual(html('작업 완료'), '<p>작업 완료</p>');
+  assert.strictEqual(html('a\r\nb'), '<p>a<br>b</p>');
+
+  const started = Date.now();
+  parseMarkdown('>'.repeat(5000) + ' 깊은 인용');
+  parseMarkdown('- '.repeat(3000) + 'x');
+  html('['.repeat(3000) + '*'.repeat(3000) + '_'.repeat(3000) + '`'.repeat(3000));
+  html('**a '.repeat(2000));
+  assert.ok(Date.now() - started < 5000, 'pathological input must render quickly');
+  console.log('  ✓ deep nesting and unmatched delimiters do not hang or overflow');
+}
+
+testInlineFormatting();
+testLinks();
+testSanitization();
+testBlocks();
+testRobustness();
+console.log('\n✅ markdown rendering tests passed');
