@@ -60,6 +60,7 @@ const drawerPortInput = document.getElementById('drawerPortInput');
 const btnSaveDrawerPort = document.getElementById('btnSaveDrawerPort');
 const drawerTokenInput = document.getElementById('drawerTokenInput');
 const btnSaveDrawerToken = document.getElementById('btnSaveDrawerToken');
+const advancedConnection = document.getElementById('advancedConnection');
 const drawerModelSelect = document.getElementById('drawerModelSelect');
 const effortGroup = document.getElementById('effortGroup');
 const drawerVisionToggle = document.getElementById('drawerVisionToggle');
@@ -173,8 +174,8 @@ const CONNECTION_STATES = {
     title: '토큰 불일치',
     banner: {
       icon: 'key',
-      title: '브리지 토큰이 맞지 않아요',
-      text: '설정에 <code>bridge/secret.token</code> 의 토큰을 붙여 넣으세요.',
+      title: '브리지 토큰을 자동으로 받지 못했어요',
+      text: '브리지를 다시 시작한 뒤 다시 연결해 보세요. 계속 안 되면 설정의 고급 설정에 <code>bridge/secret.token</code> 값을 붙여 넣으세요.',
       retry: '다시 연결',
     },
   },
@@ -215,6 +216,7 @@ function setConnectionState(state) {
   globalStatusDot.className = `status-dot ${config.dot}`;
   globalStatusDot.title = config.title;
   btnSend.disabled = state !== 'ready';
+  if (state === 'token' && advancedConnection) advancedConnection.open = true;
 
   const banner = config.banner;
   if (!banner) {
