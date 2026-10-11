@@ -317,52 +317,85 @@ export function buildFormInputScript(ref, text, option, checked) {
 export function buildFindScript(query) {
   const needle = JSON.stringify(String(query || '').slice(0, 200));
   return `(() => {
-    const needle = ${needle}.trim().toLowerCase();
+    const needle = ${needle}.replace(/\\s+/g, ' ').trim().toLowerCase();
     if (!needle) return { ok: false, reason: 'empty' };
-    function walk(root, acc) {
+    const SKIPPED_TEXT_PARENTS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'CANVAS', 'VIDEO', 'AUDIO', 'IFRAME']);
+    function textHolderVisible(el) {
+      if (typeof el.checkVisibility !== 'function') return true;
+      try { return el.checkVisibility({ visibilityProperty: true, checkVisibilityCSS: true, checkOpacity: true }); } catch (e) { return true; }
+    }
+    function collectTextHolders(root, texts) {
+      const doc = root.ownerDocument || document;
+      if (!doc || typeof doc.createTreeWalker !== 'function') return;
+      let walker = null;
+      try { walker = doc.createTreeWalker(root, 4); } catch (e) {}
+      while (walker) {
+        const node = walker.nextNode();
+        if (!node) break;
+        const holder = node.parentElement || (node.parentNode && node.parentNode.host) || null;
+        if (!holder || SKIPPED_TEXT_PARENTS.has(holder.tagName)) continue;
+        const text = String(node.data || '').replace(/\\s+/g, ' ');
+        const at = text.toLowerCase().indexOf(needle);
+        if (at >= 0) texts.push({ holder, text: text.slice(Math.max(0, at - 20)) });
+      }
+    }
+    function walk(root, acc, texts) {
       if (!root || typeof root.querySelectorAll !== 'function') return;
       let nodes = [];
       try { nodes = Array.from(root.querySelectorAll('a,button,input,textarea,select,h1,h2,h3,h4,p,li,label,[role],[data-agy-ref]')); } catch (e) {}
       for (const el of nodes) acc.push(el);
+      collectTextHolders(root, texts);
       let hosts = [];
       try { hosts = Array.from(root.querySelectorAll('*')); } catch (e) {}
-      for (const host of hosts) if (host.shadowRoot) walk(host.shadowRoot, acc);
+      for (const host of hosts) if (host.shadowRoot) walk(host.shadowRoot, acc, texts);
     }
     function blobOf(el) {
-      return (((el.getAttribute && el.getAttribute('aria-label')) || '') + ' ' + (el.innerText || el.textContent || el.value || '')).toLowerCase();
+      return (((el.getAttribute && el.getAttribute('aria-label')) || '') + ' ' + (el.innerText || el.textContent || el.value || '')).replace(/\\s+/g, ' ').toLowerCase();
     }
     function refOf(el) {
       const raw = el.getAttribute && el.getAttribute('data-agy-ref');
       return raw && /^\\d+$/.test(String(raw)) ? Number(raw) : 0;
     }
-    function inside(outer, inner) {
-      let node = inner;
-      const seen = new Set();
-      while (node && node !== outer && !seen.has(node)) {
-        seen.add(node);
-        if (node.parentElement) {
-          node = node.parentElement;
-          continue;
-        }
-        const root = node.getRootNode && node.getRootNode();
-        node = root && root.host && root.host !== node ? root.host : null;
+    function parentOrHost(node) {
+      if (node.parentElement) return node.parentElement;
+      const root = node.getRootNode && node.getRootNode();
+      return root && root.host ? root.host : null;
+    }
+    function closestRefOrSelf(el) {
+      for (let node = el; node; node = parentOrHost(node)) {
+        if (refOf(node)) return node;
       }
-      return node === outer;
+      return el;
     }
     const acc = [];
-    walk(document, acc);
+    const texts = [];
+    walk(document, acc, texts);
     const matches = [];
     for (const el of acc) {
       if (blobOf(el).includes(needle)) matches.push(el);
     }
+    const matched = new Set(matches);
+    const labels = new Map();
+    for (const { holder, text } of texts) {
+      const target = closestRefOrSelf(holder);
+      if (matched.has(target) || !textHolderVisible(holder)) continue;
+      matched.add(target);
+      matches.push(target);
+      labels.set(target, text);
+    }
     if (!matches.length) return { ok: false, reason: 'not_found' };
     const withRef = matches.filter((el) => refOf(el));
     const pool = withRef.length ? withRef : matches;
-    const leaves = pool.filter((el) => !pool.some((other) => other !== el && inside(el, other)));
+    const containers = new Set();
+    for (const el of pool) {
+      for (let node = parentOrHost(el); node && !containers.has(node); node = parentOrHost(node)) containers.add(node);
+    }
+    const leaves = pool.filter((el) => !containers.has(el));
     const el = leaves[0] || pool[0];
     try { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); } catch (e) {}
     const ref = refOf(el);
-    return { ok: true, ref: ref || null, text: String(el.innerText || el.textContent || '').trim().slice(0, 80) };
+    const label = labels.get(el) || el.innerText || el.textContent || '';
+    return { ok: true, ref: ref || null, text: String(label).trim().slice(0, 80) };
   })()`;
 }
 

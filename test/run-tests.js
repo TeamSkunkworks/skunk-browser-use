@@ -7,7 +7,7 @@ import { fileURLToPath } from 'url';
 import WebSocket from 'ws';
 
 import http from 'http';
-import { startBridge, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins } from '../bridge/server.js';
+import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins } from '../bridge/server.js';
 import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, extractAndValidateAction, buildObservation, buildSessionPreamble, formatLastActionResult, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
 import { buildFocusAndSelectScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
@@ -16,6 +16,7 @@ import { maskSensitiveText, getSnapshotScript, formatObservationLine, formatObse
 import { clampInt, sliceRead, textDigest, formatSearchDetail, formatToolsDetail } from '../extension/agent/page-tools.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
 import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl } from '../extension/agent/agent-loop.js';
+import { createStepMetric, applyBridgeMetrics, summarizeRunMetrics, formatTokenCount, formatSeconds, describeTokenSuffix } from '../extension/agent/run-metrics.js';
 import { BridgeClient } from '../extension/bridge-client.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/submit-gate.js';
 import { slashQuery } from '../extension/slash-query.js';
@@ -2739,6 +2740,8 @@ function findElement(tag, attrs = {}, extra = {}) {
     shadowRoot: extra.shadowRoot || null,
     innerText: extra.innerText || '',
     textContent: extra.textContent ?? extra.innerText ?? '',
+    ownText: extra.ownText || '',
+    visible: extra.visible !== false,
     value: extra.value || '',
     parentElement: null,
     scrolled: false,
@@ -2750,6 +2753,9 @@ function findElement(tag, attrs = {}, extra = {}) {
     },
     getRootNode() {
       return this._root || { host: null };
+    },
+    checkVisibility() {
+      return this.visible;
     },
     querySelectorAll(selector) {
       return queryFindAll(this, selector);
@@ -2781,10 +2787,23 @@ function queryFindAll(root, selector) {
   return out;
 }
 
+function collectFindTextNodes(root, out) {
+  for (const child of root.children || []) {
+    if (child.ownText) out.push({ data: child.ownText, parentElement: child });
+    collectFindTextNodes(child, out);
+  }
+  return out;
+}
+
 function runFindScript(query, children) {
   const document = {
     children,
     querySelectorAll: (selector) => queryFindAll({ children }, selector),
+    createTreeWalker: (root) => {
+      const nodes = collectFindTextNodes(root, []);
+      let index = 0;
+      return { nextNode: () => nodes[index++] || null };
+    },
   };
   return new Function('document', `return ${buildFindScript(query)}`)(document);
 }
@@ -2960,6 +2979,63 @@ function testFindPrefersInnerRef() {
   assert.deepStrictEqual(runFindScript('missing', [region]), { ok: false, reason: 'not_found' });
   assert.deepStrictEqual(runFindScript('   ', [region]), { ok: false, reason: 'empty' });
   console.log('✓ find selects the innermost ref-bearing element.');
+}
+
+function testFindMatchesTextNodesInAnyElement() {
+  console.log('\n[TEST 11b] find searches text nodes inside span, td and h5...');
+  const link = findElement('a', { 'data-agy-ref': '1' }, { innerText: '상품 0', ownText: '상품 0' });
+  const span = findElement('span', {}, { innerText: '가격 0원', ownText: '가격 0원' });
+  const row = findElement('div', {}, { innerText: '상품 0 가격 0원', children: [link, span] });
+  const cell = findElement('td', {}, { innerText: '배송 상태', ownText: '배송 상태' });
+  const table = findElement('table', {}, { innerText: '배송 상태', children: [cell] });
+  const heading = findElement('h5', {}, { innerText: '공지 제목', ownText: '공지 제목' });
+  const main = findElement('main', {}, { children: [row, table, heading] });
+
+  const price = runFindScript('가격', [main]);
+  assert.strictEqual(price.ok, true);
+  assert.strictEqual(price.ref, null, 'text without a ref ancestor resolves to the innermost element');
+  assert.strictEqual(price.text, '가격 0원');
+  assert.strictEqual(span.scrolled, true);
+  assert.strictEqual(row.scrolled, false);
+
+  assert.strictEqual(runFindScript('배송 상태', [main]).ok, true);
+  assert.strictEqual(cell.scrolled, true);
+  assert.strictEqual(runFindScript('공지 제목', [main]).ok, true);
+  assert.strictEqual(heading.scrolled, true);
+
+  const wrapped = findElement('span', {}, { innerText: '배송\n   상태', ownText: '배송\n   상태' });
+  const wrappedHit = runFindScript('배송 상태', [wrapped]);
+  assert.strictEqual(wrappedHit.ok, true, 'line breaks and repeated spaces in a text node are collapsed before matching');
+  assert.strictEqual(wrappedHit.text, '배송 상태');
+
+  const block = findElement('div', {}, { innerText: '안내 문구 가격 0원 세부 설명', ownText: '가격 0원' });
+  assert.strictEqual(runFindScript('가격', [block]).text, '가격 0원', 'a matched text node reports its own text, not the container innerText');
+
+  const linkHit = runFindScript('상품', [main]);
+  assert.strictEqual(linkHit.ref, 1, 'a ref-bearing element still wins over plain text holders');
+
+  const label = findElement('span', {}, { innerText: '합계 3,000원', ownText: '합계 3,000원' });
+  const card = findElement('div', { role: 'button', 'data-agy-ref': '5' }, { innerText: '합계 3,000원', children: [label] });
+  const cardHit = runFindScript('합계', [card]);
+  assert.strictEqual(cardHit.ref, 5, 'text inside a ref-bearing ancestor resolves to that ancestor');
+  assert.strictEqual(card.scrolled, true);
+  assert.strictEqual(label.scrolled, false);
+
+  const hidden = findElement('span', {}, { innerText: '숨김 문구', ownText: '숨김 문구', visible: false });
+  assert.deepStrictEqual(runFindScript('숨김', [hidden]), { ok: false, reason: 'not_found' });
+  const script = findElement('script', {}, { innerText: 'var 가격 = 1', ownText: 'var 가격 = 1' });
+  assert.deepStrictEqual(runFindScript('가격', [script]), { ok: false, reason: 'not_found' });
+
+  const shadowSpan = findElement('span', {}, { innerText: '섀도 가격', ownText: '섀도 가격' });
+  const shadow = { children: [shadowSpan], querySelectorAll: (selector) => queryFindAll({ children: [shadowSpan] }, selector) };
+  const host = findElement('div', { 'data-agy-ref': '7' }, { shadowRoot: shadow });
+  const shadowHit = runFindScript('섀도', [host]);
+  assert.strictEqual(shadowHit.ok, true);
+  assert.strictEqual(shadowHit.ref, 7, 'text inside a shadow root resolves to the ref-bearing host');
+  assert.strictEqual(shadowHit.text, '섀도 가격', 'the reported text is the matched shadow text, not the host innerText');
+  assert.strictEqual(host.scrolled, true, 'text inside a shadow root is searched');
+  assert.strictEqual(shadowSpan.scrolled, false);
+  console.log('✓ find matches visible text nodes and resolves to the closest ref ancestor.');
 }
 
 async function testNestedRefCleanup() {
@@ -4626,7 +4702,7 @@ async function testAbortedTurnWaiterDiscarded() {
     },
   }) + '\n');
 
-  const action = await turn2;
+  const { action } = await turn2;
   assert.strictEqual(action.action, 'done');
   assert.strictEqual(session.waiters.length, 0);
   assert.strictEqual(session.discardedResults, 0);
@@ -4687,7 +4763,7 @@ async function testAgySessionReanchoredPromptContent() {
     event: 'result',
     result: { status: 'SUCCESS', structured_output: { action: 'scroll', direction: 'down' } },
   }) + '\n');
-  const a1 = await t1;
+  const a1 = (await t1).action;
   assert.strictEqual(a1.action, 'scroll');
   assert.strictEqual(session.turns, 1);
   assert.strictEqual(session.lastUrl, 'https://example.com/docs');
@@ -4715,7 +4791,7 @@ async function testAgySessionReanchoredPromptContent() {
     event: 'result',
     result: { status: 'SUCCESS', structured_output: { action: 'done', message: 'finished' } },
   }) + '\n');
-  const a2 = await t2;
+  const a2 = (await t2).action;
   assert.strictEqual(a2.action, 'done');
   assert.strictEqual(session.turns, 2);
 
@@ -4728,6 +4804,95 @@ async function testAgySessionReanchoredPromptContent() {
   assert.ok(prompt2.includes('Current page. This observation replaces every earlier page snapshot.'), 'Second message must contain observation');
 
   console.log('✓ Reanchored session prompt content verified across turns.');
+}
+
+async function testAgySessionReportsUsageAndTimings() {
+  console.log('\n[TEST] ask() reports usage and model time, summing failed attempts...');
+  const session = new AgySession({ goal: 'measure' });
+  const events = [
+    { event: 'result', result: { status: 'SUCCESS', response: 'not an action', usage: { input_tokens: 1000, output_tokens: 10, thinking_tokens: 5, cache_read_tokens: 200, total_tokens: 1015 } } },
+    { event: 'result', result: { status: 'SUCCESS', structured_output: { action: 'done' }, usage: { input_tokens: 2000, output_tokens: 20, thinking_tokens: 0, cache_read_tokens: 800 } } },
+  ];
+  session.proc = {
+    stdin: {
+      write(_line, cb) {
+        cb();
+        const next = events.shift();
+        setTimeout(() => session.onData(JSON.stringify(next) + '\n'), 15);
+      },
+    },
+  };
+
+  const result = await session.ask({ url: 'https://example.com', step: 1 });
+  assert.strictEqual(result.action.action, 'done');
+  assert.strictEqual(result.attempt, 2);
+  assert.deepStrictEqual(result.usage, {
+    inputTokens: 3000,
+    outputTokens: 30,
+    thinkingTokens: 5,
+    cacheReadTokens: 1000,
+    totalTokens: 1015 + 2020,
+  });
+  assert.ok(result.timings.modelMs >= 20, 'model time covers both attempts');
+
+  const noUsage = new AgySession({ goal: 'measure' });
+  noUsage.proc = {
+    stdin: {
+      write(_line, cb) {
+        cb();
+        setTimeout(() => noUsage.onData(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', structured_output: { action: 'done' } } }) + '\n'), 0);
+      },
+    },
+  };
+  assert.strictEqual((await noUsage.ask({ url: 'https://example.com', step: 1 })).usage, null);
+  console.log('✓ Usage and model time are reported per turn, including retried attempts.');
+}
+
+async function testBridgeActionResultCarriesMetrics() {
+  console.log('\n[TEST] action_result carries usage and timings...');
+  const port = 8779;
+  const bridge = await startBridge(port);
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/`, wsAuth(bridge.token));
+  await new Promise((resolve) => ws.on('open', resolve));
+  const serverWs = [...wss.clients].find((c) => c.readyState === 1) || [...wss.clients][0];
+  const usage = { inputTokens: 27000, outputTokens: 40, thinkingTokens: 0, cacheReadTokens: 12000, totalTokens: 27040 };
+  rememberSession(serverWs, {
+    runId: 'run-metrics',
+    turns: 0,
+    lastUrl: '',
+    proc: { stdin: { end() {} }, kill() {} },
+    async start() {},
+    async ask() {
+      return { action: { action: 'done' }, attempt: 1, usage, timings: { modelMs: 1234 } };
+    },
+    async close() { this.proc = null; },
+  });
+
+  const reply = await new Promise((resolve) => {
+    const onMessage = (d) => {
+      const msg = JSON.parse(d.toString());
+      if (msg.type === 'action_result' && msg.id === 'm1') {
+        ws.off('message', onMessage);
+        resolve(msg);
+      }
+    };
+    ws.on('message', onMessage);
+    ws.send(JSON.stringify({ type: 'query_action', id: 'm1', runId: 'run-metrics', step: 1, goal: 'g', url: 'https://example.com' }));
+  });
+
+  assert.strictEqual(reply.success, true);
+  assert.deepStrictEqual(reply.usage, usage);
+  assert.strictEqual(reply.timings.modelMs, 1234);
+  assert.strictEqual(reply.timings.sessionMs, 0);
+  assert.ok(reply.timings.queueMs >= 0);
+
+  const line = summarizeTurnMetrics(3, usage, { queueMs: 5, sessionMs: 0, modelMs: 4200 });
+  assert.ok(line.includes('Step 3') && line.includes('model 4.2s') && line.includes('in 27000 (cache 12000)'));
+  assert.ok(summarizeTurnMetrics(1, null, {}).includes('tokens n/a'));
+
+  ws.close();
+  bridge.server.close();
+  console.log('✓ action_result reports usage and per-phase timings.');
 }
 
 async function testScheduledRunStartsBeforeMark() {
@@ -5909,6 +6074,87 @@ async function testAgentLoopBatchExecution() {
   }
   console.log('✓ Batch execution runs in order within one step, halts on navigation, and stops on failure.');
 }
+
+function testRunMetricsFormatting() {
+  console.log('\n[TEST] Run metrics sum steps and format token counts and durations...');
+  const a = createStepMetric(1);
+  applyBridgeMetrics(a, { usage: { inputTokens: 40000, outputTokens: 100, thinkingTokens: 0, cacheReadTokens: 0, totalTokens: 40100 }, timings: { queueMs: 3, sessionMs: 900, modelMs: 5000 } });
+  a.snapshotMs = 300;
+  a.queryMs = 6000;
+  const b = createStepMetric(2);
+  applyBridgeMetrics(b, { timings: { modelMs: 2000 } });
+  b.actionMs = 150;
+  b.settleMs = 500;
+
+  const totals = summarizeRunMetrics([a, b], 9000);
+  assert.strictEqual(totals.steps, 2);
+  assert.strictEqual(totals.durationMs, 9000);
+  assert.strictEqual(totals.totalTokens, 40100);
+  assert.strictEqual(totals.tokenReports, 1, 'a step without usage is not counted as a report');
+  assert.strictEqual(totals.modelMs, 7000);
+  assert.strictEqual(totals.sessionMs, 900);
+  assert.strictEqual(totals.settleMs, 500);
+
+  assert.strictEqual(formatTokenCount(950), '950');
+  assert.strictEqual(formatTokenCount(1500), '1.5k');
+  assert.strictEqual(formatTokenCount(61400), '61k');
+  assert.strictEqual(formatTokenCount(1250000), '1.3M');
+  assert.strictEqual(formatSeconds(0), '–');
+  assert.strictEqual(formatSeconds(40), '<0.1s');
+  assert.strictEqual(formatSeconds(4200), '4.2s');
+  assert.strictEqual(describeTokenSuffix(totals), '40k 토큰');
+  assert.strictEqual(describeTokenSuffix(summarizeRunMetrics([b], 1)), '');
+  assert.strictEqual(describeTokenSuffix(null), '');
+  console.log('✓ Run metrics totals and formatting verified.');
+}
+
+async function testAgentLoopCollectsStepMetrics() {
+  console.log('\n[TEST] AgentLoop records per-step timings and bridge usage in the run result...');
+  const previousChrome = globalThis.chrome;
+  try {
+    const tab = { id: 101, url: 'https://example.com/page' };
+    globalThis.chrome = { tabs: { get: async () => tab, query: async () => [tab] } };
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const cdp = {
+      async takeSnapshot() { await sleep(20); return { url: tab.url, interactiveElements: [{ ref: 1, tag: 'button' }] }; },
+      async click() { await sleep(20); return { ok: true }; },
+      async waitForSettle() { await sleep(30); },
+      hasBlockingDialog() { return false; },
+    };
+    let turns = 0;
+    const bridge = {
+      async queryAction() {
+        turns += 1;
+        await sleep(25);
+        const usage = { inputTokens: 1000 * turns, outputTokens: 10, thinkingTokens: 0, cacheReadTokens: 0, totalTokens: 1000 * turns + 10 };
+        const timings = { queueMs: 1, sessionMs: turns === 1 ? 400 : 0, modelMs: 20 };
+        return turns === 1
+          ? { success: true, action: { action: 'click', ref: 1 }, usage, timings }
+          : { success: true, action: { action: 'done', message: 'ok' }, usage, timings };
+      },
+    };
+    const seen = [];
+    const loop = new AgentLoop({ cdpController: cdp, onStepLog() {}, onStatusChange() {}, onMetrics: (m) => seen.push(m.totals.totalTokens) });
+    const result = await loop.start({ goal: 'metrics', targetTabId: 101, bridgeClient: bridge });
+
+    assert.strictEqual(result.success, true);
+    const { metrics } = result;
+    assert.strictEqual(metrics.steps, 2);
+    assert.strictEqual(metrics.totalTokens, 1010 + 2010);
+    assert.strictEqual(metrics.sessionMs, 400);
+    assert.strictEqual(metrics.modelMs, 40);
+    assert.ok(metrics.snapshotMs >= 30, 'both snapshots are timed');
+    assert.ok(metrics.queryMs >= 40, 'both queries are timed');
+    assert.ok(metrics.actionMs >= 15, 'the click is timed');
+    assert.ok(metrics.settleMs >= 25, 'the settle wait is timed');
+    assert.ok(metrics.durationMs >= metrics.snapshotMs + metrics.queryMs);
+    assert.strictEqual(seen[seen.length - 1], 3020, 'the panel is notified as usage arrives');
+    assert.strictEqual(describeRunResult(result).metrics, metrics);
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+  console.log('✓ AgentLoop reports step timings and token totals.');
+}
 async function testLastActionResultObservation() {
   const readText8000 = 'A'.repeat(8000);
   const readDetail8000 = `source=page offset=0 length=8000 end\n${readText8000}`;
@@ -6544,8 +6790,11 @@ async function runAll() {
   await testAbortedTurnWaiterDiscarded();
   testShouldReanchorUnit();
   await testAgySessionReanchoredPromptContent();
+  await testAgySessionReportsUsageAndTimings();
+  await testBridgeActionResultCarriesMetrics();
   testGifRecording();
   testFindPrefersInnerRef();
+  testFindMatchesTextNodesInAnyElement();
   testFormatObservationLine();
   testFormatObservationLinesGroupsRegions();
   testFormatSearchDetail();
@@ -6557,6 +6806,8 @@ async function runAll() {
   testObservationLogGating();
   testObservationCompactText();
   testBatchActionNormalization();
+  testRunMetricsFormatting();
+  await testAgentLoopCollectsStepMetrics();
   await testScheduledRunStartsBeforeMark();
   await testScheduledRunRefusalDoesNotAdvanceLastRunKey();
   await testScheduledRunOnlyExecutedOnceWithMultiplePanels();

@@ -6,6 +6,7 @@
 
 import { isUploadPathAllowed } from './cdp-controller.js';
 import { clipSnippet } from './page-tools.js';
+import { applyBridgeMetrics, createStepMetric, summarizeRunMetrics } from './run-metrics.js';
 
 const STALL_EXEMPT = new Set([
   'scroll',
@@ -88,10 +89,11 @@ export function pageSignature(snapshot) {
 }
 
 export function describeRunResult(result) {
+  const metrics = result?.metrics || null;
   if (result?.success) {
-    return { ok: true, text: result.message || '목표를 성공적으로 완수했습니다.' };
+    return { ok: true, text: result.message || '목표를 성공적으로 완수했습니다.', metrics };
   }
-  return { ok: false, text: result?.reason || '작업이 중단되었습니다.' };
+  return { ok: false, text: result?.reason || '작업이 중단되었습니다.', metrics };
 }
 
 const ALLOWED_SCHEMES = new Set(['http:', 'https:', 'chrome:', 'about:']);
@@ -161,6 +163,7 @@ export class AgentLoop {
     onStepLog,
     onStatusChange,
     onObservation,
+    onMetrics,
     allowedUploadDirs,
     isScheduled = false,
     maxSteps = null,
@@ -171,6 +174,7 @@ export class AgentLoop {
     this.onStepLog = onStepLog || (() => {});
     this.onStatusChange = onStatusChange || (() => {});
     this.onObservation = onObservation || (() => {});
+    this.onMetrics = onMetrics || (() => {});
     this.allowedUploadDirs = allowedUploadDirs || [];
     this.isScheduled = Boolean(isScheduled);
     this.maxSteps = maxSteps != null ? maxSteps : (this.isScheduled ? 30 : null);
@@ -189,6 +193,9 @@ export class AgentLoop {
     this.snapshotFailures = 0;
     this.consecutiveFailures = { key: '', count: 0 };
     this.lastResults = [];
+    this.stepMetrics = [];
+    this.stepMetric = null;
+    this.runStartedAt = 0;
   }
 
   async ensureAgentTabGroup(tabId) {
@@ -255,7 +262,32 @@ export class AgentLoop {
     }).catch(() => '');
   }
 
-  async start({
+  async start(options) {
+    const result = await this.runLoop(options);
+    return { ...result, metrics: this.runMetrics() };
+  }
+
+  runMetrics() {
+    return summarizeRunMetrics(this.stepMetrics, this.runStartedAt ? Date.now() - this.runStartedAt : 0);
+  }
+
+  emitMetrics() {
+    this.onMetrics({ steps: this.stepMetrics, totals: this.runMetrics() });
+  }
+
+  async timeAction(field, run) {
+    const startedAt = Date.now();
+    try {
+      return await run();
+    } finally {
+      if (this.stepMetric) {
+        this.stepMetric[field] += Date.now() - startedAt;
+        this.emitMetrics();
+      }
+    }
+  }
+
+  async runLoop({
     goal,
     targetTabId,
     bridgeClient,
@@ -290,6 +322,8 @@ export class AgentLoop {
     this.abortController = abortController;
     this.currentStep = 0;
     this.history = [];
+    this.stepMetrics = [];
+    this.stepMetric = null;
     this.followedTabIds = new Set();
     this.repeatState = null;
     this.snapshotFailures = 0;
@@ -301,6 +335,7 @@ export class AgentLoop {
     this.onStatusChange({ status: 'running', text: '작업 진행 중' });
 
     const startTime = Date.now();
+    this.runStartedAt = startTime;
 
     try {
       while (this.isRunning && !this.isStopped) {
@@ -339,6 +374,8 @@ export class AgentLoop {
         }
 
         this.currentStep++;
+        this.stepMetric = createStepMetric(this.currentStep);
+        this.stepMetrics.push(this.stepMetric);
 
         if (typeof chrome === 'undefined' || !chrome.tabs) {
           throw new Error('chrome.tabs API not available');
@@ -353,6 +390,7 @@ export class AgentLoop {
 
         if (this.isStopped) break;
 
+        const snapshotStartedAt = Date.now();
         await this.ensureDebugger(this.targetTabId);
 
         let snapshot;
@@ -374,6 +412,8 @@ export class AgentLoop {
             throw new Error('스냅샷 캡처 실패: ' + e.message);
           }
           continue;
+        } finally {
+          this.stepMetric.snapshotMs = Date.now() - snapshotStartedAt;
         }
 
         const signature = pageSignature(snapshot);
@@ -401,6 +441,7 @@ export class AgentLoop {
         const currentLastResults = this.lastResults;
         this.lastResults = [];
 
+        const queryStartedAt = Date.now();
         const queryPromise = this.bridgeClient.queryAction({
           goal: this.goal,
           url: snapshot.url,
@@ -433,6 +474,9 @@ export class AgentLoop {
           if (this.isStopped) break;
           throw new Error('agy CLI 질의 실패: ' + e.message);
         }
+        this.stepMetric.queryMs = Date.now() - queryStartedAt;
+        applyBridgeMetrics(this.stepMetric, bridgeResponse);
+        this.emitMetrics();
         await shotPromise;
 
         if (this.isStopped) break;
@@ -505,7 +549,7 @@ export class AgentLoop {
         }
 
         try {
-          const outcome = await this.executeAction(action, targetElement);
+          const outcome = await this.timeAction('actionMs', () => this.executeAction(action, targetElement));
           if (outcome && outcome.ok === false) {
             if (this.isStopped) break;
             const failResult = this.recordFailure(snapshot, action, outcome.reason, signature);
@@ -558,7 +602,7 @@ export class AgentLoop {
       let failed = false;
       let failReason = '';
       try {
-        outcome = await this.executeAction(sub, targetElement);
+        outcome = await this.timeAction('actionMs', () => this.executeAction(sub, targetElement));
         if (outcome && outcome.ok === false) {
           failed = true;
           failReason = outcome.reason;
@@ -716,12 +760,14 @@ export class AgentLoop {
     const actionType = action?.action?.toLowerCase() || '';
     const key = String(action?.key || '').toLowerCase();
     const skipSettle = actionType === 'hover' || actionType === 'scroll' || actionType === 'list_tabs' || actionType === 'snapshot' || actionType === 'read_console' || actionType === 'read_network' || actionType === 'read' || actionType === 'wait' || actionType === 'find_search' || actionType === 'list_tools' || actionType === 'close_tab' || (actionType === 'press_key' && (key === 'escape' || key === 'esc'));
-    if (!skipSettle && typeof this.cdpController.waitForSettle === 'function') {
-      try {
-        await this.cdpController.waitForSettle(this.targetTabId);
-      } catch (_) {}
-    }
-    if (actionType !== 'list_tabs') await this.maybeFollowOpenedTab(snapshotBefore);
+    await this.timeAction('settleMs', async () => {
+      if (!skipSettle && typeof this.cdpController.waitForSettle === 'function') {
+        try {
+          await this.cdpController.waitForSettle(this.targetTabId);
+        } catch (_) {}
+      }
+      if (actionType !== 'list_tabs') await this.maybeFollowOpenedTab(snapshotBefore);
+    });
   }
 
   async rememberOpenTabs() {
