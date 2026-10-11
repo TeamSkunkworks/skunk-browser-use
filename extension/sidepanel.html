@@ -91,6 +91,15 @@
             </select>
             <svg class="i" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
           </label>
+          <label class="model-chip effort-chip" title="추론 강도">
+            <span class="sr-only">추론 강도</span>
+            <select id="composerEffortSelect">
+              <option value="low" selected>낮음</option>
+              <option value="medium">중간</option>
+              <option value="high">높음</option>
+            </select>
+            <svg class="i" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+          </label>
           <span class="composer-spacer"></span>
           <button type="button" id="btnSend" class="send-btn" aria-label="보내기" title="보내기 (Enter)">
             <svg class="i" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
@@ -160,25 +169,6 @@
         <section class="settings-section">
           <h3 class="section-label">실행</h3>
           <div class="card">
-            <div class="row">
-              <label class="row-label" for="drawerModelSelect">모델</label>
-              <div class="select-wrap">
-                <select id="drawerModelSelect" class="field field-mono field-select">
-                  <option value="gemini-3.8-flash" selected>gemini-3.8-flash · 빠름</option>
-                  <option value="gemini-3.7-flash">gemini-3.7-flash · 균형</option>
-                  <option value="default">agy 기본값</option>
-                </select>
-                <svg class="i" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
-              </div>
-            </div>
-            <div class="row">
-              <span class="row-label" id="effortLabel">추론 강도</span>
-              <div class="segmented" id="effortGroup" role="radiogroup" aria-labelledby="effortLabel">
-                <label><input type="radio" name="effort" value="low" checked><span>낮음</span></label>
-                <label><input type="radio" name="effort" value="medium"><span>중간</span></label>
-                <label><input type="radio" name="effort" value="high"><span>높음</span></label>
-              </div>
-            </div>
             <div class="row">
               <div class="row-text">
                 <label class="row-label" for="drawerVisionToggle">실행 화면 기록</label>

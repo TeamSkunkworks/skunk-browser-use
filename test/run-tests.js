@@ -24,7 +24,7 @@ import { headerTabId } from '../extension/header-tab.js';
 import { AgySession, shouldReanchor, REANCHOR_TURN_LIMIT } from '../bridge/agy-session.js';
 import { createScheduledDispatcher, createScheduledRunner } from '../extension/scheduled-runner.js';
 import { createStatusVerifier } from '../extension/status-verifier.js';
-import { baseModelId, baseModelIds } from '../extension/model-options.js';
+import { baseModelId, baseModelIds, nearestEffort, supportedEfforts } from '../extension/model-options.js';
 import { resolveModelAndEffort, splitModelEffort } from '../bridge/agy-client.js';
 import { ensureMockAgy, wsAuth } from './test-helpers.js';
 
@@ -5626,6 +5626,35 @@ function testModelAndEffortAreIndependent() {
     ['gemini-3.8-flash', 'gemini-3.7-flash', 'claude-sonnet-5-5', 'plain-model']
   );
   assert.deepStrictEqual(baseModelIds(null), []);
+
+  const variedModels = [
+    ...models,
+    'gemini-3.1-pro-high',
+    'gemini-3.1-pro-low',
+    'gpt-oss-120b-medium',
+  ];
+  assert.deepStrictEqual(supportedEfforts(variedModels, 'gemini-3.8-flash'), ['low', 'medium', 'high']);
+  assert.deepStrictEqual(supportedEfforts(variedModels, 'gemini-3.1-pro'), ['low', 'high']);
+  assert.deepStrictEqual(supportedEfforts(variedModels, 'gpt-oss-120b'), ['medium']);
+  assert.deepStrictEqual(supportedEfforts(variedModels, 'plain-model'), ['low', 'medium', 'high']);
+  assert.deepStrictEqual(supportedEfforts(variedModels, 'default'), ['low', 'medium', 'high']);
+  assert.deepStrictEqual(supportedEfforts([], 'gemini-3.1-pro'), ['low', 'medium', 'high']);
+
+  assert.strictEqual(nearestEffort(['low', 'high'], 'high'), 'high');
+  assert.strictEqual(nearestEffort(['low', 'high'], 'medium'), 'low');
+  assert.strictEqual(nearestEffort(['medium'], 'high'), 'medium');
+  assert.strictEqual(nearestEffort(['medium', 'high'], 'low'), 'medium');
+  assert.strictEqual(nearestEffort([], 'bogus'), 'low');
+
+  for (const base of ['gemini-3.1-pro', 'gpt-oss-120b']) {
+    for (const effort of supportedEfforts(variedModels, base)) {
+      assert.deepStrictEqual(
+        resolveModelAndEffort(variedModels, base, effort),
+        { model: `${base}-${effort}`, effort },
+        'every effort offered in the composer must run exactly as selected'
+      );
+    }
+  }
 
   console.log('✓ Base model ids and effort resolve to a consistent agy invocation.');
 }
