@@ -29,7 +29,9 @@ export function getOrCreateSharedToken() {
         return saved;
       }
     }
-  } catch (_) {}
+  } catch (err) {
+    console.warn('Could not read saved secret.token file:', err.message);
+  }
 
   // Generate a cryptographically secure token
   const token = 'agy-' + crypto.randomBytes(24).toString('hex');
@@ -177,7 +179,7 @@ const messageQueues = new WeakMap();
 function enqueueMessage(ws, handler) {
   const prevPromise = messageQueues.get(ws) || Promise.resolve();
   const nextPromise = prevPromise
-    .catch(() => {})
+    .catch((err) => console.error('[Bridge] message queue error:', err))
     .then(() => handler());
   messageQueues.set(ws, nextPromise);
   return nextPromise;
@@ -206,7 +208,9 @@ function abortQueries(ws) {
   if (!ctrls) return;
   activeQueries.delete(ws);
   for (const ctrl of ctrls) {
-    try { ctrl.abort(); } catch (_) {}
+    try { ctrl.abort(); } catch (err) {
+      console.warn('[Bridge] Failed to abort query:', err.message);
+    }
   }
 }
 export const sessions = new Map();
@@ -220,7 +224,9 @@ export async function closeSession(ws) {
   const session = sessions.get(ws);
   if (!session) return;
   sessions.delete(ws);
-  try { await session.close(); } catch (_) {}
+  try { await session.close(); } catch (err) {
+    console.warn('[Bridge] Failed to close session:', err.message);
+  }
 }
 
 export async function closeAllSessions() {
@@ -233,7 +239,9 @@ function shutdownBridge() {
     console.error('[Bridge] shutdown failed:', err);
   }).finally(() => {
     for (const client of wss.clients) {
-      try { client.close(1001, 'bridge shutdown'); } catch (_) {}
+      try { client.close(1001, 'bridge shutdown'); } catch (err) {
+        console.warn('[Bridge] Failed to close client during shutdown:', err.message);
+      }
     }
     if (server.listening) server.close();
     process.exit(0);
@@ -264,13 +272,16 @@ function createSession(msg, { revived = false, reanchored = false } = {}) {
 
 async function askSession(ws, msg, signal) {
   let revives = 0;
+  let sessionMs = 0;
   while (true) {
     let session = sessions.get(ws);
+    const sessionStartedAt = Date.now();
     if (!session || session.runId !== msg.runId) {
       await closeSession(ws);
       session = createSession(msg, { revived: revives > 0 });
       await session.start();
       rememberSession(ws, session);
+      sessionMs += Date.now() - sessionStartedAt;
     } else if (shouldReanchor(session, msg)) {
       const reason = session.turns >= REANCHOR_TURN_LIMIT ? 'turns' : 'url';
       console.log(`[Bridge] Re-anchoring agy session (${reason})`);
@@ -278,9 +289,11 @@ async function askSession(ws, msg, signal) {
       session = createSession(msg, { reanchored: true });
       await session.start();
       rememberSession(ws, session);
+      sessionMs += Date.now() - sessionStartedAt;
     }
     try {
-      return await session.ask(msg, signal);
+      const result = await session.ask(msg, signal);
+      return { ...result, timings: { ...result.timings, sessionMs } };
     } catch (err) {
       const recoverable = /session ended|timed out/i.test(String(err?.message || ''));
       if (signal?.aborted || !recoverable) {
@@ -292,6 +305,25 @@ async function askSession(ws, msg, signal) {
       if (revives > 2) throw err;
     }
   }
+}
+
+function formatBridgeMs(ms) {
+  return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`;
+}
+
+export function summarizeTurnMetrics(step, usage, timings) {
+  const t = timings || {};
+  const parts = [
+    `queue ${formatBridgeMs(t.queueMs || 0)}`,
+    `session ${formatBridgeMs(t.sessionMs || 0)}`,
+    `model ${formatBridgeMs(t.modelMs || 0)}`,
+  ];
+  if (usage) {
+    parts.push(`tokens in ${usage.inputTokens} (cache ${usage.cacheReadTokens}) out ${usage.outputTokens} think ${usage.thinkingTokens} total ${usage.totalTokens}`);
+  } else {
+    parts.push('tokens n/a');
+  }
+  return `[Bridge] Step ${step}: ${parts.join(' · ')}`;
 }
 
 server.on('upgrade', (req, socket, head) => {
@@ -352,6 +384,7 @@ wss.on('connection', (ws, req) => {
     }
 
     let queryAbortCtrl = null;
+    const receivedAt = Date.now();
     if (msg.type === 'stop') {
       abortQueries(ws);
     }
@@ -410,6 +443,7 @@ wss.on('connection', (ws, req) => {
           if (abortCtrl?.signal?.aborted) {
             throw new Error('Operation aborted by user');
           }
+          const queueMs = Date.now() - receivedAt;
           console.log(`[Bridge] Querying agy session (${model || 'auto'}) for step ${step} on ${msg.url}`);
           const result = await askSession(ws, msg, abortCtrl.signal);
           if (result?.action?.action === 'done') {
@@ -417,6 +451,14 @@ wss.on('connection', (ws, req) => {
           }
 
           untrackQuery(ws, abortCtrl);
+
+          const timings = {
+            queueMs,
+            sessionMs: result.timings?.sessionMs || 0,
+            modelMs: result.timings?.modelMs || 0,
+          };
+          const usage = result.usage || null;
+          console.log(summarizeTurnMetrics(step, usage, timings));
 
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({
@@ -426,6 +468,8 @@ wss.on('connection', (ws, req) => {
               action: result.action,
               attempt: result.attempt,
               reasoning: result.reasoning || '',
+              usage,
+              timings,
             }));
           }
         } catch (err) {
