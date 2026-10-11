@@ -4,11 +4,12 @@ import { SchedulerManager } from './agent/scheduler.js';
 import { AgentLoop, describeRunResult } from './agent/agent-loop.js';
 import { encodeGif } from './agent/gif-encoder.js';
 import { assignGifObjectUrl, revokeGifUrlsUnder } from './gif-object-url.js';
-import { createSubmitGate } from './submit-gate.js';
+import { createSubmitGate, evaluateSubmitPrerequisites } from './submit-gate.js';
 import { slashQuery } from './slash-query.js';
 import { headerTabId } from './header-tab.js';
 import { createScheduledRunner } from './scheduled-runner.js';
 import { icon } from './ui-icons.js';
+import { createStatusVerifier } from './status-verifier.js';
 
 // Top Bar
 const globalStatusDot = document.getElementById('globalStatusDot');
@@ -273,6 +274,7 @@ async function init() {
 
   bridgeClient.onStatusChange = (connected) => {
     if (!connected) {
+      statusVerifier.reset();
       setBridgeIndicator(false);
       setAgyBadge('브리지 미연결');
       setConnectionState('offline');
@@ -283,9 +285,10 @@ async function init() {
     }
   };
 
+  setupEventListeners();
   await refreshActiveTab();
   await connectBridge();
-  setupEventListeners();
+  setupBackgroundCommunication();
 }
 
 let reconnectTimer = null;
@@ -386,38 +389,29 @@ async function connectBridge(silent = false) {
   }
 }
 
-async function verifyAgyStatus({ force = false } = {}) {
-  try {
-    const status = await bridgeClient.checkAgyStatus({ force });
-    agyState = status;
+const statusVerifier = createStatusVerifier({
+  bridgeClient,
+  onStateChange: (state) => setConnectionState(state),
+  onBadgeChange: (text, tone) => setAgyBadge(text, tone),
+  onModels: async (models) => {
+    const savedVal = (await chrome.storage.local.get(['preferredModel'])).preferredModel;
+    renderModelOptions(models);
 
-    if (!status.installed) {
-      setAgyBadge('미설치', 'offline');
-      setConnectionState('notInstalled');
-    } else if (!status.loggedIn) {
-      setAgyBadge('미로그인', 'warning');
-      setConnectionState('notLoggedIn');
+    const slowSaved = savedVal === 'claude-sonnet-5-5-medium' || savedVal === 'gemini-3.1-pro-high';
+    if (savedVal && !slowSaved && (models.includes(savedVal) || savedVal === 'default')) {
+      setModelValue(savedVal);
     } else {
-      setAgyBadge('로그인됨', 'online');
-      setConnectionState('ready');
-
-      if (status.availableModels && status.availableModels.length > 0) {
-        const savedVal = (await chrome.storage.local.get(['preferredModel'])).preferredModel;
-        renderModelOptions(status.availableModels);
-
-        const slowSaved = savedVal === 'claude-sonnet-5-5-medium' || savedVal === 'gemini-3.1-pro-high';
-        if (savedVal && !slowSaved && (status.availableModels.includes(savedVal) || savedVal === 'default')) {
-          setModelValue(savedVal);
-        } else {
-          const preferred = preferredModelId(status.availableModels);
-          setModelValue(preferred);
-          if (slowSaved) chrome.storage.local.set({ preferredModel: preferred });
-        }
-      }
+      const preferred = preferredModelId(models);
+      setModelValue(preferred);
+      if (slowSaved) chrome.storage.local.set({ preferredModel: preferred });
     }
-  } catch (err) {
-    setConnectionState('error');
-  }
+  },
+});
+
+async function verifyAgyStatus(options) {
+  const status = await statusVerifier.verify(options);
+  if (status) agyState = status;
+  return status;
 }
 
 async function retryConnection() {
@@ -510,43 +504,42 @@ async function refreshActiveTab() {
 // Conversational Turns & Execution
 // ==========================================
 async function validateSubmitPrerequisites(goal, options) {
-  if (runActive || currentAgentLoop?.isRunning || !submitGate.tryEnter()) {
-    if (goal && !options?.silentRefusal) {
-      showSubmitRefusal(goal, '이미 작업이 진행 중입니다. 끝난 뒤 다시 보내거나 중지를 누르세요.', {
-        badge: '진행 중',
-        title: '안내',
-        tone: 'neutral',
-      });
-    }
-    options?.onRefused?.('busy');
-    return false;
-  }
-  if (!goal) {
-    submitGate.leave();
-    options?.onRefused?.('empty_goal');
-    return false;
-  }
-  if (!bridgeClient.isConnected) {
-    submitGate.leave();
-    if (!options?.silentRefusal) showSubmitRefusal(goal, '브리지 서버에 연결되어 있지 않아 작업을 시작할 수 없습니다.', {
-      badge: '시작 안 됨',
-      title: '시작할 수 없음',
-    });
-    options?.onRefused?.('bridge_offline');
-    return false;
-  }
-  if (!agyState.installed || !agyState.loggedIn) {
-    submitGate.leave();
-    if (!options?.silentRefusal) {
-      showSubmitRefusal(goal, 'agy CLI가 없거나 로그인되어 있지 않아 작업을 시작할 수 없습니다.', {
-        badge: '시작 안 됨',
-        title: '시작할 수 없음',
-      });
-    }
-    options?.onRefused?.('agy_not_ready');
-    return false;
-  }
+  const evaluation = evaluateSubmitPrerequisites({
+    runActive,
+    isLoopRunning: Boolean(currentAgentLoop?.isRunning),
+    submitGate,
+    goal,
+    isConnected: Boolean(bridgeClient?.isConnected),
+    agyState,
+  });
 
+  if (!evaluation.ok) {
+    if (evaluation.reason === 'busy') {
+      if (goal && !options?.silentRefusal) {
+        showSubmitRefusal(goal, '이미 작업이 진행 중입니다. 끝난 뒤 다시 보내거나 중지를 누르세요.', {
+          badge: '진행 중',
+          title: '안내',
+          tone: 'neutral',
+        });
+      }
+    } else if (evaluation.reason === 'bridge_offline') {
+      if (!options?.silentRefusal) {
+        showSubmitRefusal(goal, '브리지 서버에 연결되어 있지 않아 작업을 시작할 수 없습니다.', {
+          badge: '시작 안 됨',
+          title: '시작할 수 없음',
+        });
+      }
+    } else if (evaluation.reason === 'agy_not_ready') {
+      if (!options?.silentRefusal) {
+        showSubmitRefusal(goal, 'agy CLI가 없거나 로그인되어 있지 않아 작업을 시작할 수 없습니다.', {
+          badge: '시작 안 됨',
+          title: '시작할 수 없음',
+        });
+      }
+    }
+    options?.onRefused?.(evaluation.reason);
+    return false;
+  }
   await refreshActiveTab();
   if (!currentTab?.id) {
     submitGate.leave();
@@ -1471,7 +1464,6 @@ function setupTabListeners() {
 function setupEventListeners() {
   setupPromptListeners();
   setupSettingsDrawerListeners();
-  setupBackgroundCommunication();
   setupTabListeners();
 }
 

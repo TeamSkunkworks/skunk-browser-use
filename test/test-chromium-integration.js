@@ -15,7 +15,14 @@ const PAGES = {
   '/sse': `<html><body><script>new EventSource('/events');</script><p>sse</p></body></html>`,
   '/longpoll': `<html><body><script>(function poll(){fetch('/poll').finally(()=>setTimeout(poll,50));})();</script><p>longpoll</p></body></html>`,
   '/ticker': `<html><body><div id="t" data-n="0">0</div><script>let n=0;setInterval(()=>{document.getElementById('t').setAttribute('data-n',String(++n));},100);</script></body></html>`,
-  '/dialog': `<html><body><button id="b" onclick="confirm('정말 삭제할까요?')">삭제</button></body></html>`,
+  '/dialog': `<html><body>
+<button id="b" onclick="confirm('정말 삭제할까요?')">삭제</button>
+<button id="btn-alert" onclick="alert('경고 안내')">경고</button>
+<button id="btn-prompt" onclick="prompt('이름을 입력해 주세요', '기본값')">입력</button>
+</body></html>`,
+  '/dialog-blur': `<html><body>
+<input id="a" aria-label="first" onblur="alert('blur 경고')"><input id="b" aria-label="second">
+</body></html>`,
   '/form': `<html><body>
 <label for="user">Email</label><input id="user" type="email">
 <label for="pw">Password</label><input id="pw" type="password">
@@ -182,21 +189,67 @@ try {
     }),
   );
 
-  await expectKnownBug(
-    184,
-    '확인 대화상자가 떠 있어도 click과 스냅샷이 응답한다',
-    () =>
-      withController('/dialog', async ({ page, ctl }) => {
-        const box = await page.locator('#b').boundingBox();
-        const result = await ctl.click(TAB_ID, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
-        assert.equal(result.ok, true);
-        const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-        assert.ok(snapshot.blockingDialog);
-        assert.equal(snapshot.dialogMessage, '정말 삭제할까요?');
-        const ack = await ctl.acknowledgeDialog(TAB_ID, true);
-        assert.equal(ack.ok, true);
-      }),
-    /CDP 응답 시간 초과/,
+  const DIALOG_CASES = [
+    { selector: '#b', type: 'confirm', message: '정말 삭제할까요?', promptText: undefined },
+    { selector: '#btn-alert', type: 'alert', message: '경고 안내', promptText: undefined },
+    { selector: '#btn-prompt', type: 'prompt', message: '이름을 입력해 주세요', promptText: '홍길동' },
+  ];
+
+  await run('대화상자(confirm·alert·prompt)가 떠도 click과 스냅샷이 즉시 응답하고 처리가 지속된다', () =>
+    withController('/dialog', async ({ page, ctl }) => {
+      for (const { selector, type, message, promptText } of DIALOG_CASES) {
+        const box = await page.locator(selector).boundingBox();
+        const started = Date.now();
+        const opened = await ctl.click(TAB_ID, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+        assert.ok(Date.now() - started < COMMAND_TIMEOUT_MS, `${type}: click이 대화상자를 기다리며 멈춤`);
+        assert.equal(opened.ok, true, type);
+        assert.ok(opened.dialog, type);
+
+        const snap = await ctl.takeSnapshot(TAB_ID, { vision: false });
+        assert.ok(snap.blockingDialog, type);
+        assert.equal(snap.dialogType, type);
+        assert.equal(snap.dialogMessage, message);
+
+        const rejected = await ctl.click(TAB_ID, { x: 10, y: 10 });
+        assert.equal(rejected.ok, false, `${type}: 대화상자 중 전송되지 않은 입력이 성공으로 기록됨`);
+        assert.equal(rejected.reason, 'dialog_open');
+        await assert.rejects(ctl.sendCommand({ tabId: TAB_ID }, 'Input.dispatchMouseEvent', {}), /dialog opened/);
+
+        const ack = await ctl.acknowledgeDialog(TAB_ID, true, promptText);
+        assert.equal(ack.ok, true, type);
+        const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+        assert.strictEqual(after.blockingDialog, null, type);
+      }
+    }),
+  );
+
+  await run('ref 기반 click·type이 blur 대화상자를 만나도 명령 시간 초과까지 멈추지 않는다', () =>
+    withController('/dialog-blur', async ({ page, ctl }) => {
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refs = await readRefs(page);
+      assert.ok(refs.a && refs.b, 'ref 없음');
+
+      await page.focus('#a');
+      const clickStarted = Date.now();
+      const clicked = await ctl.click(TAB_ID, { ref: refs.b });
+      assert.ok(Date.now() - clickStarted < COMMAND_TIMEOUT_MS, 'ref click이 대화상자를 기다리며 멈춤');
+      assert.equal(clicked.ok, true);
+      assert.ok(clicked.dialog);
+      assert.equal((await ctl.takeSnapshot(TAB_ID, { vision: false })).dialogType, 'alert');
+      await ctl.acknowledgeDialog(TAB_ID, true);
+
+      await page.focus('#a');
+      const typeStarted = Date.now();
+      const typed = await ctl.type(TAB_ID, { ref: refs.b, text: 'x' });
+      assert.ok(Date.now() - typeStarted < COMMAND_TIMEOUT_MS, 'ref type이 대화상자를 기다리며 멈춤');
+      assert.equal(typed.ok, true);
+      assert.ok(typed.dialog);
+
+      const uploadStarted = Date.now();
+      const blocked = await ctl.upload(TAB_ID, { ref: refs.b, path: '/tmp/none' });
+      assert.ok(Date.now() - uploadStarted < COMMAND_TIMEOUT_MS, 'upload가 대화상자를 기다리며 멈춤');
+      assert.equal(blocked.reason, 'dialog_open');
+    }),
   );
 
   await run('라벨 붙은 비밀번호·카드 입력값은 평문으로 노출되지 않고 ref가 유지된다', () =>

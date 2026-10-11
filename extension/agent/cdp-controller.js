@@ -4,7 +4,7 @@
  * ends, stops, or errors. It is not attached while the agent is idle.
  */
 import { formatObservationLine, getSnapshotScript } from './dom-snapshot.js';
-import { clampInt, formatSearchDetail, formatToolsDetail, sliceRead } from './page-tools.js';
+import { ACTION_RESULT_CAP, capTextOnce, clampInt, formatSearchDetail, formatToolsDetail, pageTextCapInline, sliceRead } from './page-tools.js';
 
 function sanitizeRef(ref) {
   if (ref === null || ref === undefined) {
@@ -33,6 +33,8 @@ export function modifierBits(modifiers) {
   }
   return mod;
 }
+
+const DIALOG_EXEMPT_METHODS = new Set(['Page.handleJavaScriptDialog', 'Target.getTargetInfo']);
 
 const NAMED_KEYS = {
   enter: { key: 'Enter', code: 'Enter', vk: 13, text: '\r' },
@@ -146,26 +148,11 @@ function elementShownSource(minSize = 1) {
   `;
 }
 
-export function buildClickScript(ref) {
-  const cleanRef = sanitizeRef(ref);
-  return `(() => {
-    ${findRefSource(cleanRef)}
-    ${highlightSource('#8b5cf6', '0 0 10px rgba(139, 92, 246, 0.6)', 600)}
-    const el = findRef();
-    if (!el) throw new Error("Element with ref ${cleanRef} not found");
-    highlight(el);
-    el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
-    el.focus();
-    const rect = el.getBoundingClientRect();
-    return { ok: true, x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) };
-  })()`;
-}
-
 /**
  * Re-find the element after the model responds and highlight it.
  * Returns viewport coordinates only when elementFromPoint lands on that element.
  */
-export function buildResolveAndClickScript(ref, role, name) {
+export function buildResolveAndClickScript(ref) {
   const cleanRef = sanitizeRef(ref);
   return `(() => {
     ${findRefSource(cleanRef)}
@@ -377,84 +364,6 @@ export function buildFindScript(query) {
     const ref = refOf(el);
     return { ok: true, ref: ref || null, text: String(el.innerText || el.textContent || '').trim().slice(0, 80) };
   })()`;
-}
-
-export function buildProbePointScript(x, y) {
-  const px = Math.round(Number(x) || 0);
-  const py = Math.round(Number(y) || 0);
-  return `(() => {
-    const x = ${px};
-    const y = ${py};
-    const el = document.elementFromPoint(x, y);
-    if (!el) return { ok: true, x, y, flags: {} };
-    function flagsFor(node) {
-      const tag = (node.tagName || '').toLowerCase();
-      const type = ((node.getAttribute && node.getAttribute('type')) || '').toLowerCase();
-      const href = (node.getAttribute && node.getAttribute('href')) || '';
-      const text = String(node.innerText || node.textContent || node.value || '').trim().slice(0, 80);
-      const aria = (node.getAttribute && node.getAttribute('aria-label')) || '';
-      const label = (text + ' ' + aria).trim();
-      const blob = (label + ' ' + ((node.getAttribute && node.getAttribute('name')) || '') + ' ' + (node.id || '')).toLowerCase();
-      return {
-        isSubmit: type === 'submit' || /^(submit|제출|제출하기)$/i.test(label),
-        isDelete: /삭제|제거|휴지통|delete|remove|destroy|trash/i.test(blob),
-        isDownload: (node.hasAttribute && node.hasAttribute('download')) || /^(download|다운로드)$/i.test(label),
-        isFile: type === 'file',
-        isEmailSend: /메일\\s*발송|이메일\\s*전송|send email|메일\\s*보내기/i.test(blob) || href.toLowerCase().startsWith('mailto:'),
-        isPayment: /card|카드번호|cvv|cvc|보안코드/i.test(blob),
-      };
-    }
-    let node = el;
-    let flagged = null;
-    for (let i = 0; node && i < 5; i++) {
-      const flags = flagsFor(node);
-      if (flags.isSubmit || flags.isDelete || flags.isDownload || flags.isFile || flags.isEmailSend || flags.isPayment) {
-        flagged = node;
-        break;
-      }
-      node = node.parentElement;
-    }
-    const target = flagged || el;
-    return {
-      ok: true,
-      x, y,
-      ref: target.getAttribute && target.getAttribute('data-agy-ref'),
-      tag: (target.tagName || '').toLowerCase(),
-      text: String(target.innerText || target.textContent || '').trim().slice(0, 80),
-      href: (target.getAttribute && target.getAttribute('href')) || '',
-      ariaLabel: (target.getAttribute && target.getAttribute('aria-label')) || '',
-      type: (target.getAttribute && target.getAttribute('type')) || '',
-      flags: flagsFor(target),
-    };
-  })()`;
-}
-
-export function buildBadgeScript(items) {
-  const payload = JSON.stringify((items || []).slice(0, 80).map((item) => ({
-    ref: item.ref,
-    x: Math.round(item.rect?.x || 0),
-    y: Math.round(item.rect?.y || 0),
-  })));
-  return `(() => {
-    const old = document.getElementById('agy-ref-badges');
-    if (old) old.remove();
-    const root = document.createElement('div');
-    root.id = 'agy-ref-badges';
-    root.style.cssText = 'position:fixed;inset:0;z-index:2147483647;pointer-events:none;';
-    const items = ${payload};
-    for (const item of items) {
-      const badge = document.createElement('div');
-      badge.textContent = String(item.ref);
-      badge.style.cssText = 'position:fixed;left:' + item.x + 'px;top:' + item.y + 'px;background:#6d28d9;color:#fff;font:700 11px sans-serif;padding:1px 4px;border-radius:8px;line-height:14px;';
-      root.appendChild(badge);
-    }
-    (document.documentElement || document.body).appendChild(root);
-    return true;
-  })()`;
-}
-
-export function buildRemoveBadgeScript() {
-  return `(() => { const old = document.getElementById('agy-ref-badges'); if (old) old.remove(); return true; })()`;
 }
 
 export function flattenFrameTree(frameTree) {
@@ -812,7 +721,7 @@ export function buildSiteToolScript(mode, name, args) {
         else return { ok: false, reason: 'not_callable' };
         let text = '';
         try { text = typeof value === 'string' ? value : JSON.stringify(value); } catch (e) { text = String(value); }
-        return { ok: true, detail: String(text == null ? '' : text).slice(0, 4000) };
+        return { ok: true, detail: ${pageTextCapInline('text', ACTION_RESULT_CAP)} };
       } catch (err) {
         return { ok: false, reason: String(err && err.message ? err.message : err).slice(0, 300) };
       }
@@ -834,7 +743,7 @@ export function buildPageScript(code) {
         try { text = JSON.stringify(value); } catch (e) { text = String(value); }
       }
       if (text == null) text = '';
-      return { ok: true, value: String(text).slice(0, 4000) };
+      return { ok: true, value: ${pageTextCapInline('text', ACTION_RESULT_CAP)} };
     } catch (err) {
       return { ok: false, reason: String(err && err.message ? err.message : err).slice(0, 500) };
     }
@@ -868,12 +777,6 @@ export function buildHoverScript(ref) {
     el.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, clientX: x, clientY: y }));
     return { ok: true, x: Math.round(x), y: Math.round(y) };
   })()`;
-}
-
-export function buildScrollScript(deltaX, deltaY) {
-  const x = Number.isFinite(Number(deltaX)) ? Math.trunc(Number(deltaX)) : 0;
-  const y = Number.isFinite(Number(deltaY)) ? Math.trunc(Number(deltaY)) : 0;
-  return `window.scrollBy({ top: ${y}, left: ${x}, behavior: 'smooth' })`;
 }
 
 export function buildSmartScrollScript(deltaX, deltaY) {
@@ -1033,6 +936,7 @@ export class CdpController {
     this.lastNetAt = 0;
     this.cachedFingerprint = '';
     this.cachedSnapshot = null;
+    this._dialogWaiters = new Set();
   }
 
   pushConsole(level, text) {
@@ -1123,6 +1027,9 @@ export class CdpController {
         if (!source || source.tabId !== tabId) return;
         if (method === 'Page.javascriptDialogOpening') {
           this.pendingDialog = params || { type: 'alert', message: '' };
+          for (const waiter of this._dialogWaiters) {
+            try { waiter(this.pendingDialog); } catch (_) {}
+          }
           return;
         }
         if (method === 'Page.javascriptDialogClosed') {
@@ -1310,26 +1217,56 @@ export class CdpController {
   }
 
   async withSession(tabId, fn) {
+    const guarded = async (target) => {
+      try {
+        return await fn(target);
+      } catch (err) {
+        const outcome = this.dialogOutcome(err);
+        if (outcome) return outcome;
+        throw err;
+      }
+    };
     if (this.session?.tabId === tabId) {
-      return fn(this.session.target);
+      return guarded(this.session.target);
     }
-    return this.withDebugger(tabId, fn);
+    return this.withDebugger(tabId, guarded);
+  }
+
+  dialogBlocksTarget(target) {
+    return Boolean(this.pendingDialog) && target?.tabId === this.session?.tabId;
+  }
+
+  dialogOpenedError(dialog, alreadyOpen) {
+    const err = new Error(`dialog opened: ${dialog?.type || 'alert'} "${dialog?.message || ''}"`);
+    err.isDialogOpened = true;
+    err.alreadyOpen = alreadyOpen;
+    err.dialog = dialog;
+    return err;
   }
 
   sendCommand(target, method, params = {}) {
     return new Promise((resolve, reject) => {
+      const watchDialog = !DIALOG_EXEMPT_METHODS.has(method) && target?.tabId === this.session?.tabId;
+      if (watchDialog && this.pendingDialog) {
+        reject(this.dialogOpenedError(this.pendingDialog, true));
+        return;
+      }
       let settled = false;
+      let onDialog = null;
       const timer = setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        reject(new Error(`CDP 응답 시간 초과: ${method}`));
+        finish(reject, new Error(`CDP 응답 시간 초과: ${method}`));
       }, this.commandTimeoutMs);
       const finish = (fn, value) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        if (onDialog) this._dialogWaiters.delete(onDialog);
         fn(value);
       };
+      if (watchDialog) {
+        onDialog = (dialog) => finish(reject, this.dialogOpenedError(dialog, false));
+        this._dialogWaiters.add(onDialog);
+      }
       try {
         chrome.debugger.sendCommand(target, method, params, (result) => {
           if (chrome.runtime.lastError) {
@@ -1342,6 +1279,15 @@ export class CdpController {
         finish(reject, err);
       }
     });
+  }
+
+  dialogOutcome(err) {
+    if (!err?.isDialogOpened) return null;
+    const detail = `dialog opened: ${err.dialog?.type || 'alert'} "${err.dialog?.message || ''}"`;
+    if (err.alreadyOpen) {
+      return { ok: false, reason: 'dialog_open', detail: `${detail} (action not performed; answer it with a dialog action)` };
+    }
+    return { ok: true, dialog: true, detail };
   }
 
   async evaluate(target, expression, { userGesture = false, contextId } = {}) {
@@ -1531,73 +1477,129 @@ export class CdpController {
   }
 
 
+  blockingDialogFields(target) {
+    if (!this.dialogBlocksTarget(target)) return { blockingDialog: null, dialogMessage: '', dialogType: '' };
+    const dialogType = this.pendingDialog.type || 'alert';
+    const dialogMessage = this.pendingDialog.message || '';
+    return { blockingDialog: { type: dialogType, message: dialogMessage }, dialogMessage, dialogType };
+  }
+
+  async dialogSnapshot(tabId, target) {
+    let url = '';
+    let title = '';
+    if (typeof chrome !== 'undefined' && chrome.tabs?.get) {
+      try {
+        const tab = await chrome.tabs.get(tabId);
+        if (tab?.url) url = tab.url;
+        if (tab?.title) title = tab.title;
+      } catch (_) {}
+    }
+    if ((!url || !title) && target) {
+      try {
+        let timer = null;
+        try {
+          const info = await Promise.race([
+            this.sendCommand(target, 'Target.getTargetInfo', {}),
+            new Promise((_, reject) => { timer = setTimeout(reject, 300); }),
+          ]);
+          if (info?.targetInfo?.url && !url) url = info.targetInfo.url;
+          if (info?.targetInfo?.title && !title) title = info.targetInfo.title;
+        } finally {
+          clearTimeout(timer);
+        }
+      } catch (_) {}
+    }
+    url = url || this.cachedSnapshot?.url || '';
+    title = title || this.cachedSnapshot?.title || '';
+    const dialogFields = this.blockingDialogFields(target);
+    return {
+      url,
+      title,
+      visibleText: `[JavaScript dialog open (${dialogFields.dialogType}): ${dialogFields.dialogMessage}]`,
+      structureText: '',
+      axSummary: '',
+      interactiveElements: [],
+      overflowNote: '',
+      siteTools: [],
+      isLoginWall: false,
+      crossOriginFrames: [],
+      timestamp: Date.now(),
+      screenshot: '',
+      ...dialogFields,
+      consoleLogs: this.consoleLogs.slice(-20),
+      networkLogs: this.networkLogs.slice(-20),
+      downloadText: this.downloadDetail(),
+    };
+  }
+
   async takeSnapshot(tabId) {
     return this.withSession(tabId, async (target) => {
-      const started = Date.now();
-      let fingerprint = '';
-      if (!this.pendingDialog) {
-        try {
-          const pageFp = await this.evaluate(target, PAGE_FINGERPRINT_SCRIPT);
-          const frameFp = [...(this.childSessions?.values() || [])].map((child) => child.url || '').sort().join(',');
-          fingerprint = `${pageFp || ''}||${frameFp}`;
-        } catch (_) {
-          fingerprint = '';
-        }
-        if (fingerprint && fingerprint === this.cachedFingerprint && this.cachedSnapshot) {
-          return {
-            ...this.cachedSnapshot,
-            consoleLogs: this.consoleLogs.slice(-20),
-            networkLogs: this.networkLogs.slice(-20),
-            downloadText: this.downloadDetail(),
-            blockingDialog: null,
-            dialogMessage: '',
-            dialogType: '',
-            screenshot: '',
-            snapshotMs: Date.now() - started,
-          };
-        }
-      }
-
-      const script = getSnapshotScript();
-      const snapshot = await this.evaluate(target, script) || {};
-      snapshot.interactiveElements = snapshot.interactiveElements || [];
-
       try {
-        await this.collectChildFrames(target, snapshot);
-      } catch (_) {}
-
-      snapshot.axSummary = (snapshot.interactiveElements || [])
-        .slice()
-        .sort((a, b) => Number(a.inViewport === false) - Number(b.inViewport === false))
-        .map((el) => formatObservationLine(el))
-        .join('\n')
-        .slice(0, 8000);
-
-      if (this.pendingDialog) {
-        snapshot.blockingDialog = {
-          type: this.pendingDialog.type || 'alert',
-          message: this.pendingDialog.message || '',
-        };
-        snapshot.dialogMessage = this.pendingDialog.message || '';
-        snapshot.dialogType = this.pendingDialog.type || 'alert';
+        return await this.captureSnapshot(tabId, target);
+      } catch (err) {
+        if (err?.isDialogOpened) return this.dialogSnapshot(tabId, target);
+        throw err;
       }
-      snapshot.consoleLogs = this.consoleLogs.slice(-20);
-      snapshot.networkLogs = this.networkLogs.slice(-20);
-      snapshot.downloadText = this.downloadDetail();
-      snapshot.screenshot = '';
-      snapshot.snapshotMs = Date.now() - started;
-      if (fingerprint && !this.pendingDialog) {
-        this.cachedFingerprint = fingerprint;
-        this.cachedSnapshot = snapshot;
-      } else {
-        this.cachedFingerprint = '';
-        this.cachedSnapshot = null;
-      }
-
-      return snapshot;
     });
   }
 
+  async captureSnapshot(tabId, target) {
+    if (this.dialogBlocksTarget(target)) {
+      return this.dialogSnapshot(tabId, target);
+    }
+
+    const started = Date.now();
+    let fingerprint = '';
+    try {
+      const pageFp = await this.evaluate(target, PAGE_FINGERPRINT_SCRIPT);
+      const frameFp = [...(this.childSessions?.values() || [])].map((child) => child.url || '').sort().join(',');
+      fingerprint = `${pageFp || ''}||${frameFp}`;
+    } catch (_) {
+      fingerprint = '';
+    }
+    if (fingerprint && fingerprint === this.cachedFingerprint && this.cachedSnapshot) {
+      return {
+        ...this.cachedSnapshot,
+        consoleLogs: this.consoleLogs.slice(-20),
+        networkLogs: this.networkLogs.slice(-20),
+        downloadText: this.downloadDetail(),
+        ...this.blockingDialogFields(target),
+        screenshot: '',
+        snapshotMs: Date.now() - started,
+      };
+    }
+
+    const script = getSnapshotScript();
+    const snapshot = await this.evaluate(target, script) || {};
+    snapshot.interactiveElements = snapshot.interactiveElements || [];
+
+    try {
+      await this.collectChildFrames(target, snapshot);
+    } catch (_) {}
+
+    snapshot.axSummary = (snapshot.interactiveElements || [])
+      .slice()
+      .sort((a, b) => Number(a.inViewport === false) - Number(b.inViewport === false))
+      .map((el) => formatObservationLine(el))
+      .join('\n')
+      .slice(0, 8000);
+
+    Object.assign(snapshot, this.blockingDialogFields(target));
+    snapshot.consoleLogs = this.consoleLogs.slice(-20);
+    snapshot.networkLogs = this.networkLogs.slice(-20);
+    snapshot.downloadText = this.downloadDetail();
+    snapshot.screenshot = '';
+    snapshot.snapshotMs = Date.now() - started;
+    if (fingerprint && !this.dialogBlocksTarget(target)) {
+      this.cachedFingerprint = fingerprint;
+      this.cachedSnapshot = snapshot;
+    } else {
+      this.cachedFingerprint = '';
+      this.cachedSnapshot = null;
+    }
+
+    return snapshot;
+  }
 
   async scopeFor(target, { sessionId, frameId } = {}) {
     if (sessionId) return { target: { tabId: target.tabId, sessionId }, contextId: undefined, local: true };
@@ -1608,12 +1610,12 @@ export class CdpController {
     return { target, contextId: undefined, local: false };
   }
 
-  async resolveRefPoint(target, { ref, role, name, frameId, sessionId }) {
+  async resolveRefPoint(target, { ref, frameId, sessionId }) {
     if (!ref) return { ok: false, reason: 'missing_ref' };
     const scoped = await this.scopeFor(target, { sessionId, frameId });
     const hit = await this.evaluate(
       scoped.target,
-      buildResolveAndClickScript(ref, role, name),
+      buildResolveAndClickScript(ref),
       { userGesture: true, contextId: scoped.contextId },
     );
     if (!hit?.ok || typeof hit.x !== 'number') {
@@ -1671,12 +1673,12 @@ export class CdpController {
     return { ok: true, detail: `dragged to ${endX},${endY}` };
   }
 
-  async click(tabId, { ref, role, name, frameId, sessionId, x, y, button, clickCount, modifiers }) {
+  async click(tabId, { ref, frameId, sessionId, x, y, button, clickCount, modifiers }) {
     return this.withSession(tabId, async (target) => {
       if (!ref && x != null && y != null) {
         return this.dispatchClick(target, x, y, { button, clickCount, modifiers });
       }
-      const point = await this.resolveRefPoint(target, { ref, role, name, frameId, sessionId });
+      const point = await this.resolveRefPoint(target, { ref, frameId, sessionId });
       if (!point.ok) return point;
       return this.dispatchClick(point.inputTarget || target, point.x, point.y, { button, clickCount, modifiers });
     });
@@ -1755,7 +1757,8 @@ export class CdpController {
       let scoped;
       try {
         scoped = await this.scopeFor(target, { sessionId, frameId });
-      } catch (_) {
+      } catch (err) {
+        if (err?.isDialogOpened) throw err;
         return { ok: false, reason: 'not_found' };
       }
       let objectId = '';
@@ -1778,7 +1781,8 @@ export class CdpController {
           return { ok: false, reason: 'not_file_input' };
         }
         return { ok: true, detail: `uploaded ${clean.length} file(s)` };
-      } catch (_) {
+      } catch (err) {
+        if (err?.isDialogOpened) throw err;
         return { ok: false, reason: 'not_found' };
       } finally {
         if (objectId) await this.sendCommand(scoped.target, 'Runtime.releaseObject', { objectId }).catch(() => {});
@@ -1796,7 +1800,7 @@ export class CdpController {
       if (!source.trim()) return { ok: false, reason: 'empty_code' };
       const result = await this.evaluate(target, buildPageScript(source), { userGesture: true });
       if (!result || result.ok === false) return { ok: false, reason: result?.reason || 'script_error' };
-      return { ok: true, detail: String(result.value ?? '').slice(0, 4000) };
+      return { ok: true, detail: capTextOnce(String(result.value ?? ''), ACTION_RESULT_CAP) };
     });
   }
 
@@ -1905,7 +1909,7 @@ export class CdpController {
     return this.withSession(tabId, async (target) => {
       const result = await this.evaluate(target, buildSiteToolScript('call', tool, args));
       if (!result?.ok) return { ok: false, reason: result?.reason || 'tool_not_found' };
-      return { ok: true, detail: result.detail || 'called' };
+      return { ok: true, detail: capTextOnce(result.detail || 'called', ACTION_RESULT_CAP) };
     });
   }
 
@@ -2018,6 +2022,7 @@ export class CdpController {
   }
 
   async waitForSettle(tabId, options = {}) {
+    if (this.hasBlockingDialog()) return 'dialog';
     const timeoutMs = clampInt(options.timeoutMs, 50, 3000, 3000);
     const quietMs = clampInt(options.quietMs, 20, 1000, 200);
     return this.withSession(tabId, async (target) => {

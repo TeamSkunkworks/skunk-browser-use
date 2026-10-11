@@ -5,12 +5,13 @@
  */
 
 export class BridgeClient {
-  constructor({ host = '127.0.0.1', port = 8765, token = '', queryTimeoutMs = 390000 } = {}) {
+  constructor({ host = '127.0.0.1', port = 8765, token = '', queryTimeoutMs = 390000, statusTimeoutMs = 8000 } = {}) {
     this.host = host;
     this.port = port;
     this.token = token;
     // Three 120s agy attempts, plus a short margin, before the panel stops waiting.
     this.queryTimeoutMs = queryTimeoutMs;
+    this.statusTimeoutMs = statusTimeoutMs;
     this.ws = null;
     this.pendingRequests = new Map();
     this.onStatusChange = null;
@@ -41,6 +42,11 @@ export class BridgeClient {
       this.ws.onmessage = null;
       try { this.ws.close(); } catch (_) {}
       this.ws = null;
+      const pending = [...this.pendingRequests.values()];
+      this.pendingRequests.clear();
+      for (const handler of pending) {
+        handler.reject(new Error('브리지 연결이 재설정되었습니다.'));
+      }
     }
 
     let settled = false;
@@ -111,9 +117,16 @@ export class BridgeClient {
           this.failQueries(new Error(msg.error || (msg.type === 'stopped' ? '작업이 중지되었습니다.' : '브리지 오류')));
         }
       } else if (msg.type === 'status_result') {
-        const handler = this.pendingRequests.get('check_status');
+        let handler = msg.id ? this.pendingRequests.get(msg.id) : null;
+        if (!handler) {
+          for (const req of this.pendingRequests.values()) {
+            if (req.kind === 'status') {
+              handler = req;
+              break;
+            }
+          }
+        }
         if (handler) {
-          this.pendingRequests.delete('check_status');
           handler.resolve(msg);
         }
       } else if (msg.type === 'pong') {
@@ -135,25 +148,33 @@ export class BridgeClient {
       await this.connect();
     }
 
-    return new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        this.pendingRequests.delete('check_status');
-        reject(new Error('agy 상태 확인 응답 시간 초과'));
-      }, 8000);
+    const id = 'status_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
 
-      this.pendingRequests.set('check_status', {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const finish = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        this.pendingRequests.delete(id);
+        fn(value);
+      };
+
+      const timeout = setTimeout(() => {
+        finish(reject, new Error('agy 상태 확인 응답 시간 초과'));
+      }, this.statusTimeoutMs);
+
+      this.pendingRequests.set(id, {
         kind: 'status',
-        resolve: (data) => {
-          clearTimeout(timeout);
-          resolve(data);
-        },
-        reject: (err) => {
-          clearTimeout(timeout);
-          reject(err);
-        },
+        resolve: (data) => finish(resolve, data),
+        reject: (err) => finish(reject, err),
       });
 
-      this.ws.send(JSON.stringify({ type: 'check_status', force }));
+      try {
+        this.ws.send(JSON.stringify({ type: 'check_status', id, force }));
+      } catch (err) {
+        finish(reject, err);
+      }
     });
   }
 
