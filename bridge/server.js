@@ -325,22 +325,39 @@ wss.on('connection', (ws, req) => {
       queryAbortCtrl = new AbortController();
       trackQuery(ws, queryAbortCtrl);
     }
+    if (msg.type === 'check_status') {
+      (async () => {
+        try {
+          const status = await checkAgyStatus();
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({
+              type: 'status_result',
+              id: msg.id,
+              installed: status.installed,
+              loggedIn: status.loggedIn,
+              error: status.error,
+              details: status.details,
+              availableModels: status.availableModels || [],
+            }));
+          }
+        } catch (err) {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({
+              type: 'status_result',
+              id: msg.id,
+              installed: false,
+              loggedIn: false,
+              error: err.message,
+              details: err.message,
+              availableModels: [],
+            }));
+          }
+        }
+      })();
+      return;
+    }
 
     enqueueMessage(ws, async () => {
-
-      // Handle agy status check
-      if (msg.type === 'check_status') {
-        const status = await checkAgyStatus();
-        return ws.send(JSON.stringify({
-          type: 'status_result',
-          installed: status.installed,
-          loggedIn: status.loggedIn,
-          error: status.error,
-          details: status.details,
-          availableModels: status.availableModels || [],
-        }));
-      }
-
       // Handle Stop
       if (msg.type === 'stop') {
         console.log('[Bridge] Received stop signal');
