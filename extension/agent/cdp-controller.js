@@ -3,7 +3,7 @@
  * The debugger stays attached for one agent run and is detached when the run
  * ends, stops, or errors. It is not attached while the agent is idle.
  */
-import { formatObservationLine, getSnapshotScript } from './dom-snapshot.js';
+import { formatObservationLines, getSnapshotScript } from './dom-snapshot.js';
 import { ACTION_RESULT_CAP, capTextOnce, clampInt, formatSearchDetail, formatToolsDetail, pageTextCapInline, sliceRead } from './page-tools.js';
 
 function sanitizeRef(ref) {
@@ -1615,12 +1615,7 @@ export class CdpController {
       await this.collectChildFrames(target, snapshot);
     } catch (_) {}
 
-    snapshot.axSummary = (snapshot.interactiveElements || [])
-      .slice()
-      .sort((a, b) => Number(a.inViewport === false) - Number(b.inViewport === false))
-      .map((el) => formatObservationLine(el))
-      .join('\n')
-      .slice(0, 8000);
+    snapshot.axSummary = formatObservationLines(snapshot.interactiveElements).slice(0, 8000);
 
     Object.assign(snapshot, this.blockingDialogFields(target));
     snapshot.consoleLogs = this.consoleLogs.slice(-20);

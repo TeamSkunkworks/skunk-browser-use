@@ -2,7 +2,7 @@ import { spawn } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
-import { formatObservationLine } from '../extension/agent/dom-snapshot.js';
+import { formatObservationLines } from '../extension/agent/dom-snapshot.js';
 import { ACTION_RESULT_CAP, capText, capTextOnce, clipSnippet, clipText } from '../extension/agent/page-tools.js';
 
 const ALLOWED_ACTIONS = new Set([
@@ -548,7 +548,7 @@ Rules:
 - Downloads already in progress are listed in the observation. Click the control that starts a download. Do not invent a download action.
 - Passwords and card numbers in the observation are masked as (filled, N chars). Other field values are the real text.
 - Prefer ref click. click_at is for controls that have no ref.
-- An element line may include region=. Use it to tell a control in navigation from the same label in the main content.
+- Elements are grouped under region headers such as [nav "Main menu"] or [main]. A header covers the lines below it until the next header, and [no region] means outside any landmark. Use it to tell a control in navigation from the same label in the main content.
 - If this observation lists site tools, prefer call_tool when one of them does the step.
 - If a note says the last action did not change the page, choose a different action.
 - Visible text may be shortened while you keep interacting on the same page. read returns the full text.
@@ -651,14 +651,9 @@ export function buildObservation({
   compactText,
   lastResults,
 }) {
-  let lines = String(axSummary || '');
-  if (Array.isArray(interactiveElements)) {
-    for (const el of interactiveElements) {
-      const line = formatObservationLine(el);
-      if (el?.ref && lines.includes(`[${el.ref}]`)) continue;
-      lines += (lines ? '\n' : '') + line;
-    }
-  }
+  const lines = Array.isArray(interactiveElements) && interactiveElements.length
+    ? formatObservationLines(interactiveElements)
+    : String(axSummary || '');
 
   let prompt = `Current page. This observation replaces every earlier page snapshot.
 Step ${step}

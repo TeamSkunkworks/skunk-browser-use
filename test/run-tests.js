@@ -12,7 +12,7 @@ import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, extractAndValidateAc
 import { buildFocusAndSelectScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
-import { maskSensitiveText, getSnapshotScript, formatObservationLine } from '../extension/agent/dom-snapshot.js';
+import { maskSensitiveText, getSnapshotScript, formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
 import { clampInt, sliceRead, textDigest, formatSearchDetail, formatToolsDetail } from '../extension/agent/page-tools.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
 import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl } from '../extension/agent/agent-loop.js';
@@ -1217,9 +1217,12 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
     url: 'https://example.com/story',
     title: 'Story',
     snapshotText: 'A'.repeat(1600) + 'TAILMARKER',
-    axSummary: 'button "Go"',
+    axSummary: '[1] button "Go"',
     overflowNote: '2 interactive elements are below the fold.',
-    interactiveElements: [{ ref: 3, tag: 'button', text: 'More', inViewport: false }],
+    interactiveElements: [
+      { ref: 1, tag: 'button', role: 'button', text: 'Go' },
+      { ref: 3, tag: 'button', text: 'More', inViewport: false },
+    ],
     step: 2,
     maxSteps: 30,
     history: [
@@ -1229,7 +1232,8 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
     vision: true,
   });
   assert.ok(preamble.includes('이전 작업'), 'The first message keeps earlier turns');
-  assert.ok(perceptionPrompt.includes('button "Go"'), 'Observation must include the accessibility tree');
+  assert.ok(perceptionPrompt.includes('[1] button "Go"'), 'Observation must include the interactive elements');
+  assert.strictEqual(perceptionPrompt.split('[1] button "Go"').length, 2, 'An element listed in axSummary and interactiveElements appears once');
   assert.ok(perceptionPrompt.includes('TAILMARKER'), 'Visible text must keep more than the first 1500 characters');
   assert.ok(perceptionPrompt.includes('(below-fold)'), 'Below-fold elements must be labeled');
   assert.ok(perceptionPrompt.includes('직접 클릭함'), 'The latest user note is included');
@@ -2819,7 +2823,8 @@ function testFormatObservationLine() {
   assert.strictEqual(formatObservationLine({ text: 'Label' }), 'element "Label"');
 
   assert.strictEqual(formatObservationLine({ ariaLabel: 'Close', text: 'X', placeholder: 'P', name: 'N' }), 'element "Close"');
-  assert.strictEqual(formatObservationLine({ text: 'X', placeholder: 'P', name: 'N' }), 'element "X"');
+  assert.strictEqual(formatObservationLine({ text: 'X', placeholder: 'P', name: 'N' }), 'element "P"');
+  assert.strictEqual(formatObservationLine({ text: 'X', name: 'N' }), 'element "X"');
   assert.strictEqual(formatObservationLine({ placeholder: 'P', name: 'N' }), 'element "P"');
   assert.strictEqual(formatObservationLine({ name: 'N' }), 'element "N"');
 
@@ -2870,6 +2875,65 @@ function testFormatObservationLine() {
   );
 
   console.log('✓ formatObservationLine handles all field combinations, fallbacks, and formatting rules.');
+}
+
+function testFormatObservationLinesGroupsRegions() {
+  console.log('\n[TEST] formatObservationLines prints each region once as a header...');
+
+  assert.strictEqual(formatObservationLines(null), '');
+  assert.strictEqual(formatObservationLines([]), '');
+  assert.strictEqual(formatObservationLines([{ ref: 1, role: 'button', text: 'Go' }]), '[1] button "Go"');
+
+  const items = [
+    { ref: 1, role: 'link', text: 'Logo' },
+    { ref: 2, role: 'link', text: 'Mail', region: 'nav "Main menu"' },
+    { ref: 3, role: 'link', text: 'More', region: 'nav "Main menu"' },
+    { ref: 4, role: 'link', text: 'Story', region: 'main' },
+    { ref: 5, role: 'link', text: 'More', region: 'main' },
+    { ref: 6, role: 'link', text: 'Terms', region: 'nav "Main menu"', inViewport: false },
+    { ref: 7, role: 'button', text: 'Chat' },
+    { ref: 8, role: 'button', text: 'Top', region: 'main', inViewport: true },
+  ];
+  assert.strictEqual(formatObservationLines(items), [
+    '[1] link "Logo"',
+    '[nav "Main menu"]',
+    '[2] link "Mail"',
+    '[3] link "More"',
+    '[main]',
+    '[4] link "Story"',
+    '[5] link "More"',
+    '[no region]',
+    '[7] button "Chat"',
+    '[main]',
+    '[8] button "Top"',
+    '[nav "Main menu"]',
+    '[6] link "Terms" (below-fold)',
+  ].join('\n'));
+  assert.strictEqual(items[5].ref, 6, 'Sorting must not reorder the caller array');
+  assert.strictEqual(items[1].region, 'nav "Main menu"', 'Grouping must not clear the caller item region');
+
+  const grouped = formatObservationLines(items);
+  assert.ok(!grouped.includes('region='), 'Grouped lines must not repeat region=');
+  const perLine = items.map((item) => formatObservationLine(item)).join('\n');
+  assert.ok(grouped.length < perLine.length, 'Grouped output is shorter than repeating region on every line');
+
+  const observation = buildObservation({
+    url: 'https://example.com',
+    title: 'Portal',
+    step: 1,
+    axSummary: '[2] link "Mail"\n[3] link "More"',
+    interactiveElements: items,
+  });
+  const elements = observation.split('\nElements:\n')[1].split('\n\nVisible text')[0];
+  assert.strictEqual(elements, grouped, 'The observation lists every element once with grouped regions');
+  for (const item of items) {
+    assert.strictEqual(elements.split('\n').filter((line) => line.startsWith(`[${item.ref}] `)).length, 1, `ref ${item.ref} must appear exactly once`);
+  }
+
+  const fallback = buildObservation({ url: 'https://example.com', title: 'T', step: 1, axSummary: '[9] button "Only"', interactiveElements: [] });
+  assert.ok(fallback.includes('[9] button "Only"'), 'axSummary is used when no interactive elements are passed');
+
+  console.log('✓ formatObservationLines groups consecutive regions and lists each element once.');
 }
 
 function testFindPrefersInnerRef() {
@@ -6921,6 +6985,8 @@ async function runAll() {
   testGifRecording();
   testFindPrefersInnerRef();
   testFindMatchesTextNodesInAnyElement();
+  testFormatObservationLine();
+  testFormatObservationLinesGroupsRegions();
   testFormatSearchDetail();
   await testReplyDoesNotHang();
   await testOverlappingConnectSettles();
