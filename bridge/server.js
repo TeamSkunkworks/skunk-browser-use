@@ -29,7 +29,9 @@ export function getOrCreateSharedToken() {
         return saved;
       }
     }
-  } catch (_) {}
+  } catch (_) {
+    // Ignore error; fall back to generating a token
+  }
 
   // Generate a cryptographically secure token
   const token = 'agy-' + crypto.randomBytes(24).toString('hex');
@@ -177,7 +179,9 @@ function abortQueries(ws) {
   if (!ctrls) return;
   activeQueries.delete(ws);
   for (const ctrl of ctrls) {
-    try { ctrl.abort(); } catch (_) {}
+    try { ctrl.abort(); } catch (err) {
+      console.warn('[Bridge] Failed to abort query:', err.message);
+    }
   }
 }
 export const sessions = new Map();
@@ -191,7 +195,9 @@ export async function closeSession(ws) {
   const session = sessions.get(ws);
   if (!session) return;
   sessions.delete(ws);
-  try { await session.close(); } catch (_) {}
+  try { await session.close(); } catch (err) {
+    console.warn('[Bridge] Failed to close session:', err.message);
+  }
 }
 
 export async function closeAllSessions() {
@@ -204,7 +210,9 @@ function shutdownBridge() {
     console.error('[Bridge] shutdown failed:', err);
   }).finally(() => {
     for (const client of wss.clients) {
-      try { client.close(1001, 'bridge shutdown'); } catch (_) {}
+      try { client.close(1001, 'bridge shutdown'); } catch (err) {
+        console.warn('[Bridge] Failed to close client during shutdown:', err.message);
+      }
     }
     if (server.listening) server.close();
     process.exit(0);
