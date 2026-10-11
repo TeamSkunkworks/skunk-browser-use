@@ -8,7 +8,7 @@ import { format as formatLog, parseEnv } from 'util';
 import WebSocket from 'ws';
 
 import http from 'http';
-import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins } from '../bridge/server.js';
+import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory } from '../bridge/server.js';
 import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, extractAndValidateAction, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
 import { buildFocusAndSelectScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
@@ -5275,6 +5275,136 @@ async function testBridgeDevLogging() {
   plainStart.value.server.close();
   console.log('✓ Dev mode adds prompt, reasoning, and action logs; plain mode keeps the summary only.');
 }
+async function testBridgeQueryFailureAndReviveLogging() {
+  console.log('\n[TEST] Bridge logs query failure reason, aborted turn, and session revive...');
+  const started = await captureConsoleLog(() => startBridge(8803));
+  const bridge = started.value;
+  const [serverWs, ws] = await Promise.all([
+    new Promise((resolve) => wss.once('connection', resolve)),
+    new Promise((resolve) => {
+      const clientWs = new WebSocket(`ws://127.0.0.1:8803/`, wsAuth(bridge.token));
+      clientWs.on('open', () => resolve(clientWs));
+    }),
+  ]);
+
+  const query = (id, step, extra = {}) => new Promise((resolve) => {
+    const onMessage = (data) => {
+      const msg = JSON.parse(data.toString());
+      if (msg.type === 'action_result' && msg.id === id) {
+        ws.off('message', onMessage);
+        resolve(msg);
+      }
+    };
+    ws.on('message', onMessage);
+    ws.send(JSON.stringify({ type: 'query_action', id, runId: 'run-fail-log', step, goal: 'g', url: 'https://example.com/', ...extra }));
+  });
+
+  const stop = (id) => new Promise((resolve) => {
+    const onMessage = (data) => {
+      const msg = JSON.parse(data.toString());
+      if (msg.type === 'stopped' && msg.id === id) {
+        ws.off('message', onMessage);
+        resolve(msg);
+      }
+    };
+    ws.on('message', onMessage);
+    ws.send(JSON.stringify({ type: 'stop', id }));
+  });
+
+  const failingSession = {
+    runId: 'run-fail-log',
+    proc: { stdin: { end() {} }, kill() {} },
+    async start() {},
+    async ask() {
+      throw new Error('unrecoverable failure: quota limit exceeded');
+    },
+    async close() { this.proc = null; },
+  };
+  rememberSession(serverWs, failingSession);
+
+  const failCaptured = await captureConsoleLog(() => query('q-fail-1', 1));
+  assert.strictEqual(failCaptured.value.success, false);
+  assert.strictEqual(failCaptured.value.error, 'unrecoverable failure: quota limit exceeded');
+  assert.strictEqual(failCaptured.value.aborted, false);
+  const failLine = failCaptured.lines.find((line) => line.includes('Step 1 failed'));
+  assert.ok(failLine, 'Failed turn is logged with Step N failed');
+  assert.strictEqual(failLine, `[Bridge] Step 1 failed: ${failCaptured.value.error}`, 'Logged error reason matches action_result.error');
+
+  const hangingSession = {
+    runId: 'run-fail-log',
+    proc: { stdin: { end() {} }, kill() {} },
+    async start() {},
+    async ask(msg, signal) {
+      return new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(new Error('Operation aborted by user')), { once: true });
+      });
+    },
+    async close() { this.proc = null; },
+  };
+  rememberSession(serverWs, hangingSession);
+
+  const abortCaptured = await captureConsoleLog(async () => {
+    const queryPromise = query('q-abort-1', 2);
+    await new Promise((r) => setTimeout(r, 50));
+    const stopPromise = stop('s-abort-1');
+    const [qRes] = await Promise.all([queryPromise, stopPromise]);
+    return qRes;
+  });
+  assert.strictEqual(abortCaptured.value.success, false);
+  assert.strictEqual(abortCaptured.value.aborted, true);
+  assert.ok(abortCaptured.lines.some((line) => line === '[Bridge] Step 2 aborted'), 'Aborted turn logs Step N aborted');
+  assert.ok(!abortCaptured.lines.some((line) => line.includes('Step 2 failed')), 'Aborted turn is distinguished from failure');
+
+  let reviveAttempts = 0;
+  setSessionFactory((msg) => {
+    reviveAttempts += 1;
+    const attempt = reviveAttempts;
+    return {
+      runId: msg.runId,
+      proc: { stdin: { end() {} }, kill() {} },
+      async start() {},
+      async ask() {
+        if (attempt === 1) throw new Error('agy session timed out');
+        if (attempt === 2) throw new Error('agy session ended: socket hung up');
+        return { action: { action: 'done' }, attempt: 1, timings: { modelMs: 10 } };
+      },
+      async close() { this.proc = null; },
+    };
+  });
+
+  const reviveCaptured = await captureConsoleLog(() => query('q-revive-1', 3));
+  assert.strictEqual(reviveCaptured.value.success, true);
+  assert.strictEqual(reviveCaptured.value.action?.action, 'done');
+  assert.ok(reviveCaptured.lines.some((l) => l === '[Bridge] Reviving agy session (1/2): agy session timed out'), 'Revive attempt 1 logged with reason');
+  assert.ok(reviveCaptured.lines.some((l) => l === '[Bridge] Reviving agy session (2/2): agy session ended: socket hung up'), 'Revive attempt 2 logged with reason');
+  assert.ok(reviveCaptured.lines.some((l) => l.startsWith('[Bridge] Step 3:')), 'Succeeded step summary logged after revive');
+
+  setSessionFactory((msg) => ({
+    runId: msg.runId,
+    proc: { stdin: { end() {} }, kill() {} },
+    async start() {},
+    async ask() {
+      throw new Error('agy session timed out');
+    },
+    async close() { this.proc = null; },
+  }));
+
+  const maxReviveCaptured = await captureConsoleLog(() => query('q-revive-max', 4));
+  assert.strictEqual(maxReviveCaptured.value.success, false);
+  assert.strictEqual(maxReviveCaptured.value.error, 'agy session timed out');
+  assert.ok(maxReviveCaptured.lines.some((l) => l === '[Bridge] Reviving agy session (1/2): agy session timed out'));
+  assert.ok(maxReviveCaptured.lines.some((l) => l === '[Bridge] Reviving agy session (2/2): agy session timed out'));
+  assert.ok(!maxReviveCaptured.lines.some((l) => l.includes('(3/2)')), 'Does not exceed 2 revive attempts');
+  const maxFailLine = maxReviveCaptured.lines.find((l) => l.includes('Step 4 failed'));
+  assert.ok(maxFailLine);
+  assert.strictEqual(maxFailLine, `[Bridge] Step 4 failed: ${maxReviveCaptured.value.error}`);
+
+  resetSessionFactory();
+  ws.close();
+  bridge.server.close();
+  console.log('✓ Bridge query failure reason, aborted distinction, and session revives verified.');
+}
+
 
 async function testScheduledRunStartsBeforeMark() {
   console.log('\n[TEST] Scheduled run marks executed only after execution starts...');
@@ -7450,6 +7580,7 @@ async function runAll() {
   await testAgySessionDevLogsAndReasoning();
   await testDiscardedTurnReasoningDoesNotLeak();
   await testBridgeDevLogging();
+  await testBridgeQueryFailureAndReviveLogging();
   testGifRecording();
   testFindPrefersInnerRef();
   testFindMatchesTextNodesInAnyElement();
