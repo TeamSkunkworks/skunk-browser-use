@@ -60,9 +60,12 @@ const drawerPortInput = document.getElementById('drawerPortInput');
 const btnSaveDrawerPort = document.getElementById('btnSaveDrawerPort');
 const drawerTokenInput = document.getElementById('drawerTokenInput');
 const btnSaveDrawerToken = document.getElementById('btnSaveDrawerToken');
+const advancedConnection = document.getElementById('advancedConnection');
 const drawerModelSelect = document.getElementById('drawerModelSelect');
 const effortGroup = document.getElementById('effortGroup');
 const drawerVisionToggle = document.getElementById('drawerVisionToggle');
+const drawerMaxStepsInput = document.getElementById('drawerMaxStepsInput');
+const drawerMaxMinutesInput = document.getElementById('drawerMaxMinutesInput');
 
 const savedShortcutsList = document.getElementById('savedShortcutsList');
 const schedCmd = document.getElementById('schedCmd');
@@ -173,8 +176,8 @@ const CONNECTION_STATES = {
     title: '토큰 불일치',
     banner: {
       icon: 'key',
-      title: '브리지 토큰이 맞지 않아요',
-      text: '설정에 <code>bridge/secret.token</code> 의 토큰을 붙여 넣으세요.',
+      title: '브리지 토큰을 자동으로 받지 못했어요',
+      text: '브리지를 다시 시작한 뒤 다시 연결해 보세요. 계속 안 되면 설정의 고급 설정에 <code>bridge/secret.token</code> 값을 붙여 넣으세요.',
       retry: '다시 연결',
     },
   },
@@ -215,6 +218,7 @@ function setConnectionState(state) {
   globalStatusDot.className = `status-dot ${config.dot}`;
   globalStatusDot.title = config.title;
   btnSend.disabled = state !== 'ready';
+  if (state === 'token' && advancedConnection) advancedConnection.open = true;
 
   const banner = config.banner;
   if (!banner) {
@@ -244,7 +248,15 @@ function setAgyBadge(text, tone) {
 // ==========================================
 async function init() {
   // Load stored settings
-  const stored = await chrome.storage.local.get(['bridgeToken', 'bridgePort', 'preferredModel', 'preferredEffort', 'visionEnabled']);
+  const stored = await chrome.storage.local.get([
+    'bridgeToken',
+    'bridgePort',
+    'preferredModel',
+    'preferredEffort',
+    'visionEnabled',
+    'interactiveMaxSteps',
+    'interactiveMaxMinutes',
+  ]);
   const port = Number(stored.bridgePort) || 8765;
   bridgeClient.setPort(port);
   if (drawerPortInput) drawerPortInput.value = port;
@@ -258,6 +270,12 @@ async function init() {
   setRadioValue('effort', stored.preferredEffort || 'low');
   if (drawerVisionToggle) {
     drawerVisionToggle.checked = stored.visionEnabled !== false;
+  }
+  if (drawerMaxStepsInput && stored.interactiveMaxSteps) {
+    drawerMaxStepsInput.value = stored.interactiveMaxSteps;
+  }
+  if (drawerMaxMinutesInput && stored.interactiveMaxMinutes) {
+    drawerMaxMinutesInput.value = stored.interactiveMaxMinutes;
   }
   toggleSchedFields();
 
@@ -592,11 +610,32 @@ async function executeAgentTurn(goal, turn, options) {
   const selectedEffort = radioValue('effort') || 'low';
   const priorTurns = threadTurns.slice(-4);
 
+  const isScheduled = Boolean(options?.isScheduled);
+  let maxSteps = options?.maxSteps;
+  let maxDurationMs = options?.maxDurationMs;
+
+  if (!isScheduled) {
+    if (maxSteps === undefined) {
+      const storedLimit = await chrome.storage.local.get(['interactiveMaxSteps', 'interactiveMaxMinutes']);
+      if (storedLimit.interactiveMaxSteps) {
+        maxSteps = Number(storedLimit.interactiveMaxSteps);
+      }
+      if (storedLimit.interactiveMaxMinutes && maxDurationMs === undefined) {
+        maxDurationMs = Number(storedLimit.interactiveMaxMinutes) * 60000;
+      }
+    } else if (maxDurationMs === undefined) {
+      const storedLimit = await chrome.storage.local.get(['interactiveMaxMinutes']);
+      if (storedLimit.interactiveMaxMinutes) {
+        maxDurationMs = Number(storedLimit.interactiveMaxMinutes) * 60000;
+      }
+    }
+  }
+
   currentAgentLoop = new AgentLoop({
     cdpController,
-    isScheduled: Boolean(options?.isScheduled),
-    maxSteps: options?.maxSteps,
-    maxDurationMs: options?.maxDurationMs,
+    isScheduled,
+    maxSteps,
+    maxDurationMs,
     onStepLog: (entry) => handleStepLog(entry, turn),
     onObservation: (view) => updateRunView(view, turn),
     onMetrics: (metrics) => renderRunMetrics(turn, metrics),
@@ -612,9 +651,9 @@ async function executeAgentTurn(goal, turn, options) {
       effort: selectedEffort,
       vision: drawerVisionToggle ? drawerVisionToggle.checked : true,
       threadContext: priorTurns,
-      isScheduled: Boolean(options?.isScheduled),
-      maxSteps: options?.maxSteps,
-      maxDurationMs: options?.maxDurationMs,
+      isScheduled,
+      maxSteps,
+      maxDurationMs,
     });
     const reply = describeRunResult(result);
     if (reply.metrics) turn.metrics = reply.metrics;
@@ -960,6 +999,10 @@ function finishTurn(turn) {
   if (outcome === 'stopped') {
     summaryIcon = 'stop';
     summaryText = steps ? `${steps}단계 · 중지됨${tokenSuffix}` : '중지됨';
+  } else if (outcome === 'paused') {
+    summaryIcon = 'info';
+    const label = turn.failureLabel || '상한 도달';
+    summaryText = steps ? `${steps}단계 · ${label}${tokenSuffix}` : label;
   } else if (outcome !== 'done') {
     summaryIcon = 'alert';
     const label = turn.failureLabel || '중단됨';
@@ -1141,23 +1184,31 @@ function renderInThreadError(errorMessage, turn, options = {}) {
   if (!turn || turn.isComplete) return;
   turn.isComplete = true;
   const stopped = /중지/.test(String(errorMessage || ''));
-  const title = options.title || (stopped ? '작업 중지' : '실행 중단');
-  turn.outcome = stopped && !options.title ? 'stopped' : 'error';
-  turn.failureLabel = options.badge || (stopped ? '중지됨' : '중단됨');
-  const neutral = turn.outcome === 'stopped' || options.tone === 'neutral';
+  const promptContinue = /이어서 할까요/.test(String(errorMessage || ''));
+  const title = options.title || (promptContinue ? '상한 도달' : (stopped ? '작업 중지' : '실행 중단'));
+  turn.outcome = promptContinue ? 'paused' : (stopped && !options.title ? 'stopped' : 'error');
+  turn.failureLabel = options.badge || (promptContinue ? '상한 도달' : (stopped ? '중지됨' : '중단됨'));
+  const neutral = turn.outcome === 'stopped' || turn.outcome === 'paused' || options.tone === 'neutral';
 
   const row = document.createElement('div');
   row.className = neutral ? 'turn-error is-neutral' : 'turn-error';
   row.innerHTML = `
-    <span class="turn-error-icon">${icon(turn.outcome === 'stopped' ? 'stop' : neutral ? 'info' : 'alert', 15)}</span>
+    <span class="turn-error-icon">${icon(turn.outcome === 'stopped' ? 'stop' : promptContinue ? 'info' : neutral ? 'info' : 'alert', 15)}</span>
     <div class="turn-error-body">
       <span class="turn-error-title">${escapeHtml(title)}</span>
       <span class="turn-error-text">${escapeHtml(errorMessage)}</span>
+      ${promptContinue ? `<div class="turn-error-actions" style="margin-top: 8px;"><button type="button" class="btn btn-secondary btn-continue-turn" style="padding: 4px 10px; font-size: 12px;">이어서 계속하기</button></div>` : ''}
     </div>
   `;
 
-  turn.cardsContainer.appendChild(row);
-  scrollChatToBottom();
+  if (promptContinue) {
+    const continueBtn = row.querySelector('.btn-continue-turn');
+    if (continueBtn) {
+      continueBtn.onclick = () => {
+        handleUserSubmit('이어서 계속 진행해줘');
+      };
+    }
+  }
 }
 
 function scrollChatToBottom() {
@@ -1462,6 +1513,28 @@ function setupSettingsDrawerListeners() {
     drawerVisionToggle.onchange = async () => {
       await chrome.storage.local.set({ visionEnabled: drawerVisionToggle.checked });
     };
+  }
+  if (drawerMaxStepsInput) {
+    drawerMaxStepsInput.addEventListener('change', async () => {
+      const val = parseInt(drawerMaxStepsInput.value, 10);
+      if (val > 0) {
+        await chrome.storage.local.set({ interactiveMaxSteps: val });
+      } else {
+        await chrome.storage.local.remove('interactiveMaxSteps');
+        drawerMaxStepsInput.value = '';
+      }
+    });
+  }
+  if (drawerMaxMinutesInput) {
+    drawerMaxMinutesInput.addEventListener('change', async () => {
+      const val = parseInt(drawerMaxMinutesInput.value, 10);
+      if (val > 0) {
+        await chrome.storage.local.set({ interactiveMaxMinutes: val });
+      } else {
+        await chrome.storage.local.remove('interactiveMaxMinutes');
+        drawerMaxMinutesInput.value = '';
+      }
+    });
   }
 
   schedType.addEventListener('change', toggleSchedFields);

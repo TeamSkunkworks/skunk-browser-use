@@ -8,11 +8,11 @@ import WebSocket from 'ws';
 
 import http from 'http';
 import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins } from '../bridge/server.js';
-import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, extractAndValidateAction, buildObservation, buildSessionPreamble, formatLastActionResult, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
+import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, extractAndValidateAction, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
 import { buildFocusAndSelectScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
-import { maskSensitiveText, getSnapshotScript, formatObservationLine } from '../extension/agent/dom-snapshot.js';
+import { maskSensitiveText, getSnapshotScript, formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
 import { clampInt, sliceRead, textDigest, formatSearchDetail, formatToolsDetail } from '../extension/agent/page-tools.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
 import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl } from '../extension/agent/agent-loop.js';
@@ -1224,9 +1224,12 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
     url: 'https://example.com/story',
     title: 'Story',
     snapshotText: 'A'.repeat(1600) + 'TAILMARKER',
-    axSummary: 'button "Go"',
+    axSummary: '[1] button "Go"',
     overflowNote: '2 interactive elements are below the fold.',
-    interactiveElements: [{ ref: 3, tag: 'button', text: 'More', inViewport: false }],
+    interactiveElements: [
+      { ref: 1, tag: 'button', role: 'button', text: 'Go' },
+      { ref: 3, tag: 'button', text: 'More', inViewport: false },
+    ],
     step: 2,
     maxSteps: 30,
     history: [
@@ -1236,7 +1239,8 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
     vision: true,
   });
   assert.ok(preamble.includes('이전 작업'), 'The first message keeps earlier turns');
-  assert.ok(perceptionPrompt.includes('button "Go"'), 'Observation must include the accessibility tree');
+  assert.ok(perceptionPrompt.includes('[1] button "Go"'), 'Observation must include the interactive elements');
+  assert.strictEqual(perceptionPrompt.split('[1] button "Go"').length, 2, 'An element listed in axSummary and interactiveElements appears once');
   assert.ok(perceptionPrompt.includes('TAILMARKER'), 'Visible text must keep more than the first 1500 characters');
   assert.ok(perceptionPrompt.includes('(below-fold)'), 'Below-fold elements must be labeled');
   assert.ok(perceptionPrompt.includes('직접 클릭함'), 'The latest user note is included');
@@ -2828,7 +2832,8 @@ function testFormatObservationLine() {
   assert.strictEqual(formatObservationLine({ text: 'Label' }), 'element "Label"');
 
   assert.strictEqual(formatObservationLine({ ariaLabel: 'Close', text: 'X', placeholder: 'P', name: 'N' }), 'element "Close"');
-  assert.strictEqual(formatObservationLine({ text: 'X', placeholder: 'P', name: 'N' }), 'element "X"');
+  assert.strictEqual(formatObservationLine({ text: 'X', placeholder: 'P', name: 'N' }), 'element "P"');
+  assert.strictEqual(formatObservationLine({ text: 'X', name: 'N' }), 'element "X"');
   assert.strictEqual(formatObservationLine({ placeholder: 'P', name: 'N' }), 'element "P"');
   assert.strictEqual(formatObservationLine({ name: 'N' }), 'element "N"');
 
@@ -2879,6 +2884,65 @@ function testFormatObservationLine() {
   );
 
   console.log('✓ formatObservationLine handles all field combinations, fallbacks, and formatting rules.');
+}
+
+function testFormatObservationLinesGroupsRegions() {
+  console.log('\n[TEST] formatObservationLines prints each region once as a header...');
+
+  assert.strictEqual(formatObservationLines(null), '');
+  assert.strictEqual(formatObservationLines([]), '');
+  assert.strictEqual(formatObservationLines([{ ref: 1, role: 'button', text: 'Go' }]), '[1] button "Go"');
+
+  const items = [
+    { ref: 1, role: 'link', text: 'Logo' },
+    { ref: 2, role: 'link', text: 'Mail', region: 'nav "Main menu"' },
+    { ref: 3, role: 'link', text: 'More', region: 'nav "Main menu"' },
+    { ref: 4, role: 'link', text: 'Story', region: 'main' },
+    { ref: 5, role: 'link', text: 'More', region: 'main' },
+    { ref: 6, role: 'link', text: 'Terms', region: 'nav "Main menu"', inViewport: false },
+    { ref: 7, role: 'button', text: 'Chat' },
+    { ref: 8, role: 'button', text: 'Top', region: 'main', inViewport: true },
+  ];
+  assert.strictEqual(formatObservationLines(items), [
+    '[1] link "Logo"',
+    '[nav "Main menu"]',
+    '[2] link "Mail"',
+    '[3] link "More"',
+    '[main]',
+    '[4] link "Story"',
+    '[5] link "More"',
+    '[no region]',
+    '[7] button "Chat"',
+    '[main]',
+    '[8] button "Top"',
+    '[nav "Main menu"]',
+    '[6] link "Terms" (below-fold)',
+  ].join('\n'));
+  assert.strictEqual(items[5].ref, 6, 'Sorting must not reorder the caller array');
+  assert.strictEqual(items[1].region, 'nav "Main menu"', 'Grouping must not clear the caller item region');
+
+  const grouped = formatObservationLines(items);
+  assert.ok(!grouped.includes('region='), 'Grouped lines must not repeat region=');
+  const perLine = items.map((item) => formatObservationLine(item)).join('\n');
+  assert.ok(grouped.length < perLine.length, 'Grouped output is shorter than repeating region on every line');
+
+  const observation = buildObservation({
+    url: 'https://example.com',
+    title: 'Portal',
+    step: 1,
+    axSummary: '[2] link "Mail"\n[3] link "More"',
+    interactiveElements: items,
+  });
+  const elements = observation.split('\nElements:\n')[1].split('\n\nVisible text')[0];
+  assert.strictEqual(elements, grouped, 'The observation lists every element once with grouped regions');
+  for (const item of items) {
+    assert.strictEqual(elements.split('\n').filter((line) => line.startsWith(`[${item.ref}] `)).length, 1, `ref ${item.ref} must appear exactly once`);
+  }
+
+  const fallback = buildObservation({ url: 'https://example.com', title: 'T', step: 1, axSummary: '[9] button "Only"', interactiveElements: [] });
+  assert.ok(fallback.includes('[9] button "Only"'), 'axSummary is used when no interactive elements are passed');
+
+  console.log('✓ formatObservationLines groups consecutive regions and lists each element once.');
 }
 
 function testFindPrefersInnerRef() {
@@ -4751,6 +4815,107 @@ async function testAgySessionReanchoredPromptContent() {
   console.log('✓ Reanchored session prompt content verified across turns.');
 }
 
+function scriptedAgySession(responses, { failWrites = [] } = {}) {
+  const written = [];
+  const session = new AgySession({ goal: 'Summarize the portal' });
+  let writes = 0;
+  session.proc = {
+    stdin: {
+      write(line, cb) {
+        if (failWrites.includes(writes++)) {
+          cb(new Error('write EPIPE'));
+          return;
+        }
+        written.push(JSON.parse(line).message?.content || '');
+        cb();
+        const output = responses.shift();
+        setImmediate(() => session.onData(JSON.stringify({
+          event: 'result',
+          result: { status: 'SUCCESS', structured_output: output },
+        }) + '\n'));
+      },
+    },
+  };
+  return { session, written };
+}
+
+async function testValidationRetrySendsOnlyError() {
+  console.log('\n[TEST] Validation retry sends only the error, not the observation again...');
+  const params = {
+    url: 'https://portal.example.com/',
+    step: 3,
+    title: 'Portal',
+    snapshotText: `PORTAL_BODY ${'news '.repeat(800)}`,
+  };
+
+  const { session, written } = scriptedAgySession([
+    { action: 'fly' },
+    { action: 'teleport' },
+    { action: 'done', message: 'ok' },
+  ]);
+  const reply = await session.ask(params);
+  assert.strictEqual(reply.action.action, 'done');
+  assert.strictEqual(reply.attempt, 3);
+  assert.strictEqual(written.length, 3);
+  assert.ok(written[0].includes('Current page. This observation replaces every earlier page snapshot.'));
+  assert.ok(written[0].includes('PORTAL_BODY'));
+  for (const retry of written.slice(1)) {
+    assert.ok(!retry.includes('PORTAL_BODY'), 'Retry must not repeat the page text');
+    assert.ok(!retry.includes('Current page.'), 'Retry must not rebuild the observation');
+    assert.ok(retry.includes('Your previous response failed validation:'));
+    assert.ok(retry.includes('Reply with one corrected action for the observation above.'));
+    assert.ok(retry.length < 1000, `Retry message stays short, got ${retry.length} chars`);
+  }
+  assert.ok(written[1].includes('"fly" is not allowed'));
+  assert.ok(written[2].includes('"teleport" is not allowed'));
+  assert.strictEqual(session.turns, 1);
+
+  const next = scriptedAgySession([
+    { action: 'fly' },
+    { action: 'done', message: 'ok' },
+    { action: 'done', message: 'ok' },
+  ], { failWrites: [2] });
+  await next.session.ask(params);
+  const stale = await next.session.ask({ ...params, step: 4, snapshotText: 'SECOND_PAGE' });
+  assert.strictEqual(stale.action.action, 'done');
+  assert.strictEqual(next.written.length, 3);
+  assert.ok(next.written[2].includes('SECOND_PAGE'), 'An undelivered observation is sent again with the error');
+  assert.ok(next.written[2].includes('failed validation: write EPIPE'));
+  assert.ok(!next.written[2].includes('observation above'), 'An earlier step observation is never reused');
+
+  const unsent = scriptedAgySession([{ action: 'done', message: 'ok' }], { failWrites: [0] });
+  const resent = await unsent.session.ask(params);
+  assert.strictEqual(resent.action.action, 'done');
+  assert.strictEqual(unsent.written.length, 1);
+  assert.ok(unsent.written[0].includes('PORTAL_BODY'), 'The first delivered message still carries the observation');
+  assert.ok(unsent.written[0].includes('Goal: "Summarize the portal"'), 'The first delivered message still carries the preamble');
+  console.log('✓ Validation retries send a short correction and resend the observation only when it never arrived.');
+}
+
+function testSessionPreambleTruncatesPreviousTurns() {
+  console.log('\n[TEST] Session preamble truncates long previous turns...');
+  const longGoal = `GOAL_START ${'g'.repeat(1000)} GOAL_TAIL`;
+  const longResult = `RESULT_START ${'| cell | value |\n'.repeat(400)} RESULT_TAIL`;
+  const preamble = buildSessionPreamble({
+    goal: 'Compare with the previous table',
+    threadContext: [
+      { goal: longGoal, result: longResult },
+      { goal: 'Short goal', result: 'Short result' },
+    ],
+  });
+  assert.ok(preamble.includes('GOAL_START'));
+  assert.ok(!preamble.includes('GOAL_TAIL'), 'Long previous goal is cut');
+  assert.ok(preamble.includes(`[truncated: showing ${THREAD_GOAL_LENGTH} of ${longGoal.length} chars]`));
+  assert.ok(preamble.includes('RESULT_START'));
+  assert.ok(!preamble.includes('RESULT_TAIL'), 'Long previous result is cut');
+  assert.ok(preamble.includes(`[truncated: showing ${THREAD_RESULT_LENGTH} of ${longResult.length} chars]`));
+  assert.ok(preamble.includes('- User: Short goal\n  Result: Short result\n'), 'Short turns stay unchanged');
+  assert.ok(preamble.includes('Goal: "Compare with the previous table"'));
+  const contextPart = preamble.slice(preamble.indexOf('Previous turns in this conversation:'));
+  assert.ok(contextPart.length < THREAD_GOAL_LENGTH + THREAD_RESULT_LENGTH + 300, `Previous turns stay bounded, got ${contextPart.length} chars`);
+  console.log('✓ Long previous goals and results are cut with a truncation marker.');
+}
+
 async function testAgySessionReportsUsageAndTimings() {
   console.log('\n[TEST] ask() reports usage and model time, summing failed attempts...');
   const session = new AgySession({ goal: 'measure' });
@@ -5839,16 +6004,104 @@ async function testLoopFailureCapAndScheduledCaps() {
   assert.strictEqual(schedLoop.isScheduled, true);
   assert.strictEqual(schedLoop.maxSteps, 30);
   assert.strictEqual(schedLoop.maxDurationMs, 300000);
+  assert.strictEqual(schedLoop.maxUnchangedSteps, 6);
 
   const manualLoop = new AgentLoop({
     cdpController: {},
     isScheduled: false,
   });
   assert.strictEqual(manualLoop.isScheduled, false);
-  assert.strictEqual(manualLoop.maxSteps, null);
-  assert.strictEqual(manualLoop.maxDurationMs, null);
-
+  assert.strictEqual(manualLoop.maxSteps, 50);
+  assert.strictEqual(manualLoop.maxDurationMs, 900000);
+  assert.strictEqual(manualLoop.maxUnchangedSteps, 6);
   console.log('✓ Consecutive failure abortion and scheduled limits verified.');
+}
+
+async function testUnchangingRepetitionAndInteractiveCaps() {
+  console.log('\n[TEST] AgentLoop interactive caps and unchanging repetition abortion...');
+  const previousChrome = globalThis.chrome;
+  try {
+    const tab = { id: 201, url: 'https://example.com/stuck' };
+    globalThis.chrome = {
+      tabs: {
+        get: async () => tab,
+        query: async () => [tab],
+      },
+    };
+
+    const cdp = {
+      async takeSnapshot() {
+        return {
+          url: tab.url,
+          visibleText: 'Static Page Content',
+          interactiveElements: [{ ref: 1, tag: 'button', text: 'Search' }],
+        };
+      },
+      async scroll() { return { ok: true }; },
+      async click() { return { ok: true }; },
+      hasBlockingDialog() { return false; },
+    };
+
+    let scrollTurns = 0;
+    const bridgeScroll = {
+      async queryAction() {
+        scrollTurns++;
+        return {
+          success: true,
+          action: { action: 'scroll', direction: 'down', amount: 100, reason: `Scroll ${scrollTurns}` },
+        };
+      },
+    };
+
+    const loop = new AgentLoop({
+      cdpController: cdp,
+      isScheduled: false,
+      maxUnchangedSteps: 6,
+    });
+
+    const res = await loop.start({
+      goal: '무변화 스크롤 반복 테스트',
+      targetTabId: 201,
+      bridgeClient: bridgeScroll,
+    });
+
+    assert.strictEqual(res.success, false);
+    assert.ok(res.reason.includes('6스텝 연속'));
+    assert.ok(res.reason.includes('이어서 할까요?'));
+    assert.strictEqual(scrollTurns, 6);
+
+    let stepTurns = 0;
+    const bridgeSteps = {
+      async queryAction() {
+        stepTurns++;
+        return {
+          success: true,
+          action: { action: 'click', ref: 1, reason: `Click ${stepTurns}` },
+        };
+      },
+    };
+
+    const stepLoop = new AgentLoop({
+      cdpController: cdp,
+      isScheduled: false,
+      maxSteps: 3,
+      maxUnchangedSteps: 10,
+    });
+
+    const stepRes = await stepLoop.start({
+      goal: '대화형 스텝 제한 테스트',
+      targetTabId: 201,
+      bridgeClient: bridgeSteps,
+    });
+
+    assert.strictEqual(stepRes.success, false);
+    assert.ok(stepRes.reason.includes('최대 스텝(3)'));
+    assert.ok(stepRes.reason.includes('이어서 할까요?'));
+    assert.strictEqual(stepTurns, 3);
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+  console.log('✓ Interactive caps and unchanging repetition termination verified.');
 }
 
 async function testAgentLoopBatchExecution() {
@@ -6796,17 +7049,21 @@ async function runAll() {
   await testAbortedTurnWaiterDiscarded();
   testShouldReanchorUnit();
   await testAgySessionReanchoredPromptContent();
+  await testValidationRetrySendsOnlyError();
   await testAgySessionReportsUsageAndTimings();
   await testBridgeActionResultCarriesMetrics();
   testGifRecording();
   testFindPrefersInnerRef();
   testFindMatchesTextNodesInAnyElement();
+  testFormatObservationLine();
+  testFormatObservationLinesGroupsRegions();
   testFormatSearchDetail();
   await testReplyDoesNotHang();
   await testOverlappingConnectSettles();
   await testIdlessBridgeErrorRejectsQuery();
   testGifObjectUrls();
   testBuildSessionPreambleUnit();
+  testSessionPreambleTruncatesPreviousTurns();
   testObservationLogGating();
   testObservationCompactText();
   testBatchActionNormalization();
@@ -6824,6 +7081,7 @@ async function runAll() {
   await testUploadPathRestrictionAndUntrustedObservationBoundary();
   testPickDefaultModelUnit();
   await testLoopFailureCapAndScheduledCaps();
+  await testUnchangingRepetitionAndInteractiveCaps();
   await testAgentLoopBatchExecution();
   testNormalizeUrlUnit();
   await testAgentLoopNavigateNormalize();

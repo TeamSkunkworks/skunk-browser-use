@@ -5,6 +5,8 @@ import os from 'os';
 import path from 'path';
 import WebSocket from 'ws';
 import { CdpController } from '../extension/agent/cdp-controller.js';
+import { formatObservationLine } from '../extension/agent/dom-snapshot.js';
+import { buildObservation } from '../bridge/agy-client.js';
 
 const FORM = `<label for="user">Email</label><input id="user" type="email">
 <label for="pw">Password</label><input id="pw" type="password">
@@ -19,6 +21,70 @@ document.getElementById('pw2').value = 'Hunter2-Secret!';
 document.getElementById('cc').value = '4111111111111111';
 document.getElementById('cc').focus();
 `;
+
+const PORTAL = `<header>
+  <a href="/">홈</a>
+  <form role="search" aria-label="통합검색">
+    <label for="q">검색어</label><input id="q" type="search" value="날씨">
+    <button type="submit">검색</button>
+  </form>
+  <nav aria-label="주 메뉴">
+    <a href="/mail">메일</a> <a href="/cafe">카페</a> <a href="/blog">블로그</a> <a href="/shop">쇼핑</a>
+    <a href="/news">뉴스</a> <a href="/stock">증권</a> <a href="/land">부동산</a> <a href="/map">지도</a>
+    <a href="/webtoon">웹툰</a> <a href="/sports">스포츠</a> <a href="/weather">날씨</a> <a href="/more">더보기</a>
+  </nav>
+</header>
+<main>
+  <h1>오늘의 뉴스</h1>
+  <section><h2>정치</h2><ul>
+    <li><a href="/p/1">국회 본회의 예산안 처리</a></li><li><a href="/p/2">여야 원내대표 회동</a></li>
+    <li><a href="/p/3">지방선거 후보 등록 마감</a></li><li><a href="/p/4">외교부 정례 브리핑</a></li>
+    <li><a href="/p/5">국정감사 일정 확정</a></li><li><a href="/p/6">정부 조직개편안 발표</a></li>
+  </ul><a href="/p">더보기</a></section>
+  <section><h2>경제</h2><ul>
+    <li><a href="/e/1">기준금리 동결 결정</a></li><li><a href="/e/2">수출 실적 3개월 연속 증가</a></li>
+    <li><a href="/e/3">원달러 환율 하락 마감</a></li><li><a href="/e/4">코스피 2600선 회복</a></li>
+    <li><a href="/e/5">소비자물가 상승률 둔화</a></li><li><a href="/e/6">반도체 설비투자 확대</a></li>
+  </ul><a href="/e">더보기</a></section>
+  <section><h2>IT</h2><ul>
+    <li><a href="/t/1">새 스마트폰 출시 예정</a></li><li><a href="/t/2">클라우드 요금 인하</a></li>
+    <li><a href="/t/3">AI 반도체 수요 급증</a></li><li><a href="/t/4">통신 3사 5G 요금제 개편</a></li>
+    <li><a href="/t/5">게임 업계 신작 발표</a></li><li><a href="/t/6">보안 취약점 긴급 패치</a></li>
+  </ul><a href="/t">더보기</a></section>
+</main>
+<aside>
+  <form aria-label="로그인">
+    <label for="uid">아이디</label><input id="uid" value="kim">
+    <label for="upw">비밀번호</label><input id="upw" type="password" value="secret-pass">
+    <label><input id="keep" type="checkbox" checked> 로그인 상태 유지</label>
+    <button type="submit">로그인</button>
+    <a href="/find">아이디 찾기</a> <a href="/join">회원가입</a>
+  </form>
+</aside>
+<footer>
+  <nav aria-label="사이트 정보">
+    <a href="/about">회사소개</a> <a href="/terms">이용약관</a> <a href="/privacy">개인정보처리방침</a>
+    <a href="/youth">청소년보호정책</a> <a href="/policy">운영정책</a> <a href="/help">고객센터</a>
+  </nav>
+</footer>`;
+
+const SIGNUP = `<header><nav aria-label="주 메뉴"><a href="/">홈</a> <a href="/help">도움말</a></nav></header>
+<main>
+  <h1>회원가입</h1>
+  <form aria-label="회원가입">
+    <label for="name">이름</label><input id="name" value="김철수">
+    <label for="email">이메일</label><input id="email" type="email" placeholder="you@example.com">
+    <span id="phone-label">휴대폰 번호</span><input id="phone" aria-labelledby="phone-label" value="010-1234-5678">
+    <label for="pw">비밀번호</label><input id="pw" type="password" value="Secret-123">
+    <label for="city">지역</label><select id="city"><option>서울</option><option>부산</option></select>
+    <label><input type="radio" name="gender" id="male"> 남성</label>
+    <label><input type="radio" name="gender" id="female"> 여성</label>
+    <label><input type="checkbox" id="agree"> 약관 동의</label>
+    <label for="memo">메모</label><textarea id="memo">안녕하세요</textarea>
+    <button type="submit" id="submit">가입하기</button>
+  </form>
+</main>
+<footer><a href="/terms" id="terms">이용약관</a></footer>`;
 
 const CHROME_PATHS = [
   process.env.CHROME_PATH,
@@ -113,70 +179,177 @@ function installChromeShim(client) {
   };
 }
 
-async function testObservationMasksSecretsOnRealChrome() {
+async function openPage(client, body, readyExpression, viewport) {
+  const { targetId } = await client.send('Target.createTarget', { url: 'about:blank' });
+  const { sessionId } = await client.send('Target.attachToTarget', { targetId, flatten: true });
+  await client.send('Page.enable', {}, sessionId);
+  if (viewport) {
+    await client.send('Emulation.setDeviceMetricsOverride', { ...viewport, deviceScaleFactor: 1, mobile: false }, sessionId);
+  }
+
+  const evaluate = async (expression) => {
+    const result = await client.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, sessionId);
+    return result?.result?.value;
+  };
+
+  await client.send('Page.navigate', {
+    url: `data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html><html><body>${body}</body></html>`)}`,
+  }, sessionId);
+  const deadline = Date.now() + 15000;
+  while (!(await evaluate(readyExpression))) {
+    if (Date.now() > deadline) throw new Error('Test page did not load');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  const controller = new CdpController();
+  controller.session = { tabId: 1, target: { tabId: 1, sessionId } };
+  return { evaluate, controller };
+}
+
+function observedElements(snapshot) {
+  const observation = buildObservation({
+    url: snapshot.url,
+    title: snapshot.title,
+    snapshotText: snapshot.visibleText,
+    axSummary: snapshot.axSummary,
+    interactiveElements: snapshot.interactiveElements,
+    step: 1,
+    history: [],
+  });
+  return observation.split('\nElements:\n')[1].split('\n\nVisible text')[0];
+}
+
+async function assertEachControlListedOnce(evaluate, elements) {
+  const lines = elements.split('\n');
+  const isRow = (line) => /^\[\d+\] /.test(line || '');
+  const rows = lines.filter(isRow);
+  const headers = lines.filter((line) => !isRow(line));
+  lines.forEach((line, index) => {
+    if (isRow(line)) return;
+    assert.ok(/^\[.+\]$/.test(line), `Every element row needs a ref; found "${line}":\n${elements}`);
+    assert.ok(isRow(lines[index + 1]), `Region header "${line}" has no rows:\n${elements}`);
+  });
+  assert.ok(!elements.includes('region='), `Region repeats on element rows:\n${elements}`);
+  const refs = rows.map((line) => line.match(/^\[(\d+)\]/)[1]);
+  assert.strictEqual(new Set(refs).size, refs.length, `A control is listed more than once:\n${elements}`);
+  const domRefs = await evaluate(`[...document.querySelectorAll('[data-agy-ref]')].map((el) => el.getAttribute('data-agy-ref'))`);
+  assert.deepStrictEqual([...refs].sort(), [...domRefs].sort(), `Observed refs do not match the DOM:\n${elements}`);
+  return { lines, rows, headers };
+}
+
+function nameCounts(rows) {
+  const counts = new Map();
+  for (const row of rows) {
+    const name = row.match(/^\[\d+\] \S+ "([^"]*)"/)[1];
+    counts.set(name, (counts.get(name) || 0) + 1);
+  }
+  return counts;
+}
+
+async function testObservationMasksSecretsOnRealChrome(client) {
   console.log('\n[TEST] Labeled secret inputs stay masked and keep their refs in a real Chromium...');
+  const { evaluate, controller } = await openPage(client, `<form>${FORM}</form>`, "Boolean(document.getElementById('pw'))");
+  await evaluate(`
+    ${FILL}
+    const extra = document.createElement('button');
+    extra.id = 'extra';
+    extra.type = 'button';
+    extra.textContent = 'Extra action';
+    extra.setAttribute('data-agy-ref', '9999');
+    document.body.appendChild(extra);
+  `);
+  const snapshot = await controller.takeSnapshot(1, { vision: false });
+  const observed = String(snapshot.axSummary || '');
+  const lines = observed.split('\n').filter(Boolean);
+
+  assert.ok(!observed.includes('Hunter2-Secret!'), `Password plaintext leaked into observation:\n${observed}`);
+  assert.ok(!observed.includes('4111111111111111'), `Card number leaked into observation:\n${observed}`);
+
+  const observedRefs = lines.map((line) => line.match(/^\[(\d+)\]/)).filter(Boolean).map((match) => match[1]);
+  assert.strictEqual(new Set(observedRefs).size, observedRefs.length, `Observation reuses a ref:\n${observed}`);
+  const domRefs = await evaluate(`[...document.querySelectorAll('[data-agy-ref]')].map((el) => el.getAttribute('data-agy-ref'))`);
+  for (const ref of observedRefs) {
+    assert.ok(domRefs.includes(ref), `Observed ref [${ref}] does not resolve in the DOM:\n${observed}`);
+  }
+
+  const refOf = (id) => evaluate(`document.getElementById('${id}').getAttribute('data-agy-ref')`);
+  const userRef = await refOf('user');
+  const pwRef = await refOf('pw');
+  const pw2Ref = await refOf('pw2');
+  const ccRef = await refOf('cc');
+  assert.ok(lines.some((line) => line.startsWith(`[${userRef}] textbox "Email" value="kim@example.com"`)), `Email row missing:\n${observed}`);
+  assert.ok(lines.some((line) => line.startsWith(`[${pwRef}] textbox "Password" value="(filled, 15 chars)"`)), `Password row missing:\n${observed}`);
+  assert.ok(lines.some((line) => line.startsWith(`[${pw2Ref}] textbox "Confirm password" value="(filled, 15 chars)"`)), `Confirm password row missing:\n${observed}`);
+  assert.ok(lines.some((line) => line.startsWith(`[${ccRef}] textbox "Card number" value="(filled, 16 chars)"`)), `Card row missing:\n${observed}`);
+  const extraRef = await refOf('extra');
+  assert.notStrictEqual(extraRef, '9999', `Stale ref was not overwritten:\n${observed}`);
+  assert.ok(lines.some((line) => line.startsWith(`[${extraRef}] button "Extra action"`)), `Extra button missing:\n${observed}`);
+  assert.strictEqual(lines.filter((line) => line.includes('textbox "Password"')).length, 1, `Password row duplicated:\n${observed}`);
+  console.log('✓ Secret values stay out of the observation and every observed ref resolves in the DOM.');
+}
+
+async function testPortalObservationGroupsRegionsOnRealChrome(client) {
+  console.log('\n[TEST] A portal page lists each control once and prints each region once in a real Chromium...');
+  const { evaluate, controller } = await openPage(client, PORTAL, "Boolean(document.querySelector('footer nav'))", { width: 1280, height: 2000 });
+  const snapshot = await controller.takeSnapshot(1, { vision: false });
+  const elements = observedElements(snapshot);
+  const { rows, headers } = await assertEachControlListedOnce(evaluate, elements);
+
+  assert.strictEqual(rows.length, 48, `Every portal control is listed:\n${elements}`);
+  assert.deepStrictEqual(headers, ['[header]', '[search "통합검색"]', '[nav "주 메뉴"]', '[main]', '[form "로그인"]', '[nav "사이트 정보"]'], `Each region run gets one header:\n${elements}`);
+  const repeated = [...nameCounts(rows)].filter(([, count]) => count > 1);
+  assert.deepStrictEqual(repeated, [['더보기', 4]], `Only the four distinct 더보기 links share a name:\n${elements}`);
+  assert.ok(!rows.some((row) => row.includes('"오늘의 뉴스"') || row.includes('"정치"')), `Headings stay in the visible text:\n${elements}`);
+
+  const perLine = snapshot.interactiveElements.map((el) => formatObservationLine(el)).join('\n');
+  assert.ok(elements.length <= perLine.length * 0.7, `Grouped elements (${elements.length} chars) should be at least 30% shorter than per-line regions (${perLine.length} chars)`);
+  console.log(`✓ Portal elements: ${rows.length} rows, ${headers.length} region headers, ${elements.length} chars (per-line regions: ${perLine.length} chars).`);
+}
+
+async function testSignupFormListsLabeledControlsOnceOnRealChrome(client) {
+  console.log('\n[TEST] Labeled form controls appear once under their label in a real Chromium...');
+  const { evaluate, controller } = await openPage(client, SIGNUP, "Boolean(document.getElementById('terms'))", { width: 1280, height: 2000 });
+  const snapshot = await controller.takeSnapshot(1, { vision: false });
+  const elements = observedElements(snapshot);
+  const { rows, headers } = await assertEachControlListedOnce(evaluate, elements);
+
+  assert.deepStrictEqual(headers, ['[nav "주 메뉴"]', '[form "회원가입"]', '[footer]'], `Each region run gets one header:\n${elements}`);
+  const repeated = [...nameCounts(rows)].filter(([, count]) => count > 1);
+  assert.deepStrictEqual(repeated, [], `No form control is listed twice:\n${elements}`);
+
+  const refOf = (id) => evaluate(`document.getElementById('${id}').getAttribute('data-agy-ref')`);
+  const expected = {
+    name: 'textbox "이름" value="김철수"',
+    email: 'textbox "이메일"',
+    phone: 'textbox "휴대폰 번호" value="010-1234-5678"',
+    pw: 'textbox "비밀번호" value="(filled, 10 chars)"',
+    city: 'combobox "지역"',
+    male: 'radio "남성"',
+    female: 'radio "여성"',
+    agree: 'checkbox "약관 동의"',
+    memo: 'textbox "메모" value="안녕하세요"',
+    submit: 'button "가입하기"',
+  };
+  for (const [id, line] of Object.entries(expected)) {
+    const ref = await refOf(id);
+    assert.ok(ref, `#${id} has no ref:\n${elements}`);
+    assert.ok(rows.some((row) => row.startsWith(`[${ref}] ${line}`)), `#${id} should be listed as "[${ref}] ${line}":\n${elements}`);
+  }
+  assert.ok(!elements.includes('Secret-123'), `Password plaintext leaked into observation:\n${elements}`);
+  for (const value of ['김철수', '010-1234-5678', '안녕하세요']) {
+    assert.ok(!rows.some((row) => row.includes(` "${value}"`)), `A field is named by its current value "${value}":\n${elements}`);
+  }
+  console.log(`✓ Signup form elements: ${rows.length} rows, each labeled control listed once.`);
+}
+
+async function runAll() {
   const chrome = await startChrome();
   const client = connect(chrome.url);
   try {
     await client.ready;
-    const { targetId } = await client.send('Target.createTarget', { url: 'about:blank' });
-    const { sessionId } = await client.send('Target.attachToTarget', { targetId, flatten: true });
-    await client.send('Page.enable', {}, sessionId);
-    await client.send('Accessibility.enable', {}, sessionId);
-
-    const evaluate = async (expression) => {
-      const result = await client.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, sessionId);
-      return result?.result?.value;
-    };
-
     installChromeShim(client);
-    await client.send('Page.navigate', {
-      url: `data:text/html,${encodeURIComponent(`<!doctype html><html><body><form>${FORM}</form></body></html>`)}`,
-    }, sessionId);
-    const deadline = Date.now() + 15000;
-    while (!(await evaluate("Boolean(document.getElementById('pw'))"))) {
-      if (Date.now() > deadline) throw new Error('Test page did not load');
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    await evaluate(`
-      ${FILL}
-      const extra = document.createElement('button');
-      extra.id = 'extra';
-      extra.type = 'button';
-      extra.textContent = 'Extra action';
-      extra.setAttribute('data-agy-ref', '9999');
-      document.body.appendChild(extra);
-    `);
-    const controller = new CdpController();
-    controller.session = { tabId: 1, target: { tabId: 1, sessionId } };
-    const snapshot = await controller.takeSnapshot(1, { vision: false });
-    const observed = String(snapshot.axSummary || '');
-    const lines = observed.split('\n').filter(Boolean);
-
-    assert.ok(!observed.includes('Hunter2-Secret!'), `Password plaintext leaked into observation:\n${observed}`);
-    assert.ok(!observed.includes('4111111111111111'), `Card number leaked into observation:\n${observed}`);
-
-    const observedRefs = lines.map((line) => line.match(/^\[(\d+)\]/)).filter(Boolean).map((match) => match[1]);
-    assert.strictEqual(new Set(observedRefs).size, observedRefs.length, `Observation reuses a ref:\n${observed}`);
-    const domRefs = await evaluate(`[...document.querySelectorAll('[data-agy-ref]')].map((el) => el.getAttribute('data-agy-ref'))`);
-    for (const ref of observedRefs) {
-      assert.ok(domRefs.includes(ref), `Observed ref [${ref}] does not resolve in the DOM:\n${observed}`);
-    }
-
-    const refOf = (id) => evaluate(`document.getElementById('${id}').getAttribute('data-agy-ref')`);
-    const userRef = await refOf('user');
-    const pwRef = await refOf('pw');
-    const pw2Ref = await refOf('pw2');
-    const ccRef = await refOf('cc');
-    assert.ok(lines.some((line) => line.startsWith(`[${userRef}] textbox "Email" value="kim@example.com"`)), `Email row missing:\n${observed}`);
-    assert.ok(lines.some((line) => line.startsWith(`[${pwRef}] textbox "Password" value="(filled, 15 chars)"`)), `Password row missing:\n${observed}`);
-    assert.ok(lines.some((line) => line.startsWith(`[${pw2Ref}] textbox "Confirm password" value="(filled, 15 chars)"`)), `Confirm password row missing:\n${observed}`);
-    assert.ok(lines.some((line) => line.startsWith(`[${ccRef}] textbox "Card number" value="(filled, 16 chars)"`)), `Card row missing:\n${observed}`);
-    const extraRef = await refOf('extra');
-    assert.notStrictEqual(extraRef, '9999', `Stale ref was not overwritten:\n${observed}`);
-    assert.ok(lines.some((line) => line.startsWith(`[${extraRef}] button "Extra action"`)), `Extra button missing:\n${observed}`);
-    assert.strictEqual(lines.filter((line) => line.includes('textbox "Password"')).length, 1, `Password row duplicated:\n${observed}`);
-    console.log('✓ Secret values stay out of the observation and every observed ref resolves in the DOM.');
+    await testObservationMasksSecretsOnRealChrome(client);
+    await testPortalObservationGroupsRegionsOnRealChrome(client);
+    await testSignupFormListsLabeledControlsOnceOnRealChrome(client);
   } finally {
     client.close();
     const exited = new Promise((resolve) => chrome.proc.once('exit', resolve));
@@ -196,9 +369,9 @@ async function testObservationMasksSecretsOnRealChrome() {
   }
 }
 
-testObservationMasksSecretsOnRealChrome().then(() => {
-  console.log('\n🎉 Observation masking browser test passed.');
+runAll().then(() => {
+  console.log('\n🎉 Observation browser tests passed.');
 }).catch((err) => {
-  console.error('\n❌ Observation masking browser test failed:', err);
+  console.error('\n❌ Observation browser tests failed:', err);
   process.exit(1);
 });
