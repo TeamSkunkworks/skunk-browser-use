@@ -74,6 +74,30 @@ function logReasoning(reasoning, usage) {
   else if (tokens > 0) devLog(`agy reasoning not streamed${suffix}`);
 }
 
+export function formatRawResponse(result) {
+  if (result?.structured_output !== undefined && result?.structured_output !== null) {
+    if (typeof result.structured_output === 'string') return result.structured_output;
+    try {
+      return JSON.stringify(result.structured_output);
+    } catch (_) {
+      return String(result.structured_output);
+    }
+  }
+  if (result?.response !== undefined && result?.response !== null) {
+    return String(result.response);
+  }
+  return '';
+}
+
+export function logRejected(meta, reason, raw) {
+  const step = meta?.step ?? '?';
+  const attempt = meta?.attempt ?? 1;
+  const parts = [reason, raw]
+    .filter((v) => v !== undefined && v !== null && String(v).trim() !== '')
+    .map((v) => String(v));
+  devLog(`agy rejected (step ${step}, attempt ${attempt})`, parts.join('\n'));
+}
+
 export const REANCHOR_TURN_LIMIT = 5;
 
 function stripHash(url) {
@@ -358,7 +382,7 @@ export class AgySession {
     });
   }
 
-  async turn(params, signal) {
+  async turn(params, signal, meta) {
     if (signal?.aborted) throw new Error('Operation aborted by user');
     if (!this.proc || this.dead) throw new Error('agy session ended');
     const lastHistoryAction = Array.isArray(params?.history) && params.history.length > 0
@@ -388,16 +412,16 @@ export class AgySession {
       this.introduced = true;
       this.lastUrl = params?.url || '';
       this.observedProc = this.proc;
-    });
+    }, meta || { step: params?.step, attempt: 1 });
   }
 
-  async retry(previousError, signal) {
+  async retry(previousError, signal, meta) {
     if (signal?.aborted) throw new Error('Operation aborted by user');
     if (!this.proc || this.dead) throw new Error('agy session ended');
-    return this.exchange([{ kind: 'retry', text: buildRetryPrompt(previousError) }], signal);
+    return this.exchange([{ kind: 'retry', text: buildRetryPrompt(previousError) }], signal, null, meta);
   }
 
-  async exchange(parts, signal, onWritten) {
+  async exchange(parts, signal, onWritten, meta) {
     const pending = this.waitForResult(signal);
     const sentAt = Date.now();
     let usage = null;
@@ -414,10 +438,20 @@ export class AgySession {
       logReasoning(reasoning, usage);
       const result = event?.result || {};
       if (result.status && result.status !== 'SUCCESS' && !result.structured_output && !result.response) {
+        logRejected(meta, result.status, result.error);
         throw new Error(result.error || result.status);
       }
-      const action = actionFromResultEvent(event);
-      if (!action) throw new Error('No action in agy result');
+      let action;
+      try {
+        action = actionFromResultEvent(event);
+      } catch (err) {
+        logRejected(meta, err?.message || String(err), formatRawResponse(result));
+        throw err;
+      }
+      if (!action) {
+        logRejected(meta, 'No action in agy result', formatRawResponse(result));
+        throw new Error('No action in agy result');
+      }
       this.turns += 1;
       return { action, usage, reasoning, modelMs: Date.now() - sentAt };
     } catch (err) {
@@ -437,9 +471,10 @@ export class AgySession {
       if (signal?.aborted) throw new Error('Operation aborted by user');
       try {
         let turn;
-        if (!lastError) turn = await this.turn(params, signal);
-        else if (this.observedProc && this.observedProc === this.proc) turn = await this.retry(lastError.message, signal);
-        else turn = await this.turn({ ...params, previousError: lastError.message }, signal);
+        const meta = { step: params?.step, attempt: attempt + 1 };
+        if (!lastError) turn = await this.turn(params, signal, meta);
+        else if (this.observedProc && this.observedProc === this.proc) turn = await this.retry(lastError.message, signal, meta);
+        else turn = await this.turn({ ...params, previousError: lastError.message }, signal, meta);
         devLog(`agy action (step ${params?.step ?? '?'}, attempt ${attempt + 1})`, JSON.stringify(turn.action));
         return {
           action: turn.action,

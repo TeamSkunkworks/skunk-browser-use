@@ -22,7 +22,7 @@ import { BridgeClient } from '../extension/bridge-client.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/submit-gate.js';
 import { slashQuery } from '../extension/slash-query.js';
 import { headerTabId } from '../extension/header-tab.js';
-import { AgySession, shouldReanchor, REANCHOR_TURN_LIMIT } from '../bridge/agy-session.js';
+import { AgySession, shouldReanchor, REANCHOR_TURN_LIMIT, formatRawResponse, logRejected } from '../bridge/agy-session.js';
 import { isDevMode, printableText } from '../bridge/dev-log.js';
 import { createScheduledDispatcher, createScheduledRunner } from '../extension/scheduled-runner.js';
 import { createStatusVerifier } from '../extension/status-verifier.js';
@@ -5024,10 +5024,18 @@ function streamingAgySession(turns, { runId = '' } = {}) {
       write(line, cb) {
         written.push(JSON.parse(line).message?.content || '');
         cb();
-        const { stream = [], output, usage } = turns.shift();
+        const turn = turns.shift();
+        const stream = turn.stream || [];
+        const result = turn.result || {
+          status: turn.status || 'SUCCESS',
+          ...(turn.output !== undefined ? { structured_output: turn.output } : {}),
+          ...(turn.response !== undefined ? { response: turn.response } : {}),
+          ...(turn.usage ? { usage: turn.usage } : {}),
+          ...(turn.error !== undefined ? { error: turn.error } : {}),
+        };
         const events = [
           ...stream,
-          { event: 'result', result: { status: 'SUCCESS', structured_output: output, ...(usage ? { usage } : {}) } },
+          { event: 'result', result },
         ];
         setImmediate(() => session.onData(events.map((event) => JSON.stringify(event)).join('\n') + '\n'));
       },
@@ -5097,6 +5105,9 @@ function testDevSwitchAndStreamReasoningParsing() {
   assert.strictEqual(reasoningFromStreamEvent({ event: 'result', result: { status: 'SUCCESS' }, thinking: 'never' }), '');
   assert.strictEqual(reasoningFromStreamEvent(null), '');
   assert.strictEqual(reasoningFromStreamEvent('thinking'), '');
+  assert.strictEqual(formatRawResponse({ structured_output: { action: 'click', ref: 1 } }), '{"action":"click","ref":1}');
+  assert.strictEqual(formatRawResponse({ response: 'plain text' }), 'plain text');
+  assert.strictEqual(formatRawResponse({ status: 'ERROR' }), '');
   console.log('✓ Dev switch parsing, control-character escaping, and thinking event extraction verified.');
 }
 
@@ -5140,12 +5151,14 @@ async function testAgySessionDevLogsAndReasoning() {
     at('[Bridge][dev] agy stdin (observation)\nCurrent page.'),
     at('PORTAL_BODY'),
     at('[Bridge][dev] agy reasoning\nFIRST_THINKING'),
+    at('[Bridge][dev] agy rejected (step 3, attempt 1)\nAction "fly" is not allowed'),
+    at('{"action":"fly"}'),
     at('[Bridge][dev] agy stdin (retry)\nYour previous response failed validation: Action "fly" is not allowed'),
     at('[Bridge][dev] agy reasoning (thinking 42 tokens)\nSECOND_THINKING'),
     at('[Bridge][dev] agy action (step 3, attempt 2)\n{"action":"click","ref":7,"reason":"press submit"}'),
   ];
   assert.deepStrictEqual(order, [...order].sort((a, b) => a - b), 'dev log keeps the order of the exchange');
-  assert.ok(!log.includes('{"action":"fly"}'), 'The raw agent_response is not reasoning');
+  assert.ok(!dev.lines.some((line) => line.startsWith('[Bridge][dev] agy reasoning') && line.includes('{"action":"fly"}')), 'The raw agent_response is not reasoning');
   assert.ok(!log.includes('\u001b') && !log.includes('\u0007'), 'Page text cannot inject terminal control characters');
   assert.ok(log.includes('PORTAL_BODY \\x1b]0;pwned\\x07 tail'));
   assert.strictEqual(on.written.length, 2);
@@ -5168,6 +5181,7 @@ async function testAgySessionDevLogsAndReasoning() {
   const quietLog = quiet.lines.join('\n');
   assert.ok(!quietLog.includes('[Bridge][dev]'));
   assert.ok(!quietLog.includes('PORTAL_BODY') && !quietLog.includes('THINKING'));
+  assert.ok(!quietLog.includes('Action "fly" is not allowed') && !quietLog.includes('{"action":"fly"}'));
   assert.strictEqual(quiet.value.reasoning, 'SECOND_THINKING', 'The panel still gets reasoning without dev mode');
   assert.strictEqual(quietSession.written.length, 2);
 
@@ -5180,6 +5194,102 @@ async function testAgySessionDevLogsAndReasoning() {
   const noNotice = await withDevMode('1', () => captureConsoleLog(() => none.session.ask({ ...params, step: 6 })));
   assert.ok(!noNotice.lines.some((line) => line.includes('agy reasoning')), 'No reasoning line when nothing was thought or streamed');
   console.log('✓ Dev mode logs preamble, observation, retry, reasoning, and action; plain mode logs nothing extra.');
+}
+
+async function testAgySessionDevLogsRejectedAttempts() {
+  console.log('\n[TEST] Dev mode logs rejected attempts with raw response and failure reason...');
+  const params = {
+    url: 'https://example.com/',
+    step: 5,
+    title: 'Example',
+    snapshotText: 'PAGE_TEXT',
+  };
+
+  const errorScript = () => [
+    {
+      result: { status: 'ERROR', error: 'quota exceeded' },
+    },
+    {
+      output: { action: 'click', ref: 42, reason: 'retry worked' },
+    },
+  ];
+
+  const errorSession = streamingAgySession(errorScript());
+  const errorDev = await withDevMode('1', () => captureConsoleLog(() => errorSession.session.ask(params)));
+  const errorLog = errorDev.lines.join('\n');
+  assert.strictEqual(errorDev.value.attempt, 2);
+  assert.strictEqual(errorDev.value.action.action, 'click');
+
+  const atError = (text) => {
+    const idx = errorLog.indexOf(text);
+    assert.ok(idx !== -1, `dev log should contain: ${text}`);
+    return idx;
+  };
+
+  const errorOrder = [
+    atError('[Bridge][dev] agy stdin (preamble)'),
+    atError('[Bridge][dev] agy stdin (observation)'),
+    atError('[Bridge][dev] agy rejected (step 5, attempt 1)\nERROR\nquota exceeded'),
+    atError('[Bridge][dev] agy stdin (retry)\nYour previous response failed validation: quota exceeded'),
+    atError('[Bridge][dev] agy action (step 5, attempt 2)\n{"action":"click","ref":42,"reason":"retry worked"}'),
+  ];
+  assert.deepStrictEqual(errorOrder, [...errorOrder].sort((a, b) => a - b), 'error status dev log keeps ordering');
+
+  const errorQuietSession = streamingAgySession(errorScript());
+  const errorQuiet = await withDevMode(undefined, () => captureConsoleLog(() => errorQuietSession.session.ask(params)));
+  const errorQuietLog = errorQuiet.lines.join('\n');
+  assert.ok(!errorQuietLog.includes('[Bridge][dev]'));
+  assert.ok(!errorQuietLog.includes('quota exceeded'));
+  assert.ok(!errorQuietLog.includes('rejected'));
+  assert.strictEqual(errorQuiet.value.attempt, 2);
+
+  const textScript = () => [
+    {
+      response: 'just text without json',
+    },
+    {
+      output: { action: 'done' },
+    },
+  ];
+  const textSession = streamingAgySession(textScript());
+  const textDev = await withDevMode('1', () => captureConsoleLog(() => textSession.session.ask({ ...params, step: 6 })));
+  const textLog = textDev.lines.join('\n');
+  assert.ok(textLog.includes('[Bridge][dev] agy rejected (step 6, attempt 1)'));
+  assert.ok(textLog.includes('No JSON object found in response: just text without json'));
+  assert.ok(textLog.includes('just text without json'));
+  assert.ok(textLog.includes('[Bridge][dev] agy action (step 6, attempt 2)'));
+  assert.ok(textLog.includes('"action":"done"'));
+
+  const noActionScript = () => [
+    {
+      result: { status: 'SUCCESS' },
+    },
+    {
+      output: { action: 'done' },
+    },
+  ];
+  const noActionSession = streamingAgySession(noActionScript());
+  const noActionDev = await withDevMode('1', () => captureConsoleLog(() => noActionSession.session.ask({ ...params, step: 7 })));
+  const noActionLog = noActionDev.lines.join('\n');
+  assert.ok(noActionLog.includes('[Bridge][dev] agy rejected (step 7, attempt 1)\nNo action in agy result'));
+  assert.ok(noActionLog.includes('[Bridge][dev] agy action (step 7, attempt 2)'));
+  assert.ok(noActionLog.includes('"action":"done"'));
+
+  const errorWithoutMessageScript = () => [
+    {
+      result: { status: 'ERROR' },
+    },
+    {
+      output: { action: 'done' },
+    },
+  ];
+  const errorWithoutMessageSession = streamingAgySession(errorWithoutMessageScript());
+  const errorWithoutMessageDev = await withDevMode('1', () => captureConsoleLog(() => errorWithoutMessageSession.session.ask({ ...params, step: 8 })));
+  const errorWithoutMessageLog = errorWithoutMessageDev.lines.join('\n');
+  assert.ok(errorWithoutMessageLog.includes('[Bridge][dev] agy rejected (step 8, attempt 1)\nERROR'));
+  assert.ok(errorWithoutMessageLog.includes('[Bridge][dev] agy stdin (retry)\nYour previous response failed validation: ERROR'));
+
+  console.log('✓ Dev mode logs rejected attempts with raw result and reason; quiet mode logs nothing extra.');
 }
 
 async function testDiscardedTurnReasoningDoesNotLeak() {
@@ -7581,6 +7691,7 @@ async function runAll() {
   await testDiscardedTurnReasoningDoesNotLeak();
   await testBridgeDevLogging();
   await testBridgeQueryFailureAndReviveLogging();
+  await testAgySessionDevLogsRejectedAttempts();
   testGifRecording();
   testFindPrefersInnerRef();
   testFindMatchesTextNodesInAnyElement();
