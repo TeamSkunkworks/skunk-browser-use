@@ -6,13 +6,16 @@
   "scripts": {
     "start": "node bridge/server.js",
     "bridge": "node bridge/server.js",
-    "test": "node test/test-per-tab-sidepanel.js && node test/run-tests.js && node test/test-agent-e2e.js"
+    "test": "node test/test-per-tab-sidepanel.js && node test/run-tests.js && node test/test-agent-e2e.js && node test/test-observation-masking.js",
+    "test:chromium": "node test/test-chromium-integration.js"
   },
   "dependencies": {
     "ws": "^8.18.3"
   },
-  "devDependencies": {},
+  "devDependencies": {
+    "playwright": "^1.64.0"
+  },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=22"
   }
 }

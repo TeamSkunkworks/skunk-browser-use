@@ -3,7 +3,7 @@
  * The debugger stays attached for one agent run and is detached when the run
  * ends, stops, or errors. It is not attached while the agent is idle.
  */
-import { composeObservation, getSnapshotScript } from './dom-snapshot.js';
+import { formatObservationLine, getSnapshotScript } from './dom-snapshot.js';
 import { ACTION_RESULT_CAP, capTextOnce, clampInt, formatSearchDetail, formatToolsDetail, pageTextCapInline, sliceRead } from './page-tools.js';
 
 function sanitizeRef(ref) {
@@ -1013,10 +1013,6 @@ export function buildSettleScript(quietMs, timeoutMs) {
   })`;
 }
 
-export function summarizeAxTree(axResult) {
-  return composeObservation([], axResult).lines;
-}
-
 export class CdpController {
   constructor() {
     this.session = null;
@@ -1237,7 +1233,6 @@ export class CdpController {
     await this.sendCommand(target, 'Runtime.enable').catch(() => {});
     await this.sendCommand(target, 'Console.enable').catch(() => {});
     await this.sendCommand(target, 'Network.enable').catch(() => {});
-    await this.sendCommand(target, 'Accessibility.enable').catch(() => {});
     await this.sendCommand(target, 'Page.setDownloadBehavior', { behavior: 'allow', eventsEnabled: true }).catch(() => {});
     await this.sendCommand(target, 'Target.setAutoAttach', {
       autoAttach: true,
@@ -1379,6 +1374,17 @@ export class CdpController {
     }
     return '';
   }
+
+  async capturePanelShot(tabId) {
+    return this.withSession(tabId, async (target) => {
+      try {
+        return (await this.captureJpeg(target, 40, 250000)) || '';
+      } catch (_) {
+        return '';
+      }
+    });
+  }
+
 
   async frameOffset(target, frameId) {
     try {
@@ -1524,69 +1530,10 @@ export class CdpController {
     }
   }
 
-  async attachUnmatchedAxNodes(target, ax, elements) {
-    const nodes = (ax?.nodes || []).filter((node) => node?.backendDOMNodeId && !node.ignored);
-    if (!nodes.length) return;
-    const known = new Set(elements.map((el) => String(el.ariaLabel || el.text || el.placeholder || '').trim().toLowerCase()));
-    const pending = [];
-    for (const node of nodes) {
-      const role = node.role?.value || '';
-      const name = String(node.name?.value || '').trim();
-      if (!name || known.has(name.toLowerCase())) continue;
-      if (!['button', 'link', 'textbox', 'searchbox', 'checkbox', 'radio', 'combobox', 'menuitem', 'tab', 'switch'].includes(role)) continue;
-      pending.push(node);
-      if (pending.length >= 40) break;
-    }
-    let nextRef = elements.reduce((max, el) => Math.max(max, el.ref || 0), 0);
-    for (let i = 0; i < pending.length; i += 8) {
-      const chunk = pending.slice(i, i + 8);
-      const described = await Promise.all(chunk.map(async (node, index) => {
-        const ref = nextRef + i + index + 1;
-        try {
-          const resolved = await this.sendCommand(target, 'DOM.resolveNode', { backendNodeId: node.backendDOMNodeId });
-          const objectId = resolved?.object?.objectId;
-          if (!objectId) return null;
-          const called = await this.sendCommand(target, 'Runtime.callFunctionOn', {
-            objectId,
-            functionDeclaration: `function(ref) {
-              try { this.setAttribute('data-agy-ref', String(ref)); } catch (e) {}
-              const rect = this.getBoundingClientRect();
-              const type = (this.getAttribute('type') || '').toLowerCase();
-              return {
-                ref: Number(ref),
-                tag: (this.tagName || '').toLowerCase(),
-                type,
-                text: String(this.innerText || this.value || '').trim().slice(0, 80),
-                ariaLabel: this.getAttribute('aria-label') || '',
-                href: this.getAttribute('href') || '',
-                name: this.getAttribute('name') || '',
-                id: this.id || '',
-                placeholder: this.getAttribute('placeholder') || '',
-                inViewport: rect.bottom > 0 && rect.top < window.innerHeight && rect.right > 0 && rect.left < window.innerWidth,
-                rect: { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) },
-                flags: {},
-              };
-            }`,
-            arguments: [{ value: String(ref) }],
-            returnByValue: true,
-          });
-          try { await this.sendCommand(target, 'Runtime.releaseObject', { objectId }); } catch (_) {}
-          const value = called?.result?.value;
-          if (!value) return null;
-          value.role = node.role?.value || value.tag;
-          return value;
-        } catch (_) {
-          return null;
-        }
-      }));
-      for (const item of described) {
-        if (item) elements.push(item);
-      }
-    }
-  }
 
-  async takeSnapshot(tabId, { vision = true } = {}) {
+  async takeSnapshot(tabId) {
     return this.withSession(tabId, async (target) => {
+      const started = Date.now();
       let fingerprint = '';
       if (!this.pendingDialog) {
         try {
@@ -1605,6 +1552,8 @@ export class CdpController {
             blockingDialog: null,
             dialogMessage: '',
             dialogType: '',
+            screenshot: '',
+            snapshotMs: Date.now() - started,
           };
         }
       }
@@ -1613,42 +1562,16 @@ export class CdpController {
       const snapshot = await this.evaluate(target, script) || {};
       snapshot.interactiveElements = snapshot.interactiveElements || [];
 
-      let ax = null;
-      try {
-        ax = await this.sendCommand(target, 'Accessibility.getFullAXTree', {});
-      } catch (_) {
-        ax = null;
-      }
-
       try {
         await this.collectChildFrames(target, snapshot);
       } catch (_) {}
 
-      if (ax) {
-        try {
-          await this.attachUnmatchedAxNodes(target, ax, snapshot.interactiveElements);
-        } catch (_) {}
-        const composed = composeObservation(snapshot.interactiveElements, ax);
-        snapshot.axSummary = composed.lines || summarizeAxTree(ax);
-        if (composed.readingText) {
-          const reading = String(composed.readingText);
-          const covered = reading.replace(/\s+/g, ' ');
-          const extra = String(snapshot.visibleText || '')
-            .split('\n')
-            .filter((line) => line && !covered.includes(line.replace(/\s+/g, ' ').trim()))
-            .join('\n');
-          snapshot.visibleText = `${reading}\n${extra}`.trim().slice(0, 6000);
-        }
-      } else {
-        snapshot.axSummary = snapshot.axSummary || '';
-      }
-
-      if (vision !== false) {
-        try {
-          const panel = await this.captureJpeg(target, 40, 250000);
-          if (panel) snapshot.screenshot = panel;
-        } catch (_) {}
-      }
+      snapshot.axSummary = (snapshot.interactiveElements || [])
+        .slice()
+        .sort((a, b) => Number(a.inViewport === false) - Number(b.inViewport === false))
+        .map((el) => formatObservationLine(el))
+        .join('\n')
+        .slice(0, 8000);
 
       if (this.pendingDialog) {
         snapshot.blockingDialog = {
@@ -1661,6 +1584,8 @@ export class CdpController {
       snapshot.consoleLogs = this.consoleLogs.slice(-20);
       snapshot.networkLogs = this.networkLogs.slice(-20);
       snapshot.downloadText = this.downloadDetail();
+      snapshot.screenshot = '';
+      snapshot.snapshotMs = Date.now() - started;
       if (fingerprint && !this.pendingDialog) {
         this.cachedFingerprint = fingerprint;
         this.cachedSnapshot = snapshot;
@@ -1672,6 +1597,7 @@ export class CdpController {
       return snapshot;
     });
   }
+
 
   async scopeFor(target, { sessionId, frameId } = {}) {
     if (sessionId) return { target: { tabId: target.tabId, sessionId }, contextId: undefined, local: true };

@@ -5,7 +5,7 @@ Chrome MV3 사이드 패널 확장과 로컬 `agy` CLI를 연결하여 웹 브�
 ## 🚀 빠른 시작
 
 ### 1. 준비 사항
-- Node.js (v18+)
+- Node.js (v22+)
 - Chrome 브라우저
 - 로컬 `agy` CLI 로그인 완료 (`agy models` 정상 실행 확인)
 
@@ -60,7 +60,7 @@ npm start
 
 ## ⏰ 예약 실행
 
-예약 시각이 되면 `chrome.alarms`가 깨어나지만, 실행은 사이드 패널이 열려 있어야 시작됩니다. 패널이 닫혀 있으면 해당 실행은 대기 상태로 남아 다음에 패널을 열 때 시작됩니다.
+예약 시각이 되면 `chrome.alarms`가 깨어나지만, 실행은 사이드 패널이 열려 있어야 시작됩니다. 패널이 닫혀 있어 놓친 실행은 대기 상태로 남아 다음에 패널을 열 때 한 번 보충 실행됩니다.
 
 ---
 
@@ -68,4 +68,11 @@ npm start
 
 ```bash
 npm test
+```
+
+Chromium 통합 테스트는 실제 Chromium에서 `CdpController`를 실행하므로 Playwright 브라우저가 필요합니다.
+
+```bash
+npx playwright install chromium
+npm run test:chromium
 ```
