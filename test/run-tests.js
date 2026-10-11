@@ -2735,6 +2735,8 @@ function findElement(tag, attrs = {}, extra = {}) {
     shadowRoot: extra.shadowRoot || null,
     innerText: extra.innerText || '',
     textContent: extra.textContent ?? extra.innerText ?? '',
+    ownText: extra.ownText || '',
+    visible: extra.visible !== false,
     value: extra.value || '',
     parentElement: null,
     scrolled: false,
@@ -2746,6 +2748,9 @@ function findElement(tag, attrs = {}, extra = {}) {
     },
     getRootNode() {
       return this._root || { host: null };
+    },
+    checkVisibility() {
+      return this.visible;
     },
     querySelectorAll(selector) {
       return queryFindAll(this, selector);
@@ -2777,10 +2782,23 @@ function queryFindAll(root, selector) {
   return out;
 }
 
+function collectFindTextNodes(root, out) {
+  for (const child of root.children || []) {
+    if (child.ownText) out.push({ data: child.ownText, parentElement: child });
+    collectFindTextNodes(child, out);
+  }
+  return out;
+}
+
 function runFindScript(query, children) {
   const document = {
     children,
     querySelectorAll: (selector) => queryFindAll({ children }, selector),
+    createTreeWalker: (root) => {
+      const nodes = collectFindTextNodes(root, []);
+      let index = 0;
+      return { nextNode: () => nodes[index++] || null };
+    },
   };
   return new Function('document', `return ${buildFindScript(query)}`)(document);
 }
@@ -2896,6 +2914,63 @@ function testFindPrefersInnerRef() {
   assert.deepStrictEqual(runFindScript('missing', [region]), { ok: false, reason: 'not_found' });
   assert.deepStrictEqual(runFindScript('   ', [region]), { ok: false, reason: 'empty' });
   console.log('✓ find selects the innermost ref-bearing element.');
+}
+
+function testFindMatchesTextNodesInAnyElement() {
+  console.log('\n[TEST 11b] find searches text nodes inside span, td and h5...');
+  const link = findElement('a', { 'data-agy-ref': '1' }, { innerText: '상품 0', ownText: '상품 0' });
+  const span = findElement('span', {}, { innerText: '가격 0원', ownText: '가격 0원' });
+  const row = findElement('div', {}, { innerText: '상품 0 가격 0원', children: [link, span] });
+  const cell = findElement('td', {}, { innerText: '배송 상태', ownText: '배송 상태' });
+  const table = findElement('table', {}, { innerText: '배송 상태', children: [cell] });
+  const heading = findElement('h5', {}, { innerText: '공지 제목', ownText: '공지 제목' });
+  const main = findElement('main', {}, { children: [row, table, heading] });
+
+  const price = runFindScript('가격', [main]);
+  assert.strictEqual(price.ok, true);
+  assert.strictEqual(price.ref, null, 'text without a ref ancestor resolves to the innermost element');
+  assert.strictEqual(price.text, '가격 0원');
+  assert.strictEqual(span.scrolled, true);
+  assert.strictEqual(row.scrolled, false);
+
+  assert.strictEqual(runFindScript('배송 상태', [main]).ok, true);
+  assert.strictEqual(cell.scrolled, true);
+  assert.strictEqual(runFindScript('공지 제목', [main]).ok, true);
+  assert.strictEqual(heading.scrolled, true);
+
+  const wrapped = findElement('span', {}, { innerText: '배송\n   상태', ownText: '배송\n   상태' });
+  const wrappedHit = runFindScript('배송 상태', [wrapped]);
+  assert.strictEqual(wrappedHit.ok, true, 'line breaks and repeated spaces in a text node are collapsed before matching');
+  assert.strictEqual(wrappedHit.text, '배송 상태');
+
+  const block = findElement('div', {}, { innerText: '안내 문구 가격 0원 세부 설명', ownText: '가격 0원' });
+  assert.strictEqual(runFindScript('가격', [block]).text, '가격 0원', 'a matched text node reports its own text, not the container innerText');
+
+  const linkHit = runFindScript('상품', [main]);
+  assert.strictEqual(linkHit.ref, 1, 'a ref-bearing element still wins over plain text holders');
+
+  const label = findElement('span', {}, { innerText: '합계 3,000원', ownText: '합계 3,000원' });
+  const card = findElement('div', { role: 'button', 'data-agy-ref': '5' }, { innerText: '합계 3,000원', children: [label] });
+  const cardHit = runFindScript('합계', [card]);
+  assert.strictEqual(cardHit.ref, 5, 'text inside a ref-bearing ancestor resolves to that ancestor');
+  assert.strictEqual(card.scrolled, true);
+  assert.strictEqual(label.scrolled, false);
+
+  const hidden = findElement('span', {}, { innerText: '숨김 문구', ownText: '숨김 문구', visible: false });
+  assert.deepStrictEqual(runFindScript('숨김', [hidden]), { ok: false, reason: 'not_found' });
+  const script = findElement('script', {}, { innerText: 'var 가격 = 1', ownText: 'var 가격 = 1' });
+  assert.deepStrictEqual(runFindScript('가격', [script]), { ok: false, reason: 'not_found' });
+
+  const shadowSpan = findElement('span', {}, { innerText: '섀도 가격', ownText: '섀도 가격' });
+  const shadow = { children: [shadowSpan], querySelectorAll: (selector) => queryFindAll({ children: [shadowSpan] }, selector) };
+  const host = findElement('div', { 'data-agy-ref': '7' }, { shadowRoot: shadow });
+  const shadowHit = runFindScript('섀도', [host]);
+  assert.strictEqual(shadowHit.ok, true);
+  assert.strictEqual(shadowHit.ref, 7, 'text inside a shadow root resolves to the ref-bearing host');
+  assert.strictEqual(shadowHit.text, '섀도 가격', 'the reported text is the matched shadow text, not the host innerText');
+  assert.strictEqual(host.scrolled, true, 'text inside a shadow root is searched');
+  assert.strictEqual(shadowSpan.scrolled, false);
+  console.log('✓ find matches visible text nodes and resolves to the closest ref ancestor.');
 }
 
 async function testNestedRefCleanup() {
@@ -6482,6 +6557,7 @@ async function runAll() {
   await testAgySessionReanchoredPromptContent();
   testGifRecording();
   testFindPrefersInnerRef();
+  testFindMatchesTextNodesInAnyElement();
   testFormatSearchDetail();
   await testReplyDoesNotHang();
   await testOverlappingConnectSettles();
