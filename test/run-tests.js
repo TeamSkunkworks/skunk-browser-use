@@ -24,6 +24,8 @@ import { headerTabId } from '../extension/header-tab.js';
 import { AgySession, shouldReanchor, REANCHOR_TURN_LIMIT } from '../bridge/agy-session.js';
 import { createScheduledDispatcher, createScheduledRunner } from '../extension/scheduled-runner.js';
 import { createStatusVerifier } from '../extension/status-verifier.js';
+import { baseModelId, baseModelIds } from '../extension/model-options.js';
+import { resolveModelAndEffort, splitModelEffort } from '../bridge/agy-client.js';
 import { ensureMockAgy, wsAuth } from './test-helpers.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -5534,6 +5536,100 @@ function testPickDefaultModelUnit() {
   console.log('✓ pickDefaultModel selection logic verified.');
 }
 
+function testModelAndEffortAreIndependent() {
+  console.log('\n[TEST] Base model and effort combine without contradicting agy flags...');
+
+  assert.deepStrictEqual(splitModelEffort('gemini-3.8-flash-low'), { base: 'gemini-3.8-flash', effort: 'low' });
+  assert.deepStrictEqual(splitModelEffort('claude-sonnet-5-5-medium'), { base: 'claude-sonnet-5-5', effort: 'medium' });
+  assert.deepStrictEqual(splitModelEffort('gpt-4o'), { base: 'gpt-4o', effort: '' });
+  assert.deepStrictEqual(splitModelEffort(''), { base: '', effort: '' });
+
+  const models = [
+    'gemini-3.8-flash-high',
+    'gemini-3.8-flash-medium',
+    'gemini-3.8-flash-low',
+    'gemini-3.7-flash-low',
+    'claude-sonnet-5-5-medium',
+    'plain-model',
+  ];
+
+  for (const effort of ['low', 'medium', 'high']) {
+    assert.deepStrictEqual(
+      resolveModelAndEffort(models, 'gemini-3.8-flash', effort),
+      { model: `gemini-3.8-flash-${effort}`, effort }
+    );
+  }
+
+  assert.deepStrictEqual(
+    resolveModelAndEffort(models, 'gemini-3.8-flash-low', 'high'),
+    { model: 'gemini-3.8-flash-high', effort: 'high' },
+    'a legacy suffixed id must not override the selected effort'
+  );
+  assert.deepStrictEqual(
+    resolveModelAndEffort(models, 'gemini-3.7-flash', 'high'),
+    { model: 'gemini-3.7-flash-low', effort: 'low' },
+    'an unavailable effort falls back to the nearest variant and the flag follows it'
+  );
+  assert.deepStrictEqual(
+    resolveModelAndEffort(models, 'claude-sonnet-5-5', 'low'),
+    { model: 'claude-sonnet-5-5-medium', effort: 'medium' }
+  );
+  assert.deepStrictEqual(
+    resolveModelAndEffort(models, 'plain-model', 'high'),
+    { model: 'plain-model', effort: 'high' }
+  );
+  assert.deepStrictEqual(
+    resolveModelAndEffort(models, 'default', 'high'),
+    { model: 'gemini-3.8-flash-high', effort: 'high' }
+  );
+  assert.deepStrictEqual(
+    resolveModelAndEffort(models, '', 'medium'),
+    { model: 'gemini-3.8-flash-medium', effort: 'medium' }
+  );
+  assert.deepStrictEqual(
+    resolveModelAndEffort(['claude-sonnet-5-5-medium'], 'default', 'high'),
+    { model: '', effort: 'high' }
+  );
+  assert.deepStrictEqual(
+    resolveModelAndEffort([], 'default', 'high'),
+    { model: 'gemini-3.8-flash-high', effort: 'high' }
+  );
+  assert.deepStrictEqual(
+    resolveModelAndEffort([], 'gemini-3.7-flash', 'medium'),
+    { model: 'gemini-3.7-flash-medium', effort: 'medium' }
+  );
+  assert.deepStrictEqual(
+    resolveModelAndEffort(models, 'gemini-3.8-flash', 'extreme'),
+    { model: 'gemini-3.8-flash-low', effort: 'low' }
+  );
+  assert.deepStrictEqual(
+    resolveModelAndEffort(models, 'removed-model-high', 'low'),
+    { model: 'removed-model-high', effort: 'high' }
+  );
+
+  for (const effort of ['low', 'medium', 'high']) {
+    const session = new AgySession({ model: 'gemini-3.8-flash', effort, goal: '요약' });
+    const args = session.args();
+    const effortFlag = args[args.indexOf('--effort') + 1];
+    const modelFlag = args.includes('--model') ? args[args.indexOf('--model') + 1] : '';
+    const suffix = splitModelEffort(modelFlag).effort;
+    assert.ok(['low', 'medium', 'high'].includes(effortFlag));
+    assert.ok(!suffix || suffix === effortFlag, `--model ${modelFlag} contradicts --effort ${effortFlag}`);
+  }
+
+  assert.strictEqual(baseModelId('gemini-3.8-flash-low'), 'gemini-3.8-flash');
+  assert.strictEqual(baseModelId('gemini-3.8-flash'), 'gemini-3.8-flash');
+  assert.strictEqual(baseModelId('default'), 'default');
+  assert.strictEqual(baseModelId(undefined), '');
+  assert.deepStrictEqual(
+    baseModelIds(models),
+    ['gemini-3.8-flash', 'gemini-3.7-flash', 'claude-sonnet-5-5', 'plain-model']
+  );
+  assert.deepStrictEqual(baseModelIds(null), []);
+
+  console.log('✓ Base model ids and effort resolve to a consistent agy invocation.');
+}
+
 function testIsAllowedExtensionOrigin() {
   console.log('\n[TEST] isAllowedExtensionOrigin and getAllowedExtensionOrigins...');
 
@@ -7080,6 +7176,7 @@ async function runAll() {
   await testActiveSessionDirsAreNotCleanedUp();
   await testUploadPathRestrictionAndUntrustedObservationBoundary();
   testPickDefaultModelUnit();
+  testModelAndEffortAreIndependent();
   await testLoopFailureCapAndScheduledCaps();
   await testUnchangingRepetitionAndInteractiveCaps();
   await testAgentLoopBatchExecution();

@@ -11,7 +11,7 @@ import {
   cachedAvailableModels,
   findAgyPath,
   parseStreamLine,
-  pickDefaultModel,
+  resolveModelAndEffort,
   spawnAgy,
 } from './agy-client.js';
 
@@ -184,17 +184,13 @@ export class AgySession {
   }
 
   args() {
-    let model = this.model;
-    if (!model || model === 'default') {
-      model = pickDefaultModel(cachedAvailableModels);
-      if (!model && cachedAvailableModels.length === 0) model = 'gemini-3.8-flash-low';
-    }
+    const { model, effort } = resolveModelAndEffort(cachedAvailableModels, this.model, this.effort);
     const args = [
       '--input-format', 'stream-json',
       '--output-format', 'stream-json',
       '--json-schema', JSON.stringify(ACTION_SCHEMA),
       '--disable-slash-commands',
-      '--effort', this.effort || 'low',
+      '--effort', effort,
     ];
     if (model) args.push('--model', model);
     return args;
