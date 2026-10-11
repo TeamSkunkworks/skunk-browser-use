@@ -16,11 +16,12 @@ import { clampInt, sliceRead, textDigest, formatSearchDetail, formatToolsDetail 
 import { SchedulerManager } from '../extension/agent/scheduler.js';
 import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl } from '../extension/agent/agent-loop.js';
 import { BridgeClient } from '../extension/bridge-client.js';
-import { createSubmitGate } from '../extension/submit-gate.js';
+import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/submit-gate.js';
 import { slashQuery } from '../extension/slash-query.js';
 import { headerTabId } from '../extension/header-tab.js';
 import { AgySession, shouldReanchor, REANCHOR_TURN_LIMIT } from '../bridge/agy-session.js';
 import { createScheduledDispatcher, createScheduledRunner } from '../extension/scheduled-runner.js';
+import { createStatusVerifier } from '../extension/status-verifier.js';
 import { ensureMockAgy, wsAuth } from './test-helpers.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -5982,6 +5983,184 @@ async function testAgentLoopLastResultLifecycle() {
     globalThis.chrome = previousChrome;
   }
 }
+async function testBridgeInitOrderConcurrentStatusCheckDoesNotTimeout() {
+  console.log('\n[TEST] Bridge init order double verify does not timeout and stays ready...');
+  const port = 8782;
+  const bridge = await startBridge(port);
+  const statusTimeoutMs = 3000;
+  const client = new BridgeClient({
+    host: '127.0.0.1',
+    port,
+    token: bridge.token,
+    statusTimeoutMs,
+  });
+
+  const stateChanges = [];
+  const verifier = createStatusVerifier({
+    bridgeClient: client,
+    onStateChange: (state) => stateChanges.push(state),
+  });
+
+  let firstVerifyPromise;
+  client.onStatusChange = (connected) => {
+    if (connected) {
+      firstVerifyPromise = verifier.verify();
+    }
+  };
+
+  await client.connect();
+  const secondVerifyPromise = verifier.verify();
+
+  const [status1, status2] = await Promise.all([
+    firstVerifyPromise,
+    secondVerifyPromise,
+  ]);
+  assert.ok(status2);
+  assert.strictEqual(typeof status2.installed, 'boolean');
+  if (status1) {
+    assert.strictEqual(status1.installed, status2.installed);
+    assert.strictEqual(status1.loggedIn, status2.loggedIn);
+  }
+  const expectedState = status2.loggedIn ? 'ready' : (status2.installed ? 'notLoggedIn' : 'notInstalled');
+  assert.ok(!stateChanges.includes('error'));
+  assert.strictEqual(stateChanges.at(-1), expectedState);
+  assert.strictEqual(client.pendingRequests.size, 0);
+
+  client.ws?.close();
+  bridge.server.close();
+  console.log('✓ Bridge init order double verify stays ready without timeout rejection.');
+}
+
+async function testBridgeClientConcurrentCheckStatusWithUniqueIdsResolvesBoth() {
+  console.log('\n[TEST] Concurrent checkAgyStatus calls send unique ids and resolve independently...');
+  const port = 8781;
+  const bridge = await startBridge(port);
+  const client = new BridgeClient({ host: '127.0.0.1', port, token: bridge.token });
+
+  await client.connect();
+
+  const sentIds = [];
+  const origSend = client.ws.send.bind(client.ws);
+  client.ws.send = (data) => {
+    const parsed = JSON.parse(data);
+    if (parsed.type === 'check_status') sentIds.push(parsed.id);
+    return origSend(data);
+  };
+
+  const [res1, res2] = await Promise.all([
+    client.checkAgyStatus(),
+    client.checkAgyStatus(),
+  ]);
+
+  assert.strictEqual(sentIds.length, 2);
+  assert.notStrictEqual(sentIds[0], sentIds[1]);
+  assert.strictEqual(res1.installed, res2.installed);
+  assert.strictEqual(res1.loggedIn, res2.loggedIn);
+  assert.strictEqual(client.pendingRequests.size, 0);
+
+  client.ws?.close();
+  bridge.server.close();
+  console.log('✓ Concurrent checkAgyStatus calls send unique request ids and both resolve.');
+}
+
+async function testStatusCheckDoesNotBlockBehindRunningQuery() {
+  console.log('\n[TEST] Status check resolves immediately while a query is running on the bridge...');
+  const port = 8780;
+  const bridge = await startBridge(port);
+  const client = new BridgeClient({ host: '127.0.0.1', port, token: bridge.token });
+
+  await client.connect();
+  const serverWs = [...wss.clients].at(-1);
+
+  let releaseQuery;
+  const slowSession = {
+    runId: 'run-slow-query',
+    async start() {},
+    async ask() {
+      await new Promise((resolve) => { releaseQuery = resolve; });
+      return { action: { action: 'done' }, attempt: 1 };
+    },
+    async close() {},
+  };
+  rememberSession(serverWs, slowSession);
+
+  const queryPromise = client.queryAction({ runId: 'run-slow-query', step: 1, goal: 'test', url: 'https://example.com' });
+
+  const status = await client.checkAgyStatus();
+  assert.strictEqual(typeof status.installed, 'boolean');
+
+  releaseQuery();
+  await queryPromise;
+
+  client.ws?.close();
+  bridge.server.close();
+  console.log('✓ Status check resolves without waiting behind in-flight query.');
+}
+
+async function testStatusVerifierStaleFailureCannotOverwriteSuccess() {
+  console.log('\n[TEST] Stale status failure cannot overwrite newer success...');
+  const stateLog = [];
+  let checkCallCount = 0;
+  let delayedReject;
+  const mockClient = {
+    checkAgyStatus() {
+      checkCallCount++;
+      if (checkCallCount === 1) {
+        return new Promise((_, reject) => {
+          delayedReject = reject;
+        });
+      }
+      return Promise.resolve({ installed: true, loggedIn: true });
+    },
+  };
+
+  const verifier = createStatusVerifier({
+    bridgeClient: mockClient,
+    onStateChange: (st) => stateLog.push(st),
+  });
+
+  const check1 = verifier.verify();
+  verifier.reset();
+  const check2 = verifier.verify();
+
+  const res2 = await check2;
+  assert.deepStrictEqual(stateLog, ['ready']);
+  assert.strictEqual(res2.installed, true);
+
+  delayedReject(new Error('stale timeout'));
+  const res1 = await check1.catch(() => {});
+  assert.strictEqual(res1, undefined);
+
+  assert.deepStrictEqual(stateLog, ['ready']);
+  console.log('✓ Stale status check failure does not overwrite newer ready state.');
+}
+
+async function testOfflineSubmitRefusalGuidance() {
+  console.log('\n[TEST] Submitting before bridge connect returns offline refusal...');
+  const disconnectedClient = new BridgeClient({ token: 't' });
+  const gate = createSubmitGate();
+  assert.strictEqual(disconnectedClient.isConnected, false);
+
+  const refusedResult = evaluateSubmitPrerequisites({
+    submitGate: gate,
+    goal: 'test prompt',
+    isConnected: disconnectedClient.isConnected,
+    agyState: { installed: true, loggedIn: true },
+  });
+  assert.strictEqual(refusedResult.ok, false);
+  assert.strictEqual(refusedResult.reason, 'bridge_offline');
+
+  const connectedResult = evaluateSubmitPrerequisites({
+    submitGate: gate,
+    goal: 'test prompt',
+    isConnected: true,
+    agyState: { installed: true, loggedIn: true },
+  });
+  assert.strictEqual(connectedResult.ok, true);
+  gate.leave();
+
+  console.log('✓ Submitting before connect is refused with bridge_offline guidance.');
+}
 
 function testNormalizeUrlUnit() {
   console.log('\n[TEST] normalizeUrl prepends schemes, handles loopback, and rejects invalid URLs...');
@@ -6169,6 +6348,11 @@ async function runAll() {
   await testConcurrentGifFrameLoading();
   await testLastActionResultObservation();
   await testAgentLoopLastResultLifecycle();
+  await testBridgeInitOrderConcurrentStatusCheckDoesNotTimeout();
+  await testBridgeClientConcurrentCheckStatusWithUniqueIdsResolvesBoth();
+  await testStatusCheckDoesNotBlockBehindRunningQuery();
+  await testStatusVerifierStaleFailureCannotOverwriteSuccess();
+  await testOfflineSubmitRefusalGuidance();
 
   console.log('\n========================================================');
   console.log('🎉 ALL TESTS PASSED SUCCESSFULLY! ALL REQUIREMENTS VERIFIED.');
