@@ -34,6 +34,8 @@ export function modifierBits(modifiers) {
   return mod;
 }
 
+const DIALOG_EXEMPT_METHODS = new Set(['Page.handleJavaScriptDialog', 'Target.getTargetInfo']);
+
 const NAMED_KEYS = {
   enter: { key: 'Enter', code: 'Enter', vk: 13, text: '\r' },
   tab: { key: 'Tab', code: 'Tab', vk: 9 },
@@ -934,6 +936,7 @@ export class CdpController {
     this.lastNetAt = 0;
     this.cachedFingerprint = '';
     this.cachedSnapshot = null;
+    this._dialogWaiters = new Set();
   }
 
   pushConsole(level, text) {
@@ -1024,6 +1027,9 @@ export class CdpController {
         if (!source || source.tabId !== tabId) return;
         if (method === 'Page.javascriptDialogOpening') {
           this.pendingDialog = params || { type: 'alert', message: '' };
+          for (const waiter of this._dialogWaiters) {
+            try { waiter(this.pendingDialog); } catch (_) {}
+          }
           return;
         }
         if (method === 'Page.javascriptDialogClosed') {
@@ -1211,26 +1217,56 @@ export class CdpController {
   }
 
   async withSession(tabId, fn) {
+    const guarded = async (target) => {
+      try {
+        return await fn(target);
+      } catch (err) {
+        const outcome = this.dialogOutcome(err);
+        if (outcome) return outcome;
+        throw err;
+      }
+    };
     if (this.session?.tabId === tabId) {
-      return fn(this.session.target);
+      return guarded(this.session.target);
     }
-    return this.withDebugger(tabId, fn);
+    return this.withDebugger(tabId, guarded);
+  }
+
+  dialogBlocksTarget(target) {
+    return Boolean(this.pendingDialog) && target?.tabId === this.session?.tabId;
+  }
+
+  dialogOpenedError(dialog, alreadyOpen) {
+    const err = new Error(`dialog opened: ${dialog?.type || 'alert'} "${dialog?.message || ''}"`);
+    err.isDialogOpened = true;
+    err.alreadyOpen = alreadyOpen;
+    err.dialog = dialog;
+    return err;
   }
 
   sendCommand(target, method, params = {}) {
     return new Promise((resolve, reject) => {
+      const watchDialog = !DIALOG_EXEMPT_METHODS.has(method) && target?.tabId === this.session?.tabId;
+      if (watchDialog && this.pendingDialog) {
+        reject(this.dialogOpenedError(this.pendingDialog, true));
+        return;
+      }
       let settled = false;
+      let onDialog = null;
       const timer = setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        reject(new Error(`CDP 응답 시간 초과: ${method}`));
+        finish(reject, new Error(`CDP 응답 시간 초과: ${method}`));
       }, this.commandTimeoutMs);
       const finish = (fn, value) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        if (onDialog) this._dialogWaiters.delete(onDialog);
         fn(value);
       };
+      if (watchDialog) {
+        onDialog = (dialog) => finish(reject, this.dialogOpenedError(dialog, false));
+        this._dialogWaiters.add(onDialog);
+      }
       try {
         chrome.debugger.sendCommand(target, method, params, (result) => {
           if (chrome.runtime.lastError) {
@@ -1243,6 +1279,15 @@ export class CdpController {
         finish(reject, err);
       }
     });
+  }
+
+  dialogOutcome(err) {
+    if (!err?.isDialogOpened) return null;
+    const detail = `dialog opened: ${err.dialog?.type || 'alert'} "${err.dialog?.message || ''}"`;
+    if (err.alreadyOpen) {
+      return { ok: false, reason: 'dialog_open', detail: `${detail} (action not performed; answer it with a dialog action)` };
+    }
+    return { ok: true, dialog: true, detail };
   }
 
   async evaluate(target, expression, { userGesture = false, contextId } = {}) {
@@ -1432,73 +1477,129 @@ export class CdpController {
   }
 
 
+  blockingDialogFields(target) {
+    if (!this.dialogBlocksTarget(target)) return { blockingDialog: null, dialogMessage: '', dialogType: '' };
+    const dialogType = this.pendingDialog.type || 'alert';
+    const dialogMessage = this.pendingDialog.message || '';
+    return { blockingDialog: { type: dialogType, message: dialogMessage }, dialogMessage, dialogType };
+  }
+
+  async dialogSnapshot(tabId, target) {
+    let url = '';
+    let title = '';
+    if (typeof chrome !== 'undefined' && chrome.tabs?.get) {
+      try {
+        const tab = await chrome.tabs.get(tabId);
+        if (tab?.url) url = tab.url;
+        if (tab?.title) title = tab.title;
+      } catch (_) {}
+    }
+    if ((!url || !title) && target) {
+      try {
+        let timer = null;
+        try {
+          const info = await Promise.race([
+            this.sendCommand(target, 'Target.getTargetInfo', {}),
+            new Promise((_, reject) => { timer = setTimeout(reject, 300); }),
+          ]);
+          if (info?.targetInfo?.url && !url) url = info.targetInfo.url;
+          if (info?.targetInfo?.title && !title) title = info.targetInfo.title;
+        } finally {
+          clearTimeout(timer);
+        }
+      } catch (_) {}
+    }
+    url = url || this.cachedSnapshot?.url || '';
+    title = title || this.cachedSnapshot?.title || '';
+    const dialogFields = this.blockingDialogFields(target);
+    return {
+      url,
+      title,
+      visibleText: `[JavaScript dialog open (${dialogFields.dialogType}): ${dialogFields.dialogMessage}]`,
+      structureText: '',
+      axSummary: '',
+      interactiveElements: [],
+      overflowNote: '',
+      siteTools: [],
+      isLoginWall: false,
+      crossOriginFrames: [],
+      timestamp: Date.now(),
+      screenshot: '',
+      ...dialogFields,
+      consoleLogs: this.consoleLogs.slice(-20),
+      networkLogs: this.networkLogs.slice(-20),
+      downloadText: this.downloadDetail(),
+    };
+  }
+
   async takeSnapshot(tabId) {
     return this.withSession(tabId, async (target) => {
-      const started = Date.now();
-      let fingerprint = '';
-      if (!this.pendingDialog) {
-        try {
-          const pageFp = await this.evaluate(target, PAGE_FINGERPRINT_SCRIPT);
-          const frameFp = [...(this.childSessions?.values() || [])].map((child) => child.url || '').sort().join(',');
-          fingerprint = `${pageFp || ''}||${frameFp}`;
-        } catch (_) {
-          fingerprint = '';
-        }
-        if (fingerprint && fingerprint === this.cachedFingerprint && this.cachedSnapshot) {
-          return {
-            ...this.cachedSnapshot,
-            consoleLogs: this.consoleLogs.slice(-20),
-            networkLogs: this.networkLogs.slice(-20),
-            downloadText: this.downloadDetail(),
-            blockingDialog: null,
-            dialogMessage: '',
-            dialogType: '',
-            screenshot: '',
-            snapshotMs: Date.now() - started,
-          };
-        }
-      }
-
-      const script = getSnapshotScript();
-      const snapshot = await this.evaluate(target, script) || {};
-      snapshot.interactiveElements = snapshot.interactiveElements || [];
-
       try {
-        await this.collectChildFrames(target, snapshot);
-      } catch (_) {}
-
-      snapshot.axSummary = (snapshot.interactiveElements || [])
-        .slice()
-        .sort((a, b) => Number(a.inViewport === false) - Number(b.inViewport === false))
-        .map((el) => formatObservationLine(el))
-        .join('\n')
-        .slice(0, 8000);
-
-      if (this.pendingDialog) {
-        snapshot.blockingDialog = {
-          type: this.pendingDialog.type || 'alert',
-          message: this.pendingDialog.message || '',
-        };
-        snapshot.dialogMessage = this.pendingDialog.message || '';
-        snapshot.dialogType = this.pendingDialog.type || 'alert';
+        return await this.captureSnapshot(tabId, target);
+      } catch (err) {
+        if (err?.isDialogOpened) return this.dialogSnapshot(tabId, target);
+        throw err;
       }
-      snapshot.consoleLogs = this.consoleLogs.slice(-20);
-      snapshot.networkLogs = this.networkLogs.slice(-20);
-      snapshot.downloadText = this.downloadDetail();
-      snapshot.screenshot = '';
-      snapshot.snapshotMs = Date.now() - started;
-      if (fingerprint && !this.pendingDialog) {
-        this.cachedFingerprint = fingerprint;
-        this.cachedSnapshot = snapshot;
-      } else {
-        this.cachedFingerprint = '';
-        this.cachedSnapshot = null;
-      }
-
-      return snapshot;
     });
   }
 
+  async captureSnapshot(tabId, target) {
+    if (this.dialogBlocksTarget(target)) {
+      return this.dialogSnapshot(tabId, target);
+    }
+
+    const started = Date.now();
+    let fingerprint = '';
+    try {
+      const pageFp = await this.evaluate(target, PAGE_FINGERPRINT_SCRIPT);
+      const frameFp = [...(this.childSessions?.values() || [])].map((child) => child.url || '').sort().join(',');
+      fingerprint = `${pageFp || ''}||${frameFp}`;
+    } catch (_) {
+      fingerprint = '';
+    }
+    if (fingerprint && fingerprint === this.cachedFingerprint && this.cachedSnapshot) {
+      return {
+        ...this.cachedSnapshot,
+        consoleLogs: this.consoleLogs.slice(-20),
+        networkLogs: this.networkLogs.slice(-20),
+        downloadText: this.downloadDetail(),
+        ...this.blockingDialogFields(target),
+        screenshot: '',
+        snapshotMs: Date.now() - started,
+      };
+    }
+
+    const script = getSnapshotScript();
+    const snapshot = await this.evaluate(target, script) || {};
+    snapshot.interactiveElements = snapshot.interactiveElements || [];
+
+    try {
+      await this.collectChildFrames(target, snapshot);
+    } catch (_) {}
+
+    snapshot.axSummary = (snapshot.interactiveElements || [])
+      .slice()
+      .sort((a, b) => Number(a.inViewport === false) - Number(b.inViewport === false))
+      .map((el) => formatObservationLine(el))
+      .join('\n')
+      .slice(0, 8000);
+
+    Object.assign(snapshot, this.blockingDialogFields(target));
+    snapshot.consoleLogs = this.consoleLogs.slice(-20);
+    snapshot.networkLogs = this.networkLogs.slice(-20);
+    snapshot.downloadText = this.downloadDetail();
+    snapshot.screenshot = '';
+    snapshot.snapshotMs = Date.now() - started;
+    if (fingerprint && !this.dialogBlocksTarget(target)) {
+      this.cachedFingerprint = fingerprint;
+      this.cachedSnapshot = snapshot;
+    } else {
+      this.cachedFingerprint = '';
+      this.cachedSnapshot = null;
+    }
+
+    return snapshot;
+  }
 
   async scopeFor(target, { sessionId, frameId } = {}) {
     if (sessionId) return { target: { tabId: target.tabId, sessionId }, contextId: undefined, local: true };
@@ -1656,7 +1757,8 @@ export class CdpController {
       let scoped;
       try {
         scoped = await this.scopeFor(target, { sessionId, frameId });
-      } catch (_) {
+      } catch (err) {
+        if (err?.isDialogOpened) throw err;
         return { ok: false, reason: 'not_found' };
       }
       let objectId = '';
@@ -1679,7 +1781,8 @@ export class CdpController {
           return { ok: false, reason: 'not_file_input' };
         }
         return { ok: true, detail: `uploaded ${clean.length} file(s)` };
-      } catch (_) {
+      } catch (err) {
+        if (err?.isDialogOpened) throw err;
         return { ok: false, reason: 'not_found' };
       } finally {
         if (objectId) await this.sendCommand(scoped.target, 'Runtime.releaseObject', { objectId }).catch(() => {});
@@ -1919,6 +2022,7 @@ export class CdpController {
   }
 
   async waitForSettle(tabId, options = {}) {
+    if (this.hasBlockingDialog()) return 'dialog';
     const timeoutMs = clampInt(options.timeoutMs, 50, 3000, 3000);
     const quietMs = clampInt(options.quietMs, 20, 1000, 200);
     return this.withSession(tabId, async (target) => {
