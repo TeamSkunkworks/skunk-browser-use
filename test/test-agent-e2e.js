@@ -532,6 +532,7 @@ async function runE2ETests() {
   assert.strictEqual(res11.success, true);
   assert.ok(bridge11.queries.length >= 2);
   assert.strictEqual(cdp11.executedActions.length, 0);
+  assert.ok(loop11.history.some((h) => h.status === 'failed'));
   console.log('✓ Scenario 11 passed: Unsupported action executes nothing and the run continues');
 
   console.log('[Scenario 12] Repeated clicks on a changed page are not a stall');

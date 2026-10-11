@@ -762,8 +762,6 @@ export class AgentLoop {
   async executeAction(action, targetElement) {
     const actionType = action.action?.toLowerCase();
     const tabId = this.targetTabId;
-    const role = targetElement?.role || targetElement?.tag || '';
-    const name = targetElement?.ariaLabel || targetElement?.text || targetElement?.placeholder || '';
     const frame = {
       frameId: targetElement?.frameId,
       sessionId: targetElement?.sessionId,
@@ -774,20 +772,18 @@ export class AgentLoop {
         return { ok: true };
 
       case 'click':
-        return this.cdpController.click(tabId, { ref: action.ref, role, name, modifiers: action.modifiers, ...frame });
+        return this.cdpController.click(tabId, { ref: action.ref, modifiers: action.modifiers, ...frame });
 
       case 'double_click':
-        return this.cdpController.doubleClick(tabId, { ref: action.ref, role, name, x: action.x, y: action.y, modifiers: action.modifiers, ...frame });
+        return this.cdpController.doubleClick(tabId, { ref: action.ref, x: action.x, y: action.y, modifiers: action.modifiers, ...frame });
 
       case 'right_click':
-        return this.cdpController.rightClick(tabId, { ref: action.ref, role, name, x: action.x, y: action.y, modifiers: action.modifiers, ...frame });
+        return this.cdpController.rightClick(tabId, { ref: action.ref, x: action.x, y: action.y, modifiers: action.modifiers, ...frame });
 
       case 'drag': {
         const toElement = this.elementByRef(action.toRef);
         return this.cdpController.drag(tabId, {
           ref: action.ref,
-          role,
-          name,
           x: action.x,
           y: action.y,
           toRef: action.toRef,

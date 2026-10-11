@@ -150,7 +150,7 @@ function elementShownSource(minSize = 1) {
  * Re-find the element after the model responds and highlight it.
  * Returns viewport coordinates only when elementFromPoint lands on that element.
  */
-export function buildResolveAndClickScript(ref, role, name) {
+export function buildResolveAndClickScript(ref) {
   const cleanRef = sanitizeRef(ref);
   return `(() => {
     ${findRefSource(cleanRef)}
@@ -1509,12 +1509,12 @@ export class CdpController {
     return { target, contextId: undefined, local: false };
   }
 
-  async resolveRefPoint(target, { ref, role, name, frameId, sessionId }) {
+  async resolveRefPoint(target, { ref, frameId, sessionId }) {
     if (!ref) return { ok: false, reason: 'missing_ref' };
     const scoped = await this.scopeFor(target, { sessionId, frameId });
     const hit = await this.evaluate(
       scoped.target,
-      buildResolveAndClickScript(ref, role, name),
+      buildResolveAndClickScript(ref),
       { userGesture: true, contextId: scoped.contextId },
     );
     if (!hit?.ok || typeof hit.x !== 'number') {
@@ -1572,12 +1572,12 @@ export class CdpController {
     return { ok: true, detail: `dragged to ${endX},${endY}` };
   }
 
-  async click(tabId, { ref, role, name, frameId, sessionId, x, y, button, clickCount, modifiers }) {
+  async click(tabId, { ref, frameId, sessionId, x, y, button, clickCount, modifiers }) {
     return this.withSession(tabId, async (target) => {
       if (!ref && x != null && y != null) {
         return this.dispatchClick(target, x, y, { button, clickCount, modifiers });
       }
-      const point = await this.resolveRefPoint(target, { ref, role, name, frameId, sessionId });
+      const point = await this.resolveRefPoint(target, { ref, frameId, sessionId });
       if (!point.ok) return point;
       return this.dispatchClick(point.inputTarget || target, point.x, point.y, { button, clickCount, modifiers });
     });

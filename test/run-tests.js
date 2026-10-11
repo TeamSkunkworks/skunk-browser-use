@@ -409,8 +409,8 @@ async function testSensitiveDataMasking() {
   assert.doesNotThrow(() => new Function(buildFocusAndSelectScript(1)), 'buildFocusAndSelectScript must compile');
   assert.doesNotThrow(() => new Function(buildHoverScript(1)), 'buildHoverScript must compile');
   assert.doesNotThrow(() => new Function(buildSmartScrollScript(0, 300)), 'buildSmartScrollScript must compile');
-  assert.doesNotThrow(() => new Function(buildResolveAndClickScript(4, 'button', '다음')), 'resolve click script must compile');
-  assert.ok(!buildResolveAndClickScript(4, 'button', '다음').includes('.click()'), 'ref click must not use element.click()');
+  assert.doesNotThrow(() => new Function(buildResolveAndClickScript(4)), 'resolve click script must compile');
+  assert.ok(!buildResolveAndClickScript(4).includes('.click()'), 'ref click must not use element.click()');
   assert.doesNotThrow(() => new Function(buildFormInputScript(2, 'red', 'Red', true)), 'form input script must compile');
   assert.doesNotThrow(() => new Function(buildFindScript('price')), 'find script must compile');
   assert.doesNotThrow(() => new Function(buildPageScript('return document.title')), 'page script must compile');
@@ -478,10 +478,10 @@ async function testSensitiveDataMasking() {
   assert.strictEqual(networkIsQuiet({ inflight: 0, lastEventAt: 1000, now: 1300, quietMs: 200 }), true);
   assert.strictEqual(networkIsQuiet({ inflight: 1, lastEventAt: 1000, now: 1300, quietMs: 200 }), false);
   // Verify code injection hardening on script builders
-  assert.throws(() => buildResolveAndClickScript('1"]+alert(1)+["', 'button', 'x'), /Invalid element ref/);
-  assert.throws(() => buildResolveAndClickScript('abc', 'button', 'x'), /Invalid element ref/);
-  assert.throws(() => buildResolveAndClickScript(0, 'button', 'x'), /Invalid element ref/);
-  assert.throws(() => buildResolveAndClickScript(null, 'button', 'x'), /cannot be null/);
+  assert.throws(() => buildResolveAndClickScript('1"]+alert(1)+["'), /Invalid element ref/);
+  assert.throws(() => buildResolveAndClickScript('abc'), /Invalid element ref/);
+  assert.throws(() => buildResolveAndClickScript(0), /Invalid element ref/);
+  assert.throws(() => buildResolveAndClickScript(null), /cannot be null/);
   assert.throws(() => buildFocusAndSelectScript('2"]+fetch("http://evil")+["'), /Invalid element ref/);
   assert.throws(() => buildHoverScript('3"]+x+["'), /Invalid element ref/);
 
@@ -1439,7 +1439,7 @@ async function testDebuggerSession() {
   const shot = await cdp.capturePanelShot(7);
   assert.strictEqual(shot, 'abc');
   assert.ok(calls.some((call) => call[1] === 'Page.captureScreenshot'));
-  const hit = await cdp.click(7, { ref: 1, role: 'button', name: 'Go' });
+  const hit = await cdp.click(7, { ref: 1 });
   assert.strictEqual(hit.ok, false, 'A stale coordinate must not be clicked when the ref is gone');
   await cdp.endSession();
 
@@ -1455,7 +1455,7 @@ async function testDebuggerSession() {
   };
   const cdpMouse = new CdpController();
   await cdpMouse.beginSession(8);
-  const pressed = await cdpMouse.click(8, { ref: 2, role: 'button', name: 'Go' });
+  const pressed = await cdpMouse.click(8, { ref: 2 });
   assert.strictEqual(pressed.ok, true);
   assert.ok(mouseCalls.some((call) => call[1] === 'Input.dispatchMouseEvent' && call[2]?.type === 'mousePressed'));
   assert.ok(mouseCalls.some((call) => call[1] === 'Input.dispatchMouseEvent' && call[2]?.type === 'mouseReleased'));
@@ -3321,7 +3321,7 @@ async function testInstantScrollBeforeClick() {
     elementFromPoint(x, y) { return x === 110 && y === 205 ? target : covered; },
   };
   target.ownerDocument = doc;
-  const hit = new Function('document', 'window', `return ${buildResolveAndClickScript(4, 'button', 'Price')}`)(doc, {});
+  const hit = new Function('document', 'window', `return ${buildResolveAndClickScript(4)}`)(doc, {});
   assert.strictEqual(hit.ok, true, 'instant scroll lands on the ref center');
   assert.strictEqual(hit.x, 110);
   assert.strictEqual(hit.y, 205);
@@ -3335,7 +3335,7 @@ async function testInstantScrollBeforeClick() {
     elementFromPoint() { return ancestor; },
   };
   target.ownerDocument = ancestorDoc;
-  const underAncestor = new Function('document', 'window', `return ${buildResolveAndClickScript(4, 'button', 'Price')}`)(ancestorDoc, {});
+  const underAncestor = new Function('document', 'window', `return ${buildResolveAndClickScript(4)}`)(ancestorDoc, {});
   assert.strictEqual(underAncestor.ok, false, 'a pointer-top ancestor must not count as a hit');
   assert.strictEqual(underAncestor.reason, 'covered');
   target.ownerDocument = doc;
@@ -3350,7 +3350,7 @@ async function testInstantScrollBeforeClick() {
     elementFromPoint() { return namedOnly; },
   };
   namedOnly.ownerDocument = fallbackDoc;
-  const missing = new Function('document', 'window', `return ${buildResolveAndClickScript(99, 'button', 'Price')}`)(fallbackDoc, {});
+  const missing = new Function('document', 'window', `return ${buildResolveAndClickScript(99)}`)(fallbackDoc, {});
   assert.strictEqual(missing.ok, false, 'a missing ref must not fall back to a name match');
   assert.strictEqual(missing.reason, 'not_found');
 
@@ -4135,7 +4135,7 @@ async function testShadowClickNotCovered() {
   }
   function run(ref, doc, el) {
     el.ownerDocument = doc;
-    return new Function('document', 'window', `return ${buildResolveAndClickScript(ref, 'button', 'Go')}`)(doc, {});
+    return new Function('document', 'window', `return ${buildResolveAndClickScript(ref)}`)(doc, {});
   }
   const inner = button(7);
   const host = {
