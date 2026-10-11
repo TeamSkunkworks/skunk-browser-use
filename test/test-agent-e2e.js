@@ -726,6 +726,7 @@ async function runE2ETests() {
   ]);
   const res19 = await new AgentLoop({
     cdpController: cdp19,
+    maxUnchangedSteps: 10,
   }).start({
     goal: '글을 읽고 뒤로',
     targetTabId: 120,
@@ -903,6 +904,66 @@ async function runE2ETests() {
   assert.strictEqual(res24.success, true);
   assert.strictEqual(shotCalls, 0, 'vision off must not capture');
   console.log('✓ Scenario 23-24 passed: Screenshot overlaps the query and stays out of the model request');
+
+  console.log('[Scenario 25] Successful unchanging repetition terminates at maxUnchangedSteps');
+  setupMockChrome([{ id: 126, url: 'https://store.example.com/items', title: 'Store' }]);
+  const cdp25 = new MockCdpController();
+  const loop25 = new AgentLoop({
+    cdpController: cdp25,
+    maxUnchangedSteps: 6,
+  });
+  const mockBridge25 = new MockBridgeClient([
+    { action: 'scroll', direction: 'down', amount: 100, reason: 'Scroll 1' },
+    { action: 'scroll', direction: 'down', amount: 100, reason: 'Scroll 2' },
+    { action: 'scroll', direction: 'down', amount: 100, reason: 'Scroll 3' },
+    { action: 'scroll', direction: 'down', amount: 100, reason: 'Scroll 4' },
+    { action: 'scroll', direction: 'down', amount: 100, reason: 'Scroll 5' },
+    { action: 'scroll', direction: 'down', amount: 100, reason: 'Scroll 6' },
+    { action: 'scroll', direction: 'down', amount: 100, reason: 'Scroll 7' },
+  ]);
+  const res25 = await loop25.start({
+    goal: '성공 무변화 반복 중단 테스트',
+    targetTabId: 126,
+    bridgeClient: mockBridge25,
+  });
+  assert.strictEqual(res25.success, false);
+  assert.ok(String(res25.reason).includes('페이지 변화 없는 상태가 6스텝 연속'));
+  assert.ok(String(res25.reason).includes('이어서 할까요?'));
+  assert.strictEqual(loop25.isRunning, false);
+  console.log('✓ Scenario 25 passed: Unchanging repetition cap enforced');
+
+  console.log('[Scenario 26] Interactive run terminates upon reaching maxSteps with continuation prompt');
+  setupMockChrome([{ id: 127, url: 'https://store.example.com/items', title: 'Store' }]);
+  const cdp26 = new MockCdpController();
+  let stepCounter = 0;
+  cdp26.takeSnapshot = async () => {
+    stepCounter += 1;
+    return {
+      url: `https://store.example.com/items?page=${stepCounter}`,
+      interactiveElements: [{ ref: 1, tag: 'button' }],
+    };
+  };
+  const loop26 = new AgentLoop({
+    cdpController: cdp26,
+    isScheduled: false,
+    maxSteps: 3,
+  });
+  const mockBridge26 = new MockBridgeClient([
+    { action: 'click', ref: 1, reason: 'Step 1 click' },
+    { action: 'click', ref: 1, reason: 'Step 2 click' },
+    { action: 'click', ref: 1, reason: 'Step 3 click' },
+    { action: 'click', ref: 1, reason: 'Step 4 click' },
+  ]);
+  const res26 = await loop26.start({
+    goal: '대화형 스텝 상한 도달 테스트',
+    targetTabId: 127,
+    bridgeClient: mockBridge26,
+  });
+  assert.strictEqual(res26.success, false);
+  assert.ok(String(res26.reason).includes('최대 스텝(3)에 도달했습니다'));
+  assert.ok(String(res26.reason).includes('이어서 할까요?'));
+  assert.strictEqual(loop26.isRunning, false);
+  console.log('✓ Scenario 26 passed: Interactive run maxSteps cap enforced');
   console.log('\nAll End-to-End Simulation Scenarios Passed Successfully!');
 }
 

@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { formatObservationLines } from '../extension/agent/dom-snapshot.js';
-import { ACTION_RESULT_CAP, capTextOnce, clipSnippet, clipText } from '../extension/agent/page-tools.js';
+import { ACTION_RESULT_CAP, capText, capTextOnce, clipSnippet, clipText } from '../extension/agent/page-tools.js';
 
 const ALLOWED_ACTIONS = new Set([
   'snapshot',
@@ -56,6 +56,8 @@ const BATCH_ACTIONS = new Set([
 const MAX_BATCH_ACTIONS = 10;
 const COMPACT_TEXT_LENGTH = 800;
 const FULL_TEXT_LENGTH = 4000;
+export const THREAD_GOAL_LENGTH = 200;
+export const THREAD_RESULT_LENGTH = 500;
 
 function resolveAgyOnPath(pathEnv) {
   const win = process.platform === 'win32';
@@ -566,10 +568,16 @@ export function buildSessionPreamble({ goal, threadContext, sessionNote }) {
   if (threadContext && threadContext.length > 0) {
     prompt += `\nPrevious turns in this conversation:\n`;
     for (const turn of threadContext.slice(-4)) {
-      prompt += `- User: ${turn.goal}\n  Result: ${turn.result || ''}\n`;
+      const turnGoal = capText(turn.goal, THREAD_GOAL_LENGTH);
+      const turnResult = capText(turn.result || '', THREAD_RESULT_LENGTH);
+      prompt += `- User: ${turnGoal}\n  Result: ${turnResult}\n`;
     }
   }
   return prompt;
+}
+
+export function buildRetryPrompt(previousError) {
+  return `Your previous response failed validation: ${previousError}\nReply with one corrected action for the observation above.\n`;
 }
 
 function hasErrorConsoleLine(consoleText) {

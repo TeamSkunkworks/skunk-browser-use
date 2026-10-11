@@ -148,6 +148,15 @@ function elementShownSource(minSize = 1) {
   `;
 }
 
+function refOfSource() {
+  return `
+    function refOf(el) {
+      const raw = el && el.getAttribute ? el.getAttribute('data-agy-ref') : '';
+      return raw && /^\\d+$/.test(String(raw)) ? Number(raw) : 0;
+    }
+  `;
+}
+
 /**
  * Re-find the element after the model responds and highlight it.
  * Returns viewport coordinates only when elementFromPoint lands on that element.
@@ -334,6 +343,7 @@ export function buildFindScript(query) {
         if (!node) break;
         const holder = node.parentElement || (node.parentNode && node.parentNode.host) || null;
         if (!holder || SKIPPED_TEXT_PARENTS.has(holder.tagName)) continue;
+        if (String(node.data || '').length < needle.length) continue;
         const text = String(node.data || '').replace(/\\s+/g, ' ');
         const at = text.toLowerCase().indexOf(needle);
         if (at >= 0) texts.push({ holder, text: text.slice(Math.max(0, at - 20)) });
@@ -352,10 +362,7 @@ export function buildFindScript(query) {
     function blobOf(el) {
       return (((el.getAttribute && el.getAttribute('aria-label')) || '') + ' ' + (el.innerText || el.textContent || el.value || '')).replace(/\\s+/g, ' ').toLowerCase();
     }
-    function refOf(el) {
-      const raw = el.getAttribute && el.getAttribute('data-agy-ref');
-      return raw && /^\\d+$/.test(String(raw)) ? Number(raw) : 0;
-    }
+    ${refOfSource()}
     function parentOrHost(node) {
       if (node.parentElement) return node.parentElement;
       const root = node.getRootNode && node.getRootNode();
@@ -607,10 +614,7 @@ export function buildFindSearchScript() {
       return String(value || '').replace(/\\s+/g, ' ').trim();
     }
     ${elementShownSource(2)}
-    function refOf(el) {
-      const raw = el && el.getAttribute ? el.getAttribute('data-agy-ref') : '';
-      return raw && /^\\d+$/.test(raw) ? Number(raw) : 0;
-    }
+    ${refOfSource()}
     function labelOf(el) {
       const aria = el.getAttribute && el.getAttribute('aria-label');
       const placeholder = el.getAttribute && el.getAttribute('placeholder');
@@ -1383,13 +1387,14 @@ export class CdpController {
     const script = `(() => {
       const base = ${offset};
       let max = base;
+      ${refOfSource()}
       function visit(root, seen) {
         if (!root || seen.has(root) || typeof root.querySelectorAll !== 'function') return;
         seen.add(root);
         let marked = [];
         try { marked = Array.from(root.querySelectorAll('[data-agy-ref]')); } catch (e) {}
         for (const el of marked) {
-          const n = Number(el.getAttribute('data-agy-ref'));
+          const n = refOf(el);
           if (!n) continue;
           const next = n + base;
           if (next > max) max = next;

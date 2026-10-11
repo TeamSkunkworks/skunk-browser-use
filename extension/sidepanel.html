@@ -140,14 +140,20 @@
                 <button type="button" id="btnSaveDrawerPort" class="btn btn-secondary">변경</button>
               </div>
             </div>
-            <div class="row row-stack">
-              <div class="row-text">
-                <label class="row-label" for="drawerTokenInput">공유 토큰</label>
-                <span class="row-hint">브리지 토큰이 바뀌면 새 토큰을 붙여 넣으세요</span>
+            <details class="advanced" id="advancedConnection">
+              <summary class="advanced-summary">
+                <span class="row-label">고급 설정</span>
+                <svg class="i advanced-chevron" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </summary>
+              <div class="row row-stack">
+                <div class="row-text">
+                  <label class="row-label" for="drawerTokenInput">공유 토큰</label>
+                  <span class="row-hint">토큰은 브리지에서 자동으로 가져옵니다. 자동 연결이 안 될 때만 <code>bridge/secret.token</code> 값을 직접 붙여 넣으세요.</span>
+                </div>
+                <input type="password" id="drawerTokenInput" class="field field-mono" placeholder="bridge/secret.token 값" autocomplete="off" spellcheck="false">
+                <button type="button" id="btnSaveDrawerToken" class="btn btn-primary btn-block">저장 후 재연결</button>
               </div>
-              <input type="password" id="drawerTokenInput" class="field field-mono" placeholder="bridge/secret.token 값" autocomplete="off" spellcheck="false">
-              <button type="button" id="btnSaveDrawerToken" class="btn btn-primary btn-block">저장 후 재연결</button>
-            </div>
+            </details>
           </div>
         </section>
 
@@ -179,6 +185,20 @@
                 <span class="row-hint">패널에만 남기고 모델에는 보내지 않아요</span>
               </div>
               <input type="checkbox" id="drawerVisionToggle" class="switch" role="switch" checked>
+            </div>
+            <div class="row">
+              <div class="row-text">
+                <label class="row-label" for="drawerMaxStepsInput">최대 스텝</label>
+                <span class="row-hint">상한 도달 시 진행 결과를 확인하고 계속 여부를 묻습니다</span>
+              </div>
+              <input type="number" id="drawerMaxStepsInput" class="field field-mono field-port" placeholder="50" min="1" max="500">
+            </div>
+            <div class="row">
+              <div class="row-text">
+                <label class="row-label" for="drawerMaxMinutesInput">최대 실행 시간(분)</label>
+                <span class="row-hint">대화형 실행 1회의 최대 시간</span>
+              </div>
+              <input type="number" id="drawerMaxMinutesInput" class="field field-mono field-port" placeholder="15" min="1" max="180">
             </div>
           </div>
         </section>
