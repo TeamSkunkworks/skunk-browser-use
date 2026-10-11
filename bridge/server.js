@@ -29,7 +29,9 @@ export function getOrCreateSharedToken() {
         return saved;
       }
     }
-  } catch (_) {}
+  } catch (_) {
+    // Ignore read errors; we'll generate a new token
+  }
 
   // Generate a cryptographically secure token
   const token = 'agy-' + crypto.randomBytes(24).toString('hex');
