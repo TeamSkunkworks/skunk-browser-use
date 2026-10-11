@@ -2,6 +2,7 @@ import { BridgeClient } from './bridge-client.js';
 import { CdpController } from './agent/cdp-controller.js';
 import { SchedulerManager } from './agent/scheduler.js';
 import { AgentLoop, describeRunResult } from './agent/agent-loop.js';
+import { describeTokenSuffix, formatSeconds, formatTokenCount } from './agent/run-metrics.js';
 import { encodeGif } from './agent/gif-encoder.js';
 import { assignGifObjectUrl, revokeGifUrlsUnder } from './gif-object-url.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from './submit-gate.js';
@@ -597,6 +598,7 @@ async function executeAgentTurn(goal, turn, options) {
     maxDurationMs: options?.maxDurationMs,
     onStepLog: (entry) => handleStepLog(entry, turn),
     onObservation: (view) => updateRunView(view, turn),
+    onMetrics: (metrics) => renderRunMetrics(turn, metrics),
     onStatusChange: (statusInfo) => setTurnStatus(turn, statusInfo.text),
   });
 
@@ -614,6 +616,7 @@ async function executeAgentTurn(goal, turn, options) {
       maxDurationMs: options?.maxDurationMs,
     });
     const reply = describeRunResult(result);
+    if (reply.metrics) turn.metrics = reply.metrics;
     threadTurns.push({ goal, result: reply.text });
     if (threadTurns.length > 8) threadTurns.shift();
     if (reply.ok) {
@@ -762,6 +765,16 @@ function createAssistantTurn() {
       <button type="button" class="icon-btn recording-download" aria-label="녹화 저장" title="녹화 저장">${icon('download', 16)}</button>
     </div>
     <div class="turn-logs hidden">
+      <div class="log-label">Steps</div>
+      <div class="metrics-scroll">
+        <table class="step-metrics">
+          <thead>
+            <tr><th>단계</th><th>스냅샷</th><th>질의</th><th>기동</th><th>모델</th><th>실행</th><th>대기</th><th>토큰</th></tr>
+          </thead>
+          <tbody></tbody>
+          <tfoot></tfoot>
+        </table>
+      </div>
       <div class="log-label">Console</div>
       <pre class="console-log">기록 없음</pre>
       <div class="log-label">Network</div>
@@ -788,6 +801,9 @@ function createAssistantTurn() {
     recordingMeta: turnCard.querySelector('.recording-meta'),
     logs: turnCard.querySelector('.turn-logs'),
     consolePre: turnCard.querySelector('.console-log'),
+    metricsBody: turnCard.querySelector('.step-metrics tbody'),
+    metricsFoot: turnCard.querySelector('.step-metrics tfoot'),
+    metrics: null,
     networkPre: turnCard.querySelector('.network-log'),
     gifImg: turnCard.querySelector('.run-gif'),
     gifFrames: [],
@@ -875,7 +891,45 @@ function setTurnStatus(turn, text) {
 
 function updateTurnMeta(turn) {
   if (!turn?.metaText || turn.finished) return;
-  turn.metaText.textContent = `STEP ${String(turn.step).padStart(2, '0')} · ${formatClock(Date.now() - turn.startedAt)}`;
+  const tokens = describeTokenSuffix(turn.metrics);
+  turn.metaText.textContent = `STEP ${String(turn.step).padStart(2, '0')} · ${formatClock(Date.now() - turn.startedAt)}${tokens ? ` · ${tokens}` : ''}`;
+}
+
+function metricsRow(cells, tag = 'td') {
+  const row = document.createElement('tr');
+  for (const text of cells) {
+    const cell = document.createElement(tag);
+    cell.textContent = text;
+    row.appendChild(cell);
+  }
+  return row;
+}
+
+function renderRunMetrics(turn, metrics) {
+  if (!turn?.metricsBody || !metrics) return;
+  turn.metrics = metrics.totals;
+  turn.metricsBody.replaceChildren(...metrics.steps.map((metric) => metricsRow([
+    String(metric.step),
+    formatSeconds(metric.snapshotMs),
+    formatSeconds(metric.queryMs),
+    formatSeconds(metric.sessionMs),
+    formatSeconds(metric.modelMs),
+    formatSeconds(metric.actionMs),
+    formatSeconds(metric.settleMs),
+    metric.usage ? formatTokenCount(metric.usage.totalTokens) : '–',
+  ])));
+  const totals = metrics.totals;
+  turn.metricsFoot.replaceChildren(metricsRow([
+    '합계',
+    formatSeconds(totals.snapshotMs),
+    formatSeconds(totals.queryMs),
+    formatSeconds(totals.sessionMs),
+    formatSeconds(totals.modelMs),
+    formatSeconds(totals.actionMs),
+    formatSeconds(totals.settleMs),
+    totals.tokenReports ? formatTokenCount(totals.totalTokens) : '–',
+  ]));
+  updateTurnMeta(turn);
 }
 
 function finishTurn(turn) {
@@ -887,15 +941,17 @@ function finishTurn(turn) {
   const steps = turn.stepCount;
   const elapsed = formatDuration(Date.now() - turn.startedAt);
   const outcome = turn.outcome || 'error';
+  const tokenNote = describeTokenSuffix(turn.metrics);
+  const tokenSuffix = tokenNote ? ` · ${tokenNote}` : '';
   let summaryIcon = 'check';
-  let summaryText = steps ? `${steps}단계 완료 · ${elapsed}` : `완료 · ${elapsed}`;
+  let summaryText = steps ? `${steps}단계 완료 · ${elapsed}${tokenSuffix}` : `완료 · ${elapsed}`;
   if (outcome === 'stopped') {
     summaryIcon = 'stop';
-    summaryText = steps ? `${steps}단계 · 중지됨` : '중지됨';
+    summaryText = steps ? `${steps}단계 · 중지됨${tokenSuffix}` : '중지됨';
   } else if (outcome !== 'done') {
     summaryIcon = 'alert';
     const label = turn.failureLabel || '중단됨';
-    summaryText = steps ? `${steps}단계 · ${label}` : label;
+    summaryText = steps ? `${steps}단계 · ${label}${tokenSuffix}` : label;
   }
   turn.summaryIcon.innerHTML = icon(summaryIcon, 14);
   turn.summaryIcon.dataset.tone = outcome;

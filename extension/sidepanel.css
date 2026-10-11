@@ -768,6 +768,44 @@ kbd {
   word-break: break-word;
 }
 
+.metrics-scroll {
+  overflow-x: auto;
+  margin-bottom: 6px;
+}
+
+.step-metrics {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 16px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.step-metrics th,
+.step-metrics td {
+  padding: 1px 6px;
+  text-align: right;
+}
+
+.step-metrics th:first-child,
+.step-metrics td:first-child {
+  text-align: left;
+}
+
+.step-metrics th {
+  font-weight: 500;
+  color: var(--text-3);
+  border-bottom: 1px solid var(--line);
+}
+
+.step-metrics tfoot td {
+  font-weight: 600;
+  color: var(--text);
+  border-top: 1px solid var(--line);
+}
+
 .dock {
   position: relative;
   z-index: 20;

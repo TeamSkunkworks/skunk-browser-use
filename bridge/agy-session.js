@@ -35,6 +35,35 @@ const INTERACTION_ACTIONS = new Set([
   'batch',
 ]);
 
+const USAGE_FIELDS = [
+  ['inputTokens', 'input_tokens'],
+  ['outputTokens', 'output_tokens'],
+  ['thinkingTokens', 'thinking_tokens'],
+  ['cacheReadTokens', 'cache_read_tokens'],
+];
+
+export function normalizeUsage(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const usage = {};
+  for (const [key, source] of USAGE_FIELDS) {
+    usage[key] = Number.isFinite(raw[source]) ? raw[source] : 0;
+  }
+  usage.totalTokens = Number.isFinite(raw.total_tokens)
+    ? raw.total_tokens
+    : usage.inputTokens + usage.outputTokens + usage.thinkingTokens;
+  return usage;
+}
+
+export function addUsage(a, b) {
+  if (!a) return b || null;
+  if (!b) return a;
+  const sum = {};
+  for (const key of [...USAGE_FIELDS.map(([name]) => name), 'totalTokens']) {
+    sum[key] = (a[key] || 0) + (b[key] || 0);
+  }
+  return sum;
+}
+
 export const REANCHOR_TURN_LIMIT = 5;
 
 function stripHash(url) {
@@ -334,33 +363,52 @@ export class AgySession {
       this.introduced = true;
     }
     const pending = this.waitForResult(signal);
+    const sentAt = Date.now();
+    let usage = null;
     try {
-      await this.writeMessage(prompt);
-      this.lastUrl = params?.url || '';
+      try {
+        await this.writeMessage(prompt);
+        this.lastUrl = params?.url || '';
+      } catch (err) {
+        this.rejectWaiters(err);
+      }
+      const event = await pending;
+      usage = normalizeUsage(event?.result?.usage);
+      const result = event?.result || {};
+      if (result.status && result.status !== 'SUCCESS' && !result.structured_output && !result.response) {
+        throw new Error(result.error || result.status);
+      }
+      const action = actionFromResultEvent(event);
+      if (!action) throw new Error('No action in agy result');
+      this.turns += 1;
+      return { action, usage, modelMs: Date.now() - sentAt };
     } catch (err) {
-      this.rejectWaiters(err);
+      err.usage = usage;
+      err.modelMs = Date.now() - sentAt;
+      throw err;
     }
-    const event = await pending;
-    const result = event?.result || {};
-    if (result.status && result.status !== 'SUCCESS' && !result.structured_output && !result.response) {
-      throw new Error(result.error || result.status);
-    }
-    const action = actionFromResultEvent(event);
-    if (!action) throw new Error('No action in agy result');
-    this.turns += 1;
-    return action;
   }
 
   async ask(params, signal) {
     if (signal?.aborted) throw new Error('Operation aborted by user');
     let lastError = null;
+    let usage = null;
+    let modelMs = 0;
     for (let attempt = 0; attempt < 3; attempt++) {
       if (signal?.aborted) throw new Error('Operation aborted by user');
       try {
-        const action = await this.turn({ ...params, previousError: lastError ? lastError.message : '' }, signal);
-        return { action, attempt: attempt + 1, reasoning: '' };
+        const turn = await this.turn({ ...params, previousError: lastError ? lastError.message : '' }, signal);
+        return {
+          action: turn.action,
+          attempt: attempt + 1,
+          reasoning: '',
+          usage: addUsage(usage, turn.usage),
+          timings: { modelMs: modelMs + turn.modelMs },
+        };
       } catch (err) {
         if (signal?.aborted) throw err;
+        usage = addUsage(usage, err.usage);
+        modelMs += err.modelMs || 0;
         if (/session ended|timed out|aborted/i.test(String(err?.message || ''))) throw err;
         lastError = err;
       }
