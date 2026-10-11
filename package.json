@@ -10,7 +10,7 @@
     "test:chromium": "node test/test-chromium-integration.js"
   },
   "dependencies": {
-    "ws": "^8.22.0"
+    "ws": "^8.18.3"
   },
   "devDependencies": {
     "playwright": "^1.64.0"

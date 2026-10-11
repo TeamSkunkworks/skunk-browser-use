@@ -1353,13 +1353,14 @@ export class CdpController {
     const script = `(() => {
       const base = ${offset};
       let max = base;
+      ${refOfSource()}
       function visit(root, seen) {
         if (!root || seen.has(root) || typeof root.querySelectorAll !== 'function') return;
         seen.add(root);
         let marked = [];
         try { marked = Array.from(root.querySelectorAll('[data-agy-ref]')); } catch (e) {}
         for (const el of marked) {
-          const n = Number(el.getAttribute('data-agy-ref'));
+          const n = refOf(el);
           if (!n) continue;
           const next = n + base;
           if (next > max) max = next;
