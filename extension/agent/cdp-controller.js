@@ -343,6 +343,7 @@ export function buildFindScript(query) {
         if (!node) break;
         const holder = node.parentElement || (node.parentNode && node.parentNode.host) || null;
         if (!holder || SKIPPED_TEXT_PARENTS.has(holder.tagName)) continue;
+        if (String(node.data || '').length < needle.length) continue;
         const text = String(node.data || '').replace(/\\s+/g, ' ');
         const at = text.toLowerCase().indexOf(needle);
         if (at >= 0) texts.push({ holder, text: text.slice(Math.max(0, at - 20)) });
