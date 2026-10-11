@@ -130,7 +130,7 @@ export class BridgeClient {
   /**
    * Checks whether agy CLI is installed and logged in
    */
-  async checkAgyStatus() {
+  async checkAgyStatus({ force = false } = {}) {
     if (!this.isConnected) {
       await this.connect();
     }
@@ -153,7 +153,7 @@ export class BridgeClient {
         },
       });
 
-      this.ws.send(JSON.stringify({ type: 'check_status' }));
+      this.ws.send(JSON.stringify({ type: 'check_status', force }));
     });
   }
 

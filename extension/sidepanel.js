@@ -386,9 +386,9 @@ async function connectBridge(silent = false) {
   }
 }
 
-async function verifyAgyStatus() {
+async function verifyAgyStatus({ force = false } = {}) {
   try {
-    const status = await bridgeClient.checkAgyStatus();
+    const status = await bridgeClient.checkAgyStatus({ force });
     agyState = status;
 
     if (!status.installed) {
@@ -422,7 +422,7 @@ async function verifyAgyStatus() {
 
 async function retryConnection() {
   if (bridgeClient.isConnected) {
-    await verifyAgyStatus();
+    await verifyAgyStatus({ force: true });
   } else {
     await connectBridge();
   }
