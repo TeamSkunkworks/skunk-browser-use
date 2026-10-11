@@ -165,6 +165,35 @@ export function parseAvailableModels(output) {
   return models;
 }
 
+export const STATUS_CACHE_TTL_MS = 45000;
+
+let statusCache = null;
+let statusInflight = null;
+
+export function resetAgyStatusCache() {
+  statusCache = null;
+  statusInflight = null;
+}
+
+export async function getAgyStatus({ force = false, now = Date.now } = {}) {
+  if (!force && statusCache && now() - statusCache.at < STATUS_CACHE_TTL_MS) {
+    return statusCache.value;
+  }
+  if (statusInflight) return statusInflight;
+  const pending = checkAgyStatus().then((value) => {
+    if (statusInflight === pending) {
+      statusCache = { value, at: now() };
+      statusInflight = null;
+    }
+    return value;
+  }, (err) => {
+    if (statusInflight === pending) statusInflight = null;
+    throw err;
+  });
+  statusInflight = pending;
+  return pending;
+}
+
 /**
  * Checks whether agy CLI is installed and logged in.
  */

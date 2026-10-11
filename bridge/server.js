@@ -4,7 +4,7 @@ import path from 'path';
 import crypto from 'crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { fileURLToPath } from 'url';
-import { checkAgyStatus, findAgyPath } from './agy-client.js';
+import { getAgyStatus } from './agy-client.js';
 import { AgySession, cleanupStaleDirs, shouldReanchor, REANCHOR_TURN_LIMIT } from './agy-session.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -87,13 +87,36 @@ export function extractWsToken(req) {
   return '';
 }
 
-// HTTP server for local status check and WebSocket upgrade
+export function isAllowedHost(hostHeader, port) {
+  if (typeof hostHeader !== 'string' || !hostHeader) return false;
+  const host = hostHeader.toLowerCase();
+  return ['127.0.0.1', 'localhost', '[::1]'].some((name) => host === `${name}:${port}`);
+}
+
+export function extractHttpToken(req) {
+  const header = req.headers['x-bridge-token'];
+  if (typeof header === 'string' && header) return header;
+  const auth = req.headers.authorization;
+  if (typeof auth === 'string' && /^Bearer\s+/i.test(auth)) return auth.replace(/^Bearer\s+/i, '');
+  return '';
+}
+
+function listeningPort() {
+  const addr = server.address();
+  return addr && typeof addr === 'object' ? addr.port : PORT;
+}
+
 const server = http.createServer((req, res) => {
   // Security: only localhost access
   const remoteAddr = req.socket.remoteAddress;
   if (remoteAddr !== '127.0.0.1' && remoteAddr !== '::1' && remoteAddr !== '::ffff:127.0.0.1') {
     res.writeHead(403, { 'Content-Type': 'text/plain' });
     return res.end('Forbidden: Only 127.0.0.1 allowed');
+  }
+
+  if (!isAllowedHost(req.headers.host, listeningPort())) {
+    res.writeHead(403, { 'Content-Type': 'text/plain' });
+    return res.end('Forbidden: Invalid Host');
   }
 
   const origin = req.headers.origin || '';
@@ -103,7 +126,7 @@ const server = http.createServer((req, res) => {
   }
   res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, x-bridge-token');
 
-  const url = new URL(req.url, `http://${req.headers.host || '127.0.0.1'}`);
+  const url = new URL(req.url, `http://${req.headers.host}`);
 
   if (url.pathname === '/health') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -120,15 +143,21 @@ const server = http.createServer((req, res) => {
   }
 
   if (url.pathname === '/status') {
-    checkAgyStatus().then((status) => {
+    if (!isAllowedExtensionOrigin(req.headers.origin || '') && !tokensMatch(extractHttpToken(req))) {
+      res.writeHead(403, { 'Content-Type': 'text/plain' });
+      return res.end('Forbidden');
+    }
+    getAgyStatus().then((status) => {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
         bridge: 'running',
         host: HOST,
-        port: PORT,
-        agyPath: findAgyPath(),
+        port: listeningPort(),
         agy: status,
       }));
+    }).catch(() => {
+      res.writeHead(500, { 'Content-Type': 'text/plain' });
+      res.end('Status check failed');
     });
     return;
   }
@@ -274,6 +303,12 @@ server.on('upgrade', (req, socket, head) => {
     return;
   }
 
+  if (!isAllowedHost(req.headers.host, listeningPort())) {
+    socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+
   // Token authentication check
   const providedToken = extractWsToken(req);
 
@@ -328,7 +363,7 @@ wss.on('connection', (ws, req) => {
     if (msg.type === 'check_status') {
       (async () => {
         try {
-          const status = await checkAgyStatus();
+          const status = await getAgyStatus({ force: msg.force === true });
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({
               type: 'status_result',
@@ -358,6 +393,7 @@ wss.on('connection', (ws, req) => {
     }
 
     enqueueMessage(ws, async () => {
+
       // Handle Stop
       if (msg.type === 'stop') {
         console.log('[Bridge] Received stop signal');

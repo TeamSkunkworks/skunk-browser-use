@@ -408,15 +408,15 @@ const statusVerifier = createStatusVerifier({
   },
 });
 
-async function verifyAgyStatus() {
-  const status = await statusVerifier.verify();
+async function verifyAgyStatus(options) {
+  const status = await statusVerifier.verify(options);
   if (status) agyState = status;
   return status;
 }
 
 async function retryConnection() {
   if (bridgeClient.isConnected) {
-    await verifyAgyStatus();
+    await verifyAgyStatus({ force: true });
   } else {
     await connectBridge();
   }
