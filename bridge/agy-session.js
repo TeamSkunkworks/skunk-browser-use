@@ -169,7 +169,9 @@ export class AgySession {
     activeSessionDirs.add(this.dir);
     try {
       fs.writeFileSync(path.join(this.dir, '.owner-pid'), String(process.pid), 'utf8');
-    } catch (_) {}
+    } catch (err) {
+      console.error(`Failed to write .owner-pid in ${this.dir}:`, err);
+    }
     this.dead = false;
     this.buffer = '';
     this.stdoutDecoder = new StringDecoder('utf8');
