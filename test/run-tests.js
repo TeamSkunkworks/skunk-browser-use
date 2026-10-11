@@ -8,7 +8,7 @@ import WebSocket from 'ws';
 
 import http from 'http';
 import { startBridge, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins } from '../bridge/server.js';
-import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, extractAndValidateAction, buildObservation, buildSessionPreamble, formatLastActionResult, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
+import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, extractAndValidateAction, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
 import { buildFocusAndSelectScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
@@ -4666,6 +4666,107 @@ async function testAgySessionReanchoredPromptContent() {
   console.log('✓ Reanchored session prompt content verified across turns.');
 }
 
+function scriptedAgySession(responses, { failWrites = [] } = {}) {
+  const written = [];
+  const session = new AgySession({ goal: 'Summarize the portal' });
+  let writes = 0;
+  session.proc = {
+    stdin: {
+      write(line, cb) {
+        if (failWrites.includes(writes++)) {
+          cb(new Error('write EPIPE'));
+          return;
+        }
+        written.push(JSON.parse(line).message?.content || '');
+        cb();
+        const output = responses.shift();
+        setImmediate(() => session.onData(JSON.stringify({
+          event: 'result',
+          result: { status: 'SUCCESS', structured_output: output },
+        }) + '\n'));
+      },
+    },
+  };
+  return { session, written };
+}
+
+async function testValidationRetrySendsOnlyError() {
+  console.log('\n[TEST] Validation retry sends only the error, not the observation again...');
+  const params = {
+    url: 'https://portal.example.com/',
+    step: 3,
+    title: 'Portal',
+    snapshotText: `PORTAL_BODY ${'news '.repeat(800)}`,
+  };
+
+  const { session, written } = scriptedAgySession([
+    { action: 'fly' },
+    { action: 'teleport' },
+    { action: 'done', message: 'ok' },
+  ]);
+  const reply = await session.ask(params);
+  assert.strictEqual(reply.action.action, 'done');
+  assert.strictEqual(reply.attempt, 3);
+  assert.strictEqual(written.length, 3);
+  assert.ok(written[0].includes('Current page. This observation replaces every earlier page snapshot.'));
+  assert.ok(written[0].includes('PORTAL_BODY'));
+  for (const retry of written.slice(1)) {
+    assert.ok(!retry.includes('PORTAL_BODY'), 'Retry must not repeat the page text');
+    assert.ok(!retry.includes('Current page.'), 'Retry must not rebuild the observation');
+    assert.ok(retry.includes('Your previous response failed validation:'));
+    assert.ok(retry.includes('Reply with one corrected action for the observation above.'));
+    assert.ok(retry.length < 1000, `Retry message stays short, got ${retry.length} chars`);
+  }
+  assert.ok(written[1].includes('"fly" is not allowed'));
+  assert.ok(written[2].includes('"teleport" is not allowed'));
+  assert.strictEqual(session.turns, 1);
+
+  const next = scriptedAgySession([
+    { action: 'fly' },
+    { action: 'done', message: 'ok' },
+    { action: 'done', message: 'ok' },
+  ], { failWrites: [2] });
+  await next.session.ask(params);
+  const stale = await next.session.ask({ ...params, step: 4, snapshotText: 'SECOND_PAGE' });
+  assert.strictEqual(stale.action.action, 'done');
+  assert.strictEqual(next.written.length, 3);
+  assert.ok(next.written[2].includes('SECOND_PAGE'), 'An undelivered observation is sent again with the error');
+  assert.ok(next.written[2].includes('failed validation: write EPIPE'));
+  assert.ok(!next.written[2].includes('observation above'), 'An earlier step observation is never reused');
+
+  const unsent = scriptedAgySession([{ action: 'done', message: 'ok' }], { failWrites: [0] });
+  const resent = await unsent.session.ask(params);
+  assert.strictEqual(resent.action.action, 'done');
+  assert.strictEqual(unsent.written.length, 1);
+  assert.ok(unsent.written[0].includes('PORTAL_BODY'), 'The first delivered message still carries the observation');
+  assert.ok(unsent.written[0].includes('Goal: "Summarize the portal"'), 'The first delivered message still carries the preamble');
+  console.log('✓ Validation retries send a short correction and resend the observation only when it never arrived.');
+}
+
+function testSessionPreambleTruncatesPreviousTurns() {
+  console.log('\n[TEST] Session preamble truncates long previous turns...');
+  const longGoal = `GOAL_START ${'g'.repeat(1000)} GOAL_TAIL`;
+  const longResult = `RESULT_START ${'| cell | value |\n'.repeat(400)} RESULT_TAIL`;
+  const preamble = buildSessionPreamble({
+    goal: 'Compare with the previous table',
+    threadContext: [
+      { goal: longGoal, result: longResult },
+      { goal: 'Short goal', result: 'Short result' },
+    ],
+  });
+  assert.ok(preamble.includes('GOAL_START'));
+  assert.ok(!preamble.includes('GOAL_TAIL'), 'Long previous goal is cut');
+  assert.ok(preamble.includes(`[truncated: showing ${THREAD_GOAL_LENGTH} of ${longGoal.length} chars]`));
+  assert.ok(preamble.includes('RESULT_START'));
+  assert.ok(!preamble.includes('RESULT_TAIL'), 'Long previous result is cut');
+  assert.ok(preamble.includes(`[truncated: showing ${THREAD_RESULT_LENGTH} of ${longResult.length} chars]`));
+  assert.ok(preamble.includes('- User: Short goal\n  Result: Short result\n'), 'Short turns stay unchanged');
+  assert.ok(preamble.includes('Goal: "Compare with the previous table"'));
+  const contextPart = preamble.slice(preamble.indexOf('Previous turns in this conversation:'));
+  assert.ok(contextPart.length < THREAD_GOAL_LENGTH + THREAD_RESULT_LENGTH + 300, `Previous turns stay bounded, got ${contextPart.length} chars`);
+  console.log('✓ Long previous goals and results are cut with a truncation marker.');
+}
+
 async function testScheduledRunStartsBeforeMark() {
   console.log('\n[TEST] Scheduled run marks executed only after execution starts...');
   const store = {};
@@ -6480,6 +6581,7 @@ async function runAll() {
   await testAbortedTurnWaiterDiscarded();
   testShouldReanchorUnit();
   await testAgySessionReanchoredPromptContent();
+  await testValidationRetrySendsOnlyError();
   testGifRecording();
   testFindPrefersInnerRef();
   testFormatSearchDetail();
@@ -6488,6 +6590,7 @@ async function runAll() {
   await testIdlessBridgeErrorRejectsQuery();
   testGifObjectUrls();
   testBuildSessionPreambleUnit();
+  testSessionPreambleTruncatesPreviousTurns();
   testObservationLogGating();
   testObservationCompactText();
   testBatchActionNormalization();

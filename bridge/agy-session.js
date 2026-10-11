@@ -6,6 +6,7 @@ import {
   ACTION_SCHEMA,
   actionFromResultEvent,
   buildObservation,
+  buildRetryPrompt,
   buildSessionPreamble,
   cachedAvailableModels,
   findAgyPath,
@@ -150,6 +151,7 @@ export class AgySession {
     this.reanchored = Boolean(reanchored);
     this.turns = 0;
     this.lastUrl = '';
+    this.observedProc = null;
   }
 
   args() {
@@ -339,12 +341,25 @@ export class AgySession {
         sessionNote,
       });
       prompt = `${preamble}\n${observation}`;
-      this.introduced = true;
     }
+    return this.exchange(prompt, signal, () => {
+      this.introduced = true;
+      this.lastUrl = params?.url || '';
+      this.observedProc = this.proc;
+    });
+  }
+
+  async retry(previousError, signal) {
+    if (signal?.aborted) throw new Error('Operation aborted by user');
+    if (!this.proc || this.dead) throw new Error('agy session ended');
+    return this.exchange(buildRetryPrompt(previousError), signal);
+  }
+
+  async exchange(prompt, signal, onWritten) {
     const pending = this.waitForResult(signal);
     try {
       await this.writeMessage(prompt);
-      this.lastUrl = params?.url || '';
+      onWritten?.();
     } catch (err) {
       this.rejectWaiters(err);
     }
@@ -362,10 +377,14 @@ export class AgySession {
   async ask(params, signal) {
     if (signal?.aborted) throw new Error('Operation aborted by user');
     let lastError = null;
+    this.observedProc = null;
     for (let attempt = 0; attempt < 3; attempt++) {
       if (signal?.aborted) throw new Error('Operation aborted by user');
       try {
-        const action = await this.turn({ ...params, previousError: lastError ? lastError.message : '' }, signal);
+        let action;
+        if (!lastError) action = await this.turn(params, signal);
+        else if (this.observedProc && this.observedProc === this.proc) action = await this.retry(lastError.message, signal);
+        else action = await this.turn({ ...params, previousError: lastError.message }, signal);
         return { action, attempt: attempt + 1, reasoning: '' };
       } catch (err) {
         if (signal?.aborted) throw err;
