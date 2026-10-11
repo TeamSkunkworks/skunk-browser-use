@@ -6,8 +6,9 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import WebSocket from 'ws';
 
-import { startBridge, summarizeTurnMetrics, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins } from '../bridge/server.js';
-import { checkAgyStatus, extractAndValidateAction, buildObservation, buildSessionPreamble, formatLastActionResult, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
+import http from 'http';
+import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins } from '../bridge/server.js';
+import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, extractAndValidateAction, buildObservation, buildSessionPreamble, formatLastActionResult, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
 import { buildFocusAndSelectScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
@@ -5488,6 +5489,100 @@ function testFormatToolsDetail() {
   console.log('✓ formatToolsDetail formats tools and safely handles stringify errors.');
 }
 
+async function testBridgeHostAndStatusGuard() {
+  console.log('\n[TEST] Bridge Host validation, /status auth and status cache...');
+  assert.ok(isAllowedHost('127.0.0.1:8800', 8800));
+  assert.ok(isAllowedHost('localhost:8800', 8800));
+  assert.ok(isAllowedHost('[::1]:8800', 8800));
+  assert.ok(!isAllowedHost('rebind.attacker.example:8800', 8800));
+  assert.ok(!isAllowedHost('127.0.0.1:9999', 8800));
+  assert.ok(!isAllowedHost('127.0.0.1', 8800));
+  assert.ok(!isAllowedHost('', 8800));
+  assert.ok(!isAllowedHost(undefined, 8800));
+
+  const prevAgyPath = process.env.AGY_PATH;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'count-agy-'));
+  const counterFile = path.join(tmpDir, 'count.log');
+  const countingAgy = path.join(tmpDir, process.platform === 'win32' ? 'agy.cmd' : 'agy');
+  if (process.platform === 'win32') {
+    fs.writeFileSync(countingAgy, `@echo off\r\necho x>>"${counterFile}"\r\necho gemini-3.8-flash-low Gemini 3.8 Flash (Low)\r\n`);
+  } else {
+    fs.writeFileSync(countingAgy, `#!/usr/bin/env node\nrequire('fs').appendFileSync(${JSON.stringify(counterFile)}, 'x\\n');\nconsole.log('gemini-3.8-flash-low Gemini 3.8 Flash (Low)');\n`);
+    fs.chmodSync(countingAgy, 0o755);
+  }
+  process.env.AGY_PATH = countingAgy;
+  resetAgyStatusCache();
+  const spawnCount = () => (fs.existsSync(counterFile) ? fs.readFileSync(counterFile, 'utf8').split('\n').filter(Boolean).length : 0);
+
+  const port = 8800;
+  const bridge = await startBridge(port);
+  const request = (headers, pathname = '/status') => new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path: pathname, headers }, (res) => {
+      let body = '';
+      res.on('data', (d) => { body += d; });
+      res.on('end', () => resolve({ status: res.statusCode, body }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  const extOrigin = `chrome-extension://${DEFAULT_EXTENSION_ID}`;
+
+  try {
+    const badHost = await request({ host: 'rebind.attacker.example:8800', origin: extOrigin });
+    assert.strictEqual(badHost.status, 403, 'Foreign Host must be rejected');
+    const badHostHealth = await request({ host: 'rebind.attacker.example:8800' }, '/health');
+    assert.strictEqual(badHostHealth.status, 403, 'Foreign Host must be rejected on every route');
+    assert.strictEqual(spawnCount(), 0);
+
+    const anonymous = await request({ host: `127.0.0.1:${port}` });
+    assert.strictEqual(anonymous.status, 403, '/status requires extension origin or token');
+    const foreign = await request({ host: `127.0.0.1:${port}`, origin: 'https://evil.test' });
+    assert.strictEqual(foreign.status, 403);
+    assert.strictEqual(spawnCount(), 0, 'Unauthorized /status must not spawn agy');
+
+    const results = await Promise.all([
+      request({ host: `127.0.0.1:${port}`, origin: extOrigin }),
+      request({ host: `localhost:${port}`, 'x-bridge-token': bridge.token }),
+      request({ host: `127.0.0.1:${port}`, authorization: `Bearer ${bridge.token}` }),
+    ]);
+    for (const r of results) {
+      assert.strictEqual(r.status, 200);
+      const payload = JSON.parse(r.body);
+      assert.strictEqual(payload.port, port, '/status must report the listening port');
+      assert.ok(!('agyPath' in payload), '/status must not leak the local agy path');
+      assert.ok(!r.body.includes(tmpDir), 'Response must not contain local paths');
+    }
+    await request({ host: `127.0.0.1:${port}`, origin: extOrigin });
+    assert.strictEqual(spawnCount(), 1, 'Concurrent and repeated /status calls share a single agy process');
+
+    await getAgyStatus({ force: true });
+    assert.strictEqual(spawnCount(), 2, 'force bypasses the cache');
+
+    let clock = 1000;
+    resetAgyStatusCache();
+    const before = spawnCount();
+    await getAgyStatus({ now: () => clock });
+    await getAgyStatus({ now: () => clock + 10000 });
+    assert.strictEqual(spawnCount(), before + 1);
+    await getAgyStatus({ now: () => clock + 60000 });
+    assert.strictEqual(spawnCount(), before + 2, 'Cache expires after the TTL');
+
+    const badHostWs = await new Promise((resolve) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/`, wsAuth(bridge.token), { headers: { host: 'rebind.attacker.example:8800' } });
+      ws.on('open', () => { ws.close(); resolve('open'); });
+      ws.on('error', () => resolve('rejected'));
+    });
+    assert.strictEqual(badHostWs, 'rejected', 'WebSocket upgrade with a foreign Host must be rejected');
+  } finally {
+    bridge.server.close();
+    if (prevAgyPath === undefined) delete process.env.AGY_PATH;
+    else process.env.AGY_PATH = prevAgyPath;
+    resetAgyStatusCache();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+  console.log('✓ Bridge Host validation, /status auth and status cache verified.');
+}
+
 async function testBridgeTokenSyncAndMismatch() {
   console.log('\n[TEST] Bridge token sync on mismatch and recovery...');
   const port = 8785;
@@ -6575,6 +6670,7 @@ async function runAll() {
   await testScheduledRunRefusalDoesNotAdvanceLastRunKey();
   await testScheduledRunOnlyExecutedOnceWithMultiplePanels();
   await testScheduledRunLockPreventsConcurrentExecution();
+  await testBridgeHostAndStatusGuard();
   await testBridgeTokenSyncAndMismatch();
   await testConfigurableBridgePort();
   await testBridgeDisconnectStatusAndScheduledRunGuard();

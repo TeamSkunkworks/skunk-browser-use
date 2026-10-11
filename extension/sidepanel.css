@@ -589,8 +589,163 @@ kbd {
   font-size: 14px;
   line-height: 23px;
   color: var(--text-answer);
-  white-space: pre-wrap;
   word-break: break-word;
+  user-select: text;
+}
+
+.turn-answer > * + * {
+  margin-top: 12px;
+}
+
+.turn-answer :is(h1, h2, h3, h4, h5, h6) {
+  color: var(--text);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.turn-answer > :is(h1, h2, h3, h4, h5, h6):not(:first-child) {
+  margin-top: 20px;
+}
+
+.turn-answer h1 {
+  font-size: 18px;
+}
+
+.turn-answer h2 {
+  font-size: 16px;
+}
+
+.turn-answer :is(h3, h4, h5, h6) {
+  font-size: 14px;
+}
+
+.turn-answer strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.turn-answer del {
+  color: var(--text-3);
+}
+
+.turn-answer a {
+  color: var(--text);
+  text-decoration: underline;
+  text-decoration-color: var(--line-focus);
+  text-underline-offset: 3px;
+  transition: text-decoration-color 0.15s ease;
+}
+
+.turn-answer a:hover {
+  text-decoration-color: var(--text-2);
+}
+
+.turn-answer :not(pre) > code {
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background-color: var(--raised);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+}
+
+.turn-answer :is(ul, ol) {
+  padding-left: 22px;
+}
+
+.turn-answer li + li,
+.turn-answer li > :is(ul, ol, p, .md-codeblock, blockquote) {
+  margin-top: 4px;
+}
+
+.turn-answer li::marker {
+  color: var(--text-3);
+}
+
+.turn-answer blockquote {
+  padding-left: 12px;
+  border-left: 2px solid var(--line-strong);
+  color: var(--text-2);
+}
+
+.turn-answer blockquote > * + * {
+  margin-top: 8px;
+}
+
+.turn-answer hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
+.md-codeblock {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background-color: var(--surface);
+  overflow: hidden;
+}
+
+.md-codeblock-head {
+  height: 30px;
+  padding: 0 4px 0 12px;
+  border-bottom: 1px solid var(--line-soft);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.md-codeblock-lang {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-4);
+}
+
+.md-copy {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  color: var(--text-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.md-copy:hover {
+  background-color: var(--raised);
+  color: var(--text);
+}
+
+.md-codeblock pre {
+  padding: 10px 12px;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-soft);
+  white-space: pre;
+}
+
+.md-table-wrap {
+  overflow-x: auto;
+}
+
+.turn-answer table {
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.turn-answer :is(th, td) {
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.turn-answer th {
+  background-color: var(--surface);
+  color: var(--text);
+  font-weight: 600;
 }
 
 .turn-error {
