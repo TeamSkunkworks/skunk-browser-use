@@ -46,6 +46,7 @@ const tabContextPill = document.getElementById('tabContextPill');
 const contextIcon = document.getElementById('contextIcon');
 const contextHost = document.getElementById('contextHost');
 const composerModelSelect = document.getElementById('composerModelSelect');
+const composerEffortSelect = document.getElementById('composerEffortSelect');
 const btnSend = document.getElementById('btnSend');
 const btnStop = document.getElementById('btnStop');
 const PROMPT_PLACEHOLDER = promptInput.placeholder;
@@ -62,8 +63,6 @@ const btnSaveDrawerPort = document.getElementById('btnSaveDrawerPort');
 const drawerTokenInput = document.getElementById('drawerTokenInput');
 const btnSaveDrawerToken = document.getElementById('btnSaveDrawerToken');
 const advancedConnection = document.getElementById('advancedConnection');
-const drawerModelSelect = document.getElementById('drawerModelSelect');
-const effortGroup = document.getElementById('effortGroup');
 const drawerVisionToggle = document.getElementById('drawerVisionToggle');
 const drawerMaxStepsInput = document.getElementById('drawerMaxStepsInput');
 const drawerMaxMinutesInput = document.getElementById('drawerMaxMinutesInput');
@@ -80,15 +79,6 @@ const schedDayOfMonthField = document.getElementById('schedDayOfMonthField');
 const schedDayOfMonth = document.getElementById('schedDayOfMonth');
 const schedFormError = document.getElementById('schedFormError');
 const btnCreateShortcut = document.getElementById('btnCreateShortcut');
-
-function modelOptionLabel(id) {
-  if (id === 'default') return 'agy 기본값';
-  if (id === 'gemini-3.8-flash') return `${id} · 빠름`;
-  if (id === 'gemini-3.7-flash') return `${id} · 균형`;
-  if (id === 'claude-sonnet-5-5') return `${id} · 느림`;
-  if (id === 'gemini-3.1-pro') return `${id} · 느림`;
-  return id;
-}
 
 function modelChipLabel(id) {
   if (!id || id === 'default') return 'agy 기본값';
@@ -111,25 +101,32 @@ function preferredModelId(baseModels) {
 
 function renderModelOptions(baseModels) {
   const ids = [...baseModels, 'default'];
-  for (const [select, label] of [[drawerModelSelect, modelOptionLabel], [composerModelSelect, modelChipLabel]]) {
-    if (!select) continue;
-    select.innerHTML = '';
-    for (const id of ids) {
-      const opt = document.createElement('option');
-      opt.value = id;
-      opt.textContent = label(id);
-      select.appendChild(opt);
-    }
+  if (!composerModelSelect) return;
+  composerModelSelect.innerHTML = '';
+  for (const id of ids) {
+    const opt = document.createElement('option');
+    opt.value = id;
+    opt.textContent = modelChipLabel(id);
+    composerModelSelect.appendChild(opt);
   }
 }
 
 function setModelValue(value) {
-  if (drawerModelSelect) drawerModelSelect.value = value;
   if (composerModelSelect) composerModelSelect.value = value;
 }
 
 function selectedModel() {
-  return drawerModelSelect?.value || 'default';
+  return composerModelSelect?.value || 'default';
+}
+
+const EFFORT_VALUES = ['low', 'medium', 'high'];
+
+function setEffortValue(value) {
+  if (composerEffortSelect) composerEffortSelect.value = EFFORT_VALUES.includes(value) ? value : 'low';
+}
+
+function selectedEffort() {
+  return composerEffortSelect?.value || 'low';
 }
 
 function radioValue(name) {
@@ -268,7 +265,7 @@ async function init() {
   if (stored.preferredModel) {
     setModelValue(baseModelId(stored.preferredModel));
   }
-  setRadioValue('effort', stored.preferredEffort || 'low');
+  setEffortValue(stored.preferredEffort);
   if (drawerVisionToggle) {
     drawerVisionToggle.checked = stored.visionEnabled !== false;
   }
@@ -585,6 +582,7 @@ function setRunningUI(running) {
   btnStop.classList.toggle('hidden', !running);
   btnNewChat.disabled = running;
   if (composerModelSelect) composerModelSelect.disabled = running;
+  if (composerEffortSelect) composerEffortSelect.disabled = running;
   tabContextPill.classList.toggle('is-live', running);
   promptInput.placeholder = running ? '끝나면 이어서 시킬 수 있어요' : PROMPT_PLACEHOLDER;
 }
@@ -611,7 +609,6 @@ function prepareSubmitUI(goal, options) {
 }
 
 async function executeAgentTurn(goal, turn, options) {
-  const selectedEffort = radioValue('effort') || 'low';
   const priorTurns = threadTurns.slice(-4);
 
   const isScheduled = Boolean(options?.isScheduled);
@@ -652,7 +649,7 @@ async function executeAgentTurn(goal, turn, options) {
       targetTabId: currentTab.id,
       bridgeClient,
       model: selectedModel(),
-      effort: selectedEffort,
+      effort: selectedEffort(),
       vision: drawerVisionToggle ? drawerVisionToggle.checked : true,
       threadContext: priorTurns,
       isScheduled,
@@ -1455,6 +1452,11 @@ async function handleModelChange(e) {
   await chrome.storage.local.set({ preferredModel: e.target.value });
 }
 
+async function handleEffortChange(e) {
+  setEffortValue(e.target.value);
+  await chrome.storage.local.set({ preferredEffort: selectedEffort() });
+}
+
 function setupPromptListeners() {
   promptInput.addEventListener('input', handlePromptInput);
   promptInput.addEventListener('keydown', handlePromptKeydown);
@@ -1466,6 +1468,7 @@ function setupPromptListeners() {
   btnBannerSettings.onclick = openSettingsDrawer;
 
   if (composerModelSelect) composerModelSelect.onchange = handleModelChange;
+  if (composerEffortSelect) composerEffortSelect.onchange = handleEffortChange;
 
   document.querySelectorAll('.suggestion').forEach((chip) => {
     chip.onclick = () => {
@@ -1507,12 +1510,6 @@ function setupSettingsDrawerListeners() {
     }
   };
 
-  if (drawerModelSelect) drawerModelSelect.onchange = handleModelChange;
-  if (effortGroup) {
-    effortGroup.addEventListener('change', async () => {
-      await chrome.storage.local.set({ preferredEffort: radioValue('effort') || 'low' });
-    });
-  }
   if (drawerVisionToggle) {
     drawerVisionToggle.onchange = async () => {
       await chrome.storage.local.set({ visionEnabled: drawerVisionToggle.checked });
