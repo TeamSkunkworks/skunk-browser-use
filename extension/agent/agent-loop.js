@@ -166,6 +166,8 @@ export class AgentLoop {
     maxSteps = null,
     maxDurationMs = null,
     maxConsecutiveFailures = 3,
+    maxUnchangedSteps = 6,
+    maxTokens = null,
   } = {}) {
     this.cdpController = cdpController;
     this.onStepLog = onStepLog || (() => {});
@@ -173,9 +175,11 @@ export class AgentLoop {
     this.onObservation = onObservation || (() => {});
     this.allowedUploadDirs = allowedUploadDirs || [];
     this.isScheduled = Boolean(isScheduled);
-    this.maxSteps = maxSteps != null ? maxSteps : (this.isScheduled ? 30 : null);
-    this.maxDurationMs = maxDurationMs != null ? maxDurationMs : (this.isScheduled ? 300000 : null);
+    this.maxSteps = maxSteps != null ? maxSteps : (this.isScheduled ? 30 : 50);
+    this.maxDurationMs = maxDurationMs != null ? maxDurationMs : (this.isScheduled ? 300000 : 900000);
     this.maxConsecutiveFailures = maxConsecutiveFailures != null ? maxConsecutiveFailures : 3;
+    this.maxUnchangedSteps = maxUnchangedSteps != null ? maxUnchangedSteps : 6;
+    this.maxTokens = maxTokens != null ? maxTokens : null;
 
     this.isRunning = false;
     this.isStopped = false;
@@ -188,7 +192,10 @@ export class AgentLoop {
     this.repeatState = null;
     this.snapshotFailures = 0;
     this.consecutiveFailures = { key: '', count: 0 };
+    this.consecutiveUnchangedSignatures = 0;
+    this.lastSignature = '';
     this.lastResults = [];
+    this.totalTokens = 0;
   }
 
   async ensureAgentTabGroup(tabId) {
@@ -225,6 +232,16 @@ export class AgentLoop {
     this.isRunning = false;
     this.abortController?.abort();
   }
+  formatProgressSummary() {
+    const successSteps = this.history.filter((h) => h.status === 'success');
+    const lastSuccess = successSteps[successSteps.length - 1];
+    if (successSteps.length > 0) {
+      const lastNote = lastSuccess?.reason ? ` (마지막 작업: ${clipSnippet(lastSuccess.reason, 60)})` : '';
+      return `${successSteps.length}개 액션을 완료했습니다${lastNote}. `;
+    }
+    return '';
+  }
+
 
   async ensureDebugger(tabId) {
     if (typeof this.cdpController.beginSession === 'function') {
@@ -267,15 +284,23 @@ export class AgentLoop {
     maxSteps,
     maxDurationMs,
     maxConsecutiveFailures,
+    maxUnchangedSteps,
+    maxTokens,
   }) {
     if (isScheduled !== undefined) {
       this.isScheduled = Boolean(isScheduled);
-      if (maxSteps === undefined && this.isScheduled) this.maxSteps = 30;
-      if (maxDurationMs === undefined && this.isScheduled) this.maxDurationMs = 300000;
+      if (maxSteps === undefined && (this.maxSteps === null || this.maxSteps === 30 || this.maxSteps === 50)) {
+        this.maxSteps = this.isScheduled ? 30 : 50;
+      }
+      if (maxDurationMs === undefined && (this.maxDurationMs === null || this.maxDurationMs === 300000 || this.maxDurationMs === 900000)) {
+        this.maxDurationMs = this.isScheduled ? 300000 : 900000;
+      }
     }
-    if (maxSteps !== undefined) this.maxSteps = maxSteps;
-    if (maxDurationMs !== undefined) this.maxDurationMs = maxDurationMs;
+    if (maxSteps !== undefined) this.maxSteps = maxSteps != null ? maxSteps : (this.isScheduled ? 30 : 50);
+    if (maxDurationMs !== undefined) this.maxDurationMs = maxDurationMs != null ? maxDurationMs : (this.isScheduled ? 300000 : 900000);
     if (maxConsecutiveFailures !== undefined) this.maxConsecutiveFailures = maxConsecutiveFailures;
+    if (maxUnchangedSteps !== undefined) this.maxUnchangedSteps = maxUnchangedSteps != null ? maxUnchangedSteps : 6;
+    if (maxTokens !== undefined) this.maxTokens = maxTokens;
     this.goal = goal;
     this.targetTabId = targetTabId;
     this.bridgeClient = bridgeClient;
@@ -294,7 +319,10 @@ export class AgentLoop {
     this.repeatState = null;
     this.snapshotFailures = 0;
     this.consecutiveFailures = { key: '', count: 0 };
+    this.consecutiveUnchangedSignatures = 0;
+    this.lastSignature = '';
     this.lastResults = [];
+    this.totalTokens = 0;
     this.lastElements = [];
     await this.rememberOpenTabs();
 
@@ -307,7 +335,7 @@ export class AgentLoop {
         if (this.maxSteps && this.currentStep >= this.maxSteps) {
           const reason = this.isScheduled
             ? `예약 실행 최대 스텝(${this.maxSteps})에 도달하여 작업을 중단했습니다.`
-            : `최대 스텝(${this.maxSteps})에 도달하여 작업을 중단했습니다.`;
+            : `최대 스텝(${this.maxSteps})에 도달했습니다. ${this.formatProgressSummary()}이어서 할까요?`;
           this.onStepLog({
             step: this.currentStep,
             url: '',
@@ -324,7 +352,7 @@ export class AgentLoop {
         if (this.maxDurationMs && (Date.now() - startTime) >= this.maxDurationMs) {
           const reason = this.isScheduled
             ? `예약 실행 최대 제한 시간(${Math.round(this.maxDurationMs / 1000)}초)에 도달하여 작업을 중단했습니다.`
-            : `최대 실행 시간을 초과하여 작업을 중단했습니다.`;
+            : `최대 실행 시간을 초과했습니다. ${this.formatProgressSummary()}이어서 할까요?`;
           this.onStepLog({
             step: this.currentStep,
             url: '',
@@ -377,6 +405,30 @@ export class AgentLoop {
         }
 
         const signature = pageSignature(snapshot);
+        if (this.lastSignature && signature === this.lastSignature) {
+          this.consecutiveUnchangedSignatures += 1;
+        } else {
+          this.consecutiveUnchangedSignatures = 0;
+          this.lastSignature = signature;
+        }
+
+        if (this.maxUnchangedSteps && this.consecutiveUnchangedSignatures >= this.maxUnchangedSteps) {
+          const reason = this.isScheduled
+            ? `페이지 변화 없는 상태가 ${this.consecutiveUnchangedSignatures}스텝 연속 지속되어 작업을 중단했습니다.`
+            : `페이지 변화 없는 상태가 ${this.consecutiveUnchangedSignatures}스텝 연속 지속되었습니다. ${this.formatProgressSummary()}이어서 할까요?`;
+          this.onStepLog({
+            step: this.currentStep,
+            url: snapshot.url,
+            action: 'stall',
+            reason,
+            badge: 'blocked',
+            status: '진전 없음',
+          });
+          this.onStatusChange({ status: 'error', text: reason });
+          this.stop();
+          return { success: false, reason };
+        }
+
         this.lastElements = snapshot.interactiveElements || [];
         const repeat = nextRepeatState(this.repeatState, signature);
         this.repeatState = {
@@ -448,6 +500,27 @@ export class AgentLoop {
           });
           this.stop();
           return { success: false, reason: bridgeResponse.error };
+        }
+
+        const tokens = Number(bridgeResponse?.usage?.totalTokens || bridgeResponse?.usage?.total_tokens || bridgeResponse?.tokens || 0);
+        if (tokens > 0) {
+          this.totalTokens += tokens;
+        }
+        if (this.maxTokens && this.totalTokens >= this.maxTokens) {
+          const reason = this.isScheduled
+            ? `예약 실행 토큰 예산(${this.maxTokens})에 도달하여 작업을 중단했습니다.`
+            : `토큰 예산(${this.maxTokens})에 도달했습니다. ${this.formatProgressSummary()}이어서 할까요?`;
+          this.onStepLog({
+            step: this.currentStep,
+            url: snapshot.url,
+            action: 'budget',
+            reason,
+            badge: 'blocked',
+            status: '토큰 초과',
+          });
+          this.onStatusChange({ status: 'error', text: reason });
+          this.stop();
+          return { success: false, reason };
         }
 
         const action = bridgeResponse.action;

@@ -5665,16 +5665,104 @@ async function testLoopFailureCapAndScheduledCaps() {
   assert.strictEqual(schedLoop.isScheduled, true);
   assert.strictEqual(schedLoop.maxSteps, 30);
   assert.strictEqual(schedLoop.maxDurationMs, 300000);
+  assert.strictEqual(schedLoop.maxUnchangedSteps, 6);
 
   const manualLoop = new AgentLoop({
     cdpController: {},
     isScheduled: false,
   });
   assert.strictEqual(manualLoop.isScheduled, false);
-  assert.strictEqual(manualLoop.maxSteps, null);
-  assert.strictEqual(manualLoop.maxDurationMs, null);
-
+  assert.strictEqual(manualLoop.maxSteps, 50);
+  assert.strictEqual(manualLoop.maxDurationMs, 900000);
+  assert.strictEqual(manualLoop.maxUnchangedSteps, 6);
   console.log('✓ Consecutive failure abortion and scheduled limits verified.');
+}
+
+async function testUnchangingRepetitionAndInteractiveCaps() {
+  console.log('\n[TEST] AgentLoop interactive caps and unchanging repetition abortion...');
+  const previousChrome = globalThis.chrome;
+  try {
+    const tab = { id: 201, url: 'https://example.com/stuck' };
+    globalThis.chrome = {
+      tabs: {
+        get: async () => tab,
+        query: async () => [tab],
+      },
+    };
+
+    const cdp = {
+      async takeSnapshot() {
+        return {
+          url: tab.url,
+          visibleText: 'Static Page Content',
+          interactiveElements: [{ ref: 1, tag: 'button', text: 'Search' }],
+        };
+      },
+      async scroll() { return { ok: true }; },
+      async click() { return { ok: true }; },
+      hasBlockingDialog() { return false; },
+    };
+
+    let scrollTurns = 0;
+    const bridgeScroll = {
+      async queryAction() {
+        scrollTurns++;
+        return {
+          success: true,
+          action: { action: 'scroll', direction: 'down', amount: 100, reason: `Scroll ${scrollTurns}` },
+        };
+      },
+    };
+
+    const loop = new AgentLoop({
+      cdpController: cdp,
+      isScheduled: false,
+      maxUnchangedSteps: 6,
+    });
+
+    const res = await loop.start({
+      goal: '무변화 스크롤 반복 테스트',
+      targetTabId: 201,
+      bridgeClient: bridgeScroll,
+    });
+
+    assert.strictEqual(res.success, false);
+    assert.ok(res.reason.includes('6스텝 연속'));
+    assert.ok(res.reason.includes('이어서 할까요?'));
+    assert.strictEqual(scrollTurns, 6);
+
+    let stepTurns = 0;
+    const bridgeSteps = {
+      async queryAction() {
+        stepTurns++;
+        return {
+          success: true,
+          action: { action: 'click', ref: 1, reason: `Click ${stepTurns}` },
+        };
+      },
+    };
+
+    const stepLoop = new AgentLoop({
+      cdpController: cdp,
+      isScheduled: false,
+      maxSteps: 3,
+      maxUnchangedSteps: 10,
+    });
+
+    const stepRes = await stepLoop.start({
+      goal: '대화형 스텝 제한 테스트',
+      targetTabId: 201,
+      bridgeClient: bridgeSteps,
+    });
+
+    assert.strictEqual(stepRes.success, false);
+    assert.ok(stepRes.reason.includes('최대 스텝(3)'));
+    assert.ok(stepRes.reason.includes('이어서 할까요?'));
+    assert.strictEqual(stepTurns, 3);
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+  console.log('✓ Interactive caps and unchanging repetition termination verified.');
 }
 
 async function testAgentLoopBatchExecution() {
@@ -6503,6 +6591,7 @@ async function runAll() {
   await testUploadPathRestrictionAndUntrustedObservationBoundary();
   testPickDefaultModelUnit();
   await testLoopFailureCapAndScheduledCaps();
+  await testUnchangingRepetitionAndInteractiveCaps();
   await testAgentLoopBatchExecution();
   testNormalizeUrlUnit();
   await testAgentLoopNavigateNormalize();
