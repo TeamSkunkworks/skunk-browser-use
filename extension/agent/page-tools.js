@@ -1,3 +1,4 @@
+import { ignoreError } from './ignore-error.js';
 /**
  * Pure helpers for reading long pages and describing search or site-tool results.
  * The cursor is "<offset>.<digest>". The digest covers the text already delivered,
@@ -128,10 +129,7 @@ export function formatSearchDetail(result) {
 export function formatToolsDetail(result) {
   const lines = [`api=${result?.api || 'modelContext'}`];
   for (const tool of result?.tools || []) {
-    let schema = '';
-    try {
-      schema = tool.inputSchema ? ` schema=${JSON.stringify(tool.inputSchema).slice(0, 300)}` : '';
-    } catch (_) {}
+    const schema = ignoreError(() => (tool.inputSchema ? ` schema=${JSON.stringify(tool.inputSchema).slice(0, 300)}` : ''), '');
     lines.push(`tool ${tool.name}: ${tool.description || ''}${schema}`);
   }
   return lines.join('\n');

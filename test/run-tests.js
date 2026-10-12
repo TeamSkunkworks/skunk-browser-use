@@ -10,13 +10,14 @@ import WebSocket from 'ws';
 import http from 'http';
 import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession } from '../bridge/server.js';
 import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, cachedAvailableModels, extractAndValidateAction, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree } from '../bridge/agy-client.js';
-import { buildFocusAndSelectScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits } from '../extension/agent/cdp-controller.js';
+import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
+import { buildFocusAndSelectScript, buildSettleScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
 import { maskSensitiveText, getSnapshotScript, formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
 import { clampInt, sliceRead, textDigest, formatSearchDetail, formatToolsDetail } from '../extension/agent/page-tools.js';
-import { SchedulerManager } from '../extension/agent/scheduler.js';
+import { SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
 import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature } from '../extension/agent/agent-loop.js';
 import { pageChangeKey, controlKey, hashText } from '../extension/agent/page-fingerprint.js';
 import { createStepMetric, applyBridgeMetrics, summarizeRunMetrics, formatTokenCount, formatSeconds, describeTokenSuffix, formatDuration, metricsTableRows, METRICS_COLUMNS } from '../extension/agent/run-metrics.js';
@@ -6486,6 +6487,114 @@ async function testBridgeQueryFailureAndReviveLogging() {
 }
 
 
+function isolatedShortcutStorage() {
+  const store = {};
+  return {
+    async get(keys) {
+      const res = {};
+      for (const key of [].concat(keys)) {
+        if (key in store) res[key] = structuredClone(store[key]);
+      }
+      return res;
+    },
+    async set(items) {
+      for (const [key, value] of Object.entries(items)) store[key] = structuredClone(value);
+    },
+    async remove(keys) {
+      for (const key of [].concat(keys)) delete store[key];
+    },
+  };
+}
+
+async function testTokenBudgetStoredAndPassedToScheduledRun() {
+  console.log('\n[TEST] Token budget is stored on a shortcut and passed to the scheduled run...');
+  assert.strictEqual(positiveTokenBudget(null), null);
+  assert.strictEqual(positiveTokenBudget(''), null);
+  assert.strictEqual(positiveTokenBudget(0), null);
+  assert.strictEqual(positiveTokenBudget(-5), null);
+  assert.strictEqual(positiveTokenBudget('12000'), 12000);
+  assert.strictEqual(positiveTokenBudget(12000.9), 12000);
+
+  const previousChrome = globalThis.chrome;
+  globalThis.chrome = { storage: { local: isolatedShortcutStorage() } };
+  try {
+    const scheduler = new SchedulerManager();
+    const savedAt = new Date(2026, 9, 8, 8, 0, 0);
+    await scheduler.saveShortcut({
+      id: 'sc_budget',
+      command: '/budget',
+      title: 'Budget',
+      prompt: 'Check the total',
+      maxTokens: 12000.9,
+      schedule: { enabled: true, type: 'daily', time: '09:00' },
+    }, savedAt);
+
+    const saved = await scheduler.getShortcuts();
+    assert.strictEqual(saved[0].maxTokens, 12000);
+
+    await scheduler.saveShortcut({
+      id: 'sc_budget',
+      command: '/budget',
+      prompt: 'Check the total again',
+      schedule: { enabled: true, type: 'daily', time: '09:00' },
+    }, savedAt);
+    const kept = await scheduler.getShortcuts();
+    assert.strictEqual(kept[0].prompt, 'Check the total again');
+    assert.strictEqual(kept[0].maxTokens, 12000);
+
+    await scheduler.saveShortcut({
+      id: 'sc_budget',
+      command: '/budget',
+      prompt: 'Check the total again',
+      maxTokens: null,
+      schedule: { enabled: true, type: 'daily', time: '09:00' },
+    }, savedAt);
+    const cleared = await scheduler.getShortcuts();
+    assert.strictEqual(Object.hasOwn(cleared[0], 'maxTokens'), false);
+
+    await scheduler.saveShortcut({
+      id: 'sc_zero',
+      command: '/zero',
+      prompt: 'No cap',
+      maxTokens: 0,
+      schedule: { enabled: false },
+    }, savedAt);
+    const zero = (await scheduler.getShortcuts()).find((item) => item.id === 'sc_zero');
+    assert.strictEqual(Object.hasOwn(zero, 'maxTokens'), false);
+
+    const calls = [];
+    const runner = createScheduledRunner({
+      submit: async (prompt, opts) => {
+        calls.push({
+          prompt,
+          isScheduled: opts.isScheduled,
+          maxTokens: opts.maxTokens,
+          hasMaxTokens: Object.hasOwn(opts, 'maxTokens'),
+        });
+        opts.onStarted();
+      },
+    });
+    const runShortcut = (shortcut) => new Promise((resolve) => {
+      runner.run(shortcut, resolve);
+    });
+
+    assert.deepStrictEqual(await runShortcut({ id: 'budgeted', prompt: 'Check', maxTokens: '12000' }), { accepted: true });
+    assert.deepStrictEqual(calls[0], {
+      prompt: 'Check',
+      isScheduled: true,
+      maxTokens: 12000,
+      hasMaxTokens: true,
+    });
+
+    assert.deepStrictEqual(await runShortcut({ id: 'open', prompt: 'Open', maxTokens: 0 }), { accepted: true });
+    assert.strictEqual(calls[1].hasMaxTokens, false);
+    assert.strictEqual(calls[1].isScheduled, true);
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+  console.log('✓ Shortcut token budget is stored, cleared, and passed only when positive.');
+}
+
 async function testScheduledRunStartsBeforeMark() {
   console.log('\n[TEST] Scheduled run marks executed only after execution starts...');
   const store = {};
@@ -9090,6 +9199,60 @@ async function testSettleSkipsLongLivedRequestsAndAdaptsTimeout() {
   console.log('✓ waitForSettle skips long-lived requests, waits for action requests, and adapts its cap.');
 }
 
+async function testIgnoreErrorHelpersAndInjectedScriptScope() {
+  console.log('\n[TEST] ignoreError helpers and injected scripts define every helper they call...');
+  assert.strictEqual(ignoreError(() => 7, 'fallback'), 7);
+  assert.strictEqual(ignoreError(() => { throw new Error('boom'); }, 'fallback'), 'fallback');
+  assert.strictEqual(ignoreError(() => { throw new Error('boom'); }), undefined);
+  assert.strictEqual(await ignoreErrorAsync(() => Promise.resolve(3), 'fallback'), 3);
+  assert.strictEqual(await ignoreErrorAsync(async () => { throw new Error('boom'); }, 'fallback'), 'fallback');
+  assert.strictEqual(await ignoreErrorAsync(() => { throw new Error('sync boom'); }, 'fallback'), 'fallback');
+  assert.strictEqual(await ignoreErrorAsync(Promise.reject(new Error('boom')), 'fallback'), 'fallback');
+  assert.strictEqual(await ignoreErrorAsync(Promise.resolve(5), 'fallback'), 5);
+
+  const injected = new Function(`${ignoreErrorSource()}; return ignoreError;`)();
+  assert.strictEqual(injected(() => 'ok', 'fallback'), 'ok');
+  assert.strictEqual(injected(() => { throw new Error('boom'); }, 'fallback'), 'fallback');
+
+  const scripts = {
+    focusAndSelect: buildFocusAndSelectScript(1),
+    hover: buildHoverScript(1),
+    smartScroll: buildSmartScrollScript(0, 300),
+    resolveAndClick: buildResolveAndClickScript(4),
+    formInput: buildFormInputScript(2, 'red', 'Red', true),
+    find: buildFindScript('price'),
+    readText: buildReadTextScript(1),
+    waitProbe: buildWaitProbeScript({ ref: 1, text: 'x', state: 'visible' }),
+    fileInput: buildFileInputScript(1),
+    findSearch: buildFindSearchScript(),
+    siteToolList: buildSiteToolScript('list', '', {}),
+    siteToolCall: buildSiteToolScript('call', 'tool', {}),
+    page: buildPageScript('return document.title'),
+    readValue: buildReadValueScript(1),
+    scrollRef: buildScrollRefScript(3, 0, 240),
+    settle: buildSettleScript(40, 400),
+  };
+  for (const [name, script] of Object.entries(scripts)) {
+    if (!script.includes('ignoreError(')) continue;
+    assert.ok(script.includes('function ignoreError('), `${name} script calls ignoreError without defining it`);
+  }
+
+  let disconnected = 0;
+  class FakeObserver {
+    observe() {}
+    disconnect() { disconnected += 1; }
+  }
+  const settled = new Function('document', 'window', 'MutationObserver', `return ${buildSettleScript(10, 200)}`)(
+    { documentElement: {}, body: {} },
+    { innerHeight: 800, innerWidth: 1200 },
+    FakeObserver,
+  );
+  const outcome = await Promise.race([settled, new Promise((resolve) => setTimeout(() => resolve('hung'), 1000))]);
+  assert.strictEqual(outcome, 'quiet');
+  assert.strictEqual(disconnected, 1);
+  console.log('✓ ignoreError helpers behave and injected scripts define ignoreError.');
+}
+
 async function runAll() {
   ensureMockAgy();
   console.log('========================================================');
@@ -9175,6 +9338,7 @@ async function runAll() {
   testBatchActionNormalization();
   testRunMetricsFormatting();
   await testAgentLoopCollectsStepMetrics();
+  await testTokenBudgetStoredAndPassedToScheduledRun();
   await testScheduledRunStartsBeforeMark();
   await testScheduledRunRefusalDoesNotAdvanceLastRunKey();
   await testScheduledRunOnlyExecutedOnceWithMultiplePanels();
@@ -9194,6 +9358,7 @@ async function runAll() {
   testNormalizeUrlUnit();
   await testAgentLoopNavigateNormalize();
   await testSettleSkipsLongLivedRequestsAndAdaptsTimeout();
+  await testIgnoreErrorHelpersAndInjectedScriptScope();
 
   testExtractWsToken();
   testIsAllowedExtensionOrigin();

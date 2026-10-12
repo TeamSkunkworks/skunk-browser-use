@@ -5,6 +5,7 @@
  */
 
 import { isUploadPathAllowed } from './cdp-controller.js';
+import { ignoreErrorAsync } from './ignore-error.js';
 import { pageSignature } from './page-fingerprint.js';
 import { clipSnippet } from './page-tools.js';
 import { applyBridgeMetrics, createStepMetric, summarizeRunMetrics } from './run-metrics.js';
@@ -273,9 +274,7 @@ export class AgentLoop {
     const token = this.debuggerToken;
     this.debuggerToken = null;
     if (typeof this.cdpController.endSession === 'function') {
-      try {
-        await this.cdpController.endSession(token);
-      } catch (_) {}
+      await ignoreErrorAsync(() => this.cdpController.endSession(token));
     }
   }
 
@@ -590,22 +589,6 @@ export class AgentLoop {
         if (tokens > 0) {
           this.totalTokens += tokens;
         }
-        if (this.maxTokens && this.totalTokens >= this.maxTokens) {
-          const reason = this.isScheduled
-            ? `예약 실행 토큰 예산(${this.maxTokens})에 도달하여 작업을 중단했습니다.`
-            : `토큰 예산(${this.maxTokens})에 도달했습니다. ${this.formatProgressSummary()}이어서 할까요?`;
-          this.onStepLog({
-            step: this.currentStep,
-            url: snapshot.url,
-            action: 'budget',
-            reason,
-            badge: 'blocked',
-            status: '토큰 초과',
-          });
-          this.onStatusChange({ status: 'error', text: reason });
-          this.stop();
-          return { success: false, reason };
-        }
 
         const action = bridgeResponse.action;
         const actionType = action.action?.toLowerCase();
@@ -629,6 +612,23 @@ export class AgentLoop {
           this.onStatusChange({ status: 'done', text: '목표 달성 완료' });
           this.stop();
           return { success: true, message: finalAnswer };
+        }
+
+        if (this.maxTokens > 0 && this.totalTokens >= this.maxTokens) {
+          const reason = this.isScheduled
+            ? `예약 실행 토큰 예산(${this.maxTokens})에 도달하여 작업을 중단했습니다.`
+            : `토큰 예산(${this.maxTokens})에 도달했습니다. ${this.formatProgressSummary()}이어서 할까요?`;
+          this.onStepLog({
+            step: this.currentStep,
+            url: snapshot.url,
+            action: 'budget',
+            reason,
+            badge: 'blocked',
+            status: '토큰 초과',
+          });
+          this.onStatusChange({ status: 'error', text: reason });
+          this.stop();
+          return { success: false, reason };
         }
 
         let targetElement = null;
@@ -761,10 +761,8 @@ export class AgentLoop {
         } else {
           let currentUrl = null;
           if (typeof chrome !== 'undefined' && chrome.tabs?.get && this.targetTabId) {
-            try {
-              const tab = await chrome.tabs.get(this.targetTabId);
-              currentUrl = tab?.url || null;
-            } catch (_) {}
+            const tab = await ignoreErrorAsync(() => chrome.tabs.get(this.targetTabId), null);
+            currentUrl = tab?.url || null;
           }
           if (currentUrl && !urlsEqualIgnoreHash(snapshot?.url, currentUrl)) {
             interruption = 'page navigated';
@@ -875,9 +873,7 @@ export class AgentLoop {
     const skipSettle = actionType === 'hover' || actionType === 'scroll' || actionType === 'list_tabs' || actionType === 'snapshot' || actionType === 'read_console' || actionType === 'read_network' || actionType === 'read' || actionType === 'wait' || actionType === 'find_search' || actionType === 'list_tools' || actionType === 'close_tab' || (actionType === 'press_key' && (key === 'escape' || key === 'esc'));
     await this.timeAction('settleMs', async () => {
       if (!skipSettle && typeof this.cdpController.waitForSettle === 'function') {
-        try {
-          await this.cdpController.waitForSettle(this.targetTabId, { since: this.actionStartedAt });
-        } catch (_) {}
+        await ignoreErrorAsync(() => this.cdpController.waitForSettle(this.targetTabId, { since: this.actionStartedAt }));
       }
       if (actionType !== 'list_tabs') await this.maybeFollowOpenedTab(snapshotBefore);
     });
@@ -886,12 +882,10 @@ export class AgentLoop {
   async rememberOpenTabs() {
     this.followedTabIds = new Set();
     if (typeof chrome === 'undefined' || !chrome.tabs?.query) return;
-    try {
-      const tabs = await chrome.tabs.query({ currentWindow: true });
-      for (const tab of tabs) {
-        if (tab.openerTabId === this.targetTabId) this.followedTabIds.add(tab.id);
-      }
-    } catch (_) {}
+    const tabs = await ignoreErrorAsync(() => chrome.tabs.query({ currentWindow: true }), []);
+    for (const tab of tabs) {
+      if (tab.openerTabId === this.targetTabId) this.followedTabIds.add(tab.id);
+    }
   }
 
   async maybeFollowOpenedTab(snapshotBefore) {
