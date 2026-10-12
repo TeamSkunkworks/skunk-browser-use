@@ -138,22 +138,39 @@ export function spawnAgy(agyPath, args, options = {}) {
   });
 }
 
+const TASKKILL_TIMEOUT_MS = 5000;
+const AGY_STATUS_TIMEOUT_MS = 7000;
+
+function isValidPid(pid) {
+  return Number.isInteger(pid) && pid > 0;
+}
+
+function hasExited(proc) {
+  return typeof proc === 'object' && (proc.exitCode != null || proc.signalCode != null);
+}
+
+function taskkillPath() {
+  const systemRoot = process.env.SystemRoot || process.env.windir || 'C:\\Windows';
+  return path.join(systemRoot, 'System32', 'taskkill.exe');
+}
+
 export function killProcessTree(proc, signal) {
   if (!proc) return;
   const pid = typeof proc === 'number' ? proc : proc.pid;
-  if (process.platform === 'win32' && pid && typeof pid === 'number' && Number.isInteger(pid) && pid > 0) {
+  if (process.platform === 'win32' && isValidPid(pid) && !hasExited(proc)) {
     try {
-      spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], {
+      spawnSync(taskkillPath(), ['/pid', String(pid), '/T', '/F'], {
         windowsHide: true,
         stdio: 'ignore',
+        timeout: TASKKILL_TIMEOUT_MS,
       });
     } catch (_) {}
   }
-  if (typeof proc?.kill === 'function') {
+  if (typeof proc.kill === 'function') {
     try {
       proc.kill(signal);
     } catch (_) {}
-  } else if (pid && typeof pid === 'number' && Number.isInteger(pid) && pid > 0) {
+  } else if (isValidPid(pid)) {
     try {
       process.kill(pid, signal || 'SIGTERM');
     } catch (_) {}
@@ -272,7 +289,7 @@ export async function getAgyStatus({ force = false, now = Date.now } = {}) {
 /**
  * Checks whether agy CLI is installed and logged in.
  */
-export async function checkAgyStatus() {
+export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS } = {}) {
   const agyPath = findAgyPath();
 
   return new Promise((resolve) => {
@@ -298,7 +315,7 @@ export async function checkAgyStatus() {
         loggedIn: false,
         error: 'agy 상태 확인 시간 초과 (로그인 상태를 확인하세요)',
       });
-    }, 7000);
+    }, timeoutMs);
 
     child.stdout.on('data', (d) => { output += d.toString(); });
     child.stderr.on('data', (d) => { errorOutput += d.toString(); });

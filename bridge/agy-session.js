@@ -10,14 +10,12 @@ import {
   buildSessionPreamble,
   cachedAvailableModels,
   findAgyPath,
+  killProcessTree,
   parseStreamLine,
   reasoningFromStreamEvent,
   resolveModelAndEffort,
   spawnAgy,
-  killProcessTree,
 } from './agy-client.js';
-
-export { killProcessTree };
 import { devLog } from './dev-log.js';
 
 const STDERR_LIMIT = 4096;
