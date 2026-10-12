@@ -1,5 +1,6 @@
 import assert from 'assert';
-import { AgentLoop, describeRunResult } from '../extension/agent/agent-loop.js';
+import { buildObservation } from '../bridge/agy-client.js';
+import { AgentLoop, describeRunResult, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from '../extension/agent/agent-loop.js';
 
 // Mock CDP Controller to track attach/detach lifecycle and actions
 class MockCdpController {
@@ -1023,6 +1024,189 @@ async function runE2ETests() {
   assert.ok(String(res26.reason).includes('이어서 할까요?'));
   assert.strictEqual(loop26.isRunning, false);
   console.log('✓ Scenario 26 passed: Interactive run maxSteps cap enforced');
+
+  console.log('[Scenario 29] A restricted page is a step failure the model can leave');
+  setupMockChrome([{ id: 258, url: 'chrome://settings', title: 'Settings' }]);
+  chrome.tabs.goBack = async (id) => {
+    const current = await chrome.tabs.get(id);
+    current.url = 'https://example.com/returned';
+    current.title = 'Returned';
+  };
+  const cdp29 = new MockCdpController();
+  cdp29.beginSession = async (tabId) => {
+    const current = await chrome.tabs.get(tabId);
+    if (/^chrome:/i.test(current.url || '')) throw new Error('Cannot access a chrome:// URL');
+    cdp29.attachedCount += 1;
+    cdp29.session = true;
+    cdp29.sessionTabId = tabId;
+  };
+  const bridge29 = new MockBridgeClient([
+    { action: 'history', go: 'back', reason: 'Leave the restricted page' },
+    { action: 'done', message: '돌아왔습니다' },
+  ]);
+  const logs29 = [];
+  const loop29 = new AgentLoop({
+    cdpController: cdp29,
+    onStepLog: (entry) => logs29.push(entry),
+  });
+  const res29 = await loop29.start({
+    goal: '설정에서 빠져 나와',
+    targetTabId: 258,
+    bridgeClient: bridge29,
+  });
+  assert.strictEqual(res29.success, true);
+  assert.strictEqual(res29.message, '돌아왔습니다');
+  assert.strictEqual(bridge29.queries.length, 2);
+  assert.strictEqual(bridge29.queries[0].url, 'chrome://settings');
+  assert.deepStrictEqual(bridge29.queries[0].interactiveElements, []);
+  assert.match(bridge29.queries[0].controlNote, /history \{ go: "back" \}[\s\S]*switch_tab[\s\S]*list_tabs/);
+  assert.ok(bridge29.queries[0].history.some((row) => row.status === 'failed' && String(row.reason).includes(PAGE_UNCONTROLLABLE)));
+  assert.strictEqual(bridge29.queries[1].controlNote, '');
+  const observation29 = buildObservation(bridge29.queries[0]);
+  const fence29 = observation29.indexOf('--- END UNTRUSTED PAGE CONTENT ---');
+  assert.ok(observation29.indexOf(bridge29.queries[0].controlNote) > fence29);
+  assert.ok(!observation29.includes('Cannot access a chrome:// URL'));
+  assert.ok(logs29.every((entry) => !String(entry.reason).includes('Cannot access')));
+  assert.ok(!String(res29.reason || '').includes('Cannot access'));
+  console.log('✓ Scenario 29 passed: Restricted pages stay inside the run');
+
+  console.log('[Scenario 30] Repeated debugger denial stops with the Korean page message');
+  setupMockChrome([{ id: 259, url: 'chrome://settings', title: 'Settings' }]);
+  const cdp30 = new MockCdpController();
+  cdp30.beginSession = async () => {
+    throw new Error('Cannot access a chrome:// URL');
+  };
+  const bridge30 = new MockBridgeClient([
+    { action: 'list_tabs', reason: 'Look for another tab' },
+    { action: 'switch_tab', tabId: 1, reason: 'Try another tab' },
+    { action: 'done', message: 'should not finish' },
+  ]);
+  const logs30 = [];
+  const loop30 = new AgentLoop({
+    cdpController: cdp30,
+    maxConsecutiveFailures: 3,
+    onStepLog: (entry) => logs30.push(entry),
+  });
+  const res30 = await loop30.start({
+    goal: '설정을 읽어',
+    targetTabId: 259,
+    bridgeClient: bridge30,
+  });
+  assert.strictEqual(res30.success, false);
+  assert.strictEqual(res30.reason, PAGE_UNCONTROLLABLE);
+  assert.strictEqual(bridge30.queries.length, 2);
+  assert.ok(bridge30.queries.every((query) => query.controlNote.includes('switch_tab') && query.controlNote.includes('list_tabs')));
+  assert.strictEqual(loop30.history.filter((row) => row.action === 'snapshot' && row.status === 'failed').length, 3);
+  assert.ok(logs30.some((entry) => entry.status === '실패로 종료' && entry.reason === PAGE_UNCONTROLLABLE));
+  assert.ok(logs30.every((entry) => !String(entry.reason).includes('Cannot access')));
+
+  const capped = new AgentLoop({
+    cdpController: cdp30,
+    maxConsecutiveFailures: 1,
+  });
+  const cappedBridge = new MockBridgeClient([{ action: 'done', message: 'should not run' }]);
+  const cappedResult = await capped.start({
+    goal: '바로 종료',
+    targetTabId: 259,
+    bridgeClient: cappedBridge,
+  });
+  assert.strictEqual(cappedResult.success, false);
+  assert.strictEqual(cappedResult.reason, PAGE_UNCONTROLLABLE);
+  assert.strictEqual(cappedBridge.queries.length, 0);
+
+  const unlimited = new AgentLoop({
+    cdpController: cdp30,
+    maxConsecutiveFailures: 0,
+    maxSteps: 2,
+  });
+  const unlimitedBridge = new MockBridgeClient([
+    { action: 'list_tabs', reason: 'Still looking' },
+    { action: 'done', message: '상한을 끄면 계속한다' },
+  ]);
+  const unlimitedResult = await unlimited.start({
+    goal: '상한 없음',
+    targetTabId: 259,
+    bridgeClient: unlimitedBridge,
+  });
+  assert.strictEqual(unlimitedResult.success, true);
+  assert.strictEqual(unlimitedBridge.queries.length, 2);
+  console.log('✓ Scenario 30 passed: Repeated denial uses maxConsecutiveFailures');
+
+  console.log('[Scenario 31] Snapshot failures ask the model and hide the raw exception');
+  setupMockChrome([{ id: 260, url: 'https://example.com/item', title: 'Item' }]);
+  const rawSnapshotError = 'RAW_SNAPSHOT_BOOM_258';
+  const cdp31 = new MockCdpController();
+  let snapshotTries = 0;
+  cdp31.takeSnapshot = async () => {
+    snapshotTries += 1;
+    if (snapshotTries === 1) throw new Error(rawSnapshotError);
+    return {
+      url: 'https://example.com/item',
+      title: 'Item',
+      visibleText: 'hello',
+      interactiveElements: [{ ref: 1, tag: 'button', text: 'Next' }],
+    };
+  };
+  const bridge31 = new MockBridgeClient([
+    { action: 'list_tabs', reason: 'Snapshot failed once' },
+    { action: 'done', message: '다시 읽었습니다' },
+  ]);
+  const logs31 = [];
+  const loop31 = new AgentLoop({
+    cdpController: cdp31,
+    onStepLog: (entry) => logs31.push(entry),
+  });
+  const res31 = await loop31.start({
+    goal: '페이지를 읽어',
+    targetTabId: 260,
+    bridgeClient: bridge31,
+  });
+  assert.strictEqual(res31.success, true);
+  assert.strictEqual(bridge31.queries.length, 2);
+  assert.match(bridge31.queries[0].controlNote, /could not be read/);
+  assert.ok(bridge31.queries[0].history.some((row) => String(row.reason).includes(PAGE_UNREADABLE)));
+  assert.ok(!JSON.stringify(bridge31.queries[0]).includes(rawSnapshotError));
+  assert.ok(logs31.every((entry) => !String(entry.reason).includes(rawSnapshotError)));
+
+  const cdp32 = new MockCdpController();
+  cdp32.takeSnapshot = async () => {
+    throw new Error(rawSnapshotError);
+  };
+  const bridge32 = new MockBridgeClient([
+    { action: 'list_tabs', reason: 'retry 1' },
+    { action: 'list_tabs', reason: 'retry 2' },
+    { action: 'done', message: 'should not finish' },
+  ]);
+  const logs32 = [];
+  const loop32 = new AgentLoop({
+    cdpController: cdp32,
+    maxConsecutiveFailures: 3,
+    onStepLog: (entry) => logs32.push(entry),
+  });
+  const res32 = await loop32.start({
+    goal: '계속 실패하는 스냅샷',
+    targetTabId: 260,
+    bridgeClient: bridge32,
+  });
+  assert.strictEqual(res32.success, false);
+  assert.match(res32.reason, new RegExp(`3회 반복되어 작업을 종료합니다: ${PAGE_UNREADABLE}`));
+  assert.ok(!res32.reason.includes(rawSnapshotError));
+  assert.strictEqual(bridge32.queries.length, 2);
+  assert.ok(logs32.every((entry) => !String(entry.reason).includes(rawSnapshotError)));
+
+  const missing = new MockCdpController();
+  missing.beginSession = async () => {
+    throw new Error('No tab with id 260');
+  };
+  await assert.rejects(
+    new AgentLoop({ cdpController: missing }).start({
+      goal: '없는 탭',
+      targetTabId: 260,
+      bridgeClient: new MockBridgeClient([{ action: 'done', message: 'nope' }]),
+    }),
+    /스냅샷 캡처 실패/,
+  );
+  console.log('✓ Scenario 31 passed: Snapshot failure stays in the step and drops the raw error');
   console.log('\nAll End-to-End Simulation Scenarios Passed Successfully!');
 }
 

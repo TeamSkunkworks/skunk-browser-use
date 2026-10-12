@@ -38,6 +38,26 @@ const READ_ONLY_ACTIONS = new Set([
 
 const DEFAULT_MAX_READ_CHUNKS = 24;
 
+export const PAGE_UNCONTROLLABLE = '이 페이지에서는 조작할 수 없습니다';
+export const PAGE_UNREADABLE = '페이지를 읽지 못했습니다';
+
+const UNCONTROLLABLE_URL = /^(?:chrome(?:-untrusted|-extension|-error)?|edge|devtools|view-source|brave|opera|vivaldi):/i;
+const DEBUGGER_DENIED = /cannot access|cannot attach|cannot be scripted|restricted|not allowed|extensions gallery|권한|접근할 수 없/i;
+const MISSING_TAB = /찾을 수 없습니다|Tab not found|No tab/i;
+
+const UNCONTROLLABLE_NOTE = 'This page cannot be controlled. Leave it with history { go: "back" }, switch_tab, list_tabs, navigate, new_tab, close_tab, or done. Do not click, type, or snapshot.';
+const UNREADABLE_NOTE = 'The page could not be read. Choose history { go: "back" }, switch_tab, list_tabs, navigate, or done.';
+
+export function pageControlFailureReason(url, error) {
+  const message = String(error?.message || error || '');
+  if (MISSING_TAB.test(message)) return message;
+  if (message === PAGE_UNCONTROLLABLE || message === PAGE_UNREADABLE) return message;
+  if (UNCONTROLLABLE_URL.test(String(url || '').trim()) || DEBUGGER_DENIED.test(message)) {
+    return PAGE_UNCONTROLLABLE;
+  }
+  return PAGE_UNREADABLE;
+}
+
 /**
  * Same page and same action several times in a row becomes a note on the next
  * observation. The action still runs.
@@ -206,7 +226,8 @@ export class AgentLoop {
     this.followedTabIds = new Set();
     this.threadContext = [];
     this.repeatState = null;
-    this.snapshotFailures = 0;
+    this.consecutiveObserveFailures = 0;
+    this.observeControlNote = '';
     this.consecutiveFailures = { key: '', count: 0 };
     this.consecutiveUnchangedSignatures = 0;
     this.consecutiveReadChunks = 0;
@@ -264,8 +285,19 @@ export class AgentLoop {
 
 
   async ensureDebugger(tabId) {
-    if (typeof this.cdpController.beginSession === 'function') {
+    if (typeof this.cdpController.beginSession !== 'function') return;
+    try {
       this.debuggerToken = await this.cdpController.beginSession(tabId);
+    } catch (error) {
+      const message = String(error?.message || error || '');
+      if (MISSING_TAB.test(message)) throw error;
+      let url = '';
+      try {
+        if (typeof chrome !== 'undefined' && chrome.tabs?.get) {
+          url = (await chrome.tabs.get(tabId))?.url || '';
+        }
+      } catch (_) {}
+      throw new Error(pageControlFailureReason(url, error));
     }
   }
 
@@ -366,7 +398,8 @@ export class AgentLoop {
     this.stepMetric = null;
     this.followedTabIds = new Set();
     this.repeatState = null;
-    this.snapshotFailures = 0;
+    this.consecutiveObserveFailures = 0;
+    this.observeControlNote = '';
     this.consecutiveFailures = { key: '', count: 0 };
     this.consecutiveUnchangedSignatures = 0;
     this.consecutiveReadChunks = 0;
@@ -434,28 +467,30 @@ export class AgentLoop {
 
         if (this.isStopped) break;
 
+        this.observeControlNote = '';
         const snapshotStartedAt = Date.now();
-        await this.ensureDebugger(this.targetTabId);
-
         let snapshot;
         try {
+          await this.ensureDebugger(this.targetTabId);
           snapshot = await this.cdpController.takeSnapshot(this.targetTabId);
-          this.snapshotFailures = 0;
+          this.consecutiveObserveFailures = 0;
         } catch (e) {
           if (this.isStopped) break;
-          const missing = /찾을 수 없습니다|Tab not found|No tab/i.test(String(e?.message || e));
+          const missing = MISSING_TAB.test(String(e?.message || e));
           if (missing) throw new Error('스냅샷 캡처 실패: ' + e.message);
-          this.snapshotFailures += 1;
-          this.recordFailure(
-            { url: tab?.url || '' },
-            { action: 'snapshot' },
-            e.message || 'snapshot_failed',
-            '',
-          );
-          if (this.snapshotFailures >= 3) {
-            throw new Error('스냅샷 캡처 실패: ' + e.message);
+          snapshot = {
+            url: tab?.url || '',
+            title: tab?.title || '',
+            visibleText: '',
+            interactiveElements: [],
+          };
+          const reason = pageControlFailureReason(tab?.url || '', e);
+          const outcome = this.noteObserveFailure(snapshot, reason);
+          if (outcome) {
+            this.stop();
+            return outcome;
           }
-          continue;
+          this.observeControlNote = reason === PAGE_UNCONTROLLABLE ? UNCONTROLLABLE_NOTE : UNREADABLE_NOTE;
         } finally {
           this.stepMetric.snapshotMs = Date.now() - snapshotStartedAt;
         }
@@ -553,6 +588,7 @@ export class AgentLoop {
           networkText: logs.networkText,
           downloadText: snapshot.downloadText || '',
           repeatNote: repeat.repeatNote || '',
+          controlNote: this.observeControlNote || '',
           dialogType: snapshot.dialogType || '',
           siteTools: snapshot.siteTools || [],
           lastResults: currentLastResults,
@@ -844,20 +880,27 @@ export class AgentLoop {
     }
 
     const aborted = Boolean(this.maxConsecutiveFailures && this.consecutiveFailures.count >= this.maxConsecutiveFailures);
-    const abortReason = aborted
-      ? `동일한 액션 실패가 ${this.consecutiveFailures.count}회 반복되어 작업을 종료합니다: ${reason || actionType}`
-      : null;
+    const abortReason = !aborted
+      ? null
+      : reason === PAGE_UNCONTROLLABLE
+        ? PAGE_UNCONTROLLABLE
+        : `동일한 액션 실패가 ${this.consecutiveFailures.count}회 반복되어 작업을 종료합니다: ${reason || actionType}`;
+    const retryReason = reason === 'timeout'
+      ? '기다리는 동안 조건이 맞지 않았습니다 (timeout). 다음 스텝에서 다시 봅니다.'
+      : reason === 'no_site_tools'
+        ? '이 페이지는 사이트 도구를 등록하지 않았습니다. 다음 스텝에서 ref로 진행합니다.'
+        : reason === PAGE_UNCONTROLLABLE
+          ? `${PAGE_UNCONTROLLABLE}. 뒤로 가거나 다른 탭으로 바꿀 수 있습니다.`
+          : reason === PAGE_UNREADABLE
+            ? '페이지를 읽지 못했습니다. 다음 스텝에서 다시 시도합니다.'
+            : `대상을 찾지 못했거나 다른 요소가 가리고 있습니다 (${reason}). 다음 스텝에서 다시 봅니다.`;
 
     this.recordHistory(snapshot, action, 'failed', abortReason || `실행 실패: ${reason}`, signature);
     this.onStepLog({
       step: this.currentStep,
       url: snapshot?.url || '',
       action: actionType,
-      reason: abortReason || (reason === 'timeout'
-        ? '기다리는 동안 조건이 맞지 않았습니다 (timeout). 다음 스텝에서 다시 봅니다.'
-        : reason === 'no_site_tools'
-          ? '이 페이지는 사이트 도구를 등록하지 않았습니다. 다음 스텝에서 ref로 진행합니다.'
-          : `대상을 찾지 못했거나 다른 요소가 가리고 있습니다 (${reason}). 다음 스텝에서 다시 봅니다.`),
+      reason: abortReason || retryReason,
       badge: 'blocked',
       status: aborted ? '실패로 종료' : '재시도',
     });
@@ -867,6 +910,20 @@ export class AgentLoop {
       return { aborted: true, reason: abortReason };
     }
     return { aborted: false };
+  }
+
+  noteObserveFailure(snapshot, reason) {
+    this.consecutiveObserveFailures += 1;
+    const limit = this.maxConsecutiveFailures;
+    if (limit && this.consecutiveObserveFailures >= limit) {
+      this.consecutiveFailures = {
+        key: `snapshot::::::${reason}`,
+        count: limit - 1,
+      };
+    }
+    const failResult = this.recordFailure(snapshot, { action: 'snapshot' }, reason, '');
+    if (!failResult?.aborted) return null;
+    return { success: false, reason: failResult.reason };
   }
 
   async afterAction(snapshotBefore, action) {
