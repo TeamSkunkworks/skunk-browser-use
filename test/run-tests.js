@@ -24,7 +24,7 @@ import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignat
 import { pageChangeKey, controlKey, hashText } from '../extension/agent/page-fingerprint.js';
 import { createStepMetric, applyBridgeMetrics, summarizeRunMetrics, formatTokenCount, formatSeconds, describeTokenSuffix, formatDuration, metricsTableRows, METRICS_COLUMNS } from '../extension/agent/run-metrics.js';
 import { buildMetricsTable } from '../extension/metrics-table.js';
-import { HISTORY_KEY, RunHistoryStore, buildTurnRecord, formatDateTime, maskInputAction, normalizeHistorySettings, pruneThreads, scrubValues, searchThreads, summarizeThread } from '../extension/run-history.js';
+import { HISTORY_INDEX_KEY, LEGACY_HISTORY_KEY, RunHistoryStore, buildTurnRecord, formatDateTime, maskInputAction, normalizeHistorySettings, pruneThreads, scrubValues, searchThreads, summarizeThread, threadStorageKey } from '../extension/run-history.js';
 import { BridgeClient } from '../extension/bridge-client.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/submit-gate.js';
 import { slashQuery } from '../extension/slash-query.js';
@@ -55,6 +55,9 @@ class MockChromeStorage {
   }
   async set(items) {
     Object.assign(this.store, items);
+  }
+  async remove(keys) {
+    for (const k of Array.isArray(keys) ? keys : [keys]) delete this.store[k];
   }
   clear() {
     this.store = {};
@@ -9339,7 +9342,7 @@ async function testRunHistoryStoreSaveListDelete() {
   assert.strictEqual(listed[0].scheduled, true);
   assert.strictEqual(listed[1].scheduled, false);
 
-  const summary = summarizeThread(listed[1]);
+  const summary = listed[1];
   assert.strictEqual(summary.turnCount, 2);
   assert.strictEqual(summary.stepCount, 5);
   assert.strictEqual(summary.durationMs, 24000);
@@ -9347,6 +9350,7 @@ async function testRunHistoryStoreSaveListDelete() {
   assert.strictEqual(summary.label, '중단됨');
   assert.strictEqual(summary.hasTokens, true);
   assert.strictEqual(summary.totalTokens, 1800);
+  assert.ok(!('turns' in summary), 'the list holds index entries, not whole threads');
 
   listed[0].goal = 'mutated';
   assert.strictEqual((await store.list())[0].goal, '예약 점검', 'list() returns copies');
@@ -9381,18 +9385,18 @@ async function testRunHistorySettingsControlStorage() {
   const store = new RunHistoryStore();
 
   resetHistoryStorage();
-  await store.recordTurn({ turn });
+  const masked = await store.recordTurn({ turn });
   assert.ok(!JSON.stringify(globalThis.chrome.storage.local.store).includes(secret), 'inputs are masked by default');
-  assert.strictEqual((await store.list())[0].turns[0].steps[0].action, 'type [Ref 3] "•••"');
+  assert.strictEqual((await store.get(masked.id)).turns[0].steps[0].action, 'type [Ref 3] "•••"');
 
   resetHistoryStorage({ historyMaskInputs: false });
-  await store.recordTurn({ turn });
-  assert.strictEqual((await store.list())[0].turns[0].steps[0].action, `type [Ref 3] "${secret}"`);
+  const raw = await store.recordTurn({ turn });
+  assert.strictEqual((await store.get(raw.id)).turns[0].steps[0].action, `type [Ref 3] "${secret}"`);
 
   resetHistoryStorage({ historyEnabled: false });
   assert.strictEqual(await store.recordTurn({ turn }), null);
   assert.deepStrictEqual(await store.list(), []);
-  assert.ok(!(HISTORY_KEY in globalThis.chrome.storage.local.store), 'nothing is written while recording is off');
+  assert.ok(!(HISTORY_INDEX_KEY in globalThis.chrome.storage.local.store), 'nothing is written while recording is off');
 
   assert.deepStrictEqual(normalizeHistorySettings({}), { enabled: true, maskInputs: true, maxEntries: 100, maxDays: 30 });
   assert.deepStrictEqual(
@@ -9445,9 +9449,10 @@ async function testRunHistoryDropsOldestWhenStorageIsFull() {
   globalThis.chrome.storage.local = {
     get: (keys) => backing.get(keys),
     set: async (items) => {
-      if (JSON.stringify(items).length > limit) throw new Error('QUOTA_BYTES quota exceeded');
+      if (JSON.stringify({ ...backing.store, ...items }).length > limit) throw new Error('QUOTA_BYTES quota exceeded');
       return backing.set(items);
     },
+    remove: (keys) => backing.remove(keys),
   };
   try {
     const store = new RunHistoryStore();
@@ -9458,13 +9463,17 @@ async function testRunHistoryDropsOldestWhenStorageIsFull() {
     const goals = (await store.list()).map((thread) => thread.goal);
     assert.strictEqual(goals[0], '목표 5', 'the record just written is kept');
     assert.ok(goals.length >= 1 && goals.length < 6, 'older records were evicted to fit');
-    assert.ok(JSON.stringify(backing.store[HISTORY_KEY]).length <= limit);
+    assert.ok(JSON.stringify(backing.store).length <= limit);
+    for (const entry of await store.list()) {
+      assert.ok(await store.get(entry.id), 'every listed record still has its stored turns');
+    }
+    assert.strictEqual(Object.keys(backing.store).filter((key) => key.startsWith('runHistory:')).length, goals.length, 'evicted records lose their own keys');
 
     globalThis.chrome.storage.local.set = async () => { throw new Error('QUOTA_BYTES quota exceeded'); };
+    const stored = structuredClone(backing.store);
     await assert.rejects(() => store.recordTurn({ turn: historyTurn(), now: t0 }), /QUOTA_BYTES/);
+    assert.deepStrictEqual(backing.store, stored, 'a write that cannot be saved leaves storage as it was');
 
-    const stored = structuredClone(backing.store[HISTORY_KEY]);
-    assert.ok(stored.length >= 1);
     let attempts = 0;
     globalThis.chrome.storage.local.set = async () => {
       attempts += 1;
@@ -9472,11 +9481,68 @@ async function testRunHistoryDropsOldestWhenStorageIsFull() {
     };
     await assert.rejects(() => store.recordTurn({ turn: historyTurn(), now: t0 + 10000 }), /context invalidated/);
     assert.strictEqual(attempts, 1, 'failures other than quota are not retried by evicting records');
-    assert.deepStrictEqual(backing.store[HISTORY_KEY], stored);
+    assert.deepStrictEqual(backing.store, stored);
   } finally {
     globalThis.chrome.storage.local = previous;
   }
   console.log('✓ Oldest records are evicted first and an unsavable record is reported.');
+}
+
+async function testRunHistoryMigratesLegacyArray() {
+  console.log('\n[TEST] Run history moves the legacy single-array store into per-thread keys...');
+  resetHistoryStorage();
+  const store = new RunHistoryStore();
+  const base = Date.now() - 10 * HISTORY_DAY_MS;
+  const legacy = Array.from({ length: 25 }, (_, i) => ({
+    id: `h_legacy_${i}`,
+    goal: `옛 목표 ${i}`,
+    scheduled: false,
+    createdAt: base + i * 1000,
+    updatedAt: base + i * 1000 + 500,
+    turns: [buildTurnRecord({ ...historyTurn({ goal: `옛 목표 ${i}` }), maskInputs: true })],
+  })).reverse();
+  globalThis.chrome.storage.local.store[LEGACY_HISTORY_KEY] = legacy;
+
+  const listed = await store.list();
+  assert.strictEqual(listed.length, 25);
+  assert.strictEqual(listed[0].goal, '옛 목표 24', 'migrated threads keep their newest-first order');
+  assert.strictEqual(listed[24].goal, '옛 목표 0');
+  assert.ok(!(LEGACY_HISTORY_KEY in globalThis.chrome.storage.local.store), 'the legacy array is removed once copied');
+  assert.strictEqual((await store.get('h_legacy_3')).turns[0].goal, '옛 목표 3');
+
+  const appended = await store.recordTurn({ threadId: 'h_legacy_3', turn: historyTurn({ goal: '이어서' }), now: Date.now() });
+  assert.strictEqual(appended.turns.length, 2);
+  assert.strictEqual((await store.list())[0].id, 'h_legacy_3');
+  resetHistoryStorage();
+  console.log('✓ Legacy records move to per-thread keys with an index, once.');
+}
+
+async function testRunHistoryListReadsOnlyTheIndex() {
+  console.log('\n[TEST] Run history lists and searches without reading stored turns...');
+  resetHistoryStorage();
+  const store = new RunHistoryStore();
+  const t0 = Date.now();
+  for (let i = 0; i < 3; i += 1) {
+    await store.recordTurn({ turn: historyTurn({ goal: `목표 ${i}`, result: 'x'.repeat(1500) }), now: t0 + i });
+  }
+  const backing = globalThis.chrome.storage.local;
+  const requested = [];
+  globalThis.chrome.storage.local = {
+    get: (keys) => {
+      requested.push(...keys);
+      return backing.get(keys);
+    },
+    set: (items) => backing.set(items),
+    remove: (keys) => backing.remove(keys),
+  };
+  try {
+    assert.strictEqual((await store.list()).length, 3);
+  } finally {
+    globalThis.chrome.storage.local = backing;
+  }
+  assert.ok(requested.every((key) => key === HISTORY_INDEX_KEY || key === LEGACY_HISTORY_KEY), `list() read ${requested.join(', ')}`);
+  resetHistoryStorage();
+  console.log('✓ The list reads only the index; a thread is loaded by its own key.');
 }
 
 function testRunHistorySearchAndFormatting() {
@@ -9484,7 +9550,7 @@ function testRunHistorySearchAndFormatting() {
   const threads = [
     { id: 'a', goal: '서울 날씨 알려줘', turns: [{ goal: '서울 날씨 알려줘' }, { goal: 'Busan Forecast 도 알려줘' }] },
     { id: 'b', goal: 'GitHub 이슈 정리', turns: [{ goal: 'GitHub 이슈 정리' }] },
-  ];
+  ].map((thread) => summarizeThread(thread));
   assert.strictEqual(searchThreads(threads, '').length, 2);
   assert.strictEqual(searchThreads(threads, '   ').length, 2);
   assert.deepStrictEqual(searchThreads(threads, 'github').map((t) => t.id), ['b']);
@@ -9893,6 +9959,8 @@ async function runAll() {
   await testRunHistorySettingsControlStorage();
   await testRunHistoryRetention();
   await testRunHistoryDropsOldestWhenStorageIsFull();
+  await testRunHistoryMigratesLegacyArray();
+  await testRunHistoryListReadsOnlyTheIndex();
   testRunHistorySearchAndFormatting();
   testModifierBits();
 
