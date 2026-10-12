@@ -187,6 +187,7 @@ export class RunHistoryStore {
         await this.storage.set({ [HISTORY_KEY]: remaining });
         return remaining;
       } catch (err) {
+        if (!/quota/i.test(String(err?.message))) throw err;
         let dropAt = -1;
         remaining.forEach((thread, index) => {
           if (thread.id !== keepId) dropAt = index;

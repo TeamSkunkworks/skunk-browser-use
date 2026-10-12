@@ -17,7 +17,8 @@ import { maskSensitiveText, getSnapshotScript, formatObservationLine, formatObse
 import { clampInt, sliceRead, textDigest, formatSearchDetail, formatToolsDetail } from '../extension/agent/page-tools.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
 import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl } from '../extension/agent/agent-loop.js';
-import { createStepMetric, applyBridgeMetrics, summarizeRunMetrics, formatTokenCount, formatSeconds, describeTokenSuffix, formatDuration, metricsTableRows } from '../extension/agent/run-metrics.js';
+import { createStepMetric, applyBridgeMetrics, summarizeRunMetrics, formatTokenCount, formatSeconds, describeTokenSuffix, formatDuration, metricsTableRows, METRICS_COLUMNS } from '../extension/agent/run-metrics.js';
+import { buildMetricsTable } from '../extension/metrics-table.js';
 import { HISTORY_KEY, RunHistoryStore, buildTurnRecord, formatDateTime, maskInputAction, normalizeHistorySettings, pruneThreads, scrubValues, searchThreads, summarizeThread } from '../extension/run-history.js';
 import { BridgeClient } from '../extension/bridge-client.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/submit-gate.js';
@@ -7869,6 +7870,17 @@ async function testRunHistoryDropsOldestWhenStorageIsFull() {
 
     globalThis.chrome.storage.local.set = async () => { throw new Error('QUOTA_BYTES quota exceeded'); };
     await assert.rejects(() => store.recordTurn({ turn: historyTurn(), now: t0 }), /QUOTA_BYTES/);
+
+    const stored = structuredClone(backing.store[HISTORY_KEY]);
+    assert.ok(stored.length >= 1);
+    let attempts = 0;
+    globalThis.chrome.storage.local.set = async () => {
+      attempts += 1;
+      throw new Error('Extension context invalidated.');
+    };
+    await assert.rejects(() => store.recordTurn({ turn: historyTurn(), now: t0 + 10000 }), /context invalidated/);
+    assert.strictEqual(attempts, 1, 'failures other than quota are not retried by evicting records');
+    assert.deepStrictEqual(backing.store[HISTORY_KEY], stored);
   } finally {
     globalThis.chrome.storage.local = previous;
   }
@@ -7903,6 +7915,42 @@ function testRunHistorySearchAndFormatting() {
   assert.deepStrictEqual(rows.body, [['1', '1.2s', '–', '–', '–', '–', '–', '1.5k'], ['2', '–', '–', '–', '–', '–', '–', '–']]);
   assert.deepStrictEqual(rows.foot, ['합계', '1.2s', '–', '–', '–', '–', '–', '1.5k']);
   assert.deepStrictEqual(metricsTableRows(null).body, []);
+
+  const fakeDocument = {
+    createElement(tag) {
+      const node = { tagName: tag.toUpperCase(), className: '', textContent: '', children: [] };
+      node.appendChild = (child) => {
+        node.children.push(child);
+        return child;
+      };
+      node.append = (...children) => {
+        node.children.push(...children);
+      };
+      node.replaceChildren = (...children) => {
+        node.children = children;
+      };
+      return node;
+    },
+  };
+  const table = buildMetricsTable({
+    steps: [{ step: 1, snapshotMs: 1200, usage: { totalTokens: 1500 } }, { step: 2, usage: null }],
+    totals: { snapshotMs: 1200, tokenReports: 1, totalTokens: 1500 },
+  }, fakeDocument);
+  const cellsOf = (row) => row.children.map((cell) => cell.textContent);
+  const [thead, tbody, tfoot] = table.children;
+  assert.strictEqual(table.tagName, 'TABLE');
+  assert.strictEqual(table.className, 'step-metrics');
+  assert.deepStrictEqual(table.children.map((section) => section.tagName), ['THEAD', 'TBODY', 'TFOOT']);
+  for (const section of [thead, tbody, tfoot]) {
+    assert.ok(section.children.length > 0);
+    assert.ok(section.children.every((row) => row.tagName === 'TR'), `${section.tagName} holds only rows`);
+  }
+  assert.ok(thead.children[0].children.every((cell) => cell.tagName === 'TH'));
+  assert.deepStrictEqual(cellsOf(thead.children[0]), METRICS_COLUMNS);
+  assert.strictEqual(tbody.children.length, 2);
+  assert.ok(tbody.children.every((row) => row.children.every((cell) => cell.tagName === 'TD')));
+  assert.deepStrictEqual(cellsOf(tbody.children[0]), ['1', '1.2s', '–', '–', '–', '–', '–', '1.5k']);
+  assert.deepStrictEqual(cellsOf(tfoot.children[0]), ['합계', '1.2s', '–', '–', '–', '–', '–', '1.5k']);
   console.log('✓ Search, metrics table rows, and date formatting behave.');
 }
 

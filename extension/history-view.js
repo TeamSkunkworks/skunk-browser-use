@@ -39,6 +39,7 @@ export function createHistoryView({
 }) {
   const { drawer, title, btnBack, btnClear, search, listView, list, detailView } = elements;
   let openThreadId = null;
+  let renderSeq = 0;
 
   function isOpen() {
     return !drawer.classList.contains('hidden');
@@ -77,7 +78,9 @@ export function createHistoryView({
   }
 
   async function renderList() {
+    const seq = ++renderSeq;
     const all = await store.list();
+    if (seq !== renderSeq) return;
     const threads = searchThreads(all, search.value);
     list.replaceChildren();
     if (!threads.length) {
