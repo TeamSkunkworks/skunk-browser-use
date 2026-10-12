@@ -469,6 +469,16 @@ async function testSensitiveDataMasking() {
     toggled[2] = makeEl('item 2', { top: 10 + 2 * 30, expanded: 'true' });
     assert.notStrictEqual(fingerprintOf(toggled), baseline, 'aria-expanded changes must change the fingerprint');
     assert.notStrictEqual(fingerprintOf(base(), 'page plus a lot more hidden content below'), baseline, 'off-screen text growth must change the fingerprint');
+    const prefix = '상품 안내 문구입니다. '.repeat(40);
+    const sameLengthBefore = `${prefix}Total: $12.00`;
+    const sameLengthAfter = `${prefix}Total: $15.00`;
+    assert.ok(prefix.length > 180, 'the changed total must sit past the fingerprint text sample');
+    assert.strictEqual(sameLengthBefore.length, sameLengthAfter.length);
+    assert.notStrictEqual(
+      fingerprintOf(base(), sameLengthBefore),
+      fingerprintOf(base(), sameLengthAfter),
+      'a same-length body text change past the sample must change the fingerprint',
+    );
   }
   assert.strictEqual(isAbsolutePath('C:\\\\Users\\\\me\\\\a.txt'), true);
   assert.strictEqual(isAbsolutePath('/tmp/a.txt'), true);
