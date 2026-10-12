@@ -50,6 +50,11 @@ document.getElementById('b').onclick=()=>setTimeout(()=>{const p=document.create
 <table><tr><td>배송 상태</td></tr></table>
 <h5>공지 제목</h5>
 </main></body></html>`,
+  '/cart-total': `<html><body>
+<p id="preamble">${'상품 안내 문구입니다. '.repeat(40)}</p>
+<main><p id="total">Total: $12.00</p></main>
+<button id="pay" type="button" style="position:fixed;top:8px;left:8px">결제</button>
+</body></html>`,
 };
 
 function startServer() {
@@ -290,6 +295,45 @@ try {
         assert.ok(before[id], `ref 없음: ${id}`);
         assert.equal(after[id], before[id], `ref 변경: ${id}`);
       }
+    }),
+  );
+
+  await run('스냅샷 캐시: 길이가 같은 본문 변경은 이전 visibleText를 재사용하지 않는다', () =>
+    withController('/cart-total', async ({ page, ctl }) => {
+      let snapshotEvals = 0;
+      const originalEvaluate = ctl.evaluate.bind(ctl);
+      ctl.evaluate = async (target, expression, options) => {
+        if (String(expression).includes('inPageSnapshot')) snapshotEvals += 1;
+        return originalEvaluate(target, expression, options);
+      };
+
+      const first = await ctl.takeSnapshot(TAB_ID);
+      assert.ok(first.visibleText.includes('Total: $12.00'), first.visibleText);
+      assert.equal(snapshotEvals, 1);
+
+      const cached = await ctl.takeSnapshot(TAB_ID);
+      assert.ok(cached.visibleText.includes('Total: $12.00'), cached.visibleText);
+      assert.equal(snapshotEvals, 1, '같은 페이지는 전체 스냅샷을 다시 찍지 않아야 한다');
+
+      const changed = await page.evaluate(() => {
+        const beforeLen = document.body.textContent.length;
+        const beforeMain = document.querySelector('main').innerText;
+        document.getElementById('total').textContent = 'Total: $15.00';
+        return {
+          beforeLen,
+          afterLen: document.body.textContent.length,
+          beforeMain,
+          afterMain: document.querySelector('main').innerText,
+        };
+      });
+      assert.equal(changed.beforeLen, changed.afterLen, '본문 길이가 달라지면 이 버그의 재현이 아니다');
+      assert.ok(changed.beforeMain.includes('$12.00'));
+      assert.ok(changed.afterMain.includes('$15.00'));
+
+      const updated = await ctl.takeSnapshot(TAB_ID);
+      assert.ok(updated.visibleText.includes('Total: $15.00'), updated.visibleText);
+      assert.ok(!updated.visibleText.includes('$12.00'), updated.visibleText);
+      assert.equal(snapshotEvals, 2, '본문이 바뀌면 캐시된 스냅샷을 반환하면 안 된다');
     }),
   );
 

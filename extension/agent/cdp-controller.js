@@ -912,7 +912,11 @@ export const PAGE_FINGERPRINT_SCRIPT = `(() => {
     mix(el.tagName + '|' + (el.getAttribute('role') || '') + '|' + (el.getAttribute('href') || '') + '|' + (el.getAttribute('aria-expanded') || '') + '|' + (el.disabled ? 1 : 0) + '|' + (el.checked ? 1 : 0) + '|' + shown + '|' + (shown ? Math.round(r.top) + ',' + Math.round(r.left) : '') + '|' + label + ';');
   }
   const bodyText = document.body ? String(document.body.textContent || '') : '';
-  return href + '|' + title + '|' + top + '|' + sample.slice(0, 180) + '|' + count + '|' + bodyText.length + '|' + hash;
+  let bodyHash = 5381;
+  for (let i = 0; i < bodyText.length; i += 1) {
+    bodyHash = ((bodyHash << 5) + bodyHash + bodyText.charCodeAt(i)) | 0;
+  }
+  return href + '|' + title + '|' + top + '|' + sample.slice(0, 180) + '|' + count + '|' + bodyText.length + '|' + bodyHash + '|' + hash;
 })()`;
 
 export function buildScrollRefScript(ref, deltaX, deltaY) {
