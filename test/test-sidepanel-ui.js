@@ -1,0 +1,375 @@
+import assert from 'assert';
+import fs from 'fs';
+import http from 'http';
+import net from 'net';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { chromium } from 'playwright';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const EXTENSION_DIR = path.resolve(__dirname, '..', 'extension');
+const TAB_ID = 1;
+const BRIDGE_TOKEN = 'ui-test-token';
+const WAIT_MS = 15000;
+const GOAL = '로그인 페이지 찾아줘';
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.woff2': 'font/woff2',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+};
+
+const TARGET_HTML = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>대상 페이지</title></head>
+<body><main><h1 id="headline">안녕하세요</h1><button id="go" type="button">확인</button></main></body></html>`;
+
+function startServer() {
+  const server = http.createServer((req, res) => {
+    const { pathname } = new URL(req.url, 'http://localhost');
+    if (pathname === '/target') {
+      res.writeHead(200, { 'content-type': MIME['.html'] });
+      res.end(TARGET_HTML);
+      return;
+    }
+    const filePath = path.resolve(EXTENSION_DIR, `.${decodeURIComponent(pathname)}`);
+    if (!filePath.startsWith(EXTENSION_DIR + path.sep) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    res.writeHead(200, { 'content-type': MIME[path.extname(filePath)] || 'application/octet-stream' });
+    fs.createReadStream(filePath).pipe(res);
+  });
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
+}
+
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.on('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const { port } = probe.address();
+      probe.close(() => resolve(port));
+    });
+  });
+}
+
+function installChromeStub({ tab, storage }) {
+  const store = JSON.parse(JSON.stringify(storage));
+  const clone = (value) => JSON.parse(JSON.stringify(value));
+  const pick = (keys) => {
+    if (keys == null) return clone(store);
+    if (typeof keys === 'string') keys = [keys];
+    if (Array.isArray(keys)) {
+      return Object.fromEntries(keys.filter((key) => key in store).map((key) => [key, clone(store[key])]));
+    }
+    return Object.fromEntries(Object.entries(keys).map(([key, fallback]) => [key, key in store ? clone(store[key]) : fallback]));
+  };
+  const event = () => {
+    const listeners = [];
+    return {
+      addListener: (fn) => listeners.push(fn),
+      removeListener: (fn) => {
+        const index = listeners.indexOf(fn);
+        if (index >= 0) listeners.splice(index, 1);
+      },
+    };
+  };
+
+  window.__agyPorts = [];
+  window.chrome = {
+    storage: {
+      local: {
+        get: async (keys) => pick(keys),
+        set: async (items) => {
+          Object.assign(store, clone(items));
+        },
+        remove: async (keys) => {
+          for (const key of [].concat(keys)) delete store[key];
+        },
+      },
+    },
+    runtime: {
+      lastError: undefined,
+      connect: ({ name }) => {
+        window.__agyPorts.push(name);
+        return { name, onMessage: event(), onDisconnect: event(), postMessage() {} };
+      },
+      sendMessage: async () => undefined,
+      onMessage: event(),
+    },
+    tabs: {
+      get: async (id) => {
+        if (id !== tab.id) throw new Error(`No tab with id: ${id}`);
+        return clone(tab);
+      },
+      query: async () => [clone(tab)],
+      onActivated: event(),
+      onUpdated: event(),
+    },
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand(target, method, params, callback) {
+        window.__agyCdpSend(method, params || {}).then(
+          (result) => callback(result),
+          (error) => {
+            chrome.runtime.lastError = { message: error.message };
+            try {
+              callback();
+            } finally {
+              chrome.runtime.lastError = undefined;
+            }
+          },
+        );
+      },
+      onEvent: event(),
+      onDetach: event(),
+    },
+  };
+}
+
+function bridgeHandler(onQuery) {
+  return (ws) => {
+    ws.onMessage((raw) => {
+      const msg = JSON.parse(String(raw));
+      if (msg.type === 'check_status') {
+        ws.send(JSON.stringify({
+          type: 'status_result',
+          id: msg.id,
+          installed: true,
+          loggedIn: true,
+          availableModels: ['gemini-3.8-flash'],
+        }));
+      } else if (msg.type === 'query_action') {
+        onQuery(ws, msg);
+      } else if (msg.type === 'stop') {
+        ws.send(JSON.stringify({ type: 'stopped', id: msg.id }));
+      }
+    });
+  };
+}
+
+function answerWith(message) {
+  return bridgeHandler((ws, msg) => {
+    ws.send(JSON.stringify({
+      type: 'action_result',
+      id: msg.id,
+      success: true,
+      action: { action: 'done', message },
+      usage: { totalTokens: 42 },
+    }));
+  });
+}
+
+function snapshotForever() {
+  return bridgeHandler((ws, msg) => {
+    ws.send(JSON.stringify({
+      type: 'action_result',
+      id: msg.id,
+      success: true,
+      action: { action: 'snapshot', reason: '현재 화면 확인' },
+      usage: { totalTokens: 1 },
+    }));
+  });
+}
+
+function dropConnectionOnQuery() {
+  return bridgeHandler((ws) => ws.close());
+}
+
+let server;
+let base;
+let browser;
+
+async function openSidepanel({ storage = {}, bridge = null, bridgePort = null }, scenario) {
+  const port = bridgePort ?? (await getFreePort());
+  const context = await browser.newContext();
+  const target = await context.newPage();
+  await target.goto(`${base}/target`);
+  const cdp = await context.newCDPSession(target);
+
+  const sidepanel = await context.newPage();
+  await sidepanel.exposeFunction('__agyCdpSend', (method, params) => cdp.send(method, params));
+  await sidepanel.addInitScript(installChromeStub, {
+    tab: { id: TAB_ID, index: 0, windowId: 1, active: true, url: `${base}/target`, title: '대상 페이지', favIconUrl: '' },
+    storage: {
+      bridgePort: port,
+      bridgeToken: BRIDGE_TOKEN,
+      historyEnabled: true,
+      ...storage,
+    },
+  });
+  if (bridge) {
+    await sidepanel.routeWebSocket(`ws://127.0.0.1:${port}/`, bridge);
+    await sidepanel.route(`http://127.0.0.1:${port}/token`, (route) => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      headers: { 'access-control-allow-origin': '*' },
+      body: JSON.stringify({ token: BRIDGE_TOKEN }),
+    }));
+  }
+  const errors = [];
+  sidepanel.on('pageerror', (err) => errors.push(err.message));
+  await sidepanel.goto(`${base}/sidepanel.html?tabId=${TAB_ID}`);
+  try {
+    await scenario(sidepanel);
+    assert.deepStrictEqual(errors, [], '사이드패널 페이지에서 처리되지 않은 예외가 발생했습니다');
+  } finally {
+    await cdp.detach().catch(() => {});
+    await context.close();
+  }
+}
+
+async function waitForText(page, selector, text) {
+  await page.waitForFunction(
+    ([sel, expected]) => [...document.querySelectorAll(sel)].some((el) => el.textContent.includes(expected)),
+    [selector, text],
+    { timeout: WAIT_MS },
+  );
+}
+
+async function waitForCount(page, selector, count) {
+  await page.waitForFunction(
+    ([sel, n]) => document.querySelectorAll(sel).length === n,
+    [selector, count],
+    { timeout: WAIT_MS },
+  );
+}
+
+async function waitForReady(page) {
+  await page.waitForFunction(() => document.getElementById('globalStatusDot').classList.contains('online'), null, { timeout: WAIT_MS });
+}
+
+async function isHidden(page, id) {
+  return page.evaluate((elementId) => document.getElementById(elementId).classList.contains('hidden'), id);
+}
+
+async function submitGoal(page, goal) {
+  await page.fill('#promptInput', goal);
+  await page.press('#promptInput', 'Enter');
+}
+
+async function run(name, scenario) {
+  await scenario();
+  console.log(`✓ ${name}`);
+}
+
+try {
+  server = await startServer();
+  base = `http://127.0.0.1:${server.address().port}`;
+  browser = await chromium.launch({ headless: true });
+
+  await run('연결 전: 브리지가 꺼져 있으면 배너가 뜨고 전송이 막히며, 제출하면 시작 불가 카드가 남는다', () =>
+    openSidepanel({}, async (page) => {
+      await page.waitForFunction(() => !document.getElementById('connectionBanner').classList.contains('hidden'), null, { timeout: WAIT_MS });
+      assert.strictEqual(await page.textContent('#connectionBannerTitle'), '브리지에 연결할 수 없어요');
+      assert.strictEqual(await page.isDisabled('#btnSend'), true);
+
+      await submitGoal(page, GOAL);
+      await waitForText(page, '.turn-error-title', '시작할 수 없음');
+      await waitForText(page, '.turn-error-text', '브리지 서버에 연결되어 있지 않아');
+      assert.strictEqual(await page.locator('.user-msg').first().textContent(), GOAL);
+    }),
+  );
+
+  await run('사이드패널은 ?tabId로 받은 탭 번호를 포함한 포트 이름으로 백그라운드에 연결한다', () =>
+    openSidepanel({}, async (page) => {
+      await page.waitForFunction(() => window.__agyPorts.length > 0, null, { timeout: WAIT_MS });
+      assert.deepStrictEqual(await page.evaluate(() => window.__agyPorts), [`agy-sidepanel-${TAB_ID}`]);
+    }),
+  );
+
+  await run('성공: 브리지가 done을 돌려주면 답변이 렌더링되고 기록에 남으며 녹화가 붙는다', () =>
+    openSidepanel({ bridge: answerWith('검색 결과를 정리했습니다.') }, async (page) => {
+      await waitForReady(page);
+      assert.strictEqual(await isHidden(page, 'connectionBanner'), true);
+
+      await submitGoal(page, GOAL);
+      await waitForText(page, '.turn-answer', '검색 결과를 정리했습니다.');
+      await waitForCount(page, '.agent-turn.is-running', 0);
+      assert.strictEqual(await page.locator('.user-msg').first().textContent(), GOAL);
+      await page.waitForFunction(
+        () => document.querySelector('.turn-recording') && !document.querySelector('.turn-recording').classList.contains('hidden'),
+        null,
+        { timeout: WAIT_MS },
+      );
+      assert.match(await page.textContent('.recording-meta'), /^GIF · \d+ FRAMES$/);
+
+      await page.click('#btnOpenHistory');
+      assert.strictEqual(await isHidden(page, 'historyDrawer'), false);
+      await waitForText(page, '#historyList', GOAL);
+      await page.click('#btnCloseHistory');
+      assert.strictEqual(await isHidden(page, 'historyDrawer'), true);
+    }),
+  );
+
+  await run('상한 도달: 스텝 상한에 걸리면 상한 카드와 이어서 계속하기 버튼이 나오고, 누르면 새 턴이 시작된다', () =>
+    openSidepanel({ bridge: snapshotForever(), storage: { interactiveMaxSteps: 1 } }, async (page) => {
+      await waitForReady(page);
+      await submitGoal(page, GOAL);
+      await waitForText(page, '.turn-error-title', '상한 도달');
+      await page.waitForSelector('.btn-continue-turn', { timeout: WAIT_MS });
+      assert.strictEqual(await page.textContent('.btn-continue-turn'), '이어서 계속하기');
+
+      await page.click('.btn-continue-turn');
+      await waitForCount(page, '.user-msg', 2);
+      assert.strictEqual(await page.locator('.user-msg').nth(1).textContent(), '이어서 계속 진행해줘');
+      await waitForCount(page, '.btn-continue-turn', 2);
+    }),
+  );
+
+  await run('브리지 끊김: 질의 도중 연결이 끊기면 오류 카드가 나오고 연결 배너가 뜬다', () =>
+    openSidepanel({ bridge: dropConnectionOnQuery() }, async (page) => {
+      await waitForReady(page);
+      await submitGoal(page, GOAL);
+      await waitForText(page, '.turn-error-text', '브리지 연결이 끊어졌습니다');
+      await page.waitForFunction(() => !document.getElementById('connectionBanner').classList.contains('hidden'), null, { timeout: WAIT_MS });
+      assert.strictEqual(await page.isDisabled('#btnSend'), true);
+    }),
+  );
+
+  await run('단축키: 설정에서 저장하면 목록과 슬래시 메뉴에 나타나고 삭제하면 사라지며, 빈 입력은 검증 오류를 낸다', () =>
+    openSidepanel({}, async (page) => {
+      await page.click('#btnOpenSettings');
+      assert.strictEqual(await isHidden(page, 'settingsDrawer'), false);
+      assert.strictEqual(await page.evaluate(() => document.activeElement.id), 'btnCloseSettings');
+
+      await page.click('#btnCreateShortcut');
+      await waitForText(page, '#schedFormError', '단축어와 프롬프트를 입력해 주세요.');
+
+      await page.fill('#schedCmd', 'daily');
+      await page.fill('#schedPrompt', '오늘 뉴스 요약해줘');
+      await page.click('#btnCreateShortcut');
+      await waitForText(page, '.shortcut-cmd', '/daily');
+      assert.strictEqual(await page.inputValue('#schedCmd'), '');
+
+      await page.keyboard.press('Escape');
+      assert.strictEqual(await isHidden(page, 'settingsDrawer'), true);
+      assert.strictEqual(await page.evaluate(() => document.activeElement.id), 'btnOpenSettings');
+
+      await page.fill('#promptInput', '/da');
+      await page.waitForFunction(() => !document.getElementById('slashPopup').classList.contains('hidden'), null, { timeout: WAIT_MS });
+      await waitForText(page, '#slashPopupList .slash-cmd', '/daily');
+      await page.press('#promptInput', 'Enter');
+      assert.strictEqual(await page.inputValue('#promptInput'), '오늘 뉴스 요약해줘');
+
+      await page.fill('#promptInput', '');
+      await page.click('#btnOpenSettings');
+      await page.click('.shortcut .btn-del');
+      await waitForText(page, '#savedShortcutsList', '저장된 단축키가 없습니다.');
+    }),
+  );
+} finally {
+  try {
+    await browser?.close();
+  } finally {
+    server?.closeAllConnections();
+    server?.close();
+  }
+}
+
+console.log('\nSidepanel UI tests passed.');
