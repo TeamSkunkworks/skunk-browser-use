@@ -1,4 +1,4 @@
-import { spawn } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -140,6 +140,45 @@ export function spawnAgy(agyPath, args, options = {}) {
   });
 }
 
+const TASKKILL_TIMEOUT_MS = 5000;
+const AGY_STATUS_TIMEOUT_MS = 7000;
+
+function isValidPid(pid) {
+  return Number.isInteger(pid) && pid > 0;
+}
+
+function hasExited(proc) {
+  return typeof proc === 'object' && (proc.exitCode != null || proc.signalCode != null);
+}
+
+function taskkillPath() {
+  const systemRoot = process.env.SystemRoot || process.env.windir || 'C:\\Windows';
+  return path.join(systemRoot, 'System32', 'taskkill.exe');
+}
+
+export function killProcessTree(proc, signal) {
+  if (!proc) return;
+  const pid = typeof proc === 'number' ? proc : proc.pid;
+  if (process.platform === 'win32' && isValidPid(pid) && !hasExited(proc)) {
+    try {
+      spawnSync(taskkillPath(), ['/pid', String(pid), '/T', '/F'], {
+        windowsHide: true,
+        stdio: 'ignore',
+        timeout: TASKKILL_TIMEOUT_MS,
+      });
+    } catch (_) {}
+  }
+  if (typeof proc.kill === 'function') {
+    try {
+      proc.kill(signal);
+    } catch (_) {}
+  } else if (isValidPid(pid)) {
+    try {
+      process.kill(pid, signal || 'SIGTERM');
+    } catch (_) {}
+  }
+}
+
 export let cachedAvailableModels = [];
 
 export function pickDefaultModel(models) {
@@ -250,10 +289,7 @@ export async function getAgyStatus({ force = false, now = Date.now } = {}) {
   return pending;
 }
 
-/**
- * Checks whether agy CLI is installed and logged in.
- */
-export async function checkAgyStatus() {
+export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS } = {}) {
   const agyPath = findAgyPath();
 
   return new Promise((resolve) => {
@@ -272,13 +308,14 @@ export async function checkAgyStatus() {
     }
 
     const timer = setTimeout(() => {
-      try { child.kill(); } catch (err) { console.error('Failed to kill child process:', err); }
+      try { child.stdin?.end(); } catch (err) { console.error('Failed to end child stdin:', err); }
+      try { killProcessTree(child); } catch (err) { console.error('Failed to kill child process:', err); }
       resolve({
         installed: true,
         loggedIn: false,
         error: 'agy 상태 확인 시간 초과 (로그인 상태를 확인하세요)',
       });
-    }, 7000);
+    }, timeoutMs);
 
     child.stdout.on('data', (d) => { output += d.toString(); });
     child.stderr.on('data', (d) => { errorOutput += d.toString(); });
@@ -376,9 +413,6 @@ export const ACTION_SCHEMA = {
 
 
 
-/**
- * Extracts and parses single action JSON from agy response
- */
 export function extractAndValidateAction(rawOutput) {
   if (rawOutput && typeof rawOutput === 'object') {
     if (!Array.isArray(rawOutput) && rawOutput.structured_output && typeof rawOutput.structured_output === 'object') {
@@ -389,10 +423,8 @@ export function extractAndValidateAction(rawOutput) {
 
   let responseText = typeof rawOutput === 'string' ? rawOutput : String(rawOutput || '');
 
-  // agy JSON output format is {"response": "...", "structured_output": {...}, ...}
   try {
     const agyJson = JSON.parse(rawOutput);
-    // Direct structured_output from agy --json-schema: bypass regex completely!
     if (agyJson && agyJson.structured_output && typeof agyJson.structured_output === 'object') {
       return normalizeAction(agyJson.structured_output);
     }
@@ -400,21 +432,17 @@ export function extractAndValidateAction(rawOutput) {
       responseText = agyJson.response;
     }
   } catch (_) {
-    // rawOutput might be direct text or pty output
   }
 
-  // Extract JSON block or find first JSON structure
   let jsonString = '';
   const fenceMatch = responseText.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
   if (fenceMatch) {
     jsonString = fenceMatch[1].trim();
   } else {
-    // Try direct parse first
     const trimmed = responseText.trim();
     if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
       jsonString = trimmed;
     } else {
-      // Determine whether array or object appears first
       const firstBrace = responseText.indexOf('{');
       const firstBracket = responseText.indexOf('[');
       let startIdx = -1;
@@ -450,7 +478,6 @@ function normalizeAction(parsed) {
     parsed = parsed.length > 1 ? { action: 'batch', actions: parsed } : parsed[0];
   }
 
-  // Check 1: Must be a non-null object
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('Action must be a single JSON object, but received non-object');
   }
@@ -467,19 +494,16 @@ function normalizeAction(parsed) {
     throw new Error('Action must be a single JSON object, but received non-object');
   }
 
-  // Check 2: Must have action property
   if (!parsed.action || typeof parsed.action !== 'string') {
     throw new Error('Missing "action" string field in action object');
   }
 
   const actionName = parsed.action.toLowerCase().trim();
 
-  // Check 3: Action must be one of allowed actions
   if (!ALLOWED_ACTIONS.has(actionName)) {
     throw new Error(`Action "${actionName}" is not allowed. Allowed actions are: ${Array.from(ALLOWED_ACTIONS).join(', ')}`);
   }
 
-  // Normalize action name
   parsed.action = actionName;
 
   if (actionName === 'batch') return normalizeBatch(parsed);
