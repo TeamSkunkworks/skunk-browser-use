@@ -62,7 +62,7 @@ npm start
 npm run dev
 ```
 
-`npm run dev`는 `bridge/dev.env`의 `AGY_BRIDGE_DEV=1`을 읽어 브리지를 실행합니다. `npm start`와 `npm run bridge`는 성공 턴의 요약 한 줄(`[Bridge] Step N: ...`), 실패 사유(`[Bridge] Step N failed: ...`), 중지(`[Bridge] Step N aborted`), 세션 재기동(`[Bridge] Reviving agy session ...`)만 남깁니다. dev 모드에서는 턴마다 아래 로그가 `[Bridge][dev]` 접두어로 더해집니다.
+`npm run dev`는 `bridge/dev.env`의 `AGY_BRIDGE_DEV=1`과 `AGY_BRIDGE_DEV_LOG=bridge/dev.log.jsonl` 설정을 읽어 브리지를 실행합니다. dev 로그가 콘솔과 함께 `bridge/dev.log.jsonl` 파일에 실시간으로 기록됩니다. `npm start`와 `npm run bridge`는 성공 턴의 요약 한 줄(`[Bridge] Step N: ...`), 실패 사유(`[Bridge] Step N failed: ...`), 중지(`[Bridge] Step N aborted`), 세션 재기동(`[Bridge] Reviving agy session ...`)만 남깁니다. dev 모드에서는 턴마다 아래 로그가 `[Bridge][dev]` 접두어로 더해집니다.
 
 | 로그 | 내용 |
 | --- | --- |
