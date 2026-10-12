@@ -1,6 +1,7 @@
 import assert from 'assert';
 import { buildObservation } from '../bridge/agy-client.js';
 import { AgentLoop, describeRunResult, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from '../extension/agent/agent-loop.js';
+import { guardUnfinishedRun } from './test-helpers.js';
 
 // Mock CDP Controller to track attach/detach lifecycle and actions
 class MockCdpController {
@@ -1388,7 +1389,9 @@ async function runE2ETests() {
   console.log('\nAll End-to-End Simulation Scenarios Passed Successfully!');
 }
 
-runE2ETests().catch((err) => {
+const markRunFinished = guardUnfinishedRun('E2E simulation (test-agent-e2e.js)');
+
+runE2ETests().then(markRunFinished).catch((err) => {
   console.error('E2E Simulation failed:', err);
   process.exit(1);
 });

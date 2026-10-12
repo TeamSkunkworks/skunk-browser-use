@@ -7,6 +7,7 @@ import WebSocket from 'ws';
 import { CdpController } from '../extension/agent/cdp-controller.js';
 import { formatObservationLine } from '../extension/agent/dom-snapshot.js';
 import { buildObservation } from '../bridge/agy-client.js';
+import { guardUnfinishedRun } from './test-helpers.js';
 
 const FORM = `<label for="user">Email</label><input id="user" type="email">
 <label for="pw">Password</label><input id="pw" type="password">
@@ -369,7 +370,10 @@ async function runAll() {
   }
 }
 
+const markRunFinished = guardUnfinishedRun('Observation browser tests (test-observation-masking.js)');
+
 runAll().then(() => {
+  markRunFinished();
   console.log('\n🎉 Observation browser tests passed.');
 }).catch((err) => {
   console.error('\n❌ Observation browser tests failed:', err);

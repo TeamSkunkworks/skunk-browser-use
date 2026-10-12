@@ -1,6 +1,7 @@
 import assert from 'assert';
 import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
+import { guardUnfinishedRun } from './test-helpers.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BACKGROUND_URL = pathToFileURL(path.join(__dirname, '..', 'extension', 'background.js')).href;
@@ -114,7 +115,9 @@ async function run() {
   await testBackgroundServiceWorker();
 }
 
-run().catch((err) => {
+const markRunFinished = guardUnfinishedRun('Per-tab sidepanel tests (test-per-tab-sidepanel.js)');
+
+run().then(markRunFinished).catch((err) => {
   console.error(err);
   process.exit(1);
 });

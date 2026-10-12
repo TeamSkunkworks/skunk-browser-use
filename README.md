@@ -116,6 +116,8 @@ npm run dev
 npm test
 ```
 
+`npm test`는 실제 agy 설치 여부와 관계없이 모의 agy를 사용합니다. 실제 agy로 실행하려면 `AGY_TEST_USE_REAL_AGY=1` 환경 변수를 설정합니다.
+
 Chromium 통합 테스트는 실제 Chromium에서 `CdpController`를 실행하므로 Playwright 브라우저가 필요합니다.
 
 ```bash
