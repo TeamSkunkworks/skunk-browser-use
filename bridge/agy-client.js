@@ -850,6 +850,7 @@ export function buildObservation({
   networkText,
   downloadText,
   repeatNote,
+  controlNote,
   dialogType,
   siteTools,
   compactText,
@@ -905,6 +906,7 @@ ${fenceUntrusted(pageParts.join('\n'))}
     prompt += `\nAnswer it with dialog { accept: true|false, text? } before any other action.\n`;
   }
   if (repeatNote) prompt += `\n${repeatNote}\n`;
+  if (controlNote) prompt += `\n${String(controlNote).trim()}\n`;
   if (recentHistory.lines.length) {
     prompt += `\nRecent step results:\n${recentHistory.lines.join('')}`;
   }

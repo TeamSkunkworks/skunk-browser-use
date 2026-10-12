@@ -1,7 +1,12 @@
 import assert from 'assert';
+import fs from 'fs';
 import http from 'http';
+import os from 'os';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import { chromium } from 'playwright';
 import { CdpController } from '../extension/agent/cdp-controller.js';
+import { pageControlFailureReason, PAGE_UNCONTROLLABLE } from '../extension/agent/agent-loop.js';
 
 const TAB_ID = 1;
 const COMMAND_TIMEOUT_MS = 3000;
@@ -174,6 +179,67 @@ async function expectKnownBug(issue, name, scenario, expectedPattern) {
   console.log(`- ${name} (알려진 버그 #${issue}: ${message.replace(/\s+/g, ' ').slice(0, 200)})`);
 }
 
+async function assertRestrictedDebugger(httpUrl) {
+  const extensionPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../extension');
+  const userDataDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agy-debugger-'));
+  const extensionArg = extensionPath.replaceAll('\\', '/');
+  let context;
+  try {
+    context = await chromium.launchPersistentContext(userDataDir, {
+      headless: false,
+      args: [
+        '--headless=new',
+        `--disable-extensions-except=${extensionArg}`,
+        `--load-extension=${extensionArg}`,
+      ],
+    });
+    let [worker] = context.serviceWorkers();
+    if (!worker) worker = await context.waitForEvent('serviceworker', { timeout: 15000 });
+    const probe = async (url) => {
+      const tab = await chrome.tabs.create({ url, active: false });
+      await new Promise((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          try { chrome.tabs.onUpdated.removeListener(onUpdated); } catch (_) {}
+          resolve();
+        };
+        const onUpdated = (tabId, info) => {
+          if (tabId === tab.id && info.status === 'complete') finish();
+        };
+        chrome.tabs.onUpdated.addListener(onUpdated);
+        setTimeout(finish, 5000);
+      });
+      const current = await chrome.tabs.get(tab.id);
+      try {
+        await chrome.debugger.attach({ tabId: tab.id }, '1.3');
+        try { await chrome.debugger.detach({ tabId: tab.id }); } catch (_) {}
+        return { ok: true, message: '', url: current.url || url };
+      } catch (error) {
+        return { ok: false, message: String(error && error.message ? error.message : error), url: current.url || url };
+      }
+    };
+    const open = await worker.evaluate(probe, httpUrl);
+    assert.equal(open.ok, true, `일반 페이지에 디버거가 붙지 않습니다: ${open.message} (${open.url})`);
+    for (const url of ['chrome://version', 'chrome://settings']) {
+      const blocked = await worker.evaluate(probe, url);
+      console.log(`  ${url} -> ${blocked.url}: ${blocked.message}`);
+      assert.equal(blocked.ok, false, `${url} 에 디버거가 붙었습니다 (${blocked.url})`);
+      assert.ok(blocked.message, `${url} 오류 메시지가 비어 있습니다`);
+      assert.equal(pageControlFailureReason(blocked.url || url, blocked.message), PAGE_UNCONTROLLABLE);
+      assert.equal(
+        pageControlFailureReason('https://example.com/open', blocked.message),
+        PAGE_UNCONTROLLABLE,
+        blocked.message,
+      );
+    }
+  } finally {
+    await context?.close();
+    await fs.promises.rm(userDataDir, { recursive: true, force: true });
+  }
+}
+
 async function readRefs(page) {
   return page.$$eval('[data-agy-ref]', (elements) =>
     Object.fromEntries(elements.filter((el) => el.id).map((el) => [el.id, el.getAttribute('data-agy-ref')])),
@@ -335,6 +401,10 @@ try {
       assert.ok(!updated.visibleText.includes('$12.00'), updated.visibleText);
       assert.equal(snapshotEvals, 2, '본문이 바뀌면 캐시된 스냅샷을 반환하면 안 된다');
     }),
+  );
+
+  await run('제한 페이지: chrome:// 에는 디버거가 붙지 않고 조작 불가 사유로 분류된다', () =>
+    assertRestrictedDebugger(`${base}/quiet`),
   );
 
   await run('find: span·td·h5 안의 텍스트도 찾는다', () =>
