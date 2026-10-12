@@ -61,7 +61,19 @@ document.getElementById('b').onclick=()=>setTimeout(()=>{const p=document.create
 <button id="pay" type="button" style="position:fixed;top:8px;left:8px">결제</button>
 </body></html>`,
   '/download': `<html><body><a id="dl" href="/report.csv" download>보고서 받기</a></body></html>`,
+  '/frame': `<html><body><p id="msg">카드 정보를 입력해 주세요</p>
+<input id="card" aria-label="카드 번호"><button id="pay" type="button">결제</button>
+</body></html>`,
+  '/iframe-host': `<html><body><h1>주문 결제</h1>
+<iframe id="f" src="/frame" style="width:420px;height:220px"></iframe>
+</body></html>`,
 };
+
+function crossOriginHostPage(port) {
+  return `<html><body><h1>주문 결제</h1>
+<iframe id="f" src="http://localhost:${port}/frame" style="width:420px;height:220px"></iframe>
+</body></html>`;
+}
 
 function startServer() {
   const server = http.createServer((req, res) => {
@@ -93,7 +105,7 @@ function startServer() {
       res.end('a,b\n1,2\n');
       return;
     }
-    const html = PAGES[pathname];
+    const html = pathname === '/iframe-cross-host' ? crossOriginHostPage(req.socket.localPort) : PAGES[pathname];
     if (!html) {
       res.writeHead(404);
       res.end();
@@ -257,6 +269,16 @@ async function assertRestrictedDebugger(httpUrl) {
   }
 }
 
+function countPageSnapshots(ctl) {
+  const counter = { count: 0 };
+  const originalEvaluate = ctl.evaluate.bind(ctl);
+  ctl.evaluate = async (target, expression, options) => {
+    if (String(expression).includes('inPageSnapshot') && !options?.contextId && !target.sessionId) counter.count += 1;
+    return originalEvaluate(target, expression, options);
+  };
+  return counter;
+}
+
 async function readRefs(page) {
   return page.$$eval('[data-agy-ref]', (elements) =>
     Object.fromEntries(elements.filter((el) => el.id).map((el) => [el.id, el.getAttribute('data-agy-ref')])),
@@ -417,6 +439,61 @@ try {
       assert.ok(updated.visibleText.includes('Total: $15.00'), updated.visibleText);
       assert.ok(!updated.visibleText.includes('$12.00'), updated.visibleText);
       assert.equal(snapshotEvals, 2, '본문이 바뀌면 캐시된 스냅샷을 반환하면 안 된다');
+    }),
+  );
+
+  await run('스냅샷 캐시: 같은 출처 iframe 안의 변경은 이전 관찰을 재사용하지 않는다', () =>
+    withController('/iframe-host', async ({ page, ctl }) => {
+      const snapshots = countPageSnapshots(ctl);
+      const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
+      assert.ok(frame, 'iframe이 로드되지 않았다');
+
+      const first = await ctl.takeSnapshot(TAB_ID);
+      assert.match(first.axSummary, /textbox "카드 번호"/);
+      assert.match(first.axSummary, /button "결제"/);
+      assert.equal(snapshots.count, 1);
+
+      await ctl.takeSnapshot(TAB_ID);
+      assert.equal(snapshots.count, 1, 'iframe이 그대로면 캐시를 재사용해야 한다');
+
+      await frame.fill('#card', '4111 1111 1111 1111');
+      const filled = await ctl.takeSnapshot(TAB_ID);
+      assert.equal(snapshots.count, 2, 'iframe 입력값이 바뀌면 캐시를 쓰면 안 된다');
+      assert.match(filled.axSummary, /textbox "카드 번호" value="\(filled, 19 chars\)"/);
+      assert.ok(!JSON.stringify(filled).includes('4111 1111 1111 1111'), '카드번호 평문 노출');
+
+      await frame.evaluate(() => {
+        const retry = document.createElement('button');
+        retry.type = 'button';
+        retry.textContent = '다시 시도';
+        document.body.appendChild(retry);
+      });
+      const added = await ctl.takeSnapshot(TAB_ID);
+      assert.equal(snapshots.count, 3, 'iframe에 요소가 추가되면 캐시를 쓰면 안 된다');
+      assert.match(added.axSummary, /button "다시 시도"/);
+
+      await frame.evaluate(() => {
+        document.getElementById('msg').textContent = '결제에 실패했습니다';
+      });
+      const messaged = await ctl.takeSnapshot(TAB_ID);
+      assert.equal(snapshots.count, 4, 'iframe 문구가 바뀌면 캐시를 쓰면 안 된다');
+      assert.ok(!messaged.visibleText.includes('카드 정보를 입력해 주세요'), messaged.visibleText);
+
+      await ctl.takeSnapshot(TAB_ID);
+      assert.equal(snapshots.count, 4, '변경이 멈추면 다시 캐시를 재사용해야 한다');
+    }),
+  );
+
+  await run('스냅샷 캐시: 화면에 보이는 교차 출처 iframe이 있으면 캐시를 쓰지 않는다', () =>
+    withController('/iframe-cross-host', async ({ page, ctl }) => {
+      const snapshots = countPageSnapshots(ctl);
+      const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
+      assert.ok(frame, 'iframe이 로드되지 않았다');
+      assert.notEqual(new URL(frame.url()).origin, new URL(page.url()).origin, '교차 출처 iframe이어야 한다');
+
+      await ctl.takeSnapshot(TAB_ID);
+      await ctl.takeSnapshot(TAB_ID);
+      assert.equal(snapshots.count, 2, '내용을 지문에 담을 수 없는 iframe이 있으면 매번 다시 찍어야 한다');
     }),
   );
 

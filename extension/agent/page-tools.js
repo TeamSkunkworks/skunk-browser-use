@@ -1,9 +1,4 @@
 import { ignoreError } from './ignore-error.js';
-/**
- * Pure helpers for reading long pages and describing search or site-tool results.
- * The cursor is "<offset>.<digest>". The digest covers the text already delivered,
- * so a page that only grows can continue and a page that rewrote that part is stale.
- */
 
 export function textDigest(text) {
   let hash = 2166136261;

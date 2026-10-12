@@ -1,11 +1,3 @@
-/**
- * DOM Snapshot
- * Extracts a reading-order view of the page:
- * - Main/article text first, then the rest of the body
- * - Interactive elements in the viewport, then a short below-fold list
- * - Open shadow roots and same-origin iframes
- */
-
 import { clipText } from './page-tools.js';
 
 export function maskSensitiveText(text) {
@@ -61,9 +53,6 @@ export function formatObservationLines(items) {
 }
 
 
-/**
- * Returns script string to be injected via CDP Runtime.evaluate
- */
 export function getSnapshotScript() {
   return `(function () {
   const sensitiveFieldFlags = ${sensitiveFieldFlags.toString()};
