@@ -135,7 +135,7 @@ export async function rasterizeGifFrames(frames, {
       encoded.push({
         width: size.width,
         height: size.height,
-        rgba: new Uint8ClampedArray(ctx.getImageData(0, 0, size.width, size.height).data),
+        rgba: ctx.getImageData(0, 0, size.width, size.height).data,
         delayCs: GIF_FRAME_DELAY_CS,
       });
     } finally {
