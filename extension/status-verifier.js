@@ -10,9 +10,14 @@ export function createStatusVerifier({
   async function verify(options) {
     const seq = ++verifySeq;
     try {
-      const status = await bridgeClient.checkAgyStatus(options);
+      let status = await bridgeClient.checkAgyStatus(options);
       if (seq < lastAppliedSeq) return;
       lastAppliedSeq = seq;
+
+      const hasModels = Array.isArray(status?.availableModels) && status.availableModels.length > 0;
+      if (status?.loggedIn && !hasModels) {
+        status = { ...status, loggedIn: false };
+      }
 
       if (!status?.installed) {
         onBadgeChange?.('미설치', 'offline');

@@ -226,6 +226,7 @@ let statusInflight = null;
 export function resetAgyStatusCache() {
   statusCache = null;
   statusInflight = null;
+  cachedAvailableModels = [];
 }
 
 export async function getAgyStatus({ force = false, now = Date.now } = {}) {
@@ -291,8 +292,8 @@ export async function checkAgyStatus() {
 
     child.on('close', (code) => {
       clearTimeout(timer);
-      if (code === 0 && (output.includes('Gemini') || output.includes('flash') || output.includes('models') || output.length > 20)) {
-        const models = parseAvailableModels(output);
+      const models = code === 0 ? parseAvailableModels(output) : [];
+      if (models.length > 0) {
         cachedAvailableModels = models;
         resolve({
           installed: true,
@@ -302,11 +303,14 @@ export async function checkAgyStatus() {
           availableModels: models,
         });
       } else {
+        cachedAvailableModels = [];
         const fullErr = (errorOutput + ' ' + output).trim();
+        const fallbackReason = code === 0 ? '사용 가능한 모델 목록이 없습니다' : 'Exit code ' + code;
         resolve({
           installed: true,
           loggedIn: false,
-          error: 'agy CLI에 로그인되어 있지 않습니다: ' + (fullErr || 'Exit code ' + code),
+          error: 'agy CLI에 로그인되어 있지 않습니다: ' + (fullErr || fallbackReason),
+          availableModels: [],
         });
       }
     });
