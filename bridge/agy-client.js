@@ -688,15 +688,17 @@ function fenceUntrusted(text) {
 
 function oneLine(text, max = 0) {
   const flat = String(text ?? '').replace(/\s+/g, ' ').trim();
-  if (max > 0 && flat.length > max) return flat.slice(0, max);
+  if (max > 0) return clipText(flat, max);
   return flat;
 }
 
 function collapseQuotedWhitespace(text) {
+  const src = String(text ?? '');
   let out = '';
   let inQuote = false;
   let span = '';
-  for (const char of String(text ?? '')) {
+  for (let i = 0; i < src.length; i += 1) {
+    const char = src[i];
     if (char === '"') {
       if (inQuote) {
         out += `"${span.replace(/\s+/g, ' ')}"`;
@@ -706,6 +708,17 @@ function collapseQuotedWhitespace(text) {
         inQuote = true;
       }
       continue;
+    }
+    if (inQuote && (char === '\n' || char === '\r')) {
+      let next = i + 1;
+      if (char === '\r' && src[next] === '\n') next += 1;
+      if (src[next] === '[') {
+        out += `"${span.replace(/\s+/g, ' ')}\n`;
+        span = '';
+        inQuote = false;
+        i = next - 1;
+        continue;
+      }
     }
     if (inQuote) span += char;
     else out += char;
@@ -720,9 +733,7 @@ function capFirstQuotedName(line) {
   const close = line.indexOf('"', open + 1);
   const end = close < 0 ? line.length : close;
   const name = line.slice(open + 1, end).replace(/\s+/g, ' ');
-  const capped = name.length > OBSERVATION_ELEMENT_NAME_LENGTH
-    ? name.slice(0, OBSERVATION_ELEMENT_NAME_LENGTH)
-    : name;
+  const capped = clipText(name, OBSERVATION_ELEMENT_NAME_LENGTH);
   if (close < 0) return `${line.slice(0, open + 1)}${capped}`;
   return `${line.slice(0, open + 1)}${capped}${line.slice(close)}`;
 }
@@ -733,6 +744,19 @@ function normalizeElementBlock(text) {
     .map((line) => capFirstQuotedName(line.replace(/\s+/g, ' ').trim()))
     .filter((line) => line.length > 0)
     .join('\n');
+}
+
+const UNREAD_FRAME_MARK = '읽지 못한 프레임:';
+
+function splitOverflowNote(note) {
+  const text = String(note ?? '').trim();
+  if (!text) return { trusted: '', untrusted: '' };
+  const at = text.indexOf(UNREAD_FRAME_MARK);
+  if (at < 0) return { trusted: text, untrusted: '' };
+  return {
+    trusted: text.slice(0, at).trim(),
+    untrusted: text.slice(at).trim(),
+  };
 }
 
 function selectRecentHistory(history) {
@@ -809,6 +833,7 @@ export function buildObservation({
   const logs = selectPageLogs({ history, consoleText, networkText });
   const formattedLastResult = formatLastActionResult(lastResults);
   const recentHistory = selectRecentHistory(history);
+  const overflow = splitOverflowNote(overflowNote);
   const toolNames = Array.isArray(siteTools)
     ? siteTools.map((tool) => oneLine(tool)).filter(Boolean)
     : [];
@@ -835,6 +860,7 @@ export function buildObservation({
   if (recentHistory.excerpts.length) {
     pageParts.push('', 'Recent step result excerpts:', recentHistory.excerpts.join('').replace(/\n$/, ''));
   }
+  if (overflow.untrusted) pageParts.push('', overflow.untrusted);
 
   let prompt = `Current page. This observation replaces every earlier page snapshot.
 Step ${step}
@@ -846,7 +872,7 @@ ${fenceUntrusted(pageParts.join('\n'))}
   if (toolNames.length) {
     prompt += `\nPrefer call_tool when one of the site tools does the step.\n`;
   }
-  if (overflowNote) prompt += `\n${overflowNote}\n`;
+  if (overflow.trusted) prompt += `\n${overflow.trusted}\n`;
   if (dialogMessage) {
     prompt += `\nAnswer it with dialog { accept: true|false, text? } before any other action.\n`;
   }
