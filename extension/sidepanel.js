@@ -18,13 +18,11 @@ import { createStatusVerifier } from './status-verifier.js';
 import { renderMarkdown } from './markdown.js';
 import { baseModelId, baseModelIds, nearestEffort, supportedEfforts } from './model-options.js';
 
-// Top Bar
 const globalStatusDot = document.getElementById('globalStatusDot');
 const btnNewChat = document.getElementById('btnNewChat');
 const btnOpenHistory = document.getElementById('btnOpenHistory');
 const btnOpenSettings = document.getElementById('btnOpenSettings');
 
-// Chat Viewport
 const chatViewport = document.getElementById('chatViewport');
 const welcomeHero = document.getElementById('welcomeHero');
 const messageStream = document.getElementById('messageStream');
@@ -36,7 +34,6 @@ if (messageStream && typeof MutationObserver === 'function') {
   }).observe(messageStream, { childList: true, subtree: true });
 }
 
-// Bottom Dock
 const connectionBanner = document.getElementById('connectionBanner');
 const connectionBannerIcon = document.getElementById('connectionBannerIcon');
 const connectionBannerTitle = document.getElementById('connectionBannerTitle');
@@ -56,7 +53,6 @@ const btnSend = document.getElementById('btnSend');
 const btnStop = document.getElementById('btnStop');
 const PROMPT_PLACEHOLDER = promptInput.placeholder;
 
-// Settings
 const settingsDrawer = document.getElementById('settingsDrawer');
 const btnCloseSettings = document.getElementById('btnCloseSettings');
 const bridgeDot = document.getElementById('bridgeDot');
@@ -168,7 +164,6 @@ function setRadioValue(name, value) {
   if (input) input.checked = true;
 }
 
-// Instances
 const cdpController = new CdpController();
 const scheduler = new SchedulerManager();
 const bridgeClient = new BridgeClient();
@@ -305,11 +300,7 @@ function setAgyBadge(text, tone) {
   agyDrawerBadge.textContent = text;
 }
 
-// ==========================================
-// Initialization
-// ==========================================
 async function init() {
-  // Load stored settings
   const stored = await chrome.storage.local.get([
     'bridgeToken',
     'bridgePort',
@@ -521,9 +512,6 @@ async function retryConnection() {
   }
 }
 
-// ==========================================
-// Tab Context
-// ==========================================
 function showTabIcon(tab) {
   contextIcon.innerHTML = '';
   if (tab?.favIconUrl && tab.favIconUrl.startsWith('http')) {
@@ -599,9 +587,6 @@ async function refreshActiveTab() {
   }
 }
 
-// ==========================================
-// Conversational Turns & Execution
-// ==========================================
 async function validateSubmitPrerequisites(goal, options) {
   const evaluation = evaluateSubmitPrerequisites({
     runActive,
@@ -809,9 +794,6 @@ function startNewChat() {
   promptInput.focus();
 }
 
-// ==========================================
-// In-Thread UI Builders
-// ==========================================
 const ACTION_META = {
   click: ['클릭', 'pointer'],
   double_click: ['더블 클릭', 'pointer'],
@@ -1280,9 +1262,6 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
-// ==========================================
-// Slash Shortcuts & Autocomplete
-// ==========================================
 let slashSelectedIndex = -1;
 let slashCurrentItems = [];
 
@@ -1368,9 +1347,6 @@ function hideSlashPopup() {
   slashPopup.classList.add('hidden');
 }
 
-// ==========================================
-// Settings & Shortcuts Manager
-// ==========================================
 function openSettingsDrawer() {
   settingsDrawer.classList.remove('hidden');
   renderShortcutsList();
@@ -1463,9 +1439,6 @@ function toggleSchedFields() {
   schedDayOfMonthField.classList.toggle('hidden', type !== 'monthly');
 }
 
-// ==========================================
-// Event Listeners
-// ==========================================
 function handlePromptKeydown(e) {
   if (!slashPopup.classList.contains('hidden') && slashCurrentItems.length > 0) {
     if (e.key === 'ArrowDown') {
@@ -1693,5 +1666,4 @@ function setupEventListeners() {
   setupTabListeners();
 }
 
-// Start
 init();

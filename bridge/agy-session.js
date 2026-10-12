@@ -200,11 +200,6 @@ process.once('exit', () => {
   }
 });
 
-/**
- * One agy process for a browser run. The working directory is an empty temp
- * folder so the model cannot see the repository. Screenshots stay in the panel;
- * agy stream-json accepts only text, and reading a screenshot file is another model turn.
- */
 export class AgySession {
   constructor({ model, effort, goal, threadContext, runId, agyPath, revived = false, reanchored = false } = {}) {
     this.model = model || '';
@@ -260,8 +255,6 @@ export class AgySession {
     this.stderrDecoder = new StringDecoder('utf8');
     this.stderrTail = '';
     this.reasoningChunks = [];
-    // A pty echoes the NDJSON line and agy's stream reader never sees it,
-    // so the process stays up and the turn never starts. A stdin pipe does.
     this.proc = spawnAgy(this.agyPath, this.args(), {
       cwd: this.dir,
       stdio: ['pipe', 'pipe', 'pipe'],
