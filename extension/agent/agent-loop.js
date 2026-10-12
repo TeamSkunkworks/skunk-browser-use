@@ -1,9 +1,3 @@
-/**
- * Agent Execution Loop
- * A run stays on the tab the user is already viewing and continues until the model
- * says done or the user presses Stop.
- */
-
 import { isUploadPathAllowed } from './cdp-controller.js';
 import { ignoreErrorAsync } from './ignore-error.js';
 import { pageSignature } from './page-fingerprint.js';
@@ -65,10 +59,6 @@ function observeControlNote(reason) {
   return '';
 }
 
-/**
- * Same page and same action several times in a row becomes a note on the next
- * observation. The action still runs.
- */
 export function nextRepeatState(state, signature) {
   const previousSignature = state?.previousSignature || '';
   const lastActionType = state?.lastActionType || '';

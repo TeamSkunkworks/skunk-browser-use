@@ -1,9 +1,3 @@
-/**
- * Small GIF89a encoder. Frames are RGBA bytes already scaled by the caller.
- * Colors are quantized to a fixed 256-color table so the side panel can
- * record a run without another package.
- */
-
 function u16(n) {
   const v = n & 0xffff;
   return [v & 255, (v >> 8) & 255];
@@ -99,11 +93,6 @@ function packBlocks(minCodeSize, lzwBytes) {
   return out;
 }
 
-/**
- * @param {{ width: number, height: number, rgba: Uint8Array | Uint8ClampedArray, delayCs?: number }[]} frames
- * @param {{ delayCs?: number }} [opts]
- * @returns {Uint8Array}
- */
 export function encodeGif(frames, { delayCs = 20 } = {}) {
   if (!frames?.length) throw new Error('no frames');
   const width = frames[0].width | 0;
