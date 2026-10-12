@@ -20,6 +20,13 @@ on:
       - 'package-lock.json'
       - '.github/workflows/ci.yml'
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ${{ matrix.os }}
@@ -46,9 +53,26 @@ jobs:
       - name: Run tests
         run: npm test
 
-      - name: Install Playwright Chromium
+      - name: Get Playwright version
         if: matrix.os == 'ubuntu-latest'
-        run: npx playwright install --with-deps chromium
+        id: playwright
+        run: node -p "'version=' + require('playwright/package.json').version" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Playwright Chromium cache
+        if: matrix.os == 'ubuntu-latest'
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+
+      - name: Install Playwright system dependencies
+        if: matrix.os == 'ubuntu-latest'
+        run: npx playwright install-deps chromium
+
+      - name: Install Playwright Chromium
+        if: matrix.os == 'ubuntu-latest' && steps.playwright-cache.outputs.cache-hit != 'true'
+        run: npx playwright install chromium
 
       - name: Run Chromium integration tests
         if: matrix.os == 'ubuntu-latest'
