@@ -1218,7 +1218,6 @@ export class CdpController {
     await this.sendCommand(target, 'Page.enable').catch(logIgnored);
     await this.sendCommand(target, 'Runtime.enable').catch(logIgnored);
     await this.sendCommand(target, 'Network.enable').catch(logIgnored);
-    await this.sendCommand(target, 'Page.setDownloadBehavior', { behavior: 'allow', eventsEnabled: true }).catch(logIgnored);
     await this.sendCommand(target, 'Target.setAutoAttach', {
       autoAttach: true,
       waitForDebuggerOnStart: false,

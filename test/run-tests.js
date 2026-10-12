@@ -1,5 +1,6 @@
 import assert from 'assert';
 import { execFileSync, spawn } from 'child_process';
+import { createHash } from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -13,6 +14,7 @@ import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, cachedAvailableModel
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
 import { buildFocusAndSelectScript, buildSettleScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
+import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
 import { maskSensitiveText, getSnapshotScript, composePageText, formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
@@ -2761,6 +2763,151 @@ function testGifRecording() {
   assert.ok(first.every((value) => value === 224), 'red frame quantizes to index 224');
   assert.ok(second.every((value) => value === 3), 'blue frame quantizes to index 3');
   console.log('✓ GIF frames encode and decode.');
+}
+
+function gifTestFrame(width, height, kind, seed, extra = {}) {
+  let state = seed >>> 0;
+  const next = () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state >>> 24;
+  };
+  const rgba = new Uint8ClampedArray(width * height * 4);
+  for (let p = 0; p < rgba.length; p += 4) {
+    const x = (p / 4) % width;
+    const y = Math.floor(p / 4 / width);
+    if (kind === 'noise') {
+      rgba[p] = next();
+      rgba[p + 1] = next();
+      rgba[p + 2] = next();
+    } else if (kind === 'gradient') {
+      rgba[p] = Math.round((x * 255) / Math.max(1, width - 1));
+      rgba[p + 1] = Math.round((y * 255) / Math.max(1, height - 1));
+      rgba[p + 2] = (seed * 40) & 255;
+    } else {
+      rgba[p] = rgba[p + 1] = rgba[p + 2] = (seed * 60) & 255;
+    }
+    rgba[p + 3] = 255;
+  }
+  return { width, height, rgba, ...extra };
+}
+
+function testGifEncoderGoldenBytes() {
+  console.log('\n[TEST] GIF encoder output stays byte-identical...');
+  const golden = [
+    {
+      name: 'gradient 320x180 x3',
+      frames: () => [1, 2, 3].map((seed) => gifTestFrame(320, 180, 'gradient', seed)),
+      options: { delayCs: 40 },
+      length: 16728,
+      sha256: '0ad796cf70fb411a2eea302ce1c1fc3594ee10036502c170863bb47b3fb345ff',
+    },
+    {
+      name: 'noise 320x180 x3 (LZW dictionary resets)',
+      frames: () => [11, 12, 13].map((seed) => gifTestFrame(320, 180, 'noise', seed)),
+      options: undefined,
+      length: 238238,
+      sha256: '63502a2cf423fdb797881d6cd2d89ebda918faab0f815707863507d9c4defc8a',
+    },
+    {
+      name: 'flat 1x1',
+      frames: () => [gifTestFrame(1, 1, 'flat', 5)],
+      options: undefined,
+      length: 826,
+      sha256: '942bc19c44891f29ac180bbf3059da74791f5f8d52e6e178646c9c1a9b33fd02',
+    },
+    {
+      name: 'mixed per-frame delays',
+      frames: () => [
+        gifTestFrame(64, 48, 'noise', 21, { delayCs: 3 }),
+        gifTestFrame(64, 48, 'gradient', 22),
+        gifTestFrame(64, 48, 'flat', 23, { delayCs: 0 }),
+      ],
+      options: { delayCs: 9 },
+      length: 6139,
+      sha256: '44db910017e71b294a264202aa927e7ef6ea60eb25f3d5fd69bd06c38cea2716',
+    },
+    {
+      name: 'odd 37x19 noise',
+      frames: () => [31, 32].map((seed) => gifTestFrame(37, 19, 'noise', seed)),
+      options: { delayCs: 4 },
+      length: 2534,
+      sha256: '74e31ac9ce879c194223d18040ace65d9e64a22fa38266d03ea9f2c8ba1879e7',
+    },
+  ];
+  for (const { name, frames, options, length, sha256 } of golden) {
+    const bytes = encodeGif(frames(), options);
+    assert.strictEqual(bytes.length, length, `${name}: length`);
+    assert.strictEqual(createHash('sha256').update(bytes).digest('hex'), sha256, `${name}: sha256`);
+  }
+  console.log('✓ GIF output matches the golden bytes.');
+}
+
+function testGifEncodeTimeCeiling() {
+  console.log('\n[TEST] 30-frame GIF encode stays under the time ceiling...');
+  const frames = Array.from({ length: GIF_MAX_FRAMES }, (_, i) => gifTestFrame(320, 180, 'noise', i + 1));
+  let best = Infinity;
+  for (let run = 0; run < 3; run++) {
+    const started = performance.now();
+    encodeGif(frames);
+    best = Math.min(best, performance.now() - started);
+  }
+  assert.ok(best < 1000, `30-frame GIF encode took ${best.toFixed(1)}ms (best of 3)`);
+  console.log(`✓ 30-frame GIF encode best of 3: ${best.toFixed(1)}ms.`);
+}
+
+async function testGifWorkerEncodesOffThread() {
+  console.log('\n[TEST] GIF encoding runs in the worker and returns the same bytes...');
+  const scope = {};
+  const previousSelf = globalThis.self;
+  globalThis.self = scope;
+  try {
+    await import('../extension/agent/gif-worker.js');
+    const frames = [gifTestFrame(8, 8, 'gradient', 4), gifTestFrame(8, 8, 'noise', 5)];
+    const expected = encodeGif(frames, { delayCs: 12 });
+
+    const workers = [];
+    const createWorker = () => {
+      const worker = {
+        terminated: false,
+        transfers: [],
+        postMessage(message, transfer) {
+          worker.transfers.push(transfer);
+          scope.postMessage = (data) => queueMicrotask(() => worker.onmessage({ data }));
+          scope.onmessage({ data: message });
+        },
+        terminate() {
+          worker.terminated = true;
+        },
+      };
+      workers.push(worker);
+      return worker;
+    };
+
+    const bytes = await encodeGifInWorker(frames, { delayCs: 12 }, createWorker);
+    assert.deepStrictEqual(bytes, expected);
+    assert.strictEqual(workers.length, 1);
+    assert.strictEqual(workers[0].terminated, true);
+    assert.strictEqual(workers[0].transfers[0].length, frames.length);
+    assert.strictEqual(workers[0].transfers[0][1], frames[1].rgba.buffer);
+
+    const mismatched = [gifTestFrame(8, 8, 'flat', 1), gifTestFrame(4, 4, 'flat', 2)];
+    await assert.rejects(() => encodeGifInWorker(mismatched, {}, createWorker), /frame size mismatch/);
+
+    const crashingWorker = () => {
+      const worker = {
+        terminate() {},
+        postMessage() {
+          queueMicrotask(() => worker.onerror({ message: 'worker crashed' }));
+        },
+      };
+      return worker;
+    };
+    await assert.rejects(() => encodeGifInWorker(frames, {}, crashingWorker), /worker crashed/);
+  } finally {
+    if (previousSelf === undefined) delete globalThis.self;
+    else globalThis.self = previousSelf;
+  }
+  console.log('✓ GIF worker round trip, transfer list, and error propagation.');
 }
 
 function fakeGifUrlApi() {
@@ -9693,6 +9840,8 @@ async function runAll() {
   await testBridgeQueryFailureAndReviveLogging();
   await testAgySessionDevLogsRejectedAttempts();
   testGifRecording();
+  testGifEncoderGoldenBytes();
+  testGifEncodeTimeCeiling();
   testFindPrefersInnerRef();
   testFindMatchesTextNodesInAnyElement();
   testFormatObservationLine();
@@ -9736,6 +9885,7 @@ async function runAll() {
   testExtractWsToken();
   testIsAllowedExtensionOrigin();
   await testGifFramesDecodeOneAtATime();
+  await testGifWorkerEncodesOffThread();
   await testLastActionResultObservation();
   await testAgentLoopLastResultLifecycle();
   await testBridgeInitOrderConcurrentStatusCheckDoesNotTimeout();

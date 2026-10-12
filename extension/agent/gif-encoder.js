@@ -1,3 +1,15 @@
+const MIN_CODE_SIZE = 8;
+const CLEAR_CODE = 1 << MIN_CODE_SIZE;
+const EOI_CODE = CLEAR_CODE + 1;
+const FIRST_CODE = EOI_CODE + 1;
+const MAX_CODES = 4096;
+const MAX_CODE_SIZE = 12;
+const TABLE_BITS = 13;
+const TABLE_SIZE = 1 << TABLE_BITS;
+const TABLE_MASK = TABLE_SIZE - 1;
+const TABLE_SHIFT = 32 - TABLE_BITS;
+const EMPTY = -1;
+
 function u16(n) {
   const v = n & 0xffff;
   return [v & 255, (v >> 8) & 255];
@@ -23,74 +35,107 @@ function palette256() {
   return pal;
 }
 
-export function lzwEncode(indices, minCodeSize) {
-  const clearCode = 1 << minCodeSize;
-  const eoiCode = clearCode + 1;
-  let codeSize = minCodeSize + 1;
-  let nextCode = eoiCode + 1;
-  let dict = new Map();
-  const bytes = [];
+const PALETTE = palette256();
+
+class ByteSink {
+  constructor(capacity) {
+    this.buf = new Uint8Array(Math.max(1024, capacity));
+    this.length = 0;
+  }
+
+  reserve(extra) {
+    const need = this.length + extra;
+    if (need <= this.buf.length) return;
+    let size = this.buf.length * 2;
+    while (size < need) size *= 2;
+    const next = new Uint8Array(size);
+    next.set(this.buf.subarray(0, this.length));
+    this.buf = next;
+  }
+
+  byte(value) {
+    this.reserve(1);
+    this.buf[this.length++] = value;
+  }
+
+  bytes(source) {
+    this.reserve(source.length);
+    this.buf.set(source, this.length);
+    this.length += source.length;
+  }
+
+  finish() {
+    return this.buf.slice(0, this.length);
+  }
+}
+
+function lzwEncode(indices) {
+  const sink = new ByteSink(indices.length >> 1);
+  const keys = new Int32Array(TABLE_SIZE).fill(EMPTY);
+  const codes = new Int32Array(TABLE_SIZE);
+  let codeSize = MIN_CODE_SIZE + 1;
+  let nextCode = FIRST_CODE;
   let acc = 0;
   let nbits = 0;
 
-  function write(code) {
+  const write = (code) => {
     acc |= code << nbits;
     nbits += codeSize;
     while (nbits >= 8) {
-      bytes.push(acc & 255);
+      sink.byte(acc & 255);
       acc >>>= 8;
       nbits -= 8;
     }
-  }
+  };
 
-  function reset() {
-    dict = new Map();
-    codeSize = minCodeSize + 1;
-    nextCode = eoiCode + 1;
-  }
+  const reset = () => {
+    keys.fill(EMPTY);
+    codeSize = MIN_CODE_SIZE + 1;
+    nextCode = FIRST_CODE;
+  };
 
-  write(clearCode);
-  if (!indices.length) {
-    write(eoiCode);
-    if (nbits) bytes.push(acc & 255);
-    return bytes;
-  }
+  const slotFor = (key) => {
+    let slot = Math.imul(key, 0x9e3779b1) >>> TABLE_SHIFT;
+    while (keys[slot] !== EMPTY && keys[slot] !== key) slot = (slot + 1) & TABLE_MASK;
+    return slot;
+  };
 
-  let prefix = indices[0];
-  for (let i = 1; i < indices.length; i++) {
-    const b = indices[i];
-    const key = (prefix << 8) | b;
-    const found = dict.get(key);
-    if (found !== undefined) {
-      prefix = found;
-      continue;
+  write(CLEAR_CODE);
+  if (indices.length) {
+    let prefix = indices[0];
+    for (let i = 1; i < indices.length; i++) {
+      const b = indices[i];
+      const key = (prefix << 8) | b;
+      const slot = slotFor(key);
+      if (keys[slot] === key) {
+        prefix = codes[slot];
+        continue;
+      }
+      write(prefix);
+      if (nextCode < MAX_CODES) {
+        keys[slot] = key;
+        codes[slot] = nextCode;
+        nextCode += 1;
+        if (nextCode === (1 << codeSize) && codeSize < MAX_CODE_SIZE) codeSize += 1;
+      } else {
+        write(CLEAR_CODE);
+        reset();
+      }
+      prefix = b;
     }
     write(prefix);
-    if (nextCode < 4096) {
-      dict.set(key, nextCode);
-      nextCode += 1;
-      if (nextCode === (1 << codeSize) && codeSize < 12) codeSize += 1;
-    } else {
-      write(clearCode);
-      reset();
-    }
-    prefix = b;
   }
-  write(prefix);
-  write(eoiCode);
-  if (nbits) bytes.push(acc & 255);
-  return bytes;
+  write(EOI_CODE);
+  if (nbits) sink.byte(acc & 255);
+  return sink.finish();
 }
 
-function packBlocks(minCodeSize, lzwBytes) {
-  const out = [minCodeSize];
-  for (let i = 0; i < lzwBytes.length; i += 255) {
-    const n = Math.min(255, lzwBytes.length - i);
-    out.push(n);
-    for (let j = 0; j < n; j++) out.push(lzwBytes[i + j]);
+function quantizeFrame(rgba, pixelCount) {
+  const indices = new Uint8Array(pixelCount);
+  for (let p = 0, q = 0; p < pixelCount; p++, q += 4) {
+    indices[p] = quantize(rgba[q] || 0, rgba[q + 1] || 0, rgba[q + 2] || 0);
   }
-  out.push(0);
-  return out;
+  return indices;
 }
 
 export function encodeGif(frames, { delayCs = 20 } = {}) {
@@ -98,36 +143,29 @@ export function encodeGif(frames, { delayCs = 20 } = {}) {
   const width = frames[0].width | 0;
   const height = frames[0].height | 0;
   if (width < 1 || height < 1) throw new Error('bad frame size');
-  const pal = palette256();
-  const out = [];
-  const push = (...xs) => {
-    for (const x of xs) out.push(x & 255);
-  };
+  const pixelCount = width * height;
+  const sink = new ByteSink(pixelCount);
 
-  push(0x47, 0x49, 0x46, 0x38, 0x39, 0x61);
-  push(...u16(width), ...u16(height));
-  push(0xf7, 0x00, 0x00);
-  for (let i = 0; i < pal.length; i++) push(pal[i]);
-
-  push(0x21, 0xff, 0x0b);
-  for (const ch of 'NETSCAPE2.0') push(ch.charCodeAt(0));
-  push(0x03, 0x01, 0x00, 0x00, 0x00);
+  sink.bytes([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]);
+  sink.bytes([...u16(width), ...u16(height), 0xf7, 0x00, 0x00]);
+  sink.bytes(PALETTE);
+  sink.bytes([0x21, 0xff, 0x0b, ...[...'NETSCAPE2.0'].map((ch) => ch.charCodeAt(0)), 0x03, 0x01, 0x00, 0x00, 0x00]);
 
   for (const frame of frames) {
     if ((frame.width | 0) !== width || (frame.height | 0) !== height) {
       throw new Error('frame size mismatch');
     }
-    const indices = new Uint8Array(width * height);
-    const data = frame.rgba;
-    for (let p = 0, q = 0; p < indices.length; p++, q += 4) {
-      indices[p] = quantize(data[q] || 0, data[q + 1] || 0, data[q + 2] || 0);
+    const lzw = lzwEncode(quantizeFrame(frame.rgba, pixelCount));
+    sink.bytes([0x21, 0xf9, 0x04, 0x00, ...u16(frame.delayCs ?? delayCs), 0x00, 0x00]);
+    sink.bytes([0x2c, ...u16(0), ...u16(0), ...u16(width), ...u16(height), 0x00]);
+    sink.byte(MIN_CODE_SIZE);
+    for (let i = 0; i < lzw.length; i += 255) {
+      const n = Math.min(255, lzw.length - i);
+      sink.byte(n);
+      sink.bytes(lzw.subarray(i, i + n));
     }
-    const delay = frame.delayCs ?? delayCs;
-    push(0x21, 0xf9, 0x04, 0x00, ...u16(delay), 0x00, 0x00);
-    push(0x2c, ...u16(0), ...u16(0), ...u16(width), ...u16(height), 0x00);
-    const packed = packBlocks(8, lzwEncode(indices, 8));
-    for (const b of packed) push(b);
+    sink.byte(0);
   }
-  push(0x3b);
-  return Uint8Array.from(out);
+  sink.byte(0x3b);
+  return sink.finish();
 }
