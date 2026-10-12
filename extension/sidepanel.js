@@ -216,7 +216,7 @@ const CONNECTION_STATES = {
     banner: {
       icon: 'plug',
       title: '브리지에 연결할 수 없어요',
-      text: '터미널에서 <code>npm start</code> 로 브리지를 켜 주세요. 자동으로 다시 연결을 시도합니다.',
+      text: ['터미널에서 ', { code: 'npm start' }, ' 로 브리지를 켜 주세요. 자동으로 다시 연결을 시도합니다.'],
       retry: '다시 연결',
     },
   },
@@ -226,7 +226,7 @@ const CONNECTION_STATES = {
     banner: {
       icon: 'key',
       title: '브리지 토큰을 자동으로 받지 못했어요',
-      text: '브리지를 다시 시작한 뒤 다시 연결해 보세요. 계속 안 되면 설정의 고급 설정에 <code>bridge/secret.token</code> 값을 붙여 넣으세요.',
+      text: ['브리지를 다시 시작한 뒤 다시 연결해 보세요. 계속 안 되면 설정의 고급 설정에 ', { code: 'bridge/secret.token' }, ' 값을 붙여 넣으세요.'],
       retry: '다시 연결',
     },
   },
@@ -236,7 +236,7 @@ const CONNECTION_STATES = {
     banner: {
       icon: 'terminal',
       title: 'agy CLI를 찾을 수 없어요',
-      text: 'agy를 설치하거나 <code>AGY_PATH</code> 를 지정한 뒤 브리지를 다시 시작하세요.',
+      text: ['agy를 설치하거나 ', { code: 'AGY_PATH' }, ' 를 지정한 뒤 브리지를 다시 시작하세요.'],
       retry: '다시 확인',
     },
   },
@@ -246,7 +246,7 @@ const CONNECTION_STATES = {
     banner: {
       icon: 'key',
       title: 'agy CLI에 로그인되어 있지 않아요',
-      text: '터미널에서 agy에 로그인한 뒤 다시 확인하세요.',
+      text: ['터미널에서 agy에 로그인한 뒤 다시 확인하세요.'],
       retry: '다시 확인',
     },
   },
@@ -256,11 +256,21 @@ const CONNECTION_STATES = {
     banner: {
       icon: 'alert',
       title: 'agy 상태를 확인하지 못했어요',
-      text: '브리지 터미널의 로그를 확인한 뒤 다시 시도하세요.',
+      text: ['브리지 터미널의 로그를 확인한 뒤 다시 시도하세요.'],
       retry: '다시 확인',
     },
   },
 };
+
+function renderBannerText(target, parts) {
+  const nodes = parts.map((part) => {
+    if (typeof part === 'string') return document.createTextNode(part);
+    const code = document.createElement('code');
+    code.textContent = part.code;
+    return code;
+  });
+  target.replaceChildren(...nodes);
+}
 
 function setConnectionState(state) {
   const config = CONNECTION_STATES[state] || CONNECTION_STATES.error;
@@ -276,9 +286,12 @@ function setConnectionState(state) {
   }
   connectionBannerIcon.innerHTML = icon(banner.icon, 16);
   connectionBannerTitle.textContent = banner.title;
-  connectionBannerText.innerHTML = banner.text;
+  renderBannerText(connectionBannerText, banner.text);
   connectionBannerMeta.textContent = `${bridgeClient.host}:${bridgeClient.port}`;
-  btnBannerRetry.innerHTML = `${icon('refresh', 14)}<span>${banner.retry}</span>`;
+  const retryLabel = document.createElement('span');
+  retryLabel.textContent = banner.retry;
+  btnBannerRetry.innerHTML = icon('refresh', 14);
+  btnBannerRetry.append(retryLabel);
   connectionBanner.classList.remove('hidden');
 }
 

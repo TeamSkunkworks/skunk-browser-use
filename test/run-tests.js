@@ -11,7 +11,7 @@ import http from 'http';
 import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession } from '../bridge/server.js';
 import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, cachedAvailableModels, extractAndValidateAction, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
-import { buildFocusAndSelectScript, buildSettleScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor } from '../extension/agent/cdp-controller.js';
+import { buildFocusAndSelectScript, buildSettleScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
@@ -3830,6 +3830,32 @@ function testControlsInsideNonInteractiveShadowHosts() {
   console.log('✓ Shadow roots of non-interactive hosts are walked.');
 }
 
+function testModifierBits() {
+  console.log('\n[TEST] modifierBits maps modifier names to CDP bits...');
+  assert.strictEqual(modifierBits('Alt'), 1);
+  assert.strictEqual(modifierBits('Ctrl'), 2);
+  assert.strictEqual(modifierBits('Control'), 2);
+  assert.strictEqual(modifierBits('Meta'), 4);
+  assert.strictEqual(modifierBits('Cmd'), 4);
+  assert.strictEqual(modifierBits('Command'), 4);
+  assert.strictEqual(modifierBits('Shift'), 8);
+  assert.strictEqual(modifierBits(['Ctrl', 'Shift']), 10);
+  assert.strictEqual(modifierBits(['Alt', 'Ctrl', 'Meta', 'Shift']), 15);
+  assert.strictEqual(modifierBits('Ctrl+Shift'), 10);
+  assert.strictEqual(modifierBits('Alt+Meta'), 5);
+  assert.strictEqual(modifierBits('ctrl+SHIFT'), 10);
+  assert.strictEqual(modifierBits([' CTRL ', 'shift']), 10);
+  assert.strictEqual(modifierBits('Ctrl+Ctrl'), 2);
+  assert.strictEqual(modifierBits('Hyper'), 0);
+  assert.strictEqual(modifierBits('Ctrl+Hyper'), 2);
+  assert.strictEqual(modifierBits(['Ctrl', null, 'Fn']), 2);
+  assert.strictEqual(modifierBits(''), 0);
+  assert.strictEqual(modifierBits(undefined), 0);
+  assert.strictEqual(modifierBits(null), 0);
+  assert.strictEqual(modifierBits([]), 0);
+  console.log('✓ modifierBits handles arrays, "+" strings, case, and unknown names.');
+}
+
 async function testKeyEventsProduceCharEvents() {
   console.log('\n[TEST] Enter and Space dispatch keyDown with text...');
   assert.deepStrictEqual(keyDescriptor('Enter'), { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
@@ -7416,15 +7442,95 @@ async function testActiveSessionDirsAreNotCleanedUp() {
   console.log('✓ Active session directories are preserved and dead PID dirs cleaned.');
 }
 
+async function testCleanupDirFailureAndRetry() {
+  console.log('\n[TEST] cleanupDir tracks failed deletions and retries them...');
+  const { cleanupDir, retryPendingCleanup } = await import('../bridge/agy-session.js');
+
+  assert.strictEqual(cleanupDir(''), false, 'Empty path returns false');
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-browser-cleanup-'));
+  const originalRmSync = fs.rmSync;
+  let rmCalls = 0;
+  fs.rmSync = () => {
+    rmCalls += 1;
+    throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+  };
+  try {
+    assert.strictEqual(cleanupDir(dir), false, 'Failed deletion returns false');
+    assert.strictEqual(rmCalls, 1);
+    retryPendingCleanup();
+    assert.strictEqual(rmCalls, 2, 'Failed dir is queued and retried');
+  } finally {
+    fs.rmSync = originalRmSync;
+  }
+  assert.ok(fs.existsSync(dir), 'Directory still exists after failed deletion');
+
+  let retryCalls = 0;
+  fs.rmSync = (...args) => {
+    retryCalls += 1;
+    return originalRmSync(...args);
+  };
+  try {
+    retryPendingCleanup();
+    assert.strictEqual(retryCalls, 1, 'Pending dir is retried once');
+    assert.strictEqual(fs.existsSync(dir), false, 'Directory removed on successful retry');
+    retryPendingCleanup();
+    assert.strictEqual(retryCalls, 1, 'Successful cleanup removes dir from pending set');
+  } finally {
+    fs.rmSync = originalRmSync;
+  }
+
+  const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-browser-cleanup-'));
+  assert.strictEqual(cleanupDir(dir2), true, 'Successful deletion returns true');
+  assert.strictEqual(fs.existsSync(dir2), false);
+  console.log('✓ cleanupDir failure tracking and retry verified.');
+}
+
 async function testUploadPathRestrictionAndUntrustedObservationBoundary() {
   console.log('\n[TEST] Upload path restriction and untrusted observation boundary...');
   const goal = 'Upload /home/user/document.pdf to the page';
   assert.strictEqual(isUploadPathAllowed('/home/user/document.pdf', { allowedContext: goal }), true);
   assert.strictEqual(isUploadPathAllowed('/home/user/.ssh/id_rsa', { allowedContext: goal }), false);
+  assert.strictEqual(isUploadPathAllowed('/user/document.pdf', { allowedContext: goal }), false);
+
+  const prefixed = 'Upload C:\\Users\\Admin\\Desktop\\report.pdf.bak to the form';
+  assert.strictEqual(isUploadPathAllowed('C:\\Users\\Admin\\Desktop\\report.pdf', { allowedContext: prefixed }), false);
+  assert.strictEqual(isUploadPathAllowed('C:\\Users\\Admin\\Desktop\\report.pdf.bak', { allowedContext: prefixed }), true);
+
+  const quoted = 'Upload "C:\\Users\\Admin\\Desktop\\report.pdf.bak"';
+  assert.strictEqual(isUploadPathAllowed('C:\\Users\\Admin\\Desktop\\report.pdf', { allowedContext: quoted }), false);
+  assert.strictEqual(isUploadPathAllowed('C:\\Users\\Admin\\Desktop\\report.pdf.bak', { allowedContext: quoted }), true);
+
+  const both = 'Upload C:\\Users\\Admin\\Desktop\\report.pdf.bak and C:\\Users\\Admin\\Desktop\\report.pdf';
+  assert.strictEqual(isUploadPathAllowed('C:\\Users\\Admin\\Desktop\\report.pdf', { allowedContext: both }), true);
+  assert.strictEqual(isUploadPathAllowed('C:\\Users\\Admin\\Desktop\\report.pdf.bak', { allowedContext: both }), true);
+
+  const sentence = 'Upload /home/user/document.pdf.';
+  assert.strictEqual(isUploadPathAllowed('/home/user/document.pdf', { allowedContext: sentence }), true);
+  assert.strictEqual(isUploadPathAllowed('/home/user/document.pdf.bak', { allowedContext: sentence }), false);
+
+  const spaced = 'Upload C:\\Users\\Admin\\My Documents\\report.pdf to the form';
+  assert.strictEqual(isUploadPathAllowed('C:\\Users\\Admin\\My Documents\\report.pdf', { allowedContext: spaced }), true);
+  assert.strictEqual(isUploadPathAllowed('C:\\Users\\Admin\\My Documents\\report.pdf.bak', { allowedContext: spaced }), false);
+
+  assert.strictEqual(isUploadPathAllowed('/Users/Admin/Desktop/report.pdf', { allowedContext: 'Upload C:\\Users\\Admin\\Desktop\\report.pdf' }), false);
+  assert.strictEqual(isUploadPathAllowed('/report.pdf', { allowedContext: 'Upload ../report.pdf' }), false);
+  assert.strictEqual(isUploadPathAllowed('/report.pdf', { allowedContext: 'Upload ./report.pdf' }), false);
+  assert.strictEqual(isUploadPathAllowed('/report.pdf', { allowedContext: 'Upload /report.pdf' }), true);
+  assert.strictEqual(isUploadPathAllowed('/home/user/a.pdf', { allowedContext: '경로:/home/user/a.pdf 업로드' }), true);
+
+  assert.strictEqual(isUploadPathAllowed('C:\\Users\\Admin\\Desktop\\보고서.pdf', { allowedContext: 'Upload C:\\Users\\Admin\\Desktop\\보고서.pdf사본' }), false);
+  assert.strictEqual(isUploadPathAllowed('C:\\Users\\Admin\\Desktop\\보고서', { allowedContext: 'Upload C:\\Users\\Admin\\Desktop\\보고서백업' }), false);
+  assert.strictEqual(isUploadPathAllowed('C:\\Users\\Admin\\Desktop\\보고서.pdf', { allowedContext: 'C:\\Users\\Admin\\Desktop\\보고서.pdf를 업로드해줘' }), true);
+  assert.strictEqual(isUploadPathAllowed('/home/user/document.pdf', { allowedContext: '/home/user/document.pdf에서 파일을 올려' }), true);
+
+  assert.strictEqual(isUploadPathAllowed('/home/user/document.pdf', { allowedContext: 'Upload /home/user/document.pdf...' }), true);
+  assert.strictEqual(isUploadPathAllowed('/home/user/document.pdf', { allowedContext: 'Upload /home/user/document.pdf...bak' }), false);
 
   const allowedDirs = ['/home/user/uploads'];
   assert.strictEqual(isUploadPathAllowed('/home/user/uploads/pic.jpg', { allowedContext: 'empty', allowedDirs }), true);
   assert.strictEqual(isUploadPathAllowed('/home/user/secret.txt', { allowedContext: 'empty', allowedDirs }), false);
+  assert.strictEqual(isUploadPathAllowed('/home/user/uploads-extra/pic.jpg', { allowedContext: 'empty', allowedDirs }), false);
 
   const cdp = new CdpController();
   const res = await cdp.upload(1, {
@@ -9028,6 +9134,7 @@ async function runAll() {
   await testConfigurableBridgePort();
   await testBridgeDisconnectStatusAndScheduledRunGuard();
   await testActiveSessionDirsAreNotCleanedUp();
+  await testCleanupDirFailureAndRetry();
   await testUploadPathRestrictionAndUntrustedObservationBoundary();
   testPickDefaultModelUnit();
   testModelAndEffortAreIndependent();
@@ -9056,6 +9163,7 @@ async function runAll() {
   await testRunHistoryRetention();
   await testRunHistoryDropsOldestWhenStorageIsFull();
   testRunHistorySearchAndFormatting();
+  testModifierBits();
 
   console.log('\n========================================================');
   console.log('🎉 ALL TESTS PASSED SUCCESSFULLY! ALL REQUIREMENTS VERIFIED.');
