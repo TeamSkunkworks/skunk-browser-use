@@ -534,15 +534,16 @@ export function startBridge(port = PORT, host = HOST) {
   cleanupStaleDirs();
   return new Promise((resolve, reject) => {
     server.listen(port, host, () => {
+      const boundPort = server.address().port;
       console.log(`=================================================`);
       console.log(`agy-browser-use Bridge Server`);
-      console.log(`Listening on: ws://${host}:${port}`);
+      console.log(`Listening on: ws://${host}:${boundPort}`);
       console.log(`Shared Token: ${maskToken(SHARED_TOKEN)} (full value in bridge/secret.token)`);
       if (isDevMode()) {
         console.log('Dev mode: logging agy stdin, reasoning, and actions (page content included)');
       }
       console.log(`=================================================`);
-      resolve({ server, port, host, token: SHARED_TOKEN });
+      resolve({ server, port: boundPort, host, token: SHARED_TOKEN });
     });
     server.on('error', (err) => {
       if (err.code === 'EADDRINUSE') {

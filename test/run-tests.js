@@ -33,7 +33,7 @@ import { createScheduledDispatcher, createScheduledRunner } from '../extension/s
 import { createStatusVerifier } from '../extension/status-verifier.js';
 import { baseModelId, baseModelIds, nearestEffort, supportedEfforts } from '../extension/model-options.js';
 import { resolveModelAndEffort, splitModelEffort } from '../bridge/agy-client.js';
-import { ensureMockAgy, wsAuth } from './test-helpers.js';
+import { ensureMockAgy, guardUnfinishedRun, wsAuth } from './test-helpers.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1322,8 +1322,8 @@ async function testMissedSchedulePeriodChangeCatchUp() {
 
 async function testBridgeAndBrainLogic() {
   console.log('\n[TEST 6] Bridge Server & Action Validation...');
-  const port = 8799;
-  const bridge = await startBridge(port);
+  const bridge = await startBridge(0);
+  const { port } = bridge;
   const token = bridge.token;
 
   // Verify check_status
@@ -4605,8 +4605,8 @@ async function testBridgeShutdownClosesSessions() {
 }
 async function testUnrecoverableQueryErrorClosesSession() {
   console.log('\n[TEST] Unrecoverable query failure closes session and kills process...');
-  const port = 8798;
-  const bridge = await startBridge(port);
+  const bridge = await startBridge(0);
+  const { port } = bridge;
   const token = bridge.token;
   const ws = new WebSocket(`ws://127.0.0.1:${port}/`, wsAuth(token));
   await new Promise((resolve) => ws.on('open', resolve));
@@ -4709,8 +4709,8 @@ async function testUnrecoverableQueryErrorClosesSession() {
 
 async function testOverlappingMessagesAreSerialized() {
   console.log('\n[TEST] Overlapping bridge messages are serialized per connection...');
-  const port = 8797;
-  const bridge = await startBridge(port);
+  const bridge = await startBridge(0);
+  const { port } = bridge;
   const ws = new WebSocket(`ws://127.0.0.1:${port}/`, wsAuth(bridge.token));
   await new Promise((resolve) => ws.on('open', resolve));
   const serverWs = [...wss.clients].at(-1);
@@ -5905,8 +5905,8 @@ async function testAgySessionReportsUsageAndTimings() {
 
 async function testBridgeActionResultCarriesMetrics() {
   console.log('\n[TEST] action_result carries usage and timings...');
-  const port = 8779;
-  const bridge = await startBridge(port);
+  const bridge = await startBridge(0);
+  const { port } = bridge;
   const ws = new WebSocket(`ws://127.0.0.1:${port}/`, wsAuth(bridge.token));
   await new Promise((resolve) => ws.on('open', resolve));
   const serverWs = [...wss.clients].find((c) => c.readyState === 1) || [...wss.clients][0];
@@ -6282,10 +6282,10 @@ async function testDiscardedTurnReasoningDoesNotLeak() {
 
 async function testBridgeDevLogging() {
   console.log('\n[TEST] Bridge dev mode logs agy traffic and plain mode keeps only the summary...');
-  const started = await withDevMode('1', () => captureConsoleLog(() => startBridge(8801)));
+  const started = await withDevMode('1', () => captureConsoleLog(() => startBridge(0)));
   assert.ok(started.lines.some((line) => line.includes('Dev mode')), 'The banner announces dev mode');
   const bridge = started.value;
-  const ws = new WebSocket(`ws://127.0.0.1:8801/`, wsAuth(bridge.token));
+  const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/`, wsAuth(bridge.token));
   await new Promise((resolve) => ws.on('open', resolve));
   const serverWs = [...wss.clients].find((c) => c.readyState === 1) || [...wss.clients][0];
 
@@ -6340,7 +6340,7 @@ async function testBridgeDevLogging() {
 
   ws.close();
   bridge.server.close();
-  const plainStart = await withDevMode(undefined, () => captureConsoleLog(() => startBridge(8802)));
+  const plainStart = await withDevMode(undefined, () => captureConsoleLog(() => startBridge(0)));
   assert.ok(!plainStart.lines.some((line) => line.includes('Dev mode')), 'No dev banner without the switch');
   plainStart.value.server.close();
   console.log('✓ Dev mode adds prompt, reasoning, and action logs; plain mode keeps the summary only.');
@@ -6491,12 +6491,12 @@ async function testBridgeDevLogJsonlFile() {
 }
 async function testBridgeQueryFailureAndReviveLogging() {
   console.log('\n[TEST] Bridge logs query failure reason, aborted turn, and session revive...');
-  const started = await captureConsoleLog(() => startBridge(8803));
+  const started = await captureConsoleLog(() => startBridge(0));
   const bridge = started.value;
   const [serverWs, ws] = await Promise.all([
     new Promise((resolve) => wss.once('connection', resolve)),
     new Promise((resolve) => {
-      const clientWs = new WebSocket(`ws://127.0.0.1:8803/`, wsAuth(bridge.token));
+      const clientWs = new WebSocket(`ws://127.0.0.1:${bridge.port}/`, wsAuth(bridge.token));
       clientWs.on('open', () => resolve(clientWs));
     }),
   ]);
@@ -7635,8 +7635,8 @@ async function testBridgeHostAndStatusGuard() {
   resetAgyStatusCache();
   const spawnCount = () => (fs.existsSync(counterFile) ? fs.readFileSync(counterFile, 'utf8').split('\n').filter(Boolean).length : 0);
 
-  const port = 8800;
-  const bridge = await startBridge(port);
+  const bridge = await startBridge(0);
+  const { port } = bridge;
   const request = (headers, pathname = '/status') => new Promise((resolve, reject) => {
     const req = http.request({ host: '127.0.0.1', port, path: pathname, headers }, (res) => {
       let body = '';
@@ -7706,8 +7706,8 @@ async function testBridgeHostAndStatusGuard() {
 
 async function testBridgeTokenSyncAndMismatch() {
   console.log('\n[TEST] Bridge token sync on mismatch and recovery...');
-  const port = 8785;
-  const bridge = await startBridge(port);
+  const bridge = await startBridge(0);
+  const { port } = bridge;
   const correctToken = bridge.token;
 
   const client = new BridgeClient({ host: '127.0.0.1', port, token: 'wrong-token' });
@@ -7737,8 +7737,8 @@ async function testBridgeTokenSyncAndMismatch() {
 
 async function testConfigurableBridgePort() {
   console.log('\n[TEST] Configurable bridge port in BridgeClient...');
-  const customPort = 8784;
-  const bridge = await startBridge(customPort);
+  const bridge = await startBridge(0);
+  const { port: customPort } = bridge;
   const client = new BridgeClient({ host: '127.0.0.1', port: 8765, token: bridge.token });
   assert.strictEqual(client.port, 8765);
   client.setPort(customPort);
@@ -7753,8 +7753,8 @@ async function testConfigurableBridgePort() {
 
 async function testBridgeDisconnectStatusAndScheduledRunGuard() {
   console.log('\n[TEST] Bridge disconnect status update and scheduled run refusal...');
-  const port = 8783;
-  const bridge = await startBridge(port);
+  const bridge = await startBridge(0);
+  const { port } = bridge;
   const client = new BridgeClient({ host: '127.0.0.1', port, token: bridge.token });
 
   const statusChanges = [];
@@ -8719,8 +8719,8 @@ async function testAgentLoopLastResultLifecycle() {
 }
 async function testBridgeInitOrderConcurrentStatusCheckDoesNotTimeout() {
   console.log('\n[TEST] Bridge init order double verify does not timeout and stays ready...');
-  const port = 8782;
-  const bridge = await startBridge(port);
+  const bridge = await startBridge(0);
+  const { port } = bridge;
   const statusTimeoutMs = 10000;
   const client = new BridgeClient({
     host: '127.0.0.1',
@@ -8767,8 +8767,8 @@ async function testBridgeInitOrderConcurrentStatusCheckDoesNotTimeout() {
 
 async function testBridgeClientConcurrentCheckStatusWithUniqueIdsResolvesBoth() {
   console.log('\n[TEST] Concurrent checkAgyStatus calls send unique ids and resolve independently...');
-  const port = 8781;
-  const bridge = await startBridge(port);
+  const bridge = await startBridge(0);
+  const { port } = bridge;
   const client = new BridgeClient({ host: '127.0.0.1', port, token: bridge.token });
 
   await client.connect();
@@ -8799,8 +8799,8 @@ async function testBridgeClientConcurrentCheckStatusWithUniqueIdsResolvesBoth() 
 
 async function testStatusCheckDoesNotBlockBehindRunningQuery() {
   console.log('\n[TEST] Status check resolves immediately while a query is running on the bridge...');
-  const port = 8780;
-  const bridge = await startBridge(port);
+  const bridge = await startBridge(0);
+  const { port } = bridge;
   const client = new BridgeClient({ host: '127.0.0.1', port, token: bridge.token });
 
   await client.connect();
@@ -9569,7 +9569,9 @@ async function runAll() {
   console.log('========================================================');
 }
 
-runAll().catch((err) => {
+const markRunFinished = guardUnfinishedRun('Test suite (run-tests.js)');
+
+runAll().then(markRunFinished).catch((err) => {
   console.error('\n❌ Test suite failed:', err);
   process.exit(1);
 });

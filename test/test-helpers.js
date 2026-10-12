@@ -1,12 +1,9 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { findAgyPath } from '../bridge/agy-client.js';
 
 export function ensureMockAgy() {
-  if (process.env.AGY_PATH && fs.existsSync(process.env.AGY_PATH)) return;
-  const currentPath = findAgyPath();
-  if (currentPath && currentPath !== 'agy' && fs.existsSync(currentPath)) return;
+  if (process.env.AGY_TEST_USE_REAL_AGY === '1') return;
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mock-agy-'));
   const mockAgy = path.join(tmpDir, process.platform === 'win32' ? 'agy.cmd' : 'agy');
@@ -17,6 +14,19 @@ export function ensureMockAgy() {
     fs.chmodSync(mockAgy, 0o755);
   }
   process.env.AGY_PATH = mockAgy;
+}
+
+export function guardUnfinishedRun(name) {
+  let finished = false;
+  process.on('exit', (code) => {
+    if (code === 0 && !finished) {
+      console.error(`\n❌ ${name} did not finish: an awaited promise never settled`);
+      process.exitCode = 1;
+    }
+  });
+  return () => {
+    finished = true;
+  };
 }
 
 export function wsAuth(token) {

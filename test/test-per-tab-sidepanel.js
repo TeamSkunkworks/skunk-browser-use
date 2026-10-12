@@ -1,4 +1,5 @@
 import assert from 'assert';
+import { guardUnfinishedRun } from './test-helpers.js';
 
 class MockSidePanel {
   constructor() {
@@ -133,7 +134,9 @@ async function run() {
   testSidepanelUrlParams();
 }
 
-run().catch((err) => {
+const markRunFinished = guardUnfinishedRun('Per-tab sidepanel tests (test-per-tab-sidepanel.js)');
+
+run().then(markRunFinished).catch((err) => {
   console.error(err);
   process.exit(1);
 });
