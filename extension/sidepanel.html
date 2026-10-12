@@ -212,6 +212,13 @@
               </div>
               <input type="number" id="drawerMaxMinutesInput" class="field field-mono field-port" placeholder="15" min="1" max="180">
             </div>
+            <div class="row">
+              <div class="row-text">
+                <label class="row-label" for="drawerMaxTokensInput">토큰 예산</label>
+                <span class="row-hint">대화형 실행 1회의 토큰 상한. 비우면 제한 없음</span>
+              </div>
+              <input type="number" id="drawerMaxTokensInput" class="field field-mono field-port" placeholder="없음" min="1" step="1000">
+            </div>
           </div>
         </section>
 
@@ -306,6 +313,10 @@
             <div class="form-field hidden" id="schedTimeField">
               <label for="schedTime">시각</label>
               <input type="time" id="schedTime" class="field field-mono field-short" value="09:00">
+            </div>
+            <div class="form-field hidden" id="schedMaxTokensField">
+              <label for="schedMaxTokens">토큰 예산</label>
+              <input type="number" id="schedMaxTokens" class="field field-mono field-short" min="1" step="1000" placeholder="제한 없음">
             </div>
             <p class="form-error hidden" id="schedFormError" role="alert"></p>
             <button type="button" id="btnCreateShortcut" class="btn btn-primary btn-block btn-lg">단축키 등록</button>

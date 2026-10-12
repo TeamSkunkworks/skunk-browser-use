@@ -12,6 +12,20 @@ let sharedWriteChain = Promise.resolve();
 
 const pad2 = (n) => String(n).padStart(2, '0');
 
+export function positiveTokenBudget(value) {
+  if (value == null || value === '') return null;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed <= 0) return null;
+  return Math.floor(parsed);
+}
+
+function assignTokenBudget(record, shortcut) {
+  if (!Object.prototype.hasOwnProperty.call(shortcut, 'maxTokens')) return;
+  const budget = positiveTokenBudget(shortcut.maxTokens);
+  if (budget) record.maxTokens = budget;
+  else delete record.maxTokens;
+}
+
 function toMillis(d) {
   return d instanceof Date ? d.getTime() : (typeof d === 'number' ? d : Date.now());
 }
@@ -131,16 +145,20 @@ export class SchedulerManager {
     }
 
     if (existingIdx !== -1) {
-      list[existingIdx] = { ...existing, ...shortcut, updatedAt: toMillis(now) };
+      const next = { ...existing, ...shortcut, updatedAt: toMillis(now) };
+      assignTokenBudget(next, shortcut);
+      list[existingIdx] = next;
     } else {
-      list.push({
+      const created = {
         id: shortcut.id || 'sc_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
         command: shortcut.command.startsWith('/') ? shortcut.command : '/' + shortcut.command,
         title: shortcut.title || shortcut.command,
         prompt: shortcut.prompt,
         schedule: shortcut.schedule || { enabled: false, type: 'daily', time: '09:00' },
         createdAt: shortcut.createdAt || toMillis(now),
-      });
+      };
+      assignTokenBudget(created, shortcut);
+      list.push(created);
     }
     if (typeof chrome !== 'undefined' && chrome.storage?.local) {
       await chrome.storage.local.set({ savedShortcuts: list });

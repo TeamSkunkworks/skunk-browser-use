@@ -1,3 +1,5 @@
+import { positiveTokenBudget } from './agent/scheduler.js';
+
 export function createScheduledDispatcher({
   connectedPanels = new Set(),
   sendMessage = (msg, cb) => {
@@ -119,8 +121,10 @@ export function createScheduledRunner({
     };
 
     try {
+      const maxTokens = positiveTokenBudget(shortcut.maxTokens);
       await submit(shortcut.prompt, {
         isScheduled: true,
+        ...(maxTokens ? { maxTokens } : {}),
         onStarted: () => reply({ accepted: true }),
         onRefused: (reason) => {
           runningIds.delete(shortcutId);

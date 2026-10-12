@@ -590,22 +590,6 @@ export class AgentLoop {
         if (tokens > 0) {
           this.totalTokens += tokens;
         }
-        if (this.maxTokens && this.totalTokens >= this.maxTokens) {
-          const reason = this.isScheduled
-            ? `예약 실행 토큰 예산(${this.maxTokens})에 도달하여 작업을 중단했습니다.`
-            : `토큰 예산(${this.maxTokens})에 도달했습니다. ${this.formatProgressSummary()}이어서 할까요?`;
-          this.onStepLog({
-            step: this.currentStep,
-            url: snapshot.url,
-            action: 'budget',
-            reason,
-            badge: 'blocked',
-            status: '토큰 초과',
-          });
-          this.onStatusChange({ status: 'error', text: reason });
-          this.stop();
-          return { success: false, reason };
-        }
 
         const action = bridgeResponse.action;
         const actionType = action.action?.toLowerCase();
@@ -629,6 +613,23 @@ export class AgentLoop {
           this.onStatusChange({ status: 'done', text: '목표 달성 완료' });
           this.stop();
           return { success: true, message: finalAnswer };
+        }
+
+        if (this.maxTokens > 0 && this.totalTokens >= this.maxTokens) {
+          const reason = this.isScheduled
+            ? `예약 실행 토큰 예산(${this.maxTokens})에 도달하여 작업을 중단했습니다.`
+            : `토큰 예산(${this.maxTokens})에 도달했습니다. ${this.formatProgressSummary()}이어서 할까요?`;
+          this.onStepLog({
+            step: this.currentStep,
+            url: snapshot.url,
+            action: 'budget',
+            reason,
+            badge: 'blocked',
+            status: '토큰 초과',
+          });
+          this.onStatusChange({ status: 'error', text: reason });
+          this.stop();
+          return { success: false, reason };
         }
 
         let targetElement = null;

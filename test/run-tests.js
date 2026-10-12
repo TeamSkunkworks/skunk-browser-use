@@ -16,7 +16,7 @@ import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gi
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
 import { maskSensitiveText, getSnapshotScript, formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
 import { clampInt, sliceRead, textDigest, formatSearchDetail, formatToolsDetail } from '../extension/agent/page-tools.js';
-import { SchedulerManager } from '../extension/agent/scheduler.js';
+import { SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
 import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature } from '../extension/agent/agent-loop.js';
 import { pageChangeKey, controlKey, hashText } from '../extension/agent/page-fingerprint.js';
 import { createStepMetric, applyBridgeMetrics, summarizeRunMetrics, formatTokenCount, formatSeconds, describeTokenSuffix, formatDuration, metricsTableRows, METRICS_COLUMNS } from '../extension/agent/run-metrics.js';
@@ -6382,6 +6382,114 @@ async function testBridgeQueryFailureAndReviveLogging() {
 }
 
 
+function isolatedShortcutStorage() {
+  const store = {};
+  return {
+    async get(keys) {
+      const res = {};
+      for (const key of [].concat(keys)) {
+        if (key in store) res[key] = structuredClone(store[key]);
+      }
+      return res;
+    },
+    async set(items) {
+      for (const [key, value] of Object.entries(items)) store[key] = structuredClone(value);
+    },
+    async remove(keys) {
+      for (const key of [].concat(keys)) delete store[key];
+    },
+  };
+}
+
+async function testTokenBudgetStoredAndPassedToScheduledRun() {
+  console.log('\n[TEST] Token budget is stored on a shortcut and passed to the scheduled run...');
+  assert.strictEqual(positiveTokenBudget(null), null);
+  assert.strictEqual(positiveTokenBudget(''), null);
+  assert.strictEqual(positiveTokenBudget(0), null);
+  assert.strictEqual(positiveTokenBudget(-5), null);
+  assert.strictEqual(positiveTokenBudget('12000'), 12000);
+  assert.strictEqual(positiveTokenBudget(12000.9), 12000);
+
+  const previousChrome = globalThis.chrome;
+  globalThis.chrome = { storage: { local: isolatedShortcutStorage() } };
+  try {
+    const scheduler = new SchedulerManager();
+    const savedAt = new Date(2026, 9, 8, 8, 0, 0);
+    await scheduler.saveShortcut({
+      id: 'sc_budget',
+      command: '/budget',
+      title: 'Budget',
+      prompt: 'Check the total',
+      maxTokens: 12000.9,
+      schedule: { enabled: true, type: 'daily', time: '09:00' },
+    }, savedAt);
+
+    const saved = await scheduler.getShortcuts();
+    assert.strictEqual(saved[0].maxTokens, 12000);
+
+    await scheduler.saveShortcut({
+      id: 'sc_budget',
+      command: '/budget',
+      prompt: 'Check the total again',
+      schedule: { enabled: true, type: 'daily', time: '09:00' },
+    }, savedAt);
+    const kept = await scheduler.getShortcuts();
+    assert.strictEqual(kept[0].prompt, 'Check the total again');
+    assert.strictEqual(kept[0].maxTokens, 12000);
+
+    await scheduler.saveShortcut({
+      id: 'sc_budget',
+      command: '/budget',
+      prompt: 'Check the total again',
+      maxTokens: null,
+      schedule: { enabled: true, type: 'daily', time: '09:00' },
+    }, savedAt);
+    const cleared = await scheduler.getShortcuts();
+    assert.strictEqual(Object.hasOwn(cleared[0], 'maxTokens'), false);
+
+    await scheduler.saveShortcut({
+      id: 'sc_zero',
+      command: '/zero',
+      prompt: 'No cap',
+      maxTokens: 0,
+      schedule: { enabled: false },
+    }, savedAt);
+    const zero = (await scheduler.getShortcuts()).find((item) => item.id === 'sc_zero');
+    assert.strictEqual(Object.hasOwn(zero, 'maxTokens'), false);
+
+    const calls = [];
+    const runner = createScheduledRunner({
+      submit: async (prompt, opts) => {
+        calls.push({
+          prompt,
+          isScheduled: opts.isScheduled,
+          maxTokens: opts.maxTokens,
+          hasMaxTokens: Object.hasOwn(opts, 'maxTokens'),
+        });
+        opts.onStarted();
+      },
+    });
+    const runShortcut = (shortcut) => new Promise((resolve) => {
+      runner.run(shortcut, resolve);
+    });
+
+    assert.deepStrictEqual(await runShortcut({ id: 'budgeted', prompt: 'Check', maxTokens: '12000' }), { accepted: true });
+    assert.deepStrictEqual(calls[0], {
+      prompt: 'Check',
+      isScheduled: true,
+      maxTokens: 12000,
+      hasMaxTokens: true,
+    });
+
+    assert.deepStrictEqual(await runShortcut({ id: 'open', prompt: 'Open', maxTokens: 0 }), { accepted: true });
+    assert.strictEqual(calls[1].hasMaxTokens, false);
+    assert.strictEqual(calls[1].isScheduled, true);
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+  console.log('✓ Shortcut token budget is stored, cleared, and passed only when positive.');
+}
+
 async function testScheduledRunStartsBeforeMark() {
   console.log('\n[TEST] Scheduled run marks executed only after execution starts...');
   const store = {};
@@ -9070,6 +9178,7 @@ async function runAll() {
   testBatchActionNormalization();
   testRunMetricsFormatting();
   await testAgentLoopCollectsStepMetrics();
+  await testTokenBudgetStoredAndPassedToScheduledRun();
   await testScheduledRunStartsBeforeMark();
   await testScheduledRunRefusalDoesNotAdvanceLastRunKey();
   await testScheduledRunOnlyExecutedOnceWithMultiplePanels();

@@ -1023,6 +1023,76 @@ async function runE2ETests() {
   assert.ok(String(res26.reason).includes('이어서 할까요?'));
   assert.strictEqual(loop26.isRunning, false);
   console.log('✓ Scenario 26 passed: Interactive run maxSteps cap enforced');
+
+  async function runTokenBudget(steps, { maxTokens, isScheduled = false } = {}) {
+    setupMockChrome([{ id: 128, url: 'https://store.example.com/items', title: 'Store' }]);
+    const logs = [];
+    const cdp = new MockCdpController();
+    const queue = [...steps];
+    const bridge = {
+      async queryAction() {
+        const next = queue.shift();
+        return { success: true, action: next.action, usage: { totalTokens: next.tokens } };
+      },
+      stop() {},
+    };
+    const loop = new AgentLoop({
+      cdpController: cdp,
+      isScheduled,
+      maxTokens,
+      maxUnchangedSteps: 10,
+      onStepLog: (entry) => logs.push(entry),
+    });
+    const result = await loop.start({
+      goal: '토큰 예산 테스트',
+      targetTabId: 128,
+      bridgeClient: bridge,
+      isScheduled,
+      maxTokens,
+    });
+    return { result, logs, cdp, loop };
+  }
+
+  console.log('[Scenario 29] A done turn that crosses the token budget still succeeds');
+  const doneOver = await runTokenBudget([
+    { tokens: 60, action: { action: 'click', ref: 2, reason: 'open the item' } },
+    { tokens: 50, action: { action: 'done', message: '가격은 15달러입니다.' } },
+  ], { maxTokens: 100 });
+  assert.strictEqual(doneOver.result.success, true);
+  assert.strictEqual(doneOver.result.message, '가격은 15달러입니다.');
+  assert.strictEqual(doneOver.loop.totalTokens, 110);
+  assert.strictEqual(doneOver.cdp.executedActions.filter((item) => item.type === 'click').length, 1);
+  assert.strictEqual(doneOver.logs.at(-1).action, 'done');
+  assert.strictEqual(doneOver.logs.at(-1).status, '완료');
+  assert.ok(!doneOver.logs.some((entry) => entry.status === '토큰 초과'));
+
+  const doneOnly = await runTokenBudget([
+    { tokens: 500, action: { action: 'done', message: '이미 끝났습니다.' } },
+  ], { maxTokens: 100, isScheduled: true });
+  assert.strictEqual(doneOnly.result.success, true);
+  assert.strictEqual(doneOnly.result.message, '이미 끝났습니다.');
+  assert.ok(!String(doneOnly.result.reason || '').includes('토큰 예산'));
+
+  console.log('[Scenario 30] A non-done turn that crosses the token budget stops before the action');
+  const blocked = await runTokenBudget([
+    { tokens: 60, action: { action: 'click', ref: 2, reason: 'open the item' } },
+    { tokens: 50, action: { action: 'click', ref: 2, reason: 'open it again' } },
+  ], { maxTokens: 100 });
+  assert.strictEqual(blocked.result.success, false);
+  assert.ok(String(blocked.result.reason).includes('토큰 예산(100)'));
+  assert.ok(String(blocked.result.reason).includes('이어서 할까요?'));
+  assert.strictEqual(blocked.cdp.executedActions.filter((item) => item.type === 'click').length, 1);
+  assert.strictEqual(blocked.logs.at(-1).status, '토큰 초과');
+  assert.strictEqual(blocked.loop.totalTokens, 110);
+
+  const scheduledBlocked = await runTokenBudget([
+    { tokens: 100, action: { action: 'click', ref: 2, reason: 'open the item' } },
+  ], { maxTokens: 100, isScheduled: true });
+  assert.strictEqual(scheduledBlocked.result.success, false);
+  assert.ok(String(scheduledBlocked.result.reason).includes('예약 실행 토큰 예산(100)'));
+  assert.strictEqual(scheduledBlocked.cdp.executedActions.length, 0);
+
+  console.log('✓ Scenario 29-30 passed: done survives the token budget and other actions stop');
   console.log('\nAll End-to-End Simulation Scenarios Passed Successfully!');
 }
 
