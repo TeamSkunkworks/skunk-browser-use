@@ -1,9 +1,3 @@
-/**
- * WebSocket Bridge Client for Chrome Extension
- * Connects to 127.0.0.1:8765 with shared secret token.
- * Never sends page data or cookies outside localhost.
- */
-
 export class BridgeClient {
   constructor({ host = '127.0.0.1', port = 8765, token = '', queryTimeoutMs = 390000, statusTimeoutMs = 8000 } = {}) {
     this.host = host;
@@ -25,9 +19,6 @@ export class BridgeClient {
     this.port = Number(port) || 8765;
   }
 
-  /**
-   * Connects to local bridge server
-   */
   connect() {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       return Promise.resolve(true);
@@ -139,9 +130,6 @@ export class BridgeClient {
     return promise;
   }
 
-  /**
-   * Checks whether agy CLI is installed and logged in
-   */
   async checkAgyStatus({ force = false } = {}) {
     if (!this.isConnected) {
       await this.connect();
@@ -177,9 +165,6 @@ export class BridgeClient {
     });
   }
 
-  /**
-   * Queries bridge for next single action
-   */
   async queryAction(params) {
     if (!this.isConnected) {
       await this.connect();
@@ -231,9 +216,6 @@ export class BridgeClient {
     }
   }
 
-  /**
-   * Aborts in-progress query
-   */
   stop() {
     const id = 'stop_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
@@ -242,9 +224,6 @@ export class BridgeClient {
     this.failQueries(new Error('작업이 중지되었습니다.'));
   }
 
-  /**
-   * Disconnects WebSocket
-   */
   disconnect() {
     if (this.ws) {
       try { this.ws.close(); } catch (_) {}

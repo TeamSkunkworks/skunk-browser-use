@@ -15,9 +15,6 @@ const HOST = process.env.AGY_BRIDGE_HOST || '127.0.0.1';
 const PORT = parseInt(process.env.AGY_BRIDGE_PORT || '8765', 10);
 const TOKEN_FILE = path.join(__dirname, 'secret.token');
 
-/**
- * Loads or generates shared secret token
- */
 export function getOrCreateSharedToken() {
   if (process.env.AGY_BRIDGE_TOKEN) {
     return process.env.AGY_BRIDGE_TOKEN.trim();
@@ -34,7 +31,6 @@ export function getOrCreateSharedToken() {
     console.warn('Could not read saved secret.token file:', err.message);
   }
 
-  // Generate a cryptographically secure token
   const token = 'agy-' + crypto.randomBytes(24).toString('hex');
   try {
     fs.writeFileSync(TOKEN_FILE, token, { encoding: 'utf8', mode: 0o600 });
@@ -110,7 +106,6 @@ function listeningPort() {
 }
 
 const server = http.createServer((req, res) => {
-  // Security: only localhost access
   const remoteAddr = req.socket.remoteAddress;
   if (remoteAddr !== '127.0.0.1' && remoteAddr !== '::1' && remoteAddr !== '::ffff:127.0.0.1') {
     res.writeHead(403, { 'Content-Type': 'text/plain' });
@@ -169,7 +164,6 @@ const server = http.createServer((req, res) => {
   res.end('Not Found');
 });
 
-// WebSocket Server
 export const wss = new WebSocketServer({
   noServer: true,
   handleProtocols: (protocols) => (protocols.has(AUTH_SUBPROTOCOL) ? AUTH_SUBPROTOCOL : false),
@@ -347,7 +341,6 @@ export function summarizeTurnMetrics(step, usage, timings) {
 }
 
 server.on('upgrade', (req, socket, head) => {
-  // Verify remote host is 127.0.0.1
   const remoteAddr = socket.remoteAddress;
   if (remoteAddr !== '127.0.0.1' && remoteAddr !== '::1' && remoteAddr !== '::ffff:127.0.0.1') {
     socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
@@ -361,7 +354,6 @@ server.on('upgrade', (req, socket, head) => {
     return;
   }
 
-  // Token authentication check
   const providedToken = extractWsToken(req);
 
   if (!tokensMatch(providedToken)) {
@@ -447,14 +439,12 @@ wss.on('connection', (ws, req) => {
 
     enqueueMessage(ws, async () => {
 
-      // Handle Stop
       if (msg.type === 'stop') {
         console.log('[Bridge] Received stop signal');
         await closeSession(ws);
         return ws.send(JSON.stringify({ type: 'stopped', id: msg.id }));
       }
 
-      // Handle query_action
       if (msg.type === 'query_action') {
         const { id, step, model } = msg;
         const abortCtrl = queryAbortCtrl;
@@ -563,7 +553,6 @@ export function startBridge(port = PORT, host = HOST) {
   });
 }
 
-// Start immediately if executed directly
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
   startBridge().catch((err) => {
     console.error('Failed to start bridge:', err);
