@@ -4,7 +4,10 @@
  * ends, stops, or errors. It is not attached while the agent is idle.
  */
 import { formatObservationLines, getSnapshotScript } from './dom-snapshot.js';
+import { PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
 import { ACTION_RESULT_CAP, capTextOnce, clampInt, formatSearchDetail, formatToolsDetail, pageTextCapInline, sliceRead } from './page-tools.js';
+
+export { PAGE_FINGERPRINT_SCRIPT };
 
 function sanitizeRef(ref) {
   if (ref === null || ref === undefined) {
@@ -878,46 +881,6 @@ export function isUploadPathAllowed(filePath, { allowedContext = '', allowedDirs
   }
   return false;
 }
-
-export const PAGE_FINGERPRINT_SCRIPT = `(() => {
-  const href = String(location.href || '');
-  const title = String(document.title || '');
-  const scroller = document.scrollingElement;
-  const top = scroller ? Math.round(scroller.scrollTop) : 0;
-  let sample = '';
-  let steps = 0;
-  if (document.body && document.createTreeWalker) {
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-    let node = walker.nextNode();
-    while (node && sample.length < 180 && steps < 40) {
-      sample += node.nodeValue || '';
-      steps += 1;
-      node = walker.nextNode();
-    }
-  }
-  let hash = 5381;
-  const mix = (str) => {
-    for (let i = 0; i < str.length; i += 1) {
-      hash = ((hash << 5) + hash + str.charCodeAt(i)) | 0;
-    }
-  };
-  let count = 0;
-  const nodes = document.querySelectorAll('button,a,input,textarea,select,summary,[role],[tabindex],[onclick],[contenteditable],[data-agy-ref]');
-  for (const el of nodes) {
-    if (count >= 3000) break;
-    count += 1;
-    const r = el.getBoundingClientRect();
-    const shown = r.width >= 1 && r.height >= 1 ? 1 : 0;
-    const label = String(el.getAttribute('aria-label') || el.value || el.innerText || el.textContent || '').replace(/\\s+/g, ' ').slice(0, 40);
-    mix(el.tagName + '|' + (el.getAttribute('role') || '') + '|' + (el.getAttribute('href') || '') + '|' + (el.getAttribute('aria-expanded') || '') + '|' + (el.disabled ? 1 : 0) + '|' + (el.checked ? 1 : 0) + '|' + shown + '|' + (shown ? Math.round(r.top) + ',' + Math.round(r.left) : '') + '|' + label + ';');
-  }
-  const bodyText = document.body ? String(document.body.textContent || '') : '';
-  let bodyHash = 5381;
-  for (let i = 0; i < bodyText.length; i += 1) {
-    bodyHash = ((bodyHash << 5) + bodyHash + bodyText.charCodeAt(i)) | 0;
-  }
-  return href + '|' + title + '|' + top + '|' + sample.slice(0, 180) + '|' + count + '|' + bodyText.length + '|' + bodyHash + '|' + hash;
-})()`;
 
 export function buildScrollRefScript(ref, deltaX, deltaY) {
   const cleanRef = sanitizeRef(ref);
