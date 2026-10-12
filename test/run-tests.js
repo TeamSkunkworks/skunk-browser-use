@@ -17,7 +17,9 @@ import { maskSensitiveText, getSnapshotScript, formatObservationLine, formatObse
 import { clampInt, sliceRead, textDigest, formatSearchDetail, formatToolsDetail } from '../extension/agent/page-tools.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
 import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl } from '../extension/agent/agent-loop.js';
-import { createStepMetric, applyBridgeMetrics, summarizeRunMetrics, formatTokenCount, formatSeconds, describeTokenSuffix } from '../extension/agent/run-metrics.js';
+import { createStepMetric, applyBridgeMetrics, summarizeRunMetrics, formatTokenCount, formatSeconds, describeTokenSuffix, formatDuration, metricsTableRows, METRICS_COLUMNS } from '../extension/agent/run-metrics.js';
+import { buildMetricsTable } from '../extension/metrics-table.js';
+import { HISTORY_KEY, RunHistoryStore, buildTurnRecord, formatDateTime, maskInputAction, normalizeHistorySettings, pruneThreads, scrubValues, searchThreads, summarizeThread } from '../extension/run-history.js';
 import { BridgeClient } from '../extension/bridge-client.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/submit-gate.js';
 import { slashQuery } from '../extension/slash-query.js';
@@ -7815,6 +7817,329 @@ async function testOfflineSubmitRefusalGuidance() {
   console.log('✓ Submitting before connect is refused with bridge_offline guidance.');
 }
 
+const HISTORY_DAY_MS = 86400000;
+
+function historyStep(step, action, reason = '', badge = 'auto', status = '자동 실행 성공') {
+  return { step, action, reason, badge, status };
+}
+
+function historyTurn(overrides = {}) {
+  return {
+    goal: '서울 날씨 알려줘',
+    startedAt: 1000,
+    endedAt: 13000,
+    outcome: 'done',
+    label: '',
+    result: '맑음',
+    stepCount: 2,
+    steps: [historyStep(1, 'navigate https://weather.example/seoul'), historyStep(2, 'click [Ref 4]')],
+    metrics: {
+      steps: [{ step: 1, snapshotMs: 120, usage: { totalTokens: 900 } }, { step: 2, snapshotMs: 80, usage: null }],
+      totals: { steps: 2, tokenReports: 1, totalTokens: 900 },
+    },
+    model: 'gemini-3.8-flash',
+    effort: 'low',
+    ...overrides,
+  };
+}
+
+function resetHistoryStorage(initial = {}) {
+  globalThis.chrome.storage.local.clear();
+  Object.assign(globalThis.chrome.storage.local.store, initial);
+}
+
+function testRunHistoryMasksInputValues() {
+  console.log('\n[TEST] Run history masks typed input values in actions and reasons...');
+  assert.deepStrictEqual(maskInputAction('type [Ref 3] "Hunter2-Secret!"'), { action: 'type [Ref 3] "•••"', value: 'Hunter2-Secret!' });
+  assert.deepStrictEqual(maskInputAction('form_input [Ref 4] "4111 1111 1111 1111"'), { action: 'form_input [Ref 4] "•••"', value: '4111 1111 1111 1111' });
+  assert.deepStrictEqual(maskInputAction('dialog "pin-code"'), { action: 'dialog "•••"', value: 'pin-code' });
+  assert.deepStrictEqual(maskInputAction('type [Ref 1] "say "hi" now"'), { action: 'type [Ref 1] "•••"', value: 'say "hi" now' });
+  assert.deepStrictEqual(maskInputAction('click [Ref 1]'), { action: 'click [Ref 1]', value: '' });
+  assert.deepStrictEqual(maskInputAction('find "Hunter2"'), { action: 'find "Hunter2"', value: '' });
+  assert.deepStrictEqual(maskInputAction('type'), { action: 'type', value: '' });
+
+  const secret = 'Hunter2-Secret!';
+  const steps = [
+    historyStep(1, `type [Ref 3] "${secret}"`, `Fill the password field with ${secret}, then ab`),
+    historyStep(2, 'type [Ref 5] "ab"', 'Type ab'),
+    historyStep(3, 'click [Ref 9]', 'Press sign in'),
+  ];
+  const masked = buildTurnRecord({ ...historyTurn({ goal: `로그인해줘 ${secret}` }), steps, stepCount: 3, maskInputs: true });
+  assert.strictEqual(masked.steps[0].action, 'type [Ref 3] "•••"');
+  assert.strictEqual(masked.steps[0].reason, 'Fill the password field with •••, then ab');
+  assert.strictEqual(masked.steps[1].action, 'type [Ref 5] "•••"');
+  assert.strictEqual(masked.steps[1].reason, 'Type ab', 'values shorter than 3 chars are not scrubbed from reasons');
+  assert.strictEqual(masked.steps[2].action, 'click [Ref 9]');
+  assert.strictEqual(masked.masked, true);
+  assert.ok(masked.goal.includes(secret), 'the goal is the user\'s own text and stays as written');
+  assert.ok(!JSON.stringify({ ...masked, goal: '' }).includes(secret), 'masked record never contains the typed value');
+
+  const raw = buildTurnRecord({ ...historyTurn(), steps, stepCount: 3, maskInputs: false });
+  assert.strictEqual(raw.steps[0].action, `type [Ref 3] "${secret}"`);
+  assert.strictEqual(raw.masked, false);
+
+  assert.strictEqual(scrubValues('abc and abcd', ['abcd', 'abc']), '••• and •••');
+  console.log('✓ Typed values are masked in actions and scrubbed from reasons; the toggle keeps them when off.');
+}
+
+function testRunHistoryRecordLimits() {
+  console.log('\n[TEST] Run history clips long text and caps stored steps...');
+  const steps = Array.from({ length: 150 }, (_, i) => historyStep(i + 1, `click [Ref ${i}]`, 'r'.repeat(900)));
+  const metrics = { steps: steps.map((_, i) => ({ step: i + 1, snapshotMs: 10 })), totals: { steps: 150 } };
+  const record = buildTurnRecord({ ...historyTurn({ result: 'x'.repeat(5000), goal: 'g'.repeat(900) }), steps, stepCount: 150, metrics });
+  assert.strictEqual(record.steps.length, 100);
+  assert.strictEqual(record.steps[0].step, 51);
+  assert.strictEqual(record.stepCount, 150);
+  assert.strictEqual(record.metrics.steps.length, 100);
+  assert.strictEqual(record.metrics.steps[0].step, 51);
+  assert.strictEqual(record.steps[0].reason.length, 600);
+  assert.strictEqual(record.result.length, 4000);
+  assert.ok(record.result.endsWith('…'));
+  assert.strictEqual(record.goal.length, 500);
+  assert.strictEqual(record.durationMs, 12000);
+
+  metrics.totals.steps = 999;
+  assert.strictEqual(record.metrics.totals.steps, 150, 'stored metrics are a copy of the live metrics');
+  assert.strictEqual(buildTurnRecord({ ...historyTurn(), metrics: null }).metrics, null);
+  console.log('✓ Stored turns are bounded and detached from live state.');
+}
+
+async function testRunHistoryStoreSaveListDelete() {
+  console.log('\n[TEST] Run history store saves, lists, appends turns, and deletes...');
+  resetHistoryStorage();
+  const store = new RunHistoryStore();
+  const t0 = 1_700_000_000_000;
+
+  assert.deepStrictEqual(await store.list(), []);
+  const first = await store.recordTurn({ turn: historyTurn({ goal: '첫 번째 목표' }), now: t0 });
+  assert.ok(first.id);
+  assert.strictEqual(first.goal, '첫 번째 목표');
+  assert.strictEqual(first.turns.length, 1);
+
+  const followUp = await store.recordTurn({
+    threadId: first.id,
+    turn: historyTurn({ goal: '이어서 해줘', outcome: 'error', label: '중단됨', result: '실패했어요', stepCount: 3 }),
+    now: t0 + 1000,
+  });
+  assert.strictEqual(followUp.id, first.id);
+  assert.strictEqual(followUp.turns.length, 2);
+  assert.strictEqual(followUp.goal, '첫 번째 목표', 'a thread keeps its first message as the goal');
+
+  const scheduled = await store.recordTurn({ scheduled: true, turn: historyTurn({ goal: '예약 점검' }), now: t0 + 2000 });
+  assert.notStrictEqual(scheduled.id, first.id);
+
+  const listed = await store.list();
+  assert.deepStrictEqual(listed.map((thread) => thread.goal), ['예약 점검', '첫 번째 목표'], 'newest activity comes first');
+  assert.strictEqual(listed[0].scheduled, true);
+  assert.strictEqual(listed[1].scheduled, false);
+
+  const summary = summarizeThread(listed[1]);
+  assert.strictEqual(summary.turnCount, 2);
+  assert.strictEqual(summary.stepCount, 5);
+  assert.strictEqual(summary.durationMs, 24000);
+  assert.strictEqual(summary.outcome, 'error', 'the latest turn decides the thread outcome');
+  assert.strictEqual(summary.label, '중단됨');
+  assert.strictEqual(summary.hasTokens, true);
+  assert.strictEqual(summary.totalTokens, 1800);
+
+  listed[0].goal = 'mutated';
+  assert.strictEqual((await store.list())[0].goal, '예약 점검', 'list() returns copies');
+  assert.strictEqual((await store.get(first.id)).turns[1].goal, '이어서 해줘');
+  assert.strictEqual(await store.get('missing'), null);
+
+  await store.remove(scheduled.id);
+  assert.deepStrictEqual((await store.list()).map((thread) => thread.id), [first.id]);
+  await store.remove('missing');
+  assert.strictEqual((await store.list()).length, 1);
+
+  await store.recordTurn({ turn: historyTurn({ goal: '또 하나' }), now: t0 + 3000 });
+  await store.clear();
+  assert.deepStrictEqual(await store.list(), []);
+
+  const revived = await store.recordTurn({ threadId: first.id, turn: historyTurn({ goal: '지워진 뒤 이어서' }), now: t0 + 4000 });
+  assert.strictEqual(revived.id, first.id);
+  assert.strictEqual(revived.turns.length, 1, 'continuing a deleted thread starts a fresh record');
+
+  resetHistoryStorage();
+  const racing = await Promise.all(Array.from({ length: 6 }, (_, i) => store.recordTurn({ turn: historyTurn({ goal: `동시 ${i}` }), now: t0 + i })));
+  assert.strictEqual(new Set(racing.map((thread) => thread.id)).size, 6);
+  assert.strictEqual((await store.list()).length, 6, 'concurrent writers do not lose records');
+  resetHistoryStorage();
+  console.log('✓ Save, list, append, delete, clear, and concurrent writes behave.');
+}
+
+async function testRunHistorySettingsControlStorage() {
+  console.log('\n[TEST] Run history honours the enable and masking settings...');
+  const secret = 'Hunter2-Secret!';
+  const turn = historyTurn({ steps: [historyStep(1, `type [Ref 3] "${secret}"`, `typed ${secret}`)], stepCount: 1 });
+  const store = new RunHistoryStore();
+
+  resetHistoryStorage();
+  await store.recordTurn({ turn });
+  assert.ok(!JSON.stringify(globalThis.chrome.storage.local.store).includes(secret), 'inputs are masked by default');
+  assert.strictEqual((await store.list())[0].turns[0].steps[0].action, 'type [Ref 3] "•••"');
+
+  resetHistoryStorage({ historyMaskInputs: false });
+  await store.recordTurn({ turn });
+  assert.strictEqual((await store.list())[0].turns[0].steps[0].action, `type [Ref 3] "${secret}"`);
+
+  resetHistoryStorage({ historyEnabled: false });
+  assert.strictEqual(await store.recordTurn({ turn }), null);
+  assert.deepStrictEqual(await store.list(), []);
+  assert.ok(!(HISTORY_KEY in globalThis.chrome.storage.local.store), 'nothing is written while recording is off');
+
+  assert.deepStrictEqual(normalizeHistorySettings({}), { enabled: true, maskInputs: true, maxEntries: 100, maxDays: 30 });
+  assert.deepStrictEqual(
+    normalizeHistorySettings({ historyEnabled: false, historyMaskInputs: false, historyMaxEntries: '25', historyMaxDays: 7 }),
+    { enabled: false, maskInputs: false, maxEntries: 25, maxDays: 7 },
+  );
+  assert.strictEqual(normalizeHistorySettings({ historyMaxEntries: 0 }).maxEntries, 100);
+  assert.strictEqual(normalizeHistorySettings({ historyMaxEntries: 'abc' }).maxEntries, 100);
+  assert.strictEqual(normalizeHistorySettings({ historyMaxEntries: 99999 }).maxEntries, 1000);
+  assert.strictEqual(normalizeHistorySettings({ historyMaxDays: -3 }).maxDays, 30);
+  assert.strictEqual(normalizeHistorySettings({ historyMaxDays: 99999 }).maxDays, 3650);
+  resetHistoryStorage();
+  console.log('✓ Recording off writes nothing; masking toggle and limits are normalized.');
+}
+
+async function testRunHistoryRetention() {
+  console.log('\n[TEST] Run history drops the oldest records past the count and age limits...');
+  const store = new RunHistoryStore();
+  const t0 = 1_700_000_000_000;
+
+  resetHistoryStorage({ historyMaxEntries: 3 });
+  for (let i = 0; i < 5; i += 1) {
+    await store.recordTurn({ turn: historyTurn({ goal: `목표 ${i}` }), now: t0 + i * 1000 });
+  }
+  assert.deepStrictEqual((await store.list()).map((thread) => thread.goal), ['목표 4', '목표 3', '목표 2']);
+
+  await globalThis.chrome.storage.local.set({ historyMaxEntries: 2 });
+  await store.prune(t0 + 10000);
+  assert.deepStrictEqual((await store.list()).map((thread) => thread.goal), ['목표 4', '목표 3'], 'lowering the limit prunes immediately');
+
+  resetHistoryStorage({ historyMaxDays: 2 });
+  await store.recordTurn({ turn: historyTurn({ goal: '오래됨' }), now: t0 });
+  await store.recordTurn({ turn: historyTurn({ goal: '어제' }), now: t0 + 1.5 * HISTORY_DAY_MS });
+  assert.deepStrictEqual((await store.list()).map((thread) => thread.goal), ['어제', '오래됨']);
+  await store.recordTurn({ turn: historyTurn({ goal: '오늘' }), now: t0 + 2.5 * HISTORY_DAY_MS });
+  assert.deepStrictEqual((await store.list()).map((thread) => thread.goal), ['오늘', '어제'], 'records older than the age limit are removed on write');
+  await store.prune(t0 + 10 * HISTORY_DAY_MS);
+  assert.deepStrictEqual(await store.list(), []);
+
+  assert.deepStrictEqual(pruneThreads([{ updatedAt: 5 }, null, 'x', { updatedAt: 9 }], { maxEntries: 5, maxDays: 1 }, 10).map((t) => t.updatedAt), [9, 5]);
+  resetHistoryStorage();
+  console.log('✓ Count and age limits prune oldest records first.');
+}
+
+async function testRunHistoryDropsOldestWhenStorageIsFull() {
+  console.log('\n[TEST] Run history makes room by dropping the oldest records when storage is full...');
+  const previous = globalThis.chrome.storage.local;
+  const limit = 6000;
+  const backing = new MockChromeStorage();
+  globalThis.chrome.storage.local = {
+    get: (keys) => backing.get(keys),
+    set: async (items) => {
+      if (JSON.stringify(items).length > limit) throw new Error('QUOTA_BYTES quota exceeded');
+      return backing.set(items);
+    },
+  };
+  try {
+    const store = new RunHistoryStore();
+    const t0 = 1_700_000_000_000;
+    for (let i = 0; i < 6; i += 1) {
+      await store.recordTurn({ turn: historyTurn({ goal: `목표 ${i}`, result: 'x'.repeat(1500) }), now: t0 + i * 1000 });
+    }
+    const goals = (await store.list()).map((thread) => thread.goal);
+    assert.strictEqual(goals[0], '목표 5', 'the record just written is kept');
+    assert.ok(goals.length >= 1 && goals.length < 6, 'older records were evicted to fit');
+    assert.ok(JSON.stringify(backing.store[HISTORY_KEY]).length <= limit);
+
+    globalThis.chrome.storage.local.set = async () => { throw new Error('QUOTA_BYTES quota exceeded'); };
+    await assert.rejects(() => store.recordTurn({ turn: historyTurn(), now: t0 }), /QUOTA_BYTES/);
+
+    const stored = structuredClone(backing.store[HISTORY_KEY]);
+    assert.ok(stored.length >= 1);
+    let attempts = 0;
+    globalThis.chrome.storage.local.set = async () => {
+      attempts += 1;
+      throw new Error('Extension context invalidated.');
+    };
+    await assert.rejects(() => store.recordTurn({ turn: historyTurn(), now: t0 + 10000 }), /context invalidated/);
+    assert.strictEqual(attempts, 1, 'failures other than quota are not retried by evicting records');
+    assert.deepStrictEqual(backing.store[HISTORY_KEY], stored);
+  } finally {
+    globalThis.chrome.storage.local = previous;
+  }
+  console.log('✓ Oldest records are evicted first and an unsavable record is reported.');
+}
+
+function testRunHistorySearchAndFormatting() {
+  console.log('\n[TEST] Run history search matches goal text and dates are formatted...');
+  const threads = [
+    { id: 'a', goal: '서울 날씨 알려줘', turns: [{ goal: '서울 날씨 알려줘' }, { goal: 'Busan Forecast 도 알려줘' }] },
+    { id: 'b', goal: 'GitHub 이슈 정리', turns: [{ goal: 'GitHub 이슈 정리' }] },
+  ];
+  assert.strictEqual(searchThreads(threads, '').length, 2);
+  assert.strictEqual(searchThreads(threads, '   ').length, 2);
+  assert.deepStrictEqual(searchThreads(threads, 'github').map((t) => t.id), ['b']);
+  assert.deepStrictEqual(searchThreads(threads, '날씨 서울').map((t) => t.id), ['a'], 'every term must match, in any order');
+  assert.deepStrictEqual(searchThreads(threads, 'busan').map((t) => t.id), ['a'], 'follow-up goals are searchable');
+  assert.deepStrictEqual(searchThreads(threads, '날씨 github'), []);
+
+  const now = new Date(2026, 9, 12, 12, 0).getTime();
+  assert.strictEqual(formatDateTime(new Date(2026, 4, 3, 9, 7).getTime(), now), '5월 3일 09:07');
+  assert.strictEqual(formatDateTime(new Date(2025, 11, 31, 23, 59).getTime(), now), '2025년 12월 31일 23:59');
+  assert.strictEqual(summarizeThread({ id: 'x', turns: [] }).outcome, 'error');
+  assert.strictEqual(summarizeThread(null).stepCount, 0);
+  assert.strictEqual(formatDuration(0), '1초');
+  assert.strictEqual(formatDuration(65000), '1분 5초');
+
+  const rows = metricsTableRows({
+    steps: [{ step: 1, snapshotMs: 1200, usage: { totalTokens: 1500 } }, { step: 2, usage: null }],
+    totals: { snapshotMs: 1200, tokenReports: 1, totalTokens: 1500 },
+  });
+  assert.deepStrictEqual(rows.body, [['1', '1.2s', '–', '–', '–', '–', '–', '1.5k'], ['2', '–', '–', '–', '–', '–', '–', '–']]);
+  assert.deepStrictEqual(rows.foot, ['합계', '1.2s', '–', '–', '–', '–', '–', '1.5k']);
+  assert.deepStrictEqual(metricsTableRows(null).body, []);
+
+  const fakeDocument = {
+    createElement(tag) {
+      const node = { tagName: tag.toUpperCase(), className: '', textContent: '', children: [] };
+      node.appendChild = (child) => {
+        node.children.push(child);
+        return child;
+      };
+      node.append = (...children) => {
+        node.children.push(...children);
+      };
+      node.replaceChildren = (...children) => {
+        node.children = children;
+      };
+      return node;
+    },
+  };
+  const table = buildMetricsTable({
+    steps: [{ step: 1, snapshotMs: 1200, usage: { totalTokens: 1500 } }, { step: 2, usage: null }],
+    totals: { snapshotMs: 1200, tokenReports: 1, totalTokens: 1500 },
+  }, fakeDocument);
+  const cellsOf = (row) => row.children.map((cell) => cell.textContent);
+  const [thead, tbody, tfoot] = table.children;
+  assert.strictEqual(table.tagName, 'TABLE');
+  assert.strictEqual(table.className, 'step-metrics');
+  assert.deepStrictEqual(table.children.map((section) => section.tagName), ['THEAD', 'TBODY', 'TFOOT']);
+  for (const section of [thead, tbody, tfoot]) {
+    assert.ok(section.children.length > 0);
+    assert.ok(section.children.every((row) => row.tagName === 'TR'), `${section.tagName} holds only rows`);
+  }
+  assert.ok(thead.children[0].children.every((cell) => cell.tagName === 'TH'));
+  assert.deepStrictEqual(cellsOf(thead.children[0]), METRICS_COLUMNS);
+  assert.strictEqual(tbody.children.length, 2);
+  assert.ok(tbody.children.every((row) => row.children.every((cell) => cell.tagName === 'TD')));
+  assert.deepStrictEqual(cellsOf(tbody.children[0]), ['1', '1.2s', '–', '–', '–', '–', '–', '1.5k']);
+  assert.deepStrictEqual(cellsOf(tfoot.children[0]), ['합계', '1.2s', '–', '–', '–', '–', '–', '1.5k']);
+  console.log('✓ Search, metrics table rows, and date formatting behave.');
+}
+
 function testNormalizeUrlUnit() {
   console.log('\n[TEST] normalizeUrl prepends schemes, handles loopback, and rejects invalid URLs...');
   assert.strictEqual(normalizeUrl('naver.com'), 'https://naver.com/');
@@ -8090,6 +8415,13 @@ async function runAll() {
   await testStatusCheckDoesNotBlockBehindRunningQuery();
   await testStatusVerifierStaleFailureCannotOverwriteSuccess();
   await testOfflineSubmitRefusalGuidance();
+  testRunHistoryMasksInputValues();
+  testRunHistoryRecordLimits();
+  await testRunHistoryStoreSaveListDelete();
+  await testRunHistorySettingsControlStorage();
+  await testRunHistoryRetention();
+  await testRunHistoryDropsOldestWhenStorageIsFull();
+  testRunHistorySearchAndFormatting();
 
   console.log('\n========================================================');
   console.log('🎉 ALL TESTS PASSED SUCCESSFULLY! ALL REQUIREMENTS VERIFIED.');

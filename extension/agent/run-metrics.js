@@ -64,3 +64,39 @@ export function describeTokenSuffix(metrics) {
   if (!metrics || !metrics.tokenReports || !metrics.totalTokens) return '';
   return `${formatTokenCount(metrics.totalTokens)} 토큰`;
 }
+
+export function formatDuration(ms) {
+  const total = Math.max(1, Math.round(finiteOr(ms) / 1000));
+  if (total < 60) return `${total}초`;
+  const seconds = total % 60;
+  return seconds ? `${Math.floor(total / 60)}분 ${seconds}초` : `${Math.floor(total / 60)}분`;
+}
+
+export const METRICS_COLUMNS = ['단계', '스냅샷', '질의', '기동', '모델', '실행', '대기', '토큰'];
+
+export function metricsTableRows(metrics) {
+  const totals = metrics?.totals || {};
+  const steps = Array.isArray(metrics?.steps) ? metrics.steps : [];
+  return {
+    body: steps.map((metric) => [
+      String(metric.step),
+      formatSeconds(metric.snapshotMs),
+      formatSeconds(metric.queryMs),
+      formatSeconds(metric.sessionMs),
+      formatSeconds(metric.modelMs),
+      formatSeconds(metric.actionMs),
+      formatSeconds(metric.settleMs),
+      metric.usage ? formatTokenCount(metric.usage.totalTokens) : '–',
+    ]),
+    foot: [
+      '합계',
+      formatSeconds(totals.snapshotMs),
+      formatSeconds(totals.queryMs),
+      formatSeconds(totals.sessionMs),
+      formatSeconds(totals.modelMs),
+      formatSeconds(totals.actionMs),
+      formatSeconds(totals.settleMs),
+      totals.tokenReports ? formatTokenCount(totals.totalTokens) : '–',
+    ],
+  };
+}
