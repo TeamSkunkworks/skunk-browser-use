@@ -840,6 +840,8 @@ const ACTION_META = {
   timeout: ['제한 도달', 'clock'],
 };
 
+const TERMINAL_STEP_ACTIONS = new Set(['error', 'timeout', 'stall', 'read_limit', 'budget']);
+
 function describeAction(actionText) {
   const raw = String(actionText || '').trim();
   const [type = '', ...rest] = raw.split(/\s+/);
@@ -1185,16 +1187,18 @@ function handleStepLog(entry, turn) {
     return;
   }
 
-  turn.historySteps.push({
-    step: entry.step,
-    action: entry.action,
-    reason: entry.reason,
-    badge: entry.badge,
-    status: entry.status,
-  });
-  turn.step = entry.step || turn.step;
-  turn.stepCount += 1;
-  updateTurnMeta(turn);
+  if (!TERMINAL_STEP_ACTIONS.has(entry.action)) {
+    turn.historySteps.push({
+      step: entry.step,
+      action: entry.action,
+      reason: entry.reason,
+      badge: entry.badge,
+      status: entry.status,
+    });
+    turn.step = entry.step || turn.step;
+    turn.stepCount += 1;
+    updateTurnMeta(turn);
+  }
   turn.actionTimeline.appendChild(buildStepItem(entry));
   scrollChatToBottom();
 }

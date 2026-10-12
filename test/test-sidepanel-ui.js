@@ -181,6 +181,17 @@ function dropConnectionOnQuery() {
   return bridgeHandler((ws) => ws.close());
 }
 
+function failQueryWith(error) {
+  return bridgeHandler((ws, msg) => {
+    ws.send(JSON.stringify({
+      type: 'action_result',
+      id: msg.id,
+      success: false,
+      error,
+    }));
+  });
+}
+
 let server;
 let base;
 let browser;
@@ -312,13 +323,28 @@ try {
       await waitForReady(page);
       await submitGoal(page, GOAL);
       await waitForText(page, '.turn-error-title', '상한 도달');
+      await waitForText(page, '.turn-status-text', '1단계 · 상한 도달');
       await page.waitForSelector('.btn-continue-turn', { timeout: WAIT_MS });
       assert.strictEqual(await page.textContent('.btn-continue-turn'), '이어서 계속하기');
+
+      await page.click('#btnOpenHistory');
+      await waitForText(page, '#historyList', '1단계');
+      await page.click('#btnCloseHistory');
 
       await page.click('.btn-continue-turn');
       await waitForCount(page, '.user-msg', 2);
       assert.strictEqual(await page.locator('.user-msg').nth(1).textContent(), '이어서 계속 진행해줘');
       await waitForCount(page, '.btn-continue-turn', 2);
+    }),
+  );
+
+  await run('첫 질의 실패: 실행한 스텝이 없으면 단계 수를 세지 않고 중단됨으로 표시한다', () =>
+    openSidepanel({ bridge: failQueryWith('agy 응답을 받지 못했습니다.') }, async (page) => {
+      await waitForReady(page);
+      await submitGoal(page, GOAL);
+      await waitForText(page, '.turn-error-text', 'agy 응답을 받지 못했습니다.');
+      await waitForCount(page, '.agent-turn.is-running', 0);
+      assert.strictEqual(await page.textContent('.turn-status-text'), '중단됨');
     }),
   );
 
