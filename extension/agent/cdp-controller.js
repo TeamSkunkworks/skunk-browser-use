@@ -625,6 +625,7 @@ export function buildFileInputScript(ref) {
 
 export function buildFindSearchScript() {
   return `(() => {
+    ${ignoreErrorSource()}
     function clean(value) {
       return String(value || '').replace(/\\s+/g, ' ').trim();
     }
@@ -918,6 +919,7 @@ export function buildSettleScript(quietMs, timeoutMs) {
   const quiet = Number.isFinite(Number(quietMs)) ? Math.trunc(Number(quietMs)) : 350;
   const timeout = Number.isFinite(Number(timeoutMs)) ? Math.trunc(Number(timeoutMs)) : 2500;
   return `new Promise((resolve) => {
+    ${ignoreErrorSource()}
     let timer;
     let deadline;
     const root = document.documentElement || document.body;
