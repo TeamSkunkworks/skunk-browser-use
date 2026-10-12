@@ -1,136 +1,117 @@
 import assert from 'assert';
+import path from 'path';
+import { fileURLToPath, pathToFileURL } from 'url';
 
-class MockSidePanel {
-  constructor() {
-    this.optionsLog = [];
-    this.openLog = [];
-  }
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const BACKGROUND_URL = pathToFileURL(path.join(__dirname, '..', 'extension', 'background.js')).href;
+const ALARM_NAME = 'agy-schedule-check';
 
-  async setOptions(opts) {
-    this.optionsLog.push(opts);
-  }
-
-  async open(opts) {
-    this.openLog.push(opts);
-  }
-}
-
-class MockListener {
-  constructor() {
-    this.listeners = [];
-  }
-
-  addListener(fn) {
-    this.listeners.push(fn);
-  }
-
-  async dispatch(...args) {
-    for (const fn of this.listeners) {
-      await fn(...args);
-    }
-  }
-}
-
-async function testPerTabSidePanelLifecycle() {
-  const sidePanel = new MockSidePanel();
-  const actionClicked = new MockListener();
-  const tabsRemoved = new MockListener();
-  const runtimeConnect = new MockListener();
-
-  const activePanelTabs = new Set();
-
-  async function initDefaultSidePanel() {
-    if (sidePanel?.setOptions) {
-      await sidePanel.setOptions({ enabled: false });
-    }
-  }
-
-  runtimeConnect.addListener((port) => {
-    if (port?.name?.startsWith('agy-sidepanel')) {
-      const match = port.name.match(/^agy-sidepanel-(\d+)$/);
-      const tabId = match ? Number(match[1]) : null;
-      if (tabId) {
-        activePanelTabs.add(tabId);
-        port.onDisconnect.addListener(() => {
-          activePanelTabs.delete(tabId);
-        });
-      }
-    }
-  });
-
-  actionClicked.addListener(async (tab) => {
-    if (!tab?.id) return;
-    const tabId = tab.id;
-    if (activePanelTabs.has(tabId)) {
-      await sidePanel.setOptions({ tabId, enabled: false });
-      activePanelTabs.delete(tabId);
-    } else {
-      await sidePanel.setOptions({
-        tabId,
-        path: `sidepanel.html?tabId=${tabId}`,
-        enabled: true,
-      });
-      await sidePanel.open({ tabId });
-      activePanelTabs.add(tabId);
-    }
-  });
-
-  tabsRemoved.addListener((tabId) => {
-    activePanelTabs.delete(tabId);
-  });
-
-  await initDefaultSidePanel();
-  assert.strictEqual(sidePanel.optionsLog.length, 1);
-  assert.deepStrictEqual(sidePanel.optionsLog[0], { enabled: false });
-
-  await actionClicked.dispatch({ id: 101 });
-  assert.strictEqual(sidePanel.optionsLog.length, 2);
-  assert.deepStrictEqual(sidePanel.optionsLog[1], {
-    tabId: 101,
-    path: 'sidepanel.html?tabId=101',
-    enabled: true,
-  });
-  assert.strictEqual(sidePanel.openLog.length, 1);
-  assert.deepStrictEqual(sidePanel.openLog[0], { tabId: 101 });
-  assert.strictEqual(activePanelTabs.has(101), true);
-
-  await actionClicked.dispatch({ id: 101 });
-  assert.strictEqual(sidePanel.optionsLog.length, 3);
-  assert.deepStrictEqual(sidePanel.optionsLog[2], { tabId: 101, enabled: false });
-  assert.strictEqual(activePanelTabs.has(101), false);
-
-  await actionClicked.dispatch({ id: 202 });
-  assert.strictEqual(activePanelTabs.has(202), true);
-  await tabsRemoved.dispatch(202);
-  assert.strictEqual(activePanelTabs.has(202), false);
-
-  const disconnectListeners = [];
-  const mockPort = {
-    name: 'agy-sidepanel-303',
-    onDisconnect: {
-      addListener: (fn) => disconnectListeners.push(fn),
+function createEvent() {
+  const listeners = [];
+  return {
+    addListener(fn) {
+      listeners.push(fn);
+    },
+    async dispatch(...args) {
+      const results = [];
+      for (const fn of listeners) results.push(await fn(...args));
+      return results;
     },
   };
-  await runtimeConnect.dispatch(mockPort);
-  assert.strictEqual(activePanelTabs.has(303), true);
-  for (const fn of disconnectListeners) fn();
-  assert.strictEqual(activePanelTabs.has(303), false);
-
-  console.log('✓ Per-tab side panel lifecycle and isolation verified.');
 }
 
-function testSidepanelUrlParams() {
-  const url = 'sidepanel.html?tabId=123';
-  const query = url.split('?')[1];
-  const params = new URLSearchParams(query);
-  const parsed = Number(params.get('tabId'));
-  assert.strictEqual(parsed, 123);
-  console.log('✓ Sidepanel boundTabId query parsing verified.');
+function installChromeMock() {
+  const sidePanel = {
+    options: [],
+    opens: [],
+    async setOptions(opts) {
+      sidePanel.options.push(opts);
+    },
+    async open(opts) {
+      sidePanel.opens.push(opts);
+    },
+  };
+  const alarms = {
+    created: [],
+    create(name, info) {
+      alarms.created.push({ name, info });
+    },
+    onAlarm: createEvent(),
+  };
+  globalThis.chrome = {
+    sidePanel,
+    alarms,
+    action: { onClicked: createEvent() },
+    tabs: { onRemoved: createEvent() },
+    runtime: {
+      onConnect: createEvent(),
+      onMessage: createEvent(),
+      onInstalled: createEvent(),
+      onStartup: createEvent(),
+    },
+  };
+  return globalThis.chrome;
+}
+
+function createPort(name) {
+  return { name, onDisconnect: createEvent() };
+}
+
+async function testBackgroundServiceWorker() {
+  const chromeMock = installChromeMock();
+  await import(BACKGROUND_URL);
+  const { sidePanel, alarms } = chromeMock;
+
+  assert.deepStrictEqual(sidePanel.options, [{ enabled: false }], '기본 상태는 사이드패널 비활성');
+  assert.deepStrictEqual(alarms.created, [{ name: ALARM_NAME, info: { periodInMinutes: 1 } }], '스케줄 알람 등록');
+
+  const click = (id) => chromeMock.action.onClicked.dispatch({ id });
+  const lastOptions = () => sidePanel.options[sidePanel.options.length - 1];
+
+  await click(101);
+  assert.deepStrictEqual(lastOptions(), { tabId: 101, path: 'sidepanel.html?tabId=101', enabled: true });
+  assert.deepStrictEqual(sidePanel.opens.at(-1), { tabId: 101 });
+
+  await click(101);
+  assert.deepStrictEqual(lastOptions(), { tabId: 101, enabled: false }, '열린 탭을 다시 누르면 닫힘');
+  assert.strictEqual(sidePanel.opens.length, 1);
+
+  await click(202);
+  assert.strictEqual(sidePanel.opens.length, 2);
+  await chromeMock.tabs.onRemoved.dispatch(202);
+  await click(202);
+  assert.strictEqual(sidePanel.opens.length, 3, '탭이 제거되면 추적이 끊겨 다시 열림');
+  assert.deepStrictEqual(lastOptions(), { tabId: 202, path: 'sidepanel.html?tabId=202', enabled: true });
+
+  await click(undefined);
+  await click(null);
+  assert.strictEqual(sidePanel.opens.length, 3, '탭 id가 없으면 아무 동작도 하지 않음');
+
+  const panel = createPort('agy-sidepanel-303');
+  await chromeMock.runtime.onConnect.dispatch(panel);
+  await click(303);
+  assert.deepStrictEqual(lastOptions(), { tabId: 303, enabled: false }, '패널이 연결된 탭은 토글 시 닫힘');
+
+  const reconnected = createPort('agy-sidepanel-505');
+  await chromeMock.runtime.onConnect.dispatch(reconnected);
+  await reconnected.onDisconnect.dispatch();
+  await click(505);
+  assert.deepStrictEqual(sidePanel.opens.at(-1), { tabId: 505 }, '패널 연결이 끊기면 추적에서 빠져 다시 열림');
+
+  const unrelated = createPort('devtools');
+  await chromeMock.runtime.onConnect.dispatch(unrelated);
+  await click(404);
+  assert.deepStrictEqual(sidePanel.opens.at(-1), { tabId: 404 }, '사이드패널이 아닌 포트는 추적하지 않음');
+
+  const responses = [];
+  await chromeMock.runtime.onMessage.dispatch({ type: 'PING' }, {}, (response) => responses.push(response));
+  assert.deepStrictEqual(responses, [{ status: 'PONG' }]);
+
+  console.log('✓ background.js 실제 모듈: 탭별 사이드패널 토글, 포트 추적, 탭 제거, PING 응답을 검증했습니다.');
 }
 
 async function run() {
-  await testPerTabSidePanelLifecycle();
-  testSidepanelUrlParams();
+  await testBackgroundServiceWorker();
 }
 
 run().catch((err) => {
