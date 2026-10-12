@@ -1,4 +1,4 @@
-import { formatObservationLines, getSnapshotScript } from './dom-snapshot.js';
+import { composePageText, formatObservationLines, getSnapshotScript } from './dom-snapshot.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from './ignore-error.js';
 import { PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
 import { ACTION_RESULT_CAP, capTextOnce, clampInt, formatSearchDetail, formatToolsDetail, pageTextCapInline, sliceRead } from './page-tools.js';
@@ -495,9 +495,8 @@ export function buildReadTextScript(ref) {
     })()`;
   }
   return `(() => {
-    const root = document.querySelector('main, article, [role="main"]') || document.body;
-    const text = root ? (root.innerText || root.textContent || '') : '';
-    return { ok: true, text: String(text), source: root && root.tagName ? String(root.tagName).toLowerCase() : 'page' };
+    const composePageText = ${composePageText.toString()};
+    return { ok: true, text: composePageText(document), source: 'page' };
   })()`;
 }
 
