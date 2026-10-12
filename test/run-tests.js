@@ -10,7 +10,8 @@ import WebSocket from 'ws';
 import http from 'http';
 import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession } from '../bridge/server.js';
 import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, cachedAvailableModels, extractAndValidateAction, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
-import { buildFocusAndSelectScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits } from '../extension/agent/cdp-controller.js';
+import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
+import { buildFocusAndSelectScript, buildSettleScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
@@ -9094,6 +9095,60 @@ async function testSettleSkipsLongLivedRequestsAndAdaptsTimeout() {
   console.log('✓ waitForSettle skips long-lived requests, waits for action requests, and adapts its cap.');
 }
 
+async function testIgnoreErrorHelpersAndInjectedScriptScope() {
+  console.log('\n[TEST] ignoreError helpers and injected scripts define every helper they call...');
+  assert.strictEqual(ignoreError(() => 7, 'fallback'), 7);
+  assert.strictEqual(ignoreError(() => { throw new Error('boom'); }, 'fallback'), 'fallback');
+  assert.strictEqual(ignoreError(() => { throw new Error('boom'); }), undefined);
+  assert.strictEqual(await ignoreErrorAsync(() => Promise.resolve(3), 'fallback'), 3);
+  assert.strictEqual(await ignoreErrorAsync(async () => { throw new Error('boom'); }, 'fallback'), 'fallback');
+  assert.strictEqual(await ignoreErrorAsync(() => { throw new Error('sync boom'); }, 'fallback'), 'fallback');
+  assert.strictEqual(await ignoreErrorAsync(Promise.reject(new Error('boom')), 'fallback'), 'fallback');
+  assert.strictEqual(await ignoreErrorAsync(Promise.resolve(5), 'fallback'), 5);
+
+  const injected = new Function(`${ignoreErrorSource()}; return ignoreError;`)();
+  assert.strictEqual(injected(() => 'ok', 'fallback'), 'ok');
+  assert.strictEqual(injected(() => { throw new Error('boom'); }, 'fallback'), 'fallback');
+
+  const scripts = {
+    focusAndSelect: buildFocusAndSelectScript(1),
+    hover: buildHoverScript(1),
+    smartScroll: buildSmartScrollScript(0, 300),
+    resolveAndClick: buildResolveAndClickScript(4),
+    formInput: buildFormInputScript(2, 'red', 'Red', true),
+    find: buildFindScript('price'),
+    readText: buildReadTextScript(1),
+    waitProbe: buildWaitProbeScript({ ref: 1, text: 'x', state: 'visible' }),
+    fileInput: buildFileInputScript(1),
+    findSearch: buildFindSearchScript(),
+    siteToolList: buildSiteToolScript('list', '', {}),
+    siteToolCall: buildSiteToolScript('call', 'tool', {}),
+    page: buildPageScript('return document.title'),
+    readValue: buildReadValueScript(1),
+    scrollRef: buildScrollRefScript(3, 0, 240),
+    settle: buildSettleScript(40, 400),
+  };
+  for (const [name, script] of Object.entries(scripts)) {
+    if (!script.includes('ignoreError(')) continue;
+    assert.ok(script.includes('function ignoreError('), `${name} script calls ignoreError without defining it`);
+  }
+
+  let disconnected = 0;
+  class FakeObserver {
+    observe() {}
+    disconnect() { disconnected += 1; }
+  }
+  const settled = new Function('document', 'window', 'MutationObserver', `return ${buildSettleScript(10, 200)}`)(
+    { documentElement: {}, body: {} },
+    { innerHeight: 800, innerWidth: 1200 },
+    FakeObserver,
+  );
+  const outcome = await Promise.race([settled, new Promise((resolve) => setTimeout(() => resolve('hung'), 1000))]);
+  assert.strictEqual(outcome, 'quiet');
+  assert.strictEqual(disconnected, 1);
+  console.log('✓ ignoreError helpers behave and injected scripts define ignoreError.');
+}
+
 async function runAll() {
   ensureMockAgy();
   console.log('========================================================');
@@ -9198,6 +9253,7 @@ async function runAll() {
   testNormalizeUrlUnit();
   await testAgentLoopNavigateNormalize();
   await testSettleSkipsLongLivedRequestsAndAdaptsTimeout();
+  await testIgnoreErrorHelpersAndInjectedScriptScope();
 
   testExtractWsToken();
   testIsAllowedExtensionOrigin();
