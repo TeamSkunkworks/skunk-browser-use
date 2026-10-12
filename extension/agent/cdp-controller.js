@@ -861,12 +861,37 @@ function normalizePathForCheck(p) {
   return String(p || '').replace(/\\/g, '/').toLowerCase().trim();
 }
 
+function pathContinuesAt(text, index) {
+  if (index < 0 || index >= text.length) return false;
+  const ch = text[index];
+  if (ch === '/' || ch === '\\') return true;
+  if (/[a-z0-9_~@%+\-]/.test(ch)) return true;
+  if (ch === '.') {
+    const next = text[index + 1] || '';
+    return next === '.' || /[a-z0-9_~@%+\-]/.test(next);
+  }
+  return false;
+}
+
+function contextMentionsPath(normContext, normFile) {
+  let from = 0;
+  while (from < normContext.length) {
+    const index = normContext.indexOf(normFile, from);
+    if (index < 0) return false;
+    const startsToken = index === 0 || !pathContinuesAt(normContext, index - 1);
+    const endsToken = !pathContinuesAt(normContext, index + normFile.length);
+    if (startsToken && endsToken) return true;
+    from = index + 1;
+  }
+  return false;
+}
+
 export function isUploadPathAllowed(filePath, { allowedContext = '', allowedDirs = [] } = {}) {
   const normFile = normalizePathForCheck(filePath);
   if (!normFile) return false;
   if (allowedContext) {
     const normContext = normalizePathForCheck(allowedContext);
-    if (normContext.includes(normFile)) return true;
+    if (contextMentionsPath(normContext, normFile)) return true;
   }
   if (Array.isArray(allowedDirs)) {
     for (const dir of allowedDirs) {

@@ -7073,10 +7073,32 @@ async function testUploadPathRestrictionAndUntrustedObservationBoundary() {
   const goal = 'Upload /home/user/document.pdf to the page';
   assert.strictEqual(isUploadPathAllowed('/home/user/document.pdf', { allowedContext: goal }), true);
   assert.strictEqual(isUploadPathAllowed('/home/user/.ssh/id_rsa', { allowedContext: goal }), false);
+  assert.strictEqual(isUploadPathAllowed('/user/document.pdf', { allowedContext: goal }), false);
+
+  const prefixed = 'Upload C:\\Users\\Admin\\Desktop\\report.pdf.bak to the form';
+  assert.strictEqual(isUploadPathAllowed('C:\\Users\\Admin\\Desktop\\report.pdf', { allowedContext: prefixed }), false);
+  assert.strictEqual(isUploadPathAllowed('C:\\Users\\Admin\\Desktop\\report.pdf.bak', { allowedContext: prefixed }), true);
+
+  const quoted = 'Upload "C:\\Users\\Admin\\Desktop\\report.pdf.bak"';
+  assert.strictEqual(isUploadPathAllowed('C:\\Users\\Admin\\Desktop\\report.pdf', { allowedContext: quoted }), false);
+  assert.strictEqual(isUploadPathAllowed('C:\\Users\\Admin\\Desktop\\report.pdf.bak', { allowedContext: quoted }), true);
+
+  const both = 'Upload C:\\Users\\Admin\\Desktop\\report.pdf.bak and C:\\Users\\Admin\\Desktop\\report.pdf';
+  assert.strictEqual(isUploadPathAllowed('C:\\Users\\Admin\\Desktop\\report.pdf', { allowedContext: both }), true);
+  assert.strictEqual(isUploadPathAllowed('C:\\Users\\Admin\\Desktop\\report.pdf.bak', { allowedContext: both }), true);
+
+  const sentence = 'Upload /home/user/document.pdf.';
+  assert.strictEqual(isUploadPathAllowed('/home/user/document.pdf', { allowedContext: sentence }), true);
+  assert.strictEqual(isUploadPathAllowed('/home/user/document.pdf.bak', { allowedContext: sentence }), false);
+
+  const spaced = 'Upload C:\\Users\\Admin\\My Documents\\report.pdf to the form';
+  assert.strictEqual(isUploadPathAllowed('C:\\Users\\Admin\\My Documents\\report.pdf', { allowedContext: spaced }), true);
+  assert.strictEqual(isUploadPathAllowed('C:\\Users\\Admin\\My Documents\\report.pdf.bak', { allowedContext: spaced }), false);
 
   const allowedDirs = ['/home/user/uploads'];
   assert.strictEqual(isUploadPathAllowed('/home/user/uploads/pic.jpg', { allowedContext: 'empty', allowedDirs }), true);
   assert.strictEqual(isUploadPathAllowed('/home/user/secret.txt', { allowedContext: 'empty', allowedDirs }), false);
+  assert.strictEqual(isUploadPathAllowed('/home/user/uploads-extra/pic.jpg', { allowedContext: 'empty', allowedDirs }), false);
 
   const cdp = new CdpController();
   const res = await cdp.upload(1, {
