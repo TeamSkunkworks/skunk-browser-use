@@ -1,4 +1,4 @@
-import { spawn } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -140,6 +140,45 @@ export function spawnAgy(agyPath, args, options = {}) {
   });
 }
 
+const TASKKILL_TIMEOUT_MS = 5000;
+const AGY_STATUS_TIMEOUT_MS = 7000;
+
+function isValidPid(pid) {
+  return Number.isInteger(pid) && pid > 0;
+}
+
+function hasExited(proc) {
+  return typeof proc === 'object' && (proc.exitCode != null || proc.signalCode != null);
+}
+
+function taskkillPath() {
+  const systemRoot = process.env.SystemRoot || process.env.windir || 'C:\\Windows';
+  return path.join(systemRoot, 'System32', 'taskkill.exe');
+}
+
+export function killProcessTree(proc, signal) {
+  if (!proc) return;
+  const pid = typeof proc === 'number' ? proc : proc.pid;
+  if (process.platform === 'win32' && isValidPid(pid) && !hasExited(proc)) {
+    try {
+      spawnSync(taskkillPath(), ['/pid', String(pid), '/T', '/F'], {
+        windowsHide: true,
+        stdio: 'ignore',
+        timeout: TASKKILL_TIMEOUT_MS,
+      });
+    } catch (_) {}
+  }
+  if (typeof proc.kill === 'function') {
+    try {
+      proc.kill(signal);
+    } catch (_) {}
+  } else if (isValidPid(pid)) {
+    try {
+      process.kill(pid, signal || 'SIGTERM');
+    } catch (_) {}
+  }
+}
+
 export let cachedAvailableModels = [];
 
 export function pickDefaultModel(models) {
@@ -250,7 +289,7 @@ export async function getAgyStatus({ force = false, now = Date.now } = {}) {
   return pending;
 }
 
-export async function checkAgyStatus() {
+export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS } = {}) {
   const agyPath = findAgyPath();
 
   return new Promise((resolve) => {
@@ -269,13 +308,14 @@ export async function checkAgyStatus() {
     }
 
     const timer = setTimeout(() => {
-      try { child.kill(); } catch (err) { console.error('Failed to kill child process:', err); }
+      try { child.stdin?.end(); } catch (err) { console.error('Failed to end child stdin:', err); }
+      try { killProcessTree(child); } catch (err) { console.error('Failed to kill child process:', err); }
       resolve({
         installed: true,
         loggedIn: false,
         error: 'agy 상태 확인 시간 초과 (로그인 상태를 확인하세요)',
       });
-    }, 7000);
+    }, timeoutMs);
 
     child.stdout.on('data', (d) => { output += d.toString(); });
     child.stderr.on('data', (d) => { errorOutput += d.toString(); });

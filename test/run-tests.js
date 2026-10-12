@@ -1,5 +1,5 @@
 import assert from 'assert';
-import { execFileSync } from 'child_process';
+import { execFileSync, spawn } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -9,7 +9,7 @@ import WebSocket from 'ws';
 
 import http from 'http';
 import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession } from '../bridge/server.js';
-import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, cachedAvailableModels, extractAndValidateAction, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
+import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, cachedAvailableModels, extractAndValidateAction, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree } from '../bridge/agy-client.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
 import { buildFocusAndSelectScript, buildSettleScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
@@ -27,7 +27,7 @@ import { BridgeClient } from '../extension/bridge-client.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/submit-gate.js';
 import { slashQuery } from '../extension/slash-query.js';
 import { headerTabId } from '../extension/header-tab.js';
-import { AgySession, shouldReanchor, REANCHOR_TURN_LIMIT, RESULT_SILENCE_LIMIT_MS, formatRawResponse, logRejected } from '../bridge/agy-session.js';
+import { AgySession, shouldReanchor, REANCHOR_TURN_LIMIT, RESULT_SILENCE_LIMIT_MS, formatRawResponse, logRejected, isProcessAlive } from '../bridge/agy-session.js';
 import { isDevMode, printableText, devLogFilePath, resetDevLog } from '../bridge/dev-log.js';
 import { createScheduledDispatcher, createScheduledRunner } from '../extension/scheduled-runner.js';
 import { createStatusVerifier } from '../extension/status-verifier.js';
@@ -5113,6 +5113,110 @@ async function testWindowsCmdShimSpawn() {
   }
   console.log('✓ agy.cmd is found on PATH and the prompt is not a raw shell command.');
 }
+async function waitForPidFile(pidFile, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const pid = parseInt(fs.readFileSync(pidFile, 'utf8').trim(), 10);
+      if (Number.isInteger(pid) && pid > 0) return pid;
+    } catch (_) {}
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return null;
+}
+async function waitForProcessExit(pid, timeoutMs = 3000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!isProcessAlive(pid)) return true;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return !isProcessAlive(pid);
+}
+async function withHangingAgyShim(prefix, scenario) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const shim = path.join(dir, 'agy.cmd');
+  const script = path.join(dir, 'child.js');
+  const pidFile = path.join(dir, 'child.pid');
+  fs.writeFileSync(
+    script,
+    `const fs = require('fs');\nfs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid), 'utf8');\nsetInterval(() => {}, 1000);\n`
+  );
+  fs.writeFileSync(shim, `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`);
+  let childPid = null;
+  const awaitChildPid = async () => {
+    childPid = await waitForPidFile(pidFile);
+    assert.ok(childPid, 'the shim child should report its pid');
+    assert.strictEqual(isProcessAlive(childPid), true);
+    return childPid;
+  };
+  try {
+    await scenario({ shim, awaitChildPid });
+  } finally {
+    if (childPid && isProcessAlive(childPid)) {
+      killProcessTree(childPid);
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+async function testWindowsCmdShimProcessTreeTermination() {
+  console.log('\n[TEST] Closing an agy session terminates the process tree through shims...');
+  let mockKilled = false;
+  killProcessTree({ kill() { mockKilled = true; } });
+  assert.strictEqual(mockKilled, true);
+  killProcessTree(null);
+  killProcessTree(undefined);
+
+  if (process.platform !== 'win32') {
+    console.log('✓ Process tree termination through cmd shims is Windows-only; mock handles verified.');
+    return;
+  }
+
+  await withHangingAgyShim('agy-tree-session-', async ({ shim, awaitChildPid }) => {
+    const session = new AgySession({ goal: 'test' });
+    session.agyPath = shim;
+    await session.start();
+    const childPid = await awaitChildPid();
+    await session.close();
+    assert.strictEqual(await waitForProcessExit(childPid), true, 'session.close() must terminate the shim child');
+  });
+
+  await withHangingAgyShim('agy-tree-direct-', async ({ shim, awaitChildPid }) => {
+    const proc = spawnAgy(shim, ['run'], { windowsHide: true });
+    const childPid = await awaitChildPid();
+    killProcessTree(proc);
+    assert.strictEqual(await waitForProcessExit(childPid), true, 'killProcessTree() must terminate the shim child');
+  });
+
+  await withHangingAgyShim('agy-tree-status-', async ({ shim, awaitChildPid }) => {
+    const prevAgyPath = process.env.AGY_PATH;
+    process.env.AGY_PATH = shim;
+    try {
+      const pending = checkAgyStatus({ timeoutMs: 1500 });
+      const childPid = await awaitChildPid();
+      const status = await pending;
+      assert.strictEqual(status.installed, true);
+      assert.strictEqual(status.loggedIn, false);
+      assert.ok(status.error.includes('시간 초과'));
+      assert.strictEqual(await waitForProcessExit(childPid), true, 'the checkAgyStatus timeout must terminate the shim child');
+    } finally {
+      if (prevAgyPath === undefined) delete process.env.AGY_PATH;
+      else process.env.AGY_PATH = prevAgyPath;
+    }
+  });
+
+  const bystander = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+  try {
+    killProcessTree({ pid: bystander.pid, exitCode: 0, signalCode: null, kill() {} });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.strictEqual(isProcessAlive(bystander.pid), true, 'an already exited proc must not be taskkilled by a possibly reused pid');
+    killProcessTree(bystander);
+    assert.strictEqual(await waitForProcessExit(bystander.pid), true);
+  } finally {
+    if (isProcessAlive(bystander.pid)) bystander.kill();
+  }
+  console.log('✓ Closing an agy session, the status timeout and killProcessTree terminate all child processes.');
+}
+
 async function testOldLoopDoesNotDetachNewSession() {
   console.log('\n[TEST] A stopped loop does not detach the next debugger session...');
   const previous = globalThis.chrome;
@@ -9192,6 +9296,7 @@ async function runAll() {
   await testSessionPathRemains();
   await testSessionCloseWaitsForExitAndCleansTempDir();
   await testWindowsCmdShimSpawn();
+  await testWindowsCmdShimProcessTreeTermination();
   await testDialogClosedClearsPending();
   await testAcknowledgeDialogKeepsPendingStateOnFailure();
   await testDialogOpeningRacesInputAndAvoidsEvaluateOnSnapshot();
