@@ -314,7 +314,7 @@ export async function askSession(ws, msg, signal) {
       const result = await session.ask(msg, signal);
       return { ...result, timings: { ...result.timings, sessionMs } };
     } catch (err) {
-      const recoverable = /session ended|timed out/i.test(String(err?.message || ''));
+      const recoverable = /session ended/i.test(String(err?.message || ''));
       if (signal?.aborted || !recoverable) {
         await closeSession(ws);
         throw err;

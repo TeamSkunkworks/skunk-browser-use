@@ -4,7 +4,10 @@
  * ends, stops, or errors. It is not attached while the agent is idle.
  */
 import { formatObservationLines, getSnapshotScript } from './dom-snapshot.js';
+import { PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
 import { ACTION_RESULT_CAP, capTextOnce, clampInt, formatSearchDetail, formatToolsDetail, pageTextCapInline, sliceRead } from './page-tools.js';
+
+export { PAGE_FINGERPRINT_SCRIPT };
 
 function sanitizeRef(ref) {
   if (ref === null || ref === undefined) {
@@ -861,12 +864,44 @@ function normalizePathForCheck(p) {
   return String(p || '').replace(/\\/g, '/').toLowerCase().trim();
 }
 
+const PATH_WORD_CHAR = /[\p{L}\p{N}_~@%+\-]/u;
+const KOREAN_PARTICLE_AT_START = /^(?:으로|에서|에게|한테|부터|까지|처럼|보다|를|을|은|는|이|가|와|과|도|로|에|의|만)(?=[\s.,;:!?)\]"'”’]|$)/u;
+const PATH_SENTENCE_END_AFTER_DOTS = /^\.+(?:\s|$|[)\]"'”’,;:!?])/;
+
+function pathContinuesBefore(text, index) {
+  const ch = text[index - 1];
+  if (!ch) return false;
+  if (ch === '/' || ch === '.') return true;
+  if (ch === ':') return /(?:^|[^a-z0-9])[a-z]:$/.test(text.slice(0, index));
+  return PATH_WORD_CHAR.test(ch);
+}
+
+function pathContinuesAfter(text, index) {
+  if (index >= text.length) return false;
+  const ch = text[index];
+  if (ch === '/') return true;
+  if (ch === '.') return !PATH_SENTENCE_END_AFTER_DOTS.test(text.slice(index));
+  if (!PATH_WORD_CHAR.test(ch)) return false;
+  return !KOREAN_PARTICLE_AT_START.test(text.slice(index));
+}
+
+function contextMentionsPath(normContext, normFile) {
+  let from = 0;
+  while (from < normContext.length) {
+    const index = normContext.indexOf(normFile, from);
+    if (index < 0) return false;
+    if (!pathContinuesBefore(normContext, index) && !pathContinuesAfter(normContext, index + normFile.length)) return true;
+    from = index + 1;
+  }
+  return false;
+}
+
 export function isUploadPathAllowed(filePath, { allowedContext = '', allowedDirs = [] } = {}) {
   const normFile = normalizePathForCheck(filePath);
   if (!normFile) return false;
   if (allowedContext) {
     const normContext = normalizePathForCheck(allowedContext);
-    if (normContext.includes(normFile)) return true;
+    if (contextMentionsPath(normContext, normFile)) return true;
   }
   if (Array.isArray(allowedDirs)) {
     for (const dir of allowedDirs) {
@@ -878,46 +913,6 @@ export function isUploadPathAllowed(filePath, { allowedContext = '', allowedDirs
   }
   return false;
 }
-
-export const PAGE_FINGERPRINT_SCRIPT = `(() => {
-  const href = String(location.href || '');
-  const title = String(document.title || '');
-  const scroller = document.scrollingElement;
-  const top = scroller ? Math.round(scroller.scrollTop) : 0;
-  let sample = '';
-  let steps = 0;
-  if (document.body && document.createTreeWalker) {
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-    let node = walker.nextNode();
-    while (node && sample.length < 180 && steps < 40) {
-      sample += node.nodeValue || '';
-      steps += 1;
-      node = walker.nextNode();
-    }
-  }
-  let hash = 5381;
-  const mix = (str) => {
-    for (let i = 0; i < str.length; i += 1) {
-      hash = ((hash << 5) + hash + str.charCodeAt(i)) | 0;
-    }
-  };
-  let count = 0;
-  const nodes = document.querySelectorAll('button,a,input,textarea,select,summary,[role],[tabindex],[onclick],[contenteditable],[data-agy-ref]');
-  for (const el of nodes) {
-    if (count >= 3000) break;
-    count += 1;
-    const r = el.getBoundingClientRect();
-    const shown = r.width >= 1 && r.height >= 1 ? 1 : 0;
-    const label = String(el.getAttribute('aria-label') || el.value || el.innerText || el.textContent || '').replace(/\\s+/g, ' ').slice(0, 40);
-    mix(el.tagName + '|' + (el.getAttribute('role') || '') + '|' + (el.getAttribute('href') || '') + '|' + (el.getAttribute('aria-expanded') || '') + '|' + (el.disabled ? 1 : 0) + '|' + (el.checked ? 1 : 0) + '|' + shown + '|' + (shown ? Math.round(r.top) + ',' + Math.round(r.left) : '') + '|' + label + ';');
-  }
-  const bodyText = document.body ? String(document.body.textContent || '') : '';
-  let bodyHash = 5381;
-  for (let i = 0; i < bodyText.length; i += 1) {
-    bodyHash = ((bodyHash << 5) + bodyHash + bodyText.charCodeAt(i)) | 0;
-  }
-  return href + '|' + title + '|' + top + '|' + sample.slice(0, 180) + '|' + count + '|' + bodyText.length + '|' + bodyHash + '|' + hash;
-})()`;
 
 export function buildScrollRefScript(ref, deltaX, deltaY) {
   const cleanRef = sanitizeRef(ref);

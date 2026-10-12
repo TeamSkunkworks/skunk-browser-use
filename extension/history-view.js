@@ -1,0 +1,238 @@
+import { icon } from './ui-icons.js';
+import { renderMarkdown } from './markdown.js';
+import { buildMetricsTable } from './metrics-table.js';
+import { describeTokenSuffix, formatDuration } from './agent/run-metrics.js';
+import { HISTORY_KEY, OUTCOME_LABELS, formatDateTime, searchThreads, summarizeThread } from './run-history.js';
+
+const CLEAR_CONFIRM = '저장된 기록을 모두 삭제할까요? 되돌릴 수 없습니다.';
+
+function element(doc, tag, className, text) {
+  const node = doc.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function iconButton(doc, name, label, onClick) {
+  const button = element(doc, 'button', 'icon-btn');
+  button.type = 'button';
+  button.setAttribute('aria-label', label);
+  button.title = label;
+  button.innerHTML = icon(name, 16);
+  button.onclick = onClick;
+  return button;
+}
+
+function outcomePill(doc, outcome, label) {
+  const pill = element(doc, 'span', 'history-outcome', label || OUTCOME_LABELS[outcome] || OUTCOME_LABELS.error);
+  pill.dataset.tone = outcome in OUTCOME_LABELS ? outcome : 'error';
+  return pill;
+}
+
+export function createHistoryView({
+  store,
+  elements,
+  renderStep,
+  onReuseGoal,
+  confirmClear = (message) => globalThis.confirm(message),
+  doc = document,
+}) {
+  const { drawer, title, btnBack, btnClear, search, listView, list, detailView } = elements;
+  let openThreadId = null;
+  let renderSeq = 0;
+
+  function isOpen() {
+    return !drawer.classList.contains('hidden');
+  }
+
+  function buildListItem(thread) {
+    const summary = summarizeThread(thread);
+    const item = element(doc, 'li', 'history-item');
+
+    const open = element(doc, 'button', 'history-open');
+    open.type = 'button';
+    open.onclick = () => showDetail(summary.id);
+
+    const head = element(doc, 'span', 'history-head');
+    head.appendChild(element(doc, 'span', 'history-goal', summary.goal));
+    head.appendChild(outcomePill(doc, summary.outcome, summary.outcome === 'done' ? '' : summary.label));
+
+    const meta = [
+      formatDateTime(summary.updatedAt),
+      `${summary.stepCount}단계`,
+      formatDuration(summary.durationMs),
+      summary.turnCount > 1 ? `${summary.turnCount}턴` : '',
+    ].filter(Boolean).join(' · ');
+    const metaLine = element(doc, 'span', 'history-meta', meta);
+    if (summary.scheduled) metaLine.prepend(element(doc, 'span', 'history-tag', '예약'));
+
+    open.append(head, metaLine);
+    item.append(
+      open,
+      iconButton(doc, 'trash', `${summary.goal} 기록 삭제`, async () => {
+        await store.remove(summary.id);
+        await renderList();
+      }),
+    );
+    return item;
+  }
+
+  async function renderList() {
+    const seq = ++renderSeq;
+    const all = await store.list();
+    if (seq !== renderSeq) return;
+    const threads = searchThreads(all, search.value);
+    list.replaceChildren();
+    if (!threads.length) {
+      list.appendChild(element(doc, 'li', 'shortcut-empty', all.length ? '검색 결과가 없습니다.' : '저장된 기록이 없습니다.'));
+      return;
+    }
+    for (const thread of threads) list.appendChild(buildListItem(thread));
+  }
+
+  function buildFold(label, content) {
+    const fold = element(doc, 'details', 'history-fold');
+    fold.appendChild(element(doc, 'summary', '', label));
+    fold.appendChild(content);
+    return fold;
+  }
+
+  function buildTurn(turn) {
+    const section = element(doc, 'section', 'history-turn');
+    section.appendChild(element(doc, 'div', 'user-msg', turn.goal));
+
+    const meta = element(doc, 'div', 'history-turn-meta');
+    meta.appendChild(outcomePill(doc, turn.outcome, turn.outcome === 'done' ? '' : turn.label));
+    const tokens = describeTokenSuffix(turn.metrics?.totals);
+    const parts = [`${turn.stepCount}단계`, formatDuration(turn.durationMs), tokens, turn.model].filter(Boolean);
+    meta.appendChild(element(doc, 'span', 'history-meta', parts.join(' · ')));
+    section.appendChild(meta);
+
+    if (turn.result) {
+      if (turn.outcome === 'done') {
+        const answer = element(doc, 'div', 'turn-answer');
+        answer.replaceChildren(renderMarkdown(turn.result, doc));
+        section.appendChild(answer);
+      } else {
+        section.appendChild(element(doc, 'p', 'history-turn-error', turn.result));
+      }
+    }
+
+    if (turn.steps.length) {
+      const steps = element(doc, 'ol', 'step-list');
+      for (const entry of turn.steps) steps.appendChild(renderStep(entry));
+      const truncated = turn.stepCount > turn.steps.length ? ` · 마지막 ${turn.steps.length}개만 저장됨` : '';
+      section.appendChild(buildFold(`스텝 타임라인 (${turn.stepCount})${truncated}`, steps));
+    }
+
+    if (turn.metrics?.steps?.length) {
+      const scroll = element(doc, 'div', 'metrics-scroll');
+      scroll.appendChild(buildMetricsTable(turn.metrics, doc));
+      section.appendChild(buildFold('스텝별 지표', scroll));
+    }
+
+    if (turn.masked) {
+      section.appendChild(element(doc, 'p', 'history-note', '입력값은 ••• 로 가려서 저장했어요.'));
+    }
+    return section;
+  }
+
+  function buildDetail(thread) {
+    const summary = summarizeThread(thread);
+    const wrapper = element(doc, 'div', 'history-detail');
+
+    const head = element(doc, 'div', 'history-detail-head');
+    head.appendChild(element(doc, 'h3', 'history-detail-goal', summary.goal));
+    const meta = element(doc, 'span', 'history-meta', formatDateTime(summary.startedAt));
+    if (summary.scheduled) meta.prepend(element(doc, 'span', 'history-tag', '예약'));
+    head.appendChild(meta);
+
+    const actions = element(doc, 'div', 'history-detail-actions');
+    const reuse = element(doc, 'button', 'btn btn-secondary btn-sm', '입력창에 불러오기');
+    reuse.type = 'button';
+    reuse.onclick = () => {
+      close();
+      onReuseGoal?.(summary.goal);
+    };
+    const remove = element(doc, 'button', 'btn btn-secondary btn-sm', '삭제');
+    remove.type = 'button';
+    remove.onclick = async () => {
+      await store.remove(summary.id);
+      await showList();
+    };
+    actions.append(reuse, remove);
+    head.appendChild(actions);
+    wrapper.appendChild(head);
+
+    for (const turn of thread.turns || []) wrapper.appendChild(buildTurn(turn));
+    return wrapper;
+  }
+
+  async function showList() {
+    openThreadId = null;
+    title.textContent = '기록';
+    detailView.classList.add('hidden');
+    detailView.replaceChildren();
+    listView.classList.remove('hidden');
+    btnClear.classList.remove('hidden');
+    await renderList();
+  }
+
+  async function showDetail(id) {
+    const thread = await store.get(id);
+    if (!thread) {
+      await showList();
+      return;
+    }
+    openThreadId = id;
+    title.textContent = '상세';
+    listView.classList.add('hidden');
+    btnClear.classList.add('hidden');
+    detailView.replaceChildren(buildDetail(thread));
+    detailView.classList.remove('hidden');
+    detailView.scrollTop = 0;
+  }
+
+  async function open() {
+    drawer.classList.remove('hidden');
+    await showList();
+    search.focus();
+  }
+
+  function close() {
+    drawer.classList.add('hidden');
+    openThreadId = null;
+  }
+
+  async function back() {
+    if (openThreadId) await showList();
+    else close();
+  }
+
+  async function clearAll() {
+    if (!confirmClear(CLEAR_CONFIRM)) return false;
+    await store.clear();
+    if (isOpen()) await showList();
+    return true;
+  }
+
+  search.addEventListener('input', () => renderList());
+  btnBack.onclick = back;
+  btnClear.onclick = clearAll;
+  drawer.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') back();
+  });
+
+  globalThis.chrome?.storage?.onChanged?.addListener((changes, area) => {
+    if (area !== 'local' || !changes[HISTORY_KEY] || !isOpen()) return;
+    if (!openThreadId) {
+      renderList();
+      return;
+    }
+    store.get(openThreadId).then((thread) => {
+      if (!thread) showList();
+    });
+  });
+
+  return { open, close, back, clearAll, isOpen };
+}

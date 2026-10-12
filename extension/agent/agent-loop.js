@@ -5,8 +5,11 @@
  */
 
 import { isUploadPathAllowed } from './cdp-controller.js';
+import { pageSignature } from './page-fingerprint.js';
 import { clipSnippet } from './page-tools.js';
 import { applyBridgeMetrics, createStepMetric, summarizeRunMetrics } from './run-metrics.js';
+
+export { pageSignature };
 
 const STALL_EXEMPT = new Set([
   'scroll',
@@ -21,6 +24,19 @@ const STALL_EXEMPT = new Set([
   'find_search',
   'list_tools',
 ]);
+
+const READ_ONLY_ACTIONS = new Set([
+  'find',
+  'find_search',
+  'list_tabs',
+  'list_tools',
+  'read',
+  'read_console',
+  'read_network',
+  'snapshot',
+]);
+
+const DEFAULT_MAX_READ_CHUNKS = 24;
 
 /**
  * Same page and same action several times in a row becomes a note on the next
@@ -79,13 +95,6 @@ function pageLogs(snapshot) {
     ? snapshot.networkLogs.map((row) => [row.method, row.status, row.url].filter((part) => part !== '' && part != null).join(' ')).join('\n')
     : String(snapshot?.networkText || '');
   return { consoleText, networkText };
-}
-
-export function pageSignature(snapshot) {
-  const els = (snapshot?.interactiveElements || []).slice(0, 40)
-    .map((el) => `${el.ref}:${el.tag}:${String(el.text || '').slice(0, 24)}`)
-    .join('|');
-  return `${snapshot?.url || ''}::${String(snapshot?.visibleText || '').slice(0, 180)}::${els}`;
 }
 
 export function describeRunResult(result) {
@@ -170,6 +179,7 @@ export class AgentLoop {
     maxDurationMs = null,
     maxConsecutiveFailures = 3,
     maxUnchangedSteps = 6,
+    maxReadChunks = DEFAULT_MAX_READ_CHUNKS,
     maxTokens = null,
   } = {}) {
     this.cdpController = cdpController;
@@ -183,6 +193,7 @@ export class AgentLoop {
     this.maxDurationMs = maxDurationMs != null ? maxDurationMs : (this.isScheduled ? 300000 : 900000);
     this.maxConsecutiveFailures = maxConsecutiveFailures != null ? maxConsecutiveFailures : 3;
     this.maxUnchangedSteps = maxUnchangedSteps != null ? maxUnchangedSteps : 6;
+    this.maxReadChunks = maxReadChunks != null ? maxReadChunks : DEFAULT_MAX_READ_CHUNKS;
     this.maxTokens = maxTokens != null ? maxTokens : null;
 
     this.isRunning = false;
@@ -198,6 +209,7 @@ export class AgentLoop {
     this.snapshotFailures = 0;
     this.consecutiveFailures = { key: '', count: 0 };
     this.consecutiveUnchangedSignatures = 0;
+    this.consecutiveReadChunks = 0;
     this.lastSignature = '';
     this.lastResults = [];
     this.totalTokens = 0;
@@ -318,6 +330,7 @@ export class AgentLoop {
     maxDurationMs,
     maxConsecutiveFailures,
     maxUnchangedSteps,
+    maxReadChunks,
     maxTokens,
   }) {
     if (isScheduled !== undefined) {
@@ -333,6 +346,7 @@ export class AgentLoop {
     if (maxDurationMs !== undefined) this.maxDurationMs = maxDurationMs != null ? maxDurationMs : (this.isScheduled ? 300000 : 900000);
     if (maxConsecutiveFailures !== undefined) this.maxConsecutiveFailures = maxConsecutiveFailures;
     if (maxUnchangedSteps !== undefined) this.maxUnchangedSteps = maxUnchangedSteps != null ? maxUnchangedSteps : 6;
+    if (maxReadChunks !== undefined) this.maxReadChunks = maxReadChunks != null ? maxReadChunks : DEFAULT_MAX_READ_CHUNKS;
     if (maxTokens !== undefined) this.maxTokens = maxTokens;
     this.goal = goal;
     this.targetTabId = targetTabId;
@@ -355,6 +369,7 @@ export class AgentLoop {
     this.snapshotFailures = 0;
     this.consecutiveFailures = { key: '', count: 0 };
     this.consecutiveUnchangedSignatures = 0;
+    this.consecutiveReadChunks = 0;
     this.lastSignature = '';
     this.lastResults = [];
     this.totalTokens = 0;
@@ -446,11 +461,35 @@ export class AgentLoop {
         }
 
         const signature = pageSignature(snapshot);
-        if (this.lastSignature && signature === this.lastSignature) {
-          this.consecutiveUnchangedSignatures += 1;
-        } else {
+        const lastActionType = this.repeatState?.lastActionType || '';
+        if (!this.lastSignature || signature !== this.lastSignature) {
           this.consecutiveUnchangedSignatures = 0;
+          this.consecutiveReadChunks = 0;
           this.lastSignature = signature;
+        } else if (lastActionType === 'read') {
+          this.consecutiveReadChunks += 1;
+        } else if (READ_ONLY_ACTIONS.has(lastActionType)) {
+          this.consecutiveReadChunks = 0;
+        } else {
+          this.consecutiveUnchangedSignatures += 1;
+          this.consecutiveReadChunks = 0;
+        }
+
+        if (this.maxReadChunks && this.consecutiveReadChunks >= this.maxReadChunks) {
+          const reason = this.isScheduled
+            ? `읽기 청크가 ${this.consecutiveReadChunks}회 연속되어 한도에 도달하여 작업을 중단했습니다.`
+            : `읽기 청크가 ${this.consecutiveReadChunks}회 연속되어 한도에 도달했습니다. ${this.formatProgressSummary()}이어서 할까요?`;
+          this.onStepLog({
+            step: this.currentStep,
+            url: snapshot.url,
+            action: 'read_limit',
+            reason,
+            badge: 'blocked',
+            status: '읽기 한도',
+          });
+          this.onStatusChange({ status: 'error', text: reason });
+          this.stop();
+          return { success: false, reason };
         }
 
         if (this.maxUnchangedSteps && this.consecutiveUnchangedSignatures >= this.maxUnchangedSteps) {

@@ -20,6 +20,7 @@ import { devLog } from './dev-log.js';
 
 const STDERR_LIMIT = 4096;
 const STDERR_MESSAGE_LIMIT = 500;
+export const RESULT_SILENCE_LIMIT_MS = 240000;
 
 const pendingTempDirs = new Set();
 export const activeSessionDirs = new Set();
@@ -229,6 +230,7 @@ export class AgySession {
     this.turns = 0;
     this.lastUrl = '';
     this.observedProc = null;
+    this.silenceLimitMs = RESULT_SILENCE_LIMIT_MS;
   }
 
   args() {
@@ -341,6 +343,7 @@ export class AgySession {
       const width = this.buffer[idx] === '\r' ? 2 : 1;
       this.buffer = this.buffer.slice(idx + width);
       const event = parseStreamLine(line);
+      if (event) this.noteActivity();
       if (event?.event === 'result') {
         const reasoning = this.reasoningChunks.splice(0).join('\n').trim();
         if (this.discardedResults > 0) {
@@ -355,6 +358,10 @@ export class AgySession {
       }
       idx = this.buffer.search(/\r?\n/);
     }
+  }
+
+  noteActivity() {
+    for (const waiter of this.waiters) waiter.restartTimer();
   }
 
   rejectWaiters(err) {
@@ -373,7 +380,14 @@ export class AgySession {
       let settled = false;
       let timer = null;
       let onAbort = null;
+      const startTimer = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => waiter.reject(new Error('agy session timed out')), this.silenceLimitMs);
+      };
       const waiter = {
+        restartTimer: () => {
+          if (!settled) startTimer();
+        },
         resolve: (value) => {
           if (settled) return;
           settled = true;
@@ -394,7 +408,7 @@ export class AgySession {
           reject(err);
         },
       };
-      timer = setTimeout(() => waiter.reject(new Error('agy session timed out')), 120000);
+      startTimer();
       this.waiters.push(waiter);
       if (signal) {
         onAbort = () => waiter.reject(new Error('Operation aborted by user'));
