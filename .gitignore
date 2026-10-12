@@ -2,3 +2,5 @@ node_modules/
 bridge/secret.token
 *.log
 *.jsonl
+.claude/
+.worktrees/
