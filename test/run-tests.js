@@ -15,7 +15,7 @@ import { buildFocusAndSelectScript, buildSettleScript, buildReadValueScript, bui
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
-import { maskSensitiveText, getSnapshotScript, formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
+import { maskSensitiveText, getSnapshotScript, composePageText, formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
 import { clampInt, sliceRead, textDigest, formatSearchDetail, formatToolsDetail } from '../extension/agent/page-tools.js';
 import { SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
 import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from '../extension/agent/agent-loop.js';
@@ -3002,6 +3002,57 @@ async function testPageReading() {
   const read = new Function('document', 'window', `return ${buildReadTextScript()}`)(readDoc, {});
   assert.strictEqual(read.ok, true);
   assert.strictEqual(read.text, 'Article body');
+
+  const textBlock = (innerText, { rendered = true } = {}) => ({
+    nodeType: 1,
+    innerText,
+    checkVisibility: () => rendered,
+    getBoundingClientRect: () => ({ width: rendered ? 100 : 0, height: rendered ? 20 : 0 }),
+  });
+  const outsideMain = {
+    alert: textBlock('로그인 실패: 비밀번호가 올바르지 않습니다 (남은 시도 2회)'),
+    dialog: textBlock('쿠키 정책에 동의하시겠습니까?\n동의\n거부'),
+    hiddenAlert: textBlock('숨겨진 알림 문구', { rendered: false }),
+    main: textBlock('로그인\n이메일 비밀번호 로그인'),
+  };
+  const outsideMainDoc = (live) => ({
+    querySelectorAll: () => live,
+    querySelector: () => outsideMain.main,
+    body: {
+      innerText: [
+        '로그인', '이메일 비밀번호 로그인',
+        '로그인 실패: 비밀번호가 올바르지 않습니다 (남은 시도 2회)',
+        '주문 요약', '상품 3개 · 합계 30,000원',
+        '쿠키 정책에 동의하시겠습니까?', '동의', '거부',
+        '고객센터 1588-0000',
+      ].join('\n'),
+    },
+  });
+  const composed = composePageText(outsideMainDoc([outsideMain.alert, outsideMain.hiddenAlert, outsideMain.dialog]));
+  assert.deepStrictEqual(composed.split('\n'), [
+    '로그인 실패: 비밀번호가 올바르지 않습니다 (남은 시도 2회)',
+    '쿠키 정책에 동의하시겠습니까?', '동의', '거부',
+    '로그인', '이메일 비밀번호 로그인',
+    '주문 요약', '상품 3개 · 합계 30,000원',
+    '고객센터 1588-0000',
+  ], 'alerts and dialogs come first, then main, then the rest of the body without repeats');
+  assert.ok(!composed.includes('숨겨진 알림 문구'), 'a live region that is not rendered is skipped');
+
+  const readOutsideMain = new Function('document', `return ${buildReadTextScript('')}`)(outsideMainDoc([outsideMain.alert]));
+  assert.strictEqual(readOutsideMain.ok, true);
+  assert.ok(readOutsideMain.text.includes('남은 시도 2회') && readOutsideMain.text.includes('고객센터 1588-0000'), 'read with no ref covers text outside main');
+
+  const longMainDoc = {
+    querySelectorAll: () => [textBlock('결제 실패 알림'), textBlock('라이브 영역 줄\n'.repeat(300))],
+    querySelector: () => textBlock('M'.repeat(5000)),
+    body: { innerText: `${'M'.repeat(5000)}\n푸터` },
+  };
+  const clipped = composePageText(longMainDoc, { limit: 4000, liveLimit: 1000 });
+  assert.strictEqual(clipped.length, 4000, 'the total stays within the limit');
+  assert.ok(clipped.startsWith('결제 실패 알림\n'), 'alert text survives compaction to the first 800 characters');
+  const mainStart = clipped.indexOf('M');
+  assert.ok(mainStart > 900 && mainStart <= 1001, `the live section fills but does not exceed its 1000 character budget (main starts at ${mainStart})`);
+  assert.ok(clipped.includes('M'.repeat(2500)), 'main text still gets the bulk of the budget');
   function controlDoc(el) {
     return {
       querySelector(sel) { return String(sel).includes('data-agy-ref') ? el : null; },

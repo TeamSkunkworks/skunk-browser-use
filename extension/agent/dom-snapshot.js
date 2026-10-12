@@ -1,12 +1,67 @@
 /**
  * DOM Snapshot
  * Extracts a reading-order view of the page:
- * - Main/article text first, then the rest of the body
+ * - Alert/dialog/live-region text first, then main/article text, then the rest of the body
  * - Interactive elements in the viewport, then a short below-fold list
  * - Open shadow roots and same-origin iframes
  */
 
 import { clipText } from './page-tools.js';
+
+export const PAGE_TEXT_LIMIT = 4000;
+export const LIVE_TEXT_LIMIT = 1000;
+
+export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } = {}) {
+  const liveQuery = '[role="alert"], [role="status"], [role="alertdialog"], [role="dialog"], [aria-live]:not([aria-live="off"]), dialog[open]';
+  const mainQuery = 'main, article, [role="main"]';
+  const seen = new Set();
+
+  function linesOf(el) {
+    if (!el) return [];
+    const raw = typeof el.innerText === 'string' ? el.innerText : String(el.textContent || '');
+    return raw.split('\n').map((line) => line.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  }
+
+  function isRendered(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+    if (typeof el.getBoundingClientRect !== 'function') return true;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }
+
+  function unseen(el) {
+    const lines = linesOf(el);
+    const fresh = lines.filter((line) => !seen.has(line));
+    lines.forEach((line) => seen.add(line));
+    return fresh;
+  }
+
+  const live = [];
+  let remaining = liveLimit;
+  let regions = [];
+  try { regions = Array.from(doc.querySelectorAll(liveQuery)); } catch (e) {}
+  for (const region of regions) {
+    if (remaining <= 0) break;
+    if (!isRendered(region)) continue;
+    const taken = [];
+    for (const line of linesOf(region)) {
+      if (remaining <= 0) break;
+      if (seen.has(line)) continue;
+      const piece = line.slice(0, remaining);
+      live.push(piece);
+      remaining -= piece.length + 1;
+      if (piece.length === line.length) taken.push(line);
+    }
+    taken.forEach((line) => seen.add(line));
+  }
+
+  let main = null;
+  try { main = doc.querySelector(mainQuery); } catch (e) {}
+  const mainLines = unseen(main);
+  const bodyLines = unseen(doc.body);
+  return live.concat(mainLines, bodyLines).join('\n').slice(0, limit);
+}
 
 export function maskSensitiveText(text) {
   if (typeof text !== 'string' || !text) return '';
@@ -67,6 +122,9 @@ export function formatObservationLines(items) {
 export function getSnapshotScript() {
   return `(function () {
   const sensitiveFieldFlags = ${sensitiveFieldFlags.toString()};
+  const composePageText = ${composePageText.toString()};
+  const PAGE_TEXT_LIMIT = ${PAGE_TEXT_LIMIT};
+  const LIVE_TEXT_LIMIT = ${LIVE_TEXT_LIMIT};
   return (${function inPageSnapshot() {
     function asText(str) {
       if (!str || typeof str !== 'string') return '';
@@ -426,12 +484,6 @@ export function getSnapshotScript() {
       }
     }
 
-    function renderedText(el) {
-      if (!el) return '';
-      const raw = typeof el.innerText === 'string' ? el.innerText : '';
-      return asText(raw.split('\n').map((line) => line.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n').slice(0, 4000));
-    }
-
     function collectSiteToolNames() {
       const names = [];
       const bags = [];
@@ -478,12 +530,7 @@ export function getSnapshotScript() {
       });
     }
 
-    let preferred = '';
-    try {
-      preferred = renderedText(document.querySelector('main, article, [role="main"]'));
-    } catch (e) {}
-
-    const visibleText = preferred || renderedText(document.body);
+    const visibleText = asText(composePageText(document, { limit: PAGE_TEXT_LIMIT, liveLimit: LIVE_TEXT_LIMIT }));
 
     const belowCount = interactiveList.filter((item) => item.inViewport === false).length;
     const notes = [];
