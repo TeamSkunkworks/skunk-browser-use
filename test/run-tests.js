@@ -7441,6 +7441,50 @@ async function testActiveSessionDirsAreNotCleanedUp() {
   console.log('✓ Active session directories are preserved and dead PID dirs cleaned.');
 }
 
+async function testCleanupDirFailureAndRetry() {
+  console.log('\n[TEST] cleanupDir tracks failed deletions and retries them...');
+  const { cleanupDir, retryPendingCleanup } = await import('../bridge/agy-session.js');
+
+  assert.strictEqual(cleanupDir(''), false, 'Empty path returns false');
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-browser-cleanup-'));
+  const originalRmSync = fs.rmSync;
+  let rmCalls = 0;
+  fs.rmSync = () => {
+    rmCalls += 1;
+    throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+  };
+  try {
+    assert.strictEqual(cleanupDir(dir), false, 'Failed deletion returns false');
+    assert.strictEqual(rmCalls, 1);
+    retryPendingCleanup();
+    assert.strictEqual(rmCalls, 2, 'Failed dir is queued and retried');
+  } finally {
+    fs.rmSync = originalRmSync;
+  }
+  assert.ok(fs.existsSync(dir), 'Directory still exists after failed deletion');
+
+  let retryCalls = 0;
+  fs.rmSync = (...args) => {
+    retryCalls += 1;
+    return originalRmSync(...args);
+  };
+  try {
+    retryPendingCleanup();
+    assert.strictEqual(retryCalls, 1, 'Pending dir is retried once');
+    assert.strictEqual(fs.existsSync(dir), false, 'Directory removed on successful retry');
+    retryPendingCleanup();
+    assert.strictEqual(retryCalls, 1, 'Successful cleanup removes dir from pending set');
+  } finally {
+    fs.rmSync = originalRmSync;
+  }
+
+  const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-browser-cleanup-'));
+  assert.strictEqual(cleanupDir(dir2), true, 'Successful deletion returns true');
+  assert.strictEqual(fs.existsSync(dir2), false);
+  console.log('✓ cleanupDir failure tracking and retry verified.');
+}
+
 async function testUploadPathRestrictionAndUntrustedObservationBoundary() {
   console.log('\n[TEST] Upload path restriction and untrusted observation boundary...');
   const goal = 'Upload /home/user/document.pdf to the page';
@@ -8999,6 +9043,7 @@ async function runAll() {
   await testConfigurableBridgePort();
   await testBridgeDisconnectStatusAndScheduledRunGuard();
   await testActiveSessionDirsAreNotCleanedUp();
+  await testCleanupDirFailureAndRetry();
   await testUploadPathRestrictionAndUntrustedObservationBoundary();
   testPickDefaultModelUnit();
   testModelAndEffortAreIndependent();
