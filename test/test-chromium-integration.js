@@ -60,6 +60,7 @@ document.getElementById('b').onclick=()=>setTimeout(()=>{const p=document.create
 <main><p id="total">Total: $12.00</p></main>
 <button id="pay" type="button" style="position:fixed;top:8px;left:8px">결제</button>
 </body></html>`,
+  '/download': `<html><body><a id="dl" href="/report.csv" download>보고서 받기</a></body></html>`,
 };
 
 function startServer() {
@@ -87,6 +88,11 @@ function startServer() {
       req.on('close', () => clearTimeout(timer));
       return;
     }
+    if (pathname === '/report.csv') {
+      res.writeHead(200, { 'content-type': 'text/csv', 'content-disposition': 'attachment; filename="report.csv"' });
+      res.end('a,b\n1,2\n');
+      return;
+    }
     const html = PAGES[pathname];
     if (!html) {
       res.writeHead(404);
@@ -101,6 +107,7 @@ function startServer() {
 
 function installChromeDebuggerShim(session) {
   const listeners = new Set();
+  const rejected = [];
   const emit = session.emit.bind(session);
   session.emit = (method, ...args) => {
     if (typeof method === 'string' && method.includes('.')) {
@@ -118,6 +125,7 @@ function installChromeDebuggerShim(session) {
         session.send(method, params).then(
           (result) => callback(result),
           (error) => {
+            rejected.push({ method, params, message: error.message });
             runtime.lastError = { message: error.message };
             try {
               callback();
@@ -134,6 +142,15 @@ function installChromeDebuggerShim(session) {
       onDetach: { addListener() {}, removeListener() {} },
     },
   };
+  return rejected;
+}
+
+async function waitUntil(predicate, message) {
+  const deadline = Date.now() + COMMAND_TIMEOUT_MS;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error(message);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
 }
 
 const server = await startServer();
@@ -462,6 +479,32 @@ try {
       const elapsed = Date.now() - started;
       assert.equal(await page.locator('#result').count(), 1, '클릭 뒤 DOM 변경을 기다리지 않음');
       assert.ok(elapsed < SETTLE_BUDGET_MS, `settle 예산 초과 ${elapsed}ms`);
+    }),
+  );
+
+  await run('beginSession: 브라우저가 거부하는 CDP 명령을 보내지 않는다', async () => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    const rejected = installChromeDebuggerShim(await context.newCDPSession(page));
+    const ctl = new CdpController();
+    ctl.commandTimeoutMs = COMMAND_TIMEOUT_MS;
+    try {
+      await ctl.beginSession(TAB_ID);
+      assert.deepStrictEqual(rejected, [], `거부된 CDP 명령: ${JSON.stringify(rejected)}`);
+    } finally {
+      await ctl.endSession().catch(() => {});
+      await context.close();
+    }
+  });
+
+  await run('다운로드: 클릭으로 받은 파일이 completed로 추적되고 관찰 결과에 나온다', () =>
+    withController('/download', async ({ page, ctl }) => {
+      const box = await page.locator('#dl').boundingBox();
+      const clicked = await ctl.click(TAB_ID, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+      assert.equal(clicked.ok, true);
+      await waitUntil(() => ctl.downloads.some((row) => row.state === 'completed'), '다운로드가 completed로 추적되지 않음');
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.match(snapshot.downloadText, /^completed report\.csv /m);
     }),
   );
 } finally {
