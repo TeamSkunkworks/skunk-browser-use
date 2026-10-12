@@ -363,6 +363,24 @@ try {
       await waitForText(page, '#savedShortcutsList', '저장된 단축키가 없습니다.');
     }),
   );
+
+  await run('단축키: 이미 있는 단축어로 저장하면 기존 단축키는 그대로 두고 폼에 오류를 보여 준다', () =>
+    openSidepanel({}, async (page) => {
+      await page.click('#btnOpenSettings');
+      await page.fill('#schedCmd', 'report');
+      await page.fill('#schedPrompt', '주간 보고서 작성');
+      await page.click('#btnCreateShortcut');
+      await waitForText(page, '.shortcut-cmd', '/report');
+
+      await page.fill('#schedCmd', '/report');
+      await page.fill('#schedPrompt', '다른 내용');
+      await page.click('#btnCreateShortcut');
+      await waitForText(page, '#schedFormError', '같은 단축어가 이미 있습니다');
+      assert.strictEqual(await page.locator('.shortcut').count(), 1);
+      assert.strictEqual(await page.getAttribute('.shortcut', 'title'), '주간 보고서 작성');
+      assert.strictEqual(await page.inputValue('#schedPrompt'), '다른 내용');
+    }),
+  );
 } finally {
   try {
     await browser?.close();

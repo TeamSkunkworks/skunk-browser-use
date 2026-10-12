@@ -17,7 +17,7 @@ import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gi
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
 import { maskSensitiveText, getSnapshotScript, formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
 import { clampInt, sliceRead, textDigest, formatSearchDetail, formatToolsDetail } from '../extension/agent/page-tools.js';
-import { SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
+import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
 import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from '../extension/agent/agent-loop.js';
 import { pageChangeKey, controlKey, hashText } from '../extension/agent/page-fingerprint.js';
 import { createStepMetric, applyBridgeMetrics, summarizeRunMetrics, formatTokenCount, formatSeconds, describeTokenSuffix, formatDuration, metricsTableRows, METRICS_COLUMNS } from '../extension/agent/run-metrics.js';
@@ -696,6 +696,7 @@ async function testResaveKeepsLastRunKey() {
     },
   }, morning);
   await scheduler.saveShortcut({
+    id: 'sc_news',
     command: '/news',
     title: '뉴스 수정',
     prompt: '다시 요약',
@@ -710,6 +711,58 @@ async function testResaveKeepsLastRunKey() {
   const due = await scheduler.checkDueSchedules(later);
   assert.strictEqual(due.some((item) => item.command === '/news'), false);
   console.log('✓ Updating a shortcut does not make today due again.');
+}
+
+async function testDuplicateCommandSaveIsRejected() {
+  console.log('\n[TEST] A new shortcut with an existing command is rejected without touching the saved one...');
+  globalThis.chrome.storage.local.clear();
+  const scheduler = new SchedulerManager();
+  const morning = new Date(2026, 9, 6, 8, 0, 0);
+  await scheduler.saveShortcut({
+    id: 'sc_task_7',
+    command: '/task-7',
+    title: '매일 아침 뉴스 요약',
+    prompt: '매일 아침 뉴스 요약',
+    schedule: { enabled: true, type: 'daily', time: '09:00' },
+  }, morning);
+  await scheduler.saveShortcut({
+    id: 'sc_task_8',
+    command: '/task-8',
+    title: '환율',
+    prompt: '환율 확인',
+    schedule: { enabled: false },
+  }, morning);
+  const before = await scheduler.getShortcuts();
+
+  await assert.rejects(
+    scheduler.saveShortcut({
+      command: '/task-7',
+      title: '완료된 작업: 환율 확인',
+      prompt: '환율 확인',
+      schedule: { enabled: false },
+    }, morning),
+    DuplicateShortcutError,
+  );
+  await assert.rejects(
+    scheduler.saveShortcut({ id: 'sc_task_8', command: 'task-7', prompt: '덮어쓰기', schedule: { enabled: false } }, morning),
+    DuplicateShortcutError,
+  );
+  assert.deepStrictEqual(await scheduler.getShortcuts(), before);
+  console.log('✓ A duplicate command never overwrites the saved prompt or schedule.');
+}
+
+async function testSuggestedTaskCommandIsUnused() {
+  console.log('\n[TEST] The default command for a finished task skips commands already in use...');
+  globalThis.chrome.storage.local.clear();
+  const scheduler = new SchedulerManager();
+  assert.strictEqual(await scheduler.suggestTaskCommand(), '/task-1');
+  const when = new Date(2026, 9, 6, 8, 0, 0);
+  await scheduler.saveShortcut({ command: '/task-1', prompt: 'a', schedule: { enabled: false } }, when);
+  await scheduler.saveShortcut({ command: '/task-3', prompt: 'c', schedule: { enabled: false } }, when);
+  assert.strictEqual(await scheduler.suggestTaskCommand(), '/task-2');
+  await scheduler.saveShortcut({ command: '/task-2', prompt: 'b', schedule: { enabled: false } }, when);
+  assert.strictEqual(await scheduler.suggestTaskCommand(), '/task-4');
+  console.log('✓ The suggested task command is never one that is already saved.');
 }
 
 async function testMonthlyScheduleRules() {
@@ -9443,6 +9496,8 @@ async function runAll() {
   await testSensitiveDataMasking();
   await testSchedulerAndShortcuts();
   await testResaveKeepsLastRunKey();
+  await testDuplicateCommandSaveIsRejected();
+  await testSuggestedTaskCommandIsUnused();
   await testMonthlyScheduleRules();
   await testWeeklyScheduleRules();
   await testMissedSchedulePeriodChangeCatchUp();
