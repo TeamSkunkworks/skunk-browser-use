@@ -6,7 +6,7 @@ import { METRICS_COLUMNS, describeTokenSuffix, formatDuration } from './agent/ru
 import { fillMetricsRows } from './metrics-table.js';
 import { HISTORY_SETTING_KEYS, RunHistoryStore, normalizeHistorySettings } from './run-history.js';
 import { createHistoryView } from './history-view.js';
-import { encodeGif } from './agent/gif-encoder.js';
+import { encodeGifInWorker } from './agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, rasterizeGifFrames } from './agent/gif-frames.js';
 import { assignGifObjectUrl, revokeGifUrlsUnder } from './gif-object-url.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from './submit-gate.js';
@@ -1117,7 +1117,7 @@ async function finishRunGif(turn) {
   try {
     const encoded = await rasterizeGifFrames(frames);
     if (!encoded.length) return;
-    const bytes = encodeGif(encoded, { delayCs: GIF_FRAME_DELAY_CS });
+    const bytes = await encodeGifInWorker(encoded, { delayCs: GIF_FRAME_DELAY_CS });
     const blob = new Blob([bytes], { type: 'image/gif' });
     assignGifObjectUrl(turn.gifImg, blob);
     turn.gifBlob = blob;
