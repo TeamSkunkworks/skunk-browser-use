@@ -864,12 +864,44 @@ function normalizePathForCheck(p) {
   return String(p || '').replace(/\\/g, '/').toLowerCase().trim();
 }
 
+const PATH_WORD_CHAR = /[\p{L}\p{N}_~@%+\-]/u;
+const KOREAN_PARTICLE_AT_START = /^(?:으로|에서|에게|한테|부터|까지|처럼|보다|를|을|은|는|이|가|와|과|도|로|에|의|만)(?=[\s.,;:!?)\]"'”’]|$)/u;
+const PATH_SENTENCE_END_AFTER_DOTS = /^\.+(?:\s|$|[)\]"'”’,;:!?])/;
+
+function pathContinuesBefore(text, index) {
+  const ch = text[index - 1];
+  if (!ch) return false;
+  if (ch === '/' || ch === '.') return true;
+  if (ch === ':') return /(?:^|[^a-z0-9])[a-z]:$/.test(text.slice(0, index));
+  return PATH_WORD_CHAR.test(ch);
+}
+
+function pathContinuesAfter(text, index) {
+  if (index >= text.length) return false;
+  const ch = text[index];
+  if (ch === '/') return true;
+  if (ch === '.') return !PATH_SENTENCE_END_AFTER_DOTS.test(text.slice(index));
+  if (!PATH_WORD_CHAR.test(ch)) return false;
+  return !KOREAN_PARTICLE_AT_START.test(text.slice(index));
+}
+
+function contextMentionsPath(normContext, normFile) {
+  let from = 0;
+  while (from < normContext.length) {
+    const index = normContext.indexOf(normFile, from);
+    if (index < 0) return false;
+    if (!pathContinuesBefore(normContext, index) && !pathContinuesAfter(normContext, index + normFile.length)) return true;
+    from = index + 1;
+  }
+  return false;
+}
+
 export function isUploadPathAllowed(filePath, { allowedContext = '', allowedDirs = [] } = {}) {
   const normFile = normalizePathForCheck(filePath);
   if (!normFile) return false;
   if (allowedContext) {
     const normContext = normalizePathForCheck(allowedContext);
-    if (normContext.includes(normFile)) return true;
+    if (contextMentionsPath(normContext, normFile)) return true;
   }
   if (Array.isArray(allowedDirs)) {
     for (const dir of allowedDirs) {
