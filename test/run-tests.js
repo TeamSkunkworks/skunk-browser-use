@@ -7095,6 +7095,20 @@ async function testUploadPathRestrictionAndUntrustedObservationBoundary() {
   assert.strictEqual(isUploadPathAllowed('C:\\Users\\Admin\\My Documents\\report.pdf', { allowedContext: spaced }), true);
   assert.strictEqual(isUploadPathAllowed('C:\\Users\\Admin\\My Documents\\report.pdf.bak', { allowedContext: spaced }), false);
 
+  assert.strictEqual(isUploadPathAllowed('/Users/Admin/Desktop/report.pdf', { allowedContext: 'Upload C:\\Users\\Admin\\Desktop\\report.pdf' }), false);
+  assert.strictEqual(isUploadPathAllowed('/report.pdf', { allowedContext: 'Upload ../report.pdf' }), false);
+  assert.strictEqual(isUploadPathAllowed('/report.pdf', { allowedContext: 'Upload ./report.pdf' }), false);
+  assert.strictEqual(isUploadPathAllowed('/report.pdf', { allowedContext: 'Upload /report.pdf' }), true);
+  assert.strictEqual(isUploadPathAllowed('/home/user/a.pdf', { allowedContext: '경로:/home/user/a.pdf 업로드' }), true);
+
+  assert.strictEqual(isUploadPathAllowed('C:\\Users\\Admin\\Desktop\\보고서.pdf', { allowedContext: 'Upload C:\\Users\\Admin\\Desktop\\보고서.pdf사본' }), false);
+  assert.strictEqual(isUploadPathAllowed('C:\\Users\\Admin\\Desktop\\보고서', { allowedContext: 'Upload C:\\Users\\Admin\\Desktop\\보고서백업' }), false);
+  assert.strictEqual(isUploadPathAllowed('C:\\Users\\Admin\\Desktop\\보고서.pdf', { allowedContext: 'C:\\Users\\Admin\\Desktop\\보고서.pdf를 업로드해줘' }), true);
+  assert.strictEqual(isUploadPathAllowed('/home/user/document.pdf', { allowedContext: '/home/user/document.pdf에서 파일을 올려' }), true);
+
+  assert.strictEqual(isUploadPathAllowed('/home/user/document.pdf', { allowedContext: 'Upload /home/user/document.pdf...' }), true);
+  assert.strictEqual(isUploadPathAllowed('/home/user/document.pdf', { allowedContext: 'Upload /home/user/document.pdf...bak' }), false);
+
   const allowedDirs = ['/home/user/uploads'];
   assert.strictEqual(isUploadPathAllowed('/home/user/uploads/pic.jpg', { allowedContext: 'empty', allowedDirs }), true);
   assert.strictEqual(isUploadPathAllowed('/home/user/secret.txt', { allowedContext: 'empty', allowedDirs }), false);
