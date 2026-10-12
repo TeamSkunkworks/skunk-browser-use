@@ -500,6 +500,87 @@ async function testSensitiveDataMasking() {
       'an input value change past the label sample must change the fingerprint',
     );
   }
+  {
+    const makeControl = (label, value = '') => ({
+      tagName: 'INPUT',
+      innerText: '',
+      textContent: '',
+      value,
+      getAttribute: (name) => (name === 'aria-label' ? label : null),
+      getBoundingClientRect: () => ({ width: 40, height: 20, top: 10, left: 5, bottom: 30 }),
+    });
+    const makeDoc = ({ controls = [], frames = [], bodyText = 'page', url = 'https://example.com/' } = {}) => ({
+      URL: url,
+      title: 'T',
+      scrollingElement: { scrollTop: 0 },
+      body: { textContent: bodyText },
+      createTreeWalker() {
+        let done = false;
+        return { nextNode: () => (done ? null : ((done = true), { nodeValue: bodyText })) };
+      },
+      querySelectorAll: (selector) => (selector === 'iframe' ? frames : controls),
+    });
+    const makeFrame = (contentDocument, { shown = true, top = 100 } = {}) => ({
+      tagName: 'IFRAME',
+      contentDocument,
+      getBoundingClientRect: () => (shown ? { width: 400, height: 200, top, left: 8 } : { width: 0, height: 0, top: 0, left: 0 }),
+    });
+    const fingerprintOfDoc = (doc) => {
+      const run = new Function('document', 'location', 'window', 'NodeFilter', `return ${PAGE_FINGERPRINT_SCRIPT}`);
+      return run(doc, { href: 'https://example.com/' }, { innerHeight: 800 }, { SHOW_TEXT: 4 });
+    };
+    const withFrame = (inner, options) => makeDoc({ frames: [makeFrame(inner, options)] });
+
+    const frameBase = fingerprintOfDoc(withFrame(makeDoc({ controls: [makeControl('card')] })));
+    assert.ok(frameBase, 'a readable same-origin iframe must produce a fingerprint');
+    assert.strictEqual(
+      fingerprintOfDoc(withFrame(makeDoc({ controls: [makeControl('card')] }))),
+      frameBase,
+      'an unchanged iframe must keep the fingerprint',
+    );
+    assert.notStrictEqual(
+      fingerprintOfDoc(withFrame(makeDoc({ controls: [makeControl('card', '4111')] }))),
+      frameBase,
+      'an input value change inside an iframe must change the fingerprint',
+    );
+    assert.notStrictEqual(
+      fingerprintOfDoc(withFrame(makeDoc({ controls: [makeControl('card'), makeControl('retry')] }))),
+      frameBase,
+      'a control added inside an iframe must change the fingerprint',
+    );
+    assert.notStrictEqual(
+      fingerprintOfDoc(withFrame(makeDoc({ controls: [makeControl('card')], bodyText: 'page plus a failure notice' }))),
+      frameBase,
+      'a text change inside an iframe must change the fingerprint',
+    );
+    assert.notStrictEqual(
+      fingerprintOfDoc(withFrame(makeDoc({ controls: [makeControl('card')] }), { top: 400 })),
+      frameBase,
+      'moving the iframe must change the fingerprint',
+    );
+    assert.notStrictEqual(
+      fingerprintOfDoc(makeDoc({ controls: [makeControl('card')] })),
+      frameBase,
+      'the same content inside an iframe must differ from the same content in the main document',
+    );
+
+    const nested = (value) => withFrame(withFrame(makeDoc({ controls: [makeControl('card', value)] })));
+    assert.notStrictEqual(fingerprintOfDoc(nested('4111')), fingerprintOfDoc(nested('')), 'a nested iframe change must change the fingerprint');
+
+    assert.strictEqual(fingerprintOfDoc(withFrame(null)), '', 'a visible iframe whose content cannot be read must disable the cache');
+    assert.ok(fingerprintOfDoc(withFrame(null, { shown: false })), 'a hidden unreadable iframe must not disable the cache');
+    assert.strictEqual(
+      fingerprintOfDoc(withFrame(withFrame(null))),
+      '',
+      'an unreadable iframe nested in a readable iframe must disable the cache',
+    );
+
+    let deepest = makeDoc({ controls: [makeControl('card')] });
+    for (let depth = 0; depth < 6; depth += 1) deepest = withFrame(deepest);
+    assert.strictEqual(fingerprintOfDoc(deepest), '', 'an iframe past the depth limit must disable the cache');
+    const crowded = makeDoc({ frames: Array.from({ length: 20 }, () => makeFrame(makeDoc())) });
+    assert.strictEqual(fingerprintOfDoc(crowded), '', 'iframes past the count limit must disable the cache');
+  }
   assert.ok(PAGE_FINGERPRINT_SCRIPT.includes(pageChangeKey.toString()), 'cache fingerprint must use pageChangeKey');
   assert.ok(PAGE_FINGERPRINT_SCRIPT.includes(controlKey.toString()), 'cache fingerprint must use controlKey');
   assert.ok(PAGE_FINGERPRINT_SCRIPT.includes(hashText.toString()), 'cache fingerprint must use hashText');
