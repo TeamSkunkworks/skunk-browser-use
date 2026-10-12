@@ -4,10 +4,15 @@
  * ends, stops, or errors. It is not attached while the agent is idle.
  */
 import { formatObservationLines, getSnapshotScript } from './dom-snapshot.js';
+import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from './ignore-error.js';
 import { PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
 import { ACTION_RESULT_CAP, capTextOnce, clampInt, formatSearchDetail, formatToolsDetail, pageTextCapInline, sliceRead } from './page-tools.js';
 
 export { PAGE_FINGERPRINT_SCRIPT };
+
+function logIgnored(error) {
+  console.debug('CDP command ignored:', error?.message || error);
+}
 
 function sanitizeRef(ref) {
   if (ref === null || ref === undefined) {
@@ -97,6 +102,7 @@ export async function dispatchKeyPress(send, name, modifiers = 0) {
 
 function findRefSource(refLiteral) {
   return `
+    ${ignoreErrorSource()}
     const sel = '[data-agy-ref="${refLiteral}"]';
     function scanRoot(root) {
       if (!root || typeof root.querySelector !== 'function') return null;
@@ -116,10 +122,8 @@ function findRefSource(refLiteral) {
       if (direct) return direct;
       const frames = document.querySelectorAll('iframe');
       for (const frame of frames) {
-        try {
-          const inner = frame.contentDocument && scanRoot(frame.contentDocument);
-          if (inner) return inner;
-        } catch (e) {}
+        const inner = ignoreError(() => frame.contentDocument && scanRoot(frame.contentDocument), null);
+        if (inner) return inner;
       }
       return null;
     }
@@ -145,14 +149,13 @@ function highlightSource(outlineColor = '#8b5cf6', boxShadow = '0 0 10px rgba(13
 
 function elementShownSource(minSize = 1) {
   return `
+    ${ignoreErrorSource()}
     function shown(el) {
       if (!el || !el.getBoundingClientRect) return false;
       const rect = el.getBoundingClientRect();
       if ((rect.width || 0) < ${minSize} || (rect.height || 0) < ${minSize}) return false;
-      try {
-        const style = window.getComputedStyle(el);
-        if (style.display === 'none' || style.visibility === 'hidden') return false;
-      } catch (e) {}
+      const style = ignoreError(() => window.getComputedStyle(el), null);
+      if (style && (style.display === 'none' || style.visibility === 'hidden')) return false;
       return true;
     }
   `;
@@ -178,7 +181,7 @@ export function buildResolveAndClickScript(ref) {
     ${highlightSource('#8b5cf6', '0 0 12px rgba(139, 92, 246, 0.7)', 700)}
     let el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
-    try { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); } catch (e) {}
+    ignoreError(() => { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
     highlight(el);
     const rect = el.getBoundingClientRect();
     const localX = rect.x + rect.width / 2;
@@ -226,7 +229,7 @@ export function buildResolveAndClickScript(ref) {
     if ((inTopDocument || (el.ownerDocument && el.ownerDocument.elementFromPoint)) && !hitOwns(top, el)) {
       return { ok: false, reason: 'covered', x: Math.round(x), y: Math.round(y) };
     }
-    try { el.focus(); } catch (e) {}
+    ignoreError(() => el.focus());
     return { ok: true, x: Math.round(x), y: Math.round(y) };
   })()`;
 }
@@ -239,7 +242,7 @@ export function buildFocusAndSelectScript(ref) {
     const el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
     highlight(el);
-    try { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); } catch (e) {}
+    ignoreError(() => { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); });
     el.focus();
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
       if (typeof el.select === 'function') el.select();
@@ -305,8 +308,8 @@ export function buildFormInputScript(ref, text, option, checked) {
     const text = ${textJson};
     const option = ${optionJson};
     const checked = ${checkedJson};
-    try { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); } catch (e) {}
-    try { el.focus(); } catch (e) {}
+    ignoreError(() => { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
+    ignoreError(() => el.focus());
     const type = (el.getAttribute('type') || '').toLowerCase();
     if (type === 'checkbox' || type === 'radio') {
       if (typeof checked === 'boolean' && el.checked !== checked) {
@@ -336,6 +339,7 @@ export function buildFormInputScript(ref, text, option, checked) {
 export function buildFindScript(query) {
   const needle = JSON.stringify(String(query || '').slice(0, 200));
   return `(() => {
+    ${ignoreErrorSource()}
     const needle = ${needle}.replace(/\\s+/g, ' ').trim().toLowerCase();
     if (!needle) return { ok: false, reason: 'empty' };
     const SKIPPED_TEXT_PARENTS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'CANVAS', 'VIDEO', 'AUDIO', 'IFRAME']);
@@ -347,7 +351,7 @@ export function buildFindScript(query) {
       const doc = root.ownerDocument || document;
       if (!doc || typeof doc.createTreeWalker !== 'function') return;
       let walker = null;
-      try { walker = doc.createTreeWalker(root, 4); } catch (e) {}
+      walker = ignoreError(() => doc.createTreeWalker(root, 4), null);
       while (walker) {
         const node = walker.nextNode();
         if (!node) break;
@@ -362,11 +366,11 @@ export function buildFindScript(query) {
     function walk(root, acc, texts) {
       if (!root || typeof root.querySelectorAll !== 'function') return;
       let nodes = [];
-      try { nodes = Array.from(root.querySelectorAll('a,button,input,textarea,select,h1,h2,h3,h4,p,li,label,[role],[data-agy-ref]')); } catch (e) {}
+      nodes = ignoreError(() => Array.from(root.querySelectorAll('a,button,input,textarea,select,h1,h2,h3,h4,p,li,label,[role],[data-agy-ref]')), []);
       for (const el of nodes) acc.push(el);
       collectTextHolders(root, texts);
       let hosts = [];
-      try { hosts = Array.from(root.querySelectorAll('*')); } catch (e) {}
+      hosts = ignoreError(() => Array.from(root.querySelectorAll('*')), []);
       for (const host of hosts) if (host.shadowRoot) walk(host.shadowRoot, acc, texts);
     }
     function blobOf(el) {
@@ -409,7 +413,7 @@ export function buildFindScript(query) {
     }
     const leaves = pool.filter((el) => !containers.has(el));
     const el = leaves[0] || pool[0];
-    try { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); } catch (e) {}
+    ignoreError(() => { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
     const ref = refOf(el);
     const label = labels.get(el) || el.innerText || el.textContent || '';
     return { ok: true, ref: ref || null, text: String(label).trim().slice(0, 80) };
@@ -453,10 +457,8 @@ export function frameListed(frameUrl, pageUrl, hints) {
   for (const hint of hints) {
     if (!hint || hint === 'cross-origin-frame') continue;
     if (hint === frameUrl) return true;
-    try {
-      const abs = new URL(hint, pageUrl || frameUrl).href;
-      if (abs === frameUrl || frameUrlKey(abs) === want) return true;
-    } catch (_) {}
+    const abs = ignoreError(() => new URL(hint, pageUrl || frameUrl).href, null);
+    if (abs && (abs === frameUrl || frameUrlKey(abs) === want)) return true;
     if (frameUrlKey(hint) === want) return true;
   }
   return false;
@@ -464,10 +466,7 @@ export function frameListed(frameUrl, pageUrl, hints) {
 
 export function shouldReadChildFrame(frameUrl, pageUrl, blockedHints) {
   if (!frameUrl || frameUrl === 'about:blank') return false;
-  let crossOrigin = true;
-  try {
-    crossOrigin = new URL(frameUrl).origin !== new URL(pageUrl).origin;
-  } catch (_) {}
+  const crossOrigin = ignoreError(() => new URL(frameUrl).origin !== new URL(pageUrl).origin, true);
   if (crossOrigin) return true;
   return frameListed(frameUrl, pageUrl, blockedHints);
 }
@@ -667,12 +666,15 @@ export function buildFindSearchScript() {
           const form = el.closest('form');
           const method = form && form.getAttribute ? String(form.getAttribute('method') || 'get').toLowerCase() : '';
           if (form && method !== 'post') {
-            try {
+            const formTemplate = ignoreError(() => {
               const action = new URL((form.getAttribute && form.getAttribute('action')) || window.location.href, window.location.href);
               action.searchParams.set(name, '{query}');
-              template = action.toString().replace(/%7Bquery%7D/ig, '{query}');
+              return action.toString().replace(/%7Bquery%7D/ig, '{query}');
+            }, null);
+            if (formTemplate) {
+              template = formTemplate;
               templateFrom = 'form';
-            } catch (e) {}
+            }
           }
         }
         continue;
@@ -689,16 +691,18 @@ export function buildFindSearchScript() {
       }
     }
     if (!template) {
-      try {
+      const addressTemplate = ignoreError(() => {
         const current = new URL(window.location.href);
         const keys = ['q', 'query', 'search', 'keyword', 's', 'k'];
         const key = keys.find((name) => current.searchParams.has(name));
-        if (key) {
-          current.searchParams.set(key, '{query}');
-          template = current.toString().replace(/%7Bquery%7D/ig, '{query}');
-          templateFrom = 'address';
-        }
-      } catch (e) {}
+        if (!key) return null;
+        current.searchParams.set(key, '{query}');
+        return current.toString().replace(/%7Bquery%7D/ig, '{query}');
+      }, null);
+      if (addressTemplate) {
+        template = addressTemplate;
+        templateFrom = 'address';
+      }
     }
     return {
       ok: true,
@@ -719,11 +723,12 @@ export function buildSiteToolScript(mode, name, args) {
     args: args && typeof args === 'object' ? args : {},
   });
   return `(async () => {
+    ${ignoreErrorSource()}
     const request = ${payload};
     function contexts() {
       const found = [];
-      try { if (document.modelContext) found.push({ api: 'document.modelContext', ctx: document.modelContext }); } catch (e) {}
-      try { if (navigator.modelContext) found.push({ api: 'navigator.modelContext', ctx: navigator.modelContext }); } catch (e) {}
+      ignoreError(() => { if (document.modelContext) found.push({ api: 'document.modelContext', ctx: document.modelContext }); });
+      ignoreError(() => { if (navigator.modelContext) found.push({ api: 'navigator.modelContext', ctx: navigator.modelContext }); });
       return found;
     }
     async function toolsOf(entry) {
@@ -822,7 +827,7 @@ export function buildHoverScript(ref) {
     const el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
     highlight(el);
-    try { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); } catch (e) {}
+    ignoreError(() => { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); });
     const rect = el.getBoundingClientRect();
     const x = rect.x + rect.width / 2;
     const y = rect.y + rect.height / 2;
@@ -903,7 +908,7 @@ export function buildScrollRefScript(ref, deltaX, deltaY) {
       }
       node = node.parentElement;
     }
-    try { el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }); } catch (e) {}
+    ignoreError(() => { el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }); });
     window.scrollBy({ top: dy, left: dx, behavior: 'auto' });
     return { ok: true, target: 'window' };
   })()`;
@@ -943,7 +948,7 @@ export function buildSettleScript(quietMs, timeoutMs) {
     function finish(state) {
       clearTimeout(timer);
       clearTimeout(deadline);
-      try { obs.disconnect(); } catch (e) {}
+      ignoreError(() => obs.disconnect());
       resolve(state);
     }
     if (root) obs.observe(root, { subtree: true, childList: true, attributes: true });
@@ -1073,7 +1078,7 @@ export class CdpController {
         if (method === 'Page.javascriptDialogOpening') {
           this.pendingDialog = params || { type: 'alert', message: '' };
           for (const waiter of this._dialogWaiters) {
-            try { waiter(this.pendingDialog); } catch (_) {}
+            ignoreError(() => { waiter(this.pendingDialog); });
           }
           return;
         }
@@ -1158,13 +1163,13 @@ export class CdpController {
             autoAttach: true,
           });
           const child = { tabId, sessionId };
-          this.sendCommand(child, 'Runtime.enable').catch(() => {});
-          this.sendCommand(child, 'Page.enable').catch(() => {});
+          this.sendCommand(child, 'Runtime.enable').catch(logIgnored);
+          this.sendCommand(child, 'Page.enable').catch(logIgnored);
           this.sendCommand(child, 'Target.setAutoAttach', {
             autoAttach: true,
             waitForDebuggerOnStart: false,
             flatten: true,
-          }).catch(() => {});
+          }).catch(logIgnored);
           return;
         }
         if (method === 'Target.detachedFromTarget') {
@@ -1181,26 +1186,26 @@ export class CdpController {
       chrome.debugger.onDetach.addListener(this._boundDetach);
     }
 
-    await this.sendCommand(target, 'Page.enable').catch(() => {});
-    await this.sendCommand(target, 'Runtime.enable').catch(() => {});
-    await this.sendCommand(target, 'Console.enable').catch(() => {});
-    await this.sendCommand(target, 'Network.enable').catch(() => {});
-    await this.sendCommand(target, 'Page.setDownloadBehavior', { behavior: 'allow', eventsEnabled: true }).catch(() => {});
+    await this.sendCommand(target, 'Page.enable').catch(logIgnored);
+    await this.sendCommand(target, 'Runtime.enable').catch(logIgnored);
+    await this.sendCommand(target, 'Console.enable').catch(logIgnored);
+    await this.sendCommand(target, 'Network.enable').catch(logIgnored);
+    await this.sendCommand(target, 'Page.setDownloadBehavior', { behavior: 'allow', eventsEnabled: true }).catch(logIgnored);
     await this.sendCommand(target, 'Target.setAutoAttach', {
       autoAttach: true,
       waitForDebuggerOnStart: false,
       flatten: true,
-    }).catch(() => {});
+    }).catch(logIgnored);
     return token;
   }
 
   forgetDebuggerListeners() {
     if (this._boundEvent && chrome.debugger?.onEvent?.removeListener) {
-      try { chrome.debugger.onEvent.removeListener(this._boundEvent); } catch (_) {}
+      ignoreError(() => chrome.debugger.onEvent.removeListener(this._boundEvent));
       this._boundEvent = null;
     }
     if (this._boundDetach && chrome.debugger?.onDetach?.removeListener) {
-      try { chrome.debugger.onDetach.removeListener(this._boundDetach); } catch (_) {}
+      ignoreError(() => chrome.debugger.onDetach.removeListener(this._boundDetach));
       this._boundDetach = null;
     }
   }
@@ -1222,9 +1227,7 @@ export class CdpController {
     if (!this.session) return;
     const target = this.session.target;
     this.clearAttachedSession();
-    try {
-      await this.invokeDebugger(() => chrome.debugger.detach(target), 'detach');
-    } catch (_) {}
+    await ignoreErrorAsync(() => this.invokeDebugger(() => chrome.debugger.detach(target), 'detach'));
   }
 
   /**
@@ -1239,9 +1242,7 @@ export class CdpController {
     try {
       return await fn(target);
     } finally {
-      try {
-        await this.invokeDebugger(() => chrome.debugger.detach(target), 'detach');
-      } catch (_) {}
+      await ignoreErrorAsync(() => this.invokeDebugger(() => chrome.debugger.detach(target), 'detach'));
     }
   }
 
@@ -1393,6 +1394,7 @@ export class CdpController {
   async shiftFrameRefs(evalTarget, contextId, base) {
     const offset = Number(base) || 0;
     const script = `(() => {
+      ${ignoreErrorSource()}
       const base = ${offset};
       let max = base;
       ${refOfSource()}
@@ -1400,7 +1402,7 @@ export class CdpController {
         if (!root || seen.has(root) || typeof root.querySelectorAll !== 'function') return;
         seen.add(root);
         let marked = [];
-        try { marked = Array.from(root.querySelectorAll('[data-agy-ref]')); } catch (e) {}
+        marked = ignoreError(() => Array.from(root.querySelectorAll('[data-agy-ref]')), []);
         for (const el of marked) {
           const n = refOf(el);
           if (!n) continue;
@@ -1409,12 +1411,12 @@ export class CdpController {
           el.setAttribute('data-agy-ref', String(next));
         }
         let hosts = [];
-        try { hosts = Array.from(root.querySelectorAll('*')); } catch (e) {}
+        hosts = ignoreError(() => Array.from(root.querySelectorAll('*')), []);
         for (const host of hosts) if (host && host.shadowRoot) visit(host.shadowRoot, seen);
         let frames = [];
-        try { frames = Array.from(root.querySelectorAll('iframe')); } catch (e) {}
+        frames = ignoreError(() => Array.from(root.querySelectorAll('iframe')), []);
         for (const frame of frames) {
-          try { if (frame && frame.contentDocument) visit(frame.contentDocument, seen); } catch (e) {}
+          ignoreError(() => { if (frame && frame.contentDocument) visit(frame.contentDocument, seen); });
         }
       }
       visit(document, new Set());
@@ -1534,14 +1536,12 @@ export class CdpController {
     let url = '';
     let title = '';
     if (typeof chrome !== 'undefined' && chrome.tabs?.get) {
-      try {
-        const tab = await chrome.tabs.get(tabId);
-        if (tab?.url) url = tab.url;
-        if (tab?.title) title = tab.title;
-      } catch (_) {}
+      const tab = await ignoreErrorAsync(() => chrome.tabs.get(tabId), null);
+      if (tab?.url) url = tab.url;
+      if (tab?.title) title = tab.title;
     }
     if ((!url || !title) && target) {
-      try {
+      await ignoreErrorAsync(async () => {
         let timer = null;
         try {
           const info = await Promise.race([
@@ -1553,7 +1553,7 @@ export class CdpController {
         } finally {
           clearTimeout(timer);
         }
-      } catch (_) {}
+      });
     }
     url = url || this.cachedSnapshot?.url || '';
     title = title || this.cachedSnapshot?.title || '';
@@ -1619,9 +1619,7 @@ export class CdpController {
     const snapshot = await this.evaluate(target, script) || {};
     snapshot.interactiveElements = snapshot.interactiveElements || [];
 
-    try {
-      await this.collectChildFrames(target, snapshot);
-    } catch (_) {}
+    await this.collectChildFrames(target, snapshot).catch(logIgnored);
 
     snapshot.axSummary = formatObservationLines(snapshot.interactiveElements).slice(0, 8000);
 
@@ -1804,7 +1802,7 @@ export class CdpController {
       }
       let objectId = '';
       try {
-        await this.sendCommand(scoped.target, 'DOM.getDocument', { depth: 0, pierce: true }).catch(() => {});
+        await this.sendCommand(scoped.target, 'DOM.getDocument', { depth: 0, pierce: true }).catch(logIgnored);
         const evaluated = await this.sendCommand(scoped.target, 'Runtime.evaluate', {
           expression,
           returnByValue: false,
@@ -1826,7 +1824,7 @@ export class CdpController {
         if (err?.isDialogOpened) throw err;
         return { ok: false, reason: 'not_found' };
       } finally {
-        if (objectId) await this.sendCommand(scoped.target, 'Runtime.releaseObject', { objectId }).catch(() => {});
+        if (objectId) await this.sendCommand(scoped.target, 'Runtime.releaseObject', { objectId }).catch(logIgnored);
       }
     });
   }
@@ -1982,10 +1980,7 @@ export class CdpController {
         if (current !== '') return { ok: false, reason: 'not_cleared' };
       } else if (text) {
         await this.sendCommand(scoped.target, 'Input.insertText', { text });
-        let current = '';
-        try {
-          current = await this.evaluate(scoped.target, buildReadValueScript(ref), { contextId: scoped.contextId });
-        } catch (_) {}
+        const current = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildReadValueScript(ref), { contextId: scoped.contextId }), '');
         if (typeof current !== 'string' || !current.includes(text)) {
           await this.evaluate(scoped.target, buildCommitValueScript(ref, text), { userGesture: true, contextId: scoped.contextId });
         }
