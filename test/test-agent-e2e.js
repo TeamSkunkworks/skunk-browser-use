@@ -932,6 +932,65 @@ async function runE2ETests() {
   assert.strictEqual(loop25.isRunning, false);
   console.log('✓ Scenario 25 passed: Unchanging repetition cap enforced');
 
+  console.log('[Scenario 27] Cursor reads of an unchanged page continue past maxUnchangedSteps');
+  setupMockChrome([{ id: 128, url: 'https://store.example.com/items', title: 'Store' }]);
+  const cdp27 = new MockCdpController();
+  const readActions = [];
+  for (let i = 0; i < 10; i += 1) {
+    readActions.push({
+      action: 'read',
+      cursor: i === 0 ? '' : `${i * 8000}.aaaaaaaa`,
+      reason: `chunk ${i + 1}`,
+    });
+  }
+  readActions.push({ action: 'done', message: '다 읽었습니다' });
+  const loop27 = new AgentLoop({
+    cdpController: cdp27,
+    maxUnchangedSteps: 6,
+  });
+  const mockBridge27 = new MockBridgeClient(readActions);
+  const res27 = await loop27.start({
+    goal: '긴 본문 읽기',
+    targetTabId: 128,
+    bridgeClient: mockBridge27,
+  });
+  assert.strictEqual(res27.success, true);
+  assert.strictEqual(cdp27.executedActions.filter((entry) => entry.type === 'read').length, 10);
+  assert.strictEqual(mockBridge27.queries.length, 11);
+  assert.ok(!String(res27.reason || '').includes('페이지 변화'));
+  console.log('✓ Scenario 27 passed: Cursor reads are not stopped as no page progress');
+
+  console.log('[Scenario 28] Read chunk limit is distinct from no page progress');
+  setupMockChrome([{ id: 129, url: 'https://store.example.com/items', title: 'Store' }]);
+  const cdp28 = new MockCdpController();
+  const loop28 = new AgentLoop({
+    cdpController: cdp28,
+    maxUnchangedSteps: 6,
+    maxReadChunks: 4,
+  });
+  const mockBridge28 = new MockBridgeClient([
+    { action: 'read', cursor: '', reason: 'chunk 1' },
+    { action: 'read', cursor: '8000.bbbbbbbb', reason: 'chunk 2' },
+    { action: 'read', cursor: '16000.bbbbbbbb', reason: 'chunk 3' },
+    { action: 'read', cursor: '24000.bbbbbbbb', reason: 'chunk 4' },
+    { action: 'read', cursor: '32000.bbbbbbbb', reason: 'chunk 5' },
+    { action: 'done', message: 'should not run' },
+  ]);
+  const res28 = await loop28.start({
+    goal: '읽기 청크 한도',
+    targetTabId: 129,
+    bridgeClient: mockBridge28,
+  });
+  assert.strictEqual(res28.success, false);
+  assert.ok(String(res28.reason).includes('읽기 청크가 4회'));
+  assert.ok(String(res28.reason).includes('한도에 도달했습니다'));
+  assert.ok(String(res28.reason).includes('이어서 할까요?'));
+  assert.ok(!String(res28.reason).includes('페이지 변화 없는 상태'));
+  assert.strictEqual(cdp28.executedActions.filter((entry) => entry.type === 'read').length, 4);
+  assert.strictEqual(mockBridge28.queries.length, 4);
+  assert.strictEqual(loop28.isRunning, false);
+  console.log('✓ Scenario 28 passed: Read chunk limit uses its own stop reason');
+
   console.log('[Scenario 26] Interactive run terminates upon reaching maxSteps with continuation prompt');
   setupMockChrome([{ id: 127, url: 'https://store.example.com/items', title: 'Store' }]);
   const cdp26 = new MockCdpController();

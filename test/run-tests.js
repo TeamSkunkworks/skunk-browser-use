@@ -7132,6 +7132,7 @@ async function testLoopFailureCapAndScheduledCaps() {
   assert.strictEqual(schedLoop.maxSteps, 30);
   assert.strictEqual(schedLoop.maxDurationMs, 300000);
   assert.strictEqual(schedLoop.maxUnchangedSteps, 6);
+  assert.strictEqual(schedLoop.maxReadChunks, 24);
 
   const manualLoop = new AgentLoop({
     cdpController: {},
@@ -7141,6 +7142,7 @@ async function testLoopFailureCapAndScheduledCaps() {
   assert.strictEqual(manualLoop.maxSteps, 50);
   assert.strictEqual(manualLoop.maxDurationMs, 900000);
   assert.strictEqual(manualLoop.maxUnchangedSteps, 6);
+  assert.strictEqual(manualLoop.maxReadChunks, 24);
   console.log('✓ Consecutive failure abortion and scheduled limits verified.');
 }
 
@@ -7166,6 +7168,8 @@ async function testUnchangingRepetitionAndInteractiveCaps() {
       },
       async scroll() { return { ok: true }; },
       async click() { return { ok: true }; },
+      async readText() { return { ok: true, detail: 'source=page offset=0 length=8000 cursor=8000.aaaaaaaa' }; },
+      async find() { return { ok: true, detail: 'found' }; },
       hasBlockingDialog() { return false; },
     };
 
@@ -7225,6 +7229,89 @@ async function testUnchangingRepetitionAndInteractiveCaps() {
     assert.ok(stepRes.reason.includes('최대 스텝(3)'));
     assert.ok(stepRes.reason.includes('이어서 할까요?'));
     assert.strictEqual(stepTurns, 3);
+
+    let readTurns = 0;
+    const bridgeRead = {
+      async queryAction() {
+        readTurns += 1;
+        if (readTurns <= 10) {
+          return {
+            success: true,
+            action: {
+              action: 'read',
+              cursor: readTurns === 1 ? '' : `${(readTurns - 1) * 8000}.dddddddd`,
+              reason: `chunk ${readTurns}`,
+            },
+          };
+        }
+        return { success: true, action: { action: 'done', message: '다 읽었습니다' } };
+      },
+    };
+    const readLoop = new AgentLoop({
+      cdpController: cdp,
+      isScheduled: false,
+      maxUnchangedSteps: 6,
+    });
+    const readRes = await readLoop.start({
+      goal: '긴 본문 읽기',
+      targetTabId: 201,
+      bridgeClient: bridgeRead,
+    });
+    assert.strictEqual(readRes.success, true);
+    assert.strictEqual(readTurns, 11);
+    assert.ok(!String(readRes.reason || '').includes('페이지 변화'));
+
+    let findTurns = 0;
+    const bridgeFind = {
+      async queryAction() {
+        findTurns += 1;
+        if (findTurns <= 8) {
+          return { success: true, action: { action: 'find', query: `part ${findTurns}`, reason: `find ${findTurns}` } };
+        }
+        return { success: true, action: { action: 'done', message: 'found' } };
+      },
+    };
+    const findLoop = new AgentLoop({
+      cdpController: cdp,
+      isScheduled: false,
+      maxUnchangedSteps: 6,
+    });
+    const findRes = await findLoop.start({
+      goal: '본문 검색',
+      targetTabId: 201,
+      bridgeClient: bridgeFind,
+    });
+    assert.strictEqual(findRes.success, true);
+    assert.strictEqual(findTurns, 9);
+    assert.ok(!String(findRes.reason || '').includes('페이지 변화'));
+
+    let limitedReads = 0;
+    const bridgeLimited = {
+      async queryAction() {
+        limitedReads += 1;
+        return {
+          success: true,
+          action: { action: 'read', cursor: limitedReads === 1 ? '' : `${limitedReads}.cccccccc`, reason: `chunk ${limitedReads}` },
+        };
+      },
+    };
+    const limitedLoop = new AgentLoop({
+      cdpController: cdp,
+      isScheduled: true,
+      maxReadChunks: 3,
+      maxUnchangedSteps: 6,
+    });
+    const limitedRes = await limitedLoop.start({
+      goal: '예약 읽기 한도',
+      targetTabId: 201,
+      bridgeClient: bridgeLimited,
+    });
+    assert.strictEqual(limitedRes.success, false);
+    assert.strictEqual(limitedReads, 3);
+    assert.ok(limitedRes.reason.includes('읽기 청크가 3회'));
+    assert.ok(limitedRes.reason.includes('작업을 중단했습니다'));
+    assert.ok(!limitedRes.reason.includes('페이지 변화'));
+    assert.ok(!limitedRes.reason.includes('이어서 할까요?'));
   } finally {
     globalThis.chrome = previousChrome;
   }
