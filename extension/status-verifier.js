@@ -14,8 +14,8 @@ export function createStatusVerifier({
       if (seq < lastAppliedSeq) return;
       lastAppliedSeq = seq;
 
-      const modelsMissing = Array.isArray(status?.availableModels) && status.availableModels.length === 0;
-      if (status?.loggedIn && modelsMissing) {
+      const hasModels = Array.isArray(status?.availableModels) && status.availableModels.length > 0;
+      if (status?.loggedIn && !hasModels) {
         status = { ...status, loggedIn: false };
       }
 

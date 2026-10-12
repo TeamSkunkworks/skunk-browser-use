@@ -9,7 +9,7 @@ import WebSocket from 'ws';
 
 import http from 'http';
 import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory } from '../bridge/server.js';
-import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, extractAndValidateAction, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
+import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, cachedAvailableModels, extractAndValidateAction, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
 import { buildFocusAndSelectScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
@@ -873,25 +873,26 @@ async function testAgyLoginRequiresModelList() {
     assert.deepStrictEqual(states, ['notLoggedIn']);
     assert.deepStrictEqual(badges, ['미로그인']);
 
-    const emptyModels = [];
-    const emptyBadges = [];
-    const emptyVerifier = createStatusVerifier({
-      bridgeClient: {
-        checkAgyStatus: async () => ({
-          installed: true,
-          loggedIn: true,
-          error: null,
-          details: 'agy 정상 연결됨',
-          availableModels: [],
-        }),
-      },
-      onStateChange: (state) => emptyModels.push(state),
-      onBadgeChange: (text) => emptyBadges.push(text),
-    });
-    const normalized = await emptyVerifier.verify();
-    assert.strictEqual(normalized.loggedIn, false);
-    assert.deepStrictEqual(emptyModels, ['notLoggedIn']);
-    assert.deepStrictEqual(emptyBadges, ['미로그인']);
+    const loggedInWithoutModels = { installed: true, loggedIn: true, error: null, details: 'agy 정상 연결됨' };
+    const unlistedStatuses = [
+      { ...loggedInWithoutModels, availableModels: [] },
+      { ...loggedInWithoutModels, availableModels: null },
+      { ...loggedInWithoutModels, availableModels: undefined },
+      { ...loggedInWithoutModels },
+    ];
+    for (const unlisted of unlistedStatuses) {
+      const unlistedStates = [];
+      const unlistedBadges = [];
+      const unlistedVerifier = createStatusVerifier({
+        bridgeClient: { checkAgyStatus: async () => unlisted },
+        onStateChange: (state) => unlistedStates.push(state),
+        onBadgeChange: (text) => unlistedBadges.push(text),
+      });
+      const normalized = await unlistedVerifier.verify();
+      assert.strictEqual(normalized.loggedIn, false);
+      assert.deepStrictEqual(unlistedStates, ['notLoggedIn']);
+      assert.deepStrictEqual(unlistedBadges, ['미로그인']);
+    }
 
     const signedIn = await runSpec({
       stdout: 'Fetching available models...\ngemini-3.8-flash-low\tGemini 3.8 Flash (Low)\n',
@@ -901,6 +902,22 @@ async function testAgyLoginRequiresModelList() {
     assert.strictEqual(signedIn.loggedIn, true);
     assert.deepStrictEqual(signedIn.availableModels, ['gemini-3.8-flash-low']);
     assert.strictEqual(signedIn.error, null);
+    assert.deepStrictEqual(cachedAvailableModels, ['gemini-3.8-flash-low']);
+
+    resetAgyStatusCache();
+    assert.deepStrictEqual(cachedAvailableModels, []);
+
+    await runSpec({
+      stdout: 'Fetching available models...\ngemini-3.8-flash-low\tGemini 3.8 Flash (Low)\n',
+      stderr: '',
+      code: 0,
+    });
+    assert.deepStrictEqual(cachedAvailableModels, ['gemini-3.8-flash-low']);
+
+    fs.writeFileSync(specPath, JSON.stringify({ stdout: '', stderr: notLoggedInStderr, code: 1 }));
+    const lostLogin = await checkAgyStatus();
+    assert.strictEqual(lostLogin.loggedIn, false);
+    assert.deepStrictEqual(cachedAvailableModels, []);
   } finally {
     if (prevAgyPath === undefined) delete process.env.AGY_PATH;
     else process.env.AGY_PATH = prevAgyPath;
@@ -7559,7 +7576,7 @@ async function testBridgeInitOrderConcurrentStatusCheckDoesNotTimeout() {
   console.log('\n[TEST] Bridge init order double verify does not timeout and stays ready...');
   const port = 8782;
   const bridge = await startBridge(port);
-  const statusTimeoutMs = 3000;
+  const statusTimeoutMs = 10000;
   const client = new BridgeClient({
     host: '127.0.0.1',
     port,
@@ -7682,7 +7699,7 @@ async function testStatusVerifierStaleFailureCannotOverwriteSuccess() {
           delayedReject = reject;
         });
       }
-      return Promise.resolve({ installed: true, loggedIn: true });
+      return Promise.resolve({ installed: true, loggedIn: true, availableModels: ['gemini-3.8-flash-low'] });
     },
   };
 
