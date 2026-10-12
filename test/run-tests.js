@@ -2039,6 +2039,12 @@ function testObservationLogGating() {
   const serverError = buildObservation({ ...base, networkText: 'GET 503 https://example.com/DOWN', history: [] });
   assert.ok(serverError.includes('DOWN'), 'A 5xx request shows the network log');
 
+  const connectionError = buildObservation({ ...base, networkText: 'GET net::ERR_CONNECTION_REFUSED https://example.com/REFUSED_API', history: [] });
+  assert.ok(connectionError.includes('REFUSED_API'), 'A failed connection shows the network log');
+
+  const abortedRequest = buildObservation({ ...base, networkText: 'GET net::ERR_ABORTED https://example.com/ABORTED_API', history: [] });
+  assert.ok(!abortedRequest.includes('ABORTED_API'), 'An aborted request alone does not show the network log');
+
   const readConsole = buildObservation({ ...base, history: [{ step: 2, action: 'read_console', status: 'success' }] });
   assert.ok(readConsole.includes('QUIET_CONSOLE') && !readConsole.includes('QUIET_NET'), 'read_console shows the console');
 
