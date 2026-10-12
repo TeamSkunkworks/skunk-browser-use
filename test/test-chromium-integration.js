@@ -7,6 +7,7 @@ import { fileURLToPath } from 'url';
 import { chromium } from 'playwright';
 import { CdpController } from '../extension/agent/cdp-controller.js';
 import { pageControlFailureReason, PAGE_UNCONTROLLABLE } from '../extension/agent/agent-loop.js';
+import { pageSignature } from '../extension/agent/page-fingerprint.js';
 
 const TAB_ID = 1;
 const COMMAND_TIMEOUT_MS = 3000;
@@ -59,6 +60,20 @@ document.getElementById('b').onclick=()=>setTimeout(()=>{const p=document.create
 <p id="preamble">${'상품 안내 문구입니다. '.repeat(40)}</p>
 <main><p id="total">Total: $12.00</p></main>
 <button id="pay" type="button" style="position:fixed;top:8px;left:8px">결제</button>
+</body></html>`,
+  '/outside-main': `<html><body>
+<main><h1>로그인</h1><form><label>이메일 <input type="email"></label><label>비밀번호 <input type="password"></label><button type="submit">로그인</button></form></main>
+<div role="alert">로그인 실패: 비밀번호가 올바르지 않습니다 (남은 시도 2회)</div>
+<div role="status" style="display:none">숨겨진 알림 문구</div>
+<aside><h2>주문 요약</h2><p>상품 3개 · 합계 30,000원</p></aside>
+<div role="dialog" aria-modal="true"><p>쿠키 정책에 동의하시겠습니까?</p><button>동의</button><button>거부</button></div>
+<footer>고객센터 1588-0000</footer>
+</body></html>`,
+  '/long-main': `<html><body>
+<main><p>${'본문 문장입니다. '.repeat(600)}</p></main>
+<div role="alert">결제 실패: 카드 한도를 초과했습니다</div>
+<div aria-live="polite">${'실시간 갱신 안내 문구입니다. '.repeat(200)}</div>
+<footer>고객센터 1588-0000</footer>
 </body></html>`,
   '/frame': `<html><body><p id="msg">카드 정보를 입력해 주세요</p>
 <input id="card" aria-label="카드 번호"><button id="pay" type="button">결제</button>
@@ -422,6 +437,57 @@ try {
       assert.ok(updated.visibleText.includes('Total: $15.00'), updated.visibleText);
       assert.ok(!updated.visibleText.includes('$12.00'), updated.visibleText);
       assert.equal(snapshotEvals, 2, '본문이 바뀌면 캐시된 스냅샷을 반환하면 안 된다');
+    }),
+  );
+
+  const OUTSIDE_MAIN_PHRASES = [
+    '로그인 실패: 비밀번호가 올바르지 않습니다 (남은 시도 2회)',
+    '상품 3개 · 합계 30,000원',
+    '쿠키 정책에 동의하시겠습니까?',
+    '고객센터 1588-0000',
+  ];
+
+  await run('main이 있어도 main 밖 알림·대화상자·사이드바·푸터 텍스트가 관찰과 read에 들어가고 알림이 먼저 온다', () =>
+    withController('/outside-main', async ({ ctl }) => {
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      for (const phrase of OUTSIDE_MAIN_PHRASES) {
+        assert.ok(snapshot.visibleText.includes(phrase), `관찰에 없음: ${phrase}\n${snapshot.visibleText}`);
+      }
+      assert.ok(!snapshot.visibleText.includes('숨겨진 알림 문구'), '렌더되지 않은 알림이 섞임');
+      const text = snapshot.visibleText;
+      assert.ok(text.indexOf('로그인 실패') < text.indexOf('이메일'), '알림이 main보다 먼저 와야 한다');
+      assert.ok(text.indexOf('쿠키 정책') < text.indexOf('이메일'), '대화상자가 main보다 먼저 와야 한다');
+      assert.equal(text.split('로그인 실패').length - 1, 1, '알림 문구가 중복됨');
+
+      const read = await ctl.readText(TAB_ID, {});
+      assert.equal(read.ok, true);
+      for (const phrase of OUTSIDE_MAIN_PHRASES) {
+        assert.ok(read.detail.includes(phrase), `read에 없음: ${phrase}\n${read.detail}`);
+      }
+      assert.ok(!read.detail.includes('숨겨진 알림 문구'), 'read에 렌더되지 않은 알림이 섞임');
+    }),
+  );
+
+  await run('main 밖 알림·사이드바 문구가 바뀌면 관찰 텍스트와 페이지 서명이 바뀐다', () =>
+    withController('/outside-main', async ({ page, ctl }) => {
+      const before = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      await page.evaluate(() => {
+        document.querySelector('[role="alert"]').textContent = '계정이 잠겼습니다. 30분 후 다시 시도하세요';
+        document.querySelector('aside p').textContent = '상품 5개 · 합계 50,000원';
+      });
+      const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.ok(after.visibleText.includes('계정이 잠겼습니다'), after.visibleText);
+      assert.ok(after.visibleText.includes('합계 50,000원'), after.visibleText);
+      assert.notEqual(pageSignature(after), pageSignature(before), '문구가 바뀌었는데 서명이 같다');
+    }),
+  );
+
+  await run('긴 main과 긴 live 영역이 있어도 관찰 텍스트는 4000자 안이고 알림이 맨 앞에 온다', () =>
+    withController('/long-main', async ({ ctl }) => {
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.ok(snapshot.visibleText.length <= 4000, `길이 초과: ${snapshot.visibleText.length}`);
+      assert.ok(snapshot.visibleText.startsWith('결제 실패: 카드 한도를 초과했습니다'), snapshot.visibleText.slice(0, 80));
+      assert.ok(snapshot.visibleText.includes('본문 문장입니다. '.repeat(100).trim()), 'live 영역이 main 본문을 밀어냄');
     }),
   );
 
