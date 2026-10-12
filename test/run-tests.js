@@ -10,7 +10,7 @@ import WebSocket from 'ws';
 import http from 'http';
 import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession } from '../bridge/server.js';
 import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, cachedAvailableModels, extractAndValidateAction, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
-import { buildFocusAndSelectScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor } from '../extension/agent/cdp-controller.js';
+import { buildFocusAndSelectScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
@@ -3827,6 +3827,32 @@ function testControlsInsideNonInteractiveShadowHosts() {
   assert.strictEqual(deep.role, 'button');
   assert.strictEqual(deep.text, 'Deep Action');
   console.log('✓ Shadow roots of non-interactive hosts are walked.');
+}
+
+function testModifierBits() {
+  console.log('\n[TEST] modifierBits maps modifier names to CDP bits...');
+  assert.strictEqual(modifierBits('Alt'), 1);
+  assert.strictEqual(modifierBits('Ctrl'), 2);
+  assert.strictEqual(modifierBits('Control'), 2);
+  assert.strictEqual(modifierBits('Meta'), 4);
+  assert.strictEqual(modifierBits('Cmd'), 4);
+  assert.strictEqual(modifierBits('Command'), 4);
+  assert.strictEqual(modifierBits('Shift'), 8);
+  assert.strictEqual(modifierBits(['Ctrl', 'Shift']), 10);
+  assert.strictEqual(modifierBits(['Alt', 'Ctrl', 'Meta', 'Shift']), 15);
+  assert.strictEqual(modifierBits('Ctrl+Shift'), 10);
+  assert.strictEqual(modifierBits('Alt+Meta'), 5);
+  assert.strictEqual(modifierBits('ctrl+SHIFT'), 10);
+  assert.strictEqual(modifierBits([' CTRL ', 'shift']), 10);
+  assert.strictEqual(modifierBits('Ctrl+Ctrl'), 2);
+  assert.strictEqual(modifierBits('Hyper'), 0);
+  assert.strictEqual(modifierBits('Ctrl+Hyper'), 2);
+  assert.strictEqual(modifierBits(['Ctrl', null, 'Fn']), 2);
+  assert.strictEqual(modifierBits(''), 0);
+  assert.strictEqual(modifierBits(undefined), 0);
+  assert.strictEqual(modifierBits(null), 0);
+  assert.strictEqual(modifierBits([]), 0);
+  console.log('✓ modifierBits handles arrays, "+" strings, case, and unknown names.');
 }
 
 async function testKeyEventsProduceCharEvents() {
@@ -9000,6 +9026,7 @@ async function runAll() {
   await testRunHistoryRetention();
   await testRunHistoryDropsOldestWhenStorageIsFull();
   testRunHistorySearchAndFormatting();
+  testModifierBits();
 
   console.log('\n========================================================');
   console.log('🎉 ALL TESTS PASSED SUCCESSFULLY! ALL REQUIREMENTS VERIFIED.');
