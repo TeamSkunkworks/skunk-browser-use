@@ -291,8 +291,8 @@ export async function checkAgyStatus() {
 
     child.on('close', (code) => {
       clearTimeout(timer);
-      if (code === 0 && (output.includes('Gemini') || output.includes('flash') || output.includes('models') || output.length > 20)) {
-        const models = parseAvailableModels(output);
+      const models = code === 0 ? parseAvailableModels(output) : [];
+      if (models.length > 0) {
         cachedAvailableModels = models;
         resolve({
           installed: true,
@@ -307,6 +307,7 @@ export async function checkAgyStatus() {
           installed: true,
           loggedIn: false,
           error: 'agy CLI에 로그인되어 있지 않습니다: ' + (fullErr || 'Exit code ' + code),
+          availableModels: [],
         });
       }
     });
