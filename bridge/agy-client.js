@@ -411,7 +411,25 @@ export const ACTION_SCHEMA = {
   required: ['action', 'reason'],
 };
 
+const HOISTABLE_ARG_FIELDS = Object.keys(ACTION_PROPERTIES).filter((key) => key !== 'action' && key !== 'args');
 
+function actionFieldIsEmpty(value) {
+  return value == null || (typeof value === 'string' && value.trim() === '');
+}
+
+function hoistArgsFields(action) {
+  const nested = action.args;
+  if (!nested || typeof nested !== 'object' || Array.isArray(nested)) return;
+  let moved = false;
+  for (const key of HOISTABLE_ARG_FIELDS) {
+    if (!Object.prototype.hasOwnProperty.call(nested, key)) continue;
+    if (!actionFieldIsEmpty(action[key]) || actionFieldIsEmpty(nested[key])) continue;
+    action[key] = nested[key];
+    delete nested[key];
+    moved = true;
+  }
+  if (moved && Object.keys(nested).length === 0) delete action.args;
+}
 
 export function extractAndValidateAction(rawOutput) {
   if (rawOutput && typeof rawOutput === 'object') {
@@ -506,6 +524,8 @@ function normalizeAction(parsed) {
 
   parsed.action = actionName;
 
+  if (actionName !== 'call_tool') hoistArgsFields(parsed);
+
   if (actionName === 'batch') return normalizeBatch(parsed);
 
   if (actionName === 'done') {
@@ -554,6 +574,7 @@ function normalizeBatchItem(item, index, fallbackReason) {
     throw new Error(`Action "${actionName}" is not allowed inside batch. Batch actions are: ${Array.from(BATCH_ACTIONS).join(', ')}`);
   }
   item.action = actionName;
+  hoistArgsFields(item);
   if (!item.reason) {
     item.reason = fallbackReason || `Perform ${actionName}`;
   }
