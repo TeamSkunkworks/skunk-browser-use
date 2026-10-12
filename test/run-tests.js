@@ -2169,6 +2169,165 @@ function testBatchActionNormalization() {
   console.log('✓ batch actions are normalized.');
 }
 
+async function testNestedArgsHoistedBeforeExecution() {
+  console.log('\n[TEST] action fields nested only in args are hoisted before execution...');
+  const script = 'const res = {}; return res;';
+  const javascript = extractAndValidateAction({
+    accept: true,
+    action: 'javascript',
+    args: { code: script },
+    reason: 'Check deadline time details',
+  });
+  assert.strictEqual(javascript.action, 'javascript');
+  assert.strictEqual(javascript.code, script);
+  assert.strictEqual(javascript.accept, true);
+  assert.ok(!('args' in javascript));
+
+  const click = extractAndValidateAction({
+    accept: true,
+    action: 'click',
+    args: { ref: 38 },
+    reason: 'Click SK브로드밴드 on calendar',
+  });
+  assert.strictEqual(click.ref, 38);
+  assert.ok(!('args' in click));
+
+  const blankCode = extractAndValidateAction({
+    action: 'javascript',
+    code: '   ',
+    args: { code: 'return 1' },
+    reason: 'blank code',
+  });
+  assert.strictEqual(blankCode.code, 'return 1');
+  assert.ok(!('args' in blankCode));
+
+  const kept = extractAndValidateAction({
+    action: 'javascript',
+    code: 'return "top"',
+    args: { code: 'return "nested"', text: 'from-args' },
+    reason: 'keep top-level code',
+  });
+  assert.strictEqual(kept.code, 'return "top"');
+  assert.strictEqual(kept.text, 'from-args');
+  assert.deepStrictEqual(kept.args, { code: 'return "nested"' });
+
+  const dialog = extractAndValidateAction({
+    action: 'dialog',
+    accept: false,
+    args: { accept: true, text: 'no' },
+    reason: 'dismiss',
+  });
+  assert.strictEqual(dialog.accept, false);
+  assert.strictEqual(dialog.text, 'no');
+  assert.deepStrictEqual(dialog.args, { accept: true });
+
+  const scroll = extractAndValidateAction({
+    action: 'scroll',
+    amount: 0,
+    args: { amount: 400, direction: 'up' },
+    reason: 'scroll',
+  });
+  assert.strictEqual(scroll.amount, 0);
+  assert.strictEqual(scroll.direction, 'up');
+
+  const navigate = extractAndValidateAction({
+    action: 'navigate',
+    args: { url: 'https://example.com/jobs' },
+    reason: 'open',
+  });
+  assert.strictEqual(navigate.url, 'https://example.com/jobs');
+  const found = extractAndValidateAction({
+    action: 'find',
+    args: { query: 'SK브로드밴드' },
+    reason: 'find',
+  });
+  assert.strictEqual(found.query, 'SK브로드밴드');
+
+  const extra = extractAndValidateAction({
+    action: 'click',
+    args: { ref: 3, note: 'leave' },
+    reason: 'click',
+  });
+  assert.strictEqual(extra.ref, 3);
+  assert.deepStrictEqual(extra.args, { note: 'leave' });
+
+  const ignored = extractAndValidateAction({
+    action: 'click',
+    ref: 4,
+    args: 'nope',
+    reason: 'click',
+  });
+  assert.strictEqual(ignored.ref, 4);
+  assert.strictEqual(ignored.args, 'nope');
+
+  const reasoned = extractAndValidateAction({
+    action: 'snapshot',
+    args: { reason: 'look again' },
+  });
+  assert.strictEqual(reasoned.reason, 'look again');
+  assert.ok(!('args' in reasoned));
+
+  const tool = extractAndValidateAction({
+    action: 'call_tool',
+    args: { tool: 'add', n: 1, code: 'return 1', ref: 9 },
+    reason: 'call',
+  });
+  assert.ok(!('tool' in tool));
+  assert.ok(!('code' in tool));
+  assert.ok(!('ref' in tool));
+  assert.deepStrictEqual(tool.args, { tool: 'add', n: 1, code: 'return 1', ref: 9 });
+
+  const batch = extractAndValidateAction({
+    action: 'batch',
+    reason: 'fill',
+    actions: [
+      { action: 'click', args: { ref: 38 } },
+      { action: 'type', text: 'top', args: { ref: 9, text: 'nested' } },
+    ],
+  });
+  assert.strictEqual(batch.actions[0].ref, 38);
+  assert.ok(!('args' in batch.actions[0]));
+  assert.strictEqual(batch.actions[1].ref, 9);
+  assert.strictEqual(batch.actions[1].text, 'top');
+  assert.deepStrictEqual(batch.actions[1].args, { text: 'nested' });
+
+  const unwrapped = extractAndValidateAction({
+    action: 'batch',
+    reason: 'one',
+    actions: [{ action: 'click', args: { ref: 38 } }],
+  });
+  assert.strictEqual(unwrapped.action, 'click');
+  assert.strictEqual(unwrapped.ref, 38);
+  assert.strictEqual(unwrapped.reason, 'one');
+
+  const seen = [];
+  const loop = new AgentLoop({
+    cdpController: {
+      async click(_tabId, params) {
+        seen.push({ type: 'click', ref: params.ref });
+        return { ok: true };
+      },
+      async runPageScript(_tabId, params) {
+        seen.push({ type: 'javascript', code: params.code });
+        return { ok: true, detail: 'ran' };
+      },
+    },
+    onStepLog() {},
+    onStatusChange() {},
+  });
+  loop.targetTabId = 1;
+  const scriptResult = await loop.executeAction(javascript, null);
+  const clickResult = await loop.executeAction(click, null);
+  assert.strictEqual(scriptResult.ok, true);
+  assert.strictEqual(scriptResult.detail, 'ran');
+  assert.strictEqual(clickResult.ok, true);
+  assert.deepStrictEqual(seen, [
+    { type: 'javascript', code: script },
+    { type: 'click', ref: 38 },
+  ]);
+  console.log('✓ action fields nested only in args are hoisted before execution.');
+}
+
 async function testIdlessBridgeErrorRejectsQuery() {
   console.log('\n[TEST] A bridge error without an id rejects the waiting query...');
   const socket = installFakeWebSocket();
@@ -9361,6 +9520,7 @@ async function runAll() {
   testObservationCompactText();
   testPageValuesStayInsideObservationFence();
   testBatchActionNormalization();
+  await testNestedArgsHoistedBeforeExecution();
   testRunMetricsFormatting();
   await testAgentLoopCollectsStepMetrics();
   await testTokenBudgetStoredAndPassedToScheduledRun();
