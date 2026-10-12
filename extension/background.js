@@ -1,11 +1,3 @@
-/**
- * Chrome MV3 Background Service Worker
- * Permissions used: sidePanel, tabs, tabGroups, debugger, storage, alarms
- * Schedules wake through chrome.alarms so they survive service-worker sleep.
- * A due run is marked executed only after the side panel accepts it.
- * If the panel is closed, a missed run stays due and executes once the next time the panel is open.
- */
-
 import { SchedulerManager } from './agent/scheduler.js';
 import { createScheduledDispatcher } from './scheduled-runner.js';
 

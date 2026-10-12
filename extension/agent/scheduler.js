@@ -1,16 +1,14 @@
-/**
- * Prompt Shortcuts & Recurring Scheduler Manager
- * Requirements:
- * - Save successful prompts as shortcuts
- * - Recall them in panel using '/'
- * - Schedule repeat runs: Daily, Weekly, Monthly
- * - Scheduled runs strictly follow the exact same auto-approve rules
- * - Denied domains and boundary actions halt the scheduled run
- */
-
 let sharedWriteChain = Promise.resolve();
 
 const pad2 = (n) => String(n).padStart(2, '0');
+
+export class DuplicateShortcutError extends Error {
+  constructor(command) {
+    super(`Shortcut command already exists: ${command}`);
+    this.name = 'DuplicateShortcutError';
+    this.command = command;
+  }
+}
 
 export function positiveTokenBudget(value) {
   if (value == null || value === '') return null;
@@ -93,9 +91,6 @@ function getMostRecentOccurrence(sched, now) {
 }
 
 export class SchedulerManager {
-  /**
-   * Retrieves all saved shortcuts from storage
-   */
   withShortcutLock(task) {
     const locks = globalThis.navigator?.locks;
     if (typeof locks?.request === 'function') {
@@ -116,17 +111,25 @@ export class SchedulerManager {
     return typeof structuredClone === 'function' ? structuredClone(list) : list.map((item) => ({ ...item }));
   }
 
-  /**
-   * Saves or updates a shortcut
-   */
+  async suggestTaskCommand() {
+    const taken = new Set((await this.getShortcuts()).map((item) => item.command));
+    let n = 1;
+    while (taken.has(`/task-${n}`)) n += 1;
+    return `/task-${n}`;
+  }
+
   async saveShortcut(shortcut, now = new Date()) {
     return this.withShortcutLock(() => this.saveShortcutBody(shortcut, now));
   }
 
   async saveShortcutBody(shortcut, now = new Date()) {
     const list = await this.getShortcuts();
-    const existingIdx = list.findIndex((s) => s.id === shortcut.id || s.command === shortcut.command);
+    const command = shortcut.command.startsWith('/') ? shortcut.command : '/' + shortcut.command;
+    const existingIdx = shortcut.id ? list.findIndex((s) => s.id === shortcut.id) : -1;
     const existing = existingIdx === -1 ? null : list[existingIdx];
+    if (list.some((s, idx) => idx !== existingIdx && s.command === command)) {
+      throw new DuplicateShortcutError(command);
+    }
     if (shortcut.schedule && existing?.schedule) {
       if (!shortcut.schedule.lastRunKey && existing.schedule.lastRunKey) {
         shortcut.schedule.lastRunKey = existing.schedule.lastRunKey;
@@ -145,13 +148,13 @@ export class SchedulerManager {
     }
 
     if (existingIdx !== -1) {
-      const next = { ...existing, ...shortcut, updatedAt: toMillis(now) };
+      const next = { ...existing, ...shortcut, command, updatedAt: toMillis(now) };
       assignTokenBudget(next, shortcut);
       list[existingIdx] = next;
     } else {
       const created = {
         id: shortcut.id || 'sc_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
-        command: shortcut.command.startsWith('/') ? shortcut.command : '/' + shortcut.command,
+        command,
         title: shortcut.title || shortcut.command,
         prompt: shortcut.prompt,
         schedule: shortcut.schedule || { enabled: false, type: 'daily', time: '09:00' },
@@ -166,9 +169,6 @@ export class SchedulerManager {
     return list;
   }
 
-  /**
-   * Deletes a shortcut by ID
-   */
   async deleteShortcut(id) {
     return this.withShortcutLock(() => this.deleteShortcutBody(id));
   }
@@ -182,9 +182,6 @@ export class SchedulerManager {
     return filtered;
   }
 
-  /**
-   * Finds matching shortcuts for autocomplete when user types '/'
-   */
   async searchShortcuts(query) {
     const list = await this.getShortcuts();
     const q = query.toLowerCase().trim();
@@ -199,11 +196,6 @@ export class SchedulerManager {
     });
   }
 
-  /**
-   * Checks which scheduled shortcuts are due to run right now
-   * @param {Date} now
-   * @returns {Array} due shortcuts
-   */
   async checkDueSchedules(now = new Date()) {
     const list = await this.getShortcuts();
     const due = [];
@@ -228,9 +220,6 @@ export class SchedulerManager {
     return due;
   }
 
-  /**
-   * Marks shortcut as executed for this period
-   */
   async markExecuted(shortcutId, now = new Date()) {
     return this.withShortcutLock(() => this.markExecutedBody(shortcutId, now));
   }

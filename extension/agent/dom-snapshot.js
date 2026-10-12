@@ -1,11 +1,3 @@
-/**
- * DOM Snapshot
- * Extracts a reading-order view of the page:
- * - Alert/dialog/live-region text first, then main/article text, then the rest of the body
- * - Interactive elements in the viewport, then a short below-fold list
- * - Open shadow roots and same-origin iframes
- */
-
 import { clipText } from './page-tools.js';
 
 export const PAGE_TEXT_LIMIT = 4000;
@@ -116,9 +108,6 @@ export function formatObservationLines(items) {
 }
 
 
-/**
- * Returns script string to be injected via CDP Runtime.evaluate
- */
 export function getSnapshotScript() {
   return `(function () {
   const sensitiveFieldFlags = ${sensitiveFieldFlags.toString()};

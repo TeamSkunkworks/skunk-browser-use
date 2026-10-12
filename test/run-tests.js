@@ -17,7 +17,7 @@ import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gi
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
 import { maskSensitiveText, getSnapshotScript, composePageText, formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
 import { clampInt, sliceRead, textDigest, formatSearchDetail, formatToolsDetail } from '../extension/agent/page-tools.js';
-import { SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
+import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
 import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from '../extension/agent/agent-loop.js';
 import { pageChangeKey, controlKey, hashText } from '../extension/agent/page-fingerprint.js';
 import { createStepMetric, applyBridgeMetrics, summarizeRunMetrics, formatTokenCount, formatSeconds, describeTokenSuffix, formatDuration, metricsTableRows, METRICS_COLUMNS } from '../extension/agent/run-metrics.js';
@@ -500,6 +500,87 @@ async function testSensitiveDataMasking() {
       'an input value change past the label sample must change the fingerprint',
     );
   }
+  {
+    const makeControl = (label, value = '') => ({
+      tagName: 'INPUT',
+      innerText: '',
+      textContent: '',
+      value,
+      getAttribute: (name) => (name === 'aria-label' ? label : null),
+      getBoundingClientRect: () => ({ width: 40, height: 20, top: 10, left: 5, bottom: 30 }),
+    });
+    const makeDoc = ({ controls = [], frames = [], bodyText = 'page', url = 'https://example.com/' } = {}) => ({
+      URL: url,
+      title: 'T',
+      scrollingElement: { scrollTop: 0 },
+      body: { textContent: bodyText },
+      createTreeWalker() {
+        let done = false;
+        return { nextNode: () => (done ? null : ((done = true), { nodeValue: bodyText })) };
+      },
+      querySelectorAll: (selector) => (selector === 'iframe' ? frames : controls),
+    });
+    const makeFrame = (contentDocument, { shown = true, top = 100 } = {}) => ({
+      tagName: 'IFRAME',
+      contentDocument,
+      getBoundingClientRect: () => (shown ? { width: 400, height: 200, top, left: 8 } : { width: 0, height: 0, top: 0, left: 0 }),
+    });
+    const fingerprintOfDoc = (doc) => {
+      const run = new Function('document', 'location', 'window', 'NodeFilter', `return ${PAGE_FINGERPRINT_SCRIPT}`);
+      return run(doc, { href: 'https://example.com/' }, { innerHeight: 800 }, { SHOW_TEXT: 4 });
+    };
+    const withFrame = (inner, options) => makeDoc({ frames: [makeFrame(inner, options)] });
+
+    const frameBase = fingerprintOfDoc(withFrame(makeDoc({ controls: [makeControl('card')] })));
+    assert.ok(frameBase, 'a readable same-origin iframe must produce a fingerprint');
+    assert.strictEqual(
+      fingerprintOfDoc(withFrame(makeDoc({ controls: [makeControl('card')] }))),
+      frameBase,
+      'an unchanged iframe must keep the fingerprint',
+    );
+    assert.notStrictEqual(
+      fingerprintOfDoc(withFrame(makeDoc({ controls: [makeControl('card', '4111')] }))),
+      frameBase,
+      'an input value change inside an iframe must change the fingerprint',
+    );
+    assert.notStrictEqual(
+      fingerprintOfDoc(withFrame(makeDoc({ controls: [makeControl('card'), makeControl('retry')] }))),
+      frameBase,
+      'a control added inside an iframe must change the fingerprint',
+    );
+    assert.notStrictEqual(
+      fingerprintOfDoc(withFrame(makeDoc({ controls: [makeControl('card')], bodyText: 'page plus a failure notice' }))),
+      frameBase,
+      'a text change inside an iframe must change the fingerprint',
+    );
+    assert.notStrictEqual(
+      fingerprintOfDoc(withFrame(makeDoc({ controls: [makeControl('card')] }), { top: 400 })),
+      frameBase,
+      'moving the iframe must change the fingerprint',
+    );
+    assert.notStrictEqual(
+      fingerprintOfDoc(makeDoc({ controls: [makeControl('card')] })),
+      frameBase,
+      'the same content inside an iframe must differ from the same content in the main document',
+    );
+
+    const nested = (value) => withFrame(withFrame(makeDoc({ controls: [makeControl('card', value)] })));
+    assert.notStrictEqual(fingerprintOfDoc(nested('4111')), fingerprintOfDoc(nested('')), 'a nested iframe change must change the fingerprint');
+
+    assert.strictEqual(fingerprintOfDoc(withFrame(null)), '', 'a visible iframe whose content cannot be read must disable the cache');
+    assert.ok(fingerprintOfDoc(withFrame(null, { shown: false })), 'a hidden unreadable iframe must not disable the cache');
+    assert.strictEqual(
+      fingerprintOfDoc(withFrame(withFrame(null))),
+      '',
+      'an unreadable iframe nested in a readable iframe must disable the cache',
+    );
+
+    let deepest = makeDoc({ controls: [makeControl('card')] });
+    for (let depth = 0; depth < 6; depth += 1) deepest = withFrame(deepest);
+    assert.strictEqual(fingerprintOfDoc(deepest), '', 'an iframe past the depth limit must disable the cache');
+    const crowded = makeDoc({ frames: Array.from({ length: 20 }, () => makeFrame(makeDoc())) });
+    assert.strictEqual(fingerprintOfDoc(crowded), '', 'iframes past the count limit must disable the cache');
+  }
   assert.ok(PAGE_FINGERPRINT_SCRIPT.includes(pageChangeKey.toString()), 'cache fingerprint must use pageChangeKey');
   assert.ok(PAGE_FINGERPRINT_SCRIPT.includes(controlKey.toString()), 'cache fingerprint must use controlKey');
   assert.ok(PAGE_FINGERPRINT_SCRIPT.includes(hashText.toString()), 'cache fingerprint must use hashText');
@@ -696,6 +777,7 @@ async function testResaveKeepsLastRunKey() {
     },
   }, morning);
   await scheduler.saveShortcut({
+    id: 'sc_news',
     command: '/news',
     title: '뉴스 수정',
     prompt: '다시 요약',
@@ -710,6 +792,58 @@ async function testResaveKeepsLastRunKey() {
   const due = await scheduler.checkDueSchedules(later);
   assert.strictEqual(due.some((item) => item.command === '/news'), false);
   console.log('✓ Updating a shortcut does not make today due again.');
+}
+
+async function testDuplicateCommandSaveIsRejected() {
+  console.log('\n[TEST] A new shortcut with an existing command is rejected without touching the saved one...');
+  globalThis.chrome.storage.local.clear();
+  const scheduler = new SchedulerManager();
+  const morning = new Date(2026, 9, 6, 8, 0, 0);
+  await scheduler.saveShortcut({
+    id: 'sc_task_7',
+    command: '/task-7',
+    title: '매일 아침 뉴스 요약',
+    prompt: '매일 아침 뉴스 요약',
+    schedule: { enabled: true, type: 'daily', time: '09:00' },
+  }, morning);
+  await scheduler.saveShortcut({
+    id: 'sc_task_8',
+    command: '/task-8',
+    title: '환율',
+    prompt: '환율 확인',
+    schedule: { enabled: false },
+  }, morning);
+  const before = await scheduler.getShortcuts();
+
+  await assert.rejects(
+    scheduler.saveShortcut({
+      command: '/task-7',
+      title: '완료된 작업: 환율 확인',
+      prompt: '환율 확인',
+      schedule: { enabled: false },
+    }, morning),
+    DuplicateShortcutError,
+  );
+  await assert.rejects(
+    scheduler.saveShortcut({ id: 'sc_task_8', command: 'task-7', prompt: '덮어쓰기', schedule: { enabled: false } }, morning),
+    DuplicateShortcutError,
+  );
+  assert.deepStrictEqual(await scheduler.getShortcuts(), before);
+  console.log('✓ A duplicate command never overwrites the saved prompt or schedule.');
+}
+
+async function testSuggestedTaskCommandIsUnused() {
+  console.log('\n[TEST] The default command for a finished task skips commands already in use...');
+  globalThis.chrome.storage.local.clear();
+  const scheduler = new SchedulerManager();
+  assert.strictEqual(await scheduler.suggestTaskCommand(), '/task-1');
+  const when = new Date(2026, 9, 6, 8, 0, 0);
+  await scheduler.saveShortcut({ command: '/task-1', prompt: 'a', schedule: { enabled: false } }, when);
+  await scheduler.saveShortcut({ command: '/task-3', prompt: 'c', schedule: { enabled: false } }, when);
+  assert.strictEqual(await scheduler.suggestTaskCommand(), '/task-2');
+  await scheduler.saveShortcut({ command: '/task-2', prompt: 'b', schedule: { enabled: false } }, when);
+  assert.strictEqual(await scheduler.suggestTaskCommand(), '/task-4');
+  console.log('✓ The suggested task command is never one that is already saved.');
 }
 
 async function testMonthlyScheduleRules() {
@@ -9494,6 +9628,8 @@ async function runAll() {
   await testSensitiveDataMasking();
   await testSchedulerAndShortcuts();
   await testResaveKeepsLastRunKey();
+  await testDuplicateCommandSaveIsRejected();
+  await testSuggestedTaskCommandIsUnused();
   await testMonthlyScheduleRules();
   await testWeeklyScheduleRules();
   await testMissedSchedulePeriodChangeCatchUp();

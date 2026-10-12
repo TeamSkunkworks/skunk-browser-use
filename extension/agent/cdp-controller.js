@@ -1,8 +1,3 @@
-/**
- * Chrome CDP Controller
- * The debugger stays attached for one agent run and is detached when the run
- * ends, stops, or errors. It is not attached while the agent is idle.
- */
 import { composePageText, formatObservationLines, getSnapshotScript } from './dom-snapshot.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from './ignore-error.js';
 import { PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
@@ -170,10 +165,6 @@ function refOfSource() {
   `;
 }
 
-/**
- * Re-find the element after the model responds and highlight it.
- * Returns viewport coordinates only when elementFromPoint lands on that element.
- */
 export function buildResolveAndClickScript(ref) {
   const cleanRef = sanitizeRef(ref);
   return `(() => {
@@ -1263,9 +1254,6 @@ export class CdpController {
     await ignoreErrorAsync(() => this.invokeDebugger(() => chrome.debugger.detach(target), 'detach'));
   }
 
-  /**
-   * One-shot attach for callers that are not inside a run.
-   */
   async withDebugger(tabId, fn) {
     if (typeof chrome === 'undefined' || !chrome.debugger) {
       throw new Error('chrome.debugger API not available');
@@ -1632,7 +1620,7 @@ export class CdpController {
     try {
       const pageFp = await this.evaluate(target, PAGE_FINGERPRINT_SCRIPT);
       const frameFp = [...(this.childSessions?.values() || [])].map((child) => child.url || '').sort().join(',');
-      fingerprint = `${pageFp || ''}||${frameFp}`;
+      fingerprint = pageFp ? `${pageFp}||${frameFp}` : '';
     } catch (_) {
       fingerprint = '';
     }
