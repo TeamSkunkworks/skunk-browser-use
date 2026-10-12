@@ -9,7 +9,6 @@ export class BridgeClient {
     this.host = host;
     this.port = port;
     this.token = token;
-    // Three 120s agy attempts, plus a short margin, before the panel stops waiting.
     this.queryTimeoutMs = queryTimeoutMs;
     this.statusTimeoutMs = statusTimeoutMs;
     this.ws = null;

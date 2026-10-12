@@ -21,7 +21,7 @@ export function controlKey(control) {
   const text = String(item.text || '').replace(/\s+/g, ' ').slice(0, PAGE_CHANGE_TEXT_LIMIT);
   const value = String(item.value || '');
   return [
-    item.tag || '',
+    String(item.tag || '').toLowerCase(),
     item.role || '',
     item.href || '',
     item.expanded || '',
@@ -75,7 +75,7 @@ function controlFromObservation(el) {
     && (!Number.isFinite(width) || width >= 1)
     && (!Number.isFinite(height) || height >= 1);
   return {
-    tag: item.tag || '',
+    tag: String(item.tag || '').toLowerCase(),
     role: item.role || '',
     href: item.href || '',
     expanded: item.expanded || (stateHas(item.state, 'expanded') ? 'true' : ''),
@@ -134,7 +134,7 @@ export const PAGE_FINGERPRINT_SCRIPT = `(() => {
     const r = el.getBoundingClientRect();
     const shown = r.width >= 1 && r.height >= 1;
     controls.push({
-      tag: el.tagName,
+      tag: String(el.tagName || '').toLowerCase(),
       role: el.getAttribute('role') || '',
       href: el.getAttribute('href') || '',
       expanded: el.getAttribute('aria-expanded') || '',

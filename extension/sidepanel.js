@@ -2,8 +2,12 @@ import { BridgeClient } from './bridge-client.js';
 import { CdpController } from './agent/cdp-controller.js';
 import { SchedulerManager } from './agent/scheduler.js';
 import { AgentLoop, describeRunResult } from './agent/agent-loop.js';
-import { describeTokenSuffix, formatSeconds, formatTokenCount } from './agent/run-metrics.js';
+import { METRICS_COLUMNS, describeTokenSuffix, formatDuration } from './agent/run-metrics.js';
+import { fillMetricsRows } from './metrics-table.js';
+import { HISTORY_SETTING_KEYS, RunHistoryStore, normalizeHistorySettings } from './run-history.js';
+import { createHistoryView } from './history-view.js';
 import { encodeGif } from './agent/gif-encoder.js';
+import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, rasterizeGifFrames } from './agent/gif-frames.js';
 import { assignGifObjectUrl, revokeGifUrlsUnder } from './gif-object-url.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from './submit-gate.js';
 import { slashQuery } from './slash-query.js';
@@ -17,6 +21,7 @@ import { baseModelId, baseModelIds, nearestEffort, supportedEfforts } from './mo
 // Top Bar
 const globalStatusDot = document.getElementById('globalStatusDot');
 const btnNewChat = document.getElementById('btnNewChat');
+const btnOpenHistory = document.getElementById('btnOpenHistory');
 const btnOpenSettings = document.getElementById('btnOpenSettings');
 
 // Chat Viewport
@@ -66,6 +71,20 @@ const advancedConnection = document.getElementById('advancedConnection');
 const drawerVisionToggle = document.getElementById('drawerVisionToggle');
 const drawerMaxStepsInput = document.getElementById('drawerMaxStepsInput');
 const drawerMaxMinutesInput = document.getElementById('drawerMaxMinutesInput');
+const drawerHistoryToggle = document.getElementById('drawerHistoryToggle');
+const drawerHistoryMaskToggle = document.getElementById('drawerHistoryMaskToggle');
+const drawerHistoryMaxEntriesInput = document.getElementById('drawerHistoryMaxEntriesInput');
+const drawerHistoryMaxDaysInput = document.getElementById('drawerHistoryMaxDaysInput');
+const btnClearHistorySettings = document.getElementById('btnClearHistorySettings');
+
+const historyDrawer = document.getElementById('historyDrawer');
+const btnCloseHistory = document.getElementById('btnCloseHistory');
+const historyTitle = document.getElementById('historyTitle');
+const btnClearHistory = document.getElementById('btnClearHistory');
+const historySearch = document.getElementById('historySearch');
+const historyListView = document.getElementById('historyListView');
+const historyList = document.getElementById('historyList');
+const historyDetailView = document.getElementById('historyDetailView');
 
 const savedShortcutsList = document.getElementById('savedShortcutsList');
 const schedCmd = document.getElementById('schedCmd');
@@ -166,6 +185,27 @@ let runActive = false;
 let agyState = { installed: false, loggedIn: false };
 let currentTurnElements = null;
 let threadTurns = [];
+let historyThreadId = null;
+const runHistoryStore = new RunHistoryStore();
+const historyView = createHistoryView({
+  store: runHistoryStore,
+  elements: {
+    drawer: historyDrawer,
+    title: historyTitle,
+    btnBack: btnCloseHistory,
+    btnClear: btnClearHistory,
+    search: historySearch,
+    listView: historyListView,
+    list: historyList,
+    detailView: historyDetailView,
+  },
+  renderStep: (entry) => buildStepItem(entry),
+  onReuseGoal: (goal) => {
+    promptInput.value = goal;
+    resizePromptInput();
+    promptInput.focus();
+  },
+});
 
 const CONNECTION_STATES = {
   ready: { dot: 'online', title: 'agy 준비됨' },
@@ -287,6 +327,7 @@ async function init() {
   if (drawerMaxMinutesInput && stored.interactiveMaxMinutes) {
     drawerMaxMinutesInput.value = stored.interactiveMaxMinutes;
   }
+  await loadHistorySettings();
   toggleSchedFields();
 
   if (!token) {
@@ -319,6 +360,16 @@ async function init() {
   await refreshActiveTab();
   await connectBridge();
   setupBackgroundCommunication();
+}
+
+async function loadHistorySettings() {
+  const stored = await chrome.storage.local.get(HISTORY_SETTING_KEYS);
+  const settings = normalizeHistorySettings(stored);
+  drawerHistoryToggle.checked = settings.enabled;
+  drawerHistoryMaskToggle.checked = settings.maskInputs;
+  drawerHistoryMaxEntriesInput.value = stored.historyMaxEntries ? settings.maxEntries : '';
+  drawerHistoryMaxDaysInput.value = stored.historyMaxDays ? settings.maxDays : '';
+  runHistoryStore.prune().catch(() => {});
 }
 
 let reconnectTimer = null;
@@ -686,9 +737,33 @@ async function executeAgentTurn(goal, turn, options) {
     submitGate.leave();
     setRunningUI(false);
     finishTurn(turn);
+    await saveTurnToHistory(turn, { goal, isScheduled });
     await finishRunGif(turn);
     await refreshActiveTab();
   }
+}
+
+async function saveTurnToHistory(turn, { goal, isScheduled }) {
+  try {
+    const thread = await runHistoryStore.recordTurn({
+      threadId: isScheduled ? null : historyThreadId,
+      scheduled: isScheduled,
+      turn: {
+        goal,
+        startedAt: turn.startedAt,
+        endedAt: Date.now(),
+        outcome: turn.outcome || 'error',
+        label: turn.failureLabel,
+        result: turn.outcome === 'done' ? turn.answerText : turn.errorText,
+        stepCount: turn.stepCount,
+        steps: turn.historySteps,
+        metrics: turn.runMetrics,
+        model: selectedModel(),
+        effort: selectedEffort(),
+      },
+    });
+    if (thread && !isScheduled) historyThreadId = thread.id;
+  } catch (_) {}
 }
 
 async function handleUserSubmit(promptText, options = {}) {
@@ -714,6 +789,7 @@ function startNewChat() {
   if (runActive || currentAgentLoop?.isRunning) return;
   messageStream.innerHTML = '';
   threadTurns = [];
+  historyThreadId = null;
   currentTurnElements = null;
   if (welcomeHero) welcomeHero.classList.remove('hidden');
   hideSlashPopup();
@@ -770,13 +846,6 @@ function formatClock(ms) {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 }
 
-function formatDuration(ms) {
-  const total = Math.max(1, Math.round(ms / 1000));
-  if (total < 60) return `${total}초`;
-  const seconds = total % 60;
-  return seconds ? `${Math.floor(total / 60)}분 ${seconds}초` : `${Math.floor(total / 60)}분`;
-}
-
 function appendUserMessage(text) {
   const div = document.createElement('div');
   div.className = 'user-msg';
@@ -824,7 +893,7 @@ function createAssistantTurn() {
       <div class="metrics-scroll">
         <table class="step-metrics">
           <thead>
-            <tr><th>단계</th><th>스냅샷</th><th>질의</th><th>기동</th><th>모델</th><th>실행</th><th>대기</th><th>토큰</th></tr>
+            <tr>${METRICS_COLUMNS.map((column) => `<th>${column}</th>`).join('')}</tr>
           </thead>
           <tbody></tbody>
           <tfoot></tfoot>
@@ -859,6 +928,9 @@ function createAssistantTurn() {
     metricsBody: turnCard.querySelector('.step-metrics tbody'),
     metricsFoot: turnCard.querySelector('.step-metrics tfoot'),
     metrics: null,
+    runMetrics: null,
+    historySteps: [],
+    errorText: '',
     networkPre: turnCard.querySelector('.network-log'),
     gifImg: turnCard.querySelector('.run-gif'),
     gifFrames: [],
@@ -961,40 +1033,11 @@ function updateTurnMeta(turn) {
   turn.metaText.textContent = `STEP ${String(turn.step).padStart(2, '0')} · ${formatClock(Date.now() - turn.startedAt)}${tokens ? ` · ${tokens}` : ''}`;
 }
 
-function metricsRow(cells, tag = 'td') {
-  const row = document.createElement('tr');
-  for (const text of cells) {
-    const cell = document.createElement(tag);
-    cell.textContent = text;
-    row.appendChild(cell);
-  }
-  return row;
-}
-
 function renderRunMetrics(turn, metrics) {
   if (!turn?.metricsBody || !metrics) return;
   turn.metrics = metrics.totals;
-  turn.metricsBody.replaceChildren(...metrics.steps.map((metric) => metricsRow([
-    String(metric.step),
-    formatSeconds(metric.snapshotMs),
-    formatSeconds(metric.queryMs),
-    formatSeconds(metric.sessionMs),
-    formatSeconds(metric.modelMs),
-    formatSeconds(metric.actionMs),
-    formatSeconds(metric.settleMs),
-    metric.usage ? formatTokenCount(metric.usage.totalTokens) : '–',
-  ])));
-  const totals = metrics.totals;
-  turn.metricsFoot.replaceChildren(metricsRow([
-    '합계',
-    formatSeconds(totals.snapshotMs),
-    formatSeconds(totals.queryMs),
-    formatSeconds(totals.sessionMs),
-    formatSeconds(totals.modelMs),
-    formatSeconds(totals.actionMs),
-    formatSeconds(totals.settleMs),
-    totals.tokenReports ? formatTokenCount(totals.totalTokens) : '–',
-  ]));
+  turn.runMetrics = metrics;
+  fillMetricsRows(turn.metricsBody, turn.metricsFoot, metrics);
   updateTurnMeta(turn);
 }
 
@@ -1047,19 +1090,10 @@ function updateRunView(view, turn) {
   if (!turn || !view) return;
   if (view.consoleText && turn.consolePre) turn.consolePre.textContent = view.consoleText;
   if (view.networkText && turn.networkPre) turn.networkPre.textContent = view.networkText;
-  if (view.screenshot && turn.gifFrames.length < 30) {
+  if (view.screenshot && turn.gifFrames.length < GIF_MAX_FRAMES) {
     const last = turn.gifFrames[turn.gifFrames.length - 1];
     if (last !== view.screenshot) turn.gifFrames.push(view.screenshot);
   }
-}
-
-function loadDataImage(src) {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('frame'));
-    img.src = src;
-  });
 }
 
 async function finishRunGif(turn) {
@@ -1070,29 +1104,13 @@ async function finishRunGif(turn) {
   }
   turn.gifFrames = [];
   try {
-    const maxW = 320;
-    const images = await Promise.all(
-      frames.map((b64) => loadDataImage(`data:image/jpeg;base64,${b64}`))
-    );
-    if (!images.length) return;
-    const firstImg = images[0];
-    const scale = Math.min(1, maxW / Math.max(1, firstImg.width));
-    const width = Math.max(1, Math.round(firstImg.width * scale));
-    const height = Math.max(1, Math.round(firstImg.height * scale));
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    const encoded = [];
-    for (const img of images) {
-      ctx.drawImage(img, 0, 0, width, height);
-      encoded.push({ width, height, rgba: ctx.getImageData(0, 0, width, height).data, delayCs: 40 });
-    }
-    const bytes = encodeGif(encoded, { delayCs: 40 });
+    const encoded = await rasterizeGifFrames(frames);
+    if (!encoded.length) return;
+    const bytes = encodeGif(encoded, { delayCs: GIF_FRAME_DELAY_CS });
     const blob = new Blob([bytes], { type: 'image/gif' });
     assignGifObjectUrl(turn.gifImg, blob);
     turn.gifBlob = blob;
-    turn.recordingMeta.textContent = `GIF · ${images.length} FRAMES`;
+    turn.recordingMeta.textContent = `GIF · ${encoded.length} FRAMES`;
     turn.recording.classList.remove('hidden');
     turn.tools.classList.remove('hidden');
     turn.tools.querySelector('.tool-recording').classList.remove('hidden');
@@ -1158,6 +1176,13 @@ function handleStepLog(entry, turn) {
     return;
   }
 
+  turn.historySteps.push({
+    step: entry.step,
+    action: entry.action,
+    reason: entry.reason,
+    badge: entry.badge,
+    status: entry.status,
+  });
   turn.step = entry.step || turn.step;
   turn.stepCount += 1;
   updateTurnMeta(turn);
@@ -1198,6 +1223,7 @@ function renderInThreadDone(message, turn) {
 function renderInThreadError(errorMessage, turn, options = {}) {
   if (!turn || turn.isComplete) return;
   turn.isComplete = true;
+  turn.errorText = String(errorMessage || '');
   const stopped = /중지/.test(String(errorMessage || ''));
   const promptContinue = /이어서 할까요/.test(String(errorMessage || ''));
   const title = options.title || (promptContinue ? '상한 도달' : (stopped ? '작업 중지' : '실행 중단'));
@@ -1479,6 +1505,7 @@ function setupPromptListeners() {
   btnSend.onclick = () => handleUserSubmit();
   btnStop.onclick = stopCurrentExecution;
   btnNewChat.onclick = startNewChat;
+  btnOpenHistory.onclick = () => historyView.open();
   btnBannerRetry.onclick = retryConnection;
   btnBannerSettings.onclick = openSettingsDrawer;
 
@@ -1553,8 +1580,37 @@ function setupSettingsDrawerListeners() {
     });
   }
 
+  drawerHistoryToggle.onchange = async () => {
+    await chrome.storage.local.set({ historyEnabled: drawerHistoryToggle.checked });
+  };
+  drawerHistoryMaskToggle.onchange = async () => {
+    await chrome.storage.local.set({ historyMaskInputs: drawerHistoryMaskToggle.checked });
+  };
+  bindHistoryLimitInput(drawerHistoryMaxEntriesInput, 'historyMaxEntries');
+  bindHistoryLimitInput(drawerHistoryMaxDaysInput, 'historyMaxDays');
+  btnClearHistorySettings.onclick = async () => {
+    if (!(await historyView.clearAll())) return;
+    btnClearHistorySettings.textContent = '삭제했어요';
+    setTimeout(() => {
+      btnClearHistorySettings.textContent = '전체 삭제';
+    }, 1500);
+  };
+
   schedType.addEventListener('change', toggleSchedFields);
   btnCreateShortcut.onclick = handleCreateShortcut;
+}
+
+function bindHistoryLimitInput(input, storageKey) {
+  input.addEventListener('change', async () => {
+    const val = parseInt(input.value, 10);
+    if (val > 0) {
+      await chrome.storage.local.set({ [storageKey]: val });
+    } else {
+      await chrome.storage.local.remove(storageKey);
+      input.value = '';
+    }
+    await runHistoryStore.prune().catch(() => {});
+  });
 }
 
 function setupBackgroundCommunication() {
