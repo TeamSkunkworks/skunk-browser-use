@@ -9,7 +9,7 @@ import WebSocket from 'ws';
 
 import http from 'http';
 import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory } from '../bridge/server.js';
-import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, extractAndValidateAction, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
+import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, extractAndValidateAction, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree } from '../bridge/agy-client.js';
 import { buildFocusAndSelectScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
@@ -22,7 +22,7 @@ import { BridgeClient } from '../extension/bridge-client.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/submit-gate.js';
 import { slashQuery } from '../extension/slash-query.js';
 import { headerTabId } from '../extension/header-tab.js';
-import { AgySession, shouldReanchor, REANCHOR_TURN_LIMIT, formatRawResponse, logRejected } from '../bridge/agy-session.js';
+import { AgySession, shouldReanchor, REANCHOR_TURN_LIMIT, formatRawResponse, logRejected, isProcessAlive } from '../bridge/agy-session.js';
 import { isDevMode, printableText, devLogFilePath, resetDevLog } from '../bridge/dev-log.js';
 import { createScheduledDispatcher, createScheduledRunner } from '../extension/scheduled-runner.js';
 import { createStatusVerifier } from '../extension/status-verifier.js';
@@ -4595,6 +4595,125 @@ async function testWindowsCmdShimSpawn() {
   }
   console.log('✓ agy.cmd is found on PATH and the prompt is not a raw shell command.');
 }
+async function testWindowsCmdShimProcessTreeTermination() {
+  console.log('\n[TEST] Closing an agy session terminates the process tree through shims...');
+  let mockKilled = false;
+  killProcessTree({ kill() { mockKilled = true; } });
+  assert.strictEqual(mockKilled, true);
+  killProcessTree(null);
+  killProcessTree(undefined);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-tree-'));
+  const shim = path.join(dir, process.platform === 'win32' ? 'agy.cmd' : 'agy.cmd');
+  const script = path.join(dir, 'child.js');
+  const pidFile = path.join(dir, 'child.pid');
+  fs.writeFileSync(
+    script,
+    `const fs = require('fs');\nfs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid), 'utf8');\nsetInterval(() => {}, 1000);\n`
+  );
+  if (process.platform === 'win32') {
+    fs.writeFileSync(shim, `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`);
+  } else {
+    fs.writeFileSync(shim, `#!/bin/sh\n"${process.execPath}" "${script}" "$@"\n`);
+    fs.chmodSync(shim, 0o755);
+  }
+
+  let childPid = null;
+  const session = new AgySession({ goal: 'test' });
+  session.agyPath = shim;
+
+  try {
+    await session.start();
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      if (fs.existsSync(pidFile)) {
+        try {
+          const content = fs.readFileSync(pidFile, 'utf8').trim();
+          if (content) {
+            childPid = parseInt(content, 10);
+            break;
+          }
+        } catch (_) {}
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.ok(childPid);
+    assert.strictEqual(isProcessAlive(childPid), true);
+
+    await session.close();
+
+    let stillAlive = true;
+    const killDeadline = Date.now() + 3000;
+    while (Date.now() < killDeadline) {
+      if (!isProcessAlive(childPid)) {
+        stillAlive = false;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.strictEqual(stillAlive, false);
+  } finally {
+    if (childPid && isProcessAlive(childPid)) {
+      killProcessTree(childPid);
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-tree-direct-'));
+  const shim2 = path.join(dir2, process.platform === 'win32' ? 'agy.cmd' : 'agy.cmd');
+  const script2 = path.join(dir2, 'child2.js');
+  const pidFile2 = path.join(dir2, 'child2.pid');
+  fs.writeFileSync(
+    script2,
+    `const fs = require('fs');\nfs.writeFileSync(${JSON.stringify(pidFile2)}, String(process.pid), 'utf8');\nsetInterval(() => {}, 1000);\n`
+  );
+  if (process.platform === 'win32') {
+    fs.writeFileSync(shim2, `@echo off\r\n"${process.execPath}" "${script2}" %*\r\n`);
+  } else {
+    fs.writeFileSync(shim2, `#!/bin/sh\n"${process.execPath}" "${script2}" "$@"\n`);
+    fs.chmodSync(shim2, 0o755);
+  }
+
+  let childPid2 = null;
+  try {
+    const childProc = spawnAgy(shim2, ['run'], { windowsHide: true });
+    const deadline2 = Date.now() + 5000;
+    while (Date.now() < deadline2) {
+      if (fs.existsSync(pidFile2)) {
+        try {
+          const content = fs.readFileSync(pidFile2, 'utf8').trim();
+          if (content) {
+            childPid2 = parseInt(content, 10);
+            break;
+          }
+        } catch (_) {}
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.ok(childPid2);
+    assert.strictEqual(isProcessAlive(childPid2), true);
+
+    killProcessTree(childProc);
+
+    let stillAlive2 = true;
+    const killDeadline2 = Date.now() + 3000;
+    while (Date.now() < killDeadline2) {
+      if (!isProcessAlive(childPid2)) {
+        stillAlive2 = false;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.strictEqual(stillAlive2, false);
+  } finally {
+    if (childPid2 && isProcessAlive(childPid2)) {
+      killProcessTree(childPid2);
+    }
+    fs.rmSync(dir2, { recursive: true, force: true });
+  }
+  console.log('✓ Closing an agy session or killing the process tree terminates all child processes.');
+}
+
 async function testOldLoopDoesNotDetachNewSession() {
   console.log('\n[TEST] A stopped loop does not detach the next debugger session...');
   const previous = globalThis.chrome;
@@ -7845,6 +7964,7 @@ async function runAll() {
   await testSessionPathRemains();
   await testSessionCloseWaitsForExitAndCleansTempDir();
   await testWindowsCmdShimSpawn();
+  await testWindowsCmdShimProcessTreeTermination();
   await testDialogClosedClearsPending();
   await testAcknowledgeDialogKeepsPendingStateOnFailure();
   await testDialogOpeningRacesInputAndAvoidsEvaluateOnSnapshot();

@@ -14,7 +14,10 @@ import {
   reasoningFromStreamEvent,
   resolveModelAndEffort,
   spawnAgy,
+  killProcessTree,
 } from './agy-client.js';
+
+export { killProcessTree };
 import { devLog } from './dev-log.js';
 
 const STDERR_LIMIT = 4096;
@@ -536,7 +539,7 @@ export class AgySession {
     this.rejectWaiters(new Error('agy session ended'));
     if (proc) {
       try { proc.stdin?.end(); } catch (err) { console.error('Failed to end proc stdin:', err); }
-      try { proc.kill(); } catch (err) { console.error('Failed to kill proc:', err); }
+      try { killProcessTree(proc); } catch (err) { console.error('Failed to kill proc:', err); }
       if (typeof proc.once === 'function') {
         await new Promise((resolve) => {
           if (proc.exitCode !== null || (proc.killed && proc.signalCode !== null)) {

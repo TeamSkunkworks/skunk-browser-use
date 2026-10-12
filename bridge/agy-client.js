@@ -1,4 +1,4 @@
-import { spawn } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -138,6 +138,28 @@ export function spawnAgy(agyPath, args, options = {}) {
   });
 }
 
+export function killProcessTree(proc, signal) {
+  if (!proc) return;
+  const pid = typeof proc === 'number' ? proc : proc.pid;
+  if (process.platform === 'win32' && pid && typeof pid === 'number' && Number.isInteger(pid) && pid > 0) {
+    try {
+      spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], {
+        windowsHide: true,
+        stdio: 'ignore',
+      });
+    } catch (_) {}
+  }
+  if (typeof proc?.kill === 'function') {
+    try {
+      proc.kill(signal);
+    } catch (_) {}
+  } else if (pid && typeof pid === 'number' && Number.isInteger(pid) && pid > 0) {
+    try {
+      process.kill(pid, signal || 'SIGTERM');
+    } catch (_) {}
+  }
+}
+
 export let cachedAvailableModels = [];
 
 export function pickDefaultModel(models) {
@@ -269,7 +291,8 @@ export async function checkAgyStatus() {
     }
 
     const timer = setTimeout(() => {
-      try { child.kill(); } catch (err) { console.error('Failed to kill child process:', err); }
+      try { child.stdin?.end(); } catch (err) { console.error('Failed to end child stdin:', err); }
+      try { killProcessTree(child); } catch (err) { console.error('Failed to kill child process:', err); }
       resolve({
         installed: true,
         loggedIn: false,
