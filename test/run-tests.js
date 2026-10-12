@@ -7813,6 +7813,10 @@ async function testLoopFailureCapAndScheduledCaps() {
   assert.strictEqual(pageControlFailureReason('chrome://settings', new Error('Cannot access a chrome:// URL')), PAGE_UNCONTROLLABLE);
   assert.strictEqual(pageControlFailureReason('chrome-extension://abc/page.html', new Error('failed')), PAGE_UNCONTROLLABLE);
   assert.strictEqual(pageControlFailureReason('https://example.com', new Error('Cannot attach to this target.')), PAGE_UNCONTROLLABLE);
+  assert.strictEqual(pageControlFailureReason('https://example.com', new Error('Cannot access a chrome-extension:// URL of different extension')), PAGE_UNCONTROLLABLE);
+  assert.strictEqual(pageControlFailureReason('https://example.com', new Error('chrome.debugger API not available')), PAGE_UNREADABLE);
+  assert.strictEqual(pageControlFailureReason('https://example.com', new Error('Operation not allowed')), PAGE_UNREADABLE);
+  assert.strictEqual(pageControlFailureReason('https://example.com', new Error('권한이 없습니다')), PAGE_UNREADABLE);
   assert.strictEqual(pageControlFailureReason('https://example.com', new Error('CDP 응답 시간 초과: Runtime.evaluate')), PAGE_UNREADABLE);
   assert.strictEqual(pageControlFailureReason('about:blank', new Error('boom')), PAGE_UNREADABLE);
   assert.match(pageControlFailureReason('https://example.com', new Error('No tab with id 3')), /No tab/);
