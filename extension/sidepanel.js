@@ -1,6 +1,6 @@
 import { BridgeClient } from './bridge-client.js';
 import { CdpController } from './agent/cdp-controller.js';
-import { SchedulerManager } from './agent/scheduler.js';
+import { SchedulerManager, positiveTokenBudget } from './agent/scheduler.js';
 import { AgentLoop, describeRunResult } from './agent/agent-loop.js';
 import { METRICS_COLUMNS, describeTokenSuffix, formatDuration } from './agent/run-metrics.js';
 import { fillMetricsRows } from './metrics-table.js';
@@ -71,6 +71,7 @@ const advancedConnection = document.getElementById('advancedConnection');
 const drawerVisionToggle = document.getElementById('drawerVisionToggle');
 const drawerMaxStepsInput = document.getElementById('drawerMaxStepsInput');
 const drawerMaxMinutesInput = document.getElementById('drawerMaxMinutesInput');
+const drawerMaxTokensInput = document.getElementById('drawerMaxTokensInput');
 const drawerHistoryToggle = document.getElementById('drawerHistoryToggle');
 const drawerHistoryMaskToggle = document.getElementById('drawerHistoryMaskToggle');
 const drawerHistoryMaxEntriesInput = document.getElementById('drawerHistoryMaxEntriesInput');
@@ -93,6 +94,8 @@ const schedPrompt = document.getElementById('schedPrompt');
 const schedType = document.getElementById('schedType');
 const schedTimeField = document.getElementById('schedTimeField');
 const schedTime = document.getElementById('schedTime');
+const schedMaxTokensField = document.getElementById('schedMaxTokensField');
+const schedMaxTokens = document.getElementById('schedMaxTokens');
 const schedDayOfWeekField = document.getElementById('schedDayOfWeekField');
 const schedDayOfMonthField = document.getElementById('schedDayOfMonthField');
 const schedDayOfMonth = document.getElementById('schedDayOfMonth');
@@ -305,6 +308,7 @@ async function init() {
     'visionEnabled',
     'interactiveMaxSteps',
     'interactiveMaxMinutes',
+    'interactiveMaxTokens',
   ]);
   const port = Number(stored.bridgePort) || 8765;
   bridgeClient.setPort(port);
@@ -326,6 +330,9 @@ async function init() {
   }
   if (drawerMaxMinutesInput && stored.interactiveMaxMinutes) {
     drawerMaxMinutesInput.value = stored.interactiveMaxMinutes;
+  }
+  if (drawerMaxTokensInput && stored.interactiveMaxTokens) {
+    drawerMaxTokensInput.value = stored.interactiveMaxTokens;
   }
   await loadHistorySettings();
   toggleSchedFields();
@@ -679,22 +686,27 @@ async function executeAgentTurn(goal, turn, options) {
   const isScheduled = Boolean(options?.isScheduled);
   let maxSteps = options?.maxSteps;
   let maxDurationMs = options?.maxDurationMs;
+  let maxTokens = options?.maxTokens;
 
   if (!isScheduled) {
-    if (maxSteps === undefined) {
-      const storedLimit = await chrome.storage.local.get(['interactiveMaxSteps', 'interactiveMaxMinutes']);
-      if (storedLimit.interactiveMaxSteps) {
+    const storedKeys = [];
+    if (maxSteps === undefined) storedKeys.push('interactiveMaxSteps');
+    if (maxDurationMs === undefined) storedKeys.push('interactiveMaxMinutes');
+    if (maxTokens === undefined) storedKeys.push('interactiveMaxTokens');
+    if (storedKeys.length > 0) {
+      const storedLimit = await chrome.storage.local.get(storedKeys);
+      if (maxSteps === undefined && storedLimit.interactiveMaxSteps) {
         maxSteps = Number(storedLimit.interactiveMaxSteps);
       }
-      if (storedLimit.interactiveMaxMinutes && maxDurationMs === undefined) {
+      if (maxDurationMs === undefined && storedLimit.interactiveMaxMinutes) {
         maxDurationMs = Number(storedLimit.interactiveMaxMinutes) * 60000;
       }
-    } else if (maxDurationMs === undefined) {
-      const storedLimit = await chrome.storage.local.get(['interactiveMaxMinutes']);
-      if (storedLimit.interactiveMaxMinutes) {
-        maxDurationMs = Number(storedLimit.interactiveMaxMinutes) * 60000;
+      if (maxTokens === undefined) {
+        maxTokens = positiveTokenBudget(storedLimit.interactiveMaxTokens);
       }
     }
+  } else {
+    maxTokens = positiveTokenBudget(maxTokens);
   }
 
   currentAgentLoop = new AgentLoop({
@@ -702,6 +714,7 @@ async function executeAgentTurn(goal, turn, options) {
     isScheduled,
     maxSteps,
     maxDurationMs,
+    maxTokens,
     onStepLog: (entry) => handleStepLog(entry, turn),
     onObservation: (view) => updateRunView(view, turn),
     onMetrics: (metrics) => renderRunMetrics(turn, metrics),
@@ -720,6 +733,7 @@ async function executeAgentTurn(goal, turn, options) {
       isScheduled,
       maxSteps,
       maxDurationMs,
+      maxTokens,
     });
     const reply = describeRunResult(result);
     if (reply.metrics) turn.metrics = reply.metrics;
@@ -1283,6 +1297,13 @@ function describeSchedule(schedule) {
   return '반복 없음';
 }
 
+function describeShortcutMeta(item) {
+  const schedule = describeSchedule(item.schedule);
+  const budget = positiveTokenBudget(item.maxTokens);
+  if (!budget) return schedule;
+  return `${schedule} · 토큰 ${budget.toLocaleString('ko-KR')}`;
+}
+
 function resizePromptInput() {
   promptInput.style.height = 'auto';
   promptInput.style.height = Math.min(promptInput.scrollHeight, 160) + 'px';
@@ -1390,7 +1411,7 @@ async function renderShortcutsList() {
           <span class="shortcut-cmd">${escapeHtml(item.command)}</span>
           <span class="shortcut-title">${escapeHtml(item.title)}</span>
         </div>
-        <span class="shortcut-sched">${scheduled ? icon('clock', 12) : ''}${escapeHtml(describeSchedule(item.schedule))}</span>
+        <span class="shortcut-sched">${scheduled ? icon('clock', 12) : ''}${escapeHtml(describeShortcutMeta(item))}</span>
       </div>
       <button type="button" class="icon-btn btn-del" aria-label="${escapeHtml(item.command)} 삭제" title="삭제">${icon('trash', 16)}</button>
     `;
@@ -1415,6 +1436,8 @@ async function handleCreateShortcut() {
   const prompt = schedPrompt.value.trim();
   const sType = radioValue('schedType') || 'none';
   const time = schedTime.value;
+  const scheduled = sType !== 'none';
+  const maxTokens = scheduled ? positiveTokenBudget(schedMaxTokens?.value) : null;
 
   if (!cmd || !prompt) {
     showFormError('단축어와 프롬프트를 입력해 주세요.');
@@ -1426,6 +1449,7 @@ async function handleCreateShortcut() {
     command: cmd.startsWith('/') ? cmd : '/' + cmd,
     title: title || cmd,
     prompt,
+    maxTokens,
     schedule: {
       enabled: sType !== 'none',
       type: sType !== 'none' ? sType : 'daily',
@@ -1438,6 +1462,7 @@ async function handleCreateShortcut() {
   schedCmd.value = '';
   schedTitle.value = '';
   schedPrompt.value = '';
+  if (schedMaxTokens) schedMaxTokens.value = '';
   setRadioValue('schedType', 'none');
   toggleSchedFields();
   renderShortcutsList();
@@ -1448,6 +1473,7 @@ function toggleSchedFields() {
   schedTimeField.classList.toggle('hidden', type === 'none');
   schedDayOfWeekField.classList.toggle('hidden', type !== 'weekly');
   schedDayOfMonthField.classList.toggle('hidden', type !== 'monthly');
+  if (schedMaxTokensField) schedMaxTokensField.classList.toggle('hidden', type === 'none');
 }
 
 // ==========================================
@@ -1576,6 +1602,18 @@ function setupSettingsDrawerListeners() {
       } else {
         await chrome.storage.local.remove('interactiveMaxMinutes');
         drawerMaxMinutesInput.value = '';
+      }
+    });
+  }
+  if (drawerMaxTokensInput) {
+    drawerMaxTokensInput.addEventListener('change', async () => {
+      const val = positiveTokenBudget(drawerMaxTokensInput.value);
+      if (val) {
+        await chrome.storage.local.set({ interactiveMaxTokens: val });
+        drawerMaxTokensInput.value = String(val);
+      } else {
+        await chrome.storage.local.remove('interactiveMaxTokens');
+        drawerMaxTokensInput.value = '';
       }
     });
   }
