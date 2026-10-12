@@ -500,6 +500,7 @@ export function getSnapshotScript() {
       visibleText,
       interactiveElements: interactiveList,
       overflowNote: notes.join('\n'),
+      scrollTop: Math.round((document.scrollingElement && document.scrollingElement.scrollTop) || window.scrollY || 0),
       siteTools: collectSiteToolNames(),
       crossOriginFrames,
       timestamp: Date.now(),

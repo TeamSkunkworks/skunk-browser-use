@@ -17,7 +17,8 @@ import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../e
 import { maskSensitiveText, getSnapshotScript, formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
 import { clampInt, sliceRead, textDigest, formatSearchDetail, formatToolsDetail } from '../extension/agent/page-tools.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
-import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl } from '../extension/agent/agent-loop.js';
+import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature } from '../extension/agent/agent-loop.js';
+import { pageChangeKey, controlKey, hashText } from '../extension/agent/page-fingerprint.js';
 import { createStepMetric, applyBridgeMetrics, summarizeRunMetrics, formatTokenCount, formatSeconds, describeTokenSuffix, formatDuration, metricsTableRows, METRICS_COLUMNS } from '../extension/agent/run-metrics.js';
 import { buildMetricsTable } from '../extension/metrics-table.js';
 import { HISTORY_KEY, RunHistoryStore, buildTurnRecord, formatDateTime, maskInputAction, normalizeHistorySettings, pruneThreads, scrubValues, searchThreads, summarizeThread } from '../extension/run-history.js';
@@ -481,6 +482,67 @@ async function testSensitiveDataMasking() {
       fingerprintOf(base(), sameLengthBefore),
       fingerprintOf(base(), sameLengthAfter),
       'a same-length body text change past the sample must change the fingerprint',
+    );
+    const email = (value) => {
+      const el = makeEl('Email');
+      el.value = value;
+      el.getAttribute = (name) => (name === 'aria-label' ? 'Email' : null);
+      return el;
+    };
+    const emailBefore = base();
+    emailBefore[0] = email(`${'a'.repeat(40)}one`);
+    const emailAfter = base();
+    emailAfter[0] = email(`${'a'.repeat(40)}two`);
+    assert.notStrictEqual(
+      fingerprintOf(emailBefore),
+      fingerprintOf(emailAfter),
+      'an input value change past the label sample must change the fingerprint',
+    );
+  }
+  assert.ok(PAGE_FINGERPRINT_SCRIPT.includes(pageChangeKey.toString()), 'cache fingerprint must use pageChangeKey');
+  assert.ok(PAGE_FINGERPRINT_SCRIPT.includes(controlKey.toString()), 'cache fingerprint must use controlKey');
+  assert.ok(PAGE_FINGERPRINT_SCRIPT.includes(hashText.toString()), 'cache fingerprint must use hashText');
+  {
+    const prefix = '상품 안내 문구입니다. '.repeat(40);
+    const bodyBefore = `${prefix}Total: $12.00`;
+    const bodyAfter = `${prefix}Total: $15.00`;
+    const elements = Array.from({ length: 60 }, (_, i) => ({
+      ref: i + 1,
+      tag: 'button',
+      role: 'button',
+      text: `item ${i}`,
+    }));
+    const snap = (interactiveElements, visibleText) => ({
+      url: 'https://example.com/list',
+      title: 'List',
+      visibleText,
+      interactiveElements,
+    });
+    assert.ok(prefix.length > 180, 'the changed total must sit past the old signature text sample');
+    assert.strictEqual(bodyBefore.length, bodyAfter.length);
+    const before = pageSignature(snap(elements, bodyBefore));
+    assert.strictEqual(pageSignature(snap(elements, bodyBefore)), before, 'an unchanged observation must keep the signature');
+    const changedElement = elements.map((el, i) => (i === 50 ? { ...el, text: 'changed item' } : el));
+    assert.notStrictEqual(
+      pageSignature(snap(changedElement, bodyBefore)),
+      before,
+      'a change past the 40th observed element must change the signature',
+    );
+    assert.notStrictEqual(
+      pageSignature(snap(elements, bodyAfter)),
+      before,
+      'a same-length body change past 180 chars must change the signature',
+    );
+    const inputAt = (value) => elements.map((el, i) => (i === 50
+      ? { ...el, tag: 'input', role: 'textbox', ariaLabel: 'Email', text: 'Email', value }
+      : el));
+    const valueBefore = `${'a'.repeat(24)}ONE`;
+    const valueAfter = `${'a'.repeat(24)}TWO`;
+    assert.strictEqual(valueBefore.slice(0, 24), valueAfter.slice(0, 24));
+    assert.notStrictEqual(
+      pageSignature(snap(inputAt(valueBefore), bodyBefore)),
+      pageSignature(snap(inputAt(valueAfter), bodyBefore)),
+      'an input value change must change the signature',
     );
   }
   assert.strictEqual(isAbsolutePath('C:\\\\Users\\\\me\\\\a.txt'), true);

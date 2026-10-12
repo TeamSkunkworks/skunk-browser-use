@@ -5,8 +5,11 @@
  */
 
 import { isUploadPathAllowed } from './cdp-controller.js';
+import { pageSignature } from './page-fingerprint.js';
 import { clipSnippet } from './page-tools.js';
 import { applyBridgeMetrics, createStepMetric, summarizeRunMetrics } from './run-metrics.js';
+
+export { pageSignature };
 
 const STALL_EXEMPT = new Set([
   'scroll',
@@ -79,13 +82,6 @@ function pageLogs(snapshot) {
     ? snapshot.networkLogs.map((row) => [row.method, row.status, row.url].filter((part) => part !== '' && part != null).join(' ')).join('\n')
     : String(snapshot?.networkText || '');
   return { consoleText, networkText };
-}
-
-export function pageSignature(snapshot) {
-  const els = (snapshot?.interactiveElements || []).slice(0, 40)
-    .map((el) => `${el.ref}:${el.tag}:${String(el.text || '').slice(0, 24)}`)
-    .join('|');
-  return `${snapshot?.url || ''}::${String(snapshot?.visibleText || '').slice(0, 180)}::${els}`;
 }
 
 export function describeRunResult(result) {
