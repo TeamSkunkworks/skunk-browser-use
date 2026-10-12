@@ -1,6 +1,6 @@
 import { BridgeClient } from './bridge-client.js';
 import { CdpController } from './agent/cdp-controller.js';
-import { SchedulerManager, positiveTokenBudget } from './agent/scheduler.js';
+import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from './agent/scheduler.js';
 import { AgentLoop, describeRunResult } from './agent/agent-loop.js';
 import { METRICS_COLUMNS, describeTokenSuffix, formatDuration } from './agent/run-metrics.js';
 import { fillMetricsRows } from './metrics-table.js';
@@ -840,6 +840,8 @@ const ACTION_META = {
   timeout: ['제한 도달', 'clock'],
 };
 
+const TERMINAL_STEP_ACTIONS = new Set(['error', 'timeout', 'stall', 'read_limit', 'budget']);
+
 function describeAction(actionText) {
   const raw = String(actionText || '').trim();
   const [type = '', ...rest] = raw.split(/\s+/);
@@ -962,12 +964,12 @@ function wireTurnControls(turn) {
   const copyBtn = turn.tools.querySelector('.tool-copy');
   copyBtn.onclick = () => copyWithFeedback(copyBtn, turn.answerText || '', 16);
 
-  turn.tools.querySelector('.tool-save').onclick = () => {
+  turn.tools.querySelector('.tool-save').onclick = async () => {
     openSettingsDrawer();
     if (schedPrompt) schedPrompt.value = turn.goal || currentAgentLoop?.goal || '';
     if (schedTitle) schedTitle.value = '완료된 작업: ' + (turn.goal || '').slice(0, 20);
     if (schedCmd) {
-      schedCmd.value = '/task-' + Math.floor(Math.random() * 100);
+      schedCmd.value = await scheduler.suggestTaskCommand();
       schedCmd.focus();
     }
   };
@@ -1185,16 +1187,18 @@ function handleStepLog(entry, turn) {
     return;
   }
 
-  turn.historySteps.push({
-    step: entry.step,
-    action: entry.action,
-    reason: entry.reason,
-    badge: entry.badge,
-    status: entry.status,
-  });
-  turn.step = entry.step || turn.step;
-  turn.stepCount += 1;
-  updateTurnMeta(turn);
+  if (!TERMINAL_STEP_ACTIONS.has(entry.action)) {
+    turn.historySteps.push({
+      step: entry.step,
+      action: entry.action,
+      reason: entry.reason,
+      badge: entry.badge,
+      status: entry.status,
+    });
+    turn.step = entry.step || turn.step;
+    turn.stepCount += 1;
+    updateTurnMeta(turn);
+  }
   turn.actionTimeline.appendChild(buildStepItem(entry));
   scrollChatToBottom();
 }
@@ -1437,19 +1441,27 @@ async function handleCreateShortcut() {
   }
   showFormError('');
 
-  await scheduler.saveShortcut({
-    command: cmd.startsWith('/') ? cmd : '/' + cmd,
-    title: title || cmd,
-    prompt,
-    maxTokens,
-    schedule: {
-      enabled: sType !== 'none',
-      type: sType !== 'none' ? sType : 'daily',
-      time: time || '09:00',
-      dayOfWeek: parseInt(radioValue('schedDayOfWeek') || '1', 10),
-      dayOfMonth: parseInt(schedDayOfMonth.value, 10),
-    },
-  });
+  try {
+    await scheduler.saveShortcut({
+      command: cmd.startsWith('/') ? cmd : '/' + cmd,
+      title: title || cmd,
+      prompt,
+      maxTokens,
+      schedule: {
+        enabled: sType !== 'none',
+        type: sType !== 'none' ? sType : 'daily',
+        time: time || '09:00',
+        dayOfWeek: parseInt(radioValue('schedDayOfWeek') || '1', 10),
+        dayOfMonth: parseInt(schedDayOfMonth.value, 10),
+      },
+    });
+  } catch (error) {
+    if (error instanceof DuplicateShortcutError) {
+      showFormError('같은 단축어가 이미 있습니다. 다른 단축어를 입력하거나 기존 단축키를 먼저 삭제해 주세요.');
+      return;
+    }
+    throw error;
+  }
 
   schedCmd.value = '';
   schedTitle.value = '';

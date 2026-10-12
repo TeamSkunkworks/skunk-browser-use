@@ -1621,7 +1621,7 @@ export class CdpController {
     try {
       const pageFp = await this.evaluate(target, PAGE_FINGERPRINT_SCRIPT);
       const frameFp = [...(this.childSessions?.values() || [])].map((child) => child.url || '').sort().join(',');
-      fingerprint = `${pageFp || ''}||${frameFp}`;
+      fingerprint = pageFp ? `${pageFp}||${frameFp}` : '';
     } catch (_) {
       fingerprint = '';
     }

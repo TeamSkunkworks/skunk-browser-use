@@ -104,57 +104,85 @@ export function pageSignature(snapshot) {
   });
 }
 
+export const PAGE_FRAME_DEPTH_LIMIT = 4;
+export const PAGE_FRAME_LIMIT = 16;
+
 export const PAGE_FINGERPRINT_SCRIPT = `(() => {
   const PAGE_CHANGE_CONTROL_LIMIT = ${PAGE_CHANGE_CONTROL_LIMIT};
   const PAGE_CHANGE_TEXT_SAMPLE = ${PAGE_CHANGE_TEXT_SAMPLE};
   const PAGE_CHANGE_LABEL_LIMIT = ${PAGE_CHANGE_LABEL_LIMIT};
   const PAGE_CHANGE_TEXT_LIMIT = ${PAGE_CHANGE_TEXT_LIMIT};
+  const PAGE_FRAME_DEPTH_LIMIT = ${PAGE_FRAME_DEPTH_LIMIT};
+  const PAGE_FRAME_LIMIT = ${PAGE_FRAME_LIMIT};
   const hashText = ${hashText.toString()};
   const controlKey = ${controlKey.toString()};
   const pageChangeKey = ${pageChangeKey.toString()};
-  const href = String(location.href || '');
-  const title = String(document.title || '');
-  const scroller = document.scrollingElement;
-  const top = scroller ? Math.round(scroller.scrollTop) : 0;
-  let sample = '';
-  let steps = 0;
-  if (document.body && document.createTreeWalker) {
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-    let node = walker.nextNode();
-    while (node && sample.length < PAGE_CHANGE_TEXT_SAMPLE && steps < 40) {
-      sample += node.nodeValue || '';
-      steps += 1;
-      node = walker.nextNode();
+  let framesLeft = PAGE_FRAME_LIMIT;
+  let unreadableFrame = false;
+  function documentKey(doc, href, depth) {
+    const scroller = doc.scrollingElement;
+    let sample = '';
+    let steps = 0;
+    if (doc.body && doc.createTreeWalker) {
+      const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+      let node = walker.nextNode();
+      while (node && sample.length < PAGE_CHANGE_TEXT_SAMPLE && steps < 40) {
+        sample += node.nodeValue || '';
+        steps += 1;
+        node = walker.nextNode();
+      }
     }
-  }
-  const controls = [];
-  const nodes = document.querySelectorAll('button,a,input,textarea,select,summary,[role],[tabindex],[onclick],[contenteditable],[data-agy-ref]');
-  for (const el of nodes) {
-    if (controls.length >= PAGE_CHANGE_CONTROL_LIMIT) break;
-    const r = el.getBoundingClientRect();
-    const shown = r.width >= 1 && r.height >= 1;
-    controls.push({
-      tag: String(el.tagName || '').toLowerCase(),
-      role: el.getAttribute('role') || '',
-      href: el.getAttribute('href') || '',
-      expanded: el.getAttribute('aria-expanded') || '',
-      disabled: Boolean(el.disabled),
-      checked: Boolean(el.checked),
-      shown,
-      top: r.top,
-      left: r.left,
-      label: String(el.getAttribute('aria-label') || el.value || el.innerText || el.textContent || ''),
-      text: String(el.innerText || el.textContent || ''),
-      value: el.value == null ? '' : String(el.value),
+    const controls = [];
+    const nodes = doc.querySelectorAll('button,a,input,textarea,select,summary,[role],[tabindex],[onclick],[contenteditable],[data-agy-ref]');
+    for (const el of nodes) {
+      if (controls.length >= PAGE_CHANGE_CONTROL_LIMIT) break;
+      const r = el.getBoundingClientRect();
+      const shown = r.width >= 1 && r.height >= 1;
+      controls.push({
+        tag: String(el.tagName || '').toLowerCase(),
+        role: el.getAttribute('role') || '',
+        href: el.getAttribute('href') || '',
+        expanded: el.getAttribute('aria-expanded') || '',
+        disabled: Boolean(el.disabled),
+        checked: Boolean(el.checked),
+        shown,
+        top: r.top,
+        left: r.left,
+        label: String(el.getAttribute('aria-label') || el.value || el.innerText || el.textContent || ''),
+        text: String(el.innerText || el.textContent || ''),
+        value: el.value == null ? '' : String(el.value),
+      });
+    }
+    const key = pageChangeKey({
+      url: href,
+      title: String(doc.title || ''),
+      scrollTop: scroller ? Math.round(scroller.scrollTop) : 0,
+      textSample: sample,
+      controls,
+      bodyText: doc.body ? String(doc.body.textContent || '') : '',
     });
+    const frameKeys = [];
+    for (const frame of doc.querySelectorAll('iframe')) {
+      if (String(frame.tagName || '').toUpperCase() !== 'IFRAME') continue;
+      const r = frame.getBoundingClientRect();
+      const shown = r.width >= 1 && r.height >= 1;
+      let inner = null;
+      if (framesLeft > 0 && depth < PAGE_FRAME_DEPTH_LIMIT) {
+        try {
+          inner = frame.contentDocument;
+        } catch (e) {
+          inner = null;
+        }
+      }
+      if (!inner) {
+        if (shown) unreadableFrame = true;
+        continue;
+      }
+      framesLeft -= 1;
+      frameKeys.push(\`[\${shown ? 1 : 0},\${Math.round(r.top)},\${Math.round(r.left)}]\${documentKey(inner, String(inner.URL || ''), depth + 1)}\`);
+    }
+    return frameKeys.length ? \`\${key}{\${frameKeys.join('}{')}}\` : key;
   }
-  const bodyText = document.body ? String(document.body.textContent || '') : '';
-  return pageChangeKey({
-    url: href,
-    title,
-    scrollTop: top,
-    textSample: sample,
-    controls,
-    bodyText,
-  });
+  const key = documentKey(document, String(location.href || ''), 0);
+  return unreadableFrame ? '' : key;
 })()`;
