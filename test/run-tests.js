@@ -8,7 +8,7 @@ import { format as formatLog, parseEnv } from 'util';
 import WebSocket from 'ws';
 
 import http from 'http';
-import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory } from '../bridge/server.js';
+import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession } from '../bridge/server.js';
 import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, cachedAvailableModels, extractAndValidateAction, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
 import { buildFocusAndSelectScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
@@ -25,7 +25,7 @@ import { BridgeClient } from '../extension/bridge-client.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/submit-gate.js';
 import { slashQuery } from '../extension/slash-query.js';
 import { headerTabId } from '../extension/header-tab.js';
-import { AgySession, shouldReanchor, REANCHOR_TURN_LIMIT, formatRawResponse, logRejected } from '../bridge/agy-session.js';
+import { AgySession, shouldReanchor, REANCHOR_TURN_LIMIT, RESULT_SILENCE_LIMIT_MS, formatRawResponse, logRejected } from '../bridge/agy-session.js';
 import { isDevMode, printableText, devLogFilePath, resetDevLog } from '../bridge/dev-log.js';
 import { createScheduledDispatcher, createScheduledRunner } from '../extension/scheduled-runner.js';
 import { createStatusVerifier } from '../extension/status-verifier.js';
@@ -5161,6 +5161,156 @@ async function testAbortedTurnWaiterDiscarded() {
   console.log('✓ Aborted turn cleans up waiter and discards late result cleanly.');
 }
 
+function trackSettlement(promise) {
+  const state = { status: 'pending' };
+  promise.then(
+    (value) => { state.status = 'resolved'; state.value = value; },
+    (error) => { state.status = 'rejected'; state.error = error; },
+  );
+  return state;
+}
+
+async function testAgySessionSilenceLimitRestartsOnStreamEvents() {
+  console.log('\n[TEST] agy silence limit restarts on every stream event and fails once when output stops...');
+  const { mock } = await import('node:test');
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+  assert.strictEqual(RESULT_SILENCE_LIMIT_MS, 240000);
+  assert.strictEqual(new AgySession({ goal: 'limit' }).silenceLimitMs, RESULT_SILENCE_LIMIT_MS);
+  assert.ok(new BridgeClient().queryTimeoutMs > RESULT_SILENCE_LIMIT_MS, 'The panel waits longer than the bridge silence limit');
+
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const session = new AgySession({ goal: 'slow' });
+    const limit = session.silenceLimitMs;
+    const emit = (event) => session.onData(JSON.stringify(event) + '\n');
+    const waiting = trackSettlement(session.waitForResult());
+
+    mock.timers.tick(limit - 1);
+    await flush();
+    assert.strictEqual(waiting.status, 'pending', 'A live agy is not cut off before the silence limit');
+
+    emit(streamStep('agent_response', { text_delta: '{"action":' }));
+    mock.timers.tick(limit - 1);
+    await flush();
+    assert.strictEqual(waiting.status, 'pending', 'A stream event restarts the silence count');
+
+    emit({ event: 'init', init: { model: 'm' } });
+    mock.timers.tick(limit - 1);
+    await flush();
+    assert.strictEqual(waiting.status, 'pending', 'Each event restarts it, not just the first');
+
+    emit({ event: 'result', result: { status: 'SUCCESS', structured_output: { action: 'done' } } });
+    await flush();
+    assert.strictEqual(waiting.status, 'resolved');
+    assert.strictEqual(waiting.value.event, 'result');
+    assert.strictEqual(session.waiters.length, 0);
+    assert.strictEqual(session.discardedResults, 0);
+
+    const silent = new AgySession({ goal: 'silent' });
+    const silentWaiting = trackSettlement(silent.waitForResult());
+    mock.timers.tick(limit - 1);
+    await flush();
+    assert.strictEqual(silentWaiting.status, 'pending');
+    mock.timers.tick(1);
+    await flush();
+    assert.strictEqual(silentWaiting.status, 'rejected', 'A silent agy times out once the limit passes');
+    assert.strictEqual(silentWaiting.error.message, 'agy session timed out');
+    assert.ok(!/session ended/i.test(silentWaiting.error.message), 'A silence timeout is not reported as an exited session');
+    assert.strictEqual(silent.waiters.length, 0);
+    assert.strictEqual(silent.discardedResults, 1, 'A late result for the abandoned wait is discarded');
+  } finally {
+    mock.timers.reset();
+  }
+  console.log('✓ A live agy keeps its wait while it streams, and a silent one times out once after the limit.');
+}
+
+async function testSilentAgySessionIsNotRestarted() {
+  console.log('\n[TEST] A live but silent agy fails once without resending the prompt; an exited agy is still restarted...');
+  const { mock } = await import('node:test');
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const resultLine = (output) => JSON.stringify({ event: 'result', result: { status: 'SUCCESS', structured_output: output } }) + '\n';
+  const msg = { runId: 'run-silent', step: 1, goal: 'post each one as a GitHub issue', url: 'https://example.com/', title: 'Recommended issues', snapshotText: 'issue list' };
+
+  let created = [];
+  const useSessions = (onWrite) => {
+    created = [];
+    setSessionFactory((query, opts) => {
+      const session = new AgySession({ goal: query.goal, runId: query.runId, revived: Boolean(opts?.revived) });
+      const entry = { session, written: [] };
+      session.start = async () => {};
+      session.proc = {
+        stdin: {
+          write(line, cb) {
+            entry.written.push(JSON.parse(line).message.content);
+            cb();
+            onWrite?.(entry, created.length);
+          },
+          end() {},
+        },
+        kill() {},
+      };
+      created.push(entry);
+      return session;
+    });
+  };
+
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    useSessions();
+    const silentWs = {};
+    const silent = trackSettlement(askSession(silentWs, msg));
+    await flush();
+    mock.timers.tick(RESULT_SILENCE_LIMIT_MS);
+    await flush();
+    assert.strictEqual(silent.status, 'rejected', 'A silence timeout ends the query without waiting on another session');
+    assert.strictEqual(silent.error.message, 'agy session timed out');
+    assert.strictEqual(created.length, 1, 'A silent session is not replaced by a new one');
+    assert.strictEqual(created[0].written.length, 1, 'The prompt is sent once');
+    assert.strictEqual(sessions.has(silentWs), false, 'The failed session is closed');
+    assert.strictEqual(created[0].session.proc, null, 'The silent process is killed after the failure');
+
+    useSessions();
+    const slowWs = {};
+    const slow = trackSettlement(askSession(slowWs, msg));
+    await flush();
+    for (let i = 0; i < 3; i++) {
+      mock.timers.tick(RESULT_SILENCE_LIMIT_MS - 1);
+      created[0].session.onData(JSON.stringify(streamStep('agent_response', { text_delta: 'partial' })) + '\n');
+    }
+    created[0].session.onData(resultLine({ action: 'done', message: 'ok' }));
+    await flush();
+    assert.strictEqual(slow.status, 'resolved', 'A generation that keeps streaming outlives several silence limits');
+    assert.strictEqual(slow.value.action.action, 'done');
+    assert.strictEqual(created.length, 1, 'A generation that keeps streaming is never restarted');
+    assert.strictEqual(created[0].written.length, 1);
+    await closeSession(slowWs);
+
+    useSessions((entry, count) => {
+      setImmediate(() => {
+        if (count === 1) {
+          entry.session.dead = true;
+          entry.session.proc = null;
+          entry.session.rejectWaiters(new Error(entry.session.endedMessage()));
+        } else {
+          entry.session.onData(resultLine({ action: 'done', message: 'ok' }));
+        }
+      });
+    });
+    const exitedWs = {};
+    const exited = await captureConsoleLog(() => askSession(exitedWs, msg));
+    assert.strictEqual(exited.value.action.action, 'done');
+    assert.strictEqual(created.length, 2, 'An exited agy gets a fresh session');
+    assert.ok(created[1].written[0].includes('The previous session ended. Continue the same goal.'));
+    assert.ok(exited.lines.some((line) => line === '[Bridge] Reviving agy session (1/2): agy session ended'));
+    await closeSession(exitedWs);
+  } finally {
+    mock.timers.reset();
+    resetSessionFactory();
+  }
+  console.log('✓ Silence fails once with a single prompt, streaming keeps the session, and an exit still revives.');
+}
+
 function testShouldReanchorUnit() {
   console.log('\n[TEST] shouldReanchor re-anchors on URL change or turn limit...');
   assert.strictEqual(REANCHOR_TURN_LIMIT, 5);
@@ -6076,7 +6226,7 @@ async function testBridgeQueryFailureAndReviveLogging() {
       proc: { stdin: { end() {} }, kill() {} },
       async start() {},
       async ask() {
-        if (attempt === 1) throw new Error('agy session timed out');
+        if (attempt === 1) throw new Error('agy session ended');
         if (attempt === 2) throw new Error('agy session ended: socket hung up');
         return { action: { action: 'done' }, attempt: 1, timings: { modelMs: 10 } };
       },
@@ -6087,29 +6237,55 @@ async function testBridgeQueryFailureAndReviveLogging() {
   const reviveCaptured = await captureConsoleLog(() => query('q-revive-1', 3));
   assert.strictEqual(reviveCaptured.value.success, true);
   assert.strictEqual(reviveCaptured.value.action?.action, 'done');
-  assert.ok(reviveCaptured.lines.some((l) => l === '[Bridge] Reviving agy session (1/2): agy session timed out'), 'Revive attempt 1 logged with reason');
+  assert.ok(reviveCaptured.lines.some((l) => l === '[Bridge] Reviving agy session (1/2): agy session ended'), 'Revive attempt 1 logged with reason');
   assert.ok(reviveCaptured.lines.some((l) => l === '[Bridge] Reviving agy session (2/2): agy session ended: socket hung up'), 'Revive attempt 2 logged with reason');
   assert.ok(reviveCaptured.lines.some((l) => l.startsWith('[Bridge] Step 3:')), 'Succeeded step summary logged after revive');
 
-  setSessionFactory((msg) => ({
-    runId: msg.runId,
-    proc: { stdin: { end() {} }, kill() {} },
-    async start() {},
-    async ask() {
-      throw new Error('agy session timed out');
-    },
-    async close() { this.proc = null; },
-  }));
+  let endedSessions = 0;
+  setSessionFactory((msg) => {
+    endedSessions += 1;
+    return {
+      runId: msg.runId,
+      proc: { stdin: { end() {} }, kill() {} },
+      async start() {},
+      async ask() {
+        throw new Error('agy session ended');
+      },
+      async close() { this.proc = null; },
+    };
+  });
 
   const maxReviveCaptured = await captureConsoleLog(() => query('q-revive-max', 4));
   assert.strictEqual(maxReviveCaptured.value.success, false);
-  assert.strictEqual(maxReviveCaptured.value.error, 'agy session timed out');
-  assert.ok(maxReviveCaptured.lines.some((l) => l === '[Bridge] Reviving agy session (1/2): agy session timed out'));
-  assert.ok(maxReviveCaptured.lines.some((l) => l === '[Bridge] Reviving agy session (2/2): agy session timed out'));
+  assert.strictEqual(maxReviveCaptured.value.error, 'agy session ended');
+  assert.strictEqual(endedSessions, 3, 'An exited agy is retried in two fresh sessions');
+  assert.ok(maxReviveCaptured.lines.some((l) => l === '[Bridge] Reviving agy session (1/2): agy session ended'));
+  assert.ok(maxReviveCaptured.lines.some((l) => l === '[Bridge] Reviving agy session (2/2): agy session ended'));
   assert.ok(!maxReviveCaptured.lines.some((l) => l.includes('(3/2)')), 'Does not exceed 2 revive attempts');
   const maxFailLine = maxReviveCaptured.lines.find((l) => l.includes('Step 4 failed'));
   assert.ok(maxFailLine);
   assert.strictEqual(maxFailLine, `[Bridge] Step 4 failed: ${maxReviveCaptured.value.error}`);
+
+  let silentSessions = 0;
+  setSessionFactory((msg) => {
+    silentSessions += 1;
+    return {
+      runId: msg.runId,
+      proc: { stdin: { end() {} }, kill() {} },
+      async start() {},
+      async ask() {
+        throw new Error('agy session timed out');
+      },
+      async close() { this.proc = null; },
+    };
+  });
+
+  const silentCaptured = await captureConsoleLog(() => query('q-silent', 5));
+  assert.strictEqual(silentCaptured.value.success, false);
+  assert.strictEqual(silentCaptured.value.error, 'agy session timed out');
+  assert.strictEqual(silentSessions, 1, 'A silent agy is not restarted with the same prompt');
+  assert.ok(!silentCaptured.lines.some((l) => l.includes('Reviving')), 'A silence timeout logs no revive');
+  assert.ok(silentCaptured.lines.some((l) => l === '[Bridge] Step 5 failed: agy session timed out'));
 
   resetSessionFactory();
   ws.close();
@@ -8607,6 +8783,8 @@ async function runAll() {
   await testOldLoopDoesNotDetachNewSession();
   await testStopAbortsInFlightWait();
   await testAbortedTurnWaiterDiscarded();
+  await testAgySessionSilenceLimitRestartsOnStreamEvents();
+  await testSilentAgySessionIsNotRestarted();
   testShouldReanchorUnit();
   await testAgySessionReanchoredPromptContent();
   await testValidationRetrySendsOnlyError();
