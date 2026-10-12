@@ -6,6 +6,8 @@
  * - Open shadow roots and same-origin iframes
  */
 
+import { clipText } from './page-tools.js';
+
 export function maskSensitiveText(text) {
   if (typeof text !== 'string' || !text) return '';
   if (/^\(filled, \d+ chars\)$/.test(text)) return text;
@@ -22,12 +24,12 @@ export function sensitiveFieldFlags({ type = '', autocomplete = '', name = '', i
 export function formatObservationLine(item) {
   const ref = item?.ref ? `[${item.ref}] ` : '';
   const role = item?.role || item?.tag || 'element';
-  const name = String(item?.ariaLabel || item?.placeholder || item?.text || item?.name || '').replace(/\s+/g, ' ').slice(0, 80);
+  const name = clipText(String(item?.ariaLabel || item?.placeholder || item?.text || item?.name || '').replace(/\s+/g, ' '), 80);
   const parts = [`${ref}${role} "${name}"`];
   const rawValue = item?.value;
   const isSensitive = item?.flags?.isPassword || item?.flags?.isPayment || item?.type === 'password';
   if (rawValue && rawValue !== name) {
-    const shown = isSensitive ? maskSensitiveText(String(rawValue)) : String(rawValue).slice(0, 80);
+    const shown = isSensitive ? maskSensitiveText(String(rawValue)) : clipText(String(rawValue), 80);
     if (shown) parts.push(`value="${shown}"`);
   }
   if (item?.type === 'file') parts.push('file-input');
