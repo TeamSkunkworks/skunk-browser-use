@@ -7,6 +7,7 @@ import { fillMetricsRows } from './metrics-table.js';
 import { HISTORY_SETTING_KEYS, RunHistoryStore, normalizeHistorySettings } from './run-history.js';
 import { createHistoryView } from './history-view.js';
 import { encodeGif } from './agent/gif-encoder.js';
+import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, rasterizeGifFrames } from './agent/gif-frames.js';
 import { assignGifObjectUrl, revokeGifUrlsUnder } from './gif-object-url.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from './submit-gate.js';
 import { slashQuery } from './slash-query.js';
@@ -1089,19 +1090,10 @@ function updateRunView(view, turn) {
   if (!turn || !view) return;
   if (view.consoleText && turn.consolePre) turn.consolePre.textContent = view.consoleText;
   if (view.networkText && turn.networkPre) turn.networkPre.textContent = view.networkText;
-  if (view.screenshot && turn.gifFrames.length < 30) {
+  if (view.screenshot && turn.gifFrames.length < GIF_MAX_FRAMES) {
     const last = turn.gifFrames[turn.gifFrames.length - 1];
     if (last !== view.screenshot) turn.gifFrames.push(view.screenshot);
   }
-}
-
-function loadDataImage(src) {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('frame'));
-    img.src = src;
-  });
 }
 
 async function finishRunGif(turn) {
@@ -1112,29 +1104,13 @@ async function finishRunGif(turn) {
   }
   turn.gifFrames = [];
   try {
-    const maxW = 320;
-    const images = await Promise.all(
-      frames.map((b64) => loadDataImage(`data:image/jpeg;base64,${b64}`))
-    );
-    if (!images.length) return;
-    const firstImg = images[0];
-    const scale = Math.min(1, maxW / Math.max(1, firstImg.width));
-    const width = Math.max(1, Math.round(firstImg.width * scale));
-    const height = Math.max(1, Math.round(firstImg.height * scale));
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    const encoded = [];
-    for (const img of images) {
-      ctx.drawImage(img, 0, 0, width, height);
-      encoded.push({ width, height, rgba: ctx.getImageData(0, 0, width, height).data, delayCs: 40 });
-    }
-    const bytes = encodeGif(encoded, { delayCs: 40 });
+    const encoded = await rasterizeGifFrames(frames);
+    if (!encoded.length) return;
+    const bytes = encodeGif(encoded, { delayCs: GIF_FRAME_DELAY_CS });
     const blob = new Blob([bytes], { type: 'image/gif' });
     assignGifObjectUrl(turn.gifImg, blob);
     turn.gifBlob = blob;
-    turn.recordingMeta.textContent = `GIF · ${images.length} FRAMES`;
+    turn.recordingMeta.textContent = `GIF · ${encoded.length} FRAMES`;
     turn.recording.classList.remove('hidden');
     turn.tools.classList.remove('hidden');
     turn.tools.querySelector('.tool-recording').classList.remove('hidden');

@@ -12,6 +12,7 @@ import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID,
 import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, extractAndValidateAction, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy } from '../bridge/agy-client.js';
 import { buildFocusAndSelectScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
+import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
 import { maskSensitiveText, getSnapshotScript, formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
 import { clampInt, sliceRead, textDigest, formatSearchDetail, formatToolsDetail } from '../extension/agent/page-tools.js';
@@ -1921,44 +1922,152 @@ function gifFramePixels(bytes, width, height, frameIndex) {
   throw new Error('gif frame missing');
 }
 
-async function testConcurrentGifFrameLoading() {
-  console.log('\n[TEST] Concurrent GIF frame loading performance benchmark...');
-  const frameCount = 30;
-  const frames = Array.from({ length: frameCount }, (_, i) => `frame_${i}`);
-  const simulatedDelayMs = 5;
+function jpegBase64(width, height, marker = 0xc0) {
+  return Buffer.from([
+    0xff, 0xd8,
+    0xff, 0xe0, 0x00, 0x10,
+    0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
+    0xff, marker, 0x00, 0x0b, 0x08,
+    (height >> 8) & 255, height & 255,
+    (width >> 8) & 255, width & 255,
+    0x01, 0x01, 0x11, 0x00,
+    0xff, 0xd9,
+  ]).toString('base64');
+}
 
-  const mockLoadDataImage = (src) =>
-    new Promise((resolve) => {
-      setTimeout(() => {
-        resolve({ width: 640, height: 480, src });
-      }, simulatedDelayMs);
-    });
+function fakeGifCanvas(width, height) {
+  const pixels = new Uint8ClampedArray(width * height * 4);
+  return {
+    width,
+    height,
+    getContext() {
+      return {
+        drawImage(bitmap) {
+          for (let p = 0; p < pixels.length; p += 4) {
+            pixels[p] = bitmap.r || 0;
+            pixels[p + 1] = bitmap.g || 0;
+            pixels[p + 2] = bitmap.b || 0;
+            pixels[p + 3] = 255;
+          }
+        },
+        getImageData(_x, _y, w, h) {
+          return { data: pixels.slice(0, w * h * 4) };
+        },
+      };
+    },
+  };
+}
 
-  const startSeq = Date.now();
-  const seqImages = [];
-  for (const b64 of frames) {
-    const img = await mockLoadDataImage(`data:image/jpeg;base64,${b64}`);
-    seqImages.push(img);
-  }
-  const seqDuration = Date.now() - startSeq;
+async function testGifFramesDecodeOneAtATime() {
+  console.log('\n[TEST] GIF frames decode one at a time within 320px...');
+  assert.strictEqual(GIF_MAX_FRAMES, 30);
+  assert.strictEqual(GIF_MAX_WIDTH, 320);
+  assert.strictEqual(GIF_FRAME_DELAY_CS, 40);
+  assert.deepStrictEqual(gifFrameSize(1920, 1080), { width: 320, height: 180 });
+  assert.deepStrictEqual(gifFrameSize(1080, 1920), { width: 320, height: 569 });
+  assert.deepStrictEqual(gifFrameSize(200, 100), { width: 200, height: 100 });
+  assert.deepStrictEqual(gifFrameSize(1000, 333), { width: 320, height: 107 });
+  assert.deepStrictEqual(gifBitmapOptions({ width: 320, height: 180 }), {
+    resizeWidth: 320,
+    resizeHeight: 180,
+    resizeQuality: 'low',
+  });
+  assert.strictEqual(gifBitmapOptions(null), undefined);
 
-  const startPar = Date.now();
-  const parImages = await Promise.all(
-    frames.map((b64) => mockLoadDataImage(`data:image/jpeg;base64,${b64}`))
-  );
-  const parDuration = Date.now() - startPar;
+  const baseline = Buffer.from(jpegBase64(1920, 1080), 'base64');
+  assert.deepStrictEqual(jpegPixelSize(baseline), { width: 1920, height: 1080 });
+  assert.deepStrictEqual(jpegPixelSize(Buffer.from(jpegBase64(64, 48, 0xc2), 'base64')), { width: 64, height: 48 });
+  assert.strictEqual(jpegPixelSize(Buffer.from('not-a-jpeg')), null);
+  assert.deepStrictEqual(jpegFrameSize(jpegBase64(1920, 1080)), { width: 320, height: 180 });
+  assert.strictEqual(jpegFrameSize('@@@'), null);
 
-  assert.strictEqual(parImages.length, frameCount);
-  assert.deepStrictEqual(
-    parImages.map((img) => img.src),
-    seqImages.map((img) => img.src)
-  );
-  assert.ok(
-    parDuration < seqDuration,
-    `Parallel loading (${parDuration}ms) must be faster than sequential loading (${seqDuration}ms)`
-  );
+  const frameCount = GIF_MAX_FRAMES;
+  const frames = Array.from({ length: frameCount }, () => jpegBase64(1920, 1080));
+  let live = 0;
+  let maxLive = 0;
+  const seenSizes = [];
+  let canvasCount = 0;
+  const encoded = await rasterizeGifFrames(frames, {
+    decodeFrame: async (_b64, size) => {
+      assert.strictEqual(live, 0, 'the previous bitmap must be released before the next decode');
+      live += 1;
+      maxLive = Math.max(maxLive, live);
+      seenSizes.push(size);
+      await Promise.resolve();
+      const n = seenSizes.length;
+      return {
+        width: size?.width || 1920,
+        height: size?.height || 1080,
+        r: n,
+        g: 0,
+        b: 0,
+        close() { live -= 1; },
+      };
+    },
+    createCanvas(width, height) {
+      canvasCount += 1;
+      return fakeGifCanvas(width, height);
+    },
+  });
 
-  console.log(`✓ Concurrent GIF frame loading verified: Parallel (${parDuration}ms) vs Sequential (${seqDuration}ms).`);
+  assert.strictEqual(maxLive, 1);
+  assert.strictEqual(live, 0);
+  assert.strictEqual(canvasCount, 1);
+  assert.strictEqual(encoded.length, frameCount);
+  assert.strictEqual(encoded[0].width, 320);
+  assert.strictEqual(encoded[0].height, 180);
+  assert.strictEqual(encoded[0].delayCs, GIF_FRAME_DELAY_CS);
+  assert.strictEqual(encoded[0].rgba.length, 320 * 180 * 4);
+  assert.strictEqual(encoded[0].rgba[0], 1);
+  assert.strictEqual(encoded[frameCount - 1].rgba[0], frameCount);
+  assert.ok(frames.every((frame) => frame === ''));
+  assert.deepStrictEqual(seenSizes[0], { width: 320, height: 180 });
+  assert.ok(seenSizes.every((size) => size.width === 320 && size.height === 180));
+
+  const fullResBytes = frameCount * 1920 * 1080 * 4;
+  const liveBitmapBytes = 320 * 180 * 4;
+  assert.ok(liveBitmapBytes * frameCount < fullResBytes);
+
+  const odd = await rasterizeGifFrames(['aaaa'], {
+    decodeFrame: async (_b64, size) => {
+      assert.strictEqual(size, null);
+      return { width: 640, height: 480, r: 4, g: 5, b: 6, close() {} };
+    },
+    createCanvas: fakeGifCanvas,
+  });
+  assert.strictEqual(odd[0].width, 320);
+  assert.strictEqual(odd[0].height, 240);
+  assert.strictEqual(odd[0].rgba[1], 5);
+
+  let closed = 0;
+  let calls = 0;
+  const failing = [jpegBase64(10, 10), jpegBase64(10, 10)];
+  await assert.rejects(() => rasterizeGifFrames(failing, {
+    decodeFrame: async (_b64, size) => {
+      calls += 1;
+      if (calls === 2) throw new Error('frame');
+      return {
+        width: size.width,
+        height: size.height,
+        r: 1,
+        g: 2,
+        b: 3,
+        close() { closed += 1; },
+      };
+    },
+    createCanvas: fakeGifCanvas,
+  }), /frame/);
+  assert.strictEqual(calls, 2);
+  assert.strictEqual(closed, 1);
+  assert.deepStrictEqual(await rasterizeGifFrames([]), []);
+  assert.deepStrictEqual(await rasterizeGifFrames(null), []);
+
+  const sidepanel = fs.readFileSync(path.join(__dirname, '..', 'extension', 'sidepanel.js'), 'utf8');
+  assert.match(sidepanel, /rasterizeGifFrames\(frames\)/);
+  assert.match(sidepanel, /GIF_MAX_FRAMES/);
+  assert.doesNotMatch(sidepanel, /Promise\.all\(\s*frames\.map/);
+
+  console.log(`✓ GIF frames stay sequential. Live bitmap ${liveBitmapBytes} bytes vs old peak ${fullResBytes} bytes.`);
 }
 
 function testGifRecording() {
@@ -8229,7 +8338,7 @@ async function runAll() {
 
   testExtractWsToken();
   testIsAllowedExtensionOrigin();
-  await testConcurrentGifFrameLoading();
+  await testGifFramesDecodeOneAtATime();
   await testLastActionResultObservation();
   await testAgentLoopLastResultLifecycle();
   await testBridgeInitOrderConcurrentStatusCheckDoesNotTimeout();
