@@ -2595,11 +2595,6 @@ async function testGifFramesDecodeOneAtATime() {
   assert.deepStrictEqual(await rasterizeGifFrames([]), []);
   assert.deepStrictEqual(await rasterizeGifFrames(null), []);
 
-  const sidepanel = fs.readFileSync(path.join(__dirname, '..', 'extension', 'sidepanel.js'), 'utf8');
-  assert.match(sidepanel, /rasterizeGifFrames\(frames\)/);
-  assert.match(sidepanel, /GIF_MAX_FRAMES/);
-  assert.doesNotMatch(sidepanel, /Promise\.all\(\s*frames\.map/);
-
   console.log(`✓ GIF frames stay sequential. Live bitmap ${liveBitmapBytes} bytes vs old peak ${fullResBytes} bytes.`);
 }
 

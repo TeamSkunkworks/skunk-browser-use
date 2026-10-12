@@ -1251,6 +1251,9 @@ function renderInThreadError(errorMessage, turn, options = {}) {
     </div>
   `;
 
+  turn.cardsContainer.appendChild(row);
+  scrollChatToBottom();
+
   if (promptContinue) {
     const continueBtn = row.querySelector('.btn-continue-turn');
     if (continueBtn) {
