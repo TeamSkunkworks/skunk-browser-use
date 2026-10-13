@@ -1,6 +1,6 @@
 import { spawnSync } from 'child_process';
 import { StringDecoder } from 'string_decoder';
-import { AgySession } from '../bridge/agy-session.js';
+import { AgySession, retryPendingCleanup } from '../bridge/agy-session.js';
 import { findAgyPath } from '../bridge/agy-client.js';
 
 const MIB = 1024 * 1024;
@@ -101,6 +101,8 @@ async function measure(options) {
     console.log(JSON.stringify(report, null, 2));
   } finally {
     await session.close();
+    await sleep(1000);
+    retryPendingCleanup();
   }
 }
 
