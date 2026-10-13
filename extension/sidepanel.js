@@ -17,6 +17,7 @@ import { icon } from './ui-icons.js';
 import { createStatusVerifier } from './status-verifier.js';
 import { renderMarkdown } from './markdown.js';
 import { baseModelId, baseModelIds, nearestEffort, supportedEfforts } from './model-options.js';
+import { DEFAULT_EXEC_SCOPE, EXEC_SCOPE_CONFIRMS, isWiderScope, normalizeExecScope } from './agent/exec-scope.js';
 
 const globalStatusDot = document.getElementById('globalStatusDot');
 const btnNewChat = document.getElementById('btnNewChat');
@@ -49,6 +50,8 @@ const contextIcon = document.getElementById('contextIcon');
 const contextHost = document.getElementById('contextHost');
 const composerModelSelect = document.getElementById('composerModelSelect');
 const composerEffortSelect = document.getElementById('composerEffortSelect');
+const composerScopeSelect = document.getElementById('composerScopeSelect');
+const composerScopeChip = document.getElementById('composerScopeChip');
 const btnSend = document.getElementById('btnSend');
 const btnStop = document.getElementById('btnStop');
 const PROMPT_PLACEHOLDER = promptInput.placeholder;
@@ -156,6 +159,14 @@ function renderEffortOptions() {
 
 function selectedEffort() {
   return composerEffortSelect?.value || 'low';
+}
+
+let execScope = DEFAULT_EXEC_SCOPE;
+
+function renderExecScope() {
+  if (!composerScopeSelect) return;
+  composerScopeSelect.value = execScope;
+  composerScopeChip?.classList.toggle('is-elevated', execScope !== DEFAULT_EXEC_SCOPE);
 }
 
 function radioValue(name) {
@@ -313,6 +324,7 @@ async function init() {
     'interactiveMaxSteps',
     'interactiveMaxMinutes',
     'interactiveMaxTokens',
+    'execScope',
   ]);
   const port = Number(stored.bridgePort) || 8765;
   bridgeClient.setPort(port);
@@ -326,6 +338,8 @@ async function init() {
   }
   preferredEffort = nearestEffort([], stored.preferredEffort);
   renderEffortOptions();
+  execScope = normalizeExecScope(stored.execScope);
+  renderExecScope();
   if (drawerVisionToggle) {
     drawerVisionToggle.checked = stored.visionEnabled !== false;
   }
@@ -653,6 +667,7 @@ function setRunningUI(running) {
   btnNewChat.disabled = running;
   if (composerModelSelect) composerModelSelect.disabled = running;
   if (composerEffortSelect) composerEffortSelect.disabled = running;
+  if (composerScopeSelect) composerScopeSelect.disabled = running;
   tabContextPill.classList.toggle('is-live', running);
   promptInput.placeholder = running ? '끝나면 이어서 시킬 수 있어요' : PROMPT_PLACEHOLDER;
 }
@@ -726,6 +741,7 @@ async function executeAgentTurn(goal, turn, options) {
       bridgeClient,
       model: selectedModel(),
       effort: selectedEffort(),
+      scope: isScheduled ? DEFAULT_EXEC_SCOPE : execScope,
       vision: drawerVisionToggle ? drawerVisionToggle.checked : true,
       threadContext: priorTurns,
       isScheduled,
@@ -1525,6 +1541,17 @@ async function handleEffortChange(e) {
   await chrome.storage.local.set({ preferredEffort });
 }
 
+async function handleScopeChange(e) {
+  const next = normalizeExecScope(e.target.value);
+  if (isWiderScope(next, execScope) && !globalThis.confirm(EXEC_SCOPE_CONFIRMS[next])) {
+    renderExecScope();
+    return;
+  }
+  execScope = next;
+  renderExecScope();
+  await chrome.storage.local.set({ execScope });
+}
+
 function setupPromptListeners() {
   promptInput.addEventListener('input', handlePromptInput);
   promptInput.addEventListener('keydown', handlePromptKeydown);
@@ -1538,6 +1565,7 @@ function setupPromptListeners() {
 
   if (composerModelSelect) composerModelSelect.onchange = handleModelChange;
   if (composerEffortSelect) composerEffortSelect.onchange = handleEffortChange;
+  if (composerScopeSelect) composerScopeSelect.onchange = handleScopeChange;
 
   document.querySelectorAll('.suggestion').forEach((chip) => {
     chip.onclick = () => {

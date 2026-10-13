@@ -7,6 +7,8 @@ import { fileURLToPath } from 'url';
 import { getAgyStatus } from './agy-client.js';
 import { AgySession, cleanupStaleDirs, shouldReanchor, REANCHOR_TURN_LIMIT } from './agy-session.js';
 import { isDevMode, devLog } from './dev-log.js';
+import { runLocalAction } from './local-actions.js';
+import { normalizeExecScope } from '../extension/agent/exec-scope.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -253,30 +255,25 @@ export function installBridgeShutdown() {
 
 installBridgeShutdown();
 
-let sessionFactory = (msg, opts) => new AgySession({
+const defaultSessionFactory = (msg, opts) => new AgySession({
   model: msg.model,
   effort: msg.effort,
   goal: msg.goal,
   threadContext: msg.threadContext,
   runId: msg.runId,
+  scope: msg.scope,
   revived: Boolean(opts?.revived),
   reanchored: Boolean(opts?.reanchored),
 });
+
+let sessionFactory = defaultSessionFactory;
 
 export function setSessionFactory(factory) {
   sessionFactory = factory;
 }
 
 export function resetSessionFactory() {
-  sessionFactory = (msg, opts) => new AgySession({
-    model: msg.model,
-    effort: msg.effort,
-    goal: msg.goal,
-    threadContext: msg.threadContext,
-    runId: msg.runId,
-    revived: Boolean(opts?.revived),
-    reanchored: Boolean(opts?.reanchored),
-  });
+  sessionFactory = defaultSessionFactory;
 }
 
 function createSession(msg, opts) {
@@ -401,7 +398,7 @@ wss.on('connection', (ws, req) => {
       abortQueries(ws);
     }
 
-    if (msg.type === 'query_action') {
+    if (msg.type === 'query_action' || msg.type === 'local_action') {
       queryAbortCtrl = new AbortController();
       trackQuery(ws, queryAbortCtrl);
     }
@@ -445,6 +442,27 @@ wss.on('connection', (ws, req) => {
         return ws.send(JSON.stringify({ type: 'stopped', id: msg.id }));
       }
 
+      if (msg.type === 'local_action') {
+        const abortCtrl = queryAbortCtrl;
+        const scope = normalizeExecScope(msg.scope);
+        const name = String(msg.action?.action || '');
+        try {
+          const detail = await runLocalAction(msg.action, { scope, signal: abortCtrl.signal });
+          console.log(`[Bridge] Local action ${name} (scope ${scope})`);
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'local_result', id: msg.id, success: true, detail }));
+          }
+        } catch (err) {
+          console.log(`[Bridge] Local action ${name} rejected: ${err.message}`);
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'local_result', id: msg.id, success: false, error: err.message }));
+          }
+        } finally {
+          untrackQuery(ws, abortCtrl);
+        }
+        return;
+      }
+
       if (msg.type === 'query_action') {
         const { id, step, model } = msg;
         const abortCtrl = queryAbortCtrl;
@@ -454,7 +472,9 @@ wss.on('connection', (ws, req) => {
             throw new Error('Operation aborted by user');
           }
           const queueMs = Date.now() - receivedAt;
-          console.log(`[Bridge] Querying agy session (${model || 'auto'}) for step ${step} on ${msg.url}`);
+          const scope = normalizeExecScope(msg.scope);
+          const scopeNote = scope === 'browser' ? '' : ` · scope ${scope}`;
+          console.log(`[Bridge] Querying agy session (${model || 'auto'}${scopeNote}) for step ${step} on ${msg.url}`);
           const result = await askSession(ws, msg, abortCtrl.signal);
           if (result?.action?.action === 'done') {
             await closeSession(ws);

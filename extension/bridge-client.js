@@ -99,6 +99,9 @@ export class BridgeClient {
       if (msg.type === 'action_result' && msg.id) {
         const handler = this.pendingRequests.get(msg.id);
         if (handler) handler.resolve(msg);
+      } else if (msg.type === 'local_result' && msg.id) {
+        const handler = this.pendingRequests.get(msg.id);
+        if (handler) handler.resolve(msg);
       } else if (msg.type === 'error' || msg.type === 'stopped') {
         const handler = msg.id ? this.pendingRequests.get(msg.id) : null;
         if (handler) {
@@ -208,9 +211,43 @@ export class BridgeClient {
     });
   }
 
+  async runLocalAction(action, scope) {
+    if (!this.isConnected) {
+      await this.connect();
+    }
+
+    const id = 'local_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const finish = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        this.pendingRequests.delete(id);
+        fn(value);
+      };
+      const timeout = setTimeout(() => {
+        finish(reject, new Error('로컬 실행 응답이 제한 시간 안에 오지 않았습니다.'));
+      }, this.queryTimeoutMs);
+
+      this.pendingRequests.set(id, {
+        kind: 'local',
+        resolve: (data) => finish(resolve, data),
+        reject: (err) => finish(reject, err),
+      });
+
+      try {
+        this.ws.send(JSON.stringify({ type: 'local_action', id, scope, action }));
+      } catch (err) {
+        finish(reject, err);
+      }
+    });
+  }
+
   failQueries(err) {
     for (const [id, handler] of [...this.pendingRequests.entries()]) {
-      if (handler.kind !== 'query') continue;
+      if (handler.kind !== 'query' && handler.kind !== 'local') continue;
       this.pendingRequests.delete(id);
       handler.reject(err);
     }
