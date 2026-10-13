@@ -37,7 +37,7 @@ export function buildQueryActionPayload(params) {
 }
 
 export class BridgeClient {
-  constructor({ host = '127.0.0.1', port = 8765, token = '', queryTimeoutMs = 390000, statusTimeoutMs = 8000 } = {}) {
+  constructor({ host = '127.0.0.1', port = 8765, token = '', queryTimeoutMs = 390000, statusTimeoutMs = 17000 } = {}) {
     this.host = host;
     this.port = port;
     this.token = token;

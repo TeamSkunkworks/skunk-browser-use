@@ -1077,9 +1077,11 @@ async function testAgyLoginRequiresModelList() {
     "const fs = require('fs');",
     "const path = require('path');",
     "const spec = JSON.parse(fs.readFileSync(path.join(__dirname, 'spec.json'), 'utf8'));",
-    'if (spec.stdout) process.stdout.write(spec.stdout);',
-    'if (spec.stderr) process.stderr.write(spec.stderr);',
-    'process.exit(spec.code ?? 0);',
+    'setTimeout(() => {',
+    '  if (spec.stdout) process.stdout.write(spec.stdout);',
+    '  if (spec.stderr) process.stderr.write(spec.stderr);',
+    '  process.exit(spec.code ?? 0);',
+    '}, spec.delayMs ?? 0);',
     '',
   ].join('\n');
   fs.writeFileSync(scriptPath, fakeSource);
@@ -1102,6 +1104,7 @@ async function testAgyLoginRequiresModelList() {
     const signedOut = await runSpec({ stdout: '', stderr: notLoggedInStderr, code: 1 });
     assert.strictEqual(signedOut.installed, true);
     assert.strictEqual(signedOut.loggedIn, false);
+    assert.strictEqual(signedOut.reason, 'notLoggedIn');
     assert.deepStrictEqual(signedOut.availableModels, []);
     assert.match(signedOut.error, /Please sign in to view available models/);
 
@@ -1111,6 +1114,7 @@ async function testAgyLoginRequiresModelList() {
       code: 0,
     });
     assert.strictEqual(looseExitZero.loggedIn, false);
+    assert.strictEqual(looseExitZero.reason, 'notLoggedIn');
     assert.deepStrictEqual(looseExitZero.availableModels, []);
     assert.match(looseExitZero.error, /not logged in/);
 
@@ -1120,6 +1124,7 @@ async function testAgyLoginRequiresModelList() {
       code: 0,
     });
     assert.strictEqual(keywordOnly.loggedIn, false);
+    assert.strictEqual(keywordOnly.reason, 'noModels');
     assert.deepStrictEqual(keywordOnly.availableModels, []);
 
     const states = [];
@@ -1133,6 +1138,24 @@ async function testAgyLoginRequiresModelList() {
     assert.strictEqual(verified.loggedIn, false);
     assert.deepStrictEqual(states, ['notLoggedIn']);
     assert.deepStrictEqual(badges, ['미로그인']);
+
+    const checkFailures = [
+      { reason: 'timeout', state: 'checkTimeout' },
+      { reason: 'exited', state: 'checkFailed' },
+      { reason: 'noModels', state: 'checkFailed' },
+    ];
+    for (const { reason, state } of checkFailures) {
+      const failedStates = [];
+      const failedBadges = [];
+      const failedVerifier = createStatusVerifier({
+        bridgeClient: { checkAgyStatus: async () => ({ installed: true, loggedIn: false, reason, error: 'x', availableModels: [] }) },
+        onStateChange: (value) => failedStates.push(value),
+        onBadgeChange: (text) => failedBadges.push(text),
+      });
+      await failedVerifier.verify();
+      assert.deepStrictEqual(failedStates, [state], `reason ${reason} must not be shown as a login problem`);
+      assert.deepStrictEqual(failedBadges, ['확인 실패']);
+    }
 
     const loggedInWithoutModels = { installed: true, loggedIn: true, error: null, details: 'agy 정상 연결됨' };
     const unlistedStatuses = [
@@ -1174,6 +1197,22 @@ async function testAgyLoginRequiresModelList() {
       code: 0,
     });
     assert.deepStrictEqual(cachedAvailableModels, ['gemini-3.8-flash-low']);
+
+    fs.writeFileSync(specPath, JSON.stringify({ stdout: '', stderr: 'Error: network error\n', code: 1 }));
+    const networkFailure = await checkAgyStatus();
+    assert.strictEqual(networkFailure.loggedIn, false);
+    assert.strictEqual(networkFailure.reason, 'exited');
+    assert.match(networkFailure.error, /network error/);
+    assert.doesNotMatch(networkFailure.error, /로그인/);
+    assert.deepStrictEqual(cachedAvailableModels, ['gemini-3.8-flash-low'], 'a failed check keeps the last successful model list');
+
+    fs.writeFileSync(specPath, JSON.stringify({ stdout: 'gemini-3.8-flash-medium Gemini 3.8 Flash (Medium)\n', stderr: '', code: 0, delayMs: 300 }));
+    const timedOut = await checkAgyStatus({ timeoutMs: 100 });
+    assert.strictEqual(timedOut.loggedIn, false);
+    assert.strictEqual(timedOut.reason, 'timeout');
+    assert.match(timedOut.error, /시간 초과/);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    assert.deepStrictEqual(cachedAvailableModels, ['gemini-3.8-flash-low'], 'the late close of a timed-out check must not replace the model list');
 
     fs.writeFileSync(specPath, JSON.stringify({ stdout: '', stderr: notLoggedInStderr, code: 1 }));
     const lostLogin = await checkAgyStatus();
@@ -5498,6 +5537,46 @@ async function testStatusResultCarriesDefaultModel() {
   ws.close();
   bridge.server.close();
   console.log('✓ status_result defaultModel matches the bridge default for the listed models.');
+}
+
+async function testStatusResultCarriesFailureReason() {
+  console.log('\n[TEST] status_result carries the failure reason from a real agy check...');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-status-reason-'));
+  const scriptPath = path.join(tmpDir, 'fake-agy.cjs');
+  fs.writeFileSync(scriptPath, "process.stderr.write('Error: network error\\n');\nprocess.exit(1);\n");
+  const agyPath = path.join(tmpDir, process.platform === 'win32' ? 'agy.cmd' : 'agy');
+  if (process.platform === 'win32') {
+    fs.writeFileSync(agyPath, '@echo off\r\nnode "%~dp0fake-agy.cjs"\r\n');
+  } else {
+    fs.writeFileSync(agyPath, `#!/usr/bin/env node\n${fs.readFileSync(scriptPath, 'utf8')}`);
+    fs.chmodSync(agyPath, 0o755);
+  }
+  const prevAgyPath = process.env.AGY_PATH;
+  process.env.AGY_PATH = agyPath;
+  resetAgyStatusCache();
+
+  let bridge = null;
+  let ws = null;
+  try {
+    bridge = await startBridge(0);
+    ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/`, wsAuth(bridge.token));
+    await new Promise((resolve) => ws.on('open', resolve));
+    const reply = new Promise((resolve) => ws.once('message', (d) => resolve(JSON.parse(d.toString()))));
+    ws.send(JSON.stringify({ type: 'check_status', id: 'status-failure-reason', force: true }));
+    const status = await reply;
+    assert.strictEqual(status.type, 'status_result');
+    assert.strictEqual(status.loggedIn, false);
+    assert.strictEqual(status.reason, 'exited');
+    assert.match(status.error, /network error/);
+  } finally {
+    if (ws) ws.close();
+    if (bridge) bridge.server.close();
+    if (prevAgyPath === undefined) delete process.env.AGY_PATH;
+    else process.env.AGY_PATH = prevAgyPath;
+    resetAgyStatusCache();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+  console.log('✓ status_result reason reaches the panel so a failed check is not shown as a login problem.');
 }
 
 async function testMalformedMessagesDoNotKillBridge() {
@@ -10976,6 +11055,7 @@ async function runAll() {
   await testBridgeShutdownClosesSessions();
   await testUnrecoverableQueryErrorClosesSession();
   await testStatusResultCarriesDefaultModel();
+  await testStatusResultCarriesFailureReason();
   await testMalformedMessagesDoNotKillBridge();
   await testOverlappingMessagesAreSerialized();
   await testSessionPathRemains();
