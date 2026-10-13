@@ -1,4 +1,4 @@
-import { clearAgyRefs, composePageText, formatObservationLines, getSnapshotScript } from './dom-snapshot.js';
+import { clearAgyRefs, composePageText, getSnapshotScript } from './dom-snapshot.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from './ignore-error.js';
 import { PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
 import { ACTION_RESULT_CAP, capTextOnce, clampInt, formatSearchDetail, formatToolsDetail, pageTextCapInline, sliceRead } from './page-tools.js';
@@ -1620,12 +1620,9 @@ export class CdpController {
       url,
       title,
       visibleText: `[JavaScript dialog open (${dialogFields.dialogType}): ${dialogFields.dialogMessage}]`,
-      structureText: '',
-      axSummary: '',
       interactiveElements: [],
       overflowNote: '',
       siteTools: [],
-      isLoginWall: false,
       crossOriginFrames: [],
       timestamp: Date.now(),
       screenshot: '',
@@ -1678,8 +1675,6 @@ export class CdpController {
     snapshot.interactiveElements = snapshot.interactiveElements || [];
 
     await this.collectChildFrames(target, snapshot).catch(logIgnored);
-
-    snapshot.axSummary = formatObservationLines(snapshot.interactiveElements).slice(0, 8000);
 
     Object.assign(snapshot, this.blockingDialogFields(target));
     snapshot.consoleLogs = this.consoleLogs.slice(-20);

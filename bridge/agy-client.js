@@ -927,7 +927,6 @@ export function buildObservation({
   url,
   title,
   snapshotText,
-  axSummary,
   overflowNote,
   dialogMessage,
   interactiveElements,
@@ -944,9 +943,7 @@ export function buildObservation({
   compactText,
   lastResults,
 }) {
-  const lines = Array.isArray(interactiveElements) && interactiveElements.length
-    ? formatObservationLines(interactiveElements)
-    : String(axSummary || '');
+  const lines = formatObservationLines(interactiveElements);
   const logs = selectPageLogs({ history, consoleText, networkText });
   const formattedLastResult = formatLastActionResult(lastResults);
   const recentHistory = selectRecentHistory(history);
