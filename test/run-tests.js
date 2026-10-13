@@ -5288,6 +5288,46 @@ async function testStatusResultCarriesDefaultModel() {
   console.log('✓ status_result defaultModel matches the bridge default for the listed models.');
 }
 
+async function testStatusResultCarriesFailureReason() {
+  console.log('\n[TEST] status_result carries the failure reason from a real agy check...');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-status-reason-'));
+  const scriptPath = path.join(tmpDir, 'fake-agy.cjs');
+  fs.writeFileSync(scriptPath, "process.stderr.write('Error: network error\\n');\nprocess.exit(1);\n");
+  const agyPath = path.join(tmpDir, process.platform === 'win32' ? 'agy.cmd' : 'agy');
+  if (process.platform === 'win32') {
+    fs.writeFileSync(agyPath, '@echo off\r\nnode "%~dp0fake-agy.cjs"\r\n');
+  } else {
+    fs.writeFileSync(agyPath, `#!/usr/bin/env node\n${fs.readFileSync(scriptPath, 'utf8')}`);
+    fs.chmodSync(agyPath, 0o755);
+  }
+  const prevAgyPath = process.env.AGY_PATH;
+  process.env.AGY_PATH = agyPath;
+  resetAgyStatusCache();
+
+  let bridge = null;
+  let ws = null;
+  try {
+    bridge = await startBridge(0);
+    ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/`, wsAuth(bridge.token));
+    await new Promise((resolve) => ws.on('open', resolve));
+    const reply = new Promise((resolve) => ws.once('message', (d) => resolve(JSON.parse(d.toString()))));
+    ws.send(JSON.stringify({ type: 'check_status', id: 'status-failure-reason', force: true }));
+    const status = await reply;
+    assert.strictEqual(status.type, 'status_result');
+    assert.strictEqual(status.loggedIn, false);
+    assert.strictEqual(status.reason, 'exited');
+    assert.match(status.error, /network error/);
+  } finally {
+    if (ws) ws.close();
+    if (bridge) bridge.server.close();
+    if (prevAgyPath === undefined) delete process.env.AGY_PATH;
+    else process.env.AGY_PATH = prevAgyPath;
+    resetAgyStatusCache();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+  console.log('✓ status_result reason reaches the panel so a failed check is not shown as a login problem.');
+}
+
 async function testMalformedMessagesDoNotKillBridge() {
   console.log('\n[TEST] Non-object and throwing messages keep the bridge alive...');
   const bridge = await startBridge(0);
@@ -10764,6 +10804,7 @@ async function runAll() {
   await testBridgeShutdownClosesSessions();
   await testUnrecoverableQueryErrorClosesSession();
   await testStatusResultCarriesDefaultModel();
+  await testStatusResultCarriesFailureReason();
   await testMalformedMessagesDoNotKillBridge();
   await testOverlappingMessagesAreSerialized();
   await testSessionPathRemains();

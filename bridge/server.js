@@ -473,6 +473,7 @@ wss.on('connection', (ws, req) => {
               id: msg.id,
               installed: status.installed,
               loggedIn: status.loggedIn,
+              reason: status.reason,
               error: status.error,
               details: status.details,
               availableModels: status.availableModels || [],
