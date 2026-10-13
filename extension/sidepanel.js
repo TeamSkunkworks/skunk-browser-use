@@ -17,7 +17,7 @@ import { createScheduledRunner } from './scheduled-runner.js';
 import { icon } from './ui-icons.js';
 import { createStatusVerifier } from './status-verifier.js';
 import { renderMarkdown } from './markdown.js';
-import { baseModelId, baseModelIds, nearestEffort, supportedEfforts } from './model-options.js';
+import { baseModelIds, nearestEffort, resolveSelectedModel, supportedEfforts } from './model-options.js';
 import { DEFAULT_EXEC_SCOPE, EXEC_SCOPE_CONFIRMS, isWiderScope, normalizeExecScope } from './agent/exec-scope.js';
 import { USER_IMAGE_MAX_COUNT } from './user-images.js';
 import { prepareUserImage } from './user-image-input.js';
@@ -118,11 +118,6 @@ function modelChipLabel(id) {
     }
   }
   return words.join(' ');
-}
-
-function preferredModelId(baseModels) {
-  const order = ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash'];
-  return order.find((id) => baseModels.includes(id)) || 'default';
 }
 
 function renderModelOptions(baseModels) {
@@ -326,7 +321,6 @@ async function init() {
   const stored = await chrome.storage.local.get([
     'bridgeToken',
     'bridgePort',
-    'preferredModel',
     'preferredEffort',
     'visionEnabled',
     'interactiveMaxSteps',
@@ -341,9 +335,6 @@ async function init() {
   contextIcon.innerHTML = icon('globe', 14);
   let token = stored.bridgeToken;
 
-  if (stored.preferredModel) {
-    setModelValue(baseModelId(stored.preferredModel));
-  }
   preferredEffort = nearestEffort([], stored.preferredEffort);
   renderEffortOptions();
   execScope = normalizeExecScope(stored.execScope);
@@ -507,22 +498,12 @@ const statusVerifier = createStatusVerifier({
   bridgeClient,
   onStateChange: (state) => setConnectionState(state),
   onBadgeChange: (text, tone) => setAgyBadge(text, tone),
-  onModels: async (models) => {
-    const storedVal = (await chrome.storage.local.get(['preferredModel'])).preferredModel;
-    const savedVal = storedVal ? baseModelId(storedVal) : '';
+  onModels: async (models, defaultModel) => {
+    const { preferredModel } = await chrome.storage.local.get(['preferredModel']);
     const baseModels = baseModelIds(models);
     availableModels = Array.isArray(models) ? models : [];
     renderModelOptions(baseModels);
-
-    const slowSaved = savedVal === 'claude-sonnet-5-5' || savedVal === 'gemini-3.1-pro';
-    if (savedVal && !slowSaved && (baseModels.includes(savedVal) || savedVal === 'default')) {
-      setModelValue(savedVal);
-      if (savedVal !== storedVal) chrome.storage.local.set({ preferredModel: savedVal });
-    } else {
-      const preferred = preferredModelId(baseModels);
-      setModelValue(preferred);
-      if (slowSaved) chrome.storage.local.set({ preferredModel: preferred });
-    }
+    setModelValue(resolveSelectedModel(baseModels, preferredModel, defaultModel));
     renderEffortOptions();
   },
 });

@@ -10,6 +10,7 @@ import { isDevMode, devLog } from './dev-log.js';
 import { runLocalAction } from './local-actions.js';
 import { normalizeExecScope } from '../extension/agent/exec-scope.js';
 import { normalizeUserImages } from '../extension/user-images.js';
+import { pickDefaultModel } from '../extension/model-options.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -475,6 +476,7 @@ wss.on('connection', (ws, req) => {
               error: status.error,
               details: status.details,
               availableModels: status.availableModels || [],
+              defaultModel: pickDefaultModel(status.availableModels),
             }));
           }
         } catch (err) {

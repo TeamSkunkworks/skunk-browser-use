@@ -5,6 +5,7 @@ import os from 'os';
 import { formatObservationLines } from '../extension/agent/dom-snapshot.js';
 import { ACTION_RESULT_CAP, capText, capTextOnce, clipSnippet, clipText } from '../extension/agent/page-tools.js';
 import { localActionsFor, normalizeExecScope } from '../extension/agent/exec-scope.js';
+import { pickDefaultModel } from '../extension/model-options.js';
 
 const ALLOWED_ACTIONS = new Set([
   'snapshot',
@@ -202,23 +203,7 @@ export function killProcessTree(proc, signal) {
 
 export let cachedAvailableModels = [];
 
-export function pickDefaultModel(models) {
-  const list = Array.isArray(models) ? models : [];
-  const preferred = [
-    'gemini-3.8-flash-low',
-    'gemini-3.7-flash-low',
-    'gemini-3.6-flash-low',
-    'gemini-3.8-flash-medium',
-  ];
-  for (const id of preferred) {
-    if (list.includes(id)) return id;
-  }
-  return list.find((id) => /-flash-low$/.test(id)) || '';
-}
-
 export const EFFORT_LEVELS = ['low', 'medium', 'high'];
-
-const FALLBACK_BASE_MODEL = 'gemini-3.8-flash';
 
 export function splitModelEffort(id) {
   const text = String(id || '');
@@ -249,13 +234,7 @@ export function resolveModelAndEffort(models, requested, effort) {
   const list = Array.isArray(models) ? models : [];
   const wanted = EFFORT_LEVELS.includes(effort) ? effort : 'low';
   const useDefault = !requested || requested === 'default';
-  let base;
-  if (useDefault) {
-    base = splitModelEffort(pickDefaultModel(list)).base;
-    if (!base && list.length === 0) base = FALLBACK_BASE_MODEL;
-  } else {
-    base = splitModelEffort(requested).base;
-  }
+  const base = splitModelEffort(useDefault ? pickDefaultModel(list) : requested).base;
   if (!base) return { model: '', effort: wanted };
 
   let model = variantFor(list, base, wanted);
