@@ -1,0 +1,112 @@
+import { spawnSync } from 'child_process';
+import { StringDecoder } from 'string_decoder';
+import { AgySession, retryPendingCleanup } from '../bridge/agy-session.js';
+import { findAgyPath } from '../bridge/agy-client.js';
+
+const MIB = 1024 * 1024;
+
+function parseOptions(argv) {
+  const options = { label: 'run', settleMs: 4000, timeoutMs: 60000 };
+  for (let i = 0; i < argv.length; i += 2) {
+    const key = argv[i];
+    const value = argv[i + 1];
+    if (value === undefined) throw new Error(`missing value for ${key}`);
+    if (key === '--label') options.label = value;
+    else if (key === '--settle-ms') options.settleMs = Number(value);
+    else if (key === '--timeout-ms') options.timeoutMs = Number(value);
+    else throw new Error(`unknown option: ${key}`);
+  }
+  return options;
+}
+
+function parseJson(line) {
+  try {
+    return JSON.parse(line);
+  } catch (_) {
+    return null;
+  }
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function agyVersion(agyPath) {
+  const result = spawnSync(agyPath, ['--version'], { encoding: 'utf8', timeout: 15000 });
+  return result.stdout?.trim() || null;
+}
+
+function processTreeScript(rootPid) {
+  return `
+$procs = Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,PrivatePageCount
+$set = New-Object System.Collections.Generic.HashSet[int]
+[void]$set.Add(${rootPid})
+do { $added = 0; foreach ($p in $procs) { if ($set.Contains([int]$p.ParentProcessId) -and -not $set.Contains([int]$p.ProcessId)) { [void]$set.Add([int]$p.ProcessId); $added++ } } } while ($added -gt 0)
+$tree = @($procs | Where-Object { $set.Contains([int]$_.ProcessId) })
+$groups = @($tree | Group-Object Name | ForEach-Object { [pscustomobject]@{ name = $_.Name; count = $_.Count } })
+[pscustomobject]@{ count = $tree.Count; privateBytes = [long](($tree | Measure-Object PrivatePageCount -Sum).Sum); byName = $groups } | ConvertTo-Json -Compress -Depth 3
+`;
+}
+
+function processTree(rootPid) {
+  if (process.platform !== 'win32') return null;
+  const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', processTreeScript(rootPid)], {
+    encoding: 'utf8',
+    timeout: 30000,
+  });
+  const tree = JSON.parse(result.stdout);
+  return {
+    count: tree.count,
+    privateMB: Math.round(tree.privateBytes / MIB),
+    byName: Object.fromEntries(tree.byName.map(({ name, count }) => [name, count])),
+  };
+}
+
+async function measure(options) {
+  const agyPath = findAgyPath();
+  const session = new AgySession({ agyPath });
+  const decoder = new StringDecoder('utf8');
+  let buffer = '';
+  let initPayload = null;
+  try {
+    await session.start();
+    session.proc.stdout.on('data', (chunk) => {
+      buffer += decoder.write(chunk);
+      let index = buffer.search(/\r?\n/);
+      while (index !== -1) {
+        const line = buffer.slice(0, index);
+        buffer = buffer.slice(index + (buffer[index] === '\r' ? 2 : 1));
+        const event = parseJson(line);
+        if (!initPayload && event?.event === 'init') initPayload = event.init ?? {};
+        index = buffer.search(/\r?\n/);
+      }
+    });
+
+    const deadline = Date.now() + options.timeoutMs;
+    while (!initPayload) {
+      if (session.dead) throw new Error('agy session ended before its init event');
+      if (Date.now() > deadline) throw new Error(`no init event within ${options.timeoutMs}ms`);
+      await sleep(50);
+    }
+    await sleep(options.settleMs);
+
+    const report = {
+      label: options.label,
+      agyVersion: agyVersion(agyPath),
+      initMs: session.initWaitMs,
+      tools: Array.isArray(initPayload.tools) ? initPayload.tools.length : null,
+      processes: processTree(session.proc.pid),
+      settleMs: options.settleMs,
+    };
+    console.log(JSON.stringify(report, null, 2));
+  } finally {
+    await session.close();
+    await sleep(1000);
+    retryPendingCleanup();
+  }
+}
+
+measure(parseOptions(process.argv.slice(2))).catch((err) => {
+  console.error(err.message);
+  process.exitCode = 1;
+});
