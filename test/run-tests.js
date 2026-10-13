@@ -6487,6 +6487,50 @@ async function testValidationRetrySendsOnlyError() {
   console.log('✓ Validation retries send a short correction and resend the observation only when it never arrived.');
 }
 
+async function testContinuingObservationSendsOnlyNewSteps() {
+  console.log('\n[TEST] Continuing observations send only steps the session has not seen...');
+  const page = { url: 'https://example.com/docs', title: 'Docs', snapshotText: 'DOCS_BODY' };
+  const scrolled = { step: 1, action: 'scroll', status: 'success', reason: 'SCROLL_REASON', result: 'SCROLL_RESULT_TEXT' };
+  const clicked = { step: 2, action: 'click', status: 'failed', reason: 'CLICK_REASON' };
+
+  const { session, written } = scriptedAgySession([
+    { action: 'scroll', direction: 'down' },
+    { action: 'scroll', direction: 'up' },
+    { action: 'done', message: 'ok' },
+  ]);
+  await session.ask({ ...page, step: 1, history: [] });
+  await session.ask({ ...page, step: 2, history: [scrolled] });
+  await session.ask({ ...page, step: 3, history: [scrolled, clicked] });
+
+  assert.strictEqual(written.length, 3);
+  assert.ok(!written[0].includes('Recent step results:'), 'The first observation has no earlier steps');
+  assert.ok(written[1].includes('Step 1: scroll -> success. SCROLL_REASON'), 'The step the session has not seen is sent');
+  assert.ok(!written[1].includes('Recent step result excerpts'), 'Result excerpts are not repeated in a continuing session');
+  assert.ok(!written[1].includes('SCROLL_RESULT_TEXT'), 'A result already shown in Last action result is not repeated');
+  assert.ok(written[2].includes('Step 2: click -> failed. CLICK_REASON'), 'A failed previous step is sent');
+  assert.ok(!written[2].includes('Step 1: scroll'), 'A step already sent is not repeated');
+  assert.ok(!written[2].includes('SCROLL_REASON'), 'The earlier step reason is not repeated');
+
+  const retried = scriptedAgySession([
+    { action: 'scroll', direction: 'down' },
+    { action: 'done', message: 'ok' },
+  ], { failWrites: [1] });
+  await retried.session.ask({ ...page, step: 1, history: [] });
+  const resent = await retried.session.ask({ ...page, step: 2, history: [scrolled] });
+  assert.strictEqual(resent.action.action, 'done');
+  assert.strictEqual(retried.written.length, 2);
+  assert.ok(retried.written[1].includes('Step 1: scroll -> success. SCROLL_REASON'), 'A step that was never delivered is sent again');
+
+  const fresh = buildObservation({ ...page, step: 3, history: [scrolled, clicked] });
+  assert.ok(fresh.includes('Step 1: scroll -> success. SCROLL_REASON'), 'A new session lists the earlier steps');
+  assert.ok(fresh.includes('Recent step result excerpts:') && fresh.includes('SCROLL_RESULT_TEXT'), 'A new session keeps result excerpts');
+  const continuing = buildObservation({ ...page, step: 3, history: [scrolled, clicked], seenStep: 1 });
+  assert.ok(continuing.includes('Step 2: click -> failed. CLICK_REASON'));
+  assert.ok(!continuing.includes('SCROLL_REASON') && !continuing.includes('Recent step result excerpts'));
+
+  console.log('✓ Continuing observations send only unseen steps, and a new session still lists the earlier ones.');
+}
+
 function testSessionPreambleTruncatesPreviousTurns() {
   console.log('\n[TEST] Session preamble truncates long previous turns...');
   const longGoal = `GOAL_START ${'g'.repeat(1000)} GOAL_TAIL`;
@@ -10520,6 +10564,7 @@ async function runAll() {
   testShouldReanchorUnit();
   await testAgySessionReanchoredPromptContent();
   await testValidationRetrySendsOnlyError();
+  await testContinuingObservationSendsOnlyNewSteps();
   await testAgySessionReportsUsageAndTimings();
   await testAgyStartupIsReportedAsSessionTime();
   await testBridgeActionResultCarriesMetrics();

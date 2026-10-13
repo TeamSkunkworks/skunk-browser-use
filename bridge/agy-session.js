@@ -123,6 +123,11 @@ function stripHash(url) {
   return hashIdx === -1 ? url : url.slice(0, hashIdx);
 }
 
+function latestHistoryStep(history) {
+  if (!Array.isArray(history)) return 0;
+  return history.reduce((latest, item) => (item?.step > latest ? item.step : latest), 0);
+}
+
 export function shouldReanchor(session, msg) {
   if (!session || !session.turns || session.turns < 1) return false;
   if (session.turns >= REANCHOR_TURN_LIMIT) return true;
@@ -224,6 +229,7 @@ export class AgySession {
     this.discardedResults = 0;
     this.dead = false;
     this.introduced = false;
+    this.seenStep = 0;
     this.revived = Boolean(revived);
     this.reanchored = Boolean(reanchored);
     this.turns = 0;
@@ -440,7 +446,8 @@ export class AgySession {
     const isInteraction = Boolean(lastHistoryAction && INTERACTION_ACTIONS.has(lastHistoryAction));
     const sameUrl = Boolean(this.lastUrl && stripHash(params?.url) === stripHash(this.lastUrl));
     const compactText = Boolean(this.introduced && sameUrl && isInteraction);
-    const parts = [{ kind: 'observation', text: buildObservation({ ...params, compactText }) }];
+    const seenStep = this.introduced ? this.seenStep : null;
+    const parts = [{ kind: 'observation', text: buildObservation({ ...params, compactText, seenStep }) }];
     if (!this.introduced) {
       let sessionNote;
       if (this.reanchored) {
@@ -461,6 +468,7 @@ export class AgySession {
     }
     return this.exchange(parts, signal, () => {
       this.introduced = true;
+      this.seenStep = latestHistoryStep(params?.history);
       this.lastUrl = params?.url || '';
       this.observedProc = this.proc;
     }, meta || { step: params?.step, attempt: 1 });
