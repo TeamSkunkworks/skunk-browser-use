@@ -531,6 +531,43 @@ function requireLocalFields(action, actionName) {
   }
 }
 
+const HISTORY_MOVES = new Set(['back', 'forward', 'reload']);
+
+const isPresent = (value) => !actionFieldIsEmpty(value);
+const hasAny = (action, fields) => fields.some((field) => isPresent(action[field]));
+const hasTarget = (action) => isPresent(action.ref) || (isPresent(action.x) && isPresent(action.y));
+const hasDestination = (action) => isPresent(action.toRef) || (isPresent(action.toX) && isPresent(action.toY));
+
+const REQUIRED_ARG_RULES = {
+  click: { ok: hasTarget, need: 'a "ref" or both "x" and "y"' },
+  double_click: { ok: hasTarget, need: 'a "ref" or both "x" and "y"' },
+  right_click: { ok: hasTarget, need: 'a "ref" or both "x" and "y"' },
+  click_at: { ok: (a) => isPresent(a.x) && isPresent(a.y), need: 'both "x" and "y"' },
+  hover: { ok: (a) => isPresent(a.ref), need: 'a "ref"' },
+  drag: { ok: (a) => hasTarget(a) && hasDestination(a), need: 'a source ("ref" or "x" and "y") and a destination ("toRef" or "toX" and "toY")' },
+  type: { ok: (a) => isPresent(a.ref) && typeof a.text === 'string', need: 'a "ref" and a "text" string (use "" to clear)' },
+  form_input: { ok: (a) => isPresent(a.ref) && (typeof a.text === 'string' || isPresent(a.option) || typeof a.checked === 'boolean'), need: 'a "ref" and one of "text", "option" or "checked"' },
+  upload: { ok: (a) => isPresent(a.ref) && (hasAny(a, ['path', 'text']) || (Array.isArray(a.files) && a.files.length > 0)), need: 'a "ref" and a "path" or "files"' },
+  navigate: { ok: (a) => isPresent(a.url), need: 'a "url"' },
+  new_tab: { ok: (a) => isPresent(a.url), need: 'a "url"' },
+  switch_tab: { ok: (a) => isPresent(a.tabId), need: 'a "tabId"' },
+  find: { ok: (a) => hasAny(a, ['query', 'text']), need: 'a "query"' },
+  javascript: { ok: (a) => hasAny(a, ['code', 'script', 'text']), need: 'a "code"' },
+  wait: { ok: (a) => hasAny(a, ['ref', 'text', 'url']), need: 'a "ref", "text" or "url"' },
+  call_tool: { ok: (a) => hasAny(a, ['tool', 'text']), need: 'a "tool"' },
+  press_key: { ok: (a) => isPresent(a.key), need: 'a "key"' },
+  history: { ok: (a) => HISTORY_MOVES.has(String(a.go || '').toLowerCase()), need: 'a "go" of "back", "forward" or "reload"' },
+  dialog: { ok: (a) => typeof a.accept === 'boolean', need: 'a boolean "accept"' },
+  done: { ok: (a) => isPresent(a.message), need: 'a non-empty "message"' },
+};
+
+function requireActionArgs(action, actionName) {
+  const rule = REQUIRED_ARG_RULES[actionName];
+  if (rule && !rule.ok(action)) {
+    throw new Error(`Action "${actionName}" needs ${rule.need}`);
+  }
+}
+
 function normalizeAction(parsed, scope = 'browser') {
   if (Array.isArray(parsed)) {
     parsed = parsed.length > 1 ? { action: 'batch', actions: parsed } : parsed[0];
@@ -579,6 +616,8 @@ function normalizeAction(parsed, scope = 'browser') {
     }
   }
 
+  requireActionArgs(parsed, actionName);
+
   if (!parsed.reason) {
     parsed.reason = parsed.message || `Perform ${actionName}`;
   }
@@ -617,6 +656,7 @@ function normalizeBatchItem(item, index, fallbackReason) {
   }
   item.action = actionName;
   hoistArgsFields(item);
+  requireActionArgs(item, actionName);
   if (!item.reason) {
     item.reason = fallbackReason || `Perform ${actionName}`;
   }
