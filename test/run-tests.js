@@ -10,7 +10,7 @@ import WebSocket from 'ws';
 
 import http from 'http';
 import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, armIdleClose, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession } from '../bridge/server.js';
-import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, cachedAvailableModels, extractAndValidateAction, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree } from '../bridge/agy-client.js';
+import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, cachedAvailableModels, extractAndValidateAction, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree } from '../bridge/agy-client.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
 import { buildFocusAndSelectScript, buildSettleScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
@@ -35,7 +35,7 @@ import { AgySession, shouldReanchor, REANCHOR_TURN_LIMIT, RESULT_SILENCE_LIMIT_M
 import { isDevMode, printableText, devLogFilePath, resetDevLog } from '../bridge/dev-log.js';
 import { createScheduledDispatcher, createScheduledRunner } from '../extension/scheduled-runner.js';
 import { createStatusVerifier } from '../extension/status-verifier.js';
-import { baseModelId, baseModelIds, nearestEffort, supportedEfforts } from '../extension/model-options.js';
+import { baseModelId, baseModelIds, nearestEffort, pickDefaultModel, resolveSelectedModel, supportedEfforts } from '../extension/model-options.js';
 import { resolveModelAndEffort, splitModelEffort } from '../bridge/agy-client.js';
 import { ensureMockAgy, guardUnfinishedRun, wsAuth } from './test-helpers.js';
 
@@ -5188,6 +5188,24 @@ async function testUnrecoverableQueryErrorClosesSession() {
   console.log('✓ Unrecoverable query failure closes session and frees process.');
 }
 
+async function testStatusResultCarriesDefaultModel() {
+  console.log('\n[TEST] status_result tells the panel which model the bridge defaults to...');
+  const bridge = await startBridge(0);
+  const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/`, wsAuth(bridge.token));
+  await new Promise((resolve) => ws.on('open', resolve));
+  const nextMessage = () => new Promise((resolve) => ws.once('message', (d) => resolve(JSON.parse(d.toString()))));
+
+  const reply = nextMessage();
+  ws.send(JSON.stringify({ type: 'check_status', id: 'status-default-model', force: true }));
+  const status = await reply;
+  assert.strictEqual(status.type, 'status_result');
+  assert.strictEqual(status.defaultModel, pickDefaultModel(status.availableModels));
+
+  ws.close();
+  bridge.server.close();
+  console.log('✓ status_result defaultModel matches the bridge default for the listed models.');
+}
+
 async function testMalformedMessagesDoNotKillBridge() {
   console.log('\n[TEST] Non-object and throwing messages keep the bridge alive...');
   const bridge = await startBridge(0);
@@ -7991,9 +8009,8 @@ function testExtractWsToken() {
 }
 
 function testPickDefaultModelUnit() {
-  console.log('\n[TEST] pickDefaultModel selects preferred model, fallback pattern, or empty string...');
+  console.log('\n[TEST] pickDefaultModel picks the newest flash version at the lowest effort...');
 
-  // Non-array and empty array inputs
   assert.strictEqual(pickDefaultModel(null), '');
   assert.strictEqual(pickDefaultModel(undefined), '');
   assert.strictEqual(pickDefaultModel(123), '');
@@ -8001,7 +8018,6 @@ function testPickDefaultModelUnit() {
   assert.strictEqual(pickDefaultModel('gemini-3.8-flash-low'), '');
   assert.strictEqual(pickDefaultModel([]), '');
 
-  // Preferred model selection priority
   assert.strictEqual(
     pickDefaultModel(['gemini-3.7-flash-low', 'gemini-3.8-flash-low']),
     'gemini-3.8-flash-low'
@@ -8012,22 +8028,89 @@ function testPickDefaultModelUnit() {
   );
   assert.strictEqual(
     pickDefaultModel(['gemini-3.8-flash-medium', 'gemini-3.6-flash-low']),
-    'gemini-3.6-flash-low'
+    'gemini-3.8-flash-medium',
+    'the newest version wins even when only a higher effort is listed for it'
   );
-
-  // Fallback matching using regex /-flash-low$/
+  assert.strictEqual(
+    pickDefaultModel(['gemini-3.8-flash-high', 'gemini-3.8-flash-medium', 'gemini-3.8-flash-low']),
+    'gemini-3.8-flash-low',
+    'the lowest effort of the newest version wins'
+  );
+  assert.strictEqual(
+    pickDefaultModel(['gemini-3.9-flash-low', 'gemini-3.10-flash-high', 'gemini-3.10-flash-low']),
+    'gemini-3.10-flash-low',
+    'versions compare numerically, so 3.10 is newer than 3.9'
+  );
+  assert.strictEqual(
+    pickDefaultModel(['gemini-3.5-flash', 'gemini-3.5-flash-medium']),
+    'gemini-3.5-flash-medium',
+    'a plain id without effort ranks after every effort variant'
+  );
+  assert.strictEqual(
+    pickDefaultModel(['gemini-3.5-flash']),
+    'gemini-3.5-flash',
+    'a plain id is still picked when it is the only flash model'
+  );
   assert.strictEqual(
     pickDefaultModel(['claude-sonnet-5-5-medium', 'gemini-3.5-flash-low']),
     'gemini-3.5-flash-low'
   );
-
-  // No preferred model and no fallback match
+  assert.strictEqual(
+    pickDefaultModel(['gemini-3.1-pro-high', 'gemini-3.8-flash-lite-low']),
+    ''
+  );
   assert.strictEqual(
     pickDefaultModel(['claude-sonnet-5-5-medium', 'gpt-4o']),
     ''
   );
 
-  console.log('✓ pickDefaultModel selection logic verified.');
+  console.log('✓ pickDefaultModel selection rule verified.');
+}
+
+async function testDefaultModelFollowsNewerListing() {
+  console.log('\n[TEST] a newer flash model in agy models becomes the default without code changes...');
+
+  const listed = ['gemini-3.8-flash-low', 'gemini-3.8-flash-high', 'claude-sonnet-5-5-medium'];
+  assert.strictEqual(pickDefaultModel(listed), 'gemini-3.8-flash-low');
+  const relisted = [...listed, 'gemini-3.9-flash-high', 'gemini-3.9-flash-low'];
+  assert.strictEqual(pickDefaultModel(relisted), 'gemini-3.9-flash-low');
+  assert.deepStrictEqual(
+    resolveModelAndEffort(relisted, 'default', 'high'),
+    { model: 'gemini-3.9-flash-high', effort: 'high' }
+  );
+
+  const received = [];
+  const verifier = createStatusVerifier({
+    bridgeClient: {
+      checkAgyStatus: async () => ({
+        installed: true,
+        loggedIn: true,
+        availableModels: relisted,
+        defaultModel: pickDefaultModel(relisted),
+      }),
+    },
+    onModels: (models, defaultModel) => received.push({ models, defaultModel }),
+  });
+  await verifier.verify();
+  assert.deepStrictEqual(received, [{ models: relisted, defaultModel: 'gemini-3.9-flash-low' }]);
+
+  assert.strictEqual(resolveSelectedModel(baseModelIds(relisted), 'gemini-3.8-flash', pickDefaultModel(relisted)), 'gemini-3.8-flash',
+    'a saved choice that is still listed is kept');
+  assert.strictEqual(resolveSelectedModel(baseModelIds(relisted), 'gemini-3.8-flash-low', pickDefaultModel(relisted)), 'gemini-3.8-flash',
+    'a legacy suffixed saved choice is kept as its base model');
+  assert.strictEqual(resolveSelectedModel(baseModelIds(relisted), 'gemini-3.1-pro', pickDefaultModel(relisted)), 'gemini-3.9-flash',
+    'a saved model agy no longer lists falls back to the default');
+  assert.strictEqual(resolveSelectedModel(baseModelIds(relisted), 'default', pickDefaultModel(relisted)), 'default',
+    'a saved agy default is kept');
+  assert.strictEqual(resolveSelectedModel(baseModelIds(relisted), '', 'gemini-3.9-flash-low'), 'gemini-3.9-flash',
+    'with nothing saved the panel shows the bridge default');
+  assert.strictEqual(resolveSelectedModel(baseModelIds(['claude-sonnet-5-5-medium']), '', ''), 'default',
+    'with no flash model listed the panel shows agy default');
+  assert.strictEqual(resolveSelectedModel(baseModelIds(['claude-sonnet-5-5-medium']), 'claude-sonnet-5-5', ''), 'claude-sonnet-5-5',
+    'a listed slow model is respected and never replaced');
+  assert.strictEqual(resolveSelectedModel(null, undefined, undefined), 'default');
+
+  console.log('✓ default model follows the listing and saved choices are kept.');
 }
 
 function testModelAndEffortAreIndependent() {
@@ -8086,7 +8169,8 @@ function testModelAndEffortAreIndependent() {
   );
   assert.deepStrictEqual(
     resolveModelAndEffort([], 'default', 'high'),
-    { model: 'gemini-3.8-flash-high', effort: 'high' }
+    { model: '', effort: 'high' },
+    'without a listing the default is agy own model instead of a hardcoded one'
   );
   assert.deepStrictEqual(
     resolveModelAndEffort([], 'gemini-3.7-flash', 'medium'),
@@ -10496,6 +10580,7 @@ async function runAll() {
   await testAgyStdoutMultibyteSplitAndStderr();
   await testBridgeShutdownClosesSessions();
   await testUnrecoverableQueryErrorClosesSession();
+  await testStatusResultCarriesDefaultModel();
   await testMalformedMessagesDoNotKillBridge();
   await testOverlappingMessagesAreSerialized();
   await testSessionPathRemains();
@@ -10574,6 +10659,7 @@ async function runAll() {
   await testUploadPathRestrictionAndUntrustedObservationBoundary();
   testPickDefaultModelUnit();
   testModelAndEffortAreIndependent();
+  await testDefaultModelFollowsNewerListing();
   await testLoopFailureCapAndScheduledCaps();
   await testUnchangingRepetitionAndInteractiveCaps();
   await testAgentLoopBatchExecution();

@@ -39,3 +39,42 @@ export function nearestEffort(efforts, wanted) {
   }
   return best;
 }
+
+const FLASH_MODEL = /^([a-z]+-(\d+(?:\.\d+)*)-flash)(?:-(low|medium|high))?$/;
+
+function compareVersions(left, right) {
+  const a = left.split('.').map(Number);
+  const b = right.split('.').map(Number);
+  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
+    const diff = (a[i] || 0) - (b[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+export function pickDefaultModel(models) {
+  const flash = [];
+  for (const id of Array.isArray(models) ? models : []) {
+    const match = FLASH_MODEL.exec(String(id || ''));
+    if (!match) continue;
+    flash.push({
+      id,
+      base: match[1],
+      version: match[2],
+      effortRank: match[3] ? EFFORT_LEVELS.indexOf(match[3]) : EFFORT_LEVELS.length,
+    });
+  }
+  if (flash.length === 0) return '';
+  const newest = flash.reduce((top, item) => (compareVersions(item.version, top.version) > 0 ? item : top));
+  return flash
+    .filter((item) => item.base === newest.base)
+    .reduce((low, item) => (item.effortRank < low.effortRank ? item : low)).id;
+}
+
+export function resolveSelectedModel(baseModels, saved, defaultModel) {
+  const list = Array.isArray(baseModels) ? baseModels : [];
+  const savedBase = baseModelId(saved);
+  if (savedBase && (savedBase === 'default' || list.includes(savedBase))) return savedBase;
+  const defaultBase = baseModelId(defaultModel);
+  return list.includes(defaultBase) ? defaultBase : 'default';
+}

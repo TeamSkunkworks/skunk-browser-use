@@ -29,7 +29,7 @@ export function createStatusVerifier({
         onBadgeChange?.('로그인됨', 'online');
         onStateChange?.('ready');
         if (status?.availableModels?.length && onModels) {
-          await onModels(status.availableModels);
+          await onModels(status.availableModels, status.defaultModel);
         }
       }
       return status;
