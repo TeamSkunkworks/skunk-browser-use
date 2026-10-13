@@ -1032,7 +1032,7 @@ export class AgentLoop {
         return { ok: true };
 
       case 'click':
-        return this.cdpController.click(tabId, { ref: action.ref, modifiers: action.modifiers, ...frame });
+        return this.cdpController.click(tabId, { ref: action.ref, x: action.x, y: action.y, modifiers: action.modifiers, ...frame });
 
       case 'double_click':
         return this.cdpController.doubleClick(tabId, { ref: action.ref, x: action.x, y: action.y, modifiers: action.modifiers, ...frame });
@@ -1096,7 +1096,8 @@ export class AgentLoop {
         return this.cdpController.callSiteTool(tabId, { tool: action.tool || action.text || '', args: action.args });
 
       case 'history': {
-        const go = String(action.go || 'reload').toLowerCase();
+        const go = String(action.go || '').toLowerCase();
+        if (!go) return { ok: false, reason: 'bad_args' };
         if (typeof chrome === 'undefined' || !chrome.tabs) return { ok: false, reason: 'tabs_unavailable' };
         if (go === 'back') {
           if (!chrome.tabs.goBack) return { ok: false, reason: 'tabs_unavailable' };
@@ -1144,20 +1145,22 @@ export class AgentLoop {
       }
 
       case 'dialog': {
-        const result = await this.cdpController.acknowledgeDialog(tabId, action.accept !== false, action.text || '');
+        if (typeof action.accept !== 'boolean') return { ok: false, reason: 'bad_args' };
+        const result = await this.cdpController.acknowledgeDialog(tabId, action.accept, action.text || '');
         if (result && result.ok === false) {
           return result;
         }
-        return { ok: true, detail: result?.detail || (action.accept === false ? 'dismissed' : 'accepted') };
+        return { ok: true, detail: result?.detail || (action.accept ? 'accepted' : 'dismissed') };
       }
 
       case 'find':
         return this.cdpController.find(tabId, { query: action.query || action.text || '' });
 
       case 'type':
+        if (typeof action.text !== 'string') return { ok: false, reason: 'bad_args' };
         return this.cdpController.type(tabId, {
           ref: action.ref,
-          text: action.text || '',
+          text: action.text,
           press_enter: Boolean(action.press_enter),
           ...frame,
         });
@@ -1171,7 +1174,8 @@ export class AgentLoop {
         });
 
       case 'press_key':
-        return this.cdpController.pressKey(tabId, { key: action.key || 'Enter', modifiers: action.modifiers });
+        if (!String(action.key || '').trim()) return { ok: false, reason: 'bad_args' };
+        return this.cdpController.pressKey(tabId, { key: action.key, modifiers: action.modifiers });
 
       case 'list_tabs': {
         if (typeof chrome === 'undefined' || !chrome.tabs?.query) return { ok: false, reason: 'tabs_unavailable' };

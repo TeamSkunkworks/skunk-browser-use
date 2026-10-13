@@ -1546,9 +1546,17 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
   assert.strictEqual(pickDefaultModel(['gemini-3.8-flash-low', 'claude-sonnet-5-5-medium', 'gemini-3.1-pro-high']), 'gemini-3.8-flash-low');
   assert.strictEqual(pickDefaultModel(['gemini-3.1-pro-high', 'gemini-3.7-flash-low']), 'gemini-3.7-flash-low');
   assert.strictEqual(pickDefaultModel(['claude-sonnet-5-5-medium']), '');
-  const allowed = ['snapshot', 'click', 'click_at', 'double_click', 'right_click', 'drag', 'type', 'form_input', 'upload', 'scroll', 'press_key', 'hover', 'navigate', 'find', 'list_tabs', 'switch_tab', 'new_tab', 'close_tab', 'javascript', 'read_console', 'read_network', 'dialog', 'read', 'wait', 'history', 'find_search', 'list_tools', 'call_tool', 'done'];
+  const minimalArgs = {
+    snapshot: {}, click: { ref: 1 }, click_at: { x: 1, y: 2 }, double_click: { ref: 1 }, right_click: { ref: 1 },
+    drag: { ref: 1, toRef: 2 }, type: { ref: 1, text: '' }, form_input: { ref: 1, text: 'a' }, upload: { ref: 1, path: 'C:/a.txt' },
+    scroll: {}, press_key: { key: 'Enter' }, hover: { ref: 1 }, navigate: { url: 'https://example.com' }, find: { query: 'a' },
+    list_tabs: {}, switch_tab: { tabId: 1 }, new_tab: { url: 'https://example.com' }, close_tab: {}, javascript: { code: 'return 1' },
+    read_console: {}, read_network: {}, dialog: { accept: true }, read: {}, wait: { text: 'Ready' }, history: { go: 'back' },
+    find_search: {}, list_tools: {}, call_tool: { tool: 'add' }, done: { message: 'ok' },
+  };
+  const allowed = Object.keys(minimalArgs);
   for (const act of allowed) {
-    const json = JSON.stringify({ action: act, reason: 'test ' + act });
+    const json = JSON.stringify({ action: act, reason: 'test ' + act, ...minimalArgs[act] });
     const parsed = extractAndValidateAction(json);
     assert.strictEqual(parsed.action, act);
   }
@@ -2583,13 +2591,15 @@ async function testNestedArgsHoistedBeforeExecution() {
 
   const tool = extractAndValidateAction({
     action: 'call_tool',
-    args: { tool: 'add', n: 1, code: 'return 1', ref: 9 },
+    tool: 'add',
+    args: { n: 1, code: 'return 1', ref: 9 },
     reason: 'call',
   });
-  assert.ok(!('tool' in tool));
+  assert.strictEqual(tool.tool, 'add');
   assert.ok(!('code' in tool));
   assert.ok(!('ref' in tool));
-  assert.deepStrictEqual(tool.args, { tool: 'add', n: 1, code: 'return 1', ref: 9 });
+  assert.deepStrictEqual(tool.args, { n: 1, code: 'return 1', ref: 9 });
+  assert.throws(() => extractAndValidateAction({ action: 'call_tool', args: { tool: 'add' }, reason: 'nested tool' }), /needs a "tool"/);
 
   const batch = extractAndValidateAction({
     action: 'batch',
@@ -2640,6 +2650,99 @@ async function testNestedArgsHoistedBeforeExecution() {
     { type: 'click', ref: 38 },
   ]);
   console.log('✓ action fields nested only in args are hoisted before execution.');
+}
+
+function testRequiredActionArgs() {
+  console.log('\n[TEST] actions missing required arguments are rejected before execution...');
+  const incomplete = [
+    { action: 'click' },
+    { action: 'click', ref: '' },
+    { action: 'double_click' },
+    { action: 'right_click', x: 4 },
+    { action: 'click_at', x: 4 },
+    { action: 'hover' },
+    { action: 'drag', ref: 1 },
+    { action: 'type', reason: 'no text' },
+    { action: 'type', ref: 3, press_enter: true },
+    { action: 'form_input', ref: 3 },
+    { action: 'upload', ref: 3 },
+    { action: 'navigate' },
+    { action: 'new_tab' },
+    { action: 'switch_tab' },
+    { action: 'find' },
+    { action: 'javascript' },
+    { action: 'wait' },
+    { action: 'call_tool' },
+    { action: 'press_key' },
+    { action: 'history' },
+    { action: 'history', go: 'sideways' },
+    { action: 'dialog' },
+    { action: 'done', message: '' },
+    { action: 'done' },
+  ];
+  for (const action of incomplete) {
+    assert.throws(() => extractAndValidateAction(action), /needs /, JSON.stringify(action));
+  }
+  assert.throws(() => extractAndValidateAction({ action: 'batch', actions: [{ action: 'click', ref: 1 }, { action: 'type', ref: 2 }] }), /Action "type" needs a "ref" and a "text" string/);
+
+  const complete = [
+    { action: 'click', ref: 3 },
+    { action: 'click', x: 10, y: 20 },
+    { action: 'click_at', x: 0, y: 0 },
+    { action: 'type', ref: 3, text: '' },
+    { action: 'press_key', key: 'Escape' },
+    { action: 'history', go: 'back' },
+    { action: 'dialog', accept: false },
+    { action: 'wait', url: 'https://example.com/done' },
+  ];
+  for (const action of complete) {
+    assert.doesNotThrow(() => extractAndValidateAction(action), JSON.stringify(action));
+  }
+  assert.strictEqual(extractAndValidateAction({ action: 'done', answer: '완료' }).message, '완료');
+  console.log('✓ incomplete actions are rejected and complete ones pass validation.');
+}
+
+async function testExecuteActionDoesNotGuessMissingArgs() {
+  console.log('\n[TEST] executeAction fails missing arguments instead of guessing defaults...');
+  const calls = [];
+  const loop = new AgentLoop({
+    cdpController: {
+      async click(_tabId, params) {
+        calls.push({ type: 'click', ref: params.ref, x: params.x, y: params.y });
+        return { ok: true };
+      },
+      async type(_tabId, params) {
+        calls.push({ type: 'type', text: params.text });
+        return { ok: true };
+      },
+      async pressKey(_tabId, params) {
+        calls.push({ type: 'pressKey', key: params.key });
+        return { ok: true };
+      },
+      async acknowledgeDialog(_tabId, accept) {
+        calls.push({ type: 'dialog', accept });
+        return { ok: true };
+      },
+    },
+    onStepLog() {},
+    onStatusChange() {},
+  });
+  loop.targetTabId = 1;
+
+  assert.deepStrictEqual(await loop.executeAction({ action: 'type', ref: 3, press_enter: true }, null), { ok: false, reason: 'bad_args' });
+  assert.deepStrictEqual(await loop.executeAction({ action: 'press_key' }, null), { ok: false, reason: 'bad_args' });
+  assert.deepStrictEqual(await loop.executeAction({ action: 'dialog' }, null), { ok: false, reason: 'bad_args' });
+  assert.deepStrictEqual(await loop.executeAction({ action: 'history' }, null), { ok: false, reason: 'bad_args' });
+  assert.deepStrictEqual(calls, [], 'no CDP call runs for an action without its arguments');
+
+  const clicked = await loop.executeAction({ action: 'click', x: 10, y: 20 }, null);
+  assert.strictEqual(clicked.ok, true);
+  await loop.executeAction({ action: 'type', ref: 3, text: '' }, null);
+  assert.deepStrictEqual(calls, [
+    { type: 'click', ref: undefined, x: 10, y: 20 },
+    { type: 'type', text: '' },
+  ]);
+  console.log('✓ executeAction runs only actions whose arguments were given.');
 }
 
 async function testIdlessBridgeErrorRejectsQuery() {
@@ -5087,7 +5190,7 @@ function testExtractAndValidateActionEdgeCases() {
   const jsonFence = "```json\n{\"action\": \"scroll\", \"direction\": \"down\", \"amount\": 300}\n```";
   assert.strictEqual(extractAndValidateAction(jsonFence).action, 'scroll');
 
-  const plainFence = "```\n{\"action\": \"wait\", \"timeoutMs\": 2000}\n```";
+  const plainFence = "```\n{\"action\": \"wait\", \"text\": \"Ready\", \"timeoutMs\": 2000}\n```";
   assert.strictEqual(extractAndValidateAction(plainFence).action, 'wait');
 
   const upperFence = "```JSON\n{\"action\": \"javascript\", \"code\": \"return 1\"}\n```";
@@ -6281,7 +6384,7 @@ async function testAbortedTurnWaiterDiscarded() {
   const turn2 = session.turn({ url: 'https://example.com' });
   assert.strictEqual(session.waiters.length, 1);
 
-  const expectedAction = { action: 'done' };
+  const expectedAction = { action: 'done', message: 'ok' };
   session.onData(JSON.stringify({
     event: 'result',
     result: {
@@ -6336,7 +6439,7 @@ async function testAgySessionSilenceLimitRestartsOnStreamEvents() {
     await flush();
     assert.strictEqual(waiting.status, 'pending', 'Each event restarts it, not just the first');
 
-    emit({ event: 'result', result: { status: 'SUCCESS', structured_output: { action: 'done' } } });
+    emit({ event: 'result', result: { status: 'SUCCESS', structured_output: { action: 'done', message: 'ok' } } });
     await flush();
     assert.strictEqual(waiting.status, 'resolved');
     assert.strictEqual(waiting.value.event, 'result');
@@ -6718,7 +6821,7 @@ async function testAgySessionReportsUsageAndTimings() {
   const session = new AgySession({ goal: 'measure' });
   const events = [
     { event: 'result', result: { status: 'SUCCESS', response: 'not an action', usage: { input_tokens: 1000, output_tokens: 10, thinking_tokens: 5, cache_read_tokens: 200, total_tokens: 1015 } } },
-    { event: 'result', result: { status: 'SUCCESS', structured_output: { action: 'done' }, usage: { input_tokens: 2000, output_tokens: 20, thinking_tokens: 0, cache_read_tokens: 800 } } },
+    { event: 'result', result: { status: 'SUCCESS', structured_output: { action: 'done', message: 'ok' }, usage: { input_tokens: 2000, output_tokens: 20, thinking_tokens: 0, cache_read_tokens: 800 } } },
   ];
   session.proc = {
     stdin: {
@@ -6747,7 +6850,7 @@ async function testAgySessionReportsUsageAndTimings() {
     stdin: {
       write(_line, cb) {
         cb();
-        setTimeout(() => noUsage.onData(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', structured_output: { action: 'done' } } }) + '\n'), 0);
+        setTimeout(() => noUsage.onData(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', structured_output: { action: 'done', message: 'ok' } } }) + '\n'), 0);
       },
     },
   };
@@ -6760,7 +6863,7 @@ async function testAgyStartupIsReportedAsSessionTime() {
   const { mock } = await import('node:test');
   const flush = () => new Promise((resolve) => setImmediate(resolve));
   const initLine = JSON.stringify({ event: 'init', init: { model: 'm' } }) + '\n';
-  const resultLine = JSON.stringify({ event: 'result', result: { status: 'SUCCESS', structured_output: { action: 'done' } } }) + '\n';
+  const resultLine = JSON.stringify({ event: 'result', result: { status: 'SUCCESS', structured_output: { action: 'done', message: 'ok' } } }) + '\n';
   mock.timers.enable({ apis: ['Date', 'setTimeout'] });
   try {
     const session = new AgySession({ goal: 'startup' });
@@ -7048,7 +7151,7 @@ async function testAgySessionDevLogsAndReasoning() {
   assert.ok(log.includes('PORTAL_BODY \\x1b]0;pwned\\x07 tail'));
   assert.strictEqual(on.written.length, 2);
 
-  const running = streamingAgySession([{ output: { action: 'wait' } }, { output: { action: 'wait' } }]);
+  const running = streamingAgySession([{ output: { action: 'wait', text: 'Ready' } }, { output: { action: 'wait', text: 'Ready' } }]);
   const steps = await withDevMode('1', () => captureConsoleLog(async () => {
     await running.session.ask({ ...params, step: 1, snapshotText: 'FIRST_STEP_BODY' });
     await running.session.ask({ ...params, step: 2, snapshotText: 'SECOND_STEP_BODY' });
@@ -7133,7 +7236,7 @@ async function testAgySessionDevLogsRejectedAttempts() {
       response: 'just text without json',
     },
     {
-      output: { action: 'done' },
+      output: { action: 'done', message: 'ok' },
     },
   ];
   const textSession = streamingAgySession(textScript());
@@ -7150,7 +7253,7 @@ async function testAgySessionDevLogsRejectedAttempts() {
       result: { status: 'SUCCESS' },
     },
     {
-      output: { action: 'done' },
+      output: { action: 'done', message: 'ok' },
     },
   ];
   const noActionSession = streamingAgySession(noActionScript());
@@ -7165,7 +7268,7 @@ async function testAgySessionDevLogsRejectedAttempts() {
       result: { status: 'ERROR' },
     },
     {
-      output: { action: 'done' },
+      output: { action: 'done', message: 'ok' },
     },
   ];
   const errorWithoutMessageSession = streamingAgySession(errorWithoutMessageScript());
@@ -7191,7 +7294,7 @@ async function testDiscardedTurnReasoningDoesNotLeak() {
 
   const next = session.turn({ url: 'https://example.com', step: 2 });
   emit(streamStep('thinking', { text_delta: 'STALE_THINKING' }));
-  emit({ event: 'result', result: { status: 'SUCCESS', structured_output: { action: 'wait' } } });
+  emit({ event: 'result', result: { status: 'SUCCESS', structured_output: { action: 'wait', text: 'Ready' } } });
   assert.strictEqual(session.discardedResults, 0);
   emit(streamStep('thinking', { text_delta: 'FRESH_ONE' }));
   emit(streamStep('thinking', { text_delta: 'FRESH_TWO' }));
@@ -7276,13 +7379,13 @@ async function testBridgeDevLogJsonlFile() {
   const tempLogPath = path.join(os.tmpdir(), `agy-dev-test-${Date.now()}-${Math.random().toString(36).slice(2)}.jsonl`);
   try {
     await withDevLog(undefined, tempLogPath, async () => {
-      const { session } = streamingAgySession([{ output: { action: 'wait' } }], { runId: 'run-plain' });
+      const { session } = streamingAgySession([{ output: { action: 'wait', text: 'Ready' } }], { runId: 'run-plain' });
       await session.ask({ step: 1, url: 'https://example.com/', goal: 'g', snapshotText: 'text' });
     });
     assert.strictEqual(fs.existsSync(tempLogPath), false, 'Plain mode never creates dev log file even if path specified');
 
     await withDevLog('1', undefined, async () => {
-      const { session } = streamingAgySession([{ output: { action: 'wait' } }], { runId: 'run-nopath' });
+      const { session } = streamingAgySession([{ output: { action: 'wait', text: 'Ready' } }], { runId: 'run-nopath' });
       await session.ask({ step: 1, url: 'https://example.com/', goal: 'g', snapshotText: 'text' });
     });
     assert.strictEqual(fs.existsSync(tempLogPath), false, 'Dev mode without path does not create file');
@@ -7366,7 +7469,7 @@ async function testBridgeDevLogJsonlFile() {
     const action2 = events.find((e) => e.step === 2 && e.attempt === 2 && e.kind === 'action');
     assert.ok(action2, 'Step 2 attempt 2 action chosen');
 
-    const { session: session2 } = streamingAgySession([{ output: { action: 'wait' } }], { runId: 'run-jsonl-2' });
+    const { session: session2 } = streamingAgySession([{ output: { action: 'wait', text: 'Ready' } }], { runId: 'run-jsonl-2' });
     session2.goal = firstPreambleGoal;
 
     await withDevLog('1', tempLogPath, async () => {
@@ -7396,8 +7499,8 @@ async function testBridgeDevLogJsonlFile() {
       resetDevLog();
       await withDevLog('1', invalidPath, async () => {
         const { session: failSession } = streamingAgySession([
-          { output: { action: 'wait' } },
-          { output: { action: 'wait' } },
+          { output: { action: 'wait', text: 'Ready' } },
+          { output: { action: 'wait', text: 'Ready' } },
         ], { runId: 'run-fail' });
         await failSession.ask({ step: 1, url: 'https://example.com/' });
         await failSession.ask({ step: 2, url: 'https://example.com/' });
@@ -10859,7 +10962,9 @@ async function runAll() {
   testObservationCompactText();
   testPageValuesStayInsideObservationFence();
   testBatchActionNormalization();
+  testRequiredActionArgs();
   await testNestedArgsHoistedBeforeExecution();
+  await testExecuteActionDoesNotGuessMissingArgs();
   testRunMetricsFormatting();
   await testAgentLoopCollectsStepMetrics();
   await testAgentLoopEndsBridgeRunOnExit();
