@@ -5,7 +5,7 @@ import os from 'os';
 import path from 'path';
 import WebSocket from 'ws';
 import { CdpController } from '../extension/agent/cdp-controller.js';
-import { formatObservationLine } from '../extension/agent/dom-snapshot.js';
+import { formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
 import { buildObservation } from '../bridge/agy-client.js';
 import { guardUnfinishedRun } from './test-helpers.js';
 
@@ -211,7 +211,6 @@ function observedElements(snapshot) {
     url: snapshot.url,
     title: snapshot.title,
     snapshotText: snapshot.visibleText,
-    axSummary: snapshot.axSummary,
     interactiveElements: snapshot.interactiveElements,
     step: 1,
     history: [],
@@ -259,7 +258,7 @@ async function testObservationMasksSecretsOnRealChrome(client) {
     document.body.appendChild(extra);
   `);
   const snapshot = await controller.takeSnapshot(1, { vision: false });
-  const observed = String(snapshot.axSummary || '');
+  const observed = formatObservationLines(snapshot.interactiveElements);
   const lines = observed.split('\n').filter(Boolean);
 
   assert.ok(!observed.includes('Hunter2-Secret!'), `Password plaintext leaked into observation:\n${observed}`);

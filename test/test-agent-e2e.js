@@ -52,8 +52,8 @@ class MockCdpController {
           { ref: 1, tag: 'a', href: '/sports', text: 'Sports', flags: {} },
           { ref: 2, tag: 'button', text: 'Search', flags: {} },
           { ref: 3, tag: 'input', type: 'text', text: '', flags: {} },
-          { ref: 4, tag: 'button', text: '제출 (Submit)', flags: { isSubmit: true } },
-          { ref: 5, tag: 'button', text: '삭제 (Delete)', flags: { isDelete: true } },
+          { ref: 4, tag: 'button', text: '제출 (Submit)', flags: {} },
+          { ref: 5, tag: 'button', text: '삭제 (Delete)', flags: {} },
           { ref: 6, tag: 'input', type: 'password', text: 'secret123', flags: { isPassword: true } },
         ],
       };
@@ -1312,11 +1312,11 @@ async function runE2ETests() {
   const probe = { url: 'https://example.com/a' };
   const counters = new AgentLoop({ cdpController: new MockCdpController(), maxConsecutiveFailures: 3 });
   counters.targetTabId = 261;
-  assert.strictEqual(counters.recordFailure(probe, { action: 'click', ref: 1 }, 'not_found', 's1').aborted, false);
-  assert.strictEqual(counters.recordFailure(probe, { action: 'click', ref: 1 }, 'not_found', 's1').aborted, false);
+  assert.strictEqual(counters.recordFailure(probe, { action: 'click', ref: 1 }, 'not_found').aborted, false);
+  assert.strictEqual(counters.recordFailure(probe, { action: 'click', ref: 1 }, 'not_found').aborted, false);
   assert.strictEqual(counters.noteObserveFailure(probe, PAGE_UNREADABLE), null);
   assert.strictEqual(counters.consecutiveFailures.count, 2);
-  assert.strictEqual(counters.recordFailure(probe, { action: 'click', ref: 1 }, 'not_found', 's1').aborted, true);
+  assert.strictEqual(counters.recordFailure(probe, { action: 'click', ref: 1 }, 'not_found').aborted, true);
 
   const mixed = new AgentLoop({ cdpController: new MockCdpController(), maxConsecutiveFailures: 3 });
   mixed.targetTabId = 261;

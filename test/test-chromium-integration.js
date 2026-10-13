@@ -6,6 +6,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { chromium } from 'playwright';
 import { CdpController } from '../extension/agent/cdp-controller.js';
+import { formatObservationLines } from '../extension/agent/dom-snapshot.js';
 import { pageControlFailureReason, PAGE_UNCONTROLLABLE } from '../extension/agent/agent-loop.js';
 import { pageSignature } from '../extension/agent/page-fingerprint.js';
 
@@ -515,8 +516,8 @@ try {
       assert.ok(frame, 'iframe이 로드되지 않았다');
 
       const first = await ctl.takeSnapshot(TAB_ID);
-      assert.match(first.axSummary, /textbox "카드 번호"/);
-      assert.match(first.axSummary, /button "결제"/);
+      assert.match(formatObservationLines(first.interactiveElements), /textbox "카드 번호"/);
+      assert.match(formatObservationLines(first.interactiveElements), /button "결제"/);
       assert.equal(snapshots.count, 1);
 
       await ctl.takeSnapshot(TAB_ID);
@@ -525,7 +526,7 @@ try {
       await frame.fill('#card', '4111 1111 1111 1111');
       const filled = await ctl.takeSnapshot(TAB_ID);
       assert.equal(snapshots.count, 2, 'iframe 입력값이 바뀌면 캐시를 쓰면 안 된다');
-      assert.match(filled.axSummary, /textbox "카드 번호" value="\(filled, 19 chars\)"/);
+      assert.match(formatObservationLines(filled.interactiveElements), /textbox "카드 번호" value="\(filled, 19 chars\)"/);
       assert.ok(!JSON.stringify(filled).includes('4111 1111 1111 1111'), '카드번호 평문 노출');
 
       await frame.evaluate(() => {
@@ -536,7 +537,7 @@ try {
       });
       const added = await ctl.takeSnapshot(TAB_ID);
       assert.equal(snapshots.count, 3, 'iframe에 요소가 추가되면 캐시를 쓰면 안 된다');
-      assert.match(added.axSummary, /button "다시 시도"/);
+      assert.match(formatObservationLines(added.interactiveElements), /button "다시 시도"/);
 
       await frame.evaluate(() => {
         document.getElementById('msg').textContent = '결제에 실패했습니다';

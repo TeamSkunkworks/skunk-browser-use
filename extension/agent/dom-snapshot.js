@@ -297,20 +297,10 @@ export function getSnapshotScript() {
         text = asText((el.textContent || '').trim().slice(0, 80));
       }
 
-      const textAndAria = (text + ' ' + ariaLabel + ' ' + placeholder + ' ' + (el.title || '')).toLowerCase();
-      const label = (text + ' ' + ariaLabel).trim();
-      const exactSubmit = /^(submit|제출|제출하기)$/i.test(label);
-      const isSubmit = type === 'submit' || exactSubmit;
       const { isPassword, isPayment } = sensitiveFieldFlags({ type, autocomplete: el.getAttribute('autocomplete') || '', name, id, placeholder });
       if ((isPassword || isPayment) && text) {
         text = '(filled, ' + text.length + ' chars)';
       }
-      const isFile = (type === 'file') || /파일\s*첨부|파일\s*선택|업로드|upload|browse file/i.test(textAndAria);
-      const isDelete = /삭제|제거|휴지통|delete|remove|destroy|trash/i.test(textAndAria);
-      const isEmailSend = /메일\s*발송|이메일\s*전송|send email|메일\s*보내기/i.test(textAndAria);
-      const isDownload = el.hasAttribute('download')
-        || /\.(zip|pdf|exe|csv|xlsx|tar|dmg)(\?|$)/i.test(href)
-        || /^(download|다운로드)$/i.test(label);
 
       let options;
       if (tag === 'select' && el.options) {
@@ -338,13 +328,8 @@ export function getSnapshotScript() {
           centerY: Math.round((rect.y || 0) + (rect.height || 0) / 2),
         },
         flags: {
-          isSubmit: Boolean(isSubmit),
           isPassword: Boolean(isPassword),
           isPayment: Boolean(isPayment),
-          isFile: Boolean(isFile),
-          isDelete: Boolean(isDelete),
-          isEmailSend: Boolean(isEmailSend),
-          isDownload: Boolean(isDownload),
         },
         options,
         region: landmarkOf(el),
