@@ -1386,6 +1386,42 @@ async function runE2ETests() {
   assert.ok(!loop36.history.some((row) => row.action === 'new_tab' && row.status === 'failed'));
   assert.strictEqual(loop36.history.filter((row) => row.action === 'click' && row.status === 'failed').length, 0);
   console.log('✓ Scenario 34 passed: Observation counters stay separate and action paths never throw raw attach errors');
+
+  console.log('[Scenario 35] A continued run keeps the full goal, the earlier steps, and its own step budget');
+  setupMockChrome([{ id: 9101, url: 'https://store.example.com/items', title: 'Store' }]);
+  const resumeGoal = `${'상품 목록을 훑어 가격을 정리한다. '.repeat(20)}마지막에 추천 상품 하나와 이유를 알려 줘`;
+  assert.ok(resumeGoal.length > 200);
+  const pausedLoop = new AgentLoop({ cdpController: new MockCdpController(), maxSteps: 2 });
+  const pausedRes = await pausedLoop.start({
+    goal: resumeGoal,
+    targetTabId: 9101,
+    bridgeClient: new MockBridgeClient([
+      { action: 'scroll', direction: 'down', amount: 100, reason: 'First scroll' },
+      { action: 'scroll', direction: 'down', amount: 100, reason: 'Second scroll' },
+    ]),
+  });
+  assert.strictEqual(pausedRes.success, false);
+  assert.ok(String(pausedRes.reason).includes('이어서 할까요?'));
+  const resumeBridge = new MockBridgeClient([
+    { action: 'scroll', direction: 'down', amount: 100, reason: 'Third scroll' },
+    { action: 'done', message: '추천 상품은 A입니다' },
+  ]);
+  const resumedLoop = new AgentLoop({ cdpController: new MockCdpController(), maxSteps: 2 });
+  const resumedRes = await resumedLoop.start({
+    goal: resumeGoal,
+    targetTabId: 9101,
+    resume: { history: pausedLoop.history, step: pausedLoop.currentStep },
+    bridgeClient: resumeBridge,
+  });
+  assert.strictEqual(resumedRes.success, true);
+  assert.strictEqual(resumeBridge.queries[0].step, 3);
+  assert.ok(resumeBridge.queries[0].goal.startsWith(resumeGoal), 'the continued goal keeps the original text in full');
+  assert.match(resumeBridge.queries[0].goal, /직전 실행이 한도에 도달해 중단됐습니다/);
+  assert.deepStrictEqual(resumeBridge.queries[0].history.slice(0, 2).map((row) => row.step), [1, 2]);
+  const resumeObservation = buildObservation(resumeBridge.queries[0]);
+  assert.match(resumeObservation, /Recent step results:\n- Step 1: scroll -> success\. First scroll\n- Step 2: scroll -> success\. Second scroll\n/);
+  assert.strictEqual(pausedLoop.history.length, 2, 'the paused run keeps its own history');
+  console.log('✓ Scenario 35 passed: The continued run gets the full goal and earlier steps, with a fresh step budget');
   console.log('\nAll End-to-End Simulation Scenarios Passed Successfully!');
 }
 

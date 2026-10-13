@@ -702,7 +702,9 @@ function prepareSubmitUI(goal, options) {
 }
 
 async function executeAgentTurn(goal, turn, options) {
-  const priorTurns = threadTurns.slice(-4);
+  const resumed = options?.resumeFrom || null;
+  const runGoal = resumed ? resumed.goal : goal;
+  const priorTurns = threadTurns.filter((entry) => entry !== resumed?.entry).slice(-4);
 
   const isScheduled = Boolean(options?.isScheduled);
   let maxSteps = options?.maxSteps;
@@ -744,7 +746,7 @@ async function executeAgentTurn(goal, turn, options) {
 
   try {
     const result = await currentAgentLoop.start({
-      goal,
+      goal: runGoal,
       targetTabId: currentTab.id,
       bridgeClient,
       model: selectedModel(),
@@ -752,6 +754,7 @@ async function executeAgentTurn(goal, turn, options) {
       scope: isScheduled ? DEFAULT_EXEC_SCOPE : execScope,
       vision: drawerVisionToggle ? drawerVisionToggle.checked : true,
       threadContext: priorTurns,
+      resume: resumed ? { history: resumed.history, step: resumed.step } : undefined,
       isScheduled,
       maxSteps,
       maxDurationMs,
@@ -760,8 +763,11 @@ async function executeAgentTurn(goal, turn, options) {
     });
     const reply = describeRunResult(result);
     if (reply.metrics) turn.metrics = reply.metrics;
-    threadTurns.push({ goal, result: reply.text });
+    const entry = { goal: runGoal, result: reply.text };
+    threadTurns = threadTurns.filter((item) => item !== resumed?.entry);
+    threadTurns.push(entry);
     if (threadTurns.length > 8) threadTurns.shift();
+    turn.resumeFrom = { goal: runGoal, history: currentAgentLoop.history, step: currentAgentLoop.currentStep, entry };
     if (reply.ok) {
       renderInThreadDone(reply.text, turn);
     } else {
@@ -1316,7 +1322,7 @@ function renderInThreadError(errorMessage, turn, options = {}) {
     const continueBtn = row.querySelector('.btn-continue-turn');
     if (continueBtn) {
       continueBtn.onclick = () => {
-        handleUserSubmit('이어서 계속 진행해줘');
+        handleUserSubmit('이어서 계속 진행해줘', { resumeFrom: turn.resumeFrom });
       };
     }
   }

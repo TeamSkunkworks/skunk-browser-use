@@ -123,6 +123,10 @@ export function describeRunResult(result) {
   return { ok: false, text: result?.reason || '작업이 중단되었습니다.', metrics };
 }
 
+function continuationGoal(goal) {
+  return `${goal}\n\n직전 실행이 한도에 도달해 중단됐습니다. 진행 내역이 있으면 Recent step results를 참고해 이어서 목표를 끝까지 완료하세요. 이전 실행에서 본 ref는 무효이니 현재 관찰의 ref만 사용하세요.`;
+}
+
 const ALLOWED_SCHEMES = new Set(['http:', 'https:', 'chrome:', 'about:']);
 
 function isLoopback(host) {
@@ -217,6 +221,7 @@ export class AgentLoop {
     this.isRunning = false;
     this.isStopped = false;
     this.currentStep = 0;
+    this.stepOffset = 0;
     this.history = [];
     this.agentGroupId = null;
     this.targetTabId = null;
@@ -360,6 +365,7 @@ export class AgentLoop {
     model,
     effort,
     threadContext,
+    resume,
     vision,
     scope,
     isScheduled,
@@ -386,7 +392,7 @@ export class AgentLoop {
     if (maxUnchangedSteps !== undefined) this.maxUnchangedSteps = maxUnchangedSteps != null ? maxUnchangedSteps : 6;
     if (maxReadChunks !== undefined) this.maxReadChunks = maxReadChunks != null ? maxReadChunks : DEFAULT_MAX_READ_CHUNKS;
     if (maxTokens !== undefined) this.maxTokens = maxTokens;
-    this.goal = goal;
+    this.goal = resume ? continuationGoal(goal) : goal;
     this.pendingAttachments = Array.isArray(attachments) ? attachments : [];
     this.targetTabId = targetTabId;
     this.bridgeClient = bridgeClient;
@@ -400,8 +406,9 @@ export class AgentLoop {
     this.isStopped = false;
     const abortController = new AbortController();
     this.abortController = abortController;
-    this.currentStep = 0;
-    this.history = [];
+    this.stepOffset = Number.isInteger(resume?.step) ? resume.step : 0;
+    this.currentStep = this.stepOffset;
+    this.history = Array.isArray(resume?.history) ? [...resume.history] : [];
     this.stepMetrics = [];
     this.stepMetric = null;
     this.followedTabIds = new Set();
@@ -424,7 +431,7 @@ export class AgentLoop {
 
     try {
       while (this.isRunning && !this.isStopped) {
-        if (this.maxSteps && this.currentStep >= this.maxSteps) {
+        if (this.maxSteps && this.currentStep - this.stepOffset >= this.maxSteps) {
           const reason = this.isScheduled
             ? `예약 실행 최대 스텝(${this.maxSteps})에 도달하여 작업을 중단했습니다.`
             : `최대 스텝(${this.maxSteps})에 도달했습니다. ${this.formatProgressSummary()}이어서 할까요?`;
