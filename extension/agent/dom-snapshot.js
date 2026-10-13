@@ -108,10 +108,31 @@ export function formatObservationLines(items) {
 }
 
 
+export function clearAgyRefs(root, seen) {
+  if (!root || seen.has(root) || typeof root.querySelectorAll !== 'function') return;
+  seen.add(root);
+  try {
+    root.querySelectorAll('[data-agy-ref]').forEach((el) => el.removeAttribute('data-agy-ref'));
+  } catch (e) {}
+  let hosts = [];
+  try { hosts = Array.from(root.querySelectorAll('*')); } catch (e) {}
+  for (const host of hosts) {
+    if (host && host.shadowRoot) clearAgyRefs(host.shadowRoot, seen);
+  }
+  let frames = [];
+  try { frames = Array.from(root.querySelectorAll('iframe')); } catch (e) {}
+  for (const frame of frames) {
+    try {
+      if (frame && frame.contentDocument) clearAgyRefs(frame.contentDocument, seen);
+    } catch (e) {}
+  }
+}
+
 export function getSnapshotScript() {
   return `(function () {
   const sensitiveFieldFlags = ${sensitiveFieldFlags.toString()};
   const composePageText = ${composePageText.toString()};
+  const clearAgyRefs = ${clearAgyRefs.toString()};
   const PAGE_TEXT_LIMIT = ${PAGE_TEXT_LIMIT};
   const LIVE_TEXT_LIMIT = ${LIVE_TEXT_LIMIT};
   return (${function inPageSnapshot() {
@@ -436,26 +457,6 @@ export function getSnapshotScript() {
         crossOriginFrames,
         omittedVisible,
       };
-    }
-
-    function clearAgyRefs(root, seen) {
-      if (!root || seen.has(root) || typeof root.querySelectorAll !== 'function') return;
-      seen.add(root);
-      try {
-        root.querySelectorAll('[data-agy-ref]').forEach((el) => el.removeAttribute('data-agy-ref'));
-      } catch (e) {}
-      let hosts = [];
-      try { hosts = Array.from(root.querySelectorAll('*')); } catch (e) {}
-      for (const host of hosts) {
-        if (host && host.shadowRoot) clearAgyRefs(host.shadowRoot, seen);
-      }
-      let frames = [];
-      try { frames = Array.from(root.querySelectorAll('iframe')); } catch (e) {}
-      for (const frame of frames) {
-        try {
-          if (frame && frame.contentDocument) clearAgyRefs(frame.contentDocument, seen);
-        } catch (e) {}
-      }
     }
 
     function collectSiteToolNames() {

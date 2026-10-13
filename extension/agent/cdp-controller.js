@@ -1,4 +1,4 @@
-import { composePageText, getSnapshotScript } from './dom-snapshot.js';
+import { clearAgyRefs, composePageText, getSnapshotScript } from './dom-snapshot.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from './ignore-error.js';
 import { PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
 import { ACTION_RESULT_CAP, capTextOnce, clampInt, formatSearchDetail, formatToolsDetail, pageTextCapInline, sliceRead } from './page-tools.js';
@@ -45,6 +45,7 @@ const SETTLE_REPEAT_TIMEOUT_MS = 1000;
 const SETTLE_STALE_REQUEST_MS = 1000;
 const SETTLE_REPEAT_LIMIT = 3;
 const SETTLE_POLL_MS = 40;
+const REF_CLEANUP_TIMEOUT_MS = 1000;
 
 const NAMED_KEYS = {
   enter: { key: 'Enter', code: 'Enter', vk: 13, text: '\r' },
@@ -127,16 +128,18 @@ function findRefSource(refLiteral) {
 
 function highlightSource(outlineColor = '#8b5cf6', boxShadow = '0 0 10px rgba(139, 92, 246, 0.6)', durationMs = 600) {
   const boxCss = boxShadow ? `el.style.boxShadow = ${JSON.stringify(boxShadow)};` : '';
-  const boxClear = boxShadow ? `el.style.boxShadow = '';` : '';
   return `
     function highlight(el) {
       if (!el) return;
-      const origOutline = el.style.outline;
+      const key = Symbol.for('agy.highlight');
+      const saved = el[key] || (el[key] = { outline: el.style.outline, boxShadow: el.style.boxShadow });
+      clearTimeout(saved.timer);
       el.style.outline = '3px solid ${outlineColor}';
       ${boxCss}
-      setTimeout(() => {
-        el.style.outline = origOutline;
-        ${boxClear}
+      saved.timer = setTimeout(() => {
+        el.style.outline = saved.outline;
+        el.style.boxShadow = saved.boxShadow;
+        delete el[key];
       }, ${durationMs});
     }
   `;
@@ -799,6 +802,13 @@ export function buildPageScript(code) {
   })()`;
 }
 
+export function buildClearRefsScript() {
+  return `(() => {
+    const clearAgyRefs = ${clearAgyRefs.toString()};
+    clearAgyRefs(document, new Set());
+  })()`;
+}
+
 export function buildReadValueScript(ref) {
   const cleanRef = sanitizeRef(ref);
   return `(() => {
@@ -1248,13 +1258,37 @@ export class CdpController {
     this.clearAttachedSession();
   }
 
+  async clearRefs(target) {
+    const expression = buildClearRefsScript();
+    const sameProcessFrames = async () => {
+      const tree = await ignoreErrorAsync(() => this.sendCommand(target, 'Page.getFrameTree', {}), null);
+      await Promise.all(flattenFrameTree(tree?.frameTree).slice(1).map((frame) => ignoreErrorAsync(async () => {
+        const world = await this.sendCommand(target, 'Page.createIsolatedWorld', { frameId: frame.id, worldName: 'agy-browser-use' });
+        if (world?.executionContextId) await this.evaluate(target, expression, { contextId: world.executionContextId });
+      })));
+    };
+    const clears = [
+      ignoreErrorAsync(() => this.evaluate(target, expression)),
+      ignoreErrorAsync(sameProcessFrames),
+      ...[...(this.childSessions?.values() || [])].map((child) => ignoreErrorAsync(() => (
+        this.evaluate({ tabId: target.tabId, sessionId: child.sessionId }, expression)
+      ))),
+    ];
+    let timer;
+    const expired = new Promise((resolve) => { timer = setTimeout(resolve, REF_CLEANUP_TIMEOUT_MS); });
+    await Promise.race([Promise.all(clears), expired]);
+    clearTimeout(timer);
+  }
+
   async endSession(token) {
     if (token != null && this.session && this.session.token !== token) return;
+    const session = this.session;
+    if (session) await ignoreErrorAsync(() => this.clearRefs(session.target));
+    if (this.session !== session) return;
     this.forgetDebuggerListeners();
-    if (!this.session) return;
-    const target = this.session.target;
+    if (!session) return;
     this.clearAttachedSession();
-    await ignoreErrorAsync(() => this.invokeDebugger(() => chrome.debugger.detach(target), 'detach'));
+    await ignoreErrorAsync(() => this.invokeDebugger(() => chrome.debugger.detach(session.target), 'detach'));
   }
 
   async withDebugger(tabId, fn) {

@@ -83,6 +83,16 @@ document.getElementById('b').onclick=()=>setTimeout(()=>{const p=document.create
   '/iframe-host': `<html><body><h1>주문 결제</h1>
 <iframe id="f" src="/frame" style="width:420px;height:220px"></iframe>
 </body></html>`,
+  '/inline-style': `<html><body>
+<input id="a" aria-label="검색어" style="box-shadow: 0 0 0 3px rgb(34, 197, 94); outline: 1px dotted blue">
+<button id="b" style="box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4)">구매</button>
+</body></html>`,
+  '/agent-refs': `<html><body><button id="top">위</button><div id="host"></div>
+<iframe id="f" src="/frame" style="width:420px;height:220px"></iframe>
+<script>
+  document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<button id="sb">그림자</button>';
+</script>
+</body></html>`,
 };
 
 function crossOriginHostPage(port) {
@@ -299,6 +309,22 @@ async function readRefs(page) {
   return page.$$eval('[data-agy-ref]', (elements) =>
     Object.fromEntries(elements.filter((el) => el.id).map((el) => [el.id, el.getAttribute('data-agy-ref')])),
   );
+}
+
+async function readInlineStyles(page) {
+  return page.$$eval('#a, #b', (elements) => elements.map((el) => [el.id, el.style.boxShadow, el.style.outline]));
+}
+
+async function countAgyRefs(page) {
+  let total = 0;
+  for (const frame of page.frames()) {
+    total += await frame.locator('[data-agy-ref]').count();
+  }
+  return total;
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 try {
@@ -682,6 +708,78 @@ try {
       await context.close();
     }
   });
+
+  await run('하이라이트: 클릭·입력·호버 뒤에도 요소의 인라인 box-shadow와 outline이 원래 값으로 돌아온다', () =>
+    withController('/inline-style', async ({ page, ctl }) => {
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refs = await readRefs(page);
+      assert.ok(refs.a && refs.b, 'ref 없음');
+      const before = await readInlineStyles(page);
+      assert.ok(before.every(([, shadow]) => shadow), '테스트 전제: 인라인 box-shadow가 있어야 한다');
+
+      await ctl.click(TAB_ID, { ref: refs.b });
+      await sleep(900);
+      assert.deepStrictEqual(await readInlineStyles(page), before, '클릭 뒤 인라인 스타일이 바뀌었다');
+
+      await ctl.type(TAB_ID, { ref: refs.a, text: 'x' });
+      await sleep(900);
+      assert.deepStrictEqual(await readInlineStyles(page), before, '입력 뒤 인라인 스타일이 바뀌었다');
+
+      await ctl.hover(TAB_ID, { ref: refs.b });
+      await sleep(900);
+      assert.deepStrictEqual(await readInlineStyles(page), before, '호버 뒤 인라인 스타일이 바뀌었다');
+    }),
+  );
+
+  await run('하이라이트: 같은 요소를 연달아 건드려도 인라인 box-shadow가 하이라이트 색으로 굳지 않는다', () =>
+    withController('/inline-style', async ({ page, ctl }) => {
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refs = await readRefs(page);
+      const before = await readInlineStyles(page);
+
+      await ctl.click(TAB_ID, { ref: refs.b });
+      await ctl.click(TAB_ID, { ref: refs.b });
+      await ctl.hover(TAB_ID, { ref: refs.b });
+      await sleep(1200);
+      assert.deepStrictEqual(await readInlineStyles(page), before, '연속 하이라이트 뒤 인라인 스타일이 굳었다');
+    }),
+  );
+
+  await run('실행이 끝나면 그림자 DOM·같은 출처 iframe에 남은 data-agy-ref를 모두 지운다', () =>
+    withController('/agent-refs', async ({ page, ctl }) => {
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
+      assert.ok(frame, 'iframe이 로드되지 않았다');
+      assert.ok(await page.locator('#top').getAttribute('data-agy-ref'), 'ref 없음: 본문');
+      assert.ok(await page.locator('#sb').getAttribute('data-agy-ref'), 'ref 없음: 그림자 DOM');
+      assert.ok(await frame.locator('#pay').getAttribute('data-agy-ref'), 'ref 없음: iframe');
+
+      await ctl.endSession();
+      assert.equal(await countAgyRefs(page), 0, '실행이 끝난 뒤에도 data-agy-ref가 남아 있다');
+    }),
+  );
+
+  await run('실행이 끝나면 교차 출처 iframe에 남은 data-agy-ref도 지운다', () =>
+    withController('/iframe-cross-host', async ({ page, ctl }) => {
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
+      assert.ok(frame, 'iframe이 로드되지 않았다');
+      assert.ok(await frame.locator('#pay').getAttribute('data-agy-ref'), 'ref 없음: 교차 출처 iframe');
+
+      await ctl.endSession();
+      assert.equal(await countAgyRefs(page), 0, '실행이 끝난 뒤에도 교차 출처 iframe에 data-agy-ref가 남아 있다');
+    }),
+  );
+
+  await run('실행이 끝날 때 멈춘 페이지가 있어도 디버거 분리가 명령 시간 초과까지 기다리지 않는다', () =>
+    withController('/agent-refs', async ({ page, ctl }) => {
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      await page.evaluate(() => setTimeout(() => { while (true) {} }, 0));
+      const started = Date.now();
+      await ctl.endSession();
+      assert.ok(Date.now() - started < COMMAND_TIMEOUT_MS, 'endSession이 멈춘 페이지의 명령을 기다렸다');
+    }),
+  );
 
   await run('다운로드: 클릭으로 받은 파일이 completed로 추적되고 관찰 결과에 나온다', () =>
     withController('/download', async ({ page, ctl }) => {
