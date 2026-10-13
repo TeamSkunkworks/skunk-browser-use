@@ -899,11 +899,11 @@ function splitOverflowNote(note) {
   };
 }
 
-function selectRecentHistory(history) {
+function selectRecentHistory(history, seenStep) {
   const lines = [];
   const excerpts = [];
   if (!Array.isArray(history) || !history.length) return { lines, excerpts };
-  const recent = history.slice(-8);
+  const recent = history.slice(-8).filter((item) => item && (seenStep == null || item.step == null || item.step > seenStep));
   const chosen = [];
   let totalLength = 0;
   for (let i = recent.length - 1; i >= 0; i--) {
@@ -925,7 +925,7 @@ function selectRecentHistory(history) {
   }
   return {
     lines: chosen.map((item) => item.line),
-    excerpts: chosen.map((item) => item.excerpt).filter(Boolean),
+    excerpts: seenStep == null ? chosen.map((item) => item.excerpt).filter(Boolean) : [],
   };
 }
 
@@ -966,11 +966,12 @@ export function buildObservation({
   siteTools,
   compactText,
   lastResults,
+  seenStep,
 }) {
   const lines = formatObservationLines(interactiveElements);
   const logs = selectPageLogs({ history, consoleText, networkText });
   const formattedLastResult = formatLastActionResult(lastResults);
-  const recentHistory = selectRecentHistory(history);
+  const recentHistory = selectRecentHistory(history, seenStep);
   const overflow = splitOverflowNote(overflowNote);
   const toolNames = Array.isArray(siteTools)
     ? siteTools.map((tool) => oneLine(tool)).filter(Boolean)
