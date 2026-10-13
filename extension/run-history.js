@@ -13,6 +13,9 @@ const MIN_SCRUB_LENGTH = 3;
 const LIMITS = Object.freeze({ goal: 500, result: 4000, action: 300, reason: 600, steps: 100, turns: 20 });
 const INPUT_ACTIONS = new Set(['type', 'form_input', 'dialog']);
 const INPUT_ACTION_PATTERN = /^(\S+)((?:\s+\[Ref [^\]]+\])?)\s+"([\s\S]*)"((?:\s+\S+)*)$/;
+const SCHEME_URL_PATTERN = /^[a-z][a-z\d+.-]*:\/\//i;
+const URL_IN_TEXT_PATTERN = /\b[a-z][a-z\d+.-]*:\/\/[^\s"'`<>]*/gi;
+const NAVIGATE_ACTION_PATTERN = /^(navigate|new_tab) (\S+)/;
 const MIGRATE_BATCH = 10;
 
 let sharedWriteChain = Promise.resolve();
@@ -59,6 +62,25 @@ export function scrubValues(text, values) {
   return scrubbed;
 }
 
+function publicUrl(url) {
+  const bare = url.split(/[?#]/)[0];
+  if (!SCHEME_URL_PATTERN.test(url)) return bare;
+  try {
+    const parsed = new URL(url);
+    return `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
+  } catch (_) {
+    return bare;
+  }
+}
+
+function redactUrls(text) {
+  return String(text ?? '').replace(URL_IN_TEXT_PATTERN, publicUrl);
+}
+
+function redactStepAction(action) {
+  return redactUrls(action).replace(NAVIGATE_ACTION_PATTERN, (_, name, target) => `${name} ${publicUrl(target)}`);
+}
+
 export function buildTurnRecord({
   goal,
   startedAt,
@@ -84,8 +106,8 @@ export function buildTurnRecord({
   const scrubList = [...values].sort((a, b) => b.length - a.length);
   const kept = processed.slice(-LIMITS.steps).map((entry) => ({
     step: entry.step,
-    action: clip(entry.action, LIMITS.action),
-    reason: clip(maskInputs ? scrubValues(entry.reason, scrubList) : entry.reason, LIMITS.reason),
+    action: clip(redactStepAction(entry.action), LIMITS.action),
+    reason: clip(redactUrls(maskInputs ? scrubValues(entry.reason, scrubList) : entry.reason), LIMITS.reason),
     badge: entry.badge || '',
     status: entry.status || '',
   }));
