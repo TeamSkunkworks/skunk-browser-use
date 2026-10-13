@@ -82,6 +82,7 @@ async function testManifest() {
   const content = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
   assert.strictEqual(content.manifest_version, 3, 'Must be Manifest V3');
   assert.strictEqual(content.name, 'agy-browser-use', 'Extension name must be agy-browser-use');
+  assert.strictEqual(content.minimum_chrome_version, '116', 'sidePanel.open() needs Chrome 116+');
 
   // Strict permission requirement:
   // "권한은 sidePanel, tabs, tabGroups, debugger, storage만."

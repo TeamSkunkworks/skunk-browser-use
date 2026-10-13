@@ -5,8 +5,8 @@ Chrome MV3 사이드 패널 확장과 로컬 `agy` CLI를 연결하여 웹 브�
 ## 🚀 빠른 시작
 
 ### 1. 준비 사항
-- Node.js (v22+)
-- Chrome 브라우저
+- Node.js (v24+)
+- Chrome 116 이상 브라우저
 - 로컬 `agy` CLI 로그인 완료 (`agy models` 정상 실행 확인)
 
 ### 2. 브리지 서버 실행
@@ -62,6 +62,7 @@ npm start
 | `AGY_BRIDGE_HOST` | `127.0.0.1` | 브리지가 바인딩하는 호스트 |
 | `AGY_BRIDGE_PORT` | `8765` | 브리지가 바인딩하는 포트 |
 | `AGY_BRIDGE_TOKEN` | 자동 생성 | 공유 토큰. 지정하면 토큰 파일보다 우선합니다. |
+| `AGY_EXTENSION_ID` | `nefibgmnajbbgfafiohbgiekcdfocaci` | 브리지가 `/token`과 CORS를 허용할 확장 프로그램 ID 목록(쉼표로 구분). 지정하면 기본값 대신 이 목록만 허용합니다. 확장을 포크하거나 `manifest.json`의 `key`가 다른 빌드를 로드했을 때 그 빌드의 ID를 넣어야 토큰을 자동으로 받습니다. |
 | `AGY_BRIDGE_DEV` | 꺼짐 | `1` 또는 `true`이면 dev 모드로 `agy`에 보낸 메시지·추론·선택한 액션을 콘솔에 남깁니다. `npm run dev`가 이 값을 켭니다. |
 | `AGY_BRIDGE_DEV_LOG` | 비어 있음 | `AGY_BRIDGE_DEV`가 켜져 있을 때 dev 로그를 저장할 JSONL 파일 경로. 지정하지 않으면 파일로 저장하지 않습니다. |
 
