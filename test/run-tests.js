@@ -9,7 +9,7 @@ import { format as formatLog, parseEnv } from 'util';
 import WebSocket from 'ws';
 
 import http from 'http';
-import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession } from '../bridge/server.js';
+import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, armIdleClose, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession } from '../bridge/server.js';
 import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, cachedAvailableModels, extractAndValidateAction, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree } from '../bridge/agy-client.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
 import { buildFocusAndSelectScript, buildSettleScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits } from '../extension/agent/cdp-controller.js';
@@ -5837,6 +5837,68 @@ async function testDoneReplyDoesNotWaitForSessionClose() {
   console.log('✓ The done reply does not wait for the agy session to close.');
 }
 
+async function waitUntilTrue(predicate, timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error('condition was not reached in time');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+async function testRunEndClosesOnlyItsSession() {
+  console.log('\n[TEST] end_run from the panel closes the finished run session and ignores other runs...');
+  const bridge = await startBridge(0);
+  const client = new BridgeClient({ host: '127.0.0.1', port: bridge.port, token: bridge.token });
+  await client.connect();
+  const serverWs = [...wss.clients].at(-1);
+  const closedRuns = [];
+  rememberSession(serverWs, {
+    runId: 'run-ended',
+    async start() {},
+    async close() { closedRuns.push('run-ended'); },
+  });
+
+  client.endRun('run-other');
+  await client.runLocalAction({ action: 'list_dir', path: os.tmpdir() }, 'local-read');
+  assert.deepStrictEqual(closedRuns, [], 'a different run must not close the live session');
+  assert.strictEqual(sessions.get(serverWs)?.runId, 'run-ended');
+  client.endRun('run-ended');
+  await waitUntilTrue(() => closedRuns.length === 1);
+  assert.deepStrictEqual(closedRuns, ['run-ended']);
+  assert.strictEqual(sessions.has(serverWs), false);
+
+  client.disconnect();
+  bridge.server.close();
+  console.log('✓ end_run closes the matching agy session and leaves other runs untouched.');
+}
+
+async function testIdleAgySessionCloses() {
+  console.log('\n[TEST] An agy session left without an end_run closes after the idle limit...');
+  const idleWs = {};
+  let idleClosed = 0;
+  rememberSession(idleWs, {
+    runId: 'run-idle',
+    async start() {},
+    async close() { idleClosed += 1; },
+  });
+  armIdleClose(idleWs, 20);
+  await waitUntilTrue(() => idleClosed === 1);
+  assert.strictEqual(sessions.has(idleWs), false);
+
+  const finishedWs = {};
+  let finishedClosed = 0;
+  rememberSession(finishedWs, {
+    runId: 'run-finished',
+    async start() {},
+    async close() { finishedClosed += 1; },
+  });
+  armIdleClose(finishedWs, 20);
+  await closeSession(finishedWs);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.strictEqual(finishedClosed, 1, 'closing the session clears its idle timer');
+  console.log('✓ Idle agy sessions close on their own, and closing one cancels its idle timer.');
+}
+
 async function testOldLoopDoesNotDetachNewSession() {
   console.log('\n[TEST] A stopped loop does not detach the next debugger session...');
   const previous = globalThis.chrome;
@@ -8902,6 +8964,40 @@ async function testAgentLoopCollectsStepMetrics() {
   }
   console.log('✓ AgentLoop reports step timings and token totals.');
 }
+
+async function testAgentLoopEndsBridgeRunOnExit() {
+  console.log('\n[TEST] AgentLoop tells the bridge its run ended whether it finishes or fails...');
+  const previousChrome = globalThis.chrome;
+  try {
+    const tab = { id: 102, url: 'https://example.com/end' };
+    globalThis.chrome = { tabs: { get: async () => tab, query: async () => [tab] } };
+    const cdp = {
+      async takeSnapshot() { return { url: tab.url, interactiveElements: [] }; },
+      hasBlockingDialog() { return false; },
+    };
+    const endedRuns = [];
+    const finishing = {
+      endRun(runId) { endedRuns.push(runId); },
+      async queryAction() { return { success: true, action: { action: 'done', message: 'ok' } }; },
+    };
+    const loop = new AgentLoop({ cdpController: cdp, onStepLog() {}, onStatusChange() {} });
+    const result = await loop.start({ goal: 'finish', targetTabId: 102, bridgeClient: finishing });
+    assert.strictEqual(result.success, true);
+    assert.deepStrictEqual(endedRuns, [loop.runId]);
+
+    const failing = {
+      endRun(runId) { endedRuns.push(runId); },
+      async queryAction() { return { success: false, error: 'boom' } },
+    };
+    const failedLoop = new AgentLoop({ cdpController: cdp, onStepLog() {}, onStatusChange() {} });
+    const failed = await failedLoop.start({ goal: 'fail', targetTabId: 102, bridgeClient: failing });
+    assert.strictEqual(failed.success, false);
+    assert.deepStrictEqual(endedRuns, [loop.runId, failedLoop.runId]);
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+  console.log('✓ AgentLoop ends the bridge run on success and on failure.');
+}
 async function testLastActionResultObservation() {
   const readText8000 = 'A'.repeat(8000);
   const readDetail8000 = `source=page offset=0 length=8000 end\n${readText8000}`;
@@ -10088,6 +10184,8 @@ async function runAll() {
   await testWindowsCmdShimProcessTreeTermination();
   await testProcessTreeKillDoesNotBlockTheEventLoop();
   await testDoneReplyDoesNotWaitForSessionClose();
+  await testRunEndClosesOnlyItsSession();
+  await testIdleAgySessionCloses();
   await testDialogClosedClearsPending();
   await testAcknowledgeDialogKeepsPendingStateOnFailure();
   await testDialogOpeningRacesInputAndAvoidsEvaluateOnSnapshot();
@@ -10134,6 +10232,7 @@ async function runAll() {
   await testNestedArgsHoistedBeforeExecution();
   testRunMetricsFormatting();
   await testAgentLoopCollectsStepMetrics();
+  await testAgentLoopEndsBridgeRunOnExit();
   await testTokenBudgetStoredAndPassedToScheduledRun();
   await testScheduledRunStartsBeforeMark();
   await testScheduledRunRefusalDoesNotAdvanceLastRunKey();

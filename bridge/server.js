@@ -222,18 +222,44 @@ function abortQueries(ws) {
 }
 export const sessions = new Map();
 
+export const SESSION_IDLE_LIMIT_MS = 300000;
+const idleCloseTimers = new Map();
+
+function clearIdleClose(ws) {
+  const timer = idleCloseTimers.get(ws);
+  if (!timer) return;
+  clearTimeout(timer);
+  idleCloseTimers.delete(ws);
+}
+
+export function armIdleClose(ws, limitMs = SESSION_IDLE_LIMIT_MS) {
+  clearIdleClose(ws);
+  const timer = setTimeout(() => {
+    idleCloseTimers.delete(ws);
+    enqueueMessage(ws, () => closeSession(ws));
+  }, limitMs);
+  idleCloseTimers.set(ws, timer);
+}
+
 export function rememberSession(ws, session) {
   sessions.set(ws, session);
   return session;
 }
 
 export async function closeSession(ws) {
+  clearIdleClose(ws);
   const session = sessions.get(ws);
   if (!session) return;
   sessions.delete(ws);
   try { await session.close(); } catch (err) {
     console.warn('[Bridge] Failed to close session:', err.message);
   }
+}
+
+export async function closeRunSession(ws, runId) {
+  const session = sessions.get(ws);
+  if (!session || session.runId !== runId) return;
+  await closeSession(ws);
 }
 
 export async function closeAllSessions() {
@@ -456,6 +482,11 @@ wss.on('connection', (ws, req) => {
         return ws.send(JSON.stringify({ type: 'stopped', id: msg.id }));
       }
 
+      if (msg.type === 'end_run') {
+        await closeRunSession(ws, msg.runId);
+        return;
+      }
+
       if (msg.type === 'local_action') {
         const abortCtrl = queryAbortCtrl;
         const scope = normalizeExecScope(msg.scope);
@@ -480,6 +511,7 @@ wss.on('connection', (ws, req) => {
       if (msg.type === 'query_action') {
         const { id, step, model } = msg;
         const abortCtrl = queryAbortCtrl;
+        clearIdleClose(ws);
 
         try {
           if (abortCtrl?.signal?.aborted) {
@@ -515,6 +547,8 @@ wss.on('connection', (ws, req) => {
           }
           if (result?.action?.action === 'done') {
             await closeSession(ws);
+          } else {
+            armIdleClose(ws);
           }
         } catch (err) {
           untrackQuery(ws, abortCtrl);

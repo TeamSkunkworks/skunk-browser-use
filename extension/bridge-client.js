@@ -298,6 +298,12 @@ export class BridgeClient {
     this.failQueries(new Error('작업이 중지되었습니다.'));
   }
 
+  endRun(runId) {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      try { this.ws.send(JSON.stringify({ type: 'end_run', runId })); } catch (_) {}
+    }
+  }
+
   disconnect() {
     if (this.ws) {
       try { this.ws.close(); } catch (_) {}

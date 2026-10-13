@@ -745,6 +745,7 @@ export class AgentLoop {
     } finally {
       abortController.abort();
       await this.releaseDebugger();
+      bridgeClient?.endRun?.(this.runId);
       this.isRunning = false;
     }
   }
