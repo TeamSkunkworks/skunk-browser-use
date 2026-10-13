@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>이메일 저장</title>
+</head>
+<body>
+  <h1>이메일 저장</h1>
+  <label for="email">이메일</label>
+  <input id="email" type="email">
+  <button type="button" id="save">저장</button>
+  <p id="result"></p>
+  <script>
+    document.getElementById('save').addEventListener('click', () => {
+      document.getElementById('result').textContent = 'saved:' + document.getElementById('email').value;
+    });
+  </script>
+</body>
+</html>
