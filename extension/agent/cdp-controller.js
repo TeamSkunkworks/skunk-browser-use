@@ -1,4 +1,4 @@
-import { clearAgyRefs, composePageText, getSnapshotScript } from './dom-snapshot.js';
+import { clearAgyRefs, composePageText, getSnapshotScript, labelHelpersSource } from './dom-snapshot.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from './ignore-error.js';
 import { PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
 import { ACTION_RESULT_CAP, capTextOnce, clampInt, formatSearchDetail, formatToolsDetail, pageTextCapInline, sliceRead } from './page-tools.js';
@@ -478,16 +478,20 @@ export function buildReadTextScript(ref) {
   if (ref) {
     const cleanRef = sanitizeRef(ref);
     return `(() => {
+      ${labelHelpersSource()}
       ${findRefSource(cleanRef)}
       const el = findRef();
       if (!el) return { ok: false, reason: 'not_found' };
       const tag = String(el.tagName || '').toUpperCase();
-      const type = String(el.getAttribute('type') || '').toLowerCase();
-      const auto = String(el.getAttribute('autocomplete') || '').toLowerCase();
-      const name = String(el.getAttribute('name') || '').toLowerCase();
-      const id = String(el.id || '').toLowerCase();
-      const isSensitive = type === 'password' || auto.includes('password') || auto.startsWith('cc-') || auto.includes('card') || /password|비밀번호/i.test(name + id) || /card|cardnumber|카드번호|cvv|cvc/i.test(name + id);
-      if (isSensitive) {
+      const { isPassword, isPayment, isIdentity } = sensitiveFieldFlags({
+        type: el.getAttribute('type') || '',
+        autocomplete: el.getAttribute('autocomplete') || '',
+        name: el.getAttribute('name') || '',
+        id: el.id || '',
+        placeholder: el.getAttribute('placeholder') || '',
+        label: accessibleName(el, el.getAttribute('aria-label') || ''),
+      });
+      if (isPassword || isPayment || isIdentity) {
         const val = el.value == null ? '' : String(el.value);
         return { ok: true, text: val ? ('(filled, ' + val.length + ' chars)') : '', source: 'ref ${cleanRef}' };
       }
