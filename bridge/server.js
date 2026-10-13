@@ -174,10 +174,20 @@ const messageQueues = new WeakMap();
 function enqueueMessage(ws, handler) {
   const prevPromise = messageQueues.get(ws) || Promise.resolve();
   const nextPromise = prevPromise
-    .catch((err) => console.error('[Bridge] message queue error:', err))
-    .then(() => handler());
+    .then(() => handler())
+    .catch((err) => console.error('[Bridge] message queue error:', err));
   messageQueues.set(ws, nextPromise);
   return nextPromise;
+}
+
+function guardMessageHandler(handler) {
+  return (raw) => {
+    try {
+      handler(raw);
+    } catch (err) {
+      console.error('[Bridge] Unexpected error while handling a message:', err);
+    }
+  };
 }
 
 const activeQueries = new Map();
@@ -370,12 +380,16 @@ server.on('upgrade', (req, socket, head) => {
 });
 
 wss.on('connection', (ws, req) => {
-  ws.on('message', (raw) => {
+  ws.on('message', guardMessageHandler((raw) => {
     let msg;
     try {
       msg = JSON.parse(raw.toString());
     } catch (e) {
       return ws.send(JSON.stringify({ type: 'error', error: 'Invalid JSON message' }));
+    }
+
+    if (typeof msg !== 'object' || msg === null || Array.isArray(msg)) {
+      return ws.send(JSON.stringify({ type: 'error', error: 'Invalid message' }));
     }
 
     if (msg.type === 'auth') {
@@ -517,7 +531,7 @@ wss.on('connection', (ws, req) => {
         }
       }
     });
-  });
+  }));
 
   ws.on('close', () => {
     abortQueries(ws);

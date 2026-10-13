@@ -5043,6 +5043,45 @@ async function testUnrecoverableQueryErrorClosesSession() {
   console.log('✓ Unrecoverable query failure closes session and frees process.');
 }
 
+async function testMalformedMessagesDoNotKillBridge() {
+  console.log('\n[TEST] Non-object and throwing messages keep the bridge alive...');
+  const bridge = await startBridge(0);
+  const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/`, wsAuth(bridge.token));
+  await new Promise((resolve) => ws.on('open', resolve));
+  const nextMessage = () => new Promise((resolve) => ws.once('message', (d) => resolve(JSON.parse(d.toString()))));
+
+  for (const payload of ['null', '123', '"str"', '[]', 'true']) {
+    const reply = nextMessage();
+    ws.send(payload);
+    assert.deepStrictEqual(await reply, { type: 'error', error: 'Invalid message' });
+  }
+
+  const serverWs = [...wss.clients].at(-1);
+  const originalSend = serverWs.send;
+  const originalConsoleError = console.error;
+  const loggedErrors = [];
+  console.error = (...args) => { loggedErrors.push(args); };
+  serverWs.send = () => {
+    serverWs.send = originalSend;
+    throw new Error('simulated send failure');
+  };
+  try {
+    ws.send(JSON.stringify({ type: 'ping' }));
+    const pong = nextMessage();
+    ws.send(JSON.stringify({ type: 'ping' }));
+    assert.strictEqual((await pong).type, 'pong');
+  } finally {
+    serverWs.send = originalSend;
+    console.error = originalConsoleError;
+  }
+  assert.strictEqual(loggedErrors.length, 1);
+  assert.match(String(loggedErrors[0][0]), /Unexpected error while handling a message/);
+
+  ws.close();
+  bridge.server.close();
+  console.log('✓ Malformed messages get an error reply and the bridge keeps serving pings.');
+}
+
 async function testOverlappingMessagesAreSerialized() {
   console.log('\n[TEST] Overlapping bridge messages are serialized per connection...');
   const bridge = await startBridge(0);
@@ -9877,6 +9916,7 @@ async function runAll() {
   await testAgyStdoutMultibyteSplitAndStderr();
   await testBridgeShutdownClosesSessions();
   await testUnrecoverableQueryErrorClosesSession();
+  await testMalformedMessagesDoNotKillBridge();
   await testOverlappingMessagesAreSerialized();
   await testSessionPathRemains();
   await testSessionCloseWaitsForExitAndCleansTempDir();
