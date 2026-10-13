@@ -6,6 +6,7 @@ import { METRICS_COLUMNS, describeTokenSuffix, formatDuration } from './agent/ru
 import { fillMetricsRows } from './metrics-table.js';
 import { HISTORY_SETTING_KEYS, RunHistoryStore, normalizeHistorySettings } from './run-history.js';
 import { createHistoryView } from './history-view.js';
+import { syncBackgroundInert, trapTabFocus } from './drawer-focus.js';
 import { encodeGifInWorker } from './agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, rasterizeGifFrames } from './agent/gif-frames.js';
 import { assignGifObjectUrl, revokeGifUrlsUnder } from './gif-object-url.js';
@@ -207,6 +208,7 @@ const historyView = createHistoryView({
     listView: historyListView,
     list: historyList,
     detailView: historyDetailView,
+    opener: btnOpenHistory,
   },
   renderStep: (entry) => buildStepItem(entry),
   onReuseGoal: (goal) => {
@@ -887,6 +889,8 @@ function createAssistantTurn() {
   turnCard.setAttribute('aria-label', 'agy 응답');
 
   turnCard.innerHTML = `
+    <div class="sr-only turn-live-status" role="status" aria-live="polite"></div>
+    <div class="sr-only turn-live-result" role="status" aria-live="polite"></div>
     <button type="button" class="turn-summary" aria-expanded="true" disabled>
       <span class="turn-summary-icon"><span class="spinner"></span></span>
       <span class="turn-status-text">생각 중</span>
@@ -941,6 +945,8 @@ function createAssistantTurn() {
     summary: turnCard.querySelector('.turn-summary'),
     summaryIcon: turnCard.querySelector('.turn-summary-icon'),
     statusBadge: turnCard.querySelector('.turn-status-text'),
+    statusLive: turnCard.querySelector('.turn-live-status'),
+    resultLive: turnCard.querySelector('.turn-live-result'),
     metaText: turnCard.querySelector('.turn-meta'),
     trace: turnCard.querySelector('.turn-trace'),
     thoughtDetails: turnCard.querySelector('.turn-thought'),
@@ -1049,9 +1055,14 @@ function downloadBlob(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function writeTurnStatus(turn, text) {
+  turn.statusBadge.textContent = text;
+  turn.statusLive.textContent = text;
+}
+
 function setTurnStatus(turn, text) {
   if (!turn?.statusBadge || turn.finished || !text) return;
-  turn.statusBadge.textContent = text;
+  writeTurnStatus(turn, text);
 }
 
 function updateTurnMeta(turn) {
@@ -1095,7 +1106,7 @@ function finishTurn(turn) {
   }
   turn.summaryIcon.innerHTML = icon(summaryIcon, 14);
   turn.summaryIcon.dataset.tone = outcome;
-  turn.statusBadge.textContent = summaryText;
+  writeTurnStatus(turn, summaryText);
 
   const hasTrace = steps > 0 || !turn.thoughtDetails.classList.contains('hidden');
   if (hasTrace) {
@@ -1233,6 +1244,7 @@ function renderInThreadDone(message, turn) {
     if (message && message !== '작업 완료') {
       renderAnswer(turn.doneCard, message);
       turn.answerText = message;
+      turn.resultLive.textContent = turn.doneCard.textContent;
     }
     return;
   }
@@ -1246,6 +1258,7 @@ function renderInThreadDone(message, turn) {
   turn.answerText = message;
   turn.doneCard = answer;
   turn.cardsContainer.appendChild(answer);
+  turn.resultLive.textContent = answer.textContent;
   scrollChatToBottom();
 }
 
@@ -1262,6 +1275,7 @@ function renderInThreadError(errorMessage, turn, options = {}) {
 
   const row = document.createElement('div');
   row.className = neutral ? 'turn-error is-neutral' : 'turn-error';
+  row.setAttribute('role', neutral ? 'status' : 'alert');
   row.innerHTML = `
     <span class="turn-error-icon">${icon(turn.outcome === 'stopped' ? 'stop' : promptContinue ? 'info' : neutral ? 'info' : 'alert', 15)}</span>
     <div class="turn-error-body">
@@ -1393,12 +1407,14 @@ function hideSlashPopup() {
 
 function openSettingsDrawer() {
   settingsDrawer.classList.remove('hidden');
+  syncBackgroundInert(settingsDrawer);
   renderShortcutsList();
   btnCloseSettings.focus();
 }
 
 function closeSettingsDrawer() {
   settingsDrawer.classList.add('hidden');
+  syncBackgroundInert(settingsDrawer);
   btnOpenSettings.focus();
 }
 
@@ -1586,6 +1602,7 @@ function setupSettingsDrawerListeners() {
   btnCloseSettings.onclick = closeSettingsDrawer;
   settingsDrawer.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') closeSettingsDrawer();
+    trapTabFocus(settingsDrawer, e);
   });
 
   if (btnSaveDrawerPort) {
