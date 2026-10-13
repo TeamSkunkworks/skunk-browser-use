@@ -1,4 +1,6 @@
-export const HISTORY_KEY = 'runHistory';
+export const LEGACY_HISTORY_KEY = 'runHistory';
+export const HISTORY_INDEX_KEY = 'runHistoryIndex';
+export const threadStorageKey = (id) => `runHistory:${id}`;
 export const HISTORY_SETTING_KEYS = ['historyEnabled', 'historyMaskInputs', 'historyMaxEntries', 'historyMaxDays'];
 export const DEFAULT_HISTORY_SETTINGS = Object.freeze({ enabled: true, maskInputs: true, maxEntries: 100, maxDays: 30 });
 export const MASKED_INPUT = '•••';
@@ -11,6 +13,7 @@ const MIN_SCRUB_LENGTH = 3;
 const LIMITS = Object.freeze({ goal: 500, result: 4000, action: 300, reason: 600, steps: 100, turns: 20 });
 const INPUT_ACTIONS = new Set(['type', 'form_input', 'dialog']);
 const INPUT_ACTION_PATTERN = /^(\S+)((?:\s+\[Ref [^\]]+\])?)\s+"([\s\S]*)"((?:\s+\S+)*)$/;
+const MIGRATE_BATCH = 10;
 
 let sharedWriteChain = Promise.resolve();
 
@@ -26,6 +29,10 @@ function boundedInt(value, fallback, cap) {
 
 function sum(items, pick) {
   return items.reduce((total, item) => total + (Number(pick(item)) || 0), 0);
+}
+
+function isQuotaError(err) {
+  return /quota/i.test(String(err?.message));
 }
 
 export function normalizeHistorySettings(stored = {}) {
@@ -104,9 +111,10 @@ export function summarizeThread(thread) {
   const turns = Array.isArray(thread?.turns) ? thread.turns : [];
   const last = turns[turns.length - 1] || {};
   const tokenTurns = turns.filter((turn) => turn.metrics?.totals?.tokenReports);
+  const goal = thread?.goal || turns[0]?.goal || '';
   return {
     id: thread?.id || '',
-    goal: thread?.goal || turns[0]?.goal || '',
+    goal,
     scheduled: Boolean(thread?.scheduled),
     startedAt: Number(thread?.createdAt) || Number(turns[0]?.startedAt) || 0,
     updatedAt: Number(thread?.updatedAt) || Number(last.endedAt) || 0,
@@ -117,6 +125,7 @@ export function summarizeThread(thread) {
     durationMs: sum(turns, (turn) => turn.durationMs),
     totalTokens: sum(tokenTurns, (turn) => turn.metrics.totals.totalTokens),
     hasTokens: tokenTurns.length > 0,
+    searchText: [goal, ...turns.map((turn) => turn.goal)].join('\n').toLowerCase(),
   };
 }
 
@@ -128,13 +137,10 @@ export function pruneThreads(threads, { maxEntries, maxDays }, now = Date.now())
     .slice(0, maxEntries);
 }
 
-export function searchThreads(threads, query) {
+export function searchThreads(entries, query) {
   const terms = String(query ?? '').toLowerCase().split(/\s+/).filter(Boolean);
-  if (!terms.length) return threads;
-  return threads.filter((thread) => {
-    const haystack = [thread.goal, ...(thread.turns || []).map((turn) => turn.goal)].join('\n').toLowerCase();
-    return terms.every((term) => haystack.includes(term));
-  });
+  if (!terms.length) return entries;
+  return entries.filter((entry) => terms.every((term) => entry.searchText.includes(term)));
 }
 
 const pad2 = (n) => String(n).padStart(2, '0');
@@ -171,29 +177,71 @@ export class RunHistoryStore {
 
   async list() {
     if (!this.storage) return [];
-    const data = await this.storage.get([HISTORY_KEY]);
-    const threads = Array.isArray(data[HISTORY_KEY]) ? data[HISTORY_KEY] : [];
-    return structuredClone(threads);
+    await this.ensureMigrated();
+    return structuredClone(await this.readIndex());
   }
 
   async get(id) {
-    return (await this.list()).find((thread) => thread.id === id) || null;
+    if (!this.storage) return null;
+    await this.ensureMigrated();
+    const key = threadStorageKey(id);
+    const data = await this.storage.get([HISTORY_INDEX_KEY, key]);
+    const index = Array.isArray(data[HISTORY_INDEX_KEY]) ? data[HISTORY_INDEX_KEY] : [];
+    return index.some((entry) => entry.id === id) && data[key] ? structuredClone(data[key]) : null;
   }
 
-  async persist(threads, keepId = '') {
-    let remaining = threads;
+  async ensureMigrated() {
+    const probe = await this.storage.get([LEGACY_HISTORY_KEY]);
+    if (!Array.isArray(probe[LEGACY_HISTORY_KEY])) return;
+    await this.withLock(async () => {
+      const data = await this.storage.get([LEGACY_HISTORY_KEY, HISTORY_INDEX_KEY]);
+      if (!Array.isArray(data[LEGACY_HISTORY_KEY])) return;
+      const settings = await this.getSettings();
+      let remaining = pruneThreads(data[LEGACY_HISTORY_KEY], settings);
+      let index = Array.isArray(data[HISTORY_INDEX_KEY]) ? data[HISTORY_INDEX_KEY] : [];
+      while (remaining.length) {
+        const batch = remaining.slice(0, MIGRATE_BATCH);
+        remaining = remaining.slice(MIGRATE_BATCH);
+        index = [...batch.map((thread) => summarizeThread(thread)), ...index].sort((a, b) => b.updatedAt - a.updatedAt);
+        const items = { [HISTORY_INDEX_KEY]: index, [LEGACY_HISTORY_KEY]: remaining };
+        for (const thread of batch) items[threadStorageKey(thread.id)] = thread;
+        await this.storage.set(items);
+      }
+      await this.storage.remove(LEGACY_HISTORY_KEY);
+    });
+  }
+
+  async readIndex() {
+    const data = await this.storage.get([HISTORY_INDEX_KEY]);
+    return Array.isArray(data[HISTORY_INDEX_KEY]) ? data[HISTORY_INDEX_KEY] : [];
+  }
+
+  async readThread(id) {
+    const key = threadStorageKey(id);
+    const data = await this.storage.get([key]);
+    return data[key] ? structuredClone(data[key]) : null;
+  }
+
+  async removeThreads(entries) {
+    if (entries.length) await this.storage.remove(entries.map((entry) => threadStorageKey(entry.id)));
+  }
+
+  async writeThread(thread, others, settings, now) {
+    let kept = pruneThreads([summarizeThread(thread), ...others], settings, now);
+    let stale = others.filter((entry) => !kept.includes(entry));
     for (;;) {
       try {
-        await this.storage.set({ [HISTORY_KEY]: remaining });
-        return remaining;
+        await this.storage.set({ [threadStorageKey(thread.id)]: thread, [HISTORY_INDEX_KEY]: kept });
+        await this.removeThreads(stale);
+        return;
       } catch (err) {
-        if (!/quota/i.test(String(err?.message))) throw err;
-        let dropAt = -1;
-        remaining.forEach((thread, index) => {
-          if (thread.id !== keepId) dropAt = index;
-        });
-        if (dropAt === -1) throw err;
-        remaining = remaining.filter((_, index) => index !== dropAt);
+        if (!isQuotaError(err)) throw err;
+        const victim = [...kept].reverse().find((entry) => entry.id !== thread.id);
+        if (!victim) throw err;
+        kept = kept.filter((entry) => entry !== victim);
+        await this.storage.set({ [HISTORY_INDEX_KEY]: kept });
+        await this.removeThreads([...stale, victim]);
+        stale = [];
       }
     }
   }
@@ -203,51 +251,60 @@ export class RunHistoryStore {
     const settings = await this.getSettings();
     if (!settings.enabled) return null;
     const record = buildTurnRecord({ ...turn, maskInputs: settings.maskInputs });
+    await this.ensureMigrated();
     return this.withLock(async () => {
-      const threads = await this.list();
-      const index = threadId ? threads.findIndex((thread) => thread.id === threadId) : -1;
-      let thread;
-      if (index === -1) {
-        thread = {
-          id: threadId || newThreadId(now),
-          goal: record.goal,
-          scheduled: Boolean(scheduled),
-          createdAt: record.startedAt || now,
-          updatedAt: now,
-          turns: [],
-        };
-      } else {
-        [thread] = threads.splice(index, 1);
-      }
+      const index = await this.readIndex();
+      const known = threadId && index.some((entry) => entry.id === threadId);
+      const existing = known ? await this.readThread(threadId) : null;
+      const thread = existing || {
+        id: threadId || newThreadId(now),
+        goal: record.goal,
+        scheduled: Boolean(scheduled),
+        createdAt: record.startedAt || now,
+        updatedAt: now,
+        turns: [],
+      };
       thread.turns = [...thread.turns, record].slice(-LIMITS.turns);
       thread.updatedAt = now;
-      await this.persist(pruneThreads([thread, ...threads], settings, now), thread.id);
+      await this.writeThread(thread, index.filter((entry) => entry.id !== thread.id), settings, now);
       return thread;
     });
   }
 
   async remove(id) {
     if (!this.storage) return [];
+    await this.ensureMigrated();
     return this.withLock(async () => {
-      const threads = (await this.list()).filter((thread) => thread.id !== id);
-      await this.storage.set({ [HISTORY_KEY]: threads });
-      return threads;
+      const index = await this.readIndex();
+      const next = index.filter((entry) => entry.id !== id);
+      if (next.length !== index.length) await this.storage.set({ [HISTORY_INDEX_KEY]: next });
+      await this.storage.remove(threadStorageKey(id));
+      return next;
     });
   }
 
   async clear() {
     if (!this.storage) return;
-    await this.withLock(() => this.storage.set({ [HISTORY_KEY]: [] }));
+    await this.ensureMigrated();
+    await this.withLock(async () => {
+      const index = await this.readIndex();
+      await this.storage.remove([HISTORY_INDEX_KEY, ...index.map((entry) => threadStorageKey(entry.id))]);
+    });
   }
 
   async prune(now = Date.now()) {
     if (!this.storage) return [];
+    await this.ensureMigrated();
     const settings = await this.getSettings();
     return this.withLock(async () => {
-      const threads = await this.list();
-      const pruned = pruneThreads(threads, settings, now);
-      if (pruned.length !== threads.length) await this.storage.set({ [HISTORY_KEY]: pruned });
-      return pruned;
+      const index = await this.readIndex();
+      const kept = pruneThreads(index, settings, now);
+      const expired = index.filter((entry) => !kept.includes(entry));
+      if (expired.length) {
+        await this.storage.set({ [HISTORY_INDEX_KEY]: kept });
+        await this.removeThreads(expired);
+      }
+      return kept;
     });
   }
 }

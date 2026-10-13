@@ -2,9 +2,10 @@ import { icon } from './ui-icons.js';
 import { renderMarkdown } from './markdown.js';
 import { buildMetricsTable } from './metrics-table.js';
 import { describeTokenSuffix, formatDuration } from './agent/run-metrics.js';
-import { HISTORY_KEY, OUTCOME_LABELS, formatDateTime, searchThreads, summarizeThread } from './run-history.js';
+import { HISTORY_INDEX_KEY, OUTCOME_LABELS, formatDateTime, searchThreads, summarizeThread } from './run-history.js';
 
 const CLEAR_CONFIRM = '저장된 기록을 모두 삭제할까요? 되돌릴 수 없습니다.';
+const SEARCH_DEBOUNCE_MS = 150;
 
 function element(doc, tag, className, text) {
   const node = doc.createElement(tag);
@@ -40,13 +41,13 @@ export function createHistoryView({
   const { drawer, title, btnBack, btnClear, search, listView, list, detailView } = elements;
   let openThreadId = null;
   let renderSeq = 0;
+  let searchTimer = null;
 
   function isOpen() {
     return !drawer.classList.contains('hidden');
   }
 
-  function buildListItem(thread) {
-    const summary = summarizeThread(thread);
+  function buildListItem(summary) {
     const item = element(doc, 'li', 'history-item');
 
     const open = element(doc, 'button', 'history-open');
@@ -216,7 +217,10 @@ export function createHistoryView({
     return true;
   }
 
-  search.addEventListener('input', () => renderList());
+  search.addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(renderList, SEARCH_DEBOUNCE_MS);
+  });
   btnBack.onclick = back;
   btnClear.onclick = clearAll;
   drawer.addEventListener('keydown', (event) => {
@@ -224,7 +228,7 @@ export function createHistoryView({
   });
 
   globalThis.chrome?.storage?.onChanged?.addListener((changes, area) => {
-    if (area !== 'local' || !changes[HISTORY_KEY] || !isOpen()) return;
+    if (area !== 'local' || !changes[HISTORY_INDEX_KEY] || !isOpen()) return;
     if (!openThreadId) {
       renderList();
       return;
