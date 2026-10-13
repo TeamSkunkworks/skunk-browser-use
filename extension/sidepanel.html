@@ -103,6 +103,15 @@
             </select>
             <svg class="i" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
           </label>
+          <label class="model-chip scope-chip" id="composerScopeChip" title="실행 범위">
+            <span class="sr-only">실행 범위</span>
+            <select id="composerScopeSelect">
+              <option value="browser" selected>브라우저</option>
+              <option value="local-read">로컬 조회</option>
+              <option value="full">전체 허용</option>
+            </select>
+            <svg class="i" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+          </label>
           <span class="composer-spacer"></span>
           <button type="button" id="btnSend" class="send-btn" aria-label="보내기" title="보내기 (Enter)">
             <svg class="i" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>

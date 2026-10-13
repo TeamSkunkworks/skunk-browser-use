@@ -3,8 +3,8 @@ import os from 'os';
 import path from 'path';
 import { StringDecoder } from 'string_decoder';
 import {
-  ACTION_SCHEMA,
   actionFromResultEvent,
+  actionSchemaFor,
   buildObservation,
   buildRetryPrompt,
   buildSessionPreamble,
@@ -17,6 +17,7 @@ import {
   spawnAgy,
 } from './agy-client.js';
 import { devLog } from './dev-log.js';
+import { normalizeExecScope } from '../extension/agent/exec-scope.js';
 
 const STDERR_LIMIT = 4096;
 const STDERR_MESSAGE_LIMIT = 500;
@@ -202,9 +203,10 @@ process.once('exit', () => {
 });
 
 export class AgySession {
-  constructor({ model, effort, goal, threadContext, runId, agyPath, revived = false, reanchored = false } = {}) {
+  constructor({ model, effort, goal, threadContext, runId, agyPath, scope, revived = false, reanchored = false } = {}) {
     this.model = model || '';
     this.effort = effort || 'low';
+    this.scope = normalizeExecScope(scope);
     this.goal = goal || '';
     this.threadContext = threadContext || [];
     this.runId = runId || '';
@@ -233,7 +235,7 @@ export class AgySession {
     const args = [
       '--input-format', 'stream-json',
       '--output-format', 'stream-json',
-      '--json-schema', JSON.stringify(ACTION_SCHEMA),
+      '--json-schema', JSON.stringify(actionSchemaFor(this.scope)),
       '--disable-slash-commands',
       '--effort', effort,
     ];
@@ -433,6 +435,7 @@ export class AgySession {
           goal: this.goal,
           threadContext: this.threadContext,
           sessionNote,
+          scope: this.scope,
         }),
       });
     }
@@ -471,7 +474,7 @@ export class AgySession {
       }
       let action;
       try {
-        action = actionFromResultEvent(event);
+        action = actionFromResultEvent(event, this.scope);
       } catch (err) {
         logRejected(meta, err?.message || String(err), formatRawResponse(result), this.runId);
         throw err;

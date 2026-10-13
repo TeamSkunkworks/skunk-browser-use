@@ -1273,6 +1273,19 @@ kbd {
   flex-shrink: 0;
 }
 
+.scope-chip {
+  flex-shrink: 0;
+}
+
+.scope-chip.is-elevated {
+  color: var(--warn);
+  background-color: var(--warn-tint);
+}
+
+.scope-chip.is-elevated select {
+  color: var(--warn);
+}
+
 select option {
   background-color: var(--surface);
   color: var(--text);

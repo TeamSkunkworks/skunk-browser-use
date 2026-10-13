@@ -3,6 +3,7 @@ import { ignoreErrorAsync } from './ignore-error.js';
 import { pageSignature } from './page-fingerprint.js';
 import { clipSnippet } from './page-tools.js';
 import { applyBridgeMetrics, createStepMetric, summarizeRunMetrics } from './run-metrics.js';
+import { LOCAL_ACTIONS, normalizeExecScope } from './exec-scope.js';
 
 export { pageSignature };
 
@@ -354,6 +355,7 @@ export class AgentLoop {
     effort,
     threadContext,
     vision,
+    scope,
     isScheduled,
     maxSteps,
     maxDurationMs,
@@ -382,6 +384,7 @@ export class AgentLoop {
     this.bridgeClient = bridgeClient;
     this.model = model;
     this.effort = effort || 'low';
+    this.scope = normalizeExecScope(scope);
     this.vision = vision !== false;
     this.threadContext = Array.isArray(threadContext) ? threadContext : [];
     this.runId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -586,6 +589,7 @@ export class AgentLoop {
           threadContext: this.threadContext,
           model: this.model,
           effort: this.effort,
+          scope: this.scope,
           runId: this.runId,
           consoleText: logs.consoleText,
           networkText: logs.networkText,
@@ -940,7 +944,7 @@ export class AgentLoop {
   async afterAction(snapshotBefore, action) {
     const actionType = action?.action?.toLowerCase() || '';
     const key = String(action?.key || '').toLowerCase();
-    const skipSettle = actionType === 'hover' || actionType === 'scroll' || actionType === 'list_tabs' || actionType === 'snapshot' || actionType === 'read_console' || actionType === 'read_network' || actionType === 'read' || actionType === 'wait' || actionType === 'find_search' || actionType === 'list_tools' || actionType === 'close_tab' || (actionType === 'press_key' && (key === 'escape' || key === 'esc'));
+    const skipSettle = actionType === 'hover' || actionType === 'scroll' || actionType === 'list_tabs' || actionType === 'snapshot' || actionType === 'read_console' || actionType === 'read_network' || actionType === 'read' || actionType === 'wait' || actionType === 'find_search' || actionType === 'list_tools' || actionType === 'close_tab' || LOCAL_ACTIONS.includes(actionType) || (actionType === 'press_key' && (key === 'escape' || key === 'esc'));
     await this.timeAction('settleMs', async () => {
       if (!skipSettle && typeof this.cdpController.waitForSettle === 'function') {
         await ignoreErrorAsync(() => this.cdpController.waitForSettle(this.targetTabId, { since: this.actionStartedAt }));
@@ -1212,8 +1216,22 @@ export class AgentLoop {
         return { ok: true };
       }
 
+      case 'system_info':
+      case 'list_dir':
+      case 'read_file':
+      case 'write_file':
+      case 'shell':
+        return this.runLocalAction(action);
+
       default:
         throw new Error('지원되지 않는 행동 타입: ' + actionType);
     }
+  }
+
+  async runLocalAction(action) {
+    const { action: name, path, content, command, cwd, maxLength, timeoutMs } = action;
+    const reply = await this.bridgeClient.runLocalAction({ action: name, path, content, command, cwd, maxLength, timeoutMs }, this.scope);
+    if (!reply.success) throw new Error(reply.error || 'local_action_failed');
+    return { ok: true, detail: reply.detail };
   }
 }
