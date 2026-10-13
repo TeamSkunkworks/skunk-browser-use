@@ -2771,6 +2771,23 @@ function testGifRecording() {
   console.log('✓ GIF frames encode and decode.');
 }
 
+function testGifLzwCodeSizeGrowth() {
+  console.log('\n[TEST] GIF frames decode pixel-exact past LZW code size growth...');
+  const width = 200;
+  const height = 200;
+  const frame = gifTestFrame(width, height, 'noise', 77);
+  const expected = [];
+  for (let p = 0; p < frame.rgba.length; p += 4) {
+    expected.push(((frame.rgba[p] >> 5) << 5) | ((frame.rgba[p + 1] >> 5) << 2) | (frame.rgba[p + 2] >> 6));
+  }
+  const decoded = gifFramePixels(encodeGif([frame]), width, height, 0);
+  assert.strictEqual(decoded.length, expected.length, 'decoded pixel count');
+  let mismatches = 0;
+  for (let i = 0; i < expected.length; i++) if (decoded[i] !== expected[i]) mismatches += 1;
+  assert.strictEqual(mismatches, 0, 'pixels that differ from the quantized frame');
+  console.log('✓ GIF frames decode pixel-exact past LZW code size growth.');
+}
+
 function gifTestFrame(width, height, kind, seed, extra = {}) {
   let state = seed >>> 0;
   const next = () => {
@@ -2804,15 +2821,15 @@ function testGifEncoderGoldenBytes() {
       name: 'gradient 320x180 x3',
       frames: () => [1, 2, 3].map((seed) => gifTestFrame(320, 180, 'gradient', seed)),
       options: { delayCs: 40 },
-      length: 16728,
-      sha256: '0ad796cf70fb411a2eea302ce1c1fc3594ee10036502c170863bb47b3fb345ff',
+      length: 16725,
+      sha256: 'bceae0ed16d30eb641908e4c6d9fb450b9f07d759174c6fd5166ef6aaf7a2055',
     },
     {
       name: 'noise 320x180 x3 (LZW dictionary resets)',
       frames: () => [11, 12, 13].map((seed) => gifTestFrame(320, 180, 'noise', seed)),
       options: undefined,
-      length: 238238,
-      sha256: '63502a2cf423fdb797881d6cd2d89ebda918faab0f815707863507d9c4defc8a',
+      length: 238220,
+      sha256: 'fe3d8cdaced4709cf1b5035c6ba7b73345bfa8e5203b610b65a7ea7396ca3423',
     },
     {
       name: 'flat 1x1',
@@ -2830,14 +2847,14 @@ function testGifEncoderGoldenBytes() {
       ],
       options: { delayCs: 9 },
       length: 6139,
-      sha256: '44db910017e71b294a264202aa927e7ef6ea60eb25f3d5fd69bd06c38cea2716',
+      sha256: '9646de325a532445c7e817dd536039d31311b534d8ecebee284046fd84fe60d0',
     },
     {
       name: 'odd 37x19 noise',
       frames: () => [31, 32].map((seed) => gifTestFrame(37, 19, 'noise', seed)),
       options: { delayCs: 4 },
       length: 2534,
-      sha256: '74e31ac9ce879c194223d18040ace65d9e64a22fa38266d03ea9f2c8ba1879e7',
+      sha256: 'c4faad53aada9783e17cb330ebc21fb9f2b97a5ae07dc2dcf4c4ae3e9dfccf99',
     },
   ];
   for (const { name, frames, options, length, sha256 } of golden) {
@@ -10025,6 +10042,7 @@ async function runAll() {
   await testBridgeQueryFailureAndReviveLogging();
   await testAgySessionDevLogsRejectedAttempts();
   testGifRecording();
+  testGifLzwCodeSizeGrowth();
   testGifEncoderGoldenBytes();
   testGifEncodeTimeCeiling();
   testFindPrefersInnerRef();

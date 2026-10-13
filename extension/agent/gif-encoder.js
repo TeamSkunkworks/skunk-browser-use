@@ -116,7 +116,7 @@ function lzwEncode(indices) {
         keys[slot] = key;
         codes[slot] = nextCode;
         nextCode += 1;
-        if (nextCode === (1 << codeSize) && codeSize < MAX_CODE_SIZE) codeSize += 1;
+        if (nextCode === (1 << codeSize) + 1 && codeSize < MAX_CODE_SIZE) codeSize += 1;
       } else {
         write(CLEAR_CODE);
         reset();
