@@ -139,6 +139,22 @@ function testBlocks() {
   console.log('  ✓ headings, lists, quotes, rules, code blocks and tables render correctly');
 }
 
+function testUnclosedDelimiters() {
+  console.log('\n[TEST] unclosed delimiters do not hide later ones...');
+  const attrs = 'target="_blank" rel="noopener noreferrer"';
+  assert.strictEqual(html('*a *b* c *d'), '<p><em>a *b</em> c *d</p>');
+  assert.strictEqual(html('**굵게 *기울임** 끝*'), '<p><strong>굵게 *기울임</strong> 끝*</p>');
+  assert.strictEqual(html('~~a~~b~~ c'), '<p><del>a</del>b~~ c</p>');
+  assert.strictEqual(html('[x *y](https://a.com) z*'), `<p><a href="https://a.com/" ${attrs}>x *y</a> z*</p>`);
+  assert.strictEqual(html('[ [a](https://b.com)'), `<p>[ <a href="https://b.com/" ${attrs}>a</a></p>`);
+  assert.strictEqual(html('[a]( b [c](https://d.com) e'), `<p>[a]( b <a href="https://d.com/" ${attrs}>c</a> e</p>`);
+  assert.strictEqual(
+    html('[a](https://b.com/`) [c](https://d.com)'),
+    `<p><a href="https://b.com/%60" ${attrs}>a</a> <a href="https://d.com/" ${attrs}>c</a></p>`
+  );
+  console.log('  ✓ unmatched openers fall back to text without hiding later delimiters or links');
+}
+
 function testRobustness() {
   console.log('\n[TEST] markdown parser stays bounded on hostile input...');
   assert.strictEqual(html(''), '');
@@ -152,6 +168,22 @@ function testRobustness() {
   html('['.repeat(3000) + '*'.repeat(3000) + '_'.repeat(3000) + '`'.repeat(3000));
   html('**a '.repeat(2000));
   assert.ok(Date.now() - started < 5000, 'pathological input must render quickly');
+
+  const hostile = [
+    '*주석 '.repeat(10000),
+    '_주석 '.repeat(10000),
+    '~~취소 '.repeat(8000),
+    '[링크텍스트 '.repeat(5800),
+    '[a]( '.repeat(8000),
+    '['.repeat(40000),
+    ('*a [b](c` _d ~~e ').repeat(2400),
+  ];
+  for (const src of hostile) {
+    const t0 = Date.now();
+    html(src);
+    const elapsed = Date.now() - t0;
+    assert.ok(elapsed < 200, `40KB unclosed-delimiter input must render within 200ms (took ${elapsed}ms)`);
+  }
   console.log('  ✓ deep nesting and unmatched delimiters do not hang or overflow');
 }
 
@@ -159,5 +191,6 @@ testInlineFormatting();
 testLinks();
 testSanitization();
 testBlocks();
+testUnclosedDelimiters();
 testRobustness();
 console.log('\n✅ markdown rendering tests passed');

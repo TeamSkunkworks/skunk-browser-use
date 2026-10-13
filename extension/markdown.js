@@ -264,31 +264,42 @@ function unescape(text) {
   return text.replace(/\\(.)/g, (all, c) => (ESCAPABLE.test(c) ? c : all));
 }
 
-function matchLink(src, i) {
-  let depth = 0;
-  let j = i;
-  for (; j < src.length; j++) {
-    const c = src[j];
-    if (c === '\\') {
-      j++;
-    } else if (c === '`') {
-      j = skipCode(src, j);
-    } else if (c === '[') {
-      depth++;
-    } else if (c === ']' && --depth === 0) {
-      break;
+function skipEscape(src, j) {
+  return src[j] === '\\' ? j + 2 : j + 1;
+}
+
+function skipEscapeOrCode(src, j) {
+  return src[j] === '`' ? skipCode(src, j) + 1 : skipEscape(src, j);
+}
+
+function pairCloses(src, open, close, skip) {
+  const closes = new Map();
+  for (let p = src.length - 1; p >= 0; p--) {
+    if (src[p] !== open) continue;
+    let at = -1;
+    let j = p + 1;
+    while (j < src.length) {
+      if (src[j] === open) {
+        const inner = closes.get(j);
+        if (inner < 0) break;
+        j = inner + 1;
+      } else if (src[j] === close) {
+        at = j;
+        break;
+      } else {
+        j = skip(src, j);
+      }
     }
+    closes.set(p, at);
   }
-  if (j >= src.length || src[j + 1] !== '(') return null;
-  let k = j + 2;
-  let parens = 0;
-  for (; k < src.length; k++) {
-    const c = src[k];
-    if (c === '\\') k++;
-    else if (c === '(') parens++;
-    else if (c === ')' && parens-- === 0) break;
-  }
-  if (k >= src.length) return null;
+  return closes;
+}
+
+function matchLink(src, i, scan) {
+  const j = scan.bracketClose(i);
+  if (j < 0 || src[j + 1] !== '(') return null;
+  const k = scan.parenClose(j + 1);
+  if (k < 0) return null;
   const rawDest = src.slice(j + 2, k).trim();
   const dest = rawDest.startsWith('<') ? rawDest.slice(1, rawDest.indexOf('>') >>> 0) : rawDest.split(/\s+/)[0];
   return { label: src.slice(i + 1, j), href: unescape(dest || ''), end: k + 1 };
@@ -309,7 +320,58 @@ function matchBareUrl(src, i) {
   return href ? { text: url, href, end: i + url.length } : null;
 }
 
-function matchEmphasis(src, i, ctx) {
+function isCloserAt(src, j, ch, delimLength) {
+  const closeRun = runLength(src, j, ch);
+  if (closeRun < delimLength || (delimLength === 1 && closeRun > 1)) return false;
+  const end = j + closeRun - delimLength;
+  return !/\s/.test(src[end - 1]) && !(ch === '_' && WORD_CHAR.test(src[end + delimLength] || ''));
+}
+
+function closerFinder(src, ch, delimLength) {
+  const memo = new Map();
+  return (from) => {
+    const path = [];
+    let found = -1;
+    let j = from;
+    while (j < src.length) {
+      if (memo.has(j)) {
+        found = memo.get(j);
+        break;
+      }
+      if (src[j] === ch && isCloserAt(src, j, ch, delimLength)) {
+        found = j;
+        break;
+      }
+      path.push(j);
+      j = src[j] === ch ? j + runLength(src, j, ch) : skipEscapeOrCode(src, j);
+    }
+    for (const p of path) memo.set(p, found);
+    return found;
+  };
+}
+
+function createScanner(src) {
+  const closers = new Map();
+  let brackets = null;
+  let parens = null;
+  return {
+    closerFrom(ch, delimLength, from) {
+      const key = ch + delimLength;
+      if (!closers.has(key)) closers.set(key, closerFinder(src, ch, delimLength));
+      return closers.get(key)(from);
+    },
+    bracketClose(i) {
+      if (!brackets) brackets = pairCloses(src, '[', ']', skipEscapeOrCode);
+      return brackets.get(i);
+    },
+    parenClose(i) {
+      if (!parens) parens = pairCloses(src, '(', ')', skipEscape);
+      return parens.get(i);
+    },
+  };
+}
+
+function matchEmphasis(src, i, ctx, scan) {
   const ch = src[i];
   const run = runLength(src, i, ch);
   if (ch === '~' && run !== 2) return null;
@@ -318,31 +380,11 @@ function matchEmphasis(src, i, ctx) {
   if (!src[start] || /\s/.test(src[start])) return null;
   if (ch === '_' && i > 0 && WORD_CHAR.test(src[i - 1])) return null;
 
-  for (let j = start + 1; j < src.length; j++) {
-    const c = src[j];
-    if (c === '\\') {
-      j++;
-      continue;
-    }
-    if (c === '`') {
-      j = skipCode(src, j);
-      continue;
-    }
-    if (c !== ch) continue;
-    const closeRun = runLength(src, j, ch);
-    if (closeRun < delim.length || (delim.length === 1 && closeRun > 1)) {
-      j += closeRun - 1;
-      continue;
-    }
-    const end = j + closeRun - delim.length;
-    if (/\s/.test(src[end - 1]) || (ch === '_' && WORD_CHAR.test(src[end + delim.length] || ''))) {
-      j += closeRun - 1;
-      continue;
-    }
-    const type = ch === '~' ? 'del' : delim.length === 2 ? 'strong' : 'em';
-    return { node: { type, children: parseInline(src.slice(start, end), ctx) }, end: end + delim.length };
-  }
-  return null;
+  const closer = scan.closerFrom(ch, delim.length, start + 1);
+  if (closer < 0) return null;
+  const end = closer + runLength(src, closer, ch) - delim.length;
+  const type = ch === '~' ? 'del' : delim.length === 2 ? 'strong' : 'em';
+  return { node: { type, children: parseInline(src.slice(start, end), ctx) }, end: end + delim.length };
 }
 
 export function parseInline(src, ctx = { depth: 0, inLink: false }) {
@@ -354,6 +396,7 @@ export function parseInline(src, ctx = { depth: 0, inLink: false }) {
   };
   const child = { depth: ctx.depth + 1, inLink: ctx.inLink };
   const nested = ctx.depth < MAX_INLINE_DEPTH;
+  const scan = createScanner(src);
 
   let i = 0;
   while (i < src.length) {
@@ -389,7 +432,7 @@ export function parseInline(src, ctx = { depth: 0, inLink: false }) {
 
     if (nested && !ctx.inLink && (ch === '[' || (ch === '!' && src[i + 1] === '['))) {
       const image = ch === '!';
-      const link = matchLink(src, image ? i + 1 : i);
+      const link = matchLink(src, image ? i + 1 : i, scan);
       if (link) {
         const href = safeHref(link.href);
         if (href) {
@@ -426,7 +469,7 @@ export function parseInline(src, ctx = { depth: 0, inLink: false }) {
     }
 
     if (nested && (ch === '*' || ch === '_' || ch === '~')) {
-      const emph = matchEmphasis(src, i, child);
+      const emph = matchEmphasis(src, i, child, scan);
       if (emph) {
         flush();
         out.push(emph.node);
