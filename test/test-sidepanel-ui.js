@@ -181,6 +181,19 @@ function dropConnectionOnQuery() {
   return bridgeHandler((ws) => ws.close());
 }
 
+function recordSnapshotsInto(received) {
+  return bridgeHandler((ws, msg) => {
+    received.push(msg);
+    ws.send(JSON.stringify({
+      type: 'action_result',
+      id: msg.id,
+      success: true,
+      action: { action: 'snapshot', reason: '현재 화면 확인' },
+      usage: { totalTokens: 1 },
+    }));
+  });
+}
+
 function failQueryWith(error) {
   return bridgeHandler((ws, msg) => {
     ws.send(JSON.stringify({
@@ -386,6 +399,32 @@ try {
       await waitForCount(page, '.btn-continue-turn', 2);
     }),
   );
+
+  await run('이어서 하기: 원문 전체와 직전 진행 내역을 새 실행에 넘기고, 이미 보낸 이전 턴은 다시 싣지 않는다', () => {
+    const received = [];
+    const longGoal = `${'쿠팡에서 무선 이어폰을 찾아 조건별로 정리한다. '.repeat(8)}마지막에 추천 하나와 이유를 알려 줘`;
+    return openSidepanel({ bridge: recordSnapshotsInto(received), storage: { interactiveMaxSteps: 1 } }, async (page) => {
+      await waitForReady(page);
+      await submitGoal(page, longGoal);
+      await waitForText(page, '.turn-error-title', '상한 도달');
+      await page.waitForSelector('.btn-continue-turn', { timeout: WAIT_MS });
+      await page.click('.btn-continue-turn');
+      await waitForCount(page, '.user-msg', 2);
+      await waitForCount(page, '.btn-continue-turn', 2);
+
+      const queries = received.filter((msg) => msg.type === 'query_action');
+      assert.ok(queries.length >= 2, '이어서 하기가 두 번째 질의를 보내야 한다');
+      assert.strictEqual(queries[0].goal, longGoal);
+      assert.deepStrictEqual(queries[0].threadContext, []);
+      assert.ok(queries[1].goal.startsWith(longGoal), '이어서 하기는 원래 목표 전문을 그대로 싣는다');
+      assert.match(queries[1].goal, /직전 실행이 한도에 도달해 중단됐습니다/);
+      assert.deepStrictEqual(queries[1].threadContext, [], '멈춘 턴은 이전 턴에 다시 싣지 않는다');
+      assert.strictEqual(queries[1].step, 2);
+      assert.strictEqual(queries[1].history.length, 1);
+      assert.strictEqual(queries[1].history[0].step, 1);
+      assert.strictEqual(queries[1].history[0].action, 'snapshot');
+    });
+  });
 
   await run('첫 질의 실패: 실행한 스텝이 없으면 단계 수를 세지 않고 중단됨으로 표시한다', () =>
     openSidepanel({ bridge: failQueryWith('agy 응답을 받지 못했습니다.') }, async (page) => {
