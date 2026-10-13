@@ -148,8 +148,7 @@ export const PAGE_FINGERPRINT_SCRIPT = `(() => {
         shown,
         top: r.top,
         left: r.left,
-        label: String(el.getAttribute('aria-label') || el.value || el.innerText || el.textContent || ''),
-        text: String(el.innerText || el.textContent || ''),
+        label: String(el.getAttribute('aria-label') || el.value || ''),
         value: el.value == null ? '' : String(el.value),
       });
     }

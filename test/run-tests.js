@@ -435,11 +435,10 @@ async function testSensitiveDataMasking() {
   {
     const makeEl = (label, { shown = true, top = 10, expanded = '' } = {}) => ({
       tagName: 'BUTTON',
-      innerText: label,
-      textContent: label,
       value: '',
       getAttribute(name) {
         if (name === 'aria-expanded') return expanded;
+        if (name === 'aria-label') return label;
         return null;
       },
       getBoundingClientRect() {
@@ -503,6 +502,13 @@ async function testSensitiveDataMasking() {
       fingerprintOf(emailAfter),
       'an input value change past the label sample must change the fingerprint',
     );
+    let perElementTextReads = 0;
+    const withTextProbe = (el) => Object.defineProperties(el, {
+      innerText: { get: () => { perElementTextReads += 1; return ''; } },
+      textContent: { get: () => { perElementTextReads += 1; return ''; } },
+    });
+    fingerprintOf(base().map(withTextProbe));
+    assert.strictEqual(perElementTextReads, 0, 'the fingerprint must not read per-element text, which is costly on wrapper containers');
   }
   {
     const makeControl = (label, value = '') => ({
