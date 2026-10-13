@@ -10468,6 +10468,63 @@ async function testAgentLoopNavigateNormalize() {
   console.log('✓ AgentLoop navigate and new_tab normalize scheme-less URLs and reject unsafe schemes.');
 }
 
+async function testBatchTypingSettlesBriefly() {
+  console.log('\n[TEST] batch typing settles briefly between sub-actions, and other actions keep the default settle...');
+  const previousChrome = globalThis.chrome;
+  try {
+    const tab = { id: 111, url: 'https://example.com/form' };
+    globalThis.chrome = { tabs: { get: async () => tab, query: async () => [tab] } };
+    const settles = [];
+    const cdp = {
+      async takeSnapshot() {
+        return {
+          url: tab.url,
+          interactiveElements: [
+            { ref: 1, tag: 'input' },
+            { ref: 2, tag: 'select' },
+            { ref: 3, tag: 'button' },
+          ],
+        };
+      },
+      async type() { return { ok: true }; },
+      async formInput() { return { ok: true }; },
+      async click() { return { ok: true }; },
+      async waitForSettle(_tabId, options) { settles.push(options.quietMs); return 'quiet'; },
+      hasBlockingDialog() { return false; },
+    };
+    let turns = 0;
+    const bridge = {
+      async queryAction() {
+        turns += 1;
+        if (turns === 1) {
+          return {
+            success: true,
+            action: {
+              action: 'batch',
+              actions: [
+                { action: 'type', ref: 1, text: 'seoul' },
+                { action: 'form_input', ref: 2, text: 'gangnam' },
+                { action: 'type', ref: 1, text: 'go', press_enter: true },
+                { action: 'click', ref: 3 },
+                { action: 'type', ref: 1, text: 'last' },
+              ],
+            },
+          };
+        }
+        if (turns === 2) return { success: true, action: { action: 'type', ref: 1, text: 'alone' } };
+        return { success: true, action: { action: 'done' } };
+      },
+    };
+    const loop = new AgentLoop({ cdpController: cdp, onStepLog() {}, onStatusChange() {} });
+    const result = await loop.start({ goal: 'batch typing', targetTabId: 111, bridgeClient: bridge });
+    assert.strictEqual(result.success, true);
+    assert.deepStrictEqual(settles, [50, 50, undefined, undefined, undefined, undefined]);
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+  console.log('✓ batch typing uses a short quiet window only before the next sub-action.');
+}
+
 async function testSettleSkipsLongLivedRequestsAndAdaptsTimeout() {
   console.log('\n[TEST] waitForSettle ignores long-lived requests and shortens the cap after a timeout...');
   const cdp = new CdpController();
@@ -10710,6 +10767,7 @@ async function runAll() {
   await testAgentLoopBatchExecution();
   testNormalizeUrlUnit();
   await testAgentLoopNavigateNormalize();
+  await testBatchTypingSettlesBriefly();
   await testSettleSkipsLongLivedRequestsAndAdaptsTimeout();
   await testIgnoreErrorHelpersAndInjectedScriptScope();
 
