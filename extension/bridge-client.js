@@ -20,6 +20,7 @@ const QUERY_ACTION_FIELDS = [
   'controlNote',
   'siteTools',
   'lastResults',
+  'attachments',
 ];
 
 const QUERY_ACTION_HISTORY_LIMIT = 8;

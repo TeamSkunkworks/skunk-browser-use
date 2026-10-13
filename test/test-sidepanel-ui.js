@@ -281,6 +281,34 @@ async function submitGoal(page, goal) {
   await page.press('#promptInput', 'Enter');
 }
 
+async function pasteImages(page, sizes) {
+  await page.evaluate(async (list) => {
+    const transfer = new DataTransfer();
+    for (const [index, { width, height }] of list.entries()) {
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      canvas.getContext('2d').fillRect(0, 0, width, height);
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+      transfer.items.add(new File([blob], `shot-${index + 1}.png`, { type: 'image/png' }));
+    }
+    document.getElementById('promptInput').dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  }, sizes);
+}
+
+function recordAnswer(received, message) {
+  return bridgeHandler((ws, msg) => {
+    received.push(msg);
+    ws.send(JSON.stringify({
+      type: 'action_result',
+      id: msg.id,
+      success: true,
+      action: { action: 'done', message },
+      usage: { totalTokens: 1 },
+    }));
+  });
+}
+
 async function run(name, scenario) {
   await scenario();
   console.log(`✓ ${name}`);
@@ -469,6 +497,57 @@ try {
       assert.strictEqual(await page.locator('.shortcut').count(), 1);
       assert.strictEqual(await page.getAttribute('.shortcut', 'title'), '주간 보고서 작성');
       assert.strictEqual(await page.inputValue('#schedPrompt'), '다른 내용');
+    }),
+  );
+
+  await run('이미지 붙여넣기: 클립보드 이미지는 썸네일로 보이고 제거할 수 있으며, 글 없이는 보내지 않고 첨부를 남긴다', () =>
+    openSidepanel({ bridge: answerWith('확인했습니다.') }, async (page) => {
+      await waitForReady(page);
+      await pasteImages(page, [{ width: 320, height: 200 }]);
+      await waitForCount(page, '.attachment-item', 1);
+      assert.strictEqual(await isHidden(page, 'attachmentStrip'), false);
+
+      await page.click('.attachment-remove');
+      await waitForCount(page, '.attachment-item', 0);
+      assert.strictEqual(await isHidden(page, 'attachmentStrip'), true);
+
+      await pasteImages(page, [{ width: 320, height: 200 }]);
+      await waitForCount(page, '.attachment-item', 1);
+      await page.press('#promptInput', 'Enter');
+      await waitForText(page, '#attachmentHint', '이미지와 함께 보낼 요청을 입력해 주세요.');
+      assert.strictEqual(await page.locator('.user-msg').count(), 0);
+      assert.strictEqual(await page.locator('.attachment-item').count(), 1);
+    }),
+  );
+
+  await run('이미지 전송: 큰 스크린샷은 2048px 이하로 줄여 질의에 싣고, 사용자 메시지에 첨부 수를 남기며, 보낸 뒤 입력창을 비운다', () => {
+    const received = [];
+    return openSidepanel({ bridge: recordAnswer(received, '화면을 확인했습니다.') }, async (page) => {
+      await waitForReady(page);
+      await pasteImages(page, [{ width: 2600, height: 900 }]);
+      await waitForCount(page, '.attachment-item', 1);
+      await page.fill('#promptInput', '이 화면 설명해줘');
+      await page.press('#promptInput', 'Enter');
+      await waitForText(page, '.turn-answer', '화면을 확인했습니다.');
+      await waitForCount(page, '.attachment-item', 0);
+      assert.strictEqual(await page.textContent('.user-msg .user-msg-note'), '이미지 1장 첨부');
+
+      const query = received.find((msg) => msg.type === 'query_action');
+      assert.strictEqual(query.goal, '이 화면 설명해줘');
+      assert.strictEqual(query.attachments.length, 1);
+      assert.strictEqual(query.attachments[0].mimeType, 'image/png');
+      const png = Buffer.from(query.attachments[0].data, 'base64');
+      assert.strictEqual(png.readUInt32BE(16), 2048, '가로는 상한 2048px');
+      assert.strictEqual(png.readUInt32BE(20), 709, '세로는 비율대로 줄어든다');
+    });
+  });
+
+  await run('이미지 상한: 한 번에 다섯 장을 붙여넣으면 네 장만 남고 상한 안내가 뜬다', () =>
+    openSidepanel({ bridge: answerWith('확인했습니다.') }, async (page) => {
+      await waitForReady(page);
+      await pasteImages(page, Array.from({ length: 5 }, () => ({ width: 64, height: 64 })));
+      await waitForCount(page, '.attachment-item', 4);
+      await waitForText(page, '#attachmentHint', '최대 4장');
     }),
   );
 } finally {
