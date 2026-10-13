@@ -183,7 +183,7 @@ export function formatObservationLine(item) {
     parts.push(`bounds=${item.rect.x},${item.rect.y},${item.rect.width},${item.rect.height}`);
   }
   if (item?.options?.length) parts.push(`options=${item.options.slice(0, 8).join('|')}`);
-  if (item?.inViewport === false) parts.push('(below-fold)');
+  if (item?.inViewport === false) parts.push(`(${item.direction || 'below'})`);
   return parts.join(' ');
 }
 
@@ -250,16 +250,23 @@ export function getSnapshotScript() {
       return rect.width > 0 && rect.height > 0;
     }
 
-    function isInViewport(rect) {
+    function viewportSize() {
+      return { width: window.innerWidth || 1280, height: window.innerHeight || 800 };
+    }
+
+    function viewportGap(rect) {
       const top = rect.top != null ? rect.top : (rect.y || 0);
       const left = rect.left != null ? rect.left : (rect.x || 0);
       const height = rect.height || 0;
       const width = rect.width || 0;
       const bottom = rect.bottom != null ? rect.bottom : top + height;
       const right = rect.right != null ? rect.right : left + width;
-      const vh = window.innerHeight || 800;
-      const vw = window.innerWidth || 1280;
-      return bottom > 0 && top < vh && right > 0 && left < vw;
+      const view = viewportSize();
+      if (bottom <= 0) return { direction: 'above', distance: -bottom };
+      if (top >= view.height) return { direction: 'below', distance: top - view.height };
+      if (right <= 0) return { direction: 'left', distance: -right };
+      if (left >= view.width) return { direction: 'right', distance: left - view.width };
+      return { direction: '', distance: 0 };
     }
 
     const interactiveQuery = [
@@ -289,7 +296,7 @@ export function getSnapshotScript() {
     ].join(',');
 
     const MAX_VISIBLE = 80;
-    const MAX_BELOW = 20;
+    const MAX_OFFSCREEN = 20;
 
     function landmarkOf(el) {
       try {
@@ -343,7 +350,7 @@ export function getSnapshotScript() {
     }
 
 
-    function describe(el, rect, inViewport) {
+    function describe(el, rect, direction) {
       const tag = el.tagName.toLowerCase();
       const type = (el.getAttribute('type') || '').toLowerCase();
       const explicitRole = (el.getAttribute('role') || '').toLowerCase();
@@ -384,7 +391,8 @@ export function getSnapshotScript() {
         href,
         name,
         id,
-        inViewport,
+        inViewport: !direction,
+        direction,
         rect: {
           x: Math.round(rect.x || 0),
           y: Math.round(rect.y || 0),
@@ -418,10 +426,8 @@ export function getSnapshotScript() {
 
     function collectInteractiveElements() {
       const seen = new Set();
-      const visibleBucket = [];
-      const belowBucket = [];
+      const candidates = [];
       const crossOriginFrames = [];
-      let omittedVisible = 0;
 
       function consider(el, offsetX, offsetY) {
         if (!el || el.nodeType !== 1 || seen.has(el)) return;
@@ -445,14 +451,8 @@ export function getSnapshotScript() {
           return;
         }
         if (!isLaidOut(el, rect)) return;
-        const inViewport = isInViewport(rect);
-        if (inViewport && visibleBucket.length < MAX_VISIBLE) {
-          visibleBucket.push(describe(el, rect, true));
-        } else if (!inViewport && belowBucket.length < MAX_BELOW) {
-          belowBucket.push(describe(el, rect, false));
-        } else if (inViewport) {
-          omittedVisible += 1;
-        }
+        const gap = viewportGap(rect);
+        candidates.push({ el, rect, direction: gap.direction, distance: gap.distance, order: candidates.length });
       }
 
       function walkRoot(root, offsetX, offsetY) {
@@ -498,10 +498,26 @@ export function getSnapshotScript() {
 
       walkRoot(document, 0, 0);
 
+      const view = viewportSize();
+      const byOrder = (a, b) => a.order - b.order;
+      const centerGap = (item) => Math.abs(item.rect.y + item.rect.height / 2 - view.height / 2)
+        + Math.abs(item.rect.x + item.rect.width / 2 - view.width / 2);
+      const visibleAll = candidates
+        .filter((item) => !item.direction)
+        .sort((a, b) => centerGap(a) - centerGap(b) || byOrder(a, b));
+      const offscreenAll = candidates
+        .filter((item) => item.direction)
+        .sort((a, b) => a.distance - b.distance || byOrder(a, b));
+      const visibleShown = visibleAll.slice(0, MAX_VISIBLE).sort(byOrder);
+      const offscreenShown = offscreenAll.slice(0, MAX_OFFSCREEN).sort(byOrder);
+      const offscreenCounts = { above: 0, below: 0, left: 0, right: 0 };
+      for (const item of offscreenAll) offscreenCounts[item.direction] += 1;
+
       return {
-        collected: visibleBucket.concat(belowBucket),
+        collected: visibleShown.concat(offscreenShown),
         crossOriginFrames,
-        omittedVisible,
+        omittedVisible: visibleAll.length - visibleShown.length,
+        offscreenCounts,
       };
     }
 
@@ -522,10 +538,11 @@ export function getSnapshotScript() {
 
     clearAgyRefs(document, new Set());
 
-    const { collected, crossOriginFrames, omittedVisible } = collectInteractiveElements();
+    const { collected, crossOriginFrames, omittedVisible, offscreenCounts } = collectInteractiveElements();
     const interactiveList = [];
     let refCounter = 1;
-    for (const item of collected) {
+    for (const candidate of collected) {
+      const item = describe(candidate.el, candidate.rect, candidate.direction);
       const ref = refCounter++;
       try {
         item.el.setAttribute('data-agy-ref', String(ref));
@@ -542,6 +559,7 @@ export function getSnapshotScript() {
         name: item.name,
         id: item.id,
         inViewport: item.inViewport,
+        direction: item.direction,
         rect: item.rect,
         flags: item.flags,
         options: item.options,
@@ -556,13 +574,18 @@ export function getSnapshotScript() {
       ...composeFrameTexts(document, { limit: FRAME_TEXT_LIMIT, liveLimit: FRAME_TEXT_LIMIT, max: MAX_FRAME_TEXTS }),
     ].filter(Boolean).join('\n'));
 
-    const belowCount = interactiveList.filter((item) => item.inViewport === false).length;
+    const offscreenNotes = [
+      ['above', 'above the fold. Scroll up to reach them.'],
+      ['below', 'below the fold. Scroll down to reach them.'],
+      ['left', 'left of the viewport. Scroll left to reach them.'],
+      ['right', 'right of the viewport. Scroll right to reach them.'],
+    ];
     const notes = [];
     if (omittedVisible > 0) {
-      notes.push(omittedVisible + ' visible interactive elements were omitted from this observation.');
+      notes.push(omittedVisible + ' visible interactive elements were omitted from this observation. Use find with the element\'s text to reach it.');
     }
-    if (belowCount > 0) {
-      notes.push(belowCount + ' interactive elements are below the fold. Scroll to reach them.');
+    for (const [direction, phrase] of offscreenNotes) {
+      if (offscreenCounts[direction] > 0) notes.push(offscreenCounts[direction] + ' interactive elements are ' + phrase);
     }
 
     return {
