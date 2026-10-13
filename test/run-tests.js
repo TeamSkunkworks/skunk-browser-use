@@ -10439,6 +10439,44 @@ function testRunHistoryRecordLimits() {
   console.log('✓ Stored turns are bounded and detached from live state.');
 }
 
+function testRunHistoryRedactsUrlQueries() {
+  console.log('\n[TEST] Run history keeps only origin and path of URLs in steps...');
+  const oauth = 'https://accounts.example.com/oauth/callback?code=4%2F0AfJohXn-SECRET&state=abc123';
+  const reset = 'https://mail.example.com/reset?token=eyJhbGciOiJIUzI1NiJ9.SECRET#frag';
+  const steps = [
+    historyStep(1, `navigate ${oauth}`, `OAuth 콜백 ${oauth} 로 이동`),
+    historyStep(2, `new_tab ${reset}`, '재설정 메일 링크를 연다'),
+    historyStep(3, 'navigate example.com/cb?code=SECRET-2', ''),
+    historyStep(4, 'navigate localhost:8080/cb?code=SECRET-3', ''),
+    historyStep(5, 'navigate https://user:pw@intranet.example/a?x=SECRET-4', ''),
+    historyStep(6, 'click [Ref 4]', '확인 버튼 클릭'),
+  ];
+  for (const maskInputs of [true, false]) {
+    const record = buildTurnRecord({ ...historyTurn(), steps, stepCount: steps.length, maskInputs });
+    assert.strictEqual(record.steps[0].action, 'navigate https://accounts.example.com/oauth/callback');
+    assert.strictEqual(record.steps[0].reason, 'OAuth 콜백 https://accounts.example.com/oauth/callback 로 이동');
+    assert.strictEqual(record.steps[1].action, 'new_tab https://mail.example.com/reset');
+    assert.strictEqual(record.steps[2].action, 'navigate example.com/cb');
+    assert.strictEqual(record.steps[3].action, 'navigate localhost:8080/cb');
+    assert.strictEqual(record.steps[4].action, 'navigate https://intranet.example/a');
+    assert.strictEqual(record.steps[5].action, 'click [Ref 4]');
+    assert.strictEqual(record.steps[5].reason, '확인 버튼 클릭');
+    const stored = JSON.stringify(record);
+    for (const secret of ['SECRET', 'abc123', 'pw@']) {
+      assert.ok(!stored.includes(secret), `${secret} must not be stored (maskInputs=${maskInputs})`);
+    }
+  }
+
+  const typedUrl = buildTurnRecord({
+    ...historyTurn(),
+    steps: [historyStep(1, 'type [Ref 2] "https://x.example/a?token=SECRET-5"', '주소 입력')],
+    stepCount: 1,
+    maskInputs: false,
+  });
+  assert.strictEqual(typedUrl.steps[0].action, 'type [Ref 2] "https://x.example/a"');
+  console.log('✓ Step URLs lose their query and fragment whether or not input masking is on.');
+}
+
 async function testRunHistoryStoreSaveListDelete() {
   console.log('\n[TEST] Run history store saves, lists, appends turns, and deletes...');
   resetHistoryStorage();
@@ -11163,6 +11201,7 @@ async function runAll() {
   await testOfflineSubmitRefusalGuidance();
   testRunHistoryMasksInputValues();
   testRunHistoryRecordLimits();
+  testRunHistoryRedactsUrlQueries();
   await testRunHistoryStoreSaveListDelete();
   await testRunHistorySettingsControlStorage();
   await testRunHistoryRetention();
