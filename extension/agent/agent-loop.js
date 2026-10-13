@@ -33,6 +33,7 @@ const READ_ONLY_ACTIONS = new Set([
 ]);
 
 const DEFAULT_MAX_READ_CHUNKS = 24;
+const BATCH_TYPING_QUIET_MS = 50;
 
 export const PAGE_UNCONTROLLABLE = '이 페이지에서는 조작할 수 없습니다';
 export const PAGE_UNREADABLE = '페이지를 읽지 못했습니다';
@@ -125,6 +126,11 @@ export function describeRunResult(result) {
 
 function continuationGoal(goal) {
   return `${goal}\n\n직전 실행이 한도에 도달해 중단됐습니다. 진행 내역이 있으면 Recent step results를 참고해 이어서 목표를 끝까지 완료하세요. 이전 실행에서 본 ref는 무효이니 현재 관찰의 ref만 사용하세요.`;
+}
+
+function isTypingAction(action) {
+  const actionType = action?.action?.toLowerCase();
+  return actionType === 'form_input' || (actionType === 'type' && !action.press_enter);
 }
 
 const ALLOWED_SCHEMES = new Set(['http:', 'https:', 'chrome:', 'about:']);
@@ -816,7 +822,8 @@ export class AgentLoop {
 
       this.recordSuccess(snapshot, sub, modelReason, outcome);
       this.onStatusChange({ status: 'running', text: `Step ${this.currentStep} 완료` });
-      await this.afterAction(snapshot, sub);
+      const quietMs = i < total - 1 && isTypingAction(sub) ? BATCH_TYPING_QUIET_MS : undefined;
+      await this.afterAction(snapshot, sub, { quietMs });
 
       if (this.isStopped) return { ok: false };
 
@@ -953,13 +960,13 @@ export class AgentLoop {
     return { aborted: false };
   }
 
-  async afterAction(snapshotBefore, action) {
+  async afterAction(snapshotBefore, action, { quietMs } = {}) {
     const actionType = action?.action?.toLowerCase() || '';
     const key = String(action?.key || '').toLowerCase();
     const skipSettle = actionType === 'hover' || actionType === 'scroll' || actionType === 'list_tabs' || actionType === 'snapshot' || actionType === 'read_console' || actionType === 'read_network' || actionType === 'read' || actionType === 'wait' || actionType === 'find_search' || actionType === 'list_tools' || actionType === 'close_tab' || LOCAL_ACTIONS.includes(actionType) || (actionType === 'press_key' && (key === 'escape' || key === 'esc'));
     await this.timeAction('settleMs', async () => {
       if (!skipSettle && typeof this.cdpController.waitForSettle === 'function') {
-        await ignoreErrorAsync(() => this.cdpController.waitForSettle(this.targetTabId, { since: this.actionStartedAt }));
+        await ignoreErrorAsync(() => this.cdpController.waitForSettle(this.targetTabId, { since: this.actionStartedAt, quietMs }));
       }
       if (actionType !== 'list_tabs') await this.maybeFollowOpenedTab(snapshotBefore);
     });
@@ -1065,6 +1072,7 @@ export class AgentLoop {
           ref: action.ref,
           cursor: action.cursor || '',
           maxLength: action.maxLength,
+          ...frame,
         });
 
       case 'wait':

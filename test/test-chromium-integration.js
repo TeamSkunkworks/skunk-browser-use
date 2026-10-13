@@ -92,6 +92,10 @@ document.getElementById('b').onclick=()=>setTimeout(()=>{const p=document.create
   '/iframe-host': `<html><body><h1>주문 결제</h1>
 <iframe id="f" src="/frame" style="width:420px;height:220px"></iframe>
 </body></html>`,
+  '/frame-long': `<html><body><p>${'긴 프레임 본문입니다. '.repeat(300)}</p><p>끝 표지</p></body></html>`,
+  '/iframe-long-host': `<html><body><h1>긴 글 보기</h1>
+<iframe id="f" src="/frame-long" style="width:420px;height:220px"></iframe>
+</body></html>`,
   '/inline-style': `<html><body>
 <input id="a" aria-label="검색어" style="box-shadow: 0 0 0 3px rgb(34, 197, 94); outline: 1px dotted blue">
 <button id="b" style="box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4)">구매</button>
@@ -646,6 +650,63 @@ try {
       await ctl.takeSnapshot(TAB_ID);
       await ctl.takeSnapshot(TAB_ID);
       assert.equal(snapshots.count, 2, '내용을 지문에 담을 수 없는 iframe이 있으면 매번 다시 찍어야 한다');
+    }),
+  );
+
+  await run('iframe 본문: 같은 출처 iframe의 글이 관찰 텍스트와 페이지 read에 프레임 머리글과 함께 들어간다', () =>
+    withController('/iframe-host', async ({ ctl }) => {
+      const snapshot = await ctl.takeSnapshot(TAB_ID);
+      assert.match(snapshot.visibleText, /\[frame [^\]\n]*\/frame\]\n카드 정보를 입력해 주세요/, snapshot.visibleText);
+      const read = await ctl.readText(TAB_ID, {});
+      assert.equal(read.ok, true);
+      assert.ok(read.detail.includes('카드 정보를 입력해 주세요'), `read에 iframe 본문이 없음\n${read.detail}`);
+    }),
+  );
+
+  await run('iframe 본문: 같은 출처 iframe 안의 요소를 read {ref}와 find로 읽는다', () =>
+    withController('/iframe-host', async ({ ctl }) => {
+      const snapshot = await ctl.takeSnapshot(TAB_ID);
+      const pay = snapshot.interactiveElements.find((el) => el.text === '결제');
+      assert.ok(pay, 'iframe 버튼이 관찰에 없음');
+      const read = await ctl.readText(TAB_ID, { ref: pay.ref, frameId: pay.frameId, sessionId: pay.sessionId });
+      assert.equal(read.ok, true, JSON.stringify(read));
+      assert.ok(read.detail.includes('결제'), read.detail);
+
+      const found = await ctl.find(TAB_ID, { query: '카드 번호' });
+      assert.equal(found.ok, true, 'find가 iframe 안의 입력칸을 찾지 못함');
+      const field = snapshot.interactiveElements.find((el) => el.ariaLabel === '카드 번호');
+      assert.equal(String(found.ref), String(field.ref), 'find 결과 ref가 iframe 입력칸과 다름');
+    }),
+  );
+
+  await run('iframe 본문: 교차 출처 iframe의 글이 관찰·페이지 read에 들어가고 요소는 read {ref}·find로 읽힌다', () =>
+    withController('/iframe-cross-host', async ({ ctl }) => {
+      const snapshot = await ctl.takeSnapshot(TAB_ID);
+      assert.ok(snapshot.visibleText.includes('카드 정보를 입력해 주세요'), `관찰에 iframe 본문이 없음\n${snapshot.visibleText}`);
+      const read = await ctl.readText(TAB_ID, {});
+      assert.equal(read.ok, true);
+      assert.ok(read.detail.includes('카드 정보를 입력해 주세요'), `read에 iframe 본문이 없음\n${read.detail}`);
+
+      const pay = snapshot.interactiveElements.find((el) => el.text === '결제');
+      assert.ok(pay, 'iframe 버튼이 관찰에 없음');
+      const byRef = await ctl.readText(TAB_ID, { ref: pay.ref, frameId: pay.frameId, sessionId: pay.sessionId });
+      assert.equal(byRef.ok, true, JSON.stringify(byRef));
+      assert.ok(byRef.detail.includes('결제'), byRef.detail);
+
+      const found = await ctl.find(TAB_ID, { query: '카드 번호' });
+      assert.equal(found.ok, true, 'find가 교차 출처 iframe 안의 입력칸을 찾지 못함');
+      const field = snapshot.interactiveElements.find((el) => el.ariaLabel === '카드 번호');
+      assert.equal(String(found.ref), String(field.ref), 'find 결과 ref가 iframe 입력칸과 다름');
+    }),
+  );
+
+  await run('iframe 본문: 프레임 본문은 프레임당 상한에서 잘리고, read로 끝까지 읽힌다', () =>
+    withController('/iframe-long-host', async ({ ctl }) => {
+      const snapshot = await ctl.takeSnapshot(TAB_ID);
+      assert.ok(snapshot.visibleText.includes('긴 프레임 본문입니다.'), snapshot.visibleText.slice(0, 200));
+      assert.ok(!snapshot.visibleText.includes('끝 표지'), '프레임 본문이 상한 없이 관찰에 들어감');
+      const read = await ctl.readText(TAB_ID, { maxLength: 20000 });
+      assert.ok(read.detail.includes('끝 표지'), 'read가 프레임 끝까지 읽지 못함');
     }),
   );
 

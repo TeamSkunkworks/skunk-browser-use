@@ -3952,6 +3952,49 @@ async function testObservationGaps() {
   await cdp.collectChildFrames({ tabId: 12 }, frameSnap);
   assert.ok(frameSnap.interactiveElements.some((el) => el.frameId === 'sand'));
   await cdp.endSession();
+
+  globalThis.chrome.debugger = {
+    attach: async () => {},
+    detach: async () => {},
+    sendCommand: (target, method, params, cb) => {
+      if (method === 'Page.getFrameTree') {
+        cb({
+          frameTree: {
+            frame: { id: 'root', url: 'https://example.com/app' },
+            childFrames: [{ frame: { id: 'frame-a', url: 'https://frames.example/viewer?token=secret' } }],
+          },
+        });
+        return;
+      }
+      if (method === 'Page.createIsolatedWorld') {
+        cb({ executionContextId: params.frameId === 'frame-a' ? 77 : 0 });
+        return;
+      }
+      if (method === 'Runtime.evaluate') {
+        const inFrame = params.contextId === 77;
+        if (String(params.expression || '').includes('needle')) {
+          cb({ result: { value: inFrame ? { ok: true, ref: 7, text: '결제하기' } : { ok: false, reason: 'not_found' } } });
+          return;
+        }
+        cb({ result: { value: { ok: true, text: inFrame ? '프레임 본문' : '메인 본문', source: 'page' } } });
+        return;
+      }
+      cb({});
+    },
+    onEvent: { addListener() {}, removeListener() {} },
+  };
+  const frameReader = new CdpController();
+  const pageRead = await frameReader.readText(12, {});
+  assert.strictEqual(pageRead.ok, true);
+  assert.ok(pageRead.detail.includes('메인 본문\n[frame https://frames.example/viewer]\n프레임 본문'), pageRead.detail);
+  assert.ok(!pageRead.detail.includes('token=secret'), '프레임 URL의 질의 문자열이 read에 노출됨');
+  const refRead = await frameReader.readText(12, { ref: 3, frameId: 'frame-a' });
+  assert.ok(refRead.detail.endsWith('프레임 본문'), refRead.detail);
+  assert.ok(!refRead.detail.includes('메인 본문'), refRead.detail);
+  const frameFind = await frameReader.find(12, { query: '결제' });
+  assert.deepStrictEqual({ ok: frameFind.ok, ref: frameFind.ref }, { ok: true, ref: 7 });
+  console.log('✓ read and find reach frame text and refs through the frame context.');
+
   console.log('✓ Visible overflow, shadow refs, settle, and nested frames verified.');
 }
 
@@ -10541,6 +10584,63 @@ async function testAgentLoopNavigateNormalize() {
   console.log('✓ AgentLoop navigate and new_tab normalize scheme-less URLs and reject unsafe schemes.');
 }
 
+async function testBatchTypingSettlesBriefly() {
+  console.log('\n[TEST] batch typing settles briefly between sub-actions, and other actions keep the default settle...');
+  const previousChrome = globalThis.chrome;
+  try {
+    const tab = { id: 111, url: 'https://example.com/form' };
+    globalThis.chrome = { tabs: { get: async () => tab, query: async () => [tab] } };
+    const settles = [];
+    const cdp = {
+      async takeSnapshot() {
+        return {
+          url: tab.url,
+          interactiveElements: [
+            { ref: 1, tag: 'input' },
+            { ref: 2, tag: 'select' },
+            { ref: 3, tag: 'button' },
+          ],
+        };
+      },
+      async type() { return { ok: true }; },
+      async formInput() { return { ok: true }; },
+      async click() { return { ok: true }; },
+      async waitForSettle(_tabId, options) { settles.push(options.quietMs); return 'quiet'; },
+      hasBlockingDialog() { return false; },
+    };
+    let turns = 0;
+    const bridge = {
+      async queryAction() {
+        turns += 1;
+        if (turns === 1) {
+          return {
+            success: true,
+            action: {
+              action: 'batch',
+              actions: [
+                { action: 'type', ref: 1, text: 'seoul' },
+                { action: 'form_input', ref: 2, text: 'gangnam' },
+                { action: 'type', ref: 1, text: 'go', press_enter: true },
+                { action: 'click', ref: 3 },
+                { action: 'type', ref: 1, text: 'last' },
+              ],
+            },
+          };
+        }
+        if (turns === 2) return { success: true, action: { action: 'type', ref: 1, text: 'alone' } };
+        return { success: true, action: { action: 'done' } };
+      },
+    };
+    const loop = new AgentLoop({ cdpController: cdp, onStepLog() {}, onStatusChange() {} });
+    const result = await loop.start({ goal: 'batch typing', targetTabId: 111, bridgeClient: bridge });
+    assert.strictEqual(result.success, true);
+    assert.deepStrictEqual(settles, [50, 50, undefined, undefined, undefined, undefined]);
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+  console.log('✓ batch typing uses a short quiet window only before the next sub-action.');
+}
+
 async function testSettleSkipsLongLivedRequestsAndAdaptsTimeout() {
   console.log('\n[TEST] waitForSettle ignores long-lived requests and shortens the cap after a timeout...');
   const cdp = new CdpController();
@@ -10783,6 +10883,7 @@ async function runAll() {
   await testAgentLoopBatchExecution();
   testNormalizeUrlUnit();
   await testAgentLoopNavigateNormalize();
+  await testBatchTypingSettlesBriefly();
   await testSettleSkipsLongLivedRequestsAndAdaptsTimeout();
   await testIgnoreErrorHelpersAndInjectedScriptScope();
 
