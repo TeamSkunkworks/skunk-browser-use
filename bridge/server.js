@@ -322,11 +322,13 @@ export async function askSession(ws, msg, signal) {
   while (true) {
     let session = sessions.get(ws);
     const sessionStartedAt = Date.now();
+    let started = null;
     if (!session || session.runId !== msg.runId) {
       await closeSession(ws);
       session = createSession(msg, { revived: revives > 0 });
       await session.start();
       rememberSession(ws, session);
+      started = session;
       sessionMs += Date.now() - sessionStartedAt;
     } else if (shouldReanchor(session, msg)) {
       const reason = session.turns >= REANCHOR_TURN_LIMIT ? 'turns' : 'url';
@@ -335,12 +337,14 @@ export async function askSession(ws, msg, signal) {
       session = createSession(msg, { reanchored: true });
       await session.start();
       rememberSession(ws, session);
+      started = session;
       sessionMs += Date.now() - sessionStartedAt;
     }
     try {
       const result = await session.ask(msg, signal);
-      return { ...result, timings: { ...result.timings, sessionMs } };
+      return { ...result, timings: { ...result.timings, sessionMs: sessionMs + (started?.initWaitMs || 0) } };
     } catch (err) {
+      sessionMs += started?.initWaitMs || 0;
       const recoverable = /session ended/i.test(String(err?.message || ''));
       if (signal?.aborted || !recoverable) {
         await closeSession(ws);

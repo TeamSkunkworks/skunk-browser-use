@@ -6450,6 +6450,79 @@ async function testAgySessionReportsUsageAndTimings() {
   console.log('✓ Usage and model time are reported per turn, including retried attempts.');
 }
 
+async function testAgyStartupIsReportedAsSessionTime() {
+  console.log('\n[TEST] agy startup until its init event counts as session time, not model time...');
+  const { mock } = await import('node:test');
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const initLine = JSON.stringify({ event: 'init', init: { model: 'm' } }) + '\n';
+  const resultLine = JSON.stringify({ event: 'result', result: { status: 'SUCCESS', structured_output: { action: 'done' } } }) + '\n';
+  mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  try {
+    const session = new AgySession({ goal: 'startup' });
+    let initDelay = 30;
+    let resultDelay = 80;
+    session.proc = {
+      stdin: {
+        end() {},
+        write(_line, cb) {
+          cb();
+          if (initDelay) setTimeout(() => session.onData(initLine), initDelay);
+          setTimeout(() => session.onData(resultLine), resultDelay);
+        },
+      },
+    };
+    session.spawnedAt = Date.now();
+    const first = session.ask({ url: 'https://example.com', step: 1 });
+    await flush();
+    mock.timers.tick(30);
+    mock.timers.tick(50);
+    const firstTurn = await first;
+    assert.strictEqual(session.initWaitMs, 30, 'startup is measured from spawn to the init event');
+    assert.strictEqual(firstTurn.timings.modelMs, 50, 'model time starts once agy is ready');
+
+    initDelay = 0;
+    resultDelay = 40;
+    const second = session.ask({ url: 'https://example.com/next', step: 2 });
+    await flush();
+    mock.timers.tick(40);
+    assert.strictEqual((await second).timings.modelMs, 40, 'later turns are measured from the write');
+
+    const ws = {};
+    setSessionFactory(() => {
+      const created = new AgySession({ goal: 'startup' });
+      created.start = async () => {
+        created.spawnedAt = Date.now();
+        created.proc = {
+          stdin: {
+            end() {},
+            write(_line, cb) {
+              cb();
+              setTimeout(() => created.onData(initLine), 30);
+              setTimeout(() => created.onData(resultLine), 80);
+            },
+          },
+        };
+      };
+      return created;
+    });
+    try {
+      const pending = askSession(ws, { runId: 'run-startup', step: 1, goal: 'startup', url: 'https://example.com' });
+      await flush();
+      mock.timers.tick(30);
+      mock.timers.tick(50);
+      const reply = await pending;
+      assert.strictEqual(reply.timings.sessionMs, 30, 'a newly started session reports its startup as session time');
+      assert.strictEqual(reply.timings.modelMs, 50);
+    } finally {
+      resetSessionFactory();
+      await closeSession(ws);
+    }
+  } finally {
+    mock.timers.reset();
+  }
+  console.log('✓ agy startup is reported as session time, and model time excludes it.');
+}
+
 async function testBridgeActionResultCarriesMetrics() {
   console.log('\n[TEST] action_result carries usage and timings...');
   const bridge = await startBridge(0);
@@ -10201,6 +10274,7 @@ async function runAll() {
   await testAgySessionReanchoredPromptContent();
   await testValidationRetrySendsOnlyError();
   await testAgySessionReportsUsageAndTimings();
+  await testAgyStartupIsReportedAsSessionTime();
   await testBridgeActionResultCarriesMetrics();
   testDevSwitchAndStreamReasoningParsing();
   await testAgySessionDevLogsAndReasoning();
