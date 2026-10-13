@@ -577,7 +577,6 @@ export class AgentLoop {
           url: snapshot.url,
           title: snapshot.title,
           snapshotText: snapshot.visibleText,
-          axSummary: snapshot.axSummary,
           overflowNote: snapshot.overflowNote,
           dialogMessage: snapshot.dialogMessage,
           interactiveElements: snapshot.interactiveElements,
@@ -672,7 +671,7 @@ export class AgentLoop {
         }
 
         if (this.observeFailureReason && !OBSERVE_RECOVERY_ACTIONS.has(actionType)) {
-          const failResult = this.recordFailure(snapshot, action, this.observeFailureReason, signature);
+          const failResult = this.recordFailure(snapshot, action, this.observeFailureReason);
           if (failResult?.aborted) {
             this.stop();
             return { success: false, reason: failResult.reason };
@@ -691,7 +690,6 @@ export class AgentLoop {
             snapshot,
             action,
             'A dialog is open. Reply with a dialog action before any other action.',
-            signature,
           );
           if (failResult?.aborted) {
             this.stop();
@@ -702,7 +700,7 @@ export class AgentLoop {
         }
 
         if (actionType === 'batch') {
-          const batchResult = await this.runBatch(snapshot, action, modelReason, signature);
+          const batchResult = await this.runBatch(snapshot, action, modelReason);
           if (batchResult?.aborted) {
             this.stop();
             return { success: false, reason: batchResult.reason };
@@ -715,7 +713,7 @@ export class AgentLoop {
           const outcome = await this.timeAction('actionMs', () => this.executeAction(action, targetElement));
           if (outcome && outcome.ok === false) {
             if (this.isStopped) break;
-            const failResult = this.recordFailure(snapshot, action, outcome.reason, signature);
+            const failResult = this.recordFailure(snapshot, action, outcome.reason);
             if (failResult?.aborted) {
               this.stop();
               return { success: false, reason: failResult.reason };
@@ -724,12 +722,12 @@ export class AgentLoop {
             continue;
           }
 
-          this.recordSuccess(snapshot, action, modelReason, signature, outcome);
+          this.recordSuccess(snapshot, action, modelReason, outcome);
           this.onStatusChange({ status: 'running', text: `Step ${this.currentStep} 완료` });
           await this.afterAction(snapshot, action);
         } catch (e) {
           if (this.isStopped) break;
-          const failResult = this.recordFailure(snapshot, action, e.message || 'action_failed', signature);
+          const failResult = this.recordFailure(snapshot, action, e.message || 'action_failed');
           if (failResult?.aborted) {
             this.stop();
             return { success: false, reason: failResult.reason };
@@ -747,7 +745,7 @@ export class AgentLoop {
     }
   }
 
-  async runBatch(snapshot, action, modelReason, signature) {
+  async runBatch(snapshot, action, modelReason) {
     const subActions = Array.isArray(action?.actions) ? action.actions : [];
     const total = subActions.length;
     const initialTabId = this.targetTabId;
@@ -778,7 +776,7 @@ export class AgentLoop {
       if (this.isStopped) return { ok: false };
 
       if (failed) {
-        const failResult = this.recordFailure(snapshot, sub, failReason, signature);
+        const failResult = this.recordFailure(snapshot, sub, failReason);
         if (i < total - 1) {
           this.history.push({
             step: this.currentStep,
@@ -786,7 +784,6 @@ export class AgentLoop {
             status: 'interrupted',
             reason: `Stopped after ${i + 1}/${total} actions: action failed. Remaining actions were not run.`,
             url: snapshot?.url,
-            signature,
           });
         }
         if (failResult?.aborted) {
@@ -796,7 +793,7 @@ export class AgentLoop {
         return { ok: false };
       }
 
-      this.recordSuccess(snapshot, sub, modelReason, signature, outcome);
+      this.recordSuccess(snapshot, sub, modelReason, outcome);
       this.onStatusChange({ status: 'running', text: `Step ${this.currentStep} 완료` });
       await this.afterAction(snapshot, sub);
 
@@ -826,7 +823,6 @@ export class AgentLoop {
             status: 'interrupted',
             reason: `Stopped after ${i + 1}/${total} actions: ${interruption}. Remaining actions were not run.`,
             url: snapshot?.url,
-            signature,
           });
           return { ok: false, interrupted: true };
         }
@@ -845,7 +841,7 @@ export class AgentLoop {
     };
   }
 
-  recordHistory(snapshot, action, status, reason, signature, result) {
+  recordHistory(snapshot, action, status, reason, result) {
     const actionType = action?.action?.toLowerCase() || '';
     this.rememberAction(action);
     this.history.push({
@@ -856,12 +852,11 @@ export class AgentLoop {
       url: snapshot?.url,
       reason,
       status,
-      signature,
       result: result ? clipSnippet(result, 200) : undefined,
     });
   }
 
-  recordSuccess(snapshot, action, modelReason, signature, outcome) {
+  recordSuccess(snapshot, action, modelReason, outcome) {
     this.consecutiveFailures = { key: '', count: 0 };
     const actionType = action?.action?.toLowerCase() || '';
     if (outcome?.detail) {
@@ -870,7 +865,7 @@ export class AgentLoop {
         detail: outcome.detail,
       });
     }
-    this.recordHistory(snapshot, action, 'success', action?.reason || '', signature, outcome?.detail);
+    this.recordHistory(snapshot, action, 'success', action?.reason || '', outcome?.detail);
     this.onStepLog({
       step: this.currentStep,
       url: snapshot.url,
@@ -882,7 +877,7 @@ export class AgentLoop {
     });
   }
 
-  recordFailure(snapshot, action, reason, signature) {
+  recordFailure(snapshot, action, reason) {
     const actionType = action?.action?.toLowerCase() || '';
     const actionKey = `${actionType}:${action?.ref || ''}:${action?.text || ''}:${action?.tool || ''}:${action?.url || ''}:${action?.go || ''}:${reason || ''}`;
     if (this.consecutiveFailures?.key === actionKey) {
@@ -890,7 +885,7 @@ export class AgentLoop {
     } else {
       this.consecutiveFailures = { key: actionKey, count: 1 };
     }
-    return this.reportFailure(snapshot, action, reason, signature, this.consecutiveFailures.count);
+    return this.reportFailure(snapshot, action, reason, this.consecutiveFailures.count);
   }
 
   noteObserveFailure(snapshot, reason) {
@@ -898,11 +893,11 @@ export class AgentLoop {
     this.observeFailures = this.observeFailures.key === key
       ? { key, count: this.observeFailures.count + 1 }
       : { key, count: 1 };
-    const failResult = this.reportFailure(snapshot, { action: 'snapshot' }, reason, '', this.observeFailures.count);
+    const failResult = this.reportFailure(snapshot, { action: 'snapshot' }, reason, this.observeFailures.count);
     return failResult.aborted ? { success: false, reason: failResult.reason } : null;
   }
 
-  reportFailure(snapshot, action, reason, signature, count) {
+  reportFailure(snapshot, action, reason, count) {
     const actionType = action?.action?.toLowerCase() || '';
     const aborted = Boolean(this.maxConsecutiveFailures && count >= this.maxConsecutiveFailures);
     const abortReason = !aborted
@@ -920,7 +915,7 @@ export class AgentLoop {
             ? '페이지를 읽지 못했습니다. 다음 스텝에서 다시 시도합니다.'
             : `대상을 찾지 못했거나 다른 요소가 가리고 있습니다 (${reason}). 다음 스텝에서 다시 봅니다.`;
 
-    this.recordHistory(snapshot, action, 'failed', abortReason || `실행 실패: ${reason}`, signature);
+    this.recordHistory(snapshot, action, 'failed', abortReason || `실행 실패: ${reason}`);
     this.onStepLog({
       step: this.currentStep,
       url: snapshot?.url || '',
@@ -987,7 +982,6 @@ export class AgentLoop {
       url: tab.url,
       status: 'followed',
       reason: `페이지가 연 새 탭을 따라갔습니다 (${tab.url || ''}). 이전 페이지: ${snapshotBefore?.url || ''}`,
-      signature: 'new-tab',
     });
   }
 

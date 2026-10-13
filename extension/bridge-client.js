@@ -1,3 +1,40 @@
+const QUERY_ACTION_FIELDS = [
+  'goal',
+  'url',
+  'title',
+  'snapshotText',
+  'overflowNote',
+  'dialogMessage',
+  'dialogType',
+  'interactiveElements',
+  'step',
+  'history',
+  'threadContext',
+  'model',
+  'effort',
+  'runId',
+  'consoleText',
+  'networkText',
+  'downloadText',
+  'repeatNote',
+  'controlNote',
+  'siteTools',
+  'lastResults',
+];
+
+const QUERY_ACTION_HISTORY_LIMIT = 8;
+
+export function buildQueryActionPayload(params) {
+  const payload = {};
+  for (const key of QUERY_ACTION_FIELDS) {
+    if (params[key] !== undefined) payload[key] = params[key];
+  }
+  if (Array.isArray(payload.history)) {
+    payload.history = payload.history.slice(-QUERY_ACTION_HISTORY_LIMIT);
+  }
+  return payload;
+}
+
 export class BridgeClient {
   constructor({ host = '127.0.0.1', port = 8765, token = '', queryTimeoutMs = 390000, statusTimeoutMs = 8000 } = {}) {
     this.host = host;
@@ -200,7 +237,7 @@ export class BridgeClient {
         this.ws.send(JSON.stringify({
           type: 'query_action',
           id,
-          ...params,
+          ...buildQueryActionPayload(params),
         }));
       } catch (err) {
         finish(reject, err);

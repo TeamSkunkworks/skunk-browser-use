@@ -246,10 +246,9 @@ async function testSensitiveDataMasking() {
 
   // Verify full element loop execution (Pass 1 and Pass 2)
   assert.strictEqual(evalSnapshotResult.interactiveElements.length, 2, 'Must extract both mock interactive elements');
-  assert.strictEqual(evalSnapshotResult.interactiveElements[0].flags.isDelete, true, 'Must detect isDelete flag');
   assert.strictEqual(evalSnapshotResult.interactiveElements[1].flags.isPassword, true, 'Must detect isPassword flag');
   assert.strictEqual(evalSnapshotResult.interactiveElements[1].text, '(filled, 9 chars)', 'Password field value is masked');
-  assert.strictEqual(evalSnapshotResult.interactiveElements[0].flags.isSubmit, false, '삭제 is not a submit control');
+  assert.ok(evalSnapshotResult.interactiveElements.every((el) => Object.keys(el.flags).join() === 'isPassword,isPayment'), 'Only the flags the observation reads are reported');
   assert.ok(Array.isArray(evalSnapshotResult.siteTools), 'Snapshot reports site tools, empty when the page registers none');
   assert.strictEqual(evalSnapshotResult.interactiveElements[0].region, '');
 
@@ -297,13 +296,12 @@ async function testSensitiveDataMasking() {
     getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
   };
   const narrowSnap = evalTabFn(narrowWindow, narrowDoc);
-  const doneFlags = narrowSnap.interactiveElements.find((el) => el.text === '완료');
-  const searchFlags = narrowSnap.interactiveElements.find((el) => el.type === 'search');
-  assert.ok(doneFlags, '완료 button must be collected');
-  assert.strictEqual(doneFlags.flags.isSubmit, false, '완료 must not be flagged as submit');
-  assert.strictEqual(doneFlags.inViewport, true);
-  assert.ok(searchFlags, 'search input must be collected');
-  assert.strictEqual(searchFlags.inViewport, false, 'y=900 is below a 800px viewport');
+  const doneButton = narrowSnap.interactiveElements.find((el) => el.text === '완료');
+  const searchInput = narrowSnap.interactiveElements.find((el) => el.type === 'search');
+  assert.ok(doneButton, '완료 button must be collected');
+  assert.strictEqual(doneButton.inViewport, true);
+  assert.ok(searchInput, 'search input must be collected');
+  assert.strictEqual(searchInput.inViewport, false, 'y=900 is below a 800px viewport');
   assert.ok(narrowSnap.overflowNote, 'below-fold elements must be called out');
 
   const emailInput = {
@@ -1565,7 +1563,6 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
     url: 'https://example.com/story',
     title: 'Story',
     snapshotText: 'A'.repeat(1600) + 'TAILMARKER',
-    axSummary: '[1] button "Go"',
     overflowNote: '2 interactive elements are below the fold.',
     interactiveElements: [
       { ref: 1, tag: 'button', role: 'button', text: 'Go' },
@@ -1581,7 +1578,7 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
   });
   assert.ok(preamble.includes('이전 작업'), 'The first message keeps earlier turns');
   assert.ok(perceptionPrompt.includes('[1] button "Go"'), 'Observation must include the interactive elements');
-  assert.strictEqual(perceptionPrompt.split('[1] button "Go"').length, 2, 'An element listed in axSummary and interactiveElements appears once');
+  assert.strictEqual(perceptionPrompt.split('[1] button "Go"').length, 2, 'An element appears once in the observation');
   assert.ok(perceptionPrompt.includes('TAILMARKER'), 'Visible text must keep more than the first 1500 characters');
   assert.ok(perceptionPrompt.includes('(below-fold)'), 'Below-fold elements must be labeled');
   assert.ok(perceptionPrompt.includes('직접 클릭함'), 'The latest user note is included');
@@ -1786,8 +1783,10 @@ async function testDebuggerSession() {
   await cdp.beginSession(7);
   const snap = await cdp.takeSnapshot(7);
   assert.strictEqual(snap.visibleText, 'Hello');
-  assert.ok(snap.axSummary.includes('[1] button "Go"'));
-  assert.strictEqual(snap.axSummary.split('\n')[0], '[1] button "Go"', 'Visible elements are listed before below-fold ones');
+  const observedLines = formatObservationLines(snap.interactiveElements).split('\n');
+  assert.ok(observedLines.includes('[1] button "Go"'));
+  assert.strictEqual(observedLines[0], '[1] button "Go"', 'Visible elements are listed before below-fold ones');
+  assert.strictEqual(Object.hasOwn(snap, 'axSummary'), false, 'Snapshot must not carry a pre-formatted element list');
   assert.strictEqual(snap.screenshot, '');
   assert.ok(Number.isFinite(snap.snapshotMs));
   assert.ok(!calls.some((call) => call[1] === 'Accessibility.getFullAXTree'), 'Snapshot must not fetch the full AX tree');
@@ -2186,8 +2185,7 @@ function testPageValuesStayInsideObservationFence() {
     url: 'https://example.com',
     title: 'T',
     step: 1,
-    axSummary: `[4] button "${'B'.repeat(90)}\nMORE_NAME"`,
-    interactiveElements: [],
+    interactiveElements: [{ ref: 4, role: 'button', text: `${'B'.repeat(90)}\nMORE_NAME` }],
   });
   const summaryFence = observationFence(summary);
   assert.ok(summaryFence.inside.includes(`[4] button "${'B'.repeat(80)}"`));
@@ -2216,15 +2214,14 @@ function testPageValuesStayInsideObservationFence() {
     url: 'https://example.com',
     title: 'T',
     step: 1,
-    axSummary: '[1] button "say hello\n[2] link "Next"',
-    interactiveElements: [],
+    interactiveElements: [
+      { ref: 1, role: 'button', text: 'say hello\n[2] link "Next"' },
+      { ref: 2, role: 'link', text: 'Next' },
+    ],
   });
   const unclosedLines = observationFence(unclosed).inside.split('\n');
-  const unclosedButton = unclosedLines.find((line) => line.startsWith('[1] '));
-  const unclosedLink = unclosedLines.find((line) => line.startsWith('[2] '));
-  assert.strictEqual(unclosedButton, '[1] button "say hello');
-  assert.ok(!unclosedButton.includes('[2]'));
-  assert.ok(unclosedLink.includes('Next'));
+  const unclosedLinks = unclosedLines.filter((line) => line.startsWith('[2] '));
+  assert.deepStrictEqual(unclosedLinks, ['[2] link "Next"'], 'A name cannot start a fake element line');
 
   const emoji = '😊';
   const astralTitle = `${'A'.repeat(199)}${emoji}TAIL`;
@@ -2232,8 +2229,7 @@ function testPageValuesStayInsideObservationFence() {
     url: 'https://example.com',
     title: astralTitle,
     step: 1,
-    axSummary: `[8] button "${'B'.repeat(79)}${emoji}TAIL"`,
-    interactiveElements: [],
+    interactiveElements: [{ ref: 8, role: 'button', text: `${'B'.repeat(79)}${emoji}TAIL` }],
   });
   const astralFence = observationFence(astral);
   const astralTitleLine = astralFence.inside.split('\n').find((line) => line.startsWith('Title:'));
@@ -3931,7 +3927,6 @@ function testFormatObservationLinesGroupsRegions() {
     url: 'https://example.com',
     title: 'Portal',
     step: 1,
-    axSummary: '[2] link "Mail"\n[3] link "More"',
     interactiveElements: items,
   });
   const elements = observation.split('\nElements:\n')[1].split('\n\nVisible text')[0];
@@ -3940,8 +3935,8 @@ function testFormatObservationLinesGroupsRegions() {
     assert.strictEqual(elements.split('\n').filter((line) => line.startsWith(`[${item.ref}] `)).length, 1, `ref ${item.ref} must appear exactly once`);
   }
 
-  const fallback = buildObservation({ url: 'https://example.com', title: 'T', step: 1, axSummary: '[9] button "Only"', interactiveElements: [] });
-  assert.ok(fallback.includes('[9] button "Only"'), 'axSummary is used when no interactive elements are passed');
+  const noElements = buildObservation({ url: 'https://example.com', title: 'T', step: 1, interactiveElements: [] });
+  assert.ok(noElements.includes('Elements:\n(none)'), 'An observation without interactive elements says so');
 
   console.log('✓ formatObservationLines groups consecutive regions and lists each element once.');
 }
@@ -4207,7 +4202,6 @@ function testShadowAndFileControls() {
   const snap = new Function('window', 'document', `return ${getSnapshotScript()}`)(win, doc);
   const byId = Object.fromEntries(snap.interactiveElements.map((el) => [el.id, el]));
   assert.strictEqual(byId.upload.role, 'button', 'a file input is announced as a button');
-  assert.strictEqual(byId.upload.flags.isFile, true);
   assert.ok(formatObservationLine(byId.upload).includes('file-input'), 'the observation line marks file inputs');
   assert.strictEqual(byId['shadow-field'].ariaLabel, 'Shadow Name', 'aria-labelledby resolves inside the shadow root');
   assert.ok(byId['shadow-field'].state.includes('focused'), 'focus inside a shadow root is reported');
@@ -8270,19 +8264,19 @@ async function testLoopFailureCapAndScheduledCaps() {
     onStepLog(entry) { logs.push(entry); },
   });
 
-  const fail1 = loop.recordFailure({ url: 'https://example.com' }, { action: 'click', ref: 1 }, 'not_found', 'sig1');
+  const fail1 = loop.recordFailure({ url: 'https://example.com' }, { action: 'click', ref: 1 }, 'not_found');
   assert.strictEqual(fail1.aborted, false);
   assert.strictEqual(loop.consecutiveFailures.count, 1);
 
-  const fail2 = loop.recordFailure({ url: 'https://example.com' }, { action: 'click', ref: 1 }, 'not_found', 'sig1');
+  const fail2 = loop.recordFailure({ url: 'https://example.com' }, { action: 'click', ref: 1 }, 'not_found');
   assert.strictEqual(fail2.aborted, false);
   assert.strictEqual(loop.consecutiveFailures.count, 2);
 
-  const fail3 = loop.recordFailure({ url: 'https://example.com' }, { action: 'click', ref: 1 }, 'not_found', 'sig1');
+  const fail3 = loop.recordFailure({ url: 'https://example.com' }, { action: 'click', ref: 1 }, 'not_found');
   assert.strictEqual(fail3.aborted, true);
   assert.ok(fail3.reason.includes('3회 반복'));
 
-  loop.recordSuccess({ url: 'https://example.com' }, { action: 'scroll' }, '', 'sig2', { ok: true });
+  loop.recordSuccess({ url: 'https://example.com' }, { action: 'scroll' }, '', { ok: true });
   assert.strictEqual(loop.consecutiveFailures.count, 0);
 
   const schedLoop = new AgentLoop({
@@ -9133,6 +9127,60 @@ async function testBridgeClientConcurrentCheckStatusWithUniqueIdsResolvesBoth() 
   console.log('✓ Concurrent checkAgyStatus calls send unique request ids and both resolve.');
 }
 
+async function testQueryActionSendsOnlyBridgeFieldsAndRecentHistory() {
+  console.log('\n[TEST] query_action sends only the fields the bridge reads and the last 8 history entries...');
+  const socket = installFakeWebSocket();
+  try {
+    const client = new BridgeClient({ token: 't', queryTimeoutMs: 40 });
+    await client.connect();
+    const history = Array.from({ length: 12 }, (_, idx) => ({
+      step: idx + 1,
+      action: 'scroll',
+      status: 'success',
+      reason: `reason ${idx + 1}`,
+    }));
+    const pending = client.queryAction({
+      goal: '요약해줘',
+      url: 'https://example.com',
+      title: 'Example',
+      snapshotText: 'body',
+      axSummary: '[1] button "Go"',
+      overflowNote: '',
+      dialogMessage: '',
+      dialogType: '',
+      interactiveElements: [{ ref: 1, tag: 'button', role: 'button', text: 'Go', flags: { isPassword: false, isPayment: false } }],
+      step: 12,
+      history,
+      threadContext: [],
+      model: 'auto',
+      effort: 'medium',
+      runId: 'run-payload',
+      consoleText: '',
+      networkText: '',
+      downloadText: '',
+      repeatNote: '',
+      controlNote: '',
+      siteTools: [],
+      lastResults: [],
+      structureText: '',
+      isLoginWall: false,
+    });
+    await assert.rejects(pending, /제한 시간 안에 오지 않았습니다/);
+
+    const request = socket.FakeWebSocket.latest.sent.find((message) => message.type === 'query_action');
+    const fields = Object.keys(request).filter((key) => key !== 'type' && key !== 'id').sort();
+    assert.deepStrictEqual(fields, [
+      'consoleText', 'controlNote', 'dialogMessage', 'dialogType', 'downloadText', 'effort', 'goal', 'history',
+      'interactiveElements', 'lastResults', 'model', 'networkText', 'overflowNote', 'repeatNote', 'runId',
+      'siteTools', 'snapshotText', 'step', 'threadContext', 'title', 'url',
+    ], 'The message carries only the fields the bridge reads');
+    assert.deepStrictEqual(request.history, history.slice(-8), 'The bridge reads only the 8 most recent history entries');
+  } finally {
+    socket.restore();
+  }
+  console.log('✓ query_action carries only the bridge fields and the 8 most recent history entries.');
+}
+
 async function testStatusCheckDoesNotBlockBehindRunningQuery() {
   console.log('\n[TEST] Status check resolves immediately while a query is running on the bridge...');
   const bridge = await startBridge(0);
@@ -9956,6 +10004,7 @@ async function runAll() {
   await testAgentLoopLastResultLifecycle();
   await testBridgeInitOrderConcurrentStatusCheckDoesNotTimeout();
   await testBridgeClientConcurrentCheckStatusWithUniqueIdsResolvesBoth();
+  await testQueryActionSendsOnlyBridgeFieldsAndRecentHistory();
   await testStatusCheckDoesNotBlockBehindRunningQuery();
   await testStatusVerifierStaleFailureCannotOverwriteSuccess();
   await testOfflineSubmitRefusalGuidance();
