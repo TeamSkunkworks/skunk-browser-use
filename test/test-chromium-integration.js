@@ -47,6 +47,15 @@ document.getElementById('b').onclick=()=>setTimeout(()=>{const p=document.create
 <label for="pw">Password</label><input id="pw" type="password">
 <input id="pw2" type="password" placeholder="Confirm password">
 <label for="cc">Card number</label><input id="cc" autocomplete="cc-number">
+<input id="c3" aria-label="CVC" name="f2">
+<input id="rrn" aria-label="주민등록번호">
+<input id="otp" aria-label="OTP 인증번호" inputmode="numeric">
+<label for="acct">계좌번호</label><input id="acct">
+<input id="secode" aria-label="Security code">
+<input id="pwd" name="pwd" type="text">
+<input id="passwd" name="passwd" type="text">
+<span id="pin-caption">Card PIN</span><input id="pin" aria-labelledby="pin-caption">
+<input id="nick" aria-label="닉네임">
 <button type="submit">Sign in</button>
 </body></html>`,
   '/shadow': `<html><body><div id="host"></div><script>
@@ -446,6 +455,56 @@ try {
         assert.ok(before[id], `ref 없음: ${id}`);
         assert.equal(after[id], before[id], `ref 변경: ${id}`);
       }
+    }),
+  );
+
+  await run('라벨·aria-label·aria-labelledby로만 식별되는 민감 입력칸은 관찰과 read에서 마스킹되고 이름 자리에도 값이 남지 않는다', () =>
+    withController('/form', async ({ page, ctl }) => {
+      const secrets = {
+        c3: '7x3',
+        rrn: '900101-1234567',
+        otp: '482913',
+        acct: '110-123-456789',
+        secode: 'Q9z',
+        pwd: 'hunter2',
+        passwd: 'hunter3',
+        pin: '4321',
+      };
+      for (const [id, value] of Object.entries(secrets)) {
+        await page.fill(`#${id}`, value);
+      }
+      await page.fill('#nick', 'kim');
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const serialized = JSON.stringify(snapshot);
+      for (const value of Object.values(secrets)) {
+        assert.ok(!serialized.includes(value), `민감값 평문 노출: ${value}`);
+      }
+
+      const rows = formatObservationLines(snapshot.interactiveElements).split('\n');
+      const refs = await readRefs(page);
+      const expected = {
+        c3: 'textbox "CVC" value="(filled, 3 chars)"',
+        rrn: 'textbox "주민등록번호" value="(filled, 14 chars)"',
+        otp: 'textbox "OTP 인증번호" value="(filled, 6 chars)"',
+        acct: 'textbox "계좌번호" value="(filled, 14 chars)"',
+        secode: 'textbox "Security code" value="(filled, 3 chars)"',
+        pwd: 'textbox "(filled, 7 chars)"',
+        passwd: 'textbox "(filled, 7 chars)"',
+        pin: 'textbox "Card PIN" value="(filled, 4 chars)"',
+        nick: 'textbox "닉네임" value="kim"',
+      };
+      for (const [id, line] of Object.entries(expected)) {
+        assert.ok(refs[id], `ref 없음: ${id}`);
+        assert.ok(rows.some((row) => row.startsWith(`[${refs[id]}] ${line}`)), `#${id}가 "${line}"로 관찰되지 않음:\n${rows.join('\n')}`);
+      }
+
+      const read = await ctl.readText(TAB_ID, { ref: refs.c3 });
+      assert.equal(read.ok, true);
+      assert.ok(read.detail.endsWith('\n(filled, 3 chars)'), `read가 CVC를 마스킹하지 않음:\n${read.detail}`);
+      const readPwd = await ctl.readText(TAB_ID, { ref: refs.pwd });
+      assert.ok(readPwd.detail.endsWith('\n(filled, 7 chars)'), `read가 이름만 있는 pwd를 마스킹하지 않음:\n${readPwd.detail}`);
+      const readNick = await ctl.readText(TAB_ID, { ref: refs.nick });
+      assert.ok(readNick.detail.endsWith('\nkim'), `일반 입력칸 값이 read에서 사라짐:\n${readNick.detail}`);
     }),
   );
 

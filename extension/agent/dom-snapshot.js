@@ -90,11 +90,79 @@ export function maskSensitiveText(text) {
   return `(filled, ${text.length} chars)`;
 }
 
-export function sensitiveFieldFlags({ type = '', autocomplete = '', name = '', id = '', placeholder = '' } = {}) {
+function asText(str) {
+  if (!str || typeof str !== 'string') return '';
+  return str;
+}
+
+function nodeLabel(node) {
+  if (!node) return '';
+  const raw = typeof node.innerText === 'string' && node.innerText
+    ? node.innerText
+    : (node.textContent || '');
+  return asText(String(raw).replace(/\s+/g, ' ').trim()).slice(0, 80);
+}
+
+function labelScope(el) {
+  const root = typeof el.getRootNode === 'function' ? el.getRootNode() : null;
+  if (root && typeof root.getElementById === 'function') return root;
+  return el.ownerDocument || document;
+}
+
+function accessibleName(el, ariaLabel) {
+  const labelledBy = asText(el.getAttribute('aria-labelledby') || '').trim();
+  const scope = labelScope(el);
+  if (labelledBy && typeof scope.getElementById === 'function') {
+    const parts = [];
+    const ids = labelledBy.split(/\s+/);
+    for (let i = 0; i < ids.length; i += 1) {
+      let node = null;
+      try { node = scope.getElementById(ids[i]); } catch (e) { node = null; }
+      const text = nodeLabel(node);
+      if (text) parts.push(text);
+    }
+    if (parts.length) return parts.join(' ').slice(0, 80);
+  }
+  const explicit = asText(ariaLabel || '').replace(/\s+/g, ' ').trim();
+  if (explicit) return explicit.slice(0, 80);
+  if (el.labels && el.labels.length) {
+    const parts = [];
+    for (let i = 0; i < el.labels.length; i += 1) {
+      const text = nodeLabel(el.labels[i]);
+      if (text) parts.push(text);
+    }
+    if (parts.length) return parts.join(' ').slice(0, 80);
+  }
+  let wrapping = null;
+  try { wrapping = typeof el.closest === 'function' ? el.closest('label') : null; } catch (e) { wrapping = null; }
+  const wrappingText = nodeLabel(wrapping);
+  if (wrappingText) return wrappingText;
+  const alt = asText(el.getAttribute('alt') || '').replace(/\s+/g, ' ').trim();
+  if (alt) return alt.slice(0, 80);
+  const placeholder = asText(el.getAttribute('placeholder') || '').replace(/\s+/g, ' ').trim();
+  if (placeholder) return placeholder.slice(0, 80);
+  const title = asText(el.getAttribute('title') || el.title || '').replace(/\s+/g, ' ').trim();
+  if (title) return title.slice(0, 80);
+  return '';
+}
+
+export function sensitiveFieldFlags({ type = '', autocomplete = '', name = '', id = '', placeholder = '', label = '' } = {}) {
+  const kind = String(type || '').toLowerCase();
+  if (kind === 'checkbox' || kind === 'radio') return { isPassword: false, isPayment: false, isIdentity: false };
   const ac = String(autocomplete || '').toLowerCase();
-  const isPassword = String(type || '').toLowerCase() === 'password' || ac.includes('password') || /password|비밀번호/i.test(name + id);
-  const isPayment = ac.includes('cc-') || ac.includes('card') || /card|cardnumber|카드번호|cvv|cvc|보안코드|expir|유효기간/i.test(name + id + placeholder);
-  return { isPassword, isPayment };
+  const hints = [name, id, placeholder, label].map((part) => String(part || '')).join(' ').toLowerCase();
+  const isPassword = kind === 'password'
+    || ac.includes('password')
+    || ac.includes('one-time-code')
+    || /password|passwd|passcode|비밀번호|one[\s_-]*time[\s_-]*code|인증\s*번호|(?<![a-z])(?:pwd|otp)(?![a-z])|(?<![a-z])pin(?![a-z])(?![\s_-]*code)/.test(hints);
+  const isPayment = ac.includes('cc-') || ac.includes('card')
+    || /card|카드|cvc|cvv|security[\s_-]*code|보안\s*코드|expir|유효기간|계좌|account[\s_-]*(?:number|no(?![a-z]))/.test(hints);
+  const isIdentity = /주민|(?<![a-z])(?:rrn|ssn)(?![a-z])/.test(hints);
+  return { isPassword, isPayment, isIdentity };
+}
+
+export function labelHelpersSource() {
+  return [asText, nodeLabel, labelScope, accessibleName, sensitiveFieldFlags].map((fn) => fn.toString()).join('\n');
 }
 
 export function formatObservationLine(item) {
@@ -103,7 +171,7 @@ export function formatObservationLine(item) {
   const name = clipText(String(item?.ariaLabel || item?.placeholder || item?.text || item?.name || '').replace(/\s+/g, ' '), 80);
   const parts = [`${ref}${role} "${name}"`];
   const rawValue = item?.value;
-  const isSensitive = item?.flags?.isPassword || item?.flags?.isPayment || item?.type === 'password';
+  const isSensitive = item?.flags?.isPassword || item?.flags?.isPayment || item?.flags?.isIdentity || item?.type === 'password';
   if (rawValue && rawValue !== name) {
     const shown = isSensitive ? maskSensitiveText(String(rawValue)) : clipText(String(rawValue), 80);
     if (shown) parts.push(`value="${shown}"`);
@@ -159,7 +227,7 @@ export function clearAgyRefs(root, seen) {
 
 export function getSnapshotScript() {
   return `(function () {
-  const sensitiveFieldFlags = ${sensitiveFieldFlags.toString()};
+  ${labelHelpersSource()}
   const composePageText = ${composePageText.toString()};
   const frameTextBlock = ${frameTextBlock.toString()};
   const composeFrameTexts = ${composeFrameTexts.toString()};
@@ -169,11 +237,6 @@ export function getSnapshotScript() {
   const FRAME_TEXT_LIMIT = ${FRAME_TEXT_LIMIT};
   const MAX_FRAME_TEXTS = ${MAX_FRAME_TEXTS};
   return (${function inPageSnapshot() {
-    function asText(str) {
-      if (!str || typeof str !== 'string') return '';
-      return str;
-    }
-
     function isLaidOut(el, rect) {
       if (!el || el.nodeType !== 1) return false;
       if (typeof el.checkVisibility === 'function') {
@@ -243,57 +306,6 @@ export function getSnapshotScript() {
       }
     }
 
-    function nodeLabel(node) {
-      if (!node) return '';
-      const raw = typeof node.innerText === 'string' && node.innerText
-        ? node.innerText
-        : (node.textContent || '');
-      return asText(String(raw).replace(/\s+/g, ' ').trim()).slice(0, 80);
-    }
-
-    function labelScope(el) {
-      const root = typeof el.getRootNode === 'function' ? el.getRootNode() : null;
-      if (root && typeof root.getElementById === 'function') return root;
-      return el.ownerDocument || document;
-    }
-
-    function accessibleName(el, ariaLabel) {
-      const labelledBy = asText(el.getAttribute('aria-labelledby') || '').trim();
-      const scope = labelScope(el);
-      if (labelledBy && typeof scope.getElementById === 'function') {
-        const parts = [];
-        const ids = labelledBy.split(/\s+/);
-        for (let i = 0; i < ids.length; i += 1) {
-          let node = null;
-          try { node = scope.getElementById(ids[i]); } catch (e) { node = null; }
-          const text = nodeLabel(node);
-          if (text) parts.push(text);
-        }
-        if (parts.length) return parts.join(' ').slice(0, 80);
-      }
-      const explicit = asText(ariaLabel || '').replace(/\s+/g, ' ').trim();
-      if (explicit) return explicit.slice(0, 80);
-      if (el.labels && el.labels.length) {
-        const parts = [];
-        for (let i = 0; i < el.labels.length; i += 1) {
-          const text = nodeLabel(el.labels[i]);
-          if (text) parts.push(text);
-        }
-        if (parts.length) return parts.join(' ').slice(0, 80);
-      }
-      let wrapping = null;
-      try { wrapping = typeof el.closest === 'function' ? el.closest('label') : null; } catch (e) { wrapping = null; }
-      const wrappingText = nodeLabel(wrapping);
-      if (wrappingText) return wrappingText;
-      const alt = asText(el.getAttribute('alt') || '').replace(/\s+/g, ' ').trim();
-      if (alt) return alt.slice(0, 80);
-      const placeholder = asText(el.getAttribute('placeholder') || '').replace(/\s+/g, ' ').trim();
-      if (placeholder) return placeholder.slice(0, 80);
-      const title = asText(el.getAttribute('title') || el.title || '').replace(/\s+/g, ' ').trim();
-      if (title) return title.slice(0, 80);
-      return '';
-    }
-
     function impliedRole(el, tag, type, role) {
       if (role) return role;
       if (tag === 'textarea') return 'textbox';
@@ -351,8 +363,8 @@ export function getSnapshotScript() {
         text = asText((el.textContent || '').trim().slice(0, 80));
       }
 
-      const { isPassword, isPayment } = sensitiveFieldFlags({ type, autocomplete: el.getAttribute('autocomplete') || '', name, id, placeholder });
-      if ((isPassword || isPayment) && text) {
+      const { isPassword, isPayment, isIdentity } = sensitiveFieldFlags({ type, autocomplete: el.getAttribute('autocomplete') || '', name, id, placeholder, label: ariaLabel });
+      if ((isPassword || isPayment || isIdentity) && text) {
         text = '(filled, ' + text.length + ' chars)';
       }
 
@@ -384,6 +396,7 @@ export function getSnapshotScript() {
         flags: {
           isPassword: Boolean(isPassword),
           isPayment: Boolean(isPayment),
+          isIdentity: Boolean(isIdentity),
         },
         options,
         region: landmarkOf(el),

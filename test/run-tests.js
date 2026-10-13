@@ -17,7 +17,7 @@ import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
-import { maskSensitiveText, getSnapshotScript, composePageText, formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
+import { maskSensitiveText, sensitiveFieldFlags, getSnapshotScript, composePageText, formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
 import { clampInt, sliceRead, textDigest, formatSearchDetail, formatToolsDetail } from '../extension/agent/page-tools.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
 import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from '../extension/agent/agent-loop.js';
@@ -186,6 +186,45 @@ async function testSensitiveDataMasking() {
     }
   }
 
+  const flagNames = (input) => Object.entries(sensitiveFieldFlags(input)).filter(([, on]) => on).map(([key]) => key);
+  const sensitiveFieldCases = [
+    [{ label: 'Card number' }, ['isPayment']],
+    [{ label: 'CVC' }, ['isPayment']],
+    [{ label: 'Security code' }, ['isPayment']],
+    [{ label: '보안코드' }, ['isPayment']],
+    [{ label: 'Expiry date' }, ['isPayment']],
+    [{ label: '계좌번호' }, ['isPayment']],
+    [{ label: 'Account number' }, ['isPayment']],
+    [{ name: 'account_no' }, ['isPayment']],
+    [{ label: 'OTP 인증번호' }, ['isPassword']],
+    [{ label: 'One-time code' }, ['isPassword']],
+    [{ label: '인증 번호' }, ['isPassword']],
+    [{ name: 'otp' }, ['isPassword']],
+    [{ autocomplete: 'one-time-code' }, ['isPassword']],
+    [{ label: 'PIN' }, ['isPassword']],
+    [{ name: 'pwd', type: 'text' }, ['isPassword']],
+    [{ name: 'passwd', type: 'text' }, ['isPassword']],
+    [{ placeholder: 'Password', type: 'text' }, ['isPassword']],
+    [{ label: '주민등록번호' }, ['isIdentity']],
+    [{ name: 'rrn' }, ['isIdentity']],
+    [{ name: 'ssn' }, ['isIdentity']],
+    [{ label: 'Password', name: 'pwd', type: 'password' }, ['isPassword']],
+  ];
+  const ordinaryFieldCases = [
+    [{ name: 'shipping_address' }, []],
+    [{ id: 'classname-input' }, []],
+    [{ id: 'footprint' }, []],
+    [{ label: 'Pinterest handle' }, []],
+    [{ label: 'PIN code' }, []],
+    [{ label: 'Account notification' }, []],
+    [{ label: 'Full name' }, []],
+    [{ type: 'checkbox', label: '카드 정보 저장' }, []],
+    [{ type: 'radio', name: 'pay_password' }, []],
+  ];
+  for (const [input, expected] of [...sensitiveFieldCases, ...ordinaryFieldCases]) {
+    assert.deepStrictEqual(flagNames(input), expected, `Field classification for ${JSON.stringify(input)}`);
+  }
+
   // In-page getSnapshotScript evaluation test (verifies inPageSnapshot has zero ReferenceErrors in isolated tab context)
   const snapshotScript = getSnapshotScript();
   assert.ok(typeof snapshotScript === 'string' && snapshotScript.length > 100);
@@ -251,7 +290,7 @@ async function testSensitiveDataMasking() {
   assert.strictEqual(evalSnapshotResult.interactiveElements.length, 2, 'Must extract both mock interactive elements');
   assert.strictEqual(evalSnapshotResult.interactiveElements[1].flags.isPassword, true, 'Must detect isPassword flag');
   assert.strictEqual(evalSnapshotResult.interactiveElements[1].text, '(filled, 9 chars)', 'Password field value is masked');
-  assert.ok(evalSnapshotResult.interactiveElements.every((el) => Object.keys(el.flags).join() === 'isPassword,isPayment'), 'Only the flags the observation reads are reported');
+  assert.ok(evalSnapshotResult.interactiveElements.every((el) => Object.keys(el.flags).join() === 'isPassword,isPayment,isIdentity'), 'Only the flags the observation reads are reported');
   assert.ok(Array.isArray(evalSnapshotResult.siteTools), 'Snapshot reports site tools, empty when the page registers none');
   assert.strictEqual(evalSnapshotResult.interactiveElements[0].region, '');
 
@@ -3559,6 +3598,40 @@ async function testPageReading() {
   };
   const cardRead = new Function('document', `return ${buildReadTextScript(8)}`)(controlDoc(cardInput));
   assert.strictEqual(cardRead.text, '(filled, 16 chars)', 'card number read is masked');
+  const labelledCvcInput = {
+    tagName: 'INPUT',
+    value: '123',
+    getAttribute(name) {
+      if (name === 'data-agy-ref') return '9';
+      if (name === 'aria-label') return 'CVC';
+      return null;
+    },
+  };
+  const labelledCvcRead = new Function('document', `return ${buildReadTextScript(9)}`)(controlDoc(labelledCvcInput));
+  assert.strictEqual(labelledCvcRead.text, '(filled, 3 chars)', 'read masks a field identified only by aria-label');
+  const captionedCardInput = {
+    tagName: 'INPUT',
+    value: '9981',
+    getAttribute(name) {
+      if (name === 'data-agy-ref') return '10';
+      if (name === 'aria-labelledby') return 'card-caption';
+      return null;
+    },
+  };
+  const captionedCardDoc = { ...controlDoc(captionedCardInput), getElementById: (id) => (id === 'card-caption' ? { textContent: 'Security code', innerText: 'Security code' } : null) };
+  const captionedCardRead = new Function('document', `return ${buildReadTextScript(10)}`)(captionedCardDoc);
+  assert.strictEqual(captionedCardRead.text, '(filled, 4 chars)', 'read masks a field named through aria-labelledby');
+  const nicknameInput = {
+    tagName: 'INPUT',
+    value: 'kim',
+    getAttribute(name) {
+      if (name === 'data-agy-ref') return '11';
+      if (name === 'aria-label') return '닉네임';
+      return null;
+    },
+  };
+  const nicknameRead = new Function('document', `return ${buildReadTextScript(11)}`)(controlDoc(nicknameInput));
+  assert.strictEqual(nicknameRead.text, 'kim', 'read keeps ordinary field values');
   const waitDoc = { body: { textContent: 'Status Ready now' }, querySelector: () => null };
   const wait = new Function('document', 'window', 'location', `return ${buildWaitProbeScript({ text: 'Ready' })}`)(waitDoc, {}, { href: 'https://example.com/item' });
   assert.strictEqual(wait.matched, true);
