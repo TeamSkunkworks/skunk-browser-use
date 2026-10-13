@@ -3,6 +3,7 @@ import { renderMarkdown } from './markdown.js';
 import { buildMetricsTable } from './metrics-table.js';
 import { describeTokenSuffix, formatDuration } from './agent/run-metrics.js';
 import { HISTORY_INDEX_KEY, OUTCOME_LABELS, formatDateTime, searchThreads, summarizeThread } from './run-history.js';
+import { syncBackgroundInert, trapTabFocus } from './drawer-focus.js';
 
 const CLEAR_CONFIRM = '저장된 기록을 모두 삭제할까요? 되돌릴 수 없습니다.';
 const SEARCH_DEBOUNCE_MS = 150;
@@ -38,7 +39,7 @@ export function createHistoryView({
   confirmClear = (message) => globalThis.confirm(message),
   doc = document,
 }) {
-  const { drawer, title, btnBack, btnClear, search, listView, list, detailView } = elements;
+  const { drawer, title, btnBack, btnClear, search, listView, list, detailView, opener } = elements;
   let openThreadId = null;
   let renderSeq = 0;
   let searchTimer = null;
@@ -196,6 +197,7 @@ export function createHistoryView({
 
   async function open() {
     drawer.classList.remove('hidden');
+    syncBackgroundInert(drawer);
     await showList();
     search.focus();
   }
@@ -203,6 +205,8 @@ export function createHistoryView({
   function close() {
     drawer.classList.add('hidden');
     openThreadId = null;
+    syncBackgroundInert(drawer);
+    opener?.focus();
   }
 
   async function back() {
@@ -225,6 +229,7 @@ export function createHistoryView({
   btnClear.onclick = clearAll;
   drawer.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') back();
+    trapTabFocus(drawer, event);
   });
 
   globalThis.chrome?.storage?.onChanged?.addListener((changes, area) => {

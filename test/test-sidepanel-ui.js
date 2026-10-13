@@ -259,6 +259,23 @@ async function isHidden(page, id) {
   return page.evaluate((elementId) => document.getElementById(elementId).classList.contains('hidden'), id);
 }
 
+async function backgroundInert(page) {
+  return page.evaluate(() => Object.fromEntries(
+    ['header', 'main', 'footer'].map((tag) => [tag, document.querySelector(`.app > ${tag}`).inert]),
+  ));
+}
+
+async function focusInside(page, drawerId) {
+  return page.evaluate((id) => document.getElementById(id).contains(document.activeElement), drawerId);
+}
+
+async function assertTabStaysIn(page, drawerId, presses) {
+  for (let i = 1; i <= presses; i += 1) {
+    await page.keyboard.press('Tab');
+    assert.strictEqual(await focusInside(page, drawerId), true, `Tab ${i}번째에 포커스가 ${drawerId} 밖으로 나갔습니다`);
+  }
+}
+
 async function submitGoal(page, goal) {
   await page.fill('#promptInput', goal);
   await page.press('#promptInput', 'Enter');
@@ -302,6 +319,8 @@ try {
       await submitGoal(page, GOAL);
       await waitForText(page, '.turn-answer', '검색 결과를 정리했습니다.');
       await waitForCount(page, '.agent-turn.is-running', 0);
+      await waitForText(page, '.turn-live-status', '완료');
+      await waitForText(page, '.turn-live-result', '검색 결과를 정리했습니다.');
       assert.strictEqual(await page.locator('.user-msg').first().textContent(), GOAL);
       await page.waitForFunction(
         () => document.querySelector('.turn-recording') && !document.querySelector('.turn-recording').classList.contains('hidden'),
@@ -324,6 +343,8 @@ try {
       await submitGoal(page, GOAL);
       await waitForText(page, '.turn-error-title', '상한 도달');
       await waitForText(page, '.turn-status-text', '1단계 · 상한 도달');
+      await waitForText(page, '.turn-live-status', '1단계 · 상한 도달');
+      assert.strictEqual(await page.getAttribute('.turn-error', 'role'), 'status');
       await page.waitForSelector('.btn-continue-turn', { timeout: WAIT_MS });
       assert.strictEqual(await page.textContent('.btn-continue-turn'), '이어서 계속하기');
 
@@ -344,6 +365,8 @@ try {
       await submitGoal(page, GOAL);
       await waitForText(page, '.turn-error-text', 'agy 응답을 받지 못했습니다.');
       await waitForCount(page, '.agent-turn.is-running', 0);
+      assert.strictEqual(await page.getAttribute('.turn-error', 'role'), 'alert');
+      await waitForText(page, '.turn-live-status', '중단됨');
       assert.strictEqual(await page.textContent('.turn-status-text'), '중단됨');
     }),
   );
@@ -355,6 +378,47 @@ try {
       await waitForText(page, '.turn-error-text', '브리지 연결이 끊어졌습니다');
       await page.waitForFunction(() => !document.getElementById('connectionBanner').classList.contains('hidden'), null, { timeout: WAIT_MS });
       assert.strictEqual(await page.isDisabled('#btnSend'), true);
+    }),
+  );
+
+  await run('설정 서랍: 열면 배경이 inert가 되고 Tab·Shift+Tab이 서랍 안에서만 순환하며, 닫으면 배경이 풀리고 설정 버튼으로 돌아간다', () =>
+    openSidepanel({}, async (page) => {
+      await page.click('#btnOpenSettings');
+      assert.deepStrictEqual(await backgroundInert(page), { header: true, main: true, footer: true });
+
+      await page.keyboard.press('Shift+Tab');
+      assert.strictEqual(await focusInside(page, 'settingsDrawer'), true);
+      await assertTabStaysIn(page, 'settingsDrawer', 60);
+
+      await page.click('#settingsTitle');
+      assert.strictEqual(await focusInside(page, 'settingsDrawer'), true, '서랍 안의 빈 영역을 누르면 포커스가 서랍 밖(body)으로 빠집니다');
+      await assertTabStaysIn(page, 'settingsDrawer', 60);
+
+      await page.keyboard.press('Escape');
+      assert.strictEqual(await isHidden(page, 'settingsDrawer'), true);
+      assert.deepStrictEqual(await backgroundInert(page), { header: false, main: false, footer: false });
+      assert.strictEqual(await page.evaluate(() => document.activeElement.id), 'btnOpenSettings');
+    }),
+  );
+
+  await run('기록 서랍: 열면 배경이 inert가 되고 Tab이 서랍 안에서만 순환하며, 닫으면 배경이 풀리고 기록 버튼으로 돌아간다', () =>
+    openSidepanel({}, async (page) => {
+      await page.click('#btnOpenHistory');
+      assert.deepStrictEqual(await backgroundInert(page), { header: true, main: true, footer: true });
+      await page.waitForFunction(() => document.activeElement.id === 'historySearch', null, { timeout: WAIT_MS });
+
+      await page.keyboard.press('Shift+Tab');
+      assert.strictEqual(await focusInside(page, 'historyDrawer'), true);
+      await assertTabStaysIn(page, 'historyDrawer', 20);
+
+      await page.click('#historyTitle');
+      assert.strictEqual(await focusInside(page, 'historyDrawer'), true, '서랍 안의 빈 영역을 누르면 포커스가 서랍 밖(body)으로 빠집니다');
+      await assertTabStaysIn(page, 'historyDrawer', 20);
+
+      await page.keyboard.press('Escape');
+      assert.strictEqual(await isHidden(page, 'historyDrawer'), true);
+      assert.deepStrictEqual(await backgroundInert(page), { header: false, main: false, footer: false });
+      assert.strictEqual(await page.evaluate(() => document.activeElement.id), 'btnOpenHistory');
     }),
   );
 
