@@ -2,6 +2,8 @@ import { clipText } from './page-tools.js';
 
 export const PAGE_TEXT_LIMIT = 4000;
 export const LIVE_TEXT_LIMIT = 1000;
+export const FRAME_TEXT_LIMIT = 1000;
+export const MAX_FRAME_TEXTS = 8;
 
 export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } = {}) {
   const liveQuery = '[role="alert"], [role="status"], [role="alertdialog"], [role="dialog"], [aria-live]:not([aria-live="off"]), dialog[open]';
@@ -53,6 +55,33 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
   const mainLines = unseen(main);
   const bodyLines = unseen(doc.body);
   return live.concat(mainLines, bodyLines).join('\n').slice(0, limit);
+}
+
+export function frameTextBlock(url, text) {
+  const label = String(url || '').split(/[?#]/)[0].slice(0, 180) || 'frame';
+  return `[frame ${label}]\n${text}`;
+}
+
+export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity, max = Infinity } = {}) {
+  const blocks = [];
+  function visit(root) {
+    let frames = [];
+    try { frames = Array.from(root.querySelectorAll('iframe')); } catch (e) {}
+    for (const frame of frames) {
+      let inner = null;
+      try { inner = frame.contentDocument; } catch (e) { inner = null; }
+      if (!inner) continue;
+      const box = frame.getBoundingClientRect();
+      if (!(box.width >= 1 && box.height >= 1)) continue;
+      if (blocks.length < max) {
+        const text = composePageText(inner, { limit, liveLimit });
+        if (text) blocks.push(frameTextBlock(inner.URL, text));
+      }
+      visit(inner);
+    }
+  }
+  visit(doc);
+  return blocks;
 }
 
 export function maskSensitiveText(text) {
@@ -132,9 +161,13 @@ export function getSnapshotScript() {
   return `(function () {
   const sensitiveFieldFlags = ${sensitiveFieldFlags.toString()};
   const composePageText = ${composePageText.toString()};
+  const frameTextBlock = ${frameTextBlock.toString()};
+  const composeFrameTexts = ${composeFrameTexts.toString()};
   const clearAgyRefs = ${clearAgyRefs.toString()};
   const PAGE_TEXT_LIMIT = ${PAGE_TEXT_LIMIT};
   const LIVE_TEXT_LIMIT = ${LIVE_TEXT_LIMIT};
+  const FRAME_TEXT_LIMIT = ${FRAME_TEXT_LIMIT};
+  const MAX_FRAME_TEXTS = ${MAX_FRAME_TEXTS};
   return (${function inPageSnapshot() {
     function asText(str) {
       if (!str || typeof str !== 'string') return '';
@@ -505,7 +538,10 @@ export function getSnapshotScript() {
       });
     }
 
-    const visibleText = asText(composePageText(document, { limit: PAGE_TEXT_LIMIT, liveLimit: LIVE_TEXT_LIMIT }));
+    const visibleText = asText([
+      composePageText(document, { limit: PAGE_TEXT_LIMIT, liveLimit: LIVE_TEXT_LIMIT }),
+      ...composeFrameTexts(document, { limit: FRAME_TEXT_LIMIT, liveLimit: FRAME_TEXT_LIMIT, max: MAX_FRAME_TEXTS }),
+    ].filter(Boolean).join('\n'));
 
     const belowCount = interactiveList.filter((item) => item.inViewport === false).length;
     const notes = [];

@@ -1,7 +1,7 @@
-import { clearAgyRefs, composePageText, getSnapshotScript } from './dom-snapshot.js';
+import { clearAgyRefs, composePageText, FRAME_TEXT_LIMIT, frameTextBlock, getSnapshotScript } from './dom-snapshot.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from './ignore-error.js';
 import { PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
-import { ACTION_RESULT_CAP, capTextOnce, clampInt, formatSearchDetail, formatToolsDetail, pageTextCapInline, sliceRead } from './page-tools.js';
+import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, formatSearchDetail, formatToolsDetail, pageTextCapInline, sliceRead } from './page-tools.js';
 
 export { PAGE_FINGERPRINT_SCRIPT };
 
@@ -46,6 +46,7 @@ const SETTLE_STALE_REQUEST_MS = 1000;
 const SETTLE_REPEAT_LIMIT = 3;
 const SETTLE_POLL_MS = 40;
 const REF_CLEANUP_TIMEOUT_MS = 1000;
+const MAX_CHILD_FRAMES = 8;
 
 const NAMED_KEYS = {
   enter: { key: 'Enter', code: 'Enter', vk: 13, text: '\r' },
@@ -463,6 +464,10 @@ export function shouldReadChildFrame(frameUrl, pageUrl, blockedHints) {
   const crossOrigin = ignoreError(() => new URL(frameUrl).origin !== new URL(pageUrl).origin, true);
   if (crossOrigin) return true;
   return frameListed(frameUrl, pageUrl, blockedHints);
+}
+
+function readableFrameUrl(frameUrl) {
+  return Boolean(frameUrl) && frameUrl !== 'about:blank';
 }
 
 export function redactNetUrl(url) {
@@ -1506,8 +1511,7 @@ export class CdpController {
     }
   }
 
-  async collectChildFrames(target, snapshot) {
-    const MAX_FRAMES = 8;
+  async eachChildFrame(target, { filter }, visit) {
     let tree = null;
     try {
       tree = await this.sendCommand(target, 'Page.getFrameTree', {});
@@ -1517,22 +1521,19 @@ export class CdpController {
     const frames = flattenFrameTree(tree?.frameTree).slice(1);
     const unread = [];
     const seenUrls = new Set();
-    let readCount = 0;
+    let visited = 0;
+    let stopped = false;
 
-    const readOne = async (evalTarget, contextId, frameId, sessionId, frameUrl) => {
-      const inner = await this.evaluate(evalTarget, getSnapshotScript(), { contextId }) || {};
-      const base = (snapshot.interactiveElements || []).reduce((max, el) => Math.max(max, el.ref || 0), 0);
-      await this.shiftFrameRefs(evalTarget, contextId, base);
-      const offset = frameId ? await this.frameOffset(target, frameId) : { x: 0, y: 0 };
-      this.absorbFrameElements(snapshot, inner, offset, { base, frameId, sessionId });
-      if (frameUrl) seenUrls.add(this.frameUrlKey(frameUrl));
-      readCount += 1;
+    const run = async (scope, meta) => {
+      stopped = Boolean(await visit(scope, meta));
+      visited += 1;
+      if (meta.url) seenUrls.add(this.frameUrlKey(meta.url));
     };
 
     for (const frame of frames) {
-      if (readCount >= MAX_FRAMES) break;
+      if (stopped || visited >= MAX_CHILD_FRAMES) break;
       const frameUrl = frame.url || '';
-      if (!shouldReadChildFrame(frameUrl, snapshot.url, snapshot.crossOriginFrames)) continue;
+      if (!filter(frameUrl)) continue;
       try {
         const world = await this.sendCommand(target, 'Page.createIsolatedWorld', {
           frameId: frame.id,
@@ -1540,7 +1541,7 @@ export class CdpController {
         });
         const contextId = world?.executionContextId;
         if (!contextId) throw new Error('no frame context');
-        await readOne(target, contextId, frame.id, '', frameUrl);
+        await run({ target, contextId }, { frameId: frame.id, sessionId: '', url: frameUrl });
       } catch (_) {
         const child = this.findChildSession(frameUrl);
         if (!child) {
@@ -1549,7 +1550,7 @@ export class CdpController {
         }
         try {
           const childTarget = { tabId: target.tabId, sessionId: child.sessionId };
-          await readOne(childTarget, undefined, frame.id, child.sessionId, frameUrl);
+          await run({ target: childTarget, contextId: undefined }, { frameId: frame.id, sessionId: child.sessionId, url: frameUrl });
         } catch (_) {
           unread.push(frame.url || frame.id || 'frame');
         }
@@ -1558,19 +1559,40 @@ export class CdpController {
 
     if (this.childSessions) {
       for (const child of this.childSessions.values()) {
-        if (readCount >= MAX_FRAMES) break;
-        if (!shouldReadChildFrame(child.url, snapshot.url, snapshot.crossOriginFrames)) continue;
+        if (stopped || visited >= MAX_CHILD_FRAMES) break;
+        if (child.type !== 'iframe' || !filter(child.url)) continue;
         if (seenUrls.has(this.frameUrlKey(child.url))) continue;
         try {
           const childTarget = { tabId: target.tabId, sessionId: child.sessionId };
-          await readOne(childTarget, undefined, '', child.sessionId, child.url);
+          await run({ target: childTarget, contextId: undefined }, { frameId: '', sessionId: child.sessionId, url: child.url });
         } catch (_) {
           unread.push(child.url || 'frame');
         }
       }
     }
 
-    if (readCount === 0) {
+    return { visited, unread };
+  }
+
+  appendFrameText(snapshot, url, text) {
+    const body = clipText(String(text || ''), FRAME_TEXT_LIMIT).trim();
+    if (!body) return;
+    snapshot.visibleText = [snapshot.visibleText, frameTextBlock(url, body)].filter(Boolean).join('\n');
+  }
+
+  async collectChildFrames(target, snapshot) {
+    const { visited, unread } = await this.eachChildFrame(target, {
+      filter: (frameUrl) => shouldReadChildFrame(frameUrl, snapshot.url, snapshot.crossOriginFrames),
+    }, async (scope, meta) => {
+      const inner = await this.evaluate(scope.target, getSnapshotScript(), { contextId: scope.contextId }) || {};
+      const base = (snapshot.interactiveElements || []).reduce((max, el) => Math.max(max, el.ref || 0), 0);
+      await this.shiftFrameRefs(scope.target, scope.contextId, base);
+      const offset = meta.frameId ? await this.frameOffset(target, meta.frameId) : { x: 0, y: 0 };
+      this.absorbFrameElements(snapshot, inner, offset, { base, frameId: meta.frameId, sessionId: meta.sessionId });
+      this.appendFrameText(snapshot, meta.url, inner.visibleText);
+    });
+
+    if (visited === 0) {
       const hinted = snapshot.crossOriginFrames || [];
       for (const hint of hinted) {
         if (!unread.includes(hint)) unread.push(hint);
@@ -1906,7 +1928,18 @@ export class CdpController {
     });
   }
 
-  async readText(tabId, { ref, cursor, maxLength } = {}) {
+  async readFrameTexts(target) {
+    const blocks = [];
+    const { unread } = await this.eachChildFrame(target, { filter: readableFrameUrl }, async (scope, meta) => {
+      const read = await this.evaluate(scope.target, buildReadTextScript(), { contextId: scope.contextId });
+      const body = String(read?.text || '').trim();
+      if (body) blocks.push(frameTextBlock(meta.url, body));
+    });
+    if (unread.length) blocks.push(`[읽지 못한 프레임: ${unread.map((url) => redactNetUrl(url)).join(', ')}]`);
+    return blocks.join('\n');
+  }
+
+  async readText(tabId, { ref, cursor, maxLength, frameId, sessionId } = {}) {
     return this.withSession(tabId, async (target) => {
       let expression;
       try {
@@ -1914,9 +1947,22 @@ export class CdpController {
       } catch (_) {
         return { ok: false, reason: 'bad_ref' };
       }
-      const raw = await this.evaluate(target, expression);
+      let scoped = { target, contextId: undefined };
+      if (ref && (frameId || sessionId)) {
+        try {
+          scoped = await this.scopeFor(target, { sessionId, frameId });
+        } catch (err) {
+          if (err?.isDialogOpened) throw err;
+          return { ok: false, reason: 'not_found' };
+        }
+      }
+      const raw = await this.evaluate(scoped.target, expression, { contextId: scoped.contextId });
       if (!raw?.ok) return { ok: false, reason: raw?.reason || 'not_found' };
-      const sliced = sliceRead(raw.text, { cursor, maxLength });
+      let text = String(raw.text ?? '');
+      if (!ref) {
+        text = [text, await this.readFrameTexts(target)].filter(Boolean).join('\n');
+      }
+      const sliced = sliceRead(text, { cursor, maxLength });
       if (sliced.invalid) return { ok: false, reason: 'invalid_cursor' };
       if (sliced.stale) {
         return { ok: true, detail: 'stale: the page changed the text already read. Call read again with no cursor.' };
@@ -2005,9 +2051,24 @@ export class CdpController {
     });
   }
 
+  async findInChildFrames(target, script) {
+    let found = null;
+    await this.eachChildFrame(target, { filter: readableFrameUrl }, async (scope) => {
+      const result = await this.evaluate(scope.target, script, { contextId: scope.contextId });
+      if (!result?.ok) return false;
+      found = result;
+      return true;
+    });
+    return found;
+  }
+
   async find(tabId, { query }) {
     return this.withSession(tabId, async (target) => {
-      const result = await this.evaluate(target, buildFindScript(query));
+      const script = buildFindScript(query);
+      let result = await this.evaluate(target, script);
+      if (!result?.ok && result?.reason !== 'empty') {
+        result = await this.findInChildFrames(target, script) || result;
+      }
       if (!result?.ok) return { ok: false, reason: result?.reason || 'not_found' };
       const detail = result.ref ? `found ref ${result.ref} "${result.text || ''}"` : `found "${result.text || ''}"`;
       return { ok: true, detail, ref: result.ref };

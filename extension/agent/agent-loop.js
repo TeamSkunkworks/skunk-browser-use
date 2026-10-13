@@ -1072,6 +1072,7 @@ export class AgentLoop {
           ref: action.ref,
           cursor: action.cursor || '',
           maxLength: action.maxLength,
+          ...frame,
         });
 
       case 'wait':

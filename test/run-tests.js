@@ -3879,6 +3879,49 @@ async function testObservationGaps() {
   await cdp.collectChildFrames({ tabId: 12 }, frameSnap);
   assert.ok(frameSnap.interactiveElements.some((el) => el.frameId === 'sand'));
   await cdp.endSession();
+
+  globalThis.chrome.debugger = {
+    attach: async () => {},
+    detach: async () => {},
+    sendCommand: (target, method, params, cb) => {
+      if (method === 'Page.getFrameTree') {
+        cb({
+          frameTree: {
+            frame: { id: 'root', url: 'https://example.com/app' },
+            childFrames: [{ frame: { id: 'frame-a', url: 'https://frames.example/viewer?token=secret' } }],
+          },
+        });
+        return;
+      }
+      if (method === 'Page.createIsolatedWorld') {
+        cb({ executionContextId: params.frameId === 'frame-a' ? 77 : 0 });
+        return;
+      }
+      if (method === 'Runtime.evaluate') {
+        const inFrame = params.contextId === 77;
+        if (String(params.expression || '').includes('needle')) {
+          cb({ result: { value: inFrame ? { ok: true, ref: 7, text: '결제하기' } : { ok: false, reason: 'not_found' } } });
+          return;
+        }
+        cb({ result: { value: { ok: true, text: inFrame ? '프레임 본문' : '메인 본문', source: 'page' } } });
+        return;
+      }
+      cb({});
+    },
+    onEvent: { addListener() {}, removeListener() {} },
+  };
+  const frameReader = new CdpController();
+  const pageRead = await frameReader.readText(12, {});
+  assert.strictEqual(pageRead.ok, true);
+  assert.ok(pageRead.detail.includes('메인 본문\n[frame https://frames.example/viewer]\n프레임 본문'), pageRead.detail);
+  assert.ok(!pageRead.detail.includes('token=secret'), '프레임 URL의 질의 문자열이 read에 노출됨');
+  const refRead = await frameReader.readText(12, { ref: 3, frameId: 'frame-a' });
+  assert.ok(refRead.detail.endsWith('프레임 본문'), refRead.detail);
+  assert.ok(!refRead.detail.includes('메인 본문'), refRead.detail);
+  const frameFind = await frameReader.find(12, { query: '결제' });
+  assert.deepStrictEqual({ ok: frameFind.ok, ref: frameFind.ref }, { ok: true, ref: 7 });
+  console.log('✓ read and find reach frame text and refs through the frame context.');
+
   console.log('✓ Visible overflow, shadow refs, settle, and nested frames verified.');
 }
 
