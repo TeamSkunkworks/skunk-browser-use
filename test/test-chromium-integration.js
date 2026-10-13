@@ -71,6 +71,7 @@ document.getElementById('b').onclick=()=>setTimeout(()=>{const p=document.create
 <main><p id="total">Total: $12.00</p></main>
 <button id="pay" type="button" style="position:fixed;top:8px;left:8px">결제</button>
 </body></html>`,
+  '/many-rows': `<html><body style="margin:0"><ul>${Array.from({ length: 160 }, (_, i) => `<li style="height:11px;font-size:9px;line-height:11px"><a href="#r${i}">상품 ${i}</a> <button type="button" style="margin:0;padding:0;border:0;height:11px;line-height:11px;font-size:9px" onclick="document.body.dataset.picked='${i}'">담기 ${i}번</button></li>`).join('')}</ul></body></html>`,
   '/download': `<html><body><a id="dl" href="/report.csv" download>보고서 받기</a></body></html>`,
   '/outside-main': `<html><body>
 <main><h1>로그인</h1><form><label>이메일 <input type="email"></label><label>비밀번호 <input type="password"></label><button type="submit">로그인</button></form></main>
@@ -722,6 +723,51 @@ try {
         assert.equal(result.ok, true, `find 실패: ${query}`);
         assert.match(result.detail, new RegExp(`^found (?:ref \\d+ )?"${text}"$`), `find가 텍스트 요소를 반환하지 않음: ${query}`);
       }
+    }),
+  );
+
+  await run('화면 안 요소가 80개를 넘어 관찰에서 잘린 버튼도 find가 ref를 주어 누를 수 있다', () =>
+    withController('/many-rows', async ({ page, ctl }) => {
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const shown = snapshot.interactiveElements.filter((el) => el.inViewport);
+      assert.equal(shown.length, 80, `화면 안 요소가 80개로 잘리지 않음: ${shown.length}`);
+      assert.match(snapshot.overflowNote, /visible interactive elements were omitted/, snapshot.overflowNote);
+
+      const listedTexts = new Set(snapshot.interactiveElements.map((el) => el.text));
+      const visibleButtons = await page.$$eval('button', (buttons) => buttons
+        .filter((button) => {
+          const box = button.getBoundingClientRect();
+          return box.top >= 0 && box.bottom <= innerHeight;
+        })
+        .map((button) => button.textContent.trim()));
+      const missing = visibleButtons.find((text) => !listedTexts.has(text));
+      assert.ok(missing, `관찰에서 잘린 화면 안 버튼이 없음:\n${snapshot.overflowNote}`);
+
+      const found = await ctl.find(TAB_ID, { query: missing });
+      assert.equal(found.ok, true, `find 실패: ${missing}`);
+      assert.ok(found.ref, `find가 ref를 주지 않음: ${missing}`);
+      const clicked = await ctl.click(TAB_ID, { ref: found.ref });
+      assert.equal(clicked.ok, true, JSON.stringify(clicked));
+      assert.equal(await page.evaluate(() => document.body.dataset.picked), missing.match(/\d+/)[0]);
+    }),
+  );
+
+  await run('맨 아래까지 내린 뒤 위쪽 요소는 (above)로 세고, 맨 마지막 버튼도 find로 누른다', () =>
+    withController('/many-rows', async ({ page, ctl }) => {
+      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const rows = formatObservationLines(snapshot.interactiveElements);
+      assert.match(snapshot.overflowNote, /\d+ interactive elements are above the fold\. Scroll up to reach them\./, snapshot.overflowNote);
+      assert.ok(!snapshot.overflowNote.includes('below the fold'), `맨 아래인데 아래 요소가 있다고 안내함:\n${snapshot.overflowNote}`);
+      assert.ok(rows.includes('(above)'), rows.slice(0, 300));
+      assert.ok(!rows.includes('(below)'), rows.slice(0, 300));
+
+      const found = await ctl.find(TAB_ID, { query: '담기 159번' });
+      assert.equal(found.ok, true, 'find가 맨 마지막 버튼을 찾지 못함');
+      assert.ok(found.ref, 'find가 맨 마지막 버튼에 ref를 주지 않음');
+      const clicked = await ctl.click(TAB_ID, { ref: found.ref });
+      assert.equal(clicked.ok, true, JSON.stringify(clicked));
+      assert.equal(await page.evaluate(() => document.body.dataset.picked), '159');
     }),
   );
 

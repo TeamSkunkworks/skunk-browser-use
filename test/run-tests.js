@@ -1628,7 +1628,7 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
   assert.ok(perceptionPrompt.includes('[1] button "Go"'), 'Observation must include the interactive elements');
   assert.strictEqual(perceptionPrompt.split('[1] button "Go"').length, 2, 'An element appears once in the observation');
   assert.ok(perceptionPrompt.includes('TAILMARKER'), 'Visible text must keep more than the first 1500 characters');
-  assert.ok(perceptionPrompt.includes('(below-fold)'), 'Below-fold elements must be labeled');
+  assert.ok(perceptionPrompt.includes('(below)'), 'Below-fold elements must be labeled');
   assert.ok(perceptionPrompt.includes('직접 클릭함'), 'The latest user note is included');
   assert.ok(perceptionPrompt.includes('UNIQUE_OLD_PAGE'), 'Recent step history is included');
   const boundedHistoryPrompt = buildObservation({
@@ -4014,6 +4014,9 @@ function findElement(tag, attrs = {}, extra = {}) {
     getAttribute(name) {
       return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null;
     },
+    setAttribute(name, value) {
+      this.attrs[name] = String(value);
+    },
     scrollIntoView() {
       this.scrolled = true;
     },
@@ -4061,7 +4064,7 @@ function collectFindTextNodes(root, out) {
   return out;
 }
 
-function runFindScript(query, children) {
+function runFindScript(query, children, floor = 0) {
   const document = {
     children,
     querySelectorAll: (selector) => queryFindAll({ children }, selector),
@@ -4071,7 +4074,7 @@ function runFindScript(query, children) {
       return { nextNode: () => nodes[index++] || null };
     },
   };
-  return new Function('document', `return ${buildFindScript(query)}`)(document);
+  return new Function('document', `return ${buildFindScript(query, floor)}`)(document);
 }
 
 function testFormatObservationLine() {
@@ -4125,7 +4128,9 @@ function testFormatObservationLine() {
   assert.strictEqual(formatObservationLine({ role: 'combobox', text: 'Number', options: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] }), 'combobox "Number" options=1|2|3|4|5|6|7|8');
   assert.strictEqual(formatObservationLine({ role: 'combobox', text: 'Empty', options: [] }), 'combobox "Empty"');
 
-  assert.strictEqual(formatObservationLine({ role: 'button', text: 'Footer', inViewport: false }), 'button "Footer" (below-fold)');
+  assert.strictEqual(formatObservationLine({ role: 'button', text: 'Footer', inViewport: false }), 'button "Footer" (below)');
+  assert.strictEqual(formatObservationLine({ role: 'button', text: 'Back', inViewport: false, direction: 'above' }), 'button "Back" (above)');
+  assert.strictEqual(formatObservationLine({ role: 'button', text: 'Next', inViewport: false, direction: 'right' }), 'button "Next" (right)');
   assert.strictEqual(formatObservationLine({ role: 'button', text: 'Header', inViewport: true }), 'button "Header"');
   assert.strictEqual(formatObservationLine({ ref: 7, role: 'button', type: 'file', text: 'Choose file' }), '[7] button "Choose file" file-input');
   assert.strictEqual(formatObservationLine({ ref: 8, role: 'button', type: 'button', text: 'Go' }), '[8] button "Go"');
@@ -4144,7 +4149,7 @@ function testFormatObservationLine() {
   };
   assert.strictEqual(
     formatObservationLine(fullItem),
-    '[42] combobox "Country" value="KR" focused region=main "Checkout" options=US|KR|JP (below-fold)'
+    '[42] combobox "Country" value="KR" focused region=main "Checkout" options=US|KR|JP (below)'
   );
 
   console.log('✓ formatObservationLine handles all field combinations, fallbacks, and formatting rules.');
@@ -4180,7 +4185,7 @@ function testFormatObservationLinesGroupsRegions() {
     '[main]',
     '[8] button "Top"',
     '[nav "Main menu"]',
-    '[6] link "Terms" (below-fold)',
+    '[6] link "Terms" (below)',
   ].join('\n'));
   assert.strictEqual(items[5].ref, 6, 'Sorting must not reorder the caller array');
   assert.strictEqual(items[1].region, 'nav "Main menu"', 'Grouping must not clear the caller item region');
@@ -4235,7 +4240,8 @@ function testFindPrefersInnerRef() {
   const bare = findElement('p', {}, { innerText: 'price' });
   const bareParent = findElement('div', { role: 'group' }, { innerText: 'price', children: [bare] });
   const noRef = runFindScript('price', [bareParent]);
-  assert.strictEqual(noRef.ref, null);
+  assert.strictEqual(noRef.ref, 1, 'a match without a ref gets a fresh ref');
+  assert.strictEqual(bare.getAttribute('data-agy-ref'), '1');
   assert.strictEqual(bare.scrolled, true, 'without refs, the innermost text match is scrolled');
   assert.strictEqual(bareParent.scrolled, false);
 
@@ -4265,7 +4271,8 @@ function testFindMatchesTextNodesInAnyElement() {
 
   const price = runFindScript('가격', [main]);
   assert.strictEqual(price.ok, true);
-  assert.strictEqual(price.ref, null, 'text without a ref ancestor resolves to the innermost element');
+  assert.strictEqual(price.ref, 2, 'text without a ref ancestor resolves to the innermost element and gets the next free ref');
+  assert.strictEqual(span.getAttribute('data-agy-ref'), '2');
   assert.strictEqual(price.text, '가격 0원');
   assert.strictEqual(span.scrolled, true);
   assert.strictEqual(row.scrolled, false);
@@ -4308,6 +4315,74 @@ function testFindMatchesTextNodesInAnyElement() {
   assert.strictEqual(host.scrolled, true, 'text inside a shadow root is searched');
   assert.strictEqual(shadowSpan.scrolled, false);
   console.log('✓ find matches visible text nodes and resolves to the closest ref ancestor.');
+}
+
+function testFindAssignsRefToUnreferencedMatch() {
+  console.log('\n[TEST 11c] find gives a match without a ref a fresh ref above every existing ref...');
+  const listed = findElement('button', { 'data-agy-ref': '5' }, { innerText: '담기 1번' });
+  const hidden = findElement('button', {}, { innerText: '담기 159번' });
+  const main = findElement('main', {}, { children: [listed, hidden] });
+  assert.deepStrictEqual(runFindScript('담기 159번', [main]), { ok: true, ref: 6, text: '담기 159번' });
+  assert.strictEqual(hidden.getAttribute('data-agy-ref'), '6');
+  assert.strictEqual(hidden.scrolled, true);
+  assert.strictEqual(runFindScript('담기 159번', [main]).ref, 6, 'a ref given by an earlier find is reused');
+
+  const fresh = findElement('button', {}, { innerText: '담기 7번' });
+  const floored = runFindScript('담기 7번', [fresh], 40);
+  assert.strictEqual(floored.ref, 41, 'the caller floor keeps the new ref above refs in other frames');
+  assert.strictEqual(fresh.getAttribute('data-agy-ref'), '41');
+  console.log('✓ find assigns a fresh ref to a match without one and reuses existing refs.');
+}
+
+function testSnapshotFoldDirections() {
+  console.log('\n[TEST 10b] off-screen controls are labelled by direction and counted in full...');
+  const rectAt = (x, y) => ({ x, y, width: 40, height: 16, top: y, left: x, bottom: y + 16, right: x + 40 });
+  const control = (text, rect) => ({
+    nodeType: 1,
+    tagName: 'BUTTON',
+    id: '',
+    value: '',
+    textContent: text,
+    title: '',
+    hasAttribute: () => false,
+    getAttribute: () => null,
+    getBoundingClientRect: () => rect,
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+  });
+  const above = Array.from({ length: 22 }, (_, index) => control(`위 ${index}`, rectAt(10, -40 - index * 20)));
+  const below = [control('아래 1', rectAt(10, 900)), control('아래 2', rectAt(10, 950))];
+  const right = [control('오른쪽', rectAt(1400, 100))];
+  const items = [...above, ...below, ...right, control('가운데', rectAt(10, 300))];
+  const doc = {
+    title: 'Fold',
+    body: { textContent: 'fold' },
+    querySelector: () => null,
+    querySelectorAll: (sel) => {
+      const query = String(sel);
+      if (query.includes('data-agy-ref') || query.includes('iframe')) return [];
+      return items;
+    },
+  };
+  const win = {
+    location: { href: 'https://example.com/fold', pathname: '/fold', search: '' },
+    innerHeight: 800,
+    innerWidth: 1280,
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+  };
+  const snap = new Function('window', 'document', `return ${getSnapshotScript()}`)(win, doc);
+  assert.ok(snap.overflowNote.includes('22 interactive elements are above the fold. Scroll up to reach them.'), snap.overflowNote);
+  assert.ok(snap.overflowNote.includes('2 interactive elements are below the fold. Scroll down to reach them.'), snap.overflowNote);
+  assert.ok(snap.overflowNote.includes('1 interactive elements are right of the viewport. Scroll right to reach them.'), snap.overflowNote);
+  const lines = formatObservationLines(snap.interactiveElements);
+  assert.ok(lines.includes('button "위 0" (above)'), lines);
+  assert.ok(lines.includes('button "아래 1" (below)'), lines);
+  assert.ok(lines.includes('button "오른쪽" (right)'), lines);
+  assert.ok(!lines.includes('"위 21"'), 'only the 20 controls nearest the viewport are listed');
+  assert.ok(!lines.includes('below-fold'), lines);
+  console.log('✓ off-screen controls are labelled by direction and the note counts every one of them.');
 }
 
 async function testNestedRefCleanup() {
@@ -10839,8 +10914,10 @@ async function runAll() {
   testGifEncodeTimeCeiling();
   testFindPrefersInnerRef();
   testFindMatchesTextNodesInAnyElement();
+  testFindAssignsRefToUnreferencedMatch();
   testFormatObservationLine();
   testFormatObservationLinesGroupsRegions();
+  testSnapshotFoldDirections();
   testFormatSearchDetail();
   await testReplyDoesNotHang();
   await testOverlappingConnectSettles();
