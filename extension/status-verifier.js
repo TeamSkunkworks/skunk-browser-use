@@ -1,3 +1,9 @@
+const CHECK_FAILURE_STATES = {
+  timeout: 'checkTimeout',
+  exited: 'checkFailed',
+  noModels: 'checkFailed',
+};
+
 export function createStatusVerifier({
   bridgeClient,
   onStateChange,
@@ -22,6 +28,9 @@ export function createStatusVerifier({
       if (!status?.installed) {
         onBadgeChange?.('미설치', 'offline');
         onStateChange?.('notInstalled');
+      } else if (!status?.loggedIn && CHECK_FAILURE_STATES[status.reason]) {
+        onBadgeChange?.('확인 실패', 'warning');
+        onStateChange?.(CHECK_FAILURE_STATES[status.reason]);
       } else if (!status?.loggedIn) {
         onBadgeChange?.('미로그인', 'warning');
         onStateChange?.('notLoggedIn');

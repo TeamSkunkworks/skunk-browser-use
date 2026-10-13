@@ -143,7 +143,9 @@ export function spawnAgy(agyPath, args, options = {}) {
 }
 
 const TASKKILL_TIMEOUT_MS = 5000;
-const AGY_STATUS_TIMEOUT_MS = 7000;
+const AGY_STATUS_TIMEOUT_MS = 15000;
+const AGY_STATUS_DETAIL_LENGTH = 200;
+const LOGIN_HINT_PATTERN = /sign in|not logged in|agy login|로그인/i;
 
 function isValidPid(pid) {
   return Number.isInteger(pid) && pid > 0;
@@ -289,6 +291,21 @@ export async function getAgyStatus({ force = false, now = Date.now } = {}) {
   return pending;
 }
 
+function firstOutputLine(...texts) {
+  for (const text of texts) {
+    const line = stripAnsi(text)
+      .split('\n')
+      .map((item) => item.trim())
+      .find((item) => item && !item.startsWith('Fetching'));
+    if (line) return clipText(line, AGY_STATUS_DETAIL_LENGTH);
+  }
+  return '';
+}
+
+function failedAgyStatus({ installed, reason, error }) {
+  return { installed, loggedIn: false, error, reason, availableModels: [] };
+}
+
 export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS } = {}) {
   const agyPath = findAgyPath();
 
@@ -296,62 +313,81 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS } = {})
     let output = '';
     let errorOutput = '';
     let child;
+    let timer;
+    let settled = false;
+
+    const settle = (status) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(status);
+    };
 
     try {
       child = spawnAgy(agyPath, ['models']);
     } catch (err) {
-      return resolve({
+      return settle(failedAgyStatus({
         installed: false,
-        loggedIn: false,
+        reason: 'notInstalled',
         error: 'agy CLI가 설치되어 있지 않습니다: ' + err.message,
-      });
+      }));
     }
 
-    const timer = setTimeout(() => {
+    timer = setTimeout(() => {
       try { child.stdin?.end(); } catch (err) { console.error('Failed to end child stdin:', err); }
       try { killProcessTree(child); } catch (err) { console.error('Failed to kill child process:', err); }
-      resolve({
+      settle(failedAgyStatus({
         installed: true,
-        loggedIn: false,
-        error: 'agy 상태 확인 시간 초과 (로그인 상태를 확인하세요)',
-      });
+        reason: 'timeout',
+        error: 'agy 상태 확인 시간 초과 (응답이 없어 로그인 여부를 알 수 없습니다)',
+      }));
     }, timeoutMs);
 
     child.stdout.on('data', (d) => { output += d.toString(); });
     child.stderr.on('data', (d) => { errorOutput += d.toString(); });
 
     child.on('error', (err) => {
-      clearTimeout(timer);
-      resolve({
+      settle(failedAgyStatus({
         installed: false,
-        loggedIn: false,
+        reason: 'notInstalled',
         error: 'agy CLI를 실행할 수 없습니다: ' + err.message,
-      });
+      }));
     });
 
     child.on('close', (code) => {
-      clearTimeout(timer);
+      if (settled) return;
       const models = code === 0 ? parseAvailableModels(output) : [];
       if (models.length > 0) {
         cachedAvailableModels = models;
-        resolve({
+        return settle({
           installed: true,
           loggedIn: true,
           error: null,
           details: 'agy 정상 연결됨',
           availableModels: models,
         });
-      } else {
-        cachedAvailableModels = [];
-        const fullErr = (errorOutput + ' ' + output).trim();
-        const fallbackReason = code === 0 ? '사용 가능한 모델 목록이 없습니다' : 'Exit code ' + code;
-        resolve({
-          installed: true,
-          loggedIn: false,
-          error: 'agy CLI에 로그인되어 있지 않습니다: ' + (fullErr || fallbackReason),
-          availableModels: [],
-        });
       }
+      const summary = firstOutputLine(errorOutput, output) || '출력이 없습니다';
+      if (LOGIN_HINT_PATTERN.test(`${errorOutput}\n${output}`)) {
+        cachedAvailableModels = [];
+        return settle(failedAgyStatus({
+          installed: true,
+          reason: 'notLoggedIn',
+          error: 'agy CLI에 로그인되어 있지 않습니다: ' + summary,
+        }));
+      }
+      if (code === 0) {
+        return settle(failedAgyStatus({
+          installed: true,
+          reason: 'noModels',
+          error: 'agy가 사용 가능한 모델 목록을 돌려주지 않았습니다: ' + summary,
+        }));
+      }
+      settle(failedAgyStatus({
+        installed: true,
+        reason: 'exited',
+        error: `agy CLI가 비정상 종료했습니다 (종료 코드 ${code ?? '없음'}): ${summary}`,
+      }));
     });
   });
 }

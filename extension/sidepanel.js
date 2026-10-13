@@ -262,6 +262,26 @@ const CONNECTION_STATES = {
       retry: '다시 확인',
     },
   },
+  checkTimeout: {
+    dot: 'warning',
+    title: 'agy 상태 확인 실패 (시간 초과)',
+    banner: {
+      icon: 'alert',
+      title: 'agy 상태 확인이 시간 안에 끝나지 않았어요',
+      text: ['로그인 문제가 아닐 수 있어요. 이 PC의 디스크나 네트워크가 느린지 확인한 뒤 다시 확인하세요.'],
+      retry: '다시 확인',
+    },
+  },
+  checkFailed: {
+    dot: 'warning',
+    title: 'agy 상태 확인 실패',
+    banner: {
+      icon: 'alert',
+      title: 'agy CLI가 상태 확인에 실패했어요',
+      text: ['브리지 터미널의 로그를 확인한 뒤 다시 확인하세요.'],
+      retry: '다시 확인',
+    },
+  },
   error: {
     dot: 'offline',
     title: 'agy 상태 오류',
@@ -625,7 +645,7 @@ async function validateSubmitPrerequisites(goal, options) {
       }
     } else if (evaluation.reason === 'agy_not_ready') {
       if (!options?.silentRefusal) {
-        showSubmitRefusal(goal, 'agy CLI가 없거나 로그인되어 있지 않아 작업을 시작할 수 없습니다.', {
+        showSubmitRefusal(goal, 'agy CLI가 준비되지 않아 작업을 시작할 수 없습니다. 상태 배너를 확인하세요.', {
           badge: '시작 안 됨',
           title: '시작할 수 없음',
         });

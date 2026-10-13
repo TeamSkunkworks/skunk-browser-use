@@ -1038,9 +1038,11 @@ async function testAgyLoginRequiresModelList() {
     "const fs = require('fs');",
     "const path = require('path');",
     "const spec = JSON.parse(fs.readFileSync(path.join(__dirname, 'spec.json'), 'utf8'));",
-    'if (spec.stdout) process.stdout.write(spec.stdout);',
-    'if (spec.stderr) process.stderr.write(spec.stderr);',
-    'process.exit(spec.code ?? 0);',
+    'setTimeout(() => {',
+    '  if (spec.stdout) process.stdout.write(spec.stdout);',
+    '  if (spec.stderr) process.stderr.write(spec.stderr);',
+    '  process.exit(spec.code ?? 0);',
+    '}, spec.delayMs ?? 0);',
     '',
   ].join('\n');
   fs.writeFileSync(scriptPath, fakeSource);
@@ -1063,6 +1065,7 @@ async function testAgyLoginRequiresModelList() {
     const signedOut = await runSpec({ stdout: '', stderr: notLoggedInStderr, code: 1 });
     assert.strictEqual(signedOut.installed, true);
     assert.strictEqual(signedOut.loggedIn, false);
+    assert.strictEqual(signedOut.reason, 'notLoggedIn');
     assert.deepStrictEqual(signedOut.availableModels, []);
     assert.match(signedOut.error, /Please sign in to view available models/);
 
@@ -1072,6 +1075,7 @@ async function testAgyLoginRequiresModelList() {
       code: 0,
     });
     assert.strictEqual(looseExitZero.loggedIn, false);
+    assert.strictEqual(looseExitZero.reason, 'notLoggedIn');
     assert.deepStrictEqual(looseExitZero.availableModels, []);
     assert.match(looseExitZero.error, /not logged in/);
 
@@ -1081,6 +1085,7 @@ async function testAgyLoginRequiresModelList() {
       code: 0,
     });
     assert.strictEqual(keywordOnly.loggedIn, false);
+    assert.strictEqual(keywordOnly.reason, 'noModels');
     assert.deepStrictEqual(keywordOnly.availableModels, []);
 
     const states = [];
@@ -1094,6 +1099,24 @@ async function testAgyLoginRequiresModelList() {
     assert.strictEqual(verified.loggedIn, false);
     assert.deepStrictEqual(states, ['notLoggedIn']);
     assert.deepStrictEqual(badges, ['미로그인']);
+
+    const checkFailures = [
+      { reason: 'timeout', state: 'checkTimeout' },
+      { reason: 'exited', state: 'checkFailed' },
+      { reason: 'noModels', state: 'checkFailed' },
+    ];
+    for (const { reason, state } of checkFailures) {
+      const failedStates = [];
+      const failedBadges = [];
+      const failedVerifier = createStatusVerifier({
+        bridgeClient: { checkAgyStatus: async () => ({ installed: true, loggedIn: false, reason, error: 'x', availableModels: [] }) },
+        onStateChange: (value) => failedStates.push(value),
+        onBadgeChange: (text) => failedBadges.push(text),
+      });
+      await failedVerifier.verify();
+      assert.deepStrictEqual(failedStates, [state], `reason ${reason} must not be shown as a login problem`);
+      assert.deepStrictEqual(failedBadges, ['확인 실패']);
+    }
 
     const loggedInWithoutModels = { installed: true, loggedIn: true, error: null, details: 'agy 정상 연결됨' };
     const unlistedStatuses = [
@@ -1135,6 +1158,22 @@ async function testAgyLoginRequiresModelList() {
       code: 0,
     });
     assert.deepStrictEqual(cachedAvailableModels, ['gemini-3.8-flash-low']);
+
+    fs.writeFileSync(specPath, JSON.stringify({ stdout: '', stderr: 'Error: network error\n', code: 1 }));
+    const networkFailure = await checkAgyStatus();
+    assert.strictEqual(networkFailure.loggedIn, false);
+    assert.strictEqual(networkFailure.reason, 'exited');
+    assert.match(networkFailure.error, /network error/);
+    assert.doesNotMatch(networkFailure.error, /로그인/);
+    assert.deepStrictEqual(cachedAvailableModels, ['gemini-3.8-flash-low'], 'a failed check keeps the last successful model list');
+
+    fs.writeFileSync(specPath, JSON.stringify({ stdout: 'gemini-3.8-flash-medium Gemini 3.8 Flash (Medium)\n', stderr: '', code: 0, delayMs: 300 }));
+    const timedOut = await checkAgyStatus({ timeoutMs: 100 });
+    assert.strictEqual(timedOut.loggedIn, false);
+    assert.strictEqual(timedOut.reason, 'timeout');
+    assert.match(timedOut.error, /시간 초과/);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    assert.deepStrictEqual(cachedAvailableModels, ['gemini-3.8-flash-low'], 'the late close of a timed-out check must not replace the model list');
 
     fs.writeFileSync(specPath, JSON.stringify({ stdout: '', stderr: notLoggedInStderr, code: 1 }));
     const lostLogin = await checkAgyStatus();

@@ -181,6 +181,17 @@ function dropConnectionOnQuery() {
   return bridgeHandler((ws) => ws.close());
 }
 
+function statusReplyWith(status) {
+  return (ws) => {
+    ws.onMessage((raw) => {
+      const msg = JSON.parse(String(raw));
+      if (msg.type === 'check_status') {
+        ws.send(JSON.stringify({ type: 'status_result', id: msg.id, ...status }));
+      }
+    });
+  };
+}
+
 function recordSnapshotsInto(received) {
   return bridgeHandler((ws, msg) => {
     received.push(msg);
@@ -342,6 +353,24 @@ try {
       await waitForText(page, '.turn-error-title', '시작할 수 없음');
       await waitForText(page, '.turn-error-text', '브리지 서버에 연결되어 있지 않아');
       assert.strictEqual(await page.locator('.user-msg').first().textContent(), GOAL);
+    }),
+  );
+
+  await run('상태 확인 시간 초과: 로그인 안내 대신 확인 실패 배너를 보여 주고 전송을 막는다', () =>
+    openSidepanel({ bridge: statusReplyWith({ installed: true, loggedIn: false, reason: 'timeout', error: 'timeout', availableModels: [] }) }, async (page) => {
+      await page.waitForFunction(() => !document.getElementById('connectionBanner').classList.contains('hidden'), null, { timeout: WAIT_MS });
+      assert.strictEqual(await page.textContent('#connectionBannerTitle'), 'agy 상태 확인이 시간 안에 끝나지 않았어요');
+      assert.strictEqual(await page.textContent('#agyDrawerBadge'), '확인 실패');
+      assert.strictEqual(await page.isDisabled('#btnSend'), true);
+    }),
+  );
+
+  await run('상태 확인 실패: 비정상 종료는 로그인 안내 없이 실패 배너를 보여 준다', () =>
+    openSidepanel({ bridge: statusReplyWith({ installed: true, loggedIn: false, reason: 'exited', error: 'exit', availableModels: [] }) }, async (page) => {
+      await page.waitForFunction(() => !document.getElementById('connectionBanner').classList.contains('hidden'), null, { timeout: WAIT_MS });
+      assert.strictEqual(await page.textContent('#connectionBannerTitle'), 'agy CLI가 상태 확인에 실패했어요');
+      assert.strictEqual(await page.textContent('#agyDrawerBadge'), '확인 실패');
+      assert.strictEqual(await page.isDisabled('#btnSend'), true);
     }),
   );
 
