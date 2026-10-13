@@ -707,7 +707,7 @@ function hasErrorConsoleLine(consoleText) {
 }
 
 function hasFailedRequestLine(networkText) {
-  return /^\s*\S+\s+[45]\d\d(\s|$)/m.test(String(networkText || ''));
+  return /^\s*\S+\s+(?:[45]\d\d|net::(?!ERR_ABORTED)\S+)(\s|$)/m.test(String(networkText || ''));
 }
 
 function lastStepFailed(history, last) {

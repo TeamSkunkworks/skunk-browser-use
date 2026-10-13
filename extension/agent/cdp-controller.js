@@ -1012,20 +1012,25 @@ export class CdpController {
   }
 
   pushNetwork(entry) {
-    this.networkLogs.push({
+    const row = {
       method: String(entry?.method || ''),
       url: String(entry?.url || ''),
       status: entry?.status ?? '',
-    });
+    };
+    this.networkLogs.push(row);
     if (this.networkLogs.length > 80) this.networkLogs.shift();
+    return row;
   }
 
-  noteRequestStart(requestId, type) {
+  noteRequestStart(requestId, type, row) {
     if (!this.pendingRequests) this.pendingRequests = new Map();
-    if (requestId && this.pendingRequests.has(requestId)) return;
+    if (requestId && this.pendingRequests.has(requestId)) {
+      this.pendingRequests.get(requestId).row = row;
+      return;
+    }
     const now = Date.now();
     const kind = String(type || '');
-    this.pendingRequests.set(requestId || `anon:${this.pendingRequests.size}:${now}`, { startedAt: now, type: kind });
+    this.pendingRequests.set(requestId || `anon:${this.pendingRequests.size}:${now}`, { startedAt: now, type: kind, row });
     this.inflight = this.pendingRequests.size;
     if (kind === 'Document') this.slowSettleTabId = null;
     if (!LONG_LIVED_REQUEST_TYPES.has(kind)) this.lastNetAt = now;
@@ -1120,20 +1125,17 @@ export class CdpController {
         }
         if (method === 'Runtime.exceptionThrown') {
           const details = params?.exceptionDetails || {};
-          this.pushConsole('error', details.text || details.exception?.description || 'exception');
-          return;
-        }
-        if (method === 'Console.messageAdded') {
-          this.pushConsole(params?.message?.level || 'log', params?.message?.text || '');
+          const exception = details.exception || {};
+          this.pushConsole('error', exception.description || String(exception.value ?? '') || details.text || 'exception');
           return;
         }
         if (method === 'Network.requestWillBeSent') {
-          this.pushNetwork({
+          const row = this.pushNetwork({
             method: params?.request?.method || 'GET',
             url: redactNetUrl(params?.request?.url || ''),
             status: '',
           });
-          this.noteRequestStart(params?.requestId, params?.type);
+          this.noteRequestStart(params?.requestId, params?.type, row);
           return;
         }
         if (method === 'Network.responseReceived') {
@@ -1146,7 +1148,10 @@ export class CdpController {
         }
         if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
           if (method === 'Network.loadingFailed') {
-            this.pushNetwork({ method: 'ERR', url: '', status: params?.errorText || 'failed' });
+            const status = params?.errorText || 'failed';
+            const row = this.pendingRequests?.get(params?.requestId)?.row;
+            if (row) row.status = status;
+            else this.pushNetwork({ method: 'ERR', url: '', status });
           }
           this.noteRequestDone(params?.requestId);
           return;
@@ -1212,7 +1217,6 @@ export class CdpController {
 
     await this.sendCommand(target, 'Page.enable').catch(logIgnored);
     await this.sendCommand(target, 'Runtime.enable').catch(logIgnored);
-    await this.sendCommand(target, 'Console.enable').catch(logIgnored);
     await this.sendCommand(target, 'Network.enable').catch(logIgnored);
     await this.sendCommand(target, 'Target.setAutoAttach', {
       autoAttach: true,

@@ -625,6 +625,48 @@ try {
     }),
   );
 
+  await run('console: console.log·warn·error를 한 번씩 호출하면 버퍼에 한 줄씩만 기록된다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.evaluate(() => {
+        console.log('hello from page');
+        console.warn('careful');
+        console.error('boom');
+      });
+      await page.waitForTimeout(300);
+      assert.deepStrictEqual(ctl.consoleLogs, [
+        { level: 'log', text: 'hello from page' },
+        { level: 'warning', text: 'careful' },
+        { level: 'error', text: 'boom' },
+      ]);
+    }),
+  );
+
+  await run('console: 미처리 예외는 "Uncaught"가 아니라 실제 메시지를 기록한다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.evaluate(() => {
+        setTimeout(() => { throw new Error('uncaught thing'); }, 0);
+      });
+      await page.evaluate(() => {
+        setTimeout(() => { throw 'plain string thrown'; }, 0);
+      });
+      await page.waitForTimeout(300);
+      const texts = ctl.consoleLogs.map((row) => row.text);
+      assert.ok(texts.some((text) => text.startsWith('Error: uncaught thing')), JSON.stringify(ctl.consoleLogs));
+      assert.ok(texts.includes('plain string thrown'), JSON.stringify(ctl.consoleLogs));
+      assert.ok(!texts.includes('Uncaught'), JSON.stringify(ctl.consoleLogs));
+    }),
+  );
+
+  await run('network: 연결에 실패한 요청은 시작 줄에 URL을 남기고 오류 사유로 갱신되며 중복 줄이 생기지 않는다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.evaluate(() => fetch('http://127.0.0.1:1/api/orders').catch(() => {}));
+      await page.waitForTimeout(300);
+      assert.deepStrictEqual(ctl.networkLogs.filter((row) => row.url.includes('/api/orders')), [
+        { method: 'GET', url: 'http://127.0.0.1:1/api/orders', status: 'net::ERR_UNSAFE_PORT' },
+      ], JSON.stringify(ctl.networkLogs));
+    }),
+  );
+
   await run('beginSession: 브라우저가 거부하는 CDP 명령을 보내지 않는다', async () => {
     const context = await browser.newContext();
     const page = await context.newPage();
