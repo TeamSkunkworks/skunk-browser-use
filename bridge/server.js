@@ -5,7 +5,7 @@ import crypto from 'crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { fileURLToPath } from 'url';
 import { getAgyStatus } from './agy-client.js';
-import { AgySession, cleanupStaleDirs, shouldReanchor, REANCHOR_TURN_LIMIT } from './agy-session.js';
+import { AgySession, cleanupStaleDirs, shouldReanchor, REANCHOR_TURN_LIMIT, isProcessAlive } from './agy-session.js';
 import { isDevMode, devLog } from './dev-log.js';
 import { runLocalAction } from './local-actions.js';
 import { normalizeExecScope } from '../extension/agent/exec-scope.js';
@@ -223,6 +223,115 @@ function abortQueries(ws) {
   }
 }
 export const sessions = new Map();
+export const STANDBY_IDLE_LIMIT_MS = 60000;
+export const standbySessions = new Map();
+const standbyTimers = new Map();
+
+function clearStandbyTimer(ws) {
+  const timer = standbyTimers.get(ws);
+  if (!timer) return;
+  clearTimeout(timer);
+  standbyTimers.delete(ws);
+}
+
+export async function closeStandbySession(ws) {
+  clearStandbyTimer(ws);
+  const standby = standbySessions.get(ws);
+  if (!standby) return;
+  standbySessions.delete(ws);
+  try {
+    await standby.close();
+  } catch (err) {
+    console.warn('[Bridge] Failed to close standby session:', err.message);
+  }
+}
+
+export async function closeAllStandbySessions() {
+  const allWs = [...new Set([...standbySessions.keys(), ...standbyTimers.keys()])];
+  await Promise.all(allWs.map((ws) => closeStandbySession(ws)));
+}
+
+export function armStandbySession(ws, options) {
+  const existing = standbySessions.get(ws);
+  if (existing && !existing.dead && existing.proc && (existing.proc.exitCode === null || existing.proc.exitCode === undefined) && !existing.proc.killed) {
+    const scope = normalizeExecScope(options?.scope);
+    const model = options?.model || '';
+    const effort = options?.effort || 'low';
+    const matches = existing.scope === scope
+      && (!existing.model || existing.model === model)
+      && (!existing.effort || existing.effort === effort)
+      && (!existing.runId || !options?.runId || existing.runId === options.runId);
+    if (matches) {
+      if (options?.runId) existing.runId = options.runId;
+      if (options?.goal) existing.goal = options.goal;
+      if (options?.threadContext) existing.threadContext = options.threadContext;
+      if (options?.reanchored) existing.reanchored = true;
+      return existing;
+    }
+  }
+
+  closeAllStandbySessions().catch(() => {});
+
+  const standby = createSession({
+    model: options?.model,
+    effort: options?.effort,
+    scope: options?.scope,
+    goal: options?.goal || '',
+    threadContext: options?.threadContext || [],
+    runId: options?.runId || '',
+    attachments: options?.runId ? runImagesFor(options.runId) : [],
+  }, {
+    reanchored: Boolean(options?.reanchored),
+  });
+
+  standbySessions.set(ws, standby);
+  const timer = setTimeout(() => {
+    closeStandbySession(ws).catch(() => {});
+  }, STANDBY_IDLE_LIMIT_MS);
+  standbyTimers.set(ws, timer);
+
+  standby.start().catch((err) => {
+    console.warn('[Bridge] Standby session startup failed:', err.message);
+    closeStandbySession(ws).catch(() => {});
+  });
+  return standby;
+}
+
+export function claimStandbySession(ws, msg, opts) {
+  const standby = standbySessions.get(ws);
+  if (!standby) return null;
+
+  clearStandbyTimer(ws);
+  standbySessions.delete(ws);
+
+  const scope = normalizeExecScope(msg?.scope);
+  const model = msg?.model || '';
+  const effort = msg?.effort || 'low';
+
+  const matchesScope = standby.scope === scope;
+  const matchesModel = !standby.model || standby.model === model;
+  const matchesEffort = !standby.effort || standby.effort === effort;
+  const matchesRun = !standby.runId || !msg?.runId || standby.runId === msg.runId;
+  const isAlive = !standby.dead && Boolean(standby.proc) && (standby.proc.exitCode === null || standby.proc.exitCode === undefined) && !standby.proc.killed;
+
+  if (!matchesScope || !matchesModel || !matchesEffort || !matchesRun || !isAlive) {
+    standby.close().catch(() => {});
+    return null;
+  }
+
+  if (msg?.runId) {
+    standby.runId = msg.runId;
+    standby.attachments = runImagesFor(msg.runId);
+    if (standby.attachments.length > 0 && typeof standby.writeAttachments === 'function') {
+      standby.writeAttachments();
+    }
+  }
+  if (msg?.goal) standby.goal = msg.goal;
+  if (msg?.threadContext) standby.threadContext = msg.threadContext;
+  if (opts?.reanchored) standby.reanchored = true;
+
+  return standby;
+}
 
 export const SESSION_IDLE_LIMIT_MS = 300000;
 const idleCloseTimers = new Map();
@@ -250,6 +359,7 @@ export function rememberSession(ws, session) {
 
 export async function closeSession(ws) {
   clearIdleClose(ws);
+  await closeStandbySession(ws);
   const session = sessions.get(ws);
   if (!session) return;
   sessions.delete(ws);
@@ -259,6 +369,10 @@ export async function closeSession(ws) {
 }
 
 export async function closeRunSession(ws, runId) {
+  const standby = standbySessions.get(ws);
+  if (standby && standby.runId === runId) {
+    await closeStandbySession(ws);
+  }
   const session = sessions.get(ws);
   if (!session || session.runId !== runId) return;
   await closeSession(ws);
@@ -266,6 +380,7 @@ export async function closeRunSession(ws, runId) {
 
 export async function closeAllSessions() {
   for (const ws of [...activeQueries.keys()]) abortQueries(ws);
+  await closeAllStandbySessions();
   await Promise.all([...sessions.keys()].map((ws) => closeSession(ws)));
 }
 
@@ -340,28 +455,57 @@ export async function askSession(ws, msg, signal) {
     let session = sessions.get(ws);
     const sessionStartedAt = Date.now();
     let started = null;
+    let fromStandby = false;
     if (!session || session.runId !== msg.runId) {
-      await closeSession(ws);
-      session = createSession(msg, { revived: revives > 0 });
-      await session.start();
-      rememberSession(ws, session);
-      started = session;
-      sessionMs += Date.now() - sessionStartedAt;
+      const standby = revives === 0 ? claimStandbySession(ws, msg) : null;
+      if (session) {
+        await session.close().catch((err) => console.warn('[Bridge] Failed to close session:', err.message));
+        sessions.delete(ws);
+      }
+      if (standby) {
+        session = standby;
+        rememberSession(ws, session);
+        started = session;
+        fromStandby = true;
+      } else {
+        session = createSession(msg, { revived: revives > 0 });
+        await session.start();
+        rememberSession(ws, session);
+        started = session;
+        sessionMs += Date.now() - sessionStartedAt;
+      }
     } else if (shouldReanchor(session, msg)) {
       const reason = session.turns >= REANCHOR_TURN_LIMIT ? 'turns' : 'url';
       console.log(`[Bridge] Re-anchoring agy session (${reason})`);
-      await closeSession(ws);
-      session = createSession(msg, { reanchored: true });
-      await session.start();
-      rememberSession(ws, session);
-      started = session;
-      sessionMs += Date.now() - sessionStartedAt;
+      const standby = claimStandbySession(ws, msg, { reanchored: true });
+      if (session) {
+        await session.close().catch((err) => console.warn('[Bridge] Failed to close session:', err.message));
+        sessions.delete(ws);
+      }
+      if (standby) {
+        session = standby;
+        rememberSession(ws, session);
+        started = session;
+        fromStandby = true;
+      } else {
+        session = createSession(msg, { reanchored: true });
+        await session.start();
+        rememberSession(ws, session);
+        started = session;
+        sessionMs += Date.now() - sessionStartedAt;
+      }
     }
     try {
       const result = await session.ask(msg, signal);
-      return { ...result, timings: { ...result.timings, sessionMs: sessionMs + (started?.initWaitMs || 0) } };
+      const startupWaitMs = fromStandby
+        ? (started?.initAt ? Math.max(0, started.initAt - sessionStartedAt) : 0)
+        : (started?.initWaitMs || 0);
+      return { ...result, timings: { ...result.timings, sessionMs: sessionMs + startupWaitMs } };
     } catch (err) {
-      sessionMs += started?.initWaitMs || 0;
+      const startupWaitMs = fromStandby
+        ? (started?.initAt ? Math.max(0, started.initAt - sessionStartedAt) : 0)
+        : (started?.initWaitMs || 0);
+      sessionMs += startupWaitMs;
       const recoverable = /session ended/i.test(String(err?.message || ''));
       if (signal?.aborted || !recoverable) {
         await closeSession(ws);
@@ -496,6 +640,17 @@ wss.on('connection', (ws, req) => {
       })();
       return;
     }
+    if (msg.type === 'prepare_session') {
+      const currentSession = sessions.get(ws);
+      if (!currentSession) {
+        armStandbySession(ws, {
+          model: msg.model,
+          effort: msg.effort,
+          scope: msg.scope,
+        });
+      }
+      return;
+    }
 
     enqueueMessage(ws, async () => {
 
@@ -581,6 +736,18 @@ wss.on('connection', (ws, req) => {
             await closeSession(ws);
           } else {
             armIdleClose(ws);
+            const activeSession = sessions.get(ws);
+            if (activeSession && activeSession.turns >= REANCHOR_TURN_LIMIT - 1) {
+              armStandbySession(ws, {
+                model: msg.model,
+                effort: msg.effort,
+                scope: msg.scope,
+                runId: msg.runId,
+                goal: msg.goal,
+                threadContext: msg.threadContext,
+                reanchored: true,
+              });
+            }
           }
         } catch (err) {
           untrackQuery(ws, abortCtrl);

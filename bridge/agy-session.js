@@ -116,11 +116,28 @@ export function logRejected(meta, reason, raw, runId) {
 }
 
 export const REANCHOR_TURN_LIMIT = 5;
+export const NAVIGATE_ACTIONS = new Set(['navigate', 'new_tab', 'history', 'switch_tab', 'close_tab']);
 
 function stripHash(url) {
   if (!url || typeof url !== 'string') return '';
   const hashIdx = url.indexOf('#');
   return hashIdx === -1 ? url : url.slice(0, hashIdx);
+}
+
+function urlOrigin(url) {
+  if (!url || typeof url !== 'string') return '';
+  try {
+    const parsed = new URL(url);
+    return parsed.origin && parsed.origin !== 'null' ? parsed.origin : '';
+  } catch (_) {
+    return '';
+  }
+}
+
+function lastHistoryAction(history) {
+  if (!Array.isArray(history) || history.length === 0) return '';
+  const last = history[history.length - 1];
+  return typeof last?.action === 'string' ? last.action.toLowerCase() : '';
 }
 
 function latestHistoryStep(history) {
@@ -133,7 +150,14 @@ export function shouldReanchor(session, msg) {
   if (session.turns >= REANCHOR_TURN_LIMIT) return true;
   const msgUrl = stripHash(msg?.url);
   const sessionUrl = stripHash(session?.lastUrl);
-  return msgUrl !== sessionUrl;
+  if (!msgUrl || !sessionUrl || msgUrl === sessionUrl) return false;
+  const msgOrigin = urlOrigin(msgUrl);
+  const sessionOrigin = urlOrigin(sessionUrl);
+  if (!msgOrigin || !sessionOrigin || msgOrigin !== sessionOrigin) {
+    return true;
+  }
+  const action = lastHistoryAction(msg?.history);
+  return NAVIGATE_ACTIONS.has(action);
 }
 
 export function isProcessAlive(pid) {

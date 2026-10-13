@@ -9,7 +9,7 @@ import { format as formatLog, parseEnv } from 'util';
 import WebSocket from 'ws';
 
 import http from 'http';
-import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, armIdleClose, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession } from '../bridge/server.js';
+import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, armIdleClose, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession, armStandbySession, closeStandbySession, standbySessions, STANDBY_IDLE_LIMIT_MS } from '../bridge/server.js';
 import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, cachedAvailableModels, extractAndValidateAction, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree } from '../bridge/agy-client.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
 import { buildFocusAndSelectScript, buildSettleScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits } from '../extension/agent/cdp-controller.js';
@@ -31,7 +31,7 @@ import { forgetRunImages, rememberRunImages, runImagesFor } from '../bridge/serv
 import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/submit-gate.js';
 import { slashQuery } from '../extension/slash-query.js';
 import { headerTabId } from '../extension/header-tab.js';
-import { AgySession, shouldReanchor, REANCHOR_TURN_LIMIT, RESULT_SILENCE_LIMIT_MS, formatRawResponse, logRejected, isProcessAlive } from '../bridge/agy-session.js';
+import { AgySession, shouldReanchor, REANCHOR_TURN_LIMIT, NAVIGATE_ACTIONS, RESULT_SILENCE_LIMIT_MS, formatRawResponse, logRejected, isProcessAlive } from '../bridge/agy-session.js';
 import { isDevMode, printableText, devLogFilePath, resetDevLog } from '../bridge/dev-log.js';
 import { createScheduledDispatcher, createScheduledRunner } from '../extension/scheduled-runner.js';
 import { createStatusVerifier } from '../extension/status-verifier.js';
@@ -6416,6 +6416,121 @@ async function testIdleAgySessionCloses() {
   assert.strictEqual(finishedClosed, 1, 'closing the session clears its idle timer');
   console.log('✓ Idle agy sessions close on their own, and closing one cancels its idle timer.');
 }
+async function testWarmStandbySessionLifecycle() {
+  console.log('\n[TEST] Warm standby prepares agy sessions in advance and hides re-anchoring startup cost...');
+  assert.strictEqual(STANDBY_IDLE_LIMIT_MS, 60000);
+
+  const bridge = await startBridge(0);
+  const client = new BridgeClient({ host: '127.0.0.1', port: bridge.port, token: bridge.token });
+  await client.connect();
+  const serverWs = [...wss.clients].at(-1);
+
+  let spawned = [];
+  setSessionFactory((msg, opts) => {
+    const s = {
+      model: msg.model || '',
+      effort: msg.effort || 'low',
+      scope: msg.scope || 'browser',
+      runId: msg.runId || '',
+      goal: msg.goal || '',
+      threadContext: msg.threadContext || [],
+      reanchored: Boolean(opts?.reanchored),
+      revived: Boolean(opts?.revived),
+      turns: 0,
+      initAt: 0,
+      spawnedAt: 0,
+      closed: false,
+      proc: { pid: 12345 },
+      async start() {
+        this.spawnedAt = Date.now();
+        this.initAt = Date.now();
+        spawned.push(this);
+      },
+      async ask(query) {
+        this.turns += 1;
+        this.lastUrl = query?.url || '';
+        return {
+          action: { action: 'click', ref: 1 },
+          attempt: 1,
+          usage: null,
+          timings: { modelMs: 15 },
+        };
+      },
+      async close() {
+        this.closed = true;
+      },
+    };
+    return s;
+  });
+
+  try {
+    client.prepareSession({ model: 'flash', effort: 'low', scope: 'browser' });
+    await waitUntilTrue(() => standbySessions.has(serverWs));
+    const standby1 = standbySessions.get(serverWs);
+    assert.ok(standby1, 'prepareSession creates a standby session');
+    assert.strictEqual(standby1.scope, 'browser');
+    assert.strictEqual(standby1.model, 'flash');
+
+    const firstRes = await client.queryAction({
+      runId: 'run-warm',
+      step: 1,
+      model: 'flash',
+      effort: 'low',
+      scope: 'browser',
+      url: 'https://example.com/items',
+    });
+    assert.strictEqual(firstRes.success, true);
+    assert.strictEqual(standbySessions.has(serverWs), false, 'standby session was claimed');
+    assert.strictEqual(sessions.get(serverWs), standby1, 'active session is the claimed standby');
+    assert.strictEqual(firstRes.timings.sessionMs, 0, 'session startup time is zero because standby was already ready');
+
+    const active = sessions.get(serverWs);
+    active.turns = REANCHOR_TURN_LIMIT - 1;
+
+    const fourthRes = await client.queryAction({
+      runId: 'run-warm',
+      step: 4,
+      model: 'flash',
+      effort: 'low',
+      scope: 'browser',
+      url: 'https://example.com/items',
+    });
+    assert.strictEqual(fourthRes.success, true);
+    await waitUntilTrue(() => standbySessions.has(serverWs));
+    const standby2 = standbySessions.get(serverWs);
+    assert.ok(standby2, 'standby session is armed when turn limit is approached');
+    assert.strictEqual(standby2.reanchored, true);
+
+    const fifthRes = await client.queryAction({
+      runId: 'run-warm',
+      step: 5,
+      model: 'flash',
+      effort: 'low',
+      scope: 'browser',
+      url: 'https://example.com/items',
+    });
+    assert.strictEqual(fifthRes.success, true);
+    assert.strictEqual(fifthRes.timings.sessionMs, 0, 'turn limit re-anchoring startup cost is hidden by warm standby');
+    assert.strictEqual(sessions.get(serverWs), standby2, 'active session was replaced with the warm standby');
+    assert.strictEqual(standby1.closed, true, 'previous session was closed');
+
+    client.endRun('run-warm');
+    await waitUntilTrue(() => !sessions.has(serverWs));
+    assert.strictEqual(standby2.closed, true, 'endRun closes the session');
+
+    const timeoutWs = {};
+    const timeoutStandby = armStandbySession(timeoutWs, { scope: 'browser' });
+    assert.strictEqual(standbySessions.get(timeoutWs), timeoutStandby);
+    await closeStandbySession(timeoutWs);
+    assert.strictEqual(standbySessions.has(timeoutWs), false, 'closeStandbySession cleans up');
+  } finally {
+    resetSessionFactory();
+    client.disconnect();
+    bridge.server.close();
+    await closeAllSessions();
+  }
+  console.log('✓ Warm standby prepares agy sessions in advance and hides re-anchoring startup cost.');
+}
 
 async function testOldLoopDoesNotDetachNewSession() {
   console.log('\n[TEST] A stopped loop does not detach the next debugger session...');
@@ -6705,7 +6820,7 @@ async function testSilentAgySessionIsNotRestarted() {
 }
 
 function testShouldReanchorUnit() {
-  console.log('\n[TEST] shouldReanchor re-anchors on URL change or turn limit...');
+  console.log('\n[TEST] shouldReanchor keeps same-origin changes and re-anchors on origin change, navigation actions, or turn limit...');
   assert.strictEqual(REANCHOR_TURN_LIMIT, 5);
 
   const fresh = new AgySession({ goal: 'test' });
@@ -6718,8 +6833,12 @@ function testShouldReanchorUnit() {
 
   assert.strictEqual(shouldReanchor(oneTurn, { url: 'https://example.com/search?q=1#filter' }), false);
   assert.strictEqual(shouldReanchor(oneTurn, { url: 'https://example.com/search?q=1' }), false);
-
-  assert.strictEqual(shouldReanchor(oneTurn, { url: 'https://example.com/item/42' }), true);
+  assert.strictEqual(shouldReanchor(oneTurn, { url: 'https://example.com/item/42' }), false);
+  assert.strictEqual(shouldReanchor(oneTurn, { url: 'https://example.com/item/42', history: [{ action: 'click' }] }), false);
+  assert.strictEqual(shouldReanchor(oneTurn, { url: 'https://example.com/item/42', history: [{ action: 'navigate' }] }), true);
+  assert.strictEqual(shouldReanchor(oneTurn, { url: 'https://example.com/item/42', history: [{ action: 'new_tab' }] }), true);
+  assert.strictEqual(shouldReanchor(oneTurn, { url: 'https://example.com/search?q=2', history: [{ action: 'history' }] }), true);
+  assert.strictEqual(shouldReanchor(oneTurn, { url: 'https://other.com/item/42' }), true);
 
   const limitReached = new AgySession({ goal: 'test' });
   limitReached.turns = 5;
@@ -9766,6 +9885,7 @@ async function testBridgeDeliversAttachmentsToAgyWorkingDirectory() {
       snapshotText: 'Next page',
       step: 2,
       runId: 'images-run',
+      history: [{ step: 1, action: 'navigate' }],
     });
     assert.strictEqual(second.success, true);
     assert.strictEqual(second.action.action, 'done');
@@ -11104,6 +11224,7 @@ async function runAll() {
   await testDoneReplyDoesNotWaitForSessionClose();
   await testRunEndClosesOnlyItsSession();
   await testIdleAgySessionCloses();
+  await testWarmStandbySessionLifecycle();
   await testDialogClosedClearsPending();
   await testAcknowledgeDialogKeepsPendingStateOnFailure();
   await testDialogOpeningRacesInputAndAvoidsEvaluateOnSnapshot();

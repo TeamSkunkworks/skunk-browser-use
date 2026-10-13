@@ -191,6 +191,17 @@ const scheduledRunner = createScheduledRunner({
   submit: (prompt, opts) => handleUserSubmit(prompt, { ...opts, silentRefusal: true }),
 });
 let runActive = false;
+let preparedStandby = false;
+
+function maybePrepareSession() {
+  if (preparedStandby || runActive || !bridgeClient?.isConnected) return;
+  preparedStandby = true;
+  bridgeClient.prepareSession({
+    model: selectedModel(),
+    effort: selectedEffort(),
+    scope: execScope,
+  });
+}
 let agyState = { installed: false, loggedIn: false };
 let currentTurnElements = null;
 let pendingImages = [];
@@ -778,6 +789,7 @@ async function executeAgentTurn(goal, turn, options) {
     renderInThreadError(err.message, turn);
   } finally {
     runActive = false;
+    preparedStandby = false;
     submitGate.leave();
     setRunningUI(false);
     finishTurn(turn);
@@ -833,6 +845,7 @@ async function handleUserSubmit(promptText, options = {}) {
 }
 
 function stopCurrentExecution() {
+  preparedStandby = false;
   if (currentAgentLoop) {
     currentAgentLoop.stop();
   }
@@ -842,6 +855,7 @@ function stopCurrentExecution() {
 
 function startNewChat() {
   if (runActive || currentAgentLoop?.isRunning) return;
+  preparedStandby = false;
   messageStream.innerHTML = '';
   threadTurns = [];
   historyThreadId = null;
@@ -1444,6 +1458,7 @@ async function handlePromptInput() {
   resizePromptInput();
 
   const text = promptInput.value;
+  if (text.trim().length > 0) maybePrepareSession();
   const cursorPos = promptInput.selectionStart;
   const query = slashQuery(text, cursorPos);
 
@@ -1652,11 +1667,15 @@ async function handleModelChange(e) {
   setModelValue(e.target.value);
   renderEffortOptions();
   await chrome.storage.local.set({ preferredModel: e.target.value });
+  preparedStandby = false;
+  if (promptInput.value.trim().length > 0) maybePrepareSession();
 }
 
 async function handleEffortChange(e) {
   preferredEffort = e.target.value;
   await chrome.storage.local.set({ preferredEffort });
+  preparedStandby = false;
+  if (promptInput.value.trim().length > 0) maybePrepareSession();
 }
 
 async function handleScopeChange(e) {
@@ -1668,12 +1687,16 @@ async function handleScopeChange(e) {
   execScope = next;
   renderExecScope();
   await chrome.storage.local.set({ execScope });
+  preparedStandby = false;
+  if (promptInput.value.trim().length > 0) maybePrepareSession();
 }
-
 function setupPromptListeners() {
   promptInput.addEventListener('input', handlePromptInput);
   promptInput.addEventListener('keydown', handlePromptKeydown);
   promptInput.addEventListener('paste', handlePromptPaste);
+  promptInput.addEventListener('focus', () => {
+    if (promptInput.value.trim().length > 0) maybePrepareSession();
+  });
 
   btnSend.onclick = () => handleUserSubmit();
   btnStop.onclick = stopCurrentExecution;

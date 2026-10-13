@@ -304,6 +304,19 @@ export class BridgeClient {
       try { this.ws.send(JSON.stringify({ type: 'end_run', runId })); } catch (_) {}
     }
   }
+  prepareSession({ model, effort, scope } = {}) {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      try {
+        this.ws.send(JSON.stringify({
+          type: 'prepare_session',
+          model,
+          effort,
+          scope,
+        }));
+      } catch (_) {}
+    }
+  }
+
 
   disconnect() {
     if (this.ws) {
