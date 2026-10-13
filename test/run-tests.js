@@ -5769,6 +5769,74 @@ async function testWindowsCmdShimProcessTreeTermination() {
   console.log('✓ Closing an agy session, the status timeout and killProcessTree terminate all child processes.');
 }
 
+async function testProcessTreeKillDoesNotBlockTheEventLoop() {
+  console.log('\n[TEST] killProcessTree returns before taskkill finishes instead of blocking the bridge...');
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+  try {
+    await new Promise((resolve) => child.once('spawn', resolve));
+    killProcessTree(child);
+    if (process.platform === 'win32') {
+      assert.strictEqual(isProcessAlive(child.pid), true, 'killProcessTree must return while taskkill is still running');
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.strictEqual(await waitForProcessExit(child.pid), true, 'the child must still be terminated');
+  } finally {
+    if (isProcessAlive(child.pid)) child.kill();
+  }
+  console.log('✓ killProcessTree hands taskkill to the event loop and still terminates the child.');
+}
+
+async function testDoneReplyDoesNotWaitForSessionClose() {
+  console.log('\n[TEST] The final answer is sent before a finished agy session finishes closing...');
+  const bridge = await startBridge(0);
+  const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/`, wsAuth(bridge.token));
+  await new Promise((resolve) => ws.on('open', resolve));
+  const serverWs = [...wss.clients].at(-1);
+
+  let releaseClose;
+  const closeGate = new Promise((resolve) => { releaseClose = resolve; });
+  let finishClose;
+  const closeFinished = new Promise((resolve) => { finishClose = resolve; });
+  rememberSession(serverWs, {
+    runId: 'run-done-reply',
+    turns: 0,
+    lastUrl: '',
+    async start() {},
+    async ask() {
+      return { action: { action: 'done' }, attempt: 1, timings: { modelMs: 5 } };
+    },
+    async close() {
+      await closeGate;
+      finishClose();
+    },
+  });
+
+  const reply = await Promise.race([
+    new Promise((resolve) => {
+      const onMessage = (d) => {
+        const msg = JSON.parse(d.toString());
+        if (msg.type === 'action_result' && msg.id === 'done-1') {
+          ws.off('message', onMessage);
+          resolve(msg);
+        }
+      };
+      ws.on('message', onMessage);
+      ws.send(JSON.stringify({ type: 'query_action', id: 'done-1', runId: 'run-done-reply', step: 1, goal: 'g', url: 'https://example.com' }));
+    }),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('the done reply waited for session close')), 2000)),
+  ]);
+
+  assert.strictEqual(reply.success, true);
+  assert.strictEqual(reply.action.action, 'done');
+  releaseClose();
+  await closeFinished;
+  assert.strictEqual(sessions.has(serverWs), false, 'the finished session is released');
+
+  ws.close();
+  bridge.server.close();
+  console.log('✓ The done reply does not wait for the agy session to close.');
+}
+
 async function testOldLoopDoesNotDetachNewSession() {
   console.log('\n[TEST] A stopped loop does not detach the next debugger session...');
   const previous = globalThis.chrome;
@@ -10018,6 +10086,8 @@ async function runAll() {
   await testSessionCloseWaitsForExitAndCleansTempDir();
   await testWindowsCmdShimSpawn();
   await testWindowsCmdShimProcessTreeTermination();
+  await testProcessTreeKillDoesNotBlockTheEventLoop();
+  await testDoneReplyDoesNotWaitForSessionClose();
   await testDialogClosedClearsPending();
   await testAcknowledgeDialogKeepsPendingStateOnFailure();
   await testDialogOpeningRacesInputAndAvoidsEvaluateOnSnapshot();

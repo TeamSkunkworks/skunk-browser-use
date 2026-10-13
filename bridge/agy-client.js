@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'child_process';
+import { spawn } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -157,27 +157,47 @@ function taskkillPath() {
   return path.join(systemRoot, 'System32', 'taskkill.exe');
 }
 
+function taskkillTree(pid, onDone) {
+  let child;
+  try {
+    child = spawn(taskkillPath(), ['/pid', String(pid), '/T', '/F'], {
+      windowsHide: true,
+      stdio: 'ignore',
+      timeout: TASKKILL_TIMEOUT_MS,
+    });
+  } catch (_) {
+    onDone();
+    return;
+  }
+  let finished = false;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    onDone();
+  };
+  child.on('error', finish);
+  child.on('exit', finish);
+}
+
 export function killProcessTree(proc, signal) {
   if (!proc) return;
   const pid = typeof proc === 'number' ? proc : proc.pid;
+  const killRoot = () => {
+    if (typeof proc.kill === 'function') {
+      try {
+        proc.kill(signal);
+      } catch (_) {}
+    } else if (isValidPid(pid)) {
+      try {
+        process.kill(pid, signal || 'SIGTERM');
+      } catch (_) {}
+    }
+  };
   if (process.platform === 'win32' && isValidPid(pid) && !hasExited(proc)) {
-    try {
-      spawnSync(taskkillPath(), ['/pid', String(pid), '/T', '/F'], {
-        windowsHide: true,
-        stdio: 'ignore',
-        timeout: TASKKILL_TIMEOUT_MS,
-      });
-    } catch (_) {}
+    taskkillTree(pid, killRoot);
+    return;
   }
-  if (typeof proc.kill === 'function') {
-    try {
-      proc.kill(signal);
-    } catch (_) {}
-  } else if (isValidPid(pid)) {
-    try {
-      process.kill(pid, signal || 'SIGTERM');
-    } catch (_) {}
-  }
+  killRoot();
 }
 
 export let cachedAvailableModels = [];

@@ -490,9 +490,6 @@ wss.on('connection', (ws, req) => {
           const scopeNote = scope === 'browser' ? '' : ` · scope ${scope}`;
           console.log(`[Bridge] Querying agy session (${model || 'auto'}${scopeNote}) for step ${step} on ${msg.url}`);
           const result = await askSession(ws, msg, abortCtrl.signal);
-          if (result?.action?.action === 'done') {
-            await closeSession(ws);
-          }
 
           untrackQuery(ws, abortCtrl);
 
@@ -516,8 +513,10 @@ wss.on('connection', (ws, req) => {
               timings,
             }));
           }
+          if (result?.action?.action === 'done') {
+            await closeSession(ws);
+          }
         } catch (err) {
-          await closeSession(ws);
           untrackQuery(ws, abortCtrl);
           const aborted = Boolean(abortCtrl?.signal?.aborted);
           const error = aborted ? '작업이 중지되었습니다.' : (err?.message || '행동 결정 실패');
@@ -548,6 +547,7 @@ wss.on('connection', (ws, req) => {
               aborted,
             }));
           }
+          await closeSession(ws);
         }
       }
     });
