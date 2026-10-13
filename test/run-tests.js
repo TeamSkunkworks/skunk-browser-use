@@ -9,7 +9,7 @@ import { format as formatLog, parseEnv } from 'util';
 import WebSocket from 'ws';
 
 import http from 'http';
-import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession } from '../bridge/server.js';
+import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, armIdleClose, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession } from '../bridge/server.js';
 import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, cachedAvailableModels, extractAndValidateAction, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, pickDefaultModel, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree } from '../bridge/agy-client.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
 import { buildFocusAndSelectScript, buildSettleScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits } from '../extension/agent/cdp-controller.js';
@@ -5896,6 +5896,136 @@ async function testWindowsCmdShimProcessTreeTermination() {
   console.log('✓ Closing an agy session, the status timeout and killProcessTree terminate all child processes.');
 }
 
+async function testProcessTreeKillDoesNotBlockTheEventLoop() {
+  console.log('\n[TEST] killProcessTree returns before taskkill finishes instead of blocking the bridge...');
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+  try {
+    await new Promise((resolve) => child.once('spawn', resolve));
+    killProcessTree(child);
+    if (process.platform === 'win32') {
+      assert.strictEqual(isProcessAlive(child.pid), true, 'killProcessTree must return while taskkill is still running');
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.strictEqual(await waitForProcessExit(child.pid), true, 'the child must still be terminated');
+  } finally {
+    if (isProcessAlive(child.pid)) child.kill();
+  }
+  console.log('✓ killProcessTree hands taskkill to the event loop and still terminates the child.');
+}
+
+async function testDoneReplyDoesNotWaitForSessionClose() {
+  console.log('\n[TEST] The final answer is sent before a finished agy session finishes closing...');
+  const bridge = await startBridge(0);
+  const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/`, wsAuth(bridge.token));
+  await new Promise((resolve) => ws.on('open', resolve));
+  const serverWs = [...wss.clients].at(-1);
+
+  let releaseClose;
+  const closeGate = new Promise((resolve) => { releaseClose = resolve; });
+  let finishClose;
+  const closeFinished = new Promise((resolve) => { finishClose = resolve; });
+  rememberSession(serverWs, {
+    runId: 'run-done-reply',
+    turns: 0,
+    lastUrl: '',
+    async start() {},
+    async ask() {
+      return { action: { action: 'done' }, attempt: 1, timings: { modelMs: 5 } };
+    },
+    async close() {
+      await closeGate;
+      finishClose();
+    },
+  });
+
+  const reply = await Promise.race([
+    new Promise((resolve) => {
+      const onMessage = (d) => {
+        const msg = JSON.parse(d.toString());
+        if (msg.type === 'action_result' && msg.id === 'done-1') {
+          ws.off('message', onMessage);
+          resolve(msg);
+        }
+      };
+      ws.on('message', onMessage);
+      ws.send(JSON.stringify({ type: 'query_action', id: 'done-1', runId: 'run-done-reply', step: 1, goal: 'g', url: 'https://example.com' }));
+    }),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('the done reply waited for session close')), 2000)),
+  ]);
+
+  assert.strictEqual(reply.success, true);
+  assert.strictEqual(reply.action.action, 'done');
+  releaseClose();
+  await closeFinished;
+  assert.strictEqual(sessions.has(serverWs), false, 'the finished session is released');
+
+  ws.close();
+  bridge.server.close();
+  console.log('✓ The done reply does not wait for the agy session to close.');
+}
+
+async function waitUntilTrue(predicate, timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error('condition was not reached in time');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+async function testRunEndClosesOnlyItsSession() {
+  console.log('\n[TEST] end_run from the panel closes the finished run session and ignores other runs...');
+  const bridge = await startBridge(0);
+  const client = new BridgeClient({ host: '127.0.0.1', port: bridge.port, token: bridge.token });
+  await client.connect();
+  const serverWs = [...wss.clients].at(-1);
+  const closedRuns = [];
+  rememberSession(serverWs, {
+    runId: 'run-ended',
+    async start() {},
+    async close() { closedRuns.push('run-ended'); },
+  });
+
+  client.endRun('run-other');
+  await client.runLocalAction({ action: 'list_dir', path: os.tmpdir() }, 'local-read');
+  assert.deepStrictEqual(closedRuns, [], 'a different run must not close the live session');
+  assert.strictEqual(sessions.get(serverWs)?.runId, 'run-ended');
+  client.endRun('run-ended');
+  await waitUntilTrue(() => closedRuns.length === 1);
+  assert.deepStrictEqual(closedRuns, ['run-ended']);
+  assert.strictEqual(sessions.has(serverWs), false);
+
+  client.disconnect();
+  bridge.server.close();
+  console.log('✓ end_run closes the matching agy session and leaves other runs untouched.');
+}
+
+async function testIdleAgySessionCloses() {
+  console.log('\n[TEST] An agy session left without an end_run closes after the idle limit...');
+  const idleWs = {};
+  let idleClosed = 0;
+  rememberSession(idleWs, {
+    runId: 'run-idle',
+    async start() {},
+    async close() { idleClosed += 1; },
+  });
+  armIdleClose(idleWs, 20);
+  await waitUntilTrue(() => idleClosed === 1);
+  assert.strictEqual(sessions.has(idleWs), false);
+
+  const finishedWs = {};
+  let finishedClosed = 0;
+  rememberSession(finishedWs, {
+    runId: 'run-finished',
+    async start() {},
+    async close() { finishedClosed += 1; },
+  });
+  armIdleClose(finishedWs, 20);
+  await closeSession(finishedWs);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.strictEqual(finishedClosed, 1, 'closing the session clears its idle timer');
+  console.log('✓ Idle agy sessions close on their own, and closing one cancels its idle timer.');
+}
+
 async function testOldLoopDoesNotDetachNewSession() {
   console.log('\n[TEST] A stopped loop does not detach the next debugger session...');
   const previous = globalThis.chrome;
@@ -6445,6 +6575,79 @@ async function testAgySessionReportsUsageAndTimings() {
   };
   assert.strictEqual((await noUsage.ask({ url: 'https://example.com', step: 1 })).usage, null);
   console.log('✓ Usage and model time are reported per turn, including retried attempts.');
+}
+
+async function testAgyStartupIsReportedAsSessionTime() {
+  console.log('\n[TEST] agy startup until its init event counts as session time, not model time...');
+  const { mock } = await import('node:test');
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const initLine = JSON.stringify({ event: 'init', init: { model: 'm' } }) + '\n';
+  const resultLine = JSON.stringify({ event: 'result', result: { status: 'SUCCESS', structured_output: { action: 'done' } } }) + '\n';
+  mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  try {
+    const session = new AgySession({ goal: 'startup' });
+    let initDelay = 30;
+    let resultDelay = 80;
+    session.proc = {
+      stdin: {
+        end() {},
+        write(_line, cb) {
+          cb();
+          if (initDelay) setTimeout(() => session.onData(initLine), initDelay);
+          setTimeout(() => session.onData(resultLine), resultDelay);
+        },
+      },
+    };
+    session.spawnedAt = Date.now();
+    const first = session.ask({ url: 'https://example.com', step: 1 });
+    await flush();
+    mock.timers.tick(30);
+    mock.timers.tick(50);
+    const firstTurn = await first;
+    assert.strictEqual(session.initWaitMs, 30, 'startup is measured from spawn to the init event');
+    assert.strictEqual(firstTurn.timings.modelMs, 50, 'model time starts once agy is ready');
+
+    initDelay = 0;
+    resultDelay = 40;
+    const second = session.ask({ url: 'https://example.com/next', step: 2 });
+    await flush();
+    mock.timers.tick(40);
+    assert.strictEqual((await second).timings.modelMs, 40, 'later turns are measured from the write');
+
+    const ws = {};
+    setSessionFactory(() => {
+      const created = new AgySession({ goal: 'startup' });
+      created.start = async () => {
+        created.spawnedAt = Date.now();
+        created.proc = {
+          stdin: {
+            end() {},
+            write(_line, cb) {
+              cb();
+              setTimeout(() => created.onData(initLine), 30);
+              setTimeout(() => created.onData(resultLine), 80);
+            },
+          },
+        };
+      };
+      return created;
+    });
+    try {
+      const pending = askSession(ws, { runId: 'run-startup', step: 1, goal: 'startup', url: 'https://example.com' });
+      await flush();
+      mock.timers.tick(30);
+      mock.timers.tick(50);
+      const reply = await pending;
+      assert.strictEqual(reply.timings.sessionMs, 30, 'a newly started session reports its startup as session time');
+      assert.strictEqual(reply.timings.modelMs, 50);
+    } finally {
+      resetSessionFactory();
+      await closeSession(ws);
+    }
+  } finally {
+    mock.timers.reset();
+  }
+  console.log('✓ agy startup is reported as session time, and model time excludes it.');
 }
 
 async function testBridgeActionResultCarriesMetrics() {
@@ -9081,6 +9284,40 @@ async function testBridgeDeliversAttachmentsToAgyWorkingDirectory() {
   console.log('✓ Bridge delivers attached images to agy and keeps them across a re-anchored session.');
 }
 
+
+async function testAgentLoopEndsBridgeRunOnExit() {
+  console.log('\n[TEST] AgentLoop tells the bridge its run ended whether it finishes or fails...');
+  const previousChrome = globalThis.chrome;
+  try {
+    const tab = { id: 102, url: 'https://example.com/end' };
+    globalThis.chrome = { tabs: { get: async () => tab, query: async () => [tab] } };
+    const cdp = {
+      async takeSnapshot() { return { url: tab.url, interactiveElements: [] }; },
+      hasBlockingDialog() { return false; },
+    };
+    const endedRuns = [];
+    const finishing = {
+      endRun(runId) { endedRuns.push(runId); },
+      async queryAction() { return { success: true, action: { action: 'done', message: 'ok' } }; },
+    };
+    const loop = new AgentLoop({ cdpController: cdp, onStepLog() {}, onStatusChange() {} });
+    const result = await loop.start({ goal: 'finish', targetTabId: 102, bridgeClient: finishing });
+    assert.strictEqual(result.success, true);
+    assert.deepStrictEqual(endedRuns, [loop.runId]);
+
+    const failing = {
+      endRun(runId) { endedRuns.push(runId); },
+      async queryAction() { return { success: false, error: 'boom' } },
+    };
+    const failedLoop = new AgentLoop({ cdpController: cdp, onStepLog() {}, onStatusChange() {} });
+    const failed = await failedLoop.start({ goal: 'fail', targetTabId: 102, bridgeClient: failing });
+    assert.strictEqual(failed.success, false);
+    assert.deepStrictEqual(endedRuns, [loop.runId, failedLoop.runId]);
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+  console.log('✓ AgentLoop ends the bridge run on success and on failure.');
+}
 async function testLastActionResultObservation() {
   const readText8000 = 'A'.repeat(8000);
   const readDetail8000 = `source=page offset=0 length=8000 end\n${readText8000}`;
@@ -10265,6 +10502,10 @@ async function runAll() {
   await testSessionCloseWaitsForExitAndCleansTempDir();
   await testWindowsCmdShimSpawn();
   await testWindowsCmdShimProcessTreeTermination();
+  await testProcessTreeKillDoesNotBlockTheEventLoop();
+  await testDoneReplyDoesNotWaitForSessionClose();
+  await testRunEndClosesOnlyItsSession();
+  await testIdleAgySessionCloses();
   await testDialogClosedClearsPending();
   await testAcknowledgeDialogKeepsPendingStateOnFailure();
   await testDialogOpeningRacesInputAndAvoidsEvaluateOnSnapshot();
@@ -10280,6 +10521,7 @@ async function runAll() {
   await testAgySessionReanchoredPromptContent();
   await testValidationRetrySendsOnlyError();
   await testAgySessionReportsUsageAndTimings();
+  await testAgyStartupIsReportedAsSessionTime();
   await testBridgeActionResultCarriesMetrics();
   testDevSwitchAndStreamReasoningParsing();
   await testAgySessionDevLogsAndReasoning();
@@ -10317,6 +10559,7 @@ async function runAll() {
   await testNestedArgsHoistedBeforeExecution();
   testRunMetricsFormatting();
   await testAgentLoopCollectsStepMetrics();
+  await testAgentLoopEndsBridgeRunOnExit();
   await testTokenBudgetStoredAndPassedToScheduledRun();
   await testScheduledRunStartsBeforeMark();
   await testScheduledRunRefusalDoesNotAdvanceLastRunKey();

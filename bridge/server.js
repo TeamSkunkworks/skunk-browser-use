@@ -223,18 +223,44 @@ function abortQueries(ws) {
 }
 export const sessions = new Map();
 
+export const SESSION_IDLE_LIMIT_MS = 300000;
+const idleCloseTimers = new Map();
+
+function clearIdleClose(ws) {
+  const timer = idleCloseTimers.get(ws);
+  if (!timer) return;
+  clearTimeout(timer);
+  idleCloseTimers.delete(ws);
+}
+
+export function armIdleClose(ws, limitMs = SESSION_IDLE_LIMIT_MS) {
+  clearIdleClose(ws);
+  const timer = setTimeout(() => {
+    idleCloseTimers.delete(ws);
+    enqueueMessage(ws, () => closeSession(ws));
+  }, limitMs);
+  idleCloseTimers.set(ws, timer);
+}
+
 export function rememberSession(ws, session) {
   sessions.set(ws, session);
   return session;
 }
 
 export async function closeSession(ws) {
+  clearIdleClose(ws);
   const session = sessions.get(ws);
   if (!session) return;
   sessions.delete(ws);
   try { await session.close(); } catch (err) {
     console.warn('[Bridge] Failed to close session:', err.message);
   }
+}
+
+export async function closeRunSession(ws, runId) {
+  const session = sessions.get(ws);
+  if (!session || session.runId !== runId) return;
+  await closeSession(ws);
 }
 
 export async function closeAllSessions() {
@@ -312,11 +338,13 @@ export async function askSession(ws, msg, signal) {
   while (true) {
     let session = sessions.get(ws);
     const sessionStartedAt = Date.now();
+    let started = null;
     if (!session || session.runId !== msg.runId) {
       await closeSession(ws);
       session = createSession(msg, { revived: revives > 0 });
       await session.start();
       rememberSession(ws, session);
+      started = session;
       sessionMs += Date.now() - sessionStartedAt;
     } else if (shouldReanchor(session, msg)) {
       const reason = session.turns >= REANCHOR_TURN_LIMIT ? 'turns' : 'url';
@@ -325,12 +353,14 @@ export async function askSession(ws, msg, signal) {
       session = createSession(msg, { reanchored: true });
       await session.start();
       rememberSession(ws, session);
+      started = session;
       sessionMs += Date.now() - sessionStartedAt;
     }
     try {
       const result = await session.ask(msg, signal);
-      return { ...result, timings: { ...result.timings, sessionMs } };
+      return { ...result, timings: { ...result.timings, sessionMs: sessionMs + (started?.initWaitMs || 0) } };
     } catch (err) {
+      sessionMs += started?.initWaitMs || 0;
       const recoverable = /session ended/i.test(String(err?.message || ''));
       if (signal?.aborted || !recoverable) {
         await closeSession(ws);
@@ -472,6 +502,12 @@ wss.on('connection', (ws, req) => {
         return ws.send(JSON.stringify({ type: 'stopped', id: msg.id }));
       }
 
+      if (msg.type === 'end_run') {
+        await closeRunSession(ws, msg.runId);
+        forgetRunImages(msg.runId);
+        return;
+      }
+
       if (msg.type === 'local_action') {
         const abortCtrl = queryAbortCtrl;
         const scope = normalizeExecScope(msg.scope);
@@ -496,6 +532,7 @@ wss.on('connection', (ws, req) => {
       if (msg.type === 'query_action') {
         const { id, step, model } = msg;
         const abortCtrl = queryAbortCtrl;
+        clearIdleClose(ws);
 
         try {
           if (abortCtrl?.signal?.aborted) {
@@ -512,7 +549,6 @@ wss.on('connection', (ws, req) => {
           console.log(`[Bridge] Querying agy session (${model || 'auto'}${scopeNote}) for step ${step} on ${msg.url}`);
           const result = await askSession(ws, msg, abortCtrl.signal);
           if (result?.action?.action === 'done') {
-            await closeSession(ws);
             forgetRunImages(msg.runId);
           }
 
@@ -538,8 +574,12 @@ wss.on('connection', (ws, req) => {
               timings,
             }));
           }
+          if (result?.action?.action === 'done') {
+            await closeSession(ws);
+          } else {
+            armIdleClose(ws);
+          }
         } catch (err) {
-          await closeSession(ws);
           untrackQuery(ws, abortCtrl);
           forgetRunImages(msg.runId);
           const aborted = Boolean(abortCtrl?.signal?.aborted);
@@ -571,6 +611,7 @@ wss.on('connection', (ws, req) => {
               aborted,
             }));
           }
+          await closeSession(ws);
         }
       }
     });
