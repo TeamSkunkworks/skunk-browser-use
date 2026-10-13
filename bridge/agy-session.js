@@ -228,6 +228,12 @@ export class AgySession {
     this.lastUrl = '';
     this.observedProc = null;
     this.silenceLimitMs = RESULT_SILENCE_LIMIT_MS;
+    this.spawnedAt = 0;
+    this.initAt = 0;
+  }
+
+  get initWaitMs() {
+    return this.initAt ? Math.max(0, this.initAt - this.spawnedAt) : 0;
   }
 
   args() {
@@ -258,12 +264,14 @@ export class AgySession {
     this.stderrDecoder = new StringDecoder('utf8');
     this.stderrTail = '';
     this.reasoningChunks = [];
+    this.initAt = 0;
     this.proc = spawnAgy(this.agyPath, this.args(), {
       cwd: this.dir,
       stdio: ['pipe', 'pipe', 'pipe'],
       env: process.env,
       windowsHide: true,
     });
+    this.spawnedAt = Date.now();
     const proc = this.proc;
     proc.stdout.on('data', (data) => {
       if (this.proc === proc) this.onData(this.decodeChunk(this.stdoutDecoder, data));
@@ -339,6 +347,7 @@ export class AgySession {
       this.buffer = this.buffer.slice(idx + width);
       const event = parseStreamLine(line);
       if (event) this.noteActivity();
+      if (event?.event === 'init' && !this.initAt) this.initAt = Date.now();
       if (event?.event === 'result') {
         const reasoning = this.reasoningChunks.splice(0).join('\n').trim();
         if (this.discardedResults > 0) {
@@ -484,7 +493,7 @@ export class AgySession {
         throw new Error('No action in agy result');
       }
       this.turns += 1;
-      return { action, usage, reasoning, modelMs: Date.now() - sentAt };
+      return { action, usage, reasoning, modelMs: Date.now() - Math.max(sentAt, this.initAt) };
     } catch (err) {
       err.usage = usage;
       err.modelMs = Date.now() - sentAt;
