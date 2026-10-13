@@ -751,10 +751,13 @@ When answering questions or providing summaries about the page, deliver the comp
 `;
 }
 
-export function buildSessionPreamble({ goal, threadContext, sessionNote, scope }) {
+export function buildSessionPreamble({ goal, threadContext, sessionNote, scope, attachmentFiles = [] }) {
   let prompt = `${preamblePrefix(normalizeExecScope(scope))}\n`;
   if (sessionNote) prompt += `${sessionNote}\n`;
   prompt += `Goal: "${goal}"\n`;
+  if (attachmentFiles.length > 0) {
+    prompt += `The user attached images for this goal. They are files in the working directory: ${attachmentFiles.join(', ')}. View them before choosing the first action.\n`;
+  }
   if (threadContext && threadContext.length > 0) {
     prompt += `\nPrevious turns in this conversation:\n`;
     for (const turn of threadContext.slice(-4)) {

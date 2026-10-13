@@ -19,6 +19,8 @@ import { createStatusVerifier } from './status-verifier.js';
 import { renderMarkdown } from './markdown.js';
 import { baseModelId, baseModelIds, nearestEffort, supportedEfforts } from './model-options.js';
 import { DEFAULT_EXEC_SCOPE, EXEC_SCOPE_CONFIRMS, isWiderScope, normalizeExecScope } from './agent/exec-scope.js';
+import { USER_IMAGE_MAX_COUNT } from './user-images.js';
+import { prepareUserImage } from './user-image-input.js';
 
 const globalStatusDot = document.getElementById('globalStatusDot');
 const btnNewChat = document.getElementById('btnNewChat');
@@ -46,6 +48,8 @@ const btnBannerSettings = document.getElementById('btnBannerSettings');
 const slashPopup = document.getElementById('slashPopup');
 const slashPopupList = document.getElementById('slashPopupList');
 const promptInput = document.getElementById('promptInput');
+const attachmentStrip = document.getElementById('attachmentStrip');
+const attachmentHint = document.getElementById('attachmentHint');
 const tabContextPill = document.getElementById('tabContextPill');
 const contextIcon = document.getElementById('contextIcon');
 const contextHost = document.getElementById('contextHost');
@@ -194,6 +198,8 @@ const scheduledRunner = createScheduledRunner({
 let runActive = false;
 let agyState = { installed: false, loggedIn: false };
 let currentTurnElements = null;
+let pendingImages = [];
+let preparingImageCount = 0;
 let threadTurns = [];
 let historyThreadId = null;
 const runHistoryStore = new RunHistoryStore();
@@ -683,7 +689,7 @@ function prepareSubmitUI(goal, options) {
     welcomeHero.classList.add('hidden');
   }
 
-  appendUserMessage(goal);
+  appendUserMessage(goal, options?.attachments?.length || 0);
 
   const turn = createAssistantTurn();
   turn.goal = goal;
@@ -750,6 +756,7 @@ async function executeAgentTurn(goal, turn, options) {
       maxSteps,
       maxDurationMs,
       maxTokens,
+      attachments: options?.attachments,
     });
     const reply = describeRunResult(result);
     if (reply.metrics) turn.metrics = reply.metrics;
@@ -797,13 +804,24 @@ async function saveTurnToHistory(turn, { goal, isScheduled }) {
 }
 
 async function handleUserSubmit(promptText, options = {}) {
+  const fromComposer = promptText === undefined;
   const goal = (promptText || promptInput.value || '').trim();
+  if (fromComposer && preparingImageCount > 0) {
+    setAttachmentHint('이미지를 준비하는 중이에요. 잠시 후 다시 보내 주세요.');
+    return false;
+  }
+  if (fromComposer && !goal && pendingImages.length > 0) {
+    setAttachmentHint('이미지와 함께 보낼 요청을 입력해 주세요.');
+    return false;
+  }
   const valid = await validateSubmitPrerequisites(goal, options);
   if (!valid) return false;
 
+  const attachments = fromComposer ? pendingImages.map(({ mimeType, data }) => ({ mimeType, data })) : [];
+  if (fromComposer) clearPendingImages();
   runActive = true;
-  const turn = prepareSubmitUI(goal, options);
-  await executeAgentTurn(goal, turn, options);
+  const turn = prepareSubmitUI(goal, { ...options, attachments });
+  await executeAgentTurn(goal, turn, { ...options, attachments });
   return true;
 }
 
@@ -875,10 +893,16 @@ function formatClock(ms) {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 }
 
-function appendUserMessage(text) {
+function appendUserMessage(text, imageCount = 0) {
   const div = document.createElement('div');
   div.className = 'user-msg';
   div.textContent = text;
+  if (imageCount > 0) {
+    const note = document.createElement('div');
+    note.className = 'user-msg-note';
+    note.textContent = `이미지 ${imageCount}장 첨부`;
+    div.appendChild(note);
+  }
   messageStream.appendChild(div);
   scrollChatToBottom();
 }
@@ -1338,6 +1362,77 @@ function resizePromptInput() {
   promptInput.style.height = Math.min(promptInput.scrollHeight, 160) + 'px';
 }
 
+function setAttachmentHint(message) {
+  attachmentHint.textContent = message;
+  attachmentHint.classList.toggle('hidden', !message);
+}
+
+function renderAttachmentStrip() {
+  attachmentStrip.innerHTML = '';
+  pendingImages.forEach((image, index) => {
+    const item = document.createElement('div');
+    item.className = 'attachment-item';
+    const preview = document.createElement('img');
+    preview.src = image.previewUrl;
+    preview.alt = `첨부 이미지 ${index + 1}`;
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'attachment-remove';
+    remove.title = '제거';
+    remove.setAttribute('aria-label', `첨부 이미지 ${index + 1} 제거`);
+    remove.innerHTML = icon('x', 12);
+    remove.onclick = () => removePendingImage(image.id);
+    item.append(preview, remove);
+    attachmentStrip.appendChild(item);
+  });
+  attachmentStrip.classList.toggle('hidden', pendingImages.length === 0);
+}
+
+function removePendingImage(id) {
+  const image = pendingImages.find((item) => item.id === id);
+  if (!image) return;
+  URL.revokeObjectURL(image.previewUrl);
+  pendingImages = pendingImages.filter((item) => item.id !== id);
+  setAttachmentHint('');
+  renderAttachmentStrip();
+  promptInput.focus();
+}
+
+function clearPendingImages() {
+  for (const image of pendingImages) URL.revokeObjectURL(image.previewUrl);
+  pendingImages = [];
+  setAttachmentHint('');
+  renderAttachmentStrip();
+}
+
+async function addPendingImages(files) {
+  for (const file of files) {
+    if (pendingImages.length + preparingImageCount >= USER_IMAGE_MAX_COUNT) {
+      setAttachmentHint(`이미지는 최대 ${USER_IMAGE_MAX_COUNT}장까지 첨부할 수 있어요.`);
+      return;
+    }
+    preparingImageCount += 1;
+    try {
+      const prepared = await prepareUserImage(file);
+      pendingImages = [...pendingImages, { ...prepared, id: crypto.randomUUID() }];
+      setAttachmentHint('');
+      renderAttachmentStrip();
+    } catch (err) {
+      setAttachmentHint(err.message);
+    } finally {
+      preparingImageCount -= 1;
+    }
+  }
+}
+
+function handlePromptPaste(e) {
+  const files = [...(e.clipboardData?.items || [])]
+    .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
+    .map((item) => item.getAsFile())
+    .filter(Boolean);
+  if (files.length > 0) addPendingImages(files);
+}
+
 async function handlePromptInput() {
   resizePromptInput();
 
@@ -1571,6 +1666,7 @@ async function handleScopeChange(e) {
 function setupPromptListeners() {
   promptInput.addEventListener('input', handlePromptInput);
   promptInput.addEventListener('keydown', handlePromptKeydown);
+  promptInput.addEventListener('paste', handlePromptPaste);
 
   btnSend.onclick = () => handleUserSubmit();
   btnStop.onclick = stopCurrentExecution;

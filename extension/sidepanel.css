@@ -1163,6 +1163,61 @@ kbd {
   outline: none;
 }
 
+.attachment-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.attachment-item {
+  position: relative;
+  width: 64px;
+  height: 64px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background-color: var(--raised);
+}
+
+.attachment-item img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+}
+
+.attachment-remove {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background-color: rgba(0, 0, 0, 0.72);
+  color: var(--text);
+}
+
+.attachment-remove:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
+.attachment-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-3);
+}
+
+.user-msg-note {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
 .composer-row {
   min-width: 0;
   display: flex;

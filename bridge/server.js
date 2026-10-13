@@ -9,6 +9,7 @@ import { AgySession, cleanupStaleDirs, shouldReanchor, REANCHOR_TURN_LIMIT } fro
 import { isDevMode, devLog } from './dev-log.js';
 import { runLocalAction } from './local-actions.js';
 import { normalizeExecScope } from '../extension/agent/exec-scope.js';
+import { normalizeUserImages } from '../extension/user-images.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -265,6 +266,20 @@ export function installBridgeShutdown() {
 
 installBridgeShutdown();
 
+const runImages = new Map();
+
+export function rememberRunImages(runId, images) {
+  if (images.length > 0) runImages.set(runId, images);
+}
+
+export function runImagesFor(runId) {
+  return runImages.get(runId) || [];
+}
+
+export function forgetRunImages(runId) {
+  runImages.delete(runId);
+}
+
 const defaultSessionFactory = (msg, opts) => new AgySession({
   model: msg.model,
   effort: msg.effort,
@@ -272,6 +287,7 @@ const defaultSessionFactory = (msg, opts) => new AgySession({
   threadContext: msg.threadContext,
   runId: msg.runId,
   scope: msg.scope,
+  attachments: runImagesFor(msg.runId),
   revived: Boolean(opts?.revived),
   reanchored: Boolean(opts?.reanchored),
 });
@@ -485,6 +501,11 @@ wss.on('connection', (ws, req) => {
           if (abortCtrl?.signal?.aborted) {
             throw new Error('Operation aborted by user');
           }
+          const attachments = normalizeUserImages(msg.attachments);
+          if (!attachments.ok) {
+            throw new Error(attachments.error);
+          }
+          rememberRunImages(msg.runId, attachments.images);
           const queueMs = Date.now() - receivedAt;
           const scope = normalizeExecScope(msg.scope);
           const scopeNote = scope === 'browser' ? '' : ` · scope ${scope}`;
@@ -492,6 +513,7 @@ wss.on('connection', (ws, req) => {
           const result = await askSession(ws, msg, abortCtrl.signal);
           if (result?.action?.action === 'done') {
             await closeSession(ws);
+            forgetRunImages(msg.runId);
           }
 
           untrackQuery(ws, abortCtrl);
@@ -519,6 +541,7 @@ wss.on('connection', (ws, req) => {
         } catch (err) {
           await closeSession(ws);
           untrackQuery(ws, abortCtrl);
+          forgetRunImages(msg.runId);
           const aborted = Boolean(abortCtrl?.signal?.aborted);
           const error = aborted ? '작업이 중지되었습니다.' : (err?.message || '행동 결정 실패');
           if (aborted) {

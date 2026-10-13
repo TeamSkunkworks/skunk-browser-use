@@ -327,6 +327,12 @@ export class AgentLoop {
     return { ...result, metrics: this.runMetrics() };
   }
 
+  takePendingAttachments() {
+    const attachments = this.pendingAttachments;
+    this.pendingAttachments = [];
+    return attachments.length > 0 ? attachments : undefined;
+  }
+
   runMetrics() {
     return summarizeRunMetrics(this.stepMetrics, this.runStartedAt ? Date.now() - this.runStartedAt : 0);
   }
@@ -363,6 +369,7 @@ export class AgentLoop {
     maxUnchangedSteps,
     maxReadChunks,
     maxTokens,
+    attachments,
   }) {
     if (isScheduled !== undefined) {
       this.isScheduled = Boolean(isScheduled);
@@ -380,6 +387,7 @@ export class AgentLoop {
     if (maxReadChunks !== undefined) this.maxReadChunks = maxReadChunks != null ? maxReadChunks : DEFAULT_MAX_READ_CHUNKS;
     if (maxTokens !== undefined) this.maxTokens = maxTokens;
     this.goal = goal;
+    this.pendingAttachments = Array.isArray(attachments) ? attachments : [];
     this.targetTabId = targetTabId;
     this.bridgeClient = bridgeClient;
     this.model = model;
@@ -577,6 +585,7 @@ export class AgentLoop {
         const queryStartedAt = Date.now();
         const queryPromise = this.bridgeClient.queryAction({
           goal: this.goal,
+          attachments: this.takePendingAttachments(),
           url: snapshot.url,
           title: snapshot.title,
           snapshotText: snapshot.visibleText,

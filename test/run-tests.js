@@ -25,7 +25,9 @@ import { pageChangeKey, controlKey, hashText } from '../extension/agent/page-fin
 import { createStepMetric, applyBridgeMetrics, summarizeRunMetrics, formatTokenCount, formatSeconds, describeTokenSuffix, formatDuration, metricsTableRows, METRICS_COLUMNS } from '../extension/agent/run-metrics.js';
 import { buildMetricsTable } from '../extension/metrics-table.js';
 import { HISTORY_INDEX_KEY, LEGACY_HISTORY_KEY, RunHistoryStore, buildTurnRecord, formatDateTime, maskInputAction, normalizeHistorySettings, pruneThreads, scrubValues, searchThreads, summarizeThread, threadStorageKey } from '../extension/run-history.js';
-import { BridgeClient } from '../extension/bridge-client.js';
+import { BridgeClient, buildQueryActionPayload } from '../extension/bridge-client.js';
+import { USER_IMAGE_MAX_BYTES, USER_IMAGE_MAX_COUNT, base64ByteLength, isUserImageType, normalizeUserImages, userImageFileNames } from '../extension/user-images.js';
+import { forgetRunImages, rememberRunImages, runImagesFor } from '../bridge/server.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/submit-gate.js';
 import { slashQuery } from '../extension/slash-query.js';
 import { headerTabId } from '../extension/header-tab.js';
@@ -1999,6 +2001,131 @@ function testBuildSessionPreambleUnit() {
   assert.ok(noteAt >= firstPrefix.length, 'The session note follows the rules');
   assert.ok(noteAt < second.indexOf('Goal: "Read my inbox"'), 'The session note precedes the goal');
   console.log('✓ buildSessionPreamble unit tests passed.');
+}
+
+function testUserImageNormalization() {
+  console.log('\n[TEST] User images are validated and reduced to mimeType and data...');
+  assert.deepStrictEqual(normalizeUserImages(undefined), { ok: true, images: [] });
+  assert.deepStrictEqual(normalizeUserImages(null), { ok: true, images: [] });
+  assert.deepStrictEqual(
+    normalizeUserImages([{ mimeType: 'image/png', data: 'AAAA', name: 'shot.png' }, { mimeType: 'image/jpeg', data: 'AAA=' }]),
+    { ok: true, images: [{ mimeType: 'image/png', data: 'AAAA' }, { mimeType: 'image/jpeg', data: 'AAA=' }] },
+  );
+  assert.strictEqual(normalizeUserImages('AAAA').ok, false);
+  assert.match(normalizeUserImages(Array(USER_IMAGE_MAX_COUNT + 1).fill({ mimeType: 'image/png', data: 'AAAA' })).error, /최대 4장/);
+
+  for (const bad of [
+    { mimeType: 'image/gif', data: 'AAAA' },
+    { mimeType: 'image/png', data: '' },
+    { mimeType: 'image/png', data: 'AAA' },
+    { mimeType: 'image/png', data: 'AA*A' },
+    { mimeType: 'image/png', data: 'A=AA' },
+    { mimeType: 'image/png', data: 42 },
+    null,
+  ]) {
+    assert.strictEqual(normalizeUserImages([bad]).ok, false, `rejects ${JSON.stringify(bad)}`);
+  }
+
+  const limitData = 'A'.repeat(4 * Math.floor(USER_IMAGE_MAX_BYTES / 3));
+  assert.strictEqual(normalizeUserImages([{ mimeType: 'image/webp', data: limitData }]).ok, true);
+  const oversize = 'A'.repeat(Math.ceil(USER_IMAGE_MAX_BYTES / 3) * 4 + 4);
+  assert.match(normalizeUserImages([{ mimeType: 'image/webp', data: oversize }]).error, /5MB 이하/);
+
+  assert.strictEqual(base64ByteLength('AA=='), 1);
+  assert.strictEqual(base64ByteLength('AAA='), 2);
+  assert.strictEqual(base64ByteLength('AAAA'), 3);
+  assert.deepStrictEqual(
+    userImageFileNames([{ mimeType: 'image/png' }, { mimeType: 'image/jpeg' }, { mimeType: 'image/webp' }]),
+    ['user-image-1.png', 'user-image-2.jpg', 'user-image-3.webp'],
+  );
+  assert.ok(isUserImageType('image/webp'));
+  assert.ok(!isUserImageType('image/svg+xml'));
+  console.log('✓ User image validation accepts PNG/JPEG/WebP within the count and size caps.');
+}
+
+function testRunImageLifecycle() {
+  console.log('\n[TEST] Run images stay with their own run and are dropped when it ends...');
+  const first = [{ mimeType: 'image/png', data: 'AAAA' }];
+  const second = [{ mimeType: 'image/jpeg', data: 'AAA=' }];
+  forgetRunImages('run-a');
+  forgetRunImages('run-b');
+  rememberRunImages('run-a', first);
+  rememberRunImages('run-b', second);
+  assert.deepStrictEqual(runImagesFor('run-a'), first, 'Concurrent runs keep their own images');
+  assert.deepStrictEqual(runImagesFor('run-b'), second);
+  assert.deepStrictEqual(runImagesFor('run-c'), []);
+  rememberRunImages('run-b', []);
+  assert.deepStrictEqual(runImagesFor('run-b'), second, 'Queries without images keep the run images');
+  forgetRunImages('run-b');
+  assert.deepStrictEqual(runImagesFor('run-a'), first, 'Forgetting one run keeps the other');
+  assert.deepStrictEqual(runImagesFor('run-b'), []);
+  forgetRunImages('run-a');
+  assert.deepStrictEqual(runImagesFor('run-a'), []);
+  console.log('✓ Run images are kept per run and forgotten when the run ends.');
+}
+
+function testQueryActionPayloadCarriesAttachments() {
+  const attachments = [{ mimeType: 'image/png', data: 'AAAA' }];
+  assert.deepStrictEqual(buildQueryActionPayload({ goal: '요약', attachments }).attachments, attachments);
+  assert.ok(!('attachments' in buildQueryActionPayload({ goal: '요약', attachments: undefined })), 'Queries without images omit the field');
+  console.log('✓ query_action carries attachments only when present.');
+}
+
+async function testAgySessionWritesAttachmentsForFirstTurn() {
+  console.log('\n[TEST] Attached images are written to the agy working directory and named only in the first preamble...');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-attachments-'));
+  try {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+    const jpg = Buffer.from([0xff, 0xd8, 0xff]);
+    const written = [];
+    const session = new AgySession({
+      goal: 'Describe the screenshot',
+      attachments: [
+        { mimeType: 'image/png', data: png.toString('base64') },
+        { mimeType: 'image/jpeg', data: jpg.toString('base64') },
+      ],
+    });
+    session.dir = dir;
+    session.writeAttachments();
+    assert.deepStrictEqual(fs.readFileSync(path.join(dir, 'user-image-1.png')), png);
+    assert.deepStrictEqual(fs.readFileSync(path.join(dir, 'user-image-2.jpg')), jpg);
+
+    session.proc = {
+      stdin: {
+        write(line, cb) {
+          written.push(JSON.parse(line).message.content);
+          if (cb) cb();
+        },
+      },
+    };
+    const first = session.turn({ url: 'https://example.com/', step: 1, title: 'Example', snapshotText: 'Body text' });
+    session.onData(JSON.stringify({
+      event: 'result',
+      result: { status: 'SUCCESS', structured_output: { action: 'scroll', direction: 'down' } },
+    }) + '\n');
+    await first;
+    const note = 'The user attached images for this goal. They are files in the working directory: user-image-1.png, user-image-2.jpg. View them before choosing the first action.';
+    assert.ok(written[0].includes(note), 'The first preamble names the attached files');
+    assert.ok(written[0].indexOf(note) > written[0].indexOf('Goal: "Describe the screenshot"'), 'The image note follows the goal');
+
+    const second = session.turn({
+      url: 'https://example.com/',
+      step: 2,
+      title: 'Example',
+      snapshotText: 'Body text',
+      history: [{ action: 'scroll', status: 'success' }],
+    });
+    session.onData(JSON.stringify({
+      event: 'result',
+      result: { status: 'SUCCESS', structured_output: { action: 'done', message: 'ok' } },
+    }) + '\n');
+    await second;
+    assert.ok(!written[1].includes('user-image-1.png'), 'Later turns do not repeat the image note');
+    assert.ok(!buildSessionPreamble({ goal: 'Describe the screenshot' }).includes('attached images'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  console.log('✓ Attached images are saved for agy and named only in the first preamble.');
 }
 
 function testObservationLogGating() {
@@ -8834,6 +8961,126 @@ async function testAgentLoopCollectsStepMetrics() {
   }
   console.log('✓ AgentLoop reports step timings and token totals.');
 }
+async function testAgentLoopSendsAttachmentsOnlyWithFirstQuery() {
+  console.log('\n[TEST] AgentLoop sends the run attachments with its first query only...');
+  const previousChrome = globalThis.chrome;
+  try {
+    const tab = { id: 102, url: 'https://example.com/page' };
+    globalThis.chrome = { tabs: { get: async () => tab, query: async () => [tab] } };
+    const cdp = {
+      async takeSnapshot() { return { url: tab.url, interactiveElements: [{ ref: 1, tag: 'button' }] }; },
+      async click() { return { ok: true }; },
+      async waitForSettle() {},
+      hasBlockingDialog() { return false; },
+    };
+    const queries = [];
+    const bridge = {
+      async queryAction(params) {
+        queries.push(params);
+        return queries.length === 1
+          ? { success: true, action: { action: 'click', ref: 1 } }
+          : { success: true, action: { action: 'done', message: 'ok' } };
+      },
+    };
+    const attachments = [{ mimeType: 'image/png', data: 'AAAA' }];
+    const loop = new AgentLoop({ cdpController: cdp, onStepLog() {}, onStatusChange() {} });
+    const result = await loop.start({ goal: 'attach', targetTabId: 102, bridgeClient: bridge, attachments });
+    assert.strictEqual(result.success, true);
+    assert.strictEqual(queries.length, 2);
+    assert.deepStrictEqual(queries[0].attachments, attachments);
+    assert.strictEqual(queries[1].attachments, undefined);
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+  console.log('✓ AgentLoop attaches images to the first query only.');
+}
+
+async function testBridgeDeliversAttachmentsToAgyWorkingDirectory() {
+  console.log('\n[TEST] Bridge writes attached images into the agy working directory and keeps them when the session is re-anchored...');
+  const prevAgyPath = process.env.AGY_PATH;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-agy-images-'));
+  const script = path.join(tmpDir, 'fake-agy.js');
+  fs.writeFileSync(script, [
+    "const fs = require('fs');",
+    "if (process.argv[2] === 'models') { console.log('gemini-3.8-flash-low Gemini 3.8 Flash (Low)'); process.exit(0); }",
+    "const names = ['user-image-1.png', 'user-image-2.jpg'];",
+    "let buffer = '';",
+    "process.stdin.on('data', (chunk) => {",
+    "  buffer += chunk;",
+    "  for (let end = buffer.indexOf('\\n'); end !== -1; end = buffer.indexOf('\\n')) {",
+    "    const line = buffer.slice(0, end);",
+    "    buffer = buffer.slice(end + 1);",
+    "    if (!line.trim()) continue;",
+    "    const content = JSON.parse(line).message.content;",
+    "    const report = {",
+    "      present: names.every((name) => fs.existsSync(name)),",
+    "      mentioned: names.every((name) => content.includes(name)),",
+    "      png: fs.readFileSync(names[0]).toString('hex'),",
+    "    };",
+    "    const structured_output = content.includes('https://example.com/next')",
+    "      ? { action: 'done', message: JSON.stringify(report) }",
+    "      : { action: 'scroll', direction: 'down' };",
+    "    process.stdout.write(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', structured_output } }) + '\\n');",
+    "  }",
+    "});",
+  ].join('\n'));
+  const fakeAgy = path.join(tmpDir, process.platform === 'win32' ? 'agy.cmd' : 'agy');
+  if (process.platform === 'win32') {
+    fs.writeFileSync(fakeAgy, `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`);
+  } else {
+    fs.writeFileSync(fakeAgy, `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
+    fs.chmodSync(fakeAgy, 0o755);
+  }
+
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0]);
+  const attachments = [
+    { mimeType: 'image/png', data: png.toString('base64') },
+    { mimeType: 'image/jpeg', data: jpg.toString('base64') },
+  ];
+
+  process.env.AGY_PATH = fakeAgy;
+  const bridge = await startBridge(0);
+  const client = new BridgeClient({ host: '127.0.0.1', port: bridge.port, token: bridge.token, queryTimeoutMs: 30000 });
+  try {
+    const first = await client.queryAction({
+      goal: '사진 확인',
+      url: 'https://example.com/start',
+      title: 'Start',
+      snapshotText: 'Start page',
+      step: 1,
+      runId: 'images-run',
+      attachments,
+    });
+    assert.strictEqual(first.success, true);
+    assert.strictEqual(first.action.action, 'scroll');
+
+    const second = await client.queryAction({
+      goal: '사진 확인',
+      url: 'https://example.com/next',
+      title: 'Next',
+      snapshotText: 'Next page',
+      step: 2,
+      runId: 'images-run',
+    });
+    assert.strictEqual(second.success, true);
+    assert.strictEqual(second.action.action, 'done');
+    const report = JSON.parse(second.action.message);
+    assert.strictEqual(report.present, true, 'The image files exist in the agy working directory');
+    assert.strictEqual(report.mentioned, true, 'The re-anchored preamble names both files');
+    assert.strictEqual(report.png, png.toString('hex'), 'The PNG bytes arrive unchanged');
+    assert.deepStrictEqual(runImagesFor('images-run'), [], 'The run images are dropped when the run is done');
+  } finally {
+    client.disconnect();
+    bridge.server.close();
+    await closeAllSessions();
+    if (prevAgyPath === undefined) delete process.env.AGY_PATH;
+    else process.env.AGY_PATH = prevAgyPath;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+  console.log('✓ Bridge delivers attached images to agy and keeps them across a re-anchored session.');
+}
+
 async function testLastActionResultObservation() {
   const readText8000 = 'A'.repeat(8000);
   const readDetail8000 = `source=page offset=0 length=8000 end\n${readText8000}`;
@@ -10055,6 +10302,12 @@ async function runAll() {
   await testIdlessBridgeErrorRejectsQuery();
   testGifObjectUrls();
   testBuildSessionPreambleUnit();
+  testUserImageNormalization();
+  testRunImageLifecycle();
+  testQueryActionPayloadCarriesAttachments();
+  await testAgySessionWritesAttachmentsForFirstTurn();
+  await testAgentLoopSendsAttachmentsOnlyWithFirstQuery();
+  await testBridgeDeliversAttachmentsToAgyWorkingDirectory();
   testSessionPreambleTruncatesPreviousTurns();
   testPreviousTurnResultsStayInsideFence();
   testObservationLogGating();

@@ -18,6 +18,7 @@ import {
 } from './agy-client.js';
 import { devLog } from './dev-log.js';
 import { normalizeExecScope } from '../extension/agent/exec-scope.js';
+import { userImageFileNames } from '../extension/user-images.js';
 
 const STDERR_LIMIT = 4096;
 const STDERR_MESSAGE_LIMIT = 500;
@@ -203,12 +204,13 @@ process.once('exit', () => {
 });
 
 export class AgySession {
-  constructor({ model, effort, goal, threadContext, runId, agyPath, scope, revived = false, reanchored = false } = {}) {
+  constructor({ model, effort, goal, threadContext, runId, agyPath, scope, attachments = [], revived = false, reanchored = false } = {}) {
     this.model = model || '';
     this.effort = effort || 'low';
     this.scope = normalizeExecScope(scope);
     this.goal = goal || '';
     this.threadContext = threadContext || [];
+    this.attachments = Array.isArray(attachments) ? attachments : [];
     this.runId = runId || '';
     this.agyPath = agyPath || findAgyPath();
     this.dir = '';
@@ -252,6 +254,7 @@ export class AgySession {
     } catch (err) {
       console.warn(`Failed to write PID file in ${this.dir}:`, err);
     }
+    this.writeAttachments();
     this.dead = false;
     this.buffer = '';
     this.stdoutDecoder = new StringDecoder('utf8');
@@ -281,6 +284,13 @@ export class AgySession {
       this.dead = true;
       this.proc = null;
       this.rejectWaiters(new Error(this.endedMessage()));
+    });
+  }
+
+  writeAttachments() {
+    const names = userImageFileNames(this.attachments);
+    this.attachments.forEach((image, index) => {
+      fs.writeFileSync(path.join(this.dir, names[index]), Buffer.from(image.data, 'base64'));
     });
   }
 
@@ -436,6 +446,7 @@ export class AgySession {
           threadContext: this.threadContext,
           sessionNote,
           scope: this.scope,
+          attachmentFiles: userImageFileNames(this.attachments),
         }),
       });
     }
