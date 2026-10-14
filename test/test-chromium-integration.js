@@ -110,6 +110,52 @@ document.getElementById('b').onclick=()=>setTimeout(()=>{const p=document.create
   '/aria-switch': `<html><body><button id="s" role="switch" aria-checked="false" onclick="this.setAttribute('aria-checked', String(this.getAttribute('aria-checked') !== 'true'))">알림 받기</button></body></html>`,
   '/aria-pressed': `<html><body><button id="p" aria-pressed="false" onclick="this.setAttribute('aria-pressed', String(this.getAttribute('aria-pressed') !== 'true'))">굵게</button></body></html>`,
   '/aria-checkbox': `<html><body><div id="c" role="checkbox" tabindex="0" aria-checked="false" onclick="this.setAttribute('aria-checked', String(this.getAttribute('aria-checked') !== 'true'))">약관 동의</div></body></html>`,
+  '/controlled-choice': `<html><body>
+<label><input id="agree" type="checkbox"> 약관 동의</label>
+<label><input id="news" type="checkbox"> 뉴스레터</label>
+<label><input id="free" name="plan" type="radio" value="free" checked> 무료</label>
+<label><input id="pro" name="plan" type="radio" value="pro"> 프로</label>
+<label>이름 <input id="name" type="text"></label>
+<label><input id="locked" type="checkbox" disabled> 잠긴 항목</label>
+<label><input id="blocked" type="checkbox" onclick="event.preventDefault()"> 막힌 항목</label>
+<pre id="state"></pre>
+<script>
+  const state = { agree: false, news: false, plan: 'free', name: '' };
+  const nodes = {
+    agree: document.getElementById('agree'),
+    news: document.getElementById('news'),
+    free: document.getElementById('free'),
+    pro: document.getElementById('pro'),
+    name: document.getElementById('name'),
+  };
+  const checkedDescriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked');
+  const trackChecked = (el, onUserChange) => {
+    let known = el.checked;
+    Object.defineProperty(el, 'checked', {
+      configurable: true,
+      get() { return checkedDescriptor.get.call(this); },
+      set(value) { known = Boolean(value); checkedDescriptor.set.call(this, value); },
+    });
+    el.addEventListener('click', () => {
+      if (el.checked === known) return;
+      known = el.checked;
+      onUserChange(el.checked);
+    });
+  };
+  const render = () => {
+    nodes.agree.checked = state.agree;
+    nodes.news.checked = state.news;
+    nodes.free.checked = state.plan === 'free';
+    nodes.pro.checked = state.plan === 'pro';
+    document.getElementById('state').textContent = JSON.stringify(state);
+  };
+  trackChecked(nodes.agree, (value) => { state.agree = value; render(); });
+  trackChecked(nodes.news, (value) => { state.news = value; render(); });
+  trackChecked(nodes.free, () => { state.plan = 'free'; render(); });
+  trackChecked(nodes.pro, () => { state.plan = 'pro'; render(); });
+  nodes.name.addEventListener('input', () => { state.name = nodes.name.value; render(); });
+  render();
+</script></body></html>`,
   '/text-panels': `<html><body>
 <nav><a id="t1" href="#">소개</a> <a id="t2" href="#">가격</a></nav>
 <section id="p1"><p>소개 · 무료 체험 14일 제공</p></section>
@@ -341,6 +387,10 @@ async function readRefs(page) {
   );
 }
 
+async function readControlledState(page) {
+  return page.evaluate(() => JSON.parse(document.getElementById('state').textContent));
+}
+
 async function readInlineStyles(page) {
   return page.$$eval('#a, #b', (elements) => elements.map((el) => [el.id, el.style.boxShadow, el.style.outline]));
 }
@@ -561,6 +611,64 @@ try {
       assert.ok(updated.visibleText.includes('Total: $15.00'), updated.visibleText);
       assert.ok(!updated.visibleText.includes('$12.00'), updated.visibleText);
       assert.equal(snapshotEvals, 2, '본문이 바뀌면 캐시된 스냅샷을 반환하면 안 된다');
+    }),
+  );
+
+  await run('form_input: 값 추적기가 있는 제어 체크박스·라디오도 앱 상태에 반영되고 다른 입력 뒤에도 유지된다', () =>
+    withController('/controlled-choice', async ({ page, ctl }) => {
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refs = await readRefs(page);
+
+      const agree = await ctl.formInput(TAB_ID, { ref: refs.agree, checked: true });
+      assert.equal(agree.ok, true, JSON.stringify(agree));
+      const pro = await ctl.formInput(TAB_ID, { ref: refs.pro, checked: true });
+      assert.equal(pro.ok, true, JSON.stringify(pro));
+      const name = await ctl.formInput(TAB_ID, { ref: refs.name, text: '홍길동' });
+      assert.equal(name.ok, true, JSON.stringify(name));
+
+      assert.deepEqual(await readControlledState(page), { agree: true, news: false, plan: 'pro', name: '홍길동' });
+      assert.equal(await page.locator('#agree').isChecked(), true, '입력 뒤 리렌더로 약관 동의가 풀렸다');
+      assert.equal(await page.locator('#pro').isChecked(), true, '입력 뒤 리렌더로 프로 라디오가 풀렸다');
+    }),
+  );
+
+  await run('form_input: 이미 원하는 상태인 체크박스는 클릭하지 않는다', () =>
+    withController('/controlled-choice', async ({ page, ctl }) => {
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refs = await readRefs(page);
+
+      const result = await ctl.formInput(TAB_ID, { ref: refs.news, checked: false });
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.deepEqual(await readControlledState(page), { agree: false, news: false, plan: 'free', name: '' });
+    }),
+  );
+
+  await run('form_input: 프레임이 멈춘 숨김 탭에서도 시간 초과 전에 체크 결과를 돌려준다', () =>
+    withController('/controlled-choice', async ({ page, ctl }) => {
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refs = await readRefs(page);
+      await page.evaluate(() => { window.requestAnimationFrame = () => 0; });
+
+      const started = Date.now();
+      const result = await ctl.formInput(TAB_ID, { ref: refs.agree, checked: true });
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.ok(Date.now() - started < COMMAND_TIMEOUT_MS, '프레임 콜백을 기다리다 명령 시간이 초과됐다');
+      assert.equal((await readControlledState(page)).agree, true);
+    }),
+  );
+
+  await run('form_input: 비활성화되거나 클릭을 막은 체크박스는 성공이 아니라 not_applied로 실패한다', () =>
+    withController('/controlled-choice', async ({ page, ctl }) => {
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refs = await readRefs(page);
+
+      for (const id of ['locked', 'blocked']) {
+        const result = await ctl.formInput(TAB_ID, { ref: refs[id], checked: true });
+        assert.equal(result.ok, false, `${id}: ${JSON.stringify(result)}`);
+        assert.equal(result.reason, 'not_applied', `${id}: ${JSON.stringify(result)}`);
+        assert.equal(await page.locator(`#${id}`).isChecked(), false, `${id}: DOM이 바뀌었다`);
+      }
+      assert.deepEqual(await readControlledState(page), { agree: false, news: false, plan: 'free', name: '' });
     }),
   );
 

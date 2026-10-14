@@ -307,12 +307,18 @@ export function buildFormInputScript(ref, text, option, checked) {
     ignoreError(() => el.focus());
     const type = (el.getAttribute('type') || '').toLowerCase();
     if (type === 'checkbox' || type === 'radio') {
-      if (typeof checked === 'boolean' && el.checked !== checked) {
-        el.checked = checked;
-        el.dispatchEvent(new Event('input', { bubbles: true }));
-        el.dispatchEvent(new Event('change', { bubbles: true }));
-      }
-      return { ok: true, checked: !!el.checked };
+      if (typeof checked !== 'boolean' || el.checked === checked) return { ok: true, checked: !!el.checked };
+      el.click();
+      const nextFrame = () => new Promise((resolve) => {
+        const timer = setTimeout(resolve, 100);
+        requestAnimationFrame(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+      return nextFrame().then(nextFrame).then(() => (
+        el.checked === checked ? { ok: true, checked: !!el.checked } : { ok: false, reason: 'not_applied' }
+      ));
     }
     if (el.tagName === 'SELECT') {
       const want = String(option || text || '');
