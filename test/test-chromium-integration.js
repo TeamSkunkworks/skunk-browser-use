@@ -107,6 +107,22 @@ document.getElementById('b').onclick=()=>setTimeout(()=>{const p=document.create
   document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<button id="sb">그림자</button>';
 </script>
 </body></html>`,
+  '/aria-switch': `<html><body><button id="s" role="switch" aria-checked="false" onclick="this.setAttribute('aria-checked', String(this.getAttribute('aria-checked') !== 'true'))">알림 받기</button></body></html>`,
+  '/aria-pressed': `<html><body><button id="p" aria-pressed="false" onclick="this.setAttribute('aria-pressed', String(this.getAttribute('aria-pressed') !== 'true'))">굵게</button></body></html>`,
+  '/aria-checkbox': `<html><body><div id="c" role="checkbox" tabindex="0" aria-checked="false" onclick="this.setAttribute('aria-checked', String(this.getAttribute('aria-checked') !== 'true'))">약관 동의</div></body></html>`,
+  '/text-panels': `<html><body>
+<nav><a id="t1" href="#">소개</a> <a id="t2" href="#">가격</a></nav>
+<section id="p1"><p>소개 · 무료 체험 14일 제공</p></section>
+<section id="p2" style="display:none"><p>월 29,000원부터 시작</p></section>
+<script>
+for (const [tab, shown, hidden] of [['t1', 'p1', 'p2'], ['t2', 'p2', 'p1']]) {
+  document.getElementById(tab).addEventListener('click', (e) => {
+    e.preventDefault();
+    document.getElementById(shown).style.display = '';
+    document.getElementById(hidden).style.display = 'none';
+  });
+}
+</script></body></html>`,
 };
 
 function crossOriginHostPage(port) {
@@ -545,6 +561,50 @@ try {
       assert.ok(updated.visibleText.includes('Total: $15.00'), updated.visibleText);
       assert.ok(!updated.visibleText.includes('$12.00'), updated.visibleText);
       assert.equal(snapshotEvals, 2, '본문이 바뀌면 캐시된 스냅샷을 반환하면 안 된다');
+    }),
+  );
+
+  const ARIA_STATE_CASES = [
+    { path: '/aria-switch', label: '알림 받기', state: 'checked', kind: 'role="switch" aria-checked' },
+    { path: '/aria-pressed', label: '굵게', state: 'pressed', kind: 'aria-pressed' },
+    { path: '/aria-checkbox', label: '약관 동의', state: 'checked', kind: 'div role="checkbox" aria-checked' },
+  ];
+
+  for (const { path: pagePath, label, state, kind } of ARIA_STATE_CASES) {
+    await run(`스냅샷 캐시: 클릭으로 ${kind} 상태가 바뀌면 캐시 대신 바뀐 관찰을 돌려준다`, () =>
+      withController(pagePath, async ({ ctl }) => {
+        const before = await ctl.takeSnapshot(TAB_ID, { vision: false });
+        const control = before.interactiveElements.find((el) => el.text === label);
+        assert.ok(control, `관찰에 ${label} 요소가 없음`);
+        assert.ok(!control.state.includes(state), `클릭 전부터 ${state} 상태임: ${control.state}`);
+
+        const clicked = await ctl.click(TAB_ID, { ref: control.ref });
+        assert.equal(clicked.ok, true);
+        await ctl.waitForSettle(TAB_ID);
+
+        const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+        const toggled = after.interactiveElements.find((el) => el.text === label);
+        assert.ok(toggled.state.includes(state), `클릭 뒤 관찰에 ${state} 상태가 없음: ${toggled.state}`);
+        assert.notEqual(pageSignature(after), pageSignature(before), '상태가 바뀌었는데 페이지 서명이 같다');
+      }),
+    );
+  }
+
+  await run('스냅샷 캐시: 역할도 조작 요소도 없는 본문 패널이 표시 전환되면 캐시 대신 바뀐 본문을 돌려준다', () =>
+    withController('/text-panels', async ({ ctl }) => {
+      const before = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.ok(before.visibleText.includes('무료 체험 14일'), before.visibleText);
+      const tab = before.interactiveElements.find((el) => el.text === '가격');
+      assert.ok(tab, '관찰에 가격 탭이 없음');
+
+      const clicked = await ctl.click(TAB_ID, { ref: tab.ref });
+      assert.equal(clicked.ok, true);
+      await ctl.waitForSettle(TAB_ID);
+
+      const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.ok(after.visibleText.includes('월 29,000원부터 시작'), after.visibleText);
+      assert.ok(!after.visibleText.includes('무료 체험 14일'), after.visibleText);
+      assert.notEqual(pageSignature(after), pageSignature(before), '보이는 본문이 바뀌었는데 페이지 서명이 같다');
     }),
   );
 

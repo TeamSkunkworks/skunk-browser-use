@@ -486,11 +486,11 @@ async function testSensitiveDataMasking() {
         return shown ? { width: 40, height: 20, top, left: 5, bottom: top + 20 } : { width: 0, height: 0, top: 0, left: 0, bottom: 0 };
       },
     });
-    const fingerprintOf = (elements, bodyText = 'page') => {
+    const fingerprintOf = (elements, bodyText = 'page', visibleText = bodyText) => {
       const doc = {
         title: 'T',
         scrollingElement: { scrollTop: 0 },
-        body: { textContent: bodyText },
+        body: { textContent: bodyText, innerText: visibleText },
         createTreeWalker() {
           let done = false;
           return { nextNode: () => (done ? null : ((done = true), { nodeValue: bodyText })) };
@@ -518,6 +518,26 @@ async function testSensitiveDataMasking() {
     toggled[2] = makeEl('item 2', { top: 10 + 2 * 30, expanded: 'true' });
     assert.notStrictEqual(fingerprintOf(toggled), baseline, 'aria-expanded changes must change the fingerprint');
     assert.notStrictEqual(fingerprintOf(base(), 'page plus a lot more hidden content below'), baseline, 'off-screen text growth must change the fingerprint');
+    assert.notStrictEqual(
+      fingerprintOf(base(), '소개 무료 체험 14일 월 29,000원', '소개 무료 체험 14일'),
+      fingerprintOf(base(), '소개 무료 체험 14일 월 29,000원', '가격 월 29,000원'),
+      'a rendered-text change with the same textContent (a panel shown or hidden) must change the fingerprint',
+    );
+    const ariaAt = (attrs) => {
+      const list = base();
+      const el = makeEl('item 0');
+      const readAttr = el.getAttribute;
+      el.getAttribute = (name) => (name in attrs ? attrs[name] : readAttr(name));
+      list[0] = el;
+      return list;
+    };
+    for (const [name, value] of [['aria-checked', 'true'], ['aria-pressed', 'true'], ['aria-selected', 'true'], ['aria-current', 'page'], ['aria-disabled', 'true']]) {
+      assert.notStrictEqual(
+        fingerprintOf(ariaAt({ [name]: value })),
+        fingerprintOf(ariaAt({})),
+        `${name} changes must change the fingerprint`,
+      );
+    }
     const prefix = '상품 안내 문구입니다. '.repeat(40);
     const sameLengthBefore = `${prefix}Total: $12.00`;
     const sameLengthAfter = `${prefix}Total: $15.00`;
@@ -677,6 +697,14 @@ async function testSensitiveDataMasking() {
       pageSignature(snap(inputAt(valueAfter), bodyBefore)),
       'an input value change must change the signature',
     );
+    const stateAt = (state) => elements.map((el, i) => (i === 50 ? { ...el, state } : el));
+    for (const state of ['pressed', 'selected', 'checked']) {
+      assert.notStrictEqual(
+        pageSignature(snap(stateAt(state), bodyBefore)),
+        pageSignature(snap(elements, bodyBefore)),
+        `a ${state} control must change the signature`,
+      );
+    }
   }
   assert.strictEqual(isAbsolutePath('C:\\\\Users\\\\me\\\\a.txt'), true);
   assert.strictEqual(isAbsolutePath('/tmp/a.txt'), true);
