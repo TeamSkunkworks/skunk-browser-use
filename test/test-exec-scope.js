@@ -138,6 +138,21 @@ async function testLocalActionExecutor() {
     fs.writeFileSync(path.join(dir, 'empty.txt'), '');
     assert.strictEqual(await runLocalAction({ action: 'read_file', path: path.join(dir, 'empty.txt') }, { scope: 'local-read' }), '(empty file)');
 
+    const sample = '안녕하세요 주문번호 1234\n배송지: 서울특별시 강남구';
+    fs.writeFileSync(path.join(dir, 'utf16le.txt'), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(sample, 'utf16le')]));
+    fs.writeFileSync(path.join(dir, 'utf16be.txt'), Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(sample, 'utf16le').swap16()]));
+    fs.writeFileSync(path.join(dir, 'cp949.txt'), Buffer.from('bec8b3e7c7cfbcbcbfe420c1d6b9aeb9f8c8a320313233340ab9e8bcdbc1f63a20bcadbfefc6afbab0bdc320b0adb3b2b1b8', 'hex'));
+    fs.writeFileSync(path.join(dir, 'bom-utf8.txt'), Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('hello')]));
+    fs.writeFileSync(path.join(dir, 'noise.dat'), Buffer.from([0x80, 0x81, 0xfe, 0x90, 0xff, 0x82, 0x83, 0x84, 0x85, 0x86, 0x01, 0x02]));
+    fs.writeFileSync(path.join(dir, 'split.txt'), Buffer.concat([Buffer.alloc(256 * 1024 - 1, 'a'), Buffer.from('한')]));
+    const readText = (name, extra = {}) => runLocalAction({ action: 'read_file', path: path.join(dir, name), ...extra }, { scope: 'local-read' });
+    assert.strictEqual(await readText('utf16le.txt'), sample);
+    assert.strictEqual(await readText('utf16be.txt'), sample);
+    assert.strictEqual(await readText('bom-utf8.txt'), 'hello');
+    assert.strictEqual(await readText('cp949.txt'), `${sample}\n[decoded as CP949]`);
+    assert.match(await readText('noise.dat'), /looks binary/);
+    assert.strictEqual(await readText('split.txt', { maxLength: 20000 }), `${'a'.repeat(20000)}\n[truncated: 262146 bytes total]`);
+
     await assert.rejects(
       runLocalAction({ action: 'write_file', path: path.join(dir, 'x.txt'), content: 'x' }, { scope: 'local-read' }),
       /not allowed in the "local-read" scope/,
