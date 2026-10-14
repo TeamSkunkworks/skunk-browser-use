@@ -65,12 +65,13 @@ npm start
 | `AGY_EXTENSION_ID` | `nefibgmnajbbgfafiohbgiekcdfocaci` | 브리지가 `/token`과 CORS를 허용할 확장 프로그램 ID 목록(쉼표로 구분). 지정하면 기본값 대신 이 목록만 허용합니다. 확장을 포크하거나 `manifest.json`의 `key`가 다른 빌드를 로드했을 때 그 빌드의 ID를 넣어야 토큰을 자동으로 받습니다. |
 | `AGY_BRIDGE_DEV` | 꺼짐 | `1` 또는 `true`이면 dev 모드로 `agy`에 보낸 메시지·추론·선택한 액션을 콘솔에 남깁니다. `npm run dev`가 이 값을 켭니다. |
 | `AGY_BRIDGE_DEV_LOG` | 비어 있음 | `AGY_BRIDGE_DEV`가 켜져 있을 때 dev 로그를 저장할 JSONL 파일 경로. 지정하지 않으면 파일로 저장하지 않습니다. |
+| `AGY_BRIDGE_ISOLATE_HOME` | 꺼짐 | `1` 또는 `true`이면 세션마다 `agy`의 홈 폴더(`HOME`·`USERPROFILE`)를 세션 임시 폴더로 바꿔 사용자 전역 설정을 읽지 않게 합니다. 로그인 정보는 그대로 씁니다. 아래 "agy 전역 설정과 세션 기동"을 봅니다. |
 
 ### agy 전역 설정과 세션 기동
 
-브리지는 세션마다 `agy`를 사용자의 전역 설정(`~/.gemini/config/`, 활성 MCP 서버·플러그인·스킬)을 그대로 적용해 띄웁니다. 브라우저 자동화에 필요 없는 설정도 함께 올라가므로 기동 시간과 메모리에 영향을 줄 수 있습니다. 현재 agy 1.3.4에서는 이 설정을 브리지에서 끄는 옵션이 없습니다.
+브리지는 기본적으로 세션마다 `agy`를 사용자의 전역 설정(`~/.gemini/config/`, 활성 MCP 서버·플러그인·스킬)을 그대로 적용해 띄웁니다. 브라우저 자동화에 필요 없는 설정도 함께 올라가 기동 시간과 메모리를 늘립니다. agy 1.3.5에는 이 설정을 끄는 CLI 옵션이 없습니다. 그래서 `AGY_BRIDGE_ISOLATE_HOME=1`을 설정하면 세션 홈을 임시 폴더로 바꿔 전역 MCP 서버를 띄우지 않습니다. 기본값은 꺼져 있습니다.
 
-`npm run measure:session`은 프롬프트를 보내지 않고 세션 하나를 띄웠다가 종료하면서 기동 시간(`initMs`), 도구 수, 프로세스 수와 메모리(Windows에서만)를 출력합니다. 전역 설정을 바꾼 전후를 비교할 때 쓰세요.
+`npm run measure:session`은 프롬프트를 보내지 않고 세션 하나를 띄웠다가 종료하면서 기동 시간(`initMs`), 도구 수, 프로세스 수와 메모리(Windows에서만)를 출력합니다. 전역 설정을 바꾼 전후나 `AGY_BRIDGE_ISOLATE_HOME`을 켠 전후를 비교할 때 쓰세요.
 
 ## 🛠️ 개발용 로그 (dev 모드)
 

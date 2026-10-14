@@ -24,6 +24,10 @@ const STDERR_LIMIT = 4096;
 const STDERR_MESSAGE_LIMIT = 500;
 export const RESULT_SILENCE_LIMIT_MS = 240000;
 
+export function isolateHomeEnabled(env = process.env) {
+  return /^(1|true)$/i.test(String(env.AGY_BRIDGE_ISOLATE_HOME || '').trim());
+}
+
 const pendingTempDirs = new Set();
 export const activeSessionDirs = new Set();
 
@@ -233,8 +237,9 @@ process.once('exit', () => {
 });
 
 export class AgySession {
-  constructor({ model, effort, goal, threadContext, runId, agyPath, scope, attachments = [], revived = false, reanchored = false } = {}) {
+  constructor({ model, effort, goal, threadContext, runId, agyPath, scope, attachments = [], revived = false, reanchored = false, isolateHome = isolateHomeEnabled() } = {}) {
     this.model = model || '';
+    this.isolateHome = Boolean(isolateHome);
     this.effort = effort || 'low';
     this.scope = normalizeExecScope(scope);
     this.goal = goal || '';
@@ -301,7 +306,7 @@ export class AgySession {
     this.proc = spawnAgy(this.agyPath, this.args(), {
       cwd: this.dir,
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: process.env,
+      env: this.spawnEnv(),
       windowsHide: true,
     });
     this.spawnedAt = Date.now();
@@ -323,6 +328,13 @@ export class AgySession {
       this.proc = null;
       this.rejectWaiters(new Error(this.endedMessage()));
     });
+  }
+
+  spawnEnv() {
+    if (!this.isolateHome) return process.env;
+    const home = path.join(this.dir, 'home');
+    fs.mkdirSync(home, { recursive: true });
+    return { ...process.env, HOME: home, USERPROFILE: home };
   }
 
   writeAttachments() {

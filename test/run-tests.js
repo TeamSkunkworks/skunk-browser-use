@@ -31,7 +31,7 @@ import { forgetRunImages, rememberRunImages, runImagesFor } from '../bridge/serv
 import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/submit-gate.js';
 import { slashQuery } from '../extension/slash-query.js';
 import { headerTabId } from '../extension/header-tab.js';
-import { AgySession, shouldReanchor, REANCHOR_TURN_LIMIT, NAVIGATE_ACTIONS, RESULT_SILENCE_LIMIT_MS, formatRawResponse, logRejected, isProcessAlive } from '../bridge/agy-session.js';
+import { AgySession, shouldReanchor, REANCHOR_TURN_LIMIT, NAVIGATE_ACTIONS, RESULT_SILENCE_LIMIT_MS, formatRawResponse, logRejected, isProcessAlive, isolateHomeEnabled } from '../bridge/agy-session.js';
 import { isDevMode, printableText, devLogFilePath, resetDevLog } from '../bridge/dev-log.js';
 import { createScheduledDispatcher, createScheduledRunner } from '../extension/scheduled-runner.js';
 import { createStatusVerifier } from '../extension/status-verifier.js';
@@ -5396,6 +5396,33 @@ async function testAgyStdoutMultibyteSplitAndStderr() {
   assert.ok(session.stderrTail.length <= 4096);
   assert.ok(session.stderrSummary().length <= 500);
   console.log('✓ Multibyte stdout split across chunks parses and stderr surfaces in failure.');
+}
+
+async function testAgySessionIsolatesHomeOnlyWhenEnabled() {
+  console.log('\n[TEST] AGY_BRIDGE_ISOLATE_HOME points agy at a session-local home and leaves the default environment alone...');
+  assert.strictEqual(isolateHomeEnabled({ AGY_BRIDGE_ISOLATE_HOME: '1' }), true);
+  assert.strictEqual(isolateHomeEnabled({ AGY_BRIDGE_ISOLATE_HOME: 'TRUE' }), true);
+  assert.strictEqual(isolateHomeEnabled({ AGY_BRIDGE_ISOLATE_HOME: '0' }), false);
+  assert.strictEqual(isolateHomeEnabled({}), false);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-isolate-'));
+  try {
+    const plain = new AgySession({ goal: 'home', isolateHome: false });
+    plain.dir = dir;
+    assert.strictEqual(plain.spawnEnv(), process.env);
+
+    const isolated = new AgySession({ goal: 'home', isolateHome: true });
+    isolated.dir = dir;
+    const env = isolated.spawnEnv();
+    const home = path.join(dir, 'home');
+    assert.strictEqual(env.HOME, home);
+    assert.strictEqual(env.USERPROFILE, home);
+    assert.ok(fs.statSync(home).isDirectory());
+    assert.strictEqual(env.LOCALAPPDATA, process.env.LOCALAPPDATA);
+    console.log('✓ Isolated sessions get a session-local home; default sessions keep the caller environment.');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 async function testBridgeShutdownClosesSessions() {
@@ -11210,6 +11237,7 @@ async function runAll() {
   testContextIconXssFix();
   await testInstallBridgeShutdown();
   await testAgyStdoutMultibyteSplitAndStderr();
+  await testAgySessionIsolatesHomeOnlyWhenEnabled();
   await testBridgeShutdownClosesSessions();
   await testUnrecoverableQueryErrorClosesSession();
   await testStatusResultCarriesDefaultModel();
