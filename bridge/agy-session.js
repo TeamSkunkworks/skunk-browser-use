@@ -11,6 +11,7 @@ import {
   cachedAvailableModels,
   findAgyPath,
   killProcessTree,
+  pageIdentity,
   parseStreamLine,
   reasoningFromStreamEvent,
   resolveModelAndEffort,
@@ -120,6 +121,7 @@ export function logRejected(meta, reason, raw, runId) {
 }
 
 export const REANCHOR_TURN_LIMIT = 5;
+export const PAGE_REUSE_LIMIT = 2;
 export const NAVIGATE_ACTIONS = new Set(['navigate', 'new_tab', 'history', 'switch_tab', 'close_tab']);
 
 function stripHash(url) {
@@ -259,6 +261,9 @@ export class AgySession {
     this.dead = false;
     this.introduced = false;
     this.seenStep = 0;
+    this.pageKey = '';
+    this.pageStep = 0;
+    this.pageReuses = 0;
     this.revived = Boolean(revived);
     this.reanchored = Boolean(reanchored);
     this.turns = 0;
@@ -483,7 +488,14 @@ export class AgySession {
     const sameUrl = Boolean(this.lastUrl && stripHash(params?.url) === stripHash(this.lastUrl));
     const compactText = Boolean(this.introduced && sameUrl && isInteraction);
     const seenStep = this.introduced ? this.seenStep : null;
-    const parts = [{ kind: 'observation', text: buildObservation({ ...params, compactText, seenStep }) }];
+    const pageKey = pageIdentity({ ...params, compactText });
+    const pageUnchanged = pageKey === this.pageKey
+      && this.pageReuses < PAGE_REUSE_LIMIT
+      && !params?.previousError;
+    const parts = [{
+      kind: 'observation',
+      text: buildObservation({ ...params, compactText, seenStep, pageUnchanged, unchangedSinceStep: this.pageStep }),
+    }];
     if (!this.introduced) {
       let sessionNote;
       if (this.reanchored) {
@@ -507,6 +519,13 @@ export class AgySession {
       this.seenStep = latestHistoryStep(params?.history);
       this.lastUrl = params?.url || '';
       this.observedProc = this.proc;
+      if (pageUnchanged) {
+        this.pageReuses += 1;
+      } else {
+        this.pageKey = pageKey;
+        this.pageStep = params?.step;
+        this.pageReuses = 0;
+      }
     }, meta || { step: params?.step, attempt: 1 });
   }
 

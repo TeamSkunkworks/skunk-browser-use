@@ -7096,6 +7096,66 @@ async function testContinuingObservationSendsOnlyNewSteps() {
   console.log('✓ Continuing observations send only unseen steps, and a new session still lists the earlier ones.');
 }
 
+async function testUnchangedPageSendsOneLineObservation() {
+  console.log('\n[TEST] Unchanged page replaces Elements and Visible text with one line...');
+  const page = {
+    url: 'https://example.com/docs',
+    title: 'Docs',
+    snapshotText: 'UNCHANGED_BODY',
+    interactiveElements: [{ ref: 1, role: 'link', text: 'ELEMENT_ONE' }],
+  };
+  const scrollStep = (step) => ({ step, action: 'scroll', status: 'success', reason: 'SCROLL_REASON' });
+  const historyBefore = (step) => Array.from({ length: step - 1 }, (_, i) => scrollStep(i + 1));
+  const unchangedNote = (step) => `Page unchanged since step ${step}: Elements and Visible text are identical to that observation, and its refs are still valid.`;
+
+  const { session, written } = scriptedAgySession(Array.from({ length: 8 }, () => ({ action: 'scroll', direction: 'down' })).concat([{ action: 'done', message: 'ok' }]));
+  await session.ask({ ...page, step: 1, history: [] });
+  await session.ask({ ...page, step: 2, history: historyBefore(2), lastResults: [{ action: 'javascript', detail: 'JS_RESULT_TEXT' }] });
+  await session.ask({ ...page, step: 3, history: historyBefore(3) });
+  await session.ask({ ...page, step: 4, history: historyBefore(4) });
+  await session.ask({ ...page, step: 5, history: historyBefore(5) });
+  await session.ask({ ...page, url: 'https://example.com/other', step: 6, history: historyBefore(6) });
+  await session.ask({ ...page, url: 'https://example.com/other', interactiveElements: [{ ref: 2, role: 'link', text: 'ELEMENT_TWO' }], step: 7, history: historyBefore(7) });
+  await session.ask({ ...page, url: 'https://example.com/other', interactiveElements: [{ ref: 2, role: 'link', text: 'ELEMENT_TWO' }], snapshotText: 'CHANGED_BODY', step: 8, history: historyBefore(8) });
+  const last = await session.ask({ ...page, url: 'https://example.com/other', interactiveElements: [{ ref: 2, role: 'link', text: 'ELEMENT_TWO' }], snapshotText: 'CHANGED_BODY', step: 9, history: historyBefore(9) });
+  assert.strictEqual(last.action.action, 'done');
+  assert.strictEqual(written.length, 9);
+
+  assert.ok(written[0].includes('Elements:') && written[0].includes('UNCHANGED_BODY'), 'The first observation sends the full page');
+  assert.ok(!written[1].includes('Elements:') && !written[1].includes('UNCHANGED_BODY'), 'An unchanged page drops Elements and Visible text');
+  assert.ok(written[1].includes(unchangedNote(1)), 'The unchanged note names the step that carried the full page');
+  assert.ok(written[1].includes('URL: https://example.com/docs') && written[1].includes('Title: Docs'), 'URL and title are still sent');
+  assert.ok(written[1].includes('JS_RESULT_TEXT'), 'Last action result is still sent when the page is unchanged');
+  assert.ok(written[2].includes(unchangedNote(1)), 'A second unchanged observation still points at the full page');
+  assert.ok(written[2].includes('Step 2: scroll -> success.') && !written[2].includes('Step 1: scroll'), 'Recent step results keep only steps the session has not seen');
+  assert.ok(written[3].includes('Elements:') && written[3].includes('UNCHANGED_BODY'), 'Two unchanged observations in a row are followed by the full page');
+  assert.ok(!written[3].includes('Page unchanged since'), 'The full page does not carry the unchanged note');
+  assert.ok(written[4].includes(unchangedNote(4)), 'The count restarts after the full page');
+  assert.ok(written[5].includes('URL: https://example.com/other') && written[5].includes('Elements:'), 'A URL change sends the full page');
+  assert.ok(written[6].includes('ELEMENT_TWO') && written[6].includes('Elements:'), 'A changed element list sends the full page');
+  assert.ok(written[7].includes('CHANGED_BODY') && written[7].includes('Elements:'), 'A changed visible text sends the full page');
+  assert.ok(written[8].includes(unchangedNote(8)) && !written[8].includes('CHANGED_BODY'), 'The same page after a full send is collapsed again');
+
+  const retried = scriptedAgySession([
+    { action: 'scroll', direction: 'down' },
+    { action: 'done', message: 'ok' },
+  ], { failWrites: [1] });
+  await retried.session.ask({ ...page, step: 1, history: [] });
+  const resent = await retried.session.ask({ ...page, step: 2, history: historyBefore(2) });
+  assert.strictEqual(resent.action.action, 'done');
+  assert.strictEqual(retried.written.length, 2);
+  assert.ok(retried.written[1].includes('UNCHANGED_BODY'), 'A retry after an undelivered observation sends the full page');
+  assert.ok(retried.written[1].includes('failed validation: write EPIPE'));
+  assert.ok(!retried.written[1].includes('Page unchanged since'));
+
+  const compact = buildObservation({ ...page, step: 2, pageUnchanged: true, unchangedSinceStep: 1, compactText: true });
+  assert.ok(compact.includes(unchangedNote(1)));
+  assert.ok(!compact.includes('Elements:') && !compact.includes('Visible text ('), 'The unchanged observation has no page blocks');
+  assert.ok(!compact.includes('Visible text is limited'), 'The compact note is dropped when no visible text is sent');
+
+  console.log('✓ Unchanged pages send one line, and changes, retries, and the consecutive limit send the full page.');
+}
+
 function testSessionPreambleTruncatesPreviousTurns() {
   console.log('\n[TEST] Session preamble truncates long previous turns...');
   const longGoal = `GOAL_START ${'g'.repeat(1000)} GOAL_TAIL`;
@@ -11296,6 +11356,7 @@ async function runAll() {
   await testAgySessionReanchoredPromptContent();
   await testValidationRetrySendsOnlyError();
   await testContinuingObservationSendsOnlyNewSteps();
+  await testUnchangedPageSendsOneLineObservation();
   await testAgySessionReportsUsageAndTimings();
   await testAgyStartupIsReportedAsSessionTime();
   await testBridgeActionResultCarriesMetrics();
