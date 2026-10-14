@@ -27,6 +27,9 @@ export function controlKey(control) {
     item.expanded || '',
     item.disabled ? 1 : 0,
     item.checked ? 1 : 0,
+    item.pressed ? 1 : 0,
+    item.selected ? 1 : 0,
+    item.current || '',
     shown,
     shown ? `${top},${left}` : '',
     label,
@@ -47,6 +50,7 @@ export function pageChangeKey(parts) {
     }
   }
   const bodyText = String(input.bodyText || '');
+  const visibleText = String(input.visibleText || '');
   const sample = String(input.textSample || '').slice(0, PAGE_CHANGE_TEXT_SAMPLE);
   const scrollTop = Number.isFinite(Number(input.scrollTop)) ? Math.round(Number(input.scrollTop)) : 0;
   return [
@@ -57,6 +61,7 @@ export function pageChangeKey(parts) {
     limit,
     bodyText.length,
     hashText(bodyText),
+    hashText(visibleText),
     hash,
   ].join('|');
 }
@@ -81,6 +86,8 @@ function controlFromObservation(el) {
     expanded: item.expanded || (stateHas(item.state, 'expanded') ? 'true' : ''),
     disabled: Boolean(item.disabled) || stateHas(item.state, 'disabled'),
     checked: Boolean(item.checked) || stateHas(item.state, 'checked'),
+    pressed: stateHas(item.state, 'pressed'),
+    selected: stateHas(item.state, 'selected'),
     shown,
     top: rect.y != null ? rect.y : rect.top,
     left: rect.x != null ? rect.x : rect.left,
@@ -143,8 +150,11 @@ export const PAGE_FINGERPRINT_SCRIPT = `(() => {
         role: el.getAttribute('role') || '',
         href: el.getAttribute('href') || '',
         expanded: el.getAttribute('aria-expanded') || '',
-        disabled: Boolean(el.disabled),
-        checked: Boolean(el.checked),
+        disabled: Boolean(el.disabled) || el.getAttribute('aria-disabled') === 'true',
+        checked: Boolean(el.checked) || el.getAttribute('aria-checked') === 'true',
+        pressed: el.getAttribute('aria-pressed') === 'true',
+        selected: Boolean(el.selected) || el.getAttribute('aria-selected') === 'true',
+        current: el.getAttribute('aria-current') || '',
         shown,
         top: r.top,
         left: r.left,
@@ -159,6 +169,7 @@ export const PAGE_FINGERPRINT_SCRIPT = `(() => {
       textSample: sample,
       controls,
       bodyText: doc.body ? String(doc.body.textContent || '') : '',
+      visibleText: doc.body ? String(doc.body.innerText || '') : '',
     });
     const frameKeys = [];
     for (const frame of doc.querySelectorAll('iframe')) {
