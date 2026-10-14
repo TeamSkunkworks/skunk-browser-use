@@ -92,6 +92,7 @@ async function measure(options) {
 
     const report = {
       label: options.label,
+      isolateHome: session.isolateHome,
       agyVersion: agyVersion(agyPath),
       initMs: session.initWaitMs,
       tools: Array.isArray(initPayload.tools) ? initPayload.tools.length : null,
