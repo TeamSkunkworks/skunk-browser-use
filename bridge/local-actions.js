@@ -18,6 +18,15 @@ const SHELL_TIMEOUT_MIN_MS = 1000;
 const SHELL_TIMEOUT_MAX_MS = 120000;
 const DRIVE_LETTER_START = 'C'.charCodeAt(0);
 const DRIVE_LETTER_COUNT = 24;
+const TEXT_BOMS = [
+  { encoding: 'utf-8', mark: [0xef, 0xbb, 0xbf] },
+  { encoding: 'utf-16le', mark: [0xff, 0xfe] },
+  { encoding: 'utf-16be', mark: [0xfe, 0xff] },
+];
+const NON_TEXT_CHARS = /[\u0001-\u0008\u000e-\u001f\u007f-\u009f\ufffd]/g;
+const NON_TEXT_RATIO_LIMIT = 0.1;
+const CP949_NOTE = '[decoded as CP949]';
+const BINARY_ERROR = 'file looks binary; read_file reads text only';
 
 function formatBytes(bytes) {
   const gib = bytes / 1024 ** 3;
@@ -75,6 +84,30 @@ async function listDir(action) {
   return [`${entries.length} entries in ${dir}`, ...shown, ...more].join('\n');
 }
 
+function bomEncoding(bytes) {
+  return TEXT_BOMS.find(({ mark }) => mark.every((byte, index) => bytes[index] === byte));
+}
+
+function looksBinary(text) {
+  const nonTextCount = text.match(NON_TEXT_CHARS)?.length ?? 0;
+  return nonTextCount / text.length > NON_TEXT_RATIO_LIMIT;
+}
+
+function decodeText(bytes, truncated) {
+  const bom = bomEncoding(bytes);
+  if (bom) {
+    const text = new TextDecoder(bom.encoding).decode(bytes.subarray(bom.mark.length), { stream: truncated });
+    return { text };
+  }
+  if (bytes.includes(0)) throw new Error(BINARY_ERROR);
+  try {
+    return { text: new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: truncated }) };
+  } catch (_) {}
+  const text = new TextDecoder('euc-kr').decode(bytes, { stream: truncated });
+  if (looksBinary(text)) throw new Error(BINARY_ERROR);
+  return { text, note: CP949_NOTE };
+}
+
 async function readFile(action) {
   const file = requireAbsolute(action.path);
   const limit = clampInt(action.maxLength, 1, READ_CHARS_MAX, READ_CHARS_DEFAULT);
@@ -89,12 +122,14 @@ async function readFile(action) {
   } finally {
     await handle.close();
   }
-  if (bytes.includes(0)) throw new Error('file looks binary; read_file reads text only');
-  const text = bytes.toString('utf8');
+  const bytesTruncated = stats.size > bytes.length;
+  const { text, note } = decodeText(bytes, bytesTruncated);
   const body = text.slice(0, limit);
   if (!body) return '(empty file)';
-  const truncated = stats.size > bytes.length || text.length > limit;
-  return truncated ? `${body}\n[truncated: ${stats.size} bytes total]` : body;
+  const lines = [body];
+  if (bytesTruncated || text.length > limit) lines.push(`[truncated: ${stats.size} bytes total]`);
+  if (note) lines.push(note);
+  return lines.join('\n');
 }
 
 async function writeFile(action) {
