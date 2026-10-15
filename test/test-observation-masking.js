@@ -87,6 +87,18 @@ const SIGNUP = `<header><nav aria-label="주 메뉴"><a href="/">홈</a> <a href
 </main>
 <footer><a href="/terms" id="terms">이용약관</a></footer>`;
 
+const NON_CONTROLS = `<main>
+  <button id="card-add">카드 추가</button>
+  <a id="account-number-help" href="#help">계좌번호 확인 방법</a>
+  <div role="button" id="pin" tabindex="0">핀 고정</div>
+  <button id="cvc-help" name="cvc-help">CVC 도움말 보기</button>
+  <button id="otp-resend">인증번호 재전송</button>
+  <a href="#x" id="credit-card-offers">신용카드 혜택 보기</a>
+  <input type="submit" id="card-submit" value="카드 등록">
+  <section id="card-benefits" tabindex="0"><h3>카드 혜택 안내</h3><p>해외 결제 수수료 면제, 연회비 1만원</p></section>
+  <label for="memo">메모</label><input id="memo" value="카드 메모">
+</main>`;
+
 const CHROME_PATHS = [
   process.env.CHROME_PATH,
   'C:/Program Files/Google/Chrome/Application/chrome.exe',
@@ -341,6 +353,40 @@ async function testSignupFormListsLabeledControlsOnceOnRealChrome(client) {
   console.log(`✓ Signup form elements: ${rows.length} rows, each labeled control listed once.`);
 }
 
+async function testNonControlsKeepTheirTextOnRealChrome(client) {
+  console.log('\n[TEST] Buttons, links and sections with card-like names keep their text in a real Chromium...');
+  const { evaluate, controller } = await openPage(client, NON_CONTROLS, "Boolean(document.getElementById('card-benefits'))");
+  const snapshot = await controller.takeSnapshot(1, { vision: false });
+  const observed = formatObservationLines(snapshot.interactiveElements);
+  const lines = observed.split('\n').filter(Boolean);
+  assert.ok(!observed.includes('(filled,'), `A non-input element was masked:\n${observed}`);
+
+  const refOf = (id) => evaluate(`document.getElementById('${id}').getAttribute('data-agy-ref')`);
+  const expected = {
+    'card-add': 'button "카드 추가"',
+    'account-number-help': 'link "계좌번호 확인 방법"',
+    pin: 'button "핀 고정"',
+    'cvc-help': 'button "CVC 도움말 보기"',
+    'otp-resend': 'button "인증번호 재전송"',
+    'credit-card-offers': 'link "신용카드 혜택 보기"',
+    'card-submit': 'button "카드 등록"',
+    memo: 'textbox "메모" value="카드 메모"',
+  };
+  for (const [id, line] of Object.entries(expected)) {
+    const ref = await refOf(id);
+    assert.ok(ref, `#${id} has no ref:\n${observed}`);
+    assert.ok(lines.some((row) => row.startsWith(`[${ref}] ${line}`)), `#${id} should be listed as "[${ref}] ${line}":\n${observed}`);
+  }
+
+  const sectionRef = await refOf('card-benefits');
+  assert.ok(lines.some((row) => row.startsWith(`[${sectionRef}] section "`) && row.includes('해외 결제 수수료 면제, 연회비 1만원')), `Section row lost its text:\n${observed}`);
+  const sectionRead = await controller.readText(1, { ref: sectionRef });
+  assert.ok(sectionRead.detail.includes('해외 결제 수수료 면제, 연회비 1만원'), `read { ref } of a section came back empty:\n${JSON.stringify(sectionRead)}`);
+  const buttonRead = await controller.readText(1, { ref: await refOf('card-add') });
+  assert.ok(buttonRead.detail.includes('카드 추가'), `read { ref } of a button lost its text:\n${JSON.stringify(buttonRead)}`);
+  console.log('✓ Buttons, links and sections keep their visible text in the observation and in read { ref }.');
+}
+
 async function runAll() {
   const chrome = await startChrome();
   const client = connect(chrome.url);
@@ -350,6 +396,7 @@ async function runAll() {
     await testObservationMasksSecretsOnRealChrome(client);
     await testPortalObservationGroupsRegionsOnRealChrome(client);
     await testSignupFormListsLabeledControlsOnceOnRealChrome(client);
+    await testNonControlsKeepTheirTextOnRealChrome(client);
   } finally {
     client.close();
     const exited = new Promise((resolve) => chrome.proc.once('exit', resolve));
