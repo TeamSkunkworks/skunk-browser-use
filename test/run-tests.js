@@ -27,7 +27,7 @@ import { buildMetricsTable } from '../extension/metrics-table.js';
 import { HISTORY_INDEX_KEY, LEGACY_HISTORY_KEY, RunHistoryStore, buildTurnRecord, formatDateTime, maskInputAction, normalizeHistorySettings, pruneThreads, scrubValues, searchThreads, summarizeThread, threadStorageKey } from '../extension/run-history.js';
 import { BridgeClient, buildQueryActionPayload } from '../extension/bridge-client.js';
 import { USER_IMAGE_MAX_BYTES, USER_IMAGE_MAX_COUNT, base64ByteLength, isUserImageType, normalizeUserImages, userImageFileNames } from '../extension/user-images.js';
-import { forgetRunImages, rememberRunImages, runImagesFor } from '../bridge/server.js';
+import { armRunImagesIdle, forgetRunImages, rememberRunImages, runImagesFor } from '../bridge/server.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/submit-gate.js';
 import { slashQuery } from '../extension/slash-query.js';
 import { headerTabId } from '../extension/header-tab.js';
@@ -2176,6 +2176,65 @@ function testRunImageLifecycle() {
   forgetRunImages('run-a');
   assert.deepStrictEqual(runImagesFor('run-a'), []);
   console.log('✓ Run images are kept per run and forgotten when the run ends.');
+}
+
+async function testIdleRunImagesExpire() {
+  console.log('\n[TEST] Images of an idle run expire, while a run that starts a new query keeps them...');
+  const image = [{ mimeType: 'image/png', data: 'AAAA' }];
+  rememberRunImages('run-expiring', image);
+  armRunImagesIdle('run-expiring', 20);
+  await waitUntilTrue(() => runImagesFor('run-expiring').length === 0);
+
+  rememberRunImages('run-busy', image);
+  armRunImagesIdle('run-busy', 20);
+  rememberRunImages('run-busy', []);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.deepStrictEqual(runImagesFor('run-busy'), image, 'A run that starts a new query keeps its images');
+  forgetRunImages('run-busy');
+  console.log('✓ Idle run images expire, and a run in use keeps them.');
+}
+
+async function testRunImagesDroppedWhenPanelDisconnects() {
+  console.log('\n[TEST] Run images go with the panel connection that attached them...');
+  const image = { mimeType: 'image/png', data: 'AAAA' };
+  setSessionFactory(() => ({
+    async start() {},
+    async ask() {
+      return { action: { action: 'click', ref: 1 }, attempt: 1, usage: null, timings: { modelMs: 1 } };
+    },
+    async close() {},
+  }));
+  const bridge = await startBridge(0);
+  const panel = new BridgeClient({ host: '127.0.0.1', port: bridge.port, token: bridge.token });
+  const otherPanel = new BridgeClient({ host: '127.0.0.1', port: bridge.port, token: bridge.token });
+  const query = (runId, attachments) => ({
+    goal: '이미지 확인',
+    url: 'https://example.com/start',
+    title: 'Start',
+    snapshotText: 'Start page',
+    step: 1,
+    runId,
+    attachments,
+  });
+  try {
+    const reply = await panel.queryAction(query('run-panel', [image]));
+    assert.strictEqual(reply.success, true);
+    await otherPanel.queryAction(query('run-other', [image]));
+    assert.strictEqual(runImagesFor('run-panel').length, 1);
+    assert.strictEqual(runImagesFor('run-other').length, 1);
+
+    panel.disconnect();
+    await waitUntilTrue(() => runImagesFor('run-panel').length === 0);
+    assert.strictEqual(runImagesFor('run-other').length, 1, 'Another panel keeps its run images');
+  } finally {
+    panel.disconnect();
+    otherPanel.disconnect();
+    bridge.server.close();
+    await closeAllSessions();
+    resetSessionFactory();
+    forgetRunImages('run-other');
+  }
+  console.log('✓ Disconnecting a panel drops only the run images it attached.');
 }
 
 function testQueryActionPayloadCarriesAttachments() {
@@ -11391,6 +11450,8 @@ async function runAll() {
   await testAgySessionWritesAttachmentsForFirstTurn();
   await testAgentLoopSendsAttachmentsOnlyWithFirstQuery();
   await testBridgeDeliversAttachmentsToAgyWorkingDirectory();
+  await testIdleRunImagesExpire();
+  await testRunImagesDroppedWhenPanelDisconnects();
   testSessionPreambleTruncatesPreviousTurns();
   testPreviousTurnResultsStayInsideFence();
   testObservationLogGating();
