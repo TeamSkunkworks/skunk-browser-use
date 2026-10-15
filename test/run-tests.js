@@ -18,7 +18,7 @@ import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
 import { maskSensitiveText, sensitiveFieldFlags, getSnapshotScript, composePageText, formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
-import { clampInt, sliceRead, textDigest, formatSearchDetail, formatToolsDetail } from '../extension/agent/page-tools.js';
+import { clampInt, sliceRead, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl } from '../extension/agent/page-tools.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
 import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from '../extension/agent/agent-loop.js';
 import { pageChangeKey, controlKey, hashText } from '../extension/agent/page-fingerprint.js';
@@ -143,6 +143,21 @@ function testRedactNetUrl() {
   assert.strictEqual(redactNetUrl(''), '');
 
   console.log('✓ redactNetUrl keeps only origin and path and handles malformed/falsy inputs.');
+}
+
+function testPublicPageUrl() {
+  console.log('\n[TEST] publicPageUrl keeps only scheme, host, and path of page URLs...');
+  assert.strictEqual(publicPageUrl('https://example.com/cb?code=abc123&state=xyz#access_token=SECRET'), 'https://example.com/cb');
+  assert.strictEqual(publicPageUrl('https://user:pw@intranet.example:8443/a?x=SECRET'), 'https://intranet.example:8443/a');
+  assert.strictEqual(publicPageUrl('http://localhost:8080/reset?token=SECRET#frag'), 'http://localhost:8080/reset');
+  assert.strictEqual(publicPageUrl('https://example.com/?code=SECRET'), 'https://example.com/');
+  assert.strictEqual(publicPageUrl('example.com/cb?code=SECRET'), 'example.com/cb');
+  assert.strictEqual(publicPageUrl('about:blank'), 'about:blank');
+  assert.strictEqual(publicPageUrl(''), '');
+  assert.strictEqual(publicPageUrl(undefined), '');
+  assert.strictEqual(publicPageUrl(null), '');
+
+  console.log('✓ publicPageUrl drops query, fragment, and userinfo and handles non-URL values.');
 }
 
 async function testSensitiveDataMasking() {
@@ -8021,6 +8036,20 @@ async function testBridgeQueryFailureAndReviveLogging() {
   assert.ok(failLine, 'Failed turn is logged with Step N failed');
   assert.strictEqual(failLine, `[Bridge] Step 1 failed: ${failCaptured.value.error}`, 'Logged error reason matches action_result.error');
 
+  rememberSession(serverWs, {
+    runId: 'run-fail-log',
+    proc: { stdin: { end() {} }, kill() {} },
+    async start() {},
+    async ask() {
+      return { action: { action: 'done' }, attempt: 1, timings: { modelMs: 10 } };
+    },
+    async close() { this.proc = null; },
+  });
+  const urlCaptured = await captureConsoleLog(() => query('q-url-1', 1, { url: 'https://accounts.example.com/cb?code=SECRET-CODE&state=abc#access_token=SECRET-TOKEN' }));
+  assert.strictEqual(urlCaptured.value.success, true);
+  assert.ok(urlCaptured.lines.includes('[Bridge] Querying agy session (auto) for step 1 on https://accounts.example.com/cb'), 'Step log names the page without query or fragment');
+  assert.ok(!urlCaptured.lines.some((line) => line.includes('SECRET')), 'Bridge console never prints URL query strings or fragments');
+
   const hangingSession = {
     runId: 'run-fail-log',
     proc: { stdin: { end() {} }, kill() {} },
@@ -11355,6 +11384,7 @@ async function runAll() {
 
   await testManifest();
   testRedactNetUrl();
+  testPublicPageUrl();
   await testSensitiveDataMasking();
   await testSchedulerAndShortcuts();
   await testResaveKeepsLastRunKey();
