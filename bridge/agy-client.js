@@ -476,13 +476,14 @@ export const ACTION_SCHEMA = actionSchemaFor('browser');
 
 export const BRIDGE_AGENT_NAME = 'agy-bridge';
 
-export function bridgeAgentDefinition() {
+export function bridgeAgentDefinition({ viewImages = false } = {}) {
   return [
     '---',
     `name: ${BRIDGE_AGENT_NAME}`,
-    'description: Browser automation through the bridge. Shell, file, browser, and subagent tools are removed, and MCP servers are not inherited.',
+    'description: Browser automation through the bridge. Built-in shell, browser, and subagent tools are removed, and MCP servers are not inherited.',
     'tools:',
     '  - finish',
+    ...(viewImages ? ['  - view_file'] : []),
     'inheritMcp: false',
     '---',
     'Browser automation through the bridge only.',

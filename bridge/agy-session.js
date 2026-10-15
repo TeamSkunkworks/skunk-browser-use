@@ -20,7 +20,7 @@ import {
   spawnAgy,
 } from './agy-client.js';
 import { devLog } from './dev-log.js';
-import { normalizeExecScope } from '../extension/agent/exec-scope.js';
+import { IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, normalizeExecScope } from '../extension/agent/exec-scope.js';
 import { userImageFileNames } from '../extension/user-images.js';
 
 const STDERR_LIMIT = 4096;
@@ -249,6 +249,7 @@ export class AgySession {
     this.goal = goal || '';
     this.threadContext = threadContext || [];
     this.attachments = Array.isArray(attachments) ? attachments : [];
+    this.viewsImages = false;
     this.runId = runId || '';
     this.agyPath = agyPath || findAgyPath();
     this.dir = '';
@@ -295,6 +296,7 @@ export class AgySession {
   }
 
   async start() {
+    if (!imageAttachmentsAllowed(this.scope) && this.attachments.length > 0) throw new Error(IMAGE_ATTACHMENT_SCOPE_MESSAGE);
     retryPendingCleanup();
     this.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-browser-'));
     activeSessionDirs.add(this.dir);
@@ -347,9 +349,10 @@ export class AgySession {
   }
 
   writeAgentDefinition() {
+    this.viewsImages = imageAttachmentsAllowed(this.scope) && this.attachments.length > 0;
     const agentDir = path.join(this.dir, '.agents', 'agents', BRIDGE_AGENT_NAME);
     fs.mkdirSync(agentDir, { recursive: true });
-    fs.writeFileSync(path.join(agentDir, 'agent.md'), bridgeAgentDefinition(), 'utf8');
+    fs.writeFileSync(path.join(agentDir, 'agent.md'), bridgeAgentDefinition({ viewImages: this.viewsImages }), 'utf8');
   }
 
   writeAttachments() {

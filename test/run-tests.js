@@ -2223,6 +2223,7 @@ async function testRunImagesDroppedWhenPanelDisconnects() {
   const panel = new BridgeClient({ host: '127.0.0.1', port: bridge.port, token: bridge.token });
   const otherPanel = new BridgeClient({ host: '127.0.0.1', port: bridge.port, token: bridge.token });
   const query = (runId, attachments) => ({
+    scope: 'local-read',
     goal: '이미지 확인',
     url: 'https://example.com/start',
     title: 'Start',
@@ -2255,6 +2256,7 @@ async function testRunImagesDroppedWhenPanelDisconnects() {
 function testQueryActionPayloadCarriesAttachments() {
   const attachments = [{ mimeType: 'image/png', data: 'AAAA' }];
   assert.deepStrictEqual(buildQueryActionPayload({ goal: '요약', attachments }).attachments, attachments);
+  assert.strictEqual(buildQueryActionPayload({ goal: '요약', scope: 'local-read' }).scope, 'local-read', 'Queries carry the execution scope');
   assert.ok(!('attachments' in buildQueryActionPayload({ goal: '요약', attachments: undefined })), 'Queries without images omit the field');
   console.log('✓ query_action carries attachments only when present.');
 }
@@ -2267,6 +2269,7 @@ async function testAgySessionWritesAttachmentsForFirstTurn() {
     const jpg = Buffer.from([0xff, 0xd8, 0xff]);
     const written = [];
     const session = new AgySession({
+      scope: 'local-read',
       goal: 'Describe the screenshot',
       attachments: [
         { mimeType: 'image/png', data: png.toString('base64') },
@@ -10119,6 +10122,7 @@ async function testBridgeDeliversAttachmentsToAgyWorkingDirectory() {
   const client = new BridgeClient({ host: '127.0.0.1', port: bridge.port, token: bridge.token, queryTimeoutMs: 30000 });
   try {
     const first = await client.queryAction({
+      scope: 'local-read',
       goal: '사진 확인',
       url: 'https://example.com/start',
       title: 'Start',
@@ -10131,6 +10135,7 @@ async function testBridgeDeliversAttachmentsToAgyWorkingDirectory() {
     assert.strictEqual(first.action.action, 'scroll');
 
     const second = await client.queryAction({
+      scope: 'local-read',
       goal: '사진 확인',
       url: 'https://example.com/next',
       title: 'Next',
@@ -10598,6 +10603,7 @@ async function testQueryActionSendsOnlyBridgeFieldsAndRecentHistory() {
       threadContext: [],
       model: 'auto',
       effort: 'medium',
+      scope: 'local-read',
       runId: 'run-payload',
       consoleText: '',
       networkText: '',
@@ -10615,7 +10621,7 @@ async function testQueryActionSendsOnlyBridgeFieldsAndRecentHistory() {
     const fields = Object.keys(request).filter((key) => key !== 'type' && key !== 'id').sort();
     assert.deepStrictEqual(fields, [
       'consoleText', 'controlNote', 'dialogMessage', 'dialogType', 'downloadText', 'effort', 'goal', 'history',
-      'interactiveElements', 'lastResults', 'model', 'networkText', 'overflowNote', 'repeatNote', 'runId',
+      'interactiveElements', 'lastResults', 'model', 'networkText', 'overflowNote', 'repeatNote', 'runId', 'scope',
       'siteTools', 'snapshotText', 'step', 'threadContext', 'title', 'url',
     ], 'The message carries only the fields the bridge reads');
     assert.deepStrictEqual(request.history, history.slice(-8), 'The bridge reads only the 8 most recent history entries');

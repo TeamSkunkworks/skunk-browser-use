@@ -22,6 +22,12 @@ export function normalizeExecScope(value) {
   return EXEC_SCOPES.includes(value) ? value : DEFAULT_EXEC_SCOPE;
 }
 
+export const IMAGE_ATTACHMENT_SCOPE_MESSAGE = '이미지 첨부는 로컬 조회 또는 전체 허용 범위에서만 쓸 수 있습니다. 실행 범위를 바꾸거나 첨부를 뺀 뒤 다시 보내 주세요.';
+
+export function imageAttachmentsAllowed(scope) {
+  return normalizeExecScope(scope) !== 'browser';
+}
+
 export function localActionsFor(scope) {
   return LOCAL_ACTIONS_BY_SCOPE[normalizeExecScope(scope)];
 }

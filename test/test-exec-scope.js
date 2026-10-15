@@ -7,10 +7,10 @@ import WebSocket from 'ws';
 import { ACTION_SCHEMA, BRIDGE_AGENT_NAME, actionSchemaFor, buildSessionPreamble, bridgeAgentDefinition, extractAndValidateAction } from '../bridge/agy-client.js';
 import { AgySession } from '../bridge/agy-session.js';
 import { runLocalAction } from '../bridge/local-actions.js';
-import { startBridge, wss } from '../bridge/server.js';
+import { armStandbySession, claimStandbySession, forgetRunImages, rememberRunImages, resetSessionFactory, runImagesFor, setSessionFactory, startBridge, wss } from '../bridge/server.js';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
 import { BridgeClient } from '../extension/bridge-client.js';
-import { EXEC_SCOPES, isWiderScope, localActionsFor, normalizeExecScope } from '../extension/agent/exec-scope.js';
+import { EXEC_SCOPES, IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, isWiderScope, localActionsFor, normalizeExecScope } from '../extension/agent/exec-scope.js';
 import { ensureMockAgy, wsAuth } from './test-helpers.js';
 
 const nodeCommand = (script) => (process.platform === 'win32'
@@ -20,6 +20,8 @@ const nodeCommand = (script) => (process.platform === 'win32'
 function tempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'exec-scope-test-'));
 }
+
+const TINY_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 
 function testScopeDefinitions() {
   console.log('\n[TEST] execution scopes normalize and list their local actions...');
@@ -280,12 +282,127 @@ async function testBridgeLocalActionProtocol() {
   console.log('✓ denied local actions are refused by the bridge and allowed ones run.');
 }
 
+async function testImageViewerOnlyWithAttachmentsOutsideBrowser() {
+  console.log('\n[TEST] image attachments open the view tool only for local-read and full runs...');
+  assert.strictEqual(imageAttachmentsAllowed('browser'), false);
+  assert.strictEqual(imageAttachmentsAllowed('local-read'), true);
+  assert.strictEqual(imageAttachmentsAllowed('full'), true);
+  assert.match(bridgeAgentDefinition({ viewImages: true }), /^tools:\n  - finish\n  - view_file\n/m);
+  assert.doesNotMatch(bridgeAgentDefinition(), /view_file/);
+  ensureMockAgy();
+  const image = { mimeType: 'image/png', data: TINY_PNG };
+  const agentFile = (session) => path.join(session.dir, '.agents', 'agents', BRIDGE_AGENT_NAME, 'agent.md');
+
+  const viewing = new AgySession({ scope: 'local-read', attachments: [image], agyPath: process.env.AGY_PATH });
+  await viewing.start();
+  try {
+    assert.strictEqual(viewing.viewsImages, true);
+    assert.match(fs.readFileSync(agentFile(viewing), 'utf8'), /^  - view_file$/m);
+  } finally {
+    await viewing.close();
+  }
+
+  const plain = new AgySession({ scope: 'full', agyPath: process.env.AGY_PATH });
+  await plain.start();
+  try {
+    assert.strictEqual(plain.viewsImages, false);
+    assert.doesNotMatch(fs.readFileSync(agentFile(plain), 'utf8'), /view_file/);
+  } finally {
+    await plain.close();
+  }
+
+  const refused = new AgySession({ scope: 'browser', attachments: [image], agyPath: process.env.AGY_PATH });
+  await assert.rejects(refused.start(), (err) => err.message === IMAGE_ATTACHMENT_SCOPE_MESSAGE);
+  assert.strictEqual(refused.dir, '', 'The refusal happens before any session directory exists');
+  console.log('✓ view_file is written only for local-read and full sessions with images; browser sessions refuse them.');
+}
+
+async function testBridgeRefusesImagesInBrowserScope() {
+  console.log('\n[TEST] the bridge refuses image attachments in browser scope before starting agy...');
+  const bridge = await startBridge(0);
+  const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/`, wsAuth(bridge.token));
+  await new Promise((resolve) => ws.on('open', resolve));
+  const runId = 'browser-image-refusal';
+  const reply = await new Promise((resolve) => {
+    const onMessage = (data) => {
+      const msg = JSON.parse(data.toString());
+      if (msg.type === 'action_result' && msg.id === 'q-browser-image') {
+        ws.off('message', onMessage);
+        resolve(msg);
+      }
+    };
+    ws.on('message', onMessage);
+    ws.send(JSON.stringify({
+      type: 'query_action',
+      id: 'q-browser-image',
+      runId,
+      scope: 'browser',
+      goal: '사진 확인',
+      url: 'https://example.com/',
+      title: 'Example',
+      snapshotText: 'Example page',
+      step: 1,
+      attachments: [{ mimeType: 'image/png', data: TINY_PNG }],
+    }));
+  });
+  try {
+    assert.strictEqual(reply.success, false);
+    assert.strictEqual(reply.error, IMAGE_ATTACHMENT_SCOPE_MESSAGE);
+    assert.deepStrictEqual(runImagesFor(runId), [], 'The refused run keeps no images');
+  } finally {
+    ws.close();
+    bridge.server.close();
+    for (const client of wss.clients) client.terminate();
+  }
+  console.log('✓ browser-scope image queries get the refusal message and keep no images.');
+}
+
+async function testStandbyKeepsImageViewerRule() {
+  console.log('\n[TEST] a warm standby without the view tool is not claimed by a run with images...');
+  const image = { mimeType: 'image/png', data: TINY_PNG };
+  setSessionFactory((msg) => {
+    const scope = normalizeExecScope(msg.scope);
+    return {
+      scope,
+      model: msg.model || '',
+      effort: msg.effort || 'low',
+      runId: msg.runId || '',
+      viewsImages: imageAttachmentsAllowed(scope) && (msg.attachments || []).length > 0,
+      dead: false,
+      proc: { exitCode: null, killed: false },
+      async start() {},
+      writeAttachments() {},
+      async close() { this.dead = true; },
+    };
+  });
+  try {
+    const viewerWs = {};
+    rememberRunImages('viewer-run', [image], viewerWs);
+    const viewer = armStandbySession(viewerWs, { scope: 'local-read', runId: 'viewer-run' });
+    assert.strictEqual(claimStandbySession(viewerWs, { scope: 'local-read', runId: 'viewer-run' }), viewer);
+
+    const plainWs = {};
+    const plain = armStandbySession(plainWs, { scope: 'local-read', runId: 'plain-run' });
+    rememberRunImages('plain-run', [image], plainWs);
+    assert.strictEqual(claimStandbySession(plainWs, { scope: 'local-read', runId: 'plain-run' }), null);
+    assert.strictEqual(plain.dead, true, 'The mismatched standby is closed');
+  } finally {
+    forgetRunImages('viewer-run');
+    forgetRunImages('plain-run');
+    resetSessionFactory();
+  }
+  console.log('✓ standby sessions are reused only when their view tool matches the run images.');
+}
+
 async function runAll() {
   testScopeDefinitions();
   testScopedActionValidation();
   testScopedSchemaAndPreamble();
   testAgySessionCarriesScope();
   await testBridgeAgentTurnsOffBuiltInTools();
+  await testImageViewerOnlyWithAttachmentsOutsideBrowser();
+  await testBridgeRefusesImagesInBrowserScope();
+  await testStandbyKeepsImageViewerRule();
   await testLocalActionExecutor();
   await testAgentLoopRoutesLocalActions();
   await testBridgeLocalActionProtocol();

@@ -18,7 +18,7 @@ import { icon } from './ui-icons.js';
 import { createStatusVerifier } from './status-verifier.js';
 import { renderMarkdown } from './markdown.js';
 import { baseModelIds, nearestEffort, resolveSelectedModel, supportedEfforts } from './model-options.js';
-import { DEFAULT_EXEC_SCOPE, EXEC_SCOPE_CONFIRMS, isWiderScope, normalizeExecScope } from './agent/exec-scope.js';
+import { DEFAULT_EXEC_SCOPE, EXEC_SCOPE_CONFIRMS, IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, isWiderScope, normalizeExecScope } from './agent/exec-scope.js';
 import { USER_IMAGE_MAX_COUNT } from './user-images.js';
 import { prepareUserImage } from './user-image-input.js';
 
@@ -831,6 +831,10 @@ async function handleUserSubmit(promptText, options = {}) {
   }
   if (fromComposer && !goal && pendingImages.length > 0) {
     setAttachmentHint('이미지와 함께 보낼 요청을 입력해 주세요.');
+    return false;
+  }
+  if (fromComposer && pendingImages.length > 0 && !imageAttachmentsAllowed(execScope)) {
+    setAttachmentHint(IMAGE_ATTACHMENT_SCOPE_MESSAGE);
     return false;
   }
   const valid = await validateSubmitPrerequisites(goal, options);
