@@ -20,6 +20,22 @@ const CARD_NUMBER = '4111111111111111';
 
 const PAGES = {
   '/click': `<html><body><button id="b" onclick="document.body.dataset.clicked='1'">확인</button></body></html>`,
+  '/html5-drag': `<html><body style="margin:0">
+<div id="card" draggable="true" style="position:absolute;left:20px;top:20px;width:120px;height:60px;background:#eee">카드</div>
+<div id="zone" style="position:absolute;left:260px;top:20px;width:240px;height:200px;background:#cfc">완료</div>
+<script>
+document.getElementById('card').addEventListener('dragstart', (e) => e.dataTransfer.setData('text/plain', 'card'));
+const zone = document.getElementById('zone');
+zone.addEventListener('dragover', (e) => e.preventDefault());
+zone.addEventListener('drop', (e) => { e.preventDefault(); document.body.dataset.dropped = e.dataTransfer.getData('text/plain'); });
+</script></body></html>`,
+  '/mouse-drag': `<html><body style="margin:0">
+<div id="knob" style="position:absolute;left:20px;top:20px;width:40px;height:40px;background:#ccf"></div>
+<script>
+window.__events = [];
+for (const type of ['mousedown', 'mouseup']) document.addEventListener(type, () => window.__events.push(type));
+document.addEventListener('mousemove', (e) => { if (e.buttons) window.__events.push('move'); });
+</script></body></html>`,
   '/quiet': `<html><body><h1>quiet</h1></body></html>`,
   '/sse': `<html><body><script>new EventSource('/events');</script><p>sse</p></body></html>`,
   '/longpoll': `<html><body><script>(function poll(){fetch('/poll').finally(()=>setTimeout(poll,50));})();</script><p>longpoll</p></body></html>`,
@@ -1195,6 +1211,40 @@ try {
       await waitUntil(() => ctl.downloads.some((row) => row.state === 'completed'), '다운로드가 completed로 추적되지 않음');
       const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
       assert.match(snapshot.downloadText, /^completed report\.csv /m);
+    }),
+  );
+
+  await run('drag: HTML5 드래그 카드는 dragstart와 drop을 받고 결과에 HTML5 드래그로 적힌다', () =>
+    withController('/html5-drag', async ({ page, ctl }) => {
+      const card = await page.locator('#card').boundingBox();
+      const zone = await page.locator('#zone').boundingBox();
+      const result = await ctl.drag(TAB_ID, {
+        x: card.x + card.width / 2,
+        y: card.y + card.height / 2,
+        toX: zone.x + zone.width / 2,
+        toY: zone.y + zone.height / 2,
+      });
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.match(result.detail, /html5 drag dispatched/);
+      assert.equal(await page.evaluate(() => document.body.dataset.dropped), 'card');
+    }),
+  );
+
+  await run('drag: 마우스 이벤트만 듣는 요소는 mousedown·mousemove·mouseup을 받고 결과에 마우스 드래그로 적힌다', () =>
+    withController('/mouse-drag', async ({ page, ctl }) => {
+      const knob = await page.locator('#knob').boundingBox();
+      const result = await ctl.drag(TAB_ID, {
+        x: knob.x + knob.width / 2,
+        y: knob.y + knob.height / 2,
+        toX: 300,
+        toY: 200,
+      });
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.match(result.detail, /mouse drag only/);
+      const events = await page.evaluate(() => window.__events);
+      assert.equal(events[0], 'mousedown');
+      assert.equal(events.filter((type) => type === 'move').length, 8);
+      assert.equal(events.at(-1), 'mouseup');
     }),
   );
 } finally {
