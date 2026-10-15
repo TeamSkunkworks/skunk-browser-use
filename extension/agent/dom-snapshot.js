@@ -161,8 +161,29 @@ export function sensitiveFieldFlags({ type = '', autocomplete = '', name = '', i
   return { isPassword, isPayment, isIdentity };
 }
 
+export function isValueControl(el) {
+  const tag = String(el.tagName || '').toLowerCase();
+  if (tag === 'textarea' || tag === 'select') return true;
+  if (tag === 'input') return !['button', 'submit', 'reset', 'image'].includes(String(el.getAttribute('type') || '').toLowerCase());
+  const editable = el.getAttribute('contenteditable');
+  if (editable === '' || editable === 'true') return true;
+  return ['textbox', 'searchbox'].includes(String(el.getAttribute('role') || '').toLowerCase());
+}
+
+export function sensitiveValueFlags(el, label) {
+  if (!isValueControl(el)) return { isPassword: false, isPayment: false, isIdentity: false };
+  return sensitiveFieldFlags({
+    type: el.getAttribute('type') || '',
+    autocomplete: el.getAttribute('autocomplete') || '',
+    name: el.getAttribute('name') || '',
+    id: el.id || '',
+    placeholder: el.getAttribute('placeholder') || '',
+    label,
+  });
+}
+
 export function labelHelpersSource() {
-  return [asText, nodeLabel, labelScope, accessibleName, sensitiveFieldFlags].map((fn) => fn.toString()).join('\n');
+  return [asText, nodeLabel, labelScope, accessibleName, sensitiveFieldFlags, isValueControl, sensitiveValueFlags].map((fn) => fn.toString()).join('\n');
 }
 
 export function formatObservationLine(item) {
@@ -382,7 +403,7 @@ export function getSnapshotScript() {
         text = asText((el.textContent || '').trim().slice(0, 80));
       }
 
-      const { isPassword, isPayment, isIdentity } = sensitiveFieldFlags({ type, autocomplete: el.getAttribute('autocomplete') || '', name, id, placeholder, label: ariaLabel });
+      const { isPassword, isPayment, isIdentity } = sensitiveValueFlags(el, ariaLabel);
       if ((isPassword || isPayment || isIdentity) && text) {
         text = '(filled, ' + text.length + ' chars)';
       }

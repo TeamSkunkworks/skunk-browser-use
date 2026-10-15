@@ -517,22 +517,14 @@ export function buildReadTextScript(ref) {
       const el = findRef();
       if (!el) return { ok: false, reason: 'not_found' };
       const tag = String(el.tagName || '').toUpperCase();
-      const { isPassword, isPayment, isIdentity } = sensitiveFieldFlags({
-        type: el.getAttribute('type') || '',
-        autocomplete: el.getAttribute('autocomplete') || '',
-        name: el.getAttribute('name') || '',
-        id: el.id || '',
-        placeholder: el.getAttribute('placeholder') || '',
-        label: accessibleName(el, el.getAttribute('aria-label') || ''),
-      });
+      const { isPassword, isPayment, isIdentity } = sensitiveValueFlags(el, accessibleName(el, el.getAttribute('aria-label') || ''));
+      const text = String((tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT')
+        ? (el.value == null ? '' : el.value)
+        : (el.innerText || el.textContent || ''));
       if (isPassword || isPayment || isIdentity) {
-        const val = el.value == null ? '' : String(el.value);
-        return { ok: true, text: val ? ('(filled, ' + val.length + ' chars)') : '', source: 'ref ${cleanRef}' };
+        return { ok: true, text: text ? ('(filled, ' + text.length + ' chars)') : '', source: 'ref ${cleanRef}' };
       }
-      const text = (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT')
-        ? (el.value == null ? '' : String(el.value))
-        : (el.innerText || el.textContent || '');
-      return { ok: true, text: String(text), source: 'ref ${cleanRef}' };
+      return { ok: true, text, source: 'ref ${cleanRef}' };
     })()`;
   }
   return `(() => {

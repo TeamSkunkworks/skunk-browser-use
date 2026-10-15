@@ -3876,6 +3876,53 @@ async function testPageReading() {
   };
   const nicknameRead = new Function('document', `return ${buildReadTextScript(11)}`)(controlDoc(nicknameInput));
   assert.strictEqual(nicknameRead.text, 'kim', 'read keeps ordinary field values');
+  const cardButton = {
+    tagName: 'BUTTON',
+    id: 'card-add',
+    value: '',
+    innerText: '카드 추가',
+    textContent: '카드 추가',
+    getAttribute(name) { return name === 'data-agy-ref' ? '12' : null; },
+  };
+  const cardButtonRead = new Function('document', `return ${buildReadTextScript(12)}`)(controlDoc(cardButton));
+  assert.strictEqual(cardButtonRead.text, '카드 추가', 'read of a button named by a card-like id returns its text');
+  const cardSection = {
+    tagName: 'SECTION',
+    id: 'card-benefits',
+    innerText: '카드 혜택 안내\n해외 결제 수수료 면제',
+    textContent: '카드 혜택 안내해외 결제 수수료 면제',
+    getAttribute(name) { return name === 'data-agy-ref' ? '13' : null; },
+  };
+  const cardSectionRead = new Function('document', `return ${buildReadTextScript(13)}`)(controlDoc(cardSection));
+  assert.strictEqual(cardSectionRead.text, '카드 혜택 안내\n해외 결제 수수료 면제', 'read of a section named by a card-like id returns its text');
+  const cardSubmit = {
+    tagName: 'INPUT',
+    id: 'card-submit',
+    value: '카드 등록',
+    innerText: '',
+    textContent: '',
+    getAttribute(name) {
+      if (name === 'data-agy-ref') return '14';
+      if (name === 'type') return 'submit';
+      return null;
+    },
+  };
+  const cardSubmitRead = new Function('document', `return ${buildReadTextScript(14)}`)(controlDoc(cardSubmit));
+  assert.strictEqual(cardSubmitRead.text, '카드 등록', 'read of a submit button returns its label');
+  const editableCard = {
+    tagName: 'DIV',
+    id: '',
+    innerText: '4111',
+    textContent: '4111',
+    getAttribute(name) {
+      if (name === 'data-agy-ref') return '15';
+      if (name === 'contenteditable') return 'true';
+      if (name === 'aria-label') return 'Card number';
+      return null;
+    },
+  };
+  const editableCardRead = new Function('document', `return ${buildReadTextScript(15)}`)(controlDoc(editableCard));
+  assert.strictEqual(editableCardRead.text, '(filled, 4 chars)', 'read masks a contenteditable card field from its text');
   const waitDoc = { body: { textContent: 'Status Ready now' }, querySelector: () => null };
   const wait = new Function('document', 'window', 'location', `return ${buildWaitProbeScript({ text: 'Ready' })}`)(waitDoc, {}, { href: 'https://example.com/item' });
   assert.strictEqual(wait.matched, true);
