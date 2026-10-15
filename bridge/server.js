@@ -9,6 +9,7 @@ import { AgySession, cleanupStaleDirs, shouldReanchor, REANCHOR_TURN_LIMIT, isPr
 import { isDevMode, devLog } from './dev-log.js';
 import { runLocalAction } from './local-actions.js';
 import { normalizeExecScope } from '../extension/agent/exec-scope.js';
+import { publicPageUrl } from '../extension/agent/page-tools.js';
 import { normalizeUserImages } from '../extension/user-images.js';
 import { pickDefaultModel } from '../extension/model-options.js';
 
@@ -731,7 +732,7 @@ wss.on('connection', (ws, req) => {
           const queueMs = Date.now() - receivedAt;
           const scope = normalizeExecScope(msg.scope);
           const scopeNote = scope === 'browser' ? '' : ` · scope ${scope}`;
-          console.log(`[Bridge] Querying agy session (${model || 'auto'}${scopeNote}) for step ${step} on ${msg.url}`);
+          console.log(`[Bridge] Querying agy session (${model || 'auto'}${scopeNote}) for step ${step} on ${publicPageUrl(msg.url)}`);
           const result = await askSession(ws, msg, abortCtrl.signal);
           if (result?.action?.action === 'done') {
             forgetRunImages(msg.runId);

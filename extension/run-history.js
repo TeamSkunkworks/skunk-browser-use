@@ -1,3 +1,5 @@
+import { publicPageUrl } from './agent/page-tools.js';
+
 export const LEGACY_HISTORY_KEY = 'runHistory';
 export const HISTORY_INDEX_KEY = 'runHistoryIndex';
 export const threadStorageKey = (id) => `runHistory:${id}`;
@@ -13,7 +15,6 @@ const MIN_SCRUB_LENGTH = 3;
 const LIMITS = Object.freeze({ goal: 500, result: 4000, action: 300, reason: 600, steps: 100, turns: 20 });
 const INPUT_ACTIONS = new Set(['type', 'form_input', 'dialog']);
 const INPUT_ACTION_PATTERN = /^(\S+)((?:\s+\[Ref [^\]]+\])?)\s+"([\s\S]*)"((?:\s+\S+)*)$/;
-const SCHEME_URL_PATTERN = /^[a-z][a-z\d+.-]*:\/\//i;
 const URL_IN_TEXT_PATTERN = /\b[a-z][a-z\d+.-]*:\/\/[^\s"'`<>]*/gi;
 const NAVIGATE_ACTION_PATTERN = /^(navigate|new_tab) (\S+)/;
 const MIGRATE_BATCH = 10;
@@ -62,23 +63,12 @@ export function scrubValues(text, values) {
   return scrubbed;
 }
 
-function publicUrl(url) {
-  const bare = url.split(/[?#]/)[0];
-  if (!SCHEME_URL_PATTERN.test(url)) return bare;
-  try {
-    const parsed = new URL(url);
-    return `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
-  } catch (_) {
-    return bare;
-  }
-}
-
 function redactUrls(text) {
-  return String(text ?? '').replace(URL_IN_TEXT_PATTERN, publicUrl);
+  return String(text ?? '').replace(URL_IN_TEXT_PATTERN, publicPageUrl);
 }
 
 function redactStepAction(action) {
-  return redactUrls(action).replace(NAVIGATE_ACTION_PATTERN, (_, name, target) => `${name} ${publicUrl(target)}`);
+  return redactUrls(action).replace(NAVIGATE_ACTION_PATTERN, (_, name, target) => `${name} ${publicPageUrl(target)}`);
 }
 
 export function buildTurnRecord({
