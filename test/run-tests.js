@@ -11412,14 +11412,28 @@ async function testIgnoreErrorHelpersAndInjectedScriptScope() {
     observe() {}
     disconnect() { disconnected += 1; }
   }
+  let scrollListenersAdded = 0;
+  let scrollListenersRemoved = 0;
+  const fakeDocument = {
+    documentElement: {},
+    body: {},
+    addEventListener(type, listener, capture) {
+      if (type === 'scroll' && capture === true) scrollListenersAdded += 1;
+    },
+    removeEventListener(type, listener, capture) {
+      if (type === 'scroll' && capture === true) scrollListenersRemoved += 1;
+    },
+  };
   const settled = new Function('document', 'window', 'MutationObserver', `return ${buildSettleScript(10, 200)}`)(
-    { documentElement: {}, body: {} },
+    fakeDocument,
     { innerHeight: 800, innerWidth: 1200 },
     FakeObserver,
   );
   const outcome = await Promise.race([settled, new Promise((resolve) => setTimeout(() => resolve('hung'), 1000))]);
   assert.strictEqual(outcome, 'quiet');
   assert.strictEqual(disconnected, 1);
+  assert.strictEqual(scrollListenersAdded, 1);
+  assert.strictEqual(scrollListenersRemoved, 1);
   console.log('✓ ignoreError helpers behave and injected scripts define ignoreError.');
 }
 

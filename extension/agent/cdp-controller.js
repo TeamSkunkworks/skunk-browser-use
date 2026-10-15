@@ -881,12 +881,12 @@ export function buildSmartScrollScript(deltaX, deltaY) {
       const canY = (style.overflowY === 'auto' || style.overflowY === 'scroll') && node.scrollHeight > node.clientHeight + 4;
       const canX = (style.overflowX === 'auto' || style.overflowX === 'scroll') && node.scrollWidth > node.clientWidth + 4;
       if ((dy && canY) || (dx && canX)) {
-        node.scrollBy({ top: dy, left: dx, behavior: 'auto' });
+        node.scrollBy({ top: dy, left: dx, behavior: 'instant' });
         return { ok: true, target: 'container' };
       }
       node = node.parentElement;
     }
-    window.scrollBy({ top: dy, left: dx, behavior: 'auto' });
+    window.scrollBy({ top: dy, left: dx, behavior: 'instant' });
     return { ok: true, target: 'window' };
   })()`;
 }
@@ -966,13 +966,13 @@ export function buildScrollRefScript(ref, deltaX, deltaY) {
       const canY = (style.overflowY === 'auto' || style.overflowY === 'scroll' || style.overflowY === 'overlay') && node.scrollHeight > node.clientHeight + 4;
       const canX = (style.overflowX === 'auto' || style.overflowX === 'scroll' || style.overflowX === 'overlay') && node.scrollWidth > node.clientWidth + 4;
       if ((dy && canY) || (dx && canX)) {
-        node.scrollBy({ top: dy, left: dx, behavior: 'auto' });
+        node.scrollBy({ top: dy, left: dx, behavior: 'instant' });
         return { ok: true, target: 'ref' };
       }
       node = node.parentElement;
     }
     ignoreError(() => { el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }); });
-    window.scrollBy({ top: dy, left: dx, behavior: 'auto' });
+    window.scrollBy({ top: dy, left: dx, behavior: 'instant' });
     return { ok: true, target: 'window' };
   })()`;
 }
@@ -994,6 +994,10 @@ export function buildSettleScript(quietMs, timeoutMs) {
       const width = window.innerWidth || document.documentElement.clientWidth;
       return rect.bottom > 0 && rect.right > 0 && rect.top < height && rect.left < width;
     };
+    const armQuiet = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => finish('quiet'), ${quiet});
+    };
     const obs = new MutationObserver((records) => {
       const touched = new Map();
       for (const record of records) {
@@ -1006,16 +1010,18 @@ export function buildSettleScript(quietMs, timeoutMs) {
         if (seen <= ${SETTLE_REPEAT_LIMIT} && (childList || inViewport(node))) active = true;
       });
       if (!active) return;
-      clearTimeout(timer);
-      timer = setTimeout(() => finish('quiet'), ${quiet});
+      armQuiet();
     });
+    const onScroll = () => armQuiet();
     function finish(state) {
       clearTimeout(timer);
       clearTimeout(deadline);
       ignoreError(() => obs.disconnect());
+      ignoreError(() => document.removeEventListener('scroll', onScroll, true));
       resolve(state);
     }
     if (root) obs.observe(root, { subtree: true, childList: true, attributes: true });
+    document.addEventListener('scroll', onScroll, true);
     timer = setTimeout(() => finish('quiet'), ${quiet});
     deadline = setTimeout(() => finish('timeout'), ${timeout});
   })`;
