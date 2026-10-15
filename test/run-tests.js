@@ -4286,6 +4286,8 @@ function testFormatObservationLine() {
   assert.strictEqual(formatObservationLine({ text: 'Field', value: longValue }), `element "Field" value="${'V'.repeat(80)}"`);
 
   assert.strictEqual(formatObservationLine({ role: 'checkbox', text: 'Accept', state: 'checked,disabled' }), 'checkbox "Accept" checked,disabled');
+  assert.strictEqual(formatObservationLine({ ref: 3, role: 'checkbox', type: 'checkbox', text: 'Accept', value: 'on' }), '[3] checkbox "Accept"');
+  assert.strictEqual(formatObservationLine({ ref: 4, role: 'textbox', type: 'text', text: 'Code', value: 'on' }), '[4] textbox "Code" value="on"');
 
   assert.strictEqual(formatObservationLine({ role: 'link', text: 'Home', region: 'nav "Header"' }), 'link "Home" region=nav "Header"');
 

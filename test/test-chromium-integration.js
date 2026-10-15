@@ -156,6 +156,24 @@ document.getElementById('b').onclick=()=>setTimeout(()=>{const p=document.create
   nodes.name.addEventListener('input', () => { state.name = nodes.name.value; render(); });
   render();
 </script></body></html>`,
+  '/visually-hidden-controls': `<html><head><style>
+  .blind { position: absolute; left: 0; top: 0; width: 1px; height: 1px; margin: 0; padding: 0; border: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .choice { position: relative; display: inline-flex; align-items: center; gap: 8px; margin: 8px; cursor: pointer; }
+  .box { display: inline-block; width: 16px; height: 16px; border: 1px solid #333; }
+  .switch { position: relative; display: inline-block; width: 44px; height: 24px; margin: 8px; }
+  .switch span { position: absolute; inset: 0; border-radius: 12px; background: #ccc; }
+  .switch input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+</style></head><body><main>
+<label class="choice"><input id="terms" class="blind" type="checkbox"><span class="box"></span><span>[필수] 이용약관에 동의합니다</span></label>
+<label class="choice"><input id="free" class="blind" name="plan" type="radio" value="free" checked><span class="box"></span><span>무료 요금제</span></label>
+<label class="choice"><input id="pro" class="blind" name="plan" type="radio" value="pro"><span class="box"></span><span>프로 요금제</span></label>
+<div class="switch"><span></span><input id="news" type="checkbox" aria-label="뉴스레터 수신"></div>
+<button>가입하기</button>
+</main></body></html>`,
+  '/blind-no-label': `<html><head><style>
+  .blind { position: absolute; left: 0; top: 0; width: 1px; height: 1px; margin: 0; padding: 0; border: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+</style></head><body><main><input id="bare" class="blind" type="checkbox"><button>다음</button></main></body></html>`,
+  '/hidden-wrapper': `<html><body><main><button>보임</button><div style="opacity: 0"><input type="checkbox" aria-label="숨김 동의"></div><div style="opacity: 0"><p><input type="checkbox" aria-label="깊은 숨김 동의"></p></div></main></body></html>`,
   '/text-panels': `<html><body>
 <nav><a id="t1" href="#">소개</a> <a id="t2" href="#">가격</a></nav>
 <section id="p1"><p>소개 · 무료 체험 14일 제공</p></section>
@@ -669,6 +687,60 @@ try {
         assert.equal(await page.locator(`#${id}`).isChecked(), false, `${id}: DOM이 바뀌었다`);
       }
       assert.deepEqual(await readControlledState(page), { agree: false, news: false, plan: 'free', name: '' });
+    }),
+  );
+
+  await run('opacity 0으로 가린 스위치(체크박스)는 관찰 목록에 올라 ref로 켜지고, 기본값 on은 줄에 쓰지 않는다', () =>
+    withController('/visually-hidden-controls', async ({ page, ctl }) => {
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const rows = formatObservationLines(snapshot.interactiveElements);
+      assert.match(rows, /checkbox "뉴스레터 수신"/, rows);
+      assert.doesNotMatch(rows, /value="on"/, rows);
+
+      const refs = await readRefs(page);
+      const switched = await ctl.click(TAB_ID, { ref: refs.news });
+      assert.equal(switched.ok, true, JSON.stringify(switched));
+      assert.equal(await page.locator('#news').isChecked(), true);
+    }),
+  );
+
+  await run('1×1로 가린 체크박스·라디오는 감싼 라벨을 눌러 켜지고 다음 관찰에 checked로 보인다', () =>
+    withController('/visually-hidden-controls', async ({ page, ctl }) => {
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refs = await readRefs(page);
+
+      const terms = await ctl.click(TAB_ID, { ref: refs.terms });
+      assert.equal(terms.ok, true, JSON.stringify(terms));
+      const pro = await ctl.click(TAB_ID, { ref: refs.pro });
+      assert.equal(pro.ok, true, JSON.stringify(pro));
+      assert.equal(await page.locator('#terms').isChecked(), true);
+      assert.equal(await page.locator('#pro').isChecked(), true);
+      assert.equal(await page.locator('#free').isChecked(), false);
+
+      const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const rows = formatObservationLines(after.interactiveElements);
+      assert.match(rows, /checkbox "\[필수\] 이용약관에 동의합니다" checked/, rows);
+      assert.match(rows, /radio "프로 요금제"[^\n]*checked/, rows);
+    }),
+  );
+
+  await run('라벨이 없는 1×1 체크박스는 covered 대신 covered_by_label_missing으로 실패하고 DOM은 그대로다', () =>
+    withController('/blind-no-label', async ({ page, ctl }) => {
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refs = await readRefs(page);
+
+      const result = await ctl.click(TAB_ID, { ref: refs.bare });
+      assert.equal(result.ok, false, JSON.stringify(result));
+      assert.equal(result.reason, 'covered_by_label_missing', JSON.stringify(result));
+      assert.equal(await page.locator('#bare').isChecked(), false);
+    }),
+  );
+
+  await run('opacity 0인 상위 요소 안의 체크박스는 여전히 관찰 목록에서 빠진다', () =>
+    withController('/hidden-wrapper', async ({ ctl }) => {
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.ok(snapshot.interactiveElements.some((el) => el.text === '보임'), '보이는 버튼이 목록에 없다');
+      assert.equal(snapshot.interactiveElements.some((el) => el.role === 'checkbox'), false, '투명 상위 요소 안의 체크박스가 목록에 올랐다');
     }),
   );
 

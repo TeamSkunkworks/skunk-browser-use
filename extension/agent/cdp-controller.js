@@ -178,17 +178,10 @@ export function buildResolveAndClickScript(ref) {
     if (!el) return { ok: false, reason: 'not_found' };
     ignoreError(() => { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
     highlight(el);
-    const rect = el.getBoundingClientRect();
-    const localX = rect.x + rect.width / 2;
-    const localY = rect.y + rect.height / 2;
-    let x = localX;
-    let y = localY;
     const frameEl = el.ownerDocument && el.ownerDocument.defaultView && el.ownerDocument.defaultView.frameElement;
-    if (frameEl && frameEl.getBoundingClientRect) {
-      const fr = frameEl.getBoundingClientRect();
-      x += fr.x;
-      y += fr.y;
-    }
+    const frame = frameEl && frameEl.getBoundingClientRect ? frameEl.getBoundingClientRect() : { x: 0, y: 0 };
+    const rect = el.getBoundingClientRect();
+    let aim = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
     function deepFromPoint(doc, px, py) {
       if (!doc || typeof doc.elementFromPoint !== 'function') return null;
       let node = doc.elementFromPoint(px, py);
@@ -219,13 +212,31 @@ export function buildResolveAndClickScript(ref) {
       }
       return false;
     }
-    const inTopDocument = el.ownerDocument === document;
-    const top = inTopDocument ? deepFromPoint(document, x, y) : deepFromPoint(el.ownerDocument, localX, localY);
-    if ((inTopDocument || (el.ownerDocument && el.ownerDocument.elementFromPoint)) && !hitOwns(top, el)) {
-      return { ok: false, reason: 'covered', x: Math.round(x), y: Math.round(y) };
+    function labelOwning(top, input) {
+      const labels = input.labels ? Array.from(input.labels) : [];
+      return labels.find((label) => hitOwns(top, label)) || null;
+    }
+    function aimPoint() {
+      return { x: Math.round(aim.x + frame.x), y: Math.round(aim.y + frame.y) };
+    }
+    const coverable = el.ownerDocument === document || Boolean(el.ownerDocument && el.ownerDocument.elementFromPoint);
+    const top = deepFromPoint(el.ownerDocument, aim.x, aim.y);
+    if (coverable && !hitOwns(top, el)) {
+      const label = labelOwning(top, el);
+      if (!label) {
+        const type = (el.getAttribute('type') || '').toLowerCase();
+        const toggle = el.tagName === 'INPUT' && (type === 'checkbox' || type === 'radio');
+        const unlabeled = toggle && !(el.labels && el.labels.length);
+        return { ok: false, reason: unlabeled ? 'covered_by_label_missing' : 'covered', ...aimPoint() };
+      }
+      const box = label.getBoundingClientRect();
+      aim = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+      if (!hitOwns(deepFromPoint(el.ownerDocument, aim.x, aim.y), label)) {
+        return { ok: false, reason: 'covered', ...aimPoint() };
+      }
     }
     ignoreError(() => el.focus());
-    return { ok: true, x: Math.round(x), y: Math.round(y) };
+    return { ok: true, ...aimPoint() };
   })()`;
 }
 

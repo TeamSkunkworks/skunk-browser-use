@@ -172,7 +172,8 @@ export function formatObservationLine(item) {
   const parts = [`${ref}${role} "${name}"`];
   const rawValue = item?.value;
   const isSensitive = item?.flags?.isPassword || item?.flags?.isPayment || item?.flags?.isIdentity || item?.type === 'password';
-  if (rawValue && rawValue !== name) {
+  const isToggle = item?.type === 'checkbox' || item?.type === 'radio';
+  if (rawValue && rawValue !== name && !(isToggle && rawValue === 'on')) {
     const shown = isSensitive ? maskSensitiveText(String(rawValue)) : clipText(String(rawValue), 80);
     if (shown) parts.push(`value="${shown}"`);
   }
@@ -237,14 +238,25 @@ export function getSnapshotScript() {
   const FRAME_TEXT_LIMIT = ${FRAME_TEXT_LIMIT};
   const MAX_FRAME_TEXTS = ${MAX_FRAME_TEXTS};
   return (${function inPageSnapshot() {
+    function isFormControl(el) {
+      return el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA';
+    }
+
+    function ancestryVisible(el) {
+      const holder = el.parentElement || (el.getRootNode ? el.getRootNode().host : null);
+      return !holder || holder.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+    }
+
     function isLaidOut(el, rect) {
       if (!el || el.nodeType !== 1) return false;
+      const control = isFormControl(el);
       if (typeof el.checkVisibility === 'function') {
-        if (!el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+        if (!el.checkVisibility({ checkOpacity: !control, checkVisibilityCSS: true })) return false;
+        if (control && !ancestryVisible(el)) return false;
         return rect.width > 0 && rect.height > 0;
       }
       const style = window.getComputedStyle(el);
-      if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+      if (style.display === 'none' || style.visibility === 'hidden' || (style.opacity === '0' && !control)) {
         return false;
       }
       return rect.width > 0 && rect.height > 0;
