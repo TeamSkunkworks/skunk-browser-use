@@ -409,17 +409,44 @@ export function installBridgeShutdown() {
 installBridgeShutdown();
 
 const runImages = new Map();
+const runImageIdleTimers = new Map();
 
-export function rememberRunImages(runId, images) {
-  if (images.length > 0) runImages.set(runId, images);
+function clearRunImagesIdle(runId) {
+  const timer = runImageIdleTimers.get(runId);
+  if (!timer) return;
+  clearTimeout(timer);
+  runImageIdleTimers.delete(runId);
+}
+
+export function rememberRunImages(runId, images, owner = null) {
+  clearRunImagesIdle(runId);
+  if (images.length > 0) runImages.set(runId, { images, owner });
+}
+
+export function armRunImagesIdle(runId, limitMs = SESSION_IDLE_LIMIT_MS) {
+  clearRunImagesIdle(runId);
+  if (!runImages.has(runId)) return;
+  const timer = setTimeout(() => {
+    console.log(`[Bridge] Dropped images of run ${runId} after ${limitMs}ms idle`);
+    forgetRunImages(runId);
+  }, limitMs);
+  timer.unref();
+  runImageIdleTimers.set(runId, timer);
 }
 
 export function runImagesFor(runId) {
-  return runImages.get(runId) || [];
+  return runImages.get(runId)?.images || [];
 }
 
 export function forgetRunImages(runId) {
+  clearRunImagesIdle(runId);
   runImages.delete(runId);
+}
+
+export function forgetClientRunImages(ws) {
+  for (const [runId, entry] of runImages) {
+    if (entry.owner === ws) forgetRunImages(runId);
+  }
 }
 
 const defaultSessionFactory = (msg, opts) => new AgySession({
@@ -700,7 +727,7 @@ wss.on('connection', (ws, req) => {
           if (!attachments.ok) {
             throw new Error(attachments.error);
           }
-          rememberRunImages(msg.runId, attachments.images);
+          rememberRunImages(msg.runId, attachments.images, ws);
           const queueMs = Date.now() - receivedAt;
           const scope = normalizeExecScope(msg.scope);
           const scopeNote = scope === 'browser' ? '' : ` · scope ${scope}`;
@@ -736,6 +763,7 @@ wss.on('connection', (ws, req) => {
             await closeSession(ws);
           } else {
             armIdleClose(ws);
+            armRunImagesIdle(msg.runId);
             const activeSession = sessions.get(ws);
             if (activeSession && activeSession.turns >= REANCHOR_TURN_LIMIT - 1) {
               armStandbySession(ws, {
@@ -790,6 +818,7 @@ wss.on('connection', (ws, req) => {
   ws.on('close', () => {
     abortQueries(ws);
     enqueueMessage(ws, () => closeSession(ws));
+    forgetClientRunImages(ws);
     console.log('[Bridge] Client disconnected');
   });
 
