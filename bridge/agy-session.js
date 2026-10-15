@@ -5,6 +5,8 @@ import { StringDecoder } from 'string_decoder';
 import {
   actionFromResultEvent,
   actionSchemaFor,
+  BRIDGE_AGENT_NAME,
+  bridgeAgentDefinition,
   buildObservation,
   buildRetryPrompt,
   buildSessionPreamble,
@@ -286,6 +288,7 @@ export class AgySession {
       '--json-schema', JSON.stringify(actionSchemaFor(this.scope)),
       '--disable-slash-commands',
       '--effort', effort,
+      '--agent', BRIDGE_AGENT_NAME,
     ];
     if (model) args.push('--model', model);
     return args;
@@ -301,6 +304,7 @@ export class AgySession {
       console.warn(`Failed to write PID file in ${this.dir}:`, err);
     }
     this.writeAttachments();
+    this.writeAgentDefinition();
     this.dead = false;
     this.buffer = '';
     this.stdoutDecoder = new StringDecoder('utf8');
@@ -340,6 +344,12 @@ export class AgySession {
     const home = path.join(this.dir, 'home');
     fs.mkdirSync(home, { recursive: true });
     return { ...process.env, HOME: home, USERPROFILE: home };
+  }
+
+  writeAgentDefinition() {
+    const agentDir = path.join(this.dir, '.agents', 'agents', BRIDGE_AGENT_NAME);
+    fs.mkdirSync(agentDir, { recursive: true });
+    fs.writeFileSync(path.join(agentDir, 'agent.md'), bridgeAgentDefinition(), 'utf8');
   }
 
   writeAttachments() {

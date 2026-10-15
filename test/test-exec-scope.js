@@ -4,14 +4,14 @@ import os from 'os';
 import path from 'path';
 import WebSocket from 'ws';
 
-import { ACTION_SCHEMA, actionSchemaFor, buildSessionPreamble, extractAndValidateAction } from '../bridge/agy-client.js';
+import { ACTION_SCHEMA, BRIDGE_AGENT_NAME, actionSchemaFor, buildSessionPreamble, bridgeAgentDefinition, extractAndValidateAction } from '../bridge/agy-client.js';
 import { AgySession } from '../bridge/agy-session.js';
 import { runLocalAction } from '../bridge/local-actions.js';
 import { startBridge, wss } from '../bridge/server.js';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
 import { BridgeClient } from '../extension/bridge-client.js';
 import { EXEC_SCOPES, isWiderScope, localActionsFor, normalizeExecScope } from '../extension/agent/exec-scope.js';
-import { wsAuth } from './test-helpers.js';
+import { ensureMockAgy, wsAuth } from './test-helpers.js';
 
 const nodeCommand = (script) => (process.platform === 'win32'
   ? `& '${process.execPath}' -e "${script}"`
@@ -111,6 +111,28 @@ function testAgySessionCarriesScope() {
   const browserSchema = JSON.parse(browserArgs[browserArgs.indexOf('--json-schema') + 1]);
   assert.ok(!browserSchema.properties.action.enum.includes('shell'));
   console.log('✓ AgySession passes the scope into its schema.');
+}
+
+async function testBridgeAgentTurnsOffBuiltInTools() {
+  console.log('\n[TEST] agy sessions run the bridge agent with built-in and MCP tools off...');
+  for (const scope of EXEC_SCOPES) {
+    const args = new AgySession({ scope }).args();
+    assert.strictEqual(args[args.indexOf('--agent') + 1], BRIDGE_AGENT_NAME, scope);
+  }
+  const definition = bridgeAgentDefinition();
+  assert.ok(definition.includes(`name: ${BRIDGE_AGENT_NAME}\n`));
+  assert.match(definition, /^tools:\n  - finish\n/m);
+  assert.match(definition, /^inheritMcp: false$/m);
+  ensureMockAgy();
+  const session = new AgySession({ scope: 'full', agyPath: process.env.AGY_PATH });
+  await session.start();
+  try {
+    const file = path.join(session.dir, '.agents', 'agents', BRIDGE_AGENT_NAME, 'agent.md');
+    assert.strictEqual(fs.readFileSync(file, 'utf8'), definition);
+  } finally {
+    await session.close();
+  }
+  console.log('✓ every scope starts agy with the bridge agent, which keeps only the finish tool and no MCP servers.');
 }
 
 async function testLocalActionExecutor() {
@@ -263,6 +285,7 @@ async function runAll() {
   testScopedActionValidation();
   testScopedSchemaAndPreamble();
   testAgySessionCarriesScope();
+  await testBridgeAgentTurnsOffBuiltInTools();
   await testLocalActionExecutor();
   await testAgentLoopRoutesLocalActions();
   await testBridgeLocalActionProtocol();
