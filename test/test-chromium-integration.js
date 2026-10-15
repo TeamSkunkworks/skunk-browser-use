@@ -89,6 +89,7 @@ document.getElementById('b').onclick=()=>setTimeout(()=>{const p=document.create
 </body></html>`,
   '/many-rows': `<html><body style="margin:0"><ul>${Array.from({ length: 160 }, (_, i) => `<li style="height:11px;font-size:9px;line-height:11px"><a href="#r${i}">상품 ${i}</a> <button type="button" style="margin:0;padding:0;border:0;height:11px;line-height:11px;font-size:9px" onclick="document.body.dataset.picked='${i}'">담기 ${i}번</button></li>`).join('')}</ul></body></html>`,
   '/download': `<html><body><a id="dl" href="/report.csv" download>보고서 받기</a></body></html>`,
+  '/smooth-scroll': `<html><head><style>html { scroll-behavior: smooth; }</style></head><body style="margin:0"><a id="jump" href="#r150" style="position:fixed;top:0;left:0;z-index:1;background:#fff;font-size:16px">150번으로</a>${Array.from({ length: 200 }, (_, i) => `<div id="r${i}" style="height:60px">항목 ${i}</div>`).join('')}</body></html>`,
   '/outside-main': `<html><body>
 <main><h1>로그인</h1><form><label>이메일 <input type="email"></label><label>비밀번호 <input type="password"></label><button type="submit">로그인</button></form></main>
 <div role="alert">로그인 실패: 비밀번호가 올바르지 않습니다 (남은 시도 2회)</div>
@@ -1071,6 +1072,36 @@ try {
       const elapsed = Date.now() - started;
       assert.equal(await page.locator('#result').count(), 1, '클릭 뒤 DOM 변경을 기다리지 않음');
       assert.ok(elapsed < SETTLE_BUDGET_MS, `settle 예산 초과 ${elapsed}ms`);
+    }),
+  );
+
+  await run('scroll: scroll-behavior smooth 페이지에서도 스크롤 직후 스냅샷이 스크롤된 화면을 읽는다', () =>
+    withController('/smooth-scroll', async ({ page, ctl }) => {
+      await page.waitForTimeout(300);
+      const scrolled = await ctl.scroll(TAB_ID, { direction: 'down', amount: 2400 });
+      assert.equal(scrolled.ok, true, JSON.stringify(scrolled));
+      assert.equal(await page.evaluate(() => window.scrollY), 2400, '스크롤이 즉시 끝나지 않음');
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.equal(snapshot.scrollTop, 2400, `스냅샷이 스크롤 전 화면을 읽음: ${snapshot.scrollTop}`);
+    }),
+  );
+
+  await run('앵커 클릭: smooth 스크롤이 끝날 때까지 waitForSettle이 기다리고 목적지에 도달한다', () =>
+    withController('/smooth-scroll', async ({ page, ctl }) => {
+      await page.waitForTimeout(300);
+      const box = await page.locator('#jump').boundingBox();
+      const since = Date.now();
+      const clicked = await ctl.click(TAB_ID, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+      assert.equal(clicked.ok, true, JSON.stringify(clicked));
+      await ctl.waitForSettle(TAB_ID, { since });
+      const settled = await page.evaluate(() => ({
+        y: window.scrollY,
+        top: document.getElementById('r150').getBoundingClientRect().top,
+      }));
+      await page.waitForTimeout(600);
+      const later = await page.evaluate(() => window.scrollY);
+      assert.equal(later, settled.y, `waitForSettle이 스크롤 도중 끝남: ${settled.y} → ${later}`);
+      assert.ok(Math.abs(settled.top) <= 1, `앵커 목적지에 도달하지 않음: top ${settled.top}`);
     }),
   );
 
