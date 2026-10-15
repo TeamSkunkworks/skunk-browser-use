@@ -12,7 +12,7 @@ import http from 'http';
 import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, armIdleClose, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession, armStandbySession, closeStandbySession, standbySessions, STANDBY_IDLE_LIMIT_MS } from '../bridge/server.js';
 import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, cachedAvailableModels, extractAndValidateAction, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree } from '../bridge/agy-client.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
-import { buildFocusAndSelectScript, buildSettleScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits } from '../extension/agent/cdp-controller.js';
+import { buildFocusAndSelectScript, buildSettleScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits, splitKeyCombo } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
@@ -5022,6 +5022,66 @@ async function testKeyEventsProduceCharEvents() {
   }
   console.log('✓ Enter and Space dispatch keyDown with text.');
 }
+
+async function testKeyComboResolvesToModifiers() {
+  console.log('\n[TEST] press_key resolves "Ctrl+a"-style combos and fails unknown keys...');
+  assert.deepStrictEqual(splitKeyCombo('Control+a'), { key: 'a', modifiers: ['Control'] });
+  assert.deepStrictEqual(splitKeyCombo('Ctrl+Shift+Tab'), { key: 'Tab', modifiers: ['Ctrl', 'Shift'] });
+  assert.deepStrictEqual(splitKeyCombo('Ctrl++'), { key: '+', modifiers: ['Ctrl'] });
+  assert.deepStrictEqual(splitKeyCombo('+'), { key: '+', modifiers: [] });
+  assert.deepStrictEqual(splitKeyCombo('Enter'), { key: 'Enter', modifiers: [] });
+  assert.strictEqual(modifierBits('Option'), 1);
+  assert.strictEqual(modifierBits('Win'), 4);
+  assert.strictEqual(keyDescriptor('F5').windowsVirtualKeyCode, 116);
+  assert.strictEqual(keyDescriptor('Insert').windowsVirtualKeyCode, 45);
+  assert.strictEqual(keyDescriptor('constructor').key, 'constructor');
+
+  const calls = [];
+  const previous = globalThis.chrome;
+  globalThis.chrome = {
+    runtime: { lastError: null },
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand(target, method, params, cb) {
+        calls.push({ method, params });
+        cb({});
+      },
+      onEvent: { addListener() {}, removeListener() {} },
+    },
+  };
+  try {
+    const cdp = new CdpController();
+    await cdp.beginSession(31);
+    const press = async (params) => {
+      const start = calls.length;
+      const result = await cdp.pressKey(31, params);
+      const events = calls.slice(start).filter((call) => call.method === 'Input.dispatchKeyEvent').map((call) => call.params);
+      return { result, events };
+    };
+    const combo = await press({ key: 'Control+a' });
+    assert.deepStrictEqual(combo, await press({ key: 'a', modifiers: ['ctrl'] }));
+    assert.deepStrictEqual(combo.result, { ok: true });
+    assert.deepStrictEqual(combo.events.map((k) => [k.type, k.key, k.modifiers]), [['rawKeyDown', 'a', 2], ['keyUp', 'a', 2]]);
+    assert.deepStrictEqual((await press({ key: 'Ctrl+Enter' })).events.map((k) => [k.type, k.key, k.modifiers]), [['rawKeyDown', 'Enter', 2], ['keyUp', 'Enter', 2]]);
+    assert.deepStrictEqual((await press({ key: 'Shift+Tab' })).events.map((k) => [k.type, k.key, k.modifiers]), [['rawKeyDown', 'Tab', 8], ['keyUp', 'Tab', 8]]);
+    assert.deepStrictEqual((await press({ key: 'Ctrl++' })).events.map((k) => [k.key, k.modifiers]), [['+', 2], ['+', 2]]);
+    assert.strictEqual((await press({ key: 'F5' })).events[0].windowsVirtualKeyCode, 116);
+    for (const [params, reason] of [
+      [{ key: 'Foo' }, 'unknown_key'],
+      [{ key: 'Ctrl+' }, 'unknown_key'],
+      [{ key: 'Hyper+a' }, 'unknown_modifier'],
+      [{ key: 'a', modifiers: ['Fn'] }, 'unknown_modifier'],
+    ]) {
+      assert.deepStrictEqual(await press(params), { result: { ok: false, reason }, events: [] }, JSON.stringify(params));
+    }
+    await cdp.endSession();
+  } finally {
+    globalThis.chrome = previous;
+  }
+  console.log('✓ press_key resolves combo strings to modifiers and fails unknown keys.');
+}
+
 async function testEmptyTypeClearsValue() {
   console.log('\n[TEST] Empty type clears the field...');
   const calls = [];
@@ -11455,6 +11515,7 @@ async function runAll() {
   testControlsInsideNonInteractiveShadowHosts();
   await testEmptyTypeClearsValue();
   await testKeyEventsProduceCharEvents();
+  await testKeyComboResolvesToModifiers();
   await testInstantScrollBeforeClick();
   await testSubmitReentryIsRejected();
   await testShortcutWritesDoNotClobber();
