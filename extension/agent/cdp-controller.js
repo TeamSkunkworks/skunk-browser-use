@@ -24,17 +24,20 @@ function sanitizeRef(ref) {
   return n;
 }
 
-export function modifierBits(modifiers) {
+const MODIFIER_BITS = new Map([
+  ['alt', 1], ['option', 1],
+  ['ctrl', 2], ['control', 2],
+  ['meta', 4], ['cmd', 4], ['command', 4], ['win', 4],
+  ['shift', 8],
+]);
+
+function modifierNames(modifiers) {
   const names = Array.isArray(modifiers) ? modifiers : String(modifiers || '').split('+');
-  let mod = 0;
-  for (const name of names) {
-    const bit = String(name || '').toLowerCase().trim();
-    if (bit === 'alt') mod |= 1;
-    else if (bit === 'ctrl' || bit === 'control') mod |= 2;
-    else if (bit === 'meta' || bit === 'cmd' || bit === 'command') mod |= 4;
-    else if (bit === 'shift') mod |= 8;
-  }
-  return mod;
+  return names.map((name) => String(name || '').toLowerCase().trim()).filter(Boolean);
+}
+
+export function modifierBits(modifiers) {
+  return modifierNames(modifiers).reduce((mod, name) => mod | (MODIFIER_BITS.get(name) || 0), 0);
 }
 
 const DIALOG_EXEMPT_METHODS = new Set(['Page.handleJavaScriptDialog', 'Target.getTargetInfo']);
@@ -48,7 +51,13 @@ const SETTLE_POLL_MS = 40;
 const REF_CLEANUP_TIMEOUT_MS = 1000;
 const MAX_CHILD_FRAMES = 8;
 
+const FUNCTION_KEYS = Object.fromEntries(Array.from({ length: 12 }, (_, index) => {
+  const name = `F${index + 1}`;
+  return [name.toLowerCase(), { key: name, code: name, vk: 112 + index }];
+}));
+
 const NAMED_KEYS = {
+  ...FUNCTION_KEYS,
   enter: { key: 'Enter', code: 'Enter', vk: 13, text: '\r' },
   tab: { key: 'Tab', code: 'Tab', vk: 9 },
   escape: { key: 'Escape', code: 'Escape', vk: 27 },
@@ -64,12 +73,31 @@ const NAMED_KEYS = {
   end: { key: 'End', code: 'End', vk: 35 },
   delete: { key: 'Delete', code: 'Delete', vk: 46 },
   del: { key: 'Delete', code: 'Delete', vk: 46 },
+  insert: { key: 'Insert', code: 'Insert', vk: 45 },
+  contextmenu: { key: 'ContextMenu', code: 'ContextMenu', vk: 93 },
   space: { key: ' ', code: 'Space', vk: 32, text: ' ' },
 };
 
+function namedKey(name) {
+  const lower = String(name ?? '').toLowerCase().trim();
+  return Object.hasOwn(NAMED_KEYS, lower) ? NAMED_KEYS[lower] : null;
+}
+
+function isKnownKeyName(name) {
+  return name.length === 1 || Boolean(namedKey(name));
+}
+
+export function splitKeyCombo(name) {
+  const raw = String(name ?? '');
+  if (raw.length <= 1 || !raw.includes('+')) return { key: raw, modifiers: [] };
+  const plusKey = raw.endsWith('++');
+  const parts = (plusKey ? raw.slice(0, -2) : raw).split('+').map((part) => part.trim());
+  return { key: plusKey ? '+' : parts.pop(), modifiers: parts };
+}
+
 export function keyDescriptor(name, modifiers = 0) {
   const raw = String(name ?? '');
-  const named = NAMED_KEYS[raw.toLowerCase().trim()] || (raw === ' ' ? NAMED_KEYS.space : null);
+  const named = namedKey(raw) || (raw === ' ' ? NAMED_KEYS.space : null);
   const shortcut = (modifiers & (1 | 2 | 4)) !== 0;
   if (named) {
     return { key: named.key, code: named.code, windowsVirtualKeyCode: named.vk, text: shortcut ? undefined : named.text };
@@ -2163,8 +2191,12 @@ export class CdpController {
   }
 
   async pressKey(tabId, { key, modifiers }) {
+    const combo = splitKeyCombo(key);
+    const names = [...modifierNames(combo.modifiers), ...modifierNames(modifiers)];
+    if (!isKnownKeyName(combo.key)) return { ok: false, reason: 'unknown_key' };
+    if (names.some((name) => !MODIFIER_BITS.has(name))) return { ok: false, reason: 'unknown_modifier' };
     return this.withSession(tabId, async (target) => {
-      await dispatchKeyPress((params) => this.sendCommand(target, 'Input.dispatchKeyEvent', params), key, modifierBits(modifiers));
+      await dispatchKeyPress((params) => this.sendCommand(target, 'Input.dispatchKeyEvent', params), combo.key, modifierBits(names));
       return { ok: true };
     });
   }
