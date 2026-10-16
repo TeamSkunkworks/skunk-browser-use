@@ -878,6 +878,23 @@ export function buildReadValueScript(ref) {
   })()`;
 }
 
+export function buildTypedTextCheckScript(ref, text) {
+  const cleanRef = sanitizeRef(ref);
+  const textJson = JSON.stringify(text ?? '');
+  return `(() => {
+    ${findRefSource(cleanRef)}
+    const el = findRef();
+    if (!el) return { ok: false, applied: false, editable: false };
+    const text = ${textJson};
+    if (el.isContentEditable) {
+      const squash = (value) => String(value || '').replace(/\\s+/g, '');
+      return { ok: true, applied: squash(el.innerText).includes(squash(text)), editable: true };
+    }
+    const value = 'value' in el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') ? el.value : el.textContent;
+    return { ok: true, applied: String(value || '').includes(text), editable: false };
+  })()`;
+}
+
 export function buildHoverScript(ref) {
   const cleanRef = sanitizeRef(ref);
   return `(() => {
@@ -2174,8 +2191,9 @@ export class CdpController {
         if (current !== '') return { ok: false, reason: 'not_cleared' };
       } else if (text) {
         await this.sendCommand(scoped.target, 'Input.insertText', { text });
-        const current = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildReadValueScript(ref), { contextId: scoped.contextId }), '');
-        if (typeof current !== 'string' || !current.includes(text)) {
+        const check = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildTypedTextCheckScript(ref, text), { contextId: scoped.contextId }), null);
+        if (!check?.applied) {
+          if (check?.editable) return { ok: false, reason: 'not_applied' };
           await this.evaluate(scoped.target, buildCommitValueScript(ref, text), { userGesture: true, contextId: scoped.contextId });
         }
       }
