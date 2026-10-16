@@ -8,7 +8,7 @@ import { getAgyStatus } from './agy-client.js';
 import { AgySession, cleanupStaleDirs, shouldReanchor, REANCHOR_TURN_LIMIT, isProcessAlive } from './agy-session.js';
 import { isDevMode, devLog } from './dev-log.js';
 import { runLocalAction } from './local-actions.js';
-import { normalizeExecScope } from '../extension/agent/exec-scope.js';
+import { IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, normalizeExecScope } from '../extension/agent/exec-scope.js';
 import { publicPageUrl } from '../extension/agent/page-tools.js';
 import { normalizeUserImages } from '../extension/user-images.js';
 import { pickDefaultModel } from '../extension/model-options.js';
@@ -314,8 +314,10 @@ export function claimStandbySession(ws, msg, opts) {
   const matchesEffort = !standby.effort || standby.effort === effort;
   const matchesRun = !standby.runId || !msg?.runId || standby.runId === msg.runId;
   const isAlive = !standby.dead && Boolean(standby.proc) && (standby.proc.exitCode === null || standby.proc.exitCode === undefined) && !standby.proc.killed;
+  const wantsViewer = imageAttachmentsAllowed(scope) && runImagesFor(msg?.runId).length > 0;
+  const matchesViewer = Boolean(standby.viewsImages) === wantsViewer;
 
-  if (!matchesScope || !matchesModel || !matchesEffort || !matchesRun || !isAlive) {
+  if (!matchesScope || !matchesModel || !matchesEffort || !matchesRun || !isAlive || !matchesViewer) {
     standby.close().catch(() => {});
     return null;
   }
@@ -731,6 +733,9 @@ wss.on('connection', (ws, req) => {
           rememberRunImages(msg.runId, attachments.images, ws);
           const queueMs = Date.now() - receivedAt;
           const scope = normalizeExecScope(msg.scope);
+          if (!imageAttachmentsAllowed(scope) && runImagesFor(msg.runId).length > 0) {
+            throw new Error(IMAGE_ATTACHMENT_SCOPE_MESSAGE);
+          }
           const scopeNote = scope === 'browser' ? '' : ` · scope ${scope}`;
           console.log(`[Bridge] Querying agy session (${model || 'auto'}${scopeNote}) for step ${step} on ${publicPageUrl(msg.url)}`);
           const result = await askSession(ws, msg, abortCtrl.signal);

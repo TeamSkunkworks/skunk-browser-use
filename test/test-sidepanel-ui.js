@@ -590,7 +590,7 @@ try {
 
   await run('이미지 전송: 큰 스크린샷은 2048px 이하로 줄여 질의에 싣고, 사용자 메시지에 첨부 수를 남기며, 보낸 뒤 입력창을 비운다', () => {
     const received = [];
-    return openSidepanel({ bridge: recordAnswer(received, '화면을 확인했습니다.') }, async (page) => {
+    return openSidepanel({ bridge: recordAnswer(received, '화면을 확인했습니다.'), storage: { execScope: 'local-read' } }, async (page) => {
       await waitForReady(page);
       await pasteImages(page, [{ width: 2600, height: 900 }]);
       await waitForCount(page, '.attachment-item', 1);
@@ -607,6 +607,21 @@ try {
       const png = Buffer.from(query.attachments[0].data, 'base64');
       assert.strictEqual(png.readUInt32BE(16), 2048, '가로는 상한 2048px');
       assert.strictEqual(png.readUInt32BE(20), 709, '세로는 비율대로 줄어든다');
+    });
+  });
+
+  await run('이미지 첨부: 브라우저 범위에서는 보내지 않고 실행 범위 안내를 띄우며 첨부를 남긴다', () => {
+    const received = [];
+    return openSidepanel({ bridge: recordAnswer(received, '확인했습니다.') }, async (page) => {
+      await waitForReady(page);
+      await pasteImages(page, [{ width: 320, height: 200 }]);
+      await waitForCount(page, '.attachment-item', 1);
+      await page.fill('#promptInput', '이 화면 설명해줘');
+      await page.press('#promptInput', 'Enter');
+      await waitForText(page, '#attachmentHint', '이미지 첨부는 로컬 조회 또는 전체 허용 범위에서만');
+      assert.strictEqual(await page.locator('.user-msg').count(), 0);
+      assert.strictEqual(await page.locator('.attachment-item').count(), 1);
+      assert.strictEqual(received.some((msg) => msg.type === 'query_action'), false);
     });
   });
 

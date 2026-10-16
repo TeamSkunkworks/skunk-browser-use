@@ -12,6 +12,7 @@ const QUERY_ACTION_FIELDS = [
   'threadContext',
   'model',
   'effort',
+  'scope',
   'runId',
   'consoleText',
   'networkText',
