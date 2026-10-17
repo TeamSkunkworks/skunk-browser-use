@@ -1,3 +1,4 @@
+import { createInteractionScope } from './interaction-scope.js';
 import { clipText } from './page-tools.js';
 
 export const PAGE_TEXT_LIMIT = 4000;
@@ -327,6 +328,7 @@ export function clearAgyRefs(root, seen) {
 export function getSnapshotScript() {
   return `(function () {
   ${labelHelpersSource()}
+  const createInteractionScope = ${createInteractionScope.toString()};
   const composePageText = ${composePageText.toString()};
   const frameTextBlock = ${frameTextBlock.toString()};
   const composeFrameTexts = ${composeFrameTexts.toString()};
@@ -380,13 +382,14 @@ export function getSnapshotScript() {
       return { direction: '', distance: 0 };
     }
 
+    const blockedBy = createInteractionScope();
     const MAX_VISIBLE = 80;
     const MAX_OFFSCREEN = 20;
 
     function landmarkOf(el) {
       try {
         if (!el || typeof el.closest !== 'function') return '';
-        const node = el.closest('nav, main, article, aside, form, header, footer, [role="navigation"], [role="main"], [role="search"], [role="complementary"], [role="form"], [role="banner"], [role="contentinfo"]');
+        const node = el.closest('dialog, [role="dialog"], [role="alertdialog"], nav, main, article, aside, form, header, footer, [role="navigation"], [role="main"], [role="search"], [role="complementary"], [role="form"], [role="banner"], [role="contentinfo"]');
         if (!node) return '';
         const tag = String(node.tagName || '').toLowerCase();
         const role = node.getAttribute ? (node.getAttribute('role') || '') : '';
@@ -590,6 +593,7 @@ export function getSnapshotScript() {
       const seen = new Set();
       const candidates = [];
       const crossOriginFrames = [];
+      let omittedBlocked = 0;
 
       function consider(el, offsetX, offsetY) {
         if (!el || el.nodeType !== 1 || seen.has(el)) return;
@@ -613,6 +617,10 @@ export function getSnapshotScript() {
           return;
         }
         if (!isLaidOut(el, rect)) return;
+        if (blockedBy(el)) {
+          omittedBlocked += 1;
+          return;
+        }
         const gap = viewportGap(rect);
         candidates.push({
           el,
@@ -685,6 +693,7 @@ export function getSnapshotScript() {
       return {
         collected: visibleShown.concat(offscreenShown),
         crossOriginFrames,
+        omittedBlocked,
         omittedVisible: visibleAll.length - visibleShown.length,
         offscreenCounts,
       };
@@ -705,7 +714,7 @@ export function getSnapshotScript() {
       return names.slice(0, 12);
     }
 
-    const { collected, crossOriginFrames, omittedVisible, offscreenCounts } = collectInteractiveElements();
+    const { collected, crossOriginFrames, omittedVisible, omittedBlocked, offscreenCounts } = collectInteractiveElements();
     clearAgyRefs(document, new Set());
     const interactiveList = [];
     let refCounter = 1;
@@ -752,6 +761,9 @@ export function getSnapshotScript() {
       ['right', 'right of the viewport. Scroll right to reach them.'],
     ];
     const notes = [];
+    if (omittedBlocked > 0) {
+      notes.push(omittedBlocked + ' controls blocked by inert content or an open modal dialog are not listed. Answer the dialog first if one is open.');
+    }
     if (omittedVisible > 0) {
       notes.push(omittedVisible + ' visible interactive elements were omitted from this observation. Use find with the element\'s text to reach it.');
     }

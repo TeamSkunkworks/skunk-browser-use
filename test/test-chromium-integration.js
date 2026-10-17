@@ -8,7 +8,7 @@ import { chromium } from 'playwright';
 import { CdpController } from '../extension/agent/cdp-controller.js';
 import { formatObservationLines } from '../extension/agent/dom-snapshot.js';
 import { pageControlFailureReason, PAGE_UNCONTROLLABLE } from '../extension/agent/agent-loop.js';
-import { pageSignature } from '../extension/agent/page-fingerprint.js';
+import { PAGE_FINGERPRINT_SCRIPT, pageSignature } from '../extension/agent/page-fingerprint.js';
 
 const TAB_ID = 1;
 const COMMAND_TIMEOUT_MS = 3000;
@@ -481,6 +481,60 @@ function sleep(ms) {
 }
 
 try {
+  for (const kind of ['aria', 'native']) {
+    await run(`모달 ${kind}: 차단된 배경을 제외하고 닫힌 뒤 복원한다`, () =>
+      withController('/quiet', async ({ page, ctl }) => {
+        await page.setContent(`<main id="app" aria-hidden="true"><button id="background">Background action</button><div id="host"></div><iframe src="/frame"></iframe></main>
+          ${kind === 'native' ? '<dialog id="modal">' : '<div id="modal" role="dialog" aria-modal="true" hidden>'}
+          <button id="ok">OK</button>${kind === 'native' ? '</dialog>' : '</div>'}`);
+        await page.locator('iframe').evaluate((frame) => new Promise((resolve) => {
+          if (frame.contentDocument.readyState === 'complete') resolve();
+          else frame.addEventListener('load', resolve, { once: true });
+        }));
+        await page.evaluate(() => {
+          document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<button>Shadow action</button>';
+        });
+        const before = await page.evaluate(PAGE_FINGERPRINT_SCRIPT);
+        const initial = await ctl.takeSnapshot(TAB_ID, { vision: false });
+        assert.equal(initial.interactiveElements.length, 4, JSON.stringify(initial.interactiveElements));
+        await page.evaluate((kind) => {
+          const modal = document.getElementById('modal');
+          if (kind === 'native') modal.showModal();
+          else {
+            modal.hidden = false;
+            document.getElementById('app').inert = true;
+          }
+        }, kind);
+        const opened = await page.evaluate(PAGE_FINGERPRINT_SCRIPT);
+        assert.notEqual(opened, before);
+        const active = await ctl.takeSnapshot(TAB_ID, { vision: false });
+        assert.deepEqual(active.interactiveElements.map((el) => el.id), ['ok']);
+        assert.match(active.overflowNote, /4 controls blocked/);
+        assert.equal(active.interactiveElements[0].region, 'dialog');
+        assert.equal(await page.locator('#background').getAttribute('data-agy-ref'), null);
+        if (kind === 'aria') {
+          await page.evaluate(() => { document.getElementById('app').inert = false; });
+          const ariaOnly = await ctl.takeSnapshot(TAB_ID, { vision: false });
+          assert.deepEqual(ariaOnly.interactiveElements.map((el) => el.id), ['ok']);
+        }
+        await page.evaluate((kind) => {
+          const modal = document.getElementById('modal');
+          if (kind === 'native') modal.close();
+          else modal.hidden = true;
+          document.getElementById('app').inert = false;
+        }, kind);
+        assert.notEqual(await page.evaluate(PAGE_FINGERPRINT_SCRIPT), opened);
+        const closed = await ctl.takeSnapshot(TAB_ID, { vision: false });
+        assert.equal(closed.interactiveElements.length, 4);
+        assert.equal(closed.overflowNote, '');
+        await page.evaluate(() => { document.getElementById('app').inert = true; });
+        assert.notEqual(await page.evaluate(PAGE_FINGERPRINT_SCRIPT), before);
+        const inert = await ctl.takeSnapshot(TAB_ID, { vision: false });
+        assert.equal(inert.interactiveElements.length, 0);
+        assert.match(inert.overflowNote, /4 controls blocked/);
+      }),
+    );
+  }
   await run('click: 실제 브라우저에서 마우스 이벤트로 버튼이 눌린다', () =>
     withController('/click', async ({ page, ctl }) => {
       const box = await page.locator('#b').boundingBox();

@@ -1,3 +1,5 @@
+import { createInteractionScope } from './interaction-scope.js';
+
 export const PAGE_CHANGE_CONTROL_LIMIT = 3000;
 export const PAGE_CHANGE_TEXT_SAMPLE = 180;
 export const PAGE_CHANGE_LABEL_LIMIT = 40;
@@ -124,6 +126,7 @@ export const PAGE_FINGERPRINT_SCRIPT = `(() => {
   const hashText = ${hashText.toString()};
   const controlKey = ${controlKey.toString()};
   const pageChangeKey = ${pageChangeKey.toString()};
+  const blockedBy = (${createInteractionScope.toString()})();
   let framesLeft = PAGE_FRAME_LIMIT;
   let unreadableFrame = false;
   function documentKey(doc, href, depth) {
@@ -144,7 +147,7 @@ export const PAGE_FINGERPRINT_SCRIPT = `(() => {
     for (const el of nodes) {
       if (controls.length >= PAGE_CHANGE_CONTROL_LIMIT) break;
       const r = el.getBoundingClientRect();
-      const shown = r.width >= 1 && r.height >= 1;
+      const shown = r.width >= 1 && r.height >= 1 && !blockedBy(el);
       controls.push({
         tag: String(el.tagName || '').toLowerCase(),
         role: el.getAttribute('role') || '',
