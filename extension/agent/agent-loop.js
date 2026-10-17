@@ -1200,6 +1200,7 @@ export class AgentLoop {
           ref: action.ref,
           text: action.text,
           press_enter: Boolean(action.press_enter),
+          append: action.append === true,
           ...frame,
         });
 

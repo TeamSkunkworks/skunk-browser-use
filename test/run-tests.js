@@ -2880,7 +2880,7 @@ async function testExecuteActionDoesNotGuessMissingArgs() {
         return { ok: true };
       },
       async type(_tabId, params) {
-        calls.push({ type: 'type', text: params.text });
+        calls.push({ type: 'type', text: params.text, append: params.append });
         return { ok: true };
       },
       async pressKey(_tabId, params) {
@@ -2902,13 +2902,17 @@ async function testExecuteActionDoesNotGuessMissingArgs() {
   assert.deepStrictEqual(await loop.executeAction({ action: 'dialog' }, null), { ok: false, reason: 'bad_args' });
   assert.deepStrictEqual(await loop.executeAction({ action: 'history' }, null), { ok: false, reason: 'bad_args' });
   assert.deepStrictEqual(calls, [], 'no CDP call runs for an action without its arguments');
+  const appendAction = extractAndValidateAction({ action: 'type', args: { ref: 3, text: '추가', append: true } });
+  assert.equal(appendAction.append, true);
+  await loop.executeAction(appendAction, null);
+  assert.deepStrictEqual(calls.pop(), { type: 'type', text: '추가', append: true });
 
   const clicked = await loop.executeAction({ action: 'click', x: 10, y: 20 }, null);
   assert.strictEqual(clicked.ok, true);
   await loop.executeAction({ action: 'type', ref: 3, text: '' }, null);
   assert.deepStrictEqual(calls, [
     { type: 'click', ref: undefined, x: 10, y: 20 },
-    { type: 'type', text: '' },
+    { type: 'type', text: '', append: false },
   ]);
   console.log('✓ executeAction runs only actions whose arguments were given.');
 }
