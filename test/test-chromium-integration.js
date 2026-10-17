@@ -74,6 +74,8 @@ document.getElementById('b').onclick=()=>setTimeout(()=>{const p=document.create
 <input id="nick" aria-label="닉네임">
 <button type="submit">Sign in</button>
 </body></html>`,
+  '/rich-editor': `<html><body><div id="ce" contenteditable="true" aria-label="댓글 작성"></div></body></html>`,
+  '/locked-editor': `<html><body><div id="ce" contenteditable="true" aria-label="게시글 작성"><b>원본</b> 문장</div><script>document.getElementById('ce').addEventListener('beforeinput', (e) => e.preventDefault());</script></body></html>`,
   '/shadow': `<html><body><div id="host"></div><script>
     document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<button id="sb">Shadow Action</button>';
   </script></body></html>`,
@@ -536,6 +538,31 @@ try {
       const blocked = await ctl.upload(TAB_ID, { ref: refs.b, path: '/tmp/none' });
       assert.ok(Date.now() - uploadStarted < COMMAND_TIMEOUT_MS, 'upload가 대화상자를 기다리며 멈춤');
       assert.equal(blocked.reason, 'dialog_open');
+    }),
+  );
+
+  await run('contenteditable에 여러 문단을 type하면 검증 폴백이 편집기 DOM을 덮어쓰지 않고 문단이 나뉜 채 남는다', () =>
+    withController('/rich-editor', async ({ page, ctl }) => {
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refs = await readRefs(page);
+      assert.ok(refs.ce, 'ref 없음');
+      const typed = await ctl.type(TAB_ID, { ref: refs.ce, text: '첫 문단입니다.\n\n둘째 문단입니다.' });
+      assert.equal(typed.ok, true, JSON.stringify(typed));
+      const paragraphs = await page.$eval('#ce', (el) => el.innerText.split('\n').map((line) => line.trim()).filter(Boolean));
+      assert.deepStrictEqual(paragraphs, ['첫 문단입니다.', '둘째 문단입니다.']);
+    }),
+  );
+
+  await run('contenteditable 편집기가 입력을 거부하면 type은 not_applied로 실패하고 편집기 DOM을 건드리지 않는다', () =>
+    withController('/locked-editor', async ({ page, ctl }) => {
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refs = await readRefs(page);
+      assert.ok(refs.ce, 'ref 없음');
+      const before = await page.$eval('#ce', (el) => el.innerHTML);
+      const typed = await ctl.type(TAB_ID, { ref: refs.ce, text: '새 문단\n\n둘째 문단' });
+      assert.equal(typed.ok, false, JSON.stringify(typed));
+      assert.equal(typed.reason, 'not_applied');
+      assert.equal(await page.$eval('#ce', (el) => el.innerHTML), before);
     }),
   );
 
