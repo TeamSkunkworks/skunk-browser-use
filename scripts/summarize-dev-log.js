@@ -1,0 +1,103 @@
+import { createReadStream } from 'node:fs';
+import { createInterface } from 'node:readline';
+import { pathToFileURL } from 'node:url';
+
+const navigation = new Set(['switch_tab', 'new_tab', 'close_tab', 'history', 'navigate']);
+const numeric = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+
+export function statistics(values) {
+  const sorted = values.filter(numeric).sort((a, b) => a - b);
+  const n = sorted.length;
+  return { n, median: n ? (sorted[Math.floor((n - 1) / 2)] + sorted[Math.ceil((n - 1) / 2)]) / 2 : null,
+    p90: n ? sorted[Math.ceil(n * 0.9) - 1] : null,
+    mean: n ? sorted.reduce((sum, value) => sum + value, 0) / n : null };
+}
+
+export async function summarize(lines, { since = -Infinity } = {}) {
+  const runs = new Map();
+  let malformed = 0;
+  for await (const line of lines) {
+    if (!line.trim()) continue;
+    let event;
+    try { event = JSON.parse(line); } catch { malformed++; continue; }
+    if (!event || typeof event.runId !== 'string' || !Number.isInteger(event.step) || event.step < 1) continue;
+    const time = Date.parse(event.ts);
+    if (!Number.isFinite(time)) continue;
+    if (!runs.has(event.runId)) runs.set(event.runId, new Map());
+    const steps = runs.get(event.runId);
+    if (!steps.has(event.step)) steps.set(event.step, { step: event.step, preamble: false, retried: false });
+    const step = steps.get(event.step);
+    if (event.kind === 'stdin.preamble') step.preamble = true;
+    if (event.kind === 'stdin.retry' || event.kind === 'rejected' || event.attempt > 1) step.retried = true;
+    if (event.kind === 'stdin.observation' && step.observation === undefined) step.observation = time;
+    if (event.kind === 'reasoning' && numeric(event.tokens)) step.tokens = event.tokens;
+    if (event.kind === 'action') {
+      step.action = typeof event.data?.action === 'string' && /^[a-z_]{1,40}$/.test(event.data.action) ? event.data.action : 'unknown';
+      step.time = time;
+      step.attempt = event.attempt;
+      step.sessionMs = event.timings?.sessionMs;
+      step.modelMs = event.timings?.modelMs;
+      step.tokens = event.usage?.thinkingTokens ?? step.tokens;
+      step.inputTokens = event.usage?.inputTokens;
+      step.cacheReadTokens = event.usage?.cacheReadTokens;
+    }
+  }
+  const rows = [];
+  let excluded = 0;
+  for (const steps of runs.values()) {
+    let turns = null;
+    let previous;
+    for (const step of [...steps.values()].sort((a, b) => a.step - b.step)) {
+      const consecutive = previous?.step === step.step - 1;
+      if (!consecutive) turns = null;
+      const type = step.preamble ? (step.step === 1 ? 'first' : 'reanchor') : 'reuse';
+      const cause = type !== 'reanchor' ? null : turns >= 5 ? 'turn-limit (inferred)' : consecutive && navigation.has(previous.action) ? `previous:${previous.action} (inferred)` : 'origin-change/other (unknown)';
+      const elapsedMs = step.time - step.observation;
+      if (step.time >= since) {
+        if (step.action && step.action !== 'done' && step.attempt === 1 && !step.retried && numeric(elapsedMs)) {
+          rows.push({ type, cause, elapsedMs, sessionMs: step.sessionMs, modelMs: step.modelMs, tokens: step.tokens, inputTokens: step.inputTokens, cacheReadTokens: step.cacheReadTokens });
+        } else excluded++;
+      }
+      if (step.preamble) turns = 0;
+      if (step.action && turns !== null) turns++;
+      previous = step;
+    }
+  }
+  const groups = Object.fromEntries(['first', 'reanchor', 'reuse'].map((type) => {
+    const selected = rows.filter((row) => row.type === type);
+    return [type, { steps: selected.length, ...Object.fromEntries(['elapsedMs', 'sessionMs', 'modelMs', 'tokens', 'inputTokens', 'cacheReadTokens'].map((key) => [key, statistics(selected.map((row) => row[key]))])) }];
+  }));
+  const causes = {};
+  for (const row of rows) if (row.cause) causes[row.cause] = (causes[row.cause] || 0) + 1;
+  const totalMs = rows.reduce((sum, row) => sum + row.elapsedMs, 0);
+  const fresh = rows.filter((row) => row.type !== 'reuse');
+  const freshMs = fresh.reduce((sum, row) => sum + row.elapsedMs, 0);
+  return { groups, causes, excluded, malformed, totalMs, freshMs, freshSteps: fresh.length, steps: rows.length };
+}
+
+export function formatSummary(summary) {
+  const lines = ['첫 시도 성공, done 제외. 시간 단위 ms. 각 지표: n / 중앙값 / p90 / 평균', '종류\t스텝\t관찰→액션\tsessionMs\tmodelMs\t사고 토큰\t입력 토큰\t캐시 읽기 토큰'];
+  const format = (s) => [s.n, s.median, s.p90, s.mean].map((v) => v === null ? 'N/A' : Number(v.toFixed(1))).join(' / ');
+  for (const [type, group] of Object.entries(summary.groups)) lines.push([type, group.steps, ...['elapsedMs', 'sessionMs', 'modelMs', 'tokens', 'inputTokens', 'cacheReadTokens'].map((key) => format(group[key]))].join('\t'));
+  lines.push(`새 세션: ${summary.freshSteps}/${summary.steps} 스텝, 지연 합 ${summary.freshMs}/${summary.totalMs}ms (${summary.totalMs ? (100 * summary.freshMs / summary.totalMs).toFixed(1) : 'N/A'}%)`, `재앵커링 원인: ${JSON.stringify(summary.causes)}`, `제외 스텝: ${summary.excluded}, 잘못된 JSON 줄: ${summary.malformed}`, '원인은 직전 액션과 관측된 세션 턴 수로 추정합니다. 출처 변경은 기존 로그의 메타데이터만으로 확정할 수 없습니다.');
+  return lines.join('\n');
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    const args = process.argv.slice(2);
+    const sinceIndex = args.indexOf('--since');
+    let since = -Infinity;
+    if (sinceIndex !== -1) {
+      since = Date.parse(args[sinceIndex + 1]);
+      if (!Number.isFinite(since)) throw new Error('Invalid --since timestamp');
+      args.splice(sinceIndex, 2);
+    }
+    if (args.length > 1 || args.some((arg) => arg.startsWith('--'))) throw new Error('Usage: npm run measure:log -- [path] [--since ISO-date]');
+    const input = createInterface({ input: createReadStream(args[0] || process.env.AGY_BRIDGE_DEV_LOG || 'bridge/dev.log.jsonl', { encoding: 'utf8' }), crlfDelay: Infinity });
+    console.log(formatSummary(await summarize(input, { since })));
+  } catch (error) {
+    console.error(`로그 집계 실패: ${error.code || error.message}`);
+    process.exitCode = 1;
+  }
+}

@@ -98,6 +98,12 @@ npm run dev
 - 현재 `agy`(1.3.3, Gemini 모델)는 스트림에 추론 문장을 싣지 않고 `thinking_tokens` 수치만 줍니다. 이때는 `agy reasoning not streamed (thinking N tokens)` 한 줄만 남고 `reasoning`은 빈 문자열입니다. 추론 문장은 `step_type`에 `think`·`reason`·`thought`가 들어간 스트림 이벤트(또는 `thinking`·`reasoning`·`thought` 필드)로 오면 자동으로 모아 로그와 패널에 넣습니다.
 - `AGY_BRIDGE_DEV_LOG=<경로>`를 지정하면 dev 로그와 같은 내용을 한 줄에 한 이벤트씩 JSON Lines(UTF-8) 형식으로 파일에도 남깁니다. 각 줄은 `ts`, `runId`, `step`, `attempt`, `kind`(`stdin.preamble`·`stdin.observation`·`stdin.retry`·`reasoning`·`action`·`rejected`·`error`), `text`(또는 `data`) 필드를 가집니다.
 - 프리앰블(`stdin.preamble`)은 파일 크기와 컨텍스트 낭비를 줄이기 위해 첫 기록에만 본문(`text`)을 남기고, 이후 동일 내용에는 `hash`와 `length`만 남기며 본문(`omitted: true`)을 생략합니다.
+
+`npm run measure:log -- [로그 경로] [--since 2026-10-17T00:00:00+09:00]`로 모델 호출 없이 로그를 집계합니다. 경로를 생략하면 `AGY_BRIDGE_DEV_LOG`, 그다음 `bridge/dev.log.jsonl`을 사용합니다. 첫 시도에 성공한 `done` 이외의 액션을 첫 세션·재앵커링·재사용으로 나누고 관찰→액션 지연, `sessionMs`, `modelMs`, 사고·입력·캐시 읽기 토큰의 표본 수·중앙값·최근접 순위 p90·평균을 출력합니다. 없는 지표는 0 대신 `N/A`로 표시합니다. 재시도·관찰 누락·잘못된 JSON은 집계에서 제외합니다. `--since`는 액션 시각을 기준으로 필터링하며 이전 세션 이력은 분류에 사용합니다.
+
+집계기는 JSON을 파싱하지만 관찰·추론·액션 인자 본문은 분석하거나 출력하지 않습니다. 원인 표시는 세션에서 관측된 턴 수(5턴 이상 우선)와 직전 액션 이름에 따른 추정입니다. 기존 로그에는 출처 변경 메타데이터가 없으므로 나머지는 `origin-change/other (unknown)`으로 표시하며, 실행 중간부터 수집한 로그의 첫 관측을 첫 세션으로 간주하지 않습니다. 서로 다른 모델·effort·버전의 로그는 별도 파일이나 기간으로 비교하세요.
+
+이슈 #437의 로컬 기존 로그를 집계하면 첫 시도 성공·`done` 제외 표본은 첫 세션 8개, 재앵커링 21개, 재사용 55개이며 재앵커링과 재사용의 중앙값은 각각 32,585ms와 6,030ms입니다. 이 파일에는 2026-10-17 이후 표본과 `sessionMs`·`modelMs`가 없어 현재 main의 개선 효과는 검증할 수 없습니다. 현재 main에서 며칠 수집한 로그로 재측정한 뒤, 여전히 20초 이상 차이가 날 때 소유자 확인을 받고 실제 모델 호출 비교를 진행해야 합니다. 기존 기록만으로 턴 한도나 재앵커링 정책을 변경하지 않습니다.
 - 파일 쓰기 실패 시 브리지 동작에 영향을 주지 않고 콘솔에 한 번만 경고합니다. `AGY_BRIDGE_DEV`가 꺼져 있으면 파일 경로를 지정해도 파일을 생성하지 않습니다.
 
 ## 🔑 공유 토큰
