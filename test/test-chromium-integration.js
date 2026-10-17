@@ -122,6 +122,16 @@ document.getElementById('b').onclick=()=>setTimeout(()=>{const p=document.create
   '/maxlength': `<html><body><input id="limited" maxlength="5"><textarea id="area" maxlength="8"></textarea><input id="zero" maxlength="0"><input id="free"><input id="invalid" maxlength="-1"></body></html>`,
   '/rich-editor': `<html><body><div id="ce" contenteditable="true" aria-label="댓글 작성"></div></body></html>`,
   '/locked-editor': `<html><body><div id="ce" contenteditable="true" aria-label="게시글 작성"><b>원본</b> 문장</div><script>document.getElementById('ce').addEventListener('beforeinput', (e) => e.preventDefault());</script></body></html>`,
+  '/model-editor': `<html><body><div id="ce" contenteditable="true" aria-label="댓글 작성">원본 글</div><script>
+const el = document.getElementById('ce');
+let model = '원본 글';
+const render = () => { el.textContent = model; };
+el.addEventListener('beforeinput', (e) => {
+  e.preventDefault();
+  if (e.inputType === 'insertText') { model = e.data ?? ''; render(); }
+});
+new MutationObserver(() => { if (el.textContent !== model) render(); }).observe(el, { childList: true, characterData: true, subtree: true });
+</script></body></html>`,
   '/shadow': `<html><body><div id="host"></div><script>
     document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<button id="sb">Shadow Action</button>';
   </script></body></html>`,
@@ -850,6 +860,30 @@ try {
       const typed = await ctl.type(TAB_ID, { ref: refs.ce, text: '새 문단\n\n둘째 문단' });
       assert.equal(typed.ok, false, JSON.stringify(typed));
       assert.equal(typed.reason, 'not_applied');
+      assert.equal(await page.$eval('#ce', (el) => el.innerHTML), before);
+    }),
+  );
+
+  await run('form_input은 편집기가 DOM을 되돌리면 성공으로 보고하지 않고 입력을 편집기 모델에 반영한다', () =>
+    withController('/model-editor', async ({ page, ctl }) => {
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refs = await readRefs(page);
+      assert.ok(refs.ce, 'ref 없음');
+      const result = await ctl.formInput(TAB_ID, { ref: refs.ce, text: '에이전트 입력' });
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.equal(await page.$eval('#ce', (el) => el.innerText.trim()), '에이전트 입력');
+    }),
+  );
+
+  await run('form_input도 편집기가 입력을 거부하면 not_applied로 실패하고 편집기 DOM을 건드리지 않는다', () =>
+    withController('/locked-editor', async ({ page, ctl }) => {
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refs = await readRefs(page);
+      assert.ok(refs.ce, 'ref 없음');
+      const before = await page.$eval('#ce', (el) => el.innerHTML);
+      const result = await ctl.formInput(TAB_ID, { ref: refs.ce, text: '새 문단' });
+      assert.equal(result.ok, false, JSON.stringify(result));
+      assert.equal(result.reason, 'not_applied');
       assert.equal(await page.$eval('#ce', (el) => el.innerHTML), before);
     }),
   );
