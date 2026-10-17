@@ -38,7 +38,26 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
 
   function linesOf(el) {
     if (!el) return [];
-    const raw = typeof el.innerText === 'string' ? el.innerText : String(el.textContent || '');
+    const chunks = [];
+    function visit(node) {
+      if (node.nodeType === 3) {
+        chunks.push(node.textContent);
+        return;
+      }
+      if (node.nodeType !== 1 || /^(SELECT|DATALIST|OPTION|SCRIPT|STYLE|NOSCRIPT)$/.test(node.tagName)) return;
+      const style = doc.defaultView.getComputedStyle(node);
+      if (style.display === 'none' || style.contentVisibility === 'hidden') return;
+      const block = !['inline', 'contents', 'inline-block'].includes(style.display);
+      if (block || node.tagName === 'BR') chunks.push('\n');
+      for (const child of node.childNodes) {
+        if (child.nodeType === 3 && style.visibility !== 'visible') continue;
+        visit(child);
+      }
+      if (block) chunks.push('\n');
+    }
+    if (el.childNodes && doc.defaultView) visit(el);
+    else chunks.push(typeof el.innerText === 'string' ? el.innerText : String(el.textContent || ''));
+    const raw = chunks.join('');
     return raw.split('\n').map((line) => line.replace(/\s+/g, ' ').trim()).filter(Boolean);
   }
 
@@ -123,6 +142,11 @@ function asText(str) {
 
 function nodeLabel(node) {
   if (!node) return '';
+  if (typeof node.cloneNode === 'function') {
+    const copy = node.cloneNode(true);
+    copy.querySelectorAll('select, datalist, option, textarea, input').forEach((control) => control.remove());
+    return asText(String(copy.textContent || '').replace(/\s+/g, ' ').trim()).slice(0, 80);
+  }
   const raw = typeof node.innerText === 'string' && node.innerText
     ? node.innerText
     : (node.textContent || '');
@@ -209,7 +233,7 @@ export function sensitiveValueFlags(el, label) {
 }
 
 export function labelHelpersSource() {
-  return [asText, nodeLabel, labelScope, accessibleName, sensitiveFieldFlags, isValueControl, sensitiveValueFlags].map((fn) => fn.toString()).join('\n');
+  return [asText, nodeLabel, labelScope, accessibleName, sensitiveFieldFlags, isValueControl, sensitiveValueFlags, maskSensitiveText].map((fn) => fn.toString()).join('\n');
 }
 
 export function formatObservationLine(item) {
@@ -220,7 +244,7 @@ export function formatObservationLine(item) {
   const rawValue = item?.value;
   const isSensitive = item?.flags?.isPassword || item?.flags?.isPayment || item?.flags?.isIdentity || item?.type === 'password';
   const isToggle = item?.type === 'checkbox' || item?.type === 'radio';
-  if (rawValue && rawValue !== name && !(isToggle && rawValue === 'on')) {
+  if (rawValue && (rawValue !== name || item?.tag === 'select') && !(isToggle && rawValue === 'on')) {
     const shown = isSensitive ? maskSensitiveText(String(rawValue)) : clipText(String(rawValue), 80);
     if (shown) parts.push(`value="${shown}"`);
   }
@@ -231,6 +255,7 @@ export function formatObservationLine(item) {
     parts.push(`bounds=${item.rect.x},${item.rect.y},${item.rect.width},${item.rect.height}`);
   }
   if (item?.options?.length) parts.push(`options=${item.options.slice(0, 8).join('|')}`);
+  if (item?.optionCount > (item?.options?.length || 0)) parts.push(`(+${item.optionCount - (item.options?.length || 0)} more)`);
   if (item?.found) parts.push('(found)');
   if (item?.inViewport === false) parts.push(`(${item.direction || 'below'})`);
   return parts.join(' ');
@@ -404,7 +429,7 @@ export function getSnapshotScript() {
       let text = '';
       if (tag === 'input' || tag === 'textarea') {
         text = asText(el.value || '');
-      } else {
+      } else if (tag !== 'select') {
         text = asText((el.textContent || '').trim().slice(0, 80));
       }
 
@@ -414,8 +439,23 @@ export function getSnapshotScript() {
       }
 
       let options;
+      let optionCount;
+      let selectedValue = '';
       if (tag === 'select' && el.options) {
-        options = Array.from(el.options).slice(0, 12).map((opt) => asText(String(opt.label || opt.text || opt.value || ''))).filter(Boolean);
+        const all = Array.from(el.options);
+        const selected = all.filter((opt) => opt.selected);
+        const shown = selected.slice(0, 8);
+        for (const opt of all) {
+          if (shown.length >= 8) break;
+          if (!shown.includes(opt)) shown.push(opt);
+        }
+        options = all.filter((opt) => shown.includes(opt)).map((opt) => asText(String(opt.label || opt.text || opt.value || '')));
+        optionCount = all.length;
+        selectedValue = selected.map((opt) => opt.label || opt.text || opt.value || '').join('|');
+        if (isPassword || isPayment || isIdentity) {
+          options = options.map(maskSensitiveText);
+          selectedValue = maskSensitiveText(selectedValue);
+        }
       }
 
       return {
@@ -445,9 +485,10 @@ export function getSnapshotScript() {
           isIdentity: Boolean(isIdentity),
         },
         options,
+        optionCount,
         region: landmarkOf(el),
         state: controlState(el),
-        value: (tag === 'input' || tag === 'textarea') ? text : '',
+        value: tag === 'select' ? selectedValue : (tag === 'input' || tag === 'textarea') ? text : '',
       };
     }
 
@@ -607,6 +648,7 @@ export function getSnapshotScript() {
         rect: item.rect,
         flags: item.flags,
         options: item.options,
+        optionCount: item.optionCount,
         region: item.region || '',
         state: item.state || '',
         value: item.value || '',
