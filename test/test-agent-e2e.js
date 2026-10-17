@@ -196,8 +196,8 @@ function setupMockChrome(tabs) {
         return tabsMap.get(id);
       },
       group: async ({ tabIds, groupId }) => groupId || 999,
-      create: async ({ url }) => {
-        const tab = { id: 8000 + tabsMap.size, url: url || 'about:blank', title: 'New tab', active: true };
+      create: async ({ url, openerTabId }) => {
+        const tab = { id: 8000 + tabsMap.size, url: url || 'about:blank', title: 'New tab', active: true, openerTabId };
         tabsMap.set(tab.id, tab);
         return tab;
       },
@@ -1422,6 +1422,54 @@ async function runE2ETests() {
   assert.match(resumeObservation, /Recent step results:\n- Step 1: scroll -> success\. First scroll\n- Step 2: scroll -> success\. Second scroll\n/);
   assert.strictEqual(pausedLoop.history.length, 2, 'the paused run keeps its own history');
   console.log('✓ Scenario 35 passed: The continued run gets the full goal and earlier steps, with a fresh step budget');
+
+  console.log('[Scenario 36] A tab opened by new_tab does not pull the run back when switch_tab returns to its opener');
+  setupMockChrome([{ id: 201, url: 'https://a.example.com/', title: 'A' }]);
+  const newTabCdp = new MockCdpController();
+  newTabCdp.takeSnapshot = async (tabId) => ({ url: (await chrome.tabs.get(tabId)).url, title: '', visibleText: '', interactiveElements: [] });
+  const newTabBridge = new MockBridgeClient([
+    { action: 'new_tab', url: 'https://b.example.com/', reason: 'Open B' },
+    { action: 'switch_tab', tabId: 201, reason: 'Back to A' },
+    { action: 'done', message: 'A에 머물렀습니다' },
+  ]);
+  const newTabLoop = new AgentLoop({ cdpController: newTabCdp });
+  const newTabRes = await newTabLoop.start({
+    goal: 'B를 열고 A로 돌아와',
+    targetTabId: 201,
+    bridgeClient: newTabBridge,
+  });
+  assert.strictEqual(newTabRes.success, true);
+  assert.strictEqual(newTabBridge.queries.length, 3);
+  assert.strictEqual(newTabBridge.queries[2].url, 'https://a.example.com/');
+  assert.strictEqual(newTabLoop.targetTabId, 201, 'switch_tab keeps the run on the tab it chose');
+  assert.ok(newTabLoop.history.some((row) => row.action === 'switch_tab' && row.status === 'success'));
+  assert.ok(!newTabLoop.history.some((row) => row.status === 'followed'));
+  console.log('✓ Scenario 36 passed: switch_tab back to the opener keeps the run on that tab');
+
+  console.log('[Scenario 37] Existing child tabs of the chosen tab are not followed after switch_tab');
+  setupMockChrome([
+    { id: 4, url: 'https://search.example.com/?q=shoes', title: 'Search' },
+    { id: 5, url: 'https://r1.example.com/', title: 'R1', openerTabId: 4 },
+    { id: 6, url: 'https://r2.example.com/', title: 'R2', openerTabId: 4 },
+  ]);
+  const childCdp = new MockCdpController();
+  childCdp.takeSnapshot = async (tabId) => ({ url: (await chrome.tabs.get(tabId)).url, title: '', visibleText: '', interactiveElements: [] });
+  const childBridge = new MockBridgeClient([
+    { action: 'switch_tab', tabId: 4, reason: 'Back to the results page' },
+    { action: 'done', message: '검색 결과 페이지에 머물렀습니다' },
+  ]);
+  const childLoop = new AgentLoop({ cdpController: childCdp });
+  const childRes = await childLoop.start({
+    goal: '검색 결과 페이지로 돌아가',
+    targetTabId: 6,
+    bridgeClient: childBridge,
+  });
+  assert.strictEqual(childRes.success, true);
+  assert.strictEqual(childBridge.queries[1].url, 'https://search.example.com/?q=shoes');
+  assert.strictEqual(childLoop.targetTabId, 4, 'switch_tab keeps the run on the results page');
+  assert.ok(!childLoop.history.some((row) => row.status === 'followed'));
+  console.log('✓ Scenario 37 passed: Child tabs that were already open stay put after switch_tab');
+
   console.log('\nAll End-to-End Simulation Scenarios Passed Successfully!');
 }
 
