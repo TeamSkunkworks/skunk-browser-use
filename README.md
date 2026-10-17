@@ -165,4 +165,3 @@ Chromium 통합 테스트는 실제 Chromium에서 `CdpController`를 실행하�
 npx playwright install chromium
 npm run test:chromium
 ```
-
