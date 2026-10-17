@@ -11447,7 +11447,10 @@ function testNormalizeUrlUnit() {
   assert.strictEqual(normalizeUrl('https://example.com'), 'https://example.com/');
   assert.strictEqual(normalizeUrl('about:blank'), 'about:blank');
   assert.strictEqual(normalizeUrl('chrome://settings'), 'chrome://settings');
-  assert.strictEqual(normalizeUrl('file:///path/to/file'), null);
+  assert.strictEqual(normalizeUrl('file:///path/to/file'), 'file:///path/to/file');
+  assert.strictEqual(normalizeUrl('file:///C:/local page.html'), 'file:///C:/local%20page.html');
+  assert.strictEqual(normalizeUrl('FILE:///C:/test.html'), 'file:///C:/test.html');
+  assert.strictEqual(normalizeUrl('view-source:https://example.com'), null);
   assert.strictEqual(normalizeUrl('HTTP://example.com'), 'http://example.com/');
   assert.strictEqual(normalizeUrl('HTTPS://naver.com/path'), 'https://naver.com/path');
   assert.strictEqual(normalizeUrl('ABOUT:blank'), 'about:blank');
@@ -11499,7 +11502,7 @@ async function testAgentLoopNavigateNormalize() {
 
     const res2 = await loop.executeAction({ action: 'navigate', url: 'javascript:alert(1)' }, null);
     assert.strictEqual(res2.ok, false);
-    assert.strictEqual(res2.reason, 'bad_url');
+    assert.strictEqual(res2.reason, 'url scheme javascript: is not allowed');
     assert.strictEqual(updatedCalls.length, 1);
 
     const createdCalls = [];
@@ -11517,8 +11520,20 @@ async function testAgentLoopNavigateNormalize() {
 
     const res4 = await loop.executeAction({ action: 'new_tab', url: 'javascript:alert(1)' }, null);
     assert.strictEqual(res4.ok, false);
-    assert.strictEqual(res4.reason, 'bad_url');
+    assert.strictEqual(res4.reason, 'url scheme javascript: is not allowed');
     assert.strictEqual(createdCalls.length, 1);
+    for (const action of ['navigate', 'new_tab']) {
+      const result = await loop.executeAction({ action, url: 'file:///C:/local page.html' }, null);
+      assert.strictEqual(result.ok, true);
+      for (const scheme of ['chrome-extension:', 'view-source:', 'data:']) {
+        const denied = await loop.executeAction({ action, url: scheme + '//example' }, null);
+        assert.strictEqual(denied.reason, `url scheme ${scheme} is not allowed`);
+      }
+      const invalid = await loop.executeAction({ action, url: 'not a url' }, null);
+      assert.strictEqual(invalid.reason, 'bad_url');
+    }
+    assert.strictEqual(updatedCalls.at(-1).url, 'file:///C:/local%20page.html');
+    assert.strictEqual(createdCalls.at(-1).url, 'file:///C:/local%20page.html');
   } finally {
     globalThis.chrome = previousChrome;
   }
