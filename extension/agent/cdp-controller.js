@@ -268,7 +268,7 @@ export function buildResolveAndClickScript(ref) {
   })()`;
 }
 
-export function buildFocusAndSelectScript(ref) {
+export function buildFocusAndSelectScript(ref, append = false) {
   const cleanRef = sanitizeRef(ref);
   return `(() => {
     ${findRefSource(cleanRef)}
@@ -278,8 +278,10 @@ export function buildFocusAndSelectScript(ref) {
     highlight(el);
     ignoreError(() => { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); });
     el.focus();
+    const previousValue = 'value' in el ? String(el.value || '') : (el.textContent || '');
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
-      if (typeof el.select === 'function') el.select();
+      if (${append === true}) el.setSelectionRange(previousValue.length, previousValue.length);
+      else if (typeof el.select === 'function') el.select();
     } else if (el.isContentEditable) {
       const r = document.createRange();
       r.selectNodeContents(el);
@@ -287,9 +289,10 @@ export function buildFocusAndSelectScript(ref) {
       if (s) {
         s.removeAllRanges();
         s.addRange(r);
+        if (${append === true}) s.collapseToEnd();
       }
     }
-    return { ok: true };
+    return { ok: true, previousValue };
   })()`;
 }
 
@@ -382,12 +385,14 @@ export function buildFormInputScript(ref, text, option, checked) {
       el.dispatchEvent(new Event('change', { bubbles: true }));
       return { ok: true, value: el.value };
     }
+    const previousLength = ('value' in el ? String(el.value || '') : (el.textContent || '')).length;
     if (!setElementTextValue(el, text)) {
       return { ok: false, reason: 'not_editable' };
     }
     const value = 'value' in el ? String(el.value) : '';
     const truncated = el.maxLength >= 0 && text.length > el.maxLength;
-    return { ok: true, value: value.slice(0, 40), ...(truncated ? { detail: 'truncated by maxlength ' + el.maxLength + ': ' + JSON.stringify(value) } : {}) };
+    const detail = [truncated ? 'truncated by maxlength ' + el.maxLength + ': ' + JSON.stringify(value) : '', previousLength ? 'replaced ' + previousLength + ' chars' : ''].filter(Boolean).join('; ');
+    return { ok: true, value: value.slice(0, 40), ...(detail ? { detail } : {}) };
   })()`;
 }
 
@@ -2200,15 +2205,16 @@ export class CdpController {
     });
   }
 
-  async type(tabId, { ref, text, press_enter, frameId, sessionId }) {
+  async type(tabId, { ref, text, append = false, press_enter, frameId, sessionId }) {
     return this.withSession(tabId, async (target) => {
       if (!ref) return { ok: false, reason: 'missing_ref' };
       const scoped = await this.scopeFor(target, { sessionId, frameId });
-      const focused = await this.evaluate(scoped.target, buildFocusAndSelectScript(ref), { userGesture: true, contextId: scoped.contextId });
+      const focused = await this.evaluate(scoped.target, buildFocusAndSelectScript(ref, append), { userGesture: true, contextId: scoped.contextId });
       if (focused && focused.ok === false) return focused;
 
+      const expectedText = append === true ? (focused?.previousValue || '') + (text || '') : text;
       let detail;
-      if (text === '') {
+      if (text === '' && append !== true) {
         const cleared = await this.evaluate(scoped.target, buildCommitValueScript(ref, ''), { userGesture: true, contextId: scoped.contextId });
         if (!cleared?.ok || cleared.value !== '') return { ok: false, reason: cleared?.reason || 'not_cleared' };
         let current = null;
@@ -2220,12 +2226,16 @@ export class CdpController {
         if (current !== '') return { ok: false, reason: 'not_cleared' };
       } else if (text) {
         await this.sendCommand(scoped.target, 'Input.insertText', { text });
-        const check = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildTypedTextCheckScript(ref, text), { contextId: scoped.contextId }), null);
+        const check = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildTypedTextCheckScript(ref, expectedText), { contextId: scoped.contextId }), null);
         detail = check?.detail;
         if (!check?.applied) {
           if (check?.editable) return { ok: false, reason: 'not_applied' };
-          await this.evaluate(scoped.target, buildCommitValueScript(ref, text), { userGesture: true, contextId: scoped.contextId });
+          await this.evaluate(scoped.target, buildCommitValueScript(ref, expectedText), { userGesture: true, contextId: scoped.contextId });
         }
+      }
+
+      if (append !== true && focused?.previousValue?.length) {
+        detail = [detail, `replaced ${focused.previousValue.length} chars`].filter(Boolean).join('; ');
       }
 
       if (press_enter) {

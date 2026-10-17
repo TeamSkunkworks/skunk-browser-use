@@ -753,10 +753,57 @@ try {
           const result = await ctl[method](TAB_ID, { ref: refs[id], text });
           assert.equal(result.ok, true, JSON.stringify(result));
           assert.equal(await page.$eval('#' + id, (el) => el.value), expected);
-          if (limit !== null) assert.equal(result.detail, `truncated by maxlength ${limit}: ${JSON.stringify(expected)}`);
+          if (limit !== null) assert.ok(result.detail.startsWith(`truncated by maxlength ${limit}: ${JSON.stringify(expected)}`));
           else assert.ok(!result.detail?.includes('truncated'));
         }
       }
+    }),
+  );
+
+  await run('type은 기존 글 뒤에 덧붙이고 교체·비우기에서 사라진 글자 수를 보고한다', () =>
+    withController('/rich-editor', async ({ page, ctl }) => {
+      await page.setContent(`<input id="input" value="기존"><textarea id="area">기존 메모</textarea><div id="ce" contenteditable="true"><p>인사</p><blockquote>인용문</blockquote><p>서명</p></div>`);
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refs = await readRefs(page);
+      for (const id of ['input', 'area', 'ce']) {
+        const read = () => page.$eval('#' + id, (el) => 'value' in el ? el.value : el.textContent);
+        const before = await read();
+        const appended = await ctl.type(TAB_ID, { ref: refs[id], text: ' 추가', append: true });
+        assert.equal(appended.ok, true, JSON.stringify(appended));
+        assert.equal(await read(), before + ' 추가');
+        assert.ok(!appended.detail?.includes('replaced'));
+        if (id === 'ce') assert.equal(await page.locator('#ce blockquote').textContent(), '인용문');
+        const unchanged = await ctl.type(TAB_ID, { ref: refs[id], text: '', append: true });
+        assert.equal(unchanged.ok, true);
+        assert.equal(await read(), before + ' 추가');
+        const replaced = await ctl.type(TAB_ID, { ref: refs[id], text: '새 글' });
+        assert.equal(replaced.ok, true);
+        assert.equal(await read(), '새 글');
+        assert.equal(replaced.detail, `replaced ${before.length + 3} chars`);
+        const cleared = await ctl.type(TAB_ID, { ref: refs[id], text: '' });
+        assert.equal(cleared.ok, true);
+        assert.equal(await read(), '');
+        assert.equal(cleared.detail, 'replaced 3 chars');
+        const empty = await ctl.type(TAB_ID, { ref: refs[id], text: '처음' });
+        assert.equal(empty.ok, true);
+        assert.ok(!empty.detail?.includes('replaced'));
+        const form = await ctl.formInput(TAB_ID, { ref: refs[id], text: '폼 교체' });
+        assert.equal(form.ok, true);
+        assert.equal(await read(), '폼 교체');
+        assert.equal(form.detail, 'replaced 2 chars');
+      }
+    }),
+  );
+
+  await run('append는 maxlength의 남은 공간만 채우고 잘림 결과를 유지한다', () =>
+    withController('/maxlength', async ({ page, ctl }) => {
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refs = await readRefs(page);
+      await ctl.type(TAB_ID, { ref: refs.limited, text: 'abc' });
+      const result = await ctl.type(TAB_ID, { ref: refs.limited, text: 'defgh', append: true });
+      assert.equal(result.ok, true);
+      assert.equal(await page.inputValue('#limited'), 'abcde');
+      assert.equal(result.detail, 'truncated by maxlength 5: "abcde"');
     }),
   );
 

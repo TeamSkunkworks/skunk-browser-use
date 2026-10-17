@@ -402,6 +402,7 @@ const ACTION_PROPERTIES = {
   text: { type: 'string' },
   url: { type: 'string' },
   press_enter: { type: 'boolean' },
+  append: { type: 'boolean' },
   key: { type: 'string' },
   modifiers: { type: 'array', items: { type: 'string' } },
   direction: { type: 'string', enum: ['down', 'up', 'left', 'right'] },
@@ -793,8 +794,9 @@ Allowed actions:
 - right_click { ref } or { x, y }
 - drag { ref, toRef } or { ref, toX, toY } or { x, y, toX, toY }
 - click_at { x, y } only when no ref matches the control you see
-- type { ref, text, press_enter? }
+- type { ref, text, append?, press_enter? }
 - form_input { ref, text?, option?, checked? } for inputs, selects, checkboxes, and radio buttons
+- type and form_input replace the whole current value. To keep existing text, send the full new text, or use type with append: true.
 - upload { ref, path } sets a file input. path must be an absolute file path. files may be an array of absolute paths.
 - scroll { direction, amount, ref? } ref scrolls that element or the nearest scrollable parent
 - press_key { key, modifiers? } modifiers are ctrl, alt, shift, meta
