@@ -6,6 +6,32 @@ const ALARM_NAME = 'agy-schedule-check';
 const dispatcher = createScheduledDispatcher();
 
 const activePanelTabs = new Set();
+const panelPorts = new Map();
+const debuggerTabsKey = 'panelDebuggerTabs';
+let debuggerWork = Promise.resolve();
+
+function queueDebuggerWork(work) {
+  debuggerWork = debuggerWork.then(work).catch(() => {});
+  return debuggerWork;
+}
+
+async function updateDebuggerTabs(tabId, attached) {
+  const stored = await chrome.storage.session.get(debuggerTabsKey);
+  const tabs = new Set(stored[debuggerTabsKey] || []);
+  if (attached) tabs.add(tabId);
+  else tabs.delete(tabId);
+  await chrome.storage.session.set({ [debuggerTabsKey]: [...tabs] });
+}
+
+async function cleanupDebuggerTabs() {
+  const stored = await chrome.storage.session.get(debuggerTabsKey);
+  for (const tabId of stored[debuggerTabsKey] || []) {
+    if (activePanelTabs.has(tabId)
+      || [...panelPorts.values()].some((panel) => panel.ownedTabs.has(tabId))) continue;
+    await chrome.debugger.detach({ tabId }).catch(() => {});
+    await updateDebuggerTabs(tabId, false);
+  }
+}
 
 async function initDefaultSidePanel() {
   if (chrome.sidePanel?.setOptions) {
@@ -21,11 +47,36 @@ if (chrome.runtime?.onConnect) {
       dispatcher.addPanel(port);
       const match = port.name.match(/^agy-sidepanel-(\d+)$/);
       const tabId = match ? Number(match[1]) : null;
+      const ownedTabs = new Set();
+      panelPorts.set(port, { tabId, ownedTabs });
+      port.onMessage?.addListener((message) => {
+        if (!Number.isInteger(message?.tabId) || message.tabId <= 0) return;
+        if (message.type === 'PANEL_DEBUGGER_ATTACHED') {
+          ownedTabs.add(message.tabId);
+          return queueDebuggerWork(() => updateDebuggerTabs(message.tabId, true));
+        }
+        if (message.type === 'PANEL_DEBUGGER_DETACHED') {
+          ownedTabs.delete(message.tabId);
+          return queueDebuggerWork(() => updateDebuggerTabs(message.tabId, false));
+        }
+      });
+      port.onDisconnect.addListener(() => {
+        panelPorts.delete(port);
+        if (![...panelPorts.values()].some((panel) => panel.tabId === tabId)) {
+          activePanelTabs.delete(tabId);
+        }
+        return queueDebuggerWork(async () => {
+          for (const ownedTab of ownedTabs) {
+            if (activePanelTabs.has(ownedTab)
+              || [...panelPorts.values()].some((panel) => panel.ownedTabs.has(ownedTab))) continue;
+            await chrome.debugger.detach({ tabId: ownedTab }).catch(() => {});
+            await updateDebuggerTabs(ownedTab, false);
+          }
+          if (chrome.storage?.session) await cleanupDebuggerTabs();
+        });
+      });
       if (tabId) {
         activePanelTabs.add(tabId);
-        port.onDisconnect.addListener(() => {
-          activePanelTabs.delete(tabId);
-        });
       }
     }
   });
@@ -68,12 +119,14 @@ if (chrome.runtime?.onInstalled) {
   chrome.runtime.onInstalled.addListener(() => {
     ensureScheduleAlarm();
     initDefaultSidePanel();
+    return queueDebuggerWork(cleanupDebuggerTabs);
   });
 }
 if (chrome.runtime?.onStartup) {
   chrome.runtime.onStartup.addListener(() => {
     ensureScheduleAlarm();
     initDefaultSidePanel();
+    return queueDebuggerWork(cleanupDebuggerTabs);
   });
 }
 if (chrome.alarms?.onAlarm) {
