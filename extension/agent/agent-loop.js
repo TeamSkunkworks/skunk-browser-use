@@ -739,7 +739,7 @@ export class AgentLoop {
           const outcome = await this.timeAction('actionMs', () => this.executeAction(action, targetElement));
           if (outcome && outcome.ok === false) {
             if (this.isStopped) break;
-            const failResult = this.recordFailure(snapshot, action, outcome.reason);
+            const failResult = this.recordFailure(snapshot, action, outcome.reason, outcome.detail);
             if (failResult?.aborted) {
               this.stop();
               return { success: false, reason: failResult.reason };
@@ -803,7 +803,7 @@ export class AgentLoop {
       if (this.isStopped) return { ok: false };
 
       if (failed) {
-        const failResult = this.recordFailure(snapshot, sub, failReason);
+        const failResult = this.recordFailure(snapshot, sub, failReason, outcome?.detail);
         if (i < total - 1) {
           this.history.push({
             step: this.currentStep,
@@ -905,8 +905,9 @@ export class AgentLoop {
     });
   }
 
-  recordFailure(snapshot, action, reason) {
+  recordFailure(snapshot, action, reason, detail) {
     const actionType = action?.action?.toLowerCase() || '';
+    if (detail) this.lastResults.push({ action: actionType, detail: typeof detail === 'string' ? detail : JSON.stringify(detail) });
     const actionKey = `${actionType}:${action?.ref || ''}:${action?.text || ''}:${action?.tool || ''}:${action?.url || ''}:${action?.go || ''}:${reason || ''}`;
     if (this.consecutiveFailures?.key === actionKey) {
       this.consecutiveFailures.count += 1;

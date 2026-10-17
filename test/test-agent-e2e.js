@@ -751,6 +751,22 @@ async function runE2ETests() {
   assert.strictEqual(tab120.historyMove, 'back');
   console.log('✓ Scenario 19 passed: Reading, waiting, search, site tools, and history run');
 
+  for (const batch of [false, true]) {
+    const cdp = new MockCdpController();
+    const detail = { input: 'Korea', candidates: [{ label: 'Korea, Republic of', value: 'kr' }] };
+    cdp.formInput = async () => ({ ok: false, reason: 'option_not_found', detail });
+    const action = { action: 'form_input', ref: 3, option: 'Korea' };
+    const bridge = new MockBridgeClient([
+      batch ? { action: 'batch', actions: [action] } : action,
+      { action: 'done', message: '후보 확인' },
+    ]);
+    const result = await new AgentLoop({ cdpController: cdp }).start({
+      goal: '국가 선택', targetTabId: 120, bridgeClient: bridge,
+    });
+    assert.equal(result.success, true);
+    assert.deepEqual(JSON.parse(bridge.queries[1].lastResults[0].detail), detail);
+  }
+
   console.log('[Scenario 20] Dialog failure keeps pending dialog and blocks non-dialog action');
   setupMockChrome([{ id: 121, url: 'https://store.example.com/items', title: 'Store' }]);
   const cdp20 = new MockCdpController();

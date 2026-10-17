@@ -19,6 +19,15 @@ const SECRET_PASSWORD = 'Hunter2-Secret!';
 const CARD_NUMBER = '4111111111111111';
 
 const PAGES = {
+  '/large-select': `<html><body><main><form>
+<label>Country <select id="country">${Array.from({ length: 249 }, (_, i) => `<option value="c${i}" ${i === 240 ? 'selected' : ''}>Country name ${i}</option>`).join('')}<option value="kr">Korea, Republic of</option></select></label>
+<label>Year <select>${Array.from({ length: 100 }, (_, i) => `<option>${1920 + i}</option>`).join('')}</select></label>
+<label>Day <select>${Array.from({ length: 31 }, (_, i) => `<option>${i + 1}</option>`).join('')}</select></label>
+<label>State <select><option>Choose</option><option selected>Seoul</option></select><textarea>Private editor text</textarea><input value="Private input"></label>
+<select id="unlabelled"><option>One</option><option>Two</option></select>
+<datalist><option>Hidden suggestion</option></datalist>
+<p>By continuing you accept the Terms of Service.</p><button>Create account</button>
+</form></main></body></html>`,
   '/content-names': `<html><body>
 <a id="logo" href="/home"><img alt="Acme home"></a>
 <button id="search"><img alt="Search"></button>
@@ -873,6 +882,36 @@ try {
       assert.ok(after.visibleText.includes('월 29,000원부터 시작'), after.visibleText);
       assert.ok(!after.visibleText.includes('무료 체험 14일'), after.visibleText);
       assert.notEqual(pageSignature(after), pageSignature(before), '보이는 본문이 바뀌었는데 페이지 서명이 같다');
+    }),
+  );
+
+  await run('큰 select의 옵션은 본문과 이름에서 제외하고 선택값·개수·실패 후보를 제공한다', () =>
+    withController('/large-select', async ({ ctl }) => {
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.ok(snapshot.visibleText.includes('By continuing you accept the Terms of Service.'));
+      assert.ok(snapshot.visibleText.includes('Create account'));
+      for (const text of ['Country name', 'Hidden suggestion', 'Choose', 'Seoul']) {
+        assert.ok(!snapshot.visibleText.includes(text), snapshot.visibleText);
+      }
+      const country = snapshot.interactiveElements.find((el) => el.id === 'country');
+      assert.equal(country.ariaLabel, 'Country');
+      assert.equal(country.value, 'Country name 240');
+      assert.equal(country.optionCount, 250);
+      assert.equal(country.options.length, 8);
+      assert.ok(country.options.includes('Country name 240'));
+      assert.match(formatObservationLines([country]), /value="Country name 240".*\(\+242 more\)/);
+      const state = snapshot.interactiveElements.find((el) => el.ariaLabel === 'State' && el.tag === 'select');
+      assert.equal(state.value, 'Seoul');
+      const unlabelled = snapshot.interactiveElements.find((el) => el.id === 'unlabelled');
+      assert.equal(unlabelled.text, '');
+      assert.equal(unlabelled.ariaLabel, '');
+      const failure = await ctl.formInput(TAB_ID, { ref: country.ref, option: 'Korea' });
+      assert.equal(failure.reason, 'option_not_found');
+      assert.deepEqual(failure.detail.candidates[0], { label: 'Korea, Republic of', value: 'kr' });
+      const broad = await ctl.formInput(TAB_ID, { ref: country.ref, option: 'Country name 24x' });
+      assert.equal(broad.detail.candidates.length, 8);
+      assert.equal(broad.detail.input, 'Country name 24x');
+      assert.equal((await ctl.formInput(TAB_ID, { ref: country.ref, option: failure.detail.candidates[0].value })).ok, true);
     }),
   );
 
