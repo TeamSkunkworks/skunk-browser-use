@@ -1853,6 +1853,15 @@ function setupBackgroundCommunication() {
     try {
       const portName = boundTabId ? `agy-sidepanel-${boundTabId}` : 'agy-sidepanel';
       bgPort = chrome.runtime.connect({ name: portName });
+      cdpController.onSessionChange = (tabId, attached) => {
+        try {
+          bgPort?.postMessage({
+            type: attached ? 'PANEL_DEBUGGER_ATTACHED' : 'PANEL_DEBUGGER_DETACHED',
+            tabId,
+          });
+        } catch (_) {}
+      };
+      if (cdpController.session) cdpController.onSessionChange(cdpController.session.tabId, true);
       bgPort.onMessage.addListener((message) => {
         if (message?.type === 'TRIGGER_SCHEDULED_RUN' && message.shortcut) {
           scheduledRunner.run(message.shortcut, (resp) => {
@@ -1875,6 +1884,10 @@ function setupBackgroundCommunication() {
     }
   }
   connectBackgroundPort();
+  window.addEventListener('pagehide', () => {
+    const session = cdpController.session;
+    if (session) chrome.debugger.detach(session.target).catch(() => {});
+  });
 
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message.type === 'TRIGGER_SCHEDULED_RUN' && message.shortcut) {

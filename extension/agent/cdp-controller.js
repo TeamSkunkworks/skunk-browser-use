@@ -1213,6 +1213,7 @@ export class CdpController {
       if (!/already/i.test(msg)) throw err;
     }
     this.session = { tabId, target, token };
+    this.onSessionChange?.(tabId, true);
     this.resetSessionState();
 
     if (chrome.debugger.onEvent?.addListener) {
@@ -1397,6 +1398,7 @@ export class CdpController {
     if (!session) return;
     this.clearAttachedSession();
     await ignoreErrorAsync(() => this.invokeDebugger(() => chrome.debugger.detach(session.target), 'detach'));
+    this.onSessionChange?.(session.tabId, false);
   }
 
   async withDebugger(tabId, fn) {

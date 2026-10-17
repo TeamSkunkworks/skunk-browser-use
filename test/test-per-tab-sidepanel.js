@@ -40,6 +40,15 @@ function installChromeMock() {
     onAlarm: createEvent(),
   };
   globalThis.chrome = {
+    storage: { session: {
+      data: {},
+      async get(key) { return { [key]: this.data[key] }; },
+      async set(value) { Object.assign(this.data, value); },
+    } },
+    debugger: {
+      detached: [],
+      async detach(target) { this.detached.push(target.tabId); },
+    },
     sidePanel,
     alarms,
     action: { onClicked: createEvent() },
@@ -55,7 +64,7 @@ function installChromeMock() {
 }
 
 function createPort(name) {
-  return { name, onDisconnect: createEvent() };
+  return { name, onDisconnect: createEvent(), onMessage: createEvent() };
 }
 
 async function testBackgroundServiceWorker() {
@@ -107,6 +116,40 @@ async function testBackgroundServiceWorker() {
   const responses = [];
   await chromeMock.runtime.onMessage.dispatch({ type: 'PING' }, {}, (response) => responses.push(response));
   assert.deepStrictEqual(responses, [{ status: 'PONG' }]);
+
+  const first = createPort('agy-sidepanel-606');
+  const second = createPort('agy-sidepanel-606');
+  await chromeMock.runtime.onConnect.dispatch(first);
+  await chromeMock.runtime.onConnect.dispatch(second);
+  await first.onMessage.dispatch({ type: 'PANEL_DEBUGGER_ATTACHED', tabId: 606 });
+  assert.deepStrictEqual(chromeMock.storage.session.data.panelDebuggerTabs, [606]);
+  await first.onDisconnect.dispatch();
+  assert.deepStrictEqual(chromeMock.debugger.detached, [], '같은 탭의 다른 패널이 있으면 유지');
+  await second.onDisconnect.dispatch();
+  assert.deepStrictEqual(chromeMock.debugger.detached, [606], '마지막 패널이 닫히면 남은 디버거 정리');
+
+  const normal = createPort('agy-sidepanel-707');
+  await chromeMock.runtime.onConnect.dispatch(normal);
+  await normal.onMessage.dispatch({ type: 'PANEL_DEBUGGER_ATTACHED', tabId: 808 });
+  await normal.onMessage.dispatch({ type: 'PANEL_DEBUGGER_DETACHED', tabId: 808 });
+  await normal.onDisconnect.dispatch();
+  assert.deepStrictEqual(chromeMock.debugger.detached, [606], '정상 종료한 세션은 재정리하지 않음');
+
+  await chromeMock.storage.session.set({ panelDebuggerTabs: [909] });
+  await chromeMock.runtime.onStartup.dispatch();
+  assert.deepStrictEqual(chromeMock.debugger.detached, [606, 909]);
+  assert.deepStrictEqual(chromeMock.storage.session.data.panelDebuggerTabs, []);
+  const redirected = createPort('agy-sidepanel-1001');
+  await chromeMock.runtime.onConnect.dispatch(redirected);
+  await redirected.onMessage.dispatch({ type: 'PANEL_DEBUGGER_ATTACHED', tabId: 1002 });
+  await chromeMock.runtime.onInstalled.dispatch();
+  assert.deepStrictEqual(chromeMock.debugger.detached, [606, 909], '다른 대상 탭의 활성 세션도 유지');
+  await redirected.onDisconnect.dispatch();
+  assert.deepStrictEqual(chromeMock.debugger.detached, [606, 909, 1002]);
+  chromeMock.debugger.detach = async () => { throw new Error('Not attached'); };
+  await chromeMock.storage.session.set({ panelDebuggerTabs: [1101, 1102] });
+  await chromeMock.runtime.onInstalled.dispatch();
+  assert.deepStrictEqual(chromeMock.storage.session.data.panelDebuggerTabs, [], '이미 해제된 탭의 오류도 정리를 막지 않음');
 
   console.log('✓ background.js 실제 모듈: 탭별 사이드패널 토글, 포트 추적, 탭 제거, PING 응답을 검증했습니다.');
 }
