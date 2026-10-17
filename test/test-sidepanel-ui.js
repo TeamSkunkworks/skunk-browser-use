@@ -359,6 +359,58 @@ try {
   base = `http://127.0.0.1:${server.address().port}`;
   browser = await chromium.launch({ headless: true });
 
+  await run('좁은 패널: 표는 단어와 가격을 보존하며 가로 스크롤하고 문단과 코드는 기존 표시를 유지한다', () => {
+    const longUrl = `https://example.com/${'longpath'.repeat(40)}`;
+    const message = [
+      '| Product | Price | Quantity | Subtotal | Description |',
+      '| --- | --- | --- | --- | --- |',
+      '| NotebookComputer | 1,290,000원 | 100000 | 2,500원 | PortableComputer |',
+      '',
+      longUrl,
+      '',
+      '```text',
+      longUrl,
+      '```',
+    ].join('\n');
+    return openSidepanel({ bridge: answerWith(message) }, async (page) => {
+      await page.setViewportSize({ width: 320, height: 800 });
+      await waitForReady(page);
+      await submitGoal(page, GOAL);
+      await waitForText(page, '.turn-answer td', '1,290,000원');
+      const layout = await page.evaluate(async () => {
+        await document.fonts.ready;
+        const answer = document.querySelector('.turn-answer');
+        const wrap = answer.querySelector('.md-table-wrap');
+        const paragraph = answer.querySelector('p');
+        const pre = answer.querySelector('pre');
+        wrap.scrollLeft = wrap.scrollWidth;
+        pre.scrollLeft = pre.scrollWidth;
+        return {
+          tableOverflows: wrap.scrollWidth > wrap.clientWidth,
+          tableScrolls: wrap.scrollLeft > 0,
+          cellLineCounts: [...answer.querySelectorAll('td')].map((cell) => {
+            const range = document.createRange();
+            range.selectNodeContents(cell);
+            return range.getClientRects().length;
+          }),
+          paragraphFits: paragraph.scrollWidth <= paragraph.clientWidth + 1,
+          paragraphWraps: paragraph.getBoundingClientRect().height > parseFloat(getComputedStyle(paragraph).lineHeight),
+          codeScrolls: pre.scrollLeft > 0,
+          pageFits: document.documentElement.scrollWidth <= window.innerWidth,
+        };
+      });
+      assert.deepStrictEqual(layout, {
+        tableOverflows: true,
+        tableScrolls: true,
+        cellLineCounts: [1, 1, 1, 1, 1],
+        paragraphFits: true,
+        paragraphWraps: true,
+        codeScrolls: true,
+        pageFits: true,
+      });
+    });
+  });
+
   await run('연결 전: 브리지가 꺼져 있으면 배너가 뜨고 전송이 막히며, 제출하면 시작 불가 카드가 남는다', () =>
     openSidepanel({}, async (page) => {
       await page.waitForFunction(() => !document.getElementById('connectionBanner').classList.contains('hidden'), null, { timeout: WAIT_MS });

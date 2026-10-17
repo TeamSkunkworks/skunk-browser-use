@@ -740,6 +740,8 @@ kbd {
 }
 
 .turn-answer :is(th, td) {
+  word-break: keep-all;
+  overflow-wrap: normal;
   padding: 6px 10px;
   border: 1px solid var(--line);
   text-align: left;
