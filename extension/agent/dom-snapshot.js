@@ -16,6 +16,12 @@ export const INTERACTIVE_QUERY = [
   '[role="button"]',
   '[role="link"]',
   '[role="menuitem"]',
+  '[role="treeitem"]',
+  '[role="menuitemcheckbox"]',
+  '[role="menuitemradio"]',
+  ...['gridcell', 'row', 'columnheader'].flatMap((role) =>
+    ['aria-selected', 'aria-expanded', 'aria-sort'].map((attribute) => `[role="${role}"][${attribute}]`),
+  ),
   '[role="tab"]',
   '[role="checkbox"]',
   '[role="radio"]',

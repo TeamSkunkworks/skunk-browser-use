@@ -19,6 +19,15 @@ const SECRET_PASSWORD = 'Hunter2-Secret!';
 const CARD_NUMBER = '4111111111111111';
 
 const PAGES = {
+  '/roving-aria': `<html><body>
+<div role="tree"><div id="src" role="treeitem" tabindex="0">src</div><div id="docs" role="treeitem" tabindex="-1"><span>docs</span></div></div>
+<div role="menu"><div id="check" role="menuitemcheckbox" tabindex="-1" aria-checked="false">Show grid</div><div id="radio" role="menuitemradio" tabindex="-1" aria-checked="true">Compact view</div></div>
+${['gridcell', 'row', 'columnheader'].map((role) => `
+<div id="${role}-plain" role="${role}" tabindex="-1">Static ${role}</div>
+${['aria-selected', 'aria-expanded', 'aria-sort'].map((attribute) => `<div id="${role}-${attribute}" role="${role}" tabindex="-1" ${attribute}="${attribute === 'aria-sort' ? 'none' : 'false'}">${role} ${attribute}</div>`).join('')}`).join('')}
+<script>
+document.querySelectorAll('[role][tabindex]').forEach((el) => el.addEventListener('click', () => { document.body.dataset.picked = el.id; }));
+</script></body></html>`,
   '/large-select': `<html><body><main><form>
 <label>Country <select id="country">${Array.from({ length: 249 }, (_, i) => `<option value="c${i}" ${i === 240 ? 'selected' : ''}>Country name ${i}</option>`).join('')}<option value="kr">Korea, Republic of</option></select></label>
 <label>Year <select>${Array.from({ length: 100 }, (_, i) => `<option>${1920 + i}</option>`).join('')}</select></label>
@@ -1194,6 +1203,35 @@ try {
         assert.equal(result.ok, true, `find 실패: ${query}`);
         assert.equal(result.detail, `found "${text}" - scrolled into view`, `find가 텍스트 요소를 반환하지 않음: ${query}`);
         assert.equal(result.ref, undefined, `텍스트 전용 요소에 번호가 붙음: ${query}`);
+      }
+    }),
+  );
+
+  await run('로빙 tabindex ARIA 항목과 상호작용 속성이 있는 표 항목은 ref로 찾고 클릭할 수 있다', () =>
+    withController('/roving-aria', async ({ page, ctl }) => {
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const expected = ['src', 'docs', 'check', 'radio', ...['gridcell', 'row', 'columnheader'].flatMap((role) =>
+        ['aria-selected', 'aria-expanded', 'aria-sort'].map((attribute) => `${role}-${attribute}`),
+      )];
+      assert.deepEqual(snapshot.interactiveElements.map((el) => el.id).sort(), expected.sort());
+      for (const id of expected) {
+        const query = await page.locator(`[id="${id}"]`).innerText();
+        const found = await ctl.find(TAB_ID, { query });
+        assert.equal(found.ok, true, JSON.stringify(found));
+        assert.match(found.detail, /listed in the next observation/);
+        const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+        const tagged = after.interactiveElements.filter((el) => el.found);
+        assert.deepEqual(tagged.map((el) => el.id), [id]);
+        assert.ok(tagged[0].ref);
+        const clicked = await ctl.click(TAB_ID, { ref: tagged[0].ref });
+        assert.equal(clicked.ok, true, JSON.stringify(clicked));
+        assert.equal(await page.evaluate(() => document.body.dataset.picked), id);
+      }
+      for (const role of ['gridcell', 'row', 'columnheader']) {
+        const found = await ctl.find(TAB_ID, { query: `Static ${role}` });
+        assert.equal(found.detail, `found "Static ${role}" - scrolled into view`);
+        const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+        assert.ok(!after.interactiveElements.some((el) => el.id === `${role}-plain`));
       }
     }),
   );
