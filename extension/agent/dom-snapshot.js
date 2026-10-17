@@ -43,6 +43,29 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
   const mainQuery = 'main, article, [role="main"]';
   const seen = new Set();
 
+  function childrenOf(node) {
+    if (node.shadowRoot) return node.shadowRoot.childNodes;
+    if (node.tagName === 'SLOT' && typeof node.assignedNodes === 'function') {
+      const assigned = node.assignedNodes({ flatten: true });
+      if (assigned.length) return assigned;
+    }
+    return node.childNodes || [];
+  }
+
+  function queryAll(selector) {
+    if (!doc.body?.childNodes || !doc.defaultView) return Array.from(doc.querySelectorAll(selector));
+    const matches = [];
+    function visit(node) {
+      if (node.nodeType !== 1) return;
+      const style = doc.defaultView.getComputedStyle(node);
+      if (style.display === 'none' || style.contentVisibility === 'hidden') return;
+      if (node.matches(selector)) matches.push(node);
+      for (const child of childrenOf(node)) visit(child);
+    }
+    visit(doc.body);
+    return matches;
+  }
+
   function linesOf(el) {
     if (!el) return [];
     const chunks = [];
@@ -56,7 +79,7 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
       if (style.display === 'none' || style.contentVisibility === 'hidden') return;
       const block = !['inline', 'contents', 'inline-block'].includes(style.display);
       if (block || node.tagName === 'BR') chunks.push('\n');
-      for (const child of node.childNodes) {
+      for (const child of childrenOf(node)) {
         if (child.nodeType === 3 && style.visibility !== 'visible') continue;
         visit(child);
       }
@@ -86,7 +109,7 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
   const live = [];
   let remaining = liveLimit;
   let regions = [];
-  try { regions = Array.from(doc.querySelectorAll(liveQuery)); } catch (e) {}
+  try { regions = queryAll(liveQuery); } catch (e) {}
   for (const region of regions) {
     if (remaining <= 0) break;
     if (!isRendered(region)) continue;
@@ -103,7 +126,9 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
   }
 
   let main = null;
-  try { main = doc.querySelector(mainQuery); } catch (e) {}
+  try {
+    main = doc.body?.childNodes && doc.defaultView ? queryAll(mainQuery)[0] || null : doc.querySelector(mainQuery);
+  } catch (e) {}
   const mainLines = unseen(main);
   const bodyLines = unseen(doc.body);
   return live.concat(mainLines, bodyLines).join('\n').slice(0, limit);

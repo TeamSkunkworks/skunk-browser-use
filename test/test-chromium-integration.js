@@ -125,6 +125,13 @@ document.getElementById('b').onclick=()=>setTimeout(()=>{const p=document.create
   '/shadow': `<html><body><div id="host"></div><script>
     document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<button id="sb">Shadow Action</button>';
   </script></body></html>`,
+  '/shadow-text': `<html><body>
+<p>호스트 제목</p><product-card><span slot="name">섀도 상품명 갤럭시</span><span>할당되지 않은 글</span></product-card>
+<script>
+const root = document.querySelector('product-card').attachShadow({ mode: 'open' });
+root.innerHTML = '<main><h2><slot name="name">대체 상품명</slot></h2><p>가격 1,290,000원 배송 무료</p><button>장바구니 담기</button><div id="nested"></div><slot name="empty">기본 배송 안내</slot><p hidden>숨겨진 가격</p></main><div role="status">재고 3개 남음</div>';
+root.querySelector('#nested').attachShadow({ mode: 'open' }).innerHTML = '<p>중첩 상품 설명</p>';
+</script></body></html>`,
   '/find': `<html><body><main>
 <div class="row"><a href="/item/0">상품 0</a> <span>가격 0원</span></div>
 <table><tr><td>배송 상태</td></tr></table>
@@ -601,6 +608,22 @@ try {
     withController('/shadow', async ({ ctl }) => {
       const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
       assert.ok(snapshot.interactiveElements.some((el) => el.text === 'Shadow Action'), 'shadow button is listed');
+    }),
+  );
+
+  await run('open shadow 본문과 슬롯은 관찰과 read에 한 번씩 포함되고 알림과 main이 우선한다', () =>
+    withController('/shadow-text', async ({ ctl }) => {
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const read = await ctl.readText(TAB_ID, {});
+      assert.equal(read.ok, true);
+      for (const text of [snapshot.visibleText, read.detail]) {
+        for (const phrase of ['호스트 제목', '섀도 상품명 갤럭시', '가격 1,290,000원 배송 무료', '장바구니 담기', '중첩 상품 설명', '기본 배송 안내', '재고 3개 남음']) {
+          assert.equal(text.split(phrase).length - 1, 1, `${phrase}: ${text}`);
+        }
+        for (const phrase of ['할당되지 않은 글', '대체 상품명', '숨겨진 가격']) assert.ok(!text.includes(phrase), text);
+        assert.ok(text.indexOf('재고 3개 남음') < text.indexOf('섀도 상품명 갤럭시'), text);
+        assert.ok(text.indexOf('섀도 상품명 갤럭시') < text.indexOf('호스트 제목'), text);
+      }
     }),
   );
 
