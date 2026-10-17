@@ -5,7 +5,7 @@ import crypto from 'crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { fileURLToPath } from 'url';
 import { getAgyStatus } from './agy-client.js';
-import { AgySession, cleanupStaleDirs, shouldReanchor, REANCHOR_TURN_LIMIT, isProcessAlive } from './agy-session.js';
+import { AgySession, AgySessionError, cleanupStaleDirs, shouldReanchor, REANCHOR_TURN_LIMIT, isProcessAlive } from './agy-session.js';
 import { isDevMode, devLog } from './dev-log.js';
 import { runLocalAction } from './local-actions.js';
 import { IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, normalizeExecScope } from '../extension/agent/exec-scope.js';
@@ -533,7 +533,7 @@ export async function askSession(ws, msg, signal) {
       return { ...result, timings: { ...result.timings, sessionMs: sessionMs + startupWaitMs() } };
     } catch (err) {
       sessionMs += startupWaitMs();
-      const recoverable = /session ended/i.test(String(err?.message || ''));
+      const recoverable = err instanceof AgySessionError && err.code === 'AGY_SESSION_ENDED';
       if (signal?.aborted || !recoverable) {
         await closeSession(ws);
         throw err;
