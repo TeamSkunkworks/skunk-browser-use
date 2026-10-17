@@ -27,6 +27,14 @@ const STDERR_LIMIT = 4096;
 const STDERR_MESSAGE_LIMIT = 500;
 export const RESULT_SILENCE_LIMIT_MS = 240000;
 
+export class AgySessionError extends Error {
+  constructor(message, code = 'AGY_SESSION_ENDED') {
+    super(message);
+    this.name = 'AgySessionError';
+    this.code = code;
+  }
+}
+
 export function isolateHomeEnabled(env = process.env) {
   return /^(1|true)$/i.test(String(env.AGY_BRIDGE_ISOLATE_HOME || '').trim());
 }
@@ -331,13 +339,13 @@ export class AgySession {
     proc.on('error', (err) => {
       if (this.proc !== proc) return;
       this.dead = true;
-      this.rejectWaiters(this.withStderr(err));
+      this.rejectWaiters(this.withStderr(new AgySessionError(err.message)));
     });
     proc.on('exit', () => {
       if (this.proc !== proc) return;
       this.dead = true;
       this.proc = null;
-      this.rejectWaiters(new Error(this.endedMessage()));
+      this.rejectWaiters(new AgySessionError(this.endedMessage()));
     });
   }
 
@@ -392,7 +400,7 @@ export class AgySession {
     return new Promise((resolve, reject) => {
       const stdin = this.proc?.stdin;
       if (!stdin || this.dead || stdin.destroyed) {
-        reject(new Error('agy session ended'));
+        reject(new AgySessionError('agy session ended'));
         return;
       }
       for (const part of parts) {
@@ -448,7 +456,7 @@ export class AgySession {
   waitForResult(signal) {
     return new Promise((resolve, reject) => {
       if (signal?.aborted) {
-        reject(new Error('Operation aborted by user'));
+        reject(new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED'));
         return;
       }
       let settled = false;
@@ -456,7 +464,7 @@ export class AgySession {
       let onAbort = null;
       const startTimer = () => {
         clearTimeout(timer);
-        timer = setTimeout(() => waiter.reject(new Error('agy session timed out')), this.silenceLimitMs);
+        timer = setTimeout(() => waiter.reject(new AgySessionError('agy session timed out', 'AGY_SESSION_TIMEOUT')), this.silenceLimitMs);
       };
       const waiter = {
         restartTimer: () => {
@@ -485,15 +493,15 @@ export class AgySession {
       startTimer();
       this.waiters.push(waiter);
       if (signal) {
-        onAbort = () => waiter.reject(new Error('Operation aborted by user'));
+        onAbort = () => waiter.reject(new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED'));
         signal.addEventListener('abort', onAbort, { once: true });
       }
     });
   }
 
   async turn(params, signal, meta) {
-    if (signal?.aborted) throw new Error('Operation aborted by user');
-    if (!this.proc || this.dead) throw new Error('agy session ended');
+    if (signal?.aborted) throw new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED');
+    if (!this.proc || this.dead) throw new AgySessionError('agy session ended');
     const lastHistoryAction = Array.isArray(params?.history) && params.history.length > 0
       ? params.history[params.history.length - 1]?.action
       : null;
@@ -543,8 +551,8 @@ export class AgySession {
   }
 
   async retry(previousError, signal, meta) {
-    if (signal?.aborted) throw new Error('Operation aborted by user');
-    if (!this.proc || this.dead) throw new Error('agy session ended');
+    if (signal?.aborted) throw new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED');
+    if (!this.proc || this.dead) throw new AgySessionError('agy session ended');
     return this.exchange([{ kind: 'retry', text: buildRetryPrompt(previousError) }], signal, null, meta || { attempt: 1 });
   }
 
@@ -589,13 +597,13 @@ export class AgySession {
   }
 
   async ask(params, signal) {
-    if (signal?.aborted) throw new Error('Operation aborted by user');
+    if (signal?.aborted) throw new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED');
     let lastError = null;
     let usage = null;
     let modelMs = 0;
     this.observedProc = null;
     for (let attempt = 0; attempt < 3; attempt++) {
-      if (signal?.aborted) throw new Error('Operation aborted by user');
+      if (signal?.aborted) throw new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED');
       try {
         let turn;
         const meta = { step: params?.step, attempt: attempt + 1 };
@@ -620,7 +628,7 @@ export class AgySession {
         if (signal?.aborted) throw err;
         usage = addUsage(usage, err.usage);
         modelMs += err.modelMs || 0;
-        if (/session ended|timed out|aborted/i.test(String(err?.message || ''))) throw err;
+        if (err instanceof AgySessionError) throw err;
         lastError = err;
       }
     }
@@ -640,7 +648,7 @@ export class AgySession {
     this.proc = null;
     this.dead = true;
     this.discardedResults = 0;
-    this.rejectWaiters(new Error('agy session ended'));
+    this.rejectWaiters(new AgySessionError('agy session ended'));
     if (proc) {
       try { proc.stdin?.end(); } catch (err) { console.error('Failed to end proc stdin:', err); }
       try { killProcessTree(proc); } catch (err) { console.error('Failed to kill proc:', err); }

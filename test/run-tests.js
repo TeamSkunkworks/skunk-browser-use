@@ -31,7 +31,7 @@ import { armRunImagesIdle, forgetRunImages, rememberRunImages, runImagesFor } fr
 import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/submit-gate.js';
 import { slashQuery } from '../extension/slash-query.js';
 import { headerTabId } from '../extension/header-tab.js';
-import { AgySession, shouldReanchor, REANCHOR_TURN_LIMIT, NAVIGATE_ACTIONS, RESULT_SILENCE_LIMIT_MS, formatRawResponse, logRejected, isProcessAlive, isolateHomeEnabled } from '../bridge/agy-session.js';
+import { AgySession, AgySessionError, shouldReanchor, REANCHOR_TURN_LIMIT, NAVIGATE_ACTIONS, RESULT_SILENCE_LIMIT_MS, formatRawResponse, logRejected, isProcessAlive, isolateHomeEnabled } from '../bridge/agy-session.js';
 import { isDevMode, printableText, devLogFilePath, resetDevLog } from '../bridge/dev-log.js';
 import { createScheduledDispatcher, createScheduledRunner } from '../extension/scheduled-runner.js';
 import { createStatusVerifier } from '../extension/status-verifier.js';
@@ -5650,7 +5650,7 @@ async function testAgyStdoutMultibyteSplitAndStderr() {
   proc.stderr.on('data', (d) => session.onStderr(d));
   proc.on('exit', () => {
     session.dead = true;
-    session.rejectWaiters(new Error(session.endedMessage()));
+    session.rejectWaiters(new AgySessionError(session.endedMessage()));
   });
 
   const result = { event: 'result', result: { status: 'SUCCESS', response: '한글 응답입니다' } };
@@ -7032,6 +7032,8 @@ async function testAgySessionSilenceLimitRestartsOnStreamEvents() {
     await flush();
     assert.strictEqual(silentWaiting.status, 'rejected', 'A silent agy times out once the limit passes');
     assert.strictEqual(silentWaiting.error.message, 'agy session timed out');
+    assert.ok(silentWaiting.error instanceof AgySessionError);
+    assert.strictEqual(silentWaiting.error.code, 'AGY_SESSION_TIMEOUT');
     assert.ok(!/session ended/i.test(silentWaiting.error.message), 'A silence timeout is not reported as an exited session');
     assert.strictEqual(silent.waiters.length, 0);
     assert.strictEqual(silent.discardedResults, 1, 'A late result for the abandoned wait is discarded');
@@ -7039,6 +7041,76 @@ async function testAgySessionSilenceLimitRestartsOnStreamEvents() {
     mock.timers.reset();
   }
   console.log('✓ A live agy keeps its wait while it streams, and a silent one times out once after the limit.');
+}
+
+async function testSessionErrorClassification() {
+  const responses = [
+    'I will click the login button now.',
+    'The page request timed out, so I will reload it.',
+    'The upload was aborted by the server; trying again.',
+    'The user session ended on the site, I should log in again.',
+    '{"action":"wait","reason":"previous wait timed out" "text":"x"}',
+  ];
+  const msg = { runId: 'classification', goal: 'test', step: 1, url: 'https://example.com/' };
+  try {
+    for (const response of responses) {
+      let created = 0;
+      let writes = 0;
+      const prompts = [];
+      setSessionFactory(() => {
+        created += 1;
+        const session = new AgySession({ runId: msg.runId, goal: msg.goal });
+        session.start = async () => {};
+        session.proc = {
+          stdin: {
+            write(line, cb) {
+              writes += 1;
+              prompts.push(JSON.parse(line).message.content);
+              cb();
+              session.onData(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response } }) + '\n');
+            },
+            end() {},
+          },
+          kill() {},
+        };
+        return session;
+      });
+      const ws = {};
+      await assert.rejects(askSession(ws, msg), (err) => {
+        assert.ok(err.message.includes('after 3 attempts'));
+        assert.ok(err.message.includes(response));
+        assert.ok(!(err instanceof AgySessionError));
+        return true;
+      });
+      assert.strictEqual(writes, 3, response);
+      assert.strictEqual(created, 1, response);
+      assert.ok(prompts[1].includes(response));
+      assert.strictEqual(sessions.has(ws), false);
+    }
+    for (const [message, code] of [
+      ['agy session ended', 'AGY_SESSION_ENDED'],
+      ['agy session timed out', 'AGY_SESSION_TIMEOUT'],
+      ['Operation aborted by user', 'AGY_SESSION_ABORTED'],
+    ]) {
+      const error = new AgySessionError(message, code);
+      const session = new AgySession();
+      let attempts = 0;
+      session.turn = async () => { attempts += 1; throw error; };
+      await assert.rejects(session.ask(msg), (err) => err === error);
+      assert.strictEqual(attempts, 1);
+    }
+    const session = new AgySession();
+    await assert.rejects(session.turn(msg), (err) => err instanceof AgySessionError && err.code === 'AGY_SESSION_ENDED');
+    const controller = new AbortController();
+    controller.abort();
+    await assert.rejects(session.waitForResult(controller.signal), (err) => err instanceof AgySessionError && err.code === 'AGY_SESSION_ABORTED');
+    const waiting = session.waitForResult();
+    await session.close();
+    await assert.rejects(waiting, (err) => err instanceof AgySessionError && err.code === 'AGY_SESSION_ENDED');
+  } finally {
+    await closeAllSessions();
+    resetSessionFactory();
+  }
 }
 
 async function testSilentAgySessionIsNotRestarted() {
@@ -7107,7 +7179,7 @@ async function testSilentAgySessionIsNotRestarted() {
         if (count === 1) {
           entry.session.dead = true;
           entry.session.proc = null;
-          entry.session.rejectWaiters(new Error(entry.session.endedMessage()));
+          entry.session.rejectWaiters(new AgySessionError(entry.session.endedMessage()));
         } else {
           entry.session.onData(resultLine({ action: 'done', message: 'ok' }));
         }
@@ -8261,8 +8333,8 @@ async function testBridgeQueryFailureAndReviveLogging() {
       proc: { stdin: { end() {} }, kill() {} },
       async start() {},
       async ask() {
-        if (attempt === 1) throw new Error('agy session ended');
-        if (attempt === 2) throw new Error('agy session ended: socket hung up');
+        if (attempt === 1) throw new AgySessionError('agy session ended');
+        if (attempt === 2) throw new AgySessionError('agy session ended: socket hung up');
         return { action: { action: 'done' }, attempt: 1, timings: { modelMs: 10 } };
       },
       async close() { this.proc = null; },
@@ -8284,7 +8356,7 @@ async function testBridgeQueryFailureAndReviveLogging() {
       proc: { stdin: { end() {} }, kill() {} },
       async start() {},
       async ask() {
-        throw new Error('agy session ended');
+        throw new AgySessionError('agy session ended');
       },
       async close() { this.proc = null; },
     };
@@ -11637,6 +11709,7 @@ async function runAll() {
   await testStopAbortsInFlightWait();
   await testAbortedTurnWaiterDiscarded();
   await testAgySessionSilenceLimitRestartsOnStreamEvents();
+  await testSessionErrorClassification();
   await testSilentAgySessionIsNotRestarted();
   testShouldReanchorUnit();
   await testAgySessionReanchoredPromptContent();
