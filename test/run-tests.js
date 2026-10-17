@@ -4267,7 +4267,7 @@ async function testObservationGaps() {
       if (method === 'Runtime.evaluate') {
         const inFrame = params.contextId === 77;
         if (String(params.expression || '').includes('needle')) {
-          cb({ result: { value: inFrame ? { ok: true, ref: 7, text: '결제하기' } : { ok: false, reason: 'not_found' } } });
+          cb({ result: { value: inFrame ? { ok: true, listed: true, text: '결제하기' } : { ok: false, reason: 'not_found' } } });
           return;
         }
         cb({ result: { value: { ok: true, text: inFrame ? '프레임 본문' : '메인 본문', source: 'page' } } });
@@ -4286,7 +4286,10 @@ async function testObservationGaps() {
   assert.ok(refRead.detail.endsWith('프레임 본문'), refRead.detail);
   assert.ok(!refRead.detail.includes('메인 본문'), refRead.detail);
   const frameFind = await frameReader.find(12, { query: '결제' });
-  assert.deepStrictEqual({ ok: frameFind.ok, ref: frameFind.ref }, { ok: true, ref: 7 });
+  assert.deepStrictEqual(
+    { ok: frameFind.ok, detail: frameFind.detail, ref: frameFind.ref },
+    { ok: true, detail: 'found "결제하기" - listed in the next observation, tagged (found)', ref: undefined },
+  );
   console.log('✓ read and find reach frame text and refs through the frame context.');
 
   console.log('✓ Visible overflow, shadow refs, settle, and nested frames verified.');
@@ -4319,6 +4322,13 @@ function findElement(tag, attrs = {}, extra = {}) {
     },
     checkVisibility() {
       return this.visible;
+    },
+    matches() {
+      return ['BUTTON', 'A', 'INPUT', 'SELECT', 'TEXTAREA', 'SUMMARY'].includes(this.tagName) || this.attrs.role === 'button';
+    },
+    getBoundingClientRect() {
+      const size = this.visible ? 16 : 0;
+      return { x: 0, y: 0, width: size, height: size, top: 0, left: 0, bottom: size, right: size };
     },
     querySelectorAll(selector) {
       return queryFindAll(this, selector);
@@ -4358,7 +4368,7 @@ function collectFindTextNodes(root, out) {
   return out;
 }
 
-function runFindScript(query, children, floor = 0) {
+function runFindScript(query, children) {
   const document = {
     children,
     querySelectorAll: (selector) => queryFindAll({ children }, selector),
@@ -4368,7 +4378,7 @@ function runFindScript(query, children, floor = 0) {
       return { nextNode: () => nodes[index++] || null };
     },
   };
-  return new Function('document', `return ${buildFindScript(query, floor)}`)(document);
+  return new Function('document', `return ${buildFindScript(query)}`)(document);
 }
 
 function testFormatObservationLine() {
@@ -4510,34 +4520,35 @@ function testFormatObservationLinesGroupsRegions() {
 }
 
 function testFindPrefersInnerRef() {
-  console.log('\n[TEST 11] find picks the innermost ref, not the parent container...');
+  console.log('\n[TEST 11] find tags the innermost control, not the parent container...');
   const price = findElement('button', { 'data-agy-ref': '4' }, { innerText: 'price' });
   const region = findElement('div', { role: 'region' }, { innerText: 'section price list', children: [price] });
   const hit = runFindScript('price', [region]);
-  assert.strictEqual(hit.ok, true);
-  assert.strictEqual(hit.ref, 4, 'a ref-bearing child beats the role parent that contains the same text');
+  assert.deepStrictEqual(hit, { ok: true, listed: true, text: 'price' });
+  assert.strictEqual(price.getAttribute('data-agy-found'), '1', 'a control child beats the role parent that contains the same text');
   assert.strictEqual(price.scrolled, true);
   assert.strictEqual(region.scrolled, false, 'find must not scroll only the parent container');
 
   const nested = findElement('button', { 'data-agy-ref': '9' }, { innerText: 'price' });
   const grouped = findElement('div', { role: 'group', 'data-agy-ref': '2' }, { innerText: 'price', children: [nested] });
-  const deeper = runFindScript('price', [grouped]);
-  assert.strictEqual(deeper.ref, 9, 'among ref matches, the innermost element wins');
+  runFindScript('price', [grouped]);
+  assert.strictEqual(nested.getAttribute('data-agy-found'), '1', 'among control matches, the innermost element wins');
+  assert.strictEqual(grouped.getAttribute('data-agy-found'), null);
   assert.strictEqual(nested.scrolled, true);
   assert.strictEqual(grouped.scrolled, false);
 
   const paragraph = findElement('p', {}, { innerText: 'price details' });
   const labeled = findElement('div', { role: 'group', 'data-agy-ref': '6' }, { innerText: 'price details', children: [paragraph] });
   const preferred = runFindScript('price', [labeled]);
-  assert.strictEqual(preferred.ref, 6, 'a ref match is returned when the deeper text node has none');
+  assert.strictEqual(preferred.listed, false, 'a match that is not a control is scrolled to, not listed');
   assert.strictEqual(labeled.scrolled, true);
   assert.strictEqual(paragraph.scrolled, false);
 
   const bare = findElement('p', {}, { innerText: 'price' });
   const bareParent = findElement('div', { role: 'group' }, { innerText: 'price', children: [bare] });
   const noRef = runFindScript('price', [bareParent]);
-  assert.strictEqual(noRef.ref, 1, 'a match without a ref gets a fresh ref');
-  assert.strictEqual(bare.getAttribute('data-agy-ref'), '1');
+  assert.deepStrictEqual(noRef, { ok: true, listed: false, text: 'price' });
+  assert.strictEqual(bare.getAttribute('data-agy-ref'), null, 'find assigns no ref');
   assert.strictEqual(bare.scrolled, true, 'without refs, the innermost text match is scrolled');
   assert.strictEqual(bareParent.scrolled, false);
 
@@ -4546,7 +4557,8 @@ function testFindPrefersInnerRef() {
   const host = findElement('div', { role: 'region', 'data-agy-ref': '3' }, { innerText: 'price', shadowRoot: shadow });
   shadowButton.parentElement = null;
   const shadowed = runFindScript('price', [host]);
-  assert.strictEqual(shadowed.ref, 8, 'a shadow child with a ref beats its host');
+  assert.strictEqual(shadowed.listed, true, 'a shadow child that is a control beats its host');
+  assert.strictEqual(shadowButton.getAttribute('data-agy-found'), '1');
   assert.strictEqual(shadowButton.scrolled, true);
   assert.strictEqual(host.scrolled, false);
 
@@ -4566,10 +4578,8 @@ function testFindMatchesTextNodesInAnyElement() {
   const main = findElement('main', {}, { children: [row, table, heading] });
 
   const price = runFindScript('가격', [main]);
-  assert.strictEqual(price.ok, true);
-  assert.strictEqual(price.ref, 2, 'text without a ref ancestor resolves to the innermost element and gets the next free ref');
-  assert.strictEqual(span.getAttribute('data-agy-ref'), '2');
-  assert.strictEqual(price.text, '가격 0원');
+  assert.deepStrictEqual(price, { ok: true, listed: false, text: '가격 0원' }, 'text that is not a control is scrolled to and not listed');
+  assert.strictEqual(span.getAttribute('data-agy-found'), null);
   assert.strictEqual(span.scrolled, true);
   assert.strictEqual(row.scrolled, false);
 
@@ -4587,12 +4597,14 @@ function testFindMatchesTextNodesInAnyElement() {
   assert.strictEqual(runFindScript('가격', [block]).text, '가격 0원', 'a matched text node reports its own text, not the container innerText');
 
   const linkHit = runFindScript('상품', [main]);
-  assert.strictEqual(linkHit.ref, 1, 'a ref-bearing element still wins over plain text holders');
+  assert.strictEqual(linkHit.listed, true, 'a control wins over plain text holders');
+  assert.strictEqual(link.getAttribute('data-agy-found'), '1');
 
   const label = findElement('span', {}, { innerText: '합계 3,000원', ownText: '합계 3,000원' });
   const card = findElement('div', { role: 'button', 'data-agy-ref': '5' }, { innerText: '합계 3,000원', children: [label] });
   const cardHit = runFindScript('합계', [card]);
-  assert.strictEqual(cardHit.ref, 5, 'text inside a ref-bearing ancestor resolves to that ancestor');
+  assert.strictEqual(cardHit.listed, true, 'text inside a control ancestor resolves to that ancestor');
+  assert.strictEqual(card.getAttribute('data-agy-found'), '1');
   assert.strictEqual(card.scrolled, true);
   assert.strictEqual(label.scrolled, false);
 
@@ -4606,28 +4618,29 @@ function testFindMatchesTextNodesInAnyElement() {
   const host = findElement('div', { 'data-agy-ref': '7' }, { shadowRoot: shadow });
   const shadowHit = runFindScript('섀도', [host]);
   assert.strictEqual(shadowHit.ok, true);
-  assert.strictEqual(shadowHit.ref, 7, 'text inside a shadow root resolves to the ref-bearing host');
+  assert.strictEqual(shadowHit.listed, false, 'text inside a shadow root resolves to the host, which is not a control');
   assert.strictEqual(shadowHit.text, '섀도 가격', 'the reported text is the matched shadow text, not the host innerText');
   assert.strictEqual(host.scrolled, true, 'text inside a shadow root is searched');
   assert.strictEqual(shadowSpan.scrolled, false);
   console.log('✓ find matches visible text nodes and resolves to the closest ref ancestor.');
 }
 
-function testFindAssignsRefToUnreferencedMatch() {
-  console.log('\n[TEST 11c] find gives a match without a ref a fresh ref above every existing ref...');
+function testFindTagsMatchForNextObservation() {
+  console.log('\n[TEST 11c] find tags a control for the next observation and assigns no ref...');
   const listed = findElement('button', { 'data-agy-ref': '5' }, { innerText: '담기 1번' });
   const hidden = findElement('button', {}, { innerText: '담기 159번' });
   const main = findElement('main', {}, { children: [listed, hidden] });
-  assert.deepStrictEqual(runFindScript('담기 159번', [main]), { ok: true, ref: 6, text: '담기 159번' });
-  assert.strictEqual(hidden.getAttribute('data-agy-ref'), '6');
+  assert.deepStrictEqual(runFindScript('담기 159번', [main]), { ok: true, listed: true, text: '담기 159번' });
+  assert.strictEqual(hidden.getAttribute('data-agy-found'), '1');
+  assert.strictEqual(hidden.getAttribute('data-agy-ref'), null, 'find does not assign a ref');
   assert.strictEqual(hidden.scrolled, true);
-  assert.strictEqual(runFindScript('담기 159번', [main]).ref, 6, 'a ref given by an earlier find is reused');
+  assert.strictEqual(listed.getAttribute('data-agy-found'), null, 'only the matched control is tagged');
 
-  const fresh = findElement('button', {}, { innerText: '담기 7번' });
-  const floored = runFindScript('담기 7번', [fresh], 40);
-  assert.strictEqual(floored.ref, 41, 'the caller floor keeps the new ref above refs in other frames');
-  assert.strictEqual(fresh.getAttribute('data-agy-ref'), '41');
-  console.log('✓ find assigns a fresh ref to a match without one and reuses existing refs.');
+  const text = findElement('span', {}, { innerText: '가격 7원', ownText: '가격 7원' });
+  const row = findElement('div', {}, { children: [text] });
+  assert.deepStrictEqual(runFindScript('가격 7원', [row]), { ok: true, listed: false, text: '가격 7원' });
+  assert.strictEqual(text.getAttribute('data-agy-found'), null, 'text that the observation cannot list is not tagged');
+  console.log('✓ find tags a control for the next observation and assigns no ref.');
 }
 
 function testSnapshotFoldDirections() {
@@ -4679,6 +4692,50 @@ function testSnapshotFoldDirections() {
   assert.ok(!lines.includes('"위 21"'), 'only the 20 controls nearest the viewport are listed');
   assert.ok(!lines.includes('below-fold'), lines);
   console.log('✓ off-screen controls are labelled by direction and the note counts every one of them.');
+}
+
+function testFoundMarkIsListedPastTheCap() {
+  console.log('\n[TEST 10c] a find-tagged control is listed past the 80-control cap, and the rest still are not...');
+  const control = (text, y, marks = {}) => ({
+    nodeType: 1,
+    tagName: 'BUTTON',
+    id: '',
+    value: '',
+    textContent: text,
+    title: '',
+    hasAttribute: () => false,
+    getAttribute: (name) => (Object.prototype.hasOwnProperty.call(marks, name) ? marks[name] : null),
+    getBoundingClientRect: () => ({ x: 10, y, width: 40, height: 16, top: y, left: 10, bottom: y + 16, right: 50 }),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+  });
+  const rows = Array.from({ length: 84 }, (_, index) => control(`행 ${index}`, 300 + index));
+  const tagged = control('표식', 0, { 'data-agy-found': '1' });
+  const doc = {
+    title: 'Found',
+    body: { textContent: 'found' },
+    querySelector: () => null,
+    querySelectorAll: (sel) => {
+      const query = String(sel);
+      if (query.includes('data-agy-ref') || query.includes('iframe')) return [];
+      return [...rows, tagged];
+    },
+  };
+  const win = {
+    location: { href: 'https://example.com/found', pathname: '/found', search: '' },
+    innerHeight: 800,
+    innerWidth: 1280,
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+  };
+  const snap = new Function('window', 'document', `return ${getSnapshotScript()}`)(win, doc);
+  assert.strictEqual(snap.interactiveElements.filter((el) => el.found).length, 1, 'only the tagged control is marked found');
+  assert.ok(snap.interactiveElements.some((el) => el.found && el.text === '표식'), formatObservationLines(snap.interactiveElements));
+  assert.ok(!snap.interactiveElements.some((el) => el.text === '행 0'), 'the cap still omits controls that are not tagged');
+  assert.ok(snap.overflowNote.includes('4 visible interactive elements were omitted from this observation.'), snap.overflowNote);
+  assert.match(formatObservationLines(snap.interactiveElements), /button "표식" \(found\)/);
+  console.log('✓ a find-tagged control is listed past the cap and the observation marks it (found).');
 }
 
 async function testNestedRefCleanup() {
@@ -5258,11 +5315,14 @@ async function testInstantScrollBeforeClick() {
     textContent: 'Price list',
     value: '',
     _scroll: null,
+    marks: {},
     getAttribute(name) {
       if (name === 'aria-label') return '';
-      if (name === 'data-agy-ref') return '8';
-      return null;
+      return this.marks[name] ?? null;
     },
+    setAttribute(name, value) { this.marks[name] = String(value); },
+    matches() { return true; },
+    getBoundingClientRect() { return { x: 0, y: 0, width: 40, height: 16, top: 0, left: 0, bottom: 16, right: 40 }; },
     scrollIntoView(opts) { this._scroll = opts; },
   };
   const findDoc = {
@@ -5274,7 +5334,8 @@ async function testInstantScrollBeforeClick() {
   };
   const found = new Function('document', `return ${buildFindScript('price')}`)(findDoc);
   assert.strictEqual(found.ok, true);
-  assert.strictEqual(found.ref, 8);
+  assert.strictEqual(found.listed, true);
+  assert.strictEqual(foundEl.marks['data-agy-found'], '1');
   assert.strictEqual(foundEl._scroll.behavior, 'instant');
   assert.strictEqual(foundEl._scroll.block, 'center');
   console.log('✓ Smooth-scroll pages click the ref center after an instant scroll.');
@@ -11592,10 +11653,11 @@ async function runAll() {
   testGifEncodeTimeCeiling();
   testFindPrefersInnerRef();
   testFindMatchesTextNodesInAnyElement();
-  testFindAssignsRefToUnreferencedMatch();
+  testFindTagsMatchForNextObservation();
   testFormatObservationLine();
   testFormatObservationLinesGroupsRegions();
   testSnapshotFoldDirections();
+  testFoundMarkIsListedPastTheCap();
   testFormatSearchDetail();
   await testReplyDoesNotHang();
   await testOverlappingConnectSettles();

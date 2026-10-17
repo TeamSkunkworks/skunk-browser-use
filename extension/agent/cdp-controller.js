@@ -1,4 +1,4 @@
-import { clearAgyRefs, composePageText, FRAME_TEXT_LIMIT, frameTextBlock, getSnapshotScript, labelHelpersSource } from './dom-snapshot.js';
+import { clearAgyRefs, composePageText, FRAME_TEXT_LIMIT, frameTextBlock, getSnapshotScript, INTERACTIVE_QUERY, labelHelpersSource } from './dom-snapshot.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from './ignore-error.js';
 import { PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
 import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, formatSearchDetail, formatToolsDetail, pageTextCapInline, sliceRead } from './page-tools.js';
@@ -376,9 +376,8 @@ export function buildFormInputScript(ref, text, option, checked) {
   })()`;
 }
 
-export function buildFindScript(query, floor = 0) {
+export function buildFindScript(query) {
   const needle = JSON.stringify(String(query || '').slice(0, 200));
-  const baseRef = Math.max(0, Math.floor(Number(floor) || 0));
   return `(() => {
     ${ignoreErrorSource()}
     const needle = ${needle}.replace(/\\s+/g, ' ').trim().toLowerCase();
@@ -417,14 +416,12 @@ export function buildFindScript(query, floor = 0) {
     function blobOf(el) {
       return (((el.getAttribute && el.getAttribute('aria-label')) || '') + ' ' + (el.innerText || el.textContent || el.value || '')).replace(/\\s+/g, ' ').toLowerCase();
     }
-    ${refOfSource()}
-    function assignRef(el) {
-      let max = ${baseRef};
-      for (const node of acc) max = Math.max(max, refOf(node));
-      const next = max + 1;
-      el.setAttribute('data-agy-ref', String(next));
-      return next;
+    function listable(el) {
+      if (!ignoreError(() => el.matches(${JSON.stringify(INTERACTIVE_QUERY)}), false)) return false;
+      const box = el.getBoundingClientRect();
+      return box.width > 0 && box.height > 0;
     }
+    ${refOfSource()}
     function parentOrHost(node) {
       if (node.parentElement) return node.parentElement;
       const root = node.getRootNode && node.getRootNode();
@@ -462,14 +459,11 @@ export function buildFindScript(query, floor = 0) {
     const leaves = pool.filter((el) => !containers.has(el));
     const el = leaves[0] || pool[0];
     ignoreError(() => { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
-    const ref = refOf(el) || assignRef(el);
+    const listed = listable(el);
+    if (listed) el.setAttribute('data-agy-found', '1');
     const label = labels.get(el) || el.innerText || el.textContent || '';
-    return { ok: true, ref, text: String(label).trim().slice(0, 80) };
+    return { ok: true, listed, text: String(label).trim().slice(0, 80) };
   })()`;
-}
-
-function highestRef(items) {
-  return (Array.isArray(items) ? items : []).reduce((max, item) => Math.max(max, Number(item?.ref) || 0), 0);
 }
 
 export function flattenFrameTree(frameTree) {
@@ -1078,7 +1072,6 @@ export class CdpController {
     this.commandTimeoutMs = 60000;
     this._boundEvent = null;
     this._boundDetach = null;
-    this.refHighWater = 0;
     this.resetSessionState();
   }
 
@@ -1779,7 +1772,6 @@ export class CdpController {
     snapshot.interactiveElements = snapshot.interactiveElements || [];
 
     await this.collectChildFrames(target, snapshot).catch(logIgnored);
-    this.refHighWater = Math.max(this.refHighWater, highestRef(snapshot.interactiveElements));
 
     Object.assign(snapshot, this.blockingDialogFields(target));
     snapshot.consoleLogs = this.consoleLogs.slice(-20);
@@ -2161,14 +2153,16 @@ export class CdpController {
 
   async find(tabId, { query }) {
     return this.withSession(tabId, async (target) => {
-      const script = buildFindScript(query, this.refHighWater);
+      const script = buildFindScript(query);
       let result = await this.evaluate(target, script);
       if (!result?.ok && result?.reason !== 'empty') {
         result = await this.findInChildFrames(target, script) || result;
       }
       if (!result?.ok) return { ok: false, reason: result?.reason || 'not_found' };
-      this.refHighWater = Math.max(this.refHighWater, Number(result.ref) || 0);
-      return { ok: true, detail: `found ref ${result.ref} "${result.text || ''}"`, ref: result.ref };
+      const text = result.text || '';
+      if (!result.listed) return { ok: true, detail: `found "${text}" - scrolled into view` };
+      this.cachedSnapshot = null;
+      return { ok: true, detail: `found "${text}" - listed in the next observation, tagged (found)` };
     });
   }
 

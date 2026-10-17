@@ -5,6 +5,32 @@ export const LIVE_TEXT_LIMIT = 1000;
 export const FRAME_TEXT_LIMIT = 1000;
 export const MAX_FRAME_TEXTS = 8;
 
+export const INTERACTIVE_QUERY = [
+  'button',
+  'a[href]',
+  'input',
+  'select',
+  'textarea',
+  'summary',
+  '[role="button"]',
+  '[role="link"]',
+  '[role="menuitem"]',
+  '[role="tab"]',
+  '[role="checkbox"]',
+  '[role="radio"]',
+  '[role="switch"]',
+  '[role="searchbox"]',
+  '[role="textbox"]',
+  '[role="combobox"]',
+  '[role="slider"]',
+  '[role="spinbutton"]',
+  '[role="option"]',
+  '[onclick]',
+  '[tabindex]:not([tabindex^="-"])',
+  '[contenteditable="true"]',
+  '[contenteditable=""]',
+].join(',');
+
 export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } = {}) {
   const liveQuery = '[role="alert"], [role="status"], [role="alertdialog"], [role="dialog"], [aria-live]:not([aria-live="off"]), dialog[open]';
   const mainQuery = 'main, article, [role="main"]';
@@ -205,6 +231,7 @@ export function formatObservationLine(item) {
     parts.push(`bounds=${item.rect.x},${item.rect.y},${item.rect.width},${item.rect.height}`);
   }
   if (item?.options?.length) parts.push(`options=${item.options.slice(0, 8).join('|')}`);
+  if (item?.found) parts.push('(found)');
   if (item?.inViewport === false) parts.push(`(${item.direction || 'below'})`);
   return parts.join(' ');
 }
@@ -231,7 +258,10 @@ export function clearAgyRefs(root, seen) {
   if (!root || seen.has(root) || typeof root.querySelectorAll !== 'function') return;
   seen.add(root);
   try {
-    root.querySelectorAll('[data-agy-ref]').forEach((el) => el.removeAttribute('data-agy-ref'));
+    root.querySelectorAll('[data-agy-ref],[data-agy-found]').forEach((el) => {
+      el.removeAttribute('data-agy-ref');
+      el.removeAttribute('data-agy-found');
+    });
   } catch (e) {}
   let hosts = [];
   try { hosts = Array.from(root.querySelectorAll('*')); } catch (e) {}
@@ -254,6 +284,7 @@ export function getSnapshotScript() {
   const frameTextBlock = ${frameTextBlock.toString()};
   const composeFrameTexts = ${composeFrameTexts.toString()};
   const clearAgyRefs = ${clearAgyRefs.toString()};
+  const interactiveQuery = ${JSON.stringify(INTERACTIVE_QUERY)};
   const PAGE_TEXT_LIMIT = ${PAGE_TEXT_LIMIT};
   const LIVE_TEXT_LIMIT = ${LIVE_TEXT_LIMIT};
   const FRAME_TEXT_LIMIT = ${FRAME_TEXT_LIMIT};
@@ -301,32 +332,6 @@ export function getSnapshotScript() {
       if (left >= view.width) return { direction: 'right', distance: left - view.width };
       return { direction: '', distance: 0 };
     }
-
-    const interactiveQuery = [
-      'button',
-      'a[href]',
-      'input',
-      'select',
-      'textarea',
-      'summary',
-      '[role="button"]',
-      '[role="link"]',
-      '[role="menuitem"]',
-      '[role="tab"]',
-      '[role="checkbox"]',
-      '[role="radio"]',
-      '[role="switch"]',
-      '[role="searchbox"]',
-      '[role="textbox"]',
-      '[role="combobox"]',
-      '[role="slider"]',
-      '[role="spinbutton"]',
-      '[role="option"]',
-      '[onclick]',
-      '[tabindex]:not([tabindex^="-"])',
-      '[contenteditable="true"]',
-      '[contenteditable=""]',
-    ].join(',');
 
     const MAX_VISIBLE = 80;
     const MAX_OFFSCREEN = 20;
@@ -485,7 +490,14 @@ export function getSnapshotScript() {
         }
         if (!isLaidOut(el, rect)) return;
         const gap = viewportGap(rect);
-        candidates.push({ el, rect, direction: gap.direction, distance: gap.distance, order: candidates.length });
+        candidates.push({
+          el,
+          rect,
+          direction: gap.direction,
+          distance: gap.distance,
+          order: candidates.length,
+          found: el.getAttribute('data-agy-found') === '1',
+        });
       }
 
       function walkRoot(root, offsetX, offsetY) {
@@ -541,8 +553,8 @@ export function getSnapshotScript() {
       const offscreenAll = candidates
         .filter((item) => item.direction)
         .sort((a, b) => a.distance - b.distance || byOrder(a, b));
-      const visibleShown = visibleAll.slice(0, MAX_VISIBLE).sort(byOrder);
-      const offscreenShown = offscreenAll.slice(0, MAX_OFFSCREEN).sort(byOrder);
+      const visibleShown = visibleAll.filter((item, index) => item.found || index < MAX_VISIBLE).sort(byOrder);
+      const offscreenShown = offscreenAll.filter((item, index) => item.found || index < MAX_OFFSCREEN).sort(byOrder);
       const offscreenCounts = { above: 0, below: 0, left: 0, right: 0 };
       for (const item of offscreenAll) offscreenCounts[item.direction] += 1;
 
@@ -569,9 +581,8 @@ export function getSnapshotScript() {
       return names.slice(0, 12);
     }
 
-    clearAgyRefs(document, new Set());
-
     const { collected, crossOriginFrames, omittedVisible, offscreenCounts } = collectInteractiveElements();
+    clearAgyRefs(document, new Set());
     const interactiveList = [];
     let refCounter = 1;
     for (const candidate of collected) {
@@ -599,6 +610,7 @@ export function getSnapshotScript() {
         region: item.region || '',
         state: item.state || '',
         value: item.value || '',
+        found: candidate.found,
       });
     }
 

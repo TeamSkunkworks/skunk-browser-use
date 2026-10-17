@@ -800,7 +800,7 @@ Allowed actions:
 - press_key { key, modifiers? } modifiers are ctrl, alt, shift, meta
 - hover { ref }
 - navigate { url } url must be an absolute URL (e.g. https://...)
-- find { query }
+- find { query } scrolls the first match into view. An interactive match is listed in the next observation tagged (found); click it by the ref shown there. Text-only matches are not listed.
 - list_tabs
 - switch_tab { tabId }
 - new_tab { url } url must be an absolute URL (e.g. https://...)
