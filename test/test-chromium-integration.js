@@ -38,6 +38,7 @@ document.addEventListener('mousemove', (e) => { if (e.buttons) window.__events.p
 </script></body></html>`,
   '/quiet': `<html><body><h1>quiet</h1></body></html>`,
   '/duplicate-controls': `<html><body><main>
+<input aria-label="Search" value="a"><input aria-label="Page" value="1"><select><option value="0">Zero</option></select><input type="checkbox">
 <table>${[1000, 1001].map((id) => `<tr><td>Order #${id} Item</td><td><button>Edit</button><button>Delete</button></td></tr>`).join('')}</table>
 <form>${['Do you smoke?', 'Do you drink?'].map((question, i) => `<fieldset><legend>${question}</legend><label><input type="radio" name="q${i}">Yes</label><label><input type="radio" name="q${i}">No</label></fieldset>`).join('')}</form>
 <ul><li>Card purchase <input aria-label="Quantity" value="2"><button>Buy</button></li><li>Other purchase <input aria-label="Quantity" value="3"><button>Buy</button></li></ul>
@@ -45,6 +46,9 @@ document.addEventListener('mousemove', (e) => { if (e.buttons) window.__events.p
 <div role="group" aria-labelledby="question"><span id="question">Delivery method?</span><button>Yes</button></div>
 <div role="radiogroup" aria-label="Payment method?"><button>Yes</button></div>
 <button>Unique action</button>
+<ul><li>Action Confirmation #1001 <button>Confirm</button></li><li>Action Confirmation #1002 <button>Confirm</button></li></ul>
+<ul>${['Notice #101', 'Notice #102'].map((name) => `<li>${name} <button>No</button><button>x</button><button>1</button></li>`).join('')}</ul>
+<ul><li>Location #1001 <input value="1"><button>Open</button></li><li>Location #1002 <input value="2"><button>Open</button></li></ul>
 </main></body></html>`,
   '/sse': `<html><body><script>new EventSource('/events');</script><p>sse</p></body></html>`,
   '/longpoll': `<html><body><script>(function poll(){fetch('/poll').finally(()=>setTimeout(poll,50));})();</script><p>longpoll</p></body></html>`,
@@ -575,6 +579,15 @@ try {
       assert.equal(quantities.length, 2);
       assert.ok(quantities.every((item) => !item.flags.isPayment && item.value));
       assert.match(rows, /textbox "Quantity" in "Card purchase Buy" value="2"/);
+      for (const id of [1001, 1002]) {
+        assert.ok(rows.includes(`button "Confirm" in "Action Confirmation #${id}"`), rows);
+        assert.ok(rows.includes(`button "Open" in "Location #${id}"`), rows);
+      }
+      for (const id of [101, 102]) {
+        assert.ok(rows.includes(`button "No" in "Notice #${id} x 1"`), rows);
+        assert.ok(rows.includes(`button "x" in "Notice #${id} No 1"`), rows);
+        assert.ok(rows.includes(`button "1" in "Notice #${id} No x"`), rows);
+      }
     }),
   );
 

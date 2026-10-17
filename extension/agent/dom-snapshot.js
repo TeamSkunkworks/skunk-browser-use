@@ -242,7 +242,10 @@ export function formatObservationLines(items) {
     .filter((item) => item && typeof item === 'object')
     .sort((a, b) => Number(a.inViewport === false) - Number(b.inViewport === false));
   const lines = [];
-  const keyOf = (item) => formatObservationLine({ role: item.role || item.tag, ariaLabel: item.ariaLabel, placeholder: item.placeholder, text: item.text, name: item.name });
+  const keyOf = (item) => JSON.stringify([
+    item.role || item.tag || 'element',
+    clipText(String(item.ariaLabel || item.placeholder || item.text || item.name || '').replace(/\s+/g, ' '), 80),
+  ]);
   const counts = new Map();
   for (const item of ordered) counts.set(keyOf(item), (counts.get(keyOf(item)) || 0) + 1);
   let current = '';
@@ -457,7 +460,22 @@ export function getSnapshotScript() {
 
     const contextValues = new WeakMap();
 
-    function contextOf(el, item) {
+    function removeContextText(text, value) {
+      const word = (char) => /[\p{L}\p{N}_]/u.test(char);
+      let result = '';
+      let cursor = 0;
+      let index;
+      while ((index = text.indexOf(value, cursor)) !== -1) {
+        const before = text[index - 1] || '';
+        const after = text[index + value.length] || '';
+        const embedded = (word(value[0]) && word(before)) || (word(value.at(-1)) && word(after));
+        result += text.slice(cursor, index) + (embedded ? value : '');
+        cursor = index + value.length;
+      }
+      return result + text.slice(cursor);
+    }
+
+    function contextOf(el) {
       const group = el.closest('fieldset, [role="radiogroup"], [role="group"]');
       const legend = group?.tagName === 'FIELDSET' ? Array.from(group.children).find((child) => child.tagName === 'LEGEND') : null;
       const scope = labelScope(el);
@@ -466,19 +484,37 @@ export function getSnapshotScript() {
         .map((node) => node.innerText || node.textContent || '').join(' ');
       const groupName = legend ? (legend.innerText || '') : (labelledBy || group?.getAttribute('aria-label') || '');
       const row = el.closest('tr, li, [role="row"], [role="listitem"], article');
-      const source = groupName || (row ? row.innerText : '');
+      let rowText = row?.innerText || '';
+      if (row && typeof row.ownerDocument?.createTreeWalker === 'function') {
+        const walker = row.ownerDocument.createTreeWalker(row, 4);
+        const parts = [];
+        let node;
+        while ((node = walker.nextNode())) {
+          const parent = node.parentElement;
+          if (!parent || el.contains(node) || parent.closest('input, textarea, select, [contenteditable], [role="textbox"], [role="searchbox"], script, style')) continue;
+          if (typeof parent.checkVisibility === 'function' && !parent.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
+          parts.push(node.textContent);
+        }
+        rowText = parts.join(' ');
+      }
+      const source = groupName || rowText;
       let text = String(source || '').replace(/\s+/g, ' ').trim();
       if (!text) return undefined;
-      const root = typeof el.getRootNode === 'function' ? el.getRootNode() : (el.ownerDocument || document);
-      if (!contextValues.has(root)) {
-        contextValues.set(root, Array.from(root.querySelectorAll('input, textarea, select, [contenteditable], [role="textbox"], [role="searchbox"]'))
-          .map((control) => String(control.value || (isValueControl(control) ? control.textContent : '') || '').replace(/\s+/g, ' ').trim())
-          .filter(Boolean).sort((a, b) => b.length - a.length));
+      const container = groupName ? group : row;
+      if (!contextValues.has(container)) {
+        contextValues.set(container, Array.from(typeof container.querySelectorAll === 'function' ? container.querySelectorAll('input, textarea, select, [contenteditable], [role="textbox"], [role="searchbox"]') : [])
+          .filter((control) => isValueControl(control) && !['checkbox', 'radio', 'hidden'].includes(control.type))
+          .map((control) => {
+            const value = String(control.value || control.textContent || '').replace(/\s+/g, ' ').trim();
+            const flags = sensitiveValueFlags(control, accessibleName(control, control.getAttribute('aria-label')));
+            return { value, sensitive: flags.isPassword || flags.isPayment || flags.isIdentity };
+          })
+          .filter(({ value, sensitive }) => value && (sensitive || value.length >= 2))
+          .sort((a, b) => b.value.length - a.value.length));
       }
-      const values = contextValues.get(root);
-      for (const value of values) text = text.split(value).join('');
-      const name = item.ariaLabel || item.placeholder || item.text || item.name;
-      if (!groupName && name) text = text.split(name).join('');
+      for (const { value, sensitive } of contextValues.get(container)) {
+        text = sensitive ? text.split(value).join('') : removeContextText(text, value);
+      }
       text = text.replace(/\s+/g, ' ').trim().slice(0, 30);
       return text ? { kind: groupName ? 'group' : 'in', text } : undefined;
     }
@@ -643,7 +679,7 @@ export function getSnapshotScript() {
         state: item.state || '',
         value: item.value || '',
         found: candidate.found,
-        context: contextOf(candidate.el, item),
+        context: contextOf(candidate.el),
       });
     }
 
