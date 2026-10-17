@@ -665,8 +665,21 @@ async function validateSubmitPrerequisites(goal, options) {
     options?.onRefused?.(evaluation.reason);
     return false;
   }
-  await refreshActiveTab();
-  if (!currentTab?.id) {
+  if (options.isScheduled) {
+    try {
+      const tab = await chrome.tabs.create({ url: 'about:blank', active: false });
+      if (!tab?.id) throw new Error('no_tab');
+      options.targetTabId = tab.id;
+    } catch (_) {
+      submitGate.leave();
+      options.onRefused?.('scheduled_tab_failed');
+      return false;
+    }
+  } else {
+    await refreshActiveTab();
+    options.targetTabId = currentTab?.id;
+  }
+  if (!options.targetTabId) {
     submitGate.leave();
     if (!options?.silentRefusal) {
       showSubmitRefusal(goal, '대상 탭을 찾을 수 없습니다.', {
@@ -693,9 +706,11 @@ function setRunningUI(running) {
 }
 
 function prepareSubmitUI(goal, options) {
-  promptInput.value = '';
-  resizePromptInput();
-  hideSlashPopup();
+  if (options.fromComposer) {
+    promptInput.value = '';
+    resizePromptInput();
+    hideSlashPopup();
+  }
 
   if (welcomeHero) {
     welcomeHero.classList.add('hidden');
@@ -759,7 +774,7 @@ async function executeAgentTurn(goal, turn, options) {
   try {
     const result = await currentAgentLoop.start({
       goal: runGoal,
-      targetTabId: currentTab.id,
+      targetTabId: options.targetTabId,
       bridgeClient,
       model: selectedModel(),
       effort: selectedEffort(),
@@ -843,7 +858,7 @@ async function handleUserSubmit(promptText, options = {}) {
   const attachments = fromComposer ? pendingImages.map(({ mimeType, data }) => ({ mimeType, data })) : [];
   if (fromComposer) clearPendingImages();
   runActive = true;
-  const turn = prepareSubmitUI(goal, { ...options, attachments });
+  const turn = prepareSubmitUI(goal, { ...options, attachments, fromComposer });
   await executeAgentTurn(goal, turn, { ...options, attachments });
   return true;
 }
