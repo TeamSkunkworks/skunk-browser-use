@@ -264,9 +264,15 @@ export class AgentLoop {
     }
 
     try {
+      const tab = await chrome.tabs.get(tabId);
+      if (chrome.windows?.get && Number.isInteger(tab.windowId)) {
+        const window = await chrome.windows.get(tab.windowId);
+        if (window.type === 'popup') return null;
+      }
       if (this.agentGroupId !== null) {
         try {
-          await chrome.tabGroups.get(this.agentGroupId);
+          const group = await chrome.tabGroups.get(this.agentGroupId);
+          if (Number.isInteger(tab.windowId) && Number.isInteger(group.windowId) && tab.windowId !== group.windowId) return null;
           await chrome.tabs.group({ tabIds: [tabId], groupId: this.agentGroupId });
           return this.agentGroupId;
         } catch (_) {
@@ -1015,7 +1021,7 @@ export class AgentLoop {
   async rememberOpenTabs() {
     this.knownTabIds = new Set();
     if (typeof chrome === 'undefined' || !chrome.tabs?.query) return;
-    const tabs = await ignoreErrorAsync(() => chrome.tabs.query({ currentWindow: true }), []);
+    const tabs = await ignoreErrorAsync(() => chrome.tabs.query({}), []);
     for (const tab of tabs) this.knownTabIds.add(tab.id);
   }
 
@@ -1023,7 +1029,7 @@ export class AgentLoop {
     if (typeof chrome === 'undefined' || !chrome.tabs?.query) return;
     let tabs = [];
     try {
-      tabs = await chrome.tabs.query({ currentWindow: true });
+      tabs = await chrome.tabs.query({});
     } catch (_) {
       return;
     }
@@ -1217,15 +1223,25 @@ export class AgentLoop {
 
       case 'list_tabs': {
         if (typeof chrome === 'undefined' || !chrome.tabs?.query) return { ok: false, reason: 'tabs_unavailable' };
-        const tabs = await chrome.tabs.query({ currentWindow: true });
-        const detail = tabs.map((tab) => `#${tab.id} ${tab.title || ''} ${publicTabUrl(tab.url || '')}`).join('\n');
+        const tabs = await chrome.tabs.query({});
+        const windows = chrome.windows?.getAll ? await chrome.windows.getAll() : [];
+        const popupWindowIds = new Set(windows.filter((window) => window.type === 'popup').map((window) => window.id));
+        const detail = tabs.map((tab) => {
+          const popup = popupWindowIds.has(tab.windowId)
+            ? ` (popup${Number.isInteger(tab.openerTabId) ? `, opener #${tab.openerTabId}` : ''})`
+            : '';
+          return `#${tab.id}${popup} ${tab.title || ''} ${publicTabUrl(tab.url || '')}`;
+        }).join('\n');
         return { ok: true, detail: detail || 'no tabs' };
       }
 
       case 'switch_tab': {
         const nextId = Number(action.tabId);
         if (!nextId || typeof chrome === 'undefined' || !chrome.tabs?.update) return { ok: false, reason: 'tab_not_found' };
-        await chrome.tabs.update(nextId, { active: true });
+        const tab = await chrome.tabs.update(nextId, { active: true });
+        if (chrome.windows?.update && Number.isInteger(tab.windowId)) {
+          await chrome.windows.update(tab.windowId, { focused: true });
+        }
         this.targetTabId = nextId;
         await this.deferDebugger(nextId);
         await this.ensureAgentTabGroup(nextId);

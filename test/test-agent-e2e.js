@@ -187,17 +187,28 @@ class MockBridgeClient {
 }
 
 // Mock Chrome API
-function setupMockChrome(tabs) {
-  const tabsMap = new Map(tabs.map((t) => [t.id, t]));
+function setupMockChrome(tabs, windows = [{ id: 1, type: 'normal', focused: true }]) {
+  const tabsMap = new Map(tabs.map((t) => [t.id, { windowId: 1, ...t }]));
   globalThis.chrome = {
+    windows: {
+      get: async (id) => windows.find((window) => window.id === id),
+      getAll: async () => windows,
+      update: async (id, info) => {
+        const window = windows.find((item) => item.id === id);
+        assert.ok(window);
+        for (const item of windows) item.focused = false;
+        Object.assign(window, info);
+        return window;
+      },
+    },
     tabs: {
       get: async (id) => {
         if (!tabsMap.has(id)) throw new Error('Tab not found');
         return tabsMap.get(id);
       },
       group: async ({ tabIds, groupId }) => groupId || 999,
-      create: async ({ url, openerTabId }) => {
-        const tab = { id: 8000 + tabsMap.size, url: url || 'about:blank', title: 'New tab', active: true, openerTabId };
+      create: async ({ url, openerTabId, windowId = 1 }) => {
+        const tab = { id: 8000 + tabsMap.size, url: url || 'about:blank', title: 'New tab', active: true, openerTabId, windowId };
         tabsMap.set(tab.id, tab);
         return tab;
       },
@@ -207,7 +218,7 @@ function setupMockChrome(tabs) {
         if (info?.url) tab.url = info.url;
         return tab;
       },
-      query: async () => [...tabsMap.values()],
+      query: async (query = {}) => [...tabsMap.values()].filter((tab) => !query.currentWindow || tab.windowId === 1),
       remove: async (id) => {
         const ids = Array.isArray(id) ? id : [id];
         for (const one of ids) tabsMap.delete(one);
@@ -1540,6 +1551,62 @@ async function runE2ETests() {
   assert.strictEqual(childLoop.targetTabId, 4, 'switch_tab keeps the run on the results page');
   assert.ok(!childLoop.history.some((row) => row.status === 'followed'));
   console.log('✓ Scenario 37 passed: Child tabs that were already open stay put after switch_tab');
+
+  console.log('[Scenario 38] Follow and list popup tabs across windows without moving or focusing them');
+  const popupWindows = [
+    { id: 1, type: 'normal', focused: true },
+    { id: 2, type: 'popup', focused: false },
+    { id: 3, type: 'normal', focused: false },
+  ];
+  setupMockChrome([
+    { id: 301, url: 'https://shop.example.com/', title: 'Shop' },
+    { id: 302, url: 'https://login.example.com/', title: 'Existing login', windowId: 2, openerTabId: 301 },
+    { id: 303, url: 'https://other.example.com/', title: 'Other window', windowId: 3 },
+  ], popupWindows);
+  const groupedTabs = [];
+  chrome.tabs.group = async ({ tabIds }) => {
+    groupedTabs.push(...tabIds);
+    return 999;
+  };
+  const popupCdp = new MockCdpController();
+  popupCdp.takeSnapshot = async (tabId) => ({ url: (await chrome.tabs.get(tabId)).url, title: '', visibleText: '', interactiveElements: [] });
+  let popupId;
+  popupCdp.click = async () => {
+    const popup = await chrome.tabs.create({ url: 'https://pay.example.com/', openerTabId: 301, windowId: 2 });
+    popupId = popup.id;
+    await chrome.tabs.create({ url: 'https://unrelated.example.com/', openerTabId: 303, windowId: 3 });
+  };
+  const popupBridge = new MockBridgeClient([
+    { action: 'snapshot' },
+    { action: 'click', ref: 1 },
+    { action: 'list_tabs' },
+    { action: 'switch_tab', tabId: 301 },
+    { action: 'switch_tab', tabId: 302 },
+    { action: 'done', message: '결제창 확인 완료' },
+  ]);
+  const popupLoop = new AgentLoop({ cdpController: popupCdp });
+  const queryPopupAction = popupBridge.queryAction.bind(popupBridge);
+  popupBridge.queryAction = async (params) => {
+    if (params.url === 'https://pay.example.com/') {
+      assert.strictEqual(popupWindows[0].focused, true);
+      assert.strictEqual(popupWindows[1].focused, false);
+      assert.strictEqual(popupCdp.sessionTabId, popupId);
+    }
+    return queryPopupAction(params);
+  };
+  const popupResult = await popupLoop.start({ goal: '결제창 확인', targetTabId: 301, bridgeClient: popupBridge });
+  assert.strictEqual(popupResult.success, true);
+  assert.strictEqual(popupBridge.queries[1].url, 'https://shop.example.com/');
+  assert.strictEqual(popupBridge.queries[2].url, 'https://pay.example.com/');
+  assert.match(JSON.stringify(popupBridge.queries[3]), new RegExp(`#${popupId} \\(popup, opener #301\\)`));
+  assert.match(JSON.stringify(popupBridge.queries[3]), /#303 Other window/);
+  assert.strictEqual(popupLoop.history.filter((row) => row.status === 'followed').length, 1);
+  assert.strictEqual(popupLoop.targetTabId, 302);
+  assert.strictEqual(popupWindows[1].focused, true);
+  assert.strictEqual((await chrome.tabs.get(popupId)).windowId, 2);
+  assert.ok(!groupedTabs.includes(popupId));
+  assert.ok(!groupedTabs.includes(302));
+  console.log('✓ Scenario 38 passed: Popup discovery, listing, grouping and explicit window switching');
 
   console.log('\nAll End-to-End Simulation Scenarios Passed Successfully!');
 }
