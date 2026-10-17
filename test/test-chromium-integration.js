@@ -1031,6 +1031,22 @@ try {
     }),
   );
 
+  await run('find: 글자가 자식 span에 있는 화면 밖 버튼을 찾으면 버튼 자체에 (found)가 붙는다', () =>
+    withController('/many-rows', async ({ page, ctl }) => {
+      const rows = Array.from({ length: 160 }, (_, i) => `<li style="height:11px;font-size:9px;line-height:11px"><a href="#r${i}">상품 ${i}</a> <button type="button" style="margin:0;padding:0;border:0;height:11px;line-height:11px;font-size:9px" onclick="document.body.dataset.picked='${i}'"><span>담기 ${i}번</span></button></li>`).join('');
+      await page.setContent(`<html><body style="margin:0"><ul>${rows}</ul></body></html>`);
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const found = await ctl.find(TAB_ID, { query: '담기 120번' });
+      assert.equal(found.detail, 'found "담기 120번" - listed in the next observation, tagged (found)', found.detail);
+      const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const tagged = after.interactiveElements.filter((el) => el.found);
+      assert.deepEqual(tagged.map((el) => el.text), ['담기 120번'], JSON.stringify(tagged));
+      const clicked = await ctl.click(TAB_ID, { ref: tagged[0].ref });
+      assert.equal(clicked.ok, true, JSON.stringify(clicked));
+      assert.equal(await page.evaluate(() => document.body.dataset.picked), '120');
+    }),
+  );
+
   await run('find가 이미 화면 안에 있는 버튼을 찾으면 캐시된 관찰 대신 (found)가 붙은 관찰을 돌려준다', () =>
     withController('/many-rows', async ({ page, ctl }) => {
       await ctl.takeSnapshot(TAB_ID, { vision: false });

@@ -4640,6 +4640,12 @@ function testFindTagsMatchForNextObservation() {
   const row = findElement('div', {}, { children: [text] });
   assert.deepStrictEqual(runFindScript('가격 7원', [row]), { ok: true, listed: false, text: '가격 7원' });
   assert.strictEqual(text.getAttribute('data-agy-found'), null, 'text that the observation cannot list is not tagged');
+
+  const label = findElement('span', {}, { innerText: '구매하기', ownText: '구매하기' });
+  const buy = findElement('button', {}, { innerText: '구매하기', children: [label] });
+  assert.deepStrictEqual(runFindScript('구매하기', [buy]), { ok: true, listed: true, text: '구매하기' }, 'a control without a ref is tagged even when its text sits in a child span');
+  assert.strictEqual(buy.getAttribute('data-agy-found'), '1');
+  assert.strictEqual(label.getAttribute('data-agy-found'), null, 'the child span is not the tagged element');
   console.log('✓ find tags a control for the next observation and assigns no ref.');
 }
 

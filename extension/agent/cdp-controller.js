@@ -427,9 +427,12 @@ export function buildFindScript(query) {
       const root = node.getRootNode && node.getRootNode();
       return root && root.host ? root.host : null;
     }
-    function closestRefOrSelf(el) {
+    function closestControlOrSelf(el) {
       for (let node = el; node; node = parentOrHost(node)) {
         if (refOf(node)) return node;
+      }
+      for (let node = el; node; node = parentOrHost(node)) {
+        if (listable(node)) return node;
       }
       return el;
     }
@@ -443,7 +446,7 @@ export function buildFindScript(query) {
     const matched = new Set(matches);
     const labels = new Map();
     for (const { holder, text } of texts) {
-      const target = closestRefOrSelf(holder);
+      const target = closestControlOrSelf(holder);
       if (matched.has(target) || !textHolderVisible(holder)) continue;
       matched.add(target);
       matches.push(target);
