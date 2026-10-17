@@ -1,4 +1,4 @@
-import { clearAgyRefs, composePageText, FRAME_TEXT_LIMIT, frameTextBlock, getSnapshotScript, INTERACTIVE_QUERY, labelHelpersSource } from './dom-snapshot.js';
+import { clearAgyRefs, composePageText, FRAME_TEXT_LIMIT, frameTextBlock, getSnapshotScript, INTERACTIVE_QUERY, labelHelpersSource, PDF_VIEWER_NOTE } from './dom-snapshot.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from './ignore-error.js';
 import { PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
 import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, formatSearchDetail, formatToolsDetail, pageTextCapInline, sliceRead } from './page-tools.js';
@@ -1812,7 +1812,11 @@ export class CdpController {
     const snapshot = await this.evaluate(target, script) || {};
     snapshot.interactiveElements = snapshot.interactiveElements || [];
 
-    await this.collectChildFrames(target, snapshot).catch(logIgnored);
+    if (snapshot.pdfViewer) {
+      snapshot.overflowNote = [snapshot.overflowNote, PDF_VIEWER_NOTE].filter(Boolean).join('\n');
+    } else {
+      await this.collectChildFrames(target, snapshot).catch(logIgnored);
+    }
 
     Object.assign(snapshot, this.blockingDialogFields(target));
     snapshot.consoleLogs = this.consoleLogs.slice(-20);
