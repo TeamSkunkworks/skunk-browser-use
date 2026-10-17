@@ -9,6 +9,7 @@ import {
   bridgeAgentDefinition,
   buildObservation,
   buildRetryPrompt,
+  buildRunGoalPrompt,
   buildSessionPreamble,
   cachedAvailableModels,
   findAgyPath,
@@ -249,7 +250,7 @@ process.once('exit', () => {
 });
 
 export class AgySession {
-  constructor({ model, effort, goal, threadContext, runId, agyPath, scope, attachments = [], revived = false, reanchored = false, isolateHome = isolateHomeEnabled() } = {}) {
+  constructor({ model, effort, goal, threadContext, runId, conversationId, agyPath, scope, attachments = [], revived = false, reanchored = false, isolateHome = isolateHomeEnabled() } = {}) {
     this.model = model || '';
     this.isolateHome = Boolean(isolateHome);
     this.effort = effort || 'low';
@@ -259,6 +260,8 @@ export class AgySession {
     this.attachments = Array.isArray(attachments) ? attachments : [];
     this.viewsImages = false;
     this.runId = runId || '';
+    this.conversationId = conversationId || '';
+    this.newRunPending = false;
     this.agyPath = agyPath || findAgyPath();
     this.dir = '';
     this.proc = null;
@@ -290,6 +293,18 @@ export class AgySession {
 
   get initWaitMs() {
     return this.initAt ? Math.max(0, this.initAt - this.spawnedAt) : 0;
+  }
+
+  beginRun({ runId, goal }) {
+    this.runId = runId || '';
+    this.goal = goal || '';
+    this.newRunPending = true;
+    this.seenStep = null;
+    this.lastUrl = '';
+    this.textKey = '';
+    this.pageKey = '';
+    this.textReuses = 0;
+    this.pageReuses = 0;
   }
 
   args() {
@@ -543,9 +558,12 @@ export class AgySession {
           attachmentFiles: userImageFileNames(this.attachments),
         }),
       });
+    } else if (this.newRunPending) {
+      parts.unshift({ kind: 'goal', text: buildRunGoalPrompt(this.goal) });
     }
     return this.exchange(parts, signal, () => {
       this.introduced = true;
+      this.newRunPending = false;
       this.seenStep = latestHistoryStep(params?.history);
       this.lastUrl = params?.url || '';
       this.observedProc = this.proc;

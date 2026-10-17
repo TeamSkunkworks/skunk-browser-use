@@ -14,6 +14,7 @@ const QUERY_ACTION_FIELDS = [
   'effort',
   'scope',
   'runId',
+  'conversationId',
   'consoleText',
   'networkText',
   'downloadText',
@@ -305,7 +306,7 @@ export class BridgeClient {
       try { this.ws.send(JSON.stringify({ type: 'end_run', runId })); } catch (_) {}
     }
   }
-  prepareSession({ model, effort, scope } = {}) {
+  prepareSession({ model, effort, scope, conversationId } = {}) {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       try {
         this.ws.send(JSON.stringify({
@@ -313,6 +314,7 @@ export class BridgeClient {
           model,
           effort,
           scope,
+          conversationId,
         }));
       } catch (_) {}
     }

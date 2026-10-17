@@ -868,6 +868,10 @@ export function buildRetryPrompt(previousError) {
   return `Your previous response failed validation: ${previousError}\nReply with one corrected action for the observation above.\n`;
 }
 
+export function buildRunGoalPrompt(goal) {
+  return `A new request starts in this conversation. The earlier turns above still apply. Refs from earlier observations no longer exist; use only refs in the current observation.\nGoal: "${goal}"\n`;
+}
+
 function hasErrorConsoleLine(consoleText) {
   return /^\s*error:/im.test(String(consoleText || ''));
 }

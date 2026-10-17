@@ -414,6 +414,7 @@ export class AgentLoop {
     model,
     effort,
     threadContext,
+    conversationId,
     resume,
     vision,
     scope,
@@ -450,6 +451,7 @@ export class AgentLoop {
     this.scope = normalizeExecScope(scope);
     this.vision = vision !== false;
     this.threadContext = Array.isArray(threadContext) ? threadContext : [];
+    this.conversationId = conversationId || '';
     this.runId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     this.isRunning = true;
     this.isStopped = false;
@@ -657,6 +659,7 @@ export class AgentLoop {
           effort: this.effort,
           scope: this.scope,
           runId: this.runId,
+          conversationId: this.conversationId,
           consoleText: logs.consoleText,
           networkText: logs.networkText,
           downloadText: snapshot.downloadText || '',

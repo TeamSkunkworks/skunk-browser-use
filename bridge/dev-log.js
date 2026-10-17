@@ -31,6 +31,7 @@ function inferKind(title) {
   if (title.startsWith('agy stdin (preamble)')) return 'stdin.preamble';
   if (title.startsWith('agy stdin (observation)')) return 'stdin.observation';
   if (title.startsWith('agy stdin (retry)')) return 'stdin.retry';
+  if (title.startsWith('agy stdin (goal)')) return 'stdin.goal';
   if (title.startsWith('agy reasoning')) return 'reasoning';
   if (title.startsWith('agy action')) return 'action';
   if (title.startsWith('agy rejected')) return 'rejected';
@@ -46,6 +47,8 @@ function formatTitleFromContext(context) {
       return 'agy stdin (preamble)';
     case 'stdin.observation':
       return 'agy stdin (observation)';
+    case 'stdin.goal':
+      return 'agy stdin (goal)';
     case 'stdin.retry':
       return 'agy stdin (retry)';
     case 'reasoning': {

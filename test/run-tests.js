@@ -6756,6 +6756,115 @@ async function testRunEndClosesOnlyItsSession() {
   console.log('✓ end_run closes the matching agy session and leaves other runs untouched.');
 }
 
+async function testConversationSessionReuse() {
+  console.log('\n[TEST] Runs in one panel conversation share an agy session; a new conversation, a changed model, or a run without a conversation starts fresh...');
+  const bridge = await startBridge(0);
+  const client = new BridgeClient({ host: '127.0.0.1', port: bridge.port, token: bridge.token });
+  await client.connect();
+  const serverWs = [...wss.clients].at(-1);
+  const spawned = [];
+  setSessionFactory((msg, opts) => ({
+    model: msg.model || '',
+    effort: msg.effort || 'low',
+    scope: msg.scope || 'browser',
+    conversationId: msg.conversationId || '',
+    runId: msg.runId || '',
+    runs: [msg.runId || ''],
+    reanchored: Boolean(opts?.reanchored),
+    turns: 0,
+    viewsImages: false,
+    closed: false,
+    proc: { pid: 12345 },
+    async start() {
+      spawned.push(this);
+    },
+    beginRun(next) {
+      this.runId = next.runId;
+      this.runs.push(next.runId);
+    },
+    async ask(query) {
+      this.turns += 1;
+      this.lastUrl = query.url || '';
+      const action = query.goal === 'finish' ? { action: 'done', message: 'ok' } : { action: 'click', ref: 1 };
+      return { action, attempt: 1, usage: null, timings: { modelMs: 1 } };
+    },
+    async close() {
+      this.closed = true;
+    },
+  }));
+
+  const conversationQuery = (fields) => ({
+    goal: 'first',
+    step: 1,
+    url: 'https://example.com/a',
+    scope: 'browser',
+    model: 'flash',
+    effort: 'low',
+    conversationId: 'conv-1',
+    ...fields,
+  });
+
+  try {
+    const first = await client.queryAction(conversationQuery({ runId: 'run-a' }));
+    assert.strictEqual(first.success, true);
+    assert.strictEqual(spawned.length, 1);
+    let session = sessions.get(serverWs);
+    assert.strictEqual(session, spawned[0]);
+
+    client.endRun('run-a');
+    await client.runLocalAction({ action: 'list_dir', path: os.tmpdir() }, 'local-read');
+    assert.strictEqual(session.closed, false, 'Ending a run keeps the conversation session alive');
+
+    await client.queryAction(conversationQuery({ runId: 'run-b', goal: 'second', url: 'https://example.com/b' }));
+    assert.strictEqual(spawned.length, 1, 'The next run in the same conversation reuses the session');
+    assert.deepStrictEqual(session.runs, ['run-a', 'run-b']);
+
+    await client.queryAction(conversationQuery({ runId: 'run-c', goal: 'finish' }));
+    assert.strictEqual(sessions.get(serverWs), session, 'A done reply keeps the conversation session');
+    assert.strictEqual(session.closed, false);
+
+    session.turns = REANCHOR_TURN_LIMIT;
+    await client.queryAction(conversationQuery({ runId: 'run-g', goal: 'after the turn limit' }));
+    assert.strictEqual(session.closed, true, 'Reaching the turn limit re-anchors the conversation session even when the run is new');
+    session = sessions.get(serverWs);
+    assert.strictEqual(spawned.length, 2);
+    assert.strictEqual(session.reanchored, false, 'A re-anchor at the start of a new run is not reported as an in-progress run');
+
+    client.prepareSession({ model: 'flash', effort: 'low', scope: 'browser', conversationId: 'conv-1' });
+    await client.runLocalAction({ action: 'list_dir', path: os.tmpdir() }, 'local-read');
+    assert.strictEqual(standbySessions.has(serverWs), false, 'Preparing a session the conversation can reuse arms no standby');
+
+    client.prepareSession({ model: 'flash', effort: 'low', scope: 'browser', conversationId: 'conv-2' });
+    await client.runLocalAction({ action: 'list_dir', path: os.tmpdir() }, 'local-read');
+    assert.strictEqual(standbySessions.has(serverWs), true, 'Preparing a new conversation warms a standby session');
+    assert.strictEqual(spawned.length, 3);
+
+    await client.queryAction(conversationQuery({ runId: 'run-d', conversationId: 'conv-2', goal: 'third' }));
+    assert.strictEqual(session.closed, true, 'A new conversation closes the previous conversation session');
+    assert.strictEqual(spawned.length, 3, 'The new conversation claims the warm standby');
+    const conversationTwo = sessions.get(serverWs);
+    assert.strictEqual(conversationTwo, spawned[2]);
+    assert.strictEqual(conversationTwo.conversationId, 'conv-2');
+
+    await client.queryAction(conversationQuery({ runId: 'run-e', conversationId: 'conv-2', goal: 'fourth', model: 'pro' }));
+    assert.strictEqual(conversationTwo.closed, true, 'A changed model starts a fresh session');
+    assert.strictEqual(spawned.length, 4);
+
+    await client.queryAction({ runId: 'run-f', goal: 'fifth', url: 'https://example.com/f', scope: 'browser' });
+    assert.strictEqual(spawned.length, 5, 'A run without a conversation id gets its own session');
+    const withoutConversation = sessions.get(serverWs);
+    client.endRun('run-f');
+    await waitUntilTrue(() => withoutConversation.closed);
+    assert.strictEqual(sessions.has(serverWs), false, 'A run without a conversation id still closes on end_run');
+    console.log('✓ Conversation runs reuse the agy session; new conversations, model changes and conversation-less runs start fresh.');
+  } finally {
+    await closeSession(serverWs);
+    resetSessionFactory();
+    client.disconnect();
+    bridge.server.close();
+  }
+}
+
 async function testIdleAgySessionCloses() {
   console.log('\n[TEST] An agy session left without an end_run closes after the idle limit...');
   const idleWs = {};
@@ -7356,6 +7465,82 @@ async function testAgySessionReanchoredPromptContent() {
   assert.ok(prompt2.includes('Current page. This observation replaces every earlier page snapshot.'), 'Second message must contain observation');
 
   console.log('✓ Reanchored session prompt content verified across turns.');
+}
+
+async function testAgySessionBeginRunPromptContent() {
+  console.log('\n[TEST] A reused agy session gets the new goal instead of the preamble and shows the new run history...');
+  const written = [];
+  const session = new AgySession({ goal: 'First goal', runId: 'run-1', conversationId: 'conv-1' });
+  session.proc = {
+    stdin: {
+      write(line, cb) {
+        written.push(JSON.parse(line).message?.content || '');
+        if (cb) cb();
+      },
+    },
+  };
+  const answer = (action) => session.onData(JSON.stringify({
+    event: 'result',
+    result: { status: 'SUCCESS', structured_output: action },
+  }) + '\n');
+  const docs = 'https://example.com/docs';
+
+  const t1 = session.turn({
+    url: docs,
+    step: 1,
+    title: 'Docs',
+    snapshotText: 'Docs text',
+    history: [
+      { step: 1, action: 'click', status: 'success' },
+      { step: 2, action: 'scroll', status: 'success' },
+      { step: 3, action: 'scroll', status: 'success' },
+    ],
+  });
+  answer({ action: 'scroll', direction: 'down' });
+  await t1;
+  assert.strictEqual(session.seenStep, 3);
+  assert.ok(written[0].includes('You are a browser automation agent'), 'The first message of a session carries the preamble');
+
+  session.beginRun({ runId: 'run-2', goal: 'Second goal' });
+  assert.strictEqual(session.conversationId, 'conv-1');
+  const t2 = session.turn({
+    url: docs,
+    step: 1,
+    title: 'Docs',
+    snapshotText: 'Docs text',
+    history: [{ step: 1, action: 'click', status: 'success' }],
+  });
+  answer({ action: 'click', ref: 1 });
+  assert.strictEqual((await t2).action.action, 'click');
+  assert.strictEqual(session.runId, 'run-2');
+  assert.strictEqual(session.turns, 2);
+
+  assert.strictEqual(written.length, 2);
+  const prompt2 = written[1];
+  assert.ok(prompt2.includes('A new request starts in this conversation.'), 'The new run starts with a note that earlier turns still apply');
+  assert.ok(prompt2.includes('Goal: "Second goal"'), 'The new run sends its goal');
+  assert.ok(prompt2.indexOf('Goal: "Second goal"') < prompt2.indexOf('Current page. This observation replaces every earlier page snapshot.'), 'The goal comes before the observation');
+  assert.ok(!prompt2.includes('You are a browser automation agent'), 'A reused session does not repeat the preamble');
+  assert.ok(!prompt2.includes('Goal: "First goal"'), 'The earlier goal is not sent again');
+  assert.ok(prompt2.includes('Step 1: click -> success'), 'The new run shows its own history even at step numbers below the previous run');
+  assert.ok(prompt2.includes('Current page. This observation replaces every earlier page snapshot.'), 'The first observation of a new run is sent in full');
+
+  const t3 = session.turn({
+    url: docs,
+    step: 2,
+    title: 'Docs',
+    snapshotText: 'Docs text',
+    history: [
+      { step: 1, action: 'click', status: 'success' },
+      { step: 2, action: 'click', status: 'success' },
+    ],
+  });
+  answer({ action: 'done', message: 'finished' });
+  assert.strictEqual((await t3).action.action, 'done');
+  assert.strictEqual(written.length, 3);
+  assert.ok(!written[2].includes('Goal: "Second goal"'), 'The goal is sent once per run');
+
+  console.log('✓ Reused agy session receives the goal once per run and a full first observation.');
 }
 
 function scriptedAgySession(responses, { failWrites = [] } = {}) {
@@ -10754,9 +10939,11 @@ async function testAgentLoopLastResultLifecycle() {
       goal: 'read test',
       targetTabId: 1,
       bridgeClient: mockBridge,
+      conversationId: 'conv-read',
     });
     assert.strictEqual(result.success, true);
     assert.strictEqual(queries.length, 3);
+    assert.ok(queries.every((query) => query.conversationId === 'conv-read'), 'Every query of a run carries its conversation id');
     assert.strictEqual(queries[0].lastResults.length, 0);
     assert.strictEqual(queries[1].lastResults.length, 1);
     assert.strictEqual(queries[1].lastResults[0].action, 'read');
@@ -10923,6 +11110,7 @@ async function testQueryActionSendsOnlyBridgeFieldsAndRecentHistory() {
       effort: 'medium',
       scope: 'local-read',
       runId: 'run-payload',
+      conversationId: 'conv-payload',
       consoleText: '',
       networkText: '',
       downloadText: '',
@@ -10938,7 +11126,7 @@ async function testQueryActionSendsOnlyBridgeFieldsAndRecentHistory() {
     const request = socket.FakeWebSocket.latest.sent.find((message) => message.type === 'query_action');
     const fields = Object.keys(request).filter((key) => key !== 'type' && key !== 'id').sort();
     assert.deepStrictEqual(fields, [
-      'consoleText', 'controlNote', 'dialogMessage', 'dialogType', 'downloadText', 'effort', 'goal', 'history',
+      'consoleText', 'controlNote', 'conversationId', 'dialogMessage', 'dialogType', 'downloadText', 'effort', 'goal', 'history',
       'interactiveElements', 'lastResults', 'model', 'networkText', 'overflowNote', 'repeatNote', 'runId', 'scope',
       'siteTools', 'snapshotText', 'step', 'threadContext', 'title', 'url',
     ], 'The message carries only the fields the bridge reads');
@@ -11841,6 +12029,7 @@ async function runAll() {
   await testProcessTreeKillDoesNotBlockTheEventLoop();
   await testDoneReplyDoesNotWaitForSessionClose();
   await testRunEndClosesOnlyItsSession();
+  await testConversationSessionReuse();
   await testIdleAgySessionCloses();
   await testWarmStandbySessionLifecycle();
   await testDialogClosedClearsPending();
@@ -11857,6 +12046,7 @@ async function runAll() {
   await testSilentAgySessionIsNotRestarted();
   testShouldReanchorUnit();
   await testAgySessionReanchoredPromptContent();
+  await testAgySessionBeginRunPromptContent();
   await testValidationRetrySendsOnlyError();
   await testContinuingObservationSendsOnlyNewSteps();
   await testUnchangedPageSendsOneLineObservation();
