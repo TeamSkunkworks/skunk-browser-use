@@ -256,6 +256,7 @@ export function formatObservationLine(item) {
   const role = item?.role || item?.tag || 'element';
   const name = clipText(String(item?.ariaLabel || item?.placeholder || item?.text || item?.name || '').replace(/\s+/g, ' '), 80);
   const parts = [`${ref}${role} "${name}"`];
+  if (item?.context?.text) parts.push(`${item.context.kind} ${JSON.stringify(item.context.text)}`);
   const rawValue = item?.value;
   const isSensitive = item?.flags?.isPassword || item?.flags?.isPayment || item?.flags?.isIdentity || item?.type === 'password';
   const isToggle = item?.type === 'checkbox' || item?.type === 'radio';
@@ -281,6 +282,12 @@ export function formatObservationLines(items) {
     .filter((item) => item && typeof item === 'object')
     .sort((a, b) => Number(a.inViewport === false) - Number(b.inViewport === false));
   const lines = [];
+  const keyOf = (item) => JSON.stringify([
+    item.role || item.tag || 'element',
+    clipText(String(item.ariaLabel || item.placeholder || item.text || item.name || '').replace(/\s+/g, ' '), 80),
+  ]);
+  const counts = new Map();
+  for (const item of ordered) counts.set(keyOf(item), (counts.get(keyOf(item)) || 0) + 1);
   let current = '';
   for (const item of ordered) {
     const region = String(item.region || '');
@@ -288,7 +295,7 @@ export function formatObservationLines(items) {
       lines.push(region ? `[${region}]` : '[no region]');
       current = region;
     }
-    lines.push(formatObservationLine({ ...item, region: '' }));
+    lines.push(formatObservationLine({ ...item, region: '', context: counts.get(keyOf(item)) > 1 ? item.context : undefined }));
   }
   return lines.join('\n');
 }
@@ -507,6 +514,67 @@ export function getSnapshotScript() {
       };
     }
 
+    const contextValues = new WeakMap();
+
+    function removeContextText(text, value) {
+      const word = (char) => /[\p{L}\p{N}_]/u.test(char);
+      let result = '';
+      let cursor = 0;
+      let index;
+      while ((index = text.indexOf(value, cursor)) !== -1) {
+        const before = text[index - 1] || '';
+        const after = text[index + value.length] || '';
+        const embedded = (word(value[0]) && word(before)) || (word(value.at(-1)) && word(after));
+        result += text.slice(cursor, index) + (embedded ? value : '');
+        cursor = index + value.length;
+      }
+      return result + text.slice(cursor);
+    }
+
+    function contextOf(el) {
+      const group = el.closest('fieldset, [role="radiogroup"], [role="group"]');
+      const legend = group?.tagName === 'FIELDSET' ? Array.from(group.children).find((child) => child.tagName === 'LEGEND') : null;
+      const scope = labelScope(el);
+      const labelledBy = (group?.getAttribute('aria-labelledby') || '').trim().split(/\s+/).filter(Boolean)
+        .map((id) => scope.getElementById(id)).filter(Boolean)
+        .map((node) => node.innerText || node.textContent || '').join(' ');
+      const groupName = legend ? (legend.innerText || '') : (labelledBy || group?.getAttribute('aria-label') || '');
+      const row = el.closest('tr, li, [role="row"], [role="listitem"], article');
+      let rowText = row?.innerText || '';
+      if (row && typeof row.ownerDocument?.createTreeWalker === 'function') {
+        const walker = row.ownerDocument.createTreeWalker(row, 4);
+        const parts = [];
+        let node;
+        while ((node = walker.nextNode())) {
+          const parent = node.parentElement;
+          if (!parent || el.contains(node) || parent.closest('input, textarea, select, [contenteditable], [role="textbox"], [role="searchbox"], script, style')) continue;
+          if (typeof parent.checkVisibility === 'function' && !parent.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
+          parts.push(node.textContent);
+        }
+        rowText = parts.join(' ');
+      }
+      const source = groupName || rowText;
+      let text = String(source || '').replace(/\s+/g, ' ').trim();
+      if (!text) return undefined;
+      const container = groupName ? group : row;
+      if (!contextValues.has(container)) {
+        contextValues.set(container, Array.from(typeof container.querySelectorAll === 'function' ? container.querySelectorAll('input, textarea, select, [contenteditable], [role="textbox"], [role="searchbox"]') : [])
+          .filter((control) => isValueControl(control) && !['checkbox', 'radio', 'hidden'].includes(control.type))
+          .map((control) => {
+            const value = String(control.value || control.textContent || '').replace(/\s+/g, ' ').trim();
+            const flags = sensitiveValueFlags(control, accessibleName(control, control.getAttribute('aria-label')));
+            return { value, sensitive: flags.isPassword || flags.isPayment || flags.isIdentity };
+          })
+          .filter(({ value, sensitive }) => value && (sensitive || value.length >= 2))
+          .sort((a, b) => b.value.length - a.value.length));
+      }
+      for (const { value, sensitive } of contextValues.get(container)) {
+        text = sensitive ? text.split(value).join('') : removeContextText(text, value);
+      }
+      text = text.replace(/\s+/g, ' ').trim().slice(0, 30);
+      return text ? { kind: groupName ? 'group' : 'in', text } : undefined;
+    }
+
     function frameLabel(frame) {
       try {
         if (frame && frame.src) return String(frame.src);
@@ -668,6 +736,7 @@ export function getSnapshotScript() {
         state: item.state || '',
         value: item.value || '',
         found: candidate.found,
+        context: contextOf(candidate.el),
       });
     }
 
