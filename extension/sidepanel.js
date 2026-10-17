@@ -192,10 +192,14 @@ const scheduledRunner = createScheduledRunner({
 });
 let runActive = false;
 let preparedStandby = false;
+let lastStandbyPrepareAt = 0;
 
 function maybePrepareSession() {
-  if (preparedStandby || runActive || !bridgeClient?.isConnected) return;
+  if (runActive || !bridgeClient?.isConnected) return;
+  const now = performance.now();
+  if (preparedStandby && now - lastStandbyPrepareAt < 20000) return;
   preparedStandby = true;
+  lastStandbyPrepareAt = now;
   bridgeClient.prepareSession({
     model: selectedModel(),
     effort: selectedEffort(),
