@@ -8040,7 +8040,7 @@ async function testBridgeDevLogJsonlFile() {
         usage: { input_tokens: 15, output_tokens: 3, thinking_tokens: 8, cache_read_tokens: 0 },
       },
       {
-        result: { status: 'ERROR', error: 'quota limit' },
+        result: { status: 'ERROR', error: 'quota limit', usage: { input_tokens: 4, output_tokens: 1, thinking_tokens: 9, cache_read_tokens: 2 } },
       },
       {
         output: { action: 'type', ref: 6, text: 'hello' },
@@ -8049,6 +8049,9 @@ async function testBridgeDevLogJsonlFile() {
 
     const { session } = streamingAgySession(script, { runId });
     session.goal = firstPreambleGoal;
+    session.model = 'requested-model';
+    session.effort = 'high';
+    session.resolvedModelAndEffort = { model: 'resolved-model-medium', effort: 'medium' };
 
     await withDevLog('1', tempLogPath, async () => {
       await session.ask({
@@ -8056,7 +8059,7 @@ async function testBridgeDevLogJsonlFile() {
         url: 'https://example.com/',
         goal: firstPreambleGoal,
         snapshotText: 'BODY_WITH_UNICODE \ud55c\uae00 \u001b[31mred\u0007',
-      });
+      }, undefined, { sessionMs: () => 123 });
 
       await session.ask({
         step: 2,
@@ -8100,6 +8103,13 @@ async function testBridgeDevLogJsonlFile() {
     const action1 = events.find((e) => e.step === 1 && e.kind === 'action');
     assert.ok(action1, 'Step 1 has action');
     assert.deepStrictEqual(action1.data, { action: 'click', ref: 5, reason: 'proceed' });
+    assert.strictEqual(action1.model, 'resolved-model-medium');
+    assert.strictEqual(action1.effort, 'medium');
+    assert.strictEqual(action1.scope, session.scope);
+    assert.deepStrictEqual(action1.usage, { inputTokens: 15, outputTokens: 3, thinkingTokens: 8, cacheReadTokens: 0, totalTokens: 26 });
+    assert.strictEqual(action1.timings.sessionMs, 123);
+    assert.ok(action1.timings.modelMs >= 0);
+    assert.ok(!JSON.stringify(action1).includes('BODY_WITH_UNICODE'));
 
     const rejected2 = events.find((e) => e.step === 2 && e.attempt === 1 && e.kind === 'rejected');
     assert.ok(rejected2, 'Step 2 attempt 1 was rejected');
@@ -8109,6 +8119,7 @@ async function testBridgeDevLogJsonlFile() {
 
     const action2 = events.find((e) => e.step === 2 && e.attempt === 2 && e.kind === 'action');
     assert.ok(action2, 'Step 2 attempt 2 action chosen');
+    assert.deepStrictEqual(action2.usage, { inputTokens: 4, outputTokens: 1, thinkingTokens: 9, cacheReadTokens: 2, totalTokens: 14 });
 
     const { session: session2 } = streamingAgySession([{ output: { action: 'wait', text: 'Ready' } }], { runId: 'run-jsonl-2' });
     session2.goal = firstPreambleGoal;
@@ -11242,6 +11253,13 @@ function testRunHistorySearchAndFormatting() {
   assert.deepStrictEqual(rows.body, [['1', '1.2s', '–', '–', '–', '–', '–', '1.5k'], ['2', '–', '–', '–', '–', '–', '–', '–']]);
   assert.deepStrictEqual(rows.foot, ['합계', '1.2s', '–', '–', '–', '–', '–', '1.5k']);
   assert.deepStrictEqual(metricsTableRows(null).body, []);
+  const breakdown = metricsTableRows({
+    steps: [{ usage: { inputTokens: 1000, outputTokens: 20, thinkingTokens: 3489, cacheReadTokens: 500 } }, { usage: null }],
+    totals: { tokenReports: 1, inputTokens: 1000, outputTokens: 20, thinkingTokens: 3489, cacheReadTokens: 500 },
+  });
+  assert.deepStrictEqual(breakdown.tokenTitles, ['입력: 1000 · 출력: 20 · 사고: 3489 · 캐시 읽기: 500', '']);
+  assert.strictEqual(breakdown.totalTokenTitle, breakdown.tokenTitles[0]);
+  assert.strictEqual(metricsTableRows(null).totalTokenTitle, '');
 
   const fakeDocument = {
     createElement(tag) {
@@ -11275,6 +11293,9 @@ function testRunHistorySearchAndFormatting() {
   assert.ok(thead.children[0].children.every((cell) => cell.tagName === 'TH'));
   assert.deepStrictEqual(cellsOf(thead.children[0]), METRICS_COLUMNS);
   assert.strictEqual(tbody.children.length, 2);
+  assert.strictEqual(tbody.children[0].children[7].title, '입력: 0 · 출력: 0 · 사고: 0 · 캐시 읽기: 0');
+  assert.strictEqual(tbody.children[1].children[7].title, undefined);
+  assert.strictEqual(tfoot.children[0].children[7].title, tbody.children[0].children[7].title);
   assert.ok(tbody.children.every((row) => row.children.every((cell) => cell.tagName === 'TD')));
   assert.deepStrictEqual(cellsOf(tbody.children[0]), ['1', '1.2s', '–', '–', '–', '–', '–', '1.5k']);
   assert.deepStrictEqual(cellsOf(tfoot.children[0]), ['합계', '1.2s', '–', '–', '–', '–', '–', '1.5k']);

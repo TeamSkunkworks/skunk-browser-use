@@ -1,19 +1,20 @@
 import { METRICS_COLUMNS, metricsTableRows } from './agent/run-metrics.js';
 
-function metricsRow(cells, tag, doc) {
+function metricsRow(cells, tag, doc, tokenTitle = '') {
   const row = doc.createElement('tr');
   for (const text of cells) {
     const cell = doc.createElement(tag);
     cell.textContent = text;
     row.appendChild(cell);
   }
+  if (tokenTitle) row.children[cells.length - 1].title = tokenTitle;
   return row;
 }
 
 export function fillMetricsRows(tbody, tfoot, metrics, doc = document) {
   const rows = metricsTableRows(metrics);
-  tbody.replaceChildren(...rows.body.map((cells) => metricsRow(cells, 'td', doc)));
-  tfoot.replaceChildren(metricsRow(rows.foot, 'td', doc));
+  tbody.replaceChildren(...rows.body.map((cells, index) => metricsRow(cells, 'td', doc, rows.tokenTitles[index])));
+  tfoot.replaceChildren(metricsRow(rows.foot, 'td', doc, rows.totalTokenTitle));
 }
 
 export function buildMetricsTable(metrics, doc = document) {

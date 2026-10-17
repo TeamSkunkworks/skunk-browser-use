@@ -283,6 +283,7 @@ export class AgySession {
 
   args() {
     const { model, effort } = resolveModelAndEffort(cachedAvailableModels, this.model, this.effort);
+    this.resolvedModelAndEffort = { model, effort };
     const args = [
       '--input-format', 'stream-json',
       '--output-format', 'stream-json',
@@ -588,7 +589,7 @@ export class AgySession {
     }
   }
 
-  async ask(params, signal) {
+  async ask(params, signal, { sessionMs = () => 0 } = {}) {
     if (signal?.aborted) throw new Error('Operation aborted by user');
     let lastError = null;
     let usage = null;
@@ -602,19 +603,28 @@ export class AgySession {
         if (!lastError) turn = await this.turn(params, signal, meta);
         else if (this.observedProc && this.observedProc === this.proc) turn = await this.retry(lastError.message, signal, meta);
         else turn = await this.turn({ ...params, previousError: lastError.message }, signal, meta);
+        const totalUsage = addUsage(usage, turn.usage);
+        const timings = { sessionMs: sessionMs(), modelMs: modelMs + turn.modelMs };
+        const settings = this.resolvedModelAndEffort
+          || resolveModelAndEffort(cachedAvailableModels, this.model, this.effort);
         devLog(`agy action (step ${params?.step ?? '?'}, attempt ${attempt + 1})`, JSON.stringify(turn.action), {
           kind: 'action',
           step: params?.step,
           attempt: attempt + 1,
           runId: this.runId,
           data: turn.action,
+          model: settings.model || null,
+          effort: settings.effort,
+          scope: this.scope,
+          usage: totalUsage,
+          timings,
         });
         return {
           action: turn.action,
           attempt: attempt + 1,
           reasoning: turn.reasoning,
-          usage: addUsage(usage, turn.usage),
-          timings: { modelMs: modelMs + turn.modelMs },
+          usage: totalUsage,
+          timings,
         };
       } catch (err) {
         if (signal?.aborted) throw err;

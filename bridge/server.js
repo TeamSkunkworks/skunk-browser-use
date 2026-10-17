@@ -525,17 +525,14 @@ export async function askSession(ws, msg, signal) {
         sessionMs += Date.now() - sessionStartedAt;
       }
     }
+    const startupWaitMs = () => fromStandby
+      ? (started?.initAt ? Math.max(0, started.initAt - sessionStartedAt) : 0)
+      : (started?.initWaitMs || 0);
     try {
-      const result = await session.ask(msg, signal);
-      const startupWaitMs = fromStandby
-        ? (started?.initAt ? Math.max(0, started.initAt - sessionStartedAt) : 0)
-        : (started?.initWaitMs || 0);
-      return { ...result, timings: { ...result.timings, sessionMs: sessionMs + startupWaitMs } };
+      const result = await session.ask(msg, signal, { sessionMs: () => sessionMs + startupWaitMs() });
+      return { ...result, timings: { ...result.timings, sessionMs: sessionMs + startupWaitMs() } };
     } catch (err) {
-      const startupWaitMs = fromStandby
-        ? (started?.initAt ? Math.max(0, started.initAt - sessionStartedAt) : 0)
-        : (started?.initWaitMs || 0);
-      sessionMs += startupWaitMs;
+      sessionMs += startupWaitMs();
       const recoverable = /session ended/i.test(String(err?.message || ''));
       if (signal?.aborted || !recoverable) {
         await closeSession(ws);
