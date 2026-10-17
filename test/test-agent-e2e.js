@@ -905,6 +905,61 @@ async function runE2ETests() {
   assert.ok(observations[0] && !observations[0].screenshot, 'the text observation is delivered without a screenshot');
   assert.strictEqual(stepLogs.at(-1).screenshot, 'frame-jpeg');
 
+  const delayedObservations = [];
+  let releaseDelayedShot;
+  const delayedLoop = new AgentLoop({
+    cdpController: {
+      async capturePanelShot() {
+        return new Promise((resolve) => { releaseDelayedShot = resolve; });
+      },
+    },
+    onObservation: (view) => delayedObservations.push(view),
+  });
+  delayedLoop.vision = true;
+  delayedLoop.stepMetric = { captureWaitMs: 0 };
+  const delayedSnapshot = {};
+  const delayedShot = delayedLoop.startPanelShot(delayedSnapshot);
+  await delayedLoop.waitPanelShot(delayedShot);
+  assert.ok(delayedLoop.stepMetric.captureWaitMs >= 1400);
+  assert.ok(delayedLoop.stepMetric.captureWaitMs < 3000);
+  releaseDelayedShot('late-frame');
+  await delayedShot.promise;
+  assert.strictEqual(delayedSnapshot.screenshot, undefined);
+  assert.deepStrictEqual(delayedObservations, []);
+  await delayedLoop.waitPanelShot(delayedLoop.startPanelShot({}));
+  releaseDelayedShot('late-frame-2');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.strictEqual(delayedLoop.panelShotTimeouts, 2);
+  assert.strictEqual(await delayedLoop.startPanelShot({}).promise, '');
+
+  const hungCdp = new MockCdpController();
+  let hungCaptures = 0;
+  let releaseHungCapture;
+  hungCdp.capturePanelShot = () => {
+    hungCaptures += 1;
+    return new Promise((resolve) => { releaseHungCapture = resolve; });
+  };
+  const hungLogs = [];
+  const hungLoop = new AgentLoop({
+    cdpController: hungCdp,
+    onStepLog: (entry) => hungLogs.push(entry),
+  });
+  const hungResult = await hungLoop.start({
+    goal: '응답 없는 캡처에서도 실행 완료',
+    targetTabId: 124,
+    vision: true,
+    bridgeClient: new MockBridgeClient([
+      { action: 'scroll', direction: 'down', amount: 100 },
+      { action: 'done', message: 'ok' },
+    ]),
+  });
+  assert.strictEqual(hungResult.success, true);
+  assert.strictEqual(hungCaptures, 1);
+  assert.ok(hungLoop.stepMetrics[0].captureWaitMs >= 1400);
+  assert.ok(hungLoop.stepMetrics[1].captureWaitMs < 1000);
+  assert.ok(hungLogs.every((entry) => !entry.screenshot));
+  releaseHungCapture('discarded-frame');
+
   console.log('[Scenario 24] Vision off does not capture a screenshot');
   setupMockChrome([{ id: 125, url: 'https://store.example.com/items', title: 'Store' }]);
   const cdp24 = new MockCdpController();

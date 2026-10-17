@@ -1,5 +1,5 @@
 const USAGE_KEYS = ['inputTokens', 'outputTokens', 'thinkingTokens', 'cacheReadTokens', 'totalTokens'];
-const TIMING_KEYS = ['snapshotMs', 'queryMs', 'queueMs', 'sessionMs', 'modelMs', 'actionMs', 'settleMs'];
+const TIMING_KEYS = ['snapshotMs', 'captureWaitMs', 'queryMs', 'queueMs', 'sessionMs', 'modelMs', 'actionMs', 'settleMs'];
 
 function finiteOr(value, fallback = 0) {
   return Number.isFinite(value) ? value : fallback;
@@ -9,6 +9,7 @@ export function createStepMetric(step) {
   return {
     step,
     snapshotMs: 0,
+    captureWaitMs: 0,
     queryMs: 0,
     queueMs: 0,
     sessionMs: 0,
@@ -72,7 +73,7 @@ export function formatDuration(ms) {
   return seconds ? `${Math.floor(total / 60)}분 ${seconds}초` : `${Math.floor(total / 60)}분`;
 }
 
-export const METRICS_COLUMNS = ['단계', '스냅샷', '질의', '기동', '모델', '실행', '대기', '토큰'];
+export const METRICS_COLUMNS = ['단계', '스냅샷', '캡처 대기', '질의', '기동', '모델', '실행', '대기', '토큰'];
 
 function tokenBreakdown(usage) {
   if (!usage) return '';
@@ -88,6 +89,7 @@ export function metricsTableRows(metrics) {
     body: steps.map((metric) => [
       String(metric.step),
       formatSeconds(metric.snapshotMs),
+      formatSeconds(metric.captureWaitMs),
       formatSeconds(metric.queryMs),
       formatSeconds(metric.sessionMs),
       formatSeconds(metric.modelMs),
@@ -98,6 +100,7 @@ export function metricsTableRows(metrics) {
     foot: [
       '합계',
       formatSeconds(totals.snapshotMs),
+      formatSeconds(totals.captureWaitMs),
       formatSeconds(totals.queryMs),
       formatSeconds(totals.sessionMs),
       formatSeconds(totals.modelMs),
