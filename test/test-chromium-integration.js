@@ -3,7 +3,7 @@ import fs from 'fs';
 import http from 'http';
 import os from 'os';
 import path from 'path';
-import { fileURLToPath } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
 import { chromium } from 'playwright';
 import { CdpController } from '../extension/agent/cdp-controller.js';
 import { formatObservationLines } from '../extension/agent/dom-snapshot.js';
@@ -383,7 +383,7 @@ async function expectKnownBug(issue, name, scenario, expectedPattern) {
   console.log(`- ${name} (알려진 버그 #${issue}: ${message.replace(/\s+/g, ' ').slice(0, 200)})`);
 }
 
-async function assertRestrictedDebugger(httpUrl) {
+async function assertDebuggerAccess(httpUrl) {
   const extensionPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../extension');
   const userDataDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agy-debugger-'));
   const extensionArg = extensionPath.replaceAll('\\', '/');
@@ -426,6 +426,38 @@ async function assertRestrictedDebugger(httpUrl) {
     };
     const open = await worker.evaluate(probe, httpUrl);
     assert.equal(open.ok, true, `일반 페이지에 디버거가 붙지 않습니다: ${open.message} (${open.url})`);
+    const localPath = path.join(userDataDir, 'local page.html');
+    await fs.promises.writeFile(localPath, '<html><body><h1>Local HTML fixture</h1><button onclick="document.body.dataset.clicked=1">Local button</button></body></html>');
+    const localUrl = pathToFileURL(localPath).href;
+    const extensionPage = await context.newPage();
+    await extensionPage.goto(new URL('sidepanel.html', worker.url()).href);
+    const localResult = await extensionPage.evaluate(async (url) => {
+      const { AgentLoop } = await import('./agent/agent-loop.js');
+      const { CdpController } = await import('./agent/cdp-controller.js');
+      const ctl = new CdpController();
+      const loop = new AgentLoop({ cdpController: ctl });
+      const initial = await chrome.tabs.create({ url: 'about:blank' });
+      loop.targetTabId = initial.id;
+      try {
+        const navigate = await loop.executeAction({ action: 'navigate', url }, null);
+        const opened = await loop.executeAction({ action: 'new_tab', url }, null);
+        await ctl.beginSession(loop.targetTabId);
+        const snapshot = await ctl.takeSnapshot(loop.targetTabId);
+        const button = snapshot.interactiveElements.find((item) => item.text === 'Local button');
+        const clicked = await ctl.click(loop.targetTabId, { ref: button.ref });
+        const value = await ctl.evaluate({ tabId: loop.targetTabId }, 'document.body.dataset.clicked');
+        return { navigate, opened, text: snapshot.visibleText, clicked, value };
+      } finally {
+        await ctl.endSession();
+        await chrome.tabs.remove([initial.id, loop.targetTabId]);
+      }
+    }, localUrl);
+    assert.equal(localResult.navigate.ok, true);
+    assert.equal(localResult.opened.ok, true);
+    assert.ok(localResult.text.includes('Local HTML fixture'));
+    assert.equal(localResult.clicked.ok, true);
+    assert.equal(localResult.value, '1');
+    console.log('  file://: navigate, new_tab, snapshot, click verified');
     for (const url of ['chrome://version', 'chrome://settings']) {
       const blocked = await worker.evaluate(probe, url);
       console.log(`  ${url} -> ${blocked.url}: ${blocked.message}`);
@@ -1182,8 +1214,8 @@ try {
     }),
   );
 
-  await run('제한 페이지: chrome:// 에는 디버거가 붙지 않고 조작 불가 사유로 분류된다', () =>
-    assertRestrictedDebugger(`${base}/quiet`),
+  await run('URL 접근: file:// 로컬 HTML을 읽고 조작하며 chrome:// 디버거 제한을 분류한다', () =>
+    assertDebuggerAccess(`${base}/quiet`),
   );
 
   await run('find: span·td·h5 안의 텍스트도 찾는다', () =>

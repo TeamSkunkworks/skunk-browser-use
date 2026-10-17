@@ -133,7 +133,15 @@ function isTypingAction(action) {
   return actionType === 'form_input' || (actionType === 'type' && !action.press_enter);
 }
 
-const ALLOWED_SCHEMES = new Set(['http:', 'https:', 'chrome:', 'about:']);
+const ALLOWED_SCHEMES = new Set(['http:', 'https:', 'chrome:', 'about:', 'file:']);
+
+function invalidUrlReason(rawUrl) {
+  const match = typeof rawUrl === 'string' && rawUrl.trim().match(/^([a-zA-Z][a-zA-Z0-9+.-]*):(.*)$/);
+  const scheme = match && match[1].toLowerCase() + ':';
+  return scheme && !/^\d+(?:[\/?#]|$)/.test(match[2]) && !ALLOWED_SCHEMES.has(scheme)
+    ? `url scheme ${scheme} is not allowed`
+    : 'bad_url';
+}
 
 function isLoopback(host) {
   const h = host.toLowerCase().replace(/^\[|\]$/g, '');
@@ -1196,7 +1204,7 @@ export class AgentLoop {
       case 'new_tab': {
         const dest = normalizeUrl(action.url);
         if (!dest) {
-          return { ok: false, reason: 'bad_url' };
+          return { ok: false, reason: invalidUrlReason(action.url) };
         }
         if (typeof chrome === 'undefined' || !chrome.tabs?.create) {
           return { ok: false, reason: 'tabs_unavailable' };
@@ -1229,7 +1237,7 @@ export class AgentLoop {
       case 'navigate': {
         const dest = normalizeUrl(action.url);
         if (!dest) {
-          return { ok: false, reason: 'bad_url' };
+          return { ok: false, reason: invalidUrlReason(action.url) };
         }
         if (typeof chrome === 'undefined' || !chrome.tabs?.update) {
           return { ok: false, reason: 'tabs_unavailable' };
