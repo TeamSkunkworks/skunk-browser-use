@@ -227,6 +227,20 @@ export const sessions = new Map();
 export const STANDBY_IDLE_LIMIT_MS = 60000;
 export const standbySessions = new Map();
 const standbyTimers = new Map();
+const standbyMetrics = { claimed: 0, unused: 0 };
+
+function recordStandbyOutcome(outcome) {
+  standbyMetrics[outcome] += 1;
+  const total = standbyMetrics.claimed + standbyMetrics.unused;
+  console.log(`[Bridge] Standby: claimed=${standbyMetrics.claimed} (${(100 * standbyMetrics.claimed / total).toFixed(1)}%), unused=${standbyMetrics.unused} (${(100 * standbyMetrics.unused / total).toFixed(1)}%), pending=${standbySessions.size}`);
+}
+
+function refreshStandbyTimer(ws) {
+  clearStandbyTimer(ws);
+  standbyTimers.set(ws, setTimeout(() => {
+    closeStandbySession(ws).catch(() => {});
+  }, STANDBY_IDLE_LIMIT_MS));
+}
 
 function clearStandbyTimer(ws) {
   const timer = standbyTimers.get(ws);
@@ -240,6 +254,7 @@ export async function closeStandbySession(ws) {
   const standby = standbySessions.get(ws);
   if (!standby) return;
   standbySessions.delete(ws);
+  recordStandbyOutcome('unused');
   try {
     await standby.close();
   } catch (err) {
@@ -267,11 +282,12 @@ export function armStandbySession(ws, options) {
       if (options?.goal) existing.goal = options.goal;
       if (options?.threadContext) existing.threadContext = options.threadContext;
       if (options?.reanchored) existing.reanchored = true;
+      refreshStandbyTimer(ws);
       return existing;
     }
   }
 
-  closeAllStandbySessions().catch(() => {});
+  closeStandbySession(ws).catch(() => {});
 
   const standby = createSession({
     model: options?.model,
@@ -286,14 +302,11 @@ export function armStandbySession(ws, options) {
   });
 
   standbySessions.set(ws, standby);
-  const timer = setTimeout(() => {
-    closeStandbySession(ws).catch(() => {});
-  }, STANDBY_IDLE_LIMIT_MS);
-  standbyTimers.set(ws, timer);
+  refreshStandbyTimer(ws);
 
   standby.start().catch((err) => {
     console.warn('[Bridge] Standby session startup failed:', err.message);
-    closeStandbySession(ws).catch(() => {});
+    if (standbySessions.get(ws) === standby) closeStandbySession(ws).catch(() => {});
   });
   return standby;
 }
@@ -318,6 +331,7 @@ export function claimStandbySession(ws, msg, opts) {
   const matchesViewer = Boolean(standby.viewsImages) === wantsViewer;
 
   if (!matchesScope || !matchesModel || !matchesEffort || !matchesRun || !isAlive || !matchesViewer) {
+    recordStandbyOutcome('unused');
     standby.close().catch(() => {});
     return null;
   }
@@ -333,6 +347,7 @@ export function claimStandbySession(ws, msg, opts) {
   if (msg?.threadContext) standby.threadContext = msg.threadContext;
   if (opts?.reanchored) standby.reanchored = true;
 
+  recordStandbyOutcome('claimed');
   return standby;
 }
 
