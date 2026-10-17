@@ -51,3 +51,24 @@ test('infers turn limit and calculates nearest-rank p90', async () => {
   assert.equal((await summarize(lines)).causes['turn-limit (inferred)'], 1);
   assert.deepEqual(statistics([0, 10, 20, 30, null, -1]), { n: 4, median: 15, p90: 30, mean: 15 });
 });
+
+test('reports the inclusive 20 second median gap and filtered measurement period', async () => {
+  for (const [delay, expected] of [[21, '이상'], [20, '미만']]) {
+    const result = await summarize([
+      event(2, 'stdin.preamble', 0), event(2, 'stdin.observation', 0), action(2, delay),
+      event(3, 'stdin.observation', 30), action(3, 31), action(4, 59, 'done'),
+    ]);
+    assert.equal(result.medianGapMs, (delay - 1) * 1000);
+    assert.deepEqual(result.period, { start: new Date(Date.UTC(2026, 9, 18, 0, 0, delay)).toISOString(), end: '2026-10-18T00:00:31.000Z' });
+    assert.ok(formatSummary(result).includes('20초 기준 ' + expected));
+  }
+});
+
+test('reports insufficient comparison samples and empty periods', async () => {
+  const result = await summarize([event(1, 'stdin.observation', 0), action(1, 1)]);
+  assert.equal(result.medianGapMs, null);
+  assert.ok(formatSummary(result).includes('표본 부족'));
+  const empty = await summarize([]);
+  assert.equal(empty.period, null);
+  assert.ok(formatSummary(empty).includes('UTC): N/A'));
+});
