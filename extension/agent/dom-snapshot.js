@@ -271,6 +271,7 @@ export function formatObservationLine(item) {
   if (!item?.ref && item?.rect && Number.isFinite(item.rect.x)) {
     parts.push(`bounds=${item.rect.x},${item.rect.y},${item.rect.width},${item.rect.height}`);
   }
+  if (Number.isInteger(item?.maxLength) && item.maxLength >= 0) parts.push(`maxlength=${item.maxLength}`);
   if (item?.options?.length) parts.push(`options=${item.options.slice(0, 8).join('|')}`);
   if (item?.optionCount > (item?.options?.length || 0)) parts.push(`(+${item.optionCount - (item.options?.length || 0)} more)`);
   if (item?.found) parts.push('(found)');
@@ -490,6 +491,7 @@ export function getSnapshotScript() {
         role,
         text,
         placeholder,
+        maxLength: (tag === 'input' || tag === 'textarea') && el.maxLength >= 0 ? el.maxLength : undefined,
         ariaLabel,
         href,
         name,
@@ -728,6 +730,7 @@ export function getSnapshotScript() {
         ref,
         tag: item.tag,
         type: item.type,
+        maxLength: item.maxLength,
         role: item.role,
         text: item.text,
         placeholder: item.placeholder,

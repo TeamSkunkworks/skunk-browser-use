@@ -110,6 +110,7 @@ document.getElementById('b').onclick=()=>setTimeout(()=>{const p=document.create
 <input id="nick" aria-label="닉네임">
 <button type="submit">Sign in</button>
 </body></html>`,
+  '/maxlength': `<html><body><input id="limited" maxlength="5"><textarea id="area" maxlength="8"></textarea><input id="zero" maxlength="0"><input id="free"><input id="invalid" maxlength="-1"></body></html>`,
   '/rich-editor': `<html><body><div id="ce" contenteditable="true" aria-label="댓글 작성"></div></body></html>`,
   '/locked-editor': `<html><body><div id="ce" contenteditable="true" aria-label="게시글 작성"><b>원본</b> 문장</div><script>document.getElementById('ce').addEventListener('beforeinput', (e) => e.preventDefault());</script></body></html>`,
   '/shadow': `<html><body><div id="host"></div><script>
@@ -696,6 +697,33 @@ try {
         assert.ok(rows.includes(`button "No" in "Notice #${id} x 1"`), rows);
         assert.ok(rows.includes(`button "x" in "Notice #${id} No 1"`), rows);
         assert.ok(rows.includes(`button "1" in "Notice #${id} No x"`), rows);
+      }
+    }),
+  );
+
+  await run('type과 form_input은 maxlength를 지키고 잘린 실제 값을 보고한다', () =>
+    withController('/maxlength', async ({ page, ctl }) => {
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.match(formatObservationLines(snapshot.interactiveElements), /maxlength=5/);
+      const refs = await readRefs(page);
+      for (const method of ['type', 'formInput']) {
+        for (const [id, text, expected, limit] of [
+          ['limited', '1234567890', '12345', 5],
+          ['area', 'abcdefghijkl', 'abcdefgh', 8],
+          ['zero', 'abc', '', 0],
+          ['limited', 'abcde', 'abcde', null],
+          ['limited', 'abc', 'abc', null],
+          ['limited', '', '', null],
+          ['free', 'unlimited text', 'unlimited text', null],
+          ['invalid', 'unlimited text', 'unlimited text', null],
+          ['limited', '가😀나다라', '가😀나다', 5],
+        ]) {
+          const result = await ctl[method](TAB_ID, { ref: refs[id], text });
+          assert.equal(result.ok, true, JSON.stringify(result));
+          assert.equal(await page.$eval('#' + id, (el) => el.value), expected);
+          if (limit !== null) assert.equal(result.detail, `truncated by maxlength ${limit}: ${JSON.stringify(expected)}`);
+          else assert.ok(!result.detail?.includes('truncated'));
+        }
       }
     }),
   );

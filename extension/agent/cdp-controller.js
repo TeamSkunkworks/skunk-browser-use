@@ -297,6 +297,7 @@ function setTextValueSource() {
   return `
     function setElementTextValue(el, text) {
       if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+        if (el.maxLength >= 0) text = text.slice(0, el.maxLength);
         const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
         const desc = Object.getOwnPropertyDescriptor(proto, 'value');
         if (desc && desc.set) desc.set.call(el, text);
@@ -384,7 +385,9 @@ export function buildFormInputScript(ref, text, option, checked) {
     if (!setElementTextValue(el, text)) {
       return { ok: false, reason: 'not_editable' };
     }
-    return { ok: true, value: 'value' in el ? String(el.value).slice(0, 40) : '' };
+    const value = 'value' in el ? String(el.value) : '';
+    const truncated = el.maxLength >= 0 && text.length > el.maxLength;
+    return { ok: true, value: value.slice(0, 40), ...(truncated ? { detail: 'truncated by maxlength ' + el.maxLength + ': ' + JSON.stringify(value) } : {}) };
   })()`;
 }
 
@@ -900,7 +903,9 @@ export function buildTypedTextCheckScript(ref, text) {
       return { ok: true, applied: squash(el.innerText).includes(squash(text)), editable: true };
     }
     const value = 'value' in el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') ? el.value : el.textContent;
-    return { ok: true, applied: String(value || '').includes(text), editable: false };
+    const truncated = el.maxLength >= 0 && text.length > el.maxLength;
+    return { ok: true, applied: truncated || String(value || '').includes(text), editable: false,
+      ...(truncated ? { detail: 'truncated by maxlength ' + el.maxLength + ': ' + JSON.stringify(value || '') } : {}) };
   })()`;
 }
 
@@ -2027,7 +2032,7 @@ export class CdpController {
       if (!ref) return { ok: false, reason: 'missing_ref' };
       const scoped = await this.scopeFor(target, { sessionId, frameId });
       const result = await this.evaluate(scoped.target, buildFormInputScript(ref, text, option, checked), { userGesture: true, contextId: scoped.contextId });
-      if (result?.ok) return { ok: true, detail: result.value != null ? `value=${result.value}` : `checked=${result.checked}` };
+      if (result?.ok) return { ok: true, detail: result.detail ?? (result.value != null ? `value=${result.value}` : `checked=${result.checked}`) };
       return { ok: false, reason: result?.reason || 'not_editable', ...(result?.detail ? { detail: result.detail } : {}) };
     });
   }
@@ -2188,6 +2193,7 @@ export class CdpController {
       const focused = await this.evaluate(scoped.target, buildFocusAndSelectScript(ref), { userGesture: true, contextId: scoped.contextId });
       if (focused && focused.ok === false) return focused;
 
+      let detail;
       if (text === '') {
         const cleared = await this.evaluate(scoped.target, buildCommitValueScript(ref, ''), { userGesture: true, contextId: scoped.contextId });
         if (!cleared?.ok || cleared.value !== '') return { ok: false, reason: cleared?.reason || 'not_cleared' };
@@ -2201,6 +2207,7 @@ export class CdpController {
       } else if (text) {
         await this.sendCommand(scoped.target, 'Input.insertText', { text });
         const check = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildTypedTextCheckScript(ref, text), { contextId: scoped.contextId }), null);
+        detail = check?.detail;
         if (!check?.applied) {
           if (check?.editable) return { ok: false, reason: 'not_applied' };
           await this.evaluate(scoped.target, buildCommitValueScript(ref, text), { userGesture: true, contextId: scoped.contextId });
@@ -2210,7 +2217,7 @@ export class CdpController {
       if (press_enter) {
         await dispatchKeyPress((params) => this.sendCommand(scoped.target, 'Input.dispatchKeyEvent', params), 'Enter');
       }
-      return { ok: true };
+      return { ok: true, ...(detail ? { detail } : {}) };
     });
   }
 
