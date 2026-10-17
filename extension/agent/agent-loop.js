@@ -232,7 +232,7 @@ export class AgentLoop {
     this.agentGroupId = null;
     this.targetTabId = null;
     this.actionStartedAt = 0;
-    this.followedTabIds = new Set();
+    this.knownTabIds = new Set();
     this.threadContext = [];
     this.repeatState = null;
     this.observeFailures = { key: '', count: 0 };
@@ -417,7 +417,7 @@ export class AgentLoop {
     this.history = Array.isArray(resume?.history) ? [...resume.history] : [];
     this.stepMetrics = [];
     this.stepMetric = null;
-    this.followedTabIds = new Set();
+    this.knownTabIds = new Set();
     this.repeatState = null;
     this.observeFailures = { key: '', count: 0 };
     this.observeFailureReason = '';
@@ -973,12 +973,10 @@ export class AgentLoop {
   }
 
   async rememberOpenTabs() {
-    this.followedTabIds = new Set();
+    this.knownTabIds = new Set();
     if (typeof chrome === 'undefined' || !chrome.tabs?.query) return;
     const tabs = await ignoreErrorAsync(() => chrome.tabs.query({ currentWindow: true }), []);
-    for (const tab of tabs) {
-      if (tab.openerTabId === this.targetTabId) this.followedTabIds.add(tab.id);
-    }
+    for (const tab of tabs) this.knownTabIds.add(tab.id);
   }
 
   async maybeFollowOpenedTab(snapshotBefore) {
@@ -989,10 +987,10 @@ export class AgentLoop {
     } catch (_) {
       return;
     }
-    const spawned = tabs.filter((tab) => tab.openerTabId === this.targetTabId && !this.followedTabIds.has(tab.id));
+    const spawned = tabs.filter((tab) => tab.openerTabId === this.targetTabId && !this.knownTabIds.has(tab.id));
+    for (const item of tabs) this.knownTabIds.add(item.id);
     if (spawned.length === 0) return;
     let tab = spawned[spawned.length - 1];
-    this.followedTabIds.add(tab.id);
     if (!tab.url || tab.url === 'about:blank') {
       await new Promise((resolve) => setTimeout(resolve, 400));
       try {
