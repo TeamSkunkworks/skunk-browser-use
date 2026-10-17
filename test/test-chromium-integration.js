@@ -19,6 +19,20 @@ const SECRET_PASSWORD = 'Hunter2-Secret!';
 const CARD_NUMBER = '4111111111111111';
 
 const PAGES = {
+  '/content-names': `<html><body>
+<a id="logo" href="/home"><img alt="Acme home"></a>
+<button id="search"><img alt="Search"></button>
+<button id="close"><svg><title>Close dialog</title></svg></button>
+<button id="settings"><svg role="img" aria-label="Settings gear"></svg></button>
+<a id="vote" href="#"><div title="upvote" style="width:20px;height:20px"></div></a>
+<a id="image" href="/in"><input type="image" alt="Go"></a>
+<button id="explicit" aria-label="Explicit"><img alt="Ignored"></button>
+<button id="text">Visible text<img alt="Ignored"></button>
+<button id="multiple"><span aria-label=" First  icon "><img alt="Duplicate"></span><img alt="Second icon"></button>
+<button id="long"><img alt="${'x'.repeat(100)}"></button>
+<button id="empty"><span></span></button>
+<input id="sensitive">
+</body></html>`,
   '/click': `<html><body><button id="b" onclick="document.body.dataset.clicked='1'">확인</button></body></html>`,
   '/html5-drag': `<html><body style="margin:0">
 <div id="card" draggable="true" style="position:absolute;left:20px;top:20px;width:120px;height:60px;background:#eee">카드</div>
@@ -587,6 +601,34 @@ try {
         assert.equal(after[id], before[id], `ref 변경: ${id}`);
       }
     }),
+  );
+
+  await run('이미지와 아이콘 자손에서 빈 이름을 채우고 기존 이름과 민감값 마스킹을 유지한다', () =>
+    withController('/content-names', async ({ page, ctl }) => {
+      await page.evaluate(() => {
+        const input = document.getElementById('sensitive');
+        const icon = document.createElement('img');
+        icon.alt = 'Card number';
+        input.appendChild(icon);
+        input.value = '4111111111111111';
+      });
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refs = await readRefs(page);
+      const rows = formatObservationLines(snapshot.interactiveElements).split('\n');
+      const expected = {
+        logo: 'link "Acme home"', search: 'button "Search"', close: 'button "Close dialog"',
+        settings: 'button "Settings gear"', vote: 'link "upvote"', image: 'link "Go"',
+        explicit: 'button "Explicit"', text: 'button "Visible text"',
+        multiple: 'button "First icon Second icon"', long: `button "${'x'.repeat(80)}"`, empty: 'button ""',
+      };
+      for (const [id, line] of Object.entries(expected)) {
+        assert.ok(refs[id], `ref 없음: ${id}`);
+        assert.ok(rows.some((row) => row.startsWith(`[${refs[id]}] ${line}`)), `${id}: ${rows.join('\n')}`);
+      }
+      assert.ok(rows.some((row) => row.includes('button "Go"')));
+      assert.ok(rows.some((row) => row.includes('textbox "Card number" value="(filled, 16 chars)"')));
+      assert.ok(!JSON.stringify(snapshot).includes('4111111111111111'));
+    })
   );
 
   await run('라벨·aria-label·aria-labelledby로만 식별되는 민감 입력칸은 관찰과 read에서 마스킹되고 이름 자리에도 값이 남지 않는다', () =>

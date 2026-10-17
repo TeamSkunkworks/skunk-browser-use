@@ -169,7 +169,22 @@ function accessibleName(el, ariaLabel) {
   if (placeholder) return placeholder.slice(0, 80);
   const title = asText(el.getAttribute('title') || el.title || '').replace(/\s+/g, ' ').trim();
   if (title) return title.slice(0, 80);
-  return '';
+  if (asText(el.textContent || '').trim()) return '';
+  const parts = [];
+  function visit(node) {
+    if (node.nodeType !== 1 || node.getAttribute('aria-hidden') === 'true' || node.hasAttribute('hidden')) return;
+    const tag = String(node.tagName || '').toLowerCase();
+    let name = node.getAttribute('aria-label') || node.getAttribute('alt') || node.getAttribute('title') || '';
+    if (!name && tag === 'svg') name = node.querySelector('title')?.textContent || '';
+    name = String(name).replace(/\s+/g, ' ').trim();
+    if (name) {
+      parts.push(name);
+      return;
+    }
+    for (const child of node.children || []) visit(child);
+  }
+  for (const child of el.children || []) visit(child);
+  return parts.join(' ').replace(/\s+/g, ' ').trim().slice(0, 80);
 }
 
 export function sensitiveFieldFlags({ type = '', autocomplete = '', name = '', id = '', placeholder = '', label = '' } = {}) {
