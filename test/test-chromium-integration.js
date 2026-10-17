@@ -627,6 +627,28 @@ try {
     }),
   );
 
+  await run('표의 행과 빈 셀 위치가 관찰과 read에 보존된다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`<main><table>
+        <tr><th>상품</th><th>가격</th><th>재고</th><th>배송</th></tr>
+        <tr><td>사과</td><td>1,000원</td><td></td><td>무료</td></tr>
+        <tr><td></td><td>2,500원</td><td>0</td><td></td></tr>
+        <tr style="display:none"><td>숨긴 행</td></tr>
+      </table><div role="row" style="display:flex">
+        <div role="rowheader">배</div><div role="gridcell"></div>
+        <div role="cell"><p>배송</p><p>유료</p></div>
+        <div role="cell" style="display:none">숨긴 셀</div>
+      </div></main>`);
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const read = await ctl.readText(TAB_ID, {});
+      assert.equal(read.ok, true);
+      const expected = '상품 | 가격 | 재고 | 배송\n사과 | 1,000원 | | 무료\n| 2,500원 | 0 |\n배 | | 배송 유료';
+      assert.equal(snapshot.visibleText, expected);
+      assert.ok(read.detail.includes(expected), read.detail);
+      assert.ok(!read.detail.includes('숨긴'), read.detail);
+    }),
+  );
+
   await run(`waitForSettle: 정적 페이지는 ${SETTLE_BUDGET_MS}ms 안에 안정화된다`, () =>
     withController('/quiet', async ({ ctl }) => {
       const started = Date.now();

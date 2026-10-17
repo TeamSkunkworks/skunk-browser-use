@@ -3789,6 +3789,36 @@ async function testPageReading() {
   ], 'alerts and dialogs come first, then main, then the rest of the body without repeats');
   assert.ok(!composed.includes('숨겨진 알림 문구'), 'a live region that is not rendered is skipped');
 
+  const tableElement = (tagName, display, childNodes = [], role = null) => ({
+    nodeType: 1, tagName, childNodes, display,
+    getAttribute: (name) => name === 'role' ? role : null,
+    matches: () => false,
+  });
+  const cellText = (textContent) => ({ nodeType: 3, textContent });
+  const cell = (text) => tableElement('TD', 'table-cell', [cellText(text)]);
+  const row = (...cells) => tableElement('TR', 'table-row', cells);
+  const tableDoc = {
+    body: tableElement('BODY', 'block', [
+      tableElement('TABLE', 'table', [
+        row(...['상품', '가격', '재고', '배송'].map((text) => tableElement('TH', 'table-cell', [cellText(text)]))),
+        row(cell('사과'), cell('1,000원'), cell('12'), cell('무료')),
+        row(cell('배'), cell('2,500원'), cell(''), cell('유료')),
+        row(cell(''), cell(''), cell(''), cell('')),
+        row(cell('포도'), cell('8,900원'), cell('3'), cell('')),
+      ]),
+      tableElement('DIV', 'flex', [
+        tableElement('DIV', 'block', [cellText('행 제목')], 'rowheader'),
+        tableElement('DIV', 'block', [], 'gridcell'),
+        tableElement('DIV', 'block', [tableElement('P', 'block', [cellText('여러 줄')]), cellText('내용')], 'cell'),
+      ], 'row'),
+    ]),
+    defaultView: { getComputedStyle: (node) => ({ display: node.display, visibility: 'visible' }) },
+  };
+  const expectedTableText = '상품 | 가격 | 재고 | 배송\n사과 | 1,000원 | 12 | 무료\n배 | 2,500원 | | 유료\n| | |\n포도 | 8,900원 | 3 |\n행 제목 | | 여러 줄 내용';
+  assert.strictEqual(composePageText(tableDoc), expectedTableText);
+  const tableRead = new Function('document', `return ${buildReadTextScript('')}`)(tableDoc);
+  assert.strictEqual(tableRead.text, expectedTableText);
+
   const readOutsideMain = new Function('document', `return ${buildReadTextScript('')}`)(outsideMainDoc([outsideMain.alert]));
   assert.strictEqual(readOutsideMain.ok, true);
   assert.ok(readOutsideMain.text.includes('남은 시도 2회') && readOutsideMain.text.includes('고객센터 1588-0000'), 'read with no ref covers text outside main');

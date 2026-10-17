@@ -77,6 +77,19 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
       if (node.nodeType !== 1 || /^(SELECT|DATALIST|OPTION|SCRIPT|STYLE|NOSCRIPT)$/.test(node.tagName)) return;
       const style = doc.defaultView.getComputedStyle(node);
       if (style.display === 'none' || style.contentVisibility === 'hidden') return;
+      if (style.display === 'table-row' || node.getAttribute?.('role') === 'row') {
+        const cells = Array.from(childrenOf(node)).filter((child) => {
+          if (child.nodeType !== 1) return false;
+          const cellStyle = doc.defaultView.getComputedStyle(child);
+          if (cellStyle.display === 'none' || cellStyle.contentVisibility === 'hidden') return false;
+          return cellStyle.display === 'table-cell' || /^(TD|TH)$/.test(child.tagName)
+            || ['cell', 'gridcell', 'columnheader', 'rowheader'].includes(child.getAttribute?.('role'));
+        });
+        if (cells.length) {
+          chunks.push('\n', cells.map((cell) => linesOf(cell).join(' ')).join(' | '), '\n');
+          return;
+        }
+      }
       const block = !['inline', 'contents', 'inline-block'].includes(style.display);
       if (block || node.tagName === 'BR') chunks.push('\n');
       for (const child of childrenOf(node)) {
