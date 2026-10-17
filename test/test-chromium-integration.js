@@ -454,12 +454,14 @@ try {
     }),
   );
 
-  await run('find: 링크 텍스트를 스냅샷 뒤 ref로 찾는다', () =>
+  await run('find: 링크 텍스트를 찾으면 다음 관찰에 (found)로 올라온다', () =>
     withController('/find', async ({ ctl }) => {
       await ctl.takeSnapshot(TAB_ID, { vision: false });
       const result = await ctl.find(TAB_ID, { query: '상품' });
       assert.equal(result.ok, true);
-      assert.ok(result.ref);
+      assert.equal(result.detail, 'found "상품 0" - listed in the next observation, tagged (found)');
+      const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.deepEqual(after.interactiveElements.filter((el) => el.found).map((el) => el.text), ['상품 0']);
     }),
   );
 
@@ -959,8 +961,9 @@ try {
 
       const found = await ctl.find(TAB_ID, { query: '카드 번호' });
       assert.equal(found.ok, true, 'find가 iframe 안의 입력칸을 찾지 못함');
-      const field = snapshot.interactiveElements.find((el) => el.ariaLabel === '카드 번호');
-      assert.equal(String(found.ref), String(field.ref), 'find 결과 ref가 iframe 입력칸과 다름');
+      const after = await ctl.takeSnapshot(TAB_ID);
+      const tagged = after.interactiveElements.filter((el) => el.found);
+      assert.deepEqual(tagged.map((el) => el.ariaLabel), ['카드 번호'], 'find가 찾은 iframe 입력칸이 다음 관찰에 (found)로 올라오지 않음');
     }),
   );
 
@@ -980,8 +983,9 @@ try {
 
       const found = await ctl.find(TAB_ID, { query: '카드 번호' });
       assert.equal(found.ok, true, 'find가 교차 출처 iframe 안의 입력칸을 찾지 못함');
-      const field = snapshot.interactiveElements.find((el) => el.ariaLabel === '카드 번호');
-      assert.equal(String(found.ref), String(field.ref), 'find 결과 ref가 iframe 입력칸과 다름');
+      const after = await ctl.takeSnapshot(TAB_ID);
+      const tagged = after.interactiveElements.filter((el) => el.found);
+      assert.deepEqual(tagged.map((el) => el.ariaLabel), ['카드 번호'], 'find가 찾은 교차 출처 iframe 입력칸이 다음 관찰에 (found)로 올라오지 않음');
     }),
   );
 
@@ -1005,12 +1009,59 @@ try {
       for (const [query, text] of [['가격', '가격 0원'], ['배송 상태', '배송 상태'], ['공지 제목', '공지 제목']]) {
         const result = await ctl.find(TAB_ID, { query });
         assert.equal(result.ok, true, `find 실패: ${query}`);
-        assert.match(result.detail, new RegExp(`^found (?:ref \\d+ )?"${text}"$`), `find가 텍스트 요소를 반환하지 않음: ${query}`);
+        assert.equal(result.detail, `found "${text}" - scrolled into view`, `find가 텍스트 요소를 반환하지 않음: ${query}`);
+        assert.equal(result.ref, undefined, `텍스트 전용 요소에 번호가 붙음: ${query}`);
       }
     }),
   );
 
-  await run('화면 안 요소가 80개를 넘어 관찰에서 잘린 버튼도 find가 ref를 주어 누를 수 있다', () =>
+  await run('find로 스크롤해 찾은 버튼은 다음 관찰에 (found)로 올라, 그 ref로 누르면 찾은 버튼이 눌린다', () =>
+    withController('/many-rows', async ({ page, ctl }) => {
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const found = await ctl.find(TAB_ID, { query: '담기 120번' });
+      assert.equal(found.ok, true, JSON.stringify(found));
+      assert.equal(found.ref, undefined, `find가 번호를 돌려주면 다음 관찰에서 번호가 바뀐다: ${found.detail}`);
+      assert.equal(found.detail, 'found "담기 120번" - listed in the next observation, tagged (found)');
+      const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const tagged = after.interactiveElements.filter((el) => el.found);
+      assert.deepEqual(tagged.map((el) => el.text), ['담기 120번'], JSON.stringify(tagged));
+      const clicked = await ctl.click(TAB_ID, { ref: tagged[0].ref });
+      assert.equal(clicked.ok, true, JSON.stringify(clicked));
+      assert.equal(await page.evaluate(() => document.body.dataset.picked), '120');
+    }),
+  );
+
+  await run('find: 글자가 자식 span에 있는 화면 밖 버튼을 찾으면 버튼 자체에 (found)가 붙는다', () =>
+    withController('/many-rows', async ({ page, ctl }) => {
+      const rows = Array.from({ length: 160 }, (_, i) => `<li style="height:11px;font-size:9px;line-height:11px"><a href="#r${i}">상품 ${i}</a> <button type="button" style="margin:0;padding:0;border:0;height:11px;line-height:11px;font-size:9px" onclick="document.body.dataset.picked='${i}'"><span>담기 ${i}번</span></button></li>`).join('');
+      await page.setContent(`<html><body style="margin:0"><ul>${rows}</ul></body></html>`);
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const found = await ctl.find(TAB_ID, { query: '담기 120번' });
+      assert.equal(found.detail, 'found "담기 120번" - listed in the next observation, tagged (found)', found.detail);
+      const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const tagged = after.interactiveElements.filter((el) => el.found);
+      assert.deepEqual(tagged.map((el) => el.text), ['담기 120번'], JSON.stringify(tagged));
+      const clicked = await ctl.click(TAB_ID, { ref: tagged[0].ref });
+      assert.equal(clicked.ok, true, JSON.stringify(clicked));
+      assert.equal(await page.evaluate(() => document.body.dataset.picked), '120');
+    }),
+  );
+
+  await run('find가 이미 화면 안에 있는 버튼을 찾으면 캐시된 관찰 대신 (found)가 붙은 관찰을 돌려준다', () =>
+    withController('/many-rows', async ({ page, ctl }) => {
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const found = await ctl.find(TAB_ID, { query: '담기 3번' });
+      assert.equal(found.ok, true, JSON.stringify(found));
+      const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const tagged = after.interactiveElements.filter((el) => el.found);
+      assert.deepEqual(tagged.map((el) => el.text), ['담기 3번'], JSON.stringify(tagged));
+      const clicked = await ctl.click(TAB_ID, { ref: tagged[0].ref });
+      assert.equal(clicked.ok, true, JSON.stringify(clicked));
+      assert.equal(await page.evaluate(() => document.body.dataset.picked), '3');
+    }),
+  );
+
+  await run('화면 안 요소가 80개를 넘어 관찰에서 잘린 버튼도 find로 찾으면 (found)로 올라 누를 수 있다', () =>
     withController('/many-rows', async ({ page, ctl }) => {
       const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
       const shown = snapshot.interactiveElements.filter((el) => el.inViewport);
@@ -1029,8 +1080,10 @@ try {
 
       const found = await ctl.find(TAB_ID, { query: missing });
       assert.equal(found.ok, true, `find 실패: ${missing}`);
-      assert.ok(found.ref, `find가 ref를 주지 않음: ${missing}`);
-      const clicked = await ctl.click(TAB_ID, { ref: found.ref });
+      const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const tagged = after.interactiveElements.filter((el) => el.found);
+      assert.deepEqual(tagged.map((el) => el.text), [missing], `find가 찾은 버튼이 (found)로 올라오지 않음: ${missing}`);
+      const clicked = await ctl.click(TAB_ID, { ref: tagged[0].ref });
       assert.equal(clicked.ok, true, JSON.stringify(clicked));
       assert.equal(await page.evaluate(() => document.body.dataset.picked), missing.match(/\d+/)[0]);
     }),
@@ -1048,8 +1101,10 @@ try {
 
       const found = await ctl.find(TAB_ID, { query: '담기 159번' });
       assert.equal(found.ok, true, 'find가 맨 마지막 버튼을 찾지 못함');
-      assert.ok(found.ref, 'find가 맨 마지막 버튼에 ref를 주지 않음');
-      const clicked = await ctl.click(TAB_ID, { ref: found.ref });
+      const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const tagged = after.interactiveElements.filter((el) => el.found);
+      assert.deepEqual(tagged.map((el) => el.text), ['담기 159번'], 'find가 맨 마지막 버튼을 (found)로 올리지 않음');
+      const clicked = await ctl.click(TAB_ID, { ref: tagged[0].ref });
       assert.equal(clicked.ok, true, JSON.stringify(clicked));
       assert.equal(await page.evaluate(() => document.body.dataset.picked), '159');
     }),
