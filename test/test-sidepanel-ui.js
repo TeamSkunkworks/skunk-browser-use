@@ -76,10 +76,15 @@ function installChromeStub({ tab, storage }) {
         const index = listeners.indexOf(fn);
         if (index >= 0) listeners.splice(index, 1);
       },
+      emit: (...args) => listeners.forEach((fn) => fn(...args)),
     };
   };
 
   window.__agyPorts = [];
+  window.__agyPortObjects = [];
+  window.__agyCreatedTabs = [];
+  window.__agyCdpTabs = [];
+  window.__agyScheduleResponses = [];
   window.chrome = {
     storage: {
       local: {
@@ -96,13 +101,23 @@ function installChromeStub({ tab, storage }) {
       lastError: undefined,
       connect: ({ name }) => {
         window.__agyPorts.push(name);
-        return { name, onMessage: event(), onDisconnect: event(), postMessage() {} };
+        const port = { name, onMessage: event(), onDisconnect: event(), postMessage: (msg) => window.__agyScheduleResponses.push(msg) };
+        window.__agyPortObjects.push(port);
+        return port;
       },
       sendMessage: async () => undefined,
       onMessage: event(),
     },
     tabs: {
+      create: async (properties) => {
+        if (window.__agyFailTabCreation) throw new Error('tab creation failed');
+        const created = { ...clone(tab), ...properties, id: tab.id + 1 };
+        window.__agyCreatedTabs.push(created);
+        return clone(created);
+      },
       get: async (id) => {
+        const created = window.__agyCreatedTabs.find((item) => item.id === id);
+        if (created) return clone(created);
         if (id !== tab.id) throw new Error(`No tab with id: ${id}`);
         return clone(tab);
       },
@@ -114,6 +129,7 @@ function installChromeStub({ tab, storage }) {
       attach: async () => {},
       detach: async () => {},
       sendCommand(target, method, params, callback) {
+        window.__agyCdpTabs.push(target.tabId);
         window.__agyCdpSend(method, params || {}).then(
           (result) => callback(result),
           (error) => {
@@ -381,12 +397,63 @@ try {
     }),
   );
 
+  await run('예약 실행은 초안과 첨부를 보존하고 비활성 전용 탭에서 실행한다', () =>
+    openSidepanel({ bridge: answerWith('예약 완료') }, async (page) => {
+      await waitForReady(page);
+      await page.fill('#promptInput', '메일 초안');
+      await pasteImages(page, [{ width: 20, height: 20 }]);
+      await waitForCount(page, '.attachment-item', 1);
+      await page.evaluate(() => window.__agyPortObjects[0].onMessage.emit({
+        type: 'TRIGGER_SCHEDULED_RUN', shortcut: { id: 'scheduled-test', prompt: '예약 작업' },
+      }));
+      await waitForText(page, '.turn-answer', '예약 완료');
+      assert.strictEqual(await page.inputValue('#promptInput'), '메일 초안');
+      assert.strictEqual(await page.locator('.attachment-item').count(), 1);
+      const state = await page.evaluate(() => ({
+        tabs: window.__agyCreatedTabs,
+        targets: window.__agyCdpTabs,
+        replies: window.__agyScheduleResponses,
+      }));
+      assert.strictEqual(state.tabs.length, 1);
+      assert.strictEqual(state.tabs[0].active, false);
+      assert.strictEqual(state.tabs[0].url, 'about:blank');
+      assert.ok(state.targets.length > 0);
+      assert.ok(state.targets.every((id) => id === TAB_ID + 1));
+      assert.ok(state.replies.some((reply) => reply.accepted));
+      await page.click('.attachment-remove');
+      await submitGoal(page, '초안 전송');
+      await waitForCount(page, '.turn-answer', 2);
+      assert.ok((await page.locator('.user-msg').last().textContent()).includes('초안 전송'));
+      assert.strictEqual(await page.evaluate(() => window.__agyCdpTabs.at(-1)), TAB_ID);
+    }),
+  );
+
+  await run('예약 탭 생성 실패는 기존 탭을 사용하지 않으며 다음 실행을 막지 않는다', () =>
+    openSidepanel({ bridge: answerWith('다시 실행 완료') }, async (page) => {
+      await waitForReady(page);
+      await page.fill('#promptInput', '남겨 둘 초안');
+      await page.evaluate(() => {
+        window.__agyFailTabCreation = true;
+        window.__agyPortObjects[0].onMessage.emit({
+          type: 'TRIGGER_SCHEDULED_RUN', shortcut: { id: 'failed-test', prompt: '예약 작업' },
+        });
+      });
+      await page.waitForFunction(() => window.__agyScheduleResponses.length > 0);
+      assert.deepStrictEqual(await page.evaluate(() => window.__agyCdpTabs), []);
+      assert.strictEqual(await page.inputValue('#promptInput'), '남겨 둘 초안');
+      assert.strictEqual(await page.evaluate(() => window.__agyScheduleResponses[0].reason), 'scheduled_tab_failed');
+      await submitGoal(page, GOAL);
+      await waitForText(page, '.turn-answer', '다시 실행 완료');
+    }),
+  );
+
   await run('성공: 브리지가 done을 돌려주면 답변이 렌더링되고 기록에 남으며 녹화가 붙는다', () =>
     openSidepanel({ bridge: answerWith('검색 결과를 정리했습니다.') }, async (page) => {
       await waitForReady(page);
       assert.strictEqual(await isHidden(page, 'connectionBanner'), true);
 
       await submitGoal(page, GOAL);
+      assert.strictEqual(await page.inputValue('#promptInput'), '');
       await waitForText(page, '.turn-answer', '검색 결과를 정리했습니다.');
       await waitForCount(page, '.agent-turn.is-running', 0);
       await waitForText(page, '.turn-live-status', '완료');
@@ -422,10 +489,12 @@ try {
       await waitForText(page, '#historyList', '1단계');
       await page.click('#btnCloseHistory');
 
+      await page.fill('#promptInput', '작성 중인 초안');
       await page.click('.btn-continue-turn');
       await waitForCount(page, '.user-msg', 2);
       assert.strictEqual(await page.locator('.user-msg').nth(1).textContent(), '이어서 계속 진행해줘');
       await waitForCount(page, '.btn-continue-turn', 2);
+      assert.strictEqual(await page.inputValue('#promptInput'), '작성 중인 초안');
     }),
   );
 
