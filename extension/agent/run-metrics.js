@@ -74,10 +74,17 @@ export function formatDuration(ms) {
 
 export const METRICS_COLUMNS = ['단계', '스냅샷', '질의', '기동', '모델', '실행', '대기', '토큰'];
 
+function tokenBreakdown(usage) {
+  if (!usage) return '';
+  return `입력: ${finiteOr(usage.inputTokens)} · 출력: ${finiteOr(usage.outputTokens)} · 사고: ${finiteOr(usage.thinkingTokens)} · 캐시 읽기: ${finiteOr(usage.cacheReadTokens)}`;
+}
+
 export function metricsTableRows(metrics) {
   const totals = metrics?.totals || {};
   const steps = Array.isArray(metrics?.steps) ? metrics.steps : [];
   return {
+    tokenTitles: steps.map((metric) => tokenBreakdown(metric.usage)),
+    totalTokenTitle: tokenBreakdown(totals.tokenReports ? totals : null),
     body: steps.map((metric) => [
       String(metric.step),
       formatSeconds(metric.snapshotMs),

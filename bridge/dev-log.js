@@ -126,6 +126,11 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
   if (context.data !== undefined) {
     entry.data = context.data;
   }
+  if (kind === 'action') {
+    for (const key of ['model', 'effort', 'scope', 'usage', 'timings']) {
+      if (context[key] !== undefined) entry[key] = context[key];
+    }
+  }
   if (context.tokens !== undefined) {
     entry.tokens = context.tokens;
   }
