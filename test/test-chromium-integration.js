@@ -37,6 +37,15 @@ for (const type of ['mousedown', 'mouseup']) document.addEventListener(type, () 
 document.addEventListener('mousemove', (e) => { if (e.buttons) window.__events.push('move'); });
 </script></body></html>`,
   '/quiet': `<html><body><h1>quiet</h1></body></html>`,
+  '/duplicate-controls': `<html><body><main>
+<table>${[1000, 1001].map((id) => `<tr><td>Order #${id} Item</td><td><button>Edit</button><button>Delete</button></td></tr>`).join('')}</table>
+<form>${['Do you smoke?', 'Do you drink?'].map((question, i) => `<fieldset><legend>${question}</legend><label><input type="radio" name="q${i}">Yes</label><label><input type="radio" name="q${i}">No</label></fieldset>`).join('')}</form>
+<ul><li>Card purchase <input aria-label="Quantity" value="2"><button>Buy</button></li><li>Other purchase <input aria-label="Quantity" value="3"><button>Buy</button></li></ul>
+<article><textarea aria-label="Password">secret-context-value</textarea><span>secret-context-value</span><button>Edit</button></article>
+<div role="group" aria-labelledby="question"><span id="question">Delivery method?</span><button>Yes</button></div>
+<div role="radiogroup" aria-label="Payment method?"><button>Yes</button></div>
+<button>Unique action</button>
+</main></body></html>`,
   '/sse': `<html><body><script>new EventSource('/events');</script><p>sse</p></body></html>`,
   '/longpoll': `<html><body><script>(function poll(){fetch('/poll').finally(()=>setTimeout(poll,50));})();</script><p>longpoll</p></body></html>`,
   '/ticker': `<html><body><div id="t" data-n="0">0</div><script>let n=0;setInterval(()=>{document.getElementById('t').setAttribute('data-n',String(++n));},100);</script></body></html>`,
@@ -540,6 +549,32 @@ try {
       const blocked = await ctl.upload(TAB_ID, { ref: refs.b, path: '/tmp/none' });
       assert.ok(Date.now() - uploadStarted < COMMAND_TIMEOUT_MS, 'upload가 대화상자를 기다리며 멈춤');
       assert.equal(blocked.reason, 'dialog_open');
+    }),
+  );
+
+  await run('중복 컨트롤에만 행·질문 문맥을 붙이고 입력값과 민감 판정을 분리한다', () =>
+    withController('/duplicate-controls', async ({ ctl }) => {
+      const snapshot = await ctl.takeSnapshot(TAB_ID);
+      const rows = formatObservationLines(snapshot.interactiveElements);
+      for (const id of [1000, 1001]) {
+        assert.ok(rows.includes(`button "Edit" in "Order #${id} Item Delete"`), rows);
+        assert.ok(rows.includes(`button "Delete" in "Order #${id} Item Edit"`), rows);
+      }
+      for (const question of ['Do you smoke?', 'Do you drink?']) {
+        assert.ok(rows.includes(`radio "Yes" group "${question}"`), rows);
+        assert.ok(rows.includes(`radio "No" group "${question}"`), rows);
+      }
+      assert.match(rows, /button "Yes" group "Delivery method\?"/);
+      assert.match(rows, /button "Yes" group "Payment method\?"/);
+      assert.match(rows, /button "Unique action"(?:\n|$)/);
+      for (const item of snapshot.interactiveElements) {
+        assert.ok(!item.context?.text.includes('secret-context-value'));
+        assert.ok(!item.context || item.context.text.length <= 30);
+      }
+      const quantities = snapshot.interactiveElements.filter((item) => item.ariaLabel === 'Quantity');
+      assert.equal(quantities.length, 2);
+      assert.ok(quantities.every((item) => !item.flags.isPayment && item.value));
+      assert.match(rows, /textbox "Quantity" in "Card purchase Buy" value="2"/);
     }),
   );
 
