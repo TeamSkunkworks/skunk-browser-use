@@ -1085,6 +1085,8 @@ export class CdpController {
   constructor() {
     this.session = null;
     this.commandTimeoutMs = 60000;
+    this.panelShotTimeoutMs = 4000;
+    this.panelShotTimeouts = 0;
     this._boundEvent = null;
     this._boundDetach = null;
     this.resetSessionState();
@@ -1182,6 +1184,7 @@ export class CdpController {
   }
 
   async beginSession(tabId) {
+    this.panelShotTimeouts = 0;
     if (typeof chrome === 'undefined' || !chrome.debugger) {
       throw new Error('chrome.debugger API not available');
     }
@@ -1443,7 +1446,7 @@ export class CdpController {
     return err;
   }
 
-  sendCommand(target, method, params = {}) {
+  sendCommand(target, method, params = {}, timeoutMs = this.commandTimeoutMs) {
     return new Promise((resolve, reject) => {
       const watchDialog = !DIALOG_EXEMPT_METHODS.has(method) && target?.tabId === this.session?.tabId;
       if (watchDialog && this.pendingDialog) {
@@ -1453,8 +1456,10 @@ export class CdpController {
       let settled = false;
       let onDialog = null;
       const timer = setTimeout(() => {
-        finish(reject, new Error(`CDP 응답 시간 초과: ${method}`));
-      }, this.commandTimeoutMs);
+        const error = new Error(`CDP 응답 시간 초과: ${method}`);
+        error.isCommandTimeout = true;
+        finish(reject, error);
+      }, timeoutMs);
       const finish = (fn, value) => {
         if (settled) return;
         settled = true;
@@ -1504,7 +1509,7 @@ export class CdpController {
     return result?.result?.value;
   }
 
-  async captureJpeg(target, quality, maxLen) {
+  async captureJpeg(target, quality, maxLen, timeoutMs = this.commandTimeoutMs) {
     let q = quality;
     let data = '';
     while (q >= 25) {
@@ -1512,7 +1517,7 @@ export class CdpController {
         format: 'jpeg',
         quality: q,
         captureBeyondViewport: false,
-      });
+      }, timeoutMs);
       data = shot?.data || '';
       if (!maxLen || data.length <= maxLen) return data;
       q -= 15;
@@ -1521,10 +1526,19 @@ export class CdpController {
   }
 
   async capturePanelShot(tabId) {
+    if (this.panelShotTimeouts >= 2) return '';
     return this.withSession(tabId, async (target) => {
       try {
-        return (await this.captureJpeg(target, 40, 250000)) || '';
-      } catch (_) {
+        const visibility = await this.sendCommand(target, 'Runtime.evaluate', {
+          expression: 'document.visibilityState',
+          returnByValue: true,
+        }, this.panelShotTimeoutMs);
+        if (visibility?.result?.value === 'hidden') return '';
+        const image = await this.captureJpeg(target, 40, 250000, this.panelShotTimeoutMs);
+        this.panelShotTimeouts = 0;
+        return image || '';
+      } catch (error) {
+        if (error.isCommandTimeout) this.panelShotTimeouts += 1;
         return '';
       }
     });

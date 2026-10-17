@@ -243,6 +243,8 @@ export class AgentLoop {
     this.lastSignature = '';
     this.lastResults = [];
     this.totalTokens = 0;
+    this.panelShotTimeouts = 0;
+    this.panelShotPending = false;
     this.stepMetrics = [];
     this.stepMetric = null;
     this.runStartedAt = 0;
@@ -321,16 +323,43 @@ export class AgentLoop {
   }
 
   startPanelShot(snapshot) {
-    if (!this.vision || typeof this.cdpController?.capturePanelShot !== 'function') {
-      return Promise.resolve('');
+    if (!this.vision || this.panelShotPending || this.panelShotTimeouts >= 2 || typeof this.cdpController?.capturePanelShot !== 'function') {
+      return { promise: Promise.resolve(''), discard() {} };
     }
-    return this.cdpController.capturePanelShot(this.targetTabId).then((shot) => {
+    let active = true;
+    const runId = this.runId;
+    this.panelShotPending = true;
+    const promise = this.cdpController.capturePanelShot(this.targetTabId).then((shot) => {
       const image = shot || '';
-      if (!image) return '';
+      if (!active || this.runId !== runId || !image) return '';
       snapshot.screenshot = image;
       this.onObservation({ screenshot: image });
       return image;
-    }).catch(() => '');
+    }).catch(() => '').finally(() => {
+      if (this.runId === runId) this.panelShotPending = false;
+    });
+    return { promise, discard() { active = false; } };
+  }
+
+  async waitPanelShot(shot) {
+    const startedAt = Date.now();
+    let timer;
+    try {
+      await Promise.race([
+        shot.promise,
+        new Promise((resolve) => {
+          timer = setTimeout(() => {
+            shot.discard();
+            this.panelShotTimeouts += 1;
+            resolve('');
+          }, 1500);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+      this.stepMetric.captureWaitMs += Date.now() - startedAt;
+      this.emitMetrics();
+    }
   }
 
   async start(options) {
@@ -415,6 +444,8 @@ export class AgentLoop {
     this.stepOffset = Number.isInteger(resume?.step) ? resume.step : 0;
     this.currentStep = this.stepOffset;
     this.history = Array.isArray(resume?.history) ? [...resume.history] : [];
+    this.panelShotTimeouts = 0;
+    this.panelShotPending = false;
     this.stepMetrics = [];
     this.stepMetric = null;
     this.knownTabIds = new Set();
@@ -626,14 +657,14 @@ export class AgentLoop {
         try {
           bridgeResponse = await queryPromise;
         } catch (e) {
-          await shotPromise;
+          await this.waitPanelShot(shotPromise);
           if (this.isStopped) break;
           throw new Error('agy CLI 질의 실패: ' + e.message);
         }
         this.stepMetric.queryMs = Date.now() - queryStartedAt;
         applyBridgeMetrics(this.stepMetric, bridgeResponse);
         this.emitMetrics();
-        await shotPromise;
+        await this.waitPanelShot(shotPromise);
 
         if (this.isStopped) break;
 

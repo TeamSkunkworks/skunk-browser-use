@@ -1932,6 +1932,30 @@ async function testDebuggerSession() {
   const shot = await cdp.capturePanelShot(7);
   assert.strictEqual(shot, 'abc');
   assert.ok(calls.some((call) => call[1] === 'Page.captureScreenshot'));
+  const originalSendCommand = chrome.debugger.sendCommand;
+  let screenshotCalls = 0;
+  let hidden = true;
+  chrome.debugger.sendCommand = (target, method, params, cb) => {
+    if (method === 'Runtime.evaluate' && params.expression === 'document.visibilityState') {
+      cb({ result: { value: hidden ? 'hidden' : 'visible' } });
+    } else if (method === 'Page.captureScreenshot') {
+      screenshotCalls += 1;
+    } else {
+      originalSendCommand(target, method, params, cb);
+    }
+  };
+  cdp.panelShotTimeoutMs = 20;
+  assert.strictEqual(await cdp.capturePanelShot(7), '');
+  assert.strictEqual(screenshotCalls, 0);
+  hidden = false;
+  assert.strictEqual(await cdp.capturePanelShot(7), '');
+  assert.strictEqual(await cdp.capturePanelShot(7), '');
+  assert.strictEqual(await cdp.capturePanelShot(7), '');
+  assert.strictEqual(screenshotCalls, 2);
+  assert.strictEqual(cdp.panelShotTimeouts, 2);
+  await cdp.beginSession(7);
+  assert.strictEqual(cdp.panelShotTimeouts, 0);
+  chrome.debugger.sendCommand = originalSendCommand;
   const hit = await cdp.click(7, { ref: 1 });
   assert.strictEqual(hit.ok, false, 'A stale coordinate must not be clicked when the ref is gone');
   await cdp.endSession();
@@ -10222,6 +10246,7 @@ function testRunMetricsFormatting() {
   const a = createStepMetric(1);
   applyBridgeMetrics(a, { usage: { inputTokens: 40000, outputTokens: 100, thinkingTokens: 0, cacheReadTokens: 0, totalTokens: 40100 }, timings: { queueMs: 3, sessionMs: 900, modelMs: 5000 } });
   a.snapshotMs = 300;
+  a.captureWaitMs = 1500;
   a.queryMs = 6000;
   const b = createStepMetric(2);
   applyBridgeMetrics(b, { timings: { modelMs: 2000 } });
@@ -10235,6 +10260,7 @@ function testRunMetricsFormatting() {
   assert.strictEqual(totals.tokenReports, 1, 'a step without usage is not counted as a report');
   assert.strictEqual(totals.modelMs, 7000);
   assert.strictEqual(totals.sessionMs, 900);
+  assert.strictEqual(totals.captureWaitMs, 1500);
   assert.strictEqual(totals.settleMs, 500);
 
   assert.strictEqual(formatTokenCount(950), '950');
@@ -11370,8 +11396,8 @@ function testRunHistorySearchAndFormatting() {
     steps: [{ step: 1, snapshotMs: 1200, usage: { totalTokens: 1500 } }, { step: 2, usage: null }],
     totals: { snapshotMs: 1200, tokenReports: 1, totalTokens: 1500 },
   });
-  assert.deepStrictEqual(rows.body, [['1', '1.2s', '–', '–', '–', '–', '–', '1.5k'], ['2', '–', '–', '–', '–', '–', '–', '–']]);
-  assert.deepStrictEqual(rows.foot, ['합계', '1.2s', '–', '–', '–', '–', '–', '1.5k']);
+  assert.deepStrictEqual(rows.body, [['1', '1.2s', '–', '–', '–', '–', '–', '–', '1.5k'], ['2', '–', '–', '–', '–', '–', '–', '–', '–']]);
+  assert.deepStrictEqual(rows.foot, ['합계', '1.2s', '–', '–', '–', '–', '–', '–', '1.5k']);
   assert.deepStrictEqual(metricsTableRows(null).body, []);
   const breakdown = metricsTableRows({
     steps: [{ usage: { inputTokens: 1000, outputTokens: 20, thinkingTokens: 3489, cacheReadTokens: 500 } }, { usage: null }],
@@ -11413,12 +11439,12 @@ function testRunHistorySearchAndFormatting() {
   assert.ok(thead.children[0].children.every((cell) => cell.tagName === 'TH'));
   assert.deepStrictEqual(cellsOf(thead.children[0]), METRICS_COLUMNS);
   assert.strictEqual(tbody.children.length, 2);
-  assert.strictEqual(tbody.children[0].children[7].title, '입력: 0 · 출력: 0 · 사고: 0 · 캐시 읽기: 0');
-  assert.strictEqual(tbody.children[1].children[7].title, undefined);
-  assert.strictEqual(tfoot.children[0].children[7].title, tbody.children[0].children[7].title);
+  assert.strictEqual(tbody.children[0].children[8].title, '입력: 0 · 출력: 0 · 사고: 0 · 캐시 읽기: 0');
+  assert.strictEqual(tbody.children[1].children[8].title, undefined);
+  assert.strictEqual(tfoot.children[0].children[8].title, tbody.children[0].children[8].title);
   assert.ok(tbody.children.every((row) => row.children.every((cell) => cell.tagName === 'TD')));
-  assert.deepStrictEqual(cellsOf(tbody.children[0]), ['1', '1.2s', '–', '–', '–', '–', '–', '1.5k']);
-  assert.deepStrictEqual(cellsOf(tfoot.children[0]), ['합계', '1.2s', '–', '–', '–', '–', '–', '1.5k']);
+  assert.deepStrictEqual(cellsOf(tbody.children[0]), ['1', '1.2s', '–', '–', '–', '–', '–', '–', '1.5k']);
+  assert.deepStrictEqual(cellsOf(tfoot.children[0]), ['합계', '1.2s', '–', '–', '–', '–', '–', '–', '1.5k']);
   console.log('✓ Search, metrics table rows, and date formatting behave.');
 }
 
