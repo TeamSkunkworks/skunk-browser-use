@@ -13,7 +13,7 @@ import {
   cachedAvailableModels,
   findAgyPath,
   killProcessTree,
-  pageIdentity,
+  pageIdentities,
   parseStreamLine,
   reasoningFromStreamEvent,
   resolveModelAndEffort,
@@ -265,6 +265,9 @@ export class AgySession {
     this.introduced = false;
     this.seenStep = 0;
     this.pageKey = '';
+    this.textKey = '';
+    this.textStep = 0;
+    this.textReuses = 0;
     this.pageStep = 0;
     this.pageReuses = 0;
     this.revived = Boolean(revived);
@@ -502,13 +505,18 @@ export class AgySession {
     const sameUrl = Boolean(this.lastUrl && stripHash(params?.url) === stripHash(this.lastUrl));
     const compactText = Boolean(this.introduced && sameUrl && isInteraction);
     const seenStep = this.introduced ? this.seenStep : null;
-    const pageKey = pageIdentity({ ...params, compactText });
-    const pageUnchanged = pageKey === this.pageKey
+    const keys = pageIdentities({ ...params, compactText });
+    const textUnchanged = this.introduced && keys.text === this.textKey
+      && this.textReuses < PAGE_REUSE_LIMIT
+      && !params?.previousError;
+    const pageKey = JSON.stringify([keys.elements, keys.text]);
+    const pageUnchanged = textUnchanged && pageKey === this.pageKey
+      && this.pageStep === this.textStep
       && this.pageReuses < PAGE_REUSE_LIMIT
       && !params?.previousError;
     const parts = [{
       kind: 'observation',
-      text: buildObservation({ ...params, compactText, seenStep, pageUnchanged, unchangedSinceStep: this.pageStep }),
+      text: buildObservation({ ...params, compactText, seenStep, pageUnchanged, unchangedSinceStep: this.pageStep, textUnchanged, textSinceStep: this.textStep }),
     }];
     if (!this.introduced) {
       let sessionNote;
@@ -533,6 +541,13 @@ export class AgySession {
       this.seenStep = latestHistoryStep(params?.history);
       this.lastUrl = params?.url || '';
       this.observedProc = this.proc;
+      if (textUnchanged) {
+        this.textReuses += 1;
+      } else {
+        this.textKey = keys.text;
+        this.textStep = params?.step;
+        this.textReuses = 0;
+      }
       if (pageUnchanged) {
         this.pageReuses += 1;
       } else {
