@@ -55,7 +55,7 @@ export async function summarize(lines, { since = -Infinity } = {}) {
       const elapsedMs = step.time - step.observation;
       if (step.time >= since) {
         if (step.action && step.action !== 'done' && step.attempt === 1 && !step.retried && numeric(elapsedMs)) {
-          rows.push({ type, cause, elapsedMs, sessionMs: step.sessionMs, modelMs: step.modelMs, tokens: step.tokens, inputTokens: step.inputTokens, cacheReadTokens: step.cacheReadTokens });
+          rows.push({ type, cause, time: step.time, elapsedMs, sessionMs: step.sessionMs, modelMs: step.modelMs, tokens: step.tokens, inputTokens: step.inputTokens, cacheReadTokens: step.cacheReadTokens });
         } else excluded++;
       }
       if (step.preamble) turns = 0;
@@ -72,14 +72,23 @@ export async function summarize(lines, { since = -Infinity } = {}) {
   const totalMs = rows.reduce((sum, row) => sum + row.elapsedMs, 0);
   const fresh = rows.filter((row) => row.type !== 'reuse');
   const freshMs = fresh.reduce((sum, row) => sum + row.elapsedMs, 0);
-  return { groups, causes, excluded, malformed, totalMs, freshMs, freshSteps: fresh.length, steps: rows.length };
+  const reanchorMedian = groups.reanchor.elapsedMs.median;
+  const reuseMedian = groups.reuse.elapsedMs.median;
+  const medianGapMs = reanchorMedian === null || reuseMedian === null ? null : reanchorMedian - reuseMedian;
+  const times = rows.map((row) => row.time);
+  const period = times.length ? { start: new Date(Math.min(...times)).toISOString(), end: new Date(Math.max(...times)).toISOString() } : null;
+  return { groups, causes, excluded, malformed, totalMs, freshMs, freshSteps: fresh.length, steps: rows.length, period, medianGapMs };
 }
 
 export function formatSummary(summary) {
   const lines = ['첫 시도 성공, done 제외. 시간 단위 ms. 각 지표: n / 중앙값 / p90 / 평균', '종류\t스텝\t관찰→액션\tsessionMs\tmodelMs\t사고 토큰\t입력 토큰\t캐시 읽기 토큰'];
   const format = (s) => [s.n, s.median, s.p90, s.mean].map((v) => v === null ? 'N/A' : Number(v.toFixed(1))).join(' / ');
+  lines.unshift(`측정 기간(집계 대상 액션, UTC): ${summary.period ? `${summary.period.start} ~ ${summary.period.end}` : 'N/A'}`);
   for (const [type, group] of Object.entries(summary.groups)) lines.push([type, group.steps, ...['elapsedMs', 'sessionMs', 'modelMs', 'tokens', 'inputTokens', 'cacheReadTokens'].map((key) => format(group[key]))].join('\t'));
   lines.push(`새 세션: ${summary.freshSteps}/${summary.steps} 스텝, 지연 합 ${summary.freshMs}/${summary.totalMs}ms (${summary.totalMs ? (100 * summary.freshMs / summary.totalMs).toFixed(1) : 'N/A'}%)`, `재앵커링 원인: ${JSON.stringify(summary.causes)}`, `제외 스텝: ${summary.excluded}, 잘못된 JSON 줄: ${summary.malformed}`, '원인은 직전 액션과 관측된 세션 턴 수로 추정합니다. 출처 변경은 기존 로그의 메타데이터만으로 확정할 수 없습니다.');
+  lines.push(summary.medianGapMs === null
+    ? '재측정 판단: 표본 부족 (재앵커링과 재사용 표본이 모두 필요합니다).'
+    : `재앵커링−재사용 중앙값 차이: ${summary.medianGapMs.toFixed(1)}ms, 20초 기준 ${summary.medianGapMs >= 20000 ? '이상' : '미만'}. 버전과 설정이 같은 최신 로그인지 확인한 뒤 비교하세요.`);
   return lines.join('\n');
 }
 
