@@ -7481,6 +7481,54 @@ async function testUnchangedPageSendsOneLineObservation() {
   console.log('✓ Unchanged pages send one line, and changes, retries, and the consecutive limit send the full page.');
 }
 
+async function testUnchangedTextWithChangingElements() {
+  const page = { url: 'https://example.com/docs', title: 'Docs', snapshotText: 'BODY_START ' + 'article '.repeat(550) };
+  const { session, written } = scriptedAgySession(Array.from({ length: 9 }, () => ({ action: 'scroll', direction: 'down' })));
+  const send = (step, extra = {}) => session.ask({
+    ...page, step,
+    interactiveElements: [{ ref: step, role: 'link', text: `LINK_${step}` }],
+    history: step > 1 ? [{ step: step - 1, action: 'scroll', status: 'success' }] : [],
+    ...extra,
+  });
+  await send(1);
+  await send(2);
+  await send(3);
+  await send(4);
+  await send(5);
+  await send(6, { snapshotText: 'CHANGED_BODY' });
+  await send(7, { snapshotText: 'CHANGED_BODY', previousError: 'invalid ref' });
+  await send(8, { snapshotText: 'CHANGED_BODY' });
+  await send(9, { url: 'https://example.com/other', snapshotText: 'CHANGED_BODY' });
+  for (const index of [1, 2, 4]) {
+    assert.ok(written[index].includes(`LINK_${index + 1}`));
+    assert.ok(!written[index].includes('BODY_START'));
+    assert.ok(written[index].includes(`Visible text: same as step ${index === 4 ? 4 : 1}.`));
+  }
+  assert.ok(written[3].includes('BODY_START'), 'The body refreshes after two omissions even when elements keep changing');
+  assert.ok(written[5].includes('CHANGED_BODY'), 'Changed text is sent in full');
+  assert.ok(written[6].includes('CHANGED_BODY') && !written[6].includes('Visible text: same'), 'An error forces a full text block');
+  assert.ok(written[7].includes('Visible text: same as step 7.'), 'Reuse points to the last delivered text block');
+  assert.ok(written[8].includes('CHANGED_BODY'), 'A different URL cannot reuse text');
+  const fullScroll = buildObservation({ ...page, step: 2, interactiveElements: [{ ref: 2, role: 'link', text: 'LINK_2' }], history: [{ step: 1, action: 'scroll', status: 'success' }], seenStep: 0 });
+  const savedChars = fullScroll.length - written[1].length;
+  assert.ok(savedChars > 3000, `A scroll observation saves over 3000 prompt characters, got ${savedChars}`);
+  console.log(`  Scroll prompt: ${fullScroll.length} -> ${written[1].length} characters (${savedChars} saved).`);
+  assert.ok(written[0].includes('not the scroll position'));
+
+  const fresh = scriptedAgySession([{ action: 'done', message: 'ok' }]);
+  fresh.session.reanchored = true;
+  await fresh.session.ask({ ...page, step: 10, history: [{ step: 9, action: 'scroll', status: 'success' }] });
+  assert.ok(fresh.written[0].includes('BODY_START'), 'A reanchored session starts with full text');
+
+  const compact = scriptedAgySession(Array.from({ length: 3 }, () => ({ action: 'hover', ref: 1 })));
+  for (let step = 1; step <= 3; step++) {
+    await compact.session.ask({ ...page, step, interactiveElements: [{ ref: step, role: 'link', text: `LINK_${step}` }], history: step > 1 ? [{ step: step - 1, action: 'hover', status: 'success' }] : [] });
+  }
+  assert.ok(compact.written[1].includes('BODY_START'), 'A different compact text representation is sent first');
+  assert.ok(compact.written[2].includes('Visible text: same as step 2.'), 'Repeated compact text is omitted even if elements change');
+  console.log('✓ Unchanged body text is omitted independently, with bounded reuse and full refreshes after changes, errors and reanchoring.');
+}
+
 function testSessionPreambleTruncatesPreviousTurns() {
   console.log('\n[TEST] Session preamble truncates long previous turns...');
   const longGoal = `GOAL_START ${'g'.repeat(1000)} GOAL_TAIL`;
@@ -11737,6 +11785,7 @@ async function runAll() {
   await testValidationRetrySendsOnlyError();
   await testContinuingObservationSendsOnlyNewSteps();
   await testUnchangedPageSendsOneLineObservation();
+  await testUnchangedTextWithChangingElements();
   await testAgySessionReportsUsageAndTimings();
   await testAgyStartupIsReportedAsSessionTime();
   await testBridgeActionResultCarriesMetrics();
