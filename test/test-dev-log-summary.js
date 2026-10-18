@@ -72,3 +72,43 @@ test('reports insufficient comparison samples and empty periods', async () => {
   assert.equal(empty.period, null);
   assert.ok(formatSummary(empty).includes('UTC): N/A'));
 });
+
+test('converts cumulative process usage to per-turn values only when requested', async () => {
+  const lines = [
+    event(1, 'stdin.preamble', 0), event(1, 'stdin.observation', 1), action(1, 2, 'click', { usage: { thinkingTokens: 100, inputTokens: 1000, cacheReadTokens: 0 } }),
+    event(2, 'stdin.observation', 3), action(2, 4, 'click', { usage: { thinkingTokens: 100, inputTokens: 2500, cacheReadTokens: 800 } }),
+    event(3, 'stdin.observation', 5), event(3, 'reasoning', 6, { tokens: 400 }), action(3, 7),
+    event(4, 'stdin.observation', 8), action(4, 9, 'click', { usage: { thinkingTokens: 450, inputTokens: 4000, cacheReadTokens: 1200 } }),
+    event(5, 'stdin.preamble', 10), event(5, 'stdin.observation', 10), action(5, 11, 'click', { usage: { thinkingTokens: 30, inputTokens: 900, cacheReadTokens: 0 } }),
+  ];
+  const perTurn = await summarize(lines);
+  assert.equal(perTurn.usageMode, 'per-turn');
+  assert.equal(perTurn.groups.reuse.tokens.median, 400);
+  assert.equal(perTurn.groups.reuse.inputTokens.median, 3250);
+
+  const cumulative = await summarize(lines, { cumulativeUsage: true });
+  assert.equal(cumulative.usageMode, 'cumulative');
+  assert.equal(cumulative.groups.first.tokens.median, 100);
+  assert.equal(cumulative.groups.first.inputTokens.median, 1000);
+  assert.equal(cumulative.groups.reuse.steps, 3);
+  assert.equal(cumulative.groups.reuse.tokens.n, 3);
+  assert.equal(cumulative.groups.reuse.tokens.median, 50);
+  assert.equal(cumulative.groups.reuse.inputTokens.n, 1);
+  assert.equal(cumulative.groups.reuse.inputTokens.median, 1500);
+  assert.equal(cumulative.groups.reuse.cacheReadTokens.median, 800);
+  assert.equal(cumulative.groups.reanchor.tokens.median, 30);
+  assert.equal(cumulative.groups.reanchor.inputTokens.median, 900);
+  assert.ok(formatSummary(cumulative).includes('누적 usage를 턴 증가분으로 환산'));
+});
+
+test('does not difference usage across a retried step or a missing usage record', async () => {
+  const lines = [
+    event(1, 'stdin.preamble', 0), event(1, 'stdin.observation', 1), action(1, 2, 'click', { usage: { thinkingTokens: 100, inputTokens: 1000, cacheReadTokens: 0 } }),
+    event(2, 'stdin.observation', 3), event(2, 'stdin.retry', 4), action(2, 5, 'click', { attempt: 2, usage: { thinkingTokens: 300, inputTokens: 3000, cacheReadTokens: 0 } }),
+    event(3, 'stdin.observation', 6), action(3, 7, 'click', { usage: { thinkingTokens: 350, inputTokens: 4000, cacheReadTokens: 0 } }),
+  ];
+  const result = await summarize(lines, { cumulativeUsage: true });
+  assert.equal(result.groups.reuse.steps, 1);
+  assert.equal(result.groups.reuse.tokens.n, 0);
+  assert.equal(result.groups.reuse.inputTokens.n, 0);
+});

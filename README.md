@@ -102,7 +102,7 @@ npm run dev
 - `AGY_BRIDGE_DEV_LOG=<경로>`를 지정하면 dev 로그와 같은 내용을 한 줄에 한 이벤트씩 JSON Lines(UTF-8) 형식으로 파일에도 남깁니다. 각 줄은 `ts`, `runId`, `step`, `attempt`, `kind`(`stdin.preamble`·`stdin.goal`·`stdin.observation`·`stdin.retry`·`reasoning`·`action`·`rejected`·`error`), `text`(또는 `data`) 필드를 가집니다.
 - 프리앰블(`stdin.preamble`)은 파일 크기와 컨텍스트 낭비를 줄이기 위해 첫 기록에만 본문(`text`)을 남기고, 이후 동일 내용에는 `hash`와 `length`만 남기며 본문(`omitted: true`)을 생략합니다.
 
-`npm run measure:log -- [로그 경로] [--since 2026-10-17T00:00:00+09:00]`로 모델 호출 없이 로그를 집계합니다. 경로를 생략하면 `AGY_BRIDGE_DEV_LOG`, 그다음 `bridge/dev.log.jsonl`을 사용합니다. 첫 시도에 성공한 `done` 이외의 액션을 첫 세션·재앵커링·재사용으로 나누고 관찰→액션 지연, `sessionMs`, `modelMs`, 사고·입력·캐시 읽기 토큰의 표본 수·중앙값·최근접 순위 p90·평균을 출력합니다. 없는 지표는 0 대신 `N/A`로 표시합니다. 재시도·관찰 누락·잘못된 JSON은 집계에서 제외합니다. `--since`는 액션 시각을 기준으로 필터링하며 이전 세션 이력은 분류에 사용합니다.
+`npm run measure:log -- [로그 경로] [--since 2026-10-17T00:00:00+09:00] [--cumulative-usage]`로 모델 호출 없이 로그를 집계합니다. `--cumulative-usage`는 #452 이전 기록처럼 `usage`가 프로세스 누적값인 로그에서 턴 증가분으로 환산할 때 붙입니다. 경로를 생략하면 `AGY_BRIDGE_DEV_LOG`, 그다음 `bridge/dev.log.jsonl`을 사용합니다. 첫 시도에 성공한 `done` 이외의 액션을 첫 세션·재앵커링·재사용으로 나누고 관찰→액션 지연, `sessionMs`, `modelMs`, 사고·입력·캐시 읽기 토큰의 표본 수·중앙값·최근접 순위 p90·평균을 출력합니다. 없는 지표는 0 대신 `N/A`로 표시합니다. 재시도·관찰 누락·잘못된 JSON은 집계에서 제외합니다. `--since`는 액션 시각을 기준으로 필터링하며 이전 세션 이력은 분류에 사용합니다.
 
 집계기는 JSON을 파싱하지만 관찰·추론·액션 인자 본문은 분석하거나 출력하지 않습니다. 원인 표시는 세션에서 관측된 턴 수(5턴 이상 우선)와 직전 액션 이름에 따른 추정입니다. 기존 로그에는 출처 변경 메타데이터가 없으므로 나머지는 `origin-change/other (unknown)`으로 표시하며, 실행 중간부터 수집한 로그의 첫 관측을 첫 세션으로 간주하지 않습니다. 서로 다른 모델·effort·버전의 로그는 별도 파일이나 기간으로 비교하세요.
 
