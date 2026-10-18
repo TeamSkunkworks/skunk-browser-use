@@ -7857,6 +7857,43 @@ async function testUnchangedPageSendsOneLineObservation() {
   console.log('✓ Unchanged pages send one line, and changes, retries, and the consecutive limit send the full page.');
 }
 
+async function testChangedElementsAreSentAsDelta() {
+  console.log('\n[TEST] Elements that change only partly are sent as a delta against the last observation...');
+  const rows = (count, edit = {}) => Array.from({ length: count }, (_, i) => ({
+    ref: i + 1,
+    role: 'link',
+    text: edit[i + 1] || `ROW_LINK_${i + 1}_LONG_ENOUGH_TO_COUNT`,
+  })).filter((row) => edit[row.ref] !== null);
+  const page = { url: 'https://example.com/list?page=1', title: 'List' };
+  const history = (step) => Array.from({ length: step - 1 }, (_, i) => ({ step: i + 1, action: 'scroll', status: 'success' }));
+  const { session, written } = scriptedAgySession(Array.from({ length: 8 }, () => ({ action: 'scroll', direction: 'down' })));
+  const send = (step, extra = {}) => session.ask({ ...page, snapshotText: `LIST_BODY_${step}`, step, history: history(step), ...extra });
+  await send(1, { interactiveElements: rows(30) });
+  await send(2, { interactiveElements: rows(30, { 3: 'CHANGED_THREE', 7: null }) });
+  assert.ok(written[1].includes('Elements (changes since step 1):'), 'A small change is sent as a delta');
+  assert.ok(written[1].includes('[3] link "CHANGED_THREE"') && written[1].includes('gone: 7'));
+  assert.ok(!written[1].includes('ROW_LINK_10_LONG_ENOUGH_TO_COUNT'), 'Unchanged lines are not repeated');
+  assert.ok(written[1].includes('Every other ref from step 1 is unchanged and still valid'));
+  await send(3, { interactiveElements: rows(30, { 3: 'CHANGED_THREE', 7: null }) });
+  assert.ok(written[2].includes('Elements (changes since step 2):') && written[2].includes('(no changes)'), 'An identical element list is a delta with no changes');
+  await send(4, { interactiveElements: rows(30, { 3: 'CHANGED_AGAIN', 7: null }) });
+  assert.ok(written[3].includes('Elements (changes since step 3):'));
+  await send(5, { interactiveElements: rows(30, { 3: 'CHANGED_FIVE', 7: null }) });
+  assert.ok(written[4].includes('Elements:') && written[4].includes('ROW_LINK_10_LONG_ENOUGH_TO_COUNT'), 'The chain of deltas ends with a full list');
+  await send(6, { interactiveElements: rows(30, { 3: 'CHANGED_SIX', 7: null }) });
+  assert.ok(written[5].includes('Elements (changes since step 5):'), 'The chain restarts after a full list');
+  await send(7, { url: 'https://example.com/list2', interactiveElements: rows(30, { 3: 'CHANGED_SIX', 7: null }) });
+  assert.ok(written[6].includes('Elements:') && written[6].includes('ROW_LINK_10_LONG_ENOUGH_TO_COUNT'), 'A new path sends the full list');
+  await send(8, { url: 'https://example.com/list2', previousError: 'bad ref', interactiveElements: rows(30, { 3: 'CHANGED_SIX', 7: null }) });
+  assert.ok(written[7].includes('Elements:') && written[7].includes('ROW_LINK_10_LONG_ENOUGH_TO_COUNT'), 'A validation retry sends the full list');
+
+  const mostlyNew = scriptedAgySession([{ action: 'scroll', direction: 'down' }, { action: 'scroll', direction: 'down' }]);
+  await mostlyNew.session.ask({ ...page, step: 1, history: [], interactiveElements: rows(30) });
+  await mostlyNew.session.ask({ ...page, snapshotText: 'OTHER_BODY', step: 2, history: history(2), interactiveElements: rows(30).map((row) => ({ ...row, ref: row.ref + 100 })) });
+  assert.ok(mostlyNew.written[1].includes('Elements:') && !mostlyNew.written[1].includes('Elements (changes'), 'A delta larger than 70% of the list falls back to the full list');
+  console.log('✓ Partly changed element lists are sent as deltas, with a chain limit and full lists for new pages and retries.');
+}
+
 async function testUnchangedTextWithChangingElements() {
   const page = { url: 'https://example.com/docs', title: 'Docs', snapshotText: 'BODY_START ' + 'article '.repeat(550) };
   const { session, written } = scriptedAgySession(Array.from({ length: 9 }, () => ({ action: 'scroll', direction: 'down' })));
@@ -12287,6 +12324,7 @@ async function runAll() {
   await testContinuingObservationSendsOnlyNewSteps();
   await testUnchangedPageSendsOneLineObservation();
   await testUnchangedTextWithChangingElements();
+  await testChangedElementsAreSentAsDelta();
   await testAgySessionReportsUsageAndTimings();
   await testAgyUsageIsPerTurnFromCumulativeCounts();
   await testAgyRestartCountsUsageFromZero();

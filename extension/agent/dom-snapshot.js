@@ -399,51 +399,58 @@ function observationKeyOf(item) {
   ]);
 }
 
-export function formatObservationLines(items) {
+export function observationEntries(items) {
   const ordered = (Array.isArray(items) ? items : [])
     .filter((item) => item && typeof item === 'object')
     .sort((a, b) => Number(a.inViewport === false) - Number(b.inViewport === false));
-  const lines = [];
   const counts = new Map();
   for (const item of ordered) counts.set(observationKeyOf(item), (counts.get(observationKeyOf(item)) || 0) + 1);
+  return ordered.map((item) => ({
+    ref: item.ref,
+    region: String(item.region || ''),
+    line: formatObservationLine({ ...item, region: '', context: counts.get(observationKeyOf(item)) > 1 ? item.context : undefined }),
+  }));
+}
+
+export function formatObservationLines(items) {
+  const lines = [];
   let current = '';
-  for (const item of ordered) {
-    const region = String(item.region || '');
-    if (region !== current) {
-      lines.push(region ? `[${region}]` : '[no region]');
-      current = region;
+  for (const entry of observationEntries(items)) {
+    if (entry.region !== current) {
+      lines.push(entry.region ? `[${entry.region}]` : '[no region]');
+      current = entry.region;
     }
-    lines.push(formatObservationLine({ ...item, region: '', context: counts.get(observationKeyOf(item)) > 1 ? item.context : undefined }));
+    lines.push(entry.line);
   }
   return lines.join('\n');
 }
 
-
-export function clearAgyRefs(root, seen) {
+export function clearAgyRefs(root, seen, keep) {
   if (!root || seen.has(root) || typeof root.querySelectorAll !== 'function') return;
   seen.add(root);
   try {
     root.querySelectorAll('[data-agy-ref],[data-agy-found]').forEach((el) => {
-      el.removeAttribute('data-agy-ref');
+      if (!keep || !keep.has(el)) el.removeAttribute('data-agy-ref');
       el.removeAttribute('data-agy-found');
     });
   } catch (e) {}
   let hosts = [];
   try { hosts = Array.from(root.querySelectorAll('*')); } catch (e) {}
   for (const host of hosts) {
-    if (host && host.shadowRoot) clearAgyRefs(host.shadowRoot, seen);
+    if (host && host.shadowRoot) clearAgyRefs(host.shadowRoot, seen, keep);
   }
   let frames = [];
   try { frames = Array.from(root.querySelectorAll('iframe, frame')); } catch (e) {}
   for (const frame of frames) {
     try {
-      if (frame && frame.contentDocument) clearAgyRefs(frame.contentDocument, seen);
+      if (frame && frame.contentDocument) clearAgyRefs(frame.contentDocument, seen, keep);
     } catch (e) {}
   }
 }
 
-export function getSnapshotScript() {
+export function getSnapshotScript({ stableRefs = false } = {}) {
   return `(function () {
+  const STABLE_REFS = ${stableRefs ? 'true' : 'false'};
   ${labelHelpersSource()}
   const createInteractionScope = ${createInteractionScope.toString()};
   const composePageText = ${composePageText.toString()};
@@ -842,16 +849,46 @@ export function getSnapshotScript() {
       return names.slice(0, 12);
     }
 
-    const { collected, crossOriginFrames, omittedVisible, omittedBlocked, offscreenCounts } = collectInteractiveElements();
-    clearAgyRefs(document, new Set());
-    const interactiveList = [];
-    let refCounter = 1;
-    for (const candidate of collected) {
-      const item = describe(candidate.el, candidate.rect, candidate.direction);
-      const ref = refCounter++;
+    function assignRefs(list) {
+      if (!STABLE_REFS) {
+        clearAgyRefs(document, new Set());
+        return list.map((candidate, index) => {
+          try { candidate.el.setAttribute('data-agy-ref', String(index + 1)); } catch (e) {}
+          return index + 1;
+        });
+      }
+      const counterKey = Symbol.for('agy.refCounter');
+      let next = Number(window[counterKey]) || 0;
+      const claimed = new Set();
+      const refs = list.map((candidate) => {
+        const raw = candidate.el.getAttribute('data-agy-ref') || '';
+        const known = /^\d+$/.test(raw) ? Number(raw) : 0;
+        if (known > 0 && known <= next && !claimed.has(known)) {
+          claimed.add(known);
+          return known;
+        }
+        return 0;
+      });
+      clearAgyRefs(document, new Set(), new Set(list.map((candidate) => candidate.el)));
+      const assigned = refs.map((ref, index) => {
+        if (ref) return ref;
+        next += 1;
+        try { list[index].el.setAttribute('data-agy-ref', String(next)); } catch (e) {}
+        return next;
+      });
       try {
-        item.el.setAttribute('data-agy-ref', String(ref));
+        Object.defineProperty(window, counterKey, { value: next, writable: true, configurable: true });
       } catch (e) {}
+      return assigned;
+    }
+
+    const { collected, crossOriginFrames, omittedVisible, omittedBlocked, offscreenCounts } = collectInteractiveElements();
+    const refs = assignRefs(collected);
+    const interactiveList = [];
+    for (let index = 0; index < collected.length; index += 1) {
+      const candidate = collected[index];
+      const item = describe(candidate.el, candidate.rect, candidate.direction);
+      const ref = refs[index];
       interactiveList.push({
         ref,
         tag: item.tag,
