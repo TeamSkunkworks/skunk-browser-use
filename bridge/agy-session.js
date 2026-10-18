@@ -64,6 +64,7 @@ const USAGE_FIELDS = [
   ['thinkingTokens', 'thinking_tokens'],
   ['cacheReadTokens', 'cache_read_tokens'],
 ];
+const USAGE_KEYS = [...USAGE_FIELDS.map(([name]) => name), 'totalTokens'];
 
 export function normalizeUsage(raw) {
   if (!raw || typeof raw !== 'object') return null;
@@ -81,10 +82,20 @@ export function addUsage(a, b) {
   if (!a) return b || null;
   if (!b) return a;
   const sum = {};
-  for (const key of [...USAGE_FIELDS.map(([name]) => name), 'totalTokens']) {
+  for (const key of USAGE_KEYS) {
     sum[key] = (a[key] || 0) + (b[key] || 0);
   }
   return sum;
+}
+
+function usageSincePrevious(previous, cumulative) {
+  if (!cumulative) return null;
+  if (!previous) return cumulative;
+  const delta = {};
+  for (const key of USAGE_KEYS) {
+    delta[key] = cumulative[key] >= previous[key] ? cumulative[key] - previous[key] : cumulative[key];
+  }
+  return delta;
 }
 
 function logReasoning(reasoning, usage, meta, runId) {
@@ -284,6 +295,7 @@ export class AgySession {
     this.revived = Boolean(revived);
     this.reanchored = Boolean(reanchored);
     this.turns = 0;
+    this.cumulativeUsage = null;
     this.lastUrl = '';
     this.observedProc = null;
     this.silenceLimitMs = RESULT_SILENCE_LIMIT_MS;
@@ -341,6 +353,7 @@ export class AgySession {
     this.stderrTail = '';
     this.reasoningChunks = [];
     this.initAt = 0;
+    this.cumulativeUsage = null;
     this.proc = spawnAgy(this.agyPath, this.args(), {
       cwd: this.dir,
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -602,7 +615,9 @@ export class AgySession {
         this.rejectWaiters(err);
       }
       const event = await pending;
-      usage = normalizeUsage(event?.result?.usage);
+      const cumulative = normalizeUsage(event?.result?.usage);
+      usage = usageSincePrevious(this.cumulativeUsage, cumulative);
+      if (cumulative) this.cumulativeUsage = cumulative;
       const reasoning = event?.reasoning || '';
       logReasoning(reasoning, usage, meta, this.runId);
       const result = event?.result || {};
