@@ -51,7 +51,7 @@ export function pageTextCapInline(expr, cap = ACTION_RESULT_CAP) {
   return `(() => { const __v = String(${expr} == null ? '' : ${expr}); const __cap = ${limit}; if (__v.length <= __cap) return __v; let __cut = __cap; const __prev = __v.charCodeAt(__cut - 1); if (__prev >= 0xD800 && __prev <= 0xDBFF) __cut = __cut > 1 ? __cut - 1 : Math.min(__v.length, __cut + 1); return __v.slice(0, __cut) + '\\n[truncated: showing ' + __cut + ' of ' + __v.length + ' chars]'; })()`;
 }
 
-function snapCut(text, start, index) {
+export function snapCut(text, start, index) {
   if (index >= text.length) return text.length;
   if (index <= start) return index;
   const prev = text.charCodeAt(index - 1);

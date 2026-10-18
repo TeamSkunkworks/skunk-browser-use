@@ -119,6 +119,7 @@ document.getElementById('b').onclick=()=>setTimeout(()=>{const p=document.create
 <input id="nick" aria-label="닉네임">
 <button type="submit">Sign in</button>
 </body></html>`,
+  '/large-article': `<html><body><article>${Array.from({ length: 63 }, (_, i) => `<a href="#${i}">${i % 2 ? 'Read more' : `Link ${i}`}</a>`).join('')}${Array.from({ length: 3000 }, (_, i) => `<p>Paragraph ${i} <span>of</span> a <b>long</b> post</p>`).join('')}</article></body></html>`,
   '/maxlength': `<html><body><input id="limited" maxlength="5"><textarea id="area" maxlength="8"></textarea><input id="zero" maxlength="0"><input id="free"><input id="invalid" maxlength="-1"></body></html>`,
   '/rich-editor': `<html><body><div id="ce" contenteditable="true" aria-label="댓글 작성"></div></body></html>`,
   '/locked-editor': `<html><body><div id="ce" contenteditable="true" aria-label="게시글 작성"><b>원본</b> 문장</div><script>document.getElementById('ce').addEventListener('beforeinput', (e) => e.preventDefault());</script></body></html>`,
@@ -836,6 +837,17 @@ try {
         assert.ok(rows.includes(`button "x" in "Notice #${id} No 1"`), rows);
         assert.ok(rows.includes(`button "1" in "Notice #${id} No x"`), rows);
       }
+    }),
+  );
+
+  await run('큰 article 안의 중복 링크 때문에 스냅샷이 예산을 넘지 않는다', () =>
+    withController('/large-article', async ({ ctl }) => {
+      const started = Date.now();
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const elapsed = Date.now() - started;
+      assert.ok(elapsed < 1000, `큰 article 스냅샷이 ${elapsed}ms 걸렸다`);
+      assert.equal(snapshot.interactiveElements.filter((item) => item.text === 'Read more').length, 31);
+      assert.ok(snapshot.interactiveElements.every((item) => !item.context || item.context.text.length <= 30));
     }),
   );
 
