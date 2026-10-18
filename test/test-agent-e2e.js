@@ -1662,7 +1662,42 @@ async function runE2ETests() {
   assert.strictEqual(noTabBridge.queries.length, 0);
   console.log('✓ Scenario 40 passed: A missing target still fails when there is no tab to return to');
 
-  console.log('[Scenario 41] Javascript results that keep changing are progress, not a stall');
+  console.log('[Scenario 41] A tab the page opened in the background is activated when the run follows it');
+  setupMockChrome([{ id: 401, url: 'https://shop.example.com/', title: 'Shop' }]);
+  const activatedTabs = [];
+  const originalTabUpdate = chrome.tabs.update;
+  chrome.tabs.update = async (id, info) => {
+    if (info?.active) activatedTabs.push(id);
+    return originalTabUpdate(id, info);
+  };
+  const followCdp = new MockCdpController();
+  followCdp.takeSnapshot = async (tabId) => ({
+    url: (await chrome.tabs.get(tabId)).url,
+    title: '',
+    visibleText: '',
+    interactiveElements: [{ ref: 1, tag: 'a', role: 'link', text: 'Item' }],
+  });
+  let openedTabId;
+  followCdp.click = async () => {
+    const opened = await chrome.tabs.create({ url: 'https://shop.example.com/item', openerTabId: 401 });
+    opened.active = false;
+    openedTabId = opened.id;
+  };
+  const followBridge = new MockBridgeClient([
+    { action: 'snapshot' },
+    { action: 'click', ref: 1, reason: 'Open the item in a new tab' },
+    { action: 'done', message: '새 탭을 확인했습니다' },
+  ]);
+  const followLoop = new AgentLoop({ cdpController: followCdp });
+  const followResult = await followLoop.start({ goal: '상품을 새 탭에서 열어', targetTabId: 401, bridgeClient: followBridge });
+  chrome.tabs.update = originalTabUpdate;
+  assert.strictEqual(followResult.success, true);
+  assert.strictEqual(followLoop.targetTabId, openedTabId);
+  assert.deepStrictEqual(activatedTabs, [openedTabId], 'The followed tab becomes the visible tab, as switch_tab does');
+  assert.strictEqual(followLoop.history.filter((row) => row.status === 'followed').length, 1);
+  console.log('✓ Scenario 41 passed: A followed background tab is activated');
+
+  console.log('[Scenario 42] Javascript results that keep changing are progress, not a stall');
   setupMockChrome([{ id: 130, url: 'https://store.example.com/items', title: 'Store' }]);
   const cdp41 = new MockCdpController();
   let scriptRuns41 = 0;
@@ -1687,9 +1722,9 @@ async function runE2ETests() {
   assert.strictEqual(cdp41.executedActions.filter((entry) => entry.type === 'javascript').length, 8);
   assert.ok(mockBridge41.queries.every((query) => !query.repeatNote), 'Changing results must not produce a repeat warning');
   assert.ok(!String(res41.reason || '').includes('페이지 변화'));
-  console.log('✓ Scenario 41 passed: Changing javascript results are not counted as no page progress');
+  console.log('✓ Scenario 42 passed: Changing javascript results are not counted as no page progress');
 
-  console.log('[Scenario 42] Javascript repeating the same result still stops at maxUnchangedSteps');
+  console.log('[Scenario 43] Javascript repeating the same result still stops at maxUnchangedSteps');
   setupMockChrome([{ id: 131, url: 'https://store.example.com/items', title: 'Store' }]);
   const cdp42 = new MockCdpController();
   cdp42.runPageScript = async (tabId, params) => {
@@ -1715,7 +1750,7 @@ async function runE2ETests() {
   assert.ok(String(mockBridge42.queries[2].repeatNote || '').includes('did not change'), 'Repeated identical results get the repeat warning');
   assert.strictEqual(cdp42.executedActions.filter((entry) => entry.type === 'javascript').length, 6);
   assert.strictEqual(loop42.isRunning, false);
-  console.log('✓ Scenario 42 passed: Javascript repeating an unchanged result is still a stall');
+  console.log('✓ Scenario 43 passed: Javascript repeating an unchanged result is still a stall');
 
   console.log('\nAll End-to-End Simulation Scenarios Passed Successfully!');
 }
