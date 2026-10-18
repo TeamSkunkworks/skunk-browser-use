@@ -1608,7 +1608,61 @@ async function runE2ETests() {
   assert.ok(!groupedTabs.includes(302));
   console.log('✓ Scenario 38 passed: Popup discovery, listing, grouping and explicit window switching');
 
-  console.log('[Scenario 39] A tab the page opened in the background is activated when the run follows it');
+  console.log('[Scenario 39] A followed tab that closes itself returns the run to the tab that opened it');
+  setupMockChrome([{ id: 10, url: 'https://shop.example.com/', title: 'Shop' }]);
+  const realTabsGet = chrome.tabs.get;
+  chrome.tabs.get = async (id) => {
+    try {
+      return await realTabsGet(id);
+    } catch (_) {
+      throw new Error(`No tab with id: ${id}.`);
+    }
+  };
+  const selfCloseCdp = new MockCdpController();
+  selfCloseCdp.takeSnapshot = async (tabId) => ({ url: (await chrome.tabs.get(tabId)).url, title: '', visibleText: '', interactiveElements: [] });
+  let paymentTabId;
+  selfCloseCdp.click = async (tabId) => {
+    if (tabId === 10) {
+      const payment = await chrome.tabs.create({ url: 'https://pay.example.com/', openerTabId: 10 });
+      paymentTabId = payment.id;
+      return;
+    }
+    await chrome.tabs.remove(tabId);
+  };
+  const selfCloseBridge = new MockBridgeClient([
+    { action: 'click', ref: 1, reason: 'Open the payment window' },
+    { action: 'click', ref: 2, reason: 'Confirm and close the payment window' },
+    { action: 'done', message: '결제창 처리를 마쳤습니다' },
+  ]);
+  const selfCloseLoop = new AgentLoop({ cdpController: selfCloseCdp });
+  const selfCloseRes = await selfCloseLoop.start({
+    goal: '결제창을 열고 확인해 줘',
+    targetTabId: 10,
+    bridgeClient: selfCloseBridge,
+  });
+  assert.strictEqual(selfCloseRes.success, true);
+  assert.strictEqual(selfCloseBridge.queries.length, 3);
+  assert.strictEqual(selfCloseBridge.queries[1].url, 'https://pay.example.com/');
+  assert.strictEqual(selfCloseBridge.queries[2].url, 'https://shop.example.com/');
+  assert.strictEqual(selfCloseLoop.targetTabId, 10);
+  assert.strictEqual(selfCloseLoop.history.filter((row) => row.status === 'followed').length, 1);
+  assert.ok(selfCloseLoop.history.some((row) => row.action === 'return_tab' && row.status === 'returned' && row.reason === `target tab #${paymentTabId} closed; returned to #10`));
+  assert.match(buildObservation(selfCloseBridge.queries[2]), new RegExp(`Step 3: return_tab -> returned\\. target tab #${paymentTabId} closed; returned to #10`));
+  assert.strictEqual(selfCloseLoop.history.filter((row) => row.status === 'failed').length, 0);
+  console.log('✓ Scenario 39 passed: The run continues on the opener after the followed tab closes itself');
+
+  console.log('[Scenario 40] A missing target with no tab left to return to still fails the run');
+  setupMockChrome([]);
+  const noTabBridge = new MockBridgeClient([{ action: 'done', message: '호출되면 안 됩니다' }]);
+  const noTabLoop = new AgentLoop({ cdpController: new MockCdpController() });
+  await assert.rejects(
+    () => noTabLoop.start({ goal: '대상 탭이 없음', targetTabId: 501, bridgeClient: noTabBridge }),
+    /대상 탭을 찾을 수 없습니다/,
+  );
+  assert.strictEqual(noTabBridge.queries.length, 0);
+  console.log('✓ Scenario 40 passed: A missing target still fails when there is no tab to return to');
+
+  console.log('[Scenario 41] A tab the page opened in the background is activated when the run follows it');
   setupMockChrome([{ id: 401, url: 'https://shop.example.com/', title: 'Shop' }]);
   const activatedTabs = [];
   const originalTabUpdate = chrome.tabs.update;
@@ -1641,7 +1695,7 @@ async function runE2ETests() {
   assert.strictEqual(followLoop.targetTabId, openedTabId);
   assert.deepStrictEqual(activatedTabs, [openedTabId], 'The followed tab becomes the visible tab, as switch_tab does');
   assert.strictEqual(followLoop.history.filter((row) => row.status === 'followed').length, 1);
-  console.log('✓ Scenario 39 passed: A followed background tab is activated');
+  console.log('✓ Scenario 41 passed: A followed background tab is activated');
 
   console.log('\nAll End-to-End Simulation Scenarios Passed Successfully!');
 }

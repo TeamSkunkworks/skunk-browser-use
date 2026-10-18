@@ -31,7 +31,7 @@ import { armRunImagesIdle, forgetRunImages, rememberRunImages, runImagesFor } fr
 import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/submit-gate.js';
 import { slashQuery } from '../extension/slash-query.js';
 import { headerTabId } from '../extension/header-tab.js';
-import { AgySession, AgySessionError, shouldReanchor, REANCHOR_TURN_LIMIT, NAVIGATE_ACTIONS, RESULT_SILENCE_LIMIT_MS, formatRawResponse, logRejected, isProcessAlive, isolateHomeEnabled } from '../bridge/agy-session.js';
+import { AgySession, AgySessionError, addUsage, shouldReanchor, REANCHOR_TURN_LIMIT, NAVIGATE_ACTIONS, RESULT_SILENCE_LIMIT_MS, formatRawResponse, logRejected, isProcessAlive, isolateHomeEnabled } from '../bridge/agy-session.js';
 import { isDevMode, printableText, devLogFilePath, resetDevLog } from '../bridge/dev-log.js';
 import { createScheduledDispatcher, createScheduledRunner } from '../extension/scheduled-runner.js';
 import { createStatusVerifier } from '../extension/status-verifier.js';
@@ -447,7 +447,7 @@ async function testSensitiveDataMasking() {
     activeElement: emailInput,
     body: { innerText: 'Form body', textContent: 'Form body' },
     getElementById: (id) => (id === 'pw-label' ? { textContent: 'Password', innerText: 'Password' } : null),
-    querySelectorAll: (sel) => (String(sel).includes('data-agy-ref') || String(sel) === 'iframe' ? [] : namedElements),
+    querySelectorAll: (sel) => (String(sel).includes('data-agy-ref') || String(sel) === 'iframe, frame' ? [] : namedElements),
     querySelector: (sel) => (sel === 'input[type="password"]' ? passwordInput : null),
   };
   const namedWindow = {
@@ -604,7 +604,7 @@ async function testSensitiveDataMasking() {
         let done = false;
         return { nextNode: () => (done ? null : ((done = true), { nodeValue: bodyText })) };
       },
-      querySelectorAll: (selector) => (selector === 'iframe' ? frames : controls),
+      querySelectorAll: (selector) => (selector === 'iframe, frame' ? frames : controls),
     });
     const makeFrame = (contentDocument, { shown = true, top = 100 } = {}) => ({
       tagName: 'IFRAME',
@@ -666,6 +666,20 @@ async function testSensitiveDataMasking() {
     assert.strictEqual(fingerprintOfDoc(deepest), '', 'an iframe past the depth limit must disable the cache');
     const crowded = makeDoc({ frames: Array.from({ length: 20 }, () => makeFrame(makeDoc())) });
     assert.strictEqual(fingerprintOfDoc(crowded), '', 'iframes past the count limit must disable the cache');
+
+    const withFrameset = (inner, options) => makeDoc({ frames: [{ ...makeFrame(inner, options), tagName: 'FRAME' }] });
+    const framesetBase = fingerprintOfDoc(withFrameset(makeDoc({ controls: [makeControl('card')] })));
+    assert.ok(framesetBase, 'a readable same-origin frameset frame must produce a fingerprint');
+    assert.notStrictEqual(
+      fingerprintOfDoc(withFrameset(makeDoc({ controls: [makeControl('card', '4111')] }))),
+      framesetBase,
+      'an input value change inside a frameset frame must change the fingerprint',
+    );
+    assert.strictEqual(
+      fingerprintOfDoc(withFrameset(null)),
+      '',
+      'a visible frameset frame whose content cannot be read must disable the cache',
+    );
   }
   assert.ok(PAGE_FINGERPRINT_SCRIPT.includes(pageChangeKey.toString()), 'cache fingerprint must use pageChangeKey');
   assert.ok(PAGE_FINGERPRINT_SCRIPT.includes(controlKey.toString()), 'cache fingerprint must use controlKey');
@@ -4244,7 +4258,7 @@ async function testObservationGaps() {
   const iframeWait = new Function('document', 'window', 'location', `return ${buildWaitProbeScript({ ref: 9 })}`)({
     body: { textContent: '' },
     querySelector: () => null,
-    querySelectorAll: (sel) => (sel === 'iframe' ? [{ contentDocument: frameDoc }] : []),
+    querySelectorAll: (sel) => (sel === 'iframe, frame' ? [{ contentDocument: frameDoc }] : []),
   }, waitWin, { href: 'https://example.com' });
   assert.strictEqual(iframeWait.matched, true, 'wait finds a ref inside a same-origin iframe');
 
@@ -4893,7 +4907,7 @@ function testFoundMarkIsListedPastTheCap() {
 }
 
 async function testNestedRefCleanup() {
-  console.log('\n[TEST] Shadow and iframe refs are cleared before reassignment...');
+  console.log('\n[TEST] Shadow, iframe and frameset refs are cleared before reassignment...');
   function tracked(tag, attrs = {}) {
     const store = { ...attrs };
     return {
@@ -4935,6 +4949,16 @@ async function testNestedRefCleanup() {
   iframe.contentDocument = frameDoc;
   const blocked = tracked('IFRAME');
   Object.defineProperty(blocked, 'contentDocument', { get() { throw new Error('cross'); } });
+  const framesetButton = tracked('BUTTON', { 'data-agy-ref': '6' });
+  const framesetDoc = {
+    querySelectorAll(sel) {
+      const query = String(sel);
+      if (query.includes('data-agy-ref')) return [framesetButton];
+      return [];
+    },
+  };
+  const frameset = tracked('FRAME');
+  frameset.contentDocument = framesetDoc;
   const topButton = tracked('BUTTON');
   const doc = {
     title: 'Refs',
@@ -4943,8 +4967,8 @@ async function testNestedRefCleanup() {
     querySelectorAll(sel) {
       const query = String(sel);
       if (query.includes('data-agy-ref')) return [];
-      if (query === '*') return [host, iframe, blocked, topButton];
-      if (query.includes('iframe')) return [iframe, blocked];
+      if (query === '*') return [host, iframe, blocked, frameset, topButton];
+      if (query.includes('iframe')) return [iframe, blocked, frameset];
       if (query.includes('button')) return [topButton];
       return [];
     },
@@ -4958,6 +4982,7 @@ async function testNestedRefCleanup() {
   const snap = new Function('window', 'document', `return ${getSnapshotScript()}`)(win, doc);
   assert.strictEqual(shadowInput.getAttribute('data-agy-ref'), null, 'stale shadow ref is removed');
   assert.strictEqual(frameButton.getAttribute('data-agy-ref'), null, 'stale iframe ref is removed');
+  assert.strictEqual(framesetButton.getAttribute('data-agy-ref'), null, 'stale frameset frame ref is removed');
   assert.strictEqual(topButton.getAttribute('data-agy-ref'), '1');
   assert.strictEqual(snap.interactiveElements.length, 1);
   assert.strictEqual(snap.interactiveElements[0].ref, 1);
@@ -4965,6 +4990,7 @@ async function testNestedRefCleanup() {
   const shiftedShadow = tracked('BUTTON', { 'data-agy-ref': '5' });
   const shiftedFrame = tracked('BUTTON', { 'data-agy-ref': '5' });
   const shiftedLight = tracked('BUTTON', { 'data-agy-ref': '2' });
+  const shiftedFrameset = tracked('BUTTON', { 'data-agy-ref': '5' });
   const cdp = new CdpController();
   cdp.evaluate = async (_target, expression) => {
     const nestedShadow = {
@@ -4973,14 +4999,18 @@ async function testNestedRefCleanup() {
     const nestedFrame = {
       querySelectorAll(sel) { return String(sel).includes('data-agy-ref') ? [shiftedFrame] : []; },
     };
+    const nestedFramesetDoc = {
+      querySelectorAll(sel) { return String(sel).includes('data-agy-ref') ? [shiftedFrameset] : []; },
+    };
     const nestedIframe = { contentDocument: nestedFrame };
+    const nestedFrameset = { tagName: 'FRAME', contentDocument: nestedFramesetDoc };
     const nestedHost = { shadowRoot: nestedShadow };
     const nestedDoc = {
       querySelectorAll(sel) {
         const query = String(sel);
         if (query.includes('data-agy-ref')) return [shiftedLight];
-        if (query === '*') return [nestedHost, nestedIframe];
-        if (query === 'iframe') return [nestedIframe];
+        if (query === '*') return [nestedHost, nestedIframe, nestedFrameset];
+        if (query === 'iframe, frame') return [nestedIframe, nestedFrameset];
         return [];
       },
     };
@@ -4990,8 +5020,9 @@ async function testNestedRefCleanup() {
   assert.strictEqual(shiftedLight.getAttribute('data-agy-ref'), '12');
   assert.strictEqual(shiftedShadow.getAttribute('data-agy-ref'), '15');
   assert.strictEqual(shiftedFrame.getAttribute('data-agy-ref'), '15');
+  assert.strictEqual(shiftedFrameset.getAttribute('data-agy-ref'), '15');
   assert.strictEqual(max, 15);
-  console.log('✓ One ref points at the current snapshot element, including shadow and iframe.');
+  console.log('✓ One ref points at the current snapshot element, including shadow, iframe and frameset frame.');
 }
 function testShadowAndFileControls() {
   console.log('\n[TEST] File inputs are buttons; shadow labels and focus resolve inside the shadow root...');
@@ -5039,7 +5070,7 @@ function testShadowAndFileControls() {
     activeElement: { shadowRoot },
     body: { innerText: 'Shadow body', textContent: 'Shadow body' },
     getElementById: () => null,
-    querySelectorAll: (sel) => (String(sel).includes('data-agy-ref') || String(sel) === 'iframe' ? [] : [fileInput, shadowField]),
+    querySelectorAll: (sel) => (String(sel).includes('data-agy-ref') || String(sel) === 'iframe, frame' ? [] : [fileInput, shadowField]),
     querySelector: () => null,
   };
   const win = {
@@ -5093,7 +5124,7 @@ function testFrameFocusAndSelectRoles() {
     activeElement: frameField,
     body: { innerText: 'Frame body', textContent: 'Frame body' },
     getElementById: (id) => (id === 'field-lbl' ? frameLabel : null),
-    querySelectorAll: (sel) => (String(sel) === 'iframe' || String(sel).includes('data-agy-ref') ? [] : frameControls),
+    querySelectorAll: (sel) => (String(sel) === 'iframe, frame' || String(sel).includes('data-agy-ref') ? [] : frameControls),
     querySelector: () => null,
   };
   for (const control of frameControls) control.ownerDocument = frameDoc;
@@ -5103,7 +5134,7 @@ function testFrameFocusAndSelectRoles() {
     activeElement: iframe,
     body: { innerText: 'Parent body', textContent: 'Parent body' },
     getElementById: () => null,
-    querySelectorAll: (sel) => (String(sel) === 'iframe' ? [iframe] : []),
+    querySelectorAll: (sel) => (String(sel) === 'iframe, frame' ? [iframe] : []),
     querySelector: () => null,
   };
   const win = {
@@ -5143,7 +5174,7 @@ function testControlsInsideNonInteractiveShadowHosts() {
   const shadowRoot = {
     activeElement: null,
     getElementById: () => null,
-    querySelectorAll: (sel) => (String(sel) === 'iframe' || String(sel) === '*' || String(sel).includes('data-agy-ref') ? [] : [deepButton]),
+    querySelectorAll: (sel) => (String(sel) === 'iframe, frame' || String(sel) === '*' || String(sel).includes('data-agy-ref') ? [] : [deepButton]),
   };
   const host = { shadowRoot };
   const doc = {
@@ -5482,7 +5513,7 @@ async function testInstantScrollBeforeClick() {
   const findDoc = {
     querySelectorAll(sel) {
       const query = String(sel);
-      if (query === '*' || query === 'iframe') return [];
+      if (query === '*' || query === 'iframe, frame') return [];
       return [foundEl];
     },
   };
@@ -7916,7 +7947,7 @@ async function testAgySessionReportsUsageAndTimings() {
   const session = new AgySession({ goal: 'measure' });
   const events = [
     { event: 'result', result: { status: 'SUCCESS', response: 'not an action', usage: { input_tokens: 1000, output_tokens: 10, thinking_tokens: 5, cache_read_tokens: 200, total_tokens: 1015 } } },
-    { event: 'result', result: { status: 'SUCCESS', structured_output: { action: 'done', message: 'ok' }, usage: { input_tokens: 2000, output_tokens: 20, thinking_tokens: 0, cache_read_tokens: 800 } } },
+    { event: 'result', result: { status: 'SUCCESS', structured_output: { action: 'done', message: 'ok' }, usage: { input_tokens: 3000, output_tokens: 30, thinking_tokens: 12, cache_read_tokens: 1000 } } },
   ];
   session.proc = {
     stdin: {
@@ -7934,9 +7965,9 @@ async function testAgySessionReportsUsageAndTimings() {
   assert.deepStrictEqual(result.usage, {
     inputTokens: 3000,
     outputTokens: 30,
-    thinkingTokens: 5,
+    thinkingTokens: 12,
     cacheReadTokens: 1000,
-    totalTokens: 1015 + 2020,
+    totalTokens: 3000 + 30 + 12,
   });
   assert.ok(result.timings.modelMs >= 20, 'model time covers both attempts');
 
@@ -7951,6 +7982,86 @@ async function testAgySessionReportsUsageAndTimings() {
   };
   assert.strictEqual((await noUsage.ask({ url: 'https://example.com', step: 1 })).usage, null);
   console.log('✓ Usage and model time are reported per turn, including retried attempts.');
+}
+
+async function testAgyUsageIsPerTurnFromCumulativeCounts() {
+  console.log('\n[TEST] agy reports cumulative usage; each turn gets its increment and the turns add up to the last count...');
+  const cumulative = [
+    { input_tokens: 100, output_tokens: 10, thinking_tokens: 5, cache_read_tokens: 0 },
+    { input_tokens: 250, output_tokens: 22, thinking_tokens: 9, cache_read_tokens: 120 },
+    { input_tokens: 400, output_tokens: 35, thinking_tokens: 14, cache_read_tokens: 300 },
+  ];
+  const { session } = streamingAgySession(cumulative.map((usage, index) => ({
+    output: { action: 'click', ref: index + 1 },
+    usage,
+  })));
+  const turnUsage = [];
+  for (let step = 1; step <= cumulative.length; step += 1) {
+    const reply = await session.ask({ url: 'https://example.com/', step, snapshotText: `BODY_${step}` });
+    turnUsage.push(reply.usage);
+  }
+  assert.deepStrictEqual(turnUsage, [
+    { inputTokens: 100, outputTokens: 10, thinkingTokens: 5, cacheReadTokens: 0, totalTokens: 115 },
+    { inputTokens: 150, outputTokens: 12, thinkingTokens: 4, cacheReadTokens: 120, totalTokens: 166 },
+    { inputTokens: 150, outputTokens: 13, thinkingTokens: 5, cacheReadTokens: 180, totalTokens: 168 },
+  ]);
+  assert.deepStrictEqual(turnUsage.reduce(addUsage), { inputTokens: 400, outputTokens: 35, thinkingTokens: 14, cacheReadTokens: 300, totalTokens: 449 });
+  console.log('✓ Each turn reports its increment, and the turns add up to the last cumulative count.');
+}
+
+function fakeAgyMain() {
+  let turns = 0;
+  let buffered = '';
+  const base = Number(process.env.FAKE_AGY_BASE);
+  process.stdout.write(JSON.stringify({ event: 'init', init: { model: 'fake' } }) + '\n');
+  process.stdin.on('data', (chunk) => {
+    buffered += chunk;
+    for (let idx = buffered.indexOf('\n'); idx !== -1; idx = buffered.indexOf('\n')) {
+      buffered = buffered.slice(idx + 1);
+      turns += 1;
+      const inputTokens = base * turns;
+      process.stdout.write(JSON.stringify({
+        event: 'result',
+        result: {
+          status: 'SUCCESS',
+          structured_output: { action: 'wait', text: 'Ready' },
+          usage: { input_tokens: inputTokens, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0 },
+        },
+      }) + '\n');
+    }
+  });
+}
+
+async function testAgyRestartCountsUsageFromZero() {
+  console.log('\n[TEST] A restarted agy process counts its usage from zero, not from the old process...');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-agy-usage-'));
+  const script = path.join(dir, 'fake-agy.js');
+  fs.writeFileSync(script, `${fakeAgyMain.toString()}\nfakeAgyMain();\n`);
+  const launcher = path.join(dir, process.platform === 'win32' ? 'agy.cmd' : 'agy');
+  fs.writeFileSync(launcher, process.platform === 'win32'
+    ? `@echo off\r\n"${process.execPath}" "${script}"\r\n`
+    : `#!/bin/sh\nexec "${process.execPath}" "${script}"\n`);
+  fs.chmodSync(launcher, 0o755);
+  const previous = process.env.FAKE_AGY_BASE;
+  const session = new AgySession({ goal: 'restart', agyPath: launcher });
+  const inputTokens = async (step) => (await session.ask({ url: 'https://example.com/', step })).usage.inputTokens;
+  try {
+    process.env.FAKE_AGY_BASE = '100';
+    await session.start();
+    const first = [await inputTokens(1), await inputTokens(2)];
+    await session.close();
+    process.env.FAKE_AGY_BASE = '500';
+    await session.start();
+    const restarted = await inputTokens(3);
+    assert.deepStrictEqual(first, [100, 100]);
+    assert.strictEqual(restarted, 500, 'the new process reports 500 for its first turn, not 500 minus the old count');
+  } finally {
+    await session.close();
+    if (previous === undefined) delete process.env.FAKE_AGY_BASE;
+    else process.env.FAKE_AGY_BASE = previous;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  console.log('✓ A restarted agy process starts its usage count from zero.');
 }
 
 async function testAgyStartupIsReportedAsSessionTime() {
@@ -8494,7 +8605,7 @@ async function testBridgeDevLogJsonlFile() {
         usage: { input_tokens: 15, output_tokens: 3, thinking_tokens: 8, cache_read_tokens: 0 },
       },
       {
-        result: { status: 'ERROR', error: 'quota limit', usage: { input_tokens: 4, output_tokens: 1, thinking_tokens: 9, cache_read_tokens: 2 } },
+        result: { status: 'ERROR', error: 'quota limit', usage: { input_tokens: 19, output_tokens: 4, thinking_tokens: 9, cache_read_tokens: 2 } },
       },
       {
         output: { action: 'type', ref: 6, text: 'hello' },
@@ -8573,7 +8684,7 @@ async function testBridgeDevLogJsonlFile() {
 
     const action2 = events.find((e) => e.step === 2 && e.attempt === 2 && e.kind === 'action');
     assert.ok(action2, 'Step 2 attempt 2 action chosen');
-    assert.deepStrictEqual(action2.usage, { inputTokens: 4, outputTokens: 1, thinkingTokens: 9, cacheReadTokens: 2, totalTokens: 14 });
+    assert.deepStrictEqual(action2.usage, { inputTokens: 4, outputTokens: 1, thinkingTokens: 1, cacheReadTokens: 2, totalTokens: 6 });
 
     const { session: session2 } = streamingAgySession([{ output: { action: 'wait', text: 'Ready' } }], { runId: 'run-jsonl-2' });
     session2.goal = firstPreambleGoal;
@@ -12144,6 +12255,8 @@ async function runAll() {
   await testUnchangedPageSendsOneLineObservation();
   await testUnchangedTextWithChangingElements();
   await testAgySessionReportsUsageAndTimings();
+  await testAgyUsageIsPerTurnFromCumulativeCounts();
+  await testAgyRestartCountsUsageFromZero();
   await testAgyStartupIsReportedAsSessionTime();
   await testBridgeActionResultCarriesMetrics();
   testDevSwitchAndStreamReasoningParsing();

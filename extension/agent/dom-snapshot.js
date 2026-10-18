@@ -1,10 +1,11 @@
 import { createInteractionScope } from './interaction-scope.js';
-import { clipText } from './page-tools.js';
+import { clipText, snapCut } from './page-tools.js';
 
 export const PAGE_TEXT_LIMIT = 4000;
 export const LIVE_TEXT_LIMIT = 1000;
 export const FRAME_TEXT_LIMIT = 1000;
 export const MAX_FRAME_TEXTS = 8;
+export const CONTEXT_ROW_TEXT_LIMIT = 300;
 export const PDF_VIEWER_NOTE = "This tab shows a PDF in Chrome's viewer, and its text cannot be read from the page. Do not click viewer controls (print, download, save to Drive) unless the goal asks for them.";
 
 export const INTERACTIVE_QUERY = [
@@ -206,7 +207,7 @@ export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity,
   const blocks = [];
   function visit(root) {
     let frames = [];
-    try { frames = Array.from(root.querySelectorAll('iframe')); } catch (e) {}
+    try { frames = Array.from(root.querySelectorAll('iframe, frame')); } catch (e) {}
     for (const frame of frames) {
       let inner = null;
       try { inner = frame.contentDocument; } catch (e) { inner = null; }
@@ -373,17 +374,20 @@ export function formatObservationLine(item) {
   return parts.join(' ');
 }
 
+function observationKeyOf(item) {
+  return JSON.stringify([
+    item.role || item.tag || 'element',
+    clipText(String(item.ariaLabel || item.placeholder || item.text || item.name || '').replace(/\s+/g, ' '), 80),
+  ]);
+}
+
 export function formatObservationLines(items) {
   const ordered = (Array.isArray(items) ? items : [])
     .filter((item) => item && typeof item === 'object')
     .sort((a, b) => Number(a.inViewport === false) - Number(b.inViewport === false));
   const lines = [];
-  const keyOf = (item) => JSON.stringify([
-    item.role || item.tag || 'element',
-    clipText(String(item.ariaLabel || item.placeholder || item.text || item.name || '').replace(/\s+/g, ' '), 80),
-  ]);
   const counts = new Map();
-  for (const item of ordered) counts.set(keyOf(item), (counts.get(keyOf(item)) || 0) + 1);
+  for (const item of ordered) counts.set(observationKeyOf(item), (counts.get(observationKeyOf(item)) || 0) + 1);
   let current = '';
   for (const item of ordered) {
     const region = String(item.region || '');
@@ -391,7 +395,7 @@ export function formatObservationLines(items) {
       lines.push(region ? `[${region}]` : '[no region]');
       current = region;
     }
-    lines.push(formatObservationLine({ ...item, region: '', context: counts.get(keyOf(item)) > 1 ? item.context : undefined }));
+    lines.push(formatObservationLine({ ...item, region: '', context: counts.get(observationKeyOf(item)) > 1 ? item.context : undefined }));
   }
   return lines.join('\n');
 }
@@ -412,7 +416,7 @@ export function clearAgyRefs(root, seen) {
     if (host && host.shadowRoot) clearAgyRefs(host.shadowRoot, seen);
   }
   let frames = [];
-  try { frames = Array.from(root.querySelectorAll('iframe')); } catch (e) {}
+  try { frames = Array.from(root.querySelectorAll('iframe, frame')); } catch (e) {}
   for (const frame of frames) {
     try {
       if (frame && frame.contentDocument) clearAgyRefs(frame.contentDocument, seen);
@@ -428,11 +432,15 @@ export function getSnapshotScript() {
   const frameTextBlock = ${frameTextBlock.toString()};
   const composeFrameTexts = ${composeFrameTexts.toString()};
   const clearAgyRefs = ${clearAgyRefs.toString()};
+  const snapCut = ${snapCut.toString()};
+  const clipText = ${clipText.toString()};
+  const observationKeyOf = ${observationKeyOf.toString()};
   const interactiveQuery = ${JSON.stringify(INTERACTIVE_QUERY)};
   const PAGE_TEXT_LIMIT = ${PAGE_TEXT_LIMIT};
   const LIVE_TEXT_LIMIT = ${LIVE_TEXT_LIMIT};
   const FRAME_TEXT_LIMIT = ${FRAME_TEXT_LIMIT};
   const MAX_FRAME_TEXTS = ${MAX_FRAME_TEXTS};
+  const CONTEXT_ROW_TEXT_LIMIT = ${CONTEXT_ROW_TEXT_LIMIT};
   return (${function inPageSnapshot() {
     function isFormControl(el) {
       return el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA';
@@ -614,6 +622,22 @@ export function getSnapshotScript() {
     }
 
     const contextValues = new WeakMap();
+    const contextRowNodes = new WeakMap();
+
+    function rowTextNodes(row) {
+      if (contextRowNodes.has(row)) return contextRowNodes.get(row);
+      const walker = row.ownerDocument.createTreeWalker(row, 4);
+      const raw = [];
+      let node;
+      while (raw.length <= CONTEXT_ROW_TEXT_LIMIT && (node = walker.nextNode())) raw.push(node);
+      const nodes = raw.length > CONTEXT_ROW_TEXT_LIMIT ? null : raw.filter((textNode) => {
+        const parent = textNode.parentElement;
+        if (!parent || parent.closest('input, textarea, select, [contenteditable], [role="textbox"], [role="searchbox"], script, style')) return false;
+        return !(typeof parent.checkVisibility === 'function' && !parent.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }));
+      });
+      contextRowNodes.set(row, nodes);
+      return nodes;
+    }
 
     function removeContextText(text, value) {
       const word = (char) => /[\p{L}\p{N}_]/u.test(char);
@@ -639,19 +663,8 @@ export function getSnapshotScript() {
         .map((node) => node.innerText || node.textContent || '').join(' ');
       const groupName = legend ? (legend.innerText || '') : (labelledBy || group?.getAttribute('aria-label') || '');
       const row = el.closest('tr, li, [role="row"], [role="listitem"], article');
-      let rowText = row?.innerText || '';
-      if (row && typeof row.ownerDocument?.createTreeWalker === 'function') {
-        const walker = row.ownerDocument.createTreeWalker(row, 4);
-        const parts = [];
-        let node;
-        while ((node = walker.nextNode())) {
-          const parent = node.parentElement;
-          if (!parent || el.contains(node) || parent.closest('input, textarea, select, [contenteditable], [role="textbox"], [role="searchbox"], script, style')) continue;
-          if (typeof parent.checkVisibility === 'function' && !parent.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
-          parts.push(node.textContent);
-        }
-        rowText = parts.join(' ');
-      }
+      const rowNodes = row ? rowTextNodes(row) : null;
+      const rowText = rowNodes ? rowNodes.filter((node) => !el.contains(node)).map((node) => node.textContent).join(' ') : '';
       const source = groupName || rowText;
       let text = String(source || '').replace(/\s+/g, ' ').trim();
       if (!text) return undefined;
@@ -750,12 +763,13 @@ export function getSnapshotScript() {
         }
         let frames = [];
         try {
-          frames = Array.from(root.querySelectorAll('iframe'));
+          frames = Array.from(root.querySelectorAll('iframe, frame'));
         } catch (e) {
           frames = [];
         }
         for (const frame of frames) {
-          if (!frame || String(frame.tagName || '').toUpperCase() !== 'IFRAME') continue;
+          const tag = String(frame?.tagName || '').toUpperCase();
+          if (tag !== 'IFRAME' && tag !== 'FRAME') continue;
           try {
             if (frame.contentDocument) {
               const fr = frame.getBoundingClientRect();
@@ -842,9 +856,15 @@ export function getSnapshotScript() {
         state: item.state || '',
         value: item.value || '',
         found: candidate.found,
-        context: contextOf(candidate.el),
       });
     }
+
+    const keys = interactiveList.map((item) => observationKeyOf(item));
+    const keyCounts = new Map();
+    for (const key of keys) keyCounts.set(key, (keyCounts.get(key) || 0) + 1);
+    keys.forEach((key, index) => {
+      if (keyCounts.get(key) > 1) interactiveList[index].context = contextOf(collected[index].el);
+    });
 
     const visibleText = asText([
       composePageText(document, { limit: PAGE_TEXT_LIMIT, liveLimit: LIVE_TEXT_LIMIT }),

@@ -239,6 +239,7 @@ export class AgentLoop {
     this.history = [];
     this.agentGroupId = null;
     this.targetTabId = null;
+    this.returnTabIds = [];
     this.actionStartedAt = 0;
     this.knownTabIds = new Set();
     this.threadContext = [];
@@ -445,6 +446,7 @@ export class AgentLoop {
     this.goal = resume ? continuationGoal(goal) : goal;
     this.pendingAttachments = Array.isArray(attachments) ? attachments : [];
     this.targetTabId = targetTabId;
+    this.returnTabIds = [];
     this.bridgeClient = bridgeClient;
     this.model = model;
     this.effort = effort || 'low';
@@ -530,7 +532,9 @@ export class AgentLoop {
         try {
           tab = await chrome.tabs.get(this.targetTabId);
         } catch (e) {
-          throw new Error('대상 탭을 찾을 수 없습니다: ' + e.message);
+          const closedTabId = this.targetTabId;
+          tab = await this.returnToLiveTab(closedTabId);
+          if (!tab) throw new Error('대상 탭을 찾을 수 없습니다: ' + e.message);
         }
 
         if (this.isStopped) break;
@@ -1048,7 +1052,7 @@ export class AgentLoop {
         return;
       }
     }
-    this.targetTabId = tab.id;
+    this.moveTargetTab(tab.id);
     await ignoreErrorAsync(() => chrome.tabs.update(tab.id, { active: true }));
     await this.deferDebugger(tab.id);
     await this.ensureAgentTabGroup(tab.id);
@@ -1059,6 +1063,40 @@ export class AgentLoop {
       status: 'followed',
       reason: `페이지가 연 새 탭을 따라갔습니다 (${tab.url || ''}). 이전 페이지: ${snapshotBefore?.url || ''}`,
     });
+  }
+
+  moveTargetTab(tabId) {
+    if (this.targetTabId && this.targetTabId !== tabId) {
+      this.returnTabIds = this.returnTabIds.filter((id) => id !== tabId);
+      this.returnTabIds.push(this.targetTabId);
+    }
+    this.targetTabId = tabId;
+  }
+
+  async returnToLiveTab(closedTabId) {
+    const tab = await this.findReturnTab();
+    if (!tab?.id) return null;
+    this.targetTabId = tab.id;
+    await this.deferDebugger(tab.id);
+    await this.ensureAgentTabGroup(tab.id);
+    this.history.push({
+      step: this.currentStep,
+      action: 'return_tab',
+      url: tab.url,
+      status: 'returned',
+      reason: `target tab #${closedTabId} closed; returned to #${tab.id}`,
+    });
+    return tab;
+  }
+
+  async findReturnTab() {
+    while (this.returnTabIds.length) {
+      const id = this.returnTabIds.pop();
+      const tab = await ignoreErrorAsync(() => chrome.tabs.get(id), null);
+      if (tab) return tab;
+    }
+    const tabs = await ignoreErrorAsync(() => chrome.tabs.query({ currentWindow: true }), []);
+    return tabs.find((item) => item.active) || tabs[0] || null;
   }
 
   elementByRef(ref) {
@@ -1247,7 +1285,7 @@ export class AgentLoop {
         if (chrome.windows?.update && Number.isInteger(tab.windowId)) {
           await chrome.windows.update(tab.windowId, { focused: true });
         }
-        this.targetTabId = nextId;
+        this.moveTargetTab(nextId);
         await this.deferDebugger(nextId);
         await this.ensureAgentTabGroup(nextId);
         return { ok: true, detail: `switched to tab ${nextId}` };
@@ -1262,7 +1300,7 @@ export class AgentLoop {
           return { ok: false, reason: 'tabs_unavailable' };
         }
         const created = await chrome.tabs.create({ url: dest, active: true, openerTabId: tabId });
-        this.targetTabId = created.id;
+        this.moveTargetTab(created.id);
         await this.deferDebugger(created.id);
         await this.ensureAgentTabGroup(created.id);
         return { ok: true, detail: `opened ${dest}` };
