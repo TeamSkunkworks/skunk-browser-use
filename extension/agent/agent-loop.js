@@ -1053,6 +1053,7 @@ export class AgentLoop {
       }
     }
     this.moveTargetTab(tab.id);
+    await ignoreErrorAsync(() => chrome.tabs.update(tab.id, { active: true }));
     await this.deferDebugger(tab.id);
     await this.ensureAgentTabGroup(tab.id);
     this.history.push({
