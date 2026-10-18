@@ -2122,7 +2122,20 @@ export class CdpController {
     if (signal?.aborted) return { ok: false, reason: 'aborted' };
     const timeout = clampInt(timeoutMs, 200, 15000, 5000);
     if (!ref && !String(text || '').trim() && !String(url || '').trim()) {
-      return { ok: false, reason: 'bad_wait' };
+      if (timeoutMs === undefined || timeoutMs === null || timeoutMs === '') return { ok: false, reason: 'bad_wait' };
+      let timer;
+      let onAbort;
+      const aborted = new Promise((resolve) => {
+        onAbort = () => resolve('aborted');
+        signal?.addEventListener('abort', onAbort, { once: true });
+      });
+      const outcome = await Promise.race([
+        new Promise((resolve) => { timer = setTimeout(() => resolve('done'), timeout); }),
+        aborted,
+      ]);
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      return outcome === 'aborted' ? { ok: false, reason: 'aborted' } : { ok: true, detail: `waited ${timeout}ms` };
     }
     return this.withSession(tabId, async (target) => {
       let expression;

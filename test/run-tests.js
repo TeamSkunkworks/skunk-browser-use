@@ -2907,6 +2907,7 @@ function testRequiredActionArgs() {
     { action: 'history', go: 'back' },
     { action: 'dialog', accept: false },
     { action: 'wait', url: 'https://example.com/done' },
+    { action: 'wait', timeoutMs: 5000 },
   ];
   for (const action of complete) {
     assert.doesNotThrow(() => extractAndValidateAction(action), JSON.stringify(action));
@@ -7200,6 +7201,16 @@ async function testStopAbortsInFlightWait() {
   assert.deepStrictEqual({ ok: result.ok, reason: result.reason }, { ok: false, reason: 'aborted' });
   assert.ok(Date.now() - started < 2000);
   assert.ok(waitCalls[0].signal instanceof AbortSignal);
+
+  const fixed = new CdpController();
+  fixed.withSession = async () => { throw new Error('fixed wait must not open a session'); };
+  const slept = Date.now();
+  assert.deepStrictEqual(await fixed.waitFor(1, { timeoutMs: 250 }), { ok: true, detail: 'waited 250ms' });
+  assert.ok(Date.now() - slept >= 240);
+  assert.deepStrictEqual(await fixed.waitFor(1, {}), { ok: false, reason: 'bad_wait' });
+  const stop = new AbortController();
+  setTimeout(() => stop.abort(), 30);
+  assert.deepStrictEqual(await fixed.waitFor(1, { timeoutMs: 15000, signal: stop.signal }), { ok: false, reason: 'aborted' });
 
   const real = new CdpController();
   real.withSession = async (_tabId, fn) => fn({ tabId: 1 });
