@@ -42,6 +42,26 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
   const liveQuery = '[role="alert"], [role="status"], [role="alertdialog"], [role="dialog"], [aria-live]:not([aria-live="off"]), dialog[open]';
   const mainQuery = 'main, article, [role="main"]';
   const seen = new Set();
+  const styles = new Map();
+  const styled = Boolean(doc.body?.childNodes && doc.defaultView);
+
+  function styleOf(node) {
+    let style = styles.get(node);
+    if (!style) {
+      style = doc.defaultView.getComputedStyle(node);
+      styles.set(node, style);
+    }
+    return style;
+  }
+
+  function isHidden(node) {
+    const style = styleOf(node);
+    return style.display === 'none' || style.contentVisibility === 'hidden';
+  }
+
+  function isBlockLevel(node) {
+    return !['inline', 'contents', 'inline-block'].includes(styleOf(node).display);
+  }
 
   function childrenOf(node) {
     if (node.shadowRoot) return node.shadowRoot.childNodes;
@@ -52,35 +72,69 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
     return node.childNodes || [];
   }
 
-  function queryAll(selector) {
-    if (!doc.body?.childNodes || !doc.defaultView) return Array.from(doc.querySelectorAll(selector));
-    const matches = [];
-    function visit(node) {
-      if (node.nodeType !== 1) return;
-      const style = doc.defaultView.getComputedStyle(node);
-      if (style.display === 'none' || style.contentVisibility === 'hidden') return;
-      if (node.matches(selector)) matches.push(node);
-      for (const child of childrenOf(node)) visit(child);
+  function isReachable(node) {
+    let el = node;
+    while (el && el !== doc.body) {
+      if (isHidden(el)) return false;
+      el = el.parentElement;
     }
-    visit(doc.body);
-    return matches;
+    return Boolean(el) && !isHidden(el);
   }
 
-  function linesOf(el) {
+  function hasShadowRoot(node) {
+    if (node.shadowRoot) return true;
+    const children = node.childNodes || [];
+    for (let i = 0; i < children.length; i += 1) {
+      if (children[i].nodeType === 1 && hasShadowRoot(children[i])) return true;
+    }
+    return false;
+  }
+
+  function locate() {
+    if (!styled) {
+      let regions = [];
+      let main = null;
+      try { regions = Array.from(doc.querySelectorAll(liveQuery)); } catch (e) {}
+      try { main = doc.querySelector(mainQuery); } catch (e) {}
+      return { regions, main };
+    }
+    if (!hasShadowRoot(doc.body)) {
+      let regions = [];
+      let main = null;
+      try {
+        regions = Array.from(doc.querySelectorAll(liveQuery)).filter(isReachable);
+        main = Array.from(doc.querySelectorAll(mainQuery)).find(isReachable) || null;
+      } catch (e) {}
+      return { regions, main };
+    }
+    const regions = [];
+    let main = null;
+    function visit(node) {
+      if (node.nodeType !== 1 || isHidden(node)) return;
+      if (node.matches(liveQuery)) regions.push(node);
+      if (!main && node.matches(mainQuery)) main = node;
+      for (const child of childrenOf(node)) visit(child);
+    }
+    try { visit(doc.body); } catch (e) {}
+    return { regions, main };
+  }
+
+  function linesOf(el, skip = null) {
     if (!el) return [];
     const chunks = [];
     function visit(node) {
+      if (node === skip) return;
       if (node.nodeType === 3) {
         chunks.push(node.textContent);
         return;
       }
       if (node.nodeType !== 1 || /^(SELECT|DATALIST|OPTION|SCRIPT|STYLE|NOSCRIPT)$/.test(node.tagName)) return;
-      const style = doc.defaultView.getComputedStyle(node);
+      const style = styleOf(node);
       if (style.display === 'none' || style.contentVisibility === 'hidden') return;
       if (style.display === 'table-row' || node.getAttribute?.('role') === 'row') {
         const cells = Array.from(childrenOf(node)).filter((child) => {
           if (child.nodeType !== 1) return false;
-          const cellStyle = doc.defaultView.getComputedStyle(child);
+          const cellStyle = styleOf(child);
           if (cellStyle.display === 'none' || cellStyle.contentVisibility === 'hidden') return false;
           return cellStyle.display === 'table-cell' || /^(TD|TH)$/.test(child.tagName)
             || ['cell', 'gridcell', 'columnheader', 'rowheader'].includes(child.getAttribute?.('role'));
@@ -90,7 +144,7 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
           return;
         }
       }
-      const block = !['inline', 'contents', 'inline-block'].includes(style.display);
+      const block = isBlockLevel(node);
       if (block || node.tagName === 'BR') chunks.push('\n');
       for (const child of childrenOf(node)) {
         if (child.nodeType === 3 && style.visibility !== 'visible') continue;
@@ -112,17 +166,16 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
     return rect.width > 0 && rect.height > 0;
   }
 
-  function unseen(el) {
-    const lines = linesOf(el);
+  function unseen(el, skip = null) {
+    const lines = linesOf(el, skip);
     const fresh = lines.filter((line) => !seen.has(line));
     lines.forEach((line) => seen.add(line));
     return fresh;
   }
 
+  const { regions, main } = locate();
   const live = [];
   let remaining = liveLimit;
-  let regions = [];
-  try { regions = queryAll(liveQuery); } catch (e) {}
   for (const region of regions) {
     if (remaining <= 0) break;
     if (!isRendered(region)) continue;
@@ -138,12 +191,8 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
     taken.forEach((line) => seen.add(line));
   }
 
-  let main = null;
-  try {
-    main = doc.body?.childNodes && doc.defaultView ? queryAll(mainQuery)[0] || null : doc.querySelector(mainQuery);
-  } catch (e) {}
   const mainLines = unseen(main);
-  const bodyLines = unseen(doc.body);
+  const bodyLines = unseen(doc.body, styled && main && isBlockLevel(main) ? main : null);
   return live.concat(mainLines, bodyLines).join('\n').slice(0, limit);
 }
 

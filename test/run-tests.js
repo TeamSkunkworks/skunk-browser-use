@@ -3658,6 +3658,65 @@ function testClampInt() {
   console.log('✓ clampInt correctly limits, rounds, and falls back.');
 }
 
+function testComposePageTextStyleLookups() {
+  console.log('\n[TEST] composePageText reads each element style once and skips main candidates inside hidden subtrees...');
+  const styleReads = new Map();
+  const defaultView = {
+    getComputedStyle: (node) => {
+      styleReads.set(node, (styleReads.get(node) || 0) + 1);
+      return { display: node.display, visibility: node.visibility, contentVisibility: node.contentVisibility };
+    },
+  };
+  const element = (tagName, { display = 'block', role = null, shadowRoot = null, children = [] } = {}) => {
+    const node = {
+      nodeType: 1,
+      tagName,
+      display,
+      visibility: 'visible',
+      contentVisibility: 'visible',
+      shadowRoot,
+      parentElement: null,
+      childNodes: children,
+      getAttribute: (name) => (name === 'role' ? role : null),
+      matches: (selector) => selector.split(',').map((part) => part.trim())
+        .some((part) => part === tagName.toLowerCase() || part === `[role="${role}"]`),
+    };
+    for (const child of children) {
+      if (child.nodeType === 1) child.parentElement = node;
+    }
+    return node;
+  };
+  const textNode = (textContent) => ({ nodeType: 3, textContent });
+  const descendants = (root) => root.childNodes
+    .filter((child) => child.nodeType === 1)
+    .flatMap((child) => [child, ...descendants(child)]);
+  const documentOf = (body) => {
+    const all = descendants(body);
+    return {
+      body,
+      defaultView,
+      querySelectorAll: (selector) => all.filter((node) => node.matches(selector)),
+      querySelector: (selector) => all.find((node) => node.matches(selector)) || null,
+    };
+  };
+
+  const hiddenMain = element('DIV', { display: 'none', children: [element('MAIN', { children: [textNode('숨긴 본문')] })] });
+  const statusNode = element('DIV', { role: 'status', children: [textNode('재고 3개 남음')] });
+  const visibleMain = element('MAIN', { children: [element('P', { children: [textNode('본문')] }), statusNode] });
+  const alertNode = element('DIV', { role: 'alert', children: [textNode('결제 실패')] });
+  const nativeDoc = documentOf(element('BODY', { children: [hiddenMain, visibleMain, alertNode] }));
+  assert.strictEqual(composePageText(nativeDoc), '재고 3개 남음\n결제 실패\n본문');
+  assert.ok([...styleReads.values()].every((count) => count === 1), 'each element style is read at most once');
+
+  styleReads.clear();
+  const shadowMain = element('MAIN', { children: [textNode('그림자 본문')] });
+  const host = element('PRODUCT-CARD', { shadowRoot: { childNodes: [shadowMain] }, children: [textNode('할당되지 않은 글')] });
+  const shadowDoc = documentOf(element('BODY', { children: [host, element('P', { children: [textNode('가벼운 글')] })] }));
+  assert.strictEqual(composePageText(shadowDoc), '그림자 본문\n가벼운 글');
+  assert.ok([...styleReads.values()].every((count) => count === 1), 'shadow traversal reads each element style at most once');
+  console.log('✓ composePageText reads each style once and picks the first reachable main.');
+}
+
 async function testPageReading() {
   console.log('\n[TEST 9] Chunked read, search discovery, landmarks, and site tools...');
   const piece = 'Sentence number one is here. ';
@@ -11999,6 +12058,7 @@ async function runAll() {
   testTextDigest();
   testClampInt();
   await testPageReading();
+  testComposePageTextStyleLookups();
   await testObservationGaps();
   await testNestedRefCleanup();
   testShadowAndFileControls();
