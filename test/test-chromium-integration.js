@@ -668,6 +668,28 @@ function sleep(ms) {
 }
 
 try {
+  await run('shadow root 안에서만 바뀐 화면은 스냅샷 캐시를 무효화한다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent('<div id="host"></div>');
+      await page.evaluate(() => {
+        const root = document.getElementById('host').attachShadow({ mode: 'open' });
+        root.innerHTML = '<p id="status">Status: open, 42 items pending</p><button id="toggle" aria-expanded="false">Show details</button><div id="slot"></div>';
+        root.getElementById('toggle').addEventListener('click', (event) => {
+          root.getElementById('status').textContent = 'Status: closed';
+          event.target.setAttribute('aria-expanded', 'true');
+          root.getElementById('slot').innerHTML = '<button>Approve all</button>';
+        });
+      });
+      const before = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.match(before.visibleText, /Status: open/);
+      const fingerprintBefore = await page.evaluate(PAGE_FINGERPRINT_SCRIPT);
+      await page.evaluate(() => document.getElementById('host').shadowRoot.getElementById('toggle').click());
+      assert.notEqual(await page.evaluate(PAGE_FINGERPRINT_SCRIPT), fingerprintBefore);
+      const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.match(after.visibleText, /Status: closed/);
+      assert.ok(after.interactiveElements.some((el) => /Approve all/.test(el.text)), JSON.stringify(after.interactiveElements));
+    }));
+
   await run('같은 요소는 스냅샷이 바뀌어도 같은 ref를 유지하고 새 요소는 새 번호를 받는다', () =>
     withController('/quiet', async ({ page, ctl }) => {
       await page.setContent('<main>' + Array.from({ length: 6 }, (_, i) => `<a id="l${i}" href="#${i}">Link ${i}</a>`).join('') + '</main>');

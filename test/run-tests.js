@@ -578,6 +578,27 @@ async function testSensitiveDataMasking() {
       fingerprintOf(emailAfter),
       'an input value change past the label sample must change the fingerprint',
     );
+    const shadowFingerprint = (shadowText, shadowControls) => {
+      const shadowRoot = {
+        textContent: shadowText,
+        querySelectorAll: (selector) => (selector === '*' ? [] : shadowControls),
+      };
+      const host = { shadowRoot };
+      const doc = {
+        title: 'T',
+        scrollingElement: { scrollTop: 0 },
+        body: { textContent: 'page', innerText: 'page' },
+        createTreeWalker: () => ({ nextNode: () => null }),
+        querySelectorAll: (selector) => (selector === '*' ? [host] : []),
+      };
+      const run = new Function('document', 'location', 'window', 'NodeFilter', `return ${PAGE_FINGERPRINT_SCRIPT}`);
+      return run(doc, { href: 'https://example.com/' }, { innerHeight: 800 }, { SHOW_TEXT: 4 });
+    };
+    const shadowBaseline = shadowFingerprint('Status: open', [makeEl('Show details')]);
+    assert.strictEqual(shadowFingerprint('Status: open', [makeEl('Show details')]), shadowBaseline);
+    assert.notStrictEqual(shadowFingerprint('Status: closed', [makeEl('Show details')]), shadowBaseline, 'text that changes only inside an open shadow root must change the fingerprint');
+    assert.notStrictEqual(shadowFingerprint('Status: open', [makeEl('Show details', { expanded: 'true' })]), shadowBaseline, 'a control state that changes only inside an open shadow root must change the fingerprint');
+    assert.notStrictEqual(shadowFingerprint('Status: open', [makeEl('Show details'), makeEl('Approve all')]), shadowBaseline, 'a control that appears only inside an open shadow root must change the fingerprint');
     let perElementTextReads = 0;
     const withTextProbe = (el) => Object.defineProperties(el, {
       innerText: { get: () => { perElementTextReads += 1; return ''; } },
