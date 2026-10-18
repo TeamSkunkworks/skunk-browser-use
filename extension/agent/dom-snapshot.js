@@ -207,7 +207,7 @@ export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity,
   const blocks = [];
   function visit(root) {
     let frames = [];
-    try { frames = Array.from(root.querySelectorAll('iframe')); } catch (e) {}
+    try { frames = Array.from(root.querySelectorAll('iframe, frame')); } catch (e) {}
     for (const frame of frames) {
       let inner = null;
       try { inner = frame.contentDocument; } catch (e) { inner = null; }
@@ -416,7 +416,7 @@ export function clearAgyRefs(root, seen) {
     if (host && host.shadowRoot) clearAgyRefs(host.shadowRoot, seen);
   }
   let frames = [];
-  try { frames = Array.from(root.querySelectorAll('iframe')); } catch (e) {}
+  try { frames = Array.from(root.querySelectorAll('iframe, frame')); } catch (e) {}
   for (const frame of frames) {
     try {
       if (frame && frame.contentDocument) clearAgyRefs(frame.contentDocument, seen);
@@ -763,12 +763,13 @@ export function getSnapshotScript() {
         }
         let frames = [];
         try {
-          frames = Array.from(root.querySelectorAll('iframe'));
+          frames = Array.from(root.querySelectorAll('iframe, frame'));
         } catch (e) {
           frames = [];
         }
         for (const frame of frames) {
-          if (!frame || String(frame.tagName || '').toUpperCase() !== 'IFRAME') continue;
+          const tag = String(frame?.tagName || '').toUpperCase();
+          if (tag !== 'IFRAME' && tag !== 'FRAME') continue;
           try {
             if (frame.contentDocument) {
               const fr = frame.getBoundingClientRect();
@@ -878,7 +879,7 @@ export function getSnapshotScript() {
     ];
     const notes = [];
     if (omittedBlocked > 0) {
-      notes.push(omittedBlocked + ' controls blocked by inert content or an open modal dialog are not listed. Answer the dialog first if one is open.');
+      notes.push(omittedBlocked + ' controls blocked by inert content or an open modal dialog are not listed. Close the open modal dialog or act inside it if one is open.');
     }
     if (omittedVisible > 0) {
       notes.push(omittedVisible + ' visible interactive elements were omitted from this observation. Use find with the element\'s text to reach it.');

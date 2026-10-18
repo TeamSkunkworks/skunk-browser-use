@@ -190,6 +190,9 @@ root.querySelector('#nested').attachShadow({ mode: 'open' }).innerHTML = '<p>중
 <button id="deep" type="button" style="position:absolute;left:100px;top:90px" onclick="document.body.dataset.clicked='1'">안쪽 버튼</button>
 <input aria-label="안쪽 입력" style="position:absolute;left:100px;top:150px">
 </body></html>`,
+  '/frameset-host': `<html><frameset cols="200,*"><frame id="menu" src="/frameset-menu"><frame id="content" src="/frameset-content"></frameset></html>`,
+  '/frameset-menu': `<html><body><a id="nav" href="#">계좌 조회</a></body></html>`,
+  '/frameset-content': `<html><body><p id="msg">계좌 잔액은 1,200,000원입니다</p><button id="pay" type="button" onclick="document.body.dataset.clicked='1'">이체</button></body></html>`,
   '/inline-style': `<html><body>
 <input id="a" aria-label="검색어" style="box-shadow: 0 0 0 3px rgb(34, 197, 94); outline: 1px dotted blue">
 <button id="b" style="box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4)">구매</button>
@@ -288,6 +291,10 @@ function crossOriginHostPage(port) {
 </body></html>`;
 }
 
+function crossOriginFramesetPage(port) {
+  return `<html><frameset cols="200,*"><frame id="menu" src="/frameset-menu"><frame id="content" src="http://localhost:${port}/frameset-content"></frameset></html>`;
+}
+
 function startServer() {
   const server = http.createServer((req, res) => {
     const { pathname } = new URL(req.url, 'http://localhost');
@@ -324,7 +331,8 @@ function startServer() {
       res.end('a,b\n1,2\n');
       return;
     }
-    const html = pathname === '/iframe-cross-host' ? crossOriginHostPage(req.socket.localPort) : PAGES[pathname];
+    const crossOriginPage = { '/iframe-cross-host': crossOriginHostPage, '/frameset-cross-host': crossOriginFramesetPage }[pathname];
+    const html = crossOriginPage ? crossOriginPage(req.socket.localPort) : PAGES[pathname];
     if (!html) {
       res.writeHead(404);
       res.end();
@@ -629,7 +637,7 @@ try {
     await run(`모달 ${kind}: 차단된 배경을 제외하고 닫힌 뒤 복원한다`, () =>
       withController('/quiet', async ({ page, ctl }) => {
         await page.setContent(`<main id="app" aria-hidden="true"><button id="background">Background action</button><div id="host"></div><iframe src="/frame"></iframe></main>
-          ${kind === 'native' ? '<dialog id="modal">' : '<div id="modal" role="dialog" aria-modal="true" hidden>'}
+          ${kind === 'native' ? '<dialog id="modal">' : '<div id="modal" role="dialog" aria-modal="true" hidden style="position:fixed;inset:0">'}
           <button id="ok">OK</button>${kind === 'native' ? '</dialog>' : '</div>'}`);
         await page.locator('iframe').evaluate((frame) => new Promise((resolve) => {
           if (frame.contentDocument.readyState === 'complete') resolve();
@@ -679,6 +687,32 @@ try {
       }),
     );
   }
+  await run('aria-modal 패널이 배경을 가리지 않으면 배경 컨트롤을 막지 않는다 (Bootstrap offcanvas)', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`<main><button>Add to cart 3</button><a href="#">Feature link</a><div id="host"></div><button style="position:fixed;top:0;right:0">Under panel</button></main>
+        <div role="dialog" aria-modal="true" style="position:fixed;top:0;right:0;width:320px;height:100vh;background:#fff"><a href="#">Panel link</a></div>`);
+      await page.evaluate(() => {
+        document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<button>Shadow cart</button>';
+      });
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.deepEqual(snapshot.interactiveElements.map((el) => el.text).sort(), ['Add to cart 3', 'Feature link', 'Panel link', 'Shadow cart']);
+      assert.match(snapshot.overflowNote, /1 controls blocked/);
+    }),
+  );
+
+  await run('find: 열린 모달에 가려진 배경 버튼은 (found)를 약속하지 않고 막혔다고 알린다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`<main><button>Background action</button></main>
+        <div role="dialog" aria-modal="true" style="position:fixed;inset:0;background:#fff"><button>Modal action</button></div>`);
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const result = await ctl.find(TAB_ID, { query: 'Background action' });
+      assert.equal(result.ok, true);
+      assert.match(result.detail, /blocked by inert content or an open modal dialog/);
+      const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.deepEqual(after.interactiveElements.filter((el) => el.found), []);
+    }),
+  );
+
   await run('click: 실제 브라우저에서 마우스 이벤트로 버튼이 눌린다', () =>
     withController('/click', async ({ page, ctl }) => {
       const box = await page.locator('#b').boundingBox();
@@ -1501,6 +1535,66 @@ try {
       assert.ok(!snapshot.visibleText.includes('끝 표지'), '프레임 본문이 상한 없이 관찰에 들어감');
       const read = await ctl.readText(TAB_ID, { maxLength: 20000 });
       assert.ok(read.detail.includes('끝 표지'), 'read가 프레임 끝까지 읽지 못함');
+    }),
+  );
+
+  await run('frameset: 같은 출처 <frame> 본문과 요소가 관찰 텍스트와 요소 목록에 들어간다', () =>
+    withController('/frameset-host', async ({ ctl }) => {
+      const snapshot = await ctl.takeSnapshot(TAB_ID);
+      assert.match(snapshot.visibleText, /\[frame [^\]\n]*\/frameset-content\]\n계좌 잔액은 1,200,000원입니다/, snapshot.visibleText);
+      assert.match(snapshot.visibleText, /\[frame [^\]\n]*\/frameset-menu\]\n계좌 조회/, snapshot.visibleText);
+      const lines = formatObservationLines(snapshot.interactiveElements);
+      assert.match(lines, /link "계좌 조회"/, lines);
+      assert.match(lines, /button "이체"/, lines);
+      const pay = snapshot.interactiveElements.find((el) => el.text === '이체');
+      assert.ok(pay.rect.x >= 200, `frame의 위치(200px)가 요소 좌표에 더해지지 않음: ${pay.rect.x}`);
+    }),
+  );
+
+  await run('frameset: <frame> 안의 요소를 관찰 ref로 클릭하면 그 프레임에서 동작한다', () =>
+    withController('/frameset-host', async ({ page, ctl }) => {
+      const snapshot = await ctl.takeSnapshot(TAB_ID);
+      const pay = snapshot.interactiveElements.find((el) => el.text === '이체');
+      assert.ok(pay, 'frame 버튼이 관찰에 없음');
+      const clicked = await ctl.click(TAB_ID, { ref: pay.ref });
+      assert.equal(clicked.ok, true, JSON.stringify(clicked));
+      const content = page.frames().find((frame) => frame.url().endsWith('/frameset-content'));
+      assert.ok(content, 'frame이 로드되지 않았다');
+      assert.equal(await content.evaluate(() => document.body.dataset.clicked), '1', 'frame 버튼이 클릭되지 않음');
+    }),
+  );
+
+  await run('frameset: 교차 출처 <frame>의 글과 요소도 관찰과 ref 클릭에 들어간다', () =>
+    withController('/frameset-cross-host', async ({ page, ctl }) => {
+      const snapshot = await ctl.takeSnapshot(TAB_ID);
+      assert.ok(snapshot.visibleText.includes('계좌 잔액은 1,200,000원입니다'), `관찰에 교차 출처 frame 본문이 없음\n${snapshot.visibleText}`);
+      assert.ok(snapshot.visibleText.includes('계좌 조회'), `관찰에 같은 출처 frame 본문이 없음\n${snapshot.visibleText}`);
+      const pay = snapshot.interactiveElements.find((el) => el.text === '이체');
+      assert.ok(pay, 'frame 버튼이 관찰에 없음');
+      const clicked = await ctl.click(TAB_ID, { ref: pay.ref, frameId: pay.frameId, sessionId: pay.sessionId });
+      assert.equal(clicked.ok, true, JSON.stringify(clicked));
+      const content = page.frames().find((frame) => frame.url().startsWith('http://localhost'));
+      assert.ok(content, '교차 출처 frame이 로드되지 않았다');
+      assert.equal(await content.evaluate(() => document.body.dataset.clicked), '1', '교차 출처 frame 버튼이 클릭되지 않음');
+    }),
+  );
+
+  await run('frameset: 프레임 본문이 바뀌면 이전 관찰을 재사용하지 않는다', () =>
+    withController('/frameset-host', async ({ page, ctl }) => {
+      const snapshots = countPageSnapshots(ctl);
+      const content = page.frames().find((frame) => frame.url().endsWith('/frameset-content'));
+      assert.ok(content, 'frame이 로드되지 않았다');
+
+      await ctl.takeSnapshot(TAB_ID);
+      await ctl.takeSnapshot(TAB_ID);
+      assert.equal(snapshots.count, 1, 'frame이 그대로면 캐시를 재사용해야 한다');
+
+      await content.evaluate(() => {
+        document.getElementById('msg').textContent = '계좌가 잠겼습니다';
+      });
+      const changed = await ctl.takeSnapshot(TAB_ID);
+      assert.equal(snapshots.count, 2, 'frame 본문이 바뀌면 캐시를 쓰면 안 된다');
+      assert.ok(changed.visibleText.includes('계좌가 잠겼습니다'), changed.visibleText);
     }),
   );
 

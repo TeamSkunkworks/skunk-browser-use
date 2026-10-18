@@ -1,6 +1,6 @@
 import { isUploadPathAllowed } from './cdp-controller.js';
 import { ignoreErrorAsync } from './ignore-error.js';
-import { pageSignature } from './page-fingerprint.js';
+import { hashText, pageSignature } from './page-fingerprint.js';
 import { clipSnippet } from './page-tools.js';
 import { applyBridgeMetrics, createStepMetric, summarizeRunMetrics } from './run-metrics.js';
 import { LOCAL_ACTIONS, normalizeExecScope } from './exec-scope.js';
@@ -30,6 +30,11 @@ const READ_ONLY_ACTIONS = new Set([
   'read_console',
   'read_network',
   'snapshot',
+]);
+
+const RESULT_ACTIONS = new Set([
+  'javascript',
+  'call_tool',
 ]);
 
 const DEFAULT_MAX_READ_CHUNKS = 24;
@@ -64,9 +69,10 @@ function observeControlNote(reason) {
 export function nextRepeatState(state, signature) {
   const previousSignature = state?.previousSignature || '';
   const lastActionType = state?.lastActionType || '';
+  const lastActionYielded = Boolean(state?.lastActionYielded);
   let unchangedStreak = state?.unchangedStreak || 0;
   let repeatNote = '';
-  if (previousSignature && signature === previousSignature && lastActionType && !STALL_EXEMPT.has(lastActionType)) {
+  if (previousSignature && signature === previousSignature && lastActionType && !STALL_EXEMPT.has(lastActionType) && !lastActionYielded) {
     unchangedStreak += 1;
     if (unchangedStreak >= 2) {
       const ref = state?.lastActionRef ? ` ref ${state.lastActionRef}` : '';
@@ -251,6 +257,7 @@ export class AgentLoop {
     this.consecutiveReadChunks = 0;
     this.lastSignature = '';
     this.lastResults = [];
+    this.lastResultHashes = {};
     this.totalTokens = 0;
     this.panelShotTimeouts = 0;
     this.panelShotPending = false;
@@ -475,6 +482,7 @@ export class AgentLoop {
     this.consecutiveReadChunks = 0;
     this.lastSignature = '';
     this.lastResults = [];
+    this.lastResultHashes = {};
     this.totalTokens = 0;
     this.lastElements = [];
     await this.rememberOpenTabs();
@@ -575,13 +583,14 @@ export class AgentLoop {
 
         const signature = pageSignature(snapshot);
         const lastActionType = this.repeatState?.lastActionType || '';
+        const lastActionYielded = Boolean(this.repeatState?.lastActionYielded);
         if (!this.lastSignature || signature !== this.lastSignature) {
           this.consecutiveUnchangedSignatures = 0;
           this.consecutiveReadChunks = 0;
           this.lastSignature = signature;
         } else if (lastActionType === 'read') {
           this.consecutiveReadChunks += 1;
-        } else if (READ_ONLY_ACTIONS.has(lastActionType)) {
+        } else if (READ_ONLY_ACTIONS.has(lastActionType) || lastActionYielded) {
           this.consecutiveReadChunks = 0;
         } else {
           this.consecutiveUnchangedSignatures += 1;
@@ -628,6 +637,7 @@ export class AgentLoop {
           previousSignature: repeat.previousSignature,
           lastActionType: this.repeatState?.lastActionType || '',
           lastActionRef: this.repeatState?.lastActionRef || '',
+          lastActionYielded: lastActionYielded,
           unchangedStreak: repeat.unchangedStreak,
         };
         if (snapshot.blockingDialog) {
@@ -912,18 +922,27 @@ export class AgentLoop {
     return { ok: true };
   }
 
-  rememberAction(action) {
+  rememberAction(action, { yielded = false } = {}) {
     const actionType = action?.action?.toLowerCase() || '';
     this.repeatState = {
       ...(this.repeatState || {}),
       lastActionType: actionType,
       lastActionRef: action?.ref || '',
+      lastActionYielded: yielded,
     };
   }
 
-  recordHistory(snapshot, action, status, reason, result) {
+  yieldsNewResult(actionType, detail) {
+    if (!RESULT_ACTIONS.has(actionType) || !detail) return false;
+    const hash = hashText(detail);
+    const previous = this.lastResultHashes[actionType];
+    this.lastResultHashes[actionType] = hash;
+    return previous !== undefined && previous !== hash;
+  }
+
+  recordHistory(snapshot, action, status, reason, result, options) {
     const actionType = action?.action?.toLowerCase() || '';
-    this.rememberAction(action);
+    this.rememberAction(action, options);
     this.history.push({
       step: this.currentStep,
       action: actionType,
@@ -939,13 +958,14 @@ export class AgentLoop {
   recordSuccess(snapshot, action, modelReason, outcome) {
     this.consecutiveFailures = { key: '', count: 0 };
     const actionType = action?.action?.toLowerCase() || '';
+    const yielded = this.yieldsNewResult(actionType, outcome?.detail);
     if (outcome?.detail) {
       this.lastResults.push({
         action: actionType,
         detail: outcome.detail,
       });
     }
-    this.recordHistory(snapshot, action, 'success', action?.reason || '', outcome?.detail);
+    this.recordHistory(snapshot, action, 'success', action?.reason || '', outcome?.detail, { yielded });
     this.onStepLog({
       step: this.currentStep,
       url: snapshot.url,
@@ -1053,6 +1073,7 @@ export class AgentLoop {
       }
     }
     this.moveTargetTab(tab.id);
+    await ignoreErrorAsync(() => chrome.tabs.update(tab.id, { active: true }));
     await this.deferDebugger(tab.id);
     await this.ensureAgentTabGroup(tab.id);
     this.history.push({

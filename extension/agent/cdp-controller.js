@@ -1,5 +1,6 @@
 import { clearAgyRefs, composePageText, FRAME_TEXT_LIMIT, frameTextBlock, getSnapshotScript, INTERACTIVE_QUERY, labelHelpersSource, PDF_VIEWER_NOTE } from './dom-snapshot.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from './ignore-error.js';
+import { createInteractionScope } from './interaction-scope.js';
 import { PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
 import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, formatSearchDetail, formatToolsDetail, pageTextCapInline, sliceRead } from './page-tools.js';
 
@@ -140,7 +141,7 @@ function findRefSource(refLiteral) {
           if (inner) return inner;
         }
       }
-      const frames = root.querySelectorAll('iframe');
+      const frames = root.querySelectorAll('iframe, frame');
       for (const frame of frames) {
         const inner = ignoreError(() => frame.contentDocument && scanRoot(frame.contentDocument), null);
         if (inner) return inner;
@@ -457,6 +458,7 @@ export function buildFindScript(query) {
       const box = el.getBoundingClientRect();
       return box.width > 0 && box.height > 0;
     }
+    const blockedBy = (${createInteractionScope.toString()})();
     ${refOfSource()}
     function parentOrHost(node) {
       if (node.parentElement) return node.parentElement;
@@ -498,10 +500,12 @@ export function buildFindScript(query) {
     const leaves = pool.filter((el) => !containers.has(el));
     const el = leaves[0] || pool[0];
     ignoreError(() => { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
-    const listed = listable(el);
+    const interactive = listable(el);
+    const blocked = interactive && blockedBy(el) !== '';
+    const listed = interactive && !blocked;
     if (listed) el.setAttribute('data-agy-found', '1');
     const label = labels.get(el) || el.innerText || el.textContent || '';
-    return { ok: true, listed, text: String(label).trim().slice(0, 80) };
+    return { ok: true, listed, blocked, text: String(label).trim().slice(0, 80) };
   })()`;
 }
 
@@ -1611,7 +1615,7 @@ export class CdpController {
         hosts = ignoreError(() => Array.from(root.querySelectorAll('*')), []);
         for (const host of hosts) if (host && host.shadowRoot) visit(host.shadowRoot, seen);
         let frames = [];
-        frames = ignoreError(() => Array.from(root.querySelectorAll('iframe')), []);
+        frames = ignoreError(() => Array.from(root.querySelectorAll('iframe, frame')), []);
         for (const frame of frames) {
           ignoreError(() => { if (frame && frame.contentDocument) visit(frame.contentDocument, seen); });
         }
@@ -1888,13 +1892,15 @@ export class CdpController {
     const bits = modifierBits(modifiers);
     const fromX = px - 28;
     const fromY = py - 16;
-    for (let step = 1; step <= 4; step += 1) {
-      await this.sendCommand(target, 'Input.dispatchMouseEvent', {
-        type: 'mouseMoved',
-        x: Math.round(fromX + ((px - fromX) * step) / 4),
-        y: Math.round(fromY + ((py - fromY) * step) / 4),
-        modifiers: bits,
-      });
+    if (!(await this.isPageHidden(target))) {
+      for (let step = 1; step <= 4; step += 1) {
+        await this.sendCommand(target, 'Input.dispatchMouseEvent', {
+          type: 'mouseMoved',
+          x: Math.round(fromX + ((px - fromX) * step) / 4),
+          y: Math.round(fromY + ((py - fromY) * step) / 4),
+          modifiers: bits,
+        });
+      }
     }
     if (name === 'left' && Number(clickCount) === 2) {
       await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: px, y: py, button: 'left', clickCount: 1, buttons: 1, modifiers: bits });
@@ -1906,6 +1912,11 @@ export class CdpController {
     await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: px, y: py, button: name, clickCount: 1, buttons, modifiers: bits });
     await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: px, y: py, button: name, clickCount: 1, buttons: 0, modifiers: bits });
     return { ok: true, x: px, y: py, button: name, clickCount: 1, modifiers: bits };
+  }
+
+  async isPageHidden(target) {
+    const state = await this.evaluate(target, 'document.visibilityState').catch(() => '');
+    return state === 'hidden';
   }
 
   async dispatchDrag(target, x1, y1, x2, y2) {
@@ -2224,6 +2235,7 @@ export class CdpController {
       }
       if (!result?.ok) return { ok: false, reason: result?.reason || 'not_found' };
       const text = result.text || '';
+      if (result.blocked) return { ok: true, detail: `found "${text}" - blocked by inert content or an open modal dialog, so it is not listed in the next observation` };
       if (!result.listed) return { ok: true, detail: `found "${text}" - scrolled into view` };
       this.cachedSnapshot = null;
       return { ok: true, detail: `found "${text}" - listed in the next observation, tagged (found)` };
@@ -2320,11 +2332,14 @@ export class CdpController {
       const hit = await this.evaluate(scoped.target, buildHoverScript(ref), { userGesture: true, contextId: scoped.contextId });
       if (hit?.ok && typeof hit.x === 'number') {
         const offset = !scoped.local && frameId ? await this.frameOffset(target, frameId) : { x: 0, y: 0 };
-        await this.sendCommand(scoped.local ? scoped.target : target, 'Input.dispatchMouseEvent', {
-          type: 'mouseMoved',
-          x: hit.x + offset.x,
-          y: hit.y + offset.y,
-        });
+        const inputTarget = scoped.local ? scoped.target : target;
+        if (!(await this.isPageHidden(inputTarget))) {
+          await this.sendCommand(inputTarget, 'Input.dispatchMouseEvent', {
+            type: 'mouseMoved',
+            x: hit.x + offset.x,
+            y: hit.y + offset.y,
+          });
+        }
       }
       return hit?.ok ? hit : { ok: false, reason: hit?.reason || 'not_found' };
     });
