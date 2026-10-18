@@ -1871,13 +1871,15 @@ export class CdpController {
     const bits = modifierBits(modifiers);
     const fromX = px - 28;
     const fromY = py - 16;
-    for (let step = 1; step <= 4; step += 1) {
-      await this.sendCommand(target, 'Input.dispatchMouseEvent', {
-        type: 'mouseMoved',
-        x: Math.round(fromX + ((px - fromX) * step) / 4),
-        y: Math.round(fromY + ((py - fromY) * step) / 4),
-        modifiers: bits,
-      });
+    if (!(await this.isPageHidden(target))) {
+      for (let step = 1; step <= 4; step += 1) {
+        await this.sendCommand(target, 'Input.dispatchMouseEvent', {
+          type: 'mouseMoved',
+          x: Math.round(fromX + ((px - fromX) * step) / 4),
+          y: Math.round(fromY + ((py - fromY) * step) / 4),
+          modifiers: bits,
+        });
+      }
     }
     if (name === 'left' && Number(clickCount) === 2) {
       await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: px, y: py, button: 'left', clickCount: 1, buttons: 1, modifiers: bits });
@@ -1889,6 +1891,11 @@ export class CdpController {
     await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: px, y: py, button: name, clickCount: 1, buttons, modifiers: bits });
     await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: px, y: py, button: name, clickCount: 1, buttons: 0, modifiers: bits });
     return { ok: true, x: px, y: py, button: name, clickCount: 1, modifiers: bits };
+  }
+
+  async isPageHidden(target) {
+    const state = await this.evaluate(target, 'document.visibilityState').catch(() => '');
+    return state === 'hidden';
   }
 
   async dispatchDrag(target, x1, y1, x2, y2) {
@@ -2303,11 +2310,14 @@ export class CdpController {
       const hit = await this.evaluate(scoped.target, buildHoverScript(ref), { userGesture: true, contextId: scoped.contextId });
       if (hit?.ok && typeof hit.x === 'number') {
         const offset = !scoped.local && frameId ? await this.frameOffset(target, frameId) : { x: 0, y: 0 };
-        await this.sendCommand(scoped.local ? scoped.target : target, 'Input.dispatchMouseEvent', {
-          type: 'mouseMoved',
-          x: hit.x + offset.x,
-          y: hit.y + offset.y,
-        });
+        const inputTarget = scoped.local ? scoped.target : target;
+        if (!(await this.isPageHidden(inputTarget))) {
+          await this.sendCommand(inputTarget, 'Input.dispatchMouseEvent', {
+            type: 'mouseMoved',
+            x: hit.x + offset.x,
+            y: hit.y + offset.y,
+          });
+        }
       }
       return hit?.ok ? hit : { ok: false, reason: hit?.reason || 'not_found' };
     });
