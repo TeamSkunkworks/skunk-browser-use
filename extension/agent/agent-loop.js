@@ -38,6 +38,7 @@ const RESULT_ACTIONS = new Set([
 ]);
 
 const DEFAULT_MAX_READ_CHUNKS = 24;
+const AGENT_TAB_GROUP_TITLE = 'agy-browser-use';
 const BATCH_TYPING_QUIET_MS = 50;
 
 export const PAGE_UNCONTROLLABLE = '이 페이지에서는 조작할 수 없습니다';
@@ -244,6 +245,7 @@ export class AgentLoop {
     this.stepOffset = 0;
     this.history = [];
     this.agentGroupId = null;
+    this.openedTabIds = new Set();
     this.targetTabId = null;
     this.returnTabIds = [];
     this.actionStartedAt = 0;
@@ -288,17 +290,37 @@ export class AgentLoop {
         }
       }
 
-      const groupId = await chrome.tabs.group({ tabIds: [tabId] });
-      await chrome.tabGroups.update(groupId, {
-        title: 'agy-browser-use',
-        color: 'purple',
-      });
+      let groupId = await this.findAgentTabGroupId(tab.windowId);
+      if (groupId !== null) {
+        await chrome.tabs.group({ tabIds: [tabId], groupId });
+      } else {
+        groupId = await chrome.tabs.group({ tabIds: [tabId] });
+        await chrome.tabGroups.update(groupId, {
+          title: AGENT_TAB_GROUP_TITLE,
+          color: 'purple',
+        });
+      }
       this.agentGroupId = groupId;
       return groupId;
     } catch (e) {
       console.warn('Tab group creation note:', e.message);
       return null;
     }
+  }
+
+  async findAgentTabGroupId(windowId) {
+    if (!Number.isInteger(windowId)) return null;
+    const groups = await chrome.tabGroups.query({ windowId, title: AGENT_TAB_GROUP_TITLE });
+    return groups[0]?.id ?? null;
+  }
+
+  async openedTabsLeftNotice() {
+    if (typeof chrome === 'undefined' || !chrome.tabs?.get) return '';
+    let count = 0;
+    for (const tabId of this.openedTabIds) {
+      if (await ignoreErrorAsync(() => chrome.tabs.get(tabId), null)) count += 1;
+    }
+    return count > 0 ? `이번 실행이 연 탭 ${count}개가 남아 있어요.` : '';
   }
 
   stop() {
@@ -722,9 +744,11 @@ export class AgentLoop {
         const modelReason = [action.reason, bridgeResponse.reasoning].filter(Boolean).join('\n');
 
         if (actionType === 'done') {
-          const finalAnswer = (action.message || action.answer || action.text || action.result || '').trim()
+          const answer = (action.message || action.answer || action.text || action.result || '').trim()
             || action.reason
             || '목표를 성공적으로 완수했습니다.';
+          const leftNotice = await this.openedTabsLeftNotice();
+          const finalAnswer = leftNotice ? `${answer}\n\n${leftNotice}` : answer;
           this.onStepLog({
             step: this.currentStep,
             url: snapshot.url,
@@ -1073,6 +1097,7 @@ export class AgentLoop {
       }
     }
     this.moveTargetTab(tab.id);
+    this.openedTabIds.add(tab.id);
     await ignoreErrorAsync(() => chrome.tabs.update(tab.id, { active: true }));
     await this.deferDebugger(tab.id);
     await this.ensureAgentTabGroup(tab.id);
@@ -1321,6 +1346,7 @@ export class AgentLoop {
         }
         const created = await chrome.tabs.create({ url: dest, active: true, openerTabId: tabId });
         this.moveTargetTab(created.id);
+        this.openedTabIds.add(created.id);
         await this.deferDebugger(created.id);
         await this.ensureAgentTabGroup(created.id);
         return { ok: true, detail: `opened ${dest}` };

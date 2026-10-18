@@ -11294,6 +11294,74 @@ async function testAgentLoopLastResultLifecycle() {
     globalThis.chrome = previousChrome;
   }
 }
+
+async function testAgentTabGroupReusesWindowGroup() {
+  const previousChrome = globalThis.chrome;
+  const windowOfTab = { 1: 7, 2: 7, 3: 8 };
+  const openTabs = new Set([1, 2, 3]);
+  const groups = [];
+  const groupCalls = [];
+  let nextGroupId = 100;
+  globalThis.chrome = {
+    tabs: {
+      get: async (id) => {
+        if (!openTabs.has(id)) throw new Error('No tab with id');
+        return { id, windowId: windowOfTab[id] };
+      },
+      group: async ({ tabIds, groupId }) => {
+        groupCalls.push({ tabIds, groupId });
+        if (groupId !== undefined) return groupId;
+        const created = { id: nextGroupId++, windowId: windowOfTab[tabIds[0]], title: '', color: '' };
+        groups.push(created);
+        return created.id;
+      },
+    },
+    windows: {
+      get: async (windowId) => ({ id: windowId, type: 'normal' }),
+    },
+    tabGroups: {
+      get: async (id) => {
+        const group = groups.find((item) => item.id === id);
+        if (!group) throw new Error('No group with id');
+        return group;
+      },
+      query: async ({ windowId, title }) => groups.filter((item) => item.windowId === windowId && item.title === title),
+      update: async (id, props) => Object.assign(groups.find((item) => item.id === id), props),
+    },
+  };
+
+  try {
+    const first = new AgentLoop({});
+    assert.strictEqual(await first.ensureAgentTabGroup(1), 100);
+    assert.deepStrictEqual(
+      groups.map(({ id, windowId, title, color }) => ({ id, windowId, title, color })),
+      [{ id: 100, windowId: 7, title: 'agy-browser-use', color: 'purple' }],
+    );
+
+    const second = new AgentLoop({});
+    assert.strictEqual(await second.ensureAgentTabGroup(2), 100, 'A new run in the same window reuses the window group');
+    assert.strictEqual(groups.length, 1, 'No second agy-browser-use group is created for the same window');
+    assert.deepStrictEqual(groupCalls.at(-1), { tabIds: [2], groupId: 100 });
+
+    const otherWindow = new AgentLoop({});
+    assert.strictEqual(await otherWindow.ensureAgentTabGroup(3), 101, 'Each window gets its own group');
+    assert.strictEqual(groups.length, 2);
+    assert.strictEqual(groups[1].windowId, 8);
+
+    groups.splice(0, 1);
+    assert.strictEqual(await first.ensureAgentTabGroup(1), 102, 'A removed cached group is replaced by the window group lookup');
+    assert.strictEqual(groups.filter((item) => item.windowId === 7).length, 1);
+
+    const notice = new AgentLoop({});
+    assert.strictEqual(await notice.openedTabsLeftNotice(), '');
+    notice.openedTabIds.add(2);
+    notice.openedTabIds.add(50);
+    assert.strictEqual(await notice.openedTabsLeftNotice(), '이번 실행이 연 탭 1개가 남아 있어요.');
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+}
+
 async function testBridgeInitOrderConcurrentStatusCheckDoesNotTimeout() {
   console.log('\n[TEST] Bridge init order double verify does not timeout and stays ready...');
   const bridge = await startBridge(0);
@@ -12425,6 +12493,7 @@ async function runAll() {
   await testGifWorkerEncodesOffThread();
   await testLastActionResultObservation();
   await testAgentLoopLastResultLifecycle();
+  await testAgentTabGroupReusesWindowGroup();
   await testBridgeInitOrderConcurrentStatusCheckDoesNotTimeout();
   await testBridgeClientConcurrentCheckStatusWithUniqueIdsResolvesBoth();
   await testQueryActionSendsOnlyBridgeFieldsAndRecentHistory();

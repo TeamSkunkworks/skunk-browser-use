@@ -238,6 +238,7 @@ function setupMockChrome(tabs, windows = [{ id: 1, type: 'normal', focused: true
     },
     tabGroups: {
       get: async (id) => ({ id, title: 'agy-browser-use', color: 'purple' }),
+      query: async () => [],
       update: async () => {},
     },
     storage: {
