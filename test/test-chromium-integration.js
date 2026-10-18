@@ -302,6 +302,12 @@ function startServer() {
       req.on('close', () => clearTimeout(timer));
       return;
     }
+    if (pathname === '/one-page.pdf') {
+      const pdf = onePagePdf();
+      res.writeHead(200, { 'content-type': 'application/pdf', 'content-length': pdf.length });
+      res.end(pdf);
+      return;
+    }
     if (pathname === '/report.csv') {
       res.writeHead(200, { 'content-type': 'text/csv', 'content-disposition': 'attachment; filename="report.csv"' });
       res.end('a,b\n1,2\n');
@@ -497,6 +503,74 @@ async function assertDebuggerAccess(httpUrl) {
         blocked.message,
       );
     }
+  } finally {
+    await context?.close();
+    await fs.promises.rm(userDataDir, { recursive: true, force: true });
+  }
+}
+
+function onePagePdf() {
+  const stream = 'BT /F1 18 Tf 20 100 Td (Quarterly revenue was 4200 won) Tj ET';
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+    `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ];
+  let body = '%PDF-1.4\n';
+  const offsets = objects.map((object, index) => {
+    const offset = body.length;
+    body += `${index + 1} 0 obj\n${object}\nendobj\n`;
+    return offset;
+  });
+  const xref = body.length;
+  body += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const offset of offsets) body += `${String(offset).padStart(10, '0')} 00000 n \n`;
+  body += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(body, 'latin1');
+}
+
+async function assertPdfViewerObservation(pdfUrl) {
+  const extensionPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../extension');
+  const userDataDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agy-pdf-'));
+  const extensionArg = extensionPath.replaceAll('\\', '/');
+  let context;
+  try {
+    context = await chromium.launchPersistentContext(userDataDir, {
+      headless: false,
+      args: [
+        '--headless=new',
+        `--disable-extensions-except=${extensionArg}`,
+        `--load-extension=${extensionArg}`,
+      ],
+    });
+    let [worker] = context.serviceWorkers();
+    if (!worker) worker = await context.waitForEvent('serviceworker', { timeout: 15000 });
+    const extensionPage = await context.newPage();
+    await extensionPage.goto(new URL('sidepanel.html', worker.url()).href);
+    const observed = await extensionPage.evaluate(async (url) => {
+      const { CdpController } = await import('./agent/cdp-controller.js');
+      const tab = await chrome.tabs.create({ url, active: true });
+      await new Promise((resolve) => setTimeout(resolve, 4000));
+      const ctl = new CdpController();
+      try {
+        await ctl.beginSession(tab.id);
+        const snapshot = await ctl.takeSnapshot(tab.id);
+        return {
+          elements: snapshot.interactiveElements.map((item) => item.ariaLabel || item.text),
+          visibleText: snapshot.visibleText,
+          overflowNote: snapshot.overflowNote,
+        };
+      } finally {
+        await ctl.endSession().catch(() => {});
+        await chrome.tabs.remove(tab.id).catch(() => {});
+      }
+    }, pdfUrl);
+    assert.deepEqual(observed.elements, [], `PDF 뷰어 도구 모음이 요소로 올랐습니다: ${observed.elements.join(' | ')}`);
+    assert.equal(observed.visibleText, '', `PDF 뷰어 내부 텍스트가 본문으로 올랐습니다: ${observed.visibleText}`);
+    assert.ok(observed.overflowNote.includes("Chrome's viewer"), `PDF 안내가 관찰에 없습니다: ${observed.overflowNote}`);
+    console.log(`  PDF 탭: 요소 0개, 본문 없음, 안내 "${observed.overflowNote.slice(0, 60)}..."`);
   } finally {
     await context?.close();
     await fs.promises.rm(userDataDir, { recursive: true, force: true });
@@ -1379,6 +1453,10 @@ try {
 
   await run('URL 접근: file:// 로컬 HTML을 읽고 조작하며 chrome:// 디버거 제한을 분류한다', () =>
     assertDebuggerAccess(`${base}/quiet`),
+  );
+
+  await run('PDF 탭: 뷰어 도구 모음을 요소로 올리지 않고 본문이 없다는 안내를 관찰에 붙인다', () =>
+    assertPdfViewerObservation(`${base}/one-page.pdf`),
   );
 
   await run('find: span·td·h5 안의 텍스트도 찾는다', () =>

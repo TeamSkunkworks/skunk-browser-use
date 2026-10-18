@@ -5,6 +5,7 @@ export const PAGE_TEXT_LIMIT = 4000;
 export const LIVE_TEXT_LIMIT = 1000;
 export const FRAME_TEXT_LIMIT = 1000;
 export const MAX_FRAME_TEXTS = 8;
+export const PDF_VIEWER_NOTE = "This tab shows a PDF in Chrome's viewer, and its text cannot be read from the page. Do not click viewer controls (print, download, save to Drive) unless the goal asks for them.";
 
 export const INTERACTIVE_QUERY = [
   'button',
@@ -876,6 +877,7 @@ export function getSnapshotScript() {
       scrollTop: Math.round((document.scrollingElement && document.scrollingElement.scrollTop) || window.scrollY || 0),
       siteTools: collectSiteToolNames(),
       crossOriginFrames,
+      pdfViewer: document.contentType === 'application/pdf',
       timestamp: Date.now(),
     };
   }})();
