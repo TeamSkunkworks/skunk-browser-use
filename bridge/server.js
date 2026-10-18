@@ -267,6 +267,20 @@ export async function closeAllStandbySessions() {
   await Promise.all(allWs.map((ws) => closeStandbySession(ws)));
 }
 
+function isLiveSession(session) {
+  return !session.dead && Boolean(session.proc) && (session.proc.exitCode === null || session.proc.exitCode === undefined) && !session.proc.killed;
+}
+
+function canReuseSession(session, msg) {
+  if (!msg?.conversationId || session.conversationId !== msg.conversationId) return false;
+  if (!isLiveSession(session)) return false;
+  return session.scope === normalizeExecScope(msg.scope)
+    && (session.model || '') === (msg.model || '')
+    && (session.effort || 'low') === (msg.effort || 'low')
+    && !session.viewsImages
+    && runImagesFor(msg.runId).length === 0;
+}
+
 export function armStandbySession(ws, options) {
   const existing = standbySessions.get(ws);
   if (existing && !existing.dead && existing.proc && (existing.proc.exitCode === null || existing.proc.exitCode === undefined) && !existing.proc.killed) {
@@ -326,7 +340,7 @@ export function claimStandbySession(ws, msg, opts) {
   const matchesModel = !standby.model || standby.model === model;
   const matchesEffort = !standby.effort || standby.effort === effort;
   const matchesRun = !standby.runId || !msg?.runId || standby.runId === msg.runId;
-  const isAlive = !standby.dead && Boolean(standby.proc) && (standby.proc.exitCode === null || standby.proc.exitCode === undefined) && !standby.proc.killed;
+  const isAlive = isLiveSession(standby);
   const wantsViewer = imageAttachmentsAllowed(scope) && runImagesFor(msg?.runId).length > 0;
   const matchesViewer = Boolean(standby.viewsImages) === wantsViewer;
 
@@ -346,6 +360,7 @@ export function claimStandbySession(ws, msg, opts) {
   if (msg?.goal) standby.goal = msg.goal;
   if (msg?.threadContext) standby.threadContext = msg.threadContext;
   if (opts?.reanchored) standby.reanchored = true;
+  if (msg?.conversationId) standby.conversationId = msg.conversationId;
 
   recordStandbyOutcome('claimed');
   return standby;
@@ -392,7 +407,7 @@ export async function closeRunSession(ws, runId) {
     await closeStandbySession(ws);
   }
   const session = sessions.get(ws);
-  if (!session || session.runId !== runId) return;
+  if (!session || session.runId !== runId || session.conversationId) return;
   await closeSession(ws);
 }
 
@@ -473,6 +488,7 @@ const defaultSessionFactory = (msg, opts) => new AgySession({
   goal: msg.goal,
   threadContext: msg.threadContext,
   runId: msg.runId,
+  conversationId: msg.conversationId,
   scope: msg.scope,
   attachments: runImagesFor(msg.runId),
   revived: Boolean(opts?.revived),
@@ -501,7 +517,8 @@ export async function askSession(ws, msg, signal) {
     const sessionStartedAt = Date.now();
     let started = null;
     let fromStandby = false;
-    if (!session || session.runId !== msg.runId) {
+    const continues = Boolean(session) && (session.runId === msg.runId || canReuseSession(session, msg));
+    if (!continues) {
       const standby = revives === 0 ? claimStandbySession(ws, msg) : null;
       if (session) {
         await session.close().catch((err) => console.warn('[Bridge] Failed to close session:', err.message));
@@ -522,7 +539,8 @@ export async function askSession(ws, msg, signal) {
     } else if (shouldReanchor(session, msg)) {
       const reason = session.turns >= REANCHOR_TURN_LIMIT ? 'turns' : 'url';
       console.log(`[Bridge] Re-anchoring agy session (${reason})`);
-      const standby = claimStandbySession(ws, msg, { reanchored: true });
+      const reanchored = session.runId === msg.runId;
+      const standby = claimStandbySession(ws, msg, { reanchored });
       if (session) {
         await session.close().catch((err) => console.warn('[Bridge] Failed to close session:', err.message));
         sessions.delete(ws);
@@ -533,12 +551,14 @@ export async function askSession(ws, msg, signal) {
         started = session;
         fromStandby = true;
       } else {
-        session = createSession(msg, { reanchored: true });
+        session = createSession(msg, { reanchored });
         await session.start();
         rememberSession(ws, session);
         started = session;
         sessionMs += Date.now() - sessionStartedAt;
       }
+    } else if (session.runId !== msg.runId) {
+      session.beginRun(msg);
     }
     const startupWaitMs = () => fromStandby
       ? (started?.initAt ? Math.max(0, started.initAt - sessionStartedAt) : 0)
@@ -684,7 +704,7 @@ wss.on('connection', (ws, req) => {
     }
     if (msg.type === 'prepare_session') {
       const currentSession = sessions.get(ws);
-      if (!currentSession) {
+      if (!currentSession || !canReuseSession(currentSession, msg) || shouldReanchor(currentSession, msg)) {
         armStandbySession(ws, {
           model: msg.model,
           effort: msg.effort,
@@ -777,7 +797,8 @@ wss.on('connection', (ws, req) => {
               timings,
             }));
           }
-          if (result?.action?.action === 'done') {
+          const keepsConversation = Boolean(msg.conversationId) && sessions.get(ws)?.conversationId === msg.conversationId;
+          if (result?.action?.action === 'done' && !keepsConversation) {
             await closeSession(ws);
           } else {
             armIdleClose(ws);

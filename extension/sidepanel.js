@@ -194,6 +194,11 @@ let runActive = false;
 let preparedStandby = false;
 let lastStandbyPrepareAt = 0;
 
+function newConversationId() {
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+let conversationId = newConversationId();
+
 function maybePrepareSession() {
   if (runActive || !bridgeClient?.isConnected) return;
   const now = performance.now();
@@ -204,6 +209,7 @@ function maybePrepareSession() {
     model: selectedModel(),
     effort: selectedEffort(),
     scope: execScope,
+    conversationId,
   });
 }
 let agyState = { installed: false, loggedIn: false };
@@ -785,6 +791,7 @@ async function executeAgentTurn(goal, turn, options) {
       scope: isScheduled ? DEFAULT_EXEC_SCOPE : execScope,
       vision: drawerVisionToggle ? drawerVisionToggle.checked : true,
       threadContext: priorTurns,
+      conversationId: isScheduled ? '' : conversationId,
       resume: resumed ? { history: resumed.history, step: resumed.step } : undefined,
       isScheduled,
       maxSteps,
@@ -882,6 +889,7 @@ function startNewChat() {
   messageStream.innerHTML = '';
   threadTurns = [];
   historyThreadId = null;
+  conversationId = newConversationId();
   currentTurnElements = null;
   if (welcomeHero) welcomeHero.classList.remove('hidden');
   hideSlashPopup();
