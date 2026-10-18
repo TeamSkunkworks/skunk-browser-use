@@ -236,12 +236,25 @@ function asText(str) {
   return str;
 }
 
+function flatTextOf(node) {
+  if (!node) return '';
+  if (typeof node.nodeType !== 'number' || !node.childNodes) return String(node.textContent || '');
+  if (node.nodeType === 3) return node.textContent || '';
+  if (node.nodeType !== 1 || /^(SELECT|DATALIST|OPTION|TEXTAREA|INPUT|SCRIPT|STYLE|NOSCRIPT)$/.test(node.tagName)) return '';
+  let children = node.childNodes || [];
+  if (node.shadowRoot) {
+    children = node.shadowRoot.childNodes;
+  } else if (node.tagName === 'SLOT' && typeof node.assignedNodes === 'function') {
+    const assigned = node.assignedNodes({ flatten: true });
+    if (assigned.length) children = assigned;
+  }
+  return Array.from(children, flatTextOf).join('');
+}
+
 function nodeLabel(node) {
   if (!node) return '';
   if (typeof node.cloneNode === 'function') {
-    const copy = node.cloneNode(true);
-    copy.querySelectorAll('select, datalist, option, textarea, input').forEach((control) => control.remove());
-    return asText(String(copy.textContent || '').replace(/\s+/g, ' ').trim()).slice(0, 80);
+    return asText(String(flatTextOf(node)).replace(/\s+/g, ' ').trim()).slice(0, 80);
   }
   const raw = typeof node.innerText === 'string' && node.innerText
     ? node.innerText
@@ -289,7 +302,7 @@ function accessibleName(el, ariaLabel) {
   if (placeholder) return placeholder.slice(0, 80);
   const title = asText(el.getAttribute('title') || el.title || '').replace(/\s+/g, ' ').trim();
   if (title) return title.slice(0, 80);
-  if (asText(el.textContent || '').trim()) return '';
+  if (flatTextOf(el).trim()) return '';
   const parts = [];
   function visit(node) {
     if (node.nodeType !== 1 || node.getAttribute('aria-hidden') === 'true' || node.hasAttribute('hidden')) return;
@@ -304,7 +317,12 @@ function accessibleName(el, ariaLabel) {
     for (const child of node.children || []) visit(child);
   }
   for (const child of el.children || []) visit(child);
-  return parts.join(' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+  const named = parts.join(' ').replace(/\s+/g, ' ').trim();
+  if (named) return named.slice(0, 80);
+  const root = typeof el.getRootNode === 'function' ? el.getRootNode() : null;
+  const host = root && root.host ? root.host : null;
+  const hostName = host ? asText(host.getAttribute('aria-label') || host.getAttribute('label') || host.getAttribute('title') || '') : '';
+  return hostName.replace(/\s+/g, ' ').trim().slice(0, 80);
 }
 
 export function sensitiveFieldFlags({ type = '', autocomplete = '', name = '', id = '', placeholder = '', label = '' } = {}) {
@@ -344,7 +362,7 @@ export function sensitiveValueFlags(el, label) {
 }
 
 export function labelHelpersSource() {
-  return [asText, nodeLabel, labelScope, accessibleName, sensitiveFieldFlags, isValueControl, sensitiveValueFlags, maskSensitiveText].map((fn) => fn.toString()).join('\n');
+  return [asText, flatTextOf, nodeLabel, labelScope, accessibleName, sensitiveFieldFlags, isValueControl, sensitiveValueFlags, maskSensitiveText].map((fn) => fn.toString()).join('\n');
 }
 
 export function formatObservationLine(item) {
@@ -381,51 +399,58 @@ function observationKeyOf(item) {
   ]);
 }
 
-export function formatObservationLines(items) {
+export function observationEntries(items) {
   const ordered = (Array.isArray(items) ? items : [])
     .filter((item) => item && typeof item === 'object')
     .sort((a, b) => Number(a.inViewport === false) - Number(b.inViewport === false));
-  const lines = [];
   const counts = new Map();
   for (const item of ordered) counts.set(observationKeyOf(item), (counts.get(observationKeyOf(item)) || 0) + 1);
+  return ordered.map((item) => ({
+    ref: item.ref,
+    region: String(item.region || ''),
+    line: formatObservationLine({ ...item, region: '', context: counts.get(observationKeyOf(item)) > 1 ? item.context : undefined }),
+  }));
+}
+
+export function formatObservationLines(items) {
+  const lines = [];
   let current = '';
-  for (const item of ordered) {
-    const region = String(item.region || '');
-    if (region !== current) {
-      lines.push(region ? `[${region}]` : '[no region]');
-      current = region;
+  for (const entry of observationEntries(items)) {
+    if (entry.region !== current) {
+      lines.push(entry.region ? `[${entry.region}]` : '[no region]');
+      current = entry.region;
     }
-    lines.push(formatObservationLine({ ...item, region: '', context: counts.get(observationKeyOf(item)) > 1 ? item.context : undefined }));
+    lines.push(entry.line);
   }
   return lines.join('\n');
 }
 
-
-export function clearAgyRefs(root, seen) {
+export function clearAgyRefs(root, seen, keep) {
   if (!root || seen.has(root) || typeof root.querySelectorAll !== 'function') return;
   seen.add(root);
   try {
     root.querySelectorAll('[data-agy-ref],[data-agy-found]').forEach((el) => {
-      el.removeAttribute('data-agy-ref');
+      if (!keep || !keep.has(el)) el.removeAttribute('data-agy-ref');
       el.removeAttribute('data-agy-found');
     });
   } catch (e) {}
   let hosts = [];
   try { hosts = Array.from(root.querySelectorAll('*')); } catch (e) {}
   for (const host of hosts) {
-    if (host && host.shadowRoot) clearAgyRefs(host.shadowRoot, seen);
+    if (host && host.shadowRoot) clearAgyRefs(host.shadowRoot, seen, keep);
   }
   let frames = [];
   try { frames = Array.from(root.querySelectorAll('iframe, frame')); } catch (e) {}
   for (const frame of frames) {
     try {
-      if (frame && frame.contentDocument) clearAgyRefs(frame.contentDocument, seen);
+      if (frame && frame.contentDocument) clearAgyRefs(frame.contentDocument, seen, keep);
     } catch (e) {}
   }
 }
 
-export function getSnapshotScript() {
+export function getSnapshotScript({ stableRefs = false } = {}) {
   return `(function () {
+  const STABLE_REFS = ${stableRefs ? 'true' : 'false'};
   ${labelHelpersSource()}
   const createInteractionScope = ${createInteractionScope.toString()};
   const composePageText = ${composePageText.toString()};
@@ -556,9 +581,9 @@ export function getSnapshotScript() {
 
       let text = '';
       if (tag === 'input' || tag === 'textarea') {
-        text = asText(el.value || '');
+        text = asText(type === 'checkbox' || type === 'radio' ? '' : el.value || '');
       } else if (tag !== 'select') {
-        text = asText((el.textContent || '').trim().slice(0, 80));
+        text = asText(flatTextOf(el).trim().slice(0, 80));
       }
 
       const { isPassword, isPayment, isIdentity } = sensitiveValueFlags(el, ariaLabel);
@@ -824,16 +849,46 @@ export function getSnapshotScript() {
       return names.slice(0, 12);
     }
 
-    const { collected, crossOriginFrames, omittedVisible, omittedBlocked, offscreenCounts } = collectInteractiveElements();
-    clearAgyRefs(document, new Set());
-    const interactiveList = [];
-    let refCounter = 1;
-    for (const candidate of collected) {
-      const item = describe(candidate.el, candidate.rect, candidate.direction);
-      const ref = refCounter++;
+    function assignRefs(list) {
+      if (!STABLE_REFS) {
+        clearAgyRefs(document, new Set());
+        return list.map((candidate, index) => {
+          try { candidate.el.setAttribute('data-agy-ref', String(index + 1)); } catch (e) {}
+          return index + 1;
+        });
+      }
+      const counterKey = Symbol.for('agy.refCounter');
+      let next = Number(window[counterKey]) || 0;
+      const claimed = new Set();
+      const refs = list.map((candidate) => {
+        const raw = candidate.el.getAttribute('data-agy-ref') || '';
+        const known = /^\d+$/.test(raw) ? Number(raw) : 0;
+        if (known > 0 && known <= next && !claimed.has(known)) {
+          claimed.add(known);
+          return known;
+        }
+        return 0;
+      });
+      clearAgyRefs(document, new Set(), new Set(list.map((candidate) => candidate.el)));
+      const assigned = refs.map((ref, index) => {
+        if (ref) return ref;
+        next += 1;
+        try { list[index].el.setAttribute('data-agy-ref', String(next)); } catch (e) {}
+        return next;
+      });
       try {
-        item.el.setAttribute('data-agy-ref', String(ref));
+        Object.defineProperty(window, counterKey, { value: next, writable: true, configurable: true });
       } catch (e) {}
+      return assigned;
+    }
+
+    const { collected, crossOriginFrames, omittedVisible, omittedBlocked, offscreenCounts } = collectInteractiveElements();
+    const refs = assignRefs(collected);
+    const interactiveList = [];
+    for (let index = 0; index < collected.length; index += 1) {
+      const candidate = collected[index];
+      const item = describe(candidate.el, candidate.rect, candidate.direction);
+      const ref = refs[index];
       interactiveList.push({
         ref,
         tag: item.tag,
@@ -879,7 +934,7 @@ export function getSnapshotScript() {
     ];
     const notes = [];
     if (omittedBlocked > 0) {
-      notes.push(omittedBlocked + ' controls blocked by inert content or an open modal dialog are not listed. Answer the dialog first if one is open.');
+      notes.push(omittedBlocked + ' controls blocked by inert content or an open modal dialog are not listed. Close the open modal dialog or act inside it if one is open.');
     }
     if (omittedVisible > 0) {
       notes.push(omittedVisible + ' visible interactive elements were omitted from this observation. Use find with the element\'s text to reach it.');

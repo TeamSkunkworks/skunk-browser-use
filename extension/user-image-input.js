@@ -12,13 +12,38 @@ function readBase64(blob) {
   });
 }
 
-function scaleDown(bitmap, outputType) {
-  const scale = Math.min(1, USER_IMAGE_MAX_SIDE / Math.max(bitmap.width, bitmap.height));
+const REENCODE_QUALITY = 0.9;
+const SHRINK_FACTOR = 0.75;
+const MAX_SHRINK_STEPS = 4;
+
+function render(bitmap, side, outputType) {
+  const scale = Math.min(1, side / Math.max(bitmap.width, bitmap.height));
   const canvas = document.createElement('canvas');
-  canvas.width = Math.round(bitmap.width * scale);
-  canvas.height = Math.round(bitmap.height * scale);
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
   canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-  return new Promise((resolve) => canvas.toBlob(resolve, outputType, 0.92));
+  return new Promise((resolve) => canvas.toBlob(resolve, outputType, REENCODE_QUALITY));
+}
+
+function outputTypes(inputType) {
+  if (inputType === 'image/jpeg') return ['image/jpeg'];
+  if (inputType === 'image/png') return ['image/png', 'image/webp'];
+  return ['image/webp'];
+}
+
+async function shrink(bitmap, file) {
+  const originalFits = file.size <= USER_IMAGE_MAX_BYTES;
+  let side = Math.min(USER_IMAGE_MAX_SIDE, Math.max(bitmap.width, bitmap.height));
+  for (let step = 0; step <= MAX_SHRINK_STEPS; step += 1) {
+    for (const type of outputTypes(file.type)) {
+      const blob = await render(bitmap, side, type);
+      if (!blob || !isUserImageType(blob.type) || blob.size > USER_IMAGE_MAX_BYTES) continue;
+      if (originalFits && blob.size >= file.size) continue;
+      return blob;
+    }
+    side = Math.round(side * SHRINK_FACTOR);
+  }
+  return originalFits ? file : null;
 }
 
 export async function prepareUserImage(file) {
@@ -36,7 +61,7 @@ export async function prepareUserImage(file) {
   let blob = file;
   try {
     if (Math.max(bitmap.width, bitmap.height) > USER_IMAGE_MAX_SIDE || file.size > USER_IMAGE_MAX_BYTES) {
-      blob = await scaleDown(bitmap, file.type === 'image/jpeg' ? 'image/jpeg' : 'image/png');
+      blob = await shrink(bitmap, file);
     }
   } finally {
     bitmap.close();
