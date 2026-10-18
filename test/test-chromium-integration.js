@@ -180,6 +180,23 @@ root.querySelector('#nested').attachShadow({ mode: 'open' }).innerHTML = '<p>중
   '/iframe-long-host': `<html><body><h1>긴 글 보기</h1>
 <iframe id="f" src="/frame-long" style="width:420px;height:220px"></iframe>
 </body></html>`,
+  '/web-components': `<html><body>
+<script>
+class SlottedButton extends HTMLElement {
+  constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<button part="base" type="button"><slot></slot></button>'; }
+}
+class SlottedCheckbox extends HTMLElement {
+  constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<label part="base"><input type="checkbox"><slot></slot></label>'; }
+}
+customElements.define('slot-button', SlottedButton);
+customElements.define('slot-checkbox', SlottedCheckbox);
+</script>
+<slot-button variant="primary">Save changes</slot-button>
+<slot-button id="delete">Delete account</slot-button>
+<slot-checkbox>Remember me</slot-checkbox>
+<slot-button aria-label="Close dialog"><svg width="12" height="12"></svg></slot-button>
+<script>document.getElementById('delete').addEventListener('click', () => { document.body.dataset.deleted = '1'; });</script>
+</body></html>`,
   '/wait-frame': `<html><body><p>Payment approved</p></body></html>`,
   '/wait-cross-frame': `<html><body><p>Bank confirmed</p></body></html>`,
   '/wait-late': `<html><body><div id="host"></div><script>
@@ -755,6 +772,27 @@ try {
     withController('/shadow', async ({ ctl }) => {
       const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
       assert.ok(snapshot.interactiveElements.some((el) => el.text === 'Shadow Action'), 'shadow button is listed');
+    }),
+  );
+
+  await run('웹 컴포넌트: 슬롯 라벨이 shadow 안 버튼·체크박스의 이름이 되고 find와 click이 그 버튼에 닿는다', () =>
+    withController('/web-components', async ({ page, ctl }) => {
+      const snapshot = await ctl.takeSnapshot(TAB_ID);
+      const named = (name) => snapshot.interactiveElements.find((el) => el.ariaLabel === name || el.text === name);
+      assert.ok(named('Save changes'), `슬롯 라벨이 버튼 이름이 되지 않음\n${JSON.stringify(snapshot.interactiveElements)}`);
+      assert.ok(named('Close dialog'), 'shadow 호스트의 aria-label이 버튼 이름으로 쓰이지 않음');
+      const checkbox = snapshot.interactiveElements.find((el) => el.type === 'checkbox');
+      assert.equal(checkbox.ariaLabel, 'Remember me', '체크박스 이름이 슬롯 라벨이 아님');
+      assert.ok(!snapshot.interactiveElements.some((el) => el.type === 'checkbox' && el.text === 'on'), '체크박스 이름으로 value on이 쓰임');
+
+      const found = await ctl.find(TAB_ID, { query: 'Delete account' });
+      assert.equal(found.ok, true, JSON.stringify(found));
+      const after = await ctl.takeSnapshot(TAB_ID);
+      const tagged = after.interactiveElements.filter((el) => el.found);
+      assert.deepEqual(tagged.map((el) => el.text), ['Delete account'], 'find가 슬롯 글에서 shadow 안 버튼의 ref를 올리지 못함');
+      const clicked = await ctl.click(TAB_ID, { ref: tagged[0].ref });
+      assert.equal(clicked.ok, true, JSON.stringify(clicked));
+      assert.equal(await page.evaluate(() => document.body.dataset.deleted), '1', '클릭이 슬롯 버튼에 닿지 않음');
     }),
   );
 
