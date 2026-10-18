@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 
 const navigation = new Set(['switch_tab', 'new_tab', 'close_tab', 'history', 'navigate']);
 const numeric = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+const tokenKeys = ['tokens', 'inputTokens', 'cacheReadTokens'];
 
 export function statistics(values) {
   const sorted = values.filter(numeric).sort((a, b) => a - b);
@@ -13,7 +14,29 @@ export function statistics(values) {
     mean: n ? sorted.reduce((sum, value) => sum + value, 0) / n : null };
 }
 
-export async function summarize(lines, { since = -Infinity } = {}) {
+function turnDelta(now, before) {
+  return numeric(now) && numeric(before) && now >= before ? now - before : null;
+}
+
+function addTurnUsage(ordered, cumulativeUsage) {
+  let previous = null;
+  for (const step of ordered) {
+    if (step.preamble) previous = { tokens: 0, inputTokens: 0, cacheReadTokens: 0 };
+    if (!cumulativeUsage) {
+      step.turn = { tokens: step.tokens, inputTokens: step.inputTokens, cacheReadTokens: step.cacheReadTokens };
+      continue;
+    }
+    const total = step.retried ? null : {
+      tokens: step.usage ? step.usage.thinkingTokens : step.reasoning ? step.reasoningTokens : previous?.tokens,
+      inputTokens: step.usage?.inputTokens,
+      cacheReadTokens: step.usage?.cacheReadTokens,
+    };
+    step.turn = Object.fromEntries(tokenKeys.map((key) => [key, total ? turnDelta(total[key], previous?.[key]) : null]));
+    previous = total;
+  }
+}
+
+export async function summarize(lines, { since = -Infinity, cumulativeUsage = false } = {}) {
   const runs = new Map();
   let malformed = 0;
   for await (const line of lines) {
@@ -30,14 +53,18 @@ export async function summarize(lines, { since = -Infinity } = {}) {
     if (event.kind === 'stdin.preamble') step.preamble = true;
     if (event.kind === 'stdin.retry' || event.kind === 'rejected' || event.attempt > 1) step.retried = true;
     if (event.kind === 'stdin.observation' && step.observation === undefined) step.observation = time;
-    if (event.kind === 'reasoning' && numeric(event.tokens)) step.tokens = event.tokens;
+    if (event.kind === 'reasoning') {
+      step.reasoning = true;
+      if (numeric(event.tokens)) step.reasoningTokens = event.tokens;
+    }
     if (event.kind === 'action') {
       step.action = typeof event.data?.action === 'string' && /^[a-z_]{1,40}$/.test(event.data.action) ? event.data.action : 'unknown';
       step.time = time;
       step.attempt = event.attempt;
       step.sessionMs = event.timings?.sessionMs;
       step.modelMs = event.timings?.modelMs;
-      step.tokens = event.usage?.thinkingTokens ?? step.tokens;
+      step.usage = event.usage ?? null;
+      step.tokens = event.usage?.thinkingTokens ?? step.reasoningTokens;
       step.inputTokens = event.usage?.inputTokens;
       step.cacheReadTokens = event.usage?.cacheReadTokens;
     }
@@ -45,9 +72,11 @@ export async function summarize(lines, { since = -Infinity } = {}) {
   const rows = [];
   let excluded = 0;
   for (const steps of runs.values()) {
+    const ordered = [...steps.values()].sort((a, b) => a.step - b.step);
+    addTurnUsage(ordered, cumulativeUsage);
     let turns = null;
     let previous;
-    for (const step of [...steps.values()].sort((a, b) => a.step - b.step)) {
+    for (const step of ordered) {
       const consecutive = previous?.step === step.step - 1;
       if (!consecutive) turns = null;
       const type = step.preamble ? (step.step === 1 ? 'first' : 'reanchor') : 'reuse';
@@ -55,7 +84,7 @@ export async function summarize(lines, { since = -Infinity } = {}) {
       const elapsedMs = step.time - step.observation;
       if (step.time >= since) {
         if (step.action && step.action !== 'done' && step.attempt === 1 && !step.retried && numeric(elapsedMs)) {
-          rows.push({ type, cause, time: step.time, elapsedMs, sessionMs: step.sessionMs, modelMs: step.modelMs, tokens: step.tokens, inputTokens: step.inputTokens, cacheReadTokens: step.cacheReadTokens });
+          rows.push({ type, cause, time: step.time, elapsedMs, sessionMs: step.sessionMs, modelMs: step.modelMs, ...step.turn });
         } else excluded++;
       }
       if (step.preamble) turns = 0;
@@ -77,7 +106,7 @@ export async function summarize(lines, { since = -Infinity } = {}) {
   const medianGapMs = reanchorMedian === null || reuseMedian === null ? null : reanchorMedian - reuseMedian;
   const times = rows.map((row) => row.time);
   const period = times.length ? { start: new Date(Math.min(...times)).toISOString(), end: new Date(Math.max(...times)).toISOString() } : null;
-  return { groups, causes, excluded, malformed, totalMs, freshMs, freshSteps: fresh.length, steps: rows.length, period, medianGapMs };
+  return { groups, causes, excluded, malformed, totalMs, freshMs, freshSteps: fresh.length, steps: rows.length, period, medianGapMs, usageMode: cumulativeUsage ? 'cumulative' : 'per-turn' };
 }
 
 export function formatSummary(summary) {
@@ -86,6 +115,9 @@ export function formatSummary(summary) {
   lines.unshift(`측정 기간(집계 대상 액션, UTC): ${summary.period ? `${summary.period.start} ~ ${summary.period.end}` : 'N/A'}`);
   for (const [type, group] of Object.entries(summary.groups)) lines.push([type, group.steps, ...['elapsedMs', 'sessionMs', 'modelMs', 'tokens', 'inputTokens', 'cacheReadTokens'].map((key) => format(group[key]))].join('\t'));
   lines.push(`새 세션: ${summary.freshSteps}/${summary.steps} 스텝, 지연 합 ${summary.freshMs}/${summary.totalMs}ms (${summary.totalMs ? (100 * summary.freshMs / summary.totalMs).toFixed(1) : 'N/A'}%)`, `재앵커링 원인: ${JSON.stringify(summary.causes)}`, `제외 스텝: ${summary.excluded}, 잘못된 JSON 줄: ${summary.malformed}`, '원인은 직전 액션과 관측된 세션 턴 수로 추정합니다. 출처 변경은 기존 로그의 메타데이터만으로 확정할 수 없습니다.');
+  lines.push(summary.usageMode === 'cumulative'
+    ? '토큰: #452 이전 누적 usage를 턴 증가분으로 환산했습니다. 사고 토큰은 reasoning 기록도 usage도 없는 턴을 직전 누적값과 같다고 봅니다.'
+    : '토큰: 턴 증가분으로 기록된 값입니다(#452 이후 기록). #452 이전 기록이면 --cumulative-usage를 붙이세요.');
   lines.push(summary.medianGapMs === null
     ? '재측정 판단: 표본 부족 (재앵커링과 재사용 표본이 모두 필요합니다).'
     : `재앵커링−재사용 중앙값 차이: ${summary.medianGapMs.toFixed(1)}ms, 20초 기준 ${summary.medianGapMs >= 20000 ? '이상' : '미만'}. 버전과 설정이 같은 최신 로그인지 확인한 뒤 비교하세요.`);
@@ -94,7 +126,9 @@ export function formatSummary(summary) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const args = process.argv.slice(2);
+    const argv = process.argv.slice(2);
+    const cumulativeUsage = argv.includes('--cumulative-usage');
+    const args = argv.filter((arg) => arg !== '--cumulative-usage');
     const sinceIndex = args.indexOf('--since');
     let since = -Infinity;
     if (sinceIndex !== -1) {
@@ -102,9 +136,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       if (!Number.isFinite(since)) throw new Error('Invalid --since timestamp');
       args.splice(sinceIndex, 2);
     }
-    if (args.length > 1 || args.some((arg) => arg.startsWith('--'))) throw new Error('Usage: npm run measure:log -- [path] [--since ISO-date]');
+    if (args.length > 1 || args.some((arg) => arg.startsWith('--'))) throw new Error('Usage: npm run measure:log -- [path] [--since ISO-date] [--cumulative-usage]');
     const input = createInterface({ input: createReadStream(args[0] || process.env.AGY_BRIDGE_DEV_LOG || 'bridge/dev.log.jsonl', { encoding: 'utf8' }), crlfDelay: Infinity });
-    console.log(formatSummary(await summarize(input, { since })));
+    console.log(formatSummary(await summarize(input, { since, cumulativeUsage })));
   } catch (error) {
     console.error(`로그 집계 실패: ${error.code || error.message}`);
     process.exitCode = 1;
