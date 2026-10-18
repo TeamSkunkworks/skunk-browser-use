@@ -180,6 +180,16 @@ root.querySelector('#nested').attachShadow({ mode: 'open' }).innerHTML = '<p>중
   '/iframe-long-host': `<html><body><h1>긴 글 보기</h1>
 <iframe id="f" src="/frame-long" style="width:420px;height:220px"></iframe>
 </body></html>`,
+  '/wait-frame': `<html><body><p>Payment approved</p></body></html>`,
+  '/wait-cross-frame': `<html><body><p>Bank confirmed</p></body></html>`,
+  '/wait-late': `<html><body><div id="host"></div><script>
+setTimeout(() => {
+  document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<p>Late ' + 'shadow text</p>';
+  const frame = document.createElement('iframe');
+  frame.src = '/wait-frame';
+  document.body.append(frame);
+}, 300);
+</script></body></html>`,
   '/inline-style': `<html><body>
 <input id="a" aria-label="검색어" style="box-shadow: 0 0 0 3px rgb(34, 197, 94); outline: 1px dotted blue">
 <button id="b" style="box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4)">구매</button>
@@ -278,6 +288,14 @@ function crossOriginHostPage(port) {
 </body></html>`;
 }
 
+function waitScopesPage(port) {
+  return `<html><body>
+<product-card><template shadowrootmode="open"><p>Order complete</p><p>Total:&nbsp;12,000&nbsp;원</p></template></product-card>
+<iframe src="/wait-frame"></iframe>
+<iframe src="http://localhost:${port}/wait-cross-frame"></iframe>
+</body></html>`;
+}
+
 function startServer() {
   const server = http.createServer((req, res) => {
     const { pathname } = new URL(req.url, 'http://localhost');
@@ -314,7 +332,9 @@ function startServer() {
       res.end('a,b\n1,2\n');
       return;
     }
-    const html = pathname === '/iframe-cross-host' ? crossOriginHostPage(req.socket.localPort) : PAGES[pathname];
+    const html = pathname === '/iframe-cross-host' ? crossOriginHostPage(req.socket.localPort)
+      : pathname === '/wait-scopes' ? waitScopesPage(req.socket.localPort)
+      : PAGES[pathname];
     if (!html) {
       res.writeHead(404);
       res.end();
@@ -1428,6 +1448,25 @@ try {
       const after = await ctl.takeSnapshot(TAB_ID);
       const tagged = after.interactiveElements.filter((el) => el.found);
       assert.deepEqual(tagged.map((el) => el.ariaLabel), ['카드 번호'], 'find가 찾은 iframe 입력칸이 다음 관찰에 (found)로 올라오지 않음');
+    }),
+  );
+
+  await run('wait text: shadow root·같은 출처·교차 출처 iframe의 글을 관찰과 같은 기준으로 기다리고 nbsp를 공백으로 본다', () =>
+    withController('/wait-scopes', async ({ ctl }) => {
+      const waitText = (text, options = {}) => ctl.waitFor(TAB_ID, { text, timeoutMs: 1000, ...options });
+      assert.equal((await waitText('Order complete')).ok, true, 'shadow root 글을 기다리지 못함');
+      assert.equal((await waitText('Total: 12,000 원')).ok, true, 'nbsp가 든 글을 기다리지 못함');
+      assert.equal((await waitText('Payment approved')).ok, true, '같은 출처 iframe 글을 기다리지 못함');
+      assert.equal((await waitText('Bank confirmed')).ok, true, '교차 출처 iframe 글을 기다리지 못함');
+      assert.equal((await waitText('Order complete', { state: 'hidden', timeoutMs: 400 })).reason, 'timeout', 'hidden이 보이는 글에 성공함');
+      assert.equal((await waitText('Missing text', { state: 'hidden', timeoutMs: 400 })).ok, true, '없는 글을 hidden으로 기다리지 못함');
+    }),
+  );
+
+  await run('wait text: 나중에 붙는 shadow root와 같은 출처 iframe의 글도 제한 시간 안에 찾는다', () =>
+    withController('/wait-late', async ({ ctl }) => {
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'Late shadow text', timeoutMs: 3000 })).ok, true, '나중에 붙은 shadow root 글을 기다리지 못함');
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'Payment approved', timeoutMs: 3000 })).ok, true, '나중에 붙은 iframe 글을 기다리지 못함');
     }),
   );
 

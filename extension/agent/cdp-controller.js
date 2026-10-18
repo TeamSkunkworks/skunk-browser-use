@@ -596,10 +596,18 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
       const matched = href.includes(want.url);
       return { matched, detail: matched ? ('url contains ' + want.url) : 'url waiting' };
     }
+    const composePageText = ${composePageText.toString()};
+    function normalizeText(value) {
+      return String(value || '').replace(/\\s+/g, ' ').toLowerCase();
+    }
     function textOk() {
       if (!want.text) return true;
+      const needle = normalizeText(want.text);
       const body = document.body ? (document.body.innerText || document.body.textContent || '') : '';
-      return String(body).toLowerCase().includes(String(want.text).toLowerCase());
+      if (normalizeText(body).includes(needle)) return true;
+      let composed = '';
+      try { composed = composePageText(document); } catch (e) { composed = ''; }
+      return normalizeText(composed).includes(needle);
     }
     ${elementShownSource(1)}
     function refOk() {
@@ -608,7 +616,7 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
     }
     const present = textOk() && refOk();
     const matched = want.state === 'hidden' ? !present : present;
-    return { matched, detail: matched ? want.state : 'waiting' };
+    return { matched, present, detail: matched ? want.state : 'waiting' };
   })()`;
 }
 
@@ -2111,6 +2119,17 @@ export class CdpController {
     });
   }
 
+  async textInChildFrames(target, text) {
+    const expression = buildWaitProbeScript({ text, state: 'visible' });
+    let found = false;
+    await this.eachChildFrame(target, { filter: readableFrameUrl }, async (scope) => {
+      const probe = await this.evaluate(scope.target, expression, { contextId: scope.contextId });
+      found = Boolean(probe?.present);
+      return found;
+    });
+    return found;
+  }
+
   async waitFor(tabId, { ref, text, url, state, timeoutMs, frameId, sessionId, signal } = {}) {
     if (signal?.aborted) return { ok: false, reason: 'aborted' };
     const timeout = clampInt(timeoutMs, 200, 15000, 5000);
@@ -2118,6 +2137,7 @@ export class CdpController {
       return { ok: false, reason: 'bad_wait' };
     }
     return this.withSession(tabId, async (target) => {
+      const textOnly = !ref && !String(url || '').trim();
       let expression;
       try {
         expression = buildWaitProbeScript({ ref, text, url, state });
@@ -2146,7 +2166,13 @@ export class CdpController {
             aborted,
           ]);
           if (signal?.aborted) return { ok: false, reason: 'aborted' };
-          if (probe?.matched) return { ok: true, detail: probe.detail || 'matched' };
+          if (textOnly) {
+            const present = probe?.present || await this.textInChildFrames(target, text);
+            const matched = state === 'hidden' ? !present : present;
+            if (matched) return { ok: true, detail: state === 'hidden' ? 'hidden' : 'visible' };
+          } else if (probe?.matched) {
+            return { ok: true, detail: probe.detail || 'matched' };
+          }
           const left = timeout - (Date.now() - started);
           if (left <= 0) return { ok: false, reason: 'timeout' };
           let timer;
