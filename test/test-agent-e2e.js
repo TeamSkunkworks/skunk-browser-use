@@ -1697,6 +1697,30 @@ async function runE2ETests() {
   assert.strictEqual(followLoop.history.filter((row) => row.status === 'followed').length, 1);
   console.log('✓ Scenario 41 passed: A followed background tab is activated');
 
+  console.log('[Scenario 42] javascript steps that return new data are progress, repeated results are not');
+  setupMockChrome([{ id: 421, url: 'https://store.example.com/items', title: 'Store' }]);
+  const cdp42 = new MockCdpController();
+  let chunk42 = 0;
+  cdp42.runPageScript = async () => {
+    chunk42 += 1;
+    return { ok: true, detail: `rows ${chunk42 * 10}-${chunk42 * 10 + 9}` };
+  };
+  const bridge42 = new MockBridgeClient(Array.from({ length: 8 }, (_, i) => ({ action: 'javascript', code: 'return rows()', reason: `chunk ${i}` })));
+  const loop42 = new AgentLoop({ cdpController: cdp42, maxUnchangedSteps: 6 });
+  await loop42.start({ goal: '표를 나눠서 읽어줘', targetTabId: 421, bridgeClient: bridge42, maxSteps: 9 });
+  assert.strictEqual(chunk42, 8, 'Every javascript step that produced new data runs');
+  assert.ok(bridge42.queries.every((query) => !query.repeatNote), 'New data never raises the repeat warning');
+
+  setupMockChrome([{ id: 422, url: 'https://store.example.com/items', title: 'Store' }]);
+  const cdp42b = new MockCdpController();
+  cdp42b.runPageScript = async () => ({ ok: true, detail: 'same rows' });
+  const bridge42b = new MockBridgeClient(Array.from({ length: 8 }, () => ({ action: 'javascript', code: 'return rows()', reason: 'again' })));
+  const res42b = await new AgentLoop({ cdpController: cdp42b, maxUnchangedSteps: 6 }).start({ goal: '표를 읽어줘', targetTabId: 422, bridgeClient: bridge42b });
+  assert.strictEqual(res42b.success, false);
+  assert.ok(String(res42b.reason).includes('페이지 변화 없는 상태가 6스텝 연속'));
+  assert.ok(bridge42b.queries.some((query) => String(query.repeatNote).includes('did not change the page')));
+  console.log('✓ Scenario 42 passed: New javascript results count as progress');
+
   console.log('\nAll End-to-End Simulation Scenarios Passed Successfully!');
 }
 

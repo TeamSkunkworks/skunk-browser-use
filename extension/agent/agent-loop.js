@@ -1,6 +1,6 @@
 import { isUploadPathAllowed } from './cdp-controller.js';
 import { ignoreErrorAsync } from './ignore-error.js';
-import { pageSignature } from './page-fingerprint.js';
+import { hashText, pageSignature } from './page-fingerprint.js';
 import { clipSnippet } from './page-tools.js';
 import { applyBridgeMetrics, createStepMetric, summarizeRunMetrics } from './run-metrics.js';
 import { LOCAL_ACTIONS, normalizeExecScope } from './exec-scope.js';
@@ -31,6 +31,8 @@ const READ_ONLY_ACTIONS = new Set([
   'read_network',
   'snapshot',
 ]);
+
+const RESULT_READ_ACTIONS = new Set(['javascript', 'call_tool']);
 
 const DEFAULT_MAX_READ_CHUNKS = 24;
 const BATCH_TYPING_QUIET_MS = 50;
@@ -66,7 +68,7 @@ export function nextRepeatState(state, signature) {
   const lastActionType = state?.lastActionType || '';
   let unchangedStreak = state?.unchangedStreak || 0;
   let repeatNote = '';
-  if (previousSignature && signature === previousSignature && lastActionType && !STALL_EXEMPT.has(lastActionType)) {
+  if (previousSignature && signature === previousSignature && lastActionType && !STALL_EXEMPT.has(lastActionType) && !state?.lastActionFresh) {
     unchangedStreak += 1;
     if (unchangedStreak >= 2) {
       const ref = state?.lastActionRef ? ` ref ${state.lastActionRef}` : '';
@@ -251,6 +253,7 @@ export class AgentLoop {
     this.consecutiveReadChunks = 0;
     this.lastSignature = '';
     this.lastResults = [];
+    this.resultHashes = {};
     this.totalTokens = 0;
     this.panelShotTimeouts = 0;
     this.panelShotPending = false;
@@ -475,6 +478,7 @@ export class AgentLoop {
     this.consecutiveReadChunks = 0;
     this.lastSignature = '';
     this.lastResults = [];
+    this.resultHashes = {};
     this.totalTokens = 0;
     this.lastElements = [];
     await this.rememberOpenTabs();
@@ -581,7 +585,7 @@ export class AgentLoop {
           this.lastSignature = signature;
         } else if (lastActionType === 'read') {
           this.consecutiveReadChunks += 1;
-        } else if (READ_ONLY_ACTIONS.has(lastActionType)) {
+        } else if (READ_ONLY_ACTIONS.has(lastActionType) || this.repeatState?.lastActionFresh) {
           this.consecutiveReadChunks = 0;
         } else {
           this.consecutiveUnchangedSignatures += 1;
@@ -628,6 +632,7 @@ export class AgentLoop {
           previousSignature: repeat.previousSignature,
           lastActionType: this.repeatState?.lastActionType || '',
           lastActionRef: this.repeatState?.lastActionRef || '',
+          lastActionFresh: this.repeatState?.lastActionFresh || false,
           unchangedStreak: repeat.unchangedStreak,
         };
         if (snapshot.blockingDialog) {
@@ -912,18 +917,28 @@ export class AgentLoop {
     return { ok: true };
   }
 
-  rememberAction(action) {
+  rememberAction(action, fresh = false) {
     const actionType = action?.action?.toLowerCase() || '';
     this.repeatState = {
       ...(this.repeatState || {}),
       lastActionType: actionType,
       lastActionRef: action?.ref || '',
+      lastActionFresh: fresh,
     };
   }
 
-  recordHistory(snapshot, action, status, reason, result) {
+  producedNewResult(actionType, detail) {
+    if (!RESULT_READ_ACTIONS.has(actionType) || !detail) return false;
+    const text = typeof detail === 'string' ? detail : JSON.stringify(detail);
+    const hash = `${text.length}:${hashText(text)}`;
+    const fresh = this.resultHashes[actionType] !== hash;
+    this.resultHashes[actionType] = hash;
+    return fresh;
+  }
+
+  recordHistory(snapshot, action, status, reason, result, fresh = false) {
     const actionType = action?.action?.toLowerCase() || '';
-    this.rememberAction(action);
+    this.rememberAction(action, fresh);
     this.history.push({
       step: this.currentStep,
       action: actionType,
@@ -945,7 +960,7 @@ export class AgentLoop {
         detail: outcome.detail,
       });
     }
-    this.recordHistory(snapshot, action, 'success', action?.reason || '', outcome?.detail);
+    this.recordHistory(snapshot, action, 'success', action?.reason || '', outcome?.detail, this.producedNewResult(actionType, outcome?.detail));
     this.onStepLog({
       step: this.currentStep,
       url: snapshot.url,
