@@ -607,7 +607,7 @@ const REQUIRED_ARG_RULES = {
   switch_tab: { ok: (a) => isPresent(a.tabId), need: 'a "tabId"' },
   find: { ok: (a) => hasAny(a, ['query', 'text']), need: 'a "query"' },
   javascript: { ok: (a) => hasAny(a, ['code', 'script', 'text']), need: 'a "code"' },
-  wait: { ok: (a) => hasAny(a, ['ref', 'text', 'url']), need: 'a "ref", "text" or "url"' },
+  wait: { ok: (a) => hasAny(a, ['ref', 'text', 'url', 'timeoutMs']), need: 'a "ref", "text", "url" or "timeoutMs"' },
   call_tool: { ok: (a) => hasAny(a, ['tool', 'text']), need: 'a "tool"' },
   press_key: { ok: (a) => isPresent(a.key), need: 'a "key"' },
   history: { ok: (a) => HISTORY_MOVES.has(String(a.go || '').toLowerCase()), need: 'a "go" of "back", "forward" or "reload"' },
@@ -811,7 +811,7 @@ Allowed actions:
 - read_console
 - read_network
 - read { ref?, cursor?, maxLength? } reads rendered text in sentence-sized chunks. Pass cursor back to continue. If the result says stale, call read again with no cursor.
-- wait { text?, ref?, url?, state?, timeoutMs? } waits until that text or ref is visible, until it is hidden when state is hidden, or until the URL contains url. timeoutMs defaults to 5000 and is at most 15000.
+- wait { text?, ref?, url?, state?, timeoutMs? } waits until that text or ref is visible, until it is hidden when state is hidden, or until the URL contains url. With only timeoutMs it just waits that long. timeoutMs defaults to 5000 and is at most 15000.
 - history { go } go is back, forward, or reload
 - find_search reports the search box, the control that reveals it, search links, and a URL template with {query}. It does not type or navigate.
 - list_tools lists WebMCP tools the page registered on document.modelContext or navigator.modelContext

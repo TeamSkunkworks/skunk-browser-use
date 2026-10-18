@@ -2907,6 +2907,7 @@ function testRequiredActionArgs() {
     { action: 'history', go: 'back' },
     { action: 'dialog', accept: false },
     { action: 'wait', url: 'https://example.com/done' },
+    { action: 'wait', timeoutMs: 5000 },
   ];
   for (const action of complete) {
     assert.doesNotThrow(() => extractAndValidateAction(action), JSON.stringify(action));
@@ -4686,7 +4687,7 @@ function testFindPrefersInnerRef() {
   const price = findElement('button', { 'data-agy-ref': '4' }, { innerText: 'price' });
   const region = findElement('div', { role: 'region' }, { innerText: 'section price list', children: [price] });
   const hit = runFindScript('price', [region]);
-  assert.deepStrictEqual(hit, { ok: true, listed: true, text: 'price' });
+  assert.deepStrictEqual(hit, { ok: true, listed: true, blocked: false, text: 'price' });
   assert.strictEqual(price.getAttribute('data-agy-found'), '1', 'a control child beats the role parent that contains the same text');
   assert.strictEqual(price.scrolled, true);
   assert.strictEqual(region.scrolled, false, 'find must not scroll only the parent container');
@@ -4709,7 +4710,7 @@ function testFindPrefersInnerRef() {
   const bare = findElement('p', {}, { innerText: 'price' });
   const bareParent = findElement('div', { role: 'group' }, { innerText: 'price', children: [bare] });
   const noRef = runFindScript('price', [bareParent]);
-  assert.deepStrictEqual(noRef, { ok: true, listed: false, text: 'price' });
+  assert.deepStrictEqual(noRef, { ok: true, listed: false, blocked: false, text: 'price' });
   assert.strictEqual(bare.getAttribute('data-agy-ref'), null, 'find assigns no ref');
   assert.strictEqual(bare.scrolled, true, 'without refs, the innermost text match is scrolled');
   assert.strictEqual(bareParent.scrolled, false);
@@ -4740,7 +4741,7 @@ function testFindMatchesTextNodesInAnyElement() {
   const main = findElement('main', {}, { children: [row, table, heading] });
 
   const price = runFindScript('가격', [main]);
-  assert.deepStrictEqual(price, { ok: true, listed: false, text: '가격 0원' }, 'text that is not a control is scrolled to and not listed');
+  assert.deepStrictEqual(price, { ok: true, listed: false, blocked: false, text: '가격 0원' },'text that is not a control is scrolled to and not listed');
   assert.strictEqual(span.getAttribute('data-agy-found'), null);
   assert.strictEqual(span.scrolled, true);
   assert.strictEqual(row.scrolled, false);
@@ -4792,7 +4793,7 @@ function testFindTagsMatchForNextObservation() {
   const listed = findElement('button', { 'data-agy-ref': '5' }, { innerText: '담기 1번' });
   const hidden = findElement('button', {}, { innerText: '담기 159번' });
   const main = findElement('main', {}, { children: [listed, hidden] });
-  assert.deepStrictEqual(runFindScript('담기 159번', [main]), { ok: true, listed: true, text: '담기 159번' });
+  assert.deepStrictEqual(runFindScript('담기 159번', [main]), { ok: true, listed: true, blocked: false, text: '담기 159번' });
   assert.strictEqual(hidden.getAttribute('data-agy-found'), '1');
   assert.strictEqual(hidden.getAttribute('data-agy-ref'), null, 'find does not assign a ref');
   assert.strictEqual(hidden.scrolled, true);
@@ -4800,12 +4801,12 @@ function testFindTagsMatchForNextObservation() {
 
   const text = findElement('span', {}, { innerText: '가격 7원', ownText: '가격 7원' });
   const row = findElement('div', {}, { children: [text] });
-  assert.deepStrictEqual(runFindScript('가격 7원', [row]), { ok: true, listed: false, text: '가격 7원' });
+  assert.deepStrictEqual(runFindScript('가격 7원', [row]), { ok: true, listed: false, blocked: false, text: '가격 7원' });
   assert.strictEqual(text.getAttribute('data-agy-found'), null, 'text that the observation cannot list is not tagged');
 
   const label = findElement('span', {}, { innerText: '구매하기', ownText: '구매하기' });
   const buy = findElement('button', {}, { innerText: '구매하기', children: [label] });
-  assert.deepStrictEqual(runFindScript('구매하기', [buy]), { ok: true, listed: true, text: '구매하기' }, 'a control without a ref is tagged even when its text sits in a child span');
+  assert.deepStrictEqual(runFindScript('구매하기', [buy]), { ok: true, listed: true, blocked: false, text: '구매하기' },'a control without a ref is tagged even when its text sits in a child span');
   assert.strictEqual(buy.getAttribute('data-agy-found'), '1');
   assert.strictEqual(label.getAttribute('data-agy-found'), null, 'the child span is not the tagged element');
   console.log('✓ find tags a control for the next observation and assigns no ref.');
@@ -7200,6 +7201,16 @@ async function testStopAbortsInFlightWait() {
   assert.deepStrictEqual({ ok: result.ok, reason: result.reason }, { ok: false, reason: 'aborted' });
   assert.ok(Date.now() - started < 2000);
   assert.ok(waitCalls[0].signal instanceof AbortSignal);
+
+  const fixed = new CdpController();
+  fixed.withSession = async () => { throw new Error('fixed wait must not open a session'); };
+  const slept = Date.now();
+  assert.deepStrictEqual(await fixed.waitFor(1, { timeoutMs: 250 }), { ok: true, detail: 'waited 250ms' });
+  assert.ok(Date.now() - slept >= 240);
+  assert.deepStrictEqual(await fixed.waitFor(1, {}), { ok: false, reason: 'bad_wait' });
+  const stop = new AbortController();
+  setTimeout(() => stop.abort(), 30);
+  assert.deepStrictEqual(await fixed.waitFor(1, { timeoutMs: 15000, signal: stop.signal }), { ok: false, reason: 'aborted' });
 
   const real = new CdpController();
   real.withSession = async (_tabId, fn) => fn({ tabId: 1 });

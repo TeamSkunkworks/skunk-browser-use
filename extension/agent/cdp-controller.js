@@ -1,5 +1,6 @@
 import { clearAgyRefs, composePageText, FRAME_TEXT_LIMIT, frameTextBlock, getSnapshotScript, INTERACTIVE_QUERY, labelHelpersSource, PDF_VIEWER_NOTE } from './dom-snapshot.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from './ignore-error.js';
+import { createInteractionScope } from './interaction-scope.js';
 import { PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
 import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, formatSearchDetail, formatToolsDetail, pageTextCapInline, sliceRead } from './page-tools.js';
 
@@ -140,17 +141,32 @@ function findRefSource(refLiteral) {
           if (inner) return inner;
         }
       }
-      return null;
-    }
-    function findRef() {
-      const direct = scanRoot(document);
-      if (direct) return direct;
-      const frames = document.querySelectorAll('iframe, frame');
+      const frames = root.querySelectorAll('iframe, frame');
       for (const frame of frames) {
         const inner = ignoreError(() => frame.contentDocument && scanRoot(frame.contentDocument), null);
         if (inner) return inner;
       }
       return null;
+    }
+    function findRef() {
+      return scanRoot(document);
+    }
+  `;
+}
+
+function frameOffsetSource() {
+  return `
+    function frameOffsetOf(doc) {
+      let x = 0;
+      let y = 0;
+      let view = doc && doc.defaultView;
+      for (let depth = 0; view && view.frameElement && depth < 16; depth++) {
+        const box = view.frameElement.getBoundingClientRect();
+        x += box.x;
+        y += box.y;
+        view = view.frameElement.ownerDocument.defaultView;
+      }
+      return { x, y };
     }
   `;
 }
@@ -202,12 +218,12 @@ export function buildResolveAndClickScript(ref) {
   return `(() => {
     ${findRefSource(cleanRef)}
     ${highlightSource('#8b5cf6', '0 0 12px rgba(139, 92, 246, 0.7)', 700)}
+    ${frameOffsetSource()}
     let el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
     ignoreError(() => { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
     highlight(el);
-    const frameEl = el.ownerDocument && el.ownerDocument.defaultView && el.ownerDocument.defaultView.frameElement;
-    const frame = frameEl && frameEl.getBoundingClientRect ? frameEl.getBoundingClientRect() : { x: 0, y: 0 };
+    const frame = frameOffsetOf(el.ownerDocument);
     const rect = el.getBoundingClientRect();
     let aim = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
     function deepFromPoint(doc, px, py) {
@@ -448,6 +464,7 @@ export function buildFindScript(query) {
       const box = el.getBoundingClientRect();
       return box.width > 0 && box.height > 0;
     }
+    const blockedBy = (${createInteractionScope.toString()})();
     ${refOfSource()}
     function parentOrHost(node) {
       if (node.parentElement) return node.parentElement;
@@ -490,10 +507,12 @@ export function buildFindScript(query) {
     const leaves = pool.filter((el) => !containers.has(el));
     const el = leaves[0] || pool[0];
     ignoreError(() => { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
-    const listed = listable(el);
+    const interactive = listable(el);
+    const blocked = interactive && blockedBy(el) !== '';
+    const listed = interactive && !blocked;
     if (listed) el.setAttribute('data-agy-found', '1');
     const label = labels.get(el) || el.innerText || el.textContent || '';
-    return { ok: true, listed, text: String(label).trim().slice(0, 80) };
+    return { ok: true, listed, blocked, text: String(label).trim().slice(0, 80) };
   })()`;
 }
 
@@ -603,10 +622,18 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
       const matched = href.includes(want.url);
       return { matched, detail: matched ? ('url contains ' + want.url) : 'url waiting' };
     }
+    const composePageText = ${composePageText.toString()};
+    function normalizeText(value) {
+      return String(value || '').replace(/\\s+/g, ' ').toLowerCase();
+    }
     function textOk() {
       if (!want.text) return true;
+      const needle = normalizeText(want.text);
       const body = document.body ? (document.body.innerText || document.body.textContent || '') : '';
-      return String(body).toLowerCase().includes(String(want.text).toLowerCase());
+      if (normalizeText(body).includes(needle)) return true;
+      let composed = '';
+      try { composed = composePageText(document); } catch (e) { composed = ''; }
+      return normalizeText(composed).includes(needle);
     }
     ${elementShownSource(1)}
     function refOk() {
@@ -615,7 +642,7 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
     }
     const present = textOk() && refOk();
     const matched = want.state === 'hidden' ? !present : present;
-    return { matched, detail: matched ? want.state : 'waiting' };
+    return { matched, present, detail: matched ? want.state : 'waiting' };
   })()`;
 }
 
@@ -927,6 +954,7 @@ export function buildHoverScript(ref) {
   return `(() => {
     ${findRefSource(cleanRef)}
     ${highlightSource('#8b5cf6', '', 600)}
+    ${frameOffsetSource()}
     const el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
     highlight(el);
@@ -936,7 +964,8 @@ export function buildHoverScript(ref) {
     const y = rect.y + rect.height / 2;
     el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, clientX: x, clientY: y }));
     el.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, clientX: x, clientY: y }));
-    return { ok: true, x: Math.round(x), y: Math.round(y) };
+    const frame = frameOffsetOf(el.ownerDocument);
+    return { ok: true, x: Math.round(x + frame.x), y: Math.round(y + frame.y) };
   })()`;
 }
 
@@ -2125,13 +2154,38 @@ export class CdpController {
     });
   }
 
+  async textInChildFrames(target, text) {
+    const expression = buildWaitProbeScript({ text, state: 'visible' });
+    let found = false;
+    await this.eachChildFrame(target, { filter: readableFrameUrl }, async (scope) => {
+      const probe = await this.evaluate(scope.target, expression, { contextId: scope.contextId });
+      found = Boolean(probe?.present);
+      return found;
+    });
+    return found;
+  }
+
   async waitFor(tabId, { ref, text, url, state, timeoutMs, frameId, sessionId, signal } = {}) {
     if (signal?.aborted) return { ok: false, reason: 'aborted' };
     const timeout = clampInt(timeoutMs, 200, 15000, 5000);
     if (!ref && !String(text || '').trim() && !String(url || '').trim()) {
-      return { ok: false, reason: 'bad_wait' };
+      if (timeoutMs === undefined || timeoutMs === null || timeoutMs === '') return { ok: false, reason: 'bad_wait' };
+      let timer;
+      let onAbort;
+      const aborted = new Promise((resolve) => {
+        onAbort = () => resolve('aborted');
+        signal?.addEventListener('abort', onAbort, { once: true });
+      });
+      const outcome = await Promise.race([
+        new Promise((resolve) => { timer = setTimeout(() => resolve('done'), timeout); }),
+        aborted,
+      ]);
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      return outcome === 'aborted' ? { ok: false, reason: 'aborted' } : { ok: true, detail: `waited ${timeout}ms` };
     }
     return this.withSession(tabId, async (target) => {
+      const textOnly = !ref && !String(url || '').trim();
       let expression;
       try {
         expression = buildWaitProbeScript({ ref, text, url, state });
@@ -2160,7 +2214,13 @@ export class CdpController {
             aborted,
           ]);
           if (signal?.aborted) return { ok: false, reason: 'aborted' };
-          if (probe?.matched) return { ok: true, detail: probe.detail || 'matched' };
+          if (textOnly) {
+            const present = probe?.present || await this.textInChildFrames(target, text);
+            const matched = state === 'hidden' ? !present : present;
+            if (matched) return { ok: true, detail: state === 'hidden' ? 'hidden' : 'visible' };
+          } else if (probe?.matched) {
+            return { ok: true, detail: probe.detail || 'matched' };
+          }
           const left = timeout - (Date.now() - started);
           if (left <= 0) return { ok: false, reason: 'timeout' };
           let timer;
@@ -2221,6 +2281,7 @@ export class CdpController {
       }
       if (!result?.ok) return { ok: false, reason: result?.reason || 'not_found' };
       const text = result.text || '';
+      if (result.blocked) return { ok: true, detail: `found "${text}" - blocked by inert content or an open modal dialog, so it is not listed in the next observation` };
       if (!result.listed) return { ok: true, detail: `found "${text}" - scrolled into view` };
       this.cachedSnapshot = null;
       return { ok: true, detail: `found "${text}" - listed in the next observation, tagged (found)` };

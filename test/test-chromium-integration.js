@@ -197,6 +197,26 @@ customElements.define('slot-checkbox', SlottedCheckbox);
 <slot-button aria-label="Close dialog"><svg width="12" height="12"></svg></slot-button>
 <script>document.getElementById('delete').addEventListener('click', () => { document.body.dataset.deleted = '1'; });</script>
 </body></html>`,
+  '/wait-frame': `<html><body><p>Payment approved</p></body></html>`,
+  '/wait-cross-frame': `<html><body><p>Bank confirmed</p></body></html>`,
+  '/wait-late': `<html><body><div id="host"></div><script>
+setTimeout(() => {
+  document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<p>Late ' + 'shadow text</p>';
+  const frame = document.createElement('iframe');
+  frame.src = '/wait-frame';
+  document.body.append(frame);
+}, 300);
+</script></body></html>`,
+  '/nested-frames': `<html><body style="margin:0"><h1>중첩 프레임</h1>
+<iframe src="/nested-middle" style="position:absolute;left:200px;top:100px;width:500px;height:400px;border:0"></iframe>
+</body></html>`,
+  '/nested-middle': `<html><body style="margin:0">
+<iframe src="/nested-inner" style="position:absolute;left:150px;top:120px;width:300px;height:240px;border:0"></iframe>
+</body></html>`,
+  '/nested-inner': `<html><body style="margin:0">
+<button id="deep" type="button" style="position:absolute;left:100px;top:90px" onclick="document.body.dataset.clicked='1'">안쪽 버튼</button>
+<input aria-label="안쪽 입력" style="position:absolute;left:100px;top:150px">
+</body></html>`,
   '/frameset-host': `<html><frameset cols="200,*"><frame id="menu" src="/frameset-menu"><frame id="content" src="/frameset-content"></frameset></html>`,
   '/frameset-menu': `<html><body><a id="nav" href="#">계좌 조회</a></body></html>`,
   '/frameset-content': `<html><body><p id="msg">계좌 잔액은 1,200,000원입니다</p><button id="pay" type="button" onclick="document.body.dataset.clicked='1'">이체</button></body></html>`,
@@ -298,6 +318,14 @@ function crossOriginHostPage(port) {
 </body></html>`;
 }
 
+function waitScopesPage(port) {
+  return `<html><body>
+<product-card><template shadowrootmode="open"><p>Order complete</p><p>Total:&nbsp;12,000&nbsp;원</p></template></product-card>
+<iframe src="/wait-frame"></iframe>
+<iframe src="http://localhost:${port}/wait-cross-frame"></iframe>
+</body></html>`;
+}
+
 function crossOriginFramesetPage(port) {
   return `<html><frameset cols="200,*"><frame id="menu" src="/frameset-menu"><frame id="content" src="http://localhost:${port}/frameset-content"></frameset></html>`;
 }
@@ -338,7 +366,7 @@ function startServer() {
       res.end('a,b\n1,2\n');
       return;
     }
-    const crossOriginPage = { '/iframe-cross-host': crossOriginHostPage, '/frameset-cross-host': crossOriginFramesetPage }[pathname];
+    const crossOriginPage = { '/iframe-cross-host': crossOriginHostPage, '/frameset-cross-host': crossOriginFramesetPage, '/wait-scopes': waitScopesPage }[pathname];
     const html = crossOriginPage ? crossOriginPage(req.socket.localPort) : PAGES[pathname];
     if (!html) {
       res.writeHead(404);
@@ -644,7 +672,7 @@ try {
     await run(`모달 ${kind}: 차단된 배경을 제외하고 닫힌 뒤 복원한다`, () =>
       withController('/quiet', async ({ page, ctl }) => {
         await page.setContent(`<main id="app" aria-hidden="true"><button id="background">Background action</button><div id="host"></div><iframe src="/frame"></iframe></main>
-          ${kind === 'native' ? '<dialog id="modal">' : '<div id="modal" role="dialog" aria-modal="true" hidden>'}
+          ${kind === 'native' ? '<dialog id="modal">' : '<div id="modal" role="dialog" aria-modal="true" hidden style="position:fixed;inset:0">'}
           <button id="ok">OK</button>${kind === 'native' ? '</dialog>' : '</div>'}`);
         await page.locator('iframe').evaluate((frame) => new Promise((resolve) => {
           if (frame.contentDocument.readyState === 'complete') resolve();
@@ -694,6 +722,32 @@ try {
       }),
     );
   }
+  await run('aria-modal 패널이 배경을 가리지 않으면 배경 컨트롤을 막지 않는다 (Bootstrap offcanvas)', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`<main><button>Add to cart 3</button><a href="#">Feature link</a><div id="host"></div><button style="position:fixed;top:0;right:0">Under panel</button></main>
+        <div role="dialog" aria-modal="true" style="position:fixed;top:0;right:0;width:320px;height:100vh;background:#fff"><a href="#">Panel link</a></div>`);
+      await page.evaluate(() => {
+        document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<button>Shadow cart</button>';
+      });
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.deepEqual(snapshot.interactiveElements.map((el) => el.text).sort(), ['Add to cart 3', 'Feature link', 'Panel link', 'Shadow cart']);
+      assert.match(snapshot.overflowNote, /1 controls blocked/);
+    }),
+  );
+
+  await run('find: 열린 모달에 가려진 배경 버튼은 (found)를 약속하지 않고 막혔다고 알린다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`<main><button>Background action</button></main>
+        <div role="dialog" aria-modal="true" style="position:fixed;inset:0;background:#fff"><button>Modal action</button></div>`);
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const result = await ctl.find(TAB_ID, { query: 'Background action' });
+      assert.equal(result.ok, true);
+      assert.match(result.detail, /blocked by inert content or an open modal dialog/);
+      const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.deepEqual(after.interactiveElements.filter((el) => el.found), []);
+    }),
+  );
+
   await run('click: 실제 브라우저에서 마우스 이벤트로 버튼이 눌린다', () =>
     withController('/click', async ({ page, ctl }) => {
       const box = await page.locator('#b').boundingBox();
@@ -1474,6 +1528,56 @@ try {
       const after = await ctl.takeSnapshot(TAB_ID);
       const tagged = after.interactiveElements.filter((el) => el.found);
       assert.deepEqual(tagged.map((el) => el.ariaLabel), ['카드 번호'], 'find가 찾은 iframe 입력칸이 다음 관찰에 (found)로 올라오지 않음');
+    }),
+  );
+
+  await run('중첩 iframe: 두 단계 안 같은 출처 iframe의 요소를 read·hover·click·type이 ref로 다룬다', () =>
+    withController('/nested-frames', async ({ page, ctl }) => {
+      const snapshot = await ctl.takeSnapshot(TAB_ID);
+      const deep = snapshot.interactiveElements.find((el) => el.text === '안쪽 버튼');
+      assert.ok(deep, '두 단계 중첩 iframe의 버튼이 관찰에 없음');
+      const input = snapshot.interactiveElements.find((el) => el.ariaLabel === '안쪽 입력');
+      assert.ok(input, '두 단계 중첩 iframe의 입력칸이 관찰에 없음');
+      const innerFrame = () => page.frames().find((frame) => frame.url().endsWith('/nested-inner'));
+
+      const read = await ctl.readText(TAB_ID, { ref: deep.ref });
+      assert.equal(read.ok, true, JSON.stringify(read));
+      assert.ok(read.detail.includes('안쪽 버튼'), read.detail);
+
+      await innerFrame().evaluate(() => {
+        window.__movedOn = [];
+        document.addEventListener('mousemove', (event) => window.__movedOn.push(event.target.id), true);
+      });
+      const hovered = await ctl.hover(TAB_ID, { ref: deep.ref });
+      assert.equal(hovered.ok, true, JSON.stringify(hovered));
+      assert.ok((await innerFrame().evaluate(() => window.__movedOn)).includes('deep'), '호버 좌표가 안쪽 버튼에 닿지 않음');
+
+      const clicked = await ctl.click(TAB_ID, { ref: deep.ref });
+      assert.equal(clicked.ok, true, JSON.stringify(clicked));
+      assert.equal(await innerFrame().evaluate(() => document.body.dataset.clicked), '1', '클릭 좌표가 안쪽 버튼에 닿지 않음');
+
+      const typed = await ctl.type(TAB_ID, { ref: input.ref, text: '안쪽 값' });
+      assert.equal(typed.ok, true, JSON.stringify(typed));
+      assert.equal(await innerFrame().evaluate(() => document.querySelector('input').value), '안쪽 값', '입력이 안쪽 iframe 입력칸에 닿지 않음');
+    }),
+  );
+
+  await run('wait text: shadow root·같은 출처·교차 출처 iframe의 글을 관찰과 같은 기준으로 기다리고 nbsp를 공백으로 본다', () =>
+    withController('/wait-scopes', async ({ ctl }) => {
+      const waitText = (text, options = {}) => ctl.waitFor(TAB_ID, { text, timeoutMs: 1000, ...options });
+      assert.equal((await waitText('Order complete')).ok, true, 'shadow root 글을 기다리지 못함');
+      assert.equal((await waitText('Total: 12,000 원')).ok, true, 'nbsp가 든 글을 기다리지 못함');
+      assert.equal((await waitText('Payment approved')).ok, true, '같은 출처 iframe 글을 기다리지 못함');
+      assert.equal((await waitText('Bank confirmed')).ok, true, '교차 출처 iframe 글을 기다리지 못함');
+      assert.equal((await waitText('Order complete', { state: 'hidden', timeoutMs: 400 })).reason, 'timeout', 'hidden이 보이는 글에 성공함');
+      assert.equal((await waitText('Missing text', { state: 'hidden', timeoutMs: 400 })).ok, true, '없는 글을 hidden으로 기다리지 못함');
+    }),
+  );
+
+  await run('wait text: 나중에 붙는 shadow root와 같은 출처 iframe의 글도 제한 시간 안에 찾는다', () =>
+    withController('/wait-late', async ({ ctl }) => {
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'Late shadow text', timeoutMs: 3000 })).ok, true, '나중에 붙은 shadow root 글을 기다리지 못함');
+      assert.equal((await ctl.waitFor(TAB_ID, { text: 'Payment approved', timeoutMs: 3000 })).ok, true, '나중에 붙은 iframe 글을 기다리지 못함');
     }),
   );
 
