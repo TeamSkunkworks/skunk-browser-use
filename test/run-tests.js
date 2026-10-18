@@ -1991,6 +1991,37 @@ async function testDebuggerSession() {
   assert.ok(String(scripted.detail).includes('4532-1234-5678-9012'), 'script text keeps the returned card number');
   await cdpMouse.endSession();
 
+  const hiddenPage = { state: 'hidden' };
+  const pageCalls = [];
+  const isMouseMove = (call) => call[1] === 'Input.dispatchMouseEvent' && call[2]?.type === 'mouseMoved';
+  globalThis.chrome.debugger.sendCommand = (target, method, params, cb) => {
+    pageCalls.push(['cmd', method, params]);
+    if (method === 'Runtime.evaluate') {
+      const value = params.expression === 'document.visibilityState' ? hiddenPage.state : { ok: true, x: 12, y: 34 };
+      cb({ result: { value } });
+    } else cb({});
+  };
+  const cdpHidden = new CdpController();
+  await cdpHidden.beginSession(10);
+  pageCalls.length = 0;
+  assert.strictEqual((await cdpHidden.click(10, { ref: 2 })).ok, true);
+  assert.strictEqual(pageCalls.filter(isMouseMove).length, 0, 'A hidden page gets no mouse glide, since its mouseMoved ack waits for a frame that never comes');
+  assert.ok(pageCalls.some((call) => call[2]?.type === 'mousePressed'), 'A hidden page still gets the press');
+  assert.ok(pageCalls.some((call) => call[2]?.type === 'mouseReleased'), 'A hidden page still gets the release');
+  hiddenPage.state = 'visible';
+  pageCalls.length = 0;
+  await cdpHidden.click(10, { ref: 2 });
+  assert.strictEqual(pageCalls.filter(isMouseMove).length, 4, 'A visible page keeps the four-step glide');
+  hiddenPage.state = 'hidden';
+  pageCalls.length = 0;
+  assert.strictEqual((await cdpHidden.hover(10, { ref: 2 })).ok, true);
+  assert.strictEqual(pageCalls.filter(isMouseMove).length, 0, 'A hidden page skips the hover move');
+  hiddenPage.state = 'visible';
+  pageCalls.length = 0;
+  await cdpHidden.hover(10, { ref: 2 });
+  assert.strictEqual(pageCalls.filter(isMouseMove).length, 1, 'A visible page still moves the mouse for hover');
+  await cdpHidden.endSession();
+
   const hung = new CdpController();
   hung.commandTimeoutMs = 30;
   globalThis.chrome.debugger.sendCommand = () => {};
@@ -6333,6 +6364,7 @@ async function testDialogOpeningRacesInputAndAvoidsEvaluateOnSnapshot() {
     await cdp.beginSession(4);
 
     const clickPromise = cdp.click(4, { x: 50, y: 50 });
+    await new Promise((resolve) => setImmediate(resolve));
     assert.ok(mouseCallback, 'input command must be in flight');
     listener({ tabId: 4 }, 'Page.javascriptDialogOpening', { type: 'confirm', message: 'Delete?' });
     const clickResult = await clickPromise;

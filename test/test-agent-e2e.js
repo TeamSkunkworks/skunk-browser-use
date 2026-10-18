@@ -1608,6 +1608,41 @@ async function runE2ETests() {
   assert.ok(!groupedTabs.includes(302));
   console.log('✓ Scenario 38 passed: Popup discovery, listing, grouping and explicit window switching');
 
+  console.log('[Scenario 39] A tab the page opened in the background is activated when the run follows it');
+  setupMockChrome([{ id: 401, url: 'https://shop.example.com/', title: 'Shop' }]);
+  const activatedTabs = [];
+  const originalTabUpdate = chrome.tabs.update;
+  chrome.tabs.update = async (id, info) => {
+    if (info?.active) activatedTabs.push(id);
+    return originalTabUpdate(id, info);
+  };
+  const followCdp = new MockCdpController();
+  followCdp.takeSnapshot = async (tabId) => ({
+    url: (await chrome.tabs.get(tabId)).url,
+    title: '',
+    visibleText: '',
+    interactiveElements: [{ ref: 1, tag: 'a', role: 'link', text: 'Item' }],
+  });
+  let openedTabId;
+  followCdp.click = async () => {
+    const opened = await chrome.tabs.create({ url: 'https://shop.example.com/item', openerTabId: 401 });
+    opened.active = false;
+    openedTabId = opened.id;
+  };
+  const followBridge = new MockBridgeClient([
+    { action: 'snapshot' },
+    { action: 'click', ref: 1, reason: 'Open the item in a new tab' },
+    { action: 'done', message: '새 탭을 확인했습니다' },
+  ]);
+  const followLoop = new AgentLoop({ cdpController: followCdp });
+  const followResult = await followLoop.start({ goal: '상품을 새 탭에서 열어', targetTabId: 401, bridgeClient: followBridge });
+  chrome.tabs.update = originalTabUpdate;
+  assert.strictEqual(followResult.success, true);
+  assert.strictEqual(followLoop.targetTabId, openedTabId);
+  assert.deepStrictEqual(activatedTabs, [openedTabId], 'The followed tab becomes the visible tab, as switch_tab does');
+  assert.strictEqual(followLoop.history.filter((row) => row.status === 'followed').length, 1);
+  console.log('✓ Scenario 39 passed: A followed background tab is activated');
+
   console.log('\nAll End-to-End Simulation Scenarios Passed Successfully!');
 }
 
