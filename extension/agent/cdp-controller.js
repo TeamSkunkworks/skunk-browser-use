@@ -145,7 +145,7 @@ function findRefSource(refLiteral) {
     function findRef() {
       const direct = scanRoot(document);
       if (direct) return direct;
-      const frames = document.querySelectorAll('iframe');
+      const frames = document.querySelectorAll('iframe, frame');
       for (const frame of frames) {
         const inner = ignoreError(() => frame.contentDocument && scanRoot(frame.contentDocument), null);
         if (inner) return inner;
@@ -1594,7 +1594,7 @@ export class CdpController {
         hosts = ignoreError(() => Array.from(root.querySelectorAll('*')), []);
         for (const host of hosts) if (host && host.shadowRoot) visit(host.shadowRoot, seen);
         let frames = [];
-        frames = ignoreError(() => Array.from(root.querySelectorAll('iframe')), []);
+        frames = ignoreError(() => Array.from(root.querySelectorAll('iframe, frame')), []);
         for (const frame of frames) {
           ignoreError(() => { if (frame && frame.contentDocument) visit(frame.contentDocument, seen); });
         }

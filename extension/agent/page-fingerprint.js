@@ -175,8 +175,9 @@ export const PAGE_FINGERPRINT_SCRIPT = `(() => {
       visibleText: doc.body ? String(doc.body.innerText || '') : '',
     });
     const frameKeys = [];
-    for (const frame of doc.querySelectorAll('iframe')) {
-      if (String(frame.tagName || '').toUpperCase() !== 'IFRAME') continue;
+    for (const frame of doc.querySelectorAll('iframe, frame')) {
+      const tag = String(frame.tagName || '').toUpperCase();
+      if (tag !== 'IFRAME' && tag !== 'FRAME') continue;
       const r = frame.getBoundingClientRect();
       const shown = r.width >= 1 && r.height >= 1;
       let inner = null;
