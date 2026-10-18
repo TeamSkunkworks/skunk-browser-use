@@ -1809,7 +1809,7 @@ export class CdpController {
       };
     }
 
-    const script = getSnapshotScript();
+    const script = getSnapshotScript({ stableRefs: true });
     const snapshot = await this.evaluate(target, script) || {};
     snapshot.interactiveElements = snapshot.interactiveElements || [];
 

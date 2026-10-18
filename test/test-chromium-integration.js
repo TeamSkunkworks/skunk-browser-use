@@ -623,6 +623,35 @@ function sleep(ms) {
 }
 
 try {
+  await run('같은 요소는 스냅샷이 바뀌어도 같은 ref를 유지하고 새 요소는 새 번호를 받는다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent('<main>' + Array.from({ length: 6 }, (_, i) => `<a id="l${i}" href="#${i}">Link ${i}</a>`).join('') + '</main>');
+      const refsById = (snapshot) => Object.fromEntries(snapshot.interactiveElements.map((el) => [el.id, el.ref]));
+      const first = refsById(await ctl.takeSnapshot(TAB_ID, { vision: false }));
+      assert.equal(Object.keys(first).length, 6);
+      await page.evaluate(() => {
+        document.getElementById('l2').remove();
+        const added = document.createElement('a');
+        added.id = 'fresh';
+        added.href = '#fresh';
+        added.textContent = 'Fresh link';
+        document.querySelector('main').prepend(added);
+      });
+      const second = refsById(await ctl.takeSnapshot(TAB_ID, { vision: false }));
+      for (const id of ['l0', 'l1', 'l3', 'l4', 'l5']) assert.equal(second[id], first[id], `${id} keeps its ref`);
+      assert.ok(second.fresh > Math.max(...Object.values(first)), 'a new element gets a number above every earlier one');
+      assert.equal(await page.locator('[data-agy-ref]').count(), 6);
+      await page.evaluate(() => {
+        const again = document.createElement('a');
+        again.id = 'l2';
+        again.href = '#2';
+        again.textContent = 'Link 2';
+        document.querySelector('main').append(again);
+      });
+      const third = refsById(await ctl.takeSnapshot(TAB_ID, { vision: false }));
+      assert.ok(third.l2 > second.fresh, 'a removed element never gets its old number back');
+    }));
+
   for (const kind of ['aria', 'native']) {
     await run(`모달 ${kind}: 차단된 배경을 제외하고 닫힌 뒤 복원한다`, () =>
       withController('/quiet', async ({ page, ctl }) => {
