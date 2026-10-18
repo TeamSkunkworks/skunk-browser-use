@@ -447,7 +447,7 @@ async function testSensitiveDataMasking() {
     activeElement: emailInput,
     body: { innerText: 'Form body', textContent: 'Form body' },
     getElementById: (id) => (id === 'pw-label' ? { textContent: 'Password', innerText: 'Password' } : null),
-    querySelectorAll: (sel) => (String(sel).includes('data-agy-ref') || String(sel) === 'iframe' ? [] : namedElements),
+    querySelectorAll: (sel) => (String(sel).includes('data-agy-ref') || String(sel) === 'iframe, frame' ? [] : namedElements),
     querySelector: (sel) => (sel === 'input[type="password"]' ? passwordInput : null),
   };
   const namedWindow = {
@@ -604,7 +604,7 @@ async function testSensitiveDataMasking() {
         let done = false;
         return { nextNode: () => (done ? null : ((done = true), { nodeValue: bodyText })) };
       },
-      querySelectorAll: (selector) => (selector === 'iframe' ? frames : controls),
+      querySelectorAll: (selector) => (selector === 'iframe, frame' ? frames : controls),
     });
     const makeFrame = (contentDocument, { shown = true, top = 100 } = {}) => ({
       tagName: 'IFRAME',
@@ -666,6 +666,20 @@ async function testSensitiveDataMasking() {
     assert.strictEqual(fingerprintOfDoc(deepest), '', 'an iframe past the depth limit must disable the cache');
     const crowded = makeDoc({ frames: Array.from({ length: 20 }, () => makeFrame(makeDoc())) });
     assert.strictEqual(fingerprintOfDoc(crowded), '', 'iframes past the count limit must disable the cache');
+
+    const withFrameset = (inner, options) => makeDoc({ frames: [{ ...makeFrame(inner, options), tagName: 'FRAME' }] });
+    const framesetBase = fingerprintOfDoc(withFrameset(makeDoc({ controls: [makeControl('card')] })));
+    assert.ok(framesetBase, 'a readable same-origin frameset frame must produce a fingerprint');
+    assert.notStrictEqual(
+      fingerprintOfDoc(withFrameset(makeDoc({ controls: [makeControl('card', '4111')] }))),
+      framesetBase,
+      'an input value change inside a frameset frame must change the fingerprint',
+    );
+    assert.strictEqual(
+      fingerprintOfDoc(withFrameset(null)),
+      '',
+      'a visible frameset frame whose content cannot be read must disable the cache',
+    );
   }
   assert.ok(PAGE_FINGERPRINT_SCRIPT.includes(pageChangeKey.toString()), 'cache fingerprint must use pageChangeKey');
   assert.ok(PAGE_FINGERPRINT_SCRIPT.includes(controlKey.toString()), 'cache fingerprint must use controlKey');
@@ -4213,7 +4227,7 @@ async function testObservationGaps() {
   const iframeWait = new Function('document', 'window', 'location', `return ${buildWaitProbeScript({ ref: 9 })}`)({
     body: { textContent: '' },
     querySelector: () => null,
-    querySelectorAll: (sel) => (sel === 'iframe' ? [{ contentDocument: frameDoc }] : []),
+    querySelectorAll: (sel) => (sel === 'iframe, frame' ? [{ contentDocument: frameDoc }] : []),
   }, waitWin, { href: 'https://example.com' });
   assert.strictEqual(iframeWait.matched, true, 'wait finds a ref inside a same-origin iframe');
 
@@ -4862,7 +4876,7 @@ function testFoundMarkIsListedPastTheCap() {
 }
 
 async function testNestedRefCleanup() {
-  console.log('\n[TEST] Shadow and iframe refs are cleared before reassignment...');
+  console.log('\n[TEST] Shadow, iframe and frameset refs are cleared before reassignment...');
   function tracked(tag, attrs = {}) {
     const store = { ...attrs };
     return {
@@ -4904,6 +4918,16 @@ async function testNestedRefCleanup() {
   iframe.contentDocument = frameDoc;
   const blocked = tracked('IFRAME');
   Object.defineProperty(blocked, 'contentDocument', { get() { throw new Error('cross'); } });
+  const framesetButton = tracked('BUTTON', { 'data-agy-ref': '6' });
+  const framesetDoc = {
+    querySelectorAll(sel) {
+      const query = String(sel);
+      if (query.includes('data-agy-ref')) return [framesetButton];
+      return [];
+    },
+  };
+  const frameset = tracked('FRAME');
+  frameset.contentDocument = framesetDoc;
   const topButton = tracked('BUTTON');
   const doc = {
     title: 'Refs',
@@ -4912,8 +4936,8 @@ async function testNestedRefCleanup() {
     querySelectorAll(sel) {
       const query = String(sel);
       if (query.includes('data-agy-ref')) return [];
-      if (query === '*') return [host, iframe, blocked, topButton];
-      if (query.includes('iframe')) return [iframe, blocked];
+      if (query === '*') return [host, iframe, blocked, frameset, topButton];
+      if (query.includes('iframe')) return [iframe, blocked, frameset];
       if (query.includes('button')) return [topButton];
       return [];
     },
@@ -4927,6 +4951,7 @@ async function testNestedRefCleanup() {
   const snap = new Function('window', 'document', `return ${getSnapshotScript()}`)(win, doc);
   assert.strictEqual(shadowInput.getAttribute('data-agy-ref'), null, 'stale shadow ref is removed');
   assert.strictEqual(frameButton.getAttribute('data-agy-ref'), null, 'stale iframe ref is removed');
+  assert.strictEqual(framesetButton.getAttribute('data-agy-ref'), null, 'stale frameset frame ref is removed');
   assert.strictEqual(topButton.getAttribute('data-agy-ref'), '1');
   assert.strictEqual(snap.interactiveElements.length, 1);
   assert.strictEqual(snap.interactiveElements[0].ref, 1);
@@ -4934,6 +4959,7 @@ async function testNestedRefCleanup() {
   const shiftedShadow = tracked('BUTTON', { 'data-agy-ref': '5' });
   const shiftedFrame = tracked('BUTTON', { 'data-agy-ref': '5' });
   const shiftedLight = tracked('BUTTON', { 'data-agy-ref': '2' });
+  const shiftedFrameset = tracked('BUTTON', { 'data-agy-ref': '5' });
   const cdp = new CdpController();
   cdp.evaluate = async (_target, expression) => {
     const nestedShadow = {
@@ -4942,14 +4968,18 @@ async function testNestedRefCleanup() {
     const nestedFrame = {
       querySelectorAll(sel) { return String(sel).includes('data-agy-ref') ? [shiftedFrame] : []; },
     };
+    const nestedFramesetDoc = {
+      querySelectorAll(sel) { return String(sel).includes('data-agy-ref') ? [shiftedFrameset] : []; },
+    };
     const nestedIframe = { contentDocument: nestedFrame };
+    const nestedFrameset = { tagName: 'FRAME', contentDocument: nestedFramesetDoc };
     const nestedHost = { shadowRoot: nestedShadow };
     const nestedDoc = {
       querySelectorAll(sel) {
         const query = String(sel);
         if (query.includes('data-agy-ref')) return [shiftedLight];
-        if (query === '*') return [nestedHost, nestedIframe];
-        if (query === 'iframe') return [nestedIframe];
+        if (query === '*') return [nestedHost, nestedIframe, nestedFrameset];
+        if (query === 'iframe, frame') return [nestedIframe, nestedFrameset];
         return [];
       },
     };
@@ -4959,8 +4989,9 @@ async function testNestedRefCleanup() {
   assert.strictEqual(shiftedLight.getAttribute('data-agy-ref'), '12');
   assert.strictEqual(shiftedShadow.getAttribute('data-agy-ref'), '15');
   assert.strictEqual(shiftedFrame.getAttribute('data-agy-ref'), '15');
+  assert.strictEqual(shiftedFrameset.getAttribute('data-agy-ref'), '15');
   assert.strictEqual(max, 15);
-  console.log('✓ One ref points at the current snapshot element, including shadow and iframe.');
+  console.log('✓ One ref points at the current snapshot element, including shadow, iframe and frameset frame.');
 }
 function testShadowAndFileControls() {
   console.log('\n[TEST] File inputs are buttons; shadow labels and focus resolve inside the shadow root...');
@@ -5008,7 +5039,7 @@ function testShadowAndFileControls() {
     activeElement: { shadowRoot },
     body: { innerText: 'Shadow body', textContent: 'Shadow body' },
     getElementById: () => null,
-    querySelectorAll: (sel) => (String(sel).includes('data-agy-ref') || String(sel) === 'iframe' ? [] : [fileInput, shadowField]),
+    querySelectorAll: (sel) => (String(sel).includes('data-agy-ref') || String(sel) === 'iframe, frame' ? [] : [fileInput, shadowField]),
     querySelector: () => null,
   };
   const win = {
@@ -5062,7 +5093,7 @@ function testFrameFocusAndSelectRoles() {
     activeElement: frameField,
     body: { innerText: 'Frame body', textContent: 'Frame body' },
     getElementById: (id) => (id === 'field-lbl' ? frameLabel : null),
-    querySelectorAll: (sel) => (String(sel) === 'iframe' || String(sel).includes('data-agy-ref') ? [] : frameControls),
+    querySelectorAll: (sel) => (String(sel) === 'iframe, frame' || String(sel).includes('data-agy-ref') ? [] : frameControls),
     querySelector: () => null,
   };
   for (const control of frameControls) control.ownerDocument = frameDoc;
@@ -5072,7 +5103,7 @@ function testFrameFocusAndSelectRoles() {
     activeElement: iframe,
     body: { innerText: 'Parent body', textContent: 'Parent body' },
     getElementById: () => null,
-    querySelectorAll: (sel) => (String(sel) === 'iframe' ? [iframe] : []),
+    querySelectorAll: (sel) => (String(sel) === 'iframe, frame' ? [iframe] : []),
     querySelector: () => null,
   };
   const win = {
@@ -5112,7 +5143,7 @@ function testControlsInsideNonInteractiveShadowHosts() {
   const shadowRoot = {
     activeElement: null,
     getElementById: () => null,
-    querySelectorAll: (sel) => (String(sel) === 'iframe' || String(sel) === '*' || String(sel).includes('data-agy-ref') ? [] : [deepButton]),
+    querySelectorAll: (sel) => (String(sel) === 'iframe, frame' || String(sel) === '*' || String(sel).includes('data-agy-ref') ? [] : [deepButton]),
   };
   const host = { shadowRoot };
   const doc = {
@@ -5451,7 +5482,7 @@ async function testInstantScrollBeforeClick() {
   const findDoc = {
     querySelectorAll(sel) {
       const query = String(sel);
-      if (query === '*' || query === 'iframe') return [];
+      if (query === '*' || query === 'iframe, frame') return [];
       return [foundEl];
     },
   };
