@@ -236,12 +236,25 @@ function asText(str) {
   return str;
 }
 
+function flatTextOf(node) {
+  if (!node) return '';
+  if (typeof node.nodeType !== 'number' || !node.childNodes) return String(node.textContent || '');
+  if (node.nodeType === 3) return node.textContent || '';
+  if (node.nodeType !== 1 || /^(SELECT|DATALIST|OPTION|TEXTAREA|INPUT|SCRIPT|STYLE|NOSCRIPT)$/.test(node.tagName)) return '';
+  let children = node.childNodes || [];
+  if (node.shadowRoot) {
+    children = node.shadowRoot.childNodes;
+  } else if (node.tagName === 'SLOT' && typeof node.assignedNodes === 'function') {
+    const assigned = node.assignedNodes({ flatten: true });
+    if (assigned.length) children = assigned;
+  }
+  return Array.from(children, flatTextOf).join('');
+}
+
 function nodeLabel(node) {
   if (!node) return '';
   if (typeof node.cloneNode === 'function') {
-    const copy = node.cloneNode(true);
-    copy.querySelectorAll('select, datalist, option, textarea, input').forEach((control) => control.remove());
-    return asText(String(copy.textContent || '').replace(/\s+/g, ' ').trim()).slice(0, 80);
+    return asText(String(flatTextOf(node)).replace(/\s+/g, ' ').trim()).slice(0, 80);
   }
   const raw = typeof node.innerText === 'string' && node.innerText
     ? node.innerText
@@ -289,7 +302,7 @@ function accessibleName(el, ariaLabel) {
   if (placeholder) return placeholder.slice(0, 80);
   const title = asText(el.getAttribute('title') || el.title || '').replace(/\s+/g, ' ').trim();
   if (title) return title.slice(0, 80);
-  if (asText(el.textContent || '').trim()) return '';
+  if (flatTextOf(el).trim()) return '';
   const parts = [];
   function visit(node) {
     if (node.nodeType !== 1 || node.getAttribute('aria-hidden') === 'true' || node.hasAttribute('hidden')) return;
@@ -304,7 +317,12 @@ function accessibleName(el, ariaLabel) {
     for (const child of node.children || []) visit(child);
   }
   for (const child of el.children || []) visit(child);
-  return parts.join(' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+  const named = parts.join(' ').replace(/\s+/g, ' ').trim();
+  if (named) return named.slice(0, 80);
+  const root = typeof el.getRootNode === 'function' ? el.getRootNode() : null;
+  const host = root && root.host ? root.host : null;
+  const hostName = host ? asText(host.getAttribute('aria-label') || host.getAttribute('label') || host.getAttribute('title') || '') : '';
+  return hostName.replace(/\s+/g, ' ').trim().slice(0, 80);
 }
 
 export function sensitiveFieldFlags({ type = '', autocomplete = '', name = '', id = '', placeholder = '', label = '' } = {}) {
@@ -344,7 +362,7 @@ export function sensitiveValueFlags(el, label) {
 }
 
 export function labelHelpersSource() {
-  return [asText, nodeLabel, labelScope, accessibleName, sensitiveFieldFlags, isValueControl, sensitiveValueFlags, maskSensitiveText].map((fn) => fn.toString()).join('\n');
+  return [asText, flatTextOf, nodeLabel, labelScope, accessibleName, sensitiveFieldFlags, isValueControl, sensitiveValueFlags, maskSensitiveText].map((fn) => fn.toString()).join('\n');
 }
 
 export function formatObservationLine(item) {
@@ -556,9 +574,9 @@ export function getSnapshotScript() {
 
       let text = '';
       if (tag === 'input' || tag === 'textarea') {
-        text = asText(el.value || '');
+        text = asText(type === 'checkbox' || type === 'radio' ? '' : el.value || '');
       } else if (tag !== 'select') {
-        text = asText((el.textContent || '').trim().slice(0, 80));
+        text = asText(flatTextOf(el).trim().slice(0, 80));
       }
 
       const { isPassword, isPayment, isIdentity } = sensitiveValueFlags(el, ariaLabel);

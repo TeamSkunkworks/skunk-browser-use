@@ -240,6 +240,12 @@ export function buildResolveAndClickScript(ref) {
       }
       return false;
     }
+    function slottedHitOwns(top, el, point) {
+      const root = typeof el.getRootNode === 'function' ? el.getRootNode() : null;
+      if (!root || !root.host || typeof root.elementsFromPoint !== 'function') return false;
+      if (!hitOwns(top, root.host)) return false;
+      return hitOwns(root.elementsFromPoint(point.x, point.y)[0], el);
+    }
     function labelOwning(top, input) {
       const labels = input.labels ? Array.from(input.labels) : [];
       return labels.find((label) => hitOwns(top, label)) || null;
@@ -249,7 +255,7 @@ export function buildResolveAndClickScript(ref) {
     }
     const coverable = el.ownerDocument === document || Boolean(el.ownerDocument && el.ownerDocument.elementFromPoint);
     const top = deepFromPoint(el.ownerDocument, aim.x, aim.y);
-    if (coverable && !hitOwns(top, el)) {
+    if (coverable && !hitOwns(top, el) && !slottedHitOwns(top, el, aim)) {
       const label = labelOwning(top, el);
       if (!label) {
         const type = (el.getAttribute('type') || '').toLowerCase();
@@ -421,7 +427,7 @@ export function buildFindScript(query) {
         if (String(node.data || '').length < needle.length) continue;
         const text = String(node.data || '').replace(/\\s+/g, ' ');
         const at = text.toLowerCase().indexOf(needle);
-        if (at >= 0) texts.push({ holder, text: text.slice(Math.max(0, at - 20)) });
+        if (at >= 0) texts.push({ holder, slot: node.assignedSlot || null, text: text.slice(Math.max(0, at - 20)) });
       }
     }
     function walk(root, acc, texts) {
@@ -466,8 +472,9 @@ export function buildFindScript(query) {
     }
     const matched = new Set(matches);
     const labels = new Map();
-    for (const { holder, text } of texts) {
-      const target = closestControlOrSelf(holder);
+    for (const { holder, slot, text } of texts) {
+      const slotted = slot ? closestControlOrSelf(slot) : null;
+      const target = slotted && slotted !== slot ? slotted : closestControlOrSelf(holder);
       if (matched.has(target) || !textHolderVisible(holder)) continue;
       matched.add(target);
       matches.push(target);
