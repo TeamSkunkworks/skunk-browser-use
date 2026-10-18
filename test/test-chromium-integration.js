@@ -623,6 +623,28 @@ function sleep(ms) {
 }
 
 try {
+  await run('shadow root 안에서만 바뀐 화면은 스냅샷 캐시를 무효화한다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent('<div id="host"></div>');
+      await page.evaluate(() => {
+        const root = document.getElementById('host').attachShadow({ mode: 'open' });
+        root.innerHTML = '<p id="status">Status: open, 42 items pending</p><button id="toggle" aria-expanded="false">Show details</button><div id="slot"></div>';
+        root.getElementById('toggle').addEventListener('click', (event) => {
+          root.getElementById('status').textContent = 'Status: closed';
+          event.target.setAttribute('aria-expanded', 'true');
+          root.getElementById('slot').innerHTML = '<button>Approve all</button>';
+        });
+      });
+      const before = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.match(before.visibleText, /Status: open/);
+      const fingerprintBefore = await page.evaluate(PAGE_FINGERPRINT_SCRIPT);
+      await page.evaluate(() => document.getElementById('host').shadowRoot.getElementById('toggle').click());
+      assert.notEqual(await page.evaluate(PAGE_FINGERPRINT_SCRIPT), fingerprintBefore);
+      const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.match(after.visibleText, /Status: closed/);
+      assert.ok(after.interactiveElements.some((el) => /Approve all/.test(el.text)), JSON.stringify(after.interactiveElements));
+    }));
+
   for (const kind of ['aria', 'native']) {
     await run(`모달 ${kind}: 차단된 배경을 제외하고 닫힌 뒤 복원한다`, () =>
       withController('/quiet', async ({ page, ctl }) => {

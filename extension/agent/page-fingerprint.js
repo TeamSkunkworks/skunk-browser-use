@@ -127,6 +127,7 @@ export const PAGE_FINGERPRINT_SCRIPT = `(() => {
   const controlKey = ${controlKey.toString()};
   const pageChangeKey = ${pageChangeKey.toString()};
   const blockedBy = (${createInteractionScope.toString()})();
+  const CONTROL_SELECTOR = 'button,a,input,textarea,select,summary,[role],[tabindex],[onclick],[contenteditable],[data-agy-ref]';
   let framesLeft = PAGE_FRAME_LIMIT;
   let unreadableFrame = false;
   function documentKey(doc, href, depth) {
@@ -143,9 +144,24 @@ export const PAGE_FINGERPRINT_SCRIPT = `(() => {
       }
     }
     const controls = [];
-    const nodes = doc.querySelectorAll('button,a,input,textarea,select,summary,[role],[tabindex],[onclick],[contenteditable],[data-agy-ref]');
+    const roots = [doc];
+    const shadowTexts = [];
+    for (let i = 0; i < roots.length; i += 1) {
+      for (const host of roots[i].querySelectorAll('*')) {
+        if (host.shadowRoot) {
+          roots.push(host.shadowRoot);
+          shadowTexts.push(String(host.shadowRoot.textContent || ''));
+        }
+      }
+    }
+    const nodes = [];
+    for (const root of roots) {
+      for (const el of root.querySelectorAll(CONTROL_SELECTOR)) {
+        if (nodes.length >= PAGE_CHANGE_CONTROL_LIMIT) break;
+        nodes.push(el);
+      }
+    }
     for (const el of nodes) {
-      if (controls.length >= PAGE_CHANGE_CONTROL_LIMIT) break;
       const r = el.getBoundingClientRect();
       const shown = r.width >= 1 && r.height >= 1 && !blockedBy(el);
       controls.push({
@@ -171,8 +187,8 @@ export const PAGE_FINGERPRINT_SCRIPT = `(() => {
       scrollTop: scroller ? Math.round(scroller.scrollTop) : 0,
       textSample: sample,
       controls,
-      bodyText: doc.body ? String(doc.body.textContent || '') : '',
-      visibleText: doc.body ? String(doc.body.innerText || '') : '',
+      bodyText: (doc.body ? String(doc.body.textContent || '') : '') + shadowTexts.join(' '),
+      visibleText: (doc.body ? String(doc.body.innerText || '') : '') + shadowTexts.join(' '),
     });
     const frameKeys = [];
     for (const frame of doc.querySelectorAll('iframe, frame')) {
