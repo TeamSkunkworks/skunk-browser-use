@@ -140,17 +140,32 @@ function findRefSource(refLiteral) {
           if (inner) return inner;
         }
       }
-      return null;
-    }
-    function findRef() {
-      const direct = scanRoot(document);
-      if (direct) return direct;
-      const frames = document.querySelectorAll('iframe');
+      const frames = root.querySelectorAll('iframe');
       for (const frame of frames) {
         const inner = ignoreError(() => frame.contentDocument && scanRoot(frame.contentDocument), null);
         if (inner) return inner;
       }
       return null;
+    }
+    function findRef() {
+      return scanRoot(document);
+    }
+  `;
+}
+
+function frameOffsetSource() {
+  return `
+    function frameOffsetOf(doc) {
+      let x = 0;
+      let y = 0;
+      let view = doc && doc.defaultView;
+      for (let depth = 0; view && view.frameElement && depth < 16; depth++) {
+        const box = view.frameElement.getBoundingClientRect();
+        x += box.x;
+        y += box.y;
+        view = view.frameElement.ownerDocument.defaultView;
+      }
+      return { x, y };
     }
   `;
 }
@@ -202,12 +217,12 @@ export function buildResolveAndClickScript(ref) {
   return `(() => {
     ${findRefSource(cleanRef)}
     ${highlightSource('#8b5cf6', '0 0 12px rgba(139, 92, 246, 0.7)', 700)}
+    ${frameOffsetSource()}
     let el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
     ignoreError(() => { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
     highlight(el);
-    const frameEl = el.ownerDocument && el.ownerDocument.defaultView && el.ownerDocument.defaultView.frameElement;
-    const frame = frameEl && frameEl.getBoundingClientRect ? frameEl.getBoundingClientRect() : { x: 0, y: 0 };
+    const frame = frameOffsetOf(el.ownerDocument);
     const rect = el.getBoundingClientRect();
     let aim = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
     function deepFromPoint(doc, px, py) {
@@ -920,6 +935,7 @@ export function buildHoverScript(ref) {
   return `(() => {
     ${findRefSource(cleanRef)}
     ${highlightSource('#8b5cf6', '', 600)}
+    ${frameOffsetSource()}
     const el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
     highlight(el);
@@ -929,7 +945,8 @@ export function buildHoverScript(ref) {
     const y = rect.y + rect.height / 2;
     el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, clientX: x, clientY: y }));
     el.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, clientX: x, clientY: y }));
-    return { ok: true, x: Math.round(x), y: Math.round(y) };
+    const frame = frameOffsetOf(el.ownerDocument);
+    return { ok: true, x: Math.round(x + frame.x), y: Math.round(y + frame.y) };
   })()`;
 }
 

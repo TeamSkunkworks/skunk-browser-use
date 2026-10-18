@@ -180,6 +180,16 @@ root.querySelector('#nested').attachShadow({ mode: 'open' }).innerHTML = '<p>중
   '/iframe-long-host': `<html><body><h1>긴 글 보기</h1>
 <iframe id="f" src="/frame-long" style="width:420px;height:220px"></iframe>
 </body></html>`,
+  '/nested-frames': `<html><body style="margin:0"><h1>중첩 프레임</h1>
+<iframe src="/nested-middle" style="position:absolute;left:200px;top:100px;width:500px;height:400px;border:0"></iframe>
+</body></html>`,
+  '/nested-middle': `<html><body style="margin:0">
+<iframe src="/nested-inner" style="position:absolute;left:150px;top:120px;width:300px;height:240px;border:0"></iframe>
+</body></html>`,
+  '/nested-inner': `<html><body style="margin:0">
+<button id="deep" type="button" style="position:absolute;left:100px;top:90px" onclick="document.body.dataset.clicked='1'">안쪽 버튼</button>
+<input aria-label="안쪽 입력" style="position:absolute;left:100px;top:150px">
+</body></html>`,
   '/inline-style': `<html><body>
 <input id="a" aria-label="검색어" style="box-shadow: 0 0 0 3px rgb(34, 197, 94); outline: 1px dotted blue">
 <button id="b" style="box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4)">구매</button>
@@ -1428,6 +1438,37 @@ try {
       const after = await ctl.takeSnapshot(TAB_ID);
       const tagged = after.interactiveElements.filter((el) => el.found);
       assert.deepEqual(tagged.map((el) => el.ariaLabel), ['카드 번호'], 'find가 찾은 iframe 입력칸이 다음 관찰에 (found)로 올라오지 않음');
+    }),
+  );
+
+  await run('중첩 iframe: 두 단계 안 같은 출처 iframe의 요소를 read·hover·click·type이 ref로 다룬다', () =>
+    withController('/nested-frames', async ({ page, ctl }) => {
+      const snapshot = await ctl.takeSnapshot(TAB_ID);
+      const deep = snapshot.interactiveElements.find((el) => el.text === '안쪽 버튼');
+      assert.ok(deep, '두 단계 중첩 iframe의 버튼이 관찰에 없음');
+      const input = snapshot.interactiveElements.find((el) => el.ariaLabel === '안쪽 입력');
+      assert.ok(input, '두 단계 중첩 iframe의 입력칸이 관찰에 없음');
+      const innerFrame = () => page.frames().find((frame) => frame.url().endsWith('/nested-inner'));
+
+      const read = await ctl.readText(TAB_ID, { ref: deep.ref });
+      assert.equal(read.ok, true, JSON.stringify(read));
+      assert.ok(read.detail.includes('안쪽 버튼'), read.detail);
+
+      await innerFrame().evaluate(() => {
+        window.__movedOn = [];
+        document.addEventListener('mousemove', (event) => window.__movedOn.push(event.target.id), true);
+      });
+      const hovered = await ctl.hover(TAB_ID, { ref: deep.ref });
+      assert.equal(hovered.ok, true, JSON.stringify(hovered));
+      assert.ok((await innerFrame().evaluate(() => window.__movedOn)).includes('deep'), '호버 좌표가 안쪽 버튼에 닿지 않음');
+
+      const clicked = await ctl.click(TAB_ID, { ref: deep.ref });
+      assert.equal(clicked.ok, true, JSON.stringify(clicked));
+      assert.equal(await innerFrame().evaluate(() => document.body.dataset.clicked), '1', '클릭 좌표가 안쪽 버튼에 닿지 않음');
+
+      const typed = await ctl.type(TAB_ID, { ref: input.ref, text: '안쪽 값' });
+      assert.equal(typed.ok, true, JSON.stringify(typed));
+      assert.equal(await innerFrame().evaluate(() => document.querySelector('input').value), '안쪽 값', '입력이 안쪽 iframe 입력칸에 닿지 않음');
     }),
   );
 
