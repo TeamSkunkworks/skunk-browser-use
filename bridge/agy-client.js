@@ -262,6 +262,7 @@ export function parseAvailableModels(output) {
 }
 
 export const STATUS_CACHE_TTL_MS = 45000;
+export const STATUS_STALE_MAX_MS = 10 * 60 * 1000;
 
 let statusCache = null;
 let statusInflight = null;
@@ -272,10 +273,15 @@ export function resetAgyStatusCache() {
   cachedAvailableModels = [];
 }
 
-export async function getAgyStatus({ force = false, now = Date.now } = {}) {
-  if (!force && statusCache && now() - statusCache.at < STATUS_CACHE_TTL_MS) {
-    return statusCache.value;
-  }
+export function invalidateAgyStatusCache() {
+  statusCache = null;
+}
+
+export function isAgyLoginFailure(text) {
+  return LOGIN_HINT_PATTERN.test(String(text || ''));
+}
+
+function refreshAgyStatus(now) {
   if (statusInflight) return statusInflight;
   const pending = checkAgyStatus().then((value) => {
     if (statusInflight === pending) {
@@ -289,6 +295,18 @@ export async function getAgyStatus({ force = false, now = Date.now } = {}) {
   });
   statusInflight = pending;
   return pending;
+}
+
+export async function getAgyStatus({ force = false, now = Date.now } = {}) {
+  if (!force && statusCache) {
+    const age = now() - statusCache.at;
+    if (age < STATUS_CACHE_TTL_MS) return statusCache.value;
+    if (statusCache.value?.loggedIn && age < STATUS_STALE_MAX_MS) {
+      refreshAgyStatus(now).catch(() => {});
+      return statusCache.value;
+    }
+  }
+  return refreshAgyStatus(now);
 }
 
 function firstOutputLine(...texts) {

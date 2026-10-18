@@ -10,7 +10,7 @@ import WebSocket from 'ws';
 
 import http from 'http';
 import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, armIdleClose, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession, armStandbySession, closeStandbySession, standbySessions, STANDBY_IDLE_LIMIT_MS } from '../bridge/server.js';
-import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, cachedAvailableModels, extractAndValidateAction, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree } from '../bridge/agy-client.js';
+import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, cachedAvailableModels, extractAndValidateAction, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree } from '../bridge/agy-client.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
 import { buildFocusAndSelectScript, buildSettleScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits, splitKeyCombo } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
@@ -9971,6 +9971,12 @@ async function testBridgeHostAndStatusGuard() {
   resetAgyStatusCache();
   const spawnCount = () => (fs.existsSync(counterFile) ? fs.readFileSync(counterFile, 'utf8').split('\n').filter(Boolean).length : 0);
 
+  const waitForSpawns = async (expected) => {
+    const deadline = Date.now() + 5000;
+    while (spawnCount() < expected && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
+    return spawnCount();
+  };
+
   const bridge = await startBridge(0);
   const { port } = bridge;
   const request = (headers, pathname = '/status') => new Promise((resolve, reject) => {
@@ -10022,7 +10028,23 @@ async function testBridgeHostAndStatusGuard() {
     await getAgyStatus({ now: () => clock + 10000 });
     assert.strictEqual(spawnCount(), before + 1);
     await getAgyStatus({ now: () => clock + 60000 });
-    assert.strictEqual(spawnCount(), before + 2, 'Cache expires after the TTL');
+    assert.strictEqual(await waitForSpawns(before + 2), before + 2, 'Cache expires after the TTL');
+
+    resetAgyStatusCache();
+    const base = spawnCount();
+    const first = await getAgyStatus({ now: () => clock });
+    const stale = await getAgyStatus({ now: () => clock + 120000 });
+    assert.strictEqual(stale, first, 'A stale logged-in status is returned without waiting');
+    assert.strictEqual(await waitForSpawns(base + 2), base + 2, 'A stale status is refreshed in the background');
+
+    resetAgyStatusCache();
+    const before2 = spawnCount();
+    await getAgyStatus({ now: () => clock });
+    invalidateAgyStatusCache();
+    await getAgyStatus({ now: () => clock + 1000 });
+    assert.strictEqual(spawnCount(), before2 + 2, 'Invalidating the cache forces a new check');
+    assert.strictEqual(isAgyLoginFailure('Please sign in first'), true);
+    assert.strictEqual(isAgyLoginFailure('network error'), false);
 
     const badHostWs = await new Promise((resolve) => {
       const ws = new WebSocket(`ws://127.0.0.1:${port}/`, wsAuth(bridge.token), { headers: { host: 'rebind.attacker.example:8800' } });
