@@ -21,6 +21,14 @@ import {
   spawnAgy,
 } from './agy-client.js';
 import { devLog } from './dev-log.js';
+import {
+  diffElementLines,
+  ELEMENT_DELTA_CHAIN_LIMIT,
+  ELEMENT_DELTA_MAX_RATIO,
+  elementDeltaText,
+  elementLineMap,
+  pagePath,
+} from './element-delta.js';
 import { IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, normalizeExecScope } from '../extension/agent/exec-scope.js';
 import { userImageFileNames } from '../extension/user-images.js';
 
@@ -292,6 +300,10 @@ export class AgySession {
     this.textReuses = 0;
     this.pageStep = 0;
     this.pageReuses = 0;
+    this.elementLines = null;
+    this.elementPath = '';
+    this.elementStep = 0;
+    this.elementChain = 0;
     this.revived = Boolean(revived);
     this.reanchored = Boolean(reanchored);
     this.turns = 0;
@@ -317,6 +329,8 @@ export class AgySession {
     this.pageKey = '';
     this.textReuses = 0;
     this.pageReuses = 0;
+    this.elementLines = null;
+    this.elementChain = 0;
   }
 
   args() {
@@ -550,9 +564,11 @@ export class AgySession {
       && this.pageStep === this.textStep
       && this.pageReuses < PAGE_REUSE_LIMIT
       && !params?.previousError;
+    const elementLines = elementLineMap(params?.interactiveElements);
+    const elementDelta = pageUnchanged ? null : this.elementDeltaFor(params, elementLines);
     const parts = [{
       kind: 'observation',
-      text: buildObservation({ ...params, compactText, seenStep, pageUnchanged, unchangedSinceStep: this.pageStep, textUnchanged, textSinceStep: this.textStep }),
+      text: buildObservation({ ...params, compactText, seenStep, pageUnchanged, unchangedSinceStep: this.pageStep, textUnchanged, textSinceStep: this.textStep, elementDelta }),
     }];
     if (!this.introduced) {
       let sessionNote;
@@ -587,6 +603,12 @@ export class AgySession {
         this.textStep = params?.step;
         this.textReuses = 0;
       }
+      if (!pageUnchanged) {
+        this.elementLines = elementLines;
+        this.elementPath = pagePath(params?.url);
+        this.elementStep = params?.step;
+        this.elementChain = elementDelta ? this.elementChain + 1 : 0;
+      }
       if (pageUnchanged) {
         this.pageReuses += 1;
       } else {
@@ -595,6 +617,18 @@ export class AgySession {
         this.pageReuses = 0;
       }
     }, meta || { step: params?.step, attempt: 1 });
+  }
+
+  elementDeltaFor(params, elementLines) {
+    if (!this.introduced || !this.elementLines || !elementLines || params?.previousError) return null;
+    if (this.elementChain >= ELEMENT_DELTA_CHAIN_LIMIT) return null;
+    const path = pagePath(params?.url);
+    if (!path || path !== this.elementPath) return null;
+    const diff = diffElementLines(this.elementLines, elementLines);
+    let fullLength = 0;
+    for (const line of elementLines.values()) fullLength += line.length + 1;
+    if (elementDeltaText(diff).length > fullLength * ELEMENT_DELTA_MAX_RATIO) return null;
+    return { ...diff, sinceStep: this.elementStep };
   }
 
   async retry(previousError, signal, meta) {

@@ -10,7 +10,7 @@ import WebSocket from 'ws';
 
 import http from 'http';
 import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, armIdleClose, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession, armStandbySession, closeStandbySession, standbySessions, STANDBY_IDLE_LIMIT_MS } from '../bridge/server.js';
-import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, cachedAvailableModels, extractAndValidateAction, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree } from '../bridge/agy-client.js';
+import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, cachedAvailableModels, extractAndValidateAction, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree } from '../bridge/agy-client.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
 import { buildFocusAndSelectScript, buildSettleScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits, splitKeyCombo } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
@@ -2928,6 +2928,7 @@ function testRequiredActionArgs() {
     { action: 'history', go: 'back' },
     { action: 'dialog', accept: false },
     { action: 'wait', url: 'https://example.com/done' },
+    { action: 'wait', timeoutMs: 5000 },
   ];
   for (const action of complete) {
     assert.doesNotThrow(() => extractAndValidateAction(action), JSON.stringify(action));
@@ -4707,7 +4708,7 @@ function testFindPrefersInnerRef() {
   const price = findElement('button', { 'data-agy-ref': '4' }, { innerText: 'price' });
   const region = findElement('div', { role: 'region' }, { innerText: 'section price list', children: [price] });
   const hit = runFindScript('price', [region]);
-  assert.deepStrictEqual(hit, { ok: true, listed: true, text: 'price' });
+  assert.deepStrictEqual(hit, { ok: true, listed: true, blocked: false, text: 'price' });
   assert.strictEqual(price.getAttribute('data-agy-found'), '1', 'a control child beats the role parent that contains the same text');
   assert.strictEqual(price.scrolled, true);
   assert.strictEqual(region.scrolled, false, 'find must not scroll only the parent container');
@@ -4730,7 +4731,7 @@ function testFindPrefersInnerRef() {
   const bare = findElement('p', {}, { innerText: 'price' });
   const bareParent = findElement('div', { role: 'group' }, { innerText: 'price', children: [bare] });
   const noRef = runFindScript('price', [bareParent]);
-  assert.deepStrictEqual(noRef, { ok: true, listed: false, text: 'price' });
+  assert.deepStrictEqual(noRef, { ok: true, listed: false, blocked: false, text: 'price' });
   assert.strictEqual(bare.getAttribute('data-agy-ref'), null, 'find assigns no ref');
   assert.strictEqual(bare.scrolled, true, 'without refs, the innermost text match is scrolled');
   assert.strictEqual(bareParent.scrolled, false);
@@ -4761,7 +4762,7 @@ function testFindMatchesTextNodesInAnyElement() {
   const main = findElement('main', {}, { children: [row, table, heading] });
 
   const price = runFindScript('가격', [main]);
-  assert.deepStrictEqual(price, { ok: true, listed: false, text: '가격 0원' }, 'text that is not a control is scrolled to and not listed');
+  assert.deepStrictEqual(price, { ok: true, listed: false, blocked: false, text: '가격 0원' },'text that is not a control is scrolled to and not listed');
   assert.strictEqual(span.getAttribute('data-agy-found'), null);
   assert.strictEqual(span.scrolled, true);
   assert.strictEqual(row.scrolled, false);
@@ -4813,7 +4814,7 @@ function testFindTagsMatchForNextObservation() {
   const listed = findElement('button', { 'data-agy-ref': '5' }, { innerText: '담기 1번' });
   const hidden = findElement('button', {}, { innerText: '담기 159번' });
   const main = findElement('main', {}, { children: [listed, hidden] });
-  assert.deepStrictEqual(runFindScript('담기 159번', [main]), { ok: true, listed: true, text: '담기 159번' });
+  assert.deepStrictEqual(runFindScript('담기 159번', [main]), { ok: true, listed: true, blocked: false, text: '담기 159번' });
   assert.strictEqual(hidden.getAttribute('data-agy-found'), '1');
   assert.strictEqual(hidden.getAttribute('data-agy-ref'), null, 'find does not assign a ref');
   assert.strictEqual(hidden.scrolled, true);
@@ -4821,12 +4822,12 @@ function testFindTagsMatchForNextObservation() {
 
   const text = findElement('span', {}, { innerText: '가격 7원', ownText: '가격 7원' });
   const row = findElement('div', {}, { children: [text] });
-  assert.deepStrictEqual(runFindScript('가격 7원', [row]), { ok: true, listed: false, text: '가격 7원' });
+  assert.deepStrictEqual(runFindScript('가격 7원', [row]), { ok: true, listed: false, blocked: false, text: '가격 7원' });
   assert.strictEqual(text.getAttribute('data-agy-found'), null, 'text that the observation cannot list is not tagged');
 
   const label = findElement('span', {}, { innerText: '구매하기', ownText: '구매하기' });
   const buy = findElement('button', {}, { innerText: '구매하기', children: [label] });
-  assert.deepStrictEqual(runFindScript('구매하기', [buy]), { ok: true, listed: true, text: '구매하기' }, 'a control without a ref is tagged even when its text sits in a child span');
+  assert.deepStrictEqual(runFindScript('구매하기', [buy]), { ok: true, listed: true, blocked: false, text: '구매하기' },'a control without a ref is tagged even when its text sits in a child span');
   assert.strictEqual(buy.getAttribute('data-agy-found'), '1');
   assert.strictEqual(label.getAttribute('data-agy-found'), null, 'the child span is not the tagged element');
   console.log('✓ find tags a control for the next observation and assigns no ref.');
@@ -7222,6 +7223,16 @@ async function testStopAbortsInFlightWait() {
   assert.ok(Date.now() - started < 2000);
   assert.ok(waitCalls[0].signal instanceof AbortSignal);
 
+  const fixed = new CdpController();
+  fixed.withSession = async () => { throw new Error('fixed wait must not open a session'); };
+  const slept = Date.now();
+  assert.deepStrictEqual(await fixed.waitFor(1, { timeoutMs: 250 }), { ok: true, detail: 'waited 250ms' });
+  assert.ok(Date.now() - slept >= 240);
+  assert.deepStrictEqual(await fixed.waitFor(1, {}), { ok: false, reason: 'bad_wait' });
+  const stop = new AbortController();
+  setTimeout(() => stop.abort(), 30);
+  assert.deepStrictEqual(await fixed.waitFor(1, { timeoutMs: 15000, signal: stop.signal }), { ok: false, reason: 'aborted' });
+
   const real = new CdpController();
   real.withSession = async (_tabId, fn) => fn({ tabId: 1 });
   let evaluations = 0;
@@ -7865,6 +7876,43 @@ async function testUnchangedPageSendsOneLineObservation() {
   assert.ok(!compact.includes('Visible text is limited'), 'The compact note is dropped when no visible text is sent');
 
   console.log('✓ Unchanged pages send one line, and changes, retries, and the consecutive limit send the full page.');
+}
+
+async function testChangedElementsAreSentAsDelta() {
+  console.log('\n[TEST] Elements that change only partly are sent as a delta against the last observation...');
+  const rows = (count, edit = {}) => Array.from({ length: count }, (_, i) => ({
+    ref: i + 1,
+    role: 'link',
+    text: edit[i + 1] || `ROW_LINK_${i + 1}_LONG_ENOUGH_TO_COUNT`,
+  })).filter((row) => edit[row.ref] !== null);
+  const page = { url: 'https://example.com/list?page=1', title: 'List' };
+  const history = (step) => Array.from({ length: step - 1 }, (_, i) => ({ step: i + 1, action: 'scroll', status: 'success' }));
+  const { session, written } = scriptedAgySession(Array.from({ length: 8 }, () => ({ action: 'scroll', direction: 'down' })));
+  const send = (step, extra = {}) => session.ask({ ...page, snapshotText: `LIST_BODY_${step}`, step, history: history(step), ...extra });
+  await send(1, { interactiveElements: rows(30) });
+  await send(2, { interactiveElements: rows(30, { 3: 'CHANGED_THREE', 7: null }) });
+  assert.ok(written[1].includes('Elements (changes since step 1):'), 'A small change is sent as a delta');
+  assert.ok(written[1].includes('[3] link "CHANGED_THREE"') && written[1].includes('gone: 7'));
+  assert.ok(!written[1].includes('ROW_LINK_10_LONG_ENOUGH_TO_COUNT'), 'Unchanged lines are not repeated');
+  assert.ok(written[1].includes('Every other ref from step 1 is unchanged and still valid'));
+  await send(3, { interactiveElements: rows(30, { 3: 'CHANGED_THREE', 7: null }) });
+  assert.ok(written[2].includes('Elements (changes since step 2):') && written[2].includes('(no changes)'), 'An identical element list is a delta with no changes');
+  await send(4, { interactiveElements: rows(30, { 3: 'CHANGED_AGAIN', 7: null }) });
+  assert.ok(written[3].includes('Elements (changes since step 3):'));
+  await send(5, { interactiveElements: rows(30, { 3: 'CHANGED_FIVE', 7: null }) });
+  assert.ok(written[4].includes('Elements:') && written[4].includes('ROW_LINK_10_LONG_ENOUGH_TO_COUNT'), 'The chain of deltas ends with a full list');
+  await send(6, { interactiveElements: rows(30, { 3: 'CHANGED_SIX', 7: null }) });
+  assert.ok(written[5].includes('Elements (changes since step 5):'), 'The chain restarts after a full list');
+  await send(7, { url: 'https://example.com/list2', interactiveElements: rows(30, { 3: 'CHANGED_SIX', 7: null }) });
+  assert.ok(written[6].includes('Elements:') && written[6].includes('ROW_LINK_10_LONG_ENOUGH_TO_COUNT'), 'A new path sends the full list');
+  await send(8, { url: 'https://example.com/list2', previousError: 'bad ref', interactiveElements: rows(30, { 3: 'CHANGED_SIX', 7: null }) });
+  assert.ok(written[7].includes('Elements:') && written[7].includes('ROW_LINK_10_LONG_ENOUGH_TO_COUNT'), 'A validation retry sends the full list');
+
+  const mostlyNew = scriptedAgySession([{ action: 'scroll', direction: 'down' }, { action: 'scroll', direction: 'down' }]);
+  await mostlyNew.session.ask({ ...page, step: 1, history: [], interactiveElements: rows(30) });
+  await mostlyNew.session.ask({ ...page, snapshotText: 'OTHER_BODY', step: 2, history: history(2), interactiveElements: rows(30).map((row) => ({ ...row, ref: row.ref + 100 })) });
+  assert.ok(mostlyNew.written[1].includes('Elements:') && !mostlyNew.written[1].includes('Elements (changes'), 'A delta larger than 70% of the list falls back to the full list');
+  console.log('✓ Partly changed element lists are sent as deltas, with a chain limit and full lists for new pages and retries.');
 }
 
 async function testUnchangedTextWithChangingElements() {
@@ -9981,6 +10029,12 @@ async function testBridgeHostAndStatusGuard() {
   resetAgyStatusCache();
   const spawnCount = () => (fs.existsSync(counterFile) ? fs.readFileSync(counterFile, 'utf8').split('\n').filter(Boolean).length : 0);
 
+  const waitForSpawns = async (expected) => {
+    const deadline = Date.now() + 5000;
+    while (spawnCount() < expected && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
+    return spawnCount();
+  };
+
   const bridge = await startBridge(0);
   const { port } = bridge;
   const request = (headers, pathname = '/status') => new Promise((resolve, reject) => {
@@ -10032,7 +10086,23 @@ async function testBridgeHostAndStatusGuard() {
     await getAgyStatus({ now: () => clock + 10000 });
     assert.strictEqual(spawnCount(), before + 1);
     await getAgyStatus({ now: () => clock + 60000 });
-    assert.strictEqual(spawnCount(), before + 2, 'Cache expires after the TTL');
+    assert.strictEqual(await waitForSpawns(before + 2), before + 2, 'Cache expires after the TTL');
+
+    resetAgyStatusCache();
+    const base = spawnCount();
+    const first = await getAgyStatus({ now: () => clock });
+    const stale = await getAgyStatus({ now: () => clock + 120000 });
+    assert.strictEqual(stale, first, 'A stale logged-in status is returned without waiting');
+    assert.strictEqual(await waitForSpawns(base + 2), base + 2, 'A stale status is refreshed in the background');
+
+    resetAgyStatusCache();
+    const before2 = spawnCount();
+    await getAgyStatus({ now: () => clock });
+    invalidateAgyStatusCache();
+    await getAgyStatus({ now: () => clock + 1000 });
+    assert.strictEqual(spawnCount(), before2 + 2, 'Invalidating the cache forces a new check');
+    assert.strictEqual(isAgyLoginFailure('Please sign in first'), true);
+    assert.strictEqual(isAgyLoginFailure('network error'), false);
 
     const badHostWs = await new Promise((resolve) => {
       const ws = new WebSocket(`ws://127.0.0.1:${port}/`, wsAuth(bridge.token), { headers: { host: 'rebind.attacker.example:8800' } });
@@ -12275,6 +12345,7 @@ async function runAll() {
   await testContinuingObservationSendsOnlyNewSteps();
   await testUnchangedPageSendsOneLineObservation();
   await testUnchangedTextWithChangingElements();
+  await testChangedElementsAreSentAsDelta();
   await testAgySessionReportsUsageAndTimings();
   await testAgyUsageIsPerTurnFromCumulativeCounts();
   await testAgyRestartCountsUsageFromZero();

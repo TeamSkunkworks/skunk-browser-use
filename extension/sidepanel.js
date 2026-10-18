@@ -213,6 +213,8 @@ function maybePrepareSession() {
   });
 }
 let agyState = { installed: false, loggedIn: false };
+let agyCheckPending = null;
+let submitAwaitingCheck = false;
 let currentTurnElements = null;
 let pendingImages = [];
 let preparingImageCount = 0;
@@ -480,7 +482,12 @@ function scheduleAutoReconnect() {
   }, reconnectDelayMs);
 }
 
-async function connectBridge(silent = false) {
+function connectBridge(silent = false) {
+  const attempt = connectBridgeOnce(silent);
+  return silent ? attempt : trackAgyCheck(attempt);
+}
+
+async function connectBridgeOnce(silent) {
   if (!silent) {
     setConnectionState('connecting');
   }
@@ -549,10 +556,19 @@ const statusVerifier = createStatusVerifier({
   },
 });
 
-async function verifyAgyStatus(options) {
-  const status = await statusVerifier.verify(options);
-  if (status) agyState = status;
-  return status;
+function trackAgyCheck(promise) {
+  const tracked = promise.finally(() => {
+    if (agyCheckPending === tracked) agyCheckPending = null;
+  });
+  agyCheckPending = tracked;
+  return tracked;
+}
+
+function verifyAgyStatus(options) {
+  return trackAgyCheck(statusVerifier.verify(options).then((status) => {
+    if (status) agyState = status;
+    return status;
+  }));
 }
 
 async function retryConnection() {
@@ -862,6 +878,18 @@ async function handleUserSubmit(promptText, options = {}) {
   if (fromComposer && pendingImages.length > 0 && !imageAttachmentsAllowed(execScope)) {
     setAttachmentHint(IMAGE_ATTACHMENT_SCOPE_MESSAGE);
     return false;
+  }
+  if (agyCheckPending) {
+    if (submitAwaitingCheck) return false;
+    submitAwaitingCheck = true;
+    setAttachmentHint('agy 상태를 확인하는 중이에요. 확인이 끝나면 바로 시작합니다.');
+    try {
+      await agyCheckPending;
+    } catch (_) {
+    } finally {
+      submitAwaitingCheck = false;
+      setAttachmentHint('');
+    }
   }
   const valid = await validateSubmitPrerequisites(goal, options);
   if (!valid) return false;

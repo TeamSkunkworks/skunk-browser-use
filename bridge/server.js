@@ -4,7 +4,7 @@ import path from 'path';
 import crypto from 'crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { fileURLToPath } from 'url';
-import { getAgyStatus } from './agy-client.js';
+import { getAgyStatus, invalidateAgyStatusCache, isAgyLoginFailure } from './agy-client.js';
 import { AgySession, AgySessionError, cleanupStaleDirs, shouldReanchor, REANCHOR_TURN_LIMIT, isProcessAlive } from './agy-session.js';
 import { isDevMode, devLog } from './dev-log.js';
 import { runLocalAction } from './local-actions.js';
@@ -832,6 +832,7 @@ wss.on('connection', (ws, req) => {
             });
           } else {
             console.log(`[Bridge] Step ${step ?? '?'} failed: ${error}`);
+            if (isAgyLoginFailure(error)) invalidateAgyStatusCache();
             devLog(`step failed (step ${step ?? '?'})`, error, {
               kind: 'error',
               step,
