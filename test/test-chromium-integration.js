@@ -619,7 +619,7 @@ try {
     await run(`모달 ${kind}: 차단된 배경을 제외하고 닫힌 뒤 복원한다`, () =>
       withController('/quiet', async ({ page, ctl }) => {
         await page.setContent(`<main id="app" aria-hidden="true"><button id="background">Background action</button><div id="host"></div><iframe src="/frame"></iframe></main>
-          ${kind === 'native' ? '<dialog id="modal">' : '<div id="modal" role="dialog" aria-modal="true" hidden>'}
+          ${kind === 'native' ? '<dialog id="modal">' : '<div id="modal" role="dialog" aria-modal="true" hidden style="position:fixed;inset:0">'}
           <button id="ok">OK</button>${kind === 'native' ? '</dialog>' : '</div>'}`);
         await page.locator('iframe').evaluate((frame) => new Promise((resolve) => {
           if (frame.contentDocument.readyState === 'complete') resolve();
@@ -669,6 +669,32 @@ try {
       }),
     );
   }
+  await run('aria-modal 패널이 배경을 가리지 않으면 배경 컨트롤을 막지 않는다 (Bootstrap offcanvas)', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`<main><button>Add to cart 3</button><a href="#">Feature link</a><div id="host"></div><button style="position:fixed;top:0;right:0">Under panel</button></main>
+        <div role="dialog" aria-modal="true" style="position:fixed;top:0;right:0;width:320px;height:100vh;background:#fff"><a href="#">Panel link</a></div>`);
+      await page.evaluate(() => {
+        document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<button>Shadow cart</button>';
+      });
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.deepEqual(snapshot.interactiveElements.map((el) => el.text).sort(), ['Add to cart 3', 'Feature link', 'Panel link', 'Shadow cart']);
+      assert.match(snapshot.overflowNote, /1 controls blocked/);
+    }),
+  );
+
+  await run('find: 열린 모달에 가려진 배경 버튼은 (found)를 약속하지 않고 막혔다고 알린다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`<main><button>Background action</button></main>
+        <div role="dialog" aria-modal="true" style="position:fixed;inset:0;background:#fff"><button>Modal action</button></div>`);
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const result = await ctl.find(TAB_ID, { query: 'Background action' });
+      assert.equal(result.ok, true);
+      assert.match(result.detail, /blocked by inert content or an open modal dialog/);
+      const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.deepEqual(after.interactiveElements.filter((el) => el.found), []);
+    }),
+  );
+
   await run('click: 실제 브라우저에서 마우스 이벤트로 버튼이 눌린다', () =>
     withController('/click', async ({ page, ctl }) => {
       const box = await page.locator('#b').boundingBox();

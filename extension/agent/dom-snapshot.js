@@ -878,7 +878,7 @@ export function getSnapshotScript() {
     ];
     const notes = [];
     if (omittedBlocked > 0) {
-      notes.push(omittedBlocked + ' controls blocked by inert content or an open modal dialog are not listed. Answer the dialog first if one is open.');
+      notes.push(omittedBlocked + ' controls blocked by inert content or an open modal dialog are not listed. Close the open modal dialog or act inside it if one is open.');
     }
     if (omittedVisible > 0) {
       notes.push(omittedVisible + ' visible interactive elements were omitted from this observation. Use find with the element\'s text to reach it.');

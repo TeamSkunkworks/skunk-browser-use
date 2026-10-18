@@ -1,5 +1,6 @@
 import { clearAgyRefs, composePageText, FRAME_TEXT_LIMIT, frameTextBlock, getSnapshotScript, INTERACTIVE_QUERY, labelHelpersSource, PDF_VIEWER_NOTE } from './dom-snapshot.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from './ignore-error.js';
+import { createInteractionScope } from './interaction-scope.js';
 import { PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
 import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, formatSearchDetail, formatToolsDetail, pageTextCapInline, sliceRead } from './page-tools.js';
 
@@ -442,6 +443,7 @@ export function buildFindScript(query) {
       const box = el.getBoundingClientRect();
       return box.width > 0 && box.height > 0;
     }
+    const blockedBy = (${createInteractionScope.toString()})();
     ${refOfSource()}
     function parentOrHost(node) {
       if (node.parentElement) return node.parentElement;
@@ -483,10 +485,12 @@ export function buildFindScript(query) {
     const leaves = pool.filter((el) => !containers.has(el));
     const el = leaves[0] || pool[0];
     ignoreError(() => { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
-    const listed = listable(el);
+    const interactive = listable(el);
+    const blocked = interactive && blockedBy(el) !== '';
+    const listed = interactive && !blocked;
     if (listed) el.setAttribute('data-agy-found', '1');
     const label = labels.get(el) || el.innerText || el.textContent || '';
-    return { ok: true, listed, text: String(label).trim().slice(0, 80) };
+    return { ok: true, listed, blocked, text: String(label).trim().slice(0, 80) };
   })()`;
 }
 
@@ -2207,6 +2211,7 @@ export class CdpController {
       }
       if (!result?.ok) return { ok: false, reason: result?.reason || 'not_found' };
       const text = result.text || '';
+      if (result.blocked) return { ok: true, detail: `found "${text}" - blocked by inert content or an open modal dialog, so it is not listed in the next observation` };
       if (!result.listed) return { ok: true, detail: `found "${text}" - scrolled into view` };
       this.cachedSnapshot = null;
       return { ok: true, detail: `found "${text}" - listed in the next observation, tagged (found)` };
