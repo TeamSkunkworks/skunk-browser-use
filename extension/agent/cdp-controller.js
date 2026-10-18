@@ -385,6 +385,7 @@ export function buildFormInputScript(ref, text, option, checked) {
       el.dispatchEvent(new Event('change', { bubbles: true }));
       return { ok: true, value: el.value };
     }
+    if (el.isContentEditable) return { ok: true, editable: true };
     const previousLength = ('value' in el ? String(el.value || '') : (el.textContent || '')).length;
     if (!setElementTextValue(el, text)) {
       return { ok: false, reason: 'not_editable' };
@@ -2053,6 +2054,7 @@ export class CdpController {
       if (!ref) return { ok: false, reason: 'missing_ref' };
       const scoped = await this.scopeFor(target, { sessionId, frameId });
       const result = await this.evaluate(scoped.target, buildFormInputScript(ref, text, option, checked), { userGesture: true, contextId: scoped.contextId });
+      if (result?.editable) return this.typeInScope(scoped, { ref, text: text ?? '' });
       if (result?.ok) return { ok: true, detail: result.detail ?? (result.value != null ? `value=${result.value}` : `checked=${result.checked}`) };
       return { ok: false, reason: result?.reason || 'not_editable', ...(result?.detail ? { detail: result.detail } : {}) };
     });
@@ -2211,40 +2213,44 @@ export class CdpController {
     return this.withSession(tabId, async (target) => {
       if (!ref) return { ok: false, reason: 'missing_ref' };
       const scoped = await this.scopeFor(target, { sessionId, frameId });
-      const focused = await this.evaluate(scoped.target, buildFocusAndSelectScript(ref, append), { userGesture: true, contextId: scoped.contextId });
-      if (focused && focused.ok === false) return focused;
-
-      const expectedText = append === true ? (focused?.previousValue || '') + (text || '') : text;
-      let detail;
-      if (text === '' && append !== true) {
-        const cleared = await this.evaluate(scoped.target, buildCommitValueScript(ref, ''), { userGesture: true, contextId: scoped.contextId });
-        if (!cleared?.ok || cleared.value !== '') return { ok: false, reason: cleared?.reason || 'not_cleared' };
-        let current = null;
-        try {
-          current = await this.evaluate(scoped.target, buildReadValueScript(ref), { contextId: scoped.contextId });
-        } catch (_) {
-          return { ok: false, reason: 'not_cleared' };
-        }
-        if (current !== '') return { ok: false, reason: 'not_cleared' };
-      } else if (text) {
-        await this.sendCommand(scoped.target, 'Input.insertText', { text });
-        const check = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildTypedTextCheckScript(ref, expectedText), { contextId: scoped.contextId }), null);
-        detail = check?.detail;
-        if (!check?.applied) {
-          if (check?.editable) return { ok: false, reason: 'not_applied' };
-          await this.evaluate(scoped.target, buildCommitValueScript(ref, expectedText), { userGesture: true, contextId: scoped.contextId });
-        }
-      }
-
-      if (append !== true && focused?.previousValue?.length) {
-        detail = [detail, `replaced ${focused.previousValue.length} chars`].filter(Boolean).join('; ');
-      }
-
-      if (press_enter) {
-        await dispatchKeyPress((params) => this.sendCommand(scoped.target, 'Input.dispatchKeyEvent', params), 'Enter');
-      }
-      return { ok: true, ...(detail ? { detail } : {}) };
+      return this.typeInScope(scoped, { ref, text, append, pressEnter: press_enter });
     });
+  }
+
+  async typeInScope(scoped, { ref, text, append = false, pressEnter = false }) {
+    const focused = await this.evaluate(scoped.target, buildFocusAndSelectScript(ref, append), { userGesture: true, contextId: scoped.contextId });
+    if (focused && focused.ok === false) return focused;
+
+    const expectedText = append === true ? (focused?.previousValue || '') + (text || '') : text;
+    let detail;
+    if (text === '' && append !== true) {
+      const cleared = await this.evaluate(scoped.target, buildCommitValueScript(ref, ''), { userGesture: true, contextId: scoped.contextId });
+      if (!cleared?.ok || cleared.value !== '') return { ok: false, reason: cleared?.reason || 'not_cleared' };
+      let current = null;
+      try {
+        current = await this.evaluate(scoped.target, buildReadValueScript(ref), { contextId: scoped.contextId });
+      } catch (_) {
+        return { ok: false, reason: 'not_cleared' };
+      }
+      if (current !== '') return { ok: false, reason: 'not_cleared' };
+    } else if (text) {
+      await this.sendCommand(scoped.target, 'Input.insertText', { text });
+      const check = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildTypedTextCheckScript(ref, expectedText), { contextId: scoped.contextId }), null);
+      detail = check?.detail;
+      if (!check?.applied) {
+        if (check?.editable) return { ok: false, reason: 'not_applied' };
+        await this.evaluate(scoped.target, buildCommitValueScript(ref, expectedText), { userGesture: true, contextId: scoped.contextId });
+      }
+    }
+
+    if (append !== true && focused?.previousValue?.length) {
+      detail = [detail, `replaced ${focused.previousValue.length} chars`].filter(Boolean).join('; ');
+    }
+
+    if (pressEnter) {
+      await dispatchKeyPress((params) => this.sendCommand(scoped.target, 'Input.dispatchKeyEvent', params), 'Enter');
+    }
+    return { ok: true, ...(detail ? { detail } : {}) };
   }
 
   async scroll(tabId, { direction = 'down', amount = 300, ref, frameId, sessionId }) {
