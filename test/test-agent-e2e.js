@@ -218,7 +218,9 @@ function setupMockChrome(tabs, windows = [{ id: 1, type: 'normal', focused: true
         if (info?.url) tab.url = info.url;
         return tab;
       },
-      query: async (query = {}) => [...tabsMap.values()].filter((tab) => !query.currentWindow || tab.windowId === 1),
+      query: async (query = {}) => [...tabsMap.values()].filter((tab) => (
+        query.windowId !== undefined ? tab.windowId === query.windowId : !query.currentWindow || tab.windowId === 1
+      )),
       remove: async (id) => {
         const ids = Array.isArray(id) ? id : [id];
         for (const one of ids) tabsMap.delete(one);

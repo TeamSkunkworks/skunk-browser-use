@@ -247,6 +247,7 @@ export class AgentLoop {
     this.agentGroupId = null;
     this.openedTabIds = new Set();
     this.targetTabId = null;
+    this.targetWindowId = null;
     this.returnTabIds = [];
     this.actionStartedAt = 0;
     this.knownTabIds = new Set();
@@ -294,7 +295,7 @@ export class AgentLoop {
       if (groupId !== null) {
         await chrome.tabs.group({ tabIds: [tabId], groupId });
       } else {
-        groupId = await chrome.tabs.group({ tabIds: [tabId] });
+        groupId = await chrome.tabs.group({ tabIds: [tabId], createProperties: { windowId: tab.windowId } });
         await chrome.tabGroups.update(groupId, {
           title: AGENT_TAB_GROUP_TITLE,
           color: 'purple',
@@ -312,6 +313,31 @@ export class AgentLoop {
     if (!Number.isInteger(windowId)) return null;
     const groups = await chrome.tabGroups.query({ windowId, title: AGENT_TAB_GROUP_TITLE });
     return groups[0]?.id ?? null;
+  }
+
+  async createTabNearTab(tabId, url) {
+    const target = await ignoreErrorAsync(() => chrome.tabs.get(tabId), null);
+    if (!(await this.isPopupWindow(target?.windowId))) {
+      return chrome.tabs.create({ url, active: true, openerTabId: tabId, windowId: target?.windowId });
+    }
+    const opener = await ignoreErrorAsync(() => chrome.tabs.get(target.openerTabId), null);
+    if (opener && !(await this.isPopupWindow(opener.windowId))) {
+      return chrome.tabs.create({ url, active: true, openerTabId: opener.id, windowId: opener.windowId });
+    }
+    const lastFocused = await ignoreErrorAsync(() => chrome.windows.getLastFocused({ windowTypes: ['normal'] }), null);
+    return chrome.tabs.create({ url, active: true, windowId: lastFocused?.id });
+  }
+
+  async isPopupWindow(windowId) {
+    if (!Number.isInteger(windowId)) return false;
+    const window = await ignoreErrorAsync(() => chrome.windows.get(windowId), null);
+    return window?.type === 'popup';
+  }
+
+  async activeTabInWindow(windowId) {
+    const inWindow = Number.isInteger(windowId) ? await ignoreErrorAsync(() => chrome.tabs.query({ windowId }), []) : [];
+    const tabs = inWindow.length ? inWindow : await ignoreErrorAsync(() => chrome.tabs.query({ currentWindow: true }), []);
+    return tabs.find((item) => item.active) || tabs[0] || null;
   }
 
   async openedTabsLeftNotice() {
@@ -566,6 +592,7 @@ export class AgentLoop {
           tab = await this.returnToLiveTab(closedTabId);
           if (!tab) throw new Error('대상 탭을 찾을 수 없습니다: ' + e.message);
         }
+        this.targetWindowId = tab.windowId;
 
         if (this.isStopped) break;
 
@@ -1096,7 +1123,7 @@ export class AgentLoop {
         return;
       }
     }
-    this.moveTargetTab(tab.id);
+    this.moveTargetTab(tab);
     this.openedTabIds.add(tab.id);
     await ignoreErrorAsync(() => chrome.tabs.update(tab.id, { active: true }));
     await this.deferDebugger(tab.id);
@@ -1110,12 +1137,13 @@ export class AgentLoop {
     });
   }
 
-  moveTargetTab(tabId) {
-    if (this.targetTabId && this.targetTabId !== tabId) {
-      this.returnTabIds = this.returnTabIds.filter((id) => id !== tabId);
+  moveTargetTab(tab) {
+    if (this.targetTabId && this.targetTabId !== tab.id) {
+      this.returnTabIds = this.returnTabIds.filter((id) => id !== tab.id);
       this.returnTabIds.push(this.targetTabId);
     }
-    this.targetTabId = tabId;
+    this.targetTabId = tab.id;
+    this.targetWindowId = tab.windowId;
   }
 
   async returnToLiveTab(closedTabId) {
@@ -1140,8 +1168,7 @@ export class AgentLoop {
       const tab = await ignoreErrorAsync(() => chrome.tabs.get(id), null);
       if (tab) return tab;
     }
-    const tabs = await ignoreErrorAsync(() => chrome.tabs.query({ currentWindow: true }), []);
-    return tabs.find((item) => item.active) || tabs[0] || null;
+    return this.activeTabInWindow(this.targetWindowId);
   }
 
   elementByRef(ref) {
@@ -1330,7 +1357,7 @@ export class AgentLoop {
         if (chrome.windows?.update && Number.isInteger(tab.windowId)) {
           await chrome.windows.update(tab.windowId, { focused: true });
         }
-        this.moveTargetTab(nextId);
+        this.moveTargetTab(tab);
         await this.deferDebugger(nextId);
         await this.ensureAgentTabGroup(nextId);
         return { ok: true, detail: `switched to tab ${nextId}` };
@@ -1344,8 +1371,8 @@ export class AgentLoop {
         if (typeof chrome === 'undefined' || !chrome.tabs?.create) {
           return { ok: false, reason: 'tabs_unavailable' };
         }
-        const created = await chrome.tabs.create({ url: dest, active: true, openerTabId: tabId });
-        this.moveTargetTab(created.id);
+        const created = await this.createTabNearTab(tabId, dest);
+        this.moveTargetTab(created);
         this.openedTabIds.add(created.id);
         await this.deferDebugger(created.id);
         await this.ensureAgentTabGroup(created.id);
@@ -1355,12 +1382,13 @@ export class AgentLoop {
       case 'close_tab': {
         const id = Number(action.tabId) || tabId;
         if (typeof chrome === 'undefined' || !chrome.tabs?.remove) return { ok: false, reason: 'tabs_unavailable' };
+        const closing = await ignoreErrorAsync(() => chrome.tabs.get(id), null);
         await chrome.tabs.remove(id);
         if (id === this.targetTabId) {
-          const tabs = await chrome.tabs.query({ currentWindow: true });
-          const next = tabs.find((item) => item.active) || tabs[0];
+          const next = await this.activeTabInWindow(closing?.windowId);
           if (!next?.id) return { ok: false, reason: 'no_tab' };
           this.targetTabId = next.id;
+          this.targetWindowId = next.windowId;
           await this.deferDebugger(next.id);
           return { ok: true, detail: `closed ${id}; switched to ${next.id}` };
         }
