@@ -663,6 +663,12 @@ async function countAgyRefs(page) {
   return total;
 }
 
+async function setDocumentVisibility(page, state) {
+  await page.evaluate((value) => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => value });
+  }, state);
+}
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -890,6 +896,50 @@ try {
       const started = Date.now();
       await ctl.waitForSettle(TAB_ID);
       assert.ok(Date.now() - started < SETTLE_BUDGET_MS);
+    }),
+  );
+
+  await run('백그라운드 탭: waitForSettle이 DOM 변화 뒤 조용해지면 반환하고 감시자를 남기지 않는다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await setDocumentVisibility(page, 'hidden');
+      const started = Date.now();
+      const pending = ctl.waitForSettle(TAB_ID);
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      await page.evaluate(() => document.body.appendChild(document.createElement('p')));
+      await pending;
+      const elapsed = Date.now() - started;
+      assert.ok(elapsed >= 300, `DOM 변화 뒤 조용함 판정 전에 끝남: ${elapsed}ms`);
+      assert.ok(elapsed < SETTLE_BUDGET_MS, `백그라운드 탭 settle이 ${elapsed}ms 걸림`);
+      assert.equal(await page.evaluate(() => typeof window.__agySettleWatch), 'undefined');
+    }),
+  );
+
+  await run('백그라운드 탭: 주기적 DOM 변화가 있어도 반복 한도 뒤 안정화된다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await setDocumentVisibility(page, 'hidden');
+      await page.evaluate(() => {
+        window.__ticker = setInterval(() => document.body.appendChild(document.createElement('i')), 30);
+      });
+      try {
+        const started = Date.now();
+        assert.equal(await ctl.waitForSettle(TAB_ID), 'quiet');
+        assert.ok(Date.now() - started < SETTLE_BUDGET_MS);
+      } finally {
+        await page.evaluate(() => clearInterval(window.__ticker));
+      }
+    }),
+  );
+
+  await run('백그라운드 탭 스냅샷은 지연 로딩 안내를 붙이고, 다시 보이면 안내를 뺀다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      const visible = await ctl.takeSnapshot(TAB_ID);
+      assert.ok(!visible.overflowNote.includes('Lazy-loaded content'), visible.overflowNote);
+      await setDocumentVisibility(page, 'hidden');
+      const hidden = await ctl.takeSnapshot(TAB_ID);
+      assert.ok(hidden.overflowNote.includes('Lazy-loaded content'), hidden.overflowNote);
+      await setDocumentVisibility(page, 'visible');
+      const shown = await ctl.takeSnapshot(TAB_ID);
+      assert.ok(!shown.overflowNote.includes('Lazy-loaded content'), shown.overflowNote);
     }),
   );
 

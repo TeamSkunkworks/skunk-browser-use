@@ -12,7 +12,7 @@ import http from 'http';
 import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, armIdleClose, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession, armStandbySession, closeStandbySession, standbySessions, STANDBY_IDLE_LIMIT_MS } from '../bridge/server.js';
 import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, cachedAvailableModels, extractAndValidateAction, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree } from '../bridge/agy-client.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
-import { buildFocusAndSelectScript, buildSettleScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits, splitKeyCombo } from '../extension/agent/cdp-controller.js';
+import { buildFocusAndSelectScript, buildSettleScript, buildSettleWatchScript, buildSettleReadScript, buildSettleStopScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits, splitKeyCombo } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
@@ -12435,6 +12435,51 @@ async function testSettleSkipsLongLivedRequestsAndAdaptsTimeout() {
   console.log('✓ waitForSettle skips long-lived requests, waits for action requests, and adapts its cap.');
 }
 
+async function testHiddenSettlePollsPageActivity() {
+  console.log('\n[TEST] waitForSettle polls page activity on a hidden tab instead of its throttled timers...');
+  const cdp = new CdpController();
+  cdp.withSession = (tabId, fn) => fn({ tabId });
+  let pageIdleSince = 0;
+  let mutating = false;
+  const calls = [];
+  cdp.evaluate = async (target, expression) => {
+    calls.push(expression);
+    if (expression === 'document.visibilityState') return 'hidden';
+    if (expression === buildSettleWatchScript()) {
+      pageIdleSince = Date.now();
+      return true;
+    }
+    if (expression === buildSettleReadScript()) return mutating ? 0 : Date.now() - pageIdleSince;
+    if (expression === buildSettleStopScript()) return true;
+    throw new Error(`unexpected expression: ${expression.slice(0, 60)}`);
+  };
+
+  let started = Date.now();
+  assert.strictEqual(await cdp.waitForSettle(1, { quietMs: 60 }), 'quiet');
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed >= 60 && elapsed < 400, `hidden settle follows page idle time without a page timer (got ${elapsed}ms)`);
+  assert.strictEqual(calls.at(-1), buildSettleStopScript(), 'the page watcher is removed after settle');
+  assert.ok(!calls.includes(buildSettleScript(60, 3000)), 'hidden settle does not wait on the in-page timer script');
+
+  mutating = true;
+  started = Date.now();
+  assert.strictEqual(await cdp.waitForSettle(1, { quietMs: 60, timeoutMs: 300 }), 'timeout');
+  const capped = Date.now() - started;
+  assert.ok(capped >= 280 && capped < 800, `constant page activity ends at the timeout (got ${capped}ms)`);
+  assert.strictEqual(cdp.slowSettleTabId, 1);
+
+  cdp.evaluate = async (target, expression) => {
+    if (expression === 'document.visibilityState') return 'hidden';
+    if (expression === buildSettleWatchScript()) throw new Error('context destroyed');
+    if (expression === buildSettleStopScript()) return false;
+    throw new Error('unexpected read after failed install');
+  };
+  started = Date.now();
+  assert.strictEqual(await cdp.waitForSettle(1, { quietMs: 60 }), 'quiet', 'a page that cannot install the watcher settles on network quiet');
+  assert.ok(Date.now() - started < 400);
+  console.log('✓ hidden-tab settle follows page idle time, stops at the cap, and falls back when the watcher cannot install.');
+}
+
 async function testIgnoreErrorHelpersAndInjectedScriptScope() {
   console.log('\n[TEST] ignoreError helpers and injected scripts define every helper they call...');
   assert.strictEqual(ignoreError(() => 7, 'fallback'), 7);
@@ -12653,6 +12698,7 @@ async function runAll() {
   await testAgentLoopNavigateNormalize();
   await testBatchTypingSettlesBriefly();
   await testSettleSkipsLongLivedRequestsAndAdaptsTimeout();
+  await testHiddenSettlePollsPageActivity();
   await testIgnoreErrorHelpersAndInjectedScriptScope();
 
   testExtractWsToken();

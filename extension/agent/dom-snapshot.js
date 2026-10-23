@@ -7,6 +7,7 @@ export const FRAME_TEXT_LIMIT = 1000;
 export const MAX_FRAME_TEXTS = 8;
 export const CONTEXT_ROW_TEXT_LIMIT = 300;
 export const PDF_VIEWER_NOTE = "This tab shows a PDF in Chrome's viewer, and its text cannot be read from the page. Do not click viewer controls (print, download, save to Drive) unless the goal asks for them.";
+export const BACKGROUND_TAB_NOTE = 'This tab is in the background, so Chrome has paused its rendering. Lazy-loaded content (infinite lists, lazy images and sections) does not load while it stays hidden, so scrolling will not add new items here.';
 
 export const INTERACTIVE_QUERY = [
   'button',
@@ -466,6 +467,7 @@ export function getSnapshotScript({ stableRefs = false } = {}) {
   const FRAME_TEXT_LIMIT = ${FRAME_TEXT_LIMIT};
   const MAX_FRAME_TEXTS = ${MAX_FRAME_TEXTS};
   const CONTEXT_ROW_TEXT_LIMIT = ${CONTEXT_ROW_TEXT_LIMIT};
+  const BACKGROUND_TAB_NOTE = ${JSON.stringify(BACKGROUND_TAB_NOTE)};
   return (${function inPageSnapshot() {
     function isFormControl(el) {
       return el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA';
@@ -942,6 +944,7 @@ export function getSnapshotScript({ stableRefs = false } = {}) {
     for (const [direction, phrase] of offscreenNotes) {
       if (offscreenCounts[direction] > 0) notes.push(offscreenCounts[direction] + ' interactive elements are ' + phrase);
     }
+    if (document.visibilityState === 'hidden') notes.push(BACKGROUND_TAB_NOTE);
 
     return {
       url: window.location.href,
