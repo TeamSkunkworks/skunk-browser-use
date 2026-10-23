@@ -7,7 +7,7 @@ export const EXEC_SCOPE_CONFIRMS = Object.freeze({
   full: '전체 허용 모드를 켜면 에이전트가 이 PC에서 파일을 쓰고 셸 명령을 실행할 수 있습니다. 확인 없이 실행되므로 신뢰할 수 있는 목표만 맡기세요. 계속할까요?',
 });
 
-const LOCAL_READ_ACTIONS = Object.freeze(['system_info', 'list_dir', 'read_file']);
+export const LOCAL_READ_ACTIONS = Object.freeze(['system_info', 'list_dir', 'read_file']);
 const LOCAL_WRITE_ACTIONS = Object.freeze(['write_file', 'shell']);
 
 export const LOCAL_ACTIONS = Object.freeze([...LOCAL_READ_ACTIONS, ...LOCAL_WRITE_ACTIONS]);
