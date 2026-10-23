@@ -11362,6 +11362,174 @@ async function testAgentTabGroupReusesWindowGroup() {
   }
 }
 
+function windowedChrome({ windows: windowList, tabs: tabList, panelWindowId = 7 }) {
+  const tabs = new Map(tabList.map((tab) => [tab.id, { active: false, ...tab }]));
+  const windows = new Map(windowList.map((window) => [window.id, window]));
+  const groups = [];
+  let nextTabId = 100;
+  let nextGroupId = 500;
+  const tabOf = (id) => {
+    if (!tabs.has(id)) throw new Error(`No tab with id: ${id}.`);
+    return tabs.get(id);
+  };
+  const deactivateWindowTabs = (tab) => {
+    for (const other of tabs.values()) if (other.windowId === tab.windowId) other.active = false;
+  };
+  return {
+    tabs,
+    groups,
+    chrome: {
+      windows: {
+        get: async (id) => {
+          if (!windows.has(id)) throw new Error(`No window with id: ${id}.`);
+          return windows.get(id);
+        },
+        getLastFocused: async () => windows.get(panelWindowId),
+      },
+      tabs: {
+        get: async (id) => ({ ...tabOf(id) }),
+        query: async ({ windowId, currentWindow } = {}) => [...tabs.values()]
+          .filter((tab) => (windowId !== undefined ? tab.windowId === windowId : !currentWindow || tab.windowId === panelWindowId))
+          .map((tab) => ({ ...tab })),
+        update: async (id, info) => {
+          const tab = tabOf(id);
+          if (info.active) {
+            deactivateWindowTabs(tab);
+            tab.active = true;
+          }
+          return { ...tab };
+        },
+        create: async ({ url, active, openerTabId, windowId = panelWindowId }) => {
+          if (openerTabId !== undefined && tabOf(openerTabId).windowId !== windowId) {
+            throw new Error('Tab opener must be in the same window as the updated tab.');
+          }
+          const tab = { id: nextTabId++, windowId, url, active: Boolean(active), openerTabId };
+          if (tab.active) deactivateWindowTabs(tab);
+          tabs.set(tab.id, tab);
+          return { ...tab };
+        },
+        group: async ({ tabIds, groupId, createProperties = {} }) => {
+          const existing = groupId !== undefined ? groups.find((group) => group.id === groupId) : undefined;
+          if (groupId !== undefined && !existing) throw new Error('No group with id');
+          const groupWindowId = existing ? existing.windowId : (createProperties.windowId ?? panelWindowId);
+          for (const id of tabIds) tabOf(id).windowId = groupWindowId;
+          if (existing) return existing.id;
+          const created = { id: nextGroupId++, windowId: groupWindowId, title: '', color: '' };
+          groups.push(created);
+          return created.id;
+        },
+        remove: async (id) => {
+          tabOf(id);
+          tabs.delete(id);
+        },
+      },
+      tabGroups: {
+        get: async (id) => {
+          const group = groups.find((item) => item.id === id);
+          if (!group) throw new Error('No group with id');
+          return group;
+        },
+        query: async ({ windowId, title }) => groups.filter((item) => item.windowId === windowId && item.title === title),
+        update: async (id, props) => Object.assign(groups.find((item) => item.id === id), props),
+      },
+    },
+  };
+}
+
+async function testAgentTabActionsStayInTargetWindow() {
+  const previousChrome = globalThis.chrome;
+  const world = () => windowedChrome({
+    windows: [
+      { id: 7, type: 'normal' },
+      { id: 8, type: 'normal' },
+      { id: 9, type: 'popup' },
+      { id: 10, type: 'popup' },
+    ],
+    tabs: [
+      { id: 21, windowId: 7, url: 'https://panel.example.com/', active: true },
+      { id: 11, windowId: 8, url: 'https://a.example.com/', active: true },
+      { id: 12, windowId: 8, url: 'https://b.example.com/' },
+      { id: 31, windowId: 9, url: 'https://pay.example.com/', openerTabId: 11, active: true },
+      { id: 41, windowId: 10, url: 'https://ad.example.com/', active: true },
+    ],
+  });
+  const loopOn = (tabId, windowId) => {
+    const loop = new AgentLoop({});
+    loop.targetTabId = tabId;
+    loop.targetWindowId = windowId;
+    loop.ensureDebugger = async () => {};
+    return loop;
+  };
+  const newestTabWithUrl = (state, url) => [...state.tabs.values()].find((tab) => tab.url === url);
+
+  try {
+    let state = world();
+    globalThis.chrome = state.chrome;
+    assert.strictEqual(await loopOn(11, 8).ensureAgentTabGroup(11), 500);
+    assert.strictEqual(state.tabs.get(11).windowId, 8, 'A new group is created in the window of the tab, not the panel window');
+    assert.deepStrictEqual(state.groups.map((group) => group.windowId), [8]);
+
+    state = world();
+    globalThis.chrome = state.chrome;
+    const crossWindowRun = loopOn(21, 7);
+    await crossWindowRun.ensureAgentTabGroup(21);
+    assert.deepStrictEqual(await crossWindowRun.executeAction({ action: 'switch_tab', tabId: 12 }, null), { ok: true, detail: 'switched to tab 12' });
+    assert.strictEqual(state.tabs.get(12).windowId, 8, 'switch_tab does not pull a tab from another window into the panel window');
+    assert.strictEqual(crossWindowRun.targetWindowId, 8);
+    await crossWindowRun.executeAction({ action: 'switch_tab', tabId: 31 }, null);
+    assert.strictEqual(state.tabs.get(31).windowId, 9, 'switch_tab does not move a popup tab');
+
+    state = world();
+    globalThis.chrome = state.chrome;
+    const newTabInWindow = loopOn(11, 8);
+    assert.deepStrictEqual(await newTabInWindow.executeAction({ action: 'new_tab', url: 'https://c.example.com/' }, null), { ok: true, detail: 'opened https://c.example.com/' });
+    const opened = newestTabWithUrl(state, 'https://c.example.com/');
+    assert.strictEqual(opened.windowId, 8);
+    assert.strictEqual(opened.openerTabId, 11);
+    assert.strictEqual(newTabInWindow.targetWindowId, 8);
+    assert.deepStrictEqual(state.groups.map((group) => group.windowId), [8], 'The new tab joins the group of its window');
+
+    state = world();
+    globalThis.chrome = state.chrome;
+    assert.deepStrictEqual(await loopOn(31, 9).executeAction({ action: 'new_tab', url: 'https://d.example.com/' }, null), { ok: true, detail: 'opened https://d.example.com/' });
+    const fromPopup = newestTabWithUrl(state, 'https://d.example.com/');
+    assert.strictEqual(fromPopup.windowId, 8, 'A new tab from a popup opens in the window of the popup opener');
+    assert.strictEqual(fromPopup.openerTabId, 11);
+
+    state = world();
+    globalThis.chrome = state.chrome;
+    assert.deepStrictEqual(await loopOn(41, 10).executeAction({ action: 'new_tab', url: 'https://e.example.com/' }, null), { ok: true, detail: 'opened https://e.example.com/' });
+    const orphanPopupTab = newestTabWithUrl(state, 'https://e.example.com/');
+    assert.strictEqual(orphanPopupTab.windowId, 7, 'A popup without a normal opener falls back to a normal window');
+    assert.strictEqual(orphanPopupTab.openerTabId, undefined);
+
+    state = world();
+    globalThis.chrome = state.chrome;
+    const closeRun = loopOn(12, 8);
+    assert.deepStrictEqual(await closeRun.executeAction({ action: 'close_tab', tabId: 12 }, null), { ok: true, detail: 'closed 12; switched to 11' });
+    assert.strictEqual(closeRun.targetTabId, 11);
+    assert.strictEqual(closeRun.targetWindowId, 8, 'The tab that replaces a closed target comes from the closed tab window');
+
+    state = world();
+    globalThis.chrome = state.chrome;
+    const selfClosed = loopOn(12, 8);
+    selfClosed.moveTargetTab(state.tabs.get(12));
+    state.tabs.delete(12);
+    const returned = await selfClosed.returnToLiveTab(12);
+    assert.strictEqual(returned.id, 11, 'A vanished target falls back to a tab in its own window');
+    assert.strictEqual(selfClosed.targetTabId, 11);
+
+    state = world();
+    globalThis.chrome = state.chrome;
+    const lastTabInWindow = loopOn(41, 10);
+    assert.deepStrictEqual(await lastTabInWindow.executeAction({ action: 'close_tab', tabId: 41 }, null), { ok: true, detail: 'closed 41; switched to 21' });
+    assert.strictEqual(lastTabInWindow.targetWindowId, 7, 'When the window of the closed tab has no tab left, the current window is used as before');
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+  console.log('✓ AgentLoop tab actions keep tabs in their own window and pick fallback tabs there.');
+}
+
 async function testBridgeInitOrderConcurrentStatusCheckDoesNotTimeout() {
   console.log('\n[TEST] Bridge init order double verify does not timeout and stays ready...');
   const bridge = await startBridge(0);
@@ -12494,6 +12662,7 @@ async function runAll() {
   await testLastActionResultObservation();
   await testAgentLoopLastResultLifecycle();
   await testAgentTabGroupReusesWindowGroup();
+  await testAgentTabActionsStayInTargetWindow();
   await testBridgeInitOrderConcurrentStatusCheckDoesNotTimeout();
   await testBridgeClientConcurrentCheckStatusWithUniqueIdsResolvesBoth();
   await testQueryActionSendsOnlyBridgeFieldsAndRecentHistory();
