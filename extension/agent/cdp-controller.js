@@ -306,9 +306,9 @@ export function buildFocusAndSelectScript(ref, append = false) {
       if (${append === true}) el.setSelectionRange(previousValue.length, previousValue.length);
       else if (typeof el.select === 'function') el.select();
     } else if (el.isContentEditable) {
-      const r = document.createRange();
+      const r = el.ownerDocument.createRange();
       r.selectNodeContents(el);
-      const s = window.getSelection();
+      const s = el.ownerDocument.defaultView.getSelection();
       if (s) {
         s.removeAllRanges();
         s.addRange(r);

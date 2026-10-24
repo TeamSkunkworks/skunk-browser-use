@@ -122,6 +122,9 @@ document.getElementById('b').onclick=()=>setTimeout(()=>{const p=document.create
   '/large-article': `<html><body><article>${Array.from({ length: 63 }, (_, i) => `<a href="#${i}">${i % 2 ? 'Read more' : `Link ${i}`}</a>`).join('')}${Array.from({ length: 3000 }, (_, i) => `<p>Paragraph ${i} <span>of</span> a <b>long</b> post</p>`).join('')}</article></body></html>`,
   '/maxlength': `<html><body><input id="limited" maxlength="5"><textarea id="area" maxlength="8"></textarea><input id="zero" maxlength="0"><input id="free"><input id="invalid" maxlength="-1"></body></html>`,
   '/rich-editor': `<html><body><div id="ce" contenteditable="true" aria-label="댓글 작성"></div></body></html>`,
+  '/plain-editor': `<html><body><div id="plain" contenteditable="plaintext-only" aria-label="댓글 작성" style="min-height:30px"></div><div id="card" contenteditable="plaintext-only" aria-label="Card number" style="min-height:30px"></div></body></html>`,
+  '/design-editor': `<html><body aria-label="본문 편집기">start</body><script>document.designMode = 'on';</script></html>`,
+  '/design-host': `<html><body><iframe src="/design-editor" style="width:420px;height:220px"></iframe></body></html>`,
   '/locked-editor': `<html><body><div id="ce" contenteditable="true" aria-label="게시글 작성"><b>원본</b> 문장</div><script>document.getElementById('ce').addEventListener('beforeinput', (e) => e.preventDefault());</script></body></html>`,
   '/model-editor': `<html><body><div id="ce" contenteditable="true" aria-label="댓글 작성">원본 글</div><script>
 const el = document.getElementById('ce');
@@ -1135,6 +1138,36 @@ try {
       assert.equal(typed.ok, true, JSON.stringify(typed));
       const paragraphs = await page.$eval('#ce', (el) => el.innerText.split('\n').map((line) => line.trim()).filter(Boolean));
       assert.deepStrictEqual(paragraphs, ['첫 문단입니다.', '둘째 문단입니다.']);
+    }),
+  );
+
+  await run('plaintext-only 편집기가 textbox로 보이고 type으로 입력되며 민감한 값은 가려진다', () =>
+    withController('/plain-editor', async ({ page, ctl }) => {
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const editor = snapshot.interactiveElements.find((el) => el.id === 'plain');
+      const card = snapshot.interactiveElements.find((el) => el.id === 'card');
+      assert.equal(editor?.role, 'textbox');
+      assert.equal(card?.role, 'textbox');
+      const typed = await ctl.type(TAB_ID, { ref: editor.ref, text: 'hello agent' });
+      assert.equal(typed.ok, true, JSON.stringify(typed));
+      assert.equal(await page.locator('#plain').textContent(), 'hello agent');
+      const cardTyped = await ctl.type(TAB_ID, { ref: card.ref, text: '1234567890' });
+      assert.equal(cardTyped.ok, true, JSON.stringify(cardTyped));
+      const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.equal(after.interactiveElements.find((el) => el.id === 'card').text, '(filled, 10 chars)');
+    }),
+  );
+
+  await run('designMode iframe 본문이 textbox로 보이고 type으로 입력된다', () =>
+    withController('/design-host', async ({ page, ctl }) => {
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const editor = snapshot.interactiveElements.find((el) => el.ariaLabel === '본문 편집기');
+      assert.equal(editor?.tag, 'body');
+      assert.equal(editor?.role, 'textbox');
+      const typed = await ctl.type(TAB_ID, { ref: editor.ref, text: 'hello agent' });
+      assert.equal(typed.ok, true, JSON.stringify(typed));
+      const frame = page.frames().find((item) => item.url().endsWith('/design-editor'));
+      assert.equal(await frame.evaluate(() => document.body.innerText), 'hello agent');
     }),
   );
 

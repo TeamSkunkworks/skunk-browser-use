@@ -39,6 +39,7 @@ export const INTERACTIVE_QUERY = [
   '[tabindex]:not([tabindex^="-"])',
   '[contenteditable="true"]',
   '[contenteditable=""]',
+  '[contenteditable="plaintext-only"]',
 ].join(',');
 
 export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } = {}) {
@@ -341,12 +342,17 @@ export function sensitiveFieldFlags({ type = '', autocomplete = '', name = '', i
   return { isPassword, isPayment, isIdentity };
 }
 
+export function isDesignModeEditor(el) {
+  const doc = el.ownerDocument;
+  return doc?.designMode?.toLowerCase() === 'on' && el === (doc.body || doc.documentElement);
+}
+
 export function isValueControl(el) {
   const tag = String(el.tagName || '').toLowerCase();
   if (tag === 'textarea' || tag === 'select') return true;
   if (tag === 'input') return !['button', 'submit', 'reset', 'image'].includes(String(el.getAttribute('type') || '').toLowerCase());
   const editable = el.getAttribute('contenteditable');
-  if (editable === '' || editable === 'true') return true;
+  if (editable === '' || editable === 'true' || editable === 'plaintext-only' || isDesignModeEditor(el)) return true;
   return ['textbox', 'searchbox'].includes(String(el.getAttribute('role') || '').toLowerCase());
 }
 
@@ -363,7 +369,7 @@ export function sensitiveValueFlags(el, label) {
 }
 
 export function labelHelpersSource() {
-  return [asText, flatTextOf, nodeLabel, labelScope, accessibleName, sensitiveFieldFlags, isValueControl, sensitiveValueFlags, maskSensitiveText].map((fn) => fn.toString()).join('\n');
+  return [asText, flatTextOf, nodeLabel, labelScope, accessibleName, sensitiveFieldFlags, isDesignModeEditor, isValueControl, sensitiveValueFlags, maskSensitiveText].map((fn) => fn.toString()).join('\n');
 }
 
 export function formatObservationLine(item) {
@@ -549,7 +555,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0 } = {}) {
         return 'textbox';
       }
       const editable = el.getAttribute('contenteditable');
-      if (editable === '' || editable === 'true') return 'textbox';
+      if (editable === '' || editable === 'true' || editable === 'plaintext-only' || isDesignModeEditor(el)) return 'textbox';
       return role;
     }
 
@@ -771,6 +777,9 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0 } = {}) {
 
       function walkRoot(root, offsetX, offsetY) {
         if (!root || typeof root.querySelectorAll !== 'function') return;
+        if (root.nodeType === 9 && root.designMode?.toLowerCase() === 'on') {
+          consider(root.body || root.documentElement, offsetX || 0, offsetY || 0);
+        }
         let nodes = [];
         try {
           nodes = Array.from(root.querySelectorAll(interactiveQuery));
