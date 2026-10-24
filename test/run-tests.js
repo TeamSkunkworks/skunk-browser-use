@@ -37,7 +37,9 @@ import { createScheduledDispatcher, createScheduledRunner } from '../extension/s
 import { createStatusVerifier } from '../extension/status-verifier.js';
 import { baseModelId, baseModelIds, nearestEffort, pickDefaultModel, resolveSelectedModel, supportedEfforts } from '../extension/model-options.js';
 import { resolveModelAndEffort, splitModelEffort } from '../bridge/agy-client.js';
-import { ensureMockAgy, guardUnfinishedRun, wsAuth } from './test-helpers.js';
+import { ensureMockAgy, guardUnfinishedRun, isolateTempDir, wsAuth } from './test-helpers.js';
+
+isolateTempDir();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -6756,6 +6758,7 @@ async function withHangingAgyShim(prefix, scenario) {
   } finally {
     if (childPid && isProcessAlive(childPid)) {
       killProcessTree(childPid);
+      await waitForProcessExit(childPid);
     }
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -10299,7 +10302,8 @@ async function testCleanupDirFailureAndRetry() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-browser-cleanup-'));
   const originalRmSync = fs.rmSync;
   let rmCalls = 0;
-  fs.rmSync = () => {
+  fs.rmSync = (target) => {
+    if (target !== dir) return;
     rmCalls += 1;
     throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
   };
@@ -10314,9 +10318,9 @@ async function testCleanupDirFailureAndRetry() {
   assert.ok(fs.existsSync(dir), 'Directory still exists after failed deletion');
 
   let retryCalls = 0;
-  fs.rmSync = (...args) => {
-    retryCalls += 1;
-    return originalRmSync(...args);
+  fs.rmSync = (target, ...args) => {
+    if (target === dir) retryCalls += 1;
+    return originalRmSync(target, ...args);
   };
   try {
     retryPendingCleanup();

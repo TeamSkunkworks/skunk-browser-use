@@ -12,7 +12,9 @@ import { getAllowedExtensionOrigins, armStandbySession, claimStandbySession, for
 import { AgentLoop } from '../extension/agent/agent-loop.js';
 import { BridgeClient } from '../extension/bridge-client.js';
 import { EXEC_SCOPES, IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, isWiderScope, localActionsFor, normalizeExecScope } from '../extension/agent/exec-scope.js';
-import { ensureMockAgy, wsAuth } from './test-helpers.js';
+import { ensureMockAgy, isolateTempDir, wsAuth } from './test-helpers.js';
+
+isolateTempDir();
 
 const nodeCommand = (script) => (process.platform === 'win32'
   ? `& '${process.execPath}' -e "${script}"`

@@ -2,7 +2,25 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
+let scratchTmpDir = null;
+
+export function isolateTempDir() {
+  if (scratchTmpDir) return scratchTmpDir;
+  scratchTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-test-'));
+  process.env.TEMP = scratchTmpDir;
+  process.env.TMP = scratchTmpDir;
+  process.env.TMPDIR = scratchTmpDir;
+  const dir = scratchTmpDir;
+  process.on('exit', () => {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch (_) {}
+  });
+  return scratchTmpDir;
+}
+
 export function ensureMockAgy() {
+  isolateTempDir();
   if (process.env.AGY_TEST_USE_REAL_AGY === '1') return;
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mock-agy-'));
