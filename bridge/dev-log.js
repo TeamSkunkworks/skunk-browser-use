@@ -120,10 +120,8 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
       seenPreambles.add(hash);
       entry.text = text;
     }
-  } else {
-    if (text || !context.data) {
-      entry.text = text;
-    }
+  } else if (context.data == null) {
+    entry.text = text;
   }
 
   if (context.data !== undefined) {
