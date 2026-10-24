@@ -151,7 +151,7 @@ export function logRejected(meta, reason, raw, runId) {
   });
 }
 
-export const REANCHOR_TURN_LIMIT = 5;
+export const REANCHOR_TURN_LIMIT = 10;
 export const PAGE_REUSE_LIMIT = 2;
 export const NAVIGATE_ACTIONS = new Set(['navigate', 'new_tab', 'history', 'switch_tab', 'close_tab']);
 
