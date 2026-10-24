@@ -6514,9 +6514,10 @@ async function testDialogOpeningRacesEvaluateAndSnapshotCapture() {
     await assert.rejects(pendingEval, (err) => err.isDialogOpened === true && err.alreadyOpen === false);
     assert.ok(Date.now() - started < 1000, 'an in-flight evaluate must not wait for the command timeout');
     held.get('Runtime.evaluate')[0]({});
+    held.delete('Runtime.evaluate');
 
     const otherTabCommands = commandLog.length;
-    await cdp.sendCommand({ tabId: 9 }, 'Runtime.evaluate', {}).catch(() => {});
+    await cdp.sendCommand({ tabId: 9 }, 'Runtime.evaluate', {});
     assert.ok(commandLog.length > otherTabCommands, 'a dialog on the attached tab must not block another tab');
     const handled = await cdp.acknowledgeDialog(4, true);
     assert.strictEqual(handled.ok, true);

@@ -922,6 +922,7 @@ async function runE2ETests() {
   const delayedObservations = [];
   let releaseDelayedShot;
   const delayedLoop = new AgentLoop({
+    panelShotWaitMs: 50,
     cdpController: {
       async capturePanelShot() {
         return new Promise((resolve) => { releaseDelayedShot = resolve; });
@@ -934,8 +935,8 @@ async function runE2ETests() {
   const delayedSnapshot = {};
   const delayedShot = delayedLoop.startPanelShot(delayedSnapshot);
   await delayedLoop.waitPanelShot(delayedShot);
-  assert.ok(delayedLoop.stepMetric.captureWaitMs >= 1400);
-  assert.ok(delayedLoop.stepMetric.captureWaitMs < 3000);
+  assert.ok(delayedLoop.stepMetric.captureWaitMs >= 40);
+  assert.ok(delayedLoop.stepMetric.captureWaitMs < 500);
   releaseDelayedShot('late-frame');
   await delayedShot.promise;
   assert.strictEqual(delayedSnapshot.screenshot, undefined);
@@ -955,6 +956,7 @@ async function runE2ETests() {
   };
   const hungLogs = [];
   const hungLoop = new AgentLoop({
+    panelShotWaitMs: 50,
     cdpController: hungCdp,
     onStepLog: (entry) => hungLogs.push(entry),
   });
@@ -969,7 +971,7 @@ async function runE2ETests() {
   });
   assert.strictEqual(hungResult.success, true);
   assert.strictEqual(hungCaptures, 1);
-  assert.ok(hungLoop.stepMetrics[0].captureWaitMs >= 1400);
+  assert.ok(hungLoop.stepMetrics[0].captureWaitMs >= 40);
   assert.ok(hungLoop.stepMetrics[1].captureWaitMs < 1000);
   assert.ok(hungLogs.every((entry) => !entry.screenshot));
   releaseHungCapture('discarded-frame');

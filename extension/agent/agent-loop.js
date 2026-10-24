@@ -224,6 +224,7 @@ export class AgentLoop {
     maxUnchangedSteps = 6,
     maxReadChunks = DEFAULT_MAX_READ_CHUNKS,
     maxTokens = null,
+    panelShotWaitMs = 1500,
   } = {}) {
     this.cdpController = cdpController;
     this.onStepLog = onStepLog || (() => {});
@@ -238,6 +239,7 @@ export class AgentLoop {
     this.maxUnchangedSteps = maxUnchangedSteps != null ? maxUnchangedSteps : 6;
     this.maxReadChunks = maxReadChunks != null ? maxReadChunks : DEFAULT_MAX_READ_CHUNKS;
     this.maxTokens = maxTokens != null ? maxTokens : null;
+    this.panelShotWaitMs = panelShotWaitMs;
 
     this.isRunning = false;
     this.isStopped = false;
@@ -422,7 +424,7 @@ export class AgentLoop {
             shot.discard();
             this.panelShotTimeouts += 1;
             resolve('');
-          }, 1500);
+          }, this.panelShotWaitMs);
         }),
       ]);
     } finally {
