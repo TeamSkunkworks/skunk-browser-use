@@ -541,7 +541,7 @@ function hoistArgsFields(action) {
   let moved = false;
   for (const key of HOISTABLE_ARG_FIELDS) {
     if (!Object.prototype.hasOwnProperty.call(nested, key)) continue;
-    if (!actionFieldIsEmpty(action[key]) || actionFieldIsEmpty(nested[key])) continue;
+    if (!actionFieldIsEmpty(action[key]) || nested[key] == null) continue;
     action[key] = nested[key];
     delete nested[key];
     moved = true;

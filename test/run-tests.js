@@ -2936,6 +2936,31 @@ async function testNestedArgsHoistedBeforeExecution() {
   console.log('✓ action fields nested only in args are hoisted before execution.');
 }
 
+function testEmptyStringArgsAreHoisted() {
+  console.log('\n[TEST] Empty-string values nested in args are hoisted so clears and empty files validate...');
+  const clear = extractAndValidateAction({ action: 'type', args: { ref: 12, text: '' }, reason: 'clear the field' });
+  assert.strictEqual(clear.ref, 12);
+  assert.strictEqual(clear.text, '');
+  assert.ok(!('args' in clear));
+
+  const formClear = extractAndValidateAction({ action: 'form_input', args: { ref: 12, text: '' }, reason: 'clear the field' });
+  assert.strictEqual(formClear.text, '');
+  assert.ok(!('args' in formClear));
+
+  const emptyFile = extractAndValidateAction({
+    action: 'write_file',
+    args: { path: path.join(os.tmpdir(), 'empty.txt'), content: '' },
+    reason: 'create empty file',
+  }, 'full');
+  assert.strictEqual(emptyFile.content, '');
+  assert.ok(!('args' in emptyFile));
+
+  const keptTop = extractAndValidateAction({ action: 'type', text: 'top', args: { ref: 12, text: '' }, reason: 'keep top-level text' });
+  assert.strictEqual(keptTop.text, 'top');
+  assert.deepStrictEqual(keptTop.args, { text: '' });
+  console.log('✓ Empty-string args values hoist into empty top-level fields and validate.');
+}
+
 function testRequiredActionArgs() {
   console.log('\n[TEST] actions missing required arguments are rejected before execution...');
   const incomplete = [
@@ -12991,6 +13016,7 @@ async function runAll() {
   testBatchActionNormalization();
   testRequiredActionArgs();
   await testNestedArgsHoistedBeforeExecution();
+  testEmptyStringArgsAreHoisted();
   await testExecuteActionDoesNotGuessMissingArgs();
   testRunMetricsFormatting();
   await testAgentLoopCollectsStepMetrics();
