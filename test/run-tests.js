@@ -8975,6 +8975,7 @@ async function testBridgeDevLogJsonlFile() {
     const action1 = events.find((e) => e.step === 1 && e.kind === 'action');
     assert.ok(action1, 'Step 1 has action');
     assert.deepStrictEqual(action1.data, { action: 'click', ref: 5, reason: 'proceed' });
+    assert.strictEqual(action1.text, undefined, 'Structured action data is not duplicated as text');
     assert.strictEqual(action1.model, 'resolved-model-medium');
     assert.strictEqual(action1.effort, 'medium');
     assert.strictEqual(action1.scope, session.scope);
@@ -8992,6 +8993,7 @@ async function testBridgeDevLogJsonlFile() {
     const action2 = events.find((e) => e.step === 2 && e.attempt === 2 && e.kind === 'action');
     assert.ok(action2, 'Step 2 attempt 2 action chosen');
     assert.deepStrictEqual(action2.usage, { inputTokens: 4, outputTokens: 1, thinkingTokens: 1, cacheReadTokens: 2, totalTokens: 6 });
+    assert.strictEqual(action2.text, undefined, 'Structured action data is not duplicated as text');
 
     const { session: session2 } = streamingAgySession([{ output: { action: 'wait', text: 'Ready' } }], { runId: 'run-jsonl-2' });
     session2.goal = firstPreambleGoal;
