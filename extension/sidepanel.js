@@ -1650,9 +1650,14 @@ async function handleCreateShortcut() {
   const time = schedTime.value;
   const scheduled = sType !== 'none';
   const maxTokens = scheduled ? positiveTokenBudget(schedMaxTokens?.value) : null;
+  const dayOfMonth = sType === 'monthly' ? Number(schedDayOfMonth.value) : 1;
 
   if (!cmd || !prompt) {
     showFormError('단축어와 프롬프트를 입력해 주세요.');
+    return;
+  }
+  if (sType === 'monthly' && (!Number.isInteger(dayOfMonth) || dayOfMonth < 1 || dayOfMonth > 31)) {
+    showFormError('매월 일자는 1부터 31까지의 정수를 입력해 주세요.');
     return;
   }
   showFormError('');
@@ -1668,7 +1673,7 @@ async function handleCreateShortcut() {
         type: sType !== 'none' ? sType : 'daily',
         time: time || '09:00',
         dayOfWeek: parseInt(radioValue('schedDayOfWeek') || '1', 10),
-        dayOfMonth: parseInt(schedDayOfMonth.value, 10),
+        dayOfMonth,
       },
     });
   } catch (error) {

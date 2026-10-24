@@ -1094,6 +1094,31 @@ async function testMonthlyScheduleRules() {
   console.log('✓ Monthly schedule target remaining and month-end rules verified.');
 }
 
+async function testInvalidMonthlyScheduleRecovery() {
+  console.log('\n[TEST] Invalid monthly day and legacy run key recover on the next due check...');
+  globalThis.chrome.storage.local.clear();
+  const scheduler = new SchedulerManager();
+  const savedAt = new Date(2026, 9, 24, 12, 0, 0);
+  await scheduler.saveShortcut({
+    id: 'sc_invalid_monthly',
+    command: '/invalid-monthly',
+    prompt: '예약 실행',
+    schedule: { enabled: true, type: 'monthly', dayOfMonth: NaN, time: '09:00' },
+  }, savedAt);
+
+  const shortcuts = await scheduler.getShortcuts();
+  assert.strictEqual(shortcuts[0].schedule.lastRunKey, '2026-10');
+  shortcuts[0].schedule.dayOfMonth = null;
+  shortcuts[0].schedule.lastRunKey = 'NaN-NaN';
+  await globalThis.chrome.storage.local.set({ savedShortcuts: shortcuts });
+
+  assert.deepStrictEqual(await scheduler.checkDueSchedules(new Date(2026, 9, 31, 9, 30, 0)), [shortcuts[0]]);
+  await scheduler.markExecuted('sc_invalid_monthly', new Date(2026, 10, 1, 9, 30, 0));
+  assert.strictEqual((await scheduler.getShortcuts())[0].schedule.lastRunKey, '2026-11');
+  assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 10, 1, 9, 30, 0))).length, 0);
+  console.log('✓ Invalid monthly dates use day one and legacy NaN run keys no longer block execution.');
+}
+
 function testParseAvailableModels() {
   console.log('\n[TEST] parseAvailableModels parses model outputs and handles edge cases...');
 
@@ -12651,6 +12676,7 @@ async function runAll() {
   await testDuplicateCommandSaveIsRejected();
   await testSuggestedTaskCommandIsUnused();
   await testMonthlyScheduleRules();
+  await testInvalidMonthlyScheduleRecovery();
   await testWeeklyScheduleRules();
   await testMissedSchedulePeriodChangeCatchUp();
   testParseAvailableModels();
