@@ -1702,6 +1702,63 @@ async function runE2ETests() {
   assert.strictEqual(followLoop.history.filter((row) => row.status === 'followed').length, 1);
   console.log('✓ Scenario 41 passed: A followed background tab is activated');
 
+  console.log('[Scenario 41b] Scheduled runs keep the visible tab and window focused while changing owned tabs');
+  setupMockChrome([
+    { id: 100, url: 'https://user.example.com/', title: 'User', active: true },
+    { id: 101, url: 'https://agent.example.com/', title: 'Agent', active: false },
+  ]);
+  const createdTabs = [];
+  const activatedByAgent = [];
+  const focusedByAgent = [];
+  const scheduledCreate = chrome.tabs.create;
+  const scheduledUpdate = chrome.tabs.update;
+  const scheduledWindowUpdate = chrome.windows.update;
+  chrome.tabs.create = async (properties) => {
+    const tab = await scheduledCreate(properties);
+    tab.active = properties.active !== false;
+    createdTabs.push({ tab, properties });
+    return tab;
+  };
+  chrome.tabs.update = async (id, properties) => {
+    if (properties.active) activatedByAgent.push(id);
+    return scheduledUpdate(id, properties);
+  };
+  chrome.windows.update = async (id, properties) => {
+    if (properties.focused) focusedByAgent.push(id);
+    return scheduledWindowUpdate(id, properties);
+  };
+  const scheduledCdp = new MockCdpController();
+  scheduledCdp.click = async (tabId) => {
+    assert.strictEqual(tabId, 101);
+    await chrome.tabs.create({ url: 'https://agent.example.com/child', openerTabId: tabId, active: false });
+  };
+  const scheduledBridge = new MockBridgeClient([
+    { action: 'new_tab', url: 'https://agent.example.com/new' },
+    { action: 'switch_tab', tabId: 100 },
+    { action: 'navigate', url: 'https://agent.example.com/next' },
+    { action: 'switch_tab', tabId: 101 },
+    { action: 'click', ref: 1 },
+    { action: 'switch_tab', tabId: 8002 },
+    { action: 'done', message: '완료' },
+  ]);
+  const scheduledLoop = new AgentLoop({ cdpController: scheduledCdp, isScheduled: true, maxUnchangedSteps: 20 });
+  const scheduledResult = await scheduledLoop.start({ goal: '전용 탭에서 작업', targetTabId: 101, bridgeClient: scheduledBridge });
+  assert.strictEqual(scheduledResult.success, true);
+  assert.strictEqual((await chrome.tabs.get(100)).active, true);
+  assert.strictEqual((await chrome.tabs.get(100)).url, 'https://user.example.com/');
+  assert.strictEqual((await chrome.tabs.get(101)).active, false);
+  assert.strictEqual((await chrome.tabs.get(8002)).active, false);
+  assert.strictEqual((await chrome.tabs.get(8002)).url, 'https://agent.example.com/next');
+  assert.strictEqual((await chrome.tabs.get(8003)).active, false);
+  assert.strictEqual(scheduledLoop.targetTabId, 8002);
+  assert.strictEqual(createdTabs[0].properties.active, false);
+  assert.deepStrictEqual(activatedByAgent, []);
+  assert.deepStrictEqual(focusedByAgent, []);
+  assert.ok(scheduledLoop.history.some((row) => row.action === 'switch_tab' && row.status === 'failed' && row.reason.includes('소유하지 않은 탭')));
+  assert.ok(scheduledLoop.history.some((row) => row.action === 'new_tab' && row.status === 'followed'));
+  assert.strictEqual(scheduledLoop.history.filter((row) => row.action === 'switch_tab' && row.status === 'success').length, 2);
+  console.log('✓ Scenario 41b passed: Scheduled runs only switch among owned tabs without activation');
+
   console.log('[Scenario 42] Javascript results that keep changing are progress, not a stall');
   setupMockChrome([{ id: 130, url: 'https://store.example.com/items', title: 'Store' }]);
   const cdp41 = new MockCdpController();
