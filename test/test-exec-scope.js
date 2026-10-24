@@ -18,7 +18,7 @@ isolateTempDir();
 
 const nodeCommand = (script) => (process.platform === 'win32'
   ? `& '${process.execPath}' -e "${script}"`
-  : `'${process.execPath}' -e '${script}'`);
+  : `'${process.execPath}' -e ${JSON.stringify(script)}`);
 
 function tempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'exec-scope-test-'));

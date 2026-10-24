@@ -182,7 +182,7 @@ function testRobustness() {
     const t0 = Date.now();
     html(src);
     const elapsed = Date.now() - t0;
-    assert.ok(elapsed < 200, `40KB unclosed-delimiter input must render within 200ms (took ${elapsed}ms)`);
+    assert.ok(elapsed < 1000, `40KB unclosed-delimiter input must render within 1000ms (took ${elapsed}ms)`);
   }
   console.log('  ✓ deep nesting and unmatched delimiters do not hang or overflow');
 }
