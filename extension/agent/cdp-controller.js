@@ -80,6 +80,8 @@ const NAMED_KEYS = {
   space: { key: ' ', code: 'Space', vk: 32, text: ' ' },
 };
 
+const SHIFTED_DIGITS = { 1: '!', 2: '@', 3: '#', 4: '$', 5: '%', 6: '^', 7: '&', 8: '*', 9: '(', 0: ')' };
+
 function namedKey(name) {
   const lower = String(name ?? '').toLowerCase().trim();
   return Object.hasOwn(NAMED_KEYS, lower) ? NAMED_KEYS[lower] : null;
@@ -106,16 +108,20 @@ export function keyDescriptor(name, modifiers = 0) {
   }
   if (raw.length === 1) {
     const upper = raw.toUpperCase();
+    const shifted = (modifiers & 8) !== 0 && !shortcut;
+    let key = raw;
     let code = '';
     let vk = 0;
     if (/[a-z]/i.test(raw)) {
       code = `Key${upper}`;
       vk = upper.charCodeAt(0);
+      if (shifted) key = upper;
     } else if (/[0-9]/.test(raw)) {
       code = `Digit${raw}`;
       vk = raw.charCodeAt(0);
+      if (shifted) key = SHIFTED_DIGITS[raw] ?? raw;
     }
-    return { key: raw, code, windowsVirtualKeyCode: vk, text: shortcut ? undefined : raw };
+    return { key, code, windowsVirtualKeyCode: vk, text: shortcut ? undefined : key };
   }
   return { key: raw, code: raw, windowsVirtualKeyCode: 0, text: undefined };
 }
