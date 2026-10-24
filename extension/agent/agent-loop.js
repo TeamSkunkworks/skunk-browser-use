@@ -19,6 +19,9 @@ const STALL_EXEMPT = new Set([
   'wait',
   'find_search',
   'list_tools',
+  'read_file',
+  'list_dir',
+  'system_info',
 ]);
 
 const READ_ONLY_ACTIONS = new Set([
@@ -30,11 +33,15 @@ const READ_ONLY_ACTIONS = new Set([
   'read_console',
   'read_network',
   'snapshot',
+  'read_file',
+  'list_dir',
+  'system_info',
 ]);
 
 const RESULT_ACTIONS = new Set([
   'javascript',
   'call_tool',
+  'shell',
 ]);
 
 const DEFAULT_MAX_READ_CHUNKS = 24;

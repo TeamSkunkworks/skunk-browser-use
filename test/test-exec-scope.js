@@ -404,6 +404,47 @@ async function testAgentLoopRunsLocalReadBatch() {
   console.log('✓ a read batch runs in one step, and its results reach the next observation with their paths.');
 }
 
+async function testLocalReadsAreNotStalls() {
+  console.log('\n[TEST] Six local reads in a row finish the run instead of counting as an unchanged page...');
+  const previousChrome = globalThis.chrome;
+  const tab = { id: 301, url: 'https://example.com/local' };
+  globalThis.chrome = { tabs: { get: async () => tab, query: async () => [tab] } };
+  try {
+    const cdp = {
+      async takeSnapshot() {
+        return { url: tab.url, visibleText: 'Local page', interactiveElements: [] };
+      },
+      hasBlockingDialog() { return false; },
+    };
+    const actions = [
+      { action: 'system_info' },
+      { action: 'list_dir', path: os.tmpdir() },
+      { action: 'read_file', path: path.join(os.tmpdir(), 'a.txt') },
+      { action: 'read_file', path: path.join(os.tmpdir(), 'b.txt') },
+      { action: 'read_file', path: path.join(os.tmpdir(), 'c.txt') },
+      { action: 'read_file', path: path.join(os.tmpdir(), 'd.txt') },
+      { action: 'done', message: 'Finished' },
+    ];
+    const repeatNotes = [];
+    let step = 0;
+    const bridgeClient = {
+      queryAction: async ({ repeatNote }) => {
+        repeatNotes.push(repeatNote || '');
+        return { success: true, action: actions[step++] };
+      },
+      runLocalAction: async (action) => ({ success: true, detail: `content of ${action.path || action.action}` }),
+      endRun() {},
+    };
+    const loop = new AgentLoop({ cdpController: cdp, maxUnchangedSteps: 6 });
+    const result = await loop.start({ targetTabId: tab.id, bridgeClient, scope: 'local-read', goal: 'read local files' });
+    assert.strictEqual(result.success, true, result.reason);
+    assert.ok(repeatNotes.every((note) => !note.includes('did not change the page')), repeatNotes.join('\n'));
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+  console.log('✓ Local reads keep the run going and never get a "did not change the page" note.');
+}
+
 async function testBridgeLocalActionProtocol() {
   console.log('\n[TEST] the bridge enforces the scope for local_action messages...');
   ensureMockAgy();
@@ -671,6 +712,7 @@ async function runAll() {
   testBatchOfLocalReads();
   testBatchedLocalResultsAreLabeled();
   await testAgentLoopRunsLocalReadBatch();
+  await testLocalReadsAreNotStalls();
   await testBridgeLocalActionProtocol();
   await testStoppedQueuedLocalActionNeverStarts();
   await testBridgeRejectsForeignOrigin();
