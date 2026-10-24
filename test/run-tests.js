@@ -7915,6 +7915,34 @@ async function testChangedElementsAreSentAsDelta() {
   console.log('✓ Partly changed element lists are sent as deltas, with a chain limit and full lists for new pages and retries.');
 }
 
+async function testElementDeltaSizeAndText() {
+  console.log('\n[TEST] Element deltas are measured against the full list they replace and read like it...');
+  const feed = (count, edit = {}) => Array.from({ length: count }, (_, i) => ({
+    ref: i + 1,
+    role: 'link',
+    text: edit[i + 1] || `FEED_LINK_${i + 1}_LONG_ENOUGH_TO_COUNT`,
+    region: 'main "Feed"',
+  }));
+  const page = { url: 'https://example.com/feed', title: 'Feed' };
+  const history = (step) => Array.from({ length: step - 1 }, (_, i) => ({ step: i + 1, action: 'scroll', status: 'success' }));
+  const send = (session, step, extra = {}) => session.ask({ ...page, snapshotText: `FEED_BODY_${step}`, step, history: history(step), ...extra });
+  const scrolls = () => Array.from({ length: 2 }, () => ({ action: 'scroll', direction: 'down' }));
+
+  const sized = scriptedAgySession(scrolls());
+  const edits = Object.fromEntries(Array.from({ length: 18 }, (_, i) => [i + 1, `FEED_EDITED_${i + 1}_LONG_ENOUGH_TO_COUNT`]));
+  await send(sized.session, 1, { interactiveElements: feed(30) });
+  await send(sized.session, 2, { interactiveElements: feed(30, edits) });
+  assert.ok(sized.written[1].includes('Elements:') && !sized.written[1].includes('Elements (changes'), 'Changes that are 84% of the full list are sent as the full list, even though the lines with region= would look like 60%');
+
+  const memo = scriptedAgySession(scrolls());
+  const memoElement = (value) => ({ ref: 31, role: 'textbox', ariaLabel: 'Memo', value, region: 'main "Feed"' });
+  await send(memo.session, 1, { interactiveElements: [...feed(30), memoElement('first line')] });
+  await send(memo.session, 2, { interactiveElements: [...feed(30), memoElement('first line\nsecond line\nthird line')] });
+  assert.ok(memo.written[1].includes('Elements (changes since step 1):\n[31] textbox "Memo" value="first line second line third line" region=main "Feed"'), 'A changed multi-line value is collapsed to one line in a delta, as in the full list');
+  assert.ok(memo.written[1].includes('A region=X suffix means the line is under the [X] header of a full list.'), 'The delta note explains the region= suffix');
+  console.log('✓ Element deltas are compared with the full list they replace, and their lines are normalized like it.');
+}
+
 async function testUnchangedTextWithChangingElements() {
   const page = { url: 'https://example.com/docs', title: 'Docs', snapshotText: 'BODY_START ' + 'article '.repeat(550) };
   const { session, written } = scriptedAgySession(Array.from({ length: 9 }, () => ({ action: 'scroll', direction: 'down' })));
@@ -12582,6 +12610,7 @@ async function runAll() {
   await testUnchangedPageSendsOneLineObservation();
   await testUnchangedTextWithChangingElements();
   await testChangedElementsAreSentAsDelta();
+  await testElementDeltaSizeAndText();
   await testAgySessionReportsUsageAndTimings();
   await testAgyUsageIsPerTurnFromCumulativeCounts();
   await testAgyRestartCountsUsageFromZero();

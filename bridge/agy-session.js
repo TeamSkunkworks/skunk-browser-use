@@ -12,6 +12,8 @@ import {
   buildRunGoalPrompt,
   buildSessionPreamble,
   cachedAvailableModels,
+  elementDeltaBlock,
+  elementsBlock,
   findAgyPath,
   killProcessTree,
   pageIdentities,
@@ -25,7 +27,6 @@ import {
   diffElementLines,
   ELEMENT_DELTA_CHAIN_LIMIT,
   ELEMENT_DELTA_MAX_RATIO,
-  elementDeltaText,
   elementLineMap,
   pagePath,
 } from './element-delta.js';
@@ -625,9 +626,8 @@ export class AgySession {
     const path = pagePath(params?.url);
     if (!path || path !== this.elementPath) return null;
     const diff = diffElementLines(this.elementLines, elementLines);
-    let fullLength = 0;
-    for (const line of elementLines.values()) fullLength += line.length + 1;
-    if (elementDeltaText(diff).length > fullLength * ELEMENT_DELTA_MAX_RATIO) return null;
+    const fullLength = elementsBlock(params.interactiveElements).length;
+    if (elementDeltaBlock(diff).length > fullLength * ELEMENT_DELTA_MAX_RATIO) return null;
     return { ...diff, sinceStep: this.elementStep };
   }
 
