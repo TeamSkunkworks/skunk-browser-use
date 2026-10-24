@@ -71,7 +71,7 @@ jobs:
           key: playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.version }}
 
       - name: Install Playwright system dependencies
-        run: sudo npx playwright install-deps chromium
+        run: sudo env "PATH=$PATH" npx playwright install-deps chromium
 
       - name: Install Playwright Chromium
         if: steps.playwright-cache.outputs.cache-hit != 'true'
