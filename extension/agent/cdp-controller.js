@@ -51,6 +51,7 @@ const SETTLE_REPEAT_LIMIT = 3;
 const SETTLE_POLL_MS = 40;
 const REF_CLEANUP_TIMEOUT_MS = 1000;
 const MAX_CHILD_FRAMES = 8;
+const FRAME_REF_BLOCK = 1000;
 
 const FUNCTION_KEYS = Object.fromEntries(Array.from({ length: 12 }, (_, index) => {
   const name = `F${index + 1}`;
@@ -1667,48 +1668,15 @@ export class CdpController {
     }
   }
 
-  async shiftFrameRefs(evalTarget, contextId, base) {
-    const offset = Number(base) || 0;
-    const script = `(() => {
-      ${ignoreErrorSource()}
-      const base = ${offset};
-      let max = base;
-      ${refOfSource()}
-      function visit(root, seen) {
-        if (!root || seen.has(root) || typeof root.querySelectorAll !== 'function') return;
-        seen.add(root);
-        let marked = [];
-        marked = ignoreError(() => Array.from(root.querySelectorAll('[data-agy-ref]')), []);
-        for (const el of marked) {
-          const n = refOf(el);
-          if (!n) continue;
-          const next = n + base;
-          if (next > max) max = next;
-          el.setAttribute('data-agy-ref', String(next));
-        }
-        let hosts = [];
-        hosts = ignoreError(() => Array.from(root.querySelectorAll('*')), []);
-        for (const host of hosts) if (host && host.shadowRoot) visit(host.shadowRoot, seen);
-        let frames = [];
-        frames = ignoreError(() => Array.from(root.querySelectorAll('iframe, frame')), []);
-        for (const frame of frames) {
-          ignoreError(() => { if (frame && frame.contentDocument) visit(frame.contentDocument, seen); });
-        }
-      }
-      visit(document, new Set());
-      return max;
-    })()`;
-    try {
-      const max = await this.evaluate(evalTarget, script, { contextId });
-      return Number(max) || offset;
-    } catch (_) {
-      return offset;
-    }
+  frameRefBase(tabId, meta) {
+    if (!this.frameRefSlots) this.frameRefSlots = new Map();
+    const key = `${tabId}:${meta.frameId || meta.sessionId || meta.url || ''}`;
+    if (!this.frameRefSlots.has(key)) this.frameRefSlots.set(key, this.frameRefSlots.size + 1);
+    return this.frameRefSlots.get(key) * FRAME_REF_BLOCK;
   }
 
   absorbFrameElements(snapshot, inner, offset, meta) {
     for (const el of inner?.interactiveElements || []) {
-      el.ref = (Number(el.ref) || 0) + (meta.base || 0);
       if (meta.frameId) el.frameId = meta.frameId;
       if (meta.sessionId) el.sessionId = meta.sessionId;
       if (el.rect) {
@@ -1797,11 +1765,10 @@ export class CdpController {
     const { visited, unread } = await this.eachChildFrame(target, {
       filter: (frameUrl) => shouldReadChildFrame(frameUrl, snapshot.url, snapshot.crossOriginFrames),
     }, async (scope, meta) => {
-      const inner = await this.evaluate(scope.target, getSnapshotScript(), { contextId: scope.contextId }) || {};
-      const base = (snapshot.interactiveElements || []).reduce((max, el) => Math.max(max, el.ref || 0), 0);
-      await this.shiftFrameRefs(scope.target, scope.contextId, base);
+      const refBase = this.frameRefBase(target.tabId, meta);
+      const inner = await this.evaluate(scope.target, getSnapshotScript({ stableRefs: true, refBase }), { contextId: scope.contextId }) || {};
       const offset = meta.frameId ? await this.frameOffset(target, meta.frameId) : { x: 0, y: 0 };
-      this.absorbFrameElements(snapshot, inner, offset, { base, frameId: meta.frameId, sessionId: meta.sessionId });
+      this.absorbFrameElements(snapshot, inner, offset, { frameId: meta.frameId, sessionId: meta.sessionId });
       this.appendFrameText(snapshot, meta.url, inner.visibleText);
     });
 

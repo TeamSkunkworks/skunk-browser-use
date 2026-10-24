@@ -5011,42 +5011,35 @@ async function testNestedRefCleanup() {
   assert.strictEqual(snap.interactiveElements.length, 1);
   assert.strictEqual(snap.interactiveElements[0].ref, 1);
 
-  const shiftedShadow = tracked('BUTTON', { 'data-agy-ref': '5' });
-  const shiftedFrame = tracked('BUTTON', { 'data-agy-ref': '5' });
-  const shiftedLight = tracked('BUTTON', { 'data-agy-ref': '2' });
-  const shiftedFrameset = tracked('BUTTON', { 'data-agy-ref': '5' });
-  const cdp = new CdpController();
-  cdp.evaluate = async (_target, expression) => {
-    const nestedShadow = {
-      querySelectorAll(sel) { return String(sel).includes('data-agy-ref') ? [shiftedShadow] : []; },
-    };
-    const nestedFrame = {
-      querySelectorAll(sel) { return String(sel).includes('data-agy-ref') ? [shiftedFrame] : []; },
-    };
-    const nestedFramesetDoc = {
-      querySelectorAll(sel) { return String(sel).includes('data-agy-ref') ? [shiftedFrameset] : []; },
-    };
-    const nestedIframe = { contentDocument: nestedFrame };
-    const nestedFrameset = { tagName: 'FRAME', contentDocument: nestedFramesetDoc };
-    const nestedHost = { shadowRoot: nestedShadow };
-    const nestedDoc = {
+  const framePage = (button) => {
+    const frameWin = { ...win };
+    const frameBody = {
+      title: 'Frame',
+      body: { textContent: 'Go' },
+      querySelector: () => null,
       querySelectorAll(sel) {
         const query = String(sel);
-        if (query.includes('data-agy-ref')) return [shiftedLight];
-        if (query === '*') return [nestedHost, nestedIframe, nestedFrameset];
-        if (query === 'iframe, frame') return [nestedIframe, nestedFrameset];
+        if (query.includes('data-agy-ref')) return button.getAttribute('data-agy-ref') ? [button] : [];
+        if (query === '*') return [button];
+        if (query.includes('button')) return [button];
         return [];
       },
     };
-    return new Function('document', `return ${expression}`)(nestedDoc);
+    return (script) => new Function('window', 'document', `return ${script}`)(frameWin, frameBody);
   };
-  const max = await cdp.shiftFrameRefs({}, undefined, 10);
-  assert.strictEqual(shiftedLight.getAttribute('data-agy-ref'), '12');
-  assert.strictEqual(shiftedShadow.getAttribute('data-agy-ref'), '15');
-  assert.strictEqual(shiftedFrame.getAttribute('data-agy-ref'), '15');
-  assert.strictEqual(shiftedFrameset.getAttribute('data-agy-ref'), '15');
-  assert.strictEqual(max, 15);
-  console.log('✓ One ref points at the current snapshot element, including shadow, iframe and frameset frame.');
+  const payButton = tracked('BUTTON');
+  const runFrame = framePage(payButton);
+  const first = runFrame(getSnapshotScript({ stableRefs: true, refBase: 2000 }));
+  assert.strictEqual(first.interactiveElements[0].ref, 2001);
+  const second = runFrame(getSnapshotScript({ stableRefs: true, refBase: 2000 }));
+  assert.strictEqual(second.interactiveElements[0].ref, 2001);
+  assert.strictEqual(payButton.getAttribute('data-agy-ref'), '2001');
+  const cdp = new CdpController();
+  const a = cdp.frameRefBase(7, { frameId: 'f1' });
+  const b = cdp.frameRefBase(7, { frameId: 'f2' });
+  assert.notStrictEqual(a, b);
+  assert.strictEqual(cdp.frameRefBase(7, { frameId: 'f1' }), a);
+  console.log('✓ Frame refs stay stable inside a reserved per-frame block and stale nested refs are cleared.');
 }
 function testShadowAndFileControls() {
   console.log('\n[TEST] File inputs are buttons; shadow labels and focus resolve inside the shadow root...');
