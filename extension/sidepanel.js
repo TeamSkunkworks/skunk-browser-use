@@ -920,6 +920,7 @@ function stopCurrentExecution() {
 
 function startNewChat() {
   if (runActive || currentAgentLoop?.isRunning) return;
+  bridgeClient.endConversation(conversationId);
   preparedStandby = false;
   messageStream.innerHTML = '';
   threadTurns = [];

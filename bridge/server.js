@@ -308,6 +308,7 @@ export function armStandbySession(ws, options) {
     const model = options?.model || '';
     const effort = options?.effort || 'low';
     const matches = existing.scope === scope
+      && existing.conversationId === (options?.conversationId || '')
       && (!existing.model || existing.model === model)
       && (!existing.effort || existing.effort === effort)
       && (!existing.runId || !options?.runId || existing.runId === options.runId);
@@ -330,6 +331,7 @@ export function armStandbySession(ws, options) {
     goal: options?.goal || '',
     threadContext: options?.threadContext || [],
     runId: options?.runId || '',
+    conversationId: options?.conversationId || '',
     attachments: options?.runId ? runImagesFor(options.runId) : [],
   }, {
     reanchored: Boolean(options?.reanchored),
@@ -733,14 +735,17 @@ wss.on('connection', (ws, req) => {
       return;
     }
     if (msg.type === 'prepare_session') {
-      const currentSession = sessions.get(ws);
-      if (!currentSession || !canReuseSession(currentSession, msg) || shouldReanchor(currentSession, msg)) {
-        armStandbySession(ws, {
-          model: msg.model,
-          effort: msg.effort,
-          scope: msg.scope,
-        });
-      }
+      enqueueMessage(ws, async () => {
+        const currentSession = sessions.get(ws);
+        if (!currentSession || !canReuseSession(currentSession, msg) || shouldReanchor(currentSession, msg)) {
+          armStandbySession(ws, {
+            model: msg.model,
+            effort: msg.effort,
+            scope: msg.scope,
+            conversationId: msg.conversationId,
+          });
+        }
+      });
       return;
     }
 
@@ -756,6 +761,17 @@ wss.on('connection', (ws, req) => {
         await closeRunSession(ws, msg.runId);
         forgetRunImages(msg.runId);
         forgetClientRun(ws, msg.runId);
+        return;
+      }
+
+      if (msg.type === 'end_conversation') {
+        if (!msg.conversationId) return;
+        if (standbySessions.get(ws)?.conversationId === msg.conversationId) {
+          await closeStandbySession(ws);
+        }
+        if (sessions.get(ws)?.conversationId === msg.conversationId) {
+          await closeSession(ws);
+        }
         return;
       }
 
@@ -845,6 +861,7 @@ wss.on('connection', (ws, req) => {
                 model: msg.model,
                 effort: msg.effort,
                 scope: msg.scope,
+                conversationId: msg.conversationId,
                 runId: msg.runId,
                 goal: msg.goal,
                 threadContext: msg.threadContext,
