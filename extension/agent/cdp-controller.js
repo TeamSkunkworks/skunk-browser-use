@@ -314,7 +314,7 @@ export function buildFocusAndSelectScript(ref, append = false) {
         if (${append === true}) s.collapseToEnd();
       }
     }
-    return { ok: true, previousValue };
+    return { ok: true, previousValue, richText: el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && !!el.isContentEditable };
   })()`;
 }
 
@@ -923,6 +923,21 @@ export function buildReadValueScript(ref) {
   const cleanRef = sanitizeRef(ref);
   return `(() => {
     ${findRefSource(cleanRef)}
+    const el = findRef();
+    if (!el) return '';
+    if ('value' in el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) return el.value || '';
+    return el.textContent || '';
+  })()`;
+}
+
+export function buildSettledReadValueScript(ref) {
+  const cleanRef = sanitizeRef(ref);
+  return `(async () => {
+    ${findRefSource(cleanRef)}
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, 200);
+      requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(timer); resolve(); }));
+    });
     const el = findRef();
     if (!el) return '';
     if ('value' in el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) return el.value || '';
@@ -2348,7 +2363,13 @@ export class CdpController {
     const expectedText = append === true ? (focused?.previousValue || '') + (text || '') : text;
     let detail;
     if (text === '' && append !== true) {
-      const cleared = await this.evaluate(scoped.target, buildCommitValueScript(ref, ''), { userGesture: true, contextId: scoped.contextId });
+      let deleted = false;
+      if (focused?.richText && focused.previousValue) {
+        await dispatchKeyPress((params) => this.sendCommand(scoped.target, 'Input.dispatchKeyEvent', params), 'Backspace');
+        const settled = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildSettledReadValueScript(ref), { contextId: scoped.contextId }), null);
+        deleted = settled === '';
+      }
+      const cleared = deleted ? { ok: true, value: '' } : await this.evaluate(scoped.target, buildCommitValueScript(ref, ''), { userGesture: true, contextId: scoped.contextId });
       if (!cleared?.ok || cleared.value !== '') return { ok: false, reason: cleared?.reason || 'not_cleared' };
       let current = null;
       try {
