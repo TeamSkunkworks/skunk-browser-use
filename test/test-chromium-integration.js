@@ -631,6 +631,41 @@ async function assertPdfViewerObservation(pdfUrl) {
   }
 }
 
+async function assertDelayedHiddenDrag(fixture, resultExpression, expectedMode, expectedValue) {
+  await withController(fixture, async ({ page, ctl }) => {
+    await setDocumentVisibility(page, 'hidden');
+    const originalSendCommand = chrome.debugger.sendCommand;
+    chrome.debugger.sendCommand = (target, method, params, callback) => {
+      originalSendCommand(target, method, params, (result) => {
+        if (method === 'Input.dispatchMouseEvent' && params?.type === 'mouseMoved') {
+          setTimeout(() => callback(result), 1000);
+        } else {
+          callback(result);
+        }
+      });
+    };
+    try {
+      assert.equal(await ctl.isPageHidden({ tabId: TAB_ID }), true);
+      const started = Date.now();
+      const result = await ctl.drag(TAB_ID, { x: 80, y: 50, toX: 380, toY: 120 });
+      const elapsed = Date.now() - started;
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.match(result.detail, new RegExp(expectedMode));
+      assert.ok(elapsed < 2500, `${fixture} 숨김 탭 drag가 ${elapsed}ms 걸렸습니다`);
+      const value = await page.evaluate(resultExpression);
+      if (Array.isArray(value)) {
+        assert.equal(value[0], 'mousedown');
+        assert.equal(value.filter((event) => event === 'move').length, 8);
+        assert.equal(value.at(-1), expectedValue);
+      } else {
+        assert.equal(value, expectedValue);
+      }
+    } finally {
+      chrome.debugger.sendCommand = originalSendCommand;
+    }
+  });
+}
+
 function countPageSnapshots(ctl) {
   const counter = { count: 0 };
   const originalEvaluate = ctl.evaluate.bind(ctl);
@@ -2167,6 +2202,14 @@ try {
       assert.equal(events.filter((type) => type === 'move').length, 8);
       assert.equal(events.at(-1), 'mouseup');
     }),
+  );
+
+  await run('drag: 숨김 탭에서 늦은 mouseMoved 응답을 기다리지 않고 마우스 드래그를 완료한다', () =>
+    assertDelayedHiddenDrag('/mouse-drag', () => window.__events, 'mouse drag only', 'mouseup'),
+  );
+
+  await run('drag: 숨김 탭에서 늦은 mouseMoved 응답에도 HTML5 drop을 완료한다', () =>
+    assertDelayedHiddenDrag('/html5-drag', () => document.body.dataset.dropped, 'html5 drag dispatched', 'card'),
   );
 } finally {
   try {
