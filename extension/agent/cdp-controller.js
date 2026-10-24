@@ -994,20 +994,58 @@ export function buildSmartScrollScript(deltaX, deltaY) {
   return `(() => {
     const dx = ${x};
     const dy = ${y};
-    const start = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2);
+    const px = window.innerWidth / 2;
+    const py = window.innerHeight / 2;
+    let start = document.elementFromPoint(px, py);
+    for (let i = 0; start && start.shadowRoot && typeof start.shadowRoot.elementFromPoint === 'function' && i < 16; i++) {
+      const inner = start.shadowRoot.elementFromPoint(px, py);
+      if (!inner) break;
+      start = inner;
+    }
+    const movable = (el) => {
+      const style = window.getComputedStyle(el);
+      const canY = (style.overflowY === 'auto' || style.overflowY === 'scroll' || style.overflowY === 'overlay') &&
+        el.scrollHeight > el.clientHeight + 4 &&
+        (dy > 0 ? el.scrollTop + el.clientHeight < el.scrollHeight - 1 : dy < 0 && el.scrollTop > 0);
+      const canX = (style.overflowX === 'auto' || style.overflowX === 'scroll' || style.overflowX === 'overlay') &&
+        el.scrollWidth > el.clientWidth + 4 &&
+        (dx > 0 ? el.scrollLeft + el.clientWidth < el.scrollWidth - 1 : dx < 0 && el.scrollLeft > 0);
+      return canY || canX;
+    };
+    const scroll = (target, kind) => {
+      const position = () => kind === 'window' ? [window.scrollX, window.scrollY] : [target.scrollLeft, target.scrollTop];
+      const [beforeX, beforeY] = position();
+      target.scrollBy({ top: dy, left: dx, behavior: 'instant' });
+      const [afterX, afterY] = position();
+      return { ok: true, target: kind, moved: beforeX !== afterX || beforeY !== afterY };
+    };
     let node = start;
     while (node && node !== document.body && node !== document.documentElement) {
-      const style = window.getComputedStyle(node);
-      const canY = (style.overflowY === 'auto' || style.overflowY === 'scroll') && node.scrollHeight > node.clientHeight + 4;
-      const canX = (style.overflowX === 'auto' || style.overflowX === 'scroll') && node.scrollWidth > node.clientWidth + 4;
-      if ((dy && canY) || (dx && canX)) {
-        node.scrollBy({ top: dy, left: dx, behavior: 'instant' });
-        return { ok: true, target: 'container' };
-      }
-      node = node.parentElement;
+      if (movable(node)) return scroll(node, 'container');
+      node = node.assignedSlot || node.parentElement || node.getRootNode()?.host;
     }
-    window.scrollBy({ top: dy, left: dx, behavior: 'instant' });
-    return { ok: true, target: 'window' };
+    const page = document.scrollingElement || document.documentElement;
+    const pageCanScroll = (dy > 0 ? window.scrollY + page.clientHeight < page.scrollHeight - 1 : dy < 0 && window.scrollY > 0) ||
+      (dx > 0 ? window.scrollX + page.clientWidth < page.scrollWidth - 1 : dx < 0 && window.scrollX > 0);
+    if (!pageCanScroll) {
+      let best = null;
+      let bestArea = 0;
+      const stack = [document.documentElement];
+      for (let i = 0; stack.length && i < 20000; i++) {
+        const el = stack.pop();
+        if (movable(el)) {
+          const rect = el.getBoundingClientRect();
+          const area = Math.max(0, Math.min(rect.right, window.innerWidth) - Math.max(rect.left, 0)) *
+            Math.max(0, Math.min(rect.bottom, window.innerHeight) - Math.max(rect.top, 0));
+          if (area > bestArea) { best = el; bestArea = area; }
+        }
+        const assigned = el.localName === 'slot' ? el.assignedElements({ flatten: true }) : [];
+        const children = assigned.length ? assigned : el.shadowRoot ? el.shadowRoot.children : el.children;
+        for (const child of children) stack.push(child);
+      }
+      if (best) return scroll(best, 'container');
+    }
+    return scroll(window, 'window');
   })()`;
 }
 
