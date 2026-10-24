@@ -5366,6 +5366,14 @@ async function testEmptyTypeClearsValue() {
           return;
         }
         const expression = String(params?.expression || '');
+        if (expression.includes('el.isContentEditable) {') && expression.includes('previousValue') && expression.includes('r.selectNodeContents')) {
+          cb({ result: { value: { ok: true, previousValue: 'draft', richText: mode.startsWith('rich-text') } } });
+          return;
+        }
+        if (expression.includes('requestAnimationFrame(() => requestAnimationFrame')) {
+          cb({ result: { value: mode === 'rich-text-stuck' ? 'left' : '' } });
+          return;
+        }
         if (expression.includes('new InputEvent')) {
           if (mode === 'not-editable') cb({ result: { value: { ok: false, reason: 'not_editable' } } });
           else if (mode === 'commit-keeps') cb({ result: { value: { ok: true, value: 'keep' } } });
@@ -5413,6 +5421,20 @@ async function testEmptyTypeClearsValue() {
     const blocked = await cdp.type(21, { ref: 3, text: '' });
     assert.strictEqual(blocked.ok, false);
     assert.strictEqual(blocked.reason, 'not_editable');
+
+    mode = 'rich-text';
+    const richStart = calls.length;
+    const rich = await cdp.type(21, { ref: 3, text: '' });
+    assert.strictEqual(rich.ok, true);
+    const richCalls = calls.slice(richStart);
+    assert.ok(richCalls.some((call) => call.method === 'Input.dispatchKeyEvent' && call.params.key === 'Backspace'));
+    assert.ok(!richCalls.some((call) => call.method === 'Runtime.evaluate' && String(call.params.expression).includes('new InputEvent')), 'deleted editor must not be overwritten');
+
+    mode = 'rich-text-stuck';
+    const stuckRichStart = calls.length;
+    const richStuck = await cdp.type(21, { ref: 3, text: '' });
+    assert.strictEqual(richStuck.ok, true);
+    assert.ok(calls.slice(stuckRichStart).some((call) => call.method === 'Runtime.evaluate' && String(call.params.expression).includes('new InputEvent')), 'falls back to commit when delete leaves text');
 
     mode = 'cleared';
     const typedStart = calls.length;
