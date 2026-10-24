@@ -387,6 +387,22 @@ async function testNonControlsKeepTheirTextOnRealChrome(client) {
   console.log('✓ Buttons, links and sections keep their visible text in the observation and in read { ref }.');
 }
 
+const SHADOW_CARD = `<custom-card id="card" data-agy-ref="10"></custom-card>
+<script>
+  document.getElementById('card').attachShadow({ mode: 'open' }).innerHTML = '<h2>Card Title Inside Shadow</h2><p>This is paragraph inside shadow DOM.</p>';
+</script>`;
+
+async function testReadRefReadsShadowTextOnRealChrome(client) {
+  console.log('\n[TEST] read with a ref returns the text inside an open shadow root of the element...');
+  const { controller } = await openPage(client, SHADOW_CARD, "Boolean(document.getElementById('card')?.shadowRoot)");
+  const read = await controller.readText(1, { ref: 10 });
+  assert.strictEqual(read.ok, true);
+  const [header, ...body] = read.detail.split('\n');
+  assert.strictEqual(header.startsWith('source=ref 10'), true, read.detail);
+  assert.strictEqual(body.join('\n'), 'Card Title Inside Shadow\nThis is paragraph inside shadow DOM.', `The shadow text was not read:\n${read.detail}`);
+  console.log('✓ read { ref } on a web component returns the text rendered in its shadow root.');
+}
+
 const STATIC_TEXT_WITH_TABINDEX = `<dialog open>
   <h1 tabindex="0">Cookies</h1>
   <p tabindex="0">We use cookies to improve things.</p>
@@ -405,22 +421,6 @@ async function testStaticTextWithTabindexIsNotListed(client) {
   console.log('✓ Headings and paragraphs with tabindex=0 do not take observation slots from real controls.');
 }
 
-const SHADOW_CARD = `<custom-card id="card" data-agy-ref="10"></custom-card>
-<script>
-  document.getElementById('card').attachShadow({ mode: 'open' }).innerHTML = '<h2>Card Title Inside Shadow</h2><p>This is paragraph inside shadow DOM.</p>';
-</script>`;
-
-async function testReadRefReadsShadowTextOnRealChrome(client) {
-  console.log('\n[TEST] read with a ref returns the text inside an open shadow root of the element...');
-  const { controller } = await openPage(client, SHADOW_CARD, "Boolean(document.getElementById('card')?.shadowRoot)");
-  const read = await controller.readText(1, { ref: 10 });
-  assert.strictEqual(read.ok, true);
-  const [header, ...body] = read.detail.split('\n');
-  assert.strictEqual(header.startsWith('source=ref 10'), true, read.detail);
-  assert.strictEqual(body.join('\n'), 'Card Title Inside Shadow\nThis is paragraph inside shadow DOM.', `The shadow text was not read:\n${read.detail}`);
-  console.log('✓ read { ref } on a web component returns the text rendered in its shadow root.');
-}
-
 async function runAll() {
   const chrome = await startChrome();
   const client = connect(chrome.url);
@@ -431,8 +431,8 @@ async function runAll() {
     await testPortalObservationGroupsRegionsOnRealChrome(client);
     await testSignupFormListsLabeledControlsOnceOnRealChrome(client);
     await testNonControlsKeepTheirTextOnRealChrome(client);
-    await testStaticTextWithTabindexIsNotListed(client);
     await testReadRefReadsShadowTextOnRealChrome(client);
+    await testStaticTextWithTabindexIsNotListed(client);
   } finally {
     client.close();
     const exited = new Promise((resolve) => chrome.proc.once('exit', resolve));
