@@ -260,6 +260,20 @@ async function testListDirMarksDirectoryLinks() {
   console.log('✓ Directory junctions and symlinks are listed with a trailing slash in the folder group.');
 }
 
+async function testListDirKeepsLocaleOrderWithFoldersFirst() {
+  console.log('\n[TEST] list_dir lists folders first and sorts names in locale order, ignoring case...');
+  const dir = tempDir();
+  try {
+    fs.mkdirSync(path.join(dir, 'Zeta'));
+    for (const name of ['Banana.txt', 'apple.txt', 'cherry.txt']) fs.writeFileSync(path.join(dir, name), 'x');
+    const listing = await runLocalAction({ action: 'list_dir', path: dir }, { scope: 'local-read' });
+    assert.deepStrictEqual(listing.split('\n').slice(1), ['Zeta/', 'apple.txt', 'Banana.txt', 'cherry.txt']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  console.log('✓ list_dir keeps folders first and the locale order of names.');
+}
+
 async function testWriteFileSkipsDriveRootParent() {
   console.log('\n[TEST] write_file creates parent folders except when the file sits in a drive root...');
   const { mkdir, writeFile } = fs.promises;
@@ -707,6 +721,7 @@ async function runAll() {
   await testStandbyKeepsImageViewerRule();
   await testLocalActionExecutor();
   await testListDirMarksDirectoryLinks();
+  await testListDirKeepsLocaleOrderWithFoldersFirst();
   await testWriteFileSkipsDriveRootParent();
   await testAgentLoopRoutesLocalActions();
   testBatchOfLocalReads();
