@@ -1963,19 +1963,29 @@ export class CdpController {
 
   async dispatchDrag(target, x1, y1, x2, y2) {
     const steps = 8;
+    const hidden = await this.isPageHidden(target);
     const startX = Math.round(Number(x1) || 0);
     const startY = Math.round(Number(y1) || 0);
     const endX = Math.round(Number(x2) || 0);
     const endY = Math.round(Number(y2) || 0);
     this.dragIntercept = null;
     await this.sendCommand(target, 'Input.setInterceptDrags', { enabled: true }).catch(logIgnored);
+    const move = async (params) => {
+      if (!hidden) return this.sendCommand(target, 'Input.dispatchMouseEvent', params);
+      await this.sendCommand(target, 'Input.dispatchMouseEvent', params, 50).catch((error) => {
+        if (!error.isCommandTimeout) throw error;
+      });
+    };
     try {
-      await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: startX, y: startY });
+      await move({ type: 'mouseMoved', x: startX, y: startY });
       await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: startX, y: startY, button: 'left', clickCount: 1, buttons: 1 });
       for (let i = 1; i <= steps; i += 1) {
         const x = Math.round(startX + ((endX - startX) * i) / steps);
         const y = Math.round(startY + ((endY - startY) * i) / steps);
-        await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'left', buttons: 1 });
+        await move({ type: 'mouseMoved', x, y, button: 'left', buttons: 1 });
+      }
+      for (let attempt = 0; hidden && !this.dragIntercept && attempt < 20; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
       }
       const intercept = this.dragIntercept;
       const html5 = intercept?.sessionId === (target.sessionId || '') && Boolean(intercept.data);
