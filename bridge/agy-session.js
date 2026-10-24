@@ -456,6 +456,7 @@ export class AgySession {
           step: meta?.step,
           attempt: meta?.attempt,
           runId: this.runId,
+          conversationId: this.conversationId,
         });
       }
       const line = JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n';
@@ -702,6 +703,7 @@ export class AgySession {
           step: params?.step,
           attempt: attempt + 1,
           runId: this.runId,
+          conversationId: this.conversationId,
           data: turn.action,
           model: settings.model || null,
           effort: settings.effort,

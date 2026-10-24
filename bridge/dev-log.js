@@ -109,6 +109,7 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
     attempt: Number.isInteger(Number(context.attempt)) ? Number(context.attempt) : null,
     kind,
   };
+  if (context.conversationId) entry.conversationId = String(context.conversationId);
 
   if (kind === 'stdin.preamble') {
     const hash = crypto.createHash('sha256').update(rawText, 'utf8').digest('hex').slice(0, 16);

@@ -39,6 +39,7 @@ function addTurnUsage(ordered, cumulativeUsage) {
 
 export async function summarize(lines, { since = -Infinity, cumulativeUsage = false } = {}) {
   const runs = new Map();
+  const conversations = new Map();
   let malformed = 0;
   for await (const line of lines) {
     if (!line.trim()) continue;
@@ -48,6 +49,7 @@ export async function summarize(lines, { since = -Infinity, cumulativeUsage = fa
     const time = Date.parse(event.ts);
     if (!Number.isFinite(time)) continue;
     if (!runs.has(event.runId)) runs.set(event.runId, new Map());
+    if (typeof event.conversationId === 'string' && event.conversationId) conversations.set(event.runId, event.conversationId);
     const steps = runs.get(event.runId);
     if (!steps.has(event.step)) steps.set(event.step, { step: event.step, preamble: false, retried: false });
     const step = steps.get(event.step);
@@ -73,11 +75,12 @@ export async function summarize(lines, { since = -Infinity, cumulativeUsage = fa
   }
   const rows = [];
   let excluded = 0;
-  let carriedTurns = null;
-  for (const steps of runs.values()) {
+  const carriedTurns = new Map();
+  for (const [runId, steps] of runs) {
     const ordered = [...steps.values()].sort((a, b) => a.step - b.step);
     addTurnUsage(ordered, cumulativeUsage);
-    let turns = ordered[0]?.goal ? carriedTurns : null;
+    const conversation = conversations.get(runId);
+    let turns = ordered[0]?.goal && conversation ? (carriedTurns.get(conversation) ?? null) : null;
     let previous;
     for (const step of ordered) {
       const consecutive = !previous || previous.step === step.step - 1;
@@ -94,7 +97,7 @@ export async function summarize(lines, { since = -Infinity, cumulativeUsage = fa
       if (step.action && turns !== null) turns++;
       previous = step;
     }
-    carriedTurns = turns;
+    if (conversation) carriedTurns.set(conversation, turns);
   }
   const groups = Object.fromEntries(['first', 'reanchor', 'reuse'].map((type) => {
     const selected = rows.filter((row) => row.type === type);

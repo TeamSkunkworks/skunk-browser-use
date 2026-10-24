@@ -115,7 +115,7 @@ test('does not difference usage across a retried step or a missing usage record'
 });
 
 test('continues the session turn count into a run that starts with a goal', async () => {
-  const turn = (step, runId, seconds, kinds = ['stdin.observation']) => [...kinds.map((kind) => event(step, kind, seconds, { runId })), action(step, seconds + 1, 'click', { runId })];
+  const turn = (step, runId, seconds, kinds = ['stdin.observation']) => [...kinds.map((kind) => event(step, kind, seconds, { runId, conversationId: 'conv' })), action(step, seconds + 1, 'click', { runId, conversationId: 'conv' })];
   const earlier = (count) => Array.from({ length: count }, (_, index) => turn(index + 1, 'first', index * 2, index === 0 ? ['stdin.preamble', 'stdin.observation'] : undefined)).flat();
   const reused = [...turn(11, 'second', 30, ['stdin.goal', 'stdin.observation']), ...turn(12, 'second', 32, ['stdin.preamble', 'stdin.observation'])];
 
@@ -129,4 +129,26 @@ test('continues the session turn count into a run that starts with a goal', asyn
 
   const unrelated = await summarize([...earlier(REANCHOR_TURN_LIMIT), ...reused.map((line) => line.replace('stdin.goal', 'stdin.observation'))]);
   assert.equal(unrelated.causes['turn-limit (inferred)'], undefined);
+});
+
+test('carries turns only within the same conversation when runs interleave', async () => {
+  const turn = (step, runId, conversationId, seconds, kinds = ['stdin.observation']) => [
+    ...kinds.map((kind) => event(step, kind, seconds, { runId, conversationId })),
+    action(step, seconds + 1, 'click', { runId, conversationId }),
+  ];
+  const session = (runId, conversationId, count, start) => Array.from({ length: count }, (_, index) => turn(index + 1, runId, conversationId, start + index * 2, index === 0 ? ['stdin.preamble', 'stdin.observation'] : undefined)).flat();
+  const reanchoredGoal = (runId, conversationId, seconds) => [
+    ...turn(1, runId, conversationId, seconds, ['stdin.goal', 'stdin.observation']),
+    ...turn(2, runId, conversationId, seconds + 2, ['stdin.preamble', 'stdin.observation']),
+  ];
+
+  const sameConversation = await summarize([...session('a1', 'conv-a', REANCHOR_TURN_LIMIT - 1, 0), ...reanchoredGoal('a2', 'conv-a', 100)]);
+  assert.equal(sameConversation.causes['turn-limit (inferred)'], 1);
+
+  const interleaved = await summarize([...session('a1', 'conv-a', 2, 0), ...session('b1', 'conv-b', REANCHOR_TURN_LIMIT - 1, 20), ...reanchoredGoal('a2', 'conv-a', 100)]);
+  assert.equal(interleaved.causes['turn-limit (inferred)'], undefined);
+  assert.equal(interleaved.causes['origin-change/other (unknown)'], 1);
+
+  const withoutConversation = await summarize([...session('a1', undefined, REANCHOR_TURN_LIMIT - 1, 0), ...reanchoredGoal('a2', undefined, 100)]);
+  assert.equal(withoutConversation.causes['turn-limit (inferred)'], undefined);
 });
