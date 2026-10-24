@@ -961,7 +961,15 @@ wss.on('connection', (ws, req) => {
 export function startBridge(port = PORT, host = HOST) {
   cleanupStaleDirs();
   return new Promise((resolve, reject) => {
+    const onListenError = (err) => {
+      if (err.code === 'EADDRINUSE') {
+        console.error(`[Bridge Error] Port ${port} is already in use by another process. Please stop the existing bridge or set AGY_BRIDGE_PORT=<port>.`);
+      }
+      reject(err);
+    };
+    server.once('error', onListenError);
     server.listen(port, host, () => {
+      server.off('error', onListenError);
       const boundPort = server.address().port;
       console.log(`=================================================`);
       console.log(`agy-browser-use Bridge Server`);
@@ -972,12 +980,6 @@ export function startBridge(port = PORT, host = HOST) {
       }
       console.log(`=================================================`);
       resolve({ server, port: boundPort, host, token: SHARED_TOKEN });
-    });
-    server.on('error', (err) => {
-      if (err.code === 'EADDRINUSE') {
-        console.error(`[Bridge Error] Port ${port} is already in use by another process. Please stop the existing bridge or set AGY_BRIDGE_PORT=<port>.`);
-      }
-      reject(err);
     });
   });
 }
