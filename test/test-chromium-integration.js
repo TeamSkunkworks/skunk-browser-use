@@ -60,6 +60,7 @@ document.querySelectorAll('[role][tabindex]').forEach((el) => el.addEventListene
 <button id="multiple"><span aria-label=" First  icon "><img alt="Duplicate"></span><img alt="Second icon"></button>
 <button id="long"><img alt="${'x'.repeat(100)}"></button>
 <button id="empty"><span></span></button>
+<p><a id="commit-open" href="#c1" title="fix: bug (#1)">fix: bug (</a> <a id="commit-close" href="#c1" title="fix: bug (#1)">)</a></p>
 <input id="sensitive">
 </body></html>`,
   '/click': `<html><body><button id="b" onclick="document.body.dataset.clicked='1'">확인</button></body></html>`,
@@ -1303,6 +1304,7 @@ try {
         settings: 'button "Settings gear"', vote: 'link "upvote"', image: 'link "Go"',
         explicit: 'button "Explicit"', text: 'button "Visible text"',
         multiple: 'button "First icon Second icon"', long: `button "${'x'.repeat(80)}"`, empty: 'button ""',
+        'commit-open': 'link "fix: bug ("', 'commit-close': 'link ")"',
       };
       for (const [id, line] of Object.entries(expected)) {
         assert.ok(refs[id], `ref 없음: ${id}`);

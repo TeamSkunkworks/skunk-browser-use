@@ -443,7 +443,24 @@ async function testSensitiveDataMasking() {
     removeAttribute: () => {},
     closest: () => null,
   };
-  const namedElements = [emailInput, passwordInput, imageInput, titledButton, agreed];
+  const commitLink = (id, text, x) => ({
+    nodeType: 1,
+    tagName: 'A',
+    id,
+    value: '',
+    textContent: text,
+    title: 'fix: bug (#1)',
+    hasAttribute: () => false,
+    getAttribute: (attr) => (attr === 'href' ? '#1' : attr === 'title' ? 'fix: bug (#1)' : null),
+    getBoundingClientRect: () => ({ x, y: 170, width: 60, height: 16, top: 170, left: x, bottom: 186, right: x + 60 }),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+  });
+  const commitOpen = commitLink('commit-open', 'fix: bug (', 10);
+  const commitClose = commitLink('commit-close', ')', 80);
+  const namedElements = [emailInput, passwordInput, imageInput, titledButton, agreed, commitOpen, commitClose];
   const namedDoc = {
     title: 'Form',
     activeElement: emailInput,
@@ -476,6 +493,12 @@ async function testSensitiveDataMasking() {
   assert.strictEqual(namedById.Close.ariaLabel, 'Close');
   assert.strictEqual(namedById.agree.state, 'disabled,checked');
   assert.strictEqual(namedById.agree.role, 'checkbox');
+  assert.strictEqual(namedById['commit-open'].text, 'fix: bug (');
+  assert.strictEqual(namedById['commit-close'].text, ')');
+  assert.ok(!namedById['commit-open'].ariaLabel, 'a link with text is not named by its title');
+  assert.ok(!namedById['commit-close'].ariaLabel, 'a link with text is not named by its title');
+  assert.ok(formatObservationLine(namedById['commit-open']).includes('link "fix: bug ("'));
+  assert.ok(formatObservationLine(namedById['commit-close']).includes('link ")"'));
 
 
 
