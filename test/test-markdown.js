@@ -139,6 +139,26 @@ function testBlocks() {
   console.log('  ✓ headings, lists, quotes, rules, code blocks and tables render correctly');
 }
 
+function testTableCellBackticks() {
+  console.log('\n[TEST] Table cells keep escaped backticks and multi-backtick code spans intact...');
+  const BT = '`';
+  const BS = '\\';
+  const escapedHeader = `| Code (${BS}${BT}) | Meaning |\n| --- | --- |\n| x | y |`;
+  const headerBlocks = parseMarkdown(escapedHeader);
+  assert.deepStrictEqual(headerBlocks.map((block) => block.type), ['table']);
+  assert.deepStrictEqual(headerBlocks[0].header, [`Code (${BS}${BT})`, 'Meaning']);
+  assert.deepStrictEqual(headerBlocks[0].rows, [['x', 'y']]);
+  assert.ok(html(escapedHeader).includes('Code (`)'), 'An escaped backtick in a header cell renders as a literal backtick');
+
+  const escapedCell = parseMarkdown(`| A | B | C |\n| --- | --- | --- |\n| ${BS}${BT} | 2 | 3 |`);
+  assert.deepStrictEqual(escapedCell[0].rows, [[`${BS}${BT}`, '2', '3']]);
+
+  const multiTick = `| Command | Description |\n| --- | --- |\n| ${BT}${BT}foo | bar${BT}${BT} | Test |`;
+  assert.deepStrictEqual(parseMarkdown(multiTick)[0].rows, [[`${BT}${BT}foo | bar${BT}${BT}`, 'Test']]);
+  assert.ok(html(multiTick).includes('<code>foo | bar</code>'), 'A double-backtick code span keeps its pipe');
+  console.log('  ✓ escaped backticks and multi-backtick code spans do not split or break table rows');
+}
+
 function testUnclosedDelimiters() {
   console.log('\n[TEST] unclosed delimiters do not hide later ones...');
   const attrs = 'target="_blank" rel="noopener noreferrer"';
@@ -191,6 +211,7 @@ testInlineFormatting();
 testLinks();
 testSanitization();
 testBlocks();
+testTableCellBackticks();
 testUnclosedDelimiters();
 testRobustness();
 console.log('\n✅ markdown rendering tests passed');
