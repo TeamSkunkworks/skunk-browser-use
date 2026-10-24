@@ -244,6 +244,7 @@ function abortQueries(ws) {
   }
 }
 export const sessions = new Map();
+const isolatedSessions = new Map();
 export const STANDBY_IDLE_LIMIT_MS = 60000;
 export const standbySessions = new Map();
 const standbyTimers = new Map();
@@ -350,6 +351,7 @@ export function armStandbySession(ws, options) {
 export function claimStandbySession(ws, msg, opts) {
   const standby = standbySessions.get(ws);
   if (!standby) return null;
+  if ((standby.conversationId || '') !== (msg?.conversationId || '')) return null;
 
   clearStandbyTimer(ws);
   standbySessions.delete(ws);
@@ -390,34 +392,55 @@ export function claimStandbySession(ws, msg, opts) {
 
 export const SESSION_IDLE_LIMIT_MS = 300000;
 const idleCloseTimers = new Map();
+const isolatedIdleCloseTimers = new Map();
 
-function clearIdleClose(ws) {
-  const timer = idleCloseTimers.get(ws);
+function sessionSlot(ws, msg) {
+  const active = sessions.get(ws);
+  if (msg?.conversationId) {
+    if (active && !active.conversationId) {
+      clearIdleClose(ws);
+      sessions.delete(ws);
+      isolatedSessions.set(ws, active);
+      armIdleClose(ws, SESSION_IDLE_LIMIT_MS, isolatedSessions);
+    }
+    return sessions;
+  }
+  return active?.conversationId || isolatedSessions.has(ws) ? isolatedSessions : sessions;
+}
+
+function timerStore(slot) {
+  return slot === isolatedSessions ? isolatedIdleCloseTimers : idleCloseTimers;
+}
+
+function clearIdleClose(ws, slot = sessions) {
+  const timers = timerStore(slot);
+  const timer = timers.get(ws);
   if (!timer) return;
   clearTimeout(timer);
-  idleCloseTimers.delete(ws);
+  timers.delete(ws);
 }
 
-export function armIdleClose(ws, limitMs = SESSION_IDLE_LIMIT_MS) {
-  clearIdleClose(ws);
+export function armIdleClose(ws, limitMs = SESSION_IDLE_LIMIT_MS, slot = sessions) {
+  clearIdleClose(ws, slot);
+  const timers = timerStore(slot);
   const timer = setTimeout(() => {
-    idleCloseTimers.delete(ws);
-    enqueueMessage(ws, () => closeSession(ws));
+    timers.delete(ws);
+    enqueueMessage(ws, () => closeSession(ws, slot, Boolean(slot.get(ws)?.conversationId)));
   }, limitMs);
-  idleCloseTimers.set(ws, timer);
+  timers.set(ws, timer);
 }
 
-export function rememberSession(ws, session) {
-  sessions.set(ws, session);
+export function rememberSession(ws, session, slot = sessions) {
+  slot.set(ws, session);
   return session;
 }
 
-export async function closeSession(ws) {
-  clearIdleClose(ws);
-  await closeStandbySession(ws);
-  const session = sessions.get(ws);
+export async function closeSession(ws, slot = sessions, closeStandby = slot === sessions) {
+  clearIdleClose(ws, slot);
+  if (closeStandby) await closeStandbySession(ws);
+  const session = slot.get(ws);
   if (!session) return;
-  sessions.delete(ws);
+  slot.delete(ws);
   try { await session.close(); } catch (err) {
     console.warn('[Bridge] Failed to close session:', err.message);
   }
@@ -428,15 +451,17 @@ export async function closeRunSession(ws, runId) {
   if (standby && standby.runId === runId) {
     await closeStandbySession(ws);
   }
-  const session = sessions.get(ws);
-  if (!session || session.runId !== runId || session.conversationId) return;
-  await closeSession(ws);
+  for (const slot of [sessions, isolatedSessions]) {
+    const session = slot.get(ws);
+    if (session?.runId === runId && !session.conversationId) await closeSession(ws, slot, false);
+  }
 }
 
 export async function closeAllSessions() {
   for (const ws of [...activeQueries.keys()]) abortQueries(ws);
   await closeAllStandbySessions();
   await Promise.all([...sessions.keys()].map((ws) => closeSession(ws)));
+  await Promise.all([...isolatedSessions.keys()].map((ws) => closeSession(ws, isolatedSessions)));
 }
 
 function shutdownBridge() {
@@ -532,10 +557,11 @@ function createSession(msg, opts) {
 }
 
 export async function askSession(ws, msg, signal) {
+  const slot = sessionSlot(ws, msg);
   let revives = 0;
   let sessionMs = 0;
   while (true) {
-    let session = sessions.get(ws);
+    let session = slot.get(ws);
     const sessionStartedAt = Date.now();
     let started = null;
     let fromStandby = false;
@@ -544,17 +570,17 @@ export async function askSession(ws, msg, signal) {
       const standby = revives === 0 ? claimStandbySession(ws, msg) : null;
       if (session) {
         await session.close().catch((err) => console.warn('[Bridge] Failed to close session:', err.message));
-        sessions.delete(ws);
+        slot.delete(ws);
       }
       if (standby) {
         session = standby;
-        rememberSession(ws, session);
+        rememberSession(ws, session, slot);
         started = session;
         fromStandby = true;
       } else {
         session = createSession(msg, { revived: revives > 0 });
         await session.start();
-        rememberSession(ws, session);
+        rememberSession(ws, session, slot);
         started = session;
         sessionMs += Date.now() - sessionStartedAt;
       }
@@ -565,17 +591,17 @@ export async function askSession(ws, msg, signal) {
       const standby = claimStandbySession(ws, msg, { reanchored });
       if (session) {
         await session.close().catch((err) => console.warn('[Bridge] Failed to close session:', err.message));
-        sessions.delete(ws);
+        slot.delete(ws);
       }
       if (standby) {
         session = standby;
-        rememberSession(ws, session);
+        rememberSession(ws, session, slot);
         started = session;
         fromStandby = true;
       } else {
         session = createSession(msg, { reanchored });
         await session.start();
-        rememberSession(ws, session);
+        rememberSession(ws, session, slot);
         started = session;
         sessionMs += Date.now() - sessionStartedAt;
       }
@@ -592,11 +618,11 @@ export async function askSession(ws, msg, signal) {
       sessionMs += startupWaitMs();
       const recoverable = err instanceof AgySessionError && err.code === 'AGY_SESSION_ENDED';
       if (signal?.aborted || !recoverable) {
-        await closeSession(ws);
+        await closeSession(ws, slot, Boolean(msg.conversationId));
         throw err;
       }
       revives += 1;
-      await closeSession(ws);
+      await closeSession(ws, slot, Boolean(msg.conversationId));
       if (revives > 2) throw err;
       console.log(`[Bridge] Reviving agy session (${revives}/2): ${err?.message || 'session error'}`);
     }
@@ -754,6 +780,7 @@ wss.on('connection', (ws, req) => {
       if (msg.type === 'stop') {
         console.log('[Bridge] Received stop signal');
         await closeSession(ws);
+        await closeSession(ws, isolatedSessions);
         return ws.send(JSON.stringify({ type: 'stopped', id: msg.id }));
       }
 
@@ -804,7 +831,8 @@ wss.on('connection', (ws, req) => {
       if (msg.type === 'query_action') {
         const { id, step, model } = msg;
         const abortCtrl = queryAbortCtrl;
-        clearIdleClose(ws);
+        const slot = sessionSlot(ws, msg);
+        clearIdleClose(ws, slot);
 
         try {
           if (abortCtrl?.signal?.aborted) {
@@ -849,14 +877,15 @@ wss.on('connection', (ws, req) => {
               timings,
             }));
           }
-          const keepsConversation = Boolean(msg.conversationId) && sessions.get(ws)?.conversationId === msg.conversationId;
+          const keepsConversation = Boolean(msg.conversationId) && slot.get(ws)?.conversationId === msg.conversationId;
           if (result?.action?.action === 'done' && !keepsConversation) {
-            await closeSession(ws);
+            await closeSession(ws, slot, Boolean(msg.conversationId));
           } else {
-            armIdleClose(ws);
+            armIdleClose(ws, SESSION_IDLE_LIMIT_MS, slot);
             armRunImagesIdle(msg.runId);
-            const activeSession = sessions.get(ws);
-            if (activeSession && activeSession.turns >= REANCHOR_TURN_LIMIT - 1) {
+            const activeSession = slot.get(ws);
+            if ((!standbySessions.get(ws)?.conversationId || msg.conversationId === standbySessions.get(ws)?.conversationId)
+              && activeSession && activeSession.turns >= REANCHOR_TURN_LIMIT - 1) {
               armStandbySession(ws, {
                 model: msg.model,
                 effort: msg.effort,
@@ -902,7 +931,7 @@ wss.on('connection', (ws, req) => {
               aborted,
             }));
           }
-          await closeSession(ws);
+          await closeSession(ws, slot, Boolean(msg.conversationId));
         }
       }
     });
@@ -910,7 +939,10 @@ wss.on('connection', (ws, req) => {
 
   ws.on('close', () => {
     abortQueries(ws);
-    enqueueMessage(ws, () => closeSession(ws));
+    enqueueMessage(ws, async () => {
+      await closeSession(ws);
+      await closeSession(ws, isolatedSessions);
+    });
     forgetClientRunImages(ws);
     clientRuns.delete(ws);
     console.log('[Bridge] Client disconnected');
