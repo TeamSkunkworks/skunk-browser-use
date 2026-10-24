@@ -302,9 +302,9 @@ function accessibleName(el, ariaLabel) {
   if (alt) return alt.slice(0, 80);
   const placeholder = asText(el.getAttribute('placeholder') || '').replace(/\s+/g, ' ').trim();
   if (placeholder) return placeholder.slice(0, 80);
+  if (flatTextOf(el).trim()) return '';
   const title = asText(el.getAttribute('title') || el.title || '').replace(/\s+/g, ' ').trim();
   if (title) return title.slice(0, 80);
-  if (flatTextOf(el).trim()) return '';
   const parts = [];
   function visit(node) {
     if (node.nodeType !== 1 || node.getAttribute('aria-hidden') === 'true' || node.hasAttribute('hidden')) return;
