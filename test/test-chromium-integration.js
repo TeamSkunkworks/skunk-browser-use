@@ -179,6 +179,15 @@ root.querySelector('#nested').attachShadow({ mode: 'open' }).innerHTML = '<p>중
   '/iframe-host': `<html><body><h1>주문 결제</h1>
 <iframe id="f" src="/frame" style="width:420px;height:220px"></iframe>
 </body></html>`,
+  '/srcdoc-host': `<html><body><button>Reply</button>
+<iframe id="f" srcdoc="<p>Frame body text.</p><button id='subscribe' onclick='document.body.dataset.clicked=Number(document.body.dataset.clicked||0)+1'>Subscribe</button>" style="width:420px;height:220px"></iframe>
+</body></html>`,
+  '/srcdoc-same-origin-sandbox-host': `<html><body><button>Reply</button>
+<iframe id="f" sandbox="allow-scripts allow-same-origin" srcdoc="<p>Frame body text.</p><button id='subscribe' onclick='document.body.dataset.clicked=Number(document.body.dataset.clicked||0)+1'>Subscribe</button>" style="width:420px;height:220px"></iframe>
+</body></html>`,
+  '/srcdoc-sandbox-host': `<html><body><button>Reply</button>
+<iframe id="f" sandbox="allow-scripts" srcdoc="<p>Frame body text.</p><button id='subscribe' onclick='document.body.dataset.clicked=1'>Subscribe</button>" style="width:420px;height:220px"></iframe>
+</body></html>`,
   '/frame-long': `<html><body><p>${'긴 프레임 본문입니다. '.repeat(300)}</p><p>끝 표지</p></body></html>`,
   '/iframe-long-host': `<html><body><h1>긴 글 보기</h1>
 <iframe id="f" src="/frame-long" style="width:420px;height:220px"></iframe>
@@ -1682,6 +1691,29 @@ try {
       assert.ok(read.detail.includes('카드 정보를 입력해 주세요'), `read에 iframe 본문이 없음\n${read.detail}`);
     }),
   );
+
+  await run('srcdoc iframe: 같은 출처는 한 번만 관찰하고 sandbox의 불투명 출처는 읽는다', async () => {
+    for (const [path, framePath] of [['/srcdoc-host', false], ['/srcdoc-same-origin-sandbox-host', false], ['/srcdoc-sandbox-host', true]]) {
+      await withController(path, async ({ page, ctl }) => {
+        const snapshot = await ctl.takeSnapshot(TAB_ID);
+        const buttons = snapshot.interactiveElements.filter((el) => el.text === 'Subscribe');
+        assert.equal(buttons.length, 1, `${path}: Subscribe가 중복됨`);
+        assert.equal(Boolean(buttons[0].frameId || buttons[0].sessionId), framePath, `${path}: 잘못된 프레임 경로`);
+        assert.equal(snapshot.visibleText.split('Frame body text.').length - 1, 1, `${path}: 프레임 본문이 중복됨`);
+        assert.equal(new Set(snapshot.interactiveElements.map((el) => el.ref)).size, snapshot.interactiveElements.length, `${path}: ref가 중복됨`);
+        const clicked = await ctl.click(TAB_ID, buttons[0]);
+        assert.equal(clicked.ok, true, JSON.stringify(clicked));
+        assert.equal(await page.frameLocator('#f').locator('body').getAttribute('data-clicked'), '1', `${path}: 버튼 클릭 실패`);
+        if (!framePath) {
+          const tree = await ctl.sendCommand({ tabId: TAB_ID }, 'Page.getFrameTree', {});
+          const frameId = tree.frameTree.childFrames[0].frame.id;
+          const frameClick = await ctl.click(TAB_ID, { ref: buttons[0].ref, frameId });
+          assert.equal(frameClick.ok, true, JSON.stringify(frameClick));
+          assert.equal(await page.frameLocator('#f').locator('body').getAttribute('data-clicked'), '2', `${path}: 프레임 경로 클릭 좌표 오류`);
+        }
+      });
+    }
+  });
 
   await run('iframe 본문: 같은 출처 iframe 안의 요소를 read {ref}와 find로 읽는다', () =>
     withController('/iframe-host', async ({ ctl }) => {

@@ -160,14 +160,16 @@ function frameOffsetSource() {
     function frameOffsetOf(doc) {
       let x = 0;
       let y = 0;
+      let depth = 0;
       let view = doc && doc.defaultView;
-      for (let depth = 0; view && view.frameElement && depth < 16; depth++) {
+      while (view && view.frameElement && depth < 16) {
         const box = view.frameElement.getBoundingClientRect();
         x += box.x;
         y += box.y;
         view = view.frameElement.ownerDocument.defaultView;
+        depth += 1;
       }
-      return { x, y };
+      return { x, y, depth };
     }
   `;
 }
@@ -268,7 +270,7 @@ export function buildResolveAndClickScript(ref) {
       return labels.find((label) => hitOwns(top, label)) || null;
     }
     function aimPoint() {
-      return { x: Math.round(aim.x + frame.x), y: Math.round(aim.y + frame.y) };
+      return { x: Math.round(aim.x + frame.x), y: Math.round(aim.y + frame.y), frameOffsetApplied: frame.depth > 0 };
     }
     const coverable = el.ownerDocument === document || Boolean(el.ownerDocument && el.ownerDocument.elementFromPoint);
     const top = deepFromPoint(el.ownerDocument, aim.x, aim.y);
@@ -563,6 +565,7 @@ export function frameListed(frameUrl, pageUrl, hints) {
 
 export function shouldReadChildFrame(frameUrl, pageUrl, blockedHints) {
   if (!frameUrl || frameUrl === 'about:blank') return false;
+  if (frameUrl === 'about:srcdoc') return frameListed(frameUrl, pageUrl, blockedHints);
   const crossOrigin = ignoreError(() => new URL(frameUrl).origin !== new URL(pageUrl).origin, true);
   if (crossOrigin) return true;
   return frameListed(frameUrl, pageUrl, blockedHints);
@@ -1922,7 +1925,7 @@ export class CdpController {
     if (scoped.local) {
       return { ok: true, x: hit.x, y: hit.y, inputTarget: scoped.target };
     }
-    const offset = frameId ? await this.frameOffset(target, frameId) : { x: 0, y: 0 };
+    const offset = frameId && !hit.frameOffsetApplied ? await this.frameOffset(target, frameId) : { x: 0, y: 0 };
     return { ok: true, x: hit.x + offset.x, y: hit.y + offset.y, inputTarget: target };
   }
 

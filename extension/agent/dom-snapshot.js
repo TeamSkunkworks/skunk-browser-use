@@ -729,6 +729,9 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0 } = {}) {
         const attr = frame && frame.getAttribute && frame.getAttribute('src');
         if (attr) return String(attr);
       } catch (e) {}
+      try {
+        if (frame && frame.hasAttribute && frame.hasAttribute('srcdoc')) return 'about:srcdoc';
+      } catch (e) {}
       return 'cross-origin-frame';
     }
 
