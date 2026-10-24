@@ -1,6 +1,7 @@
 import { createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
+import { REANCHOR_TURN_LIMIT } from '../bridge/agy-session.js';
 
 const navigation = new Set(['switch_tab', 'new_tab', 'close_tab', 'history', 'navigate']);
 const numeric = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
@@ -51,6 +52,7 @@ export async function summarize(lines, { since = -Infinity, cumulativeUsage = fa
     if (!steps.has(event.step)) steps.set(event.step, { step: event.step, preamble: false, retried: false });
     const step = steps.get(event.step);
     if (event.kind === 'stdin.preamble') step.preamble = true;
+    if (event.kind === 'stdin.goal') step.goal = true;
     if (event.kind === 'stdin.retry' || event.kind === 'rejected' || event.attempt > 1) step.retried = true;
     if (event.kind === 'stdin.observation' && step.observation === undefined) step.observation = time;
     if (event.kind === 'reasoning') {
@@ -75,13 +77,13 @@ export async function summarize(lines, { since = -Infinity, cumulativeUsage = fa
   for (const steps of runs.values()) {
     const ordered = [...steps.values()].sort((a, b) => a.step - b.step);
     addTurnUsage(ordered, cumulativeUsage);
-    let turns = carriedTurns;
+    let turns = ordered[0]?.goal ? carriedTurns : null;
     let previous;
     for (const step of ordered) {
       const consecutive = !previous || previous.step === step.step - 1;
       if (!consecutive) turns = null;
       const type = step.preamble ? (step.step === 1 ? 'first' : 'reanchor') : 'reuse';
-      const cause = type !== 'reanchor' ? null : turns >= 5 ? 'turn-limit (inferred)' : consecutive && navigation.has(previous?.action) ? `previous:${previous.action} (inferred)` : 'origin-change/other (unknown)';
+      const cause = type !== 'reanchor' ? null : turns >= REANCHOR_TURN_LIMIT ? 'turn-limit (inferred)' : consecutive && navigation.has(previous?.action) ? `previous:${previous.action} (inferred)` : 'origin-change/other (unknown)';
       const elapsedMs = step.time - step.observation;
       if (step.time >= since) {
         if (step.action && step.action !== 'done' && step.attempt === 1 && !step.retried && numeric(elapsedMs)) {

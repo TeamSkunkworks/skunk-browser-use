@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { summarize, statistics, formatSummary } from '../scripts/summarize-dev-log.js';
+import { REANCHOR_TURN_LIMIT } from '../bridge/agy-session.js';
 
 const event = (step, kind, seconds, extra = {}) => JSON.stringify({ runId: 'run', step, kind, attempt: 1, ts: new Date(Date.UTC(2026, 9, 18, 0, 0, seconds)).toISOString(), text: 'PRIVATE_CONTENT', ...extra });
 const action = (step, seconds, name = 'click', extra = {}) => event(step, 'action', seconds, { data: { action: name, text: 'PRIVATE_CONTENT' }, ...extra });
@@ -44,8 +45,8 @@ test('uses run boundaries, step gaps and since without losing earlier context', 
 
 test('infers turn limit and calculates nearest-rank p90', async () => {
   const lines = [event(1, 'stdin.preamble', 0)];
-  for (let step = 1; step <= 6; step++) {
-    if (step === 6) lines.push(event(step, 'stdin.preamble', 12));
+  for (let step = 1; step <= REANCHOR_TURN_LIMIT + 1; step++) {
+    if (step === REANCHOR_TURN_LIMIT + 1) lines.push(event(step, 'stdin.preamble', step * 2));
     lines.push(event(step, 'stdin.observation', step * 2), action(step, step * 2 + 1));
   }
   assert.equal((await summarize(lines)).causes['turn-limit (inferred)'], 1);
@@ -116,13 +117,16 @@ test('does not difference usage across a retried step or a missing usage record'
 test('continues the session turn count into a run that starts with a goal', async () => {
   const turn = (step, runId, seconds, kinds = ['stdin.observation']) => [...kinds.map((kind) => event(step, kind, seconds, { runId })), action(step, seconds + 1, 'click', { runId })];
   const earlier = (count) => Array.from({ length: count }, (_, index) => turn(index + 1, 'first', index * 2, index === 0 ? ['stdin.preamble', 'stdin.observation'] : undefined)).flat();
-  const reused = [...turn(6, 'second', 20, ['stdin.goal', 'stdin.observation']), ...turn(7, 'second', 22, ['stdin.preamble', 'stdin.observation'])];
+  const reused = [...turn(11, 'second', 30, ['stdin.goal', 'stdin.observation']), ...turn(12, 'second', 32, ['stdin.preamble', 'stdin.observation'])];
 
-  const atLimit = await summarize([...earlier(4), ...reused]);
+  const atLimit = await summarize([...earlier(REANCHOR_TURN_LIMIT - 1), ...reused]);
   assert.equal(atLimit.causes['turn-limit (inferred)'], 1);
   assert.equal(atLimit.causes['origin-change/other (unknown)'], undefined);
 
-  const belowLimit = await summarize([...earlier(2), ...reused]);
+  const belowLimit = await summarize([...earlier(REANCHOR_TURN_LIMIT - 3), ...reused]);
   assert.equal(belowLimit.causes['turn-limit (inferred)'], undefined);
   assert.equal(belowLimit.causes['origin-change/other (unknown)'], 1);
+
+  const unrelated = await summarize([...earlier(REANCHOR_TURN_LIMIT), ...reused.map((line) => line.replace('stdin.goal', 'stdin.observation'))]);
+  assert.equal(unrelated.causes['turn-limit (inferred)'], undefined);
 });
