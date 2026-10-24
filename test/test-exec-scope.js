@@ -5,7 +5,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import WebSocket from 'ws';
 
-import { ACTION_SCHEMA, BRIDGE_AGENT_NAME, actionSchemaFor, buildObservation, buildSessionPreamble, bridgeAgentDefinition, extractAndValidateAction, formatLastActionResult } from '../bridge/agy-client.js';
+import { ACTION_SCHEMA, BRIDGE_AGENT_NAME, actionSchemaFor, batchActionsFor, buildObservation, buildSessionPreamble, bridgeAgentDefinition, extractAndValidateAction, formatLastActionResult } from '../bridge/agy-client.js';
 import { AgySession } from '../bridge/agy-session.js';
 import { runLocalAction } from '../bridge/local-actions.js';
 import { getAllowedExtensionOrigins, armStandbySession, claimStandbySession, forgetRunImages, rememberRunImages, resetSessionFactory, runImagesFor, setSessionFactory, startBridge, wss } from '../bridge/server.js';
@@ -288,6 +288,12 @@ function testBatchOfLocalReads() {
   assert.ok(!batchItemActions('full').includes('write_file'));
   assert.ok(!batchItemActions('full').includes('shell'));
   assert.ok(!ACTION_SCHEMA.properties.actions.items.properties.action.enum.includes('list_dir'));
+  for (const scope of ['browser', 'local-read', 'full']) {
+    assert.deepStrictEqual(batchItemActions(scope), [...batchActionsFor(scope)], scope);
+  }
+  assert.ok(!batchItemActions('browser').includes('navigate'));
+  assert.ok(actionSchemaFor('full').properties.actions.items.properties.command);
+  assert.ok(!ACTION_SCHEMA.properties.actions.items.properties.command);
 
   const readOnly = buildSessionPreamble({ goal: 'G', scope: 'local-read' });
   assert.ok(readOnly.includes('It can also run system_info, list_dir, read_file in order on this PC.'));

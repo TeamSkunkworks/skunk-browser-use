@@ -478,17 +478,17 @@ function batchLocalActionsFor(scope) {
   return localActionsFor(scope).filter((name) => LOCAL_READ_ACTIONS.includes(name));
 }
 
-function batchActionsFor(scope) {
+export function batchActionsFor(scope) {
   return new Set([...BATCH_ACTIONS, ...batchLocalActionsFor(scope)]);
 }
 
 function batchItemPropertiesFor(scope) {
-  const localActions = batchLocalActionsFor(scope);
-  if (localActions.length === 0) return ACTION_PROPERTIES;
-  return {
+  const properties = {
     ...ACTION_PROPERTIES,
-    action: { ...ACTION_PROPERTIES.action, enum: [...ACTION_PROPERTIES.action.enum, ...localActions] },
+    action: { ...ACTION_PROPERTIES.action, enum: [...batchActionsFor(scope)] },
   };
+  if (batchLocalActionsFor(scope).length === 0) return properties;
+  return { ...properties, ...LOCAL_PROPERTIES };
 }
 
 export function actionSchemaFor(scope) {
