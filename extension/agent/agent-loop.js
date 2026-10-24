@@ -320,14 +320,14 @@ export class AgentLoop {
   async createTabNearTab(tabId, url) {
     const target = await ignoreErrorAsync(() => chrome.tabs.get(tabId), null);
     if (!(await this.isPopupWindow(target?.windowId))) {
-      return chrome.tabs.create({ url, active: true, openerTabId: tabId, windowId: target?.windowId });
+      return chrome.tabs.create({ url, active: !this.isScheduled, openerTabId: tabId, windowId: target?.windowId });
     }
     const opener = await ignoreErrorAsync(() => chrome.tabs.get(target.openerTabId), null);
     if (opener && !(await this.isPopupWindow(opener.windowId))) {
-      return chrome.tabs.create({ url, active: true, openerTabId: opener.id, windowId: opener.windowId });
+      return chrome.tabs.create({ url, active: !this.isScheduled, openerTabId: opener.id, windowId: opener.windowId });
     }
     const lastFocused = await ignoreErrorAsync(() => chrome.windows.getLastFocused({ windowTypes: ['normal'] }), null);
-    return chrome.tabs.create({ url, active: true, windowId: lastFocused?.id });
+    return chrome.tabs.create({ url, active: !this.isScheduled, windowId: lastFocused?.id });
   }
 
   async isPopupWindow(windowId) {
@@ -503,6 +503,8 @@ export class AgentLoop {
     this.goal = resume ? continuationGoal(goal) : goal;
     this.pendingAttachments = Array.isArray(attachments) ? attachments : [];
     this.targetTabId = targetTabId;
+    this.scheduledTabId = this.isScheduled ? targetTabId : null;
+    this.openedTabIds.clear();
     this.returnTabIds = [];
     this.bridgeClient = bridgeClient;
     this.model = model;
@@ -1128,7 +1130,7 @@ export class AgentLoop {
     }
     this.moveTargetTab(tab);
     this.openedTabIds.add(tab.id);
-    await ignoreErrorAsync(() => chrome.tabs.update(tab.id, { active: true }));
+    if (!this.isScheduled) await ignoreErrorAsync(() => chrome.tabs.update(tab.id, { active: true }));
     await this.deferDebugger(tab.id);
     await this.ensureAgentTabGroup(tab.id);
     this.history.push({
@@ -1356,8 +1358,11 @@ export class AgentLoop {
       case 'switch_tab': {
         const nextId = Number(action.tabId);
         if (!nextId || typeof chrome === 'undefined' || !chrome.tabs?.update) return { ok: false, reason: 'tab_not_found' };
-        const tab = await chrome.tabs.update(nextId, { active: true });
-        if (chrome.windows?.update && Number.isInteger(tab.windowId)) {
+        if (this.isScheduled && nextId !== this.scheduledTabId && !this.openedTabIds.has(nextId)) {
+          return { ok: false, reason: '예약 실행이 소유하지 않은 탭으로 전환할 수 없습니다.' };
+        }
+        const tab = this.isScheduled ? await chrome.tabs.get(nextId) : await chrome.tabs.update(nextId, { active: true });
+        if (!this.isScheduled && chrome.windows?.update && Number.isInteger(tab.windowId)) {
           await chrome.windows.update(tab.windowId, { focused: true });
         }
         this.moveTargetTab(tab);
