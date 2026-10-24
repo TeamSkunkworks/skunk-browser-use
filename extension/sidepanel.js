@@ -1963,7 +1963,7 @@ function setupTabListeners() {
       targetTabId: currentAgentLoop?.targetTabId,
       activeTabId: boundTabId || currentTab?.id,
     });
-    if (changeInfo.status === 'complete' && watched && tabId === watched) {
+    if ((changeInfo.status === 'complete' || changeInfo.url || changeInfo.title || changeInfo.favIconUrl) && watched && tabId === watched) {
       refreshActiveTab();
     }
   });

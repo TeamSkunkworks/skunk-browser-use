@@ -81,6 +81,7 @@ function installChromeStub({ tab, storage }) {
     };
   };
 
+  window.__agyTab = clone(tab);
   window.__agyPorts = [];
   window.__agyPortObjects = [];
   window.__agyCreatedTabs = [];
@@ -120,9 +121,9 @@ function installChromeStub({ tab, storage }) {
         const created = window.__agyCreatedTabs.find((item) => item.id === id);
         if (created) return clone(created);
         if (id !== tab.id) throw new Error(`No tab with id: ${id}`);
-        return clone(tab);
+        return clone(window.__agyTab);
       },
-      query: async () => [clone(tab)],
+      query: async () => [clone(window.__agyTab)],
       onActivated: event(),
       onUpdated: event(),
     },
@@ -813,6 +814,18 @@ try {
       await pasteImages(page, Array.from({ length: 5 }, () => ({ width: 64, height: 64 })));
       await waitForCount(page, '.attachment-item', 4);
       await waitForText(page, '#attachmentHint', '최대 4장');
+    }),
+  );
+
+  await run('SPA 라우팅: 상태 없이 주소와 제목만 바뀐 탭 갱신 이벤트에도 대상 탭 칩과 툴팁이 새 값으로 바뀐다', () =>
+    openSidepanel({}, async (page) => {
+      await waitForText(page, '#contextHost', '127.0.0.1');
+      await page.evaluate((url) => {
+        window.__agyTab = { ...window.__agyTab, url, title: 'SPA 제목' };
+        window.chrome.tabs.onUpdated.emit(window.__agyTab.id, { url, title: 'SPA 제목' });
+      }, 'http://spa.example.test/route');
+      await waitForText(page, '#contextHost', 'spa.example.test');
+      assert.strictEqual(await page.getAttribute('#tabContextPill', 'title'), '대상 탭 · SPA 제목');
     }),
   );
 } finally {
