@@ -11,6 +11,17 @@ import { pageControlFailureReason, PAGE_UNCONTROLLABLE } from '../extension/agen
 import { PAGE_FINGERPRINT_SCRIPT, pageSignature } from '../extension/agent/page-fingerprint.js';
 
 const TAB_ID = 1;
+
+function dragScrollPage(sourceTop, targetTop, height) {
+  return `<html><body style="margin:0;height:${height}px;position:relative">
+<div id="source" data-agy-ref="1" style="position:absolute;left:20px;top:${sourceTop}px;width:120px;height:60px;background:#eee">source</div>
+<div id="target" data-agy-ref="2" style="position:absolute;left:20px;top:${targetTop}px;width:240px;height:200px;background:#cfc">target</div>
+<script>
+window.__events = [];
+for (const type of ['mousedown', 'mouseup']) document.addEventListener(type, (e) => window.__events.push(type + ':' + (e.target.id || e.target.tagName)));
+</script></body></html>`;
+}
+
 const COMMAND_TIMEOUT_MS = 3000;
 const SETTLE_BUDGET_MS = 1000;
 const SETTLE_RUNS = 3;
@@ -68,6 +79,8 @@ window.__events = [];
 for (const type of ['mousedown', 'mouseup']) document.addEventListener(type, () => window.__events.push(type));
 document.addEventListener('mousemove', (e) => { if (e.buttons) window.__events.push('move'); });
 </script></body></html>`,
+  '/drag-scroll-near': dragScrollPage(900, 1050, 2000),
+  '/drag-scroll-far': dragScrollPage(50, 2400, 3000),
   '/quiet': `<html><body><h1>quiet</h1></body></html>`,
   '/duplicate-controls': `<html><body><main>
 <input aria-label="Search" value="a"><input aria-label="Page" value="1"><select><option value="0">Zero</option></select><input type="checkbox">
@@ -2266,6 +2279,22 @@ try {
       assert.equal(events[0], 'mousedown');
       assert.equal(events.filter((type) => type === 'move').length, 8);
       assert.equal(events.at(-1), 'mouseup');
+    }),
+  );
+
+  await run('drag: toRef 스크롤로 ref가 화면 밖으로 밀리면 누르지 않고 source_scrolled_out_of_view를 반환한다', () =>
+    withController('/drag-scroll-far', async ({ page, ctl }) => {
+      const result = await ctl.drag(TAB_ID, { ref: 1, toRef: 2 });
+      assert.deepEqual(result, { ok: false, reason: 'source_scrolled_out_of_view' });
+      assert.deepEqual(await page.evaluate(() => window.__events), []);
+    }),
+  );
+
+  await run('drag: toRef 스크롤 뒤에도 ref가 보이면 옮겨진 시작점에서 눌러 ref를 드래그한다', () =>
+    withController('/drag-scroll-near', async ({ page, ctl }) => {
+      const result = await ctl.drag(TAB_ID, { ref: 1, toRef: 2 });
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.deepEqual(await page.evaluate(() => window.__events), ['mousedown:source', 'mouseup:target']);
     }),
   );
 
