@@ -449,9 +449,10 @@ export function clearAgyRefs(root, seen, keep) {
   }
 }
 
-export function getSnapshotScript({ stableRefs = false } = {}) {
+export function getSnapshotScript({ stableRefs = false, refBase = 0 } = {}) {
   return `(function () {
   const STABLE_REFS = ${stableRefs ? 'true' : 'false'};
+  const REF_BASE = ${Math.max(0, Math.floor(Number(refBase)) || 0)};
   ${labelHelpersSource()}
   const createInteractionScope = ${createInteractionScope.toString()};
   const composePageText = ${composePageText.toString()};
@@ -860,7 +861,7 @@ export function getSnapshotScript({ stableRefs = false } = {}) {
         });
       }
       const counterKey = Symbol.for('agy.refCounter');
-      let next = Number(window[counterKey]) || 0;
+      let next = Math.max(Number(window[counterKey]) || 0, REF_BASE);
       const claimed = new Set();
       const refs = list.map((candidate) => {
         const raw = candidate.el.getAttribute('data-agy-ref') || '';
