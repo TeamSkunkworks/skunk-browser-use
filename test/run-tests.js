@@ -6996,13 +6996,20 @@ async function testConversationSessionReuse() {
     await client.runLocalAction({ action: 'list_dir', path: os.tmpdir() }, 'local-read');
     assert.strictEqual(standbySessions.has(serverWs), false, 'Preparing a session the conversation can reuse arms no standby');
 
+    client.endConversation('other-conversation');
+    await client.runLocalAction({ action: 'list_dir', path: os.tmpdir() }, 'local-read');
+    assert.strictEqual(session.closed, false, 'Ending another conversation leaves the current session alive');
+    client.endConversation('conv-1');
+    await client.runLocalAction({ action: 'list_dir', path: os.tmpdir() }, 'local-read');
+    assert.strictEqual(session.closed, true, 'Starting a new chat closes the previous conversation without waiting for a query');
+    assert.strictEqual(sessions.has(serverWs), false);
+
     client.prepareSession({ model: 'flash', effort: 'low', scope: 'browser', conversationId: 'conv-2' });
     await client.runLocalAction({ action: 'list_dir', path: os.tmpdir() }, 'local-read');
     assert.strictEqual(standbySessions.has(serverWs), true, 'Preparing a new conversation warms a standby session');
     assert.strictEqual(spawned.length, 3);
 
     await client.queryAction(conversationQuery({ runId: 'run-d', conversationId: 'conv-2', goal: 'third' }));
-    assert.strictEqual(session.closed, true, 'A new conversation closes the previous conversation session');
     assert.strictEqual(spawned.length, 3, 'The new conversation claims the warm standby');
     const conversationTwo = sessions.get(serverWs);
     assert.strictEqual(conversationTwo, spawned[2]);
@@ -7029,6 +7036,15 @@ async function testConversationSessionReuse() {
     client.endRun('run-f');
     await waitUntilTrue(() => withoutConversation.closed);
     assert.strictEqual(sessions.has(serverWs), false, 'A run without a conversation id still closes on end_run');
+
+    client.prepareSession({ model: 'flash', effort: 'low', scope: 'browser', conversationId: 'conv-3' });
+    await client.runLocalAction({ action: 'list_dir', path: os.tmpdir() }, 'local-read');
+    const abandonedStandby = standbySessions.get(serverWs);
+    assert.ok(abandonedStandby);
+    client.endConversation('conv-3');
+    await client.runLocalAction({ action: 'list_dir', path: os.tmpdir() }, 'local-read');
+    assert.strictEqual(abandonedStandby.closed, true, 'Starting a new chat closes its unused standby');
+    assert.strictEqual(standbySessions.has(serverWs), false);
     console.log('✓ Conversation runs reuse the agy session; new conversations, model changes and conversation-less runs start fresh.');
   } finally {
     await closeSession(serverWs);
