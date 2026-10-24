@@ -4256,6 +4256,8 @@ async function testObservationGaps() {
   assert.strictEqual(shouldReadChildFrame('https://example.com/widget', 'https://example.com/app', []), false);
   assert.strictEqual(shouldReadChildFrame('https://other.example/x', 'https://example.com/app', []), true);
   assert.strictEqual(shouldReadChildFrame('https://example.com/widget', 'https://example.com/app', ['/widget']), true);
+  assert.strictEqual(shouldReadChildFrame('about:srcdoc', 'https://example.com/app', []), false);
+  assert.strictEqual(shouldReadChildFrame('about:srcdoc', 'https://example.com/app', ['about:srcdoc']), true);
 
   const shadowEl = {
     getAttribute: (name) => (name === 'data-agy-ref' ? '7' : null),
