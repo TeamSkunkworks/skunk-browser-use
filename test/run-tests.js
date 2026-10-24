@@ -2234,6 +2234,56 @@ async function testOverlappingConnectSettles() {
   }
   console.log('✓ Both connect callers settle when the socket opens or fails.');
 }
+
+async function testBridgeClientReconnectsWhenEndpointChanges() {
+  console.log('\n[TEST] Changing the bridge port or token reconnects instead of keeping the old socket...');
+  const previous = globalThis.WebSocket;
+  const sockets = [];
+  class FakeSocket {
+    static OPEN = 1;
+    static CONNECTING = 0;
+    constructor(url) {
+      this.url = url;
+      this.readyState = FakeSocket.CONNECTING;
+      sockets.push(this);
+    }
+    send() {}
+    close() { this.readyState = 3; }
+  }
+  const open = async (promise, socket) => {
+    socket.readyState = FakeSocket.OPEN;
+    socket.onopen();
+    return promise;
+  };
+  globalThis.WebSocket = FakeSocket;
+  try {
+    const client = new BridgeClient({ port: 8765, token: 'old' });
+    assert.strictEqual(await open(client.connect(), sockets[0]), true);
+    assert.strictEqual(await client.connect(), true);
+    assert.strictEqual(sockets.length, 1, 'The same endpoint reuses the open socket');
+
+    client.setPort(8766);
+    assert.strictEqual(await open(client.connect(), sockets[1]), true);
+    assert.strictEqual(sockets[0].readyState, 3, 'The socket to the old port is closed');
+    assert.strictEqual(sockets[1].url, 'ws://127.0.0.1:8766/');
+
+    client.setToken('new');
+    assert.strictEqual(await open(client.connect(), sockets[2]), true);
+    assert.strictEqual(sockets[1].readyState, 3, 'The socket with the old token is closed');
+    assert.strictEqual(sockets[2].url, 'ws://127.0.0.1:8766/');
+
+    client.setPort(8767);
+    const inFlight = client.connect();
+    client.setPort(8768);
+    const next = client.connect();
+    await assert.rejects(inFlight, /재설정/);
+    assert.strictEqual(sockets.at(-1).url, 'ws://127.0.0.1:8768/');
+    assert.strictEqual(await open(next, sockets.at(-1)), true);
+  } finally {
+    globalThis.WebSocket = previous;
+  }
+  console.log('✓ A new port or token replaces the open socket with one to the new endpoint.');
+}
 function testBuildSessionPreambleUnit() {
   console.log('\n[TEST] buildSessionPreamble formats goal and thread context...');
   const basicPreamble = buildSessionPreamble({ goal: 'Search for shoes' });
@@ -12971,6 +13021,7 @@ async function runAll() {
   testFormatSearchDetail();
   await testReplyDoesNotHang();
   await testOverlappingConnectSettles();
+  await testBridgeClientReconnectsWhenEndpointChanges();
   await testIdlessBridgeErrorRejectsQuery();
   testGifObjectUrls();
   testBuildSessionPreambleUnit();
