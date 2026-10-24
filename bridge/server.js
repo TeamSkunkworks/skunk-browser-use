@@ -804,8 +804,10 @@ wss.on('connection', (ws, req) => {
 
       if (msg.type === 'local_action') {
         const abortCtrl = queryAbortCtrl;
+        const slot = sessionSlot(ws, msg);
         const scope = normalizeExecScope(msg.scope);
         const name = String(msg.action?.action || '');
+        clearIdleClose(ws, slot);
         try {
           if (abortCtrl?.signal?.aborted) {
             throw new Error('Operation aborted by user');
@@ -827,6 +829,7 @@ wss.on('connection', (ws, req) => {
           }
         } finally {
           untrackQuery(ws, abortCtrl);
+          if (slot.has(ws)) armIdleClose(ws, SESSION_IDLE_LIMIT_MS, slot);
         }
         return;
       }
