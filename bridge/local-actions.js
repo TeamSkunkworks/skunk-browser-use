@@ -205,6 +205,7 @@ function formatShellResult({ code, stdout, stderr, stdoutLength, stderrLength, t
 }
 
 async function runShell(action, signal) {
+  if (signal?.aborted) throw new Error('Operation aborted by user');
   const command = String(action.command ?? '').trim();
   const cwd = action.cwd ? requireAbsolute(action.cwd, 'cwd') : undefined;
   const timeoutMs = clampInt(action.timeoutMs, SHELL_TIMEOUT_MIN_MS, SHELL_TIMEOUT_MAX_MS, SHELL_TIMEOUT_DEFAULT_MS);
