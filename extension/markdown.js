@@ -65,16 +65,23 @@ function splitRow(line) {
   if (s.endsWith('|') && !s.endsWith('\\|')) s = s.slice(0, -1);
   const cells = [];
   let cell = '';
-  let inCode = 0;
+  let codeRun = 0;
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
     if (c === '\\' && s[i + 1] === '|') {
       cell += '|';
       i++;
+    } else if (c === '\\' && s[i + 1] === '`' && !codeRun) {
+      cell += '\\`';
+      i++;
     } else if (c === '`') {
-      inCode = inCode ? 0 : 1;
-      cell += c;
-    } else if (c === '|' && !inCode) {
+      let run = 1;
+      while (s[i + run] === '`') run++;
+      if (!codeRun) codeRun = run;
+      else if (run === codeRun) codeRun = 0;
+      cell += '`'.repeat(run);
+      i += run - 1;
+    } else if (c === '|' && !codeRun) {
       cells.push(cell.trim());
       cell = '';
     } else {
