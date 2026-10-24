@@ -91,17 +91,31 @@ async function isSecretFile(file) {
   }
 }
 
+async function isDirectoryEntry(dir, entry) {
+  if (entry.isDirectory()) return true;
+  if (!entry.isSymbolicLink()) return false;
+  try {
+    return (await fs.promises.stat(path.join(dir, entry.name))).isDirectory();
+  } catch (_) {
+    return false;
+  }
+}
+
 async function listDir(action) {
   const dir = requireAbsolute(action.path);
   const realDir = await fs.promises.realpath(dir);
   const entries = (await fs.promises.readdir(dir, { withFileTypes: true }))
-    .filter((entry) => !samePath(path.join(realDir, entry.name), SECRET_TOKEN_FILE))
-    .sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name));
-  const shown = entries
+    .filter((entry) => !samePath(path.join(realDir, entry.name), SECRET_TOKEN_FILE));
+  const listed = await Promise.all(entries.map(async (entry) => ({
+    name: entry.name,
+    isDirectory: await isDirectoryEntry(dir, entry),
+  })));
+  listed.sort((a, b) => Number(b.isDirectory) - Number(a.isDirectory) || a.name.localeCompare(b.name));
+  const shown = listed
     .slice(0, LIST_ENTRY_LIMIT)
-    .map((entry) => `${entry.name}${entry.isDirectory() ? '/' : ''}`);
-  const more = entries.length > LIST_ENTRY_LIMIT ? [`... ${entries.length - LIST_ENTRY_LIMIT} more`] : [];
-  return [`${entries.length} entries in ${dir}`, ...shown, ...more].join('\n');
+    .map((entry) => `${entry.name}${entry.isDirectory ? '/' : ''}`);
+  const more = listed.length > LIST_ENTRY_LIMIT ? [`... ${listed.length - LIST_ENTRY_LIMIT} more`] : [];
+  return [`${listed.length} entries in ${dir}`, ...shown, ...more].join('\n');
 }
 
 function bomEncoding(bytes) {
