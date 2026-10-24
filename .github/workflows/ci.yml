@@ -29,12 +29,11 @@ concurrency:
 
 jobs:
   test:
-    runs-on: ${{ matrix.os }}
+    runs-on: [self-hosted, free-tier-amd-2]
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
         node-version: [24]
 
     steps:
@@ -54,12 +53,10 @@ jobs:
         run: npm test
 
       - name: Get Playwright version
-        if: matrix.os == 'ubuntu-latest'
         id: playwright
         run: node -p "'version=' + require('playwright/package.json').version" >> "$GITHUB_OUTPUT"
 
       - name: Restore Playwright Chromium cache
-        if: matrix.os == 'ubuntu-latest'
         id: playwright-cache
         uses: actions/cache@v6
         with:
@@ -67,13 +64,11 @@ jobs:
           key: playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.version }}
 
       - name: Install Playwright system dependencies
-        if: matrix.os == 'ubuntu-latest'
-        run: npx playwright install-deps chromium
+        run: sudo npx playwright install-deps chromium
 
       - name: Install Playwright Chromium
-        if: matrix.os == 'ubuntu-latest' && steps.playwright-cache.outputs.cache-hit != 'true'
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
         run: npx playwright install chromium
 
       - name: Run Chromium integration tests
-        if: matrix.os == 'ubuntu-latest'
         run: npm run test:chromium
