@@ -77,22 +77,28 @@ function observeControlNote(reason) {
 export function nextRepeatState(state, signature) {
   const previousSignature = state?.previousSignature || '';
   const lastActionType = state?.lastActionType || '';
+  const lastActionRef = state?.lastActionRef || '';
   const lastActionYielded = Boolean(state?.lastActionYielded);
+  const actionKey = `${lastActionType} ${lastActionRef}`;
+  let streakAction = state?.streakAction || '';
   let unchangedStreak = state?.unchangedStreak || 0;
   let repeatNote = '';
   if (previousSignature && signature === previousSignature && lastActionType && !STALL_EXEMPT.has(lastActionType) && !lastActionYielded) {
-    unchangedStreak += 1;
+    unchangedStreak = streakAction === actionKey ? unchangedStreak + 1 : 1;
+    streakAction = actionKey;
     if (unchangedStreak >= 2) {
-      const ref = state?.lastActionRef ? ` ref ${state.lastActionRef}` : '';
+      const ref = lastActionRef ? ` ref ${lastActionRef}` : '';
       repeatNote = `The last action (${lastActionType}${ref}) did not change the page. It was repeated ${unchangedStreak} times. Choose a different action such as scroll, find, click_at, another ref, or done.`;
     }
   } else if (!previousSignature || signature !== previousSignature) {
     unchangedStreak = 0;
+    streakAction = '';
   }
   return {
     previousSignature: signature,
     lastActionType,
-    lastActionRef: state?.lastActionRef || '',
+    lastActionRef,
+    streakAction,
     unchangedStreak,
     repeatNote,
   };
@@ -700,6 +706,7 @@ export class AgentLoop {
           lastActionType: this.repeatState?.lastActionType || '',
           lastActionRef: this.repeatState?.lastActionRef || '',
           lastActionYielded: lastActionYielded,
+          streakAction: repeat.streakAction,
           unchangedStreak: repeat.unchangedStreak,
         };
         if (snapshot.blockingDialog) {
