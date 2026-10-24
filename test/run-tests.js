@@ -7016,8 +7016,19 @@ async function testConversationSessionReuse() {
     assert.strictEqual(conversationTwo.closed, true, 'A changed model starts a fresh session');
     assert.strictEqual(spawned.length, 4);
 
+    const previousSite = sessions.get(serverWs);
+    client.endRun('run-e');
+    client.prepareSession({ model: 'pro', effort: 'low', scope: 'browser', conversationId: 'conv-2', url: 'https://shop.example.org/item' });
+    await client.runLocalAction({ action: 'list_dir', path: os.tmpdir() }, 'local-read');
+    const nextSiteStandby = standbySessions.get(serverWs);
+    assert.ok(nextSiteStandby, 'Preparing a different origin warms a standby session');
+    await client.queryAction(conversationQuery({ runId: 'run-h', conversationId: 'conv-2', model: 'pro', url: 'https://shop.example.org/item' }));
+    assert.strictEqual(sessions.get(serverWs), nextSiteStandby, 'The next site claims the warm standby');
+    assert.strictEqual(previousSite.closed, true, 'The previous site session closes after the standby is claimed');
+    assert.strictEqual(spawned.length, 5);
+
     await client.queryAction({ runId: 'run-f', goal: 'fifth', url: 'https://example.com/f', scope: 'browser' });
-    assert.strictEqual(spawned.length, 5, 'A run without a conversation id gets its own session');
+    assert.strictEqual(spawned.length, 6, 'A run without a conversation id gets its own session');
     const withoutConversation = sessions.get(serverWs);
     client.endRun('run-f');
     await waitUntilTrue(() => withoutConversation.closed);

@@ -79,6 +79,7 @@ test('panel throttles preparation while typing and retries after idle expiry', (
   const calls = [];
   const context = vm.createContext({
     runActive: false,
+    currentTab: { url: 'https://news.example.com/a' },
     performance: { now: () => now },
     bridgeClient: { isConnected: true, prepareSession: (options) => calls.push(options) },
     selectedModel: () => 'flash', selectedEffort: () => 'low', execScope: 'browser',
@@ -89,22 +90,27 @@ test('panel throttles preparation while typing and retries after idle expiry', (
   now = 19999;
   input();
   assert.equal(calls.length, 1);
-  now = 20000;
+  assert.equal(calls[0].url, 'https://news.example.com/a');
+  context.currentTab = { url: 'https://shop.example.org/item' };
   input();
   assert.equal(calls.length, 2);
-  now = 90000;
+  assert.equal(calls[1].url, 'https://shop.example.org/item');
+  now = 39999;
   input();
   assert.equal(calls.length, 3);
+  now = 90000;
+  input();
+  assert.equal(calls.length, 4);
   context.runActive = true;
   now += 20000;
   input();
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 4);
   context.runActive = false;
   context.bridgeClient.isConnected = false;
   input();
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 4);
   context.bridgeClient.isConnected = true;
   vm.runInContext('preparedStandby = false', context);
   input();
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 5);
 });
