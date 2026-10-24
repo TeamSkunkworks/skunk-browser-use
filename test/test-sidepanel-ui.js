@@ -5,6 +5,7 @@ import net from 'net';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { chromium } from 'playwright';
+import { USER_IMAGE_MAX_BYTES } from '../extension/user-images.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const EXTENSION_DIR = path.resolve(__dirname, '..', 'extension');
@@ -324,13 +325,29 @@ async function submitGoal(page, goal) {
 async function pasteImages(page, sizes) {
   await page.evaluate(async (list) => {
     const transfer = new DataTransfer();
-    for (const [index, { width, height }] of list.entries()) {
+    for (const [index, { width, height, type = 'image/png', quality, detailed = false }] of list.entries()) {
       const canvas = document.createElement('canvas');
       canvas.width = width;
       canvas.height = height;
-      canvas.getContext('2d').fillRect(0, 0, width, height);
-      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
-      transfer.items.add(new File([blob], `shot-${index + 1}.png`, { type: 'image/png' }));
+      const ctx = canvas.getContext('2d');
+      ctx.fillRect(0, 0, width, height);
+      if (detailed) {
+        const pixels = ctx.createImageData(width, height);
+        let seed = 1;
+        for (let y = 0; y < height; y += 1) {
+          for (let x = 0; x < width; x += 1) {
+            seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+            const i = (y * width + x) * 4;
+            pixels.data[i] = (x * 255) / width;
+            pixels.data[i + 1] = (y * 255) / height;
+            pixels.data[i + 2] = seed & 255;
+            pixels.data[i + 3] = 255;
+          }
+        }
+        ctx.putImageData(pixels, 0, 0);
+      }
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, type, quality));
+      transfer.items.add(new File([blob], `shot-${index + 1}.${type.split('/')[1]}`, { type: blob.type }));
     }
     document.getElementById('promptInput').dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
   }, sizes);
@@ -749,6 +766,29 @@ try {
       const png = Buffer.from(query.attachments[0].data, 'base64');
       assert.strictEqual(png.readUInt32BE(16), 2048, '가로는 상한 2048px');
       assert.strictEqual(png.readUInt32BE(20), 709, '세로는 비율대로 줄어든다');
+    });
+  });
+
+  await run('이미지 전송: 긴 변이 2048px을 넘지만 파일이 작은 사진은 원본 대신 긴 변 2048px로 줄여 싣는다', () => {
+    const received = [];
+    return openSidepanel({ bridge: recordAnswer(received, '사진을 확인했습니다.'), storage: { execScope: 'local-read' } }, async (page) => {
+      await waitForReady(page);
+      await pasteImages(page, [{ width: 2400, height: 1200, type: 'image/jpeg', quality: 0.1, detailed: true }]);
+      await waitForCount(page, '.attachment-item', 1);
+      await page.fill('#promptInput', '이 사진 설명해줘');
+      await page.press('#promptInput', 'Enter');
+      await waitForText(page, '.turn-answer', '사진을 확인했습니다.');
+
+      const query = received.find((msg) => msg.type === 'query_action');
+      assert.strictEqual(query.attachments.length, 1);
+      assert.strictEqual(query.attachments[0].mimeType, 'image/jpeg');
+      const sent = await page.evaluate(async (image) => {
+        const bytes = Uint8Array.from(atob(image.data), (ch) => ch.charCodeAt(0));
+        const bitmap = await createImageBitmap(new Blob([bytes], { type: image.mimeType }));
+        return { width: bitmap.width, height: bitmap.height, size: bytes.length };
+      }, query.attachments[0]);
+      assert.deepStrictEqual({ width: sent.width, height: sent.height }, { width: 2048, height: 1024 }, '긴 변은 정확히 2048px이어야 한다');
+      assert.ok(sent.size <= USER_IMAGE_MAX_BYTES, '전송 이미지는 장당 상한 이하여야 한다');
     });
   });
 
