@@ -243,6 +243,23 @@ async function testLocalActionExecutor() {
   console.log('✓ system_info, list_dir, read_file, write_file, and shell behave as specified.');
 }
 
+async function testListDirMarksDirectoryLinks() {
+  console.log('\n[TEST] list_dir shows directory junctions and symlinks as folders...');
+  const dir = tempDir();
+  try {
+    const target = path.join(dir, 'target');
+    fs.mkdirSync(target);
+    fs.writeFileSync(path.join(dir, 'file.txt'), 'x');
+    fs.symlinkSync(target, path.join(dir, 'junc'), 'junction');
+    const listing = await runLocalAction({ action: 'list_dir', path: dir }, { scope: 'local-read' });
+    assert.deepStrictEqual(listing.split('\n').slice(1), ['junc/', 'target/', 'file.txt']);
+    assert.strictEqual(await runLocalAction({ action: 'read_file', path: path.join(dir, 'junc') }, { scope: 'local-read' }), 'error: path is not a file');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  console.log('✓ Directory junctions and symlinks are listed with a trailing slash in the folder group.');
+}
+
 async function testWriteFileSkipsDriveRootParent() {
   console.log('\n[TEST] write_file creates parent folders except when the file sits in a drive root...');
   const { mkdir, writeFile } = fs.promises;
@@ -648,6 +665,7 @@ async function runAll() {
   await testBridgeRefusesImagesInBrowserScope();
   await testStandbyKeepsImageViewerRule();
   await testLocalActionExecutor();
+  await testListDirMarksDirectoryLinks();
   await testWriteFileSkipsDriveRootParent();
   await testAgentLoopRoutesLocalActions();
   testBatchOfLocalReads();
