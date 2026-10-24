@@ -405,6 +405,21 @@ async function testStaticTextWithTabindexIsNotListed(client) {
   console.log('✓ Headings and paragraphs with tabindex=0 do not take observation slots from real controls.');
 }
 
+const FIGURE_IMAGE_LINK = `<figure>
+  <a id="photo" href="/bay"><img alt="" width="160" height="90"></a>
+  <figcaption>Sunset over bay</figcaption>
+</figure>`;
+
+async function testFigureCaptionNamesImageLinkOnRealChrome(client) {
+  console.log('\n[TEST] A link around an image without alt text takes its figure caption as the name...');
+  const { evaluate, controller } = await openPage(client, FIGURE_IMAGE_LINK, "Boolean(document.getElementById('photo'))");
+  const snapshot = await controller.takeSnapshot(1, { vision: false });
+  const observed = formatObservationLines(snapshot.interactiveElements);
+  const photoRef = await evaluate("document.getElementById('photo').getAttribute('data-agy-ref')");
+  assert.ok(observed.split('\n').some((row) => row === `[${photoRef}] link "Sunset over bay"`), `The image link has no caption name:\n${observed}`);
+  console.log('✓ An image link inside a figure is named by its figcaption when the image has no alt text.');
+}
+
 async function runAll() {
   const chrome = await startChrome();
   const client = connect(chrome.url);
@@ -416,6 +431,7 @@ async function runAll() {
     await testSignupFormListsLabeledControlsOnceOnRealChrome(client);
     await testNonControlsKeepTheirTextOnRealChrome(client);
     await testStaticTextWithTabindexIsNotListed(client);
+    await testFigureCaptionNamesImageLinkOnRealChrome(client);
   } finally {
     client.close();
     const exited = new Promise((resolve) => chrome.proc.once('exit', resolve));

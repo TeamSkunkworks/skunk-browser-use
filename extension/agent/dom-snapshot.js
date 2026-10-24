@@ -321,6 +321,11 @@ function accessibleName(el, ariaLabel) {
   for (const child of el.children || []) visit(child);
   const named = parts.join(' ').replace(/\s+/g, ' ').trim();
   if (named) return named.slice(0, 80);
+  if (el.tagName === 'A') {
+    const figure = typeof el.closest === 'function' ? el.closest('figure') : null;
+    const caption = nodeLabel(figure?.querySelector('figcaption'));
+    if (caption) return caption.slice(0, 80);
+  }
   const root = typeof el.getRootNode === 'function' ? el.getRootNode() : null;
   const host = root && root.host ? root.host : null;
   const hostName = host ? asText(host.getAttribute('aria-label') || host.getAttribute('label') || host.getAttribute('title') || '') : '';
