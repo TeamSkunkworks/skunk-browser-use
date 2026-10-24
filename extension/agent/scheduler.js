@@ -75,7 +75,7 @@ function getMostRecentOccurrence(sched, now) {
   }
 
   if (sched.type === 'monthly') {
-    const targetDate = typeof sched.dayOfMonth === 'number' ? sched.dayOfMonth : 1;
+    const targetDate = Number.isInteger(sched.dayOfMonth) ? sched.dayOfMonth : 1;
     const dayThisMonth = getEffectiveDay(now.getFullYear(), now.getMonth(), targetDate);
     const candidateThisMonth = new Date(now.getFullYear(), now.getMonth(), dayThisMonth, targetHours, targetMinutes, 0, 0);
     if (candidateThisMonth.getTime() <= now.getTime()) {
@@ -206,7 +206,7 @@ export class SchedulerManager {
       const occurrence = getMostRecentOccurrence(sched, now);
       if (!occurrence) continue;
       const occurrenceKey = getOccurrenceKey(sched.type, occurrence, sched.dayOfWeek);
-      if (sched.lastRunKey && sched.lastRunKey >= occurrenceKey) {
+      if (sched.lastRunKey && sched.lastRunKey !== 'NaN-NaN' && sched.lastRunKey >= occurrenceKey) {
         continue;
       }
 

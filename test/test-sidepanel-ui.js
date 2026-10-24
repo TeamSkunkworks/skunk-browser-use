@@ -689,6 +689,27 @@ try {
     }),
   );
 
+  await run('단축키: 매월 일자가 비었거나 범위를 벗어나면 저장하지 않는다', () =>
+    openSidepanel({}, async (page) => {
+      await page.click('#btnOpenSettings');
+      await page.fill('#schedCmd', 'monthly');
+      await page.fill('#schedPrompt', '월간 보고서');
+      await page.locator('#schedType input[value="monthly"]').check({ force: true });
+
+      for (const value of ['', '0', '32', '1.5']) {
+        await page.fill('#schedDayOfMonth', value);
+        await page.click('#btnCreateShortcut');
+        await waitForText(page, '#schedFormError', '매월 일자는 1부터 31까지의 정수를 입력해 주세요.');
+        assert.strictEqual(await page.locator('.shortcut').count(), 0);
+      }
+
+      await page.fill('#schedDayOfMonth', '31');
+      await page.click('#btnCreateShortcut');
+      await waitForText(page, '.shortcut-cmd', '/monthly');
+      await waitForText(page, '#savedShortcutsList', '매월 31일');
+    }),
+  );
+
   await run('이미지 붙여넣기: 클립보드 이미지는 썸네일로 보이고 제거할 수 있으며, 글 없이는 보내지 않고 첨부를 남긴다', () =>
     openSidepanel({ bridge: answerWith('확인했습니다.') }, async (page) => {
       await waitForReady(page);
