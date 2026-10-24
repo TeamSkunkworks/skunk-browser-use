@@ -236,6 +236,31 @@ async function testLocalActionExecutor() {
   console.log('✓ system_info, list_dir, read_file, write_file, and shell behave as specified.');
 }
 
+async function testWriteFileSkipsDriveRootParent() {
+  console.log('\n[TEST] write_file creates parent folders except when the file sits in a drive root...');
+  const { mkdir, writeFile } = fs.promises;
+  const mkdirCalls = [];
+  const writeCalls = [];
+  fs.promises.mkdir = async (dir) => { mkdirCalls.push(dir); };
+  fs.promises.writeFile = async (file) => { writeCalls.push(file); };
+  try {
+    const root = path.parse(process.cwd()).root;
+    const rootFile = path.join(root, 'issue-535.txt');
+    assert.strictEqual(await runLocalAction({ action: 'write_file', path: rootFile, content: 'hello' }, { scope: 'full' }), `wrote 5 bytes to ${rootFile}`);
+    assert.deepStrictEqual(mkdirCalls, []);
+    assert.deepStrictEqual(writeCalls, [rootFile]);
+
+    const nested = path.join(root, 'issue-535', 'a.txt');
+    assert.strictEqual(await runLocalAction({ action: 'write_file', path: nested, content: 'hi' }, { scope: 'full' }), `wrote 2 bytes to ${nested}`);
+    assert.deepStrictEqual(mkdirCalls, [path.dirname(nested)]);
+    assert.deepStrictEqual(writeCalls, [rootFile, nested]);
+  } finally {
+    fs.promises.mkdir = mkdir;
+    fs.promises.writeFile = writeFile;
+  }
+  console.log('✓ write_file skips mkdir for a drive-root file and still creates nested parent folders.');
+}
+
 async function testAgentLoopRoutesLocalActions() {
   console.log('\n[TEST] the agent loop sends local actions to the bridge with its scope...');
   const loop = new AgentLoop({ cdpController: {} });
@@ -578,6 +603,7 @@ async function runAll() {
   await testBridgeRefusesImagesInBrowserScope();
   await testStandbyKeepsImageViewerRule();
   await testLocalActionExecutor();
+  await testWriteFileSkipsDriveRootParent();
   await testAgentLoopRoutesLocalActions();
   testBatchOfLocalReads();
   testBatchedLocalResultsAreLabeled();

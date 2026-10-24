@@ -158,7 +158,8 @@ async function writeFile(action) {
   const content = String(action.content ?? '');
   const size = Buffer.byteLength(content, 'utf8');
   if (size > WRITE_BYTES_LIMIT) throw new Error(`content is ${size} bytes, the limit is ${WRITE_BYTES_LIMIT}`);
-  await fs.promises.mkdir(path.dirname(file), { recursive: true });
+  const dir = path.dirname(file);
+  if (dir !== path.parse(file).root) await fs.promises.mkdir(dir, { recursive: true });
   await fs.promises.writeFile(file, content, 'utf8');
   return `wrote ${size} bytes to ${file}`;
 }
