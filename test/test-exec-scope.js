@@ -230,6 +230,13 @@ async function testLocalActionExecutor() {
     setTimeout(() => controller.abort(), 300);
     const aborted = await runLocalAction({ action: 'shell', command: nodeCommand('setTimeout(() => {}, 60000)') }, { scope: 'full', signal: controller.signal });
     assert.strictEqual(aborted, 'error: Operation aborted by user');
+
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const skippedFile = path.join(dir, 'pre-aborted.txt');
+    const skipped = await runLocalAction({ action: 'shell', command: nodeCommand(`require('fs').writeFileSync('${skippedFile.split(path.sep).join('/')}', 'ran')`) }, { scope: 'full', signal: preAborted.signal });
+    assert.strictEqual(skipped, 'error: Operation aborted by user');
+    assert.ok(!fs.existsSync(skippedFile), 'a shell command with an already aborted signal never starts');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -443,6 +450,44 @@ async function testBridgeLocalActionProtocol() {
   console.log('✓ denied local actions are refused by the bridge and allowed ones run.');
 }
 
+async function testStoppedQueuedLocalActionNeverStarts() {
+  console.log('\n[TEST] a local action queued behind a stop is rejected before its shell starts...');
+  ensureMockAgy();
+  const dir = tempDir();
+  const queuedFile = path.join(dir, 'queued.txt');
+  const bridge = await startBridge(0);
+  const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/`, wsAuth(bridge.token));
+  await new Promise((resolve) => ws.on('open', resolve));
+  const nextLocalResult = (id) => new Promise((resolve) => {
+    const onMessage = (data) => {
+      const msg = JSON.parse(data.toString());
+      if (msg.type === 'local_result' && msg.id === id) {
+        ws.off('message', onMessage);
+        resolve(msg);
+      }
+    };
+    ws.on('message', onMessage);
+  });
+  try {
+    const runId = 'stop-run';
+    const queuedResult = nextLocalResult('queued');
+    ws.send(JSON.stringify({ type: 'query_action', id: 'q-stop', runId, scope: 'full', step: 1, url: 'https://example.com', goal: 'g', interactiveElements: [] }));
+    ws.send(JSON.stringify({ type: 'local_action', id: 'blocking', runId, scope: 'full', action: { action: 'shell', command: nodeCommand('setTimeout(() => {}, 1500)') } }));
+    ws.send(JSON.stringify({ type: 'local_action', id: 'queued', runId, scope: 'full', action: { action: 'shell', command: nodeCommand(`require('fs').writeFileSync('${queuedFile.split(path.sep).join('/')}', 'ran')`) } }));
+    ws.send(JSON.stringify({ type: 'stop', id: 'stop-1' }));
+    const queued = await queuedResult;
+    assert.strictEqual(queued.success, false);
+    assert.strictEqual(queued.error, 'Operation aborted by user');
+    assert.ok(!fs.existsSync(queuedFile), 'the stopped shell command never ran');
+  } finally {
+    ws.close();
+    bridge.server.close();
+    for (const client of wss.clients) client.terminate();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  console.log('✓ a stopped local action queued behind other work is rejected without running.');
+}
+
 async function testBridgeRejectsForeignOrigin() {
   console.log('\n[TEST] the bridge upgrade refuses browser origins other than the extension...');
   const bridge = await startBridge(0);
@@ -609,6 +654,7 @@ async function runAll() {
   testBatchedLocalResultsAreLabeled();
   await testAgentLoopRunsLocalReadBatch();
   await testBridgeLocalActionProtocol();
+  await testStoppedQueuedLocalActionNeverStarts();
   await testBridgeRejectsForeignOrigin();
   await testSecretTokenFileIsProtected();
   console.log('\n✅ execution scope tests passed');

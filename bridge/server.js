@@ -807,6 +807,9 @@ wss.on('connection', (ws, req) => {
         const scope = normalizeExecScope(msg.scope);
         const name = String(msg.action?.action || '');
         try {
+          if (abortCtrl?.signal?.aborted) {
+            throw new Error('Operation aborted by user');
+          }
           const runScope = clientRunScope(ws, msg.runId);
           if (!runScope) throw new Error('No run in progress for this local action');
           if (isWiderScope(scope, runScope)) {
