@@ -387,6 +387,24 @@ async function testNonControlsKeepTheirTextOnRealChrome(client) {
   console.log('✓ Buttons, links and sections keep their visible text in the observation and in read { ref }.');
 }
 
+const STATIC_TEXT_WITH_TABINDEX = `<dialog open>
+  <h1 tabindex="0">Cookies</h1>
+  <p tabindex="0">We use cookies to improve things.</p>
+  <button id="accept">Accept</button>
+</dialog>`;
+
+async function testStaticTextWithTabindexIsNotListed(client) {
+  console.log('\n[TEST] Headings and paragraphs with tabindex=0 are not listed as controls...');
+  const { evaluate, controller } = await openPage(client, STATIC_TEXT_WITH_TABINDEX, "Boolean(document.getElementById('accept'))");
+  const snapshot = await controller.takeSnapshot(1, { vision: false });
+  const observed = formatObservationLines(snapshot.interactiveElements);
+  assert.ok(!observed.includes('Cookies'), `The heading was listed as a control:\n${observed}`);
+  assert.ok(!observed.includes('We use cookies'), `The paragraph was listed as a control:\n${observed}`);
+  const acceptRef = await evaluate("document.getElementById('accept').getAttribute('data-agy-ref')");
+  assert.ok(observed.split('\n').some((row) => row.startsWith(`[${acceptRef}] button "Accept"`)), `The button is missing:\n${observed}`);
+  console.log('✓ Headings and paragraphs with tabindex=0 do not take observation slots from real controls.');
+}
+
 async function runAll() {
   const chrome = await startChrome();
   const client = connect(chrome.url);
@@ -397,6 +415,7 @@ async function runAll() {
     await testPortalObservationGroupsRegionsOnRealChrome(client);
     await testSignupFormListsLabeledControlsOnceOnRealChrome(client);
     await testNonControlsKeepTheirTextOnRealChrome(client);
+    await testStaticTextWithTabindexIsNotListed(client);
   } finally {
     client.close();
     const exited = new Promise((resolve) => chrome.proc.once('exit', resolve));
