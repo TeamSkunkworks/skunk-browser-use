@@ -4,7 +4,7 @@ import os from 'os';
 import path from 'path';
 import WebSocket from 'ws';
 
-import { ACTION_SCHEMA, BRIDGE_AGENT_NAME, actionSchemaFor, buildSessionPreamble, bridgeAgentDefinition, extractAndValidateAction } from '../bridge/agy-client.js';
+import { ACTION_SCHEMA, BRIDGE_AGENT_NAME, actionSchemaFor, buildSessionPreamble, bridgeAgentDefinition, extractAndValidateAction, formatLastActionResult } from '../bridge/agy-client.js';
 import { AgySession } from '../bridge/agy-session.js';
 import { runLocalAction } from '../bridge/local-actions.js';
 import { armStandbySession, claimStandbySession, forgetRunImages, rememberRunImages, resetSessionFactory, runImagesFor, setSessionFactory, startBridge, wss } from '../bridge/server.js';
@@ -234,6 +234,97 @@ async function testAgentLoopRoutesLocalActions() {
   console.log('✓ local actions reach the bridge with the run scope and failures surface.');
 }
 
+function testBatchOfLocalReads() {
+  console.log('\n[TEST] batch takes local reads per scope and rejects writes and shell...');
+  const readBatch = {
+    action: 'batch',
+    reason: 'look around',
+    actions: [{ action: 'list_dir', path: 'C:\\a' }, { action: 'read_file', path: 'C:\\a\\x.txt', maxLength: 100 }, { action: 'system_info' }],
+  };
+  const parsed = extractAndValidateAction(readBatch, 'local-read');
+  assert.deepStrictEqual(parsed.actions.map((item) => item.action), ['list_dir', 'read_file', 'system_info']);
+  assert.strictEqual(parsed.actions[1].maxLength, 100);
+  assert.throws(() => extractAndValidateAction(readBatch, 'browser'), /"list_dir" is not allowed inside batch/);
+  assert.throws(
+    () => extractAndValidateAction({ action: 'batch', reason: 'w', actions: [{ action: 'list_dir', path: 'C:\\a' }, { action: 'write_file', path: 'C:\\a', content: 'x' }] }, 'full'),
+    /"write_file" is not allowed inside batch/,
+  );
+  assert.throws(
+    () => extractAndValidateAction({ action: 'batch', reason: 'r', actions: [{ action: 'shell', command: 'dir' }, { action: 'list_dir', path: 'C:\\a' }] }, 'full'),
+    /"shell" is not allowed inside batch/,
+  );
+  assert.throws(
+    () => extractAndValidateAction({ action: 'batch', reason: 'r', actions: [{ action: 'list_dir' }, { action: 'system_info' }] }, 'local-read'),
+    /needs a "path" string/,
+  );
+
+  const batchItemActions = (scope) => actionSchemaFor(scope).properties.actions.items.properties.action.enum;
+  assert.ok(batchItemActions('local-read').includes('list_dir'));
+  assert.ok(batchItemActions('full').includes('read_file'));
+  assert.ok(!batchItemActions('full').includes('write_file'));
+  assert.ok(!batchItemActions('full').includes('shell'));
+  assert.ok(!ACTION_SCHEMA.properties.actions.items.properties.action.enum.includes('list_dir'));
+
+  const readOnly = buildSessionPreamble({ goal: 'G', scope: 'local-read' });
+  assert.ok(readOnly.includes('It can also run system_info, list_dir, read_file in order on this PC.'));
+  assert.ok(readOnly.includes('Local reads that do not depend on each other can share one batch'));
+  const browser = buildSessionPreamble({ goal: 'G', scope: 'browser' });
+  assert.ok(!browser.includes('in order on this PC'));
+  assert.ok(!browser.includes('Local reads that do not depend'));
+  console.log('✓ batch accepts only read-only local actions in local scopes; schema and preamble match.');
+}
+
+function testBatchedLocalResultsAreLabeled() {
+  console.log('\n[TEST] batched local results are labeled with their action and path...');
+  assert.strictEqual(formatLastActionResult([{ action: 'read_file', target: 'C:\\a.txt', detail: 'hello' }]), 'hello');
+  assert.strictEqual(
+    formatLastActionResult([
+      { action: 'list_dir', target: 'C:\\a', detail: '1 entries in C:\\a\nx/' },
+      { action: 'read_file', target: 'C:\\a\\x.txt', detail: 'hello' },
+    ]),
+    'list_dir C:\\a:\n1 entries in C:\\a\nx/\n\nread_file C:\\a\\x.txt:\nhello',
+  );
+  assert.strictEqual(
+    formatLastActionResult([{ action: 'read', detail: 'one' }, { action: 'javascript', detail: 'two' }]),
+    'read:\none\n\njavascript:\ntwo',
+  );
+  console.log('✓ each batched local result names its action and path; single results stay bare.');
+}
+
+async function testAgentLoopRunsLocalReadBatch() {
+  console.log('\n[TEST] the agent loop runs a local read batch in one step and keeps every result...');
+  const dir = tempDir();
+  try {
+    fs.writeFileSync(path.join(dir, 'note.txt'), 'batched note');
+    const loop = new AgentLoop({ cdpController: {} });
+    loop.scope = 'local-read';
+    const calls = [];
+    loop.bridgeClient = {
+      runLocalAction: async (action, scope) => {
+        calls.push({ action, scope });
+        const reply = await runLocalAction(action, { scope });
+        return { success: true, detail: reply };
+      },
+    };
+    const batch = {
+      action: 'batch',
+      reason: 'look around',
+      actions: [{ action: 'list_dir', path: dir }, { action: 'read_file', path: path.join(dir, 'note.txt') }],
+    };
+    const outcome = await loop.runBatch({ url: 'https://example.com', interactiveElements: [] }, batch, 'look around');
+    assert.deepStrictEqual(outcome, { ok: true });
+    assert.deepStrictEqual(calls.map((call) => call.action.action), ['list_dir', 'read_file']);
+    assert.ok(calls.every((call) => call.scope === 'local-read'));
+    assert.deepStrictEqual(loop.lastResults.map((item) => item.target), [dir, path.join(dir, 'note.txt')]);
+    const observed = formatLastActionResult(loop.lastResults);
+    assert.ok(observed.includes(`list_dir ${dir}:\n1 entries in ${dir}\nnote.txt`));
+    assert.ok(observed.endsWith(`read_file ${path.join(dir, 'note.txt')}:\nbatched note`));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  console.log('✓ a read batch runs in one step, and its results reach the next observation with their paths.');
+}
+
 async function testBridgeLocalActionProtocol() {
   console.log('\n[TEST] the bridge enforces the scope for local_action messages...');
   const dir = tempDir();
@@ -405,6 +496,9 @@ async function runAll() {
   await testStandbyKeepsImageViewerRule();
   await testLocalActionExecutor();
   await testAgentLoopRoutesLocalActions();
+  testBatchOfLocalReads();
+  testBatchedLocalResultsAreLabeled();
+  await testAgentLoopRunsLocalReadBatch();
   await testBridgeLocalActionProtocol();
   console.log('\n✅ execution scope tests passed');
 }

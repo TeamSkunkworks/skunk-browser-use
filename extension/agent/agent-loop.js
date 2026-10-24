@@ -1013,6 +1013,7 @@ export class AgentLoop {
     if (outcome?.detail) {
       this.lastResults.push({
         action: actionType,
+        target: LOCAL_ACTIONS.includes(actionType) ? action.path : undefined,
         detail: outcome.detail,
       });
     }
