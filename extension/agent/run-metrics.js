@@ -50,7 +50,8 @@ export function formatTokenCount(count) {
   const n = Math.max(0, Math.round(finiteOr(count)));
   if (n < 1000) return String(n);
   if (n < 10000) return `${(n / 1000).toFixed(1)}k`;
-  if (n < 1000000) return `${Math.round(n / 1000)}k`;
+  const thousands = Math.round(n / 1000);
+  if (thousands < 1000) return `${thousands}k`;
   return `${(n / 1000000).toFixed(1)}M`;
 }
 

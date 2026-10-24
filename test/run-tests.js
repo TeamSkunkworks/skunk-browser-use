@@ -11018,6 +11018,10 @@ function testRunMetricsFormatting() {
   assert.strictEqual(formatTokenCount(1500), '1.5k');
   assert.strictEqual(formatTokenCount(61400), '61k');
   assert.strictEqual(formatTokenCount(1250000), '1.3M');
+  assert.strictEqual(formatTokenCount(999499), '999k');
+  assert.strictEqual(formatTokenCount(999500), '1.0M');
+  assert.strictEqual(formatTokenCount(999999), '1.0M');
+  assert.strictEqual(formatTokenCount(1000000), '1.0M');
   assert.strictEqual(formatSeconds(0), '–');
   assert.strictEqual(formatSeconds(40), '<0.1s');
   assert.strictEqual(formatSeconds(4200), '4.2s');
