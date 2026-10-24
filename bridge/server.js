@@ -851,7 +851,8 @@ wss.on('connection', (ws, req) => {
           const scopeNote = scope === 'browser' ? '' : ` · scope ${scope}`;
           console.log(`[Bridge] Querying agy session (${model || 'auto'}${scopeNote}) for step ${step} on ${publicPageUrl(msg.url)}`);
           const result = await askSession(ws, msg, abortCtrl.signal);
-          if (result?.action?.action === 'done') {
+          const finished = result?.action?.action === 'done';
+          if (finished) {
             forgetRunImages(msg.runId);
           }
 
@@ -878,13 +879,14 @@ wss.on('connection', (ws, req) => {
             }));
           }
           const keepsConversation = Boolean(msg.conversationId) && slot.get(ws)?.conversationId === msg.conversationId;
-          if (result?.action?.action === 'done' && !keepsConversation) {
+          if (finished && !keepsConversation) {
             await closeSession(ws, slot, Boolean(msg.conversationId));
           } else {
             armIdleClose(ws, SESSION_IDLE_LIMIT_MS, slot);
             armRunImagesIdle(msg.runId);
             const activeSession = slot.get(ws);
-            if ((!standbySessions.get(ws)?.conversationId || msg.conversationId === standbySessions.get(ws)?.conversationId)
+            if (!finished
+              && (!standbySessions.get(ws)?.conversationId || msg.conversationId === standbySessions.get(ws)?.conversationId)
               && activeSession && activeSession.turns >= REANCHOR_TURN_LIMIT - 1) {
               armStandbySession(ws, {
                 model: msg.model,

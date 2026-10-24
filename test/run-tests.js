@@ -7091,6 +7091,132 @@ async function testConversationSessionReuse() {
   }
 }
 
+function setDoneSessionFactory(created) {
+  setSessionFactory((msg) => {
+    const session = {
+      model: msg.model || '',
+      effort: msg.effort || 'low',
+      scope: msg.scope || 'browser',
+      conversationId: msg.conversationId || '',
+      runId: msg.runId || '',
+      turns: 0,
+      proc: { exitCode: null },
+      async start() {},
+      async ask(query) {
+        this.turns += 1;
+        this.lastUrl = query.url;
+        const action = query.goal === 'continue' ? { action: 'click', ref: 1 } : { action: 'done', message: 'ok' };
+        return { action, attempt: 1, timings: { modelMs: 1 } };
+      },
+      async close() { this.closed = true; },
+    };
+    created.push(session);
+    return session;
+  });
+}
+
+async function testConversationDoneDoesNotArmRunStandby() {
+  console.log('\n[TEST] A finished conversation run does not arm a run-bound standby...');
+  const bridge = await startBridge(0);
+  const client = new BridgeClient({ host: '127.0.0.1', port: bridge.port, token: bridge.token });
+  await client.connect();
+  const serverWs = [...wss.clients].at(-1);
+  const created = [];
+  setDoneSessionFactory(created);
+
+  const query = (runId, goal = 'finish') => ({
+    runId,
+    conversationId: 'conv-done-standby',
+    goal,
+    step: 1,
+    url: 'https://example.com/a',
+    scope: 'browser',
+    model: 'flash',
+    effort: 'low',
+  });
+
+  try {
+    const first = await client.queryAction(query('run-done-a', 'continue'));
+    assert.strictEqual(first.action.action, 'click');
+    const session = sessions.get(serverWs);
+    session.turns = REANCHOR_TURN_LIMIT - 1;
+
+    const second = await client.queryAction(query('run-done-a'));
+    assert.strictEqual(second.action.action, 'done');
+    await client.runLocalAction({ action: 'list_dir', path: os.tmpdir() }, 'local-read');
+    assert.strictEqual(created.length, 1, 'Done must not call the session factory for a standby');
+    assert.strictEqual(standbySessions.has(serverWs), false);
+
+    client.endRun('run-done-a');
+    client.prepareSession({ model: 'flash', effort: 'low', scope: 'browser', conversationId: 'conv-done-standby', url: 'https://example.com/a' });
+    await client.runLocalAction({ action: 'list_dir', path: os.tmpdir() }, 'local-read');
+    const prepared = standbySessions.get(serverWs);
+    assert.strictEqual(created.length, 2, 'The next input prepares a standby for re-anchoring');
+    assert.strictEqual(prepared.runId, '', 'The prepared standby is not bound to the finished run');
+
+    const next = await client.queryAction(query('run-done-b'));
+    assert.strictEqual(next.action.action, 'done');
+    assert.strictEqual(sessions.get(serverWs), prepared, 'The next run claims the prepared standby');
+    assert.strictEqual(created.length, 2);
+    assert.strictEqual(standbySessions.has(serverWs), false);
+  } finally {
+    await closeSession(serverWs);
+    resetSessionFactory();
+    client.disconnect();
+    bridge.server.close();
+  }
+  console.log('✓ Done avoids a run-bound standby and the next input prepares a reusable standby.');
+}
+
+async function testDoneAfterTurnLimitReleasesItsStandby() {
+  console.log('\n[TEST] A standby armed by a non-done turn at the limit is released when its run ends...');
+  const bridge = await startBridge(0);
+  const client = new BridgeClient({ host: '127.0.0.1', port: bridge.port, token: bridge.token });
+  await client.connect();
+  const serverWs = [...wss.clients].at(-1);
+  const created = [];
+  setDoneSessionFactory(created);
+
+  const query = (goal) => ({
+    runId: 'run-limit',
+    conversationId: 'conv-limit',
+    goal,
+    step: 1,
+    url: 'https://example.com/a',
+    scope: 'browser',
+    model: 'flash',
+    effort: 'low',
+  });
+
+  try {
+    for (let turn = 1; turn < REANCHOR_TURN_LIMIT; turn += 1) {
+      const res = await client.queryAction(query('continue'));
+      assert.strictEqual(res.action.action, 'click');
+    }
+    const standby = standbySessions.get(serverWs);
+    assert.ok(standby, 'The non-done turn that reaches the limit arms a standby');
+    assert.strictEqual(standby.runId, 'run-limit');
+    assert.strictEqual(created.length, 2);
+
+    const finished = await client.queryAction(query('finish'));
+    assert.strictEqual(finished.action.action, 'done');
+    assert.strictEqual(standbySessions.get(serverWs), standby, 'A done turn leaves the armed standby to its run');
+    assert.ok(!standby.closed, 'A done turn leaves the standby open');
+
+    client.endRun('run-limit');
+    await client.runLocalAction({ action: 'list_dir', path: os.tmpdir() }, 'local-read');
+    assert.strictEqual(standbySessions.has(serverWs), false);
+    assert.strictEqual(standby.closed, true, 'Ending the run releases its unused standby');
+    assert.strictEqual(created.length, 2);
+  } finally {
+    await closeSession(serverWs);
+    resetSessionFactory();
+    client.disconnect();
+    bridge.server.close();
+  }
+  console.log('✓ A standby armed at the turn limit is released when its run ends after a done turn.');
+}
+
 async function testIdleAgySessionCloses() {
   console.log('\n[TEST] An agy session left without an end_run closes after the idle limit...');
   const idleWs = {};
@@ -12719,6 +12845,8 @@ async function runAll() {
   await testDoneReplyDoesNotWaitForSessionClose();
   await testRunEndClosesOnlyItsSession();
   await testConversationSessionReuse();
+  await testConversationDoneDoesNotArmRunStandby();
+  await testDoneAfterTurnLimitReleasesItsStandby();
   await testIdleAgySessionCloses();
   await testWarmStandbySessionLifecycle();
   await testDialogClosedClearsPending();
