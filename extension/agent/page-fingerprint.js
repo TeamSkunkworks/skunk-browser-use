@@ -214,5 +214,5 @@ export const PAGE_FINGERPRINT_SCRIPT = `(() => {
     return frameKeys.length ? \`\${key}{\${frameKeys.join('}{')}}\` : key;
   }
   const key = documentKey(document, String(location.href || ''), 0);
-  return unreadableFrame ? '' : key;
+  return unreadableFrame ? '' : \`\${document.visibilityState}|\${key}\`;
 })()`;

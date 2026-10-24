@@ -1078,15 +1078,8 @@ export function buildScrollRefScript(ref, deltaX, deltaY) {
   })()`;
 }
 
-export function buildSettleScript(quietMs, timeoutMs) {
-  const quiet = Number.isFinite(Number(quietMs)) ? Math.trunc(Number(quietMs)) : 350;
-  const timeout = Number.isFinite(Number(timeoutMs)) ? Math.trunc(Number(timeoutMs)) : 2500;
-  return `new Promise((resolve) => {
-    ${ignoreErrorSource()}
-    let timer;
-    let deadline;
-    const root = document.documentElement || document.body;
-    const changes = new WeakMap();
+function settleActivitySource() {
+  return `const changes = new WeakMap();
     const inViewport = (node) => {
       const el = node && node.nodeType === 1 ? node : node && node.parentElement;
       if (!el || typeof el.getBoundingClientRect !== 'function') return false;
@@ -1095,11 +1088,7 @@ export function buildSettleScript(quietMs, timeoutMs) {
       const width = window.innerWidth || document.documentElement.clientWidth;
       return rect.bottom > 0 && rect.right > 0 && rect.top < height && rect.left < width;
     };
-    const armQuiet = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => finish('quiet'), ${quiet});
-    };
-    const obs = new MutationObserver((records) => {
+    const isActive = (records) => {
       const touched = new Map();
       for (const record of records) {
         touched.set(record.target, touched.get(record.target) || record.type === 'childList');
@@ -1110,8 +1099,25 @@ export function buildSettleScript(quietMs, timeoutMs) {
         changes.set(node, seen);
         if (seen <= ${SETTLE_REPEAT_LIMIT} && (childList || inViewport(node))) active = true;
       });
-      if (!active) return;
-      armQuiet();
+      return active;
+    };`;
+}
+
+export function buildSettleScript(quietMs, timeoutMs) {
+  const quiet = Number.isFinite(Number(quietMs)) ? Math.trunc(Number(quietMs)) : 350;
+  const timeout = Number.isFinite(Number(timeoutMs)) ? Math.trunc(Number(timeoutMs)) : 2500;
+  return `new Promise((resolve) => {
+    ${ignoreErrorSource()}
+    let timer;
+    let deadline;
+    const root = document.documentElement || document.body;
+    ${settleActivitySource()}
+    const armQuiet = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => finish('quiet'), ${quiet});
+    };
+    const obs = new MutationObserver((records) => {
+      if (isActive(records)) armQuiet();
     });
     const onScroll = () => armQuiet();
     function finish(state) {
@@ -1126,6 +1132,45 @@ export function buildSettleScript(quietMs, timeoutMs) {
     timer = setTimeout(() => finish('quiet'), ${quiet});
     deadline = setTimeout(() => finish('timeout'), ${timeout});
   })`;
+}
+
+function settleWatchStopSource() {
+  return `(() => {
+    const watch = window.__agySettleWatch;
+    if (!watch) return false;
+    watch.obs.disconnect();
+    document.removeEventListener('scroll', watch.onScroll, true);
+    delete window.__agySettleWatch;
+    return true;
+  })()`;
+}
+
+export function buildSettleWatchScript() {
+  return `(() => {
+    ${settleWatchStopSource()};
+    const root = document.documentElement || document.body;
+    ${settleActivitySource()}
+    const watch = { at: performance.now(), obs: null, onScroll: null };
+    watch.obs = new MutationObserver((records) => {
+      if (isActive(records)) watch.at = performance.now();
+    });
+    watch.onScroll = () => { watch.at = performance.now(); };
+    window.__agySettleWatch = watch;
+    if (root) watch.obs.observe(root, { subtree: true, childList: true, attributes: true });
+    document.addEventListener('scroll', watch.onScroll, true);
+    return true;
+  })()`;
+}
+
+export function buildSettleReadScript() {
+  return `(() => {
+    const watch = window.__agySettleWatch;
+    return watch ? performance.now() - watch.at : -1;
+  })()`;
+}
+
+export function buildSettleStopScript() {
+  return settleWatchStopSource();
 }
 
 export class CdpController {
@@ -2403,26 +2448,57 @@ export class CdpController {
     return this.withSession(tabId, async (target) => {
       const started = Date.now();
       if (!this.blockingRequestCount({ since, now: started })) this.lastNetAt = started;
-      let dom = 'pending';
-      const domDone = this.evaluate(target, buildSettleScript(quietMs, this.settleLimit(tabId, timeoutMs))).then(
-        (value) => { dom = value; },
-        () => { dom = 'skipped'; },
-      );
-      const pause = () => new Promise((resolve) => setTimeout(resolve, SETTLE_POLL_MS));
-      let outcome = 'timeout';
-      while (Date.now() - started < this.settleLimit(tabId, timeoutMs)) {
+      const limit = this.settleLimit(tabId, timeoutMs);
+      let probeTimer;
+      const hidden = await Promise.race([
+        this.isPageHidden(target),
+        new Promise((resolve) => { probeTimer = setTimeout(resolve, limit - (Date.now() - started), false); }),
+      ]);
+      clearTimeout(probeTimer);
+      const outcome = hidden
+        ? await this.settleHiddenPage(target, { since, quietMs, started, limit })
+        : await this.settleVisiblePage(target, { since, quietMs, started, limit });
+      if (outcome !== 'dialog') this.slowSettleTabId = outcome === 'timeout' ? tabId : null;
+      return outcome;
+    });
+  }
+
+  async settleVisiblePage(target, { since, quietMs, started, limit }) {
+    let dom = 'pending';
+    const domDone = this.evaluate(target, buildSettleScript(quietMs, limit)).then(
+      (value) => { dom = value; },
+      () => { dom = 'skipped'; },
+    );
+    const pause = () => new Promise((resolve) => setTimeout(resolve, SETTLE_POLL_MS));
+    while (Date.now() - started < limit) {
+      if (this.hasBlockingDialog()) return 'dialog';
+      const now = Date.now();
+      const inflight = this.blockingRequestCount({ since, now });
+      if (dom !== 'pending' && networkIsQuiet({ inflight, lastEventAt: this.lastNetAt, now, quietMs })) {
+        return dom === 'timeout' ? 'timeout' : 'quiet';
+      }
+      await (dom === 'pending' ? Promise.race([domDone, pause()]) : pause());
+    }
+    return 'timeout';
+  }
+
+  async settleHiddenPage(target, { since, quietMs, started, limit }) {
+    const armed = await this.evaluate(target, buildSettleWatchScript()).then(() => true, () => false);
+    const pause = () => new Promise((resolve) => setTimeout(resolve, SETTLE_POLL_MS));
+    try {
+      while (Date.now() - started < limit) {
         if (this.hasBlockingDialog()) return 'dialog';
         const now = Date.now();
         const inflight = this.blockingRequestCount({ since, now });
-        if (dom !== 'pending' && networkIsQuiet({ inflight, lastEventAt: this.lastNetAt, now, quietMs })) {
-          outcome = dom === 'timeout' ? 'timeout' : 'quiet';
-          break;
-        }
-        await (dom === 'pending' ? Promise.race([domDone, pause()]) : pause());
+        const idle = armed ? await this.evaluate(target, buildSettleReadScript()).catch(() => -1) : -1;
+        const domQuiet = !(idle >= 0) || idle >= quietMs;
+        if (domQuiet && networkIsQuiet({ inflight, lastEventAt: this.lastNetAt, now, quietMs })) return 'quiet';
+        await pause();
       }
-      this.slowSettleTabId = outcome === 'timeout' ? tabId : null;
-      return outcome;
-    });
+      return 'timeout';
+    } finally {
+      if (armed) await this.evaluate(target, buildSettleStopScript()).catch(logIgnored);
+    }
   }
   hasBlockingDialog() {
     return Boolean(this.pendingDialog);
