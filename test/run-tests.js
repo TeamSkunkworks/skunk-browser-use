@@ -2443,6 +2443,19 @@ async function testRunImagesDroppedWhenPanelDisconnects() {
   console.log('✓ Disconnecting a panel drops only the run images it attached.');
 }
 
+async function testStartBridgeDoesNotAccumulateErrorListeners() {
+  console.log('\n[TEST] startBridge() leaves no error listeners behind after each start...');
+  for (let i = 0; i < 15; i++) {
+    const bridge = await startBridge(0);
+    try {
+      assert.strictEqual(bridge.server.listenerCount('error'), 0, `Listener count after start ${i + 1}`);
+    } finally {
+      bridge.server.close();
+    }
+  }
+  console.log('✓ Repeated startBridge() calls do not accumulate error listeners.');
+}
+
 function testQueryActionPayloadCarriesAttachments() {
   const attachments = [{ mimeType: 'image/png', data: 'AAAA' }];
   assert.deepStrictEqual(buildQueryActionPayload({ goal: '요약', attachments }).attachments, attachments);
@@ -13042,6 +13055,7 @@ async function runAll() {
   await testBridgeDeliversAttachmentsToAgyWorkingDirectory();
   await testIdleRunImagesExpire();
   await testRunImagesDroppedWhenPanelDisconnects();
+  await testStartBridgeDoesNotAccumulateErrorListeners();
   testSessionPreambleTruncatesPreviousTurns();
   testPreviousTurnResultsStayInsideFence();
   testObservationLogGating();
