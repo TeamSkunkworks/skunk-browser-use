@@ -112,3 +112,17 @@ test('does not difference usage across a retried step or a missing usage record'
   assert.equal(result.groups.reuse.tokens.n, 0);
   assert.equal(result.groups.reuse.inputTokens.n, 0);
 });
+
+test('continues the session turn count into a run that starts with a goal', async () => {
+  const turn = (step, runId, seconds, kinds = ['stdin.observation']) => [...kinds.map((kind) => event(step, kind, seconds, { runId })), action(step, seconds + 1, 'click', { runId })];
+  const earlier = (count) => Array.from({ length: count }, (_, index) => turn(index + 1, 'first', index * 2, index === 0 ? ['stdin.preamble', 'stdin.observation'] : undefined)).flat();
+  const reused = [...turn(6, 'second', 20, ['stdin.goal', 'stdin.observation']), ...turn(7, 'second', 22, ['stdin.preamble', 'stdin.observation'])];
+
+  const atLimit = await summarize([...earlier(4), ...reused]);
+  assert.equal(atLimit.causes['turn-limit (inferred)'], 1);
+  assert.equal(atLimit.causes['origin-change/other (unknown)'], undefined);
+
+  const belowLimit = await summarize([...earlier(2), ...reused]);
+  assert.equal(belowLimit.causes['turn-limit (inferred)'], undefined);
+  assert.equal(belowLimit.causes['origin-change/other (unknown)'], 1);
+});

@@ -71,16 +71,17 @@ export async function summarize(lines, { since = -Infinity, cumulativeUsage = fa
   }
   const rows = [];
   let excluded = 0;
+  let carriedTurns = null;
   for (const steps of runs.values()) {
     const ordered = [...steps.values()].sort((a, b) => a.step - b.step);
     addTurnUsage(ordered, cumulativeUsage);
-    let turns = null;
+    let turns = carriedTurns;
     let previous;
     for (const step of ordered) {
-      const consecutive = previous?.step === step.step - 1;
+      const consecutive = !previous || previous.step === step.step - 1;
       if (!consecutive) turns = null;
       const type = step.preamble ? (step.step === 1 ? 'first' : 'reanchor') : 'reuse';
-      const cause = type !== 'reanchor' ? null : turns >= 5 ? 'turn-limit (inferred)' : consecutive && navigation.has(previous.action) ? `previous:${previous.action} (inferred)` : 'origin-change/other (unknown)';
+      const cause = type !== 'reanchor' ? null : turns >= 5 ? 'turn-limit (inferred)' : consecutive && navigation.has(previous?.action) ? `previous:${previous.action} (inferred)` : 'origin-change/other (unknown)';
       const elapsedMs = step.time - step.observation;
       if (step.time >= since) {
         if (step.action && step.action !== 'done' && step.attempt === 1 && !step.retried && numeric(elapsedMs)) {
@@ -91,6 +92,7 @@ export async function summarize(lines, { since = -Infinity, cumulativeUsage = fa
       if (step.action && turns !== null) turns++;
       previous = step;
     }
+    carriedTurns = turns;
   }
   const groups = Object.fromEntries(['first', 'reanchor', 'reuse'].map((type) => {
     const selected = rows.filter((row) => row.type === type);
