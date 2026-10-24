@@ -884,7 +884,8 @@ wss.on('connection', (ws, req) => {
             armIdleClose(ws, SESSION_IDLE_LIMIT_MS, slot);
             armRunImagesIdle(msg.runId);
             const activeSession = slot.get(ws);
-            if ((!standbySessions.get(ws)?.conversationId || msg.conversationId === standbySessions.get(ws)?.conversationId)
+            if (result?.action?.action !== 'done'
+              && (!standbySessions.get(ws)?.conversationId || msg.conversationId === standbySessions.get(ws)?.conversationId)
               && activeSession && activeSession.turns >= REANCHOR_TURN_LIMIT - 1) {
               armStandbySession(ws, {
                 model: msg.model,
