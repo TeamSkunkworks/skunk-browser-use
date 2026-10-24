@@ -95,10 +95,11 @@ if (chrome.action?.onClicked) {
         path: `sidepanel.html?tabId=${tabId}`,
         enabled: true,
       }).catch(() => {});
-      await chrome.sidePanel.open({ tabId }).catch((err) => {
+      const opened = await chrome.sidePanel.open({ tabId }).then(() => true, (err) => {
         console.warn('sidePanel.open failed:', err.message);
+        return false;
       });
-      activePanelTabs.add(tabId);
+      if (opened) activePanelTabs.add(tabId);
     }
   });
 }

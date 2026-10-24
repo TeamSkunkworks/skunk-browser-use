@@ -25,10 +25,15 @@ function installChromeMock() {
   const sidePanel = {
     options: [],
     opens: [],
+    rejectOpens: 0,
     async setOptions(opts) {
       sidePanel.options.push(opts);
     },
     async open(opts) {
+      if (sidePanel.rejectOpens > 0) {
+        sidePanel.rejectOpens -= 1;
+        throw new Error('Not allowed to open sidepanel on this tab');
+      }
       sidePanel.opens.push(opts);
     },
   };
@@ -96,6 +101,13 @@ async function testBackgroundServiceWorker() {
   await click(undefined);
   await click(null);
   assert.strictEqual(sidePanel.opens.length, 3, '탭 id가 없으면 아무 동작도 하지 않음');
+
+  sidePanel.rejectOpens = 1;
+  await click(1201);
+  assert.strictEqual(sidePanel.opens.length, 3, '열기에 실패한 탭은 열린 것으로 추적하지 않음');
+  await click(1201);
+  assert.deepStrictEqual(sidePanel.opens.at(-1), { tabId: 1201 }, '실패한 뒤 다음 클릭은 패널을 다시 엶');
+  assert.strictEqual(sidePanel.opens.length, 4);
 
   const panel = createPort('agy-sidepanel-303');
   await chromeMock.runtime.onConnect.dispatch(panel);
