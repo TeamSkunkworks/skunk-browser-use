@@ -251,7 +251,7 @@ export class BridgeClient {
     });
   }
 
-  async runLocalAction(action, scope) {
+  async runLocalAction(action, scope, runId) {
     if (!this.isConnected) {
       await this.connect();
     }
@@ -278,7 +278,7 @@ export class BridgeClient {
       });
 
       try {
-        this.ws.send(JSON.stringify({ type: 'local_action', id, scope, action }));
+        this.ws.send(JSON.stringify({ type: 'local_action', id, scope, runId, action }));
       } catch (err) {
         finish(reject, err);
       }

@@ -2,11 +2,14 @@ import { spawn } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import { StringDecoder } from 'string_decoder';
 import { killProcessTree } from './agy-client.js';
 import { clampInt } from '../extension/agent/page-tools.js';
 import { localActionsFor } from '../extension/agent/exec-scope.js';
 
+const SECRET_TOKEN_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'secret.token');
+const SECRET_FILE_ERROR = 'path is a protected bridge file';
 const LIST_ENTRY_LIMIT = 200;
 const READ_CHARS_DEFAULT = 8000;
 const READ_CHARS_MAX = 20000;
@@ -73,9 +76,26 @@ function requireAbsolute(value, field = 'path') {
   return target;
 }
 
+function samePath(a, b) {
+  const [left, right] = [path.resolve(a), path.resolve(b)];
+  return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right;
+}
+
+async function isSecretFile(file) {
+  if (samePath(file, SECRET_TOKEN_FILE)) return true;
+  try {
+    const [real, secret] = await Promise.all([fs.promises.realpath(file), fs.promises.realpath(SECRET_TOKEN_FILE)]);
+    return samePath(real, secret);
+  } catch (_) {
+    return false;
+  }
+}
+
 async function listDir(action) {
   const dir = requireAbsolute(action.path);
+  const realDir = await fs.promises.realpath(dir);
   const entries = (await fs.promises.readdir(dir, { withFileTypes: true }))
+    .filter((entry) => !samePath(path.join(realDir, entry.name), SECRET_TOKEN_FILE))
     .sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name));
   const shown = entries
     .slice(0, LIST_ENTRY_LIMIT)
@@ -110,6 +130,7 @@ function decodeText(bytes, truncated) {
 
 async function readFile(action) {
   const file = requireAbsolute(action.path);
+  if (await isSecretFile(file)) throw new Error(SECRET_FILE_ERROR);
   const limit = clampInt(action.maxLength, 1, READ_CHARS_MAX, READ_CHARS_DEFAULT);
   const stats = await fs.promises.stat(file);
   if (!stats.isFile()) throw new Error('path is not a file');
