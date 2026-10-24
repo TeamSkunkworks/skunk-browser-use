@@ -306,7 +306,7 @@ export class BridgeClient {
       try { this.ws.send(JSON.stringify({ type: 'end_run', runId })); } catch (_) {}
     }
   }
-  prepareSession({ model, effort, scope, conversationId } = {}) {
+  prepareSession({ model, effort, scope, conversationId, url } = {}) {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       try {
         this.ws.send(JSON.stringify({
@@ -315,6 +315,7 @@ export class BridgeClient {
           effort,
           scope,
           conversationId,
+          url,
         }));
       } catch (_) {}
     }

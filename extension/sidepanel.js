@@ -193,6 +193,7 @@ const scheduledRunner = createScheduledRunner({
 let runActive = false;
 let preparedStandby = false;
 let lastStandbyPrepareAt = 0;
+let lastPreparedUrl = '';
 
 function newConversationId() {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -202,14 +203,17 @@ let conversationId = newConversationId();
 function maybePrepareSession() {
   if (runActive || !bridgeClient?.isConnected) return;
   const now = performance.now();
-  if (preparedStandby && now - lastStandbyPrepareAt < 20000) return;
+  const url = currentTab?.url || '';
+  if (preparedStandby && url === lastPreparedUrl && now - lastStandbyPrepareAt < 20000) return;
   preparedStandby = true;
   lastStandbyPrepareAt = now;
+  lastPreparedUrl = url;
   bridgeClient.prepareSession({
     model: selectedModel(),
     effort: selectedEffort(),
     scope: execScope,
     conversationId,
+    url,
   });
 }
 let agyState = { installed: false, loggedIn: false };
@@ -637,7 +641,10 @@ async function refreshActiveTab() {
       if (!running) contextHost.textContent = '탭 없음';
       return;
     }
-    if (!running) currentTab = tab;
+    if (!running) {
+      currentTab = tab;
+      if (promptInput.value.trim()) maybePrepareSession();
+    }
 
     let hostname = 'local';
     try {
