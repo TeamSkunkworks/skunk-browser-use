@@ -11149,6 +11149,38 @@ async function testAgentLoopSendsAttachmentsOnlyWithFirstQuery() {
   console.log('✓ AgentLoop attaches images to the first query only.');
 }
 
+async function testStopDuringSnapshotSkipsModelQuery() {
+  console.log('\n[TEST] A stop during the snapshot ends the run without querying the model...');
+  const previousChrome = globalThis.chrome;
+  try {
+    const tab = { id: 103, url: 'https://example.com/checkout' };
+    globalThis.chrome = { tabs: { get: async () => tab, query: async () => [tab] } };
+    let loop;
+    const cdp = {
+      async takeSnapshot() {
+        loop.stop();
+        return { url: tab.url, title: 'Checkout', visibleText: 'Total: $100', interactiveElements: [{ ref: 1, tag: 'button' }] };
+      },
+    };
+    const queries = [];
+    const statuses = [];
+    const bridge = {
+      async queryAction(params) {
+        queries.push(params);
+        return { success: true, action: { action: 'click', ref: 1 } };
+      },
+    };
+    loop = new AgentLoop({ cdpController: cdp, onStepLog() {}, onStatusChange: (s) => statuses.push(s.status) });
+    const result = await loop.start({ goal: 'stop during snapshot', targetTabId: 103, bridgeClient: bridge });
+    assert.strictEqual(queries.length, 0);
+    assert.ok(!statuses.includes('thinking'));
+    assert.deepStrictEqual({ success: result.success, reason: result.reason }, { success: false, reason: '작업이 중지되었습니다.' });
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+  console.log('✓ A stop during the snapshot skips the model query and reports the stopped result.');
+}
+
 async function testBridgeDeliversAttachmentsToAgyWorkingDirectory() {
   console.log('\n[TEST] Bridge writes attached images into the agy working directory and keeps them when the session is re-anchored...');
   const prevAgyPath = process.env.AGY_PATH;
@@ -12945,6 +12977,7 @@ async function runAll() {
   testQueryActionPayloadCarriesAttachments();
   await testAgySessionWritesAttachmentsForFirstTurn();
   await testAgentLoopSendsAttachmentsOnlyWithFirstQuery();
+  await testStopDuringSnapshotSkipsModelQuery();
   await testBridgeDeliversAttachmentsToAgyWorkingDirectory();
   await testIdleRunImagesExpire();
   await testRunImagesDroppedWhenPanelDisconnects();

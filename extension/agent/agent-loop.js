@@ -634,6 +634,8 @@ export class AgentLoop {
           this.stepMetric.snapshotMs = Date.now() - snapshotStartedAt;
         }
 
+        if (this.isStopped) break;
+
         const signature = pageSignature(snapshot);
         const lastActionType = this.repeatState?.lastActionType || '';
         const lastActionYielded = Boolean(this.repeatState?.lastActionYielded);
