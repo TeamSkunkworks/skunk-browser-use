@@ -8957,6 +8957,7 @@ async function testBridgeDevLogJsonlFile() {
     ];
 
     const { session } = streamingAgySession(script, { runId });
+    session.conversationId = 'conv-jsonl-1';
     session.goal = firstPreambleGoal;
     session.model = 'requested-model';
     session.effort = 'high';
@@ -8991,6 +8992,9 @@ async function testBridgeDevLogJsonlFile() {
       assert.ok(typeof ev.step === 'number', 'Event carries step');
       assert.ok(typeof ev.attempt === 'number', 'Event carries attempt');
       assert.ok(ev.kind && typeof ev.kind === 'string', 'Event carries kind');
+    }
+    for (const ev of events.filter((e) => e.kind.startsWith('stdin.') || e.kind === 'action')) {
+      assert.strictEqual(ev.conversationId, 'conv-jsonl-1', 'Stdin and action events carry the conversation id');
     }
 
     const preamble1 = events.find((e) => e.step === 1 && e.kind === 'stdin.preamble');
