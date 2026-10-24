@@ -8,7 +8,7 @@ import { getAgyStatus, invalidateAgyStatusCache, isAgyLoginFailure } from './agy
 import { AgySession, AgySessionError, cleanupStaleDirs, shouldReanchor, REANCHOR_TURN_LIMIT, isProcessAlive } from './agy-session.js';
 import { isDevMode, devLog } from './dev-log.js';
 import { runLocalAction } from './local-actions.js';
-import { IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, normalizeExecScope } from '../extension/agent/exec-scope.js';
+import { IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, isWiderScope, normalizeExecScope } from '../extension/agent/exec-scope.js';
 import { publicPageUrl } from '../extension/agent/page-tools.js';
 import { normalizeUserImages } from '../extension/user-images.js';
 import { pickDefaultModel } from '../extension/model-options.js';
@@ -103,6 +103,26 @@ export function extractHttpToken(req) {
   const auth = req.headers.authorization;
   if (typeof auth === 'string' && /^Bearer\s+/i.test(auth)) return auth.replace(/^Bearer\s+/i, '');
   return '';
+}
+
+const clientRuns = new WeakMap();
+
+function registerClientRun(ws, runId, scope) {
+  if (typeof runId !== 'string' || !runId) return;
+  let runs = clientRuns.get(ws);
+  if (!runs) {
+    runs = new Map();
+    clientRuns.set(ws, runs);
+  }
+  if (!runs.has(runId)) runs.set(runId, normalizeExecScope(scope));
+}
+
+function clientRunScope(ws, runId) {
+  return clientRuns.get(ws)?.get(runId) ?? null;
+}
+
+function forgetClientRun(ws, runId) {
+  clientRuns.get(ws)?.delete(runId);
 }
 
 function listeningPort() {
@@ -614,6 +634,14 @@ server.on('upgrade', (req, socket, head) => {
     return;
   }
 
+  const origin = req.headers.origin;
+  if (origin && !isAllowedExtensionOrigin(origin)) {
+    socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+    socket.destroy();
+    console.warn('[Bridge] Rejected WebSocket connection: origin not allowed');
+    return;
+  }
+
   const providedToken = extractWsToken(req);
 
   if (!tokensMatch(providedToken)) {
@@ -664,6 +692,8 @@ wss.on('connection', (ws, req) => {
     if (msg.type === 'stop') {
       abortQueries(ws);
     }
+
+    if (msg.type === 'query_action') registerClientRun(ws, msg.runId, msg.scope);
 
     if (msg.type === 'query_action' || msg.type === 'local_action') {
       queryAbortCtrl = new AbortController();
@@ -725,6 +755,7 @@ wss.on('connection', (ws, req) => {
       if (msg.type === 'end_run') {
         await closeRunSession(ws, msg.runId);
         forgetRunImages(msg.runId);
+        forgetClientRun(ws, msg.runId);
         return;
       }
 
@@ -733,6 +764,11 @@ wss.on('connection', (ws, req) => {
         const scope = normalizeExecScope(msg.scope);
         const name = String(msg.action?.action || '');
         try {
+          const runScope = clientRunScope(ws, msg.runId);
+          if (!runScope) throw new Error('No run in progress for this local action');
+          if (isWiderScope(scope, runScope)) {
+            throw new Error(`Scope "${scope}" is wider than the "${runScope}" scope of the run`);
+          }
           const detail = await runLocalAction(msg.action, { scope, signal: abortCtrl.signal });
           console.log(`[Bridge] Local action ${name} (scope ${scope})`);
           if (ws.readyState === WebSocket.OPEN) {
@@ -859,6 +895,7 @@ wss.on('connection', (ws, req) => {
     abortQueries(ws);
     enqueueMessage(ws, () => closeSession(ws));
     forgetClientRunImages(ws);
+    clientRuns.delete(ws);
     console.log('[Bridge] Client disconnected');
   });
 

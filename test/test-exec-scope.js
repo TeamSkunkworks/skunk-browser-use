@@ -2,12 +2,13 @@ import assert from 'assert';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import WebSocket from 'ws';
 
 import { ACTION_SCHEMA, BRIDGE_AGENT_NAME, actionSchemaFor, buildSessionPreamble, bridgeAgentDefinition, extractAndValidateAction, formatLastActionResult } from '../bridge/agy-client.js';
 import { AgySession } from '../bridge/agy-session.js';
 import { runLocalAction } from '../bridge/local-actions.js';
-import { armStandbySession, claimStandbySession, forgetRunImages, rememberRunImages, resetSessionFactory, runImagesFor, setSessionFactory, startBridge, wss } from '../bridge/server.js';
+import { getAllowedExtensionOrigins, armStandbySession, claimStandbySession, forgetRunImages, rememberRunImages, resetSessionFactory, runImagesFor, setSessionFactory, startBridge, wss } from '../bridge/server.js';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
 import { BridgeClient } from '../extension/bridge-client.js';
 import { EXEC_SCOPES, IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, isWiderScope, localActionsFor, normalizeExecScope } from '../extension/agent/exec-scope.js';
@@ -327,11 +328,13 @@ async function testAgentLoopRunsLocalReadBatch() {
 
 async function testBridgeLocalActionProtocol() {
   console.log('\n[TEST] the bridge enforces the scope for local_action messages...');
+  ensureMockAgy();
   const dir = tempDir();
   fs.writeFileSync(path.join(dir, 'note.txt'), 'x');
   const bridge = await startBridge(0);
   const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/`, wsAuth(bridge.token));
   await new Promise((resolve) => ws.on('open', resolve));
+  const runId = 'scope-run';
   const reply = (message) => new Promise((resolve) => {
     const onMessage = (data) => {
       const msg = JSON.parse(data.toString());
@@ -341,9 +344,20 @@ async function testBridgeLocalActionProtocol() {
       }
     };
     ws.on('message', onMessage);
-    ws.send(JSON.stringify({ type: 'local_action', ...message }));
+    ws.send(JSON.stringify({ type: 'local_action', runId, ...message }));
   });
   try {
+    const outsideRun = await reply({ id: 'l0', runId: 'no-such-run', scope: 'full', action: { action: 'system_info' } });
+    assert.strictEqual(outsideRun.success, false);
+    assert.match(outsideRun.error, /No run in progress/);
+
+    ws.send(JSON.stringify({ type: 'query_action', id: 'q0', runId, scope: 'local-read', step: 1, url: 'https://example.com', goal: 'g', interactiveElements: [] }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    const widened = await reply({ id: 'l0b', scope: 'full', action: { action: 'shell', command: 'echo 1' } });
+    assert.strictEqual(widened.success, false);
+    assert.match(widened.error, /wider than/);
+
     const denied = await reply({ id: 'l1', scope: 'browser', action: { action: 'system_info' } });
     assert.strictEqual(denied.success, false);
     assert.match(denied.error, /not allowed in the "browser" scope/);
@@ -351,16 +365,18 @@ async function testBridgeLocalActionProtocol() {
     const shellInReadOnly = await reply({ id: 'l2', scope: 'local-read', action: { action: 'shell', command: 'echo 1' } });
     assert.strictEqual(shellInReadOnly.success, false);
 
-    const listed = await reply({ id: 'l3', scope: 'full', action: { action: 'list_dir', path: dir } });
+    const listed = await reply({ id: 'l3', scope: 'local-read', action: { action: 'list_dir', path: dir } });
     assert.strictEqual(listed.success, true);
     assert.match(listed.detail, /note\.txt/);
 
     const client = new BridgeClient({ port: bridge.port, token: bridge.token, queryTimeoutMs: 20000 });
     await client.connect();
-    const viaClient = await client.runLocalAction({ action: 'list_dir', path: dir }, 'local-read');
+    client.ws.send(JSON.stringify({ type: 'query_action', id: 'q1', runId: 'client-run', scope: 'local-read', step: 1, url: 'https://example.com', goal: 'g', interactiveElements: [] }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const viaClient = await client.runLocalAction({ action: 'list_dir', path: dir }, 'local-read', 'client-run');
     assert.strictEqual(viaClient.success, true);
     assert.match(viaClient.detail, /note\.txt/);
-    const rejectedViaClient = await client.runLocalAction({ action: 'write_file', path: path.join(dir, 'w.txt'), content: 'x' }, 'local-read');
+    const rejectedViaClient = await client.runLocalAction({ action: 'write_file', path: path.join(dir, 'w.txt'), content: 'x' }, 'local-read', 'client-run');
     assert.strictEqual(rejectedViaClient.success, false);
     assert.ok(!fs.existsSync(path.join(dir, 'w.txt')));
     client.disconnect();
@@ -371,6 +387,44 @@ async function testBridgeLocalActionProtocol() {
     fs.rmSync(dir, { recursive: true, force: true });
   }
   console.log('✓ denied local actions are refused by the bridge and allowed ones run.');
+}
+
+async function testBridgeRejectsForeignOrigin() {
+  console.log('\n[TEST] the bridge upgrade refuses browser origins other than the extension...');
+  const bridge = await startBridge(0);
+  const attempt = (origin) => new Promise((resolve) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/`, wsAuth(bridge.token), origin ? { origin } : {});
+    ws.on('open', () => { ws.close(); resolve('open'); });
+    ws.on('unexpected-response', (_, res) => resolve(res.statusCode));
+    ws.on('error', () => {});
+  });
+  try {
+    assert.strictEqual(await attempt('http://evil.test:1234'), 403);
+    assert.strictEqual(await attempt('null'), 403);
+    assert.strictEqual(await attempt(getAllowedExtensionOrigins()[0]), 'open');
+    assert.strictEqual(await attempt(''), 'open');
+  } finally {
+    bridge.server.close();
+    for (const client of wss.clients) client.terminate();
+  }
+  console.log('✓ foreign origins get 403 while the extension origin and origin-less clients connect.');
+}
+
+async function testSecretTokenFileIsProtected() {
+  console.log('\n[TEST] local reads cannot reach the bridge token file...');
+  const bridgeDir = fileURLToPath(new URL('../bridge/', import.meta.url));
+  const tokenFile = path.join(bridgeDir, 'secret.token');
+  const existed = fs.existsSync(tokenFile);
+  if (!existed) fs.writeFileSync(tokenFile, 'test-secret');
+  try {
+    assert.strictEqual(await runLocalAction({ action: 'read_file', path: tokenFile }, { scope: 'local-read' }), 'error: path is a protected bridge file');
+    const listing = await runLocalAction({ action: 'list_dir', path: bridgeDir }, { scope: 'local-read' });
+    assert.doesNotMatch(listing, /secret\.token/);
+    assert.match(listing, /server\.js/);
+  } finally {
+    if (!existed) fs.rmSync(tokenFile, { force: true });
+  }
+  console.log('✓ read_file refuses secret.token and list_dir hides it.');
 }
 
 async function testImageViewerOnlyWithAttachmentsOutsideBrowser() {
@@ -500,6 +554,8 @@ async function runAll() {
   testBatchedLocalResultsAreLabeled();
   await testAgentLoopRunsLocalReadBatch();
   await testBridgeLocalActionProtocol();
+  await testBridgeRejectsForeignOrigin();
+  await testSecretTokenFileIsProtected();
   console.log('\n✅ execution scope tests passed');
 }
 
