@@ -36,7 +36,7 @@ export const INTERACTIVE_QUERY = [
   '[role="spinbutton"]',
   '[role="option"]',
   '[onclick]',
-  '[tabindex]:not([tabindex^="-"])',
+  '[tabindex]:not([tabindex^="-"]):not(h1,h2,h3,h4,h5,h6,p,blockquote,pre)',
   '[contenteditable="true"]',
   '[contenteditable=""]',
   '[contenteditable="plaintext-only"]',
