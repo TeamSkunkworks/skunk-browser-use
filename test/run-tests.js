@@ -6920,7 +6920,7 @@ async function testRunEndClosesOnlyItsSession() {
 }
 
 async function testConversationSessionReuse() {
-  console.log('\n[TEST] Runs in one panel conversation share an agy session; a new conversation, a changed model, or a run without a conversation starts fresh...');
+  console.log('\n[TEST] Conversation sessions survive separate runs and prepared standbys stay with their conversation...');
   const bridge = await startBridge(0);
   const client = new BridgeClient({ host: '127.0.0.1', port: bridge.port, token: bridge.token });
   await client.connect();
@@ -7033,20 +7033,29 @@ async function testConversationSessionReuse() {
 
     await client.queryAction({ runId: 'run-f', goal: 'fifth', url: 'https://example.com/f', scope: 'browser' });
     assert.strictEqual(spawned.length, 6, 'A run without a conversation id gets its own session');
-    const withoutConversation = sessions.get(serverWs);
+    const withoutConversation = spawned[5];
+    const conversationAfterSchedule = sessions.get(serverWs);
+    assert.strictEqual(conversationAfterSchedule, nextSiteStandby, 'A separate run leaves the conversation session in place');
+    assert.strictEqual(conversationAfterSchedule.closed, false);
     client.endRun('run-f');
     await waitUntilTrue(() => withoutConversation.closed);
-    assert.strictEqual(sessions.has(serverWs), false, 'A run without a conversation id still closes on end_run');
+    assert.strictEqual(sessions.get(serverWs), conversationAfterSchedule, 'Ending a separate run keeps the conversation session');
+    await client.queryAction(conversationQuery({ runId: 'run-i', conversationId: 'conv-2', model: 'pro', url: 'https://shop.example.org/item' }));
+    assert.strictEqual(sessions.get(serverWs), conversationAfterSchedule, 'The next conversation request reuses its session');
+    assert.strictEqual(spawned.length, 6);
 
     client.prepareSession({ model: 'flash', effort: 'low', scope: 'browser', conversationId: 'conv-3' });
     await client.runLocalAction({ action: 'list_dir', path: os.tmpdir() }, 'local-read');
     const abandonedStandby = standbySessions.get(serverWs);
     assert.ok(abandonedStandby);
+    await client.queryAction({ runId: 'run-scheduled', goal: 'finish', url: 'https://example.com/f', scope: 'browser' });
+    assert.strictEqual(standbySessions.get(serverWs), abandonedStandby, 'A separate run does not claim the prepared conversation standby');
+    assert.strictEqual(abandonedStandby.closed, false);
     client.endConversation('conv-3');
     await client.runLocalAction({ action: 'list_dir', path: os.tmpdir() }, 'local-read');
     assert.strictEqual(abandonedStandby.closed, true, 'Starting a new chat closes its unused standby');
     assert.strictEqual(standbySessions.has(serverWs), false);
-    console.log('✓ Conversation runs reuse the agy session; new conversations, model changes and conversation-less runs start fresh.');
+    console.log('✓ Conversation sessions survive separate runs and prepared standbys remain reserved.');
   } finally {
     await closeSession(serverWs);
     resetSessionFactory();
