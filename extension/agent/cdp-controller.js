@@ -216,7 +216,7 @@ function refOfSource() {
   `;
 }
 
-export function buildResolveAndClickScript(ref) {
+export function buildResolveAndClickScript(ref, { scroll = true } = {}) {
   const cleanRef = sanitizeRef(ref);
   return `(() => {
     ${findRefSource(cleanRef)}
@@ -224,11 +224,13 @@ export function buildResolveAndClickScript(ref) {
     ${frameOffsetSource()}
     let el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
-    ignoreError(() => { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
+    if (${scroll}) ignoreError(() => { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
     highlight(el);
     const frame = frameOffsetOf(el.ownerDocument);
     const rect = el.getBoundingClientRect();
     let aim = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    const view = el.ownerDocument.defaultView;
+    if (!${scroll} && (aim.x < 0 || aim.y < 0 || aim.x >= view.innerWidth || aim.y >= view.innerHeight)) return { ok: false, reason: 'out_of_view' };
     function deepFromPoint(doc, px, py) {
       if (!doc || typeof doc.elementFromPoint !== 'function') return null;
       let node = doc.elementFromPoint(px, py);
@@ -288,7 +290,7 @@ export function buildResolveAndClickScript(ref) {
         return { ok: false, reason: 'covered', ...aimPoint() };
       }
     }
-    ignoreError(() => el.focus());
+    ignoreError(() => el.focus({ preventScroll: ${!scroll} }));
     return { ok: true, ...aimPoint() };
   })()`;
 }
@@ -1949,12 +1951,12 @@ export class CdpController {
     return { target, contextId: undefined, local: false };
   }
 
-  async resolveRefPoint(target, { ref, frameId, sessionId }) {
+  async resolveRefPoint(target, { ref, frameId, sessionId, scroll = true }) {
     if (!ref) return { ok: false, reason: 'missing_ref' };
     const scoped = await this.scopeFor(target, { sessionId, frameId });
     const hit = await this.evaluate(
       scoped.target,
-      buildResolveAndClickScript(ref),
+      buildResolveAndClickScript(ref, { scroll }),
       { userGesture: true, contextId: scoped.contextId },
     );
     if (!hit?.ok || typeof hit.x !== 'number') {
@@ -2091,6 +2093,14 @@ export class CdpController {
         }
         x2 = end.x;
         y2 = end.y;
+        if (params.ref) {
+          const settled = await this.resolveRefPoint(target, { ...params, scroll: false });
+          if (!settled.ok) {
+            return settled.reason === 'out_of_view' ? { ok: false, reason: 'source_scrolled_out_of_view' } : settled;
+          }
+          x1 = settled.x;
+          y1 = settled.y;
+        }
       } else {
         x2 = Number(params.toX);
         y2 = Number(params.toY);

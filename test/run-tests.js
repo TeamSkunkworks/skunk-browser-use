@@ -5542,6 +5542,20 @@ async function testInstantScrollBeforeClick() {
   assert.strictEqual(missing.ok, false, 'a missing ref must not fall back to a name match');
   assert.strictEqual(missing.reason, 'not_found');
 
+  const outside = pointed(5, { x: 100, y: 900, width: 20, height: 10 });
+  outside.getBoundingClientRect = () => ({ x: 100, y: 900, width: 20, height: 10 });
+  const outsideDoc = {
+    querySelector(sel) { return String(sel).includes('5') ? outside : null; },
+    querySelectorAll() { return []; },
+    elementFromPoint() { return null; },
+    defaultView: { innerWidth: 1280, innerHeight: 720 },
+  };
+  outside.ownerDocument = outsideDoc;
+  const measuredOnly = new Function('document', 'window', `return ${buildResolveAndClickScript(5, { scroll: false })}`)(outsideDoc, {});
+  assert.strictEqual(measuredOnly.ok, false, 'a measure-only resolve must not accept a point outside the viewport');
+  assert.strictEqual(measuredOnly.reason, 'out_of_view');
+  assert.strictEqual(outside._scroll, null, 'a measure-only resolve must not scroll');
+
   const hoverTarget = pointed(2, { x: 8, y: 12, width: 4, height: 6 });
   const hoverDoc = {
     querySelector(sel) { return String(sel).includes('2') ? hoverTarget : null; },
