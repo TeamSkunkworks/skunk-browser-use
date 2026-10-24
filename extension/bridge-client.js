@@ -46,6 +46,8 @@ export class BridgeClient {
     this.queryTimeoutMs = queryTimeoutMs;
     this.statusTimeoutMs = statusTimeoutMs;
     this.ws = null;
+    this.wsEndpoint = '';
+    this.finishConnect = null;
     this.pendingRequests = new Map();
     this.onStatusChange = null;
     this.isConnected = false;
@@ -59,12 +61,13 @@ export class BridgeClient {
     this.port = Number(port) || 8765;
   }
 
-  connect() {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      return Promise.resolve(true);
-    }
-    if (this.connectPromise) return this.connectPromise;
+  endpointKey() {
+    return JSON.stringify([this.host, this.port, this.token]);
+  }
 
+  resetSocket() {
+    this.finishConnect?.(false, new Error('브리지 연결이 재설정되었습니다.'));
+    this.finishConnect = null;
     if (this.ws) {
       this.ws.onopen = null;
       this.ws.onerror = null;
@@ -78,6 +81,15 @@ export class BridgeClient {
         handler.reject(new Error('브리지 연결이 재설정되었습니다.'));
       }
     }
+  }
+
+  connect() {
+    if (this.ws && this.wsEndpoint !== this.endpointKey()) this.resetSocket();
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      return Promise.resolve(true);
+    }
+    if (this.connectPromise) return this.connectPromise;
+    if (this.ws) this.resetSocket();
 
     let settled = false;
     let resolveConnect;
@@ -94,6 +106,7 @@ export class BridgeClient {
       if (ok) resolveConnect(value);
       else rejectConnect(value);
     };
+    this.finishConnect = finish;
 
     const url = `ws://${this.host}:${this.port}/`;
     const encodedToken = btoa(String.fromCharCode(...new TextEncoder().encode(this.token)))
@@ -102,6 +115,7 @@ export class BridgeClient {
       .replace(/=+$/, '');
     try {
       this.ws = new WebSocket(url, ['agy-bridge', `agy-auth.${encodedToken}`]);
+      this.wsEndpoint = this.endpointKey();
     } catch (err) {
       finish(false, new Error('WebSocket 생성 실패: ' + err.message));
       return promise;
