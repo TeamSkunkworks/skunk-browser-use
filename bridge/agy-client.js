@@ -803,11 +803,13 @@ export function actionFromResultEvent(event, scope = 'browser') {
 }
 
 const BROWSER_RESULT_ACTIONS = ['read', 'javascript', 'call_tool', 'read_console', 'read_network', 'list_tabs', 'find_search', 'list_tools'];
+const LOCAL_RESULT_ACTIONS = new Set(['system_info', 'list_dir', 'read_file', 'write_file', 'shell']);
+const LOCAL_BATCH_RESULT_CAP = 20000;
 
 const LOCAL_ACTION_LINES = {
   system_info: '- system_info reports this PC: OS, CPU, memory, uptime, and free space on each drive. It changes nothing.',
   list_dir: '- list_dir { path } lists the entries of a folder. path must be an absolute path.',
-  read_file: '- read_file { path, maxLength? } reads a text file. path must be an absolute path. maxLength defaults to 8000 characters.',
+  read_file: '- read_file { path, maxLength? } reads a text file. path must be an absolute path. maxLength defaults to 8000 characters and is at most 20000.',
   write_file: '- write_file { path, content } writes a UTF-8 text file and replaces it if it exists. path must be an absolute path. Missing parent folders are created.',
   shell: '- shell { command, cwd?, timeoutMs? } runs one command on this PC and returns its exit code and output. Windows runs it in PowerShell and other systems in sh. cwd must be an absolute path. timeoutMs defaults to 30000 and is at most 120000.',
 };
@@ -877,7 +879,7 @@ ${hasLocal ? LOCAL_DATA_RULE : ''}${batchLocal.length > 0 ? BATCH_LOCAL_RULE : '
 - If a note says the last action did not change the page, choose a different action.
 - Visible text follows the top of the document, not the scroll position, and may be shortened or omitted when unchanged. After scrolling, use read with cursor to read text further down.
 - Recent console lines and network requests appear in the observation only after errors or failed steps. Use read_console or read_network otherwise. Downloads are always listed.
-- The full result of ${resultList} appears once in Last action result in the next observation. Recent step results keep only a short prefix, including after the session is re-anchored. [truncated: ...] means the text was cut.`;
+- The result of ${resultList} appears once in Last action result in the next observation. A single read_file result includes up to maxLength characters; batches with local reads share a 20000-character result budget. Recent step results keep only a short prefix, including after the session is re-anchored. [truncated: ...] means the text was cut.`;
 }
 
 function preamblePrefix(scope) {
@@ -1068,13 +1070,24 @@ export function formatLastActionResult(lastResults) {
     if (!detail.trim()) continue;
     const target = oneLine(item.target, RESULT_TARGET_LENGTH);
     entries.push({
+      action,
       label: target ? `${action} ${target}` : action,
-      detail: action === 'read' ? detail : capTextOnce(detail, ACTION_RESULT_CAP),
+      detail: action === 'read' || action === 'read_file' ? detail : capTextOnce(detail, LOCAL_RESULT_ACTIONS.has(action) ? LOCAL_BATCH_RESULT_CAP : ACTION_RESULT_CAP),
     });
   }
   if (!entries.length) return '';
   if (entries.length === 1) return entries[0].detail;
-  return entries.map((entry) => `${entry.label}:\n${entry.detail}`).join('\n\n');
+  const localBatch = entries.some((entry) => LOCAL_READ_ACTIONS.includes(entry.action));
+  if (!localBatch) return entries.map((entry) => `${entry.label}:\n${entry.detail}`).join('\n\n');
+  const labelsLength = entries.reduce((total, entry) => total + entry.label.length + 4, 0);
+  const detailCap = Math.max(1, Math.floor((LOCAL_BATCH_RESULT_CAP - labelsLength - entries.length * 80) / entries.length));
+  return entries.map((entry) => {
+    const metadata = entry.detail.match(/\n(\[truncated: \d+ bytes total\])(?:\n(\[decoded as CP949\]))?$/);
+    if (!metadata || entry.detail.length <= detailCap) return `${entry.label}:\n${capTextOnce(entry.detail, detailCap)}`;
+    const tail = metadata[0];
+    const body = entry.detail.slice(0, -tail.length);
+    return `${entry.label}:\n${capTextOnce(body, detailCap - tail.length)}${tail}`;
+  }).join('\n\n');
 }
 
 function pageSections({ interactiveElements, snapshotText, compactText }) {

@@ -5,7 +5,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import WebSocket from 'ws';
 
-import { ACTION_SCHEMA, BRIDGE_AGENT_NAME, actionSchemaFor, buildSessionPreamble, bridgeAgentDefinition, extractAndValidateAction, formatLastActionResult } from '../bridge/agy-client.js';
+import { ACTION_SCHEMA, BRIDGE_AGENT_NAME, actionSchemaFor, buildObservation, buildSessionPreamble, bridgeAgentDefinition, extractAndValidateAction, formatLastActionResult } from '../bridge/agy-client.js';
 import { AgySession } from '../bridge/agy-session.js';
 import { runLocalAction } from '../bridge/local-actions.js';
 import { getAllowedExtensionOrigins, armStandbySession, claimStandbySession, forgetRunImages, rememberRunImages, resetSessionFactory, runImagesFor, setSessionFactory, startBridge, wss } from '../bridge/server.js';
@@ -91,6 +91,8 @@ function testScopedSchemaAndPreamble() {
   const readOnly = buildSessionPreamble({ goal: 'G', scope: 'local-read' });
   assert.ok(readOnly.includes('- list_dir { path }'));
   assert.ok(readOnly.includes('- read_file { path, maxLength? }'));
+  assert.ok(readOnly.includes('maxLength defaults to 8000 characters and is at most 20000'));
+  assert.ok(readOnly.includes('batches with local reads share a 20000-character result budget'));
   assert.ok(!readOnly.includes('write_file {'));
   assert.ok(!readOnly.includes('shell {'));
   assert.ok(!readOnly.includes('Do not read files'));
@@ -180,6 +182,21 @@ async function testLocalActionExecutor() {
     assert.match(await readText('noise.dat'), /looks binary/);
     assert.strictEqual(await readText('split.txt', { maxLength: 20000 }), `${'a'.repeat(20000)}\n[truncated: 262146 bytes total]`);
 
+    const longFile = path.join(dir, 'long.txt');
+    fs.writeFileSync(longFile, 'x'.repeat(25199));
+    const defaultRead = await runLocalAction({ action: 'read_file', path: longFile }, { scope: 'local-read' });
+    const fullRead = await runLocalAction({ action: 'read_file', path: longFile, maxLength: 20000 }, { scope: 'local-read' });
+    const singleDefault = buildObservation({ step: 1, lastResults: [{ action: 'read_file', detail: defaultRead }] });
+    const singleFull = buildObservation({ step: 1, lastResults: [{ action: 'read_file', detail: fullRead }] });
+    assert.ok(singleDefault.includes('x'.repeat(8000)));
+    assert.ok(singleFull.includes('x'.repeat(20000)));
+    assert.ok(singleFull.includes('[truncated: 25199 bytes total]'));
+    const batch = Array.from({ length: 10 }, () => ({ action: 'read_file', target: longFile, detail: fullRead }));
+    const batchResult = formatLastActionResult(batch);
+    assert.ok(batchResult.length <= 20000);
+    assert.strictEqual(batchResult.split('[truncated: 25199 bytes total]').length - 1, 10);
+    assert.strictEqual(batchResult.split('read_file ').length - 1, 10);
+
     await assert.rejects(
       runLocalAction({ action: 'write_file', path: path.join(dir, 'x.txt'), content: 'x' }, { scope: 'local-read' }),
       /not allowed in the "local-read" scope/,
@@ -198,6 +215,10 @@ async function testLocalActionExecutor() {
     assert.ok(!fs.existsSync(path.join(dir, 'big.txt')));
 
     assert.strictEqual(await runLocalAction({ action: 'shell', command: nodeCommand('console.log(42)') }, { scope: 'full' }), 'exit code 0\nstdout:\n42');
+    const longOutput = await runLocalAction({ action: 'shell', command: nodeCommand("process.stdout.write('x'.repeat(9000))") }, { scope: 'full' });
+    assert.ok(longOutput.includes('[truncated: showing 8000 of 9000 chars]'));
+    assert.ok(formatLastActionResult([{ action: 'shell', detail: longOutput }]).includes('x'.repeat(8000)));
+    assert.ok(formatLastActionResult([{ action: 'shell', detail: longOutput }]).includes('output lengths: stdout 9000 chars, stderr 0 chars'));
     const failed = await runLocalAction({ action: 'shell', command: nodeCommand('process.exit(3)') }, { scope: 'full' });
     assert.strictEqual(failed, 'exit code 3\n(no output)');
     const started = Date.now();

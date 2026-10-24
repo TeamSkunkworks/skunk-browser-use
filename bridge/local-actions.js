@@ -188,15 +188,18 @@ function appendCapped(current, text) {
   return (current + text).slice(0, SHELL_OUTPUT_LIMIT);
 }
 
-function withTruncation(raw) {
+function withTruncation(raw, totalLength) {
   const text = raw.trimEnd();
-  return raw.length >= SHELL_OUTPUT_LIMIT ? `${text}\n[truncated]` : text;
+  return totalLength > raw.length ? `${text}\n[truncated: showing ${raw.length} of ${totalLength} chars]` : text;
 }
 
-function formatShellResult({ code, stdout, stderr, timedOut, timeoutMs }) {
+function formatShellResult({ code, stdout, stderr, stdoutLength, stderrLength, timedOut, timeoutMs }) {
   const lines = [timedOut ? `timed out after ${timeoutMs} ms` : `exit code ${code}`];
-  if (stdout.trim()) lines.push(`stdout:\n${withTruncation(stdout)}`);
-  if (stderr.trim()) lines.push(`stderr:\n${withTruncation(stderr)}`);
+  if (stdoutLength > stdout.length || stderrLength > stderr.length) {
+    lines.push(`output lengths: stdout ${stdoutLength} chars, stderr ${stderrLength} chars`);
+  }
+  if (stdout.trim()) lines.push(`stdout:\n${withTruncation(stdout, stdoutLength)}`);
+  if (stderr.trim()) lines.push(`stderr:\n${withTruncation(stderr, stderrLength)}`);
   if (!stdout.trim() && !stderr.trim()) lines.push('(no output)');
   return lines.join('\n');
 }
@@ -218,6 +221,8 @@ async function runShell(action, signal) {
     const kill = () => killShell(child);
     let stdout = '';
     let stderr = '';
+    let stdoutLength = 0;
+    let stderrLength = 0;
     let timedOut = false;
     let settled = false;
     const finish = (settle, value) => {
@@ -233,20 +238,28 @@ async function runShell(action, signal) {
     }, timeoutMs);
     signal?.addEventListener('abort', kill, { once: true });
     child.stdout.on('data', (chunk) => {
-      stdout = appendCapped(stdout, stdoutDecoder.write(chunk));
+      const text = stdoutDecoder.write(chunk);
+      stdoutLength += text.length;
+      stdout = appendCapped(stdout, text);
     });
     child.stderr.on('data', (chunk) => {
-      stderr = appendCapped(stderr, stderrDecoder.write(chunk));
+      const text = stderrDecoder.write(chunk);
+      stderrLength += text.length;
+      stderr = appendCapped(stderr, text);
     });
     child.on('error', (err) => finish(reject, err));
     child.on('close', (code) => {
-      stdout = appendCapped(stdout, stdoutDecoder.end());
-      stderr = appendCapped(stderr, stderrDecoder.end());
+      const stdoutTail = stdoutDecoder.end();
+      const stderrTail = stderrDecoder.end();
+      stdoutLength += stdoutTail.length;
+      stderrLength += stderrTail.length;
+      stdout = appendCapped(stdout, stdoutTail);
+      stderr = appendCapped(stderr, stderrTail);
       if (signal?.aborted) {
         finish(reject, new Error('Operation aborted by user'));
         return;
       }
-      finish(resolve, formatShellResult({ code, stdout, stderr, timedOut, timeoutMs }));
+      finish(resolve, formatShellResult({ code, stdout, stderr, stdoutLength, stderrLength, timedOut, timeoutMs }));
     });
   });
 }
