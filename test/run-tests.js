@@ -5298,6 +5298,10 @@ async function testKeyEventsProduceCharEvents() {
   assert.deepStrictEqual(keyDescriptor('space'), { key: ' ', code: 'Space', windowsVirtualKeyCode: 32, text: ' ' });
   assert.deepStrictEqual(keyDescriptor('a'), { key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, text: 'a' });
   assert.strictEqual(keyDescriptor('a', 2).text, undefined);
+  assert.deepStrictEqual(keyDescriptor('a', 8), { key: 'A', code: 'KeyA', windowsVirtualKeyCode: 65, text: 'A' });
+  assert.deepStrictEqual(keyDescriptor('1', 8), { key: '!', code: 'Digit1', windowsVirtualKeyCode: 49, text: '!' });
+  assert.deepStrictEqual(keyDescriptor('0', 8), { key: ')', code: 'Digit0', windowsVirtualKeyCode: 48, text: ')' });
+  assert.strictEqual(keyDescriptor('a', 8 | 2).text, undefined);
   assert.strictEqual(keyDescriptor('Tab').text, undefined);
 
   const calls = [];
