@@ -1,7 +1,7 @@
 import { spawnSync } from 'child_process';
 import { StringDecoder } from 'string_decoder';
 import { AgySession, retryPendingCleanup } from '../bridge/agy-session.js';
-import { findAgyPath } from '../bridge/agy-client.js';
+import { findAgyPath, readAgyVersion } from '../bridge/agy-client.js';
 
 const MIB = 1024 * 1024;
 
@@ -29,11 +29,6 @@ function parseJson(line) {
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function agyVersion(agyPath) {
-  const result = spawnSync(agyPath, ['--version'], { encoding: 'utf8', timeout: 15000 });
-  return result.stdout?.trim() || null;
 }
 
 function processTreeScript(rootPid) {
@@ -93,7 +88,7 @@ async function measure(options) {
     const report = {
       label: options.label,
       isolateHome: session.isolateHome,
-      agyVersion: agyVersion(agyPath),
+      agyVersion: readAgyVersion(agyPath),
       initMs: session.initWaitMs,
       tools: Array.isArray(initPayload.tools) ? initPayload.tools.length : null,
       processes: processTree(session.proc.pid),

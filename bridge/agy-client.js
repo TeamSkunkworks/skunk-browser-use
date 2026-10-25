@@ -1,4 +1,4 @@
-import { spawn } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -142,6 +142,18 @@ export function spawnAgy(agyPath, args, options = {}) {
     shell: false,
     windowsVerbatimArguments: spec.windowsVerbatimArguments,
   });
+}
+
+export function readAgyVersion(agyPath, { timeout = 15000 } = {}) {
+  const spec = agyLaunch(agyPath, ['--version']);
+  const result = spawnSync(spec.command, spec.args, {
+    encoding: 'utf8',
+    timeout,
+    shell: false,
+    windowsVerbatimArguments: spec.windowsVerbatimArguments,
+    ...(spec.envPatch ? { env: { ...process.env, ...spec.envPatch } } : {}),
+  });
+  return result.stdout?.trim() || null;
 }
 
 const TASKKILL_TIMEOUT_MS = 5000;

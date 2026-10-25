@@ -36,7 +36,7 @@ import { isDevMode, printableText, devLogFilePath, resetDevLog } from '../bridge
 import { createScheduledDispatcher, createScheduledRunner } from '../extension/scheduled-runner.js';
 import { createStatusVerifier } from '../extension/status-verifier.js';
 import { baseModelId, baseModelIds, nearestEffort, pickDefaultModel, resolveSelectedModel, supportedEfforts } from '../extension/model-options.js';
-import { resolveModelAndEffort, splitModelEffort } from '../bridge/agy-client.js';
+import { readAgyVersion, resolveModelAndEffort, splitModelEffort } from '../bridge/agy-client.js';
 import { ensureMockAgy, guardUnfinishedRun, isolateTempDir, wsAuth } from './test-helpers.js';
 
 isolateTempDir();
@@ -6866,6 +6866,21 @@ async function testWindowsCmdShimSpawn() {
     fs.rmSync(dir, { recursive: true, force: true });
   }
   console.log('✓ agy.cmd is found on PATH and the prompt is not a raw shell command.');
+
+  const versionDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-version-'));
+  const versionShim = path.join(versionDir, 'agy.cmd');
+  if (process.platform === 'win32') {
+    fs.writeFileSync(versionShim, '@echo off\r\necho agy 1.4.2\r\n');
+  } else {
+    fs.writeFileSync(versionShim, '#!/bin/sh\necho agy 1.4.2\n');
+    fs.chmodSync(versionShim, 0o755);
+  }
+  try {
+    assert.strictEqual(readAgyVersion(versionShim), 'agy 1.4.2', 'the version probe runs a .cmd shim through the launch wrapper');
+  } finally {
+    fs.rmSync(versionDir, { recursive: true, force: true });
+  }
+  console.log('✓ the agy version probe reads the output of a .cmd shim.');
 }
 async function waitForPidFile(pidFile, timeoutMs = 5000) {
   const deadline = Date.now() + timeoutMs;
