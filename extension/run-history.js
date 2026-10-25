@@ -240,20 +240,20 @@ export class RunHistoryStore {
 
   async writeThread(thread, others, settings, now) {
     let kept = pruneThreads([summarizeThread(thread), ...others], settings, now);
-    let stale = others.filter((entry) => !kept.includes(entry));
+    const stale = others.filter((entry) => !kept.includes(entry));
+    await this.removeThreads(stale);
     for (;;) {
       try {
         await this.storage.set({ [threadStorageKey(thread.id)]: thread, [HISTORY_INDEX_KEY]: kept });
-        await this.removeThreads(stale);
         return;
       } catch (err) {
         if (!isQuotaError(err)) throw err;
         const victim = [...kept].reverse().find((entry) => entry.id !== thread.id);
         if (!victim) throw err;
         kept = kept.filter((entry) => entry !== victim);
-        await this.storage.set({ [HISTORY_INDEX_KEY]: kept });
-        await this.removeThreads([...stale, victim]);
-        stale = [];
+        await this.removeThreads([victim]);
+        const remaining = others.filter((entry) => kept.some((candidate) => candidate.id === entry.id));
+        await this.storage.set({ [HISTORY_INDEX_KEY]: remaining });
       }
     }
   }
