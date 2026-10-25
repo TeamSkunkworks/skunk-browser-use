@@ -321,7 +321,7 @@ function accessibleName(el, ariaLabel) {
   for (const child of el.children || []) visit(child);
   const named = parts.join(' ').replace(/\s+/g, ' ').trim();
   if (named) return named.slice(0, 80);
-  if (el.tagName === 'A') {
+  if (el.tagName === 'A' && el.querySelector('img')) {
     const figure = typeof el.closest === 'function' ? el.closest('figure') : null;
     const caption = nodeLabel(figure?.querySelector('figcaption'));
     if (caption) return caption.slice(0, 80);

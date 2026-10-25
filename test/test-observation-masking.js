@@ -420,6 +420,37 @@ async function testFigureCaptionNamesImageLinkOnRealChrome(client) {
   console.log('✓ An image link inside a figure is named by its figcaption when the image has no alt text.');
 }
 
+const FIGURE_ICON_LINK = `<figure>
+  <img alt="" width="160" height="90">
+  <a id="zoom" href="/zoom"><svg width="16" height="16"></svg></a>
+  <figcaption>Sunset over bay</figcaption>
+</figure>`;
+
+async function testFigureCaptionSkipsIconLinkOnRealChrome(client) {
+  console.log('\n[TEST] A link around an icon inside a figure does not take the figure caption...');
+  const { evaluate, controller } = await openPage(client, FIGURE_ICON_LINK, "Boolean(document.getElementById('zoom'))");
+  const snapshot = await controller.takeSnapshot(1, { vision: false });
+  const observed = formatObservationLines(snapshot.interactiveElements);
+  const zoomRef = await evaluate("document.getElementById('zoom').getAttribute('data-agy-ref')");
+  assert.ok(observed.split('\n').some((row) => row === `[${zoomRef}] link ""`), `The icon link took the caption name:\n${observed}`);
+  console.log('✓ An icon link inside a figure keeps its empty name instead of the figure caption.');
+}
+
+const FIGURE_ALT_IMAGE_LINK = `<figure>
+  <a id="photo" href="/bay"><img alt="Bay at dusk" width="160" height="90"></a>
+  <figcaption>Sunset over bay</figcaption>
+</figure>`;
+
+async function testFigureAltTextBeatsCaptionOnRealChrome(client) {
+  console.log('\n[TEST] An image link with alt text keeps its alt name over the figure caption...');
+  const { evaluate, controller } = await openPage(client, FIGURE_ALT_IMAGE_LINK, "Boolean(document.getElementById('photo'))");
+  const snapshot = await controller.takeSnapshot(1, { vision: false });
+  const observed = formatObservationLines(snapshot.interactiveElements);
+  const photoRef = await evaluate("document.getElementById('photo').getAttribute('data-agy-ref')");
+  assert.ok(observed.split('\n').some((row) => row === `[${photoRef}] link "Bay at dusk"`), `The alt name was replaced by the caption:\n${observed}`);
+  console.log('✓ Alt text on an image link wins over the figure caption.');
+}
+
 async function runAll() {
   const chrome = await startChrome();
   const client = connect(chrome.url);
@@ -432,6 +463,8 @@ async function runAll() {
     await testNonControlsKeepTheirTextOnRealChrome(client);
     await testStaticTextWithTabindexIsNotListed(client);
     await testFigureCaptionNamesImageLinkOnRealChrome(client);
+    await testFigureCaptionSkipsIconLinkOnRealChrome(client);
+    await testFigureAltTextBeatsCaptionOnRealChrome(client);
   } finally {
     client.close();
     const exited = new Promise((resolve) => chrome.proc.once('exit', resolve));
