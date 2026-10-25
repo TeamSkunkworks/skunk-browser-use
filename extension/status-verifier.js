@@ -45,6 +45,7 @@ export function createStatusVerifier({
     } catch (err) {
       if (seq >= lastAppliedSeq) {
         lastAppliedSeq = seq;
+        onBadgeChange?.('확인 실패', 'warning');
         onStateChange?.('error');
       }
     }
