@@ -355,45 +355,50 @@ export class AgySession {
     this.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-browser-'));
     activeSessionDirs.add(this.dir);
     try {
-      fs.writeFileSync(path.join(this.dir, '.owner-pid'), String(process.pid), 'utf8');
+      try {
+        fs.writeFileSync(path.join(this.dir, '.owner-pid'), String(process.pid), 'utf8');
+      } catch (err) {
+        console.warn(`Failed to write PID file in ${this.dir}:`, err);
+      }
+      this.writeAttachments();
+      this.writeAgentDefinition();
+      this.dead = false;
+      this.buffer = '';
+      this.stdoutDecoder = new StringDecoder('utf8');
+      this.stderrDecoder = new StringDecoder('utf8');
+      this.stderrTail = '';
+      this.reasoningChunks = [];
+      this.initAt = 0;
+      this.cumulativeUsage = null;
+      this.proc = spawnAgy(this.agyPath, this.args(), {
+        cwd: this.dir,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: this.spawnEnv(),
+        windowsHide: true,
+      });
+      this.spawnedAt = Date.now();
+      const proc = this.proc;
+      proc.stdout.on('data', (data) => {
+        if (this.proc === proc) this.onData(this.decodeChunk(this.stdoutDecoder, data));
+      });
+      proc.stderr.on('data', (data) => {
+        if (this.proc === proc) this.onStderr(data);
+      });
+      proc.on('error', (err) => {
+        if (this.proc !== proc) return;
+        this.dead = true;
+        this.rejectWaiters(this.withStderr(new AgySessionError(err.message)));
+      });
+      proc.on('exit', () => {
+        if (this.proc !== proc) return;
+        this.dead = true;
+        this.proc = null;
+        this.rejectWaiters(new AgySessionError(this.endedMessage()));
+      });
     } catch (err) {
-      console.warn(`Failed to write PID file in ${this.dir}:`, err);
+      await this.close();
+      throw err;
     }
-    this.writeAttachments();
-    this.writeAgentDefinition();
-    this.dead = false;
-    this.buffer = '';
-    this.stdoutDecoder = new StringDecoder('utf8');
-    this.stderrDecoder = new StringDecoder('utf8');
-    this.stderrTail = '';
-    this.reasoningChunks = [];
-    this.initAt = 0;
-    this.cumulativeUsage = null;
-    this.proc = spawnAgy(this.agyPath, this.args(), {
-      cwd: this.dir,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      env: this.spawnEnv(),
-      windowsHide: true,
-    });
-    this.spawnedAt = Date.now();
-    const proc = this.proc;
-    proc.stdout.on('data', (data) => {
-      if (this.proc === proc) this.onData(this.decodeChunk(this.stdoutDecoder, data));
-    });
-    proc.stderr.on('data', (data) => {
-      if (this.proc === proc) this.onStderr(data);
-    });
-    proc.on('error', (err) => {
-      if (this.proc !== proc) return;
-      this.dead = true;
-      this.rejectWaiters(this.withStderr(new AgySessionError(err.message)));
-    });
-    proc.on('exit', () => {
-      if (this.proc !== proc) return;
-      this.dead = true;
-      this.proc = null;
-      this.rejectWaiters(new AgySessionError(this.endedMessage()));
-    });
   }
 
   spawnEnv() {
