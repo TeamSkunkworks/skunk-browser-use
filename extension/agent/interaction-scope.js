@@ -43,7 +43,14 @@ export function createInteractionScope() {
 
   function isTopmostAtCenter(el) {
     const box = el.getBoundingClientRect();
-    const hit = topmostAt(el.ownerDocument, box.left + box.width / 2, box.top + box.height / 2);
+    const doc = el.ownerDocument;
+    const view = doc.defaultView;
+    const x = box.left + box.width / 2;
+    const y = box.top + box.height / 2;
+    const width = view?.innerWidth ?? doc.documentElement?.clientWidth ?? Infinity;
+    const height = view?.innerHeight ?? doc.documentElement?.clientHeight ?? Infinity;
+    if (box.right <= 0 || box.bottom <= 0 || box.left >= width || box.top >= height) return true;
+    const hit = topmostAt(doc, Math.max(0, Math.min(x, width - 1)), Math.max(0, Math.min(y, height - 1)));
     return !!hit && ancestors(hit).includes(el);
   }
 
