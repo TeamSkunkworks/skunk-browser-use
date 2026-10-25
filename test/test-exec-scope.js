@@ -8,7 +8,7 @@ import WebSocket from 'ws';
 import { ACTION_SCHEMA, BRIDGE_AGENT_NAME, actionSchemaFor, batchActionsFor, buildObservation, buildSessionPreamble, bridgeAgentDefinition, extractAndValidateAction, formatLastActionResult } from '../bridge/agy-client.js';
 import { AgySession } from '../bridge/agy-session.js';
 import { runLocalAction } from '../bridge/local-actions.js';
-import { getAllowedExtensionOrigins, armStandbySession, claimStandbySession, forgetRunImages, rememberRunImages, resetSessionFactory, runImagesFor, setSessionFactory, startBridge, wss } from '../bridge/server.js';
+import { armIdleClose, closeAllSessions, getAllowedExtensionOrigins, armStandbySession, claimStandbySession, forgetRunImages, rememberRunImages, resetSessionFactory, runImagesFor, sessions, setSessionFactory, startBridge, wss } from '../bridge/server.js';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
 import { BridgeClient } from '../extension/bridge-client.js';
 import { EXEC_SCOPES, IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, isWiderScope, localActionsFor, normalizeExecScope } from '../extension/agent/exec-scope.js';
@@ -560,6 +560,56 @@ async function testStoppedQueuedLocalActionNeverStarts() {
   console.log('✓ a stopped local action queued behind other work is rejected without running.');
 }
 
+async function testLocalActionKeepsSessionPastIdleTimer() {
+  console.log('\n[TEST] an idle timer that expires during a local action does not close the session after it...');
+  let closed = 0;
+  setSessionFactory(() => ({
+    turns: 0,
+    async start() {},
+    async ask() {
+      return { action: { action: 'click', ref: 1 }, attempt: 1, usage: null, timings: { modelMs: 1 } };
+    },
+    async close() {
+      closed += 1;
+    },
+  }));
+  const bridge = await startBridge(0);
+  const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/`, wsAuth(bridge.token));
+  await new Promise((resolve) => ws.on('open', resolve));
+  const nextReply = (type, id) => new Promise((resolve) => {
+    const onMessage = (data) => {
+      const msg = JSON.parse(data.toString());
+      if (msg.type === type && msg.id === id) {
+        ws.off('message', onMessage);
+        resolve(msg);
+      }
+    };
+    ws.on('message', onMessage);
+  });
+  try {
+    const runId = 'idle-local-run';
+    const queryReply = nextReply('action_result', 'q-idle');
+    ws.send(JSON.stringify({ type: 'query_action', id: 'q-idle', runId, scope: 'full', step: 1, url: 'https://example.com', goal: 'g', interactiveElements: [] }));
+    assert.strictEqual((await queryReply).success, true);
+    const serverWs = [...wss.clients].find((client) => sessions.has(client));
+    const session = sessions.get(serverWs);
+    armIdleClose(serverWs, 200, sessions);
+    const localReply = nextReply('local_result', 'slow');
+    ws.send(JSON.stringify({ type: 'local_action', id: 'slow', runId, scope: 'full', action: { action: 'shell', command: nodeCommand('setTimeout(() => {}, 1000)') } }));
+    assert.strictEqual((await localReply).success, true);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.strictEqual(closed, 0, 'the session stays open after the local action ends');
+    assert.strictEqual(sessions.get(serverWs), session);
+  } finally {
+    resetSessionFactory();
+    ws.close();
+    bridge.server.close();
+    for (const client of wss.clients) client.terminate();
+    await closeAllSessions();
+  }
+  console.log('✓ the idle timer is paused while a local action runs and re-armed after it.');
+}
+
 async function testBridgeRejectsForeignOrigin() {
   console.log('\n[TEST] the bridge upgrade refuses browser origins other than the extension...');
   const bridge = await startBridge(0);
@@ -730,6 +780,7 @@ async function runAll() {
   await testLocalReadsAreNotStalls();
   await testBridgeLocalActionProtocol();
   await testStoppedQueuedLocalActionNeverStarts();
+  await testLocalActionKeepsSessionPastIdleTimer();
   await testBridgeRejectsForeignOrigin();
   await testSecretTokenFileIsProtected();
   console.log('\n✅ execution scope tests passed');
