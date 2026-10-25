@@ -377,6 +377,31 @@ try {
   base = `http://127.0.0.1:${server.address().port}`;
   browser = await chromium.launch({ headless: true });
 
+  await run('기록 상세 코드 블록은 아이콘과 복사 피드백을 제공한다', () =>
+    openSidepanel({ bridge: answerWith('```js\nconsole.log(42);\n```') }, async (page) => {
+      await waitForReady(page);
+      await page.evaluate(() => {
+        window.__copiedCode = [];
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+          writeText: async (text) => window.__copiedCode.push(text),
+        } });
+      });
+      await submitGoal(page, GOAL);
+      await waitForText(page, '.turn-answer code', 'console.log(42);');
+      await page.click('#btnOpenHistory');
+      await waitForText(page, '#historyList', GOAL);
+      await page.click('#historyList .history-open');
+      const button = page.locator('#historyDetailView .md-copy');
+      await button.waitFor();
+      assert.strictEqual(await button.locator('svg').count(), 1);
+      const originalIcon = await button.innerHTML();
+      await button.click();
+      await page.waitForFunction(() => window.__copiedCode.length === 1);
+      assert.deepStrictEqual(await page.evaluate(() => window.__copiedCode), ['console.log(42);']);
+      assert.notStrictEqual(await button.innerHTML(), originalIcon);
+      await page.waitForFunction((html) => document.querySelector('#historyDetailView .md-copy').innerHTML === html, originalIcon);
+    }));
+
   await run('좁은 패널: 표는 단어와 가격을 보존하며 가로 스크롤하고 문단과 코드는 기존 표시를 유지한다', () => {
     const longUrl = `https://example.com/${'longpath'.repeat(40)}`;
     const message = [

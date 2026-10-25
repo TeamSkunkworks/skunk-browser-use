@@ -1,3 +1,4 @@
+import { copyWithFeedback } from './copy-feedback.js';
 import { icon } from './ui-icons.js';
 import { renderMarkdown } from './markdown.js';
 import { buildMetricsTable } from './metrics-table.js';
@@ -114,6 +115,11 @@ export function createHistoryView({
       if (turn.outcome === 'done') {
         const answer = element(doc, 'div', 'turn-answer');
         answer.replaceChildren(renderMarkdown(turn.result, doc));
+        for (const button of answer.querySelectorAll('.md-copy')) {
+          const code = button.closest('.md-codeblock')?.querySelector('pre code');
+          button.innerHTML = icon('copy', 14);
+          button.onclick = () => copyWithFeedback(button, code?.textContent || '', 14);
+        }
         section.appendChild(answer);
       } else {
         section.appendChild(element(doc, 'p', 'history-turn-error', turn.result));

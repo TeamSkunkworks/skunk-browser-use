@@ -1,3 +1,4 @@
+import { copyWithFeedback } from './copy-feedback.js';
 import { BridgeClient } from './bridge-client.js';
 import { CdpController } from './agent/cdp-controller.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from './agent/scheduler.js';
@@ -1124,16 +1125,6 @@ function wireTurnControls(turn) {
     if (turn.summary.disabled) return;
     setTraceOpen(turn, turn.summary.getAttribute('aria-expanded') !== 'true');
   };
-}
-
-async function copyWithFeedback(button, text, size) {
-  try {
-    await navigator.clipboard.writeText(text);
-    button.innerHTML = icon('check', size);
-    setTimeout(() => {
-      button.innerHTML = icon('copy', size);
-    }, 1200);
-  } catch (_) {}
 }
 
 function renderAnswer(container, message) {
