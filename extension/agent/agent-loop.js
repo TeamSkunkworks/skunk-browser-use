@@ -84,11 +84,13 @@ export function nextRepeatState(state, signature) {
   let unchangedStreak = state?.unchangedStreak || 0;
   let repeatNote = '';
   if (previousSignature && signature === previousSignature && lastActionType && !STALL_EXEMPT.has(lastActionType) && !lastActionYielded) {
-    unchangedStreak = streakAction === actionKey ? unchangedStreak + 1 : 1;
-    streakAction = actionKey;
+    streakAction = unchangedStreak === 0 || streakAction === actionKey ? actionKey : '';
+    unchangedStreak += 1;
     if (unchangedStreak >= 2) {
       const ref = lastActionRef ? ` ref ${lastActionRef}` : '';
-      repeatNote = `The last action (${lastActionType}${ref}) did not change the page. It was repeated ${unchangedStreak} times. Choose a different action such as scroll, find, click_at, another ref, or done.`;
+      repeatNote = streakAction
+        ? `The last action (${lastActionType}${ref}) did not change the page. It was repeated ${unchangedStreak} times. Choose a different action such as scroll, find, click_at, another ref, or done.`
+        : `The last ${unchangedStreak} actions did not change the page. Choose a different action such as scroll, find, click_at, another ref, or done.`;
     }
   } else if (!previousSignature || signature !== previousSignature) {
     unchangedStreak = 0;
