@@ -77,22 +77,30 @@ function observeControlNote(reason) {
 export function nextRepeatState(state, signature) {
   const previousSignature = state?.previousSignature || '';
   const lastActionType = state?.lastActionType || '';
+  const lastActionRef = state?.lastActionRef || '';
   const lastActionYielded = Boolean(state?.lastActionYielded);
+  const actionKey = `${lastActionType} ${lastActionRef}`;
+  let streakAction = state?.streakAction || '';
   let unchangedStreak = state?.unchangedStreak || 0;
   let repeatNote = '';
   if (previousSignature && signature === previousSignature && lastActionType && !STALL_EXEMPT.has(lastActionType) && !lastActionYielded) {
+    streakAction = unchangedStreak === 0 || streakAction === actionKey ? actionKey : '';
     unchangedStreak += 1;
     if (unchangedStreak >= 2) {
-      const ref = state?.lastActionRef ? ` ref ${state.lastActionRef}` : '';
-      repeatNote = `The last action (${lastActionType}${ref}) did not change the page. It was repeated ${unchangedStreak} times. Choose a different action such as scroll, find, click_at, another ref, or done.`;
+      const ref = lastActionRef ? ` ref ${lastActionRef}` : '';
+      repeatNote = streakAction
+        ? `The last action (${lastActionType}${ref}) did not change the page. It was repeated ${unchangedStreak} times. Choose a different action such as scroll, find, click_at, another ref, or done.`
+        : `The last ${unchangedStreak} actions did not change the page. Choose a different action such as scroll, find, click_at, another ref, or done.`;
     }
   } else if (!previousSignature || signature !== previousSignature) {
     unchangedStreak = 0;
+    streakAction = '';
   }
   return {
     previousSignature: signature,
     lastActionType,
-    lastActionRef: state?.lastActionRef || '',
+    lastActionRef,
+    streakAction,
     unchangedStreak,
     repeatNote,
   };
@@ -700,6 +708,7 @@ export class AgentLoop {
           lastActionType: this.repeatState?.lastActionType || '',
           lastActionRef: this.repeatState?.lastActionRef || '',
           lastActionYielded: lastActionYielded,
+          streakAction: repeat.streakAction,
           unchangedStreak: repeat.unchangedStreak,
         };
         if (snapshot.blockingDialog) {
