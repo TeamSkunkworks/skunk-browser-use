@@ -9,8 +9,10 @@ import { clampInt } from '../extension/agent/page-tools.js';
 import { localActionsFor } from '../extension/agent/exec-scope.js';
 
 const SECRET_TOKEN_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'secret.token');
+const SECRET_TOKEN_DIR = path.dirname(SECRET_TOKEN_FILE);
 const SECRET_FILE_ERROR = 'path is a protected bridge file';
 const LIST_ENTRY_LIMIT = 200;
+const nameCollator = new Intl.Collator();
 const READ_CHARS_DEFAULT = 8000;
 const READ_CHARS_MAX = 20000;
 const READ_BYTES_LIMIT = 256 * 1024;
@@ -104,13 +106,14 @@ async function isDirectoryEntry(dir, entry) {
 async function listDir(action) {
   const dir = requireAbsolute(action.path);
   const realDir = await fs.promises.realpath(dir);
+  const hidesSecret = samePath(realDir, SECRET_TOKEN_DIR);
   const entries = (await fs.promises.readdir(dir, { withFileTypes: true }))
-    .filter((entry) => !samePath(path.join(realDir, entry.name), SECRET_TOKEN_FILE));
+    .filter((entry) => !hidesSecret || !samePath(path.join(realDir, entry.name), SECRET_TOKEN_FILE));
   const listed = await Promise.all(entries.map(async (entry) => ({
     name: entry.name,
     isDirectory: await isDirectoryEntry(dir, entry),
   })));
-  listed.sort((a, b) => Number(b.isDirectory) - Number(a.isDirectory) || a.name.localeCompare(b.name));
+  listed.sort((a, b) => Number(b.isDirectory) - Number(a.isDirectory) || nameCollator.compare(a.name, b.name));
   const shown = listed
     .slice(0, LIST_ENTRY_LIMIT)
     .map((entry) => `${entry.name}${entry.isDirectory ? '/' : ''}`);
