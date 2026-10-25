@@ -440,6 +440,9 @@ export function formatObservationLines(items) {
 export function clearAgyRefs(root, seen, keep) {
   if (!root || seen.has(root) || typeof root.querySelectorAll !== 'function') return;
   seen.add(root);
+  if (!keep && root.defaultView) {
+    try { delete root.defaultView[Symbol.for('agy.refCounter')]; } catch (e) {}
+  }
   try {
     root.querySelectorAll('[data-agy-ref],[data-agy-found]').forEach((el) => {
       if (!keep || !keep.has(el)) el.removeAttribute('data-agy-ref');
@@ -879,20 +882,29 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0 } = {}) {
       }
       const counterKey = Symbol.for('agy.refCounter');
       let next = Math.max(Number(window[counterKey]) || 0, REF_BASE);
+      const validRef = (ref) => REF_BASE
+        ? ref > REF_BASE && ref < REF_BASE + 1000
+        : ref > 0 && Math.floor(ref / 1000) % 2 === 0 && ref % 1000 !== 0;
       const claimed = new Set();
       const refs = list.map((candidate) => {
         const raw = candidate.el.getAttribute('data-agy-ref') || '';
         const known = /^\d+$/.test(raw) ? Number(raw) : 0;
-        if (known > 0 && known <= next && !claimed.has(known)) {
+        if (validRef(known) && known <= next && !claimed.has(known)) {
           claimed.add(known);
           return known;
         }
         return 0;
       });
+      if (REF_BASE && next + refs.filter((ref) => !ref).length >= REF_BASE + 1000) {
+        if (list.length >= 1000) throw new Error('Frame ref capacity exceeded');
+        next = REF_BASE;
+        refs.fill(0);
+      }
       clearAgyRefs(document, new Set(), new Set(list.map((candidate) => candidate.el)));
       const assigned = refs.map((ref, index) => {
         if (ref) return ref;
         next += 1;
+        if (!REF_BASE && !validRef(next)) next = (Math.floor(next / 2000) + 1) * 2000 + 1;
         try { list[index].el.setAttribute('data-agy-ref', String(next)); } catch (e) {}
         return next;
       });

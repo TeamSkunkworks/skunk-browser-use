@@ -1819,6 +1819,67 @@ try {
     }),
   );
 
+  await run('본문 ref가 1000을 넘어도 교차 출처 iframe ref와 겹치지 않는다', () =>
+    withController('/iframe-cross-host', async ({ page, ctl }) => {
+      await page.evaluate(() => {
+        window[Symbol.for('agy.refCounter')] = 995;
+        const controls = document.createElement('div');
+        controls.innerHTML = Array.from({ length: 20 }, (_, index) => `<button>Post ${index}</button>`).join('');
+        document.body.prepend(controls);
+      });
+      const snapshot = await ctl.takeSnapshot(TAB_ID);
+      const refs = snapshot.interactiveElements.map((el) => el.ref);
+      assert.equal(new Set(refs).size, refs.length);
+      assert.ok(snapshot.interactiveElements.some((el) => el.text.startsWith('Post ') && el.ref > 2000));
+      const pay = snapshot.interactiveElements.find((el) => el.text === '결제');
+      assert.ok(pay.ref > 1000 && pay.ref < 2000);
+      assert.equal((await ctl.click(TAB_ID, pay)).ok, true);
+      const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
+      assert.equal(await frame.locator('#pay').getAttribute('data-agy-ref'), String(pay.ref));
+    }),
+  );
+
+  await run('교차 출처 iframe ref 카운터가 블록 끝에 닿아도 다른 프레임 번호로 넘어가지 않는다', () =>
+    withController('/iframe-cross-host', async ({ ctl }) => {
+      const first = await ctl.takeSnapshot(TAB_ID);
+      const pay = first.interactiveElements.find((el) => el.text === '결제');
+      const scope = await ctl.scopeFor(ctl.session.target, pay);
+      await ctl.evaluate(scope.target, `(() => {
+        window[Symbol.for('agy.refCounter')] = 1999;
+        document.body.appendChild(document.createElement('button')).textContent = 'New payment action';
+      })()`, { contextId: scope.contextId });
+      ctl.cachedFingerprint = '';
+      const second = await ctl.takeSnapshot(TAB_ID);
+      const frameRefs = second.interactiveElements.filter((el) => el.frameId).map((el) => el.ref);
+      assert.ok(frameRefs.length > 0);
+      assert.ok(frameRefs.every((ref) => ref > 1000 && ref < 2000));
+      assert.equal(new Set(second.interactiveElements.map((el) => el.ref)).size, second.interactiveElements.length);
+    }),
+  );
+
+  await run('최상위 문서를 새로고침하면 이전 iframe 슬롯을 해제한다', () =>
+    withController('/iframe-cross-host', async ({ page, ctl }) => {
+      await ctl.takeSnapshot(TAB_ID);
+      for (let index = 0; index < 3; index += 1) {
+        await page.reload();
+        const snapshot = await ctl.takeSnapshot(TAB_ID);
+        assert.equal(ctl.frameRefSlots.size, 1);
+        const pay = snapshot.interactiveElements.find((el) => el.text === '결제');
+        assert.ok(pay.ref > 1000 && pay.ref < 2000);
+      }
+    }),
+  );
+
+  await run('실행을 다시 시작하면 같은 문서의 ref 카운터가 처음 번호로 돌아간다', () =>
+    withController('/iframe-cross-host', async ({ ctl }) => {
+      const first = await ctl.takeSnapshot(TAB_ID);
+      await ctl.endSession();
+      await ctl.beginSession(TAB_ID);
+      const second = await ctl.takeSnapshot(TAB_ID);
+      assert.deepEqual(second.interactiveElements.map((el) => el.ref), first.interactiveElements.map((el) => el.ref));
+    }),
+  );
+
   await run('iframe 본문: 프레임 본문은 프레임당 상한에서 잘리고, read로 끝까지 읽힌다', () =>
     withController('/iframe-long-host', async ({ ctl }) => {
       const snapshot = await ctl.takeSnapshot(TAB_ID);

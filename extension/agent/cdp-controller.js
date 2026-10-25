@@ -1384,6 +1384,14 @@ export class CdpController {
     if (chrome.debugger.onEvent?.addListener) {
       this._boundEvent = (source, method, params) => {
         if (!source || source.tabId !== tabId) return;
+        if (method === 'Page.frameNavigated' && !source.sessionId && params?.frame && !params.frame.parentId) {
+          for (const key of this.frameRefSlots?.keys() || []) {
+            if (key.startsWith(`${tabId}:`)) this.frameRefSlots.delete(key);
+          }
+          this.cachedFingerprint = '';
+          this.cachedSnapshot = null;
+          return;
+        }
         if (method === 'Page.javascriptDialogOpening') {
           this.pendingDialog = params || { type: 'alert', message: '' };
           for (const waiter of this._dialogWaiters) {
@@ -1739,7 +1747,7 @@ export class CdpController {
     if (!this.frameRefSlots) this.frameRefSlots = new Map();
     const key = `${tabId}:${meta.frameId || meta.sessionId || meta.url || ''}`;
     if (!this.frameRefSlots.has(key)) this.frameRefSlots.set(key, this.frameRefSlots.size + 1);
-    return this.frameRefSlots.get(key) * FRAME_REF_BLOCK;
+    return (this.frameRefSlots.get(key) * 2 - 1) * FRAME_REF_BLOCK;
   }
 
   absorbFrameElements(snapshot, inner, offset, meta) {
