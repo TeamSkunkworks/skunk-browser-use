@@ -1,7 +1,7 @@
 import { clearAgyRefs, composePageText, FRAME_TEXT_LIMIT, frameTextBlock, getSnapshotScript, INTERACTIVE_QUERY, labelHelpersSource, PDF_VIEWER_NOTE } from './dom-snapshot.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from './ignore-error.js';
 import { createInteractionScope } from './interaction-scope.js';
-import { PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
+import { getPageFingerprintScript, PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
 import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, formatSearchDetail, formatToolsDetail, pageTextCapInline, sliceRead } from './page-tools.js';
 
 export { PAGE_FINGERPRINT_SCRIPT };
@@ -1268,6 +1268,7 @@ export class CdpController {
   }
 
   resetSessionState() {
+    this.frameRefSlots = new Map();
     this.pendingDialog = null;
     this.consoleLogs = [];
     this.networkLogs = [];
@@ -1921,9 +1922,21 @@ export class CdpController {
     const started = Date.now();
     let fingerprint = '';
     try {
-      const pageFp = await this.evaluate(target, PAGE_FINGERPRINT_SCRIPT);
+      const script = getPageFingerprintScript({ externalFrames: true });
+      const page = await this.evaluate(target, script);
+      const pageFp = page?.fingerprint;
       const frameFp = [...(this.childSessions?.values() || [])].map((child) => child.url || '').sort().join(',');
-      fingerprint = pageFp ? `${pageFp}||${frameFp}` : '';
+      const keys = [];
+      let complete = Boolean(pageFp);
+      if (complete && page.needsExternalFrames) {
+        const { visited, unread } = await this.eachChildFrame(target, { filter: () => true }, async (scope, meta) => {
+          const inner = await this.evaluate(scope.target, script, { contextId: scope.contextId });
+          if (!inner?.fingerprint) complete = false;
+          keys.push([meta.frameId, meta.sessionId, meta.url, inner?.fingerprint]);
+        });
+        if (!visited || visited >= MAX_CHILD_FRAMES || unread.length) complete = false;
+      }
+      fingerprint = complete ? JSON.stringify([tabId, pageFp, frameFp, keys]) : '';
     } catch (_) {
       fingerprint = '';
     }

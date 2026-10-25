@@ -116,7 +116,9 @@ export function pageSignature(snapshot) {
 export const PAGE_FRAME_DEPTH_LIMIT = 4;
 export const PAGE_FRAME_LIMIT = 16;
 
-export const PAGE_FINGERPRINT_SCRIPT = `(() => {
+export function getPageFingerprintScript({ externalFrames = false } = {}) {
+  return `(() => {
+  const externalFrames = ${JSON.stringify(externalFrames)};
   const PAGE_CHANGE_CONTROL_LIMIT = ${PAGE_CHANGE_CONTROL_LIMIT};
   const PAGE_CHANGE_TEXT_SAMPLE = ${PAGE_CHANGE_TEXT_SAMPLE};
   const PAGE_CHANGE_LABEL_LIMIT = ${PAGE_CHANGE_LABEL_LIMIT};
@@ -130,6 +132,7 @@ export const PAGE_FINGERPRINT_SCRIPT = `(() => {
   const CONTROL_SELECTOR = 'button,a,input,textarea,select,summary,[role],[tabindex],[onclick],[contenteditable],[data-agy-ref]';
   let framesLeft = PAGE_FRAME_LIMIT;
   let unreadableFrame = false;
+  let needsExternalFrames = false;
   function documentKey(doc, href, depth) {
     const scroller = doc.scrollingElement;
     let sample = '';
@@ -205,7 +208,12 @@ export const PAGE_FINGERPRINT_SCRIPT = `(() => {
         }
       }
       if (!inner) {
-        if (shown) unreadableFrame = true;
+        if (shown) {
+          if (externalFrames && framesLeft > 0 && depth < PAGE_FRAME_DEPTH_LIMIT) {
+            needsExternalFrames = true;
+            frameKeys.push(JSON.stringify(['external', frame.src || '', Math.round(r.top), Math.round(r.left), Math.round(r.width), Math.round(r.height)]));
+          } else unreadableFrame = true;
+        }
         continue;
       }
       framesLeft -= 1;
@@ -214,5 +222,10 @@ export const PAGE_FINGERPRINT_SCRIPT = `(() => {
     return frameKeys.length ? \`\${key}{\${frameKeys.join('}{')}}\` : key;
   }
   const key = documentKey(document, String(location.href || ''), 0);
-  return unreadableFrame ? '' : \`\${document.visibilityState}|\${key}\`;
+  const generation = externalFrames ? String(document.defaultView?.performance?.timeOrigin || '') : '';
+  const fingerprint = unreadableFrame ? '' : \`\${document.visibilityState}|\${generation}|\${key}\`;
+  return externalFrames ? { fingerprint, needsExternalFrames } : fingerprint;
 })()`;
+}
+
+export const PAGE_FINGERPRINT_SCRIPT = getPageFingerprintScript();

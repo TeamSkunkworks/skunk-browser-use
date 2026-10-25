@@ -12994,7 +12994,53 @@ async function testIgnoreErrorHelpersAndInjectedScriptScope() {
   console.log('✓ ignoreError helpers behave and injected scripts define ignoreError.');
 }
 
+async function testExternalFrameFingerprintCoverage() {
+  const ctl = new CdpController();
+  let snapshots = 0;
+  let mode = 'complete';
+  let value = 'initial';
+  ctl.evaluate = async (target, expression, options) => {
+    if (expression.includes('inPageSnapshot')) {
+      snapshots += 1;
+      return { url: 'https://main.example/', interactiveElements: [], visibleText: value };
+    }
+    if (options?.contextId) {
+      if (mode === 'throw') throw new Error('frame detached');
+      return { fingerprint: mode === 'empty' ? '' : value, needsExternalFrames: false };
+    }
+    return { fingerprint: 'main', needsExternalFrames: true };
+  };
+  ctl.collectChildFrames = async () => {};
+  ctl.eachChildFrame = async (target, options, visit) => {
+    await visit({ target, contextId: 2 }, { frameId: 'frame', sessionId: '', url: 'https://child.example/' });
+    return { visited: mode === 'limit' ? 8 : 1, unread: mode === 'unread' ? ['https://missing.example/'] : [] };
+  };
+  const target = { tabId: 1 };
+  await ctl.captureSnapshot(1, target);
+  await ctl.captureSnapshot(1, target);
+  assert.equal(snapshots, 1, 'fully fingerprinted child frames permit cache hits');
+  value = 'changed';
+  await ctl.captureSnapshot(1, target);
+  assert.equal(snapshots, 2, 'child-only changes invalidate the cache');
+  for (const failure of ['unread', 'empty', 'throw', 'limit']) {
+    mode = failure;
+    await ctl.captureSnapshot(1, target);
+    assert.equal(ctl.cachedSnapshot, null, `${failure} must disable caching`);
+    assert.equal(ctl.cachedFingerprint, '');
+  }
+  mode = 'complete';
+  await ctl.captureSnapshot(1, target);
+  const recovered = snapshots;
+  await ctl.captureSnapshot(1, target);
+  assert.equal(snapshots, recovered, 'frame coverage recovery permits cache hits again');
+  ctl.frameRefSlots.set('old-frame', 1);
+  ctl.resetSessionState();
+  assert.equal(ctl.frameRefSlots.size, 0);
+  console.log('✓ External frame fingerprints cache complete reads and reject incomplete coverage.');
+}
+
 async function runAll() {
+  await testExternalFrameFingerprintCoverage();
   ensureMockAgy();
   console.log('========================================================');
   console.log('Running Complete End-to-End agy-browser-use Test Suite');
