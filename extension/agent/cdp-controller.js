@@ -602,9 +602,27 @@ export function buildReadTextScript(ref) {
       if (!el) return { ok: false, reason: 'not_found' };
       const tag = String(el.tagName || '').toUpperCase();
       const { isPassword, isPayment, isIdentity } = sensitiveValueFlags(el, accessibleName(el, el.getAttribute('aria-label') || ''));
+      const shadowed = Boolean(el.shadowRoot) || Array.from(el.querySelectorAll?.('*') || []).some((node) => node.shadowRoot);
+      function shadowAwareText(node) {
+        if (node.nodeType === 3) return node.textContent || '';
+        if (node.nodeType !== 1 || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(node.tagName)) return '';
+        const style = getComputedStyle(node);
+        if (style.display === 'none') return '';
+        const block = !['inline', 'contents', 'inline-block'].includes(style.display);
+        let children = node.childNodes;
+        if (node.shadowRoot) {
+          children = node.shadowRoot.childNodes;
+        } else if (node.tagName === 'SLOT' && typeof node.assignedNodes === 'function') {
+          const assigned = node.assignedNodes({ flatten: true });
+          if (assigned.length) children = assigned;
+        }
+        return (block ? '\\n' : '') + Array.from(children, shadowAwareText).join('') + (block ? '\\n' : '');
+      }
       const text = String((tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT')
         ? (el.value == null ? '' : el.value)
-        : (el.innerText || el.textContent || ''));
+        : (shadowed
+          ? shadowAwareText(el).split('\\n').map((line) => line.replace(/\\s+/g, ' ').trim()).filter(Boolean).join('\\n')
+          : (el.innerText || el.textContent || '')));
       if (isPassword || isPayment || isIdentity) {
         return { ok: true, text: text ? ('(filled, ' + text.length + ' chars)') : '', source: 'ref ${cleanRef}' };
       }
