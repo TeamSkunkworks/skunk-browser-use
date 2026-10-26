@@ -6403,8 +6403,8 @@ async function testSessionPathRemains() {
   console.log('✓ Queries still go through the persistent session, not a one-shot pty spawn.');
 }
 async function testFailedSessionStartCleansResources() {
-  const { activeSessionDirs } = await import('../bridge/agy-session.js');
-  for (const stage of ['writeAttachments', 'writeAgentDefinition', 'args', 'spawnedAt']) {
+  const { activeSessionDirs, retryPendingCleanup } = await import('../bridge/agy-session.js');
+  for (const stage of ['writeAttachments', 'writeAgentDefinition', 'args', 'spawnEnv', 'spawnedAt', 'spawnError']) {
     const session = new AgySession({ goal: 'failed startup', agyPath: process.execPath });
     const failure = new Error(`startup failure: ${stage}`);
     let createdDir = '';
@@ -6412,10 +6412,12 @@ async function testFailedSessionStartCleansResources() {
     const fail = () => {
       createdDir = session.dir;
       spawnedPid = session.proc?.pid;
+      if (session.proc) assert.ok(session.proc.listenerCount('error') > 0);
       throw failure;
     };
-    if (stage === 'spawnedAt') {
+    if (stage === 'spawnedAt' || stage === 'spawnError') {
       session.args = () => ['-e', 'setInterval(() => {}, 1000)'];
+      if (stage === 'spawnError') session.agyPath = path.join(os.tmpdir(), `agy-missing-${crypto.randomUUID()}`);
       Object.defineProperty(session, 'spawnedAt', { set: fail });
     } else {
       session[stage] = fail;
@@ -6436,6 +6438,38 @@ async function testFailedSessionStartCleansResources() {
     } finally {
       await session.close();
     }
+  }
+  const session = new AgySession({ goal: 'failed startup cleanup retry' });
+  const failure = new Error('startup failure before locked directory cleanup');
+  const originalRmSync = fs.rmSync;
+  let createdDir = '';
+  let failRm = true;
+  session.writeAttachments = () => {
+    createdDir = session.dir;
+    throw failure;
+  };
+  fs.rmSync = (target, options) => {
+    if (failRm && target === createdDir) {
+      throw Object.assign(new Error('EPERM: directory is locked'), { code: 'EPERM' });
+    }
+    return originalRmSync(target, options);
+  };
+  try {
+    await assert.rejects(session.start(), (err) => err === failure);
+    assert.ok(createdDir);
+    assert.strictEqual(fs.existsSync(createdDir), true);
+    assert.strictEqual(activeSessionDirs.has(createdDir), false);
+    assert.strictEqual(session.dir, createdDir);
+    assert.strictEqual(session.proc, null);
+    assert.strictEqual(session.dead, true);
+    failRm = false;
+    retryPendingCleanup();
+    assert.strictEqual(fs.existsSync(createdDir), false);
+    await session.close();
+    assert.strictEqual(session.dir, '');
+  } finally {
+    fs.rmSync = originalRmSync;
+    await session.close();
   }
   console.log('✓ Failed startup cleans temporary directories and spawned processes before rejecting.');
 }

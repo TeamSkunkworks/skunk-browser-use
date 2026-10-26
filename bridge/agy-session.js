@@ -376,7 +376,6 @@ export class AgySession {
         env: this.spawnEnv(),
         windowsHide: true,
       });
-      this.spawnedAt = Date.now();
       const proc = this.proc;
       proc.stdout.on('data', (data) => {
         if (this.proc === proc) this.onData(this.decodeChunk(this.stdoutDecoder, data));
@@ -395,6 +394,7 @@ export class AgySession {
         this.proc = null;
         this.rejectWaiters(new AgySessionError(this.endedMessage()));
       });
+      this.spawnedAt = Date.now();
     } catch (err) {
       await this.close();
       throw err;
