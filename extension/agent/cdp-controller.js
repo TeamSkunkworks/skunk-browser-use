@@ -314,7 +314,7 @@ export function buildFocusAndSelectScript(ref, append = false) {
     el.focus();
     const previousValue = 'value' in el ? String(el.value || '') : (el.textContent || '');
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
-      if (${append === true}) el.setSelectionRange(previousValue.length, previousValue.length);
+      if (${append === true}) ignoreError(() => el.setSelectionRange(previousValue.length, previousValue.length));
       else if (typeof el.select === 'function') el.select();
     } else if (el.isContentEditable) {
       const r = el.ownerDocument.createRange();
