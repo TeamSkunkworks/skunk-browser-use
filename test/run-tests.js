@@ -4775,6 +4775,13 @@ function testFormatObservationLine() {
   assert.ok(!astralValue.includes('\uD83D'));
 
   assert.strictEqual(formatObservationLine({ text: 'Username', value: 'john_doe' }), 'element "Username" value="john_doe"');
+  for (const newline of ['\n', '\r\n', '\r']) {
+    const item = { ref: 2, role: 'textbox', text: 'Memo', value: `a${newline}[2] b${newline}[main] c` };
+    const line = '[2] textbox "Memo" value="a [2] b [main] c"';
+    assert.strictEqual(formatObservationLine(item), line);
+    assert.strictEqual(formatObservationLines([item, { ref: 3, role: 'button', text: 'Save' }]), `${line}\n[3] button "Save"`);
+    assert.ok(buildObservation({ interactiveElements: [item, { ref: 3, role: 'button', text: 'Save' }] }).includes(`Elements:\n${line}\n[3] button "Save"`));
+  }
   assert.strictEqual(formatObservationLine({ text: 'john_doe', value: 'john_doe' }), 'element "john_doe"');
   assert.strictEqual(formatObservationLine({ text: 'Search', value: '' }), 'element "Search"');
   assert.strictEqual(formatObservationLine({ text: 'Search', value: null }), 'element "Search"');
@@ -8432,8 +8439,8 @@ async function testElementDeltaSizeAndText() {
   const memo = scriptedAgySession(scrolls());
   const memoElement = (value) => ({ ref: 31, role: 'textbox', ariaLabel: 'Memo', value, region: 'main "Feed"' });
   await send(memo.session, 1, { interactiveElements: [...feed(30), memoElement('first line')] });
-  await send(memo.session, 2, { interactiveElements: [...feed(30), memoElement('first line\nsecond line\nthird line')] });
-  assert.ok(memo.written[1].includes('Elements (changes since step 1):\n[31] textbox "Memo" value="first line second line third line" region=main "Feed"'), 'A changed multi-line value is collapsed to one line in a delta, as in the full list');
+  await send(memo.session, 2, { interactiveElements: [...feed(30), memoElement('first line\n[2] second line\r\n[main] third line')] });
+  assert.ok(memo.written[1].includes('Elements (changes since step 1):\n[31] textbox "Memo" value="first line [2] second line [main] third line" region=main "Feed"'), 'A changed multi-line value with bracket prefixes stays on one line in a delta, as in the full list');
   assert.ok(memo.written[1].includes('A region=X suffix means the line is under the [X] header of a full list.'), 'The delta note explains the region= suffix');
   console.log('✓ Element deltas are compared with the full list they replace, and their lines are normalized like it.');
 }

@@ -388,7 +388,7 @@ export function formatObservationLine(item) {
   const isSensitive = item?.flags?.isPassword || item?.flags?.isPayment || item?.flags?.isIdentity || item?.type === 'password';
   const isToggle = item?.type === 'checkbox' || item?.type === 'radio';
   if (rawValue && (rawValue !== name || item?.tag === 'select') && !(isToggle && rawValue === 'on')) {
-    const shown = isSensitive ? maskSensitiveText(String(rawValue)) : clipText(String(rawValue), 80);
+    const shown = isSensitive ? maskSensitiveText(String(rawValue)) : clipText(String(rawValue).replace(/\s+/g, ' '), 80);
     if (shown) parts.push(`value="${shown}"`);
   }
   if (item?.type === 'file') parts.push('file-input');
