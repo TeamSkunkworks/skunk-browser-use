@@ -1907,6 +1907,120 @@ try {
     }),
   );
 
+  await run('본문 ref가 1000을 넘어도 교차 출처 iframe ref와 겹치지 않는다', () =>
+    withController('/iframe-cross-host', async ({ page, ctl }) => {
+      await page.evaluate(() => {
+        window[Symbol.for('agy.refCounter')] = 995;
+        const controls = document.createElement('div');
+        controls.innerHTML = Array.from({ length: 20 }, (_, index) => `<button>Post ${index}</button>`).join('');
+        document.body.prepend(controls);
+      });
+      const snapshot = await ctl.takeSnapshot(TAB_ID);
+      const refs = snapshot.interactiveElements.map((el) => el.ref);
+      assert.equal(new Set(refs).size, refs.length);
+      assert.ok(snapshot.interactiveElements.some((el) => el.text.startsWith('Post ') && el.ref > 2000));
+      const pay = snapshot.interactiveElements.find((el) => el.text === '결제');
+      assert.ok(pay.ref > 1000 && pay.ref < 2000);
+      assert.equal((await ctl.click(TAB_ID, pay)).ok, true);
+      const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
+      assert.equal(await frame.locator('#pay').getAttribute('data-agy-ref'), String(pay.ref));
+    }),
+  );
+
+  await run('교차 출처 iframe 블록이 소진되면 기존 ref를 보존하고 새 블록을 할당한다', () =>
+    withController('/iframe-cross-host', async ({ ctl }) => {
+      const first = await ctl.takeSnapshot(TAB_ID);
+      const pay = first.interactiveElements.find((el) => el.text === '결제');
+      const scope = await ctl.scopeFor(ctl.session.target, pay);
+      await ctl.evaluate(scope.target, `(() => {
+        window[Symbol.for('agy.refCounter')] = 1999;
+        document.body.appendChild(document.createElement('button')).textContent = 'New payment action';
+      })()`, { contextId: scope.contextId });
+      ctl.cachedFingerprint = '';
+      const second = await ctl.takeSnapshot(TAB_ID);
+      const frameRefs = second.interactiveElements.filter((el) => el.frameId).map((el) => el.ref);
+      assert.ok(frameRefs.length > 0);
+      assert.ok(frameRefs.every((ref) => Math.floor(ref / 1000) % 2 === 1));
+      assert.equal(second.interactiveElements.find((el) => el.text === '결제').ref, pay.ref);
+      const added = second.interactiveElements.find((el) => el.text === 'New payment action');
+      assert.ok(added.ref > 3000 && added.ref < 4000);
+      assert.equal(new Set(second.interactiveElements.map((el) => el.ref)).size, second.interactiveElements.length);
+      assert.equal((await ctl.click(TAB_ID, pay)).ok, true);
+      const third = await ctl.takeSnapshot(TAB_ID);
+      assert.equal(third.interactiveElements.find((el) => el.text === 'New payment action').ref, added.ref);
+    }),
+  );
+
+  await run('교차 출처 iframe의 상호작용 요소가 1000개를 넘어도 읽고 고유 ref를 부여한다', () =>
+    withController('/iframe-cross-host', async ({ page, ctl }) => {
+      const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
+      await frame.evaluate(() => {
+        document.body.innerHTML = '';
+        for (let index = 0; index < 1001; index += 1) {
+          const button = document.createElement('button');
+          button.textContent = 'Action ' + index;
+          button.setAttribute('data-agy-found', '1');
+          button.style.cssText = 'position:fixed;left:0;top:0';
+          document.body.appendChild(button);
+        }
+      });
+      const snapshot = await ctl.takeSnapshot(TAB_ID);
+      const elements = snapshot.interactiveElements.filter((el) => el.frameId);
+      assert.equal(elements.length, 1001);
+      assert.equal(new Set(snapshot.interactiveElements.map((el) => el.ref)).size, snapshot.interactiveElements.length);
+      assert.ok(elements.every((el) => Math.floor(el.ref / 1000) % 2 === 1));
+      assert.ok(!snapshot.unreadFrames?.length);
+    }),
+  );
+
+  await run('최상위 문서를 새로고침하면 이전 iframe 슬롯을 해제한다', () =>
+    withController('/iframe-cross-host', async ({ page, ctl }) => {
+      await ctl.takeSnapshot(TAB_ID);
+      for (let index = 0; index < 3; index += 1) {
+        await page.reload();
+        const snapshot = await ctl.takeSnapshot(TAB_ID);
+        assert.equal(ctl.frameRefSlots.size, 1);
+        const pay = snapshot.interactiveElements.find((el) => el.text === '결제');
+        assert.ok(pay.ref > 0 && Math.floor(pay.ref / 1000) % 2 === 1);
+      }
+    }),
+  );
+
+  await run('다른 탭의 최상위 이동 뒤에도 남아 있는 프레임 슬롯을 재사용하지 않는다', () =>
+    withController('/quiet', async ({ ctl }) => {
+      const otherTabId = 10;
+      const bases = [
+        ctl.frameRefBase(otherTabId, { frameId: 'a1' }),
+        ctl.frameRefBase(TAB_ID, { frameId: 'b1' }),
+        ctl.frameRefBase(TAB_ID, { frameId: 'b2' }),
+        ctl.frameRefBase(otherTabId, { frameId: 'a2' }),
+      ];
+      ctl.cachedFingerprint = 'previous';
+      ctl.cachedSnapshot = {};
+      ctl._boundEvent({ tabId: TAB_ID }, 'Page.frameNavigated', { frame: { id: 'main' } });
+      assert.deepEqual([...ctl.frameRefSlots.keys()], ['10:a1', '10:a2']);
+      assert.equal(ctl.cachedFingerprint, '');
+      assert.equal(ctl.cachedSnapshot, null);
+      assert.equal(ctl.frameRefBase(otherTabId, { frameId: 'a2' }), bases[3]);
+      bases.push(ctl.frameRefBase(otherTabId, { frameId: 'a3' }));
+      bases.push(ctl.frameRefBase(otherTabId, { frameId: 'a4' }));
+      assert.equal(new Set(bases).size, bases.length);
+    }),
+  );
+
+  await run('실행을 다시 시작하면 같은 문서의 ref 카운터가 처음 번호로 돌아간다', () =>
+    withController('/iframe-cross-host', async ({ page, ctl }) => {
+      const first = await ctl.takeSnapshot(TAB_ID);
+      await ctl.endSession();
+      for (const frame of page.frames()) {
+        assert.equal(await frame.evaluate(() => window[Symbol.for('agy.refCounter')]), undefined);
+      }
+      await ctl.beginSession(TAB_ID);
+      const second = await ctl.takeSnapshot(TAB_ID);
+      assert.deepEqual(second.interactiveElements.map((el) => el.ref), first.interactiveElements.map((el) => el.ref));
+    }),
+  );
+
   await run('iframe 본문: 프레임 본문은 프레임당 상한에서 잘리고, read로 끝까지 읽힌다', () =>
     withController('/iframe-long-host', async ({ ctl }) => {
       const snapshot = await ctl.takeSnapshot(TAB_ID);

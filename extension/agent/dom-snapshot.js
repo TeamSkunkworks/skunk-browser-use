@@ -440,6 +440,9 @@ export function formatObservationLines(items) {
 export function clearAgyRefs(root, seen, keep) {
   if (!root || seen.has(root) || typeof root.querySelectorAll !== 'function') return;
   seen.add(root);
+  if (!keep && root.defaultView) {
+    try { delete root.defaultView[Symbol.for('agy.refCounter')]; } catch (e) {}
+  }
   try {
     root.querySelectorAll('[data-agy-ref],[data-agy-found]').forEach((el) => {
       if (!keep || !keep.has(el)) el.removeAttribute('data-agy-ref');
@@ -460,10 +463,11 @@ export function clearAgyRefs(root, seen, keep) {
   }
 }
 
-export function getSnapshotScript({ stableRefs = false, refBase = 0 } = {}) {
+export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = [refBase] } = {}) {
   return `(function () {
   const STABLE_REFS = ${stableRefs ? 'true' : 'false'};
   const REF_BASE = ${Math.max(0, Math.floor(Number(refBase)) || 0)};
+  const REF_BASES = ${JSON.stringify(refBases)};
   ${labelHelpersSource()}
   const createInteractionScope = ${createInteractionScope.toString()};
   const composePageText = ${composePageText.toString()};
@@ -879,22 +883,38 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0 } = {}) {
       }
       const counterKey = Symbol.for('agy.refCounter');
       let next = Math.max(Number(window[counterKey]) || 0, REF_BASE);
+      const validRef = (ref) => REF_BASE
+        ? REF_BASES.some((base) => ref > base && ref < base + 1000)
+        : ref > 0 && Math.floor(ref / 1000) % 2 === 0 && ref % 1000 !== 0;
       const claimed = new Set();
       const refs = list.map((candidate) => {
         const raw = candidate.el.getAttribute('data-agy-ref') || '';
         const known = /^\d+$/.test(raw) ? Number(raw) : 0;
-        if (known > 0 && known <= next && !claimed.has(known)) {
+        if (validRef(known) && known <= next && !claimed.has(known)) {
           claimed.add(known);
           return known;
         }
         return 0;
       });
+      const assigned = [];
+      for (const ref of refs) {
+        if (ref) {
+          assigned.push(ref);
+          continue;
+        }
+        if (REF_BASE) {
+          const base = REF_BASES.find((base) => next < base + 999);
+          if (base === undefined) return null;
+          next = Math.max(next + 1, base + 1);
+        } else {
+          next += 1;
+          if (!validRef(next)) next = Math.ceil(next / 2000) * 2000 + 1;
+        }
+        assigned.push(next);
+      }
       clearAgyRefs(document, new Set(), new Set(list.map((candidate) => candidate.el)));
-      const assigned = refs.map((ref, index) => {
-        if (ref) return ref;
-        next += 1;
-        try { list[index].el.setAttribute('data-agy-ref', String(next)); } catch (e) {}
-        return next;
+      assigned.forEach((ref, index) => {
+        try { list[index].el.setAttribute('data-agy-ref', String(ref)); } catch (e) {}
       });
       try {
         Object.defineProperty(window, counterKey, { value: next, writable: true, configurable: true });
@@ -904,6 +924,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0 } = {}) {
 
     const { collected, crossOriginFrames, omittedVisible, omittedBlocked, offscreenCounts } = collectInteractiveElements();
     const refs = assignRefs(collected);
+    if (!refs) return { refBlocksRequired: REF_BASES.length + 1 };
     const interactiveList = [];
     for (let index = 0; index < collected.length; index += 1) {
       const candidate = collected[index];

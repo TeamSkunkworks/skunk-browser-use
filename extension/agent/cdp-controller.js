@@ -1386,6 +1386,14 @@ export class CdpController {
     if (chrome.debugger.onEvent?.addListener) {
       this._boundEvent = (source, method, params) => {
         if (!source || source.tabId !== tabId) return;
+        if (method === 'Page.frameNavigated' && !source.sessionId && params?.frame && !params.frame.parentId) {
+          for (const key of this.frameRefSlots?.keys() || []) {
+            if (key.startsWith(`${tabId}:`)) this.frameRefSlots.delete(key);
+          }
+          this.cachedFingerprint = '';
+          this.cachedSnapshot = null;
+          return;
+        }
         if (method === 'Page.javascriptDialogOpening') {
           this.pendingDialog = params || { type: 'alert', message: '' };
           for (const waiter of this._dialogWaiters) {
@@ -1737,11 +1745,14 @@ export class CdpController {
     }
   }
 
-  frameRefBase(tabId, meta) {
+  frameRefBase(tabId, meta, blockIndex = 0) {
     if (!this.frameRefSlots) this.frameRefSlots = new Map();
-    const key = `${tabId}:${meta.frameId || meta.sessionId || meta.url || ''}`;
-    if (!this.frameRefSlots.has(key)) this.frameRefSlots.set(key, this.frameRefSlots.size + 1);
-    return this.frameRefSlots.get(key) * FRAME_REF_BLOCK;
+    const key = `${tabId}:${meta.frameId || meta.sessionId || meta.url || ''}${blockIndex ? `:block:${blockIndex}` : ''}`;
+    if (!this.frameRefSlots.has(key)) {
+      this.frameRefSeq = (this.frameRefSeq || 0) + 1;
+      this.frameRefSlots.set(key, this.frameRefSeq);
+    }
+    return (this.frameRefSlots.get(key) * 2 - 1) * FRAME_REF_BLOCK;
   }
 
   absorbFrameElements(snapshot, inner, offset, meta) {
@@ -1835,7 +1846,12 @@ export class CdpController {
       filter: (frameUrl) => shouldReadChildFrame(frameUrl, snapshot.url, snapshot.crossOriginFrames),
     }, async (scope, meta) => {
       const refBase = this.frameRefBase(target.tabId, meta);
-      const inner = await this.evaluate(scope.target, getSnapshotScript({ stableRefs: true, refBase }), { contextId: scope.contextId }) || {};
+      const refBases = [refBase];
+      let inner;
+      do {
+        if (inner?.refBlocksRequired) refBases.push(this.frameRefBase(target.tabId, meta, refBases.length));
+        inner = await this.evaluate(scope.target, getSnapshotScript({ stableRefs: true, refBase, refBases }), { contextId: scope.contextId }) || {};
+      } while (inner.refBlocksRequired);
       const offset = meta.frameId ? await this.frameOffset(target, meta.frameId) : { x: 0, y: 0 };
       this.absorbFrameElements(snapshot, inner, offset, { frameId: meta.frameId, sessionId: meta.sessionId });
       this.appendFrameText(snapshot, meta.url, inner.visibleText);
