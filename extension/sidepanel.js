@@ -1554,7 +1554,13 @@ function renderSlashPopup(items) {
 }
 
 function selectSlashItem(item) {
-  promptInput.value = item.prompt;
+  const cursorPos = promptInput.selectionStart;
+  const query = slashQuery(promptInput.value, cursorPos);
+  if (!query) {
+    hideSlashPopup();
+    return;
+  }
+  promptInput.setRangeText(item.prompt, cursorPos - query.length, cursorPos, 'end');
   resizePromptInput();
   hideSlashPopup();
   promptInput.focus();

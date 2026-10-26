@@ -794,6 +794,28 @@ try {
       await page.press('#promptInput', 'Enter');
       assert.strictEqual(await page.inputValue('#promptInput'), '오늘 뉴스 요약해줘');
 
+      for (const [prefix, suffix, method] of [
+        ['앞부분 메모: ', '', 'keyboard'],
+        ['앞부분 메모: ', ' 뒤쪽 메모', 'mouse'],
+        ['첫 줄\n다음 줄: ', '\n마지막 줄', 'keyboard'],
+      ]) {
+        await page.fill('#promptInput', `${prefix}/da${suffix}`);
+        await page.evaluate((cursorPos) => {
+          const input = document.getElementById('promptInput');
+          input.setSelectionRange(cursorPos, cursorPos);
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        }, prefix.length + '/da'.length);
+        await page.waitForFunction(() => !document.getElementById('slashPopup').classList.contains('hidden'), null, { timeout: WAIT_MS });
+        if (method === 'mouse') await page.click('#slashPopupList .slash-item');
+        else await page.press('#promptInput', 'Enter');
+        assert.strictEqual(await page.inputValue('#promptInput'), `${prefix}오늘 뉴스 요약해줘${suffix}`);
+        assert.deepStrictEqual(await page.evaluate(() => {
+          const input = document.getElementById('promptInput');
+          return [document.activeElement.id, input.selectionStart, input.selectionEnd];
+        }), ['promptInput', prefix.length + '오늘 뉴스 요약해줘'.length, prefix.length + '오늘 뉴스 요약해줘'.length]);
+        assert.strictEqual(await isHidden(page, 'slashPopup'), true);
+      }
+
       await page.fill('#promptInput', '');
       await page.click('#btnOpenSettings');
       await page.click('.shortcut .btn-del');
