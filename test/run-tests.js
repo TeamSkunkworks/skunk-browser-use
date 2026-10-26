@@ -21,7 +21,7 @@ import { maskSensitiveText, sensitiveFieldFlags, getSnapshotScript, composePageT
 import { clampInt, sliceRead, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl } from '../extension/agent/page-tools.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
 import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from '../extension/agent/agent-loop.js';
-import { pageChangeKey, controlKey, hashText } from '../extension/agent/page-fingerprint.js';
+import { getPageFingerprintScript, pageChangeKey, controlKey, hashText } from '../extension/agent/page-fingerprint.js';
 import { createStepMetric, applyBridgeMetrics, summarizeRunMetrics, formatTokenCount, formatSeconds, describeTokenSuffix, formatDuration, metricsTableRows, METRICS_COLUMNS } from '../extension/agent/run-metrics.js';
 import { buildMetricsTable } from '../extension/metrics-table.js';
 import { HISTORY_INDEX_KEY, LEGACY_HISTORY_KEY, RunHistoryStore, buildTurnRecord, formatDateTime, maskInputAction, normalizeHistorySettings, pruneThreads, scrubValues, searchThreads, summarizeThread, threadStorageKey } from '../extension/run-history.js';
@@ -657,8 +657,8 @@ async function testSensitiveDataMasking() {
       contentDocument,
       getBoundingClientRect: () => (shown ? { width: 400, height: 200, top, left: 8 } : { width: 0, height: 0, top: 0, left: 0 }),
     });
-    const fingerprintOfDoc = (doc) => {
-      const run = new Function('document', 'location', 'window', 'NodeFilter', `return ${PAGE_FINGERPRINT_SCRIPT}`);
+    const fingerprintOfDoc = (doc, externalFrames = false) => {
+      const run = new Function('document', 'location', 'window', 'NodeFilter', `return ${getPageFingerprintScript({ externalFrames })}`);
       return run(doc, { href: 'https://example.com/' }, { innerHeight: 800 }, { SHOW_TEXT: 4 });
     };
     const withFrame = (inner, options) => makeDoc({ frames: [makeFrame(inner, options)] });
@@ -712,6 +712,23 @@ async function testSensitiveDataMasking() {
     assert.strictEqual(fingerprintOfDoc(deepest), '', 'an iframe past the depth limit must disable the cache');
     const crowded = makeDoc({ frames: Array.from({ length: 20 }, () => makeFrame(makeDoc())) });
     assert.strictEqual(fingerprintOfDoc(crowded), '', 'iframes past the count limit must disable the cache');
+
+    for (const shown of [true, false]) {
+      const external = fingerprintOfDoc(withFrame(null, { shown }), true);
+      assert.ok(external.fingerprint);
+      assert.equal(external.needsExternalFrames, true);
+      assert.equal(external.externalFrameUrls.length, 1);
+    }
+    assert.equal(fingerprintOfDoc(withFrame(makeDoc()), true).needsExternalFrames, false);
+    assert.equal(fingerprintOfDoc(deepest, true).fingerprint, '');
+    assert.equal(fingerprintOfDoc(crowded, true).fingerprint, '');
+    const externalCrowded = makeDoc({ frames: Array.from({ length: 17 }, () => makeFrame(null, { shown: false })) });
+    assert.equal(fingerprintOfDoc(externalCrowded, true).fingerprint, '');
+    const generationDoc = makeDoc();
+    generationDoc.defaultView = { performance: { timeOrigin: 1 } };
+    const generationBefore = fingerprintOfDoc(generationDoc, true).fingerprint;
+    generationDoc.defaultView.performance.timeOrigin = 2;
+    assert.notEqual(fingerprintOfDoc(generationDoc, true).fingerprint, generationBefore);
 
     const withFrameset = (inner, options) => makeDoc({ frames: [{ ...makeFrame(inner, options), tagName: 'FRAME' }] });
     const framesetBase = fingerprintOfDoc(withFrameset(makeDoc({ controls: [makeControl('card')] })));
@@ -12994,12 +13011,62 @@ async function testIgnoreErrorHelpersAndInjectedScriptScope() {
   console.log('✓ ignoreError helpers behave and injected scripts define ignoreError.');
 }
 
+async function testExternalFrameFingerprintCoverage() {
+  const ctl = new CdpController();
+  let snapshots = 0;
+  let mode = 'complete';
+  let value = 'initial';
+  ctl.evaluate = async (target, expression, options) => {
+    if (expression.includes('inPageSnapshot')) {
+      snapshots += 1;
+      return { url: 'https://main.example/', interactiveElements: [], visibleText: value };
+    }
+    if (options?.contextId) {
+      if (mode === 'throw') throw new Error('frame detached');
+      return { fingerprint: mode === 'empty' ? '' : value, needsExternalFrames: true, externalFrameUrls: ['https://main.example/nested'] };
+    }
+    return { fingerprint: 'main', needsExternalFrames: true, url: 'https://main.example/', externalFrameUrls: ['https://child.example/'] };
+  };
+  ctl.collectChildFrames = async () => {};
+  ctl.eachChildFrame = async (target, options, visit) => {
+    assert.equal(options.filter('about:blank'), false);
+    assert.equal(options.filter('https://main.example/frame'), false);
+    assert.equal(options.filter('https://child.example/'), true);
+    await visit({ target, contextId: 2 }, { frameId: 'frame', sessionId: '', url: 'https://child.example/' });
+    assert.equal(options.filter('https://main.example/nested'), true);
+    return { visited: mode === 'limit' ? 8 : 1, unread: mode === 'unread' ? ['https://missing.example/'] : [] };
+  };
+  const target = { tabId: 1 };
+  await ctl.captureSnapshot(1, target);
+  await ctl.captureSnapshot(1, target);
+  assert.equal(snapshots, 1, 'fully fingerprinted child frames permit cache hits');
+  value = 'changed';
+  await ctl.captureSnapshot(1, target);
+  assert.equal(snapshots, 2, 'child-only changes invalidate the cache');
+  for (const failure of ['unread', 'empty', 'throw', 'limit']) {
+    mode = failure;
+    await ctl.captureSnapshot(1, target);
+    assert.equal(ctl.cachedSnapshot, null, `${failure} must disable caching`);
+    assert.equal(ctl.cachedFingerprint, '');
+  }
+  mode = 'complete';
+  await ctl.captureSnapshot(1, target);
+  const recovered = snapshots;
+  await ctl.captureSnapshot(1, target);
+  assert.equal(snapshots, recovered, 'frame coverage recovery permits cache hits again');
+  ctl.frameRefSlots.set('old-frame', 1);
+  ctl.resetSessionState();
+  assert.equal(ctl.frameRefSlots.size, 0);
+  console.log('✓ External frame fingerprints cache complete reads and reject incomplete coverage.');
+}
+
 async function runAll() {
   ensureMockAgy();
   console.log('========================================================');
   console.log('Running Complete End-to-End agy-browser-use Test Suite');
   console.log('========================================================');
 
+  await testExternalFrameFingerprintCoverage();
   await testManifest();
   testRedactNetUrl();
   testPublicPageUrl();
