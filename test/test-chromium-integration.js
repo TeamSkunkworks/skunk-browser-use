@@ -1865,8 +1865,30 @@ try {
         const snapshot = await ctl.takeSnapshot(TAB_ID);
         assert.equal(ctl.frameRefSlots.size, 1);
         const pay = snapshot.interactiveElements.find((el) => el.text === '결제');
-        assert.ok(pay.ref > 1000 && pay.ref < 2000);
+        assert.ok(pay.ref > 0 && Math.floor(pay.ref / 1000) % 2 === 1);
       }
+    }),
+  );
+
+  await run('다른 탭의 최상위 이동 뒤에도 남아 있는 프레임 슬롯을 재사용하지 않는다', () =>
+    withController('/quiet', async ({ ctl }) => {
+      const otherTabId = 10;
+      const bases = [
+        ctl.frameRefBase(otherTabId, { frameId: 'a1' }),
+        ctl.frameRefBase(TAB_ID, { frameId: 'b1' }),
+        ctl.frameRefBase(TAB_ID, { frameId: 'b2' }),
+        ctl.frameRefBase(otherTabId, { frameId: 'a2' }),
+      ];
+      ctl.cachedFingerprint = 'previous';
+      ctl.cachedSnapshot = {};
+      ctl._boundEvent({ tabId: TAB_ID }, 'Page.frameNavigated', { frame: { id: 'main' } });
+      assert.deepEqual([...ctl.frameRefSlots.keys()], ['10:a1', '10:a2']);
+      assert.equal(ctl.cachedFingerprint, '');
+      assert.equal(ctl.cachedSnapshot, null);
+      assert.equal(ctl.frameRefBase(otherTabId, { frameId: 'a2' }), bases[3]);
+      bases.push(ctl.frameRefBase(otherTabId, { frameId: 'a3' }));
+      bases.push(ctl.frameRefBase(otherTabId, { frameId: 'a4' }));
+      assert.equal(new Set(bases).size, bases.length);
     }),
   );
 

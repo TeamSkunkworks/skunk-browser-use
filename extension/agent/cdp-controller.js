@@ -1746,7 +1746,10 @@ export class CdpController {
   frameRefBase(tabId, meta) {
     if (!this.frameRefSlots) this.frameRefSlots = new Map();
     const key = `${tabId}:${meta.frameId || meta.sessionId || meta.url || ''}`;
-    if (!this.frameRefSlots.has(key)) this.frameRefSlots.set(key, this.frameRefSlots.size + 1);
+    if (!this.frameRefSlots.has(key)) {
+      this.frameRefSeq = (this.frameRefSeq || 0) + 1;
+      this.frameRefSlots.set(key, this.frameRefSeq);
+    }
     return (this.frameRefSlots.get(key) * 2 - 1) * FRAME_REF_BLOCK;
   }
 
