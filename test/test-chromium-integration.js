@@ -6,7 +6,7 @@ import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { chromium } from 'playwright';
 import { CdpController } from '../extension/agent/cdp-controller.js';
-import { formatObservationLines } from '../extension/agent/dom-snapshot.js';
+import { CONTEXT_ROW_TEXT_LIMIT, formatObservationLines } from '../extension/agent/dom-snapshot.js';
 import { pageControlFailureReason, PAGE_UNCONTROLLABLE } from '../extension/agent/agent-loop.js';
 import { PAGE_FINGERPRINT_SCRIPT, pageSignature } from '../extension/agent/page-fingerprint.js';
 
@@ -1138,12 +1138,28 @@ try {
     }),
   );
 
-  await run('큰 article 안의 중복 링크 때문에 스냅샷이 예산을 넘지 않는다', () =>
-    withController('/large-article', async ({ ctl }) => {
-      const started = Date.now();
+  await run('큰 article의 문맥 탐색은 중복 링크 수와 무관하게 한 번만 제한된 노드를 읽는다', () =>
+    withController('/large-article', async ({ page, ctl }) => {
+      await page.evaluate(() => {
+        window.__articleWalks = { created: 0, visited: 0 };
+        const createTreeWalker = Document.prototype.createTreeWalker;
+        Document.prototype.createTreeWalker = function (...args) {
+          const walker = createTreeWalker.apply(this, args);
+          if (args[0] === document.querySelector('article')) {
+            window.__articleWalks.created += 1;
+            const nextNode = walker.nextNode.bind(walker);
+            walker.nextNode = () => {
+              window.__articleWalks.visited += 1;
+              return nextNode();
+            };
+          }
+          return walker;
+        };
+      });
       const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const elapsed = Date.now() - started;
-      assert.ok(elapsed < 1000, `큰 article 스냅샷이 ${elapsed}ms 걸렸다`);
+      const walks = await page.evaluate(() => window.__articleWalks);
+      assert.equal(walks.created, 1);
+      assert.equal(walks.visited, CONTEXT_ROW_TEXT_LIMIT + 1);
       assert.equal(snapshot.interactiveElements.filter((item) => item.text === 'Read more').length, 31);
       assert.ok(snapshot.interactiveElements.every((item) => !item.context || item.context.text.length <= 30));
     }),
