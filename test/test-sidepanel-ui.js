@@ -395,7 +395,8 @@ try {
       await buttons.first().waitFor();
       assert.strictEqual(await buttons.count(), 2);
       await page.evaluate(() => {
-        const schedule = window.setTimeout.bind(window);
+        const schedule = window.setTimeout;
+        window.__restoreCopyFeedbackTimers = () => { window.setTimeout = schedule; };
         window.__copyFeedbackTimers = [];
         window.setTimeout = (callback, delay, ...args) => {
           if (delay === 1200) {
@@ -405,16 +406,24 @@ try {
           return schedule(callback, delay, ...args);
         };
       });
-      for (const [index, expected] of ['console.log(42);', 'echo hi'].entries()) {
-        const button = buttons.nth(index);
-        assert.strictEqual(await button.locator('svg').count(), 1);
-        const originalIcon = await button.innerHTML();
-        await button.click();
-        await page.waitForFunction((count) => window.__copiedCode.length === count && window.__copyFeedbackTimers.length === 1, index + 1);
-        assert.strictEqual(await page.evaluate((i) => window.__copiedCode[i], index), expected);
-        assert.notStrictEqual(await button.innerHTML(), originalIcon);
-        await page.evaluate(() => window.__copyFeedbackTimers.shift()());
-        assert.strictEqual(await button.innerHTML(), originalIcon);
+      try {
+        for (const [index, expected] of ['console.log(42);', 'echo hi'].entries()) {
+          const button = buttons.nth(index);
+          assert.strictEqual(await button.locator('svg').count(), 1);
+          const originalIcon = await button.innerHTML();
+          await button.click();
+          await page.waitForFunction((count) => window.__copiedCode.length === count && window.__copyFeedbackTimers.length === 1, index + 1);
+          assert.strictEqual(await page.evaluate((i) => window.__copiedCode[i], index), expected);
+          assert.notStrictEqual(await button.innerHTML(), originalIcon);
+          await page.evaluate(() => window.__copyFeedbackTimers.shift()());
+          assert.strictEqual(await button.innerHTML(), originalIcon);
+        }
+      } finally {
+        await page.evaluate(() => {
+          window.__restoreCopyFeedbackTimers();
+          delete window.__restoreCopyFeedbackTimers;
+          delete window.__copyFeedbackTimers;
+        });
       }
     }));
 
