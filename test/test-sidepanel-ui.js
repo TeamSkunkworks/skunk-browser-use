@@ -816,6 +816,17 @@ try {
         assert.strictEqual(await isHidden(page, 'slashPopup'), true);
       }
 
+      for (const moveCursor of [
+        () => page.press('#promptInput', 'Home'),
+        () => page.click('#promptInput', { position: { x: 5, y: 10 } }),
+      ]) {
+        await page.fill('#promptInput', '메모: /da');
+        await page.waitForFunction(() => !document.getElementById('slashPopup').classList.contains('hidden'), null, { timeout: WAIT_MS });
+        await moveCursor();
+        await page.waitForFunction(() => document.getElementById('slashPopup').classList.contains('hidden'), null, { timeout: WAIT_MS });
+        assert.strictEqual(await page.inputValue('#promptInput'), '메모: /da');
+      }
+
       await page.fill('#promptInput', '');
       await page.click('#btnOpenSettings');
       await page.click('.shortcut .btn-del');

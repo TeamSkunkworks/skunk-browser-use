@@ -1561,6 +1561,7 @@ function selectSlashItem(item) {
     return;
   }
   promptInput.setRangeText(item.prompt, cursorPos - query.length, cursorPos, 'end');
+  if (promptInput.value.trim().length > 0) maybePrepareSession();
   resizePromptInput();
   hideSlashPopup();
   promptInput.focus();
@@ -1758,6 +1759,9 @@ async function handleScopeChange(e) {
 function setupPromptListeners() {
   promptInput.addEventListener('input', handlePromptInput);
   promptInput.addEventListener('keydown', handlePromptKeydown);
+  promptInput.addEventListener('selectionchange', () => {
+    if (!slashQuery(promptInput.value, promptInput.selectionStart)) hideSlashPopup();
+  });
   promptInput.addEventListener('paste', handlePromptPaste);
   promptInput.addEventListener('focus', () => {
     if (promptInput.value.trim().length > 0) maybePrepareSession();
