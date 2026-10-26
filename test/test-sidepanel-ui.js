@@ -377,6 +377,34 @@ try {
   base = `http://127.0.0.1:${server.address().port}`;
   browser = await chromium.launch({ headless: true });
 
+  await run('코드 요소가 없는 복사 버튼은 비활성화하고 빈 코드 요소는 복사한다', () =>
+    openSidepanel({}, async (page) => {
+      const result = await page.evaluate(async () => {
+        const { bindCodeCopyButtons } = await import('./copy-feedback.js');
+        const copied = [];
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+          writeText: async (text) => copied.push(text),
+        } });
+        const root = document.createElement('div');
+        root.innerHTML = '<div class="md-codeblock"><button class="md-copy"></button><pre><code></code></pre></div><div class="md-codeblock"><button class="md-copy"></button></div><button class="md-copy"></button>';
+        bindCodeCopyButtons(root);
+        const buttons = [...root.querySelectorAll('.md-copy')];
+        for (const button of buttons) button.click();
+        await Promise.resolve();
+        const disabled = buttons.map((button) => button.disabled);
+        root.querySelector('pre').remove();
+        bindCodeCopyButtons(root);
+        buttons[0].click();
+        return { copied, disabled, reboundDisabled: buttons[0].disabled, reboundHandler: buttons[0].onclick };
+      });
+      assert.deepStrictEqual(result, {
+        copied: [''],
+        disabled: [false, true, true],
+        reboundDisabled: true,
+        reboundHandler: null,
+      });
+    }));
+
   await run('기록 상세 코드 블록은 아이콘과 복사 피드백을 제공한다', () =>
     openSidepanel({ bridge: answerWith('```js\nconsole.log(42);\n```\n\n```sh\necho hi\n```') }, async (page) => {
       await waitForReady(page);

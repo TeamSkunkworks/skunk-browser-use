@@ -4,7 +4,7 @@ const feedbackStates = new WeakMap();
 
 export async function copyWithFeedback(button, text, size) {
   clearTimeout(feedbackStates.get(button)?.timer);
-  const state = {};
+  const state = { timer: undefined };
   feedbackStates.set(button, state);
   let feedbackIcon = 'check';
   try {
@@ -24,6 +24,7 @@ export function bindCodeCopyButtons(root) {
   for (const button of root.querySelectorAll('.md-copy')) {
     const code = button.closest('.md-codeblock')?.querySelector('pre code');
     button.innerHTML = icon('copy', 14);
-    button.onclick = () => copyWithFeedback(button, code?.textContent || '', 14);
+    button.disabled = !code;
+    button.onclick = code ? () => copyWithFeedback(button, code.textContent || '', 14) : null;
   }
 }
