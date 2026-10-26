@@ -65,6 +65,14 @@ const RESULT_TARGET_LENGTH = 200;
 export const THREAD_GOAL_LENGTH = 200;
 export const THREAD_RESULT_LENGTH = 500;
 
+function isFile(filePath) {
+  try {
+    return fs.statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
 function resolveAgyOnPath(pathEnv) {
   const win = process.platform === 'win32';
   const sep = win ? ';' : ':';
@@ -73,33 +81,31 @@ function resolveAgyOnPath(pathEnv) {
     if (!dir) continue;
     for (const name of names) {
       const full = path.join(dir, name);
-      if (fs.existsSync(full)) return full;
+      if (isFile(full)) return full;
     }
   }
   return '';
 }
 
 export function findAgyPath(env = process.env) {
-  if (env.AGY_PATH && fs.existsSync(env.AGY_PATH)) {
+  if (env.AGY_PATH && isFile(env.AGY_PATH)) {
     return env.AGY_PATH;
   }
 
   const localAppData = env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
   const winCandidate = path.join(localAppData, 'agy', 'bin', 'agy.exe');
-  if (fs.existsSync(winCandidate)) {
+  if (isFile(winCandidate)) {
     return winCandidate;
   }
 
   const candidates = [
-    'agy.exe',
-    'agy',
     path.join(os.homedir(), '.agy', 'bin', 'agy.exe'),
     path.join(os.homedir(), '.agy', 'bin', 'agy'),
     'C:\\Program Files\\agy\\agy.exe',
   ];
 
   for (const cand of candidates) {
-    if (fs.existsSync(cand)) return cand;
+    if (isFile(cand)) return cand;
   }
 
   return resolveAgyOnPath(env.PATH) || 'agy';

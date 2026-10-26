@@ -6858,6 +6858,37 @@ async function testExternalDebuggerDetach() {
   }
   console.log('✓ An external debugger detach clears the session so the next step can attach.');
 }
+async function testAgyPathIgnoresDirectoriesAndCwdFiles() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-path-'));
+  const previousCwd = process.cwd();
+  const previousHome = os.homedir;
+  const bin = path.join(dir, 'bin');
+  const executable = path.join(bin, process.platform === 'win32' ? 'agy.cmd' : 'agy');
+  const local = path.join(dir, 'local');
+  try {
+    fs.mkdirSync(bin);
+    fs.mkdirSync(path.join(dir, 'agy'));
+    fs.writeFileSync(path.join(dir, 'agy.exe'), 'cwd file');
+    fs.mkdirSync(path.join(local, 'agy', 'bin', 'agy.exe'), { recursive: true });
+    fs.mkdirSync(path.join(dir, '.agy', 'bin', 'agy'), { recursive: true });
+    if (process.platform === 'win32') fs.mkdirSync(path.join(bin, 'agy.exe'));
+    fs.writeFileSync(executable, 'path executable');
+    os.homedir = () => dir;
+    process.chdir(dir);
+    const env = { AGY_PATH: path.join(dir, 'agy'), LOCALAPPDATA: local, PATH: bin };
+    assert.strictEqual(findAgyPath(env), executable);
+    fs.rmSync(path.join(dir, 'agy'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'agy'), 'cwd file');
+    assert.strictEqual(findAgyPath(env), path.join(dir, 'agy'), 'an explicit file override remains supported');
+    assert.strictEqual(findAgyPath({ ...env, AGY_PATH: '' }), executable, 'implicit cwd files never override PATH');
+  } finally {
+    process.chdir(previousCwd);
+    os.homedir = previousHome;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  console.log('✓ agy discovery ignores directories and implicit working-directory files.');
+}
+
 async function testWindowsCmdShimSpawn() {
   console.log('\n[TEST] A Windows agy.cmd shim spawns without a raw shell...');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cmd-'));
@@ -13117,6 +13148,7 @@ async function runAll() {
   await testOverlappingMessagesAreSerialized();
   await testSessionPathRemains();
   await testSessionCloseWaitsForExitAndCleansTempDir();
+  await testAgyPathIgnoresDirectoriesAndCwdFiles();
   await testWindowsCmdShimSpawn();
   await testWindowsCmdShimProcessTreeTermination();
   await testProcessTreeKillDoesNotBlockTheEventLoop();
