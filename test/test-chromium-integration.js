@@ -858,6 +858,9 @@ try {
       await page.setContent(`<main style="height:2400px">
         <button id="top">Top action</button>
         <button id="below" style="position:absolute;top:1500px">Below action</button>
+        <button style="position:absolute;top:1500px;right:0">Covered below</button>
+        <button style="position:absolute;top:calc(100vh - 40px);height:120px;left:10px">Partial action</button>
+        <button style="position:absolute;top:calc(100vh - 40px);height:120px;right:0">Covered partial</button>
         <div id="host" style="position:absolute;top:1700px"></div>
         <button id="covered" style="position:fixed;top:0;right:0">Covered action</button>
         <div inert><button style="position:absolute;top:1900px">Inert action</button></div>
@@ -868,11 +871,18 @@ try {
         document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<button>Shadow below</button>';
       });
       const snapshot = await ctl.takeSnapshot(TAB_ID);
-      assert.deepEqual(snapshot.interactiveElements.map((el) => el.text).sort(), ['Below action', 'Drawer action', 'Shadow below', 'Top action']);
+      assert.deepEqual(snapshot.interactiveElements.map((el) => el.text).sort(), ['Below action', 'Drawer action', 'Partial action', 'Shadow below', 'Top action']);
       const below = snapshot.interactiveElements.find((el) => el.id === 'below');
       assert.equal(below.inViewport, false);
       assert.match(formatObservationLines(snapshot.interactiveElements), /\(below\).*Below action|Below action.*\(below\)/);
-      assert.match(snapshot.overflowNote, /2 controls blocked/);
+      assert.match(snapshot.overflowNote, /4 controls blocked/);
+      await page.evaluate(() => {
+        const drawer = document.getElementById('drawer');
+        drawer.style.width = '100vw';
+      });
+      const backdrop = await ctl.takeSnapshot(TAB_ID);
+      assert.deepEqual(backdrop.interactiveElements.map((el) => el.text), ['Drawer action']);
+      assert.match(backdrop.overflowNote, /8 controls blocked/);
       await page.evaluate(() => document.getElementById('native').showModal());
       const modal = await ctl.takeSnapshot(TAB_ID);
       assert.deepEqual(modal.interactiveElements.map((el) => el.text), ['Native action']);
