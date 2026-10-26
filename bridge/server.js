@@ -258,9 +258,11 @@ function recordStandbyOutcome(outcome) {
 
 function refreshStandbyTimer(ws) {
   clearStandbyTimer(ws);
-  standbyTimers.set(ws, setTimeout(() => {
+  const timer = setTimeout(() => {
     closeStandbySession(ws).catch(() => {});
-  }, STANDBY_IDLE_LIMIT_MS));
+  }, STANDBY_IDLE_LIMIT_MS);
+  timer.unref();
+  standbyTimers.set(ws, timer);
 }
 
 function clearStandbyTimer(ws) {
@@ -427,6 +429,7 @@ export function armIdleClose(ws, limitMs = SESSION_IDLE_LIMIT_MS, slot = session
     timers.delete(ws);
     enqueueMessage(ws, () => closeSession(ws, slot, Boolean(slot.get(ws)?.conversationId)));
   }, limitMs);
+  timer.unref();
   timers.set(ws, timer);
 }
 
