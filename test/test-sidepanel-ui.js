@@ -378,6 +378,36 @@ try {
   base = `http://127.0.0.1:${server.address().port}`;
   browser = await chromium.launch({ headless: true });
 
+  await run('추천 칩 연타는 중복 메시지와 거절 카드 없이 한 번만 실행한다', () => {
+    const received = [];
+    return openSidepanel({ bridge: recordAnswer(received, '추천 요청 답변') }, async (page) => {
+      await waitForReady(page);
+      const goal = await page.evaluate(() => {
+        const getTab = chrome.tabs.get;
+        chrome.tabs.get = async (id) => {
+          await new Promise((resolve) => { window.__releaseSuggestionTab = resolve; });
+          return getTab(id);
+        };
+        const chips = document.querySelectorAll('.suggestion');
+        chips[0].click();
+        chips[0].click();
+        chips[1].click();
+        chrome.tabs.get = getTab;
+        window.__releaseSuggestionTab();
+        return chips[0].getAttribute('data-prompt');
+      });
+      await waitForText(page, '.turn-answer', '추천 요청 답변');
+      assert.deepStrictEqual(await page.locator('.user-msg').allTextContents(), [goal]);
+      assert.strictEqual(await page.locator('.turn-error').count(), 0);
+      assert.strictEqual(received.length, 1);
+      await page.click('#btnNewChat');
+      await page.locator('.suggestion').first().click();
+      await waitForText(page, '.turn-answer', '추천 요청 답변');
+      assert.deepStrictEqual(await page.locator('.user-msg').allTextContents(), [goal]);
+      assert.strictEqual(received.length, 2);
+    });
+  });
+
   await run('코드 요소가 없는 복사 버튼은 비활성화하고 빈 코드 요소는 복사한다', () =>
     openSidepanel({}, async (page) => {
       const result = await page.evaluate(async () => {

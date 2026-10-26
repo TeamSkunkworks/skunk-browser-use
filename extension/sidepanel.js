@@ -1783,10 +1783,17 @@ function setupPromptListeners() {
   if (composerEffortSelect) composerEffortSelect.onchange = handleEffortChange;
   if (composerScopeSelect) composerScopeSelect.onchange = handleScopeChange;
 
+  let suggestionPending = false;
   document.querySelectorAll('.suggestion').forEach((chip) => {
-    chip.onclick = () => {
+    chip.onclick = async () => {
+      if (suggestionPending) return;
+      suggestionPending = true;
       const p = chip.getAttribute('data-prompt');
-      handleUserSubmit(p);
+      try {
+        await handleUserSubmit(p);
+      } finally {
+        suggestionPending = false;
+      }
     };
   });
 
