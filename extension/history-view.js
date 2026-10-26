@@ -40,9 +40,8 @@ export function createHistoryView({
   confirmClear = (message) => globalThis.confirm(message),
   doc = document,
 }) {
-  const { drawer, title, btnBack, btnClear, search, listView, list, detailView, opener } = elements;
+  const { drawer, title, btnBack, btnClear, search, listView, list, detailView, detailScroll, opener } = elements;
   let openThreadId = null;
-  const detailScroll = detailView.parentElement || detailView;
   let renderSeq = 0;
   let detailSeq = 0;
   let searchTimer = null;

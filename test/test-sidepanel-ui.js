@@ -445,7 +445,6 @@ try {
 
       });
       await page.waitForFunction(() => typeof window.__releaseHistoryRead === 'function');
-      await page.waitForTimeout(250);
       await page.evaluate(() => {
         window.__restoreHistoryRead();
         window.__releaseHistoryRead();
