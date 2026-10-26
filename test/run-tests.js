@@ -13161,9 +13161,11 @@ async function testExternalFrameFingerprintCoverage() {
   const recovered = snapshots;
   await ctl.captureSnapshot(1, target);
   assert.equal(snapshots, recovered, 'frame coverage recovery permits cache hits again');
-  ctl.frameRefSlots.set('old-frame', 1);
+  const firstFrameBase = ctl.frameRefBase(7, { frameId: 'old-frame' });
+  ctl.frameRefBase(7, { frameId: 'another-frame' });
   ctl.resetSessionState();
   assert.equal(ctl.frameRefSlots.size, 0);
+  assert.equal(ctl.frameRefBase(7, { frameId: 'new-frame' }), firstFrameBase);
   console.log('✓ External frame fingerprints cache complete reads and reject incomplete coverage.');
 }
 
