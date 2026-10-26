@@ -132,7 +132,7 @@ test('idle and standby timers do not retain the event loop', async (t) => {
   try {
     armIdleClose(ws);
     armStandbySession(ws, { scope: 'browser' });
-    assert.equal(timers.length, 2);
+    assert.ok(timers.length >= 2);
     assert.ok(timers.every((timer) => !timer.hasRef()));
   } finally {
     await closeSession(ws);

@@ -258,9 +258,11 @@ function recordStandbyOutcome(outcome) {
 
 function refreshStandbyTimer(ws) {
   clearStandbyTimer(ws);
-  standbyTimers.set(ws, setTimeout(() => {
+  const timer = setTimeout(() => {
     closeStandbySession(ws).catch(() => {});
-  }, STANDBY_IDLE_LIMIT_MS).unref());
+  }, STANDBY_IDLE_LIMIT_MS);
+  timer.unref();
+  standbyTimers.set(ws, timer);
 }
 
 function clearStandbyTimer(ws) {
