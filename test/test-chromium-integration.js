@@ -33,6 +33,7 @@ const PAGES = {
   '/label-links': `<html><body>
 <label><input id="agree" type="checkbox">서비스 <a id="terms" href="/terms">이용약관</a> 및 <a id="privacy" href="/privacy">개인정보 처리방침</a>에 동의합니다.</label>
 <label>검색어: <input id="query"><span><button id="clear" type="button">지우기</button></span></label>
+<label><button id="only-button" type="button">단독 버튼</button></label>
 <label for="other">외부 대상 <input id="unrelated" placeholder="별도 입력"><a id="help" href="/help">도움말</a></label><input id="other">
 </body></html>`,
   '/roving-aria': `<html><body>
@@ -1625,7 +1626,7 @@ try {
       assert.equal(byId('agree').ariaLabel, '서비스 이용약관 및 개인정보 처리방침에 동의합니다.');
       assert.equal(byId('query').ariaLabel, '검색어:');
       assert.equal(byId('unrelated').ariaLabel, '별도 입력');
-      for (const [id, name] of [['terms', '이용약관'], ['privacy', '개인정보 처리방침'], ['clear', '지우기'], ['help', '도움말']]) {
+      for (const [id, name] of [['terms', '이용약관'], ['privacy', '개인정보 처리방침'], ['clear', '지우기'], ['help', '도움말'], ['only-button', '단독 버튼']]) {
         assert.equal(byId(id).ariaLabel, '');
         assert.equal(byId(id).text, name);
         assert.ok(formatObservationLines([byId(id)]).includes(`"${name}"`));

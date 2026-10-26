@@ -238,12 +238,12 @@ function asText(str) {
   return str;
 }
 
-function flatTextOf(node, excludeButtons = false) {
+function flatTextOf(node, excludeNestedButtons = false) {
   if (!node) return '';
   if (typeof node.nodeType !== 'number' || !node.childNodes) return String(node.textContent || '');
   if (node.nodeType === 3) return node.textContent || '';
   if (node.nodeType !== 1 || /^(SELECT|DATALIST|OPTION|TEXTAREA|INPUT|SCRIPT|STYLE|NOSCRIPT)$/.test(node.tagName)) return '';
-  if (excludeButtons && node.tagName === 'BUTTON') return '';
+  if (excludeNestedButtons && node.tagName === 'BUTTON') return '';
   let children = node.childNodes || [];
   if (node.shadowRoot) {
     children = node.shadowRoot.childNodes;
@@ -251,7 +251,7 @@ function flatTextOf(node, excludeButtons = false) {
     const assigned = node.assignedNodes({ flatten: true });
     if (assigned.length) children = assigned;
   }
-  return Array.from(children, (child) => flatTextOf(child, excludeButtons)).join('');
+  return Array.from(children, (child) => flatTextOf(child, excludeNestedButtons)).join('');
 }
 
 function nodeLabel(node) {
