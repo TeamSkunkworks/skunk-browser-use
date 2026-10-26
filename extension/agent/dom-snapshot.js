@@ -463,10 +463,11 @@ export function clearAgyRefs(root, seen, keep) {
   }
 }
 
-export function getSnapshotScript({ stableRefs = false, refBase = 0 } = {}) {
+export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = [refBase] } = {}) {
   return `(function () {
   const STABLE_REFS = ${stableRefs ? 'true' : 'false'};
   const REF_BASE = ${Math.max(0, Math.floor(Number(refBase)) || 0)};
+  const REF_BASES = ${JSON.stringify(refBases)};
   ${labelHelpersSource()}
   const createInteractionScope = ${createInteractionScope.toString()};
   const composePageText = ${composePageText.toString()};
@@ -883,7 +884,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0 } = {}) {
       const counterKey = Symbol.for('agy.refCounter');
       let next = Math.max(Number(window[counterKey]) || 0, REF_BASE);
       const validRef = (ref) => REF_BASE
-        ? ref > REF_BASE && ref < REF_BASE + 1000
+        ? REF_BASES.some((base) => ref > base && ref < base + 1000)
         : ref > 0 && Math.floor(ref / 1000) % 2 === 0 && ref % 1000 !== 0;
       const claimed = new Set();
       const refs = list.map((candidate) => {
@@ -895,18 +896,25 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0 } = {}) {
         }
         return 0;
       });
-      if (REF_BASE && next + refs.filter((ref) => !ref).length >= REF_BASE + 1000) {
-        if (list.length >= 1000) throw new Error('Frame ref capacity exceeded');
-        next = REF_BASE;
-        refs.fill(0);
+      const assigned = [];
+      for (const ref of refs) {
+        if (ref) {
+          assigned.push(ref);
+          continue;
+        }
+        if (REF_BASE) {
+          const base = REF_BASES.find((base) => next < base + 999);
+          if (base === undefined) return null;
+          next = Math.max(next + 1, base + 1);
+        } else {
+          next += 1;
+          if (!validRef(next)) next = Math.ceil(next / 2000) * 2000 + 1;
+        }
+        assigned.push(next);
       }
       clearAgyRefs(document, new Set(), new Set(list.map((candidate) => candidate.el)));
-      const assigned = refs.map((ref, index) => {
-        if (ref) return ref;
-        next += 1;
-        if (!REF_BASE && !validRef(next)) next = (Math.floor(next / 2000) + 1) * 2000 + 1;
-        try { list[index].el.setAttribute('data-agy-ref', String(next)); } catch (e) {}
-        return next;
+      assigned.forEach((ref, index) => {
+        try { list[index].el.setAttribute('data-agy-ref', String(ref)); } catch (e) {}
       });
       try {
         Object.defineProperty(window, counterKey, { value: next, writable: true, configurable: true });
@@ -916,6 +924,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0 } = {}) {
 
     const { collected, crossOriginFrames, omittedVisible, omittedBlocked, offscreenCounts } = collectInteractiveElements();
     const refs = assignRefs(collected);
+    if (!refs) return { refBlocksRequired: REF_BASES.length + 1 };
     const interactiveList = [];
     for (let index = 0; index < collected.length; index += 1) {
       const candidate = collected[index];

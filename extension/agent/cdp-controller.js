@@ -1743,9 +1743,9 @@ export class CdpController {
     }
   }
 
-  frameRefBase(tabId, meta) {
+  frameRefBase(tabId, meta, blockIndex = 0) {
     if (!this.frameRefSlots) this.frameRefSlots = new Map();
-    const key = `${tabId}:${meta.frameId || meta.sessionId || meta.url || ''}`;
+    const key = `${tabId}:${meta.frameId || meta.sessionId || meta.url || ''}${blockIndex ? `:block:${blockIndex}` : ''}`;
     if (!this.frameRefSlots.has(key)) {
       this.frameRefSeq = (this.frameRefSeq || 0) + 1;
       this.frameRefSlots.set(key, this.frameRefSeq);
@@ -1844,7 +1844,12 @@ export class CdpController {
       filter: (frameUrl) => shouldReadChildFrame(frameUrl, snapshot.url, snapshot.crossOriginFrames),
     }, async (scope, meta) => {
       const refBase = this.frameRefBase(target.tabId, meta);
-      const inner = await this.evaluate(scope.target, getSnapshotScript({ stableRefs: true, refBase }), { contextId: scope.contextId }) || {};
+      const refBases = [refBase];
+      let inner;
+      do {
+        if (inner?.refBlocksRequired) refBases.push(this.frameRefBase(target.tabId, meta, refBases.length));
+        inner = await this.evaluate(scope.target, getSnapshotScript({ stableRefs: true, refBase, refBases }), { contextId: scope.contextId }) || {};
+      } while (inner.refBlocksRequired);
       const offset = meta.frameId ? await this.frameOffset(target, meta.frameId) : { x: 0, y: 0 };
       this.absorbFrameElements(snapshot, inner, offset, { frameId: meta.frameId, sessionId: meta.sessionId });
       this.appendFrameText(snapshot, meta.url, inner.visibleText);
