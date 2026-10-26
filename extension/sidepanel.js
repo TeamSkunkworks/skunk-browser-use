@@ -1759,9 +1759,13 @@ async function handleScopeChange(e) {
 function setupPromptListeners() {
   promptInput.addEventListener('input', handlePromptInput);
   promptInput.addEventListener('keydown', handlePromptKeydown);
-  promptInput.addEventListener('selectionchange', () => {
-    if (!slashQuery(promptInput.value, promptInput.selectionStart)) hideSlashPopup();
-  });
+  const handleSelectionChange = () => {
+    if (!slashPopup.classList.contains('hidden') && document.activeElement === promptInput) {
+      if (!slashQuery(promptInput.value, promptInput.selectionStart)) hideSlashPopup();
+    }
+  };
+  promptInput.addEventListener('selectionchange', handleSelectionChange);
+  document.addEventListener('selectionchange', handleSelectionChange);
   promptInput.addEventListener('paste', handlePromptPaste);
   promptInput.addEventListener('focus', () => {
     if (promptInput.value.trim().length > 0) maybePrepareSession();

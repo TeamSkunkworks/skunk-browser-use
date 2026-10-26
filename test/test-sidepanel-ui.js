@@ -819,6 +819,9 @@ try {
       for (const moveCursor of [
         () => page.press('#promptInput', 'Home'),
         () => page.click('#promptInput', { position: { x: 5, y: 10 } }),
+        async () => {
+          for (let i = 0; i < 4; i++) await page.press('#promptInput', 'ArrowLeft');
+        },
       ]) {
         await page.fill('#promptInput', '메모: /da');
         await page.waitForFunction(() => !document.getElementById('slashPopup').classList.contains('hidden'), null, { timeout: WAIT_MS });
