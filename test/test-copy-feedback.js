@@ -12,8 +12,18 @@ test('복사 피드백은 버튼별로 재클릭 시 타이머를 갱신하고 �
   });
   mock.timers.enable({ apis: ['setTimeout'] });
   try {
-    const first = { innerHTML: icon('copy', 14) };
-    const second = { innerHTML: icon('copy', 16) };
+    const makeButton = (size, label) => {
+      const attributes = new Map([['aria-label', label]]);
+      return {
+        innerHTML: icon('copy', size),
+        title: label,
+        getAttribute: (name) => attributes.get(name) ?? null,
+        setAttribute: (name, value) => attributes.set(name, value),
+        getLabel: () => attributes.get('aria-label'),
+      };
+    };
+    const first = makeButton(14, '코드 복사');
+    const second = makeButton(16, '답변 복사');
     await copyWithFeedback(first, 'first', 14);
     await copyWithFeedback(second, 'second', 16);
     mock.timers.tick(800);
@@ -27,8 +37,12 @@ test('복사 피드백은 버튼별로 재클릭 시 타이머를 갱신하고 �
     writeText = async () => { throw new Error('denied'); };
     await copyWithFeedback(first, 'failure', 14);
     assert.equal(first.innerHTML, icon('alert', 14));
+    assert.equal(first.getLabel(), '코드 복사 실패');
+    assert.equal(first.title, '코드 복사 실패');
     mock.timers.tick(1200);
     assert.equal(first.innerHTML, icon('copy', 14));
+    assert.equal(first.getLabel(), '코드 복사');
+    assert.equal(first.title, '코드 복사');
 
     const pending = [];
     writeText = () => new Promise((resolve, reject) => pending.push({ resolve, reject }));
@@ -41,6 +55,18 @@ test('복사 피드백은 버튼별로 재클릭 시 타이머를 갱신하고 �
     await oldCopy;
     assert.equal(first.innerHTML, icon('check', 14));
     mock.timers.tick(400);
+    assert.equal(first.innerHTML, icon('copy', 14));
+
+    writeText = async () => {};
+    await copyWithFeedback(first, 'before pending copy', 14);
+    writeText = () => new Promise((resolve, reject) => pending.push({ resolve, reject }));
+    const delayed = copyWithFeedback(first, 'pending copy', 14);
+    mock.timers.tick(1200);
+    assert.equal(first.innerHTML, icon('copy', 14));
+    pending[2].resolve();
+    await delayed;
+    assert.equal(first.innerHTML, icon('check', 14));
+    mock.timers.tick(1200);
     assert.equal(first.innerHTML, icon('copy', 14));
   } finally {
     mock.timers.reset();
