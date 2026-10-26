@@ -1077,8 +1077,16 @@ export function buildSmartScrollScript(deltaX, deltaY) {
 }
 
 export function isAbsolutePath(file) {
-  const value = String(file || '').trim();
+  const value = normalizeUploadPath(file);
   return /^[A-Za-z]:[\\/]/.test(value) || value.startsWith('\\\\') || value.startsWith('/');
+}
+
+function normalizeUploadPath(file) {
+  const value = String(file || '').trim();
+  const quote = value[0];
+  return value.length >= 2 && (quote === '"' || quote === "'") && value.endsWith(quote)
+    ? value.slice(1, -1)
+    : value;
 }
 
 function normalizePathForCheck(p) {
@@ -1086,7 +1094,7 @@ function normalizePathForCheck(p) {
 }
 
 const PATH_WORD_CHAR = /[\p{L}\p{N}_~@%+\-]/u;
-const KOREAN_PARTICLE_AT_START = /^(?:으로|에서|에게|한테|부터|까지|처럼|보다|를|을|은|는|이|가|와|과|도|로|에|의|만)(?=[\s.,;:!?)\]"'”’]|$)/u;
+const KOREAN_PARTICLE_AT_START = /^(?:으로는|에서는|에게는|한테는|부터는|까지는|하고|이나|이랑|에는|로는|만을|라도|으로|에서|에게|한테|부터|까지|처럼|보다|랑|나|를|을|은|는|이|가|와|과|도|로|에|의|만)(?=[\s.,;:!?)\]"'”’]|$)/u;
 const PATH_SENTENCE_END_AFTER_DOTS = /^\.+(?:\s|$|[)\]"'”’,;:!?])/;
 
 function pathContinuesBefore(text, index) {
@@ -1118,7 +1126,7 @@ function contextMentionsPath(normContext, normFile) {
 }
 
 export function isUploadPathAllowed(filePath, { allowedContext = '', allowedDirs = [] } = {}) {
-  const normFile = normalizePathForCheck(filePath);
+  const normFile = normalizePathForCheck(normalizeUploadPath(filePath));
   if (!normFile) return false;
   if (allowedContext) {
     const normContext = normalizePathForCheck(allowedContext);
@@ -1126,7 +1134,7 @@ export function isUploadPathAllowed(filePath, { allowedContext = '', allowedDirs
   }
   if (Array.isArray(allowedDirs)) {
     for (const dir of allowedDirs) {
-      const normDir = normalizePathForCheck(dir).replace(/\/+$/, '');
+      const normDir = normalizePathForCheck(normalizeUploadPath(dir)).replace(/\/+$/, '');
       if (normDir && (normFile === normDir || normFile.startsWith(normDir + '/'))) {
         return true;
       }
@@ -2174,7 +2182,7 @@ export class CdpController {
       for (const file of files) list.push(String(file || '').trim());
     }
     if (path) list.push(String(path).trim());
-    const clean = list.filter(Boolean);
+    const clean = list.map(normalizeUploadPath).filter(Boolean);
     if (!ref) return { ok: false, reason: 'missing_ref' };
     if (!clean.length) return { ok: false, reason: 'missing_path' };
     if (clean.some((file) => !isAbsolutePath(file))) return { ok: false, reason: 'absolute_path_required' };
