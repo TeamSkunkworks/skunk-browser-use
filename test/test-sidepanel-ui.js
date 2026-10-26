@@ -377,6 +377,40 @@ try {
   base = `http://127.0.0.1:${server.address().port}`;
   browser = await chromium.launch({ headless: true });
 
+  await run('상태 확인 예외는 배지를 갱신하고 오래된 실패는 최신 성공을 덮지 않는다', () =>
+    openSidepanel({}, async (page) => {
+      const result = await page.evaluate(async () => {
+        const { createStatusVerifier } = await import('./status-verifier.js');
+        const badges = [];
+        const states = [];
+        const pending = [];
+        const verifier = createStatusVerifier({
+          bridgeClient: { checkAgyStatus: () => new Promise((resolve, reject) => pending.push({ resolve, reject })) },
+          onBadgeChange: (...args) => badges.push(args),
+          onStateChange: (state) => states.push(state),
+        });
+        const success = { installed: true, loggedIn: true, availableModels: ['model'] };
+        const first = verifier.verify();
+        pending.shift().resolve(success);
+        await first;
+        const failure = verifier.verify();
+        pending.shift().reject(new Error('offline'));
+        await failure;
+        const old = verifier.verify();
+        const oldCheck = pending.shift();
+        const latest = verifier.verify();
+        pending.shift().resolve(success);
+        await latest;
+        oldCheck.reject(new Error('stale'));
+        await old;
+        return { badges, states };
+      });
+      assert.deepStrictEqual(result, {
+        badges: [['로그인됨', 'online'], ['확인 실패', 'warning'], ['로그인됨', 'online']],
+        states: ['ready', 'error', 'ready'],
+      });
+    }));
+
   await run('좁은 패널: 표는 단어와 가격을 보존하며 가로 스크롤하고 문단과 코드는 기존 표시를 유지한다', () => {
     const longUrl = `https://example.com/${'longpath'.repeat(40)}`;
     const message = [
