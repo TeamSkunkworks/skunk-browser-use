@@ -238,11 +238,12 @@ function asText(str) {
   return str;
 }
 
-function flatTextOf(node) {
+function flatTextOf(node, excludeButtons = false) {
   if (!node) return '';
   if (typeof node.nodeType !== 'number' || !node.childNodes) return String(node.textContent || '');
   if (node.nodeType === 3) return node.textContent || '';
   if (node.nodeType !== 1 || /^(SELECT|DATALIST|OPTION|TEXTAREA|INPUT|SCRIPT|STYLE|NOSCRIPT)$/.test(node.tagName)) return '';
+  if (excludeButtons && node.tagName === 'BUTTON') return '';
   let children = node.childNodes || [];
   if (node.shadowRoot) {
     children = node.shadowRoot.childNodes;
@@ -250,13 +251,13 @@ function flatTextOf(node) {
     const assigned = node.assignedNodes({ flatten: true });
     if (assigned.length) children = assigned;
   }
-  return Array.from(children, flatTextOf).join('');
+  return Array.from(children, (child) => flatTextOf(child, excludeButtons)).join('');
 }
 
 function nodeLabel(node) {
   if (!node) return '';
   if (typeof node.cloneNode === 'function') {
-    return asText(String(flatTextOf(node)).replace(/\s+/g, ' ').trim()).slice(0, 80);
+    return asText(String(flatTextOf(node, node.tagName === 'LABEL')).replace(/\s+/g, ' ').trim()).slice(0, 80);
   }
   const raw = typeof node.innerText === 'string' && node.innerText
     ? node.innerText
@@ -296,7 +297,7 @@ function accessibleName(el, ariaLabel) {
   }
   let wrapping = null;
   try { wrapping = typeof el.closest === 'function' ? el.closest('label') : null; } catch (e) { wrapping = null; }
-  const wrappingText = nodeLabel(wrapping);
+  const wrappingText = wrapping?.control === el ? nodeLabel(wrapping) : '';
   if (wrappingText) return wrappingText;
   const alt = asText(el.getAttribute('alt') || '').replace(/\s+/g, ' ').trim();
   if (alt) return alt.slice(0, 80);

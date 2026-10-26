@@ -30,6 +30,11 @@ const SECRET_PASSWORD = 'Hunter2-Secret!';
 const CARD_NUMBER = '4111111111111111';
 
 const PAGES = {
+  '/label-links': `<html><body>
+<label><input id="agree" type="checkbox">서비스 <a id="terms" href="/terms">이용약관</a> 및 <a id="privacy" href="/privacy">개인정보 처리방침</a>에 동의합니다.</label>
+<label>검색어: <input id="query"><span><button id="clear" type="button">지우기</button></span></label>
+<label for="other">외부 대상 <input id="unrelated" placeholder="별도 입력"><a id="help" href="/help">도움말</a></label><input id="other">
+</body></html>`,
   '/roving-aria': `<html><body>
 <div role="tree"><div id="src" role="treeitem" tabindex="0">src</div><div id="docs" role="treeitem" tabindex="-1"><span>docs</span></div></div>
 <div role="menu"><div id="check" role="menuitemcheckbox" tabindex="-1" aria-checked="false">Show grid</div><div id="radio" role="menuitemradio" tabindex="-1" aria-checked="true">Compact view</div></div>
@@ -1610,6 +1615,21 @@ try {
       assert.ok(after.visibleText.includes('월 29,000원부터 시작'), after.visibleText);
       assert.ok(!after.visibleText.includes('무료 체험 14일'), after.visibleText);
       assert.notEqual(pageSignature(after), pageSignature(before), '보이는 본문이 바뀌었는데 페이지 서명이 같다');
+    }),
+  );
+
+  await run('라벨은 연결된 컨트롤에만 적용하고 내부 링크·버튼 이름을 보존한다', () =>
+    withController('/label-links', async ({ ctl }) => {
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const byId = (id) => snapshot.interactiveElements.find((el) => el.id === id);
+      assert.equal(byId('agree').ariaLabel, '서비스 이용약관 및 개인정보 처리방침에 동의합니다.');
+      assert.equal(byId('query').ariaLabel, '검색어:');
+      assert.equal(byId('unrelated').ariaLabel, '별도 입력');
+      for (const [id, name] of [['terms', '이용약관'], ['privacy', '개인정보 처리방침'], ['clear', '지우기'], ['help', '도움말']]) {
+        assert.equal(byId(id).ariaLabel, '');
+        assert.equal(byId(id).text, name);
+        assert.ok(formatObservationLines([byId(id)]).includes(`"${name}"`));
+      }
     }),
   );
 
