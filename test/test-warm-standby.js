@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import { armStandbySession, claimStandbySession, closeAllStandbySessions, standbySessions, setSessionFactory, resetSessionFactory } from '../bridge/server.js';
+import { armIdleClose, closeSession, armStandbySession, claimStandbySession, closeAllStandbySessions, standbySessions, setSessionFactory, resetSessionFactory } from '../bridge/server.js';
 
 test('standby renews its idle deadline and isolates connections', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -113,4 +113,30 @@ test('panel throttles preparation while typing and retries after idle expiry', (
   vm.runInContext('preparedStandby = false', context);
   input();
   assert.equal(calls.length, 5);
+});
+
+test('idle and standby timers do not retain the event loop', async (t) => {
+  const timers = [];
+  const schedule = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', (...args) => {
+    const timer = schedule(...args);
+    timers.push(timer);
+    return timer;
+  });
+  setSessionFactory((options) => ({
+    ...options, proc: { exitCode: null }, dead: false,
+    async start() {},
+    async close() { this.dead = true; },
+  }));
+  const ws = {};
+  try {
+    armIdleClose(ws);
+    armStandbySession(ws, { scope: 'browser' });
+    assert.equal(timers.length, 2);
+    assert.ok(timers.every((timer) => !timer.hasRef()));
+  } finally {
+    await closeSession(ws);
+    await closeAllStandbySessions();
+    resetSessionFactory();
+  }
 });
