@@ -207,6 +207,7 @@ export function createHistoryView({
   function close() {
     drawer.classList.add('hidden');
     openThreadId = null;
+    renderSeq += 1;
     syncBackgroundInert(drawer);
     opener?.focus();
   }
@@ -240,8 +241,17 @@ export function createHistoryView({
       renderList();
       return;
     }
-    store.get(openThreadId).then((thread) => {
-      if (!thread) showList();
+    const id = openThreadId;
+    const seq = ++renderSeq;
+    store.get(id).then((thread) => {
+      if (seq !== renderSeq || !isOpen() || openThreadId !== id) return;
+      if (!thread) {
+        showList();
+        return;
+      }
+      const scrollTop = detailView.scrollTop;
+      detailView.replaceChildren(buildDetail(thread));
+      detailView.scrollTop = scrollTop;
     });
   });
 
