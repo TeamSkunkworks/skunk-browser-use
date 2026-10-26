@@ -853,6 +853,42 @@ try {
     }),
   );
 
+  await run('aria-modal 서랍은 화면 밖 컨트롤을 차단하지 않고 네이티브 모달과 inert는 차단한다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`<main style="height:2400px">
+        <button id="top">Top action</button>
+        <button id="below" style="position:absolute;top:1500px">Below action</button>
+        <button style="position:absolute;top:1500px;right:0">Covered below</button>
+        <button style="position:absolute;top:calc(100vh - 40px);height:120px;left:10px">Partial action</button>
+        <button style="position:absolute;top:calc(100vh - 40px);height:120px;right:0">Covered partial</button>
+        <div id="host" style="position:absolute;top:1700px"></div>
+        <button id="covered" style="position:fixed;top:0;right:0">Covered action</button>
+        <div inert><button style="position:absolute;top:1900px">Inert action</button></div>
+      </main>
+      <div id="drawer" role="dialog" aria-modal="true" style="position:fixed;top:0;right:0;width:320px;height:100vh;background:white"><button>Drawer action</button></div>
+      <dialog id="native"><button>Native action</button></dialog>`);
+      await page.evaluate(() => {
+        document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<button>Shadow below</button>';
+      });
+      const snapshot = await ctl.takeSnapshot(TAB_ID);
+      assert.deepEqual(snapshot.interactiveElements.map((el) => el.text).sort(), ['Below action', 'Drawer action', 'Partial action', 'Shadow below', 'Top action']);
+      const below = snapshot.interactiveElements.find((el) => el.id === 'below');
+      assert.equal(below.inViewport, false);
+      assert.match(formatObservationLines(snapshot.interactiveElements), /\(below\).*Below action|Below action.*\(below\)/);
+      assert.match(snapshot.overflowNote, /4 controls blocked/);
+      await page.evaluate(() => {
+        const drawer = document.getElementById('drawer');
+        drawer.style.width = '100vw';
+      });
+      const backdrop = await ctl.takeSnapshot(TAB_ID);
+      assert.deepEqual(backdrop.interactiveElements.map((el) => el.text), ['Drawer action']);
+      assert.match(backdrop.overflowNote, /8 controls blocked/);
+      await page.evaluate(() => document.getElementById('native').showModal());
+      const modal = await ctl.takeSnapshot(TAB_ID);
+      assert.deepEqual(modal.interactiveElements.map((el) => el.text), ['Native action']);
+    }),
+  );
+
   await run('find: 열린 모달에 가려진 배경 버튼은 (found)를 약속하지 않고 막혔다고 알린다', () =>
     withController('/quiet', async ({ page, ctl }) => {
       await page.setContent(`<main><button>Background action</button></main>

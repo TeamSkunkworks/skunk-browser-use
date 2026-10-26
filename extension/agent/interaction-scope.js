@@ -41,9 +41,25 @@ export function createInteractionScope() {
     return hit;
   }
 
-  function isTopmostAtCenter(el) {
+  function isTopmostAtVisibleCenter(el, modals) {
     const box = el.getBoundingClientRect();
-    const hit = topmostAt(el.ownerDocument, box.left + box.width / 2, box.top + box.height / 2);
+    const doc = el.ownerDocument;
+    const view = doc.defaultView;
+    const width = view?.innerWidth ?? doc.documentElement?.clientWidth ?? Infinity;
+    const height = view?.innerHeight ?? doc.documentElement?.clientHeight ?? Infinity;
+    const outsideX = box.right <= 0 || box.left >= width;
+    const outsideY = box.bottom <= 0 || box.top >= height;
+    if (outsideX || outsideY) {
+      return !modals.some((modal) => {
+        const rect = modal.getBoundingClientRect();
+        if (rect.right <= 0 || rect.bottom <= 0 || rect.left >= width || rect.top >= height) return false;
+        return (outsideX || (box.left < rect.right && box.right > rect.left)) &&
+          (outsideY || (box.top < rect.bottom && box.bottom > rect.top));
+      });
+    }
+    const x = (Math.max(box.left, 0) + Math.min(box.right, width)) / 2;
+    const y = (Math.max(box.top, 0) + Math.min(box.bottom, height)) / 2;
+    const hit = topmostAt(doc, x, y);
     return !!hit && ancestors(hit).includes(el);
   }
 
@@ -56,7 +72,7 @@ export function createInteractionScope() {
       const nativeIndex = chain.findIndex((ancestor) => ancestor.matches?.('dialog:modal'));
       const inertChain = nativeIndex < 0 ? chain : chain.slice(0, nativeIndex + 1);
       if (inertChain.some((ancestor) => ancestor.hasAttribute?.('inert'))) return 'inert';
-      if (modals.length && !modals.some((modal) => chain.includes(modal)) && (trusted || !isTopmostAtCenter(node))) return 'modal';
+      if (modals.length && !modals.some((modal) => chain.includes(modal)) && (trusted || !isTopmostAtVisibleCenter(node, modals))) return 'modal';
       try { node = doc.defaultView?.frameElement; } catch (e) { node = null; }
     }
     return '';
