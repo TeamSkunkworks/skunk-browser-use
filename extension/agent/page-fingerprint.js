@@ -133,6 +133,7 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
   let framesLeft = PAGE_FRAME_LIMIT;
   let unreadableFrame = false;
   let needsExternalFrames = false;
+  const externalFrameUrls = [];
   function documentKey(doc, href, depth) {
     const scroller = doc.scrollingElement;
     let sample = '';
@@ -208,12 +209,12 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
         }
       }
       if (!inner) {
-        if (shown) {
-          if (externalFrames && framesLeft > 0 && depth < PAGE_FRAME_DEPTH_LIMIT) {
-            needsExternalFrames = true;
-            frameKeys.push(JSON.stringify(['external', frame.src || '', Math.round(r.top), Math.round(r.left), Math.round(r.width), Math.round(r.height)]));
-          } else unreadableFrame = true;
-        }
+        if (externalFrames && framesLeft > 0 && depth < PAGE_FRAME_DEPTH_LIMIT) {
+          framesLeft -= 1;
+          needsExternalFrames = true;
+          externalFrameUrls.push(frame.src || '');
+          frameKeys.push(JSON.stringify(['external', frame.src || '', Math.round(r.top), Math.round(r.left), Math.round(r.width), Math.round(r.height)]));
+        } else if (shown || externalFrames) unreadableFrame = true;
         continue;
       }
       framesLeft -= 1;
@@ -224,7 +225,7 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
   const key = documentKey(document, String(location.href || ''), 0);
   const generation = externalFrames ? String(document.defaultView?.performance?.timeOrigin || '') : '';
   const fingerprint = unreadableFrame ? '' : \`\${document.visibilityState}|\${generation}|\${key}\`;
-  return externalFrames ? { fingerprint, needsExternalFrames } : fingerprint;
+  return externalFrames ? { fingerprint, needsExternalFrames, url: String(location.href || ''), externalFrameUrls } : fingerprint;
 })()`;
 }
 

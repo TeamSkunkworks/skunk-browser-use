@@ -50,6 +50,7 @@ const SETTLE_STALE_REQUEST_MS = 1000;
 const SETTLE_REPEAT_LIMIT = 3;
 const SETTLE_POLL_MS = 40;
 const REF_CLEANUP_TIMEOUT_MS = 1000;
+const PAGE_FINGERPRINT_EXTERNAL_SCRIPT = getPageFingerprintScript({ externalFrames: true });
 const MAX_CHILD_FRAMES = 8;
 const FRAME_REF_BLOCK = 1000;
 
@@ -1922,16 +1923,18 @@ export class CdpController {
     const started = Date.now();
     let fingerprint = '';
     try {
-      const script = getPageFingerprintScript({ externalFrames: true });
+      const script = PAGE_FINGERPRINT_EXTERNAL_SCRIPT;
       const page = await this.evaluate(target, script);
       const pageFp = page?.fingerprint;
       const frameFp = [...(this.childSessions?.values() || [])].map((child) => child.url || '').sort().join(',');
       const keys = [];
       let complete = Boolean(pageFp);
       if (complete && page.needsExternalFrames) {
-        const { visited, unread } = await this.eachChildFrame(target, { filter: () => true }, async (scope, meta) => {
+        const externalFrameUrls = [...(page.externalFrameUrls || [])];
+        const { visited, unread } = await this.eachChildFrame(target, { filter: (frameUrl) => shouldReadChildFrame(frameUrl, page.url, externalFrameUrls) }, async (scope, meta) => {
           const inner = await this.evaluate(scope.target, script, { contextId: scope.contextId });
           if (!inner?.fingerprint) complete = false;
+          externalFrameUrls.push(...(inner?.externalFrameUrls || []));
           keys.push([meta.frameId, meta.sessionId, meta.url, inner?.fingerprint]);
         });
         if (!visited || visited >= MAX_CHILD_FRAMES || unread.length) complete = false;

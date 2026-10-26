@@ -1684,6 +1684,33 @@ try {
     }),
   );
 
+  await run('hidden cross-origin frames invalidate cached text among same-origin and blank frames', () =>
+    withController('/iframe-cross-host', async ({ page, ctl }) => {
+      const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
+      await page.evaluate(async () => {
+        document.querySelector('iframe').style.display = 'none';
+        for (let i = 0; i < 8; i += 1) {
+          const child = document.createElement('iframe');
+          const loaded = new Promise((resolve) => { child.onload = resolve; });
+          if (i % 2) child.src = '/frame';
+          document.body.appendChild(child);
+          await loaded;
+        }
+      });
+      const snapshots = countPageSnapshots(ctl);
+      const first = await ctl.takeSnapshot(TAB_ID);
+      await ctl.takeSnapshot(TAB_ID);
+      assert.equal(snapshots.count, 1);
+      await frame.evaluate(() => { document.getElementById('msg').textContent = 'hidden frame changed'; });
+      const changed = await ctl.takeSnapshot(TAB_ID);
+      assert.equal(snapshots.count, 2);
+      assert.notEqual(changed.visibleText, first.visibleText);
+      assert.match(changed.visibleText, /hidden frame changed/);
+      await ctl.takeSnapshot(TAB_ID);
+      assert.equal(snapshots.count, 2);
+    }),
+  );
+
   await run('스냅샷 캐시: 교차 출처 iframe도 캐시하고 내부 변경과 탐색은 무효화한다', () =>
     withController('/iframe-cross-host', async ({ page, ctl }) => {
       const snapshots = countPageSnapshots(ctl);
