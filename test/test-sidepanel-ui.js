@@ -377,6 +377,84 @@ try {
   base = `http://127.0.0.1:${server.address().port}`;
   browser = await chromium.launch({ headless: true });
 
+  await run('코드 요소가 없는 복사 버튼은 비활성화하고 빈 코드 요소는 복사한다', () =>
+    openSidepanel({}, async (page) => {
+      const result = await page.evaluate(async () => {
+        const { bindCodeCopyButtons } = await import('./copy-feedback.js');
+        const copied = [];
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+          writeText: async (text) => copied.push(text),
+        } });
+        const root = document.createElement('div');
+        root.innerHTML = '<div class="md-codeblock"><button class="md-copy"></button><pre><code></code></pre></div><div class="md-codeblock"><button class="md-copy"></button></div><button class="md-copy"></button>';
+        bindCodeCopyButtons(root);
+        const buttons = [...root.querySelectorAll('.md-copy')];
+        for (const button of buttons) button.click();
+        await Promise.resolve();
+        const disabled = buttons.map((button) => button.disabled);
+        root.querySelector('pre').remove();
+        bindCodeCopyButtons(root);
+        buttons[0].click();
+        return { copied, disabled, reboundDisabled: buttons[0].disabled, reboundHandler: buttons[0].onclick };
+      });
+      assert.deepStrictEqual(result, {
+        copied: [''],
+        disabled: [false, true, true],
+        reboundDisabled: true,
+        reboundHandler: null,
+      });
+    }));
+
+  await run('기록 상세 코드 블록은 아이콘과 복사 피드백을 제공한다', () =>
+    openSidepanel({ bridge: answerWith('```js\nconsole.log(42);\n```\n\n```sh\necho hi\n```') }, async (page) => {
+      await waitForReady(page);
+      await page.evaluate(() => {
+        window.__copiedCode = [];
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+          writeText: async (text) => window.__copiedCode.push(text),
+        } });
+      });
+      await submitGoal(page, GOAL);
+      await waitForText(page, '.turn-answer code', 'console.log(42);');
+      await page.click('#btnOpenHistory');
+      await waitForText(page, '#historyList', GOAL);
+      await page.click('#historyList .history-open');
+      const buttons = page.locator('#historyDetailView .md-copy');
+      await buttons.first().waitFor();
+      assert.strictEqual(await buttons.count(), 2);
+      await page.evaluate(() => {
+        const schedule = window.setTimeout;
+        window.__restoreCopyFeedbackTimers = () => { window.setTimeout = schedule; };
+        window.__copyFeedbackTimers = [];
+        window.setTimeout = (callback, delay, ...args) => {
+          if (delay === 1200) {
+            window.__copyFeedbackTimers.push(() => callback(...args));
+            return 0;
+          }
+          return schedule(callback, delay, ...args);
+        };
+      });
+      try {
+        for (const [index, expected] of ['console.log(42);', 'echo hi'].entries()) {
+          const button = buttons.nth(index);
+          assert.strictEqual(await button.locator('svg').count(), 1);
+          const originalIcon = await button.innerHTML();
+          await button.click();
+          await page.waitForFunction((count) => window.__copiedCode.length === count && window.__copyFeedbackTimers.length === 1, index + 1);
+          assert.strictEqual(await page.evaluate((i) => window.__copiedCode[i], index), expected);
+          assert.notStrictEqual(await button.innerHTML(), originalIcon);
+          await page.evaluate(() => window.__copyFeedbackTimers.shift()());
+          assert.strictEqual(await button.innerHTML(), originalIcon);
+        }
+      } finally {
+        await page.evaluate(() => {
+          window.__restoreCopyFeedbackTimers();
+          delete window.__restoreCopyFeedbackTimers;
+          delete window.__copyFeedbackTimers;
+        });
+      }
+    }));
+
   await run('상태 확인 예외는 배지를 갱신하고 오래된 실패는 최신 성공을 덮지 않는다', () =>
     openSidepanel({}, async (page) => {
       const result = await page.evaluate(async () => {

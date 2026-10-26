@@ -1,0 +1,42 @@
+import { icon } from './ui-icons.js';
+
+const feedbackStates = new WeakMap();
+const feedbackTimers = new WeakMap();
+
+export async function copyWithFeedback(button, text, size) {
+  const previousState = feedbackStates.get(button);
+  const state = {
+    originalLabel: previousState ? previousState.originalLabel : button.getAttribute('aria-label'),
+    originalTitle: previousState ? previousState.originalTitle : (button.title || ''),
+  };
+  feedbackStates.set(button, state);
+  let feedbackIcon = 'check';
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    feedbackIcon = 'alert';
+  }
+  if (feedbackStates.get(button) !== state) return;
+  clearTimeout(feedbackTimers.get(button));
+  button.innerHTML = icon(feedbackIcon, size);
+  const status = feedbackIcon === 'alert' ? '실패' : '완료';
+  if (state.originalLabel !== null) button.setAttribute('aria-label', `${state.originalLabel} ${status}`);
+  button.title = state.originalTitle ? `${state.originalTitle} ${status}` : '';
+  const timer = setTimeout(() => {
+    button.innerHTML = icon('copy', size);
+    if (state.originalLabel !== null) button.setAttribute('aria-label', state.originalLabel);
+    button.title = state.originalTitle;
+    feedbackTimers.delete(button);
+    if (feedbackStates.get(button) === state) feedbackStates.delete(button);
+  }, 1200);
+  feedbackTimers.set(button, timer);
+}
+
+export function bindCodeCopyButtons(root) {
+  for (const button of root.querySelectorAll('.md-copy')) {
+    const code = button.closest('.md-codeblock')?.querySelector('pre code');
+    button.innerHTML = icon('copy', 14);
+    button.disabled = !code;
+    button.onclick = code ? () => copyWithFeedback(button, code.textContent || '', 14) : null;
+  }
+}
