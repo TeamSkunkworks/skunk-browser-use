@@ -68,6 +68,31 @@ test('복사 피드백은 버튼별로 재클릭 시 타이머를 갱신하고 �
     assert.equal(first.innerHTML, icon('check', 14));
     mock.timers.tick(1200);
     assert.equal(first.innerHTML, icon('copy', 14));
+
+    writeText = async () => {};
+    await copyWithFeedback(first, 'triple click first', 14);
+    assert.equal(first.innerHTML, icon('check', 14));
+    mock.timers.tick(200);
+    const racePending = [];
+    writeText = () => new Promise((resolve, reject) => racePending.push({ resolve, reject }));
+    const middleCopy = copyWithFeedback(first, 'triple click middle', 14);
+    const lastCopy = copyWithFeedback(first, 'triple click last', 14);
+    mock.timers.tick(200);
+    racePending[0].resolve();
+    await middleCopy;
+    racePending[1].resolve();
+    await lastCopy;
+    assert.equal(first.innerHTML, icon('check', 14));
+    assert.equal(first.getLabel(), '코드 복사 완료');
+    assert.equal(first.title, '코드 복사 완료');
+    mock.timers.tick(800);
+    assert.equal(first.innerHTML, icon('check', 14));
+    assert.equal(first.getLabel(), '코드 복사 완료');
+    assert.equal(first.title, '코드 복사 완료');
+    mock.timers.tick(400);
+    assert.equal(first.innerHTML, icon('copy', 14));
+    assert.equal(first.getLabel(), '코드 복사');
+    assert.equal(first.title, '코드 복사');
   } finally {
     mock.timers.reset();
     if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
