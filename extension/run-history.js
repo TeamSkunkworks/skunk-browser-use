@@ -238,22 +238,28 @@ export class RunHistoryStore {
     if (entries.length) await this.storage.remove(entries.map((entry) => threadStorageKey(entry.id)));
   }
 
-  async writeThread(thread, others, settings, now) {
+  async writeThread(thread, others, settings, now, previousSummary = null) {
     let kept = pruneThreads([summarizeThread(thread), ...others], settings, now);
     const stale = others.filter((entry) => !kept.includes(entry));
     await this.removeThreads(stale);
+    let indexNeedsRepair = stale.length > 0;
     for (;;) {
       try {
         await this.storage.set({ [threadStorageKey(thread.id)]: thread, [HISTORY_INDEX_KEY]: kept });
         return;
       } catch (err) {
-        if (!isQuotaError(err)) throw err;
-        const victim = [...kept].reverse().find((entry) => entry.id !== thread.id);
-        if (!victim) throw err;
+        const remaining = kept.filter((entry) => entry.id !== thread.id);
+        if (previousSummary) remaining.push(previousSummary);
+        remaining.sort((a, b) => b.updatedAt - a.updatedAt);
+        const victim = isQuotaError(err) && [...kept].reverse().find((entry) => entry.id !== thread.id);
+        if (!victim) {
+          if (indexNeedsRepair) await this.storage.set({ [HISTORY_INDEX_KEY]: remaining });
+          throw err;
+        }
         kept = kept.filter((entry) => entry !== victim);
         await this.removeThreads([victim]);
-        const remaining = others.filter((entry) => kept.some((candidate) => candidate.id === entry.id));
-        await this.storage.set({ [HISTORY_INDEX_KEY]: remaining });
+        await this.storage.set({ [HISTORY_INDEX_KEY]: remaining.filter((entry) => entry.id !== victim.id) });
+        indexNeedsRepair = false;
       }
     }
   }
@@ -278,7 +284,8 @@ export class RunHistoryStore {
       };
       thread.turns = [...thread.turns, record].slice(-LIMITS.turns);
       thread.updatedAt = now;
-      await this.writeThread(thread, index.filter((entry) => entry.id !== thread.id), settings, now);
+      await this.writeThread(thread, index.filter((entry) => entry.id !== thread.id), settings, now,
+        existing ? index.find((entry) => entry.id === thread.id) : null);
       return thread;
     });
   }
