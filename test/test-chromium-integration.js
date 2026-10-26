@@ -1227,6 +1227,30 @@ try {
     }),
   );
 
+  await run('append는 Selection API를 지원하지 않는 input에서도 기존 값 뒤에 입력한다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      const cases = [
+        ['number', '12', '34', '1234'],
+        ['email', 'user', '@example.com', 'user@example.com'],
+        ['date', '', '2026-10-26', '2026-10-26'],
+        ['time', '', '12:34', '12:34'],
+        ['color', '#123456', '', '#123456'],
+        ['range', '12', '3', '123'],
+      ];
+      await page.setContent(cases.map(([type, value]) => `<input id="${type}" type="${type}" value="${value}" max="1000">`).join(''));
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refs = await readRefs(page);
+      for (const [type, , text, expected] of cases) {
+        const result = await ctl.type(TAB_ID, { ref: refs[type], text, append: true });
+        assert.equal(result.ok, true, JSON.stringify(result));
+        assert.equal(await page.inputValue('#' + type), expected, type);
+        const unchanged = await ctl.type(TAB_ID, { ref: refs[type], text: '', append: true });
+        assert.equal(unchanged.ok, true);
+        assert.equal(await page.inputValue('#' + type), expected, type);
+      }
+    }),
+  );
+
   await run('append는 maxlength의 남은 공간만 채우고 잘림 결과를 유지한다', () =>
     withController('/maxlength', async ({ page, ctl }) => {
       await ctl.takeSnapshot(TAB_ID, { vision: false });
