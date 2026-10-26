@@ -1,4 +1,4 @@
-import { copyWithFeedback } from './copy-feedback.js';
+import { bindCodeCopyButtons, copyWithFeedback } from './copy-feedback.js';
 import { BridgeClient } from './bridge-client.js';
 import { CdpController } from './agent/cdp-controller.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from './agent/scheduler.js';
@@ -1129,11 +1129,7 @@ function wireTurnControls(turn) {
 
 function renderAnswer(container, message) {
   container.replaceChildren(renderMarkdown(message, document));
-  for (const button of container.querySelectorAll('.md-copy')) {
-    const code = button.closest('.md-codeblock')?.querySelector('pre code');
-    button.innerHTML = icon('copy', 14);
-    button.onclick = () => copyWithFeedback(button, code?.textContent || '', 14);
-  }
+  bindCodeCopyButtons(container);
 }
 
 function togglePanel(button, panel) {

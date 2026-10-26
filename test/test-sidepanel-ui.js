@@ -378,7 +378,7 @@ try {
   browser = await chromium.launch({ headless: true });
 
   await run('기록 상세 코드 블록은 아이콘과 복사 피드백을 제공한다', () =>
-    openSidepanel({ bridge: answerWith('```js\nconsole.log(42);\n```') }, async (page) => {
+    openSidepanel({ bridge: answerWith('```js\nconsole.log(42);\n```\n\n```sh\necho hi\n```') }, async (page) => {
       await waitForReady(page);
       await page.evaluate(() => {
         window.__copiedCode = [];
@@ -391,15 +391,65 @@ try {
       await page.click('#btnOpenHistory');
       await waitForText(page, '#historyList', GOAL);
       await page.click('#historyList .history-open');
-      const button = page.locator('#historyDetailView .md-copy');
-      await button.waitFor();
-      assert.strictEqual(await button.locator('svg').count(), 1);
-      const originalIcon = await button.innerHTML();
-      await button.click();
-      await page.waitForFunction(() => window.__copiedCode.length === 1);
-      assert.deepStrictEqual(await page.evaluate(() => window.__copiedCode), ['console.log(42);']);
-      assert.notStrictEqual(await button.innerHTML(), originalIcon);
-      await page.waitForFunction((html) => document.querySelector('#historyDetailView .md-copy').innerHTML === html, originalIcon);
+      const buttons = page.locator('#historyDetailView .md-copy');
+      await buttons.first().waitFor();
+      assert.strictEqual(await buttons.count(), 2);
+      await page.evaluate(() => {
+        const schedule = window.setTimeout.bind(window);
+        window.__copyFeedbackTimers = [];
+        window.setTimeout = (callback, delay, ...args) => {
+          if (delay === 1200) {
+            window.__copyFeedbackTimers.push(() => callback(...args));
+            return 0;
+          }
+          return schedule(callback, delay, ...args);
+        };
+      });
+      for (const [index, expected] of ['console.log(42);', 'echo hi'].entries()) {
+        const button = buttons.nth(index);
+        assert.strictEqual(await button.locator('svg').count(), 1);
+        const originalIcon = await button.innerHTML();
+        await button.click();
+        await page.waitForFunction((count) => window.__copiedCode.length === count && window.__copyFeedbackTimers.length === 1, index + 1);
+        assert.strictEqual(await page.evaluate((i) => window.__copiedCode[i], index), expected);
+        assert.notStrictEqual(await button.innerHTML(), originalIcon);
+        await page.evaluate(() => window.__copyFeedbackTimers.shift()());
+        assert.strictEqual(await button.innerHTML(), originalIcon);
+      }
+    }));
+
+  await run('상태 확인 예외는 배지를 갱신하고 오래된 실패는 최신 성공을 덮지 않는다', () =>
+    openSidepanel({}, async (page) => {
+      const result = await page.evaluate(async () => {
+        const { createStatusVerifier } = await import('./status-verifier.js');
+        const badges = [];
+        const states = [];
+        const pending = [];
+        const verifier = createStatusVerifier({
+          bridgeClient: { checkAgyStatus: () => new Promise((resolve, reject) => pending.push({ resolve, reject })) },
+          onBadgeChange: (...args) => badges.push(args),
+          onStateChange: (state) => states.push(state),
+        });
+        const success = { installed: true, loggedIn: true, availableModels: ['model'] };
+        const first = verifier.verify();
+        pending.shift().resolve(success);
+        await first;
+        const failure = verifier.verify();
+        pending.shift().reject(new Error('offline'));
+        await failure;
+        const old = verifier.verify();
+        const oldCheck = pending.shift();
+        const latest = verifier.verify();
+        pending.shift().resolve(success);
+        await latest;
+        oldCheck.reject(new Error('stale'));
+        await old;
+        return { badges, states };
+      });
+      assert.deepStrictEqual(result, {
+        badges: [['로그인됨', 'online'], ['확인 실패', 'warning'], ['로그인됨', 'online']],
+        states: ['ready', 'error', 'ready'],
+      });
     }));
 
   await run('좁은 패널: 표는 단어와 가격을 보존하며 가로 스크롤하고 문단과 코드는 기존 표시를 유지한다', () => {

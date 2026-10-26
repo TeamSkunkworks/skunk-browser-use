@@ -1684,7 +1684,34 @@ try {
     }),
   );
 
-  await run('스냅샷 캐시: 화면에 보이는 교차 출처 iframe이 있으면 캐시를 쓰지 않는다', () =>
+  await run('hidden cross-origin frames invalidate cached text among same-origin and blank frames', () =>
+    withController('/iframe-cross-host', async ({ page, ctl }) => {
+      const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
+      await page.evaluate(async () => {
+        document.querySelector('iframe').style.display = 'none';
+        for (let i = 0; i < 8; i += 1) {
+          const child = document.createElement('iframe');
+          const loaded = new Promise((resolve) => { child.onload = resolve; });
+          if (i % 2) child.src = '/frame';
+          document.body.appendChild(child);
+          await loaded;
+        }
+      });
+      const snapshots = countPageSnapshots(ctl);
+      const first = await ctl.takeSnapshot(TAB_ID);
+      await ctl.takeSnapshot(TAB_ID);
+      assert.equal(snapshots.count, 1);
+      await frame.evaluate(() => { document.getElementById('msg').textContent = 'hidden frame changed'; });
+      const changed = await ctl.takeSnapshot(TAB_ID);
+      assert.equal(snapshots.count, 2);
+      assert.notEqual(changed.visibleText, first.visibleText);
+      assert.match(changed.visibleText, /hidden frame changed/);
+      await ctl.takeSnapshot(TAB_ID);
+      assert.equal(snapshots.count, 2);
+    }),
+  );
+
+  await run('스냅샷 캐시: 교차 출처 iframe도 캐시하고 내부 변경과 탐색은 무효화한다', () =>
     withController('/iframe-cross-host', async ({ page, ctl }) => {
       const snapshots = countPageSnapshots(ctl);
       const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
@@ -1693,7 +1720,32 @@ try {
 
       await ctl.takeSnapshot(TAB_ID);
       await ctl.takeSnapshot(TAB_ID);
-      assert.equal(snapshots.count, 2, '내용을 지문에 담을 수 없는 iframe이 있으면 매번 다시 찍어야 한다');
+      assert.equal(snapshots.count, 1, '변경되지 않은 교차 출처 iframe은 캐시를 재사용해야 한다');
+      await frame.fill('#card', '4111');
+      await ctl.takeSnapshot(TAB_ID);
+      assert.equal(snapshots.count, 2, 'iframe 입력값 변경은 캐시를 무효화해야 한다');
+      await frame.evaluate(() => {
+        document.getElementById('msg').textContent = '결제에 실패했습니다';
+        const button = document.createElement('button');
+        button.textContent = '다시 시도';
+        document.body.appendChild(button);
+      });
+      const changed = await ctl.takeSnapshot(TAB_ID);
+      assert.equal(snapshots.count, 3);
+      assert.match(changed.visibleText, /결제에 실패했습니다/);
+      assert.ok(changed.interactiveElements.some((el) => el.text === '다시 시도'));
+      await ctl.takeSnapshot(TAB_ID);
+      assert.equal(snapshots.count, 3, '변경이 멈추면 다시 캐시해야 한다');
+      await frame.goto(frame.url() + '?reloaded=1');
+      await ctl.takeSnapshot(TAB_ID);
+      assert.equal(snapshots.count, 4, 'iframe 탐색은 캐시를 무효화해야 한다');
+      await frame.goto(frame.url());
+      await ctl.takeSnapshot(TAB_ID);
+      assert.equal(snapshots.count, 5, '같은 URL과 내용으로 새로고침해도 새 문서에 ref를 부여해야 한다');
+      assert.ok(await frame.locator('#pay').getAttribute('data-agy-ref'));
+      assert.ok(ctl.frameRefSlots.size > 0);
+      ctl.resetSessionState();
+      assert.equal(ctl.frameRefSlots.size, 0, '세션 재설정은 프레임 슬롯을 비워야 한다');
     }),
   );
 
