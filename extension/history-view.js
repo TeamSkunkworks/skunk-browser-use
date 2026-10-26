@@ -40,9 +40,10 @@ export function createHistoryView({
   confirmClear = (message) => globalThis.confirm(message),
   doc = document,
 }) {
-  const { drawer, title, btnBack, btnClear, search, listView, list, detailView, opener } = elements;
+  const { drawer, title, btnBack, btnClear, search, listView, list, detailView, detailScroll, opener } = elements;
   let openThreadId = null;
   let renderSeq = 0;
+  let detailSeq = 0;
   let searchTimer = null;
 
   function isOpen() {
@@ -173,6 +174,7 @@ export function createHistoryView({
   }
 
   async function showList() {
+    detailSeq += 1;
     openThreadId = null;
     title.textContent = '기록';
     detailView.classList.add('hidden');
@@ -183,7 +185,9 @@ export function createHistoryView({
   }
 
   async function showDetail(id) {
+    const seq = ++detailSeq;
     const thread = await store.get(id);
+    if (seq !== detailSeq || !isOpen()) return;
     if (!thread) {
       await showList();
       return;
@@ -194,7 +198,7 @@ export function createHistoryView({
     btnClear.classList.add('hidden');
     detailView.replaceChildren(buildDetail(thread));
     detailView.classList.remove('hidden');
-    detailView.scrollTop = 0;
+    detailScroll.scrollTop = 0;
   }
 
   async function open() {
@@ -207,6 +211,8 @@ export function createHistoryView({
   function close() {
     drawer.classList.add('hidden');
     openThreadId = null;
+    renderSeq += 1;
+    detailSeq += 1;
     syncBackgroundInert(drawer);
     opener?.focus();
   }
@@ -240,8 +246,17 @@ export function createHistoryView({
       renderList();
       return;
     }
-    store.get(openThreadId).then((thread) => {
-      if (!thread) showList();
+    const id = openThreadId;
+    const seq = ++detailSeq;
+    store.get(id).then((thread) => {
+      if (seq !== detailSeq || !isOpen() || openThreadId !== id) return;
+      if (!thread) {
+        showList();
+        return;
+      }
+      const scrollTop = detailScroll.scrollTop;
+      detailView.replaceChildren(buildDetail(thread));
+      detailScroll.scrollTop = scrollTop;
     });
   });
 

@@ -237,6 +237,7 @@ const historyView = createHistoryView({
     listView: historyListView,
     list: historyList,
     detailView: historyDetailView,
+    detailScroll: historyDetailView.parentElement,
     opener: btnOpenHistory,
   },
   renderStep: (entry) => buildStepItem(entry),

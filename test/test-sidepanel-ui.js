@@ -89,6 +89,7 @@ function installChromeStub({ tab, storage }) {
   window.__agyScheduleResponses = [];
   window.chrome = {
     storage: {
+      onChanged: event(),
       local: {
         get: async (keys) => pick(keys),
         set: async (items) => {
@@ -403,6 +404,63 @@ try {
         reboundDisabled: true,
         reboundHandler: null,
       });
+    }));
+
+  await run('열린 기록 상세에 저장된 새 턴을 반영하고 삭제 시 목록으로 돌아간다', () =>
+    openSidepanel({ bridge: answerWith('첫 번째 답변\n\n' + '긴 답변 문단입니다.\n\n'.repeat(60)) }, async (page) => {
+      await waitForReady(page);
+      await submitGoal(page, GOAL);
+      await waitForText(page, '.turn-answer', '첫 번째 답변');
+      await page.click('#btnOpenHistory');
+      await waitForText(page, '#historyList', GOAL);
+      await page.click('#historyList .history-open');
+      await page.locator('#historyDetailView .history-turn').waitFor();
+      assert.strictEqual(await page.locator('#historyDetailView .history-turn').count(), 1);
+      assert.strictEqual(await page.locator('#historySearch').isVisible(), false);
+      const scrollTop = await page.evaluate(() => {
+        const scroll = document.querySelector('#historyDetailView').parentElement;
+        scroll.scrollTop = 120;
+        return scroll.scrollTop;
+      });
+      assert.ok(scrollTop > 0);
+
+      await page.evaluate(async () => {
+        const { HISTORY_INDEX_KEY, threadStorageKey } = await import('./run-history.js');
+        const data = await chrome.storage.local.get(null);
+        const key = Object.keys(data).find((key) => key.startsWith('runHistory:'));
+        const thread = data[key];
+        thread.turns.push({ ...thread.turns[0], goal: '두 번째 질문', result: '두 번째 답변' });
+        await chrome.storage.local.set({ [threadStorageKey(thread.id)]: thread });
+        const read = chrome.storage.local.get;
+        chrome.storage.local.get = async (keys) => {
+          const result = await read(keys);
+          if (Array.isArray(keys) && keys.includes(key)) {
+            await new Promise((resolve) => { window.__releaseHistoryRead = resolve; });
+          }
+          return result;
+        };
+        document.querySelector('#historySearch').dispatchEvent(new Event('input'));
+        chrome.storage.onChanged.emit({ [HISTORY_INDEX_KEY]: { newValue: data[HISTORY_INDEX_KEY] } }, 'local');
+        window.__restoreHistoryRead = () => { chrome.storage.local.get = read; };
+
+      });
+      await page.waitForFunction(() => typeof window.__releaseHistoryRead === 'function');
+      await page.evaluate(() => {
+        window.__restoreHistoryRead();
+        window.__releaseHistoryRead();
+      });
+      await waitForText(page, '#historyDetailView', '두 번째 답변');
+      assert.strictEqual(await page.evaluate(() => document.querySelector('#historyDetailView').parentElement.scrollTop), scrollTop);
+
+      assert.strictEqual(await page.locator('#historyDetailView .history-turn').count(), 2);
+      await page.evaluate(async () => {
+        const data = await chrome.storage.local.get(null);
+        const key = Object.keys(data).find((key) => key.startsWith('runHistory:'));
+        await chrome.storage.local.remove(key);
+        chrome.storage.onChanged.emit({ runHistoryIndex: { newValue: [] } }, 'local');
+      });
+      await page.waitForFunction(() => document.querySelector('#historyDetailView').classList.contains('hidden'));
+      assert.strictEqual(await isHidden(page, 'historyListView'), false);
     }));
 
   await run('기록 상세 코드 블록은 아이콘과 복사 피드백을 제공한다', () =>
