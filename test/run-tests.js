@@ -12509,10 +12509,14 @@ async function testRunHistoryDropsOldestWhenStorageIsFull() {
     }
     assert.strictEqual(Object.keys(backing.store).filter((key) => key.startsWith('runHistory:')).length, goals.length, 'evicted records lose their own keys');
 
-    globalThis.chrome.storage.local.set = async () => { throw new Error('QUOTA_BYTES quota exceeded'); };
-    const stored = structuredClone(backing.store);
+    globalThis.chrome.storage.local.set = async (items) => {
+      if (Object.keys(items).some((key) => key.startsWith('runHistory:'))) throw new Error('QUOTA_BYTES quota exceeded');
+      return backing.set(items);
+    };
     await assert.rejects(() => store.recordTurn({ turn: historyTurn(), now: t0 }), /QUOTA_BYTES/);
-    assert.deepStrictEqual(backing.store, stored, 'a write that cannot be saved leaves storage as it was');
+    assert.deepStrictEqual(await store.list(), [], 'an unsavable record exhausts quota victims without leaving dangling index entries');
+    assert.strictEqual(Object.keys(backing.store).filter((key) => key.startsWith('runHistory:')).length, 0);
+    const stored = structuredClone(backing.store);
 
     let attempts = 0;
     globalThis.chrome.storage.local.set = async () => {
