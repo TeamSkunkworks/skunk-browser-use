@@ -801,6 +801,14 @@ async function testSensitiveDataMasking() {
   assert.strictEqual(isAbsolutePath('C:\\\\Users\\\\me\\\\a.txt'), true);
   assert.strictEqual(isAbsolutePath('/tmp/a.txt'), true);
   assert.strictEqual(isAbsolutePath('notes.txt'), false);
+  for (const file of ['C:\\Users\\me\\a.txt', '\\\\server\\share\\a.txt', '/tmp/a.txt']) {
+    for (const quote of ['"', "'"]) {
+      assert.strictEqual(isAbsolutePath(` ${quote}${file}${quote} `), true);
+    }
+  }
+  for (const file of ['"notes.txt"', "'notes.txt'", '"C:/a.txt', "'C:/a.txt\"", '""']) {
+    assert.strictEqual(isAbsolutePath(file), false);
+  }
   const uploadMiss = await new CdpController().upload(1, { ref: 2, path: 'notes.txt' });
   assert.strictEqual(uploadMiss.reason, 'absolute_path_required');
   const stalled = nextRepeatState({ previousSignature: 'same', lastActionType: 'click', lastActionRef: 4, streakAction: 'click 4', unchangedStreak: 1 }, 'same');
@@ -4598,6 +4606,19 @@ async function testObservationGaps() {
   assert.deepStrictEqual(setFiles.params.files, ['C:/Users/me/a.txt']);
   const evaluated = calls.slice(beforeUpload).find((call) => call.method === 'Runtime.evaluate' && call.sessionId === 'child-session');
   assert.ok(String(evaluated.params.expression).includes('shadowRoot'));
+
+  const beforeQuotedUpload = calls.length;
+  const quotedUpload = await cdp.upload(12, {
+    ref: 4,
+    path: ' "C:\\Users\\me\\a.txt" ',
+    files: ["'/tmp/b.txt'"],
+    allowedContext: 'C:\\Users\\me\\a.txt하고 /tmp/b.txt를 업로드해줘',
+    sessionId: 'child-session',
+    frameId: 'frame-9',
+  });
+  assert.strictEqual(quotedUpload.ok, true);
+  const quotedFiles = calls.slice(beforeQuotedUpload).find((call) => call.method === 'DOM.setFileInputFiles');
+  assert.deepStrictEqual(quotedFiles.params.files, ['/tmp/b.txt', 'C:\\Users\\me\\a.txt']);
 
   const beforeWait = calls.length;
   const waited = await cdp.waitFor(12, { ref: 4, frameId: 'frame-2', timeoutMs: 300 });
@@ -10840,6 +10861,31 @@ async function testUploadPathRestrictionAndUntrustedObservationBoundary() {
   assert.strictEqual(isUploadPathAllowed('C:\\Users\\Admin\\Desktop\\보고서', { allowedContext: 'Upload C:\\Users\\Admin\\Desktop\\보고서백업' }), false);
   assert.strictEqual(isUploadPathAllowed('C:\\Users\\Admin\\Desktop\\보고서.pdf', { allowedContext: 'C:\\Users\\Admin\\Desktop\\보고서.pdf를 업로드해줘' }), true);
   assert.strictEqual(isUploadPathAllowed('/home/user/document.pdf', { allowedContext: '/home/user/document.pdf에서 파일을 올려' }), true);
+  for (const particle of ['하고', '이나', '나', '랑', '이랑', '에는', '로는', '만을', '까지는', '라도', '으로는', '에서는', '에게는', '한테는', '부터는']) {
+    assert.strictEqual(isUploadPathAllowed('C:/test.txt', { allowedContext: `C:/test.txt${particle} 다른 파일을 업로드해줘` }), true, particle);
+    assert.strictEqual(isUploadPathAllowed('C:/test.txt', { allowedContext: `C:/test.txt${particle}사본 업로드해줘` }), false, particle);
+  }
+  for (const quote of ['"', "'"]) {
+    assert.strictEqual(isUploadPathAllowed(`${quote}C:/test.txt${quote}`, { allowedContext: 'C:/test.txt하고 다른 파일을 업로드해줘' }), true);
+    assert.strictEqual(isUploadPathAllowed(`${quote}C:/test.txt${quote}`, { allowedContext: `${quote}C:/test.txt.bak${quote}` }), false);
+    assert.strictEqual(isUploadPathAllowed(`${quote}/home/user/uploads/pic.jpg${quote}`, { allowedDirs: [`${quote}/home/user/uploads${quote}`] }), true);
+  }
+  const uploadCalls = [];
+  const uploadLoop = new AgentLoop({
+    cdpController: {
+      async upload(tabId, params) {
+        uploadCalls.push({ tabId, ...params });
+        return { ok: true };
+      },
+    },
+  });
+  uploadLoop.goal = 'C:/test.txt하고 /tmp/other.txt를 업로드해줘';
+  const allowedUpload = await uploadLoop.executeAction({ action: 'upload', ref: 1, path: '"C:/test.txt"', files: ["'/tmp/other.txt'"] }, null);
+  assert.strictEqual(allowedUpload.ok, true);
+  assert.strictEqual(uploadCalls.length, 1);
+  const refusedUpload = await uploadLoop.executeAction({ action: 'upload', ref: 1, path: '"C:/test.txt.bak"' }, null);
+  assert.deepStrictEqual(refusedUpload, { ok: false, reason: 'path_not_allowed' });
+  assert.strictEqual(uploadCalls.length, 1);
 
   assert.strictEqual(isUploadPathAllowed('/home/user/document.pdf', { allowedContext: 'Upload /home/user/document.pdf...' }), true);
   assert.strictEqual(isUploadPathAllowed('/home/user/document.pdf', { allowedContext: 'Upload /home/user/document.pdf...bak' }), false);
