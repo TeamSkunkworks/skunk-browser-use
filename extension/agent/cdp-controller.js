@@ -869,6 +869,10 @@ export function buildSiteToolScript(mode, name, args) {
     async function toolsOf(entry) {
       const ctx = entry.ctx || {};
       try {
+        if (typeof ctx.getTools === 'function') {
+          const listed = await ctx.getTools();
+          return { list: Array.isArray(listed) ? listed : [], registered: true };
+        }
         if (typeof ctx.listTools === 'function') {
           const listed = await ctx.listTools();
           return { list: Array.isArray(listed) ? listed : [] };
@@ -894,21 +898,23 @@ export function buildSiteToolScript(mode, name, args) {
               inputSchema: tool.inputSchema || tool.parameters || null,
             });
           }
-          return { entry, tools };
+          return { entry, tools, error: got.error };
         })
       );
       for (const res of results) {
         if (res.tools.length) return { ok: true, api: res.entry.api, tools: res.tools };
       }
-      return { ok: false, reason: 'no_site_tools' };
+      return { ok: false, reason: results.find((res) => res.error)?.error || 'no_site_tools' };
     }
     for (const entry of entries) {
       const got = await toolsOf(entry);
+      if (got.error) return { ok: false, reason: got.error };
       const tool = (got.list || []).find((item) => item && item.name === request.name);
       if (!tool) continue;
       try {
         let value;
-        if (typeof tool.execute === 'function') value = await tool.execute(request.args || {});
+        if (got.registered && typeof entry.ctx.executeTool === 'function') value = await entry.ctx.executeTool(tool, request.args || {});
+        else if (typeof tool.execute === 'function') value = await tool.execute(request.args || {});
         else if (typeof entry.ctx.callTool === 'function') value = await entry.ctx.callTool(request.name, request.args || {});
         else if (typeof entry.ctx.executeTool === 'function') value = await entry.ctx.executeTool(request.name, request.args || {});
         else return { ok: false, reason: 'not_callable' };
@@ -1946,6 +1952,8 @@ export class CdpController {
     }
 
     const started = Date.now();
+    const siteTools = await this.evaluate(target, buildSiteToolScript('list')).catch(() => null);
+    const siteToolNames = siteTools?.ok ? siteTools.tools.map((tool) => tool.name).slice(0, 12) : [];
     let fingerprint = '';
     try {
       const script = PAGE_FINGERPRINT_EXTERNAL_SCRIPT;
@@ -1971,6 +1979,7 @@ export class CdpController {
     if (fingerprint && fingerprint === this.cachedFingerprint && this.cachedSnapshot) {
       return {
         ...this.cachedSnapshot,
+        siteTools: siteToolNames,
         consoleLogs: this.consoleLogs.slice(-20),
         networkLogs: this.networkLogs.slice(-20),
         downloadText: this.downloadDetail(),
@@ -1983,6 +1992,7 @@ export class CdpController {
     const script = getSnapshotScript({ stableRefs: true });
     const snapshot = await this.evaluate(target, script) || {};
     snapshot.interactiveElements = snapshot.interactiveElements || [];
+    snapshot.siteTools = siteToolNames;
 
     if (snapshot.pdfViewer) {
       snapshot.overflowNote = [snapshot.overflowNote, PDF_VIEWER_NOTE].filter(Boolean).join('\n');

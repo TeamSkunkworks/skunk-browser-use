@@ -4047,6 +4047,24 @@ async function testPageReading() {
   const called = await new Function('document', 'navigator', `return ${buildSiteToolScript('call', 'add', { n: 2 })}`)(toolsDoc, {});
   assert.strictEqual(called.ok, true);
   assert.ok(called.detail.includes('"added":2'));
+  const registered = { name: 'registered', description: 'Registered tool', inputSchema: { type: 'object' } };
+  const registeredDoc = {
+    modelContext: {
+      getTools: async () => [registered],
+      executeTool: async (tool, input) => {
+        assert.strictEqual(tool, registered);
+        assert.deepStrictEqual(input, { n: 3 });
+        return '{"added":3}';
+      },
+    },
+  };
+  const nativeListed = await new Function('document', 'navigator', `return ${buildSiteToolScript('list')}`)(registeredDoc, {});
+  assert.deepStrictEqual(nativeListed.tools, [registered]);
+  const nativeCalled = await new Function('document', 'navigator', `return ${buildSiteToolScript('call', 'registered', { n: 3 })}`)(registeredDoc, {});
+  assert.deepStrictEqual(nativeCalled, { ok: true, detail: '{"added":3}' });
+  registeredDoc.modelContext.executeTool = async () => { throw new Error('execution rejected'); };
+  const nativeFailed = await new Function('document', 'navigator', `return ${buildSiteToolScript('call', 'registered')}`)(registeredDoc, {});
+  assert.deepStrictEqual(nativeFailed, { ok: false, reason: 'execution rejected' });
   const none = await new Function('document', 'navigator', `return ${buildSiteToolScript('list')}`)({}, {});
   assert.strictEqual(none.reason, 'no_site_tools');
   const longToolDoc = {
