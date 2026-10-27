@@ -378,6 +378,109 @@ try {
   base = `http://127.0.0.1:${server.address().port}`;
   browser = await chromium.launch({ headless: true });
 
+  await run('추천 칩 연타는 중복 메시지와 거절 카드 없이 한 번만 실행한다', () => {
+    const received = [];
+    return openSidepanel({ bridge: recordAnswer(received, '추천 요청 답변') }, async (page) => {
+      await waitForReady(page);
+      const goal = await page.evaluate(async () => {
+        const getTab = chrome.tabs.get;
+        let releaseTab;
+        let tabRequested;
+        const requested = new Promise((resolve) => { tabRequested = resolve; });
+        const released = new Promise((resolve) => { releaseTab = resolve; });
+        chrome.tabs.get = async (id) => {
+          tabRequested();
+          await released;
+          return getTab(id);
+        };
+        const chips = document.querySelectorAll('.suggestion');
+        try {
+          chips[0].click();
+          await requested;
+          chips[0].click();
+          chips[1].click();
+        } finally {
+          chrome.tabs.get = getTab;
+          releaseTab();
+        }
+        return chips[0].getAttribute('data-prompt');
+      });
+      await waitForText(page, '.turn-answer', '추천 요청 답변');
+      assert.deepStrictEqual(await page.locator('.user-msg').allTextContents(), [goal]);
+      assert.strictEqual(await page.locator('.turn-error').count(), 0);
+      assert.strictEqual(received.length, 1);
+      await page.click('#btnNewChat');
+      await page.locator('.suggestion').first().click();
+      await waitForText(page, '.turn-answer', '추천 요청 답변');
+      assert.deepStrictEqual(await page.locator('.user-msg').allTextContents(), [goal]);
+      assert.strictEqual(received.length, 2);
+    });
+  });
+
+  await run('에이전트 실행 중 추천 칩 제출은 진행 중 안내를 유지한다', () => {
+    const received = [];
+    let finishTurn;
+    return openSidepanel({ bridge: bridgeHandler((ws, msg) => {
+      received.push(msg);
+      finishTurn = () => ws.send(JSON.stringify({
+        type: 'action_result', id: msg.id, success: true,
+        action: { action: 'done', message: '실행 완료' },
+      }));
+    }) }, async (page) => {
+      await waitForReady(page);
+      await page.locator('.suggestion').first().click();
+      await page.waitForFunction(() => document.getElementById('btnSend').classList.contains('hidden'));
+      while (!finishTurn) await new Promise((resolve) => setTimeout(resolve, 10));
+      try {
+        await page.evaluate(() => document.querySelectorAll('.suggestion')[1].click());
+        await waitForText(page, '.turn-error', '이미 작업이 진행 중입니다');
+        assert.strictEqual(received.length, 1);
+      } finally {
+        finishTurn();
+      }
+      await waitForText(page, '.turn-answer', '실행 완료');
+    });
+  });
+
+  for (const trigger of ['enter', 'send']) {
+    await run(`입력창 ${trigger} 연타는 탭 확인 중 중복 제출을 무시한다`, () => {
+      const received = [];
+      return openSidepanel({ bridge: recordAnswer(received, '입력 요청 답변') }, async (page) => {
+        await waitForReady(page);
+        await page.fill('#promptInput', GOAL);
+        await page.evaluate(async (trigger) => {
+          const getTab = chrome.tabs.get;
+          let releaseTab;
+          let tabRequested;
+          const requested = new Promise((resolve) => { tabRequested = resolve; });
+          const released = new Promise((resolve) => { releaseTab = resolve; });
+          chrome.tabs.get = async (id) => {
+            tabRequested();
+            await released;
+            return getTab(id);
+          };
+          const submit = () => trigger === 'send'
+            ? document.getElementById('btnSend').click()
+            : document.getElementById('promptInput').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+          try {
+            submit();
+            await requested;
+            submit();
+            submit();
+            document.querySelectorAll('.suggestion')[1].click();
+          } finally {
+            chrome.tabs.get = getTab;
+            releaseTab();
+          }
+        }, trigger);
+        await waitForText(page, '.turn-answer', '입력 요청 답변');
+        assert.deepStrictEqual(await page.locator('.user-msg').allTextContents(), [GOAL]);
+        assert.strictEqual(await page.locator('.turn-error').count(), 0);
+        assert.strictEqual(received.length, 1);
+      });
+    });
+  }
+
   await run('코드 요소가 없는 복사 버튼은 비활성화하고 빈 코드 요소는 복사한다', () =>
     openSidepanel({}, async (page) => {
       const result = await page.evaluate(async () => {
