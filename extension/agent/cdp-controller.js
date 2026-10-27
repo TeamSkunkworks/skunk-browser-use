@@ -1270,6 +1270,7 @@ export class CdpController {
 
   resetSessionState() {
     this.frameRefSlots = new Map();
+    this.frameRefSeq = 0;
     this.pendingDialog = null;
     this.consoleLogs = [];
     this.networkLogs = [];
