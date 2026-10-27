@@ -461,7 +461,7 @@ async function waitUntil(predicate, message) {
 
 const server = await startServer();
 const base = `http://127.0.0.1:${server.address().port}`;
-const browser = await chromium.launch({ headless: true });
+const browser = await chromium.launch({ headless: true, args: ['--enable-features=WebMCP'] });
 
 async function withController(path, scenario) {
   const context = await browser.newContext();
@@ -741,6 +741,36 @@ function sleep(ms) {
 }
 
 try {
+  await run('WebMCP registered tools support observation, discovery and execution', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      assert.strictEqual(await page.evaluate(() => typeof document.modelContext?.getTools), 'function');
+      assert.deepStrictEqual((await ctl.takeSnapshot(TAB_ID)).siteTools, []);
+      await page.evaluate(() => {
+        document.modelContext.registerTool({
+          name: 'add_to_cart', description: 'Add an item to the cart',
+          inputSchema: { type: 'object', properties: { sku: { type: 'string' } }, required: ['sku'] },
+          execute: async ({ sku }) => { document.title = 'added ' + sku; return { added: sku }; },
+        });
+        document.modelContext.registerTool({
+          name: 'fail', description: 'Fail the request', inputSchema: { type: 'object' },
+          execute: async () => { throw new Error('cart unavailable'); },
+        });
+      });
+      const snapshot = await ctl.takeSnapshot(TAB_ID);
+      assert.ok(snapshot.siteTools.includes('add_to_cart'));
+
+      const listed = await ctl.listSiteTools(TAB_ID);
+      assert.strictEqual(listed.ok, true);
+      assert.ok(listed.detail.includes('add_to_cart'));
+      assert.ok(listed.detail.includes('sku'));
+      const called = await ctl.callSiteTool(TAB_ID, { tool: 'add_to_cart', args: { sku: 'B2' } });
+      assert.deepStrictEqual(called, { ok: true, detail: '{"added":"B2"}' });
+      assert.strictEqual(await page.title(), 'added B2');
+      const failed = await ctl.callSiteTool(TAB_ID, { tool: 'fail' });
+      assert.strictEqual(failed.ok, false);
+      assert.strictEqual(failed.reason, 'Tool was executed but the invocation failed. For example, the script function threw an error');
+    })
+  );
   await run('shadow root 안에서만 바뀐 화면은 스냅샷 캐시를 무효화한다', () =>
     withController('/quiet', async ({ page, ctl }) => {
       await page.setContent('<div id="host"></div>');

@@ -859,21 +859,6 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       };
     }
 
-    function collectSiteToolNames() {
-      const names = [];
-      const bags = [];
-      try { if (document.modelContext) bags.push(document.modelContext); } catch (e) {}
-      try { if (typeof navigator !== 'undefined' && navigator.modelContext) bags.push(navigator.modelContext); } catch (e) {}
-      for (const ctx of bags) {
-        const list = ctx && Array.isArray(ctx.tools) ? ctx.tools : [];
-        for (const tool of list) {
-          const name = tool && tool.name ? String(tool.name) : '';
-          if (name && names.indexOf(name) === -1) names.push(name);
-        }
-      }
-      return names.slice(0, 12);
-    }
-
     function assignRefs(list) {
       if (!STABLE_REFS) {
         clearAgyRefs(document, new Set());
@@ -993,7 +978,6 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       interactiveElements: interactiveList,
       overflowNote: notes.join('\n'),
       scrollTop: Math.round((document.scrollingElement && document.scrollingElement.scrollTop) || window.scrollY || 0),
-      siteTools: collectSiteToolNames(),
       crossOriginFrames,
       pdfViewer: document.contentType === 'application/pdf',
       timestamp: Date.now(),
