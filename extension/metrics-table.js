@@ -13,7 +13,19 @@ function metricsRow(cells, tag, doc, tokenTitle = '') {
 
 export function fillMetricsRows(tbody, tfoot, metrics, doc = document) {
   const rows = metricsTableRows(metrics);
-  tbody.replaceChildren(...rows.body.map((cells, index) => metricsRow(cells, 'td', doc, rows.tokenTitles[index])));
+  while (tbody.children.length > rows.body.length) tbody.lastElementChild.remove();
+  rows.body.forEach((cells, index) => {
+    const row = tbody.children[index];
+    if (!row) {
+      tbody.appendChild(metricsRow(cells, 'td', doc, rows.tokenTitles[index]));
+      return;
+    }
+    cells.forEach((text, cellIndex) => {
+      if (row.children[cellIndex].textContent !== text) row.children[cellIndex].textContent = text;
+    });
+    const tokenCell = row.children[cells.length - 1];
+    if (tokenCell.title !== rows.tokenTitles[index]) tokenCell.title = rows.tokenTitles[index];
+  });
   tfoot.replaceChildren(metricsRow(rows.foot, 'td', doc, rows.totalTokenTitle));
 }
 
