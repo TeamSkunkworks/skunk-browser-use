@@ -897,14 +897,13 @@ ${hasLocal ? LOCAL_DATA_RULE : ''}${batchLocal.length > 0 ? BATCH_LOCAL_RULE : '
 - If a note says the last action did not change the page, choose a different action.
 - Visible text follows the top of the document, not the scroll position, and may be shortened or omitted when unchanged. After scrolling, use read with cursor to read text further down.
 - Recent console lines and network requests appear in the observation only after errors or failed steps. Use read_console or read_network otherwise. Downloads are always listed.
-- The result of ${resultList} appears once in Last action result in the next observation. A single read_file result includes up to maxLength characters; batches with local reads share a 20000-character result budget. Recent step results keep only a short prefix, including after the session is re-anchored. [truncated: ...] means the text was cut.`;
+- The result of ${resultList} appears once in Last action result in the next observation.${hasLocal ? ' A single read_file result includes up to maxLength characters; batches with local reads share a 20000-character result budget.' : ''} Recent step results keep only a short prefix, including after the session is re-anchored. [truncated: ...] means the text was cut.`;
 }
 
 function preamblePrefix(scope) {
   return `You are a browser automation agent controlling Chrome via a side panel.
 
 ${actionRules(scope)}
-When answering questions or providing summaries about the page, deliver the complete answer in the "message" field of the "done" action in the language used in the Goal.
 `;
 }
 
@@ -1048,7 +1047,7 @@ function splitOverflowNote(note) {
   };
 }
 
-function selectRecentHistory(history, seenStep) {
+function selectRecentHistory(history, seenStep, lastResultStep) {
   const lines = [];
   const excerpts = [];
   if (!Array.isArray(history) || !history.length) return { lines, excerpts };
@@ -1061,7 +1060,7 @@ function selectRecentHistory(history, seenStep) {
     const stepPrefix = item.step != null ? `Step ${item.step}: ` : '';
     const note = item.userNote ? ` User said: ${clipText(item.userNote, 300)}` : '';
     const reason = item.reason ? `. ${clipText(item.reason, 300)}` : '';
-    const result = item.result ? ` (result: ${clipSnippet(item.result, 200)})` : '';
+    const result = item.result && (lastResultStep == null || item.step !== lastResultStep) ? ` (result: ${clipSnippet(item.result, 200)})` : '';
     const statusLine = `- ${stepPrefix}${item.action || 'unknown'} -> ${item.status || 'success'}${reason}${note}\n`;
     const budgetLine = `- ${stepPrefix}${item.action || 'unknown'} -> ${item.status || 'success'}${reason}${result}${note}\n`;
     if (totalLength + budgetLine.length > 2000 && chosen.length > 0) break;
@@ -1151,7 +1150,7 @@ export function buildObservation({
 }) {
   const logs = selectPageLogs({ history, consoleText, networkText });
   const formattedLastResult = formatLastActionResult(lastResults);
-  const recentHistory = selectRecentHistory(history, seenStep);
+  const recentHistory = selectRecentHistory(history, seenStep, formattedLastResult && Number.isFinite(step) ? step - 1 : null);
   const overflow = splitOverflowNote(overflowNote);
   const toolNames = Array.isArray(siteTools)
     ? siteTools.map((tool) => oneLine(tool)).filter(Boolean)
@@ -1198,7 +1197,7 @@ ${fenceUntrusted(pageParts.join('\n'))}
     prompt += `Visible text is limited to ${COMPACT_TEXT_LENGTH} characters while you stay on this page. read returns the full text.\n`;
   }
   if (elementDelta && !pageUnchanged) {
-    prompt += `Elements: only lines added or changed since step ${elementDelta.sinceStep} are listed, and "gone" lists refs that no longer exist. Every other ref from step ${elementDelta.sinceStep} is unchanged and still valid. A region=X suffix means the line is under the [X] header of a full list.\n`;
+    prompt += `Elements delta since step ${elementDelta.sinceStep}: unchanged refs remain valid; gone=removed refs; region=X places a line under header [X].\n`;
   }
   if (toolNames.length) {
     prompt += `\nPrefer call_tool when one of the site tools does the step.\n`;
