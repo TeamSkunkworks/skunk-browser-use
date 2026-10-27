@@ -1158,6 +1158,42 @@ try {
     }),
   );
 
+  await run('새 대화: 초안과 첨부를 초기화하고 미리보기 URL을 해제하며 다음 요청에 이전 이미지를 보내지 않는다', () => {
+    const received = [];
+    return openSidepanel({ bridge: recordAnswer(received, '새 요청을 확인했습니다.'), storage: { execScope: 'local-read' } }, async (page) => {
+      await waitForReady(page);
+      await page.evaluate(() => {
+        window.__revokedPreviewUrls = [];
+        const revoke = URL.revokeObjectURL.bind(URL);
+        URL.revokeObjectURL = (url) => {
+          window.__revokedPreviewUrls.push(url);
+          revoke(url);
+        };
+      });
+      await pasteImages(page, [{ width: 320, height: 200 }, { width: 64, height: 64 }]);
+      await waitForCount(page, '.attachment-item', 2);
+      const previewUrls = await page.locator('.attachment-item img').evaluateAll((images) => images.map((image) => image.src));
+      await page.press('#promptInput', 'Enter');
+      await waitForText(page, '#attachmentHint', '이미지와 함께 보낼 요청을 입력해 주세요.');
+      const initialHeight = await page.locator('#promptInput').evaluate((input) => input.getBoundingClientRect().height);
+      await page.fill('#promptInput', '남겨둔 초안\n여러 줄\n입력');
+      await page.click('#btnNewChat');
+      assert.strictEqual(await page.inputValue('#promptInput'), '');
+      assert.strictEqual(await page.locator('#promptInput').evaluate((input) => input.getBoundingClientRect().height), initialHeight);
+      assert.strictEqual(await isHidden(page, 'attachmentStrip'), true);
+      assert.strictEqual(await isHidden(page, 'attachmentHint'), true);
+      assert.strictEqual(await page.textContent('#attachmentHint'), '');
+      await waitForCount(page, '.attachment-item', 0);
+      assert.deepStrictEqual(await page.evaluate(() => window.__revokedPreviewUrls), previewUrls);
+      await page.fill('#promptInput', '새 대화 요청');
+      await page.press('#promptInput', 'Enter');
+      await waitForText(page, '.turn-answer', '새 요청을 확인했습니다.');
+      const query = received.find((msg) => msg.type === 'query_action');
+      assert.strictEqual(query.goal, '새 대화 요청');
+      assert.strictEqual(query.attachments?.length || 0, 0);
+    });
+  });
+
   await run('이미지 전송: 큰 스크린샷은 2048px 이하로 줄여 질의에 싣고, 사용자 메시지에 첨부 수를 남기며, 보낸 뒤 입력창을 비운다', () => {
     const received = [];
     return openSidepanel({ bridge: recordAnswer(received, '화면을 확인했습니다.'), storage: { execScope: 'local-read' } }, async (page) => {

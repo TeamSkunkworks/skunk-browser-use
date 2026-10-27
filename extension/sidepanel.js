@@ -929,6 +929,9 @@ function startNewChat() {
   historyThreadId = null;
   conversationId = newConversationId();
   currentTurnElements = null;
+  clearPendingImages();
+  promptInput.value = '';
+  resizePromptInput();
   if (welcomeHero) welcomeHero.classList.remove('hidden');
   hideSlashPopup();
   promptInput.focus();
