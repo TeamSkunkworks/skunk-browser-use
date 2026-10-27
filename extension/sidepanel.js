@@ -675,7 +675,7 @@ async function validateSubmitPrerequisites(goal, options) {
 
   if (!evaluation.ok) {
     if (evaluation.reason === 'busy') {
-      if (goal && !options?.silentRefusal) {
+      if (goal && (runActive || currentAgentLoop?.isRunning) && !options?.silentRefusal) {
         showSubmitRefusal(goal, '이미 작업이 진행 중입니다. 끝난 뒤 다시 보내거나 중지를 누르세요.', {
           badge: '진행 중',
           title: '안내',
@@ -1783,18 +1783,8 @@ function setupPromptListeners() {
   if (composerEffortSelect) composerEffortSelect.onchange = handleEffortChange;
   if (composerScopeSelect) composerScopeSelect.onchange = handleScopeChange;
 
-  let suggestionPending = false;
   document.querySelectorAll('.suggestion').forEach((chip) => {
-    chip.onclick = async () => {
-      if (suggestionPending) return;
-      suggestionPending = true;
-      const p = chip.getAttribute('data-prompt');
-      try {
-        await handleUserSubmit(p);
-      } finally {
-        suggestionPending = false;
-      }
-    };
+    chip.onclick = () => handleUserSubmit(chip.getAttribute('data-prompt'));
   });
 
   document.addEventListener('click', (e) => {
