@@ -378,6 +378,107 @@ try {
   base = `http://127.0.0.1:${server.address().port}`;
   browser = await chromium.launch({ headless: true });
 
+  await run('숨겨진 실행 지표는 로그를 열 때 생성하고 다시 열어도 기존 행을 유지한다', () =>
+    openSidepanel({ bridge: recordAnswer([], '지표 확인 완료') }, async (page) => {
+      await waitForReady(page);
+      await submitGoal(page, GOAL);
+      await waitForText(page, '.turn-answer', '지표 확인 완료');
+      assert.strictEqual(await page.locator('.turn-logs tbody tr').count(), 0);
+      assert.strictEqual(await page.locator('.turn-logs tfoot tr').count(), 0);
+      await page.click('.tool-logs');
+      assert.strictEqual(await page.locator('.turn-logs tbody tr').count(), 1);
+      assert.strictEqual(await page.locator('.turn-logs tfoot tr').count(), 1);
+      await page.evaluate(() => { window.__metricsRow = document.querySelector('.turn-logs tbody tr'); });
+      await page.click('.tool-logs');
+      await page.click('.tool-logs');
+      assert.strictEqual(await page.evaluate(() => window.__metricsRow === document.querySelector('.turn-logs tbody tr')), true);
+    }));
+
+  await run('실행 지표는 마지막 전송 상태를 보관하고 열린 로그의 행과 합계를 갱신한다', () =>
+    openSidepanel({ bridge: answerWith('지표 확인 완료') }, async (page) => {
+      await waitForReady(page);
+      await page.evaluate(async () => {
+        const { AgentLoop } = await import('./agent/agent-loop.js');
+        const { createStepMetric } = await import('./agent/run-metrics.js');
+        AgentLoop.prototype.start = async function () {
+          this.stepMetrics = [{ ...createStepMetric(1), snapshotMs: 1000, usage: { totalTokens: 10 } }];
+          this.emitMetrics();
+          window.__metricsLoop = this;
+          return new Promise((resolve) => { window.__finishMetrics = resolve; });
+        };
+      });
+      await submitGoal(page, GOAL);
+      await page.waitForFunction(() => Boolean(window.__metricsLoop));
+      await page.evaluate(() => {
+        window.__metricsLoop.stepMetrics[0].snapshotMs = 2000;
+        window.__metricsLoop.stepMetrics[0].usage.totalTokens = 20;
+        window.__metricsLoop.stepMetrics.push({ step: 2, snapshotMs: 3000 });
+      });
+      assert.strictEqual(await page.locator('.turn-logs tbody tr').count(), 0);
+      await page.evaluate(() => document.querySelector('.tool-logs').click());
+      assert.strictEqual(await page.locator('.turn-logs tbody tr').count(), 1);
+      assert.deepStrictEqual(await page.locator('.turn-logs tbody tr td').allTextContents(), ['1', '1.0s', '–', '–', '–', '–', '–', '–', '10']);
+      assert.deepStrictEqual(await page.locator('.turn-logs tfoot td').allTextContents(), ['합계', '1.0s', '–', '–', '–', '–', '–', '–', '10']);
+      await page.evaluate(() => {
+        window.__metricsRow = document.querySelector('.turn-logs tbody tr');
+        window.__metricsLoop.emitMetrics();
+      });
+      assert.strictEqual(await page.locator('.turn-logs tbody tr').count(), 2);
+      assert.strictEqual(await page.evaluate(() => window.__metricsRow === document.querySelector('.turn-logs tbody tr')), true);
+      assert.strictEqual(await page.locator('.turn-logs tbody tr').first().locator('td').nth(1).textContent(), '2.0s');
+      assert.deepStrictEqual(await page.locator('.turn-logs tfoot td').allTextContents(), ['합계', '5.0s', '–', '–', '–', '–', '–', '–', '20']);
+      await page.evaluate(() => document.querySelector('.tool-logs').click());
+      await page.evaluate(() => {
+        window.__metricsLoop.stepMetrics[0].snapshotMs = 9000;
+        window.__metricsLoop.stepMetrics[0].usage.totalTokens = 90;
+        window.__finishMetrics({ success: true, message: '지표 확인 완료' });
+      });
+      await waitForText(page, '.turn-answer', '지표 확인 완료');
+      await page.evaluate(() => document.querySelector('.tool-logs').click());
+      assert.strictEqual(await page.locator('.turn-logs tbody tr').first().locator('td').nth(1).textContent(), '2.0s');
+      assert.strictEqual(await page.locator('.turn-logs tbody tr').first().locator('td').last().textContent(), '20');
+      assert.strictEqual(await page.locator('.turn-logs tfoot td').nth(1).textContent(), '5.0s');
+    }));
+
+  await run('200단계 지표 갱신은 새 본문 행만 생성하고 수정과 초기화를 반영한다', () =>
+    openSidepanel({}, async (page) => {
+      const result = await page.evaluate(async () => {
+        const { fillMetricsRows } = await import('./metrics-table.js');
+        const tbody = document.createElement('tbody');
+        const tfoot = document.createElement('tfoot');
+        const metrics = { steps: [], totals: {} };
+        let createdCells = 0;
+        const doc = { createElement(tag) {
+          if (tag === 'td') createdCells += 1;
+          return document.createElement(tag);
+        } };
+        let firstRow;
+        for (let step = 1; step <= 200; step += 1) {
+          metrics.steps.push({ step });
+          fillMetricsRows(tbody, tfoot, metrics, doc);
+          if (step === 1) firstRow = tbody.firstElementChild;
+        }
+        const retained = tbody.firstElementChild === firstRow;
+        const count = tbody.children.length;
+        const cumulativeCells = createdCells;
+        metrics.steps[0].usage = { totalTokens: 1500, inputTokens: 1000 };
+        fillMetricsRows(tbody, tfoot, metrics, doc);
+        const token = firstRow.lastElementChild.textContent;
+        const title = firstRow.lastElementChild.title;
+        metrics.steps[0].usage = null;
+        fillMetricsRows(tbody, tfoot, metrics, doc);
+        const clearedTitle = firstRow.lastElementChild.title;
+        fillMetricsRows(tbody, tfoot, { steps: [{ step: 7 }], totals: {} }, doc);
+        const reset = [...tbody.children].map((row) => row.firstElementChild.textContent);
+        fillMetricsRows(tbody, tfoot, null, doc);
+        return { createdCells: cumulativeCells, retained, count, token, title, clearedTitle, reset, empty: tbody.children.length };
+      });
+      assert.deepStrictEqual(result, {
+        createdCells: 3600, retained: true, count: 200, token: '1.5k',
+        title: '입력: 1000 · 출력: 0 · 사고: 0 · 캐시 읽기: 0', clearedTitle: '', reset: ['7'], empty: 0,
+      });
+    }));
+
   await run('추천 칩 연타는 중복 메시지와 거절 카드 없이 한 번만 실행한다', () => {
     const received = [];
     return openSidepanel({ bridge: recordAnswer(received, '추천 요청 답변') }, async (page) => {
