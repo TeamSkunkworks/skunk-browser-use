@@ -1299,6 +1299,34 @@ try {
     }),
   );
 
+  await run('라벨이 있는 편집기 값을 관찰에 표시하고 민감한 값은 가린다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      const cases = [
+        ['editable', 'contenteditable="true"', '메모 내용', '오늘 14시 회의 안건 정리'],
+        ['plain', 'contenteditable="plaintext-only"', '회의 기록', '결정 사항'],
+        ['textbox', 'role="textbox"', '댓글 작성', '잘 읽었습니다!'],
+        ['searchbox', 'role="searchbox"', '문서 검색', '회의록'],
+        ['card', 'contenteditable="true"', '카드 번호', '1234-5678-9012-3456', '(filled, 19 chars)'],
+        ['empty', 'contenteditable="true"', '빈 메모', ''],
+      ];
+      await page.setContent(cases.map(([id, attributes, label, value]) => `<div id="${id}" ${attributes} aria-label="${label}" style="min-height:30px">${value}</div>`).join(''));
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      for (const [id, , label, value, masked] of cases) {
+        const editor = snapshot.interactiveElements.find((el) => el.id === id);
+        assert.ok(editor, id);
+        assert.equal(editor.value, masked ?? value, id);
+        const observation = formatObservationLines([editor]);
+        assert.ok(observation.includes(`"${label}"`), observation);
+        if (value) assert.ok(observation.includes(`value="${masked ?? value}"`), observation);
+        else assert.ok(!observation.includes('value='), observation);
+        if (masked) {
+          assert.ok(!JSON.stringify(editor).includes(value));
+          assert.ok(!observation.includes(value));
+        }
+      }
+    }),
+  );
+
   await run('contenteditable에 여러 문단을 type하면 검증 폴백이 편집기 DOM을 덮어쓰지 않고 문단이 나뉜 채 남는다', () =>
     withController('/rich-editor', async ({ page, ctl }) => {
       await ctl.takeSnapshot(TAB_ID, { vision: false });
@@ -1334,6 +1362,8 @@ try {
       const editor = snapshot.interactiveElements.find((el) => el.ariaLabel === '본문 편집기');
       assert.equal(editor?.tag, 'body');
       assert.equal(editor?.role, 'textbox');
+      assert.equal(editor.value, 'start');
+      assert.match(formatObservationLines([editor]), /value="start"/);
       const typed = await ctl.type(TAB_ID, { ref: editor.ref, text: 'hello agent' });
       assert.equal(typed.ok, true, JSON.stringify(typed));
       const frame = page.frames().find((item) => item.url().endsWith('/design-editor'));

@@ -661,7 +661,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         optionCount,
         region: landmarkOf(el),
         state: controlState(el),
-        value: tag === 'select' ? selectedValue : (tag === 'input' || tag === 'textarea') ? text : '',
+        value: tag === 'select' ? selectedValue : isValueControl(el) ? text : '',
       };
     }
 
