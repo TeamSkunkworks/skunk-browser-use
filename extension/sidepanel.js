@@ -1179,7 +1179,10 @@ function updateTurnMeta(turn) {
 function renderRunMetrics(turn, metrics) {
   if (!turn?.metricsBody || !metrics) return;
   turn.metrics = metrics.totals;
-  turn.runMetrics = metrics;
+  turn.runMetrics = {
+    ...metrics,
+    steps: metrics.steps.map((step) => ({ ...step, usage: step.usage ? { ...step.usage } : null })),
+  };
   if (!turn.logs.classList.contains('hidden')) fillMetricsRows(turn.metricsBody, turn.metricsFoot, metrics);
   updateTurnMeta(turn);
 }
