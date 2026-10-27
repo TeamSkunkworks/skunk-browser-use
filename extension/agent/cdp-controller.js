@@ -906,9 +906,13 @@ export function buildSiteToolScript(mode, name, args) {
       }
       return { ok: false, reason: results.find((res) => res.error)?.error || 'no_site_tools' };
     }
+    let lookupError = '';
     for (const entry of entries) {
       const got = await toolsOf(entry);
-      if (got.error) return { ok: false, reason: got.error };
+      if (got.error) {
+        lookupError ||= got.error;
+        continue;
+      }
       const tool = (got.list || []).find((item) => item && item.name === request.name);
       if (!tool) continue;
       try {
@@ -925,7 +929,7 @@ export function buildSiteToolScript(mode, name, args) {
         return { ok: false, reason: String(err && err.message ? err.message : err).slice(0, 300) };
       }
     }
-    return { ok: false, reason: 'tool_not_found' };
+    return { ok: false, reason: lookupError || 'tool_not_found' };
   })()`;
 }
 
@@ -1696,7 +1700,7 @@ export class CdpController {
     return { ok: true, dialog: true, detail };
   }
 
-  async evaluate(target, expression, { userGesture = false, contextId } = {}) {
+  async evaluate(target, expression, { userGesture = false, contextId, timeoutMs = this.commandTimeoutMs } = {}) {
     const params = {
       expression,
       returnByValue: true,
@@ -1704,7 +1708,7 @@ export class CdpController {
       userGesture,
     };
     if (contextId) params.contextId = contextId;
-    const result = await this.sendCommand(target, 'Runtime.evaluate', params);
+    const result = await this.sendCommand(target, 'Runtime.evaluate', params, timeoutMs);
     if (result?.exceptionDetails) {
       throw new Error('CDP evaluation error: ' + JSON.stringify(result.exceptionDetails));
     }
@@ -1952,7 +1956,13 @@ export class CdpController {
     }
 
     const started = Date.now();
-    const siteTools = await this.evaluate(target, buildSiteToolScript('list')).catch(() => null);
+    const siteTools = await this.evaluate(target, buildSiteToolScript('list'), { timeoutMs: 2000 }).catch((error) => {
+      console.debug('Site tool discovery failed:', error?.message || error);
+      return null;
+    });
+    if (siteTools?.reason && siteTools.reason !== 'no_site_tools') {
+      console.debug('Site tool discovery failed:', siteTools.reason);
+    }
     const siteToolNames = siteTools?.ok ? siteTools.tools.map((tool) => tool.name).slice(0, 12) : [];
     let fingerprint = '';
     try {

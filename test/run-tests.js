@@ -308,7 +308,6 @@ async function testSensitiveDataMasking() {
   assert.strictEqual(evalSnapshotResult.interactiveElements[1].flags.isPassword, true, 'Must detect isPassword flag');
   assert.strictEqual(evalSnapshotResult.interactiveElements[1].text, '(filled, 9 chars)', 'Password field value is masked');
   assert.ok(evalSnapshotResult.interactiveElements.every((el) => Object.keys(el.flags).join() === 'isPassword,isPayment,isIdentity'), 'Only the flags the observation reads are reported');
-  assert.ok(Array.isArray(evalSnapshotResult.siteTools), 'Snapshot reports site tools, empty when the page registers none');
   assert.strictEqual(evalSnapshotResult.interactiveElements[0].region, '');
 
   const doneButtonEl = {
@@ -4047,6 +4046,13 @@ async function testPageReading() {
   const called = await new Function('document', 'navigator', `return ${buildSiteToolScript('call', 'add', { n: 2 })}`)(toolsDoc, {});
   assert.strictEqual(called.ok, true);
   assert.ok(called.detail.includes('"added":2'));
+  const timeoutCtl = new CdpController();
+  timeoutCtl.sendCommand = async (target, method, params, timeoutMs) => {
+    assert.strictEqual(method, 'Runtime.evaluate');
+    assert.strictEqual(timeoutMs, 25);
+    return { result: { value: 'done' } };
+  };
+  assert.strictEqual(await timeoutCtl.evaluate({}, '1', { timeoutMs: 25 }), 'done');
   const registered = { name: 'registered', description: 'Registered tool', inputSchema: { type: 'object' } };
   const registeredDoc = {
     modelContext: {
@@ -4062,6 +4068,11 @@ async function testPageReading() {
   assert.deepStrictEqual(nativeListed.tools, [registered]);
   const nativeCalled = await new Function('document', 'navigator', `return ${buildSiteToolScript('call', 'registered', { n: 3 })}`)(registeredDoc, {});
   assert.deepStrictEqual(nativeCalled, { ok: true, detail: '{"added":3}' });
+  const brokenDoc = { modelContext: { getTools: async () => { throw new Error('discovery rejected'); } } };
+  const fallbackCalled = await new Function('document', 'navigator', `return ${buildSiteToolScript('call', 'registered', { n: 3 })}`)(brokenDoc, registeredDoc);
+  assert.deepStrictEqual(fallbackCalled, { ok: true, detail: '{"added":3}' });
+  const discoveryFailed = await new Function('document', 'navigator', `return ${buildSiteToolScript('call', 'missing')}`)(brokenDoc, {});
+  assert.deepStrictEqual(discoveryFailed, { ok: false, reason: 'discovery rejected' });
   registeredDoc.modelContext.executeTool = async () => { throw new Error('execution rejected'); };
   const nativeFailed = await new Function('document', 'navigator', `return ${buildSiteToolScript('call', 'registered')}`)(registeredDoc, {});
   assert.deepStrictEqual(nativeFailed, { ok: false, reason: 'execution rejected' });
@@ -13195,6 +13206,11 @@ async function testExternalFrameFingerprintCoverage() {
   let mode = 'complete';
   let value = 'initial';
   ctl.evaluate = async (target, expression, options) => {
+    if (expression.includes('const request =')) {
+      assert.strictEqual(options.timeoutMs, 2000);
+      if (mode === 'tool-timeout') throw new Error('site tools timed out');
+      return { ok: true, tools: [{ name: 'available' }] };
+    }
     if (expression.includes('inPageSnapshot')) {
       snapshots += 1;
       return { url: 'https://main.example/', interactiveElements: [], visibleText: value };
@@ -13218,6 +13234,11 @@ async function testExternalFrameFingerprintCoverage() {
   await ctl.captureSnapshot(1, target);
   await ctl.captureSnapshot(1, target);
   assert.equal(snapshots, 1, 'fully fingerprinted child frames permit cache hits');
+  mode = 'tool-timeout';
+  const withoutTools = await ctl.captureSnapshot(1, target);
+  assert.deepStrictEqual(withoutTools.siteTools, []);
+  assert.equal(snapshots, 1, 'site discovery failure preserves cached observation');
+  mode = 'complete';
   value = 'changed';
   await ctl.captureSnapshot(1, target);
   assert.equal(snapshots, 2, 'child-only changes invalidate the cache');

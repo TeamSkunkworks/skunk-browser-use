@@ -768,7 +768,7 @@ try {
       assert.strictEqual(await page.title(), 'added B2');
       const failed = await ctl.callSiteTool(TAB_ID, { tool: 'fail' });
       assert.strictEqual(failed.ok, false);
-      assert.match(failed.reason, /invocation failed|cart unavailable/i);
+      assert.strictEqual(failed.reason, 'Tool was executed but the invocation failed. For example, the script function threw an error');
     })
   );
   await run('shadow root 안에서만 바뀐 화면은 스냅샷 캐시를 무효화한다', () =>
