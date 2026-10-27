@@ -400,6 +400,7 @@ export function buildFormInputScript(ref, text, option, checked) {
     if (el.tagName === 'SELECT') {
       const want = String(option || text || '');
       const opts = Array.from(el.options || []);
+      const optionDisabled = (item) => item.disabled || Boolean(item.closest('optgroup')?.disabled);
       const match = opts.find((item) => item.value === want || item.label === want || item.text === want);
       if (!match) {
         const query = want.trim().toLowerCase();
@@ -408,11 +409,14 @@ export function buildFormInputScript(ref, text, option, checked) {
           const rank = query && terms.some((part) => part.includes(query)) ? 0
             : query && terms.some((part) => part.startsWith(query[0])) ? 1 : 2;
           return { item, index, rank };
-        }).filter(({ rank }) => rank < 2).sort((a, b) => a.rank - b.rank || a.index - b.index);
+        }).filter(({ item, rank }) => rank < 2 && !optionDisabled(item)).sort((a, b) => a.rank - b.rank || a.index - b.index);
         return { ok: false, reason: 'option_not_found', detail: {
           input: want,
           candidates: ranked.slice(0, 8).map(({ item }) => ({ label: item.label || item.text, value: item.value })),
         } };
+      }
+      if (optionDisabled(match)) {
+        return { ok: false, reason: 'option_disabled', detail: { input: want, value: match.value } };
       }
       el.value = match.value;
       el.dispatchEvent(new Event('input', { bubbles: true }));

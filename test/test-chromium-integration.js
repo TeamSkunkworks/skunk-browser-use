@@ -54,6 +54,17 @@ document.querySelectorAll('[role][tabindex]').forEach((el) => el.addEventListene
 <datalist><option>Hidden suggestion</option></datalist>
 <p>By continuing you accept the Terms of Service.</p><button>Create account</button>
 </form></main></body></html>`,
+  '/disabled-select-options': `<html><body>
+<select id="booking">
+<option value="open" selected>Available morning</option>
+<option value="sold-out" label="Unavailable afternoon" disabled>Sold out afternoon</option>
+<optgroup label="Closed slots" disabled><option value="closed">Unavailable evening</option></optgroup>
+<optgroup label="Open slots"><option value="late">Available night</option></optgroup>
+</select>
+<script>
+window.__events = [];
+for (const type of ['input', 'change']) document.querySelector('select').addEventListener(type, () => window.__events.push(type));
+</script></body></html>`,
   '/content-names': `<html><body>
 <a id="logo" href="/home"><img alt="Acme home"></a>
 <button id="search"><img alt="Search"></button>
@@ -1715,6 +1726,37 @@ try {
       assert.equal(broad.detail.candidates.length, 8);
       assert.equal(broad.detail.input, 'Country name 24x');
       assert.equal((await ctl.formInput(TAB_ID, { ref: country.ref, option: failure.detail.candidates[0].value })).ok, true);
+    }),
+  );
+
+  await run('form_input은 비활성 옵션과 optgroup을 거부하고 실패 후보에서 제외한다', () =>
+    withController('/disabled-select-options', async ({ page, ctl }) => {
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const booking = snapshot.interactiveElements.find((el) => el.id === 'booking');
+      for (const [option, value] of [
+        ['sold-out', 'sold-out'],
+        ['Unavailable afternoon', 'sold-out'],
+        ['Sold out afternoon', 'sold-out'],
+        ['closed', 'closed'],
+        ['Unavailable evening', 'closed'],
+      ]) {
+        assert.deepEqual(await ctl.formInput(TAB_ID, { ref: booking.ref, option }), {
+          ok: false, reason: 'option_disabled', detail: { input: option, value },
+        });
+        assert.equal(await page.locator('#booking').inputValue(), 'open');
+        assert.deepEqual(await page.evaluate(() => window.__events), []);
+      }
+      const failure = await ctl.formInput(TAB_ID, { ref: booking.ref, option: 'Unavailable' });
+      assert.equal(failure.reason, 'option_not_found');
+      assert.deepEqual(failure.detail.candidates, []);
+      const available = await ctl.formInput(TAB_ID, { ref: booking.ref, option: 'Available' });
+      assert.deepEqual(available.detail.candidates, [
+        { label: 'Available morning', value: 'open' },
+        { label: 'Available night', value: 'late' },
+      ]);
+      assert.deepEqual(await ctl.formInput(TAB_ID, { ref: booking.ref, option: 'late' }), { ok: true, detail: 'value=late' });
+      assert.equal(await page.locator('#booking').inputValue(), 'late');
+      assert.deepEqual(await page.evaluate(() => window.__events), ['input', 'change']);
     }),
   );
 
