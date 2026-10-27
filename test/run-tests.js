@@ -2190,8 +2190,8 @@ function installFakeWebSocket() {
   return { FakeWebSocket, restore: () => { globalThis.WebSocket = previous; } };
 }
 
-async function testReplyDoesNotHang() {
-  console.log('\n[TEST 9] A prompt always gets a reply instead of waiting forever...');
+function testDescribeRunResultMapping() {
+  console.log('\n[TEST] Run results map to reply status and text...');
   const done = describeRunResult({ success: true, message: '요약을 마쳤습니다.' });
   assert.strictEqual(done.ok, true);
   assert.strictEqual(done.text, '요약을 마쳤습니다.');
@@ -2201,7 +2201,11 @@ async function testReplyDoesNotHang() {
   const missing = describeRunResult(undefined);
   assert.strictEqual(missing.ok, false);
   assert.strictEqual(missing.text, '작업이 중단되었습니다.');
+  console.log('✓ Successful, failed, and missing results map to reply status and text.');
+}
 
+async function testReplyDoesNotHang() {
+  console.log('\n[TEST 9] Bridge queries settle on reply, timeout, and stop...');
   const socket = installFakeWebSocket();
   try {
     const client = new BridgeClient({ token: 't', queryTimeoutMs: 40 });
@@ -2230,7 +2234,7 @@ async function testReplyDoesNotHang() {
   } finally {
     socket.restore();
   }
-  console.log('✓ Failed, timed out, and stopped runs resolve instead of hanging.');
+  console.log('✓ Bridge queries resolve on reply and reject on timeout or stop.');
 }
 async function testOverlappingConnectSettles() {
   console.log('\n[TEST] Overlapping bridge connect calls share one result...');
@@ -13371,6 +13375,7 @@ async function runAll() {
   testSnapshotFoldDirections();
   testFoundMarkIsListedPastTheCap();
   testFormatSearchDetail();
+  testDescribeRunResultMapping();
   await testReplyDoesNotHang();
   await testOverlappingConnectSettles();
   await testBridgeClientReconnectsWhenEndpointChanges();
