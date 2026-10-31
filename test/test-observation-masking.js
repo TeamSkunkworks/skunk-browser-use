@@ -109,15 +109,21 @@ const CHROME_PATHS = [
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
 ].filter(Boolean);
 
-function findChrome() {
-  const found = CHROME_PATHS.find((candidate) => fs.existsSync(candidate));
-  if (!found) throw new Error('Chrome or Edge not found; set CHROME_PATH');
-  return found;
+async function findChrome(candidates = CHROME_PATHS, loadPlaywright = () => import('playwright')) {
+  const found = candidates.find((candidate) => fs.existsSync(candidate));
+  if (found) return found;
+  try {
+    const { chromium } = await loadPlaywright();
+    const executablePath = chromium.executablePath();
+    if (executablePath && fs.existsSync(executablePath)) return executablePath;
+  } catch (_) {}
+  throw new Error('Chrome or Edge not found; set CHROME_PATH');
 }
 
 async function startChrome() {
+  const chromePath = await findChrome();
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-observation-'));
-  const proc = spawn(findChrome(), [
+  const proc = spawn(chromePath, [
     '--headless=new',
     '--no-sandbox',
     '--disable-gpu',
@@ -467,7 +473,23 @@ async function testFigureAltTextBeatsCaptionOnRealChrome(client) {
   console.log('✓ Alt text on an image link wins over the figure caption.');
 }
 
+async function testFindChromeFallsBackToPlaywright() {
+  console.log('\n[TEST] findChrome falls back to Playwright Chromium when system paths are absent...');
+  const expectedPath = process.execPath;
+  const resolved = await findChrome(
+    ['/nonexistent/chrome'],
+    async () => ({ chromium: { executablePath: () => expectedPath } }),
+  );
+  assert.strictEqual(resolved, expectedPath);
+  await assert.rejects(
+    () => findChrome(['/nonexistent/chrome'], async () => ({ chromium: { executablePath: () => '/nonexistent/playwright-chrome' } })),
+    /Chrome or Edge not found; set CHROME_PATH/,
+  );
+  console.log('✓ findChrome resolves Playwright Chromium when system browser paths are missing.');
+}
+
 async function runAll() {
+  await testFindChromeFallsBackToPlaywright();
   const chrome = await startChrome();
   const client = connect(chrome.url);
   try {
