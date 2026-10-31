@@ -17,7 +17,7 @@ import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
-import { maskSensitiveText, sensitiveFieldFlags, getSnapshotScript, composePageText, formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
+import { maskSensitiveText, sensitiveFieldFlags, sensitiveValueFlags, getSnapshotScript, composePageText, formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
 import { clampInt, sliceRead, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl } from '../extension/agent/page-tools.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
 import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from '../extension/agent/agent-loop.js';
@@ -230,6 +230,23 @@ async function testSensitiveDataMasking() {
     [{ name: 'rrn' }, ['isIdentity']],
     [{ name: 'ssn' }, ['isIdentity']],
     [{ label: 'Password', name: 'pwd', type: 'password' }, ['isPassword']],
+    [{ label: '인증코드' }, ['isPassword']],
+    [{ label: '인증문자' }, ['isPassword']],
+    [{ label: '보안문자' }, ['isPassword']],
+    [{ label: '외국인등록번호' }, ['isIdentity']],
+    [{ label: '운전면허번호' }, ['isIdentity']],
+    [{ label: '여권번호' }, ['isIdentity']],
+    [{ label: '신용카드' }, ['isPayment']],
+    [{ label: '체크카드' }, ['isPayment']],
+    [{ label: '카드번호' }, ['isPayment']],
+    [{ label: '만료일' }, ['isPayment']],
+    [{ label: '유효기간' }, ['isPayment']],
+    [{ label: 'expiration date' }, ['isPayment']],
+    [{ label: 'expiry' }, ['isPayment']],
+    [{ name: 'card_exp' }, ['isPayment']],
+    [{ name: 'code', inputmode: 'numeric' }, ['isPassword']],
+    [{ label: 'code', inputmode: 'numeric' }, ['isPassword']],
+    [{ name: 'card', inputmode: 'numeric' }, ['isPayment']],
   ];
   const ordinaryFieldCases = [
     [{ name: 'shipping_address' }, []],
@@ -241,9 +258,42 @@ async function testSensitiveDataMasking() {
     [{ label: 'Full name' }, []],
     [{ type: 'checkbox', label: '카드 정보 저장' }, []],
     [{ type: 'radio', name: 'pay_password' }, []],
+    [{ label: '포토카드' }, []],
+    [{ label: '카드뉴스 제목' }, []],
+    [{ label: '카드 종류 선택' }, []],
+    [{ placeholder: '축하 카드 메시지를 작성하세요', name: 'postcard_msg' }, []],
+    [{ label: 'Filter expired items' }, []],
+    [{ name: 'code' }, []],
+    [{ name: 'code', inputmode: 'text' }, []],
+    [{ name: 'postal_code', inputmode: 'numeric' }, []],
   ];
   for (const [input, expected] of [...sensitiveFieldCases, ...ordinaryFieldCases]) {
     assert.deepStrictEqual(flagNames(input), expected, `Field classification for ${JSON.stringify(input)}`);
+  }
+
+  const createMockInput = (attrs) => ({
+    tagName: 'INPUT',
+    id: attrs.id || '',
+    name: attrs.name || '',
+    type: attrs.type || 'text',
+    getAttribute(name) {
+      if (name in attrs) return attrs[name];
+      if (name === 'type') return attrs.type || 'text';
+      if (name === 'id') return attrs.id || '';
+      if (name === 'name') return attrs.name || '';
+      return null;
+    },
+  });
+
+  const valueFlagsCases = [
+    [createMockInput({ id: 'code', inputmode: 'numeric' }), 'code', { isPassword: true, isPayment: false, isIdentity: false }],
+    [createMockInput({ id: 'code' }), 'code', { isPassword: false, isPayment: false, isIdentity: false }],
+    [createMockInput({ name: 'postcard_msg', placeholder: '축하 카드 메시지를 작성하세요' }), '', { isPassword: false, isPayment: false, isIdentity: false }],
+    [createMockInput({ name: 'card', inputmode: 'numeric' }), '', { isPassword: false, isPayment: true, isIdentity: false }],
+    [{ tagName: 'DIV', getAttribute: () => null }, 'Password', { isPassword: false, isPayment: false, isIdentity: false }],
+  ];
+  for (const [el, label, expected] of valueFlagsCases) {
+    assert.deepStrictEqual(sensitiveValueFlags(el, label), expected);
   }
 
   // In-page getSnapshotScript evaluation test (verifies inPageSnapshot has zero ReferenceErrors in isolated tab context)
