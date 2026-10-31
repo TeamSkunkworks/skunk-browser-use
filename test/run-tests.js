@@ -4249,6 +4249,22 @@ async function testPageReading() {
   assert.match(composePageText(overlayDoc), /BG main text/, 'click-through aria overlays preserve background text without elementFromPoint');
   overlayDoc.defaultView.getComputedStyle = () => ({ pointerEvents: 'auto' });
   assert.strictEqual(composePageText(overlayDoc), 'OVERLAY TEXT', 'blocking full-screen aria overlays exclude background text');
+  const scrollbarAriaOverlay = {
+    ...ariaOverlay,
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 785, bottom: 600, width: 785, height: 600 }),
+  };
+  const scrollbarOverlayDoc = {
+    querySelectorAll: () => [scrollbarAriaOverlay],
+    querySelector: () => textBlock('BG main text'),
+    body: { innerText: 'BG main text' },
+    defaultView: {
+      innerWidth: 800,
+      innerHeight: 600,
+      visualViewport: { width: 785, height: 600 },
+      getComputedStyle: () => ({ pointerEvents: 'auto' }),
+    },
+  };
+  assert.strictEqual(composePageText(scrollbarOverlayDoc), 'OVERLAY TEXT', 'full-screen aria overlays with visible scrollbars match visualViewport and exclude background text');
   function controlDoc(el) {
     return {
       querySelector(sel) { return String(sel).includes('data-agy-ref') ? el : null; },

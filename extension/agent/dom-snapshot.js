@@ -123,8 +123,8 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
     if (typeof node.getBoundingClientRect !== 'function') return true;
     const rect = node.getBoundingClientRect();
     const view = doc.defaultView;
-    const width = view?.innerWidth ?? doc.documentElement?.clientWidth ?? 0;
-    const height = view?.innerHeight ?? doc.documentElement?.clientHeight ?? 0;
+    const width = view?.visualViewport?.width ?? view?.innerWidth ?? doc.documentElement?.clientWidth ?? 0;
+    const height = view?.visualViewport?.height ?? view?.innerHeight ?? doc.documentElement?.clientHeight ?? 0;
     if (!(width > 0 && height > 0)) return rect.width > 0 && rect.height > 0;
     const left = rect.left ?? rect.x ?? 0;
     const top = rect.top ?? rect.y ?? 0;
