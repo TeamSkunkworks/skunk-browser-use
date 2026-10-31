@@ -4722,7 +4722,9 @@ async function testObservationGaps() {
 
 function findElement(tag, attrs = {}, extra = {}) {
   const el = {
+    nodeType: 1,
     tagName: tag.toUpperCase(),
+    id: attrs.id || '',
     attrs,
     children: extra.children || [],
     shadowRoot: extra.shadowRoot || null,
@@ -4735,6 +4737,9 @@ function findElement(tag, attrs = {}, extra = {}) {
     scrolled: false,
     getAttribute(name) {
       return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null;
+    },
+    hasAttribute(name) {
+      return Object.prototype.hasOwnProperty.call(this.attrs, name);
     },
     setAttribute(name, value) {
       this.attrs[name] = String(value);
@@ -4757,6 +4762,9 @@ function findElement(tag, attrs = {}, extra = {}) {
     },
     querySelectorAll(selector) {
       return queryFindAll(this, selector);
+    },
+    querySelector(selector) {
+      return queryFindAll(this, selector)[0] || null;
     },
   };
   for (const child of el.children) child.parentElement = el;
@@ -4797,6 +4805,7 @@ function runFindScript(query, children) {
   const document = {
     children,
     querySelectorAll: (selector) => queryFindAll({ children }, selector),
+    getElementById: (id) => queryFindAll({ children }, '*').find((node) => (node.id || node.getAttribute('id')) === id) || null,
     createTreeWalker: (root) => {
       const nodes = collectFindTextNodes(root, []);
       let index = 0;
@@ -5081,13 +5090,31 @@ function testFindTagsMatchForNextObservation() {
 
   const closeBtn = findElement('button', { title: '닫기' }, { children: [findElement('svg')] });
   const searchInput = findElement('input', { placeholder: '검색어 입력' });
-  const header = findElement('header', {}, { children: [closeBtn, searchInput] });
+  const cartImg = findElement('img', { alt: '장바구니 열기' });
+  const cartLink = findElement('a', { href: '/cart' }, { children: [cartImg] });
+  const pickupLabel = findElement('span', { id: 'pickup-label' }, { innerText: '수령 시간' });
+  const pickupSelect = findElement('select', { 'aria-labelledby': 'pickup-label' });
+  const pwInput = findElement('input', { type: 'password' }, { value: 'hunter2' });
+  const header = findElement('header', {}, { children: [closeBtn, searchInput, cartLink, pickupLabel, pickupSelect, pwInput] });
   assert.deepStrictEqual(runFindScript('닫기', [header]), { ok: true, listed: true, blocked: false, text: '닫기' });
   assert.strictEqual(closeBtn.getAttribute('data-agy-found'), '1');
   assert.strictEqual(closeBtn.scrolled, true);
   assert.deepStrictEqual(runFindScript('검색어', [header]), { ok: true, listed: true, blocked: false, text: '검색어 입력' });
   assert.strictEqual(searchInput.getAttribute('data-agy-found'), '1');
   assert.strictEqual(searchInput.scrolled, true);
+  assert.deepStrictEqual(runFindScript('장바구니', [header]), { ok: true, listed: true, blocked: false, text: '장바구니 열기' });
+  assert.strictEqual(cartLink.getAttribute('data-agy-found'), '1');
+  assert.strictEqual(cartLink.scrolled, true);
+  assert.deepStrictEqual(runFindScript('수령', [header]), { ok: true, listed: true, blocked: false, text: '수령 시간' });
+  assert.strictEqual(pickupSelect.getAttribute('data-agy-found'), '1');
+  assert.strictEqual(pickupSelect.scrolled, true);
+  const pwHit = runFindScript('hunter', [header]);
+  assert.strictEqual(pwHit.ok, true);
+  assert.strictEqual(pwHit.listed, true);
+  assert.strictEqual(pwHit.text.includes('hunter2'), false);
+  assert.strictEqual(pwHit.text, '(filled, 7 chars)');
+  assert.strictEqual(pwInput.getAttribute('data-agy-found'), '1');
+  assert.strictEqual(pwInput.scrolled, true);
   console.log('✓ find tags a control for the next observation and assigns no ref.');
 }
 

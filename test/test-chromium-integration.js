@@ -202,6 +202,10 @@ root.querySelector('#nested').attachShadow({ mode: 'open' }).innerHTML = '<p>중
 <h5>공지 제목</h5>
 <button id="close-btn" type="button" title="닫기"><svg width="12" height="12"></svg></button>
 <input id="search-input" placeholder="검색어 입력">
+<a id="cart-link" href="/cart"><img alt="장바구니 열기" src="data:,"></a>
+<label id="pickup-label">수령 시간</label>
+<select id="pickup-select" aria-labelledby="pickup-label"><option>오전 10시</option></select>
+<input id="password-input" type="password" value="hunter2">
 </main></body></html>`,
   '/cart-total': `<html><body>
 <p id="preamble">${'상품 안내 문구입니다. '.repeat(40)}</p>
@@ -999,6 +1003,23 @@ try {
       assert.equal(searchHit.detail, 'found "검색어 입력" - listed in the next observation, tagged (found)');
       const afterSearch = await ctl.takeSnapshot(TAB_ID, { vision: false });
       assert.deepEqual(afterSearch.interactiveElements.filter((el) => el.found).map((el) => el.placeholder), ['검색어 입력']);
+
+      const cartHit = await ctl.find(TAB_ID, { query: '장바구니' });
+      assert.equal(cartHit.ok, true);
+      assert.equal(cartHit.detail, 'found "장바구니 열기" - listed in the next observation, tagged (found)');
+      const afterCart = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.deepEqual(afterCart.interactiveElements.filter((el) => el.found).map((el) => el.ariaLabel), ['장바구니 열기']);
+
+      const pickupHit = await ctl.find(TAB_ID, { query: '수령' });
+      assert.equal(pickupHit.ok, true);
+      assert.equal(pickupHit.detail, 'found "수령 시간" - listed in the next observation, tagged (found)');
+      const afterPickup = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.deepEqual(afterPickup.interactiveElements.filter((el) => el.found).map((el) => el.ariaLabel), ['수령 시간']);
+
+      const passwordHit = await ctl.find(TAB_ID, { query: 'hunter' });
+      assert.equal(passwordHit.ok, true);
+      assert.equal(passwordHit.detail.includes('hunter2'), false);
+      assert.equal(passwordHit.detail, 'found "(filled, 7 chars)" - listed in the next observation, tagged (found)');
     }),
   );
 

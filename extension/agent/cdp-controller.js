@@ -492,16 +492,28 @@ export function buildFindScript(query) {
       if (!listable(el)) return '';
       return ignoreError(() => accessibleName(el, attrOf(el, 'aria-label')), '');
     }
-    function blobOf(el) {
+    function isSensitive(el) {
+      if (!el) return false;
+      const flags = sensitiveValueFlags(el, computedNameOf(el));
+      return Boolean(flags.isPassword || flags.isPayment || flags.isIdentity || attrOf(el, 'type').toLowerCase() === 'password');
+    }
+    function fieldsOf(el, { maskSensitive = false } = {}) {
+      if (!el) return [];
+      const val = String(el.value || '');
+      const safeVal = maskSensitive && isSensitive(el) ? maskSensitiveText(val) : val;
       return [
         attrOf(el, 'aria-label'),
         attrOf(el, 'placeholder'),
-        attrOf(el, 'title') || (el && el.title) || '',
+        attrOf(el, 'title'),
         attrOf(el, 'alt'),
         computedNameOf(el),
-        el.innerText || el.textContent || '',
-        el.value || '',
-      ].join(' ').replace(/\\s+/g, ' ').toLowerCase();
+        el.innerText || '',
+        el.textContent || '',
+        safeVal,
+      ];
+    }
+    function blobOf(el) {
+      return fieldsOf(el).join(' ').replace(/\\s+/g, ' ').toLowerCase();
     }
     const blockedBy = (${createInteractionScope.toString()})();
     ${refOfSource()}
@@ -552,14 +564,7 @@ export function buildFindScript(query) {
     if (listed) el.setAttribute('data-agy-found', '1');
     const candidates = [
       labels.get(el),
-      el.innerText,
-      el.textContent,
-      computedNameOf(el),
-      attrOf(el, 'aria-label'),
-      attrOf(el, 'placeholder'),
-      attrOf(el, 'title') || (el && el.title),
-      attrOf(el, 'alt'),
-      el.value,
+      ...fieldsOf(el, { maskSensitive: true }),
     ].map(clean).filter(Boolean);
     const label = candidates.find((item) => item.toLowerCase().includes(needle)) || candidates[0] || '';
     return { ok: true, listed, blocked, text: label.slice(0, 80) };
