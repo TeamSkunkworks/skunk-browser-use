@@ -155,6 +155,10 @@ function testPublicPageUrl() {
   assert.strictEqual(publicPageUrl('https://example.com/?code=SECRET'), 'https://example.com/');
   assert.strictEqual(publicPageUrl('example.com/cb?code=SECRET'), 'example.com/cb');
   assert.strictEqual(publicPageUrl('about:blank'), 'about:blank');
+  assert.strictEqual(publicPageUrl('about:blank?foo=1#bar'), 'about:blank');
+  assert.strictEqual(publicPageUrl('file:///C:/Users/Admin/test.html?foo=1#bar'), 'file:///C:/Users/Admin/test.html');
+  assert.strictEqual(publicPageUrl('data:text/html,x#frag'), 'data:text/html,x');
+  assert.strictEqual(publicPageUrl('chrome://settings/passwords?search=x#top'), 'chrome://settings/passwords');
   assert.strictEqual(publicPageUrl(''), '');
   assert.strictEqual(publicPageUrl(undefined), '');
   assert.strictEqual(publicPageUrl(null), '');

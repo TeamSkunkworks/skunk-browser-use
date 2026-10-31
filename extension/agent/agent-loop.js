@@ -1,7 +1,7 @@
 import { isUploadPathAllowed } from './cdp-controller.js';
 import { ignoreErrorAsync } from './ignore-error.js';
 import { hashText, pageSignature } from './page-fingerprint.js';
-import { clipSnippet } from './page-tools.js';
+import { clipSnippet, publicPageUrl } from './page-tools.js';
 import { applyBridgeMetrics, createStepMetric, summarizeRunMetrics } from './run-metrics.js';
 import { LOCAL_ACTIONS, normalizeExecScope } from './exec-scope.js';
 
@@ -104,15 +104,6 @@ export function nextRepeatState(state, signature) {
     unchangedStreak,
     repeatNote,
   };
-}
-
-function publicTabUrl(url) {
-  try {
-    const parsed = new URL(url);
-    return `${parsed.host ? `${parsed.protocol}//${parsed.host}` : parsed.origin}${parsed.pathname}`;
-  } catch (_) {
-    return '';
-  }
 }
 
 function urlsEqualIgnoreHash(a, b) {
@@ -1078,7 +1069,7 @@ export class AgentLoop {
     const abortReason = !aborted
       ? null
       : reason === PAGE_UNCONTROLLABLE
-        ? `${PAGE_UNCONTROLLABLE}: ${publicTabUrl(snapshot?.url) || '알 수 없는 페이지'}`
+        ? `${PAGE_UNCONTROLLABLE}: ${publicPageUrl(snapshot?.url) || '알 수 없는 페이지'}`
         : `동일한 액션 실패가 ${count}회 반복되어 작업을 종료합니다: ${reason || actionType}`;
     const retryReason = reason === 'timeout'
       ? '기다리는 동안 조건이 맞지 않았습니다 (timeout). 다음 스텝에서 다시 봅니다.'
@@ -1368,7 +1359,7 @@ export class AgentLoop {
           const popup = popupWindowIds.has(tab.windowId)
             ? ` (popup${Number.isInteger(tab.openerTabId) ? `, opener #${tab.openerTabId}` : ''})`
             : '';
-          return `#${tab.id}${popup} ${tab.title || ''} ${publicTabUrl(tab.url || '')}`;
+          return `#${tab.id}${popup} ${tab.title || ''} ${publicPageUrl(tab.url || '')}`;
         }).join('\n');
         return { ok: true, detail: detail || 'no tabs' };
       }

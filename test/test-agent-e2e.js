@@ -1289,6 +1289,50 @@ async function runE2ETests() {
   });
   assert.strictEqual(unlimitedResult.success, true);
   assert.strictEqual(unlimitedBridge.queries.length, 2);
+
+  setupMockChrome([
+    { id: 2591, url: 'about:blank', title: 'Blank' },
+    { id: 2592, url: 'file:///C:/Users/Admin/test.html?x=1#y', title: 'Local File' },
+    { id: 2593, url: 'data:text/html,x#hash', title: 'Data Page' },
+  ]);
+  const opaqueDeniedCdp = new MockCdpController();
+  opaqueDeniedCdp.beginSession = async () => {
+    throw new Error('Cannot attach to this target.');
+  };
+  const blankStopLoop = new AgentLoop({
+    cdpController: opaqueDeniedCdp,
+    maxConsecutiveFailures: 2,
+  });
+  const blankStopBridge = new MockBridgeClient([
+    { action: 'list_tabs', reason: 'Inspect open tabs' },
+    { action: 'done', message: 'should not run' },
+  ]);
+  const blankStopResult = await blankStopLoop.start({
+    goal: '빈 탭 확인',
+    targetTabId: 2591,
+    bridgeClient: blankStopBridge,
+  });
+  assert.strictEqual(blankStopResult.success, false);
+  assert.strictEqual(blankStopResult.reason, `${PAGE_UNCONTROLLABLE}: about:blank`);
+  const listTabsEntry = blankStopLoop.history.find((row) => row.action === 'list_tabs');
+  assert.ok(listTabsEntry);
+  assert.ok(listTabsEntry.result.includes('#2591 Blank about:blank'));
+  assert.ok(listTabsEntry.result.includes('#2592 Local File file:///C:/Users/Admin/test.html'));
+  assert.ok(listTabsEntry.result.includes('#2593 Data Page data:text/html,x'));
+  assert.ok(!listTabsEntry.result.includes('nullblank'));
+  assert.ok(!listTabsEntry.result.includes('null/C:'));
+
+  const fileStopLoop = new AgentLoop({
+    cdpController: opaqueDeniedCdp,
+    maxConsecutiveFailures: 1,
+  });
+  const fileStopResult = await fileStopLoop.start({
+    goal: '로컬 파일 조작 불가 확인',
+    targetTabId: 2592,
+    bridgeClient: new MockBridgeClient([{ action: 'done', message: 'should not run' }]),
+  });
+  assert.strictEqual(fileStopResult.success, false);
+  assert.strictEqual(fileStopResult.reason, `${PAGE_UNCONTROLLABLE}: file:///C:/Users/Admin/test.html`);
   console.log('✓ Scenario 32 passed: Repeated denial uses maxConsecutiveFailures');
 
   console.log('[Scenario 33] Snapshot failures retry once, then ask the model and hide the raw exception');
