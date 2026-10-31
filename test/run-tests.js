@@ -1388,7 +1388,7 @@ async function testAgyLoginRequiresModelList() {
     assert.strictEqual(timedOut.loggedIn, false);
     assert.strictEqual(timedOut.reason, 'timeout');
     assert.match(timedOut.error, /시간 초과/);
-    await new Promise((resolve) => setTimeout(resolve, 1000));
+    await new Promise((resolve) => setTimeout(resolve, 400));
     assert.deepStrictEqual(cachedAvailableModels, ['gemini-3.8-flash-low'], 'the late close of a timed-out check must not replace the model list');
 
     fs.writeFileSync(specPath, JSON.stringify({ stdout: '', stderr: notLoggedInStderr, code: 1 }));
