@@ -61,9 +61,28 @@ document.querySelectorAll('[role][tabindex]').forEach((el) => el.addEventListene
 <optgroup label="Closed slots" disabled><option value="closed">Unavailable evening</option></optgroup>
 <optgroup label="Open slots"><option value="late">Available night</option></optgroup>
 </select>
+<select id="duplicate-options">
+<option value="only-disabled" disabled>Only disabled text</option>
+<option value="dup-value" disabled>Disabled duplicate value</option>
+<option value="dup-label-disabled" label="Shared label" disabled>Disabled duplicate label</option>
+<optgroup label="Closed group" disabled>
+<option value="group-dup-value">Closed group duplicate value</option>
+<option value="group-dup-label-disabled" label="Shared group label">Closed group duplicate label</option>
+</optgroup>
+<optgroup label="Open group">
+<option value="group-dup-value">Open group duplicate value</option>
+<option value="group-dup-label-active" label="Shared group label">Open group duplicate label</option>
+<option value="dup-value">Active duplicate value</option>
+<option value="dup-label-active" label="Shared label">Active duplicate label</option>
+</optgroup>
+</select>
 <script>
 window.__events = [];
-for (const type of ['input', 'change']) document.querySelector('select').addEventListener(type, () => window.__events.push(type));
+window.__dupEvents = [];
+for (const type of ['input', 'change']) {
+  document.querySelector('#booking').addEventListener(type, () => window.__events.push(type));
+  document.querySelector('#duplicate-options').addEventListener(type, () => window.__dupEvents.push(type));
+}
 </script></body></html>`,
   '/content-names': `<html><body>
 <a id="logo" href="/home"><img alt="Acme home"></a>
@@ -1757,6 +1776,29 @@ try {
       assert.deepEqual(await ctl.formInput(TAB_ID, { ref: booking.ref, option: 'late' }), { ok: true, detail: 'value=late' });
       assert.equal(await page.locator('#booking').inputValue(), 'late');
       assert.deepEqual(await page.evaluate(() => window.__events), ['input', 'change']);
+    }),
+  );
+
+  await run('form_input은 비활성 옵션·optgroup과 동일한 label 또는 value를 가진 활성 옵션을 우선 선택한다', () =>
+    withController('/disabled-select-options', async ({ page, ctl }) => {
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const dup = snapshot.interactiveElements.find((el) => el.id === 'duplicate-options');
+      assert.deepEqual(await ctl.formInput(TAB_ID, { ref: dup.ref, option: 'only-disabled' }), {
+        ok: false, reason: 'option_disabled', detail: { input: 'only-disabled', value: 'only-disabled' },
+      });
+      assert.deepEqual(await ctl.formInput(TAB_ID, { ref: dup.ref, option: 'dup-value' }), { ok: true, detail: 'value=dup-value' });
+      assert.equal(await page.locator('#duplicate-options').inputValue(), 'dup-value');
+      assert.equal(await page.evaluate(() => document.querySelector('#duplicate-options').selectedOptions[0].text), 'Active duplicate value');
+      assert.deepEqual(await ctl.formInput(TAB_ID, { ref: dup.ref, option: 'Shared label' }), { ok: true, detail: 'value=dup-label-active' });
+      assert.equal(await page.locator('#duplicate-options').inputValue(), 'dup-label-active');
+      assert.equal(await page.evaluate(() => document.querySelector('#duplicate-options').selectedOptions[0].text), 'Active duplicate label');
+      assert.deepEqual(await ctl.formInput(TAB_ID, { ref: dup.ref, option: 'group-dup-value' }), { ok: true, detail: 'value=group-dup-value' });
+      assert.equal(await page.locator('#duplicate-options').inputValue(), 'group-dup-value');
+      assert.equal(await page.evaluate(() => document.querySelector('#duplicate-options').selectedOptions[0].text), 'Open group duplicate value');
+      assert.deepEqual(await ctl.formInput(TAB_ID, { ref: dup.ref, option: 'Shared group label' }), { ok: true, detail: 'value=group-dup-label-active' });
+      assert.equal(await page.locator('#duplicate-options').inputValue(), 'group-dup-label-active');
+      assert.equal(await page.evaluate(() => document.querySelector('#duplicate-options').selectedOptions[0].text), 'Open group duplicate label');
+      assert.deepEqual(await page.evaluate(() => window.__dupEvents), ['input', 'change', 'input', 'change', 'input', 'change', 'input', 'change']);
     }),
   );
 
