@@ -515,23 +515,6 @@ async function run(name, scenario) {
   console.log(`✓ ${name}`);
 }
 
-async function expectKnownBug(issue, name, scenario, expectedPattern) {
-  let failure = null;
-  try {
-    await scenario();
-  } catch (error) {
-    failure = error;
-  }
-  if (!failure) {
-    throw new Error(`${name}: #${issue} 버그가 더 이상 재현되지 않습니다. expectKnownBug를 run으로 바꾸세요`);
-  }
-  const message = String(failure.message);
-  if (!expectedPattern.test(message)) {
-    throw new Error(`${name}: #${issue} 예상과 다른 오류로 실패했습니다: ${message}`, { cause: failure });
-  }
-  console.log(`- ${name} (알려진 버그 #${issue}: ${message.replace(/\s+/g, ' ').slice(0, 200)})`);
-}
-
 async function assertDebuggerAccess(httpUrl) {
   const extensionPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../extension');
   const userDataDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agy-debugger-'));
