@@ -223,6 +223,7 @@ let submitAwaitingCheck = false;
 let currentTurnElements = null;
 let pendingImages = [];
 let preparingImageCount = 0;
+let chatGeneration = 0;
 let threadTurns = [];
 let historyThreadId = null;
 const runHistoryStore = new RunHistoryStore();
@@ -922,6 +923,8 @@ function stopCurrentExecution() {
 
 function startNewChat() {
   if (runActive || currentAgentLoop?.isRunning) return;
+  chatGeneration += 1;
+  preparingImageCount = 0;
   bridgeClient.endConversation(conversationId);
   preparedStandby = false;
   messageStream.innerHTML = '';
@@ -929,6 +932,9 @@ function startNewChat() {
   historyThreadId = null;
   conversationId = newConversationId();
   currentTurnElements = null;
+  clearPendingImages();
+  promptInput.value = '';
+  resizePromptInput();
   if (welcomeHero) welcomeHero.classList.remove('hidden');
   hideSlashPopup();
   promptInput.focus();
@@ -1490,7 +1496,9 @@ function clearPendingImages() {
 }
 
 async function addPendingImages(files) {
+  const generation = chatGeneration;
   for (const file of files) {
+    if (chatGeneration !== generation) return;
     if (pendingImages.length + preparingImageCount >= USER_IMAGE_MAX_COUNT) {
       setAttachmentHint(`이미지는 최대 ${USER_IMAGE_MAX_COUNT}장까지 첨부할 수 있어요.`);
       return;
@@ -1498,13 +1506,21 @@ async function addPendingImages(files) {
     preparingImageCount += 1;
     try {
       const prepared = await prepareUserImage(file);
+      if (chatGeneration !== generation) {
+        URL.revokeObjectURL(prepared.previewUrl);
+        return;
+      }
       pendingImages = [...pendingImages, { ...prepared, id: crypto.randomUUID() }];
       setAttachmentHint('');
       renderAttachmentStrip();
     } catch (err) {
-      setAttachmentHint(err.message);
+      if (chatGeneration === generation) {
+        setAttachmentHint(err.message);
+      }
     } finally {
-      preparingImageCount -= 1;
+      if (chatGeneration === generation) {
+        preparingImageCount = Math.max(0, preparingImageCount - 1);
+      }
     }
   }
 }
