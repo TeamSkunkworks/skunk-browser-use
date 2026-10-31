@@ -51,8 +51,10 @@ const SETTLE_REPEAT_LIMIT = 3;
 const SETTLE_POLL_MS = 40;
 const REF_CLEANUP_TIMEOUT_MS = 1000;
 const PAGE_FINGERPRINT_EXTERNAL_SCRIPT = getPageFingerprintScript({ externalFrames: true });
-const MAX_CHILD_FRAMES = 8;
-const FRAME_REF_BLOCK = 1000;
+export const MAX_CHILD_FRAMES = 8;
+export const MAX_FRAME_CONCURRENCY = 4;
+export const FRAME_READ_TIMEOUT_MS = 1500;
+export const FRAME_REF_BLOCK = 1000;
 
 const FUNCTION_KEYS = Object.fromEntries(Array.from({ length: 12 }, (_, index) => {
   const name = `F${index + 1}`;
@@ -1834,7 +1836,15 @@ export class CdpController {
     }
   }
 
-  async eachChildFrame(target, { filter }, visit) {
+  async eachChildFrame(target, options = {}, visit) {
+    if (typeof options === 'function') {
+      visit = options;
+      options = {};
+    }
+    const { filter = () => true } = options;
+    const concurrency = clampInt(options.concurrency, 1, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY);
+    const timeoutMs = clampInt(options.timeoutMs, 50, 15000, FRAME_READ_TIMEOUT_MS);
+
     let tree = null;
     try {
       tree = await this.sendCommand(target, 'Page.getFrameTree', {});
@@ -1842,59 +1852,146 @@ export class CdpController {
       tree = null;
     }
     const frames = flattenFrameTree(tree?.frameTree).slice(1);
-    const unread = [];
+    const candidates = [];
     const seenUrls = new Set();
-    let visited = 0;
-    let stopped = false;
-
-    const run = async (scope, meta) => {
-      stopped = Boolean(await visit(scope, meta));
-      visited += 1;
-      if (meta.url) seenUrls.add(this.frameUrlKey(meta.url));
-    };
 
     for (const frame of frames) {
-      if (stopped || visited >= MAX_CHILD_FRAMES) break;
+      if (candidates.length >= MAX_CHILD_FRAMES) break;
       const frameUrl = frame.url || '';
       if (!filter(frameUrl)) continue;
-      try {
-        const world = await this.sendCommand(target, 'Page.createIsolatedWorld', {
-          frameId: frame.id,
-          worldName: 'agy-browser-use',
-        });
-        const contextId = world?.executionContextId;
-        if (!contextId) throw new Error('no frame context');
-        await run({ target, contextId }, { frameId: frame.id, sessionId: '', url: frameUrl });
-      } catch (_) {
-        const child = this.findChildSession(frameUrl);
-        if (!child) {
-          unread.push(frame.url || frame.id || 'frame');
-          continue;
-        }
-        try {
-          const childTarget = { tabId: target.tabId, sessionId: child.sessionId };
-          await run({ target: childTarget, contextId: undefined }, { frameId: frame.id, sessionId: child.sessionId, url: frameUrl });
-        } catch (_) {
-          unread.push(frame.url || frame.id || 'frame');
-        }
-      }
+      const key = this.frameUrlKey(frameUrl);
+      if (frameUrl) seenUrls.add(key);
+      candidates.push({
+        type: 'frame',
+        frame,
+        frameUrl,
+      });
     }
 
     if (this.childSessions) {
       for (const child of this.childSessions.values()) {
-        if (stopped || visited >= MAX_CHILD_FRAMES) break;
+        if (candidates.length >= MAX_CHILD_FRAMES) break;
         if (child.type !== 'iframe' || !filter(child.url)) continue;
-        if (seenUrls.has(this.frameUrlKey(child.url))) continue;
-        try {
-          const childTarget = { tabId: target.tabId, sessionId: child.sessionId };
-          await run({ target: childTarget, contextId: undefined }, { frameId: '', sessionId: child.sessionId, url: child.url });
-        } catch (_) {
-          unread.push(child.url || 'frame');
-        }
+        const key = this.frameUrlKey(child.url);
+        if (seenUrls.has(key)) continue;
+        seenUrls.add(key);
+        candidates.push({
+          type: 'childSession',
+          child,
+          frameUrl: child.url || '',
+        });
       }
     }
 
-    return { visited, unread };
+    const resolveScope = async (cand) => {
+      if (cand.type === 'childSession') {
+        const childTarget = { tabId: target.tabId, sessionId: cand.child.sessionId };
+        return {
+          ok: true,
+          scope: { target: childTarget, contextId: undefined },
+          meta: { frameId: '', sessionId: cand.child.sessionId, url: cand.frameUrl, deferred: true },
+        };
+      }
+      try {
+        const world = await this.sendCommand(target, 'Page.createIsolatedWorld', {
+          frameId: cand.frame.id,
+          worldName: 'agy-browser-use',
+        });
+        const contextId = world?.executionContextId;
+        if (!contextId) throw new Error('no frame context');
+        return {
+          ok: true,
+          scope: { target, contextId },
+          meta: { frameId: cand.frame.id, sessionId: '', url: cand.frameUrl, deferred: true },
+        };
+      } catch (_) {
+        const child = this.findChildSession(cand.frameUrl);
+        if (!child) {
+          return {
+            ok: false,
+            unread: cand.frame.url || cand.frame.id || 'frame',
+          };
+        }
+        try {
+          const childTarget = { tabId: target.tabId, sessionId: child.sessionId };
+          return {
+            ok: true,
+            scope: { target: childTarget, contextId: undefined },
+            meta: { frameId: cand.frame.id, sessionId: child.sessionId, url: cand.frameUrl, deferred: true },
+          };
+        } catch (_) {
+          return {
+            ok: false,
+            unread: cand.frame.url || cand.frame.id || 'frame',
+          };
+        }
+      }
+    };
+
+    const resolvedList = await Promise.all(candidates.map(resolveScope));
+    const executable = resolvedList
+      .map((cand, index) => ({ cand, index }))
+      .filter(({ cand }) => cand.ok);
+
+    let stopped = false;
+    let nextIndex = 0;
+    const executionResults = new Map();
+
+    const worker = async () => {
+      while (nextIndex < executable.length && !stopped) {
+        const current = executable[nextIndex++];
+        let timer = null;
+        try {
+          const outcome = await Promise.race([
+            visit(current.cand.scope, current.cand.meta),
+            new Promise((_, reject) => {
+              timer = setTimeout(() => reject(new Error('frame_timeout')), timeoutMs);
+            }),
+          ]);
+          executionResults.set(current.index, {
+            ok: true,
+            value: outcome,
+            meta: current.cand.meta,
+            scope: current.cand.scope,
+          });
+          if (outcome === true) stopped = true;
+        } catch (_) {
+          executionResults.set(current.index, {
+            ok: false,
+            unread: current.cand.meta.url || current.cand.meta.frameId || current.cand.meta.sessionId || 'frame',
+          });
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      }
+    };
+
+    const workerCount = Math.min(concurrency, executable.length);
+    if (workerCount > 0) {
+      await Promise.all(Array.from({ length: workerCount }, worker));
+    }
+
+    const unread = [];
+    const results = [];
+    let visited = 0;
+
+    for (let index = 0; index < resolvedList.length; index++) {
+      const cand = resolvedList[index];
+      if (!cand.ok) {
+        unread.push(cand.unread);
+        continue;
+      }
+      const outcome = executionResults.get(index);
+      if (!outcome || !outcome.ok) {
+        unread.push(outcome?.unread || cand.meta?.url || cand.meta?.frameId || 'frame');
+        continue;
+      }
+      visited += 1;
+      results.push(outcome);
+      if (outcome.value === true) break;
+    }
+
+    return { visited, unread, results };
   }
 
   appendFrameText(snapshot, url, text) {
@@ -1904,7 +2001,7 @@ export class CdpController {
   }
 
   async collectChildFrames(target, snapshot) {
-    const { visited, unread } = await this.eachChildFrame(target, {
+    const { visited, unread, results } = await this.eachChildFrame(target, {
       filter: (frameUrl) => shouldReadChildFrame(frameUrl, snapshot.url, snapshot.crossOriginFrames),
     }, async (scope, meta) => {
       const refBase = this.frameRefBase(target.tabId, meta);
@@ -1915,9 +2012,21 @@ export class CdpController {
         inner = await this.evaluate(scope.target, getSnapshotScript({ stableRefs: true, refBase, refBases }), { contextId: scope.contextId }) || {};
       } while (inner.refBlocksRequired);
       const offset = meta.frameId ? await this.frameOffset(target, meta.frameId) : { x: 0, y: 0 };
-      this.absorbFrameElements(snapshot, inner, offset, { frameId: meta.frameId, sessionId: meta.sessionId });
-      this.appendFrameText(snapshot, meta.url, inner.visibleText);
+      if (!meta?.deferred) {
+        this.absorbFrameElements(snapshot, inner, offset, { frameId: meta.frameId, sessionId: meta.sessionId });
+        this.appendFrameText(snapshot, meta.url, inner?.visibleText);
+      }
+      return { inner, offset };
     });
+
+    if (results) {
+      for (const item of results) {
+        if (!item?.meta?.deferred || !item.value) continue;
+        const { inner, offset } = item.value;
+        this.absorbFrameElements(snapshot, inner, offset, { frameId: item.meta.frameId, sessionId: item.meta.sessionId });
+        this.appendFrameText(snapshot, item.meta.url, inner?.visibleText);
+      }
+    }
 
     if (visited === 0) {
       const hinted = snapshot.crossOriginFrames || [];
@@ -1930,7 +2039,6 @@ export class CdpController {
       snapshot.overflowNote = [snapshot.overflowNote, `읽지 못한 프레임: ${unread.join(', ')}`].filter(Boolean).join('\n');
     }
   }
-
 
   blockingDialogFields(target) {
     if (!this.dialogBlocksTarget(target)) return { blockingDialog: null, dialogMessage: '', dialogType: '' };
@@ -2017,12 +2125,24 @@ export class CdpController {
       let complete = Boolean(pageFp);
       if (complete && page.needsExternalFrames) {
         const externalFrameUrls = [...(page.externalFrameUrls || [])];
-        const { visited, unread } = await this.eachChildFrame(target, { filter: (frameUrl) => shouldReadChildFrame(frameUrl, page.url, externalFrameUrls) }, async (scope, meta) => {
+        const { visited, unread, results } = await this.eachChildFrame(target, { filter: (frameUrl) => shouldReadChildFrame(frameUrl, page.url, externalFrameUrls) }, async (scope, meta) => {
           const inner = await this.evaluate(scope.target, script, { contextId: scope.contextId });
-          if (!inner?.fingerprint) complete = false;
-          externalFrameUrls.push(...(inner?.externalFrameUrls || []));
-          keys.push([meta.frameId, meta.sessionId, meta.url, inner?.fingerprint]);
+          if (!meta?.deferred) {
+            if (!inner?.fingerprint) complete = false;
+            externalFrameUrls.push(...(inner?.externalFrameUrls || []));
+            keys.push([meta.frameId, meta.sessionId, meta.url, inner?.fingerprint]);
+          }
+          return inner;
         });
+        if (results) {
+          for (const item of results) {
+            if (!item.meta?.deferred) continue;
+            const inner = item.value;
+            if (!inner?.fingerprint) complete = false;
+            externalFrameUrls.push(...(inner?.externalFrameUrls || []));
+            keys.push([item.meta.frameId, item.meta.sessionId, item.meta.url, inner?.fingerprint]);
+          }
+        }
         if (!visited || visited >= MAX_CHILD_FRAMES || unread.length) complete = false;
       }
       fingerprint = complete ? JSON.stringify([tabId, pageFp, frameFp, keys]) : '';
@@ -2325,11 +2445,18 @@ export class CdpController {
 
   async readFrameTexts(target) {
     const blocks = [];
-    const { unread } = await this.eachChildFrame(target, { filter: readableFrameUrl }, async (scope, meta) => {
+    const { unread, results } = await this.eachChildFrame(target, { filter: readableFrameUrl }, async (scope, meta) => {
       const read = await this.evaluate(scope.target, buildReadTextScript(), { contextId: scope.contextId });
       const body = String(read?.text || '').trim();
-      if (body) blocks.push(frameTextBlock(meta.url, body));
+      const text = body ? frameTextBlock(meta.url, body) : '';
+      if (!meta?.deferred && text) blocks.push(text);
+      return text;
     });
+    if (results) {
+      for (const item of results) {
+        if (item.meta?.deferred && item.value) blocks.push(item.value);
+      }
+    }
     if (unread.length) blocks.push(`[읽지 못한 프레임: ${unread.map((url) => redactNetUrl(url)).join(', ')}]`);
     return blocks.join('\n');
   }
@@ -2373,11 +2500,13 @@ export class CdpController {
   async textInChildFrames(target, text) {
     const expression = buildWaitProbeScript({ text, state: 'visible' });
     let found = false;
-    await this.eachChildFrame(target, { filter: readableFrameUrl }, async (scope) => {
+    const { results } = await this.eachChildFrame(target, { filter: readableFrameUrl }, async (scope) => {
       const probe = await this.evaluate(scope.target, expression, { contextId: scope.contextId });
-      found = Boolean(probe?.present);
-      return found;
+      return Boolean(probe?.present);
     });
+    if (results) {
+      found = results.some((item) => Boolean(item.value));
+    }
     return found;
   }
 
@@ -2479,12 +2608,19 @@ export class CdpController {
 
   async findInChildFrames(target, script) {
     let found = null;
-    await this.eachChildFrame(target, { filter: readableFrameUrl }, async (scope) => {
+    const { results } = await this.eachChildFrame(target, { filter: readableFrameUrl }, async (scope) => {
       const result = await this.evaluate(scope.target, script, { contextId: scope.contextId });
-      if (!result?.ok) return false;
-      found = result;
-      return true;
+      if (!result?.ok) return null;
+      return result;
     });
+    if (results) {
+      for (const item of results) {
+        if (item?.value) {
+          found = item.value;
+          break;
+        }
+      }
+    }
     return found;
   }
 
