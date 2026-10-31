@@ -4229,6 +4229,26 @@ async function testPageReading() {
   assert.ok(!modalComposed.includes('배경 알림 문구'), 'background live region outside active modal is excluded');
   assert.ok(!modalComposed.includes('배경 본문 줄'), 'background main and body text are excluded while modal is open');
   assert.ok(!modalComposed.includes('푸터 안내'), 'background footer text is excluded while modal is open');
+  const ariaOverlay = {
+    ...backgroundAlert,
+    innerText: 'OVERLAY TEXT',
+    matches: (selector) => selector === '[aria-modal="true"]',
+    getAttribute: (name) => name === 'role' ? 'dialog' : null,
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 }),
+  };
+  const overlayDoc = {
+    querySelectorAll: () => [ariaOverlay],
+    querySelector: () => textBlock('BG main text'),
+    body: { innerText: 'BG main text' },
+    defaultView: {
+      innerWidth: 800,
+      innerHeight: 600,
+      getComputedStyle: () => ({ pointerEvents: 'none' }),
+    },
+  };
+  assert.match(composePageText(overlayDoc), /BG main text/, 'click-through aria overlays preserve background text without elementFromPoint');
+  overlayDoc.defaultView.getComputedStyle = () => ({ pointerEvents: 'auto' });
+  assert.strictEqual(composePageText(overlayDoc), 'OVERLAY TEXT', 'blocking full-screen aria overlays exclude background text');
   function controlDoc(el) {
     return {
       querySelector(sel) { return String(sel).includes('data-agy-ref') ? el : null; },

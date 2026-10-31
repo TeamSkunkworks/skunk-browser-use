@@ -919,6 +919,25 @@ try {
       }),
     );
   }
+  await run('클릭을 통과시키는 전체 화면 ARIA 오버레이는 배경 본문을 유지한다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent('<main><button>BG main action</button></main><div role="dialog" aria-modal="true" style="position:fixed;inset:0;pointer-events:none"><p>OVERLAY TEXT</p></div>');
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.match(snapshot.visibleText, /BG main action/);
+      assert.match(snapshot.visibleText, /OVERLAY TEXT/);
+      assert.ok(snapshot.interactiveElements.some((el) => el.text === 'BG main action'));
+    }));
+
+  await run('ARIA 모달 안의 네이티브 모달은 불활성 바깥 본문을 제외한다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent('<main>BG main text</main><div role="dialog" aria-modal="true" style="position:fixed;inset:0"><p>OUTER BODY</p><dialog id="inner"><p>INNER BODY</p><button>Inner action</button></dialog></div>');
+      await page.evaluate(() => document.getElementById('inner').showModal());
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.match(snapshot.visibleText, /INNER BODY/);
+      assert.doesNotMatch(snapshot.visibleText, /OUTER BODY|BG main text/);
+      assert.deepEqual(snapshot.interactiveElements.map((el) => el.text), ['Inner action']);
+    }));
+
   await run('aria-modal 패널이 배경을 가리지 않으면 배경 컨트롤을 막지 않는다 (Bootstrap offcanvas)', () =>
     withController('/quiet', async ({ page, ctl }) => {
       await page.setContent(`<main><button>Add to cart 3</button><a href="#">Feature link</a><div id="host"></div><button style="position:fixed;top:0;right:0">Under panel</button></main>

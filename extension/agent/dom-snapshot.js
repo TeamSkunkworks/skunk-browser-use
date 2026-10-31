@@ -119,6 +119,7 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
   function isFullBackdropModal(node) {
     if (!isModalDialog(node)) return false;
     if (isNativeModal(node)) return true;
+    if (doc.defaultView && styleOf(node).pointerEvents === 'none') return false;
     if (typeof node.getBoundingClientRect !== 'function') return true;
     const rect = node.getBoundingClientRect();
     const view = doc.defaultView;
@@ -155,7 +156,7 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
       try { regions = Array.from(doc.querySelectorAll(liveQuery)).filter((node) => !isInert(node)); } catch (e) {}
       try { main = doc.querySelector(mainQuery); } catch (e) {}
       if (main && isInert(main)) main = null;
-      try { modals = Array.from(doc.querySelectorAll('dialog, [aria-modal="true"], [role="dialog"], [role="alertdialog"]')).filter(isModalDialog); } catch (e) { modals = regions.filter(isModalDialog); }
+      try { modals = Array.from(doc.querySelectorAll('dialog, [aria-modal="true"]')).filter(isModalDialog); } catch (e) { modals = regions.filter(isModalDialog); }
       return { regions, main, modals: selectActiveModals(modals) };
     }
     if (!hasShadowRoot(doc.body)) {
