@@ -334,10 +334,10 @@ export class AgentLoop {
 
   async createTabNearTab(tabId, url) {
     const target = await ignoreErrorAsync(() => chrome.tabs.get(tabId), null);
-    if (!(await this.isPopupWindow(target?.windowId))) {
-      return chrome.tabs.create({ url, active: !this.isScheduled, openerTabId: tabId, windowId: target?.windowId });
+    if (target && !(await this.isPopupWindow(target.windowId))) {
+      return chrome.tabs.create({ url, active: !this.isScheduled, openerTabId: tabId, windowId: target.windowId });
     }
-    const opener = await ignoreErrorAsync(() => chrome.tabs.get(target.openerTabId), null);
+    const opener = target ? await ignoreErrorAsync(() => chrome.tabs.get(target.openerTabId), null) : null;
     if (opener && !(await this.isPopupWindow(opener.windowId))) {
       return chrome.tabs.create({ url, active: !this.isScheduled, openerTabId: opener.id, windowId: opener.windowId });
     }

@@ -12187,6 +12187,13 @@ async function testAgentTabActionsStayInTargetWindow() {
 
     state = world();
     globalThis.chrome = state.chrome;
+    assert.deepStrictEqual(await loopOn(999, 8).executeAction({ action: 'new_tab', url: 'https://f.example.com/' }, null), { ok: true, detail: 'opened https://f.example.com/' });
+    const fromClosedTarget = newestTabWithUrl(state, 'https://f.example.com/');
+    assert.strictEqual(fromClosedTarget.windowId, 7, 'A closed target tab falls back to the last focused normal window without openerTabId');
+    assert.strictEqual(fromClosedTarget.openerTabId, undefined);
+
+    state = world();
+    globalThis.chrome = state.chrome;
     const closeRun = loopOn(12, 8);
     assert.deepStrictEqual(await closeRun.executeAction({ action: 'close_tab', tabId: 12 }, null), { ok: true, detail: 'closed 12; switched to 11' });
     assert.strictEqual(closeRun.targetTabId, 11);
