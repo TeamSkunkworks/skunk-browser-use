@@ -1327,6 +1327,38 @@ try {
     }),
   );
 
+  await run('버튼형 input의 value가 관찰에 보존되고 aria-label과 다르면 value로 표시된다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`
+        <input id="submit-btn" type="submit" value="Go" aria-label="Submit form">
+        <input id="button-btn" type="button" value="Execute" aria-label="Run action">
+        <input id="reset-btn" type="reset" value="Clear" aria-label="Reset form">
+        <input id="plain-submit" type="submit" value="Send">
+      `);
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const submit = snapshot.interactiveElements.find((el) => el.id === 'submit-btn');
+      const button = snapshot.interactiveElements.find((el) => el.id === 'button-btn');
+      const reset = snapshot.interactiveElements.find((el) => el.id === 'reset-btn');
+      const plain = snapshot.interactiveElements.find((el) => el.id === 'plain-submit');
+
+      assert.ok(submit);
+      assert.equal(submit.value, 'Go');
+      assert.match(formatObservationLines([submit]), /button "Submit form" value="Go"/);
+
+      assert.ok(button);
+      assert.equal(button.value, 'Execute');
+      assert.match(formatObservationLines([button]), /button "Run action" value="Execute"/);
+
+      assert.ok(reset);
+      assert.equal(reset.value, 'Clear');
+      assert.match(formatObservationLines([reset]), /button "Reset form" value="Clear"/);
+
+      assert.ok(plain);
+      assert.equal(plain.value, 'Send');
+      assert.match(formatObservationLines([plain]), /button "Send"/);
+    }),
+  );
+
   await run('contenteditable에 여러 문단을 type하면 검증 폴백이 편집기 DOM을 덮어쓰지 않고 문단이 나뉜 채 남는다', () =>
     withController('/rich-editor', async ({ page, ctl }) => {
       await ctl.takeSnapshot(TAB_ID, { vision: false });
