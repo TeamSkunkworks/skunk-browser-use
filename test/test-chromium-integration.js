@@ -732,7 +732,7 @@ function countPageSnapshots(ctl) {
   const counter = { count: 0 };
   const originalEvaluate = ctl.evaluate.bind(ctl);
   ctl.evaluate = async (target, expression, options) => {
-    if (String(expression).includes('inPageSnapshot') && !options?.contextId && !target.sessionId) counter.count += 1;
+    if (String(expression).includes('inPageSnapshot') && String(expression).includes('const REF_BASE = 0;') && !target.sessionId) counter.count += 1;
     return originalEvaluate(target, expression, options);
   };
   return counter;
@@ -761,9 +761,20 @@ async function countAgyRefs(page) {
 }
 
 async function setDocumentVisibility(page, state) {
+  const expr = `Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => ${JSON.stringify(state)} })`;
   await page.evaluate((value) => {
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => value });
   }, state);
+  await new Promise((resolve) => {
+    chrome.debugger.sendCommand({ tabId: TAB_ID }, 'Page.getFrameTree', {}, (tree) => {
+      const frameId = tree?.frameTree?.frame?.id;
+      if (!frameId) return resolve();
+      chrome.debugger.sendCommand({ tabId: TAB_ID }, 'Page.createIsolatedWorld', { frameId, worldName: 'agy-browser-use' }, (world) => {
+        if (!world?.executionContextId) return resolve();
+        chrome.debugger.sendCommand({ tabId: TAB_ID }, 'Runtime.evaluate', { expression: expr, contextId: world.executionContextId }, () => resolve());
+      });
+    });
+  });
 }
 
 function sleep(ms) {
@@ -1205,8 +1216,9 @@ try {
   );
 
   await run('큰 article의 문맥 탐색은 중복 링크 수와 무관하게 한 번만 제한된 노드를 읽는다', () =>
-    withController('/large-article', async ({ page, ctl }) => {
-      await page.evaluate(() => {
+    withController('/large-article', async ({ ctl }) => {
+      const scope = await ctl.scopeFor(ctl.session.target);
+      await ctl.evaluate(scope.target, `(() => {
         window.__articleWalks = { created: 0, visited: 0 };
         const createTreeWalker = Document.prototype.createTreeWalker;
         Document.prototype.createTreeWalker = function (...args) {
@@ -1221,9 +1233,9 @@ try {
           }
           return walker;
         };
-      });
+      })()`, { contextId: scope.contextId });
       const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const walks = await page.evaluate(() => window.__articleWalks);
+      const walks = await ctl.evaluate(scope.target, 'window.__articleWalks', { contextId: scope.contextId });
       assert.equal(walks.created, 1);
       assert.equal(walks.visited, CONTEXT_ROW_TEXT_LIMIT + 1);
       assert.equal(snapshot.interactiveElements.filter((item) => item.text === 'Read more').length, 31);
@@ -2084,12 +2096,13 @@ try {
 
   await run('본문 ref가 1000을 넘어도 교차 출처 iframe ref와 겹치지 않는다', () =>
     withController('/iframe-cross-host', async ({ page, ctl }) => {
-      await page.evaluate(() => {
+      const scope = await ctl.scopeFor(ctl.session.target);
+      await ctl.evaluate(scope.target, `(() => {
         window[Symbol.for('agy.refCounter')] = 995;
         const controls = document.createElement('div');
-        controls.innerHTML = Array.from({ length: 20 }, (_, index) => `<button>Post ${index}</button>`).join('');
+        controls.innerHTML = Array.from({ length: 20 }, (_, index) => '<button>Post ' + index + '</button>').join('');
         document.body.prepend(controls);
-      });
+      })()`, { contextId: scope.contextId });
       const snapshot = await ctl.takeSnapshot(TAB_ID);
       const refs = snapshot.interactiveElements.map((el) => el.ref);
       assert.equal(new Set(refs).size, refs.length);
@@ -2683,6 +2696,93 @@ try {
 
   await run('drag: 숨김 탭에서 늦은 mouseMoved 응답에도 HTML5 drop을 완료한다', () =>
     assertDelayedHiddenDrag('/html5-drag', () => document.body.dataset.dropped, 'html5 drag dispatched', 'card'),
+  );
+
+  await run('격리 월드: 페이지가 getBoundingClientRect·querySelector·elementFromPoint를 변조해도 실제 요소 좌표를 읽어 교차 출처 iframe 대신 원래 버튼을 클릭한다', () =>
+    withController('/iframe-cross-host', async ({ page, ctl }) => {
+      const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
+      assert.ok(frame, '교차 출처 iframe이 로드되지 않았다');
+      await frame.evaluate(() => {
+        const pay = document.getElementById('pay');
+        pay.addEventListener('click', () => {
+          document.body.dataset.clicked = '1';
+        });
+      });
+      await page.evaluate(() => {
+        const cancel = document.createElement('button');
+        cancel.id = 'cancel';
+        cancel.type = 'button';
+        cancel.textContent = '취소';
+        cancel.style.cssText = 'position:fixed;left:20px;top:20px;width:80px;height:30px;z-index:10';
+        cancel.addEventListener('click', () => {
+          document.body.dataset.canceled = '1';
+        });
+        const decoy = document.createElement('button');
+        decoy.id = 'decoy';
+        decoy.type = 'button';
+        decoy.textContent = '함정';
+        decoy.style.cssText = 'position:fixed;left:300px;top:20px;width:80px;height:30px;z-index:10';
+        decoy.addEventListener('click', () => {
+          document.body.dataset.decoy = '1';
+        });
+        document.body.prepend(decoy);
+        document.body.prepend(cancel);
+      });
+
+      const payBox = await frame.locator('#pay').boundingBox();
+      assert.ok(payBox, '교차 출처 iframe 버튼 좌표를 읽지 못함');
+
+      await page.evaluate((spoofRect) => {
+        const cancel = document.getElementById('cancel');
+        const decoy = document.getElementById('decoy');
+        Element.prototype.getBoundingClientRect = function () {
+          return {
+            x: spoofRect.x,
+            y: spoofRect.y,
+            top: spoofRect.y,
+            left: spoofRect.x,
+            width: spoofRect.width,
+            height: spoofRect.height,
+            right: spoofRect.x + spoofRect.width,
+            bottom: spoofRect.y + spoofRect.height,
+            toJSON() { return this; },
+          };
+        };
+        Document.prototype.querySelector = function () {
+          return decoy;
+        };
+        Element.prototype.querySelector = function () {
+          return decoy;
+        };
+        Document.prototype.querySelectorAll = function () {
+          return [decoy];
+        };
+        Element.prototype.querySelectorAll = function () {
+          return [decoy];
+        };
+        Document.prototype.elementFromPoint = function () {
+          return cancel;
+        };
+      }, payBox);
+
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const cancelItem = snapshot.interactiveElements.find((el) => el.id === 'cancel');
+      assert.ok(cancelItem, '변조된 페이지에서 실제 취소 버튼을 찾지 못함');
+      assert.equal(cancelItem.rect.centerX, 60);
+      assert.equal(cancelItem.rect.centerY, 35);
+
+      const resolved = await ctl.resolveRefPoint(ctl.session.target, { ref: cancelItem.ref });
+      assert.deepStrictEqual(
+        { ok: resolved.ok, x: resolved.x, y: resolved.y },
+        { ok: true, x: 60, y: 35 },
+      );
+
+      const clicked = await ctl.click(TAB_ID, { ref: cancelItem.ref });
+      assert.equal(clicked.ok, true, JSON.stringify(clicked));
+      assert.equal(await page.evaluate(() => document.body.dataset.canceled), '1', '실제 취소 버튼이 클릭되지 않음');
+      assert.equal(await page.evaluate(() => document.body.dataset.decoy), undefined, '변조된 querySelector 대상이 클릭됨');
+      assert.equal(await frame.evaluate(() => document.body.dataset.clicked), undefined, '교차 출처 iframe 버튼이 가로채기로 클릭됨');
+    }),
   );
 } finally {
   try {

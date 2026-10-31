@@ -4667,6 +4667,13 @@ async function testObservationGaps() {
   assert.strictEqual(waited.ok, true);
   assert.ok(calls.slice(beforeWait).some((call) => call.method === 'Page.createIsolatedWorld' && call.params.frameId === 'frame-2'));
 
+  const beforeMainScope = calls.length;
+  const mainScope = await cdp.scopeFor({ tabId: 12 });
+  assert.strictEqual(mainScope.contextId, 9);
+  assert.strictEqual(mainScope.local, false);
+  assert.ok(calls.slice(beforeMainScope).some((call) => call.method === 'Page.getFrameTree'));
+  assert.ok(calls.slice(beforeMainScope).some((call) => call.method === 'Page.createIsolatedWorld' && call.params.frameId === 'root' && call.params.worldName === 'agy-browser-use'));
+
   const frameSnap = { url: 'https://example.com/app', interactiveElements: [], crossOriginFrames: ['https://example.com/widget'] };
   await cdp.collectChildFrames({ tabId: 12 }, frameSnap);
   assert.ok(frameSnap.interactiveElements.some((el) => el.frameId === 'sand'));

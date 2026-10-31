@@ -1573,7 +1573,7 @@ export class CdpController {
     const expression = buildClearRefsScript();
     const sameProcessFrames = async () => {
       const tree = await ignoreErrorAsync(() => this.sendCommand(target, 'Page.getFrameTree', {}), null);
-      await Promise.all(flattenFrameTree(tree?.frameTree).slice(1).map((frame) => ignoreErrorAsync(async () => {
+      await Promise.all(flattenFrameTree(tree?.frameTree).map((frame) => ignoreErrorAsync(async () => {
         const world = await this.sendCommand(target, 'Page.createIsolatedWorld', { frameId: frame.id, worldName: 'agy-browser-use' });
         if (world?.executionContextId) await this.evaluate(target, expression, { contextId: world.executionContextId });
       })));
@@ -1972,10 +1972,11 @@ export class CdpController {
       console.debug('Site tool discovery failed:', siteTools.reason);
     }
     const siteToolNames = siteTools?.ok ? siteTools.tools.map((tool) => tool.name).slice(0, 12) : [];
+    const scoped = await this.scopeFor(target);
     let fingerprint = '';
     try {
       const script = PAGE_FINGERPRINT_EXTERNAL_SCRIPT;
-      const page = await this.evaluate(target, script);
+      const page = await this.evaluate(scoped.target, script, { contextId: scoped.contextId });
       const pageFp = page?.fingerprint;
       const frameFp = [...(this.childSessions?.values() || [])].map((child) => child.url || '').sort().join(',');
       const keys = [];
@@ -2008,7 +2009,7 @@ export class CdpController {
     }
 
     const script = getSnapshotScript({ stableRefs: true });
-    const snapshot = await this.evaluate(target, script) || {};
+    const snapshot = await this.evaluate(scoped.target, script, { contextId: scoped.contextId }) || {};
     snapshot.interactiveElements = snapshot.interactiveElements || [];
     snapshot.siteTools = siteToolNames;
 
@@ -2041,7 +2042,16 @@ export class CdpController {
       const world = await this.sendCommand(target, 'Page.createIsolatedWorld', { frameId, worldName: 'agy-browser-use' });
       return { target, contextId: world?.executionContextId, local: false };
     }
-    return { target, contextId: undefined, local: false };
+    try {
+      const tree = await this.sendCommand(target, 'Page.getFrameTree', {});
+      const rootFrameId = tree?.frameTree?.frame?.id;
+      if (!rootFrameId) return { target, contextId: undefined, local: false };
+      const world = await this.sendCommand(target, 'Page.createIsolatedWorld', { frameId: rootFrameId, worldName: 'agy-browser-use' });
+      return { target, contextId: world?.executionContextId || undefined, local: false };
+    } catch (err) {
+      if (err?.isDialogOpened) throw err;
+      return { target, contextId: undefined, local: false };
+    }
   }
 
   async resolveRefPoint(target, { ref, frameId, sessionId, scroll = true }) {
@@ -2307,14 +2317,12 @@ export class CdpController {
       } catch (_) {
         return { ok: false, reason: 'bad_ref' };
       }
-      let scoped = { target, contextId: undefined };
-      if (ref && (frameId || sessionId)) {
-        try {
-          scoped = await this.scopeFor(target, { sessionId, frameId });
-        } catch (err) {
-          if (err?.isDialogOpened) throw err;
-          return { ok: false, reason: 'not_found' };
-        }
+      let scoped;
+      try {
+        scoped = await this.scopeFor(target, { sessionId, frameId });
+      } catch (err) {
+        if (err?.isDialogOpened) throw err;
+        return { ok: false, reason: 'not_found' };
       }
       const raw = await this.evaluate(scoped.target, expression, { contextId: scoped.contextId });
       if (!raw?.ok) return { ok: false, reason: raw?.reason || 'not_found' };
@@ -2373,13 +2381,11 @@ export class CdpController {
       } catch (_) {
         return { ok: false, reason: 'bad_ref' };
       }
-      let scoped = { target, contextId: undefined };
-      if (ref && (sessionId || frameId)) {
-        try {
-          scoped = await this.scopeFor(target, { sessionId, frameId });
-        } catch (_) {
-          return { ok: false, reason: 'not_found' };
-        }
+      let scoped;
+      try {
+        scoped = await this.scopeFor(target, { sessionId, frameId });
+      } catch (_) {
+        return { ok: false, reason: 'not_found' };
       }
       const started = Date.now();
       let onAbort;
@@ -2419,7 +2425,8 @@ export class CdpController {
 
   async findSearch(tabId) {
     return this.withSession(tabId, async (target) => {
-      const result = await this.evaluate(target, buildFindSearchScript());
+      const scoped = await this.scopeFor(target);
+      const result = await this.evaluate(scoped.target, buildFindSearchScript(), { contextId: scoped.contextId });
       if (!result?.ok) return { ok: false, reason: result?.reason || 'search_failed' };
       return { ok: true, detail: formatSearchDetail(result) };
     });
@@ -2456,7 +2463,8 @@ export class CdpController {
   async find(tabId, { query }) {
     return this.withSession(tabId, async (target) => {
       const script = buildFindScript(query);
-      let result = await this.evaluate(target, script);
+      const scoped = await this.scopeFor(target);
+      let result = await this.evaluate(scoped.target, script, { contextId: scoped.contextId });
       if (!result?.ok && result?.reason !== 'empty') {
         result = await this.findInChildFrames(target, script) || result;
       }
@@ -2539,11 +2547,11 @@ export class CdpController {
           deltaY = distance;
           break;
       }
+      const scoped = await this.scopeFor(target, { sessionId, frameId });
       if (ref) {
-        const scoped = await this.scopeFor(target, { sessionId, frameId });
         return this.evaluate(scoped.target, buildScrollRefScript(ref, deltaX, deltaY), { contextId: scoped.contextId });
       }
-      return this.evaluate(target, buildSmartScrollScript(deltaX, deltaY));
+      return this.evaluate(scoped.target, buildSmartScrollScript(deltaX, deltaY), { contextId: scoped.contextId });
     });
   }
 
