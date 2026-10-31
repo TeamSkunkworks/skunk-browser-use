@@ -400,21 +400,29 @@ export function buildFormInputScript(ref, text, option, checked) {
     if (el.tagName === 'SELECT') {
       const want = String(option || text || '');
       const opts = Array.from(el.options || []);
-      const match = opts.find((item) => item.value === want || item.label === want || item.text === want);
-      if (!match) {
+      const optionDisabled = (item) => item.disabled || Boolean(item.closest('optgroup')?.disabled);
+      const matching = opts.filter((item) => item.value === want || item.label === want || item.text === want);
+      if (!matching.length) {
         const query = want.trim().toLowerCase();
         const ranked = opts.map((item, index) => {
           const terms = [item.label, item.text, item.value].map((part) => String(part || '').toLowerCase());
           const rank = query && terms.some((part) => part.includes(query)) ? 0
             : query && terms.some((part) => part.startsWith(query[0])) ? 1 : 2;
           return { item, index, rank };
-        }).filter(({ rank }) => rank < 2).sort((a, b) => a.rank - b.rank || a.index - b.index);
+        }).filter(({ item, rank }) => rank < 2 && !optionDisabled(item)).sort((a, b) => a.rank - b.rank || a.index - b.index);
         return { ok: false, reason: 'option_not_found', detail: {
           input: want,
           candidates: ranked.slice(0, 8).map(({ item }) => ({ label: item.label || item.text, value: item.value })),
         } };
       }
-      el.value = match.value;
+      const match = matching.find((item) => !optionDisabled(item));
+      if (!match) {
+        return { ok: false, reason: 'option_disabled', detail: { input: want, value: matching[0].value } };
+      }
+      if (el.multiple) {
+        for (const item of opts) item.selected = false;
+      }
+      match.selected = true;
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
       return { ok: true, value: el.value };
