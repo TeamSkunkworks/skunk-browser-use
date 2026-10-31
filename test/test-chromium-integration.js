@@ -928,6 +928,15 @@ try {
       assert.ok(snapshot.interactiveElements.some((el) => el.text === 'BG main action'));
     }));
 
+  await run('루트가 pointer-events:none이어도 자식 백드롭이 전체 화면 입력을 차단하면 배경 본문을 제외한다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent('<main><p>BG main text</p><button>BG main action</button></main><div role="dialog" aria-modal="true" style="position:fixed;inset:0;pointer-events:none"><div style="position:fixed;inset:0;pointer-events:auto;background:rgba(0,0,0,0.4)"></div><div style="position:relative;pointer-events:auto"><p>MODAL TEXT</p><button>Modal action</button></div></div>');
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.match(snapshot.visibleText, /MODAL TEXT/);
+      assert.doesNotMatch(snapshot.visibleText, /BG main text/);
+      assert.deepEqual(snapshot.interactiveElements.map((el) => el.text), ['Modal action']);
+    }));
+
   for (const role of ['dialog', 'alertdialog']) {
     await run(`전체 화면 ARIA 모달 위의 형제 ${role} 본문을 보존한다`, () =>
       withController('/quiet', async ({ page, ctl }) => {

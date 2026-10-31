@@ -4257,6 +4257,7 @@ async function testPageReading() {
     querySelectorAll: () => [scrollbarAriaOverlay],
     querySelector: () => textBlock('BG main text'),
     body: { innerText: 'BG main text' },
+    documentElement: { clientWidth: 785, clientHeight: 600 },
     defaultView: {
       innerWidth: 800,
       innerHeight: 600,
@@ -4264,7 +4265,28 @@ async function testPageReading() {
       getComputedStyle: () => ({ pointerEvents: 'auto' }),
     },
   };
-  assert.strictEqual(composePageText(scrollbarOverlayDoc), 'OVERLAY TEXT', 'full-screen aria overlays with visible scrollbars match visualViewport and exclude background text');
+  assert.strictEqual(composePageText(scrollbarOverlayDoc), 'OVERLAY TEXT', 'full-screen aria overlays with visible scrollbars match layout/visualViewport and exclude background text');
+  const childBackdrop = {
+    nodeType: 1,
+    tagName: 'DIV',
+    checkVisibility: () => true,
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 }),
+  };
+  const wrapperOverlay = {
+    ...ariaOverlay,
+    childNodes: [childBackdrop, { nodeType: 3, textContent: 'MODAL BODY' }],
+  };
+  const wrapperOverlayDoc = {
+    querySelectorAll: () => [wrapperOverlay],
+    querySelector: () => textBlock('BG main text'),
+    body: { innerText: 'BG main text' },
+    defaultView: {
+      innerWidth: 800,
+      innerHeight: 600,
+      getComputedStyle: (el) => ({ pointerEvents: el === wrapperOverlay ? 'none' : 'auto', visibility: 'visible', display: 'block' }),
+    },
+  };
+  assert.strictEqual(composePageText(wrapperOverlayDoc), 'MODAL BODY', 'pointer-events:none aria-modal root with pointer-events:auto full-screen child backdrop excludes background text');
   function controlDoc(el) {
     return {
       querySelector(sel) { return String(sel).includes('data-agy-ref') ? el : null; },

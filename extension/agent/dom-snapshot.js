@@ -119,18 +119,31 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
   function isFullBackdropModal(node) {
     if (!isModalDialog(node)) return false;
     if (isNativeModal(node)) return true;
-    if (doc.defaultView && styleOf(node).pointerEvents === 'none') return false;
-    if (typeof node.getBoundingClientRect !== 'function') return true;
-    const rect = node.getBoundingClientRect();
     const view = doc.defaultView;
-    const width = view?.visualViewport?.width ?? view?.innerWidth ?? doc.documentElement?.clientWidth ?? 0;
-    const height = view?.visualViewport?.height ?? view?.innerHeight ?? doc.documentElement?.clientHeight ?? 0;
-    if (!(width > 0 && height > 0)) return rect.width > 0 && rect.height > 0;
-    const left = rect.left ?? rect.x ?? 0;
-    const top = rect.top ?? rect.y ?? 0;
-    const right = rect.right ?? (left + (rect.width || 0));
-    const bottom = rect.bottom ?? (top + (rect.height || 0));
-    return left <= 0 && top <= 0 && right >= width && bottom >= height;
+    const width = doc.documentElement?.clientWidth ?? view?.visualViewport?.width ?? view?.innerWidth ?? 0;
+    const height = doc.documentElement?.clientHeight ?? view?.visualViewport?.height ?? view?.innerHeight ?? 0;
+    function coversViewport(target) {
+      if (!target || target.nodeType !== 1 || !isRendered(target)) return false;
+      if (view && styleOf(target).pointerEvents === 'none') return false;
+      if (typeof target.getBoundingClientRect !== 'function') return true;
+      const rect = target.getBoundingClientRect();
+      if (!(width > 0 && height > 0)) return rect.width > 0 && rect.height > 0;
+      const left = rect.left ?? rect.x ?? 0;
+      const top = rect.top ?? rect.y ?? 0;
+      const right = rect.right ?? (left + (rect.width || 0));
+      const bottom = rect.bottom ?? (top + (rect.height || 0));
+      return left <= 0 && top <= 0 && right >= width && bottom >= height;
+    }
+    if (coversViewport(node)) return true;
+    if (!view || styleOf(node).pointerEvents !== 'none') return false;
+    function hasBlockingBackdrop(el) {
+      for (const child of childrenOf(el)) {
+        if (child.nodeType !== 1 || isHidden(child) || isInert(child)) continue;
+        if (coversViewport(child) || hasBlockingBackdrop(child)) return true;
+      }
+      return false;
+    }
+    return hasBlockingBackdrop(node);
   }
 
   function hasShadowRoot(node) {
