@@ -5078,6 +5078,16 @@ function testFindTagsMatchForNextObservation() {
   assert.deepStrictEqual(runFindScript('구매하기', [buy]), { ok: true, listed: true, blocked: false, text: '구매하기' },'a control without a ref is tagged even when its text sits in a child span');
   assert.strictEqual(buy.getAttribute('data-agy-found'), '1');
   assert.strictEqual(label.getAttribute('data-agy-found'), null, 'the child span is not the tagged element');
+
+  const closeBtn = findElement('button', { title: '닫기' }, { children: [findElement('svg')] });
+  const searchInput = findElement('input', { placeholder: '검색어 입력' });
+  const header = findElement('header', {}, { children: [closeBtn, searchInput] });
+  assert.deepStrictEqual(runFindScript('닫기', [header]), { ok: true, listed: true, blocked: false, text: '닫기' });
+  assert.strictEqual(closeBtn.getAttribute('data-agy-found'), '1');
+  assert.strictEqual(closeBtn.scrolled, true);
+  assert.deepStrictEqual(runFindScript('검색어', [header]), { ok: true, listed: true, blocked: false, text: '검색어 입력' });
+  assert.strictEqual(searchInput.getAttribute('data-agy-found'), '1');
+  assert.strictEqual(searchInput.scrolled, true);
   console.log('✓ find tags a control for the next observation and assigns no ref.');
 }
 

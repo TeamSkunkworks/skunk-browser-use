@@ -200,6 +200,8 @@ root.querySelector('#nested').attachShadow({ mode: 'open' }).innerHTML = '<p>중
 <div class="row"><a href="/item/0">상품 0</a> <span>가격 0원</span></div>
 <table><tr><td>배송 상태</td></tr></table>
 <h5>공지 제목</h5>
+<button id="close-btn" type="button" title="닫기"><svg width="12" height="12"></svg></button>
+<input id="search-input" placeholder="검색어 입력">
 </main></body></html>`,
   '/cart-total': `<html><body>
 <p id="preamble">${'상품 안내 문구입니다. '.repeat(40)}</p>
@@ -985,6 +987,18 @@ try {
       assert.equal(result.detail, 'found "상품 0" - listed in the next observation, tagged (found)');
       const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
       assert.deepEqual(after.interactiveElements.filter((el) => el.found).map((el) => el.text), ['상품 0']);
+
+      const closeHit = await ctl.find(TAB_ID, { query: '닫기' });
+      assert.equal(closeHit.ok, true);
+      assert.equal(closeHit.detail, 'found "닫기" - listed in the next observation, tagged (found)');
+      const afterClose = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.deepEqual(afterClose.interactiveElements.filter((el) => el.found).map((el) => el.ariaLabel), ['닫기']);
+
+      const searchHit = await ctl.find(TAB_ID, { query: '검색어' });
+      assert.equal(searchHit.ok, true);
+      assert.equal(searchHit.detail, 'found "검색어 입력" - listed in the next observation, tagged (found)');
+      const afterSearch = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.deepEqual(afterSearch.interactiveElements.filter((el) => el.found).map((el) => el.placeholder), ['검색어 입력']);
     }),
   );
 

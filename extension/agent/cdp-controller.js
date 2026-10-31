@@ -443,6 +443,7 @@ export function buildFindScript(query) {
   const needle = JSON.stringify(String(query || '').slice(0, 200));
   return `(() => {
     ${ignoreErrorSource()}
+    ${labelHelpersSource()}
     const needle = ${needle}.replace(/\\s+/g, ' ').trim().toLowerCase();
     if (!needle) return { ok: false, reason: 'empty' };
     const SKIPPED_TEXT_PARENTS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'CANVAS', 'VIDEO', 'AUDIO', 'IFRAME']);
@@ -476,13 +477,31 @@ export function buildFindScript(query) {
       hosts = ignoreError(() => Array.from(root.querySelectorAll('*')), []);
       for (const host of hosts) if (host.shadowRoot) walk(host.shadowRoot, acc, texts);
     }
-    function blobOf(el) {
-      return (((el.getAttribute && el.getAttribute('aria-label')) || '') + ' ' + (el.innerText || el.textContent || el.value || '')).replace(/\\s+/g, ' ').toLowerCase();
+    function clean(value) {
+      return String(value || '').replace(/\\s+/g, ' ').trim();
+    }
+    function attrOf(el, name) {
+      return (el && typeof el.getAttribute === 'function' && el.getAttribute(name)) || '';
     }
     function listable(el) {
       if (!ignoreError(() => el.matches(${JSON.stringify(INTERACTIVE_QUERY)}), false)) return false;
       const box = el.getBoundingClientRect();
       return box.width > 0 && box.height > 0;
+    }
+    function computedNameOf(el) {
+      if (!listable(el)) return '';
+      return ignoreError(() => accessibleName(el, attrOf(el, 'aria-label')), '');
+    }
+    function blobOf(el) {
+      return [
+        attrOf(el, 'aria-label'),
+        attrOf(el, 'placeholder'),
+        attrOf(el, 'title') || (el && el.title) || '',
+        attrOf(el, 'alt'),
+        computedNameOf(el),
+        el.innerText || el.textContent || '',
+        el.value || '',
+      ].join(' ').replace(/\\s+/g, ' ').toLowerCase();
     }
     const blockedBy = (${createInteractionScope.toString()})();
     ${refOfSource()}
@@ -531,8 +550,19 @@ export function buildFindScript(query) {
     const blocked = interactive && blockedBy(el) !== '';
     const listed = interactive && !blocked;
     if (listed) el.setAttribute('data-agy-found', '1');
-    const label = labels.get(el) || el.innerText || el.textContent || '';
-    return { ok: true, listed, blocked, text: String(label).trim().slice(0, 80) };
+    const candidates = [
+      labels.get(el),
+      el.innerText,
+      el.textContent,
+      computedNameOf(el),
+      attrOf(el, 'aria-label'),
+      attrOf(el, 'placeholder'),
+      attrOf(el, 'title') || (el && el.title),
+      attrOf(el, 'alt'),
+      el.value,
+    ].map(clean).filter(Boolean);
+    const label = candidates.find((item) => item.toLowerCase().includes(needle)) || candidates[0] || '';
+    return { ok: true, listed, blocked, text: label.slice(0, 80) };
   })()`;
 }
 
