@@ -12956,6 +12956,18 @@ function testNormalizeUrlUnit() {
   assert.strictEqual(normalizeUrl('//[2001:db8::1]:8080'), 'https://[2001:db8::1]:8080/');
   assert.strictEqual(normalizeUrl('http://example.com'), 'http://example.com/');
   assert.strictEqual(normalizeUrl('https://example.com'), 'https://example.com/');
+  assert.strictEqual(normalizeUrl('http://router/'), 'http://router/');
+  assert.strictEqual(normalizeUrl('http://router'), 'http://router/');
+  assert.strictEqual(normalizeUrl('http://nas:8080/'), 'http://nas:8080/');
+  assert.strictEqual(normalizeUrl('https://nas:5000/'), 'https://nas:5000/');
+  assert.strictEqual(normalizeUrl('http://corp-git:8080/'), 'http://corp-git:8080/');
+  assert.strictEqual(normalizeUrl('router'), null);
+  assert.strictEqual(normalizeUrl('router:8080'), null);
+  assert.strictEqual(normalizeUrl('http://'), null);
+  assert.strictEqual(normalizeUrl('http:///'), null);
+  assert.strictEqual(normalizeUrl('http://.../'), null);
+  assert.strictEqual(normalizeUrl('http://-router/'), null);
+  assert.strictEqual(normalizeUrl('http://router-/'), null);
   assert.strictEqual(normalizeUrl('about:blank'), 'about:blank');
   assert.strictEqual(normalizeUrl('chrome://settings'), 'chrome://settings');
   assert.strictEqual(normalizeUrl('file:///path/to/file'), 'file:///path/to/file');
@@ -13045,6 +13057,14 @@ async function testAgentLoopNavigateNormalize() {
     }
     assert.strictEqual(updatedCalls.at(-1).url, 'file:///C:/local%20page.html');
     assert.strictEqual(createdCalls.at(-1).url, 'file:///C:/local%20page.html');
+
+    const resRouter = await loop.executeAction({ action: 'navigate', url: 'http://router/' }, null);
+    assert.strictEqual(resRouter.ok, true);
+    assert.strictEqual(updatedCalls.at(-1).url, 'http://router/');
+
+    const resNas = await loop.executeAction({ action: 'navigate', url: 'http://nas:8080/' }, null);
+    assert.strictEqual(resNas.ok, true);
+    assert.strictEqual(updatedCalls.at(-1).url, 'http://nas:8080/');
   } finally {
     globalThis.chrome = previousChrome;
   }
