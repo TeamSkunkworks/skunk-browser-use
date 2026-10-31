@@ -106,10 +106,16 @@ export function nextRepeatState(state, signature) {
   };
 }
 
-function publicTabUrl(url) {
+export function publicTabUrl(url) {
   try {
     const parsed = new URL(url);
-    return `${parsed.host ? `${parsed.protocol}//${parsed.host}` : parsed.origin}${parsed.pathname}`;
+    if (parsed.host) {
+      return `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
+    }
+    const prefix = parsed.protocol === 'file:' || parsed.href.startsWith(`${parsed.protocol}//`)
+      ? `${parsed.protocol}//`
+      : parsed.protocol;
+    return `${prefix}${parsed.pathname}`;
   } catch (_) {
     return '';
   }

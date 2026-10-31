@@ -20,7 +20,7 @@ import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../e
 import { maskSensitiveText, sensitiveFieldFlags, getSnapshotScript, composePageText, formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
 import { clampInt, sliceRead, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl } from '../extension/agent/page-tools.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
-import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from '../extension/agent/agent-loop.js';
+import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature, pageControlFailureReason, publicTabUrl, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from '../extension/agent/agent-loop.js';
 import { getPageFingerprintScript, pageChangeKey, controlKey, hashText } from '../extension/agent/page-fingerprint.js';
 import { createStepMetric, applyBridgeMetrics, summarizeRunMetrics, formatTokenCount, formatSeconds, describeTokenSuffix, formatDuration, metricsTableRows, METRICS_COLUMNS } from '../extension/agent/run-metrics.js';
 import { buildMetricsTable } from '../extension/metrics-table.js';
@@ -11021,6 +11021,14 @@ async function testLoopFailureCapAndScheduledCaps() {
   assert.strictEqual(pageControlFailureReason('https://example.com', new Error('CDP 응답 시간 초과: Runtime.evaluate')), PAGE_UNREADABLE);
   assert.strictEqual(pageControlFailureReason('about:blank', new Error('boom')), PAGE_UNREADABLE);
   assert.match(pageControlFailureReason('https://example.com', new Error('No tab with id 3')), /No tab/);
+
+  assert.strictEqual(publicTabUrl('about:blank'), 'about:blank');
+  assert.strictEqual(publicTabUrl('about:blank?foo=1#bar'), 'about:blank');
+  assert.strictEqual(publicTabUrl('file:///C:/Users/Admin/test.html?foo=1#bar'), 'file:///C:/Users/Admin/test.html');
+  assert.strictEqual(publicTabUrl('data:text/html,x#frag'), 'data:text/html,x');
+  assert.strictEqual(publicTabUrl('chrome://settings/passwords?search=x#top'), 'chrome://settings/passwords');
+  assert.strictEqual(publicTabUrl('https://example.com/path?query=1#hash'), 'https://example.com/path');
+  assert.strictEqual(publicTabUrl(''), '');
 
   const fenced = buildObservation({
     url: 'chrome://settings',
