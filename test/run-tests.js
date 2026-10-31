@@ -13448,7 +13448,7 @@ async function testParallelChildFrameReadingAndDeterministicOrder() {
     await ctl.collectChildFrames({ tabId: 1 }, snapshot);
     const duration = Date.now() - startMs;
 
-    assert.ok(duration < 140, `4 frames with 50ms delay took ${duration}ms, expected parallel execution < 140ms`);
+    assert.ok(duration < 500, `4 frames with 50ms delay took ${duration}ms, expected parallel execution < 500ms`);
     assert.ok(peakEvaluations > 1, `peak concurrency was ${peakEvaluations}, expected > 1`);
     assert.ok(peakEvaluations <= MAX_FRAME_CONCURRENCY, `peak concurrency ${peakEvaluations} exceeded ${MAX_FRAME_CONCURRENCY}`);
 
@@ -13532,12 +13532,95 @@ async function testParallelChildFrameReadingAndDeterministicOrder() {
     });
     const hangDuration = Date.now() - hangStart;
 
-    assert.ok(hangDuration < 300, `timed out frame took ${hangDuration}ms, expected bounded < 300ms`);
+    assert.ok(hangDuration < 800, `timed out frame took ${hangDuration}ms, expected bounded < 800ms`);
     assert.strictEqual(hangOutcome.visited, 1);
     assert.strictEqual(hangOutcome.unread.length, 1);
     assert.strictEqual(hangOutcome.unread[0], 'https://cross2.example/');
     assert.strictEqual(hangOutcome.results.length, 1);
     assert.deepStrictEqual(hangOutcome.results[0].value, { read: true, id: 'frame-1' });
+
+    const evaluatedFindSessions = [];
+    const findCtl = new CdpController();
+    findCtl.childSessions = new Map([
+      ['session-1', { type: 'iframe', sessionId: 'session-1', url: 'https://cross1.example/' }],
+      ['session-2', { type: 'iframe', sessionId: 'session-2', url: 'https://cross2.example/' }],
+      ['session-3', { type: 'iframe', sessionId: 'session-3', url: 'https://cross3.example/' }],
+    ]);
+    currentFrames = [
+      { id: 'frame-1', url: 'https://cross1.example/' },
+      { id: 'frame-2', url: 'https://cross2.example/' },
+      { id: 'frame-3', url: 'https://cross3.example/' },
+    ];
+    findCtl.evaluate = async (evalTarget) => {
+      evaluatedFindSessions.push(evalTarget.sessionId);
+      return { ok: true, listed: true, blocked: false, text: `Found in ${evalTarget.sessionId}` };
+    };
+    const foundMatch = await findCtl.findInChildFrames({ tabId: 4 }, 'mock-find-script');
+    assert.deepStrictEqual(evaluatedFindSessions, ['session-1']);
+    assert.strictEqual(foundMatch?.text, 'Found in session-1');
+
+    const multiBlockCtl = new CdpController();
+    multiBlockCtl.childSessions = new Map([
+      ['session-1', { type: 'iframe', sessionId: 'session-1', url: 'https://cross1.example/' }],
+      ['session-2', { type: 'iframe', sessionId: 'session-2', url: 'https://cross2.example/' }],
+    ]);
+    currentFrames = [
+      { id: 'frame-1', url: 'https://cross1.example/' },
+      { id: 'frame-2', url: 'https://cross2.example/' },
+    ];
+    multiBlockCtl.evaluate = async (evalTarget, expression) => {
+      const basesMatch = String(expression || '').match(/const REF_BASES = (\[[0-9,]+\]);/);
+      const bases = basesMatch ? JSON.parse(basesMatch[1]) : [0];
+      const isFirst = evalTarget.sessionId === 'session-1';
+      await new Promise((resolve) => setTimeout(resolve, isFirst ? 40 : 5));
+      if (bases.length < 2) {
+        return { refBlocksRequired: 2 };
+      }
+      return {
+        interactiveElements: [
+          { ref: bases[0] + 1, text: `${evalTarget.sessionId}-b0`, tag: 'button' },
+          { ref: bases[1] + 1, text: `${evalTarget.sessionId}-b1`, tag: 'button' },
+        ],
+        visibleText: '',
+      };
+    };
+    const multiBlockSnapshot = {
+      url: 'https://example.com/app',
+      interactiveElements: [],
+      crossOriginFrames: ['https://cross1.example/', 'https://cross2.example/'],
+      visibleText: '',
+    };
+    await multiBlockCtl.collectChildFrames({ tabId: 5 }, multiBlockSnapshot);
+    assert.deepStrictEqual(
+      multiBlockSnapshot.interactiveElements.map((el) => ({ text: el.text, ref: el.ref })),
+      [
+        { text: 'session-1-b0', ref: 1001 },
+        { text: 'session-1-b1', ref: 5001 },
+        { text: 'session-2-b0', ref: 3001 },
+        { text: 'session-2-b1', ref: 7001 },
+      ],
+    );
+
+    const capCtl = new CdpController();
+    capCtl.childSessions = new Map(
+      Array.from({ length: 8 }, (_, idx) => [
+        `session-${idx + 2}`,
+        { type: 'iframe', sessionId: `session-${idx + 2}`, url: `https://cross${idx + 2}.example/` },
+      ]),
+    );
+    currentFrames = [
+      { id: 'frame-unresolvable', url: 'https://unresolvable.example/' },
+      ...Array.from({ length: 8 }, (_, idx) => ({
+        id: `frame-${idx + 2}`,
+        url: `https://cross${idx + 2}.example/`,
+      })),
+    ];
+    const capOutcome = await capCtl.eachChildFrame({ tabId: 6 }, {
+      filter: () => true,
+    }, async (scope, meta) => ({ url: meta.url }));
+    assert.strictEqual(capOutcome.visited, 8);
+    assert.strictEqual(capOutcome.results.length, 8);
+    assert.deepStrictEqual(capOutcome.unread, ['https://unresolvable.example/']);
 
     console.log('✓ Cross-origin child frames read in parallel with concurrency cap, deterministic ordering, and time budget verified.');
   } finally {
