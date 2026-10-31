@@ -333,18 +333,23 @@ function accessibleName(el, ariaLabel) {
   return hostName.replace(/\s+/g, ' ').trim().slice(0, 80);
 }
 
-export function sensitiveFieldFlags({ type = '', autocomplete = '', name = '', id = '', placeholder = '', label = '' } = {}) {
+export function sensitiveFieldFlags({ type = '', autocomplete = '', name = '', id = '', placeholder = '', label = '', inputmode = '', inputMode = '' } = {}) {
   const kind = String(type || '').toLowerCase();
   if (kind === 'checkbox' || kind === 'radio') return { isPassword: false, isPayment: false, isIdentity: false };
   const ac = String(autocomplete || '').toLowerCase();
+  const im = String(inputmode || inputMode || '').toLowerCase();
   const hints = [name, id, placeholder, label].map((part) => String(part || '')).join(' ').toLowerCase();
+  const isNumeric = im === 'numeric' || im === 'decimal';
   const isPassword = kind === 'password'
     || ac.includes('password')
     || ac.includes('one-time-code')
-    || /password|passwd|passcode|비밀번호|one[\s_-]*time[\s_-]*code|인증\s*번호|(?<![a-z])(?:pwd|otp)(?![a-z])|(?<![a-z])pin(?![a-z])(?![\s_-]*code)/.test(hints);
-  const isPayment = ac.includes('cc-') || ac.includes('card')
-    || /card|카드|cvc|cvv|security[\s_-]*code|보안\s*코드|expir|유효기간|계좌|account[\s_-]*(?:number|no(?![a-z]))/.test(hints);
-  const isIdentity = /주민|(?<![a-z])(?:rrn|ssn)(?![a-z])/.test(hints);
+    || /password|passwd|passcode|비밀번호|one[\s_-]*time[\s_-]*code|인증\s*(?:번호|코드|문자)|보안\s*문자|(?<![a-z])(?:pwd|otp)(?![a-z])|(?<![a-z])(?:auth|verify|verification)[\s_-]*code(?![a-z])|(?<![a-z])pin(?![a-z])(?![\s_-]*code)/.test(hints)
+    || (isNumeric && /(?<![a-z])code(?![a-z])/.test(hints) && !/pin|postal|zip|area/.test(hints));
+  const isPayment = ac.includes('cc-')
+    || /(?<![a-z])(?:credit[\s_-]*card|card[\s_-]*number)(?![a-z])/.test(ac)
+    || /(?:신용|체크|법인)\s*카드|카드\s*번호|(?<![a-z])(?:credit|debit)[\s_-]*card(?![a-z])|(?<![a-z])card[\s_-]*(?:number|no(?![a-z])|num(?![a-z])|exp|cvc|cvv|code)|(?<![a-z])(?:cvc|cvv)(?![a-z])|(?<![a-z])security[\s_-]*code|보안\s*코드|만료\s*일|유효\s*기간|(?<![a-z])(?:expiry|expiration|expire[\s_-]*date)(?![a-z])|(?<![a-z])exp[\s_-]*(?:date|month|year|dt|m|y)(?![a-z])|계좌|(?<![a-z])account[\s_-]*(?:number|no(?![a-z])|num(?![a-z]))/.test(hints)
+    || (isNumeric && /(?<![a-z])card(?![a-z])/.test(hints) && !/photo|post|news/.test(hints));
+  const isIdentity = /주민|외국인\s*등록|운전\s*면허|여권\s*(?:번호)?|(?<![a-z])(?:rrn|ssn)(?![a-z])|(?<![a-z])passport[\s_-]*(?:number|no(?![a-z])|num(?![a-z]))?|(?<![a-z])driver[\s_-]*license/.test(hints);
   return { isPassword, isPayment, isIdentity };
 }
 
@@ -355,21 +360,24 @@ export function isDesignModeEditor(el) {
 
 export function isValueControl(el) {
   const tag = String(el.tagName || '').toLowerCase();
+  const getAttr = (name) => (typeof el?.getAttribute === 'function' ? el.getAttribute(name) : el?.[name]);
   if (tag === 'textarea' || tag === 'select') return true;
-  if (tag === 'input') return !['button', 'submit', 'reset', 'image'].includes(String(el.getAttribute('type') || '').toLowerCase());
-  const editable = el.getAttribute('contenteditable');
+  if (tag === 'input') return !['button', 'submit', 'reset', 'image'].includes(String(getAttr('type') || '').toLowerCase());
+  const editable = getAttr('contenteditable');
   if (editable === '' || editable === 'true' || editable === 'plaintext-only' || isDesignModeEditor(el)) return true;
-  return ['textbox', 'searchbox'].includes(String(el.getAttribute('role') || '').toLowerCase());
+  return ['textbox', 'searchbox'].includes(String(getAttr('role') || '').toLowerCase());
 }
 
 export function sensitiveValueFlags(el, label) {
   if (!isValueControl(el)) return { isPassword: false, isPayment: false, isIdentity: false };
+  const inputmode = (typeof el.getAttribute === 'function' ? el.getAttribute('inputmode') : '') || el.inputMode || el.inputmode || '';
   return sensitiveFieldFlags({
-    type: el.getAttribute('type') || '',
-    autocomplete: el.getAttribute('autocomplete') || '',
-    name: el.getAttribute('name') || '',
+    type: (typeof el.getAttribute === 'function' ? el.getAttribute('type') : el.type) || '',
+    autocomplete: (typeof el.getAttribute === 'function' ? el.getAttribute('autocomplete') : el.autocomplete) || '',
+    name: (typeof el.getAttribute === 'function' ? el.getAttribute('name') : el.name) || '',
     id: el.id || '',
-    placeholder: el.getAttribute('placeholder') || '',
+    placeholder: (typeof el.getAttribute === 'function' ? el.getAttribute('placeholder') : el.placeholder) || '',
+    inputmode,
     label,
   });
 }
