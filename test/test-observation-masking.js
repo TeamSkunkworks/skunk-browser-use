@@ -475,9 +475,11 @@ async function testFigureAltTextBeatsCaptionOnRealChrome(client) {
 
 async function testFindChromeFallsBackToPlaywright() {
   console.log('\n[TEST] findChrome falls back to Playwright Chromium when system paths are absent...');
-  const { chromium } = await import('playwright');
-  const expectedPath = chromium.executablePath();
-  const resolved = await findChrome(['/nonexistent/chrome']);
+  const expectedPath = process.execPath;
+  const resolved = await findChrome(
+    ['/nonexistent/chrome'],
+    async () => ({ chromium: { executablePath: () => expectedPath } }),
+  );
   assert.strictEqual(resolved, expectedPath);
   await assert.rejects(
     () => findChrome(['/nonexistent/chrome'], async () => ({ chromium: { executablePath: () => '/nonexistent/playwright-chrome' } })),
