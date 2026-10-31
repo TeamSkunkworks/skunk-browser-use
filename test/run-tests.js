@@ -4240,6 +4240,107 @@ async function testPageReading() {
   const mainStart = clipped.indexOf('M');
   assert.ok(mainStart > 900 && mainStart <= 1001, `the live section fills but does not exceed its 1000 character budget (main starts at ${mainStart})`);
   assert.ok(clipped.includes('M'.repeat(2500)), 'main text still gets the bulk of the budget');
+
+  const modalTermLine = '이용약관 조항입니다. 반드시 끝까지 읽고 동의 여부를 선택해 주세요.';
+  const modalTerms = Array.from({ length: 80 }, (_, index) => `${index + 1}. ${modalTermLine}`).join('\n');
+  const backgroundNoise = Array.from({ length: 120 }, (_, index) => `배경 본문 줄 ${index + 1}`).join('\n');
+  const nativeModalEl = {
+    nodeType: 1,
+    tagName: 'DIALOG',
+    innerText: `약관 변경 안내\n${modalTerms}\n동의합니다`,
+    checkVisibility: () => true,
+    getBoundingClientRect: () => ({ width: 500, height: 400 }),
+    matches: (sel) => String(sel).includes('dialog'),
+    getAttribute: () => null,
+  };
+  const backgroundAlert = {
+    nodeType: 1,
+    tagName: 'DIV',
+    innerText: '배경 알림 문구',
+    checkVisibility: () => true,
+    getBoundingClientRect: () => ({ width: 200, height: 30 }),
+    matches: () => false,
+    getAttribute: (name) => (name === 'role' ? 'alert' : null),
+  };
+  const modalInsideAlert = {
+    nodeType: 1,
+    tagName: 'DIV',
+    parentElement: nativeModalEl,
+    innerText: '모달 내부 필수 안내',
+    checkVisibility: () => true,
+    getBoundingClientRect: () => ({ width: 200, height: 30 }),
+    matches: () => false,
+    getAttribute: (name) => (name === 'role' ? 'alert' : null),
+  };
+  const modalDoc = {
+    querySelectorAll: () => [backgroundAlert, modalInsideAlert, nativeModalEl],
+    querySelector: () => textBlock(backgroundNoise),
+    body: { innerText: `${backgroundNoise}\n푸터 안내` },
+  };
+  const modalComposed = composePageText(modalDoc, { limit: 4000, liveLimit: 1000 });
+  assert.ok(modalComposed.startsWith('모달 내부 필수 안내\n약관 변경 안내\n1. '), 'modal internal alert and modal content come first');
+  assert.ok(modalComposed.includes(`60. ${modalTermLine}`), 'modal body text beyond 1000 chars is preserved up to PAGE_TEXT_LIMIT');
+  assert.ok(!modalComposed.includes('배경 알림 문구'), 'background live region outside active modal is excluded');
+  assert.ok(!modalComposed.includes('배경 본문 줄'), 'background main and body text are excluded while modal is open');
+  assert.ok(!modalComposed.includes('푸터 안내'), 'background footer text is excluded while modal is open');
+  const ariaOverlay = {
+    ...backgroundAlert,
+    innerText: 'OVERLAY TEXT',
+    matches: (selector) => selector === '[aria-modal="true"]',
+    getAttribute: (name) => name === 'role' ? 'dialog' : null,
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 }),
+  };
+  const overlayDoc = {
+    querySelectorAll: () => [ariaOverlay],
+    querySelector: () => textBlock('BG main text'),
+    body: { innerText: 'BG main text' },
+    defaultView: {
+      innerWidth: 800,
+      innerHeight: 600,
+      getComputedStyle: () => ({ pointerEvents: 'none' }),
+    },
+  };
+  assert.match(composePageText(overlayDoc), /BG main text/, 'click-through aria overlays preserve background text without elementFromPoint');
+  overlayDoc.defaultView.getComputedStyle = () => ({ pointerEvents: 'auto' });
+  assert.strictEqual(composePageText(overlayDoc), 'OVERLAY TEXT', 'blocking full-screen aria overlays exclude background text');
+  const scrollbarAriaOverlay = {
+    ...ariaOverlay,
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 785, bottom: 600, width: 785, height: 600 }),
+  };
+  const scrollbarOverlayDoc = {
+    querySelectorAll: () => [scrollbarAriaOverlay],
+    querySelector: () => textBlock('BG main text'),
+    body: { innerText: 'BG main text' },
+    documentElement: { clientWidth: 785, clientHeight: 600 },
+    defaultView: {
+      innerWidth: 800,
+      innerHeight: 600,
+      visualViewport: { width: 785, height: 600 },
+      getComputedStyle: () => ({ pointerEvents: 'auto' }),
+    },
+  };
+  assert.strictEqual(composePageText(scrollbarOverlayDoc), 'OVERLAY TEXT', 'full-screen aria overlays with visible scrollbars match layout/visualViewport and exclude background text');
+  const childBackdrop = {
+    nodeType: 1,
+    tagName: 'DIV',
+    checkVisibility: () => true,
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 }),
+  };
+  const wrapperOverlay = {
+    ...ariaOverlay,
+    childNodes: [childBackdrop, { nodeType: 3, textContent: 'MODAL BODY' }],
+  };
+  const wrapperOverlayDoc = {
+    querySelectorAll: () => [wrapperOverlay],
+    querySelector: () => textBlock('BG main text'),
+    body: { innerText: 'BG main text' },
+    defaultView: {
+      innerWidth: 800,
+      innerHeight: 600,
+      getComputedStyle: (el) => ({ pointerEvents: el === wrapperOverlay ? 'none' : 'auto', visibility: 'visible', display: 'block' }),
+    },
+  };
+  assert.strictEqual(composePageText(wrapperOverlayDoc), 'MODAL BODY', 'pointer-events:none aria-modal root with pointer-events:auto full-screen child backdrop excludes background text');
   function controlDoc(el) {
     return {
       querySelector(sel) { return String(sel).includes('data-agy-ref') ? el : null; },
