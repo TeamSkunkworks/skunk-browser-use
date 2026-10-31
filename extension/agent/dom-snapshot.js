@@ -145,7 +145,7 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
   function selectActiveModals(modals) {
     const nativeModals = modals.filter(isNativeModal);
     if (nativeModals.length) return nativeModals;
-    return modals.filter(isFullBackdropModal);
+    return modals.some(isFullBackdropModal) ? modals : [];
   }
 
   function locate() {
@@ -175,8 +175,7 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
     let main = null;
     function visit(node, inertAncestor = false) {
       if (node.nodeType !== 1 || isHidden(node)) return;
-      const nativeModal = isNativeModal(node);
-      const inert = !nativeModal && (inertAncestor || isInert(node));
+      const inert = (inertAncestor || isInert(node)) && !isNativeModal(node);
       if (!inert) {
         if (isModalDialog(node)) modals.push(node);
         if (node.matches(liveQuery)) regions.push(node);
@@ -198,8 +197,7 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
         return;
       }
       if (node.nodeType !== 1 || /^(SELECT|DATALIST|OPTION|SCRIPT|STYLE|NOSCRIPT)$/.test(node.tagName)) return;
-      const nativeModal = isNativeModal(node);
-      const inert = !nativeModal && (inertAncestor || isInert(node));
+      const inert = (inertAncestor || isInert(node)) && !isNativeModal(node);
       const style = styleOf(node);
       if (style.display === 'none' || style.contentVisibility === 'hidden') return;
       if (!inert && (style.display === 'table-row' || node.getAttribute?.('role') === 'row')) {

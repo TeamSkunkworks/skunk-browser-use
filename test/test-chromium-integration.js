@@ -928,6 +928,27 @@ try {
       assert.ok(snapshot.interactiveElements.some((el) => el.text === 'BG main action'));
     }));
 
+  for (const role of ['dialog', 'alertdialog']) {
+    await run(`전체 화면 ARIA 모달 위의 형제 ${role} 본문을 보존한다`, () =>
+      withController('/quiet', async ({ page, ctl }) => {
+        await page.setContent(`<main>BG main text</main>
+          <div role="dialog" aria-modal="true" style="position:fixed;inset:0;background:white"><p>설정 화면</p></div>
+          <div role="${role}" aria-modal="true" style="position:fixed;top:100px;left:100px;background:white"><p>삭제하시겠습니까?</p><button>삭제</button></div>`);
+        for (const shadow of [false, true]) {
+          if (shadow) await page.evaluate(() => {
+            const host = document.createElement('div');
+            document.body.append(host);
+            host.attachShadow({ mode: 'open' }).innerHTML = '<span>BG shadow text</span>';
+          });
+          const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+          assert.match(snapshot.visibleText, /설정 화면/);
+          assert.match(snapshot.visibleText, /삭제하시겠습니까\?/);
+          assert.match(snapshot.visibleText, /삭제/);
+          assert.doesNotMatch(snapshot.visibleText, /BG main text|BG shadow text/);
+        }
+      }));
+  }
+
   await run('ARIA 모달 안의 네이티브 모달은 불활성 바깥 본문을 제외한다', () =>
     withController('/quiet', async ({ page, ctl }) => {
       await page.setContent('<main>BG main text</main><div role="dialog" aria-modal="true" style="position:fixed;inset:0"><p>OUTER BODY</p><dialog id="inner"><p>INNER BODY</p><button>Inner action</button></dialog></div>');
