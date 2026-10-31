@@ -2824,11 +2824,24 @@ try {
       const uploaded = await ctl.upload(TAB_ID, { ref: fileItem.ref, path: path.resolve('test/test-comment-policy.js') });
       assert.equal(uploaded.ok, true, JSON.stringify(uploaded));
       assert.equal(await page.evaluate(() => document.getElementById('real-file').files.length), 1);
+      const typed = await ctl.type(TAB_ID, { ref: inputItem.ref, text: 'safe-typed' });
+      assert.equal(typed.ok, true, JSON.stringify(typed));
+      assert.equal(await page.evaluate(() => document.getElementById('real-input').value), 'safe-typed');
+      assert.equal(await page.evaluate(() => document.getElementById('decoy').value || ''), '');
+
+      const hovered = await ctl.hover(TAB_ID, { ref: cancelItem.ref });
+      assert.equal(hovered.ok, true, JSON.stringify(hovered));
+      assert.equal(hovered.x, 60);
+      assert.equal(hovered.y, 35);
 
       const failedFormInput = await ctl.formInput(TAB_ID, { ref: inputItem.ref, frameId: 'non-existent-frame', text: 'fail' });
       assert.deepStrictEqual(failedFormInput, { ok: false, reason: 'isolated_world_failed' });
       const failedUpload = await ctl.upload(TAB_ID, { ref: fileItem.ref, frameId: 'non-existent-frame', path: path.resolve('test/test-comment-policy.js') });
       assert.deepStrictEqual(failedUpload, { ok: false, reason: 'isolated_world_failed' });
+      const failedType = await ctl.type(TAB_ID, { ref: inputItem.ref, frameId: 'non-existent-frame', text: 'fail' });
+      assert.deepStrictEqual(failedType, { ok: false, reason: 'isolated_world_failed' });
+      const failedHover = await ctl.hover(TAB_ID, { ref: cancelItem.ref, frameId: 'non-existent-frame' });
+      assert.deepStrictEqual(failedHover, { ok: false, reason: 'isolated_world_failed' });
     }),
   );
 } finally {

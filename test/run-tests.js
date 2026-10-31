@@ -2129,15 +2129,24 @@ async function testDebuggerSession() {
   const dummyUploadPath = path.resolve('test/run-tests.js');
   const failedUpload = await cdpMouse.upload(8, { ref: 2, path: dummyUploadPath });
   assert.deepStrictEqual(failedUpload, { ok: false, reason: 'isolated_world_failed' });
+  const failedType = await cdpMouse.type(8, { ref: 2, text: 'hello' });
+  assert.deepStrictEqual(failedType, { ok: false, reason: 'isolated_world_failed' });
+  const failedHover = await cdpMouse.hover(8, { ref: 2 });
+  assert.deepStrictEqual(failedHover, { ok: false, reason: 'isolated_world_failed' });
   const failedFrameClick = await cdpMouse.click(8, { ref: 2, frameId: 'frame-1' });
   assert.deepStrictEqual(failedFrameClick, { ok: false, reason: 'isolated_world_failed' });
   const failedFrameFormInput = await cdpMouse.formInput(8, { ref: 2, frameId: 'frame-1', text: 'hello' });
   assert.deepStrictEqual(failedFrameFormInput, { ok: false, reason: 'isolated_world_failed' });
   const failedFrameUpload = await cdpMouse.upload(8, { ref: 2, frameId: 'frame-1', path: dummyUploadPath });
   assert.deepStrictEqual(failedFrameUpload, { ok: false, reason: 'isolated_world_failed' });
+  const failedFrameType = await cdpMouse.type(8, { ref: 2, frameId: 'frame-1', text: 'hello' });
+  assert.deepStrictEqual(failedFrameType, { ok: false, reason: 'isolated_world_failed' });
+  const failedFrameHover = await cdpMouse.hover(8, { ref: 2, frameId: 'frame-1' });
+  assert.deepStrictEqual(failedFrameHover, { ok: false, reason: 'isolated_world_failed' });
   assert.strictEqual(failClosedCalls.some((call) => call[1] === 'Runtime.evaluate'), false);
   assert.strictEqual(failClosedCalls.some((call) => call[1] === 'Input.dispatchMouseEvent'), false);
   assert.strictEqual(failClosedCalls.some((call) => call[1] === 'DOM.getDocument'), false);
+  assert.strictEqual(failClosedCalls.some((call) => call[1] === 'Input.insertText'), false);
   const atCalls = [];
   globalThis.chrome.debugger.sendCommand = (target, method, params, cb) => {
     atCalls.push(['cmd', method, params]);
@@ -2165,6 +2174,10 @@ async function testDebuggerSession() {
   };
   const destroyedClick = await cdpDestroyed.click(9, { ref: 2 });
   assert.deepStrictEqual(destroyedClick, { ok: false, reason: 'context_destroyed' });
+  const destroyedHover = await cdpDestroyed.hover(9, { ref: 2 });
+  assert.deepStrictEqual(destroyedHover, { ok: false, reason: 'context_destroyed' });
+  const destroyedType = await cdpDestroyed.type(9, { ref: 2, text: 'hi' });
+  assert.deepStrictEqual(destroyedType, { ok: false, reason: 'context_destroyed' });
   await cdpDestroyed.endSession();
 
   const cdpClear = new CdpController();
@@ -4762,6 +4775,38 @@ async function testObservationGaps() {
   assert.deepStrictEqual(recoveredEval, { recovered: 9 });
   assert.strictEqual(scopedState.contextId, 9);
   assert.strictEqual(evalAttempts, 2);
+  evalAttempts = 0;
+  cdp.evaluate = async (target, expression, options) => {
+    evalAttempts += 1;
+    if (evalAttempts === 1) throw new Error('Cannot find context with specified id');
+    return { ok: true, text: 'recovered-text', source: 'body' };
+  };
+  const recoveredRead = await cdp.readText(12);
+  assert.strictEqual(recoveredRead.ok, true);
+  evalAttempts = 0;
+  cdp.evaluate = async (target, expression, options) => {
+    evalAttempts += 1;
+    if (evalAttempts === 1) throw new Error('Cannot find context with specified id');
+    return { ok: true, source: 'body', controls: [], links: [] };
+  };
+  const recoveredSearch = await cdp.findSearch(12);
+  assert.strictEqual(recoveredSearch.ok, true);
+  evalAttempts = 0;
+  cdp.evaluate = async (target, expression, options) => {
+    evalAttempts += 1;
+    if (evalAttempts === 1) throw new Error('Cannot find context with specified id');
+    return { ok: true, text: 'query', listed: true };
+  };
+  const recoveredFind = await cdp.find(12, { query: 'query' });
+  assert.strictEqual(recoveredFind.ok, true);
+  evalAttempts = 0;
+  cdp.evaluate = async (target, expression, options) => {
+    evalAttempts += 1;
+    if (evalAttempts === 1) throw new Error('Cannot find context with specified id');
+    return { ok: true };
+  };
+  const recoveredScroll = await cdp.scroll(12, { direction: 'down' });
+  assert.strictEqual(recoveredScroll.ok, true);
 
   evalAttempts = 0;
   cdp.evaluate = async () => {
@@ -5727,6 +5772,14 @@ async function testEmptyTypeClearsValue() {
       detach: async () => {},
       sendCommand(target, method, params, cb) {
         calls.push({ method, params });
+        if (method === 'Page.getFrameTree') {
+          cb({ frameTree: { frame: { id: 'root' } } });
+          return;
+        }
+        if (method === 'Page.createIsolatedWorld') {
+          cb({ executionContextId: 1 });
+          return;
+        }
         if (method !== 'Runtime.evaluate') {
           cb({});
           return;
