@@ -161,7 +161,7 @@ function isLoopback(host) {
   return h === 'localhost' || h === '127.0.0.1' || h === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
 }
 
-function hasValidHost(hostname) {
+function hasValidHost(hostname, { allowSingleLabel = false } = {}) {
   if (!hostname) return false;
   if (isLoopback(hostname)) return true;
   if (/^(\d{1,3}\.){3}\d{1,3}$/.test(hostname)) {
@@ -171,7 +171,10 @@ function hasValidHost(hostname) {
   if (hostname.startsWith('[') && hostname.endsWith(']')) {
     return true;
   }
-  return hostname.includes('.') && !hostname.startsWith('.') && !hostname.endsWith('.') && !hostname.includes('..');
+  if (hostname.includes('.')) {
+    return !hostname.startsWith('.') && !hostname.endsWith('.') && !hostname.includes('..');
+  }
+  return Boolean(allowSingleLabel && /^[a-zA-Z0-9](?:[a-zA-Z0-9_-]*[a-zA-Z0-9])?$/.test(hostname));
 }
 
 export function normalizeUrl(rawUrl) {
@@ -180,6 +183,7 @@ export function normalizeUrl(rawUrl) {
   if (!trimmed) return null;
 
   let target = trimmed;
+  let hasExplicitHttp = false;
   if (target.startsWith('//')) {
     if (target.startsWith('///')) return null;
     const rawHost = target.slice(2);
@@ -191,7 +195,11 @@ export function normalizeUrl(rawUrl) {
   } else {
     const schemeMatch = target.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):(.*)$/);
     if (schemeMatch && !/^\d+(?:[\/?#]|$)/.test(schemeMatch[2])) {
-      if (!ALLOWED_SCHEMES.has(schemeMatch[1].toLowerCase() + ':')) return null;
+      const scheme = schemeMatch[1].toLowerCase() + ':';
+      if (!ALLOWED_SCHEMES.has(scheme)) return null;
+      if (scheme === 'http:' || scheme === 'https:') {
+        hasExplicitHttp = true;
+      }
     } else {
       if (/^[\\\/#?]/.test(target)) return null;
 
@@ -206,7 +214,7 @@ export function normalizeUrl(rawUrl) {
 
   try {
     const parsed = new URL(target);
-    if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && !hasValidHost(parsed.hostname)) {
+    if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && !hasValidHost(parsed.hostname, { allowSingleLabel: hasExplicitHttp })) {
       return null;
     }
     return parsed.href;
