@@ -487,15 +487,11 @@ function installChromeDebuggerShim(session) {
   return rejected;
 }
 
-async function waitUntil(predicate, messageOrOptions) {
-  const options = typeof messageOrOptions === 'object' && messageOrOptions !== null ? messageOrOptions : {};
-  const message = typeof messageOrOptions === 'string' ? messageOrOptions : options.message;
-  const timeoutMs = options.timeoutMs ?? COMMAND_TIMEOUT_MS;
-  const intervalMs = options.intervalMs ?? 50;
-  const deadline = Date.now() + timeoutMs;
+async function waitUntil(predicate, message) {
+  const deadline = Date.now() + COMMAND_TIMEOUT_MS;
   while (!(await predicate())) {
-    if (Date.now() > deadline) throw new Error(message || 'waitUntil timed out');
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    if (Date.now() > deadline) throw new Error(message);
+    await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }
 
@@ -684,7 +680,7 @@ async function assertPdfViewerObservation(pdfUrl) {
         await ctl.waitForSettle(tab.id).catch(() => {});
         let snapshot = await ctl.takeSnapshot(tab.id);
         const deadline = Date.now() + 2000;
-        while (!snapshot.overflowNote && Date.now() < deadline) {
+        while (!snapshot.overflowNote?.includes("Chrome's viewer") && Date.now() < deadline) {
           await new Promise((resolve) => setTimeout(resolve, 50));
           snapshot = await ctl.takeSnapshot(tab.id);
         }
@@ -2659,15 +2655,15 @@ try {
       assert.ok(before.every(([, shadow]) => shadow), '테스트 전제: 인라인 box-shadow가 있어야 한다');
 
       await ctl.click(TAB_ID, { ref: refs.b });
-      await waitUntil(async () => JSON.stringify(await readInlineStyles(page)) === JSON.stringify(before));
+      await waitUntil(async () => JSON.stringify(await readInlineStyles(page)) === JSON.stringify(before), '클릭 뒤 인라인 스타일이 바뀌었다');
       assert.deepStrictEqual(await readInlineStyles(page), before, '클릭 뒤 인라인 스타일이 바뀌었다');
 
       await ctl.type(TAB_ID, { ref: refs.a, text: 'x' });
-      await waitUntil(async () => JSON.stringify(await readInlineStyles(page)) === JSON.stringify(before));
+      await waitUntil(async () => JSON.stringify(await readInlineStyles(page)) === JSON.stringify(before), '입력 뒤 인라인 스타일이 바뀌었다');
       assert.deepStrictEqual(await readInlineStyles(page), before, '입력 뒤 인라인 스타일이 바뀌었다');
 
       await ctl.hover(TAB_ID, { ref: refs.b });
-      await waitUntil(async () => JSON.stringify(await readInlineStyles(page)) === JSON.stringify(before));
+      await waitUntil(async () => JSON.stringify(await readInlineStyles(page)) === JSON.stringify(before), '호버 뒤 인라인 스타일이 바뀌었다');
       assert.deepStrictEqual(await readInlineStyles(page), before, '호버 뒤 인라인 스타일이 바뀌었다');
     }),
   );
@@ -2681,7 +2677,7 @@ try {
       await ctl.click(TAB_ID, { ref: refs.b });
       await ctl.click(TAB_ID, { ref: refs.b });
       await ctl.hover(TAB_ID, { ref: refs.b });
-      await waitUntil(async () => JSON.stringify(await readInlineStyles(page)) === JSON.stringify(before));
+      await waitUntil(async () => JSON.stringify(await readInlineStyles(page)) === JSON.stringify(before), '연속 하이라이트 뒤 인라인 스타일이 굳었다');
       assert.deepStrictEqual(await readInlineStyles(page), before, '연속 하이라이트 뒤 인라인 스타일이 굳었다');
     }),
   );
