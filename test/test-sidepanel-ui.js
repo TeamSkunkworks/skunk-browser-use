@@ -1163,6 +1163,7 @@ try {
     return openSidepanel({ bridge: recordAnswer(received, '새 요청을 확인했습니다.'), storage: { execScope: 'local-read' } }, async (page) => {
       await waitForReady(page);
       await page.evaluate(() => {
+        window.__originalRevokeObjectURL = URL.revokeObjectURL;
         window.__revokedPreviewUrls = [];
         const revoke = URL.revokeObjectURL.bind(URL);
         URL.revokeObjectURL = (url) => {
@@ -1170,27 +1171,101 @@ try {
           revoke(url);
         };
       });
-      await pasteImages(page, [{ width: 320, height: 200 }, { width: 64, height: 64 }]);
-      await waitForCount(page, '.attachment-item', 2);
-      const previewUrls = await page.locator('.attachment-item img').evaluateAll((images) => images.map((image) => image.src));
-      await page.press('#promptInput', 'Enter');
-      await waitForText(page, '#attachmentHint', '이미지와 함께 보낼 요청을 입력해 주세요.');
-      const initialHeight = await page.locator('#promptInput').evaluate((input) => input.getBoundingClientRect().height);
-      await page.fill('#promptInput', '남겨둔 초안\n여러 줄\n입력');
-      await page.click('#btnNewChat');
-      assert.strictEqual(await page.inputValue('#promptInput'), '');
-      assert.strictEqual(await page.locator('#promptInput').evaluate((input) => input.getBoundingClientRect().height), initialHeight);
-      assert.strictEqual(await isHidden(page, 'attachmentStrip'), true);
-      assert.strictEqual(await isHidden(page, 'attachmentHint'), true);
-      assert.strictEqual(await page.textContent('#attachmentHint'), '');
-      await waitForCount(page, '.attachment-item', 0);
-      assert.deepStrictEqual(await page.evaluate(() => window.__revokedPreviewUrls), previewUrls);
-      await page.fill('#promptInput', '새 대화 요청');
-      await page.press('#promptInput', 'Enter');
-      await waitForText(page, '.turn-answer', '새 요청을 확인했습니다.');
-      const query = received.find((msg) => msg.type === 'query_action');
-      assert.strictEqual(query.goal, '새 대화 요청');
-      assert.strictEqual(query.attachments?.length || 0, 0);
+      try {
+        await pasteImages(page, [{ width: 320, height: 200 }, { width: 64, height: 64 }]);
+        await waitForCount(page, '.attachment-item', 2);
+        const previewUrls = await page.locator('.attachment-item img').evaluateAll((images) => images.map((image) => image.src));
+        await page.press('#promptInput', 'Enter');
+        await waitForText(page, '#attachmentHint', '이미지와 함께 보낼 요청을 입력해 주세요.');
+        const initialHeight = await page.locator('#promptInput').evaluate((input) => input.getBoundingClientRect().height);
+        await page.fill('#promptInput', '남겨둔 초안\n여러 줄\n입력');
+        await page.click('#btnNewChat');
+        assert.strictEqual(await page.inputValue('#promptInput'), '');
+        assert.strictEqual(await page.locator('#promptInput').evaluate((input) => input.getBoundingClientRect().height), initialHeight);
+        assert.strictEqual(await isHidden(page, 'attachmentStrip'), true);
+        assert.strictEqual(await isHidden(page, 'attachmentHint'), true);
+        assert.strictEqual(await page.textContent('#attachmentHint'), '');
+        await waitForCount(page, '.attachment-item', 0);
+        assert.deepStrictEqual(await page.evaluate(() => window.__revokedPreviewUrls), previewUrls);
+        await page.fill('#promptInput', '새 대화 요청');
+        await page.press('#promptInput', 'Enter');
+        await waitForText(page, '.turn-answer', '새 요청을 확인했습니다.');
+        const query = received.find((msg) => msg.type === 'query_action');
+        assert.strictEqual(query.goal, '새 대화 요청');
+        assert.strictEqual(query.attachments?.length || 0, 0);
+      } finally {
+        await page.evaluate(() => {
+          if (window.__originalRevokeObjectURL) {
+            URL.revokeObjectURL = window.__originalRevokeObjectURL;
+            delete window.__originalRevokeObjectURL;
+          }
+          delete window.__revokedPreviewUrls;
+        });
+      }
+    });
+  });
+
+  await run('새 대화: 이미지 준비 중 새 대화 시작 시 완료된 이미지가 버려지고 URL이 해제된다', () => {
+    const received = [];
+    return openSidepanel({ bridge: recordAnswer(received, '새 요청을 확인했습니다.'), storage: { execScope: 'local-read' } }, async (page) => {
+      await waitForReady(page);
+      await page.evaluate(() => {
+        window.__originalCreateImageBitmap = window.createImageBitmap;
+        window.__originalRevokeObjectURL = URL.revokeObjectURL;
+        window.__revokedPreviewUrls = [];
+        window.__bitmapStarted = false;
+        let releaseBitmap;
+        window.__bitmapDeferred = new Promise((resolve) => {
+          releaseBitmap = resolve;
+        });
+        window.__releaseBitmap = releaseBitmap;
+        const origCreate = window.createImageBitmap.bind(window);
+        window.createImageBitmap = async (...args) => {
+          window.__bitmapStarted = true;
+          await window.__bitmapDeferred;
+          return origCreate(...args);
+        };
+        const revoke = URL.revokeObjectURL.bind(URL);
+        URL.revokeObjectURL = (url) => {
+          window.__revokedPreviewUrls.push(url);
+          revoke(url);
+        };
+      });
+      try {
+        await pasteImages(page, [{ width: 320, height: 200 }]);
+        await page.waitForFunction(() => window.__bitmapStarted);
+        await page.click('#btnNewChat');
+        await page.evaluate(() => window.__releaseBitmap());
+        await page.waitForFunction(() => window.__revokedPreviewUrls?.length === 1);
+        assert.strictEqual(await isHidden(page, 'attachmentStrip'), true);
+        assert.strictEqual(await isHidden(page, 'attachmentHint'), true);
+        assert.strictEqual(await page.locator('.attachment-item').count(), 0);
+        const revoked = await page.evaluate(() => window.__revokedPreviewUrls);
+        assert.strictEqual(revoked.length, 1);
+        assert.ok(revoked[0].startsWith('blob:'));
+        await page.fill('#promptInput', '새 대화 요청');
+        await page.press('#promptInput', 'Enter');
+        await waitForText(page, '.turn-answer', '새 요청을 확인했습니다.');
+        const query = received.find((msg) => msg.type === 'query_action');
+        assert.strictEqual(query.goal, '새 대화 요청');
+        assert.strictEqual(query.attachments?.length || 0, 0);
+      } finally {
+        await page.evaluate(() => {
+          if (window.__releaseBitmap) window.__releaseBitmap();
+          if (window.__originalCreateImageBitmap) {
+            window.createImageBitmap = window.__originalCreateImageBitmap;
+            delete window.__originalCreateImageBitmap;
+          }
+          if (window.__originalRevokeObjectURL) {
+            URL.revokeObjectURL = window.__originalRevokeObjectURL;
+            delete window.__originalRevokeObjectURL;
+          }
+          delete window.__bitmapStarted;
+          delete window.__bitmapDeferred;
+          delete window.__releaseBitmap;
+          delete window.__revokedPreviewUrls;
+        });
+      }
     });
   });
 
