@@ -765,12 +765,12 @@ async function setDocumentVisibility(page, state) {
   await page.evaluate((value) => {
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => value });
   }, state);
-  await new Promise((resolve) => {
+  await new Promise((resolve, reject) => {
     chrome.debugger.sendCommand({ tabId: TAB_ID }, 'Page.getFrameTree', {}, (tree) => {
       const frameId = tree?.frameTree?.frame?.id;
-      if (!frameId) return resolve();
+      if (!frameId) return reject(new Error('setDocumentVisibility: frameId를 얻지 못했습니다'));
       chrome.debugger.sendCommand({ tabId: TAB_ID }, 'Page.createIsolatedWorld', { frameId, worldName: 'agy-browser-use' }, (world) => {
-        if (!world?.executionContextId) return resolve();
+        if (!world?.executionContextId) return reject(new Error('setDocumentVisibility: executionContextId를 얻지 못했습니다'));
         chrome.debugger.sendCommand({ tabId: TAB_ID }, 'Runtime.evaluate', { expression: expr, contextId: world.executionContextId }, () => resolve());
       });
     });
@@ -2069,6 +2069,16 @@ try {
     withController('/wait-late', async ({ ctl }) => {
       assert.equal((await ctl.waitFor(TAB_ID, { text: 'Late shadow text', timeoutMs: 3000 })).ok, true, '나중에 붙은 shadow root 글을 기다리지 못함');
       assert.equal((await ctl.waitFor(TAB_ID, { text: 'Payment approved', timeoutMs: 3000 })).ok, true, '나중에 붙은 iframe 글을 기다리지 못함');
+    }),
+  );
+
+  await run('wait text: 기다리는 도중 문서가 이동해도 새 문서의 글을 기다려 성공한다', () =>
+    withController('/iframe-cross-host', async ({ ctl, page }) => {
+      const pending = ctl.waitFor(TAB_ID, { text: 'Order complete', timeoutMs: 5000 });
+      await sleep(400);
+      await page.goto(base + '/wait-scopes');
+      const result = await pending;
+      assert.equal(result.ok, true, JSON.stringify(result));
     }),
   );
 

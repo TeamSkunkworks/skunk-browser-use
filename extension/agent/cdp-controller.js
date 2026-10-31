@@ -1976,7 +1976,7 @@ export class CdpController {
     let fingerprint = '';
     try {
       const script = PAGE_FINGERPRINT_EXTERNAL_SCRIPT;
-      const page = await this.evaluate(scoped.target, script, { contextId: scoped.contextId });
+      const page = await this.evaluateScoped(target, {}, script, scoped);
       const pageFp = page?.fingerprint;
       const frameFp = [...(this.childSessions?.values() || [])].map((child) => child.url || '').sort().join(',');
       const keys = [];
@@ -2009,7 +2009,7 @@ export class CdpController {
     }
 
     const script = getSnapshotScript({ stableRefs: true });
-    const snapshot = await this.evaluate(scoped.target, script, { contextId: scoped.contextId }) || {};
+    const snapshot = await this.evaluateScoped(target, {}, script, scoped) || {};
     snapshot.interactiveElements = snapshot.interactiveElements || [];
     snapshot.siteTools = siteToolNames;
 
@@ -2050,7 +2050,19 @@ export class CdpController {
       return { target, contextId: world?.executionContextId || undefined, local: false };
     } catch (err) {
       if (err?.isDialogOpened) throw err;
+      console.debug('Isolated world unavailable, using main world:', err?.message || err);
       return { target, contextId: undefined, local: false };
+    }
+  }
+
+  async evaluateScoped(target, scopeOptions, expression, scoped) {
+    try {
+      return await this.evaluate(scoped.target, expression, { contextId: scoped.contextId });
+    } catch (err) {
+      if (err?.isDialogOpened || !scoped.contextId) throw err;
+      const fresh = await this.scopeFor(target, scopeOptions);
+      Object.assign(scoped, fresh);
+      return this.evaluate(fresh.target, expression, { contextId: fresh.contextId });
     }
   }
 
@@ -2397,7 +2409,7 @@ export class CdpController {
         while (true) {
           if (signal?.aborted) return { ok: false, reason: 'aborted' };
           const probe = await Promise.race([
-            this.evaluate(scoped.target, expression, { contextId: scoped.contextId }),
+            this.evaluateScoped(target, { sessionId, frameId }, expression, scoped),
             aborted,
           ]);
           if (signal?.aborted) return { ok: false, reason: 'aborted' };
