@@ -2038,6 +2038,14 @@ async function testDebuggerSession() {
         });
         return;
       }
+      if (method === 'Page.getFrameTree') {
+        cb({ frameTree: { frame: { id: 'root' } } });
+        return;
+      }
+      if (method === 'Page.createIsolatedWorld') {
+        cb({ executionContextId: 1 });
+        return;
+      }
       if (method === 'Page.captureScreenshot') {
         cb({ data: 'abc' });
         return;
@@ -2097,7 +2105,9 @@ async function testDebuggerSession() {
   const mouseCalls = [];
   globalThis.chrome.debugger.sendCommand = (target, method, params, cb) => {
     mouseCalls.push(['cmd', method, params]);
-    if (method === 'Runtime.evaluate') cb({ result: { value: { ok: true, x: 12, y: 34 } } });
+    if (method === 'Page.getFrameTree') cb({ frameTree: { frame: { id: 'root' } } });
+    else if (method === 'Page.createIsolatedWorld') cb({ executionContextId: 1 });
+    else if (method === 'Runtime.evaluate') cb({ result: { value: { ok: true, x: 12, y: 34 } } });
     else cb({});
   };
   const cdpMouse = new CdpController();
@@ -2106,6 +2116,16 @@ async function testDebuggerSession() {
   assert.strictEqual(pressed.ok, true);
   assert.ok(mouseCalls.some((call) => call[1] === 'Input.dispatchMouseEvent' && call[2]?.type === 'mousePressed'));
   assert.ok(mouseCalls.some((call) => call[1] === 'Input.dispatchMouseEvent' && call[2]?.type === 'mouseReleased'));
+  const failClosedCalls = [];
+  globalThis.chrome.debugger.sendCommand = (target, method, params, cb) => {
+    failClosedCalls.push(['cmd', method, params]);
+    if (method === 'Runtime.evaluate') cb({ result: { value: { ok: true, x: 12, y: 34 } } });
+    else cb({});
+  };
+  const failedClick = await cdpMouse.click(8, { ref: 2 });
+  assert.deepStrictEqual(failedClick, { ok: false, reason: 'isolated_world_failed' });
+  assert.strictEqual(failClosedCalls.some((call) => call[1] === 'Runtime.evaluate'), false);
+  assert.strictEqual(failClosedCalls.some((call) => call[1] === 'Input.dispatchMouseEvent'), false);
   const atCalls = [];
   globalThis.chrome.debugger.sendCommand = (target, method, params, cb) => {
     atCalls.push(['cmd', method, params]);
@@ -2126,7 +2146,11 @@ async function testDebuggerSession() {
   const isMouseMove = (call) => call[1] === 'Input.dispatchMouseEvent' && call[2]?.type === 'mouseMoved';
   globalThis.chrome.debugger.sendCommand = (target, method, params, cb) => {
     pageCalls.push(['cmd', method, params]);
-    if (method === 'Runtime.evaluate') {
+    if (method === 'Page.getFrameTree') {
+      cb({ frameTree: { frame: { id: 'root' } } });
+    } else if (method === 'Page.createIsolatedWorld') {
+      cb({ executionContextId: 1 });
+    } else if (method === 'Runtime.evaluate') {
       const value = params.expression === 'document.visibilityState' ? hiddenPage.state : { ok: true, x: 12, y: 34 };
       cb({ result: { value } });
     } else cb({});
@@ -4674,6 +4698,44 @@ async function testObservationGaps() {
   assert.ok(calls.slice(beforeMainScope).some((call) => call.method === 'Page.getFrameTree'));
   assert.ok(calls.slice(beforeMainScope).some((call) => call.method === 'Page.createIsolatedWorld' && call.params.frameId === 'root' && call.params.worldName === 'agy-browser-use'));
 
+  const originalEvaluate = cdp.evaluate.bind(cdp);
+  let evalAttempts = 0;
+  cdp.evaluate = async (target, expression, options) => {
+    evalAttempts += 1;
+    if (evalAttempts === 1) throw new Error('Cannot find context with specified id');
+    return { recovered: options?.contextId };
+  };
+  const scopedState = { target: { tabId: 12 }, contextId: 5, local: false };
+  const recoveredEval = await cdp.evaluateScoped({ tabId: 12 }, {}, '1', scopedState);
+  assert.deepStrictEqual(recoveredEval, { recovered: 9 });
+  assert.strictEqual(scopedState.contextId, 9);
+  assert.strictEqual(evalAttempts, 2);
+
+  evalAttempts = 0;
+  cdp.evaluate = async () => {
+    evalAttempts += 1;
+    const timeoutErr = new Error('CDP 응답 시간 초과: Runtime.evaluate');
+    timeoutErr.isCommandTimeout = true;
+    throw timeoutErr;
+  };
+  await assert.rejects(
+    cdp.evaluateScoped({ tabId: 12 }, {}, '1', { target: { tabId: 12 }, contextId: 9, local: false }),
+    /CDP 응답 시간 초과/,
+  );
+  assert.strictEqual(evalAttempts, 1, 'evaluateScoped must not retry on command timeout');
+
+  evalAttempts = 0;
+  cdp.evaluate = async () => {
+    evalAttempts += 1;
+    throw new Error('CDP evaluation error: {"text":"ReferenceError"}');
+  };
+  await assert.rejects(
+    cdp.evaluateScoped({ tabId: 12 }, {}, '1', { target: { tabId: 12 }, contextId: 9, local: false }),
+    /CDP evaluation error/,
+  );
+  assert.strictEqual(evalAttempts, 1, 'evaluateScoped must not retry on script evaluation errors');
+  cdp.evaluate = originalEvaluate;
+
   const frameSnap = { url: 'https://example.com/app', interactiveElements: [], crossOriginFrames: ['https://example.com/widget'] };
   await cdp.collectChildFrames({ tabId: 12 }, frameSnap);
   assert.ok(frameSnap.interactiveElements.some((el) => el.frameId === 'sand'));
@@ -6791,6 +6853,9 @@ async function testDialogOpeningRacesInputAndAvoidsEvaluateOnSnapshot() {
     assert.strictEqual(pendingClick.ok, false, 'an input that was never sent must not be reported as success');
     assert.strictEqual(pendingClick.reason, 'dialog_open');
     assert.strictEqual(commandLog.filter((c) => c.method === 'Input.dispatchMouseEvent').length, mouseEventsBefore);
+    const pendingWait = await cdp.waitFor(4, { text: 'anything', timeoutMs: 300 });
+    assert.strictEqual(pendingWait.ok, false);
+    assert.strictEqual(pendingWait.reason, 'dialog_open');
     await assert.rejects(cdp.sendCommand({ tabId: 4 }, 'Input.dispatchMouseEvent', {}), /dialog opened/);
 
     const evalBeforeSnapshot = commandLog.filter((c) => c.method === 'Runtime.evaluate').length;

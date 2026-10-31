@@ -6,7 +6,7 @@ import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { chromium } from 'playwright';
 import { CdpController } from '../extension/agent/cdp-controller.js';
-import { CONTEXT_ROW_TEXT_LIMIT, formatObservationLines } from '../extension/agent/dom-snapshot.js';
+import { CONTEXT_ROW_TEXT_LIMIT, formatObservationLines, getSnapshotScript } from '../extension/agent/dom-snapshot.js';
 import { pageControlFailureReason, PAGE_UNCONTROLLABLE } from '../extension/agent/agent-loop.js';
 import { PAGE_FINGERPRINT_SCRIPT, pageSignature } from '../extension/agent/page-fingerprint.js';
 
@@ -728,11 +728,13 @@ async function assertDelayedHiddenDrag(fixture, resultExpression, expectedMode, 
   });
 }
 
+const MAIN_SNAPSHOT_SCRIPT = getSnapshotScript({ stableRefs: true });
+
 function countPageSnapshots(ctl) {
   const counter = { count: 0 };
   const originalEvaluate = ctl.evaluate.bind(ctl);
   ctl.evaluate = async (target, expression, options) => {
-    if (String(expression).includes('inPageSnapshot') && String(expression).includes('const REF_BASE = 0;') && !target.sessionId) counter.count += 1;
+    if (expression === MAIN_SNAPSHOT_SCRIPT && !target.sessionId) counter.count += 1;
     return originalEvaluate(target, expression, options);
   };
   return counter;
@@ -1177,6 +1179,12 @@ try {
       const blocked = await ctl.upload(TAB_ID, { ref: refs.b, path: '/tmp/none' });
       assert.ok(Date.now() - uploadStarted < COMMAND_TIMEOUT_MS, 'upload가 대화상자를 기다리며 멈춤');
       assert.equal(blocked.reason, 'dialog_open');
+
+      const waitStarted = Date.now();
+      const waitBlocked = await ctl.waitFor(TAB_ID, { text: 'second', timeoutMs: 1000 });
+      assert.ok(Date.now() - waitStarted < COMMAND_TIMEOUT_MS, 'wait가 대화상자를 기다리며 멈춤');
+      assert.equal(waitBlocked.ok, false);
+      assert.equal(waitBlocked.reason, 'dialog_open');
     }),
   );
 
