@@ -76,13 +76,60 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
     return node.childNodes || [];
   }
 
+  function isInert(node) {
+    return Boolean(node?.inert) || Boolean(node?.hasAttribute?.('inert'));
+  }
+
+  function parentOf(node) {
+    return node.assignedSlot || node.parentElement || node.getRootNode?.().host || null;
+  }
+
+  function isInsideNode(node, container) {
+    for (let cur = node; cur; cur = parentOf(cur)) {
+      if (cur === container) return true;
+    }
+    return false;
+  }
+
+  function isNativeModal(node) {
+    try {
+      return Boolean(node?.matches?.('dialog:modal'));
+    } catch (e) {
+      return false;
+    }
+  }
+
   function isReachable(node) {
     let el = node;
     while (el && el !== doc.body) {
-      if (isHidden(el)) return false;
-      el = el.parentElement;
+      if (isHidden(el) || (isInert(el) && !isNativeModal(node))) return false;
+      el = parentOf(el);
     }
-    return Boolean(el) && !isHidden(el);
+    return Boolean(el) && !isHidden(el) && (!isInert(el) || isNativeModal(node));
+  }
+
+  function isModalDialog(node) {
+    if (!node || node.nodeType !== 1 || isInert(node)) return false;
+    if (isNativeModal(node)) return isRendered(node);
+    if (!node.matches?.('[aria-modal="true"]')) return false;
+    if (node.tagName !== 'DIALOG' && !['dialog', 'alertdialog'].includes(node.getAttribute?.('role'))) return false;
+    return isRendered(node);
+  }
+
+  function isFullBackdropModal(node) {
+    if (!isModalDialog(node)) return false;
+    if (isNativeModal(node)) return true;
+    if (typeof node.getBoundingClientRect !== 'function') return true;
+    const rect = node.getBoundingClientRect();
+    const view = doc.defaultView;
+    const width = view?.innerWidth ?? doc.documentElement?.clientWidth ?? 0;
+    const height = view?.innerHeight ?? doc.documentElement?.clientHeight ?? 0;
+    if (!(width > 0 && height > 0)) return rect.width > 0 && rect.height > 0;
+    const left = rect.left ?? rect.x ?? 0;
+    const top = rect.top ?? rect.y ?? 0;
+    const right = rect.right ?? (left + (rect.width || 0));
+    const bottom = rect.bottom ?? (top + (rect.height || 0));
+    return left <= 0 && top <= 0 && right >= width && bottom >= height;
   }
 
   function hasShadowRoot(node) {
@@ -94,50 +141,69 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
     return false;
   }
 
+  function selectActiveModals(modals) {
+    const nativeModals = modals.filter(isNativeModal);
+    if (nativeModals.length) return nativeModals;
+    return modals.filter(isFullBackdropModal);
+  }
+
   function locate() {
     if (!styled) {
       let regions = [];
       let main = null;
-      try { regions = Array.from(doc.querySelectorAll(liveQuery)); } catch (e) {}
+      let modals = [];
+      try { regions = Array.from(doc.querySelectorAll(liveQuery)).filter((node) => !isInert(node)); } catch (e) {}
       try { main = doc.querySelector(mainQuery); } catch (e) {}
-      return { regions, main };
+      if (main && isInert(main)) main = null;
+      try { modals = Array.from(doc.querySelectorAll('dialog, [aria-modal="true"], [role="dialog"], [role="alertdialog"]')).filter(isModalDialog); } catch (e) { modals = regions.filter(isModalDialog); }
+      return { regions, main, modals: selectActiveModals(modals) };
     }
     if (!hasShadowRoot(doc.body)) {
       let regions = [];
       let main = null;
+      let modals = [];
       try {
         regions = Array.from(doc.querySelectorAll(liveQuery)).filter(isReachable);
         main = Array.from(doc.querySelectorAll(mainQuery)).find(isReachable) || null;
+        modals = Array.from(doc.querySelectorAll('dialog, [aria-modal="true"]')).filter((node) => isReachable(node) && isModalDialog(node));
       } catch (e) {}
-      return { regions, main };
+      return { regions, main, modals: selectActiveModals(modals) };
     }
     const regions = [];
+    const modals = [];
     let main = null;
-    function visit(node) {
+    function visit(node, inertAncestor = false) {
       if (node.nodeType !== 1 || isHidden(node)) return;
-      if (node.matches(liveQuery)) regions.push(node);
-      if (!main && node.matches(mainQuery)) main = node;
-      for (const child of childrenOf(node)) visit(child);
+      const nativeModal = isNativeModal(node);
+      const inert = !nativeModal && (inertAncestor || isInert(node));
+      if (!inert) {
+        if (isModalDialog(node)) modals.push(node);
+        if (node.matches(liveQuery)) regions.push(node);
+        if (!main && node.matches(mainQuery)) main = node;
+      }
+      for (const child of childrenOf(node)) visit(child, inert);
     }
     try { visit(doc.body); } catch (e) {}
-    return { regions, main };
+    return { regions, main, modals: selectActiveModals(modals) };
   }
 
   function linesOf(el, skip = null) {
     if (!el) return [];
     const chunks = [];
-    function visit(node) {
+    function visit(node, inertAncestor = false) {
       if (node === skip) return;
       if (node.nodeType === 3) {
-        chunks.push(node.textContent);
+        if (!inertAncestor) chunks.push(node.textContent);
         return;
       }
       if (node.nodeType !== 1 || /^(SELECT|DATALIST|OPTION|SCRIPT|STYLE|NOSCRIPT)$/.test(node.tagName)) return;
+      const nativeModal = isNativeModal(node);
+      const inert = !nativeModal && (inertAncestor || isInert(node));
       const style = styleOf(node);
       if (style.display === 'none' || style.contentVisibility === 'hidden') return;
-      if (style.display === 'table-row' || node.getAttribute?.('role') === 'row') {
+      if (!inert && (style.display === 'table-row' || node.getAttribute?.('role') === 'row')) {
         const cells = Array.from(childrenOf(node)).filter((child) => {
-          if (child.nodeType !== 1) return false;
+          if (child.nodeType !== 1 || isInert(child)) return false;
           const cellStyle = styleOf(child);
           if (cellStyle.display === 'none' || cellStyle.contentVisibility === 'hidden') return false;
           return cellStyle.display === 'table-cell' || /^(TD|TH)$/.test(child.tagName)
@@ -148,16 +214,16 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
           return;
         }
       }
-      const block = isBlockLevel(node);
-      if (block || node.tagName === 'BR') chunks.push('\n');
+      const block = !inert && isBlockLevel(node);
+      if (block || (!inert && node.tagName === 'BR')) chunks.push('\n');
       for (const child of childrenOf(node)) {
         if (child.nodeType === 3 && style.visibility !== 'visible') continue;
-        visit(child);
+        visit(child, inert);
       }
       if (block) chunks.push('\n');
     }
     if (el.childNodes && doc.defaultView) visit(el);
-    else chunks.push(typeof el.innerText === 'string' ? el.innerText : String(el.textContent || ''));
+    else if (!isInert(el)) chunks.push(typeof el.innerText === 'string' ? el.innerText : String(el.textContent || ''));
     const raw = chunks.join('');
     return raw.split('\n').map((line) => line.replace(/\s+/g, ' ').trim()).filter(Boolean);
   }
@@ -177,7 +243,30 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
     return fresh;
   }
 
-  const { regions, main } = locate();
+  const { regions, main, modals } = locate();
+  if (modals.length) {
+    const modalSet = new Set(modals);
+    const inActiveModal = (node) => modals.some((modal) => isInsideNode(node, modal));
+    const live = [];
+    let remaining = liveLimit;
+    for (const region of regions) {
+      if (remaining <= 0) break;
+      if (modalSet.has(region) || !inActiveModal(region) || !isRendered(region)) continue;
+      const taken = [];
+      for (const line of linesOf(region)) {
+        if (remaining <= 0) break;
+        if (seen.has(line)) continue;
+        const piece = line.slice(0, remaining);
+        live.push(piece);
+        remaining -= piece.length + 1;
+        if (piece.length === line.length) taken.push(line);
+      }
+      taken.forEach((line) => seen.add(line));
+    }
+    const modalLines = modals.flatMap((modal) => unseen(modal));
+    return live.concat(modalLines).join('\n').slice(0, limit);
+  }
+
   const live = [];
   let remaining = liveLimit;
   for (const region of regions) {

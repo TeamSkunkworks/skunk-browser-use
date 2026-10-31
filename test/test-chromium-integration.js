@@ -855,8 +855,13 @@ try {
   for (const kind of ['aria', 'native']) {
     await run(`모달 ${kind}: 차단된 배경을 제외하고 닫힌 뒤 복원한다`, () =>
       withController('/quiet', async ({ page, ctl }) => {
-        await page.setContent(`<main id="app" aria-hidden="true"><button id="background">Background action</button><div id="host"></div><iframe src="/frame"></iframe></main>
+        const termClause = '서비스 이용약관 동의 안내 문구입니다. 전체 내용을 확인해 주세요.';
+        const longModalText = Array.from({ length: 65 }, (_, index) => `${index + 1}조 ${termClause}`).join(' ');
+        await page.setContent(`<main id="app" aria-hidden="true"><p>배경 본문 텍스트입니다</p><button id="background">Background action</button><div id="host"></div><iframe src="/frame"></iframe></main>
+          <div id="bg-alert" role="alert">배경 알림 문구</div>
           ${kind === 'native' ? '<dialog id="modal">' : '<div id="modal" role="dialog" aria-modal="true" hidden style="position:fixed;inset:0">'}
+          <div role="alert">모달 내부 알림</div>
+          <p>${longModalText}</p>
           <button id="ok">OK</button>${kind === 'native' ? '</dialog>' : '</div>'}`);
         await page.locator('iframe').evaluate((frame) => new Promise((resolve) => {
           if (frame.contentDocument.readyState === 'complete') resolve();
@@ -883,10 +888,16 @@ try {
         assert.match(active.overflowNote, /4 controls blocked/);
         assert.equal(active.interactiveElements[0].region, 'dialog');
         assert.equal(await page.locator('#background').getAttribute('data-agy-ref'), null);
+        assert.ok(active.visibleText.startsWith('모달 내부 알림\n1조 '), active.visibleText.slice(0, 120));
+        assert.ok(active.visibleText.includes(`65조 ${termClause}`), '1,000자를 넘는 모달 본문이 4,000자 한도 안에서 온전히 수집되어야 한다');
+        assert.ok(!active.visibleText.includes('배경 본문 텍스트입니다'), '모달이 열려 있을 때 배경 본문은 수집하지 않는다');
+        assert.ok(!active.visibleText.includes('배경 알림 문구'), '모달 밖 배경 알림은 수집하지 않는다');
         if (kind === 'aria') {
           await page.evaluate(() => { document.getElementById('app').inert = false; });
           const ariaOnly = await ctl.takeSnapshot(TAB_ID, { vision: false });
           assert.deepEqual(ariaOnly.interactiveElements.map((el) => el.id), ['ok']);
+          assert.ok(ariaOnly.visibleText.includes(`65조 ${termClause}`));
+          assert.ok(!ariaOnly.visibleText.includes('배경 본문 텍스트입니다'));
         }
         await page.evaluate((kind) => {
           const modal = document.getElementById('modal');
@@ -898,11 +909,13 @@ try {
         const closed = await ctl.takeSnapshot(TAB_ID, { vision: false });
         assert.equal(closed.interactiveElements.length, 4);
         assert.equal(closed.overflowNote, '');
+        assert.ok(closed.visibleText.includes('배경 본문 텍스트입니다'));
         await page.evaluate(() => { document.getElementById('app').inert = true; });
         assert.notEqual(await page.evaluate(PAGE_FINGERPRINT_SCRIPT), before);
         const inert = await ctl.takeSnapshot(TAB_ID, { vision: false });
         assert.equal(inert.interactiveElements.length, 0);
         assert.match(inert.overflowNote, /4 controls blocked/);
+        assert.ok(!inert.visibleText.includes('배경 본문 텍스트입니다'), 'inert 영역의 텍스트는 수집하지 않는다');
       }),
     );
   }

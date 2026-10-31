@@ -4186,6 +4186,49 @@ async function testPageReading() {
   const mainStart = clipped.indexOf('M');
   assert.ok(mainStart > 900 && mainStart <= 1001, `the live section fills but does not exceed its 1000 character budget (main starts at ${mainStart})`);
   assert.ok(clipped.includes('M'.repeat(2500)), 'main text still gets the bulk of the budget');
+
+  const modalTermLine = '이용약관 조항입니다. 반드시 끝까지 읽고 동의 여부를 선택해 주세요.';
+  const modalTerms = Array.from({ length: 80 }, (_, index) => `${index + 1}. ${modalTermLine}`).join('\n');
+  const backgroundNoise = Array.from({ length: 120 }, (_, index) => `배경 본문 줄 ${index + 1}`).join('\n');
+  const nativeModalEl = {
+    nodeType: 1,
+    tagName: 'DIALOG',
+    innerText: `약관 변경 안내\n${modalTerms}\n동의합니다`,
+    checkVisibility: () => true,
+    getBoundingClientRect: () => ({ width: 500, height: 400 }),
+    matches: (sel) => String(sel).includes('dialog'),
+    getAttribute: () => null,
+  };
+  const backgroundAlert = {
+    nodeType: 1,
+    tagName: 'DIV',
+    innerText: '배경 알림 문구',
+    checkVisibility: () => true,
+    getBoundingClientRect: () => ({ width: 200, height: 30 }),
+    matches: () => false,
+    getAttribute: (name) => (name === 'role' ? 'alert' : null),
+  };
+  const modalInsideAlert = {
+    nodeType: 1,
+    tagName: 'DIV',
+    parentElement: nativeModalEl,
+    innerText: '모달 내부 필수 안내',
+    checkVisibility: () => true,
+    getBoundingClientRect: () => ({ width: 200, height: 30 }),
+    matches: () => false,
+    getAttribute: (name) => (name === 'role' ? 'alert' : null),
+  };
+  const modalDoc = {
+    querySelectorAll: () => [backgroundAlert, modalInsideAlert, nativeModalEl],
+    querySelector: () => textBlock(backgroundNoise),
+    body: { innerText: `${backgroundNoise}\n푸터 안내` },
+  };
+  const modalComposed = composePageText(modalDoc, { limit: 4000, liveLimit: 1000 });
+  assert.ok(modalComposed.startsWith('모달 내부 필수 안내\n약관 변경 안내\n1. '), 'modal internal alert and modal content come first');
+  assert.ok(modalComposed.includes(`60. ${modalTermLine}`), 'modal body text beyond 1000 chars is preserved up to PAGE_TEXT_LIMIT');
+  assert.ok(!modalComposed.includes('배경 알림 문구'), 'background live region outside active modal is excluded');
+  assert.ok(!modalComposed.includes('배경 본문 줄'), 'background main and body text are excluded while modal is open');
+  assert.ok(!modalComposed.includes('푸터 안내'), 'background footer text is excluded while modal is open');
   function controlDoc(el) {
     return {
       querySelector(sel) { return String(sel).includes('data-agy-ref') ? el : null; },
