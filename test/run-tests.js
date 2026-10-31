@@ -2124,8 +2124,20 @@ async function testDebuggerSession() {
   };
   const failedClick = await cdpMouse.click(8, { ref: 2 });
   assert.deepStrictEqual(failedClick, { ok: false, reason: 'isolated_world_failed' });
+  const failedFormInput = await cdpMouse.formInput(8, { ref: 2, text: 'hello' });
+  assert.deepStrictEqual(failedFormInput, { ok: false, reason: 'isolated_world_failed' });
+  const dummyUploadPath = path.resolve('test/run-tests.js');
+  const failedUpload = await cdpMouse.upload(8, { ref: 2, path: dummyUploadPath });
+  assert.deepStrictEqual(failedUpload, { ok: false, reason: 'isolated_world_failed' });
+  const failedFrameClick = await cdpMouse.click(8, { ref: 2, frameId: 'frame-1' });
+  assert.deepStrictEqual(failedFrameClick, { ok: false, reason: 'isolated_world_failed' });
+  const failedFrameFormInput = await cdpMouse.formInput(8, { ref: 2, frameId: 'frame-1', text: 'hello' });
+  assert.deepStrictEqual(failedFrameFormInput, { ok: false, reason: 'isolated_world_failed' });
+  const failedFrameUpload = await cdpMouse.upload(8, { ref: 2, frameId: 'frame-1', path: dummyUploadPath });
+  assert.deepStrictEqual(failedFrameUpload, { ok: false, reason: 'isolated_world_failed' });
   assert.strictEqual(failClosedCalls.some((call) => call[1] === 'Runtime.evaluate'), false);
   assert.strictEqual(failClosedCalls.some((call) => call[1] === 'Input.dispatchMouseEvent'), false);
+  assert.strictEqual(failClosedCalls.some((call) => call[1] === 'DOM.getDocument'), false);
   const atCalls = [];
   globalThis.chrome.debugger.sendCommand = (target, method, params, cb) => {
     atCalls.push(['cmd', method, params]);
@@ -2140,6 +2152,46 @@ async function testDebuggerSession() {
   assert.strictEqual(scripted.ok, true);
   assert.ok(String(scripted.detail).includes('4532-1234-5678-9012'), 'script text keeps the returned card number');
   await cdpMouse.endSession();
+  const cdpDestroyed = new CdpController();
+  await cdpDestroyed.beginSession(9);
+  globalThis.chrome.debugger.sendCommand = (target, method, params, cb) => {
+    if (method === 'Page.getFrameTree') cb({ frameTree: { frame: { id: 'root' } } });
+    else if (method === 'Page.createIsolatedWorld') cb({ executionContextId: 2 });
+    else if (method === 'Runtime.evaluate') {
+      globalThis.chrome.runtime.lastError = { message: 'Cannot find context with specified id' };
+      cb();
+      globalThis.chrome.runtime.lastError = null;
+    } else cb({});
+  };
+  const destroyedClick = await cdpDestroyed.click(9, { ref: 2 });
+  assert.deepStrictEqual(destroyedClick, { ok: false, reason: 'context_destroyed' });
+  await cdpDestroyed.endSession();
+
+  const cdpClear = new CdpController();
+  await cdpClear.beginSession(9);
+  const clearFallbackCalls = [];
+  globalThis.chrome.debugger.sendCommand = (target, method, params, cb) => {
+    clearFallbackCalls.push({ method, params });
+    if (method === 'Page.getFrameTree') cb({});
+    else if (method === 'Runtime.evaluate') cb({ result: {} });
+    else cb({});
+  };
+  await cdpClear.clearRefs({ tabId: 9 });
+  assert.ok(clearFallbackCalls.some((call) => call.method === 'Runtime.evaluate' && !call.params?.contextId));
+
+  const clearIsolatedCalls = [];
+  globalThis.chrome.debugger.sendCommand = (target, method, params, cb) => {
+    clearIsolatedCalls.push({ method, params });
+    if (method === 'Page.getFrameTree') cb({ frameTree: { frame: { id: 'root' } } });
+    else if (method === 'Page.createIsolatedWorld') cb({ executionContextId: 42 });
+    else if (method === 'Runtime.evaluate') cb({ result: {} });
+    else cb({});
+  };
+  await cdpClear.clearRefs({ tabId: 9 });
+  const isolatedEvals = clearIsolatedCalls.filter((call) => call.method === 'Runtime.evaluate');
+  assert.strictEqual(isolatedEvals.length, 1);
+  assert.strictEqual(isolatedEvals[0].params?.contextId, 42);
+  await cdpClear.endSession();
 
   const hiddenPage = { state: 'hidden' };
   const pageCalls = [];

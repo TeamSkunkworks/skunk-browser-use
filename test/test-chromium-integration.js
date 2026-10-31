@@ -2743,6 +2743,17 @@ try {
         decoy.addEventListener('click', () => {
           document.body.dataset.decoy = '1';
         });
+        const input = document.createElement('input');
+        input.id = 'real-input';
+        input.type = 'text';
+        input.value = '';
+        input.style.cssText = 'position:fixed;left:20px;top:70px;width:120px;height:30px;z-index:10';
+        const file = document.createElement('input');
+        file.id = 'real-file';
+        file.type = 'file';
+        file.style.cssText = 'position:fixed;left:20px;top:120px;width:120px;height:30px;z-index:10';
+        document.body.prepend(file);
+        document.body.prepend(input);
         document.body.prepend(decoy);
         document.body.prepend(cancel);
       });
@@ -2800,6 +2811,24 @@ try {
       assert.equal(await page.evaluate(() => document.body.dataset.canceled), '1', '실제 취소 버튼이 클릭되지 않음');
       assert.equal(await page.evaluate(() => document.body.dataset.decoy), undefined, '변조된 querySelector 대상이 클릭됨');
       assert.equal(await frame.evaluate(() => document.body.dataset.clicked), undefined, '교차 출처 iframe 버튼이 가로채기로 클릭됨');
+
+      const inputItem = snapshot.interactiveElements.find((el) => el.id === 'real-input');
+      assert.ok(inputItem, '변조된 페이지에서 실제 입력 요소를 찾지 못함');
+      const inputted = await ctl.formInput(TAB_ID, { ref: inputItem.ref, text: 'safe-text' });
+      assert.equal(inputted.ok, true, JSON.stringify(inputted));
+      assert.equal(await page.evaluate(() => document.getElementById('real-input').value), 'safe-text');
+      assert.equal(await page.evaluate(() => document.getElementById('decoy').value || ''), '');
+
+      const fileItem = snapshot.interactiveElements.find((el) => el.id === 'real-file');
+      assert.ok(fileItem, '변조된 페이지에서 실제 파일 입력 요소를 찾지 못함');
+      const uploaded = await ctl.upload(TAB_ID, { ref: fileItem.ref, path: path.resolve('test/test-comment-policy.js') });
+      assert.equal(uploaded.ok, true, JSON.stringify(uploaded));
+      assert.equal(await page.evaluate(() => document.getElementById('real-file').files.length), 1);
+
+      const failedFormInput = await ctl.formInput(TAB_ID, { ref: inputItem.ref, frameId: 'non-existent-frame', text: 'fail' });
+      assert.deepStrictEqual(failedFormInput, { ok: false, reason: 'isolated_world_failed' });
+      const failedUpload = await ctl.upload(TAB_ID, { ref: fileItem.ref, frameId: 'non-existent-frame', path: path.resolve('test/test-comment-policy.js') });
+      assert.deepStrictEqual(failedUpload, { ok: false, reason: 'isolated_world_failed' });
     }),
   );
 } finally {

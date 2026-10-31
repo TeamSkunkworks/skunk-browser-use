@@ -1572,11 +1572,21 @@ export class CdpController {
   async clearRefs(target) {
     const expression = buildClearRefsScript();
     const sameProcessFrames = async () => {
+      let cleaned = false;
       const tree = await ignoreErrorAsync(() => this.sendCommand(target, 'Page.getFrameTree', {}), null);
-      await Promise.all(flattenFrameTree(tree?.frameTree).map((frame) => ignoreErrorAsync(async () => {
-        const world = await this.sendCommand(target, 'Page.createIsolatedWorld', { frameId: frame.id, worldName: 'agy-browser-use' });
-        if (world?.executionContextId) await this.evaluate(target, expression, { contextId: world.executionContextId });
-      })));
+      const frames = flattenFrameTree(tree?.frameTree);
+      if (frames.length) {
+        await Promise.all(frames.map((frame) => ignoreErrorAsync(async () => {
+          const world = await this.sendCommand(target, 'Page.createIsolatedWorld', { frameId: frame.id, worldName: 'agy-browser-use' });
+          if (world?.executionContextId) {
+            cleaned = true;
+            await this.evaluate(target, expression, { contextId: world.executionContextId });
+          }
+        })));
+      }
+      if (!cleaned) {
+        await ignoreErrorAsync(() => this.evaluate(target, expression));
+      }
     };
     const clears = [
       ignoreErrorAsync(sameProcessFrames),
@@ -2038,9 +2048,15 @@ export class CdpController {
   async scopeFor(target, { sessionId, frameId, allowMainWorld = true } = {}) {
     if (sessionId) return { target: { tabId: target.tabId, sessionId }, contextId: undefined, local: true };
     if (frameId) {
-      const world = await this.sendCommand(target, 'Page.createIsolatedWorld', { frameId, worldName: 'agy-browser-use' });
-      if (!world?.executionContextId && !allowMainWorld) throw new Error('missing isolated world context');
-      return { target, contextId: world?.executionContextId, local: false };
+      try {
+        const world = await this.sendCommand(target, 'Page.createIsolatedWorld', { frameId, worldName: 'agy-browser-use' });
+        if (!world?.executionContextId) throw new Error('missing isolated world context');
+        return { target, contextId: world.executionContextId, local: false };
+      } catch (err) {
+        if (err?.isDialogOpened || !allowMainWorld) throw err;
+        console.warn('Isolated world unavailable, using main world:', err?.message || err);
+        return { target, contextId: undefined, local: false };
+      }
     }
     try {
       const tree = await this.sendCommand(target, 'Page.getFrameTree', {});
@@ -2083,11 +2099,20 @@ export class CdpController {
       if (err?.isDialogOpened) throw err;
       return { ok: false, reason: 'isolated_world_failed' };
     }
-    const hit = await this.evaluate(
-      scoped.target,
-      buildResolveAndClickScript(ref, { scroll }),
-      { userGesture: true, contextId: scoped.contextId },
-    );
+    let hit;
+    try {
+      hit = await this.evaluate(
+        scoped.target,
+        buildResolveAndClickScript(ref, { scroll }),
+        { userGesture: true, contextId: scoped.contextId },
+      );
+    } catch (err) {
+      if (err?.isDialogOpened) throw err;
+      if (/Cannot find context with specified id|Execution context was destroyed|Cannot find default execution context/i.test(String(err?.message || ''))) {
+        return { ok: false, reason: 'context_destroyed' };
+      }
+      throw err;
+    }
     if (!hit?.ok || typeof hit.x !== 'number') {
       return { ok: false, reason: hit?.reason || 'not_found' };
     }
@@ -2265,10 +2290,10 @@ export class CdpController {
     return this.withSession(tabId, async (target) => {
       let scoped;
       try {
-        scoped = await this.scopeFor(target, ref ? { sessionId, frameId } : {});
+        scoped = await this.scopeFor(target, { sessionId, frameId, allowMainWorld: false });
       } catch (err) {
         if (err?.isDialogOpened) throw err;
-        return { ok: false, reason: 'not_found' };
+        return { ok: false, reason: 'isolated_world_failed' };
       }
       let objectId = '';
       try {
@@ -2316,7 +2341,13 @@ export class CdpController {
   async formInput(tabId, { ref, text, option, checked, frameId, sessionId }) {
     return this.withSession(tabId, async (target) => {
       if (!ref) return { ok: false, reason: 'missing_ref' };
-      const scoped = await this.scopeFor(target, { sessionId, frameId });
+      let scoped;
+      try {
+        scoped = await this.scopeFor(target, { sessionId, frameId, allowMainWorld: false });
+      } catch (err) {
+        if (err?.isDialogOpened) throw err;
+        return { ok: false, reason: 'isolated_world_failed' };
+      }
       const result = await this.evaluate(scoped.target, buildFormInputScript(ref, text, option, checked), { userGesture: true, contextId: scoped.contextId });
       if (result?.editable) return this.typeInScope(scoped, { ref, text: text ?? '' });
       if (result?.ok) return { ok: true, detail: result.detail ?? (result.value != null ? `value=${result.value}` : `checked=${result.checked}`) };
