@@ -13629,6 +13629,103 @@ async function testParallelChildFrameReadingAndDeterministicOrder() {
   }
 }
 
+async function testChildFrameResolutionBudgetAndOrder() {
+  console.log('\n[TEST] Child frame resolution honors the time budget and concurrency cap, and keeps tree order (#584)...');
+
+  const frameTreeOf = (ids) => ({
+    frameTree: {
+      frame: { id: 'root', url: 'https://example.com/app' },
+      childFrames: ids.map((id) => ({ frame: { id, url: `https://${id}.example/` } })),
+    },
+  });
+
+  const makeCtl = ({ ids, worldDelay = () => 0, hang = new Set() }) => {
+    const ctl = new CdpController();
+    const stats = { active: 0, peak: 0 };
+    ctl.sendCommand = async (target, method, params = {}) => {
+      if (method === 'Page.getFrameTree') return frameTreeOf(ids);
+      if (method === 'Page.createIsolatedWorld') {
+        if (hang.has(params.frameId)) return new Promise(() => {});
+        stats.active += 1;
+        stats.peak = Math.max(stats.peak, stats.active);
+        await new Promise((resolve) => setTimeout(resolve, worldDelay(params.frameId)));
+        stats.active -= 1;
+        return { executionContextId: ids.indexOf(params.frameId) + 1 };
+      }
+      return {};
+    };
+    ctl.evaluate = async (evalTarget, expression, { contextId } = {}) => {
+      const refBase = Number(String(expression || '').match(/const REF_BASE = (\d+);/)?.[1] || 0);
+      return { interactiveElements: [{ ref: refBase + 1, text: `ctx-${contextId}`, tag: 'button' }], visibleText: '' };
+    };
+    return { ctl, stats };
+  };
+
+  const crossSnapshot = (ids) => ({
+    url: 'https://example.com/app',
+    interactiveElements: [],
+    crossOriginFrames: ids.map((id) => `https://${id}.example/`),
+    visibleText: '',
+  });
+
+  const ids = ['frame-1', 'frame-2', 'frame-3', 'frame-4'];
+  const reversed = makeCtl({ ids, worldDelay: (id) => (5 - Number(id.replace('frame-', ''))) * 15 });
+  const reversedSnapshot = crossSnapshot(ids);
+  await reversed.ctl.collectChildFrames({ tabId: 7 }, reversedSnapshot);
+  assert.deepStrictEqual(reversedSnapshot.interactiveElements.map((el) => el.text), ['ctx-1', 'ctx-2', 'ctx-3', 'ctx-4']);
+  assert.deepStrictEqual(reversedSnapshot.interactiveElements.map((el) => el.ref), [1001, 3001, 5001, 7001]);
+
+  const wideIds = Array.from({ length: 6 }, (_, idx) => `frame-${idx + 1}`);
+  const wide = makeCtl({ ids: wideIds, worldDelay: () => 20 });
+  const wideSnapshot = crossSnapshot(wideIds);
+  await wide.ctl.collectChildFrames({ tabId: 8 }, wideSnapshot);
+  assert.strictEqual(wideSnapshot.interactiveElements.length, 6);
+  assert.ok(wide.stats.peak > 1, `resolution peak was ${wide.stats.peak}, expected > 1`);
+  assert.ok(wide.stats.peak <= MAX_FRAME_CONCURRENCY, `resolution peak ${wide.stats.peak} exceeded ${MAX_FRAME_CONCURRENCY}`);
+
+  const budgetOutcomeCtl = makeCtl({ ids: ['frame-1', 'frame-2'], hang: new Set(['frame-1']) });
+  const budgetStart = Date.now();
+  const budgetOutcome = await budgetOutcomeCtl.ctl.eachChildFrame({ tabId: 9 }, {
+    filter: () => true,
+    timeoutMs: 80,
+  }, async (scope) => scope.contextId);
+  const budgetDuration = Date.now() - budgetStart;
+  assert.ok(budgetDuration < 800, `hung resolution took ${budgetDuration}ms, expected bounded < 800ms`);
+  assert.deepStrictEqual(budgetOutcome.unread, ['https://frame-1.example/']);
+  assert.deepStrictEqual(budgetOutcome.results.map((item) => item.value), [2]);
+
+  const hungSnapshotCtl = makeCtl({ ids: ['frame-1', 'frame-2'], hang: new Set(['frame-1']) });
+  const hungSnapshot = crossSnapshot(['frame-1', 'frame-2']);
+  const hungStart = Date.now();
+  await hungSnapshotCtl.ctl.collectChildFrames({ tabId: 10 }, hungSnapshot);
+  const hungDuration = Date.now() - hungStart;
+  assert.ok(hungDuration < 2500, `hung snapshot took ${hungDuration}ms, expected bounded by the frame budget`);
+  assert.deepStrictEqual(hungSnapshot.interactiveElements.map((el) => el.text), ['ctx-2']);
+  assert.deepStrictEqual(hungSnapshot.unreadFrames, ['https://frame-1.example/']);
+
+  const roundsCtl = makeCtl({ ids: ['frame-1', 'frame-2'] });
+  roundsCtl.ctl.evaluate = async (evalTarget, expression, { contextId } = {}) => {
+    const bases = JSON.parse(String(expression || '').match(/const REF_BASES = (\[[0-9,]+\]);/)[1]);
+    if (contextId === 1 && bases.length < 2) return { refBlocksRequired: 2 };
+    if (contextId === 1) return new Promise(() => {});
+    return { interactiveElements: [{ ref: bases[0] + 1, text: 'frame-2-body', tag: 'button' }], visibleText: '' };
+  };
+  const roundsSnapshot = crossSnapshot(['frame-1', 'frame-2']);
+  await roundsCtl.ctl.collectChildFrames({ tabId: 11 }, roundsSnapshot);
+  assert.deepStrictEqual(roundsSnapshot.interactiveElements.map((el) => el.ref), [3001]);
+  assert.deepStrictEqual(roundsSnapshot.unreadFrames, ['https://frame-1.example/']);
+
+  const slowFind = makeCtl({ ids: ['frame-1', 'frame-2'] });
+  slowFind.ctl.evaluate = async (evalTarget, script, { contextId } = {}) => {
+    if (contextId === 1) await new Promise((resolve) => setTimeout(resolve, 1600));
+    return { ok: true, listed: true, blocked: false, text: `found in ${contextId}` };
+  };
+  const slowMatch = await slowFind.ctl.findInChildFrames({ tabId: 12 }, 'mock-find-script');
+  assert.strictEqual(slowMatch?.text, 'found in 1');
+
+  console.log('✓ Child frame resolution honors the time budget and concurrency cap, and keeps tree order verified.');
+}
+
 async function runAll() {
   ensureMockAgy();
   console.log('========================================================');
@@ -13637,6 +13734,7 @@ async function runAll() {
 
   await testExternalFrameFingerprintCoverage();
   await testParallelChildFrameReadingAndDeterministicOrder();
+  await testChildFrameResolutionBudgetAndOrder();
   await testManifest();
   testRedactNetUrl();
   testPublicPageUrl();

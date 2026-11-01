@@ -54,7 +54,7 @@ const PAGE_FINGERPRINT_EXTERNAL_SCRIPT = getPageFingerprintScript({ externalFram
 export const MAX_CHILD_FRAMES = 8;
 export const MAX_FRAME_CONCURRENCY = 4;
 export const FRAME_READ_TIMEOUT_MS = 1500;
-export const FRAME_REF_BLOCK = 1000;
+const FRAME_REF_BLOCK = 1000;
 
 const FUNCTION_KEYS = Object.fromEntries(Array.from({ length: 12 }, (_, index) => {
   const name = `F${index + 1}`;
@@ -627,6 +627,29 @@ export function shouldReadChildFrame(frameUrl, pageUrl, blockedHints) {
 
 function readableFrameUrl(frameUrl) {
   return Boolean(frameUrl) && frameUrl !== 'about:blank';
+}
+
+function withTimeBudget(task, ms) {
+  if (!ms) return task;
+  let timer = null;
+  return Promise.race([
+    task,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('frame_timeout')), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+async function runLimited(items, limit, fn) {
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const item = items[next];
+      next += 1;
+      await fn(item);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
 }
 
 export function redactNetUrl(url) {
@@ -1837,13 +1860,8 @@ export class CdpController {
   }
 
   async eachChildFrame(target, options = {}, visit) {
-    if (typeof options === 'function') {
-      visit = options;
-      options = {};
-    }
-    const { filter = () => true } = options;
-    const concurrency = clampInt(options.concurrency, 1, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY);
-    const timeoutMs = clampInt(options.timeoutMs, 50, 15000, FRAME_READ_TIMEOUT_MS);
+    const { filter = () => true, concurrency: requestedConcurrency, timeoutMs = 0 } = options;
+    const concurrency = clampInt(requestedConcurrency, 1, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY);
 
     let tree = null;
     try {
@@ -1851,16 +1869,11 @@ export class CdpController {
     } catch (_) {
       tree = null;
     }
-    const frames = flattenFrameTree(tree?.frameTree).slice(1);
-    const rawCandidates = [];
-
-    for (const frame of frames) {
-      rawCandidates.push({
-        type: 'frame',
-        frame,
-        frameUrl: frame.url || '',
-      });
-    }
+    const rawCandidates = flattenFrameTree(tree?.frameTree).slice(1).map((frame) => ({
+      type: 'frame',
+      frame,
+      frameUrl: frame.url || '',
+    }));
 
     if (this.childSessions) {
       for (const child of this.childSessions.values()) {
@@ -1873,12 +1886,14 @@ export class CdpController {
       }
     }
 
+    const labelOf = (cand) => cand.frameUrl || cand.frame?.id || cand.child?.sessionId || 'frame';
+
+    const childScope = (sessionId) => ({ target: { tabId: target.tabId, sessionId }, contextId: undefined });
+
     const resolveScope = async (cand) => {
       if (cand.type === 'childSession') {
-        const childTarget = { tabId: target.tabId, sessionId: cand.child.sessionId };
         return {
-          ok: true,
-          scope: { target: childTarget, contextId: undefined },
+          scope: childScope(cand.child.sessionId),
           meta: { frameId: '', sessionId: cand.child.sessionId, url: cand.frameUrl },
         };
       }
@@ -1890,156 +1905,78 @@ export class CdpController {
         const contextId = world?.executionContextId;
         if (!contextId) throw new Error('no frame context');
         return {
-          ok: true,
           scope: { target, contextId },
           meta: { frameId: cand.frame.id, sessionId: '', url: cand.frameUrl },
         };
       } catch (_) {
         const child = this.findChildSession(cand.frameUrl);
-        if (!child) {
-          return {
-            ok: false,
-            unread: cand.frame.url || cand.frame.id || 'frame',
-          };
-        }
-        try {
-          const childTarget = { tabId: target.tabId, sessionId: child.sessionId };
-          return {
-            ok: true,
-            scope: { target: childTarget, contextId: undefined },
-            meta: { frameId: cand.frame.id, sessionId: child.sessionId, url: cand.frameUrl },
-          };
-        } catch (_) {
-          return {
-            ok: false,
-            unread: cand.frame.url || cand.frame.id || 'frame',
-          };
-        }
-      }
-    };
-
-    const resolvedCache = new Map();
-    const resolveAt = (index) => {
-      if (!resolvedCache.has(index)) {
-        resolvedCache.set(index, resolveScope(rawCandidates[index]));
-      }
-      return resolvedCache.get(index);
-    };
-
-    const runVisitWithTimeout = async (scope, meta) => {
-      let timer = null;
-      try {
-        const outcome = await Promise.race([
-          visit(scope, meta),
-          new Promise((_, reject) => {
-            timer = setTimeout(() => reject(new Error('frame_timeout')), timeoutMs);
-          }),
-        ]);
-        return { ok: true, value: outcome, meta, scope };
-      } catch (_) {
+        if (!child) throw new Error('frame not readable');
         return {
-          ok: false,
-          unread: meta.url || meta.frameId || meta.sessionId || 'frame',
+          scope: childScope(child.sessionId),
+          meta: { frameId: cand.frame.id, sessionId: child.sessionId, url: cand.frameUrl },
         };
-      } finally {
-        if (timer) clearTimeout(timer);
       }
     };
 
-    if (concurrency === 1) {
-      const unread = [];
-      const results = [];
-      const seenUrls = new Set();
-      let visited = 0;
+    const readCandidate = async (cand) => {
+      const read = async () => {
+        const { scope, meta } = await resolveScope(cand);
+        return { ok: true, value: await visit(scope, meta), scope, meta };
+      };
+      try {
+        return await withTimeBudget(read(), timeoutMs);
+      } catch (_) {
+        return { ok: false, unread: labelOf(cand) };
+      }
+    };
 
-      for (let index = 0; index < rawCandidates.length; index += 1) {
-        if (visited >= MAX_CHILD_FRAMES) break;
+    const considered = new Set();
+    const outcomes = new Map();
+    let nextIndex = 0;
+    let successCount = 0;
+    let stopped = false;
+
+    const pickNext = () => {
+      while (nextIndex < rawCandidates.length) {
+        const index = nextIndex;
+        nextIndex += 1;
         const cand = rawCandidates[index];
         if (!filter(cand.frameUrl)) continue;
         const key = this.frameUrlKey(cand.frameUrl);
-        if (cand.type === 'childSession' && seenUrls.has(key)) continue;
-
-        const resolved = await resolveAt(index);
-        if (!resolved.ok) {
-          unread.push(resolved.unread);
-          continue;
-        }
-        const outcome = await runVisitWithTimeout(resolved.scope, resolved.meta);
-        if (!outcome.ok) {
-          unread.push(outcome.unread);
-          continue;
-        }
-        visited += 1;
-        if (resolved.meta.url) seenUrls.add(key);
-        results.push(outcome);
-        if (outcome.value === true) break;
+        if (cand.type === 'childSession' && considered.has(key)) continue;
+        if (cand.frameUrl) considered.add(key);
+        return index;
       }
-
-      return { visited, unread, results };
-    }
-
-    const filteredIndices = [];
-    const seenCandidateUrls = new Set();
-    for (let index = 0; index < rawCandidates.length; index += 1) {
-      const cand = rawCandidates[index];
-      if (!filter(cand.frameUrl)) continue;
-      const key = this.frameUrlKey(cand.frameUrl);
-      if (cand.type === 'childSession' && seenCandidateUrls.has(key)) continue;
-      if (cand.frameUrl) seenCandidateUrls.add(key);
-      filteredIndices.push(index);
-    }
-
-    await Promise.all(filteredIndices.slice(0, MAX_CHILD_FRAMES * 2).map((index) => resolveAt(index)));
-
-    let stopped = false;
-    let nextPos = 0;
-    let successCount = 0;
-    const attemptedIndices = [];
-    const executionResults = new Map();
-
-    const worker = async () => {
-      while (nextPos < filteredIndices.length && !stopped && successCount < MAX_CHILD_FRAMES) {
-        const index = filteredIndices[nextPos++];
-        attemptedIndices.push(index);
-        const resolved = await resolveAt(index);
-        if (stopped || successCount >= MAX_CHILD_FRAMES) break;
-        if (!resolved.ok) {
-          executionResults.set(index, resolved);
-          continue;
-        }
-        const outcome = await runVisitWithTimeout(resolved.scope, resolved.meta);
-        executionResults.set(index, outcome);
-        if (outcome.ok) {
-          successCount += 1;
-          if (outcome.value === true) stopped = true;
-        }
-      }
+      return -1;
     };
 
-    const workerCount = Math.min(concurrency, filteredIndices.length, MAX_CHILD_FRAMES);
-    if (workerCount > 0) {
-      await Promise.all(Array.from({ length: workerCount }, worker));
-    }
+    const worker = async () => {
+      while (!stopped && successCount < MAX_CHILD_FRAMES) {
+        const index = pickNext();
+        if (index < 0) return;
+        const outcome = await readCandidate(rawCandidates[index]);
+        outcomes.set(index, outcome);
+        if (!outcome.ok) continue;
+        successCount += 1;
+        if (outcome.value === true) stopped = true;
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(concurrency, rawCandidates.length) }, worker));
 
-    attemptedIndices.sort((a, b) => a - b);
     const unread = [];
     const results = [];
-    let visited = 0;
-
-    for (const index of attemptedIndices) {
-      if (visited >= MAX_CHILD_FRAMES) break;
-      const outcome = executionResults.get(index);
+    for (let index = 0; index < rawCandidates.length && results.length < MAX_CHILD_FRAMES; index += 1) {
+      const outcome = outcomes.get(index);
       if (!outcome) continue;
       if (!outcome.ok) {
         unread.push(outcome.unread);
         continue;
       }
-      visited += 1;
       results.push(outcome);
       if (outcome.value === true) break;
     }
 
-    return { visited, unread, results };
+    return { visited: results.length, unread, results };
   }
 
   appendFrameText(snapshot, url, text) {
@@ -2048,29 +1985,42 @@ export class CdpController {
     snapshot.visibleText = [snapshot.visibleText, frameTextBlock(url, body)].filter(Boolean).join('\n');
   }
 
-  async collectChildFrames(target, snapshot) {
-    const { visited, unread, results = [] } = await this.eachChildFrame(target, {
-      filter: (frameUrl) => shouldReadChildFrame(frameUrl, snapshot.url, snapshot.crossOriginFrames),
-    }, async (scope, meta) => {
-      const refBase = this.frameRefBase(target.tabId, meta);
-      const refBases = [refBase];
-      const inner = await this.evaluate(scope.target, getSnapshotScript({ stableRefs: true, refBase, refBases }), { contextId: scope.contextId }) || {};
-      const offset = meta.frameId ? await this.frameOffset(target, meta.frameId) : { x: 0, y: 0 };
-      return { inner, offset, refBase, refBases };
-    });
+  async readSnapshotFrame(target, job) {
+    const read = async () => {
+      job.inner = await this.evaluate(job.scope.target, getSnapshotScript({ stableRefs: true, refBase: job.refBases[0], refBases: job.refBases }), { contextId: job.scope.contextId }) || {};
+      if (!job.offset) job.offset = job.meta.frameId ? await this.frameOffset(target, job.meta.frameId) : { x: 0, y: 0 };
+    };
+    try {
+      await withTimeBudget(read(), FRAME_READ_TIMEOUT_MS);
+    } catch (_) {
+      job.failed = true;
+    }
+  }
 
-    for (const item of results) {
-      if (!item?.value) continue;
-      let { inner } = item.value;
-      const { offset, refBase, refBases } = item.value;
-      while (inner?.refBlocksRequired) {
-        while (refBases.length < inner.refBlocksRequired) {
-          refBases.push(this.frameRefBase(target.tabId, item.meta, refBases.length));
-        }
-        inner = await this.evaluate(item.scope.target, getSnapshotScript({ stableRefs: true, refBase, refBases }), { contextId: item.scope.contextId }) || {};
+  async collectChildFrames(target, snapshot) {
+    const { visited, unread, results } = await this.eachChildFrame(target, {
+      filter: (frameUrl) => shouldReadChildFrame(frameUrl, snapshot.url, snapshot.crossOriginFrames),
+      timeoutMs: FRAME_READ_TIMEOUT_MS,
+    }, async (scope, meta) => ({ scope, meta, refBases: [] }));
+
+    const jobs = results.map((item) => item.value);
+    let pending = jobs;
+    while (pending.length) {
+      for (const job of pending) {
+        const needed = job.inner?.refBlocksRequired || 1;
+        while (job.refBases.length < needed) job.refBases.push(this.frameRefBase(target.tabId, job.meta, job.refBases.length));
       }
-      this.absorbFrameElements(snapshot, inner, offset, { frameId: item.meta.frameId, sessionId: item.meta.sessionId });
-      this.appendFrameText(snapshot, item.meta.url, inner?.visibleText);
+      await runLimited(pending, MAX_FRAME_CONCURRENCY, (job) => this.readSnapshotFrame(target, job));
+      pending = jobs.filter((job) => !job.failed && job.inner?.refBlocksRequired);
+    }
+
+    for (const job of jobs) {
+      if (job.failed) {
+        unread.push(job.meta.url || job.meta.frameId || job.meta.sessionId || 'frame');
+        continue;
+      }
+      this.absorbFrameElements(snapshot, job.inner, job.offset, { frameId: job.meta.frameId, sessionId: job.meta.sessionId });
+      this.appendFrameText(snapshot, job.meta.url, job.inner.visibleText);
     }
 
     if (visited === 0) {
@@ -2172,6 +2122,7 @@ export class CdpController {
         const externalFrameUrls = [...(page.externalFrameUrls || [])];
         const { visited, unread } = await this.eachChildFrame(target, {
           concurrency: 1,
+          timeoutMs: FRAME_READ_TIMEOUT_MS,
           filter: (frameUrl) => shouldReadChildFrame(frameUrl, page.url, externalFrameUrls),
         }, async (scope, meta) => {
           const inner = await this.evaluate(scope.target, script, { contextId: scope.contextId });
@@ -2481,7 +2432,7 @@ export class CdpController {
 
   async readFrameTexts(target) {
     const blocks = [];
-    const { unread, results = [] } = await this.eachChildFrame(target, { filter: readableFrameUrl }, async (scope, meta) => {
+    const { unread, results = [] } = await this.eachChildFrame(target, { filter: readableFrameUrl, timeoutMs: FRAME_READ_TIMEOUT_MS }, async (scope, meta) => {
       const read = await this.evaluate(scope.target, buildReadTextScript(), { contextId: scope.contextId });
       const body = String(read?.text || '').trim();
       return body ? frameTextBlock(meta.url, body) : '';
