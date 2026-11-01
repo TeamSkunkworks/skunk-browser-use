@@ -2178,7 +2178,26 @@ async function testDebuggerSession() {
   assert.deepStrictEqual(destroyedHover, { ok: false, reason: 'context_destroyed' });
   const destroyedType = await cdpDestroyed.type(9, { ref: 2, text: 'hi' });
   assert.deepStrictEqual(destroyedType, { ok: false, reason: 'context_destroyed' });
+  const destroyedUpload = await cdpDestroyed.upload(9, { ref: 2, path: path.resolve('test/run-tests.js') });
+  assert.deepStrictEqual(destroyedUpload, { ok: false, reason: 'context_destroyed' });
   await cdpDestroyed.endSession();
+
+  const cdpObserveFallback = new CdpController();
+  await cdpObserveFallback.beginSession(9);
+  const observeFallbackCalls = [];
+  globalThis.chrome.debugger.sendCommand = (target, method, params, cb) => {
+    observeFallbackCalls.push({ method, params });
+    if (method === 'Runtime.evaluate') cb({ result: { value: { ok: true, text: 'found', listed: false } } });
+    else cb({});
+  };
+  const observedFind = await cdpObserveFallback.find(9, { query: 'found' });
+  assert.strictEqual(observedFind.ok, true);
+  const observedEvals = observeFallbackCalls.filter((call) => call.method === 'Runtime.evaluate');
+  assert.ok(observedEvals.length > 0);
+  assert.ok(observedEvals.every((call) => call.params?.contextId === undefined), 'Observation falls back to the main world when the isolated world cannot be created');
+  const observedFormInput = await cdpObserveFallback.formInput(9, { ref: 2, text: 'hi' });
+  assert.deepStrictEqual(observedFormInput, { ok: false, reason: 'isolated_world_failed' }, 'Input paths stay fail-closed in the same state');
+  await cdpObserveFallback.endSession();
 
   const cdpClear = new CdpController();
   await cdpClear.beginSession(9);

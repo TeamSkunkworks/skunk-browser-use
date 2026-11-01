@@ -10,6 +10,10 @@ function logIgnored(error) {
   console.debug('CDP command ignored:', error?.message || error);
 }
 
+function isContextLostError(error) {
+  return /Cannot find context with specified id|Execution context was destroyed|Cannot find default execution context/i.test(String(error?.message || ''));
+}
+
 function sanitizeRef(ref) {
   if (ref === null || ref === undefined) {
     throw new Error('Element ref cannot be null or undefined');
@@ -2077,7 +2081,7 @@ export class CdpController {
         !scoped.contextId
         || err?.isDialogOpened
         || err?.isCommandTimeout
-        || !/Cannot find context with specified id|Execution context was destroyed|Cannot find default execution context/i.test(String(err?.message || ''))
+        || !isContextLostError(err)
       ) {
         throw err;
       }
@@ -2101,7 +2105,7 @@ export class CdpController {
       );
     } catch (err) {
       if (err?.isDialogOpened) throw err;
-      if (/Cannot find context with specified id|Execution context was destroyed|Cannot find default execution context/i.test(String(err?.message || ''))) {
+      if (isContextLostError(err)) {
         return { ok: false, reason: 'context_destroyed' };
       }
       throw err;
@@ -2306,6 +2310,7 @@ export class CdpController {
         return { ok: true, detail: `uploaded ${clean.length} file(s)` };
       } catch (err) {
         if (err?.isDialogOpened) throw err;
+        if (isContextLostError(err)) return { ok: false, reason: 'context_destroyed' };
         return { ok: false, reason: 'not_found' };
       } finally {
         if (objectId) await this.sendCommand(scoped.target, 'Runtime.releaseObject', { objectId }).catch(logIgnored);
@@ -2338,7 +2343,7 @@ export class CdpController {
         result = await this.evaluate(scoped.target, buildFormInputScript(ref, text, option, checked), { userGesture: true, contextId: scoped.contextId });
       } catch (err) {
         if (err?.isDialogOpened) throw err;
-        if (/Cannot find context with specified id|Execution context was destroyed|Cannot find default execution context/i.test(String(err?.message || ''))) {
+        if (isContextLostError(err)) {
           return { ok: false, reason: 'context_destroyed' };
         }
         throw err;
@@ -2546,7 +2551,7 @@ export class CdpController {
       focused = await this.evaluate(scoped.target, buildFocusAndSelectScript(ref, append), { userGesture: true, contextId: scoped.contextId });
     } catch (err) {
       if (err?.isDialogOpened) throw err;
-      if (/Cannot find context with specified id|Execution context was destroyed|Cannot find default execution context/i.test(String(err?.message || ''))) {
+      if (isContextLostError(err)) {
         return { ok: false, reason: 'context_destroyed' };
       }
       throw err;
@@ -2643,7 +2648,7 @@ export class CdpController {
         hit = await this.evaluate(scoped.target, buildHoverScript(ref), { userGesture: true, contextId: scoped.contextId });
       } catch (err) {
         if (err?.isDialogOpened) throw err;
-        if (/Cannot find context with specified id|Execution context was destroyed|Cannot find default execution context/i.test(String(err?.message || ''))) {
+        if (isContextLostError(err)) {
           return { ok: false, reason: 'context_destroyed' };
         }
         throw err;
