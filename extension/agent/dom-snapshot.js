@@ -690,6 +690,8 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       } catch (e) {}
       if (el.getAttribute('aria-pressed') === 'true') bits.push('pressed');
       if (el.selected || el.getAttribute('aria-selected') === 'true') bits.push('selected');
+      if (el.readOnly || el.getAttribute('aria-readonly') === 'true') bits.push('readonly');
+      if (el.required || el.getAttribute('aria-required') === 'true') bits.push('required');
       return bits.join(',');
     }
 
