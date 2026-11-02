@@ -12,7 +12,7 @@ import http from 'http';
 import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, armIdleClose, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession, armStandbySession, closeStandbySession, standbySessions, STANDBY_IDLE_LIMIT_MS } from '../bridge/server.js';
 import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, cachedAvailableModels, extractAndValidateAction, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree } from '../bridge/agy-client.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
-import { buildFocusAndSelectScript, buildSettleScript, buildSettleWatchScript, buildSettleReadScript, buildSettleStopScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits, splitKeyCombo } from '../extension/agent/cdp-controller.js';
+import { buildFocusAndSelectScript, buildSettleScript, buildSettleWatchScript, buildSettleReadScript, buildSettleStopScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
@@ -13514,6 +13514,389 @@ async function testExternalFrameFingerprintCoverage() {
   console.log('✓ External frame fingerprints cache complete reads and reject incomplete coverage.');
 }
 
+async function testParallelChildFrameReadingAndDeterministicOrder() {
+  console.log('\n[TEST] Cross-origin child frames read in parallel with concurrency cap, deterministic ordering, and time budget (#584)...');
+
+  assert.strictEqual(MAX_CHILD_FRAMES, 8);
+  assert.strictEqual(MAX_FRAME_CONCURRENCY, 4);
+  assert.strictEqual(FRAME_READ_TIMEOUT_MS, 1500);
+
+  const prevDebugger = globalThis.chrome?.debugger;
+  const prevRuntime = globalThis.chrome?.runtime;
+
+  try {
+    let activeEvaluations = 0;
+    let peakEvaluations = 0;
+    let currentFrames = [
+      { id: 'frame-1', url: 'https://cross1.example/' },
+      { id: 'frame-2', url: 'https://cross2.example/' },
+      { id: 'frame-3', url: 'https://cross3.example/' },
+      { id: 'frame-4', url: 'https://cross4.example/' },
+    ];
+    const delays = {
+      'frame-1': 50,
+      'frame-2': 50,
+      'frame-3': 50,
+      'frame-4': 50,
+    };
+
+    globalThis.chrome = globalThis.chrome || {};
+    globalThis.chrome.runtime = { lastError: null };
+    globalThis.chrome.debugger = {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: (target, method, params, cb) => {
+        if (method === 'Page.getFrameTree') {
+          cb({
+            frameTree: {
+              frame: { id: 'root', url: 'https://example.com/app' },
+              childFrames: currentFrames.map((f) => ({ frame: f })),
+            },
+          });
+          return;
+        }
+        if (method === 'Page.createIsolatedWorld') {
+          cb(null);
+          return;
+        }
+        if (method === 'DOM.getFrameOwner') {
+          cb({ backendNodeId: 100 });
+          return;
+        }
+        if (method === 'DOM.getBoxModel') {
+          cb({ model: { content: [10, 20, 100, 20, 100, 80, 10, 80] } });
+          return;
+        }
+        if (method === 'Runtime.evaluate') {
+          const frameId = target.sessionId ? target.sessionId.replace('session-', 'frame-') : 'root';
+          const delay = delays[frameId] || 0;
+          const refMatch = String(params.expression || '').match(/const REF_BASE = (\d+);/);
+          const refBase = refMatch ? Number(refMatch[1]) : 0;
+          activeEvaluations += 1;
+          peakEvaluations = Math.max(peakEvaluations, activeEvaluations);
+          setTimeout(() => {
+            activeEvaluations -= 1;
+            const num = frameId.replace('frame-', '');
+            cb({
+              result: {
+                value: {
+                  interactiveElements: [
+                    { ref: refBase + 1, text: `Button ${num}`, tag: 'button', rect: { x: 5, y: 5, width: 20, height: 10 } },
+                  ],
+                  visibleText: `Frame ${num} Body`,
+                },
+              },
+            });
+          }, delay);
+          return;
+        }
+        cb({});
+      },
+      onEvent: { addListener() {}, removeListener() {} },
+    };
+
+    const ctl = new CdpController();
+    ctl.childSessions = new Map([
+      ['session-1', { type: 'iframe', sessionId: 'session-1', url: 'https://cross1.example/' }],
+      ['session-2', { type: 'iframe', sessionId: 'session-2', url: 'https://cross2.example/' }],
+      ['session-3', { type: 'iframe', sessionId: 'session-3', url: 'https://cross3.example/' }],
+      ['session-4', { type: 'iframe', sessionId: 'session-4', url: 'https://cross4.example/' }],
+    ]);
+
+    const snapshot = {
+      url: 'https://example.com/app',
+      interactiveElements: [],
+      crossOriginFrames: [
+        'https://cross1.example/',
+        'https://cross2.example/',
+        'https://cross3.example/',
+        'https://cross4.example/',
+      ],
+      visibleText: 'Main Body',
+    };
+
+    const startMs = Date.now();
+    await ctl.collectChildFrames({ tabId: 1 }, snapshot);
+    const duration = Date.now() - startMs;
+
+    assert.ok(duration < 500, `4 frames with 50ms delay took ${duration}ms, expected parallel execution < 500ms`);
+    assert.ok(peakEvaluations > 1, `peak concurrency was ${peakEvaluations}, expected > 1`);
+    assert.ok(peakEvaluations <= MAX_FRAME_CONCURRENCY, `peak concurrency ${peakEvaluations} exceeded ${MAX_FRAME_CONCURRENCY}`);
+
+    assert.strictEqual(snapshot.interactiveElements.length, 4);
+    assert.deepStrictEqual(snapshot.interactiveElements.map((el) => el.text), [
+      'Button 1',
+      'Button 2',
+      'Button 3',
+      'Button 4',
+    ]);
+    assert.strictEqual(snapshot.interactiveElements[0].ref, 1001);
+    assert.strictEqual(snapshot.interactiveElements[1].ref, 3001);
+    assert.strictEqual(snapshot.interactiveElements[2].ref, 5001);
+    assert.strictEqual(snapshot.interactiveElements[3].ref, 7001);
+
+    assert.ok(
+      snapshot.visibleText.includes('Main Body\n[frame https://cross1.example/]\nFrame 1 Body\n[frame https://cross2.example/]\nFrame 2 Body\n[frame https://cross3.example/]\nFrame 3 Body\n[frame https://cross4.example/]\nFrame 4 Body'),
+      snapshot.visibleText,
+    );
+
+    delays['frame-1'] = 80;
+    delays['frame-2'] = 40;
+    delays['frame-3'] = 20;
+    delays['frame-4'] = 5;
+
+    const reverseSnapshot = {
+      url: 'https://example.com/app',
+      interactiveElements: [],
+      crossOriginFrames: [
+        'https://cross1.example/',
+        'https://cross2.example/',
+        'https://cross3.example/',
+        'https://cross4.example/',
+      ],
+      visibleText: '',
+    };
+
+    const reverseCtl = new CdpController();
+    reverseCtl.childSessions = new Map([
+      ['session-1', { type: 'iframe', sessionId: 'session-1', url: 'https://cross1.example/' }],
+      ['session-2', { type: 'iframe', sessionId: 'session-2', url: 'https://cross2.example/' }],
+      ['session-3', { type: 'iframe', sessionId: 'session-3', url: 'https://cross3.example/' }],
+      ['session-4', { type: 'iframe', sessionId: 'session-4', url: 'https://cross4.example/' }],
+    ]);
+
+    await reverseCtl.collectChildFrames({ tabId: 2 }, reverseSnapshot);
+
+    assert.deepStrictEqual(reverseSnapshot.interactiveElements.map((el) => el.text), [
+      'Button 1',
+      'Button 2',
+      'Button 3',
+      'Button 4',
+    ]);
+    assert.strictEqual(reverseSnapshot.interactiveElements[0].ref, 1001);
+    assert.strictEqual(reverseSnapshot.interactiveElements[1].ref, 3001);
+    assert.strictEqual(reverseSnapshot.interactiveElements[2].ref, 5001);
+    assert.strictEqual(reverseSnapshot.interactiveElements[3].ref, 7001);
+
+    currentFrames = [
+      { id: 'frame-1', url: 'https://cross1.example/' },
+      { id: 'frame-2', url: 'https://cross2.example/' },
+    ];
+
+    const hangingCtl = new CdpController();
+    hangingCtl.childSessions = new Map([
+      ['session-1', { type: 'iframe', sessionId: 'session-1', url: 'https://cross1.example/' }],
+      ['session-2', { type: 'iframe', sessionId: 'session-2', url: 'https://cross2.example/' }],
+    ]);
+
+    delays['frame-1'] = 10;
+    delays['frame-2'] = 2000;
+
+    const hangStart = Date.now();
+    const hangOutcome = await hangingCtl.eachChildFrame({ tabId: 3 }, {
+      filter: (url) => url.includes('cross'),
+      timeoutMs: 80,
+    }, async (scope, meta) => {
+      const frameId = meta.sessionId.replace('session-', 'frame-');
+      await new Promise((resolve) => setTimeout(resolve, delays[frameId] || 0));
+      return { read: true, id: frameId };
+    });
+    const hangDuration = Date.now() - hangStart;
+
+    assert.ok(hangDuration < 800, `timed out frame took ${hangDuration}ms, expected bounded < 800ms`);
+    assert.strictEqual(hangOutcome.visited, 1);
+    assert.strictEqual(hangOutcome.unread.length, 1);
+    assert.strictEqual(hangOutcome.unread[0], 'https://cross2.example/');
+    assert.strictEqual(hangOutcome.results.length, 1);
+    assert.deepStrictEqual(hangOutcome.results[0].value, { read: true, id: 'frame-1' });
+
+    const evaluatedFindSessions = [];
+    const findCtl = new CdpController();
+    findCtl.childSessions = new Map([
+      ['session-1', { type: 'iframe', sessionId: 'session-1', url: 'https://cross1.example/' }],
+      ['session-2', { type: 'iframe', sessionId: 'session-2', url: 'https://cross2.example/' }],
+      ['session-3', { type: 'iframe', sessionId: 'session-3', url: 'https://cross3.example/' }],
+    ]);
+    currentFrames = [
+      { id: 'frame-1', url: 'https://cross1.example/' },
+      { id: 'frame-2', url: 'https://cross2.example/' },
+      { id: 'frame-3', url: 'https://cross3.example/' },
+    ];
+    findCtl.evaluate = async (evalTarget) => {
+      evaluatedFindSessions.push(evalTarget.sessionId);
+      return { ok: true, listed: true, blocked: false, text: `Found in ${evalTarget.sessionId}` };
+    };
+    const foundMatch = await findCtl.findInChildFrames({ tabId: 4 }, 'mock-find-script');
+    assert.deepStrictEqual(evaluatedFindSessions, ['session-1']);
+    assert.strictEqual(foundMatch?.text, 'Found in session-1');
+
+    const multiBlockCtl = new CdpController();
+    multiBlockCtl.childSessions = new Map([
+      ['session-1', { type: 'iframe', sessionId: 'session-1', url: 'https://cross1.example/' }],
+      ['session-2', { type: 'iframe', sessionId: 'session-2', url: 'https://cross2.example/' }],
+    ]);
+    currentFrames = [
+      { id: 'frame-1', url: 'https://cross1.example/' },
+      { id: 'frame-2', url: 'https://cross2.example/' },
+    ];
+    multiBlockCtl.evaluate = async (evalTarget, expression) => {
+      const basesMatch = String(expression || '').match(/const REF_BASES = (\[[0-9,]+\]);/);
+      const bases = basesMatch ? JSON.parse(basesMatch[1]) : [0];
+      const isFirst = evalTarget.sessionId === 'session-1';
+      await new Promise((resolve) => setTimeout(resolve, isFirst ? 40 : 5));
+      if (bases.length < 2) {
+        return { refBlocksRequired: 2 };
+      }
+      return {
+        interactiveElements: [
+          { ref: bases[0] + 1, text: `${evalTarget.sessionId}-b0`, tag: 'button' },
+          { ref: bases[1] + 1, text: `${evalTarget.sessionId}-b1`, tag: 'button' },
+        ],
+        visibleText: '',
+      };
+    };
+    const multiBlockSnapshot = {
+      url: 'https://example.com/app',
+      interactiveElements: [],
+      crossOriginFrames: ['https://cross1.example/', 'https://cross2.example/'],
+      visibleText: '',
+    };
+    await multiBlockCtl.collectChildFrames({ tabId: 5 }, multiBlockSnapshot);
+    assert.deepStrictEqual(
+      multiBlockSnapshot.interactiveElements.map((el) => ({ text: el.text, ref: el.ref })),
+      [
+        { text: 'session-1-b0', ref: 1001 },
+        { text: 'session-1-b1', ref: 5001 },
+        { text: 'session-2-b0', ref: 3001 },
+        { text: 'session-2-b1', ref: 7001 },
+      ],
+    );
+
+    const capCtl = new CdpController();
+    capCtl.childSessions = new Map(
+      Array.from({ length: 8 }, (_, idx) => [
+        `session-${idx + 2}`,
+        { type: 'iframe', sessionId: `session-${idx + 2}`, url: `https://cross${idx + 2}.example/` },
+      ]),
+    );
+    currentFrames = [
+      { id: 'frame-unresolvable', url: 'https://unresolvable.example/' },
+      ...Array.from({ length: 8 }, (_, idx) => ({
+        id: `frame-${idx + 2}`,
+        url: `https://cross${idx + 2}.example/`,
+      })),
+    ];
+    const capOutcome = await capCtl.eachChildFrame({ tabId: 6 }, {
+      filter: () => true,
+    }, async (scope, meta) => ({ url: meta.url }));
+    assert.strictEqual(capOutcome.visited, 8);
+    assert.strictEqual(capOutcome.results.length, 8);
+    assert.deepStrictEqual(capOutcome.unread, ['https://unresolvable.example/']);
+
+    console.log('✓ Cross-origin child frames read in parallel with concurrency cap, deterministic ordering, and time budget verified.');
+  } finally {
+    globalThis.chrome.debugger = prevDebugger;
+    globalThis.chrome.runtime = prevRuntime;
+  }
+}
+
+async function testChildFrameResolutionBudgetAndOrder() {
+  console.log('\n[TEST] Child frame resolution honors the time budget and concurrency cap, and keeps tree order (#584)...');
+
+  const frameTreeOf = (ids) => ({
+    frameTree: {
+      frame: { id: 'root', url: 'https://example.com/app' },
+      childFrames: ids.map((id) => ({ frame: { id, url: `https://${id}.example/` } })),
+    },
+  });
+
+  const makeCtl = ({ ids, worldDelay = () => 0, hang = new Set() }) => {
+    const ctl = new CdpController();
+    const stats = { active: 0, peak: 0 };
+    ctl.sendCommand = async (target, method, params = {}) => {
+      if (method === 'Page.getFrameTree') return frameTreeOf(ids);
+      if (method === 'Page.createIsolatedWorld') {
+        if (hang.has(params.frameId)) return new Promise(() => {});
+        stats.active += 1;
+        stats.peak = Math.max(stats.peak, stats.active);
+        await new Promise((resolve) => setTimeout(resolve, worldDelay(params.frameId)));
+        stats.active -= 1;
+        return { executionContextId: ids.indexOf(params.frameId) + 1 };
+      }
+      return {};
+    };
+    ctl.evaluate = async (evalTarget, expression, { contextId } = {}) => {
+      const refBase = Number(String(expression || '').match(/const REF_BASE = (\d+);/)?.[1] || 0);
+      return { interactiveElements: [{ ref: refBase + 1, text: `ctx-${contextId}`, tag: 'button' }], visibleText: '' };
+    };
+    return { ctl, stats };
+  };
+
+  const crossSnapshot = (ids) => ({
+    url: 'https://example.com/app',
+    interactiveElements: [],
+    crossOriginFrames: ids.map((id) => `https://${id}.example/`),
+    visibleText: '',
+  });
+
+  const ids = ['frame-1', 'frame-2', 'frame-3', 'frame-4'];
+  const reversed = makeCtl({ ids, worldDelay: (id) => (5 - Number(id.replace('frame-', ''))) * 15 });
+  const reversedSnapshot = crossSnapshot(ids);
+  await reversed.ctl.collectChildFrames({ tabId: 7 }, reversedSnapshot);
+  assert.deepStrictEqual(reversedSnapshot.interactiveElements.map((el) => el.text), ['ctx-1', 'ctx-2', 'ctx-3', 'ctx-4']);
+  assert.deepStrictEqual(reversedSnapshot.interactiveElements.map((el) => el.ref), [1001, 3001, 5001, 7001]);
+
+  const wideIds = Array.from({ length: 6 }, (_, idx) => `frame-${idx + 1}`);
+  const wide = makeCtl({ ids: wideIds, worldDelay: () => 20 });
+  const wideSnapshot = crossSnapshot(wideIds);
+  await wide.ctl.collectChildFrames({ tabId: 8 }, wideSnapshot);
+  assert.strictEqual(wideSnapshot.interactiveElements.length, 6);
+  assert.ok(wide.stats.peak > 1, `resolution peak was ${wide.stats.peak}, expected > 1`);
+  assert.ok(wide.stats.peak <= MAX_FRAME_CONCURRENCY, `resolution peak ${wide.stats.peak} exceeded ${MAX_FRAME_CONCURRENCY}`);
+
+  const budgetOutcomeCtl = makeCtl({ ids: ['frame-1', 'frame-2'], hang: new Set(['frame-1']) });
+  const budgetStart = Date.now();
+  const budgetOutcome = await budgetOutcomeCtl.ctl.eachChildFrame({ tabId: 9 }, {
+    filter: () => true,
+    timeoutMs: 80,
+  }, async (scope) => scope.contextId);
+  const budgetDuration = Date.now() - budgetStart;
+  assert.ok(budgetDuration < 800, `hung resolution took ${budgetDuration}ms, expected bounded < 800ms`);
+  assert.deepStrictEqual(budgetOutcome.unread, ['https://frame-1.example/']);
+  assert.deepStrictEqual(budgetOutcome.results.map((item) => item.value), [2]);
+
+  const hungSnapshotCtl = makeCtl({ ids: ['frame-1', 'frame-2'], hang: new Set(['frame-1']) });
+  const hungSnapshot = crossSnapshot(['frame-1', 'frame-2']);
+  const hungStart = Date.now();
+  await hungSnapshotCtl.ctl.collectChildFrames({ tabId: 10 }, hungSnapshot);
+  const hungDuration = Date.now() - hungStart;
+  assert.ok(hungDuration < 2500, `hung snapshot took ${hungDuration}ms, expected bounded by the frame budget`);
+  assert.deepStrictEqual(hungSnapshot.interactiveElements.map((el) => el.text), ['ctx-2']);
+  assert.deepStrictEqual(hungSnapshot.unreadFrames, ['https://frame-1.example/']);
+
+  const roundsCtl = makeCtl({ ids: ['frame-1', 'frame-2'] });
+  roundsCtl.ctl.evaluate = async (evalTarget, expression, { contextId } = {}) => {
+    const bases = JSON.parse(String(expression || '').match(/const REF_BASES = (\[[0-9,]+\]);/)[1]);
+    if (contextId === 1 && bases.length < 2) return { refBlocksRequired: 2 };
+    if (contextId === 1) return new Promise(() => {});
+    return { interactiveElements: [{ ref: bases[0] + 1, text: 'frame-2-body', tag: 'button' }], visibleText: '' };
+  };
+  const roundsSnapshot = crossSnapshot(['frame-1', 'frame-2']);
+  await roundsCtl.ctl.collectChildFrames({ tabId: 11 }, roundsSnapshot);
+  assert.deepStrictEqual(roundsSnapshot.interactiveElements.map((el) => el.ref), [3001]);
+  assert.deepStrictEqual(roundsSnapshot.unreadFrames, ['https://frame-1.example/']);
+
+  const slowFind = makeCtl({ ids: ['frame-1', 'frame-2'] });
+  slowFind.ctl.evaluate = async (evalTarget, script, { contextId } = {}) => {
+    if (contextId === 1) await new Promise((resolve) => setTimeout(resolve, 1600));
+    return { ok: true, listed: true, blocked: false, text: `found in ${contextId}` };
+  };
+  const slowMatch = await slowFind.ctl.findInChildFrames({ tabId: 12 }, 'mock-find-script');
+  assert.strictEqual(slowMatch?.text, 'found in 1');
+
+  console.log('✓ Child frame resolution honors the time budget and concurrency cap, and keeps tree order verified.');
+}
+
 async function runAll() {
   ensureMockAgy();
   console.log('========================================================');
@@ -13521,6 +13904,8 @@ async function runAll() {
   console.log('========================================================');
 
   await testExternalFrameFingerprintCoverage();
+  await testParallelChildFrameReadingAndDeterministicOrder();
+  await testChildFrameResolutionBudgetAndOrder();
   await testManifest();
   testRedactNetUrl();
   testPublicPageUrl();
