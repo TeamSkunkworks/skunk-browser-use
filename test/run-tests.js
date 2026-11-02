@@ -624,7 +624,7 @@ async function testSensitiveDataMasking() {
       list[0] = el;
       return list;
     };
-    for (const [name, value] of [['aria-checked', 'true'], ['aria-pressed', 'true'], ['aria-selected', 'true'], ['aria-current', 'page'], ['aria-disabled', 'true']]) {
+    for (const [name, value] of [['aria-checked', 'true'], ['aria-pressed', 'true'], ['aria-selected', 'true'], ['aria-current', 'page'], ['aria-disabled', 'true'], ['aria-readonly', 'true'], ['aria-required', 'true']]) {
       assert.notStrictEqual(
         fingerprintOf(ariaAt({ [name]: value })),
         fingerprintOf(ariaAt({})),
@@ -843,7 +843,7 @@ async function testSensitiveDataMasking() {
       'an input value change must change the signature',
     );
     const stateAt = (state) => elements.map((el, i) => (i === 50 ? { ...el, state } : el));
-    for (const state of ['pressed', 'selected', 'checked']) {
+    for (const state of ['pressed', 'selected', 'checked', 'readonly', 'required']) {
       assert.notStrictEqual(
         pageSignature(snap(stateAt(state), bodyBefore)),
         pageSignature(snap(elements, bodyBefore)),

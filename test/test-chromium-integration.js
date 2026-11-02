@@ -301,6 +301,13 @@ setTimeout(() => {
   '/aria-switch': `<html><body><button id="s" role="switch" aria-checked="false" onclick="this.setAttribute('aria-checked', String(this.getAttribute('aria-checked') !== 'true'))">알림 받기</button></body></html>`,
   '/aria-pressed': `<html><body><button id="p" aria-pressed="false" onclick="this.setAttribute('aria-pressed', String(this.getAttribute('aria-pressed') !== 'true'))">굵게</button></body></html>`,
   '/aria-checkbox': `<html><body><div id="c" role="checkbox" tabindex="0" aria-checked="false" onclick="this.setAttribute('aria-checked', String(this.getAttribute('aria-checked') !== 'true'))">약관 동의</div></body></html>`,
+  '/form-constraints': `<html><body>
+<input id="ro" value="고정 값" readonly aria-label="주문 번호">
+<input id="rq" aria-label="이메일" required>
+<div id="ar" role="textbox" tabindex="0" aria-readonly="true" aria-label="요약">요약 내용</div>
+<div id="ax" role="textbox" tabindex="0" aria-required="true" aria-label="메모">메모</div>
+<button id="tg" type="button" onclick="document.getElementById('ro').toggleAttribute('readonly')">잠금 전환</button>
+</body></html>`,
   '/controlled-choice': `<html><body>
 <label><input id="agree" type="checkbox"> 약관 동의</label>
 <label><input id="news" type="checkbox"> 뉴스레터</label>
@@ -1868,6 +1875,31 @@ try {
       }),
     );
   }
+
+  await run('관찰 상태: readonly·required 입력과 ARIA 속성이 관찰 줄에 보이고 잠금 전환이 페이지 서명을 바꾼다', () =>
+    withController('/form-constraints', async ({ ctl }) => {
+      const before = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const byId = (id) => before.interactiveElements.find((el) => el.id === id);
+      assert.match(byId('ro').state, /readonly/, JSON.stringify(byId('ro')));
+      assert.match(byId('rq').state, /required/, JSON.stringify(byId('rq')));
+      assert.match(byId('ar').state, /readonly/, JSON.stringify(byId('ar')));
+      assert.match(byId('ax').state, /required/, JSON.stringify(byId('ax')));
+      const rows = formatObservationLines(before.interactiveElements);
+      assert.match(rows, /textbox "주문 번호"[^\n]*readonly/, rows);
+      assert.match(rows, /textbox "이메일"[^\n]*required/, rows);
+
+      const toggle = byId('tg');
+      assert.ok(toggle, '관찰에 잠금 전환 버튼이 없음');
+      const clicked = await ctl.click(TAB_ID, { ref: toggle.ref });
+      assert.equal(clicked.ok, true, JSON.stringify(clicked));
+      await ctl.waitForSettle(TAB_ID);
+
+      const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const unlocked = after.interactiveElements.find((el) => el.id === 'ro');
+      assert.ok(!unlocked.state.includes('readonly'), unlocked.state);
+      assert.notEqual(pageSignature(after), pageSignature(before), 'readonly 전환 뒤 페이지 서명이 같다');
+    }),
+  );
 
   await run('스냅샷 캐시: 역할도 조작 요소도 없는 본문 패널이 표시 전환되면 캐시 대신 바뀐 본문을 돌려준다', () =>
     withController('/text-panels', async ({ ctl }) => {
