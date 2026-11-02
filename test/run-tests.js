@@ -1304,6 +1304,7 @@ async function testAgyLoginRequiresModelList() {
     "const fs = require('fs');",
     "const path = require('path');",
     "const spec = JSON.parse(fs.readFileSync(path.join(__dirname, 'spec.json'), 'utf8'));",
+    'if (spec.pidPath) fs.writeFileSync(spec.pidPath, String(process.pid));',
     'setTimeout(() => {',
     '  if (spec.stdout) process.stdout.write(spec.stdout);',
     '  if (spec.stderr) process.stderr.write(spec.stderr);',
@@ -1433,12 +1434,22 @@ async function testAgyLoginRequiresModelList() {
     assert.doesNotMatch(networkFailure.error, /로그인/);
     assert.deepStrictEqual(cachedAvailableModels, ['gemini-3.8-flash-low'], 'a failed check keeps the last successful model list');
 
-    fs.writeFileSync(specPath, JSON.stringify({ stdout: 'gemini-3.8-flash-medium Gemini 3.8 Flash (Medium)\n', stderr: '', code: 0, delayMs: 300 }));
-    const timedOut = await checkAgyStatus({ timeoutMs: 100 });
+    const pidPath = path.join(tmpDir, 'timed-out.pid');
+    fs.writeFileSync(specPath, JSON.stringify({
+      stdout: 'gemini-3.8-flash-medium Gemini 3.8 Flash (Medium)\n',
+      stderr: '',
+      code: 0,
+      delayMs: 10000,
+      pidPath,
+    }));
+    const pendingTimeout = checkAgyStatus({ timeoutMs: 1500 });
+    const timedOutChildPid = await waitForPidFile(pidPath);
+    assert.ok(timedOutChildPid, 'the child must start before the status timeout');
+    const timedOut = await pendingTimeout;
     assert.strictEqual(timedOut.loggedIn, false);
     assert.strictEqual(timedOut.reason, 'timeout');
     assert.match(timedOut.error, /시간 초과/);
-    await new Promise((resolve) => setTimeout(resolve, 1000));
+    assert.strictEqual(await waitForProcessExit(timedOutChildPid), true, 'the status timeout must terminate the child');
     assert.deepStrictEqual(cachedAvailableModels, ['gemini-3.8-flash-low'], 'the late close of a timed-out check must not replace the model list');
 
     fs.writeFileSync(specPath, JSON.stringify({ stdout: '', stderr: notLoggedInStderr, code: 1 }));

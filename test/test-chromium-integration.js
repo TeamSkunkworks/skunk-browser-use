@@ -489,7 +489,7 @@ function installChromeDebuggerShim(session) {
 
 async function waitUntil(predicate, message) {
   const deadline = Date.now() + COMMAND_TIMEOUT_MS;
-  while (!predicate()) {
+  while (!(await predicate())) {
     if (Date.now() > deadline) throw new Error(message);
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
@@ -657,11 +657,33 @@ async function assertPdfViewerObservation(pdfUrl) {
     const observed = await extensionPage.evaluate(async (url) => {
       const { CdpController } = await import('./agent/cdp-controller.js');
       const tab = await chrome.tabs.create({ url, active: true });
-      await new Promise((resolve) => setTimeout(resolve, 4000));
+      await new Promise((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          try { chrome.tabs.onUpdated.removeListener(onUpdated); } catch (_) {}
+          resolve();
+        };
+        const onUpdated = (tabId, info) => {
+          if (tabId === tab.id && info.status === 'complete') finish();
+        };
+        chrome.tabs.onUpdated.addListener(onUpdated);
+        chrome.tabs.get(tab.id).then((current) => {
+          if (current?.status === 'complete') finish();
+        }).catch(() => {});
+        setTimeout(finish, 5000);
+      });
       const ctl = new CdpController();
       try {
         await ctl.beginSession(tab.id);
-        const snapshot = await ctl.takeSnapshot(tab.id);
+        await ctl.waitForSettle(tab.id).catch(() => {});
+        let snapshot = await ctl.takeSnapshot(tab.id);
+        const deadline = Date.now() + 2000;
+        while (!snapshot.overflowNote?.includes("Chrome's viewer") && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          snapshot = await ctl.takeSnapshot(tab.id);
+        }
         return {
           elements: snapshot.interactiveElements.map((item) => item.ariaLabel || item.text),
           visibleText: snapshot.visibleText,
@@ -2695,15 +2717,15 @@ try {
       assert.ok(before.every(([, shadow]) => shadow), '테스트 전제: 인라인 box-shadow가 있어야 한다');
 
       await ctl.click(TAB_ID, { ref: refs.b });
-      await sleep(900);
+      await waitUntil(async () => JSON.stringify(await readInlineStyles(page)) === JSON.stringify(before), '클릭 뒤 인라인 스타일이 바뀌었다');
       assert.deepStrictEqual(await readInlineStyles(page), before, '클릭 뒤 인라인 스타일이 바뀌었다');
 
       await ctl.type(TAB_ID, { ref: refs.a, text: 'x' });
-      await sleep(900);
+      await waitUntil(async () => JSON.stringify(await readInlineStyles(page)) === JSON.stringify(before), '입력 뒤 인라인 스타일이 바뀌었다');
       assert.deepStrictEqual(await readInlineStyles(page), before, '입력 뒤 인라인 스타일이 바뀌었다');
 
       await ctl.hover(TAB_ID, { ref: refs.b });
-      await sleep(900);
+      await waitUntil(async () => JSON.stringify(await readInlineStyles(page)) === JSON.stringify(before), '호버 뒤 인라인 스타일이 바뀌었다');
       assert.deepStrictEqual(await readInlineStyles(page), before, '호버 뒤 인라인 스타일이 바뀌었다');
     }),
   );
@@ -2717,7 +2739,7 @@ try {
       await ctl.click(TAB_ID, { ref: refs.b });
       await ctl.click(TAB_ID, { ref: refs.b });
       await ctl.hover(TAB_ID, { ref: refs.b });
-      await sleep(1200);
+      await waitUntil(async () => JSON.stringify(await readInlineStyles(page)) === JSON.stringify(before), '연속 하이라이트 뒤 인라인 스타일이 굳었다');
       assert.deepStrictEqual(await readInlineStyles(page), before, '연속 하이라이트 뒤 인라인 스타일이 굳었다');
     }),
   );
