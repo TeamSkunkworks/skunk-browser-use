@@ -12600,6 +12600,23 @@ async function testAgentTabActionsStayInTargetWindow() {
 
     state = world();
     globalThis.chrome = state.chrome;
+    const inactiveNextRun = loopOn(12, 8);
+    await inactiveNextRun.ensureAgentTabGroup(12);
+    state.tabs.get(11).active = false;
+    state.tabs.get(12).active = true;
+    const groupedTabIds = [];
+    const groupTabs = state.chrome.tabs.group;
+    state.chrome.tabs.group = async (options) => {
+      groupedTabIds.push(options.tabIds);
+      return groupTabs(options);
+    };
+    assert.deepStrictEqual(await inactiveNextRun.executeAction({ action: 'close_tab', tabId: 12 }, null), { ok: true, detail: 'closed 12; switched to 11' });
+    assert.strictEqual(state.tabs.get(11).active, true, 'close_tab explicitly activates the replacement target tab');
+    assert.deepStrictEqual(groupedTabIds.at(-1), [11], 'close_tab adds the replacement target tab to the agent tab group');
+    state.chrome.tabs.group = groupTabs;
+
+    state = world();
+    globalThis.chrome = state.chrome;
     const selfClosed = loopOn(12, 8);
     selfClosed.moveTargetTab(state.tabs.get(12));
     state.tabs.delete(12);
