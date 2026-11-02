@@ -1526,8 +1526,8 @@ export class CdpController {
         if (method === 'Network.responseReceived') {
           const url = redactNetUrl(params?.response?.url || '');
           const status = params?.response?.status || '';
-          const last = [...this.networkLogs].reverse().find((row) => row.url === url && row.status === '');
-          if (last) last.status = status;
+          const row = this.pendingRequests?.get(params?.requestId)?.row;
+          if (row) row.status = status;
           else this.pushNetwork({ method: '', url, status });
           return;
         }

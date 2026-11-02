@@ -1,0 +1,71 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { CdpController } from '../extension/agent/cdp-controller.js';
+
+test('network responses stay with their request IDs', async (t) => {
+  const previousChrome = globalThis.chrome;
+  let listener;
+  globalThis.chrome = {
+    runtime: {},
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: (_target, _method, _params, cb) => cb({}),
+      onEvent: {
+        addListener(fn) { listener = fn; },
+        removeListener() { listener = null; },
+      },
+    },
+  };
+  const controller = new CdpController();
+  try {
+    await controller.beginSession(4);
+    const emit = (method, params) => listener({ tabId: 4 }, `Network.${method}`, params);
+    const start = (requestId, query) => emit('requestWillBeSent', {
+      requestId, type: 'Fetch',
+      request: { method: 'GET', url: `https://example.com/api/item?${query}` },
+    });
+    const respond = (requestId, status) => emit('responseReceived', {
+      requestId, response: { url: 'https://example.com/api/item?private=value', status },
+    });
+    for (const order of [[0, 1], [1, 0]]) {
+      await t.test(`concurrent responses in order ${order}`, () => {
+        const offset = controller.networkLogs.length;
+        start('ok', 'id=1');
+        start('error', 'id=2');
+        for (const index of order) respond(['ok', 'error'][index], [200, 500][index]);
+        assert.deepEqual(controller.networkLogs.slice(offset).map(({ method, url, status }) => ({ method, url, status })), [
+          { method: 'GET', url: 'https://example.com/api/item', status: 200 },
+          { method: 'GET', url: 'https://example.com/api/item', status: 500 },
+        ]);
+        emit('loadingFinished', { requestId: 'ok' });
+        emit('loadingFinished', { requestId: 'error' });
+      });
+    }
+    await t.test('untracked response does not overwrite a pending request', () => {
+      start('pending', 'id=pending');
+      const pending = controller.networkLogs.at(-1);
+      respond('unknown', 404);
+      assert.equal(pending.status, '');
+      assert.deepEqual(controller.networkLogs.at(-1), {
+        method: '', url: 'https://example.com/api/item', status: 404,
+      });
+      respond('pending', 201);
+      assert.equal(pending.status, 201);
+      emit('loadingFinished', { requestId: 'pending' });
+    });
+    await t.test('sequential polling keeps each completed status', () => {
+      const offset = controller.networkLogs.length;
+      for (const status of [200, 503, 204]) {
+        start('poll', 'id=poll');
+        respond('poll', status);
+        emit('loadingFinished', { requestId: 'poll' });
+      }
+      assert.deepEqual(controller.networkLogs.slice(offset).map((row) => row.status), [200, 503, 204]);
+      assert.equal(controller.pendingRequests.size, 0);
+    });
+  } finally {
+    await controller.endSession();
+    globalThis.chrome = previousChrome;
+  }
+});
