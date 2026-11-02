@@ -6,7 +6,7 @@ import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { chromium } from 'playwright';
 import { CdpController } from '../extension/agent/cdp-controller.js';
-import { CONTEXT_ROW_TEXT_LIMIT, formatObservationLines } from '../extension/agent/dom-snapshot.js';
+import { CONTEXT_ROW_TEXT_LIMIT, formatObservationLines, getSnapshotScript } from '../extension/agent/dom-snapshot.js';
 import { pageControlFailureReason, PAGE_UNCONTROLLABLE } from '../extension/agent/agent-loop.js';
 import { PAGE_FINGERPRINT_SCRIPT, pageSignature } from '../extension/agent/page-fingerprint.js';
 
@@ -739,11 +739,13 @@ async function assertDelayedHiddenDrag(fixture, resultExpression, expectedMode, 
   });
 }
 
+const MAIN_SNAPSHOT_SCRIPT = getSnapshotScript({ stableRefs: true });
+
 function countPageSnapshots(ctl) {
   const counter = { count: 0 };
   const originalEvaluate = ctl.evaluate.bind(ctl);
   ctl.evaluate = async (target, expression, options) => {
-    if (String(expression).includes('inPageSnapshot') && !options?.contextId && !target.sessionId) counter.count += 1;
+    if (expression === MAIN_SNAPSHOT_SCRIPT && !target.sessionId) counter.count += 1;
     return originalEvaluate(target, expression, options);
   };
   return counter;
@@ -772,9 +774,20 @@ async function countAgyRefs(page) {
 }
 
 async function setDocumentVisibility(page, state) {
+  const expr = `Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => ${JSON.stringify(state)} })`;
   await page.evaluate((value) => {
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => value });
   }, state);
+  await new Promise((resolve, reject) => {
+    chrome.debugger.sendCommand({ tabId: TAB_ID }, 'Page.getFrameTree', {}, (tree) => {
+      const frameId = tree?.frameTree?.frame?.id;
+      if (!frameId) return reject(new Error('setDocumentVisibility: frameId를 얻지 못했습니다'));
+      chrome.debugger.sendCommand({ tabId: TAB_ID }, 'Page.createIsolatedWorld', { frameId, worldName: 'agy-browser-use' }, (world) => {
+        if (!world?.executionContextId) return reject(new Error('setDocumentVisibility: executionContextId를 얻지 못했습니다'));
+        chrome.debugger.sendCommand({ tabId: TAB_ID }, 'Runtime.evaluate', { expression: expr, contextId: world.executionContextId }, () => resolve());
+      });
+    });
+  });
 }
 
 function sleep(ms) {
@@ -1268,6 +1281,12 @@ try {
       const blocked = await ctl.upload(TAB_ID, { ref: refs.b, path: '/tmp/none' });
       assert.ok(Date.now() - uploadStarted < COMMAND_TIMEOUT_MS, 'upload가 대화상자를 기다리며 멈춤');
       assert.equal(blocked.reason, 'dialog_open');
+
+      const waitStarted = Date.now();
+      const waitBlocked = await ctl.waitFor(TAB_ID, { text: 'second', timeoutMs: 1000 });
+      assert.ok(Date.now() - waitStarted < COMMAND_TIMEOUT_MS, 'wait가 대화상자를 기다리며 멈춤');
+      assert.equal(waitBlocked.ok, false);
+      assert.equal(waitBlocked.reason, 'dialog_open');
     }),
   );
 
@@ -1307,8 +1326,9 @@ try {
   );
 
   await run('큰 article의 문맥 탐색은 중복 링크 수와 무관하게 한 번만 제한된 노드를 읽는다', () =>
-    withController('/large-article', async ({ page, ctl }) => {
-      await page.evaluate(() => {
+    withController('/large-article', async ({ ctl }) => {
+      const scope = await ctl.scopeFor(ctl.session.target);
+      await ctl.evaluate(scope.target, `(() => {
         window.__articleWalks = { created: 0, visited: 0 };
         const createTreeWalker = Document.prototype.createTreeWalker;
         Document.prototype.createTreeWalker = function (...args) {
@@ -1323,9 +1343,9 @@ try {
           }
           return walker;
         };
-      });
+      })()`, { contextId: scope.contextId });
       const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const walks = await page.evaluate(() => window.__articleWalks);
+      const walks = await ctl.evaluate(scope.target, 'window.__articleWalks', { contextId: scope.contextId });
       assert.equal(walks.created, 1);
       assert.equal(walks.visited, CONTEXT_ROW_TEXT_LIMIT + 1);
       assert.equal(snapshot.interactiveElements.filter((item) => item.text === 'Read more').length, 31);
@@ -2224,6 +2244,16 @@ try {
     }),
   );
 
+  await run('wait text: 기다리는 도중 문서가 이동해도 새 문서의 글을 기다려 성공한다', () =>
+    withController('/iframe-cross-host', async ({ ctl, page }) => {
+      const pending = ctl.waitFor(TAB_ID, { text: 'Order complete', timeoutMs: 5000 });
+      await sleep(400);
+      await page.goto(base + '/wait-scopes');
+      const result = await pending;
+      assert.equal(result.ok, true, JSON.stringify(result));
+    }),
+  );
+
   await run('iframe 본문: 교차 출처 iframe의 글이 관찰·페이지 read에 들어가고 요소는 read {ref}·find로 읽힌다', () =>
     withController('/iframe-cross-host', async ({ ctl }) => {
       const snapshot = await ctl.takeSnapshot(TAB_ID);
@@ -2248,12 +2278,13 @@ try {
 
   await run('본문 ref가 1000을 넘어도 교차 출처 iframe ref와 겹치지 않는다', () =>
     withController('/iframe-cross-host', async ({ page, ctl }) => {
-      await page.evaluate(() => {
+      const scope = await ctl.scopeFor(ctl.session.target);
+      await ctl.evaluate(scope.target, `(() => {
         window[Symbol.for('agy.refCounter')] = 995;
         const controls = document.createElement('div');
-        controls.innerHTML = Array.from({ length: 20 }, (_, index) => `<button>Post ${index}</button>`).join('');
+        controls.innerHTML = Array.from({ length: 20 }, (_, index) => '<button>Post ' + index + '</button>').join('');
         document.body.prepend(controls);
-      });
+      })()`, { contextId: scope.contextId });
       const snapshot = await ctl.takeSnapshot(TAB_ID);
       const refs = snapshot.interactiveElements.map((el) => el.ref);
       assert.equal(new Set(refs).size, refs.length);
@@ -2847,6 +2878,135 @@ try {
 
   await run('drag: 숨김 탭에서 늦은 mouseMoved 응답에도 HTML5 drop을 완료한다', () =>
     assertDelayedHiddenDrag('/html5-drag', () => document.body.dataset.dropped, 'html5 drag dispatched', 'card'),
+  );
+
+  await run('격리 월드: 페이지가 getBoundingClientRect·querySelector·elementFromPoint를 변조해도 실제 요소 좌표를 읽어 교차 출처 iframe 대신 원래 버튼을 클릭한다', () =>
+    withController('/iframe-cross-host', async ({ page, ctl }) => {
+      const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
+      assert.ok(frame, '교차 출처 iframe이 로드되지 않았다');
+      await frame.evaluate(() => {
+        const pay = document.getElementById('pay');
+        pay.addEventListener('click', () => {
+          document.body.dataset.clicked = '1';
+        });
+      });
+      await page.evaluate(() => {
+        const cancel = document.createElement('button');
+        cancel.id = 'cancel';
+        cancel.type = 'button';
+        cancel.textContent = '취소';
+        cancel.style.cssText = 'position:fixed;left:20px;top:20px;width:80px;height:30px;z-index:10';
+        cancel.addEventListener('click', () => {
+          document.body.dataset.canceled = '1';
+        });
+        const decoy = document.createElement('button');
+        decoy.id = 'decoy';
+        decoy.type = 'button';
+        decoy.textContent = '함정';
+        decoy.style.cssText = 'position:fixed;left:300px;top:20px;width:80px;height:30px;z-index:10';
+        decoy.addEventListener('click', () => {
+          document.body.dataset.decoy = '1';
+        });
+        const input = document.createElement('input');
+        input.id = 'real-input';
+        input.type = 'text';
+        input.value = '';
+        input.style.cssText = 'position:fixed;left:20px;top:70px;width:120px;height:30px;z-index:10';
+        const file = document.createElement('input');
+        file.id = 'real-file';
+        file.type = 'file';
+        file.style.cssText = 'position:fixed;left:20px;top:120px;width:120px;height:30px;z-index:10';
+        document.body.prepend(file);
+        document.body.prepend(input);
+        document.body.prepend(decoy);
+        document.body.prepend(cancel);
+      });
+
+      const payBox = await frame.locator('#pay').boundingBox();
+      assert.ok(payBox, '교차 출처 iframe 버튼 좌표를 읽지 못함');
+
+      await page.evaluate((spoofRect) => {
+        const cancel = document.getElementById('cancel');
+        const decoy = document.getElementById('decoy');
+        Element.prototype.getBoundingClientRect = function () {
+          return {
+            x: spoofRect.x,
+            y: spoofRect.y,
+            top: spoofRect.y,
+            left: spoofRect.x,
+            width: spoofRect.width,
+            height: spoofRect.height,
+            right: spoofRect.x + spoofRect.width,
+            bottom: spoofRect.y + spoofRect.height,
+            toJSON() { return this; },
+          };
+        };
+        Document.prototype.querySelector = function () {
+          return decoy;
+        };
+        Element.prototype.querySelector = function () {
+          return decoy;
+        };
+        Document.prototype.querySelectorAll = function () {
+          return [decoy];
+        };
+        Element.prototype.querySelectorAll = function () {
+          return [decoy];
+        };
+        Document.prototype.elementFromPoint = function () {
+          return cancel;
+        };
+      }, payBox);
+
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const cancelItem = snapshot.interactiveElements.find((el) => el.id === 'cancel');
+      assert.ok(cancelItem, '변조된 페이지에서 실제 취소 버튼을 찾지 못함');
+      assert.equal(cancelItem.rect.centerX, 60);
+      assert.equal(cancelItem.rect.centerY, 35);
+
+      const resolved = await ctl.resolveRefPoint(ctl.session.target, { ref: cancelItem.ref });
+      assert.deepStrictEqual(
+        { ok: resolved.ok, x: resolved.x, y: resolved.y },
+        { ok: true, x: 60, y: 35 },
+      );
+
+      const clicked = await ctl.click(TAB_ID, { ref: cancelItem.ref });
+      assert.equal(clicked.ok, true, JSON.stringify(clicked));
+      assert.equal(await page.evaluate(() => document.body.dataset.canceled), '1', '실제 취소 버튼이 클릭되지 않음');
+      assert.equal(await page.evaluate(() => document.body.dataset.decoy), undefined, '변조된 querySelector 대상이 클릭됨');
+      assert.equal(await frame.evaluate(() => document.body.dataset.clicked), undefined, '교차 출처 iframe 버튼이 가로채기로 클릭됨');
+
+      const inputItem = snapshot.interactiveElements.find((el) => el.id === 'real-input');
+      assert.ok(inputItem, '변조된 페이지에서 실제 입력 요소를 찾지 못함');
+      const inputted = await ctl.formInput(TAB_ID, { ref: inputItem.ref, text: 'safe-text' });
+      assert.equal(inputted.ok, true, JSON.stringify(inputted));
+      assert.equal(await page.evaluate(() => document.getElementById('real-input').value), 'safe-text');
+      assert.equal(await page.evaluate(() => document.getElementById('decoy').value || ''), '');
+
+      const fileItem = snapshot.interactiveElements.find((el) => el.id === 'real-file');
+      assert.ok(fileItem, '변조된 페이지에서 실제 파일 입력 요소를 찾지 못함');
+      const uploaded = await ctl.upload(TAB_ID, { ref: fileItem.ref, path: path.resolve('test/test-comment-policy.js') });
+      assert.equal(uploaded.ok, true, JSON.stringify(uploaded));
+      assert.equal(await page.evaluate(() => document.getElementById('real-file').files.length), 1);
+      const typed = await ctl.type(TAB_ID, { ref: inputItem.ref, text: 'safe-typed' });
+      assert.equal(typed.ok, true, JSON.stringify(typed));
+      assert.equal(await page.evaluate(() => document.getElementById('real-input').value), 'safe-typed');
+      assert.equal(await page.evaluate(() => document.getElementById('decoy').value || ''), '');
+
+      const hovered = await ctl.hover(TAB_ID, { ref: cancelItem.ref });
+      assert.equal(hovered.ok, true, JSON.stringify(hovered));
+      assert.equal(hovered.x, 60);
+      assert.equal(hovered.y, 35);
+
+      const failedFormInput = await ctl.formInput(TAB_ID, { ref: inputItem.ref, frameId: 'non-existent-frame', text: 'fail' });
+      assert.deepStrictEqual(failedFormInput, { ok: false, reason: 'isolated_world_failed' });
+      const failedUpload = await ctl.upload(TAB_ID, { ref: fileItem.ref, frameId: 'non-existent-frame', path: path.resolve('test/test-comment-policy.js') });
+      assert.deepStrictEqual(failedUpload, { ok: false, reason: 'isolated_world_failed' });
+      const failedType = await ctl.type(TAB_ID, { ref: inputItem.ref, frameId: 'non-existent-frame', text: 'fail' });
+      assert.deepStrictEqual(failedType, { ok: false, reason: 'isolated_world_failed' });
+      const failedHover = await ctl.hover(TAB_ID, { ref: cancelItem.ref, frameId: 'non-existent-frame' });
+      assert.deepStrictEqual(failedHover, { ok: false, reason: 'isolated_world_failed' });
+    }),
   );
 } finally {
   try {
