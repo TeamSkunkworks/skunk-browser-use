@@ -64,6 +64,39 @@ test('network responses stay with their request IDs', async (t) => {
       assert.deepEqual(controller.networkLogs.slice(offset).map((row) => row.status), [200, 503, 204]);
       assert.equal(controller.pendingRequests.size, 0);
     });
+    await t.test('failure updates a retained request without adding a duplicate', () => {
+      start('failed', 'secret=value');
+      const count = controller.networkLogs.length;
+      emit('loadingFailed', { requestId: 'failed', errorText: 'net::ERR_CONNECTION_RESET' });
+      assert.equal(controller.networkLogs.length, count);
+      assert.deepEqual(controller.networkLogs.at(-1), {
+        method: 'GET', url: 'https://example.com/api/item', status: 'net::ERR_CONNECTION_RESET',
+      });
+      assert.equal(controller.pendingRequests.size, 0);
+    });
+    for (const outcome of ['response', 'failure']) {
+      await t.test(`${outcome} remains visible after its request is evicted`, () => {
+        start('slow', 'secret=slow');
+        const evicted = controller.networkLogs.at(-1);
+        for (let index = 0; index < 85; index++) {
+          start(`later-${index}`, `id=${index}`);
+          emit('loadingFinished', { requestId: `later-${index}` });
+        }
+        assert.equal(controller.networkLogs.includes(evicted), false);
+        const retained = controller.networkLogs.slice(1).map((row) => ({ ...row }));
+        const status = outcome === 'response' ? 200 : 'net::ERR_CONNECTION_RESET';
+        if (outcome === 'response') respond('slow', status);
+        else emit('loadingFailed', { requestId: 'slow', errorText: status });
+        assert.equal(controller.networkLogs.length, 80);
+        assert.deepEqual(controller.networkLogs.slice(0, -1), retained);
+        assert.deepEqual(controller.networkLogs.at(-1), {
+          method: outcome === 'response' ? '' : 'ERR', url: 'https://example.com/api/item', status,
+        });
+        assert.ok(controller.networkDetail().includes(`${status} https://example.com/api/item`));
+        emit('loadingFinished', { requestId: 'slow' });
+        assert.equal(controller.pendingRequests.size, 0);
+      });
+    }
   } finally {
     await controller.endSession();
     globalThis.chrome = previousChrome;
