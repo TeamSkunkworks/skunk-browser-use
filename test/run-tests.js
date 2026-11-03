@@ -11624,6 +11624,26 @@ async function testAgentLoopBatchExecution() {
   console.log('\n[TEST] AgentLoop batch execution, interruption, and failure handling...');
   const previousChrome = globalThis.chrome;
   try {
+    const batchBridge = (actions) => {
+      let turns = 0;
+      return {
+        async queryAction() {
+          turns++;
+          return turns === 1 ? { success: true, action: { action: 'batch', actions } } : { success: true, action: { action: 'done' } };
+        },
+      };
+    };
+    const assertInterruptionLogged = (loop, stepLogs, reason) => {
+      const interrupted = loop.history.find((h) => h.status === 'interrupted');
+      assert.ok(interrupted);
+      assert.strictEqual(interrupted.reason, reason);
+      const logged = stepLogs.filter((l) => l.status === '배치 조기 중단');
+      assert.strictEqual(logged.length, 1, 'the interruption reaches onStepLog exactly once');
+      assert.deepStrictEqual(
+        { step: logged[0].step, action: logged[0].action, reason: logged[0].reason, badge: logged[0].badge },
+        { step: interrupted.step, action: 'batch', reason, badge: 'auto' },
+      );
+    };
     let currentTab = { id: 101, url: 'https://example.com/page' };
     globalThis.chrome = {
       tabs: {
@@ -11671,7 +11691,8 @@ async function testAgentLoopBatchExecution() {
       },
     };
 
-    const loop1 = new AgentLoop({ cdpController: cdp1, onStepLog() {}, onStatusChange() {} });
+    const stepLogs1 = [];
+    const loop1 = new AgentLoop({ cdpController: cdp1, onStepLog: (entry) => stepLogs1.push(entry), onStatusChange() {} });
     const res1 = await loop1.start({ goal: 'test batch 3', targetTabId: 101, bridgeClient: bridge1 });
     assert.strictEqual(res1.success, true);
     assert.strictEqual(executedActions1.length, 3);
@@ -11684,6 +11705,7 @@ async function testAgentLoopBatchExecution() {
     assert.strictEqual(step1Success[1].action, 'type');
     assert.strictEqual(step1Success[2].action, 'scroll');
     assert.strictEqual(loop1.history.filter((h) => h.status === 'interrupted').length, 0);
+    assert.strictEqual(stepLogs1.filter((l) => l.status === '배치 조기 중단').length, 0, 'a batch that finishes is not reported as interrupted');
 
     currentTab = { id: 101, url: 'https://example.com/step1' };
     const executedActions2 = [];
@@ -11725,7 +11747,8 @@ async function testAgentLoopBatchExecution() {
       },
     };
 
-    const loop2 = new AgentLoop({ cdpController: cdp2, onStepLog() {}, onStatusChange() {} });
+    const stepLogs2 = [];
+    const loop2 = new AgentLoop({ cdpController: cdp2, onStepLog: (entry) => stepLogs2.push(entry), onStatusChange() {} });
     await loop2.start({ goal: 'test batch navigation', targetTabId: 101, bridgeClient: bridge2 });
     assert.strictEqual(executedActions2.length, 1);
     const interrupted2 = loop2.history.find((h) => h.status === 'interrupted');
@@ -11733,6 +11756,7 @@ async function testAgentLoopBatchExecution() {
     assert.strictEqual(interrupted2.action, 'batch');
     assert.strictEqual(interrupted2.step, 1);
     assert.strictEqual(interrupted2.reason, 'Stopped after 1/3 actions: page navigated. Remaining actions were not run.');
+    assertInterruptionLogged(loop2, stepLogs2, 'Stopped after 1/3 actions: page navigated. Remaining actions were not run.');
 
     currentTab = { id: 101, url: 'https://example.com/page' };
     const executedActions3 = [];
@@ -11772,7 +11796,8 @@ async function testAgentLoopBatchExecution() {
       },
     };
 
-    const loop3 = new AgentLoop({ cdpController: cdp3, onStepLog() {}, onStatusChange() {} });
+    const stepLogs3 = [];
+    const loop3 = new AgentLoop({ cdpController: cdp3, onStepLog: (entry) => stepLogs3.push(entry), onStatusChange() {} });
     await loop3.start({ goal: 'test batch failure', targetTabId: 101, bridgeClient: bridge3 });
     assert.strictEqual(executedActions3.length, 1);
     const failed3 = loop3.history.find((h) => h.status === 'failed');
@@ -11783,6 +11808,75 @@ async function testAgentLoopBatchExecution() {
     assert.strictEqual(interrupted3.action, 'batch');
     assert.strictEqual(interrupted3.step, 1);
     assert.strictEqual(interrupted3.reason, 'Stopped after 1/3 actions: action failed. Remaining actions were not run.');
+    assertInterruptionLogged(loop3, stepLogs3, 'Stopped after 1/3 actions: action failed. Remaining actions were not run.');
+    assert.strictEqual(executedActions3.length, 1, 'the actions after the failed click are not run');
+
+    currentTab = { id: 101, url: 'https://example.com/dialog' };
+    const executedActions4 = [];
+    let dialogOpen4 = false;
+    const cdp4 = {
+      async takeSnapshot() {
+        return { url: currentTab.url, interactiveElements: [{ ref: 1 }, { ref: 2 }, { ref: 3 }] };
+      },
+      async click(_tabId, params) { executedActions4.push({ type: 'click', ...params }); dialogOpen4 = true; return { ok: true }; },
+      async type(_tabId, params) { executedActions4.push({ type: 'type', ...params }); return { ok: true }; },
+      async scroll(_tabId, params) { executedActions4.push({ type: 'scroll', ...params }); return { ok: true }; },
+      hasBlockingDialog() { return dialogOpen4; },
+    };
+    const stepLogs4 = [];
+    const loop4 = new AgentLoop({ cdpController: cdp4, onStepLog: (entry) => stepLogs4.push(entry), onStatusChange() {} });
+    await loop4.start({
+      goal: 'test batch dialog',
+      targetTabId: 101,
+      bridgeClient: batchBridge([{ action: 'click', ref: 1 }, { action: 'type', ref: 2, text: 'skip' }, { action: 'scroll' }]),
+    });
+    assert.strictEqual(executedActions4.length, 1, 'a dialog opened by the first action stops the rest of the batch');
+    assertInterruptionLogged(loop4, stepLogs4, 'Stopped after 1/3 actions: dialog opened. Remaining actions were not run.');
+
+    currentTab = { id: 101, url: 'https://example.com/opener' };
+    const executedActions5 = [];
+    let loop5 = null;
+    const cdp5 = {
+      async takeSnapshot() {
+        return { url: currentTab.url, interactiveElements: [{ ref: 1 }, { ref: 2 }, { ref: 3 }] };
+      },
+      async click(_tabId, params) { executedActions5.push({ type: 'click', ...params }); loop5.targetTabId = 202; return { ok: true }; },
+      async type(_tabId, params) { executedActions5.push({ type: 'type', ...params }); return { ok: true }; },
+      async scroll(_tabId, params) { executedActions5.push({ type: 'scroll', ...params }); return { ok: true }; },
+      hasBlockingDialog() { return false; },
+    };
+    const stepLogs5 = [];
+    loop5 = new AgentLoop({ cdpController: cdp5, onStepLog: (entry) => stepLogs5.push(entry), onStatusChange() {} });
+    await loop5.start({
+      goal: 'test batch new tab',
+      targetTabId: 101,
+      bridgeClient: batchBridge([{ action: 'click', ref: 1 }, { action: 'type', ref: 2, text: 'skip' }, { action: 'scroll' }]),
+    });
+    assert.strictEqual(executedActions5.length, 1, 'a new tab opened by the first action stops the rest of the batch');
+    assertInterruptionLogged(loop5, stepLogs5, 'Stopped after 1/3 actions: new tab opened. Remaining actions were not run.');
+
+    currentTab = { id: 101, url: 'https://example.com/last' };
+    const executedActions6 = [];
+    const cdp6 = {
+      async takeSnapshot() {
+        return { url: currentTab.url, interactiveElements: [{ ref: 1 }, { ref: 2 }] };
+      },
+      async click(_tabId, params) {
+        executedActions6.push({ type: 'click', ...params });
+        return params.ref === 2 ? { ok: false, reason: 'click_failed' } : { ok: true };
+      },
+      hasBlockingDialog() { return false; },
+    };
+    const stepLogs6 = [];
+    const loop6 = new AgentLoop({ cdpController: cdp6, onStepLog: (entry) => stepLogs6.push(entry), onStatusChange() {} });
+    await loop6.start({
+      goal: 'test batch last action failure',
+      targetTabId: 101,
+      bridgeClient: batchBridge([{ action: 'click', ref: 1 }, { action: 'click', ref: 2 }]),
+    });
+    assert.strictEqual(executedActions6.length, 2);
+    assert.strictEqual(loop6.history.filter((h) => h.status === 'interrupted').length, 0, 'a failed final action interrupts nothing');
+    assert.strictEqual(stepLogs6.filter((l) => l.status === '배치 조기 중단').length, 0);
   } finally {
     globalThis.chrome = previousChrome;
   }
