@@ -940,13 +940,7 @@ export class AgentLoop {
       if (failed) {
         const failResult = this.recordFailure(snapshot, sub, failReason, outcome?.detail);
         if (i < total - 1) {
-          this.history.push({
-            step: this.currentStep,
-            action: 'batch',
-            status: 'interrupted',
-            reason: `Stopped after ${i + 1}/${total} actions: action failed. Remaining actions were not run.`,
-            url: snapshot?.url,
-          });
+          this.recordBatchInterruption(snapshot, `Stopped after ${i + 1}/${total} actions: action failed. Remaining actions were not run.`);
         }
         if (failResult?.aborted) {
           return { aborted: true, reason: failResult.reason };
@@ -980,19 +974,31 @@ export class AgentLoop {
         }
 
         if (interruption) {
-          this.history.push({
-            step: this.currentStep,
-            action: 'batch',
-            status: 'interrupted',
-            reason: `Stopped after ${i + 1}/${total} actions: ${interruption}. Remaining actions were not run.`,
-            url: snapshot?.url,
-          });
+          this.recordBatchInterruption(snapshot, `Stopped after ${i + 1}/${total} actions: ${interruption}. Remaining actions were not run.`);
           return { ok: false, interrupted: true };
         }
       }
     }
 
     return { ok: true };
+  }
+
+  recordBatchInterruption(snapshot, reason) {
+    this.history.push({
+      step: this.currentStep,
+      action: 'batch',
+      status: 'interrupted',
+      reason,
+      url: snapshot?.url,
+    });
+    this.onStepLog({
+      step: this.currentStep,
+      url: snapshot?.url,
+      action: 'batch',
+      reason,
+      badge: 'auto',
+      status: '배치 조기 중단',
+    });
   }
 
   rememberAction(action, { yielded = false } = {}) {
