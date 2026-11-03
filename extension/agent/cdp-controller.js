@@ -2,7 +2,7 @@ import { clearAgyRefs, composePageText, FRAME_TEXT_LIMIT, frameTextBlock, getSna
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from './ignore-error.js';
 import { createInteractionScope } from './interaction-scope.js';
 import { getPageFingerprintScript, PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
-import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, formatSearchDetail, formatToolsDetail, pageTextCapInline, sliceRead } from './page-tools.js';
+import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, formatSearchDetail, formatToolsDetail, pageTextCapInline, sliceRead, textHelpersSource } from './page-tools.js';
 
 export { PAGE_FINGERPRINT_SCRIPT };
 
@@ -337,10 +337,10 @@ export function buildFocusAndSelectScript(ref, append = false) {
 }
 
 function setTextValueSource() {
-  return `
+  return `${textHelpersSource()}
     function setElementTextValue(el, text) {
       if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
-        if (el.maxLength >= 0) text = text.slice(0, el.maxLength);
+        if (el.maxLength >= 0) text = clipText(text, el.maxLength);
         const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
         const desc = Object.getOwnPropertyDescriptor(proto, 'value');
         if (desc && desc.set) desc.set.call(el, text);
@@ -441,12 +441,12 @@ export function buildFormInputScript(ref, text, option, checked) {
     const value = 'value' in el ? String(el.value) : '';
     const truncated = el.maxLength >= 0 && text.length > el.maxLength;
     const detail = [truncated ? 'truncated by maxlength ' + el.maxLength + ': ' + JSON.stringify(value) : '', previousLength ? 'replaced ' + previousLength + ' chars' : ''].filter(Boolean).join('; ');
-    return { ok: true, value: value.slice(0, 40), ...(detail ? { detail } : {}) };
+    return { ok: true, value: clipText(value, 40), ...(detail ? { detail } : {}) };
   })()`;
 }
 
 export function buildFindScript(query) {
-  const needle = JSON.stringify(String(query || '').slice(0, 200));
+  const needle = JSON.stringify(clipText(String(query || ''), 200));
   return `(() => {
     ${ignoreErrorSource()}
     ${labelHelpersSource()}
@@ -470,7 +470,7 @@ export function buildFindScript(query) {
         if (String(node.data || '').length < needle.length) continue;
         const text = String(node.data || '').replace(/\\s+/g, ' ');
         const at = text.toLowerCase().indexOf(needle);
-        if (at >= 0) texts.push({ holder, slot: node.assignedSlot || null, text: text.slice(Math.max(0, at - 20)) });
+        if (at >= 0) { const from = Math.max(0, at - 20); const low = text.charCodeAt(from); const start = from > 0 && low >= 0xDC00 && low <= 0xDFFF ? from - 1 : from; texts.push({ holder, slot: node.assignedSlot || null, text: text.slice(start) }); }
       }
     }
     function walk(root, acc, texts) {
@@ -573,7 +573,7 @@ export function buildFindScript(query) {
       ...fieldsOf(el, { maskSensitive: true }),
     ].map(clean).filter(Boolean);
     const label = candidates.find((item) => item.toLowerCase().includes(needle)) || candidates[0] || '';
-    return { ok: true, listed, blocked, text: label.slice(0, 80) };
+    return { ok: true, listed, blocked, text: clipText(label, 80) };
   })()`;
 }
 
@@ -659,9 +659,9 @@ async function runLimited(items, limit, fn) {
 export function redactNetUrl(url) {
   try {
     const parsed = new URL(url);
-    return `${parsed.origin}${parsed.pathname}`.slice(0, 180);
+    return clipText(`${parsed.origin}${parsed.pathname}`, 180);
   } catch (_) {
-    return String(url || '').split('?')[0].slice(0, 180);
+    return clipText(String(url || '').split('?')[0], 180);
   }
 }
 
@@ -703,6 +703,7 @@ export function buildReadTextScript(ref) {
     })()`;
   }
   return `(() => {
+    ${textHelpersSource()}
     const composePageText = ${composePageText.toString()};
     return { ok: true, text: composePageText(document), source: 'page' };
   })()`;
@@ -712,8 +713,8 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
   const cleanRef = ref ? String(sanitizeRef(ref)) : '';
   const payload = JSON.stringify({
     ref: cleanRef,
-    text: String(text || '').slice(0, 200),
-    url: String(url || '').slice(0, 300),
+    text: clipText(String(text || ''), 200),
+    url: clipText(String(url || ''), 300),
     state: state === 'hidden' ? 'hidden' : 'visible',
   });
   const finder = cleanRef ? findRefSource(cleanRef) : 'function findRef() { return null; }';
@@ -725,6 +726,7 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
       const matched = href.includes(want.url);
       return { matched, detail: matched ? ('url contains ' + want.url) : 'url waiting' };
     }
+    ${textHelpersSource()}
     const composePageText = ${composePageText.toString()};
     function normalizeText(value) {
       return String(value || '').replace(/\\s+/g, ' ').toLowerCase();
@@ -842,7 +844,7 @@ export function buildFindSearchScript() {
       const aria = el.getAttribute && el.getAttribute('aria-label');
       const placeholder = el.getAttribute && el.getAttribute('placeholder');
       const name = el.getAttribute && el.getAttribute('name');
-      return clean(accessibleName(el, aria) || placeholder || name || el.id || '').slice(0, 80);
+      return clipText(clean(accessibleName(el, aria) || placeholder || name || el.id || ''), 80);
     }
     function isField(el) {
       const tag = String(el.tagName || '').toUpperCase();
@@ -896,10 +898,10 @@ export function buildFindSearchScript() {
         }
         continue;
       }
-      const text = clean((el.innerText || el.textContent || labelOf(el))).slice(0, 60);
+      const text = clipText(clean((el.innerText || el.textContent || labelOf(el))), 60);
       const href = (el.getAttribute && el.getAttribute('href')) || '';
       if (tag === 'A' && href && /search|검색|찾기/i.test(text + ' ' + href) && links.length < 5) {
-        links.push({ ref: refOf(el), text, href: String(href).slice(0, 180) });
+        links.push({ ref: refOf(el), text, href: clipText(String(href), 180) });
         continue;
       }
       const role = el.getAttribute && el.getAttribute('role');
@@ -941,6 +943,7 @@ export function buildSiteToolScript(mode, name, args) {
   });
   return `(async () => {
     ${ignoreErrorSource()}
+    ${textHelpersSource()}
     const request = ${payload};
     function contexts() {
       const found = [];
@@ -976,7 +979,7 @@ export function buildSiteToolScript(mode, name, args) {
             if (!tool || !tool.name) continue;
             tools.push({
               name: String(tool.name),
-              description: String(tool.description || '').slice(0, 240),
+              description: clipText(String(tool.description || ''), 240),
               inputSchema: tool.inputSchema || tool.parameters || null,
             });
           }
@@ -1008,7 +1011,7 @@ export function buildSiteToolScript(mode, name, args) {
         try { text = typeof value === 'string' ? value : JSON.stringify(value); } catch (e) { text = String(value); }
         return { ok: true, detail: ${pageTextCapInline('text', ACTION_RESULT_CAP)} };
       } catch (err) {
-        return { ok: false, reason: String(err && err.message ? err.message : err).slice(0, 300) };
+        return { ok: false, reason: clipText(String(err && err.message ? err.message : err), 300) };
       }
     }
     return { ok: false, reason: lookupError || 'tool_not_found' };
@@ -1018,6 +1021,7 @@ export function buildSiteToolScript(mode, name, args) {
 export function buildPageScript(code) {
   const source = JSON.stringify(String(code ?? ''));
   return `(async () => {
+    ${textHelpersSource()}
     try {
       const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
       const fn = new AsyncFunction(${source});
@@ -1030,7 +1034,7 @@ export function buildPageScript(code) {
       if (text == null) text = '';
       return { ok: true, value: ${pageTextCapInline('text', ACTION_RESULT_CAP)} };
     } catch (err) {
-      return { ok: false, reason: String(err && err.message ? err.message : err).slice(0, 500) };
+      return { ok: false, reason: clipText(String(err && err.message ? err.message : err), 500) };
     }
   })()`;
 }
@@ -1387,7 +1391,7 @@ export class CdpController {
   }
 
   pushConsole(level, text) {
-    const line = String(text || '').slice(0, 500);
+    const line = clipText(String(text || ''), 500);
     this.consoleLogs.push({ level: String(level || 'log'), text: line });
     if (this.consoleLogs.length > 80) this.consoleLogs.shift();
   }
@@ -2023,7 +2027,7 @@ export class CdpController {
   }
 
   appendFrameText(snapshot, url, text) {
-    const body = clipText(String(text || ''), FRAME_TEXT_LIMIT).trim();
+    const body = capTextOnce(String(text || ''), FRAME_TEXT_LIMIT).trim();
     if (!body) return;
     snapshot.visibleText = [snapshot.visibleText, frameTextBlock(url, body)].filter(Boolean).join('\n');
   }

@@ -39,6 +39,19 @@ export function capText(text, cap) {
   return `${value.slice(0, cut)}\n[truncated: showing ${cut} of ${value.length} chars]`;
 }
 
+export function capTextWithin(text, cap) {
+  const value = String(text ?? '');
+  if (value.length <= cap) return value;
+  const markerFor = (cut) => `\n[truncated: showing ${cut} of ${value.length} chars]`;
+  let cut = snapCut(value, 0, cap);
+  let marker = markerFor(cut);
+  while (cut > 0 && cut + marker.length > cap) {
+    cut = snapCut(value, 0, Math.max(0, Math.min(cut - 1, cap - marker.length)));
+    marker = markerFor(cut);
+  }
+  return `${value.slice(0, cut)}${marker}`;
+}
+
 export function capTextOnce(text, cap) {
   const value = String(text ?? '');
   const marked = value.match(/^([\s\S]*)\n\[truncated: showing (\d+) of \d+ chars\]$/);
@@ -47,8 +60,11 @@ export function capTextOnce(text, cap) {
 }
 
 export function pageTextCapInline(expr, cap = ACTION_RESULT_CAP) {
-  const limit = Number(cap);
-  return `(() => { const __v = String(${expr} == null ? '' : ${expr}); const __cap = ${limit}; if (__v.length <= __cap) return __v; let __cut = __cap; const __prev = __v.charCodeAt(__cut - 1); if (__prev >= 0xD800 && __prev <= 0xDBFF) __cut = __cut > 1 ? __cut - 1 : Math.min(__v.length, __cut + 1); return __v.slice(0, __cut) + '\\n[truncated: showing ' + __cut + ' of ' + __v.length + ' chars]'; })()`;
+  return `(() => { ${textHelpersSource()} return capText(String(${expr} == null ? '' : ${expr}), ${Number(cap)}); })()`;
+}
+
+export function textHelpersSource() {
+  return [snapCut, clipText, capText, capTextWithin].map((fn) => fn.toString()).join('\n');
 }
 
 export function snapCut(text, start, index) {
@@ -56,8 +72,7 @@ export function snapCut(text, start, index) {
   if (index <= start) return index;
   const prev = text.charCodeAt(index - 1);
   if (prev < 0xD800 || prev > 0xDBFF) return index;
-  if (index - 1 > start) return index - 1;
-  return Math.min(text.length, index + 1);
+  return index - 1;
 }
 
 function cutAt(text, start, budget) {

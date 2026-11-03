@@ -18,7 +18,7 @@ import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
 import { maskSensitiveText, sensitiveFieldFlags, sensitiveValueFlags, getSnapshotScript, composePageText, formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
-import { clampInt, sliceRead, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl } from '../extension/agent/page-tools.js';
+import { clampInt, sliceRead, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capText, textHelpersSource } from '../extension/agent/page-tools.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
 import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from '../extension/agent/agent-loop.js';
 import { getPageFingerprintScript, pageChangeKey, controlKey, hashText } from '../extension/agent/page-fingerprint.js';
@@ -4194,6 +4194,9 @@ async function testPageReading() {
   const resumed = sliceRead(packed, { cursor: cut.cursor, maxLength: 200 });
   assert.notStrictEqual(resumed.stale, true, 'A surrogate-safe cursor stays valid');
   assert.ok(resumed.content.includes(emoji) || cut.content.includes(emoji));
+  assert.strictEqual(clipText('a'.repeat(79) + '😀tail', 80), 'a'.repeat(79), 'a label cap never splits an astral character');
+  assert.strictEqual(clipText('🙂🙂', 3), '🙂', 'a field cap never leaves a lone high surrogate');
+  assert.strictEqual(new Function(`${textHelpersSource()}\nreturn clipText('🙂🙂', 3);`)(), '🙂', 'the injected in-page helper keeps the same boundary');
   const grown = sliceRead(`${text}Extra ending.`, { cursor: sliced.cursor, maxLength: 5000 });
   assert.notStrictEqual(grown.stale, true, 'Text appended after the cursor stays readable');
   assert.ok(grown.content.startsWith('Sentence'));
@@ -4365,11 +4368,19 @@ async function testPageReading() {
     body: { innerText: `${'M'.repeat(5000)}\n푸터` },
   };
   const clipped = composePageText(longMainDoc, { limit: 4000, liveLimit: 1000 });
-  assert.strictEqual(clipped.length, 4000, 'the total stays within the limit');
+  assert.match(clipped, /\n\[truncated: showing \d+ of \d+ chars\]$/, 'the cut is marked');
+  assert.ok(clipped.length <= 4000, `the total including the marker stays within the limit (${clipped.length})`);
   assert.ok(clipped.startsWith('결제 실패 알림\n'), 'alert text survives compaction to the first 800 characters');
   const mainStart = clipped.indexOf('M');
   assert.ok(mainStart > 900 && mainStart <= 1001, `the live section fills but does not exceed its 1000 character budget (main starts at ${mainStart})`);
   assert.ok(clipped.includes('M'.repeat(2500)), 'main text still gets the bulk of the budget');
+  const astralLine = `${'a'.repeat(3999)}😀${'b'.repeat(50)}`;
+  const astralDoc = {
+    querySelectorAll: () => [],
+    querySelector: () => textBlock(astralLine),
+    body: { innerText: astralLine },
+  };
+  assert.strictEqual(composePageText(astralDoc, { limit: 4000 }), `${'a'.repeat(3960)}\n[truncated: showing 3960 of 4051 chars]`, 'a surrogate pair straddling the cap is not split and the marker fits the limit');
 
   const modalTermLine = '이용약관 조항입니다. 반드시 끝까지 읽고 동의 여부를 선택해 주세요.';
   const modalTerms = Array.from({ length: 80 }, (_, index) => `${index + 1}. ${modalTermLine}`).join('\n');

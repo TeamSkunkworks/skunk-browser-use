@@ -181,6 +181,8 @@ async function testLocalActionExecutor() {
     assert.strictEqual(await readText('cp949.txt'), `${sample}\n[decoded as CP949]`);
     assert.match(await readText('noise.dat'), /looks binary/);
     assert.strictEqual(await readText('split.txt', { maxLength: 20000 }), `${'a'.repeat(20000)}\n[truncated: 262146 bytes total]`);
+    fs.writeFileSync(path.join(dir, 'astral.txt'), `${'a'.repeat(7999)}😀tail`);
+    assert.strictEqual(await readText('astral.txt', { maxLength: 8000 }), `${'a'.repeat(7999)}\n[truncated: 8007 bytes total]`, 'read_file never splits an astral character at maxLength');
 
     const longFile = path.join(dir, 'long.txt');
     fs.writeFileSync(longFile, 'x'.repeat(25199));

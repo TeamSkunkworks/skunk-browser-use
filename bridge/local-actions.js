@@ -5,7 +5,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { StringDecoder } from 'string_decoder';
 import { killProcessTree } from './agy-client.js';
-import { clampInt } from '../extension/agent/page-tools.js';
+import { clampInt, clipText } from '../extension/agent/page-tools.js';
 import { localActionsFor } from '../extension/agent/exec-scope.js';
 
 const SECRET_TOKEN_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'secret.token');
@@ -162,7 +162,7 @@ async function readFile(action) {
   }
   const bytesTruncated = stats.size > bytes.length;
   const { text, note } = decodeText(bytes, bytesTruncated);
-  const body = text.slice(0, limit);
+  const body = clipText(text, limit);
   if (!body) return '(empty file)';
   const lines = [body];
   if (bytesTruncated || text.length > limit) lines.push(`[truncated: ${stats.size} bytes total]`);
@@ -203,7 +203,7 @@ function killShell(child) {
 
 function appendCapped(current, text) {
   if (current.length >= SHELL_OUTPUT_LIMIT) return current;
-  return (current + text).slice(0, SHELL_OUTPUT_LIMIT);
+  return clipText(current + text, SHELL_OUTPUT_LIMIT);
 }
 
 function withTruncation(raw, totalLength) {
