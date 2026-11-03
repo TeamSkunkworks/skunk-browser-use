@@ -95,7 +95,7 @@ async function closeSidePanel(tabId) {
 }
 
 async function openSidePanel(tabId, { focusPrompt }) {
-  await chrome.sidePanel.setOptions({
+  chrome.sidePanel.setOptions({
     tabId,
     path: `sidepanel.html?tabId=${tabId}`,
     enabled: true,
