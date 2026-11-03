@@ -1412,9 +1412,11 @@ export class AgentLoop {
         if (id === this.targetTabId) {
           const next = await this.activeTabInWindow(closing?.windowId);
           if (!next?.id) return { ok: false, reason: 'no_tab' };
+          if (!this.isScheduled) await ignoreErrorAsync(() => chrome.tabs.update(next.id, { active: true }));
           this.targetTabId = next.id;
           this.targetWindowId = next.windowId;
           await this.deferDebugger(next.id);
+          if (!this.isScheduled) await this.ensureAgentTabGroup(next.id);
           return { ok: true, detail: `closed ${id}; switched to ${next.id}` };
         }
         return { ok: true, detail: `closed ${id}` };
