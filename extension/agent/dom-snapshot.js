@@ -836,7 +836,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         contextValues.set(container, Array.from(typeof container.querySelectorAll === 'function' ? container.querySelectorAll('input, textarea, select, [contenteditable], [role="textbox"], [role="searchbox"]') : [])
           .filter((control) => isValueControl(control) && !['checkbox', 'radio', 'hidden'].includes(control.type))
           .map((control) => {
-            const value = String(control.value || control.textContent || '').replace(/\s+/g, ' ').trim();
+            const value = stripPrivateUse(control.value || control.textContent || '').replace(/\s+/g, ' ').trim();
             const flags = sensitiveValueFlags(control, accessibleName(control, control.getAttribute('aria-label')));
             return { value, sensitive: flags.isPassword || flags.isPayment || flags.isIdentity };
           })

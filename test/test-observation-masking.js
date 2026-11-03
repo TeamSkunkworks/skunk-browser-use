@@ -473,6 +473,25 @@ async function testFigureAltTextBeatsCaptionOnRealChrome(client) {
   console.log('✓ Alt text on an image link wins over the figure caption.');
 }
 
+async function testPrivateUseGlyphsOnRealChrome(client) {
+  const html = `<button id="saved"><i>&#xE866;</i>저장됨</button>
+    <button id="named" aria-label="&#xE866;확인"></button>
+    <ul>${[1, 2].map((id) => `<li>카드 1234&#xE000;-5678<input id="card${id}" aria-label="카드번호" autocomplete="cc-number" value="1234&#xE000;-5678"></li>`).join('')}</ul>`;
+  const { evaluate, controller } = await openPage(client, html, "Boolean(document.getElementById('card2'))");
+  const snapshot = await controller.takeSnapshot(1, { vision: false });
+  const byId = Object.fromEntries(snapshot.interactiveElements.map((el) => [el.id, el]));
+  assert.strictEqual(byId.saved.text, '저장됨');
+  assert.strictEqual(byId.named.ariaLabel, '확인');
+  for (const id of ['card1', 'card2']) {
+    assert.deepStrictEqual(byId[id].context, { kind: 'in', text: '카드' });
+    assert.strictEqual(await evaluate(`document.getElementById('${id}').value`), '1234\uE000-5678');
+  }
+  const observed = formatObservationLines(snapshot.interactiveElements);
+  assert.ok(!observed.includes('1234'), observed);
+  assert.ok(!/[\uE000-\uF8FF]/.test(observed), observed);
+  console.log('✓ Icon names are cleaned and normalized sensitive values stay out of row contexts.');
+}
+
 async function testFindChromeFallsBackToPlaywright() {
   console.log('\n[TEST] findChrome falls back to Playwright Chromium when system paths are absent...');
   const expectedPath = process.execPath;
@@ -495,6 +514,7 @@ async function runAll() {
   try {
     await client.ready;
     installChromeShim(client);
+    await testPrivateUseGlyphsOnRealChrome(client);
     await testObservationMasksSecretsOnRealChrome(client);
     await testPortalObservationGroupsRegionsOnRealChrome(client);
     await testSignupFormListsLabeledControlsOnceOnRealChrome(client);
