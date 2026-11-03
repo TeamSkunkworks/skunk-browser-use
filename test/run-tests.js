@@ -12729,7 +12729,9 @@ async function testAgentTabActionsStayInTargetWindow() {
     state.tabs.get(21).active = true;
     const attachedTabs = [];
     scheduledCloseRun.ensureDebugger = async (id) => attachedTabs.push(id);
-    assert.deepStrictEqual(await scheduledCloseRun.executeAction({ action: 'close_tab', tabId: 12 }, null), { ok: false, reason: 'no_tab' });
+    const scheduledCloseResult = await scheduledCloseRun.executeAction({ action: 'close_tab', tabId: 12 }, null);
+    assert.strictEqual(scheduledCloseResult.ok, false);
+    assert.match(scheduledCloseResult.reason, /소유.*탭.*없/);
     assert.strictEqual(state.tabs.has(12), false);
     assert.strictEqual(scheduledCloseRun.targetTabId, 12);
     assert.strictEqual(scheduledCloseRun.isStopped, true);
