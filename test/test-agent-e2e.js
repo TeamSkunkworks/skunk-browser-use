@@ -1828,6 +1828,42 @@ async function runE2ETests() {
   assert.strictEqual(scheduledLoop.history.filter((row) => row.action === 'switch_tab' && row.status === 'success').length, 2);
   console.log('✓ Scenario 41b passed: Scheduled runs only switch among owned tabs without activation');
 
+  console.log('[Scenario 41c] Scheduled runs preserve the owned-tab loss reason in their final result');
+  for (const recovery of ['close', 'missing']) {
+    setupMockChrome([
+      { id: 100, url: 'https://user.example.com/', active: true },
+      ...(recovery === 'close' ? [{ id: 101, url: 'https://agent.example.com/', active: false }] : []),
+    ]);
+    const cdp = new MockCdpController();
+    const attached = [];
+    const beginSession = cdp.beginSession.bind(cdp);
+    cdp.beginSession = async (id) => {
+      attached.push(id);
+      return beginSession(id);
+    };
+    chrome.tabs.group = async () => assert.fail('User tabs must not be grouped');
+    const bridge = new MockBridgeClient([{ action: 'close_tab' }]);
+    const loop = new AgentLoop({ cdpController: cdp, isScheduled: true });
+    const result = await loop.start({ goal: '소유 탭 소실', targetTabId: 101, bridgeClient: bridge });
+    assert.strictEqual(result.success, false);
+    assert.match(describeRunResult(result).text, /소유.*탭.*없/);
+    assert.strictEqual(loop.isStopped, true);
+    assert.strictEqual(loop.isRunning, false);
+    assert.strictEqual(bridge.queries.length, recovery === 'close' ? 1 : 0);
+    assert.deepStrictEqual(attached, recovery === 'close' ? [101] : []);
+    assert.strictEqual(cdp.session, false);
+    assert.strictEqual((await chrome.tabs.get(100)).active, true);
+
+    bridge.queryAction = async () => {
+      loop.stop();
+      return { success: true, action: { action: 'done', message: '실행되면 안 됩니다' } };
+    };
+    const stopped = await loop.start({ goal: '새 실행에서 사용자 중지', targetTabId: 100, bridgeClient: bridge });
+    assert.strictEqual(stopped.success, false);
+    assert.notStrictEqual(stopped.reason, result.reason, 'A new run must not inherit the prior failure reason');
+    assert.strictEqual(cdp.session, false);
+  }
+
   console.log('[Scenario 42] Javascript results that keep changing are progress, not a stall');
   setupMockChrome([{ id: 130, url: 'https://store.example.com/items', title: 'Store' }]);
   const cdp41 = new MockCdpController();
