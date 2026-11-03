@@ -14191,10 +14191,11 @@ async function testOutOfProcessFrameOffsetUsesOwnerFrame() {
     ['oopif-session', { type: 'iframe', sessionId: 'oopif-session', url: '' }],
   ]);
   const ownerLookups = [];
+  let childUrl = 'about:blank';
   ctl.sendCommand = async (target, method, params = {}) => {
     if (method === 'Page.getFrameTree') {
       const frame = target.sessionId === 'oopif-session'
-        ? { id: 'oopif-frame', url: 'https://cross.example/' }
+        ? { id: 'oopif-frame', url: childUrl }
         : { id: 'parent-frame', url: 'https://example.com/app' };
       return { frameTree: { frame, childFrames: [] } };
     }
@@ -14222,6 +14223,9 @@ async function testOutOfProcessFrameOffsetUsesOwnerFrame() {
     crossOriginFrames: ['https://cross.example/'],
     visibleText: '',
   };
+  await ctl.collectChildFrames({ tabId: 1 }, snapshot);
+  assert.deepStrictEqual(snapshot.interactiveElements.map((el) => el.text), ['Top action']);
+  childUrl = 'https://cross.example/';
   await ctl.collectChildFrames({ tabId: 1 }, snapshot);
 
   const frameButton = snapshot.interactiveElements.find((el) => el.text === 'Frame action');

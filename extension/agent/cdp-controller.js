@@ -1894,10 +1894,15 @@ export class CdpController {
     if (this.childSessions) {
       for (const child of this.childSessions.values()) {
         if (child.type !== 'iframe') continue;
-        if (!child.url) child.url = (await this.childMainFrame({ tabId: target.tabId, sessionId: child.sessionId }))?.url || '';
+        let mainFrame;
+        if (!child.url || child.url === 'about:blank') {
+          mainFrame = await this.childMainFrame({ tabId: target.tabId, sessionId: child.sessionId });
+          child.url = mainFrame?.url || '';
+        }
         rawCandidates.push({
           type: 'childSession',
           child,
+          mainFrame,
           frameUrl: child.url || '',
         });
       }
@@ -1910,9 +1915,10 @@ export class CdpController {
     const resolveScope = async (cand) => {
       if (cand.type === 'childSession') {
         const scope = childScope(cand.child.sessionId);
+        const mainFrame = cand.mainFrame ?? await this.childMainFrame(scope.target);
         return {
           scope,
-          meta: { frameId: '', ownerFrameId: (await this.childMainFrame(scope.target))?.id || '', sessionId: cand.child.sessionId, url: cand.frameUrl },
+          meta: { frameId: '', ownerFrameId: mainFrame?.id || '', sessionId: cand.child.sessionId, url: cand.frameUrl },
         };
       }
       try {
