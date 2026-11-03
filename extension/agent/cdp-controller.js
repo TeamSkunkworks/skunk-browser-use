@@ -1526,8 +1526,8 @@ export class CdpController {
         if (method === 'Network.responseReceived') {
           const url = redactNetUrl(params?.response?.url || '');
           const status = params?.response?.status || '';
-          const last = [...this.networkLogs].reverse().find((row) => row.url === url && row.status === '');
-          if (last) last.status = status;
+          const row = this.pendingRequests?.get(params?.requestId)?.row;
+          if (row && this.networkLogs.includes(row)) row.status = status;
           else this.pushNetwork({ method: '', url, status });
           return;
         }
@@ -1535,8 +1535,8 @@ export class CdpController {
           if (method === 'Network.loadingFailed') {
             const status = params?.errorText || 'failed';
             const row = this.pendingRequests?.get(params?.requestId)?.row;
-            if (row) row.status = status;
-            else this.pushNetwork({ method: 'ERR', url: '', status });
+            if (row && this.networkLogs.includes(row)) row.status = status;
+            else this.pushNetwork({ method: 'ERR', url: row?.url || '', status });
           }
           this.noteRequestDone(params?.requestId);
           return;
