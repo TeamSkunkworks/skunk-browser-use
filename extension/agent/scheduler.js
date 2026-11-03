@@ -90,6 +90,10 @@ function getMostRecentOccurrence(sched, now) {
   return null;
 }
 
+function hasFutureRunRecord(sched, now) {
+  return sched.lastRunTimestamp != null && toMillis(sched.lastRunTimestamp) > toMillis(now);
+}
+
 export class SchedulerManager {
   withShortcutLock(task) {
     const locks = globalThis.navigator?.locks;
@@ -206,12 +210,14 @@ export class SchedulerManager {
       const occurrence = getMostRecentOccurrence(sched, now);
       if (!occurrence) continue;
       const occurrenceKey = getOccurrenceKey(sched.type, occurrence, sched.dayOfWeek);
-      if (sched.lastRunKey && sched.lastRunKey !== 'NaN-NaN' && sched.lastRunKey >= occurrenceKey) {
-        continue;
-      }
+      if (!hasFutureRunRecord(sched, now)) {
+        if (sched.lastRunKey && sched.lastRunKey !== 'NaN-NaN' && sched.lastRunKey >= occurrenceKey) {
+          continue;
+        }
 
-      if (sched.lastRunTimestamp != null && toMillis(sched.lastRunTimestamp) >= occurrence.getTime()) {
-        continue;
+        if (sched.lastRunTimestamp != null && toMillis(sched.lastRunTimestamp) >= occurrence.getTime()) {
+          continue;
+        }
       }
 
       due.push(item);

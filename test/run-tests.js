@@ -10229,6 +10229,45 @@ async function testScheduledRunRefusalDoesNotAdvanceLastRunKey() {
   console.log('✓ Rejected scheduled runs keep lastRunKey unchanged so catch-up retries.');
 }
 
+async function testFutureRunRecordIsRecalculated() {
+  console.log('\n[TEST] A run recorded from a future clock does not block occurrences after the clock is corrected...');
+  const previousChrome = globalThis.chrome;
+  globalThis.chrome = { storage: { local: isolatedShortcutStorage() } };
+  try {
+    const scheduler = new SchedulerManager();
+    await scheduler.saveShortcut({
+      id: 'sc_clock',
+      command: '/clock',
+      title: 'Clock Task',
+      prompt: 'Check clock',
+      schedule: { enabled: true, type: 'daily', time: '09:00' },
+    }, new Date(2026, 0, 1, 8, 0, 0));
+
+    const wrongJump = new Date(2027, 0, 1, 9, 0, 0);
+    assert.strictEqual((await scheduler.checkDueSchedules(wrongJump)).length, 1);
+    await scheduler.markExecuted('sc_clock', wrongJump);
+
+    const corrected = new Date(2026, 0, 2, 9, 0, 0);
+    const dueCorrected = await scheduler.checkDueSchedules(corrected);
+    assert.deepStrictEqual(dueCorrected.map((item) => item.id), ['sc_clock']);
+    await scheduler.markExecuted('sc_clock', corrected);
+
+    assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 0, 2, 9, 0, 30))).length, 0, 'Same-day duplicate after correction must be suppressed');
+    assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 0, 2, 23, 59, 0))).length, 0);
+    assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 0, 3, 9, 0, 0))).length, 1, 'The next occurrence after correction must run');
+
+    await scheduler.markExecuted('sc_clock', new Date(2026, 0, 3, 9, 0, 0));
+    const sameRecordAtNow = new Date(2026, 0, 3, 9, 30, 0);
+    const [record] = await scheduler.getShortcuts();
+    record.schedule.lastRunTimestamp = sameRecordAtNow.getTime();
+    await globalThis.chrome.storage.local.set({ savedShortcuts: [record] });
+    assert.strictEqual((await scheduler.checkDueSchedules(sameRecordAtNow)).length, 0, 'A record stamped at the current instant is not future and still dedupes');
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+  console.log('✓ A future-clock run record is ignored, and same-day duplicates stay suppressed.');
+}
+
 async function testScheduledRunOnlyExecutedOnceWithMultiplePanels() {
   console.log('\n[TEST] Multiple open panels execute a scheduled run only once...');
   const store = {};
@@ -14606,6 +14645,7 @@ async function runAll() {
   await testTokenBudgetStoredAndPassedToScheduledRun();
   await testScheduledRunStartsBeforeMark();
   await testScheduledRunRefusalDoesNotAdvanceLastRunKey();
+  await testFutureRunRecordIsRecalculated();
   await testScheduledRunOnlyExecutedOnceWithMultiplePanels();
   await testScheduledRunLockPreventsConcurrentExecution();
   await testBridgeHostAndStatusGuard();
