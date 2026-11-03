@@ -22,6 +22,7 @@ import { baseModelIds, nearestEffort, resolveSelectedModel, supportedEfforts } f
 import { DEFAULT_EXEC_SCOPE, EXEC_SCOPE_CONFIRMS, IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, isWiderScope, normalizeExecScope } from './agent/exec-scope.js';
 import { USER_IMAGE_MAX_COUNT } from './user-images.js';
 import { prepareUserImage } from './user-image-input.js';
+import { modelScreenAllowed } from './agent/screen-capture.js';
 
 const globalStatusDot = document.getElementById('globalStatusDot');
 const btnNewChat = document.getElementById('btnNewChat');
@@ -74,6 +75,8 @@ const drawerTokenInput = document.getElementById('drawerTokenInput');
 const btnSaveDrawerToken = document.getElementById('btnSaveDrawerToken');
 const advancedConnection = document.getElementById('advancedConnection');
 const drawerVisionToggle = document.getElementById('drawerVisionToggle');
+const drawerModelScreenToggle = document.getElementById('drawerModelScreenToggle');
+const drawerModelScreenHint = document.getElementById('drawerModelScreenHint');
 const drawerMaxStepsInput = document.getElementById('drawerMaxStepsInput');
 const drawerMaxMinutesInput = document.getElementById('drawerMaxMinutesInput');
 const drawerMaxTokensInput = document.getElementById('drawerMaxTokensInput');
@@ -164,7 +167,19 @@ function selectedEffort() {
 
 let execScope = DEFAULT_EXEC_SCOPE;
 
+function renderModelScreenAvailability() {
+  if (!drawerModelScreenToggle) return;
+  const allowed = imageAttachmentsAllowed(execScope);
+  drawerModelScreenToggle.disabled = !allowed;
+  if (drawerModelScreenHint) {
+    drawerModelScreenHint.textContent = allowed
+      ? '켜면 페이지가 바뀔 때마다 화면을 이미지로 모델에 보냅니다. 가림 처리된 입력값도 이미지에 보이며 토큰 사용량이 늘어납니다.'
+      : '브라우저 전용 실행에서는 사용할 수 없습니다. 로컬 읽기 이상 실행에서 켤 수 있습니다.';
+  }
+}
+
 function renderExecScope() {
+  renderModelScreenAvailability();
   if (!composerScopeSelect) return;
   composerScopeSelect.value = execScope;
   composerScopeChip?.classList.toggle('is-elevated', execScope !== DEFAULT_EXEC_SCOPE);
@@ -215,6 +230,7 @@ function maybePrepareSession() {
     scope: execScope,
     conversationId,
     url,
+    screenToModel: modelScreenAllowed({ enabled: drawerModelScreenToggle?.checked === true, scope: execScope, isScheduled: false }),
   });
 }
 let agyState = { installed: false, loggedIn: false };
@@ -377,6 +393,7 @@ async function init() {
     'interactiveMaxMinutes',
     'interactiveMaxTokens',
     'execScope',
+    'modelScreenEnabled',
   ]);
   const port = Number(stored.bridgePort) || 8765;
   bridgeClient.setPort(port);
@@ -391,6 +408,9 @@ async function init() {
   renderExecScope();
   if (drawerVisionToggle) {
     drawerVisionToggle.checked = stored.visionEnabled !== false;
+  }
+  if (drawerModelScreenToggle) {
+    drawerModelScreenToggle.checked = stored.modelScreenEnabled === true;
   }
   if (drawerMaxStepsInput && stored.interactiveMaxSteps) {
     drawerMaxStepsInput.value = stored.interactiveMaxSteps;
@@ -816,6 +836,7 @@ async function executeAgentTurn(goal, turn, options) {
       effort: selectedEffort(),
       scope: isScheduled ? DEFAULT_EXEC_SCOPE : execScope,
       vision: drawerVisionToggle ? drawerVisionToggle.checked : true,
+      screenToModel: drawerModelScreenToggle?.checked === true,
       threadContext: priorTurns,
       conversationId: isScheduled ? '' : conversationId,
       resume: resumed ? { history: resumed.history, step: resumed.step } : undefined,
@@ -1848,6 +1869,12 @@ function setupSettingsDrawerListeners() {
   if (drawerVisionToggle) {
     drawerVisionToggle.onchange = async () => {
       await chrome.storage.local.set({ visionEnabled: drawerVisionToggle.checked });
+    };
+  }
+  if (drawerModelScreenToggle) {
+    drawerModelScreenToggle.onchange = async () => {
+      preparedStandby = false;
+      await chrome.storage.local.set({ modelScreenEnabled: drawerModelScreenToggle.checked });
     };
   }
   if (drawerMaxStepsInput) {

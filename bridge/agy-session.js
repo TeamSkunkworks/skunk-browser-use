@@ -270,7 +270,7 @@ process.once('exit', () => {
 });
 
 export class AgySession {
-  constructor({ model, effort, goal, threadContext, runId, conversationId, agyPath, scope, attachments = [], revived = false, reanchored = false, isolateHome = isolateHomeEnabled() } = {}) {
+  constructor({ model, effort, goal, threadContext, runId, conversationId, agyPath, scope, attachments = [], revived = false, reanchored = false, screenToModel = false, isolateHome = isolateHomeEnabled() } = {}) {
     this.model = model || '';
     this.isolateHome = Boolean(isolateHome);
     this.effort = effort || 'low';
@@ -307,6 +307,7 @@ export class AgySession {
     this.elementChain = 0;
     this.revived = Boolean(revived);
     this.reanchored = Boolean(reanchored);
+    this.screenToModel = Boolean(screenToModel);
     this.turns = 0;
     this.cumulativeUsage = null;
     this.lastUrl = '';
@@ -409,7 +410,7 @@ export class AgySession {
   }
 
   writeAgentDefinition() {
-    this.viewsImages = imageAttachmentsAllowed(this.scope) && this.attachments.length > 0;
+    this.viewsImages = imageAttachmentsAllowed(this.scope) && (this.attachments.length > 0 || this.screenToModel);
     const agentDir = path.join(this.dir, '.agents', 'agents', BRIDGE_AGENT_NAME);
     fs.mkdirSync(agentDir, { recursive: true });
     fs.writeFileSync(path.join(agentDir, 'agent.md'), bridgeAgentDefinition({ viewImages: this.viewsImages }), 'utf8');
@@ -555,6 +556,12 @@ export class AgySession {
   async turn(params, signal, meta) {
     if (signal?.aborted) throw new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED');
     if (!this.proc || this.dead) throw new AgySessionError('agy session ended');
+    let screenFile = '';
+    if (params?.screenshot) {
+      if (!this.viewsImages) throw new AgySessionError('Screen capture requires a session that can view images', 'AGY_SCREEN_UNSUPPORTED');
+      screenFile = `screen-step-${params.step}.jpg`;
+      fs.writeFileSync(path.join(this.dir, screenFile), Buffer.from(params.screenshot.data, 'base64'));
+    }
     const lastHistoryAction = Array.isArray(params?.history) && params.history.length > 0
       ? params.history[params.history.length - 1]?.action
       : null;
@@ -575,7 +582,7 @@ export class AgySession {
     const elementDelta = pageUnchanged ? null : this.elementDeltaFor(params, elementLines);
     const parts = [{
       kind: 'observation',
-      text: buildObservation({ ...params, compactText, seenStep, pageUnchanged, unchangedSinceStep: this.pageStep, textUnchanged, textSinceStep: this.textStep, elementDelta }),
+      text: buildObservation({ ...params, compactText, seenStep, pageUnchanged, unchangedSinceStep: this.pageStep, textUnchanged, textSinceStep: this.textStep, elementDelta, screenFile }),
     }];
     if (!this.introduced) {
       let sessionNote;

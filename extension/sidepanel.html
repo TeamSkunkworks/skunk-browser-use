@@ -209,6 +209,13 @@
             </div>
             <div class="row">
               <div class="row-text">
+                <label class="row-label" for="drawerModelScreenToggle">화면을 모델에 보내기</label>
+                <span class="row-hint" id="drawerModelScreenHint">켜면 페이지가 바뀔 때마다 화면을 이미지로 모델에 보냅니다. 가림 처리된 입력값도 이미지에 보이며 토큰 사용량이 늘어납니다.</span>
+              </div>
+              <input type="checkbox" id="drawerModelScreenToggle" class="switch" role="switch">
+            </div>
+            <div class="row">
+              <div class="row-text">
                 <label class="row-label" for="drawerMaxStepsInput">최대 스텝</label>
                 <span class="row-hint">상한 도달 시 진행 결과를 확인하고 계속 여부를 묻습니다</span>
               </div>
