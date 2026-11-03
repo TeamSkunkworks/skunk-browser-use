@@ -9057,6 +9057,70 @@ async function testAgySessionReportsUsageAndTimings() {
   console.log('✓ Usage and model time are reported per turn, including retried attempts.');
 }
 
+async function testFailedTurnKeepsSpentUsageAcrossRevives() {
+  console.log('\n[TEST] A failed turn reports usage spent on every attempt and every revived session...');
+  const resultLine = (result) => JSON.stringify({ event: 'result', result: { status: 'SUCCESS', ...result } }) + '\n';
+  const spent = { input_tokens: 1000, output_tokens: 100, thinking_tokens: 0, cache_read_tokens: 0 };
+  const msg = { runId: 'run-spent-usage', step: 1, goal: 'keep usage', url: 'https://example.com/' };
+  const endSession = (session) => {
+    session.dead = true;
+    session.proc = null;
+    session.rejectWaiters(new AgySessionError(session.endedMessage()));
+  };
+  let created = [];
+  const useSessions = (plan) => {
+    created = [];
+    setSessionFactory((query, opts) => {
+      const session = new AgySession({ goal: query.goal, runId: query.runId, revived: Boolean(opts?.revived) });
+      const entry = { session, written: 0, index: created.length + 1 };
+      session.start = async () => {};
+      session.proc = {
+        stdin: {
+          write(_line, cb) {
+            entry.written += 1;
+            cb();
+            setImmediate(() => plan(entry));
+          },
+          end() {},
+        },
+        kill() {},
+      };
+      created.push(entry);
+      return session;
+    });
+  };
+  try {
+    useSessions((entry) => {
+      if (entry.index === 1 && entry.written === 1) entry.session.onData(resultLine({ response: 'not json', usage: spent }));
+      else if (entry.index === 1) endSession(entry.session);
+      else entry.session.onData(resultLine({ structured_output: { action: 'done', message: 'ok' }, usage: { input_tokens: 500, output_tokens: 50, thinking_tokens: 0, cache_read_tokens: 0 } }));
+    });
+    const revivedWs = {};
+    const revived = await askSession(revivedWs, msg);
+    assert.strictEqual(revived.action.action, 'done');
+    assert.strictEqual(created.length, 2, 'the ended session is revived once');
+    assert.strictEqual(revived.usage.inputTokens, 1500, 'the failed attempt before the revive is still counted');
+    assert.strictEqual(revived.usage.outputTokens, 150);
+    await closeSession(revivedWs);
+
+    useSessions((entry) => {
+      if (entry.written === 1) entry.session.onData(resultLine({ response: 'not json', usage: spent }));
+      else endSession(entry.session);
+    });
+    await assert.rejects(askSession({}, msg), (err) => {
+      assert.strictEqual(created.length, 3, 'two revives, then the third ended session is given up');
+      assert.strictEqual(err.usage.inputTokens, 3000, 'every failed attempt across all sessions is counted');
+      assert.strictEqual(err.usage.outputTokens, 300);
+      assert.strictEqual(typeof err.timings.modelMs, 'number');
+      return true;
+    });
+  } finally {
+    await closeAllSessions();
+    resetSessionFactory();
+  }
+  console.log('✓ Usage spent on failed attempts and ended sessions is kept through revives and reported on failure.');
+}
+
 async function testAgyUsageIsPerTurnFromCumulativeCounts() {
   console.log('\n[TEST] agy reports cumulative usage; each turn gets its increment and the turns add up to the last count...');
   const cumulative = [
@@ -14552,6 +14616,7 @@ async function runAll() {
   await testAgySessionReportsUsageAndTimings();
   await testAgyUsageIsPerTurnFromCumulativeCounts();
   await testAgyRestartCountsUsageFromZero();
+  await testFailedTurnKeepsSpentUsageAcrossRevives();
   await testAgyStartupIsReportedAsSessionTime();
   await testBridgeActionResultCarriesMetrics();
   testDevSwitchAndStreamReasoningParsing();

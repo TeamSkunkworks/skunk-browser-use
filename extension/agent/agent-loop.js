@@ -775,6 +775,11 @@ export class AgentLoop {
 
         if (this.isStopped) break;
 
+        const tokens = Number(bridgeResponse?.usage?.totalTokens || bridgeResponse?.usage?.total_tokens || bridgeResponse?.tokens || 0);
+        if (tokens > 0) {
+          this.totalTokens += tokens;
+        }
+
         if (!bridgeResponse.success) {
           this.onStepLog({
             step: this.currentStep,
@@ -786,11 +791,6 @@ export class AgentLoop {
           });
           this.stop();
           return { success: false, reason: bridgeResponse.error };
-        }
-
-        const tokens = Number(bridgeResponse?.usage?.totalTokens || bridgeResponse?.usage?.total_tokens || bridgeResponse?.tokens || 0);
-        if (tokens > 0) {
-          this.totalTokens += tokens;
         }
 
         const action = bridgeResponse.action;
