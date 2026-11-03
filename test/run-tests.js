@@ -5018,7 +5018,7 @@ async function testObservationGaps() {
   assert.strictEqual(evalAttempts, 1, 'evaluateScoped must not retry on script evaluation errors');
   cdp.evaluate = originalEvaluate;
 
-  const frameSnap = { url: 'https://example.com/app', interactiveElements: [], crossOriginFrames: ['https://example.com/widget'] };
+  const frameSnap = { url: 'https://example.com/app', viewport: { width: 1280, height: 800 }, interactiveElements: [], crossOriginFrames: ['https://example.com/widget'] };
   await cdp.collectChildFrames({ tabId: 12 }, frameSnap);
   assert.ok(frameSnap.interactiveElements.some((el) => el.frameId === 'sand'));
   await cdp.endSession();
@@ -13843,6 +13843,7 @@ async function testParallelChildFrameReadingAndDeterministicOrder() {
 
     const snapshot = {
       url: 'https://example.com/app',
+      viewport: { width: 1280, height: 800 },
       interactiveElements: [],
       crossOriginFrames: [
         'https://cross1.example/',
@@ -13885,6 +13886,7 @@ async function testParallelChildFrameReadingAndDeterministicOrder() {
 
     const reverseSnapshot = {
       url: 'https://example.com/app',
+      viewport: { width: 1280, height: 800 },
       interactiveElements: [],
       crossOriginFrames: [
         'https://cross1.example/',
@@ -13995,6 +13997,7 @@ async function testParallelChildFrameReadingAndDeterministicOrder() {
     };
     const multiBlockSnapshot = {
       url: 'https://example.com/app',
+      viewport: { width: 1280, height: 800 },
       interactiveElements: [],
       crossOriginFrames: ['https://cross1.example/', 'https://cross2.example/'],
       visibleText: '',
@@ -14072,6 +14075,7 @@ async function testChildFrameResolutionBudgetAndOrder() {
 
   const crossSnapshot = (ids) => ({
     url: 'https://example.com/app',
+    viewport: { width: 1280, height: 800 },
     interactiveElements: [],
     crossOriginFrames: ids.map((id) => `https://${id}.example/`),
     visibleText: '',
@@ -14135,6 +14139,50 @@ async function testChildFrameResolutionBudgetAndOrder() {
   console.log('✓ Child frame resolution honors the time budget and concurrency cap, and keeps tree order verified.');
 }
 
+async function testChildFrameElementsUseParentViewport() {
+  console.log('\n[TEST] Child frame elements are classified against the parent viewport (#590)...');
+
+  const ctl = new CdpController();
+  const snapshot = {
+    url: 'https://example.com/app',
+    viewport: { width: 1280, height: 800 },
+    interactiveElements: [
+      { ref: 1, role: 'button', text: 'Top', tag: 'button', inViewport: true, direction: '', rect: { x: 10, y: 10, width: 80, height: 30, centerX: 50, centerY: 25 } },
+    ],
+  };
+  const frameRect = (y) => ({ x: 20, y, width: 80, height: 30, centerX: 60, centerY: y + 15 });
+  const absorb = (text, ref, offsetY, frameId) => ctl.absorbFrameElements(snapshot, {
+    interactiveElements: [{ ref, role: 'button', text, tag: 'button', inViewport: true, direction: '', rect: frameRect(20) }],
+  }, { x: 0, y: offsetY }, { frameId, sessionId: `session-${frameId}` });
+  absorb('Frame below', 1001, 2565, 'frame-a');
+  absorb('Frame visible', 3001, 100, 'frame-b');
+  absorb('Frame above', 5001, -900, 'frame-c');
+
+  const byText = (text) => snapshot.interactiveElements.find((el) => el.text === text);
+  assert.deepStrictEqual(
+    { inViewport: byText('Frame below').inViewport, direction: byText('Frame below').direction, frameId: byText('Frame below').frameId },
+    { inViewport: false, direction: 'below', frameId: 'frame-a' },
+  );
+  assert.deepStrictEqual(
+    { inViewport: byText('Frame visible').inViewport, direction: byText('Frame visible').direction },
+    { inViewport: true, direction: '' },
+  );
+  assert.deepStrictEqual(
+    { inViewport: byText('Frame above').inViewport, direction: byText('Frame above').direction },
+    { inViewport: false, direction: 'above' },
+  );
+
+  const lines = formatObservationLines(snapshot.interactiveElements).split('\n');
+  const lineOf = (text) => lines.find((line) => line.includes(`"${text}"`));
+  assert.ok(lineOf('Frame below').endsWith('(below)'), lineOf('Frame below'));
+  assert.ok(lineOf('Frame above').endsWith('(above)'), lineOf('Frame above'));
+  assert.ok(!lineOf('Frame visible').includes('('), lineOf('Frame visible'));
+  const order = ['Top', 'Frame visible', 'Frame below', 'Frame above'].map((text) => lines.indexOf(lineOf(text)));
+  assert.ok(order[1] < order[2] && order[1] < order[3], `off-screen frame elements must sort after visible ones: ${order}`);
+
+  console.log('✓ Child frame elements are labeled and sorted against the parent viewport.');
+}
+
 async function runAll() {
   ensureMockAgy();
   console.log('========================================================');
@@ -14144,6 +14192,7 @@ async function runAll() {
   await testExternalFrameFingerprintCoverage();
   await testParallelChildFrameReadingAndDeterministicOrder();
   await testChildFrameResolutionBudgetAndOrder();
+  await testChildFrameElementsUseParentViewport();
   await testManifest();
   testRedactNetUrl();
   testPublicPageUrl();
