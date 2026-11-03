@@ -200,13 +200,17 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
     return { regions, main, modals: selectActiveModals(modals) };
   }
 
+  function stripPrivateUse(str) {
+    return String(str ?? '').replace(/[\uE000-\uF8FF]/g, '');
+  }
+
   function linesOf(el, skip = null) {
     if (!el) return [];
     const chunks = [];
     function visit(node, inertAncestor = false) {
       if (node === skip) return;
       if (node.nodeType === 3) {
-        if (!inertAncestor) chunks.push(node.textContent);
+        if (!inertAncestor) chunks.push(stripPrivateUse(node.textContent));
         return;
       }
       if (node.nodeType !== 1 || /^(SELECT|DATALIST|OPTION|SCRIPT|STYLE|NOSCRIPT)$/.test(node.tagName)) return;
@@ -235,7 +239,7 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
       if (block) chunks.push('\n');
     }
     if (el.childNodes && doc.defaultView) visit(el);
-    else if (!isInert(el)) chunks.push(typeof el.innerText === 'string' ? el.innerText : String(el.textContent || ''));
+    else if (!isInert(el)) chunks.push(stripPrivateUse(typeof el.innerText === 'string' ? el.innerText : String(el.textContent || '')));
     const raw = chunks.join('');
     return raw.split('\n').map((line) => line.replace(/\s+/g, ' ').trim()).filter(Boolean);
   }
@@ -334,15 +338,19 @@ export function maskSensitiveText(text) {
   return `(filled, ${text.length} chars)`;
 }
 
+function stripPrivateUse(str) {
+  return String(str ?? '').replace(/[\uE000-\uF8FF]/g, '');
+}
+
 function asText(str) {
   if (!str || typeof str !== 'string') return '';
-  return str;
+  return stripPrivateUse(str);
 }
 
 function flatTextOf(node, excludeNestedButtons = false) {
   if (!node) return '';
-  if (typeof node.nodeType !== 'number' || !node.childNodes) return String(node.textContent || '');
-  if (node.nodeType === 3) return node.textContent || '';
+  if (typeof node.nodeType !== 'number' || !node.childNodes) return stripPrivateUse(node.textContent);
+  if (node.nodeType === 3) return stripPrivateUse(node.textContent);
   if (node.nodeType !== 1 || /^(SELECT|DATALIST|OPTION|TEXTAREA|INPUT|SCRIPT|STYLE|NOSCRIPT)$/.test(node.tagName)) return '';
   if (excludeNestedButtons && node.tagName === 'BUTTON') return '';
   let children = node.childNodes || [];
@@ -413,7 +421,7 @@ function accessibleName(el, ariaLabel) {
     const tag = String(node.tagName || '').toLowerCase();
     let name = node.getAttribute('aria-label') || node.getAttribute('alt') || node.getAttribute('title') || '';
     if (!name && tag === 'svg') name = node.querySelector('title')?.textContent || '';
-    name = String(name).replace(/\s+/g, ' ').trim();
+    name = stripPrivateUse(name).replace(/\s+/g, ' ').trim();
     if (name) {
       parts.push(name);
       return;
@@ -484,7 +492,7 @@ export function sensitiveValueFlags(el, label) {
 }
 
 export function labelHelpersSource() {
-  return [asText, flatTextOf, nodeLabel, labelScope, accessibleName, sensitiveFieldFlags, isDesignModeEditor, isValueControl, sensitiveValueFlags, maskSensitiveText].map((fn) => fn.toString()).join('\n');
+  return [stripPrivateUse, asText, flatTextOf, nodeLabel, labelScope, accessibleName, sensitiveFieldFlags, isDesignModeEditor, isValueControl, sensitiveValueFlags, maskSensitiveText].map((fn) => fn.toString()).join('\n');
 }
 
 export function formatObservationLine(item) {
@@ -821,7 +829,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       const rowNodes = row ? rowTextNodes(row) : null;
       const rowText = rowNodes ? rowNodes.filter((node) => !el.contains(node)).map((node) => node.textContent).join(' ') : '';
       const source = groupName || rowText;
-      let text = String(source || '').replace(/\s+/g, ' ').trim();
+      let text = stripPrivateUse(source).replace(/\s+/g, ' ').trim();
       if (!text) return undefined;
       const container = groupName ? group : row;
       if (!contextValues.has(container)) {
