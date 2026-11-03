@@ -299,9 +299,10 @@ export class AgentLoop {
       if (this.agentGroupId !== null) {
         try {
           const group = await chrome.tabGroups.get(this.agentGroupId);
-          if (Number.isInteger(tab.windowId) && Number.isInteger(group.windowId) && tab.windowId !== group.windowId) return null;
-          await chrome.tabs.group({ tabIds: [tabId], groupId: this.agentGroupId });
-          return this.agentGroupId;
+          if (!Number.isInteger(tab.windowId) || !Number.isInteger(group.windowId) || tab.windowId === group.windowId) {
+            await chrome.tabs.group({ tabIds: [tabId], groupId: this.agentGroupId });
+            return this.agentGroupId;
+          }
         } catch (_) {
           this.agentGroupId = null;
         }

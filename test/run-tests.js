@@ -12649,6 +12649,47 @@ async function testAgentTabActionsStayInTargetWindow() {
   console.log('✓ AgentLoop tab actions keep tabs in their own window and pick fallback tabs there.');
 }
 
+async function testAgentTabGroupFollowsTabWindow() {
+  console.log('\n[TEST] Agent tab group follows tabs into another window...');
+  const previousChrome = globalThis.chrome;
+  const state = windowedChrome({
+    windows: [
+      { id: 7, type: 'normal' },
+      { id: 8, type: 'normal' },
+    ],
+    tabs: [
+      { id: 21, windowId: 7, url: 'https://panel.example.com/', active: true },
+      { id: 11, windowId: 8, url: 'https://a.example.com/', active: true },
+      { id: 12, windowId: 8, url: 'https://b.example.com/' },
+      { id: 13, windowId: 8, url: 'https://c.example.com/' },
+    ],
+  });
+  const groupCalls = [];
+  const group = state.chrome.tabs.group;
+  state.chrome.tabs.group = async (options) => {
+    groupCalls.push(options);
+    return group(options);
+  };
+  globalThis.chrome = state.chrome;
+  try {
+    const run = new AgentLoop({});
+    const panelGroupId = await run.ensureAgentTabGroup(21);
+    const otherWindowGroupId = await run.ensureAgentTabGroup(11);
+    assert.notStrictEqual(otherWindowGroupId, panelGroupId, 'A tab in another window gets its own group');
+    assert.strictEqual(state.groups.find((item) => item.id === otherWindowGroupId).windowId, 8);
+    assert.strictEqual(await run.ensureAgentTabGroup(12), otherWindowGroupId, 'The second tab in the other window joins that window group');
+    assert.strictEqual(await run.ensureAgentTabGroup(13), otherWindowGroupId, 'Later tabs in the other window keep joining that window group');
+    assert.deepStrictEqual(groupCalls.at(-1), { tabIds: [13], groupId: otherWindowGroupId });
+    assert.strictEqual(state.groups.length, 2, 'Only one agent group is created per window');
+    assert.strictEqual(await run.ensureAgentTabGroup(21), panelGroupId, 'Returning to the panel window reuses its group');
+    assert.strictEqual(await run.ensureAgentTabGroup(12), otherWindowGroupId, 'Returning to the other window reuses its group');
+    assert.strictEqual(state.groups.length, 2);
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+  console.log('✓ AgentLoop tab group follows each tab into its own window.');
+}
+
 async function testBridgeInitOrderConcurrentStatusCheckDoesNotTimeout() {
   console.log('\n[TEST] Bridge init order double verify does not timeout and stays ready...');
   const bridge = await startBridge(0);
@@ -14310,6 +14351,7 @@ async function runAll() {
   await testAgentLoopLastResultLifecycle();
   await testAgentTabGroupReusesWindowGroup();
   await testAgentTabActionsStayInTargetWindow();
+  await testAgentTabGroupFollowsTabWindow();
   await testBridgeInitOrderConcurrentStatusCheckDoesNotTimeout();
   await testBridgeClientConcurrentCheckStatusWithUniqueIdsResolvesBoth();
   await testQueryActionSendsOnlyBridgeFieldsAndRecentHistory();
