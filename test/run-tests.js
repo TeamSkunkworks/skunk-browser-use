@@ -18,7 +18,7 @@ import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
 import { maskSensitiveText, sensitiveFieldFlags, sensitiveValueFlags, getSnapshotScript, composePageText, formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
-import { clampInt, sliceRead, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capText, textHelpersSource } from '../extension/agent/page-tools.js';
+import { clampInt, sliceRead, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capText, capTextWithin, textHelpersSource } from '../extension/agent/page-tools.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
 import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from '../extension/agent/agent-loop.js';
 import { getPageFingerprintScript, pageChangeKey, controlKey, hashText } from '../extension/agent/page-fingerprint.js';
@@ -4197,6 +4197,11 @@ async function testPageReading() {
   assert.strictEqual(clipText('a'.repeat(79) + '😀tail', 80), 'a'.repeat(79), 'a label cap never splits an astral character');
   assert.strictEqual(clipText('🙂🙂', 3), '🙂', 'a field cap never leaves a lone high surrogate');
   assert.strictEqual(new Function(`${textHelpersSource()}\nreturn clipText('🙂🙂', 3);`)(), '🙂', 'the injected in-page helper keeps the same boundary');
+  for (const cap of [0, 1, 2, 10, 36, 40, 41]) {
+    const out = capTextWithin('🙂'.repeat(60), cap);
+    assert.ok(out.length <= cap, `capTextWithin keeps cap ${cap} (got ${out.length})`);
+    assert.ok(!/[\uD800-\uDBFF]$/.test(out), `capTextWithin never leaves a lone high surrogate at cap ${cap}`);
+  }
   const grown = sliceRead(`${text}Extra ending.`, { cursor: sliced.cursor, maxLength: 5000 });
   assert.notStrictEqual(grown.stale, true, 'Text appended after the cursor stays readable');
   assert.ok(grown.content.startsWith('Sentence'));
@@ -4374,13 +4379,20 @@ async function testPageReading() {
   const mainStart = clipped.indexOf('M');
   assert.ok(mainStart > 900 && mainStart <= 1001, `the live section fills but does not exceed its 1000 character budget (main starts at ${mainStart})`);
   assert.ok(clipped.includes('M'.repeat(2500)), 'main text still gets the bulk of the budget');
-  const astralLine = `${'a'.repeat(3999)}😀${'b'.repeat(50)}`;
-  const astralDoc = {
-    querySelectorAll: () => [],
-    querySelector: () => textBlock(astralLine),
-    body: { innerText: astralLine },
-  };
-  assert.strictEqual(composePageText(astralDoc, { limit: 4000 }), `${'a'.repeat(3960)}\n[truncated: showing 3960 of 4051 chars]`, 'a surrogate pair straddling the cap is not split and the marker fits the limit');
+  for (const prefix of [3950, 3958, 3959, 3960, 3961, 3998, 3999, 4000]) {
+    const line = `${'a'.repeat(prefix)}😀${'b'.repeat(200)}`;
+    const doc = { querySelectorAll: () => [], querySelector: () => textBlock(line), body: { innerText: line } };
+    const out = composePageText(doc, { limit: 4000 });
+    const marked = out.match(/\n\[truncated: showing (\d+) of (\d+) chars\]$/);
+    assert.ok(out.length <= 4000, `the limit includes the marker at prefix ${prefix} (${out.length})`);
+    assert.ok(marked, `the cut is marked at prefix ${prefix}`);
+    const shown = Number(marked[1]);
+    const body = out.slice(0, shown);
+    assert.strictEqual(out.length, shown + marked[0].length, 'the body is exactly the text before the marker');
+    assert.strictEqual(Number(marked[2]), line.length, 'the marker reports the true total length');
+    assert.ok(line.startsWith(body), 'the body is a prefix of the source text');
+    assert.ok(!/[\uD800-\uDBFF]$/.test(body), `a surrogate pair is never split at prefix ${prefix}`);
+  }
 
   const modalTermLine = '이용약관 조항입니다. 반드시 끝까지 읽고 동의 여부를 선택해 주세요.';
   const modalTerms = Array.from({ length: 80 }, (_, index) => `${index + 1}. ${modalTermLine}`).join('\n');

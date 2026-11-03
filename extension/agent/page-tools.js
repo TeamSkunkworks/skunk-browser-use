@@ -43,13 +43,14 @@ export function capTextWithin(text, cap) {
   const value = String(text ?? '');
   if (value.length <= cap) return value;
   const markerFor = (cut) => `\n[truncated: showing ${cut} of ${value.length} chars]`;
-  let cut = snapCut(value, 0, cap);
+  let cut = snapCut(value, 0, Math.max(0, cap));
   let marker = markerFor(cut);
   while (cut > 0 && cut + marker.length > cap) {
     cut = snapCut(value, 0, Math.max(0, Math.min(cut - 1, cap - marker.length)));
     marker = markerFor(cut);
   }
-  return `${value.slice(0, cut)}${marker}`;
+  if (cut + marker.length <= cap) return `${value.slice(0, cut)}${marker}`;
+  return cap > 0 ? '…' : '';
 }
 
 export function capTextOnce(text, cap) {
