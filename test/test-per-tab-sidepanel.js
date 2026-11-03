@@ -168,7 +168,7 @@ async function testBackgroundServiceWorker() {
   await chromeMock.runtime.onInstalled.dispatch();
   assert.deepStrictEqual(chromeMock.storage.session.data.panelDebuggerTabs, [], '이미 해제된 탭의 오류도 정리를 막지 않음');
 
-  const command = (name) => chromeMock.commands.onCommand.dispatch(name);
+  const command = (name, tab) => chromeMock.commands.onCommand.dispatch(name, tab);
   chromeMock.tabs.activeTab = { id: 1301 };
   await command('toggle-side-panel');
   assert.deepStrictEqual(lastOptions(), { tabId: 1301, path: 'sidepanel.html?tabId=1301', enabled: true }, '단축키는 활성 탭의 사이드패널을 엶');
@@ -194,6 +194,8 @@ async function testBackgroundServiceWorker() {
   const openCount = sidePanel.opens.length;
   await command('toggle-side-panel');
   assert.strictEqual(sidePanel.opens.length, openCount, '활성 탭이 없으면 아무 동작도 하지 않음');
+  await command('toggle-side-panel', { id: 1501 });
+  assert.deepStrictEqual(lastOptions(), { tabId: 1501, path: 'sidepanel.html?tabId=1501', enabled: true }, '단축키 이벤트가 준 탭을 질의 없이 사용함');
 
   chromeMock.tabs.activeTab = { id: 1401 };
   sidePanel.rejectOpens = 1;
