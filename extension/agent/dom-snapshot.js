@@ -555,6 +555,20 @@ export function formatObservationLines(items) {
   return lines.join('\n');
 }
 
+export function viewportGapOf(rect, view) {
+  const top = rect.top != null ? rect.top : (rect.y || 0);
+  const left = rect.left != null ? rect.left : (rect.x || 0);
+  const height = rect.height || 0;
+  const width = rect.width || 0;
+  const bottom = rect.bottom != null ? rect.bottom : top + height;
+  const right = rect.right != null ? rect.right : left + width;
+  if (bottom <= 0) return { direction: 'above', distance: -bottom };
+  if (top >= view.height) return { direction: 'below', distance: top - view.height };
+  if (right <= 0) return { direction: 'left', distance: -right };
+  if (left >= view.width) return { direction: 'right', distance: left - view.width };
+  return { direction: '', distance: 0 };
+}
+
 export function clearAgyRefs(root, seen, keep) {
   if (!root || seen.has(root) || typeof root.querySelectorAll !== 'function') return;
   seen.add(root);
@@ -594,6 +608,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
   const clearAgyRefs = ${clearAgyRefs.toString()};
   const snapCut = ${snapCut.toString()};
   const clipText = ${clipText.toString()};
+  const viewportGapOf = ${viewportGapOf.toString()};
   const observationKeyOf = ${observationKeyOf.toString()};
   const interactiveQuery = ${JSON.stringify(INTERACTIVE_QUERY)};
   const PAGE_TEXT_LIMIT = ${PAGE_TEXT_LIMIT};
@@ -629,21 +644,6 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
 
     function viewportSize() {
       return { width: window.innerWidth || 1280, height: window.innerHeight || 800 };
-    }
-
-    function viewportGap(rect) {
-      const top = rect.top != null ? rect.top : (rect.y || 0);
-      const left = rect.left != null ? rect.left : (rect.x || 0);
-      const height = rect.height || 0;
-      const width = rect.width || 0;
-      const bottom = rect.bottom != null ? rect.bottom : top + height;
-      const right = rect.right != null ? rect.right : left + width;
-      const view = viewportSize();
-      if (bottom <= 0) return { direction: 'above', distance: -bottom };
-      if (top >= view.height) return { direction: 'below', distance: top - view.height };
-      if (right <= 0) return { direction: 'left', distance: -right };
-      if (left >= view.width) return { direction: 'right', distance: left - view.width };
-      return { direction: '', distance: 0 };
     }
 
     const blockedBy = createInteractionScope();
@@ -896,7 +896,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
           omittedBlocked += 1;
           return;
         }
-        const gap = viewportGap(rect);
+        const gap = viewportGapOf(rect, viewportSize());
         candidates.push({
           el,
           rect,
@@ -1095,6 +1095,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       title: document.title || '',
       visibleText,
       interactiveElements: interactiveList,
+      viewport: viewportSize(),
       overflowNote: notes.join('\n'),
       scrollTop: Math.round((document.scrollingElement && document.scrollingElement.scrollTop) || window.scrollY || 0),
       crossOriginFrames,

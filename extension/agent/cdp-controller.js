@@ -1,4 +1,4 @@
-import { clearAgyRefs, composePageText, FRAME_TEXT_LIMIT, frameTextBlock, getSnapshotScript, INTERACTIVE_QUERY, labelHelpersSource, PDF_VIEWER_NOTE } from './dom-snapshot.js';
+import { clearAgyRefs, composePageText, FRAME_TEXT_LIMIT, frameTextBlock, getSnapshotScript, INTERACTIVE_QUERY, labelHelpersSource, PDF_VIEWER_NOTE, viewportGapOf } from './dom-snapshot.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from './ignore-error.js';
 import { createInteractionScope } from './interaction-scope.js';
 import { getPageFingerprintScript, PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
@@ -1867,6 +1867,9 @@ export class CdpController {
           centerX: (el.rect.centerX || 0) + offset.x,
           centerY: (el.rect.centerY || 0) + offset.y,
         };
+        const gap = viewportGapOf(el.rect, snapshot.viewport);
+        el.inViewport = !gap.direction;
+        el.direction = gap.direction;
       }
       snapshot.interactiveElements.push(el);
     }
@@ -1891,9 +1894,15 @@ export class CdpController {
     if (this.childSessions) {
       for (const child of this.childSessions.values()) {
         if (child.type !== 'iframe') continue;
+        let mainFrame;
+        if (!child.url || child.url === 'about:blank') {
+          mainFrame = await this.childMainFrame({ tabId: target.tabId, sessionId: child.sessionId });
+          child.url = mainFrame?.url || '';
+        }
         rawCandidates.push({
           type: 'childSession',
           child,
+          mainFrame,
           frameUrl: child.url || '',
         });
       }
@@ -1905,9 +1914,11 @@ export class CdpController {
 
     const resolveScope = async (cand) => {
       if (cand.type === 'childSession') {
+        const scope = childScope(cand.child.sessionId);
+        const mainFrame = cand.mainFrame ?? await this.childMainFrame(scope.target);
         return {
-          scope: childScope(cand.child.sessionId),
-          meta: { frameId: '', sessionId: cand.child.sessionId, url: cand.frameUrl },
+          scope,
+          meta: { frameId: '', ownerFrameId: mainFrame?.id || '', sessionId: cand.child.sessionId, url: cand.frameUrl },
         };
       }
       try {
@@ -1992,6 +2003,15 @@ export class CdpController {
     return { visited: results.length, unread, results };
   }
 
+  async childMainFrame(target) {
+    try {
+      const tree = await this.sendCommand(target, 'Page.getFrameTree', {});
+      return tree?.frameTree?.frame || null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   appendFrameText(snapshot, url, text) {
     const body = clipText(String(text || ''), FRAME_TEXT_LIMIT).trim();
     if (!body) return;
@@ -2001,7 +2021,10 @@ export class CdpController {
   async readSnapshotFrame(target, job) {
     const read = async () => {
       job.inner = await this.evaluate(job.scope.target, getSnapshotScript({ stableRefs: true, refBase: job.refBases[0], refBases: job.refBases }), { contextId: job.scope.contextId }) || {};
-      if (!job.offset) job.offset = job.meta.frameId ? await this.frameOffset(target, job.meta.frameId) : { x: 0, y: 0 };
+      if (!job.offset) {
+        const ownerFrameId = job.meta.frameId || job.meta.ownerFrameId;
+        job.offset = ownerFrameId ? await this.frameOffset(target, ownerFrameId) : { x: 0, y: 0 };
+      }
     };
     try {
       await withTimeBudget(read(), FRAME_READ_TIMEOUT_MS);
