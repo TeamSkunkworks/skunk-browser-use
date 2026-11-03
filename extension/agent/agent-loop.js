@@ -452,6 +452,27 @@ export class AgentLoop {
     }
   }
 
+  tokenBudgetReason() {
+    if (!(this.maxTokens > 0 && this.totalTokens >= this.maxTokens)) return '';
+    return this.isScheduled
+      ? `예약 실행 토큰 예산(${this.maxTokens})에 도달하여 작업을 중단했습니다.`
+      : `토큰 예산(${this.maxTokens})에 도달했습니다. ${this.formatProgressSummary()}이어서 할까요?`;
+  }
+
+  stopForTokenBudget(snapshot, reason) {
+    this.onStepLog({
+      step: this.currentStep,
+      url: snapshot.url,
+      action: 'budget',
+      reason,
+      badge: 'blocked',
+      status: '토큰 초과',
+    });
+    this.onStatusChange({ status: 'error', text: reason });
+    this.stop();
+    return { success: false, reason };
+  }
+
   async start(options) {
     const result = await this.runLoop(options);
     return { ...result, metrics: this.runMetrics() };
@@ -773,19 +794,22 @@ export class AgentLoop {
         this.emitMetrics();
         await this.waitPanelShot(shotPromise);
 
-        if (this.isStopped) break;
-
         const tokens = Number(bridgeResponse?.usage?.totalTokens || bridgeResponse?.usage?.total_tokens || bridgeResponse?.tokens || 0);
         if (tokens > 0) {
           this.totalTokens += tokens;
         }
 
+        if (this.isStopped) break;
+
         if (!bridgeResponse.success) {
+          const error = bridgeResponse.error || '행동 결정 실패';
+          const exhausted = this.tokenBudgetReason();
+          if (exhausted) return this.stopForTokenBudget(snapshot, `실패 사유: ${error}\n${exhausted}`);
           this.onStepLog({
             step: this.currentStep,
             url: snapshot.url,
             action: 'error',
-            reason: bridgeResponse.error || '행동 결정 실패',
+            reason: error,
             badge: 'blocked',
             status: '실패',
           });
@@ -819,22 +843,8 @@ export class AgentLoop {
           return { success: true, message: finalAnswer };
         }
 
-        if (this.maxTokens > 0 && this.totalTokens >= this.maxTokens) {
-          const reason = this.isScheduled
-            ? `예약 실행 토큰 예산(${this.maxTokens})에 도달하여 작업을 중단했습니다.`
-            : `토큰 예산(${this.maxTokens})에 도달했습니다. ${this.formatProgressSummary()}이어서 할까요?`;
-          this.onStepLog({
-            step: this.currentStep,
-            url: snapshot.url,
-            action: 'budget',
-            reason,
-            badge: 'blocked',
-            status: '토큰 초과',
-          });
-          this.onStatusChange({ status: 'error', text: reason });
-          this.stop();
-          return { success: false, reason };
-        }
+        const budgetReason = this.tokenBudgetReason();
+        if (budgetReason) return this.stopForTokenBudget(snapshot, budgetReason);
 
         if (this.observeFailureReason && !OBSERVE_RECOVERY_ACTIONS.has(actionType)) {
           const failResult = this.recordFailure(snapshot, action, this.observeFailureReason);

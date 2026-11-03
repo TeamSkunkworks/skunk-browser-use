@@ -1121,6 +1121,7 @@ async function runE2ETests() {
     const bridge = {
       async queryAction() {
         const next = queue.shift();
+        if (next.fail) return { success: false, error: next.fail, usage: { totalTokens: next.tokens } };
         return { success: true, action: next.action, usage: { totalTokens: next.tokens } };
       },
       stop() {},
@@ -1180,6 +1181,46 @@ async function runE2ETests() {
   assert.strictEqual(scheduledBlocked.result.success, false);
   assert.ok(String(scheduledBlocked.result.reason).includes('예약 실행 토큰 예산(100)'));
   assert.strictEqual(scheduledBlocked.cdp.executedActions.length, 0);
+
+  console.log('[Budget] Failed turns keep their usage and stop on the token budget');
+  const failedOver = await runTokenBudget([
+    { tokens: 100, fail: 'JSON 파싱 실패' },
+  ], { maxTokens: 100 });
+  assert.strictEqual(failedOver.result.success, false);
+  assert.ok(String(failedOver.result.reason).includes('토큰 예산(100)'));
+  assert.ok(String(failedOver.result.reason).includes('실패 사유: JSON 파싱 실패'));
+  assert.strictEqual(failedOver.loop.totalTokens, 100);
+  assert.strictEqual(failedOver.logs.at(-1).action, 'budget');
+  assert.strictEqual(failedOver.logs.at(-1).status, '토큰 초과');
+  assert.strictEqual(failedOver.cdp.executedActions.length, 0);
+
+  const failedUnder = await runTokenBudget([
+    { tokens: 60, fail: 'JSON 파싱 실패' },
+  ], { maxTokens: 100 });
+  assert.strictEqual(failedUnder.result.success, false);
+  assert.strictEqual(failedUnder.result.reason, 'JSON 파싱 실패');
+  assert.strictEqual(failedUnder.loop.totalTokens, 60);
+  assert.strictEqual(failedUnder.logs.at(-1).action, 'error');
+  assert.strictEqual(failedUnder.logs.at(-1).status, '실패');
+  assert.strictEqual(failedUnder.loop.stepMetrics.at(-1).usage.totalTokens, 60);
+
+  console.log('[Budget] Usage reported after a user stop still counts toward the budget');
+  setupMockChrome([{ id: 129, url: 'https://store.example.com/items', title: 'Store' }]);
+  const stoppedLoop = new AgentLoop({ cdpController: new MockCdpController(), maxTokens: 100, onStepLog() {} });
+  const stoppedBridge = {
+    async queryAction() {
+      stoppedLoop.stop();
+      return { success: false, error: 'agy session timed out', usage: { totalTokens: 40 } };
+    },
+    stop() {},
+  };
+  const stoppedResult = await stoppedLoop.start({
+    goal: '중지 후 사용량', targetTabId: 129, bridgeClient: stoppedBridge, maxTokens: 100,
+  });
+  assert.strictEqual(stoppedResult.success, false);
+  assert.strictEqual(stoppedLoop.totalTokens, 40);
+  assert.strictEqual(stoppedLoop.stepMetrics.at(-1).usage.totalTokens, 40);
+  console.log('✓ Budget cases passed: failed turns count toward the token budget');
 
   console.log('✓ Scenario 29-30 passed: done survives the token budget and other actions stop');
 
