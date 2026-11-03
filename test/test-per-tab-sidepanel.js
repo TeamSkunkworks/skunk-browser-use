@@ -57,7 +57,12 @@ function installChromeMock() {
     sidePanel,
     alarms,
     action: { onClicked: createEvent() },
-    tabs: { onRemoved: createEvent() },
+    commands: { onCommand: createEvent() },
+    tabs: {
+      onRemoved: createEvent(),
+      activeTab: null,
+      async query() { return this.activeTab ? [this.activeTab] : []; },
+    },
     runtime: {
       onConnect: createEvent(),
       onMessage: createEvent(),
@@ -69,7 +74,7 @@ function installChromeMock() {
 }
 
 function createPort(name) {
-  return { name, onDisconnect: createEvent(), onMessage: createEvent() };
+  return { name, posted: [], postMessage(message) { this.posted.push(message); }, onDisconnect: createEvent(), onMessage: createEvent() };
 }
 
 async function testBackgroundServiceWorker() {
@@ -163,7 +168,42 @@ async function testBackgroundServiceWorker() {
   await chromeMock.runtime.onInstalled.dispatch();
   assert.deepStrictEqual(chromeMock.storage.session.data.panelDebuggerTabs, [], '이미 해제된 탭의 오류도 정리를 막지 않음');
 
-  console.log('✓ background.js 실제 모듈: 탭별 사이드패널 토글, 포트 추적, 탭 제거, PING 응답을 검증했습니다.');
+  const command = (name) => chromeMock.commands.onCommand.dispatch(name);
+  chromeMock.tabs.activeTab = { id: 1301 };
+  await command('toggle-side-panel');
+  assert.deepStrictEqual(lastOptions(), { tabId: 1301, path: 'sidepanel.html?tabId=1301', enabled: true }, '단축키는 활성 탭의 사이드패널을 엶');
+  assert.deepStrictEqual(sidePanel.opens.at(-1), { tabId: 1301 });
+
+  const shortcutPanel = createPort('agy-sidepanel-1301');
+  await chromeMock.runtime.onConnect.dispatch(shortcutPanel);
+  assert.deepStrictEqual(shortcutPanel.posted, [{ type: 'FOCUS_PROMPT' }], '단축키로 연 패널에만 입력창 포커스 메시지를 보냄');
+
+  const optionCount = sidePanel.options.length;
+  await command('other-command');
+  assert.strictEqual(sidePanel.options.length, optionCount, '다른 명령은 무시');
+
+  await command('toggle-side-panel');
+  assert.deepStrictEqual(lastOptions(), { tabId: 1301, enabled: false }, '단축키는 열린 탭의 사이드패널을 닫음');
+
+  await click(1301);
+  const clickPanel = createPort('agy-sidepanel-1301');
+  await chromeMock.runtime.onConnect.dispatch(clickPanel);
+  assert.deepStrictEqual(clickPanel.posted, [], '툴바 클릭으로 연 패널은 포커스 메시지를 받지 않음');
+
+  chromeMock.tabs.activeTab = null;
+  const openCount = sidePanel.opens.length;
+  await command('toggle-side-panel');
+  assert.strictEqual(sidePanel.opens.length, openCount, '활성 탭이 없으면 아무 동작도 하지 않음');
+
+  chromeMock.tabs.activeTab = { id: 1401 };
+  sidePanel.rejectOpens = 1;
+  await command('toggle-side-panel');
+  await click(1401);
+  const retriedPanel = createPort('agy-sidepanel-1401');
+  await chromeMock.runtime.onConnect.dispatch(retriedPanel);
+  assert.deepStrictEqual(retriedPanel.posted, [], '열기에 실패한 단축키 요청은 다음 패널에 포커스를 넘기지 않음');
+
+  console.log('✓ background.js 실제 모듈: 탭별 사이드패널 토글, 단축키 토글과 입력창 포커스 전달, 포트 추적, 탭 제거, PING 응답을 검증했습니다.');
 }
 
 async function run() {

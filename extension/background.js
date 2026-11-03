@@ -7,6 +7,8 @@ const dispatcher = createScheduledDispatcher();
 
 const activePanelTabs = new Set();
 const panelPorts = new Map();
+const pendingPromptFocus = new Set();
+const TOGGLE_PANEL_COMMAND = 'toggle-side-panel';
 const debuggerTabsKey = 'panelDebuggerTabs';
 let debuggerWork = Promise.resolve();
 
@@ -49,6 +51,7 @@ if (chrome.runtime?.onConnect) {
       const tabId = match ? Number(match[1]) : null;
       const ownedTabs = new Set();
       panelPorts.set(port, { tabId, ownedTabs });
+      if (tabId && pendingPromptFocus.delete(tabId)) port.postMessage({ type: 'FOCUS_PROMPT' });
       port.onMessage?.addListener((message) => {
         if (!Number.isInteger(message?.tabId) || message.tabId <= 0) return;
         if (message.type === 'PANEL_DEBUGGER_ATTACHED') {
@@ -82,25 +85,43 @@ if (chrome.runtime?.onConnect) {
   });
 }
 
+function toggleSidePanel(tabId, { focusPrompt = false } = {}) {
+  return activePanelTabs.has(tabId) ? closeSidePanel(tabId) : openSidePanel(tabId, { focusPrompt });
+}
+
+async function closeSidePanel(tabId) {
+  await chrome.sidePanel.setOptions({ tabId, enabled: false }).catch(() => {});
+  activePanelTabs.delete(tabId);
+}
+
+async function openSidePanel(tabId, { focusPrompt }) {
+  await chrome.sidePanel.setOptions({
+    tabId,
+    path: `sidepanel.html?tabId=${tabId}`,
+    enabled: true,
+  }).catch(() => {});
+  if (focusPrompt) pendingPromptFocus.add(tabId);
+  const opened = await chrome.sidePanel.open({ tabId }).then(() => true, (err) => {
+    console.warn('sidePanel.open failed:', err.message);
+    return false;
+  });
+  if (opened) activePanelTabs.add(tabId);
+  else pendingPromptFocus.delete(tabId);
+}
+
 if (chrome.action?.onClicked) {
   chrome.action.onClicked.addListener(async (tab) => {
     if (!tab?.id) return;
-    const tabId = tab.id;
-    if (activePanelTabs.has(tabId)) {
-      await chrome.sidePanel.setOptions({ tabId, enabled: false }).catch(() => {});
-      activePanelTabs.delete(tabId);
-    } else {
-      await chrome.sidePanel.setOptions({
-        tabId,
-        path: `sidepanel.html?tabId=${tabId}`,
-        enabled: true,
-      }).catch(() => {});
-      const opened = await chrome.sidePanel.open({ tabId }).then(() => true, (err) => {
-        console.warn('sidePanel.open failed:', err.message);
-        return false;
-      });
-      if (opened) activePanelTabs.add(tabId);
-    }
+    await toggleSidePanel(tab.id);
+  });
+}
+
+if (chrome.commands?.onCommand) {
+  chrome.commands.onCommand.addListener(async (command) => {
+    if (command !== TOGGLE_PANEL_COMMAND) return;
+    const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    if (!tab?.id) return;
+    await toggleSidePanel(tab.id, { focusPrompt: true });
   });
 }
 

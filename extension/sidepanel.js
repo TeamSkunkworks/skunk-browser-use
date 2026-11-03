@@ -1935,6 +1935,7 @@ function setupBackgroundCommunication() {
       };
       if (cdpController.session) cdpController.onSessionChange(cdpController.session.tabId, true);
       bgPort.onMessage.addListener((message) => {
+        if (message?.type === 'FOCUS_PROMPT') promptInput.focus();
         if (message?.type === 'TRIGGER_SCHEDULED_RUN' && message.shortcut) {
           scheduledRunner.run(message.shortcut, (resp) => {
             try {
