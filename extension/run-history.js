@@ -29,6 +29,13 @@ function clip(text, limit) {
   return value.length > limit ? `${value.slice(0, limit - 1)}…` : value;
 }
 
+function headChars(text, limit) {
+  const value = String(text ?? '');
+  if (value.length <= limit) return value;
+  const end = /[\uD800-\uDBFF]/.test(value[limit - 1]) ? limit - 1 : limit;
+  return value.slice(0, end);
+}
+
 function boundedInt(value, fallback, cap) {
   const n = Math.floor(Number(value));
   return Number.isFinite(n) && n > 0 ? Math.min(n, cap) : fallback;
@@ -140,7 +147,7 @@ export function summarizeThread(thread) {
     durationMs: sum(turns, (turn) => turn.durationMs),
     totalTokens: sum(tokenTurns, (turn) => turn.metrics.totals.totalTokens),
     hasTokens: tokenTurns.length > 0,
-    searchText: [...new Set(turns.slice(1).map((turn) => String(turn.goal ?? '').slice(0, SEARCH_TURN_CHARS)))].join('\n').toLowerCase(),
+    searchText: [...new Set(turns.filter((turn) => turn.goal !== goal).map((turn) => headChars(turn.goal, SEARCH_TURN_CHARS)))].join('\n').toLowerCase(),
   };
 }
 

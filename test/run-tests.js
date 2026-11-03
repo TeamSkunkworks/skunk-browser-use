@@ -13492,6 +13492,25 @@ async function testRunHistoryCompactsBloatedIndex() {
   console.log('✓ An old index is rebuilt from its threads once, without the duplicated title.');
 }
 
+async function testRunHistoryKeepsFollowUpsPastTurnLimit() {
+  console.log('\n[TEST] Run history keeps follow-up search text after the turn limit...');
+  resetHistoryStorage();
+  const store = new RunHistoryStore();
+  const t0 = Date.now();
+  const first = await store.recordTurn({ turn: historyTurn({ goal: '서울 날씨 알려줘' }), now: t0 });
+  for (let k = 1; k <= 24; k += 1) {
+    await store.recordTurn({ threadId: first.id, turn: historyTurn({ goal: `q${k}x 후속 질문` }), now: t0 + k });
+  }
+  await store.recordTurn({ threadId: first.id, turn: historyTurn({ goal: `${'a'.repeat(59)}😀tailx` }), now: t0 + 30 });
+  const listed = await store.list();
+  assert.strictEqual(listed[0].turnCount, 20);
+  assert.deepStrictEqual(searchThreads(listed, 'q6x').map((t) => t.id), [first.id], 'the oldest retained follow-up stays searchable');
+  assert.deepStrictEqual(searchThreads(listed, 'q4x'), [], 'follow-ups past the turn limit are not kept');
+  assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(listed[0].searchText), 'search prefixes never split a surrogate pair');
+  resetHistoryStorage();
+  console.log('✓ The oldest retained follow-up is searchable past the turn limit, and prefixes keep emoji whole.');
+}
+
 function testRunHistorySearchAndFormatting() {
   console.log('\n[TEST] Run history search matches goal text and dates are formatted...');
   const threads = [
@@ -14680,6 +14699,7 @@ async function runAll() {
   await testRunHistoryMigratesLegacyArray();
   await testRunHistoryListReadsOnlyTheIndex();
   await testRunHistoryCompactsBloatedIndex();
+  await testRunHistoryKeepsFollowUpsPastTurnLimit();
   testRunHistorySearchAndFormatting();
   testModifierBits();
 
