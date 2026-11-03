@@ -1183,6 +1183,31 @@ async function runE2ETests() {
 
   console.log('✓ Scenario 29-30 passed: done survives the token budget and other actions stop');
 
+  console.log('[History] Missing navigation history returns a regular action failure');
+  for (const [go, method] of [['back', 'goBack'], ['forward', 'goForward']]) {
+    setupMockChrome([{ id: 603, url: 'chrome://settings', title: 'Settings' }]);
+    const historyLoop = new AgentLoop();
+    historyLoop.targetTabId = 603;
+    chrome.tabs[method] = async () => {
+      throw new Error('Cannot find a next page in history.');
+    };
+    assert.deepStrictEqual(await historyLoop.executeAction({ action: 'history', go }), {
+      ok: false, reason: 'no_history',
+    });
+    const tabError = new Error('No tab with id: 603.');
+    chrome.tabs[method] = async () => { throw tabError; };
+    await assert.rejects(historyLoop.executeAction({ action: 'history', go }), (error) => error === tabError);
+    setupMockChrome([{ id: 603, url: 'https://example.com', title: 'Example' }]);
+    assert.deepStrictEqual(await historyLoop.executeAction({ action: 'history', go }), {
+      ok: true, detail: go,
+    });
+    assert.strictEqual((await chrome.tabs.get(603)).historyMove, go);
+    delete chrome.tabs[method];
+    assert.deepStrictEqual(await historyLoop.executeAction({ action: 'history', go }), {
+      ok: false, reason: 'tabs_unavailable',
+    });
+  }
+
   console.log('[Scenario 31] A restricted page is a step failure the model can leave');
   setupMockChrome([{ id: 258, url: 'chrome://settings', title: 'Settings' }]);
   chrome.tabs.goBack = async (id) => {

@@ -1282,12 +1282,22 @@ export class AgentLoop {
         if (typeof chrome === 'undefined' || !chrome.tabs) return { ok: false, reason: 'tabs_unavailable' };
         if (go === 'back') {
           if (!chrome.tabs.goBack) return { ok: false, reason: 'tabs_unavailable' };
-          await chrome.tabs.goBack(tabId);
+          try {
+            await chrome.tabs.goBack(tabId);
+          } catch (error) {
+            if (!String(error?.message || error).includes('Cannot find a next page in history')) throw error;
+            return { ok: false, reason: 'no_history' };
+          }
           return { ok: true, detail: 'back' };
         }
         if (go === 'forward') {
           if (!chrome.tabs.goForward) return { ok: false, reason: 'tabs_unavailable' };
-          await chrome.tabs.goForward(tabId);
+          try {
+            await chrome.tabs.goForward(tabId);
+          } catch (error) {
+            if (!String(error?.message || error).includes('Cannot find a next page in history')) throw error;
+            return { ok: false, reason: 'no_history' };
+          }
           return { ok: true, detail: 'forward' };
         }
         if (go !== 'reload' || !chrome.tabs.reload) return { ok: false, reason: go === 'reload' ? 'tabs_unavailable' : 'bad_history' };
