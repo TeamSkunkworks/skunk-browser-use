@@ -108,6 +108,7 @@ export function formatSearchDetail(result) {
     return 'searchable=false. This page has no search box, search link, or search URL.';
   }
   const lines = ['searchable=true'];
+  if (result.frame) lines.push(`frame sessionId=${result.frame.sessionId || '-'} frameId=${result.frame.frameId || '-'} url=${publicPageUrl(result.frame.url)}`);
   if (result.template) lines.push(`template (${result.templateFrom || 'url'}): ${result.template}`);
   for (const field of result.fields || []) {
     lines.push(`field ref=${field.ref || '-'} hidden=${Boolean(field.hidden)} "${field.label || ''}"`);

@@ -832,6 +832,7 @@ export function buildFileInputScript(ref) {
 export function buildFindSearchScript() {
   return `(() => {
     ${ignoreErrorSource()}
+    ${labelHelpersSource()}
     function clean(value) {
       return String(value || '').replace(/\\s+/g, ' ').trim();
     }
@@ -841,7 +842,7 @@ export function buildFindSearchScript() {
       const aria = el.getAttribute && el.getAttribute('aria-label');
       const placeholder = el.getAttribute && el.getAttribute('placeholder');
       const name = el.getAttribute && el.getAttribute('name');
-      return clean(aria || placeholder || name || el.id || '').slice(0, 80);
+      return clean(accessibleName(el, aria) || placeholder || name || el.id || '').slice(0, 80);
     }
     function isField(el) {
       const tag = String(el.tagName || '').toUpperCase();
@@ -858,12 +859,21 @@ export function buildFindSearchScript() {
     const links = [];
     let template = '';
     let templateFrom = '';
-    let nodes = [];
-    try {
-      nodes = Array.from(document.querySelectorAll('input, textarea, button, a[href], [role="searchbox"], [role="button"]'));
-    } catch (e) {
-      nodes = [];
+    const SEARCH_SELECTOR = 'input, textarea, button, a[href], [role="searchbox"], [role="button"]';
+    function collectNodes(root, out) {
+      try {
+        out.push(...Array.from(root.querySelectorAll(SEARCH_SELECTOR)));
+      } catch (e) {}
+      let hosts = [];
+      try {
+        hosts = Array.from(root.querySelectorAll('*'));
+      } catch (e) {}
+      for (const host of hosts) {
+        if (host.shadowRoot) collectNodes(host.shadowRoot, out);
+      }
+      return out;
     }
+    const nodes = collectNodes(document, []);
     for (const el of nodes) {
       const tag = String(el.tagName || '').toUpperCase();
       if (isField(el) && fields.length < 5) {
@@ -2650,8 +2660,12 @@ export class CdpController {
 
   async findSearch(tabId) {
     return this.withSession(tabId, async (target) => {
+      const script = buildFindSearchScript();
       const scoped = await this.scopeFor(target);
-      const result = await this.evaluateScoped(target, {}, buildFindSearchScript(), scoped);
+      let result = await this.evaluateScoped(target, {}, script, scoped);
+      if (!result?.fields?.length) {
+        result = await this.findInChildFrames(target, script, (candidate) => Boolean(candidate?.ok && candidate.fields?.length)) || result;
+      }
       if (!result?.ok) return { ok: false, reason: result?.reason || 'search_failed' };
       return { ok: true, detail: formatSearchDetail(result) };
     });
@@ -2674,12 +2688,12 @@ export class CdpController {
     });
   }
 
-  async findInChildFrames(target, script) {
+  async findInChildFrames(target, script, accept = (result) => Boolean(result?.ok)) {
     let found = null;
-    await this.eachChildFrame(target, { filter: readableFrameUrl, concurrency: 1 }, async (scope) => {
+    await this.eachChildFrame(target, { filter: readableFrameUrl, concurrency: 1 }, async (scope, meta) => {
       const result = await this.evaluate(scope.target, script, { contextId: scope.contextId });
-      if (!result?.ok) return false;
-      found = result;
+      if (!accept(result)) return false;
+      found = { ...result, frame: { frameId: meta.frameId, sessionId: meta.sessionId, url: meta.url } };
       return true;
     });
     return found;

@@ -36,6 +36,15 @@ const PAGES = {
 <label><button id="only-button" type="button">단독 버튼</button></label>
 <label for="other">외부 대상 <input id="unrelated" placeholder="별도 입력"><a id="help" href="/help">도움말</a></label><input id="other">
 </body></html>`,
+  '/search-label-for': `<html><body><label for="sq">Search products</label><input id="sq" type="text"></body></html>`,
+  '/search-label-wrap': `<html><body><label>Search <input id="sw" type="text"></label></body></html>`,
+  '/search-labelledby': `<html><body><span id="sl">Search the store</span><input id="sb" type="text" aria-labelledby="sl"></body></html>`,
+  '/search-shadow': `<html><body><div id="host"></div><script>
+const root = document.getElementById('host').attachShadow({ mode: 'open' });
+root.innerHTML = '<input id="ss" type="search" aria-label="Site search">';
+</script></body></html>`,
+  '/search-frame-host': `<html><body><main><p>상품 목록</p></main><iframe id="sf" src="/search-frame" style="width:420px;height:120px"></iframe></body></html>`,
+  '/search-frame': `<html><body><form action="/results"><label for="fq">Search</label><input id="fq" name="q" type="text"></form></body></html>`,
   '/roving-aria': `<html><body>
 <div role="tree"><div id="src" role="treeitem" tabindex="0">src</div><div id="docs" role="treeitem" tabindex="-1"><span>docs</span></div></div>
 <div role="menu"><div id="check" role="menuitemcheckbox" tabindex="-1" aria-checked="false">Show grid</div><div id="radio" role="menuitemradio" tabindex="-1" aria-checked="true">Compact view</div></div>
@@ -1931,6 +1940,29 @@ try {
         assert.equal(byId(id).text, name);
         assert.ok(formatObservationLines([byId(id)]).includes(`"${name}"`));
       }
+    }),
+  );
+
+  await run('find_search: label for·감싼 label·aria-labelledby·열린 shadow root의 검색 입력을 찾는다', async () => {
+    for (const [route, label] of [['/search-label-for', 'Search products'], ['/search-label-wrap', 'Search'], ['/search-labelledby', 'Search the store'], ['/search-shadow', 'Site search']]) {
+      await withController(route, async ({ ctl }) => {
+        await ctl.takeSnapshot(TAB_ID, { vision: false });
+        const result = await ctl.findSearch(TAB_ID);
+        assert.equal(result.ok, true, route);
+        assert.ok(result.detail.startsWith('searchable=true'), `${route}: ${result.detail}`);
+        assert.ok(/field ref=[1-9]\d* hidden=false/.test(result.detail), `${route}: ${result.detail}`);
+        assert.ok(result.detail.includes(`"${label}"`), `${route}: ${result.detail}`);
+      });
+    }
+  });
+
+  await run('find_search: 최상위 문서에 검색 입력이 없으면 자식 프레임의 검색 입력을 찾고 프레임을 표시한다', () =>
+    withController('/search-frame-host', async ({ ctl }) => {
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const result = await ctl.findSearch(TAB_ID);
+      assert.equal(result.ok, true);
+      assert.ok(result.detail.includes('frame sessionId='), result.detail);
+      assert.ok(/field ref=[1-9]\d* hidden=false "Search"/.test(result.detail), result.detail);
     }),
   );
 
