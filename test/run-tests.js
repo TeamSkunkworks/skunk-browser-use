@@ -14183,6 +14183,58 @@ async function testChildFrameElementsUseParentViewport() {
   console.log('✓ Child frame elements are labeled and sorted against the parent viewport.');
 }
 
+async function testOutOfProcessFrameOffsetUsesOwnerFrame() {
+  console.log('\n[TEST] Out-of-process child frames take their offset from the parent frame owner (#590)...');
+
+  const ctl = new CdpController();
+  ctl.childSessions = new Map([
+    ['oopif-session', { type: 'iframe', sessionId: 'oopif-session', url: '' }],
+  ]);
+  const ownerLookups = [];
+  ctl.sendCommand = async (target, method, params = {}) => {
+    if (method === 'Page.getFrameTree') {
+      const frame = target.sessionId === 'oopif-session'
+        ? { id: 'oopif-frame', url: 'https://cross.example/' }
+        : { id: 'parent-frame', url: 'https://example.com/app' };
+      return { frameTree: { frame, childFrames: [] } };
+    }
+    if (method === 'DOM.getFrameOwner' && !target.sessionId && params.frameId === 'oopif-frame') {
+      ownerLookups.push(params.frameId);
+      return { backendNodeId: 7 };
+    }
+    if (method === 'DOM.getBoxModel' && !target.sessionId && params.backendNodeId === 7) {
+      return { model: { content: [20, 2500, 100, 2500, 100, 2530, 20, 2530] } };
+    }
+    throw new Error(`unexpected ${method}`);
+  };
+  ctl.evaluate = async () => ({
+    interactiveElements: [
+      { ref: 1, role: 'button', text: 'Frame action', tag: 'button', inViewport: true, direction: '', rect: { x: 20, y: 10, width: 80, height: 30, centerX: 60, centerY: 25 } },
+    ],
+  });
+
+  const snapshot = {
+    url: 'https://example.com/app',
+    viewport: { width: 1280, height: 800 },
+    interactiveElements: [
+      { ref: 2, role: 'button', text: 'Top action', tag: 'button', inViewport: true, direction: '', rect: { x: 10, y: 10, width: 80, height: 30, centerX: 50, centerY: 25 } },
+    ],
+    crossOriginFrames: ['https://cross.example/'],
+    visibleText: '',
+  };
+  await ctl.collectChildFrames({ tabId: 1 }, snapshot);
+
+  const frameButton = snapshot.interactiveElements.find((el) => el.text === 'Frame action');
+  assert.deepStrictEqual(ownerLookups, ['oopif-frame']);
+  assert.deepStrictEqual(
+    { inViewport: frameButton.inViewport, direction: frameButton.direction, y: frameButton.rect.y },
+    { inViewport: false, direction: 'below', y: 2510 },
+  );
+  assert.deepStrictEqual(snapshot.interactiveElements.map((el) => el.text), ['Top action', 'Frame action']);
+
+  console.log('✓ Out-of-process child frame offsets resolve through the parent frame owner.');
+}
+
 async function runAll() {
   ensureMockAgy();
   console.log('========================================================');
@@ -14193,6 +14245,7 @@ async function runAll() {
   await testParallelChildFrameReadingAndDeterministicOrder();
   await testChildFrameResolutionBudgetAndOrder();
   await testChildFrameElementsUseParentViewport();
+  await testOutOfProcessFrameOffsetUsesOwnerFrame();
   await testManifest();
   testRedactNetUrl();
   testPublicPageUrl();
