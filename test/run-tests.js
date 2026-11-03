@@ -4150,6 +4150,9 @@ function testComposePageTextStyleLookups() {
   const shadowDoc = documentOf(element('BODY', { children: [host, element('P', { children: [textNode('가벼운 글')] })] }));
   assert.strictEqual(composePageText(shadowDoc), '그림자 본문\n가벼운 글');
   assert.ok([...styleReads.values()].every((count) => count === 1), 'shadow traversal reads each element style at most once');
+  styleReads.clear();
+  const iconDoc = documentOf(element('BODY', { children: [element('P', { children: [textNode('\uE866 저장됨 \uF8FF 본문')] })] }));
+  assert.strictEqual(composePageText(iconDoc), '저장됨 본문', 'private-use icon glyphs are removed from body text');
   console.log('✓ composePageText reads each style once and picks the first reachable main.');
 }
 
