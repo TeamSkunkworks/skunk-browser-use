@@ -24,7 +24,7 @@ import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignat
 import { getPageFingerprintScript, pageChangeKey, controlKey, hashText } from '../extension/agent/page-fingerprint.js';
 import { createStepMetric, applyBridgeMetrics, summarizeRunMetrics, formatTokenCount, formatSeconds, describeTokenSuffix, formatDuration, metricsTableRows, METRICS_COLUMNS } from '../extension/agent/run-metrics.js';
 import { buildMetricsTable } from '../extension/metrics-table.js';
-import { HISTORY_INDEX_KEY, LEGACY_HISTORY_KEY, RunHistoryStore, buildTurnRecord, formatDateTime, maskInputAction, normalizeHistorySettings, pruneThreads, scrubValues, searchThreads, summarizeThread, threadStorageKey } from '../extension/run-history.js';
+import { HISTORY_INDEX_KEY, HISTORY_INDEX_VERSION, HISTORY_INDEX_VERSION_KEY, LEGACY_HISTORY_KEY, RunHistoryStore, buildTurnRecord, formatDateTime, maskInputAction, normalizeHistorySettings, pruneThreads, scrubValues, searchThreads, summarizeThread, threadStorageKey } from '../extension/run-history.js';
 import { BridgeClient, buildQueryActionPayload } from '../extension/bridge-client.js';
 import { USER_IMAGE_MAX_BYTES, USER_IMAGE_MAX_COUNT, base64ByteLength, isUserImageType, normalizeUserImages, userImageFileNames } from '../extension/user-images.js';
 import { armRunImagesIdle, forgetRunImages, rememberRunImages, runImagesFor } from '../bridge/server.js';
@@ -13460,9 +13460,36 @@ async function testRunHistoryListReadsOnlyTheIndex() {
   } finally {
     globalThis.chrome.storage.local = backing;
   }
-  assert.ok(requested.every((key) => key === HISTORY_INDEX_KEY || key === LEGACY_HISTORY_KEY), `list() read ${requested.join(', ')}`);
+  assert.ok(requested.every((key) => key === HISTORY_INDEX_KEY || key === HISTORY_INDEX_VERSION_KEY || key === LEGACY_HISTORY_KEY), `list() read ${requested.join(', ')}`);
   resetHistoryStorage();
   console.log('✓ The list reads only the index; a thread is loaded by its own key.');
+}
+
+async function testRunHistoryCompactsBloatedIndex() {
+  console.log('\n[TEST] Run history rebuilds an index that still carries duplicated search text...');
+  resetHistoryStorage();
+  const store = new RunHistoryStore();
+  const t0 = Date.now();
+  const first = await store.recordTurn({ turn: historyTurn({ goal: '서울 날씨 알려줘' }), now: t0 });
+  await store.recordTurn({ threadId: first.id, turn: historyTurn({ goal: 'Busan Forecast 도 알려줘' }), now: t0 + 1 });
+  await store.recordTurn({ threadId: first.id, turn: historyTurn({ goal: `${'z'.repeat(100)}needle` }), now: t0 + 2 });
+  const backing = globalThis.chrome.storage.local.store;
+  const [entry] = backing[HISTORY_INDEX_KEY];
+  backing[HISTORY_INDEX_KEY] = [
+    { ...entry, searchText: [entry.goal, 'Busan Forecast 도 알려줘', `${'z'.repeat(100)}needle`].join('\n').toLowerCase() },
+    { ...entry, id: 'h_missing_body' },
+  ];
+  delete backing[HISTORY_INDEX_VERSION_KEY];
+
+  const listed = await store.list();
+  assert.deepStrictEqual(listed.map((t) => t.id), [first.id], 'index entries without a stored thread are dropped');
+  assert.ok(!listed[0].searchText.includes('서울 날씨'), 'the title is not repeated in search text');
+  assert.deepStrictEqual(searchThreads(listed, 'busan').map((t) => t.id), [first.id], 'follow-up goals stay searchable');
+  assert.deepStrictEqual(searchThreads(listed, 'needle'), [], 'follow-up goals are searchable only up to their first 60 characters');
+  assert.strictEqual(backing[HISTORY_INDEX_VERSION_KEY], HISTORY_INDEX_VERSION);
+  assert.deepStrictEqual(backing[HISTORY_INDEX_KEY], listed, 'the compacted index is persisted');
+  resetHistoryStorage();
+  console.log('✓ An old index is rebuilt from its threads once, without the duplicated title.');
 }
 
 function testRunHistorySearchAndFormatting() {
@@ -14652,6 +14679,7 @@ async function runAll() {
   await testRunHistoryDropsOldestWhenStorageIsFull();
   await testRunHistoryMigratesLegacyArray();
   await testRunHistoryListReadsOnlyTheIndex();
+  await testRunHistoryCompactsBloatedIndex();
   testRunHistorySearchAndFormatting();
   testModifierBits();
 
