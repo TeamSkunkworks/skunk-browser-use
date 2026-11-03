@@ -1175,10 +1175,15 @@ export class AgentLoop {
     this.targetWindowId = tab.windowId;
   }
 
+  ownsScheduledTab(tabId) {
+    return tabId === this.scheduledTabId || this.openedTabIds.has(tabId);
+  }
+
   async returnToLiveTab(closedTabId) {
     const tab = await this.findReturnTab();
     if (!tab?.id) return null;
     this.targetTabId = tab.id;
+    this.targetWindowId = tab.windowId;
     await this.deferDebugger(tab.id);
     await this.ensureAgentTabGroup(tab.id);
     this.history.push({
@@ -1194,8 +1199,17 @@ export class AgentLoop {
   async findReturnTab() {
     while (this.returnTabIds.length) {
       const id = this.returnTabIds.pop();
+      if (this.isScheduled && !this.ownsScheduledTab(id)) continue;
       const tab = await ignoreErrorAsync(() => chrome.tabs.get(id), null);
       if (tab) return tab;
+    }
+    if (this.isScheduled) {
+      for (const id of [this.scheduledTabId, ...this.openedTabIds]) {
+        const tab = await ignoreErrorAsync(() => chrome.tabs.get(id), null);
+        if (tab) return tab;
+      }
+      this.stop();
+      return null;
     }
     return this.activeTabInWindow(this.targetWindowId);
   }
@@ -1392,7 +1406,7 @@ export class AgentLoop {
       case 'switch_tab': {
         const nextId = Number(action.tabId);
         if (!nextId || typeof chrome === 'undefined' || !chrome.tabs?.update) return { ok: false, reason: 'tab_not_found' };
-        if (this.isScheduled && nextId !== this.scheduledTabId && !this.openedTabIds.has(nextId)) {
+        if (this.isScheduled && !this.ownsScheduledTab(nextId)) {
           return { ok: false, reason: '예약 실행이 소유하지 않은 탭으로 전환할 수 없습니다.' };
         }
         const tab = this.isScheduled ? await chrome.tabs.get(nextId) : await chrome.tabs.update(nextId, { active: true });
@@ -1424,10 +1438,15 @@ export class AgentLoop {
       case 'close_tab': {
         const id = Number(action.tabId) || tabId;
         if (typeof chrome === 'undefined' || !chrome.tabs?.remove) return { ok: false, reason: 'tabs_unavailable' };
+        if (this.isScheduled && !this.ownsScheduledTab(id)) {
+          return { ok: false, reason: '예약 실행이 소유하지 않은 탭을 닫을 수 없습니다.' };
+        }
         const closing = await ignoreErrorAsync(() => chrome.tabs.get(id), null);
         await chrome.tabs.remove(id);
         if (id === this.targetTabId) {
-          const next = await this.activeTabInWindow(closing?.windowId);
+          const next = this.isScheduled
+            ? await this.findReturnTab()
+            : await this.activeTabInWindow(closing?.windowId);
           if (!next?.id) return { ok: false, reason: 'no_tab' };
           if (!this.isScheduled) await ignoreErrorAsync(() => chrome.tabs.update(next.id, { active: true }));
           this.targetTabId = next.id;

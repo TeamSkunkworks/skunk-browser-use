@@ -12727,12 +12727,84 @@ async function testAgentTabActionsStayInTargetWindow() {
     scheduledCloseRun.scheduledTabId = 12;
     state.tabs.get(11).active = false;
     state.tabs.get(21).active = true;
-    assert.deepStrictEqual(await scheduledCloseRun.executeAction({ action: 'close_tab', tabId: 12 }, null), { ok: true, detail: 'closed 12; switched to 11' });
+    const attachedTabs = [];
+    scheduledCloseRun.ensureDebugger = async (id) => attachedTabs.push(id);
+    assert.deepStrictEqual(await scheduledCloseRun.executeAction({ action: 'close_tab', tabId: 12 }, null), { ok: false, reason: 'no_tab' });
     assert.strictEqual(state.tabs.has(12), false);
-    assert.strictEqual(scheduledCloseRun.targetTabId, 11);
-    assert.strictEqual(state.tabs.get(11).active, false, 'Scheduled close_tab does not activate the replacement user tab');
-    assert.strictEqual(state.tabs.get(21).active, true, 'Scheduled close_tab preserves the active user tab');
-    assert.deepStrictEqual(state.groups, [], 'Scheduled close_tab leaves the replacement user tab ungrouped');
+    assert.strictEqual(scheduledCloseRun.targetTabId, 12);
+    assert.strictEqual(scheduledCloseRun.isStopped, true);
+    assert.deepStrictEqual(attachedTabs, []);
+    assert.strictEqual(state.tabs.get(11).active, false);
+    assert.strictEqual(state.tabs.get(21).active, true);
+    assert.deepStrictEqual(state.groups, []);
+
+    for (const recovery of ['close', 'missing']) {
+      for (const candidate of ['scheduled', 'opened', 'none']) {
+        state = world();
+        globalThis.chrome = state.chrome;
+        const run = loopOn(12, 8);
+        run.isScheduled = true;
+        run.scheduledTabId = candidate === 'scheduled' ? 31 : 12;
+        run.openedTabIds.add(12);
+        run.openedTabIds.add(999);
+        if (candidate === 'opened') run.openedTabIds.add(31);
+        run.returnTabIds = [31, 999, 11, 21];
+        const attached = [];
+        const grouped = [];
+        run.ensureDebugger = async (id) => attached.push(id);
+        const group = state.chrome.tabs.group;
+        state.chrome.tabs.group = async (options) => {
+          grouped.push(...options.tabIds);
+          return group(options);
+        };
+        if (recovery === 'close') {
+          const result = await run.executeAction({ action: 'close_tab', tabId: 12 }, null);
+          assert.strictEqual(result.ok, candidate !== 'none');
+        } else {
+          state.tabs.delete(12);
+          const result = await run.returnToLiveTab(12);
+          assert.strictEqual(result?.id ?? null, candidate === 'none' ? null : 31);
+        }
+        assert.strictEqual(run.targetTabId, candidate === 'none' ? 12 : 31);
+        assert.strictEqual(run.isStopped, candidate === 'none');
+        assert.deepStrictEqual(attached, candidate === 'none' ? [] : [31]);
+        assert.ok(grouped.every((id) => id === 31));
+        assert.strictEqual(state.tabs.get(11).active, true);
+        assert.strictEqual(state.tabs.get(21).active, true);
+        if (candidate !== 'none') assert.strictEqual(run.targetWindowId, 9);
+      }
+    }
+
+    for (const action of ['switch_tab', 'close_tab']) {
+      state = world();
+      globalThis.chrome = state.chrome;
+      const run = loopOn(12, 8);
+      run.isScheduled = true;
+      run.scheduledTabId = 12;
+      run.ensureDebugger = async () => assert.fail('A user tab must not receive a debugger');
+      const result = await run.executeAction({ action, tabId: 11 }, null);
+      assert.strictEqual(result.ok, false);
+      assert.strictEqual(state.tabs.has(11), true);
+      assert.strictEqual(run.targetTabId, 12);
+      assert.deepStrictEqual(state.groups, []);
+    }
+
+    for (const recovery of ['close', 'missing']) {
+      state = world();
+      globalThis.chrome = state.chrome;
+      const run = loopOn(12, 8);
+      run.isScheduled = true;
+      run.scheduledTabId = 12;
+      run.openedTabIds.add(31);
+      if (recovery === 'close') {
+        assert.strictEqual((await run.executeAction({ action: 'close_tab' }, null)).ok, true);
+      } else {
+        state.tabs.delete(12);
+        assert.strictEqual((await run.returnToLiveTab(12)).id, 31);
+      }
+      assert.strictEqual(run.targetTabId, 31, 'Owned tabs outside the return stack remain eligible');
+      assert.strictEqual(run.targetWindowId, 9);
+    }
 
     state = world();
     globalThis.chrome = state.chrome;
