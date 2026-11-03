@@ -15,12 +15,11 @@ test('model screen capture needs an opt-in toggle, an image-capable scope and an
   assert.equal(modelScreenAllowed({ enabled: true, scope: 'full', isScheduled: false }), true);
 });
 
-test('model frames are sent only on page change and stop at the per-run cap', () => {
-  assert.equal(shouldSendModelFrame({ enabled: true, framesSent: 0, signature: 'a', lastSignature: '' }), true);
-  assert.equal(shouldSendModelFrame({ enabled: true, framesSent: 1, signature: 'a', lastSignature: 'a' }), false);
-  assert.equal(shouldSendModelFrame({ enabled: true, framesSent: 1, signature: 'b', lastSignature: 'a' }), true);
-  assert.equal(shouldSendModelFrame({ enabled: true, framesSent: MODEL_SCREEN_MAX_FRAMES_PER_RUN, signature: 'c', lastSignature: 'b' }), false);
-  assert.equal(shouldSendModelFrame({ enabled: false, framesSent: 0, signature: 'a', lastSignature: '' }), false);
+test('model frames are sent on every observation until the per-run cap', () => {
+  assert.equal(shouldSendModelFrame({ enabled: true, framesSent: 0 }), true);
+  assert.equal(shouldSendModelFrame({ enabled: true, framesSent: MODEL_SCREEN_MAX_FRAMES_PER_RUN - 1 }), true);
+  assert.equal(shouldSendModelFrame({ enabled: true, framesSent: MODEL_SCREEN_MAX_FRAMES_PER_RUN }), false);
+  assert.equal(shouldSendModelFrame({ enabled: false, framesSent: 0 }), false);
 });
 
 test('model frames over the byte cap are skipped', () => {
@@ -52,23 +51,34 @@ test('standby with screen capture is claimed only by a run that also requests it
   }
 });
 
-test('screen frame is written into the session folder and named in the observation', async () => {
+test('screen frames are numbered by the session, never by the client step, and capped per run', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'screen-turn-'));
   try {
     const session = new AgySession({ scope: 'local-read', screenToModel: true, agyPath: 'agy' });
     session.dir = dir;
     session.proc = {};
     session.writeAgentDefinition();
-    assert.equal(session.viewsImages, true);
-    let parts;
-    session.exchange = async (value) => {
-      parts = value;
-      return {};
-    };
-    const data = Buffer.from('jpeg-bytes').toString('base64');
-    await session.turn({ step: 3, url: 'https://example.test/', history: [], screenshot: { mimeType: 'image/jpeg', data } });
-    assert.equal(fs.readFileSync(path.join(dir, 'screen-step-3.jpg')).toString(), 'jpeg-bytes');
-    assert.match(parts.at(-1).text, /screen-step-3\.jpg/);
+    session.exchange = async () => ({});
+    const url = 'https://example.test/';
+    const frame = (text) => ({ mimeType: 'image/jpeg', data: Buffer.from(text).toString('base64') });
+
+    await session.turn({ step: '../../outside', url, history: [], screenshot: frame('one') });
+    const shot = frame('two');
+    await session.turn({ step: 2, url, history: [], screenshot: shot });
+    await session.turn({ step: 2, url, history: [], previousError: 'retry', screenshot: shot });
+    assert.equal(session.screenFrames, 2, 'a retried turn with the same frame is not counted again');
+    for (let i = 3; i <= MODEL_SCREEN_MAX_FRAMES_PER_RUN; i += 1) {
+      await session.turn({ step: i, url, history: [], screenshot: frame(`${i}`) });
+    }
+    await assert.rejects(
+      session.turn({ step: 99, url, history: [], screenshot: frame('extra') }),
+      /limit reached/,
+    );
+    const files = fs.readdirSync(dir).filter((name) => name.startsWith('screen-'));
+    assert.equal(files.length, MODEL_SCREEN_MAX_FRAMES_PER_RUN);
+    assert.ok(files.every((name) => /^screen-\d+\.jpg$/.test(name)), `unexpected files: ${files}`);
+    assert.equal(fs.readFileSync(path.join(dir, 'screen-1.jpg')).toString(), 'one');
+    assert.equal(fs.readFileSync(path.join(dir, 'screen-2.jpg')).toString(), 'two');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

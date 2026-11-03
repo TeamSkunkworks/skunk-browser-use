@@ -413,17 +413,11 @@ export class AgentLoop {
     }
   }
 
-  async captureModelFrame(signature) {
-    if (!shouldSendModelFrame({
-      enabled: this.screenToModel,
-      framesSent: this.modelFrames,
-      signature,
-      lastSignature: this.modelFrameSignature,
-    })) return undefined;
+  async captureModelFrame() {
+    if (!shouldSendModelFrame({ enabled: this.screenToModel, framesSent: this.modelFrames })) return undefined;
     const data = await ignoreErrorAsync(() => this.cdpController.captureModelShot(this.targetTabId), '');
     if (!modelScreenFrameFits(data)) return undefined;
     this.modelFrames += 1;
-    this.modelFrameSignature = signature;
     return { mimeType: 'image/jpeg', data };
   }
 
@@ -560,7 +554,6 @@ export class AgentLoop {
     this.panelShotTimeouts = 0;
     this.panelShotPending = false;
     this.modelFrames = 0;
-    this.modelFrameSignature = '';
     this.stepMetrics = [];
     this.stepMetric = null;
     this.knownTabIds = new Set();
@@ -745,7 +738,7 @@ export class AgentLoop {
           consoleText: logs.consoleText,
           networkText: logs.networkText,
         });
-        const modelFrame = await this.captureModelFrame(signature);
+        const modelFrame = await this.captureModelFrame();
 
         this.onStatusChange({ status: 'thinking', text: 'agy CLI 생각 중...' });
 

@@ -173,7 +173,7 @@ function renderModelScreenAvailability() {
   drawerModelScreenToggle.disabled = !allowed;
   if (drawerModelScreenHint) {
     drawerModelScreenHint.textContent = allowed
-      ? '켜면 페이지가 바뀔 때마다 화면을 이미지로 모델에 보냅니다. 가림 처리된 입력값도 이미지에 보이며 토큰 사용량이 늘어납니다.'
+      ? '켜면 매 관찰마다 화면을 이미지로 모델에 보냅니다(실행당 최대 20장). 가림 처리된 입력값도 이미지에 보이며 토큰 사용량이 늘어납니다.'
       : '브라우저 전용 실행에서는 사용할 수 없습니다. 로컬 읽기 이상 실행에서 켤 수 있습니다.';
   }
 }

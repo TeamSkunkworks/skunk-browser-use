@@ -14,8 +14,6 @@ export function modelScreenFrameFits(data) {
   return typeof data === 'string' && data.length > 0 && base64ByteLength(data) <= MODEL_SCREEN_MAX_BYTES;
 }
 
-export function shouldSendModelFrame({ enabled, framesSent, signature, lastSignature }) {
-  if (!enabled) return false;
-  if (framesSent >= MODEL_SCREEN_MAX_FRAMES_PER_RUN) return false;
-  return signature !== lastSignature;
+export function shouldSendModelFrame({ enabled, framesSent }) {
+  return enabled === true && framesSent < MODEL_SCREEN_MAX_FRAMES_PER_RUN;
 }

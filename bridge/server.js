@@ -11,6 +11,7 @@ import { runLocalAction } from './local-actions.js';
 import { IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, isWiderScope, normalizeExecScope } from '../extension/agent/exec-scope.js';
 import { publicPageUrl } from '../extension/agent/page-tools.js';
 import { normalizeUserImages } from '../extension/user-images.js';
+import { modelScreenFrameFits } from '../extension/agent/screen-capture.js';
 import { pickDefaultModel } from '../extension/model-options.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -868,12 +869,14 @@ wss.on('connection', (ws, req) => {
           if (!screenshot.ok) {
             throw new Error(screenshot.error);
           }
-          if (screenshot.images.length > 0 && !imageAttachmentsAllowed(scope)) {
-            throw new Error(IMAGE_ATTACHMENT_SCOPE_MESSAGE);
+          if (screenshot.images.length > 0) {
+            if (msg.screenToModel !== true) throw new Error('화면을 모델에 보내기가 켜진 질의에서만 화면을 보낼 수 있습니다.');
+            if (!imageAttachmentsAllowed(scope)) throw new Error(IMAGE_ATTACHMENT_SCOPE_MESSAGE);
+            if (!modelScreenFrameFits(screenshot.images[0].data)) throw new Error('화면 캡처가 모델 전송 크기 제한을 넘습니다.');
           }
           const scopeNote = scope === 'browser' ? '' : ` · scope ${scope}`;
           console.log(`[Bridge] Querying agy session (${model || 'auto'}${scopeNote}) for step ${step} on ${publicPageUrl(msg.url)}`);
-          const result = await askSession(ws, msg, abortCtrl.signal);
+          const result = await askSession(ws, { ...msg, screenshot: screenshot.images[0] ?? null }, abortCtrl.signal);
           const finished = result?.action?.action === 'done';
           if (finished) {
             forgetRunImages(msg.runId);

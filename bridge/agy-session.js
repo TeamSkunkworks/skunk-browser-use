@@ -32,6 +32,7 @@ import {
 } from './element-delta.js';
 import { IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, normalizeExecScope } from '../extension/agent/exec-scope.js';
 import { userImageFileNames } from '../extension/user-images.js';
+import { MODEL_SCREEN_MAX_FRAMES_PER_RUN, modelScreenFrameFits } from '../extension/agent/screen-capture.js';
 
 const STDERR_LIMIT = 4096;
 const STDERR_MESSAGE_LIMIT = 500;
@@ -308,6 +309,9 @@ export class AgySession {
     this.revived = Boolean(revived);
     this.reanchored = Boolean(reanchored);
     this.screenToModel = Boolean(screenToModel);
+    this.screenFrames = 0;
+    this.lastScreenshot = null;
+    this.lastScreenFile = '';
     this.turns = 0;
     this.cumulativeUsage = null;
     this.lastUrl = '';
@@ -558,9 +562,16 @@ export class AgySession {
     if (!this.proc || this.dead) throw new AgySessionError('agy session ended');
     let screenFile = '';
     if (params?.screenshot) {
-      if (!this.viewsImages) throw new AgySessionError('Screen capture requires a session that can view images', 'AGY_SCREEN_UNSUPPORTED');
-      screenFile = `screen-step-${params.step}.jpg`;
-      fs.writeFileSync(path.join(this.dir, screenFile), Buffer.from(params.screenshot.data, 'base64'));
+      if (!this.screenToModel || !this.viewsImages) throw new AgySessionError('Screen capture requires a session that can view images', 'AGY_SCREEN_UNSUPPORTED');
+      if (params.screenshot !== this.lastScreenshot) {
+        if (this.screenFrames >= MODEL_SCREEN_MAX_FRAMES_PER_RUN) throw new AgySessionError('Screen capture limit reached for this run', 'AGY_SCREEN_LIMIT');
+        if (!modelScreenFrameFits(params.screenshot.data)) throw new AgySessionError('Screen capture exceeds the model frame size limit', 'AGY_SCREEN_TOO_LARGE');
+        this.screenFrames += 1;
+        this.lastScreenshot = params.screenshot;
+        this.lastScreenFile = `screen-${this.screenFrames}.jpg`;
+        fs.writeFileSync(path.join(this.dir, this.lastScreenFile), Buffer.from(params.screenshot.data, 'base64'));
+      }
+      screenFile = this.lastScreenFile;
     }
     const lastHistoryAction = Array.isArray(params?.history) && params.history.length > 0
       ? params.history[params.history.length - 1]?.action
