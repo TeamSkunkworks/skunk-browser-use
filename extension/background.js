@@ -117,11 +117,8 @@ if (chrome.action?.onClicked) {
 }
 
 if (chrome.commands?.onCommand) {
-  chrome.commands.onCommand.addListener(async (command, tab) => {
-    if (command !== TOGGLE_PANEL_COMMAND) return;
-    const target = tab ?? (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
-    if (!target?.id) return;
-    await toggleSidePanel(target.id, { focusPrompt: true });
+  chrome.commands.onCommand.addListener((command, tab) => {
+    if (command === TOGGLE_PANEL_COMMAND && tab?.id) return toggleSidePanel(tab.id, { focusPrompt: true });
   });
 }
 
