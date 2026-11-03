@@ -4040,6 +4040,14 @@ function testFormatSearchDetail() {
   ].join('\n');
   assert.strictEqual(formatSearchDetail(fullResult), expectedFull);
 
+  const framedDetail = formatSearchDetail({
+    searchable: true,
+    frame: { frameId: 'F1', sessionId: 'S1', url: 'https://example.com/embed' },
+    fields: [{ ref: 4, hidden: false, label: 'Search' }],
+  });
+  assert.ok(framedDetail.includes('frame sessionId=S1 frameId=F1'), framedDetail);
+  assert.ok(framedDetail.endsWith('field ref=4 hidden=false "Search"'), framedDetail);
+
   console.log('✓ formatSearchDetail formatting and fallback edge cases verified.');
 }
 
