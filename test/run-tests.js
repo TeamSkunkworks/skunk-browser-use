@@ -1045,6 +1045,47 @@ async function testResaveKeepsRecordedRun() {
   console.log('✓ Updating a shortcut does not make today due again.');
 }
 
+async function testScheduleEditsWaitForNextOccurrence() {
+  const cases = [
+    { before: { type: 'daily', time: '09:00' }, after: { type: 'daily', time: '10:00' }, ran: [7, 9, 0, 5], edited: [8, 8], next: [8, 10] },
+    { before: { type: 'weekly', dayOfWeek: 1, time: '09:00' }, after: { type: 'weekly', dayOfWeek: 1, time: '10:00' }, ran: [5, 9, 0, 5], edited: [6, 8], next: [12, 10] },
+    { before: { type: 'weekly', dayOfWeek: 1, time: '09:00' }, after: { type: 'weekly', dayOfWeek: 2, time: '09:00' }, ran: [5, 9, 0, 5], edited: [7, 8], next: [13, 9] },
+    { before: { type: 'monthly', dayOfMonth: 20, time: '09:00' }, after: { type: 'monthly', dayOfMonth: 22, time: '09:00' }, ran: [20, 9, 0, 5], edited: [25, 8], next: [22, 9], nextMonth: 10 },
+    { before: { type: 'monthly', dayOfMonth: 1, time: '09:00' }, after: { type: 'daily', time: '09:00' }, ran: [1, 9, 0, 5], edited: [8, 8], next: [8, 9] },
+  ];
+  for (const { before, after, ran, edited, next, nextMonth = 9 } of cases) {
+    globalThis.chrome.storage.local.clear();
+    const scheduler = new SchedulerManager();
+    await scheduler.saveShortcut({
+      id: 'sc_edit', command: '/edit', prompt: '확인',
+      schedule: { enabled: true, ...before, lastRunTimestamp: new Date(2026, 9, ...ran).getTime() },
+    }, new Date(2026, 9, ...ran));
+    const editedAt = new Date(2026, 9, ...edited);
+    await scheduler.saveShortcut({
+      id: 'sc_edit', command: '/edit', prompt: '수정',
+      schedule: { enabled: true, ...after },
+    }, editedAt);
+    assert.deepStrictEqual(await scheduler.checkDueSchedules(new Date(editedAt.getTime() + 60000)), []);
+    const nextAt = new Date(2026, nextMonth, ...next);
+    assert.deepStrictEqual(await scheduler.checkDueSchedules(new Date(nextAt.getTime() - 60000)), []);
+    assert.deepStrictEqual((await scheduler.checkDueSchedules(nextAt)).map((item) => item.id), ['sc_edit']);
+    await scheduler.markExecuted('sc_edit', nextAt);
+    assert.deepStrictEqual(await scheduler.checkDueSchedules(nextAt), []);
+  }
+  globalThis.chrome.storage.local.clear();
+  const scheduler = new SchedulerManager();
+  await scheduler.saveShortcut({
+    id: 'sc_enable', command: '/enable', prompt: '확인',
+    schedule: { enabled: false, type: 'daily', time: '09:00', lastRunTimestamp: new Date(2026, 9, 7, 9).getTime() },
+  }, new Date(2026, 9, 7, 10));
+  await scheduler.saveShortcut({
+    id: 'sc_enable', command: '/enable', prompt: '확인',
+    schedule: { enabled: true, type: 'daily', time: '09:00' },
+  }, new Date(2026, 9, 8, 10));
+  assert.deepStrictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 8, 10))).map((item) => item.id), ['sc_enable']);
+  console.log('✓ Schedule edits wait for the next occurrence; re-enabling preserves catch-up.');
+}
+
 async function testDuplicateCommandSaveIsRejected() {
   console.log('\n[TEST] A new shortcut with an existing command is rejected without touching the saved one...');
   globalThis.chrome.storage.local.clear();
@@ -14937,6 +14978,7 @@ async function runAll() {
   await testSensitiveDataMasking();
   await testSchedulerAndShortcuts();
   await testResaveKeepsRecordedRun();
+  await testScheduleEditsWaitForNextOccurrence();
   await testDuplicateCommandSaveIsRejected();
   await testSuggestedTaskCommandIsUnused();
   await testMonthlyScheduleRules();

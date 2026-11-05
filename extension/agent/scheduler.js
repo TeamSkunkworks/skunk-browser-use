@@ -155,6 +155,23 @@ export class SchedulerManager {
     }
 
     const sched = shortcut.schedule;
+    const previousSchedule = existing?.schedule;
+    const scheduleChanged = sched && previousSchedule && (
+      sched.type !== previousSchedule.type ||
+      sched.time !== previousSchedule.time ||
+      sched.dayOfWeek !== previousSchedule.dayOfWeek ||
+      sched.dayOfMonth !== previousSchedule.dayOfMonth
+    );
+    if (scheduleChanged) {
+      const mostRecent = getMostRecentOccurrence(sched, now);
+      if (mostRecent) {
+        sched.lastRunTimestamp = Math.max(
+          sched.lastRunTimestamp ?? -Infinity,
+          previousSchedule.lastRunTimestamp ?? -Infinity,
+          mostRecent.getTime(),
+        );
+      }
+    }
     if (sched?.enabled && sched.lastRunTimestamp == null) {
       const mostRecent = getMostRecentOccurrence(sched, now);
       if (mostRecent) {
