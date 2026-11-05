@@ -1869,6 +1869,176 @@ async function runE2ETests() {
   assert.strictEqual(scheduledLoop.history.filter((row) => row.action === 'switch_tab' && row.status === 'success').length, 2);
   console.log('✓ Scenario 41b passed: Scheduled runs only switch among owned tabs without activation');
 
+  console.log('[Scenario 41d] Successful scheduled runs close only unactivated owned tabs');
+  function installActivation() {
+    const listeners = [];
+    chrome.tabs.onActivated = {
+      addListener(fn) { listeners.push(fn); },
+      removeListener(fn) {
+        const index = listeners.indexOf(fn);
+        if (index >= 0) listeners.splice(index, 1);
+      },
+      emit(info) {
+        for (const fn of [...listeners]) fn(info);
+      },
+    };
+    return listeners;
+  }
+  function keepInactiveCreates() {
+    const create = chrome.tabs.create;
+    chrome.tabs.create = async (properties) => {
+      const tab = await create(properties);
+      tab.active = properties.active !== false;
+      return tab;
+    };
+  }
+  async function tabExists(id) {
+    try {
+      await chrome.tabs.get(id);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  async function runScheduled(actions, { closeTabsOnSuccess = false, beforeDone, click } = {}) {
+    setupMockChrome([
+      { id: 100, url: 'https://user.example.com/', title: 'User', active: true },
+      { id: 101, url: 'about:blank', title: 'Dedicated', active: false },
+    ]);
+    keepInactiveCreates();
+    const listeners = installActivation();
+    const cdp = new MockCdpController();
+    if (click) cdp.click = click;
+    const bridge = new MockBridgeClient(actions);
+    const query = bridge.queryAction.bind(bridge);
+    bridge.queryAction = async (params) => {
+      const result = await query(params);
+      if (result.action?.action === 'done' && beforeDone) await beforeDone();
+      return result;
+    };
+    const loop = new AgentLoop({ cdpController: cdp, isScheduled: true, maxUnchangedSteps: 20 });
+    const result = await loop.start({
+      goal: '전용 탭 정리',
+      targetTabId: 101,
+      bridgeClient: bridge,
+      ...(closeTabsOnSuccess ? { closeTabsOnSuccess: true } : {}),
+    });
+    return { result, listeners };
+  }
+
+  const kept = await runScheduled([
+    { action: 'new_tab', url: 'https://agent.example.com/new' },
+    { action: 'done', message: '남겨 둠' },
+  ]);
+  assert.strictEqual(kept.result.success, true);
+  assert.strictEqual(await tabExists(100), true);
+  assert.strictEqual(await tabExists(101), true);
+  assert.strictEqual(await tabExists(8002), true);
+  assert.match(kept.result.message, /이번 실행이 연 탭 1개가 남아 있어요/);
+
+  const closed = await runScheduled([
+    { action: 'new_tab', url: 'https://agent.example.com/new' },
+    { action: 'click', ref: 1 },
+    { action: 'done', message: '정리함' },
+  ], {
+    closeTabsOnSuccess: true,
+    click: async (tabId) => {
+      await chrome.tabs.create({ url: 'https://agent.example.com/child', openerTabId: tabId, active: false });
+    },
+    beforeDone: async () => {
+      chrome.tabs.onActivated.emit({ tabId: 8002 });
+      const activated = await chrome.tabs.get(8002);
+      activated.active = false;
+    },
+  });
+  assert.strictEqual(closed.result.success, true);
+  assert.match(closed.result.message, /이번 실행이 연 탭 1개가 남아 있어요/);
+  assert.strictEqual(await tabExists(100), true);
+  assert.strictEqual(await tabExists(101), false);
+  assert.strictEqual(await tabExists(8002), true);
+  assert.strictEqual(await tabExists(8003), false);
+  assert.strictEqual(closed.listeners.length, 0);
+
+  const visible = await runScheduled([
+    { action: 'new_tab', url: 'https://agent.example.com/new' },
+    { action: 'done', message: '보고 있음' },
+  ], {
+    closeTabsOnSuccess: true,
+    beforeDone: async () => {
+      (await chrome.tabs.get(101)).active = true;
+      (await chrome.tabs.get(100)).active = false;
+    },
+  });
+  assert.strictEqual(visible.result.success, true);
+  assert.strictEqual(await tabExists(101), true);
+  assert.strictEqual(await tabExists(8002), false);
+  assert.strictEqual(await tabExists(100), true);
+
+  const selected = await runScheduled([
+    { action: 'done', message: '선택했던 탭' },
+  ], {
+    closeTabsOnSuccess: true,
+    beforeDone: async () => {
+      chrome.tabs.onActivated.emit({ tabId: 101 });
+      (await chrome.tabs.get(101)).active = false;
+    },
+  });
+  assert.strictEqual(selected.result.success, true);
+  assert.strictEqual(await tabExists(101), true);
+  assert.strictEqual(await tabExists(100), true);
+  assert.strictEqual(selected.listeners.length, 0);
+
+  setupMockChrome([
+    { id: 100, url: 'https://user.example.com/', active: true },
+    { id: 101, url: 'about:blank', active: false },
+  ]);
+  const stopLoop = new AgentLoop({ cdpController: new MockCdpController(), isScheduled: true });
+  const stopBridge = new MockBridgeClient([{ action: 'snapshot' }]);
+  stopBridge.queryAction = async () => {
+    stopLoop.stop();
+    return { success: true, action: { action: 'done', message: '중지 후 완료면 안 됨' } };
+  };
+  const stopped = await stopLoop.start({
+    goal: '중지',
+    targetTabId: 101,
+    bridgeClient: stopBridge,
+    closeTabsOnSuccess: true,
+  });
+  assert.strictEqual(stopped.success, false);
+  assert.strictEqual(await tabExists(101), true);
+  assert.strictEqual(await tabExists(100), true);
+
+  setupMockChrome([
+    { id: 100, url: 'https://user.example.com/', active: true },
+    { id: 101, url: 'about:blank', active: false },
+  ]);
+  const failBridge = new MockBridgeClient([]);
+  failBridge.queryAction = async () => ({ success: false, error: '행동 결정 실패' });
+  const failed = await new AgentLoop({ cdpController: new MockCdpController(), isScheduled: true }).start({
+    goal: '실패',
+    targetTabId: 101,
+    bridgeClient: failBridge,
+    closeTabsOnSuccess: true,
+  });
+  assert.strictEqual(failed.success, false);
+  assert.strictEqual(await tabExists(101), true);
+  assert.strictEqual(await tabExists(100), true);
+
+  setupMockChrome([{ id: 100, url: 'https://user.example.com/', active: true }]);
+  const manual = await new AgentLoop({ cdpController: new MockCdpController() }).start({
+    goal: '대화형',
+    targetTabId: 100,
+    bridgeClient: new MockBridgeClient([
+      { action: 'new_tab', url: 'https://agent.example.com/new' },
+      { action: 'done', message: '대화형 완료' },
+    ]),
+    closeTabsOnSuccess: true,
+  });
+  assert.strictEqual(manual.success, true);
+  assert.strictEqual(await tabExists(100), true);
+  assert.strictEqual(await tabExists(8001), true);
+  console.log('✓ Scenario 41d passed: Scheduled tab cleanup closes only unactivated owned tabs after success');
+
   console.log('[Scenario 41c] Scheduled runs preserve the owned-tab loss reason in their final result');
   for (const recovery of ['close', 'missing']) {
     setupMockChrome([

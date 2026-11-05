@@ -10572,6 +10572,74 @@ async function testTokenBudgetStoredAndPassedToScheduledRun() {
   console.log('✓ Shortcut token budget is stored, cleared, and passed only when positive.');
 }
 
+async function testCloseTabsOnSuccessStoredAndPassedToScheduledRun() {
+  console.log('\n[TEST] Close-tabs option is stored only when enabled and passed to the scheduled run...');
+  const previousChrome = globalThis.chrome;
+  globalThis.chrome = { storage: { local: isolatedShortcutStorage() } };
+  try {
+    const scheduler = new SchedulerManager();
+    const savedAt = new Date(2026, 9, 8, 8, 0, 0);
+    await scheduler.saveShortcut({
+      id: 'sc_close',
+      command: '/close',
+      prompt: '정리',
+      closeTabsOnSuccess: true,
+      schedule: { enabled: true, type: 'daily', time: '09:00' },
+    }, savedAt);
+    assert.strictEqual((await scheduler.getShortcuts())[0].closeTabsOnSuccess, true);
+
+    await scheduler.saveShortcut({
+      id: 'sc_close',
+      command: '/close',
+      prompt: '정리 수정',
+      schedule: { enabled: true, type: 'daily', time: '09:00' },
+    }, savedAt);
+    const kept = await scheduler.getShortcuts();
+    assert.strictEqual(kept[0].prompt, '정리 수정');
+    assert.strictEqual(kept[0].closeTabsOnSuccess, true);
+
+    await scheduler.saveShortcut({
+      id: 'sc_close',
+      command: '/close',
+      prompt: '정리',
+      closeTabsOnSuccess: false,
+      schedule: { enabled: true, type: 'daily', time: '09:00' },
+    }, savedAt);
+    assert.strictEqual(Object.hasOwn((await scheduler.getShortcuts())[0], 'closeTabsOnSuccess'), false);
+
+    const calls = [];
+    const runner = createScheduledRunner({
+      submit: async (prompt, opts) => {
+        calls.push({
+          prompt,
+          isScheduled: opts.isScheduled,
+          closeTabsOnSuccess: opts.closeTabsOnSuccess,
+          hasCloseTabs: Object.hasOwn(opts, 'closeTabsOnSuccess'),
+        });
+        opts.onStarted();
+      },
+    });
+    const runShortcut = (shortcut) => new Promise((resolve) => {
+      runner.run(shortcut, resolve);
+    });
+
+    assert.deepStrictEqual(await runShortcut({ id: 'closing', prompt: '정리', closeTabsOnSuccess: true }), { accepted: true });
+    assert.deepStrictEqual(calls[0], {
+      prompt: '정리',
+      isScheduled: true,
+      closeTabsOnSuccess: true,
+      hasCloseTabs: true,
+    });
+
+    assert.deepStrictEqual(await runShortcut({ id: 'keeping', prompt: '남김' }), { accepted: true });
+    assert.strictEqual(calls[1].hasCloseTabs, false);
+    assert.strictEqual(calls[1].isScheduled, true);
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+  console.log('✓ Close-tabs option is stored, cleared, and passed only when enabled.');
+}
+
 async function testScheduledRunStartsBeforeMark() {
   console.log('\n[TEST] Scheduled run marks executed only after execution starts...');
   const store = {};
@@ -15178,6 +15246,7 @@ async function runAll() {
   await testAgentLoopCollectsStepMetrics();
   await testAgentLoopEndsBridgeRunOnExit();
   await testTokenBudgetStoredAndPassedToScheduledRun();
+  await testCloseTabsOnSuccessStoredAndPassedToScheduledRun();
   await testScheduledRunStartsBeforeMark();
   await testScheduledRunRefusalKeepsOccurrenceDue();
   await testFutureRunRecordIsRecalculated();

@@ -1892,6 +1892,13 @@ textarea.field {
   color: var(--text-2);
 }
 
+.form-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
 .form-error {
   font-size: 12px;
   line-height: 18px;

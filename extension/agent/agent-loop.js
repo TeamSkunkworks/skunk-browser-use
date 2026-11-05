@@ -265,6 +265,9 @@ export class AgentLoop {
     this.history = [];
     this.agentGroupId = null;
     this.openedTabIds = new Set();
+    this.closeTabsOnSuccess = false;
+    this.userActivatedTabIds = new Set();
+    this.detachScheduledActivation = () => {};
     this.targetTabId = null;
     this.targetWindowId = null;
     this.returnTabIds = [];
@@ -367,6 +370,44 @@ export class AgentLoop {
       if (await ignoreErrorAsync(() => chrome.tabs.get(tabId), null)) count += 1;
     }
     return count > 0 ? `이번 실행이 연 탭 ${count}개가 남아 있어요.` : '';
+  }
+
+  watchScheduledTabActivation() {
+    const listener = (info) => {
+      const tabId = info?.tabId;
+      if (Number.isInteger(tabId)) this.userActivatedTabIds.add(tabId);
+    };
+    const target = globalThis.chrome?.tabs?.onActivated;
+    if (typeof target?.addListener === 'function') target.addListener(listener);
+    return () => {
+      if (typeof target?.removeListener === 'function') target.removeListener(listener);
+    };
+  }
+
+  async noteActiveOwnedTabs() {
+    const ids = [];
+    if (Number.isInteger(this.scheduledTabId)) ids.push(this.scheduledTabId);
+    for (const id of this.openedTabIds) ids.push(id);
+    for (const id of ids) {
+      const tab = await ignoreErrorAsync(() => chrome.tabs.get(id), null);
+      if (tab?.active) this.userActivatedTabIds.add(id);
+    }
+  }
+
+  async closeUnactivatedOwnedTabs() {
+    if (!this.closeTabsOnSuccess || !this.isScheduled) return;
+    const ids = new Set();
+    if (Number.isInteger(this.scheduledTabId)) ids.add(this.scheduledTabId);
+    for (const id of this.openedTabIds) ids.add(id);
+    const closing = [];
+    for (const id of ids) {
+      if (this.userActivatedTabIds.has(id)) continue;
+      const tab = await ignoreErrorAsync(() => chrome.tabs.get(id), null);
+      if (!tab || tab.active) continue;
+      closing.push(id);
+    }
+    if (closing.length === 0 || typeof chrome === 'undefined' || !chrome.tabs?.remove) return;
+    await ignoreErrorAsync(() => chrome.tabs.remove(closing));
   }
 
   stop(reason = '') {
@@ -532,6 +573,7 @@ export class AgentLoop {
     maxUnchangedSteps,
     maxReadChunks,
     maxTokens,
+    closeTabsOnSuccess,
     attachments,
   }) {
     if (isScheduled !== undefined) {
@@ -549,12 +591,20 @@ export class AgentLoop {
     if (maxUnchangedSteps !== undefined) this.maxUnchangedSteps = maxUnchangedSteps != null ? maxUnchangedSteps : 6;
     if (maxReadChunks !== undefined) this.maxReadChunks = maxReadChunks != null ? maxReadChunks : DEFAULT_MAX_READ_CHUNKS;
     if (maxTokens !== undefined) this.maxTokens = maxTokens;
+    if (closeTabsOnSuccess !== undefined) this.closeTabsOnSuccess = closeTabsOnSuccess === true;
     this.goal = resume ? continuationGoal(goal) : goal;
     this.pendingAttachments = Array.isArray(attachments) ? attachments : [];
     this.targetTabId = targetTabId;
     this.scheduledTabId = this.isScheduled ? targetTabId : null;
     this.openedTabIds.clear();
     this.returnTabIds = [];
+    this.userActivatedTabIds = new Set();
+    this.detachScheduledActivation();
+    this.detachScheduledActivation = () => {};
+    if (this.isScheduled && this.closeTabsOnSuccess) {
+      this.detachScheduledActivation = this.watchScheduledTabActivation();
+      await this.noteActiveOwnedTabs();
+    }
     this.bridgeClient = bridgeClient;
     this.model = model;
     this.effort = effort || 'low';
@@ -837,6 +887,8 @@ export class AgentLoop {
         const modelReason = [action.reason, bridgeResponse.reasoning].filter(Boolean).join('\n');
 
         if (actionType === 'done') {
+          await this.releaseDebugger();
+          await this.closeUnactivatedOwnedTabs();
           const answer = (action.message || action.answer || action.text || action.result || '').trim()
             || action.reason
             || '목표를 성공적으로 완수했습니다.';
@@ -930,6 +982,8 @@ export class AgentLoop {
 
       return { success: false, reason: this.stopReason || '작업이 중지되었습니다.' };
     } finally {
+      this.detachScheduledActivation();
+      this.detachScheduledActivation = () => {};
       abortController.abort();
       await this.releaseDebugger();
       bridgeClient?.endRun?.(this.runId);
