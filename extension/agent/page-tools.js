@@ -32,11 +32,12 @@ export function clipSnippet(text, cap) {
   return `${value.slice(0, cut)}…`;
 }
 
-export function capText(text, cap) {
+export function capText(text, cap, total) {
   const value = String(text ?? '');
-  if (value.length <= cap) return value;
-  const cut = snapCut(value, 0, cap);
-  return `${value.slice(0, cut)}\n[truncated: showing ${cut} of ${value.length} chars]`;
+  const length = total == null ? value.length : total;
+  if (value.length <= cap && length <= cap) return value;
+  const cut = snapCut(value, 0, Math.min(cap, value.length));
+  return `${value.slice(0, cut)}\n[truncated: showing ${cut} of ${length} chars]`;
 }
 
 export function capTextWithin(text, cap) {
@@ -55,8 +56,11 @@ export function capTextWithin(text, cap) {
 
 export function capTextOnce(text, cap) {
   const value = String(text ?? '');
-  const marked = value.match(/^([\s\S]*)\n\[truncated: showing (\d+) of \d+ chars\]$/);
-  if (marked && marked[1].length === Number(marked[2]) && Number(marked[2]) <= cap) return value;
+  const marked = value.match(/^([\s\S]*)\n\[truncated: showing (\d+) of (\d+) chars\]$/);
+  if (marked && marked[1].length === Number(marked[2])) {
+    if (Number(marked[2]) <= cap) return value;
+    return capText(marked[1], cap, Number(marked[3]));
+  }
   return capText(value, cap);
 }
 

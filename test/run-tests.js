@@ -18,7 +18,7 @@ import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
 import { maskSensitiveText, sensitiveFieldFlags, sensitiveValueFlags, getSnapshotScript, composePageText, formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
-import { clampInt, sliceRead, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capText, capTextWithin, textHelpersSource } from '../extension/agent/page-tools.js';
+import { clampInt, sliceRead, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capText, capTextOnce, capTextWithin, textHelpersSource } from '../extension/agent/page-tools.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
 import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from '../extension/agent/agent-loop.js';
 import { getPageFingerprintScript, pageChangeKey, controlKey, hashText } from '../extension/agent/page-fingerprint.js';
@@ -2828,6 +2828,15 @@ function testObservationCompactText() {
   const tail = compact.split('--- END UNTRUSTED PAGE CONTENT ---')[1];
   assert.ok(/read returns the full text/.test(tail), 'Compact observations say read returns the full text');
   assert.ok(compact.includes('Reply with the next action.'));
+  const longPage = 'P'.repeat(12000);
+  const markedPage = capTextWithin(longPage, 4000);
+  const compactMarked = buildObservation({ url: 'https://example.com', title: 'T', step: 2, snapshotText: markedPage, compactText: true });
+  assert.match(compactMarked, /\[truncated: showing \d+ of 12000 chars\]/, 'a compact observation keeps the original page length');
+  assert.ok(!/of 40\d\d chars/.test(compactMarked), 'a compact observation must not report the already marked length');
+  const emojiPage = `${'a'.repeat(799)}😀${'b'.repeat(11200)}`;
+  const emojiCompact = capTextOnce(capTextWithin(emojiPage, 4000), 800);
+  assert.match(emojiCompact, new RegExp(`\\[truncated: showing \\d+ of ${emojiPage.length} chars\\]`));
+  assert.ok(!/[\uD800-\uDBFF]$/.test(emojiCompact.split('\n[truncated:')[0]), 'recapping a marked page does not split a surrogate pair');
   console.log('✓ compactText shortens visible text.');
 }
 
@@ -5421,6 +5430,12 @@ function testFindMatchesTextNodesInAnyElement() {
 
   const block = findElement('div', {}, { innerText: '안내 문구 가격 0원 세부 설명', ownText: '가격 0원' });
   assert.strictEqual(runFindScript('가격', [block]).text, '가격 0원', 'a matched text node reports its own text, not the container innerText');
+  const astral = findElement('span', {}, { ownText: `😀${'x'.repeat(19)}NEEDLE tail` });
+  const astralHit = runFindScript('NEEDLE', [astral]);
+  assert.strictEqual(astralHit.ok, true);
+  assert.ok(astralHit.text.startsWith('😀'), 'a snippet starting on a low surrogate steps back to the astral character');
+  assert.ok(astralHit.text.includes('NEEDLE'));
+  assert.ok(!/^[\uDC00-\uDFFF]/.test(astralHit.text), 'find snippets do not start on a lone low surrogate');
 
   const linkHit = runFindScript('상품', [main]);
   assert.strictEqual(linkHit.listed, true, 'a control wins over plain text holders');
