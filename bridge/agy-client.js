@@ -1110,7 +1110,7 @@ export function formatLastActionResult(lastResults) {
 function pageSections({ interactiveElements, snapshotText, compactText }) {
   return {
     elements: elementsBlock(interactiveElements) || '(none)',
-    visibleText: clipText(snapshotText || '', compactText ? COMPACT_TEXT_LENGTH : FULL_TEXT_LENGTH),
+    visibleText: capTextOnce(snapshotText || '', compactText ? COMPACT_TEXT_LENGTH : FULL_TEXT_LENGTH),
   };
 }
 

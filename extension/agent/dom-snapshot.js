@@ -1,5 +1,5 @@
 import { createInteractionScope } from './interaction-scope.js';
-import { clipText, snapCut } from './page-tools.js';
+import { capTextWithin, clipText, snapCut, textHelpersSource } from './page-tools.js';
 
 export const PAGE_TEXT_LIMIT = 4000;
 export const LIVE_TEXT_LIMIT = 1000;
@@ -272,7 +272,9 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
       for (const line of linesOf(region)) {
         if (remaining <= 0) break;
         if (seen.has(line)) continue;
-        const piece = line.slice(0, remaining);
+        const cut = snapCut(line, 0, remaining);
+        const piece = line.slice(0, cut);
+        if (!piece) break;
         live.push(piece);
         remaining -= piece.length + 1;
         if (piece.length === line.length) taken.push(line);
@@ -280,7 +282,7 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
       taken.forEach((line) => seen.add(line));
     }
     const modalLines = modals.flatMap((modal) => unseen(modal));
-    return live.concat(modalLines).join('\n').slice(0, limit);
+    return capTextWithin(live.concat(modalLines).join('\n'), limit);
   }
 
   const live = [];
@@ -292,7 +294,9 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
     for (const line of linesOf(region)) {
       if (remaining <= 0) break;
       if (seen.has(line)) continue;
-      const piece = line.slice(0, remaining);
+      const cut = snapCut(line, 0, remaining);
+      const piece = line.slice(0, cut);
+      if (!piece) break;
       live.push(piece);
       remaining -= piece.length + 1;
       if (piece.length === line.length) taken.push(line);
@@ -302,11 +306,11 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
 
   const mainLines = unseen(main);
   const bodyLines = unseen(doc.body, styled && main && isBlockLevel(main) ? main : null);
-  return live.concat(mainLines, bodyLines).join('\n').slice(0, limit);
+  return capTextWithin(live.concat(mainLines, bodyLines).join('\n'), limit);
 }
 
 export function frameTextBlock(url, text) {
-  const label = String(url || '').split(/[?#]/)[0].slice(0, 180) || 'frame';
+  const label = clipText(String(url || '').split(/[?#]/)[0], 180) || 'frame';
   return `[frame ${label}]\n${text}`;
 }
 
@@ -366,12 +370,12 @@ function flatTextOf(node, excludeNestedButtons = false) {
 function nodeLabel(node) {
   if (!node) return '';
   if (typeof node.cloneNode === 'function') {
-    return asText(String(flatTextOf(node, node.tagName === 'LABEL')).replace(/\s+/g, ' ').trim()).slice(0, 80);
+    return clipText(asText(String(flatTextOf(node, node.tagName === 'LABEL')).replace(/\s+/g, ' ').trim()), 80);
   }
   const raw = typeof node.innerText === 'string' && node.innerText
     ? node.innerText
     : (node.textContent || '');
-  return asText(String(raw).replace(/\s+/g, ' ').trim()).slice(0, 80);
+  return clipText(asText(String(raw).replace(/\s+/g, ' ').trim()), 80);
 }
 
 function labelScope(el) {
@@ -392,29 +396,29 @@ function accessibleName(el, ariaLabel) {
       const text = nodeLabel(node);
       if (text) parts.push(text);
     }
-    if (parts.length) return parts.join(' ').slice(0, 80);
+    if (parts.length) return clipText(parts.join(' '), 80);
   }
   const explicit = asText(ariaLabel || '').replace(/\s+/g, ' ').trim();
-  if (explicit) return explicit.slice(0, 80);
+  if (explicit) return clipText(explicit, 80);
   if (el.labels && el.labels.length) {
     const parts = [];
     for (let i = 0; i < el.labels.length; i += 1) {
       const text = nodeLabel(el.labels[i]);
       if (text) parts.push(text);
     }
-    if (parts.length) return parts.join(' ').slice(0, 80);
+    if (parts.length) return clipText(parts.join(' '), 80);
   }
   let wrapping = null;
   try { wrapping = typeof el.closest === 'function' ? el.closest('label') : null; } catch (e) { wrapping = null; }
   const wrappingText = wrapping?.control === el ? nodeLabel(wrapping) : '';
   if (wrappingText) return wrappingText;
   const alt = asText(el.getAttribute('alt') || '').replace(/\s+/g, ' ').trim();
-  if (alt) return alt.slice(0, 80);
+  if (alt) return clipText(alt, 80);
   const placeholder = asText(el.getAttribute('placeholder') || '').replace(/\s+/g, ' ').trim();
-  if (placeholder) return placeholder.slice(0, 80);
+  if (placeholder) return clipText(placeholder, 80);
   if (flatTextOf(el).trim()) return '';
   const title = asText(el.getAttribute('title') || el.title || '').replace(/\s+/g, ' ').trim();
-  if (title) return title.slice(0, 80);
+  if (title) return clipText(title, 80);
   const parts = [];
   function visit(node) {
     if (node.nodeType !== 1 || node.getAttribute('aria-hidden') === 'true' || node.hasAttribute('hidden')) return;
@@ -430,16 +434,16 @@ function accessibleName(el, ariaLabel) {
   }
   for (const child of el.children || []) visit(child);
   const named = parts.join(' ').replace(/\s+/g, ' ').trim();
-  if (named) return named.slice(0, 80);
+  if (named) return clipText(named, 80);
   if (el.tagName === 'A' && el.querySelector('img')) {
     const figure = typeof el.closest === 'function' ? el.closest('figure') : null;
     const caption = nodeLabel(figure?.querySelector('figcaption'));
-    if (caption) return caption.slice(0, 80);
+    if (caption) return clipText(caption, 80);
   }
   const root = typeof el.getRootNode === 'function' ? el.getRootNode() : null;
   const host = root && root.host ? root.host : null;
   const hostName = host ? asText(host.getAttribute('aria-label') || host.getAttribute('label') || host.getAttribute('title') || '') : '';
-  return hostName.replace(/\s+/g, ' ').trim().slice(0, 80);
+  return clipText(hostName.replace(/\s+/g, ' ').trim(), 80);
 }
 
 export function sensitiveFieldFlags({ type = '', autocomplete = '', name = '', id = '', placeholder = '', label = '', inputmode = '', inputMode = '' } = {}) {
@@ -492,7 +496,8 @@ export function sensitiveValueFlags(el, label) {
 }
 
 export function labelHelpersSource() {
-  return [stripPrivateUse, asText, flatTextOf, nodeLabel, labelScope, accessibleName, sensitiveFieldFlags, isDesignModeEditor, isValueControl, sensitiveValueFlags, maskSensitiveText].map((fn) => fn.toString()).join('\n');
+  const fns = [stripPrivateUse, asText, flatTextOf, nodeLabel, labelScope, accessibleName, sensitiveFieldFlags, isDesignModeEditor, isValueControl, sensitiveValueFlags, maskSensitiveText];
+  return [textHelpersSource(), fns.map((fn) => fn.toString()).join('\n')].join('\n');
 }
 
 export function formatObservationLine(item) {
@@ -606,8 +611,6 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
   const frameTextBlock = ${frameTextBlock.toString()};
   const composeFrameTexts = ${composeFrameTexts.toString()};
   const clearAgyRefs = ${clearAgyRefs.toString()};
-  const snapCut = ${snapCut.toString()};
-  const clipText = ${clipText.toString()};
   const viewportGapOf = ${viewportGapOf.toString()};
   const observationKeyOf = ${observationKeyOf.toString()};
   const interactiveQuery = ${JSON.stringify(INTERACTIVE_QUERY)};
@@ -657,7 +660,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         if (!node) return '';
         const tag = String(node.tagName || '').toLowerCase();
         const role = node.getAttribute ? (node.getAttribute('role') || '') : '';
-        const label = node.getAttribute ? String(node.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 40) : '';
+        const label = node.getAttribute ? clipText(String(node.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim(), 40) : '';
         const kind = role || tag;
         return label ? `${kind} "${label}"` : kind;
       } catch (e) {
@@ -721,7 +724,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       if (tag === 'input' || tag === 'textarea') {
         text = asText(type === 'checkbox' || type === 'radio' ? '' : el.value || '');
       } else if (tag !== 'select') {
-        text = asText(flatTextOf(el).trim().slice(0, 80));
+        text = asText(clipText(flatTextOf(el).trim(), 80));
       }
 
       const { isPassword, isPayment, isIdentity } = sensitiveValueFlags(el, ariaLabel);
@@ -846,7 +849,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       for (const { value, sensitive } of contextValues.get(container)) {
         text = sensitive ? text.split(value).join('') : removeContextText(text, value);
       }
-      text = text.replace(/\s+/g, ' ').trim().slice(0, 30);
+      text = clipText(text.replace(/\s+/g, ' ').trim(), 30);
       return text ? { kind: groupName ? 'group' : 'in', text } : undefined;
     }
 

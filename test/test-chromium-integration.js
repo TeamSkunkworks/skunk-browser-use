@@ -104,6 +104,7 @@ for (const type of ['input', 'change']) {
 <button id="text">Visible text<img alt="Ignored"></button>
 <button id="multiple"><span aria-label=" First  icon "><img alt="Duplicate"></span><img alt="Second icon"></button>
 <button id="long"><img alt="${'x'.repeat(100)}"></button>
+<button id="astral"><img alt="${'y'.repeat(79)}😀${'z'.repeat(20)}"></button>
 <button id="empty"><span></span></button>
 <p><a id="commit-open" href="#c1" title="fix: bug (#1)">fix: bug (</a> <a id="commit-close" href="#c1" title="fix: bug (#1)">)</a></p>
 <input id="sensitive">
@@ -179,7 +180,7 @@ document.getElementById('b').onclick=()=>setTimeout(()=>{const p=document.create
 <button type="submit">Sign in</button>
 </body></html>`,
   '/large-article': `<html><body><article>${Array.from({ length: 63 }, (_, i) => `<a href="#${i}">${i % 2 ? 'Read more' : `Link ${i}`}</a>`).join('')}${Array.from({ length: 3000 }, (_, i) => `<p>Paragraph ${i} <span>of</span> a <b>long</b> post</p>`).join('')}</article></body></html>`,
-  '/maxlength': `<html><body><input id="limited" maxlength="5"><textarea id="area" maxlength="8"></textarea><input id="zero" maxlength="0"><input id="free"><input id="invalid" maxlength="-1"></body></html>`,
+  '/maxlength': `<html><body><input id="limited" maxlength="5"><textarea id="area" maxlength="8"></textarea><input id="zero" maxlength="0"><input id="free"><input id="invalid" maxlength="-1"><input id="tiny" maxlength="3"></body></html>`,
   '/rich-editor': `<html><body><div id="ce" contenteditable="true" aria-label="댓글 작성"></div></body></html>`,
   '/plain-editor': `<html><body><div id="plain" contenteditable="plaintext-only" aria-label="댓글 작성" style="min-height:30px"></div><div id="card" contenteditable="plaintext-only" aria-label="Card number" style="min-height:30px"></div></body></html>`,
   '/design-editor': `<html><body aria-label="본문 편집기">start</body><script>document.designMode = 'on';</script></html>`,
@@ -1385,6 +1386,7 @@ try {
           ['free', 'unlimited text', 'unlimited text', null],
           ['invalid', 'unlimited text', 'unlimited text', null],
           ['limited', '가😀나다라', '가😀나다', 5],
+          ['tiny', '🙂🙂', '🙂', 3],
         ]) {
           const result = await ctl[method](TAB_ID, { ref: refs[id], text });
           assert.equal(result.ok, true, JSON.stringify(result));
@@ -1646,6 +1648,7 @@ try {
         settings: 'button "Settings gear"', vote: 'link "upvote"', image: 'link "Go"',
         explicit: 'button "Explicit"', text: 'button "Visible text"',
         multiple: 'button "First icon Second icon"', long: `button "${'x'.repeat(80)}"`, empty: 'button ""',
+        astral: `button "${'y'.repeat(79)}"`,
         'commit-open': 'link "fix: bug ("', 'commit-close': 'link ")"',
       };
       for (const [id, line] of Object.entries(expected)) {

@@ -18,7 +18,7 @@ import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
 import { maskSensitiveText, sensitiveFieldFlags, sensitiveValueFlags, getSnapshotScript, composePageText, formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
-import { clampInt, sliceRead, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl } from '../extension/agent/page-tools.js';
+import { clampInt, sliceRead, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capText, capTextOnce, capTextWithin, textHelpersSource } from '../extension/agent/page-tools.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
 import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from '../extension/agent/agent-loop.js';
 import { getPageFingerprintScript, pageChangeKey, controlKey, hashText } from '../extension/agent/page-fingerprint.js';
@@ -2828,6 +2828,15 @@ function testObservationCompactText() {
   const tail = compact.split('--- END UNTRUSTED PAGE CONTENT ---')[1];
   assert.ok(/read returns the full text/.test(tail), 'Compact observations say read returns the full text');
   assert.ok(compact.includes('Reply with the next action.'));
+  const longPage = 'P'.repeat(12000);
+  const markedPage = capTextWithin(longPage, 4000);
+  const compactMarked = buildObservation({ url: 'https://example.com', title: 'T', step: 2, snapshotText: markedPage, compactText: true });
+  assert.match(compactMarked, /\[truncated: showing \d+ of 12000 chars\]/, 'a compact observation keeps the original page length');
+  assert.ok(!/of 40\d\d chars/.test(compactMarked), 'a compact observation must not report the already marked length');
+  const emojiPage = `${'a'.repeat(799)}😀${'b'.repeat(11200)}`;
+  const emojiCompact = capTextOnce(capTextWithin(emojiPage, 4000), 800);
+  assert.match(emojiCompact, new RegExp(`\\[truncated: showing \\d+ of ${emojiPage.length} chars\\]`));
+  assert.ok(!/[\uD800-\uDBFF]$/.test(emojiCompact.split('\n[truncated:')[0]), 'recapping a marked page does not split a surrogate pair');
   console.log('✓ compactText shortens visible text.');
 }
 
@@ -4194,6 +4203,14 @@ async function testPageReading() {
   const resumed = sliceRead(packed, { cursor: cut.cursor, maxLength: 200 });
   assert.notStrictEqual(resumed.stale, true, 'A surrogate-safe cursor stays valid');
   assert.ok(resumed.content.includes(emoji) || cut.content.includes(emoji));
+  assert.strictEqual(clipText('a'.repeat(79) + '😀tail', 80), 'a'.repeat(79), 'a label cap never splits an astral character');
+  assert.strictEqual(clipText('🙂🙂', 3), '🙂', 'a field cap never leaves a lone high surrogate');
+  assert.strictEqual(new Function(`${textHelpersSource()}\nreturn clipText('🙂🙂', 3);`)(), '🙂', 'the injected in-page helper keeps the same boundary');
+  for (const cap of [0, 1, 2, 10, 36, 40, 41]) {
+    const out = capTextWithin('🙂'.repeat(60), cap);
+    assert.ok(out.length <= cap, `capTextWithin keeps cap ${cap} (got ${out.length})`);
+    assert.ok(!/[\uD800-\uDBFF]$/.test(out), `capTextWithin never leaves a lone high surrogate at cap ${cap}`);
+  }
   const grown = sliceRead(`${text}Extra ending.`, { cursor: sliced.cursor, maxLength: 5000 });
   assert.notStrictEqual(grown.stale, true, 'Text appended after the cursor stays readable');
   assert.ok(grown.content.startsWith('Sentence'));
@@ -4365,11 +4382,26 @@ async function testPageReading() {
     body: { innerText: `${'M'.repeat(5000)}\n푸터` },
   };
   const clipped = composePageText(longMainDoc, { limit: 4000, liveLimit: 1000 });
-  assert.strictEqual(clipped.length, 4000, 'the total stays within the limit');
+  assert.match(clipped, /\n\[truncated: showing \d+ of \d+ chars\]$/, 'the cut is marked');
+  assert.ok(clipped.length <= 4000, `the total including the marker stays within the limit (${clipped.length})`);
   assert.ok(clipped.startsWith('결제 실패 알림\n'), 'alert text survives compaction to the first 800 characters');
   const mainStart = clipped.indexOf('M');
   assert.ok(mainStart > 900 && mainStart <= 1001, `the live section fills but does not exceed its 1000 character budget (main starts at ${mainStart})`);
   assert.ok(clipped.includes('M'.repeat(2500)), 'main text still gets the bulk of the budget');
+  for (const prefix of [3950, 3958, 3959, 3960, 3961, 3998, 3999, 4000]) {
+    const line = `${'a'.repeat(prefix)}😀${'b'.repeat(200)}`;
+    const doc = { querySelectorAll: () => [], querySelector: () => textBlock(line), body: { innerText: line } };
+    const out = composePageText(doc, { limit: 4000 });
+    const marked = out.match(/\n\[truncated: showing (\d+) of (\d+) chars\]$/);
+    assert.ok(out.length <= 4000, `the limit includes the marker at prefix ${prefix} (${out.length})`);
+    assert.ok(marked, `the cut is marked at prefix ${prefix}`);
+    const shown = Number(marked[1]);
+    const body = out.slice(0, shown);
+    assert.strictEqual(out.length, shown + marked[0].length, 'the body is exactly the text before the marker');
+    assert.strictEqual(Number(marked[2]), line.length, 'the marker reports the true total length');
+    assert.ok(line.startsWith(body), 'the body is a prefix of the source text');
+    assert.ok(!/[\uD800-\uDBFF]$/.test(body), `a surrogate pair is never split at prefix ${prefix}`);
+  }
 
   const modalTermLine = '이용약관 조항입니다. 반드시 끝까지 읽고 동의 여부를 선택해 주세요.';
   const modalTerms = Array.from({ length: 80 }, (_, index) => `${index + 1}. ${modalTermLine}`).join('\n');
@@ -5398,6 +5430,12 @@ function testFindMatchesTextNodesInAnyElement() {
 
   const block = findElement('div', {}, { innerText: '안내 문구 가격 0원 세부 설명', ownText: '가격 0원' });
   assert.strictEqual(runFindScript('가격', [block]).text, '가격 0원', 'a matched text node reports its own text, not the container innerText');
+  const astral = findElement('span', {}, { ownText: `😀${'x'.repeat(19)}NEEDLE tail` });
+  const astralHit = runFindScript('NEEDLE', [astral]);
+  assert.strictEqual(astralHit.ok, true);
+  assert.ok(astralHit.text.startsWith('😀'), 'a snippet starting on a low surrogate steps back to the astral character');
+  assert.ok(astralHit.text.includes('NEEDLE'));
+  assert.ok(!/^[\uDC00-\uDFFF]/.test(astralHit.text), 'find snippets do not start on a lone low surrogate');
 
   const linkHit = runFindScript('상품', [main]);
   assert.strictEqual(linkHit.listed, true, 'a control wins over plain text holders');
