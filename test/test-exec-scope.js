@@ -467,6 +467,61 @@ async function testLocalReadsAreNotStalls() {
   console.log('✓ Local reads keep the run going and never get a "did not change the page" note.');
 }
 
+async function testLocalFailureRecovery() {
+  console.log('\n[TEST] local failures keep their reasons and only identical retries stop the run...');
+  const previousChrome = globalThis.chrome;
+  const dir = tempDir();
+  const tab = { id: 302, url: 'https://example.com/local' };
+  globalThis.chrome = { tabs: { get: async () => tab, query: async () => [tab] } };
+  try {
+    const files = ['a.bin', 'b.bin', 'c.bin'].map((name) => path.join(dir, name));
+    for (const file of files) fs.writeFileSync(file, Buffer.from([1, 0, 2]));
+    const cdp = {
+      async takeSnapshot() {
+        return { url: tab.url, visibleText: 'Local page', interactiveElements: [] };
+      },
+      hasBlockingDialog() { return false; },
+    };
+    for (const repeated of [false, true]) {
+      const actions = files.map((file) => ({ action: 'read_file', path: repeated ? files[0] : file }));
+      actions.push({ action: 'done', message: 'Finished' });
+      const observations = [];
+      const logs = [];
+      let step = 0;
+      const bridgeClient = {
+        queryAction: async (query) => {
+          observations.push(buildObservation(query));
+          return { success: true, action: actions[step++] };
+        },
+        runLocalAction: async (action, scope) => {
+          try {
+            return { success: true, detail: await runLocalAction(action, { scope }) };
+          } catch (error) {
+            return { success: false, error: error.message };
+          }
+        },
+        endRun() {},
+      };
+      const loop = new AgentLoop({ cdpController: cdp, onStepLog: (entry) => logs.push(entry) });
+      const result = await loop.start({ targetTabId: tab.id, bridgeClient, scope: 'local-read', goal: 'read local files' });
+      assert.strictEqual(result.success, !repeated, result.reason);
+      const failed = loop.history.filter((entry) => entry.status === 'failed');
+      assert.strictEqual(failed.length, 3);
+      assert.ok(failed.every((entry) => entry.reason.includes('file looks binary')));
+      assert.match(observations[1], /read_file.*failed.*file looks binary/s);
+      const failureLogs = logs.filter((entry) => entry.badge === 'blocked');
+      assert.strictEqual(failureLogs.length, 3);
+      assert.ok(failureLogs.every((entry) => entry.reason.includes('file looks binary')));
+      assert.ok(failureLogs.every((entry) => !/대상을 찾지|요소가 가리고/.test(entry.reason)));
+      assert.strictEqual(failureLogs[2].status, repeated ? '실패로 종료' : '재시도');
+    }
+  } finally {
+    globalThis.chrome = previousChrome;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  console.log('✓ distinct failed files recover; identical retries stop; local errors reach the panel and model.');
+}
+
 async function testBridgeLocalActionProtocol() {
   console.log('\n[TEST] the bridge enforces the scope for local_action messages...');
   ensureMockAgy();
@@ -868,6 +923,7 @@ async function runAll() {
   testBatchedLocalResultsAreLabeled();
   await testAgentLoopRunsLocalReadBatch();
   await testLocalReadsAreNotStalls();
+  await testLocalFailureRecovery();
   await testBridgeLocalActionProtocol();
   await testStoppedQueuedLocalActionNeverStarts();
   await testFailedLocalActionReportsFailure();

@@ -1090,7 +1090,9 @@ export class AgentLoop {
   recordFailure(snapshot, action, reason, detail) {
     const actionType = action?.action?.toLowerCase() || '';
     if (detail) this.lastResults.push({ action: actionType, detail: typeof detail === 'string' ? detail : JSON.stringify(detail) });
-    const actionKey = `${actionType}:${action?.ref || ''}:${action?.text || ''}:${action?.tool || ''}:${action?.url || ''}:${action?.go || ''}:${reason || ''}`;
+    const actionKey = LOCAL_ACTIONS.includes(actionType)
+      ? JSON.stringify([actionType, action.path, action.command, action.cwd, reason])
+      : `${actionType}:${action?.ref || ''}:${action?.text || ''}:${action?.tool || ''}:${action?.url || ''}:${action?.go || ''}:${reason || ''}`;
     if (this.consecutiveFailures?.key === actionKey) {
       this.consecutiveFailures.count += 1;
     } else {
@@ -1116,15 +1118,17 @@ export class AgentLoop {
       : reason === PAGE_UNCONTROLLABLE
         ? `${PAGE_UNCONTROLLABLE}: ${publicPageUrl(snapshot?.url) || '알 수 없는 페이지'}`
         : `동일한 액션 실패가 ${count}회 반복되어 작업을 종료합니다: ${reason || actionType}`;
-    const retryReason = reason === 'timeout'
-      ? '기다리는 동안 조건이 맞지 않았습니다 (timeout). 다음 스텝에서 다시 봅니다.'
-      : reason === 'no_site_tools'
-        ? '이 페이지는 사이트 도구를 등록하지 않았습니다. 다음 스텝에서 ref로 진행합니다.'
-        : reason === PAGE_UNCONTROLLABLE
-          ? `${PAGE_UNCONTROLLABLE}. 뒤로 가거나 다른 탭으로 바꿀 수 있습니다.`
-          : reason === PAGE_UNREADABLE
-            ? '페이지를 읽지 못했습니다. 다음 스텝에서 다시 시도합니다.'
-            : `대상을 찾지 못했거나 다른 요소가 가리고 있습니다 (${reason}). 다음 스텝에서 다시 봅니다.`;
+    const retryReason = LOCAL_ACTIONS.includes(actionType)
+      ? `로컬 동작 ${actionType} 실행에 실패했습니다 (${reason}). 다음 스텝에서 다시 시도합니다.`
+      : reason === 'timeout'
+        ? '기다리는 동안 조건이 맞지 않았습니다 (timeout). 다음 스텝에서 다시 봅니다.'
+        : reason === 'no_site_tools'
+          ? '이 페이지는 사이트 도구를 등록하지 않았습니다. 다음 스텝에서 ref로 진행합니다.'
+          : reason === PAGE_UNCONTROLLABLE
+            ? `${PAGE_UNCONTROLLABLE}. 뒤로 가거나 다른 탭으로 바꿀 수 있습니다.`
+            : reason === PAGE_UNREADABLE
+              ? '페이지를 읽지 못했습니다. 다음 스텝에서 다시 시도합니다.'
+              : `대상을 찾지 못했거나 다른 요소가 가리고 있습니다 (${reason}). 다음 스텝에서 다시 봅니다.`;
 
     this.recordHistory(snapshot, action, 'failed', abortReason || `실행 실패: ${reason}`);
     this.onStepLog({

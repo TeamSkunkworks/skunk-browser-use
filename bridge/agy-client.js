@@ -5,7 +5,7 @@ import os from 'os';
 import { formatObservationLines } from '../extension/agent/dom-snapshot.js';
 import { elementDeltaText } from './element-delta.js';
 import { ACTION_RESULT_CAP, capText, capTextOnce, clipSnippet, clipText } from '../extension/agent/page-tools.js';
-import { LOCAL_READ_ACTIONS, localActionsFor, normalizeExecScope } from '../extension/agent/exec-scope.js';
+import { LOCAL_ACTIONS, LOCAL_READ_ACTIONS, localActionsFor, normalizeExecScope } from '../extension/agent/exec-scope.js';
 import { pickDefaultModel } from '../extension/model-options.js';
 
 const ALLOWED_ACTIONS = new Set([
@@ -945,7 +945,8 @@ function lastStepFailed(history, last) {
   if (!last) return false;
   return history.some((item) => item
     && (item === last || (last.step != null && item.step === last.step))
-    && item.status === 'failed');
+    && item.status === 'failed'
+    && !LOCAL_ACTIONS.includes(item.action));
 }
 
 function selectPageLogs({ history, consoleText, networkText }) {
