@@ -70,6 +70,7 @@ const bridgeAddrText = document.getElementById('bridgeAddrText');
 const agyDot = document.getElementById('agyDot');
 const agyDrawerBadge = document.getElementById('agyDrawerBadge');
 const drawerPortInput = document.getElementById('drawerPortInput');
+const drawerPortError = document.getElementById('drawerPortError');
 const btnSaveDrawerPort = document.getElementById('btnSaveDrawerPort');
 const drawerTokenInput = document.getElementById('drawerTokenInput');
 const btnSaveDrawerToken = document.getElementById('btnSaveDrawerToken');
@@ -1839,6 +1840,15 @@ function setupPromptListeners() {
   });
 }
 
+function isValidBridgePort(port) {
+  return Number.isInteger(port) && port >= 1024 && port <= 65535;
+}
+
+function setDrawerPortError(invalid) {
+  drawerPortInput.setAttribute('aria-invalid', String(invalid));
+  drawerPortError.classList.toggle('hidden', !invalid);
+}
+
 function setupSettingsDrawerListeners() {
   btnOpenSettings.onclick = openSettingsDrawer;
   btnCloseSettings.onclick = closeSettingsDrawer;
@@ -1848,8 +1858,15 @@ function setupSettingsDrawerListeners() {
   });
 
   if (btnSaveDrawerPort) {
+    drawerPortInput.addEventListener('input', () => setDrawerPortError(false));
     btnSaveDrawerPort.onclick = async () => {
-      const p = Number(drawerPortInput.value) || 8765;
+      const p = Number(drawerPortInput.value);
+      if (!isValidBridgePort(p)) {
+        setDrawerPortError(true);
+        drawerPortInput.focus();
+        return;
+      }
+      setDrawerPortError(false);
       await chrome.storage.local.set({ bridgePort: p });
       bridgeClient.setPort(p);
       bridgeAddrText.textContent = `ws://${bridgeClient.host}:${bridgeClient.port}`;
