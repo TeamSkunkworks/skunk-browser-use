@@ -777,20 +777,92 @@ async function testBridgeRejectsForeignOrigin() {
 }
 
 async function testSecretTokenFileIsProtected() {
-  console.log('\n[TEST] local reads cannot reach the bridge token file...');
+  console.log('\n[TEST] local reads and writes cannot reach the bridge token file...');
   const bridgeDir = fileURLToPath(new URL('../bridge/', import.meta.url));
   const tokenFile = path.join(bridgeDir, 'secret.token');
   const existed = fs.existsSync(tokenFile);
+  const original = existed ? fs.readFileSync(tokenFile) : null;
   if (!existed) fs.writeFileSync(tokenFile, 'test-secret');
+  const before = fs.readFileSync(tokenFile);
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'secret-alias-'));
+  const junction = path.join(temp, 'junction');
+  const beside = path.join(bridgeDir, `.secret.${process.pid}.link`);
+  let serverUnc = '';
   try {
-    await assert.rejects(runLocalAction({ action: 'read_file', path: tokenFile }, { scope: 'local-read' }), /path is a protected bridge file/);
-    const listing = await runLocalAction({ action: 'list_dir', path: bridgeDir }, { scope: 'local-read' });
-    assert.doesNotMatch(listing, /secret\.token/);
-    assert.match(listing, /server\.js/);
+    const files = [['path', tokenFile]];
+    const directories = [['path', bridgeDir]];
+    try {
+      const link = path.join(temp, 'hard.link');
+      fs.linkSync(tokenFile, link);
+      files.push(['hard link', link]);
+    } catch (err) {
+      if (err.code !== 'EXDEV') throw err;
+      fs.linkSync(tokenFile, beside);
+      files.push(['hard link', beside]);
+    }
+    if (process.platform !== 'win32') {
+      const symlink = path.join(temp, 'secret.link');
+      fs.symlinkSync(tokenFile, symlink);
+      files.push(['symlink', symlink]);
+    }
+    if (process.platform === 'win32') {
+      fs.symlinkSync(bridgeDir, junction, 'junction');
+      files.push(['junction', path.join(junction, 'secret.token')]);
+      directories.push(['junction', junction]);
+      const resolved = path.resolve(tokenFile);
+      const root = path.parse(resolved).root;
+      const drive = root[0].toLowerCase();
+      const rest = resolved.slice(root.length);
+      files.push(['UNC', `\\\\localhost\\${drive}$\\${rest}`]);
+      files.push(['UNC loopback', `\\\\127.0.0.1\\${drive}$\\${rest}`]);
+      files.push(['UNC extended', `\\\\?\\UNC\\localhost\\${drive}$\\${rest}`]);
+      files.push(['extended path', `\\\\?\\${resolved}`]);
+      files.push(['ADS', `${resolved}::$DATA`]);
+      directories.push(['UNC', `\\\\localhost\\${drive}$\\${path.resolve(bridgeDir).slice(root.length)}`]);
+      serverUnc = `\\\\localhost\\${drive}$\\${path.resolve(path.join(bridgeDir, 'server.js')).slice(root.length)}`;
+    }
+    const other = path.join(temp, 'other.txt');
+    assert.strictEqual(
+      await runLocalAction({ action: 'write_file', path: other, content: 'ordinary' }, { scope: 'full' }),
+      `wrote 8 bytes to ${other}`,
+    );
+    assert.strictEqual(await runLocalAction({ action: 'read_file', path: other }, { scope: 'local-read' }), 'ordinary');
+    for (const [name, file] of files) {
+      for (const action of ['read_file', 'write_file']) {
+        const payload = action === 'write_file'
+          ? { action, path: file, content: 'overwritten' }
+          : { action, path: file };
+        let rejected = false;
+        try {
+          await runLocalAction(payload, { scope: action === 'read_file' ? 'local-read' : 'full' });
+        } catch (err) {
+          rejected = true;
+          assert.match(err.message, /path is a protected bridge file/, `${name} ${action}`);
+        }
+        assert.ok(rejected, `${name} ${action} was not rejected`);
+        assert.ok(fs.readFileSync(tokenFile).equals(before), `${name} ${action} changed the token file`);
+      }
+    }
+    for (const [name, dir] of directories) {
+      const listing = await runLocalAction({ action: 'list_dir', path: dir }, { scope: 'local-read' });
+      assert.doesNotMatch(listing, /secret\.token/, `${name} listing`);
+      assert.match(listing, /server\.js/, `${name} listing`);
+    }
+    if (serverUnc) {
+      const serverText = await runLocalAction({ action: 'read_file', path: serverUnc }, { scope: 'local-read' });
+      assert.ok(serverText.length > 40, 'UNC read of an ordinary file was empty');
+    }
   } finally {
-    if (!existed) fs.rmSync(tokenFile, { force: true });
+    if (existed) {
+      if (!fs.existsSync(tokenFile) || !fs.readFileSync(tokenFile).equals(original)) fs.writeFileSync(tokenFile, original);
+    } else {
+      fs.rmSync(tokenFile, { force: true });
+    }
+    fs.rmSync(beside, { force: true });
+    if (fs.existsSync(junction)) fs.rmdirSync(junction);
+    fs.rmSync(temp, { recursive: true, force: true });
   }
-  console.log('✓ read_file refuses secret.token and list_dir hides it.');
+  console.log('✓ read_file and write_file refuse the token file, including aliases, and list_dir hides it.');
 }
 
 async function testImageViewerOnlyWithAttachmentsOutsideBrowser() {

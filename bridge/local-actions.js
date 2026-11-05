@@ -83,14 +83,34 @@ function samePath(a, b) {
   return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right;
 }
 
-async function isSecretFile(file) {
-  if (samePath(file, SECRET_TOKEN_FILE)) return true;
+async function fileId(file) {
   try {
-    const [real, secret] = await Promise.all([fs.promises.realpath(file), fs.promises.realpath(SECRET_TOKEN_FILE)]);
-    return samePath(real, secret);
+    const stats = await fs.promises.stat(file, { bigint: true });
+    if (stats.ino === 0n || stats.ino === 0) return null;
+    return `${stats.dev}:${stats.ino}`;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function sameFile(a, b) {
+  if (samePath(a, b)) return true;
+  const [left, right] = await Promise.all([fileId(a), fileId(b)]);
+  if (left && right) return left === right;
+  try {
+    return samePath(await fs.promises.realpath(a), await fs.promises.realpath(b));
   } catch (_) {
     return false;
   }
+}
+
+async function isSecretFile(file) {
+  return sameFile(file, SECRET_TOKEN_FILE);
+}
+
+function isSecretTokenName(name) {
+  const secretName = path.basename(SECRET_TOKEN_FILE);
+  return process.platform === 'win32' ? name.toLowerCase() === secretName.toLowerCase() : name === secretName;
 }
 
 async function isDirectoryEntry(dir, entry) {
@@ -105,10 +125,9 @@ async function isDirectoryEntry(dir, entry) {
 
 async function listDir(action) {
   const dir = requireAbsolute(action.path);
-  const realDir = await fs.promises.realpath(dir);
-  const hidesSecret = samePath(realDir, SECRET_TOKEN_DIR);
+  const hidesSecret = await sameFile(dir, SECRET_TOKEN_DIR);
   const entries = (await fs.promises.readdir(dir, { withFileTypes: true }))
-    .filter((entry) => !hidesSecret || !samePath(path.join(realDir, entry.name), SECRET_TOKEN_FILE));
+    .filter((entry) => !hidesSecret || !isSecretTokenName(entry.name));
   const listed = await Promise.all(entries.map(async (entry) => ({
     name: entry.name,
     isDirectory: await isDirectoryEntry(dir, entry),
@@ -172,6 +191,7 @@ async function readFile(action) {
 
 async function writeFile(action) {
   const file = requireAbsolute(action.path);
+  if (await isSecretFile(file)) throw new Error(SECRET_FILE_ERROR);
   const content = String(action.content ?? '');
   const size = Buffer.byteLength(content, 'utf8');
   if (size > WRITE_BYTES_LIMIT) throw new Error(`content is ${size} bytes, the limit is ${WRITE_BYTES_LIMIT}`);

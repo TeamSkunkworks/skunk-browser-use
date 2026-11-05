@@ -827,8 +827,8 @@ const LOCAL_BATCH_RESULT_CAP = 20000;
 const LOCAL_ACTION_LINES = {
   system_info: '- system_info reports this PC: OS, CPU, memory, uptime, and free space on each drive. It changes nothing.',
   list_dir: '- list_dir { path } lists the entries of a folder. path must be an absolute path.',
-  read_file: '- read_file { path, maxLength? } reads a text file. path must be an absolute path. maxLength defaults to 8000 characters and is at most 20000.',
-  write_file: '- write_file { path, content } writes a UTF-8 text file and replaces it if it exists. path must be an absolute path. Missing parent folders are created.',
+  read_file: '- read_file { path, maxLength? } reads a text file. path must be an absolute path. maxLength defaults to 8000 characters and is at most 20000. bridge/secret.token is refused, including another path to that file.',
+  write_file: '- write_file { path, content } writes a UTF-8 text file and replaces it if it exists. path must be an absolute path. Missing parent folders are created. bridge/secret.token is refused, including another path to that file.',
   shell: '- shell { command, cwd?, timeoutMs? } runs one command on this PC and returns its exit code and output. Windows runs it in PowerShell and other systems in sh. cwd must be an absolute path. timeoutMs defaults to 30000 and is at most 120000.',
 };
 
