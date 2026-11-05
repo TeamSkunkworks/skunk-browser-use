@@ -160,10 +160,10 @@ async function testLocalActionExecutor() {
     const file = path.join(dir, 'a.txt');
     assert.strictEqual(await runLocalAction({ action: 'read_file', path: file }, { scope: 'local-read' }), 'hello world');
     assert.strictEqual(await runLocalAction({ action: 'read_file', path: file, maxLength: 5 }, { scope: 'local-read' }), 'hello\n[truncated: 11 bytes total]');
-    assert.strictEqual(await runLocalAction({ action: 'read_file', path: dir }, { scope: 'local-read' }), 'error: path is not a file');
-    assert.strictEqual(await runLocalAction({ action: 'read_file', path: 'a.txt' }, { scope: 'local-read' }), 'error: path must be an absolute path');
+    await assert.rejects(runLocalAction({ action: 'read_file', path: dir }, { scope: 'local-read' }), /path is not a file/);
+    await assert.rejects(runLocalAction({ action: 'read_file', path: 'a.txt' }, { scope: 'local-read' }), /path must be an absolute path/);
     fs.writeFileSync(path.join(dir, 'bin.dat'), Buffer.from([1, 0, 2]));
-    assert.match(await runLocalAction({ action: 'read_file', path: path.join(dir, 'bin.dat') }, { scope: 'local-read' }), /looks binary/);
+    await assert.rejects(runLocalAction({ action: 'read_file', path: path.join(dir, 'bin.dat') }, { scope: 'local-read' }), /looks binary/);
     fs.writeFileSync(path.join(dir, 'empty.txt'), '');
     assert.strictEqual(await runLocalAction({ action: 'read_file', path: path.join(dir, 'empty.txt') }, { scope: 'local-read' }), '(empty file)');
 
@@ -179,7 +179,7 @@ async function testLocalActionExecutor() {
     assert.strictEqual(await readText('utf16be.txt'), sample);
     assert.strictEqual(await readText('bom-utf8.txt'), 'hello');
     assert.strictEqual(await readText('cp949.txt'), `${sample}\n[decoded as CP949]`);
-    assert.match(await readText('noise.dat'), /looks binary/);
+    await assert.rejects(readText('noise.dat'), /looks binary/);
     assert.strictEqual(await readText('split.txt', { maxLength: 20000 }), `${'a'.repeat(20000)}\n[truncated: 262146 bytes total]`);
     fs.writeFileSync(path.join(dir, 'astral.txt'), `${'a'.repeat(7999)}😀tail`);
     assert.strictEqual(await readText('astral.txt', { maxLength: 8000 }), `${'a'.repeat(7999)}\n[truncated: 8007 bytes total]`, 'read_file never splits an astral character at maxLength');
@@ -212,8 +212,10 @@ async function testLocalActionExecutor() {
     const written = await runLocalAction({ action: 'write_file', path: nested, content: 'data' }, { scope: 'full' });
     assert.strictEqual(written, `wrote 4 bytes to ${nested}`);
     assert.strictEqual(fs.readFileSync(nested, 'utf8'), 'data');
-    const tooBig = await runLocalAction({ action: 'write_file', path: path.join(dir, 'big.txt'), content: 'a'.repeat(1024 * 1024 + 1) }, { scope: 'full' });
-    assert.match(tooBig, /^error: content is 1048577 bytes/);
+    await assert.rejects(
+      runLocalAction({ action: 'write_file', path: path.join(dir, 'big.txt'), content: 'a'.repeat(1024 * 1024 + 1) }, { scope: 'full' }),
+      /content is 1048577 bytes/,
+    );
     assert.ok(!fs.existsSync(path.join(dir, 'big.txt')));
 
     assert.strictEqual(await runLocalAction({ action: 'shell', command: nodeCommand('console.log(42)') }, { scope: 'full' }), 'exit code 0\nstdout:\n42');
@@ -230,14 +232,18 @@ async function testLocalActionExecutor() {
 
     const controller = new AbortController();
     setTimeout(() => controller.abort(), 300);
-    const aborted = await runLocalAction({ action: 'shell', command: nodeCommand('setTimeout(() => {}, 60000)') }, { scope: 'full', signal: controller.signal });
-    assert.strictEqual(aborted, 'error: Operation aborted by user');
+    await assert.rejects(
+      runLocalAction({ action: 'shell', command: nodeCommand('setTimeout(() => {}, 60000)') }, { scope: 'full', signal: controller.signal }),
+      { message: 'Operation aborted by user' },
+    );
 
     const preAborted = new AbortController();
     preAborted.abort();
     const skippedFile = path.join(dir, 'pre-aborted.txt');
-    const skipped = await runLocalAction({ action: 'shell', command: nodeCommand(`require('fs').writeFileSync('${skippedFile.split(path.sep).join('/')}', 'ran')`) }, { scope: 'full', signal: preAborted.signal });
-    assert.strictEqual(skipped, 'error: Operation aborted by user');
+    await assert.rejects(
+      runLocalAction({ action: 'shell', command: nodeCommand(`require('fs').writeFileSync('${skippedFile.split(path.sep).join('/')}', 'ran')`) }, { scope: 'full', signal: preAborted.signal }),
+      { message: 'Operation aborted by user' },
+    );
     assert.ok(!fs.existsSync(skippedFile), 'a shell command with an already aborted signal never starts');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -255,7 +261,7 @@ async function testListDirMarksDirectoryLinks() {
     fs.symlinkSync(target, path.join(dir, 'junc'), 'junction');
     const listing = await runLocalAction({ action: 'list_dir', path: dir }, { scope: 'local-read' });
     assert.deepStrictEqual(listing.split('\n').slice(1), ['junc/', 'target/', 'file.txt']);
-    assert.strictEqual(await runLocalAction({ action: 'read_file', path: path.join(dir, 'junc') }, { scope: 'local-read' }), 'error: path is not a file');
+    await assert.rejects(runLocalAction({ action: 'read_file', path: path.join(dir, 'junc') }, { scope: 'local-read' }), /path is not a file/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -562,6 +568,81 @@ async function testStoppedQueuedLocalActionNeverStarts() {
   console.log('✓ a stopped local action queued behind other work is rejected without running.');
 }
 
+async function testFailedLocalActionReportsFailure() {
+  console.log('\n[TEST] a local action whose handler fails reports success:false over the wire...');
+  ensureMockAgy();
+  const dir = tempDir();
+  const bridge = await startBridge(0);
+  const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/`, wsAuth(bridge.token));
+  await new Promise((resolve) => ws.on('open', resolve));
+  const nextLocalResult = (id) => new Promise((resolve) => {
+    const onMessage = (data) => {
+      const msg = JSON.parse(data.toString());
+      if (msg.type === 'local_result' && msg.id === id) {
+        ws.off('message', onMessage);
+        resolve(msg);
+      }
+    };
+    ws.on('message', onMessage);
+  });
+  try {
+    const runId = 'fail-run';
+    ws.send(JSON.stringify({ type: 'query_action', id: 'q-fail', runId, scope: 'full', step: 1, url: 'https://example.com', goal: 'g', interactiveElements: [] }));
+    const failedResult = nextLocalResult('write-dir');
+    ws.send(JSON.stringify({ type: 'local_action', id: 'write-dir', runId, scope: 'full', action: { action: 'write_file', path: dir, content: 'x' } }));
+    const failed = await failedResult;
+    assert.strictEqual(failed.success, false);
+    assert.match(failed.error, /EISDIR|EPERM/);
+    assert.strictEqual(failed.detail, undefined);
+    const writtenResult = nextLocalResult('write-file');
+    ws.send(JSON.stringify({ type: 'local_action', id: 'write-file', runId, scope: 'full', action: { action: 'write_file', path: path.join(dir, 'ok.txt'), content: 'data' } }));
+    const written = await writtenResult;
+    assert.strictEqual(written.success, true);
+    assert.match(written.detail, /^wrote 4 bytes/);
+  } finally {
+    ws.close();
+    bridge.server.close();
+    for (const client of wss.clients) client.terminate();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  console.log('✓ a failing local action reports success:false with its error over the wire.');
+}
+
+async function testStoppedShellReportsFailure() {
+  console.log('\n[TEST] a shell command stopped mid-run reports success:false over the wire...');
+  ensureMockAgy();
+  const bridge = await startBridge(0);
+  const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/`, wsAuth(bridge.token));
+  await new Promise((resolve) => ws.on('open', resolve));
+  const nextLocalResult = (id) => new Promise((resolve) => {
+    const onMessage = (data) => {
+      const msg = JSON.parse(data.toString());
+      if (msg.type === 'local_result' && msg.id === id) {
+        ws.off('message', onMessage);
+        resolve(msg);
+      }
+    };
+    ws.on('message', onMessage);
+  });
+  try {
+    const runId = 'stop-running';
+    const runningResult = nextLocalResult('running');
+    ws.send(JSON.stringify({ type: 'query_action', id: 'q-stop-running', runId, scope: 'full', step: 1, url: 'https://example.com', goal: 'g', interactiveElements: [] }));
+    ws.send(JSON.stringify({ type: 'local_action', id: 'running', runId, scope: 'full', action: { action: 'shell', command: nodeCommand('setTimeout(() => {}, 20000)') } }));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    ws.send(JSON.stringify({ type: 'stop', id: 'stop-running' }));
+    const stopped = await runningResult;
+    assert.strictEqual(stopped.success, false);
+    assert.strictEqual(stopped.error, 'Operation aborted by user');
+    assert.strictEqual(stopped.detail, undefined);
+  } finally {
+    ws.close();
+    bridge.server.close();
+    for (const client of wss.clients) client.terminate();
+  }
+  console.log('✓ a stopped running shell command reports success:false with the abort error.');
+}
+
 async function testLocalActionKeepsSessionPastIdleTimer() {
   console.log('\n[TEST] an idle timer that expires during a local action does not close the session after it...');
   let closed = 0;
@@ -640,7 +721,7 @@ async function testSecretTokenFileIsProtected() {
   const existed = fs.existsSync(tokenFile);
   if (!existed) fs.writeFileSync(tokenFile, 'test-secret');
   try {
-    assert.strictEqual(await runLocalAction({ action: 'read_file', path: tokenFile }, { scope: 'local-read' }), 'error: path is a protected bridge file');
+    await assert.rejects(runLocalAction({ action: 'read_file', path: tokenFile }, { scope: 'local-read' }), /path is a protected bridge file/);
     const listing = await runLocalAction({ action: 'list_dir', path: bridgeDir }, { scope: 'local-read' });
     assert.doesNotMatch(listing, /secret\.token/);
     assert.match(listing, /server\.js/);
@@ -782,6 +863,8 @@ async function runAll() {
   await testLocalReadsAreNotStalls();
   await testBridgeLocalActionProtocol();
   await testStoppedQueuedLocalActionNeverStarts();
+  await testFailedLocalActionReportsFailure();
+  await testStoppedShellReportsFailure();
   await testLocalActionKeepsSessionPastIdleTimer();
   await testBridgeRejectsForeignOrigin();
   await testSecretTokenFileIsProtected();

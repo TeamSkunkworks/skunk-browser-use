@@ -296,9 +296,5 @@ export async function runLocalAction(action, { scope, signal } = {}) {
   if (!localActionsFor(scope).includes(name)) {
     throw new Error(`Action "${name}" is not allowed in the "${scope}" scope`);
   }
-  try {
-    return await HANDLERS[name](action, signal);
-  } catch (err) {
-    return `error: ${err.message}`;
-  }
+  return await HANDLERS[name](action, signal);
 }
