@@ -1,4 +1,4 @@
-import { clearAgyRefs, composePageText, FRAME_TEXT_LIMIT, frameTextBlock, getSnapshotScript, INTERACTIVE_QUERY, labelHelpersSource, PDF_VIEWER_NOTE, viewportGapOf } from './dom-snapshot.js';
+import { clearAgyRefs, composePageText, controlDisabled, FRAME_TEXT_LIMIT, frameTextBlock, getSnapshotScript, INTERACTIVE_QUERY, labelHelpersSource, PDF_VIEWER_NOTE, viewportGapOf } from './dom-snapshot.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from './ignore-error.js';
 import { createInteractionScope } from './interaction-scope.js';
 import { getPageFingerprintScript, PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
@@ -230,14 +230,19 @@ function refOfSource() {
   `;
 }
 
-export function buildResolveAndClickScript(ref, { scroll = true } = {}) {
+export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled = false } = {}) {
   const cleanRef = sanitizeRef(ref);
+  const disabledGuard = rejectDisabled
+    ? `${controlDisabled.toString()}
+    if (controlDisabled(el)) return { ok: false, reason: 'disabled' };`
+    : '';
   return `(() => {
     ${findRefSource(cleanRef)}
     ${highlightSource('#8b5cf6', '0 0 12px rgba(139, 92, 246, 0.7)', 700)}
     ${frameOffsetSource()}
     let el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
+    ${disabledGuard}
     if (${scroll}) ignoreError(() => { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
     highlight(el);
     const frame = frameOffsetOf(el.ownerDocument);
@@ -2293,7 +2298,7 @@ export class CdpController {
     }
   }
 
-  async resolveRefPoint(target, { ref, frameId, sessionId, scroll = true }) {
+  async resolveRefPoint(target, { ref, frameId, sessionId, scroll = true, rejectDisabled = false }) {
     if (!ref) return { ok: false, reason: 'missing_ref' };
     const scopedResult = await this.scopeStrict(target, { sessionId, frameId });
     if (!scopedResult.ok) return scopedResult;
@@ -2302,7 +2307,7 @@ export class CdpController {
     try {
       hit = await this.evaluate(
         scoped.target,
-        buildResolveAndClickScript(ref, { scroll }),
+        buildResolveAndClickScript(ref, { scroll, rejectDisabled }),
         { userGesture: true, contextId: scoped.contextId },
       );
     } catch (err) {
@@ -2403,7 +2408,7 @@ export class CdpController {
       if (!ref && x != null && y != null) {
         return this.dispatchClick(target, x, y, { button, clickCount, modifiers });
       }
-      const point = await this.resolveRefPoint(target, { ref, frameId, sessionId });
+      const point = await this.resolveRefPoint(target, { ref, frameId, sessionId, rejectDisabled: true });
       if (!point.ok) return point;
       return this.dispatchClick(point.inputTarget || target, point.x, point.y, { button, clickCount, modifiers });
     });
