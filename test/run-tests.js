@@ -27,6 +27,7 @@ import { buildMetricsTable } from '../extension/metrics-table.js';
 import { HISTORY_INDEX_KEY, HISTORY_INDEX_VERSION, HISTORY_INDEX_VERSION_KEY, LEGACY_HISTORY_KEY, RunHistoryStore, buildTurnRecord, formatDateTime, maskInputAction, normalizeHistorySettings, pruneThreads, scrubValues, searchThreads, summarizeThread, threadStorageKey } from '../extension/run-history.js';
 import { BridgeClient, buildQueryActionPayload } from '../extension/bridge-client.js';
 import { USER_IMAGE_MAX_BYTES, USER_IMAGE_MAX_COUNT, base64ByteLength, isUserImageType, normalizeUserImages, userImageFileNames } from '../extension/user-images.js';
+import { USER_INSTRUCTIONS_LIMIT, instructionsForRun, normalizeUserInstructions } from '../extension/user-instructions.js';
 import { armRunImagesIdle, forgetRunImages, rememberRunImages, runImagesFor } from '../bridge/server.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/submit-gate.js';
 import { slashQuery } from '../extension/slash-query.js';
@@ -2866,6 +2867,7 @@ async function testBridgeClientReconnectsWhenEndpointChanges() {
 function testBuildSessionPreambleUnit() {
   console.log('\n[TEST] buildSessionPreamble formats goal and thread context...');
   const basicPreamble = buildSessionPreamble({ goal: 'Search for shoes' });
+  assert.ok(!basicPreamble.includes('User instructions:'));
   assert.ok(basicPreamble.includes('Goal: "Search for shoes"'));
   assert.ok(basicPreamble.includes('You are a browser automation agent controlling Chrome via a side panel.'));
   assert.ok(!basicPreamble.includes('Previous turns in this conversation:'));
@@ -2907,6 +2909,24 @@ function testBuildSessionPreambleUnit() {
   const noteAt = second.indexOf('The previous session ended.');
   assert.ok(noteAt >= firstPrefix.length, 'The session note follows the rules');
   assert.ok(noteAt < second.indexOf('Goal: "Read my inbox"'), 'The session note precedes the goal');
+
+  const instructed = buildSessionPreamble({
+    goal: 'Read my inbox',
+    userInstructions: '  답변은 표로\n가격은 원화로  ',
+    sessionNote: 'The previous session ended. Continue the same goal.',
+  });
+  const instructionsAt = instructed.indexOf('User instructions:\n답변은 표로\n가격은 원화로\n');
+  const instructedNoteAt = instructed.indexOf('The previous session ended.');
+  const instructedGoalAt = instructed.indexOf('Goal: "Read my inbox"');
+  assert.ok(instructionsAt > instructed.indexOf('Allowed actions:'), 'Instructions follow the rules');
+  assert.ok(instructionsAt < instructedNoteAt && instructedNoteAt < instructedGoalAt, 'Instructions stay after the rules and before the goal');
+  assert.ok(!buildSessionPreamble({ goal: 'G', userInstructions: ' \n\t ' }).includes('User instructions:'), 'Blank instructions are omitted');
+  const clipped = normalizeUserInstructions(`${'가'.repeat(USER_INSTRUCTIONS_LIMIT)}나`);
+  assert.strictEqual(clipped, '가'.repeat(USER_INSTRUCTIONS_LIMIT));
+  assert.strictEqual(normalizeUserInstructions(`${'a'.repeat(USER_INSTRUCTIONS_LIMIT - 1)}😀`), 'a'.repeat(USER_INSTRUCTIONS_LIMIT - 1));
+  assert.strictEqual(instructionsForRun({ userInstructions: ' 표로 ', isScheduled: false, applyToScheduled: false }), '표로');
+  assert.strictEqual(instructionsForRun({ userInstructions: '표로', isScheduled: true, applyToScheduled: false }), '');
+  assert.strictEqual(instructionsForRun({ userInstructions: '표로', isScheduled: true, applyToScheduled: true }), '표로');
   console.log('✓ buildSessionPreamble unit tests passed.');
 }
 
@@ -3049,6 +3069,9 @@ function testQueryActionPayloadCarriesAttachments() {
   assert.deepStrictEqual(buildQueryActionPayload({ goal: '요약', attachments }).attachments, attachments);
   assert.strictEqual(buildQueryActionPayload({ goal: '요약', scope: 'local-read' }).scope, 'local-read', 'Queries carry the execution scope');
   assert.ok(!('attachments' in buildQueryActionPayload({ goal: '요약', attachments: undefined })), 'Queries without images omit the field');
+  assert.strictEqual(buildQueryActionPayload({ goal: '요약', userInstructions: '  표로  ' }).userInstructions, '표로');
+  assert.ok(!('userInstructions' in buildQueryActionPayload({ goal: '요약', userInstructions: '  ' })), 'Blank instructions are not sent');
+  assert.ok(!('userInstructions' in buildQueryActionPayload({ goal: '요약' })), 'Missing instructions are not sent');
   console.log('✓ query_action carries attachments only when present.');
 }
 
@@ -8139,6 +8162,7 @@ async function testConversationSessionReuse() {
     effort: msg.effort || 'low',
     scope: msg.scope || 'browser',
     conversationId: msg.conversationId || '',
+    userInstructions: msg.userInstructions || '',
     runId: msg.runId || '',
     runs: [msg.runId || ''],
     reanchored: Boolean(opts?.reanchored),
@@ -8263,6 +8287,17 @@ async function testConversationSessionReuse() {
     await client.runLocalAction({ action: 'list_dir', path: os.tmpdir() }, 'local-read');
     assert.strictEqual(abandonedStandby.closed, true, 'Starting a new chat closes its unused standby');
     assert.strictEqual(standbySessions.has(serverWs), false);
+    await client.queryAction(conversationQuery({ runId: 'run-ins-a', conversationId: 'conv-ins', goal: 'one', userInstructions: '답변은 표로' }));
+    const instructed = sessions.get(serverWs);
+    assert.strictEqual(instructed.userInstructions, '답변은 표로');
+    const spawnedBeforeInstructions = spawned.length;
+    await client.queryAction(conversationQuery({ runId: 'run-ins-b', conversationId: 'conv-ins', goal: 'two', userInstructions: '답변은 표로' }));
+    assert.strictEqual(sessions.get(serverWs), instructed, 'The same instructions reuse the session');
+    assert.strictEqual(spawned.length, spawnedBeforeInstructions);
+    await client.queryAction(conversationQuery({ runId: 'run-ins-c', conversationId: 'conv-ins', goal: 'three', userInstructions: '가격은 원화로' }));
+    assert.notStrictEqual(sessions.get(serverWs), instructed, 'Changed instructions start a fresh session');
+    assert.strictEqual(sessions.get(serverWs).userInstructions, '가격은 원화로');
+    assert.strictEqual(spawned.length, spawnedBeforeInstructions + 1);
     console.log('✓ Conversation sessions survive separate runs and prepared standbys remain reserved.');
   } finally {
     await closeSession(serverWs);

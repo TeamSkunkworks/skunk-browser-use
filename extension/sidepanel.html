@@ -236,6 +236,21 @@
               </div>
               <input type="number" id="drawerMaxTokensInput" class="field field-mono field-port" placeholder="없음" min="1" step="1000">
             </div>
+            <div class="row row-stack">
+              <div class="row-text">
+                <label class="row-label" for="drawerUserInstructions">항상 적용할 지침</label>
+                <span class="row-hint">대화형 실행마다 목표 앞에 붙입니다. 비우면 보내지 않아요.</span>
+              </div>
+              <textarea id="drawerUserInstructions" class="field" rows="3" maxlength="800" placeholder="답변은 표로, 가격은 원화로"></textarea>
+              <span class="row-hint" id="drawerUserInstructionsCount">0/800</span>
+            </div>
+            <div class="row">
+              <div class="row-text">
+                <label class="row-label" for="drawerUserInstructionsScheduled">예약 실행에도 적용</label>
+                <span class="row-hint">켜면 예약 실행에도 같은 지침을 붙입니다</span>
+              </div>
+              <input type="checkbox" id="drawerUserInstructionsScheduled" class="switch" role="switch">
+            </div>
           </div>
         </section>
 

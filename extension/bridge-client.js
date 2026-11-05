@@ -1,3 +1,5 @@
+import { normalizeUserInstructions } from './user-instructions.js';
+
 const QUERY_ACTION_FIELDS = [
   'goal',
   'url',
@@ -25,6 +27,7 @@ const QUERY_ACTION_FIELDS = [
   'attachments',
   'screenToModel',
   'screenshot',
+  'userInstructions',
 ];
 
 const QUERY_ACTION_HISTORY_LIMIT = 8;
@@ -37,6 +40,9 @@ export function buildQueryActionPayload(params) {
   if (Array.isArray(payload.history)) {
     payload.history = payload.history.slice(-QUERY_ACTION_HISTORY_LIMIT);
   }
+  const userInstructions = normalizeUserInstructions(payload.userInstructions);
+  if (userInstructions) payload.userInstructions = userInstructions;
+  else delete payload.userInstructions;
   return payload;
 }
 
@@ -327,7 +333,7 @@ export class BridgeClient {
       try { this.ws.send(JSON.stringify({ type: 'end_conversation', conversationId })); } catch (_) {}
     }
   }
-  prepareSession({ model, effort, scope, conversationId, url, screenToModel } = {}) {
+  prepareSession({ model, effort, scope, conversationId, url, screenToModel, userInstructions } = {}) {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       try {
         this.ws.send(JSON.stringify({
@@ -338,6 +344,7 @@ export class BridgeClient {
           conversationId,
           url,
           screenToModel,
+          userInstructions: normalizeUserInstructions(userInstructions),
         }));
       } catch (_) {}
     }
