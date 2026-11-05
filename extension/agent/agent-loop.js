@@ -525,6 +525,7 @@ export class AgentLoop {
     vision,
     screenToModel,
     scope,
+    mcp,
     isScheduled,
     maxSteps,
     maxDurationMs,
@@ -558,7 +559,8 @@ export class AgentLoop {
     this.bridgeClient = bridgeClient;
     this.model = model;
     this.effort = effort || 'low';
-    this.scope = normalizeExecScope(scope);
+    this.mcp = mcp === true;
+    this.scope = this.mcp ? 'browser' : normalizeExecScope(scope);
     this.vision = vision !== false;
     this.screenToModel = modelScreenAllowed({ enabled: screenToModel, scope: this.scope, isScheduled: this.isScheduled });
     this.threadContext = Array.isArray(threadContext) ? threadContext : [];
@@ -794,6 +796,7 @@ export class AgentLoop {
           lastResults: currentLastResults,
           screenToModel: this.screenToModel,
           screenshot: modelFrame,
+          mcp: this.mcp ? true : undefined,
         });
         const shotPromise = this.startPanelShot(snapshot);
         let bridgeResponse;

@@ -25,6 +25,7 @@ const QUERY_ACTION_FIELDS = [
   'attachments',
   'screenToModel',
   'screenshot',
+  'mcp',
 ];
 
 const QUERY_ACTION_HISTORY_LIMIT = 8;
@@ -52,6 +53,8 @@ export class BridgeClient {
     this.finishConnect = null;
     this.pendingRequests = new Map();
     this.onStatusChange = null;
+    this.onMcpRequest = null;
+    this.panelState = null;
     this.isConnected = false;
   }
 
@@ -125,6 +128,7 @@ export class BridgeClient {
 
     this.ws.onopen = () => {
       this.isConnected = true;
+      this.sendPanelState();
       if (this.onStatusChange) this.onStatusChange(true);
       finish(true, true);
     };
@@ -184,6 +188,8 @@ export class BridgeClient {
           this.pendingRequests.delete('ping');
           handler.resolve(msg);
         }
+      } else if (msg.type === 'mcp_request' && msg.id) {
+        this.onMcpRequest?.(msg);
       }
     };
     return promise;
@@ -342,6 +348,30 @@ export class BridgeClient {
       } catch (_) {}
     }
   }
+  send(message) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    try {
+      this.ws.send(JSON.stringify(message));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+  announcePanel(state = {}) {
+    this.panelState = {
+      tabId: Number.isInteger(state.tabId) && state.tabId > 0 ? state.tabId : null,
+      active: state.active === true,
+    };
+    this.sendPanelState();
+  }
+  sendPanelState() {
+    if (!this.panelState) return false;
+    return this.send({ type: 'panel_state', ...this.panelState });
+  }
+  replyMcp({ id, ok, result, error }) {
+    return this.send({ type: 'mcp_result', id, ok: ok === true, result, error });
+  }
+
 
 
   disconnect() {
