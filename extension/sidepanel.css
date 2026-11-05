@@ -1650,6 +1650,15 @@ textarea.field {
   border-radius: 10px;
 }
 
+.field[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+.row-error {
+  margin-top: -6px;
+  padding: 0 16px 12px;
+}
+
 .field-short {
   width: 132px;
 }

@@ -302,6 +302,21 @@ async function isHidden(page, id) {
   return page.evaluate((elementId) => document.getElementById(elementId).classList.contains('hidden'), id);
 }
 
+async function storedBridgePort(page) {
+  return page.evaluate(async () => (await chrome.storage.local.get('bridgePort')).bridgePort);
+}
+
+async function waitForStoredPort(page, port) {
+  await page.waitForFunction(async (expected) => (await chrome.storage.local.get('bridgePort')).bridgePort === expected, port, { timeout: WAIT_MS });
+}
+
+function countingBridge(connections, handler) {
+  return (ws) => {
+    connections.push(ws);
+    handler(ws);
+  };
+}
+
 async function backgroundInert(page) {
   return page.evaluate(() => Object.fromEntries(
     ['header', 'main', 'footer'].map((tag) => [tag, document.querySelector(`.app > ${tag}`).inert]),
@@ -1009,6 +1024,56 @@ try {
       assert.strictEqual(await page.evaluate(() => document.activeElement.id), 'btnOpenSettings');
     }),
   );
+
+  await run('설정 서랍 포트: 범위 밖·소수·빈 값은 오류를 보여 주고 저장과 연결을 바꾸지 않으며, 경계값과 유효한 포트는 저장 후 그 주소로 연결한다', async () => {
+    const initialPort = await getFreePort();
+    const validPort = await getFreePort();
+    const initialConnections = [];
+    const validConnections = [];
+    await openSidepanel({
+      bridgePort: initialPort,
+      bridge: countingBridge(initialConnections, bridgeHandler(() => {})),
+    }, async (page) => {
+      await waitForReady(page);
+      await page.routeWebSocket(`ws://127.0.0.1:${validPort}/`, countingBridge(validConnections, answerWith('연결 확인 완료')));
+      await page.click('#btnOpenSettings');
+      const connectionsBefore = initialConnections.length;
+
+      for (const value of ['99999', '1023', '65536', '8080.5', '']) {
+        await page.fill('#drawerPortInput', value);
+        await page.click('#btnSaveDrawerPort');
+        await page.waitForFunction(() => !document.getElementById('drawerPortError').classList.contains('hidden'), null, { timeout: WAIT_MS });
+        assert.strictEqual(await page.isVisible('#drawerPortError'), true, `입력값 "${value}"에 오류가 보이지 않습니다`);
+        assert.strictEqual(await page.getAttribute('#drawerPortInput', 'aria-invalid'), 'true', `입력값 "${value}"`);
+        assert.strictEqual(await page.evaluate(() => document.activeElement.id), 'drawerPortInput', `입력값 "${value}"`);
+        assert.strictEqual(await storedBridgePort(page), initialPort, `입력값 "${value}"이 저장되었습니다`);
+        assert.strictEqual(await page.textContent('#bridgeAddrText'), `ws://127.0.0.1:${initialPort}`, `입력값 "${value}"이 주소를 바꿨습니다`);
+        assert.strictEqual(await page.evaluate(() => document.getElementById('globalStatusDot').classList.contains('online')), true, `입력값 "${value}"이 연결을 끊었습니다`);
+        assert.strictEqual(initialConnections.length, connectionsBefore, `입력값 "${value}"이 다시 연결했습니다`);
+      }
+
+      await page.fill('#drawerPortInput', '99999');
+      assert.strictEqual(await isHidden(page, 'drawerPortError'), true, '입력을 고치면 오류 표시가 사라져야 합니다');
+
+      for (const boundary of [1024, 65535]) {
+        await page.fill('#drawerPortInput', String(boundary));
+        await page.click('#btnSaveDrawerPort');
+        await waitForStoredPort(page, boundary);
+        assert.strictEqual(await page.textContent('#bridgeAddrText'), `ws://127.0.0.1:${boundary}`);
+        assert.strictEqual(await isHidden(page, 'drawerPortError'), true);
+      }
+
+      await page.fill('#drawerPortInput', String(validPort));
+      await page.click('#btnSaveDrawerPort');
+      await waitForStoredPort(page, validPort);
+      await waitForReady(page);
+      assert.strictEqual(await page.textContent('#bridgeAddrText'), `ws://127.0.0.1:${validPort}`);
+      assert.strictEqual(validConnections.length > 0, true, '유효한 포트로 새 연결이 열리지 않았습니다');
+      await page.keyboard.press('Escape');
+      await submitGoal(page, GOAL);
+      await waitForText(page, '.turn-answer', '연결 확인 완료');
+    });
+  });
 
   await run('기록 서랍: 열면 배경이 inert가 되고 Tab이 서랍 안에서만 순환하며, 닫으면 배경이 풀리고 기록 버튼으로 돌아간다', () =>
     openSidepanel({}, async (page) => {

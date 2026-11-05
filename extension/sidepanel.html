@@ -176,10 +176,11 @@
             <div class="row">
               <label class="row-label" for="drawerPortInput">포트</label>
               <div class="row-controls">
-                <input type="number" id="drawerPortInput" class="field field-mono field-port" placeholder="8765" min="1024" max="65535">
+                <input type="number" id="drawerPortInput" class="field field-mono field-port" placeholder="8765" min="1024" max="65535" step="1" aria-describedby="drawerPortError">
                 <button type="button" id="btnSaveDrawerPort" class="btn btn-secondary">변경</button>
               </div>
             </div>
+            <p class="form-error row-error hidden" id="drawerPortError" role="alert">포트는 1024~65535 사이의 정수만 저장할 수 있어요.</p>
             <details class="advanced" id="advancedConnection">
               <summary class="advanced-summary">
                 <span class="row-label">고급 설정</span>
