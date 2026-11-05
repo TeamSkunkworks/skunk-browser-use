@@ -47,12 +47,13 @@ function legacyRunTimestamp(sched, now) {
 }
 
 function migrateRunRecord(sched, now) {
-  if (!('lastRunKey' in sched)) return;
+  if (!('lastRunKey' in sched)) return false;
   if (sched.lastRunTimestamp == null) {
     const legacy = legacyRunTimestamp(sched, now);
     if (legacy != null) sched.lastRunTimestamp = legacy;
   }
   delete sched.lastRunKey;
+  return true;
 }
 
 function getMostRecentOccurrence(sched, now) {
@@ -109,15 +110,21 @@ export class SchedulerManager {
   }
 
   async getShortcuts(now = new Date()) {
+    return this.withShortcutLock(() => this.readShortcutsBody(now));
+  }
+
+  async readShortcutsBody(now = new Date()) {
     if (typeof chrome === 'undefined' || !chrome.storage?.local) {
       return [];
     }
     const data = await chrome.storage.local.get(['savedShortcuts']);
     const list = data.savedShortcuts || [];
     const shortcuts = typeof structuredClone === 'function' ? structuredClone(list) : list.map((item) => ({ ...item }));
+    let migrated = false;
     for (const item of shortcuts) {
-      if (item.schedule) migrateRunRecord(item.schedule, now);
+      if (item.schedule && migrateRunRecord(item.schedule, now)) migrated = true;
     }
+    if (migrated) await chrome.storage.local.set({ savedShortcuts: shortcuts });
     return shortcuts;
   }
 
@@ -133,13 +140,14 @@ export class SchedulerManager {
   }
 
   async saveShortcutBody(shortcut, now = new Date()) {
-    const list = await this.getShortcuts(now);
+    const list = await this.readShortcutsBody(now);
     const command = shortcut.command.startsWith('/') ? shortcut.command : '/' + shortcut.command;
     const existingIdx = shortcut.id ? list.findIndex((s) => s.id === shortcut.id) : -1;
     const existing = existingIdx === -1 ? null : list[existingIdx];
     if (list.some((s, idx) => idx !== existingIdx && s.command === command)) {
       throw new DuplicateShortcutError(command);
     }
+    if (shortcut.schedule) migrateRunRecord(shortcut.schedule, now);
     if (shortcut.schedule && existing?.schedule) {
       if (shortcut.schedule.lastRunTimestamp == null && existing.schedule.lastRunTimestamp != null) {
         shortcut.schedule.lastRunTimestamp = existing.schedule.lastRunTimestamp;
@@ -181,7 +189,7 @@ export class SchedulerManager {
   }
 
   async deleteShortcutBody(id) {
-    const list = await this.getShortcuts();
+    const list = await this.readShortcutsBody();
     const filtered = list.filter((s) => s.id !== id);
     if (typeof chrome !== 'undefined' && chrome.storage?.local) {
       await chrome.storage.local.set({ savedShortcuts: filtered });
@@ -229,7 +237,7 @@ export class SchedulerManager {
   }
 
   async markExecutedBody(shortcutId, now = new Date()) {
-    const list = await this.getShortcuts(now);
+    const list = await this.readShortcutsBody(now);
     const item = list.find((s) => s.id === shortcutId);
     if (!item || !item.schedule) return;
 

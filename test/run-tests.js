@@ -1401,6 +1401,128 @@ async function testLegacyRunKeyMigratesToTimestamp() {
   console.log('✓ Legacy run keys become absolute run times and an existing timestamp wins.');
 }
 
+async function testLegacyRunKeyMigrationSurvivesTimezoneChange() {
+  console.log('\n[TEST] A legacy run key read in Seoul is saved as a run time, so the New York occurrence still fires...');
+  const previousChrome = globalThis.chrome;
+  const previousTZ = process.env.TZ;
+  try {
+    const storage = isolatedShortcutStorage();
+    globalThis.chrome = { storage: { local: storage } };
+    await storage.set({
+      savedShortcuts: [
+        {
+          id: 'sc_legacy_travel',
+          command: '/legacy_travel',
+          title: '이전 기록',
+          prompt: '확인',
+          schedule: { enabled: true, type: 'daily', time: '09:00', lastRunKey: '2026-11-03' },
+        },
+      ],
+    });
+    process.env.TZ = 'Asia/Seoul';
+    await new SchedulerManager().getShortcuts(new Date(2026, 10, 3, 10, 0, 0));
+    const [stored] = (await storage.get(['savedShortcuts'])).savedShortcuts;
+    assert.strictEqual('lastRunKey' in stored.schedule, false, 'The legacy key is replaced when the record is first read');
+    assert.strictEqual(stored.schedule.lastRunTimestamp, new Date(2026, 10, 3, 9, 0, 0).getTime());
+
+    process.env.TZ = 'America/New_York';
+    const due = await new SchedulerManager().checkDueSchedules(new Date(2026, 10, 3, 9, 0, 0));
+    assert.deepStrictEqual(due.map((item) => item.id), ['sc_legacy_travel'], '09:00 EST is a new occurrence after the Seoul read');
+  } finally {
+    restoreTimezone(previousTZ);
+    globalThis.chrome = previousChrome;
+  }
+  console.log('✓ A legacy run key is persisted as a run time before the device changes zone.');
+}
+
+async function testSavingLegacyShortcutDoesNotReintroduceRunKey() {
+  console.log('\n[TEST] Saving a shortcut that still carries a legacy run key stores a run time instead...');
+  const previousChrome = globalThis.chrome;
+  const previousTZ = process.env.TZ;
+  try {
+    const storage = isolatedShortcutStorage();
+    globalThis.chrome = { storage: { local: storage } };
+    process.env.TZ = 'Asia/Seoul';
+    await new SchedulerManager().saveShortcut({
+      id: 'sc_legacy_input',
+      command: '/legacy_input',
+      title: '입력 기록',
+      prompt: '확인',
+      schedule: { enabled: true, type: 'daily', time: '09:00', lastRunKey: '2026-11-03' },
+    }, new Date(2026, 10, 3, 10, 0, 0));
+    const [stored] = (await storage.get(['savedShortcuts'])).savedShortcuts;
+    assert.strictEqual('lastRunKey' in stored.schedule, false, 'Saving never writes a legacy run key back');
+    assert.strictEqual(stored.schedule.lastRunTimestamp, new Date(2026, 10, 3, 9, 0, 0).getTime());
+
+    process.env.TZ = 'America/New_York';
+    const due = await new SchedulerManager().checkDueSchedules(new Date(2026, 10, 3, 9, 0, 0));
+    assert.deepStrictEqual(due.map((item) => item.id), ['sc_legacy_input']);
+  } finally {
+    restoreTimezone(previousTZ);
+    globalThis.chrome = previousChrome;
+  }
+  console.log('✓ A saved legacy run key becomes a run time and never returns to storage.');
+}
+
+async function testShortcutOperationsDoNotNestLocks() {
+  console.log('\n[TEST] Shortcut operations never request the shortcut lock while already holding it...');
+  const previousChrome = globalThis.chrome;
+  const previousTZ = process.env.TZ;
+  const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  let held = false;
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      locks: {
+        async request(name, task) {
+          if (held) throw new Error(`${name} requested while already held`);
+          held = true;
+          try {
+            return await task();
+          } finally {
+            held = false;
+          }
+        },
+      },
+    },
+  });
+  try {
+    process.env.TZ = 'Asia/Seoul';
+    const storage = isolatedShortcutStorage();
+    globalThis.chrome = { storage: { local: storage } };
+    await storage.set({
+      savedShortcuts: [
+        {
+          id: 'sc_locked',
+          command: '/locked',
+          title: '잠금',
+          prompt: '확인',
+          schedule: { enabled: true, type: 'daily', time: '09:00', lastRunKey: '2026-11-03' },
+        },
+      ],
+    });
+    const scheduler = new SchedulerManager();
+    await scheduler.getShortcuts(new Date(2026, 10, 3, 10, 0, 0));
+    assert.deepStrictEqual((await scheduler.checkDueSchedules(new Date(2026, 10, 4, 9, 0, 0))).map((item) => item.id), ['sc_locked']);
+    await scheduler.markExecuted('sc_locked', new Date(2026, 10, 4, 9, 0, 0));
+    await scheduler.saveShortcut({
+      id: 'sc_locked_two',
+      command: '/locked_two',
+      title: '잠금 둘',
+      prompt: '확인',
+      schedule: { enabled: false, type: 'daily', time: '09:00' },
+    }, new Date(2026, 10, 4, 10, 0, 0));
+    assert.deepStrictEqual((await scheduler.searchShortcuts('locked')).map((item) => item.id).sort(), ['sc_locked', 'sc_locked_two']);
+    assert.deepStrictEqual((await scheduler.deleteShortcut('sc_locked_two')).map((item) => item.id), ['sc_locked']);
+  } finally {
+    restoreTimezone(previousTZ);
+    globalThis.chrome = previousChrome;
+    if (previousNavigator) Object.defineProperty(globalThis, 'navigator', previousNavigator);
+    else delete globalThis.navigator;
+  }
+  console.log('✓ Shortcut reads, writes, and schedule marks complete without nesting the shortcut lock.');
+}
+
 function testParseAvailableModels() {
   console.log('\n[TEST] parseAvailableModels parses model outputs and handles edge cases...');
 
@@ -14823,6 +14945,9 @@ async function runAll() {
   await testScheduleDoesNotRefireAfterWestToEastTravel();
   await testNewScheduleWaitsForNextOccurrence();
   await testLegacyRunKeyMigratesToTimestamp();
+  await testLegacyRunKeyMigrationSurvivesTimezoneChange();
+  await testSavingLegacyShortcutDoesNotReintroduceRunKey();
+  await testShortcutOperationsDoNotNestLocks();
   await testWeeklyScheduleRules();
   await testMissedSchedulePeriodChangeCatchUp();
   testParseAvailableModels();
