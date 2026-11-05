@@ -123,6 +123,66 @@ export function sliceRead(text, { cursor = '', maxLength = 8000 } = {}) {
   };
 }
 
+function rowCost(value, json) {
+  return (json ? JSON.stringify(value).length : value.join('\t').length) + 1;
+}
+
+function fitRow(row, room, json) {
+  if (rowCost(row, json) <= room) return row;
+  let perCell = Math.max(1, Math.floor(room / Math.max(1, row.length)) - 8);
+  for (;;) {
+    const shown = row.map((cell) => {
+      const short = clipText(cell, perCell);
+      return short.length < cell.length ? `${short}…` : cell;
+    });
+    if (rowCost(shown, json) <= room || perCell === 1) return shown;
+    perCell = Math.max(1, Math.floor(perCell / 2));
+  }
+}
+
+export function sliceTable(table, { cursor = '', maxRows, maxLength = 8000, format = 'tsv' } = {}) {
+  const json = format === 'json';
+  const headers = Array.isArray(table?.headers) ? table.headers : null;
+  const rows = Array.isArray(table?.rows) ? table.rows : [];
+  const budget = clampInt(maxLength, 200, 20000, 8000);
+  const limit = maxRows == null ? Infinity : clampInt(maxRows, 1, 1000, Infinity);
+  const digest = textDigest(JSON.stringify({ headers, rows }));
+  let start = 0;
+  if (cursor) {
+    const parsed = /^(\d+)\.([0-9a-f]{8})$/.exec(String(cursor).trim());
+    if (!parsed) return { invalid: true };
+    start = Number(parsed[1]);
+    if (start < 0 || start > rows.length || parsed[2] !== digest) return { stale: true, total: rows.length };
+  }
+  const head = headers ? fitRow(headers, Math.floor(budget / 2), json) : null;
+  const encode = (headRow, list) => (json
+    ? JSON.stringify({ headers: headRow, rows: list })
+    : [headRow, ...list].filter(Boolean).map((row) => row.join('\t')).join('\n'));
+  let used = encode(head, []).length;
+  let clipped = head !== headers;
+  const picked = [];
+  let end = start;
+  while (end < rows.length && picked.length < limit) {
+    const whole = rows[end];
+    if (picked.length && rowCost(whole, json) > budget - used) break;
+    const fitted = fitRow(whole, budget - used, json);
+    if (fitted !== rows[end]) clipped = true;
+    picked.push(fitted);
+    used += rowCost(fitted, json);
+    end += 1;
+  }
+  const truncated = end < rows.length;
+  return {
+    content: encode(head, picked),
+    offset: start,
+    count: picked.length,
+    total: rows.length,
+    clipped,
+    truncated,
+    cursor: truncated ? `${end}.${digest}` : '',
+  };
+}
+
 export function formatSearchDetail(result) {
   if (!result?.searchable) {
     return 'searchable=false. This page has no search box, search link, or search URL.';

@@ -18,7 +18,8 @@ import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
 import { maskSensitiveText, sensitiveFieldFlags, sensitiveValueFlags, getSnapshotScript, composePageText, formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
-import { clampInt, sliceRead, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capText, capTextOnce, capTextWithin, textHelpersSource } from '../extension/agent/page-tools.js';
+import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capText, capTextOnce, capTextWithin, textHelpersSource } from '../extension/agent/page-tools.js';
+import { buildExtractTableScript } from '../extension/agent/cdp-controller.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
 import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from '../extension/agent/agent-loop.js';
 import { getPageFingerprintScript, pageChangeKey, controlKey, hashText } from '../extension/agent/page-fingerprint.js';
@@ -4217,6 +4218,70 @@ async function testPageReading() {
   const rewritten = sliceRead(`X${text.slice(1)}`, { cursor: sliced.cursor, maxLength: 5000 });
   assert.strictEqual(rewritten.stale, true, 'A rewritten prefix invalidates the cursor');
   assert.strictEqual(sliceRead('abc', { cursor: 'nope' }).invalid, true);
+
+  const pageTable = { headers: ['name', 'value'], rows: Array.from({ length: 6 }, (_, i) => [`r${i}`, `value ${i}`]) };
+  const firstTsv = sliceTable(pageTable, { maxRows: 2, format: 'tsv' });
+  assert.strictEqual(firstTsv.content, 'name\tvalue\nr0\tvalue 0\nr1\tvalue 1');
+  assert.strictEqual(firstTsv.count, 2);
+  assert.strictEqual(firstTsv.total, 6);
+  assert.strictEqual(firstTsv.truncated, true);
+  assert.ok(firstTsv.cursor, 'a partial table carries a continuation cursor');
+  const secondJson = sliceTable(pageTable, { cursor: firstTsv.cursor, maxRows: 2, format: 'json' });
+  assert.deepStrictEqual(JSON.parse(secondJson.content), { headers: ['name', 'value'], rows: [['r2', 'value 2'], ['r3', 'value 3']] });
+  const lastPage = sliceTable(pageTable, { cursor: secondJson.cursor, maxRows: 10, format: 'tsv' });
+  assert.strictEqual(lastPage.truncated, false);
+  assert.ok(!lastPage.cursor, 'the last table page has no continuation cursor');
+  assert.ok(lastPage.content.endsWith('r5\tvalue 5'));
+  assert.strictEqual(sliceTable(pageTable, { cursor: 'nope' }).invalid, true);
+  assert.strictEqual(sliceTable({ headers: ['name', 'value'], rows: [['x', 'y']] }, { cursor: firstTsv.cursor }).stale, true, 'a changed table invalidates the cursor');
+
+  const wide = { headers: ['n', 'text'], rows: Array.from({ length: 40 }, (_, i) => [String(i), 'x'.repeat(300)]) };
+  let wideCursor = '';
+  const seenRows = [];
+  for (let page = 0; page < 40; page += 1) {
+    const part = sliceTable(wide, { cursor: wideCursor, maxLength: 1000, format: 'json' });
+    assert.ok(part.content.length <= 1000, 'every table page stays within the read budget');
+    seenRows.push(...JSON.parse(part.content).rows.map((row) => row[0]));
+    if (!part.truncated) break;
+    wideCursor = part.cursor;
+  }
+  assert.deepStrictEqual(seenRows, Array.from({ length: 40 }, (_, i) => String(i)), 'cursor paging yields every row once, in order');
+  const hugeCell = sliceTable({ headers: ['a'], rows: [['z'.repeat(20000)]] }, { maxLength: 500, format: 'json' });
+  assert.ok(hugeCell.content.length <= 500, 'a single oversized cell is clipped to the read budget');
+  assert.strictEqual(hugeCell.clipped, true);
+  assert.strictEqual(JSON.parse(hugeCell.content).rows.length, 1);
+
+  const tableCell = (text, tag = 'TD') => ({ tagName: tag, innerText: text, colSpan: 1, getAttribute: () => null });
+  const tableRow = (cells) => ({ tagName: 'TR', cells, children: cells });
+  const htmlTable = {
+    tagName: 'TABLE',
+    rows: [
+      tableRow([tableCell('Name', 'TH'), tableCell('Score', 'TH')]),
+      tableRow([tableCell('Ann  Lee'), tableCell('10')]),
+      tableRow([tableCell('Bo'), tableCell('7')]),
+    ],
+  };
+  const htmlExtract = new Function('document', 'window', 'getComputedStyle', `return ${buildExtractTableScript()}`)(
+    { querySelector: () => htmlTable }, {}, () => ({ display: 'table-row' }),
+  );
+  assert.strictEqual(htmlExtract.ok, true);
+  assert.deepStrictEqual(htmlExtract.table, { headers: ['Name', 'Score'], rows: [['Ann Lee', '10'], ['Bo', '7']] });
+
+  const ariaGrid = { tagName: 'DIV', getAttribute: (attr) => (attr === 'role' ? 'grid' : null) };
+  const ariaCell = (text, role) => ({ tagName: 'DIV', innerText: text, getAttribute: (attr) => (attr === 'role' ? role : null) });
+  const ariaRow = (cells) => ({ tagName: 'DIV', getAttribute: (attr) => (attr === 'role' ? 'row' : null), parentElement: { closest: () => ariaGrid }, children: cells });
+  ariaGrid.querySelectorAll = () => [
+    ariaRow([ariaCell('Item', 'columnheader'), ariaCell('Qty', 'columnheader')]),
+    ariaRow([ariaCell('Pen', 'gridcell'), ariaCell('3', 'gridcell')]),
+  ];
+  const gridExtract = new Function('document', 'window', 'getComputedStyle', `return ${buildExtractTableScript()}`)(
+    { querySelector: () => ariaGrid }, {}, () => ({ display: 'block' }),
+  );
+  assert.strictEqual(gridExtract.ok, true);
+  assert.deepStrictEqual(gridExtract.table, { headers: ['Item', 'Qty'], rows: [['Pen', '3']] });
+
+  const tableDetail = JSON.stringify({ headers: ['a'], rows: [['x'.repeat(9000)]] });
+  assert.strictEqual(formatLastActionResult([{ action: 'extract_table', detail: tableDetail }]), tableDetail, 'an extract_table page reaches the observation intact');
 
   const line = formatObservationLine({ ref: 4, role: 'button', text: 'Delete', region: 'navigation "Primary"' });
   assert.ok(line.includes('region=navigation "Primary"'));

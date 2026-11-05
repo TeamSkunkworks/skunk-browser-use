@@ -976,6 +976,7 @@ const ACTION_META = {
   history: ['기록 이동', 'undo'],
   snapshot: ['페이지 확인', 'eye'],
   read: ['읽기', 'file'],
+  extract_table: ['표 추출', 'file'],
   find: ['찾기', 'search'],
   find_search: ['검색', 'search'],
   wait: ['대기', 'clock'],

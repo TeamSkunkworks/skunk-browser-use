@@ -2,7 +2,7 @@ import { clearAgyRefs, composePageText, FRAME_TEXT_LIMIT, frameTextBlock, getSna
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from './ignore-error.js';
 import { createInteractionScope } from './interaction-scope.js';
 import { getPageFingerprintScript, PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
-import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, formatSearchDetail, formatToolsDetail, pageTextCapInline, sliceRead, textHelpersSource } from './page-tools.js';
+import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, formatSearchDetail, formatToolsDetail, pageTextCapInline, sliceRead, sliceTable, textHelpersSource } from './page-tools.js';
 import { MODEL_SCREEN_JPEG_QUALITY, MODEL_SCREEN_MAX_SIDE } from './screen-capture.js';
 
 export { PAGE_FINGERPRINT_SCRIPT };
@@ -707,6 +707,57 @@ export function buildReadTextScript(ref) {
     ${textHelpersSource()}
     const composePageText = ${composePageText.toString()};
     return { ok: true, text: composePageText(document), source: 'page' };
+  })()`;
+}
+
+export function buildExtractTableScript(ref) {
+  const cleanRef = ref ? sanitizeRef(ref) : 0;
+  const locate = ref
+    ? `${findRefSource(cleanRef)}
+      const hit = findRef();
+      if (!hit) return { ok: false, reason: 'not_found' };
+      const el = hit.closest ? hit.closest(TABLE_SELECTOR) : null;
+      if (!el) return { ok: false, reason: 'no_table' };
+      const source = 'ref ${cleanRef}';`
+    : `const el = document.querySelector(TABLE_SELECTOR);
+      if (!el) return { ok: false, reason: 'no_table' };
+      const source = 'page';`;
+  return `(() => {
+    const TABLE_SELECTOR = 'table, [role=table], [role=grid], [role=treegrid]';
+    ${locate}
+    const clean = (node) => String(node.innerText || node.textContent || '').replace(/\\s+/g, ' ').trim();
+    const isCell = (node) => node.tagName === 'TD' || node.tagName === 'TH' || /^(columnheader|rowheader|gridcell|cell)$/.test(node.getAttribute('role') || '');
+    const isHeaderCell = (node) => node.tagName === 'TH' || node.getAttribute('role') === 'columnheader';
+    const cellsOf = (row) => (row.tagName === 'TR' ? Array.from(row.cells) : Array.from(row.children).filter(isCell));
+    const rowNodes = el.tagName === 'TABLE'
+      ? Array.from(el.rows)
+      : Array.from(el.querySelectorAll('[role=row]')).filter((row) => row.parentElement && row.parentElement.closest(TABLE_SELECTOR) === el);
+    const rows = rowNodes
+      .filter((row) => getComputedStyle(row).display !== 'none')
+      .map((row) => {
+        const cells = cellsOf(row);
+        return { cells, header: cells.length > 0 && cells.every(isHeaderCell) };
+      })
+      .filter((row) => row.cells.length > 0);
+    const expand = (cells) => {
+      const out = [];
+      let col = 0;
+      for (const cell of cells) {
+        const colIndex = Number(cell.getAttribute('aria-colindex'));
+        if (Number.isInteger(colIndex) && colIndex > 0) col = colIndex - 1;
+        const span = Math.max(1, Number(cell.colSpan) || Number(cell.getAttribute('aria-colspan')) || 1);
+        const text = clean(cell);
+        for (let k = 0; k < span; k += 1) out[col + k] = text;
+        col += span;
+      }
+      return Array.from({ length: out.length }, (_, i) => out[i] ?? '');
+    };
+    const first = rows[0];
+    const headers = first && first.header ? expand(first.cells) : null;
+    const body = (headers ? rows.slice(1) : rows).map((row) => expand(row.cells));
+    const width = body.reduce((max, row) => Math.max(max, row.length), headers ? headers.length : 0);
+    const pad = (row) => Array.from({ length: width }, (_, i) => row[i] ?? '');
+    return { ok: true, source, table: { headers: headers ? pad(headers) : null, rows: body.map(pad) } };
   })()`;
 }
 
@@ -2601,6 +2652,43 @@ export class CdpController {
       return {
         ok: true,
         detail: `source=${raw.source} offset=${sliced.offset} length=${sliced.length} ${tail}\n${sliced.content}`,
+      };
+    });
+  }
+
+  async extractTable(tabId, { ref, cursor, maxRows, maxLength, format, frameId, sessionId } = {}) {
+    const kind = format || 'tsv';
+    if (kind !== 'tsv' && kind !== 'json') return { ok: false, reason: 'bad_format' };
+    return this.withSession(tabId, async (target) => {
+      let expression;
+      try {
+        expression = buildExtractTableScript(ref);
+      } catch (_) {
+        return { ok: false, reason: 'bad_ref' };
+      }
+      const scopeOptions = ref ? { sessionId, frameId } : {};
+      let scoped;
+      try {
+        scoped = await this.scopeFor(target, scopeOptions);
+      } catch (err) {
+        if (err?.isDialogOpened) throw err;
+        return { ok: false, reason: 'not_found' };
+      }
+      const raw = await this.evaluateScoped(target, scopeOptions, expression, scoped);
+      if (!raw?.ok) return { ok: false, reason: raw?.reason || 'not_found' };
+      const sliced = sliceTable(raw.table, { cursor, maxRows, maxLength, format: kind });
+      if (sliced.invalid) return { ok: false, reason: 'invalid_cursor' };
+      if (sliced.stale) {
+        return { ok: true, detail: 'stale: the table changed since the previous page. Call extract_table again with no cursor.' };
+      }
+      const range = sliced.count
+        ? `rows=${sliced.offset + 1}-${sliced.offset + sliced.count} of ${sliced.total}`
+        : `rows=0 of ${sliced.total}`;
+      const tail = sliced.truncated ? `cursor=${sliced.cursor}` : 'end';
+      const clip = sliced.clipped ? ' clipped=cells' : '';
+      return {
+        ok: true,
+        detail: `source=${raw.source} format=${kind} ${range}${clip} ${tail}\n${sliced.content}`,
       };
     });
   }
