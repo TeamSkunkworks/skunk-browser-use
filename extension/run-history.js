@@ -2,6 +2,8 @@ import { publicPageUrl } from './agent/page-tools.js';
 
 export const LEGACY_HISTORY_KEY = 'runHistory';
 export const HISTORY_INDEX_KEY = 'runHistoryIndex';
+export const HISTORY_INDEX_VERSION_KEY = 'runHistoryIndexVersion';
+export const HISTORY_INDEX_VERSION = 2;
 export const threadStorageKey = (id) => `runHistory:${id}`;
 export const HISTORY_SETTING_KEYS = ['historyEnabled', 'historyMaskInputs', 'historyMaxEntries', 'historyMaxDays'];
 export const DEFAULT_HISTORY_SETTINGS = Object.freeze({ enabled: true, maskInputs: true, maxEntries: 100, maxDays: 30 });
@@ -18,12 +20,20 @@ const INPUT_ACTION_PATTERN = /^(\S+)((?:\s+\[Ref [^\]]+\])?)\s+"([\s\S]*)"((?:\s
 const URL_IN_TEXT_PATTERN = /\b[a-z][a-z\d+.-]*:\/\/[^\s"'`<>]*/gi;
 const NAVIGATE_ACTION_PATTERN = /^(navigate|new_tab) (\S+)/;
 const MIGRATE_BATCH = 10;
+const SEARCH_TURN_CHARS = 60;
 
 let sharedWriteChain = Promise.resolve();
 
 function clip(text, limit) {
   const value = String(text ?? '');
   return value.length > limit ? `${value.slice(0, limit - 1)}…` : value;
+}
+
+function headChars(text, limit) {
+  const value = String(text ?? '');
+  if (value.length <= limit) return value;
+  const end = /[\uD800-\uDBFF]/.test(value[limit - 1]) ? limit - 1 : limit;
+  return value.slice(0, end);
 }
 
 function boundedInt(value, fallback, cap) {
@@ -137,7 +147,7 @@ export function summarizeThread(thread) {
     durationMs: sum(turns, (turn) => turn.durationMs),
     totalTokens: sum(tokenTurns, (turn) => turn.metrics.totals.totalTokens),
     hasTokens: tokenTurns.length > 0,
-    searchText: [goal, ...turns.map((turn) => turn.goal)].join('\n').toLowerCase(),
+    searchText: [...new Set(turns.filter((turn) => turn.goal !== goal).map((turn) => headChars(turn.goal, SEARCH_TURN_CHARS)))].join('\n').toLowerCase(),
   };
 }
 
@@ -152,7 +162,10 @@ export function pruneThreads(threads, { maxEntries, maxDays }, now = Date.now())
 export function searchThreads(entries, query) {
   const terms = String(query ?? '').toLowerCase().split(/\s+/).filter(Boolean);
   if (!terms.length) return entries;
-  return entries.filter((entry) => terms.every((term) => entry.searchText.includes(term)));
+  return entries.filter((entry) => {
+    const haystack = `${entry.goal}\n${entry.searchText}`.toLowerCase();
+    return terms.every((term) => haystack.includes(term));
+  });
 }
 
 const pad2 = (n) => String(n).padStart(2, '0');
@@ -203,8 +216,12 @@ export class RunHistoryStore {
   }
 
   async ensureMigrated() {
-    const probe = await this.storage.get([LEGACY_HISTORY_KEY]);
-    if (!Array.isArray(probe[LEGACY_HISTORY_KEY])) return;
+    const probe = await this.storage.get([LEGACY_HISTORY_KEY, HISTORY_INDEX_VERSION_KEY]);
+    if (Array.isArray(probe[LEGACY_HISTORY_KEY])) await this.migrateLegacy();
+    if (probe[HISTORY_INDEX_VERSION_KEY] !== HISTORY_INDEX_VERSION) await this.compactIndex();
+  }
+
+  async migrateLegacy() {
     await this.withLock(async () => {
       const data = await this.storage.get([LEGACY_HISTORY_KEY, HISTORY_INDEX_KEY]);
       if (!Array.isArray(data[LEGACY_HISTORY_KEY])) return;
@@ -220,6 +237,27 @@ export class RunHistoryStore {
         await this.storage.set(items);
       }
       await this.storage.remove(LEGACY_HISTORY_KEY);
+    });
+  }
+
+  async compactIndex() {
+    await this.withLock(async () => {
+      const data = await this.storage.get([HISTORY_INDEX_VERSION_KEY, HISTORY_INDEX_KEY]);
+      if (data[HISTORY_INDEX_VERSION_KEY] === HISTORY_INDEX_VERSION) return;
+      const items = { [HISTORY_INDEX_VERSION_KEY]: HISTORY_INDEX_VERSION };
+      if (Array.isArray(data[HISTORY_INDEX_KEY])) {
+        const rebuilt = [];
+        for (let start = 0; start < data[HISTORY_INDEX_KEY].length; start += MIGRATE_BATCH) {
+          const batch = data[HISTORY_INDEX_KEY].slice(start, start + MIGRATE_BATCH);
+          const bodies = await this.storage.get(batch.map((entry) => threadStorageKey(entry.id)));
+          for (const entry of batch) {
+            const thread = bodies[threadStorageKey(entry.id)];
+            if (thread) rebuilt.push(summarizeThread(thread));
+          }
+        }
+        items[HISTORY_INDEX_KEY] = rebuilt.sort((a, b) => b.updatedAt - a.updatedAt);
+      }
+      await this.storage.set(items);
     });
   }
 
@@ -307,7 +345,7 @@ export class RunHistoryStore {
     await this.ensureMigrated();
     await this.withLock(async () => {
       const index = await this.readIndex();
-      await this.storage.remove([HISTORY_INDEX_KEY, ...index.map((entry) => threadStorageKey(entry.id))]);
+      await this.storage.remove([HISTORY_INDEX_KEY, HISTORY_INDEX_VERSION_KEY, ...index.map((entry) => threadStorageKey(entry.id))]);
     });
   }
 
