@@ -23,6 +23,8 @@ const QUERY_ACTION_FIELDS = [
   'siteTools',
   'lastResults',
   'attachments',
+  'screenToModel',
+  'screenshot',
 ];
 
 const QUERY_ACTION_HISTORY_LIMIT = 8;
@@ -325,7 +327,7 @@ export class BridgeClient {
       try { this.ws.send(JSON.stringify({ type: 'end_conversation', conversationId })); } catch (_) {}
     }
   }
-  prepareSession({ model, effort, scope, conversationId, url } = {}) {
+  prepareSession({ model, effort, scope, conversationId, url, screenToModel } = {}) {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       try {
         this.ws.send(JSON.stringify({
@@ -335,6 +337,7 @@ export class BridgeClient {
           scope,
           conversationId,
           url,
+          screenToModel,
         }));
       } catch (_) {}
     }

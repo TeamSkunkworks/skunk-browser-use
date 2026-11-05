@@ -11,6 +11,7 @@ import { runLocalAction } from './local-actions.js';
 import { IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, isWiderScope, normalizeExecScope } from '../extension/agent/exec-scope.js';
 import { publicPageUrl } from '../extension/agent/page-tools.js';
 import { normalizeUserImages } from '../extension/user-images.js';
+import { modelScreenFrameFits } from '../extension/agent/screen-capture.js';
 import { pickDefaultModel } from '../extension/model-options.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -301,7 +302,8 @@ function canReuseSession(session, msg) {
     && (session.model || '') === (msg.model || '')
     && (session.effort || 'low') === (msg.effort || 'low')
     && !session.viewsImages
-    && runImagesFor(msg.runId).length === 0;
+    && runImagesFor(msg.runId).length === 0
+    && !msg.screenToModel;
 }
 
 export function armStandbySession(ws, options) {
@@ -314,7 +316,8 @@ export function armStandbySession(ws, options) {
       && existing.conversationId === (options?.conversationId || '')
       && (!existing.model || existing.model === model)
       && (!existing.effort || existing.effort === effort)
-      && (!existing.runId || !options?.runId || existing.runId === options.runId);
+      && (!existing.runId || !options?.runId || existing.runId === options.runId)
+      && Boolean(existing.screenToModel) === Boolean(options?.screenToModel);
     if (matches) {
       if (options?.runId) existing.runId = options.runId;
       if (options?.goal) existing.goal = options.goal;
@@ -336,6 +339,7 @@ export function armStandbySession(ws, options) {
     runId: options?.runId || '',
     conversationId: options?.conversationId || '',
     attachments: options?.runId ? runImagesFor(options.runId) : [],
+    screenToModel: Boolean(options?.screenToModel),
   }, {
     reanchored: Boolean(options?.reanchored),
   });
@@ -367,10 +371,12 @@ export function claimStandbySession(ws, msg, opts) {
   const matchesEffort = !standby.effort || standby.effort === effort;
   const matchesRun = !standby.runId || !msg?.runId || standby.runId === msg.runId;
   const isAlive = isLiveSession(standby);
-  const wantsViewer = imageAttachmentsAllowed(scope) && runImagesFor(msg?.runId).length > 0;
+  const wantsScreen = imageAttachmentsAllowed(scope) && Boolean(msg?.screenToModel);
+  const wantsViewer = imageAttachmentsAllowed(scope) && (runImagesFor(msg?.runId).length > 0 || wantsScreen);
   const matchesViewer = Boolean(standby.viewsImages) === wantsViewer;
+  const matchesScreen = Boolean(standby.screenToModel) === wantsScreen;
 
-  if (!matchesScope || !matchesModel || !matchesEffort || !matchesRun || !isAlive || !matchesViewer) {
+  if (!matchesScope || !matchesModel || !matchesEffort || !matchesRun || !isAlive || !matchesViewer || !matchesScreen) {
     recordStandbyOutcome('unused');
     standby.close().catch(() => {});
     return null;
@@ -540,6 +546,7 @@ const defaultSessionFactory = (msg, opts) => new AgySession({
   runId: msg.runId,
   conversationId: msg.conversationId,
   scope: msg.scope,
+  screenToModel: Boolean(msg.screenToModel),
   attachments: runImagesFor(msg.runId),
   revived: Boolean(opts?.revived),
   reanchored: Boolean(opts?.reanchored),
@@ -772,6 +779,7 @@ wss.on('connection', (ws, req) => {
             effort: msg.effort,
             scope: msg.scope,
             conversationId: msg.conversationId,
+            screenToModel: msg.screenToModel,
           });
         }
       });
@@ -857,9 +865,18 @@ wss.on('connection', (ws, req) => {
           if (!imageAttachmentsAllowed(scope) && runImagesFor(msg.runId).length > 0) {
             throw new Error(IMAGE_ATTACHMENT_SCOPE_MESSAGE);
           }
+          const screenshot = normalizeUserImages(msg.screenshot ? [msg.screenshot] : []);
+          if (!screenshot.ok) {
+            throw new Error(screenshot.error);
+          }
+          if (screenshot.images.length > 0) {
+            if (msg.screenToModel !== true) throw new Error('화면을 모델에 보내기가 켜진 질의에서만 화면을 보낼 수 있습니다.');
+            if (!imageAttachmentsAllowed(scope)) throw new Error(IMAGE_ATTACHMENT_SCOPE_MESSAGE);
+            if (!modelScreenFrameFits(screenshot.images[0].data)) throw new Error('화면 캡처가 모델 전송 크기 제한을 넘습니다.');
+          }
           const scopeNote = scope === 'browser' ? '' : ` · scope ${scope}`;
           console.log(`[Bridge] Querying agy session (${model || 'auto'}${scopeNote}) for step ${step} on ${publicPageUrl(msg.url)}`);
-          const result = await askSession(ws, msg, abortCtrl.signal);
+          const result = await askSession(ws, { ...msg, screenshot: screenshot.images[0] ?? null }, abortCtrl.signal);
           const finished = result?.action?.action === 'done';
           if (finished) {
             forgetRunImages(msg.runId);
@@ -902,6 +919,7 @@ wss.on('connection', (ws, req) => {
                 effort: msg.effort,
                 scope: msg.scope,
                 conversationId: msg.conversationId,
+                screenToModel: msg.screenToModel,
                 runId: msg.runId,
                 goal: msg.goal,
                 threadContext: msg.threadContext,
