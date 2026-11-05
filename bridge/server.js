@@ -566,10 +566,9 @@ function createSession(msg, opts) {
   return sessionFactory(msg, opts);
 }
 
-export async function askSession(ws, msg, signal) {
+async function askSessionAttempts(ws, msg, signal, totals) {
   const slot = sessionSlot(ws, msg);
   let revives = 0;
-  let sessionMs = 0;
   while (true) {
     let session = slot.get(ws);
     const sessionStartedAt = Date.now();
@@ -592,7 +591,7 @@ export async function askSession(ws, msg, signal) {
         await session.start();
         rememberSession(ws, session, slot);
         started = session;
-        sessionMs += Date.now() - sessionStartedAt;
+        totals.sessionMs += Date.now() - sessionStartedAt;
       }
     } else if (shouldReanchor(session, msg)) {
       const reason = session.turns >= REANCHOR_TURN_LIMIT ? 'turns' : 'url';
@@ -613,7 +612,7 @@ export async function askSession(ws, msg, signal) {
         await session.start();
         rememberSession(ws, session, slot);
         started = session;
-        sessionMs += Date.now() - sessionStartedAt;
+        totals.sessionMs += Date.now() - sessionStartedAt;
       }
     } else if (session.runId !== msg.runId) {
       session.beginRun(msg);
@@ -622,10 +621,13 @@ export async function askSession(ws, msg, signal) {
       ? (started?.initAt ? Math.max(0, started.initAt - sessionStartedAt) : 0)
       : (started?.initWaitMs || 0);
     try {
-      const result = await session.ask(msg, signal, { sessionMs: () => sessionMs + startupWaitMs() });
-      return { ...result, timings: { ...result.timings, sessionMs: sessionMs + startupWaitMs() } };
+      const carried = { usage: totals.usage, modelMs: totals.modelMs };
+      const result = await session.ask(msg, signal, { sessionMs: () => totals.sessionMs + startupWaitMs(), carried });
+      return { ...result, timings: { ...result.timings, sessionMs: totals.sessionMs + startupWaitMs() } };
     } catch (err) {
-      sessionMs += startupWaitMs();
+      totals.sessionMs += startupWaitMs();
+      totals.usage = err.usage || null;
+      totals.modelMs = err.modelMs || 0;
       const recoverable = err instanceof AgySessionError && err.code === 'AGY_SESSION_ENDED';
       if (signal?.aborted || !recoverable) {
         await closeSession(ws, slot, Boolean(msg.conversationId));
@@ -636,6 +638,17 @@ export async function askSession(ws, msg, signal) {
       if (revives > 2) throw err;
       console.log(`[Bridge] Reviving agy session (${revives}/2): ${err?.message || 'session error'}`);
     }
+  }
+}
+
+export async function askSession(ws, msg, signal) {
+  const totals = { usage: null, modelMs: 0, sessionMs: 0 };
+  try {
+    return await askSessionAttempts(ws, msg, signal, totals);
+  } catch (err) {
+    err.usage = totals.usage;
+    err.timings = { sessionMs: totals.sessionMs, modelMs: totals.modelMs };
+    throw err;
   }
 }
 
@@ -851,6 +864,7 @@ wss.on('connection', (ws, req) => {
         const slot = sessionSlot(ws, msg);
         clearIdleClose(ws, slot);
 
+        let queueMs = 0;
         try {
           if (abortCtrl?.signal?.aborted) {
             throw new Error('Operation aborted by user');
@@ -860,7 +874,7 @@ wss.on('connection', (ws, req) => {
             throw new Error(attachments.error);
           }
           rememberRunImages(msg.runId, attachments.images, ws);
-          const queueMs = Date.now() - receivedAt;
+          queueMs = Date.now() - receivedAt;
           const scope = normalizeExecScope(msg.scope);
           if (!imageAttachmentsAllowed(scope) && runImagesFor(msg.runId).length > 0) {
             throw new Error(IMAGE_ATTACHMENT_SCOPE_MESSAGE);
@@ -932,6 +946,8 @@ wss.on('connection', (ws, req) => {
           forgetRunImages(msg.runId);
           const aborted = Boolean(abortCtrl?.signal?.aborted);
           const error = aborted ? '작업이 중지되었습니다.' : (err?.message || '행동 결정 실패');
+          const usage = err?.usage || null;
+          const timings = { queueMs, sessionMs: err?.timings?.sessionMs || 0, modelMs: err?.timings?.modelMs || 0 };
           if (aborted) {
             console.log(`[Bridge] Step ${step ?? '?'} aborted`);
             devLog(`step aborted (step ${step ?? '?'})`, error, {
@@ -939,15 +955,20 @@ wss.on('connection', (ws, req) => {
               step,
               runId: msg?.runId,
               aborted: true,
+              usage,
+              timings,
               toConsole: false,
             });
           } else {
             console.log(`[Bridge] Step ${step ?? '?'} failed: ${error}`);
+            console.log(summarizeTurnMetrics(step, usage, timings));
             if (isAgyLoginFailure(error)) invalidateAgyStatusCache();
             devLog(`step failed (step ${step ?? '?'})`, error, {
               kind: 'error',
               step,
               runId: msg?.runId,
+              usage,
+              timings,
               toConsole: false,
             });
           }
@@ -958,6 +979,8 @@ wss.on('connection', (ws, req) => {
               success: false,
               error,
               aborted,
+              usage,
+              timings,
             }));
           }
           await closeSession(ws, slot, Boolean(msg.conversationId));

@@ -128,7 +128,7 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
   if (context.data !== undefined) {
     entry.data = context.data;
   }
-  if (kind === 'action') {
+  if (kind === 'action' || kind === 'error') {
     for (const key of ['model', 'effort', 'scope', 'usage', 'timings']) {
       if (context[key] !== undefined) entry[key] = context[key];
     }

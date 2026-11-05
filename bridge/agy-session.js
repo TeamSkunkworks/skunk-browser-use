@@ -703,14 +703,15 @@ export class AgySession {
     }
   }
 
-  async ask(params, signal, { sessionMs = () => 0 } = {}) {
-    if (signal?.aborted) throw new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED');
+  async ask(params, signal, { sessionMs = () => 0, carried = null } = {}) {
+    let usage = carried?.usage || null;
+    let modelMs = carried?.modelMs || 0;
+    const spent = (err) => Object.assign(err, { usage, modelMs });
+    if (signal?.aborted) throw spent(new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED'));
     let lastError = null;
-    let usage = null;
-    let modelMs = 0;
     this.observedProc = null;
     for (let attempt = 0; attempt < 3; attempt++) {
-      if (signal?.aborted) throw new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED');
+      if (signal?.aborted) throw spent(new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED'));
       try {
         let turn;
         const meta = { step: params?.step, attempt: attempt + 1 };
@@ -742,10 +743,9 @@ export class AgySession {
           timings,
         };
       } catch (err) {
-        if (signal?.aborted) throw err;
         usage = addUsage(usage, err.usage);
         modelMs += err.modelMs || 0;
-        if (err instanceof AgySessionError) throw err;
+        if (signal?.aborted || err instanceof AgySessionError) throw spent(err);
         lastError = err;
       }
     }
@@ -755,9 +755,11 @@ export class AgySession {
       step: params?.step,
       attempt: 3,
       runId: this.runId,
+      usage,
+      timings: { sessionMs: sessionMs(), modelMs },
       toConsole: false,
     });
-    throw new Error(finalError);
+    throw spent(new Error(finalError));
   }
 
   async close() {
