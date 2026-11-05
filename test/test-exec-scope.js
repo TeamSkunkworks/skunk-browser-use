@@ -788,6 +788,7 @@ async function testSecretTokenFileIsProtected() {
   const junction = path.join(temp, 'junction');
   const beside = path.join(bridgeDir, `.secret.${process.pid}.link`);
   let serverUnc = '';
+  const skipped = [];
   try {
     const files = [['path', tokenFile]];
     const directories = [['path', bridgeDir]];
@@ -813,13 +814,23 @@ async function testSecretTokenFileIsProtected() {
       const root = path.parse(resolved).root;
       const drive = root[0].toLowerCase();
       const rest = resolved.slice(root.length);
-      files.push(['UNC', `\\\\localhost\\${drive}$\\${rest}`]);
-      files.push(['UNC loopback', `\\\\127.0.0.1\\${drive}$\\${rest}`]);
-      files.push(['UNC extended', `\\\\?\\UNC\\localhost\\${drive}$\\${rest}`]);
+      const uncFile = `\\\\localhost\\${drive}$\\${rest}`;
+      let uncReady = false;
+      try {
+        await fs.promises.stat(uncFile);
+        uncReady = true;
+      } catch (err) {
+        skipped.push(`UNC admin share (${err.code || 'unreachable'})`);
+      }
+      if (uncReady) {
+        files.push(['UNC', uncFile]);
+        files.push(['UNC loopback', `\\\\127.0.0.1\\${drive}$\\${rest}`]);
+        files.push(['UNC extended', `\\\\?\\UNC\\localhost\\${drive}$\\${rest}`]);
+        directories.push(['UNC', `\\\\localhost\\${drive}$\\${path.resolve(bridgeDir).slice(root.length)}`]);
+        serverUnc = `\\\\localhost\\${drive}$\\${path.resolve(path.join(bridgeDir, 'server.js')).slice(root.length)}`;
+      }
       files.push(['extended path', `\\\\?\\${resolved}`]);
       files.push(['ADS', `${resolved}::$DATA`]);
-      directories.push(['UNC', `\\\\localhost\\${drive}$\\${path.resolve(bridgeDir).slice(root.length)}`]);
-      serverUnc = `\\\\localhost\\${drive}$\\${path.resolve(path.join(bridgeDir, 'server.js')).slice(root.length)}`;
     }
     const other = path.join(temp, 'other.txt');
     assert.strictEqual(
@@ -862,7 +873,8 @@ async function testSecretTokenFileIsProtected() {
     if (fs.existsSync(junction)) fs.rmdirSync(junction);
     fs.rmSync(temp, { recursive: true, force: true });
   }
-  console.log('✓ read_file and write_file refuse the token file, including aliases, and list_dir hides it.');
+  const skipNote = skipped.length ? ` Skipped ${skipped.join(', ')}.` : '';
+  console.log(`✓ read_file and write_file refuse the token file, including aliases, and list_dir hides it.${skipNote}`);
 }
 
 async function testImageViewerOnlyWithAttachmentsOutsideBrowser() {
