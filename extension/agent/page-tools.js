@@ -143,7 +143,7 @@ export function sliceTable(table, { cursor = '', maxRows, maxLength = 8000, form
   const rows = Array.isArray(table?.rows) ? table.rows : [];
   const budget = clampInt(maxLength, 200, 20000, 8000);
   const limit = maxRows == null ? Infinity : clampInt(maxRows, 1, 1000, Infinity);
-  const digest = textDigest(JSON.stringify({ headers, rows }));
+  const digest = textDigest(JSON.stringify(table?.coverage ? { headers, rows, coverage: table.coverage } : { headers, rows }));
   let start = 0;
   if (cursor) {
     const parsed = /^(\d+)\.([0-9a-f]{8})$/.exec(String(cursor).trim());

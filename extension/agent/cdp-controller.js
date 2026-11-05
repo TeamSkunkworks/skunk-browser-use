@@ -1,4 +1,4 @@
-import { clearAgyRefs, composePageText, FRAME_TEXT_LIMIT, frameTextBlock, getSnapshotScript, INTERACTIVE_QUERY, labelHelpersSource, PDF_VIEWER_NOTE, viewportGapOf } from './dom-snapshot.js';
+import { clearAgyRefs, composePageTextSource, FRAME_TEXT_LIMIT, frameTextBlock, getSnapshotScript, INTERACTIVE_QUERY, labelHelpersSource, PDF_VIEWER_NOTE, pageModalHelpersSource, viewportGapOf } from './dom-snapshot.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from './ignore-error.js';
 import { createInteractionScope } from './interaction-scope.js';
 import { getPageFingerprintScript, PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
@@ -705,7 +705,7 @@ export function buildReadTextScript(ref) {
   }
   return `(() => {
     ${textHelpersSource()}
-    const composePageText = ${composePageText.toString()};
+    ${composePageTextSource()}
     return { ok: true, text: composePageText(document), source: 'page' };
   })()`;
 }
@@ -717,36 +717,75 @@ export function buildExtractTableScript(ref) {
       const hit = findRef();
       if (!hit) return { ok: false, reason: 'not_found' };
       const el = hit.closest ? hit.closest(TABLE_SELECTOR) : null;
-      if (!el) return { ok: false, reason: 'no_table' };
+      if (!el || !tableEligible(el)) return { ok: false, reason: 'no_table' };
       const source = 'ref ${cleanRef}';`
-    : `const el = document.querySelector(TABLE_SELECTOR);
+    : `const el = Array.from(document.querySelectorAll(TABLE_SELECTOR)).find(tableEligible) || null;
       if (!el) return { ok: false, reason: 'no_table' };
       const source = 'page';`;
   return `(() => {
     const TABLE_SELECTOR = 'table, [role=table], [role=grid], [role=treegrid]';
+    const MAX_COLUMNS = 1000;
+    const MAX_SLOT_COUNT = 200000;
+    const MAX_OUTPUT_CELLS = 200000;
+    ${pageModalHelpersSource()}
+    const styleOf = styleFor(document);
+    const activeModals = activeModalsIn(document, styleOf);
+    const isPresentational = (node) => ['presentation', 'none'].includes(node.getAttribute('role'));
+    const isHiddenNode = (node) => hiddenStyle(styleOf(node)) || (typeof node.checkVisibility === 'function' && !node.checkVisibility());
+    const tableEligible = (node) => {
+      if (isPresentational(node) || isHiddenNode(node) || styleOf(node).visibility === 'hidden') return false;
+      if (!reachableNode(document, node, styleOf)) return false;
+      return activeModals.length === 0 || activeModals.some((modal) => insideNode(node, modal));
+    };
     ${locate}
     const clean = (node) => String(node.innerText || node.textContent || '').replace(/\\s+/g, ' ').trim();
     const isCell = (node) => node.tagName === 'TD' || node.tagName === 'TH' || /^(columnheader|rowheader|gridcell|cell)$/.test(node.getAttribute('role') || '');
     const isHeaderCell = (node) => node.tagName === 'TH' || node.getAttribute('role') === 'columnheader';
     const cellsOf = (row) => (row.tagName === 'TR' ? Array.from(row.cells) : Array.from(row.children).filter(isCell));
-    const spanOf = (cell, prop, attr) => Math.min(1000, Math.max(1, Number(cell[prop]) || Number(cell.getAttribute(attr)) || 1));
+    const spanOf = (cell, prop, attr) => Math.max(1, Math.floor(Number(cell[prop]) || Number(cell.getAttribute(attr)) || 1));
+    const rowIndexOf = (row) => {
+      const index = Number(row.getAttribute('aria-rowindex'));
+      return Number.isInteger(index) && index >= 1 ? index : null;
+    };
     const rowNodes = el.tagName === 'TABLE'
       ? Array.from(el.rows)
       : Array.from(el.querySelectorAll('[role=row]')).filter((row) => row.parentElement && row.parentElement.closest(TABLE_SELECTOR) === el);
-    const visible = rowNodes.filter((row) => getComputedStyle(row).display !== 'none');
+    const domPosition = new Map(rowNodes.map((row, i) => [row, i + 1]));
+    const visible = rowNodes.filter((row) => !isPresentational(row) && !isHiddenNode(row));
     const grid = [];
     const header = [];
+    let bounded = false;
+    let slots = 0;
     visible.forEach((row, r) => {
-      const cells = cellsOf(row);
+      const cells = cellsOf(row).filter((cell) => !hiddenStyle(styleOf(cell)));
       header[r] = cells.length > 0 && cells.every(isHeaderCell);
       grid[r] = grid[r] || [];
       let col = 0;
       for (const cell of cells) {
         const colIndex = Number(cell.getAttribute('aria-colindex'));
-        if (Number.isInteger(colIndex) && colIndex > 0) col = colIndex - 1;
+        if (Number.isInteger(colIndex) && colIndex > 0) {
+          if (colIndex > MAX_COLUMNS) {
+            bounded = true;
+            continue;
+          }
+          col = colIndex - 1;
+        }
         while (grid[r][col]) col += 1;
-        const colSpan = spanOf(cell, 'colSpan', 'aria-colspan');
-        const rowSpan = spanOf(cell, 'rowSpan', 'aria-rowspan');
+        if (col >= MAX_COLUMNS) {
+          bounded = true;
+          continue;
+        }
+        const rawColSpan = spanOf(cell, 'colSpan', 'aria-colspan');
+        const rawRowSpan = spanOf(cell, 'rowSpan', 'aria-rowspan');
+        const colSpan = Math.min(rawColSpan, MAX_COLUMNS - col);
+        const rowSpan = Math.min(rawRowSpan, visible.length - r);
+        if (colSpan < rawColSpan || rowSpan < rawRowSpan) bounded = true;
+        if (slots + colSpan * rowSpan > MAX_SLOT_COUNT) {
+          bounded = true;
+          col += colSpan;
+          continue;
+        }
+        slots += colSpan * rowSpan;
         const entry = { id: r + ':' + col, text: clean(cell) };
         for (let dr = 0; dr < rowSpan; dr += 1) {
           grid[r + dr] = grid[r + dr] || [];
@@ -756,15 +795,19 @@ export function buildExtractTableScript(ref) {
       }
     });
     const kept = visible.map((_, r) => r).filter((r) => (grid[r] || []).some(Boolean));
-    let split = 0;
-    while (split < kept.length && header[kept[split]]) split += 1;
     const width = kept.reduce((max, r) => Math.max(max, grid[r].length), 0);
+    const rowLimit = Math.max(1, Math.floor(MAX_OUTPUT_CELLS / Math.max(width, 1)));
+    const shown = kept.slice(0, rowLimit);
+    const skipped = shown.length < kept.length;
+    if (skipped) bounded = true;
+    let split = 0;
+    while (split < shown.length && header[shown[split]]) split += 1;
     const valueAt = (r, c) => (grid[r][c] ? grid[r][c].text : '');
     const headers = split > 0
       ? Array.from({ length: width }, (_, c) => {
         const seen = new Set();
         const parts = [];
-        for (const r of kept.slice(0, split)) {
+        for (const r of shown.slice(0, split)) {
           const entry = grid[r][c];
           if (!entry || seen.has(entry.id)) continue;
           seen.add(entry.id);
@@ -773,8 +816,19 @@ export function buildExtractTableScript(ref) {
         return parts.join(' / ');
       })
       : null;
-    const body = kept.slice(split).map((r) => Array.from({ length: width }, (_, c) => valueAt(r, c)));
-    return { ok: true, source, table: { headers, rows: body } };
+    const bodyRows = shown.slice(split);
+    const body = bodyRows.map((r) => Array.from({ length: width }, (_, c) => valueAt(r, c)));
+    const declared = Number(el.getAttribute('aria-rowcount'));
+    const declaredRows = Number.isInteger(declared) && declared >= 1 ? declared : null;
+    const indices = visible.map(rowIndexOf);
+    const renderedOnly = skipped || (declaredRows != null && declaredRows > visible.length)
+      || visible.some((row, r) => indices[r] != null && indices[r] !== domPosition.get(row));
+    const table = { headers, rows: body };
+    if (bounded) table.bounded = true;
+    if (declaredRows != null || indices.some((index) => index != null) || skipped) {
+      table.coverage = { declaredRows, rowIndices: bodyRows.map((r) => indices[r]), renderedOnly };
+    }
+    return { ok: true, source, table };
   })()`;
 }
 
@@ -796,7 +850,7 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
       return { matched, detail: matched ? ('url contains ' + want.url) : 'url waiting' };
     }
     ${textHelpersSource()}
-    const composePageText = ${composePageText.toString()};
+    ${composePageTextSource()}
     function normalizeText(value) {
       return String(value || '').replace(/\\s+/g, ' ').toLowerCase();
     }
@@ -2705,11 +2759,20 @@ export class CdpController {
       const range = sliced.count
         ? `rows=${sliced.offset + 1}-${sliced.offset + sliced.count} of ${sliced.total}`
         : `rows=0 of ${sliced.total}`;
-      const tail = sliced.truncated ? `cursor=${sliced.cursor}` : 'end';
-      const clip = sliced.clipped ? ' clipped=cells' : '';
+      const coverage = raw.table.coverage;
+      const declared = coverage?.declaredRows ?? null;
+      const renderedOnly = Boolean(coverage?.renderedOnly);
+      const pageIndices = coverage ? coverage.rowIndices.slice(sliced.offset, sliced.offset + sliced.count).filter((index) => index != null) : [];
+      const rowindex = pageIndices.length
+        ? ` rowindex=${pageIndices.reduce((min, index) => Math.min(min, index), Infinity)}-${pageIndices.reduce((max, index) => Math.max(max, index), 0)}`
+        : '';
+      const declaredText = declared != null ? ` declared_rows=${declared}` : '';
+      const coverageText = renderedOnly ? ' coverage=rendered_only warning=rendered_rows_only' : '';
+      const tail = sliced.truncated ? `cursor=${sliced.cursor}` : (renderedOnly ? 'rendered_only' : 'end');
+      const clip = sliced.clipped || raw.table.bounded ? ' clipped=cells' : '';
       return {
         ok: true,
-        detail: `source=${raw.source} format=${kind} ${range}${clip} ${tail}\n${sliced.content}`,
+        detail: `source=${raw.source} format=${kind} ${range}${declaredText}${rowindex}${coverageText}${clip} ${tail}\n${sliced.content}`,
       };
     });
   }

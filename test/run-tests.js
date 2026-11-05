@@ -4252,17 +4252,26 @@ async function testPageReading() {
   assert.strictEqual(JSON.parse(hugeCell.content).rows.length, 1);
 
   const tableCell = (text, tag = 'TD') => ({ tagName: tag, innerText: text, colSpan: 1, getAttribute: () => null });
-  const tableRow = (cells) => ({ tagName: 'TR', cells, children: cells });
+  const tableRow = (cells) => ({ tagName: 'TR', cells, children: cells, getAttribute: () => null });
   const htmlTable = {
     tagName: 'TABLE',
+    getAttribute: () => null,
     rows: [
       tableRow([tableCell('Name', 'TH'), tableCell('Score', 'TH')]),
       tableRow([tableCell('Ann  Lee'), tableCell('10')]),
       tableRow([tableCell('Bo'), tableCell('7')]),
     ],
   };
+  const tableBody = { tagName: 'BODY', parentElement: null, childNodes: [] };
+  const tableDocument = (tables) => ({
+    body: tableBody,
+    documentElement: tableBody,
+    defaultView: { getComputedStyle: () => ({ display: 'table-row' }) },
+    querySelectorAll: (selector) => (selector.includes('dialog') ? [] : tables),
+  });
+  htmlTable.parentElement = tableBody;
   const htmlExtract = new Function('document', 'window', 'getComputedStyle', `return ${buildExtractTableScript()}`)(
-    { querySelector: () => htmlTable }, {}, () => ({ display: 'table-row' }),
+    tableDocument([htmlTable]), {}, () => ({ display: 'table-row' }),
   );
   assert.strictEqual(htmlExtract.ok, true);
   assert.deepStrictEqual(htmlExtract.table, { headers: ['Name', 'Score'], rows: [['Ann Lee', '10'], ['Bo', '7']] });
@@ -4274,8 +4283,9 @@ async function testPageReading() {
     ariaRow([ariaCell('Item', 'columnheader'), ariaCell('Qty', 'columnheader')]),
     ariaRow([ariaCell('Pen', 'gridcell'), ariaCell('3', 'gridcell')]),
   ];
+  ariaGrid.parentElement = tableBody;
   const gridExtract = new Function('document', 'window', 'getComputedStyle', `return ${buildExtractTableScript()}`)(
-    { querySelector: () => ariaGrid }, {}, () => ({ display: 'block' }),
+    tableDocument([ariaGrid]), {}, () => ({ display: 'block' }),
   );
   assert.strictEqual(gridExtract.ok, true);
   assert.deepStrictEqual(gridExtract.table, { headers: ['Item', 'Qty'], rows: [['Pen', '3']] });
@@ -4306,6 +4316,8 @@ async function testPageReading() {
   const spanCell = (text, tag = 'TD', span = {}) => ({ tagName: tag, innerText: text, colSpan: span.colSpan || 1, rowSpan: span.rowSpan || 1, getAttribute: () => null });
   const spanTable = {
     tagName: 'TABLE',
+    getAttribute: () => null,
+    parentElement: tableBody,
     rows: [
       tableRow([spanCell('Name', 'TH', { rowSpan: 2 }), spanCell('Sales', 'TH', { colSpan: 2 })]),
       tableRow([spanCell('Q1', 'TH'), spanCell('Q2', 'TH')]),
@@ -4315,7 +4327,7 @@ async function testPageReading() {
     ],
   };
   const spanExtract = new Function('document', 'window', 'getComputedStyle', `return ${buildExtractTableScript()}`)(
-    { querySelector: () => spanTable }, {}, () => ({ display: 'table-row' }),
+    tableDocument([spanTable]), {}, () => ({ display: 'table-row' }),
   );
   assert.deepStrictEqual(spanExtract.table, {
     headers: ['Name', 'Sales / Q1', 'Sales / Q2'],
