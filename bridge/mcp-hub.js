@@ -97,10 +97,10 @@ export function dispatchMcpTool(name, args) {
   });
 }
 
-export function completeMcpResult(msg) {
-  if (!msg || typeof msg.id !== 'string') return false;
+export function completeMcpResult(msg, ws) {
+  if (!msg || typeof msg.id !== 'string' || !ws) return false;
   const req = pending.get(msg.id);
-  if (!req) return false;
+  if (!req || req.panel !== ws) return false;
   clearTimeout(req.timer);
   pending.delete(msg.id);
   if (msg.ok === true) req.resolve({ ok: true, result: msg.result ?? null });

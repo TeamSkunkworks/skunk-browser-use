@@ -163,10 +163,7 @@ export async function handleMcpRpc(message, { callTool } = {}) {
   if (message.jsonrpc !== '2.0' || typeof message.method !== 'string') {
     return notification ? null : rpcError(id, -32600, 'Invalid Request');
   }
-  if (message.method === 'notifications/initialized' || message.method === 'notifications/cancelled') {
-    return null;
-  }
-  if (notification) return rpcError(null, -32600, 'Invalid Request');
+  if (notification) return null;
   if (message.method === 'initialize') {
     const version = negotiateProtocolVersion(message.params?.protocolVersion);
     return {

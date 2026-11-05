@@ -893,7 +893,7 @@ wss.on('connection', (ws, req) => {
     }
 
     if (msg.type === 'mcp_result') {
-      completeMcpResult(msg);
+      completeMcpResult(msg, ws);
       return;
     }
 

@@ -17,7 +17,7 @@ import {
   selectMcpPanel,
   setMcpTimeouts,
 } from '../bridge/mcp-hub.js';
-import { takeStdioMessages } from '../bridge/mcp.js';
+import { runMcpStdio, takeStdioMessages } from '../bridge/mcp.js';
 import {
   DENIED_MCP_TOOLS,
   handleMcpRpc,
@@ -235,6 +235,9 @@ test('the bridge routes MCP calls to the active panel and keeps browser scope', 
     const notified = await postMcp(bridge.port, { jsonrpc: '2.0', method: 'notifications/initialized' }, { token: bridge.token });
     assert.equal(notified.status, 202);
     assert.equal(notified.text, '');
+    const progress = await postMcp(bridge.port, { jsonrpc: '2.0', method: 'notifications/progress', params: {} }, { token: bridge.token });
+    assert.equal(progress.status, 202);
+    assert.equal(progress.text, '');
 
     const quiet = await openPanel(bridge.port, bridge.token, { tabId: 2, active: false });
     const focused = await openPanel(bridge.port, bridge.token, { tabId: 3, active: true });
@@ -261,6 +264,23 @@ test('the bridge routes MCP calls to the active panel and keeps browser scope', 
     assert.equal(delivered[0], focused);
     assert.deepEqual(JSON.parse(history.json.result.content[0].text), { threads: [], count: 0 });
     for (const stop of listeners) stop();
+
+    const stolenRequest = onceMessage(focused, 'mcp_request');
+    const stolen = postMcp(bridge.port, {
+      jsonrpc: '2.0',
+      id: 61,
+      method: 'tools/call',
+      params: { name: 'get_run_history', arguments: { limit: 1 } },
+    }, { token: bridge.token });
+    const stolenMsg = await stolenRequest;
+    const quietAck = onceMessage(quiet, 'panel_state_ok');
+    quiet.send(JSON.stringify({ type: 'mcp_result', id: stolenMsg.id, ok: true, result: { stolen: true } }));
+    quiet.send(JSON.stringify({ type: 'panel_state', tabId: 2, active: false }));
+    await quietAck;
+    focused.send(JSON.stringify({ type: 'mcp_result', id: stolenMsg.id, ok: true, result: { threads: [], count: 1 } }));
+    const stolenBody = await stolen;
+    assert.equal(stolenBody.json.result.isError, false);
+    assert.equal(JSON.parse(stolenBody.json.result.content[0].text).count, 1);
 
     setMcpTimeouts({ get_run_history: 40 });
     const timedResult = await postMcp(bridge.port, {
@@ -327,6 +347,76 @@ test('stdio framing accepts newline JSON and Content-Length messages', () => {
   ]);
   const mixed = takeStdioMessages(framed);
   assert.deepEqual(mixed.messages, [body, '{"id":4}']);
+  const lead = takeStdioMessages(Buffer.from('\n{"id":1}\n'));
+  assert.deepEqual(lead.messages, ['{"id":1}']);
+  assert.equal(lead.rest.length, 0);
+  const batch = takeStdioMessages(Buffer.from('[{"id":1}]\n{"id":2}\n'));
+  assert.deepEqual(batch.messages, ['[{"id":1}]', '{"id":2}']);
+  const partial = takeStdioMessages(Buffer.from('[{"id":1}'));
+  assert.deepEqual(partial.messages, []);
+  assert.equal(partial.rest.toString(), '[{"id":1}');
+});
+
+test('stdio proxy does not block later calls or answer notifications', async () => {
+  const writes = [];
+  let releaseSlow;
+  const gate = new Promise((resolve) => { releaseSlow = resolve; });
+  const posted = [];
+  const done = runMcpStdio({
+    input: (async function* () {
+      yield Buffer.from(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call' })}\n`);
+      yield Buffer.from(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+      yield Buffer.from('[{"jsonrpc":"2.0","id":8,"method":"ping"}]\n{"jsonrpc":"2.0","id":2,"method":"ping"}\n');
+    })(),
+    token: 't',
+    write: (message) => writes.push(message),
+    post: async (message) => {
+      posted.push(message.id ?? message.method);
+      if (message.id === 1) await gate;
+      if (!Object.prototype.hasOwnProperty.call(message, 'id')) {
+        return { jsonrpc: '2.0', id: null, error: { code: -32000, message: '브리지에 연결할 수 없습니다.' } };
+      }
+      return { jsonrpc: '2.0', id: message.id, result: {} };
+    },
+  });
+  const deadline = Date.now() + 2000;
+  while (!writes.some((message) => message.id === 2) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.equal(writes.some((message) => message.id === 2), true);
+  assert.equal(writes.some((message) => message.id === 1), false);
+  assert.equal(writes.some((message) => message.id == null && message.error), true);
+  assert.equal(posted.includes('notifications/initialized'), true);
+  assert.equal(posted.includes(2), true);
+  assert.equal(posted.includes(8), false);
+  releaseSlow();
+  await done;
+  assert.deepEqual(writes.filter((message) => message.id != null).map((message) => message.id), [2, 1]);
+});
+
+test('stdio writes no error for a notification when the bridge is down', async () => {
+  const child = spawn(process.execPath, ['bridge/mcp.js'], {
+    cwd: ROOT,
+    env: {
+      ...process.env,
+      AGY_BRIDGE_HOST: '127.0.0.1',
+      AGY_BRIDGE_PORT: '1',
+      AGY_BRIDGE_TOKEN: 'token',
+    },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  let stdout = '';
+  child.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
+  child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+  child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'ping' })}\n`);
+  child.stdin.end();
+  const deadline = Date.now() + 8000;
+  while (!stdout.includes('"id":9') && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  child.kill();
+  assert.match(stdout, /"id":9/);
+  assert.equal(stdout.includes('"id":null'), false);
 });
 
 test('stdio MCP proxies initialize to the running bridge', async () => {
@@ -376,7 +466,9 @@ test('a direct hub result is ignored when the id is unknown', () => {
   const pending = dispatchMcpTool('get_run_history', { query: '뉴스' });
   assert.equal(ws.sent[0].tool, 'get_run_history');
   assert.equal(ws.sent[0].args.query, '뉴스');
-  completeMcpResult({ id: ws.sent[0].id, ok: false, error: '거절' });
+  const other = { readyState: 1, send() {} };
+  assert.equal(completeMcpResult({ id: ws.sent[0].id, ok: true, result: { stolen: true } }, other), false);
+  completeMcpResult({ id: ws.sent[0].id, ok: false, error: '거절' }, ws);
   return pending.then((result) => {
     assert.deepEqual(result, { ok: false, error: '거절' });
     resetMcpHub();
