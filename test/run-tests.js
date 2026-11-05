@@ -2870,6 +2870,9 @@ function testBuildSessionPreambleUnit() {
   assert.ok(basicPreamble.includes('You are a browser automation agent controlling Chrome via a side panel.'));
   assert.ok(!basicPreamble.includes('Previous turns in this conversation:'));
   assert.ok(basicPreamble.includes('Never leave done.message empty.'));
+  assert.ok(basicPreamble.includes('fails with disabled'));
+  assert.ok(basicPreamble.includes('aria-disabled="true"'));
+  assert.ok(basicPreamble.includes('click_at and drag are not refused'));
   assert.ok(!basicPreamble.includes('When answering questions or providing summaries about the page'));
   assert.ok(!basicPreamble.includes('A single read_file result'));
   assert.ok(!basicPreamble.includes('20000-character result budget'));
@@ -12041,6 +12044,16 @@ async function testLoopFailureCapAndScheduledCaps() {
 
   loop.recordSuccess({ url: 'https://example.com' }, { action: 'scroll' }, '', { ok: true });
   assert.strictEqual(loop.consecutiveFailures.count, 0);
+  const disabledLogs = [];
+  const disabledLoop = new AgentLoop({
+    cdpController: {},
+    onStepLog(entry) { disabledLogs.push(entry); },
+  });
+  const disabledFail = disabledLoop.recordFailure({ url: 'https://example.com' }, { action: 'click', ref: 4 }, 'disabled');
+  assert.strictEqual(disabledFail.aborted, false);
+  assert.match(disabledLogs[0].reason, /비활성/);
+  assert.doesNotMatch(disabledLogs[0].reason, /가리고/);
+  assert.strictEqual(disabledLoop.history[0].reason, '실행 실패: disabled');
 
   const schedLoop = new AgentLoop({
     cdpController: {},

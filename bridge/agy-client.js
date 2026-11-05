@@ -892,6 +892,7 @@ ${hasLocal ? LOCAL_DATA_RULE : ''}${batchLocal.length > 0 ? BATCH_LOCAL_RULE : '
 - Downloads already in progress are listed in the observation. Click the control that starts a download. Do not invent a download action.
 - Passwords, card numbers, and other sensitive fields (CVC, OTP, account numbers, ID numbers) in the observation are masked as (filled, N chars). Other field values are the real text.
 - Prefer ref click. click_at is for controls that have no ref.
+- Do not click, double_click, or right_click a ref marked disabled. The action fails with disabled and sends no event. That mark includes a disabled control, a control inside a disabled fieldset except those in its first legend, and aria-disabled="true". click_at and drag are not refused for that reason.
 - Elements are grouped under region headers such as [nav "Main menu"] or [main]. A header covers the lines below it until the next header, and [no region] means outside any landmark. Use it to tell a control in navigation from the same label in the main content.
 - If this observation lists site tools, prefer call_tool when one of them does the step.
 - If a note says the last action did not change the page, choose a different action.
