@@ -1,4 +1,4 @@
-import { clearAgyRefs, composePageTextSource, FRAME_TEXT_LIMIT, frameTextBlock, getSnapshotScript, INTERACTIVE_QUERY, labelHelpersSource, PDF_VIEWER_NOTE, pageModalHelpersSource, viewportGapOf } from './dom-snapshot.js';
+import { clearAgyRefs, composePageTextSource, FRAME_TEXT_LIMIT, frameTextBlock, getSnapshotScript, INTERACTIVE_QUERY, labelHelpersSource, PDF_VIEWER_NOTE, pageModalHelpersSource, stripPrivateUse, viewportGapOf } from './dom-snapshot.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from './ignore-error.js';
 import { createInteractionScope } from './interaction-scope.js';
 import { getPageFingerprintScript, PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
@@ -744,6 +744,7 @@ export function buildExtractTableScript(ref, options = {}) {
     const PAGE_BUDGET = ${pageBudget};
     ${pageModalHelpersSource()}
     ${textHelpersSource()}
+    ${stripPrivateUse.toString()}
     const styleOf = styleFor(document);
     const activeModals = activeModalsIn(document, styleOf);
     const isPresentational = (node) => ['presentation', 'none'].includes(node.getAttribute('role'));
@@ -760,8 +761,13 @@ export function buildExtractTableScript(ref, options = {}) {
     const pickable = (node) => tableEligible(node) && !(containsEligibleTable(node) && !ownsHeader(node));
     ${locate}
     let bounded = false;
-    const clean = (node) => {
-      const text = String(node.innerText || node.textContent || '').replace(/\\s+/g, ' ').trim();
+    let columnsBounded = false;
+    const cellText = (node, rendered) => {
+      const plain = node.textContent;
+      const source = rendered
+        ? (node.innerText || plain || '')
+        : (plain != null ? plain : (node.innerText || ''));
+      const text = stripPrivateUse(String(source)).replace(/\\s+/g, ' ').trim();
       if (text.length <= MAX_CELL_CHARS) return { text, clipped: false };
       return { text: clipText(text, MAX_CELL_CHARS), clipped: true };
     };
@@ -809,25 +815,30 @@ export function buildExtractTableScript(ref, options = {}) {
     };
     const occupied = (col) => Boolean(cover[col] && cover[col].remaining > 0);
     const headerSnaps = [];
+    const headerAria = [];
     const bodySnaps = [];
     let headerOpen = true;
     let bodyCount = 0;
+    const windowEnd = START + ROW_CAP;
     visible.forEach((row, r) => {
       const cells = cellsOf(row).filter((cell) => !hiddenStyle(styleOf(cell)));
       const isHeader = cells.length > 0 && cells.every(isHeaderCell);
+      const asHeader = headerOpen && isHeader;
+      const bodyIndex = bodyCount;
+      const showSpan = (rowSpan) => asHeader || (bodyIndex < windowEnd && bodyIndex + rowSpan > START);
       let col = 0;
       for (const cell of cells) {
         const colIndex = Number(cell.getAttribute('aria-colindex'));
         if (Number.isInteger(colIndex) && colIndex > 0) {
           if (colIndex > MAX_COLUMNS) {
-            bounded = true;
+            columnsBounded = true;
             continue;
           }
           col = colIndex - 1;
         }
         while (occupied(col)) col += 1;
         if (col >= MAX_COLUMNS) {
-          bounded = true;
+          columnsBounded = true;
           continue;
         }
         let rawColSpan = spanCount(cell, 'colSpan', 'aria-colspan');
@@ -840,12 +851,13 @@ export function buildExtractTableScript(ref, options = {}) {
         }
         const colSpan = Math.min(rawColSpan, MAX_COLUMNS - col);
         const rowSpan = Math.min(rawRowSpan, visible.length - r);
-        if (colSpan < rawColSpan || rowSpan < rawRowSpan || colSpan < 1 || rowSpan < 1) bounded = true;
+        if (colSpan < rawColSpan || rowSpan < rawRowSpan || colSpan < 1 || rowSpan < 1) columnsBounded = true;
         if (colSpan < 1 || rowSpan < 1) continue;
-        const taken = clean(cell);
-        const entry = { id: r + ':' + col, text: taken.text, clipped: taken.clipped };
+        const keyed = cellText(cell, false);
+        const shown = showSpan(rawRowSpan) ? cellText(cell, true) : null;
+        const entry = { id: r + ':' + col, text: shown ? shown.text : keyed.text, clipped: Boolean(shown && shown.clipped) };
         mix(entry.id);
-        mix(entry.text);
+        mix(keyed.text);
         for (let dc = 0; dc < colSpan; dc += 1) cover[col + dc] = { remaining: rowSpan, entry };
         if (col + colSpan > width) width = col + colSpan;
         col += colSpan;
@@ -865,16 +877,25 @@ export function buildExtractTableScript(ref, options = {}) {
       }
       mix(indices[r] == null ? '' : indices[r]);
       if (!any) return;
-      if (headerOpen && isHeader) {
+      if (asHeader) {
         headerSnaps.push(snap);
+        headerAria.push(indices[r]);
         return;
       }
       headerOpen = false;
-      const bodyIndex = bodyCount;
       bodyCount += 1;
       if (bodyIndex < START || bodySnaps.length >= ROW_CAP) return;
       bodySnaps.push({ cells: snap, aria: indices[r] });
     });
+    if (bodyCount === 0 && headerSnaps.length > 1) {
+      const demoted = headerSnaps.splice(1);
+      const demotedAria = headerAria.splice(1);
+      bodyCount = demoted.length;
+      for (let i = 0; i < demoted.length; i += 1) {
+        if (i < START || bodySnaps.length >= ROW_CAP) continue;
+        bodySnaps.push({ cells: demoted[i], aria: demotedAria[i] });
+      }
+    }
     mix(declaredRows == null ? '' : declaredRows);
     mix(renderedOnly ? 1 : 0);
     mix(bodyCount);
@@ -932,11 +953,54 @@ export function buildExtractTableScript(ref, options = {}) {
     const body = bodySnaps.map((snap) => Array.from({ length: width }, (_, c) => textAt(snap.cells, c)));
     const table = { headers, rows: body };
     if (bounded) table.bounded = true;
+    if (columnsBounded) table.columnsBounded = true;
     if (declaredRows != null || indices.some((index) => index != null)) {
       table.coverage = { declaredRows, rowIndices: bodySnaps.map((snap) => snap.aria), renderedOnly };
     }
     return { ok: true, source, table, paging: { offset: START, total: bodyCount, digest } };
   })()`;
+}
+
+export function formatExtractedTable(raw, { format = 'tsv', maxRows, maxLength, cursor } = {}) {
+  const kind = format || 'tsv';
+  if (kind !== 'tsv' && kind !== 'json') return { ok: false, reason: 'bad_format' };
+  const parsed = tableCursor(cursor);
+  if (parsed.invalid) return { ok: false, reason: 'invalid_cursor' };
+  if (!raw?.ok) return { ok: false, reason: raw?.reason || 'not_found' };
+  const pageRows = clampInt(maxRows, 1, 1000, 1000);
+  const pageLength = clampInt(maxLength, 200, 20000, 8000);
+  const paging = raw.paging;
+  if (!paging || parsed.start > paging.total || (parsed.digest && parsed.digest !== paging.digest)) {
+    return { ok: true, detail: 'stale: the table changed since the previous page. Call extract_table again with no cursor.' };
+  }
+  const sliced = sliceTable(raw.table, { maxRows: pageRows, maxLength: pageLength, format: kind });
+  if (sliced.tooWide) {
+    const again = parsed.start ? ' and the same cursor' : '';
+    const hint = sliced.minLength <= 20000 ? `Call extract_table again with maxLength ${sliced.minLength} or more${again}.` : 'The headers and first row exceed the 20000-character page limit, so this table cannot be paged.';
+    return { ok: true, detail: `too_wide: the headers and first row need at least ${sliced.minLength} characters but maxLength is ${sliced.budget}. ${hint}` };
+  }
+  const offset = parsed.start + sliced.offset;
+  const end = offset + sliced.count;
+  const truncated = sliced.count > 0 && end < paging.total;
+  const range = sliced.count
+    ? `rows=${offset + 1}-${end} of ${paging.total}`
+    : `rows=0 of ${paging.total}`;
+  const coverage = raw.table?.coverage;
+  const declared = coverage?.declaredRows ?? null;
+  const renderedOnly = Boolean(coverage?.renderedOnly);
+  const pageIndices = coverage ? coverage.rowIndices.slice(sliced.offset, sliced.offset + sliced.count).filter((index) => index != null) : [];
+  const rowindex = pageIndices.length
+    ? ` rowindex=${pageIndices.reduce((min, index) => Math.min(min, index), Infinity)}-${pageIndices.reduce((max, index) => Math.max(max, index), 0)}`
+    : '';
+  const declaredText = declared != null ? ` declared_rows=${declared}` : '';
+  const coverageText = renderedOnly ? ' coverage=rendered_only warning=rendered_rows_only' : '';
+  const tail = truncated ? `cursor=${end}.${paging.digest}` : (renderedOnly ? 'rendered_only' : 'end');
+  const cellClip = sliced.clipped || raw.table?.bounded ? ' clipped=cells' : '';
+  const columnClip = raw.table?.columnsBounded ? ' clipped=columns' : '';
+  return {
+    ok: true,
+    detail: `source=${raw.source} format=${kind} ${range}${declaredText}${rowindex}${coverageText}${cellClip}${columnClip} ${tail}\n${sliced.content}`,
+  };
 }
 
 export function buildWaitProbeScript({ ref, text, url, state } = {}) {
@@ -2857,38 +2921,7 @@ export class CdpController {
         return { ok: false, reason: 'not_found' };
       }
       const raw = await this.evaluateScoped(target, scopeOptions, expression, scoped);
-      if (!raw?.ok) return { ok: false, reason: raw?.reason || 'not_found' };
-      const paging = raw.paging;
-      if (!paging || parsed.start > paging.total || (parsed.digest && parsed.digest !== paging.digest)) {
-        return { ok: true, detail: 'stale: the table changed since the previous page. Call extract_table again with no cursor.' };
-      }
-      const sliced = sliceTable(raw.table, { maxRows: pageRows, maxLength: pageLength, format: kind });
-      if (sliced.tooWide) {
-        const again = parsed.start ? ' and the same cursor' : '';
-        const hint = sliced.minLength <= 20000 ? `Call extract_table again with maxLength ${sliced.minLength} or more${again}.` : 'The headers and first row exceed the 20000-character page limit, so this table cannot be paged.';
-        return { ok: true, detail: `too_wide: the headers and first row need at least ${sliced.minLength} characters but maxLength is ${sliced.budget}. ${hint}` };
-      }
-      const offset = parsed.start + sliced.offset;
-      const end = offset + sliced.count;
-      const truncated = sliced.count > 0 && end < paging.total;
-      const range = sliced.count
-        ? `rows=${offset + 1}-${end} of ${paging.total}`
-        : `rows=0 of ${paging.total}`;
-      const coverage = raw.table.coverage;
-      const declared = coverage?.declaredRows ?? null;
-      const renderedOnly = Boolean(coverage?.renderedOnly);
-      const pageIndices = coverage ? coverage.rowIndices.slice(sliced.offset, sliced.offset + sliced.count).filter((index) => index != null) : [];
-      const rowindex = pageIndices.length
-        ? ` rowindex=${pageIndices.reduce((min, index) => Math.min(min, index), Infinity)}-${pageIndices.reduce((max, index) => Math.max(max, index), 0)}`
-        : '';
-      const declaredText = declared != null ? ` declared_rows=${declared}` : '';
-      const coverageText = renderedOnly ? ' coverage=rendered_only warning=rendered_rows_only' : '';
-      const tail = truncated ? `cursor=${end}.${paging.digest}` : (renderedOnly ? 'rendered_only' : 'end');
-      const clip = sliced.clipped || raw.table.bounded ? ' clipped=cells' : '';
-      return {
-        ok: true,
-        detail: `source=${raw.source} format=${kind} ${range}${declaredText}${rowindex}${coverageText}${clip} ${tail}\n${sliced.content}`,
-      };
+      return formatExtractedTable(raw, { format: kind, maxRows: pageRows, maxLength: pageLength, cursor });
     });
   }
 

@@ -374,7 +374,7 @@ export function maskSensitiveText(text) {
   return `(filled, ${text.length} chars)`;
 }
 
-function stripPrivateUse(str) {
+export function stripPrivateUse(str) {
   return String(str ?? '').replace(/[\uE000-\uF8FF]/g, '');
 }
 

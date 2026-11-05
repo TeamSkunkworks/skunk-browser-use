@@ -3152,7 +3152,8 @@ try {
       const result = await ctl.extractTable(TAB_ID, {});
       assert.ok(Date.now() - started < COMMAND_TIMEOUT_MS, '과대 span을 할당하지 않고 제한 시간 안에 끝나야 한다');
       assert.equal(result.ok, true, JSON.stringify(result));
-      assert.match(result.detail, /clipped=cells/);
+      assert.match(result.detail, /clipped=columns/);
+      assert.doesNotMatch(result.detail, /clipped=cells/);
       const rows = tableRows(result.detail);
       assert.ok(rows.length <= 2, `렌더된 행 수를 넘지 않아야 한다: ${rows.length}`);
       for (const row of rows) assert.ok(row.length <= 1000, `한 행은 1000열을 넘지 않아야 한다: ${row.length}`);
@@ -3231,7 +3232,6 @@ try {
       assert.deepStrictEqual(tableRows(result.detail), [['이름', '값'], ['묶음', '1'], ['묶음', '2'], ['다른', '3']]);
     }));
 
-
   await run('표 추출: aria-rowcount 가상 그리드는 렌더된 행만 가져왔다고 알리고 끝을 주장하지 않는다', () =>
     withController('/quiet', async ({ page, ctl }) => {
       await page.setContent(`<div role="grid" aria-label="주문" aria-rowcount="250">
@@ -3295,7 +3295,8 @@ try {
       const result = await ctl.extractTable(TAB_ID, {});
       assert.equal(result.ok, true, JSON.stringify(result));
       assert.doesNotMatch(result.detail, /누출/, result.detail);
-      assert.match(result.detail.split('\n')[0], /clipped=cells/);
+      assert.match(result.detail.split('\n')[0], /clipped=columns/);
+      assert.doesNotMatch(result.detail, /clipped=cells/);
       assert.deepStrictEqual(tableRows(result.detail), [['항목'], ['사과']]);
     }));
 
@@ -3335,6 +3336,15 @@ try {
       assert.deepStrictEqual(await ctl.extractTable(TAB_ID, { ref: 999999 }), { ok: false, reason: 'not_found' });
       assert.deepStrictEqual(await ctl.extractTable(TAB_ID, { cursor: 'bogus' }), { ok: false, reason: 'invalid_cursor' });
       assert.match((await ctl.extractTable(TAB_ID, { cursor: '5.00000000' })).detail, /^stale:/);
+    }));
+
+  await run('표 추출: 머리글의 아이콘 글리프는 제거하고 머리글만 있는 표는 첫 행 이후를 데이터로 읽는다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent('<table><tr><th>\uE000이름</th></tr><tr><th>둘</th></tr><tr><th>셋</th></tr></table>');
+      const result = await ctl.extractTable(TAB_ID, {});
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.doesNotMatch(result.detail, /[\uE000-\uF8FF]/);
+      assert.deepStrictEqual(tableRows(result.detail), [['이름'], ['둘'], ['셋']]);
     }));
 } finally {
   try {

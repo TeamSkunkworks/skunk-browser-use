@@ -137,31 +137,23 @@ function fitCells(row, fits) {
   return shownAt(lo);
 }
 
-export function sliceTable(table, { cursor = '', maxRows, maxLength = 8000, format = 'tsv' } = {}) {
+export function sliceTable(table, { maxRows, maxLength = 8000, format = 'tsv' } = {}) {
   const json = format === 'json';
   const headers = Array.isArray(table?.headers) ? table.headers : null;
   const rows = Array.isArray(table?.rows) ? table.rows : [];
   const budget = clampInt(maxLength, 200, 20000, 8000);
   const limit = maxRows == null ? Infinity : clampInt(maxRows, 1, 1000, Infinity);
-  const digest = textDigest(JSON.stringify(table?.coverage ? { headers, rows, coverage: table.coverage } : { headers, rows }));
-  let start = 0;
-  if (cursor) {
-    const parsed = /^(\d+)\.([0-9a-f]{8})$/.exec(String(cursor).trim());
-    if (!parsed) return { invalid: true };
-    start = Number(parsed[1]);
-    if (start < 0 || start > rows.length || parsed[2] !== digest) return { stale: true, total: rows.length };
-  }
   const encode = (headRow, list) => (json
     ? JSON.stringify({ headers: headRow, rows: list })
     : [headRow, ...list].filter(Boolean).map((row) => row.join('\t')).join('\n'));
-  const first = start < rows.length ? rows[start] : null;
+  const first = rows[0] || null;
   const reserved = first ? [first.map((cell) => (cell ? '…' : ''))] : [];
   const minimal = encode(headers ? headers.map((cell) => (cell ? '…' : '')) : null, reserved).length;
   if (minimal > budget) return { tooWide: true, budget, minLength: minimal, total: rows.length };
   const head = headers ? fitCells(headers, (shown) => encode(shown, reserved).length <= budget) : null;
   let clipped = head !== headers;
   const picked = [];
-  let end = start;
+  let end = 0;
   while (end < rows.length && picked.length < limit) {
     const whole = rows[end];
     if (encode(head, [...picked, whole]).length <= budget) {
@@ -175,15 +167,13 @@ export function sliceTable(table, { cursor = '', maxRows, maxLength = 8000, form
     end += 1;
     break;
   }
-  const truncated = end < rows.length;
   return {
     content: encode(head, picked),
-    offset: start,
+    offset: 0,
     count: picked.length,
     total: rows.length,
     clipped,
-    truncated,
-    cursor: truncated ? `${end}.${digest}` : '',
+    truncated: end < rows.length,
   };
 }
 

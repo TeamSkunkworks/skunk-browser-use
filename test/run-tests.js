@@ -19,7 +19,7 @@ import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gi
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
 import { maskSensitiveText, sensitiveFieldFlags, sensitiveValueFlags, getSnapshotScript, composePageText, formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
 import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capText, capTextOnce, capTextWithin, textHelpersSource } from '../extension/agent/page-tools.js';
-import { buildExtractTableScript } from '../extension/agent/cdp-controller.js';
+import { buildExtractTableScript, formatExtractedTable } from '../extension/agent/cdp-controller.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
 import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from '../extension/agent/agent-loop.js';
 import { getPageFingerprintScript, pageChangeKey, controlKey, hashText } from '../extension/agent/page-fingerprint.js';
@@ -4225,27 +4225,14 @@ async function testPageReading() {
   assert.strictEqual(firstTsv.count, 2);
   assert.strictEqual(firstTsv.total, 6);
   assert.strictEqual(firstTsv.truncated, true);
-  assert.ok(firstTsv.cursor, 'a partial table carries a continuation cursor');
-  const secondJson = sliceTable(pageTable, { cursor: firstTsv.cursor, maxRows: 2, format: 'json' });
-  assert.deepStrictEqual(JSON.parse(secondJson.content), { headers: ['name', 'value'], rows: [['r2', 'value 2'], ['r3', 'value 3']] });
-  const lastPage = sliceTable(pageTable, { cursor: secondJson.cursor, maxRows: 10, format: 'tsv' });
-  assert.strictEqual(lastPage.truncated, false);
-  assert.ok(!lastPage.cursor, 'the last table page has no continuation cursor');
-  assert.ok(lastPage.content.endsWith('r5\tvalue 5'));
-  assert.strictEqual(sliceTable(pageTable, { cursor: 'nope' }).invalid, true);
-  assert.strictEqual(sliceTable({ headers: ['name', 'value'], rows: [['x', 'y']] }, { cursor: firstTsv.cursor }).stale, true, 'a changed table invalidates the cursor');
-
+  assert.strictEqual(firstTsv.offset, 0);
   const wide = { headers: ['n', 'text'], rows: Array.from({ length: 40 }, (_, i) => [String(i), 'x'.repeat(300)]) };
-  let wideCursor = '';
-  const seenRows = [];
-  for (let page = 0; page < 40; page += 1) {
-    const part = sliceTable(wide, { cursor: wideCursor, maxLength: 1000, format: 'json' });
-    assert.ok(part.content.length <= 1000, 'every table page stays within the read budget');
-    seenRows.push(...JSON.parse(part.content).rows.map((row) => row[0]));
-    if (!part.truncated) break;
-    wideCursor = part.cursor;
-  }
-  assert.deepStrictEqual(seenRows, Array.from({ length: 40 }, (_, i) => String(i)), 'cursor paging yields every row once, in order');
+  const widePage = sliceTable(wide, { maxLength: 1000, format: 'json' });
+  assert.ok(widePage.content.length <= 1000, 'a table page stays within the read budget');
+  assert.strictEqual(widePage.truncated, true);
+  assert.ok(JSON.parse(widePage.content).rows.length >= 1);
+  assert.strictEqual(formatExtractedTable({ ok: true, source: 'page', paging: { total: 2, digest: '00000000' }, table: pageTable }, { cursor: 'nope' }).reason, 'invalid_cursor');
+  assert.match(formatExtractedTable({ ok: true, source: 'page', paging: { total: 2, digest: '00000000' }, table: pageTable }, { cursor: '1.11111111' }).detail, /^stale:/);
   const hugeCell = sliceTable({ headers: ['a'], rows: [['z'.repeat(20000)]] }, { maxLength: 500, format: 'json' });
   assert.ok(hugeCell.content.length <= 500, 'a single oversized cell is clipped to the read budget');
   assert.strictEqual(hugeCell.clipped, true);
@@ -4421,6 +4408,118 @@ async function testPageReading() {
   assert.strictEqual(clippedExtract.table.rows[0][0], '가가가가가', 'a page script clips a cell before returning it');
   assert.ok(!clippedExtract.table.coverage);
 
+  const glyphTable = {
+    tagName: 'TABLE',
+    getAttribute: () => null,
+    parentElement: tableBody,
+    rows: [tableRow([tableCell('\uE000이름', 'TH')]), tableRow([tableCell('값\uE001')])],
+  };
+  assert.deepStrictEqual(extractBuilt(glyphTable).table, { headers: ['이름'], rows: [['값']] }, 'table cells drop private-use glyphs');
+
+  const headerOnly = {
+    tagName: 'TABLE',
+    getAttribute: () => null,
+    parentElement: tableBody,
+    rows: [tableRow([tableCell('only', 'TH')])],
+  };
+  assert.deepStrictEqual(extractBuilt(headerOnly).table, { headers: ['only'], rows: [] });
+  const thOnly = {
+    tagName: 'TABLE',
+    getAttribute: () => null,
+    parentElement: tableBody,
+    rows: [
+      tableRow([tableCell('a', 'TH')]),
+      tableRow([tableCell('b', 'TH')]),
+      tableRow([tableCell('c', 'TH')]),
+    ],
+  };
+  assert.deepStrictEqual(extractBuilt(thOnly).table, {
+    headers: ['a'],
+    rows: [['b'], ['c']],
+  }, 'a table of only header cells keeps the first row as the header');
+
+  let renderedReads = 0;
+  const countedCell = (text, tag = 'TD') => ({
+    tagName: tag,
+    textContent: text,
+    colSpan: 1,
+    getAttribute: () => null,
+    get innerText() {
+      renderedReads += 1;
+      return text;
+    },
+  });
+  const countedRows = [tableRow([countedCell('H', 'TH')])];
+  for (let i = 0; i < 5; i += 1) countedRows.push(tableRow([countedCell(String(i))]));
+  const countedTable = { tagName: 'TABLE', getAttribute: () => null, parentElement: tableBody, rows: countedRows };
+  renderedReads = 0;
+  const countedFirst = extractBuilt(countedTable, { start: 0, maxRows: 1, maxLength: 20000 });
+  assert.deepStrictEqual(countedFirst.table.rows, [['0']]);
+  assert.strictEqual(renderedReads, 2, 'only the header and the returned row read innerText');
+  renderedReads = 0;
+  const countedNext = extractBuilt(countedTable, { start: 1, maxRows: 1, maxLength: 20000 });
+  assert.deepStrictEqual(countedNext.table.rows, [['1']]);
+  assert.strictEqual(countedNext.paging.digest, countedFirst.paging.digest);
+  assert.strictEqual(renderedReads, 2, 'a later page does not read innerText for rows outside the window');
+
+  const farCell = (text, tag, index) => ({
+    tagName: tag,
+    innerText: text,
+    textContent: text,
+    colSpan: 1,
+    getAttribute: (attr) => (attr === 'aria-colindex' ? String(index) : null),
+  });
+  const farTable = {
+    tagName: 'TABLE',
+    getAttribute: () => null,
+    parentElement: tableBody,
+    rows: [
+      tableRow([tableCell('항목', 'TH'), farCell('누출', 'TH', 1001)]),
+      tableRow([tableCell('사과'), farCell('누출값', 'TD', 1001)]),
+    ],
+  };
+  const farExtract = extractBuilt(farTable);
+  assert.strictEqual(farExtract.table.columnsBounded, true);
+  assert.ok(!JSON.stringify(farExtract.table).includes('누출'));
+  const farDetail = formatExtractedTable(farExtract, { format: 'tsv' });
+  assert.match(farDetail.detail, /clipped=columns/);
+  assert.doesNotMatch(farDetail.detail, /clipped=cells/);
+
+  const budgetRows = [tableRow([tableCell('n', 'TH'), tableCell('text', 'TH')])];
+  for (let i = 0; i < 40; i += 1) budgetRows.push(tableRow([tableCell(String(i)), tableCell('x'.repeat(300))]));
+  const budgetTable = { tagName: 'TABLE', getAttribute: () => null, parentElement: tableBody, rows: budgetRows };
+  let budgetStart = 0;
+  let budgetDigest = '';
+  let budgetTotal = 0;
+  const budgetSeen = [];
+  for (let page = 0; page < 40; page += 1) {
+    const raw = extractBuilt(budgetTable, { start: budgetStart, maxLength: 1000, maxRows: 1000 });
+    const formatted = formatExtractedTable(raw, {
+      format: 'json',
+      maxLength: 1000,
+      maxRows: 1000,
+      cursor: budgetStart ? `${budgetStart}.${budgetDigest}` : '',
+    });
+    assert.strictEqual(formatted.ok, true, formatted.detail || formatted.reason);
+    assert.doesNotMatch(formatted.detail, /^stale:/);
+    const [header, ...body] = formatted.detail.split('\n');
+    assert.ok(body.join('\n').length <= 1000, 'every real table page stays within the read budget');
+    if (!budgetDigest) budgetDigest = raw.paging.digest;
+    assert.strictEqual(raw.paging.digest, budgetDigest, 'a later window keeps the same table digest');
+    budgetTotal = raw.paging.total;
+    budgetSeen.push(...JSON.parse(body.join('\n')).rows.map((row) => row[0]));
+    const cursor = /cursor=(\d+)\./.exec(header);
+    if (!cursor) break;
+    const nextStart = Number(cursor[1]);
+    assert.ok(nextStart > budgetStart, 'budget paging makes progress');
+    budgetStart = nextStart;
+  }
+  assert.strictEqual(budgetTotal, 40);
+  assert.deepStrictEqual(budgetSeen, Array.from({ length: 40 }, (_, i) => String(i)), 'the real cursor yields every row once, in order');
+  const mutatedRows = budgetRows.slice();
+  mutatedRows[2] = tableRow([tableCell('changed'), tableCell('y')]);
+  const mutated = extractBuilt({ ...budgetTable, rows: mutatedRows }, { start: 1, maxLength: 1000, maxRows: 1 });
+  assert.match(formatExtractedTable(mutated, { cursor: `1.${budgetDigest}`, maxLength: 1000, maxRows: 1 }).detail, /^stale:/, 'a changed cell invalidates the real cursor');
 
   for (const scope of ['browser', 'local-read', 'full']) {
     const schema = actionSchemaFor(scope);
