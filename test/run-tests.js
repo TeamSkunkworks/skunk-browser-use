@@ -4520,6 +4520,85 @@ async function testPageReading() {
   mutatedRows[2] = tableRow([tableCell('changed'), tableCell('y')]);
   const mutated = extractBuilt({ ...budgetTable, rows: mutatedRows }, { start: 1, maxLength: 1000, maxRows: 1 });
   assert.match(formatExtractedTable(mutated, { cursor: `1.${budgetDigest}`, maxLength: 1000, maxRows: 1 }).detail, /^stale:/, 'a changed cell invalidates the real cursor');
+ 
+  const indexedCell = (text, tag = 'TD') => ({ tagName: tag, innerText: text, textContent: text, colSpan: 1, getAttribute: () => null });
+  const indexedRow = (text, tag, index, extra = {}) => {
+    const cell = indexedCell(text, tag);
+    return {
+      tagName: 'TR',
+      cells: [cell],
+      children: [cell],
+      hiddenRow: Boolean(extra.hidden),
+      getAttribute: (attr) => {
+        if (attr === 'aria-rowindex' && index != null) return String(index);
+        if (attr === 'role' && extra.presentational) return 'presentation';
+        return null;
+      },
+    };
+  };
+  const indexedTable = (rows, rowcount) => ({
+    tagName: 'TABLE',
+    parentElement: tableBody,
+    rows,
+    getAttribute: (attr) => (attr === 'aria-rowcount' && rowcount != null ? String(rowcount) : null),
+  });
+  const extractIndexed = (rows, rowcount) => new Function('document', 'window', 'getComputedStyle', `return ${buildExtractTableScript()}`)(
+    {
+      body: tableBody,
+      documentElement: tableBody,
+      defaultView: {
+        getComputedStyle: (node) => ({ display: node?.hiddenRow ? 'none' : 'table-row', visibility: 'visible' }),
+      },
+      querySelectorAll: (selector) => (selector.includes('dialog') ? [] : [indexedTable(rows, rowcount)]),
+    },
+    {},
+    () => ({ display: 'table-row' }),
+  );
+  const excludedHidden = extractIndexed([
+    indexedRow('숨김', 'TD', null, { hidden: true }),
+    indexedRow('이름', 'TH', 1),
+    indexedRow('사과', 'TD', 2),
+    indexedRow('배', 'TD', 3),
+  ], 4);
+  assert.strictEqual(excludedHidden.table.coverage.renderedOnly, false, 'a hidden row excluded from aria-rowindex is not a virtual window');
+  assert.doesNotMatch(formatExtractedTable(excludedHidden).detail, /rendered_only/);
+  assert.match(formatExtractedTable(excludedHidden).detail, / end\n/);
+  const countedHidden = extractIndexed([
+    indexedRow('숨김', 'TD', 1, { hidden: true }),
+    indexedRow('이름', 'TH', 2),
+    indexedRow('사과', 'TD', 3),
+    indexedRow('배', 'TD', 4),
+  ], 4);
+  assert.strictEqual(countedHidden.table.coverage.renderedOnly, false, 'a hidden row counted in aria-rowindex is not a virtual window');
+  const presentationShift = extractIndexed([
+    indexedRow('레이아웃', 'TD', null, { presentational: true }),
+    indexedRow('이름', 'TH', 1),
+    indexedRow('사과', 'TD', 2),
+  ], 3);
+  assert.strictEqual(presentationShift.table.coverage.renderedOnly, false, 'a presentation row does not shift the visible row index');
+  const indexedGap = extractIndexed([
+    indexedRow('숨김', 'TD', null, { hidden: true }),
+    indexedRow('이름', 'TH', 1),
+    indexedRow('창', 'TD', 50),
+  ], 3);
+  assert.strictEqual(indexedGap.table.coverage.renderedOnly, true, 'an aria-rowindex gap is still partial rendering');
+  const virtualWindow = extractIndexed([
+    indexedRow('이름', 'TH', 1),
+    indexedRow('101', 'TD', 101),
+    indexedRow('102', 'TD', 102),
+  ], 3);
+  assert.strictEqual(virtualWindow.table.coverage.renderedOnly, true, 'a row window is partial rendering even when aria-rowcount matches the DOM');
+  const trailingSpan = extractBuilt({
+    tagName: 'TABLE',
+    getAttribute: () => null,
+    parentElement: tableBody,
+    rows: [
+      tableRow([spanCell('이름', 'TH'), spanCell('값', 'TH')]),
+      tableRow([spanCell('끝', 'TD', { rowSpan: 5 }), spanCell('1')]),
+    ],
+  });
+  assert.ok(!trailingSpan.table.columnsBounded, 'a rowspan past the last row is not a dropped column');
+  assert.deepStrictEqual(trailingSpan.table.rows, [['끝', '1']]);
 
   for (const scope of ['browser', 'local-read', 'full']) {
     const schema = actionSchemaFor(scope);

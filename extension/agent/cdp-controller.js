@@ -797,9 +797,11 @@ export function buildExtractTableScript(ref, options = {}) {
     const declared = Number(el.getAttribute('aria-rowcount'));
     const declaredRows = Number.isInteger(declared) && declared >= 1 ? declared : null;
     const indices = visible.map(rowIndexOf);
-    let renderedOnly = declaredRows != null && declaredRows > visible.length;
+    let renderedOnly = declaredRows != null && declaredRows > rowNodes.length;
     visible.forEach((row, r) => {
-      if (indices[r] != null && indices[r] !== domPosition.get(row)) renderedOnly = true;
+      const index = indices[r];
+      if (index == null) return;
+      if (index !== r + 1 && index !== domPosition.get(row)) renderedOnly = true;
     });
     const cover = [];
     let width = 0;
@@ -851,7 +853,7 @@ export function buildExtractTableScript(ref, options = {}) {
         }
         const colSpan = Math.min(rawColSpan, MAX_COLUMNS - col);
         const rowSpan = Math.min(rawRowSpan, visible.length - r);
-        if (colSpan < rawColSpan || rowSpan < rawRowSpan || colSpan < 1 || rowSpan < 1) columnsBounded = true;
+        if (colSpan < rawColSpan) columnsBounded = true;
         if (colSpan < 1 || rowSpan < 1) continue;
         const keyed = cellText(cell, false);
         const shown = showSpan(rawRowSpan) ? cellText(cell, true) : null;

@@ -3338,6 +3338,55 @@ try {
       assert.match((await ctl.extractTable(TAB_ID, { cursor: '5.00000000' })).detail, /^stale:/);
     }));
 
+  await run('표 추출: 숨김·presentation 행은 DOM 순서를 밀어도 부분 렌더링이 아니다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`<div role="grid" aria-rowcount="4">
+<div role="row" style="display:none"><div role="gridcell">숨김</div></div>
+<div role="row" aria-rowindex="1"><div role="columnheader">이름</div></div>
+<div role="row" aria-rowindex="2"><div role="gridcell">사과</div></div>
+<div role="row" aria-rowindex="3"><div role="gridcell">배</div></div>
+</div>`);
+      const excluded = await ctl.extractTable(TAB_ID, {});
+      assert.equal(excluded.ok, true, JSON.stringify(excluded));
+      assert.deepStrictEqual(tableRows(excluded.detail), [['이름'], ['사과'], ['배']]);
+      assert.ok(endsTable(excluded.detail), excluded.detail);
+      assert.doesNotMatch(excluded.detail, /rendered_only/);
+
+      await page.setContent(`<div role="grid" aria-rowcount="4">
+<div role="row" style="display:none" aria-rowindex="1"><div role="gridcell">숨김</div></div>
+<div role="row" aria-rowindex="2"><div role="columnheader">이름</div></div>
+<div role="row" aria-rowindex="3"><div role="gridcell">사과</div></div>
+<div role="row" aria-rowindex="4"><div role="gridcell">배</div></div>
+</div>`);
+      const counted = await ctl.extractTable(TAB_ID, {});
+      assert.equal(counted.ok, true, JSON.stringify(counted));
+      assert.deepStrictEqual(tableRows(counted.detail), [['이름'], ['사과'], ['배']]);
+      assert.ok(endsTable(counted.detail), counted.detail);
+      assert.doesNotMatch(counted.detail, /rendered_only/);
+
+      await page.setContent(`<table aria-rowcount="4">
+<tr role="presentation"><td>레이아웃</td></tr>
+<tr aria-rowindex="1"><th>이름</th></tr>
+<tr aria-rowindex="2"><td>사과</td></tr>
+<tr aria-rowindex="3"><td>배</td></tr>
+</table>`);
+      const presentation = await ctl.extractTable(TAB_ID, {});
+      assert.equal(presentation.ok, true, JSON.stringify(presentation));
+      assert.deepStrictEqual(tableRows(presentation.detail), [['이름'], ['사과'], ['배']]);
+      assert.ok(endsTable(presentation.detail), presentation.detail);
+      assert.doesNotMatch(presentation.detail, /rendered_only/);
+
+      await page.setContent(`<div role="grid" aria-rowcount="3">
+<div role="row" style="display:none"><div role="gridcell">숨김</div></div>
+<div role="row" aria-rowindex="1"><div role="columnheader">이름</div></div>
+<div role="row" aria-rowindex="50"><div role="gridcell">창</div></div>
+</div>`);
+      const gap = await ctl.extractTable(TAB_ID, {});
+      assert.equal(gap.ok, true, JSON.stringify(gap));
+      assert.match(gap.detail, /coverage=rendered_only/);
+      assert.doesNotMatch(gap.detail.split('\n')[0], / end$/);
+    }));
+
   await run('표 추출: 머리글의 아이콘 글리프는 제거하고 머리글만 있는 표는 첫 행 이후를 데이터로 읽는다', () =>
     withController('/quiet', async ({ page, ctl }) => {
       await page.setContent('<table><tr><th>\uE000이름</th></tr><tr><th>둘</th></tr><tr><th>셋</th></tr></table>');
