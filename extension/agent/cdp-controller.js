@@ -729,35 +729,52 @@ export function buildExtractTableScript(ref) {
     const isCell = (node) => node.tagName === 'TD' || node.tagName === 'TH' || /^(columnheader|rowheader|gridcell|cell)$/.test(node.getAttribute('role') || '');
     const isHeaderCell = (node) => node.tagName === 'TH' || node.getAttribute('role') === 'columnheader';
     const cellsOf = (row) => (row.tagName === 'TR' ? Array.from(row.cells) : Array.from(row.children).filter(isCell));
+    const spanOf = (cell, prop, attr) => Math.min(1000, Math.max(1, Number(cell[prop]) || Number(cell.getAttribute(attr)) || 1));
     const rowNodes = el.tagName === 'TABLE'
       ? Array.from(el.rows)
       : Array.from(el.querySelectorAll('[role=row]')).filter((row) => row.parentElement && row.parentElement.closest(TABLE_SELECTOR) === el);
-    const rows = rowNodes
-      .filter((row) => getComputedStyle(row).display !== 'none')
-      .map((row) => {
-        const cells = cellsOf(row);
-        return { cells, header: cells.length > 0 && cells.every(isHeaderCell) };
-      })
-      .filter((row) => row.cells.length > 0);
-    const expand = (cells) => {
-      const out = [];
+    const visible = rowNodes.filter((row) => getComputedStyle(row).display !== 'none');
+    const grid = [];
+    const header = [];
+    visible.forEach((row, r) => {
+      const cells = cellsOf(row);
+      header[r] = cells.length > 0 && cells.every(isHeaderCell);
+      grid[r] = grid[r] || [];
       let col = 0;
       for (const cell of cells) {
         const colIndex = Number(cell.getAttribute('aria-colindex'));
         if (Number.isInteger(colIndex) && colIndex > 0) col = colIndex - 1;
-        const span = Math.max(1, Number(cell.colSpan) || Number(cell.getAttribute('aria-colspan')) || 1);
-        const text = clean(cell);
-        for (let k = 0; k < span; k += 1) out[col + k] = text;
-        col += span;
+        while (grid[r][col]) col += 1;
+        const colSpan = spanOf(cell, 'colSpan', 'aria-colspan');
+        const rowSpan = spanOf(cell, 'rowSpan', 'aria-rowspan');
+        const entry = { id: r + ':' + col, text: clean(cell) };
+        for (let dr = 0; dr < rowSpan; dr += 1) {
+          grid[r + dr] = grid[r + dr] || [];
+          for (let dc = 0; dc < colSpan; dc += 1) grid[r + dr][col + dc] = entry;
+        }
+        col += colSpan;
       }
-      return Array.from({ length: out.length }, (_, i) => out[i] ?? '');
-    };
-    const first = rows[0];
-    const headers = first && first.header ? expand(first.cells) : null;
-    const body = (headers ? rows.slice(1) : rows).map((row) => expand(row.cells));
-    const width = body.reduce((max, row) => Math.max(max, row.length), headers ? headers.length : 0);
-    const pad = (row) => Array.from({ length: width }, (_, i) => row[i] ?? '');
-    return { ok: true, source, table: { headers: headers ? pad(headers) : null, rows: body.map(pad) } };
+    });
+    const kept = visible.map((_, r) => r).filter((r) => (grid[r] || []).some(Boolean));
+    let split = 0;
+    while (split < kept.length && header[kept[split]]) split += 1;
+    const width = kept.reduce((max, r) => Math.max(max, grid[r].length), 0);
+    const valueAt = (r, c) => (grid[r][c] ? grid[r][c].text : '');
+    const headers = split > 0
+      ? Array.from({ length: width }, (_, c) => {
+        const seen = new Set();
+        const parts = [];
+        for (const r of kept.slice(0, split)) {
+          const entry = grid[r][c];
+          if (!entry || seen.has(entry.id)) continue;
+          seen.add(entry.id);
+          if (entry.text) parts.push(entry.text);
+        }
+        return parts.join(' / ');
+      })
+      : null;
+    const body = kept.slice(split).map((r) => Array.from({ length: width }, (_, c) => valueAt(r, c)));
+    return { ok: true, source, table: { headers, rows: body } };
   })()`;
 }
 
@@ -2678,6 +2695,10 @@ export class CdpController {
       if (!raw?.ok) return { ok: false, reason: raw?.reason || 'not_found' };
       const sliced = sliceTable(raw.table, { cursor, maxRows, maxLength, format: kind });
       if (sliced.invalid) return { ok: false, reason: 'invalid_cursor' };
+      if (sliced.tooWide) {
+        const hint = sliced.minLength <= 20000 ? `Call extract_table again with maxLength ${sliced.minLength} or more.` : 'The headers and first row exceed the 20000-character page limit, so this table cannot be paged.';
+        return { ok: true, detail: `too_wide: the headers and first row need at least ${sliced.minLength} characters but maxLength is ${sliced.budget}. ${hint}` };
+      }
       if (sliced.stale) {
         return { ok: true, detail: 'stale: the table changed since the previous page. Call extract_table again with no cursor.' };
       }

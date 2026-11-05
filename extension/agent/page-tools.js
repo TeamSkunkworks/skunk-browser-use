@@ -123,21 +123,18 @@ export function sliceRead(text, { cursor = '', maxLength = 8000 } = {}) {
   };
 }
 
-function rowCost(value, json) {
-  return (json ? JSON.stringify(value).length : value.join('\t').length) + 1;
-}
-
-function fitRow(row, room, json) {
-  if (rowCost(row, json) <= room) return row;
-  let perCell = Math.max(1, Math.floor(room / Math.max(1, row.length)) - 8);
-  for (;;) {
-    const shown = row.map((cell) => {
-      const short = clipText(cell, perCell);
-      return short.length < cell.length ? `${short}…` : cell;
-    });
-    if (rowCost(shown, json) <= room || perCell === 1) return shown;
-    perCell = Math.max(1, Math.floor(perCell / 2));
+function fitCells(row, fits) {
+  if (fits(row)) return row;
+  const shownAt = (cap) => row.map((cell) => (cell.length <= cap ? cell : `${clipText(cell, cap)}…`));
+  if (!fits(shownAt(0))) return null;
+  let lo = 0;
+  let hi = Math.max(...row.map((cell) => cell.length));
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (fits(shownAt(mid))) lo = mid;
+    else hi = mid;
   }
+  return shownAt(lo);
 }
 
 export function sliceTable(table, { cursor = '', maxRows, maxLength = 8000, format = 'tsv' } = {}) {
@@ -154,22 +151,29 @@ export function sliceTable(table, { cursor = '', maxRows, maxLength = 8000, form
     start = Number(parsed[1]);
     if (start < 0 || start > rows.length || parsed[2] !== digest) return { stale: true, total: rows.length };
   }
-  const head = headers ? fitRow(headers, Math.floor(budget / 2), json) : null;
   const encode = (headRow, list) => (json
     ? JSON.stringify({ headers: headRow, rows: list })
     : [headRow, ...list].filter(Boolean).map((row) => row.join('\t')).join('\n'));
-  let used = encode(head, []).length;
+  const first = start < rows.length ? rows[start] : null;
+  const reserved = first ? [first.map((cell) => (cell ? '…' : ''))] : [];
+  const minimal = encode(headers ? headers.map((cell) => (cell ? '…' : '')) : null, reserved).length;
+  if (minimal > budget) return { tooWide: true, budget, minLength: minimal, total: rows.length };
+  const head = headers ? fitCells(headers, (shown) => encode(shown, reserved).length <= budget) : null;
   let clipped = head !== headers;
   const picked = [];
   let end = start;
   while (end < rows.length && picked.length < limit) {
     const whole = rows[end];
-    if (picked.length && rowCost(whole, json) > budget - used) break;
-    const fitted = fitRow(whole, budget - used, json);
-    if (fitted !== rows[end]) clipped = true;
-    picked.push(fitted);
-    used += rowCost(fitted, json);
+    if (encode(head, [...picked, whole]).length <= budget) {
+      picked.push(whole);
+      end += 1;
+      continue;
+    }
+    if (picked.length) break;
+    picked.push(fitCells(whole, (shown) => encode(head, [shown]).length <= budget));
+    clipped = true;
     end += 1;
+    break;
   }
   const truncated = end < rows.length;
   return {

@@ -10,7 +10,7 @@ import WebSocket from 'ws';
 
 import http from 'http';
 import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, armIdleClose, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession, armStandbySession, closeStandbySession, standbySessions, STANDBY_IDLE_LIMIT_MS } from '../bridge/server.js';
-import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, cachedAvailableModels, extractAndValidateAction, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree } from '../bridge/agy-client.js';
+import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree } from '../bridge/agy-client.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
 import { buildFocusAndSelectScript, buildSettleScript, buildSettleWatchScript, buildSettleReadScript, buildSettleStopScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
@@ -4282,6 +4282,60 @@ async function testPageReading() {
 
   const tableDetail = JSON.stringify({ headers: ['a'], rows: [['x'.repeat(9000)]] });
   assert.strictEqual(formatLastActionResult([{ action: 'extract_table', detail: tableDetail }]), tableDetail, 'an extract_table page reaches the observation intact');
+
+  const wideHeaders = Array.from({ length: 100 }, (_, i) => `h${i}`);
+  const wideRow = Array.from({ length: 100 }, (_, i) => `v${i}`);
+  for (const format of ['json', 'tsv']) {
+    const tooWide = sliceTable({ headers: wideHeaders, rows: [wideRow] }, { maxLength: 200, format });
+    assert.strictEqual(tooWide.tooWide, true, `${format}: headers and first row above maxLength is reported`);
+    assert.strictEqual(tooWide.content, undefined, `${format}: a too-wide table returns no partial content`);
+    const advised = sliceTable({ headers: wideHeaders, rows: [wideRow] }, { maxLength: tooWide.minLength, format });
+    assert.strictEqual(advised.tooWide, undefined, `${format}: the advised maxLength yields a page`);
+    assert.ok(advised.content.length <= tooWide.minLength, `${format}: the page stays within the advised maxLength`);
+    assert.strictEqual(advised.count, 1);
+  }
+  const longCells = Array.from({ length: 12 }, () => 'x'.repeat(300));
+  const wideClipped = sliceTable({ headers: Array.from({ length: 12 }, (_, i) => `col${i}`), rows: [longCells, longCells] }, { maxLength: 2000, format: 'json' });
+  assert.ok(wideClipped.content.length <= 2000, 'a wide page stays within maxLength');
+  assert.strictEqual(wideClipped.clipped, true);
+  assert.strictEqual(wideClipped.truncated, true);
+  const wideRows = JSON.parse(wideClipped.content).rows;
+  assert.strictEqual(wideRows.length, 1, 'rows are not split across pages');
+  assert.ok(wideRows[0].every((cell) => cell.endsWith('…')), 'each oversized cell is marked as clipped');
+
+  const spanCell = (text, tag = 'TD', span = {}) => ({ tagName: tag, innerText: text, colSpan: span.colSpan || 1, rowSpan: span.rowSpan || 1, getAttribute: () => null });
+  const spanTable = {
+    tagName: 'TABLE',
+    rows: [
+      tableRow([spanCell('Name', 'TH', { rowSpan: 2 }), spanCell('Sales', 'TH', { colSpan: 2 })]),
+      tableRow([spanCell('Q1', 'TH'), spanCell('Q2', 'TH')]),
+      tableRow([spanCell('Ann'), spanCell('10'), spanCell('11')]),
+      tableRow([spanCell('Bo', 'TD', { rowSpan: 2 }), spanCell('7'), spanCell('8')]),
+      tableRow([spanCell('9'), spanCell('6')]),
+    ],
+  };
+  const spanExtract = new Function('document', 'window', 'getComputedStyle', `return ${buildExtractTableScript()}`)(
+    { querySelector: () => spanTable }, {}, () => ({ display: 'table-row' }),
+  );
+  assert.deepStrictEqual(spanExtract.table, {
+    headers: ['Name', 'Sales / Q1', 'Sales / Q2'],
+    rows: [['Ann', '10', '11'], ['Bo', '7', '8'], ['Bo', '9', '6']],
+  }, 'rowspan and colspan cells align with their headers');
+
+  for (const scope of ['browser', 'local-read', 'full']) {
+    const schema = actionSchemaFor(scope);
+    assert.ok(schema.properties.action.enum.includes('extract_table'), `${scope}: extract_table is a top-level action`);
+    assert.ok(!schema.properties.actions.items.properties.action.enum.includes('extract_table'), `${scope}: extract_table is not a batch item`);
+    const single = extractAndValidateAction({ action: 'extract_table', format: 'json', maxRows: 5, reason: 'read the table' }, scope);
+    assert.strictEqual(single.action, 'extract_table');
+    assert.strictEqual(single.format, 'json');
+    assert.strictEqual(single.maxRows, 5);
+    assert.throws(
+      () => extractAndValidateAction({ action: 'batch', reason: 'two tables', actions: [{ action: 'extract_table' }, { action: 'extract_table' }] }, scope),
+      /not allowed inside batch/,
+      `${scope}: a batch containing extract_table is rejected`,
+    );
+  }
 
   const line = formatObservationLine({ ref: 4, role: 'button', text: 'Delete', region: 'navigation "Primary"' });
   assert.ok(line.includes('region=navigation "Primary"'));
