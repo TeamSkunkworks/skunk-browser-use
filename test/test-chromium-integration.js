@@ -3158,6 +3158,80 @@ try {
       for (const row of rows) assert.ok(row.length <= 1000, `한 행은 1000열을 넘지 않아야 한다: ${row.length}`);
     }));
 
+  await run('표 추출: 출력 셀 상한 뒤의 행도 커서로 이어 읽고 rendered_only로 부르지 않는다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      ctl.commandTimeoutMs = 20000;
+      await page.evaluate(() => {
+        const table = document.createElement('table');
+        const head = document.createElement('tr');
+        for (let c = 0; c < 1000; c += 1) {
+          const th = document.createElement('th');
+          th.textContent = 'h';
+          head.appendChild(th);
+        }
+        table.appendChild(head);
+        for (let r = 0; r < 201; r += 1) {
+          const tr = document.createElement('tr');
+          for (let c = 0; c < 1000; c += 1) {
+            const td = document.createElement('td');
+            td.textContent = c === 0 ? String(r) : 'x';
+            tr.appendChild(td);
+          }
+          table.appendChild(tr);
+        }
+        document.body.replaceChildren(table);
+      });
+      const first = await ctl.extractTable(TAB_ID, { maxRows: 1, maxLength: 20000 });
+      assert.equal(first.ok, true, JSON.stringify(first));
+      const header = first.detail.split('\n')[0];
+      assert.match(header, /rows=1-1 of 201/);
+      assert.doesNotMatch(header, /rendered_only/);
+      assert.doesNotMatch(header, /clipped=cells/);
+      const cursor = /cursor=(\d+)\.([0-9a-f]{8})/.exec(header);
+      assert.ok(cursor, first.detail);
+      const second = await ctl.extractTable(TAB_ID, { cursor: `${cursor[1]}.${cursor[2]}`, maxRows: 1, maxLength: 20000 });
+      assert.equal(second.ok, true, JSON.stringify(second));
+      assert.match(second.detail, /rows=2-2 of 201/);
+      assert.doesNotMatch(second.detail, /^stale:/);
+      const later = await ctl.extractTable(TAB_ID, { cursor: `200.${cursor[2]}`, maxRows: 1, maxLength: 20000 });
+      assert.equal(later.ok, true, JSON.stringify(later));
+      assert.match(later.detail, /rows=201-201 of 201/);
+      assert.doesNotMatch(later.detail, /rendered_only/);
+      assert.ok(later.detail.includes('\n200\t'), later.detail.split('\n')[1]);
+      assert.ok(endsTable(later.detail), later.detail);
+      assert.match((await ctl.extractTable(TAB_ID, { cursor: `999.${cursor[2]}` })).detail, /^stale:/);
+    }));
+
+  await run('표 추출: 머리글이 없는 바깥 표는 건너뛰고 안쪽 표를 고른다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent('<table><tr><td><table><tr><th>안쪽</th></tr><tr><td>안쪽값</td></tr></table></td></tr></table>');
+      const result = await ctl.extractTable(TAB_ID, {});
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.deepStrictEqual(tableRows(result.detail), [['안쪽'], ['안쪽값']]);
+    }));
+
+  await run('표 추출: 머리글이 있는 바깥 표는 중첩 표가 있어도 먼저 고른다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent('<table><tr><th>바깥</th></tr><tr><td><table><tr><th>안쪽</th></tr><tr><td>안쪽값</td></tr></table></td></tr></table>');
+      const result = await ctl.extractTable(TAB_ID, {});
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.equal(tableRows(result.detail)[0][0], '바깥');
+      assert.match(result.detail, /안쪽값/);
+    }));
+
+  await run('표 추출: rowspan=0은 같은 행 그룹의 남은 행까지 확장하고 다음 그룹은 밀지 않는다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`<table>
+        <thead><tr><th>이름</th><th>값</th></tr></thead>
+        <tbody><tr><td rowspan="0">묶음</td><td>1</td></tr><tr><td>2</td></tr></tbody>
+        <tbody><tr><td>다른</td><td>3</td></tr></tbody>
+      </table>`);
+      const result = await ctl.extractTable(TAB_ID, {});
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.deepStrictEqual(tableRows(result.detail), [['이름', '값'], ['묶음', '1'], ['묶음', '2'], ['다른', '3']]);
+    }));
+
+
   await run('표 추출: aria-rowcount 가상 그리드는 렌더된 행만 가져왔다고 알리고 끝을 주장하지 않는다', () =>
     withController('/quiet', async ({ page, ctl }) => {
       await page.setContent(`<div role="grid" aria-label="주문" aria-rowcount="250">
@@ -3172,6 +3246,8 @@ try {
       assert.ok(/ rendered_only(\s|$)/.test(header), '렌더된 행만 있으면 표 끝이라고 표시하지 않는다');
       assert.match(header, /coverage=rendered_only/);
       assert.match(header, /warning=rendered_rows_only/);
+      assert.match(header, /declared_rows=250/);
+      assert.match(header, /rowindex=101-102/);
     }));
 
   await run('표 추출 JSON: 렌더된 행만 있는 가상 그리드도 둘째 줄부터 유효한 JSON 본문을 준다', () =>
@@ -3258,6 +3334,7 @@ try {
       await page.setContent('<main><table><tr><th>머리</th></tr><tr><td>값</td></tr></table></main>');
       assert.deepStrictEqual(await ctl.extractTable(TAB_ID, { ref: 999999 }), { ok: false, reason: 'not_found' });
       assert.deepStrictEqual(await ctl.extractTable(TAB_ID, { cursor: 'bogus' }), { ok: false, reason: 'invalid_cursor' });
+      assert.match((await ctl.extractTable(TAB_ID, { cursor: '5.00000000' })).detail, /^stale:/);
     }));
 } finally {
   try {

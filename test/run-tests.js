@@ -4333,6 +4333,94 @@ async function testPageReading() {
     headers: ['Name', 'Sales / Q1', 'Sales / Q2'],
     rows: [['Ann', '10', '11'], ['Bo', '7', '8'], ['Bo', '9', '6']],
   }, 'rowspan and colspan cells align with their headers');
+  const extractBuilt = (node, options) => new Function('document', 'window', 'getComputedStyle', `return ${buildExtractTableScript(undefined, options)}`)(
+    tableDocument([node]), {}, () => ({ display: 'table-row' }),
+  );
+  const cappedRows = [tableRow([tableCell('H1', 'TH'), tableCell('H2', 'TH')])];
+  for (let i = 0; i < 5; i += 1) cappedRows.push(tableRow([tableCell(String(i)), tableCell('v')]));
+  const cappedTable = { tagName: 'TABLE', getAttribute: () => null, parentElement: tableBody, rows: cappedRows };
+  const capOptions = { maxOutputCells: 4, maxRows: 1000, maxLength: 20000 };
+  const cappedSeen = [];
+  let capStart = 0;
+  let capDigest = '';
+  let capTotal = 0;
+  while (capStart === 0 || capStart < capTotal) {
+    const page = extractBuilt(cappedTable, { ...capOptions, start: capStart });
+    assert.strictEqual(page.ok, true);
+    assert.ok(!page.table.coverage, 'an output cap is not reported as a virtual grid');
+    if (!capDigest) capDigest = page.paging.digest;
+    assert.strictEqual(page.paging.digest, capDigest, 'a later window keeps the same table digest');
+    capTotal = page.paging.total;
+    assert.ok(page.table.rows.length > 0, 'a window before the end returns rows');
+    cappedSeen.push(...page.table.rows.map((item) => item[0]));
+    capStart += page.table.rows.length;
+    assert.ok(capStart <= 10, 'output-cap paging makes progress');
+  }
+  assert.strictEqual(capTotal, 5);
+  assert.deepStrictEqual(cappedSeen, ['0', '1', '2', '3', '4'], 'rows past the output cap stay readable from a later start');
+
+  const carryTable = {
+    tagName: 'TABLE',
+    getAttribute: () => null,
+    parentElement: tableBody,
+    rows: [
+      tableRow([spanCell('Name', 'TH'), spanCell('Qty', 'TH')]),
+      tableRow([spanCell('Bo', 'TD', { rowSpan: 2 }), spanCell('7')]),
+      tableRow([spanCell('8')]),
+    ],
+  };
+  const carryFirst = extractBuilt(carryTable, capOptions);
+  const carrySecond = extractBuilt(carryTable, { ...capOptions, start: 1 });
+  assert.deepStrictEqual(carryFirst.table.rows, [['Bo', '7']]);
+  assert.deepStrictEqual(carrySecond.table.rows, [['Bo', '8']], 'a rowspan that starts before the window still fills that row');
+  assert.strictEqual(carrySecond.paging.digest, carryFirst.paging.digest);
+
+  const groupOf = (tag) => ({ tagName: tag });
+  const headGroup = groupOf('THEAD');
+  const bodyGroup = groupOf('TBODY');
+  const nextGroup = groupOf('TBODY');
+  const groupedRow = (groupNode, cells) => ({
+    tagName: 'TR',
+    cells,
+    children: cells,
+    parentElement: groupNode,
+    closest: (sel) => ((groupNode.tagName === 'THEAD' && sel.includes('thead')) || (groupNode.tagName === 'TBODY' && sel.includes('tbody')) ? groupNode : null),
+    getAttribute: () => null,
+  });
+  const zeroCell = (text, tag = 'TD', rowSpan = 1) => ({
+    tagName: tag,
+    innerText: text,
+    colSpan: 1,
+    rowSpan,
+    getAttribute: (attr) => (attr === 'rowspan' && rowSpan === 0 ? '0' : null),
+  });
+  const zeroTable = {
+    tagName: 'TABLE',
+    getAttribute: () => null,
+    parentElement: tableBody,
+    rows: [
+      groupedRow(headGroup, [zeroCell('이름', 'TH'), zeroCell('값', 'TH')]),
+      groupedRow(bodyGroup, [zeroCell('묶음', 'TD', 0), zeroCell('1')]),
+      groupedRow(bodyGroup, [zeroCell('2')]),
+      groupedRow(nextGroup, [zeroCell('다른'), zeroCell('3')]),
+    ],
+  };
+  assert.deepStrictEqual(extractBuilt(zeroTable).table, {
+    headers: ['이름', '값'],
+    rows: [['묶음', '1'], ['묶음', '2'], ['다른', '3']],
+  }, 'rowspan=0 extends through the rest of the row group');
+
+  const longTable = {
+    tagName: 'TABLE',
+    getAttribute: () => null,
+    parentElement: tableBody,
+    rows: [tableRow([tableCell('H', 'TH')]), tableRow([tableCell('가'.repeat(30))])],
+  };
+  const clippedExtract = extractBuilt(longTable, { maxCellChars: 5 });
+  assert.strictEqual(clippedExtract.table.bounded, true);
+  assert.strictEqual(clippedExtract.table.rows[0][0], '가가가가가', 'a page script clips a cell before returning it');
+  assert.ok(!clippedExtract.table.coverage);
+
 
   for (const scope of ['browser', 'local-read', 'full']) {
     const schema = actionSchemaFor(scope);
