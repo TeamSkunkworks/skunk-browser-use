@@ -533,6 +533,7 @@ export class AgentLoop {
     maxReadChunks,
     maxTokens,
     attachments,
+    userInstructions,
   }) {
     if (isScheduled !== undefined) {
       this.isScheduled = Boolean(isScheduled);
@@ -563,6 +564,7 @@ export class AgentLoop {
     this.screenToModel = modelScreenAllowed({ enabled: screenToModel, scope: this.scope, isScheduled: this.isScheduled });
     this.threadContext = Array.isArray(threadContext) ? threadContext : [];
     this.conversationId = conversationId || '';
+    this.userInstructions = userInstructions || '';
     this.runId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     this.isRunning = true;
     this.isStopped = false;
@@ -794,6 +796,7 @@ export class AgentLoop {
           lastResults: currentLastResults,
           screenToModel: this.screenToModel,
           screenshot: modelFrame,
+          userInstructions: this.userInstructions,
         });
         const shotPromise = this.startPanelShot(snapshot);
         let bridgeResponse;

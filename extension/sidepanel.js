@@ -23,6 +23,7 @@ import { DEFAULT_EXEC_SCOPE, EXEC_SCOPE_CONFIRMS, IMAGE_ATTACHMENT_SCOPE_MESSAGE
 import { USER_IMAGE_MAX_COUNT } from './user-images.js';
 import { prepareUserImage } from './user-image-input.js';
 import { modelScreenAllowed } from './agent/screen-capture.js';
+import { USER_INSTRUCTIONS_LIMIT, instructionsForRun } from './user-instructions.js';
 
 const globalStatusDot = document.getElementById('globalStatusDot');
 const btnNewChat = document.getElementById('btnNewChat');
@@ -81,6 +82,9 @@ const drawerModelScreenHint = document.getElementById('drawerModelScreenHint');
 const drawerMaxStepsInput = document.getElementById('drawerMaxStepsInput');
 const drawerMaxMinutesInput = document.getElementById('drawerMaxMinutesInput');
 const drawerMaxTokensInput = document.getElementById('drawerMaxTokensInput');
+const drawerUserInstructions = document.getElementById('drawerUserInstructions');
+const drawerUserInstructionsCount = document.getElementById('drawerUserInstructionsCount');
+const drawerUserInstructionsScheduled = document.getElementById('drawerUserInstructionsScheduled');
 const drawerHistoryToggle = document.getElementById('drawerHistoryToggle');
 const drawerHistoryMaskToggle = document.getElementById('drawerHistoryMaskToggle');
 const drawerHistoryMaxEntriesInput = document.getElementById('drawerHistoryMaxEntriesInput');
@@ -216,6 +220,15 @@ function newConversationId() {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 let conversationId = newConversationId();
+let userInstructions = '';
+let applyUserInstructionsToScheduled = false;
+
+function renderUserInstructionsCount() {
+  if (!drawerUserInstructionsCount) return;
+  const length = drawerUserInstructions ? drawerUserInstructions.value.length : 0;
+  drawerUserInstructionsCount.textContent = `${length}/${USER_INSTRUCTIONS_LIMIT}`;
+}
+
 
 function maybePrepareSession() {
   if (runActive || !bridgeClient?.isConnected) return;
@@ -232,6 +245,7 @@ function maybePrepareSession() {
     conversationId,
     url,
     screenToModel: modelScreenAllowed({ enabled: drawerModelScreenToggle?.checked === true, scope: execScope, isScheduled: false }),
+    userInstructions,
   });
 }
 let agyState = { installed: false, loggedIn: false };
@@ -395,6 +409,8 @@ async function init() {
     'interactiveMaxTokens',
     'execScope',
     'modelScreenEnabled',
+    'userInstructions',
+    'applyUserInstructionsToScheduled',
   ]);
   const port = Number(stored.bridgePort) || 8765;
   bridgeClient.setPort(port);
@@ -422,6 +438,24 @@ async function init() {
   if (drawerMaxTokensInput && stored.interactiveMaxTokens) {
     drawerMaxTokensInput.value = stored.interactiveMaxTokens;
   }
+  userInstructions = typeof stored.userInstructions === 'string' ? stored.userInstructions : '';
+  applyUserInstructionsToScheduled = stored.applyUserInstructionsToScheduled === true;
+  if (drawerUserInstructions) drawerUserInstructions.value = userInstructions;
+  if (drawerUserInstructionsScheduled) drawerUserInstructionsScheduled.checked = applyUserInstructionsToScheduled;
+  renderUserInstructionsCount();
+  chrome.storage?.onChanged?.addListener((changes, area) => {
+    if (area !== 'local') return;
+    if (changes.userInstructions && document.activeElement !== drawerUserInstructions) {
+      userInstructions = String(changes.userInstructions.newValue || '');
+      if (drawerUserInstructions) drawerUserInstructions.value = userInstructions;
+      renderUserInstructionsCount();
+      preparedStandby = false;
+    }
+    if (changes.applyUserInstructionsToScheduled) {
+      applyUserInstructionsToScheduled = changes.applyUserInstructionsToScheduled.newValue === true;
+      if (drawerUserInstructionsScheduled) drawerUserInstructionsScheduled.checked = applyUserInstructionsToScheduled;
+    }
+  });
   await loadHistorySettings();
   toggleSchedFields();
 
@@ -846,6 +880,11 @@ async function executeAgentTurn(goal, turn, options) {
       maxDurationMs,
       maxTokens,
       attachments: options?.attachments,
+      userInstructions: instructionsForRun({
+        userInstructions,
+        isScheduled,
+        applyToScheduled: applyUserInstructionsToScheduled,
+      }),
     });
     const reply = describeRunResult(result);
     if (reply.metrics) turn.metrics = reply.metrics;
@@ -1928,6 +1967,22 @@ function setupSettingsDrawerListeners() {
       }
     });
   }
+  if (drawerUserInstructions) {
+    drawerUserInstructions.addEventListener('input', async () => {
+      userInstructions = drawerUserInstructions.value;
+      renderUserInstructionsCount();
+      preparedStandby = false;
+      await chrome.storage.local.set({ userInstructions });
+      if (promptInput.value.trim().length > 0) maybePrepareSession();
+    });
+  }
+  if (drawerUserInstructionsScheduled) {
+    drawerUserInstructionsScheduled.onchange = async () => {
+      applyUserInstructionsToScheduled = drawerUserInstructionsScheduled.checked;
+      await chrome.storage.local.set({ applyUserInstructionsToScheduled });
+    };
+  }
+
 
   drawerHistoryToggle.onchange = async () => {
     await chrome.storage.local.set({ historyEnabled: drawerHistoryToggle.checked });

@@ -11,6 +11,7 @@ import { runLocalAction } from './local-actions.js';
 import { IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, isWiderScope, normalizeExecScope } from '../extension/agent/exec-scope.js';
 import { publicPageUrl } from '../extension/agent/page-tools.js';
 import { normalizeUserImages } from '../extension/user-images.js';
+import { normalizeUserInstructions } from '../extension/user-instructions.js';
 import { modelScreenFrameFits } from '../extension/agent/screen-capture.js';
 import { pickDefaultModel } from '../extension/model-options.js';
 
@@ -301,6 +302,7 @@ function canReuseSession(session, msg) {
   return session.scope === normalizeExecScope(msg.scope)
     && (session.model || '') === (msg.model || '')
     && (session.effort || 'low') === (msg.effort || 'low')
+    && normalizeUserInstructions(session.userInstructions) === normalizeUserInstructions(msg?.userInstructions)
     && !session.viewsImages
     && runImagesFor(msg.runId).length === 0
     && !msg.screenToModel;
@@ -319,6 +321,7 @@ export function armStandbySession(ws, options) {
       && (!existing.runId || !options?.runId || existing.runId === options.runId)
       && Boolean(existing.screenToModel) === Boolean(options?.screenToModel);
     if (matches) {
+      existing.userInstructions = normalizeUserInstructions(options?.userInstructions);
       if (options?.runId) existing.runId = options.runId;
       if (options?.goal) existing.goal = options.goal;
       if (options?.threadContext) existing.threadContext = options.threadContext;
@@ -340,6 +343,7 @@ export function armStandbySession(ws, options) {
     conversationId: options?.conversationId || '',
     attachments: options?.runId ? runImagesFor(options.runId) : [],
     screenToModel: Boolean(options?.screenToModel),
+    userInstructions: options?.userInstructions,
   }, {
     reanchored: Boolean(options?.reanchored),
   });
@@ -393,6 +397,7 @@ export function claimStandbySession(ws, msg, opts) {
   if (msg?.threadContext) standby.threadContext = msg.threadContext;
   if (opts?.reanchored) standby.reanchored = true;
   if (msg?.conversationId) standby.conversationId = msg.conversationId;
+  standby.userInstructions = normalizeUserInstructions(msg?.userInstructions);
 
   recordStandbyOutcome('claimed');
   return standby;
@@ -547,6 +552,7 @@ const defaultSessionFactory = (msg, opts) => new AgySession({
   conversationId: msg.conversationId,
   scope: msg.scope,
   screenToModel: Boolean(msg.screenToModel),
+  userInstructions: msg.userInstructions,
   attachments: runImagesFor(msg.runId),
   revived: Boolean(opts?.revived),
   reanchored: Boolean(opts?.reanchored),
@@ -793,6 +799,7 @@ wss.on('connection', (ws, req) => {
             scope: msg.scope,
             conversationId: msg.conversationId,
             screenToModel: msg.screenToModel,
+            userInstructions: msg.userInstructions,
           });
         }
       });
