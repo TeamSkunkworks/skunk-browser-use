@@ -611,6 +611,7 @@ async function testFailedLocalActionReportsFailure() {
 async function testStoppedShellReportsFailure() {
   console.log('\n[TEST] a shell command stopped mid-run reports success:false over the wire...');
   ensureMockAgy();
+  const dir = tempDir();
   const bridge = await startBridge(0);
   const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/`, wsAuth(bridge.token));
   await new Promise((resolve) => ws.on('open', resolve));
@@ -628,8 +629,13 @@ async function testStoppedShellReportsFailure() {
     const runId = 'stop-running';
     const runningResult = nextLocalResult('running');
     ws.send(JSON.stringify({ type: 'query_action', id: 'q-stop-running', runId, scope: 'full', step: 1, url: 'https://example.com', goal: 'g', interactiveElements: [] }));
-    ws.send(JSON.stringify({ type: 'local_action', id: 'running', runId, scope: 'full', action: { action: 'shell', command: nodeCommand('setTimeout(() => {}, 20000)') } }));
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    ws.send(JSON.stringify({ type: 'local_action', id: 'running', runId, scope: 'full', action: { action: 'shell', command: nodeCommand("require('fs').writeFileSync('ready.txt', 'x'); setTimeout(() => {}, 20000)"), cwd: dir } }));
+    const readyFile = path.join(dir, 'ready.txt');
+    const deadline = Date.now() + 10000;
+    while (!fs.existsSync(readyFile)) {
+      if (Date.now() > deadline) throw new Error('shell never started');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
     ws.send(JSON.stringify({ type: 'stop', id: 'stop-running' }));
     const stopped = await runningResult;
     assert.strictEqual(stopped.success, false);
@@ -639,6 +645,7 @@ async function testStoppedShellReportsFailure() {
     ws.close();
     bridge.server.close();
     for (const client of wss.clients) client.terminate();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
   console.log('✓ a stopped running shell command reports success:false with the abort error.');
 }
