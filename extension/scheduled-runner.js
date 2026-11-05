@@ -122,9 +122,11 @@ export function createScheduledRunner({
 
     try {
       const maxTokens = positiveTokenBudget(shortcut.maxTokens);
+      const closeTabsOnSuccess = shortcut.closeTabsOnSuccess === true;
       await submit(shortcut.prompt, {
         isScheduled: true,
         ...(maxTokens ? { maxTokens } : {}),
+        ...(closeTabsOnSuccess ? { closeTabsOnSuccess: true } : {}),
         onStarted: () => reply({ accepted: true }),
         onRefused: (reason) => {
           runningIds.delete(shortcutId);

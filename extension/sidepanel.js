@@ -105,6 +105,8 @@ const schedTimeField = document.getElementById('schedTimeField');
 const schedTime = document.getElementById('schedTime');
 const schedMaxTokensField = document.getElementById('schedMaxTokensField');
 const schedMaxTokens = document.getElementById('schedMaxTokens');
+const schedCloseTabsField = document.getElementById('schedCloseTabsField');
+const schedCloseTabs = document.getElementById('schedCloseTabs');
 const schedDayOfWeekField = document.getElementById('schedDayOfWeekField');
 const schedDayOfMonthField = document.getElementById('schedDayOfMonthField');
 const schedDayOfMonth = document.getElementById('schedDayOfMonth');
@@ -845,6 +847,7 @@ async function executeAgentTurn(goal, turn, options) {
       maxSteps,
       maxDurationMs,
       maxTokens,
+      closeTabsOnSuccess: options?.closeTabsOnSuccess === true,
       attachments: options?.attachments,
     });
     const reply = describeRunResult(result);
@@ -1463,10 +1466,11 @@ function describeSchedule(schedule) {
 }
 
 function describeShortcutMeta(item) {
-  const schedule = describeSchedule(item.schedule);
+  const parts = [describeSchedule(item.schedule)];
   const budget = positiveTokenBudget(item.maxTokens);
-  if (!budget) return schedule;
-  return `${schedule} · 토큰 ${budget.toLocaleString('ko-KR')}`;
+  if (budget) parts.push(`토큰 ${budget.toLocaleString('ko-KR')}`);
+  if (item.schedule?.enabled && item.closeTabsOnSuccess === true) parts.push('끝나면 탭 닫기');
+  return parts.join(' · ');
 }
 
 function resizePromptInput() {
@@ -1691,6 +1695,7 @@ async function handleCreateShortcut() {
   const time = schedTime.value;
   const scheduled = sType !== 'none';
   const maxTokens = scheduled ? positiveTokenBudget(schedMaxTokens?.value) : null;
+  const closeTabsOnSuccess = scheduled && schedCloseTabs?.checked === true;
   const dayOfMonth = sType === 'monthly' ? Number(schedDayOfMonth.value) : 1;
 
   if (!cmd || !prompt) {
@@ -1709,6 +1714,7 @@ async function handleCreateShortcut() {
       title: title || cmd,
       prompt,
       maxTokens,
+      closeTabsOnSuccess,
       schedule: {
         enabled: sType !== 'none',
         type: sType !== 'none' ? sType : 'daily',
@@ -1729,6 +1735,7 @@ async function handleCreateShortcut() {
   schedTitle.value = '';
   schedPrompt.value = '';
   if (schedMaxTokens) schedMaxTokens.value = '';
+  if (schedCloseTabs) schedCloseTabs.checked = false;
   setRadioValue('schedType', 'none');
   toggleSchedFields();
   renderShortcutsList();
@@ -1740,6 +1747,7 @@ function toggleSchedFields() {
   schedDayOfWeekField.classList.toggle('hidden', type !== 'weekly');
   schedDayOfMonthField.classList.toggle('hidden', type !== 'monthly');
   if (schedMaxTokensField) schedMaxTokensField.classList.toggle('hidden', type === 'none');
+  if (schedCloseTabsField) schedCloseTabsField.classList.toggle('hidden', type === 'none');
 }
 
 function handlePromptKeydown(e) {

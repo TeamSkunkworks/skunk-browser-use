@@ -85,6 +85,7 @@ function installChromeStub({ tab, storage }) {
   window.__agyPorts = [];
   window.__agyPortObjects = [];
   window.__agyCreatedTabs = [];
+  window.__agyRemovedTabs = [];
   window.__agyCdpTabs = [];
   window.__agyScheduleResponses = [];
   window.chrome = {
@@ -117,6 +118,11 @@ function installChromeStub({ tab, storage }) {
         const created = { ...clone(tab), ...properties, id: tab.id + 1 };
         window.__agyCreatedTabs.push(created);
         return clone(created);
+      },
+      remove: async (id) => {
+        const ids = [].concat(id);
+        window.__agyRemovedTabs.push(...ids);
+        window.__agyCreatedTabs = window.__agyCreatedTabs.filter((item) => !ids.includes(item.id));
       },
       get: async (id) => {
         const created = window.__agyCreatedTabs.find((item) => item.id === id);
@@ -870,6 +876,7 @@ try {
       assert.strictEqual(await page.locator('.attachment-item').count(), 1);
       const state = await page.evaluate(() => ({
         tabs: window.__agyCreatedTabs,
+        removed: window.__agyRemovedTabs,
         targets: window.__agyCdpTabs,
         replies: window.__agyScheduleResponses,
       }));
@@ -879,6 +886,7 @@ try {
       assert.ok(state.targets.length > 0);
       assert.ok(state.targets.every((id) => id === TAB_ID + 1));
       assert.ok(state.replies.some((reply) => reply.accepted));
+      assert.deepStrictEqual(state.removed, []);
       await page.click('.attachment-remove');
       await submitGoal(page, '초안 전송');
       await waitForCount(page, '.turn-answer', 2);
@@ -903,6 +911,21 @@ try {
       assert.strictEqual(await page.evaluate(() => window.__agyScheduleResponses[0].reason), 'scheduled_tab_failed');
       await submitGoal(page, GOAL);
       await waitForText(page, '.turn-answer', '다시 실행 완료');
+    }),
+  );
+
+  await run('예약 실행은 옵션이 켜져 있고 성공하면 전용 탭만 닫는다', () =>
+    openSidepanel({ bridge: answerWith('예약 완료') }, async (page) => {
+      await waitForReady(page);
+      await page.evaluate(() => {
+        window.__agyPortObjects[0].onMessage.emit({
+          type: 'TRIGGER_SCHEDULED_RUN',
+          shortcut: { id: 'close-test', prompt: '예약 작업', closeTabsOnSuccess: true },
+        });
+      });
+      await waitForText(page, '.turn-answer', '예약 완료');
+      assert.deepStrictEqual(await page.evaluate(() => window.__agyRemovedTabs), [TAB_ID + 1]);
+      assert.strictEqual(await page.evaluate(() => window.__agyTab.id), TAB_ID);
     }),
   );
 
@@ -1200,6 +1223,41 @@ try {
       await page.click('#btnCreateShortcut');
       await waitForText(page, '.shortcut-cmd', '/monthly');
       await waitForText(page, '#savedShortcutsList', '매월 31일');
+    }),
+  );
+
+  await run('단축키: 반복을 켜야 끝나면 전용 탭 닫기가 보이고, 켠 예약만 저장한다', () =>
+    openSidepanel({}, async (page) => {
+      await page.click('#btnOpenSettings');
+      assert.strictEqual(await isHidden(page, 'schedCloseTabsField'), true);
+
+      await page.locator('#schedType input[value="daily"]').check({ force: true });
+      assert.strictEqual(await isHidden(page, 'schedCloseTabsField'), false);
+      assert.strictEqual(await page.isChecked('#schedCloseTabs'), false);
+
+      await page.fill('#schedCmd', 'daily');
+      await page.fill('#schedPrompt', '오늘 뉴스 요약해줘');
+      await page.check('#schedCloseTabs');
+      await page.click('#btnCreateShortcut');
+      await waitForText(page, '.shortcut-cmd', '/daily');
+      await waitForText(page, '#savedShortcutsList', '끝나면 탭 닫기');
+      assert.strictEqual(await isHidden(page, 'schedCloseTabsField'), true);
+      assert.strictEqual(await page.isChecked('#schedCloseTabs'), false);
+      assert.deepStrictEqual(await page.evaluate(async () => {
+        const { savedShortcuts } = await chrome.storage.local.get('savedShortcuts');
+        return savedShortcuts.map((item) => item.closeTabsOnSuccess === true);
+      }), [true]);
+
+      await page.fill('#schedCmd', 'plain');
+      await page.fill('#schedPrompt', '반복 없는 단축키');
+      await page.locator('#schedType input[value="daily"]').check({ force: true });
+      await page.click('#btnCreateShortcut');
+      await waitForText(page, '.shortcut-cmd', '/plain');
+      const flags = await page.evaluate(async () => {
+        const { savedShortcuts } = await chrome.storage.local.get('savedShortcuts');
+        return savedShortcuts.map((item) => [item.command, Object.hasOwn(item, 'closeTabsOnSuccess')]);
+      });
+      assert.deepStrictEqual(flags, [['/daily', true], ['/plain', false]]);
     }),
   );
 
