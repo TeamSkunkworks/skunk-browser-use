@@ -1505,6 +1505,46 @@ async function testSavingLegacyShortcutDoesNotReintroduceRunKey() {
   console.log('✓ A saved legacy run key becomes a run time and never returns to storage.');
 }
 
+async function testSavingOlderLegacyRunKeyDoesNotRollBackRunRecord() {
+  console.log('\n[TEST] An older legacy run key on save does not roll back a newer run record...');
+  const previousChrome = globalThis.chrome;
+  const previousTZ = process.env.TZ;
+  try {
+    const storage = isolatedShortcutStorage();
+    globalThis.chrome = { storage: { local: storage } };
+    process.env.TZ = 'Asia/Seoul';
+    const ranAt = new Date(2026, 10, 5, 10, 0, 0);
+    await storage.set({
+      savedShortcuts: [{
+        id: 'sc_legacy_rollback',
+        command: '/legacy_rollback',
+        title: '기록 유지',
+        prompt: '확인',
+        schedule: { enabled: true, type: 'daily', time: '09:00', lastRunTimestamp: ranAt.getTime() },
+      }],
+    });
+    const scheduler = new SchedulerManager();
+    await scheduler.saveShortcut({
+      id: 'sc_legacy_rollback',
+      command: '/legacy_rollback',
+      title: '기록 유지',
+      prompt: '확인',
+      schedule: { enabled: true, type: 'daily', time: '09:00', lastRunKey: '2026-11-04' },
+    }, new Date(2026, 10, 5, 12, 30, 0));
+    const [stored] = (await storage.get(['savedShortcuts'])).savedShortcuts;
+    assert.strictEqual('lastRunKey' in stored.schedule, false);
+    assert.strictEqual(stored.schedule.lastRunTimestamp, ranAt.getTime());
+    assert.deepStrictEqual(
+      (await scheduler.checkDueSchedules(new Date(2026, 10, 5, 12, 30, 0))).map((item) => item.id),
+      [],
+    );
+  } finally {
+    restoreTimezone(previousTZ);
+    globalThis.chrome = previousChrome;
+  }
+  console.log('✓ An older legacy run key cannot make an already executed occurrence due again.');
+}
+
 async function testShortcutOperationsDoNotNestLocks() {
   console.log('\n[TEST] Shortcut operations never request the shortcut lock while already holding it...');
   const previousChrome = globalThis.chrome;
@@ -14989,6 +15029,7 @@ async function runAll() {
   await testLegacyRunKeyMigratesToTimestamp();
   await testLegacyRunKeyMigrationSurvivesTimezoneChange();
   await testSavingLegacyShortcutDoesNotReintroduceRunKey();
+  await testSavingOlderLegacyRunKeyDoesNotRollBackRunRecord();
   await testShortcutOperationsDoNotNestLocks();
   await testWeeklyScheduleRules();
   await testMissedSchedulePeriodChangeCatchUp();

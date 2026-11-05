@@ -147,12 +147,12 @@ export class SchedulerManager {
     if (list.some((s, idx) => idx !== existingIdx && s.command === command)) {
       throw new DuplicateShortcutError(command);
     }
-    if (shortcut.schedule) migrateRunRecord(shortcut.schedule, now);
     if (shortcut.schedule && existing?.schedule) {
       if (shortcut.schedule.lastRunTimestamp == null && existing.schedule.lastRunTimestamp != null) {
         shortcut.schedule.lastRunTimestamp = existing.schedule.lastRunTimestamp;
       }
     }
+    if (shortcut.schedule) migrateRunRecord(shortcut.schedule, now);
 
     const sched = shortcut.schedule;
     const previousSchedule = existing?.schedule;
