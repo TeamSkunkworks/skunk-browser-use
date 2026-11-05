@@ -32,6 +32,7 @@ import {
 } from './element-delta.js';
 import { IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, normalizeExecScope } from '../extension/agent/exec-scope.js';
 import { userImageFileNames } from '../extension/user-images.js';
+import { MODEL_SCREEN_MAX_FRAMES_PER_RUN, modelScreenFrameFits } from '../extension/agent/screen-capture.js';
 
 const STDERR_LIMIT = 4096;
 const STDERR_MESSAGE_LIMIT = 500;
@@ -270,7 +271,7 @@ process.once('exit', () => {
 });
 
 export class AgySession {
-  constructor({ model, effort, goal, threadContext, runId, conversationId, agyPath, scope, attachments = [], revived = false, reanchored = false, isolateHome = isolateHomeEnabled() } = {}) {
+  constructor({ model, effort, goal, threadContext, runId, conversationId, agyPath, scope, attachments = [], revived = false, reanchored = false, screenToModel = false, isolateHome = isolateHomeEnabled() } = {}) {
     this.model = model || '';
     this.isolateHome = Boolean(isolateHome);
     this.effort = effort || 'low';
@@ -307,6 +308,10 @@ export class AgySession {
     this.elementChain = 0;
     this.revived = Boolean(revived);
     this.reanchored = Boolean(reanchored);
+    this.screenToModel = Boolean(screenToModel);
+    this.screenFrames = 0;
+    this.lastScreenshot = null;
+    this.lastScreenFile = '';
     this.turns = 0;
     this.cumulativeUsage = null;
     this.lastUrl = '';
@@ -409,7 +414,7 @@ export class AgySession {
   }
 
   writeAgentDefinition() {
-    this.viewsImages = imageAttachmentsAllowed(this.scope) && this.attachments.length > 0;
+    this.viewsImages = imageAttachmentsAllowed(this.scope) && (this.attachments.length > 0 || this.screenToModel);
     const agentDir = path.join(this.dir, '.agents', 'agents', BRIDGE_AGENT_NAME);
     fs.mkdirSync(agentDir, { recursive: true });
     fs.writeFileSync(path.join(agentDir, 'agent.md'), bridgeAgentDefinition({ viewImages: this.viewsImages }), 'utf8');
@@ -555,6 +560,19 @@ export class AgySession {
   async turn(params, signal, meta) {
     if (signal?.aborted) throw new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED');
     if (!this.proc || this.dead) throw new AgySessionError('agy session ended');
+    let screenFile = '';
+    if (params?.screenshot) {
+      if (!this.screenToModel || !this.viewsImages) throw new AgySessionError('Screen capture requires a session that can view images', 'AGY_SCREEN_UNSUPPORTED');
+      if (params.screenshot !== this.lastScreenshot) {
+        if (this.screenFrames >= MODEL_SCREEN_MAX_FRAMES_PER_RUN) throw new AgySessionError('Screen capture limit reached for this run', 'AGY_SCREEN_LIMIT');
+        if (!modelScreenFrameFits(params.screenshot.data)) throw new AgySessionError('Screen capture exceeds the model frame size limit', 'AGY_SCREEN_TOO_LARGE');
+        this.screenFrames += 1;
+        this.lastScreenshot = params.screenshot;
+        this.lastScreenFile = `screen-${this.screenFrames}.jpg`;
+        fs.writeFileSync(path.join(this.dir, this.lastScreenFile), Buffer.from(params.screenshot.data, 'base64'));
+      }
+      screenFile = this.lastScreenFile;
+    }
     const lastHistoryAction = Array.isArray(params?.history) && params.history.length > 0
       ? params.history[params.history.length - 1]?.action
       : null;
@@ -575,7 +593,7 @@ export class AgySession {
     const elementDelta = pageUnchanged ? null : this.elementDeltaFor(params, elementLines);
     const parts = [{
       kind: 'observation',
-      text: buildObservation({ ...params, compactText, seenStep, pageUnchanged, unchangedSinceStep: this.pageStep, textUnchanged, textSinceStep: this.textStep, elementDelta }),
+      text: buildObservation({ ...params, compactText, seenStep, pageUnchanged, unchangedSinceStep: this.pageStep, textUnchanged, textSinceStep: this.textStep, elementDelta, screenFile }),
     }];
     if (!this.introduced) {
       let sessionNote;

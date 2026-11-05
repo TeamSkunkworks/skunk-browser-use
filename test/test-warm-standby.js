@@ -83,6 +83,7 @@ test('panel throttles preparation while typing and retries after idle expiry', (
     performance: { now: () => now },
     bridgeClient: { isConnected: true, prepareSession: (options) => calls.push(options) },
     selectedModel: () => 'flash', selectedEffort: () => 'low', execScope: 'browser',
+    modelScreenAllowed: () => false, drawerModelScreenToggle: null,
   });
   vm.runInContext(prepare, context);
   const input = () => vm.runInContext('maybePrepareSession()', context);

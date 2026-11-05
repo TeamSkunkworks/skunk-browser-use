@@ -4,6 +4,7 @@ import { hashText, pageSignature } from './page-fingerprint.js';
 import { clipSnippet, publicPageUrl } from './page-tools.js';
 import { applyBridgeMetrics, createStepMetric, summarizeRunMetrics } from './run-metrics.js';
 import { LOCAL_ACTIONS, normalizeExecScope } from './exec-scope.js';
+import { modelScreenAllowed, modelScreenFrameFits, shouldSendModelFrame } from './screen-capture.js';
 
 export { pageSignature };
 
@@ -412,6 +413,14 @@ export class AgentLoop {
     }
   }
 
+  async captureModelFrame() {
+    if (!shouldSendModelFrame({ enabled: this.screenToModel, framesSent: this.modelFrames })) return undefined;
+    const data = await ignoreErrorAsync(() => this.cdpController.captureModelShot(this.targetTabId), '');
+    if (!modelScreenFrameFits(data)) return undefined;
+    this.modelFrames += 1;
+    return { mimeType: 'image/jpeg', data };
+  }
+
   startPanelShot(snapshot) {
     if (!this.vision || this.panelShotPending || this.panelShotTimeouts >= 2 || typeof this.cdpController?.capturePanelShot !== 'function') {
       return { promise: Promise.resolve(''), discard() {} };
@@ -493,6 +502,7 @@ export class AgentLoop {
     conversationId,
     resume,
     vision,
+    screenToModel,
     scope,
     isScheduled,
     maxSteps,
@@ -529,6 +539,7 @@ export class AgentLoop {
     this.effort = effort || 'low';
     this.scope = normalizeExecScope(scope);
     this.vision = vision !== false;
+    this.screenToModel = modelScreenAllowed({ enabled: screenToModel, scope: this.scope, isScheduled: this.isScheduled });
     this.threadContext = Array.isArray(threadContext) ? threadContext : [];
     this.conversationId = conversationId || '';
     this.runId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -542,6 +553,7 @@ export class AgentLoop {
     this.history = Array.isArray(resume?.history) ? [...resume.history] : [];
     this.panelShotTimeouts = 0;
     this.panelShotPending = false;
+    this.modelFrames = 0;
     this.stepMetrics = [];
     this.stepMetric = null;
     this.knownTabIds = new Set();
@@ -726,6 +738,7 @@ export class AgentLoop {
           consoleText: logs.consoleText,
           networkText: logs.networkText,
         });
+        const modelFrame = await this.captureModelFrame();
 
         this.onStatusChange({ status: 'thinking', text: 'agy CLI 생각 중...' });
 
@@ -758,6 +771,8 @@ export class AgentLoop {
           dialogType: snapshot.dialogType || '',
           siteTools: snapshot.siteTools || [],
           lastResults: currentLastResults,
+          screenToModel: this.screenToModel,
+          screenshot: modelFrame,
         });
         const shotPromise = this.startPanelShot(snapshot);
         let bridgeResponse;

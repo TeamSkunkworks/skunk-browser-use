@@ -1147,6 +1147,7 @@ export function buildObservation({
   textUnchanged,
   textSinceStep,
   elementDelta,
+  screenFile,
 }) {
   const logs = selectPageLogs({ history, consoleText, networkText });
   const formattedLastResult = formatLastActionResult(lastResults);
@@ -1198,6 +1199,9 @@ ${fenceUntrusted(pageParts.join('\n'))}
   }
   if (elementDelta && !pageUnchanged) {
     prompt += `Elements delta since step ${elementDelta.sinceStep}: unchanged refs remain valid; gone=removed refs; region=X places a line under header [X].\n`;
+  }
+  if (screenFile) {
+    prompt += `\nA screenshot of the current page is in the working directory as ${screenFile}. View it with view_file before choosing the next action.\n`;
   }
   if (toolNames.length) {
     prompt += `\nPrefer call_tool when one of the site tools does the step.\n`;

@@ -3,6 +3,7 @@ import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from './ignore-error
 import { createInteractionScope } from './interaction-scope.js';
 import { getPageFingerprintScript, PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
 import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, formatSearchDetail, formatToolsDetail, pageTextCapInline, sliceRead, textHelpersSource } from './page-tools.js';
+import { MODEL_SCREEN_JPEG_QUALITY, MODEL_SCREEN_MAX_SIDE } from './screen-capture.js';
 
 export { PAGE_FINGERPRINT_SCRIPT };
 
@@ -1840,6 +1841,28 @@ export class CdpController {
         return image || '';
       } catch (error) {
         if (error.isCommandTimeout) this.panelShotTimeouts += 1;
+        return '';
+      }
+    });
+  }
+
+  async captureModelShot(tabId) {
+    return this.withSession(tabId, async (target) => {
+      try {
+        const metrics = await this.sendCommand(target, 'Page.getLayoutMetrics', {}, this.panelShotTimeoutMs);
+        const view = metrics?.cssVisualViewport || {};
+        const width = Math.round(view.clientWidth || 0);
+        const height = Math.round(view.clientHeight || 0);
+        if (width <= 0 || height <= 0) return '';
+        const scale = Math.min(1, MODEL_SCREEN_MAX_SIDE / Math.max(width, height));
+        const shot = await this.sendCommand(target, 'Page.captureScreenshot', {
+          format: 'jpeg',
+          quality: MODEL_SCREEN_JPEG_QUALITY,
+          captureBeyondViewport: false,
+          clip: { x: view.pageX || 0, y: view.pageY || 0, width, height, scale },
+        }, this.panelShotTimeoutMs);
+        return shot?.data || '';
+      } catch (_) {
         return '';
       }
     });
