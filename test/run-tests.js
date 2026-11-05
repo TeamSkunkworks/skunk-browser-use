@@ -2782,6 +2782,28 @@ function testObservationLogGating() {
   });
   assert.ok(failedInBatch.includes('QUIET_CONSOLE') && failedInBatch.includes('QUIET_NET'), 'A failed batch sub-action shows logs');
 
+  for (const action of ['read_file', 'write_file', 'shell']) {
+    const localFailure = buildObservation({ ...base, history: [{ step: 2, action, status: 'failed' }] });
+    assert.ok(!localFailure.includes('QUIET_CONSOLE') && !localFailure.includes('QUIET_NET'), 'Local failures do not reveal unrelated quiet page logs');
+  }
+  const localFailureInBatch = buildObservation({
+    ...base,
+    history: [
+      { step: 2, action: 'click', status: 'success' },
+      { step: 2, action: 'read_file', status: 'failed' },
+      { step: 2, action: 'batch', status: 'interrupted' },
+    ],
+  });
+  assert.ok(!localFailureInBatch.includes('QUIET_CONSOLE') && !localFailureInBatch.includes('QUIET_NET'), 'A local failure in a mixed batch does not reveal quiet page logs');
+
+  const pageErrorAfterLocalFailure = buildObservation({
+    ...base,
+    consoleText: 'error: PAGE_ERROR',
+    networkText: 'GET 500 https://example.com/FAILED_REQUEST',
+    history: [{ step: 2, action: 'read_file', status: 'failed' }],
+  });
+  assert.ok(pageErrorAfterLocalFailure.includes('PAGE_ERROR') && pageErrorAfterLocalFailure.includes('FAILED_REQUEST'), 'Actual page errors remain visible after local failures');
+
   const earlierFailure = buildObservation({
     ...base,
     history: [
