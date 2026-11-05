@@ -1,7 +1,5 @@
 let sharedWriteChain = Promise.resolve();
 
-const pad2 = (n) => String(n).padStart(2, '0');
-
 export class DuplicateShortcutError extends Error {
   constructor(command) {
     super(`Shortcut command already exists: ${command}`);
@@ -28,33 +26,37 @@ function toMillis(d) {
   return d instanceof Date ? d.getTime() : (typeof d === 'number' ? d : Date.now());
 }
 
-function dateKey(date) {
-  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
-}
-
-function weeklyPeriodKey(now, targetDay) {
-  const scheduled = new Date(now.getFullYear(), now.getMonth(), now.getDate() - now.getDay() + targetDay);
-  return dateKey(scheduled);
-}
-
 function getEffectiveDay(year, month, target) {
   const lastDay = new Date(year, month + 1, 0).getDate();
   return Math.max(1, Math.min(target, lastDay));
 }
 
-function getOccurrenceKey(type, occurrence, dayOfWeek) {
-  if (type === 'monthly') {
-    return `${occurrence.getFullYear()}-${pad2(occurrence.getMonth() + 1)}`;
+function scheduledClock(sched) {
+  return (sched.time || '00:00').split(':').map((n) => parseInt(n, 10) || 0);
+}
+
+function legacyRunTimestamp(sched, now) {
+  const match = /^(\d{4})-(\d{2})(?:-(\d{2}))?$/.exec(String(sched.lastRunKey));
+  if (!match) return null;
+  const year = Number(match[1]);
+  const monthIndex = Number(match[2]) - 1;
+  const targetDate = Number.isInteger(sched.dayOfMonth) ? sched.dayOfMonth : 1;
+  const day = match[3] ? Number(match[3]) : getEffectiveDay(year, monthIndex, targetDate);
+  const [hours, minutes] = scheduledClock(sched);
+  return Math.min(new Date(year, monthIndex, day, hours, minutes, 0, 0).getTime(), toMillis(now));
+}
+
+function migrateRunRecord(sched, now) {
+  if (!('lastRunKey' in sched)) return;
+  if (sched.lastRunTimestamp == null) {
+    const legacy = legacyRunTimestamp(sched, now);
+    if (legacy != null) sched.lastRunTimestamp = legacy;
   }
-  if (type === 'weekly') {
-    const targetDay = typeof dayOfWeek === 'number' ? dayOfWeek : 1;
-    return weeklyPeriodKey(occurrence, targetDay);
-  }
-  return dateKey(occurrence);
+  delete sched.lastRunKey;
 }
 
 function getMostRecentOccurrence(sched, now) {
-  const [targetHours, targetMinutes] = (sched.time || '00:00').split(':').map((n) => parseInt(n, 10) || 0);
+  const [targetHours, targetMinutes] = scheduledClock(sched);
 
   if (sched.type === 'daily') {
     const candidate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), targetHours, targetMinutes, 0, 0);
@@ -106,13 +108,17 @@ export class SchedulerManager {
     return run;
   }
 
-  async getShortcuts() {
+  async getShortcuts(now = new Date()) {
     if (typeof chrome === 'undefined' || !chrome.storage?.local) {
       return [];
     }
     const data = await chrome.storage.local.get(['savedShortcuts']);
     const list = data.savedShortcuts || [];
-    return typeof structuredClone === 'function' ? structuredClone(list) : list.map((item) => ({ ...item }));
+    const shortcuts = typeof structuredClone === 'function' ? structuredClone(list) : list.map((item) => ({ ...item }));
+    for (const item of shortcuts) {
+      if (item.schedule) migrateRunRecord(item.schedule, now);
+    }
+    return shortcuts;
   }
 
   async suggestTaskCommand() {
@@ -127,7 +133,7 @@ export class SchedulerManager {
   }
 
   async saveShortcutBody(shortcut, now = new Date()) {
-    const list = await this.getShortcuts();
+    const list = await this.getShortcuts(now);
     const command = shortcut.command.startsWith('/') ? shortcut.command : '/' + shortcut.command;
     const existingIdx = shortcut.id ? list.findIndex((s) => s.id === shortcut.id) : -1;
     const existing = existingIdx === -1 ? null : list[existingIdx];
@@ -135,19 +141,16 @@ export class SchedulerManager {
       throw new DuplicateShortcutError(command);
     }
     if (shortcut.schedule && existing?.schedule) {
-      if (!shortcut.schedule.lastRunKey && existing.schedule.lastRunKey) {
-        shortcut.schedule.lastRunKey = existing.schedule.lastRunKey;
-      }
       if (shortcut.schedule.lastRunTimestamp == null && existing.schedule.lastRunTimestamp != null) {
         shortcut.schedule.lastRunTimestamp = existing.schedule.lastRunTimestamp;
       }
     }
 
     const sched = shortcut.schedule;
-    if (sched?.enabled && !sched.lastRunKey) {
+    if (sched?.enabled && sched.lastRunTimestamp == null) {
       const mostRecent = getMostRecentOccurrence(sched, now);
       if (mostRecent) {
-        sched.lastRunKey = getOccurrenceKey(sched.type, mostRecent, sched.dayOfWeek);
+        sched.lastRunTimestamp = mostRecent.getTime();
       }
     }
 
@@ -201,7 +204,7 @@ export class SchedulerManager {
   }
 
   async checkDueSchedules(now = new Date()) {
-    const list = await this.getShortcuts();
+    const list = await this.getShortcuts(now);
     const due = [];
     for (const item of list) {
       const sched = item.schedule;
@@ -209,12 +212,7 @@ export class SchedulerManager {
 
       const occurrence = getMostRecentOccurrence(sched, now);
       if (!occurrence) continue;
-      const occurrenceKey = getOccurrenceKey(sched.type, occurrence, sched.dayOfWeek);
       if (!hasFutureRunRecord(sched, now)) {
-        if (sched.lastRunKey && sched.lastRunKey !== 'NaN-NaN' && sched.lastRunKey >= occurrenceKey) {
-          continue;
-        }
-
         if (sched.lastRunTimestamp != null && toMillis(sched.lastRunTimestamp) >= occurrence.getTime()) {
           continue;
         }
@@ -231,14 +229,10 @@ export class SchedulerManager {
   }
 
   async markExecutedBody(shortcutId, now = new Date()) {
-    const list = await this.getShortcuts();
+    const list = await this.getShortcuts(now);
     const item = list.find((s) => s.id === shortcutId);
     if (!item || !item.schedule) return;
 
-    const occurrence = getMostRecentOccurrence(item.schedule, now);
-    if (occurrence) {
-      item.schedule.lastRunKey = getOccurrenceKey(item.schedule.type, occurrence, item.schedule.dayOfWeek);
-    }
     item.schedule.lastRunTimestamp = toMillis(now);
     if (typeof chrome !== 'undefined' && chrome.storage?.local) {
       await chrome.storage.local.set({ savedShortcuts: list });

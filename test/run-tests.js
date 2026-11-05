@@ -1011,11 +1011,11 @@ async function testSchedulerAndShortcuts() {
 
   console.log('✓ Shortcuts & Scheduling verified.');
 }
-async function testResaveKeepsLastRunKey() {
+async function testResaveKeepsRecordedRun() {
   console.log('\n[TEST] Resaving a shortcut keeps the run already recorded today...');
   globalThis.chrome.storage.local.clear();
   const scheduler = new SchedulerManager();
-  const morning = new Date(2026, 9, 6, 8, 0, 0);
+  const ranAt = new Date(2026, 9, 6, 9, 0, 5);
   await scheduler.saveShortcut({
     id: 'sc_news',
     command: '/news',
@@ -1025,21 +1025,19 @@ async function testResaveKeepsLastRunKey() {
       enabled: true,
       type: 'daily',
       time: '09:00',
-      lastRunKey: '2026-10-06',
-      lastRunTimestamp: 111,
+      lastRunTimestamp: ranAt.getTime(),
     },
-  }, morning);
+  }, ranAt);
   await scheduler.saveShortcut({
     id: 'sc_news',
     command: '/news',
     title: '뉴스 수정',
     prompt: '다시 요약',
     schedule: { enabled: true, type: 'daily', time: '09:00' },
-  }, morning);
+  }, new Date(2026, 9, 6, 9, 30, 0));
   const saved = await scheduler.getShortcuts();
   assert.strictEqual(saved.length, 1);
-  assert.strictEqual(saved[0].schedule.lastRunKey, '2026-10-06');
-  assert.strictEqual(saved[0].schedule.lastRunTimestamp, 111);
+  assert.strictEqual(saved[0].schedule.lastRunTimestamp, ranAt.getTime());
   assert.strictEqual(saved[0].prompt, '다시 요약');
   const later = new Date(2026, 9, 6, 10, 0, 0);
   const due = await scheduler.checkDueSchedules(later);
@@ -1118,8 +1116,6 @@ async function testMonthlyScheduleRules() {
     },
   }, saveDate);
 
-  const shortcuts = await scheduler.getShortcuts();
-  assert.strictEqual(shortcuts[0].schedule.lastRunKey, '2026-09');
 
   const sameDayLater = new Date(2026, 9, 6, 16, 0, 0);
   const dueSameDay = await scheduler.checkDueSchedules(sameDayLater);
@@ -1151,9 +1147,6 @@ async function testMonthlyScheduleRules() {
     },
   }, saveAfterTime);
 
-  const shortcutsPast = await scheduler.getShortcuts();
-  const itemPast = shortcutsPast.find((s) => s.id === 'sc_monthly_past');
-  assert.strictEqual(itemPast.schedule.lastRunKey, '2026-10');
   const duePastDay = await scheduler.checkDueSchedules(saveAfterTime);
   assert.strictEqual(duePastDay.some((s) => s.id === 'sc_monthly_past'), false);
 
@@ -1172,8 +1165,6 @@ async function testMonthlyScheduleRules() {
     },
   }, febSaveDate);
 
-  const febShortcuts = await scheduler.getShortcuts();
-  assert.strictEqual(febShortcuts[0].schedule.lastRunKey, '2026-01');
 
   const feb27 = new Date(2026, 1, 27, 9, 0, 0);
   const dueFeb27 = await scheduler.checkDueSchedules(feb27);
@@ -1188,7 +1179,6 @@ async function testMonthlyScheduleRules() {
   assert.strictEqual(dueFeb28After.some((s) => s.id === 'sc_monthly_31'), false);
 
   const aprShortcuts = await scheduler.getShortcuts();
-  aprShortcuts[0].schedule.lastRunKey = '2026-03';
   aprShortcuts[0].schedule.lastRunTimestamp = new Date(2026, 2, 31, 9, 0, 0).getTime();
   await globalThis.chrome.storage.local.set({ savedShortcuts: aprShortcuts });
 
@@ -1201,7 +1191,6 @@ async function testMonthlyScheduleRules() {
   assert.strictEqual(dueApr30.some((s) => s.id === 'sc_monthly_31'), true);
 
   const leapShortcuts = await scheduler.getShortcuts();
-  leapShortcuts[0].schedule.lastRunKey = '2024-01';
   leapShortcuts[0].schedule.lastRunTimestamp = new Date(2024, 0, 31, 9, 0, 0).getTime();
   await globalThis.chrome.storage.local.set({ savedShortcuts: leapShortcuts });
 
@@ -1229,16 +1218,187 @@ async function testInvalidMonthlyScheduleRecovery() {
   }, savedAt);
 
   const shortcuts = await scheduler.getShortcuts();
-  assert.strictEqual(shortcuts[0].schedule.lastRunKey, '2026-10');
   shortcuts[0].schedule.dayOfMonth = null;
+  delete shortcuts[0].schedule.lastRunTimestamp;
   shortcuts[0].schedule.lastRunKey = 'NaN-NaN';
   await globalThis.chrome.storage.local.set({ savedShortcuts: shortcuts });
 
-  assert.deepStrictEqual(await scheduler.checkDueSchedules(new Date(2026, 9, 31, 9, 30, 0)), [shortcuts[0]]);
+  assert.deepStrictEqual((await scheduler.checkDueSchedules(new Date(2026, 9, 31, 9, 30, 0))).map((s) => s.id), ['sc_invalid_monthly']);
   await scheduler.markExecuted('sc_invalid_monthly', new Date(2026, 10, 1, 9, 30, 0));
-  assert.strictEqual((await scheduler.getShortcuts())[0].schedule.lastRunKey, '2026-11');
   assert.strictEqual((await scheduler.checkDueSchedules(new Date(2026, 10, 1, 9, 30, 0))).length, 0);
   console.log('✓ Invalid monthly dates use day one and legacy NaN run keys no longer block execution.');
+}
+
+function restoreTimezone(previousTZ) {
+  if (previousTZ === undefined) delete process.env.TZ;
+  else process.env.TZ = previousTZ;
+}
+
+async function testScheduleFiresOnceAfterEastToWestTravel() {
+  console.log('\n[TEST] A schedule run in Seoul still fires at its New York local time, once per occurrence...');
+  const previousChrome = globalThis.chrome;
+  const previousTZ = process.env.TZ;
+  const cases = [
+    { label: 'daily', schedule: { type: 'daily', time: '09:00' }, next: [2026, 10, 4, 9, 0] },
+    { label: 'weekly', schedule: { type: 'weekly', dayOfWeek: 2, time: '09:00' }, next: [2026, 10, 10, 9, 0] },
+    { label: 'monthly', schedule: { type: 'monthly', dayOfMonth: 3, time: '09:00' }, next: [2026, 11, 3, 9, 0] },
+  ];
+  try {
+    for (const { label, schedule, next } of cases) {
+      globalThis.chrome = { storage: { local: isolatedShortcutStorage() } };
+      const id = `sc_travel_${label}`;
+      process.env.TZ = 'Asia/Seoul';
+      const scheduler = new SchedulerManager();
+      await scheduler.saveShortcut({
+        id,
+        command: `/travel_${label}`,
+        title: '이동 알림',
+        prompt: '일정 확인',
+        schedule: { enabled: true, ...schedule },
+      }, new Date(2026, 10, 2, 10, 0, 0));
+      const isDue = async (when) => (await scheduler.checkDueSchedules(when)).some((item) => item.id === id);
+      assert.strictEqual(await isDue(new Date(2026, 10, 3, 8, 59, 0)), false, `${label}: not due before 09:00 KST`);
+      const seoulRun = new Date(2026, 10, 3, 9, 0, 0);
+      assert.strictEqual(await isDue(seoulRun), true, `${label}: due at 09:00 KST`);
+      await scheduler.markExecuted(id, seoulRun);
+
+      process.env.TZ = 'America/New_York';
+      assert.strictEqual(await isDue(new Date(2026, 10, 3, 8, 59, 0)), false, `${label}: not due before 09:00 EST`);
+      const newYorkRun = new Date(2026, 10, 3, 9, 0, 0);
+      assert.strictEqual(await isDue(newYorkRun), true, `${label}: 09:00 EST occurrence fires after the Seoul run`);
+      await scheduler.markExecuted(id, newYorkRun);
+      assert.strictEqual(await isDue(newYorkRun), false, `${label}: does not fire twice`);
+      const nextRun = new Date(...next);
+      assert.strictEqual(await isDue(new Date(nextRun.getTime() - 60000)), false, `${label}: not due before the next occurrence`);
+      assert.strictEqual(await isDue(nextRun), true, `${label}: next occurrence fires on time`);
+    }
+  } finally {
+    restoreTimezone(previousTZ);
+    globalThis.chrome = previousChrome;
+  }
+  console.log('✓ Schedules fire at the absolute time after moving from Seoul to New York.');
+}
+
+async function testScheduleDoesNotRefireAfterWestToEastTravel() {
+  console.log('\n[TEST] A schedule run in New York does not fire again after the device moves to Seoul...');
+  const previousChrome = globalThis.chrome;
+  const previousTZ = process.env.TZ;
+  try {
+    globalThis.chrome = { storage: { local: isolatedShortcutStorage() } };
+    process.env.TZ = 'America/New_York';
+    const scheduler = new SchedulerManager();
+    await scheduler.saveShortcut({
+      id: 'sc_west',
+      command: '/west',
+      title: '서부 알림',
+      prompt: '일정 확인',
+      schedule: { enabled: true, type: 'daily', time: '09:00' },
+    }, new Date(2026, 10, 2, 10, 0, 0));
+    const isDue = async (when) => (await scheduler.checkDueSchedules(when)).some((item) => item.id === 'sc_west');
+    const newYorkRun = new Date(2026, 10, 3, 9, 0, 0);
+    assert.strictEqual(await isDue(newYorkRun), true);
+    await scheduler.markExecuted('sc_west', newYorkRun);
+
+    process.env.TZ = 'Asia/Seoul';
+    assert.strictEqual(await isDue(new Date(2026, 10, 3, 23, 0, 0)), false, 'Same instant seen from Seoul must not fire again');
+    assert.strictEqual(await isDue(new Date(2026, 10, 3, 23, 59, 0)), false);
+    assert.strictEqual(await isDue(new Date(2026, 10, 4, 8, 59, 0)), false);
+    assert.strictEqual(await isDue(new Date(2026, 10, 4, 9, 0, 0)), true);
+  } finally {
+    restoreTimezone(previousTZ);
+    globalThis.chrome = previousChrome;
+  }
+  console.log('✓ A run recorded in New York is not repeated after moving to Seoul.');
+}
+
+async function testNewScheduleWaitsForNextOccurrence() {
+  console.log('\n[TEST] A new schedule waits for its next occurrence and repeated checks fire once...');
+  const previousChrome = globalThis.chrome;
+  const previousTZ = process.env.TZ;
+  try {
+    process.env.TZ = 'Asia/Seoul';
+    globalThis.chrome = { storage: { local: isolatedShortcutStorage() } };
+    const scheduler = new SchedulerManager();
+    const isDue = async (id, when) => (await scheduler.checkDueSchedules(when)).some((item) => item.id === id);
+    await scheduler.saveShortcut({
+      id: 'sc_after_time',
+      command: '/after_time',
+      title: '지난 시각',
+      prompt: '확인',
+      schedule: { enabled: true, type: 'daily', time: '09:00' },
+    }, new Date(2026, 9, 6, 10, 0, 0));
+    assert.strictEqual(await isDue('sc_after_time', new Date(2026, 9, 6, 10, 0, 0)), false);
+    assert.strictEqual(await isDue('sc_after_time', new Date(2026, 9, 6, 23, 0, 0)), false);
+    assert.strictEqual(await isDue('sc_after_time', new Date(2026, 9, 7, 8, 59, 0)), false);
+    assert.strictEqual(await isDue('sc_after_time', new Date(2026, 9, 7, 9, 0, 0)), true);
+    await scheduler.markExecuted('sc_after_time', new Date(2026, 9, 7, 9, 0, 0));
+    assert.strictEqual(await isDue('sc_after_time', new Date(2026, 9, 7, 9, 0, 0)), false);
+    assert.strictEqual(await isDue('sc_after_time', new Date(2026, 9, 7, 12, 0, 0)), false);
+    await scheduler.saveShortcut({
+      id: 'sc_before_time',
+      command: '/before_time',
+      title: '이른 시각',
+      prompt: '확인',
+      schedule: { enabled: true, type: 'daily', time: '09:00' },
+    }, new Date(2026, 9, 6, 8, 0, 0));
+    assert.strictEqual(await isDue('sc_before_time', new Date(2026, 9, 6, 8, 30, 0)), false);
+    assert.strictEqual(await isDue('sc_before_time', new Date(2026, 9, 6, 9, 0, 0)), true);
+  } finally {
+    restoreTimezone(previousTZ);
+    globalThis.chrome = previousChrome;
+  }
+  console.log('✓ New schedules wait for their next occurrence and repeated checks do not refire.');
+}
+
+async function testLegacyRunKeyMigratesToTimestamp() {
+  console.log('\n[TEST] Legacy lastRunKey records migrate to absolute run times...');
+  const previousChrome = globalThis.chrome;
+  const previousTZ = process.env.TZ;
+  try {
+    process.env.TZ = 'Asia/Seoul';
+    globalThis.chrome = { storage: { local: isolatedShortcutStorage() } };
+    await globalThis.chrome.storage.local.set({
+      savedShortcuts: [
+        {
+          id: 'sc_legacy_key',
+          command: '/legacy_key',
+          title: 'legacy',
+          prompt: 'legacy',
+          schedule: { enabled: true, type: 'daily', time: '09:00', lastRunKey: '2026-10-08' },
+        },
+        {
+          id: 'sc_legacy_both',
+          command: '/legacy_both',
+          title: 'both',
+          prompt: 'both',
+          schedule: {
+            enabled: true,
+            type: 'daily',
+            time: '09:00',
+            lastRunKey: '2026-10-07',
+            lastRunTimestamp: new Date(2026, 9, 8, 9, 0, 5).getTime(),
+          },
+        },
+      ],
+    });
+    const scheduler = new SchedulerManager();
+    const dueIds = async (when) => (await scheduler.checkDueSchedules(when)).map((item) => item.id).sort();
+    assert.deepStrictEqual(await dueIds(new Date(2026, 9, 8, 9, 30, 0)), []);
+    const migrated = await scheduler.getShortcuts(new Date(2026, 9, 10, 10, 0, 0));
+    const legacyKey = migrated.find((item) => item.id === 'sc_legacy_key');
+    assert.strictEqual('lastRunKey' in legacyKey.schedule, false);
+    assert.strictEqual(legacyKey.schedule.lastRunTimestamp, new Date(2026, 9, 8, 9, 0, 0).getTime());
+    const legacyBoth = migrated.find((item) => item.id === 'sc_legacy_both');
+    assert.strictEqual('lastRunKey' in legacyBoth.schedule, false);
+    assert.strictEqual(legacyBoth.schedule.lastRunTimestamp, new Date(2026, 9, 8, 9, 0, 5).getTime());
+    assert.deepStrictEqual(await dueIds(new Date(2026, 9, 9, 9, 0, 0)), ['sc_legacy_both', 'sc_legacy_key']);
+    await scheduler.markExecuted('sc_legacy_key', new Date(2026, 9, 9, 9, 0, 0));
+    assert.deepStrictEqual(await dueIds(new Date(2026, 9, 9, 9, 30, 0)), ['sc_legacy_both']);
+  } finally {
+    restoreTimezone(previousTZ);
+    globalThis.chrome = previousChrome;
+  }
+  console.log('✓ Legacy run keys become absolute run times and an existing timestamp wins.');
 }
 
 function testParseAvailableModels() {
@@ -1486,8 +1646,6 @@ async function testWeeklyScheduleRules() {
     },
   }, saveDateTuesday);
 
-  const shortcuts = await scheduler.getShortcuts();
-  assert.strictEqual(shortcuts[0].schedule.lastRunKey, '2026-10-02');
 
   // Check on Thursday (2026-10-08): should NOT be due
   const thursdayDate = new Date(2026, 9, 8, 10, 0, 0);
@@ -1523,9 +1681,6 @@ async function testWeeklyScheduleRules() {
     },
   }, saveAfterTime);
 
-  const shortcutsPast = await scheduler.getShortcuts();
-  const itemPast = shortcutsPast.find((s) => s.id === 'sc_weekly_past');
-  assert.strictEqual(itemPast.schedule.lastRunKey, '2026-10-09');
   const duePastDay = await scheduler.checkDueSchedules(saveAfterTime);
   assert.strictEqual(duePastDay.some((s) => s.id === 'sc_weekly_past'), false);
 
@@ -1534,7 +1689,7 @@ async function testWeeklyScheduleRules() {
     command: '/weekly_missed',
     title: '놓친 주간 보고',
     prompt: '주간 보고',
-    schedule: { enabled: true, type: 'weekly', dayOfWeek: 1, time: '09:00', lastRunKey: '2026-10-05' },
+    schedule: { enabled: true, type: 'weekly', dayOfWeek: 1, time: '09:00' },
   }, new Date(2026, 9, 5, 10, 0, 0));
   await scheduler.markExecuted('sc_weekly_missed', new Date(2026, 9, 5, 10, 0, 0));
   const tuesdayNextWeek = new Date(2026, 9, 13, 8, 0, 0);
@@ -1551,7 +1706,7 @@ async function testWeeklyScheduleRules() {
     command: '/monthly_missed',
     title: '놓친 월간 보고',
     prompt: '월간 보고',
-    schedule: { enabled: true, type: 'monthly', dayOfMonth: 10, time: '09:00', lastRunKey: '2026-09' },
+    schedule: { enabled: true, type: 'monthly', dayOfMonth: 10, time: '09:00' },
   }, new Date(2026, 9, 1, 8, 0, 0));
   const dueMonthlyMissed = await scheduler.checkDueSchedules(new Date(2026, 9, 12, 8, 0, 0));
   assert.strictEqual(dueMonthlyMissed.some((s) => s.id === 'sc_monthly_missed'), true, 'Missed monthly run must catch up later in the same month');
@@ -1743,7 +1898,6 @@ async function testMissedSchedulePeriodChangeCatchUp() {
         enabled: true,
         type: 'daily',
         time: '23:00',
-        lastRunKey: '2026-10-09',
         lastRunTimestamp: runOct10Catchup.getTime(),
       },
     }, new Date(2026, 9, 9, 23, 0, 0));
@@ -6348,8 +6502,7 @@ async function testShortcutWritesDoNotClobber() {
     const ids = list.map((item) => item.id).sort();
     assert.deepStrictEqual(ids, ['added', 'keep']);
     const kept = list.find((item) => item.id === 'keep');
-    assert.strictEqual(kept.schedule.lastRunKey, '2026-10-06');
-    assert.ok(kept.schedule.lastRunTimestamp);
+    assert.strictEqual(kept.schedule.lastRunTimestamp, when.getTime());
   } finally {
     globalThis.chrome.storage.local = previousStorage;
   }
@@ -10267,8 +10420,8 @@ async function testScheduledRunStartsBeforeMark() {
   console.log('✓ Scheduled run marks executed only when execution starts, before completion.');
 }
 
-async function testScheduledRunRefusalDoesNotAdvanceLastRunKey() {
-  console.log('\n[TEST] Rejected scheduled run does not advance lastRunKey and stays due...');
+async function testScheduledRunRefusalKeepsOccurrenceDue() {
+  console.log('\n[TEST] Rejected scheduled run leaves the occurrence due for a retry...');
   const store = {};
   const prevStorage = globalThis.chrome.storage.local;
   globalThis.chrome.storage.local = {
@@ -10323,12 +10476,11 @@ async function testScheduledRunRefusalDoesNotAdvanceLastRunKey() {
 
       const dueAfterRefusal = await scheduler.checkDueSchedules(runDate);
       assert.strictEqual(dueAfterRefusal.length, 1);
-      assert.strictEqual(dueAfterRefusal[0].schedule.lastRunKey, '2026-10-07');
     }
   } finally {
     globalThis.chrome.storage.local = prevStorage;
   }
-  console.log('✓ Rejected scheduled runs keep lastRunKey unchanged so catch-up retries.');
+  console.log('✓ Rejected scheduled runs keep the occurrence due so catch-up retries.');
 }
 
 async function testFutureRunRecordIsRecalculated() {
@@ -14662,11 +14814,15 @@ async function runAll() {
   testPublicPageUrl();
   await testSensitiveDataMasking();
   await testSchedulerAndShortcuts();
-  await testResaveKeepsLastRunKey();
+  await testResaveKeepsRecordedRun();
   await testDuplicateCommandSaveIsRejected();
   await testSuggestedTaskCommandIsUnused();
   await testMonthlyScheduleRules();
   await testInvalidMonthlyScheduleRecovery();
+  await testScheduleFiresOnceAfterEastToWestTravel();
+  await testScheduleDoesNotRefireAfterWestToEastTravel();
+  await testNewScheduleWaitsForNextOccurrence();
+  await testLegacyRunKeyMigratesToTimestamp();
   await testWeeklyScheduleRules();
   await testMissedSchedulePeriodChangeCatchUp();
   testParseAvailableModels();
@@ -14793,7 +14949,7 @@ async function runAll() {
   await testAgentLoopEndsBridgeRunOnExit();
   await testTokenBudgetStoredAndPassedToScheduledRun();
   await testScheduledRunStartsBeforeMark();
-  await testScheduledRunRefusalDoesNotAdvanceLastRunKey();
+  await testScheduledRunRefusalKeepsOccurrenceDue();
   await testFutureRunRecordIsRecalculated();
   await testScheduledRunOnlyExecutedOnceWithMultiplePanels();
   await testScheduledRunLockPreventsConcurrentExecution();
