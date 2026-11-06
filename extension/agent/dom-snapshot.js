@@ -16,6 +16,8 @@ export const INTERACTIVE_QUERY = [
   'select',
   'textarea',
   'summary',
+  'progress',
+  'meter',
   '[role="button"]',
   '[role="link"]',
   '[role="menuitem"]',
@@ -34,6 +36,8 @@ export const INTERACTIVE_QUERY = [
   '[role="combobox"]',
   '[role="slider"]',
   '[role="spinbutton"]',
+  '[role="progressbar"]',
+  '[role="meter"]',
   '[role="option"]',
   '[onclick]',
   '[tabindex]:not([tabindex^="-"]):not(h1,h2,h3,h4,h5,h6,p,blockquote,pre)',
@@ -517,7 +521,11 @@ export function isValueControl(el) {
 }
 
 function ownSensitiveValueFlags(el, label) {
-  if (!isValueControl(el)) return { isPassword: false, isPayment: false, isIdentity: false };
+  const role = String(el.getAttribute?.('role') || '').toLowerCase();
+  const tag = String(el.tagName || '').toLowerCase();
+  if (!isValueControl(el) && tag !== 'meter' && tag !== 'progress' && !['slider', 'spinbutton', 'progressbar', 'meter'].includes(role)) {
+    return { isPassword: false, isPayment: false, isIdentity: false };
+  }
   const inputmode = (typeof el.getAttribute === 'function' ? el.getAttribute('inputmode') : '') || el.inputMode || el.inputmode || '';
   return sensitiveFieldFlags({
     type: (typeof el.getAttribute === 'function' ? el.getAttribute('type') : el.type) || '',
@@ -583,10 +591,13 @@ export function formatObservationLine(item) {
   const rawValue = item?.value;
   const isSensitive = item?.flags?.isPassword || item?.flags?.isPayment || item?.flags?.isIdentity || item?.type === 'password';
   const isToggle = item?.type === 'checkbox' || item?.type === 'radio';
-  if (rawValue && (rawValue !== name || item?.tag === 'select') && !(isToggle && rawValue === 'on')) {
+  const isRange = ['slider', 'spinbutton', 'progressbar', 'meter'].includes(role);
+  if (rawValue && (rawValue !== name || item?.tag === 'select' || isRange) && !(isToggle && rawValue === 'on')) {
     const shown = isSensitive ? maskSensitiveText(String(rawValue)) : clipText(String(rawValue).replace(/\s+/g, ' '), 80);
     if (shown) parts.push(`value="${shown}"`);
   }
+  if (item?.min !== undefined) parts.push(`min="${clipText(String(item.min).replace(/\s+/g, ' '), 80)}"`);
+  if (item?.max !== undefined) parts.push(`max="${clipText(String(item.max).replace(/\s+/g, ' '), 80)}"`);
   if (item?.type === 'file') parts.push('file-input');
   if (item?.state) parts.push(String(item.state));
   if (item?.region) parts.push(`region=${item.region}`);
@@ -758,6 +769,8 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       if (tag === 'button' || tag === 'summary') return 'button';
       if (tag === 'a') return 'link';
       if (tag === 'option') return 'option';
+      if (tag === 'progress') return 'progressbar';
+      if (tag === 'meter') return 'meter';
       if (tag === 'input') {
         if (type === 'search') return 'searchbox';
         if (type === 'checkbox') return 'checkbox';
@@ -834,6 +847,24 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
           selectedValue = maskSensitiveText(selectedValue);
         }
       }
+      let value = tag === 'select' ? selectedValue : (tag === 'input' || tag === 'textarea' || isValueControl(el)) ? text : '';
+      let min;
+      let max;
+      if (['slider', 'spinbutton', 'progressbar', 'meter'].includes(role)) {
+        const nativeRange = tag === 'input' && type === 'range';
+        const nativeMeter = tag === 'meter';
+        const nativeProgress = tag === 'progress';
+        const nativeBounded = nativeRange || nativeMeter || nativeProgress;
+        const defaultMin = role === 'spinbutton' ? undefined : '0';
+        const defaultMax = role === 'spinbutton' ? undefined : '100';
+        const nativeMin = nativeRange ? el.min || '0' : nativeMeter ? String(el.min) : '0';
+        const nativeMax = nativeRange ? el.max || '100' : String(el.max);
+        min = nativeBounded ? nativeMin : (el.getAttribute('aria-valuemin') ?? defaultMin);
+        max = nativeBounded ? nativeMax : (el.getAttribute('aria-valuemax') ?? defaultMax);
+        const nativeValue = (tag === 'input' || nativeMeter || (nativeProgress && el.hasAttribute('value'))) ? String(el.value) : '';
+        value = asText(el.getAttribute('aria-valuetext') || nativeValue || el.getAttribute('aria-valuenow') || '');
+        if ((isPassword || isPayment || isIdentity) && value) value = '(filled, ' + value.length + ' chars)';
+      }
 
       return {
         el,
@@ -866,7 +897,9 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         optionCount,
         region: landmarkOf(el),
         state: controlState(el),
-        value: tag === 'select' ? selectedValue : (tag === 'input' || tag === 'textarea' || isValueControl(el)) ? text : '',
+        value,
+        min,
+        max,
       };
     }
 
@@ -1142,6 +1175,8 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         region: item.region || '',
         state: item.state || '',
         value: item.value || '',
+        min: item.min,
+        max: item.max,
         found: candidate.found,
       });
     }
