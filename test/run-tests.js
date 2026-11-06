@@ -92,7 +92,7 @@ async function testManifest() {
 
   // Strict permission requirement:
   // "권한은 sidePanel, tabs, tabGroups, debugger, storage만."
-  const expectedPermissions = ['sidePanel', 'tabs', 'tabGroups', 'debugger', 'storage', 'alarms'].sort();
+  const expectedPermissions = ['sidePanel', 'tabs', 'tabGroups', 'debugger', 'storage', 'alarms', 'notifications'].sort();
   const actualPermissions = [...content.permissions].sort();
   assert.deepStrictEqual(
     actualPermissions,

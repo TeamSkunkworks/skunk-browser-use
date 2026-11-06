@@ -1,0 +1,209 @@
+export const SCHEDULED_NOTIFICATIONS_SETTING = 'scheduledNotificationsEnabled';
+
+const STATE_KEY = 'scheduledNotificationState';
+const NOTIFICATION_PREFIX = 'agy-scheduled:';
+const NOTIFICATION_ID_PATTERN = /^agy-scheduled:(\d+):/;
+const CLICK_TARGET_LIMIT = 50;
+const NAVIGATION_LIMIT = 20;
+const PENDING_LIMIT = 100;
+const TITLE_LIMIT = 120;
+const THREAD_ID_LIMIT = 200;
+const DEFAULT_TITLE = '예약 작업';
+const PENDING_TITLE = '패널을 열면 실행됩니다';
+const RESULT_TITLES = new Map([
+  ['done', '예약 작업이 완료되었습니다'],
+  ['error', '예약 작업에 오류가 발생했습니다'],
+  ['stopped', '예약 작업이 중지되었습니다'],
+  ['paused', '예약 작업이 일시 정지되었습니다'],
+]);
+
+function positiveInteger(value) {
+  return Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+function recordOf(value) {
+  return value && typeof value === 'object' && !Array.isArray(value) ? { ...value } : {};
+}
+
+function displayTitle(value) {
+  const text = typeof value === 'string' ? value.trim().slice(0, TITLE_LIMIT) : '';
+  return text || DEFAULT_TITLE;
+}
+
+function threadIdOf(value) {
+  return typeof value === 'string' && value ? value.slice(0, THREAD_ID_LIMIT) : null;
+}
+
+function notificationIdFor(tabId) {
+  const nonce = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+  return `${NOTIFICATION_PREFIX}${tabId ?? 0}:${nonce}`;
+}
+
+function parseNotificationId(id) {
+  const match = typeof id === 'string' ? NOTIFICATION_ID_PATTERN.exec(id) : null;
+  if (!match) return null;
+  const tabId = Number(match[1]);
+  return { tabId: tabId > 0 ? tabId : null };
+}
+
+function keepNewest(record, limit) {
+  const entries = Object.entries(record);
+  if (entries.length <= limit) return record;
+  entries.sort(([, a], [, b]) => (b.createdAt || 0) - (a.createdAt || 0));
+  return Object.fromEntries(entries.slice(0, limit));
+}
+
+export function createScheduledNotifications({
+  chromeApi = globalThis.chrome,
+  openSidePanel,
+  postToReadyPanels,
+  now = () => Date.now(),
+}) {
+  let queue = Promise.resolve();
+
+  function serialize(task) {
+    const run = queue.then(task);
+    queue = run.catch(() => {});
+    return run;
+  }
+
+  async function readState() {
+    const stored = await chromeApi.storage.local.get(STATE_KEY);
+    const saved = stored?.[STATE_KEY];
+    return {
+      clickTargets: recordOf(saved?.clickTargets),
+      navigations: recordOf(saved?.navigations),
+      pending: recordOf(saved?.pending),
+    };
+  }
+
+  function mutate(change) {
+    return serialize(async () => {
+      const state = await readState();
+      const result = await change(state);
+      state.clickTargets = keepNewest(state.clickTargets, CLICK_TARGET_LIMIT);
+      state.navigations = keepNewest(state.navigations, NAVIGATION_LIMIT);
+      state.pending = keepNewest(state.pending, PENDING_LIMIT);
+      await chromeApi.storage.local.set({ [STATE_KEY]: state });
+      return result;
+    });
+  }
+
+  async function isEnabled() {
+    const stored = await chromeApi.storage.local.get(SCHEDULED_NOTIFICATIONS_SETTING);
+    return stored?.[SCHEDULED_NOTIFICATIONS_SETTING] !== false;
+  }
+
+  async function activeTabId() {
+    try {
+      const [tab] = await chromeApi.tabs.query({ active: true, lastFocusedWindow: true });
+      return positiveInteger(tab?.id);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function show(id, title, message) {
+    return chromeApi.notifications.create(id, {
+      type: 'basic',
+      iconUrl: chromeApi.runtime.getURL('icons/icon128.png'),
+      title,
+      message,
+    });
+  }
+
+  async function clearNotification(id) {
+    try {
+      await chromeApi.notifications.clear(id);
+    } catch (_) {}
+  }
+
+  function deliverNavigation(tabId) {
+    return mutate((state) => {
+      const navigation = state.navigations[tabId];
+      if (!navigation) return false;
+      const message = { type: 'OPEN_SCHEDULED_HISTORY', threadId: navigation.threadId };
+      if (navigation.view) message.view = navigation.view;
+      const delivered = postToReadyPanels(tabId, message);
+      if (delivered) delete state.navigations[tabId];
+      return delivered;
+    });
+  }
+
+  async function notifyPending(item) {
+    try {
+      const occurrence = positiveInteger(item?.occurrenceTimestamp);
+      if (!item?.id || occurrence == null || !(await isEnabled())) return false;
+      const tabId = await activeTabId();
+      const id = notificationIdFor(tabId);
+      const message = displayTitle(item.title);
+      return await mutate(async (state) => {
+        if (state.pending[item.id]?.occurrenceTimestamp === occurrence) return false;
+        await show(id, PENDING_TITLE, message);
+        const createdAt = now();
+        state.clickTargets[id] = { threadId: null, view: 'shortcuts', createdAt };
+        state.pending[item.id] = { occurrenceTimestamp: occurrence, createdAt };
+        return true;
+      });
+    } catch (err) {
+      console.warn('[Notifications] Pending notification failed:', err?.message);
+      return false;
+    }
+  }
+
+  async function notifyResult(message) {
+    try {
+      const title = RESULT_TITLES.get(message?.outcome);
+      if (!title || !(await isEnabled())) return false;
+      const tabId = positiveInteger(message.tabId);
+      const id = notificationIdFor(tabId);
+      const threadId = threadIdOf(message.threadId);
+      const body = displayTitle(message.title);
+      return await mutate(async (state) => {
+        await show(id, title, body);
+        state.clickTargets[id] = { threadId, view: null, createdAt: now() };
+        return true;
+      });
+    } catch (err) {
+      console.warn('[Notifications] Result notification failed:', err?.message);
+      return false;
+    }
+  }
+
+  async function onNotificationClicked(notificationId) {
+    const parsed = parseNotificationId(notificationId);
+    if (!parsed) return false;
+    const opened = parsed.tabId == null ? Promise.resolve(false) : openSidePanel(parsed.tabId).catch(() => false);
+    const target = await mutate((state) => {
+      const found = state.clickTargets[notificationId] ?? null;
+      delete state.clickTargets[notificationId];
+      return found;
+    });
+    await clearNotification(notificationId);
+    if (!(await opened) || target == null) return false;
+    await mutate((state) => {
+      state.navigations[parsed.tabId] = { threadId: target.threadId, view: target.view, createdAt: now() };
+    });
+    await deliverNavigation(parsed.tabId);
+    return true;
+  }
+
+  function onPanelReady(tabId) {
+    if (positiveInteger(tabId) == null) return Promise.resolve(false);
+    return deliverNavigation(tabId);
+  }
+
+  function onTabRemoved(tabId) {
+    return mutate((state) => {
+      delete state.navigations[tabId];
+    });
+  }
+
+  return {
+    notifyPending,
+    notifyResult,
+    onNotificationClicked,
+    onPanelReady,
+    onTabRemoved,
+  };
+}

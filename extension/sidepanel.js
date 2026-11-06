@@ -15,7 +15,7 @@ import { assignGifObjectUrl, revokeGifUrlsUnder } from './gif-object-url.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from './submit-gate.js';
 import { slashQuery } from './slash-query.js';
 import { headerTabId } from './header-tab.js';
-import { createScheduledRunner } from './scheduled-runner.js';
+import { createScheduledRunner, notifyScheduledRunFinished } from './scheduled-runner.js';
 import { icon } from './ui-icons.js';
 import { createStatusVerifier } from './status-verifier.js';
 import { renderMarkdown } from './markdown.js';
@@ -91,6 +91,7 @@ const drawerMaxTokensInput = document.getElementById('drawerMaxTokensInput');
 const drawerUserInstructions = document.getElementById('drawerUserInstructions');
 const drawerUserInstructionsCount = document.getElementById('drawerUserInstructionsCount');
 const drawerUserInstructionsScheduled = document.getElementById('drawerUserInstructionsScheduled');
+const drawerScheduledNotificationsToggle = document.getElementById('drawerScheduledNotificationsToggle');
 const drawerHistoryToggle = document.getElementById('drawerHistoryToggle');
 const drawerHistoryMaskToggle = document.getElementById('drawerHistoryMaskToggle');
 const drawerHistoryMaxEntriesInput = document.getElementById('drawerHistoryMaxEntriesInput');
@@ -435,6 +436,7 @@ async function init() {
     'modelScreenEnabled',
     'userInstructions',
     'applyUserInstructionsToScheduled',
+    'scheduledNotificationsEnabled',
   ]);
   const port = Number(stored.bridgePort) || 8765;
   bridgeClient.setPort(port);
@@ -466,6 +468,7 @@ async function init() {
   applyUserInstructionsToScheduled = stored.applyUserInstructionsToScheduled === true;
   if (drawerUserInstructions) drawerUserInstructions.value = userInstructions;
   if (drawerUserInstructionsScheduled) drawerUserInstructionsScheduled.checked = applyUserInstructionsToScheduled;
+  if (drawerScheduledNotificationsToggle) drawerScheduledNotificationsToggle.checked = stored.scheduledNotificationsEnabled !== false;
   renderUserInstructionsCount();
   chrome.storage?.onChanged?.addListener((changes, area) => {
     if (area !== 'local') return;
@@ -478,6 +481,9 @@ async function init() {
     if (changes.applyUserInstructionsToScheduled) {
       applyUserInstructionsToScheduled = changes.applyUserInstructionsToScheduled.newValue === true;
       if (drawerUserInstructionsScheduled) drawerUserInstructionsScheduled.checked = applyUserInstructionsToScheduled;
+    }
+    if (changes.scheduledNotificationsEnabled && drawerScheduledNotificationsToggle) {
+      drawerScheduledNotificationsToggle.checked = changes.scheduledNotificationsEnabled.newValue !== false;
     }
   });
   await loadHistorySettings();
@@ -1021,7 +1027,16 @@ async function executeAgentTurn(goal, turn, options) {
     submitGate.leave();
     setRunningUI(false);
     finishTurn(turn);
-    await saveTurnToHistory(turn, { goal, isScheduled });
+    const threadId = await saveTurnToHistory(turn, { goal, isScheduled });
+    if (isScheduled) {
+      notifyScheduledRunFinished({
+        shortcutId: options.shortcutId,
+        title: options.shortcutTitle,
+        outcome: turn.outcome || 'error',
+        threadId,
+        tabId: boundTabId,
+      });
+    }
     await finishRunGif(turn);
     await refreshActiveTab();
   }
@@ -1047,7 +1062,10 @@ async function saveTurnToHistory(turn, { goal, isScheduled }) {
       },
     });
     if (thread && !isScheduled) historyThreadId = thread.id;
-  } catch (_) {}
+    return thread?.id ?? null;
+  } catch (_) {
+    return null;
+  }
 }
 
 function composerReplayPathFor(goal) {
@@ -1840,6 +1858,16 @@ function closeSettingsDrawer() {
   btnOpenSettings.focus();
 }
 
+function openScheduledHistory({ threadId = null, view } = {}) {
+  if (historyView.isOpen()) historyView.close();
+  if (!threadId && view === 'shortcuts') {
+    openSettingsDrawer();
+    return;
+  }
+  if (!settingsDrawer.classList.contains('hidden')) closeSettingsDrawer();
+  historyView.open({ threadId });
+}
+
 async function renderShortcutsList() {
   const list = await scheduler.getShortcuts();
   savedShortcutsList.innerHTML = '';
@@ -2206,6 +2234,9 @@ function setupSettingsDrawerListeners() {
   drawerHistoryMaskToggle.onchange = async () => {
     await chrome.storage.local.set({ historyMaskInputs: drawerHistoryMaskToggle.checked });
   };
+  drawerScheduledNotificationsToggle.onchange = async () => {
+    await chrome.storage.local.set({ scheduledNotificationsEnabled: drawerScheduledNotificationsToggle.checked });
+  };
   bindHistoryLimitInput(drawerHistoryMaxEntriesInput, 'historyMaxEntries');
   bindHistoryLimitInput(drawerHistoryMaxDaysInput, 'historyMaxDays');
   btnClearHistorySettings.onclick = async () => {
@@ -2262,11 +2293,15 @@ function setupBackgroundCommunication() {
             } catch (_) {}
           });
         }
+        if (message?.type === 'OPEN_SCHEDULED_HISTORY') openScheduledHistory(message);
       });
       bgPort.onDisconnect.addListener(() => {
         bgPort = null;
         setTimeout(connectBackgroundPort, 1000);
       });
+      try {
+        bgPort.postMessage({ type: 'SCHEDULED_HISTORY_READY' });
+      } catch (_) {}
     } catch (_) {
       bgPort = null;
     }

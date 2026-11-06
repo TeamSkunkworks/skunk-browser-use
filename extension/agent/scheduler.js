@@ -327,7 +327,7 @@ export class SchedulerManager {
         }
       }
 
-      due.push(item);
+      due.push({ ...item, occurrenceTimestamp: occurrence.getTime() });
     }
 
     return due;

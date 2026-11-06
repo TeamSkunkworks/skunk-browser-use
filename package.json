@@ -8,7 +8,7 @@
     "bridge": "node bridge/server.js",
     "mcp": "node bridge/mcp.js",
     "dev": "node --env-file=bridge/dev.env bridge/server.js",
-    "test": "node --test test/test-replay.js test/test-action-coordinates.js test/test-copy-feedback.js test/test-dev-log-summary.js test/test-warm-standby.js test/test-run-history-quota.js test/test-network-response.js test/test-mcp.js test/test-scheduler-periods.js && node test/test-comment-policy.js && node test/test-per-tab-sidepanel.js && node test/run-tests.js && node test/test-agent-e2e.js && node test/test-observation-masking.js && node test/test-markdown.js && node test/test-exec-scope.js && node test/test-model-screen.js",
+    "test": "node --test test/test-replay.js test/test-action-coordinates.js test/test-copy-feedback.js test/test-dev-log-summary.js test/test-warm-standby.js test/test-run-history-quota.js test/test-network-response.js test/test-mcp.js test/test-scheduler-periods.js test/test-scheduled-notifications.js && node test/test-comment-policy.js && node test/test-per-tab-sidepanel.js && node test/run-tests.js && node test/test-agent-e2e.js && node test/test-observation-masking.js && node test/test-markdown.js && node test/test-exec-scope.js && node test/test-model-screen.js",
     "test:chromium": "node --test test/test-smart-scroll.js && node test/test-chromium-integration.js && node test/test-sidepanel-ui.js",
     "measure:session": "node scripts/measure-agy-session.js",
     "measure:log": "node scripts/summarize-dev-log.js",
