@@ -305,6 +305,25 @@ async function testObservationMasksSecretsOnRealChrome(client) {
   console.log('✓ Secret values stay out of the observation and every observed ref resolves in the DOM.');
 }
 
+async function testInternationalSecretsOnRealChrome(client) {
+  console.log('\n[TEST] International password, payment, and identity hints mask text inputs...');
+  const fields = [
+    ...['Passwort', 'Kennwort', '密码', '密碼', 'Mot de passe', 'Contraseña', 'IBAN', 'Social security number'].map((label) => ({ label })),
+    ...['cc_number', 'ccnum', 'cc-number', 'iban', 'social_security_number'].flatMap((hint) => [{ name: hint }, { id: hint }]),
+  ].map((field, index) => ({ ...field, id: field.id || `secret-${index}`, value: `private-value-${index}` }));
+  const html = fields.map(({ id, label, name, value }) => `<label for="${id}">${label || 'Field'}</label><input type="text" id="${id}" name="${name || ''}" value="${value}">`).join('');
+  const { evaluate, controller } = await openPage(client, `<form>${html}</form>`, `document.querySelectorAll('input').length === ${fields.length}`, { width: 1280, height: 2000 });
+  const snapshot = await controller.takeSnapshot(1, { vision: false });
+  const observed = formatObservationLines(snapshot.interactiveElements);
+  for (const field of fields) {
+    assert.ok(!observed.includes(field.value), `Plaintext leaked for ${JSON.stringify(field)}:\n${observed}`);
+    const ref = await evaluate(`document.getElementById(${JSON.stringify(field.id)}).getAttribute('data-agy-ref')`);
+    const row = observed.split('\n').find((line) => line.startsWith(`[${ref}] `));
+    assert.ok(row?.includes(`value="(filled, ${field.value.length} chars)"`), `Masked row missing for ${JSON.stringify(field)}:\n${observed}`);
+  }
+  console.log('✓ International labels and name/id hints keep text input values out of observations.');
+}
+
 async function testPortalObservationGroupsRegionsOnRealChrome(client) {
   console.log('\n[TEST] A portal page lists each control once and prints each region once in a real Chromium...');
   const { evaluate, controller } = await openPage(client, PORTAL, "Boolean(document.querySelector('footer nav'))", { width: 1280, height: 2000 });
@@ -516,6 +535,7 @@ async function runAll() {
     installChromeShim(client);
     await testPrivateUseGlyphsOnRealChrome(client);
     await testObservationMasksSecretsOnRealChrome(client);
+    await testInternationalSecretsOnRealChrome(client);
     await testPortalObservationGroupsRegionsOnRealChrome(client);
     await testSignupFormListsLabeledControlsOnceOnRealChrome(client);
     await testNonControlsKeepTheirTextOnRealChrome(client);
