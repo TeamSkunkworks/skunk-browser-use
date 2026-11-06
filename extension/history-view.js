@@ -37,6 +37,8 @@ export function createHistoryView({
   elements,
   renderStep,
   onReuseGoal,
+  onDeleteThread,
+  onClear,
   confirmClear = (message) => globalThis.confirm(message),
   doc = document,
 }) {
@@ -75,6 +77,7 @@ export function createHistoryView({
       open,
       iconButton(doc, 'trash', `${summary.goal} 기록 삭제`, async () => {
         await store.remove(summary.id);
+        onDeleteThread?.(summary.id);
         await renderList();
       }),
     );
@@ -163,6 +166,7 @@ export function createHistoryView({
     remove.type = 'button';
     remove.onclick = async () => {
       await store.remove(summary.id);
+      onDeleteThread?.(summary.id);
       await showList();
     };
     actions.append(reuse, remove);
@@ -229,6 +233,7 @@ export function createHistoryView({
   async function clearAll() {
     if (!confirmClear(CLEAR_CONFIRM)) return false;
     await store.clear();
+    onClear?.();
     if (isOpen()) await showList();
     return true;
   }

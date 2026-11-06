@@ -691,6 +691,79 @@ try {
       assert.strictEqual(await isHidden(page, 'historyListView'), false);
     }));
 
+  await run('기록에서 대화를 지운 뒤 다음 턴을 저장하면 새 스레드로 저장된다', () =>
+    openSidepanel({ bridge: answerWith('답변') }, async (page) => {
+      await waitForReady(page);
+      await submitGoal(page, '첫 번째 질문');
+      await waitForText(page, '.turn-answer', '답변');
+
+      const initialThreadId = await page.evaluate(async () => {
+        const data = await chrome.storage.local.get(null);
+        const key = Object.keys(data).find((k) => k.startsWith('runHistory:'));
+        return key ? data[key].id : null;
+      });
+      assert.ok(initialThreadId);
+
+      await page.click('#btnOpenHistory');
+      await waitForText(page, '#historyList', '첫 번째 질문');
+      await page.click('#historyList .icon-btn');
+      await waitForText(page, '#historyList', '저장된 기록이 없습니다.');
+      await page.click('#btnCloseHistory');
+
+      await submitGoal(page, '두 번째 질문');
+      await waitForCount(page, '.turn-answer', 2);
+      await waitForCount(page, '.agent-turn.is-running', 0);
+      const { finalThreadId, threadCount } = await page.evaluate(async () => {
+        const data = await chrome.storage.local.get(null);
+        const keys = Object.keys(data).filter((k) => k.startsWith('runHistory:'));
+        return {
+          finalThreadId: keys[0] ? data[keys[0]].id : null,
+          threadCount: keys.length,
+        };
+      });
+
+      assert.strictEqual(threadCount, 1);
+      assert.ok(finalThreadId);
+      assert.notStrictEqual(finalThreadId, initialThreadId);
+    }));
+
+  await run('기록을 전체 삭제한 뒤 다음 턴을 저장하면 새 스레드로 저장된다', () =>
+    openSidepanel({ bridge: answerWith('답변') }, async (page) => {
+      await waitForReady(page);
+      await submitGoal(page, '첫 번째 질문');
+      await waitForText(page, '.turn-answer', '답변');
+
+      const initialThreadId = await page.evaluate(async () => {
+        const data = await chrome.storage.local.get(null);
+        const key = Object.keys(data).find((k) => k.startsWith('runHistory:'));
+        return key ? data[key].id : null;
+      });
+      assert.ok(initialThreadId);
+
+      await page.click('#btnOpenHistory');
+      await waitForText(page, '#historyList', '첫 번째 질문');
+      page.once('dialog', (dialog) => dialog.accept());
+      await page.click('#btnClearHistory');
+      await waitForText(page, '#historyList', '저장된 기록이 없습니다.');
+      await page.click('#btnCloseHistory');
+
+      await submitGoal(page, '두 번째 질문');
+      await waitForCount(page, '.turn-answer', 2);
+      await waitForCount(page, '.agent-turn.is-running', 0);
+      const { finalThreadId, threadCount } = await page.evaluate(async () => {
+        const data = await chrome.storage.local.get(null);
+        const keys = Object.keys(data).filter((k) => k.startsWith('runHistory:'));
+        return {
+          finalThreadId: keys[0] ? data[keys[0]].id : null,
+          threadCount: keys.length,
+        };
+      });
+
+      assert.strictEqual(threadCount, 1);
+      assert.ok(finalThreadId);
+      assert.notStrictEqual(finalThreadId, initialThreadId);
+    }));
+
   await run('기록 상세 코드 블록은 아이콘과 복사 피드백을 제공한다', () =>
     openSidepanel({ bridge: answerWith('```js\nconsole.log(42);\n```\n\n```sh\necho hi\n```') }, async (page) => {
       await waitForReady(page);

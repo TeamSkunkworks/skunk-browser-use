@@ -310,10 +310,10 @@ export class RunHistoryStore {
     await this.ensureMigrated();
     return this.withLock(async () => {
       const index = await this.readIndex();
-      const known = threadId && index.some((entry) => entry.id === threadId);
+      const known = Boolean(threadId && index.some((entry) => entry.id === threadId));
       const existing = known ? await this.readThread(threadId) : null;
       const thread = existing || {
-        id: threadId || newThreadId(now),
+        id: known ? threadId : newThreadId(now),
         goal: record.goal,
         scheduled: Boolean(scheduled),
         createdAt: record.startedAt || now,
