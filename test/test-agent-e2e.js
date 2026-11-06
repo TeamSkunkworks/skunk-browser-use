@@ -2223,6 +2223,36 @@ async function runE2ETests() {
   assert.strictEqual(loop42.isRunning, false);
   console.log('✓ Scenario 43 passed: Javascript repeating an unchanged result is still a stall');
 
+  console.log('[Scenario 44] Javascript polling a changing result on an unchanged page stops before maxSteps');
+  setupMockChrome([{ id: 132, url: 'https://store.example.com/items', title: 'Store' }]);
+  const cdp43 = new MockCdpController();
+  let ticks43 = 0;
+  cdp43.runPageScript = async (tabId, params) => {
+    ticks43 += 1;
+    cdp43.executedActions.push({ type: 'javascript', code: params.code });
+    return { ok: true, detail: `tick ${ticks43}` };
+  };
+  const pollActions43 = [];
+  for (let i = 1; i <= 20; i += 1) {
+    pollActions43.push({ action: 'javascript', code: 'return poll()', reason: `poll ${i}` });
+  }
+  const loop43 = new AgentLoop({
+    cdpController: cdp43,
+    maxSteps: 20,
+    maxUnchangedSteps: 6,
+  });
+  const mockBridge43 = new MockBridgeClient(pollActions43);
+  const res43 = await loop43.start({
+    goal: '페이지는 그대로인데 JS 결과만 바뀌는 폴링',
+    targetTabId: 132,
+    bridgeClient: mockBridge43,
+  });
+  assert.strictEqual(res43.success, false);
+  assert.ok(String(res43.reason).includes('페이지 변화 없는 상태가 6스텝 연속'), res43.reason);
+  assert.strictEqual(cdp43.executedActions.filter((entry) => entry.type === 'javascript').length, 6);
+  assert.strictEqual(loop43.isRunning, false);
+  console.log('✓ Scenario 44 passed: Changing results of a repeated javascript call are not progress');
+
   console.log('\nAll End-to-End Simulation Scenarios Passed Successfully!');
 }
 
