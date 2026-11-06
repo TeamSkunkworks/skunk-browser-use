@@ -324,6 +324,47 @@ async function testInternationalSecretsOnRealChrome(client) {
   console.log('✓ International labels and name/id hints keep text input values out of observations.');
 }
 
+async function testSplitOtpOnRealChrome(client) {
+  console.log('\n[TEST] Split OTP values stay masked within their groups...');
+  const digits = (prefix, wrap = false, sharedLabel = false) => [...'471902'].map((value, index) => {
+    const input = `<input id="${prefix}-${index}" maxlength="1" aria-label="Digit ${index + 1}" value="${value}" ${index === 0 ? 'autocomplete="one-time-code"' : ''} ${sharedLabel ? 'aria-labelledby="shared-label"' : ''}>`;
+    return wrap ? `<span>${input}</span>` : input;
+  }).join('');
+  const html = `<form>
+    <div>${digits('siblings')}<input id="ordinary" aria-label="Count" value="8"><input id="separate" maxlength="1" aria-label="Rating" value="9"></div>
+    <fieldset><legend>Digits</legend>${digits('fieldset', true)}</fieldset>
+    <label>Digits ${digits('label', true)}</label>
+    <span id="shared-label">Digits</span>${digits('shared', true, true)}
+    <div><input id="unrelated" maxlength="1" aria-label="Quantity" value="3"></div>
+    <div><input id="empty" maxlength="1" aria-label="Digit 1" autocomplete="one-time-code"><input id="filled" maxlength="1" aria-label="Digit 2" value="5"></div>
+  </form>`;
+  const { evaluate, controller } = await openPage(client, html, "Boolean(document.getElementById('filled'))", { width: 1280, height: 2000 });
+  const snapshot = await controller.takeSnapshot(1, { vision: false });
+  const byId = Object.fromEntries(snapshot.interactiveElements.map((el) => [el.id, el]));
+  for (const prefix of ['siblings', 'fieldset', 'label', 'shared']) {
+    for (let index = 0; index < 6; index++) {
+      const item = byId[`${prefix}-${index}`];
+      assert.ok(item?.flags.isPassword, `${prefix}-${index} must inherit OTP sensitivity`);
+      assert.ok(formatObservationLine(item).includes('value="(filled, 1 chars)"'), formatObservationLine(item));
+    }
+  }
+  const read = await controller.readText(1, { ref: byId['siblings-1'].ref });
+  assert.strictEqual(read.ok, true);
+  assert.ok(read.detail.includes('(filled, 1 chars)'), read.detail);
+  assert.ok(formatObservationLine(byId.filled).includes('value="(filled, 1 chars)"'));
+  for (const [id, value] of [['ordinary', '8'], ['separate', '9'], ['unrelated', '3']]) {
+    assert.ok(!byId[id].flags.isPassword, `${id} must not inherit another group's sensitivity`);
+    assert.ok(formatObservationLine(byId[id]).includes(`value="${value}"`));
+  }
+  await evaluate("document.querySelector('#siblings-0').removeAttribute('autocomplete')");
+  controller.cachedSnapshot = null;
+  const updated = await controller.takeSnapshot(1, { vision: false });
+  const second = updated.interactiveElements.find((el) => el.id === 'siblings-1');
+  assert.ok(!second.flags.isPassword, 'Removing the OTP signal must not leave cached sensitivity');
+  assert.ok(formatObservationLine(second).includes('value="7"'));
+  console.log('✓ Sibling, fieldset, wrapping-label and shared-label OTP groups are masked without crossing group boundaries.');
+}
+
 async function testPortalObservationGroupsRegionsOnRealChrome(client) {
   console.log('\n[TEST] A portal page lists each control once and prints each region once in a real Chromium...');
   const { evaluate, controller } = await openPage(client, PORTAL, "Boolean(document.querySelector('footer nav'))", { width: 1280, height: 2000 });
@@ -536,6 +577,7 @@ async function runAll() {
     await testPrivateUseGlyphsOnRealChrome(client);
     await testObservationMasksSecretsOnRealChrome(client);
     await testInternationalSecretsOnRealChrome(client);
+    await testSplitOtpOnRealChrome(client);
     await testPortalObservationGroupsRegionsOnRealChrome(client);
     await testSignupFormListsLabeledControlsOnceOnRealChrome(client);
     await testNonControlsKeepTheirTextOnRealChrome(client);
