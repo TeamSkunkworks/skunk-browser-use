@@ -1869,6 +1869,51 @@ async function runE2ETests() {
   assert.strictEqual(scheduledLoop.history.filter((row) => row.action === 'switch_tab' && row.status === 'success').length, 2);
   console.log('✓ Scenario 41b passed: Scheduled runs only switch among owned tabs without activation');
 
+  console.log('[Scenario 41c] Tab listings expose only owned tabs to scheduled runs and all tabs to interactive runs');
+  for (const isScheduled of [true, false]) {
+    setupMockChrome([
+      { id: 100, url: 'https://bank.example.com/statements?acct=3322', title: 'My Bank - Statement', active: true },
+      { id: 101, url: 'https://agent.example.com/task?token=secret#section', title: 'Agent', active: false },
+      { id: 102, url: 'https://mail.example.com/inbox', title: 'Private Mail', windowId: 2 },
+      { id: 103, url: 'https://old-run.example.com/task', title: 'Previous run', windowId: 3, openerTabId: 101 },
+    ], [
+      { id: 1, type: 'normal', focused: true },
+      { id: 2, type: 'normal', focused: false },
+      { id: 3, type: 'popup', focused: false },
+    ]);
+    const listingBridge = new MockBridgeClient([
+      { action: 'list_tabs' },
+      { action: 'new_tab', url: 'https://agent.example.com/child?secret=value#fragment' },
+      { action: 'list_tabs' },
+      { action: 'switch_tab', tabId: 101 },
+      { action: 'list_tabs' },
+      { action: 'done', message: '목록 확인 완료' },
+    ]);
+    const listingLoop = new AgentLoop({ cdpController: new MockCdpController(), isScheduled, maxUnchangedSteps: 20 });
+    const listingResult = await listingLoop.start({ goal: '탭 목록 확인', targetTabId: 101, bridgeClient: listingBridge });
+    assert.strictEqual(listingResult.success, true);
+    const listings = listingLoop.history.filter((row) => row.action === 'list_tabs').map((row) => row.result);
+    const agentRow = '#101 Agent https://agent.example.com/task';
+    const childRow = '#8004 New tab https://agent.example.com/child';
+    const privateRows = [
+      '#100 My Bank - Statement https://bank.example.com/statements',
+      '#102 Private Mail https://mail.example.com/inbox',
+      '#103 (popup, opener #101) Previous run https://old-run.example.com/task',
+    ];
+    if (isScheduled) {
+      assert.deepStrictEqual(listings, [agentRow, `${agentRow}\n${childRow}`, `${agentRow}\n${childRow}`]);
+      for (const query of listingBridge.queries) {
+        assert.doesNotMatch(buildObservation(query), /My Bank|bank\.example\.com|Private Mail|mail\.example\.com|Previous run|old-run\.example\.com/);
+      }
+    } else {
+      const initialListing = [privateRows[0], agentRow, ...privateRows.slice(1)].join('\n');
+      const listing = await listingLoop.executeAction({ action: 'list_tabs' });
+      assert.strictEqual(listing.detail, `${initialListing}\n${childRow}`);
+      for (const row of privateRows.slice(0, 2)) assert.ok(buildObservation(listingBridge.queries[1]).includes(row));
+    }
+  }
+  console.log('✓ Scenario 41c passed: Scheduled tab listings stay within run ownership; interactive listings stay unchanged');
+
   console.log('[Scenario 41d] Successful scheduled runs close only unactivated owned tabs');
   function installActivation() {
     const listeners = [];

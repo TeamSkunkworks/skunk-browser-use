@@ -568,6 +568,7 @@ export class AgentLoop {
     vision,
     screenToModel,
     scope,
+    mcp,
     isScheduled,
     maxSteps,
     maxDurationMs,
@@ -611,7 +612,8 @@ export class AgentLoop {
     this.bridgeClient = bridgeClient;
     this.model = model;
     this.effort = effort || 'low';
-    this.scope = normalizeExecScope(scope);
+    this.mcp = mcp === true;
+    this.scope = this.mcp ? 'browser' : normalizeExecScope(scope);
     this.vision = vision !== false;
     this.screenToModel = modelScreenAllowed({ enabled: screenToModel, scope: this.scope, isScheduled: this.isScheduled });
     this.threadContext = Array.isArray(threadContext) ? threadContext : [];
@@ -848,6 +850,7 @@ export class AgentLoop {
           lastResults: currentLastResults,
           screenToModel: this.screenToModel,
           screenshot: modelFrame,
+          mcp: this.mcp ? true : undefined,
           userInstructions: this.userInstructions,
         });
         const shotPromise = this.startPanelShot(snapshot);
@@ -1501,7 +1504,8 @@ export class AgentLoop {
         const tabs = await chrome.tabs.query({});
         const windows = chrome.windows?.getAll ? await chrome.windows.getAll() : [];
         const popupWindowIds = new Set(windows.filter((window) => window.type === 'popup').map((window) => window.id));
-        const detail = tabs.map((tab) => {
+        const visibleTabs = this.isScheduled ? tabs.filter((tab) => this.ownsScheduledTab(tab.id)) : tabs;
+        const detail = visibleTabs.map((tab) => {
           const popup = popupWindowIds.has(tab.windowId)
             ? ` (popup${Number.isInteger(tab.openerTabId) ? `, opener #${tab.openerTabId}` : ''})`
             : '';

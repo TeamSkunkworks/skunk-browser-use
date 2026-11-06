@@ -14,6 +14,8 @@ import { normalizeUserImages } from '../extension/user-images.js';
 import { normalizeUserInstructions } from '../extension/user-instructions.js';
 import { modelScreenFrameFits } from '../extension/agent/screen-capture.js';
 import { pickDefaultModel } from '../extension/model-options.js';
+import { handleMcpRpc, incomingQueryScope } from './mcp-protocol.js';
+import { completeMcpResult, dispatchMcpTool, forgetMcpPanel, noteMcpPanel } from './mcp-hub.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -131,6 +133,80 @@ function listeningPort() {
   const addr = server.address();
   return addr && typeof addr === 'object' ? addr.port : PORT;
 }
+const MCP_BODY_LIMIT = 16384;
+
+function mcpJson(res, status, body) {
+  res.removeHeader('Access-Control-Allow-Origin');
+  res.removeHeader('Access-Control-Allow-Headers');
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  res.end(JSON.stringify(body));
+}
+
+function readHttpBody(req, limit) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > limit) {
+        reject(Object.assign(new Error('body too large'), { status: 413 }));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+async function handleMcpHttp(req, res) {
+  res.removeHeader('Access-Control-Allow-Origin');
+  res.removeHeader('Access-Control-Allow-Headers');
+  if (req.headers.origin) {
+    mcpJson(res, 403, { jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Forbidden' } });
+    return;
+  }
+  if (req.method !== 'POST') {
+    res.writeHead(405, { Allow: 'POST', 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Method Not Allowed');
+    return;
+  }
+  if (!tokensMatch(extractHttpToken(req))) {
+    mcpJson(res, 401, { jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Unauthorized' } });
+    return;
+  }
+  let raw;
+  try {
+    raw = await readHttpBody(req, MCP_BODY_LIMIT);
+  } catch (err) {
+    mcpJson(res, err.status || 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+    return;
+  }
+  let message;
+  try {
+    message = JSON.parse(raw.toString('utf8') || 'null');
+  } catch (_) {
+    mcpJson(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+    return;
+  }
+  const response = await handleMcpRpc(message, {
+    callTool: async (name, args) => {
+      console.log(`[Bridge] MCP ${name}`);
+      return dispatchMcpTool(name, args);
+    },
+  });
+  if (!response) {
+    res.writeHead(202);
+    res.end();
+    return;
+  }
+  mcpJson(res, 200, response);
+}
+
 
 const server = http.createServer((req, res) => {
   const remoteAddr = req.socket.remoteAddress;
@@ -183,6 +259,13 @@ const server = http.createServer((req, res) => {
     }).catch(() => {
       res.writeHead(500, { 'Content-Type': 'text/plain' });
       res.end('Status check failed');
+    });
+    return;
+  }
+
+  if (url.pathname === '/mcp') {
+    handleMcpHttp(req, res).catch(() => {
+      if (!res.headersSent) mcpJson(res, 500, { jsonrpc: '2.0', id: null, error: { code: -32603, message: 'Internal error' } });
     });
     return;
   }
@@ -750,6 +833,11 @@ wss.on('connection', (ws, req) => {
       abortQueries(ws);
     }
 
+    if (msg.type === 'query_action' && msg.mcp === true) {
+      msg.scope = incomingQueryScope(msg.scope, true);
+      msg.screenToModel = false;
+    }
+
     if (msg.type === 'query_action') registerClientRun(ws, msg.runId, msg.scope);
 
     if (msg.type === 'query_action' || msg.type === 'local_action') {
@@ -803,6 +891,16 @@ wss.on('connection', (ws, req) => {
           });
         }
       });
+      return;
+    }
+
+    if (msg.type === 'panel_state') {
+      noteMcpPanel(ws, msg);
+      return ws.send(JSON.stringify({ type: 'panel_state_ok' }));
+    }
+
+    if (msg.type === 'mcp_result') {
+      completeMcpResult(msg, ws);
       return;
     }
 
@@ -1003,6 +1101,7 @@ wss.on('connection', (ws, req) => {
       await closeSession(ws, isolatedSessions);
     });
     forgetClientRunImages(ws);
+    forgetMcpPanel(ws);
     clientRuns.delete(ws);
     console.log('[Bridge] Client disconnected');
   });

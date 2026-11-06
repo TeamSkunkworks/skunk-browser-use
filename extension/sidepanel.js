@@ -23,6 +23,7 @@ import { DEFAULT_EXEC_SCOPE, EXEC_SCOPE_CONFIRMS, IMAGE_ATTACHMENT_SCOPE_MESSAGE
 import { USER_IMAGE_MAX_COUNT } from './user-images.js';
 import { prepareUserImage } from './user-image-input.js';
 import { modelScreenAllowed } from './agent/screen-capture.js';
+import { formatRunResult, handleMcpPanelRequest, mcpNotice, mcpRefusalText } from './mcp-panel.js';
 import { USER_INSTRUCTIONS_LIMIT, instructionsForRun } from './user-instructions.js';
 
 const globalStatusDot = document.getElementById('globalStatusDot');
@@ -212,6 +213,11 @@ function setRadioValue(name, value) {
 const cdpController = new CdpController();
 const scheduler = new SchedulerManager();
 const bridgeClient = new BridgeClient();
+bridgeClient.onMcpRequest = (msg) => {
+  handleIncomingMcp(msg).catch((err) => {
+    bridgeClient.replyMcp({ id: msg?.id, ok: false, error: err?.message || '요청을 처리하지 못했습니다.' });
+  });
+};
 
 const queryTabId = typeof location !== 'undefined' && location.search ? Number(new URLSearchParams(location.search).get('tabId')) : null;
 const boundTabId = Number.isInteger(queryTabId) && queryTabId > 0 ? queryTabId : null;
@@ -491,6 +497,7 @@ async function init() {
       scheduleAutoReconnect();
     } else {
       setBridgeIndicator(true);
+      announcePanel();
       verifyAgyStatus();
     }
   };
@@ -746,6 +753,7 @@ async function validateSubmitPrerequisites(goal, options) {
           badge: '진행 중',
           title: '안내',
           tone: 'neutral',
+          note: options?.note || '',
         });
       }
     } else if (evaluation.reason === 'bridge_offline') {
@@ -753,6 +761,7 @@ async function validateSubmitPrerequisites(goal, options) {
         showSubmitRefusal(goal, '브리지 서버에 연결되어 있지 않아 작업을 시작할 수 없습니다.', {
           badge: '시작 안 됨',
           title: '시작할 수 없음',
+          note: options?.note || '',
         });
       }
     } else if (evaluation.reason === 'agy_not_ready') {
@@ -760,6 +769,7 @@ async function validateSubmitPrerequisites(goal, options) {
         showSubmitRefusal(goal, 'agy CLI가 준비되지 않아 작업을 시작할 수 없습니다. 상태 배너를 확인하세요.', {
           badge: '시작 안 됨',
           title: '시작할 수 없음',
+          note: options?.note || '',
         });
       }
     }
@@ -786,6 +796,7 @@ async function validateSubmitPrerequisites(goal, options) {
       showSubmitRefusal(goal, '대상 탭을 찾을 수 없습니다.', {
         badge: '시작 안 됨',
         title: '시작할 수 없음',
+        note: options?.note || '',
       });
     }
     options?.onRefused?.('no_tab');
@@ -817,7 +828,7 @@ function prepareSubmitUI(goal, options) {
     welcomeHero.classList.add('hidden');
   }
 
-  appendUserMessage(goal, options?.attachments?.length || 0);
+  appendUserMessage(goal, options?.attachments?.length || 0, options?.note || '');
 
   const turn = createAssistantTurn();
   turn.goal = goal;
@@ -835,6 +846,7 @@ async function executeAgentTurn(goal, turn, options) {
   const priorTurns = threadTurns.filter((entry) => entry !== resumed?.entry).slice(-4);
 
   const isScheduled = Boolean(options?.isScheduled);
+  const mcp = options?.mcp === true;
   let maxSteps = options?.maxSteps;
   let maxDurationMs = options?.maxDurationMs;
   let maxTokens = options?.maxTokens;
@@ -879,11 +891,12 @@ async function executeAgentTurn(goal, turn, options) {
       bridgeClient,
       model: selectedModel(),
       effort: selectedEffort(),
-      scope: isScheduled ? DEFAULT_EXEC_SCOPE : execScope,
+      scope: mcp || isScheduled ? DEFAULT_EXEC_SCOPE : execScope,
+      mcp,
       vision: drawerVisionToggle ? drawerVisionToggle.checked : true,
-      screenToModel: drawerModelScreenToggle?.checked === true,
+      screenToModel: mcp ? false : drawerModelScreenToggle?.checked === true,
       threadContext: priorTurns,
-      conversationId: isScheduled ? '' : conversationId,
+      conversationId: mcp || isScheduled ? '' : conversationId,
       resume: resumed ? { history: resumed.history, step: resumed.step } : undefined,
       isScheduled,
       maxSteps,
@@ -909,8 +922,10 @@ async function executeAgentTurn(goal, turn, options) {
     } else {
       renderInThreadError(reply.text, turn);
     }
+    options?.onComplete?.(reply);
   } catch (err) {
     renderInThreadError(err.message, turn);
+    options?.onComplete?.({ ok: false, text: err.message, metrics: null });
   } finally {
     runActive = false;
     preparedStandby = false;
@@ -1062,15 +1077,21 @@ function formatClock(ms) {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 }
 
-function appendUserMessage(text, imageCount = 0) {
+function appendUserMessage(text, imageCount = 0, note = '') {
   const div = document.createElement('div');
   div.className = 'user-msg';
   div.textContent = text;
+  if (note) {
+    const label = document.createElement('div');
+    label.className = 'user-msg-note';
+    label.textContent = note;
+    div.appendChild(label);
+  }
   if (imageCount > 0) {
-    const note = document.createElement('div');
-    note.className = 'user-msg-note';
-    note.textContent = `이미지 ${imageCount}장 첨부`;
-    div.appendChild(note);
+    const imageNote = document.createElement('div');
+    imageNote.className = 'user-msg-note';
+    imageNote.textContent = `이미지 ${imageCount}장 첨부`;
+    div.appendChild(imageNote);
   }
   messageStream.appendChild(div);
   scrollChatToBottom();
@@ -1420,7 +1441,7 @@ function handleStepLog(entry, turn) {
 function showSubmitRefusal(goal, message, options) {
   if (welcomeHero) welcomeHero.classList.add('hidden');
   hideSlashPopup();
-  if (goal) appendUserMessage(goal);
+  if (goal) appendUserMessage(goal, 0, options?.note || '');
   const turn = createAssistantTurn();
   renderInThreadError(message, turn, options);
   finishTurn(turn);
@@ -2144,10 +2165,70 @@ function setupBackgroundCommunication() {
   }, 30000);
 }
 
+function announcePanel() {
+  bridgeClient.announcePanel({
+    tabId: boundTabId || currentTab?.id || null,
+    active: typeof document === 'undefined' || document.visibilityState !== 'hidden',
+  });
+}
+
+function appendMcpNotice(text) {
+  if (welcomeHero) welcomeHero.classList.add('hidden');
+  const div = document.createElement('div');
+  div.className = 'mcp-notice';
+  div.textContent = text;
+  messageStream.appendChild(div);
+  scrollChatToBottom();
+}
+
+function tryMcpLock() {
+  if (runActive || currentAgentLoop?.isRunning) return null;
+  if (!submitGate.tryEnter()) return null;
+  return () => submitGate.leave();
+}
+
+function submitMcpShortcut(shortcut) {
+  const budget = positiveTokenBudget(shortcut.maxTokens);
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (payload) => {
+      if (settled) return;
+      settled = true;
+      resolve(payload);
+    };
+    handleUserSubmit(shortcut.prompt, {
+      mcp: true,
+      note: mcpNotice('run_shortcut', { command: shortcut.command }),
+      ...(budget ? { maxTokens: budget } : {}),
+      onRefused: (reason) => finish({ ok: false, error: mcpRefusalText(reason) }),
+      onComplete: (reply) => finish({ ok: true, result: formatRunResult(reply) }),
+    }).then((started) => {
+      if (!started) finish({ ok: false, error: '실행을 시작하지 못했습니다.' });
+    }).catch((err) => finish({ ok: false, error: err?.message || '실행에 실패했습니다.' }));
+  });
+}
+
+async function handleIncomingMcp(msg) {
+  const outcome = await handleMcpPanelRequest(msg, {
+    notify: appendMcpNotice,
+    getShortcuts: () => scheduler.getShortcuts(),
+    listHistory: () => runHistoryStore.list(),
+    getThread: (id) => runHistoryStore.get(id),
+    tryLock: tryMcpLock,
+    observeTab: async () => {
+      await refreshActiveTab();
+      if (!currentTab?.id) return null;
+      return cdpController.takeSnapshot(currentTab.id);
+    },
+    submit: submitMcpShortcut,
+  });
+  bridgeClient.replyMcp({ id: msg.id, ...outcome });
+}
+
 function setupTabListeners() {
   chrome.tabs.onActivated.addListener((activeInfo) => {
     if (!boundTabId || activeInfo.tabId === boundTabId) {
-      refreshActiveTab();
+      refreshActiveTab().finally(announcePanel);
     }
   });
   chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
@@ -2166,6 +2247,7 @@ function setupEventListeners() {
   setupPromptListeners();
   setupSettingsDrawerListeners();
   setupTabListeners();
+  document.addEventListener('visibilitychange', announcePanel);
 }
 
 init();
