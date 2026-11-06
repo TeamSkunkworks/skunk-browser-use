@@ -3148,6 +3148,64 @@ async function testAgySessionWritesAttachmentsForFirstTurn() {
   console.log('✓ Attached images are saved for agy and named only in the first preamble.');
 }
 
+async function testAgySessionDoesNotResendShownLogFailures() {
+  console.log('\n[TEST] Console and network failures already shown in a session are not resent...');
+  const openSession = (written) => {
+    const session = new AgySession({ scope: 'browser', goal: 'Check the page' });
+    session.proc = {
+      stdin: {
+        write(line, cb) {
+          written.push(JSON.parse(line).message.content);
+          if (cb) cb();
+        },
+      },
+    };
+    return session;
+  };
+  const observe = async (session, params) => {
+    const pending = session.turn({ url: 'https://example.com/', title: 'Example', snapshotText: 'Body text', ...params });
+    session.onData(JSON.stringify({
+      event: 'result',
+      result: { status: 'SUCCESS', structured_output: { action: 'scroll', direction: 'down' } },
+    }) + '\n');
+    await pending;
+  };
+  const clicked = (step) => ({ step, action: 'click', status: 'success' });
+  const consoleText = 'error: boom\nlog: ok';
+  const networkText = 'GET 500 https://example.com/API';
+
+  const written = [];
+  const session = openSession(written);
+  await observe(session, { step: 1, history: [], consoleText });
+  assert.ok(written[0].includes('error: boom'), 'The first error block is sent');
+
+  await observe(session, { step: 2, history: [clicked(1)], consoleText, networkText });
+  assert.ok(!written[1].includes('error: boom'), 'A console error block already shown is not resent');
+  assert.ok(written[1].includes('GET 500 https://example.com/API'), 'A new failed request is sent');
+
+  await observe(session, { step: 3, history: [clicked(2)], consoleText, networkText });
+  assert.ok(!written[2].includes('Recent console:') && !written[2].includes('Recent network:'), 'Unchanged failures are omitted');
+
+  await observe(session, { step: 4, history: [clicked(3)], consoleText: `${consoleText}\nerror: second`, networkText });
+  assert.ok(written[3].includes('error: second'), 'A new error line sends the console block');
+  assert.ok(!written[3].includes('Recent network:'), 'An already shown failed request is not resent with it');
+
+  await observe(session, { step: 5, history: [{ step: 4, action: 'read_console', status: 'success' }], consoleText: `${consoleText}\nerror: second` });
+  assert.ok(written[4].includes('error: boom'), 'read_console shows the console even when nothing is new');
+
+  await observe(session, { step: 6, history: [{ step: 5, action: 'click', status: 'failed' }], consoleText: `${consoleText}\nerror: second` });
+  assert.ok(written[5].includes('error: boom'), 'A failed step shows the console even when nothing is new');
+
+  await observe(session, { step: 7, history: [clicked(6)], consoleText: `${consoleText}\nerror: second`, previousError: 'bad action' });
+  assert.ok(written[6].includes('error: boom'), 'A retried observation shows the console again');
+
+  const reset = [];
+  const resetSession = openSession(reset);
+  await observe(resetSession, { step: 1, history: [clicked(1)], consoleText });
+  assert.ok(reset[0].includes('error: boom'), 'A new session sends the block it has never shown');
+  console.log('✓ Shown console and network failures are not resent within a session.');
+}
+
 function testObservationLogGating() {
   console.log('\n[TEST] Console and network logs appear only when they matter...');
   const base = {
@@ -15841,6 +15899,7 @@ async function runAll() {
   testRunImageLifecycle();
   testQueryActionPayloadCarriesAttachments();
   await testAgySessionWritesAttachmentsForFirstTurn();
+  await testAgySessionDoesNotResendShownLogFailures();
   await testAgentLoopSendsAttachmentsOnlyWithFirstQuery();
   await testStopDuringSnapshotSkipsModelQuery();
   await testBridgeDeliversAttachmentsToAgyWorkingDirectory();
