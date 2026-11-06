@@ -123,6 +123,60 @@ export function sliceRead(text, { cursor = '', maxLength = 8000 } = {}) {
   };
 }
 
+function fitCells(row, fits) {
+  if (fits(row)) return row;
+  const shownAt = (cap) => row.map((cell) => (cell.length <= cap ? cell : `${clipText(cell, cap)}…`));
+  if (!fits(shownAt(0))) return null;
+  let lo = 0;
+  let hi = Math.max(...row.map((cell) => cell.length));
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (fits(shownAt(mid))) lo = mid;
+    else hi = mid;
+  }
+  return shownAt(lo);
+}
+
+export function sliceTable(table, { maxRows, maxLength = 8000, format = 'tsv' } = {}) {
+  const json = format === 'json';
+  const headers = Array.isArray(table?.headers) ? table.headers : null;
+  const rows = Array.isArray(table?.rows) ? table.rows : [];
+  const budget = clampInt(maxLength, 200, 20000, 8000);
+  const limit = maxRows == null ? Infinity : clampInt(maxRows, 1, 1000, Infinity);
+  const encode = (headRow, list) => (json
+    ? JSON.stringify({ headers: headRow, rows: list })
+    : [headRow, ...list].filter(Boolean).map((row) => row.join('\t')).join('\n'));
+  const first = rows[0] || null;
+  const reserved = first ? [first.map((cell) => (cell ? '…' : ''))] : [];
+  const minimal = encode(headers ? headers.map((cell) => (cell ? '…' : '')) : null, reserved).length;
+  if (minimal > budget) return { tooWide: true, budget, minLength: minimal, total: rows.length };
+  const head = headers ? fitCells(headers, (shown) => encode(shown, reserved).length <= budget) : null;
+  let clipped = head !== headers;
+  const picked = [];
+  let end = 0;
+  while (end < rows.length && picked.length < limit) {
+    const whole = rows[end];
+    if (encode(head, [...picked, whole]).length <= budget) {
+      picked.push(whole);
+      end += 1;
+      continue;
+    }
+    if (picked.length) break;
+    picked.push(fitCells(whole, (shown) => encode(head, [shown]).length <= budget));
+    clipped = true;
+    end += 1;
+    break;
+  }
+  return {
+    content: encode(head, picked),
+    offset: 0,
+    count: picked.length,
+    total: rows.length,
+    clipped,
+    truncated: end < rows.length,
+  };
+}
+
 export function formatSearchDetail(result) {
   if (!result?.searchable) {
     return 'searchable=false. This page has no search box, search link, or search URL.';

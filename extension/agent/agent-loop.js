@@ -17,6 +17,7 @@ const STALL_EXEMPT = new Set([
   'snapshot',
   'find',
   'read',
+  'extract_table',
   'wait',
   'find_search',
   'list_tools',
@@ -31,6 +32,7 @@ const READ_ONLY_ACTIONS = new Set([
   'list_tabs',
   'list_tools',
   'read',
+  'extract_table',
   'read_console',
   'read_network',
   'snapshot',
@@ -748,7 +750,7 @@ export class AgentLoop {
           this.consecutiveUnchangedSignatures = 0;
           this.consecutiveReadChunks = 0;
           this.lastSignature = signature;
-        } else if (lastActionType === 'read') {
+        } else if (lastActionType === 'read' || lastActionType === 'extract_table') {
           this.consecutiveReadChunks += 1;
         } else if (READ_ONLY_ACTIONS.has(lastActionType) || lastActionYielded) {
           this.consecutiveReadChunks = 0;
@@ -1207,7 +1209,7 @@ export class AgentLoop {
   async afterAction(snapshotBefore, action, { quietMs } = {}) {
     const actionType = action?.action?.toLowerCase() || '';
     const key = String(action?.key || '').toLowerCase();
-    const skipSettle = actionType === 'hover' || actionType === 'scroll' || actionType === 'list_tabs' || actionType === 'snapshot' || actionType === 'read_console' || actionType === 'read_network' || actionType === 'read' || actionType === 'wait' || actionType === 'find_search' || actionType === 'list_tools' || actionType === 'close_tab' || LOCAL_ACTIONS.includes(actionType) || (actionType === 'press_key' && (key === 'escape' || key === 'esc'));
+    const skipSettle = actionType === 'hover' || actionType === 'scroll' || actionType === 'list_tabs' || actionType === 'snapshot' || actionType === 'read_console' || actionType === 'read_network' || actionType === 'read' || actionType === 'extract_table' || actionType === 'wait' || actionType === 'find_search' || actionType === 'list_tools' || actionType === 'close_tab' || LOCAL_ACTIONS.includes(actionType) || (actionType === 'press_key' && (key === 'escape' || key === 'esc'));
     await this.timeAction('settleMs', async () => {
       if (!skipSettle && typeof this.cdpController.waitForSettle === 'function') {
         await ignoreErrorAsync(() => this.cdpController.waitForSettle(this.targetTabId, { since: this.actionStartedAt, quietMs }));
@@ -1366,6 +1368,16 @@ export class AgentLoop {
           ref: action.ref,
           cursor: action.cursor || '',
           maxLength: action.maxLength,
+          ...frame,
+        });
+
+      case 'extract_table':
+        return this.cdpController.extractTable(tabId, {
+          ref: action.ref,
+          cursor: action.cursor || '',
+          maxRows: action.maxRows,
+          maxLength: action.maxLength,
+          format: action.format,
           ...frame,
         });
 

@@ -33,6 +33,7 @@ const ALLOWED_ACTIONS = new Set([
   'dialog',
   'close_tab',
   'read',
+  'extract_table',
   'wait',
   'history',
   'find_search',
@@ -434,7 +435,7 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS } = {})
 const ACTION_PROPERTIES = {
   action: {
     type: 'string',
-    enum: ['snapshot', 'click', 'click_at', 'double_click', 'right_click', 'drag', 'type', 'form_input', 'upload', 'scroll', 'press_key', 'hover', 'navigate', 'find', 'list_tabs', 'switch_tab', 'new_tab', 'close_tab', 'javascript', 'read_console', 'read_network', 'dialog', 'read', 'wait', 'history', 'find_search', 'list_tools', 'call_tool', 'batch', 'done'],
+    enum: ['snapshot', 'click', 'click_at', 'double_click', 'right_click', 'drag', 'type', 'form_input', 'upload', 'scroll', 'press_key', 'hover', 'navigate', 'find', 'list_tabs', 'switch_tab', 'new_tab', 'close_tab', 'javascript', 'read_console', 'read_network', 'dialog', 'read', 'extract_table', 'wait', 'history', 'find_search', 'list_tools', 'call_tool', 'batch', 'done'],
   },
   reason: { type: 'string', description: 'Brief internal rationale for choosing this action' },
   ref: { type: 'integer' },
@@ -463,6 +464,8 @@ const ACTION_PROPERTIES = {
   toY: { type: 'integer' },
   cursor: { type: 'string' },
   maxLength: { type: 'integer' },
+  format: { type: 'string', enum: ['tsv', 'json'] },
+  maxRows: { type: 'integer' },
   timeoutMs: { type: 'integer' },
   state: { type: 'string', enum: ['visible', 'hidden'] },
   go: { type: 'string', enum: ['back', 'forward', 'reload'] },
@@ -821,7 +824,7 @@ export function actionFromResultEvent(event, scope = 'browser') {
   return null;
 }
 
-const BROWSER_RESULT_ACTIONS = ['read', 'javascript', 'call_tool', 'read_console', 'read_network', 'list_tabs', 'find_search', 'list_tools'];
+const BROWSER_RESULT_ACTIONS = ['read', 'extract_table', 'javascript', 'call_tool', 'read_console', 'read_network', 'list_tabs', 'find_search', 'list_tools'];
 const LOCAL_RESULT_ACTIONS = new Set(['system_info', 'list_dir', 'read_file', 'write_file', 'shell']);
 const LOCAL_BATCH_RESULT_CAP = 20000;
 
@@ -874,6 +877,7 @@ Allowed actions:
 - read_console
 - read_network
 - read { ref?, cursor?, maxLength? } reads rendered text in sentence-sized chunks. Pass cursor back to continue. If the result says stale, call read again with no cursor.
+- extract_table { ref?, format?, maxRows?, cursor?, maxLength? } reads a table or grid (HTML table or role=table/grid) as rows. format is tsv (default) or json. The first page starts with the header row. Pass cursor back to continue with the next rows. coverage=rendered_only means the page rendered only some rows; it is not an output limit. clipped=columns means columns past the limit were omitted. clipped=cells means cell text was shortened. If the result says stale, call extract_table again with no cursor.
 - wait { text?, ref?, url?, state?, timeoutMs? } waits until that text or ref is visible, until it is hidden when state is hidden, or until the URL contains url. With only timeoutMs it just waits that long. timeoutMs defaults to 5000 and is at most 15000.
 - history { go } go is back, forward, or reload
 - find_search reports the search box, the control that reveals it, search links, and a URL template with {query}. It does not type or navigate.
@@ -898,7 +902,7 @@ ${hasLocal ? LOCAL_DATA_RULE : ''}${batchLocal.length > 0 ? BATCH_LOCAL_RULE : '
 - If a note says the last action did not change the page, choose a different action.
 - Visible text follows the top of the document, not the scroll position, and may be shortened or omitted when unchanged. After scrolling, use read with cursor to read text further down.
 - Recent console lines and network requests appear in the observation only after errors or failed steps. Use read_console or read_network otherwise. Downloads are always listed.
-- The result of ${resultList} appears once in Last action result in the next observation.${hasLocal ? ' A single read_file result includes up to maxLength characters; batches with local reads share a 20000-character result budget.' : ''} Recent step results keep only a short prefix, including after the session is re-anchored. [truncated: ...] means the text was cut.`;
+- The result of ${resultList} appears once in Last action result in the next observation.${hasLocal ? ' A single read_file result includes up to maxLength characters; batches with local reads share a 20000-character result budget.' : ''} extract_table returns one page of rows (TSV or JSON) within the same maxLength budget as read; pass cursor back for the next page. Recent step results keep only a short prefix, including after the session is re-anchored. [truncated: ...] means the text was cut.`;
 }
 
 function preamblePrefix(scope) {
@@ -1093,7 +1097,7 @@ export function formatLastActionResult(lastResults) {
     entries.push({
       action,
       label: target ? `${action} ${target}` : action,
-      detail: action === 'read' || action === 'read_file' ? detail : capTextOnce(detail, LOCAL_RESULT_ACTIONS.has(action) ? LOCAL_BATCH_RESULT_CAP : ACTION_RESULT_CAP),
+      detail: ['read', 'read_file', 'extract_table'].includes(action) ? detail : capTextOnce(detail, LOCAL_RESULT_ACTIONS.has(action) ? LOCAL_BATCH_RESULT_CAP : ACTION_RESULT_CAP),
     });
   }
   if (!entries.length) return '';

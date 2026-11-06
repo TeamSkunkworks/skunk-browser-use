@@ -3075,6 +3075,326 @@ try {
       assert.deepStrictEqual(failedHover, { ok: false, reason: 'isolated_world_failed' });
     }),
   );
+
+  const tableRows = (detail) => detail.split('\n').slice(1).map((line) => line.split('\t'));
+  const endsTable = (detail) => / end(\n|$)/.test(detail.split('\n')[0]);
+
+  await run('표 추출: 숨김·inert·presentation 표는 건너뛰고 보이는 표를 고른다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`<main>
+<table hidden><tr><th>숨김 머리</th></tr><tr><td>숨긴 표 값</td></tr></table>
+<div style="display:none"><table><tr><th>없음 머리</th></tr><tr><td>없는 표 값</td></tr></table></div>
+<div style="visibility:hidden"><table><tr><th>보이지않음 머리</th></tr><tr><td>보이지 않는 표 값</td></tr></table></div>
+<section inert><table><tr><th>비활성 머리</th></tr><tr><td>비활성 표 값</td></tr></table></section>
+<table role="presentation"><tr><td>레이아웃 값</td></tr></table>
+<table><tr><th>상품</th><th>가격</th></tr><tr><td>사과</td><td>1,000</td></tr></table>
+</main>`);
+      const result = await ctl.extractTable(TAB_ID, {});
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.deepStrictEqual(tableRows(result.detail), [['상품', '가격'], ['사과', '1,000']]);
+      assert.ok(endsTable(result.detail), result.detail);
+    }));
+
+  await run('표 추출 모달 aria: 전체 화면 비-inert aria-modal이 열리면 배경 표를 제외하고 모달 표만 고른다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`<main><table><tr><th>배경 머리</th></tr><tr><td>배경 표 값</td></tr></table></main>
+<div role="dialog" aria-modal="true" style="position:fixed;inset:0;background:#fff">
+<table><tr><th>모달 머리</th></tr><tr><td>모달 표 값</td></tr></table><button>OK</button>
+</div>`);
+      const result = await ctl.extractTable(TAB_ID, {});
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.deepStrictEqual(tableRows(result.detail), [['모달 머리'], ['모달 표 값']]);
+      assert.ok(endsTable(result.detail), result.detail);
+    }));
+
+  await run('표 추출 모달 native: 활성 dialog가 열리면 배경 표를 제외하고 모달 표만 고른다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`<main><table><tr><th>배경 머리</th></tr><tr><td>배경 표 값</td></tr></table></main>
+<dialog id="modal"><table><tr><th>모달 머리</th></tr><tr><td>모달 표 값</td></tr></table><button>OK</button></dialog>`);
+      await page.evaluate(() => document.getElementById('modal').showModal());
+      const result = await ctl.extractTable(TAB_ID, {});
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.deepStrictEqual(tableRows(result.detail), [['모달 머리'], ['모달 표 값']]);
+      assert.ok(endsTable(result.detail), result.detail);
+    }));
+
+  await run('표 추출 모달 native: inert 조상 안에서 열린 dialog의 표를 고른다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`<main><table><tr><th>배경 머리</th></tr><tr><td>배경 표 값</td></tr></table></main>
+<section inert><dialog id="modal"><table><tr><th>모달 머리</th></tr><tr><td>모달 표 값</td></tr></table><button>OK</button></dialog></section>`);
+      await page.evaluate(() => document.getElementById('modal').showModal());
+      const result = await ctl.extractTable(TAB_ID, {});
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.deepStrictEqual(tableRows(result.detail), [['모달 머리'], ['모달 표 값']]);
+      assert.ok(endsTable(result.detail), result.detail);
+    }));
+
+  await run('표 추출: aria-colindex로 건너뛴 열은 빈 칸으로 열 위치를 보존한다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`<div role="table">
+<div role="row"><div role="columnheader" aria-colindex="1">이름</div><div role="columnheader" aria-colindex="3">점수</div></div>
+<div role="row"><div role="gridcell" aria-colindex="1">철수</div><div role="gridcell" aria-colindex="3">90</div></div>
+</div>`);
+      const result = await ctl.extractTable(TAB_ID, {});
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.deepStrictEqual(tableRows(result.detail), [['이름', '', '점수'], ['철수', '', '90']]);
+      assert.ok(endsTable(result.detail), result.detail);
+    }));
+
+  await run('표 추출: 과대한 aria-colindex·colspan·rowspan은 1000열과 렌더된 행 안으로 제한된다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`<div role="table">
+<div role="row"><div role="columnheader">항목</div><div role="columnheader" aria-colindex="999999999">먼 열</div></div>
+<div role="row"><div role="gridcell" aria-rowspan="100000000" aria-colspan="100000000">넓은 값</div></div>
+<div role="row"><div role="gridcell">다음 값</div></div>
+</div>`);
+      const started = Date.now();
+      const result = await ctl.extractTable(TAB_ID, {});
+      assert.ok(Date.now() - started < COMMAND_TIMEOUT_MS, '과대 span을 할당하지 않고 제한 시간 안에 끝나야 한다');
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.match(result.detail, /clipped=columns/);
+      assert.doesNotMatch(result.detail, /clipped=cells/);
+      const rows = tableRows(result.detail);
+      assert.ok(rows.length <= 2, `렌더된 행 수를 넘지 않아야 한다: ${rows.length}`);
+      for (const row of rows) assert.ok(row.length <= 1000, `한 행은 1000열을 넘지 않아야 한다: ${row.length}`);
+    }));
+
+  await run('표 추출: 출력 셀 상한 뒤의 행도 커서로 이어 읽고 rendered_only로 부르지 않는다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      ctl.commandTimeoutMs = 20000;
+      await page.evaluate(() => {
+        const table = document.createElement('table');
+        const head = document.createElement('tr');
+        for (let c = 0; c < 1000; c += 1) {
+          const th = document.createElement('th');
+          th.textContent = 'h';
+          head.appendChild(th);
+        }
+        table.appendChild(head);
+        for (let r = 0; r < 201; r += 1) {
+          const tr = document.createElement('tr');
+          for (let c = 0; c < 1000; c += 1) {
+            const td = document.createElement('td');
+            td.textContent = c === 0 ? String(r) : 'x';
+            tr.appendChild(td);
+          }
+          table.appendChild(tr);
+        }
+        document.body.replaceChildren(table);
+      });
+      const first = await ctl.extractTable(TAB_ID, { maxRows: 1, maxLength: 20000 });
+      assert.equal(first.ok, true, JSON.stringify(first));
+      const header = first.detail.split('\n')[0];
+      assert.match(header, /rows=1-1 of 201/);
+      assert.doesNotMatch(header, /rendered_only/);
+      assert.doesNotMatch(header, /clipped=cells/);
+      const cursor = /cursor=(\d+)\.([0-9a-f]{8})/.exec(header);
+      assert.ok(cursor, first.detail);
+      const second = await ctl.extractTable(TAB_ID, { cursor: `${cursor[1]}.${cursor[2]}`, maxRows: 1, maxLength: 20000 });
+      assert.equal(second.ok, true, JSON.stringify(second));
+      assert.match(second.detail, /rows=2-2 of 201/);
+      assert.doesNotMatch(second.detail, /^stale:/);
+      const later = await ctl.extractTable(TAB_ID, { cursor: `200.${cursor[2]}`, maxRows: 1, maxLength: 20000 });
+      assert.equal(later.ok, true, JSON.stringify(later));
+      assert.match(later.detail, /rows=201-201 of 201/);
+      assert.doesNotMatch(later.detail, /rendered_only/);
+      assert.ok(later.detail.includes('\n200\t'), later.detail.split('\n')[1]);
+      assert.ok(endsTable(later.detail), later.detail);
+      assert.match((await ctl.extractTable(TAB_ID, { cursor: `999.${cursor[2]}` })).detail, /^stale:/);
+    }));
+
+  await run('표 추출: 머리글이 없는 바깥 표는 건너뛰고 안쪽 표를 고른다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent('<table><tr><td><table><tr><th>안쪽</th></tr><tr><td>안쪽값</td></tr></table></td></tr></table>');
+      const result = await ctl.extractTable(TAB_ID, {});
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.deepStrictEqual(tableRows(result.detail), [['안쪽'], ['안쪽값']]);
+    }));
+
+  await run('표 추출: 머리글이 있는 바깥 표는 중첩 표가 있어도 먼저 고른다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent('<table><tr><th>바깥</th></tr><tr><td><table><tr><th>안쪽</th></tr><tr><td>안쪽값</td></tr></table></td></tr></table>');
+      const result = await ctl.extractTable(TAB_ID, {});
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.equal(tableRows(result.detail)[0][0], '바깥');
+      assert.match(result.detail, /안쪽값/);
+    }));
+
+  await run('표 추출: rowspan=0은 같은 행 그룹의 남은 행까지 확장하고 다음 그룹은 밀지 않는다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`<table>
+        <thead><tr><th>이름</th><th>값</th></tr></thead>
+        <tbody><tr><td rowspan="0">묶음</td><td>1</td></tr><tr><td>2</td></tr></tbody>
+        <tbody><tr><td>다른</td><td>3</td></tr></tbody>
+      </table>`);
+      const result = await ctl.extractTable(TAB_ID, {});
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.deepStrictEqual(tableRows(result.detail), [['이름', '값'], ['묶음', '1'], ['묶음', '2'], ['다른', '3']]);
+    }));
+
+  await run('표 추출: aria-rowcount 가상 그리드는 렌더된 행만 가져왔다고 알리고 끝을 주장하지 않는다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`<div role="grid" aria-label="주문" aria-rowcount="250">
+<div role="row" aria-rowindex="1"><div role="columnheader" aria-colindex="1">번호</div><div role="columnheader" aria-colindex="2">품목</div></div>
+<div role="row" aria-rowindex="101"><div role="gridcell" aria-colindex="1">101</div><div role="gridcell" aria-colindex="2">항목 101</div></div>
+<div role="row" aria-rowindex="102"><div role="gridcell" aria-colindex="1">102</div><div role="gridcell" aria-colindex="2">항목 102</div></div>
+</div>`);
+      const result = await ctl.extractTable(TAB_ID, {});
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.deepStrictEqual(tableRows(result.detail), [['번호', '품목'], ['101', '항목 101'], ['102', '항목 102']]);
+      const header = result.detail.split('\n')[0];
+      assert.ok(/ rendered_only(\s|$)/.test(header), '렌더된 행만 있으면 표 끝이라고 표시하지 않는다');
+      assert.match(header, /coverage=rendered_only/);
+      assert.match(header, /warning=rendered_rows_only/);
+      assert.match(header, /declared_rows=250/);
+      assert.match(header, /rowindex=101-102/);
+    }));
+
+  await run('표 추출 JSON: 렌더된 행만 있는 가상 그리드도 둘째 줄부터 유효한 JSON 본문을 준다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`<div role="grid" aria-label="주문" aria-rowcount="250">
+<div role="row" aria-rowindex="1"><div role="columnheader" aria-colindex="1">번호</div><div role="columnheader" aria-colindex="2">품목</div></div>
+<div role="row" aria-rowindex="101"><div role="gridcell" aria-colindex="1">101</div><div role="gridcell" aria-colindex="2">항목 101</div></div>
+<div role="row" aria-rowindex="102"><div role="gridcell" aria-colindex="1">102</div><div role="gridcell" aria-colindex="2">항목 102</div></div>
+</div>`);
+      const result = await ctl.extractTable(TAB_ID, { format: 'json' });
+      assert.equal(result.ok, true, JSON.stringify(result));
+      const [header, ...body] = result.detail.split('\n');
+      assert.match(header, /coverage=rendered_only/);
+      assert.match(header, /warning=rendered_rows_only/);
+      const parsed = JSON.parse(body.join('\n'));
+      assert.deepStrictEqual(parsed.headers, ['번호', '품목']);
+      assert.deepStrictEqual(parsed.rows, [['101', '항목 101'], ['102', '항목 102']]);
+    }));
+
+  await run('표 추출 페이지: 내용은 같고 aria-rowindex만 바뀌면 이전 커서는 stale로 거부된다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      const grid = (base) => `<div role="grid" aria-label="주문" aria-rowcount="250">
+<div role="row" aria-rowindex="1"><div role="columnheader" aria-colindex="1">번호</div><div role="columnheader" aria-colindex="2">품목</div></div>
+<div role="row" aria-rowindex="${base}"><div role="gridcell" aria-colindex="1">101</div><div role="gridcell" aria-colindex="2">항목 101</div></div>
+<div role="row" aria-rowindex="${base + 1}"><div role="gridcell" aria-colindex="1">102</div><div role="gridcell" aria-colindex="2">항목 102</div></div>
+<div role="row" aria-rowindex="${base + 2}"><div role="gridcell" aria-colindex="1">103</div><div role="gridcell" aria-colindex="2">항목 103</div></div>
+</div>`;
+      await page.setContent(grid(101));
+      const first = await ctl.extractTable(TAB_ID, { maxRows: 1 });
+      assert.equal(first.ok, true, JSON.stringify(first));
+      const cursor = /cursor=(\S+)/.exec(first.detail.split('\n')[0])?.[1];
+      assert.ok(cursor, first.detail);
+      await page.setContent(grid(201));
+      const second = await ctl.extractTable(TAB_ID, { cursor, maxRows: 1 });
+      assert.equal(second.ok, true, JSON.stringify(second));
+      assert.match(second.detail, /^stale:/, second.detail);
+    }));
+
+  await run('표 추출: 건너뛴 큰 열 번호의 셀 내용은 결과에 새어 나오지 않는다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`<div role="table">
+<div role="row"><div role="columnheader">항목</div><div role="columnheader" aria-colindex="1001">누출 머리</div></div>
+<div role="row"><div role="gridcell">사과</div><div role="gridcell" aria-colindex="1001">누출 값</div></div>
+</div>`);
+      const result = await ctl.extractTable(TAB_ID, {});
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.doesNotMatch(result.detail, /누출/, result.detail);
+      assert.match(result.detail.split('\n')[0], /clipped=columns/);
+      assert.doesNotMatch(result.detail, /clipped=cells/);
+      assert.deepStrictEqual(tableRows(result.detail), [['항목'], ['사과']]);
+    }));
+
+  await run('표 추출: aria-rowcount가 없는 일반 그리드는 끝까지 추출한다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent('<div role="grid"><div role="row"><div role="columnheader">번호</div></div><div role="row"><div role="gridcell">1</div></div></div>');
+      const result = await ctl.extractTable(TAB_ID, {});
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.deepStrictEqual(tableRows(result.detail), [['번호'], ['1']]);
+      assert.ok(endsTable(result.detail), result.detail);
+    }));
+
+  await run('표 추출 ref: 그 요소를 포함한 표만 고르고 표 밖 ref와 없는 ref는 사유를 알린다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`<main>
+<table><tr><th>앞 머리</th></tr><tr><td>앞 표 값</td></tr></table>
+<table><tr><th>둘째 머리</th><th>기준</th></tr><tr><td tabindex="0" id="target">뒤 표 값</td><td>2</td></tr></table>
+<button id="outside">표 밖 버튼</button>
+</main>`);
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const targetRef = Number(await page.locator('#target').getAttribute('data-agy-ref'));
+      const outsideRef = Number(await page.locator('#outside').getAttribute('data-agy-ref'));
+      assert.ok(targetRef > 0 && outsideRef > 0, 'both elements receive refs');
+      const result = await ctl.extractTable(TAB_ID, { ref: targetRef });
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.deepStrictEqual(tableRows(result.detail), [['둘째 머리', '기준'], ['뒤 표 값', '2']]);
+      assert.deepStrictEqual(await ctl.extractTable(TAB_ID, { ref: outsideRef }), { ok: false, reason: 'no_table' });
+      assert.deepStrictEqual(await ctl.extractTable(TAB_ID, { ref: 999999 }), { ok: false, reason: 'not_found' });
+    }));
+
+  await run('표 추출 컨트롤러: 잘못된 format, 표 없음, 없는 ref, 잘못된 cursor는 각각의 사유를 반환한다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      assert.deepStrictEqual(await ctl.extractTable(TAB_ID, { format: 'xml' }), { ok: false, reason: 'bad_format' });
+      await page.setContent('<main><p>표가 없는 본문</p></main>');
+      assert.deepStrictEqual(await ctl.extractTable(TAB_ID, {}), { ok: false, reason: 'no_table' });
+      await page.setContent('<main><table><tr><th>머리</th></tr><tr><td>값</td></tr></table></main>');
+      assert.deepStrictEqual(await ctl.extractTable(TAB_ID, { ref: 999999 }), { ok: false, reason: 'not_found' });
+      assert.deepStrictEqual(await ctl.extractTable(TAB_ID, { cursor: 'bogus' }), { ok: false, reason: 'invalid_cursor' });
+      assert.match((await ctl.extractTable(TAB_ID, { cursor: '5.00000000' })).detail, /^stale:/);
+    }));
+
+  await run('표 추출: 숨김·presentation 행은 DOM 순서를 밀어도 부분 렌더링이 아니다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`<div role="grid" aria-rowcount="4">
+<div role="row" style="display:none"><div role="gridcell">숨김</div></div>
+<div role="row" aria-rowindex="1"><div role="columnheader">이름</div></div>
+<div role="row" aria-rowindex="2"><div role="gridcell">사과</div></div>
+<div role="row" aria-rowindex="3"><div role="gridcell">배</div></div>
+</div>`);
+      const excluded = await ctl.extractTable(TAB_ID, {});
+      assert.equal(excluded.ok, true, JSON.stringify(excluded));
+      assert.deepStrictEqual(tableRows(excluded.detail), [['이름'], ['사과'], ['배']]);
+      assert.ok(endsTable(excluded.detail), excluded.detail);
+      assert.doesNotMatch(excluded.detail, /rendered_only/);
+
+      await page.setContent(`<div role="grid" aria-rowcount="4">
+<div role="row" style="display:none" aria-rowindex="1"><div role="gridcell">숨김</div></div>
+<div role="row" aria-rowindex="2"><div role="columnheader">이름</div></div>
+<div role="row" aria-rowindex="3"><div role="gridcell">사과</div></div>
+<div role="row" aria-rowindex="4"><div role="gridcell">배</div></div>
+</div>`);
+      const counted = await ctl.extractTable(TAB_ID, {});
+      assert.equal(counted.ok, true, JSON.stringify(counted));
+      assert.deepStrictEqual(tableRows(counted.detail), [['이름'], ['사과'], ['배']]);
+      assert.ok(endsTable(counted.detail), counted.detail);
+      assert.doesNotMatch(counted.detail, /rendered_only/);
+
+      await page.setContent(`<table aria-rowcount="4">
+<tr role="presentation"><td>레이아웃</td></tr>
+<tr aria-rowindex="1"><th>이름</th></tr>
+<tr aria-rowindex="2"><td>사과</td></tr>
+<tr aria-rowindex="3"><td>배</td></tr>
+</table>`);
+      const presentation = await ctl.extractTable(TAB_ID, {});
+      assert.equal(presentation.ok, true, JSON.stringify(presentation));
+      assert.deepStrictEqual(tableRows(presentation.detail), [['이름'], ['사과'], ['배']]);
+      assert.ok(endsTable(presentation.detail), presentation.detail);
+      assert.doesNotMatch(presentation.detail, /rendered_only/);
+
+      await page.setContent(`<div role="grid" aria-rowcount="3">
+<div role="row" style="display:none"><div role="gridcell">숨김</div></div>
+<div role="row" aria-rowindex="1"><div role="columnheader">이름</div></div>
+<div role="row" aria-rowindex="50"><div role="gridcell">창</div></div>
+</div>`);
+      const gap = await ctl.extractTable(TAB_ID, {});
+      assert.equal(gap.ok, true, JSON.stringify(gap));
+      assert.match(gap.detail, /coverage=rendered_only/);
+      assert.doesNotMatch(gap.detail.split('\n')[0], / end$/);
+    }));
+
+  await run('표 추출: 머리글의 아이콘 글리프는 제거하고 머리글만 있는 표는 첫 행 이후를 데이터로 읽는다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent('<table><tr><th>\uE000이름</th></tr><tr><th>둘</th></tr><tr><th>셋</th></tr></table>');
+      const result = await ctl.extractTable(TAB_ID, {});
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.doesNotMatch(result.detail, /[\uE000-\uF8FF]/);
+      assert.deepStrictEqual(tableRows(result.detail), [['이름'], ['둘'], ['셋']]);
+    }));
 } finally {
   try {
     await browser.close();
