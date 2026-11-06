@@ -85,12 +85,12 @@ function insideNode(node, container) {
 }
 
 function childNodesOf(node) {
-  if (node.shadowRoot) return node.shadowRoot.childNodes;
-  if (node.tagName === 'SLOT' && typeof node.assignedNodes === 'function') {
+  if (node?.shadowRoot) return node.shadowRoot.childNodes;
+  if (node?.tagName === 'SLOT' && typeof node.assignedNodes === 'function') {
     const assigned = node.assignedNodes({ flatten: true });
     if (assigned.length) return assigned;
   }
-  return node.childNodes || [];
+  return node?.childNodes || node?.children || [];
 }
 
 function renderedNode(el) {
@@ -409,12 +409,12 @@ function hiddenElement(node) {
   if (typeof node?.getAttribute === 'function' && node.getAttribute('aria-hidden') === 'true') return true;
   if (svgTitle(node)) return false;
   const cs = computedStyleOf(node);
-  return Boolean(cs && (cs.display === 'none' || cs.contentVisibility === 'hidden'));
+  return Boolean(cs && hiddenStyle(cs));
 }
 
-function skippedElement(node) {
+function skippedElement(node, includeHidden = false) {
   if (node?.nodeType !== 1) return false;
-  return skippedTag(node) || hiddenElement(node);
+  return skippedTag(node) || (!includeHidden && hiddenElement(node));
 }
 
 function visibilityHidden(node) {
@@ -422,26 +422,17 @@ function visibilityHidden(node) {
   return Boolean(cs && ['hidden', 'collapse'].includes(cs.visibility));
 }
 
-function renderedChildNodes(node) {
-  if (node?.shadowRoot) return node.shadowRoot.childNodes;
-  if (node?.tagName === 'SLOT' && typeof node.assignedNodes === 'function') {
-    const assigned = node.assignedNodes({ flatten: true });
-    if (assigned.length) return assigned;
-  }
-  return node?.childNodes || node?.children || [];
-}
-
-function flatTextOf(node, excludeNestedButtons = false, parentShown = true) {
+function flatTextOf(node, excludeNestedButtons = false, parentShown = true, includeHidden = false) {
   if (!node) return '';
   if (typeof node.nodeType !== 'number' || (!node.childNodes && !node.children)) return stripPrivateUse(node.textContent);
-  if (node.nodeType === 3) return parentShown ? stripPrivateUse(node.textContent) : '';
+  if (node.nodeType === 3) return (parentShown || includeHidden) ? stripPrivateUse(node.textContent) : '';
   if (node.nodeType !== 1 || skippedTag(node)) return '';
   if (excludeNestedButtons && String(node.tagName || '').toUpperCase() === 'BUTTON') return '';
   const shown = !visibilityHidden(node);
-  return Array.from(renderedChildNodes(node), (child) => (skippedElement(child) ? '' : flatTextOf(child, excludeNestedButtons, shown))).join('');
+  return Array.from(childNodesOf(node), (child) => (skippedElement(child, includeHidden) ? '' : flatTextOf(child, excludeNestedButtons, shown, includeHidden))).join('');
 }
 
-function nameTextOf(node, parentShown = true, useAlt = true, useText = true) {
+function nameTextOf(node, parentShown = true, useAlt = true, useText = true, useTitle = true) {
   if (node.nodeType === 3) return parentShown && useText ? stripPrivateUse(node.textContent) : '';
   if (node.nodeType !== 1 || hiddenElement(node)) return '';
   const shown = !visibilityHidden(node);
@@ -449,8 +440,8 @@ function nameTextOf(node, parentShown = true, useAlt = true, useText = true) {
   const label = getAttr('aria-label') || (useAlt ? getAttr('alt') : '') || '';
   const own = shown ? stripPrivateUse(label).replace(/\s+/g, ' ').trim() : '';
   if (own) return ` ${own} `;
-  const content = skippedTag(node) ? '' : Array.from(renderedChildNodes(node), (child) => nameTextOf(child, shown, useAlt, useText)).join('');
-  if (content.trim() || !shown) return content;
+  const content = skippedTag(node) ? '' : Array.from(childNodesOf(node), (child) => nameTextOf(child, shown, useAlt, useText, useTitle)).join('');
+  if (content.trim() || !shown || !useTitle) return content;
   const title = stripPrivateUse(getAttr('title') || '').replace(/\s+/g, ' ').trim();
   return title ? ` ${title} ` : '';
 }
@@ -458,7 +449,7 @@ function nameTextOf(node, parentShown = true, useAlt = true, useText = true) {
 function nodeLabel(node) {
   if (!node) return '';
   if (typeof node.cloneNode === 'function') {
-    return clipText(asText(String(flatTextOf(node, node.tagName === 'LABEL')).replace(/\s+/g, ' ').trim()), 80);
+    return clipText(asText(String(flatTextOf(node, node.tagName === 'LABEL', true, true)).replace(/\s+/g, ' ').trim()), 80);
   }
   const raw = typeof node.innerText === 'string' && node.innerText
     ? node.innerText
@@ -507,7 +498,7 @@ function accessibleName(el, ariaLabel) {
   const visibleText = flatTextOf(el).replace(/\s+/g, ' ').trim();
   const hasVisibleText = visibleText !== '';
   const textual = !skippedTag(el) && !isValueControl(el);
-  const content = Array.from(renderedChildNodes(el), (child) => nameTextOf(child, !visibilityHidden(el), !hasVisibleText, textual)).join('').replace(/\s+/g, ' ').trim();
+  const content = Array.from(childNodesOf(el), (child) => nameTextOf(child, !visibilityHidden(el), !hasVisibleText, textual, !hasVisibleText)).join('').replace(/\s+/g, ' ').trim();
   if (hasVisibleText) return content === visibleText ? '' : clipText(content, 80);
   if (content) return clipText(content, 80);
   const title = asText(el.getAttribute('title') || el.title || '').replace(/\s+/g, ' ').trim();
@@ -619,7 +610,7 @@ export function sensitiveValueFlags(el, label) {
 }
 
 export function labelHelpersSource() {
-  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, hiddenElement, skippedElement, visibilityHidden, renderedChildNodes, flatTextOf, nameTextOf, nodeLabel, labelScope, accessibleName, sensitiveFieldFlags, isDesignModeEditor, isValueControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, sensitiveValueFlags, maskSensitiveText];
+  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, hiddenStyle, childNodesOf, hiddenElement, skippedElement, visibilityHidden, flatTextOf, nameTextOf, nodeLabel, labelScope, accessibleName, sensitiveFieldFlags, isDesignModeEditor, isValueControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, sensitiveValueFlags, maskSensitiveText];
   return [textHelpersSource(), fns.map((fn) => fn.toString()).join('\n')].join('\n');
 }
 

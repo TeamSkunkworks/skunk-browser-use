@@ -108,6 +108,13 @@ for (const type of ['input', 'change']) {
 <button id="empty"><span></span></button>
 <p><a id="commit-open" href="#c1" title="fix: bug (#1)">fix: bug (</a> <a id="commit-close" href="#c1" title="fix: bug (#1)">)</a></p>
 <input id="sensitive">
+<button id="hidden-descendants"><span style="display:none">HIDDEN-ONE</span><span style="visibility:hidden">HIDDEN-TWO</span>Save</button>
+<a id="hidden-link" href="#y"><span hidden>HIDDEN-THREE</span>Open</a>
+<button id="child-aria"><span aria-label="Delete project">🗑</span></button>
+<button id="aria-hidden-descendant"><span aria-hidden="true">Cancel</span> Save</button>
+<button id="text-with-title">Save<i title="Save"></i></button>
+<label for="hidden-labeled-card"><span aria-hidden="true">Card number</span></label>
+<input id="hidden-labeled-card" type="text" value="4111111111111111">
 </body></html>`,
   '/click': `<html><body><button id="b" onclick="document.body.dataset.clicked='1'">확인</button></body></html>`,
   '/html5-drag': `<html><body style="margin:0">
@@ -1863,6 +1870,12 @@ for (const id of ['editor', 'date']) {
         multiple: 'button "First icon Second icon"', long: `button "${'x'.repeat(80)}"`, empty: 'button ""',
         astral: `button "${'y'.repeat(79)}"`,
         'commit-open': 'link "fix: bug ("', 'commit-close': 'link ")"',
+        'hidden-descendants': 'button "Save"',
+        'hidden-link': 'link "Open"',
+        'child-aria': 'button "Delete project"',
+        'aria-hidden-descendant': 'button "Save"',
+        'text-with-title': 'button "Save"',
+        'hidden-labeled-card': 'textbox "Card number" value="(filled, 16 chars)"',
       };
       for (const [id, line] of Object.entries(expected)) {
         assert.ok(refs[id], `ref 없음: ${id}`);
@@ -1871,6 +1884,7 @@ for (const id of ['editor', 'date']) {
       assert.ok(rows.some((row) => row.includes('button "Go"')));
       assert.ok(rows.some((row) => row.includes('textbox "Card number" value="(filled, 16 chars)"')));
       assert.ok(!JSON.stringify(snapshot).includes('4111111111111111'));
+      assert.ok(!rows.some((row) => row.includes('Save Save')));
     })
   );
 
