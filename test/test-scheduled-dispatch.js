@@ -139,3 +139,51 @@ test('explicit refusal falls back, but acceptance stays reserved until recording
   recorded();
   assert.equal(await first, true);
 });
+
+test('recording failure retains the pending reservation to prevent duplicate runs', async () => {
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  try {
+    const dispatcher = createScheduledDispatcher({
+      onAccepted: async () => {
+        throw new Error('quota exceeded');
+      },
+    });
+    dispatcher.addPanel(panel((_message, reply) => reply({ accepted: true })));
+    const item = { id: 'fail-record', prompt: 'run' };
+    await assert.rejects(async () => dispatcher.dispatch(item), /quota exceeded/);
+    assert.equal(await dispatcher.dispatch(item), false);
+    assert.equal(warnings.some((msg) => msg.includes('quota exceeded')), true);
+  } finally {
+    console.warn = originalWarn;
+  }
+});
+
+test('recording failure after timeout logs a warning and retains the pending reservation', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  try {
+    let reply;
+    const dispatcher = createScheduledDispatcher({
+      timeoutMs: 10,
+      onAccepted: async () => {
+        throw new Error('quota exceeded late');
+      },
+    });
+    dispatcher.addPanel(panel((_message, respond) => { reply = respond; }));
+    const item = { id: 'fail-late-record', prompt: 'run' };
+    const first = dispatcher.dispatch(item);
+    t.mock.timers.tick(10);
+    assert.equal(await first, false);
+    assert.equal(await dispatcher.dispatch(item), false);
+    reply({ accepted: true });
+    await flush();
+    assert.equal(await dispatcher.dispatch(item), false);
+    assert.equal(warnings.some((msg) => msg.includes('quota exceeded late')), true);
+  } finally {
+    console.warn = originalWarn;
+  }
+});

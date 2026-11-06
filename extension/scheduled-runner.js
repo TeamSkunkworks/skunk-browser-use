@@ -49,7 +49,10 @@ export function createScheduledDispatcher({
         Promise.resolve().then(() => onAccepted(item)).then(() => {
           pendingIds.delete(item.id);
           resolve(true);
-        }, reject);
+        }).catch((err) => {
+          console.warn(`[ScheduledDispatcher] Failed to record scheduled run (${item.id}):`, err?.message || err);
+          reject(err);
+        });
       };
 
       if (timeoutMs > 0) {
