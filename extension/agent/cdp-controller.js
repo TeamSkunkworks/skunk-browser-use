@@ -1551,20 +1551,23 @@ export function buildScrollRefScript(ref, deltaX, deltaY) {
     if (!el) return { ok: false, reason: 'not_found' };
     const dx = ${x};
     const dy = ${y};
+    const scroll = (target, kind) => {
+      const beforeX = kind === 'window' ? window.scrollX : target.scrollLeft;
+      const beforeY = kind === 'window' ? window.scrollY : target.scrollTop;
+      target.scrollBy({ top: dy, left: dx, behavior: 'instant' });
+      const afterX = kind === 'window' ? window.scrollX : target.scrollLeft;
+      const afterY = kind === 'window' ? window.scrollY : target.scrollTop;
+      return { ok: true, target: kind, moved: beforeX !== afterX || beforeY !== afterY };
+    };
     let node = el;
     while (node && node !== document.documentElement) {
       const style = window.getComputedStyle(node);
       const canY = (style.overflowY === 'auto' || style.overflowY === 'scroll' || style.overflowY === 'overlay') && node.scrollHeight > node.clientHeight + 4;
       const canX = (style.overflowX === 'auto' || style.overflowX === 'scroll' || style.overflowX === 'overlay') && node.scrollWidth > node.clientWidth + 4;
-      if ((dy && canY) || (dx && canX)) {
-        node.scrollBy({ top: dy, left: dx, behavior: 'instant' });
-        return { ok: true, target: 'ref' };
-      }
+      if ((dy && canY) || (dx && canX)) return scroll(node, 'ref');
       node = node.parentElement;
     }
-    ignoreError(() => { el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }); });
-    window.scrollBy({ top: dy, left: dx, behavior: 'instant' });
-    return { ok: true, target: 'window' };
+    return scroll(window, 'window');
   })()`;
 }
 
