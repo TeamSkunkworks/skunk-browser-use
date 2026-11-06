@@ -1,0 +1,168 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { AgentLoop } from '../extension/agent/agent-loop.js';
+import { replayInputSlots, normalizeReplayPath } from '../extension/agent/replay.js';
+import { SchedulerManager } from '../extension/agent/scheduler.js';
+
+function harness({ ref = 1, duplicate = false, changed = false, fail = false, input = false, echoLabel = false } = {}) {
+  let completed = false;
+  let value = '';
+  let ended = 0;
+  const actions = [];
+  const queries = [];
+  const tab = { id: 1, windowId: 1, url: 'https://example.com/task', title: 'Task' };
+  globalThis.chrome = { tabs: { get: async () => tab, query: async () => [tab] } };
+  const element = () => ({ ref, tag: input ? 'input' : 'button', role: input ? 'textbox' : 'button', type: input ? (input === 'text' ? 'text' : 'password') : undefined, ariaLabel: echoLabel && completed ? value : input ? (input === 'text' ? 'Query' : 'Password') : 'Confirm', text: input ? value : 'Confirm', value: input ? value : '', context: { kind: 'region', text: input === 'text' ? 'Work' : 'Task' }, flags: input && input !== 'text' ? { isPassword: true } : {} });
+  const cdp = {
+    beginSession: async () => {},
+    endSession: async () => { ended++; },
+    takeSnapshot: async () => ({ url: tab.url, title: tab.title, visibleText: completed ? (changed ? 'Unexpected result' : 'Complete') : 'Ready', interactiveElements: completed && !input ? [] : [element(), ...(duplicate ? [{ ...element(), ref: ref + 1 }] : [])] }),
+    click: async (_tab, params) => { actions.push(params); completed = true; return fail ? { ok: false, reason: 'disabled' } : { ok: true }; },
+    type: async (_tab, params) => { actions.push(params); value = input === 'text' ? params.text : `(filled, ${params.text.length} chars)`; completed = true; return { ok: true }; },
+    runPageScript: async () => ({ ok: true, detail: 'Script complete' }),
+  };
+  const bridge = {
+    queryAction: async (query) => { queries.push(query); return { success: true, action: { action: 'done', message: 'Model completed' } }; },
+    stop() {},
+  };
+  const run = (options = {}) => new AgentLoop({ cdpController: cdp }).start({ goal: 'Complete task', targetTabId: 1, bridgeClient: bridge, vision: false, ...options });
+  return { actions, queries, bridge, run, get ended() { return ended; } };
+}
+
+async function record(input = false, text = 'never-store-secret') {
+  const h = harness({ input });
+  let step = 0;
+  h.bridge.queryAction = async () => ({ success: true, action: step++ === 0 ? (input ? { action: 'type', ref: 1, text } : { action: 'click', ref: 1 }) : { action: 'done', message: 'Original answer' } });
+  const result = await h.run();
+  assert.equal(result.success, true);
+  assert.ok(result.replayPath);
+  return result.replayPath;
+}
+
+test('replay remaps refs and completes with no model request or stale answer', async () => {
+  const replayPath = await record();
+  const h = harness({ ref: 87 });
+  const result = await h.run({ replayPath });
+  assert.equal(result.success, true);
+  assert.equal(h.actions[0].ref, 87);
+  assert.equal(h.queries.length, 0);
+  assert.notEqual(result.message, 'Original answer');
+  assert.ok(h.ended > 0);
+});
+
+test('ambiguous elements hand off before clicking', async () => {
+  const replayPath = await record();
+  const h = harness({ duplicate: true });
+  const result = await h.run({ replayPath });
+  assert.equal(result.success, true);
+  assert.deepEqual(h.actions, []);
+  assert.equal(h.queries.length, 1);
+});
+
+test('changed postcondition hands off without repeating completed action', async () => {
+  const replayPath = await record();
+  const h = harness({ changed: true });
+  await h.run({ replayPath });
+  assert.equal(h.actions.length, 1);
+  assert.equal(h.queries.length, 1);
+  assert.equal(h.queries[0].snapshotText, 'Unexpected result');
+  assert.ok(h.queries[0].history.some((entry) => entry.action === 'click'));
+});
+
+test('failed replay action is attempted once and handed to model', async () => {
+  const replayPath = await record();
+  const h = harness({ fail: true });
+  await h.run({ replayPath });
+  assert.equal(h.actions.length, 1);
+  assert.equal(h.queries.length, 1);
+});
+
+test('input recordings retain slots but neither secret nor masked value', async () => {
+  const replayPath = await record(true);
+  const serialized = JSON.stringify(replayPath);
+  assert.equal(serialized.includes('never-store-secret'), false);
+  assert.equal(serialized.includes('•••'), false);
+  const slots = replayInputSlots(replayPath);
+  assert.equal(slots.length, 1);
+  const missing = harness({ input: true });
+  await missing.run({ replayPath });
+  assert.deepEqual(missing.actions, []);
+  assert.equal(missing.queries.length, 1);
+  const filled = harness({ input: true, ref: 15 });
+  await filled.run({ replayPath, replayInputs: { [slots[0]]: 'runtime-only' } });
+  assert.equal(filled.actions[0].text, 'runtime-only');
+  assert.equal(filled.queries.length, 0);
+  const masked = harness({ input: true });
+  await masked.run({ replayPath, replayInputs: { [slots[0]]: '•••' } });
+  assert.deepEqual(masked.actions, []);
+  assert.equal(masked.queries.length, 1);
+});
+
+test('ordinary inputs replay different values without a model request', async () => {
+  const replayPath = await record('text', 'hello');
+  const h = harness({ input: 'text', ref: 42 });
+  const result = await h.run({ replayPath, replayInputs: { input_1: 'world-wide' } });
+  assert.equal(result.success, true);
+  assert.equal(h.actions[0].text, 'world-wide');
+  assert.equal(h.queries.length, 0);
+});
+
+test('short inputs are not mistaken for digest, slot, or JSON syntax', async () => {
+  for (const text of ['1', '"']) {
+    const replayPath = await record('text', text);
+    const h = harness({ input: 'text' });
+    await h.run({ replayPath, replayInputs: { input_1: 'different' } });
+    assert.equal(h.actions[0].text, 'different');
+    assert.equal(h.queries.length, 0);
+  }
+});
+
+test('input echoed in later target metadata still prevents saving', async () => {
+  const h = harness({ input: 'text', echoLabel: true });
+  let step = 0;
+  h.bridge.queryAction = async () => ({ success: true, action: [
+    { action: 'type', ref: 1, text: 'private-query' },
+    { action: 'click', ref: 1 },
+    { action: 'done', message: 'Finished' },
+  ][step++] });
+  const result = await h.run();
+  assert.equal(result.success, true);
+  assert.equal(result.replayPath, null);
+});
+
+test('invalid or unsupported path never executes a saved action', async () => {
+  assert.equal(normalizeReplayPath({ version: 999, steps: [] }), null);
+  const h = harness();
+  await h.run({ replayPath: { version: 999, steps: [{ action: { action: 'click', ref: 1 } }] } });
+  assert.deepEqual(h.actions, []);
+  assert.equal(h.queries.length, 1);
+});
+
+test('unsupported actions invalidate the whole recording instead of saving a suffix', async () => {
+  const h = harness();
+  let step = 0;
+  h.bridge.queryAction = async () => ({ success: true, action: [
+    { action: 'javascript', code: 'document.title' },
+    { action: 'click', ref: 1 },
+    { action: 'done', message: 'Finished' },
+  ][step++] });
+  const result = await h.run();
+  assert.equal(result.success, true);
+  assert.equal(result.replayPath, null);
+});
+
+test('shortcut edits invalidate a replay recorded for another goal', async () => {
+  const replayPath = await record();
+  const store = {};
+  globalThis.chrome = { storage: { local: {
+    get: async () => structuredClone(store),
+    set: async (value) => Object.assign(store, structuredClone(value)),
+  } } };
+  const scheduler = new SchedulerManager();
+  const [saved] = await scheduler.saveShortcut({ command: '/replay', prompt: 'Original goal', replayPath });
+  assert.deepEqual(saved.replayPath, replayPath);
+  const [renamed] = await scheduler.saveShortcut({ id: saved.id, command: '/renamed', prompt: saved.prompt });
+  assert.deepEqual(renamed.replayPath, replayPath);
+  const [changed] = await scheduler.saveShortcut({ id: saved.id, command: '/renamed', prompt: 'Different goal' });
+  assert.equal(changed.replayPath, undefined);
+});
