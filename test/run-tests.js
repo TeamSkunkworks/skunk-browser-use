@@ -10,7 +10,7 @@ import WebSocket from 'ws';
 
 import http from 'http';
 import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, armIdleClose, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession, armStandbySession, closeStandbySession, standbySessions, STANDBY_IDLE_LIMIT_MS } from '../bridge/server.js';
-import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree } from '../bridge/agy-client.js';
+import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree, PAGE_LOG_LIMIT } from '../bridge/agy-client.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
 import { buildFocusAndSelectScript, buildSettleScript, buildSettleWatchScript, buildSettleReadScript, buildSettleStopScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
@@ -3148,6 +3148,87 @@ async function testAgySessionWritesAttachmentsForFirstTurn() {
   console.log('✓ Attached images are saved for agy and named only in the first preamble.');
 }
 
+async function testAgySessionDoesNotResendShownLogFailures() {
+  console.log('\n[TEST] Console and network failures already shown in a session are not resent...');
+  const openSession = (written) => {
+    const session = new AgySession({ scope: 'browser', goal: 'Check the page' });
+    session.proc = {
+      stdin: {
+        write(line, cb) {
+          written.push(JSON.parse(line).message.content);
+          if (cb) cb();
+        },
+      },
+    };
+    return session;
+  };
+  const observe = async (session, params) => {
+    const pending = session.turn({ url: 'https://example.com/', title: 'Example', snapshotText: 'Body text', ...params });
+    session.onData(JSON.stringify({
+      event: 'result',
+      result: { status: 'SUCCESS', structured_output: { action: 'scroll', direction: 'down' } },
+    }) + '\n');
+    await pending;
+  };
+  const clicked = (step) => ({ step, action: 'click', status: 'success' });
+  const consoleText = 'error: boom\nlog: ok';
+  const networkText = 'GET 500 https://example.com/API';
+
+  const written = [];
+  const session = openSession(written);
+  await observe(session, { step: 1, history: [], consoleText });
+  assert.ok(written[0].includes('error: boom'), 'The first error block is sent');
+
+  await observe(session, { step: 2, history: [clicked(1)], consoleText, networkText });
+  assert.ok(!written[1].includes('error: boom'), 'A console error block already shown is not resent');
+  assert.ok(written[1].includes('GET 500 https://example.com/API'), 'A new failed request is sent');
+
+  await observe(session, { step: 3, history: [clicked(2)], consoleText, networkText });
+  assert.ok(!written[2].includes('Recent console:') && !written[2].includes('Recent network:'), 'Unchanged failures are omitted');
+
+  await observe(session, { step: 4, history: [clicked(3)], consoleText: `${consoleText}\nerror: second`, networkText });
+  assert.ok(written[3].includes('error: second'), 'A new error line sends the console block');
+  assert.ok(!written[3].includes('Recent network:'), 'An already shown failed request is not resent with it');
+
+  await observe(session, { step: 5, history: [{ step: 4, action: 'read_console', status: 'success' }], consoleText: `${consoleText}\nerror: second` });
+  assert.ok(written[4].includes('error: boom'), 'read_console shows the console even when nothing is new');
+
+  await observe(session, { step: 6, history: [{ step: 5, action: 'click', status: 'failed' }], consoleText: `${consoleText}\nerror: second` });
+  assert.ok(written[5].includes('error: boom'), 'A failed step shows the console even when nothing is new');
+
+  await observe(session, { step: 7, history: [clicked(6)], consoleText: `${consoleText}\nerror: second`, previousError: 'bad action' });
+  assert.ok(written[6].includes('error: boom'), 'A retried observation shows the console again');
+
+  const reset = [];
+  const resetSession = openSession(reset);
+  await observe(resetSession, { step: 1, history: [clicked(1)], consoleText });
+  assert.ok(reset[0].includes('error: boom'), 'A new session sends the block it has never shown');
+
+  const truncatedWritten = [];
+  const truncatedSession = openSession(truncatedWritten);
+  const paddingLines = Array.from({ length: 19 }, (_, i) => `log: line ${i} ${'x'.repeat(140)}`).join('\n');
+  const lateErrorText = `${paddingLines}\nerror: late failure`;
+  await observe(truncatedSession, { step: 1, history: [], consoleText: lateErrorText });
+  assert.ok(!truncatedWritten[0].includes('Recent console:'), 'A console error beyond the 2000-char limit does not open the gate');
+
+  const rolledLines = `${paddingLines.slice(0, 1000)}\nerror: late failure`;
+  await observe(truncatedSession, { step: 2, history: [clicked(1)], consoleText: rolledLines });
+  assert.ok(truncatedWritten[1].includes('error: late failure'), 'A previously truncated error is sent when it moves within 2000 chars');
+
+  await observe(truncatedSession, { step: 3, history: [clicked(2)], consoleText: rolledLines });
+  assert.ok(!truncatedWritten[2].includes('Recent console:'), 'An error shown after rolling in is not resent');
+
+  const failedStepTruncatedWritten = [];
+  const failedStepTruncatedSession = openSession(failedStepTruncatedWritten);
+  await observe(failedStepTruncatedSession, { step: 1, history: [{ step: 0, action: 'click', status: 'failed' }], consoleText: lateErrorText });
+  assert.ok(failedStepTruncatedWritten[0].includes('Recent console:'), 'A failed step sends the console block');
+  assert.ok(!failedStepTruncatedWritten[0].includes('error: late failure'), 'The error beyond 2000 chars was not shown in the observation');
+
+  await observe(failedStepTruncatedSession, { step: 2, history: [clicked(1)], consoleText: rolledLines });
+  assert.ok(failedStepTruncatedWritten[1].includes('error: late failure'), 'An error cut off in an earlier observation is sent when it enters the limit');
+  console.log('✓ Shown console and network failures are not resent within a session.');
+}
+
 function testObservationLogGating() {
   console.log('\n[TEST] Console and network logs appear only when they matter...');
   const base = {
@@ -3230,6 +3311,14 @@ function testObservationLogGating() {
 
   const readNetwork = buildObservation({ ...base, history: [{ step: 2, action: 'read_network', status: 'success' }] });
   assert.ok(readNetwork.includes('QUIET_NET') && !readNetwork.includes('QUIET_CONSOLE'), 'read_network shows the network log');
+
+  const longConsolePadding = Array.from({ length: 25 }, (_, i) => `log: filler line ${i} ${'y'.repeat(100)}`).join('\n');
+  const lateErrorObservation = buildObservation({ ...base, consoleText: `${longConsolePadding}\nerror: beyond_limit`, history: [{ step: 2, action: 'click', status: 'success' }] });
+  assert.ok(!lateErrorObservation.includes('Recent console:'), 'An error line beyond the 2000-character limit does not show the console');
+
+  const longNetworkPadding = Array.from({ length: 25 }, (_, i) => `GET 200 https://example.com/ok/${i}/${'y'.repeat(80)}`).join('\n');
+  const lateNetworkObservation = buildObservation({ ...base, networkText: `${longNetworkPadding}\nGET 500 https://example.com/beyond_limit`, history: [{ step: 2, action: 'click', status: 'success' }] });
+  assert.ok(!lateNetworkObservation.includes('Recent network:'), 'A failed request beyond the 2000-character limit does not show the network log');
   console.log('✓ Console and network logs are gated.');
 }
 
@@ -15734,6 +15823,7 @@ async function runAll() {
   testRunImageLifecycle();
   testQueryActionPayloadCarriesAttachments();
   await testAgySessionWritesAttachmentsForFirstTurn();
+  await testAgySessionDoesNotResendShownLogFailures();
   await testAgentLoopSendsAttachmentsOnlyWithFirstQuery();
   await testStopDuringSnapshotSkipsModelQuery();
   await testBridgeDeliversAttachmentsToAgyWorkingDirectory();
