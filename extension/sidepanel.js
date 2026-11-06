@@ -6,8 +6,9 @@ import { AgentLoop, describeRunResult } from './agent/agent-loop.js';
 import { MASKED_REPLAY_VALUE, replayInputSlots } from './agent/replay.js';
 import { METRICS_COLUMNS, describeTokenSuffix, formatDuration } from './agent/run-metrics.js';
 import { fillMetricsRows } from './metrics-table.js';
-import { HISTORY_SETTING_KEYS, MASKED_INPUT, RunHistoryStore, normalizeHistorySettings } from './run-history.js';
+import { HISTORY_INDEX_KEY, HISTORY_SETTING_KEYS, MASKED_INPUT, RunHistoryStore, normalizeHistorySettings } from './run-history.js';
 import { createHistoryView } from './history-view.js';
+import { renderHistorySummary } from './history-summary.js';
 import { syncBackgroundInert, trapTabFocus } from './drawer-focus.js';
 import { encodeGifInWorker } from './agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, rasterizeGifFrames } from './agent/gif-frames.js';
@@ -97,6 +98,7 @@ const drawerHistoryMaskToggle = document.getElementById('drawerHistoryMaskToggle
 const drawerHistoryMaxEntriesInput = document.getElementById('drawerHistoryMaxEntriesInput');
 const drawerHistoryMaxDaysInput = document.getElementById('drawerHistoryMaxDaysInput');
 const btnClearHistorySettings = document.getElementById('btnClearHistorySettings');
+const historySummary = document.getElementById('historySummary');
 
 const historyDrawer = document.getElementById('historyDrawer');
 const btnCloseHistory = document.getElementById('btnCloseHistory');
@@ -530,6 +532,20 @@ async function loadHistorySettings() {
   drawerHistoryMaxEntriesInput.value = stored.historyMaxEntries ? settings.maxEntries : '';
   drawerHistoryMaxDaysInput.value = stored.historyMaxDays ? settings.maxDays : '';
   runHistoryStore.prune().catch(() => {});
+}
+
+let historySummarySeq = 0;
+
+async function refreshHistorySummary() {
+  const seq = ++historySummarySeq;
+  try {
+    await runHistoryStore.prune();
+    const [entries, settings] = await Promise.all([runHistoryStore.list(), runHistoryStore.getSettings()]);
+    if (seq !== historySummarySeq) return;
+    renderHistorySummary(historySummary, entries, settings);
+  } catch (_) {
+    if (seq === historySummarySeq) historySummary.textContent = '기록 요약을 불러오지 못했습니다. 설정을 다시 열어 주세요.';
+  }
 }
 
 let reconnectTimer = null;
@@ -1849,6 +1865,7 @@ function openSettingsDrawer() {
   settingsDrawer.classList.remove('hidden');
   syncBackgroundInert(settingsDrawer);
   renderShortcutsList();
+  refreshHistorySummary();
   btnCloseSettings.focus();
 }
 
@@ -2241,6 +2258,7 @@ function setupSettingsDrawerListeners() {
   bindHistoryLimitInput(drawerHistoryMaxDaysInput, 'historyMaxDays');
   btnClearHistorySettings.onclick = async () => {
     if (!(await historyView.clearAll())) return;
+    await refreshHistorySummary();
     btnClearHistorySettings.textContent = '삭제했어요';
     setTimeout(() => {
       btnClearHistorySettings.textContent = '전체 삭제';
@@ -2261,10 +2279,17 @@ function bindHistoryLimitInput(input, storageKey) {
       input.value = '';
     }
     await runHistoryStore.prune().catch(() => {});
+    await refreshHistorySummary();
   });
 }
 
 function setupBackgroundCommunication() {
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local' || settingsDrawer.classList.contains('hidden')) return;
+    if (HISTORY_INDEX_KEY in changes || HISTORY_SETTING_KEYS.some((key) => key in changes)) {
+      refreshHistorySummary();
+    }
+  });
   let bgPort = null;
   function connectBackgroundPort() {
     if (!chrome.runtime?.connect) return;
