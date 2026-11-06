@@ -1,0 +1,97 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { extractAndValidateAction } from '../bridge/agy-client.js';
+import { CdpController } from '../extension/agent/cdp-controller.js';
+
+test('coordinate validation rejects malformed structured, text and batch actions', () => {
+  const actions = [
+    { action: 'click_at', args: { x: '500px', y: '300px' }, reason: 'r' },
+    { action: 'click_at', x: 'abc', y: 'NaN', reason: 'r' },
+    { action: 'drag', ref: 3, toX: '10px', toY: 'x', reason: 'Perform drag' },
+  ];
+  for (const action of actions) {
+    for (const input of [
+      { structured_output: structuredClone(action) },
+      JSON.stringify(action),
+      { action: 'batch', actions: [structuredClone(action), { action: 'click', ref: 1 }] },
+    ]) {
+      assert.throws(() => extractAndValidateAction(input), /finite number/);
+    }
+  }
+});
+
+test('each supplied coordinate requires a finite number or nonblank numeric string', () => {
+  for (const field of ['x', 'y', 'toX', 'toY']) {
+    for (const value of [NaN, Infinity, -Infinity, 'Infinity', '1e309', '', '  ', null, false, true, [], [1], {}]) {
+      const action = { action: 'drag', x: 0, y: 1, toX: 2, toY: 3, [field]: value };
+      assert.throws(() => extractAndValidateAction(action), /needs /, `${field}: ${String(value)}`);
+    }
+  }
+  assert.throws(() => extractAndValidateAction({ action: 'click', ref: 1, x: 'abc' }), /finite number/);
+  const valid = { action: 'drag', x: 0, y: '-1.5', toX: ' 500 ', toY: '3e2' };
+  assert.deepEqual(extractAndValidateAction(valid), { ...valid, reason: 'Perform drag' });
+  assert.equal(extractAndValidateAction({ action: 'click', ref: 1 }).ref, 1);
+  assert.deepEqual(extractAndValidateAction({ action: 'call_tool', tool: 'custom', args: { x: 'abc' } }).args, { x: 'abc' });
+});
+
+test('ref targets accept empty optional coordinates across input formats', () => {
+  for (const value of [null, '', '  ']) {
+    for (const action of [
+      ...['click', 'double_click', 'right_click'].map((action) => ({ action, ref: 5, x: value, y: value })),
+      { action: 'drag', ref: 1, toRef: 2, x: value, y: value, toX: value, toY: value },
+      { action: 'drag', ref: 1, x: value, y: value, toX: 20, toY: 30 },
+      { action: 'drag', x: 10, y: 15, toRef: 2, toX: value, toY: value },
+    ]) {
+      const { action: actionName, ...args } = action;
+      for (const input of [
+        structuredClone(action),
+        { structured_output: structuredClone(action) },
+        JSON.stringify(action),
+        { action: 'batch', actions: [structuredClone(action), { action: 'click', ref: 1 }] },
+        { action: actionName, args },
+      ]) {
+        const result = extractAndValidateAction(input);
+        const normalized = result.action === 'batch' ? result.actions[0] : result;
+        assert.equal(normalized.action, actionName);
+        assert.equal(normalized.ref, action.ref);
+        assert.equal(normalized.toRef, action.toRef);
+        if (!action.ref) assert.deepEqual([normalized.x, normalized.y], [10, 15]);
+        if (actionName === 'drag' && !action.toRef) {
+          assert.deepEqual([normalized.toX, normalized.toY], [20, 30]);
+        }
+      }
+    }
+    for (const action of [
+      { action: 'click_at', x: value, y: 10 },
+      { action: 'click_at', x: 10, y: value },
+      { action: 'click', x: value, y: value },
+      { action: 'drag', ref: 1, toX: value, toY: value },
+      { action: 'drag', x: value, y: value, toRef: 2 },
+    ]) {
+      assert.throws(() => extractAndValidateAction(action), /needs /);
+    }
+  }
+});
+
+test('dispatchClick rejects invalid coordinates without issuing CDP commands', async () => {
+  const calls = [];
+  const controller = {
+    async isPageHidden() { calls.push('visibility'); return true; },
+    async sendCommand(...args) { calls.push(args); },
+  };
+  for (const value of [undefined, null, '', '  ', 'abc', '500px', NaN, Infinity, 'Infinity', true, [], {}]) {
+    for (const [x, y] of [[value, 1], [1, value]]) {
+      assert.deepEqual(await CdpController.prototype.dispatchClick.call(controller, {}, x, y), { ok: false, reason: 'bad_point' });
+      assert.deepEqual(calls, []);
+    }
+  }
+  const result = await CdpController.prototype.dispatchClick.call(controller, {}, '500.4', '300.6');
+  assert.equal(result.ok, true);
+  assert.deepEqual(calls.slice(1).map(([, method, params]) => [method, params.type, params.x, params.y]), [
+    ['Input.dispatchMouseEvent', 'mousePressed', 500, 301],
+    ['Input.dispatchMouseEvent', 'mouseReleased', 500, 301],
+  ]);
+  calls.length = 0;
+  assert.equal((await CdpController.prototype.dispatchClick.call(controller, {}, 0, 0)).ok, true);
+  assert.deepEqual(calls.slice(1).map(([, , params]) => [params.x, params.y]), [[0, 0], [0, 0]]);
+});

@@ -52,6 +52,43 @@ function scheduledClock(sched) {
   return (sched.time || '00:00').split(':').map((n) => parseInt(n, 10) || 0);
 }
 
+function clockMinutes(time) {
+  if (typeof time !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)) return null;
+  return Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
+}
+
+function onceOccurrence(sched) {
+  if (typeof sched.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(sched.date)) return null;
+  const minutes = clockMinutes(sched.time);
+  if (minutes == null) return null;
+  const [year, month, day] = sched.date.split('-').map(Number);
+  const occurrence = new Date(year, month - 1, day, Math.floor(minutes / 60), minutes % 60, 0, 0);
+  if (occurrence.getFullYear() !== year || occurrence.getMonth() !== month - 1 ||
+      occurrence.getDate() !== day || occurrence.getHours() * 60 + occurrence.getMinutes() !== minutes) return null;
+  return occurrence;
+}
+
+function validInterval(sched) {
+  const start = clockMinutes(sched.startTime);
+  const end = clockMinutes(sched.endTime);
+  return Number.isSafeInteger(sched.intervalHours) && sched.intervalHours >= 1 &&
+    start != null && end != null && start < end;
+}
+
+function validateSchedule(sched, previous, now) {
+  if (sched?.type === 'once') {
+    const occurrence = onceOccurrence(sched);
+    if (!occurrence) throw new RangeError('한 번 예약의 날짜와 시각을 확인해 주세요.');
+    const changed = previous?.type !== 'once' || sched.date !== previous.date || sched.time !== previous.time;
+    if (sched.enabled && changed && occurrence.getTime() <= toMillis(now)) {
+      throw new RangeError('한 번 예약은 현재보다 나중인 날짜와 시각을 선택해 주세요.');
+    }
+  }
+  if (sched?.type === 'interval' && !validInterval(sched)) {
+    throw new RangeError('반복 간격은 1시간 이상의 정수로, 시작 시각은 종료 시각보다 이르게 설정해 주세요.');
+  }
+}
+
 function legacyRunTimestamp(sched, now) {
   const match = /^(\d{4})-(\d{2})(?:-(\d{2}))?$/.exec(String(sched.lastRunKey));
   if (!match) return null;
@@ -75,6 +112,23 @@ function migrateRunRecord(sched, now) {
 
 function getMostRecentOccurrence(sched, now) {
   const [targetHours, targetMinutes] = scheduledClock(sched);
+
+  if (sched.type === 'once') {
+    const occurrence = onceOccurrence(sched);
+    return occurrence && occurrence.getTime() <= now.getTime() ? occurrence : null;
+  }
+
+  if (sched.type === 'interval') {
+    if (!validInterval(sched)) return null;
+    const start = clockMinutes(sched.startTime);
+    const end = clockMinutes(sched.endTime);
+    const current = now.getHours() * 60 + now.getMinutes();
+    const previousDay = current < start;
+    const latest = previousDay ? end : Math.min(current, end);
+    const minutes = start + Math.floor((latest - start) / (sched.intervalHours * 60)) * sched.intervalHours * 60;
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate() - Number(previousDay),
+      Math.floor(minutes / 60), minutes % 60, 0, 0);
+  }
 
   if (sched.type === 'daily') {
     const candidate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), targetHours, targetMinutes, 0, 0);
@@ -164,6 +218,7 @@ export class SchedulerManager {
     if (list.some((s, idx) => idx !== existingIdx && s.command === command)) {
       throw new DuplicateShortcutError(command);
     }
+    validateSchedule(shortcut.schedule, existing?.schedule, now);
     if (shortcut.schedule && existing?.schedule) {
       if (shortcut.schedule.lastRunTimestamp == null && existing.schedule.lastRunTimestamp != null) {
         shortcut.schedule.lastRunTimestamp = existing.schedule.lastRunTimestamp;
@@ -177,7 +232,11 @@ export class SchedulerManager {
       sched.type !== previousSchedule.type ||
       sched.time !== previousSchedule.time ||
       sched.dayOfWeek !== previousSchedule.dayOfWeek ||
-      sched.dayOfMonth !== previousSchedule.dayOfMonth
+      sched.dayOfMonth !== previousSchedule.dayOfMonth ||
+      sched.date !== previousSchedule.date ||
+      sched.intervalHours !== previousSchedule.intervalHours ||
+      sched.startTime !== previousSchedule.startTime ||
+      sched.endTime !== previousSchedule.endTime
     );
     if (scheduleChanged) {
       const mostRecent = getMostRecentOccurrence(sched, now);
@@ -189,7 +248,7 @@ export class SchedulerManager {
         );
       }
     }
-    if (sched?.enabled && sched.lastRunTimestamp == null) {
+    if (sched?.enabled && sched.type !== 'once' && sched.lastRunTimestamp == null) {
       const mostRecent = getMostRecentOccurrence(sched, now);
       if (mostRecent) {
         sched.lastRunTimestamp = mostRecent.getTime();
@@ -255,6 +314,10 @@ export class SchedulerManager {
     for (const item of list) {
       const sched = item.schedule;
       if (!sched || !sched.enabled) continue;
+      if (sched.type === 'interval') {
+        const current = now.getHours() * 60 + now.getMinutes();
+        if (!validInterval(sched) || current < clockMinutes(sched.startTime) || current > clockMinutes(sched.endTime)) continue;
+      }
 
       const occurrence = getMostRecentOccurrence(sched, now);
       if (!occurrence) continue;
@@ -280,6 +343,7 @@ export class SchedulerManager {
     if (!item || !item.schedule) return;
 
     item.schedule.lastRunTimestamp = toMillis(now);
+    if (item.schedule.type === 'once') item.schedule.enabled = false;
     if (typeof chrome !== 'undefined' && chrome.storage?.local) {
       await chrome.storage.local.set({ savedShortcuts: list });
     }

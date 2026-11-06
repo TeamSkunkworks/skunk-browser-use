@@ -679,6 +679,14 @@ function requireActionArgs(action, actionName) {
   if (rule && !rule.ok(action)) {
     throw new Error(`Action "${actionName}" needs ${rule.need}`);
   }
+  for (const field of ['x', 'y', 'toX', 'toY']) {
+    const value = action[field];
+    if (actionFieldIsEmpty(value)) continue;
+    if ((typeof value !== 'number' && typeof value !== 'string')
+      || !Number.isFinite(Number(value))) {
+      throw new Error(`Action "${actionName}" needs "${field}" to be a finite number or numeric string`);
+    }
+  }
 }
 
 function normalizeAction(parsed, scope = 'browser') {

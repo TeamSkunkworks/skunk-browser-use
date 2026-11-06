@@ -24,6 +24,7 @@ import { DEFAULT_EXEC_SCOPE, EXEC_SCOPE_CONFIRMS, IMAGE_ATTACHMENT_SCOPE_MESSAGE
 import { USER_IMAGE_MAX_COUNT } from './user-images.js';
 import { prepareUserImage } from './user-image-input.js';
 import { modelScreenAllowed } from './agent/screen-capture.js';
+import { formatRunResult, handleMcpPanelRequest, mcpNotice, mcpRefusalText } from './mcp-panel.js';
 import { USER_INSTRUCTIONS_LIMIT, instructionsForRun } from './user-instructions.js';
 
 const globalStatusDot = document.getElementById('globalStatusDot');
@@ -115,6 +116,14 @@ const schedCloseTabs = document.getElementById('schedCloseTabs');
 const schedDayOfWeekField = document.getElementById('schedDayOfWeekField');
 const schedDayOfMonthField = document.getElementById('schedDayOfMonthField');
 const schedDayOfMonth = document.getElementById('schedDayOfMonth');
+const schedDateField = document.getElementById('schedDateField');
+const schedDate = document.getElementById('schedDate');
+const schedIntervalField = document.getElementById('schedIntervalField');
+const schedIntervalHours = document.getElementById('schedIntervalHours');
+const schedWindowField = document.getElementById('schedWindowField');
+const schedWindowStart = document.getElementById('schedWindowStart');
+const schedWindowEnd = document.getElementById('schedWindowEnd');
+const schedTokenHint = document.getElementById('schedTokenHint');
 const schedFormError = document.getElementById('schedFormError');
 const btnCreateShortcut = document.getElementById('btnCreateShortcut');
 
@@ -205,6 +214,11 @@ function setRadioValue(name, value) {
 const cdpController = new CdpController();
 const scheduler = new SchedulerManager();
 const bridgeClient = new BridgeClient();
+bridgeClient.onMcpRequest = (msg) => {
+  handleIncomingMcp(msg).catch((err) => {
+    bridgeClient.replyMcp({ id: msg?.id, ok: false, error: err?.message || '요청을 처리하지 못했습니다.' });
+  });
+};
 
 const queryTabId = typeof location !== 'undefined' && location.search ? Number(new URLSearchParams(location.search).get('tabId')) : null;
 const boundTabId = Number.isInteger(queryTabId) && queryTabId > 0 ? queryTabId : null;
@@ -486,6 +500,7 @@ async function init() {
       scheduleAutoReconnect();
     } else {
       setBridgeIndicator(true);
+      announcePanel();
       verifyAgyStatus();
     }
   };
@@ -741,6 +756,7 @@ async function validateSubmitPrerequisites(goal, options) {
           badge: '진행 중',
           title: '안내',
           tone: 'neutral',
+          note: options?.note || '',
         });
       }
     } else if (evaluation.reason === 'bridge_offline') {
@@ -748,6 +764,7 @@ async function validateSubmitPrerequisites(goal, options) {
         showSubmitRefusal(goal, '브리지 서버에 연결되어 있지 않아 작업을 시작할 수 없습니다.', {
           badge: '시작 안 됨',
           title: '시작할 수 없음',
+          note: options?.note || '',
         });
       }
     } else if (evaluation.reason === 'agy_not_ready') {
@@ -755,6 +772,7 @@ async function validateSubmitPrerequisites(goal, options) {
         showSubmitRefusal(goal, 'agy CLI가 준비되지 않아 작업을 시작할 수 없습니다. 상태 배너를 확인하세요.', {
           badge: '시작 안 됨',
           title: '시작할 수 없음',
+          note: options?.note || '',
         });
       }
     }
@@ -781,6 +799,7 @@ async function validateSubmitPrerequisites(goal, options) {
       showSubmitRefusal(goal, '대상 탭을 찾을 수 없습니다.', {
         badge: '시작 안 됨',
         title: '시작할 수 없음',
+        note: options?.note || '',
       });
     }
     options?.onRefused?.('no_tab');
@@ -812,7 +831,7 @@ function prepareSubmitUI(goal, options) {
     welcomeHero.classList.add('hidden');
   }
 
-  appendUserMessage(goal, options?.attachments?.length || 0);
+  appendUserMessage(goal, options?.attachments?.length || 0, options?.note || '');
 
   const turn = createAssistantTurn();
   turn.goal = goal;
@@ -831,6 +850,7 @@ async function executeAgentTurn(goal, turn, options) {
   const replayPath = resumed ? null : options?.replayPath || null;
 
   const isScheduled = Boolean(options?.isScheduled);
+  const mcp = options?.mcp === true;
   let maxSteps = options?.maxSteps;
   let maxDurationMs = options?.maxDurationMs;
   let maxTokens = options?.maxTokens;
@@ -875,11 +895,12 @@ async function executeAgentTurn(goal, turn, options) {
       bridgeClient,
       model: selectedModel(),
       effort: selectedEffort(),
-      scope: isScheduled ? DEFAULT_EXEC_SCOPE : execScope,
+      scope: mcp || isScheduled ? DEFAULT_EXEC_SCOPE : execScope,
+      mcp,
       vision: drawerVisionToggle ? drawerVisionToggle.checked : true,
-      screenToModel: drawerModelScreenToggle?.checked === true,
+      screenToModel: mcp ? false : drawerModelScreenToggle?.checked === true,
       threadContext: priorTurns,
-      conversationId: isScheduled ? '' : conversationId,
+      conversationId: mcp || isScheduled ? '' : conversationId,
       resume: resumed ? { history: resumed.history, step: resumed.step } : undefined,
       isScheduled,
       maxSteps,
@@ -907,8 +928,10 @@ async function executeAgentTurn(goal, turn, options) {
     } else {
       renderInThreadError(reply.text, turn);
     }
+    options?.onComplete?.(reply);
   } catch (err) {
     renderInThreadError(err.message, turn);
+    options?.onComplete?.({ ok: false, text: err.message, metrics: null });
   } finally {
     runActive = false;
     preparedStandby = false;
@@ -1088,15 +1111,21 @@ function formatClock(ms) {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 }
 
-function appendUserMessage(text, imageCount = 0) {
+function appendUserMessage(text, imageCount = 0, note = '') {
   const div = document.createElement('div');
   div.className = 'user-msg';
   div.textContent = text;
+  if (note) {
+    const label = document.createElement('div');
+    label.className = 'user-msg-note';
+    label.textContent = note;
+    div.appendChild(label);
+  }
   if (imageCount > 0) {
-    const note = document.createElement('div');
-    note.className = 'user-msg-note';
-    note.textContent = `이미지 ${imageCount}장 첨부`;
-    div.appendChild(note);
+    const imageNote = document.createElement('div');
+    imageNote.className = 'user-msg-note';
+    imageNote.textContent = `이미지 ${imageCount}장 첨부`;
+    div.appendChild(imageNote);
   }
   messageStream.appendChild(div);
   scrollChatToBottom();
@@ -1448,7 +1477,7 @@ function handleStepLog(entry, turn) {
 function showSubmitRefusal(goal, message, options) {
   if (welcomeHero) welcomeHero.classList.add('hidden');
   hideSlashPopup();
-  if (goal) appendUserMessage(goal);
+  if (goal) appendUserMessage(goal, 0, options?.note || '');
   const turn = createAssistantTurn();
   renderInThreadError(message, turn, options);
   finishTurn(turn);
@@ -1534,10 +1563,12 @@ let slashCurrentItems = [];
 const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
 
 function describeSchedule(schedule) {
+  if (schedule?.type === 'once') return `1회 ${schedule.date} ${schedule.time}${schedule.enabled ? '' : schedule.lastRunTimestamp != null ? ' · 실행 접수됨' : ' · 예약 꺼짐'}`;
   if (!schedule?.enabled) return '반복 없음';
   if (schedule.type === 'daily') return `매일 ${schedule.time}`;
   if (schedule.type === 'weekly') return `매주 ${WEEKDAYS[schedule.dayOfWeek ?? 1]}요일 ${schedule.time}`;
   if (schedule.type === 'monthly') return `매월 ${schedule.dayOfMonth || 1}일 ${schedule.time}`;
+  if (schedule.type === 'interval') return `${schedule.intervalHours}시간마다 ${schedule.startTime}~${schedule.endTime}`;
   return '반복 없음';
 }
 
@@ -1766,13 +1797,55 @@ function showFormError(message) {
   schedFormError.classList.toggle('hidden', !message);
 }
 
+function clockToMinutes(value) {
+  const [hours, minutes] = value.split(':').map(Number);
+  return hours * 60 + minutes;
+}
+
+function buildScheduleFromForm(sType) {
+  if (sType === 'once') {
+    const date = schedDate.value;
+    const time = schedTime.value;
+    if (!date) return { error: '예약 날짜를 입력해 주세요.' };
+    if (!time) return { error: '예약 시각을 입력해 주세요.' };
+    const [year, month, day] = date.split('-').map(Number);
+    const [hours, minutes] = time.split(':').map(Number);
+    if (new Date(year, month - 1, day, hours, minutes, 0, 0).getTime() <= Date.now()) {
+      return { error: '예약 날짜와 시각은 지금보다 뒤로 정해 주세요.' };
+    }
+    return { schedule: { enabled: true, type: 'once', date, time } };
+  }
+  if (sType === 'interval') {
+    const raw = schedIntervalHours.value.trim();
+    const intervalHours = Number(raw);
+    const startTime = schedWindowStart.value;
+    const endTime = schedWindowEnd.value;
+    if (!/^\d+$/.test(raw) || !Number.isSafeInteger(intervalHours) || intervalHours < 1) {
+      return { error: '반복 간격은 1 이상의 정수(시간)로 입력해 주세요.' };
+    }
+    if (!startTime || !endTime) return { error: '시작 시각과 종료 시각을 입력해 주세요.' };
+    if (clockToMinutes(startTime) >= clockToMinutes(endTime)) {
+      return { error: '종료 시각은 시작 시각보다 뒤여야 합니다.' };
+    }
+    return { schedule: { enabled: true, type: 'interval', intervalHours, startTime, endTime } };
+  }
+  return {
+    schedule: {
+      enabled: sType !== 'none',
+      type: sType !== 'none' ? sType : 'daily',
+      time: schedTime.value || '09:00',
+      dayOfWeek: parseInt(radioValue('schedDayOfWeek') || '1', 10),
+      dayOfMonth: sType === 'monthly' ? Number(schedDayOfMonth.value) : 1,
+    },
+  };
+}
+
 async function handleCreateShortcut() {
   const cmd = schedCmd.value.trim();
   const title = schedTitle.value.trim();
   const prompt = schedPrompt.value.trim();
   const replayPath = formReplay && formReplay.prompt === prompt ? formReplay.replayPath : null;
   const sType = radioValue('schedType') || 'none';
-  const time = schedTime.value;
   const scheduled = sType !== 'none';
   const maxTokens = scheduled ? positiveTokenBudget(schedMaxTokens?.value) : null;
   const closeTabsOnSuccess = scheduled && schedCloseTabs?.checked === true;
@@ -1786,6 +1859,11 @@ async function handleCreateShortcut() {
     showFormError('매월 일자는 1부터 31까지의 정수를 입력해 주세요.');
     return;
   }
+  const built = buildScheduleFromForm(sType);
+  if (built.error) {
+    showFormError(built.error);
+    return;
+  }
   showFormError('');
 
   try {
@@ -1796,17 +1874,15 @@ async function handleCreateShortcut() {
       replayPath,
       maxTokens,
       closeTabsOnSuccess,
-      schedule: {
-        enabled: sType !== 'none',
-        type: sType !== 'none' ? sType : 'daily',
-        time: time || '09:00',
-        dayOfWeek: parseInt(radioValue('schedDayOfWeek') || '1', 10),
-        dayOfMonth,
-      },
+      schedule: built.schedule,
     });
   } catch (error) {
     if (error instanceof DuplicateShortcutError) {
       showFormError('같은 단축어가 이미 있습니다. 다른 단축어를 입력하거나 기존 단축키를 먼저 삭제해 주세요.');
+      return;
+    }
+    if (error instanceof RangeError) {
+      showFormError(error.message);
       return;
     }
     throw error;
@@ -1818,6 +1894,8 @@ async function handleCreateShortcut() {
   schedPrompt.value = '';
   if (schedMaxTokens) schedMaxTokens.value = '';
   if (schedCloseTabs) schedCloseTabs.checked = false;
+  schedDate.value = '';
+  schedIntervalHours.value = '';
   setRadioValue('schedType', 'none');
   toggleSchedFields();
   renderShortcutsList();
@@ -1825,9 +1903,13 @@ async function handleCreateShortcut() {
 
 function toggleSchedFields() {
   const type = radioValue('schedType') || 'none';
-  schedTimeField.classList.toggle('hidden', type === 'none');
+  schedDateField.classList.toggle('hidden', type !== 'once');
+  schedTimeField.classList.toggle('hidden', type === 'none' || type === 'interval');
   schedDayOfWeekField.classList.toggle('hidden', type !== 'weekly');
   schedDayOfMonthField.classList.toggle('hidden', type !== 'monthly');
+  schedIntervalField.classList.toggle('hidden', type !== 'interval');
+  schedWindowField.classList.toggle('hidden', type !== 'interval');
+  schedTokenHint.classList.toggle('hidden', type !== 'interval');
   if (schedMaxTokensField) schedMaxTokensField.classList.toggle('hidden', type === 'none');
   if (schedCloseTabsField) schedCloseTabsField.classList.toggle('hidden', type === 'none');
 }
@@ -2125,10 +2207,70 @@ function setupBackgroundCommunication() {
   }, 30000);
 }
 
+function announcePanel() {
+  bridgeClient.announcePanel({
+    tabId: boundTabId || currentTab?.id || null,
+    active: typeof document === 'undefined' || document.visibilityState !== 'hidden',
+  });
+}
+
+function appendMcpNotice(text) {
+  if (welcomeHero) welcomeHero.classList.add('hidden');
+  const div = document.createElement('div');
+  div.className = 'mcp-notice';
+  div.textContent = text;
+  messageStream.appendChild(div);
+  scrollChatToBottom();
+}
+
+function tryMcpLock() {
+  if (runActive || currentAgentLoop?.isRunning) return null;
+  if (!submitGate.tryEnter()) return null;
+  return () => submitGate.leave();
+}
+
+function submitMcpShortcut(shortcut) {
+  const budget = positiveTokenBudget(shortcut.maxTokens);
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (payload) => {
+      if (settled) return;
+      settled = true;
+      resolve(payload);
+    };
+    handleUserSubmit(shortcut.prompt, {
+      mcp: true,
+      note: mcpNotice('run_shortcut', { command: shortcut.command }),
+      ...(budget ? { maxTokens: budget } : {}),
+      onRefused: (reason) => finish({ ok: false, error: mcpRefusalText(reason) }),
+      onComplete: (reply) => finish({ ok: true, result: formatRunResult(reply) }),
+    }).then((started) => {
+      if (!started) finish({ ok: false, error: '실행을 시작하지 못했습니다.' });
+    }).catch((err) => finish({ ok: false, error: err?.message || '실행에 실패했습니다.' }));
+  });
+}
+
+async function handleIncomingMcp(msg) {
+  const outcome = await handleMcpPanelRequest(msg, {
+    notify: appendMcpNotice,
+    getShortcuts: () => scheduler.getShortcuts(),
+    listHistory: () => runHistoryStore.list(),
+    getThread: (id) => runHistoryStore.get(id),
+    tryLock: tryMcpLock,
+    observeTab: async () => {
+      await refreshActiveTab();
+      if (!currentTab?.id) return null;
+      return cdpController.takeSnapshot(currentTab.id);
+    },
+    submit: submitMcpShortcut,
+  });
+  bridgeClient.replyMcp({ id: msg.id, ...outcome });
+}
+
 function setupTabListeners() {
   chrome.tabs.onActivated.addListener((activeInfo) => {
     if (!boundTabId || activeInfo.tabId === boundTabId) {
-      refreshActiveTab();
+      refreshActiveTab().finally(announcePanel);
     }
   });
   chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
@@ -2147,6 +2289,7 @@ function setupEventListeners() {
   setupPromptListeners();
   setupSettingsDrawerListeners();
   setupTabListeners();
+  document.addEventListener('visibilitychange', announcePanel);
 }
 
 init();

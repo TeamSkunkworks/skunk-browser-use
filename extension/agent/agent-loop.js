@@ -569,6 +569,7 @@ export class AgentLoop {
     vision,
     screenToModel,
     scope,
+    mcp,
     isScheduled,
     maxSteps,
     maxDurationMs,
@@ -614,7 +615,8 @@ export class AgentLoop {
     this.bridgeClient = bridgeClient;
     this.model = model;
     this.effort = effort || 'low';
-    this.scope = normalizeExecScope(scope);
+    this.mcp = mcp === true;
+    this.scope = this.mcp ? 'browser' : normalizeExecScope(scope);
     this.vision = vision !== false;
     this.screenToModel = modelScreenAllowed({ enabled: screenToModel, scope: this.scope, isScheduled: this.isScheduled });
     this.threadContext = Array.isArray(threadContext) ? threadContext : [];
@@ -880,6 +882,7 @@ export class AgentLoop {
           lastResults: currentLastResults,
           screenToModel: this.screenToModel,
           screenshot: modelFrame,
+          mcp: this.mcp ? true : undefined,
           userInstructions: this.userInstructions,
         });
         const shotPromise = this.startPanelShot(snapshot);
@@ -1233,11 +1236,13 @@ export class AgentLoop {
           ? '이 페이지는 사이트 도구를 등록하지 않았습니다. 다음 스텝에서 ref로 진행합니다.'
           : reason === 'disabled'
             ? '요소가 비활성이라 클릭하지 않았습니다 (disabled). 활성화된 다른 컨트롤을 사용하세요.'
-            : reason === PAGE_UNCONTROLLABLE
-              ? `${PAGE_UNCONTROLLABLE}. 뒤로 가거나 다른 탭으로 바꿀 수 있습니다.`
-              : reason === PAGE_UNREADABLE
-                ? '페이지를 읽지 못했습니다. 다음 스텝에서 다시 시도합니다.'
-                : `대상을 찾지 못했거나 다른 요소가 가리고 있습니다 (${reason}). 다음 스텝에서 다시 봅니다.`;
+            : reason === 'bad_point'
+              ? '좌표가 유효하지 않아 실행하지 않았습니다 (bad_point). 유한한 숫자 좌표나 유효한 ref로 다시 선택하세요.'
+              : reason === PAGE_UNCONTROLLABLE
+                ? `${PAGE_UNCONTROLLABLE}. 뒤로 가거나 다른 탭으로 바꿀 수 있습니다.`
+                : reason === PAGE_UNREADABLE
+                  ? '페이지를 읽지 못했습니다. 다음 스텝에서 다시 시도합니다.'
+                  : `대상을 찾지 못했거나 다른 요소가 가리고 있습니다 (${reason}). 다음 스텝에서 다시 봅니다.`;
 
     this.recordHistory(snapshot, action, 'failed', abortReason || `실행 실패: ${reason}`);
     this.onStepLog({
@@ -1549,7 +1554,8 @@ export class AgentLoop {
         const tabs = await chrome.tabs.query({});
         const windows = chrome.windows?.getAll ? await chrome.windows.getAll() : [];
         const popupWindowIds = new Set(windows.filter((window) => window.type === 'popup').map((window) => window.id));
-        const detail = tabs.map((tab) => {
+        const visibleTabs = this.isScheduled ? tabs.filter((tab) => this.ownsScheduledTab(tab.id)) : tabs;
+        const detail = visibleTabs.map((tab) => {
           const popup = popupWindowIds.has(tab.windowId)
             ? ` (popup${Number.isInteger(tab.openerTabId) ? `, opener #${tab.openerTabId}` : ''})`
             : '';
