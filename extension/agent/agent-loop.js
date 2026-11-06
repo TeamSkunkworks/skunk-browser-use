@@ -1501,7 +1501,8 @@ export class AgentLoop {
         const tabs = await chrome.tabs.query({});
         const windows = chrome.windows?.getAll ? await chrome.windows.getAll() : [];
         const popupWindowIds = new Set(windows.filter((window) => window.type === 'popup').map((window) => window.id));
-        const detail = tabs.map((tab) => {
+        const visibleTabs = this.isScheduled ? tabs.filter((tab) => this.ownsScheduledTab(tab.id)) : tabs;
+        const detail = visibleTabs.map((tab) => {
           const popup = popupWindowIds.has(tab.windowId)
             ? ` (popup${Number.isInteger(tab.openerTabId) ? `, opener #${tab.openerTabId}` : ''})`
             : '';
