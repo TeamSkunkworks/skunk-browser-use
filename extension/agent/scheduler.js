@@ -87,6 +87,15 @@ function validateSchedule(sched, previous, now) {
   if (sched?.type === 'interval' && !validInterval(sched)) {
     throw new RangeError('반복 간격은 1시간 이상의 정수로, 시작 시각은 종료 시각보다 이르게 설정해 주세요.');
   }
+  if (['daily', 'weekly', 'monthly'].includes(sched?.type) && clockMinutes(sched.time) == null) {
+    throw new RangeError('반복 예약의 시각을 HH:MM 형식으로 설정해 주세요.');
+  }
+  if (sched?.type === 'weekly' && !(Number.isInteger(sched.dayOfWeek) && sched.dayOfWeek >= 0 && sched.dayOfWeek <= 6)) {
+    throw new RangeError('매주 예약의 요일은 0(일)부터 6(토)까지의 정수로 설정해 주세요.');
+  }
+  if (sched?.type === 'monthly' && !(Number.isInteger(sched.dayOfMonth) && sched.dayOfMonth >= 1 && sched.dayOfMonth <= 31)) {
+    throw new RangeError('매월 예약의 일자는 1부터 31까지의 정수로 설정해 주세요.');
+  }
 }
 
 function legacyRunTimestamp(sched, now) {

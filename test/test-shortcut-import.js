@@ -111,3 +111,20 @@ test('an invalid imported schedule rejects the whole import and leaves existing 
   const list = await s.getShortcuts(at(10, 8));
   assert.deepEqual(list.map((item) => item.command), ['/existing']);
 }));
+
+test('imported recurring schedules with a malformed time or day are rejected without saving anything', () => withScheduler(async (s) => {
+  await s.saveShortcut({ command: '/existing', title: 'existing', prompt: 'keep' }, at(10, 8));
+  const malformed = [
+    { enabled: true, type: 'daily', time: 'abc' },
+    { enabled: true, type: 'weekly', time: '09:00', dayOfWeek: 42 },
+    { enabled: true, type: 'weekly', time: '25:00', dayOfWeek: 1 },
+    { enabled: true, type: 'monthly', time: '09:00', dayOfMonth: 0 },
+    { enabled: true, type: 'monthly', time: '09:00', dayOfMonth: 1.5 },
+  ];
+  for (const schedule of malformed) {
+    await assert.rejects(s.importShortcuts([incoming('/bad', { schedule })], at(10, 8)), RangeError);
+  }
+  const list = await s.getShortcuts(at(10, 8));
+  assert.deepEqual(list.map((item) => item.command), ['/existing']);
+  assert.deepEqual(await dueIds(s, at(11, 9)), []);
+}));

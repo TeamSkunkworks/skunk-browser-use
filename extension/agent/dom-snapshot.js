@@ -90,7 +90,7 @@ function childNodesOf(node) {
     const assigned = node.assignedNodes({ flatten: true });
     if (assigned.length) return assigned;
   }
-  return node?.childNodes || node?.children || [];
+  return node?.childNodes || [];
 }
 
 function renderedNode(el) {
