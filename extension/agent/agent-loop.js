@@ -25,6 +25,7 @@ const STALL_EXEMPT = new Set([
   'read_file',
   'list_dir',
   'system_info',
+  'save_pdf',
 ]);
 
 const READ_ONLY_ACTIONS = new Set([
@@ -40,6 +41,7 @@ const READ_ONLY_ACTIONS = new Set([
   'read_file',
   'list_dir',
   'system_info',
+  'save_pdf',
 ]);
 
 const RESULT_ACTIONS = new Set([
@@ -1471,6 +1473,14 @@ export class AgentLoop {
 
       case 'call_tool':
         return this.cdpController.callSiteTool(tabId, { tool: action.tool || action.text || '', args: action.args });
+
+      case 'save_pdf':
+        return this.cdpController.savePdf(tabId, {
+          landscape: action.landscape,
+          printBackground: action.printBackground,
+          filename: action.filename,
+          maxBytes: action.maxBytes,
+        });
 
       case 'history': {
         const go = String(action.go || '').toLowerCase();

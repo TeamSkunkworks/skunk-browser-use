@@ -2,7 +2,7 @@ import { clearAgyRefs, composePageTextSource, controlDisabled, FRAME_TEXT_LIMIT,
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from './ignore-error.js';
 import { createInteractionScope } from './interaction-scope.js';
 import { getPageFingerprintScript, PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
-import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, formatSearchDetail, formatToolsDetail, pageTextCapInline, sliceRead, sliceTable, textHelpersSource } from './page-tools.js';
+import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, countPdfPages, decodeBase64Pdf, formatSearchDetail, formatToolsDetail, MAX_PDF_BYTES, pageTextCapInline, sanitizePdfFilename, saveBlobToFile, sliceRead, sliceTable, textHelpersSource } from './page-tools.js';
 import { MODEL_SCREEN_JPEG_QUALITY, MODEL_SCREEN_MAX_SIDE } from './screen-capture.js';
 
 export { PAGE_FINGERPRINT_SCRIPT };
@@ -3330,5 +3330,67 @@ export class CdpController {
     } catch (err) {
       return { ok: false, reason: err?.message || 'dialog_failed' };
     }
+  }
+
+  async savePdf(tabId, { landscape, printBackground, filename, maxBytes } = {}) {
+    return this.withSession(tabId, async (target) => {
+      try {
+        const printParams = {};
+        if (landscape !== undefined) printParams.landscape = Boolean(landscape);
+        if (printBackground !== undefined) printParams.printBackground = Boolean(printBackground);
+
+        const result = await this.sendCommand(target, 'Page.printToPDF', printParams);
+        const data = result?.data;
+        if (!data || typeof data !== 'string') {
+          return { ok: false, reason: 'pdf_failed' };
+        }
+
+        const decoded = decodeBase64Pdf(data);
+        const byteLimit = clampInt(maxBytes, 1, MAX_PDF_BYTES, MAX_PDF_BYTES);
+        if (decoded.byteLength > byteLimit) {
+          return { ok: false, reason: 'size_limit_exceeded' };
+        }
+
+        const pages = countPdfPages(decoded.binaryString);
+
+        let targetUrl = '';
+        let targetTitle = '';
+        if (typeof chrome !== 'undefined' && chrome.tabs?.get && Number.isInteger(tabId)) {
+          const tab = await ignoreErrorAsync(() => chrome.tabs.get(tabId), null);
+          if (tab) {
+            targetUrl = tab.url || '';
+            targetTitle = tab.title || '';
+          }
+        }
+        if (!targetUrl) {
+          const info = await ignoreErrorAsync(() => this.sendCommand(target, 'Target.getTargetInfo', {}), null);
+          targetUrl = info?.targetInfo?.url || '';
+          targetTitle = info?.targetInfo?.title || targetTitle;
+        }
+
+        const safeName = sanitizePdfFilename(filename, targetTitle);
+        const blob = decoded.createBlob();
+        saveBlobToFile(blob, safeName);
+
+        const redactedUrl = redactNetUrl(targetUrl);
+        const pageText = pages === 1 ? '1 page' : `${pages} pages`;
+        const downloadEntry = {
+          guid: `pdf-${Date.now()}`,
+          filename: `${safeName} (${pageText})`,
+          url: redactedUrl,
+          state: 'completed',
+          received: decoded.byteLength,
+          total: decoded.byteLength,
+        };
+        this.downloads.push(downloadEntry);
+        if (this.downloads.length > 20) this.downloads.shift();
+
+        const detail = [downloadEntry.state, downloadEntry.filename, downloadEntry.url].filter(Boolean).join(' ');
+        return { ok: true, detail };
+      } catch (err) {
+        if (err?.isDialogOpened) throw err;
+        return { ok: false, reason: err?.message || 'pdf_failed' };
+      }
+    });
   }
 }

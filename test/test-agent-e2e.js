@@ -104,6 +104,14 @@ class MockCdpController {
     });
   }
 
+  async savePdf(tabId, params) {
+    return this.withDebugger(tabId, async () => {
+      this.executedActions.push({ type: 'save_pdf', ...params });
+      const filename = params?.filename || 'page.pdf';
+      return { ok: true, detail: `completed ${filename} (1 page)` };
+    });
+  }
+
   async acknowledgeDialog(tabId, accept, promptText) {
     this.dialogs = (this.dialogs || 0) + 1;
     if (this.failDialog) {

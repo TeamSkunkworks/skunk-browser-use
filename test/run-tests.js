@@ -18,7 +18,7 @@ import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
 import { maskSensitiveText, sensitiveFieldFlags, sensitiveValueFlags, getSnapshotScript, composePageText, formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
-import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capText, capTextOnce, capTextWithin, textHelpersSource } from '../extension/agent/page-tools.js';
+import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capText, capTextOnce, capTextWithin, textHelpersSource, countPdfPages, sanitizePdfFilename, decodeBase64Pdf, MAX_PDF_BYTES } from '../extension/agent/page-tools.js';
 import { buildExtractTableScript, formatExtractedTable } from '../extension/agent/cdp-controller.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
 import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from '../extension/agent/agent-loop.js';
@@ -2199,7 +2199,7 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
     scroll: {}, press_key: { key: 'Enter' }, hover: { ref: 1 }, navigate: { url: 'https://example.com' }, find: { query: 'a' },
     list_tabs: {}, switch_tab: { tabId: 1 }, new_tab: { url: 'https://example.com' }, close_tab: {}, javascript: { code: 'return 1' },
     read_console: {}, read_network: {}, dialog: { accept: true }, read: {}, wait: { text: 'Ready' }, history: { go: 'back' },
-    find_search: {}, list_tools: {}, call_tool: { tool: 'add' }, done: { message: 'ok' },
+    find_search: {}, list_tools: {}, call_tool: { tool: 'add' }, save_pdf: {}, done: { message: 'ok' },
   };
   const allowed = Object.keys(minimalArgs);
   for (const act of allowed) {
@@ -15689,6 +15689,102 @@ async function testOutOfProcessFrameOffsetUsesOwnerFrame() {
   console.log('✓ Out-of-process child frame offsets resolve through the parent frame owner.');
 }
 
+async function testSavePdfAction() {
+  console.log('\n[TEST] save_pdf action, page counting, filename sanitization and size limits...');
+
+  const validEmpty = extractAndValidateAction(JSON.stringify({ action: 'save_pdf', reason: 'Save current page' }));
+  assert.strictEqual(validEmpty.action, 'save_pdf');
+  const validOpts = extractAndValidateAction(JSON.stringify({
+    action: 'save_pdf',
+    landscape: true,
+    printBackground: false,
+    filename: 'invoice.pdf',
+    reason: 'Save receipt',
+  }));
+  assert.strictEqual(validOpts.action, 'save_pdf');
+  assert.strictEqual(validOpts.landscape, true);
+  assert.strictEqual(validOpts.printBackground, false);
+  assert.strictEqual(validOpts.filename, 'invoice.pdf');
+
+  assert.strictEqual(sanitizePdfFilename('custom.pdf'), 'custom.pdf');
+  assert.strictEqual(sanitizePdfFilename('custom'), 'custom.pdf');
+  assert.strictEqual(sanitizePdfFilename('path/to:file?.pdf'), 'path_to_file_.pdf');
+  assert.strictEqual(sanitizePdfFilename('', 'Page Title - Example'), 'Page Title - Example.pdf');
+  assert.match(sanitizePdfFilename(''), /^page-\d+\.pdf$/);
+
+  assert.strictEqual(countPdfPages('<< /Type /Pages /Count 5 /Kids [] >>'), 5);
+  assert.strictEqual(countPdfPages('<< /Count 3 /Type /Pages /Kids [] >>'), 3);
+  assert.strictEqual(countPdfPages('<< /Type /Page >> << /Type /Page >>'), 2);
+  assert.strictEqual(countPdfPages('some text without pages'), 1);
+
+  const samplePdf = '%PDF-1.4\n1 0 obj\n<< /Type /Pages /Count 2 >>\nendobj';
+  const sampleB64 = Buffer.from(samplePdf).toString('base64');
+  const decoded = decodeBase64Pdf(sampleB64);
+  assert.strictEqual(decoded.byteLength, samplePdf.length);
+  assert.strictEqual(decoded.binaryString, samplePdf);
+  assert.ok(decoded.createBlob());
+
+  const cdp = new CdpController();
+  await cdp.beginSession(42);
+  const originalSendCommand = globalThis.chrome.debugger.sendCommand;
+  const cdpCalls = [];
+  globalThis.chrome.debugger.sendCommand = (target, method, params, cb) => {
+    cdpCalls.push({ method, params });
+    if (method === 'Page.printToPDF') {
+      cb({ data: sampleB64 });
+    } else if (method === 'Target.getTargetInfo') {
+      cb({ targetInfo: { url: 'https://example.com/receipt', title: 'Receipt' } });
+    } else {
+      cb({});
+    }
+  };
+
+  try {
+    const saved = await cdp.savePdf(42, { landscape: true, printBackground: true, filename: 'my-receipt.pdf' });
+    assert.strictEqual(saved.ok, true);
+    assert.strictEqual(saved.detail, 'completed my-receipt.pdf (2 pages) https://example.com/receipt');
+    assert.ok(cdpCalls.some((c) => c.method === 'Page.printToPDF' && c.params.landscape === true && c.params.printBackground === true));
+    assert.ok(cdp.downloads.some((d) => d.state === 'completed' && d.filename === 'my-receipt.pdf (2 pages)'));
+    assert.ok(cdp.downloadDetail().includes('completed my-receipt.pdf (2 pages) https://example.com/receipt'));
+
+    const oversized = await cdp.savePdf(42, { maxBytes: 10 });
+    assert.strictEqual(oversized.ok, false);
+    assert.strictEqual(oversized.reason, 'size_limit_exceeded');
+
+    globalThis.chrome.debugger.sendCommand = (target, method, params, cb) => {
+      if (method === 'Page.printToPDF') {
+        globalThis.chrome.runtime.lastError = { message: 'Printing failed' };
+        cb(undefined);
+        delete globalThis.chrome.runtime.lastError;
+      } else {
+        cb({});
+      }
+    };
+    const failed = await cdp.savePdf(42);
+    assert.strictEqual(failed.ok, false);
+    assert.match(failed.reason, /Printing failed/);
+  } finally {
+    globalThis.chrome.debugger.sendCommand = originalSendCommand;
+    await cdp.endSession();
+  }
+
+  const loopCalls = [];
+  const mockLoopCdp = {
+    async savePdf(tabId, params) {
+      loopCalls.push({ tabId, params });
+      return { ok: true, detail: 'completed auto.pdf (1 page) https://example.com/' };
+    },
+  };
+  const loop = new AgentLoop({ cdpController: mockLoopCdp });
+  loop.targetTabId = 42;
+  const loopRes = await loop.executeAction({ action: 'save_pdf', landscape: false }, null);
+  assert.strictEqual(loopRes.ok, true);
+  assert.strictEqual(loopCalls.length, 1);
+  assert.strictEqual(loopCalls[0].params.landscape, false);
+
+  console.log('✓ save_pdf action, page counting, filename sanitization and size limits verified.');
+}
+
 async function runAll() {
   ensureMockAgy();
   console.log('========================================================');
@@ -15899,6 +15995,7 @@ async function runAll() {
   await testRunHistoryKeepsFollowUpsPastTurnLimit();
   testRunHistorySearchAndFormatting();
   testModifierBits();
+  await testSavePdfAction();
 
   console.log('\n========================================================');
   console.log('🎉 ALL TESTS PASSED SUCCESSFULLY! ALL REQUIREMENTS VERIFIED.');
