@@ -1243,6 +1243,17 @@ export class AgentLoop {
     const spawned = tabs.filter((tab) => tab.openerTabId === this.targetTabId && !this.knownTabIds.has(tab.id));
     for (const item of tabs) this.knownTabIds.add(item.id);
     if (spawned.length === 0) return;
+    for (const opened of spawned) {
+      this.openedTabIds.add(opened.id);
+      this.history.push({
+        step: this.currentStep,
+        action: 'new_tab',
+        url: opened.url,
+        status: 'success',
+        reason: `페이지가 새 탭을 열었습니다 (${opened.url || ''}). 이전 페이지: ${snapshotBefore?.url || ''}`,
+      });
+    }
+    const followedEntry = this.history[this.history.length - 1];
     let tab = spawned[spawned.length - 1];
     if (!tab.url || tab.url === 'about:blank') {
       await new Promise((resolve) => setTimeout(resolve, 400));
@@ -1253,17 +1264,12 @@ export class AgentLoop {
       }
     }
     this.moveTargetTab(tab);
-    this.openedTabIds.add(tab.id);
     if (!this.isScheduled) await ignoreErrorAsync(() => chrome.tabs.update(tab.id, { active: true }));
     await this.deferDebugger(tab.id);
     await this.ensureAgentTabGroup(tab.id);
-    this.history.push({
-      step: this.currentStep,
-      action: 'new_tab',
-      url: tab.url,
-      status: 'followed',
-      reason: `페이지가 연 새 탭을 따라갔습니다 (${tab.url || ''}). 이전 페이지: ${snapshotBefore?.url || ''}`,
-    });
+    followedEntry.url = tab.url;
+    followedEntry.status = 'followed';
+    followedEntry.reason = `페이지가 연 새 탭을 따라갔습니다 (${tab.url || ''}). 이전 페이지: ${snapshotBefore?.url || ''}`;
   }
 
   moveTargetTab(tab) {

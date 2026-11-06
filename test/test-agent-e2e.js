@@ -1914,6 +1914,54 @@ async function runE2ETests() {
   }
   console.log('✓ Scenario 41c passed: Scheduled tab listings stay within run ownership; interactive listings stay unchanged');
 
+  console.log('[Multi-tab ownership] All tabs opened by one page action remain owned while only the last is followed');
+  for (const isScheduled of [true, false]) {
+    setupMockChrome([
+      { id: 100, url: 'https://user.example.com/', title: 'User', active: true },
+      { id: 101, url: 'https://agent.example.com/', title: 'Agent', active: false },
+      { id: 102, url: 'https://agent.example.com/old', openerTabId: 101 },
+    ]);
+    const spawnedCdp = new MockCdpController();
+    spawnedCdp.click = async (tabId) => {
+      for (const path of ['a', 'b']) {
+        const tab = await chrome.tabs.create({ url: `https://agent.example.com/${path}`, openerTabId: tabId });
+        tab.active = false;
+      }
+      await chrome.tabs.create({ url: 'https://user.example.com/child', openerTabId: 100 });
+    };
+    const spawnedBridge = new MockBridgeClient([
+      { action: 'click', ref: 1 },
+      { action: 'list_tabs' },
+      { action: 'done', message: '완료' },
+    ]);
+    const spawnedLoop = new AgentLoop({ cdpController: spawnedCdp, isScheduled, maxUnchangedSteps: 20 });
+    const spawnedResult = await spawnedLoop.start({ goal: '새 탭 확인', targetTabId: 101, bridgeClient: spawnedBridge });
+    assert.strictEqual(spawnedResult.success, true);
+    assert.strictEqual(spawnedLoop.targetTabId, 8004);
+    assert.deepStrictEqual([...spawnedLoop.openedTabIds], [8003, 8004]);
+    const openedHistory = spawnedLoop.history.filter((row) => row.action === 'new_tab');
+    assert.deepStrictEqual(openedHistory.map((row) => row.url), [
+      'https://agent.example.com/a',
+      'https://agent.example.com/b',
+    ]);
+    assert.deepStrictEqual(openedHistory.filter((row) => row.status === 'followed').map((row) => row.url), [
+      'https://agent.example.com/b',
+    ]);
+    const tabListing = spawnedLoop.history.find((row) => row.action === 'list_tabs').result;
+    assert.match(tabListing, /#8003 New tab https:\/\/agent\.example\.com\/a/);
+    assert.match(tabListing, /#8004 New tab https:\/\/agent\.example\.com\/b/);
+    if (isScheduled) assert.doesNotMatch(tabListing, /#100 |#102 |#8005 /);
+    assert.match(spawnedResult.message, /이번 실행이 연 탭 2개가 남아 있어요/);
+    assert.strictEqual((await spawnedLoop.executeAction({ action: 'switch_tab', tabId: 8003 })).ok, true);
+    assert.strictEqual(spawnedLoop.targetTabId, 8003);
+    assert.strictEqual((await spawnedLoop.executeAction({ action: 'close_tab' })).ok, true);
+    await assert.rejects(chrome.tabs.get(8003), /Tab not found/);
+    assert.strictEqual(spawnedLoop.targetTabId, isScheduled ? 8004 : 100);
+    assert.strictEqual(await spawnedLoop.openedTabsLeftNotice(), '이번 실행이 연 탭 1개가 남아 있어요.');
+    if (isScheduled) assert.strictEqual((await chrome.tabs.get(8004)).active, false);
+  }
+  console.log('✓ Multi-tab ownership passed: Every spawned tab is listed, counted, switchable and closable');
+
   console.log('[Scenario 41d] Successful scheduled runs close only unactivated owned tabs');
   function installActivation() {
     const listeners = [];
