@@ -388,42 +388,55 @@ function asText(str) {
 }
 
 function skippedTag(node) {
-  return /^(SELECT|DATALIST|OPTION|TEXTAREA|INPUT|SCRIPT|STYLE|NOSCRIPT)$/.test(node.tagName);
+  return /^(SELECT|DATALIST|OPTION|TEXTAREA|INPUT|SCRIPT|STYLE|NOSCRIPT)$/i.test(node?.tagName || '');
 }
 
 function svgTitle(node) {
-  return node.localName === 'title' && node.namespaceURI === 'http://www.w3.org/2000/svg';
+  return node?.localName === 'title' && node?.namespaceURI === 'http://www.w3.org/2000/svg';
+}
+
+function computedStyleOf(node) {
+  try {
+    if (typeof getComputedStyle === 'function') return getComputedStyle(node);
+    const win = node?.ownerDocument?.defaultView || (typeof window !== 'undefined' ? window : null);
+    if (win && typeof win.getComputedStyle === 'function') return win.getComputedStyle(node);
+  } catch (e) {}
+  return null;
 }
 
 function hiddenElement(node) {
-  if (node.hasAttribute('hidden') || node.getAttribute('aria-hidden') === 'true') return true;
-  return !svgTitle(node) && getComputedStyle(node).display === 'none';
+  if (typeof node?.hasAttribute === 'function' && node.hasAttribute('hidden')) return true;
+  if (typeof node?.getAttribute === 'function' && node.getAttribute('aria-hidden') === 'true') return true;
+  if (svgTitle(node)) return false;
+  const cs = computedStyleOf(node);
+  return Boolean(cs && (cs.display === 'none' || cs.contentVisibility === 'hidden'));
 }
 
 function skippedElement(node) {
-  if (node.nodeType !== 1) return false;
+  if (node?.nodeType !== 1) return false;
   return skippedTag(node) || hiddenElement(node);
 }
 
 function visibilityHidden(node) {
-  return ['hidden', 'collapse'].includes(getComputedStyle(node).visibility);
+  const cs = computedStyleOf(node);
+  return Boolean(cs && ['hidden', 'collapse'].includes(cs.visibility));
 }
 
 function renderedChildNodes(node) {
-  if (node.shadowRoot) return node.shadowRoot.childNodes;
-  if (node.tagName === 'SLOT' && typeof node.assignedNodes === 'function') {
+  if (node?.shadowRoot) return node.shadowRoot.childNodes;
+  if (node?.tagName === 'SLOT' && typeof node.assignedNodes === 'function') {
     const assigned = node.assignedNodes({ flatten: true });
     if (assigned.length) return assigned;
   }
-  return node.childNodes || [];
+  return node?.childNodes || node?.children || [];
 }
 
 function flatTextOf(node, excludeNestedButtons = false, parentShown = true) {
   if (!node) return '';
-  if (typeof node.nodeType !== 'number' || !node.childNodes) return stripPrivateUse(node.textContent);
+  if (typeof node.nodeType !== 'number' || (!node.childNodes && !node.children)) return stripPrivateUse(node.textContent);
   if (node.nodeType === 3) return parentShown ? stripPrivateUse(node.textContent) : '';
   if (node.nodeType !== 1 || skippedTag(node)) return '';
-  if (excludeNestedButtons && node.tagName === 'BUTTON') return '';
+  if (excludeNestedButtons && String(node.tagName || '').toUpperCase() === 'BUTTON') return '';
   const shown = !visibilityHidden(node);
   return Array.from(renderedChildNodes(node), (child) => (skippedElement(child) ? '' : flatTextOf(child, excludeNestedButtons, shown))).join('');
 }
@@ -432,12 +445,13 @@ function nameTextOf(node, parentShown = true, useAlt = true, useText = true) {
   if (node.nodeType === 3) return parentShown && useText ? stripPrivateUse(node.textContent) : '';
   if (node.nodeType !== 1 || hiddenElement(node)) return '';
   const shown = !visibilityHidden(node);
-  const label = node.getAttribute('aria-label') || (useAlt ? node.getAttribute('alt') : '') || '';
+  const getAttr = (name) => (typeof node.getAttribute === 'function' ? node.getAttribute(name) : node[name]);
+  const label = getAttr('aria-label') || (useAlt ? getAttr('alt') : '') || '';
   const own = shown ? stripPrivateUse(label).replace(/\s+/g, ' ').trim() : '';
   if (own) return ` ${own} `;
   const content = skippedTag(node) ? '' : Array.from(renderedChildNodes(node), (child) => nameTextOf(child, shown, useAlt, useText)).join('');
   if (content.trim() || !shown) return content;
-  const title = stripPrivateUse(node.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
+  const title = stripPrivateUse(getAttr('title') || '').replace(/\s+/g, ' ').trim();
   return title ? ` ${title} ` : '';
 }
 
@@ -605,7 +619,7 @@ export function sensitiveValueFlags(el, label) {
 }
 
 export function labelHelpersSource() {
-  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, hiddenElement, skippedElement, visibilityHidden, renderedChildNodes, flatTextOf, nameTextOf, nodeLabel, labelScope, accessibleName, sensitiveFieldFlags, isDesignModeEditor, isValueControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, sensitiveValueFlags, maskSensitiveText];
+  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, hiddenElement, skippedElement, visibilityHidden, renderedChildNodes, flatTextOf, nameTextOf, nodeLabel, labelScope, accessibleName, sensitiveFieldFlags, isDesignModeEditor, isValueControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, sensitiveValueFlags, maskSensitiveText];
   return [textHelpersSource(), fns.map((fn) => fn.toString()).join('\n')].join('\n');
 }
 
