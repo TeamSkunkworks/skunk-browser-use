@@ -219,6 +219,29 @@ async function testLocalActionExecutor() {
     assert.ok(!fs.existsSync(path.join(dir, 'big.txt')));
 
     assert.strictEqual(await runLocalAction({ action: 'shell', command: nodeCommand('console.log(42)') }, { scope: 'full' }), 'exit code 0\nstdout:\n42');
+    const cwdCommand = nodeCommand("console.log(require('fs').realpathSync.native(process.cwd()))");
+    assert.strictEqual(
+      await runLocalAction({ action: 'shell', command: cwdCommand, cwd: dir }, { scope: 'full' }),
+      `exit code 0\nstdout:\n${fs.realpathSync.native(dir)}`,
+    );
+    await assert.rejects(
+      runLocalAction({ action: 'shell', command: cwdCommand, cwd: 'relative-dir' }, { scope: 'full' }),
+      { message: 'cwd must be an absolute path' },
+    );
+    const missingCwd = path.join(dir, 'missing');
+    await assert.rejects(
+      runLocalAction({ action: 'shell', command: cwdCommand, cwd: missingCwd }, { scope: 'full' }),
+      { message: `cwd not found: ${missingCwd}` },
+    );
+    await assert.rejects(
+      runLocalAction({ action: 'shell', command: cwdCommand, cwd: file }, { scope: 'full' }),
+      { message: `cwd is not a directory: ${file}` },
+    );
+    const childOfFile = path.join(file, 'child');
+    await assert.rejects(
+      runLocalAction({ action: 'shell', command: cwdCommand, cwd: childOfFile }, { scope: 'full' }),
+      (err) => [`cwd not found: ${childOfFile}`, `cwd is not a directory: ${childOfFile}`].includes(err.message),
+    );
     const longOutput = await runLocalAction({ action: 'shell', command: nodeCommand("process.stdout.write('x'.repeat(9000))") }, { scope: 'full' });
     assert.ok(longOutput.includes('[truncated: showing 8000 of 9000 chars]'));
     assert.ok(formatLastActionResult([{ action: 'shell', detail: longOutput }]).includes('x'.repeat(8000)));

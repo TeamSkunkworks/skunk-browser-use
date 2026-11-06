@@ -246,6 +246,18 @@ async function runShell(action, signal) {
   if (signal?.aborted) throw new Error('Operation aborted by user');
   const command = String(action.command ?? '').trim();
   const cwd = action.cwd ? requireAbsolute(action.cwd, 'cwd') : undefined;
+  if (cwd) {
+    let stats;
+    try {
+      stats = await fs.promises.stat(cwd);
+    } catch (err) {
+      if (err.code === 'ENOENT') throw new Error(`cwd not found: ${cwd}`);
+      if (err.code === 'ENOTDIR') throw new Error(`cwd is not a directory: ${cwd}`);
+      throw err;
+    }
+    if (!stats.isDirectory()) throw new Error(`cwd is not a directory: ${cwd}`);
+    if (signal?.aborted) throw new Error('Operation aborted by user');
+  }
   const timeoutMs = clampInt(action.timeoutMs, SHELL_TIMEOUT_MIN_MS, SHELL_TIMEOUT_MAX_MS, SHELL_TIMEOUT_DEFAULT_MS);
   const { file, args } = shellInvocation(command);
   return new Promise((resolve, reject) => {
