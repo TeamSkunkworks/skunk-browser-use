@@ -55,6 +55,10 @@ const promptInput = document.getElementById('promptInput');
 const attachmentStrip = document.getElementById('attachmentStrip');
 const attachmentHint = document.getElementById('attachmentHint');
 const tabContextPill = document.getElementById('tabContextPill');
+const tabPicker = document.getElementById('tabPicker');
+const tabPickerList = document.getElementById('tabPickerList');
+const tabPickerStatus = document.getElementById('tabPickerStatus');
+const btnResetTargetTab = document.getElementById('btnResetTargetTab');
 const contextIcon = document.getElementById('contextIcon');
 const contextHost = document.getElementById('contextHost');
 const composerModelSelect = document.getElementById('composerModelSelect');
@@ -222,6 +226,7 @@ bridgeClient.onMcpRequest = (msg) => {
 const queryTabId = typeof location !== 'undefined' && location.search ? Number(new URLSearchParams(location.search).get('tabId')) : null;
 const boundTabId = Number.isInteger(queryTabId) && queryTabId > 0 ? queryTabId : null;
 let currentTab = null;
+let selectedTargetTabId = null;
 let currentAgentLoop = null;
 const submitGate = createSubmitGate();
 const scheduledRunner = createScheduledRunner({
@@ -658,8 +663,8 @@ async function retryConnection() {
   }
 }
 
-function showTabIcon(tab) {
-  contextIcon.innerHTML = '';
+function showTabIcon(tab, container = contextIcon) {
+  container.innerHTML = '';
   if (tab?.favIconUrl && tab.favIconUrl.startsWith('http')) {
     const img = document.createElement('img');
     img.src = tab.favIconUrl;
@@ -667,11 +672,71 @@ function showTabIcon(tab) {
     img.width = 14;
     img.height = 14;
     img.onerror = () => {
-      contextIcon.innerHTML = icon('globe', 14);
+      container.innerHTML = icon('globe', 14);
     };
-    contextIcon.appendChild(img);
+    container.appendChild(img);
   } else {
-    contextIcon.innerHTML = icon('globe', 14);
+    container.innerHTML = icon('globe', 14);
+  }
+}
+
+function tabDomain(tab) {
+  try {
+    return new URL(tab.url).hostname || tab.url;
+  } catch (_) {
+    return tab.url || 'browser';
+  }
+}
+
+function closeTabPicker() {
+  tabPicker.classList.add('hidden');
+  tabContextPill.setAttribute('aria-expanded', 'false');
+}
+
+async function openTabPicker() {
+  if (runActive || currentAgentLoop?.isRunning) return;
+  if (!tabPicker.classList.contains('hidden')) {
+    closeTabPicker();
+    return;
+  }
+  tabPicker.classList.remove('hidden');
+  tabContextPill.setAttribute('aria-expanded', 'true');
+  tabPickerList.replaceChildren();
+  tabPickerStatus.textContent = '탭을 불러오는 중…';
+  try {
+    const tabs = await chrome.tabs.query({ currentWindow: true });
+    if (tabPicker.classList.contains('hidden')) return;
+    for (const tab of tabs) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'tab-picker-option';
+      button.dataset.tabId = tab.id;
+      button.setAttribute('aria-pressed', String(tab.id === (selectedTargetTabId || currentTab?.id)));
+      const favicon = document.createElement('span');
+      favicon.className = 'tab-chip-icon';
+      showTabIcon(tab, favicon);
+      const copy = document.createElement('span');
+      copy.className = 'tab-picker-copy';
+      const title = document.createElement('span');
+      title.className = 'tab-chip-host';
+      title.textContent = tab.title || tabDomain(tab);
+      const domain = document.createElement('span');
+      domain.className = 'tab-picker-domain tab-chip-host';
+      domain.textContent = tabDomain(tab);
+      copy.append(title, domain);
+      button.append(favicon, copy);
+      button.addEventListener('click', () => {
+        selectedTargetTabId = tab.id;
+        closeTabPicker();
+        refreshActiveTab();
+        tabContextPill.focus();
+      });
+      tabPickerList.appendChild(button);
+    }
+    tabPickerStatus.textContent = tabs.length ? '선택은 다음 한 번의 실행에만 적용됩니다.' : '현재 창에 탭이 없습니다.';
+    btnResetTargetTab.focus();
+  } catch (_) {
+    tabPickerStatus.textContent = '탭 목록을 불러오지 못했습니다. 닫고 다시 열어 주세요.';
   }
 }
 
@@ -720,16 +785,21 @@ async function refreshActiveTab() {
       currentTab = tab;
       if (promptInput.value.trim()) maybePrepareSession();
     }
-
-    let hostname = 'local';
-    try {
-      hostname = new URL(tab.url).hostname || tab.url;
-    } catch (_) {
-      hostname = tab.url || 'browser';
+    if (!running && selectedTargetTabId) {
+      try {
+        tab = await chrome.tabs.get(selectedTargetTabId);
+      } catch (_) {
+        contextHost.textContent = '이번 실행 · 닫힌 탭';
+        tabContextPill.title = '선택한 탭이 닫혔습니다. 실행 대상을 다시 선택하세요.';
+        showTabIcon(null);
+        return;
+      }
     }
 
-    contextHost.textContent = hostname;
-    tabContextPill.title = tab.title ? `대상 탭 · ${tab.title}` : '대상 탭';
+    const oneShot = !running && selectedTargetTabId;
+    contextHost.textContent = `${oneShot ? '이번 실행 · ' : ''}${tabDomain(tab)}`;
+    const label = oneShot ? '이번 실행 대상' : '대상 탭';
+    tabContextPill.title = tab.title ? `${label} · ${tab.title}` : label;
     showTabIcon(tab);
   } catch (err) {
     contextHost.textContent = '탭 오류';
@@ -788,7 +858,17 @@ async function validateSubmitPrerequisites(goal, options) {
     }
   } else {
     await refreshActiveTab();
-    options.targetTabId = currentTab?.id;
+    options.useSelectedTab = !options.mcp && Boolean(selectedTargetTabId);
+    if (options.useSelectedTab) {
+      try {
+        const tab = await chrome.tabs.get(selectedTargetTabId);
+        options.targetTabId = tab.id;
+      } catch (_) {
+        options.targetTabId = null;
+      }
+    } else {
+      options.targetTabId = currentTab?.id;
+    }
   }
   if (!options.targetTabId) {
     submitGate.leave();
@@ -814,6 +894,8 @@ function setRunningUI(running) {
   if (composerEffortSelect) composerEffortSelect.disabled = running;
   if (composerScopeSelect) composerScopeSelect.disabled = running;
   tabContextPill.classList.toggle('is-live', running);
+  tabContextPill.disabled = running;
+  if (running) closeTabPicker();
   promptInput.placeholder = running ? '끝나면 이어서 시킬 수 있어요' : PROMPT_PLACEHOLDER;
 }
 
@@ -927,6 +1009,7 @@ async function executeAgentTurn(goal, turn, options) {
     renderInThreadError(err.message, turn);
     options?.onComplete?.({ ok: false, text: err.message, metrics: null });
   } finally {
+    if (options.useSelectedTab) selectedTargetTabId = null;
     runActive = false;
     preparedStandby = false;
     submitGate.leave();
@@ -2235,7 +2318,7 @@ function setupTabListeners() {
     const watched = headerTabId({
       running: Boolean(currentAgentLoop?.isRunning && currentAgentLoop.targetTabId),
       targetTabId: currentAgentLoop?.targetTabId,
-      activeTabId: boundTabId || currentTab?.id,
+      activeTabId: selectedTargetTabId || boundTabId || currentTab?.id,
     });
     if ((changeInfo.status === 'complete' || changeInfo.url || changeInfo.title || changeInfo.favIconUrl) && watched && tabId === watched) {
       refreshActiveTab();
@@ -2247,6 +2330,23 @@ function setupEventListeners() {
   setupPromptListeners();
   setupSettingsDrawerListeners();
   setupTabListeners();
+  tabContextPill.addEventListener('click', openTabPicker);
+  btnResetTargetTab.addEventListener('click', () => {
+    selectedTargetTabId = null;
+    closeTabPicker();
+    refreshActiveTab();
+    tabContextPill.focus();
+  });
+  document.addEventListener('click', (event) => {
+    if (!tabPicker.contains(event.target) && !tabContextPill.contains(event.target)) closeTabPicker();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !tabPicker.classList.contains('hidden')) {
+      event.preventDefault();
+      closeTabPicker();
+      tabContextPill.focus();
+    }
+  });
   document.addEventListener('visibilitychange', announcePanel);
 }
 

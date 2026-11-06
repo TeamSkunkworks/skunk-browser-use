@@ -77,16 +77,23 @@
         </div>
       </div>
 
+      <section class="tab-picker hidden" id="tabPicker" aria-label="이번 실행 대상 탭 선택">
+        <div class="tab-picker-heading">이번 실행 대상 · 현재 창</div>
+        <button type="button" class="tab-picker-option" id="btnResetTargetTab">기본 대상 사용</button>
+        <div id="tabPickerList"></div>
+        <p class="tab-picker-heading" id="tabPickerStatus" role="status"></p>
+      </section>
+
       <div class="composer">
         <div class="attachment-strip hidden" id="attachmentStrip" aria-label="첨부한 이미지"></div>
         <p class="attachment-hint hidden" id="attachmentHint" role="status" aria-live="polite"></p>
         <label class="sr-only" for="promptInput">요청 입력</label>
         <textarea id="promptInput" class="composer-input" rows="1" placeholder="무엇이든 시켜보세요  ·  / 로 단축키"></textarea>
         <div class="composer-row">
-          <div class="tab-chip" id="tabContextPill" title="대상 탭">
+          <button type="button" class="tab-chip" id="tabContextPill" title="대상 탭" aria-expanded="false" aria-controls="tabPicker">
             <span class="tab-chip-icon" id="contextIcon"></span>
             <span class="tab-chip-host" id="contextHost">탭 확인 중</span>
-          </div>
+          </button>
           <label class="model-chip" title="모델">
             <span class="sr-only">모델</span>
             <select id="composerModelSelect">
