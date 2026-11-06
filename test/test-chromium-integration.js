@@ -1381,6 +1381,160 @@ try {
     }),
   );
 
+  await run('type·form_input은 잠긴 입력과 beforeinput 거부를 우회하지 않는다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`<input id="ro" readonly value="original"><textarea id="roarea" readonly>original</textarea>
+<input id="disabled" disabled value="original"><textarea id="disarea" disabled>original</textarea>
+<fieldset disabled><input id="fieldset" value="original"><legend><input id="legend" value="original"></legend></fieldset>
+<input id="mask" value="123"><textarea id="maskarea">123</textarea>
+<input id="shortmask" maxlength="2" value="12"><input id="date" type="date" value="2026-01-01">
+<input id="restored" type="date" value="2026-01-01">
+<script>
+for (const id of ['mask', 'maskarea', 'shortmask', 'date']) {
+  document.getElementById(id).addEventListener('beforeinput', (e) => e.preventDefault());
+}
+document.getElementById('restored').addEventListener('input', (e) => {
+  requestAnimationFrame(() => { e.target.value = '2026-01-01'; });
+});
+</script>`);
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refs = await readRefs(page);
+      for (const method of ['type', 'formInput']) {
+        for (const id of ['ro', 'roarea', 'disabled', 'disarea', 'fieldset']) {
+          for (const text of ['changed', '']) {
+            const result = await ctl[method](TAB_ID, { ref: refs[id], text });
+            assert.deepEqual(result, { ok: false, reason: 'not_editable' }, `${method}: ${id}`);
+            assert.equal(await page.inputValue('#' + id), 'original');
+          }
+        }
+        for (const [id, text, original] of [
+          ['mask', 'abc', '123'], ['maskarea', 'abc', '123'], ['shortmask', 'abc', '12'],
+          ['date', '2026-11-06', '2026-01-01'], ['restored', '2026-11-06', '2026-01-01'],
+        ]) {
+          const result = await ctl[method](TAB_ID, { ref: refs[id], text });
+          assert.equal(result.ok, false, `${method}: ${id}: ${JSON.stringify(result)}`);
+          assert.equal(await page.inputValue('#' + id), original);
+        }
+        const result = await ctl[method](TAB_ID, { ref: refs.legend, text: 'allowed' });
+        assert.equal(result.ok, true, JSON.stringify(result));
+        assert.equal(await page.inputValue('#legend'), 'allowed');
+      }
+    }),
+  );
+
+  await run('type·form_input은 브라우저가 정규화한 값을 저장값과 비교한다', () =>
+    withController('/normalized', async ({ page, ctl }) => {
+      await page.setContent(`<input id="color" type="color" value="#000000">
+<input id="dt" type="datetime-local" value="2026-01-01T00:00">
+<input id="range" type="range" min="0" max="40" value="0">
+<input id="email" type="email">
+<input id="emails" type="email" multiple>
+<textarea id="area"></textarea>
+<input id="date" type="date" value="2026-01-01">`);
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refs = await readRefs(page);
+      for (const method of ['type', 'formInput']) {
+        for (const [id, text, expected] of [
+          ['color', '#FF0000', '#ff0000'],
+          ['dt', '2026-11-06T09:30:00', '2026-11-06T09:30'],
+          ['range', '50', '40'],
+          ['email', 'hi@x.com ', 'hi@x.com'],
+          ['emails', 'a@x.com, b@x.com', 'a@x.com,b@x.com'],
+          ['area', 'a\r\nb', 'a\nb'],
+        ]) {
+          const result = await ctl[method](TAB_ID, { ref: refs[id], text });
+          assert.equal(result.ok, true, `${method}: ${id}: ${JSON.stringify(result)}`);
+          assert.equal(await page.inputValue('#' + id), expected, `${method}: ${id}`);
+        }
+        const invalid = await ctl[method](TAB_ID, { ref: refs.date, text: 'not-a-date' });
+        assert.equal(invalid.ok, false, `${method}: ${JSON.stringify(invalid)}`);
+        assert.equal(await page.inputValue('#date'), '2026-01-01', `${method}: invalid date value`);
+      }
+    }),
+  );
+
+  await run('type 비우기는 취소된 beforeinput과 차단된 Backspace를 성공으로 보고하지 않는다', () =>
+    withController('/clear-blocked', async ({ page, ctl }) => {
+      await page.setContent(`<div id="editor" contenteditable="true">keep</div>
+<input id="blocked" value="keep">
+<script>
+document.getElementById('editor').addEventListener('beforeinput', (e) => e.preventDefault());
+document.getElementById('blocked').addEventListener('keydown', (e) => { if (e.key === 'Backspace') e.preventDefault(); });
+</script>`);
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refs = await readRefs(page);
+      assert.deepEqual(await ctl.type(TAB_ID, { ref: refs.editor, text: '' }), { ok: false, reason: 'not_editable' });
+      assert.equal(await page.textContent('#editor'), 'keep');
+      assert.deepEqual(await ctl.type(TAB_ID, { ref: refs.blocked, text: '' }), { ok: false, reason: 'not_cleared' });
+      assert.equal(await page.inputValue('#blocked'), 'keep');
+    }),
+  );
+
+  await run('type·form_input은 보이지 않는 ref를 포커스하지 못하면 포커스된 다른 입력에 글자를 쓰지 않는다', () =>
+    withController('/hidden-ref', async ({ page, ctl }) => {
+      await page.setContent(`<input id="target" value="orig"><input id="other" value="keep">`);
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refs = await readRefs(page);
+      for (const method of ['type', 'formInput']) {
+        await page.focus('#other');
+        await page.$eval('#target', (el) => { el.style.display = 'none'; });
+        assert.deepEqual(await ctl[method](TAB_ID, { ref: refs.target, text: 'NEW' }), { ok: false, reason: 'not_focusable' }, method);
+        assert.equal(await page.inputValue('#other'), 'keep');
+        await page.$eval('#target', (el) => { el.style.display = ''; });
+        assert.equal(await page.inputValue('#target'), 'orig');
+      }
+    }),
+  );
+
+  await run('type·form_input은 편집기 기존 글자와 겹치는 입력을 적용된 것으로 보고하지 않는다', () =>
+    withController('/contains-check', async ({ page, ctl }) => {
+      await page.setContent(`<div id="editor" contenteditable="true">원본 글</div>
+<script>
+document.getElementById('editor').addEventListener('beforeinput', (e) => e.preventDefault());
+</script>`);
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refs = await readRefs(page);
+      for (const method of ['type', 'formInput']) {
+        assert.deepEqual(await ctl[method](TAB_ID, { ref: refs.editor, text: '원본' }), { ok: false, reason: 'not_applied' }, method);
+        assert.equal(await page.textContent('#editor'), '원본 글');
+      }
+    }),
+  );
+
+  await run('type 비우기는 Backspace가 막힌 편집기와 날짜 입력도 직접 비우고 값을 확인한다', () =>
+    withController('/clear-fallback', async ({ page, ctl }) => {
+      await page.setContent(`<div id="editor" contenteditable="true">keep</div>
+<input id="date" type="date" value="2026-01-01">
+<script>
+for (const id of ['editor', 'date']) {
+  document.getElementById(id).addEventListener('keydown', (e) => { if (e.key === 'Backspace') e.preventDefault(); });
+}
+</script>`);
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refs = await readRefs(page);
+      const editor = await ctl.type(TAB_ID, { ref: refs.editor, text: '' });
+      assert.equal(editor.ok, true, JSON.stringify(editor));
+      assert.equal(editor.detail, 'replaced 4 chars');
+      assert.equal(await page.textContent('#editor'), '');
+      const date = await ctl.type(TAB_ID, { ref: refs.date, text: '' });
+      assert.equal(date.ok, true, JSON.stringify(date));
+      assert.equal(date.detail, 'replaced 10 chars');
+      assert.equal(await page.inputValue('#date'), '');
+    }),
+  );
+
+  await run('type 비우기는 날짜 입력에 부분 삭제 상태를 남기지 않는다', () =>
+    withController('/clear-date', async ({ page, ctl }) => {
+      await page.setContent(`<input id="date" type="date" value="2026-01-15">`);
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refs = await readRefs(page);
+      const result = await ctl.type(TAB_ID, { ref: refs.date, text: '' });
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.equal(await page.inputValue('#date'), '');
+      assert.equal(await page.$eval('#date', (el) => el.validity.badInput), false);
+    }),
+  );
+
   await run('type과 form_input은 maxlength를 지키고 잘린 실제 값을 보고한다', () =>
     withController('/maxlength', async ({ page, ctl }) => {
       const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
@@ -1459,7 +1613,7 @@ try {
       const refs = await readRefs(page);
       for (const [type, , text, expected] of cases) {
         const result = await ctl.type(TAB_ID, { ref: refs[type], text, append: true });
-        assert.equal(result.ok, true, JSON.stringify(result));
+        assert.equal(result.ok, true, `${type}: ${JSON.stringify(result)}`);
         assert.equal(await page.inputValue('#' + type), expected, type);
         const unchanged = await ctl.type(TAB_ID, { ref: refs[type], text: '', append: true });
         assert.equal(unchanged.ok, true);
