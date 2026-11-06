@@ -1,0 +1,113 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { SchedulerManager } from '../extension/agent/scheduler.js';
+
+class MemoryLocalStorage {
+  constructor() {
+    this.store = {};
+  }
+  async get(keys) {
+    const out = {};
+    for (const key of [keys].flat()) {
+      if (key in this.store) out[key] = structuredClone(this.store[key]);
+    }
+    return out;
+  }
+  async set(items) {
+    Object.assign(this.store, structuredClone(items));
+  }
+}
+
+async function withScheduler(run) {
+  const previous = globalThis.chrome;
+  globalThis.chrome = { storage: { local: new MemoryLocalStorage() } };
+  try {
+    await run(new SchedulerManager());
+  } finally {
+    globalThis.chrome = previous;
+  }
+}
+
+const at = (day, hour = 0, minute = 0) => new Date(2026, 10, day, hour, minute, 0, 0);
+
+const incoming = (command, patch = {}) => ({ command, title: command, prompt: 'run', ...patch });
+
+const dueIds = async (scheduler, when) => (await scheduler.checkDueSchedules(when)).map((item) => item.id);
+
+test('imported shortcut keeps its payload fields and gets a fresh id', () => withScheduler(async (s) => {
+  await s.importShortcuts([incoming('/report', { prompt: 'write report', maxTokens: 5000, closeTabsOnSuccess: true })], at(10, 8));
+  const [saved] = await s.getShortcuts(at(10, 8));
+  assert.equal(saved.command, '/report');
+  assert.equal(saved.prompt, 'write report');
+  assert.equal(saved.maxTokens, 5000);
+  assert.equal(saved.closeTabsOnSuccess, true);
+  assert.ok(saved.id);
+}));
+
+test('importing a command that already exists renames the incoming shortcut without overwriting it', () => withScheduler(async (s) => {
+  await s.saveShortcut({ command: '/daily', title: 'original', prompt: 'keep me' }, at(10, 8));
+  await s.importShortcuts([incoming('/daily', { prompt: 'incoming' })], at(10, 8));
+  await s.importShortcuts([incoming('/daily', { prompt: 'again' })], at(10, 8));
+  const list = await s.getShortcuts(at(10, 8));
+  assert.deepEqual(list.map((item) => [item.command, item.prompt]), [
+    ['/daily', 'keep me'],
+    ['/daily-2', 'incoming'],
+    ['/daily-3', 'again'],
+  ]);
+}));
+
+test('two entries with the same command inside one import are both kept under unique commands', () => withScheduler(async (s) => {
+  await s.importShortcuts([incoming('/x', { prompt: 'first' }), incoming('/x', { prompt: 'second' })], at(10, 8));
+  const list = await s.getShortcuts(at(10, 8));
+  assert.deepEqual(list.map((item) => [item.command, item.prompt]), [['/x', 'first'], ['/x-2', 'second']]);
+}));
+
+test('imported recurring schedule does not fire for an occurrence that already passed at import time', () => withScheduler(async (s) => {
+  await s.importShortcuts([incoming('/morning', { schedule: { enabled: true, type: 'daily', time: '09:00' } })], at(10, 14));
+  const [saved] = await s.getShortcuts(at(10, 14));
+  assert.deepEqual(await dueIds(s, at(10, 14)), []);
+  assert.deepEqual(await dueIds(s, at(10, 23, 59)), []);
+  assert.deepEqual(await dueIds(s, at(11, 9, 0)), [saved.id]);
+}));
+
+test('imported schedule discards the exporter run record and recomputes its baseline', () => withScheduler(async (s) => {
+  await s.importShortcuts([incoming('/morning', {
+    schedule: {
+      enabled: true,
+      type: 'daily',
+      time: '09:00',
+      lastRunKey: '2026-11-20',
+      lastRunTimestamp: at(20, 9).getTime(),
+    },
+  })], at(10, 8));
+  const [saved] = await s.getShortcuts(at(10, 8));
+  assert.equal(saved.schedule.lastRunKey, undefined);
+  assert.equal(saved.schedule.lastRunTimestamp, at(9, 9).getTime());
+  assert.deepEqual(await dueIds(s, at(10, 9)), [saved.id]);
+}));
+
+test('imported one-time schedules in the past are disabled and future ones stay armed', () => withScheduler(async (s) => {
+  await s.importShortcuts([
+    incoming('/past', { schedule: { enabled: true, type: 'once', date: '2026-11-05', time: '09:00' } }),
+    incoming('/future', { schedule: { enabled: true, type: 'once', date: '2026-11-20', time: '09:00' } }),
+  ], at(10, 8));
+  const list = await s.getShortcuts(at(10, 8));
+  const past = list.find((item) => item.command === '/past');
+  const future = list.find((item) => item.command === '/future');
+  assert.equal(past.schedule.enabled, false);
+  assert.equal(future.schedule.enabled, true);
+  assert.deepEqual(await dueIds(s, at(20, 9)), [future.id]);
+}));
+
+test('an invalid imported schedule rejects the whole import and leaves existing shortcuts unchanged', () => withScheduler(async (s) => {
+  await s.saveShortcut({ command: '/existing', title: 'existing', prompt: 'keep' }, at(10, 8));
+  await assert.rejects(
+    s.importShortcuts([
+      incoming('/ok'),
+      incoming('/bad', { schedule: { enabled: true, type: 'interval', intervalHours: 0, startTime: '09:00', endTime: '18:00' } }),
+    ], at(10, 8)),
+    RangeError,
+  );
+  const list = await s.getShortcuts(at(10, 8));
+  assert.deepEqual(list.map((item) => item.command), ['/existing']);
+}));

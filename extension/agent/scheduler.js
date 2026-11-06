@@ -168,6 +168,99 @@ function hasFutureRunRecord(sched, now) {
   return sched.lastRunTimestamp != null && toMillis(sched.lastRunTimestamp) > toMillis(now);
 }
 
+function upsertShortcut(list, shortcut, now) {
+  const command = shortcut.command.startsWith('/') ? shortcut.command : '/' + shortcut.command;
+  const existingIdx = shortcut.id ? list.findIndex((s) => s.id === shortcut.id) : -1;
+  const existing = existingIdx === -1 ? null : list[existingIdx];
+  if (list.some((s, idx) => idx !== existingIdx && s.command === command)) {
+    throw new DuplicateShortcutError(command);
+  }
+  validateSchedule(shortcut.schedule, existing?.schedule, now);
+  if (shortcut.schedule && existing?.schedule) {
+    if (shortcut.schedule.lastRunTimestamp == null && existing.schedule.lastRunTimestamp != null) {
+      shortcut.schedule.lastRunTimestamp = existing.schedule.lastRunTimestamp;
+    }
+  }
+  if (shortcut.schedule) migrateRunRecord(shortcut.schedule, now);
+
+  const sched = shortcut.schedule;
+  const previousSchedule = existing?.schedule;
+  const scheduleChanged = sched && previousSchedule && (
+    sched.type !== previousSchedule.type ||
+    sched.time !== previousSchedule.time ||
+    sched.dayOfWeek !== previousSchedule.dayOfWeek ||
+    sched.dayOfMonth !== previousSchedule.dayOfMonth ||
+    sched.date !== previousSchedule.date ||
+    sched.intervalHours !== previousSchedule.intervalHours ||
+    sched.startTime !== previousSchedule.startTime ||
+    sched.endTime !== previousSchedule.endTime
+  );
+  if (scheduleChanged) {
+    const mostRecent = getMostRecentOccurrence(sched, now);
+    if (mostRecent) {
+      sched.lastRunTimestamp = Math.max(
+        sched.lastRunTimestamp ?? -Infinity,
+        previousSchedule.lastRunTimestamp ?? -Infinity,
+        mostRecent.getTime(),
+      );
+    }
+  }
+  if (sched?.enabled && sched.type !== 'once' && sched.lastRunTimestamp == null) {
+    const mostRecent = getMostRecentOccurrence(sched, now);
+    if (mostRecent) {
+      sched.lastRunTimestamp = mostRecent.getTime();
+    }
+  }
+
+  if (existingIdx !== -1) {
+    const next = { ...existing, ...shortcut, command, updatedAt: toMillis(now) };
+    assignTokenBudget(next, shortcut);
+    assignCloseTabsOnSuccess(next, shortcut);
+    assignReplayPath(next, shortcut, existing);
+    list[existingIdx] = next;
+  } else {
+    const created = {
+      id: shortcut.id || 'sc_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+      command,
+      title: shortcut.title || shortcut.command,
+      prompt: shortcut.prompt,
+      schedule: shortcut.schedule || { enabled: false, type: 'daily', time: '09:00' },
+      createdAt: shortcut.createdAt || toMillis(now),
+    };
+    assignTokenBudget(created, shortcut);
+    assignCloseTabsOnSuccess(created, shortcut);
+    assignReplayPath(created, shortcut, null);
+    list.push(created);
+  }
+}
+
+function uniqueCommand(command, list) {
+  const base = command.startsWith('/') ? command : '/' + command;
+  const taken = new Set(list.map((s) => s.command));
+  if (!taken.has(base)) return base;
+  let n = 2;
+  while (taken.has(`${base}-${n}`)) n += 1;
+  return `${base}-${n}`;
+}
+
+function importedSchedule(schedule, now) {
+  if (!schedule) return undefined;
+  const imported = { ...schedule };
+  delete imported.lastRunKey;
+  delete imported.lastRunTimestamp;
+  if (imported.type === 'once' && imported.enabled) {
+    const occurrence = onceOccurrence(imported);
+    if (occurrence && occurrence.getTime() <= toMillis(now)) imported.enabled = false;
+  }
+  return imported;
+}
+
+async function persistShortcuts(list) {
+  if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+    await chrome.storage.local.set({ savedShortcuts: list });
+  }
+}
+
 export class SchedulerManager {
   withShortcutLock(task) {
     const locks = globalThis.navigator?.locks;
@@ -212,72 +305,22 @@ export class SchedulerManager {
 
   async saveShortcutBody(shortcut, now = new Date()) {
     const list = await this.readShortcutsBody(now);
-    const command = shortcut.command.startsWith('/') ? shortcut.command : '/' + shortcut.command;
-    const existingIdx = shortcut.id ? list.findIndex((s) => s.id === shortcut.id) : -1;
-    const existing = existingIdx === -1 ? null : list[existingIdx];
-    if (list.some((s, idx) => idx !== existingIdx && s.command === command)) {
-      throw new DuplicateShortcutError(command);
-    }
-    validateSchedule(shortcut.schedule, existing?.schedule, now);
-    if (shortcut.schedule && existing?.schedule) {
-      if (shortcut.schedule.lastRunTimestamp == null && existing.schedule.lastRunTimestamp != null) {
-        shortcut.schedule.lastRunTimestamp = existing.schedule.lastRunTimestamp;
-      }
-    }
-    if (shortcut.schedule) migrateRunRecord(shortcut.schedule, now);
+    upsertShortcut(list, shortcut, now);
+    await persistShortcuts(list);
+    return list;
+  }
 
-    const sched = shortcut.schedule;
-    const previousSchedule = existing?.schedule;
-    const scheduleChanged = sched && previousSchedule && (
-      sched.type !== previousSchedule.type ||
-      sched.time !== previousSchedule.time ||
-      sched.dayOfWeek !== previousSchedule.dayOfWeek ||
-      sched.dayOfMonth !== previousSchedule.dayOfMonth ||
-      sched.date !== previousSchedule.date ||
-      sched.intervalHours !== previousSchedule.intervalHours ||
-      sched.startTime !== previousSchedule.startTime ||
-      sched.endTime !== previousSchedule.endTime
-    );
-    if (scheduleChanged) {
-      const mostRecent = getMostRecentOccurrence(sched, now);
-      if (mostRecent) {
-        sched.lastRunTimestamp = Math.max(
-          sched.lastRunTimestamp ?? -Infinity,
-          previousSchedule.lastRunTimestamp ?? -Infinity,
-          mostRecent.getTime(),
-        );
-      }
-    }
-    if (sched?.enabled && sched.type !== 'once' && sched.lastRunTimestamp == null) {
-      const mostRecent = getMostRecentOccurrence(sched, now);
-      if (mostRecent) {
-        sched.lastRunTimestamp = mostRecent.getTime();
-      }
-    }
+  async importShortcuts(shortcuts, now = new Date()) {
+    return this.withShortcutLock(() => this.importShortcutsBody(shortcuts, now));
+  }
 
-    if (existingIdx !== -1) {
-      const next = { ...existing, ...shortcut, command, updatedAt: toMillis(now) };
-      assignTokenBudget(next, shortcut);
-      assignCloseTabsOnSuccess(next, shortcut);
-      assignReplayPath(next, shortcut, existing);
-      list[existingIdx] = next;
-    } else {
-      const created = {
-        id: shortcut.id || 'sc_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
-        command,
-        title: shortcut.title || shortcut.command,
-        prompt: shortcut.prompt,
-        schedule: shortcut.schedule || { enabled: false, type: 'daily', time: '09:00' },
-        createdAt: shortcut.createdAt || toMillis(now),
-      };
-      assignTokenBudget(created, shortcut);
-      assignCloseTabsOnSuccess(created, shortcut);
-      assignReplayPath(created, shortcut, null);
-      list.push(created);
+  async importShortcutsBody(shortcuts, now = new Date()) {
+    const list = await this.readShortcutsBody(now);
+    for (const shortcut of shortcuts) {
+      const command = uniqueCommand(shortcut.command, list);
+      upsertShortcut(list, { ...shortcut, command, id: undefined, schedule: importedSchedule(shortcut.schedule, now) }, now);
     }
-    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-      await chrome.storage.local.set({ savedShortcuts: list });
-    }
+    await persistShortcuts(list);
     return list;
   }
 
