@@ -1480,6 +1480,50 @@ try {
     }),
   );
 
+  await run('범위형 위젯의 현재 값과 경계 및 미정 진행 상태를 관찰한다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`
+        <div role="slider" aria-label="Rating" aria-valuenow="7" aria-valuetext="7 of 10" aria-valuemin="1" aria-valuemax="10">Rating</div>
+        <input type="range" aria-label="Volume" value="40">
+        <input type="range" aria-label="Balance" min="-10" max="10" value="0">
+        <div role="spinbutton" aria-label="Quantity" aria-valuenow="0">Quantity</div>
+        <div role="progressbar" aria-label="Upload" aria-valuenow="40">Upload status</div>
+        <div role="meter" aria-label="Battery" aria-valuetext="Half full" aria-valuenow="50" aria-valuemin="0" aria-valuemax="100">Battery</div>
+        <meter aria-label="Disk" min="0" max="100" value="72">72%</meter>
+        <meter aria-label="Ratio" value="0.5"></meter>
+        <progress aria-label="Download" max="10" value="3"></progress>
+        <progress aria-label="Waiting"></progress>
+        <div role="progressbar" aria-label="Pending">Pending</div>
+        <div role="slider" aria-label="0" aria-valuenow="0">Zero</div>
+        <div role="spinbutton" aria-label="PIN" aria-valuenow="1234">PIN</div>
+      `);
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const rows = formatObservationLines(snapshot.interactiveElements);
+      for (const expected of [
+        'slider "Rating" value="7 of 10" min="1" max="10"',
+        'slider "Volume" value="40" min="0" max="100"',
+        'slider "Balance" value="0" min="-10" max="10"',
+        'spinbutton "Quantity" value="0"',
+        'progressbar "Upload" value="40" min="0" max="100"',
+        'meter "Battery" value="Half full" min="0" max="100"',
+        'meter "Disk" value="72" min="0" max="100"',
+        'meter "Ratio" value="0.5" min="0" max="1"',
+        'progressbar "Download" value="3" min="0" max="10"',
+        'progressbar "Waiting" min="0" max="1"',
+        'progressbar "Pending" min="0" max="100"',
+        'slider "0" value="0" min="0" max="100"',
+        'spinbutton "PIN" value="(filled, 4 chars)"',
+      ]) assert.ok(rows.includes(expected), rows);
+      const quantity = snapshot.interactiveElements.find((el) => el.ariaLabel === 'Quantity');
+      assert.equal(quantity.min, undefined);
+      assert.equal(quantity.max, undefined);
+      assert.ok(!rows.includes('1234'), rows);
+      await page.locator('[aria-label="Rating"]').evaluate((el) => el.removeAttribute('aria-valuetext'));
+      const updated = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.ok(formatObservationLines(updated.interactiveElements).includes('slider "Rating" value="7" min="1" max="10"'));
+    }),
+  );
+
   await run('라벨이 있는 편집기 값을 관찰에 표시하고 민감한 값은 가린다', () =>
     withController('/quiet', async ({ page, ctl }) => {
       const cases = [
