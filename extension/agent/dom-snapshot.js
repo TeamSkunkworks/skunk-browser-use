@@ -488,13 +488,16 @@ export function sensitiveFieldFlags({ type = '', autocomplete = '', name = '', i
   const isPassword = kind === 'password'
     || ac.includes('password')
     || ac.includes('one-time-code')
+    || /passwort|kennwort|密码|密碼|mot[\s_-]+de[\s_-]+passe|contraseña/.test(hints)
     || /password|passwd|passcode|비밀번호|one[\s_-]*time[\s_-]*code|인증\s*(?:번호|코드|문자)|보안\s*문자|(?<![a-z])(?:pwd|otp)(?![a-z])|(?<![a-z])(?:auth|verify|verification)[\s_-]*code(?![a-z])|(?<![a-z])pin(?![a-z])(?![\s_-]*code)/.test(hints)
     || (isNumeric && /(?<![a-z])code(?![a-z])/.test(hints) && !/pin|postal|zip|area/.test(hints));
   const isPayment = ac.includes('cc-')
     || /(?<![a-z])(?:credit[\s_-]*card|card[\s_-]*number)(?![a-z])/.test(ac)
+    || /(?<![a-z])(?:cc[\s_-]*(?:number|num)|iban)(?![a-z])/.test(hints)
     || /(?:신용|체크|법인)\s*카드|카드\s*번호|(?<![a-z])(?:credit|debit)[\s_-]*card(?![a-z])|(?<![a-z])card[\s_-]*(?:number|no(?![a-z])|num(?![a-z])|exp|cvc|cvv|code)|(?<![a-z])(?:cvc|cvv)(?![a-z])|(?<![a-z])security[\s_-]*code|보안\s*코드|만료\s*일|유효\s*기간|(?<![a-z])(?:expiry|expiration|expire[\s_-]*date)(?![a-z])|(?<![a-z])exp[\s_-]*(?:date|month|year|dt|m|y)(?![a-z])|계좌|(?<![a-z])account[\s_-]*(?:number|no(?![a-z])|num(?![a-z]))/.test(hints)
     || (isNumeric && /(?<![a-z])card(?![a-z])/.test(hints) && !/photo|post|news/.test(hints));
-  const isIdentity = /주민|외국인\s*등록|운전\s*면허|여권\s*(?:번호)?|(?<![a-z])(?:rrn|ssn)(?![a-z])|(?<![a-z])passport[\s_-]*(?:number|no(?![a-z])|num(?![a-z]))?|(?<![a-z])driver[\s_-]*license/.test(hints);
+  const isIdentity = /주민|외국인\s*등록|운전\s*면허|여권\s*(?:번호)?|(?<![a-z])(?:rrn|ssn)(?![a-z])|(?<![a-z])passport[\s_-]*(?:number|no(?![a-z])|num(?![a-z]))?|(?<![a-z])driver[\s_-]*license/.test(hints)
+    || /(?<![a-z])social[\s_-]+security[\s_-]+number(?![a-z])/.test(hints);
   return { isPassword, isPayment, isIdentity };
 }
 

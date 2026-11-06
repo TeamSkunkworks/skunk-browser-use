@@ -219,6 +219,7 @@ async function testSensitiveDataMasking() {
     [{ label: '계좌번호' }, ['isPayment']],
     [{ label: 'Account number' }, ['isPayment']],
     [{ name: 'account_no' }, ['isPayment']],
+    [{ name: 'iban_notes' }, ['isPayment']],
     [{ label: 'OTP 인증번호' }, ['isPassword']],
     [{ label: 'One-time code' }, ['isPassword']],
     [{ label: '인증 번호' }, ['isPassword']],
@@ -228,6 +229,11 @@ async function testSensitiveDataMasking() {
     [{ name: 'pwd', type: 'text' }, ['isPassword']],
     [{ name: 'passwd', type: 'text' }, ['isPassword']],
     [{ placeholder: 'Password', type: 'text' }, ['isPassword']],
+    ...['Passwort', 'Kennwort', '密码', '密碼', 'Mot de passe', 'Contraseña'].map((label) => [{ type: 'text', label }, ['isPassword']]),
+    ...['name', 'id', 'placeholder', 'label'].flatMap((key) => [
+      ...['cc_number', 'ccnum', 'cc-number', 'IBAN'].map((hint) => [{ type: 'text', [key]: hint }, ['isPayment']]),
+      ...['Social security number', 'social_security_number', 'social-security-number'].map((hint) => [{ type: 'text', [key]: hint }, ['isIdentity']]),
+    ]),
     [{ label: '주민등록번호' }, ['isIdentity']],
     [{ name: 'rrn' }, ['isIdentity']],
     [{ name: 'ssn' }, ['isIdentity']],
@@ -268,6 +274,11 @@ async function testSensitiveDataMasking() {
     [{ name: 'code' }, []],
     [{ name: 'code', inputmode: 'text' }, []],
     [{ name: 'postal_code', inputmode: 'numeric' }, []],
+    [{ label: 'card' }, []],
+    [{ name: 'cc_numbering' }, []],
+    [{ name: 'liban' }, []],
+    [{ name: 'ibanana' }, []],
+    [{ label: 'Social security newsletter' }, []],
   ];
   for (const [input, expected] of [...sensitiveFieldCases, ...ordinaryFieldCases]) {
     assert.deepStrictEqual(flagNames(input), expected, `Field classification for ${JSON.stringify(input)}`);
