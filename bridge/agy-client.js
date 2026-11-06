@@ -975,11 +975,10 @@ function selectPageLogs({ history, consoleText, networkText }) {
 }
 const UNTRUSTED_START = '--- START UNTRUSTED PAGE CONTENT ---';
 const UNTRUSTED_END = '--- END UNTRUSTED PAGE CONTENT ---';
+const UNTRUSTED_MARKER = /(START|END)\s+UNTRUSTED\s+PAGE\s+CONTENT/gi;
 
 function fenceUntrusted(text) {
-  const body = String(text || '')
-    .replaceAll(UNTRUSTED_END, '[END UNTRUSTED PAGE CONTENT (quoted)]')
-    .replaceAll(UNTRUSTED_START, '[START UNTRUSTED PAGE CONTENT (quoted)]');
+  const body = String(text || '').replace(UNTRUSTED_MARKER, '[$1 UNTRUSTED PAGE CONTENT (quoted)]');
   return `${UNTRUSTED_START}\n${body}\n${UNTRUSTED_END}`;
 }
 
