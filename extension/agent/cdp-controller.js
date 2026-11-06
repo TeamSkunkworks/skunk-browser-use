@@ -343,8 +343,25 @@ export function buildFocusAndSelectScript(ref, append = false) {
   })()`;
 }
 
+function expectedStoredValueSource() {
+  return `function expectedStoredValue(el, text) {
+      if (!(el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') || el.type === 'file') return text;
+      const clipped = el.maxLength >= 0 ? clipText(text, el.maxLength) : text;
+      const probe = document.createElement(el.tagName.toLowerCase());
+      if (el.tagName === 'INPUT') {
+        probe.type = el.type;
+        for (const name of ['min', 'max', 'step']) {
+          if (el.hasAttribute(name)) probe.setAttribute(name, el.getAttribute(name));
+        }
+      }
+      probe.value = clipped;
+      return probe.value === '' && clipped !== '' ? null : probe.value;
+    }`;
+}
+
 function setTextValueSource() {
   return `${textHelpersSource()}
+    ${expectedStoredValueSource()}
     function setElementTextValue(el, text) {
       if (el.readOnly || el.matches(':disabled')) return false;
       if (!el.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, composed: true, cancelable: true, data: text, inputType: text ? 'insertText' : 'deleteContentBackward' }))) return false;
@@ -383,7 +400,8 @@ export function buildCommitValueScript(ref, text) {
       requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(timer); resolve(); }));
     });
     const value = 'value' in el ? el.value : (el.textContent || '');
-    if (value !== text) return { ok: false, reason: 'not_applied' };
+    const expected = expectedStoredValue(el, text);
+    if (value !== expected) return { ok: false, reason: 'not_applied' };
     return { ok: true, value: 'value' in el ? el.value : (el.textContent || '') };
   })()`;
 }
@@ -1384,6 +1402,7 @@ export function buildTypedTextCheckScript(ref, text) {
   return `(() => {
     ${findRefSource(cleanRef)}
     ${textHelpersSource()}
+    ${expectedStoredValueSource()}
     const el = findRef();
     if (!el) return { ok: false, applied: false, editable: false };
     const text = ${textJson};
@@ -1393,7 +1412,7 @@ export function buildTypedTextCheckScript(ref, text) {
     }
     const value = 'value' in el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') ? el.value : el.textContent;
     const truncated = el.maxLength >= 0 && text.length > el.maxLength;
-    const expected = truncated ? clipText(text, el.maxLength) : text;
+    const expected = expectedStoredValue(el, text);
     return { ok: true, applied: String(value || '') === expected, editable: false,
       ...(truncated ? { detail: 'truncated by maxlength ' + el.maxLength + ': ' + JSON.stringify(value || '') } : {}) };
   })()`;
