@@ -520,7 +520,7 @@ export function isValueControl(el) {
   return ['textbox', 'searchbox'].includes(String(getAttr('role') || '').toLowerCase());
 }
 
-export function sensitiveValueFlags(el, label) {
+function ownSensitiveValueFlags(el, label) {
   const role = String(el.getAttribute?.('role') || '').toLowerCase();
   const tag = String(el.tagName || '').toLowerCase();
   if (!isValueControl(el) && tag !== 'meter' && tag !== 'progress' && !['slider', 'spinbutton', 'progressbar', 'meter'].includes(role)) {
@@ -538,8 +538,47 @@ export function sensitiveValueFlags(el, label) {
   });
 }
 
+function isSingleCharacterInput(el) {
+  return String(el?.tagName || '').toLowerCase() === 'input'
+    && el.getAttribute?.('maxlength') === '1'
+    && ['', 'text', 'tel', 'number', 'password'].includes(String(el.getAttribute('type') || '').toLowerCase());
+}
+
+function isSensitiveInputGroup(el) {
+  const isSeed = (candidate) => candidate !== el
+    && isSingleCharacterInput(candidate)
+    && ownSensitiveValueFlags(candidate, accessibleName(candidate, candidate.getAttribute('aria-label'))).isPassword;
+  for (const direction of ['previousElementSibling', 'nextElementSibling']) {
+    for (let sibling = el[direction]; isSingleCharacterInput(sibling); sibling = sibling[direction]) {
+      if (isSeed(sibling)) return true;
+    }
+  }
+  const groupSelector = 'fieldset, [role="group"], label';
+  const group = el.closest?.(groupSelector);
+  if (group) {
+    for (const candidate of group.querySelectorAll('input[maxlength="1"]')) {
+      if (candidate.closest(groupSelector) === group && isSeed(candidate)) return true;
+    }
+  }
+  const labelIds = (el.getAttribute('aria-labelledby') || '').trim().split(/\s+/).filter(Boolean);
+  if (labelIds.length) {
+    const root = el.getRootNode?.() || el.ownerDocument;
+    for (const candidate of root?.querySelectorAll('input[maxlength="1"][aria-labelledby]') || []) {
+      const candidateIds = candidate.getAttribute('aria-labelledby').trim().split(/\s+/);
+      if (labelIds.some((id) => candidateIds.includes(id)) && isSeed(candidate)) return true;
+    }
+  }
+  return false;
+}
+
+export function sensitiveValueFlags(el, label) {
+  const flags = ownSensitiveValueFlags(el, label);
+  if (!flags.isPassword && isSingleCharacterInput(el) && isSensitiveInputGroup(el)) flags.isPassword = true;
+  return flags;
+}
+
 export function labelHelpersSource() {
-  const fns = [stripPrivateUse, asText, flatTextOf, nodeLabel, labelScope, accessibleName, sensitiveFieldFlags, isDesignModeEditor, isValueControl, sensitiveValueFlags, maskSensitiveText];
+  const fns = [stripPrivateUse, asText, flatTextOf, nodeLabel, labelScope, accessibleName, sensitiveFieldFlags, isDesignModeEditor, isValueControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, sensitiveValueFlags, maskSensitiveText];
   return [textHelpersSource(), fns.map((fn) => fn.toString()).join('\n')].join('\n');
 }
 
