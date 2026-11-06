@@ -3,7 +3,9 @@ import { createScheduledDispatcher } from './scheduled-runner.js';
 
 const scheduler = new SchedulerManager();
 const ALARM_NAME = 'agy-schedule-check';
-const dispatcher = createScheduledDispatcher();
+const dispatcher = createScheduledDispatcher({
+  onAccepted: (item) => scheduler.markExecuted(item.id, new Date()),
+});
 
 const activePanelTabs = new Set();
 const panelPorts = new Map();
@@ -168,10 +170,7 @@ async function checkSchedules() {
     const dueList = await scheduler.checkDueSchedules(new Date());
     if (dueList.length === 0) return;
     for (const item of dueList) {
-      const accepted = await dispatcher.dispatch(item);
-      if (accepted) {
-        await scheduler.markExecuted(item.id, new Date());
-      }
+      await dispatcher.dispatch(item);
     }
   } catch (err) {
     console.warn('[Background] Schedule check error:', err.message);
