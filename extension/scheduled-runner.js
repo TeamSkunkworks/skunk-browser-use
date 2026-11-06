@@ -9,8 +9,11 @@ export function createScheduledDispatcher({
       cb?.({ accepted: false });
     }
   },
-  timeoutMs = 10000,
+  timeoutMs = 30000,
+  onAccepted = () => {},
 } = {}) {
+  const pendingIds = new Set();
+
   function addPanel(port) {
     connectedPanels.add(port);
     port?.onDisconnect?.addListener?.(() => {
@@ -26,73 +29,83 @@ export function createScheduledDispatcher({
     return connectedPanels.size > 0;
   }
 
-  function dispatchToPort(port, item) {
-    return new Promise((resolve) => {
-      let settled = false;
+  function dispatchRequest(item, send, subscribe = () => () => {}) {
+    pendingIds.add(item.id);
+    return new Promise((resolve, reject) => {
+      let responded = false;
       let timer = null;
+      let unsubscribe = () => {};
 
-      const cleanup = () => {
+      const finish = (accepted) => {
+        if (responded) return;
+        responded = true;
         clearTimeout(timer);
-        port?.onMessage?.removeListener?.(onMsg);
-        port?.onDisconnect?.removeListener?.(onDis);
-      };
-
-      const finish = (value) => {
-        if (!settled) {
-          settled = true;
-          cleanup();
-          resolve(value);
+        unsubscribe();
+        if (!accepted) {
+          pendingIds.delete(item.id);
+          resolve(false);
+          return;
         }
+        Promise.resolve().then(() => onAccepted(item)).then(() => {
+          pendingIds.delete(item.id);
+          resolve(true);
+        }).catch((err) => {
+          console.warn(`[ScheduledDispatcher] Failed to record scheduled run (${item.id}):`, err?.message || err);
+          reject(err);
+        });
       };
 
+      if (timeoutMs > 0) {
+        timer = setTimeout(() => resolve(null), timeoutMs);
+      }
+      unsubscribe = subscribe(finish);
+      try {
+        send(finish);
+      } catch (_) {
+        finish(false);
+      }
+    });
+  }
+
+  function dispatchToPort(port, item) {
+    return dispatchRequest(item, () => {
+      port.postMessage({ type: 'TRIGGER_SCHEDULED_RUN', shortcut: item });
+    }, (finish) => {
       const onMsg = (msg) => {
         if (msg?.type === 'SCHEDULED_RUN_RESPONSE' && msg.shortcutId === item.id) {
           finish(Boolean(msg.accepted));
         }
       };
-
-      const onDis = () => {
-        finish(false);
-      };
-
-      if (timeoutMs > 0) {
-        timer = setTimeout(() => finish(false), timeoutMs);
-      }
-
+      const onDis = () => finish(false);
       port?.onMessage?.addListener?.(onMsg);
       port?.onDisconnect?.addListener?.(onDis);
-
-      try {
-        port.postMessage({ type: 'TRIGGER_SCHEDULED_RUN', shortcut: item });
-      } catch (_) {
-        finish(false);
-      }
+      return () => {
+        port?.onMessage?.removeListener?.(onMsg);
+        port?.onDisconnect?.removeListener?.(onDis);
+      };
     });
   }
 
   function dispatchViaSendMessage(item) {
-    return new Promise((resolve) => {
-      try {
-        sendMessage({ type: 'TRIGGER_SCHEDULED_RUN', shortcut: item }, (resp) => {
-          const err = typeof chrome !== 'undefined' ? chrome.runtime?.lastError : null;
-          if (err || !resp?.accepted) resolve(false);
-          else resolve(true);
-        });
-      } catch (_) {
-        resolve(false);
-      }
+    return dispatchRequest(item, (finish) => {
+      sendMessage({ type: 'TRIGGER_SCHEDULED_RUN', shortcut: item }, (resp) => {
+        const err = typeof chrome !== 'undefined' ? chrome.runtime?.lastError : null;
+        finish(!err && Boolean(resp?.accepted));
+      });
     });
   }
 
   async function dispatch(item) {
+    if (pendingIds.has(item.id)) return false;
     if (connectedPanels.size > 0) {
       for (const port of Array.from(connectedPanels)) {
         const accepted = await dispatchToPort(port, item);
         if (accepted) return true;
+        if (accepted === null) return false;
       }
       return false;
     }
-    return dispatchViaSendMessage(item);
+    return (await dispatchViaSendMessage(item)) === true;
   }
 
   return {
@@ -136,6 +149,7 @@ export function createScheduledRunner({
           reply({ accepted: false, reason });
         },
       });
+      reply({ accepted: false, reason: 'not_started' });
     } catch (err) {
       runningIds.delete(shortcutId);
       reply({ accepted: false, reason: err?.message || 'error' });

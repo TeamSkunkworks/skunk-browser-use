@@ -4,7 +4,9 @@ import { createScheduledNotifications } from './scheduled-notifications.js';
 
 const scheduler = new SchedulerManager();
 const ALARM_NAME = 'agy-schedule-check';
-const dispatcher = createScheduledDispatcher();
+const dispatcher = createScheduledDispatcher({
+  onAccepted: (item) => scheduler.markExecuted(item.id, new Date()),
+});
 const notifier = createScheduledNotifications({
   openSidePanel: (tabId) => openSidePanel(tabId, { focusPrompt: false }),
   postToReadyPanels,
@@ -207,9 +209,7 @@ async function checkSchedules() {
       const shortcut = { ...item };
       delete shortcut.occurrenceTimestamp;
       const accepted = await dispatcher.dispatch(shortcut);
-      if (accepted) {
-        await scheduler.markExecuted(item.id, new Date());
-      } else if (!hadPanels) {
+      if (!accepted && !hadPanels) {
         await notifier.notifyPending(item);
       }
     }
