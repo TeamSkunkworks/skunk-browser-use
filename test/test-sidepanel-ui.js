@@ -907,12 +907,53 @@ try {
           type: 'TRIGGER_SCHEDULED_RUN', shortcut: { id: 'failed-test', prompt: '예약 작업' },
         });
       });
-      await page.waitForFunction(() => window.__agyScheduleResponses.length > 0);
+      await page.waitForFunction(() => window.__agyScheduleResponses.some((reply) => reply.type === 'SCHEDULED_RUN_RESPONSE'));
       assert.deepStrictEqual(await page.evaluate(() => window.__agyCdpTabs), []);
       assert.strictEqual(await page.inputValue('#promptInput'), '남겨 둘 초안');
-      assert.strictEqual(await page.evaluate(() => window.__agyScheduleResponses[0].reason), 'scheduled_tab_failed');
+      assert.strictEqual(await page.evaluate(() => window.__agyScheduleResponses.find((reply) => reply.type === 'SCHEDULED_RUN_RESPONSE').reason), 'scheduled_tab_failed');
       await submitGoal(page, GOAL);
       await waitForText(page, '.turn-answer', '다시 실행 완료');
+    }),
+  );
+
+  await run('예약 알림으로 기록을 열 때 설정을 닫고 정확한 회차를 표시하며 삭제된 기록은 목록으로 돌아간다', () =>
+    openSidepanel({ bridge: answerWith('예약 결과 본문') }, async (page) => {
+      await waitForReady(page);
+      await page.evaluate(() => {
+        window.__scheduledFinish = null;
+        const sendMessage = chrome.runtime.sendMessage;
+        chrome.runtime.sendMessage = async (message) => {
+          if (message.type === 'SCHEDULED_RUN_FINISHED') window.__scheduledFinish = message;
+          return sendMessage(message);
+        };
+        window.__agyPortObjects[0].onMessage.emit({
+          type: 'TRIGGER_SCHEDULED_RUN',
+          shortcut: { id: 'history-notification', title: '예약 이름', prompt: '알림의 예약 목표' },
+        });
+      });
+      await page.waitForFunction(() => window.__scheduledFinish?.threadId);
+      await page.click('#btnOpenSettings');
+      await page.evaluate(() => window.__agyPortObjects[0].onMessage.emit({
+        type: 'OPEN_SCHEDULED_HISTORY', threadId: window.__scheduledFinish.threadId,
+      }));
+      await waitForText(page, '#historyDetailView', '예약 결과 본문');
+      assert.strictEqual(await isHidden(page, 'settingsDrawer'), true);
+      assert.strictEqual(await page.getAttribute('#historyDrawer', 'inert'), null);
+      await page.evaluate(async () => {
+        const { RunHistoryStore } = await import('./run-history.js');
+        await new RunHistoryStore().remove(window.__scheduledFinish.threadId);
+        window.__agyPortObjects[0].onMessage.emit({
+          type: 'OPEN_SCHEDULED_HISTORY', threadId: window.__scheduledFinish.threadId,
+        });
+      });
+      await page.waitForFunction(() => !document.getElementById('historyListView').classList.contains('hidden'));
+      await waitForText(page, '#historyList', '저장된 기록이 없습니다.');
+      await page.evaluate(() => window.__agyPortObjects[0].onMessage.emit({
+        type: 'OPEN_SCHEDULED_HISTORY', threadId: null, view: 'shortcuts',
+      }));
+      await page.waitForFunction(() => !document.getElementById('settingsDrawer').classList.contains('hidden'));
+      assert.strictEqual(await isHidden(page, 'historyDrawer'), true);
+      assert.strictEqual(await page.getAttribute('#settingsDrawer', 'inert'), null);
     }),
   );
 

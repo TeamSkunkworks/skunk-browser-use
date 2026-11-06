@@ -141,6 +141,8 @@ export function createScheduledRunner({
         ...(maxTokens ? { maxTokens } : {}),
         ...(closeTabsOnSuccess ? { closeTabsOnSuccess: true } : {}),
         ...(shortcut.replayPath ? { replayPath: shortcut.replayPath } : {}),
+        shortcutId,
+        shortcutTitle: shortcut.title || shortcut.command,
         onStarted: () => reply({ accepted: true }),
         onRefused: (reason) => {
           runningIds.delete(shortcutId);
@@ -184,4 +186,12 @@ export function createScheduledRunner({
     run,
     runningIds,
   };
+}
+
+export function notifyScheduledRunFinished({ shortcutId, title, outcome, threadId = null, tabId = null }) {
+  const runtime = globalThis.chrome?.runtime;
+  if (!runtime?.sendMessage) return;
+  try {
+    runtime.sendMessage({ type: 'SCHEDULED_RUN_FINISHED', shortcutId, title, outcome, threadId, tabId })?.catch?.(() => {});
+  } catch (_) {}
 }

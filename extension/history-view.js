@@ -201,9 +201,13 @@ export function createHistoryView({
     detailScroll.scrollTop = 0;
   }
 
-  async function open() {
+  async function open({ threadId = null } = {}) {
     drawer.classList.remove('hidden');
     syncBackgroundInert(drawer);
+    if (threadId) {
+      await showDetail(threadId);
+      return;
+    }
     await showList();
     search.focus();
   }

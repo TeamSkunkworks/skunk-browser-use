@@ -1,10 +1,15 @@
 import { SchedulerManager } from './agent/scheduler.js';
 import { createScheduledDispatcher } from './scheduled-runner.js';
+import { createScheduledNotifications } from './scheduled-notifications.js';
 
 const scheduler = new SchedulerManager();
 const ALARM_NAME = 'agy-schedule-check';
 const dispatcher = createScheduledDispatcher({
   onAccepted: (item) => scheduler.markExecuted(item.id, new Date()),
+});
+const notifier = createScheduledNotifications({
+  openSidePanel: (tabId) => openSidePanel(tabId, { focusPrompt: false }),
+  postToReadyPanels,
 });
 
 const activePanelTabs = new Set();
@@ -52,9 +57,17 @@ if (chrome.runtime?.onConnect) {
       const match = port.name.match(/^agy-sidepanel-(\d+)$/);
       const tabId = match ? Number(match[1]) : null;
       const ownedTabs = new Set();
-      panelPorts.set(port, { tabId, ownedTabs });
+      panelPorts.set(port, { tabId, ownedTabs, ready: false });
       if (tabId && pendingPromptFocus.delete(tabId)) port.postMessage({ type: 'FOCUS_PROMPT' });
       port.onMessage?.addListener((message) => {
+        if (message?.type === 'SCHEDULED_HISTORY_READY') {
+          const panel = panelPorts.get(port);
+          if (panel) panel.ready = true;
+          notifier.onPanelReady(tabId).catch((err) => {
+            console.warn('[Notifications] Navigation delivery failed:', err?.message);
+          });
+          return;
+        }
         if (!Number.isInteger(message?.tabId) || message.tabId <= 0) return;
         if (message.type === 'PANEL_DEBUGGER_ATTACHED') {
           ownedTabs.add(message.tabId);
@@ -109,6 +122,19 @@ async function openSidePanel(tabId, { focusPrompt }) {
   });
   if (opened) activePanelTabs.add(tabId);
   else pendingPromptFocus.delete(tabId);
+  return opened;
+}
+
+function postToReadyPanels(tabId, message) {
+  let delivered = false;
+  for (const [port, panel] of panelPorts) {
+    if (panel.tabId !== tabId || !panel.ready) continue;
+    try {
+      port.postMessage(message);
+      delivered = true;
+    } catch (_) {}
+  }
+  return delivered;
 }
 
 if (chrome.action?.onClicked) {
@@ -127,6 +153,15 @@ if (chrome.commands?.onCommand) {
 if (chrome.tabs?.onRemoved) {
   chrome.tabs.onRemoved.addListener((tabId) => {
     activePanelTabs.delete(tabId);
+    notifier.onTabRemoved(tabId).catch(() => {});
+  });
+}
+
+if (chrome.notifications?.onClicked) {
+  chrome.notifications.onClicked.addListener((notificationId) => {
+    notifier.onNotificationClicked(notificationId).catch((err) => {
+      console.warn('[Notifications] Click handling failed:', err?.message);
+    });
   });
 }
 
@@ -170,7 +205,13 @@ async function checkSchedules() {
     const dueList = await scheduler.checkDueSchedules(new Date());
     if (dueList.length === 0) return;
     for (const item of dueList) {
-      await dispatcher.dispatch(item);
+      const hadPanels = dispatcher.hasPanels();
+      const shortcut = { ...item };
+      delete shortcut.occurrenceTimestamp;
+      const accepted = await dispatcher.dispatch(shortcut);
+      if (!accepted && !hadPanels) {
+        await notifier.notifyPending(item);
+      }
     }
   } catch (err) {
     console.warn('[Background] Schedule check error:', err.message);
@@ -180,6 +221,10 @@ async function checkSchedules() {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message.type === 'SCHEDULED_RUN_FINISHED') {
+    if (sender?.id === chrome.runtime.id) notifier.notifyResult(message);
+    return;
+  }
   if (message.type === 'PING') {
     sendResponse({ status: 'PONG' });
     return true;
