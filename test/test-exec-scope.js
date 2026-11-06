@@ -327,6 +327,14 @@ async function testLocalActionExecutor() {
     assert.ok(formatLastActionResult([{ action: 'shell', detail: longOutput }]).includes('output lengths: stdout 9000 chars, stderr 0 chars'));
     const failed = await runLocalAction({ action: 'shell', command: nodeCommand('process.exit(3)') }, { scope: 'full' });
     assert.strictEqual(failed, 'exit code 3\n(no output)');
+    if (process.platform === 'win32') {
+      const shell = (command) => runLocalAction({ action: 'shell', command }, { scope: 'full' });
+      assert.match(await shell('cmd /c "exit 0"; Get-Item C:\\__no_such_path__'), /^exit code 1\n/);
+      assert.match(await shell('Get-Item C:\\__no_such_path__'), /^exit code 1\n/);
+      assert.match(await shell('cmd /c "exit 5"'), /^exit code 5\n\(no output\)$/);
+      assert.match(await shell('cmd /c "exit 5" # comment'), /^exit code 5\n\(no output\)$/);
+      assert.match(await shell('cmd /c "exit 5" `'), /^exit code 5\n\(no output\)$/);
+    }
     const started = Date.now();
     const timedOut = await runLocalAction({ action: 'shell', command: nodeCommand('setTimeout(() => {}, 60000)'), timeoutMs: 1000 }, { scope: 'full' });
     assert.match(timedOut, /^timed out after 1000 ms/);
