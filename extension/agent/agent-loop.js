@@ -17,6 +17,7 @@ const STALL_EXEMPT = new Set([
   'snapshot',
   'find',
   'read',
+  'extract_table',
   'wait',
   'find_search',
   'list_tools',
@@ -31,6 +32,7 @@ const READ_ONLY_ACTIONS = new Set([
   'list_tabs',
   'list_tools',
   'read',
+  'extract_table',
   'read_console',
   'read_network',
   'snapshot',
@@ -265,6 +267,9 @@ export class AgentLoop {
     this.history = [];
     this.agentGroupId = null;
     this.openedTabIds = new Set();
+    this.closeTabsOnSuccess = false;
+    this.userActivatedTabIds = new Set();
+    this.detachScheduledActivation = () => {};
     this.targetTabId = null;
     this.targetWindowId = null;
     this.returnTabIds = [];
@@ -367,6 +372,44 @@ export class AgentLoop {
       if (await ignoreErrorAsync(() => chrome.tabs.get(tabId), null)) count += 1;
     }
     return count > 0 ? `이번 실행이 연 탭 ${count}개가 남아 있어요.` : '';
+  }
+
+  watchScheduledTabActivation() {
+    const listener = (info) => {
+      const tabId = info?.tabId;
+      if (Number.isInteger(tabId)) this.userActivatedTabIds.add(tabId);
+    };
+    const target = globalThis.chrome?.tabs?.onActivated;
+    if (typeof target?.addListener === 'function') target.addListener(listener);
+    return () => {
+      if (typeof target?.removeListener === 'function') target.removeListener(listener);
+    };
+  }
+
+  async noteActiveOwnedTabs() {
+    const ids = [];
+    if (Number.isInteger(this.scheduledTabId)) ids.push(this.scheduledTabId);
+    for (const id of this.openedTabIds) ids.push(id);
+    for (const id of ids) {
+      const tab = await ignoreErrorAsync(() => chrome.tabs.get(id), null);
+      if (tab?.active) this.userActivatedTabIds.add(id);
+    }
+  }
+
+  async closeUnactivatedOwnedTabs() {
+    if (!this.closeTabsOnSuccess || !this.isScheduled) return;
+    const ids = new Set();
+    if (Number.isInteger(this.scheduledTabId)) ids.add(this.scheduledTabId);
+    for (const id of this.openedTabIds) ids.add(id);
+    const closing = [];
+    for (const id of ids) {
+      if (this.userActivatedTabIds.has(id)) continue;
+      const tab = await ignoreErrorAsync(() => chrome.tabs.get(id), null);
+      if (!tab || tab.active) continue;
+      closing.push(id);
+    }
+    if (closing.length === 0 || typeof chrome === 'undefined' || !chrome.tabs?.remove) return;
+    await ignoreErrorAsync(() => chrome.tabs.remove(closing));
   }
 
   stop(reason = '') {
@@ -533,7 +576,9 @@ export class AgentLoop {
     maxUnchangedSteps,
     maxReadChunks,
     maxTokens,
+    closeTabsOnSuccess,
     attachments,
+    userInstructions,
   }) {
     if (isScheduled !== undefined) {
       this.isScheduled = Boolean(isScheduled);
@@ -550,12 +595,20 @@ export class AgentLoop {
     if (maxUnchangedSteps !== undefined) this.maxUnchangedSteps = maxUnchangedSteps != null ? maxUnchangedSteps : 6;
     if (maxReadChunks !== undefined) this.maxReadChunks = maxReadChunks != null ? maxReadChunks : DEFAULT_MAX_READ_CHUNKS;
     if (maxTokens !== undefined) this.maxTokens = maxTokens;
+    if (closeTabsOnSuccess !== undefined) this.closeTabsOnSuccess = closeTabsOnSuccess === true;
     this.goal = resume ? continuationGoal(goal) : goal;
     this.pendingAttachments = Array.isArray(attachments) ? attachments : [];
     this.targetTabId = targetTabId;
     this.scheduledTabId = this.isScheduled ? targetTabId : null;
     this.openedTabIds.clear();
     this.returnTabIds = [];
+    this.userActivatedTabIds = new Set();
+    this.detachScheduledActivation();
+    this.detachScheduledActivation = () => {};
+    if (this.isScheduled && this.closeTabsOnSuccess) {
+      this.detachScheduledActivation = this.watchScheduledTabActivation();
+      await this.noteActiveOwnedTabs();
+    }
     this.bridgeClient = bridgeClient;
     this.model = model;
     this.effort = effort || 'low';
@@ -565,6 +618,7 @@ export class AgentLoop {
     this.screenToModel = modelScreenAllowed({ enabled: screenToModel, scope: this.scope, isScheduled: this.isScheduled });
     this.threadContext = Array.isArray(threadContext) ? threadContext : [];
     this.conversationId = conversationId || '';
+    this.userInstructions = userInstructions || '';
     this.runId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     this.isRunning = true;
     this.isStopped = false;
@@ -698,7 +752,7 @@ export class AgentLoop {
           this.consecutiveUnchangedSignatures = 0;
           this.consecutiveReadChunks = 0;
           this.lastSignature = signature;
-        } else if (lastActionType === 'read') {
+        } else if (lastActionType === 'read' || lastActionType === 'extract_table') {
           this.consecutiveReadChunks += 1;
         } else if (READ_ONLY_ACTIONS.has(lastActionType) || lastActionYielded) {
           this.consecutiveReadChunks = 0;
@@ -797,6 +851,7 @@ export class AgentLoop {
           screenToModel: this.screenToModel,
           screenshot: modelFrame,
           mcp: this.mcp ? true : undefined,
+          userInstructions: this.userInstructions,
         });
         const shotPromise = this.startPanelShot(snapshot);
         let bridgeResponse;
@@ -840,6 +895,8 @@ export class AgentLoop {
         const modelReason = [action.reason, bridgeResponse.reasoning].filter(Boolean).join('\n');
 
         if (actionType === 'done') {
+          await this.releaseDebugger();
+          await this.closeUnactivatedOwnedTabs();
           const answer = (action.message || action.answer || action.text || action.result || '').trim()
             || action.reason
             || '목표를 성공적으로 완수했습니다.';
@@ -933,6 +990,8 @@ export class AgentLoop {
 
       return { success: false, reason: this.stopReason || '작업이 중지되었습니다.' };
     } finally {
+      this.detachScheduledActivation();
+      this.detachScheduledActivation = () => {};
       abortController.abort();
       await this.releaseDebugger();
       bridgeClient?.endRun?.(this.runId);
@@ -1127,11 +1186,13 @@ export class AgentLoop {
         ? '기다리는 동안 조건이 맞지 않았습니다 (timeout). 다음 스텝에서 다시 봅니다.'
         : reason === 'no_site_tools'
           ? '이 페이지는 사이트 도구를 등록하지 않았습니다. 다음 스텝에서 ref로 진행합니다.'
-          : reason === PAGE_UNCONTROLLABLE
-            ? `${PAGE_UNCONTROLLABLE}. 뒤로 가거나 다른 탭으로 바꿀 수 있습니다.`
-            : reason === PAGE_UNREADABLE
-              ? '페이지를 읽지 못했습니다. 다음 스텝에서 다시 시도합니다.'
-              : `대상을 찾지 못했거나 다른 요소가 가리고 있습니다 (${reason}). 다음 스텝에서 다시 봅니다.`;
+          : reason === 'disabled'
+            ? '요소가 비활성이라 클릭하지 않았습니다 (disabled). 활성화된 다른 컨트롤을 사용하세요.'
+            : reason === PAGE_UNCONTROLLABLE
+              ? `${PAGE_UNCONTROLLABLE}. 뒤로 가거나 다른 탭으로 바꿀 수 있습니다.`
+              : reason === PAGE_UNREADABLE
+                ? '페이지를 읽지 못했습니다. 다음 스텝에서 다시 시도합니다.'
+                : `대상을 찾지 못했거나 다른 요소가 가리고 있습니다 (${reason}). 다음 스텝에서 다시 봅니다.`;
 
     this.recordHistory(snapshot, action, 'failed', abortReason || `실행 실패: ${reason}`);
     this.onStepLog({
@@ -1153,7 +1214,7 @@ export class AgentLoop {
   async afterAction(snapshotBefore, action, { quietMs } = {}) {
     const actionType = action?.action?.toLowerCase() || '';
     const key = String(action?.key || '').toLowerCase();
-    const skipSettle = actionType === 'hover' || actionType === 'scroll' || actionType === 'list_tabs' || actionType === 'snapshot' || actionType === 'read_console' || actionType === 'read_network' || actionType === 'read' || actionType === 'wait' || actionType === 'find_search' || actionType === 'list_tools' || actionType === 'close_tab' || LOCAL_ACTIONS.includes(actionType) || (actionType === 'press_key' && (key === 'escape' || key === 'esc'));
+    const skipSettle = actionType === 'hover' || actionType === 'scroll' || actionType === 'list_tabs' || actionType === 'snapshot' || actionType === 'read_console' || actionType === 'read_network' || actionType === 'read' || actionType === 'extract_table' || actionType === 'wait' || actionType === 'find_search' || actionType === 'list_tools' || actionType === 'close_tab' || LOCAL_ACTIONS.includes(actionType) || (actionType === 'press_key' && (key === 'escape' || key === 'esc'));
     await this.timeAction('settleMs', async () => {
       if (!skipSettle && typeof this.cdpController.waitForSettle === 'function') {
         await ignoreErrorAsync(() => this.cdpController.waitForSettle(this.targetTabId, { since: this.actionStartedAt, quietMs }));
@@ -1312,6 +1373,16 @@ export class AgentLoop {
           ref: action.ref,
           cursor: action.cursor || '',
           maxLength: action.maxLength,
+          ...frame,
+        });
+
+      case 'extract_table':
+        return this.cdpController.extractTable(tabId, {
+          ref: action.ref,
+          cursor: action.cursor || '',
+          maxRows: action.maxRows,
+          maxLength: action.maxLength,
+          format: action.format,
           ...frame,
         });
 

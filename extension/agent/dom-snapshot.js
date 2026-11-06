@@ -42,6 +42,134 @@ export const INTERACTIVE_QUERY = [
   '[contenteditable="plaintext-only"]',
 ].join(',');
 
+function inertNode(node) {
+  return Boolean(node?.inert) || Boolean(node?.hasAttribute?.('inert'));
+}
+
+function nativeModalNode(node) {
+  try {
+    return Boolean(node?.matches?.('dialog:modal'));
+  } catch (e) {
+    return false;
+  }
+}
+
+function hiddenStyle(style) {
+  return style.display === 'none' || style.contentVisibility === 'hidden';
+}
+
+function styleFor(doc, cache = new Map()) {
+  return (node) => {
+    let style = cache.get(node);
+    if (!style) {
+      style = doc.defaultView.getComputedStyle(node);
+      cache.set(node, style);
+    }
+    return style;
+  };
+}
+
+function parentNodeOf(node) {
+  return node.assignedSlot || node.parentElement || node.getRootNode?.().host || null;
+}
+
+function insideNode(node, container) {
+  for (let cur = node; cur; cur = parentNodeOf(cur)) {
+    if (cur === container) return true;
+  }
+  return false;
+}
+
+function childNodesOf(node) {
+  if (node.shadowRoot) return node.shadowRoot.childNodes;
+  if (node.tagName === 'SLOT' && typeof node.assignedNodes === 'function') {
+    const assigned = node.assignedNodes({ flatten: true });
+    if (assigned.length) return assigned;
+  }
+  return node.childNodes || [];
+}
+
+function renderedNode(el) {
+  if (!el || el.nodeType !== 1) return false;
+  if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+  if (typeof el.getBoundingClientRect !== 'function') return true;
+  const rect = el.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0;
+}
+
+function reachableNode(doc, node, styleOf = styleFor(doc)) {
+  const hiddenAt = (el) => hiddenStyle(styleOf(el));
+  let inert = true;
+  let el = node;
+  while (el && el !== doc.body) {
+    if (hiddenAt(el) || (inert && inertNode(el))) return false;
+    if (nativeModalNode(el)) inert = false;
+    el = parentNodeOf(el);
+  }
+  return Boolean(el) && !hiddenAt(el) && (!inert || !inertNode(el));
+}
+
+function modalDialogNode(node) {
+  if (!node || node.nodeType !== 1 || inertNode(node)) return false;
+  if (nativeModalNode(node)) return renderedNode(node);
+  if (!node.matches?.('[aria-modal="true"]')) return false;
+  if (node.tagName !== 'DIALOG' && !['dialog', 'alertdialog'].includes(node.getAttribute?.('role'))) return false;
+  return renderedNode(node);
+}
+
+function backdropModalNode(doc, node, styleOf = styleFor(doc)) {
+  if (!modalDialogNode(node)) return false;
+  if (nativeModalNode(node)) return true;
+  const view = doc.defaultView;
+  const width = doc.documentElement?.clientWidth ?? view?.visualViewport?.width ?? view?.innerWidth ?? 0;
+  const height = doc.documentElement?.clientHeight ?? view?.visualViewport?.height ?? view?.innerHeight ?? 0;
+  function coversViewport(target) {
+    if (!target || target.nodeType !== 1 || !renderedNode(target)) return false;
+    if (view && styleOf(target).pointerEvents === 'none') return false;
+    if (typeof target.getBoundingClientRect !== 'function') return true;
+    const rect = target.getBoundingClientRect();
+    if (!(width > 0 && height > 0)) return rect.width > 0 && rect.height > 0;
+    const left = rect.left ?? rect.x ?? 0;
+    const top = rect.top ?? rect.y ?? 0;
+    const right = rect.right ?? (left + (rect.width || 0));
+    const bottom = rect.bottom ?? (top + (rect.height || 0));
+    return left <= 0 && top <= 0 && right >= width && bottom >= height;
+  }
+  if (coversViewport(node)) return true;
+  if (!view || styleOf(node).pointerEvents !== 'none') return false;
+  function hasBlockingBackdrop(el) {
+    for (const child of childNodesOf(el)) {
+      if (child.nodeType !== 1 || hiddenStyle(styleOf(child)) || inertNode(child)) continue;
+      if (coversViewport(child) || hasBlockingBackdrop(child)) return true;
+    }
+    return false;
+  }
+  return hasBlockingBackdrop(node);
+}
+
+function selectActiveModalNodes(doc, modals, styleOf = styleFor(doc)) {
+  const nativeModals = modals.filter(nativeModalNode);
+  if (nativeModals.length) return nativeModals;
+  return modals.some((modal) => backdropModalNode(doc, modal, styleOf)) ? modals : [];
+}
+
+function activeModalsIn(doc, styleOf = styleFor(doc)) {
+  let modals = [];
+  try {
+    modals = Array.from(doc.querySelectorAll('dialog, [aria-modal="true"]')).filter((node) => reachableNode(doc, node, styleOf) && modalDialogNode(node));
+  } catch (e) {}
+  return selectActiveModalNodes(doc, modals, styleOf);
+}
+
+export function pageModalHelpersSource() {
+  const fns = [inertNode, nativeModalNode, hiddenStyle, styleFor, parentNodeOf, insideNode, childNodesOf, renderedNode, reachableNode, modalDialogNode, backdropModalNode, selectActiveModalNodes, activeModalsIn];
+  return fns.map((fn) => fn.toString()).join('\n');
+}
+
+export function composePageTextSource() {
+  return `${pageModalHelpersSource()}\n  const composePageText = ${composePageText.toString()};`;
+}
+
 export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } = {}) {
   const liveQuery = '[role="alert"], [role="status"], [role="alertdialog"], [role="dialog"], [aria-live]:not([aria-live="off"]), dialog[open]';
   const mainQuery = 'main, article, [role="main"]';
@@ -49,102 +177,22 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
   const styles = new Map();
   const styled = Boolean(doc.body?.childNodes && doc.defaultView);
 
-  function styleOf(node) {
-    let style = styles.get(node);
-    if (!style) {
-      style = doc.defaultView.getComputedStyle(node);
-      styles.set(node, style);
-    }
-    return style;
-  }
+  const styleOf = styleFor(doc, styles);
 
-  function isHidden(node) {
-    const style = styleOf(node);
-    return style.display === 'none' || style.contentVisibility === 'hidden';
-  }
+  const isHidden = (node) => hiddenStyle(styleOf(node));
 
   function isBlockLevel(node) {
     return !['inline', 'contents', 'inline-block'].includes(styleOf(node).display);
   }
 
-  function childrenOf(node) {
-    if (node.shadowRoot) return node.shadowRoot.childNodes;
-    if (node.tagName === 'SLOT' && typeof node.assignedNodes === 'function') {
-      const assigned = node.assignedNodes({ flatten: true });
-      if (assigned.length) return assigned;
-    }
-    return node.childNodes || [];
-  }
-
-  function isInert(node) {
-    return Boolean(node?.inert) || Boolean(node?.hasAttribute?.('inert'));
-  }
-
-  function parentOf(node) {
-    return node.assignedSlot || node.parentElement || node.getRootNode?.().host || null;
-  }
-
-  function isInsideNode(node, container) {
-    for (let cur = node; cur; cur = parentOf(cur)) {
-      if (cur === container) return true;
-    }
-    return false;
-  }
-
-  function isNativeModal(node) {
-    try {
-      return Boolean(node?.matches?.('dialog:modal'));
-    } catch (e) {
-      return false;
-    }
-  }
-
-  function isReachable(node) {
-    let el = node;
-    while (el && el !== doc.body) {
-      if (isHidden(el) || (isInert(el) && !isNativeModal(node))) return false;
-      el = parentOf(el);
-    }
-    return Boolean(el) && !isHidden(el) && (!isInert(el) || isNativeModal(node));
-  }
-
-  function isModalDialog(node) {
-    if (!node || node.nodeType !== 1 || isInert(node)) return false;
-    if (isNativeModal(node)) return isRendered(node);
-    if (!node.matches?.('[aria-modal="true"]')) return false;
-    if (node.tagName !== 'DIALOG' && !['dialog', 'alertdialog'].includes(node.getAttribute?.('role'))) return false;
-    return isRendered(node);
-  }
-
-  function isFullBackdropModal(node) {
-    if (!isModalDialog(node)) return false;
-    if (isNativeModal(node)) return true;
-    const view = doc.defaultView;
-    const width = doc.documentElement?.clientWidth ?? view?.visualViewport?.width ?? view?.innerWidth ?? 0;
-    const height = doc.documentElement?.clientHeight ?? view?.visualViewport?.height ?? view?.innerHeight ?? 0;
-    function coversViewport(target) {
-      if (!target || target.nodeType !== 1 || !isRendered(target)) return false;
-      if (view && styleOf(target).pointerEvents === 'none') return false;
-      if (typeof target.getBoundingClientRect !== 'function') return true;
-      const rect = target.getBoundingClientRect();
-      if (!(width > 0 && height > 0)) return rect.width > 0 && rect.height > 0;
-      const left = rect.left ?? rect.x ?? 0;
-      const top = rect.top ?? rect.y ?? 0;
-      const right = rect.right ?? (left + (rect.width || 0));
-      const bottom = rect.bottom ?? (top + (rect.height || 0));
-      return left <= 0 && top <= 0 && right >= width && bottom >= height;
-    }
-    if (coversViewport(node)) return true;
-    if (!view || styleOf(node).pointerEvents !== 'none') return false;
-    function hasBlockingBackdrop(el) {
-      for (const child of childrenOf(el)) {
-        if (child.nodeType !== 1 || isHidden(child) || isInert(child)) continue;
-        if (coversViewport(child) || hasBlockingBackdrop(child)) return true;
-      }
-      return false;
-    }
-    return hasBlockingBackdrop(node);
-  }
+  const childrenOf = childNodesOf;
+  const isInert = inertNode;
+  const isInsideNode = insideNode;
+  const isNativeModal = nativeModalNode;
+  const isReachable = (node) => reachableNode(doc, node, styleOf);
+  const isModalDialog = modalDialogNode;
+  const isRendered = renderedNode;
+  const selectActiveModals = (modals) => selectActiveModalNodes(doc, modals, styleOf);
 
   function hasShadowRoot(node) {
     if (node.shadowRoot) return true;
@@ -153,12 +201,6 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
       if (children[i].nodeType === 1 && hasShadowRoot(children[i])) return true;
     }
     return false;
-  }
-
-  function selectActiveModals(modals) {
-    const nativeModals = modals.filter(isNativeModal);
-    if (nativeModals.length) return nativeModals;
-    return modals.some(isFullBackdropModal) ? modals : [];
   }
 
   function locate() {
@@ -175,13 +217,11 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
     if (!hasShadowRoot(doc.body)) {
       let regions = [];
       let main = null;
-      let modals = [];
       try {
         regions = Array.from(doc.querySelectorAll(liveQuery)).filter(isReachable);
         main = Array.from(doc.querySelectorAll(mainQuery)).find(isReachable) || null;
-        modals = Array.from(doc.querySelectorAll('dialog, [aria-modal="true"]')).filter((node) => isReachable(node) && isModalDialog(node));
       } catch (e) {}
-      return { regions, main, modals: selectActiveModals(modals) };
+      return { regions, main, modals: activeModalsIn(doc, styleOf) };
     }
     const regions = [];
     const modals = [];
@@ -242,14 +282,6 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
     else if (!isInert(el)) chunks.push(stripPrivateUse(typeof el.innerText === 'string' ? el.innerText : String(el.textContent || '')));
     const raw = chunks.join('');
     return raw.split('\n').map((line) => line.replace(/\s+/g, ' ').trim()).filter(Boolean);
-  }
-
-  function isRendered(el) {
-    if (!el || el.nodeType !== 1) return false;
-    if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
-    if (typeof el.getBoundingClientRect !== 'function') return true;
-    const rect = el.getBoundingClientRect();
-    return rect.width > 0 && rect.height > 0;
   }
 
   function unseen(el, skip = null) {
@@ -342,7 +374,7 @@ export function maskSensitiveText(text) {
   return `(filled, ${text.length} chars)`;
 }
 
-function stripPrivateUse(str) {
+export function stripPrivateUse(str) {
   return String(str ?? '').replace(/[\uE000-\uF8FF]/g, '');
 }
 
@@ -600,6 +632,14 @@ export function clearAgyRefs(root, seen, keep) {
   }
 }
 
+export function controlDisabled(el) {
+  if (!el) return false;
+  try {
+    if (typeof el.matches === 'function' && el.matches(':disabled')) return true;
+  } catch (e) {}
+  return Boolean(el.disabled) || (typeof el.getAttribute === 'function' && el.getAttribute('aria-disabled') === 'true');
+}
+
 export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = [refBase] } = {}) {
   return `(function () {
   const STABLE_REFS = ${stableRefs ? 'true' : 'false'};
@@ -607,9 +647,10 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
   const REF_BASES = ${JSON.stringify(refBases)};
   ${labelHelpersSource()}
   const createInteractionScope = ${createInteractionScope.toString()};
-  const composePageText = ${composePageText.toString()};
+  ${composePageTextSource()}
   const frameTextBlock = ${frameTextBlock.toString()};
   const composeFrameTexts = ${composeFrameTexts.toString()};
+  const controlDisabled = ${controlDisabled.toString()};
   const clearAgyRefs = ${clearAgyRefs.toString()};
   const viewportGapOf = ${viewportGapOf.toString()};
   const observationKeyOf = ${observationKeyOf.toString()};
@@ -691,7 +732,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
 
     function controlState(el) {
       const bits = [];
-      if (el.disabled || el.getAttribute('aria-disabled') === 'true') bits.push('disabled');
+      if (controlDisabled(el)) bits.push('disabled');
       if (el.checked || el.getAttribute('aria-checked') === 'true') bits.push('checked');
       if (el.getAttribute('aria-expanded') === 'true') bits.push('expanded');
       try {
