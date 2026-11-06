@@ -2623,8 +2623,12 @@ export class CdpController {
   }
 
   async dispatchClick(target, x, y, { button = 'left', clickCount = 1, modifiers } = {}) {
-    const px = Math.round(Number(x) || 0);
-    const py = Math.round(Number(y) || 0);
+    if (![x, y].every((value) => (typeof value === 'number' || (typeof value === 'string' && value.trim() !== ''))
+      && Number.isFinite(Number(value)))) {
+      return { ok: false, reason: 'bad_point' };
+    }
+    const px = Math.round(Number(x));
+    const py = Math.round(Number(y));
     const name = button === 'right' ? 'right' : button === 'middle' ? 'middle' : 'left';
     const buttons = name === 'right' ? 2 : name === 'middle' ? 4 : 1;
     const bits = modifierBits(modifiers);
