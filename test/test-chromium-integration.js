@@ -1779,6 +1779,36 @@ try {
     }),
   );
 
+  await run('form_input: 체크박스·라디오는 불리언 checked 없이 성공하지 않고 상태와 이벤트를 유지한다', () =>
+    withController('/controlled-choice', async ({ page, ctl }) => {
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refs = await readRefs(page);
+      assert.equal((await ctl.formInput(TAB_ID, { ref: refs.news, checked: true })).ok, true);
+      await page.evaluate(() => {
+        window.__choiceEvents = [];
+        for (const type of ['click', 'input', 'change']) {
+          document.addEventListener(type, (event) => window.__choiceEvents.push(`${type}:${event.target.id}`));
+        }
+      });
+
+      for (const [id, checked] of [['agree', false], ['news', true], ['free', true], ['pro', false]]) {
+        for (const args of [{ text: 'yes' }, { text: 'true' }, { text: 'false' }, { option: 'on' }, { text: 'yes', checked: 'true' }, { text: 'no', checked: null }]) {
+          const result = await ctl.formInput(TAB_ID, { ref: refs[id], ...args });
+          assert.deepEqual(result, { ok: false, reason: 'needs_checked' }, `${id}: ${JSON.stringify(args)}`);
+          assert.equal(await page.locator(`#${id}`).isChecked(), checked, `${id}: 거절한 입력이 DOM을 바꿨다`);
+        }
+      }
+      assert.deepEqual(await readControlledState(page), { agree: false, news: true, plan: 'free', name: '' });
+      assert.deepEqual(await page.evaluate(() => window.__choiceEvents), []);
+
+      assert.deepEqual(await ctl.formInput(TAB_ID, { ref: refs.agree, text: 'no', checked: true }), { ok: true, detail: 'checked=true' });
+      assert.equal(await page.locator('#agree').isChecked(), true);
+      assert.deepEqual(await ctl.formInput(TAB_ID, { ref: refs.agree, text: 'yes', checked: false }), { ok: true, detail: 'checked=false' });
+      assert.equal(await page.locator('#agree').isChecked(), false);
+      assert.deepEqual(await readControlledState(page), { agree: false, news: true, plan: 'free', name: '' });
+    }),
+  );
+
   await run('form_input: 이미 원하는 상태인 체크박스는 클릭하지 않는다', () =>
     withController('/controlled-choice', async ({ page, ctl }) => {
       await ctl.takeSnapshot(TAB_ID, { vision: false });

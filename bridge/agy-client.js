@@ -869,7 +869,7 @@ Allowed actions:
 - drag { ref, toRef } or { ref, toX, toY } or { x, y, toX, toY }
 - click_at { x, y } only when no ref matches the control you see
 - type { ref, text, append?, press_enter? }
-- form_input { ref, text?, option?, checked? } for inputs, selects, checkboxes, and radio buttons
+- form_input { ref, text?, option?, checked? } for inputs, selects, checkboxes, and radio buttons. Checkboxes and radio buttons require checked: true or checked: false; text and option do not set their checked state (needs_checked).
 - type and form_input replace the whole current value. To keep existing text, send the full new text, or use type with append: true.
 - upload { ref, path } sets a file input. path must be an absolute file path. files may be an array of absolute paths.
 - scroll { direction, amount, ref? } ref scrolls that element or the nearest scrollable parent
