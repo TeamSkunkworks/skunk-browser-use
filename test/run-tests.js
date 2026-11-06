@@ -6060,6 +6060,7 @@ function findElement(tag, attrs = {}, extra = {}) {
     id: attrs.id || '',
     attrs,
     children: extra.children || [],
+    childNodes: extra.children,
     shadowRoot: extra.shadowRoot || null,
     innerText: extra.innerText || '',
     textContent: extra.textContent ?? extra.innerText ?? '',
@@ -6145,7 +6146,7 @@ function runFindScript(query, children) {
       return { nextNode: () => nodes[index++] || null };
     },
   };
-  return new Function('document', `return ${buildFindScript(query)}`)(document);
+  return new Function('document', 'getComputedStyle', `return ${buildFindScript(query)}`)(document, () => ({ display: 'block', visibility: 'visible' }));
 }
 
 function testFormatObservationLine() {

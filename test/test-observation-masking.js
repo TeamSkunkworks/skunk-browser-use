@@ -533,6 +533,36 @@ async function testFigureAltTextBeatsCaptionOnRealChrome(client) {
   console.log('✓ Alt text on an image link wins over the figure caption.');
 }
 
+const ISSUE_697_FIXTURES = `
+  <button id="b-hidden"><span style="display:none">HIDDEN-ONE</span><span style="visibility:hidden">HIDDEN-TWO</span>Save</button>
+  <a id="a-hidden" href="#y"><span hidden>HIDDEN-THREE</span>Open</a>
+  <button id="b-child-aria"><span aria-label="Delete project">🗑</span></button>
+  <button id="b-aria-hidden"><span aria-hidden="true">Cancel</span> Save</button>
+  <button id="b-control-svg" aria-label="Close dialog"><svg width="16" height="16"><title>Close</title></svg>x</button>
+  <a id="a-img-input" href="/go"><input type="image" alt="Go" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></a>
+`;
+
+async function testAccessibleNameHiddenDescendantsOnRealChrome(client) {
+  console.log('\n[TEST] Buttons and links exclude hidden descendants and reflect child aria-label/alt (#697)...');
+  const { evaluate, controller } = await openPage(client, ISSUE_697_FIXTURES, "Boolean(document.getElementById('a-img-input'))");
+  const snapshot = await controller.takeSnapshot(1, { vision: false });
+  const observed = formatObservationLines(snapshot.interactiveElements);
+  const bHiddenRef = await evaluate("document.getElementById('b-hidden').getAttribute('data-agy-ref')");
+  const aHiddenRef = await evaluate("document.getElementById('a-hidden').getAttribute('data-agy-ref')");
+  const bChildAriaRef = await evaluate("document.getElementById('b-child-aria').getAttribute('data-agy-ref')");
+  const bAriaHiddenRef = await evaluate("document.getElementById('b-aria-hidden').getAttribute('data-agy-ref')");
+  const bControlSvgRef = await evaluate("document.getElementById('b-control-svg').getAttribute('data-agy-ref')");
+  const aImgInputRef = await evaluate("document.getElementById('a-img-input').getAttribute('data-agy-ref')");
+
+  assert.ok(observed.split('\n').some((row) => row === `[${bHiddenRef}] button "Save"`), `Hidden spans in button leaked into name:\n${observed}`);
+  assert.ok(observed.split('\n').some((row) => row === `[${aHiddenRef}] link "Open"`), `Hidden span in link leaked into name:\n${observed}`);
+  assert.ok(observed.split('\n').some((row) => row === `[${bChildAriaRef}] button "Delete project"`), `Child aria-label not reflected in button name:\n${observed}`);
+  assert.ok(observed.split('\n').some((row) => row === `[${bAriaHiddenRef}] button "Save"`), `aria-hidden text leaked into button name:\n${observed}`);
+  assert.ok(observed.split('\n').some((row) => row === `[${bControlSvgRef}] button "Close dialog"`), `Control SVG button name mismatch:\n${observed}`);
+  assert.ok(observed.split('\n').some((row) => row === `[${aImgInputRef}] link "Go"`), `Child image input alt not reflected in link name:\n${observed}`);
+  console.log('✓ Buttons and links exclude hidden descendants and reflect child aria-label/alt verified.');
+}
+
 async function testPrivateUseGlyphsOnRealChrome(client) {
   const html = `<button id="saved"><i>&#xE866;</i>저장됨</button>
     <button id="named" aria-label="&#xE866;확인"></button>
@@ -586,6 +616,7 @@ async function runAll() {
     await testFigureCaptionNamesImageLinkOnRealChrome(client);
     await testFigureCaptionSkipsIconLinkOnRealChrome(client);
     await testFigureAltTextBeatsCaptionOnRealChrome(client);
+    await testAccessibleNameHiddenDescendantsOnRealChrome(client);
   } finally {
     client.close();
     const exited = new Promise((resolve) => chrome.proc.once('exit', resolve));
