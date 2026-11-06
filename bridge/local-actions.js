@@ -327,11 +327,25 @@ async function writeFile(action) {
   return `wrote ${size} bytes to ${file}`;
 }
 
+function windowsShellScript(command) {
+  return [
+    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+    '$global:LASTEXITCODE = $null',
+    command,
+    '',
+    '$ok = $?',
+    '$code = $LASTEXITCODE',
+    'if ($null -ne $code -and $code -ne 0) { exit $code }',
+    'if (-not $ok) { exit 1 }',
+    'exit 0',
+  ].join('\n');
+}
+
 function shellInvocation(command) {
   if (process.platform === 'win32') {
     return {
       file: 'powershell.exe',
-      args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ${command}; $ok = $?; $code = $LASTEXITCODE; if ($null -ne $code) { exit $code }; if (-not $ok) { exit 1 }`],
+      args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', windowsShellScript(command)],
     };
   }
   return { file: '/bin/sh', args: ['-c', command] };
