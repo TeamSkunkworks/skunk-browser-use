@@ -351,7 +351,7 @@ function expectedStoredValueSource() {
       const probe = document.createElement(el.tagName.toLowerCase());
       if (el.tagName === 'INPUT') {
         probe.type = el.type;
-        for (const name of ['min', 'max', 'step']) {
+        for (const name of ['min', 'max', 'step', 'multiple']) {
           if (el.hasAttribute(name)) probe.setAttribute(name, el.getAttribute(name));
         }
       }
@@ -393,6 +393,8 @@ export function buildCommitValueScript(ref, text) {
     const el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
     const text = ${textJson};
+    const expected = expectedStoredValue(el, text);
+    if (expected === null) return { ok: false, reason: 'not_applied' };
     if (!setElementTextValue(el, text)) {
       return { ok: false, reason: 'not_editable' };
     }
@@ -401,7 +403,6 @@ export function buildCommitValueScript(ref, text) {
       requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(timer); resolve(); }));
     });
     const value = 'value' in el ? el.value : (el.textContent || '');
-    const expected = expectedStoredValue(el, text);
     if (value !== expected) return { ok: false, reason: 'not_applied' };
     return { ok: true, value: 'value' in el ? el.value : (el.textContent || '') };
   })()`;
@@ -3127,7 +3128,7 @@ export class CdpController {
     let detail;
     if (text === '' && append !== true) {
       let deleted = false;
-      if (focused?.previousValue) {
+      if (focused?.previousValue && !focused.directValue) {
         await dispatchKeyPress((params) => this.sendCommand(scoped.target, 'Input.dispatchKeyEvent', params), 'Backspace');
         const settled = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildSettledReadValueScript(ref), { contextId: scoped.contextId }), null);
         deleted = settled === '';

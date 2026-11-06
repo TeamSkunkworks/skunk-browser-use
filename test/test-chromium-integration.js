@@ -1428,6 +1428,7 @@ document.getElementById('restored').addEventListener('input', (e) => {
 <input id="dt" type="datetime-local" value="2026-01-01T00:00">
 <input id="range" type="range" min="0" max="40" value="0">
 <input id="email" type="email">
+<input id="emails" type="email" multiple>
 <textarea id="area"></textarea>
 <input id="date" type="date" value="2026-01-01">`);
       await ctl.takeSnapshot(TAB_ID, { vision: false });
@@ -1438,6 +1439,7 @@ document.getElementById('restored').addEventListener('input', (e) => {
           ['dt', '2026-11-06T09:30:00', '2026-11-06T09:30'],
           ['range', '50', '40'],
           ['email', 'hi@x.com ', 'hi@x.com'],
+          ['emails', 'a@x.com, b@x.com', 'a@x.com,b@x.com'],
           ['area', 'a\r\nb', 'a\nb'],
         ]) {
           const result = await ctl[method](TAB_ID, { ref: refs[id], text });
@@ -1446,6 +1448,7 @@ document.getElementById('restored').addEventListener('input', (e) => {
         }
         const invalid = await ctl[method](TAB_ID, { ref: refs.date, text: 'not-a-date' });
         assert.equal(invalid.ok, false, `${method}: ${JSON.stringify(invalid)}`);
+        assert.equal(await page.inputValue('#date'), '2026-01-01', `${method}: invalid date value`);
       }
     }),
   );
@@ -1517,6 +1520,18 @@ for (const id of ['editor', 'date']) {
       assert.equal(date.ok, true, JSON.stringify(date));
       assert.equal(date.detail, 'replaced 10 chars');
       assert.equal(await page.inputValue('#date'), '');
+    }),
+  );
+
+  await run('type 비우기는 날짜 입력에 부분 삭제 상태를 남기지 않는다', () =>
+    withController('/clear-date', async ({ page, ctl }) => {
+      await page.setContent(`<input id="date" type="date" value="2026-01-15">`);
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refs = await readRefs(page);
+      const result = await ctl.type(TAB_ID, { ref: refs.date, text: '' });
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.equal(await page.inputValue('#date'), '');
+      assert.equal(await page.$eval('#date', (el) => el.validity.badInput), false);
     }),
   );
 
