@@ -1568,6 +1568,52 @@ try {
       assert.strictEqual(await page.getAttribute('#tabContextPill', 'title'), '대상 탭 · SPA 제목');
     }),
   );
+
+  await run('접근성: 연결 배너 보조 정보와 코드 블록 언어 라벨의 명도 대비가 WCAG AA(4.5:1) 이상이다', () =>
+    openSidepanel({}, async (page) => {
+      const ratios = await page.evaluate(() => {
+        const parseRgb = (str) => str.match(/\d+/g).slice(0, 3).map(Number);
+        const toLinear = (c) => {
+          const v = c / 255;
+          return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+        };
+        const luminance = (rgbStr) => {
+          const [r, g, b] = parseRgb(rgbStr).map(toLinear);
+          return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        };
+        const contrastRatio = (fg, bg) => {
+          const l1 = luminance(fg);
+          const l2 = luminance(bg);
+          return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+        };
+
+        const banner = document.querySelector('#connectionBanner');
+        const meta = document.querySelector('#connectionBannerMeta');
+        const bannerRatio = contrastRatio(
+          getComputedStyle(meta).color,
+          getComputedStyle(banner).backgroundColor,
+        );
+
+        const codeblock = document.createElement('div');
+        codeblock.className = 'md-codeblock';
+        const lang = document.createElement('span');
+        lang.className = 'md-codeblock-lang';
+        codeblock.appendChild(lang);
+        document.body.appendChild(codeblock);
+
+        const codeRatio = contrastRatio(
+          getComputedStyle(lang).color,
+          getComputedStyle(codeblock).backgroundColor,
+        );
+        codeblock.remove();
+
+        return { bannerRatio, codeRatio };
+      });
+
+      assert.ok(ratios.bannerRatio >= 4.5, `banner meta contrast ${ratios.bannerRatio} < 4.5`);
+      assert.ok(ratios.codeRatio >= 4.5, `codeblock lang contrast ${ratios.codeRatio} < 4.5`);
+    }),
+  );
 } finally {
   try {
     await browser?.close();
