@@ -112,6 +112,8 @@ for (const type of ['input', 'change']) {
 <a id="hidden-link" href="#y"><span hidden>HIDDEN-THREE</span>Open</a>
 <button id="child-aria"><span aria-label="Delete project">🗑</span></button>
 <button id="aria-hidden-descendant"><span aria-hidden="true">Cancel</span> Save</button>
+<button id="aria-hidden-only"><span aria-hidden="true">Save</span></button>
+<button id="hidden-only"><span hidden>HIDDEN</span></button>
 <button id="text-with-title">Save<i title="Save"></i></button>
 <label for="hidden-labeled-card"><span aria-hidden="true">Card number</span></label>
 <input id="hidden-labeled-card" type="text" value="4111111111111111">
@@ -1874,6 +1876,8 @@ for (const id of ['editor', 'date']) {
         'hidden-link': 'link "Open"',
         'child-aria': 'button "Delete project"',
         'aria-hidden-descendant': 'button "Save"',
+        'aria-hidden-only': 'button "Save"',
+        'hidden-only': 'button ""',
         'text-with-title': 'button "Save"',
         'hidden-labeled-card': 'textbox "Card number" value="(filled, 16 chars)"',
       };
