@@ -130,7 +130,9 @@ function installChromeStub({ tab, storage }) {
         if (id !== tab.id) throw new Error(`No tab with id: ${id}`);
         return clone(window.__agyTab);
       },
-      query: async () => [clone(window.__agyTab)],
+      query: async (query = {}) => [window.__agyTab, ...window.__agyCreatedTabs]
+        .filter((item) => (!query.active || item.active) && (!query.currentWindow || item.windowId === window.__agyTab.windowId))
+        .map(clone),
       onActivated: event(),
       onUpdated: event(),
     },
@@ -1460,6 +1462,59 @@ try {
       await waitForText(page, '#attachmentHint', '최대 4장');
     }),
   );
+
+  await run('탭 선택은 창을 전환하지 않고 한 번만 실행한 뒤 패널 기본 대상으로 돌아간다', () =>
+    openSidepanel({ bridge: answerWith('선택 대상 확인 완료') }, async (page) => {
+      await waitForReady(page);
+      await page.evaluate(() => {
+        window.__agyCreatedTabs = [
+          { ...window.__agyTab, id: 2, active: false, title: '다른 작업 탭', url: 'https://other.example.test/work' },
+          { ...window.__agyTab, id: 3, windowId: 2, active: false, title: '다른 창 탭' },
+        ];
+      });
+      await page.click('#tabContextPill');
+      await waitForCount(page, '#tabPickerList button', 2);
+      assert.deepStrictEqual(await page.locator('#tabPickerList button').allTextContents(), [
+        '대상 페이지127.0.0.1', '다른 작업 탭other.example.test',
+      ]);
+      await page.click('#tabPickerList button[data-tab-id="2"]');
+      await waitForText(page, '#contextHost', '이번 실행 · other.example.test');
+      await submitGoal(page, '다른 탭에서 실행');
+      await waitForText(page, '.turn-answer', '선택 대상 확인 완료');
+      await waitForText(page, '#contextHost', '127.0.0.1');
+      assert.deepStrictEqual(await page.evaluate(() => [...new Set(window.__agyCdpTabs)]), [2]);
+      assert.strictEqual(await page.evaluate(() => window.__agyTab.id), TAB_ID);
+      assert.deepStrictEqual(await page.evaluate(() => window.__agyPorts), ['agy-sidepanel-1']);
+      await page.evaluate(() => { window.__agyCdpTabs = []; });
+      await submitGoal(page, '기본 탭에서 실행');
+      await waitForCount(page, '.turn-answer', 2);
+      assert.deepStrictEqual(await page.evaluate(() => [...new Set(window.__agyCdpTabs)]), [TAB_ID]);
+    }));
+
+  await run('닫힌 선택 탭은 기본 탭에서 대신 실행하지 않고 재선택을 요구한다', () =>
+    openSidepanel({ bridge: answerWith('실행 완료') }, async (page) => {
+      await waitForReady(page);
+      await page.evaluate(() => {
+        window.__agyCreatedTabs = [{ ...window.__agyTab, id: 2, active: false, title: '닫을 탭' }];
+      });
+      await page.click('#tabContextPill');
+      await page.click('#tabPickerList button[data-tab-id="2"]');
+      await waitForText(page, '#contextHost', '이번 실행 ·');
+      await page.evaluate(() => { window.__agyCreatedTabs = []; });
+      await submitGoal(page, '닫힌 탭에서 실행');
+      await waitForText(page, '.turn-error-text', '대상 탭을 찾을 수 없습니다.');
+      assert.deepStrictEqual(await page.evaluate(() => window.__agyCdpTabs), []);
+      await page.click('#tabContextPill');
+      await page.keyboard.press('Escape');
+      assert.strictEqual(await page.getAttribute('#tabContextPill', 'aria-expanded'), 'false');
+      assert.strictEqual(await page.evaluate(() => document.activeElement.id), 'tabContextPill');
+      await page.keyboard.press('Enter');
+      await page.click('#btnResetTargetTab');
+      await waitForText(page, '#contextHost', '127.0.0.1');
+      await submitGoal(page, '기본 대상으로 재시도');
+      await waitForText(page, '.turn-answer', '실행 완료');
+      assert.deepStrictEqual(await page.evaluate(() => [...new Set(window.__agyCdpTabs)]), [TAB_ID]);
+    }));
 
   await run('SPA 라우팅: 상태 없이 주소와 제목만 바뀐 탭 갱신 이벤트에도 대상 탭 칩과 툴팁이 새 값으로 바뀐다', () =>
     openSidepanel({}, async (page) => {

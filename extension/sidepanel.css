@@ -1237,6 +1237,49 @@ kbd {
   gap: 6px;
 }
 
+.tab-picker {
+  max-height: min(320px, 45vh);
+  overflow-y: auto;
+  margin-bottom: 8px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background-color: var(--surface);
+  box-shadow: var(--shadow-float);
+}
+
+.tab-picker-heading {
+  margin: 4px 8px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.tab-picker-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px;
+  border-radius: 8px;
+  text-align: left;
+}
+
+.tab-picker-option:hover,
+.tab-picker-option[aria-pressed="true"] {
+  background-color: var(--raised);
+}
+
+.tab-picker-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.tab-picker-domain {
+  color: var(--text-3);
+  font-size: 12px;
+}
+
 .tab-chip {
   flex: 0 1 auto;
   min-width: 0;
