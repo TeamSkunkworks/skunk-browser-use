@@ -387,20 +387,58 @@ function asText(str) {
   return stripPrivateUse(str);
 }
 
-function flatTextOf(node, excludeNestedButtons = false) {
+function skippedTag(node) {
+  return /^(SELECT|DATALIST|OPTION|TEXTAREA|INPUT|SCRIPT|STYLE|NOSCRIPT)$/.test(node.tagName);
+}
+
+function svgTitle(node) {
+  return node.localName === 'title' && node.namespaceURI === 'http://www.w3.org/2000/svg';
+}
+
+function hiddenElement(node) {
+  if (node.hasAttribute('hidden') || node.getAttribute('aria-hidden') === 'true') return true;
+  return !svgTitle(node) && getComputedStyle(node).display === 'none';
+}
+
+function skippedElement(node) {
+  if (node.nodeType !== 1) return false;
+  return skippedTag(node) || hiddenElement(node);
+}
+
+function visibilityHidden(node) {
+  return ['hidden', 'collapse'].includes(getComputedStyle(node).visibility);
+}
+
+function renderedChildNodes(node) {
+  if (node.shadowRoot) return node.shadowRoot.childNodes;
+  if (node.tagName === 'SLOT' && typeof node.assignedNodes === 'function') {
+    const assigned = node.assignedNodes({ flatten: true });
+    if (assigned.length) return assigned;
+  }
+  return node.childNodes || [];
+}
+
+function flatTextOf(node, excludeNestedButtons = false, parentShown = true) {
   if (!node) return '';
   if (typeof node.nodeType !== 'number' || !node.childNodes) return stripPrivateUse(node.textContent);
-  if (node.nodeType === 3) return stripPrivateUse(node.textContent);
-  if (node.nodeType !== 1 || /^(SELECT|DATALIST|OPTION|TEXTAREA|INPUT|SCRIPT|STYLE|NOSCRIPT)$/.test(node.tagName)) return '';
+  if (node.nodeType === 3) return parentShown ? stripPrivateUse(node.textContent) : '';
+  if (node.nodeType !== 1 || skippedTag(node)) return '';
   if (excludeNestedButtons && node.tagName === 'BUTTON') return '';
-  let children = node.childNodes || [];
-  if (node.shadowRoot) {
-    children = node.shadowRoot.childNodes;
-  } else if (node.tagName === 'SLOT' && typeof node.assignedNodes === 'function') {
-    const assigned = node.assignedNodes({ flatten: true });
-    if (assigned.length) children = assigned;
-  }
-  return Array.from(children, (child) => flatTextOf(child, excludeNestedButtons)).join('');
+  const shown = !visibilityHidden(node);
+  return Array.from(renderedChildNodes(node), (child) => (skippedElement(child) ? '' : flatTextOf(child, excludeNestedButtons, shown))).join('');
+}
+
+function nameTextOf(node, parentShown = true, useAlt = true, useText = true) {
+  if (node.nodeType === 3) return parentShown && useText ? stripPrivateUse(node.textContent) : '';
+  if (node.nodeType !== 1 || hiddenElement(node)) return '';
+  const shown = !visibilityHidden(node);
+  const label = node.getAttribute('aria-label') || (useAlt ? node.getAttribute('alt') : '') || '';
+  const own = shown ? stripPrivateUse(label).replace(/\s+/g, ' ').trim() : '';
+  if (own) return ` ${own} `;
+  const content = skippedTag(node) ? '' : Array.from(renderedChildNodes(node), (child) => nameTextOf(child, shown, useAlt, useText)).join('');
+  if (content.trim() || !shown) return content;
+  const title = stripPrivateUse(node.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
+  return title ? ` ${title} ` : '';
 }
 
 function nodeLabel(node) {
@@ -452,25 +490,14 @@ function accessibleName(el, ariaLabel) {
   if (alt) return clipText(alt, 80);
   const placeholder = asText(el.getAttribute('placeholder') || '').replace(/\s+/g, ' ').trim();
   if (placeholder) return clipText(placeholder, 80);
-  if (flatTextOf(el).trim()) return '';
+  const visibleText = flatTextOf(el).replace(/\s+/g, ' ').trim();
+  const hasVisibleText = visibleText !== '';
+  const textual = !skippedTag(el) && !isValueControl(el);
+  const content = Array.from(renderedChildNodes(el), (child) => nameTextOf(child, !visibilityHidden(el), !hasVisibleText, textual)).join('').replace(/\s+/g, ' ').trim();
+  if (hasVisibleText) return content === visibleText ? '' : clipText(content, 80);
+  if (content) return clipText(content, 80);
   const title = asText(el.getAttribute('title') || el.title || '').replace(/\s+/g, ' ').trim();
   if (title) return clipText(title, 80);
-  const parts = [];
-  function visit(node) {
-    if (node.nodeType !== 1 || node.getAttribute('aria-hidden') === 'true' || node.hasAttribute('hidden')) return;
-    const tag = String(node.tagName || '').toLowerCase();
-    let name = node.getAttribute('aria-label') || node.getAttribute('alt') || node.getAttribute('title') || '';
-    if (!name && tag === 'svg') name = node.querySelector('title')?.textContent || '';
-    name = stripPrivateUse(name).replace(/\s+/g, ' ').trim();
-    if (name) {
-      parts.push(name);
-      return;
-    }
-    for (const child of node.children || []) visit(child);
-  }
-  for (const child of el.children || []) visit(child);
-  const named = parts.join(' ').replace(/\s+/g, ' ').trim();
-  if (named) return clipText(named, 80);
   if (el.tagName === 'A' && el.querySelector('img')) {
     const figure = typeof el.closest === 'function' ? el.closest('figure') : null;
     const caption = nodeLabel(figure?.querySelector('figcaption'));
@@ -578,7 +605,7 @@ export function sensitiveValueFlags(el, label) {
 }
 
 export function labelHelpersSource() {
-  const fns = [stripPrivateUse, asText, flatTextOf, nodeLabel, labelScope, accessibleName, sensitiveFieldFlags, isDesignModeEditor, isValueControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, sensitiveValueFlags, maskSensitiveText];
+  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, hiddenElement, skippedElement, visibilityHidden, renderedChildNodes, flatTextOf, nameTextOf, nodeLabel, labelScope, accessibleName, sensitiveFieldFlags, isDesignModeEditor, isValueControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, sensitiveValueFlags, maskSensitiveText];
   return [textHelpersSource(), fns.map((fn) => fn.toString()).join('\n')].join('\n');
 }
 
