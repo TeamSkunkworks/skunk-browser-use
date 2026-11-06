@@ -201,6 +201,7 @@ npm run dev
 - `chrome://` 페이지는 열 수 있지만 내용을 읽거나 조작할 수 없습니다. `about:` 페이지도 열 수 있으나 읽기·조작이 제한될 수 있습니다. 확장 프로그램(`chrome-extension://`) 및 `view-source:` 주소는 지원하지 않으며, 차단된 스킴은 이유를 반환합니다.
 - `file://` 주소로 로컬 HTML 파일을 열고 읽거나 조작할 수 있습니다. 파일 접근이 거부되면 `chrome://extensions` → 이 확장 프로그램의 **세부정보** → **파일 URL에 대한 액세스 허용**을 켜세요. Windows에서는 `file:///C:/path/to/page.html` 형식을 사용합니다.
 - 에이전트에 전달되는 관찰 내용에는 입력칸의 실제 값과 페이지 내용이 들어갑니다. 다만 비밀번호·PIN·OTP, 카드 번호·CVC·유효기간, 계좌번호, 주민등록번호처럼 민감하다고 판정된 입력칸은 값 대신 `(filled, N chars)`로만 표시됩니다. 판정은 입력칸의 type, autocomplete, name, id, placeholder와 접근 가능한 이름(aria-label, `<label>`, aria-labelledby)을 기준으로 하므로, 이 기준에 걸리지 않는 입력칸의 값은 실제 값 그대로 전송됩니다. `read` 동작도 같은 기준으로 가립니다. 이 데이터는 `agy` CLI를 통해 모델 제공자에게 전송됩니다.
+- `maxlength="1"`로 나뉜 OTP는 한 칸만 민감 입력으로 판정되어도 같은 그룹의 나머지 칸을 함께 가립니다. 그룹은 연속된 한 자리 형제 입력칸, 같은 fieldset·`role="group"`·감싸는 `<label>`, 또는 공통 `aria-labelledby`를 기준으로 판별합니다.
 - `type="text"`로 표시 중인 비밀번호도 `Passwort`·`Kennwort`·`密码`·`密碼`·`Mot de passe`·`Contraseña` 표기로 판별합니다. 결제·신원 입력칸은 `cc_number`·`ccnum`·`cc-number`·`IBAN`·`Social security number`(`social_security_number` 포함)도 판별하며, 단독 `card`·`카드` 문구만으로는 가리지 않습니다.
 - 대화·실행 기록은 이 브라우저 프로필의 확장 프로그램 저장소에 남습니다. 저장 항목과 마스킹 범위는 위 **대화·실행 기록**을 참고하세요.
 
