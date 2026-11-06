@@ -1666,8 +1666,8 @@ export class AgentLoop {
   }
 
   async runLocalAction(action) {
-    const { action: name, path, content, command, cwd, maxLength, timeoutMs } = action;
-    const reply = await this.bridgeClient.runLocalAction({ action: name, path, content, command, cwd, maxLength, timeoutMs }, this.scope, this.runId);
+    const { action: name, path, content, command, cwd, maxLength, timeoutMs, cursor } = action;
+    const reply = await this.bridgeClient.runLocalAction({ action: name, path, content, command, cwd, maxLength, timeoutMs, cursor }, this.scope, this.runId);
     if (!reply.success) throw new Error(reply.error || 'local_action_failed');
     return { ok: true, detail: reply.detail };
   }
