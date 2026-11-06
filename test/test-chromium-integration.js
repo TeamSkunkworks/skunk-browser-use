@@ -318,6 +318,17 @@ setTimeout(() => {
 <div id="ax" role="textbox" tabindex="0" aria-required="true" aria-label="메모">메모</div>
 <button id="tg" type="button" onclick="document.getElementById('ro').toggleAttribute('readonly')">잠금 전환</button>
 </body></html>`,
+  '/disabled-click': `<html><body>
+<fieldset id="pay-group" disabled>
+  <legend><button id="legend" type="button" onclick="document.body.dataset.clicked='legend'">Edit label</button></legend>
+  <button id="pay" type="button" onclick="document.body.dataset.clicked='pay'">Pay now</button>
+  <button id="go" type="button" onclick="document.body.dataset.clicked='go'">Continue</button>
+</fieldset>
+<button id="locked" type="button" disabled onclick="document.body.dataset.clicked='locked'">Locked</button>
+<button id="aria" type="button" aria-disabled="true" onclick="document.body.dataset.clicked='aria'">Blocked</button>
+<button id="ok" type="button" onclick="document.body.dataset.clicked='ok'">Enabled</button>
+<button id="unlock" type="button" onclick="document.getElementById('pay-group').disabled=false">Unlock group</button>
+</body></html>`,
   '/controlled-choice': `<html><body>
 <label><input id="agree" type="checkbox"> 약관 동의</label>
 <label><input id="news" type="checkbox"> 뉴스레터</label>
@@ -1910,6 +1921,49 @@ try {
       const unlocked = after.interactiveElements.find((el) => el.id === 'ro');
       assert.ok(!unlocked.state.includes('readonly'), unlocked.state);
       assert.notEqual(pageSignature(after), pageSignature(before), 'readonly 전환 뒤 페이지 서명이 같다');
+    }),
+  );
+
+  await run('비활성 컨트롤은 관찰에 disabled로 보이고 클릭은 실패로 보고된다', () =>
+    withController('/disabled-click', async ({ page, ctl }) => {
+      const before = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const byId = (id, snapshot = before) => snapshot.interactiveElements.find((el) => el.id === id);
+      const rows = formatObservationLines(before.interactiveElements);
+      for (const [id, label] of [['pay', 'Pay now'], ['go', 'Continue'], ['locked', 'Locked'], ['aria', 'Blocked']]) {
+        assert.match(byId(id).state, /disabled/, `${id}: ${byId(id).state}`);
+        assert.match(rows, new RegExp(`button "${label}"[^\\n]*disabled`), rows);
+      }
+      assert.equal(await page.locator('#pay').evaluate((el) => el.disabled), false);
+      assert.equal(await page.locator('#pay').evaluate((el) => el.matches(':disabled')), true);
+      assert.doesNotMatch(byId('legend').state, /disabled/, byId('legend').state);
+      assert.doesNotMatch(rows, /button "Edit label"[^\n]*disabled/, rows);
+      assert.doesNotMatch(byId('ok').state, /disabled/);
+
+      for (const id of ['pay', 'go', 'locked', 'aria']) {
+        const clicked = await ctl.click(TAB_ID, { ref: byId(id).ref });
+        assert.deepEqual(
+          { ok: clicked.ok, reason: clicked.reason },
+          { ok: false, reason: 'disabled' },
+          `${id}: ${JSON.stringify(clicked)}`,
+        );
+      }
+      assert.deepEqual(await page.evaluate(() => document.body.dataset.clicked || ''), '');
+
+      const legend = await ctl.click(TAB_ID, { ref: byId('legend').ref });
+      assert.equal(legend.ok, true, JSON.stringify(legend));
+      assert.equal(await page.evaluate(() => document.body.dataset.clicked), 'legend');
+      const enabled = await ctl.click(TAB_ID, { ref: byId('ok').ref });
+      assert.equal(enabled.ok, true, JSON.stringify(enabled));
+      assert.equal(await page.evaluate(() => document.body.dataset.clicked), 'ok');
+
+      const unlocked = await ctl.click(TAB_ID, { ref: byId('unlock').ref });
+      assert.equal(unlocked.ok, true, JSON.stringify(unlocked));
+      const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.doesNotMatch(byId('pay', after).state, /disabled/, byId('pay', after).state);
+      assert.notEqual(pageSignature(after), pageSignature(before), 'fieldset 비활성 해제가 캐시된 관찰에 반영되지 않음');
+      const paid = await ctl.click(TAB_ID, { ref: byId('pay', after).ref });
+      assert.equal(paid.ok, true, JSON.stringify(paid));
+      assert.equal(await page.evaluate(() => document.body.dataset.clicked), 'pay');
     }),
   );
 

@@ -632,6 +632,14 @@ export function clearAgyRefs(root, seen, keep) {
   }
 }
 
+export function controlDisabled(el) {
+  if (!el) return false;
+  try {
+    if (typeof el.matches === 'function' && el.matches(':disabled')) return true;
+  } catch (e) {}
+  return Boolean(el.disabled) || (typeof el.getAttribute === 'function' && el.getAttribute('aria-disabled') === 'true');
+}
+
 export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = [refBase] } = {}) {
   return `(function () {
   const STABLE_REFS = ${stableRefs ? 'true' : 'false'};
@@ -642,6 +650,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
   ${composePageTextSource()}
   const frameTextBlock = ${frameTextBlock.toString()};
   const composeFrameTexts = ${composeFrameTexts.toString()};
+  const controlDisabled = ${controlDisabled.toString()};
   const clearAgyRefs = ${clearAgyRefs.toString()};
   const viewportGapOf = ${viewportGapOf.toString()};
   const observationKeyOf = ${observationKeyOf.toString()};
@@ -723,7 +732,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
 
     function controlState(el) {
       const bits = [];
-      if (el.disabled || el.getAttribute('aria-disabled') === 'true') bits.push('disabled');
+      if (controlDisabled(el)) bits.push('disabled');
       if (el.checked || el.getAttribute('aria-checked') === 'true') bits.push('checked');
       if (el.getAttribute('aria-expanded') === 'true') bits.push('expanded');
       try {

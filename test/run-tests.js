@@ -2873,6 +2873,9 @@ function testBuildSessionPreambleUnit() {
   assert.ok(basicPreamble.includes('You are a browser automation agent controlling Chrome via a side panel.'));
   assert.ok(!basicPreamble.includes('Previous turns in this conversation:'));
   assert.ok(basicPreamble.includes('Never leave done.message empty.'));
+  assert.ok(basicPreamble.includes('fails with disabled'));
+  assert.ok(basicPreamble.includes('aria-disabled="true"'));
+  assert.ok(basicPreamble.includes('click_at and drag are not refused'));
   assert.ok(!basicPreamble.includes('When answering questions or providing summaries about the page'));
   assert.ok(!basicPreamble.includes('A single read_file result'));
   assert.ok(!basicPreamble.includes('20000-character result budget'));
@@ -6936,6 +6939,129 @@ async function testEmptyTypeClearsValue() {
   }
   console.log('✓ Empty type clears the value and fails when it remains.');
 }
+function testDisabledControlObservationAndClick() {
+  console.log('\n[TEST] Fieldset-disabled controls are observed and clicks are refused...');
+  const button = (id, text, extra = {}) => ({
+    nodeType: 1,
+    tagName: 'BUTTON',
+    id,
+    textContent: text,
+    disabled: extra.disabled === true,
+    title: '',
+    hasAttribute: () => false,
+    getAttribute: (name) => (Object.hasOwn(extra.attrs || {}, name) ? extra.attrs[name] : null),
+    matches(selector) {
+      if (extra.matchesThrows) throw new Error('matches failed');
+      return selector === ':disabled' && extra.matchesDisabled === true;
+    },
+    getBoundingClientRect: () => ({ x: 10, y: 20, width: 80, height: 30, top: 20, left: 10, bottom: 50, right: 90 }),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+  });
+  const inherited = button('pay', 'Pay now', { matchesDisabled: true });
+  const aria = button('aria', 'Blocked', { attrs: { 'aria-disabled': 'true' } });
+  const enabled = button('ok', 'Enabled');
+  const doc = {
+    title: 'Pay',
+    activeElement: null,
+    body: { innerText: 'Pay', textContent: 'Pay' },
+    querySelectorAll: (sel) => (String(sel).includes('data-agy-ref') ? [] : [inherited, aria, enabled]),
+    querySelector: () => null,
+  };
+  const win = {
+    location: { href: 'https://example.com/pay', pathname: '/pay', search: '' },
+    innerHeight: 800,
+    innerWidth: 1280,
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+  };
+  const snap = new Function('window', 'document', `return ${getSnapshotScript()}`)(win, doc);
+  const byId = Object.fromEntries(snap.interactiveElements.map((el) => [el.id, el]));
+  assert.ok(byId.pay.state.includes('disabled'), byId.pay.state);
+  assert.ok(byId.aria.state.includes('disabled'), byId.aria.state);
+  assert.ok(!byId.ok.state.includes('disabled'), byId.ok.state);
+  const rows = formatObservationLines(snap.interactiveElements);
+  assert.match(rows, /button "Pay now"[^\n]*disabled/);
+  assert.match(rows, /button "Blocked"[^\n]*disabled/);
+  assert.doesNotMatch(rows, /button "Enabled"[^\n]*disabled/);
+
+  const fingerprintOf = (matchesDisabled) => {
+    const el = {
+      tagName: 'BUTTON',
+      value: '',
+      getAttribute: () => null,
+      matches: (selector) => selector === ':disabled' && matchesDisabled,
+      getBoundingClientRect: () => ({ width: 40, height: 20, top: 10, left: 5, bottom: 30 }),
+    };
+    const fingerprintDoc = {
+      title: 'T',
+      scrollingElement: { scrollTop: 0 },
+      body: { textContent: 'page', innerText: 'page' },
+      createTreeWalker: () => ({ nextNode: () => null }),
+      querySelectorAll: () => [el],
+    };
+    return new Function('document', 'location', 'window', 'NodeFilter', `return ${PAGE_FINGERPRINT_SCRIPT}`)(
+      fingerprintDoc,
+      { href: 'https://example.com/' },
+      { innerHeight: 800 },
+      { SHOW_TEXT: 4 },
+    );
+  };
+  assert.notStrictEqual(fingerprintOf(true), fingerprintOf(false), 'fieldset disabled must change the page fingerprint');
+
+  function clickDoc(extra) {
+    const el = {
+      style: {},
+      tagName: 'BUTTON',
+      disabled: extra.disabled === true,
+      scrolled: false,
+      getAttribute(name) {
+        if (name === 'data-agy-ref') return '4';
+        if (name === 'aria-disabled') return extra.ariaDisabled || null;
+        return null;
+      },
+      matches(selector) {
+        if (extra.matchesThrows) throw new Error('matches failed');
+        return selector === ':disabled' && extra.matchesDisabled === true;
+      },
+      scrollIntoView() { this.scrolled = true; },
+      getBoundingClientRect: () => ({ x: 100, y: 200, width: 20, height: 10 }),
+      focus() {},
+      contains(node) { return node === el; },
+    };
+    const owner = {
+      querySelector: (sel) => (String(sel).includes('4') ? el : null),
+      querySelectorAll: () => [],
+      elementFromPoint: () => el,
+    };
+    el.ownerDocument = owner;
+    return { el, owner };
+  }
+  const runClick = (extra, options) => {
+    const { el, owner } = clickDoc(extra);
+    const hit = new Function('document', 'window', `return ${buildResolveAndClickScript(4, options)}`)(owner, {});
+    return { el, hit };
+  };
+  for (const extra of [
+    { matchesDisabled: true },
+    { ariaDisabled: 'true' },
+    { disabled: true, matchesThrows: true },
+  ]) {
+    const refused = runClick(extra, { rejectDisabled: true });
+    assert.deepStrictEqual(refused.hit, { ok: false, reason: 'disabled' });
+    assert.strictEqual(refused.el.scrolled, false, 'a refused click must not scroll');
+  }
+  const allowed = runClick({ matchesDisabled: true });
+  assert.strictEqual(allowed.hit.ok, true, 'drag resolution must still measure a disabled control');
+  assert.strictEqual(allowed.hit.x, 110);
+  const enabledClick = runClick({}, { rejectDisabled: true });
+  assert.strictEqual(enabledClick.hit.ok, true, JSON.stringify(enabledClick.hit));
+  assert.strictEqual(enabledClick.hit.x, 110);
+  assert.strictEqual(enabledClick.hit.y, 205);
+  console.log('✓ Inherited disabled controls are labeled and ref clicks fail closed.');
+}
+
 async function testInstantScrollBeforeClick() {
   console.log('\n[TEST] Instant scroll before click coordinates...');
   function pointed(ref, moved) {
@@ -12418,6 +12544,16 @@ async function testLoopFailureCapAndScheduledCaps() {
 
   loop.recordSuccess({ url: 'https://example.com' }, { action: 'scroll' }, '', { ok: true });
   assert.strictEqual(loop.consecutiveFailures.count, 0);
+  const disabledLogs = [];
+  const disabledLoop = new AgentLoop({
+    cdpController: {},
+    onStepLog(entry) { disabledLogs.push(entry); },
+  });
+  const disabledFail = disabledLoop.recordFailure({ url: 'https://example.com' }, { action: 'click', ref: 4 }, 'disabled');
+  assert.strictEqual(disabledFail.aborted, false);
+  assert.match(disabledLogs[0].reason, /비활성/);
+  assert.doesNotMatch(disabledLogs[0].reason, /가리고/);
+  assert.strictEqual(disabledLoop.history[0].reason, '실행 실패: disabled');
 
   const schedLoop = new AgentLoop({
     cdpController: {},
@@ -15573,6 +15709,7 @@ async function runAll() {
   await testKeyEventsProduceCharEvents();
   await testKeyComboResolvesToModifiers();
   await testInstantScrollBeforeClick();
+  testDisabledControlObservationAndClick();
   await testSubmitReentryIsRejected();
   await testShortcutWritesDoNotClobber();
   testSlashQuery();

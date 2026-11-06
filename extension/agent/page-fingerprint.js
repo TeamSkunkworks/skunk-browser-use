@@ -1,3 +1,4 @@
+import { controlDisabled } from './dom-snapshot.js';
 import { createInteractionScope } from './interaction-scope.js';
 
 export const PAGE_CHANGE_CONTROL_LIMIT = 3000;
@@ -132,6 +133,7 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
   const hashText = ${hashText.toString()};
   const controlKey = ${controlKey.toString()};
   const pageChangeKey = ${pageChangeKey.toString()};
+  const controlDisabled = ${controlDisabled.toString()};
   const blockedBy = (${createInteractionScope.toString()})();
   const CONTROL_SELECTOR = 'button,a,input,textarea,select,summary,[role],[tabindex],[onclick],[contenteditable],[data-agy-ref]';
   let framesLeft = PAGE_FRAME_LIMIT;
@@ -177,7 +179,7 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
         role: el.getAttribute('role') || '',
         href: el.getAttribute('href') || '',
         expanded: el.getAttribute('aria-expanded') || '',
-        disabled: Boolean(el.disabled) || el.getAttribute('aria-disabled') === 'true',
+        disabled: controlDisabled(el),
         checked: Boolean(el.checked) || el.getAttribute('aria-checked') === 'true',
         pressed: el.getAttribute('aria-pressed') === 'true',
         selected: Boolean(el.selected) || el.getAttribute('aria-selected') === 'true',
