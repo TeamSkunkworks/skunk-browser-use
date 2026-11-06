@@ -978,8 +978,8 @@ const UNTRUSTED_END = '--- END UNTRUSTED PAGE CONTENT ---';
 
 function fenceUntrusted(text) {
   const body = String(text || '')
-    .replaceAll(UNTRUSTED_END, '--- END UNTRUSTED PAGE CONTENT (quoted) ---')
-    .replaceAll(UNTRUSTED_START, '--- START UNTRUSTED PAGE CONTENT (quoted) ---');
+    .replaceAll(UNTRUSTED_END, '[END UNTRUSTED PAGE CONTENT (quoted)]')
+    .replaceAll(UNTRUSTED_START, '[START UNTRUSTED PAGE CONTENT (quoted)]');
   return `${UNTRUSTED_START}\n${body}\n${UNTRUSTED_END}`;
 }
 
