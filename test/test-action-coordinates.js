@@ -34,6 +34,45 @@ test('each supplied coordinate requires a finite number or nonblank numeric stri
   assert.deepEqual(extractAndValidateAction({ action: 'call_tool', tool: 'custom', args: { x: 'abc' } }).args, { x: 'abc' });
 });
 
+test('ref targets accept empty optional coordinates across input formats', () => {
+  for (const value of [null, '', '  ']) {
+    for (const action of [
+      ...['click', 'double_click', 'right_click'].map((action) => ({ action, ref: 5, x: value, y: value })),
+      { action: 'drag', ref: 1, toRef: 2, x: value, y: value, toX: value, toY: value },
+      { action: 'drag', ref: 1, x: value, y: value, toX: 20, toY: 30 },
+      { action: 'drag', x: 10, y: 15, toRef: 2, toX: value, toY: value },
+    ]) {
+      const { action: actionName, ...args } = action;
+      for (const input of [
+        structuredClone(action),
+        { structured_output: structuredClone(action) },
+        JSON.stringify(action),
+        { action: 'batch', actions: [structuredClone(action), { action: 'click', ref: 1 }] },
+        { action: actionName, args },
+      ]) {
+        const result = extractAndValidateAction(input);
+        const normalized = result.action === 'batch' ? result.actions[0] : result;
+        assert.equal(normalized.action, actionName);
+        assert.equal(normalized.ref, action.ref);
+        assert.equal(normalized.toRef, action.toRef);
+        if (!action.ref) assert.deepEqual([normalized.x, normalized.y], [10, 15]);
+        if (actionName === 'drag' && !action.toRef) {
+          assert.deepEqual([normalized.toX, normalized.toY], [20, 30]);
+        }
+      }
+    }
+    for (const action of [
+      { action: 'click_at', x: value, y: 10 },
+      { action: 'click_at', x: 10, y: value },
+      { action: 'click', x: value, y: value },
+      { action: 'drag', ref: 1, toX: value, toY: value },
+      { action: 'drag', x: value, y: value, toRef: 2 },
+    ]) {
+      assert.throws(() => extractAndValidateAction(action), /needs /);
+    }
+  }
+});
+
 test('dispatchClick rejects invalid coordinates without issuing CDP commands', async () => {
   const calls = [];
   const controller = {
