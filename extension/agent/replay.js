@@ -1,12 +1,12 @@
 const MAX_STEPS = 100;
 const ELEMENT_ACTIONS = new Set(['click', 'double_click', 'right_click', 'hover', 'type']);
-const MASKED = /•••|\(filled, \d+ chars\)|^[*•●·∙]+$/;
+export const MASKED_REPLAY_VALUE = /•••|\(filled, \d+ chars\)|^[*•●·∙]+$/;
 
 export function replayIdentity(element) {
   if (!element || element.frameId || element.framePath || element.flags?.disabled || element.disabled || String(element.state || '').split(/\s+/).includes('disabled')) return null;
   const role = element.role || element.tag || '';
   const name = element.ariaLabel || element.placeholder || element.text || element.name || '';
-  if (!role || !name || name.length > 300 || MASKED.test(name)) return null;
+  if (!role || !name || name.length > 300 || MASKED_REPLAY_VALUE.test(name)) return null;
   const href = element.href ? safeUrl(element.href) : '';
   if (element.href && !href) return null;
   return { role, name, label: element.ariaLabel || '', region: JSON.stringify([element.region || '', element.context || null]), type: element.type || '', href };
@@ -22,13 +22,23 @@ function safeUrl(value) {
 export async function replayGuard(snapshot) {
   const url = safeUrl(snapshot?.url);
   if (!url || snapshot.blockingDialog || snapshot.dialogMessage) return null;
-  const text = JSON.stringify({ text: snapshot.visibleText || '', elements: (snapshot.interactiveElements || []).map((element) => ({ identity: replayIdentity(element), flags: element.flags || {}, state: element.state || '', value: element.value || '' })) });
+  const text = JSON.stringify({ text: snapshot.visibleText || '', elements: (snapshot.interactiveElements || []).map((element) => ({ identity: replayIdentity(element), flags: element.flags || {}, state: element.state || '' })) });
   const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
   return { url, digest: Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('') };
 }
 
 export function sameReplayGuard(left, right) {
   return Boolean(left && right && left.url === right.url && left.digest === right.digest);
+}
+
+function targetStrings(target) {
+  const { region, ...fields } = target;
+  try {
+    const parts = JSON.parse(region);
+    return [...Object.values(fields), ...parts.flatMap((part) => part && typeof part === 'object' ? Object.values(part) : part)].filter((part) => typeof part === 'string');
+  } catch {
+    return Object.values(target);
+  }
 }
 
 export function captureReplayStep(snapshot, action, index) {
@@ -42,7 +52,7 @@ export function captureReplayStep(snapshot, action, index) {
   const target = replayIdentity(element);
   if (!target) return null;
   if (snapshot.interactiveElements.filter((item) => JSON.stringify(replayIdentity(item)) === JSON.stringify(target)).length !== 1) return null;
-  if (kind === 'type' && (typeof action.text !== 'string' || MASKED.test(action.text) || JSON.stringify(target).includes(action.text))) return null;
+  if (kind === 'type' && (typeof action.text !== 'string' || !action.text.trim() || MASKED_REPLAY_VALUE.test(action.text) || targetStrings(target).some((value) => value.includes(action.text)))) return null;
   return { action: { action: kind, ...(kind === 'type' ? { inputSlot: `input_${index + 1}`, append: action.append === true, press_enter: action.press_enter === true } : {}) }, target };
 }
 
@@ -64,7 +74,7 @@ export function normalizeReplayPath(path) {
     if (!ELEMENT_ACTIONS.has(kind) || !step.target) return null;
     const target = {};
     for (const key of ['role', 'name', 'label', 'region', 'type', 'href']) {
-      if (typeof step.target[key] !== 'string' || step.target[key].length > 1000 || MASKED.test(step.target[key])) return null;
+      if (typeof step.target[key] !== 'string' || step.target[key].length > 1000 || MASKED_REPLAY_VALUE.test(step.target[key])) return null;
       target[key] = step.target[key];
     }
     if (!target.role || !target.name) return null;
@@ -73,6 +83,13 @@ export function normalizeReplayPath(path) {
     steps.push({ before, after, action: { action: kind, ...(kind === 'type' ? { inputSlot, append: step.action.append === true, press_enter: step.action.press_enter === true } : {}) }, target });
   }
   return { version: 1, steps };
+}
+
+export function replayPathContainsInput(path, inputs) {
+  return path.steps.some((step) => {
+    const fields = [step.before.url, step.after.url, step.action.url, ...(step.target ? targetStrings(step.target) : [])];
+    return fields.some((field) => typeof field === 'string' && inputs.some((input) => field.includes(input)));
+  });
 }
 
 export function replayInputSlots(path) {
@@ -87,7 +104,7 @@ export function resolveReplayAction(step, snapshot, inputs) {
   const action = { ...storedAction, ref: matches[0].ref };
   if (inputSlot) {
     const text = inputs?.[inputSlot];
-    if (typeof text !== 'string' || !text.trim() || MASKED.test(text)) return null;
+    if (typeof text !== 'string' || !text.trim() || MASKED_REPLAY_VALUE.test(text)) return null;
     action.text = text;
   }
   return action;

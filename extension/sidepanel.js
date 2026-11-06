@@ -3,7 +3,7 @@ import { BridgeClient } from './bridge-client.js';
 import { CdpController } from './agent/cdp-controller.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from './agent/scheduler.js';
 import { AgentLoop, describeRunResult } from './agent/agent-loop.js';
-import { replayInputSlots } from './agent/replay.js';
+import { MASKED_REPLAY_VALUE, replayInputSlots } from './agent/replay.js';
 import { METRICS_COLUMNS, describeTokenSuffix, formatDuration } from './agent/run-metrics.js';
 import { fillMetricsRows } from './metrics-table.js';
 import { HISTORY_SETTING_KEYS, MASKED_INPUT, RunHistoryStore, normalizeHistorySettings } from './run-history.js';
@@ -944,8 +944,6 @@ async function saveTurnToHistory(turn, { goal, isScheduled }) {
   } catch (_) {}
 }
 
-const MASKED_VALUE_PATTERNS = [/\(filled, \d+ chars\)/, /^[*•●·∙\u2022\u25cf]+$/];
-
 function composerReplayPathFor(goal) {
   if (!composerShortcut || goal !== composerShortcut.prompt) return null;
   return composerShortcut.replayPath;
@@ -953,7 +951,7 @@ function composerReplayPathFor(goal) {
 
 function isUsableReplayValue(value) {
   const text = value.trim();
-  return text !== '' && !text.includes(MASKED_INPUT) && !MASKED_VALUE_PATTERNS.some((pattern) => pattern.test(text));
+  return text !== '' && !text.includes(MASKED_INPUT) && !MASKED_REPLAY_VALUE.test(text);
 }
 
 function collectReplayInputs(replayPath) {

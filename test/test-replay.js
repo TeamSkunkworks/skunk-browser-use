@@ -4,20 +4,21 @@ import { AgentLoop } from '../extension/agent/agent-loop.js';
 import { replayInputSlots, normalizeReplayPath } from '../extension/agent/replay.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
 
-function harness({ ref = 1, duplicate = false, changed = false, fail = false, input = false } = {}) {
+function harness({ ref = 1, duplicate = false, changed = false, fail = false, input = false, echoLabel = false } = {}) {
   let completed = false;
+  let value = '';
   let ended = 0;
   const actions = [];
   const queries = [];
   const tab = { id: 1, windowId: 1, url: 'https://example.com/task', title: 'Task' };
   globalThis.chrome = { tabs: { get: async () => tab, query: async () => [tab] } };
-  const element = () => ({ ref, tag: input ? 'input' : 'button', role: input ? 'textbox' : 'button', type: input ? 'password' : undefined, ariaLabel: input ? 'Password' : 'Confirm', text: input ? '' : 'Confirm', context: { kind: 'region', text: 'Task' }, flags: input ? { isPassword: true } : {} });
+  const element = () => ({ ref, tag: input ? 'input' : 'button', role: input ? 'textbox' : 'button', type: input ? (input === 'text' ? 'text' : 'password') : undefined, ariaLabel: echoLabel && completed ? value : input ? (input === 'text' ? 'Query' : 'Password') : 'Confirm', text: input ? value : 'Confirm', value: input ? value : '', context: { kind: 'region', text: input === 'text' ? 'Work' : 'Task' }, flags: input && input !== 'text' ? { isPassword: true } : {} });
   const cdp = {
     beginSession: async () => {},
     endSession: async () => { ended++; },
-    takeSnapshot: async () => ({ url: tab.url, title: tab.title, visibleText: completed ? (changed ? 'Unexpected result' : 'Complete') : 'Ready', interactiveElements: completed ? [] : [element(), ...(duplicate ? [{ ...element(), ref: ref + 1 }] : [])] }),
+    takeSnapshot: async () => ({ url: tab.url, title: tab.title, visibleText: completed ? (changed ? 'Unexpected result' : 'Complete') : 'Ready', interactiveElements: completed && !input ? [] : [element(), ...(duplicate ? [{ ...element(), ref: ref + 1 }] : [])] }),
     click: async (_tab, params) => { actions.push(params); completed = true; return fail ? { ok: false, reason: 'disabled' } : { ok: true }; },
-    type: async (_tab, params) => { actions.push(params); completed = true; return { ok: true }; },
+    type: async (_tab, params) => { actions.push(params); value = input === 'text' ? params.text : `(filled, ${params.text.length} chars)`; completed = true; return { ok: true }; },
     runPageScript: async () => ({ ok: true, detail: 'Script complete' }),
   };
   const bridge = {
@@ -28,10 +29,10 @@ function harness({ ref = 1, duplicate = false, changed = false, fail = false, in
   return { actions, queries, bridge, run, get ended() { return ended; } };
 }
 
-async function record(input = false) {
+async function record(input = false, text = 'never-store-secret') {
   const h = harness({ input });
   let step = 0;
-  h.bridge.queryAction = async () => ({ success: true, action: step++ === 0 ? (input ? { action: 'type', ref: 1, text: 'never-store-secret' } : { action: 'click', ref: 1 }) : { action: 'done', message: 'Original answer' } });
+  h.bridge.queryAction = async () => ({ success: true, action: step++ === 0 ? (input ? { action: 'type', ref: 1, text } : { action: 'click', ref: 1 }) : { action: 'done', message: 'Original answer' } });
   const result = await h.run();
   assert.equal(result.success, true);
   assert.ok(result.replayPath);
@@ -95,6 +96,38 @@ test('input recordings retain slots but neither secret nor masked value', async 
   await masked.run({ replayPath, replayInputs: { [slots[0]]: '•••' } });
   assert.deepEqual(masked.actions, []);
   assert.equal(masked.queries.length, 1);
+});
+
+test('ordinary inputs replay different values without a model request', async () => {
+  const replayPath = await record('text', 'hello');
+  const h = harness({ input: 'text', ref: 42 });
+  const result = await h.run({ replayPath, replayInputs: { input_1: 'world-wide' } });
+  assert.equal(result.success, true);
+  assert.equal(h.actions[0].text, 'world-wide');
+  assert.equal(h.queries.length, 0);
+});
+
+test('short inputs are not mistaken for digest, slot, or JSON syntax', async () => {
+  for (const text of ['1', '"']) {
+    const replayPath = await record('text', text);
+    const h = harness({ input: 'text' });
+    await h.run({ replayPath, replayInputs: { input_1: 'different' } });
+    assert.equal(h.actions[0].text, 'different');
+    assert.equal(h.queries.length, 0);
+  }
+});
+
+test('input echoed in later target metadata still prevents saving', async () => {
+  const h = harness({ input: 'text', echoLabel: true });
+  let step = 0;
+  h.bridge.queryAction = async () => ({ success: true, action: [
+    { action: 'type', ref: 1, text: 'private-query' },
+    { action: 'click', ref: 1 },
+    { action: 'done', message: 'Finished' },
+  ][step++] });
+  const result = await h.run();
+  assert.equal(result.success, true);
+  assert.equal(result.replayPath, null);
 });
 
 test('invalid or unsupported path never executes a saved action', async () => {

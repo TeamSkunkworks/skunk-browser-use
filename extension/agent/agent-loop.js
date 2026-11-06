@@ -5,7 +5,7 @@ import { clipSnippet, publicPageUrl } from './page-tools.js';
 import { applyBridgeMetrics, createStepMetric, summarizeRunMetrics } from './run-metrics.js';
 import { LOCAL_ACTIONS, normalizeExecScope } from './exec-scope.js';
 import { modelScreenAllowed, modelScreenFrameFits, shouldSendModelFrame } from './screen-capture.js';
-import { captureReplayStep, normalizeReplayPath, replayGuard, resolveReplayAction, sameReplayGuard } from './replay.js';
+import { captureReplayStep, normalizeReplayPath, replayGuard, replayPathContainsInput, resolveReplayAction, sameReplayGuard } from './replay.js';
 
 export { pageSignature };
 
@@ -822,7 +822,7 @@ export class AgentLoop {
           consoleText: logs.consoleText,
           networkText: logs.networkText,
         });
-        const guard = await replayGuard(snapshot);
+        const guard = this.activeReplay || !this.replayRecordingInvalid ? await replayGuard(snapshot) : null;
         if (this.replayPending) {
           this.replayPending.after = guard;
           this.replayPending = null;
@@ -945,7 +945,7 @@ export class AgentLoop {
           this.onStatusChange({ status: 'done', text: '목표 달성 완료' });
           this.stop();
           let savedPath = !this.replayRecordingInvalid ? normalizeReplayPath({ version: 1, steps: this.replaySteps }) : null;
-          if (savedPath && this.replayInputValues.some((value) => JSON.stringify(savedPath).includes(value))) savedPath = null;
+          if (savedPath && replayPathContainsInput(savedPath, this.replayInputValues)) savedPath = null;
           return { success: true, message: finalAnswer, replayPath: savedPath };
         }
 
