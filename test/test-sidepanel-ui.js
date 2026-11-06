@@ -13,6 +13,7 @@ const TAB_ID = 1;
 const BRIDGE_TOKEN = 'ui-test-token';
 const WAIT_MS = 15000;
 const GOAL = '로그인 페이지 찾아줘';
+const SLASH_SHORTCUTS = [{ id: 'sc_daily', command: '/daily', title: '매일 뉴스', prompt: '오늘 뉴스 요약해줘' }];
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -1229,6 +1230,49 @@ try {
       await waitForText(page, '#savedShortcutsList', '저장된 단축키가 없습니다.');
     }),
   );
+
+  await run('슬래시 메뉴: 늦게 도착한 이전 입력의 검색 결과는 버리고, 슬래시 질의가 아니면 Enter로 메시지를 보낸다', () => {
+    const received = [];
+    return openSidepanel({ storage: { savedShortcuts: SLASH_SHORTCUTS }, bridge: recordAnswer(received, '안녕 답변') }, async (page) => {
+      await page.evaluate((delayMs) => {
+        const local = window.chrome.storage.local;
+        const read = local.get;
+        window.__delayedShortcutReads = 0;
+        local.get = async (keys) => {
+          if (Array.isArray(keys) && keys.includes('savedShortcuts')) {
+            await new Promise((resolve) => setTimeout(resolve, delayMs));
+            window.__delayedShortcutReads += 1;
+          }
+          return read(keys);
+        };
+      }, 1500);
+      await page.fill('#promptInput', '/');
+      await page.fill('#promptInput', '안녕 ');
+      await page.waitForFunction(() => window.__delayedShortcutReads >= 1, null, { timeout: WAIT_MS });
+      await page.waitForTimeout(100);
+      assert.strictEqual(await isHidden(page, 'slashPopup'), true);
+      await page.press('#promptInput', 'Enter');
+      await waitForText(page, '.turn-answer', '안녕 답변');
+      assert.strictEqual(received.find((msg) => msg.type === 'query_action')?.goal, '안녕');
+      assert.strictEqual(await page.inputValue('#promptInput'), '');
+    });
+  });
+
+  await run('슬래시 메뉴: 팝업이 떠 있어도 입력이 슬래시 질의가 아니면 Enter는 단축어를 고르지 않고 메시지를 보낸다', () => {
+    const received = [];
+    return openSidepanel({ storage: { savedShortcuts: SLASH_SHORTCUTS }, bridge: recordAnswer(received, '안녕 답변') }, async (page) => {
+      await page.fill('#promptInput', '/da');
+      await page.waitForFunction(() => !document.getElementById('slashPopup').classList.contains('hidden'), null, { timeout: WAIT_MS });
+      await waitForText(page, '#slashPopupList .slash-cmd', '/daily');
+      await page.evaluate(() => {
+        const input = document.getElementById('promptInput');
+        input.value = '안녕';
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      });
+      await waitForText(page, '.turn-answer', '안녕 답변');
+      assert.strictEqual(received.find((msg) => msg.type === 'query_action')?.goal, '안녕');
+    });
+  });
 
   await run('단축키: 이미 있는 단축어로 저장하면 기존 단축키는 그대로 두고 폼에 오류를 보여 준다', () =>
     openSidepanel({}, async (page) => {
