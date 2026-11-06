@@ -187,3 +187,20 @@ test('recording failure after timeout logs a warning and retains the pending res
     console.warn = originalWarn;
   }
 });
+
+test('a submit that ends without starting or refusing releases the reservation for retry', async () => {
+  let sends = 0;
+  const runner = createScheduledRunner({
+    locks: null,
+    submit: async () => {},
+  });
+  const dispatcher = createScheduledDispatcher({ timeoutMs: 50 });
+  dispatcher.addPanel(panel((message, reply) => {
+    sends += 1;
+    runner.run(message.shortcut, reply);
+  }));
+  const item = { id: 'silent-submit', prompt: 'run' };
+  assert.equal(await dispatcher.dispatch(item), false);
+  assert.equal(await dispatcher.dispatch(item), false);
+  assert.equal(sends, 2);
+});

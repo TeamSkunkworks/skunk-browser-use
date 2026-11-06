@@ -147,6 +147,7 @@ export function createScheduledRunner({
           reply({ accepted: false, reason });
         },
       });
+      reply({ accepted: false, reason: 'not_started' });
     } catch (err) {
       runningIds.delete(shortcutId);
       reply({ accepted: false, reason: err?.message || 'error' });
