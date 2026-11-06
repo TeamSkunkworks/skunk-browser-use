@@ -321,6 +321,7 @@ export function buildFocusAndSelectScript(ref, append = false) {
     ${highlightSource('#6366f1', '0 0 10px rgba(99, 102, 241, 0.6)', 700)}
     const el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
+    if (el.readOnly || el.matches(':disabled')) return { ok: false, reason: 'not_editable' };
     highlight(el);
     ignoreError(() => { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); });
     el.focus();
@@ -338,13 +339,15 @@ export function buildFocusAndSelectScript(ref, append = false) {
         if (${append === true}) s.collapseToEnd();
       }
     }
-    return { ok: true, previousValue, richText: el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && !!el.isContentEditable };
+    return { ok: true, previousValue, directValue: el.tagName === 'INPUT' && ['date', 'datetime-local', 'month', 'week', 'time', 'color', 'range'].includes(el.type), richText: el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && !!el.isContentEditable };
   })()`;
 }
 
 function setTextValueSource() {
   return `${textHelpersSource()}
     function setElementTextValue(el, text) {
+      if (el.readOnly || el.matches(':disabled')) return false;
+      if (!el.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, composed: true, cancelable: true, data: text, inputType: text ? 'insertText' : 'deleteContentBackward' }))) return false;
       if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
         if (el.maxLength >= 0) text = clipText(text, el.maxLength);
         const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
@@ -366,7 +369,7 @@ function setTextValueSource() {
 export function buildCommitValueScript(ref, text) {
   const cleanRef = sanitizeRef(ref);
   const textJson = JSON.stringify(text ?? '');
-  return `(() => {
+  return `(async () => {
     ${findRefSource(cleanRef)}
     ${setTextValueSource()}
     const el = findRef();
@@ -375,6 +378,12 @@ export function buildCommitValueScript(ref, text) {
     if (!setElementTextValue(el, text)) {
       return { ok: false, reason: 'not_editable' };
     }
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, 200);
+      requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(timer); resolve(); }));
+    });
+    const value = 'value' in el ? el.value : (el.textContent || '');
+    if (value !== text) return { ok: false, reason: 'not_applied' };
     return { ok: true, value: 'value' in el ? el.value : (el.textContent || '') };
   })()`;
 }
@@ -386,7 +395,6 @@ export function buildFormInputScript(ref, text, option, checked) {
   const checkedJson = typeof checked === 'boolean' ? String(checked) : 'null';
   return `(() => {
     ${findRefSource(cleanRef)}
-    ${setTextValueSource()}
     const el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
     const text = ${textJson};
@@ -440,15 +448,11 @@ export function buildFormInputScript(ref, text, option, checked) {
       el.dispatchEvent(new Event('change', { bubbles: true }));
       return { ok: true, value: el.value };
     }
-    if (el.isContentEditable) return { ok: true, editable: true };
-    const previousLength = ('value' in el ? String(el.value || '') : (el.textContent || '')).length;
-    if (!setElementTextValue(el, text)) {
-      return { ok: false, reason: 'not_editable' };
+    if (el.isContentEditable || el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+      if (el.readOnly || el.matches(':disabled')) return { ok: false, reason: 'not_editable' };
+      return { ok: true, editable: true };
     }
-    const value = 'value' in el ? String(el.value) : '';
-    const truncated = el.maxLength >= 0 && text.length > el.maxLength;
-    const detail = [truncated ? 'truncated by maxlength ' + el.maxLength + ': ' + JSON.stringify(value) : '', previousLength ? 'replaced ' + previousLength + ' chars' : ''].filter(Boolean).join('; ');
-    return { ok: true, value: clipText(value, 40), ...(detail ? { detail } : {}) };
+    return { ok: false, reason: 'not_editable' };
   })()`;
 }
 
@@ -1379,6 +1383,7 @@ export function buildTypedTextCheckScript(ref, text) {
   const textJson = JSON.stringify(text ?? '');
   return `(() => {
     ${findRefSource(cleanRef)}
+    ${textHelpersSource()}
     const el = findRef();
     if (!el) return { ok: false, applied: false, editable: false };
     const text = ${textJson};
@@ -1388,7 +1393,8 @@ export function buildTypedTextCheckScript(ref, text) {
     }
     const value = 'value' in el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') ? el.value : el.textContent;
     const truncated = el.maxLength >= 0 && text.length > el.maxLength;
-    return { ok: true, applied: truncated || String(value || '').includes(text), editable: false,
+    const expected = truncated ? clipText(text, el.maxLength) : text;
+    return { ok: true, applied: String(value || '') === expected, editable: false,
       ...(truncated ? { detail: 'truncated by maxlength ' + el.maxLength + ': ' + JSON.stringify(value || '') } : {}) };
   })()`;
 }
@@ -3101,12 +3107,14 @@ export class CdpController {
     let detail;
     if (text === '' && append !== true) {
       let deleted = false;
-      if (focused?.richText && focused.previousValue) {
+      if (focused?.previousValue) {
         await dispatchKeyPress((params) => this.sendCommand(scoped.target, 'Input.dispatchKeyEvent', params), 'Backspace');
         const settled = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildSettledReadValueScript(ref), { contextId: scoped.contextId }), null);
         deleted = settled === '';
       }
-      const cleared = deleted ? { ok: true, value: '' } : await this.evaluate(scoped.target, buildCommitValueScript(ref, ''), { userGesture: true, contextId: scoped.contextId });
+      const cleared = deleted ? { ok: true, value: '' } : focused?.richText || focused?.directValue
+        ? await this.evaluate(scoped.target, buildCommitValueScript(ref, ''), { userGesture: true, contextId: scoped.contextId })
+        : { ok: !focused?.previousValue, value: focused?.previousValue || '' };
       if (!cleared?.ok || cleared.value !== '') return { ok: false, reason: cleared?.reason || 'not_cleared' };
       let current = null;
       try {
@@ -3116,13 +3124,19 @@ export class CdpController {
       }
       if (current !== '') return { ok: false, reason: 'not_cleared' };
     } else if (text) {
-      await this.sendCommand(scoped.target, 'Input.insertText', { text });
+      if (focused?.directValue) {
+        const committed = await this.evaluate(scoped.target, buildCommitValueScript(ref, expectedText), { userGesture: true, contextId: scoped.contextId });
+        if (!committed?.ok) return { ok: false, reason: committed?.reason || 'not_applied' };
+      } else {
+        if (append === true && !focused?.richText) {
+          await dispatchKeyPress((params) => this.sendCommand(scoped.target, 'Input.dispatchKeyEvent', params), 'End');
+        }
+        await this.sendCommand(scoped.target, 'Input.insertText', { text });
+      }
+      await this.evaluate(scoped.target, buildSettledReadValueScript(ref), { contextId: scoped.contextId });
       const check = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildTypedTextCheckScript(ref, expectedText), { contextId: scoped.contextId }), null);
       detail = check?.detail;
-      if (!check?.applied) {
-        if (check?.editable) return { ok: false, reason: 'not_applied' };
-        await this.evaluate(scoped.target, buildCommitValueScript(ref, expectedText), { userGesture: true, contextId: scoped.contextId });
-      }
+      if (!check?.applied) return { ok: false, reason: 'not_applied' };
     }
 
     if (append !== true && focused?.previousValue?.length) {

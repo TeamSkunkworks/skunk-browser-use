@@ -1381,6 +1381,47 @@ try {
     }),
   );
 
+  await run('type·form_input은 잠긴 입력과 beforeinput 거부를 우회하지 않는다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`<input id="ro" readonly value="original"><textarea id="roarea" readonly>original</textarea>
+<input id="disabled" disabled value="original"><textarea id="disarea" disabled>original</textarea>
+<fieldset disabled><input id="fieldset" value="original"><legend><input id="legend" value="original"></legend></fieldset>
+<input id="mask" value="123"><textarea id="maskarea">123</textarea>
+<input id="shortmask" maxlength="2" value="12"><input id="date" type="date" value="2026-01-01">
+<input id="restored" type="date" value="2026-01-01">
+<script>
+for (const id of ['mask', 'maskarea', 'shortmask', 'date']) {
+  document.getElementById(id).addEventListener('beforeinput', (e) => e.preventDefault());
+}
+document.getElementById('restored').addEventListener('input', (e) => {
+  requestAnimationFrame(() => { e.target.value = '2026-01-01'; });
+});
+</script>`);
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refs = await readRefs(page);
+      for (const method of ['type', 'formInput']) {
+        for (const id of ['ro', 'roarea', 'disabled', 'disarea', 'fieldset']) {
+          for (const text of ['changed', '']) {
+            const result = await ctl[method](TAB_ID, { ref: refs[id], text });
+            assert.deepEqual(result, { ok: false, reason: 'not_editable' }, `${method}: ${id}`);
+            assert.equal(await page.inputValue('#' + id), 'original');
+          }
+        }
+        for (const [id, text, original] of [
+          ['mask', 'abc', '123'], ['maskarea', 'abc', '123'], ['shortmask', 'abc', '12'],
+          ['date', '2026-11-06', '2026-01-01'], ['restored', '2026-11-06', '2026-01-01'],
+        ]) {
+          const result = await ctl[method](TAB_ID, { ref: refs[id], text });
+          assert.equal(result.ok, false, `${method}: ${id}: ${JSON.stringify(result)}`);
+          assert.equal(await page.inputValue('#' + id), original);
+        }
+        const result = await ctl[method](TAB_ID, { ref: refs.legend, text: 'allowed' });
+        assert.equal(result.ok, true, JSON.stringify(result));
+        assert.equal(await page.inputValue('#legend'), 'allowed');
+      }
+    }),
+  );
+
   await run('type과 form_input은 maxlength를 지키고 잘린 실제 값을 보고한다', () =>
     withController('/maxlength', async ({ page, ctl }) => {
       const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
@@ -1459,7 +1500,7 @@ try {
       const refs = await readRefs(page);
       for (const [type, , text, expected] of cases) {
         const result = await ctl.type(TAB_ID, { ref: refs[type], text, append: true });
-        assert.equal(result.ok, true, JSON.stringify(result));
+        assert.equal(result.ok, true, `${type}: ${JSON.stringify(result)}`);
         assert.equal(await page.inputValue('#' + type), expected, type);
         const unchanged = await ctl.type(TAB_ID, { ref: refs[type], text: '', append: true });
         assert.equal(unchanged.ok, true);

@@ -47,6 +47,7 @@ npm start
 - **탐색 이력 없음 처리**: `history`의 뒤로/앞으로 이동 대상이 없으면 예외 대신 `{ ok: false, reason: 'no_history' }`를 반환합니다. 탭 소멸 등 다른 API 오류는 기존 실패 처리로 전달합니다.
 - **비활성 컨트롤 클릭**: 관찰 줄의 `disabled`는 `disabled` 속성, `<fieldset disabled>`로 막힌 컨트롤(그 fieldset의 첫 `legend` 안은 제외), `aria-disabled="true"`를 포함합니다. 그 ref의 `click`·`double_click`·`right_click`은 이벤트를 보내지 않고 `{ ok: false, reason: 'disabled' }`를 반환합니다. 좌표만 주는 `click_at`과 `drag`는 그대로 실행합니다.
 - **체크박스·라디오 입력**: `form_input`으로 체크박스·라디오를 조작할 때는 불리언 `checked: true` 또는 `checked: false`를 지정해야 합니다. `checked` 없이 `text`·`option`만 보내거나 문자열 `"true"` 등을 `checked`로 보내면 체크 상태를 바꾸지 않고 `{ ok: false, reason: 'needs_checked' }`를 반환합니다. 이 실패는 단계 로그와 모델에 전달하는 이력에 대상 가림이 아닌 `checked` 필수 안내로 기록합니다. 텍스트 입력은 `text`, 선택 상자는 `option` 또는 `text`를 그대로 사용합니다.
+- **입력 제약 준수**: `type`·`form_input`의 텍스트 입력은 `readonly`·`disabled`(비활성 fieldset 상속 포함) 대상에 값을 쓰지 않고 `not_editable`을 반환합니다. 일반 입력칸과 편집기는 브라우저 입력 경로를 사용하며, 페이지가 `beforeinput`을 취소하거나 입력값을 되돌리면 직접 대입으로 우회하지 않습니다. 날짜·시간 등 직접 대입이 필요한 입력과 편집기 비우기 폴백도 취소 가능한 입력 이벤트와 대입 후 반영 검증을 거칩니다.
 - **좌표 검증**: 값이 있는 `x`·`y`·`toX`·`toY`는 유한한 숫자 또는 숫자 문자열(`Number()`로 해석 가능한 형식)만 허용합니다. `ref`·`toRef` 등으로 필수 대상이 지정되어 있으면 선택 좌표의 `null`·빈 문자열·공백 문자열은 생략값으로 취급하지만, 좌표가 필수인 액션에서는 거부합니다. `args`에서 올린 값과 배치 액션에도 같은 검사를 적용하며, `500px`·`abc`·`NaN`·무한대·불리언 등은 검증 오류로 모델에 재선택을 요청합니다. 클릭 실행기는 빈 값이나 잘못된 좌표를 `(0,0)`으로 바꾸지 않고 `{ ok: false, reason: 'bad_point' }`를 반환하며 마우스 이벤트를 보내지 않습니다. 이 실패는 대상 가림이 아닌 좌표 오류로 안내합니다.
 
 ### 토큰 절감 동작
