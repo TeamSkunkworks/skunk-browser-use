@@ -1467,6 +1467,59 @@ document.getElementById('blocked').addEventListener('keydown', (e) => { if (e.ke
     }),
   );
 
+  await run('type·form_input은 보이지 않는 ref를 포커스하지 못하면 포커스된 다른 입력에 글자를 쓰지 않는다', () =>
+    withController('/hidden-ref', async ({ page, ctl }) => {
+      await page.setContent(`<input id="target" value="orig"><input id="other" value="keep">`);
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refs = await readRefs(page);
+      for (const method of ['type', 'formInput']) {
+        await page.focus('#other');
+        await page.$eval('#target', (el) => { el.style.display = 'none'; });
+        assert.deepEqual(await ctl[method](TAB_ID, { ref: refs.target, text: 'NEW' }), { ok: false, reason: 'not_focusable' }, method);
+        assert.equal(await page.inputValue('#other'), 'keep');
+        await page.$eval('#target', (el) => { el.style.display = ''; });
+        assert.equal(await page.inputValue('#target'), 'orig');
+      }
+    }),
+  );
+
+  await run('type·form_input은 편집기 기존 글자와 겹치는 입력을 적용된 것으로 보고하지 않는다', () =>
+    withController('/contains-check', async ({ page, ctl }) => {
+      await page.setContent(`<div id="editor" contenteditable="true">원본 글</div>
+<script>
+document.getElementById('editor').addEventListener('beforeinput', (e) => e.preventDefault());
+</script>`);
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refs = await readRefs(page);
+      for (const method of ['type', 'formInput']) {
+        assert.deepEqual(await ctl[method](TAB_ID, { ref: refs.editor, text: '원본' }), { ok: false, reason: 'not_applied' }, method);
+        assert.equal(await page.textContent('#editor'), '원본 글');
+      }
+    }),
+  );
+
+  await run('type 비우기는 Backspace가 막힌 편집기와 날짜 입력도 직접 비우고 값을 확인한다', () =>
+    withController('/clear-fallback', async ({ page, ctl }) => {
+      await page.setContent(`<div id="editor" contenteditable="true">keep</div>
+<input id="date" type="date" value="2026-01-01">
+<script>
+for (const id of ['editor', 'date']) {
+  document.getElementById(id).addEventListener('keydown', (e) => { if (e.key === 'Backspace') e.preventDefault(); });
+}
+</script>`);
+      await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refs = await readRefs(page);
+      const editor = await ctl.type(TAB_ID, { ref: refs.editor, text: '' });
+      assert.equal(editor.ok, true, JSON.stringify(editor));
+      assert.equal(editor.detail, 'replaced 4 chars');
+      assert.equal(await page.textContent('#editor'), '');
+      const date = await ctl.type(TAB_ID, { ref: refs.date, text: '' });
+      assert.equal(date.ok, true, JSON.stringify(date));
+      assert.equal(date.detail, 'replaced 10 chars');
+      assert.equal(await page.inputValue('#date'), '');
+    }),
+  );
+
   await run('type과 form_input은 maxlength를 지키고 잘린 실제 값을 보고한다', () =>
     withController('/maxlength', async ({ page, ctl }) => {
       const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });

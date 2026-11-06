@@ -325,6 +325,7 @@ export function buildFocusAndSelectScript(ref, append = false) {
     highlight(el);
     ignoreError(() => { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); });
     el.focus();
+    if (el.getRootNode().activeElement !== el) return { ok: false, reason: 'not_focusable' };
     const previousValue = 'value' in el ? String(el.value || '') : (el.textContent || '');
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
       if (${append === true}) ignoreError(() => el.setSelectionRange(previousValue.length, previousValue.length));
@@ -1408,7 +1409,7 @@ export function buildTypedTextCheckScript(ref, text) {
     const text = ${textJson};
     if (el.isContentEditable) {
       const squash = (value) => String(value || '').replace(/\\s+/g, '');
-      return { ok: true, applied: squash(el.innerText).includes(squash(text)), editable: true };
+      return { ok: true, applied: squash(el.innerText) === squash(text), editable: true };
     }
     const value = 'value' in el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') ? el.value : el.textContent;
     const truncated = el.maxLength >= 0 && text.length > el.maxLength;
