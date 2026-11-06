@@ -1,0 +1,173 @@
+import { formatObservationLines } from './agent/dom-snapshot.js';
+import { publicPageUrl } from './agent/page-tools.js';
+import { searchThreads } from './run-history.js';
+import { DEFAULT_EXEC_SCOPE } from './agent/exec-scope.js';
+
+export const MCP_TOOL_NAMES = Object.freeze(['run_shortcut', 'get_run_history', 'observe_current_tab']);
+export const MCP_RUN_SCOPE = DEFAULT_EXEC_SCOPE;
+const TEXT_LIMIT = 4000;
+const ELEMENT_LIMIT = 80;
+const HISTORY_LIMIT_DEFAULT = 10;
+const HISTORY_LIMIT_MAX = 20;
+
+function clip(text, limit) {
+  const value = String(text ?? '');
+  if (value.length <= limit) return value;
+  const end = /[\uD800-\uDBFF]/.test(value[limit - 1]) ? limit - 1 : limit;
+  return `${value.slice(0, end)}…`;
+}
+
+export function normalizeShortcutCommand(value) {
+  const text = String(value ?? '').trim();
+  if (!text) return '';
+  return text.startsWith('/') ? text : `/${text}`;
+}
+
+export function resolveShortcut(shortcuts, command) {
+  const wanted = normalizeShortcutCommand(command).toLowerCase();
+  if (!wanted || wanted === '/') return null;
+  const list = Array.isArray(shortcuts) ? shortcuts : [];
+  return list.find((item) => String(item?.command || '').toLowerCase() === wanted) || null;
+}
+
+export function missingShortcutMessage(command, shortcuts) {
+  const wanted = normalizeShortcutCommand(command) || command || '';
+  const commands = (Array.isArray(shortcuts) ? shortcuts : [])
+    .map((item) => item?.command)
+    .filter(Boolean);
+  if (!commands.length) return `단축어 ${wanted}을 찾지 못했습니다. 등록된 단축어가 없습니다.`;
+  return `단축어 ${wanted}을 찾지 못했습니다. 등록된 명령: ${commands.join(', ')}`;
+}
+
+export function mcpNotice(tool, args = {}) {
+  if (tool === 'run_shortcut') return `MCP · 단축어 ${normalizeShortcutCommand(args.command)}`.trim();
+  if (tool === 'get_run_history') return 'MCP · 실행 기록 조회';
+  if (tool === 'observe_current_tab') return 'MCP · 현재 탭 관찰';
+  return 'MCP · 요청';
+}
+
+export function mcpRefusalText(reason) {
+  if (reason === 'busy') return '이미 작업이 진행 중입니다.';
+  if (reason === 'bridge_offline') return '브리지 서버에 연결되어 있지 않습니다.';
+  if (reason === 'agy_not_ready') return 'agy CLI가 준비되지 않았습니다.';
+  if (reason === 'no_tab') return '대상 탭을 찾을 수 없습니다.';
+  if (reason === 'empty_goal') return '단축어 프롬프트가 비어 있습니다.';
+  return '실행을 시작하지 못했습니다.';
+}
+
+function historyLimit(value) {
+  return Number.isInteger(value) && value >= 1 && value <= HISTORY_LIMIT_MAX ? value : HISTORY_LIMIT_DEFAULT;
+}
+
+export function formatHistorySummary(entry) {
+  return {
+    id: entry?.id || '',
+    goal: entry?.goal || '',
+    scheduled: Boolean(entry?.scheduled),
+    updatedAt: Number(entry?.updatedAt) || 0,
+    outcome: entry?.outcome || '',
+    label: entry?.label || '',
+    turnCount: Number(entry?.turnCount) || 0,
+    stepCount: Number(entry?.stepCount) || 0,
+    durationMs: Number(entry?.durationMs) || 0,
+  };
+}
+
+export function formatHistoryList(entries, { query = '', limit } = {}) {
+  const matched = searchThreads(Array.isArray(entries) ? entries : [], query);
+  return {
+    count: matched.length,
+    threads: matched.slice(0, historyLimit(limit)).map(formatHistorySummary),
+  };
+}
+
+export function formatHistoryThread(thread) {
+  if (!thread) return null;
+  const turns = Array.isArray(thread.turns) ? thread.turns : [];
+  return {
+    id: thread.id || '',
+    goal: thread.goal || '',
+    scheduled: Boolean(thread.scheduled),
+    turns: turns.map((turn) => ({
+      goal: turn.goal || '',
+      startedAt: Number(turn.startedAt) || 0,
+      endedAt: Number(turn.endedAt) || 0,
+      outcome: turn.outcome || '',
+      label: turn.label || '',
+      result: turn.result || '',
+      stepCount: Number(turn.stepCount) || 0,
+      steps: (Array.isArray(turn.steps) ? turn.steps : []).map((step) => ({
+        step: step.step,
+        action: step.action || '',
+        reason: step.reason || '',
+        status: step.status || '',
+      })),
+    })),
+  };
+}
+
+export function formatObservation(snapshot) {
+  const lines = formatObservationLines(snapshot?.interactiveElements || []).split('\n').filter(Boolean);
+  const text = String(snapshot?.visibleText || '');
+  const elements = lines.slice(0, ELEMENT_LIMIT).join('\n');
+  return {
+    url: publicPageUrl(snapshot?.url || ''),
+    title: clip(snapshot?.title || '', 300),
+    text: clip(text, TEXT_LIMIT),
+    elements,
+    elementCount: lines.length,
+    truncated: lines.length > ELEMENT_LIMIT || text.length > TEXT_LIMIT,
+    overflowNote: snapshot?.overflowNote ? clip(snapshot.overflowNote, 500) : '',
+    dialog: snapshot?.dialogMessage
+      ? { type: snapshot.dialogType || 'alert', message: clip(snapshot.dialogMessage, 500) }
+      : null,
+  };
+}
+
+export function formatRunResult(reply) {
+  const metrics = reply?.metrics || {};
+  return {
+    ok: Boolean(reply?.ok),
+    text: reply?.text || '',
+    steps: Number(metrics.steps) || 0,
+    durationMs: Number(metrics.durationMs) || 0,
+    totalTokens: Number(metrics.totalTokens) || 0,
+  };
+}
+
+export async function handleMcpPanelRequest(msg, deps) {
+  const tool = msg?.tool;
+  const args = msg?.args && typeof msg.args === 'object' && !Array.isArray(msg.args) ? msg.args : {};
+  if (!MCP_TOOL_NAMES.includes(tool)) {
+    return { ok: false, error: '노출되지 않은 도구입니다.' };
+  }
+  if (tool === 'get_run_history') {
+    deps.notify?.(mcpNotice(tool, args));
+    if (args.threadId) {
+      const thread = await deps.getThread(args.threadId);
+      if (!thread) return { ok: false, error: '기록을 찾지 못했습니다.' };
+      return { ok: true, result: formatHistoryThread(thread) };
+    }
+    const entries = await deps.listHistory();
+    return { ok: true, result: formatHistoryList(entries, args) };
+  }
+  if (tool === 'observe_current_tab') {
+    deps.notify?.(mcpNotice(tool, args));
+    const release = deps.tryLock?.();
+    if (!release) return { ok: false, error: '이미 작업이 진행 중입니다.' };
+    try {
+      const snapshot = await deps.observeTab();
+      if (!snapshot) return { ok: false, error: '대상 탭을 찾을 수 없습니다.' };
+      return { ok: true, result: formatObservation(snapshot) };
+    } finally {
+      release();
+    }
+  }
+  const shortcuts = await deps.getShortcuts();
+  const shortcut = resolveShortcut(shortcuts, args.command);
+  if (!shortcut?.prompt) {
+    deps.notify?.(mcpNotice(tool, args));
+    return { ok: false, error: missingShortcutMessage(args.command, shortcuts) };
+  }
+  return deps.submit(shortcut);
+}
