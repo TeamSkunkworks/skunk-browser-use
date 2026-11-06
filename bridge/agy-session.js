@@ -33,6 +33,7 @@ import {
 import { IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, normalizeExecScope } from '../extension/agent/exec-scope.js';
 import { userImageFileNames } from '../extension/user-images.js';
 import { MODEL_SCREEN_MAX_FRAMES_PER_RUN, modelScreenFrameFits } from '../extension/agent/screen-capture.js';
+import { normalizeUserInstructions } from '../extension/user-instructions.js';
 
 const STDERR_LIMIT = 4096;
 const STDERR_MESSAGE_LIMIT = 500;
@@ -271,12 +272,13 @@ process.once('exit', () => {
 });
 
 export class AgySession {
-  constructor({ model, effort, goal, threadContext, runId, conversationId, agyPath, scope, attachments = [], revived = false, reanchored = false, screenToModel = false, isolateHome = isolateHomeEnabled() } = {}) {
+  constructor({ model, effort, goal, threadContext, runId, conversationId, agyPath, scope, attachments = [], revived = false, reanchored = false, screenToModel = false, isolateHome = isolateHomeEnabled(), userInstructions = '' } = {}) {
     this.model = model || '';
     this.isolateHome = Boolean(isolateHome);
     this.effort = effort || 'low';
     this.scope = normalizeExecScope(scope);
     this.goal = goal || '';
+    this.userInstructions = normalizeUserInstructions(userInstructions);
     this.threadContext = threadContext || [];
     this.attachments = Array.isArray(attachments) ? attachments : [];
     this.viewsImages = false;
@@ -610,6 +612,7 @@ export class AgySession {
           sessionNote,
           scope: this.scope,
           attachmentFiles: userImageFileNames(this.attachments),
+          userInstructions: this.userInstructions,
         }),
       });
     } else if (this.newRunPending) {

@@ -10,7 +10,7 @@ import WebSocket from 'ws';
 
 import http from 'http';
 import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, armIdleClose, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession, armStandbySession, closeStandbySession, standbySessions, STANDBY_IDLE_LIMIT_MS } from '../bridge/server.js';
-import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, cachedAvailableModels, extractAndValidateAction, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree } from '../bridge/agy-client.js';
+import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree } from '../bridge/agy-client.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
 import { buildFocusAndSelectScript, buildSettleScript, buildSettleWatchScript, buildSettleReadScript, buildSettleStopScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
@@ -18,7 +18,8 @@ import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
 import { maskSensitiveText, sensitiveFieldFlags, sensitiveValueFlags, getSnapshotScript, composePageText, formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
-import { clampInt, sliceRead, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capText, capTextOnce, capTextWithin, textHelpersSource } from '../extension/agent/page-tools.js';
+import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capText, capTextOnce, capTextWithin, textHelpersSource } from '../extension/agent/page-tools.js';
+import { buildExtractTableScript, formatExtractedTable } from '../extension/agent/cdp-controller.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
 import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from '../extension/agent/agent-loop.js';
 import { getPageFingerprintScript, pageChangeKey, controlKey, hashText } from '../extension/agent/page-fingerprint.js';
@@ -27,6 +28,7 @@ import { buildMetricsTable } from '../extension/metrics-table.js';
 import { HISTORY_INDEX_KEY, HISTORY_INDEX_VERSION, HISTORY_INDEX_VERSION_KEY, LEGACY_HISTORY_KEY, RunHistoryStore, buildTurnRecord, formatDateTime, maskInputAction, normalizeHistorySettings, pruneThreads, scrubValues, searchThreads, summarizeThread, threadStorageKey } from '../extension/run-history.js';
 import { BridgeClient, buildQueryActionPayload } from '../extension/bridge-client.js';
 import { USER_IMAGE_MAX_BYTES, USER_IMAGE_MAX_COUNT, base64ByteLength, isUserImageType, normalizeUserImages, userImageFileNames } from '../extension/user-images.js';
+import { USER_INSTRUCTIONS_LIMIT, instructionsForRun, normalizeUserInstructions } from '../extension/user-instructions.js';
 import { armRunImagesIdle, forgetRunImages, rememberRunImages, runImagesFor } from '../bridge/server.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/submit-gate.js';
 import { slashQuery } from '../extension/slash-query.js';
@@ -2866,6 +2868,7 @@ async function testBridgeClientReconnectsWhenEndpointChanges() {
 function testBuildSessionPreambleUnit() {
   console.log('\n[TEST] buildSessionPreamble formats goal and thread context...');
   const basicPreamble = buildSessionPreamble({ goal: 'Search for shoes' });
+  assert.ok(!basicPreamble.includes('User instructions:'));
   assert.ok(basicPreamble.includes('Goal: "Search for shoes"'));
   assert.ok(basicPreamble.includes('You are a browser automation agent controlling Chrome via a side panel.'));
   assert.ok(!basicPreamble.includes('Previous turns in this conversation:'));
@@ -2910,6 +2913,24 @@ function testBuildSessionPreambleUnit() {
   const noteAt = second.indexOf('The previous session ended.');
   assert.ok(noteAt >= firstPrefix.length, 'The session note follows the rules');
   assert.ok(noteAt < second.indexOf('Goal: "Read my inbox"'), 'The session note precedes the goal');
+
+  const instructed = buildSessionPreamble({
+    goal: 'Read my inbox',
+    userInstructions: '  답변은 표로\n가격은 원화로  ',
+    sessionNote: 'The previous session ended. Continue the same goal.',
+  });
+  const instructionsAt = instructed.indexOf('User instructions:\n답변은 표로\n가격은 원화로\n');
+  const instructedNoteAt = instructed.indexOf('The previous session ended.');
+  const instructedGoalAt = instructed.indexOf('Goal: "Read my inbox"');
+  assert.ok(instructionsAt > instructed.indexOf('Allowed actions:'), 'Instructions follow the rules');
+  assert.ok(instructionsAt < instructedNoteAt && instructedNoteAt < instructedGoalAt, 'Instructions stay after the rules and before the goal');
+  assert.ok(!buildSessionPreamble({ goal: 'G', userInstructions: ' \n\t ' }).includes('User instructions:'), 'Blank instructions are omitted');
+  const clipped = normalizeUserInstructions(`${'가'.repeat(USER_INSTRUCTIONS_LIMIT)}나`);
+  assert.strictEqual(clipped, '가'.repeat(USER_INSTRUCTIONS_LIMIT));
+  assert.strictEqual(normalizeUserInstructions(`${'a'.repeat(USER_INSTRUCTIONS_LIMIT - 1)}😀`), 'a'.repeat(USER_INSTRUCTIONS_LIMIT - 1));
+  assert.strictEqual(instructionsForRun({ userInstructions: ' 표로 ', isScheduled: false, applyToScheduled: false }), '표로');
+  assert.strictEqual(instructionsForRun({ userInstructions: '표로', isScheduled: true, applyToScheduled: false }), '');
+  assert.strictEqual(instructionsForRun({ userInstructions: '표로', isScheduled: true, applyToScheduled: true }), '표로');
   console.log('✓ buildSessionPreamble unit tests passed.');
 }
 
@@ -3052,6 +3073,9 @@ function testQueryActionPayloadCarriesAttachments() {
   assert.deepStrictEqual(buildQueryActionPayload({ goal: '요약', attachments }).attachments, attachments);
   assert.strictEqual(buildQueryActionPayload({ goal: '요약', scope: 'local-read' }).scope, 'local-read', 'Queries carry the execution scope');
   assert.ok(!('attachments' in buildQueryActionPayload({ goal: '요약', attachments: undefined })), 'Queries without images omit the field');
+  assert.strictEqual(buildQueryActionPayload({ goal: '요약', userInstructions: '  표로  ' }).userInstructions, '표로');
+  assert.ok(!('userInstructions' in buildQueryActionPayload({ goal: '요약', userInstructions: '  ' })), 'Blank instructions are not sent');
+  assert.ok(!('userInstructions' in buildQueryActionPayload({ goal: '요약' })), 'Missing instructions are not sent');
   console.log('✓ query_action carries attachments only when present.');
 }
 
@@ -4599,6 +4623,402 @@ async function testPageReading() {
   const rewritten = sliceRead(`X${text.slice(1)}`, { cursor: sliced.cursor, maxLength: 5000 });
   assert.strictEqual(rewritten.stale, true, 'A rewritten prefix invalidates the cursor');
   assert.strictEqual(sliceRead('abc', { cursor: 'nope' }).invalid, true);
+
+  const pageTable = { headers: ['name', 'value'], rows: Array.from({ length: 6 }, (_, i) => [`r${i}`, `value ${i}`]) };
+  const firstTsv = sliceTable(pageTable, { maxRows: 2, format: 'tsv' });
+  assert.strictEqual(firstTsv.content, 'name\tvalue\nr0\tvalue 0\nr1\tvalue 1');
+  assert.strictEqual(firstTsv.count, 2);
+  assert.strictEqual(firstTsv.total, 6);
+  assert.strictEqual(firstTsv.truncated, true);
+  assert.strictEqual(firstTsv.offset, 0);
+  const wide = { headers: ['n', 'text'], rows: Array.from({ length: 40 }, (_, i) => [String(i), 'x'.repeat(300)]) };
+  const widePage = sliceTable(wide, { maxLength: 1000, format: 'json' });
+  assert.ok(widePage.content.length <= 1000, 'a table page stays within the read budget');
+  assert.strictEqual(widePage.truncated, true);
+  assert.ok(JSON.parse(widePage.content).rows.length >= 1);
+  assert.strictEqual(formatExtractedTable({ ok: true, source: 'page', paging: { total: 2, digest: '00000000' }, table: pageTable }, { cursor: 'nope' }).reason, 'invalid_cursor');
+  assert.match(formatExtractedTable({ ok: true, source: 'page', paging: { total: 2, digest: '00000000' }, table: pageTable }, { cursor: '1.11111111' }).detail, /^stale:/);
+  const hugeCell = sliceTable({ headers: ['a'], rows: [['z'.repeat(20000)]] }, { maxLength: 500, format: 'json' });
+  assert.ok(hugeCell.content.length <= 500, 'a single oversized cell is clipped to the read budget');
+  assert.strictEqual(hugeCell.clipped, true);
+  assert.strictEqual(JSON.parse(hugeCell.content).rows.length, 1);
+
+  const tableCell = (text, tag = 'TD') => ({ tagName: tag, innerText: text, colSpan: 1, getAttribute: () => null });
+  const tableRow = (cells) => ({ tagName: 'TR', cells, children: cells, getAttribute: () => null });
+  const htmlTable = {
+    tagName: 'TABLE',
+    getAttribute: () => null,
+    rows: [
+      tableRow([tableCell('Name', 'TH'), tableCell('Score', 'TH')]),
+      tableRow([tableCell('Ann  Lee'), tableCell('10')]),
+      tableRow([tableCell('Bo'), tableCell('7')]),
+    ],
+  };
+  const tableBody = { tagName: 'BODY', parentElement: null, childNodes: [] };
+  const tableDocument = (tables) => ({
+    body: tableBody,
+    documentElement: tableBody,
+    defaultView: { getComputedStyle: () => ({ display: 'table-row' }) },
+    querySelectorAll: (selector) => (selector.includes('dialog') ? [] : tables),
+  });
+  htmlTable.parentElement = tableBody;
+  const htmlExtract = new Function('document', 'window', 'getComputedStyle', `return ${buildExtractTableScript()}`)(
+    tableDocument([htmlTable]), {}, () => ({ display: 'table-row' }),
+  );
+  assert.strictEqual(htmlExtract.ok, true);
+  assert.deepStrictEqual(htmlExtract.table, { headers: ['Name', 'Score'], rows: [['Ann Lee', '10'], ['Bo', '7']] });
+
+  const ariaGrid = { tagName: 'DIV', getAttribute: (attr) => (attr === 'role' ? 'grid' : null) };
+  const ariaCell = (text, role) => ({ tagName: 'DIV', innerText: text, getAttribute: (attr) => (attr === 'role' ? role : null) });
+  const ariaRow = (cells) => ({ tagName: 'DIV', getAttribute: (attr) => (attr === 'role' ? 'row' : null), parentElement: { closest: () => ariaGrid }, children: cells });
+  ariaGrid.querySelectorAll = () => [
+    ariaRow([ariaCell('Item', 'columnheader'), ariaCell('Qty', 'columnheader')]),
+    ariaRow([ariaCell('Pen', 'gridcell'), ariaCell('3', 'gridcell')]),
+  ];
+  ariaGrid.parentElement = tableBody;
+  const gridExtract = new Function('document', 'window', 'getComputedStyle', `return ${buildExtractTableScript()}`)(
+    tableDocument([ariaGrid]), {}, () => ({ display: 'block' }),
+  );
+  assert.strictEqual(gridExtract.ok, true);
+  assert.deepStrictEqual(gridExtract.table, { headers: ['Item', 'Qty'], rows: [['Pen', '3']] });
+
+  const tableDetail = JSON.stringify({ headers: ['a'], rows: [['x'.repeat(9000)]] });
+  assert.strictEqual(formatLastActionResult([{ action: 'extract_table', detail: tableDetail }]), tableDetail, 'an extract_table page reaches the observation intact');
+
+  const wideHeaders = Array.from({ length: 100 }, (_, i) => `h${i}`);
+  const wideRow = Array.from({ length: 100 }, (_, i) => `v${i}`);
+  for (const format of ['json', 'tsv']) {
+    const tooWide = sliceTable({ headers: wideHeaders, rows: [wideRow] }, { maxLength: 200, format });
+    assert.strictEqual(tooWide.tooWide, true, `${format}: headers and first row above maxLength is reported`);
+    assert.strictEqual(tooWide.content, undefined, `${format}: a too-wide table returns no partial content`);
+    const advised = sliceTable({ headers: wideHeaders, rows: [wideRow] }, { maxLength: tooWide.minLength, format });
+    assert.strictEqual(advised.tooWide, undefined, `${format}: the advised maxLength yields a page`);
+    assert.ok(advised.content.length <= tooWide.minLength, `${format}: the page stays within the advised maxLength`);
+    assert.strictEqual(advised.count, 1);
+  }
+  const longCells = Array.from({ length: 12 }, () => 'x'.repeat(300));
+  const wideClipped = sliceTable({ headers: Array.from({ length: 12 }, (_, i) => `col${i}`), rows: [longCells, longCells] }, { maxLength: 2000, format: 'json' });
+  assert.ok(wideClipped.content.length <= 2000, 'a wide page stays within maxLength');
+  assert.strictEqual(wideClipped.clipped, true);
+  assert.strictEqual(wideClipped.truncated, true);
+  const wideRows = JSON.parse(wideClipped.content).rows;
+  assert.strictEqual(wideRows.length, 1, 'rows are not split across pages');
+  assert.ok(wideRows[0].every((cell) => cell.endsWith('…')), 'each oversized cell is marked as clipped');
+
+  const spanCell = (text, tag = 'TD', span = {}) => ({ tagName: tag, innerText: text, colSpan: span.colSpan || 1, rowSpan: span.rowSpan || 1, getAttribute: () => null });
+  const spanTable = {
+    tagName: 'TABLE',
+    getAttribute: () => null,
+    parentElement: tableBody,
+    rows: [
+      tableRow([spanCell('Name', 'TH', { rowSpan: 2 }), spanCell('Sales', 'TH', { colSpan: 2 })]),
+      tableRow([spanCell('Q1', 'TH'), spanCell('Q2', 'TH')]),
+      tableRow([spanCell('Ann'), spanCell('10'), spanCell('11')]),
+      tableRow([spanCell('Bo', 'TD', { rowSpan: 2 }), spanCell('7'), spanCell('8')]),
+      tableRow([spanCell('9'), spanCell('6')]),
+    ],
+  };
+  const spanExtract = new Function('document', 'window', 'getComputedStyle', `return ${buildExtractTableScript()}`)(
+    tableDocument([spanTable]), {}, () => ({ display: 'table-row' }),
+  );
+  assert.deepStrictEqual(spanExtract.table, {
+    headers: ['Name', 'Sales / Q1', 'Sales / Q2'],
+    rows: [['Ann', '10', '11'], ['Bo', '7', '8'], ['Bo', '9', '6']],
+  }, 'rowspan and colspan cells align with their headers');
+  const extractBuilt = (node, options) => new Function('document', 'window', 'getComputedStyle', `return ${buildExtractTableScript(undefined, options)}`)(
+    tableDocument([node]), {}, () => ({ display: 'table-row' }),
+  );
+  const cappedRows = [tableRow([tableCell('H1', 'TH'), tableCell('H2', 'TH')])];
+  for (let i = 0; i < 5; i += 1) cappedRows.push(tableRow([tableCell(String(i)), tableCell('v')]));
+  const cappedTable = { tagName: 'TABLE', getAttribute: () => null, parentElement: tableBody, rows: cappedRows };
+  const capOptions = { maxOutputCells: 4, maxRows: 1000, maxLength: 20000 };
+  const cappedSeen = [];
+  let capStart = 0;
+  let capDigest = '';
+  let capTotal = 0;
+  while (capStart === 0 || capStart < capTotal) {
+    const page = extractBuilt(cappedTable, { ...capOptions, start: capStart });
+    assert.strictEqual(page.ok, true);
+    assert.ok(!page.table.coverage, 'an output cap is not reported as a virtual grid');
+    if (!capDigest) capDigest = page.paging.digest;
+    assert.strictEqual(page.paging.digest, capDigest, 'a later window keeps the same table digest');
+    capTotal = page.paging.total;
+    assert.ok(page.table.rows.length > 0, 'a window before the end returns rows');
+    cappedSeen.push(...page.table.rows.map((item) => item[0]));
+    capStart += page.table.rows.length;
+    assert.ok(capStart <= 10, 'output-cap paging makes progress');
+  }
+  assert.strictEqual(capTotal, 5);
+  assert.deepStrictEqual(cappedSeen, ['0', '1', '2', '3', '4'], 'rows past the output cap stay readable from a later start');
+
+  const carryTable = {
+    tagName: 'TABLE',
+    getAttribute: () => null,
+    parentElement: tableBody,
+    rows: [
+      tableRow([spanCell('Name', 'TH'), spanCell('Qty', 'TH')]),
+      tableRow([spanCell('Bo', 'TD', { rowSpan: 2 }), spanCell('7')]),
+      tableRow([spanCell('8')]),
+    ],
+  };
+  const carryFirst = extractBuilt(carryTable, capOptions);
+  const carrySecond = extractBuilt(carryTable, { ...capOptions, start: 1 });
+  assert.deepStrictEqual(carryFirst.table.rows, [['Bo', '7']]);
+  assert.deepStrictEqual(carrySecond.table.rows, [['Bo', '8']], 'a rowspan that starts before the window still fills that row');
+  assert.strictEqual(carrySecond.paging.digest, carryFirst.paging.digest);
+
+  const groupOf = (tag) => ({ tagName: tag });
+  const headGroup = groupOf('THEAD');
+  const bodyGroup = groupOf('TBODY');
+  const nextGroup = groupOf('TBODY');
+  const groupedRow = (groupNode, cells) => ({
+    tagName: 'TR',
+    cells,
+    children: cells,
+    parentElement: groupNode,
+    closest: (sel) => ((groupNode.tagName === 'THEAD' && sel.includes('thead')) || (groupNode.tagName === 'TBODY' && sel.includes('tbody')) ? groupNode : null),
+    getAttribute: () => null,
+  });
+  const zeroCell = (text, tag = 'TD', rowSpan = 1) => ({
+    tagName: tag,
+    innerText: text,
+    colSpan: 1,
+    rowSpan,
+    getAttribute: (attr) => (attr === 'rowspan' && rowSpan === 0 ? '0' : null),
+  });
+  const zeroTable = {
+    tagName: 'TABLE',
+    getAttribute: () => null,
+    parentElement: tableBody,
+    rows: [
+      groupedRow(headGroup, [zeroCell('이름', 'TH'), zeroCell('값', 'TH')]),
+      groupedRow(bodyGroup, [zeroCell('묶음', 'TD', 0), zeroCell('1')]),
+      groupedRow(bodyGroup, [zeroCell('2')]),
+      groupedRow(nextGroup, [zeroCell('다른'), zeroCell('3')]),
+    ],
+  };
+  assert.deepStrictEqual(extractBuilt(zeroTable).table, {
+    headers: ['이름', '값'],
+    rows: [['묶음', '1'], ['묶음', '2'], ['다른', '3']],
+  }, 'rowspan=0 extends through the rest of the row group');
+
+  const longTable = {
+    tagName: 'TABLE',
+    getAttribute: () => null,
+    parentElement: tableBody,
+    rows: [tableRow([tableCell('H', 'TH')]), tableRow([tableCell('가'.repeat(30))])],
+  };
+  const clippedExtract = extractBuilt(longTable, { maxCellChars: 5 });
+  assert.strictEqual(clippedExtract.table.bounded, true);
+  assert.strictEqual(clippedExtract.table.rows[0][0], '가가가가가', 'a page script clips a cell before returning it');
+  assert.ok(!clippedExtract.table.coverage);
+
+  const glyphTable = {
+    tagName: 'TABLE',
+    getAttribute: () => null,
+    parentElement: tableBody,
+    rows: [tableRow([tableCell('\uE000이름', 'TH')]), tableRow([tableCell('값\uE001')])],
+  };
+  assert.deepStrictEqual(extractBuilt(glyphTable).table, { headers: ['이름'], rows: [['값']] }, 'table cells drop private-use glyphs');
+
+  const headerOnly = {
+    tagName: 'TABLE',
+    getAttribute: () => null,
+    parentElement: tableBody,
+    rows: [tableRow([tableCell('only', 'TH')])],
+  };
+  assert.deepStrictEqual(extractBuilt(headerOnly).table, { headers: ['only'], rows: [] });
+  const thOnly = {
+    tagName: 'TABLE',
+    getAttribute: () => null,
+    parentElement: tableBody,
+    rows: [
+      tableRow([tableCell('a', 'TH')]),
+      tableRow([tableCell('b', 'TH')]),
+      tableRow([tableCell('c', 'TH')]),
+    ],
+  };
+  assert.deepStrictEqual(extractBuilt(thOnly).table, {
+    headers: ['a'],
+    rows: [['b'], ['c']],
+  }, 'a table of only header cells keeps the first row as the header');
+
+  let renderedReads = 0;
+  const countedCell = (text, tag = 'TD') => ({
+    tagName: tag,
+    textContent: text,
+    colSpan: 1,
+    getAttribute: () => null,
+    get innerText() {
+      renderedReads += 1;
+      return text;
+    },
+  });
+  const countedRows = [tableRow([countedCell('H', 'TH')])];
+  for (let i = 0; i < 5; i += 1) countedRows.push(tableRow([countedCell(String(i))]));
+  const countedTable = { tagName: 'TABLE', getAttribute: () => null, parentElement: tableBody, rows: countedRows };
+  renderedReads = 0;
+  const countedFirst = extractBuilt(countedTable, { start: 0, maxRows: 1, maxLength: 20000 });
+  assert.deepStrictEqual(countedFirst.table.rows, [['0']]);
+  assert.strictEqual(renderedReads, 2, 'only the header and the returned row read innerText');
+  renderedReads = 0;
+  const countedNext = extractBuilt(countedTable, { start: 1, maxRows: 1, maxLength: 20000 });
+  assert.deepStrictEqual(countedNext.table.rows, [['1']]);
+  assert.strictEqual(countedNext.paging.digest, countedFirst.paging.digest);
+  assert.strictEqual(renderedReads, 2, 'a later page does not read innerText for rows outside the window');
+
+  const farCell = (text, tag, index) => ({
+    tagName: tag,
+    innerText: text,
+    textContent: text,
+    colSpan: 1,
+    getAttribute: (attr) => (attr === 'aria-colindex' ? String(index) : null),
+  });
+  const farTable = {
+    tagName: 'TABLE',
+    getAttribute: () => null,
+    parentElement: tableBody,
+    rows: [
+      tableRow([tableCell('항목', 'TH'), farCell('누출', 'TH', 1001)]),
+      tableRow([tableCell('사과'), farCell('누출값', 'TD', 1001)]),
+    ],
+  };
+  const farExtract = extractBuilt(farTable);
+  assert.strictEqual(farExtract.table.columnsBounded, true);
+  assert.ok(!JSON.stringify(farExtract.table).includes('누출'));
+  const farDetail = formatExtractedTable(farExtract, { format: 'tsv' });
+  assert.match(farDetail.detail, /clipped=columns/);
+  assert.doesNotMatch(farDetail.detail, /clipped=cells/);
+
+  const budgetRows = [tableRow([tableCell('n', 'TH'), tableCell('text', 'TH')])];
+  for (let i = 0; i < 40; i += 1) budgetRows.push(tableRow([tableCell(String(i)), tableCell('x'.repeat(300))]));
+  const budgetTable = { tagName: 'TABLE', getAttribute: () => null, parentElement: tableBody, rows: budgetRows };
+  let budgetStart = 0;
+  let budgetDigest = '';
+  let budgetTotal = 0;
+  const budgetSeen = [];
+  for (let page = 0; page < 40; page += 1) {
+    const raw = extractBuilt(budgetTable, { start: budgetStart, maxLength: 1000, maxRows: 1000 });
+    const formatted = formatExtractedTable(raw, {
+      format: 'json',
+      maxLength: 1000,
+      maxRows: 1000,
+      cursor: budgetStart ? `${budgetStart}.${budgetDigest}` : '',
+    });
+    assert.strictEqual(formatted.ok, true, formatted.detail || formatted.reason);
+    assert.doesNotMatch(formatted.detail, /^stale:/);
+    const [header, ...body] = formatted.detail.split('\n');
+    assert.ok(body.join('\n').length <= 1000, 'every real table page stays within the read budget');
+    if (!budgetDigest) budgetDigest = raw.paging.digest;
+    assert.strictEqual(raw.paging.digest, budgetDigest, 'a later window keeps the same table digest');
+    budgetTotal = raw.paging.total;
+    budgetSeen.push(...JSON.parse(body.join('\n')).rows.map((row) => row[0]));
+    const cursor = /cursor=(\d+)\./.exec(header);
+    if (!cursor) break;
+    const nextStart = Number(cursor[1]);
+    assert.ok(nextStart > budgetStart, 'budget paging makes progress');
+    budgetStart = nextStart;
+  }
+  assert.strictEqual(budgetTotal, 40);
+  assert.deepStrictEqual(budgetSeen, Array.from({ length: 40 }, (_, i) => String(i)), 'the real cursor yields every row once, in order');
+  const mutatedRows = budgetRows.slice();
+  mutatedRows[2] = tableRow([tableCell('changed'), tableCell('y')]);
+  const mutated = extractBuilt({ ...budgetTable, rows: mutatedRows }, { start: 1, maxLength: 1000, maxRows: 1 });
+  assert.match(formatExtractedTable(mutated, { cursor: `1.${budgetDigest}`, maxLength: 1000, maxRows: 1 }).detail, /^stale:/, 'a changed cell invalidates the real cursor');
+ 
+  const indexedCell = (text, tag = 'TD') => ({ tagName: tag, innerText: text, textContent: text, colSpan: 1, getAttribute: () => null });
+  const indexedRow = (text, tag, index, extra = {}) => {
+    const cell = indexedCell(text, tag);
+    return {
+      tagName: 'TR',
+      cells: [cell],
+      children: [cell],
+      hiddenRow: Boolean(extra.hidden),
+      getAttribute: (attr) => {
+        if (attr === 'aria-rowindex' && index != null) return String(index);
+        if (attr === 'role' && extra.presentational) return 'presentation';
+        return null;
+      },
+    };
+  };
+  const indexedTable = (rows, rowcount) => ({
+    tagName: 'TABLE',
+    parentElement: tableBody,
+    rows,
+    getAttribute: (attr) => (attr === 'aria-rowcount' && rowcount != null ? String(rowcount) : null),
+  });
+  const extractIndexed = (rows, rowcount) => new Function('document', 'window', 'getComputedStyle', `return ${buildExtractTableScript()}`)(
+    {
+      body: tableBody,
+      documentElement: tableBody,
+      defaultView: {
+        getComputedStyle: (node) => ({ display: node?.hiddenRow ? 'none' : 'table-row', visibility: 'visible' }),
+      },
+      querySelectorAll: (selector) => (selector.includes('dialog') ? [] : [indexedTable(rows, rowcount)]),
+    },
+    {},
+    () => ({ display: 'table-row' }),
+  );
+  const excludedHidden = extractIndexed([
+    indexedRow('숨김', 'TD', null, { hidden: true }),
+    indexedRow('이름', 'TH', 1),
+    indexedRow('사과', 'TD', 2),
+    indexedRow('배', 'TD', 3),
+  ], 4);
+  assert.strictEqual(excludedHidden.table.coverage.renderedOnly, false, 'a hidden row excluded from aria-rowindex is not a virtual window');
+  assert.doesNotMatch(formatExtractedTable(excludedHidden).detail, /rendered_only/);
+  assert.match(formatExtractedTable(excludedHidden).detail, / end\n/);
+  const countedHidden = extractIndexed([
+    indexedRow('숨김', 'TD', 1, { hidden: true }),
+    indexedRow('이름', 'TH', 2),
+    indexedRow('사과', 'TD', 3),
+    indexedRow('배', 'TD', 4),
+  ], 4);
+  assert.strictEqual(countedHidden.table.coverage.renderedOnly, false, 'a hidden row counted in aria-rowindex is not a virtual window');
+  const presentationShift = extractIndexed([
+    indexedRow('레이아웃', 'TD', null, { presentational: true }),
+    indexedRow('이름', 'TH', 1),
+    indexedRow('사과', 'TD', 2),
+  ], 3);
+  assert.strictEqual(presentationShift.table.coverage.renderedOnly, false, 'a presentation row does not shift the visible row index');
+  const indexedGap = extractIndexed([
+    indexedRow('숨김', 'TD', null, { hidden: true }),
+    indexedRow('이름', 'TH', 1),
+    indexedRow('창', 'TD', 50),
+  ], 3);
+  assert.strictEqual(indexedGap.table.coverage.renderedOnly, true, 'an aria-rowindex gap is still partial rendering');
+  const virtualWindow = extractIndexed([
+    indexedRow('이름', 'TH', 1),
+    indexedRow('101', 'TD', 101),
+    indexedRow('102', 'TD', 102),
+  ], 3);
+  assert.strictEqual(virtualWindow.table.coverage.renderedOnly, true, 'a row window is partial rendering even when aria-rowcount matches the DOM');
+  const trailingSpan = extractBuilt({
+    tagName: 'TABLE',
+    getAttribute: () => null,
+    parentElement: tableBody,
+    rows: [
+      tableRow([spanCell('이름', 'TH'), spanCell('값', 'TH')]),
+      tableRow([spanCell('끝', 'TD', { rowSpan: 5 }), spanCell('1')]),
+    ],
+  });
+  assert.ok(!trailingSpan.table.columnsBounded, 'a rowspan past the last row is not a dropped column');
+  assert.deepStrictEqual(trailingSpan.table.rows, [['끝', '1']]);
+
+  for (const scope of ['browser', 'local-read', 'full']) {
+    const schema = actionSchemaFor(scope);
+    assert.ok(schema.properties.action.enum.includes('extract_table'), `${scope}: extract_table is a top-level action`);
+    assert.ok(!schema.properties.actions.items.properties.action.enum.includes('extract_table'), `${scope}: extract_table is not a batch item`);
+    const single = extractAndValidateAction({ action: 'extract_table', format: 'json', maxRows: 5, reason: 'read the table' }, scope);
+    assert.strictEqual(single.action, 'extract_table');
+    assert.strictEqual(single.format, 'json');
+    assert.strictEqual(single.maxRows, 5);
+    assert.throws(
+      () => extractAndValidateAction({ action: 'batch', reason: 'two tables', actions: [{ action: 'extract_table' }, { action: 'extract_table' }] }, scope),
+      /not allowed inside batch/,
+      `${scope}: a batch containing extract_table is rejected`,
+    );
+  }
 
   const line = formatObservationLine({ ref: 4, role: 'button', text: 'Delete', region: 'navigation "Primary"' });
   assert.ok(line.includes('region=navigation "Primary"'));
@@ -8265,6 +8685,7 @@ async function testConversationSessionReuse() {
     effort: msg.effort || 'low',
     scope: msg.scope || 'browser',
     conversationId: msg.conversationId || '',
+    userInstructions: msg.userInstructions || '',
     runId: msg.runId || '',
     runs: [msg.runId || ''],
     reanchored: Boolean(opts?.reanchored),
@@ -8389,6 +8810,17 @@ async function testConversationSessionReuse() {
     await client.runLocalAction({ action: 'list_dir', path: os.tmpdir() }, 'local-read');
     assert.strictEqual(abandonedStandby.closed, true, 'Starting a new chat closes its unused standby');
     assert.strictEqual(standbySessions.has(serverWs), false);
+    await client.queryAction(conversationQuery({ runId: 'run-ins-a', conversationId: 'conv-ins', goal: 'one', userInstructions: '답변은 표로' }));
+    const instructed = sessions.get(serverWs);
+    assert.strictEqual(instructed.userInstructions, '답변은 표로');
+    const spawnedBeforeInstructions = spawned.length;
+    await client.queryAction(conversationQuery({ runId: 'run-ins-b', conversationId: 'conv-ins', goal: 'two', userInstructions: '답변은 표로' }));
+    assert.strictEqual(sessions.get(serverWs), instructed, 'The same instructions reuse the session');
+    assert.strictEqual(spawned.length, spawnedBeforeInstructions);
+    await client.queryAction(conversationQuery({ runId: 'run-ins-c', conversationId: 'conv-ins', goal: 'three', userInstructions: '가격은 원화로' }));
+    assert.notStrictEqual(sessions.get(serverWs), instructed, 'Changed instructions start a fresh session');
+    assert.strictEqual(sessions.get(serverWs).userInstructions, '가격은 원화로');
+    assert.strictEqual(spawned.length, spawnedBeforeInstructions + 1);
     console.log('✓ Conversation sessions survive separate runs and prepared standbys remain reserved.');
   } finally {
     await closeSession(serverWs);
@@ -10696,6 +11128,74 @@ async function testTokenBudgetStoredAndPassedToScheduledRun() {
     globalThis.chrome = previousChrome;
   }
   console.log('✓ Shortcut token budget is stored, cleared, and passed only when positive.');
+}
+
+async function testCloseTabsOnSuccessStoredAndPassedToScheduledRun() {
+  console.log('\n[TEST] Close-tabs option is stored only when enabled and passed to the scheduled run...');
+  const previousChrome = globalThis.chrome;
+  globalThis.chrome = { storage: { local: isolatedShortcutStorage() } };
+  try {
+    const scheduler = new SchedulerManager();
+    const savedAt = new Date(2026, 9, 8, 8, 0, 0);
+    await scheduler.saveShortcut({
+      id: 'sc_close',
+      command: '/close',
+      prompt: '정리',
+      closeTabsOnSuccess: true,
+      schedule: { enabled: true, type: 'daily', time: '09:00' },
+    }, savedAt);
+    assert.strictEqual((await scheduler.getShortcuts())[0].closeTabsOnSuccess, true);
+
+    await scheduler.saveShortcut({
+      id: 'sc_close',
+      command: '/close',
+      prompt: '정리 수정',
+      schedule: { enabled: true, type: 'daily', time: '09:00' },
+    }, savedAt);
+    const kept = await scheduler.getShortcuts();
+    assert.strictEqual(kept[0].prompt, '정리 수정');
+    assert.strictEqual(kept[0].closeTabsOnSuccess, true);
+
+    await scheduler.saveShortcut({
+      id: 'sc_close',
+      command: '/close',
+      prompt: '정리',
+      closeTabsOnSuccess: false,
+      schedule: { enabled: true, type: 'daily', time: '09:00' },
+    }, savedAt);
+    assert.strictEqual(Object.hasOwn((await scheduler.getShortcuts())[0], 'closeTabsOnSuccess'), false);
+
+    const calls = [];
+    const runner = createScheduledRunner({
+      submit: async (prompt, opts) => {
+        calls.push({
+          prompt,
+          isScheduled: opts.isScheduled,
+          closeTabsOnSuccess: opts.closeTabsOnSuccess,
+          hasCloseTabs: Object.hasOwn(opts, 'closeTabsOnSuccess'),
+        });
+        opts.onStarted();
+      },
+    });
+    const runShortcut = (shortcut) => new Promise((resolve) => {
+      runner.run(shortcut, resolve);
+    });
+
+    assert.deepStrictEqual(await runShortcut({ id: 'closing', prompt: '정리', closeTabsOnSuccess: true }), { accepted: true });
+    assert.deepStrictEqual(calls[0], {
+      prompt: '정리',
+      isScheduled: true,
+      closeTabsOnSuccess: true,
+      hasCloseTabs: true,
+    });
+
+    assert.deepStrictEqual(await runShortcut({ id: 'keeping', prompt: '남김' }), { accepted: true });
+    assert.strictEqual(calls[1].hasCloseTabs, false);
+    assert.strictEqual(calls[1].isScheduled, true);
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+  console.log('✓ Close-tabs option is stored, cleared, and passed only when enabled.');
 }
 
 async function testScheduledRunStartsBeforeMark() {
@@ -15315,6 +15815,7 @@ async function runAll() {
   await testAgentLoopCollectsStepMetrics();
   await testAgentLoopEndsBridgeRunOnExit();
   await testTokenBudgetStoredAndPassedToScheduledRun();
+  await testCloseTabsOnSuccessStoredAndPassedToScheduledRun();
   await testScheduledRunStartsBeforeMark();
   await testScheduledRunRefusalKeepsOccurrenceDue();
   await testFutureRunRecordIsRecalculated();

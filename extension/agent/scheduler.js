@@ -22,6 +22,12 @@ function assignTokenBudget(record, shortcut) {
   else delete record.maxTokens;
 }
 
+function assignCloseTabsOnSuccess(record, shortcut) {
+  if (!Object.prototype.hasOwnProperty.call(shortcut, 'closeTabsOnSuccess')) return;
+  if (shortcut.closeTabsOnSuccess === true) record.closeTabsOnSuccess = true;
+  else delete record.closeTabsOnSuccess;
+}
+
 function toMillis(d) {
   return d instanceof Date ? d.getTime() : (typeof d === 'number' ? d : Date.now());
 }
@@ -182,6 +188,7 @@ export class SchedulerManager {
     if (existingIdx !== -1) {
       const next = { ...existing, ...shortcut, command, updatedAt: toMillis(now) };
       assignTokenBudget(next, shortcut);
+      assignCloseTabsOnSuccess(next, shortcut);
       list[existingIdx] = next;
     } else {
       const created = {
@@ -193,6 +200,7 @@ export class SchedulerManager {
         createdAt: shortcut.createdAt || toMillis(now),
       };
       assignTokenBudget(created, shortcut);
+      assignCloseTabsOnSuccess(created, shortcut);
       list.push(created);
     }
     if (typeof chrome !== 'undefined' && chrome.storage?.local) {
