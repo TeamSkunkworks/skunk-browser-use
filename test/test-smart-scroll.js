@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
-import { buildSmartScrollScript } from '../extension/agent/cdp-controller.js';
+import { buildScrollRefScript, buildSmartScrollScript } from '../extension/agent/cdp-controller.js';
 
 test('smart scroll follows shadow roots, slots, and edge containers', async () => {
   const browser = await chromium.launch({ headless: true });
@@ -54,6 +54,50 @@ test('smart scroll follows shadow roots, slots, and edge containers', async () =
     await page.setContent('<div style="height:2000px">Scrollable page</div>');
     assert.deepEqual(await run(300), { ok: true, target: 'window', moved: true });
     assert.equal(await page.evaluate(() => window.scrollY), 300);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('ref scroll preserves requested distances and reports movement at boundaries', async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
+    const run = (dx, dy, ref = 1) => page.evaluate((script) => eval(script), buildScrollRefScript(ref, dx, dy));
+    await page.setContent('<style>html{scroll-behavior:smooth}body{margin:0;width:2000px;height:3000px}button{position:absolute;top:1000px;left:1000px}</style><button data-agy-ref="1">Target</button>');
+    assert.deepEqual(await run(0, 300), { ok: true, target: 'window', moved: true });
+    assert.deepEqual(await page.evaluate(() => [scrollX, scrollY]), [0, 300]);
+    assert.deepEqual(await run(300, 0), { ok: true, target: 'window', moved: true });
+    assert.deepEqual(await page.evaluate(() => [scrollX, scrollY]), [300, 300]);
+    assert.deepEqual(await run(-300, -300), { ok: true, target: 'window', moved: true });
+    assert.deepEqual(await page.evaluate(() => [scrollX, scrollY]), [0, 0]);
+    assert.deepEqual(await run(0, -300), { ok: true, target: 'window', moved: false });
+    await page.evaluate(() => window.scrollTo({ top: 2300, behavior: 'instant' }));
+    assert.deepEqual(await run(0, 300), { ok: true, target: 'window', moved: true });
+    assert.equal(await page.evaluate(() => scrollY), 2400);
+    assert.deepEqual(await run(0, 300), { ok: true, target: 'window', moved: false });
+    assert.equal(await page.evaluate(() => scrollY), 2400);
+    assert.deepEqual(await run(0, 300, 999), { ok: false, reason: 'not_found' });
+
+    await page.setContent('<style>body{margin:0;height:3000px}#outer{margin-top:1000px;width:300px;height:200px;overflow:auto;scroll-behavior:smooth}#inner{width:1200px;height:800px}</style><div id="outer"><div id="inner"><button data-agy-ref="1">Target</button></div></div>');
+    await page.evaluate(() => window.scrollTo({ top: 400, behavior: 'instant' }));
+    const position = () => page.evaluate(() => {
+      const outer = document.getElementById('outer');
+      return [scrollY, outer.scrollLeft, outer.scrollTop];
+    });
+    assert.deepEqual(await run(100, 300), { ok: true, target: 'ref', moved: true });
+    assert.deepEqual(await position(), [400, 100, 300]);
+    assert.deepEqual(await run(-100, -300), { ok: true, target: 'ref', moved: true });
+    assert.deepEqual(await position(), [400, 0, 0]);
+    assert.deepEqual(await run(0, -300), { ok: true, target: 'ref', moved: false });
+    assert.deepEqual(await position(), [400, 0, 0]);
+    assert.deepEqual(await run(0, 1000), { ok: true, target: 'ref', moved: true });
+    assert.deepEqual(await position(), [400, 0, 600]);
+    assert.deepEqual(await run(0, 300), { ok: true, target: 'ref', moved: false });
+    assert.deepEqual(await position(), [400, 0, 600]);
+    await page.evaluate(() => document.getElementById('outer').setAttribute('data-agy-ref', '2'));
+    assert.deepEqual(await run(0, -300, 2), { ok: true, target: 'ref', moved: true });
+    assert.deepEqual(await position(), [400, 0, 300]);
   } finally {
     await browser.close();
   }
