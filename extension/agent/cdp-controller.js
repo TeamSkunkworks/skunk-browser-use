@@ -396,7 +396,8 @@ export function buildFormInputScript(ref, text, option, checked) {
     ignoreError(() => el.focus());
     const type = (el.getAttribute('type') || '').toLowerCase();
     if (type === 'checkbox' || type === 'radio') {
-      if (typeof checked !== 'boolean' || el.checked === checked) return { ok: true, checked: !!el.checked };
+      if (typeof checked !== 'boolean') return { ok: false, reason: 'needs_checked' };
+      if (el.checked === checked) return { ok: true, checked: !!el.checked };
       el.click();
       const nextFrame = () => new Promise((resolve) => {
         const timer = setTimeout(resolve, 100);
