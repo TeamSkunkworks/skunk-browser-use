@@ -5,6 +5,7 @@ import { clipSnippet, publicPageUrl } from './page-tools.js';
 import { applyBridgeMetrics, createStepMetric, summarizeRunMetrics } from './run-metrics.js';
 import { LOCAL_ACTIONS, normalizeExecScope } from './exec-scope.js';
 import { modelScreenAllowed, modelScreenFrameFits, shouldSendModelFrame } from './screen-capture.js';
+import { captureReplayStep, normalizeReplayPath, replayGuard, resolveReplayAction, sameReplayGuard } from './replay.js';
 
 export { pageSignature };
 
@@ -578,6 +579,8 @@ export class AgentLoop {
     closeTabsOnSuccess,
     attachments,
     userInstructions,
+    replayPath,
+    replayInputs,
   }) {
     if (isScheduled !== undefined) {
       this.isScheduled = Boolean(isScheduled);
@@ -643,6 +646,12 @@ export class AgentLoop {
     this.lastResultHashes = {};
     this.totalTokens = 0;
     this.lastElements = [];
+    this.activeReplay = resume ? null : normalizeReplayPath(replayPath);
+    this.replayIndex = 0;
+    this.replayPending = null;
+    this.replaySteps = [];
+    this.replayInputValues = [];
+    this.replayRecordingInvalid = Boolean(resume);
     await this.rememberOpenTabs();
 
     this.onStatusChange({ status: 'running', text: '작업 진행 중' });
@@ -813,6 +822,29 @@ export class AgentLoop {
           consoleText: logs.consoleText,
           networkText: logs.networkText,
         });
+        const guard = await replayGuard(snapshot);
+        if (this.replayPending) {
+          this.replayPending.after = guard;
+          this.replayPending = null;
+          if (!guard) this.replayRecordingInvalid = true;
+        }
+        let replayAction = null;
+        if (this.activeReplay) {
+          const previous = this.activeReplay.steps[this.replayIndex - 1];
+          const next = this.activeReplay.steps[this.replayIndex];
+          const matchesResult = !previous || sameReplayGuard(previous.after, guard);
+          const matchesStart = !next || sameReplayGuard(next.before, guard)
+            || (this.replayIndex === 0 && next.action.action === 'navigate' && Boolean(guard));
+          if (matchesResult && matchesStart) {
+            replayAction = next ? resolveReplayAction(next, snapshot, replayInputs) : { action: 'done', message: '저장된 재생 경로를 현재 페이지에서 확인하고 완료했습니다.' };
+          }
+          if (!replayAction) {
+            this.activeReplay = null;
+            this.replayRecordingInvalid = true;
+            this.history.push({ step: this.currentStep, action: 'replay', status: 'interrupted', reason: '재생 대상 또는 실행 결과가 일치하지 않아 현재 상태에서 일반 에이전트로 전환했습니다.' });
+            this.onStatusChange({ status: 'running', text: '재생 불일치 · 일반 에이전트로 전환' });
+          }
+        }
         const modelFrame = await this.captureModelFrame();
 
         this.onStatusChange({ status: 'thinking', text: 'agy CLI 생각 중...' });
@@ -821,7 +853,7 @@ export class AgentLoop {
         this.lastResults = [];
 
         const queryStartedAt = Date.now();
-        const queryPromise = this.bridgeClient.queryAction({
+        const queryPromise = replayAction ? Promise.resolve({ success: true, action: replayAction }) : this.bridgeClient.queryAction({
           goal: this.goal,
           attachments: this.takePendingAttachments(),
           url: snapshot.url,
@@ -859,7 +891,7 @@ export class AgentLoop {
           if (this.isStopped) break;
           throw new Error('agy CLI 질의 실패: ' + e.message);
         }
-        this.stepMetric.queryMs = Date.now() - queryStartedAt;
+        this.stepMetric.queryMs = replayAction ? 0 : Date.now() - queryStartedAt;
         applyBridgeMetrics(this.stepMetric, bridgeResponse);
         this.emitMetrics();
         await this.waitPanelShot(shotPromise);
@@ -912,7 +944,9 @@ export class AgentLoop {
           });
           this.onStatusChange({ status: 'done', text: '목표 달성 완료' });
           this.stop();
-          return { success: true, message: finalAnswer };
+          let savedPath = !this.replayRecordingInvalid ? normalizeReplayPath({ version: 1, steps: this.replaySteps }) : null;
+          if (savedPath && this.replayInputValues.some((value) => JSON.stringify(savedPath).includes(value))) savedPath = null;
+          return { success: true, message: finalAnswer, replayPath: savedPath };
         }
 
         const budgetReason = this.tokenBudgetReason();
@@ -948,6 +982,7 @@ export class AgentLoop {
         }
 
         if (actionType === 'batch') {
+          this.replayRecordingInvalid = true;
           const batchResult = await this.runBatch(snapshot, action, modelReason);
           if (batchResult?.aborted) {
             this.stop();
@@ -971,6 +1006,17 @@ export class AgentLoop {
           }
 
           this.recordSuccess(snapshot, action, modelReason, outcome);
+          if (actionType === 'type' && action.text) this.replayInputValues.push(action.text);
+          if (!this.replayRecordingInvalid) {
+            const captured = captureReplayStep(snapshot, action, this.replaySteps.length);
+            if (!captured || !guard || this.replaySteps.length >= 100) {
+              this.replayRecordingInvalid = true;
+            } else {
+              this.replayPending = { ...captured, before: guard, after: null };
+              this.replaySteps.push(this.replayPending);
+            }
+          }
+          if (replayAction) this.replayIndex++;
           this.onStatusChange({ status: 'running', text: `Step ${this.currentStep} 완료` });
           await this.afterAction(snapshot, action);
         } catch (e) {
@@ -1147,6 +1193,8 @@ export class AgentLoop {
   }
 
   recordFailure(snapshot, action, reason, detail) {
+    this.activeReplay = null;
+    this.replayRecordingInvalid = true;
     const actionType = action?.action?.toLowerCase() || '';
     if (detail) this.lastResults.push({ action: actionType, detail: typeof detail === 'string' ? detail : JSON.stringify(detail) });
     const actionKey = LOCAL_ACTIONS.includes(actionType)

@@ -1,3 +1,5 @@
+import { normalizeReplayPath } from './replay.js';
+
 let sharedWriteChain = Promise.resolve();
 
 export class DuplicateShortcutError extends Error {
@@ -26,6 +28,15 @@ function assignCloseTabsOnSuccess(record, shortcut) {
   if (!Object.prototype.hasOwnProperty.call(shortcut, 'closeTabsOnSuccess')) return;
   if (shortcut.closeTabsOnSuccess === true) record.closeTabsOnSuccess = true;
   else delete record.closeTabsOnSuccess;
+}
+
+function assignReplayPath(record, shortcut, previous) {
+  const provided = Object.prototype.hasOwnProperty.call(shortcut, 'replayPath');
+  const promptChanged = previous != null && previous.prompt !== record.prompt;
+  if (!provided && !promptChanged) return;
+  const replayPath = provided ? normalizeReplayPath(shortcut.replayPath) : null;
+  if (replayPath) record.replayPath = replayPath;
+  else delete record.replayPath;
 }
 
 function toMillis(d) {
@@ -189,6 +200,7 @@ export class SchedulerManager {
       const next = { ...existing, ...shortcut, command, updatedAt: toMillis(now) };
       assignTokenBudget(next, shortcut);
       assignCloseTabsOnSuccess(next, shortcut);
+      assignReplayPath(next, shortcut, existing);
       list[existingIdx] = next;
     } else {
       const created = {
@@ -201,6 +213,7 @@ export class SchedulerManager {
       };
       assignTokenBudget(created, shortcut);
       assignCloseTabsOnSuccess(created, shortcut);
+      assignReplayPath(created, shortcut, null);
       list.push(created);
     }
     if (typeof chrome !== 'undefined' && chrome.storage?.local) {

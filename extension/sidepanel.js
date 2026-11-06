@@ -3,9 +3,10 @@ import { BridgeClient } from './bridge-client.js';
 import { CdpController } from './agent/cdp-controller.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from './agent/scheduler.js';
 import { AgentLoop, describeRunResult } from './agent/agent-loop.js';
+import { replayInputSlots } from './agent/replay.js';
 import { METRICS_COLUMNS, describeTokenSuffix, formatDuration } from './agent/run-metrics.js';
 import { fillMetricsRows } from './metrics-table.js';
-import { HISTORY_SETTING_KEYS, RunHistoryStore, normalizeHistorySettings } from './run-history.js';
+import { HISTORY_SETTING_KEYS, MASKED_INPUT, RunHistoryStore, normalizeHistorySettings } from './run-history.js';
 import { createHistoryView } from './history-view.js';
 import { syncBackgroundInert, trapTabFocus } from './drawer-focus.js';
 import { encodeGifInWorker } from './agent/gif-worker-client.js';
@@ -209,6 +210,8 @@ const queryTabId = typeof location !== 'undefined' && location.search ? Number(n
 const boundTabId = Number.isInteger(queryTabId) && queryTabId > 0 ? queryTabId : null;
 let currentTab = null;
 let currentAgentLoop = null;
+let composerShortcut = null;
+let formReplay = null;
 const submitGate = createSubmitGate();
 const scheduledRunner = createScheduledRunner({
   submit: (prompt, opts) => handleUserSubmit(prompt, { ...opts, silentRefusal: true }),
@@ -825,6 +828,7 @@ async function executeAgentTurn(goal, turn, options) {
   const resumed = options?.resumeFrom || null;
   const runGoal = resumed ? resumed.goal : goal;
   const priorTurns = threadTurns.filter((entry) => entry !== resumed?.entry).slice(-4);
+  const replayPath = resumed ? null : options?.replayPath || null;
 
   const isScheduled = Boolean(options?.isScheduled);
   let maxSteps = options?.maxSteps;
@@ -882,6 +886,7 @@ async function executeAgentTurn(goal, turn, options) {
       maxDurationMs,
       maxTokens,
       closeTabsOnSuccess: options?.closeTabsOnSuccess === true,
+      ...(replayPath ? { replayPath, replayInputs: options?.replayInputs || {} } : {}),
       attachments: options?.attachments,
       userInstructions: instructionsForRun({
         userInstructions,
@@ -890,6 +895,7 @@ async function executeAgentTurn(goal, turn, options) {
       }),
     });
     const reply = describeRunResult(result);
+    turn.replayPath = reply.ok && !resumed ? result.replayPath || null : null;
     if (reply.metrics) turn.metrics = reply.metrics;
     const entry = { goal: runGoal, result: reply.text };
     threadTurns = threadTurns.filter((item) => item !== resumed?.entry);
@@ -938,6 +944,28 @@ async function saveTurnToHistory(turn, { goal, isScheduled }) {
   } catch (_) {}
 }
 
+const MASKED_VALUE_PATTERNS = [/\(filled, \d+ chars\)/, /^[*•●·∙\u2022\u25cf]+$/];
+
+function composerReplayPathFor(goal) {
+  if (!composerShortcut || goal !== composerShortcut.prompt) return null;
+  return composerShortcut.replayPath;
+}
+
+function isUsableReplayValue(value) {
+  const text = value.trim();
+  return text !== '' && !text.includes(MASKED_INPUT) && !MASKED_VALUE_PATTERNS.some((pattern) => pattern.test(text));
+}
+
+function collectReplayInputs(replayPath) {
+  const inputs = {};
+  for (const slot of replayInputSlots(replayPath)) {
+    const value = window.prompt(`${slot} 값을 입력해 주세요. 비워 두면 일반 에이전트가 처리합니다.`, '');
+    if (value === null) return null;
+    if (isUsableReplayValue(value)) inputs[slot] = value;
+  }
+  return inputs;
+}
+
 async function handleUserSubmit(promptText, options = {}) {
   const fromComposer = promptText === undefined;
   const goal = (promptText || promptInput.value || '').trim();
@@ -967,12 +995,19 @@ async function handleUserSubmit(promptText, options = {}) {
   }
   const valid = await validateSubmitPrerequisites(goal, options);
   if (!valid) return false;
+  const replayPath = fromComposer ? composerReplayPathFor(goal) : options.replayPath || null;
+  const replayInputs = replayPath && fromComposer ? collectReplayInputs(replayPath) : options.replayInputs || {};
+  if (replayInputs === null) {
+    submitGate.leave();
+    return false;
+  }
+  if (fromComposer) composerShortcut = null;
 
   const attachments = fromComposer ? pendingImages.map(({ mimeType, data }) => ({ mimeType, data })) : [];
   if (fromComposer) clearPendingImages();
   runActive = true;
   const turn = prepareSubmitUI(goal, { ...options, attachments, fromComposer });
-  await executeAgentTurn(goal, turn, { ...options, attachments });
+  await executeAgentTurn(goal, turn, { ...options, attachments, replayPath, replayInputs });
   return true;
 }
 
@@ -993,6 +1028,7 @@ function startNewChat() {
   preparedStandby = false;
   messageStream.innerHTML = '';
   threadTurns = [];
+  composerShortcut = null;
   historyThreadId = null;
   conversationId = newConversationId();
   currentTurnElements = null;
@@ -1154,6 +1190,7 @@ function createAssistantTurn() {
     gifFrames: [],
     gifBlob: null,
     answerText: '',
+    replayPath: null,
     startedAt: Date.now(),
     step: 0,
     stepCount: 0,
@@ -1173,6 +1210,7 @@ function wireTurnControls(turn) {
 
   turn.tools.querySelector('.tool-save').onclick = async () => {
     openSettingsDrawer();
+    formReplay = turn.replayPath ? { prompt: (turn.goal || '').trim(), replayPath: turn.replayPath } : null;
     if (schedPrompt) schedPrompt.value = turn.goal || currentAgentLoop?.goal || '';
     if (schedTitle) schedTitle.value = '완료된 작업: ' + (turn.goal || '').slice(0, 20);
     if (schedCmd) {
@@ -1510,6 +1548,7 @@ function describeShortcutMeta(item) {
   const budget = positiveTokenBudget(item.maxTokens);
   if (budget) parts.push(`토큰 ${budget.toLocaleString('ko-KR')}`);
   if (item.schedule?.enabled && item.closeTabsOnSuccess === true) parts.push('끝나면 탭 닫기');
+  if (item.replayPath) parts.push('재생 가능');
   return parts.join(' · ');
 }
 
@@ -1600,6 +1639,7 @@ function handlePromptPaste(e) {
 }
 
 async function handlePromptInput() {
+  composerShortcut = null;
   resizePromptInput();
 
   const text = promptInput.value;
@@ -1652,7 +1692,8 @@ function selectSlashItem(item) {
     return;
   }
   promptInput.setRangeText(item.prompt, cursorPos - query.length, cursorPos, 'end');
-  if (promptInput.value.trim().length > 0) maybePrepareSession();
+  composerShortcut = item.replayPath ? { prompt: String(item.prompt || '').trim(), replayPath: item.replayPath } : null;
+  if (!composerShortcut && promptInput.value.trim().length > 0) maybePrepareSession();
   resizePromptInput();
   hideSlashPopup();
   promptInput.focus();
@@ -1731,6 +1772,7 @@ async function handleCreateShortcut() {
   const cmd = schedCmd.value.trim();
   const title = schedTitle.value.trim();
   const prompt = schedPrompt.value.trim();
+  const replayPath = formReplay && formReplay.prompt === prompt ? formReplay.replayPath : null;
   const sType = radioValue('schedType') || 'none';
   const time = schedTime.value;
   const scheduled = sType !== 'none';
@@ -1753,6 +1795,7 @@ async function handleCreateShortcut() {
       command: cmd.startsWith('/') ? cmd : '/' + cmd,
       title: title || cmd,
       prompt,
+      replayPath,
       maxTokens,
       closeTabsOnSuccess,
       schedule: {
@@ -1770,6 +1813,7 @@ async function handleCreateShortcut() {
     }
     throw error;
   }
+  formReplay = null;
 
   schedCmd.value = '';
   schedTitle.value = '';

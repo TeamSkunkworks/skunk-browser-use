@@ -127,6 +127,7 @@ export function createScheduledRunner({
         isScheduled: true,
         ...(maxTokens ? { maxTokens } : {}),
         ...(closeTabsOnSuccess ? { closeTabsOnSuccess: true } : {}),
+        ...(shortcut.replayPath ? { replayPath: shortcut.replayPath } : {}),
         onStarted: () => reply({ accepted: true }),
         onRefused: (reason) => {
           runningIds.delete(shortcutId);

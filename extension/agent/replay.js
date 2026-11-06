@@ -1,0 +1,94 @@
+const MAX_STEPS = 100;
+const ELEMENT_ACTIONS = new Set(['click', 'double_click', 'right_click', 'hover', 'type']);
+const MASKED = /•••|\(filled, \d+ chars\)|^[*•●·∙]+$/;
+
+export function replayIdentity(element) {
+  if (!element || element.frameId || element.framePath || element.flags?.disabled || element.disabled || String(element.state || '').split(/\s+/).includes('disabled')) return null;
+  const role = element.role || element.tag || '';
+  const name = element.ariaLabel || element.placeholder || element.text || element.name || '';
+  if (!role || !name || name.length > 300 || MASKED.test(name)) return null;
+  const href = element.href ? safeUrl(element.href) : '';
+  if (element.href && !href) return null;
+  return { role, name, label: element.ariaLabel || '', region: JSON.stringify([element.region || '', element.context || null]), type: element.type || '', href };
+}
+
+function safeUrl(value) {
+  try {
+    const url = new URL(value);
+    return ['http:', 'https:', 'about:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash ? url.href : null;
+  } catch { return null; }
+}
+
+export async function replayGuard(snapshot) {
+  const url = safeUrl(snapshot?.url);
+  if (!url || snapshot.blockingDialog || snapshot.dialogMessage) return null;
+  const text = JSON.stringify({ text: snapshot.visibleText || '', elements: (snapshot.interactiveElements || []).map((element) => ({ identity: replayIdentity(element), flags: element.flags || {}, state: element.state || '', value: element.value || '' })) });
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return { url, digest: Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('') };
+}
+
+export function sameReplayGuard(left, right) {
+  return Boolean(left && right && left.url === right.url && left.digest === right.digest);
+}
+
+export function captureReplayStep(snapshot, action, index) {
+  const kind = action?.action?.toLowerCase();
+  if (kind === 'navigate') {
+    const url = safeUrl(action.url);
+    return url ? { action: { action: kind, url }, target: null } : null;
+  }
+  if (!ELEMENT_ACTIONS.has(kind) || !action.ref || action.modifiers || action.x != null || action.y != null) return null;
+  const element = snapshot.interactiveElements?.find((item) => String(item.ref) === String(action.ref));
+  const target = replayIdentity(element);
+  if (!target) return null;
+  if (snapshot.interactiveElements.filter((item) => JSON.stringify(replayIdentity(item)) === JSON.stringify(target)).length !== 1) return null;
+  if (kind === 'type' && (typeof action.text !== 'string' || MASKED.test(action.text) || JSON.stringify(target).includes(action.text))) return null;
+  return { action: { action: kind, ...(kind === 'type' ? { inputSlot: `input_${index + 1}`, append: action.append === true, press_enter: action.press_enter === true } : {}) }, target };
+}
+
+export function normalizeReplayPath(path) {
+  if (!path || path.version !== 1 || !Array.isArray(path.steps) || !path.steps.length || path.steps.length > MAX_STEPS) return null;
+  const guard = (value) => value && safeUrl(value.url) === value.url && /^[a-f0-9]{64}$/.test(value.digest) ? { url: value.url, digest: value.digest } : null;
+  const steps = [];
+  for (const step of path.steps) {
+    const before = guard(step?.before);
+    const after = guard(step?.after);
+    const kind = step?.action?.action;
+    if (!before || !after) return null;
+    if (kind === 'navigate') {
+      const url = safeUrl(step.action.url);
+      if (!url || step.target != null) return null;
+      steps.push({ before, after, action: { action: kind, url }, target: null });
+      continue;
+    }
+    if (!ELEMENT_ACTIONS.has(kind) || !step.target) return null;
+    const target = {};
+    for (const key of ['role', 'name', 'label', 'region', 'type', 'href']) {
+      if (typeof step.target[key] !== 'string' || step.target[key].length > 1000 || MASKED.test(step.target[key])) return null;
+      target[key] = step.target[key];
+    }
+    if (!target.role || !target.name) return null;
+    const inputSlot = step.action.inputSlot;
+    if (kind === 'type' && !/^input_[1-9]\d*$/.test(inputSlot)) return null;
+    steps.push({ before, after, action: { action: kind, ...(kind === 'type' ? { inputSlot, append: step.action.append === true, press_enter: step.action.press_enter === true } : {}) }, target });
+  }
+  return { version: 1, steps };
+}
+
+export function replayInputSlots(path) {
+  return [...new Set(normalizeReplayPath(path)?.steps.map((step) => step.action.inputSlot).filter(Boolean) || [])];
+}
+
+export function resolveReplayAction(step, snapshot, inputs) {
+  if (step.action.action === 'navigate') return { ...step.action };
+  const matches = (snapshot.interactiveElements || []).filter((element) => JSON.stringify(replayIdentity(element)) === JSON.stringify(step.target));
+  if (matches.length !== 1) return null;
+  const { inputSlot, ...storedAction } = step.action;
+  const action = { ...storedAction, ref: matches[0].ref };
+  if (inputSlot) {
+    const text = inputs?.[inputSlot];
+    if (typeof text !== 'string' || !text.trim() || MASKED.test(text)) return null;
+    action.text = text;
+  }
+  return action;
+}
