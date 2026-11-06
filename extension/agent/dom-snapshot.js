@@ -854,12 +854,15 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         const nativeRange = tag === 'input' && type === 'range';
         const nativeMeter = tag === 'meter';
         const nativeProgress = tag === 'progress';
+        const nativeBounded = nativeRange || nativeMeter || nativeProgress;
         const defaultMin = role === 'spinbutton' ? undefined : '0';
         const defaultMax = role === 'spinbutton' ? undefined : '100';
-        min = el.getAttribute('aria-valuemin') ?? (nativeMeter ? String(el.min) : nativeProgress ? '0' : nativeRange ? el.min || '0' : defaultMin);
-        max = el.getAttribute('aria-valuemax') ?? (nativeMeter || nativeProgress ? String(el.max) : nativeRange ? el.max || '100' : defaultMax);
-        const nativeValue = tag === 'input' || nativeMeter || nativeProgress && el.hasAttribute('value') ? String(el.value) : '';
-        value = asText(el.getAttribute('aria-valuetext') || el.getAttribute('aria-valuenow') || nativeValue);
+        const nativeMin = nativeRange ? el.min || '0' : nativeMeter ? String(el.min) : '0';
+        const nativeMax = nativeRange ? el.max || '100' : String(el.max);
+        min = nativeBounded ? nativeMin : (el.getAttribute('aria-valuemin') ?? defaultMin);
+        max = nativeBounded ? nativeMax : (el.getAttribute('aria-valuemax') ?? defaultMax);
+        const nativeValue = (tag === 'input' || nativeMeter || (nativeProgress && el.hasAttribute('value'))) ? String(el.value) : '';
+        value = asText(el.getAttribute('aria-valuetext') || nativeValue || el.getAttribute('aria-valuenow') || '');
         if ((isPassword || isPayment || isIdentity) && value) value = '(filled, ' + value.length + ' chars)';
       }
 

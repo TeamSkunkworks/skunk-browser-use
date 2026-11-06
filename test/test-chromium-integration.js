@@ -1496,6 +1496,8 @@ try {
         <div role="progressbar" aria-label="Pending">Pending</div>
         <div role="slider" aria-label="0" aria-valuenow="0">Zero</div>
         <div role="spinbutton" aria-label="PIN" aria-valuenow="1234">PIN</div>
+        <input type="range" aria-label="Brightness" min="0" max="20" value="5" aria-valuenow="99" aria-valuemin="50" aria-valuemax="60">
+        <meter aria-label="Load" min="0" max="10" value="4" aria-valuenow="9"></meter>
       `);
       const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
       const rows = formatObservationLines(snapshot.interactiveElements);
@@ -1512,6 +1514,8 @@ try {
         'progressbar "Waiting" min="0" max="1"',
         'progressbar "Pending" min="0" max="100"',
         'slider "0" value="0" min="0" max="100"',
+        'slider "Brightness" value="5" min="0" max="20"',
+        'meter "Load" value="4" min="0" max="10"',
         'spinbutton "PIN" value="(filled, 4 chars)"',
       ]) assert.ok(rows.includes(expected), rows);
       const quantity = snapshot.interactiveElements.find((el) => el.ariaLabel === 'Quantity');
