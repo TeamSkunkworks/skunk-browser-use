@@ -219,10 +219,10 @@ async function testLocalActionExecutor() {
     assert.ok(!fs.existsSync(path.join(dir, 'big.txt')));
 
     assert.strictEqual(await runLocalAction({ action: 'shell', command: nodeCommand('console.log(42)') }, { scope: 'full' }), 'exit code 0\nstdout:\n42');
-    const cwdCommand = nodeCommand('console.log(process.cwd())');
+    const cwdCommand = nodeCommand("console.log(require('fs').realpathSync.native(process.cwd()))");
     assert.strictEqual(
       await runLocalAction({ action: 'shell', command: cwdCommand, cwd: dir }, { scope: 'full' }),
-      `exit code 0\nstdout:\n${dir}`,
+      `exit code 0\nstdout:\n${fs.realpathSync.native(dir)}`,
     );
     await assert.rejects(
       runLocalAction({ action: 'shell', command: cwdCommand, cwd: 'relative-dir' }, { scope: 'full' }),
