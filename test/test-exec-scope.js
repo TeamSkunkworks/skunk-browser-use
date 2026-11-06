@@ -206,6 +206,9 @@ async function testLocalActionExecutor() {
     await assert.rejects(runLocalAction({ action: 'read_file', path: longFile, cursor: 25200 }, { scope: 'local-read' }), /cursor exceeds file size/);
     await assert.rejects(runLocalAction({ action: 'read_file', path: longFile, cursor: -1 }, { scope: 'local-read' }), /cursor must be a non-negative integer/);
     await assert.rejects(runLocalAction({ action: 'read_file', path: longFile, cursor: 'invalid' }, { scope: 'local-read' }), /cursor must be a non-negative integer/);
+    await assert.rejects(runLocalAction({ action: 'read_file', path: longFile, cursor: true }, { scope: 'local-read' }), /cursor must be a non-negative integer/);
+    await assert.rejects(runLocalAction({ action: 'read_file', path: longFile, cursor: '1e3' }, { scope: 'local-read' }), /cursor must be a non-negative integer/);
+    await assert.rejects(runLocalAction({ action: 'read_file', path: longFile, cursor: '  ' }, { scope: 'local-read' }), /cursor must be a non-negative integer/);
 
     const bigFile = path.join(dir, 'big300k.txt');
     const bigContent = 'y'.repeat(300000);
@@ -241,6 +244,39 @@ async function testLocalActionExecutor() {
     assert.strictEqual(astralPart2, '😀tail');
     const splitTail = await readText('split.txt', { cursor: 262143 });
     assert.strictEqual(splitTail, '한');
+    const alignFile = path.join(dir, 'align.txt');
+    fs.writeFileSync(alignFile, '가나다');
+    assert.strictEqual(await runLocalAction({ action: 'read_file', path: alignFile, cursor: 1 }, { scope: 'local-read' }), '나다');
+    assert.strictEqual(await runLocalAction({ action: 'read_file', path: alignFile, cursor: 2 }, { scope: 'local-read' }), '나다');
+
+    const emojiFile = path.join(dir, 'emoji-step.txt');
+    fs.writeFileSync(emojiFile, 'a😀b');
+    const em1 = await runLocalAction({ action: 'read_file', path: emojiFile, cursor: 0, maxLength: 1 }, { scope: 'local-read' });
+    assert.strictEqual(em1, 'a\n[truncated: 6 bytes total, next cursor 1]');
+    const em2 = await runLocalAction({ action: 'read_file', path: emojiFile, cursor: 1, maxLength: 1 }, { scope: 'local-read' });
+    assert.strictEqual(em2, '😀\n[truncated: 6 bytes total, next cursor 5]');
+    const em3 = await runLocalAction({ action: 'read_file', path: emojiFile, cursor: 5, maxLength: 1 }, { scope: 'local-read' });
+    assert.strictEqual(em3, 'b');
+
+    const invalidByteFile = path.join(dir, 'invalid-byte.txt');
+    fs.writeFileSync(invalidByteFile, Buffer.concat([Buffer.alloc(300007, 0x61), Buffer.from([0xff]), Buffer.alloc(100000, 0x62)]));
+    let invalidCursor = 0;
+    let invalidRead = '';
+    while (true) {
+      const chunk = await runLocalAction({ action: 'read_file', path: invalidByteFile, cursor: invalidCursor, maxLength: 20000 }, { scope: 'local-read' });
+      if (chunk === '(empty file)') break;
+      const match = chunk.match(/\n\[truncated: \d+ bytes total, next cursor (\d+)\]$/);
+      if (match) {
+        invalidRead += chunk.slice(0, match.index);
+        invalidCursor = Number(match[1]);
+      } else {
+        invalidRead += chunk;
+        break;
+      }
+    }
+    const expectedDirect = new TextDecoder('utf-8').decode(fs.readFileSync(invalidByteFile));
+    assert.strictEqual(invalidRead, expectedDirect);
+    assert.strictEqual(invalidRead.length, 400008);
 
     await assert.rejects(
       runLocalAction({ action: 'write_file', path: path.join(dir, 'x.txt'), content: 'x' }, { scope: 'local-read' }),

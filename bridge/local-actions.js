@@ -151,11 +151,17 @@ function looksBinary(text) {
 
 function parseCursor(rawCursor) {
   if (rawCursor == null || rawCursor === '') return 0;
-  const cursor = Number(rawCursor);
-  if (!Number.isInteger(cursor) || cursor < 0) {
-    throw new Error('cursor must be a non-negative integer');
+  if (typeof rawCursor === 'number') {
+    if (!Number.isSafeInteger(rawCursor) || rawCursor < 0) {
+      throw new Error('cursor must be a non-negative integer');
+    }
+    return rawCursor;
   }
-  return cursor;
+  if (typeof rawCursor === 'string' && /^\d+$/.test(rawCursor)) {
+    const cursor = Number(rawCursor);
+    if (Number.isSafeInteger(cursor)) return cursor;
+  }
+  throw new Error('cursor must be a non-negative integer');
 }
 
 function detectFileEncoding(bytes, truncated) {
@@ -173,21 +179,28 @@ function detectFileEncoding(bytes, truncated) {
   return { encoding: 'euc-kr', bomLength: 0, note: CP949_NOTE };
 }
 
-function byteLengthForEncoding(text, encoding) {
-  if (encoding === 'utf-8') {
-    return Buffer.byteLength(text, 'utf8');
+function bytesConsumedFor(chunk, body, text, encoding, isEof) {
+  if (!body) return 0;
+  if (isEof && body === text) {
+    return chunk.length;
   }
   if (encoding === 'utf-16le' || encoding === 'utf-16be') {
-    return text.length * 2;
+    return body.length * 2;
   }
-  if (encoding === 'euc-kr') {
-    let bytes = 0;
-    for (let i = 0; i < text.length; i++) {
-      bytes += text.charCodeAt(i) <= 0x7F ? 1 : 2;
+  let low = 0;
+  let high = chunk.length;
+  let ans = chunk.length;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    const decoded = decodeChunk(chunk.subarray(0, mid), encoding, true);
+    if (decoded.length >= body.length) {
+      ans = mid;
+      high = mid - 1;
+    } else {
+      low = mid + 1;
     }
-    return bytes;
   }
-  return Buffer.byteLength(text, 'utf8');
+  return ans;
 }
 
 function alignChunkStart(chunk, startOffset, encoding, bomLength) {
@@ -250,6 +263,7 @@ async function readFile(action) {
   let note;
   let startOffset = cursor;
   let rawChunk;
+  let isEof = false;
   try {
     const headLength = Math.min(stats.size, READ_BYTES_LIMIT);
     const headBuffer = Buffer.alloc(headLength);
@@ -281,14 +295,18 @@ async function readFile(action) {
     const aligned = alignChunkStart(rawChunk, startOffset, encoding, bomLength);
     startOffset = aligned.startOffset;
     rawChunk = aligned.chunk;
-    const isEof = startOffset + rawChunk.length >= stats.size;
+    isEof = startOffset + rawChunk.length >= stats.size;
     text = decodeChunk(rawChunk, encoding, !isEof);
   } finally {
     await handle.close();
   }
-  const body = clipText(text, limit);
+  let body = clipText(text, limit);
+  if (!body && text.length > 0) {
+    const firstCodePointLength = (text.codePointAt(0) > 0xFFFF) ? 2 : 1;
+    body = text.slice(0, firstCodePointLength);
+  }
   if (!body) return '(empty file)';
-  const bytesConsumed = byteLengthForEncoding(body, encoding);
+  const bytesConsumed = bytesConsumedFor(rawChunk, body, text, encoding, isEof);
   const nextCursor = startOffset + bytesConsumed;
   const isTruncated = nextCursor < stats.size;
   const lines = [body];
