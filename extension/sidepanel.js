@@ -27,6 +27,7 @@ import { prepareUserImage } from './user-image-input.js';
 import { modelScreenAllowed } from './agent/screen-capture.js';
 import { formatRunResult, handleMcpPanelRequest, mcpNotice, mcpRefusalText } from './mcp-panel.js';
 import { USER_INSTRUCTIONS_LIMIT, instructionsForRun } from './user-instructions.js';
+import { EXPORTED_SETTING_KEYS, buildSettingsExport, parseSettingsFile } from './settings-transfer.js';
 
 const globalStatusDot = document.getElementById('globalStatusDot');
 const btnNewChat = document.getElementById('btnNewChat');
@@ -133,6 +134,11 @@ const schedWindowEnd = document.getElementById('schedWindowEnd');
 const schedTokenHint = document.getElementById('schedTokenHint');
 const schedFormError = document.getElementById('schedFormError');
 const btnCreateShortcut = document.getElementById('btnCreateShortcut');
+const btnExportSettings = document.getElementById('btnExportSettings');
+const btnImportSettings = document.getElementById('btnImportSettings');
+const settingsImportInput = document.getElementById('settingsImportInput');
+const settingsTransferError = document.getElementById('settingsTransferError');
+const settingsTransferStatus = document.getElementById('settingsTransferStatus');
 
 function modelChipLabel(id) {
   if (!id || id === 'default') return 'agy 기본값';
@@ -2108,6 +2114,75 @@ async function handleScopeChange(e) {
   preparedStandby = false;
   if (promptInput.value.trim().length > 0) maybePrepareSession();
 }
+
+function withSlash(command) {
+  return command.startsWith('/') ? command : '/' + command;
+}
+
+function showSettingsTransferMessage(message, isError = false) {
+  settingsTransferError.textContent = isError ? message : '';
+  settingsTransferError.classList.toggle('hidden', !isError);
+  settingsTransferStatus.textContent = isError ? '' : message;
+  settingsTransferStatus.classList.toggle('hidden', isError);
+}
+
+async function handleExportSettings() {
+  try {
+    const stored = await chrome.storage.local.get(EXPORTED_SETTING_KEYS);
+    const shortcuts = await scheduler.getShortcuts();
+    const data = buildSettingsExport(stored, shortcuts);
+    downloadBlob(
+      new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }),
+      `agy-settings-${data.exportedAt.slice(0, 10)}.json`,
+    );
+    showSettingsTransferMessage(`설정 ${Object.keys(data.settings).length}개와 단축키 ${data.shortcuts.length}개를 내보냈습니다.`);
+  } catch (err) {
+    showSettingsTransferMessage(`내보내기에 실패했습니다: ${err.message}`, true);
+  }
+}
+
+async function applyImportedSettings(settings) {
+  if (settings.preferredModel !== undefined) {
+    setModelValue(resolveSelectedModel(baseModelIds(availableModels), settings.preferredModel));
+  }
+  if (settings.preferredEffort !== undefined) preferredEffort = settings.preferredEffort;
+  if (settings.execScope !== undefined) execScope = settings.execScope;
+  renderEffortOptions();
+  renderExecScope();
+  await loadHistorySettings();
+  const sessionChanged = ['preferredModel', 'preferredEffort', 'execScope'].some((key) => settings[key] !== undefined);
+  if (sessionChanged) {
+    preparedStandby = false;
+    if (promptInput.value.trim().length > 0) maybePrepareSession();
+  }
+}
+
+async function handleImportSettingsFile() {
+  const file = settingsImportInput.files?.[0];
+  if (!file) return;
+  try {
+    const { settings, shortcuts } = parseSettingsFile(await file.text());
+    if (settings.execScope && isWiderScope(settings.execScope, execScope) && !globalThis.confirm(EXEC_SCOPE_CONFIRMS[settings.execScope])) {
+      delete settings.execScope;
+    }
+    const list = await scheduler.importShortcuts(shortcuts);
+    await chrome.storage.local.set(settings);
+    await applyImportedSettings(settings);
+    await renderShortcutsList();
+    const added = list.slice(list.length - shortcuts.length);
+    const renamed = added.filter((item, index) => item.command !== withSlash(shortcuts[index].command)).length;
+    const armed = added.filter((item) => item.schedule?.enabled).length;
+    const parts = [`설정 ${Object.keys(settings).length}개와 단축키 ${shortcuts.length}개를 가져왔습니다.`];
+    if (renamed) parts.push(`이름이 겹친 단축키 ${renamed}개는 새 명령어로 추가했습니다.`);
+    if (armed) parts.push(`예약이 켜진 단축키 ${armed}개는 예약 시각에 자동 실행됩니다.`);
+    showSettingsTransferMessage(parts.join(' '));
+  } catch (err) {
+    showSettingsTransferMessage(`가져오기에 실패했습니다: ${err.message}`, true);
+  } finally {
+    settingsImportInput.value = '';
+  }
+}
+
 function setupPromptListeners() {
   promptInput.addEventListener('input', handlePromptInput);
   promptInput.addEventListener('keydown', handlePromptKeydown);
@@ -2272,6 +2347,9 @@ function setupSettingsDrawerListeners() {
 
   schedType.addEventListener('change', toggleSchedFields);
   btnCreateShortcut.onclick = handleCreateShortcut;
+  btnExportSettings.onclick = handleExportSettings;
+  btnImportSettings.onclick = () => settingsImportInput.click();
+  settingsImportInput.onchange = handleImportSettingsFile;
 }
 
 function bindHistoryLimitInput(input, storageKey) {

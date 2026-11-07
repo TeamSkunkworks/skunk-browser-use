@@ -1,0 +1,124 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  SETTINGS_FILE_FORMAT,
+  SETTINGS_FILE_VERSION,
+  buildSettingsExport,
+  parseSettingsFile,
+} from '../extension/settings-transfer.js';
+
+const exportedAt = new Date(Date.UTC(2026, 10, 10, 1, 2, 3));
+
+const storedSettings = {
+  preferredModel: 'gemini-2.5-pro',
+  preferredEffort: 'high',
+  execScope: 'local-read',
+  historyEnabled: false,
+  historyMaskInputs: true,
+  historyMaxEntries: 50,
+  historyMaxDays: 7,
+  bridgeToken: 'secret-token',
+  bridgePort: 4317,
+  runHistoryIndex: [{ id: 'thread-1' }],
+  'runHistory:thread-1': [{ goal: 'private' }],
+};
+
+const savedShortcut = {
+  id: 'sc_1',
+  command: '/report',
+  title: 'Report',
+  prompt: 'write report',
+  schedule: { enabled: true, type: 'daily', time: '09:00', lastRunKey: '2026-11-09', lastRunTimestamp: 1234 },
+  createdAt: 1,
+  updatedAt: 2,
+  maxTokens: 5000,
+  closeTabsOnSuccess: true,
+};
+
+test('export contains only the portable settings and drops secrets, bridge state and run history', () => {
+  const data = buildSettingsExport(storedSettings, [], exportedAt);
+  assert.deepEqual(data.settings, {
+    preferredModel: 'gemini-2.5-pro',
+    preferredEffort: 'high',
+    execScope: 'local-read',
+    historyEnabled: false,
+    historyMaskInputs: true,
+    historyMaxEntries: 50,
+    historyMaxDays: 7,
+  });
+});
+
+test('export strips run bookkeeping and storage identity from shortcuts while keeping the portable fields', () => {
+  const data = buildSettingsExport({}, [savedShortcut], exportedAt);
+  assert.deepEqual(data.shortcuts, [{
+    command: '/report',
+    title: 'Report',
+    prompt: 'write report',
+    schedule: { enabled: true, type: 'daily', time: '09:00' },
+    maxTokens: 5000,
+    closeTabsOnSuccess: true,
+  }]);
+});
+
+test('exported file records the format, version and export time', () => {
+  const data = buildSettingsExport({}, [], exportedAt);
+  assert.equal(data.format, SETTINGS_FILE_FORMAT);
+  assert.equal(data.version, SETTINGS_FILE_VERSION);
+  assert.equal(data.exportedAt, '2026-11-10T01:02:03.000Z');
+});
+
+test('an exported file parses back to the same settings and shortcut entries', () => {
+  const data = buildSettingsExport(storedSettings, [savedShortcut], exportedAt);
+  const parsed = parseSettingsFile(JSON.stringify(data));
+  assert.deepEqual(parsed.settings, data.settings);
+  assert.deepEqual(parsed.shortcuts, [{
+    command: '/report',
+    title: 'Report',
+    prompt: 'write report',
+    schedule: { enabled: true, type: 'daily', time: '09:00' },
+    maxTokens: 5000,
+    closeTabsOnSuccess: true,
+  }]);
+});
+
+test('settings with values outside their allowed range are dropped on parse', () => {
+  const text = JSON.stringify({
+    format: SETTINGS_FILE_FORMAT,
+    version: SETTINGS_FILE_VERSION,
+    settings: {
+      preferredModel: 'gemini-2.5-flash',
+      execScope: 'root',
+      historyEnabled: 'yes',
+      historyMaxEntries: 5000,
+      historyMaxDays: 0,
+      historyMaskInputs: false,
+    },
+    shortcuts: [],
+  });
+  assert.deepEqual(parseSettingsFile(text).settings, {
+    preferredModel: 'gemini-2.5-flash',
+    historyMaskInputs: false,
+  });
+});
+
+test('parse rejects text that is not JSON', () => {
+  assert.throws(() => parseSettingsFile('{not json'), /JSON 형식/);
+});
+
+test('parse rejects a file that was not exported by this app', () => {
+  assert.throws(() => parseSettingsFile(JSON.stringify({ format: 'other', version: 1, shortcuts: [] })), /내보낸 설정 파일이 아닙니다/);
+});
+
+test('parse rejects an unsupported file version', () => {
+  const text = JSON.stringify({ format: SETTINGS_FILE_FORMAT, version: 99, shortcuts: [] });
+  assert.throws(() => parseSettingsFile(text), /지원하지 않는 설정 파일 버전/);
+});
+
+test('parse rejects a shortcut without a prompt and names its position', () => {
+  const text = JSON.stringify({
+    format: SETTINGS_FILE_FORMAT,
+    version: SETTINGS_FILE_VERSION,
+    shortcuts: [{ command: '/ok', prompt: 'run' }, { command: '/broken' }],
+  });
+  assert.throws(() => parseSettingsFile(text), /단축어 2번/);
+});

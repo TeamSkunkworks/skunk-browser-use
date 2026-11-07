@@ -1446,6 +1446,53 @@ try {
     }),
   );
 
+  await run('설정 백업: 내보낸 설정과 단축키를 다시 가져오면 복원되고 이름이 겹친 단축키는 덮어쓰지 않는다', () =>
+    openSidepanel({ storage: { preferredEffort: 'low' } }, async (page) => {
+      await page.click('#btnOpenSettings');
+      await page.fill('#schedCmd', 'report');
+      await page.fill('#schedPrompt', '주간 보고서 작성');
+      await page.click('#btnCreateShortcut');
+      await waitForText(page, '.shortcut-cmd', '/report');
+
+      const [download] = await Promise.all([
+        page.waitForEvent('download'),
+        page.click('#btnExportSettings'),
+      ]);
+      const exported = JSON.parse(fs.readFileSync(await download.path(), 'utf8'));
+      assert.strictEqual(exported.format, 'agy-browser-use-settings');
+      assert.strictEqual(exported.settings.preferredEffort, 'low');
+      assert.strictEqual(exported.shortcuts.length, 1);
+      assert.strictEqual(exported.shortcuts[0].prompt, '주간 보고서 작성');
+
+      await page.setInputFiles('#settingsImportInput', {
+        name: 'settings.json',
+        mimeType: 'application/json',
+        buffer: Buffer.from(JSON.stringify({
+          format: 'agy-browser-use-settings',
+          version: 1,
+          settings: { preferredEffort: 'high' },
+          shortcuts: [{ command: exported.shortcuts[0].command, prompt: '가져온 보고서' }],
+        })),
+      });
+      await waitForText(page, '#settingsTransferStatus', '이름이 겹친 단축키 1개는 새 명령어로 추가했습니다.');
+      assert.strictEqual(await page.locator('.shortcut').count(), 2);
+      assert.strictEqual(await page.locator('.shortcut').nth(0).getAttribute('title'), '주간 보고서 작성');
+      await waitForText(page, '#savedShortcutsList', '/report-2');
+      assert.strictEqual(
+        await page.evaluate(async () => (await chrome.storage.local.get('preferredEffort')).preferredEffort),
+        'high',
+      );
+
+      await page.setInputFiles('#settingsImportInput', {
+        name: 'broken.json',
+        mimeType: 'application/json',
+        buffer: Buffer.from('{"format":"other"}'),
+      });
+      await waitForText(page, '#settingsTransferError', '가져오기에 실패했습니다');
+      assert.strictEqual(await page.locator('.shortcut').count(), 2);
+    }),
+  );
+
   await run('단축키: 반복을 켜야 끝나면 전용 탭 닫기가 보이고, 켠 예약만 저장한다', () =>
     openSidepanel({}, async (page) => {
       await page.click('#btnOpenSettings');

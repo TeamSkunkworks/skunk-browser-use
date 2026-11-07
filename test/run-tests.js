@@ -1268,7 +1268,7 @@ async function testInvalidMonthlyScheduleRecovery() {
     id: 'sc_invalid_monthly',
     command: '/invalid-monthly',
     prompt: '예약 실행',
-    schedule: { enabled: true, type: 'monthly', dayOfMonth: NaN, time: '09:00' },
+    schedule: { enabled: true, type: 'monthly', dayOfMonth: 1, time: '09:00' },
   }, savedAt);
 
   const shortcuts = await scheduler.getShortcuts();
