@@ -886,6 +886,10 @@ async function testSensitiveDataMasking() {
   assert.strictEqual(findUploadAcceptMismatch(['/tmp/a.pdf', '/tmp/b.txt'], 'application/pdf'), '/tmp/b.txt');
   assert.strictEqual(findUploadAcceptMismatch(['/tmp/a.unknownext'], 'image/*'), '');
   assert.strictEqual(findUploadAcceptMismatch(['"/tmp/a.txt"'], '.pdf'), '/tmp/a.txt');
+  assert.strictEqual(findUploadAcceptMismatch(['"/tmp/a.txt"'], '.txt'), '');
+  assert.strictEqual(findUploadAcceptMismatch(['/tmp/a.txt'], 'foo'), '');
+  assert.strictEqual(findUploadAcceptMismatch(['/tmp/a.txt'], '*/*'), '');
+  assert.strictEqual(findUploadAcceptMismatch(['/tmp/a.txt'], 'foo, .pdf'), '/tmp/a.txt');
   const uploadInputController = (inputState) => {
     const controller = new CdpController();
     const commands = [];
@@ -896,7 +900,10 @@ async function testSensitiveDataMasking() {
       if (method === 'Runtime.evaluate') return { result: { objectId: 'obj-1' } };
       if (method === 'DOM.requestNode') return { nodeId: 7 };
       if (method === 'Runtime.callFunctionOn') {
-        return params.functionDeclaration.includes('this.files')
+        const isCount = params.functionDeclaration.includes('this.files');
+        if (isCount && inputState.countFails) throw new Error('count failed');
+        if (!isCount && inputState.infoFails) throw new Error('info failed');
+        return isCount
           ? { result: { value: inputState.filesAfter } }
           : { result: { value: { multiple: inputState.multiple, accept: inputState.accept } } };
       }
@@ -928,6 +935,17 @@ async function testSensitiveDataMasking() {
   const emptyAfter = uploadInputController({ multiple: false, accept: '', filesAfter: 0 });
   assert.deepStrictEqual(
     await emptyAfter.controller.upload(1, { ref: 2, path: '/tmp/a.txt' }),
+    { ok: false, reason: 'upload_not_applied' },
+  );
+  const infoFailed = uploadInputController({ infoFails: true, filesAfter: 1 });
+  assert.deepStrictEqual(
+    await infoFailed.controller.upload(1, { ref: 2, path: '/tmp/a.txt' }),
+    { ok: false, reason: 'upload_not_applied' },
+  );
+  assert.ok(!infoFailed.commands.includes('DOM.setFileInputFiles'));
+  const countFailed = uploadInputController({ multiple: false, accept: '', countFails: true });
+  assert.deepStrictEqual(
+    await countFailed.controller.upload(1, { ref: 2, path: '/tmp/a.txt' }),
     { ok: false, reason: 'upload_not_applied' },
   );
   const stalled = nextRepeatState({ previousSignature: 'same', lastActionType: 'click', lastActionRef: 4, streakAction: 'click 4', unchangedStreak: 1 }, 'same');
@@ -5865,11 +5883,13 @@ async function testObservationGaps() {
   const calls = [];
   let listener = null;
   globalThis.chrome.runtime = { lastError: null };
+  let lastSetFileCount = 0;
   globalThis.chrome.debugger = {
     attach: async () => {},
     detach: async () => {},
     sendCommand: (target, method, params, cb) => {
       calls.push({ method, sessionId: target.sessionId || '', frameId: params?.frameId, params });
+      if (method === 'DOM.setFileInputFiles') lastSetFileCount = params.files.length;
       if (method === 'Runtime.evaluate' && params?.returnByValue === false) {
         cb({ result: { objectId: 'obj-1', type: 'object', subtype: 'node' } });
         return;
@@ -5890,6 +5910,10 @@ async function testObservationGaps() {
       }
       if (method === 'DOM.requestNode') {
         cb({ nodeId: 42 });
+        return;
+      }
+      if (method === 'Runtime.callFunctionOn') {
+        cb({ result: { value: String(params?.functionDeclaration || '').includes('this.files') ? lastSetFileCount : { multiple: true, accept: '' } } });
         return;
       }
       if (method === 'Page.createIsolatedWorld') {

@@ -1579,9 +1579,13 @@ function uploadFileExtension(file) {
 }
 
 export function findUploadAcceptMismatch(files, accept) {
-  const tokens = String(accept || '').split(',').map((token) => token.trim().toLowerCase()).filter(Boolean);
-  if (!tokens.length) return '';
-  for (const file of files) {
+  const tokens = String(accept || '')
+    .split(',')
+    .map((token) => token.trim().toLowerCase())
+    .filter((token) => /^\.[^\s/]+$/.test(token) || /^[^\s/*]+\/(\*|[^\s/*]+)$/.test(token) || token === '*/*');
+  if (!tokens.length || tokens.includes('*/*')) return '';
+  for (const rawFile of files) {
+    const file = normalizeUploadPath(rawFile);
     const extension = uploadFileExtension(file);
     const mime = UPLOAD_MIME_BY_EXTENSION[extension] || '';
     let matched = false;
@@ -1597,7 +1601,7 @@ export function findUploadAcceptMismatch(files, accept) {
         else if (mime === token) matched = true;
       }
     }
-    if (!matched && !undecidable) return normalizeUploadPath(file);
+    if (!matched && !undecidable) return file;
   }
   return '';
 }
@@ -2941,8 +2945,9 @@ export class CdpController {
           returnByValue: true,
         }).catch(() => null);
         const info = inputInfo?.result?.value;
-        if (info && !info.multiple && clean.length > 1) return { ok: false, reason: 'multiple_not_allowed' };
-        if (info && findUploadAcceptMismatch(clean, info.accept)) return { ok: false, reason: 'file_type_not_accepted' };
+        if (!info) return { ok: false, reason: 'upload_not_applied' };
+        if (!info.multiple && clean.length > 1) return { ok: false, reason: 'multiple_not_allowed' };
+        if (findUploadAcceptMismatch(clean, info.accept)) return { ok: false, reason: 'file_type_not_accepted' };
         try {
           await this.sendCommand(scoped.target, 'DOM.setFileInputFiles', { nodeId: node.nodeId, files: clean });
         } catch (_) {
@@ -2953,8 +2958,8 @@ export class CdpController {
           functionDeclaration: 'function() { return this.files ? this.files.length : 0; }',
           returnByValue: true,
         }).catch(() => null);
-        const count = Number.isFinite(applied?.result?.value) ? applied.result.value : clean.length;
-        if (count < 1) return { ok: false, reason: 'upload_not_applied' };
+        const count = applied?.result?.value;
+        if (!Number.isFinite(count) || count < 1) return { ok: false, reason: 'upload_not_applied' };
         return { ok: true, detail: `uploaded ${count} file(s)` };
       } catch (err) {
         if (err?.isDialogOpened) throw err;
