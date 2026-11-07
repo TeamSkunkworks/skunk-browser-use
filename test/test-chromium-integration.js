@@ -320,6 +320,15 @@ setTimeout(() => {
   '/aria-switch': `<html><body><button id="s" role="switch" aria-checked="false" onclick="this.setAttribute('aria-checked', String(this.getAttribute('aria-checked') !== 'true'))">알림 받기</button></body></html>`,
   '/aria-pressed': `<html><body><button id="p" aria-pressed="false" onclick="this.setAttribute('aria-pressed', String(this.getAttribute('aria-pressed') !== 'true'))">굵게</button></body></html>`,
   '/aria-checkbox': `<html><body><div id="c" role="checkbox" tabindex="0" aria-checked="false" onclick="this.setAttribute('aria-checked', String(this.getAttribute('aria-checked') !== 'true'))">약관 동의</div></body></html>`,
+  '/aria-state-extra': `<html><body>
+<div role="tree"><div role="treeitem" aria-expanded="false" tabindex="0">docs</div><div role="treeitem" aria-expanded="true" tabindex="0">src</div></div>
+<details><summary>Advanced options</summary><p>hidden</p></details>
+<details open><summary>Notes</summary><p>shown</p></details>
+<div role="columnheader" aria-sort="ascending" tabindex="0">Name</div>
+<div role="checkbox" aria-checked="mixed" tabindex="0">Select all</div>
+<nav><a href="/h" aria-current="page">Home</a></nav>
+<input aria-label="Email" aria-invalid="true">
+</body></html>`,
   '/form-constraints': `<html><body>
 <input id="ro" value="고정 값" readonly aria-label="주문 번호">
 <input id="rq" aria-label="이메일" required>
@@ -2230,6 +2239,21 @@ for (const id of ['expiry', 'birth']) {
       }),
     );
   }
+
+  await run('관찰 상태: 접힘·정렬·혼합 선택·현재 위치·입력 오류가 관찰 줄에 보인다', () =>
+    withController('/aria-state-extra', async ({ ctl }) => {
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const rows = formatObservationLines(snapshot.interactiveElements);
+      assert.match(rows, /treeitem "docs" collapsed/, rows);
+      assert.match(rows, /treeitem "src" expanded/, rows);
+      assert.match(rows, /"Advanced options" collapsed/, rows);
+      assert.match(rows, /"Notes" expanded/, rows);
+      assert.match(rows, /columnheader "Name" sort=ascending/, rows);
+      assert.match(rows, /checkbox "Select all" mixed/, rows);
+      assert.match(rows, /link "Home" current=page/, rows);
+      assert.match(rows, /textbox "Email" invalid/, rows);
+    }),
+  );
 
   await run('관찰 상태: readonly·required 입력과 ARIA 속성이 관찰 줄에 보이고 잠금 전환이 페이지 서명을 바꾼다', () =>
     withController('/form-constraints', async ({ ctl }) => {
