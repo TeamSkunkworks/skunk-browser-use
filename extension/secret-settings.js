@@ -1,4 +1,4 @@
-import { normalizeSecretValues } from './secret-values.js';
+import { SECRET_VALUE_MIN_LENGTH, isUsableSecretValue, normalizeSecretValues } from './secret-values.js';
 
 export const SECRET_VALUES_KEY = 'secretValues';
 
@@ -90,6 +90,10 @@ export function createSecretSettings({ elements, onChange }) {
     const typedValue = valueInput.value;
     if (!current && !typedValue) {
       setError('값을 입력해 주세요.');
+      return;
+    }
+    if (typedValue && !isUsableSecretValue(typedValue)) {
+      setError(`값은 공백을 제외하고 ${SECRET_VALUE_MIN_LENGTH}자 이상 적어 주세요.`);
       return;
     }
     const record = { name, value: typedValue || current.value, domains };

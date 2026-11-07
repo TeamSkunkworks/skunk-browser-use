@@ -1,4 +1,9 @@
 const SECRET_REFERENCE = /\{\{secret:([^{}]+)\}\}/g;
+export const SECRET_VALUE_MIN_LENGTH = 3;
+
+export function isUsableSecretValue(value) {
+  return typeof value === 'string' && value.trim().length >= SECRET_VALUE_MIN_LENGTH;
+}
 
 export function normalizeSecretValues(entries) {
   if (!Array.isArray(entries)) return [];
@@ -6,7 +11,7 @@ export function normalizeSecretValues(entries) {
   return entries.flatMap((entry) => {
     const name = typeof entry?.name === 'string' ? entry.name.trim() : '';
     const value = typeof entry?.value === 'string' ? entry.value : '';
-    if (!name || /[{}\r\n]/.test(name) || !value || names.has(name)) return [];
+    if (!name || /[{}\r\n]/.test(name) || !isUsableSecretValue(value) || names.has(name)) return [];
     const input = entry.domains ?? [];
     if (!Array.isArray(input) && typeof input !== 'string') return [];
     const domains = (Array.isArray(input) ? input : input.split(/[,\s]+/)).filter(Boolean).map((domain) => String(domain).trim().toLowerCase());

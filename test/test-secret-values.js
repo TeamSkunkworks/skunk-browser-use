@@ -131,6 +131,20 @@ test('normalizeSecretValues drops entries with an empty value, an empty or contr
   assert.deepEqual(normalized, [{ name: 'pw', value: SECRET, domains: [] }]);
 });
 
+test('normalizeSecretValues drops blank values and values under three characters but keeps the typed value exact', () => {
+  const normalized = normalizeSecretValues([
+    { name: 'blank', value: '   ', domains: [] },
+    { name: 'tabs', value: '\t\n', domains: [] },
+    { name: 'short', value: '12', domains: [] },
+    { name: 'cvc', value: '123', domains: [] },
+    { name: 'padded', value: ' 123 ', domains: [] },
+  ]);
+  assert.deepEqual(normalized, [
+    { name: 'cvc', value: '123', domains: [] },
+    { name: 'padded', value: ' 123 ', domains: [] },
+  ]);
+});
+
 test('a malformed domain drops the whole entry instead of making it unrestricted', () => {
   const entries = [{ name: 'pw', value: SECRET, domains: ['bad host/path'] }];
   const vault = createSecretVault(entries);
@@ -341,4 +355,22 @@ test('persisted history retains opaque references with input masking enabled', (
   });
   assert.equal(turn.steps[0].action, 'type [Ref 2] "{{secret:pw}}"');
   assert.equal(turn.steps[0].reason, 'Used {{secret:pw}}');
+});
+
+test('save_pdf is refused while a secret value is registered and runs once none is', async () => {
+  const saved = [];
+  const loop = new AgentLoop({
+    cdpController: {
+      savePdf: async (tabId) => {
+        saved.push(tabId);
+        return { ok: true, filename: 'page.pdf' };
+      },
+    },
+  });
+  loop.secretVault = createSecretVault(PW_ON_LOGIN);
+  assert.deepEqual(await loop.dispatchAction({ action: 'save_pdf' }, null), { ok: false, reason: 'secret_values_registered' });
+  assert.deepEqual(saved, []);
+  loop.secretVault = createSecretVault([]);
+  assert.deepEqual(await loop.dispatchAction({ action: 'save_pdf' }, null), { ok: true, filename: 'page.pdf' });
+  assert.equal(saved.length, 1);
 });

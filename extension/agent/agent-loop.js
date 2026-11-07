@@ -1493,6 +1493,7 @@ export class AgentLoop {
         return this.cdpController.callSiteTool(tabId, { tool: action.tool || action.text || '', args: action.args });
 
       case 'save_pdf':
+        if (this.secretVault.entries.length) return { ok: false, reason: 'secret_values_registered' };
         return this.cdpController.savePdf(tabId, {
           landscape: action.landscape,
           printBackground: action.printBackground,

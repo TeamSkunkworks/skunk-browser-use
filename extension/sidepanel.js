@@ -1150,7 +1150,7 @@ function collectReplayInputs(replayPath) {
 async function handleUserSubmit(promptText, options = {}) {
   const fromComposer = promptText === undefined;
   const rawGoal = (promptText || promptInput.value || '').trim();
-  await refreshSecretVault();
+  if (!secretVaultLoaded) await refreshSecretVault();
   const goal = secretVault.redact(rawGoal);
   if (fromComposer && preparingImageCount > 0) {
     setAttachmentHint('이미지를 준비하는 중이에요. 잠시 후 다시 보내 주세요.');
