@@ -4,6 +4,7 @@ import { createInteractionScope } from './interaction-scope.js';
 import { getPageFingerprintScript, PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
 import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, formatSearchDetail, formatToolsDetail, pageTextCapInline, sliceRead, sliceTable, textHelpersSource } from './page-tools.js';
 import { MODEL_SCREEN_JPEG_QUALITY, MODEL_SCREEN_MAX_SIDE } from './screen-capture.js';
+import { createSecretVault } from '../secret-values.js';
 
 export { PAGE_FINGERPRINT_SCRIPT };
 
@@ -1695,6 +1696,7 @@ export function buildSettleStopScript() {
 
 export class CdpController {
   constructor() {
+    this.secretVault = createSecretVault([]);
     this.session = null;
     this.commandTimeoutMs = 60000;
     this.panelShotTimeoutMs = 4000;
@@ -2098,6 +2100,7 @@ export class CdpController {
         settled = true;
         clearTimeout(timer);
         if (onDialog) this._dialogWaiters.delete(onDialog);
+        if (fn === reject && value instanceof Error) value.message = this.secretVault.redact(value.message);
         fn(value);
       };
       if (watchDialog) {
@@ -2137,7 +2140,7 @@ export class CdpController {
     if (contextId) params.contextId = contextId;
     const result = await this.sendCommand(target, 'Runtime.evaluate', params, timeoutMs);
     if (result?.exceptionDetails) {
-      throw new Error('CDP evaluation error: ' + JSON.stringify(result.exceptionDetails));
+      throw new Error('CDP evaluation error: ' + this.secretVault.redact(JSON.stringify(result.exceptionDetails)));
     }
     return result?.result?.value;
   }
@@ -2875,6 +2878,7 @@ export class CdpController {
       const scopedResult = await this.scopeStrict(target, { sessionId, frameId });
       if (!scopedResult.ok) return scopedResult;
       const scoped = scopedResult.scoped;
+      ({ text, option } = await this.resolveSecretInput(scoped, { text, option }));
       let result;
       try {
         result = await this.evaluate(scoped.target, buildFormInputScript(ref, text, option, checked), { userGesture: true, contextId: scoped.contextId });
@@ -3110,8 +3114,25 @@ export class CdpController {
       if (!ref) return { ok: false, reason: 'missing_ref' };
       const scopedResult = await this.scopeStrict(target, { sessionId, frameId });
       if (!scopedResult.ok) return scopedResult;
-      return this.typeInScope(scopedResult.scoped, { ref, text, append, pressEnter: press_enter });
+      const scoped = scopedResult.scoped;
+      ({ text } = await this.resolveSecretInput(scoped, { text }));
+      return this.typeInScope(scoped, { ref, text, append, pressEnter: press_enter });
     });
+  }
+
+  async resolveSecretInput(scoped, fields) {
+    const redacted = this.secretVault.redact(fields);
+    if (!Object.values(redacted).some((value) => typeof value === 'string' && value.includes('{{secret:'))) return fields;
+    if (!scoped.contextId) {
+      const frameId = (await this.sendCommand(scoped.target, 'Page.getFrameTree', {}))?.frameTree?.frame?.id;
+      if (!frameId) throw new Error('secret_domain_not_allowed');
+      const world = await this.sendCommand(scoped.target, 'Page.createIsolatedWorld', { frameId, worldName: 'agy-browser-use' });
+      if (!world?.executionContextId) throw new Error('secret_domain_not_allowed');
+      scoped.contextId = world.executionContextId;
+    }
+    scoped.secretInput = true;
+    const url = await this.evaluate(scoped.target, 'location.href', { contextId: scoped.contextId });
+    return Object.fromEntries(Object.entries(redacted).map(([key, value]) => [key, this.secretVault.resolve(value, url)]));
   }
 
   async typeInScope(scoped, { ref, text, append = false, pressEnter = false }) {
@@ -3148,7 +3169,7 @@ export class CdpController {
       }
       if (current !== '') return { ok: false, reason: 'not_cleared' };
     } else if (text) {
-      if (focused?.directValue) {
+      if (focused?.directValue || scoped.secretInput) {
         const committed = await this.evaluate(scoped.target, buildCommitValueScript(ref, expectedText), { userGesture: true, contextId: scoped.contextId });
         if (!committed?.ok) return { ok: false, reason: committed?.reason || 'not_applied' };
       } else {
