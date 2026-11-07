@@ -300,6 +300,7 @@ const historyView = createHistoryView({
     opener: btnOpenHistory,
   },
   renderStep: (entry) => buildStepItem(entry),
+  downloadBlob,
   onReuseGoal: (goal) => {
     promptInput.value = goal;
     resizePromptInput();
