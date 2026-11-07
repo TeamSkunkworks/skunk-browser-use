@@ -634,6 +634,86 @@ try {
       });
     }));
 
+  await run('기록 내보내기는 검색·상세 범위와 저장된 가림을 유지하고 취소를 존중한다', () =>
+    openSidepanel({}, async (page) => {
+      await page.evaluate(async () => {
+        const { RunHistoryStore } = await import('./run-history.js');
+        const store = new RunHistoryStore();
+        const now = Date.now();
+        const first = await store.recordTurn({ scheduled: true, turn: {
+          goal: '예약 보고서', startedAt: now - 2000, endedAt: now - 1000,
+          outcome: 'done', result: '첫 답변\n```js\nconsole.log(42);\n```',
+          stepCount: 1, steps: [{
+            step: 1, action: 'type [Ref 1] "private-value"',
+            reason: 'private-value 입력 후 https://example.com/path?token=secret#fragment 확인',
+            badge: '완료', status: 'done',
+          }],
+          metrics: {
+            totals: { tokenReports: 1, totalTokens: 1234, durationMs: 1000 },
+            steps: [{ step: 1, modelMs: 25, usage: { inputTokens: 1000, outputTokens: 234, totalTokens: 1234 } }],
+          },
+        } });
+        await store.recordTurn({ threadId: first.id, scheduled: true, turn: {
+          goal: '후속 검색어', startedAt: now - 1000, endedAt: now,
+          outcome: 'error', result: '두 번째 오류', steps: [],
+        } });
+        await store.recordTurn({ turn: {
+          goal: '다른 대화', startedAt: now - 1000, endedAt: now,
+          outcome: 'done', result: '검색에서 제외할 답변', steps: [],
+        } });
+      });
+      await page.click('#btnOpenHistory');
+      await waitForText(page, '#historyList', '예약 보고서');
+      const downloads = [];
+      page.on('download', (download) => downloads.push(download));
+      const save = async (name) => {
+        page.once('dialog', (dialog) => {
+          assert.match(dialog.message(), /개인정보/);
+          return dialog.accept();
+        });
+        const downloaded = page.waitForEvent('download');
+        await page.getByRole('button', { name, exact: true }).click();
+        const download = await downloaded;
+        return { name: download.suggestedFilename(), text: fs.readFileSync(await download.path(), 'utf8') };
+      };
+      const all = await save('검색 결과 JSON 저장');
+      assert.match(all.name, /^agy-history-\d+\.json$/);
+      assert.strictEqual(JSON.parse(all.text).threads.length, 2);
+      await page.fill('#historySearch', '후속 검색어');
+      await page.waitForFunction(() => document.querySelectorAll('#historyList .history-open').length === 1);
+      const selected = await save('검색 결과 JSON 저장');
+      const exported = JSON.parse(selected.text);
+      assert.strictEqual(exported.threads.length, 1);
+      assert.strictEqual(exported.threads[0].scheduled, true);
+      assert.deepStrictEqual(exported.threads[0].turns.map((turn) => turn.result), [
+        '첫 답변\n```js\nconsole.log(42);\n```', '두 번째 오류',
+      ]);
+      const step = exported.threads[0].turns[0].steps[0];
+      assert.strictEqual(step.action, 'type [Ref 1] "•••"');
+      assert.strictEqual(step.reason, '••• 입력 후 https://example.com/path 확인');
+      assert.strictEqual(exported.threads[0].turns[0].metrics.totals.totalTokens, 1234);
+      assert.doesNotMatch(selected.text, /private-value|token=secret|fragment|검색에서 제외할 답변/);
+      const markdown = await save('검색 결과 Markdown 저장');
+      assert.match(markdown.name, /\.md$/);
+      assert.match(markdown.text, /예약 실행: 예/);
+      assert.match(markdown.text, /두 번째 오류/);
+      assert.match(markdown.text, /1234/);
+      assert.match(markdown.text, /````\n첫 답변\n```js/);
+      assert.doesNotMatch(markdown.text, /private-value|token=secret|fragment|검색에서 제외할 답변/);
+      await page.click('#historyList .history-open');
+      await page.locator('#historyDetailView .history-turn').first().waitFor();
+      assert.deepStrictEqual(JSON.parse((await save('JSON 저장')).text), exported);
+      assert.strictEqual((await save('Markdown 저장')).text, markdown.text);
+      const count = downloads.length;
+      page.once('dialog', (dialog) => dialog.dismiss());
+      await page.getByRole('button', { name: 'JSON 저장', exact: true }).click();
+      assert.strictEqual(downloads.length, count);
+      await page.click('#btnCloseHistory');
+      await page.fill('#historySearch', '없는 목표');
+      await waitForText(page, '#historyList', '검색 결과가 없습니다.');
+      assert.strictEqual(await page.getByRole('button', { name: '검색 결과 JSON 저장', exact: true }).isDisabled(), true);
+    }));
+
   await run('열린 기록 상세에 저장된 새 턴을 반영하고 삭제 시 목록으로 돌아간다', () =>
     openSidepanel({ bridge: answerWith('첫 번째 답변\n\n' + '긴 답변 문단입니다.\n\n'.repeat(60)) }, async (page) => {
       await waitForReady(page);
