@@ -248,13 +248,32 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
     return String(str ?? '').replace(/[\uE000-\uF8FF]/g, '');
   }
 
-  function linesOf(el, skip = null) {
+  function linesOf(el, skip = null, onLine = null) {
     if (!el) return [];
-    const chunks = [];
+    const lines = [];
+    let buffer = '';
+    let stopped = false;
+    function flush() {
+      const line = buffer.replace(/\s+/g, ' ').trim();
+      buffer = '';
+      if (!line) return;
+      if (onLine) {
+        if (onLine(line) === false) stopped = true;
+      } else {
+        lines.push(line);
+      }
+    }
+    function push(chunk) {
+      const parts = chunk.split('\n');
+      for (let i = 0; i < parts.length && !stopped; i += 1) {
+        if (i > 0) flush();
+        buffer += parts[i];
+      }
+    }
     function visit(node, inertAncestor = false) {
-      if (node === skip) return;
+      if (stopped || node === skip) return;
       if (node.nodeType === 3) {
-        if (!inertAncestor) chunks.push(stripPrivateUse(node.textContent));
+        if (!inertAncestor) push(stripPrivateUse(node.textContent));
         return;
       }
       if (node.nodeType !== 1 || /^(SELECT|DATALIST|OPTION|SCRIPT|STYLE|NOSCRIPT)$/.test(node.tagName)) return;
@@ -270,30 +289,45 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
             || ['cell', 'gridcell', 'columnheader', 'rowheader'].includes(child.getAttribute?.('role'));
         });
         if (cells.length) {
-          chunks.push('\n', cells.map((cell) => linesOf(cell).join(' ')).join(' | '), '\n');
+          push(`\n${cells.map((cell) => linesOf(cell).join(' ')).join(' | ')}\n`);
           return;
         }
       }
       const block = !inert && isBlockLevel(node);
-      if (block || (!inert && node.tagName === 'BR')) chunks.push('\n');
+      if (block || (!inert && node.tagName === 'BR')) push('\n');
       for (const child of childrenOf(node)) {
+        if (stopped) return;
         if (child.nodeType === 3 && style.visibility !== 'visible') continue;
         visit(child, inert);
       }
-      if (block) chunks.push('\n');
+      if (block) push('\n');
     }
-    if (el.childNodes && doc.defaultView) visit(el);
-    else if (!isInert(el)) chunks.push(stripPrivateUse(typeof el.innerText === 'string' ? el.innerText : String(el.textContent || '')));
-    const raw = chunks.join('');
-    return raw.split('\n').map((line) => line.replace(/\s+/g, ' ').trim()).filter(Boolean);
+    if (el.childNodes && doc.defaultView) {
+      visit(el);
+      if (!stopped) flush();
+    } else if (!isInert(el)) {
+      push(stripPrivateUse(typeof el.innerText === 'string' ? el.innerText : String(el.textContent || '')));
+      if (!stopped) flush();
+    }
+    return lines;
   }
 
-  function unseen(el, skip = null) {
-    const lines = linesOf(el, skip);
-    const fresh = lines.filter((line) => !seen.has(line));
-    lines.forEach((line) => seen.add(line));
+  function unseen(el, skip = null, budget = Infinity) {
+    const fresh = [];
+    const taken = [];
+    let used = 0;
+    linesOf(el, skip, (line) => {
+      taken.push(line);
+      if (seen.has(line)) return true;
+      fresh.push(line);
+      used += line.length + 1;
+      return used <= budget;
+    });
+    taken.forEach((line) => seen.add(line));
     return fresh;
   }
+
+  const joinedLength = (lines) => lines.reduce((sum, line) => sum + line.length + 1, 0);
 
   const { regions, main, modals } = locate();
   if (modals.length) {
@@ -317,7 +351,13 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
       }
       taken.forEach((line) => seen.add(line));
     }
-    const modalLines = modals.flatMap((modal) => unseen(modal));
+    const modalLines = [];
+    let modalBudget = limit - joinedLength(live);
+    for (const modal of modals) {
+      const fresh = unseen(modal, null, modalBudget);
+      modalLines.push(...fresh);
+      modalBudget -= joinedLength(fresh);
+    }
     return capTextWithin(live.concat(modalLines).join('\n'), limit);
   }
 
@@ -340,8 +380,8 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
     taken.forEach((line) => seen.add(line));
   }
 
-  const mainLines = unseen(main);
-  const bodyLines = unseen(doc.body, styled && main && isBlockLevel(main) ? main : null);
+  const mainLines = unseen(main, null, limit - joinedLength(live));
+  const bodyLines = unseen(doc.body, styled && main && isBlockLevel(main) ? main : null, limit - joinedLength(live) - joinedLength(mainLines));
   return capTextWithin(live.concat(mainLines, bodyLines).join('\n'), limit);
 }
 
