@@ -42,6 +42,23 @@ test('network responses stay with their request IDs', async (t) => {
         emit('loadingFinished', { requestId: 'error' });
       });
     }
+    await t.test('redirect response status and target stay on the redirecting row', () => {
+      emit('requestWillBeSent', {
+        requestId: 'redir', type: 'Document',
+        request: { method: 'GET', url: 'https://example.com/redir?token=x' },
+      });
+      const first = controller.networkLogs.at(-1);
+      emit('requestWillBeSent', {
+        requestId: 'redir', type: 'Document',
+        request: { method: 'GET', url: 'https://example.com/landing?token=x' },
+        redirectResponse: { url: 'https://example.com/redir?token=x', status: 302 },
+      });
+      respond('redir', 200);
+      assert.equal(first.status, 302);
+      assert.equal(first.redirectTo, 'https://example.com/landing');
+      assert.equal(controller.networkDetail().split('\n').at(-2), 'GET 302 https://example.com/redir → https://example.com/landing');
+      emit('loadingFinished', { requestId: 'redir' });
+    });
     await t.test('untracked response does not overwrite a pending request', () => {
       start('pending', 'id=pending');
       const pending = controller.networkLogs.at(-1);
