@@ -14467,9 +14467,15 @@ async function testRunHistoryStoreSaveListDelete() {
   assert.deepStrictEqual(await store.list(), []);
 
   const revived = await store.recordTurn({ threadId: first.id, turn: historyTurn({ goal: '지워진 뒤 이어서' }), now: t0 + 4000 });
-  assert.strictEqual(revived.id, first.id);
-  assert.strictEqual(revived.turns.length, 1, 'continuing a deleted thread starts a fresh record');
+  assert.notStrictEqual(revived.id, first.id, 'continuing a deleted thread starts a fresh record');
+  assert.strictEqual(revived.turns.length, 1);
+  assert.strictEqual((await store.list())[0].id, revived.id);
 
+  await store.remove(revived.id);
+  const afterRemove = await store.recordTurn({ threadId: revived.id, turn: historyTurn({ goal: '단건 삭제 뒤 이어서' }), now: t0 + 5000 });
+  assert.notStrictEqual(afterRemove.id, revived.id);
+  assert.strictEqual(afterRemove.turns.length, 1);
+  assert.strictEqual((await store.list())[0].id, afterRemove.id);
   resetHistoryStorage();
   const racing = await Promise.all(Array.from({ length: 6 }, (_, i) => store.recordTurn({ turn: historyTurn({ goal: `동시 ${i}` }), now: t0 + i })));
   assert.strictEqual(new Set(racing.map((thread) => thread.id)).size, 6);
