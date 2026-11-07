@@ -544,6 +544,16 @@ export class AgentLoop {
     return { success: false, reason };
   }
 
+  async refreshSecretVault() {
+    const storedSecrets = await globalThis.chrome?.storage?.local?.get('secretValues');
+    this.secretVault = createSecretVault(storedSecrets?.secretValues);
+    this.cdpController.secretVault = this.secretVault;
+    if (this.secretVault.entries.length) {
+      this.vision = false;
+      this.screenToModel = false;
+    }
+  }
+
   async start(options) {
     const result = await this.runLoop(options);
     return this.secretVault.redact({ ...result, metrics: this.runMetrics() });
@@ -601,9 +611,7 @@ export class AgentLoop {
     replayPath,
     replayInputs,
   }) {
-    const storedSecrets = await globalThis.chrome?.storage?.local?.get('secretValues');
-    this.secretVault = createSecretVault(storedSecrets?.secretValues);
-    this.cdpController.secretVault = this.secretVault;
+    await this.refreshSecretVault();
     goal = this.secretVault.redact(goal);
     threadContext = this.secretVault.redact(threadContext);
     userInstructions = this.secretVault.redact(userInstructions);
@@ -689,6 +697,7 @@ export class AgentLoop {
 
     try {
       while (this.isRunning && !this.isStopped) {
+        await this.refreshSecretVault();
         if (this.maxSteps && this.currentStep - this.stepOffset >= this.maxSteps) {
           const reason = this.isScheduled
             ? `예약 실행 최대 스텝(${this.maxSteps})에 도달하여 작업을 중단했습니다.`
@@ -1458,6 +1467,7 @@ export class AgentLoop {
         return this.cdpController.clickAt(tabId, { x: action.x, y: action.y });
 
       case 'javascript':
+        if (this.secretVault.entries.length) return { ok: false, reason: 'secret_values_registered' };
         return this.cdpController.runPageScript(tabId, { code: action.code || action.script || action.text || '' });
 
       case 'read_console':

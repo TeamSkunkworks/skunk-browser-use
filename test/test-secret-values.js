@@ -4,6 +4,7 @@ import { AgentLoop } from '../extension/agent/agent-loop.js';
 import { CdpController } from '../extension/agent/cdp-controller.js';
 import { createSecretVault, normalizeSecretValues } from '../extension/secret-values.js';
 import { buildTurnRecord } from '../extension/run-history.js';
+import { createSecretSettings, parseSecretDomains } from '../extension/secret-settings.js';
 
 const SECRET = 'Vault-Pass-7Qz!';
 const OTHER = 'Second-Token-93Lm';
@@ -373,4 +374,113 @@ test('save_pdf is refused while a secret value is registered and runs once none 
   loop.secretVault = createSecretVault([]);
   assert.deepEqual(await loop.dispatchAction({ action: 'save_pdf' }, null), { ok: true, filename: 'page.pdf' });
   assert.equal(saved.length, 1);
+});
+
+test('javascript is refused while a secret value is registered and runs once none is', async () => {
+  const scripts = [];
+  const loop = new AgentLoop({
+    cdpController: {
+      runPageScript: async (tabId, params) => {
+        scripts.push(params.code);
+        return { ok: true, detail: '' };
+      },
+    },
+  });
+  loop.secretVault = createSecretVault(PW_ON_LOGIN);
+  assert.deepEqual(await loop.dispatchAction({ action: 'javascript', code: '1' }, null), { ok: false, reason: 'secret_values_registered' });
+  assert.deepEqual(scripts, []);
+  loop.secretVault = createSecretVault([]);
+  await loop.dispatchAction({ action: 'javascript', code: '1' }, null);
+  assert.deepEqual(scripts, ['1']);
+});
+
+test('a secret registered while the run is active is redacted from the next step and turns off screen sharing', async () => {
+  const tab = { id: 1, windowId: 1, url: LOGIN, title: 'Login' };
+  const previousChrome = globalThis.chrome;
+  let stored = [];
+  globalThis.chrome = { tabs: { get: async () => tab, query: async () => [tab] }, storage: { local: { get: async () => ({ secretValues: stored }) } } };
+  try {
+    const page = createPage(tab, { visibleText: `Your password is ${SECRET}` });
+    const bridge = scriptedBridge([{ action: 'click', ref: 1 }, { action: 'done', message: 'finished' }]);
+    const queryAction = bridge.queryAction;
+    bridge.queryAction = async (query) => {
+      const response = await queryAction(query);
+      stored = PW_ON_LOGIN;
+      return response;
+    };
+    const loop = new AgentLoop({ cdpController: page.cdp });
+    const result = await loop.start({ goal: 'Sign in', targetTabId: tab.id, bridgeClient: bridge, vision: true, screenToModel: true, maxSteps: 6 });
+    assert.equal(result.success, true);
+    assert.ok(bridge.serialized[0].includes(SECRET));
+    assert.equal(bridge.serialized[1].includes(SECRET), false);
+    assert.ok(bridge.serialized[1].includes('{{secret:pw}}'));
+    assert.equal(loop.vision, false);
+    assert.equal(loop.screenToModel, false);
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+});
+
+test('vision, panel capture and model screen frames stay off for the whole run once a secret is registered', async () => {
+  const tab = { id: 1, windowId: 1, url: LOGIN, title: 'Login' };
+  const previousChrome = globalThis.chrome;
+  globalThis.chrome = { tabs: { get: async () => tab, query: async () => [tab] }, storage: { local: { get: async () => ({ secretValues: PW_ON_LOGIN }) } } };
+  try {
+    const page = createPage(tab);
+    const captures = [];
+    page.cdp.capturePanelShot = async () => {
+      captures.push('panel');
+      return { data: 'x' };
+    };
+    const bridge = scriptedBridge([{ action: 'done', message: 'ok' }]);
+    const loop = new AgentLoop({ cdpController: page.cdp });
+    await loop.start({ goal: 'Sign in', targetTabId: tab.id, bridgeClient: bridge, vision: true, screenToModel: true, maxSteps: 3 });
+    assert.equal(loop.vision, false);
+    assert.equal(loop.screenToModel, false);
+    assert.deepEqual(captures, []);
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+});
+
+test('Korean domains are normalized to punycode and accepted as an exact host', () => {
+  const [host] = parseSecretDomains('한글.kr');
+  assert.equal(host, new URL('https://한글.kr').hostname);
+  assert.equal(normalizeSecretValues([{ name: 'pw', value: SECRET, domains: [host] }]).length, 1);
+  assert.throws(() => parseSecretDomains('https://example.com/path'));
+});
+
+test('saving without an allowed domain asks for a second confirmation before registering', async () => {
+  const stored = {};
+  const previousChrome = globalThis.chrome;
+  const previousDocument = globalThis.document;
+  globalThis.chrome = { storage: { local: { set: async (values) => Object.assign(stored, values), get: async () => stored } } };
+  globalThis.document = { createElement: () => ({ classList: { add() {}, remove() {}, toggle() {} }, append() {}, appendChild() {}, setAttribute() {} }) };
+  try {
+    const classList = { toggle() {}, add() {}, remove() {} };
+    const field = (value = '') => ({ value, appendChild() {}, placeholder: '', textContent: '', classList, focus() {}, addEventListener(type, handler) { this[type] = handler; }, replaceChildren() {} });
+    const elements = { list: field(), nameInput: field('pw'), valueInput: field(SECRET), domainsInput: field(''), error: field(), saveButton: field(), cancelButton: field() };
+    const changes = [];
+    createSecretSettings({ elements, onChange: (entries) => changes.push(entries) });
+    elements.nameInput.value = 'pw';
+    elements.valueInput.value = SECRET;
+    await elements.saveButton.onclick();
+    assert.equal(stored.secretValues, undefined);
+    assert.match(elements.error.textContent, /허용 도메인/);
+    await elements.saveButton.onclick();
+    assert.equal(stored.secretValues.length, 1);
+
+    elements.nameInput.value = 'other';
+    elements.valueInput.value = OTHER;
+    await elements.saveButton.onclick();
+    assert.equal(stored.secretValues.length, 1);
+    elements.domainsInput.value = 'login.example.com';
+    elements.domainsInput.input();
+    await elements.saveButton.onclick();
+    assert.equal(stored.secretValues.length, 2);
+    assert.deepEqual(stored.secretValues[1].domains, ['login.example.com']);
+  } finally {
+    globalThis.chrome = previousChrome;
+    globalThis.document = previousDocument;
+  }
 });

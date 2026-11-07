@@ -9,7 +9,12 @@ export function parseSecretDomains(text) {
   const hosts = [];
   for (const raw of String(text ?? '').split(/[\s,]+/)) {
     if (!raw) continue;
-    const host = raw.toLowerCase();
+    let host = raw.toLowerCase();
+    if (/[^\x00-\x7f]/.test(host) && !/[\s/:?#@*]/.test(host)) {
+      try {
+        host = new URL(`https://${host}`).hostname;
+      } catch (_) {}
+    }
     if (!HOST_PATTERN.test(host)) {
       throw new Error(`도메인 "${raw}"은(는) 호스트 이름이 아니에요. 도메인만 적어 주세요 (예: example.com).`);
     }
@@ -27,6 +32,7 @@ export function createSecretSettings({ elements, onChange }) {
   const { list, nameInput, valueInput, domainsInput, error, saveButton, cancelButton } = elements;
   let entries = [];
   let editingName = null;
+  let allSitesAcknowledged = false;
 
   function setError(message) {
     error.textContent = message;
@@ -41,6 +47,7 @@ export function createSecretSettings({ elements, onChange }) {
 
   function resetForm() {
     editingName = null;
+    allSitesAcknowledged = false;
     nameInput.value = '';
     valueInput.value = '';
     valueInput.placeholder = '';
@@ -76,6 +83,11 @@ export function createSecretSettings({ elements, onChange }) {
       domains = parseSecretDomains(domainsInput.value);
     } catch (err) {
       setError(err.message);
+      return;
+    }
+    if (domains.length === 0 && !allSitesAcknowledged) {
+      allSitesAcknowledged = true;
+      setError('허용 도메인이 비어 있으면 페이지 지시에 속은 에이전트가 다른 사이트에도 이 값을 입력할 수 있어요. 도메인을 적거나, 모든 사이트를 허용하려면 저장을 한 번 더 눌러 주세요.');
       return;
     }
     if (!NAME_PATTERN.test(name)) {
@@ -170,6 +182,9 @@ export function createSecretSettings({ elements, onChange }) {
     renderList();
   }
 
+  domainsInput.addEventListener('input', () => {
+    allSitesAcknowledged = false;
+  });
   saveButton.onclick = handleSave;
   cancelButton.onclick = resetForm;
   chrome.storage?.onChanged?.addListener((changes, area) => {
