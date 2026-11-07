@@ -90,7 +90,7 @@ function childNodesOf(node) {
     const assigned = node.assignedNodes({ flatten: true });
     if (assigned.length) return assigned;
   }
-  return node?.childNodes || [];
+  return node?.childNodes || node?.children || [];
 }
 
 function renderedNode(el) {
@@ -396,25 +396,30 @@ function svgTitle(node) {
 }
 
 function computedStyleOf(node) {
+  if (labelStyleCache.has(node)) return labelStyleCache.get(node);
+  let style = null;
   try {
-    if (typeof getComputedStyle === 'function') return getComputedStyle(node);
-    const win = node?.ownerDocument?.defaultView || (typeof window !== 'undefined' ? window : null);
-    if (win && typeof win.getComputedStyle === 'function') return win.getComputedStyle(node);
+    if (typeof getComputedStyle === 'function') style = getComputedStyle(node);
+    else {
+      const win = node?.ownerDocument?.defaultView || (typeof window !== 'undefined' ? window : null);
+      if (win && typeof win.getComputedStyle === 'function') style = win.getComputedStyle(node);
+    }
   } catch (e) {}
-  return null;
+  if (node && typeof node === 'object') labelStyleCache.set(node, style);
+  return style;
 }
 
-function hiddenElement(node) {
+function hiddenElement(node, ariaHidden = true) {
   if (typeof node?.hasAttribute === 'function' && node.hasAttribute('hidden')) return true;
-  if (typeof node?.getAttribute === 'function' && node.getAttribute('aria-hidden') === 'true') return true;
+  if (ariaHidden && typeof node?.getAttribute === 'function' && node.getAttribute('aria-hidden') === 'true') return true;
   if (svgTitle(node)) return false;
   const cs = computedStyleOf(node);
   return Boolean(cs && hiddenStyle(cs));
 }
 
-function skippedElement(node, includeHidden = false) {
+function skippedElement(node, mode = 'visible') {
   if (node?.nodeType !== 1) return false;
-  return skippedTag(node) || (!includeHidden && hiddenElement(node));
+  return skippedTag(node) || (mode !== 'all' && hiddenElement(node, mode === 'visible'));
 }
 
 function visibilityHidden(node) {
@@ -422,14 +427,14 @@ function visibilityHidden(node) {
   return Boolean(cs && ['hidden', 'collapse'].includes(cs.visibility));
 }
 
-function flatTextOf(node, excludeNestedButtons = false, parentShown = true, includeHidden = false) {
+function flatTextOf(node, excludeNestedButtons = false, parentShown = true, mode = 'visible') {
   if (!node) return '';
   if (typeof node.nodeType !== 'number' || (!node.childNodes && !node.children)) return stripPrivateUse(node.textContent);
-  if (node.nodeType === 3) return (parentShown || includeHidden) ? stripPrivateUse(node.textContent) : '';
+  if (node.nodeType === 3) return (parentShown || mode === 'all') ? stripPrivateUse(node.textContent) : '';
   if (node.nodeType !== 1 || skippedTag(node)) return '';
   if (excludeNestedButtons && String(node.tagName || '').toUpperCase() === 'BUTTON') return '';
   const shown = !visibilityHidden(node);
-  return Array.from(childNodesOf(node), (child) => (skippedElement(child, includeHidden) ? '' : flatTextOf(child, excludeNestedButtons, shown, includeHidden))).join('');
+  return Array.from(childNodesOf(node), (child) => (skippedElement(child, mode) ? '' : flatTextOf(child, excludeNestedButtons, shown, mode))).join('');
 }
 
 function nameTextOf(node, parentShown = true, useAlt = true, useText = true, useTitle = true) {
@@ -449,7 +454,7 @@ function nameTextOf(node, parentShown = true, useAlt = true, useText = true, use
 function nodeLabel(node) {
   if (!node) return '';
   if (typeof node.cloneNode === 'function') {
-    return clipText(asText(String(flatTextOf(node, node.tagName === 'LABEL', true, true)).replace(/\s+/g, ' ').trim()), 80);
+    return clipText(asText(String(flatTextOf(node, node.tagName === 'LABEL', true, 'all')).replace(/\s+/g, ' ').trim()), 80);
   }
   const raw = typeof node.innerText === 'string' && node.innerText
     ? node.innerText
@@ -611,7 +616,7 @@ export function sensitiveValueFlags(el, label) {
 
 export function labelHelpersSource() {
   const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, hiddenStyle, childNodesOf, hiddenElement, skippedElement, visibilityHidden, flatTextOf, nameTextOf, nodeLabel, labelScope, accessibleName, sensitiveFieldFlags, isDesignModeEditor, isValueControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, sensitiveValueFlags, maskSensitiveText];
-  return [textHelpersSource(), fns.map((fn) => fn.toString()).join('\n')].join('\n');
+  return [textHelpersSource(), 'const labelStyleCache = new WeakMap();', fns.map((fn) => fn.toString()).join('\n')].join('\n');
 }
 
 export function formatObservationLine(item) {
@@ -853,6 +858,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         text = asText(type === 'checkbox' || type === 'radio' ? '' : el.value || '');
       } else if (tag !== 'select') {
         text = asText(clipText(flatTextOf(el).trim(), 80));
+        if (!text && !ariaLabel) text = asText(clipText(flatTextOf(el, false, true, 'ariaHidden').trim(), 80));
       }
 
       const { isPassword, isPayment, isIdentity } = sensitiveValueFlags(el, ariaLabel);

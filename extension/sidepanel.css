@@ -710,7 +710,7 @@ kbd {
 .md-codeblock-lang {
   font-family: var(--font-mono);
   font-size: 11px;
-  color: var(--text-4);
+  color: var(--text-3);
 }
 
 .md-copy {
@@ -1044,7 +1044,7 @@ kbd {
   font-size: 11px;
   line-height: 16px;
   letter-spacing: 0.04em;
-  color: var(--text-4);
+  color: var(--text-3);
 }
 
 .banner-actions {

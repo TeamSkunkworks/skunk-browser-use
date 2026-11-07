@@ -1682,6 +1682,7 @@ function escapeHtml(str) {
 
 let slashSelectedIndex = -1;
 let slashCurrentItems = [];
+let slashSearchSeq = 0;
 
 const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
 
@@ -1798,9 +1799,11 @@ async function handlePromptInput() {
   if (text.trim().length > 0) maybePrepareSession();
   const cursorPos = promptInput.selectionStart;
   const query = slashQuery(text, cursorPos);
+  const requestSeq = ++slashSearchSeq;
 
   if (query) {
     const matches = await scheduler.searchShortcuts(query);
+    if (requestSeq !== slashSearchSeq) return;
     renderSlashPopup(matches);
   } else {
     hideSlashPopup();
@@ -2063,7 +2066,8 @@ function handlePromptKeydown(e) {
       return;
     }
     if (e.key === 'Enter' || e.key === 'Tab') {
-      if (slashSelectedIndex >= 0 && slashSelectedIndex < slashCurrentItems.length) {
+      const inSlashQuery = slashQuery(promptInput.value, promptInput.selectionStart) !== null;
+      if (inSlashQuery && slashSelectedIndex >= 0 && slashSelectedIndex < slashCurrentItems.length) {
         e.preventDefault();
         selectSlashItem(slashCurrentItems[slashSelectedIndex]);
         return;
