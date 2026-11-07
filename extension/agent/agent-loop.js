@@ -25,7 +25,6 @@ const STALL_EXEMPT = new Set([
   'read_file',
   'list_dir',
   'system_info',
-  'save_pdf',
 ]);
 
 const READ_ONLY_ACTIONS = new Set([
@@ -41,7 +40,6 @@ const READ_ONLY_ACTIONS = new Set([
   'read_file',
   'list_dir',
   'system_info',
-  'save_pdf',
 ]);
 
 const RESULT_ACTIONS = new Set([

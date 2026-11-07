@@ -15739,10 +15739,19 @@ async function testSavePdfAction() {
     }
   };
 
+  const downloadClicks = [];
+  globalThis.document = {
+    body: { appendChild() {} },
+    createElement() {
+      const link = { click: () => downloadClicks.push(link.download), remove() {} };
+      return link;
+    },
+  };
   try {
     const saved = await cdp.savePdf(42, { landscape: true, printBackground: true, filename: 'my-receipt.pdf' });
     assert.strictEqual(saved.ok, true);
     assert.strictEqual(saved.detail, 'completed my-receipt.pdf (2 pages) https://example.com/receipt');
+    assert.deepStrictEqual(downloadClicks, ['my-receipt.pdf']);
     assert.ok(cdpCalls.some((c) => c.method === 'Page.printToPDF' && c.params.landscape === true && c.params.printBackground === true));
     assert.ok(cdp.downloads.some((d) => d.state === 'completed' && d.filename === 'my-receipt.pdf (2 pages)'));
     assert.ok(cdp.downloadDetail().includes('completed my-receipt.pdf (2 pages) https://example.com/receipt'));
@@ -15750,6 +15759,13 @@ async function testSavePdfAction() {
     const oversized = await cdp.savePdf(42, { maxBytes: 10 });
     assert.strictEqual(oversized.ok, false);
     assert.strictEqual(oversized.reason, 'size_limit_exceeded');
+
+    delete globalThis.document;
+    const downloadCount = cdp.downloads.length;
+    const unsaved = await cdp.savePdf(42, { filename: 'unsaved.pdf' });
+    assert.strictEqual(unsaved.ok, false);
+    assert.strictEqual(unsaved.reason, 'download_failed');
+    assert.strictEqual(cdp.downloads.length, downloadCount);
 
     globalThis.chrome.debugger.sendCommand = (target, method, params, cb) => {
       if (method === 'Page.printToPDF') {
@@ -15765,6 +15781,7 @@ async function testSavePdfAction() {
     assert.match(failed.reason, /Printing failed/);
   } finally {
     globalThis.chrome.debugger.sendCommand = originalSendCommand;
+    delete globalThis.document;
     await cdp.endSession();
   }
 
@@ -15781,6 +15798,12 @@ async function testSavePdfAction() {
   assert.strictEqual(loopRes.ok, true);
   assert.strictEqual(loopCalls.length, 1);
   assert.strictEqual(loopCalls[0].params.landscape, false);
+
+  let savePdfRepeat = nextRepeatState(null, 'same');
+  savePdfRepeat = nextRepeatState({ ...savePdfRepeat, lastActionType: 'save_pdf' }, 'same');
+  savePdfRepeat = nextRepeatState({ ...savePdfRepeat, lastActionType: 'save_pdf' }, 'same');
+  assert.strictEqual(savePdfRepeat.unchangedStreak, 2);
+  assert.match(savePdfRepeat.repeatNote, /did not change the page/);
 
   console.log('✓ save_pdf action, page counting, filename sanitization and size limits verified.');
 }

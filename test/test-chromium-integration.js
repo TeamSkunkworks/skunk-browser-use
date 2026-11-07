@@ -3196,12 +3196,25 @@ for (const id of ['editor', 'date']) {
   await run('save_pdf: 현재 페이지를 PDF로 저장하고 결과 및 다운로드 목록에 반영된다', () =>
     withController('/quiet', async ({ page, ctl }) => {
       await page.setContent('<h1>Page 1</h1><div style="page-break-before: always">Page 2</div>');
-      const res = await ctl.savePdf(TAB_ID, { landscape: false, printBackground: true, filename: 'test-print.pdf' });
-      assert.equal(res.ok, true, JSON.stringify(res));
-      assert.match(res.detail, /^completed test-print\.pdf \(2 pages\)/);
-      assert.ok(ctl.downloads.some((d) => d.state === 'completed' && d.filename === 'test-print.pdf (2 pages)'));
-      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.match(snapshot.downloadText, /^completed test-print\.pdf \(2 pages\)/m);
+      const downloadClicks = [];
+      globalThis.document = {
+        body: { appendChild() {} },
+        createElement() {
+          const link = { click: () => downloadClicks.push(link.download), remove() {} };
+          return link;
+        },
+      };
+      try {
+        const res = await ctl.savePdf(TAB_ID, { landscape: false, printBackground: true, filename: 'test-print.pdf' });
+        assert.equal(res.ok, true, JSON.stringify(res));
+        assert.match(res.detail, /^completed test-print\.pdf \(2 pages\)/);
+        assert.deepEqual(downloadClicks, ['test-print.pdf']);
+        assert.ok(ctl.downloads.some((d) => d.state === 'completed' && d.filename === 'test-print.pdf (2 pages)'));
+        const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+        assert.match(snapshot.downloadText, /^completed test-print\.pdf \(2 pages\)/m);
+      } finally {
+        delete globalThis.document;
+      }
     }),
   );
 

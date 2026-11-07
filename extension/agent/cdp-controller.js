@@ -3370,7 +3370,7 @@ export class CdpController {
 
         const safeName = sanitizePdfFilename(filename, targetTitle);
         const blob = decoded.createBlob();
-        saveBlobToFile(blob, safeName);
+        if (!saveBlobToFile(blob, safeName)) return { ok: false, reason: 'download_failed' };
 
         const redactedUrl = redactNetUrl(targetUrl);
         const pageText = pages === 1 ? '1 page' : `${pages} pages`;

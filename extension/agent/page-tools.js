@@ -288,17 +288,6 @@ export function decodeBase64Pdf(base64) {
 }
 
 export function saveBlobToFile(blob, filename) {
-  if (typeof chrome !== 'undefined' && chrome.downloads?.download) {
-    const url = typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' ? URL.createObjectURL(blob) : '';
-    if (url) {
-      chrome.downloads.download({ url, filename, saveAs: false }, () => {
-        setTimeout(() => {
-          try { URL.revokeObjectURL(url); } catch (_) {}
-        }, 10000);
-      });
-      return true;
-    }
-  }
   if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
     const url = typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' ? URL.createObjectURL(blob) : '';
     if (url) {
