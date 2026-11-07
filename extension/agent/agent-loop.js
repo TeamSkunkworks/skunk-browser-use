@@ -1,4 +1,4 @@
-import { isUploadPathAllowed } from './cdp-controller.js';
+import { formatNetworkRow, isUploadPathAllowed } from './cdp-controller.js';
 import { ignoreErrorAsync } from './ignore-error.js';
 import { hashText, pageSignature } from './page-fingerprint.js';
 import { clipSnippet, publicPageUrl } from './page-tools.js';
@@ -64,6 +64,15 @@ const MISSING_TAB = /찾을 수 없습니다|Tab not found|No tab/i;
 const OBSERVE_RECOVERY_ACTIONS = new Set(['history', 'switch_tab', 'list_tabs', 'navigate', 'new_tab', 'close_tab']);
 const UNCONTROLLABLE_NOTE = 'This page cannot be controlled. Leave it with history { go: "back" }, switch_tab, list_tabs, navigate, new_tab, close_tab, or done. Do not click, type, or snapshot.';
 const UNREADABLE_NOTE = 'The page could not be read. Leave it with history { go: "back" }, switch_tab, list_tabs, navigate, new_tab, close_tab, or done. Do not click, type, or snapshot.';
+const GUIDED_FAILURES = new Set(['needs_checked', 'value_rejected']);
+
+function failureDetail(outcome) {
+  if (outcome?.detail) return outcome.detail;
+  if (outcome?.reason === 'value_rejected' && typeof outcome.value === 'string') {
+    return `value_rejected: the field holds ${JSON.stringify(outcome.value)}`;
+  }
+  return undefined;
+}
 
 export function pageControlFailureReason(url, error) {
   const message = String(error?.message || error || '');
@@ -137,7 +146,7 @@ function pageLogs(snapshot) {
     ? snapshot.consoleLogs.map((row) => `${row.level || 'log'}: ${row.text || ''}`).join('\n')
     : String(snapshot?.consoleText || '');
   const networkText = Array.isArray(snapshot?.networkLogs)
-    ? snapshot.networkLogs.map((row) => [row.method, row.status, row.url].filter((part) => part !== '' && part != null).join(' ')).join('\n')
+    ? snapshot.networkLogs.map(formatNetworkRow).join('\n')
     : String(snapshot?.networkText || '');
   return { consoleText, networkText };
 }
@@ -957,6 +966,7 @@ export class AgentLoop {
             url: snapshot.url,
             action: 'done',
             message: finalAnswer,
+            followups: action.followups,
             reason: finalAnswer,
             thought: modelReason || action.reason || '',
             badge: 'done',
@@ -1017,7 +1027,7 @@ export class AgentLoop {
           const outcome = await this.timeAction('actionMs', () => this.executeAction(action, targetElement));
           if (outcome && outcome.ok === false) {
             if (this.isStopped) break;
-            const failResult = this.recordFailure(snapshot, action, outcome.reason, outcome.detail);
+            const failResult = this.recordFailure(snapshot, action, outcome.reason, failureDetail(outcome));
             if (failResult?.aborted) {
               this.stop();
               return { success: false, reason: failResult.reason };
@@ -1094,7 +1104,7 @@ export class AgentLoop {
       if (this.isStopped) return { ok: false };
 
       if (failed) {
-        const failResult = this.recordFailure(snapshot, sub, failReason, outcome?.detail);
+        const failResult = this.recordFailure(snapshot, sub, failReason, failureDetail(outcome));
         if (i < total - 1) {
           this.recordBatchInterruption(snapshot, `Stopped after ${i + 1}/${total} actions: action failed. Remaining actions were not run.`);
         }
@@ -1259,13 +1269,15 @@ export class AgentLoop {
               ? '좌표가 유효하지 않아 실행하지 않았습니다 (bad_point). 유한한 숫자 좌표나 유효한 ref로 다시 선택하세요.'
               : reason === 'needs_checked'
                 ? '체크박스·라디오는 checked: true 또는 false가 필요합니다 (needs_checked). 텍스트나 option으로는 상태가 바뀌지 않습니다.'
-                : reason === PAGE_UNCONTROLLABLE
-                  ? `${PAGE_UNCONTROLLABLE}. 뒤로 가거나 다른 탭으로 바꿀 수 있습니다.`
-                  : reason === PAGE_UNREADABLE
-                    ? '페이지를 읽지 못했습니다. 다음 스텝에서 다시 시도합니다.'
-                    : `대상을 찾지 못했거나 다른 요소가 가리고 있습니다 (${reason}). 다음 스텝에서 다시 봅니다.`;
+                : reason === 'value_rejected'
+                  ? '입력값이 요청과 다르게 저장되었거나 거부되었습니다 (value_rejected). 결과의 실제 값을 확인하고 숫자·날짜 형식과 maxlength 제한에 맞는 값으로 다시 입력하세요.'
+                  : reason === PAGE_UNCONTROLLABLE
+                    ? `${PAGE_UNCONTROLLABLE}. 뒤로 가거나 다른 탭으로 바꿀 수 있습니다.`
+                    : reason === PAGE_UNREADABLE
+                      ? '페이지를 읽지 못했습니다. 다음 스텝에서 다시 시도합니다.'
+                      : `대상을 찾지 못했거나 다른 요소가 가리고 있습니다 (${reason}). 다음 스텝에서 다시 봅니다.`;
 
-    this.recordHistory(snapshot, action, 'failed', abortReason || (reason === 'needs_checked' ? retryReason : `실행 실패: ${reason}`));
+    this.recordHistory(snapshot, action, 'failed', abortReason || (GUIDED_FAILURES.has(reason) ? retryReason : `실행 실패: ${reason}`));
     this.onStepLog({
       step: this.currentStep,
       url: snapshot?.url || '',

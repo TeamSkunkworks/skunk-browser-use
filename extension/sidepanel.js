@@ -338,6 +338,8 @@ const historyView = createHistoryView({
     opener: btnOpenHistory,
   },
   renderStep: (entry) => buildStepItem(entry),
+  downloadBlob,
+  prepareExport: (threads) => secretVault.redact(threads),
   onReuseGoal: (goal) => {
     promptInput.value = goal;
     resizePromptInput();
@@ -1632,7 +1634,7 @@ function handleStepLog(rawEntry, turn) {
   }
 
   if (entry.badge === 'done') {
-    renderInThreadDone(entry.message || entry.reason || '작업 완료', turn);
+    renderInThreadDone(entry.message || entry.reason || '작업 완료', turn, entry.followups);
     return;
   }
 
@@ -1661,7 +1663,32 @@ function showSubmitRefusal(goal, message, options) {
   finishTurn(turn);
 }
 
-function renderInThreadDone(message, turn) {
+function renderFollowups(turn, followups) {
+  if (turn.followupsEl || !Array.isArray(followups)) return;
+  const items = followups
+    .filter((item) => typeof item === 'string' && item.trim())
+    .slice(0, 3)
+    .map((item) => secretVault.redact(item.trim()));
+  if (!items.length) return;
+  const list = document.createElement('div');
+  list.className = 'suggestions followups';
+  for (const text of items) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'suggestion';
+    chip.textContent = text;
+    chip.onclick = () => {
+      promptInput.value = text;
+      promptInput.dispatchEvent(new Event('input', { bubbles: true }));
+      promptInput.focus();
+    };
+    list.appendChild(chip);
+  }
+  turn.followupsEl = list;
+  turn.cardsContainer.appendChild(list);
+}
+
+function renderInThreadDone(message, turn, followups) {
   message = secretVault.redact(message);
   if (turn.doneCard) {
     if (message && message !== '작업 완료') {
@@ -1669,6 +1696,7 @@ function renderInThreadDone(message, turn) {
       turn.answerText = message;
       turn.resultLive.textContent = turn.doneCard.textContent;
     }
+    renderFollowups(turn, followups);
     return;
   }
   if (turn.isComplete) return;
@@ -1681,6 +1709,7 @@ function renderInThreadDone(message, turn) {
   turn.answerText = message;
   turn.doneCard = answer;
   turn.cardsContainer.appendChild(answer);
+  renderFollowups(turn, followups);
   turn.resultLive.textContent = answer.textContent;
   scrollChatToBottom();
 }

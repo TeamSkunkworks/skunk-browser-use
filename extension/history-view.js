@@ -5,8 +5,10 @@ import { buildMetricsTable } from './metrics-table.js';
 import { describeTokenSuffix, formatDuration } from './agent/run-metrics.js';
 import { HISTORY_INDEX_KEY, OUTCOME_LABELS, formatDateTime, searchThreads, summarizeThread } from './run-history.js';
 import { syncBackgroundInert, trapTabFocus } from './drawer-focus.js';
+import { formatHistoryExport } from './history-export.js';
 
 const CLEAR_CONFIRM = '저장된 기록을 모두 삭제할까요? 되돌릴 수 없습니다.';
+const EXPORT_CONFIRM = '목표와 답변에는 페이지에서 읽은 개인정보가 포함될 수 있습니다. 저장된 입력값·URL 가림은 유지되지만 파일 공유와 보관에 주의해 주세요. 기록을 내보낼까요?';
 const SEARCH_DEBOUNCE_MS = 150;
 
 function element(doc, tag, className, text) {
@@ -37,6 +39,9 @@ export function createHistoryView({
   elements,
   renderStep,
   onReuseGoal,
+  downloadBlob,
+  prepareExport = (threads) => threads,
+  confirmExport = (message) => globalThis.confirm(message),
   confirmClear = (message) => globalThis.confirm(message),
   doc = document,
 }) {
@@ -45,6 +50,52 @@ export function createHistoryView({
   let renderSeq = 0;
   let detailSeq = 0;
   let searchTimer = null;
+
+  function exportActions(getThreads, listMode = false) {
+    const actions = element(doc, 'div', 'history-detail-actions');
+    const status = element(doc, 'p', 'history-note');
+    status.setAttribute('role', 'status');
+    const buttons = ['markdown', 'json'].map((format) => {
+      const label = format === 'json' ? 'JSON 저장' : 'Markdown 저장';
+      const button = element(doc, 'button', 'btn btn-secondary btn-sm', listMode ? `검색 결과 ${label}` : label);
+      button.type = 'button';
+      button.onclick = async () => {
+        if (!confirmExport(EXPORT_CONFIRM)) return;
+        buttons.forEach((item) => { item.disabled = true; });
+        status.textContent = '';
+        try {
+          const threads = await getThreads();
+          if (!threads.length) {
+            status.textContent = '내보낼 기록이 없습니다.';
+            return;
+          }
+          const content = formatHistoryExport(prepareExport(threads), format);
+          const type = format === 'json' ? 'application/json;charset=utf-8' : 'text/markdown;charset=utf-8';
+          const extension = format === 'json' ? 'json' : 'md';
+          downloadBlob(new Blob([content], { type }), `agy-history-${Date.now()}.${extension}`);
+        } catch (_) {
+          status.textContent = '기록을 내보내지 못했습니다. 다시 시도해 주세요.';
+        } finally {
+          buttons.forEach((item) => { item.disabled = false; });
+        }
+      };
+      return button;
+    });
+    actions.append(...buttons, status);
+    return actions;
+  }
+
+  const listExports = exportActions(async () => {
+    const query = search.value;
+    const summaries = searchThreads(await store.list(), query);
+    const threads = [];
+    for (const summary of summaries) {
+      const thread = await store.get(summary.id);
+      if (thread) threads.push(thread);
+    }
+    return threads;
+  }, true);
+  listView.insertBefore(listExports, list);
 
   function isOpen() {
     return !drawer.classList.contains('hidden');
@@ -87,6 +138,7 @@ export function createHistoryView({
     if (seq !== renderSeq) return;
     const threads = searchThreads(all, search.value);
     list.replaceChildren();
+    listExports.querySelectorAll('button').forEach((button) => { button.disabled = !threads.length; });
     if (!threads.length) {
       list.appendChild(element(doc, 'li', 'shortcut-empty', all.length ? '검색 결과가 없습니다.' : '저장된 기록이 없습니다.'));
       return;
@@ -167,6 +219,10 @@ export function createHistoryView({
     };
     actions.append(reuse, remove);
     head.appendChild(actions);
+    head.appendChild(exportActions(async () => {
+      const current = await store.get(thread.id);
+      return current ? [current] : [];
+    }));
     wrapper.appendChild(head);
 
     for (const turn of thread.turns || []) wrapper.appendChild(buildTurn(turn));
