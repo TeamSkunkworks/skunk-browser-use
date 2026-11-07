@@ -406,6 +406,18 @@
             <button type="button" id="btnCreateShortcut" class="btn btn-primary btn-block btn-lg">단축키 등록</button>
           </div>
         </section>
+
+        <section class="settings-section">
+          <h3 class="section-label">설정 백업</h3>
+          <p class="section-hint">모델, 추론 강도, 실행 범위, 기록 설정과 단축키·예약을 JSON 파일로 내보내고 가져옵니다. 실행 기록, 브리지 토큰, API 키는 포함하지 않습니다.</p>
+          <div class="card">
+            <button type="button" id="btnExportSettings" class="btn btn-block">설정 내보내기</button>
+            <button type="button" id="btnImportSettings" class="btn btn-block">설정 가져오기</button>
+            <input type="file" id="settingsImportInput" accept="application/json,.json" class="hidden">
+            <p class="form-error hidden" id="settingsTransferError" role="alert"></p>
+            <p class="section-hint hidden" id="settingsTransferStatus" role="status"></p>
+          </div>
+        </section>
       </div>
     </div>
   </div>

@@ -2,7 +2,7 @@ import { clearAgyRefs, composePageTextSource, controlDisabled, FRAME_TEXT_LIMIT,
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from './ignore-error.js';
 import { createInteractionScope } from './interaction-scope.js';
 import { getPageFingerprintScript, PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
-import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, formatSearchDetail, formatToolsDetail, pageTextCapInline, sliceRead, sliceTable, textHelpersSource } from './page-tools.js';
+import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, countPdfPages, decodeBase64Pdf, formatSearchDetail, formatToolsDetail, MAX_PDF_BYTES, pageTextCapInline, sanitizePdfFilename, saveBlobToFile, sliceRead, sliceTable, textHelpersSource } from './page-tools.js';
 import { MODEL_SCREEN_JPEG_QUALITY, MODEL_SCREEN_MAX_SIDE } from './screen-capture.js';
 
 export { PAGE_FINGERPRINT_SCRIPT };
@@ -13,6 +13,11 @@ function logIgnored(error) {
 
 function isContextLostError(error) {
   return /Cannot find context with specified id|Execution context was destroyed|Cannot find default execution context/i.test(String(error?.message || ''));
+}
+
+function valueFailure(result, fallbackReason) {
+  const reason = result?.reason || fallbackReason;
+  return { ok: false, reason, ...(reason === 'value_rejected' && result.value !== undefined ? { value: result.value } : {}) };
 }
 
 function sanitizeRef(ref) {
@@ -360,8 +365,16 @@ function expectedStoredValueSource() {
     }`;
 }
 
+function shownValueSource() {
+  return `${labelHelpersSource()}
+    function shownValue(el, value) {
+      const { isPassword, isPayment, isIdentity } = sensitiveValueFlags(el, accessibleName(el, el.getAttribute('aria-label') || ''));
+      return isPassword || isPayment || isIdentity ? maskSensitiveText(value) : value;
+    }`;
+}
+
 function setTextValueSource() {
-  return `${textHelpersSource()}
+  return `${shownValueSource()}
     ${expectedStoredValueSource()}
     function setElementTextValue(el, text) {
       if (el.readOnly || el.matches(':disabled')) return false;
@@ -393,8 +406,10 @@ export function buildCommitValueScript(ref, text) {
     const el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
     const text = ${textJson};
+    const readValue = () => ('value' in el ? el.value : (el.textContent || ''));
+    const rejected = () => ({ ok: false, reason: 'value_rejected', value: shownValue(el, readValue()) });
     const expected = expectedStoredValue(el, text);
-    if (expected === null) return { ok: false, reason: 'not_applied' };
+    if (expected === null) return rejected();
     if (!setElementTextValue(el, text)) {
       return { ok: false, reason: 'not_editable' };
     }
@@ -402,9 +417,9 @@ export function buildCommitValueScript(ref, text) {
       const timer = setTimeout(resolve, 200);
       requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(timer); resolve(); }));
     });
-    const value = 'value' in el ? el.value : (el.textContent || '');
-    if (value !== expected) return { ok: false, reason: 'not_applied' };
-    return { ok: true, value: 'value' in el ? el.value : (el.textContent || '') };
+    const value = readValue();
+    if (value !== expected) return rejected();
+    return { ok: true, value };
   })()`;
 }
 
@@ -685,6 +700,12 @@ async function runLimited(items, limit, fn) {
     }
   };
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+}
+
+export function formatNetworkRow(row) {
+  const parts = [row.method, row.status, row.url];
+  if (row.redirectTo) parts.push(`→ ${row.redirectTo}`);
+  return parts.filter((part) => part !== '' && part != null).join(' ');
 }
 
 export function redactNetUrl(url) {
@@ -1398,25 +1419,30 @@ export function buildSettledReadValueScript(ref) {
   })()`;
 }
 
-export function buildTypedTextCheckScript(ref, text) {
+export function buildTypedTextCheckScript(ref, text, previousValue) {
   const cleanRef = sanitizeRef(ref);
   const textJson = JSON.stringify(text ?? '');
+  const previousJson = JSON.stringify(previousValue ?? '');
   return `(() => {
     ${findRefSource(cleanRef)}
-    ${textHelpersSource()}
+    ${shownValueSource()}
     ${expectedStoredValueSource()}
     const el = findRef();
     if (!el) return { ok: false, applied: false, editable: false };
     const text = ${textJson};
     if (el.isContentEditable) {
       const squash = (value) => String(value || '').replace(/\\s+/g, '');
-      return { ok: true, applied: squash(el.innerText) === squash(text), editable: true };
+      const value = el.innerText || '';
+      const applied = squash(value) === squash(text);
+      return { ok: true, applied, editable: true, ...(applied ? {} : { reason: 'value_rejected', value: shownValue(el, value) }) };
     }
-    const value = 'value' in el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') ? el.value : el.textContent;
+    const value = String(('value' in el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') ? el.value : el.textContent) || '');
     const truncated = el.maxLength >= 0 && text.length > el.maxLength;
     const expected = expectedStoredValue(el, text);
-    return { ok: true, applied: String(value || '') === expected, editable: false,
-      ...(truncated ? { detail: 'truncated by maxlength ' + el.maxLength + ': ' + JSON.stringify(value || '') } : {}) };
+    const applied = value === expected && (!truncated || (value !== '' && value !== ${previousJson}));
+    const shown = shownValue(el, value);
+    return { ok: true, applied, editable: false,
+      ...(!applied ? { reason: 'value_rejected', value: shown } : truncated ? { detail: 'truncated by maxlength ' + el.maxLength + ': ' + JSON.stringify(shown) } : {}) };
   })()`;
 }
 
@@ -1775,7 +1801,7 @@ export class CdpController {
   }
 
   networkDetail() {
-    const lines = this.networkLogs.slice(-40).map((row) => [row.method, row.status, row.url].filter((part) => part !== '' && part != null).join(' '));
+    const lines = this.networkLogs.slice(-40).map(formatNetworkRow);
     return lines.join('\n') || '(empty)';
   }
 
@@ -1861,6 +1887,14 @@ export class CdpController {
           return;
         }
         if (method === 'Network.requestWillBeSent') {
+          const redirect = params?.redirectResponse;
+          if (redirect) {
+            const previous = this.pendingRequests?.get(params?.requestId)?.row;
+            if (previous && this.networkLogs.includes(previous)) {
+              previous.status = redirect.status || previous.status;
+              previous.redirectTo = redactNetUrl(params?.request?.url || '');
+            }
+          }
           const row = this.pushNetwork({
             method: params?.request?.method || 'GET',
             url: redactNetUrl(params?.request?.url || ''),
@@ -3139,7 +3173,7 @@ export class CdpController {
       const cleared = deleted ? { ok: true, value: '' } : focused?.richText || focused?.directValue
         ? await this.evaluate(scoped.target, buildCommitValueScript(ref, ''), { userGesture: true, contextId: scoped.contextId })
         : { ok: !focused?.previousValue, value: focused?.previousValue || '' };
-      if (!cleared?.ok || cleared.value !== '') return { ok: false, reason: cleared?.reason || 'not_cleared' };
+      if (!cleared?.ok || cleared.value !== '') return valueFailure(cleared, 'not_cleared');
       let current = null;
       try {
         current = await this.evaluate(scoped.target, buildReadValueScript(ref), { contextId: scoped.contextId });
@@ -3150,7 +3184,7 @@ export class CdpController {
     } else if (text) {
       if (focused?.directValue) {
         const committed = await this.evaluate(scoped.target, buildCommitValueScript(ref, expectedText), { userGesture: true, contextId: scoped.contextId });
-        if (!committed?.ok) return { ok: false, reason: committed?.reason || 'not_applied' };
+        if (!committed?.ok) return valueFailure(committed, 'not_applied');
       } else {
         if (append === true && !focused?.richText) {
           await dispatchKeyPress((params) => this.sendCommand(scoped.target, 'Input.dispatchKeyEvent', params), 'End');
@@ -3158,9 +3192,9 @@ export class CdpController {
         await this.sendCommand(scoped.target, 'Input.insertText', { text });
       }
       await this.evaluate(scoped.target, buildSettledReadValueScript(ref), { contextId: scoped.contextId });
-      const check = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildTypedTextCheckScript(ref, expectedText), { contextId: scoped.contextId }), null);
+      const check = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildTypedTextCheckScript(ref, expectedText, focused?.previousValue), { contextId: scoped.contextId }), null);
       detail = check?.detail;
-      if (!check?.applied) return { ok: false, reason: 'not_applied' };
+      if (!check?.applied) return valueFailure(check, 'not_applied');
     }
 
     if (append !== true && focused?.previousValue?.length) {
@@ -3330,5 +3364,67 @@ export class CdpController {
     } catch (err) {
       return { ok: false, reason: err?.message || 'dialog_failed' };
     }
+  }
+
+  async savePdf(tabId, { landscape, printBackground, filename, maxBytes } = {}) {
+    return this.withSession(tabId, async (target) => {
+      try {
+        const printParams = {};
+        if (landscape !== undefined) printParams.landscape = Boolean(landscape);
+        if (printBackground !== undefined) printParams.printBackground = Boolean(printBackground);
+
+        const result = await this.sendCommand(target, 'Page.printToPDF', printParams);
+        const data = result?.data;
+        if (!data || typeof data !== 'string') {
+          return { ok: false, reason: 'pdf_failed' };
+        }
+
+        const decoded = decodeBase64Pdf(data);
+        const byteLimit = clampInt(maxBytes, 1, MAX_PDF_BYTES, MAX_PDF_BYTES);
+        if (decoded.byteLength > byteLimit) {
+          return { ok: false, reason: 'size_limit_exceeded' };
+        }
+
+        const pages = countPdfPages(decoded.binaryString);
+
+        let targetUrl = '';
+        let targetTitle = '';
+        if (typeof chrome !== 'undefined' && chrome.tabs?.get && Number.isInteger(tabId)) {
+          const tab = await ignoreErrorAsync(() => chrome.tabs.get(tabId), null);
+          if (tab) {
+            targetUrl = tab.url || '';
+            targetTitle = tab.title || '';
+          }
+        }
+        if (!targetUrl) {
+          const info = await ignoreErrorAsync(() => this.sendCommand(target, 'Target.getTargetInfo', {}), null);
+          targetUrl = info?.targetInfo?.url || '';
+          targetTitle = info?.targetInfo?.title || targetTitle;
+        }
+
+        const safeName = sanitizePdfFilename(filename, targetTitle);
+        const blob = decoded.createBlob();
+        if (!saveBlobToFile(blob, safeName)) return { ok: false, reason: 'download_failed' };
+
+        const redactedUrl = redactNetUrl(targetUrl);
+        const pageText = pages === 1 ? '1 page' : `${pages} pages`;
+        const downloadEntry = {
+          guid: `pdf-${Date.now()}`,
+          filename: `${safeName} (${pageText})`,
+          url: redactedUrl,
+          state: 'completed',
+          received: decoded.byteLength,
+          total: decoded.byteLength,
+        };
+        this.downloads.push(downloadEntry);
+        if (this.downloads.length > 20) this.downloads.shift();
+
+        const detail = [downloadEntry.state, downloadEntry.filename, downloadEntry.url].filter(Boolean).join(' ');
+        return { ok: true, detail };
+      } catch (err) {
+        if (err?.isDialogOpened) throw err;
+        return { ok: false, reason: err?.message || 'pdf_failed' };
+      }
+    });
   }
 }

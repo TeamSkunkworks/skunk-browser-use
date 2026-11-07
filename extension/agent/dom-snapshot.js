@@ -825,8 +825,15 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
     function controlState(el) {
       const bits = [];
       if (controlDisabled(el)) bits.push('disabled');
-      if (el.checked || el.getAttribute('aria-checked') === 'true') bits.push('checked');
-      if (el.getAttribute('aria-expanded') === 'true') bits.push('expanded');
+      const ariaChecked = el.getAttribute('aria-checked');
+      if (el.checked || ariaChecked === 'true') bits.push('checked');
+      else if (ariaChecked === 'mixed') bits.push('mixed');
+      const ariaExpanded = el.getAttribute('aria-expanded');
+      if (ariaExpanded === 'true') bits.push('expanded');
+      else if (ariaExpanded === 'false') bits.push('collapsed');
+      else if (el.tagName === 'SUMMARY' && el.parentElement && el.parentElement.tagName === 'DETAILS') {
+        bits.push(el.parentElement.open ? 'expanded' : 'collapsed');
+      }
       try {
         let active = (el.ownerDocument || document).activeElement;
         while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement;
@@ -836,6 +843,12 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       if (el.selected || el.getAttribute('aria-selected') === 'true') bits.push('selected');
       if (el.readOnly || el.getAttribute('aria-readonly') === 'true') bits.push('readonly');
       if (el.required || el.getAttribute('aria-required') === 'true') bits.push('required');
+      const sort = el.getAttribute('aria-sort');
+      if (sort && sort !== 'none') bits.push(`sort=${sort}`);
+      const current = el.getAttribute('aria-current');
+      if (current && current !== 'false') bits.push(current === 'true' ? 'current' : `current=${current}`);
+      const invalid = el.getAttribute('aria-invalid');
+      if (invalid && invalid !== 'false') bits.push('invalid');
       return bits.join(',');
     }
 

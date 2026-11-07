@@ -90,7 +90,7 @@ function testScopedSchemaAndPreamble() {
 
   const readOnly = buildSessionPreamble({ goal: 'G', scope: 'local-read' });
   assert.ok(readOnly.includes('- list_dir { path }'));
-  assert.ok(readOnly.includes('- read_file { path, maxLength? }'));
+  assert.ok(readOnly.includes('- read_file { path, maxLength?, cursor? }'));
   assert.ok(readOnly.includes('maxLength defaults to 8000 characters and is at most 20000'));
   assert.ok(readOnly.includes('batches with local reads share a 20000-character result budget'));
   assert.ok(!readOnly.includes('write_file {'));
@@ -159,7 +159,7 @@ async function testLocalActionExecutor() {
 
     const file = path.join(dir, 'a.txt');
     assert.strictEqual(await runLocalAction({ action: 'read_file', path: file }, { scope: 'local-read' }), 'hello world');
-    assert.strictEqual(await runLocalAction({ action: 'read_file', path: file, maxLength: 5 }, { scope: 'local-read' }), 'hello\n[truncated: 11 bytes total]');
+    assert.strictEqual(await runLocalAction({ action: 'read_file', path: file, maxLength: 5 }, { scope: 'local-read' }), 'hello\n[truncated: 11 bytes total, next cursor 5]');
     await assert.rejects(runLocalAction({ action: 'read_file', path: dir }, { scope: 'local-read' }), /path is not a file/);
     await assert.rejects(runLocalAction({ action: 'read_file', path: 'a.txt' }, { scope: 'local-read' }), /path must be an absolute path/);
     fs.writeFileSync(path.join(dir, 'bin.dat'), Buffer.from([1, 0, 2]));
@@ -180,9 +180,9 @@ async function testLocalActionExecutor() {
     assert.strictEqual(await readText('bom-utf8.txt'), 'hello');
     assert.strictEqual(await readText('cp949.txt'), `${sample}\n[decoded as CP949]`);
     await assert.rejects(readText('noise.dat'), /looks binary/);
-    assert.strictEqual(await readText('split.txt', { maxLength: 20000 }), `${'a'.repeat(20000)}\n[truncated: 262146 bytes total]`);
+    assert.strictEqual(await readText('split.txt', { maxLength: 20000 }), `${'a'.repeat(20000)}\n[truncated: 262146 bytes total, next cursor 20000]`);
     fs.writeFileSync(path.join(dir, 'astral.txt'), `${'a'.repeat(7999)}😀tail`);
-    assert.strictEqual(await readText('astral.txt', { maxLength: 8000 }), `${'a'.repeat(7999)}\n[truncated: 8007 bytes total]`, 'read_file never splits an astral character at maxLength');
+    assert.strictEqual(await readText('astral.txt', { maxLength: 8000 }), `${'a'.repeat(7999)}\n[truncated: 8007 bytes total, next cursor 7999]`);
 
     const longFile = path.join(dir, 'long.txt');
     fs.writeFileSync(longFile, 'x'.repeat(25199));
@@ -192,12 +192,91 @@ async function testLocalActionExecutor() {
     const singleFull = buildObservation({ step: 1, lastResults: [{ action: 'read_file', detail: fullRead }] });
     assert.ok(singleDefault.includes('x'.repeat(8000)));
     assert.ok(singleFull.includes('x'.repeat(20000)));
-    assert.ok(singleFull.includes('[truncated: 25199 bytes total]'));
+    assert.ok(singleFull.includes('[truncated: 25199 bytes total, next cursor 20000]'));
     const batch = Array.from({ length: 10 }, () => ({ action: 'read_file', target: longFile, detail: fullRead }));
     const batchResult = formatLastActionResult(batch);
     assert.ok(batchResult.length <= 20000);
-    assert.strictEqual(batchResult.split('[truncated: 25199 bytes total]').length - 1, 10);
+    assert.strictEqual(batchResult.split('[truncated: 25199 bytes total, next cursor 20000]').length - 1, 10);
     assert.strictEqual(batchResult.split('read_file ').length - 1, 10);
+    const nextPart = await runLocalAction({ action: 'read_file', path: longFile, cursor: 20000, maxLength: 20000 }, { scope: 'local-read' });
+    assert.strictEqual(nextPart, 'x'.repeat(5199));
+    const nextPartStringCursor = await runLocalAction({ action: 'read_file', path: longFile, cursor: '20000', maxLength: 20000 }, { scope: 'local-read' });
+    assert.strictEqual(nextPartStringCursor, 'x'.repeat(5199));
+    assert.strictEqual(await runLocalAction({ action: 'read_file', path: longFile, cursor: 25199 }, { scope: 'local-read' }), '(empty file)');
+    await assert.rejects(runLocalAction({ action: 'read_file', path: longFile, cursor: 25200 }, { scope: 'local-read' }), /cursor exceeds file size/);
+    await assert.rejects(runLocalAction({ action: 'read_file', path: longFile, cursor: -1 }, { scope: 'local-read' }), /cursor must be a non-negative integer/);
+    await assert.rejects(runLocalAction({ action: 'read_file', path: longFile, cursor: 'invalid' }, { scope: 'local-read' }), /cursor must be a non-negative integer/);
+    await assert.rejects(runLocalAction({ action: 'read_file', path: longFile, cursor: true }, { scope: 'local-read' }), /cursor must be a non-negative integer/);
+    await assert.rejects(runLocalAction({ action: 'read_file', path: longFile, cursor: '1e3' }, { scope: 'local-read' }), /cursor must be a non-negative integer/);
+    await assert.rejects(runLocalAction({ action: 'read_file', path: longFile, cursor: '  ' }, { scope: 'local-read' }), /cursor must be a non-negative integer/);
+
+    const bigFile = path.join(dir, 'big300k.txt');
+    const bigContent = 'y'.repeat(300000);
+    fs.writeFileSync(bigFile, bigContent);
+    const bigChunk1 = await runLocalAction({ action: 'read_file', path: bigFile, maxLength: 20000 }, { scope: 'local-read' });
+    assert.strictEqual(bigChunk1, `${'y'.repeat(20000)}\n[truncated: 300000 bytes total, next cursor 20000]`);
+    const bigChunk2 = await runLocalAction({ action: 'read_file', path: bigFile, cursor: 20000, maxLength: 20000 }, { scope: 'local-read' });
+    assert.strictEqual(bigChunk2, `${'y'.repeat(20000)}\n[truncated: 300000 bytes total, next cursor 40000]`);
+    const bigPast256k = await runLocalAction({ action: 'read_file', path: bigFile, cursor: 260000, maxLength: 20000 }, { scope: 'local-read' });
+    assert.strictEqual(bigPast256k, `${'y'.repeat(20000)}\n[truncated: 300000 bytes total, next cursor 280000]`);
+    const bigTail = await runLocalAction({ action: 'read_file', path: bigFile, cursor: 280000, maxLength: 20000 }, { scope: 'local-read' });
+    assert.strictEqual(bigTail, 'y'.repeat(20000));
+
+    const u16Part1 = await readText('utf16le.txt', { maxLength: 5 });
+    assert.strictEqual(u16Part1, '안녕하세요\n[truncated: 62 bytes total, next cursor 12]');
+    const u16Part2 = await readText('utf16le.txt', { cursor: 12 });
+    assert.strictEqual(u16Part2, ' 주문번호 1234\n배송지: 서울특별시 강남구');
+    assert.strictEqual(u16Part1.split('\n[truncated:')[0] + u16Part2, sample);
+
+    const u16bePart1 = await readText('utf16be.txt', { maxLength: 5 });
+    assert.strictEqual(u16bePart1, '안녕하세요\n[truncated: 62 bytes total, next cursor 12]');
+    const u16bePart2 = await readText('utf16be.txt', { cursor: 12 });
+    assert.strictEqual(u16bePart2, ' 주문번호 1234\n배송지: 서울특별시 강남구');
+    assert.strictEqual(u16bePart1.split('\n[truncated:')[0] + u16bePart2, sample);
+
+    const cpPart1 = await readText('cp949.txt', { maxLength: 5 });
+    assert.strictEqual(cpPart1, '안녕하세요\n[truncated: 50 bytes total, next cursor 10]\n[decoded as CP949]');
+    const cpPart2 = await readText('cp949.txt', { cursor: 10 });
+    assert.strictEqual(cpPart2, ' 주문번호 1234\n배송지: 서울특별시 강남구\n[decoded as CP949]');
+    assert.strictEqual(cpPart1.split('\n[truncated:')[0] + cpPart2.split('\n[decoded as CP949]')[0], sample);
+
+    const astralPart2 = await readText('astral.txt', { cursor: 7999 });
+    assert.strictEqual(astralPart2, '😀tail');
+    const splitTail = await readText('split.txt', { cursor: 262143 });
+    assert.strictEqual(splitTail, '한');
+    const alignFile = path.join(dir, 'align.txt');
+    fs.writeFileSync(alignFile, '가나다');
+    assert.strictEqual(await runLocalAction({ action: 'read_file', path: alignFile, cursor: 1 }, { scope: 'local-read' }), '나다');
+    assert.strictEqual(await runLocalAction({ action: 'read_file', path: alignFile, cursor: 2 }, { scope: 'local-read' }), '나다');
+
+    const emojiFile = path.join(dir, 'emoji-step.txt');
+    fs.writeFileSync(emojiFile, 'a😀b');
+    const em1 = await runLocalAction({ action: 'read_file', path: emojiFile, cursor: 0, maxLength: 1 }, { scope: 'local-read' });
+    assert.strictEqual(em1, 'a\n[truncated: 6 bytes total, next cursor 1]');
+    const em2 = await runLocalAction({ action: 'read_file', path: emojiFile, cursor: 1, maxLength: 1 }, { scope: 'local-read' });
+    assert.strictEqual(em2, '😀\n[truncated: 6 bytes total, next cursor 5]');
+    const em3 = await runLocalAction({ action: 'read_file', path: emojiFile, cursor: 5, maxLength: 1 }, { scope: 'local-read' });
+    assert.strictEqual(em3, 'b');
+
+    const invalidByteFile = path.join(dir, 'invalid-byte.txt');
+    fs.writeFileSync(invalidByteFile, Buffer.concat([Buffer.alloc(300007, 0x61), Buffer.from([0xff]), Buffer.alloc(100000, 0x62)]));
+    let invalidCursor = 0;
+    let invalidRead = '';
+    while (true) {
+      const chunk = await runLocalAction({ action: 'read_file', path: invalidByteFile, cursor: invalidCursor, maxLength: 20000 }, { scope: 'local-read' });
+      if (chunk === '(empty file)') break;
+      const match = chunk.match(/\n\[truncated: \d+ bytes total, next cursor (\d+)\]$/);
+      if (match) {
+        invalidRead += chunk.slice(0, match.index);
+        invalidCursor = Number(match[1]);
+      } else {
+        invalidRead += chunk;
+        break;
+      }
+    }
+    const expectedDirect = new TextDecoder('utf-8').decode(fs.readFileSync(invalidByteFile));
+    assert.strictEqual(invalidRead, expectedDirect);
+    assert.strictEqual(invalidRead.length, 400008);
 
     await assert.rejects(
       runLocalAction({ action: 'write_file', path: path.join(dir, 'x.txt'), content: 'x' }, { scope: 'local-read' }),
@@ -248,6 +327,14 @@ async function testLocalActionExecutor() {
     assert.ok(formatLastActionResult([{ action: 'shell', detail: longOutput }]).includes('output lengths: stdout 9000 chars, stderr 0 chars'));
     const failed = await runLocalAction({ action: 'shell', command: nodeCommand('process.exit(3)') }, { scope: 'full' });
     assert.strictEqual(failed, 'exit code 3\n(no output)');
+    if (process.platform === 'win32') {
+      const shell = (command) => runLocalAction({ action: 'shell', command }, { scope: 'full' });
+      assert.match(await shell('cmd /c "exit 0"; Get-Item C:\\__no_such_path__'), /^exit code 1\n/);
+      assert.match(await shell('Get-Item C:\\__no_such_path__'), /^exit code 1\n/);
+      assert.match(await shell('cmd /c "exit 5"'), /^exit code 5\n\(no output\)$/);
+      assert.match(await shell('cmd /c "exit 5" # comment'), /^exit code 5\n\(no output\)$/);
+      assert.match(await shell('cmd /c "exit 5" `'), /^exit code 5\n\(no output\)$/);
+    }
     const started = Date.now();
     const timedOut = await runLocalAction({ action: 'shell', command: nodeCommand('setTimeout(() => {}, 60000)'), timeoutMs: 1000 }, { scope: 'full' });
     assert.match(timedOut, /^timed out after 1000 ms/);

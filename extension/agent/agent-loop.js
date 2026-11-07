@@ -1,4 +1,4 @@
-import { isUploadPathAllowed } from './cdp-controller.js';
+import { formatNetworkRow, isUploadPathAllowed } from './cdp-controller.js';
 import { ignoreErrorAsync } from './ignore-error.js';
 import { hashText, pageSignature } from './page-fingerprint.js';
 import { clipSnippet, publicPageUrl } from './page-tools.js';
@@ -63,6 +63,15 @@ const MISSING_TAB = /찾을 수 없습니다|Tab not found|No tab/i;
 const OBSERVE_RECOVERY_ACTIONS = new Set(['history', 'switch_tab', 'list_tabs', 'navigate', 'new_tab', 'close_tab']);
 const UNCONTROLLABLE_NOTE = 'This page cannot be controlled. Leave it with history { go: "back" }, switch_tab, list_tabs, navigate, new_tab, close_tab, or done. Do not click, type, or snapshot.';
 const UNREADABLE_NOTE = 'The page could not be read. Leave it with history { go: "back" }, switch_tab, list_tabs, navigate, new_tab, close_tab, or done. Do not click, type, or snapshot.';
+const GUIDED_FAILURES = new Set(['needs_checked', 'value_rejected']);
+
+function failureDetail(outcome) {
+  if (outcome?.detail) return outcome.detail;
+  if (outcome?.reason === 'value_rejected' && typeof outcome.value === 'string') {
+    return `value_rejected: the field holds ${JSON.stringify(outcome.value)}`;
+  }
+  return undefined;
+}
 
 export function pageControlFailureReason(url, error) {
   const message = String(error?.message || error || '');
@@ -77,6 +86,13 @@ function observeControlNote(reason) {
   if (reason === PAGE_UNCONTROLLABLE) return UNCONTROLLABLE_NOTE;
   if (reason === PAGE_UNREADABLE) return UNREADABLE_NOTE;
   return '';
+}
+
+function resultCallKey(action) {
+  const actionType = action?.action?.toLowerCase() || '';
+  if (actionType === 'javascript') return JSON.stringify(action.code || action.script || action.text || '');
+  if (actionType === 'call_tool') return JSON.stringify([action.tool || action.text || '', action.args ?? null]);
+  return JSON.stringify([action.command ?? null, action.cwd ?? null]);
 }
 
 export function nextRepeatState(state, signature) {
@@ -129,7 +145,7 @@ function pageLogs(snapshot) {
     ? snapshot.consoleLogs.map((row) => `${row.level || 'log'}: ${row.text || ''}`).join('\n')
     : String(snapshot?.consoleText || '');
   const networkText = Array.isArray(snapshot?.networkLogs)
-    ? snapshot.networkLogs.map((row) => [row.method, row.status, row.url].filter((part) => part !== '' && part != null).join(' ')).join('\n')
+    ? snapshot.networkLogs.map(formatNetworkRow).join('\n')
     : String(snapshot?.networkText || '');
   return { consoleText, networkText };
 }
@@ -285,7 +301,7 @@ export class AgentLoop {
     this.consecutiveReadChunks = 0;
     this.lastSignature = '';
     this.lastResults = [];
-    this.lastResultHashes = {};
+    this.lastResultByAction = {};
     this.totalTokens = 0;
     this.panelShotTimeouts = 0;
     this.panelShotPending = false;
@@ -645,7 +661,7 @@ export class AgentLoop {
     this.consecutiveReadChunks = 0;
     this.lastSignature = '';
     this.lastResults = [];
-    this.lastResultHashes = {};
+    this.lastResultByAction = {};
     this.totalTokens = 0;
     this.lastElements = [];
     this.activeReplay = resume ? null : normalizeReplayPath(replayPath);
@@ -939,6 +955,7 @@ export class AgentLoop {
             url: snapshot.url,
             action: 'done',
             message: finalAnswer,
+            followups: action.followups,
             reason: finalAnswer,
             thought: modelReason || action.reason || '',
             badge: 'done',
@@ -999,7 +1016,7 @@ export class AgentLoop {
           const outcome = await this.timeAction('actionMs', () => this.executeAction(action, targetElement));
           if (outcome && outcome.ok === false) {
             if (this.isStopped) break;
-            const failResult = this.recordFailure(snapshot, action, outcome.reason, outcome.detail);
+            const failResult = this.recordFailure(snapshot, action, outcome.reason, failureDetail(outcome));
             if (failResult?.aborted) {
               this.stop();
               return { success: false, reason: failResult.reason };
@@ -1076,7 +1093,7 @@ export class AgentLoop {
       if (this.isStopped) return { ok: false };
 
       if (failed) {
-        const failResult = this.recordFailure(snapshot, sub, failReason, outcome?.detail);
+        const failResult = this.recordFailure(snapshot, sub, failReason, failureDetail(outcome));
         if (i < total - 1) {
           this.recordBatchInterruption(snapshot, `Stopped after ${i + 1}/${total} actions: action failed. Remaining actions were not run.`);
         }
@@ -1149,12 +1166,13 @@ export class AgentLoop {
     };
   }
 
-  yieldsNewResult(actionType, detail) {
+  yieldsNewResult(action, detail) {
+    const actionType = action?.action?.toLowerCase() || '';
     if (!RESULT_ACTIONS.has(actionType) || !detail) return false;
-    const hash = hashText(detail);
-    const previous = this.lastResultHashes[actionType];
-    this.lastResultHashes[actionType] = hash;
-    return previous !== undefined && previous !== hash;
+    const current = { hash: hashText(detail), call: resultCallKey(action) };
+    const previous = this.lastResultByAction[actionType];
+    this.lastResultByAction[actionType] = current;
+    return previous !== undefined && previous.hash !== current.hash && previous.call !== current.call;
   }
 
   recordHistory(snapshot, action, status, reason, result, options) {
@@ -1175,7 +1193,7 @@ export class AgentLoop {
   recordSuccess(snapshot, action, modelReason, outcome) {
     this.consecutiveFailures = { key: '', count: 0 };
     const actionType = action?.action?.toLowerCase() || '';
-    const yielded = this.yieldsNewResult(actionType, outcome?.detail);
+    const yielded = this.yieldsNewResult(action, outcome?.detail);
     if (outcome?.detail) {
       this.lastResults.push({
         action: actionType,
@@ -1240,13 +1258,15 @@ export class AgentLoop {
               ? '좌표가 유효하지 않아 실행하지 않았습니다 (bad_point). 유한한 숫자 좌표나 유효한 ref로 다시 선택하세요.'
               : reason === 'needs_checked'
                 ? '체크박스·라디오는 checked: true 또는 false가 필요합니다 (needs_checked). 텍스트나 option으로는 상태가 바뀌지 않습니다.'
-                : reason === PAGE_UNCONTROLLABLE
-                  ? `${PAGE_UNCONTROLLABLE}. 뒤로 가거나 다른 탭으로 바꿀 수 있습니다.`
-                  : reason === PAGE_UNREADABLE
-                    ? '페이지를 읽지 못했습니다. 다음 스텝에서 다시 시도합니다.'
-                    : `대상을 찾지 못했거나 다른 요소가 가리고 있습니다 (${reason}). 다음 스텝에서 다시 봅니다.`;
+                : reason === 'value_rejected'
+                  ? '입력값이 요청과 다르게 저장되었거나 거부되었습니다 (value_rejected). 결과의 실제 값을 확인하고 숫자·날짜 형식과 maxlength 제한에 맞는 값으로 다시 입력하세요.'
+                  : reason === PAGE_UNCONTROLLABLE
+                    ? `${PAGE_UNCONTROLLABLE}. 뒤로 가거나 다른 탭으로 바꿀 수 있습니다.`
+                    : reason === PAGE_UNREADABLE
+                      ? '페이지를 읽지 못했습니다. 다음 스텝에서 다시 시도합니다.'
+                      : `대상을 찾지 못했거나 다른 요소가 가리고 있습니다 (${reason}). 다음 스텝에서 다시 봅니다.`;
 
-    this.recordHistory(snapshot, action, 'failed', abortReason || (reason === 'needs_checked' ? retryReason : `실행 실패: ${reason}`));
+    this.recordHistory(snapshot, action, 'failed', abortReason || (GUIDED_FAILURES.has(reason) ? retryReason : `실행 실패: ${reason}`));
     this.onStepLog({
       step: this.currentStep,
       url: snapshot?.url || '',
@@ -1464,6 +1484,14 @@ export class AgentLoop {
       case 'call_tool':
         return this.cdpController.callSiteTool(tabId, { tool: action.tool || action.text || '', args: action.args });
 
+      case 'save_pdf':
+        return this.cdpController.savePdf(tabId, {
+          landscape: action.landscape,
+          printBackground: action.printBackground,
+          filename: action.filename,
+          maxBytes: action.maxBytes,
+        });
+
       case 'history': {
         const go = String(action.go || '').toLowerCase();
         if (!go) return { ok: false, reason: 'bad_args' };
@@ -1658,8 +1686,8 @@ export class AgentLoop {
   }
 
   async runLocalAction(action) {
-    const { action: name, path, content, command, cwd, maxLength, timeoutMs } = action;
-    const reply = await this.bridgeClient.runLocalAction({ action: name, path, content, command, cwd, maxLength, timeoutMs }, this.scope, this.runId);
+    const { action: name, path, content, command, cwd, maxLength, timeoutMs, cursor } = action;
+    const reply = await this.bridgeClient.runLocalAction({ action: name, path, content, command, cwd, maxLength, timeoutMs, cursor }, this.scope, this.runId);
     if (!reply.success) throw new Error(reply.error || 'local_action_failed');
     return { ok: true, detail: reply.detail };
   }

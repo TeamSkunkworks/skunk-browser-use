@@ -218,3 +218,90 @@ export function publicPageUrl(url) {
     return bare;
   }
 }
+
+export const MAX_PDF_BYTES = 50 * 1024 * 1024;
+
+export function countPdfPages(pdfString) {
+  if (typeof pdfString !== 'string') return 1;
+  const pagesDictRegex = /<<[^>]*\/Type\s*\/Pages[^>]*>>/gs;
+  let match;
+  while ((match = pagesDictRegex.exec(pdfString)) !== null) {
+    const dict = match[0];
+    const countMatch = dict.match(/\/Count\s+(\d+)/);
+    if (countMatch) {
+      const parsed = parseInt(countMatch[1], 10);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+  }
+  const pageMatches = pdfString.match(/\/Type\s*\/Page\b/g);
+  if (pageMatches && pageMatches.length > 0) {
+    return pageMatches.length;
+  }
+  const anyCount = pdfString.match(/\/Count\s+(\d+)/);
+  if (anyCount) {
+    const parsed = parseInt(anyCount[1], 10);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return 1;
+}
+
+export function sanitizePdfFilename(filename, targetTitle = '') {
+  let name = String(filename || '').trim();
+  if (name) {
+    name = name.replace(/[/\\?%*:|"<>]/g, '_').trim();
+  }
+  if (!name && targetTitle) {
+    const cleanTitle = String(targetTitle).replace(/[/\\?%*:|"<>]/g, '').trim().slice(0, 60);
+    if (cleanTitle) {
+      name = cleanTitle;
+    }
+  }
+  if (!name) {
+    name = `page-${Date.now()}`;
+  }
+  if (!/\.pdf$/i.test(name)) {
+    name += '.pdf';
+  }
+  return name;
+}
+
+export function decodeBase64Pdf(base64) {
+  if (typeof Buffer !== 'undefined') {
+    const buf = Buffer.from(base64, 'base64');
+    return {
+      byteLength: buf.length,
+      binaryString: buf.toString('latin1'),
+      createBlob: () => (typeof Blob !== 'undefined' ? new Blob([buf], { type: 'application/pdf' }) : buf),
+    };
+  }
+  const binaryString = atob(base64);
+  const len = binaryString.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i += 1) {
+    bytes[i] = binaryString.charCodeAt(i);
+  }
+  return {
+    byteLength: len,
+    binaryString,
+    createBlob: () => (typeof Blob !== 'undefined' ? new Blob([bytes], { type: 'application/pdf' }) : bytes),
+  };
+}
+
+export function saveBlobToFile(blob, filename) {
+  if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+    const url = typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' ? URL.createObjectURL(blob) : '';
+    if (url) {
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => {
+        try { URL.revokeObjectURL(url); } catch (_) {}
+      }, 10000);
+      return true;
+    }
+  }
+  return false;
+}

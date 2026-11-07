@@ -320,6 +320,15 @@ setTimeout(() => {
   '/aria-switch': `<html><body><button id="s" role="switch" aria-checked="false" onclick="this.setAttribute('aria-checked', String(this.getAttribute('aria-checked') !== 'true'))">알림 받기</button></body></html>`,
   '/aria-pressed': `<html><body><button id="p" aria-pressed="false" onclick="this.setAttribute('aria-pressed', String(this.getAttribute('aria-pressed') !== 'true'))">굵게</button></body></html>`,
   '/aria-checkbox': `<html><body><div id="c" role="checkbox" tabindex="0" aria-checked="false" onclick="this.setAttribute('aria-checked', String(this.getAttribute('aria-checked') !== 'true'))">약관 동의</div></body></html>`,
+  '/aria-state-extra': `<html><body>
+<div role="tree"><div role="treeitem" aria-expanded="false" tabindex="0">docs</div><div role="treeitem" aria-expanded="true" tabindex="0">src</div></div>
+<details><summary>Advanced options</summary><p>hidden</p></details>
+<details open><summary>Notes</summary><p>shown</p></details>
+<div role="columnheader" aria-sort="ascending" tabindex="0">Name</div>
+<div role="checkbox" aria-checked="mixed" tabindex="0">Select all</div>
+<nav><a href="/h" aria-current="page">Home</a></nav>
+<input aria-label="Email" aria-invalid="true">
+</body></html>`,
   '/form-constraints': `<html><body>
 <input id="ro" value="고정 값" readonly aria-label="주문 번호">
 <input id="rq" aria-label="이메일" required>
@@ -1504,7 +1513,7 @@ document.getElementById('editor').addEventListener('beforeinput', (e) => e.preve
       await ctl.takeSnapshot(TAB_ID, { vision: false });
       const refs = await readRefs(page);
       for (const method of ['type', 'formInput']) {
-        assert.deepEqual(await ctl[method](TAB_ID, { ref: refs.editor, text: '원본' }), { ok: false, reason: 'not_applied' }, method);
+        assert.deepEqual(await ctl[method](TAB_ID, { ref: refs.editor, text: '원본' }), { ok: false, reason: 'value_rejected', value: '원본 글' }, method);
         assert.equal(await page.textContent('#editor'), '원본 글');
       }
     }),
@@ -1544,6 +1553,83 @@ for (const id of ['editor', 'date']) {
     }),
   );
 
+  await run('type·form_input은 무입력 잘림과 거부된 값을 실제 저장값과 함께 실패로 보고한다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      for (const method of ['type', 'formInput']) {
+        await page.setContent(`<input id="zero" maxlength="0">
+<input id="locked" readonly maxlength="5">
+<input id="blocked" value="2026-01-01">
+<input id="limited" maxlength="5" value="abcde">
+<input id="number" type="number">
+<input id="date" type="date" value="2026-01-01">
+<script>
+document.getElementById('blocked').addEventListener('beforeinput', (e) => e.preventDefault());
+</script>`);
+        await page.$$eval('input', (elements) => elements.forEach((el, index) => el.setAttribute('data-agy-ref', String(index + 1))));
+        const refs = await readRefs(page);
+        const locked = await ctl[method](TAB_ID, { ref: refs.locked, text: 'abcdefghij' });
+        assert.deepEqual(locked, { ok: false, reason: 'not_editable' });
+        assert.equal(await page.inputValue('#locked'), '');
+        for (const [id, text] of [
+          ['zero', 'abc'],
+          ['blocked', '2026'],
+          ['limited', 'abcdefghij'],
+          ['number', '12abc'],
+          ['number', '1,200'],
+          ['number', '$50'],
+          ['date', '2026-13-45'],
+        ]) {
+          const result = await ctl[method](TAB_ID, { ref: refs[id], text });
+          assert.equal(result.ok, false, `${method}: ${id}: ${text}`);
+          assert.equal(result.reason, 'value_rejected');
+          assert.equal(result.value, await page.inputValue('#' + id));
+          assert.equal(result.detail, undefined);
+        }
+        assert.equal(await page.inputValue('#blocked'), '2026-01-01');
+        assert.equal(await page.inputValue('#limited'), 'abcde');
+        assert.equal(await page.inputValue('#date'), '2026-01-01');
+        const valid = await ctl[method](TAB_ID, { ref: refs.number, text: '1200' });
+        assert.equal(valid.ok, true, JSON.stringify(valid));
+        assert.equal(await page.inputValue('#number'), '1200');
+      }
+    }),
+  );
+
+  await run('type·form_input은 거부된 민감 입력값을 마스킹하고 비우기 실패에도 실제 값을 싣는다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      for (const method of ['type', 'formInput']) {
+        await page.setContent(`<input id="pw" type="password" value="hunter22">
+<input id="shortpw" type="password" maxlength="5">
+<div id="rrn" contenteditable="true" aria-label="주민등록번호">123456</div>
+<input id="expiry" type="month" autocomplete="cc-exp" value="2030-01">
+<input id="plain" value="visible">
+<input id="birth" type="date" value="2026-01-01">
+<script>
+for (const id of ['pw', 'rrn', 'plain']) document.getElementById(id).addEventListener('beforeinput', (e) => e.preventDefault());
+for (const id of ['expiry', 'birth']) {
+  const el = document.getElementById(id);
+  const kept = el.value;
+  el.addEventListener('input', () => { el.value = kept; });
+}
+</script>`);
+        await page.$$eval('input, [contenteditable]', (elements) => elements.forEach((el, index) => el.setAttribute('data-agy-ref', String(index + 1))));
+        const refs = await readRefs(page);
+        for (const [id, text, value] of [
+          ['pw', 'abc', '(filled, 8 chars)'],
+          ['rrn', 'abc', '(filled, 6 chars)'],
+          ['expiry', '2031-02', '(filled, 7 chars)'],
+          ['plain', 'abc', 'visible'],
+        ]) {
+          assert.deepEqual(await ctl[method](TAB_ID, { ref: refs[id], text }), { ok: false, reason: 'value_rejected', value }, `${method}: ${id}`);
+        }
+        assert.deepEqual(await ctl[method](TAB_ID, { ref: refs.birth, text: '' }), { ok: false, reason: 'value_rejected', value: '2026-01-01' }, method);
+        const truncated = await ctl[method](TAB_ID, { ref: refs.shortpw, text: 'abcdefghij' });
+        assert.equal(truncated.ok, true, JSON.stringify(truncated));
+        assert.equal(truncated.detail, 'truncated by maxlength 5: "(filled, 5 chars)"', method);
+      }
+    }),
+  );
+
   await run('type과 form_input은 maxlength를 지키고 잘린 실제 값을 보고한다', () =>
     withController('/maxlength', async ({ page, ctl }) => {
       const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
@@ -1553,7 +1639,6 @@ for (const id of ['editor', 'date']) {
         for (const [id, text, expected, limit] of [
           ['limited', '1234567890', '12345', 5],
           ['area', 'abcdefghijkl', 'abcdefgh', 8],
-          ['zero', 'abc', '', 0],
           ['limited', 'abcde', 'abcde', null],
           ['limited', 'abc', 'abc', null],
           ['limited', '', '', null],
@@ -1562,6 +1647,7 @@ for (const id of ['editor', 'date']) {
           ['limited', '가😀나다라', '가😀나다', 5],
           ['tiny', '🙂🙂', '🙂', 3],
         ]) {
+          if (limit !== null) await page.$eval('#' + id, (el) => { el.value = ''; });
           const result = await ctl[method](TAB_ID, { ref: refs[id], text });
           assert.equal(result.ok, true, JSON.stringify(result));
           assert.equal(await page.$eval('#' + id, (el) => el.value), expected);
@@ -1640,6 +1726,9 @@ for (const id of ['editor', 'date']) {
       assert.equal(result.ok, true);
       assert.equal(await page.inputValue('#limited'), 'abcde');
       assert.equal(result.detail, 'truncated by maxlength 5: "abcde"');
+      const full = await ctl.type(TAB_ID, { ref: refs.limited, text: 'f', append: true });
+      assert.deepEqual(full, { ok: false, reason: 'value_rejected', value: 'abcde' });
+      assert.equal(await page.inputValue('#limited'), 'abcde');
     }),
   );
 
@@ -1795,7 +1884,7 @@ for (const id of ['editor', 'date']) {
     }),
   );
 
-  await run('contenteditable 편집기가 입력을 거부하면 type은 not_applied로 실패하고 편집기 DOM을 건드리지 않는다', () =>
+  await run('contenteditable 편집기가 입력을 거부하면 type은 실제 값과 함께 실패하고 편집기 DOM을 건드리지 않는다', () =>
     withController('/locked-editor', async ({ page, ctl }) => {
       await ctl.takeSnapshot(TAB_ID, { vision: false });
       const refs = await readRefs(page);
@@ -1803,7 +1892,8 @@ for (const id of ['editor', 'date']) {
       const before = await page.$eval('#ce', (el) => el.innerHTML);
       const typed = await ctl.type(TAB_ID, { ref: refs.ce, text: '새 문단\n\n둘째 문단' });
       assert.equal(typed.ok, false, JSON.stringify(typed));
-      assert.equal(typed.reason, 'not_applied');
+      assert.equal(typed.reason, 'value_rejected');
+      assert.equal(typed.value, await page.$eval('#ce', (el) => el.innerText));
       assert.equal(await page.$eval('#ce', (el) => el.innerHTML), before);
     }),
   );
@@ -1819,7 +1909,7 @@ for (const id of ['editor', 'date']) {
     }),
   );
 
-  await run('form_input도 편집기가 입력을 거부하면 not_applied로 실패하고 편집기 DOM을 건드리지 않는다', () =>
+  await run('form_input도 편집기가 입력을 거부하면 실제 값과 함께 실패하고 편집기 DOM을 건드리지 않는다', () =>
     withController('/locked-editor', async ({ page, ctl }) => {
       await ctl.takeSnapshot(TAB_ID, { vision: false });
       const refs = await readRefs(page);
@@ -1827,7 +1917,8 @@ for (const id of ['editor', 'date']) {
       const before = await page.$eval('#ce', (el) => el.innerHTML);
       const result = await ctl.formInput(TAB_ID, { ref: refs.ce, text: '새 문단' });
       assert.equal(result.ok, false, JSON.stringify(result));
-      assert.equal(result.reason, 'not_applied');
+      assert.equal(result.reason, 'value_rejected');
+      assert.equal(result.value, await page.$eval('#ce', (el) => el.innerText));
       assert.equal(await page.$eval('#ce', (el) => el.innerHTML), before);
     }),
   );
@@ -2148,6 +2239,21 @@ for (const id of ['editor', 'date']) {
       }),
     );
   }
+
+  await run('관찰 상태: 접힘·정렬·혼합 선택·현재 위치·입력 오류가 관찰 줄에 보인다', () =>
+    withController('/aria-state-extra', async ({ ctl }) => {
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const rows = formatObservationLines(snapshot.interactiveElements);
+      assert.match(rows, /treeitem "docs" collapsed/, rows);
+      assert.match(rows, /treeitem "src" expanded/, rows);
+      assert.match(rows, /"Advanced options" collapsed/, rows);
+      assert.match(rows, /"Notes" expanded/, rows);
+      assert.match(rows, /columnheader "Name" sort=ascending/, rows);
+      assert.match(rows, /checkbox "Select all" mixed/, rows);
+      assert.match(rows, /link "Home" current=page/, rows);
+      assert.match(rows, /textbox "Email" invalid/, rows);
+    }),
+  );
 
   await run('관찰 상태: readonly·required 입력과 ARIA 속성이 관찰 줄에 보이고 잠금 전환이 페이지 서명을 바꾼다', () =>
     withController('/form-constraints', async ({ ctl }) => {
@@ -3190,6 +3296,40 @@ for (const id of ['editor', 'date']) {
       await waitUntil(() => ctl.downloads.some((row) => row.state === 'completed'), '다운로드가 completed로 추적되지 않음');
       const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
       assert.match(snapshot.downloadText, /^completed report\.csv /m);
+    }),
+  );
+
+  await run('save_pdf: 현재 페이지를 PDF로 저장하고 결과 및 다운로드 목록에 반영된다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent('<h1>Page 1</h1><div style="page-break-before: always">Page 2</div>');
+      const downloadClicks = [];
+      globalThis.document = {
+        body: { appendChild() {} },
+        createElement() {
+          const link = { click: () => downloadClicks.push(link.download), remove() {} };
+          return link;
+        },
+      };
+      try {
+        const res = await ctl.savePdf(TAB_ID, { landscape: false, printBackground: true, filename: 'test-print.pdf' });
+        assert.equal(res.ok, true, JSON.stringify(res));
+        assert.match(res.detail, /^completed test-print\.pdf \(2 pages\)/);
+        assert.deepEqual(downloadClicks, ['test-print.pdf']);
+        assert.ok(ctl.downloads.some((d) => d.state === 'completed' && d.filename === 'test-print.pdf (2 pages)'));
+        const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+        assert.match(snapshot.downloadText, /^completed test-print\.pdf \(2 pages\)/m);
+      } finally {
+        delete globalThis.document;
+      }
+    }),
+  );
+
+  await run('save_pdf: 크기 제한을 초과하면 size_limit_exceeded로 실패한다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent('<h1>Small Page</h1>');
+      const res = await ctl.savePdf(TAB_ID, { maxBytes: 10 });
+      assert.equal(res.ok, false);
+      assert.equal(res.reason, 'size_limit_exceeded');
     }),
   );
 
