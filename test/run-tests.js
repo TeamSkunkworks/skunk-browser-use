@@ -10,7 +10,7 @@ import WebSocket from 'ws';
 
 import http from 'http';
 import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, armIdleClose, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession, armStandbySession, closeStandbySession, standbySessions, STANDBY_IDLE_LIMIT_MS } from '../bridge/server.js';
-import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree } from '../bridge/agy-client.js';
+import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree, PAGE_LOG_LIMIT } from '../bridge/agy-client.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
 import { buildFocusAndSelectScript, buildSettleScript, buildSettleWatchScript, buildSettleReadScript, buildSettleStopScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
@@ -18,7 +18,7 @@ import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
 import { maskSensitiveText, sensitiveFieldFlags, sensitiveValueFlags, getSnapshotScript, composePageText, formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
-import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capText, capTextOnce, capTextWithin, textHelpersSource } from '../extension/agent/page-tools.js';
+import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capText, capTextOnce, capTextWithin, textHelpersSource, countPdfPages, sanitizePdfFilename, decodeBase64Pdf, MAX_PDF_BYTES } from '../extension/agent/page-tools.js';
 import { buildExtractTableScript, formatExtractedTable } from '../extension/agent/cdp-controller.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
 import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from '../extension/agent/agent-loop.js';
@@ -1268,7 +1268,7 @@ async function testInvalidMonthlyScheduleRecovery() {
     id: 'sc_invalid_monthly',
     command: '/invalid-monthly',
     prompt: '예약 실행',
-    schedule: { enabled: true, type: 'monthly', dayOfMonth: NaN, time: '09:00' },
+    schedule: { enabled: true, type: 'monthly', dayOfMonth: 1, time: '09:00' },
   }, savedAt);
 
   const shortcuts = await scheduler.getShortcuts();
@@ -2199,7 +2199,7 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
     scroll: {}, press_key: { key: 'Enter' }, hover: { ref: 1 }, navigate: { url: 'https://example.com' }, find: { query: 'a' },
     list_tabs: {}, switch_tab: { tabId: 1 }, new_tab: { url: 'https://example.com' }, close_tab: {}, javascript: { code: 'return 1' },
     read_console: {}, read_network: {}, dialog: { accept: true }, read: {}, wait: { text: 'Ready' }, history: { go: 'back' },
-    find_search: {}, list_tools: {}, call_tool: { tool: 'add' }, done: { message: 'ok' },
+    find_search: {}, list_tools: {}, call_tool: { tool: 'add' }, save_pdf: {}, done: { message: 'ok' },
   };
   const allowed = Object.keys(minimalArgs);
   for (const act of allowed) {
@@ -3148,6 +3148,87 @@ async function testAgySessionWritesAttachmentsForFirstTurn() {
   console.log('✓ Attached images are saved for agy and named only in the first preamble.');
 }
 
+async function testAgySessionDoesNotResendShownLogFailures() {
+  console.log('\n[TEST] Console and network failures already shown in a session are not resent...');
+  const openSession = (written) => {
+    const session = new AgySession({ scope: 'browser', goal: 'Check the page' });
+    session.proc = {
+      stdin: {
+        write(line, cb) {
+          written.push(JSON.parse(line).message.content);
+          if (cb) cb();
+        },
+      },
+    };
+    return session;
+  };
+  const observe = async (session, params) => {
+    const pending = session.turn({ url: 'https://example.com/', title: 'Example', snapshotText: 'Body text', ...params });
+    session.onData(JSON.stringify({
+      event: 'result',
+      result: { status: 'SUCCESS', structured_output: { action: 'scroll', direction: 'down' } },
+    }) + '\n');
+    await pending;
+  };
+  const clicked = (step) => ({ step, action: 'click', status: 'success' });
+  const consoleText = 'error: boom\nlog: ok';
+  const networkText = 'GET 500 https://example.com/API';
+
+  const written = [];
+  const session = openSession(written);
+  await observe(session, { step: 1, history: [], consoleText });
+  assert.ok(written[0].includes('error: boom'), 'The first error block is sent');
+
+  await observe(session, { step: 2, history: [clicked(1)], consoleText, networkText });
+  assert.ok(!written[1].includes('error: boom'), 'A console error block already shown is not resent');
+  assert.ok(written[1].includes('GET 500 https://example.com/API'), 'A new failed request is sent');
+
+  await observe(session, { step: 3, history: [clicked(2)], consoleText, networkText });
+  assert.ok(!written[2].includes('Recent console:') && !written[2].includes('Recent network:'), 'Unchanged failures are omitted');
+
+  await observe(session, { step: 4, history: [clicked(3)], consoleText: `${consoleText}\nerror: second`, networkText });
+  assert.ok(written[3].includes('error: second'), 'A new error line sends the console block');
+  assert.ok(!written[3].includes('Recent network:'), 'An already shown failed request is not resent with it');
+
+  await observe(session, { step: 5, history: [{ step: 4, action: 'read_console', status: 'success' }], consoleText: `${consoleText}\nerror: second` });
+  assert.ok(written[4].includes('error: boom'), 'read_console shows the console even when nothing is new');
+
+  await observe(session, { step: 6, history: [{ step: 5, action: 'click', status: 'failed' }], consoleText: `${consoleText}\nerror: second` });
+  assert.ok(written[5].includes('error: boom'), 'A failed step shows the console even when nothing is new');
+
+  await observe(session, { step: 7, history: [clicked(6)], consoleText: `${consoleText}\nerror: second`, previousError: 'bad action' });
+  assert.ok(written[6].includes('error: boom'), 'A retried observation shows the console again');
+
+  const reset = [];
+  const resetSession = openSession(reset);
+  await observe(resetSession, { step: 1, history: [clicked(1)], consoleText });
+  assert.ok(reset[0].includes('error: boom'), 'A new session sends the block it has never shown');
+
+  const truncatedWritten = [];
+  const truncatedSession = openSession(truncatedWritten);
+  const paddingLines = Array.from({ length: 19 }, (_, i) => `log: line ${i} ${'x'.repeat(140)}`).join('\n');
+  const lateErrorText = `${paddingLines}\nerror: late failure`;
+  await observe(truncatedSession, { step: 1, history: [], consoleText: lateErrorText });
+  assert.ok(!truncatedWritten[0].includes('Recent console:'), 'A console error beyond the 2000-char limit does not open the gate');
+
+  const rolledLines = `${paddingLines.slice(0, 1000)}\nerror: late failure`;
+  await observe(truncatedSession, { step: 2, history: [clicked(1)], consoleText: rolledLines });
+  assert.ok(truncatedWritten[1].includes('error: late failure'), 'A previously truncated error is sent when it moves within 2000 chars');
+
+  await observe(truncatedSession, { step: 3, history: [clicked(2)], consoleText: rolledLines });
+  assert.ok(!truncatedWritten[2].includes('Recent console:'), 'An error shown after rolling in is not resent');
+
+  const failedStepTruncatedWritten = [];
+  const failedStepTruncatedSession = openSession(failedStepTruncatedWritten);
+  await observe(failedStepTruncatedSession, { step: 1, history: [{ step: 0, action: 'click', status: 'failed' }], consoleText: lateErrorText });
+  assert.ok(failedStepTruncatedWritten[0].includes('Recent console:'), 'A failed step sends the console block');
+  assert.ok(!failedStepTruncatedWritten[0].includes('error: late failure'), 'The error beyond 2000 chars was not shown in the observation');
+
+  await observe(failedStepTruncatedSession, { step: 2, history: [clicked(1)], consoleText: rolledLines });
+  assert.ok(failedStepTruncatedWritten[1].includes('error: late failure'), 'An error cut off in an earlier observation is sent when it enters the limit');
+  console.log('✓ Shown console and network failures are not resent within a session.');
+}
+
 function testObservationLogGating() {
   console.log('\n[TEST] Console and network logs appear only when they matter...');
   const base = {
@@ -3230,6 +3311,14 @@ function testObservationLogGating() {
 
   const readNetwork = buildObservation({ ...base, history: [{ step: 2, action: 'read_network', status: 'success' }] });
   assert.ok(readNetwork.includes('QUIET_NET') && !readNetwork.includes('QUIET_CONSOLE'), 'read_network shows the network log');
+
+  const longConsolePadding = Array.from({ length: 25 }, (_, i) => `log: filler line ${i} ${'y'.repeat(100)}`).join('\n');
+  const lateErrorObservation = buildObservation({ ...base, consoleText: `${longConsolePadding}\nerror: beyond_limit`, history: [{ step: 2, action: 'click', status: 'success' }] });
+  assert.ok(!lateErrorObservation.includes('Recent console:'), 'An error line beyond the 2000-character limit does not show the console');
+
+  const longNetworkPadding = Array.from({ length: 25 }, (_, i) => `GET 200 https://example.com/ok/${i}/${'y'.repeat(80)}`).join('\n');
+  const lateNetworkObservation = buildObservation({ ...base, networkText: `${longNetworkPadding}\nGET 500 https://example.com/beyond_limit`, history: [{ step: 2, action: 'click', status: 'success' }] });
+  assert.ok(!lateNetworkObservation.includes('Recent network:'), 'A failed request beyond the 2000-character limit does not show the network log');
   console.log('✓ Console and network logs are gated.');
 }
 
@@ -14378,9 +14467,15 @@ async function testRunHistoryStoreSaveListDelete() {
   assert.deepStrictEqual(await store.list(), []);
 
   const revived = await store.recordTurn({ threadId: first.id, turn: historyTurn({ goal: '지워진 뒤 이어서' }), now: t0 + 4000 });
-  assert.strictEqual(revived.id, first.id);
-  assert.strictEqual(revived.turns.length, 1, 'continuing a deleted thread starts a fresh record');
+  assert.notStrictEqual(revived.id, first.id, 'continuing a deleted thread starts a fresh record');
+  assert.strictEqual(revived.turns.length, 1);
+  assert.strictEqual((await store.list())[0].id, revived.id);
 
+  await store.remove(revived.id);
+  const afterRemove = await store.recordTurn({ threadId: revived.id, turn: historyTurn({ goal: '단건 삭제 뒤 이어서' }), now: t0 + 5000 });
+  assert.notStrictEqual(afterRemove.id, revived.id);
+  assert.strictEqual(afterRemove.turns.length, 1);
+  assert.strictEqual((await store.list())[0].id, afterRemove.id);
   resetHistoryStorage();
   const racing = await Promise.all(Array.from({ length: 6 }, (_, i) => store.recordTurn({ turn: historyTurn({ goal: `동시 ${i}` }), now: t0 + i })));
   assert.strictEqual(new Set(racing.map((thread) => thread.id)).size, 6);
@@ -15600,6 +15695,125 @@ async function testOutOfProcessFrameOffsetUsesOwnerFrame() {
   console.log('✓ Out-of-process child frame offsets resolve through the parent frame owner.');
 }
 
+async function testSavePdfAction() {
+  console.log('\n[TEST] save_pdf action, page counting, filename sanitization and size limits...');
+
+  const validEmpty = extractAndValidateAction(JSON.stringify({ action: 'save_pdf', reason: 'Save current page' }));
+  assert.strictEqual(validEmpty.action, 'save_pdf');
+  const validOpts = extractAndValidateAction(JSON.stringify({
+    action: 'save_pdf',
+    landscape: true,
+    printBackground: false,
+    filename: 'invoice.pdf',
+    reason: 'Save receipt',
+  }));
+  assert.strictEqual(validOpts.action, 'save_pdf');
+  assert.strictEqual(validOpts.landscape, true);
+  assert.strictEqual(validOpts.printBackground, false);
+  assert.strictEqual(validOpts.filename, 'invoice.pdf');
+
+  assert.strictEqual(sanitizePdfFilename('custom.pdf'), 'custom.pdf');
+  assert.strictEqual(sanitizePdfFilename('custom'), 'custom.pdf');
+  assert.strictEqual(sanitizePdfFilename('path/to:file?.pdf'), 'path_to_file_.pdf');
+  assert.strictEqual(sanitizePdfFilename('', 'Page Title - Example'), 'Page Title - Example.pdf');
+  assert.match(sanitizePdfFilename(''), /^page-\d+\.pdf$/);
+
+  assert.strictEqual(countPdfPages('<< /Type /Pages /Count 5 /Kids [] >>'), 5);
+  assert.strictEqual(countPdfPages('<< /Count 3 /Type /Pages /Kids [] >>'), 3);
+  assert.strictEqual(countPdfPages('<< /Type /Page >> << /Type /Page >>'), 2);
+  assert.strictEqual(countPdfPages('some text without pages'), 1);
+
+  const samplePdf = '%PDF-1.4\n1 0 obj\n<< /Type /Pages /Count 2 >>\nendobj';
+  const sampleB64 = Buffer.from(samplePdf).toString('base64');
+  const decoded = decodeBase64Pdf(sampleB64);
+  assert.strictEqual(decoded.byteLength, samplePdf.length);
+  assert.strictEqual(decoded.binaryString, samplePdf);
+  assert.ok(decoded.createBlob());
+
+  const cdp = new CdpController();
+  await cdp.beginSession(42);
+  const originalSendCommand = globalThis.chrome.debugger.sendCommand;
+  const cdpCalls = [];
+  globalThis.chrome.debugger.sendCommand = (target, method, params, cb) => {
+    cdpCalls.push({ method, params });
+    if (method === 'Page.printToPDF') {
+      cb({ data: sampleB64 });
+    } else if (method === 'Target.getTargetInfo') {
+      cb({ targetInfo: { url: 'https://example.com/receipt', title: 'Receipt' } });
+    } else {
+      cb({});
+    }
+  };
+
+  const downloadClicks = [];
+  globalThis.document = {
+    body: { appendChild() {} },
+    createElement() {
+      const link = { click: () => downloadClicks.push(link.download), remove() {} };
+      return link;
+    },
+  };
+  try {
+    const saved = await cdp.savePdf(42, { landscape: true, printBackground: true, filename: 'my-receipt.pdf' });
+    assert.strictEqual(saved.ok, true);
+    assert.strictEqual(saved.detail, 'completed my-receipt.pdf (2 pages) https://example.com/receipt');
+    assert.deepStrictEqual(downloadClicks, ['my-receipt.pdf']);
+    assert.ok(cdpCalls.some((c) => c.method === 'Page.printToPDF' && c.params.landscape === true && c.params.printBackground === true));
+    assert.ok(cdp.downloads.some((d) => d.state === 'completed' && d.filename === 'my-receipt.pdf (2 pages)'));
+    assert.ok(cdp.downloadDetail().includes('completed my-receipt.pdf (2 pages) https://example.com/receipt'));
+
+    const oversized = await cdp.savePdf(42, { maxBytes: 10 });
+    assert.strictEqual(oversized.ok, false);
+    assert.strictEqual(oversized.reason, 'size_limit_exceeded');
+
+    delete globalThis.document;
+    const downloadCount = cdp.downloads.length;
+    const unsaved = await cdp.savePdf(42, { filename: 'unsaved.pdf' });
+    assert.strictEqual(unsaved.ok, false);
+    assert.strictEqual(unsaved.reason, 'download_failed');
+    assert.strictEqual(cdp.downloads.length, downloadCount);
+
+    globalThis.chrome.debugger.sendCommand = (target, method, params, cb) => {
+      if (method === 'Page.printToPDF') {
+        globalThis.chrome.runtime.lastError = { message: 'Printing failed' };
+        cb(undefined);
+        delete globalThis.chrome.runtime.lastError;
+      } else {
+        cb({});
+      }
+    };
+    const failed = await cdp.savePdf(42);
+    assert.strictEqual(failed.ok, false);
+    assert.match(failed.reason, /Printing failed/);
+  } finally {
+    globalThis.chrome.debugger.sendCommand = originalSendCommand;
+    delete globalThis.document;
+    await cdp.endSession();
+  }
+
+  const loopCalls = [];
+  const mockLoopCdp = {
+    async savePdf(tabId, params) {
+      loopCalls.push({ tabId, params });
+      return { ok: true, detail: 'completed auto.pdf (1 page) https://example.com/' };
+    },
+  };
+  const loop = new AgentLoop({ cdpController: mockLoopCdp });
+  loop.targetTabId = 42;
+  const loopRes = await loop.executeAction({ action: 'save_pdf', landscape: false }, null);
+  assert.strictEqual(loopRes.ok, true);
+  assert.strictEqual(loopCalls.length, 1);
+  assert.strictEqual(loopCalls[0].params.landscape, false);
+
+  let savePdfRepeat = nextRepeatState(null, 'same');
+  savePdfRepeat = nextRepeatState({ ...savePdfRepeat, lastActionType: 'save_pdf' }, 'same');
+  savePdfRepeat = nextRepeatState({ ...savePdfRepeat, lastActionType: 'save_pdf' }, 'same');
+  assert.strictEqual(savePdfRepeat.unchangedStreak, 2);
+  assert.match(savePdfRepeat.repeatNote, /did not change the page/);
+
+  console.log('✓ save_pdf action, page counting, filename sanitization and size limits verified.');
+}
+
 async function runAll() {
   ensureMockAgy();
   console.log('========================================================');
@@ -15735,6 +15949,7 @@ async function runAll() {
   testRunImageLifecycle();
   testQueryActionPayloadCarriesAttachments();
   await testAgySessionWritesAttachmentsForFirstTurn();
+  await testAgySessionDoesNotResendShownLogFailures();
   await testAgentLoopSendsAttachmentsOnlyWithFirstQuery();
   await testStopDuringSnapshotSkipsModelQuery();
   await testBridgeDeliversAttachmentsToAgyWorkingDirectory();
@@ -15809,6 +16024,7 @@ async function runAll() {
   await testRunHistoryKeepsFollowUpsPastTurnLimit();
   testRunHistorySearchAndFormatting();
   testModifierBits();
+  await testSavePdfAction();
 
   console.log('\n========================================================');
   console.log('🎉 ALL TESTS PASSED SUCCESSFULLY! ALL REQUIREMENTS VERIFIED.');

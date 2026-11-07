@@ -149,42 +149,168 @@ function looksBinary(text) {
   return nonTextCount / text.length > NON_TEXT_RATIO_LIMIT;
 }
 
-function decodeText(bytes, truncated) {
+function parseCursor(rawCursor) {
+  if (rawCursor == null || rawCursor === '') return 0;
+  if (typeof rawCursor === 'number') {
+    if (!Number.isSafeInteger(rawCursor) || rawCursor < 0) {
+      throw new Error('cursor must be a non-negative integer');
+    }
+    return rawCursor;
+  }
+  if (typeof rawCursor === 'string' && /^\d+$/.test(rawCursor)) {
+    const cursor = Number(rawCursor);
+    if (Number.isSafeInteger(cursor)) return cursor;
+  }
+  throw new Error('cursor must be a non-negative integer');
+}
+
+function detectFileEncoding(bytes, truncated) {
   const bom = bomEncoding(bytes);
   if (bom) {
-    const text = new TextDecoder(bom.encoding).decode(bytes.subarray(bom.mark.length), { stream: truncated });
-    return { text };
+    return { encoding: bom.encoding, bomLength: bom.mark.length };
   }
   if (bytes.includes(0)) throw new Error(BINARY_ERROR);
   try {
-    return { text: new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: truncated }) };
+    new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: truncated });
+    return { encoding: 'utf-8', bomLength: 0 };
   } catch (_) {}
   const text = new TextDecoder('euc-kr').decode(bytes, { stream: truncated });
   if (looksBinary(text)) throw new Error(BINARY_ERROR);
-  return { text, note: CP949_NOTE };
+  return { encoding: 'euc-kr', bomLength: 0, note: CP949_NOTE };
+}
+
+function bytesConsumedFor(chunk, body, text, encoding, isEof) {
+  if (!body) return 0;
+  if (isEof && body === text) {
+    return chunk.length;
+  }
+  if (encoding === 'utf-16le' || encoding === 'utf-16be') {
+    return body.length * 2;
+  }
+  let low = 0;
+  let high = chunk.length;
+  let ans = chunk.length;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    const decoded = decodeChunk(chunk.subarray(0, mid), encoding, true);
+    if (decoded.length >= body.length) {
+      ans = mid;
+      high = mid - 1;
+    } else {
+      low = mid + 1;
+    }
+  }
+  return ans;
+}
+
+function alignChunkStart(chunk, startOffset, encoding, bomLength) {
+  if (chunk.length === 0) return { chunk, startOffset };
+  if (encoding === 'utf-8') {
+    let skip = 0;
+    while (skip < chunk.length && (chunk[skip] & 0xc0) === 0x80) {
+      skip++;
+    }
+    if (skip > 0) {
+      return { chunk: chunk.subarray(skip), startOffset: startOffset + skip };
+    }
+    return { chunk, startOffset };
+  }
+  if (encoding === 'utf-16le' || encoding === 'utf-16be') {
+    let skip = 0;
+    const rel = (startOffset - bomLength) % 2;
+    if (rel !== 0) {
+      skip += 1;
+    }
+    const alignedChunk = chunk.subarray(skip);
+    if (alignedChunk.length >= 2) {
+      const unit = encoding === 'utf-16le' ? alignedChunk.readUInt16LE(0) : alignedChunk.readUInt16BE(0);
+      if (unit >= 0xd800 && unit <= 0xdfff) {
+        if (unit >= 0xdc00) {
+          skip += 2;
+        }
+      }
+    }
+    if (skip > 0) {
+      return { chunk: chunk.subarray(skip), startOffset: startOffset + skip };
+    }
+    return { chunk, startOffset };
+  }
+  return { chunk, startOffset };
+}
+
+function decodeChunk(chunk, encoding, stream) {
+  if (chunk.length === 0) return '';
+  if (encoding === 'utf-16le' || encoding === 'utf-16be') {
+    const evenLength = chunk.length - (chunk.length % 2);
+    return new TextDecoder(encoding).decode(chunk.subarray(0, evenLength), { stream });
+  }
+  return new TextDecoder(encoding).decode(chunk, { stream });
 }
 
 async function readFile(action) {
   const file = requireAbsolute(action.path);
   if (await isSecretFile(file)) throw new Error(SECRET_FILE_ERROR);
   const limit = clampInt(action.maxLength, 1, READ_CHARS_MAX, READ_CHARS_DEFAULT);
+  const cursor = parseCursor(action.cursor);
   const stats = await fs.promises.stat(file);
   if (!stats.isFile()) throw new Error('path is not a file');
+  if (cursor > stats.size) throw new Error('cursor exceeds file size');
+  if (cursor === stats.size || stats.size === 0) return '(empty file)';
   const handle = await fs.promises.open(file, 'r');
-  let bytes;
+  let text;
+  let encoding;
+  let bomLength = 0;
+  let note;
+  let startOffset = cursor;
+  let rawChunk;
+  let isEof = false;
   try {
-    const buffer = Buffer.alloc(Math.min(stats.size, READ_BYTES_LIMIT));
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-    bytes = buffer.subarray(0, bytesRead);
+    const headLength = Math.min(stats.size, READ_BYTES_LIMIT);
+    const headBuffer = Buffer.alloc(headLength);
+    const { bytesRead: headRead } = await handle.read(headBuffer, 0, headLength, 0);
+    const headBytes = headBuffer.subarray(0, headRead);
+    const headTruncated = stats.size > headBytes.length;
+    const detected = detectFileEncoding(headBytes, headTruncated);
+    encoding = detected.encoding;
+    bomLength = detected.bomLength;
+    note = detected.note;
+    if (cursor < bomLength) {
+      startOffset = bomLength;
+    }
+    if (startOffset >= stats.size) {
+      return '(empty file)';
+    }
+    if (startOffset === 0 && bomLength === 0) {
+      rawChunk = headBytes;
+    } else if (startOffset === bomLength && stats.size <= READ_BYTES_LIMIT) {
+      rawChunk = headBytes.subarray(bomLength);
+    } else if (startOffset < headBytes.length && stats.size <= READ_BYTES_LIMIT) {
+      rawChunk = headBytes.subarray(startOffset);
+    } else {
+      const readLength = Math.min(stats.size - startOffset, READ_BYTES_LIMIT);
+      const chunkBuffer = Buffer.alloc(readLength);
+      const { bytesRead: chunkRead } = await handle.read(chunkBuffer, 0, readLength, startOffset);
+      rawChunk = chunkBuffer.subarray(0, chunkRead);
+    }
+    const aligned = alignChunkStart(rawChunk, startOffset, encoding, bomLength);
+    startOffset = aligned.startOffset;
+    rawChunk = aligned.chunk;
+    isEof = startOffset + rawChunk.length >= stats.size;
+    text = decodeChunk(rawChunk, encoding, !isEof);
   } finally {
     await handle.close();
   }
-  const bytesTruncated = stats.size > bytes.length;
-  const { text, note } = decodeText(bytes, bytesTruncated);
-  const body = clipText(text, limit);
+  let body = clipText(text, limit);
+  if (!body && text.length > 0) {
+    const firstCodePointLength = (text.codePointAt(0) > 0xFFFF) ? 2 : 1;
+    body = text.slice(0, firstCodePointLength);
+  }
   if (!body) return '(empty file)';
+  const bytesConsumed = bytesConsumedFor(rawChunk, body, text, encoding, isEof);
+  const nextCursor = startOffset + bytesConsumed;
+  const isTruncated = nextCursor < stats.size;
   const lines = [body];
-  if (bytesTruncated || text.length > limit) lines.push(`[truncated: ${stats.size} bytes total]`);
+  if (isTruncated) lines.push(`[truncated: ${stats.size} bytes total, next cursor ${nextCursor}]`);
   if (note) lines.push(note);
   return lines.join('\n');
 }
@@ -201,11 +327,25 @@ async function writeFile(action) {
   return `wrote ${size} bytes to ${file}`;
 }
 
+function windowsShellScript(command) {
+  return [
+    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+    '$global:LASTEXITCODE = $null',
+    command,
+    '',
+    '$ok = $?',
+    '$code = $LASTEXITCODE',
+    'if ($null -ne $code -and $code -ne 0) { exit $code }',
+    'if (-not $ok) { exit 1 }',
+    'exit 0',
+  ].join('\n');
+}
+
 function shellInvocation(command) {
   if (process.platform === 'win32') {
     return {
       file: 'powershell.exe',
-      args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ${command}; $ok = $?; $code = $LASTEXITCODE; if ($null -ne $code) { exit $code }; if (-not $ok) { exit 1 }`],
+      args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', windowsShellScript(command)],
     };
   }
   return { file: '/bin/sh', args: ['-c', command] };

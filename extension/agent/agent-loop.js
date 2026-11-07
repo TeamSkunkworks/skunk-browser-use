@@ -79,6 +79,13 @@ function observeControlNote(reason) {
   return '';
 }
 
+function resultCallKey(action) {
+  const actionType = action?.action?.toLowerCase() || '';
+  if (actionType === 'javascript') return JSON.stringify(action.code || action.script || action.text || '');
+  if (actionType === 'call_tool') return JSON.stringify([action.tool || action.text || '', action.args ?? null]);
+  return JSON.stringify([action.command ?? null, action.cwd ?? null]);
+}
+
 export function nextRepeatState(state, signature) {
   const previousSignature = state?.previousSignature || '';
   const lastActionType = state?.lastActionType || '';
@@ -285,7 +292,7 @@ export class AgentLoop {
     this.consecutiveReadChunks = 0;
     this.lastSignature = '';
     this.lastResults = [];
-    this.lastResultHashes = {};
+    this.lastResultByAction = {};
     this.totalTokens = 0;
     this.panelShotTimeouts = 0;
     this.panelShotPending = false;
@@ -645,7 +652,7 @@ export class AgentLoop {
     this.consecutiveReadChunks = 0;
     this.lastSignature = '';
     this.lastResults = [];
-    this.lastResultHashes = {};
+    this.lastResultByAction = {};
     this.totalTokens = 0;
     this.lastElements = [];
     this.activeReplay = resume ? null : normalizeReplayPath(replayPath);
@@ -1150,12 +1157,13 @@ export class AgentLoop {
     };
   }
 
-  yieldsNewResult(actionType, detail) {
+  yieldsNewResult(action, detail) {
+    const actionType = action?.action?.toLowerCase() || '';
     if (!RESULT_ACTIONS.has(actionType) || !detail) return false;
-    const hash = hashText(detail);
-    const previous = this.lastResultHashes[actionType];
-    this.lastResultHashes[actionType] = hash;
-    return previous !== undefined && previous !== hash;
+    const current = { hash: hashText(detail), call: resultCallKey(action) };
+    const previous = this.lastResultByAction[actionType];
+    this.lastResultByAction[actionType] = current;
+    return previous !== undefined && previous.hash !== current.hash && previous.call !== current.call;
   }
 
   recordHistory(snapshot, action, status, reason, result, options) {
@@ -1176,7 +1184,7 @@ export class AgentLoop {
   recordSuccess(snapshot, action, modelReason, outcome) {
     this.consecutiveFailures = { key: '', count: 0 };
     const actionType = action?.action?.toLowerCase() || '';
-    const yielded = this.yieldsNewResult(actionType, outcome?.detail);
+    const yielded = this.yieldsNewResult(action, outcome?.detail);
     if (outcome?.detail) {
       this.lastResults.push({
         action: actionType,
@@ -1465,6 +1473,14 @@ export class AgentLoop {
       case 'call_tool':
         return this.cdpController.callSiteTool(tabId, { tool: action.tool || action.text || '', args: action.args });
 
+      case 'save_pdf':
+        return this.cdpController.savePdf(tabId, {
+          landscape: action.landscape,
+          printBackground: action.printBackground,
+          filename: action.filename,
+          maxBytes: action.maxBytes,
+        });
+
       case 'history': {
         const go = String(action.go || '').toLowerCase();
         if (!go) return { ok: false, reason: 'bad_args' };
@@ -1659,8 +1675,8 @@ export class AgentLoop {
   }
 
   async runLocalAction(action) {
-    const { action: name, path, content, command, cwd, maxLength, timeoutMs } = action;
-    const reply = await this.bridgeClient.runLocalAction({ action: name, path, content, command, cwd, maxLength, timeoutMs }, this.scope, this.runId);
+    const { action: name, path, content, command, cwd, maxLength, timeoutMs, cursor } = action;
+    const reply = await this.bridgeClient.runLocalAction({ action: name, path, content, command, cwd, maxLength, timeoutMs, cursor }, this.scope, this.runId);
     if (!reply.success) throw new Error(reply.error || 'local_action_failed');
     return { ok: true, detail: reply.detail };
   }

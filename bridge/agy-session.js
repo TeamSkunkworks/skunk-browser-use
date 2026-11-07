@@ -16,6 +16,7 @@ import {
   elementsBlock,
   findAgyPath,
   killProcessTree,
+  logFailureLines,
   pageIdentities,
   parseStreamLine,
   reasoningFromStreamEvent,
@@ -304,6 +305,7 @@ export class AgySession {
     this.textReuses = 0;
     this.pageStep = 0;
     this.pageReuses = 0;
+    this.shownLogFailures = null;
     this.elementLines = null;
     this.elementPath = '';
     this.elementStep = 0;
@@ -337,6 +339,7 @@ export class AgySession {
     this.pageKey = '';
     this.textReuses = 0;
     this.pageReuses = 0;
+    this.shownLogFailures = null;
     this.elementLines = null;
     this.elementChain = 0;
   }
@@ -593,9 +596,10 @@ export class AgySession {
       && !params?.previousError;
     const elementLines = elementLineMap(params?.interactiveElements);
     const elementDelta = pageUnchanged ? null : this.elementDeltaFor(params, elementLines);
+    const shownLogFailures = params?.previousError ? null : this.shownLogFailures;
     const parts = [{
       kind: 'observation',
-      text: buildObservation({ ...params, compactText, seenStep, pageUnchanged, unchangedSinceStep: this.pageStep, textUnchanged, textSinceStep: this.textStep, elementDelta, screenFile }),
+      text: buildObservation({ ...params, compactText, seenStep, pageUnchanged, unchangedSinceStep: this.pageStep, textUnchanged, textSinceStep: this.textStep, elementDelta, screenFile, shownLogFailures }),
     }];
     if (!this.introduced) {
       let sessionNote;
@@ -644,6 +648,7 @@ export class AgySession {
         this.pageStep = params?.step;
         this.pageReuses = 0;
       }
+      this.shownLogFailures = logFailureLines(params);
     }, meta || { step: params?.step, attempt: 1 });
   }
 

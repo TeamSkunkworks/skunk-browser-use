@@ -13,6 +13,7 @@ const TAB_ID = 1;
 const BRIDGE_TOKEN = 'ui-test-token';
 const WAIT_MS = 15000;
 const GOAL = '로그인 페이지 찾아줘';
+const SLASH_SHORTCUTS = [{ id: 'sc_daily', command: '/daily', title: '매일 뉴스', prompt: '오늘 뉴스 요약해줘' }];
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -633,6 +634,86 @@ try {
       });
     }));
 
+  await run('기록 내보내기는 검색·상세 범위와 저장된 가림을 유지하고 취소를 존중한다', () =>
+    openSidepanel({}, async (page) => {
+      await page.evaluate(async () => {
+        const { RunHistoryStore } = await import('./run-history.js');
+        const store = new RunHistoryStore();
+        const now = Date.now();
+        const first = await store.recordTurn({ scheduled: true, turn: {
+          goal: '예약 보고서', startedAt: now - 2000, endedAt: now - 1000,
+          outcome: 'done', result: '첫 답변\n```js\nconsole.log(42);\n```',
+          stepCount: 1, steps: [{
+            step: 1, action: 'type [Ref 1] "private-value"',
+            reason: 'private-value 입력 후 https://example.com/path?token=secret#fragment 확인',
+            badge: '완료', status: 'done',
+          }],
+          metrics: {
+            totals: { tokenReports: 1, totalTokens: 1234, durationMs: 1000 },
+            steps: [{ step: 1, modelMs: 25, usage: { inputTokens: 1000, outputTokens: 234, totalTokens: 1234 } }],
+          },
+        } });
+        await store.recordTurn({ threadId: first.id, scheduled: true, turn: {
+          goal: '후속 검색어', startedAt: now - 1000, endedAt: now,
+          outcome: 'error', result: '두 번째 오류', steps: [],
+        } });
+        await store.recordTurn({ turn: {
+          goal: '다른 대화', startedAt: now - 1000, endedAt: now,
+          outcome: 'done', result: '검색에서 제외할 답변', steps: [],
+        } });
+      });
+      await page.click('#btnOpenHistory');
+      await waitForText(page, '#historyList', '예약 보고서');
+      const downloads = [];
+      page.on('download', (download) => downloads.push(download));
+      const save = async (name) => {
+        page.once('dialog', (dialog) => {
+          assert.match(dialog.message(), /개인정보/);
+          return dialog.accept();
+        });
+        const downloaded = page.waitForEvent('download');
+        await page.getByRole('button', { name, exact: true }).click();
+        const download = await downloaded;
+        return { name: download.suggestedFilename(), text: fs.readFileSync(await download.path(), 'utf8') };
+      };
+      const all = await save('검색 결과 JSON 저장');
+      assert.match(all.name, /^agy-history-\d+\.json$/);
+      assert.strictEqual(JSON.parse(all.text).threads.length, 2);
+      await page.fill('#historySearch', '후속 검색어');
+      await page.waitForFunction(() => document.querySelectorAll('#historyList .history-open').length === 1);
+      const selected = await save('검색 결과 JSON 저장');
+      const exported = JSON.parse(selected.text);
+      assert.strictEqual(exported.threads.length, 1);
+      assert.strictEqual(exported.threads[0].scheduled, true);
+      assert.deepStrictEqual(exported.threads[0].turns.map((turn) => turn.result), [
+        '첫 답변\n```js\nconsole.log(42);\n```', '두 번째 오류',
+      ]);
+      const step = exported.threads[0].turns[0].steps[0];
+      assert.strictEqual(step.action, 'type [Ref 1] "•••"');
+      assert.strictEqual(step.reason, '••• 입력 후 https://example.com/path 확인');
+      assert.strictEqual(exported.threads[0].turns[0].metrics.totals.totalTokens, 1234);
+      assert.doesNotMatch(selected.text, /private-value|token=secret|fragment|검색에서 제외할 답변/);
+      const markdown = await save('검색 결과 Markdown 저장');
+      assert.match(markdown.name, /\.md$/);
+      assert.match(markdown.text, /예약 실행: 예/);
+      assert.match(markdown.text, /두 번째 오류/);
+      assert.match(markdown.text, /1234/);
+      assert.match(markdown.text, /````\n첫 답변\n```js/);
+      assert.doesNotMatch(markdown.text, /private-value|token=secret|fragment|검색에서 제외할 답변/);
+      await page.click('#historyList .history-open');
+      await page.locator('#historyDetailView .history-turn').first().waitFor();
+      assert.deepStrictEqual(JSON.parse((await save('JSON 저장')).text), exported);
+      assert.strictEqual((await save('Markdown 저장')).text, markdown.text);
+      const count = downloads.length;
+      page.once('dialog', (dialog) => dialog.dismiss());
+      await page.getByRole('button', { name: 'JSON 저장', exact: true }).click();
+      assert.strictEqual(downloads.length, count);
+      await page.click('#btnCloseHistory');
+      await page.fill('#historySearch', '없는 목표');
+      await waitForText(page, '#historyList', '검색 결과가 없습니다.');
+      assert.strictEqual(await page.getByRole('button', { name: '검색 결과 JSON 저장', exact: true }).isDisabled(), true);
+    }));
+
   await run('열린 기록 상세에 저장된 새 턴을 반영하고 삭제 시 목록으로 돌아간다', () =>
     openSidepanel({ bridge: answerWith('첫 번째 답변\n\n' + '긴 답변 문단입니다.\n\n'.repeat(60)) }, async (page) => {
       await waitForReady(page);
@@ -689,6 +770,139 @@ try {
       await page.waitForFunction(() => document.querySelector('#historyDetailView').classList.contains('hidden'));
       assert.strictEqual(await isHidden(page, 'historyListView'), false);
     }));
+
+  await run('기록에서 대화를 지운 뒤 다음 턴을 저장하면 새 스레드로 저장된다', () =>
+    openSidepanel({ bridge: answerWith('답변') }, async (page) => {
+      await waitForReady(page);
+      await submitGoal(page, '첫 번째 질문');
+      await waitForText(page, '.turn-answer', '답변');
+
+      const initialThreadId = await page.evaluate(async () => {
+        const data = await chrome.storage.local.get(null);
+        const key = Object.keys(data).find((k) => k.startsWith('runHistory:'));
+        return key ? data[key].id : null;
+      });
+      assert.ok(initialThreadId);
+
+      await page.click('#btnOpenHistory');
+      await waitForText(page, '#historyList', '첫 번째 질문');
+      await page.click('#historyList .icon-btn');
+      await waitForText(page, '#historyList', '저장된 기록이 없습니다.');
+      await page.click('#btnCloseHistory');
+
+      await submitGoal(page, '두 번째 질문');
+      await waitForCount(page, '.turn-answer', 2);
+      await waitForCount(page, '.agent-turn.is-running', 0);
+      const { finalThreadId, threadCount } = await page.evaluate(async () => {
+        const data = await chrome.storage.local.get(null);
+        const keys = Object.keys(data).filter((k) => k.startsWith('runHistory:'));
+        return {
+          finalThreadId: keys[0] ? data[keys[0]].id : null,
+          threadCount: keys.length,
+        };
+      });
+
+      assert.strictEqual(threadCount, 1);
+      assert.ok(finalThreadId);
+      assert.notStrictEqual(finalThreadId, initialThreadId);
+    }));
+
+  await run('기록을 전체 삭제한 뒤 다음 턴을 저장하면 새 스레드로 저장된다', () =>
+    openSidepanel({ bridge: answerWith('답변') }, async (page) => {
+      await waitForReady(page);
+      await submitGoal(page, '첫 번째 질문');
+      await waitForText(page, '.turn-answer', '답변');
+
+      const initialThreadId = await page.evaluate(async () => {
+        const data = await chrome.storage.local.get(null);
+        const key = Object.keys(data).find((k) => k.startsWith('runHistory:'));
+        return key ? data[key].id : null;
+      });
+      assert.ok(initialThreadId);
+
+      await page.click('#btnOpenHistory');
+      await waitForText(page, '#historyList', '첫 번째 질문');
+      page.once('dialog', (dialog) => dialog.accept());
+      await page.click('#btnClearHistory');
+      await waitForText(page, '#historyList', '저장된 기록이 없습니다.');
+      await page.click('#btnCloseHistory');
+
+      await submitGoal(page, '두 번째 질문');
+      await waitForCount(page, '.turn-answer', 2);
+      await waitForCount(page, '.agent-turn.is-running', 0);
+      const { finalThreadId, threadCount } = await page.evaluate(async () => {
+        const data = await chrome.storage.local.get(null);
+        const keys = Object.keys(data).filter((k) => k.startsWith('runHistory:'));
+        return {
+          finalThreadId: keys[0] ? data[keys[0]].id : null,
+          threadCount: keys.length,
+        };
+      });
+
+      assert.strictEqual(threadCount, 1);
+      assert.ok(finalThreadId);
+      assert.notStrictEqual(finalThreadId, initialThreadId);
+    }));
+
+  await run('실행 중인 대화를 기록에서 지워도 끝난 턴은 새 스레드로 저장된다', () => {
+    let queries = 0;
+    let finishTurn;
+    const bridge = bridgeHandler((ws, msg) => {
+      queries += 1;
+      const send = () => ws.send(JSON.stringify({
+        type: 'action_result',
+        id: msg.id,
+        success: true,
+        action: { action: 'done', message: queries === 1 ? '첫 답변' : '진행 중 답변' },
+        usage: { totalTokens: 42 },
+      }));
+      if (queries === 1) send();
+      else finishTurn = send;
+    });
+    return openSidepanel({ bridge }, async (page) => {
+      await waitForReady(page);
+      await submitGoal(page, '첫 번째 질문');
+      await waitForText(page, '.turn-answer', '첫 답변');
+
+      const initialThreadId = await page.evaluate(async () => {
+        const data = await chrome.storage.local.get(null);
+        const key = Object.keys(data).find((k) => k.startsWith('runHistory:'));
+        return key ? data[key].id : null;
+      });
+      assert.ok(initialThreadId);
+
+      await submitGoal(page, '두 번째 질문');
+      await waitForCount(page, '.agent-turn.is-running', 1);
+      while (!finishTurn) await new Promise((resolve) => setTimeout(resolve, 10));
+
+      await page.click('#btnOpenHistory');
+      await waitForText(page, '#historyList', '첫 번째 질문');
+      await page.click('#historyList .icon-btn');
+      await waitForText(page, '#historyList', '저장된 기록이 없습니다.');
+      await page.click('#btnCloseHistory');
+
+      finishTurn();
+      await waitForText(page, '.turn-answer', '진행 중 답변');
+      await waitForCount(page, '.agent-turn.is-running', 0);
+      const { finalThreadId, threadCount, turnCount, goal } = await page.evaluate(async () => {
+        const data = await chrome.storage.local.get(null);
+        const keys = Object.keys(data).filter((k) => k.startsWith('runHistory:'));
+        const thread = keys[0] ? data[keys[0]] : null;
+        return {
+          finalThreadId: thread ? thread.id : null,
+          threadCount: keys.length,
+          turnCount: thread ? thread.turns.length : 0,
+          goal: thread ? thread.turns[0].goal : null,
+        };
+      });
+
+      assert.strictEqual(threadCount, 1);
+      assert.ok(finalThreadId);
+      assert.notStrictEqual(finalThreadId, initialThreadId);
+      assert.strictEqual(turnCount, 1);
+      assert.strictEqual(goal, '두 번째 질문');
+    });
+  });
 
   await run('기록 상세 코드 블록은 아이콘과 복사 피드백을 제공한다', () =>
     openSidepanel({ bridge: answerWith('```js\nconsole.log(42);\n```\n\n```sh\necho hi\n```') }, async (page) => {
@@ -1230,6 +1444,49 @@ try {
     }),
   );
 
+  await run('슬래시 메뉴: 늦게 도착한 이전 입력의 검색 결과는 버리고, 슬래시 질의가 아니면 Enter로 메시지를 보낸다', () => {
+    const received = [];
+    return openSidepanel({ storage: { savedShortcuts: SLASH_SHORTCUTS }, bridge: recordAnswer(received, '안녕 답변') }, async (page) => {
+      await page.evaluate((delayMs) => {
+        const local = window.chrome.storage.local;
+        const read = local.get;
+        window.__delayedShortcutReads = 0;
+        local.get = async (keys) => {
+          if (Array.isArray(keys) && keys.includes('savedShortcuts')) {
+            await new Promise((resolve) => setTimeout(resolve, delayMs));
+            window.__delayedShortcutReads += 1;
+          }
+          return read(keys);
+        };
+      }, 1500);
+      await page.fill('#promptInput', '/');
+      await page.fill('#promptInput', '안녕 ');
+      await page.waitForFunction(() => window.__delayedShortcutReads >= 1, null, { timeout: WAIT_MS });
+      await page.waitForTimeout(100);
+      assert.strictEqual(await isHidden(page, 'slashPopup'), true);
+      await page.press('#promptInput', 'Enter');
+      await waitForText(page, '.turn-answer', '안녕 답변');
+      assert.strictEqual(received.find((msg) => msg.type === 'query_action')?.goal, '안녕');
+      assert.strictEqual(await page.inputValue('#promptInput'), '');
+    });
+  });
+
+  await run('슬래시 메뉴: 팝업이 떠 있어도 입력이 슬래시 질의가 아니면 Enter는 단축어를 고르지 않고 메시지를 보낸다', () => {
+    const received = [];
+    return openSidepanel({ storage: { savedShortcuts: SLASH_SHORTCUTS }, bridge: recordAnswer(received, '안녕 답변') }, async (page) => {
+      await page.fill('#promptInput', '/da');
+      await page.waitForFunction(() => !document.getElementById('slashPopup').classList.contains('hidden'), null, { timeout: WAIT_MS });
+      await waitForText(page, '#slashPopupList .slash-cmd', '/daily');
+      await page.evaluate(() => {
+        const input = document.getElementById('promptInput');
+        input.value = '안녕';
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      });
+      await waitForText(page, '.turn-answer', '안녕 답변');
+      assert.strictEqual(received.find((msg) => msg.type === 'query_action')?.goal, '안녕');
+    });
+  });
+
   await run('단축키: 이미 있는 단축어로 저장하면 기존 단축키는 그대로 두고 폼에 오류를 보여 준다', () =>
     openSidepanel({}, async (page) => {
       await page.click('#btnOpenSettings');
@@ -1266,6 +1523,53 @@ try {
       await page.click('#btnCreateShortcut');
       await waitForText(page, '.shortcut-cmd', '/monthly');
       await waitForText(page, '#savedShortcutsList', '매월 31일');
+    }),
+  );
+
+  await run('설정 백업: 내보낸 설정과 단축키를 다시 가져오면 복원되고 이름이 겹친 단축키는 덮어쓰지 않는다', () =>
+    openSidepanel({ storage: { preferredEffort: 'low' } }, async (page) => {
+      await page.click('#btnOpenSettings');
+      await page.fill('#schedCmd', 'report');
+      await page.fill('#schedPrompt', '주간 보고서 작성');
+      await page.click('#btnCreateShortcut');
+      await waitForText(page, '.shortcut-cmd', '/report');
+
+      const [download] = await Promise.all([
+        page.waitForEvent('download'),
+        page.click('#btnExportSettings'),
+      ]);
+      const exported = JSON.parse(fs.readFileSync(await download.path(), 'utf8'));
+      assert.strictEqual(exported.format, 'agy-browser-use-settings');
+      assert.strictEqual(exported.settings.preferredEffort, 'low');
+      assert.strictEqual(exported.shortcuts.length, 1);
+      assert.strictEqual(exported.shortcuts[0].prompt, '주간 보고서 작성');
+
+      await page.setInputFiles('#settingsImportInput', {
+        name: 'settings.json',
+        mimeType: 'application/json',
+        buffer: Buffer.from(JSON.stringify({
+          format: 'agy-browser-use-settings',
+          version: 1,
+          settings: { preferredEffort: 'high' },
+          shortcuts: [{ command: exported.shortcuts[0].command, prompt: '가져온 보고서' }],
+        })),
+      });
+      await waitForText(page, '#settingsTransferStatus', '이름이 겹친 단축키 1개는 새 명령어로 추가했습니다.');
+      assert.strictEqual(await page.locator('.shortcut').count(), 2);
+      assert.strictEqual(await page.locator('.shortcut').nth(0).getAttribute('title'), '주간 보고서 작성');
+      await waitForText(page, '#savedShortcutsList', '/report-2');
+      assert.strictEqual(
+        await page.evaluate(async () => (await chrome.storage.local.get('preferredEffort')).preferredEffort),
+        'high',
+      );
+
+      await page.setInputFiles('#settingsImportInput', {
+        name: 'broken.json',
+        mimeType: 'application/json',
+        buffer: Buffer.from('{"format":"other"}'),
+      });
+      await waitForText(page, '#settingsTransferError', '가져오기에 실패했습니다');
+      assert.strictEqual(await page.locator('.shortcut').count(), 2);
     }),
   );
 
@@ -1566,6 +1870,52 @@ try {
       }, 'http://spa.example.test/route');
       await waitForText(page, '#contextHost', 'spa.example.test');
       assert.strictEqual(await page.getAttribute('#tabContextPill', 'title'), '대상 탭 · SPA 제목');
+    }),
+  );
+
+  await run('접근성: 연결 배너 보조 정보와 코드 블록 언어 라벨의 명도 대비가 WCAG AA(4.5:1) 이상이다', () =>
+    openSidepanel({}, async (page) => {
+      const ratios = await page.evaluate(() => {
+        const parseRgb = (str) => str.match(/\d+/g).slice(0, 3).map(Number);
+        const toLinear = (c) => {
+          const v = c / 255;
+          return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+        };
+        const luminance = (rgbStr) => {
+          const [r, g, b] = parseRgb(rgbStr).map(toLinear);
+          return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        };
+        const contrastRatio = (fg, bg) => {
+          const l1 = luminance(fg);
+          const l2 = luminance(bg);
+          return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+        };
+
+        const banner = document.querySelector('#connectionBanner');
+        const meta = document.querySelector('#connectionBannerMeta');
+        const bannerRatio = contrastRatio(
+          getComputedStyle(meta).color,
+          getComputedStyle(banner).backgroundColor,
+        );
+
+        const codeblock = document.createElement('div');
+        codeblock.className = 'md-codeblock';
+        const lang = document.createElement('span');
+        lang.className = 'md-codeblock-lang';
+        codeblock.appendChild(lang);
+        document.body.appendChild(codeblock);
+
+        const codeRatio = contrastRatio(
+          getComputedStyle(lang).color,
+          getComputedStyle(codeblock).backgroundColor,
+        );
+        codeblock.remove();
+
+        return { bannerRatio, codeRatio };
+      });
+
+      assert.ok(ratios.bannerRatio >= 4.5, `banner meta contrast ${ratios.bannerRatio} < 4.5`);
+      assert.ok(ratios.codeRatio >= 4.5, `codeblock lang contrast ${ratios.codeRatio} < 4.5`);
     }),
   );
 } finally {

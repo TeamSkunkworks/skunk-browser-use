@@ -10,8 +10,8 @@ export const DEFAULT_HISTORY_SETTINGS = Object.freeze({ enabled: true, maskInput
 export const MASKED_INPUT = '•••';
 export const OUTCOME_LABELS = Object.freeze({ done: '성공', error: '실패', stopped: '중지', paused: '상한 도달' });
 
-const MAX_ENTRIES_CAP = 1000;
-const MAX_DAYS_CAP = 3650;
+export const MAX_ENTRIES_CAP = 1000;
+export const MAX_DAYS_CAP = 3650;
 const DAY_MS = 86400000;
 const MIN_SCRUB_LENGTH = 3;
 const LIMITS = Object.freeze({ goal: 500, result: 4000, action: 300, reason: 600, steps: 100, turns: 20 });
@@ -310,10 +310,10 @@ export class RunHistoryStore {
     await this.ensureMigrated();
     return this.withLock(async () => {
       const index = await this.readIndex();
-      const known = threadId && index.some((entry) => entry.id === threadId);
+      const known = Boolean(threadId && index.some((entry) => entry.id === threadId));
       const existing = known ? await this.readThread(threadId) : null;
       const thread = existing || {
-        id: threadId || newThreadId(now),
+        id: known ? threadId : newThreadId(now),
         goal: record.goal,
         scheduled: Boolean(scheduled),
         createdAt: record.startedAt || now,
