@@ -702,6 +702,12 @@ async function runLimited(items, limit, fn) {
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
 }
 
+export function formatNetworkRow(row) {
+  const parts = [row.method, row.status, row.url];
+  if (row.redirectTo) parts.push(`→ ${row.redirectTo}`);
+  return parts.filter((part) => part !== '' && part != null).join(' ');
+}
+
 export function redactNetUrl(url) {
   try {
     const parsed = new URL(url);
@@ -1795,7 +1801,7 @@ export class CdpController {
   }
 
   networkDetail() {
-    const lines = this.networkLogs.slice(-40).map((row) => [row.method, row.status, row.url].filter((part) => part !== '' && part != null).join(' '));
+    const lines = this.networkLogs.slice(-40).map(formatNetworkRow);
     return lines.join('\n') || '(empty)';
   }
 
@@ -1881,6 +1887,14 @@ export class CdpController {
           return;
         }
         if (method === 'Network.requestWillBeSent') {
+          const redirect = params?.redirectResponse;
+          if (redirect) {
+            const previous = this.pendingRequests?.get(params?.requestId)?.row;
+            if (previous && this.networkLogs.includes(previous)) {
+              previous.status = redirect.status || previous.status;
+              previous.redirectTo = redactNetUrl(params?.request?.url || '');
+            }
+          }
           const row = this.pushNetwork({
             method: params?.request?.method || 'GET',
             url: redactNetUrl(params?.request?.url || ''),

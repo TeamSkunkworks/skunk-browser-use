@@ -1,4 +1,4 @@
-import { isUploadPathAllowed } from './cdp-controller.js';
+import { formatNetworkRow, isUploadPathAllowed } from './cdp-controller.js';
 import { ignoreErrorAsync } from './ignore-error.js';
 import { hashText, pageSignature } from './page-fingerprint.js';
 import { clipSnippet, publicPageUrl } from './page-tools.js';
@@ -145,7 +145,7 @@ function pageLogs(snapshot) {
     ? snapshot.consoleLogs.map((row) => `${row.level || 'log'}: ${row.text || ''}`).join('\n')
     : String(snapshot?.consoleText || '');
   const networkText = Array.isArray(snapshot?.networkLogs)
-    ? snapshot.networkLogs.map((row) => [row.method, row.status, row.url].filter((part) => part !== '' && part != null).join(' ')).join('\n')
+    ? snapshot.networkLogs.map(formatNetworkRow).join('\n')
     : String(snapshot?.networkText || '');
   return { consoleText, networkText };
 }
