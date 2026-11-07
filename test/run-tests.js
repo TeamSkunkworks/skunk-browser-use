@@ -4703,6 +4703,8 @@ function testComposePageTextStyleLookups() {
   const nativeDoc = documentOf(element('BODY', { children: [hiddenMain, visibleMain, alertNode] }));
   assert.strictEqual(composePageText(nativeDoc), '재고 3개 남음\n결제 실패\n본문');
 
+  assert.ok([...styleReads.values()].every((count) => count === 1), 'each element style is read at most once');
+
   styleReads.clear();
   const bigBlocks = Array.from({ length: 2000 }, (_, index) => element('DIV', { children: [textNode(`줄 번호 ${index} ${'가'.repeat(40)}`)] }));
   const bigDoc = documentOf(element('BODY', { children: [element('MAIN', { children: bigBlocks })] }));
@@ -4710,7 +4712,19 @@ function testComposePageTextStyleLookups() {
   assert.ok(bigText.startsWith('줄 번호 0 ') && /\n\[truncated: showing \d+ of \d+ chars\]$/.test(bigText), 'a page larger than the limit is cut with a marker');
   assert.ok(bigText.length <= 4000, 'the capped text stays within the limit');
   assert.ok(styleReads.size < 400, `traversal stops after the text budget is filled (${styleReads.size} elements styled)`);
-  assert.ok([...styleReads.values()].every((count) => count === 1), 'each element style is read at most once');
+
+  styleReads.clear();
+  const edgeParagraphs = [49, 50, 20].map((size) => element('P', { children: [textNode('가'.repeat(size))] }));
+  const edgeDoc = documentOf(element('BODY', { children: [element('MAIN', { children: edgeParagraphs })] }));
+  const edgeText = composePageText(edgeDoc, { limit: 100 });
+  assert.ok(/\n\[truncated: showing \d+ of \d+ chars\]$/.test(edgeText), 'a page that fills the limit exactly and has more lines still gets the marker');
+
+  styleReads.clear();
+  const liveBlocks = Array.from({ length: 2000 }, (_, index) => element('DIV', { children: [textNode(`알림 ${index} ${'가'.repeat(40)}`)] }));
+  const liveDoc = documentOf(element('BODY', { children: [element('DIV', { role: 'status', children: liveBlocks })] }));
+  const liveText = composePageText(liveDoc, { limit: 4000, liveLimit: 1000 });
+  assert.ok(liveText.startsWith('알림 0 ') && liveText.length <= 4000, 'a live region page stays within the limit');
+  assert.ok(styleReads.size < 400, `live region traversal stops after the text budget is filled (${styleReads.size} elements styled)`);
 
   styleReads.clear();
   const shadowMain = element('MAIN', { children: [textNode('그림자 본문')] });

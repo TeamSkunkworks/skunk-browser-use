@@ -329,30 +329,35 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
 
   const joinedLength = (lines) => lines.reduce((sum, line) => sum + line.length + 1, 0);
 
+  const live = [];
+  let remaining = liveLimit;
+  function collectLive(region) {
+    const taken = [];
+    linesOf(region, null, (line) => {
+      if (remaining <= 0) return false;
+      if (seen.has(line)) return true;
+      const cut = snapCut(line, 0, remaining);
+      const piece = line.slice(0, cut);
+      if (!piece) return false;
+      live.push(piece);
+      remaining -= piece.length + 1;
+      if (piece.length === line.length) taken.push(line);
+      return remaining > 0;
+    });
+    taken.forEach((line) => seen.add(line));
+  }
+
   const { regions, main, modals } = locate();
   if (modals.length) {
     const modalSet = new Set(modals);
     const inActiveModal = (node) => modals.some((modal) => isInsideNode(node, modal));
-    const live = [];
-    let remaining = liveLimit;
     for (const region of regions) {
       if (remaining <= 0) break;
       if (modalSet.has(region) || !inActiveModal(region) || !isRendered(region)) continue;
-      const taken = [];
-      for (const line of linesOf(region)) {
-        if (remaining <= 0) break;
-        if (seen.has(line)) continue;
-        const cut = snapCut(line, 0, remaining);
-        const piece = line.slice(0, cut);
-        if (!piece) break;
-        live.push(piece);
-        remaining -= piece.length + 1;
-        if (piece.length === line.length) taken.push(line);
-      }
-      taken.forEach((line) => seen.add(line));
+      collectLive(region);
     }
     const modalLines = [];
-    let modalBudget = limit - joinedLength(live);
+    let modalBudget = limit + 1 - joinedLength(live);
     for (const modal of modals) {
       const fresh = unseen(modal, null, modalBudget);
       modalLines.push(...fresh);
@@ -361,27 +366,14 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
     return capTextWithin(live.concat(modalLines).join('\n'), limit);
   }
 
-  const live = [];
-  let remaining = liveLimit;
   for (const region of regions) {
     if (remaining <= 0) break;
     if (!isRendered(region)) continue;
-    const taken = [];
-    for (const line of linesOf(region)) {
-      if (remaining <= 0) break;
-      if (seen.has(line)) continue;
-      const cut = snapCut(line, 0, remaining);
-      const piece = line.slice(0, cut);
-      if (!piece) break;
-      live.push(piece);
-      remaining -= piece.length + 1;
-      if (piece.length === line.length) taken.push(line);
-    }
-    taken.forEach((line) => seen.add(line));
+    collectLive(region);
   }
 
-  const mainLines = unseen(main, null, limit - joinedLength(live));
-  const bodyLines = unseen(doc.body, styled && main && isBlockLevel(main) ? main : null, limit - joinedLength(live) - joinedLength(mainLines));
+  const mainLines = unseen(main, null, limit + 1 - joinedLength(live));
+  const bodyLines = unseen(doc.body, styled && main && isBlockLevel(main) ? main : null, limit + 1 - joinedLength(live) - joinedLength(mainLines));
   return capTextWithin(live.concat(mainLines, bodyLines).join('\n'), limit);
 }
 
