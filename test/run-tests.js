@@ -12,7 +12,7 @@ import http from 'http';
 import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, armIdleClose, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession, armStandbySession, closeStandbySession, standbySessions, STANDBY_IDLE_LIMIT_MS } from '../bridge/server.js';
 import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree, PAGE_LOG_LIMIT } from '../bridge/agy-client.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
-import { buildFocusAndSelectScript, buildSettleScript, buildSettleWatchScript, buildSettleReadScript, buildSettleStopScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp-controller.js';
+import { buildFocusAndSelectScript, buildSettleScript, buildSettleWatchScript, buildSettleReadScript, buildSettleStopScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, findUploadAcceptMismatch, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
@@ -877,6 +877,59 @@ async function testSensitiveDataMasking() {
   }
   const uploadMiss = await new CdpController().upload(1, { ref: 2, path: 'notes.txt' });
   assert.strictEqual(uploadMiss.reason, 'absolute_path_required');
+  assert.strictEqual(findUploadAcceptMismatch(['/tmp/a.pdf'], ''), '');
+  assert.strictEqual(findUploadAcceptMismatch(['/tmp/a.txt'], '.pdf'), '/tmp/a.txt');
+  assert.strictEqual(findUploadAcceptMismatch(['/tmp/a.PDF'], '.pdf'), '');
+  assert.strictEqual(findUploadAcceptMismatch(['/tmp/a.png'], 'image/*'), '');
+  assert.strictEqual(findUploadAcceptMismatch(['/tmp/a.txt'], 'image/*, .png'), '/tmp/a.txt');
+  assert.strictEqual(findUploadAcceptMismatch(['/tmp/a.pdf'], 'application/pdf'), '');
+  assert.strictEqual(findUploadAcceptMismatch(['/tmp/a.pdf', '/tmp/b.txt'], 'application/pdf'), '/tmp/b.txt');
+  assert.strictEqual(findUploadAcceptMismatch(['/tmp/a.unknownext'], 'image/*'), '');
+  assert.strictEqual(findUploadAcceptMismatch(['"/tmp/a.txt"'], '.pdf'), '/tmp/a.txt');
+  const uploadInputController = (inputState) => {
+    const controller = new CdpController();
+    const commands = [];
+    controller.withSession = async (_tabId, fn) => fn({});
+    controller.scopeStrict = async () => ({ ok: true, scoped: { target: {} } });
+    controller.sendCommand = async (_target, method, params) => {
+      commands.push(method);
+      if (method === 'Runtime.evaluate') return { result: { objectId: 'obj-1' } };
+      if (method === 'DOM.requestNode') return { nodeId: 7 };
+      if (method === 'Runtime.callFunctionOn') {
+        return params.functionDeclaration.includes('this.files')
+          ? { result: { value: inputState.filesAfter } }
+          : { result: { value: { multiple: inputState.multiple, accept: inputState.accept } } };
+      }
+      return {};
+    };
+    return { controller, commands };
+  };
+  const singleInput = uploadInputController({ multiple: false, accept: '', filesAfter: 1 });
+  assert.deepStrictEqual(
+    await singleInput.controller.upload(1, { ref: 2, files: ['/tmp/a.txt', '/tmp/b.txt'] }),
+    { ok: false, reason: 'multiple_not_allowed' },
+  );
+  assert.ok(!singleInput.commands.includes('DOM.setFileInputFiles'));
+  assert.deepStrictEqual(
+    await singleInput.controller.upload(1, { ref: 2, path: '/tmp/a.txt' }),
+    { ok: true, detail: 'uploaded 1 file(s)' },
+  );
+  const pdfInput = uploadInputController({ multiple: true, accept: '.pdf', filesAfter: 1 });
+  assert.deepStrictEqual(
+    await pdfInput.controller.upload(1, { ref: 2, path: '/tmp/a.txt' }),
+    { ok: false, reason: 'file_type_not_accepted' },
+  );
+  assert.ok(!pdfInput.commands.includes('DOM.setFileInputFiles'));
+  const multiInput = uploadInputController({ multiple: true, accept: '', filesAfter: 2 });
+  assert.deepStrictEqual(
+    await multiInput.controller.upload(1, { ref: 2, files: ['/tmp/a.txt', '/tmp/b.txt'] }),
+    { ok: true, detail: 'uploaded 2 file(s)' },
+  );
+  const emptyAfter = uploadInputController({ multiple: false, accept: '', filesAfter: 0 });
+  assert.deepStrictEqual(
+    await emptyAfter.controller.upload(1, { ref: 2, path: '/tmp/a.txt' }),
+    { ok: false, reason: 'upload_not_applied' },
+  );
   const stalled = nextRepeatState({ previousSignature: 'same', lastActionType: 'click', lastActionRef: 4, streakAction: 'click 4', unchangedStreak: 1 }, 'same');
   assert.ok(stalled.repeatNote.includes('did not change'));
   assert.strictEqual(stalled.unchangedStreak, 2);

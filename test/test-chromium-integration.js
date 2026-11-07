@@ -3815,6 +3815,32 @@ for (const id of ['expiry', 'birth']) {
       assert.doesNotMatch(result.detail, /[\uE000-\uF8FF]/);
       assert.deepStrictEqual(tableRows(result.detail), [['이름'], ['둘'], ['셋']]);
     }));
+
+  await run('업로드: multiple이 아닌 input에 여러 파일은 거절하고 accept에 맞지 않는 파일은 설정하지 않는다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent('<input id="single" type="file"><input id="multi" type="file" multiple><input id="pdf" type="file" accept=".pdf">');
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refOf = (id) => snapshot.interactiveElements.find((el) => el.id === id).ref;
+      const first = path.resolve('test/test-comment-policy.js');
+      const second = path.resolve('test/test-chromium-integration.js');
+      const filesOf = (id) => page.evaluate((target) => document.getElementById(target).files.length, id);
+
+      const rejectedMultiple = await ctl.upload(TAB_ID, { ref: refOf('single'), files: [first, second] });
+      assert.deepStrictEqual(rejectedMultiple, { ok: false, reason: 'multiple_not_allowed' });
+      assert.equal(await filesOf('single'), 0);
+
+      const single = await ctl.upload(TAB_ID, { ref: refOf('single'), path: first });
+      assert.deepStrictEqual(single, { ok: true, detail: 'uploaded 1 file(s)' });
+      assert.equal(await filesOf('single'), 1);
+
+      const multi = await ctl.upload(TAB_ID, { ref: refOf('multi'), files: [first, second] });
+      assert.deepStrictEqual(multi, { ok: true, detail: 'uploaded 2 file(s)' });
+      assert.equal(await filesOf('multi'), 2);
+
+      const rejectedType = await ctl.upload(TAB_ID, { ref: refOf('pdf'), path: first });
+      assert.deepStrictEqual(rejectedType, { ok: false, reason: 'file_type_not_accepted' });
+      assert.equal(await filesOf('pdf'), 0);
+    }));
 } finally {
   try {
     await browser.close();

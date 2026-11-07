@@ -1540,6 +1540,68 @@ function normalizeUploadPath(file) {
     : value;
 }
 
+const UPLOAD_MIME_BY_EXTENSION = {
+  pdf: 'application/pdf',
+  txt: 'text/plain',
+  csv: 'text/csv',
+  html: 'text/html',
+  htm: 'text/html',
+  css: 'text/css',
+  js: 'text/javascript',
+  json: 'application/json',
+  xml: 'application/xml',
+  zip: 'application/zip',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ppt: 'application/vnd.ms-powerpoint',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  bmp: 'image/bmp',
+  svg: 'image/svg+xml',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+  mov: 'video/quicktime',
+};
+
+function uploadFileExtension(file) {
+  const name = String(file || '').split(/[\\/]/).pop() || '';
+  const dot = name.lastIndexOf('.');
+  return dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
+}
+
+export function findUploadAcceptMismatch(files, accept) {
+  const tokens = String(accept || '').split(',').map((token) => token.trim().toLowerCase()).filter(Boolean);
+  if (!tokens.length) return '';
+  for (const file of files) {
+    const extension = uploadFileExtension(file);
+    const mime = UPLOAD_MIME_BY_EXTENSION[extension] || '';
+    let matched = false;
+    let undecidable = false;
+    for (const token of tokens) {
+      if (token.startsWith('.')) {
+        if (extension && token === `.${extension}`) matched = true;
+      } else if (token.endsWith('/*')) {
+        if (!mime) undecidable = true;
+        else if (mime.startsWith(token.slice(0, -1))) matched = true;
+      } else if (token.includes('/')) {
+        if (!mime) undecidable = true;
+        else if (mime === token) matched = true;
+      }
+    }
+    if (!matched && !undecidable) return normalizeUploadPath(file);
+  }
+  return '';
+}
+
 function normalizePathForCheck(p) {
   return String(p || '').replace(/\\/g, '/').toLowerCase().trim();
 }
@@ -2873,12 +2935,27 @@ export class CdpController {
         if (!objectId || evaluated?.result?.subtype === 'null') return { ok: false, reason: 'not_found' };
         const node = await this.sendCommand(scoped.target, 'DOM.requestNode', { objectId });
         if (!node?.nodeId) return { ok: false, reason: 'not_found' };
+        const inputInfo = await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
+          objectId,
+          functionDeclaration: 'function() { return { multiple: !!this.multiple, accept: this.getAttribute("accept") || "" }; }',
+          returnByValue: true,
+        }).catch(() => null);
+        const info = inputInfo?.result?.value;
+        if (info && !info.multiple && clean.length > 1) return { ok: false, reason: 'multiple_not_allowed' };
+        if (info && findUploadAcceptMismatch(clean, info.accept)) return { ok: false, reason: 'file_type_not_accepted' };
         try {
           await this.sendCommand(scoped.target, 'DOM.setFileInputFiles', { nodeId: node.nodeId, files: clean });
         } catch (_) {
           return { ok: false, reason: 'not_file_input' };
         }
-        return { ok: true, detail: `uploaded ${clean.length} file(s)` };
+        const applied = await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
+          objectId,
+          functionDeclaration: 'function() { return this.files ? this.files.length : 0; }',
+          returnByValue: true,
+        }).catch(() => null);
+        const count = Number.isFinite(applied?.result?.value) ? applied.result.value : clean.length;
+        if (count < 1) return { ok: false, reason: 'upload_not_applied' };
+        return { ok: true, detail: `uploaded ${count} file(s)` };
       } catch (err) {
         if (err?.isDialogOpened) throw err;
         if (isContextLostError(err)) return { ok: false, reason: 'context_destroyed' };
