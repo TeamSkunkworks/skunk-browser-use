@@ -1472,6 +1472,14 @@ export class AgentLoop {
       case 'call_tool':
         return this.cdpController.callSiteTool(tabId, { tool: action.tool || action.text || '', args: action.args });
 
+      case 'save_pdf':
+        return this.cdpController.savePdf(tabId, {
+          landscape: action.landscape,
+          printBackground: action.printBackground,
+          filename: action.filename,
+          maxBytes: action.maxBytes,
+        });
+
       case 'history': {
         const go = String(action.go || '').toLowerCase();
         if (!go) return { ok: false, reason: 'bad_args' };

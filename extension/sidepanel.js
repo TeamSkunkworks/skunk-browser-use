@@ -1208,6 +1208,7 @@ const ACTION_META = {
   switch_tab: ['탭 전환', 'swap'],
   new_tab: ['새 탭', 'tabPlus'],
   close_tab: ['탭 닫기', 'x'],
+  save_pdf: ['PDF 저장', 'download'],
   timeout: ['제한 도달', 'clock'],
 };
 
