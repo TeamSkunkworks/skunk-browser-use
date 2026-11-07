@@ -1586,6 +1586,41 @@ document.getElementById('blocked').addEventListener('beforeinput', (e) => e.prev
     }),
   );
 
+  await run('type·form_input은 거부된 민감 입력값을 마스킹하고 비우기 실패에도 실제 값을 싣는다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      for (const method of ['type', 'formInput']) {
+        await page.setContent(`<input id="pw" type="password" value="hunter22">
+<input id="shortpw" type="password" maxlength="5">
+<div id="rrn" contenteditable="true" aria-label="주민등록번호">123456</div>
+<input id="expiry" type="month" autocomplete="cc-exp" value="2030-01">
+<input id="plain" value="visible">
+<input id="birth" type="date" value="2026-01-01">
+<script>
+for (const id of ['pw', 'rrn', 'plain']) document.getElementById(id).addEventListener('beforeinput', (e) => e.preventDefault());
+for (const id of ['expiry', 'birth']) {
+  const el = document.getElementById(id);
+  const kept = el.value;
+  el.addEventListener('input', () => { el.value = kept; });
+}
+</script>`);
+        await page.$$eval('input, [contenteditable]', (elements) => elements.forEach((el, index) => el.setAttribute('data-agy-ref', String(index + 1))));
+        const refs = await readRefs(page);
+        for (const [id, text, value] of [
+          ['pw', 'abc', '(filled, 8 chars)'],
+          ['rrn', 'abc', '(filled, 6 chars)'],
+          ['expiry', '2031-02', '(filled, 7 chars)'],
+          ['plain', 'abc', 'visible'],
+        ]) {
+          assert.deepEqual(await ctl[method](TAB_ID, { ref: refs[id], text }), { ok: false, reason: 'value_rejected', value }, `${method}: ${id}`);
+        }
+        assert.deepEqual(await ctl[method](TAB_ID, { ref: refs.birth, text: '' }), { ok: false, reason: 'value_rejected', value: '2026-01-01' }, method);
+        const truncated = await ctl[method](TAB_ID, { ref: refs.shortpw, text: 'abcdefghij' });
+        assert.equal(truncated.ok, true, JSON.stringify(truncated));
+        assert.equal(truncated.detail, 'truncated by maxlength 5: "(filled, 5 chars)"', method);
+      }
+    }),
+  );
+
   await run('type과 form_input은 maxlength를 지키고 잘린 실제 값을 보고한다', () =>
     withController('/maxlength', async ({ page, ctl }) => {
       const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });

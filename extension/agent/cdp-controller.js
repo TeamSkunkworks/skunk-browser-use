@@ -15,6 +15,11 @@ function isContextLostError(error) {
   return /Cannot find context with specified id|Execution context was destroyed|Cannot find default execution context/i.test(String(error?.message || ''));
 }
 
+function valueFailure(result, fallbackReason) {
+  const reason = result?.reason || fallbackReason;
+  return { ok: false, reason, ...(reason === 'value_rejected' && result.value !== undefined ? { value: result.value } : {}) };
+}
+
 function sanitizeRef(ref) {
   if (ref === null || ref === undefined) {
     throw new Error('Element ref cannot be null or undefined');
@@ -360,8 +365,16 @@ function expectedStoredValueSource() {
     }`;
 }
 
+function shownValueSource() {
+  return `${labelHelpersSource()}
+    function shownValue(el, value) {
+      const { isPassword, isPayment, isIdentity } = sensitiveValueFlags(el, accessibleName(el, el.getAttribute('aria-label') || ''));
+      return isPassword || isPayment || isIdentity ? maskSensitiveText(value) : value;
+    }`;
+}
+
 function setTextValueSource() {
-  return `${textHelpersSource()}
+  return `${shownValueSource()}
     ${expectedStoredValueSource()}
     function setElementTextValue(el, text) {
       if (el.readOnly || el.matches(':disabled')) return false;
@@ -393,8 +406,10 @@ export function buildCommitValueScript(ref, text) {
     const el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
     const text = ${textJson};
+    const readValue = () => ('value' in el ? el.value : (el.textContent || ''));
+    const rejected = () => ({ ok: false, reason: 'value_rejected', value: shownValue(el, readValue()) });
     const expected = expectedStoredValue(el, text);
-    if (expected === null) return { ok: false, reason: 'value_rejected', value: 'value' in el ? el.value : (el.textContent || '') };
+    if (expected === null) return rejected();
     if (!setElementTextValue(el, text)) {
       return { ok: false, reason: 'not_editable' };
     }
@@ -402,9 +417,9 @@ export function buildCommitValueScript(ref, text) {
       const timer = setTimeout(resolve, 200);
       requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(timer); resolve(); }));
     });
-    const value = 'value' in el ? el.value : (el.textContent || '');
-    if (value !== expected) return { ok: false, reason: 'value_rejected', value };
-    return { ok: true, value: 'value' in el ? el.value : (el.textContent || '') };
+    const value = readValue();
+    if (value !== expected) return rejected();
+    return { ok: true, value };
   })()`;
 }
 
@@ -1404,7 +1419,7 @@ export function buildTypedTextCheckScript(ref, text, previousValue) {
   const previousJson = JSON.stringify(previousValue ?? '');
   return `(() => {
     ${findRefSource(cleanRef)}
-    ${textHelpersSource()}
+    ${shownValueSource()}
     ${expectedStoredValueSource()}
     const el = findRef();
     if (!el) return { ok: false, applied: false, editable: false };
@@ -1412,14 +1427,16 @@ export function buildTypedTextCheckScript(ref, text, previousValue) {
     if (el.isContentEditable) {
       const squash = (value) => String(value || '').replace(/\\s+/g, '');
       const value = el.innerText || '';
-      return { ok: true, applied: squash(value) === squash(text), editable: true, value };
+      const applied = squash(value) === squash(text);
+      return { ok: true, applied, editable: true, ...(applied ? {} : { reason: 'value_rejected', value: shownValue(el, value) }) };
     }
     const value = String(('value' in el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') ? el.value : el.textContent) || '');
     const truncated = el.maxLength >= 0 && text.length > el.maxLength;
     const expected = expectedStoredValue(el, text);
     const applied = value === expected && (!truncated || (value !== '' && value !== ${previousJson}));
-    return { ok: true, applied, editable: false, value,
-      ...(applied && truncated ? { detail: 'truncated by maxlength ' + el.maxLength + ': ' + JSON.stringify(value) } : {}) };
+    const shown = shownValue(el, value);
+    return { ok: true, applied, editable: false,
+      ...(!applied ? { reason: 'value_rejected', value: shown } : truncated ? { detail: 'truncated by maxlength ' + el.maxLength + ': ' + JSON.stringify(shown) } : {}) };
   })()`;
 }
 
@@ -3142,7 +3159,7 @@ export class CdpController {
       const cleared = deleted ? { ok: true, value: '' } : focused?.richText || focused?.directValue
         ? await this.evaluate(scoped.target, buildCommitValueScript(ref, ''), { userGesture: true, contextId: scoped.contextId })
         : { ok: !focused?.previousValue, value: focused?.previousValue || '' };
-      if (!cleared?.ok || cleared.value !== '') return { ok: false, reason: cleared?.reason || 'not_cleared' };
+      if (!cleared?.ok || cleared.value !== '') return valueFailure(cleared, 'not_cleared');
       let current = null;
       try {
         current = await this.evaluate(scoped.target, buildReadValueScript(ref), { contextId: scoped.contextId });
@@ -3153,7 +3170,7 @@ export class CdpController {
     } else if (text) {
       if (focused?.directValue) {
         const committed = await this.evaluate(scoped.target, buildCommitValueScript(ref, expectedText), { userGesture: true, contextId: scoped.contextId });
-        if (!committed?.ok) return { ok: false, reason: committed?.reason || 'not_applied', ...(committed?.value !== undefined ? { value: committed.value } : {}) };
+        if (!committed?.ok) return valueFailure(committed, 'not_applied');
       } else {
         if (append === true && !focused?.richText) {
           await dispatchKeyPress((params) => this.sendCommand(scoped.target, 'Input.dispatchKeyEvent', params), 'End');
@@ -3163,7 +3180,7 @@ export class CdpController {
       await this.evaluate(scoped.target, buildSettledReadValueScript(ref), { contextId: scoped.contextId });
       const check = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildTypedTextCheckScript(ref, expectedText, focused?.previousValue), { contextId: scoped.contextId }), null);
       detail = check?.detail;
-      if (!check?.applied) return { ok: false, reason: check ? 'value_rejected' : 'not_applied', ...(check?.value !== undefined ? { value: check.value } : {}) };
+      if (!check?.applied) return valueFailure(check, 'not_applied');
     }
 
     if (append !== true && focused?.previousValue?.length) {

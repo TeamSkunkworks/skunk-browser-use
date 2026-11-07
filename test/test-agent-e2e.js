@@ -789,6 +789,25 @@ async function runE2ETests() {
     assert.deepEqual(JSON.parse(bridge.queries[1].lastResults[0].detail), detail);
   }
 
+  for (const batch of [false, true]) {
+    const cdp = new MockCdpController();
+    cdp.type = async () => ({ ok: false, reason: 'value_rejected', value: 'abcde' });
+    const action = { action: 'type', ref: 3, text: 'abcdefgh' };
+    const bridge = new MockBridgeClient([
+      batch ? { action: 'batch', actions: [action] } : action,
+      { action: 'done', message: '저장값 확인' },
+    ]);
+    const logs = [];
+    const loop = new AgentLoop({ cdpController: cdp, onStepLog: (entry) => logs.push(entry) });
+    const result = await loop.start({ goal: '입력', targetTabId: 120, bridgeClient: bridge });
+    assert.equal(result.success, true);
+    assert.equal(bridge.queries[1].lastResults[0].detail, 'value_rejected: the field holds "abcde"', `batch=${batch}`);
+    const failed = loop.history.find((row) => row.action === 'type' && row.status === 'failed');
+    assert.match(failed.reason, /value_rejected/);
+    assert.doesNotMatch(failed.reason, /가리고/);
+    assert.doesNotMatch(logs.find((entry) => entry.badge === 'blocked').reason, /가리고/);
+  }
+
   console.log('[Scenario 20] Dialog failure keeps pending dialog and blocks non-dialog action');
   setupMockChrome([{ id: 121, url: 'https://store.example.com/items', title: 'Store' }]);
   const cdp20 = new MockCdpController();
