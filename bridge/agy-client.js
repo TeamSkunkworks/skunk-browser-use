@@ -448,6 +448,7 @@ const ACTION_PROPERTIES = {
   direction: { type: 'string', enum: ['down', 'up', 'left', 'right'] },
   amount: { type: 'integer' },
   message: { type: 'string', description: 'User-facing answer, summary, or completion message when action is done' },
+  followups: { type: 'array', maxItems: 3, items: { type: 'string' }, description: 'Optional next requests the user may want to ask, only when action is done' },
   question: { type: 'string' },
   x: { type: 'integer' },
   y: { type: 'integer' },
@@ -689,6 +690,18 @@ function requireActionArgs(action, actionName) {
   }
 }
 
+const MAX_FOLLOWUPS = 3;
+
+function normalizeFollowups(value) {
+  if (!Array.isArray(value)) return null;
+  const items = value
+    .filter((item) => typeof item === 'string')
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .slice(0, MAX_FOLLOWUPS);
+  return items.length ? items : null;
+}
+
 function normalizeAction(parsed, scope = 'browser') {
   if (Array.isArray(parsed)) {
     parsed = parsed.length > 1 ? { action: 'batch', actions: parsed } : parsed[0];
@@ -735,6 +748,8 @@ function normalizeAction(parsed, scope = 'browser') {
       else if (parsed.result) parsed.message = parsed.result;
       else if (parsed.summary) parsed.message = parsed.summary;
     }
+    parsed.followups = normalizeFollowups(parsed.followups);
+    if (!parsed.followups) delete parsed.followups;
   }
 
   requireActionArgs(parsed, actionName);
@@ -893,9 +908,9 @@ Allowed actions:
 - call_tool { tool, args? } calls one of those tools. If the page has none, keep using refs.
 - dialog { accept, text? } answers an open alert, confirm, or prompt. text is the prompt value.
 - batch { actions } runs up to 10 of click, click_at, double_click, right_click, type, form_input, press_key, hover, scroll, wait, drag, upload in order on the current page, e.g. fill a form and submit.${batchLocalNote} It stops early when the page navigates, a dialog opens, or an action fails.
-${localLines}- done { message }
+${localLines}- done { message, followups? }
 Rules:
-- Reply with one action object per turn. That action may be a batch. When reading, answering questions, or summarizing, complete immediately with done and put the entire final answer or summary in done.message in the user's language. Never leave done.message empty.
+- Reply with one action object per turn. That action may be a batch. When reading, answering questions, or summarizing, complete immediately with done and put the entire final answer or summary in done.message in the user's language. Never leave done.message empty. If there are follow-up requests worth asking next, add up to 3 short ones in done.followups in the user's language; omit it otherwise.
 - Keep going until the goal is done. Decide the next step yourself.
 - You can open chrome:// pages with navigate or new_tab, but they cannot be read or controlled. You can also open about: pages, but they may not be readable or controllable. Extension and view-source URLs cannot be opened. You can open, read, and control local HTML using file:// URLs when Chrome permits file access; if access is denied, ask the user to enable Allow access to file URLs in the extension details. Do not retry a rejected URL scheme.
 - You may submit forms, press Enter, type passwords, pay, delete, upload, download, send mail, and close tabs when the goal needs it.
