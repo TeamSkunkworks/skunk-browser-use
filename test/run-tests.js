@@ -2243,6 +2243,18 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
   assert.strictEqual(actionsBatch.action, 'batch');
   assert.deepStrictEqual(actionsBatch.actions.map((item) => item.action), ['click', 'type']);
 
+  const doneWithFollowups = extractAndValidateAction(JSON.stringify({ action: 'done', message: '완료', followups: ['  다음 질문 1  ', '', 3, '두 번째', '세 번째', '네 번째'] }));
+  assert.strictEqual(doneWithFollowups.action, 'done');
+  assert.strictEqual(doneWithFollowups.message, '완료');
+  assert.deepStrictEqual(doneWithFollowups.followups, ['다음 질문 1', '두 번째', '세 번째']);
+  const longFollowup = extractAndValidateAction(JSON.stringify({ action: 'done', message: '완료', followups: ['가'.repeat(120)] }));
+  assert.strictEqual(longFollowup.followups[0].length, 80);
+  for (const followups of ['not-an-array', { 0: '질문' }, ['  ', null, 7], []]) {
+    const parsedDone = extractAndValidateAction(JSON.stringify({ action: 'done', message: '완료', followups }));
+    assert.strictEqual(parsedDone.action, 'done');
+    assert.ok(!('followups' in parsedDone), `followups should be dropped for ${JSON.stringify(followups)}`);
+  }
+
   // Test WebSocket query_action with bridge
   const ws = new WebSocket(`ws://127.0.0.1:${port}/`, wsAuth(token));
   await new Promise((resolve) => ws.on('open', resolve));

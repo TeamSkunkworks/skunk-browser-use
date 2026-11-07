@@ -696,12 +696,13 @@ function requireActionArgs(action, actionName) {
 }
 
 const MAX_FOLLOWUPS = 3;
+const FOLLOWUP_LENGTH = 80;
 
 function normalizeFollowups(value) {
   if (!Array.isArray(value)) return null;
   const items = value
     .filter((item) => typeof item === 'string')
-    .map((item) => item.trim())
+    .map((item) => clipText(item.trim(), FOLLOWUP_LENGTH).trim())
     .filter(Boolean)
     .slice(0, MAX_FOLLOWUPS);
   return items.length ? items : null;
