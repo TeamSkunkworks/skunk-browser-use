@@ -15,6 +15,7 @@ import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, rasterizeGifFrames } from './agent/
 import { assignGifObjectUrl, revokeGifUrlsUnder } from './gif-object-url.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from './submit-gate.js';
 import { slashQuery } from './slash-query.js';
+import { parseShortcutTemplate, resolveShortcutPrompt } from './shortcut-template.js';
 import { headerTabId } from './header-tab.js';
 import { createScheduledRunner, notifyScheduledRunFinished } from './scheduled-runner.js';
 import { icon } from './ui-icons.js';
@@ -53,6 +54,9 @@ const btnBannerRetry = document.getElementById('btnBannerRetry');
 const btnBannerSettings = document.getElementById('btnBannerSettings');
 const slashPopup = document.getElementById('slashPopup');
 const slashPopupList = document.getElementById('slashPopupList');
+const slashPopupLabel = document.getElementById('slashPopupLabel');
+const slashPopupHints = document.getElementById('slashPopupHints');
+let slashFillOpen = false;
 const promptInput = document.getElementById('promptInput');
 const attachmentStrip = document.getElementById('attachmentStrip');
 const attachmentHint = document.getElementById('attachmentHint');
@@ -1809,6 +1813,7 @@ function renderSlashPopup(items) {
 
   slashCurrentItems = items;
   slashSelectedIndex = 0;
+  restoreSlashPopupChrome();
   slashPopupList.innerHTML = '';
 
   items.forEach((item, idx) => {
@@ -1837,8 +1842,17 @@ function selectSlashItem(item) {
     hideSlashPopup();
     return;
   }
-  promptInput.setRangeText(item.prompt, cursorPos - query.length, cursorPos, 'end');
-  composerShortcut = item.replayPath ? { prompt: String(item.prompt || '').trim(), replayPath: item.replayPath } : null;
+  const range = { start: cursorPos - query.length, end: cursorPos };
+  if (parseShortcutTemplate(item.prompt).slots.length > 0) {
+    openSlashFill(item, range);
+    return;
+  }
+  insertSlashPrompt(item.prompt, range, item.replayPath);
+}
+
+function insertSlashPrompt(text, range, replayPath) {
+  promptInput.setRangeText(text, range.start, range.end, 'end');
+  composerShortcut = replayPath ? { prompt: String(text || '').trim(), replayPath } : null;
   if (!composerShortcut && promptInput.value.trim().length > 0) maybePrepareSession();
   resizePromptInput();
   hideSlashPopup();
@@ -1858,7 +1872,85 @@ function updateSlashSelection() {
 function hideSlashPopup() {
   slashSelectedIndex = -1;
   slashCurrentItems = [];
+  restoreSlashPopupChrome();
   slashPopup.classList.add('hidden');
+}
+
+function openSlashFill(item, range) {
+  const { slots } = parseShortcutTemplate(item.prompt);
+  slashFillOpen = true;
+  slashCurrentItems = [];
+  slashSelectedIndex = -1;
+  slashPopupLabel.textContent = `자리표시자 입력 · ${item.command}`;
+  slashPopupHints.classList.add('hidden');
+  slashPopupList.innerHTML = '';
+  slashPopup.classList.remove('hidden');
+
+  const form = document.createElement('form');
+  form.className = 'slash-fill';
+  const inputs = slots.map((slot) => {
+    const field = document.createElement('label');
+    field.className = 'slash-fill-field';
+    const name = document.createElement('span');
+    name.className = 'slash-fill-name';
+    name.textContent = `{{${slot.name}}}`;
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'field';
+    input.dataset.slot = slot.name;
+    input.value = slot.defaultValue ?? '';
+    if (slot.defaultValue === null) input.placeholder = '값을 입력하세요';
+    field.append(name, input);
+    form.appendChild(field);
+    return input;
+  });
+  const error = document.createElement('p');
+  error.className = 'slash-fill-error';
+  error.setAttribute('role', 'alert');
+  const actions = document.createElement('div');
+  actions.className = 'slash-fill-actions';
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.className = 'btn btn-secondary btn-sm';
+  cancel.textContent = '취소';
+  cancel.onclick = closeSlashFill;
+  const apply = document.createElement('button');
+  apply.type = 'submit';
+  apply.className = 'btn btn-primary btn-sm';
+  apply.textContent = '삽입';
+  actions.append(cancel, apply);
+  form.append(error, actions);
+  form.onkeydown = (e) => {
+    if (e.key !== 'Escape') return;
+    e.preventDefault();
+    closeSlashFill();
+  };
+  form.oninput = () => {
+    error.textContent = '';
+  };
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    const values = Object.fromEntries(inputs.map((input) => [input.dataset.slot, input.value]));
+    const resolved = resolveShortcutPrompt(item.prompt, values);
+    if (!resolved.ok) {
+      error.textContent = resolved.error;
+      return;
+    }
+    insertSlashPrompt(resolved.text, range, null);
+  };
+  slashPopupList.appendChild(form);
+  inputs[0]?.focus();
+}
+
+function closeSlashFill() {
+  hideSlashPopup();
+  promptInput.focus();
+}
+
+function restoreSlashPopupChrome() {
+  slashFillOpen = false;
+  slashPopupLabel.textContent = '저장된 단축키';
+  slashPopupHints.classList.remove('hidden');
 }
 
 function openSettingsDrawer() {
@@ -2115,6 +2207,7 @@ function setupPromptListeners() {
   document.addEventListener('selectionchange', handleSelectionChange);
   promptInput.addEventListener('paste', handlePromptPaste);
   promptInput.addEventListener('focus', () => {
+    if (slashFillOpen) hideSlashPopup();
     if (promptInput.value.trim().length > 0) maybePrepareSession();
   });
 
@@ -2373,6 +2466,8 @@ function tryMcpLock() {
 }
 
 function submitMcpShortcut(shortcut) {
+  const resolved = resolveShortcutPrompt(shortcut.prompt);
+  if (!resolved.ok) return Promise.resolve({ ok: false, error: resolved.error });
   const budget = positiveTokenBudget(shortcut.maxTokens);
   return new Promise((resolve) => {
     let settled = false;
@@ -2381,7 +2476,7 @@ function submitMcpShortcut(shortcut) {
       settled = true;
       resolve(payload);
     };
-    handleUserSubmit(shortcut.prompt, {
+    handleUserSubmit(resolved.text, {
       mcp: true,
       note: mcpNotice('run_shortcut', { command: shortcut.command }),
       ...(budget ? { maxTokens: budget } : {}),

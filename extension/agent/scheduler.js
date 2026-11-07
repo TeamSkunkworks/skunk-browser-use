@@ -1,4 +1,5 @@
 import { normalizeReplayPath } from './replay.js';
+import { shortcutPromptError } from '../shortcut-template.js';
 
 let sharedWriteChain = Promise.resolve();
 
@@ -218,6 +219,8 @@ export class SchedulerManager {
     if (list.some((s, idx) => idx !== existingIdx && s.command === command)) {
       throw new DuplicateShortcutError(command);
     }
+    const promptError = shortcutPromptError(shortcut.prompt, { scheduled: shortcut.schedule?.enabled === true });
+    if (promptError) throw new RangeError(promptError);
     validateSchedule(shortcut.schedule, existing?.schedule, now);
     if (shortcut.schedule && existing?.schedule) {
       if (shortcut.schedule.lastRunTimestamp == null && existing.schedule.lastRunTimestamp != null) {

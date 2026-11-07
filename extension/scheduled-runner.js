@@ -1,4 +1,5 @@
 import { positiveTokenBudget } from './agent/scheduler.js';
+import { resolveShortcutPrompt } from './shortcut-template.js';
 
 export function createScheduledDispatcher({
   connectedPanels = new Set(),
@@ -134,13 +135,15 @@ export function createScheduledRunner({
     };
 
     try {
+      const resolved = resolveShortcutPrompt(shortcut.prompt);
+      if (!resolved.ok) throw new Error(resolved.error);
       const maxTokens = positiveTokenBudget(shortcut.maxTokens);
       const closeTabsOnSuccess = shortcut.closeTabsOnSuccess === true;
-      await submit(shortcut.prompt, {
+      await submit(resolved.text, {
         isScheduled: true,
         ...(maxTokens ? { maxTokens } : {}),
         ...(closeTabsOnSuccess ? { closeTabsOnSuccess: true } : {}),
-        ...(shortcut.replayPath ? { replayPath: shortcut.replayPath } : {}),
+        ...(shortcut.replayPath && resolved.text === shortcut.prompt ? { replayPath: shortcut.replayPath } : {}),
         shortcutId,
         shortcutTitle: shortcut.title || shortcut.command,
         onStarted: () => reply({ accepted: true }),

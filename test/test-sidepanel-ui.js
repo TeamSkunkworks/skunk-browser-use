@@ -1230,6 +1230,73 @@ try {
     }),
   );
 
+  await run('단축키: 기본값 없는 자리표시자가 있는 예약 단축어는 저장을 막고 폼에 오류를 보여 준다', () =>
+    openSidepanel({}, async (page) => {
+      await page.click('#btnOpenSettings');
+      await page.fill('#schedCmd', 'nightly');
+      await page.fill('#schedPrompt', '{{도시}} 뉴스 요약');
+      await page.evaluate(() => document.querySelector('input[name="schedType"][value="daily"]').click());
+      await page.click('#btnCreateShortcut');
+      await waitForText(page, '#schedFormError', '예약 실행 단축어의 자리표시자에는 기본값이 필요합니다');
+      assert.strictEqual(await page.locator('.shortcut').count(), 0);
+      assert.strictEqual(await page.inputValue('#schedCmd'), 'nightly');
+    }),
+  );
+
+  await run('단축키: 자리표시자가 있는 단축어는 슬래시 메뉴에서 값을 받아 치환해 삽입하고, 취소와 Escape는 입력창을 바꾸지 않는다', () =>
+    openSidepanel({}, async (page) => {
+      await page.click('#btnOpenSettings');
+      await page.fill('#schedCmd', 'tpl');
+      await page.fill('#schedPrompt', '{{도시}} 날씨 {{날짜|오늘}} 알려줘');
+      await page.click('#btnCreateShortcut');
+      await waitForText(page, '.shortcut-cmd', '/tpl');
+      await page.keyboard.press('Escape');
+      assert.strictEqual(await isHidden(page, 'settingsDrawer'), true);
+
+      const openSlashForm = async (typed) => {
+        await page.fill('#promptInput', typed);
+        await page.waitForFunction(() => !document.getElementById('slashPopup').classList.contains('hidden'), null, { timeout: WAIT_MS });
+        await waitForText(page, '#slashPopupList .slash-cmd', '/tpl');
+        await page.press('#promptInput', 'Enter');
+        await page.waitForSelector('#slashPopupList .slash-fill');
+      };
+
+      await openSlashForm('/tp');
+      await waitForText(page, '#slashPopupLabel', '자리표시자 입력 · /tpl');
+      assert.strictEqual(await isHidden(page, 'slashPopupHints'), true);
+      assert.deepStrictEqual(await page.locator('.slash-fill-name').allTextContents(), ['{{도시}}', '{{날짜}}']);
+      assert.strictEqual(await page.getAttribute('.slash-fill input[data-slot="도시"]', 'placeholder'), '값을 입력하세요');
+      assert.strictEqual(await page.inputValue('.slash-fill input[data-slot="날짜"]'), '오늘');
+      assert.strictEqual(await page.evaluate(() => document.activeElement.dataset.slot), '도시');
+
+      await page.click('.slash-fill button[type="submit"]');
+      await waitForText(page, '.slash-fill-error', '값이 필요합니다: {{도시}}');
+      await page.fill('.slash-fill input[data-slot="도시"]', '가'.repeat(500));
+      await page.click('.slash-fill button[type="submit"]');
+      await waitForText(page, '.slash-fill-error', '치환한 프롬프트가 500자를 넘습니다');
+      assert.strictEqual(await isHidden(page, 'slashPopup'), false);
+
+      await page.fill('.slash-fill input[data-slot="도시"]', '서울');
+      await page.click('.slash-fill button[type="submit"]');
+      await page.waitForFunction(() => document.getElementById('slashPopup').classList.contains('hidden'), null, { timeout: WAIT_MS });
+      assert.strictEqual(await page.inputValue('#promptInput'), '서울 날씨 오늘 알려줘');
+      assert.strictEqual(await page.evaluate(() => document.activeElement.id), 'promptInput');
+      assert.strictEqual(await page.textContent('#slashPopupLabel'), '저장된 단축키');
+
+      await openSlashForm('/tp');
+      await page.click('.slash-fill-actions .btn-secondary');
+      assert.strictEqual(await isHidden(page, 'slashPopup'), true);
+      assert.strictEqual(await page.inputValue('#promptInput'), '/tp');
+      assert.strictEqual(await page.evaluate(() => document.activeElement.id), 'promptInput');
+
+      await openSlashForm('/tp');
+      await page.press('.slash-fill input[data-slot="도시"]', 'Escape');
+      assert.strictEqual(await isHidden(page, 'slashPopup'), true);
+      assert.strictEqual(await page.inputValue('#promptInput'), '/tp');
+      assert.strictEqual(await page.evaluate(() => document.activeElement.id), 'promptInput');
+    }),
+  );
+
   await run('단축키: 이미 있는 단축어로 저장하면 기존 단축키는 그대로 두고 폼에 오류를 보여 준다', () =>
     openSidepanel({}, async (page) => {
       await page.click('#btnOpenSettings');

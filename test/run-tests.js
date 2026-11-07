@@ -32,6 +32,7 @@ import { USER_INSTRUCTIONS_LIMIT, instructionsForRun, normalizeUserInstructions 
 import { armRunImagesIdle, forgetRunImages, rememberRunImages, runImagesFor } from '../bridge/server.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/submit-gate.js';
 import { slashQuery } from '../extension/slash-query.js';
+import { parseShortcutTemplate, resolveShortcutPrompt, shortcutPromptError } from '../extension/shortcut-template.js';
 import { headerTabId } from '../extension/header-tab.js';
 import { AgySession, AgySessionError, addUsage, shouldReanchor, REANCHOR_TURN_LIMIT, NAVIGATE_ACTIONS, RESULT_SILENCE_LIMIT_MS, formatRawResponse, logRejected, isProcessAlive, isolateHomeEnabled } from '../bridge/agy-session.js';
 import { isDevMode, printableText, devLogFilePath, resetDevLog } from '../bridge/dev-log.js';
@@ -10983,6 +10984,105 @@ function isolatedShortcutStorage() {
   };
 }
 
+function testShortcutTemplateParsing() {
+  console.log('\n[TEST] Shortcut placeholders parse, resolve, and validate...');
+  const parsed = parseShortcutTemplate('{{지역|서울}} 날씨, {{기간}} 일정, {{지역}}');
+  assert.strictEqual(parsed.error, null);
+  assert.deepStrictEqual(parsed.slots, [
+    { name: '지역', defaultValue: '서울' },
+    { name: '기간', defaultValue: null },
+  ]);
+  assert.deepStrictEqual(parseShortcutTemplate('{{a}} {{a|x}}').slots, [{ name: 'a', defaultValue: 'x' }]);
+  assert.deepStrictEqual(parseShortcutTemplate('no placeholders').slots, []);
+  assert.match(parseShortcutTemplate('{{ |x}}').error, /이름/);
+  assert.match(parseShortcutTemplate('{{}}').error, /이름/);
+  assert.match(parseShortcutTemplate('{{기간|  }}').error, /기본값/);
+  assert.deepStrictEqual(parseShortcutTemplate('{{}}').slots, []);
+
+  assert.deepStrictEqual(resolveShortcutPrompt('{{지역|서울}} 날씨, {{기간}} 일정', { 기간: '3일' }), { ok: true, text: '서울 날씨, 3일 일정' });
+  assert.deepStrictEqual(resolveShortcutPrompt('{{지역|서울}}', { 지역: '  부산  ' }), { ok: true, text: '부산' });
+  assert.deepStrictEqual(resolveShortcutPrompt('{{지역|서울}}', { 지역: '   ' }), { ok: true, text: '서울' });
+  assert.deepStrictEqual(resolveShortcutPrompt('{{a}}{{b}}', { a: '{{b}}', b: 'X' }), { ok: true, text: '{{b}}X' });
+  assert.deepStrictEqual(resolveShortcutPrompt('{{toString|x}}', {}), { ok: true, text: 'x' });
+  assert.deepStrictEqual(resolveShortcutPrompt('plain {x}'), { ok: true, text: 'plain {x}' });
+  const missing = resolveShortcutPrompt('{{기간}} 일정', {});
+  assert.strictEqual(missing.ok, false);
+  assert.match(missing.error, /\{\{기간\}\}/);
+  assert.strictEqual(resolveShortcutPrompt('{{constructor}}', {}).ok, false);
+
+  assert.deepStrictEqual(resolveShortcutPrompt(`{{본문|${'a'.repeat(500)}}}`), { ok: true, text: 'a'.repeat(500) });
+  const overLimit = resolveShortcutPrompt(`{{본문|${'a'.repeat(500)}}}`, { 본문: 'b'.repeat(501) });
+  assert.strictEqual(overLimit.ok, false);
+  assert.match(overLimit.error, /500자/);
+
+  assert.strictEqual(shortcutPromptError('{{기간}} 일정', { scheduled: false }), null);
+  assert.match(shortcutPromptError('{{기간}} 일정', { scheduled: true }), /\{\{기간\}\}/);
+  assert.strictEqual(shortcutPromptError('{{기간|이번 주}} 일정', { scheduled: true }), null);
+  assert.match(shortcutPromptError('{{기간|}}', { scheduled: false }), /기본값/);
+  assert.match(shortcutPromptError(`{{본문|${'a'.repeat(501)}}}`, { scheduled: true }), /500자/);
+  console.log('✓ Shortcut placeholders parse, substitute with defaults and overrides, and reject invalid templates.');
+}
+
+async function testShortcutPlaceholdersSaveAndRunnerRendering() {
+  console.log('\n[TEST] Scheduled placeholder shortcuts need defaults and run with substituted prompts...');
+  const previousChrome = globalThis.chrome;
+  globalThis.chrome = { storage: { local: isolatedShortcutStorage() } };
+  try {
+    const scheduler = new SchedulerManager();
+    const savedAt = new Date(2026, 9, 8, 8, 0, 0);
+    await assert.rejects(
+      scheduler.saveShortcut({
+        command: '/weather',
+        title: 'Weather',
+        prompt: '{{지역|서울}} 날씨, {{기간}} 일정',
+        schedule: { enabled: true, type: 'daily', time: '09:00' },
+      }, savedAt),
+      (err) => err instanceof RangeError && err.message.includes('{{기간}}'),
+    );
+    assert.strictEqual((await scheduler.getShortcuts()).length, 0);
+
+    await scheduler.saveShortcut({
+      id: 'sc_weather',
+      command: '/weather',
+      title: 'Weather',
+      prompt: '{{지역|서울}} 날씨, {{기간}} 일정',
+      schedule: { enabled: false },
+    }, savedAt);
+    await scheduler.saveShortcut({
+      id: 'sc_daily',
+      command: '/daily',
+      title: 'Daily',
+      prompt: '{{지역|서울}} 날씨',
+      schedule: { enabled: true, type: 'daily', time: '09:00' },
+    }, savedAt);
+    const daily = (await scheduler.getShortcuts()).find((item) => item.id === 'sc_daily');
+
+    const calls = [];
+    const runner = createScheduledRunner({
+      locks: null,
+      submit: async (prompt, opts) => {
+        calls.push({ prompt, replayPath: opts.replayPath });
+        opts.onStarted();
+      },
+    });
+    const runShortcut = (shortcut) => new Promise((resolve) => {
+      runner.run(shortcut, resolve);
+    });
+
+    assert.deepStrictEqual(await runShortcut({ ...daily, replayPath: 'rec.json' }), { accepted: true });
+    assert.deepStrictEqual(calls[0], { prompt: '서울 날씨', replayPath: undefined });
+
+    assert.deepStrictEqual(await runShortcut({ id: 'literal', prompt: '서울 날씨', replayPath: 'rec.json' }), { accepted: true });
+    assert.deepStrictEqual(calls[1], { prompt: '서울 날씨', replayPath: 'rec.json' });
+
+    assert.deepStrictEqual(await runShortcut({ id: 'needs', prompt: '{{기간}} 일정' }), { accepted: false, reason: '값이 필요합니다: {{기간}}' });
+    assert.strictEqual(calls.length, 2);
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+  console.log('✓ Scheduled placeholder shortcuts reject missing defaults at save time and render defaults when run.');
+}
+
 async function testTokenBudgetStoredAndPassedToScheduledRun() {
   console.log('\n[TEST] Token budget is stored on a shortcut and passed to the scheduled run...');
   assert.strictEqual(positiveTokenBudget(null), null);
@@ -15653,6 +15753,7 @@ async function runAll() {
   await testSubmitReentryIsRejected();
   await testShortcutWritesDoNotClobber();
   testSlashQuery();
+  testShortcutTemplateParsing();
   testHeaderFollowsRunTab();
   testContextIconXssFix();
   await testInstallBridgeShutdown();
@@ -15755,6 +15856,7 @@ async function runAll() {
   await testAgentLoopCollectsStepMetrics();
   await testAgentLoopEndsBridgeRunOnExit();
   await testTokenBudgetStoredAndPassedToScheduledRun();
+  await testShortcutPlaceholdersSaveAndRunnerRendering();
   await testCloseTabsOnSuccessStoredAndPassedToScheduledRun();
   await testScheduledRunStartsBeforeMark();
   await testScheduledRunRefusalKeepsOccurrenceDue();
