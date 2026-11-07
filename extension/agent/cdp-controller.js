@@ -394,7 +394,7 @@ export function buildCommitValueScript(ref, text) {
     if (!el) return { ok: false, reason: 'not_found' };
     const text = ${textJson};
     const expected = expectedStoredValue(el, text);
-    if (expected === null) return { ok: false, reason: 'not_applied' };
+    if (expected === null) return { ok: false, reason: 'value_rejected', value: 'value' in el ? el.value : (el.textContent || '') };
     if (!setElementTextValue(el, text)) {
       return { ok: false, reason: 'not_editable' };
     }
@@ -403,7 +403,7 @@ export function buildCommitValueScript(ref, text) {
       requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(timer); resolve(); }));
     });
     const value = 'value' in el ? el.value : (el.textContent || '');
-    if (value !== expected) return { ok: false, reason: 'not_applied' };
+    if (value !== expected) return { ok: false, reason: 'value_rejected', value };
     return { ok: true, value: 'value' in el ? el.value : (el.textContent || '') };
   })()`;
 }
@@ -1398,9 +1398,10 @@ export function buildSettledReadValueScript(ref) {
   })()`;
 }
 
-export function buildTypedTextCheckScript(ref, text) {
+export function buildTypedTextCheckScript(ref, text, previousValue) {
   const cleanRef = sanitizeRef(ref);
   const textJson = JSON.stringify(text ?? '');
+  const previousJson = JSON.stringify(previousValue ?? '');
   return `(() => {
     ${findRefSource(cleanRef)}
     ${textHelpersSource()}
@@ -1410,13 +1411,15 @@ export function buildTypedTextCheckScript(ref, text) {
     const text = ${textJson};
     if (el.isContentEditable) {
       const squash = (value) => String(value || '').replace(/\\s+/g, '');
-      return { ok: true, applied: squash(el.innerText) === squash(text), editable: true };
+      const value = el.innerText || '';
+      return { ok: true, applied: squash(value) === squash(text), editable: true, value };
     }
-    const value = 'value' in el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') ? el.value : el.textContent;
+    const value = String(('value' in el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') ? el.value : el.textContent) || '');
     const truncated = el.maxLength >= 0 && text.length > el.maxLength;
     const expected = expectedStoredValue(el, text);
-    return { ok: true, applied: String(value || '') === expected, editable: false,
-      ...(truncated ? { detail: 'truncated by maxlength ' + el.maxLength + ': ' + JSON.stringify(value || '') } : {}) };
+    const applied = value === expected && (!truncated || (value !== '' && value !== ${previousJson}));
+    return { ok: true, applied, editable: false, value,
+      ...(applied && truncated ? { detail: 'truncated by maxlength ' + el.maxLength + ': ' + JSON.stringify(value) } : {}) };
   })()`;
 }
 
@@ -3150,7 +3153,7 @@ export class CdpController {
     } else if (text) {
       if (focused?.directValue) {
         const committed = await this.evaluate(scoped.target, buildCommitValueScript(ref, expectedText), { userGesture: true, contextId: scoped.contextId });
-        if (!committed?.ok) return { ok: false, reason: committed?.reason || 'not_applied' };
+        if (!committed?.ok) return { ok: false, reason: committed?.reason || 'not_applied', ...(committed?.value !== undefined ? { value: committed.value } : {}) };
       } else {
         if (append === true && !focused?.richText) {
           await dispatchKeyPress((params) => this.sendCommand(scoped.target, 'Input.dispatchKeyEvent', params), 'End');
@@ -3158,9 +3161,9 @@ export class CdpController {
         await this.sendCommand(scoped.target, 'Input.insertText', { text });
       }
       await this.evaluate(scoped.target, buildSettledReadValueScript(ref), { contextId: scoped.contextId });
-      const check = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildTypedTextCheckScript(ref, expectedText), { contextId: scoped.contextId }), null);
+      const check = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildTypedTextCheckScript(ref, expectedText, focused?.previousValue), { contextId: scoped.contextId }), null);
       detail = check?.detail;
-      if (!check?.applied) return { ok: false, reason: 'not_applied' };
+      if (!check?.applied) return { ok: false, reason: check ? 'value_rejected' : 'not_applied', ...(check?.value !== undefined ? { value: check.value } : {}) };
     }
 
     if (append !== true && focused?.previousValue?.length) {
