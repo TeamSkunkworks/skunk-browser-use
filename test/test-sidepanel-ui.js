@@ -764,6 +764,66 @@ try {
       assert.notStrictEqual(finalThreadId, initialThreadId);
     }));
 
+  await run('실행 중인 대화를 기록에서 지워도 끝난 턴은 새 스레드로 저장된다', () => {
+    let queries = 0;
+    let finishTurn;
+    const bridge = bridgeHandler((ws, msg) => {
+      queries += 1;
+      const send = () => ws.send(JSON.stringify({
+        type: 'action_result',
+        id: msg.id,
+        success: true,
+        action: { action: 'done', message: queries === 1 ? '첫 답변' : '진행 중 답변' },
+        usage: { totalTokens: 42 },
+      }));
+      if (queries === 1) send();
+      else finishTurn = send;
+    });
+    return openSidepanel({ bridge }, async (page) => {
+      await waitForReady(page);
+      await submitGoal(page, '첫 번째 질문');
+      await waitForText(page, '.turn-answer', '첫 답변');
+
+      const initialThreadId = await page.evaluate(async () => {
+        const data = await chrome.storage.local.get(null);
+        const key = Object.keys(data).find((k) => k.startsWith('runHistory:'));
+        return key ? data[key].id : null;
+      });
+      assert.ok(initialThreadId);
+
+      await submitGoal(page, '두 번째 질문');
+      await waitForCount(page, '.agent-turn.is-running', 1);
+      while (!finishTurn) await new Promise((resolve) => setTimeout(resolve, 10));
+
+      await page.click('#btnOpenHistory');
+      await waitForText(page, '#historyList', '첫 번째 질문');
+      await page.click('#historyList .icon-btn');
+      await waitForText(page, '#historyList', '저장된 기록이 없습니다.');
+      await page.click('#btnCloseHistory');
+
+      finishTurn();
+      await waitForText(page, '.turn-answer', '진행 중 답변');
+      await waitForCount(page, '.agent-turn.is-running', 0);
+      const { finalThreadId, threadCount, turnCount, goal } = await page.evaluate(async () => {
+        const data = await chrome.storage.local.get(null);
+        const keys = Object.keys(data).filter((k) => k.startsWith('runHistory:'));
+        const thread = keys[0] ? data[keys[0]] : null;
+        return {
+          finalThreadId: thread ? thread.id : null,
+          threadCount: keys.length,
+          turnCount: thread ? thread.turns.length : 0,
+          goal: thread ? thread.turns[0].goal : null,
+        };
+      });
+
+      assert.strictEqual(threadCount, 1);
+      assert.ok(finalThreadId);
+      assert.notStrictEqual(finalThreadId, initialThreadId);
+      assert.strictEqual(turnCount, 1);
+      assert.strictEqual(goal, '두 번째 질문');
+    });
+  });
+
   await run('기록 상세 코드 블록은 아이콘과 복사 피드백을 제공한다', () =>
     openSidepanel({ bridge: answerWith('```js\nconsole.log(42);\n```\n\n```sh\necho hi\n```') }, async (page) => {
       await waitForReady(page);

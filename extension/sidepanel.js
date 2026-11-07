@@ -305,12 +305,6 @@ const historyView = createHistoryView({
     resizePromptInput();
     promptInput.focus();
   },
-  onDeleteThread: (id) => {
-    if (historyThreadId === id) historyThreadId = null;
-  },
-  onClear: () => {
-    historyThreadId = null;
-  },
 });
 
 const CONNECTION_STATES = {
@@ -2295,14 +2289,7 @@ function bindHistoryLimitInput(input, storageKey) {
 
 function setupBackgroundCommunication() {
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area !== 'local') return;
-    if (changes[HISTORY_INDEX_KEY] && historyThreadId) {
-      const nextIndex = changes[HISTORY_INDEX_KEY].newValue;
-      if (!Array.isArray(nextIndex) || !nextIndex.some((entry) => entry.id === historyThreadId)) {
-        historyThreadId = null;
-      }
-    }
-    if (settingsDrawer.classList.contains('hidden')) return;
+    if (area !== 'local' || settingsDrawer.classList.contains('hidden')) return;
     if (HISTORY_INDEX_KEY in changes || HISTORY_SETTING_KEYS.some((key) => key in changes)) {
       refreshHistorySummary();
     }

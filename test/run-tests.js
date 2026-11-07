@@ -14467,7 +14467,7 @@ async function testRunHistoryStoreSaveListDelete() {
   assert.deepStrictEqual(await store.list(), []);
 
   const revived = await store.recordTurn({ threadId: first.id, turn: historyTurn({ goal: '지워진 뒤 이어서' }), now: t0 + 4000 });
-  assert.notStrictEqual(revived.id, first.id);
+  assert.notStrictEqual(revived.id, first.id, 'continuing a deleted thread starts a fresh record');
   assert.strictEqual(revived.turns.length, 1);
   assert.strictEqual((await store.list())[0].id, revived.id);
 
