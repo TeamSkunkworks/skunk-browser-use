@@ -62,6 +62,7 @@ export function maskInputAction(action) {
   const text = String(action ?? '');
   const match = INPUT_ACTION_PATTERN.exec(text);
   if (!match || !INPUT_ACTIONS.has(match[1].toLowerCase())) return { action: text, value: '' };
+  if (/^(?:\{\{secret:[^{}]+\}\})+$/.test(match[3])) return { action: text, value: '' };
   return { action: `${match[1]}${match[2]} "${MASKED_INPUT}"${match[4]}`, value: match[3] };
 }
 

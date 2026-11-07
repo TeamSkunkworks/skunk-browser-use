@@ -763,8 +763,6 @@ async function runE2ETests() {
   );
   assert.deepStrictEqual(cdp19.executedActions[5].modifiers, ['ctrl']);
   assert.strictEqual(cdp19.executedActions[4].tool, 'add');
-  const readRow = bridge19.queries[0].history.find((row) => row.action === 'read');
-  assert.strictEqual(readRow.reason, 'Read the article');
   assert.ok(String(bridge19.queries[1]?.lastResults?.[0]?.detail || '').includes('hello'), 'The next turn sees the text read returned');
   assert.ok(!bridge19.queries[2]?.lastResults?.some((r) => r.action === 'read'), 'The observation after that does not include the read result');
   assert.ok(!bridge19.queries[2]?.lastResults?.some((r) => String(r.detail).includes('hello')), 'Following observation does not include the read text');

@@ -1958,6 +1958,10 @@ textarea.field {
   color: var(--danger);
 }
 
+.secret-warning {
+  color: var(--warn);
+}
+
 .history-clear {
   margin-left: auto;
 }
