@@ -955,6 +955,7 @@ export class AgentLoop {
             url: snapshot.url,
             action: 'done',
             message: finalAnswer,
+            followups: action.followups,
             reason: finalAnswer,
             thought: modelReason || action.reason || '',
             badge: 'done',
