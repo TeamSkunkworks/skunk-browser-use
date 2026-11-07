@@ -1919,6 +1919,8 @@ function openSlashFill(item, range) {
   slashCurrentItems = [];
   slashSelectedIndex = -1;
   slashPopupLabel.textContent = `자리표시자 입력 · ${item.command}`;
+  slashPopupList.setAttribute('role', 'group');
+  slashPopupList.setAttribute('aria-label', slashPopupLabel.textContent);
   slashPopupHints.classList.add('hidden');
   slashPopupList.innerHTML = '';
   slashPopup.classList.remove('hidden');
@@ -1987,6 +1989,8 @@ function closeSlashFill() {
 function restoreSlashPopupChrome() {
   slashFillOpen = false;
   slashPopupLabel.textContent = '저장된 단축키';
+  slashPopupList.setAttribute('role', 'listbox');
+  slashPopupList.setAttribute('aria-label', '저장된 단축키');
   slashPopupHints.classList.remove('hidden');
 }
 

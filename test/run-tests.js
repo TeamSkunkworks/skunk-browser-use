@@ -11157,6 +11157,11 @@ async function testShortcutPlaceholdersSaveAndRunnerRendering() {
       schedule: { enabled: true, type: 'daily', time: '09:00' },
     }, savedAt);
     const daily = (await scheduler.getShortcuts()).find((item) => item.id === 'sc_daily');
+    await assert.rejects(
+      scheduler.saveShortcut({ id: 'sc_daily', command: '/daily', prompt: '{{지역}} 날씨' }, savedAt),
+      (err) => err instanceof RangeError && err.message.includes('{{지역}}'),
+    );
+    assert.strictEqual((await scheduler.getShortcuts()).find((item) => item.id === 'sc_daily').prompt, '{{지역|서울}} 날씨');
 
     const calls = [];
     const runner = createScheduledRunner({

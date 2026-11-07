@@ -1478,6 +1478,8 @@ try {
       await openSlashForm('/tp');
       await waitForText(page, '#slashPopupLabel', '자리표시자 입력 · /tpl');
       assert.strictEqual(await isHidden(page, 'slashPopupHints'), true);
+      assert.strictEqual(await page.getAttribute('#slashPopupList', 'role'), 'group');
+      assert.strictEqual(await page.getAttribute('#slashPopupList', 'aria-label'), '자리표시자 입력 · /tpl');
       assert.deepStrictEqual(await page.locator('.slash-fill-name').allTextContents(), ['{{도시}}', '{{날짜}}']);
       assert.strictEqual(await page.getAttribute('.slash-fill input[data-slot="도시"]', 'placeholder'), '값을 입력하세요');
       assert.strictEqual(await page.inputValue('.slash-fill input[data-slot="날짜"]'), '오늘');
@@ -1496,6 +1498,8 @@ try {
       assert.strictEqual(await page.inputValue('#promptInput'), '서울 날씨 오늘 알려줘');
       assert.strictEqual(await page.evaluate(() => document.activeElement.id), 'promptInput');
       assert.strictEqual(await page.textContent('#slashPopupLabel'), '저장된 단축키');
+      assert.strictEqual(await page.getAttribute('#slashPopupList', 'role'), 'listbox');
+      assert.strictEqual(await page.getAttribute('#slashPopupList', 'aria-label'), '저장된 단축키');
 
       await openSlashForm('/tp');
       await page.click('.slash-fill-actions .btn-secondary');
