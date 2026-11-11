@@ -583,6 +583,7 @@ async function testSensitiveDataMasking() {
   {
     const makeEl = (label, { shown = true, top = 10, expanded = '' } = {}) => ({
       tagName: 'BUTTON',
+      ownerDocument: { querySelectorAll: () => [], defaultView: { getComputedStyle: () => ({ position: 'static' }) } },
       value: '',
       getAttribute(name) {
         if (name === 'aria-expanded') return expanded;
@@ -702,6 +703,7 @@ async function testSensitiveDataMasking() {
   {
     const makeControl = (label, value = '') => ({
       tagName: 'INPUT',
+      ownerDocument: { querySelectorAll: () => [], defaultView: { getComputedStyle: () => ({ position: 'static' }) } },
       innerText: '',
       textContent: '',
       value,
@@ -721,6 +723,7 @@ async function testSensitiveDataMasking() {
     });
     const makeFrame = (contentDocument, { shown = true, top = 100 } = {}) => ({
       tagName: 'IFRAME',
+      ownerDocument: { querySelectorAll: () => [], defaultView: { getComputedStyle: () => ({ position: 'static' }) } },
       contentDocument,
       getBoundingClientRect: () => (shown ? { width: 400, height: 200, top, left: 8 } : { width: 0, height: 0, top: 0, left: 0 }),
     });

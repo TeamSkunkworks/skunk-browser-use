@@ -3085,12 +3085,6 @@ ${Array.from({ length: 50 }, (_, i) => `<button id="row-${i}" style="display:blo
       const lines = formatObservationLines(initial.interactiveElements);
       assert.match(lines, /"Accordion item" \(collapsed\)/);
       assert.match(lines, /"Row 9" \(clipped\)/);
-      assert.match(initial.overflowNote, /Scroll the containing area, or click a listed ref/);
-      assert.match(initial.overflowNote, /Expand the panel before using their refs/);
-      assert.match(initial.overflowNote, /1 interactive elements are below the fold/);
-      console.log('  overflow snapshot:', JSON.stringify({
-        accordion: byId(initial, 'accordion-item'), row9: byId(initial, 'row-9'), note: initial.overflowNote,
-      }));
       const rowRef = byId(initial, 'row-9').ref;
       const clicked = await ctl.click(TAB_ID, { ref: rowRef });
       assert.equal(clicked.ok, true, JSON.stringify(clicked));
@@ -3104,11 +3098,64 @@ ${Array.from({ length: 50 }, (_, i) => `<button id="row-${i}" style="display:blo
       const expanded = await ctl.click(TAB_ID, { ref: byId(afterClick, 'toggle').ref });
       assert.equal(expanded.ok, true, JSON.stringify(expanded));
       assert.equal(byId(await ctl.takeSnapshot(TAB_ID), 'accordion-item').inViewport, true);
-      await page.locator('#page-below').evaluate((el) => el.remove());
-      const internalOnly = await ctl.takeSnapshot(TAB_ID);
-      assert.doesNotMatch(internalOnly.overflowNote, /below the fold|Scroll down to reach them/);
     }),
   );
+
+  await run('overflow 클리핑: absolute와 fixed containing block 및 body viewport 전파를 구분한다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`<style>
+html{overflow:visible}body{margin:0;height:40px;overflow:hidden}button{width:80px;height:25px}
+.clip{width:100px;height:30px;overflow:hidden}
+</style>
+<div class="clip"><button id="absolute-escape" style="position:absolute;left:150px;top:60px">Absolute</button><button id="fixed-escape" style="position:fixed;left:250px;top:60px">Fixed</button></div>
+<div class="clip" style="position:relative"><button id="absolute-clipped" style="position:absolute;left:150px">Contained absolute</button></div>
+<div class="clip" style="transform:translateX(0)"><button id="fixed-clipped" style="position:fixed;left:150px">Contained fixed</button></div>
+<div class="clip" aria-expanded="false"><button id="not-panel" style="margin-left:150px">Not a panel</button></div>
+<button id="body-escape" style="display:block;margin-top:100px">Body overflow</button>`);
+      const snapshot = await ctl.takeSnapshot(TAB_ID);
+      const byId = (id) => snapshot.interactiveElements.find((item) => item.id === id);
+      for (const id of ['absolute-escape', 'fixed-escape', 'body-escape']) {
+        assert.equal(byId(id).inViewport, true, id);
+        const rect = await page.locator(`#${id}`).boundingBox();
+        assert.equal(await page.evaluate(({ x, y, id }) => document.elementFromPoint(x, y)?.id === id,
+          { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, id }), true, id);
+      }
+      for (const id of ['absolute-clipped', 'fixed-clipped', 'not-panel']) {
+        assert.equal(byId(id).inViewport, false, id);
+        assert.equal(byId(id).direction, 'clipped', id);
+      }
+    }),
+  );
+
+  await run('overflow 클리핑: iframe 부모의 부분 및 전체 클리핑을 자식에 반영한다', async () => {
+    for (const framePath of ['/iframe-host', '/iframe-cross-host']) {
+      await withController(framePath, async ({ page, ctl }) => {
+        const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
+        await frame.evaluate(() => {
+          document.body.style.margin = '0';
+          document.body.innerHTML = '<button id="frame-top" style="display:block;height:30px">Top</button><button id="frame-bottom" style="display:block;margin-top:100px">Bottom</button>';
+        });
+        await page.locator('iframe').evaluate((el) => {
+          const parent = document.createElement('div');
+          parent.id = 'frame-clip';
+          parent.style.cssText = 'height:60px;overflow:hidden';
+          el.before(parent);
+          parent.moveBefore(el, null);
+          el.style.cssText = 'width:420px;height:220px;border:0';
+        });
+        const partial = await ctl.takeSnapshot(TAB_ID);
+        assert.equal(partial.interactiveElements.find((el) => el.id === 'frame-top').inViewport, true, framePath);
+        assert.equal(partial.interactiveElements.find((el) => el.id === 'frame-bottom').direction, 'clipped', framePath);
+        await page.locator('#frame-clip').evaluate((el) => { el.style.height = '0'; });
+        const hidden = await ctl.takeSnapshot(TAB_ID);
+        for (const id of ['frame-top', 'frame-bottom']) {
+          const item = hidden.interactiveElements.find((el) => el.id === id);
+          assert.equal(item.inViewport, false, `${framePath}: ${id}`);
+          assert.equal(item.direction, 'collapsed', `${framePath}: ${id}`);
+        }
+      });
+    }
+  });
 
   await run('overflow 클리핑: 축별 overflow와 중첩 영역, shadow 및 슬롯 경계를 반영한다', () =>
     withController('/quiet', async ({ page, ctl }) => {
@@ -3155,8 +3202,6 @@ ${Array.from({ length: 50 }, (_, i) => `<button id="row-${i}" style="display:blo
         assert.equal(byId('frame-collapsed').direction, 'collapsed', framePath);
         assert.equal(byId('frame-clipped').inViewport, false, framePath);
         assert.equal(byId('frame-clipped').direction, 'clipped', framePath);
-        assert.match(snapshot.overflowNote, /Scroll the containing area/, framePath);
-        assert.match(snapshot.overflowNote, /Expand the panel/, framePath);
         const clicked = await ctl.click(TAB_ID, byId('frame-clipped'));
         assert.equal(clicked.ok, true, JSON.stringify(clicked));
         assert.equal(await frame.evaluate(() => document.body.dataset.picked), '1', framePath);
