@@ -1,0 +1,63 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { chromium } from 'playwright';
+import { dispatchKeyPress, keyDescriptor } from '../extension/agent/cdp-controller.js';
+
+test('Shift changes shortcut keys without enabling text input', () => {
+  for (let shortcut = 0; shortcut < 8; shortcut++) {
+    for (const [raw, shifted, code, vk] of [
+      ['a', 'A', 'KeyA', 65],
+      ['A', 'A', 'KeyA', 65],
+      ['1', '!', 'Digit1', 49],
+      ['0', ')', 'Digit0', 48],
+    ]) {
+      assert.deepEqual(keyDescriptor(raw, shortcut | 8), {
+        key: shifted, code, windowsVirtualKeyCode: vk, text: shortcut ? undefined : shifted,
+      });
+      assert.deepEqual(keyDescriptor(raw, shortcut), {
+        key: raw, code, windowsVirtualKeyCode: vk, text: shortcut ? undefined : raw,
+      });
+    }
+    assert.deepEqual(keyDescriptor('Tab', shortcut | 8), {
+      key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, text: undefined,
+    });
+  }
+});
+
+test('Chromium receives shifted shortcut e.key without inserting text', async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.setContent('<input id="editor">');
+    await page.evaluate(() => {
+      window.keyEvents = [];
+      document.addEventListener('keydown', (event) => {
+        window.keyEvents.push({
+          key: event.key, code: event.code,
+          alt: event.altKey, ctrl: event.ctrlKey, meta: event.metaKey, shift: event.shiftKey,
+        });
+      });
+    });
+    const session = await page.context().newCDPSession(page);
+    for (const shortcut of [0, 1, 2, 4, 7]) {
+      for (const [raw, expectedKey, code] of [['a', 'A', 'KeyA'], ['A', 'A', 'KeyA'], ['1', '!', 'Digit1']]) {
+        await page.locator('#editor').fill('');
+        await page.evaluate(() => { window.keyEvents = []; });
+        const dispatched = [];
+        await dispatchKeyPress(async (params) => {
+          dispatched.push(params);
+          await session.send('Input.dispatchKeyEvent', params);
+        }, raw, shortcut | 8);
+        assert.deepEqual(await page.evaluate(() => window.keyEvents), [{
+          key: expectedKey, code,
+          alt: Boolean(shortcut & 1), ctrl: Boolean(shortcut & 2), meta: Boolean(shortcut & 4), shift: true,
+        }]);
+        assert.equal(dispatched[0].type, shortcut ? 'rawKeyDown' : 'keyDown');
+        assert.equal(Object.hasOwn(dispatched[0], 'text'), !shortcut);
+        assert.equal(await page.locator('#editor').inputValue(), shortcut ? '' : expectedKey);
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+});
