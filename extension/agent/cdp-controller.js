@@ -1128,13 +1128,6 @@ export function buildFileInputScript(ref) {
       if (!root || !id || typeof root.getElementById !== 'function') return null;
       try { return root.getElementById(id); } catch (e) { return null; }
     }
-    function nextParent(node) {
-      if (!node) return null;
-      if (node.parentElement) return node.parentElement;
-      const root = node.getRootNode && node.getRootNode();
-      if (root && root.host && root.host !== node) return root.host;
-      return null;
-    }
     function fromControl(el) {
       if (!el) return null;
       if (isFileInput(el)) return el;
@@ -1164,14 +1157,6 @@ export function buildFileInputScript(ref) {
       for (const input of seen) {
         const labels = input.labels ? Array.from(input.labels) : [];
         if (labels.indexOf(el) !== -1) return input;
-      }
-      let parent = nextParent(el);
-      for (let depth = 0; parent && depth < 5; depth += 1) {
-        const found = [];
-        deepFiles(parent, found);
-        if (found.length === 1) return found[0];
-        if (found.length > 1) return null;
-        parent = nextParent(parent);
       }
       return null;
     }
@@ -2964,6 +2949,7 @@ export class CdpController {
       if (!scopedResult.ok) return scopedResult;
       const scoped = scopedResult.scoped;
       let objectId = '';
+      let trackerId = '';
       try {
         await this.sendCommand(scoped.target, 'DOM.getDocument', { depth: 0, pierce: true }).catch(logIgnored);
         const evaluated = await this.sendCommand(scoped.target, 'Runtime.evaluate', {
@@ -2989,6 +2975,18 @@ export class CdpController {
         if (!info) return { ok: false, reason: 'upload_not_applied' };
         if (!info.multiple && clean.length > 1) return { ok: false, reason: 'multiple_not_allowed' };
         if (findUploadAcceptMismatch(clean, info.accept)) return { ok: false, reason: 'file_type_not_accepted' };
+        const tracking = await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
+          objectId,
+          functionDeclaration: `function() {
+            const tracker = { input: this, changed: false };
+            tracker.listener = (event) => { if (event.target === this) tracker.changed = true; };
+            this.addEventListener('change', tracker.listener, true);
+            return tracker;
+          }`,
+          returnByValue: false,
+        });
+        trackerId = tracking?.result?.objectId || '';
+        if (!trackerId) return { ok: false, reason: 'upload_not_applied' };
         try {
           await this.sendCommand(scoped.target, 'DOM.setFileInputFiles', { nodeId: node.nodeId, files: clean });
         } catch (err) {
@@ -2996,21 +2994,37 @@ export class CdpController {
           return { ok: false, reason: 'not_file_input' };
         }
         const applied = await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
-          objectId,
-          functionDeclaration: 'function() { return this.files ? this.files.length : 0; }',
+          objectId: trackerId,
+          functionDeclaration: `function() {
+            const input = this.input;
+            return {
+              count: input.files ? input.files.length : 0,
+              changed: this.changed,
+              target: { id: input.id || '', name: input.name || '', ref: input.getAttribute('data-agy-ref') || '' },
+            };
+          }`,
           returnByValue: true,
         }).catch((err) => {
           if (err?.isDialogOpened) throw err;
           return null;
         });
-        const count = applied?.result?.value;
-        if (!Number.isFinite(count) || count < 1) return { ok: false, reason: 'upload_not_applied' };
-        return { ok: true, detail: `uploaded ${count} file(s)` };
+        const result = applied?.result?.value;
+        if (!result?.changed || !Number.isFinite(result.count) || result.count !== clean.length) {
+          return { ok: false, reason: 'upload_not_applied' };
+        }
+        return { ok: true, detail: `uploaded ${result.count} file(s); change input ${JSON.stringify(result.target)}`, target: result.target };
       } catch (err) {
         if (err?.isDialogOpened) throw err;
         if (isContextLostError(err)) return { ok: false, reason: 'context_destroyed' };
         return { ok: false, reason: 'not_found' };
       } finally {
+        if (trackerId) {
+          await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
+            objectId: trackerId,
+            functionDeclaration: 'function() { this.input.removeEventListener("change", this.listener, true); }',
+          }).catch(logIgnored);
+          await this.sendCommand(scoped.target, 'Runtime.releaseObject', { objectId: trackerId }).catch(logIgnored);
+        }
         if (objectId) await this.sendCommand(scoped.target, 'Runtime.releaseObject', { objectId }).catch(logIgnored);
       }
     });

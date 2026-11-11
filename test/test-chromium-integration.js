@@ -3854,16 +3854,43 @@ for (const id of ['expiry', 'birth']) {
       assert.equal(await filesOf('single'), 0);
 
       const single = await ctl.upload(TAB_ID, { ref: refOf('single'), path: first });
-      assert.deepStrictEqual(single, { ok: true, detail: 'uploaded 1 file(s)' });
+      assert.equal(single.ok, true, JSON.stringify(single));
+      assert.deepStrictEqual(single.target, { id: 'single', name: '', ref: String(refOf('single')) });
+      assert.match(single.detail, /change input/);
       assert.equal(await filesOf('single'), 1);
 
       const multi = await ctl.upload(TAB_ID, { ref: refOf('multi'), files: [first, second] });
-      assert.deepStrictEqual(multi, { ok: true, detail: 'uploaded 2 file(s)' });
+      assert.equal(multi.ok, true, JSON.stringify(multi));
+      assert.deepStrictEqual(multi.target, { id: 'multi', name: '', ref: String(refOf('multi')) });
       assert.equal(await filesOf('multi'), 2);
 
       const rejectedType = await ctl.upload(TAB_ID, { ref: refOf('pdf'), path: first });
       assert.deepStrictEqual(rejectedType, { ok: false, reason: 'file_type_not_accepted' });
       assert.equal(await filesOf('pdf'), 0);
+    }));
+
+  await run('업로드: 연결되지 않은 버튼은 같은 form의 다른 input을 선택하지 않는다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`<form>
+        <input id="cover" type="file">
+        <button type="button" data-agy-ref="2" onclick="document.getElementById('resume').click()">Attach resume</button>
+      </form><input id="resume" name="resume" type="file" data-agy-ref="3">
+      <script>
+        window.changes = { cover: 0, resume: 0 };
+        for (const id of ['cover', 'resume']) document.getElementById(id).addEventListener('change', () => window.changes[id]++);
+      </script>`);
+      const file = path.resolve('test/test-comment-policy.js');
+      assert.deepStrictEqual(await ctl.upload(TAB_ID, { ref: 2, path: file }), { ok: false, reason: 'not_found' });
+      assert.deepStrictEqual(await page.evaluate(() => window.changes), { cover: 0, resume: 0 });
+      const direct = await ctl.upload(TAB_ID, { ref: 3, path: file });
+      assert.equal(direct.ok, true, JSON.stringify(direct));
+      assert.deepStrictEqual(direct.target, { id: 'resume', name: 'resume', ref: '3' });
+      assert.deepStrictEqual(await page.evaluate(() => window.changes), { cover: 0, resume: 1 });
+      await page.$eval('button', (button) => button.setAttribute('aria-controls', 'cover'));
+      const linked = await ctl.upload(TAB_ID, { ref: 2, path: file });
+      assert.equal(linked.ok, true, JSON.stringify(linked));
+      assert.equal(linked.target.id, 'cover');
+      assert.deepStrictEqual(await page.evaluate(() => window.changes), { cover: 1, resume: 1 });
     }));
 
   await run('업로드: 다중 점 확장자를 허용하고 change에서 열린 대화상자를 보고한다', () =>
@@ -3876,7 +3903,8 @@ for (const id of ['expiry', 'birth']) {
         const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
         const refOf = (id) => snapshot.interactiveElements.find((el) => el.id === id).ref;
         const uploaded = await ctl.upload(TAB_ID, { ref: refOf('archive'), path: archive });
-        assert.deepStrictEqual(uploaded, { ok: true, detail: 'uploaded 1 file(s)' });
+        assert.equal(uploaded.ok, true, JSON.stringify(uploaded));
+        assert.deepStrictEqual(uploaded.target, { id: 'archive', name: '', ref: String(refOf('archive')) });
         assert.equal(await page.$eval('#archive', (input) => input.files[0].name), 'backup.TAR.GZ');
 
         const interrupted = await ctl.upload(TAB_ID, { ref: refOf('dialog'), path: archive });
