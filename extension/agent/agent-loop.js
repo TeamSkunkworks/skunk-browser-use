@@ -6,6 +6,7 @@ import { applyBridgeMetrics, createStepMetric, summarizeRunMetrics } from './run
 import { LOCAL_ACTIONS, normalizeExecScope } from './exec-scope.js';
 import { modelScreenAllowed, modelScreenFrameFits, shouldSendModelFrame } from './screen-capture.js';
 import { captureReplayStep, normalizeReplayPath, replayGuard, replayPathContainsInput, resolveReplayAction, sameReplayGuard } from './replay.js';
+import { createSecretVault } from '../secret-values.js';
 
 export { pageSignature };
 
@@ -262,9 +263,10 @@ export class AgentLoop {
     panelShotWaitMs = 1500,
   } = {}) {
     this.cdpController = cdpController;
-    this.onStepLog = onStepLog || (() => {});
-    this.onStatusChange = onStatusChange || (() => {});
-    this.onObservation = onObservation || (() => {});
+    this.secretVault = createSecretVault([]);
+    this.onStepLog = (entry) => onStepLog?.(this.secretVault.redact(entry));
+    this.onStatusChange = (entry) => onStatusChange?.(this.secretVault.redact(entry));
+    this.onObservation = (entry) => onObservation?.(this.secretVault.redact(entry));
     this.onMetrics = onMetrics || (() => {});
     this.allowedUploadDirs = allowedUploadDirs || [];
     this.isScheduled = Boolean(isScheduled);
@@ -542,9 +544,19 @@ export class AgentLoop {
     return { success: false, reason };
   }
 
+  async refreshSecretVault() {
+    const storedSecrets = await globalThis.chrome?.storage?.local?.get('secretValues');
+    this.secretVault = createSecretVault(storedSecrets?.secretValues);
+    this.cdpController.secretVault = this.secretVault;
+    if (this.secretVault.entries.length) {
+      this.vision = false;
+      this.screenToModel = false;
+    }
+  }
+
   async start(options) {
     const result = await this.runLoop(options);
-    return { ...result, metrics: this.runMetrics() };
+    return this.secretVault.redact({ ...result, metrics: this.runMetrics() });
   }
 
   takePendingAttachments() {
@@ -599,6 +611,12 @@ export class AgentLoop {
     replayPath,
     replayInputs,
   }) {
+    await this.refreshSecretVault();
+    goal = this.secretVault.redact(goal);
+    threadContext = this.secretVault.redact(threadContext);
+    userInstructions = this.secretVault.redact(userInstructions);
+    resume = this.secretVault.redact(resume);
+    if (this.secretVault.entries.length && attachments?.length) throw new Error('비밀 값이 등록된 동안에는 이미지 첨부를 사용할 수 없습니다.');
     if (isScheduled !== undefined) {
       this.isScheduled = Boolean(isScheduled);
       if (maxSteps === undefined && (this.maxSteps === null || this.maxSteps === 30 || this.maxSteps === 50)) {
@@ -633,8 +651,8 @@ export class AgentLoop {
     this.effort = effort || 'low';
     this.mcp = mcp === true;
     this.scope = this.mcp ? 'browser' : normalizeExecScope(scope);
-    this.vision = vision !== false;
-    this.screenToModel = modelScreenAllowed({ enabled: screenToModel, scope: this.scope, isScheduled: this.isScheduled });
+    this.vision = this.secretVault.entries.length === 0 && vision !== false;
+    this.screenToModel = this.secretVault.entries.length === 0 && modelScreenAllowed({ enabled: screenToModel, scope: this.scope, isScheduled: this.isScheduled });
     this.threadContext = Array.isArray(threadContext) ? threadContext : [];
     this.conversationId = conversationId || '';
     this.userInstructions = userInstructions || '';
@@ -679,6 +697,7 @@ export class AgentLoop {
 
     try {
       while (this.isRunning && !this.isStopped) {
+        await this.refreshSecretVault();
         if (this.maxSteps && this.currentStep - this.stepOffset >= this.maxSteps) {
           const reason = this.isScheduled
             ? `예약 실행 최대 스텝(${this.maxSteps})에 도달하여 작업을 중단했습니다.`
@@ -768,6 +787,7 @@ export class AgentLoop {
           this.stepMetric.snapshotMs = Date.now() - snapshotStartedAt;
         }
 
+        snapshot = this.secretVault.redact(snapshot);
         if (this.isStopped) break;
 
         const signature = pageSignature(snapshot);
@@ -871,7 +891,7 @@ export class AgentLoop {
         this.lastResults = [];
 
         const queryStartedAt = Date.now();
-        const queryPromise = replayAction ? Promise.resolve({ success: true, action: replayAction }) : this.bridgeClient.queryAction({
+        const queryPromise = replayAction ? Promise.resolve({ success: true, action: replayAction }) : this.bridgeClient.queryAction(this.secretVault.redact({
           goal: this.goal,
           attachments: this.takePendingAttachments(),
           url: snapshot.url,
@@ -900,11 +920,11 @@ export class AgentLoop {
           screenshot: modelFrame,
           mcp: this.mcp ? true : undefined,
           userInstructions: this.userInstructions,
-        });
+        }));
         const shotPromise = this.startPanelShot(snapshot);
         let bridgeResponse;
         try {
-          bridgeResponse = await queryPromise;
+          bridgeResponse = this.secretVault.redact(await queryPromise);
         } catch (e) {
           await this.waitPanelShot(shotPromise);
           if (this.isStopped) break;
@@ -1398,6 +1418,15 @@ export class AgentLoop {
   }
 
   async executeAction(action, targetElement) {
+    try {
+      return this.secretVault.redact(await this.dispatchAction(this.secretVault.redact(action), targetElement));
+    } catch (error) {
+      error.message = this.secretVault.redact(error.message);
+      throw error;
+    }
+  }
+
+  async dispatchAction(action, targetElement) {
     this.actionStartedAt = Date.now();
     const actionType = action.action?.toLowerCase();
     const tabId = this.targetTabId;
@@ -1438,6 +1467,7 @@ export class AgentLoop {
         return this.cdpController.clickAt(tabId, { x: action.x, y: action.y });
 
       case 'javascript':
+        if (this.secretVault.entries.length) return { ok: false, reason: 'secret_values_registered' };
         return this.cdpController.runPageScript(tabId, { code: action.code || action.script || action.text || '' });
 
       case 'read_console':
@@ -1485,6 +1515,7 @@ export class AgentLoop {
         return this.cdpController.callSiteTool(tabId, { tool: action.tool || action.text || '', args: action.args });
 
       case 'save_pdf':
+        if (this.secretVault.entries.length) return { ok: false, reason: 'secret_values_registered' };
         return this.cdpController.savePdf(tabId, {
           landscape: action.landscape,
           printBackground: action.printBackground,

@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import { armIdleClose, closeSession, armStandbySession, claimStandbySession, closeAllStandbySessions, standbySessions, setSessionFactory, resetSessionFactory } from '../bridge/server.js';
+import { createSecretVault } from '../extension/secret-values.js';
 
 test('standby renews its idle deadline and isolates connections', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -79,6 +80,8 @@ test('panel throttles preparation while typing and retries after idle expiry', (
   const calls = [];
   const context = vm.createContext({
     runActive: false,
+    secretVaultLoaded: true,
+    secretVault: createSecretVault([]),
     currentTab: { url: 'https://news.example.com/a' },
     performance: { now: () => now },
     bridgeClient: { isConnected: true, prepareSession: (options) => calls.push(options) },

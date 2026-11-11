@@ -303,6 +303,15 @@ async function waitForCount(page, selector, count) {
   );
 }
 
+async function waitForThreadId(page) {
+  const handle = await page.waitForFunction(async () => {
+    const data = await chrome.storage.local.get(null);
+    const key = Object.keys(data).find((k) => k.startsWith('runHistory:'));
+    return key ? data[key].id : null;
+  }, null, { timeout: WAIT_MS });
+  return handle.jsonValue();
+}
+
 async function waitForReady(page) {
   await page.waitForFunction(() => document.getElementById('globalStatusDot').classList.contains('online'), null, { timeout: WAIT_MS });
 }
@@ -777,11 +786,7 @@ try {
       await submitGoal(page, '첫 번째 질문');
       await waitForText(page, '.turn-answer', '답변');
 
-      const initialThreadId = await page.evaluate(async () => {
-        const data = await chrome.storage.local.get(null);
-        const key = Object.keys(data).find((k) => k.startsWith('runHistory:'));
-        return key ? data[key].id : null;
-      });
+      const initialThreadId = await waitForThreadId(page);
       assert.ok(initialThreadId);
 
       await page.click('#btnOpenHistory');
@@ -813,11 +818,7 @@ try {
       await submitGoal(page, '첫 번째 질문');
       await waitForText(page, '.turn-answer', '답변');
 
-      const initialThreadId = await page.evaluate(async () => {
-        const data = await chrome.storage.local.get(null);
-        const key = Object.keys(data).find((k) => k.startsWith('runHistory:'));
-        return key ? data[key].id : null;
-      });
+      const initialThreadId = await waitForThreadId(page);
       assert.ok(initialThreadId);
 
       await page.click('#btnOpenHistory');
@@ -864,11 +865,7 @@ try {
       await submitGoal(page, '첫 번째 질문');
       await waitForText(page, '.turn-answer', '첫 답변');
 
-      const initialThreadId = await page.evaluate(async () => {
-        const data = await chrome.storage.local.get(null);
-        const key = Object.keys(data).find((k) => k.startsWith('runHistory:'));
-        return key ? data[key].id : null;
-      });
+      const initialThreadId = await waitForThreadId(page);
       assert.ok(initialThreadId);
 
       await submitGoal(page, '두 번째 질문');

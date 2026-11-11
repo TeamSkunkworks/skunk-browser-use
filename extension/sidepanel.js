@@ -28,6 +28,8 @@ import { modelScreenAllowed } from './agent/screen-capture.js';
 import { formatRunResult, handleMcpPanelRequest, mcpNotice, mcpRefusalText } from './mcp-panel.js';
 import { USER_INSTRUCTIONS_LIMIT, instructionsForRun } from './user-instructions.js';
 import { EXPORTED_SETTING_KEYS, buildSettingsExport, parseSettingsFile } from './settings-transfer.js';
+import { createSecretVault } from './secret-values.js';
+import { createSecretSettings, loadSecretEntries } from './secret-settings.js';
 
 const globalStatusDot = document.getElementById('globalStatusDot');
 const btnNewChat = document.getElementById('btnNewChat');
@@ -111,6 +113,13 @@ const historyList = document.getElementById('historyList');
 const historyDetailView = document.getElementById('historyDetailView');
 
 const savedShortcutsList = document.getElementById('savedShortcutsList');
+const secretList = document.getElementById('secretList');
+const secretName = document.getElementById('secretName');
+const secretValue = document.getElementById('secretValue');
+const secretDomains = document.getElementById('secretDomains');
+const secretFormError = document.getElementById('secretFormError');
+const btnSaveSecret = document.getElementById('btnSaveSecret');
+const btnCancelSecret = document.getElementById('btnCancelSecret');
 const schedCmd = document.getElementById('schedCmd');
 const schedTitle = document.getElementById('schedTitle');
 const schedPrompt = document.getElementById('schedPrompt');
@@ -229,7 +238,7 @@ const scheduler = new SchedulerManager();
 const bridgeClient = new BridgeClient();
 bridgeClient.onMcpRequest = (msg) => {
   handleIncomingMcp(msg).catch((err) => {
-    bridgeClient.replyMcp({ id: msg?.id, ok: false, error: err?.message || '요청을 처리하지 못했습니다.' });
+    bridgeClient.replyMcp({ id: msg?.id, ok: false, error: secretVault.redact(err?.message || '요청을 처리하지 못했습니다.') });
   });
 };
 
@@ -264,21 +273,22 @@ function renderUserInstructionsCount() {
 
 
 function maybePrepareSession() {
-  if (runActive || !bridgeClient?.isConnected) return;
+  if (runActive || !bridgeClient?.isConnected || !secretVaultLoaded) return;
   const now = performance.now();
-  const url = currentTab?.url || '';
-  if (preparedStandby && url === lastPreparedUrl && now - lastStandbyPrepareAt < 20000) return;
+  const rawUrl = currentTab?.url || '';
+  if (preparedStandby && rawUrl === lastPreparedUrl && now - lastStandbyPrepareAt < 20000) return;
   preparedStandby = true;
   lastStandbyPrepareAt = now;
-  lastPreparedUrl = url;
+  lastPreparedUrl = rawUrl;
+  const hasSecrets = secretVault.entries.length > 0;
   bridgeClient.prepareSession({
     model: selectedModel(),
     effort: selectedEffort(),
     scope: execScope,
     conversationId,
-    url,
-    screenToModel: modelScreenAllowed({ enabled: drawerModelScreenToggle?.checked === true, scope: execScope, isScheduled: false }),
-    userInstructions,
+    url: secretVault.redact(rawUrl),
+    screenToModel: !hasSecrets && modelScreenAllowed({ enabled: drawerModelScreenToggle?.checked === true, scope: execScope, isScheduled: false }),
+    userInstructions: secretVault.redact(userInstructions),
   });
 }
 let agyState = { installed: false, loggedIn: false };
@@ -291,6 +301,28 @@ let chatGeneration = 0;
 let threadTurns = [];
 let historyThreadId = null;
 const runHistoryStore = new RunHistoryStore();
+let secretVault = createSecretVault([]);
+let secretVaultLoaded = false;
+const secretSettings = createSecretSettings({
+  elements: {
+    list: secretList,
+    nameInput: secretName,
+    valueInput: secretValue,
+    domainsInput: secretDomains,
+    error: secretFormError,
+    saveButton: btnSaveSecret,
+    cancelButton: btnCancelSecret,
+  },
+  onChange: (entries) => {
+    secretVault = createSecretVault(entries);
+    secretVaultLoaded = true;
+  },
+});
+async function refreshSecretVault() {
+  secretVault = createSecretVault(await loadSecretEntries());
+  secretVaultLoaded = true;
+  return secretVault;
+}
 const historyView = createHistoryView({
   store: runHistoryStore,
   elements: {
@@ -307,6 +339,7 @@ const historyView = createHistoryView({
   },
   renderStep: (entry) => buildStepItem(entry),
   downloadBlob,
+  prepareExport: (threads) => secretVault.redact(threads),
   onReuseGoal: (goal) => {
     promptInput.value = goal;
     resizePromptInput();
@@ -479,6 +512,7 @@ async function init() {
   if (drawerUserInstructionsScheduled) drawerUserInstructionsScheduled.checked = applyUserInstructionsToScheduled;
   if (drawerScheduledNotificationsToggle) drawerScheduledNotificationsToggle.checked = stored.scheduledNotificationsEnabled !== false;
   renderUserInstructionsCount();
+  await secretSettings.load();
   chrome.storage?.onChanged?.addListener((changes, area) => {
     if (area !== 'local') return;
     if (changes.userInstructions && document.activeElement !== drawerUserInstructions) {
@@ -1010,7 +1044,7 @@ async function executeAgentTurn(goal, turn, options) {
       mcp,
       vision: drawerVisionToggle ? drawerVisionToggle.checked : true,
       screenToModel: mcp ? false : drawerModelScreenToggle?.checked === true,
-      threadContext: priorTurns,
+      threadContext: priorTurns.map((entry) => secretVault.redact(entry)),
       conversationId: mcp || isScheduled ? '' : conversationId,
       resume: resumed ? { history: resumed.history, step: resumed.step } : undefined,
       isScheduled,
@@ -1026,7 +1060,7 @@ async function executeAgentTurn(goal, turn, options) {
         applyToScheduled: applyUserInstructionsToScheduled,
       }),
     });
-    const reply = describeRunResult(result);
+    const reply = redactReply(describeRunResult(result));
     turn.replayPath = reply.ok && !resumed ? result.replayPath || null : null;
     if (reply.metrics) turn.metrics = reply.metrics;
     const entry = { goal: runGoal, result: reply.text };
@@ -1042,7 +1076,7 @@ async function executeAgentTurn(goal, turn, options) {
     options?.onComplete?.(reply);
   } catch (err) {
     renderInThreadError(err.message, turn);
-    options?.onComplete?.({ ok: false, text: err.message, metrics: null });
+    options?.onComplete?.({ ok: false, text: secretVault.redact(err.message), metrics: null });
   } finally {
     if (options.useSelectedTab) selectedTargetTabId = null;
     runActive = false;
@@ -1065,12 +1099,16 @@ async function executeAgentTurn(goal, turn, options) {
   }
 }
 
+function redactReply(reply) {
+  return { ...reply, text: secretVault.redact(reply.text) };
+}
+
 async function saveTurnToHistory(turn, { goal, isScheduled }) {
   try {
     const thread = await runHistoryStore.recordTurn({
       threadId: isScheduled ? null : historyThreadId,
       scheduled: isScheduled,
-      turn: {
+      turn: secretVault.redact({
         goal,
         startedAt: turn.startedAt,
         endedAt: Date.now(),
@@ -1082,7 +1120,7 @@ async function saveTurnToHistory(turn, { goal, isScheduled }) {
         metrics: turn.runMetrics,
         model: selectedModel(),
         effort: selectedEffort(),
-      },
+      }),
     });
     if (thread && !isScheduled) historyThreadId = thread.id;
     return thread?.id ?? null;
@@ -1113,13 +1151,19 @@ function collectReplayInputs(replayPath) {
 
 async function handleUserSubmit(promptText, options = {}) {
   const fromComposer = promptText === undefined;
-  const goal = (promptText || promptInput.value || '').trim();
+  const rawGoal = (promptText || promptInput.value || '').trim();
+  if (!secretVaultLoaded) await refreshSecretVault();
+  const goal = secretVault.redact(rawGoal);
   if (fromComposer && preparingImageCount > 0) {
     setAttachmentHint('이미지를 준비하는 중이에요. 잠시 후 다시 보내 주세요.');
     return false;
   }
   if (fromComposer && !goal && pendingImages.length > 0) {
     setAttachmentHint('이미지와 함께 보낼 요청을 입력해 주세요.');
+    return false;
+  }
+  if (fromComposer && pendingImages.length > 0 && secretVault.entries.length > 0) {
+    setAttachmentHint('비밀 값이 설정돼 있어 이미지를 첨부할 수 없어요. 이미지에 비밀 값이 보일 수 있어 가릴 수 없습니다. 이미지를 지운 뒤 다시 보내 주세요.');
     return false;
   }
   if (fromComposer && pendingImages.length > 0 && !imageAttachmentsAllowed(execScope)) {
@@ -1495,8 +1539,8 @@ function finishTurn(turn) {
 
 function updateRunView(view, turn) {
   if (!turn || !view) return;
-  if (view.consoleText && turn.consolePre) turn.consolePre.textContent = view.consoleText;
-  if (view.networkText && turn.networkPre) turn.networkPre.textContent = view.networkText;
+  if (view.consoleText && turn.consolePre) turn.consolePre.textContent = secretVault.redact(view.consoleText);
+  if (view.networkText && turn.networkPre) turn.networkPre.textContent = secretVault.redact(view.networkText);
   if (view.screenshot && turn.gifFrames.length < GIF_MAX_FRAMES) {
     const last = turn.gifFrames[turn.gifFrames.length - 1];
     if (last !== view.screenshot) turn.gifFrames.push(view.screenshot);
@@ -1569,8 +1613,19 @@ function buildStepItem(entry) {
   return item;
 }
 
-function handleStepLog(entry, turn) {
+function redactStepEntry(entry) {
+  return {
+    ...entry,
+    action: secretVault.redact(entry.action),
+    reason: secretVault.redact(entry.reason),
+    thought: secretVault.redact(entry.thought),
+    message: secretVault.redact(entry.message),
+  };
+}
+
+function handleStepLog(rawEntry, turn) {
   if (!turn) return;
+  const entry = redactStepEntry(rawEntry);
   attachStepShot(turn, entry);
 
   const thoughtText = entry.thought || (entry.badge !== 'done' ? entry.reason : '');
@@ -1612,7 +1667,8 @@ function renderFollowups(turn, followups) {
   if (turn.followupsEl || !Array.isArray(followups)) return;
   const items = followups
     .filter((item) => typeof item === 'string' && item.trim())
-    .slice(0, 3);
+    .slice(0, 3)
+    .map((item) => secretVault.redact(item.trim()));
   if (!items.length) return;
   const list = document.createElement('div');
   list.className = 'suggestions followups';
@@ -1620,9 +1676,9 @@ function renderFollowups(turn, followups) {
     const chip = document.createElement('button');
     chip.type = 'button';
     chip.className = 'suggestion';
-    chip.textContent = text.trim();
+    chip.textContent = text;
     chip.onclick = () => {
-      promptInput.value = text.trim();
+      promptInput.value = text;
       promptInput.dispatchEvent(new Event('input', { bubbles: true }));
       promptInput.focus();
     };
@@ -1633,6 +1689,7 @@ function renderFollowups(turn, followups) {
 }
 
 function renderInThreadDone(message, turn, followups) {
+  message = secretVault.redact(message);
   if (turn.doneCard) {
     if (message && message !== '작업 완료') {
       renderAnswer(turn.doneCard, message);
@@ -1658,6 +1715,7 @@ function renderInThreadDone(message, turn, followups) {
 }
 
 function renderInThreadError(errorMessage, turn, options = {}) {
+  errorMessage = secretVault.redact(errorMessage);
   if (!turn || turn.isComplete) return;
   turn.isComplete = true;
   turn.errorText = String(errorMessage || '');
@@ -2007,8 +2065,9 @@ function buildScheduleFromForm(sType) {
 
 async function handleCreateShortcut() {
   const cmd = schedCmd.value.trim();
-  const title = schedTitle.value.trim();
-  const prompt = schedPrompt.value.trim();
+  await refreshSecretVault();
+  const title = secretVault.redact(schedTitle.value.trim());
+  const prompt = secretVault.redact(schedPrompt.value.trim());
   const replayPath = formReplay && formReplay.prompt === prompt ? formReplay.replayPath : null;
   const sType = radioValue('schedType') || 'none';
   const scheduled = sType !== 'none';
@@ -2471,7 +2530,7 @@ function appendMcpNotice(text) {
   if (welcomeHero) welcomeHero.classList.add('hidden');
   const div = document.createElement('div');
   div.className = 'mcp-notice';
-  div.textContent = text;
+  div.textContent = secretVault.redact(text);
   messageStream.appendChild(div);
   scrollChatToBottom();
 }
@@ -2504,20 +2563,22 @@ function submitMcpShortcut(shortcut) {
 }
 
 async function handleIncomingMcp(msg) {
+  await refreshSecretVault();
+  cdpController.secretVault = secretVault;
   const outcome = await handleMcpPanelRequest(msg, {
     notify: appendMcpNotice,
     getShortcuts: () => scheduler.getShortcuts(),
-    listHistory: () => runHistoryStore.list(),
-    getThread: (id) => runHistoryStore.get(id),
+    listHistory: async () => secretVault.redact(await runHistoryStore.list()),
+    getThread: async (id) => secretVault.redact(await runHistoryStore.get(id)),
     tryLock: tryMcpLock,
     observeTab: async () => {
       await refreshActiveTab();
       if (!currentTab?.id) return null;
-      return cdpController.takeSnapshot(currentTab.id);
+      return secretVault.redact(await cdpController.takeSnapshot(currentTab.id));
     },
     submit: submitMcpShortcut,
   });
-  bridgeClient.replyMcp({ id: msg.id, ...outcome });
+  bridgeClient.replyMcp({ id: msg.id, ...secretVault.redact(outcome) });
 }
 
 function setupTabListeners() {

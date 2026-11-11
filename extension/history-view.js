@@ -40,6 +40,7 @@ export function createHistoryView({
   renderStep,
   onReuseGoal,
   downloadBlob,
+  prepareExport = (threads) => threads,
   confirmExport = (message) => globalThis.confirm(message),
   confirmClear = (message) => globalThis.confirm(message),
   doc = document,
@@ -68,7 +69,7 @@ export function createHistoryView({
             status.textContent = '내보낼 기록이 없습니다.';
             return;
           }
-          const content = formatHistoryExport(threads, format);
+          const content = formatHistoryExport(prepareExport(threads), format);
           const type = format === 'json' ? 'application/json;charset=utf-8' : 'text/markdown;charset=utf-8';
           const extension = format === 'json' ? 'json' : 'md';
           downloadBlob(new Blob([content], { type }), `agy-history-${Date.now()}.${extension}`);

@@ -1,0 +1,486 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { AgentLoop } from '../extension/agent/agent-loop.js';
+import { CdpController } from '../extension/agent/cdp-controller.js';
+import { createSecretVault, normalizeSecretValues } from '../extension/secret-values.js';
+import { buildTurnRecord } from '../extension/run-history.js';
+import { createSecretSettings, parseSecretDomains } from '../extension/secret-settings.js';
+
+const SECRET = 'Vault-Pass-7Qz!';
+const OTHER = 'Second-Token-93Lm';
+const LOGIN = 'https://login.example.com/session';
+const PW_ON_LOGIN = [{ name: 'pw', value: SECRET, domains: ['login.example.com'] }];
+
+const FIELDS = [
+  { ref: 1, tag: 'input', role: 'textbox', type: 'text', ariaLabel: 'Email', text: '', value: '', context: { kind: 'region', text: 'Login' }, flags: {} },
+  { ref: 2, tag: 'input', role: 'textbox', type: 'password', ariaLabel: 'Password', text: '', value: '', context: { kind: 'region', text: 'Login' }, flags: { isPassword: true } },
+];
+
+function assertNoLeak(exposed, secrets) {
+  for (const secret of secrets) {
+    assert.equal(exposed.includes(secret), false, 'a secret literal left the page boundary');
+  }
+}
+
+function genericFailure(...secrets) {
+  return (error) => error instanceof Error && secrets.every((secret) => !String(error.message).includes(secret));
+}
+
+function failureWithCode(code) {
+  return (error) => error instanceof Error && error.message === code && !error.message.includes(SECRET);
+}
+
+function createPage(tab, { visibleText = 'Login form' } = {}) {
+  const page = { typed: [], formInputs: [] };
+  page.cdp = {
+    beginSession: async () => {},
+    endSession: async () => {},
+    takeSnapshot: async () => ({
+      url: tab.url,
+      title: tab.title,
+      visibleText,
+      interactiveElements: FIELDS.map((field) => ({ ...field })),
+    }),
+    type: async (_tabId, params) => {
+      page.typed.push(params);
+      return { ok: true };
+    },
+    formInput: async (_tabId, params) => {
+      page.formInputs.push(params);
+      return { ok: true };
+    },
+    click: async () => ({ ok: true }),
+    runPageScript: async () => ({ ok: true, detail: '' }),
+  };
+  return page;
+}
+
+function scriptedBridge(actions) {
+  const queue = [...actions];
+  const bridge = {
+    serialized: [],
+    goals: [],
+    async queryAction(query) {
+      bridge.serialized.push(JSON.stringify(query));
+      bridge.goals.push(query.goal);
+      const next = queue.length > 0 ? queue.shift() : actions[actions.length - 1];
+      return { success: true, action: structuredClone(next) };
+    },
+    stop() {},
+  };
+  return bridge;
+}
+
+async function runAgent({ url, entries, actions, goal = 'Sign in', visibleText, maxSteps = 12, cdpOverride }) {
+  const tab = { id: 1, windowId: 1, url, title: 'Login' };
+  const previousChrome = globalThis.chrome;
+  globalThis.chrome = { tabs: { get: async () => tab, query: async () => [tab] }, storage: { local: { get: async () => ({ secretValues: entries }) } } };
+  try {
+    const page = createPage(tab, { visibleText });
+    const bridge = scriptedBridge(actions);
+    const observed = [];
+    const record = (entry) => observed.push(JSON.stringify(entry));
+    const loop = new AgentLoop({
+      cdpController: cdpOverride ?? page.cdp,
+      onStepLog: record,
+      onStatusChange: record,
+      onObservation: record,
+      onMetrics: record,
+    });
+    const result = await loop.start({
+      goal,
+      targetTabId: tab.id,
+      bridgeClient: bridge,
+      vision: false,
+      maxSteps,
+    });
+    const exposed = [JSON.stringify(result), JSON.stringify(loop.history), ...observed, ...bridge.serialized].join('\n');
+    return { result, page, bridge, exposed };
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+}
+
+function controllerOn(url, entries) {
+  const controller = new CdpController();
+  controller.secretVault = createSecretVault(entries);
+  const evaluated = [];
+  const typed = [];
+  controller.withSession = async (_tabId, fn) => fn({ tabId: 1 });
+  controller.scopeStrict = async () => ({ ok: true, scoped: { target: { tabId: 1 }, contextId: 7 } });
+  controller.evaluate = async (_target, expression) => {
+    evaluated.push(expression);
+    if (expression === 'location.href') return url;
+    return { ok: true, detail: 'stub' };
+  };
+  controller.typeInScope = async (_scoped, args) => {
+    typed.push(args);
+    return { ok: true };
+  };
+  return { controller, evaluated, typed };
+}
+
+test('normalizeSecretValues drops entries with an empty value, an empty or control-character name, or a duplicate name', () => {
+  const normalized = normalizeSecretValues([
+    { name: 'empty', value: '', domains: [] },
+    { name: '   ', value: OTHER, domains: [] },
+    { name: 'p\r\nw', value: OTHER, domains: [] },
+    { name: 'p{w}', value: OTHER, domains: [] },
+    { name: 'pw', value: SECRET, domains: [] },
+    { name: 'pw', value: OTHER, domains: [] },
+  ]);
+  assert.deepEqual(normalized, [{ name: 'pw', value: SECRET, domains: [] }]);
+});
+
+test('normalizeSecretValues drops blank values and values under three characters but keeps the typed value exact', () => {
+  const normalized = normalizeSecretValues([
+    { name: 'blank', value: '   ', domains: [] },
+    { name: 'tabs', value: '\t\n', domains: [] },
+    { name: 'short', value: '12', domains: [] },
+    { name: 'cvc', value: '123', domains: [] },
+    { name: 'padded', value: ' 123 ', domains: [] },
+  ]);
+  assert.deepEqual(normalized, [
+    { name: 'cvc', value: '123', domains: [] },
+    { name: 'padded', value: ' 123 ', domains: [] },
+  ]);
+});
+
+test('a malformed domain drops the whole entry instead of making it unrestricted', () => {
+  const entries = [{ name: 'pw', value: SECRET, domains: ['bad host/path'] }];
+  const vault = createSecretVault(entries);
+  assert.equal(vault.entries.find((entry) => entry.name === 'pw'), undefined);
+  assert.throws(() => vault.resolve('{{secret:pw}}', 'https://anything.example.org/'), failureWithCode('secret_not_found'));
+});
+
+test('domain strings are split on commas and spaces into an exact allowlist', () => {
+  const vault = createSecretVault([{ name: 'pw', value: SECRET, domains: 'login.example.com, other.example.net' }]);
+  assert.equal(vault.resolve('{{secret:pw}}', 'https://login.example.com/'), SECRET);
+  assert.equal(vault.resolve('{{secret:pw}}', 'https://other.example.net/'), SECRET);
+  assert.throws(() => vault.resolve('{{secret:pw}}', 'https://third.example.com/'), failureWithCode('secret_domain_not_allowed'));
+});
+
+test('names are trimmed before placeholders are matched', () => {
+  const vault = createSecretVault([{ name: '  pw  ', value: SECRET, domains: [] }]);
+  assert.equal(vault.resolve('{{secret:pw}}', 'https://anything.example.org/'), SECRET);
+});
+
+test('resolve substitutes a placeholder on its exact hostname over http or https', () => {
+  const vault = createSecretVault(PW_ON_LOGIN);
+  assert.equal(vault.resolve('pw={{secret:pw}}', 'https://login.example.com/session?next=/home#top'), `pw=${SECRET}`);
+  assert.equal(vault.resolve('pw={{secret:pw}}', 'http://login.example.com/'), `pw=${SECRET}`);
+});
+
+test('resolve compares hostnames case-insensitively but never by suffix or prefix', () => {
+  const vault = createSecretVault(PW_ON_LOGIN);
+  assert.equal(vault.resolve('{{secret:pw}}', 'https://LOGIN.Example.com/'), SECRET);
+  for (const url of [
+    'https://example.com/session',
+    'https://app.login.example.com/session',
+    'https://login.example.com.attacker.test/session',
+    'https://evil-login.example.com/session',
+    'https://login.example.com@attacker.test/session',
+  ]) {
+    assert.throws(() => vault.resolve('{{secret:pw}}', url), failureWithCode('secret_domain_not_allowed'), url);
+  }
+});
+
+test('an empty domain list allows substitution on any http or https page', () => {
+  const vault = createSecretVault([{ name: 'pw', value: SECRET, domains: [] }]);
+  assert.equal(vault.resolve('{{secret:pw}}', 'https://anything.example.org/'), SECRET);
+  assert.equal(vault.resolve('{{secret:pw}}', 'http://localhost:8080/form'), SECRET);
+});
+
+test('non-web pages never receive a substitution, even with an empty domain list', () => {
+  const vault = createSecretVault([{ name: 'pw', value: SECRET, domains: [] }]);
+  for (const url of ['file:///C:/login.html', 'javascript:alert(1)', 'data:text/html,<p>x</p>', 'chrome://settings/', 'not a url']) {
+    assert.throws(() => vault.resolve('{{secret:pw}}', url), genericFailure(SECRET), url);
+  }
+});
+
+test('an unregistered reference fails the whole text with a generic code', () => {
+  const vault = createSecretVault([{ name: 'pw', value: SECRET, domains: [] }]);
+  assert.throws(() => vault.resolve('{{secret:missing}}', LOGIN), failureWithCode('secret_not_found'));
+  assert.throws(() => vault.resolve('ok {{secret:pw}} and {{secret:missing}}', LOGIN), failureWithCode('secret_not_found'));
+});
+
+test('text without placeholders passes through unchanged', () => {
+  assert.equal(createSecretVault(PW_ON_LOGIN).resolve('plain text', LOGIN), 'plain text');
+});
+
+test('several placeholders in one text all resolve on an allowed host', () => {
+  const vault = createSecretVault([
+    { name: 'pw', value: SECRET, domains: ['login.example.com'] },
+    { name: 'other', value: OTHER, domains: [] },
+  ]);
+  assert.equal(
+    vault.resolve('{{secret:pw}} / {{secret:other}} / {{secret:pw}}', LOGIN),
+    `${SECRET} / ${OTHER} / ${SECRET}`,
+  );
+});
+
+test('resolve redacts a literal registered value before resolving, so it cannot bypass the domain check', () => {
+  const vault = createSecretVault(PW_ON_LOGIN);
+  assert.throws(() => vault.resolve(SECRET, 'https://example.com/'), failureWithCode('secret_domain_not_allowed'));
+});
+
+test('redact replaces registered values in nested strings and keeps other types', () => {
+  const vault = createSecretVault(PW_ON_LOGIN);
+  const input = {
+    goal: `log in with ${SECRET}`,
+    steps: [{ text: SECRET }, ['x', `${SECRET}!`]],
+    count: 3,
+    ok: true,
+    none: null,
+  };
+  assert.deepEqual(vault.redact(input), {
+    goal: 'log in with {{secret:pw}}',
+    steps: [{ text: '{{secret:pw}}' }, ['x', '{{secret:pw}}!']],
+    count: 3,
+    ok: true,
+    none: null,
+  });
+});
+
+test('redact replaces values even on pages outside the secret domain list', () => {
+  const vault = createSecretVault(PW_ON_LOGIN);
+  assert.equal(vault.redact(`sent to attacker.test: ${SECRET}`), 'sent to attacker.test: {{secret:pw}}');
+});
+
+test('redact preserves existing references and leaves unknown ones alone', () => {
+  const vault = createSecretVault(PW_ON_LOGIN);
+  assert.equal(vault.redact(`{{secret:pw}} and ${SECRET}`), '{{secret:pw}} and {{secret:pw}}');
+  assert.equal(vault.redact('{{secret:missing}}'), '{{secret:missing}}');
+});
+
+test('redact replaces the longest overlapping value first regardless of entry order', () => {
+  const entries = [
+    { name: 'short', value: 'tok', domains: [] },
+    { name: 'long', value: 'tok-long-99', domains: [] },
+  ];
+  const text = 'tok-long-99 then tok';
+  assert.equal(createSecretVault(entries).redact(text), '{{secret:long}} then {{secret:short}}');
+  assert.equal(createSecretVault([...entries].reverse()).redact(text), '{{secret:long}} then {{secret:short}}');
+});
+
+test('redact matches secret values literally rather than as patterns', () => {
+  const vault = createSecretVault([{ name: 're', value: 'p.a+s$(x)*', domains: [] }]);
+  assert.equal(vault.redact('p.a+s$(x)* and pXa+s'), '{{secret:re}} and pXa+s');
+});
+
+test('type never reaches the page on a host outside the exact allowlist', async () => {
+  for (const url of ['https://example.com/session', 'https://app.login.example.com/session', 'https://login.example.com.attacker.test/']) {
+    const { controller, typed } = controllerOn(url, PW_ON_LOGIN);
+    await assert.rejects(controller.type(1, { ref: 2, text: '{{secret:pw}}' }), failureWithCode('secret_domain_not_allowed'), url);
+    assert.deepEqual(typed, [], url);
+  }
+});
+
+test('type with an unknown reference fails before the page is touched', async () => {
+  const { controller, typed } = controllerOn(LOGIN, PW_ON_LOGIN);
+  await assert.rejects(controller.type(1, { ref: 2, text: '{{secret:missing}}' }), failureWithCode('secret_not_found'));
+  assert.deepEqual(typed, []);
+});
+
+test('type with a literal value on a disallowed host is rejected and never reaches the page', async () => {
+  const { controller, typed } = controllerOn('https://example.com/', PW_ON_LOGIN);
+  await assert.rejects(controller.type(1, { ref: 2, text: SECRET }), failureWithCode('secret_domain_not_allowed'));
+  assert.deepEqual(typed, []);
+});
+
+test('formInput never runs the page script on a host outside the exact allowlist', async () => {
+  const { controller, evaluated } = controllerOn('https://login.example.com.attacker.test/', PW_ON_LOGIN);
+  await assert.rejects(controller.formInput(1, { ref: 2, text: '{{secret:pw}}' }), failureWithCode('secret_domain_not_allowed'));
+  assert.equal(evaluated.some((expression) => expression.includes(SECRET)), false);
+});
+
+test('a secret never reaches a non-web page even when its domain list is empty', async () => {
+  const { controller, typed } = controllerOn('file:///C:/login.html', [{ name: 'pw', value: SECRET, domains: [] }]);
+  await assert.rejects(controller.type(1, { ref: 2, text: '{{secret:pw}}' }), genericFailure(SECRET));
+  assert.deepEqual(typed, []);
+});
+
+test('a literal secret in the goal reaches the bridge only as a placeholder', async () => {
+  const { result, bridge, exposed } = await runAgent({
+    url: LOGIN,
+    entries: PW_ON_LOGIN,
+    goal: `Sign in with ${SECRET} now`,
+    actions: [{ action: 'done', message: `signed in with ${SECRET}` }],
+  });
+  assert.equal(result.success, true);
+  assert.ok(bridge.goals[0].includes('{{secret:pw}}'));
+  assertNoLeak(exposed, [SECRET, OTHER]);
+});
+
+test('a literal secret displayed on the page is redacted from the snapshot sent to the bridge', async () => {
+  const { result, exposed } = await runAgent({
+    url: LOGIN,
+    entries: PW_ON_LOGIN,
+    visibleText: `Your password is ${SECRET}`,
+    actions: [{ action: 'done', message: 'read' }],
+  });
+  assert.equal(result.success, true);
+  assertNoLeak(exposed, [SECRET]);
+});
+
+test('an error from a page action that echoes a literal is redacted before it reaches logs or history', async () => {
+  const tab = { id: 1, windowId: 1, url: LOGIN, title: 'Login' };
+  const page = createPage(tab);
+  page.cdp.type = async () => {
+    throw new Error(`page rejected ${SECRET}`);
+  };
+  const { exposed } = await runAgent({
+    url: LOGIN,
+    entries: PW_ON_LOGIN,
+    actions: [
+      { action: 'type', ref: 2, text: '{{secret:pw}}' },
+      { action: 'done', message: 'stopped' },
+    ],
+    cdpOverride: page.cdp,
+  });
+  assertNoLeak(exposed, [SECRET]);
+});
+
+test('Korean secret names resolve like any other name', () => {
+  const vault = createSecretVault([{ name: '비밀번호', value: SECRET, domains: [] }]);
+  assert.equal(vault.resolve('{{secret:비밀번호}}', 'https://anything.example.org/'), SECRET);
+  assert.equal(vault.redact(SECRET), '{{secret:비밀번호}}');
+});
+
+test('persisted history retains opaque references with input masking enabled', () => {
+  const turn = buildTurnRecord({
+    goal: 'Log in with {{secret:pw}}',
+    result: 'Used {{secret:pw}}',
+    maskInputs: true,
+    steps: [{ step: 1, action: 'type [Ref 2] "{{secret:pw}}"', reason: 'Used {{secret:pw}}' }],
+  });
+  assert.equal(turn.steps[0].action, 'type [Ref 2] "{{secret:pw}}"');
+  assert.equal(turn.steps[0].reason, 'Used {{secret:pw}}');
+});
+
+test('save_pdf is refused while a secret value is registered and runs once none is', async () => {
+  const saved = [];
+  const loop = new AgentLoop({
+    cdpController: {
+      savePdf: async (tabId) => {
+        saved.push(tabId);
+        return { ok: true, filename: 'page.pdf' };
+      },
+    },
+  });
+  loop.secretVault = createSecretVault(PW_ON_LOGIN);
+  assert.deepEqual(await loop.dispatchAction({ action: 'save_pdf' }, null), { ok: false, reason: 'secret_values_registered' });
+  assert.deepEqual(saved, []);
+  loop.secretVault = createSecretVault([]);
+  assert.deepEqual(await loop.dispatchAction({ action: 'save_pdf' }, null), { ok: true, filename: 'page.pdf' });
+  assert.equal(saved.length, 1);
+});
+
+test('javascript is refused while a secret value is registered and runs once none is', async () => {
+  const scripts = [];
+  const loop = new AgentLoop({
+    cdpController: {
+      runPageScript: async (tabId, params) => {
+        scripts.push(params.code);
+        return { ok: true, detail: '' };
+      },
+    },
+  });
+  loop.secretVault = createSecretVault(PW_ON_LOGIN);
+  assert.deepEqual(await loop.dispatchAction({ action: 'javascript', code: '1' }, null), { ok: false, reason: 'secret_values_registered' });
+  assert.deepEqual(scripts, []);
+  loop.secretVault = createSecretVault([]);
+  await loop.dispatchAction({ action: 'javascript', code: '1' }, null);
+  assert.deepEqual(scripts, ['1']);
+});
+
+test('a secret registered while the run is active is redacted from the next step and turns off screen sharing', async () => {
+  const tab = { id: 1, windowId: 1, url: LOGIN, title: 'Login' };
+  const previousChrome = globalThis.chrome;
+  let stored = [];
+  globalThis.chrome = { tabs: { get: async () => tab, query: async () => [tab] }, storage: { local: { get: async () => ({ secretValues: stored }) } } };
+  try {
+    const page = createPage(tab, { visibleText: `Your password is ${SECRET}` });
+    const bridge = scriptedBridge([{ action: 'click', ref: 1 }, { action: 'done', message: 'finished' }]);
+    const queryAction = bridge.queryAction;
+    bridge.queryAction = async (query) => {
+      const response = await queryAction(query);
+      stored = PW_ON_LOGIN;
+      return response;
+    };
+    const loop = new AgentLoop({ cdpController: page.cdp });
+    const result = await loop.start({ goal: 'Sign in', targetTabId: tab.id, bridgeClient: bridge, vision: true, screenToModel: true, maxSteps: 6 });
+    assert.equal(result.success, true);
+    assert.ok(bridge.serialized[0].includes(SECRET));
+    assert.equal(bridge.serialized[1].includes(SECRET), false);
+    assert.ok(bridge.serialized[1].includes('{{secret:pw}}'));
+    assert.equal(loop.vision, false);
+    assert.equal(loop.screenToModel, false);
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+});
+
+test('vision, panel capture and model screen frames stay off for the whole run once a secret is registered', async () => {
+  const tab = { id: 1, windowId: 1, url: LOGIN, title: 'Login' };
+  const previousChrome = globalThis.chrome;
+  globalThis.chrome = { tabs: { get: async () => tab, query: async () => [tab] }, storage: { local: { get: async () => ({ secretValues: PW_ON_LOGIN }) } } };
+  try {
+    const page = createPage(tab);
+    const captures = [];
+    page.cdp.capturePanelShot = async () => {
+      captures.push('panel');
+      return { data: 'x' };
+    };
+    const bridge = scriptedBridge([{ action: 'done', message: 'ok' }]);
+    const loop = new AgentLoop({ cdpController: page.cdp });
+    await loop.start({ goal: 'Sign in', targetTabId: tab.id, bridgeClient: bridge, vision: true, screenToModel: true, maxSteps: 3 });
+    assert.equal(loop.vision, false);
+    assert.equal(loop.screenToModel, false);
+    assert.deepEqual(captures, []);
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+});
+
+test('Korean domains are normalized to punycode and accepted as an exact host', () => {
+  const [host] = parseSecretDomains('한글.kr');
+  assert.equal(host, new URL('https://한글.kr').hostname);
+  assert.equal(normalizeSecretValues([{ name: 'pw', value: SECRET, domains: [host] }]).length, 1);
+  assert.throws(() => parseSecretDomains('https://example.com/path'));
+});
+
+test('saving without an allowed domain asks for a second confirmation before registering', async () => {
+  const stored = {};
+  const previousChrome = globalThis.chrome;
+  const previousDocument = globalThis.document;
+  globalThis.chrome = { storage: { local: { set: async (values) => Object.assign(stored, values), get: async () => stored } } };
+  globalThis.document = { createElement: () => ({ classList: { add() {}, remove() {}, toggle() {} }, append() {}, appendChild() {}, setAttribute() {} }) };
+  try {
+    const classList = { toggle() {}, add() {}, remove() {} };
+    const field = (value = '') => ({ value, appendChild() {}, placeholder: '', textContent: '', classList, focus() {}, addEventListener(type, handler) { this[type] = handler; }, replaceChildren() {} });
+    const elements = { list: field(), nameInput: field('pw'), valueInput: field(SECRET), domainsInput: field(''), error: field(), saveButton: field(), cancelButton: field() };
+    const changes = [];
+    createSecretSettings({ elements, onChange: (entries) => changes.push(entries) });
+    elements.nameInput.value = 'pw';
+    elements.valueInput.value = SECRET;
+    await elements.saveButton.onclick();
+    assert.equal(stored.secretValues, undefined);
+    assert.match(elements.error.textContent, /허용 도메인/);
+    await elements.saveButton.onclick();
+    assert.equal(stored.secretValues.length, 1);
+
+    elements.nameInput.value = 'other';
+    elements.valueInput.value = OTHER;
+    await elements.saveButton.onclick();
+    assert.equal(stored.secretValues.length, 1);
+    elements.domainsInput.value = 'login.example.com';
+    elements.domainsInput.input();
+    await elements.saveButton.onclick();
+    assert.equal(stored.secretValues.length, 2);
+    assert.deepEqual(stored.secretValues[1].domains, ['login.example.com']);
+  } finally {
+    globalThis.chrome = previousChrome;
+    globalThis.document = previousDocument;
+  }
+});
