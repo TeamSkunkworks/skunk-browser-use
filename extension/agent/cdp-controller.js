@@ -2304,6 +2304,8 @@ export class CdpController {
           bottom: Math.min(parent.clip?.bottom ?? Infinity, local.clip.bottom + parent.y),
           collapsed: Boolean(parent.clip?.collapsed || local.clip.collapsed),
         };
+      } else if (parent.clip) {
+        context.clip = parent.clip;
       }
       return context;
     })();

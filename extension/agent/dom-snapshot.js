@@ -1259,9 +1259,26 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         });
       }
 
+      const registeredPanelRoots = new WeakSet();
+
+      function registerCollapsedTree(root) {
+        if (!root || registeredPanelRoots.has(root) || typeof root.querySelectorAll !== 'function') return;
+        registeredPanelRoots.add(root);
+        registerCollapsedPanels(root);
+        let hosts = [];
+        try {
+          hosts = Array.from(root.querySelectorAll('*'));
+        } catch (e) {
+          return;
+        }
+        for (const host of hosts) {
+          if (host && host.shadowRoot) registerCollapsedTree(host.shadowRoot);
+        }
+      }
+
       function walkRoot(root, offsetX, offsetY, outerClip = unboundedClip) {
         if (!root || typeof root.querySelectorAll !== 'function') return;
-        registerCollapsedPanels(root);
+        registerCollapsedTree(root);
         if (root.nodeType === 9 && root.designMode?.toLowerCase() === 'on') {
           consider(root.body || root.documentElement, offsetX || 0, offsetY || 0, outerClip);
         }
