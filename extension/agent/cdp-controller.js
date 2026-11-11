@@ -1,4 +1,4 @@
-import { clearAgyRefs, composePageTextSource, controlDisabled, FRAME_TEXT_LIMIT, frameTextBlock, getSnapshotScript, INTERACTIVE_QUERY, labelHelpersSource, PDF_VIEWER_NOTE, pageModalHelpersSource, stripPrivateUse, viewportGapOf } from './dom-snapshot.js';
+import { clearAgyRefs, collectCustomElements, composePageTextSource, controlDisabled, FRAME_TEXT_LIMIT, frameTextBlock, getSnapshotScript, INTERACTIVE_QUERY, labelHelpersSource, PDF_VIEWER_NOTE, pageModalHelpersSource, stripPrivateUse, viewportGapOf } from './dom-snapshot.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from './ignore-error.js';
 import { createInteractionScope } from './interaction-scope.js';
 import { getPageFingerprintScript, PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
@@ -2485,9 +2485,55 @@ export class CdpController {
     snapshot.visibleText = [snapshot.visibleText, frameTextBlock(url, body)].filter(Boolean).join('\n');
   }
 
+  async readDomSnapshot(scope, options) {
+    const objectGroup = `agy-custom-element-roles-${crypto.randomUUID()}`;
+    try {
+      const evaluated = await this.sendCommand(scope.target, 'Runtime.evaluate', {
+        expression: `(() => { const elements = (${collectCustomElements.toString()})(); return elements.length ? elements : null; })()`,
+        returnByValue: false,
+        objectGroup,
+        ...(scope.contextId ? { contextId: scope.contextId } : {}),
+      });
+      if (evaluated?.exceptionDetails) throw new Error('Custom element discovery failed');
+      const objectId = evaluated?.result?.objectId;
+      if (!objectId) return this.evaluate(scope.target, getSnapshotScript(options), { contextId: scope.contextId });
+      const properties = await this.sendCommand(scope.target, 'Runtime.getProperties', { objectId, ownProperties: true });
+      const elements = (properties?.result || []).filter((property) => /^\d+$/.test(property.name) && property.value?.objectId);
+      if (!elements.length) return this.evaluate(scope.target, getSnapshotScript(options), { contextId: scope.contextId });
+      const roles = [];
+      await runLimited(elements, MAX_FRAME_CONCURRENCY, async (property) => {
+        try {
+          const tree = await this.sendCommand(scope.target, 'Accessibility.getPartialAXTree', {
+            objectId: property.value.objectId,
+            fetchRelatives: false,
+          });
+          const node = tree?.nodes?.[0];
+          roles[Number(property.name)] = node && !node.ignored ? node.role?.value || '' : '';
+        } catch (err) {
+          if (err?.isDialogOpened || isContextLostError(err)) throw err;
+          roles[Number(property.name)] = '';
+        }
+      });
+      const result = await this.sendCommand(scope.target, 'Runtime.callFunctionOn', {
+        objectId,
+        functionDeclaration: `function(roles) {
+          const customRoles = new WeakMap(this.map((el, index) => [el, roles[index] || '']));
+          return ${getSnapshotScript({ ...options, customRoleSource: 'customRoles' })};
+        }`,
+        arguments: [{ value: roles }],
+        returnByValue: true,
+        awaitPromise: true,
+      });
+      if (result?.exceptionDetails) throw new Error('Custom element snapshot failed');
+      return result?.result?.value;
+    } finally {
+      await this.sendCommand(scope.target, 'Runtime.releaseObjectGroup', { objectGroup }).catch(logIgnored);
+    }
+  }
+
   async readSnapshotFrame(target, job) {
     const read = async () => {
-      job.inner = await this.evaluate(job.scope.target, getSnapshotScript({ stableRefs: true, refBase: job.refBases[0], refBases: job.refBases }), { contextId: job.scope.contextId }) || {};
+      job.inner = await this.readDomSnapshot(job.scope, { stableRefs: true, refBase: job.refBases[0], refBases: job.refBases }) || {};
       if (!job.offset) {
         const ownerFrameId = job.meta.frameId || job.meta.ownerFrameId;
         job.offset = ownerFrameId ? await this.frameOffset(target, ownerFrameId) : { x: 0, y: 0 };
@@ -2621,7 +2667,7 @@ export class CdpController {
       const pageFp = page?.fingerprint;
       const frameFp = [...(this.childSessions?.values() || [])].map((child) => child.url || '').sort().join(',');
       const keys = [];
-      let complete = Boolean(pageFp);
+      let complete = Boolean(pageFp) && !page.hasCustomElements;
       if (complete && page.needsExternalFrames) {
         const externalFrameUrls = [...(page.externalFrameUrls || [])];
         const { visited, unread } = await this.eachChildFrame(target, {
@@ -2630,7 +2676,7 @@ export class CdpController {
           filter: (frameUrl) => shouldReadChildFrame(frameUrl, page.url, externalFrameUrls),
         }, async (scope, meta) => {
           const inner = await this.evaluate(scope.target, script, { contextId: scope.contextId });
-          if (!inner?.fingerprint) complete = false;
+          if (!inner?.fingerprint || inner.hasCustomElements) complete = false;
           externalFrameUrls.push(...(inner?.externalFrameUrls || []));
           keys.push([meta.frameId, meta.sessionId, meta.url, inner?.fingerprint]);
         });
@@ -2653,8 +2699,14 @@ export class CdpController {
       };
     }
 
-    const script = getSnapshotScript({ stableRefs: true });
-    const snapshot = await this.evaluateScoped(target, {}, script, scoped) || {};
+    let snapshot;
+    try {
+      snapshot = await this.readDomSnapshot(scoped, { stableRefs: true }) || {};
+    } catch (err) {
+      if (!scoped.contextId || err?.isDialogOpened || !isContextLostError(err)) throw err;
+      Object.assign(scoped, await this.scopeFor(target));
+      snapshot = await this.readDomSnapshot(scoped, { stableRefs: true }) || {};
+    }
     snapshot.interactiveElements = snapshot.interactiveElements || [];
     snapshot.siteTools = siteToolNames;
 

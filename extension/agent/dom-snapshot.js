@@ -46,6 +46,34 @@ export const INTERACTIVE_QUERY = [
   '[contenteditable="plaintext-only"]',
 ].join(',');
 
+export function collectCustomElements(root = document) {
+  const elements = [];
+  const roots = [root];
+  for (let index = 0; index < roots.length; index += 1) {
+    for (const el of roots[index].querySelectorAll('*')) {
+      if (el.localName?.includes('-') && !el.hasAttribute('role')) elements.push(el);
+      if (el.shadowRoot) roots.push(el.shadowRoot);
+      if (el.localName === 'iframe' || el.localName === 'frame') {
+        try {
+          if (el.contentDocument) roots.push(el.contentDocument);
+        } catch (e) {}
+      }
+    }
+  }
+  return elements;
+}
+
+function interactiveCustomRole(el, roles) {
+  const role = roles.get(el) || '';
+  if (!role || el.hasAttribute('role')) return '';
+  if (['gridcell', 'row', 'columnheader'].includes(role)) {
+    return ['aria-selected', 'aria-expanded', 'aria-sort'].some((attribute) => el.hasAttribute(attribute)) ? role : '';
+  }
+  return ['button', 'link', 'menuitem', 'treeitem', 'menuitemcheckbox', 'menuitemradio',
+    'tab', 'checkbox', 'radio', 'switch', 'searchbox', 'textbox', 'combobox', 'slider',
+    'spinbutton', 'progressbar', 'meter', 'option'].includes(role) ? role : '';
+}
+
 function inertNode(node) {
   return Boolean(node?.inert) || Boolean(node?.hasAttribute?.('inert'));
 }
@@ -762,7 +790,7 @@ export function controlDisabled(el) {
   return Boolean(el.disabled) || (typeof el.getAttribute === 'function' && el.getAttribute('aria-disabled') === 'true');
 }
 
-export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = [refBase] } = {}) {
+export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = [refBase], customRoleSource = 'new WeakMap()' } = {}) {
   return `(function () {
   const STABLE_REFS = ${stableRefs ? 'true' : 'false'};
   const REF_BASE = ${Math.max(0, Math.floor(Number(refBase)) || 0)};
@@ -777,6 +805,8 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
   const viewportGapOf = ${viewportGapOf.toString()};
   const observationKeyOf = ${observationKeyOf.toString()};
   const interactiveQuery = ${JSON.stringify(INTERACTIVE_QUERY)};
+  const customElementRoles = ${customRoleSource};
+  const interactiveCustomRole = ${interactiveCustomRole.toString()};
   const PAGE_TEXT_LIMIT = ${PAGE_TEXT_LIMIT};
   const LIVE_TEXT_LIMIT = ${LIVE_TEXT_LIMIT};
   const FRAME_TEXT_LIMIT = ${FRAME_TEXT_LIMIT};
@@ -888,7 +918,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
     function describe(el, rect, direction) {
       const tag = el.tagName.toLowerCase();
       const type = (el.getAttribute('type') || '').toLowerCase();
-      const explicitRole = (el.getAttribute('role') || '').toLowerCase();
+      const explicitRole = (el.getAttribute('role') || interactiveCustomRole(el, customElementRoles)).toLowerCase();
       const role = impliedRole(el, tag, type, explicitRole);
       const href = el.getAttribute('href') || '';
       const name = el.getAttribute('name') || '';
@@ -1130,6 +1160,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
           hosts = [];
         }
         for (const host of hosts) {
+          if (interactiveCustomRole(host, customElementRoles)) consider(host, offsetX || 0, offsetY || 0);
           if (host && host.shadowRoot) walkRoot(host.shadowRoot, offsetX || 0, offsetY || 0);
         }
         let frames = [];

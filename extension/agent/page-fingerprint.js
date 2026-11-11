@@ -140,6 +140,7 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
   let unreadableFrame = false;
   let needsExternalFrames = false;
   const externalFrameUrls = [];
+  let hasCustomElements = false;
   function documentKey(doc, href, depth) {
     const scroller = doc.scrollingElement;
     let sample = '';
@@ -158,6 +159,7 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
     const shadowTexts = [];
     for (let i = 0; i < roots.length; i += 1) {
       for (const host of roots[i].querySelectorAll('*')) {
+        if (host.localName?.includes('-') && !host.hasAttribute('role')) hasCustomElements = true;
         if (host.shadowRoot) {
           roots.push(host.shadowRoot);
           shadowTexts.push(String(host.shadowRoot.textContent || ''));
@@ -233,7 +235,7 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
   const key = documentKey(document, String(location.href || ''), 0);
   const generation = externalFrames ? String(document.defaultView?.performance?.timeOrigin || '') : '';
   const fingerprint = unreadableFrame ? '' : \`\${document.visibilityState}|\${generation}|\${key}\`;
-  return externalFrames ? { fingerprint, needsExternalFrames, url: String(location.href || ''), externalFrameUrls } : fingerprint;
+  return externalFrames ? { fingerprint, needsExternalFrames, hasCustomElements, url: String(location.href || ''), externalFrameUrls } : fingerprint;
 })()`;
 }
 
