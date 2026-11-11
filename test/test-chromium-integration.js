@@ -6,7 +6,7 @@ import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { chromium } from 'playwright';
 import { CdpController } from '../extension/agent/cdp-controller.js';
-import { CONTEXT_ROW_TEXT_LIMIT, formatObservationLines, getSnapshotScript } from '../extension/agent/dom-snapshot.js';
+import { CONTEXT_ROW_TEXT_LIMIT, formatObservationLine, formatObservationLines, getSnapshotScript } from '../extension/agent/dom-snapshot.js';
 import { pageControlFailureReason, PAGE_UNCONTROLLABLE } from '../extension/agent/agent-loop.js';
 import { PAGE_FINGERPRINT_SCRIPT, pageSignature } from '../extension/agent/page-fingerprint.js';
 
@@ -3844,6 +3844,9 @@ for (const id of ['expiry', 'birth']) {
     withController('/quiet', async ({ page, ctl }) => {
       await page.setContent('<input id="single" type="file"><input id="multi" type="file" multiple><input id="pdf" type="file" accept=".pdf">');
       const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const visibleFile = snapshot.interactiveElements.find((el) => el.id === 'single');
+      assert.ok(!visibleFile.hidden);
+      assert.doesNotMatch(formatObservationLine(visibleFile), /\(hidden\)/);
       const refOf = (id) => snapshot.interactiveElements.find((el) => el.id === id).ref;
       const first = path.resolve('test/test-comment-policy.js');
       const second = path.resolve('test/test-chromium-integration.js');
@@ -3870,12 +3873,25 @@ for (const id of ['expiry', 'birth']) {
 
   await run('업로드: 숨겨진 file input을 snapshot ref로 직접 지정한다', () =>
     withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent(`<div><button type="button">Attach</button>
+      await page.setContent(`<div style="position:absolute;top:-4000px">${Array.from({ length: 20 }, (_, index) => `<button>위 ${index}</button>`).join('')}</div>
+        <div><button type="button">Attach</button>
         <input id="hidden-upload" name="attachment" type="file" style="display:none"></div>
-        <script>window.uploadChanges = 0; document.querySelector('input').addEventListener('change', () => window.uploadChanges++);</script>`);
+        <script>window.uploadChanges = 0; document.querySelector('#hidden-upload').addEventListener('change', () => window.uploadChanges++);</script>`);
       const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
       const input = snapshot.interactiveElements.find((el) => el.id === 'hidden-upload');
       assert.ok(input?.ref);
+      assert.equal(input.hidden, true);
+      assert.equal(input.direction, '');
+      assert.equal(input.inViewport, true);
+      const hiddenLine = formatObservationLine(input);
+      assert.match(hiddenLine, /file-input \(hidden\)/);
+      assert.doesNotMatch(hiddenLine, /\(above\)/);
+      const rows = formatObservationLines(snapshot.interactiveElements);
+      for (let index = 0; index < 20; index += 1) {
+        assert.ok(rows.includes(`button "위 ${index}" (above)`), rows);
+      }
+      assert.match(snapshot.overflowNote, /20 interactive elements are above the fold/);
+      assert.doesNotMatch(snapshot.overflowNote, /21 interactive elements are above/);
       const uploaded = await ctl.upload(TAB_ID, { ref: input.ref, path: path.resolve('test/test-comment-policy.js') });
       assert.equal(uploaded.ok, true, JSON.stringify(uploaded));
       assert.deepStrictEqual(uploaded.target, { id: 'hidden-upload', name: 'attachment', ref: String(input.ref) });

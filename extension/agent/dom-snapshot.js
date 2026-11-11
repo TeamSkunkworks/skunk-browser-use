@@ -677,7 +677,8 @@ export function formatObservationLine(item) {
   if (item?.options?.length) parts.push(`options=${item.options.slice(0, 8).join('|')}`);
   if (item?.optionCount > (item?.options?.length || 0)) parts.push(`(+${item.optionCount - (item.options?.length || 0)} more)`);
   if (item?.found) parts.push('(found)');
-  if (item?.inViewport === false) parts.push(`(${item.direction || 'below'})`);
+  if (item?.hidden) parts.push('(hidden)');
+  else if (item?.inViewport === false) parts.push(`(${item.direction || 'below'})`);
   return parts.join(' ');
 }
 
@@ -1094,17 +1095,20 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
           return;
         }
         const fileInput = el.tagName === 'INPUT' && el.type === 'file';
-        if (!fileInput && !isLaidOut(el, rect)) return;
+        const laidOut = isLaidOut(el, rect);
+        if (!fileInput && !laidOut) return;
         if (blockedBy(el)) {
           omittedBlocked += 1;
           return;
         }
-        const gap = viewportGapOf(rect, viewportSize());
+        const hidden = fileInput && !laidOut;
+        const gap = hidden ? { direction: '', distance: 0 } : viewportGapOf(rect, viewportSize());
         candidates.push({
           el,
           rect,
           direction: gap.direction,
           distance: gap.distance,
+          hidden,
           order: candidates.length,
           found: el.getAttribute('data-agy-found') === '1',
         });
@@ -1162,18 +1166,19 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       const centerGap = (item) => Math.abs(item.rect.y + item.rect.height / 2 - view.height / 2)
         + Math.abs(item.rect.x + item.rect.width / 2 - view.width / 2);
       const visibleAll = candidates
-        .filter((item) => !item.direction)
+        .filter((item) => !item.hidden && !item.direction)
         .sort((a, b) => centerGap(a) - centerGap(b) || byOrder(a, b));
       const offscreenAll = candidates
-        .filter((item) => item.direction)
+        .filter((item) => !item.hidden && item.direction)
         .sort((a, b) => a.distance - b.distance || byOrder(a, b));
+      const hiddenAll = candidates.filter((item) => item.hidden).sort(byOrder);
       const visibleShown = visibleAll.filter((item, index) => item.found || index < MAX_VISIBLE).sort(byOrder);
       const offscreenShown = offscreenAll.filter((item, index) => item.found || index < MAX_OFFSCREEN).sort(byOrder);
       const offscreenCounts = { above: 0, below: 0, left: 0, right: 0 };
       for (const item of offscreenAll) offscreenCounts[item.direction] += 1;
 
       return {
-        collected: visibleShown.concat(offscreenShown),
+        collected: visibleShown.concat(offscreenShown, hiddenAll),
         crossOriginFrames,
         omittedBlocked,
         omittedVisible: visibleAll.length - visibleShown.length,
@@ -1262,6 +1267,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         min: item.min,
         max: item.max,
         found: candidate.found,
+        ...(candidate.hidden ? { hidden: true } : {}),
       });
     }
 

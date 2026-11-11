@@ -2352,9 +2352,11 @@ export class CdpController {
           centerX: (el.rect.centerX || 0) + offset.x,
           centerY: (el.rect.centerY || 0) + offset.y,
         };
-        const gap = viewportGapOf(el.rect, snapshot.viewport);
-        el.inViewport = !gap.direction;
-        el.direction = gap.direction;
+        if (!el.hidden) {
+          const gap = viewportGapOf(el.rect, snapshot.viewport);
+          el.inViewport = !gap.direction;
+          el.direction = gap.direction;
+        }
       }
       snapshot.interactiveElements.push(el);
     }
@@ -3012,7 +3014,13 @@ export class CdpController {
         if (!result?.changed || !Number.isFinite(result.count) || result.count !== clean.length) {
           return { ok: false, reason: 'upload_not_applied' };
         }
-        return { ok: true, detail: `uploaded ${result.count} file(s); change input ${JSON.stringify(result.target)}`, target: result.target };
+        const reported = result.target && typeof result.target === 'object' ? result.target : {};
+        const target = {
+          id: clipText(reported.id || '', 80),
+          name: clipText(reported.name || '', 80),
+          ref: reported.ref || '',
+        };
+        return { ok: true, detail: `uploaded ${result.count} file(s); change input ${JSON.stringify(target)}`, target };
       } catch (err) {
         if (err?.isDialogOpened) throw err;
         if (isContextLostError(err)) return { ok: false, reason: 'context_destroyed' };
