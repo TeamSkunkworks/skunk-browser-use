@@ -3841,6 +3841,30 @@ for (const id of ['expiry', 'birth']) {
       assert.deepStrictEqual(rejectedType, { ok: false, reason: 'file_type_not_accepted' });
       assert.equal(await filesOf('pdf'), 0);
     }));
+
+  await run('업로드: 다중 점 확장자를 허용하고 change에서 열린 대화상자를 보고한다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-upload-'));
+      const archive = path.join(dir, 'backup.TAR.GZ');
+      try {
+        fs.writeFileSync(archive, 'archive fixture');
+        await page.setContent('<input id="archive" type="file" accept=".tar.gz"><input id="dialog" type="file" accept=".tar.gz" onchange="alert(\'upload complete\')">');
+        const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+        const refOf = (id) => snapshot.interactiveElements.find((el) => el.id === id).ref;
+        const uploaded = await ctl.upload(TAB_ID, { ref: refOf('archive'), path: archive });
+        assert.deepStrictEqual(uploaded, { ok: true, detail: 'uploaded 1 file(s)' });
+        assert.equal(await page.$eval('#archive', (input) => input.files[0].name), 'backup.TAR.GZ');
+
+        const interrupted = await ctl.upload(TAB_ID, { ref: refOf('dialog'), path: archive });
+        assert.equal(interrupted.ok, true, JSON.stringify(interrupted));
+        assert.equal(interrupted.dialog, true, JSON.stringify(interrupted));
+        assert.match(interrupted.detail, /upload complete/);
+        await ctl.acknowledgeDialog(TAB_ID, true);
+        assert.equal(await page.$eval('#dialog', (input) => input.files[0].name), 'backup.TAR.GZ');
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }));
 } finally {
   try {
     await browser.close();

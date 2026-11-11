@@ -209,6 +209,7 @@ npm run dev
 - 에이전트는 목표 달성에 필요하면 **확인 없이** 결제, 삭제, 메일 발송, 파일 업로드·다운로드, 비밀번호 입력까지 수행할 수 있습니다. 신뢰할 수 있는 목표만 맡기세요.
 - `chrome://` 페이지는 열 수 있지만 내용을 읽거나 조작할 수 없습니다. `about:` 페이지도 열 수 있으나 읽기·조작이 제한될 수 있습니다. 확장 프로그램(`chrome-extension://`) 및 `view-source:` 주소는 지원하지 않으며, 차단된 스킴은 이유를 반환합니다.
 - `file://` 주소로 로컬 HTML 파일을 열고 읽거나 조작할 수 있습니다. 파일 접근이 거부되면 `chrome://extensions` → 이 확장 프로그램의 **세부정보** → **파일 URL에 대한 액세스 허용**을 켜세요. Windows에서는 `file:///C:/path/to/page.html` 형식을 사용합니다.
+- 파일 업로드는 input의 `multiple`·`accept`를 검사하고, 설정 뒤 실제 파일 수를 보고합니다. `.tar.gz` 같은 다중 점 확장자는 파일명 끝과 대소문자 구분 없이 비교하며, `.jpg`와 `.jpeg` 같은 다른 확장자를 자동으로 동일시하지 않습니다. MIME은 확장자별 후보로 판별하므로 OS의 판정과 다를 수 있고, 알 수 없는 확장자는 MIME만으로 거절하지 않습니다. 입력 제약이나 설정 후 파일 수를 읽지 못하면 `upload_not_applied`로 실패하며, 업로드 중 열린 대화상자는 일반 실패 대신 대화상자 결과로 전달합니다.
 - 에이전트에 전달되는 관찰 내용에는 입력칸의 실제 값과 페이지 내용이 들어갑니다. 다만 비밀번호·PIN·OTP, 카드 번호·CVC·유효기간, 계좌번호, 주민등록번호처럼 민감하다고 판정된 입력칸은 값 대신 `(filled, N chars)`로만 표시됩니다. 판정은 입력칸의 type, autocomplete, name, id, placeholder와 접근 가능한 이름(aria-label, `<label>`, aria-labelledby)을 기준으로 하므로, 이 기준에 걸리지 않는 입력칸의 값은 실제 값 그대로 전송됩니다. `read` 동작도 같은 기준으로 가립니다. 이 데이터는 `agy` CLI를 통해 모델 제공자에게 전송됩니다.
 - `maxlength="1"`로 나뉜 OTP는 한 칸만 민감 입력으로 판정되어도 같은 그룹의 나머지 칸을 함께 가립니다. 그룹은 연속된 한 자리 형제 입력칸, 같은 fieldset·`role="group"`·감싸는 `<label>`, 또는 공통 `aria-labelledby`를 기준으로 판별합니다.
 - `type="text"`로 표시 중인 비밀번호도 `Passwort`·`Kennwort`·`密码`·`密碼`·`Mot de passe`·`Contraseña` 표기로 판별합니다. 결제·신원 입력칸은 `cc_number`·`ccnum`·`cc-number`·`IBAN`·`Social security number`(`social_security_number` 포함)도 판별하며, 단독 `card`·`카드` 문구만으로는 가리지 않습니다.

@@ -890,6 +890,16 @@ async function testSensitiveDataMasking() {
   assert.strictEqual(findUploadAcceptMismatch(['/tmp/a.txt'], 'foo'), '');
   assert.strictEqual(findUploadAcceptMismatch(['/tmp/a.txt'], '*/*'), '');
   assert.strictEqual(findUploadAcceptMismatch(['/tmp/a.txt'], 'foo, .pdf'), '/tmp/a.txt');
+  assert.strictEqual(findUploadAcceptMismatch(['/tmp/backup.TAR.GZ'], '.tar.gz'), '');
+  assert.strictEqual(findUploadAcceptMismatch(['C:\\backups\\backup.tar.gz'], '.gz'), '');
+  assert.strictEqual(findUploadAcceptMismatch(['/tmp/backup.tar.gz.exe'], '.tar.gz'), '/tmp/backup.tar.gz.exe');
+  assert.strictEqual(findUploadAcceptMismatch(['/tmp/archive.tar.gz/notes.txt'], '.tar.gz'), '/tmp/archive.tar.gz/notes.txt');
+  assert.strictEqual(findUploadAcceptMismatch(['/tmp/photo.jpeg'], '.jpg'), '/tmp/photo.jpeg');
+  assert.strictEqual(findUploadAcceptMismatch(['/tmp/data.csv'], 'application/vnd.ms-excel'), '');
+  assert.strictEqual(findUploadAcceptMismatch(['/tmp/clip.ogg'], 'video/*'), '');
+  assert.strictEqual(findUploadAcceptMismatch(['/tmp/clip.mp4'], 'audio/*'), '');
+  assert.strictEqual(findUploadAcceptMismatch(['/tmp/clip.webm'], 'audio/webm'), '');
+  assert.strictEqual(findUploadAcceptMismatch(['/tmp/clip.ogg'], 'image/*'), '/tmp/clip.ogg');
   const uploadInputController = (inputState) => {
     const controller = new CdpController();
     const commands = [];
@@ -897,6 +907,11 @@ async function testSensitiveDataMasking() {
     controller.scopeStrict = async () => ({ ok: true, scoped: { target: {} } });
     controller.sendCommand = async (_target, method, params) => {
       commands.push(method);
+      const stage = method === 'DOM.setFileInputFiles' ? 'set'
+        : method === 'Runtime.callFunctionOn' ? (params.functionDeclaration.includes('this.files') ? 'count' : 'info') : '';
+      if (stage && inputState.dialogAt === stage) {
+        throw controller.dialogOpenedError({ type: 'alert', message: 'upload dialog' }, inputState.alreadyOpen);
+      }
       if (method === 'Runtime.evaluate') return { result: { objectId: 'obj-1' } };
       if (method === 'DOM.requestNode') return { nodeId: 7 };
       if (method === 'Runtime.callFunctionOn') {
@@ -948,6 +963,18 @@ async function testSensitiveDataMasking() {
     await countFailed.controller.upload(1, { ref: 2, path: '/tmp/a.txt' }),
     { ok: false, reason: 'upload_not_applied' },
   );
+  for (const dialogAt of ['info', 'set', 'count']) {
+    for (const alreadyOpen of [false, true]) {
+      const interrupted = uploadInputController({ multiple: false, accept: '', filesAfter: 1, dialogAt, alreadyOpen });
+      interrupted.controller.withSession = CdpController.prototype.withSession;
+      interrupted.controller.session = { tabId: 1, target: {} };
+      const result = await interrupted.controller.upload(1, { ref: 2, path: '/tmp/a.txt' });
+      assert.deepStrictEqual(result, alreadyOpen
+        ? { ok: false, reason: 'dialog_open', detail: 'dialog opened: alert "upload dialog" (action not performed; answer it with a dialog action)' }
+        : { ok: true, dialog: true, detail: 'dialog opened: alert "upload dialog"' });
+      if (dialogAt === 'info') assert.ok(!interrupted.commands.includes('DOM.setFileInputFiles'));
+    }
+  }
   const stalled = nextRepeatState({ previousSignature: 'same', lastActionType: 'click', lastActionRef: 4, streakAction: 'click 4', unchangedStreak: 1 }, 'same');
   assert.ok(stalled.repeatNote.includes('did not change'));
   assert.strictEqual(stalled.unchangedStreak, 2);
