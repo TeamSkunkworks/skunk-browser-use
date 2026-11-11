@@ -183,10 +183,14 @@ function frameOffsetSource() {
       let depth = 0;
       let view = doc && doc.defaultView;
       while (view && view.frameElement && depth < 16) {
-        const box = view.frameElement.getBoundingClientRect();
-        x += box.x;
-        y += box.y;
-        view = view.frameElement.ownerDocument.defaultView;
+        const frame = view.frameElement;
+        const box = frame.getBoundingClientRect();
+        const style = frame.ownerDocument.defaultView.getComputedStyle(frame);
+        const scaleX = frame.offsetWidth > 0 ? box.width / frame.offsetWidth : 1;
+        const scaleY = frame.offsetHeight > 0 ? box.height / frame.offsetHeight : 1;
+        x += box.x + ((frame.clientLeft || 0) + (parseFloat(style.paddingLeft) || 0)) * scaleX;
+        y += box.y + ((frame.clientTop || 0) + (parseFloat(style.paddingTop) || 0)) * scaleY;
+        view = frame.ownerDocument.defaultView;
         depth += 1;
       }
       return { x, y, depth };
@@ -2376,11 +2380,25 @@ export class CdpController {
       try {
         const box = await this.sendCommand(ownerTarget, 'DOM.getBoxModel', { backendNodeId: owner.backendNodeId });
         const quad = box?.model?.content || box?.model?.border;
-        if (quad?.length >= 2) return { x: Math.round(quad[0]), y: Math.round(quad[1]) };
+        if (quad?.length === 8 && quad.every(Number.isFinite)) {
+          return {
+            x: Math.round(quad[0]),
+            y: Math.round(quad[1]),
+            clip: {
+              left: Math.min(quad[0], quad[2], quad[4], quad[6]),
+              right: Math.max(quad[0], quad[2], quad[4], quad[6]),
+              top: Math.min(quad[1], quad[3], quad[5], quad[7]),
+              bottom: Math.max(quad[1], quad[3], quad[5], quad[7]),
+              collapsed: (quad[0] === quad[2] && quad[2] === quad[4] && quad[4] === quad[6])
+                || (quad[1] === quad[3] && quad[3] === quad[5] && quad[5] === quad[7]),
+            },
+            clippingUnknown: true,
+          };
+        }
       } catch (_) {
       }
     }
-    return { x: 0, y: 0 };
+    return { x: 0, y: 0, clippingUnknown: true };
   }
 
   frameContext(target, frameId, frameParents, contexts) {
@@ -2391,6 +2409,7 @@ export class CdpController {
       const parentId = frameParents.get(frameId);
       const parent = parentId ? await this.frameContext(target, parentId, frameParents, contexts) : { x: 0, y: 0 };
       const context = { x: local.x + parent.x, y: local.y + parent.y };
+      if (local.clippingUnknown || parent.clippingUnknown) context.clippingUnknown = true;
       if (local.clip) {
         context.clip = {
           left: Math.max(parent.clip?.left ?? -Infinity, local.clip.left + parent.x),
@@ -2647,6 +2666,10 @@ export class CdpController {
       if (job.failed) {
         unread.push(job.meta.url || job.meta.frameId || job.meta.sessionId || 'frame');
         continue;
+      }
+      if (job.offset?.clippingUnknown) {
+        const label = job.meta.url || job.meta.frameId || job.meta.sessionId || 'frame';
+        if (!unread.includes(label)) unread.push(label);
       }
       this.absorbFrameElements(snapshot, job.inner, job.offset, { frameId: job.meta.frameId, sessionId: job.meta.sessionId, frameContext: job.frameContext });
       this.appendFrameText(snapshot, job.meta.url, job.inner.visibleText);

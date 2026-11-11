@@ -3127,13 +3127,13 @@ html{overflow:visible}body{margin:0;height:40px;overflow:hidden}button{width:80p
     }),
   );
 
-  await run('overflow 클리핑: iframe 부모의 부분 및 전체 클리핑을 자식에 반영한다', async () => {
+  await run('overflow 클리핑: padding과 border가 있는 iframe의 좌표와 부모 클리핑 및 ref 클릭을 반영한다', async () => {
     for (const framePath of ['/iframe-host', '/iframe-cross-host']) {
       await withController(framePath, async ({ page, ctl }) => {
         const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
         await frame.evaluate(() => {
           document.body.style.margin = '0';
-          document.body.innerHTML = '<button id="frame-top" style="display:block;height:30px">Top</button><button id="frame-bottom" style="display:block;margin-top:100px">Bottom</button>';
+          document.body.innerHTML = '<button id="frame-top" style="display:block;width:30px;height:30px;padding:0;border:0" onclick="document.body.dataset.picked=1">Top</button><button id="frame-padding-edge" style="position:absolute;left:120px;top:44px;height:10px;padding:0;border:0">Edge</button><button id="frame-bottom" style="display:block;margin-top:100px">Bottom</button>';
         });
         await page.locator('iframe').evaluate((el) => {
           const parent = document.createElement('div');
@@ -3141,14 +3141,25 @@ html{overflow:visible}body{margin:0;height:40px;overflow:hidden}button{width:80p
           parent.style.cssText = 'height:60px;overflow:hidden';
           el.before(parent);
           parent.moveBefore(el, null);
-          el.style.cssText = 'width:420px;height:220px;border:0';
+          el.style.cssText = 'display:block;width:420px;height:220px;border:7px solid;padding:11px 17px 19px 23px';
         });
         const partial = await ctl.takeSnapshot(TAB_ID);
-        assert.equal(partial.interactiveElements.find((el) => el.id === 'frame-top').inViewport, true, framePath);
-        assert.equal(partial.interactiveElements.find((el) => el.id === 'frame-bottom').direction, 'clipped', framePath);
+        const byId = (id) => partial.interactiveElements.find((el) => el.id === id);
+        assert.equal(byId('frame-top').inViewport, true, framePath);
+        assert.equal(byId('frame-padding-edge').direction, 'clipped', framePath);
+        assert.equal(byId('frame-bottom').direction, 'clipped', framePath);
+        for (const id of ['frame-top', 'frame-padding-edge', 'frame-bottom']) {
+          const actual = await frame.locator(`#${id}`).boundingBox();
+          assert.ok(actual, `${framePath}: ${id}`);
+          assert.equal(byId(id).rect.x, Math.round(actual.x), `${framePath}: ${id} x`);
+          assert.equal(byId(id).rect.y, Math.round(actual.y), `${framePath}: ${id} y`);
+        }
+        const clicked = await ctl.click(TAB_ID, byId('frame-top'));
+        assert.equal(clicked.ok, true, JSON.stringify(clicked));
+        assert.equal(await frame.evaluate(() => document.body.dataset.picked), '1', framePath);
         await page.locator('#frame-clip').evaluate((el) => { el.style.height = '0'; });
         const hidden = await ctl.takeSnapshot(TAB_ID);
-        for (const id of ['frame-top', 'frame-bottom']) {
+        for (const id of ['frame-top', 'frame-padding-edge', 'frame-bottom']) {
           const item = hidden.interactiveElements.find((el) => el.id === id);
           assert.equal(item.inViewport, false, `${framePath}: ${id}`);
           assert.equal(item.direction, 'collapsed', `${framePath}: ${id}`);
@@ -3156,6 +3167,39 @@ html{overflow:visible}body{margin:0;height:40px;overflow:hidden}button{width:80p
       });
     }
   });
+
+  await run('overflow 클리핑: iframe 평가 실패 시 content box를 적용하고 알 수 없는 부모 클리핑을 알린다', () =>
+    withController('/iframe-cross-host', async ({ page, ctl }) => {
+      const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
+      await page.locator('iframe').evaluate((el) => {
+        el.style.cssText = 'display:block;width:420px;height:120px;border:7px solid;padding:11px 17px 19px 23px';
+      });
+      await frame.evaluate(() => {
+        document.body.style.margin = '0';
+        document.body.innerHTML = '<button id="frame-shown">Shown</button><button id="frame-outside" style="position:absolute;top:180px">Outside frame</button>';
+      });
+      const sendCommand = ctl.sendCommand;
+      let failures = 0;
+      ctl.sendCommand = async (target, method, params) => {
+        if (method === 'Runtime.callFunctionOn' && params?.functionDeclaration?.includes('createAncestorClipping')) {
+          failures += 1;
+          throw new Error('Frame context evaluation unavailable');
+        }
+        return sendCommand.call(ctl, target, method, params);
+      };
+      try {
+        const snapshot = await ctl.takeSnapshot(TAB_ID);
+        const byId = (id) => snapshot.interactiveElements.find((item) => item.id === id);
+        assert.ok(failures > 0, 'frame context evaluation failure was not exercised');
+        assert.equal(byId('frame-shown').inViewport, true);
+        assert.equal(byId('frame-outside').inViewport, false);
+        assert.equal(byId('frame-outside').direction, 'clipped');
+        assert.ok(snapshot.unreadFrames?.includes(frame.url()), JSON.stringify(snapshot.unreadFrames));
+      } finally {
+        ctl.sendCommand = sendCommand;
+      }
+    }),
+  );
 
   await run('overflow 클리핑: 축별 overflow와 중첩 영역, shadow 및 슬롯 경계를 반영한다', () =>
     withController('/quiet', async ({ page, ctl }) => {
@@ -3172,7 +3216,7 @@ html{overflow:visible}body{margin:0;height:40px;overflow:hidden}button{width:80p
 <button id="above" style="position:absolute;top:-40px">Above</button>
 <button id="right" style="position:absolute;left:1400px">Right</button>`);
       await page.locator('#host').evaluate((el) => {
-        el.attachShadow({ mode: 'open' }).innerHTML = '<button id="shadow" style="margin-top:100px">Shadow clipped</button><div style="height:0;overflow:hidden"><slot name="control"></slot></div>';
+        el.attachShadow({ mode: 'open' }).innerHTML = '<button aria-expanded="false" aria-controls="shadow-panel" style="position:absolute">Shadow controller</button><button id="shadow" style="margin-top:100px">Shadow clipped</button><div id="shadow-panel" style="height:10px;overflow:hidden"><slot name="control"></slot></div>';
       });
       const snapshot = await ctl.takeSnapshot(TAB_ID);
       const byId = (id) => snapshot.interactiveElements.find((item) => item.id === id);

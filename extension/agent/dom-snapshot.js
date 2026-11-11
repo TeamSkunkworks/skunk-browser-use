@@ -779,14 +779,19 @@ function createAncestorClipping(styleOf) {
     }
   }
 
-  function clipBoxOf(el, clipX, clipY) {
+  function clipBoxOf(el, clipX, clipY, contentBox = false) {
     const rect = el.getBoundingClientRect();
     const scaleX = el.offsetWidth > 0 ? rect.width / el.offsetWidth : 1;
     const scaleY = el.offsetHeight > 0 ? rect.height / el.offsetHeight : 1;
-    const left = (rect.left ?? rect.x ?? 0) + (el.clientLeft || 0) * scaleX;
-    const top = (rect.top ?? rect.y ?? 0) + (el.clientTop || 0) * scaleY;
-    const width = (el.clientWidth ?? rect.width) * scaleX;
-    const height = (el.clientHeight ?? rect.height) * scaleY;
+    const style = contentBox ? styleOf(el) : null;
+    const paddingLeft = contentBox ? (parseFloat(style?.paddingLeft) || 0) * scaleX : 0;
+    const paddingRight = contentBox ? (parseFloat(style?.paddingRight) || 0) * scaleX : 0;
+    const paddingTop = contentBox ? (parseFloat(style?.paddingTop) || 0) * scaleY : 0;
+    const paddingBottom = contentBox ? (parseFloat(style?.paddingBottom) || 0) * scaleY : 0;
+    const left = (rect.left ?? rect.x ?? 0) + (el.clientLeft || 0) * scaleX + paddingLeft;
+    const top = (rect.top ?? rect.y ?? 0) + (el.clientTop || 0) * scaleY + paddingTop;
+    const width = (el.clientWidth ?? rect.width) * scaleX - paddingLeft - paddingRight;
+    const height = (el.clientHeight ?? rect.height) * scaleY - paddingTop - paddingBottom;
     return {
       left: clipX ? left : -Infinity,
       right: clipX ? left + width : Infinity,
@@ -886,7 +891,7 @@ export function getFrameContextScript() {
         registerCollapsedPanels(root);
       }
     }
-    const box = clipBoxOf(this, true, true);
+    const box = clipBoxOf(this, true, true, true);
     return { x: box.left, y: box.top, clip: intersectClips(ancestorClipOf(this), box) };
   }`;
 }
@@ -1259,18 +1264,18 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         });
       }
 
-      const registeredPanelRoots = new WeakSet();
+      const rootNodes = new WeakMap();
 
       function registerCollapsedTree(root) {
-        if (!root || registeredPanelRoots.has(root) || typeof root.querySelectorAll !== 'function') return;
-        registeredPanelRoots.add(root);
+        if (!root || rootNodes.has(root) || typeof root.querySelectorAll !== 'function') return;
         registerCollapsedPanels(root);
         let hosts = [];
         try {
-          hosts = Array.from(root.querySelectorAll('*'));
+          hosts = root.querySelectorAll('*');
         } catch (e) {
-          return;
+          hosts = [];
         }
+        rootNodes.set(root, hosts);
         for (const host of hosts) {
           if (host && host.shadowRoot) registerCollapsedTree(host.shadowRoot);
         }
@@ -1291,12 +1296,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         for (const el of nodes) {
           consider(el, offsetX || 0, offsetY || 0, outerClip);
         }
-        let hosts = [];
-        try {
-          hosts = Array.from(root.querySelectorAll('*'));
-        } catch (e) {
-          hosts = [];
-        }
+        const hosts = rootNodes.get(root) || [];
         for (const host of hosts) {
           if (host && host.shadowRoot) walkRoot(host.shadowRoot, offsetX || 0, offsetY || 0, outerClip);
         }
@@ -1311,7 +1311,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
           if (tag !== 'IFRAME' && tag !== 'FRAME') continue;
           try {
             if (frame.contentDocument) {
-              const box = clipBoxOf(frame, true, true);
+              const box = clipBoxOf(frame, true, true, true);
               const inherited = intersectClips(outerClip, ancestorClipOf(frame), offsetX || 0, offsetY || 0);
               const frameClip = intersectClips(inherited, box, offsetX || 0, offsetY || 0);
               walkRoot(frame.contentDocument, (offsetX || 0) + box.left, (offsetY || 0) + box.top, frameClip);

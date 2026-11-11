@@ -16058,11 +16058,39 @@ async function testOutOfProcessFrameOffsetUsesOwnerFrame() {
     }
     throw new Error(`unexpected ${method}`);
   };
-  ctl.evaluate = async () => ({
-    interactiveElements: [
-      { ref: 1, role: 'button', text: 'Frame action', tag: 'button', inViewport: true, direction: '', rect: { x: 20, y: 10, width: 80, height: 30, centerX: 60, centerY: 25 } },
-    ],
-  });
+  ctl.evaluate = async (_target, expression) => {
+    const attrs = new Map();
+    const win = {
+      location: { href: childUrl, pathname: '/', search: '' },
+      innerWidth: 80,
+      innerHeight: 30,
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1', position: 'static' }),
+    };
+    const doc = {
+      nodeType: 9,
+      title: 'Frame',
+      body: { textContent: '' },
+      defaultView: win,
+      querySelector: () => null,
+      querySelectorAll: (sel) => querySnapshotNodes([button], sel),
+    };
+    const button = {
+      nodeType: 1,
+      tagName: 'BUTTON',
+      id: '',
+      textContent: 'Frame action',
+      ownerDocument: doc,
+      getRootNode: () => doc,
+      hasAttribute: (name) => attrs.has(name),
+      getAttribute: (name) => attrs.get(name) ?? null,
+      setAttribute: (name, value) => attrs.set(name, String(value)),
+      removeAttribute: (name) => attrs.delete(name),
+      getBoundingClientRect: () => ({ x: 20, y: 10, left: 20, top: 10, right: 100, bottom: 40, width: 80, height: 30 }),
+      checkVisibility: () => true,
+      closest: () => null,
+    };
+    return new Function('window', 'document', `return ${expression}`)(win, doc);
+  };
 
   const snapshot = {
     url: 'https://example.com/app',
