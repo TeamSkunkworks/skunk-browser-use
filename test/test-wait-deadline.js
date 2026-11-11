@@ -1,0 +1,232 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { getEventListeners } from 'node:events';
+import { CdpController } from '../extension/agent/cdp-controller.js';
+
+const tree = { frameTree: { frame: { id: 'main', url: 'https://example.com' }, childFrames: [{ frame: { id: 'child', url: 'https://example.com/child' } }] } };
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function harness(t, respond) {
+  const original = globalThis.chrome;
+  const calls = [];
+  globalThis.chrome = {
+    runtime: {},
+    debugger: {
+      sendCommand(target, method, params, callback) {
+        const call = { target, method, params, callback };
+        calls.push(call);
+        respond(call, calls);
+      },
+    },
+  };
+  t.after(() => { globalThis.chrome = original; });
+  const ctl = new CdpController();
+  ctl.session = { tabId: 1, target: { tabId: 1 } };
+  return { ctl, calls };
+}
+
+function reply(call) {
+  if (call.method === 'Page.getFrameTree') call.callback(tree);
+  else if (call.method === 'Page.createIsolatedWorld') call.callback({ executionContextId: call.params.frameId === 'child' ? 2 : 1 });
+  else call.callback({ result: { value: { matched: false, present: false } } });
+}
+
+for (const phase of ['frame tree', 'isolated world', 'probe', 'child tree', 'child world', 'child probe', 'context refresh', 'retry probe', 'child session tree']) {
+  test(`wait deadline bounds ${phase} and ignores late callbacks`, { timeout: 3000 }, async (t) => {
+    let blocked;
+    let evaluations = 0;
+    let trees = 0;
+    let worlds = 0;
+    const { ctl, calls } = harness(t, (call) => {
+      if (call.method === 'Runtime.evaluate') evaluations += 1;
+      if (call.method === 'Page.getFrameTree') trees += 1;
+      if (call.method === 'Page.createIsolatedWorld') worlds += 1;
+      const shouldBlock = {
+        'frame tree': trees === 1,
+        'isolated world': worlds === 1,
+        probe: evaluations === 1,
+        'child tree': trees === 2,
+        'child world': worlds === 2,
+        'child probe': evaluations === 2,
+        'context refresh': trees === 2,
+        'retry probe': evaluations === 2,
+        'child session tree': Boolean(call.target.sessionId),
+      }[phase];
+      if (shouldBlock) {
+        blocked = call;
+        return;
+      }
+      if (['context refresh', 'retry probe'].includes(phase) && call.method === 'Runtime.evaluate' && evaluations === 1) {
+        chrome.runtime.lastError = { message: 'Execution context was destroyed.' };
+        call.callback();
+        delete chrome.runtime.lastError;
+        return;
+      }
+      reply(call);
+    });
+    if (phase === 'child session tree') ctl.childSessions.set('session', { type: 'iframe', sessionId: 'session', url: 'about:blank' });
+    const abort = new AbortController();
+    const started = Date.now();
+    const args = ['context refresh', 'retry probe'].includes(phase) ? { ref: 1 } : { text: 'missing' };
+    assert.deepEqual(await ctl.waitFor(1, { ...args, timeoutMs: 200, signal: abort.signal }), { ok: false, reason: 'timeout' });
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed >= 180, `${phase}: ${elapsed}ms`);
+    assert.ok(blocked, phase);
+    assert.equal(ctl._dialogWaiters.size, 0);
+    assert.equal(getEventListeners(abort.signal, 'abort').length, 0);
+    const sent = calls.length;
+    reply(blocked);
+    await sleep(20);
+    assert.equal(calls.length, sent, 'late success must not trigger another probe or scope refresh');
+    chrome.runtime.lastError = { message: 'late failure' };
+    blocked.callback();
+    delete chrome.runtime.lastError;
+    await sleep(0);
+    assert.equal(ctl._dialogWaiters.size, 0);
+  });
+}
+
+test('wait polling stops without sending a probe at the deadline', { timeout: 2000 }, async (t) => {
+  const { ctl, calls } = harness(t, reply);
+  assert.deepEqual(await ctl.waitFor(1, { ref: 1, timeoutMs: 200 }), { ok: false, reason: 'timeout' });
+  const sent = calls.length;
+  await sleep(200);
+  assert.equal(calls.length, sent, 'no command may be sent after the wait times out');
+});
+
+for (const phase of ['scope', 'probe', 'child probe', 'sleep']) {
+  test(`aborting during ${phase} clears command and signal state`, { timeout: 2000 }, async (t) => {
+    let blocked;
+    let evaluations = 0;
+    const { ctl, calls } = harness(t, (call) => {
+      if (call.method === 'Runtime.evaluate') evaluations += 1;
+      if ((phase === 'scope' && call.method === 'Page.getFrameTree')
+        || (phase === 'probe' && evaluations === 1)
+        || (phase === 'child probe' && evaluations === 2)) {
+        blocked = call;
+        return;
+      }
+      reply(call);
+    });
+    const abort = new AbortController();
+    const pending = ctl.waitFor(1, { text: 'missing', timeoutMs: 1000, signal: abort.signal });
+    await sleep(20);
+    abort.abort();
+    assert.deepEqual(await pending, { ok: false, reason: 'aborted' });
+    assert.equal(ctl._dialogWaiters.size, 0);
+    assert.equal(getEventListeners(abort.signal, 'abort').length, 0);
+    const sent = calls.length;
+    if (blocked) reply(blocked);
+    await sleep(20);
+    assert.equal(calls.length, sent);
+  });
+}
+
+test('wait preserves successful, hidden, url, dialog, invalid and plain-duration outcomes', async (t) => {
+  const { ctl } = harness(t, (call) => {
+    if (call.method === 'Runtime.evaluate') call.callback({ result: { value: { matched: true, present: true, detail: 'matched' } } });
+    else reply(call);
+  });
+  assert.deepEqual(await ctl.waitFor(1, { text: 'present' }), { ok: true, detail: 'visible' });
+  assert.deepEqual(await ctl.waitFor(1, { ref: 1, state: 'hidden' }), { ok: true, detail: 'matched' });
+  assert.deepEqual(await ctl.waitFor(1, { url: 'example.com' }), { ok: true, detail: 'matched' });
+  ctl.pendingDialog = { type: 'alert', message: 'hello' };
+  assert.equal((await ctl.waitFor(1, { text: 'present' })).reason, 'dialog_open');
+  ctl.pendingDialog = null;
+  assert.deepEqual(await ctl.waitFor(1, {}), { ok: false, reason: 'bad_wait' });
+  assert.deepEqual(await ctl.waitFor(1, { timeoutMs: 200 }), { ok: true, detail: 'waited 200ms' });
+});
+
+test('deadline clears all concurrent child probes before returning', { timeout: 2000 }, async (t) => {
+  const blocked = [];
+  const { ctl, calls } = harness(t, (call) => {
+    if (call.method === 'Page.getFrameTree') {
+      const expanded = structuredClone(tree);
+      expanded.frameTree.childFrames.push({ frame: { id: 'second', url: 'https://example.com/second' } });
+      call.callback(expanded);
+    } else if (call.method === 'Page.createIsolatedWorld') {
+      call.callback({ executionContextId: call.params.frameId === 'main' ? 1 : 2 });
+    } else if (call.params.contextId === 2) {
+      blocked.push(call);
+    } else {
+      reply(call);
+    }
+  });
+  assert.deepEqual(await ctl.waitFor(1, { text: 'missing', timeoutMs: 200 }), { ok: false, reason: 'timeout' });
+  assert.equal(blocked.length, 2);
+  assert.equal(ctl._dialogWaiters.size, 0);
+  const sent = calls.length;
+  for (const call of blocked) reply(call);
+  await sleep(20);
+  assert.equal(calls.length, sent);
+});
+
+test('context loss can refresh the scope and match before the same deadline', async (t) => {
+  let evaluations = 0;
+  const { ctl, calls } = harness(t, (call) => {
+    if (call.method !== 'Runtime.evaluate') return reply(call);
+    evaluations += 1;
+    if (evaluations === 1) {
+      chrome.runtime.lastError = { message: 'Execution context was destroyed.' };
+      call.callback();
+      delete chrome.runtime.lastError;
+    } else {
+      call.callback({ result: { value: { matched: true, detail: 'visible' } } });
+    }
+  });
+  assert.deepEqual(await ctl.waitFor(1, { ref: 1, timeoutMs: 200 }), { ok: true, detail: 'visible' });
+  assert.equal(calls.filter((call) => call.method === 'Page.createIsolatedWorld').length, 2);
+  assert.equal(ctl._dialogWaiters.size, 0);
+});
+
+test('a matching probe observed at the deadline returns timeout', async (t) => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const { ctl } = harness(t, (call) => {
+    if (call.method === 'Runtime.evaluate') {
+      now += 200;
+      call.callback({ result: { value: { matched: true, detail: 'visible' } } });
+    } else {
+      reply(call);
+    }
+  });
+  assert.deepEqual(await ctl.waitFor(1, { ref: 1, timeoutMs: 200 }), { ok: false, reason: 'timeout' });
+  assert.equal(ctl._dialogWaiters.size, 0);
+});
+
+for (const phase of ['attach', 'detach']) {
+  for (const outcome of ['timeout', 'aborted']) {
+    test(`wait bounds ${phase} on ${outcome} and cleans up late attachment`, { timeout: 3000 }, async (t) => {
+      const { ctl, calls } = harness(t, reply);
+      ctl.session = null;
+      const abort = new AbortController();
+      let release;
+      let entered;
+      const started = new Promise((resolve) => { entered = resolve; });
+      let detached = 0;
+      chrome.debugger.attach = () => phase === 'attach'
+        ? new Promise((resolve) => { release = resolve; entered(); })
+        : Promise.resolve();
+      chrome.debugger.detach = () => {
+        detached++;
+        return phase === 'detach'
+          ? new Promise((resolve) => { release = resolve; entered(); })
+          : Promise.resolve();
+      };
+      ctl.scopeFor = async () => ({});
+      ctl.evaluateScoped = async () => ({ matched: true });
+      const waiting = ctl.waitFor(1, { ref: 1, timeoutMs: 200, signal: abort.signal });
+      await started;
+      if (outcome === 'aborted') abort.abort();
+      const result = await waiting;
+      assert.deepEqual(result, phase === 'detach'
+        ? { ok: true, detail: 'matched' }
+        : { ok: false, reason: outcome });
+      release();
+      await sleep(0);
+      assert.equal(detached, 1);
+      assert.equal(calls.length, 0);
+      assert.equal(getEventListeners(abort.signal, 'abort').length, 0);
+    });
+  }
+}
