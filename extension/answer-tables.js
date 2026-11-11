@@ -1,7 +1,8 @@
 export function serializeAnswerTables(root, delimiter) {
   if (!root) return '';
   const escapeCell = (cell) => {
-    const text = cell.innerText.replace(/\r\n?/g, '\n');
+    const value = cell.innerText;
+    const text = (/^(?:\s*[=+\-@]|[\t\r\n])/.test(value) ? "'" : '') + value.replace(/\r\n?/g, '\n');
     return text.includes(delimiter) || /["\n]/.test(text)
       ? `"${text.replace(/"/g, '""')}"`
       : text;
