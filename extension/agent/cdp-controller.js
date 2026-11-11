@@ -122,7 +122,7 @@ export function keyDescriptor(name, modifiers = 0) {
   }
   if (raw.length === 1) {
     const upper = raw.toUpperCase();
-    const shifted = (modifiers & 8) !== 0 && !shortcut;
+    const shifted = (modifiers & 8) !== 0;
     let key = raw;
     let code = '';
     let vk = 0;
