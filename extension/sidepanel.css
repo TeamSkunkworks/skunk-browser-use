@@ -1148,6 +1148,39 @@ kbd {
   gap: 5px;
 }
 
+.slash-fill {
+  padding: 6px 10px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.slash-fill-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.slash-fill-name {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-3);
+}
+
+.slash-fill-error {
+  min-height: 16px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--danger);
+}
+
+.slash-fill-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 .composer {
   padding: 14px 10px 10px 16px;
   border: 1px solid var(--line);

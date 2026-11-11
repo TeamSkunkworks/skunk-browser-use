@@ -15,6 +15,7 @@ export const MAX_DAYS_CAP = 3650;
 const DAY_MS = 86400000;
 const MIN_SCRUB_LENGTH = 3;
 const LIMITS = Object.freeze({ goal: 500, result: 4000, action: 300, reason: 600, steps: 100, turns: 20 });
+export const GOAL_CHAR_LIMIT = LIMITS.goal;
 const INPUT_ACTIONS = new Set(['type', 'form_input', 'dialog']);
 const INPUT_ACTION_PATTERN = /^(\S+)((?:\s+\[Ref [^\]]+\])?)\s+"([\s\S]*)"((?:\s+\S+)*)$/;
 const URL_IN_TEXT_PATTERN = /\b[a-z][a-z\d+.-]*:\/\/[^\s"'`<>]*/gi;

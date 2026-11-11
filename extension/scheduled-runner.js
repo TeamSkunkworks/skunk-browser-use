@@ -1,4 +1,5 @@
 import { positiveTokenBudget } from './agent/scheduler.js';
+import { resolveShortcutPrompt } from './shortcut-template.js';
 
 export function createScheduledDispatcher({
   connectedPanels = new Set(),
@@ -122,6 +123,18 @@ export function createScheduledRunner({
   locks = globalThis.navigator?.locks,
 } = {}) {
   const runningIds = new Set();
+  const reportedInvalid = new Set();
+
+  function reportInvalidTemplate(shortcut, shortcutId) {
+    const key = `${shortcutId}\u0000${shortcut.prompt}`;
+    if (reportedInvalid.has(key)) return;
+    reportedInvalid.add(key);
+    notifyScheduledRunFinished({
+      shortcutId,
+      title: shortcut.title || shortcut.command,
+      outcome: 'error',
+    });
+  }
 
   async function executeTask(shortcut, shortcutId, callback) {
     runningIds.add(shortcutId);
@@ -134,13 +147,18 @@ export function createScheduledRunner({
     };
 
     try {
+      const resolved = resolveShortcutPrompt(shortcut.prompt);
+      if (!resolved.ok) {
+        reportInvalidTemplate(shortcut, shortcutId);
+        throw new Error(resolved.error);
+      }
       const maxTokens = positiveTokenBudget(shortcut.maxTokens);
       const closeTabsOnSuccess = shortcut.closeTabsOnSuccess === true;
-      await submit(shortcut.prompt, {
+      await submit(resolved.text, {
         isScheduled: true,
         ...(maxTokens ? { maxTokens } : {}),
         ...(closeTabsOnSuccess ? { closeTabsOnSuccess: true } : {}),
-        ...(shortcut.replayPath ? { replayPath: shortcut.replayPath } : {}),
+        ...(shortcut.replayPath && resolved.text === shortcut.prompt ? { replayPath: shortcut.replayPath } : {}),
         shortcutId,
         shortcutTitle: shortcut.title || shortcut.command,
         onStarted: () => reply({ accepted: true }),
