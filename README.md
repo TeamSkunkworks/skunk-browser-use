@@ -311,3 +311,5 @@ Chromium 통합 테스트는 실제 Chromium에서 `CdpController`를 실행하�
 npx playwright install chromium
 npm run test:chromium
 ```
+
+키보드 회귀 테스트만 실행하려면 `node --test test/test-keyboard.js`를 사용합니다. `press_key`는 Ctrl·Alt·Meta와 Shift를 함께 눌러도 US 배열 기준으로 Shift가 적용된 `key`(`a` → `A`, `1` → `!`)를 전달하며, 단축키 조합에서는 문자 입력용 `text`를 보내지 않습니다.
