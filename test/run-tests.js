@@ -4715,7 +4715,41 @@ function testComposePageTextStyleLookups() {
   const alertNode = element('DIV', { role: 'alert', children: [textNode('결제 실패')] });
   const nativeDoc = documentOf(element('BODY', { children: [hiddenMain, visibleMain, alertNode] }));
   assert.strictEqual(composePageText(nativeDoc), '재고 3개 남음\n결제 실패\n본문');
+
   assert.ok([...styleReads.values()].every((count) => count === 1), 'each element style is read at most once');
+
+  styleReads.clear();
+  const bigBlocks = Array.from({ length: 2000 }, (_, index) => element('DIV', { children: [textNode(`줄 번호 ${index} ${'가'.repeat(40)}`)] }));
+  const bigDoc = documentOf(element('BODY', { children: [element('MAIN', { children: bigBlocks })] }));
+  const bigText = composePageText(bigDoc, { limit: 4000, liveLimit: 1000 });
+  assert.ok(bigText.startsWith('줄 번호 0 ') && /\n\[truncated: showing \d+ of at least \d+ chars\]$/.test(bigText), 'a page larger than the limit is cut with a marker');
+  assert.ok(bigText.length <= 4000, 'the capped text stays within the limit');
+  assert.ok(styleReads.size < 400, `traversal stops after the text budget is filled (${styleReads.size} elements styled)`);
+
+  styleReads.clear();
+  const edgeParagraphs = [49, 50, 20].map((size) => element('P', { children: [textNode('가'.repeat(size))] }));
+  const edgeDoc = documentOf(element('BODY', { children: [element('MAIN', { children: edgeParagraphs })] }));
+  const edgeText = composePageText(edgeDoc, { limit: 100 });
+  assert.ok(/\n\[truncated: showing \d+ of at least \d+ chars\]$/.test(edgeText), 'a page that fills the limit exactly and has more lines still gets the marker');
+
+  const modal = element('DIALOG', { children: edgeParagraphs });
+  const matches = modal.matches;
+  modal.matches = (selector) => selector === 'dialog:modal' || matches(selector);
+  const modalDoc = documentOf(element('BODY', { children: [modal] }));
+  const modalText = composePageText(modalDoc, { limit: 100 });
+  assert.match(modalText, /\n\[truncated: showing \d+ of at least \d+ chars\]$/);
+  assert.ok(modalText.length <= 100);
+  assert.strictEqual(composePageText(modalDoc), edgeParagraphs.map((p) => p.childNodes[0].textContent).join('\n'));
+  const compactModal = capTextOnce(modalText, 20);
+  assert.match(compactModal, /\n\[truncated: showing 20 of at least 121 chars\]$/);
+  assert.strictEqual(capTextOnce(modalText, 100), modalText);
+
+  styleReads.clear();
+  const liveBlocks = Array.from({ length: 2000 }, (_, index) => element('DIV', { children: [textNode(`알림 ${index} ${'가'.repeat(40)}`)] }));
+  const liveDoc = documentOf(element('BODY', { children: [element('DIV', { role: 'status', children: liveBlocks })] }));
+  const liveText = composePageText(liveDoc, { limit: 4000, liveLimit: 1000 });
+  assert.ok(liveText.startsWith('알림 0 ') && liveText.length <= 4000, 'a live region page stays within the limit');
+  assert.ok(styleReads.size < 400, `live region traversal stops after the text budget is filled (${styleReads.size} elements styled)`);
 
   styleReads.clear();
   const shadowMain = element('MAIN', { children: [textNode('그림자 본문')] });
@@ -5334,7 +5368,7 @@ async function testPageReading() {
     body: { innerText: `${'M'.repeat(5000)}\n푸터` },
   };
   const clipped = composePageText(longMainDoc, { limit: 4000, liveLimit: 1000 });
-  assert.match(clipped, /\n\[truncated: showing \d+ of \d+ chars\]$/, 'the cut is marked');
+  assert.match(clipped, /\n\[truncated: showing \d+ of at least \d+ chars\]$/, 'the cut is marked');
   assert.ok(clipped.length <= 4000, `the total including the marker stays within the limit (${clipped.length})`);
   assert.ok(clipped.startsWith('결제 실패 알림\n'), 'alert text survives compaction to the first 800 characters');
   const mainStart = clipped.indexOf('M');
@@ -5344,7 +5378,7 @@ async function testPageReading() {
     const line = `${'a'.repeat(prefix)}😀${'b'.repeat(200)}`;
     const doc = { querySelectorAll: () => [], querySelector: () => textBlock(line), body: { innerText: line } };
     const out = composePageText(doc, { limit: 4000 });
-    const marked = out.match(/\n\[truncated: showing (\d+) of (\d+) chars\]$/);
+    const marked = out.match(/\n\[truncated: showing (\d+) of at least (\d+) chars\]$/);
     assert.ok(out.length <= 4000, `the limit includes the marker at prefix ${prefix} (${out.length})`);
     assert.ok(marked, `the cut is marked at prefix ${prefix}`);
     const shown = Number(marked[1]);
