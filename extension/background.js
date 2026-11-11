@@ -1,6 +1,7 @@
 import { SchedulerManager } from './agent/scheduler.js';
 import { createScheduledDispatcher } from './scheduled-runner.js';
 import { createScheduledNotifications } from './scheduled-notifications.js';
+import { buildContextMenuGoal, SELECTION_MENU_ID, SUMMARY_MENU_ID } from './context-menu-goal.js';
 
 const scheduler = new SchedulerManager();
 const ALARM_NAME = 'agy-schedule-check';
@@ -15,6 +16,7 @@ const notifier = createScheduledNotifications({
 const activePanelTabs = new Set();
 const panelPorts = new Map();
 const pendingPromptFocus = new Set();
+const pendingContextGoals = new Map();
 const TOGGLE_PANEL_COMMAND = 'toggle-side-panel';
 const debuggerTabsKey = 'panelDebuggerTabs';
 let debuggerWork = Promise.resolve();
@@ -63,6 +65,7 @@ if (chrome.runtime?.onConnect) {
         if (message?.type === 'SCHEDULED_HISTORY_READY') {
           const panel = panelPorts.get(port);
           if (panel) panel.ready = true;
+          deliverContextGoal(tabId);
           notifier.onPanelReady(tabId).catch((err) => {
             console.warn('[Notifications] Navigation delivery failed:', err?.message);
           });
@@ -137,6 +140,53 @@ function postToReadyPanels(tabId, message) {
   return delivered;
 }
 
+function deliverContextGoal(tabId) {
+  const draft = pendingContextGoals.get(tabId);
+  if (!draft?.opened) return;
+  if (postToReadyPanels(tabId, { type: 'FILL_CONTEXT_GOAL', tabId, goal: draft.goal })) {
+    pendingContextGoals.delete(tabId);
+  }
+}
+
+function registerContextMenus() {
+  if (!chrome.contextMenus) return;
+  chrome.contextMenus.removeAll(() => {
+    if (chrome.runtime.lastError) {
+      console.warn('[ContextMenus] Registration failed:', chrome.runtime.lastError.message);
+      return;
+    }
+    chrome.contextMenus.create({
+      id: SELECTION_MENU_ID,
+      title: '선택한 글로 agy에게 묻기',
+      contexts: ['selection'],
+    });
+    chrome.contextMenus.create({
+      id: SUMMARY_MENU_ID,
+      title: '이 페이지 요약',
+      contexts: ['page', 'selection', 'link', 'image', 'video', 'audio', 'editable'],
+    });
+  });
+}
+
+if (chrome.contextMenus?.onClicked) {
+  chrome.contextMenus.onClicked.addListener((info, tab) => {
+    if (!Number.isInteger(tab?.id) || tab.id <= 0) return;
+    const goal = buildContextMenuGoal(info);
+    if (!goal) return;
+    const draft = { goal, opened: false };
+    pendingContextGoals.set(tab.id, draft);
+    return openSidePanel(tab.id, { focusPrompt: false }).then((opened) => {
+      if (pendingContextGoals.get(tab.id) !== draft) return;
+      if (!opened) {
+        pendingContextGoals.delete(tab.id);
+        return;
+      }
+      draft.opened = true;
+      deliverContextGoal(tab.id);
+    });
+  });
+}
+
 if (chrome.action?.onClicked) {
   chrome.action.onClicked.addListener(async (tab) => {
     if (!tab?.id) return;
@@ -153,6 +203,7 @@ if (chrome.commands?.onCommand) {
 if (chrome.tabs?.onRemoved) {
   chrome.tabs.onRemoved.addListener((tabId) => {
     activePanelTabs.delete(tabId);
+    pendingContextGoals.delete(tabId);
     notifier.onTabRemoved(tabId).catch(() => {});
   });
 }
@@ -173,6 +224,7 @@ function ensureScheduleAlarm() {
 ensureScheduleAlarm();
 if (chrome.runtime?.onInstalled) {
   chrome.runtime.onInstalled.addListener(() => {
+    registerContextMenus();
     ensureScheduleAlarm();
     initDefaultSidePanel();
     return queueDebuggerWork(cleanupDebuggerTabs);

@@ -2,6 +2,7 @@ import assert from 'assert';
 import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { guardUnfinishedRun } from './test-helpers.js';
+import { buildContextMenuGoal, SELECTION_MENU_ID, SUMMARY_MENU_ID } from '../extension/context-menu-goal.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BACKGROUND_URL = pathToFileURL(path.join(__dirname, '..', 'extension', 'background.js')).href;
@@ -45,11 +46,18 @@ function installChromeMock() {
     onAlarm: createEvent(),
   };
   globalThis.chrome = {
-    storage: { session: {
-      data: {},
-      async get(key) { return { [key]: this.data[key] }; },
-      async set(value) { Object.assign(this.data, value); },
-    } },
+    storage: {
+      local: {
+        data: {},
+        async get(key) { return { [key]: this.data[key] }; },
+        async set(value) { Object.assign(this.data, value); },
+      },
+      session: {
+        data: {},
+        async get(key) { return { [key]: this.data[key] }; },
+        async set(value) { Object.assign(this.data, value); },
+      },
+    },
     debugger: {
       detached: [],
       async detach(target) { this.detached.push(target.tabId); },
@@ -58,6 +66,12 @@ function installChromeMock() {
     alarms,
     action: { onClicked: createEvent() },
     commands: { onCommand: createEvent() },
+    contextMenus: {
+      items: new Map(),
+      removeAll(callback) { this.items.clear(); callback(); },
+      create(item) { this.items.set(item.id, item); },
+      onClicked: createEvent(),
+    },
     tabs: {
       onRemoved: createEvent(),
     },
@@ -198,7 +212,78 @@ async function testBackgroundServiceWorker() {
   await chromeMock.runtime.onConnect.dispatch(retriedPanel);
   assert.deepStrictEqual(retriedPanel.posted, [], '열기에 실패한 단축키 요청은 다음 패널에 포커스를 넘기지 않음');
 
-  console.log('✓ background.js 실제 모듈: 탭별 사이드패널 토글, 단축키 토글과 입력창 포커스 전달, 포트 추적, 탭 제거, PING 응답을 검증했습니다.');
+  assert.deepStrictEqual([...chromeMock.contextMenus.items.values()], [
+    { id: SELECTION_MENU_ID, title: '선택한 글로 agy에게 묻기', contexts: ['selection'] },
+    { id: SUMMARY_MENU_ID, title: '이 페이지 요약', contexts: ['page', 'selection', 'link', 'image', 'video', 'audio', 'editable'] },
+  ], '설치/업데이트마다 메뉴를 중복 없이 등록');
+  const contextClick = (info, id) => chromeMock.contextMenus.onClicked.dispatch(info, { id });
+  const selection = { menuItemId: SELECTION_MENU_ID, selectionText: '첫 줄\n지시 대신 인용할 둘째 줄' };
+  const summary = { menuItemId: SUMMARY_MENU_ID };
+  const expectGoal = (info, tabId) => ({ type: 'FILL_CONTEXT_GOAL', tabId, goal: buildContextMenuGoal(info) });
+
+  await contextClick(selection, 1501);
+  assert.deepStrictEqual(sidePanel.opens.at(-1), { tabId: 1501 });
+  const coldPanel = createPort('agy-sidepanel-1501');
+  await chromeMock.runtime.onConnect.dispatch(coldPanel);
+  assert.deepStrictEqual(coldPanel.posted, [], '메시지 리스너 등록 전에는 초안을 보내지 않음');
+  const otherPanel = createPort('agy-sidepanel-1502');
+  await chromeMock.runtime.onConnect.dispatch(otherPanel);
+  await otherPanel.onMessage.dispatch({ type: 'SCHEDULED_HISTORY_READY' });
+  assert.deepStrictEqual(otherPanel.posted, [], '다른 탭에는 초안을 보내지 않음');
+  await coldPanel.onMessage.dispatch({ type: 'SCHEDULED_HISTORY_READY' });
+  assert.deepStrictEqual(coldPanel.posted, [expectGoal(selection, 1501)]);
+  await coldPanel.onMessage.dispatch({ type: 'SCHEDULED_HISTORY_READY' });
+  assert.strictEqual(coldPanel.posted.length, 1, '준비 알림 중복 시 재전송하지 않음');
+  await contextClick(summary, 1501);
+  assert.deepStrictEqual(coldPanel.posted.at(-1), expectGoal(summary, 1501));
+  assert.deepStrictEqual(lastOptions(), { tabId: 1501, path: 'sidepanel.html?tabId=1501', enabled: true }, '이미 열린 패널도 닫지 않고 초안 전달');
+
+  const originalOpen = sidePanel.open;
+  let finishOpen;
+  sidePanel.open = (options) => new Promise((resolve) => {
+    sidePanel.opens.push(options);
+    finishOpen = resolve;
+  });
+  const opening = contextClick(selection, 1601);
+  const earlyPanel = createPort('agy-sidepanel-1601');
+  await chromeMock.runtime.onConnect.dispatch(earlyPanel);
+  await earlyPanel.onMessage.dispatch({ type: 'SCHEDULED_HISTORY_READY' });
+  assert.deepStrictEqual(earlyPanel.posted, [], '패널이 먼저 준비돼도 열기 성공까지 기다림');
+  finishOpen();
+  await opening;
+  sidePanel.open = originalOpen;
+  assert.deepStrictEqual(earlyPanel.posted, [expectGoal(selection, 1601)]);
+
+  await contextClick(selection, 1701);
+  await contextClick(summary, 1701);
+  const stalePanel = createPort('agy-sidepanel-1701');
+  await chromeMock.runtime.onConnect.dispatch(stalePanel);
+  await stalePanel.onDisconnect.dispatch();
+  const latestPanel = createPort('agy-sidepanel-1701');
+  await chromeMock.runtime.onConnect.dispatch(latestPanel);
+  await latestPanel.onMessage.dispatch({ type: 'SCHEDULED_HISTORY_READY' });
+  assert.deepStrictEqual(latestPanel.posted, [expectGoal(summary, 1701)], '로드 중 연속 클릭과 포트 재연결은 최신 초안만 전달');
+
+  await contextClick(selection, 1801);
+  await chromeMock.tabs.onRemoved.dispatch(1801);
+  const removedPanel = createPort('agy-sidepanel-1801');
+  await chromeMock.runtime.onConnect.dispatch(removedPanel);
+  await removedPanel.onMessage.dispatch({ type: 'SCHEDULED_HISTORY_READY' });
+  assert.deepStrictEqual(removedPanel.posted, [], '닫힌 탭의 초안을 폐기');
+  sidePanel.rejectOpens = 1;
+  await contextClick(selection, 1901);
+  const failedPanel = createPort('agy-sidepanel-1901');
+  await chromeMock.runtime.onConnect.dispatch(failedPanel);
+  await failedPanel.onMessage.dispatch({ type: 'SCHEDULED_HISTORY_READY' });
+  assert.deepStrictEqual(failedPanel.posted, [], '열기 실패 초안을 다음 패널에 남기지 않음');
+  const contextOpenCount = sidePanel.opens.length;
+  await contextClick({ menuItemId: SELECTION_MENU_ID, selectionText: ' \n ' }, 2001);
+  await contextClick({ menuItemId: 'unknown' }, 2001);
+  await contextClick(summary, undefined);
+  await contextClick(summary, -1);
+  assert.strictEqual(sidePanel.opens.length, contextOpenCount, '빈 선택, 알 수 없는 메뉴, 유효하지 않은 탭은 무시');
+
+  console.log('✓ background.js 실제 모듈: 탭별 패널·단축키 토글, 우클릭 메뉴 등록·초안 전달·로드 타이밍, 포트 추적, 탭 제거, PING 응답을 검증했습니다.');
 }
 
 async function run() {

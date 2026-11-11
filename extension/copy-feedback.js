@@ -8,6 +8,7 @@ export async function copyWithFeedback(button, text, size) {
   const state = {
     originalLabel: previousState ? previousState.originalLabel : button.getAttribute('aria-label'),
     originalTitle: previousState ? previousState.originalTitle : (button.title || ''),
+    originalHTML: previousState ? previousState.originalHTML : button.innerHTML,
   };
   feedbackStates.set(button, state);
   let feedbackIcon = 'check';
@@ -23,7 +24,7 @@ export async function copyWithFeedback(button, text, size) {
   if (state.originalLabel !== null) button.setAttribute('aria-label', `${state.originalLabel} ${status}`);
   button.title = state.originalTitle ? `${state.originalTitle} ${status}` : '';
   const timer = setTimeout(() => {
-    button.innerHTML = icon('copy', size);
+    button.innerHTML = state.originalHTML;
     if (state.originalLabel !== null) button.setAttribute('aria-label', state.originalLabel);
     button.title = state.originalTitle;
     feedbackTimers.delete(button);

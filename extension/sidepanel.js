@@ -1,4 +1,5 @@
 import { bindCodeCopyButtons, copyWithFeedback } from './copy-feedback.js';
+import { serializeAnswerTables } from './answer-tables.js';
 import { BridgeClient } from './bridge-client.js';
 import { CdpController } from './agent/cdp-controller.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from './agent/scheduler.js';
@@ -6,7 +7,7 @@ import { AgentLoop, describeRunResult } from './agent/agent-loop.js';
 import { MASKED_REPLAY_VALUE, replayInputSlots } from './agent/replay.js';
 import { METRICS_COLUMNS, describeTokenSuffix, formatDuration } from './agent/run-metrics.js';
 import { fillMetricsRows } from './metrics-table.js';
-import { HISTORY_INDEX_KEY, HISTORY_SETTING_KEYS, MASKED_INPUT, RunHistoryStore, normalizeHistorySettings } from './run-history.js';
+import { GOAL_CHAR_LIMIT, HISTORY_INDEX_KEY, HISTORY_SETTING_KEYS, MASKED_INPUT, RunHistoryStore, normalizeHistorySettings } from './run-history.js';
 import { createHistoryView } from './history-view.js';
 import { renderHistorySummary } from './history-summary.js';
 import { syncBackgroundInert, trapTabFocus } from './drawer-focus.js';
@@ -889,12 +890,7 @@ async function validateSubmitPrerequisites(goal, options) {
   if (!evaluation.ok) {
     if (evaluation.reason === 'busy') {
       if (goal && (runActive || currentAgentLoop?.isRunning) && !options?.silentRefusal) {
-        showSubmitRefusal(goal, '이미 작업이 진행 중입니다. 끝난 뒤 다시 보내거나 중지를 누르세요.', {
-          badge: '진행 중',
-          title: '안내',
-          tone: 'neutral',
-          note: options?.note || '',
-        });
+        showBusySubmitRefusal(goal, options?.note);
       }
     } else if (evaluation.reason === 'bridge_offline') {
       if (!options?.silentRefusal) {
@@ -1328,6 +1324,8 @@ function createAssistantTurn() {
     <div class="turn-result"></div>
     <div class="turn-tools hidden">
       <button type="button" class="tool-btn tool-copy" aria-label="답변 복사" title="답변 복사">${icon('copy', 16)}</button>
+      <button type="button" class="tool-btn tool-copy-table hidden" aria-label="표 복사(TSV)" title="답변의 모든 표 복사 · 표 사이는 빈 행으로 구분">${icon('copy', 16)}<span>표 복사(TSV)</span></button>
+      <button type="button" class="tool-btn tool-save-csv hidden" aria-label="CSV 저장" title="답변의 모든 표 저장 · 표 사이는 빈 행으로 구분">${icon('download', 16)}<span>CSV 저장</span></button>
       <button type="button" class="tool-btn tool-save">${icon('bookmark', 16)}<span>단축키로 저장</span></button>
       <button type="button" class="tool-btn tool-recording hidden" aria-label="실행 녹화" title="실행 녹화" aria-pressed="true">${icon('film', 16)}</button>
       <button type="button" class="tool-btn tool-logs" aria-label="콘솔과 네트워크 로그" title="콘솔 · 네트워크" aria-pressed="false">${icon('terminal', 16)}</button>
@@ -1407,6 +1405,17 @@ function createAssistantTurn() {
 function wireTurnControls(turn) {
   const copyBtn = turn.tools.querySelector('.tool-copy');
   copyBtn.onclick = () => copyWithFeedback(copyBtn, turn.answerText || '', 16);
+  const copyTableBtn = turn.tools.querySelector('.tool-copy-table');
+  copyTableBtn.onclick = () => {
+    if (turn.doneCard?.querySelector('table')) {
+      return copyWithFeedback(copyTableBtn, serializeAnswerTables(turn.doneCard, '\t'), 16);
+    }
+  };
+  turn.tools.querySelector('.tool-save-csv').onclick = () => {
+    if (!turn.doneCard?.querySelector('table')) return;
+    const csv = serializeAnswerTables(turn.doneCard, ',');
+    downloadBlob(new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' }), `agy-tables-${Date.now()}.csv`);
+  };
 
   turn.tools.querySelector('.tool-save').onclick = async () => {
     openSettingsDrawer();
@@ -1440,6 +1449,13 @@ function wireTurnControls(turn) {
     if (turn.summary.disabled) return;
     setTraceOpen(turn, turn.summary.getAttribute('aria-expanded') !== 'true');
   };
+}
+
+function syncTableTools(turn) {
+  const hasTable = Boolean(turn.doneCard?.querySelector('table'));
+  for (const button of turn.tools.querySelectorAll('.tool-copy-table, .tool-save-csv')) {
+    button.classList.toggle('hidden', !hasTable);
+  }
 }
 
 function renderAnswer(container, message) {
@@ -1658,6 +1674,34 @@ function handleStepLog(rawEntry, turn) {
   scrollChatToBottom();
 }
 
+function showBusySubmitRefusal(goal, note = '') {
+  showSubmitRefusal(goal, '이미 작업이 진행 중입니다. 끝난 뒤 다시 보내거나 중지를 누르세요.', {
+    badge: '진행 중',
+    title: '안내',
+    tone: 'neutral',
+    note,
+  });
+}
+
+function fillContextGoal(message) {
+  if (message.tabId !== boundTabId || typeof message.goal !== 'string') return;
+  const goal = message.goal.slice(0, GOAL_CHAR_LIMIT).trim();
+  if (!goal) return;
+  if (runActive || currentAgentLoop?.isRunning || submitAwaitingCheck || !submitGate.tryEnter()) {
+    showBusySubmitRefusal(secretVault.redact(goal));
+    return;
+  }
+  submitGate.leave();
+  selectedTargetTabId = null;
+  composerShortcut = null;
+  closeTabPicker();
+  promptInput.value = goal;
+  resizePromptInput();
+  hideSlashPopup();
+  refreshActiveTab();
+  promptInput.focus();
+}
+
 function showSubmitRefusal(goal, message, options) {
   if (welcomeHero) welcomeHero.classList.add('hidden');
   hideSlashPopup();
@@ -1697,6 +1741,7 @@ function renderInThreadDone(message, turn, followups) {
   if (turn.doneCard) {
     if (message && message !== '작업 완료') {
       renderAnswer(turn.doneCard, message);
+      syncTableTools(turn);
       turn.answerText = message;
       turn.resultLive.textContent = turn.doneCard.textContent;
     }
@@ -1713,6 +1758,7 @@ function renderInThreadDone(message, turn, followups) {
   turn.answerText = message;
   turn.doneCard = answer;
   turn.cardsContainer.appendChild(answer);
+  syncTableTools(turn);
   renderFollowups(turn, followups);
   turn.resultLive.textContent = answer.textContent;
   scrollChatToBottom();
@@ -2573,6 +2619,7 @@ function setupBackgroundCommunication() {
       if (cdpController.session) cdpController.onSessionChange(cdpController.session.tabId, true);
       bgPort.onMessage.addListener((message) => {
         if (message?.type === 'FOCUS_PROMPT') promptInput.focus();
+        if (message?.type === 'FILL_CONTEXT_GOAL') fillContextGoal(message);
         if (message?.type === 'TRIGGER_SCHEDULED_RUN' && message.shortcut) {
           scheduledRunner.run(message.shortcut, (resp) => {
             try {
