@@ -2115,8 +2115,20 @@ export class CdpController {
     return err;
   }
 
-  sendCommand(target, method, params = {}, timeoutMs = this.commandTimeoutMs) {
+  sendCommand(target, method, params = {}, timeoutMs = this.commandTimeoutMs, { deadline, signal } = {}) {
     return new Promise((resolve, reject) => {
+      const remaining = deadline === undefined ? Infinity : deadline - Date.now();
+      const timeoutError = () => {
+        const error = new Error(`CDP 응답 시간 초과: ${method}`);
+        error.isCommandTimeout = true;
+        error.isDeadlineExceeded = remaining <= timeoutMs;
+        return error;
+      };
+      const abortError = () => Object.assign(new Error('CDP command aborted'), { isAborted: true });
+      if (signal?.aborted || remaining <= 0) {
+        reject(signal?.aborted ? abortError() : timeoutError());
+        return;
+      }
       const watchDialog = !DIALOG_EXEMPT_METHODS.has(method) && target?.tabId === this.session?.tabId;
       if (watchDialog && this.pendingDialog) {
         reject(this.dialogOpenedError(this.pendingDialog, true));
@@ -2124,19 +2136,18 @@ export class CdpController {
       }
       let settled = false;
       let onDialog = null;
-      const timer = setTimeout(() => {
-        const error = new Error(`CDP 응답 시간 초과: ${method}`);
-        error.isCommandTimeout = true;
-        finish(reject, error);
-      }, timeoutMs);
+      const onAbort = () => finish(reject, abortError());
+      const timer = setTimeout(() => finish(reject, timeoutError()), Math.min(timeoutMs, remaining));
       const finish = (fn, value) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         if (onDialog) this._dialogWaiters.delete(onDialog);
+        signal?.removeEventListener('abort', onAbort);
         if (fn === reject && value instanceof Error) value.message = this.secretVault.redact(value.message);
         fn(value);
       };
+      signal?.addEventListener('abort', onAbort, { once: true });
       if (watchDialog) {
         onDialog = (dialog) => finish(reject, this.dialogOpenedError(dialog, false));
         this._dialogWaiters.add(onDialog);
@@ -2164,7 +2175,7 @@ export class CdpController {
     return { ok: true, dialog: true, detail };
   }
 
-  async evaluate(target, expression, { userGesture = false, contextId, timeoutMs = this.commandTimeoutMs } = {}) {
+  async evaluate(target, expression, { userGesture = false, contextId, timeoutMs = this.commandTimeoutMs, deadline, signal } = {}) {
     const params = {
       expression,
       returnByValue: true,
@@ -2172,7 +2183,7 @@ export class CdpController {
       userGesture,
     };
     if (contextId) params.contextId = contextId;
-    const result = await this.sendCommand(target, 'Runtime.evaluate', params, timeoutMs);
+    const result = await this.sendCommand(target, 'Runtime.evaluate', params, timeoutMs, { deadline, signal });
     if (result?.exceptionDetails) {
       throw new Error('CDP evaluation error: ' + this.secretVault.redact(JSON.stringify(result.exceptionDetails)));
     }
@@ -2281,13 +2292,15 @@ export class CdpController {
   }
 
   async eachChildFrame(target, options = {}, visit) {
-    const { filter = () => true, concurrency: requestedConcurrency, timeoutMs = 0 } = options;
+    const { filter = () => true, concurrency: requestedConcurrency, timeoutMs = 0, deadline, signal } = options;
+    const commandOptions = { deadline, signal };
     const concurrency = clampInt(requestedConcurrency, 1, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY);
 
     let tree = null;
     try {
-      tree = await this.sendCommand(target, 'Page.getFrameTree', {});
-    } catch (_) {
+      tree = await this.sendCommand(target, 'Page.getFrameTree', {}, this.commandTimeoutMs, commandOptions);
+    } catch (err) {
+      if (err?.isDeadlineExceeded || err?.isAborted) throw err;
       tree = null;
     }
     const rawCandidates = flattenFrameTree(tree?.frameTree).slice(1).map((frame) => ({
@@ -2301,7 +2314,7 @@ export class CdpController {
         if (child.type !== 'iframe') continue;
         let mainFrame;
         if (!child.url || child.url === 'about:blank') {
-          mainFrame = await this.childMainFrame({ tabId: target.tabId, sessionId: child.sessionId });
+          mainFrame = await this.childMainFrame({ tabId: target.tabId, sessionId: child.sessionId }, commandOptions);
           child.url = mainFrame?.url || '';
         }
         rawCandidates.push({
@@ -2320,7 +2333,7 @@ export class CdpController {
     const resolveScope = async (cand) => {
       if (cand.type === 'childSession') {
         const scope = childScope(cand.child.sessionId);
-        const mainFrame = cand.mainFrame ?? await this.childMainFrame(scope.target);
+        const mainFrame = cand.mainFrame ?? await this.childMainFrame(scope.target, commandOptions);
         return {
           scope,
           meta: { frameId: '', ownerFrameId: mainFrame?.id || '', sessionId: cand.child.sessionId, url: cand.frameUrl },
@@ -2330,14 +2343,15 @@ export class CdpController {
         const world = await this.sendCommand(target, 'Page.createIsolatedWorld', {
           frameId: cand.frame.id,
           worldName: 'agy-browser-use',
-        });
+        }, this.commandTimeoutMs, commandOptions);
         const contextId = world?.executionContextId;
         if (!contextId) throw new Error('no frame context');
         return {
           scope: { target, contextId },
           meta: { frameId: cand.frame.id, sessionId: '', url: cand.frameUrl },
         };
-      } catch (_) {
+      } catch (err) {
+        if (err?.isDeadlineExceeded || err?.isAborted) throw err;
         const child = this.findChildSession(cand.frameUrl);
         if (!child) throw new Error('frame not readable');
         return {
@@ -2354,7 +2368,8 @@ export class CdpController {
       };
       try {
         return await withTimeBudget(read(), timeoutMs);
-      } catch (_) {
+      } catch (err) {
+        if (err?.isDeadlineExceeded || err?.isAborted) throw err;
         return { ok: false, unread: labelOf(cand) };
       }
     };
@@ -2408,11 +2423,12 @@ export class CdpController {
     return { visited: results.length, unread, results };
   }
 
-  async childMainFrame(target) {
+  async childMainFrame(target, commandOptions = {}) {
     try {
-      const tree = await this.sendCommand(target, 'Page.getFrameTree', {});
+      const tree = await this.sendCommand(target, 'Page.getFrameTree', {}, this.commandTimeoutMs, commandOptions);
       return tree?.frameTree?.frame || null;
-    } catch (_) {
+    } catch (err) {
+      if (err?.isDeadlineExceeded || err?.isAborted) throw err;
       return null;
     }
   }
@@ -2619,16 +2635,16 @@ export class CdpController {
     return snapshot;
   }
 
-  async scopeFor(target, { sessionId, frameId, allowMainWorld = true } = {}) {
+  async scopeFor(target, { sessionId, frameId, allowMainWorld = true, deadline, signal } = {}) {
     if (sessionId) return { target: { tabId: target.tabId, sessionId }, contextId: undefined, local: true };
     try {
-      const targetFrameId = frameId || (await this.sendCommand(target, 'Page.getFrameTree', {}))?.frameTree?.frame?.id;
+      const targetFrameId = frameId || (await this.sendCommand(target, 'Page.getFrameTree', {}, this.commandTimeoutMs, { deadline, signal }))?.frameTree?.frame?.id;
       if (!targetFrameId) throw new Error('missing frame id');
-      const world = await this.sendCommand(target, 'Page.createIsolatedWorld', { frameId: targetFrameId, worldName: 'agy-browser-use' });
+      const world = await this.sendCommand(target, 'Page.createIsolatedWorld', { frameId: targetFrameId, worldName: 'agy-browser-use' }, this.commandTimeoutMs, { deadline, signal });
       if (!world?.executionContextId) throw new Error('missing isolated world context');
       return { target, contextId: world.executionContextId, local: false };
     } catch (err) {
-      if (err?.isDialogOpened || !allowMainWorld) throw err;
+      if (err?.isDialogOpened || err?.isDeadlineExceeded || err?.isAborted || !allowMainWorld) throw err;
       console.warn('Isolated world unavailable, using main world:', err?.message || err);
       return { target, contextId: undefined, local: false };
     }
@@ -2651,11 +2667,12 @@ export class CdpController {
         !scoped.contextId
         || err?.isDialogOpened
         || err?.isCommandTimeout
+        || err?.isAborted
         || !isContextLostError(err)
       ) {
         throw err;
       }
-      const fresh = await this.scopeFor(target, scopeOptions);
+      const fresh = await this.scopeFor(target, { ...scopeOptions, deadline: options.deadline, signal: options.signal });
       Object.assign(scoped, fresh);
       return this.evaluate(fresh.target, expression, { ...options, contextId: fresh.contextId });
     }
@@ -3005,10 +3022,10 @@ export class CdpController {
     });
   }
 
-  async textInChildFrames(target, text) {
+  async textInChildFrames(target, text, commandOptions = {}) {
     const expression = buildWaitProbeScript({ text, state: 'visible' });
-    const { results = [] } = await this.eachChildFrame(target, { filter: readableFrameUrl }, async (scope) => {
-      const probe = await this.evaluate(scope.target, expression, { contextId: scope.contextId });
+    const { results = [] } = await this.eachChildFrame(target, { filter: readableFrameUrl, ...commandOptions }, async (scope) => {
+      const probe = await this.evaluate(scope.target, expression, { contextId: scope.contextId, ...commandOptions });
       return Boolean(probe?.present);
     });
     return results.some((item) => Boolean(item.value));
@@ -3033,7 +3050,10 @@ export class CdpController {
       signal?.removeEventListener('abort', onAbort);
       return outcome === 'aborted' ? { ok: false, reason: 'aborted' } : { ok: true, detail: `waited ${timeout}ms` };
     }
+    const deadline = Date.now() + timeout;
     return this.withSession(tabId, async (target) => {
+      const pending = new AbortController();
+      const commandOptions = { deadline, signal: pending.signal };
       const textOnly = !ref && !String(url || '').trim();
       let expression;
       try {
@@ -3041,36 +3061,38 @@ export class CdpController {
       } catch (_) {
         return { ok: false, reason: 'bad_ref' };
       }
-      const scopeOptions = ref ? { sessionId, frameId } : {};
-      let scoped;
-      try {
-        scoped = await this.scopeFor(target, scopeOptions);
-      } catch (err) {
-        if (err?.isDialogOpened) throw err;
-        return { ok: false, reason: 'not_found' };
-      }
-      const started = Date.now();
+      const scopeOptions = { ...(ref ? { sessionId, frameId } : {}), ...commandOptions };
       let onAbort;
       const aborted = new Promise((resolve) => {
-        onAbort = () => resolve(null);
+        onAbort = () => {
+          pending.abort();
+          resolve(null);
+        };
         signal?.addEventListener('abort', onAbort, { once: true });
       });
+      if (signal?.aborted) pending.abort();
       try {
+        const scoped = await this.scopeFor(target, scopeOptions).catch((err) => {
+          if (err?.isDialogOpened || err?.isDeadlineExceeded || err?.isAborted) throw err;
+          return null;
+        });
+        if (!scoped) return { ok: false, reason: 'not_found' };
         while (true) {
           if (signal?.aborted) return { ok: false, reason: 'aborted' };
-          const probe = await Promise.race([
-            this.evaluateScoped(target, scopeOptions, expression, scoped),
-            aborted,
-          ]);
+          if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
+          const probe = await this.evaluateScoped(target, scopeOptions, expression, scoped, commandOptions);
           if (signal?.aborted) return { ok: false, reason: 'aborted' };
+          if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
           if (textOnly) {
-            const present = probe?.present || await this.textInChildFrames(target, text);
+            const present = probe?.present || await this.textInChildFrames(target, text, commandOptions);
+            if (signal?.aborted) return { ok: false, reason: 'aborted' };
+            if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
             const matched = state === 'hidden' ? !present : present;
             if (matched) return { ok: true, detail: state === 'hidden' ? 'hidden' : 'visible' };
           } else if (probe?.matched) {
             return { ok: true, detail: probe.detail || 'matched' };
           }
-          const left = timeout - (Date.now() - started);
+          const left = deadline - Date.now();
           if (left <= 0) return { ok: false, reason: 'timeout' };
           let timer;
           await Promise.race([
@@ -3079,8 +3101,13 @@ export class CdpController {
           ]);
           clearTimeout(timer);
         }
+      } catch (err) {
+        if (err?.isAborted) return { ok: false, reason: 'aborted' };
+        if (err?.isDeadlineExceeded) return { ok: false, reason: 'timeout' };
+        throw err;
       } finally {
         signal?.removeEventListener('abort', onAbort);
+        pending.abort();
       }
     });
   }
