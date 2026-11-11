@@ -1093,7 +1093,8 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         } catch (e) {
           return;
         }
-        if (!isLaidOut(el, rect)) return;
+        const fileInput = el.tagName === 'INPUT' && el.type === 'file';
+        if (!fileInput && !isLaidOut(el, rect)) return;
         if (blockedBy(el)) {
           omittedBlocked += 1;
           return;

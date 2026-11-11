@@ -943,6 +943,12 @@ async function testSensitiveDataMasking() {
     { ok: false, reason: 'file_type_not_accepted' },
   );
   assert.ok(!pdfInput.commands.includes('DOM.setFileInputFiles'));
+  for (const count of [1, 2]) {
+    const success = uploadInputController({ multiple: count > 1, accept: '', filesAfter: count });
+    const result = await success.controller.upload(1, { ref: 2, files: ['/tmp/a.txt', '/tmp/b.txt'].slice(0, count) });
+    assert.equal(result.ok, true);
+    assert.deepStrictEqual(result.target, { id: 'file', name: '', ref: '2' });
+  }
   const emptyAfter = uploadInputController({ multiple: false, accept: '', filesAfter: 0 });
   assert.deepStrictEqual(
     await emptyAfter.controller.upload(1, { ref: 2, path: '/tmp/a.txt' }),

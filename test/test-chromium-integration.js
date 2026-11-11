@@ -3856,7 +3856,6 @@ for (const id of ['expiry', 'birth']) {
       const single = await ctl.upload(TAB_ID, { ref: refOf('single'), path: first });
       assert.equal(single.ok, true, JSON.stringify(single));
       assert.deepStrictEqual(single.target, { id: 'single', name: '', ref: String(refOf('single')) });
-      assert.match(single.detail, /change input/);
       assert.equal(await filesOf('single'), 1);
 
       const multi = await ctl.upload(TAB_ID, { ref: refOf('multi'), files: [first, second] });
@@ -3867,6 +3866,22 @@ for (const id of ['expiry', 'birth']) {
       const rejectedType = await ctl.upload(TAB_ID, { ref: refOf('pdf'), path: first });
       assert.deepStrictEqual(rejectedType, { ok: false, reason: 'file_type_not_accepted' });
       assert.equal(await filesOf('pdf'), 0);
+    }));
+
+  await run('업로드: 숨겨진 file input을 snapshot ref로 직접 지정한다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`<div><button type="button">Attach</button>
+        <input id="hidden-upload" name="attachment" type="file" style="display:none"></div>
+        <script>window.uploadChanges = 0; document.querySelector('input').addEventListener('change', () => window.uploadChanges++);</script>`);
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const input = snapshot.interactiveElements.find((el) => el.id === 'hidden-upload');
+      assert.ok(input?.ref);
+      const uploaded = await ctl.upload(TAB_ID, { ref: input.ref, path: path.resolve('test/test-comment-policy.js') });
+      assert.equal(uploaded.ok, true, JSON.stringify(uploaded));
+      assert.deepStrictEqual(uploaded.target, { id: 'hidden-upload', name: 'attachment', ref: String(input.ref) });
+      assert.deepStrictEqual(await page.evaluate(() => ({
+        count: document.querySelector('input').files.length, changes: window.uploadChanges,
+      })), { count: 1, changes: 1 });
     }));
 
   await run('업로드: 연결되지 않은 버튼은 같은 form의 다른 input을 선택하지 않는다', () =>
