@@ -900,6 +900,8 @@ async function testSensitiveDataMasking() {
   assert.strictEqual(findUploadAcceptMismatch(['/tmp/clip.mp4'], 'audio/*'), '');
   assert.strictEqual(findUploadAcceptMismatch(['/tmp/clip.webm'], 'audio/webm'), '');
   assert.strictEqual(findUploadAcceptMismatch(['/tmp/clip.ogg'], 'image/*'), '/tmp/clip.ogg');
+  assert.strictEqual(findUploadAcceptMismatch(['/tmp/notes.__proto__'], 'image/*'), '');
+  assert.strictEqual(findUploadAcceptMismatch(['/tmp/notes.constructor'], 'text/plain'), '');
   const uploadInputController = (inputState) => {
     const controller = new CdpController();
     const commands = [];

@@ -1582,7 +1582,8 @@ export function findUploadAcceptMismatch(files, accept) {
     const file = normalizeUploadPath(rawFile);
     const name = (file.split(/[\\/]/).pop() || '').toLowerCase();
     const dot = name.lastIndexOf('.');
-    const mimes = dot > 0 ? UPLOAD_MIME_BY_EXTENSION[name.slice(dot + 1)] : undefined;
+    const ext = dot > 0 ? name.slice(dot + 1) : '';
+    const mimes = Object.hasOwn(UPLOAD_MIME_BY_EXTENSION, ext) ? UPLOAD_MIME_BY_EXTENSION[ext] : undefined;
     let matched = false;
     let undecidable = false;
     for (const token of tokens) {
