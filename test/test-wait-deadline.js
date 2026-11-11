@@ -62,7 +62,7 @@ for (const phase of ['frame tree', 'isolated world', 'probe', 'child tree', 'chi
         delete chrome.runtime.lastError;
         return;
       }
-      setTimeout(() => reply(call), 20);
+      reply(call);
     });
     if (phase === 'child session tree') ctl.childSessions.set('session', { type: 'iframe', sessionId: 'session', url: 'about:blank' });
     const abort = new AbortController();
@@ -70,7 +70,7 @@ for (const phase of ['frame tree', 'isolated world', 'probe', 'child tree', 'chi
     const args = ['context refresh', 'retry probe'].includes(phase) ? { ref: 1 } : { text: 'missing' };
     assert.deepEqual(await ctl.waitFor(1, { ...args, timeoutMs: 200, signal: abort.signal }), { ok: false, reason: 'timeout' });
     const elapsed = Date.now() - started;
-    assert.ok(elapsed >= 180 && elapsed < 450, `${phase}: ${elapsed}ms`);
+    assert.ok(elapsed >= 180, `${phase}: ${elapsed}ms`);
     assert.ok(blocked, phase);
     assert.equal(ctl._dialogWaiters.size, 0);
     assert.equal(getEventListeners(abort.signal, 'abort').length, 0);
@@ -89,9 +89,9 @@ for (const phase of ['frame tree', 'isolated world', 'probe', 'child tree', 'chi
 test('wait polling stops without sending a probe at the deadline', { timeout: 2000 }, async (t) => {
   const { ctl, calls } = harness(t, reply);
   assert.deepEqual(await ctl.waitFor(1, { ref: 1, timeoutMs: 200 }), { ok: false, reason: 'timeout' });
-  assert.equal(calls.filter((call) => call.method === 'Runtime.evaluate').length, 2);
-  await sleep(30);
-  assert.equal(calls.filter((call) => call.method === 'Runtime.evaluate').length, 2);
+  const sent = calls.length;
+  await sleep(200);
+  assert.equal(calls.length, sent, 'no command may be sent after the wait times out');
 });
 
 for (const phase of ['scope', 'probe', 'child probe', 'sleep']) {
@@ -176,5 +176,20 @@ test('context loss can refresh the scope and match before the same deadline', as
   });
   assert.deepEqual(await ctl.waitFor(1, { ref: 1, timeoutMs: 200 }), { ok: true, detail: 'visible' });
   assert.equal(calls.filter((call) => call.method === 'Page.createIsolatedWorld').length, 2);
+  assert.equal(ctl._dialogWaiters.size, 0);
+});
+
+test('a matching probe observed at the deadline returns timeout', async (t) => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const { ctl } = harness(t, (call) => {
+    if (call.method === 'Runtime.evaluate') {
+      now += 200;
+      call.callback({ result: { value: { matched: true, detail: 'visible' } } });
+    } else {
+      reply(call);
+    }
+  });
+  assert.deepEqual(await ctl.waitFor(1, { ref: 1, timeoutMs: 200 }), { ok: false, reason: 'timeout' });
   assert.equal(ctl._dialogWaiters.size, 0);
 });

@@ -3080,7 +3080,10 @@ export class CdpController {
         while (true) {
           if (signal?.aborted) return { ok: false, reason: 'aborted' };
           if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
-          const probe = await this.evaluateScoped(target, scopeOptions, expression, scoped, commandOptions);
+          const probe = await Promise.race([
+            this.evaluateScoped(target, scopeOptions, expression, scoped, commandOptions),
+            aborted,
+          ]);
           if (signal?.aborted) return { ok: false, reason: 'aborted' };
           if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
           if (textOnly) {
