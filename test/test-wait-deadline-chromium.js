@@ -80,7 +80,7 @@ for (const scenario of [
       assert.deepEqual(await ctl.waitFor(1, { ...scenario.args, timeoutMs: 1000 }), { ok: false, reason: 'timeout' });
       const elapsed = Date.now() - started;
       t.diagnostic(`timeoutMs=1000, busy=${scenario.duration}ms, elapsed=${elapsed}ms`);
-      assert.ok(elapsed >= 900 && elapsed < 1800, `${elapsed}ms`);
+      assert.ok(elapsed >= 900 && elapsed < scenario.duration, `${elapsed}ms`);
       assert.equal(ctl._dialogWaiters.size, 0);
       const sent = calls.length;
       assert.ok(busy);

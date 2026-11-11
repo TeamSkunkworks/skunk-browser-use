@@ -2058,36 +2058,58 @@ export class CdpController {
     this.onSessionChange?.(session.tabId, false);
   }
 
-  async withDebugger(tabId, fn) {
+  async withDebugger(tabId, fn, options = {}) {
     if (typeof chrome === 'undefined' || !chrome.debugger) {
       throw new Error('chrome.debugger API not available');
     }
     const target = { tabId };
-    await this.invokeDebugger(() => chrome.debugger.attach(target, '1.3'), 'attach');
+    let abandoned = false;
+    try {
+      await this.invokeDebugger(async () => {
+        await chrome.debugger.attach(target, '1.3');
+        if (abandoned) await ignoreErrorAsync(() => chrome.debugger.detach(target));
+      }, 'attach', options);
+    } catch (err) {
+      abandoned = true;
+      throw err;
+    }
     try {
       return await fn(target);
     } finally {
-      await ignoreErrorAsync(() => this.invokeDebugger(() => chrome.debugger.detach(target), 'detach'));
+      const detaching = Promise.resolve().then(() => chrome.debugger.detach(target));
+      detaching.catch(() => {});
+      await ignoreErrorAsync(() => this.invokeDebugger(() => detaching, 'detach', options));
     }
   }
 
-  invokeDebugger(work, label) {
+  invokeDebugger(work, label, { deadline, signal } = {}) {
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`CDP 응답 시간 초과: ${label}`)), this.commandTimeoutMs);
-      Promise.resolve()
-        .then(work)
-        .then((value) => {
-          clearTimeout(timer);
-          resolve(value);
-        })
-        .catch((err) => {
-          clearTimeout(timer);
-          reject(err);
-        });
+      const remaining = deadline === undefined ? Infinity : deadline - Date.now();
+      const timeoutError = () => Object.assign(new Error(`CDP 응답 시간 초과: ${label}`), {
+        isCommandTimeout: true,
+        isDeadlineExceeded: remaining <= this.commandTimeoutMs,
+      });
+      const abortError = () => Object.assign(new Error('CDP command aborted'), { isAborted: true });
+      if (signal?.aborted || remaining <= 0) {
+        reject(signal?.aborted ? abortError() : timeoutError());
+        return;
+      }
+      const finish = (settle, value) => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        settle(value);
+      };
+      const onAbort = () => finish(reject, abortError());
+      const timer = setTimeout(() => finish(reject, timeoutError()), Math.min(this.commandTimeoutMs, remaining));
+      signal?.addEventListener('abort', onAbort, { once: true });
+      Promise.resolve().then(work).then(
+        (value) => finish(resolve, value),
+        (err) => finish(reject, err),
+      );
     });
   }
 
-  async withSession(tabId, fn) {
+  async withSession(tabId, fn, options = {}) {
     const guarded = async (target) => {
       try {
         return await fn(target);
@@ -2100,7 +2122,7 @@ export class CdpController {
     if (this.session?.tabId === tabId) {
       return guarded(this.session.target);
     }
-    return this.withDebugger(tabId, guarded);
+    return this.withDebugger(tabId, guarded, options);
   }
 
   dialogBlocksTarget(target) {
@@ -3112,6 +3134,10 @@ export class CdpController {
         signal?.removeEventListener('abort', onAbort);
         pending.abort();
       }
+    }, { deadline, signal }).catch((err) => {
+      if (err?.isAborted) return { ok: false, reason: 'aborted' };
+      if (err?.isDeadlineExceeded) return { ok: false, reason: 'timeout' };
+      throw err;
     });
   }
 

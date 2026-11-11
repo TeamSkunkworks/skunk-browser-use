@@ -193,3 +193,40 @@ test('a matching probe observed at the deadline returns timeout', async (t) => {
   assert.deepEqual(await ctl.waitFor(1, { ref: 1, timeoutMs: 200 }), { ok: false, reason: 'timeout' });
   assert.equal(ctl._dialogWaiters.size, 0);
 });
+
+for (const phase of ['attach', 'detach']) {
+  for (const outcome of ['timeout', 'aborted']) {
+    test(`wait bounds ${phase} on ${outcome} and cleans up late attachment`, { timeout: 3000 }, async (t) => {
+      const { ctl, calls } = harness(t, reply);
+      ctl.session = null;
+      const abort = new AbortController();
+      let release;
+      let entered;
+      const started = new Promise((resolve) => { entered = resolve; });
+      let detached = 0;
+      chrome.debugger.attach = () => phase === 'attach'
+        ? new Promise((resolve) => { release = resolve; entered(); })
+        : Promise.resolve();
+      chrome.debugger.detach = () => {
+        detached++;
+        return phase === 'detach'
+          ? new Promise((resolve) => { release = resolve; entered(); })
+          : Promise.resolve();
+      };
+      ctl.scopeFor = async () => ({});
+      ctl.evaluateScoped = async () => ({ matched: true });
+      const waiting = ctl.waitFor(1, { ref: 1, timeoutMs: 200, signal: abort.signal });
+      await started;
+      if (outcome === 'aborted') abort.abort();
+      const result = await waiting;
+      assert.deepEqual(result, phase === 'detach'
+        ? { ok: true, detail: 'matched' }
+        : { ok: false, reason: outcome });
+      release();
+      await sleep(0);
+      assert.equal(detached, 1);
+      assert.equal(calls.length, 0);
+      assert.equal(getEventListeners(abort.signal, 'abort').length, 0);
+    });
+  }
+}
