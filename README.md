@@ -43,6 +43,7 @@ npm start
 - **MCP 서버**: 코딩 에이전트가 공유 토큰으로 단축어 실행, 실행 기록 조회, 현재 탭 관찰만 요청할 수 있습니다. 요청은 사이드 패널에 표시됩니다.
 - **자동화 & 스케줄링**: `/` 단축키 명령어 지원 및 한 번·매일/매주/매월 반복·시간 간격 반복 실행 예약 기능.
 - **화면 밖 요소 표시**: 화면 밖의 요소는 `(above)`·`(below)`·`(left)`·`(right)`로 표시하고 정렬도 뒤로 보냅니다. 같은 프로세스의 iframe뿐 아니라 교차 출처(사이트 격리로 별도 프로세스에 뜬) iframe 안의 요소도 부모 페이지의 스크롤 위치와 뷰포트를 기준으로 판정합니다. 초기 URL이 `about:blank`인 자식 프레임은 이후 읽기에서 URL을 다시 확인하므로 실제 페이지로 이동한 뒤에도 관찰과 텍스트 읽기·탐색에 포함됩니다.
+- **조상 영역에 잘린 요소**: `overflow: hidden/clip/auto/scroll` 조상의 가로·세로 클리핑과 shadow DOM·같은 출처 iframe 경계를 반영합니다. 완전히 잘린 요소는 `inViewport: false`와 `(clipped)`로 표시하고, 내부 스크롤 영역을 움직이거나 관찰된 ref를 클릭해 해당 영역 안으로 가져오도록 안내합니다. 높이·너비가 0인 접힌 패널의 자손은 `(collapsed)`로 표시하며 먼저 패널을 펼치도록 안내합니다. 일부라도 실제로 보이는 요소와 일반적인 페이지 위·아래 요소의 방향 표시는 유지합니다. 교차 출처 iframe의 내부 클리핑 상태도 부모 관찰에 유지합니다.
 - **범위형 위젯 관찰**: `slider`·`spinbutton`·`progressbar`·`meter`는 `aria-valuetext`를 가장 먼저 쓰고, 그다음 네이티브 range·meter·progress·input은 DOM 값을, 커스텀 위젯은 `aria-valuenow`를 `value`로 표시합니다. 경계도 네이티브 요소는 DOM의 `min`·`max`를, 커스텀 위젯은 `aria-valuemin`·`aria-valuemax`를 씁니다. 관찰 줄에 `min`·`max`를 함께 표시하며, 범위가 없는 spinbutton은 경계를 생략하고, 현재 값이 없는 progressbar는 값을 추정하지 않습니다. `progressbar`·`meter`는 읽기 전용이지만 값을 관찰에 남기려고 상호작용 목록에 넣어 ref를 붙입니다. 그래서 모델이 이를 클릭 대상으로 고를 수 있고, 요소 하나마다 관찰 줄이 한 줄 늘어납니다. 값 변화는 페이지 변화 판정에도 반영되므로, 값이 계속 바뀌는 진행 막대는 정지 감지를 늦출 수 있습니다.
 - **대화·실행 기록**: 상단 시계 아이콘에서 지난 대화를 다시 열어 턴 요약, 스텝 타임라인, 스텝별 지표를 확인합니다.
 - **탐색 이력 없음 처리**: `history`의 뒤로/앞으로 이동 대상이 없으면 예외 대신 `{ ok: false, reason: 'no_history' }`를 반환합니다. 탭 소멸 등 다른 API 오류는 기존 실패 처리로 전달합니다.
@@ -304,3 +305,5 @@ Chromium 통합 테스트는 실제 Chromium에서 `CdpController`를 실행하�
 npx playwright install chromium
 npm run test:chromium
 ```
+
+특정 Chromium 회귀만 실행하려면 `TEST_NAME_FILTER`에 테스트 이름의 정규식을 지정합니다. 예: `TEST_NAME_FILTER='overflow 클리핑' node test/test-chromium-integration.js`.

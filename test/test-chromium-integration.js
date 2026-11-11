@@ -563,6 +563,7 @@ async function withController(path, scenario) {
 }
 
 async function run(name, scenario) {
+  if (process.env.TEST_NAME_FILTER && !new RegExp(process.env.TEST_NAME_FILTER).test(name)) return;
   await scenario();
   console.log(`✓ ${name}`);
 }
@@ -3060,6 +3061,108 @@ for (const id of ['expiry', 'birth']) {
       assert.equal(await page.evaluate(() => document.body.dataset.picked), missing.match(/\d+/)[0]);
     }),
   );
+
+  await run('overflow 클리핑: 접힌 아코디언과 내부 목록을 구분하고 ref 클릭은 내부 영역을 스크롤한다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`<html><body style="margin:0;min-height:2000px">
+<button id="toggle" aria-expanded="false" aria-controls="panel" onclick="this.setAttribute('aria-expanded','true');document.getElementById('panel').style.height='40px'">Accordion</button>
+<div id="panel" style="height:0;overflow:hidden"><button id="accordion-item">Accordion item</button></div>
+<div id="list" style="height:300px;overflow:auto;border:1px solid">
+${Array.from({ length: 50 }, (_, i) => `<button id="row-${i}" style="display:block;height:40px;width:160px;flex-shrink:0" onclick="document.body.dataset.picked='${i}'">Row ${i}</button>`).join('')}
+</div>
+<button id="page-below" style="position:absolute;top:1800px">Page below</button>
+</body></html>`);
+      const initial = await ctl.takeSnapshot(TAB_ID);
+      const byId = (snapshot, id) => snapshot.interactiveElements.find((item) => item.id === id);
+      assert.equal(byId(initial, 'toggle').inViewport, true);
+      assert.equal(byId(initial, 'toggle').state, 'collapsed');
+      assert.equal(byId(initial, 'accordion-item').inViewport, false);
+      assert.equal(byId(initial, 'accordion-item').direction, 'collapsed');
+      assert.equal(byId(initial, 'row-0').inViewport, true);
+      assert.equal(byId(initial, 'row-7').inViewport, true, 'partially visible rows remain visible');
+      assert.equal(byId(initial, 'row-8').inViewport, false);
+      assert.equal(byId(initial, 'row-9').direction, 'clipped');
+      const lines = formatObservationLines(initial.interactiveElements);
+      assert.match(lines, /"Accordion item" \(collapsed\)/);
+      assert.match(lines, /"Row 9" \(clipped\)/);
+      assert.match(initial.overflowNote, /Scroll the containing area, or click a listed ref/);
+      assert.match(initial.overflowNote, /Expand the panel before using their refs/);
+      assert.match(initial.overflowNote, /1 interactive elements are below the fold/);
+      console.log('  overflow snapshot:', JSON.stringify({
+        accordion: byId(initial, 'accordion-item'), row9: byId(initial, 'row-9'), note: initial.overflowNote,
+      }));
+      const rowRef = byId(initial, 'row-9').ref;
+      const clicked = await ctl.click(TAB_ID, { ref: rowRef });
+      assert.equal(clicked.ok, true, JSON.stringify(clicked));
+      assert.equal(await page.evaluate(() => document.body.dataset.picked), '9');
+      assert.ok(await page.locator('#list').evaluate((el) => el.scrollTop) > 0);
+      assert.equal(await page.evaluate(() => scrollY), 0, 'ref click scrolls the internal list, not the page');
+      const afterClick = await ctl.takeSnapshot(TAB_ID);
+      assert.equal(byId(afterClick, 'row-9').ref, rowRef);
+      assert.equal(byId(afterClick, 'row-9').inViewport, true);
+      assert.equal(byId(afterClick, 'row-0').direction, 'clipped');
+      const expanded = await ctl.click(TAB_ID, { ref: byId(afterClick, 'toggle').ref });
+      assert.equal(expanded.ok, true, JSON.stringify(expanded));
+      assert.equal(byId(await ctl.takeSnapshot(TAB_ID), 'accordion-item').inViewport, true);
+      await page.locator('#page-below').evaluate((el) => el.remove());
+      const internalOnly = await ctl.takeSnapshot(TAB_ID);
+      assert.doesNotMatch(internalOnly.overflowNote, /below the fold|Scroll down to reach them/);
+    }),
+  );
+
+  await run('overflow 클리핑: 축별 overflow와 중첩 영역, shadow 및 슬롯 경계를 반영한다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`<style>body{margin:0}button{width:80px;height:30px}
+.box{position:absolute;width:100px;height:60px}
+</style>
+<div class="box" style="left:10px;top:10px;overflow-x:clip;overflow-y:visible"><button id="x-clipped" style="margin-left:120px">X clipped</button><button id="y-visible" style="margin-top:50px">Y visible</button></div>
+<div class="box" style="left:250px;top:10px;overflow-y:clip;overflow-x:visible"><button id="x-visible" style="margin-left:120px">X visible</button><button id="y-clipped" style="margin-top:50px">Y clipped</button></div>
+<div class="box" style="left:10px;top:200px;overflow:hidden"><div style="position:relative;left:80px;width:100px;height:60px;overflow:hidden"><button id="nested" style="margin-left:30px">Nested</button></div></div>
+<div id="host" class="box" style="left:250px;top:200px;overflow:hidden"><button id="slotted" slot="control">Slotted</button></div>
+<div class="box" style="left:500px;top:200px;overflow:scroll"><button id="scroll-clipped" style="margin-top:100px">Scroll clipped</button></div>
+<button aria-expanded="false" aria-controls="semantic-panel" style="position:absolute;top:350px">Collapsed controller</button>
+<div id="semantic-panel" class="box" style="left:10px;top:400px;height:10px;overflow:hidden"><button id="semantic-collapsed" style="margin-top:30px">Semantic collapsed</button></div>
+<button id="above" style="position:absolute;top:-40px">Above</button>
+<button id="right" style="position:absolute;left:1400px">Right</button>`);
+      await page.locator('#host').evaluate((el) => {
+        el.attachShadow({ mode: 'open' }).innerHTML = '<button id="shadow" style="margin-top:100px">Shadow clipped</button><div style="height:0;overflow:hidden"><slot name="control"></slot></div>';
+      });
+      const snapshot = await ctl.takeSnapshot(TAB_ID);
+      const byId = (id) => snapshot.interactiveElements.find((item) => item.id === id);
+      for (const id of ['x-clipped', 'y-clipped', 'nested', 'shadow', 'scroll-clipped']) {
+        assert.equal(byId(id).inViewport, false, id);
+        assert.equal(byId(id).direction, 'clipped', id);
+      }
+      assert.equal(byId('slotted').direction, 'collapsed');
+      assert.equal(byId('semantic-collapsed').direction, 'collapsed');
+      for (const id of ['x-visible', 'y-visible']) assert.equal(byId(id).inViewport, true, id);
+      assert.equal(byId('above').direction, 'above');
+      assert.equal(byId('right').direction, 'right');
+    }),
+  );
+
+  await run('overflow 클리핑: 같은 출처 및 교차 출처 iframe 내부 상태와 안내를 보존한다', async () => {
+    for (const framePath of ['/iframe-host', '/iframe-cross-host']) {
+      await withController(framePath, async ({ page, ctl }) => {
+        const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
+        await frame.evaluate(() => {
+          document.body.style.margin = '0';
+          document.body.innerHTML = '<div style="height:0;overflow:hidden"><button id="frame-collapsed">Frame collapsed</button></div><div style="height:60px;overflow:auto"><button id="frame-shown">Frame shown</button><button id="frame-clipped" style="display:block;margin-top:100px" onclick="document.body.dataset.picked=1">Frame clipped</button></div>';
+        });
+        const snapshot = await ctl.takeSnapshot(TAB_ID);
+        const byId = (id) => snapshot.interactiveElements.find((item) => item.id === id);
+        assert.equal(byId('frame-shown').inViewport, true, framePath);
+        assert.equal(byId('frame-collapsed').direction, 'collapsed', framePath);
+        assert.equal(byId('frame-clipped').inViewport, false, framePath);
+        assert.equal(byId('frame-clipped').direction, 'clipped', framePath);
+        assert.match(snapshot.overflowNote, /Scroll the containing area/, framePath);
+        assert.match(snapshot.overflowNote, /Expand the panel/, framePath);
+        const clicked = await ctl.click(TAB_ID, byId('frame-clipped'));
+        assert.equal(clicked.ok, true, JSON.stringify(clicked));
+        assert.equal(await frame.evaluate(() => document.body.dataset.picked), '1', framePath);
+      });
+    }
+  });
 
   await run('맨 아래까지 내린 뒤 위쪽 요소는 (above)로 세고, 맨 마지막 버튼도 find로 누른다', () =>
     withController('/many-rows', async ({ page, ctl }) => {

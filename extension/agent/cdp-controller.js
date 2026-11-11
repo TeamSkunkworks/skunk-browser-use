@@ -1,4 +1,4 @@
-import { clearAgyRefs, composePageTextSource, controlDisabled, FRAME_TEXT_LIMIT, frameTextBlock, getSnapshotScript, INTERACTIVE_QUERY, labelHelpersSource, PDF_VIEWER_NOTE, pageModalHelpersSource, stripPrivateUse, viewportGapOf } from './dom-snapshot.js';
+import { clearAgyRefs, CLIPPED_ELEMENTS_NOTE, COLLAPSED_ELEMENTS_NOTE, composePageTextSource, controlDisabled, FRAME_TEXT_LIMIT, frameTextBlock, getSnapshotScript, INTERACTIVE_QUERY, labelHelpersSource, PDF_VIEWER_NOTE, pageModalHelpersSource, stripPrivateUse, viewportGapOf } from './dom-snapshot.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from './ignore-error.js';
 import { createInteractionScope } from './interaction-scope.js';
 import { getPageFingerprintScript, PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
@@ -2272,11 +2272,17 @@ export class CdpController {
           centerX: (el.rect.centerX || 0) + offset.x,
           centerY: (el.rect.centerY || 0) + offset.y,
         };
-        const gap = viewportGapOf(el.rect, snapshot.viewport);
-        el.inViewport = !gap.direction;
-        el.direction = gap.direction;
+        if (el.direction !== 'clipped' && el.direction !== 'collapsed') {
+          const gap = viewportGapOf(el.rect, snapshot.viewport);
+          el.inViewport = !gap.direction;
+          el.direction = gap.direction;
+        }
       }
       snapshot.interactiveElements.push(el);
+      const note = el.direction === 'clipped' ? CLIPPED_ELEMENTS_NOTE : el.direction === 'collapsed' ? COLLAPSED_ELEMENTS_NOTE : '';
+      if (note && !snapshot.overflowNote?.includes(note)) {
+        snapshot.overflowNote = [snapshot.overflowNote, note].filter(Boolean).join('\n');
+      }
     }
   }
 
