@@ -93,6 +93,14 @@ test('복사 피드백은 버튼별로 재클릭 시 타이머를 갱신하고 �
     assert.equal(first.innerHTML, icon('copy', 14));
     assert.equal(first.getLabel(), '코드 복사');
     assert.equal(first.title, '코드 복사');
+
+    writeText = async () => {};
+    const tableButtonHTML = `${icon('copy', 16)}<span>표 복사(TSV)</span>`;
+    second.innerHTML = tableButtonHTML;
+    await copyWithFeedback(second, 'table', 16);
+    await copyWithFeedback(second, 'latest table', 16);
+    mock.timers.tick(1200);
+    assert.equal(second.innerHTML, tableButtonHTML);
   } finally {
     mock.timers.reset();
     if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
