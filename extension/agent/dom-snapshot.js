@@ -363,7 +363,7 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
       modalLines.push(...fresh);
       modalBudget -= joinedLength(fresh);
     }
-    return capTextWithin(live.concat(modalLines).join('\n'), limit);
+    return capTextWithin(live.concat(modalLines).join('\n'), limit, true);
   }
 
   for (const region of regions) {
@@ -374,7 +374,7 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
 
   const mainLines = unseen(main, null, limit + 1 - joinedLength(live));
   const bodyLines = unseen(doc.body, styled && main && isBlockLevel(main) ? main : null, limit + 1 - joinedLength(live) - joinedLength(mainLines));
-  return capTextWithin(live.concat(mainLines, bodyLines).join('\n'), limit);
+  return capTextWithin(live.concat(mainLines, bodyLines).join('\n'), limit, true);
 }
 
 export function frameTextBlock(url, text) {
