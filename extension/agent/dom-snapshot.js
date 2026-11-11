@@ -46,12 +46,56 @@ export const INTERACTIVE_QUERY = [
   '[contenteditable="plaintext-only"]',
 ].join(',');
 
+export const HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml';
+export const CUSTOM_INTERACTIVE_ROLES = [
+  'button', 'link', 'menuitem', 'treeitem', 'menuitemcheckbox', 'menuitemradio',
+  'tab', 'checkbox', 'radio', 'switch', 'searchbox', 'textbox', 'combobox', 'slider',
+  'spinbutton', 'progressbar', 'meter', 'option',
+];
+export const CUSTOM_GRID_ROLES = ['gridcell', 'row', 'columnheader'];
+export const CUSTOM_GRID_ATTRIBUTES = ['aria-selected', 'aria-expanded', 'aria-sort'];
+
+export function customElementState(el) {
+  if (!el || el.namespaceURI !== HTML_NAMESPACE) return '';
+  if (typeof el.localName !== 'string' || !el.localName.includes('-')) return '';
+  if (typeof el.hasAttribute !== 'function' || el.hasAttribute('role')) return '';
+  try {
+    if (typeof el.matches === 'function' && el.matches(':defined')) return 'defined';
+  } catch (e) {
+    return '';
+  }
+  return 'undefined';
+}
+
+export function isCustomRoleCandidate(el) {
+  return customElementState(el) === 'defined';
+}
+
+export function acceptedCustomRole(role, hasAttribute) {
+  const name = String(role || '').toLowerCase();
+  if (!name) return '';
+  if (CUSTOM_GRID_ROLES.includes(name)) {
+    return CUSTOM_GRID_ATTRIBUTES.some((attribute) => hasAttribute(attribute)) ? name : '';
+  }
+  return CUSTOM_INTERACTIVE_ROLES.includes(name) ? name : '';
+}
+
+export function describedCustomRole(node, axRole) {
+  const localName = String(node?.localName || '');
+  if (!localName.includes('-') || String(node?.nodeName || '') !== localName.toUpperCase()) return '';
+  const names = new Set();
+  const attributes = node?.attributes || [];
+  for (let index = 0; index < attributes.length; index += 2) names.add(attributes[index]);
+  if (names.has('role')) return '';
+  return acceptedCustomRole(axRole, (attribute) => names.has(attribute));
+}
+
 export function collectCustomElements(root = document) {
   const elements = [];
   const roots = [root];
   for (let index = 0; index < roots.length; index += 1) {
     for (const el of roots[index].querySelectorAll('*')) {
-      if (el.localName?.includes('-') && !el.hasAttribute('role')) elements.push(el);
+      if (isCustomRoleCandidate(el)) elements.push(el);
       if (el.shadowRoot) roots.push(el.shadowRoot);
       if (el.localName === 'iframe' || el.localName === 'frame') {
         try {
@@ -64,14 +108,23 @@ export function collectCustomElements(root = document) {
 }
 
 function interactiveCustomRole(el, roles) {
-  const role = roles.get(el) || '';
-  if (!role || el.hasAttribute('role')) return '';
-  if (['gridcell', 'row', 'columnheader'].includes(role)) {
-    return ['aria-selected', 'aria-expanded', 'aria-sort'].some((attribute) => el.hasAttribute(attribute)) ? role : '';
-  }
-  return ['button', 'link', 'menuitem', 'treeitem', 'menuitemcheckbox', 'menuitemradio',
-    'tab', 'checkbox', 'radio', 'switch', 'searchbox', 'textbox', 'combobox', 'slider',
-    'spinbutton', 'progressbar', 'meter', 'option'].includes(role) ? role : '';
+  if (!isCustomRoleCandidate(el)) return '';
+  return acceptedCustomRole(roles.get(el), (attribute) => el.hasAttribute(attribute));
+}
+
+export function customRolePagePrelude() {
+  return `const HTML_NAMESPACE = ${JSON.stringify(HTML_NAMESPACE)};
+const CUSTOM_INTERACTIVE_ROLES = ${JSON.stringify(CUSTOM_INTERACTIVE_ROLES)};
+const CUSTOM_GRID_ROLES = ${JSON.stringify(CUSTOM_GRID_ROLES)};
+const CUSTOM_GRID_ATTRIBUTES = ${JSON.stringify(CUSTOM_GRID_ATTRIBUTES)};
+const customElementState = ${customElementState.toString()};
+const isCustomRoleCandidate = ${isCustomRoleCandidate.toString()};
+const acceptedCustomRole = ${acceptedCustomRole.toString()};
+const interactiveCustomRole = ${interactiveCustomRole.toString()};`;
+}
+
+export function customRoleCountExpression() {
+  return `(() => { ${customRolePagePrelude()} return (${collectCustomElements.toString()})().length; })()`;
 }
 
 function inertNode(node) {
@@ -805,8 +858,8 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
   const viewportGapOf = ${viewportGapOf.toString()};
   const observationKeyOf = ${observationKeyOf.toString()};
   const interactiveQuery = ${JSON.stringify(INTERACTIVE_QUERY)};
+  ${customRolePagePrelude()}
   const customElementRoles = ${customRoleSource};
-  const interactiveCustomRole = ${interactiveCustomRole.toString()};
   const PAGE_TEXT_LIMIT = ${PAGE_TEXT_LIMIT};
   const LIVE_TEXT_LIMIT = ${LIVE_TEXT_LIMIT};
   const FRAME_TEXT_LIMIT = ${FRAME_TEXT_LIMIT};

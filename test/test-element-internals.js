@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
-import { CdpController } from '../extension/agent/cdp-controller.js';
+import { CdpController, CUSTOM_ROLE_ELEMENT_LIMIT } from '../extension/agent/cdp-controller.js';
 import { formatObservationLines } from '../extension/agent/dom-snapshot.js';
 
 async function withController(scenario) {
@@ -61,6 +61,7 @@ test('ElementInternals roles expose tabindex-free buttons without inventing inte
 <x-btn id="overridden" role="img">Decorative</x-btn><x-static id="static">Static content</x-static>
 <x-btn id="hidden" hidden>Hidden action</x-btn><div inert><x-btn id="inert">Blocked action</x-btn></div>
 <button id="native">Native action</button><div role="button" id="explicit">Explicit action</div>
+<svg><font-face id="svg"></font-face></svg><x-undef id="undef">Undefined</x-undef>
 <div id="host"></div><script>${DEFINE_BUTTON}
 customElements.define('x-static', class extends HTMLElement {});
 document.getElementById('host').attachShadow({mode:'open'}).innerHTML = '<x-btn id="shadow">Shadow publish</x-btn><button id="shadow-native">Shadow native</button>';
@@ -70,11 +71,11 @@ document.getElementById('host').attachShadow({mode:'open'}).innerHTML = '<x-btn 
       assert.ok(byId(snapshot, id)?.ref, `${id} needs a ref`);
       assert.equal(byId(snapshot, id).role, 'button');
     }
-    for (const id of ['static', 'overridden', 'hidden', 'inert']) assert.equal(byId(snapshot, id), undefined, id);
+    for (const id of ['static', 'overridden', 'hidden', 'inert', 'undef']) assert.equal(byId(snapshot, id), undefined, id);
     assert.match(formatObservationLines(snapshot.interactiveElements), /\[\d+\] button "Publish"/);
     assert.equal(await page.$eval('#publish', (el) => el.hasAttribute('tabindex')), false);
     assert.equal(await page.$eval('#publish', (el) => el.hasAttribute('role')), false);
-    assert.ok(calls.some(({ method, params }) => method === 'Accessibility.getPartialAXTree' && params.fetchRelatives === false));
+    assert.equal(calls.filter(({ method }) => method === 'Accessibility.getPartialAXTree').length, 6);
     assert.ok(!calls.some(({ method }) => method === 'Accessibility.getFullAXTree' || method === 'Accessibility.queryAXTree'));
     const groups = calls.filter(({ method }) => method === 'Runtime.releaseObjectGroup');
     assert.ok(groups.length > 0);
@@ -126,5 +127,25 @@ test('internal roles survive same-origin frame and isolated child-frame snapshot
     const inner = await ctl.readDomSnapshot({ target: { tabId: 1 }, contextId: world.executionContextId }, { stableRefs: true, refBase: 1000 });
     assert.equal(byId(inner, 'frame-button')?.role, 'button');
     assert.ok(byId(inner, 'frame-button')?.ref > 1000);
+  });
+});
+
+test('many defined custom elements are classified by role queries instead of one tree per element', async () => {
+  await withController(async ({ page, ctl, calls }) => {
+    const extras = Array.from({ length: CUSTOM_ROLE_ELEMENT_LIMIT }, (_, index) => `<x-static id="s${index}">Item ${index}</x-static>`).join('');
+    await page.setContent(`<style>x-btn,x-static{display:inline-block;padding:4px}</style>
+<x-btn id="publish">Publish</x-btn>${extras}<script>${DEFINE_BUTTON}
+customElements.define('x-static', class extends HTMLElement {});
+</script>`);
+    const snapshot = await ctl.takeSnapshot(1);
+    assert.equal(byId(snapshot, 'publish')?.role, 'button');
+    assert.ok(byId(snapshot, 'publish')?.ref);
+    assert.equal(calls.filter(({ method }) => method === 'Accessibility.getPartialAXTree').length, 0);
+    assert.ok(calls.some(({ method, params }) => method === 'Accessibility.queryAXTree' && params.role === 'button'));
+    assert.ok(!calls.some(({ method }) => method === 'Accessibility.getFullAXTree'));
+    await page.evaluate(() => {
+      window.internals.get(document.getElementById('publish')).role = 'generic';
+    });
+    assert.equal(byId(await ctl.takeSnapshot(1), 'publish'), undefined);
   });
 });
