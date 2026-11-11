@@ -7,6 +7,7 @@
   "description": "Local browser agent driven by agy CLI that acts without per-action approval",
   "permissions": [
     "sidePanel",
+    "contextMenus",
     "tabs",
     "tabGroups",
     "debugger",
