@@ -308,7 +308,7 @@ async function testObservationMasksSecretsOnRealChrome(client) {
 async function testInternationalSecretsOnRealChrome(client) {
   console.log('\n[TEST] International password, payment, and identity hints mask text inputs...');
   const fields = [
-    ...['Passwort', 'Kennwort', '密码', '密碼', 'Mot de passe', 'Contraseña', 'IBAN', 'Social security number'].map((label) => ({ label })),
+    ...['Passwort', 'Kennwort', '密码', '密碼', 'Mot de passe', 'Contraseña', '암호', '패스워드', '비번', 'パスワード', 'IBAN', 'Social security number'].map((label) => ({ label })),
     ...['cc_number', 'ccnum', 'cc-number', 'iban', 'social_security_number'].flatMap((hint) => [{ name: hint }, { id: hint }]),
   ].map((field, index) => ({ ...field, id: field.id || `secret-${index}`, value: `private-value-${index}` }));
   const html = fields.map(({ id, label, name, value }) => `<label for="${id}">${label || 'Field'}</label><input type="text" id="${id}" name="${name || ''}" value="${value}">`).join('');
