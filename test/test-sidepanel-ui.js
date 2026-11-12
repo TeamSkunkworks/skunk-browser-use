@@ -2546,3 +2546,150 @@ run('위험 동작 전 확인: 미확인 출처 도착 카드에는 건너뛰기
     assert.strictEqual(queries, 1);
   });
 });
+
+run('일시정지 후 추가 안내를 넣어 같은 실행으로 이어 가고, 500자 제한과 비밀 값 가림을 지킨다', async () => {
+  const messages = [];
+  let stepQueryCount = 0;
+  const bridge = (ws) => {
+    ws.onMessage((raw) => {
+      const msg = JSON.parse(String(raw));
+      messages.push(msg);
+      if (msg.type === 'check_status') {
+        ws.send(JSON.stringify({
+          type: 'status_result',
+          id: msg.id,
+          installed: true,
+          loggedIn: true,
+          availableModels: ['gemini-3.8-flash'],
+        }));
+      } else if (msg.type === 'query_action') {
+        stepQueryCount += 1;
+        if (stepQueryCount >= 2) {
+          ws.send(JSON.stringify({
+            type: 'action_result',
+            id: msg.id,
+            success: true,
+            action: { action: 'done', message: `안내 반영: ${msg.userNote || ''}` },
+            usage: { totalTokens: 15 },
+          }));
+        }
+      } else if (msg.type === 'stop') {
+        ws.send(JSON.stringify({ type: 'stopped', id: msg.id }));
+      }
+    });
+  };
+  await openSidepanel({
+    storage: {
+      secretValues: [{ name: 'apiKey', value: 'sk-ui-secret', domains: [] }],
+    },
+    bridge,
+  }, async (page) => {
+    await waitForReady(page);
+    assert.strictEqual(await isHidden(page, 'btnPause'), true);
+    assert.strictEqual(await isHidden(page, 'btnResume'), true);
+
+    await submitGoal(page, '필터 버튼 찾기');
+    await page.waitForFunction(() => !document.getElementById('btnPause').classList.contains('hidden'), null, { timeout: WAIT_MS });
+    assert.strictEqual(await isHidden(page, 'btnStop'), false);
+    assert.strictEqual(await isHidden(page, 'btnSend'), true);
+    assert.strictEqual(await isHidden(page, 'btnResume'), true);
+    while (!messages.some((m) => m.type === 'query_action')) await new Promise((r) => setTimeout(r, 10));
+
+    await page.click('#btnPause');
+    await page.waitForFunction(() => !document.getElementById('btnResume').classList.contains('hidden'), null, { timeout: WAIT_MS });
+    assert.strictEqual(await isHidden(page, 'btnPause'), true);
+    assert.strictEqual(await isHidden(page, 'btnStop'), false);
+    assert.strictEqual(await isHidden(page, 'btnSend'), true);
+    assert.ok(messages.some((m) => m.type === 'abort_query'), '일시정지 시 abort_query를 보냅니다');
+    assert.ok(!messages.some((m) => m.type === 'stop'), '일시정지 시 stop을 보내지 않습니다');
+
+    await page.evaluate(() => {
+      const file = new File([new Uint8Array([137, 80, 78, 71])], 'shot.png', { type: 'image/png' });
+      const event = new Event('paste', { bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'clipboardData', {
+        value: { items: [{ kind: 'file', type: 'image/png', getAsFile: () => file }] },
+      });
+      document.getElementById('promptInput').dispatchEvent(event);
+    });
+    assert.strictEqual(await isHidden(page, 'attachmentStrip'), true);
+    await waitForText(page, '#attachmentHint', '일시정지 중에는 텍스트 안내만 추가할 수 있어요.');
+
+    const longNote = `옆의 필터 sk-ui-secret 를 써 ${'가'.repeat(520)}`;
+    await page.fill('#promptInput', longNote);
+    await page.press('#promptInput', 'Enter');
+
+    await waitForText(page, '.turn-answer', '안내 반영:');
+    assert.strictEqual(await page.inputValue('#promptInput'), '');
+    assert.strictEqual(await isHidden(page, 'btnSend'), false);
+    assert.strictEqual(await isHidden(page, 'btnPause'), true);
+    assert.strictEqual(await isHidden(page, 'btnResume'), true);
+    assert.strictEqual(await isHidden(page, 'attachmentHint'), true);
+    assert.strictEqual(await isHidden(page, 'attachmentStrip'), true);
+    assert.ok(!('attachments' in messages.filter((m) => m.type === 'query_action')[1]));
+
+    const queries = messages.filter((m) => m.type === 'query_action');
+    assert.strictEqual(queries.length, 2);
+    assert.strictEqual(queries[1].runId, queries[0].runId);
+    assert.strictEqual(queries[1].goal, '필터 버튼 찾기');
+    assert.ok(queries[1].userNote.includes('{{secret:apiKey}}'));
+    assert.ok(!queries[1].userNote.includes('sk-ui-secret'));
+    assert.strictEqual(queries[1].userNote.length, 500);
+  });
+});
+
+run('예약 실행에는 일시정지 버튼을 두지 않고, 일시정지 중 중지는 실행을 끝낸다', async () => {
+  const messages = [];
+  let releaseScheduled;
+  const bridge = (ws) => {
+    ws.onMessage((raw) => {
+      const msg = JSON.parse(String(raw));
+      messages.push(msg);
+      if (msg.type === 'check_status') {
+        ws.send(JSON.stringify({
+          type: 'status_result',
+          id: msg.id,
+          installed: true,
+          loggedIn: true,
+          availableModels: ['gemini-3.8-flash'],
+        }));
+      } else if (msg.type === 'query_action') {
+        if (msg.goal === '예약 실행 확인') {
+          releaseScheduled = () => ws.send(JSON.stringify({
+            type: 'action_result',
+            id: msg.id,
+            success: true,
+            action: { action: 'done', message: '예약 완료' },
+            usage: { totalTokens: 10 },
+          }));
+        }
+      } else if (msg.type === 'stop') {
+        ws.send(JSON.stringify({ type: 'stopped', id: msg.id }));
+      }
+    });
+  };
+  await openSidepanel({ bridge }, async (page) => {
+    await waitForReady(page);
+    await page.evaluate(() => window.__agyPortObjects[0].onMessage.emit({
+      type: 'TRIGGER_SCHEDULED_RUN',
+      shortcut: { id: 'sched-no-pause', prompt: '예약 실행 확인' },
+    }));
+    await page.waitForFunction(() => !document.getElementById('btnStop').classList.contains('hidden'), null, { timeout: WAIT_MS });
+    assert.strictEqual(await isHidden(page, 'btnPause'), true);
+    assert.strictEqual(await isHidden(page, 'btnResume'), true);
+    while (!releaseScheduled) await new Promise((r) => setTimeout(r, 10));
+    releaseScheduled();
+    await waitForText(page, '.turn-answer', '예약 완료');
+
+    await submitGoal(page, '중지 확인');
+    await page.waitForFunction(() => !document.getElementById('btnPause').classList.contains('hidden'), null, { timeout: WAIT_MS });
+    await page.click('#btnPause');
+    await page.waitForFunction(() => !document.getElementById('btnResume').classList.contains('hidden'), null, { timeout: WAIT_MS });
+    await page.click('#btnStop');
+    await waitForText(page, '.turn-error-title', '작업 중지');
+    assert.ok(messages.some((m) => m.type === 'stop'));
+    assert.strictEqual(await isHidden(page, 'btnSend'), false);
+    assert.strictEqual(await isHidden(page, 'btnPause'), true);
+    assert.strictEqual(await isHidden(page, 'btnResume'), true);
+    assert.strictEqual(await isHidden(page, 'btnStop'), true);
+  });
+});

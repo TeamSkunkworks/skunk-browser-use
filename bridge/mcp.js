@@ -80,24 +80,24 @@ export function takeStdioMessages(buffer) {
       continue;
     }
     const framed = rest.subarray(start);
-    const sep = headerEnd(framed);
-    if (!sep) {
-      const nl = framed.indexOf(0x0a);
-      if (nl === -1) break;
-      const line = framed.subarray(0, nl).toString('utf8').replace(/\r$/, '').trim();
-      if (/^[A-Za-z][A-Za-z0-9-]*\s*:/.test(line)) break;
+    const nl = framed.indexOf(0x0a);
+    if (nl === -1) break;
+    const line = framed.subarray(0, nl).toString('utf8').replace(/\r$/, '').trim();
+    if (!/^content-length\s*:/i.test(line)) {
       rest = rest.subarray(start + nl + 1);
-      if (line) messages.push(line);
+      if (line && !/^[A-Za-z][A-Za-z0-9-]*\s*:/.test(line)) messages.push(line);
       continue;
     }
+    const sep = headerEnd(framed);
+    if (!sep) break;
     const header = framed.subarray(0, sep.end).toString('utf8');
     const match = /content-length:\s*(\d+)/i.exec(header);
+    const bodyStart = start + sep.end + sep.sep;
     if (!match) {
-      rest = rest.subarray(start + sep.end + sep.sep);
+      rest = rest.subarray(bodyStart);
       continue;
     }
     const length = Number(match[1]);
-    const bodyStart = start + sep.end + sep.sep;
     if (rest.length < bodyStart + length) break;
     messages.push(rest.subarray(bodyStart, bodyStart + length).toString('utf8'));
     rest = rest.subarray(bodyStart + length);

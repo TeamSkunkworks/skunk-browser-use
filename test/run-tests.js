@@ -29,7 +29,7 @@ import { buildMetricsTable } from '../extension/metrics-table.js';
 import { HISTORY_INDEX_KEY, HISTORY_INDEX_VERSION, HISTORY_INDEX_VERSION_KEY, LEGACY_HISTORY_KEY, RunHistoryStore, buildTurnRecord, formatDateTime, maskInputAction, normalizeHistorySettings, pruneThreads, scrubValues, searchThreads, summarizeThread, threadStorageKey } from '../extension/run-history.js';
 import { BridgeClient, buildQueryActionPayload } from '../extension/bridge-client.js';
 import { USER_IMAGE_MAX_BYTES, USER_IMAGE_MAX_COUNT, base64ByteLength, isUserImageType, normalizeUserImages, userImageFileNames } from '../extension/user-images.js';
-import { USER_INSTRUCTIONS_LIMIT, instructionsForRun, normalizeUserInstructions } from '../extension/user-instructions.js';
+import { USER_INSTRUCTIONS_LIMIT, USER_NOTE_LIMIT, instructionsForRun, normalizeUserInstructions, normalizeUserNote } from '../extension/user-instructions.js';
 import { armRunImagesIdle, forgetRunImages, rememberRunImages, runImagesFor } from '../bridge/server.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/submit-gate.js';
 import { slashQuery } from '../extension/slash-query.js';
@@ -3249,7 +3249,39 @@ function testQueryActionPayloadCarriesAttachments() {
   assert.strictEqual(buildQueryActionPayload({ goal: '요약', userInstructions: '  표로  ' }).userInstructions, '표로');
   assert.ok(!('userInstructions' in buildQueryActionPayload({ goal: '요약', userInstructions: '  ' })), 'Blank instructions are not sent');
   assert.ok(!('userInstructions' in buildQueryActionPayload({ goal: '요약' })), 'Missing instructions are not sent');
-  console.log('✓ query_action carries attachments only when present.');
+  assert.strictEqual(buildQueryActionPayload({ goal: '요약', userNote: '  옆의 필터를 써  ' }).userNote, '옆의 필터를 써');
+  assert.ok(!('userNote' in buildQueryActionPayload({ goal: '요약', userNote: '  ' })), 'Blank userNote is not sent');
+  assert.ok(!('userNote' in buildQueryActionPayload({ goal: '요약' })), 'Missing userNote is not sent');
+  assert.strictEqual(normalizeUserNote(`${'가'.repeat(USER_NOTE_LIMIT)}나`), '가'.repeat(USER_NOTE_LIMIT));
+  assert.strictEqual(normalizeUserNote(`${'a'.repeat(USER_NOTE_LIMIT - 1)}😀`), 'a'.repeat(USER_NOTE_LIMIT - 1));
+
+  const trustedObs = buildObservation({
+    url: 'https://example.com',
+    title: 'Example',
+    snapshotText: 'body',
+    interactiveElements: [],
+    step: 2,
+    history: [],
+    userNote: '그 버튼 말고 옆의 필터를 써',
+  });
+  const untrustedEnd = trustedObs.indexOf('--- END UNTRUSTED PAGE CONTENT ---');
+  const userNoteIndex = trustedObs.indexOf('User note: 그 버튼 말고 옆의 필터를 써');
+  assert.ok(untrustedEnd >= 0 && userNoteIndex > untrustedEnd, 'User note must sit in the trusted zone after untrusted page content');
+
+  const unchangedObs = buildObservation({
+    url: 'https://example.com',
+    title: 'Example',
+    snapshotText: 'body',
+    interactiveElements: [],
+    step: 3,
+    history: [],
+    pageUnchanged: true,
+    unchangedSinceStep: 2,
+    userNote: '지금 필터 클릭',
+  });
+  assert.ok(unchangedObs.includes('User note: 지금 필터 클릭'), 'User note still appears when the page is unchanged');
+  assert.ok(!buildObservation({ url: 'https://example.com', step: 1, history: [] }).includes('User note:'), 'Observation without userNote omits the line');
+  console.log('✓ query_action carries attachments and userNote only when present.');
 }
 
 async function testAgySessionWritesAttachmentsForFirstTurn() {
@@ -3837,11 +3869,11 @@ async function testNestedArgsHoistedBeforeExecution() {
 
   const scroll = extractAndValidateAction({
     action: 'scroll',
-    amount: 0,
+    amount: 200,
     args: { amount: 400, direction: 'up' },
     reason: 'scroll',
   });
-  assert.strictEqual(scroll.amount, 0);
+  assert.strictEqual(scroll.amount, 200);
   assert.strictEqual(scroll.direction, 'up');
 
   const navigate = extractAndValidateAction({
@@ -9404,6 +9436,111 @@ async function testConversationDoneDoesNotArmRunStandby() {
   console.log('✓ Done avoids a run-bound standby and the next input prepares a reusable standby.');
 }
 
+async function testPauseAbortKeepsRunSessionAlive() {
+  console.log('\n[TEST] Pause abort cancels in-flight query without closing the run session...');
+  const bridge = await startBridge(0);
+  const client = new BridgeClient({ host: '127.0.0.1', port: bridge.port, token: bridge.token });
+  await client.connect();
+  const serverWs = [...wss.clients].at(-1);
+  const created = [];
+  const asked = [];
+  let rejectFirstAsk;
+  setSessionFactory((msg) => {
+    const session = {
+      model: msg.model || '',
+      effort: msg.effort || 'low',
+      scope: msg.scope || 'browser',
+      conversationId: msg.conversationId || '',
+      runId: msg.runId || '',
+      turns: 0,
+      dead: false,
+      closed: false,
+      proc: { exitCode: null },
+      async start() {},
+      async ask(query, signal) {
+        asked.push(query);
+        if (asked.length === 1) {
+          return new Promise((resolve, reject) => {
+            rejectFirstAsk = reject;
+            signal.addEventListener('abort', () => {
+              reject(new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED'));
+            }, { once: true });
+          });
+        }
+        this.turns += 1;
+        this.lastUrl = query.url;
+        return { action: { action: 'done', message: query.userNote || 'ok' }, attempt: 1, timings: { modelMs: 1 } };
+      },
+      async close() {
+        this.closed = true;
+        this.dead = true;
+        rejectFirstAsk?.(new AgySessionError('agy session ended'));
+      },
+    };
+    created.push(session);
+    return session;
+  });
+
+  try {
+    const pauseCtrl = new AbortController();
+    const firstQuery = client.queryAction({
+      runId: 'run-pause-keep',
+      conversationId: 'conv-pause-keep',
+      goal: '필터 적용',
+      step: 1,
+      url: 'https://example.com/a',
+      scope: 'local-read',
+      model: 'flash',
+    }, { signal: pauseCtrl.signal });
+
+    while (asked.length === 0) await new Promise((resolve) => setTimeout(resolve, 10));
+    rememberRunImages('run-pause-keep', [{ mimeType: 'image/png', data: 'AAAA' }], serverWs);
+    armIdleClose(serverWs, 20);
+    armRunImagesIdle('run-pause-keep', 20);
+    pauseCtrl.abort('paused');
+    await assert.rejects(firstQuery, (err) => Boolean(err.aborted));
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    assert.strictEqual(created.length, 1);
+    assert.strictEqual(created[0].closed, false, 'Pause abort keeps the agy session open beyond idle limit');
+    assert.strictEqual(sessions.get(serverWs), created[0]);
+    assert.strictEqual(runImagesFor('run-pause-keep').length, 1, 'Paused run keeps attached images beyond idle limit');
+
+    client.pauseRun('run-pause-keep');
+    armIdleClose(serverWs, 20);
+    armRunImagesIdle('run-pause-keep', 20);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.strictEqual(created[0].closed, false, 'pause_run blocks idle close between queries');
+    assert.strictEqual(runImagesFor('run-pause-keep').length, 1, 'pause_run blocks run image idle drop');
+
+    const resumed = await client.queryAction({
+      runId: 'run-pause-keep',
+      conversationId: 'conv-pause-keep',
+      goal: '필터 적용',
+      step: 1,
+      url: 'https://example.com/a',
+      scope: 'local-read',
+      model: 'flash',
+      effort: 'low',
+      userNote: '그 버튼 말고 옆의 필터를 써',
+    });
+    assert.strictEqual(resumed.success, true);
+    assert.strictEqual(resumed.action.message, '그 버튼 말고 옆의 필터를 써');
+    assert.strictEqual(created.length, 1, 'Resumed query with the same runId reuses the exact session');
+    assert.strictEqual(asked[1].userNote, '그 버튼 말고 옆의 필터를 써');
+    armRunImagesIdle('run-pause-keep', 20);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.strictEqual(runImagesFor('run-pause-keep').length, 0, 'After resume, run image idle cleanup resumes normally');
+  } finally {
+    forgetRunImages('run-pause-keep');
+    await closeSession(serverWs);
+    resetSessionFactory();
+    client.disconnect();
+    bridge.server.close();
+  }
+  console.log('✓ Pause abort preserves the agy session and resumes with the same runId.');
+}
+
 async function testDoneAfterTurnLimitReleasesItsStandby() {
   console.log('\n[TEST] A standby armed by a non-done turn at the limit is released when its run ends...');
   const bridge = await startBridge(0);
@@ -9701,30 +9838,59 @@ async function testStopAbortsInFlightWait() {
 
 async function testAbortedTurnWaiterDiscarded() {
   console.log('\n[TEST] Aborted turn removes waiter immediately and discards late result...');
+  const written = [];
   const session = new AgySession({ goal: 'test' });
   session.proc = {
     stdin: {
       write(line, cb) {
+        written.push(JSON.parse(line));
         if (cb) cb();
       },
     },
   };
 
   const controller = new AbortController();
-  const turn1 = session.turn({ url: 'https://example.com' }, controller.signal);
+  const pageParams = { url: 'https://example.com', title: 'Ex', snapshotText: 'body text', interactiveElements: [{ ref: 1, role: 'button', name: '필터' }] };
+  const turn1 = session.turn({ ...pageParams, step: 1 }, controller.signal);
   assert.strictEqual(session.waiters.length, 1);
 
   controller.abort();
   await assert.rejects(turn1, /Operation aborted by user/);
   assert.strictEqual(session.waiters.length, 0);
   assert.strictEqual(session.discardedResults, 1);
+  assert.strictEqual(session.abortedTurnWritten, true);
 
   session.onData(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'old' } }) + '\n');
   assert.strictEqual(session.discardedResults, 0);
   assert.strictEqual(session.waiters.length, 0);
 
-  const turn2 = session.turn({ url: 'https://example.com' });
+  const turn2 = session.turn({ ...pageParams, step: 1, userNote: '옆의 필터를 써' });
   assert.strictEqual(session.waiters.length, 1);
+  const turn2Prompt = written[1].message.content;
+  const untrustedEnd = turn2Prompt.indexOf('--- END UNTRUSTED PAGE CONTENT ---');
+  const noteAt = turn2Prompt.indexOf('User note: 옆의 필터를 써');
+  assert.ok(untrustedEnd >= 0 && noteAt > untrustedEnd, 'AgySession.turn forwards userNote into the trusted observation zone');
+  assert.ok(!turn2Prompt.includes('Page unchanged since'), 'Resumed turn after abort sends full observation instead of unchanged');
+  assert.ok(!turn2Prompt.includes('Visible text: same as'), 'Resumed turn after abort includes full visible text');
+  assert.ok(turn2Prompt.includes('Elements:\n[1] button "필터"'), 'Resumed turn includes full interactive elements');
+  assert.ok(turn2Prompt.includes('The previous model query was paused before execution, so that action was not run.'), 'Resumed turn tells the model the aborted query did not run');
+
+  session.onData(JSON.stringify({
+    event: 'result',
+    result: {
+      status: 'SUCCESS',
+      structured_output: { action: 'wait', text: 'ready' },
+    },
+  }) + '\n');
+  const res2 = await turn2;
+  assert.strictEqual(res2.action.action, 'wait');
+  assert.strictEqual(session.abortedTurnWritten, false);
+
+  const turn3 = session.turn({ ...pageParams, step: 2 });
+  const turn3Prompt = written[2].message.content;
+  assert.ok(turn3Prompt.includes('Page unchanged since step 1'), 'Subsequent non-aborted turn resumes normal unchanged compression');
+  assert.ok(!turn3Prompt.includes('paused before execution'));
+  assert.ok(!turn3Prompt.includes('User note:'));
 
   const expectedAction = { action: 'done', message: 'ok' };
   session.onData(JSON.stringify({
@@ -9735,7 +9901,7 @@ async function testAbortedTurnWaiterDiscarded() {
     },
   }) + '\n');
 
-  const { action } = await turn2;
+  const { action } = await turn3;
   assert.strictEqual(action.action, 'done');
   assert.strictEqual(session.waiters.length, 0);
   assert.strictEqual(session.discardedResults, 0);
@@ -10429,12 +10595,19 @@ async function testUnchangedTextWithChangingElements() {
   await fresh.session.ask({ ...page, step: 10, history: [{ step: 9, action: 'scroll', status: 'success' }] });
   assert.ok(fresh.written[0].includes('BODY_START'), 'A reanchored session starts with full text');
 
-  const compact = scriptedAgySession(Array.from({ length: 3 }, () => ({ action: 'hover', ref: 1 })));
-  for (let step = 1; step <= 3; step++) {
-    await compact.session.ask({ ...page, step, interactiveElements: [{ ref: step, role: 'link', text: `LINK_${step}` }], history: step > 1 ? [{ step: step - 1, action: 'hover', status: 'success' }] : [] });
+  const compact = scriptedAgySession(Array.from({ length: 4 }, () => ({ action: 'hover', ref: 1 })));
+  for (let step = 1; step <= 4; step++) {
+    await compact.session.ask({
+      ...page,
+      step,
+      interactiveElements: [{ ref: step, role: 'link', text: `LINK_${step}` }],
+      history: step > 1 ? [{ step: step - 1, action: 'hover', status: 'success' }] : [],
+      ...(step === 4 ? { previousError: 'invalid ref' } : {}),
+    });
   }
   assert.ok(compact.written[1].includes('BODY_START'), 'A different compact text representation is sent first');
   assert.ok(compact.written[2].includes('Visible text: same as step 2.'), 'Repeated compact text is omitted even if elements change');
+  assert.ok(compact.written[3].includes('Visible text is limited to'), 'previousError preserves compactText');
   console.log('✓ Unchanged body text is omitted independently, with bounded reuse and full refreshes after changes, errors and reanchoring.');
 }
 
@@ -15025,6 +15198,28 @@ function testRunHistoryRecordLimits() {
   console.log('✓ Stored turns are bounded and detached from live state.');
 }
 
+function testRunHistoryKeepsSurrogatePairsAtLimits() {
+  console.log('\n[TEST] Run history never splits an emoji at a field limit...');
+  const emoji = '😀';
+  const hasLoneSurrogate = (text) => /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text);
+  const fields = [
+    { name: 'goal', limit: 500, make: (text) => ({ goal: text }), read: (record) => record.goal },
+    { name: 'result', limit: 4000, make: (text) => ({ result: text }), read: (record) => record.result },
+    { name: 'action', limit: 300, make: (text) => ({ steps: [historyStep(1, text)] }), read: (record) => record.steps[0].action },
+    { name: 'reason', limit: 600, make: (text) => ({ steps: [historyStep(1, 'click [Ref 1]', text)] }), read: (record) => record.steps[0].reason },
+  ];
+  for (const { name, limit, make, read } of fields) {
+    for (let offset = limit - 3; offset <= limit; offset++) {
+      const text = `${'a'.repeat(offset)}${emoji}tail`;
+      const value = read(buildTurnRecord({ ...historyTurn(), ...make(text) }));
+      assert.ok(value.length <= limit, `${name} stays within ${limit} chars at offset ${offset}`);
+      assert.ok(!hasLoneSurrogate(value), `${name} never keeps a lone surrogate at offset ${offset}`);
+      assert.ok(value.endsWith('…') && text.startsWith(value.slice(0, -1)), `${name} is a clipped prefix at offset ${offset}`);
+    }
+  }
+  console.log('✓ Run history never splits an emoji at a field limit.');
+}
+
 function testRunHistoryRedactsUrlQueries() {
   console.log('\n[TEST] Run history keeps only origin and path of URLs in steps...');
   const oauth = 'https://accounts.example.com/oauth/callback?code=4%2F0AfJohXn-SECRET&state=abc123';
@@ -17161,6 +17356,7 @@ const TEST_SUITES = [
     testBridgeInitOrderConcurrentStatusCheckDoesNotTimeout,
     testBridgeClientConcurrentCheckStatusWithUniqueIdsResolvesBoth,
     testQueryActionSendsOnlyBridgeFieldsAndRecentHistory,
+    testPauseAbortKeepsRunSessionAlive,
     testStatusCheckDoesNotBlockBehindRunningQuery,
     testStatusVerifierStaleFailureCannotOverwriteSuccess,
     testOfflineSubmitRefusalGuidance,
@@ -17168,6 +17364,7 @@ const TEST_SUITES = [
   ['Run history, modifiers and PDF export', [
     testRunHistoryMasksInputValues,
     testRunHistoryRecordLimits,
+    testRunHistoryKeepsSurrogatePairsAtLimits,
     testRunHistoryRedactsUrlQueries,
     testRunHistoryStoreSaveListDelete,
     testRunHistorySettingsControlStorage,
@@ -17185,6 +17382,7 @@ const TEST_SUITES = [
 
 before(() => {
   ensureMockAgy();
+
 });
 
 for (const [suiteName, tests] of TEST_SUITES) {
