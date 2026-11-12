@@ -1013,6 +1013,27 @@ try {
       }),
     );
   }
+  await run('중첩 네이티브 모달은 가려진 아래 버튼을 차단하고 위 모달을 닫으면 복원한다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`<style>dialog { position:fixed; inset:0; width:200px; height:120px; }</style>
+        <dialog id="lower"><button id="lower-action">Lower action</button></dialog>
+        <dialog id="upper"><button id="upper-action">Upper action</button></dialog>`);
+      await page.evaluate(() => {
+        document.getElementById('lower').showModal();
+        document.getElementById('upper').showModal();
+      });
+      const stacked = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.deepEqual(stacked.interactiveElements.map((el) => el.id), ['upper-action']);
+      assert.equal(stacked.interactiveElements[0].inViewport, true);
+      assert.match(stacked.overflowNote, /1 controls blocked/);
+      assert.equal(await page.locator('#lower-action').getAttribute('data-agy-ref'), null);
+      await page.evaluate(() => document.getElementById('upper').close());
+      const restored = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.deepEqual(restored.interactiveElements.map((el) => el.id), ['lower-action']);
+      assert.equal(restored.interactiveElements[0].inViewport, true);
+      assert.equal(restored.overflowNote, '');
+    }));
+
   await run('클릭을 통과시키는 전체 화면 ARIA 오버레이는 배경 본문을 유지한다', () =>
     withController('/quiet', async ({ page, ctl }) => {
       await page.setContent('<main><button>BG main action</button></main><div role="dialog" aria-modal="true" style="position:fixed;inset:0;pointer-events:none"><p>OVERLAY TEXT</p></div>');

@@ -72,7 +72,7 @@ export function createInteractionScope() {
       const nativeIndex = chain.findIndex((ancestor) => ancestor.matches?.('dialog:modal'));
       const inertChain = nativeIndex < 0 ? chain : chain.slice(0, nativeIndex + 1);
       if (inertChain.some((ancestor) => ancestor.hasAttribute?.('inert'))) return 'inert';
-      if (modals.length && !modals.some((modal) => chain.includes(modal)) && (trusted || !isTopmostAtVisibleCenter(node, modals))) return 'modal';
+      if (modals.length && ((trusted && !modals.some((modal) => chain.includes(modal))) || !isTopmostAtVisibleCenter(node, modals))) return 'modal';
       try { node = doc.defaultView?.frameElement; } catch (e) { node = null; }
     }
     return '';
