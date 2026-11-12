@@ -111,7 +111,7 @@ export function extractHttpToken(req) {
 
 const clientRuns = new WeakMap();
 const pausedRuns = new WeakMap();
-const pausedRunIds = new Map();
+const pausedRunIds = new Set();
 
 function markRunPaused(ws, runId) {
   let runs = pausedRuns.get(ws);
@@ -122,7 +122,7 @@ function markRunPaused(ws, runId) {
   const key = runId || '';
   if (!runs.has(key)) {
     runs.add(key);
-    if (key) pausedRunIds.set(key, (pausedRunIds.get(key) || 0) + 1);
+    if (key) pausedRunIds.add(key);
   }
   clearIdleClose(ws, sessions);
   clearIdleClose(ws, isolatedSessions);
@@ -133,31 +133,18 @@ function unmarkRunPaused(ws, runId) {
   const runs = pausedRuns.get(ws);
   if (!runs) return;
   if (runId) {
-    if (runs.delete(runId)) {
-      const count = (pausedRunIds.get(runId) || 1) - 1;
-      if (count <= 0) pausedRunIds.delete(runId);
-      else pausedRunIds.set(runId, count);
-    }
+    if (runs.delete(runId)) pausedRunIds.delete(runId);
   } else {
     for (const key of runs) {
-      if (!key) continue;
-      const count = (pausedRunIds.get(key) || 1) - 1;
-      if (count <= 0) pausedRunIds.delete(key);
-      else pausedRunIds.set(key, count);
+      if (key) pausedRunIds.delete(key);
     }
     runs.clear();
   }
   if (runs.size === 0) pausedRuns.delete(ws);
 }
 
-function isClientPaused(ws, runId = '') {
-  const runs = pausedRuns.get(ws);
-  if (!runs) return false;
-  return runId ? (runs.has(runId) || runs.has('')) : runs.size > 0;
-}
-
-export function isRunPaused(runId) {
-  return Boolean(runId && pausedRunIds.has(runId));
+function isClientPaused(ws) {
+  return Boolean(pausedRuns.get(ws)?.size);
 }
 
 function registerClientRun(ws, runId, scope) {
@@ -185,12 +172,13 @@ function listeningPort() {
 }
 const MCP_BODY_LIMIT = 16384;
 
-function mcpJson(res, status, body) {
+function mcpJson(res, status, body, headers = {}) {
   res.removeHeader('Access-Control-Allow-Origin');
   res.removeHeader('Access-Control-Allow-Headers');
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
+    ...headers,
   });
   res.end(JSON.stringify(body));
 }
@@ -199,17 +187,32 @@ function readHttpBody(req, limit) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
-    req.on('data', (chunk) => {
+    let settled = false;
+    const onData = (chunk) => {
+      if (settled) return;
       size += chunk.length;
       if (size > limit) {
+        settled = true;
+        req.off('data', onData);
+        req.resume();
         reject(Object.assign(new Error('body too large'), { status: 413 }));
-        req.destroy();
         return;
       }
       chunks.push(chunk);
+    };
+    req.on('data', onData);
+    req.on('end', () => {
+      if (!settled) {
+        settled = true;
+        resolve(Buffer.concat(chunks));
+      }
     });
-    req.on('end', () => resolve(Buffer.concat(chunks)));
-    req.on('error', reject);
+    req.on('error', (err) => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
   });
 }
 
@@ -233,7 +236,13 @@ async function handleMcpHttp(req, res) {
   try {
     raw = await readHttpBody(req, MCP_BODY_LIMIT);
   } catch (err) {
-    mcpJson(res, err.status || 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+    const status = err.status || 400;
+    mcpJson(
+      res,
+      status,
+      { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } },
+      status === 413 ? { Connection: 'close' } : {},
+    );
     return;
   }
   let message;
@@ -985,7 +994,6 @@ wss.on('connection', (ws, req) => {
 
       if (msg.type === 'stop') {
         console.log('[Bridge] Received stop signal');
-        unmarkRunPaused(ws);
         await closeSession(ws);
         await closeSession(ws, isolatedSessions);
         return ws.send(JSON.stringify({ type: 'stopped', id: msg.id }));

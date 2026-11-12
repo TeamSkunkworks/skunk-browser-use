@@ -45,11 +45,39 @@ export function createHistoryView({
   confirmClear = (message) => globalThis.confirm(message),
   doc = document,
 }) {
-  const { drawer, title, btnBack, btnClear, search, listView, list, detailView, detailScroll, opener } = elements;
+  const {
+    drawer, title, btnBack, btnClear, search, listView, list, detailView, detailScroll, opener,
+    outcomeFilter, periodFilter, dateRange, dateFrom, dateTo, dateError,
+  } = elements;
   let openThreadId = null;
   let renderSeq = 0;
   let detailSeq = 0;
   let searchTimer = null;
+  let selectedOutcome = 'all';
+  let selectedPeriod = 'all';
+
+  function currentFilters() {
+    return {
+      outcome: selectedOutcome,
+      period: selectedPeriod,
+      dateFrom: selectedPeriod === 'custom' ? dateFrom.value : '',
+      dateTo: selectedPeriod === 'custom' ? dateTo.value : '',
+    };
+  }
+
+  function syncDateRangeError() {
+    const invalid = selectedPeriod === 'custom' && Boolean(dateFrom.value && dateTo.value && dateFrom.value > dateTo.value);
+    dateError.textContent = invalid ? '시작일은 종료일보다 늦을 수 없습니다.' : '';
+    dateError.classList.toggle('hidden', !invalid);
+    if (invalid) {
+      dateFrom.setAttribute('aria-invalid', 'true');
+      dateTo.setAttribute('aria-invalid', 'true');
+    } else {
+      dateFrom.removeAttribute('aria-invalid');
+      dateTo.removeAttribute('aria-invalid');
+    }
+    return invalid;
+  }
 
   function exportActions(getThreads, listMode = false) {
     const actions = element(doc, 'div', 'history-detail-actions');
@@ -86,8 +114,7 @@ export function createHistoryView({
   }
 
   const listExports = exportActions(async () => {
-    const query = search.value;
-    const summaries = searchThreads(await store.list(), query);
+    const summaries = searchThreads(await store.list(), search.value, currentFilters());
     const threads = [];
     for (const summary of summaries) {
       const thread = await store.get(summary.id);
@@ -134,13 +161,17 @@ export function createHistoryView({
 
   async function renderList() {
     const seq = ++renderSeq;
+    const invalidDates = syncDateRangeError();
     const all = await store.list();
     if (seq !== renderSeq) return;
-    const threads = searchThreads(all, search.value);
+    const threads = searchThreads(all, search.value, currentFilters());
     list.replaceChildren();
     listExports.querySelectorAll('button').forEach((button) => { button.disabled = !threads.length; });
     if (!threads.length) {
-      list.appendChild(element(doc, 'li', 'shortcut-empty', all.length ? '검색 결과가 없습니다.' : '저장된 기록이 없습니다.'));
+      const emptyText = invalidDates
+        ? '시작일이 종료일보다 늦어 표시할 기록이 없습니다.'
+        : all.length ? '검색 결과가 없습니다.' : '저장된 기록이 없습니다.';
+      list.appendChild(element(doc, 'li', 'shortcut-empty', emptyText));
       return;
     }
     for (const thread of threads) list.appendChild(buildListItem(thread));
@@ -309,6 +340,34 @@ export function createHistoryView({
     clearTimeout(searchTimer);
     searchTimer = setTimeout(renderList, SEARCH_DEBOUNCE_MS);
   });
+  outcomeFilter.addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-outcome]');
+    if (!button) return;
+    selectedOutcome = button.dataset.outcome || 'all';
+    for (const chip of outcomeFilter.querySelectorAll('button[data-outcome]')) {
+      chip.setAttribute('aria-pressed', String(chip.dataset.outcome === selectedOutcome));
+    }
+    clearTimeout(searchTimer);
+    renderList();
+  });
+  periodFilter.addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-period]');
+    if (!button) return;
+    selectedPeriod = button.dataset.period || 'all';
+    for (const chip of periodFilter.querySelectorAll('button[data-period]')) {
+      chip.setAttribute('aria-pressed', String(chip.dataset.period === selectedPeriod));
+    }
+    dateRange.classList.toggle('hidden', selectedPeriod !== 'custom');
+    clearTimeout(searchTimer);
+    renderList();
+  });
+  const onDateChange = () => {
+    if (selectedPeriod !== 'custom') return;
+    clearTimeout(searchTimer);
+    renderList();
+  };
+  dateFrom.addEventListener('change', onDateChange);
+  dateTo.addEventListener('change', onDateChange);
   btnBack.onclick = back;
   btnClear.onclick = clearAll;
   drawer.addEventListener('keydown', (event) => {

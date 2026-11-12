@@ -1,3 +1,4 @@
+import { test } from 'node:test';
 import assert from 'assert';
 import fs from 'fs';
 import path from 'path';
@@ -32,5 +33,6 @@ function testNoExplanatoryComments() {
   console.log('  ✓ no comment-only lines in bridge/ or extension/ except TODO');
 }
 
-testNoExplanatoryComments();
-console.log('\n✅ comment policy tests passed');
+test('production code has no explanatory comments', () => {
+  testNoExplanatoryComments();
+});

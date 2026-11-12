@@ -1,7 +1,7 @@
+import { test } from 'node:test';
 import assert from 'assert';
 import { buildObservation } from '../bridge/agy-client.js';
 import { AgentLoop, describeRunResult, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from '../extension/agent/agent-loop.js';
-import { guardUnfinishedRun } from './test-helpers.js';
 
 // Mock CDP Controller to track attach/detach lifecycle and actions
 class MockCdpController {
@@ -268,9 +268,7 @@ function setupMockChrome(tabs, windows = [{ id: 1, type: 'normal', focused: true
   };
 }
 
-async function runE2ETests() {
-  console.log('--- Running Agent Loop End-to-End Simulation Tests ---');
-
+test('Scenarios 1-11: standard actions, navigation, summary and unsupported action', async () => {
   // Test 1: Standard allowed host - Safe click & type executed automatically without extra confirmation
   console.log('[Scenario 1] Standard task on allowed host: Auto-approves safe actions & finishes');
   setupMockChrome([{ id: 101, url: 'https://store.example.com/items', title: 'Store' }]);
@@ -558,7 +556,9 @@ async function runE2ETests() {
   assert.strictEqual(cdp11.executedActions.length, 0);
   assert.ok(loop11.history.some((h) => h.status === 'failed'));
   console.log('✓ Scenario 11 passed: Unsupported action executes nothing and the run continues');
+});
 
+test('Scenarios 12-22: page changes, exceptions, close_tab, dialogs and scheduled maxSteps', async () => {
   console.log('[Scenario 12] Repeated clicks on a changed page are not a stall');
   setupMockChrome([{ id: 112, url: 'https://store.example.com/items', title: 'Items' }]);
   const cdp12 = new MockCdpController();
@@ -896,7 +896,9 @@ async function runE2ETests() {
   assert.strictEqual(loop22.isRunning, false);
   console.log('✓ Scenario 22 passed: Scheduled run step cap enforced');
 
+});
 
+test('Scenarios 23-24: screenshot capture overlaps model query and skips when vision is off', async () => {
   console.log('[Scenario 23] Screenshot capture overlaps the model query');
   setupMockChrome([{ id: 124, url: 'https://store.example.com/items', title: 'Store' }]);
   const cdp23 = new MockCdpController();
@@ -1020,7 +1022,9 @@ async function runE2ETests() {
   assert.strictEqual(res24.success, true);
   assert.strictEqual(shotCalls, 0, 'vision off must not capture');
   console.log('✓ Scenario 23-24 passed: Screenshot overlaps the query and stays out of the model request');
+});
 
+test('Scenarios 25-28: unchanging repetition, cursor reads and read chunk limits', async () => {
   console.log('[Scenario 25] Successful unchanging repetition terminates at maxUnchangedSteps');
   setupMockChrome([{ id: 126, url: 'https://store.example.com/items', title: 'Store' }]);
   const cdp25 = new MockCdpController();
@@ -1139,7 +1143,9 @@ async function runE2ETests() {
   assert.ok(String(res26.reason).includes('이어서 할까요?'));
   assert.strictEqual(loop26.isRunning, false);
   console.log('✓ Scenario 26 passed: Interactive run maxSteps cap enforced');
+});
 
+test('Scenarios 29-30 & Budget: token budget enforces limits while preserving done and failed-turn usage', async () => {
   async function runTokenBudget(steps, { maxTokens, isScheduled = false } = {}) {
     setupMockChrome([{ id: 128, url: 'https://store.example.com/items', title: 'Store' }]);
     const logs = [];
@@ -1250,7 +1256,9 @@ async function runE2ETests() {
   console.log('✓ Budget cases passed: failed turns count toward the token budget');
 
   console.log('✓ Scenario 29-30 passed: done survives the token budget and other actions stop');
+});
 
+test('History & Scenarios 31-35: navigation history, restricted pages, snapshot retry and resumed runs', async () => {
   console.log('[History] Missing navigation history returns a regular action failure');
   for (const [go, method] of [['back', 'goBack'], ['forward', 'goForward']]) {
     setupMockChrome([{ id: 603, url: 'chrome://settings', title: 'Settings' }]);
@@ -1646,7 +1654,9 @@ async function runE2ETests() {
   assert.match(resumeObservation, /Recent step results:\n- Step 1: scroll -> success\. First scroll\n- Step 2: scroll -> success\. Second scroll\n/);
   assert.strictEqual(pausedLoop.history.length, 2, 'the paused run keeps its own history');
   console.log('✓ Scenario 35 passed: The continued run gets the full goal and earlier steps, with a fresh step budget');
+});
 
+test('Scenarios 36-41d: tab switching, popups, tab loss and scheduled tab ownership', async () => {
   console.log('[Scenario 36] A tab opened by new_tab does not pull the run back when switch_tab returns to its opener');
   setupMockChrome([{ id: 201, url: 'https://a.example.com/', title: 'A' }]);
   const newTabCdp = new MockCdpController();
@@ -2194,7 +2204,9 @@ async function runE2ETests() {
     assert.notStrictEqual(stopped.reason, result.reason, 'A new run must not inherit the prior failure reason');
     assert.strictEqual(cdp.session, false);
   }
+});
 
+test('Scenarios 42-44: javascript progress, unchanging repetition and polling stop', async () => {
   console.log('[Scenario 42] Javascript results that keep changing are progress, not a stall');
   setupMockChrome([{ id: 130, url: 'https://store.example.com/items', title: 'Store' }]);
   const cdp41 = new MockCdpController();
@@ -2280,7 +2292,9 @@ async function runE2ETests() {
   assert.strictEqual(loop43.isRunning, false);
   console.log('✓ Scenario 44 passed: Changing results of a repeated javascript call are not progress');
 
+});
 
+test('Scenarios 45-48: pause, resume with userNote, stop while paused, and error preservation', async () => {
   console.log('[Scenario 45] Pause during page action finishes action, pauses before next query, and injects redacted bounded User note once');
   setupMockChrome([{ id: 133, url: 'https://shop.example.com/list', title: 'List' }]);
   globalThis.chrome.storage.local.store.secretValues = [
@@ -2375,7 +2389,7 @@ async function runE2ETests() {
         queueMicrotask(() => {
           assert.strictEqual(loop46.isRunning, true);
           assert.strictEqual(loop46.currentStep, 0, 'Aborted unexecuted step rolls back');
-          loop46.resume(pauseRound46 === 1 ? '필터 먼저 선택해줘' : '');
+          loop46.resume(pauseRound46 === 1 ? '필터 먼저 선택해줘' : '정렬도 눌러');
         });
       }
     },
@@ -2400,7 +2414,7 @@ async function runE2ETests() {
   assert.strictEqual(mockBridge46.queries.length, 3);
   assert.strictEqual(mockBridge46.queries[2].runId, mockBridge46.queries[0].runId);
   assert.strictEqual(mockBridge46.queries[2].step, 1);
-  assert.strictEqual(mockBridge46.queries[2].userNote, '필터 먼저 선택해줘');
+  assert.strictEqual(mockBridge46.queries[2].userNote, '필터 먼저 선택해줘\n정렬도 눌러');
   assert.deepStrictEqual(pauseStates46, ['pausing', 'paused', 'none', 'pausing', 'paused', 'none']);
   const scheduledLoop46 = new AgentLoop({ cdpController: new MockCdpController(), isScheduled: true });
   scheduledLoop46.isRunning = true;
@@ -2464,12 +2478,4 @@ async function runE2ETests() {
   assert.strictEqual(res48.reason, '모델 권한 오류');
   assert.strictEqual(loop48.isPaused, false);
   console.log('✓ Scenario 48 passed: Real query failures surface even if pause is requested.');
-  console.log('\nAll End-to-End Simulation Scenarios Passed Successfully!');
-}
-
-const markRunFinished = guardUnfinishedRun('E2E simulation (test-agent-e2e.js)');
-
-runE2ETests().then(markRunFinished).catch((err) => {
-  console.error('E2E Simulation failed:', err);
-  process.exit(1);
 });

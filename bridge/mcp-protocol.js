@@ -154,8 +154,12 @@ export function historyLimit(value) {
   return Number.isInteger(value) && value >= 1 && value <= HISTORY_LIMIT_MAX ? value : HISTORY_LIMIT_DEFAULT;
 }
 
+export function isRpcMessageObject(message) {
+  return Boolean(message) && typeof message === 'object' && !Array.isArray(message);
+}
+
 export async function handleMcpRpc(message, { callTool } = {}) {
-  if (!message || typeof message !== 'object' || Array.isArray(message)) {
+  if (!isRpcMessageObject(message)) {
     return rpcError(null, -32600, 'Invalid Request');
   }
   const id = Object.prototype.hasOwnProperty.call(message, 'id') ? message.id : undefined;

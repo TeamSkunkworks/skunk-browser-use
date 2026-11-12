@@ -586,21 +586,21 @@ export class AgySession {
     const isInteraction = Boolean(lastHistoryAction && INTERACTION_ACTIONS.has(lastHistoryAction));
     const sameUrl = Boolean(this.lastUrl && stripHash(params?.url) === stripHash(this.lastUrl));
     const previousTurnDiscarded = Boolean(this.abortedTurnWritten);
-    const forceFullObservation = Boolean(params?.previousError || previousTurnDiscarded);
-    const compactText = Boolean(this.introduced && sameUrl && isInteraction && !forceFullObservation);
+    const bypassReuse = Boolean(params?.previousError || previousTurnDiscarded);
+    const compactText = Boolean(this.introduced && sameUrl && isInteraction && !previousTurnDiscarded);
     const seenStep = this.introduced ? this.seenStep : null;
     const keys = pageIdentities({ ...params, compactText });
     const textUnchanged = this.introduced && keys.text === this.textKey
       && this.textReuses < PAGE_REUSE_LIMIT
-      && !forceFullObservation;
+      && !bypassReuse;
     const pageKey = JSON.stringify([keys.elements, keys.text]);
     const pageUnchanged = textUnchanged && pageKey === this.pageKey
       && this.pageStep === this.textStep
       && this.pageReuses < PAGE_REUSE_LIMIT
-      && !forceFullObservation;
+      && !bypassReuse;
     const elementLines = elementLineMap(params?.interactiveElements);
-    const elementDelta = pageUnchanged || forceFullObservation ? null : this.elementDeltaFor(params, elementLines);
-    const shownLogFailures = forceFullObservation ? null : this.shownLogFailures;
+    const elementDelta = pageUnchanged || previousTurnDiscarded ? null : this.elementDeltaFor(params, elementLines);
+    const shownLogFailures = bypassReuse ? null : this.shownLogFailures;
     const parts = [{
       kind: 'observation',
       text: buildObservation({ ...params, compactText, seenStep, pageUnchanged, unchangedSinceStep: this.pageStep, textUnchanged, textSinceStep: this.textStep, elementDelta, screenFile, shownLogFailures, previousTurnDiscarded }),

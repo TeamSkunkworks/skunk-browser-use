@@ -1,3 +1,4 @@
+import { before, describe, test } from 'node:test';
 import assert from 'assert';
 import { execFileSync, spawn } from 'child_process';
 import { createHash } from 'crypto';
@@ -10,7 +11,7 @@ import WebSocket from 'ws';
 
 import http from 'http';
 import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, armIdleClose, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession, armStandbySession, closeStandbySession, standbySessions, STANDBY_IDLE_LIMIT_MS } from '../bridge/server.js';
-import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree, PAGE_LOG_LIMIT } from '../bridge/agy-client.js';
+import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree, PAGE_LOG_LIMIT, stripAnsi } from '../bridge/agy-client.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
 import { buildFocusAndSelectScript, buildSettleScript, buildSettleWatchScript, buildSettleReadScript, buildSettleStopScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, hiddenSettleDelayMs, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, findUploadAcceptMismatch, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
@@ -29,7 +30,7 @@ import { HISTORY_INDEX_KEY, HISTORY_INDEX_VERSION, HISTORY_INDEX_VERSION_KEY, LE
 import { BridgeClient, buildQueryActionPayload } from '../extension/bridge-client.js';
 import { USER_IMAGE_MAX_BYTES, USER_IMAGE_MAX_COUNT, base64ByteLength, isUserImageType, normalizeUserImages, userImageFileNames } from '../extension/user-images.js';
 import { USER_INSTRUCTIONS_LIMIT, USER_NOTE_LIMIT, instructionsForRun, normalizeUserInstructions, normalizeUserNote } from '../extension/user-instructions.js';
-import { armRunImagesIdle, forgetRunImages, isRunPaused, rememberRunImages, runImagesFor } from '../bridge/server.js';
+import { armRunImagesIdle, forgetRunImages, rememberRunImages, runImagesFor } from '../bridge/server.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/submit-gate.js';
 import { slashQuery } from '../extension/slash-query.js';
 import { parseShortcutTemplate, resolveShortcutPrompt, shortcutPromptError } from '../extension/shortcut-template.js';
@@ -40,7 +41,7 @@ import { createScheduledDispatcher, createScheduledRunner } from '../extension/s
 import { createStatusVerifier } from '../extension/status-verifier.js';
 import { baseModelId, baseModelIds, nearestEffort, pickDefaultModel, resolveSelectedModel, supportedEfforts } from '../extension/model-options.js';
 import { readAgyVersion, resolveModelAndEffort, splitModelEffort } from '../bridge/agy-client.js';
-import { ensureMockAgy, guardUnfinishedRun, isolateTempDir, wsAuth } from './test-helpers.js';
+import { ensureMockAgy, isolateTempDir, wsAuth } from './test-helpers.js';
 
 isolateTempDir();
 
@@ -6353,6 +6354,8 @@ function findElement(tag, attrs = {}, extra = {}) {
     },
     matches(selector) {
       if (selector === 'dialog:modal') return false;
+      if (selector === ':popover-open') return Boolean(this.attrs['popover-open']);
+      if (selector === 'dialog[open]') return this.tagName === 'DIALOG' && this.hasAttribute('open');
       if (selector === '[aria-modal="true"]') return this.attrs['aria-modal'] === 'true';
       return ['BUTTON', 'A', 'INPUT', 'SELECT', 'TEXTAREA', 'SUMMARY'].includes(this.tagName) || this.attrs.role === 'button';
     },
@@ -9525,7 +9528,6 @@ async function testPauseAbortKeepsRunSessionAlive() {
     assert.strictEqual(resumed.action.message, '그 버튼 말고 옆의 필터를 써');
     assert.strictEqual(created.length, 1, 'Resumed query with the same runId reuses the exact session');
     assert.strictEqual(asked[1].userNote, '그 버튼 말고 옆의 필터를 써');
-    assert.strictEqual(isRunPaused('run-pause-keep'), false, 'Resuming clears pausedRunIds without counter leak');
     armRunImagesIdle('run-pause-keep', 20);
     await new Promise((resolve) => setTimeout(resolve, 60));
     assert.strictEqual(runImagesFor('run-pause-keep').length, 0, 'After resume, run image idle cleanup resumes normally');
@@ -10593,12 +10595,19 @@ async function testUnchangedTextWithChangingElements() {
   await fresh.session.ask({ ...page, step: 10, history: [{ step: 9, action: 'scroll', status: 'success' }] });
   assert.ok(fresh.written[0].includes('BODY_START'), 'A reanchored session starts with full text');
 
-  const compact = scriptedAgySession(Array.from({ length: 3 }, () => ({ action: 'hover', ref: 1 })));
-  for (let step = 1; step <= 3; step++) {
-    await compact.session.ask({ ...page, step, interactiveElements: [{ ref: step, role: 'link', text: `LINK_${step}` }], history: step > 1 ? [{ step: step - 1, action: 'hover', status: 'success' }] : [] });
+  const compact = scriptedAgySession(Array.from({ length: 4 }, () => ({ action: 'hover', ref: 1 })));
+  for (let step = 1; step <= 4; step++) {
+    await compact.session.ask({
+      ...page,
+      step,
+      interactiveElements: [{ ref: step, role: 'link', text: `LINK_${step}` }],
+      history: step > 1 ? [{ step: step - 1, action: 'hover', status: 'success' }] : [],
+      ...(step === 4 ? { previousError: 'invalid ref' } : {}),
+    });
   }
   assert.ok(compact.written[1].includes('BODY_START'), 'A different compact text representation is sent first');
   assert.ok(compact.written[2].includes('Visible text: same as step 2.'), 'Repeated compact text is omitted even if elements change');
+  assert.ok(compact.written[3].includes('Visible text is limited to'), 'previousError preserves compactText');
   console.log('✓ Unchanged body text is omitted independently, with bounded reuse and full refreshes after changes, errors and reanchoring.');
 }
 
@@ -17094,237 +17103,269 @@ async function testSavePdfAction() {
   console.log('✓ save_pdf action, page counting, filename sanitization and size limits verified.');
 }
 
-async function runAll() {
+const TEST_SUITES = [
+  ['Frames and manifest', [
+    testExternalFrameFingerprintCoverage,
+    testCustomRoleDiscoveryFailureStillSnapshots,
+    testParallelChildFrameReadingAndDeterministicOrder,
+    testChildFrameResolutionBudgetAndOrder,
+    testQueryDistinctCrossOriginFrames,
+    testChildFrameElementsUseParentViewport,
+    testOutOfProcessFrameOffsetUsesOwnerFrame,
+    testManifest,
+  ]],
+  ['URL redaction and masking', [
+    testRedactNetUrl,
+    testPublicPageUrl,
+    testSensitiveDataMasking,
+  ]],
+  ['Scheduler and shortcuts', [
+    testSchedulerAndShortcuts,
+    testResaveKeepsRecordedRun,
+    testScheduleEditsWaitForNextOccurrence,
+    testDuplicateCommandSaveIsRejected,
+    testSuggestedTaskCommandIsUnused,
+    testMonthlyScheduleRules,
+    testInvalidMonthlyScheduleRecovery,
+    testScheduleFiresOnceAfterEastToWestTravel,
+    testScheduleDoesNotRefireAfterWestToEastTravel,
+    testNewScheduleWaitsForNextOccurrence,
+    testLegacyRunKeyMigratesToTimestamp,
+    testLegacyRunKeyMigrationSurvivesTimezoneChange,
+    testSavingLegacyShortcutDoesNotReintroduceRunKey,
+    testSavingOlderLegacyRunKeyDoesNotRollBackRunRecord,
+    testShortcutOperationsDoNotNestLocks,
+    testWeeklyScheduleRules,
+    testMissedSchedulePeriodChangeCatchUp,
+  ]],
+  ['Models and bridge validation', [
+    testParseAvailableModels,
+    testAgyLoginRequiresModelList,
+    testBridgeAndBrainLogic,
+    testExtractAndValidateActionEdgeCases,
+    testStripAnsi,
+    testDebuggerSession,
+  ]],
+  ['DOM reading, snapshots and controls', [
+    testTextDigest,
+    testClampInt,
+    testSliceRead,
+    testPageReading,
+    testComposePageTextStyleLookups,
+    testObservationGaps,
+    testNestedRefCleanup,
+    testShadowAndFileControls,
+    testFrameFocusAndSelectRoles,
+    testControlsInsideNonInteractiveShadowHosts,
+    testKeyEventsProduceCharEvents,
+    testKeyComboResolvesToModifiers,
+    testInstantScrollBeforeClick,
+    testDisabledControlObservationAndClick,
+  ]],
+  ['Sidepanel inputs and templates', [
+    testSubmitReentryIsRejected,
+    testShortcutWritesDoNotClobber,
+    testSlashQuery,
+    testShortcutTemplateParsing,
+    testHeaderFollowsRunTab,
+    testContextIconXssFix,
+  ]],
+  ['Bridge lifecycle, sessions and standby', [
+    testInstallBridgeShutdown,
+    testAgyStdoutMultibyteSplitAndStderr,
+    testAgySessionIsolatesHomeOnlyWhenEnabled,
+    testBridgeShutdownClosesSessions,
+    testUnrecoverableQueryErrorClosesSession,
+    testStatusResultCarriesDefaultModel,
+    testStatusResultCarriesFailureReason,
+    testMalformedMessagesDoNotKillBridge,
+    testOverlappingMessagesAreSerialized,
+    testSessionPathRemains,
+    testFailedSessionStartCleansResources,
+    testSessionCloseWaitsForExitAndCleansTempDir,
+    testAgyPathIgnoresDirectoriesAndCwdFiles,
+    testWindowsCmdShimSpawn,
+    testWindowsCmdShimProcessTreeTermination,
+    testProcessTreeKillDoesNotBlockTheEventLoop,
+    testDoneReplyDoesNotWaitForSessionClose,
+    testRunEndClosesOnlyItsSession,
+    testConversationSessionReuse,
+    testConversationDoneDoesNotArmRunStandby,
+    testDoneAfterTurnLimitReleasesItsStandby,
+    testIdleAgySessionCloses,
+    testWarmStandbySessionLifecycle,
+  ]],
+  ['Dialogs, debugger detach and session silence', [
+    testDialogClosedClearsPending,
+    testAcknowledgeDialogKeepsPendingStateOnFailure,
+    testDialogOpeningRacesInputAndAvoidsEvaluateOnSnapshot,
+    testDialogOpeningRacesEvaluateAndSnapshotCapture,
+    testShadowClickNotCovered,
+    testExternalDebuggerDetach,
+    testOldLoopDoesNotDetachNewSession,
+    testStopAbortsInFlightWait,
+    testAbortedTurnWaiterDiscarded,
+    testAgySessionSilenceLimitRestartsOnStreamEvents,
+    testSessionErrorClassification,
+    testSilentAgySessionIsNotRestarted,
+  ]],
+  ['Reanchor, observation deltas, usage and dev logs', [
+    testShouldReanchorUnit,
+    testAgySessionReanchoredPromptContent,
+    testAgySessionBeginRunPromptContent,
+    testValidationRetrySendsOnlyError,
+    testContinuingObservationSendsOnlyNewSteps,
+    testUnchangedPageSendsOneLineObservation,
+    testUnchangedTextWithChangingElements,
+    testChangedElementsAreSentAsDelta,
+    testElementDeltaSizeAndText,
+    testAgySessionReportsUsageAndTimings,
+    testAgyUsageIsPerTurnFromCumulativeCounts,
+    testAgyRestartCountsUsageFromZero,
+    testFailedTurnKeepsSpentUsageAcrossRevives,
+    testAgyStartupIsReportedAsSessionTime,
+    testBridgeActionResultCarriesMetrics,
+    testDevSwitchAndStreamReasoningParsing,
+    testAgySessionDevLogsAndReasoning,
+    testDiscardedTurnReasoningDoesNotLeak,
+    testBridgeDevLogging,
+    testBridgeDevLogJsonlFile,
+    testBridgeQueryFailureAndReviveLogging,
+    testAgySessionDevLogsRejectedAttempts,
+  ]],
+  ['GIF encoding', [
+    testGifRecording,
+    testGifLzwCodeSizeGrowth,
+    testGifEncoderGoldenBytes,
+    testGifEncodeTimeCeiling,
+  ]],
+  ['Find, observation formatting and bridge reconnect', [
+    testFindPrefersInnerRef,
+    testFindMatchesTextNodesInAnyElement,
+    testFindTagsMatchForNextObservation,
+    testFormatObservationLine,
+    testFormatObservationLinesGroupsRegions,
+    testSnapshotFoldDirections,
+    testHiddenFileInputIsNotOffscreen,
+    testSlottedCollapsedPanelIsRegisteredBeforeClipping,
+    testFrameContextInheritsParentClip,
+    testFoundMarkIsListedPastTheCap,
+    testFormatSearchDetail,
+    testFormatToolsDetail,
+    testDescribeRunResultMapping,
+    testReplyDoesNotHang,
+    testOverlappingConnectSettles,
+    testBridgeClientReconnectsWhenEndpointChanges,
+    testIdlessBridgeErrorRejectsQuery,
+    testGifObjectUrls,
+  ]],
+  ['Attachments, preambles and action normalization', [
+    testBuildSessionPreambleUnit,
+    testUserImageNormalization,
+    testRunImageLifecycle,
+    testQueryActionPayloadCarriesAttachments,
+    testAgySessionWritesAttachmentsForFirstTurn,
+    testAgySessionDoesNotResendShownLogFailures,
+    testAgentLoopSendsAttachmentsOnlyWithFirstQuery,
+    testStopDuringSnapshotSkipsModelQuery,
+    testBridgeDeliversAttachmentsToAgyWorkingDirectory,
+    testIdleRunImagesExpire,
+    testRunImagesDroppedWhenPanelDisconnects,
+    testStartBridgeDoesNotAccumulateErrorListeners,
+    testSessionPreambleTruncatesPreviousTurns,
+    testPreviousTurnResultsStayInsideFence,
+    testObservationLogGating,
+    testObservationCompactText,
+    testPageValuesStayInsideObservationFence,
+    testBatchActionNormalization,
+    testRequiredActionArgs,
+    testNestedArgsHoistedBeforeExecution,
+    testEmptyStringArgsAreHoisted,
+    testExecuteActionDoesNotGuessMissingArgs,
+  ]],
+  ['Run metrics, scheduled guards and upload security', [
+    testRunMetricsFormatting,
+    testAgentLoopCollectsStepMetrics,
+    testAgentLoopEndsBridgeRunOnExit,
+    testTokenBudgetStoredAndPassedToScheduledRun,
+    testShortcutPlaceholdersSaveAndRunnerRendering,
+    testCloseTabsOnSuccessStoredAndPassedToScheduledRun,
+    testScheduledRunStartsBeforeMark,
+    testScheduledRunRefusalKeepsOccurrenceDue,
+    testFutureRunRecordIsRecalculated,
+    testScheduledRunOnlyExecutedOnceWithMultiplePanels,
+    testScheduledRunLockPreventsConcurrentExecution,
+    testBridgeHostAndStatusGuard,
+    testBridgeTokenSyncAndMismatch,
+    testGetOrCreateSharedToken,
+    testConfigurableBridgePort,
+    testBridgeDisconnectStatusAndScheduledRunGuard,
+    testActiveSessionDirsAreNotCleanedUp,
+    testCleanupDirFailureAndRetry,
+    testUploadPathRestrictionAndUntrustedObservationBoundary,
+  ]],
+  ['Model selection, loop caps and page settle', [
+    testPickDefaultModelUnit,
+    testModelAndEffortAreIndependent,
+    testDefaultModelFollowsNewerListing,
+    testLoopFailureCapAndScheduledCaps,
+    testLongCallToolFailureStaysBounded,
+    testUnchangingRepetitionAndInteractiveCaps,
+    testAgentLoopBatchExecution,
+    testNormalizeUrlUnit,
+    testAgentLoopNavigateNormalize,
+    testBatchTypingSettlesBriefly,
+    testSettleSkipsLongLivedRequestsAndAdaptsTimeout,
+    testHiddenSettlePollsPageActivity,
+    testHiddenSettleDelayMs,
+    testHiddenSettlePauseFollowsRemainingQuiet,
+    testIgnoreErrorHelpersAndInjectedScriptScope,
+  ]],
+  ['Origin checks, tab groups and bridge concurrency', [
+    testExtractWsToken,
+    testIsAllowedExtensionOrigin,
+    testGifFramesDecodeOneAtATime,
+    testGifWorkerEncodesOffThread,
+    testLastActionResultObservation,
+    testAgentLoopLastResultLifecycle,
+    testAgentTabGroupReusesWindowGroup,
+    testAgentTabActionsStayInTargetWindow,
+    testAgentTabGroupFollowsTabWindow,
+    testBridgeInitOrderConcurrentStatusCheckDoesNotTimeout,
+    testBridgeClientConcurrentCheckStatusWithUniqueIdsResolvesBoth,
+    testQueryActionSendsOnlyBridgeFieldsAndRecentHistory,
+    testPauseAbortKeepsRunSessionAlive,
+    testStatusCheckDoesNotBlockBehindRunningQuery,
+    testStatusVerifierStaleFailureCannotOverwriteSuccess,
+    testOfflineSubmitRefusalGuidance,
+  ]],
+  ['Run history, modifiers and PDF export', [
+    testRunHistoryMasksInputValues,
+    testRunHistoryRecordLimits,
+    testRunHistoryRedactsUrlQueries,
+    testRunHistoryStoreSaveListDelete,
+    testRunHistorySettingsControlStorage,
+    testRunHistoryRetention,
+    testRunHistoryDropsOldestWhenStorageIsFull,
+    testRunHistoryMigratesLegacyArray,
+    testRunHistoryListReadsOnlyTheIndex,
+    testRunHistoryCompactsBloatedIndex,
+    testRunHistoryKeepsFollowUpsPastTurnLimit,
+    testRunHistorySearchAndFormatting,
+    testModifierBits,
+    testSavePdfAction,
+  ]],
+];
+
+before(() => {
   ensureMockAgy();
-  console.log('========================================================');
-  console.log('Running Complete End-to-End agy-browser-use Test Suite');
-  console.log('========================================================');
 
-  await testExternalFrameFingerprintCoverage();
-  await testCustomRoleDiscoveryFailureStillSnapshots();
-  await testParallelChildFrameReadingAndDeterministicOrder();
-  await testChildFrameResolutionBudgetAndOrder();
-  await testQueryDistinctCrossOriginFrames();
-  await testChildFrameElementsUseParentViewport();
-  await testOutOfProcessFrameOffsetUsesOwnerFrame();
-  await testManifest();
-  testRedactNetUrl();
-  testPublicPageUrl();
-  await testSensitiveDataMasking();
-  await testSchedulerAndShortcuts();
-  await testResaveKeepsRecordedRun();
-  await testScheduleEditsWaitForNextOccurrence();
-  await testDuplicateCommandSaveIsRejected();
-  await testSuggestedTaskCommandIsUnused();
-  await testMonthlyScheduleRules();
-  await testInvalidMonthlyScheduleRecovery();
-  await testScheduleFiresOnceAfterEastToWestTravel();
-  await testScheduleDoesNotRefireAfterWestToEastTravel();
-  await testNewScheduleWaitsForNextOccurrence();
-  await testLegacyRunKeyMigratesToTimestamp();
-  await testLegacyRunKeyMigrationSurvivesTimezoneChange();
-  await testSavingLegacyShortcutDoesNotReintroduceRunKey();
-  await testSavingOlderLegacyRunKeyDoesNotRollBackRunRecord();
-  await testShortcutOperationsDoNotNestLocks();
-  await testWeeklyScheduleRules();
-  await testMissedSchedulePeriodChangeCatchUp();
-  testParseAvailableModels();
-  await testAgyLoginRequiresModelList();
-  await testBridgeAndBrainLogic();
-  testExtractAndValidateActionEdgeCases();
-  await testDebuggerSession();
-  testTextDigest();
-  testClampInt();
-  await testPageReading();
-  testComposePageTextStyleLookups();
-  await testObservationGaps();
-  await testNestedRefCleanup();
-  testShadowAndFileControls();
-  testFrameFocusAndSelectRoles();
-  testControlsInsideNonInteractiveShadowHosts();
-  await testKeyEventsProduceCharEvents();
-  await testKeyComboResolvesToModifiers();
-  await testInstantScrollBeforeClick();
-  testDisabledControlObservationAndClick();
-  await testSubmitReentryIsRejected();
-  await testShortcutWritesDoNotClobber();
-  testSlashQuery();
-  testShortcutTemplateParsing();
-  testHeaderFollowsRunTab();
-  testContextIconXssFix();
-  await testInstallBridgeShutdown();
-  await testAgyStdoutMultibyteSplitAndStderr();
-  await testAgySessionIsolatesHomeOnlyWhenEnabled();
-  await testBridgeShutdownClosesSessions();
-  await testUnrecoverableQueryErrorClosesSession();
-  await testStatusResultCarriesDefaultModel();
-  await testStatusResultCarriesFailureReason();
-  await testMalformedMessagesDoNotKillBridge();
-  await testOverlappingMessagesAreSerialized();
-  await testSessionPathRemains();
-  await testFailedSessionStartCleansResources();
-  await testSessionCloseWaitsForExitAndCleansTempDir();
-  await testAgyPathIgnoresDirectoriesAndCwdFiles();
-  await testWindowsCmdShimSpawn();
-  await testWindowsCmdShimProcessTreeTermination();
-  await testProcessTreeKillDoesNotBlockTheEventLoop();
-  await testDoneReplyDoesNotWaitForSessionClose();
-  await testRunEndClosesOnlyItsSession();
-  await testConversationSessionReuse();
-  await testConversationDoneDoesNotArmRunStandby();
-  await testDoneAfterTurnLimitReleasesItsStandby();
-  await testIdleAgySessionCloses();
-  await testWarmStandbySessionLifecycle();
-  await testDialogClosedClearsPending();
-  await testAcknowledgeDialogKeepsPendingStateOnFailure();
-  await testDialogOpeningRacesInputAndAvoidsEvaluateOnSnapshot();
-  await testDialogOpeningRacesEvaluateAndSnapshotCapture();
-  await testShadowClickNotCovered();
-  await testExternalDebuggerDetach();
-  await testOldLoopDoesNotDetachNewSession();
-  await testStopAbortsInFlightWait();
-  await testAbortedTurnWaiterDiscarded();
-  await testAgySessionSilenceLimitRestartsOnStreamEvents();
-  await testSessionErrorClassification();
-  await testSilentAgySessionIsNotRestarted();
-  testShouldReanchorUnit();
-  await testAgySessionReanchoredPromptContent();
-  await testAgySessionBeginRunPromptContent();
-  await testValidationRetrySendsOnlyError();
-  await testContinuingObservationSendsOnlyNewSteps();
-  await testUnchangedPageSendsOneLineObservation();
-  await testUnchangedTextWithChangingElements();
-  await testChangedElementsAreSentAsDelta();
-  await testElementDeltaSizeAndText();
-  await testAgySessionReportsUsageAndTimings();
-  await testAgyUsageIsPerTurnFromCumulativeCounts();
-  await testAgyRestartCountsUsageFromZero();
-  await testFailedTurnKeepsSpentUsageAcrossRevives();
-  await testAgyStartupIsReportedAsSessionTime();
-  await testBridgeActionResultCarriesMetrics();
-  testDevSwitchAndStreamReasoningParsing();
-  await testAgySessionDevLogsAndReasoning();
-  await testDiscardedTurnReasoningDoesNotLeak();
-  await testBridgeDevLogging();
-  await testBridgeDevLogJsonlFile();
-  await testBridgeQueryFailureAndReviveLogging();
-  await testAgySessionDevLogsRejectedAttempts();
-  testGifRecording();
-  testGifLzwCodeSizeGrowth();
-  testGifEncoderGoldenBytes();
-  testGifEncodeTimeCeiling();
-  testFindPrefersInnerRef();
-  testFindMatchesTextNodesInAnyElement();
-  testFindTagsMatchForNextObservation();
-  testFormatObservationLine();
-  testFormatObservationLinesGroupsRegions();
-  testSnapshotFoldDirections();
-  testHiddenFileInputIsNotOffscreen();
-  testSlottedCollapsedPanelIsRegisteredBeforeClipping();
-  await testFrameContextInheritsParentClip();
-  testFoundMarkIsListedPastTheCap();
-  testFormatSearchDetail();
-  testDescribeRunResultMapping();
-  await testReplyDoesNotHang();
-  await testOverlappingConnectSettles();
-  await testBridgeClientReconnectsWhenEndpointChanges();
-  await testIdlessBridgeErrorRejectsQuery();
-  testGifObjectUrls();
-  testBuildSessionPreambleUnit();
-  testUserImageNormalization();
-  testRunImageLifecycle();
-  testQueryActionPayloadCarriesAttachments();
-  await testAgySessionWritesAttachmentsForFirstTurn();
-  await testAgySessionDoesNotResendShownLogFailures();
-  await testAgentLoopSendsAttachmentsOnlyWithFirstQuery();
-  await testStopDuringSnapshotSkipsModelQuery();
-  await testBridgeDeliversAttachmentsToAgyWorkingDirectory();
-  await testIdleRunImagesExpire();
-  await testRunImagesDroppedWhenPanelDisconnects();
-  await testStartBridgeDoesNotAccumulateErrorListeners();
-  testSessionPreambleTruncatesPreviousTurns();
-  testPreviousTurnResultsStayInsideFence();
-  testObservationLogGating();
-  testObservationCompactText();
-  testPageValuesStayInsideObservationFence();
-  testBatchActionNormalization();
-  testRequiredActionArgs();
-  await testNestedArgsHoistedBeforeExecution();
-  testEmptyStringArgsAreHoisted();
-  await testExecuteActionDoesNotGuessMissingArgs();
-  testRunMetricsFormatting();
-  await testAgentLoopCollectsStepMetrics();
-  await testAgentLoopEndsBridgeRunOnExit();
-  await testTokenBudgetStoredAndPassedToScheduledRun();
-  await testShortcutPlaceholdersSaveAndRunnerRendering();
-  await testCloseTabsOnSuccessStoredAndPassedToScheduledRun();
-  await testScheduledRunStartsBeforeMark();
-  await testScheduledRunRefusalKeepsOccurrenceDue();
-  await testFutureRunRecordIsRecalculated();
-  await testScheduledRunOnlyExecutedOnceWithMultiplePanels();
-  await testScheduledRunLockPreventsConcurrentExecution();
-  await testBridgeHostAndStatusGuard();
-  await testBridgeTokenSyncAndMismatch();
-  await testConfigurableBridgePort();
-  await testBridgeDisconnectStatusAndScheduledRunGuard();
-  await testActiveSessionDirsAreNotCleanedUp();
-  await testCleanupDirFailureAndRetry();
-  await testUploadPathRestrictionAndUntrustedObservationBoundary();
-  testPickDefaultModelUnit();
-  testModelAndEffortAreIndependent();
-  await testDefaultModelFollowsNewerListing();
-  await testLoopFailureCapAndScheduledCaps();
-  await testLongCallToolFailureStaysBounded();
-  await testUnchangingRepetitionAndInteractiveCaps();
-  await testAgentLoopBatchExecution();
-  testNormalizeUrlUnit();
-  await testAgentLoopNavigateNormalize();
-  await testBatchTypingSettlesBriefly();
-  await testSettleSkipsLongLivedRequestsAndAdaptsTimeout();
-  await testHiddenSettlePollsPageActivity();
-  testHiddenSettleDelayMs();
-  await testHiddenSettlePauseFollowsRemainingQuiet();
-  await testIgnoreErrorHelpersAndInjectedScriptScope();
-
-  testExtractWsToken();
-  testIsAllowedExtensionOrigin();
-  await testGifFramesDecodeOneAtATime();
-  await testGifWorkerEncodesOffThread();
-  await testLastActionResultObservation();
-  await testAgentLoopLastResultLifecycle();
-  await testAgentTabGroupReusesWindowGroup();
-  await testAgentTabActionsStayInTargetWindow();
-  await testAgentTabGroupFollowsTabWindow();
-  await testBridgeInitOrderConcurrentStatusCheckDoesNotTimeout();
-  await testBridgeClientConcurrentCheckStatusWithUniqueIdsResolvesBoth();
-  await testQueryActionSendsOnlyBridgeFieldsAndRecentHistory();
-  await testPauseAbortKeepsRunSessionAlive();
-  await testStatusCheckDoesNotBlockBehindRunningQuery();
-  await testStatusVerifierStaleFailureCannotOverwriteSuccess();
-  await testOfflineSubmitRefusalGuidance();
-  testRunHistoryMasksInputValues();
-  testRunHistoryRecordLimits();
-  testRunHistoryRedactsUrlQueries();
-  await testRunHistoryStoreSaveListDelete();
-  await testRunHistorySettingsControlStorage();
-  await testRunHistoryRetention();
-  await testRunHistoryDropsOldestWhenStorageIsFull();
-  await testRunHistoryMigratesLegacyArray();
-  await testRunHistoryListReadsOnlyTheIndex();
-  await testRunHistoryCompactsBloatedIndex();
-  await testRunHistoryKeepsFollowUpsPastTurnLimit();
-  testRunHistorySearchAndFormatting();
-  testModifierBits();
-  await testSavePdfAction();
-
-  console.log('\n========================================================');
-  console.log('🎉 ALL TESTS PASSED SUCCESSFULLY! ALL REQUIREMENTS VERIFIED.');
-  console.log('========================================================');
-}
-
-const markRunFinished = guardUnfinishedRun('Test suite (run-tests.js)');
-
-runAll().then(markRunFinished).catch((err) => {
-  console.error('\n❌ Test suite failed:', err);
-  process.exit(1);
 });
+
+for (const [suiteName, tests] of TEST_SUITES) {
+  describe(suiteName, () => {
+    for (const fn of tests) {
+      test(fn.name, () => fn());
+    }
+  });
+}

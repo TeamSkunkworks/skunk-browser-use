@@ -373,6 +373,31 @@ test('stdio returns the JSON-RPC parse error code for malformed JSON', async () 
   }]);
 });
 
+test('stdio returns invalid request error for non-request JSON values', async () => {
+  for (const input of ['42\n', 'null\n', '"hello"\n', 'true\n', '[{"jsonrpc":"2.0","id":1,"method":"ping"}]\n']) {
+    const label = JSON.stringify(input);
+    const writes = [];
+    let posted = false;
+    await runMcpStdio({
+      input: (async function* () {
+        yield Buffer.from(input);
+      })(),
+      token: 't',
+      post: async () => {
+        posted = true;
+        return null;
+      },
+      write: (message) => writes.push(message),
+    });
+    assert.deepEqual(writes, [{
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32600, message: 'Invalid Request' },
+    }], label);
+    assert.equal(posted, false, label);
+  }
+});
+
 test('stdio proxy does not block later calls or answer notifications', async () => {
   const writes = [];
   let releaseSlow;
@@ -489,4 +514,28 @@ test('a direct hub result is ignored when the id is unknown', () => {
     assert.deepEqual(result, { ok: false, error: '거절' });
     resetMcpHub();
   });
+});
+
+test('HTTP /mcp returns 413 JSON-RPC error when body exceeds 16KB limit', async () => {
+  resetMcpHub();
+  const bridge = await startBridge(0, '127.0.0.1');
+  try {
+    const oversized = await postMcp(bridge.port, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'ping',
+      params: { pad: 'x'.repeat(20000) },
+    }, { token: bridge.token });
+    assert.equal(oversized.status, 413);
+    assert.equal(oversized.headers.connection, 'close');
+    assert.deepEqual(oversized.json, {
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32700, message: 'Parse error' },
+    });
+  } finally {
+    resetMcpHub();
+    for (const client of wss.clients) client.close();
+    await new Promise((resolve) => bridge.server.close(resolve));
+  }
 });

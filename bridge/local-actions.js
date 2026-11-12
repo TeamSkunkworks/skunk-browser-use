@@ -1,4 +1,5 @@
 import { spawn } from 'child_process';
+import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -329,8 +330,6 @@ async function writeFile(action) {
 
 function windowsShellScript(command) {
   return [
-    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
-    '$global:LASTEXITCODE = $null',
     command,
     '',
     '$ok = $?',
@@ -341,14 +340,31 @@ function windowsShellScript(command) {
   ].join('\n');
 }
 
-function shellInvocation(command) {
+async function shellInvocation(command) {
   if (process.platform === 'win32') {
+    const scriptPath = path.join(os.tmpdir(), `local-shell-${crypto.randomUUID()}.ps1`);
+    await fs.promises.writeFile(scriptPath, `\ufeff${windowsShellScript(command)}`, 'utf8');
     return {
       file: 'powershell.exe',
-      args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', windowsShellScript(command)],
+      args: [
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-Command',
+        [
+          '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+          '$global:LASTEXITCODE = $null',
+          `& '${scriptPath.replace(/'/g, "''")}'`,
+          'if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }',
+          'if (-not $?) { exit 1 }',
+          'exit 0',
+        ].join('\n'),
+      ],
+      cleanup: () => fs.promises.unlink(scriptPath).catch(() => {}),
     };
   }
-  return { file: '/bin/sh', args: ['-c', command] };
+  return { file: '/bin/sh', args: ['-c', command], cleanup: () => Promise.resolve() };
 }
 
 function killShell(child) {
@@ -399,60 +415,65 @@ async function runShell(action, signal) {
     if (signal?.aborted) throw new Error('Operation aborted by user');
   }
   const timeoutMs = clampInt(action.timeoutMs, SHELL_TIMEOUT_MIN_MS, SHELL_TIMEOUT_MAX_MS, SHELL_TIMEOUT_DEFAULT_MS);
-  const { file, args } = shellInvocation(command);
-  return new Promise((resolve, reject) => {
-    const child = spawn(file, args, {
-      cwd,
-      windowsHide: true,
-      detached: process.platform !== 'win32',
-      stdio: ['ignore', 'pipe', 'pipe'],
+  const { file, args, cleanup } = await shellInvocation(command);
+  try {
+    if (signal?.aborted) throw new Error('Operation aborted by user');
+    return await new Promise((resolve, reject) => {
+      const child = spawn(file, args, {
+        cwd,
+        windowsHide: true,
+        detached: process.platform !== 'win32',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      const stdoutDecoder = new StringDecoder('utf8');
+      const stderrDecoder = new StringDecoder('utf8');
+      const kill = () => killShell(child);
+      let stdout = '';
+      let stderr = '';
+      let stdoutLength = 0;
+      let stderrLength = 0;
+      let timedOut = false;
+      let settled = false;
+      const finish = (settle, value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', kill);
+        settle(value);
+      };
+      const timer = setTimeout(() => {
+        timedOut = true;
+        kill();
+      }, timeoutMs);
+      signal?.addEventListener('abort', kill, { once: true });
+      child.stdout.on('data', (chunk) => {
+        const text = stdoutDecoder.write(chunk);
+        stdoutLength += text.length;
+        stdout = appendCapped(stdout, text);
+      });
+      child.stderr.on('data', (chunk) => {
+        const text = stderrDecoder.write(chunk);
+        stderrLength += text.length;
+        stderr = appendCapped(stderr, text);
+      });
+      child.on('error', (err) => finish(reject, err));
+      child.on('close', (code) => {
+        const stdoutTail = stdoutDecoder.end();
+        const stderrTail = stderrDecoder.end();
+        stdoutLength += stdoutTail.length;
+        stderrLength += stderrTail.length;
+        stdout = appendCapped(stdout, stdoutTail);
+        stderr = appendCapped(stderr, stderrTail);
+        if (signal?.aborted) {
+          finish(reject, new Error('Operation aborted by user'));
+          return;
+        }
+        finish(resolve, formatShellResult({ code, stdout, stderr, stdoutLength, stderrLength, timedOut, timeoutMs }));
+      });
     });
-    const stdoutDecoder = new StringDecoder('utf8');
-    const stderrDecoder = new StringDecoder('utf8');
-    const kill = () => killShell(child);
-    let stdout = '';
-    let stderr = '';
-    let stdoutLength = 0;
-    let stderrLength = 0;
-    let timedOut = false;
-    let settled = false;
-    const finish = (settle, value) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', kill);
-      settle(value);
-    };
-    const timer = setTimeout(() => {
-      timedOut = true;
-      kill();
-    }, timeoutMs);
-    signal?.addEventListener('abort', kill, { once: true });
-    child.stdout.on('data', (chunk) => {
-      const text = stdoutDecoder.write(chunk);
-      stdoutLength += text.length;
-      stdout = appendCapped(stdout, text);
-    });
-    child.stderr.on('data', (chunk) => {
-      const text = stderrDecoder.write(chunk);
-      stderrLength += text.length;
-      stderr = appendCapped(stderr, text);
-    });
-    child.on('error', (err) => finish(reject, err));
-    child.on('close', (code) => {
-      const stdoutTail = stdoutDecoder.end();
-      const stderrTail = stderrDecoder.end();
-      stdoutLength += stdoutTail.length;
-      stderrLength += stderrTail.length;
-      stdout = appendCapped(stdout, stdoutTail);
-      stderr = appendCapped(stderr, stderrTail);
-      if (signal?.aborted) {
-        finish(reject, new Error('Operation aborted by user'));
-        return;
-      }
-      finish(resolve, formatShellResult({ code, stdout, stderr, stdoutLength, stderrLength, timedOut, timeoutMs }));
-    });
-  });
+  } finally {
+    await cleanup();
+  }
 }
 
 const HANDLERS = {

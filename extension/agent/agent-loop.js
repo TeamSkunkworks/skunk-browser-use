@@ -488,8 +488,9 @@ export class AgentLoop {
     if (this.isStopped || !this.isRunning) return;
     await this.refreshSecretVault();
     const nextNote = normalizeUserNote(this.secretVault.redact(rawNote));
+    const previousNote = this.pendingUserNote ? normalizeUserNote(this.secretVault.redact(this.pendingUserNote)) : '';
     if (nextNote) {
-      this.pendingUserNote = nextNote;
+      this.pendingUserNote = previousNote ? normalizeUserNote(`${previousNote}\n${nextNote}`) : nextNote;
       this.onStepLog({
         step: this.currentStep,
         url: '',
@@ -498,8 +499,8 @@ export class AgentLoop {
         badge: 'ok',
         status: '안내 추가',
       });
-    } else if (this.pendingUserNote) {
-      this.pendingUserNote = normalizeUserNote(this.secretVault.redact(this.pendingUserNote));
+    } else {
+      this.pendingUserNote = previousNote;
     }
     this.onPauseStateChange('none');
     this.onStatusChange({ status: 'running', text: '작업 진행 중' });
