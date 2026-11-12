@@ -484,3 +484,106 @@ test('saving without an allowed domain asks for a second confirmation before reg
     globalThis.document = previousDocument;
   }
 });
+
+for (const separatePanels of [false, true]) {
+  test(`overlapping secret saves retain both names ${separatePanels ? 'across panels' : 'in one panel'}`, async () => {
+    const previousChrome = globalThis.chrome;
+    const previousDocument = globalThis.document;
+    const stored = {};
+    const started = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    let writes = 0;
+    globalThis.chrome = { storage: { local: {
+      get: async () => structuredClone(stored),
+      set: async (values) => {
+        if (++writes === 1) {
+          started.resolve();
+          await release.promise;
+        }
+        Object.assign(stored, structuredClone(values));
+      },
+    } } };
+    const field = () => ({
+      value: '', classList: { add() {}, remove() {}, toggle() {} },
+      append() {}, appendChild() {}, setAttribute() {}, focus() {},
+      addEventListener() {}, replaceChildren() {},
+    });
+    globalThis.document = { createElement: field };
+    const panel = () => {
+      const elements = Object.fromEntries(['list', 'nameInput', 'valueInput', 'domainsInput', 'error', 'saveButton', 'cancelButton'].map((key) => [key, field()]));
+      createSecretSettings({ elements, onChange() {} });
+      return elements;
+    };
+    const save = (elements, name, value) => {
+      elements.nameInput.value = name;
+      elements.valueInput.value = value;
+      elements.domainsInput.value = 'example.com';
+      return elements.saveButton.onclick();
+    };
+    try {
+      const firstPanel = panel();
+      const secondPanel = separatePanels ? panel() : firstPanel;
+      const first = save(firstPanel, 'alpha', SECRET);
+      await started.promise;
+      const second = save(secondPanel, 'bravo', OTHER);
+      release.resolve();
+      await Promise.all([first, second]);
+      assert.deepEqual(stored.secretValues, [
+        { name: 'alpha', value: SECRET, domains: ['example.com'] },
+        { name: 'bravo', value: OTHER, domains: ['example.com'] },
+      ]);
+      assert.equal(firstPanel.error.textContent, '');
+      assert.equal(secondPanel.error.textContent, '');
+    } finally {
+      release.resolve();
+      globalThis.chrome = previousChrome;
+      globalThis.document = previousDocument;
+    }
+  });
+}
+
+for (const typedValue of ['', OTHER]) {
+  test(`saving a deleted edit target does not recreate it with ${typedValue ? 'a replacement' : 'an unchanged'} value`, async () => {
+    const previousChrome = globalThis.chrome;
+    const previousDocument = globalThis.document;
+    const stored = { secretValues: [{ name: 'alpha', value: SECRET, domains: ['example.com'] }] };
+    let writes = 0;
+    globalThis.chrome = { storage: { local: {
+      get: async () => structuredClone(stored),
+      set: async (values) => {
+        writes++;
+        Object.assign(stored, structuredClone(values));
+      },
+    } } };
+    const field = () => ({
+      value: '', children: [], classList: { add() {}, remove() {}, toggle() {} },
+      append(...nodes) { this.children.push(...nodes); },
+      appendChild(node) { this.children.push(node); },
+      replaceChildren() { this.children = []; },
+      setAttribute() {}, focus() {}, addEventListener() {},
+    });
+    globalThis.document = { createElement: field };
+    const panel = () => {
+      const elements = Object.fromEntries(['list', 'nameInput', 'valueInput', 'domainsInput', 'error', 'saveButton', 'cancelButton'].map((key) => [key, field()]));
+      return { elements, settings: createSecretSettings({ elements, onChange() {} }) };
+    };
+    try {
+      const editing = panel();
+      const deleting = panel();
+      await editing.settings.load();
+      await deleting.settings.load();
+      editing.elements.list.children[0].children[1].onclick();
+      await deleting.elements.list.children[0].children[2].onclick();
+      editing.elements.valueInput.value = typedValue;
+      await editing.elements.saveButton.onclick();
+      assert.deepEqual(stored.secretValues, []);
+      assert.equal(writes, 1);
+      assert.match(editing.elements.error.textContent, /수정할 비밀 값이 삭제/);
+      assert.equal(editing.elements.nameInput.value, 'alpha');
+      assert.equal(editing.elements.valueInput.value, typedValue);
+    } finally {
+      globalThis.chrome = previousChrome;
+      globalThis.document = previousDocument;
+    }
+  });
+}
