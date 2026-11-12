@@ -4,7 +4,6 @@ export const SECRET_VALUES_KEY = 'secretValues';
 
 const NAME_PATTERN = /^[^{}\r\n]{1,64}$/;
 const HOST_PATTERN = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
-let sharedWriteChain = Promise.resolve();
 
 export function parseSecretDomains(text) {
   const hosts = [];
@@ -80,13 +79,7 @@ export function createSecretSettings({ elements, onChange }) {
       applyEntries(normalized);
       return true;
     };
-    const locks = globalThis.navigator?.locks;
-    if (typeof locks?.request === 'function') {
-      return locks.request('agy-secret-values', task);
-    }
-    const run = sharedWriteChain.then(task, task);
-    sharedWriteChain = run.then(() => {}, () => {});
-    return run;
+    return navigator.locks.request('agy-secret-values', task);
   }
 
   async function handleSave() {
@@ -121,6 +114,10 @@ export function createSecretSettings({ elements, onChange }) {
           return null;
         }
         const current = savedEditingName ? latest.find((entry) => entry.name === savedEditingName) : null;
+        if (savedEditingName && !current) {
+          setError('수정할 비밀 값이 삭제되었어요. 취소 후 목록을 확인해 주세요.');
+          return null;
+        }
         if (!current && !typedValue) {
           setError('값을 입력해 주세요.');
           return null;

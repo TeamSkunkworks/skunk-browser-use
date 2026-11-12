@@ -541,3 +541,49 @@ for (const separatePanels of [false, true]) {
     }
   });
 }
+
+for (const typedValue of ['', OTHER]) {
+  test(`saving a deleted edit target does not recreate it with ${typedValue ? 'a replacement' : 'an unchanged'} value`, async () => {
+    const previousChrome = globalThis.chrome;
+    const previousDocument = globalThis.document;
+    const stored = { secretValues: [{ name: 'alpha', value: SECRET, domains: ['example.com'] }] };
+    let writes = 0;
+    globalThis.chrome = { storage: { local: {
+      get: async () => structuredClone(stored),
+      set: async (values) => {
+        writes++;
+        Object.assign(stored, structuredClone(values));
+      },
+    } } };
+    const field = () => ({
+      value: '', children: [], classList: { add() {}, remove() {}, toggle() {} },
+      append(...nodes) { this.children.push(...nodes); },
+      appendChild(node) { this.children.push(node); },
+      replaceChildren() { this.children = []; },
+      setAttribute() {}, focus() {}, addEventListener() {},
+    });
+    globalThis.document = { createElement: field };
+    const panel = () => {
+      const elements = Object.fromEntries(['list', 'nameInput', 'valueInput', 'domainsInput', 'error', 'saveButton', 'cancelButton'].map((key) => [key, field()]));
+      return { elements, settings: createSecretSettings({ elements, onChange() {} }) };
+    };
+    try {
+      const editing = panel();
+      const deleting = panel();
+      await editing.settings.load();
+      await deleting.settings.load();
+      editing.elements.list.children[0].children[1].onclick();
+      await deleting.elements.list.children[0].children[2].onclick();
+      editing.elements.valueInput.value = typedValue;
+      await editing.elements.saveButton.onclick();
+      assert.deepEqual(stored.secretValues, []);
+      assert.equal(writes, 1);
+      assert.match(editing.elements.error.textContent, /수정할 비밀 값이 삭제/);
+      assert.equal(editing.elements.nameInput.value, 'alpha');
+      assert.equal(editing.elements.valueInput.value, typedValue);
+    } finally {
+      globalThis.chrome = previousChrome;
+      globalThis.document = previousDocument;
+    }
+  });
+}
