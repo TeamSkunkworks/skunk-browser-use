@@ -602,6 +602,7 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
     <div id="progress-container">Progress public text<div role="progressbar" aria-label="PIN">246810</div></div>
     <div id="ordinary-container">Visible A<details><summary>Sum</summary>CLOSED-DETAILS-TEXT</details><div style="content-visibility:hidden">CV-HIDDEN-TEXT</div><table><tr><td>cell1</td><td>cell2</td></tr></table><input aria-label="Search" value="q"></div>
     <label for="city-select">도시</label><select id="city-select"><option>서울</option><option>부산</option></select>
+    <label>Level <meter value="0.5" min="0" max="1"></meter> <progress value="0.3" max="1"></progress></label><p>Meter label marker</p>
     <main id="bg-main"><p>Order 123 saved</p></main>
     <div id="card-btn-wrapper" role="button" tabindex="0"><div contenteditable="true" aria-label="Card number">4111 2222 3333 4444</div></div>
     <label>약관 <span contenteditable="true" aria-label="Card number">4111 5555 6666 7777</span> <input id="terms-cb" type="checkbox"></label>
@@ -638,7 +639,7 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
     assert.ok(!snapshot.visibleText.includes(secret), `Secret "${secret}" leaked into visibleText:\n${snapshot.visibleText}`);
     assert.ok(!observed.includes(secret), `Secret "${secret}" leaked into interactiveElements:\n${observed}`);
   }
-  for (const visible of ['Public note text', 'Public page heading', 'Plain memo text', 'Frame visible text', 'Shadow visible text', 'Ordinary card memo', 'Order 123 saved']) {
+  for (const visible of ['Public note text', 'Public page heading', 'Plain memo text', 'Frame visible text', 'Shadow visible text', 'Ordinary card memo', 'Order 123 saved', 'Meter label marker']) {
     assert.ok(snapshot.visibleText.includes(visible), `Ordinary text "${visible}" missing from visibleText:\n${snapshot.visibleText}`);
   }
 
@@ -647,7 +648,7 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
   for (const secret of secrets) {
     assert.ok(!pageRead.detail.includes(secret), `Secret "${secret}" leaked into page read:\n${pageRead.detail}`);
   }
-  for (const visible of ['Public note text', 'Public page heading', 'Plain memo text', 'Shadow visible text', 'Ordinary card memo', 'Order 123 saved']) {
+  for (const visible of ['Public note text', 'Public page heading', 'Plain memo text', 'Shadow visible text', 'Ordinary card memo', 'Order 123 saved', 'Meter label marker']) {
     assert.ok(pageRead.detail.includes(visible), `Ordinary text "${visible}" missing from page read:\n${pageRead.detail}`);
   }
 

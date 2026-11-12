@@ -1167,9 +1167,7 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
     }
     function safeBodyText(root) {
       if (!root) return '';
-      if (!root.childNodes || typeof getComputedStyle !== 'function') {
-        return root.innerText || root.textContent || '';
-      }
+      if (!root.childNodes || typeof getComputedStyle !== 'function') return '';
       function walk(node, parentShown = true) {
         if (node.nodeType === 3) return parentShown ? (node.textContent || '') : '';
         if (node.nodeType !== 1 || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/i.test(node.tagName || '')) return '';
