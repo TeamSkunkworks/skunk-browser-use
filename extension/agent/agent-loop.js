@@ -278,6 +278,7 @@ export class AgentLoop {
     this.onPauseStateChange = onPauseStateChange || (() => {});
     this.onObservation = (entry) => onObservation?.(this.secretVault.redact(entry));
     this.onMetrics = onMetrics || (() => {});
+    this.allowedUploadDirs = allowedUploadDirs || [];
     this.isScheduled = Boolean(isScheduled);
     this.maxSteps = maxSteps != null ? maxSteps : (this.isScheduled ? 30 : 50);
     this.maxDurationMs = maxDurationMs != null ? maxDurationMs : (this.isScheduled ? 300000 : 900000);
@@ -450,11 +451,10 @@ export class AgentLoop {
       return false;
     }
     this.pauseRequested = true;
+    this.onPauseStateChange('pausing');
+    this.onStatusChange({ status: 'pausing', text: '일시정지하는 중' });
     if (this.queryAbortController) {
       this.queryAbortController.abort('paused');
-    } else {
-      this.onPauseStateChange('pausing');
-      this.onStatusChange({ status: 'pausing', text: '일시정지하는 중' });
     }
     return true;
   }
@@ -486,16 +486,19 @@ export class AgentLoop {
     this.isPaused = false;
     if (this.isStopped || !this.isRunning) return;
     await this.refreshSecretVault();
-    this.pendingUserNote = normalizeUserNote(this.secretVault.redact(rawNote));
-    if (this.pendingUserNote) {
+    const nextNote = normalizeUserNote(this.secretVault.redact(rawNote));
+    if (nextNote) {
+      this.pendingUserNote = nextNote;
       this.onStepLog({
         step: this.currentStep,
         url: '',
         action: 'user_note',
-        reason: this.pendingUserNote,
+        reason: nextNote,
         badge: 'ok',
         status: '안내 추가',
       });
+    } else if (this.pendingUserNote) {
+      this.pendingUserNote = normalizeUserNote(this.secretVault.redact(this.pendingUserNote));
     }
     this.onPauseStateChange('none');
     this.onStatusChange({ status: 'running', text: '작업 진행 중' });
@@ -649,7 +652,7 @@ export class AgentLoop {
     return note;
   }
 
-  restoreStepState(backup, { lastResults, attachments } = {}) {
+  restoreStepState(backup, { lastResults, attachments, userNote } = {}) {
     this.currentStep = backup.currentStep;
     this.stepMetrics.length = backup.stepMetricsLen;
     this.stepMetric = null;
@@ -663,6 +666,7 @@ export class AgentLoop {
     this.modelFrames = backup.modelFrames;
     if (lastResults !== undefined) this.lastResults = lastResults;
     if (attachments?.length) this.pendingAttachments = attachments;
+    if (userNote) this.pendingUserNote = userNote;
     this.emitMetrics();
   }
 
@@ -1082,7 +1086,7 @@ export class AgentLoop {
           }
           if (this.pauseRequested || queryAbortController.signal.aborted) {
             shotPromise.discard();
-            this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments });
+            this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
             await this.enterPause();
             continue;
           }
@@ -1106,12 +1110,12 @@ export class AgentLoop {
         }
 
         if (this.isStopped) break;
-        if (this.pauseRequested && (bridgeResponse?.paused || bridgeResponse?.action?.action?.toLowerCase() !== 'done')) {
-          this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments });
-          await this.enterPause();
-          continue;
-        }
         if (!bridgeResponse.success) {
+          if (bridgeResponse.paused || this.pauseRequested) {
+            this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
+            await this.enterPause();
+            continue;
+          }
           const error = bridgeResponse.error || '행동 결정 실패';
           const exhausted = this.tokenBudgetReason();
           if (exhausted) return this.stopForTokenBudget(snapshot, `실패 사유: ${error}\n${exhausted}`);

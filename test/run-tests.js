@@ -9821,17 +9821,19 @@ async function testStopAbortsInFlightWait() {
 
 async function testAbortedTurnWaiterDiscarded() {
   console.log('\n[TEST] Aborted turn removes waiter immediately and discards late result...');
+  const written = [];
   const session = new AgySession({ goal: 'test' });
   session.proc = {
     stdin: {
       write(line, cb) {
+        written.push(JSON.parse(line));
         if (cb) cb();
       },
     },
   };
 
   const controller = new AbortController();
-  const turn1 = session.turn({ url: 'https://example.com' }, controller.signal);
+  const turn1 = session.turn({ url: 'https://example.com', step: 1 }, controller.signal);
   assert.strictEqual(session.waiters.length, 1);
 
   controller.abort();
@@ -9843,8 +9845,12 @@ async function testAbortedTurnWaiterDiscarded() {
   assert.strictEqual(session.discardedResults, 0);
   assert.strictEqual(session.waiters.length, 0);
 
-  const turn2 = session.turn({ url: 'https://example.com' });
+  const turn2 = session.turn({ url: 'https://example.com', step: 1, userNote: '옆의 필터를 써' });
   assert.strictEqual(session.waiters.length, 1);
+  const turn2Prompt = written[1].message.content;
+  const untrustedEnd = turn2Prompt.indexOf('--- END UNTRUSTED PAGE CONTENT ---');
+  const noteAt = turn2Prompt.indexOf('User note: 옆의 필터를 써');
+  assert.ok(untrustedEnd >= 0 && noteAt > untrustedEnd, 'AgySession.turn forwards userNote into the trusted observation zone');
 
   const expectedAction = { action: 'done', message: 'ok' };
   session.onData(JSON.stringify({

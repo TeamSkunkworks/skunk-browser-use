@@ -2350,50 +2350,58 @@ async function runE2ETests() {
   const cdp46 = new MockCdpController();
   let loop46;
   const querySignals46 = [];
-  const firstQueryInFlight = new Promise((resolve) => {
-    const mockBridge46 = {
-      queries: [],
-      async queryAction(params, opts = {}) {
-        this.queries.push(params);
-        querySignals46.push(opts.signal);
-        if (this.queries.length === 1) {
-          resolve();
-          return new Promise(() => {});
-        }
-        return { success: true, action: { action: 'done', message: '재개 완료' } };
-      },
-      stop() {},
-    };
-    loop46 = new AgentLoop({
-      cdpController: cdp46,
-      onPauseStateChange: (state) => {
-        if (state === 'paused') {
-          queueMicrotask(() => {
-            assert.strictEqual(loop46.isRunning, true);
-            assert.strictEqual(loop46.currentStep, 0, 'Aborted unexecuted step rolls back');
-            loop46.resume('필터 먼저 선택해줘');
-          });
-        }
-      },
-    });
-    loop46._mockBridge = mockBridge46;
+  const pauseStates46 = [];
+  let pauseRound46 = 0;
+  let notifyQuery46;
+  const mockBridge46 = {
+    queries: [],
+    async queryAction(params, opts = {}) {
+      this.queries.push(params);
+      querySignals46.push(opts.signal);
+      notifyQuery46?.(this.queries.length);
+      if (this.queries.length <= 2) {
+        return new Promise(() => {});
+      }
+      return { success: true, action: { action: 'done', message: '재개 완료' } };
+    },
+    stop() {},
+  };
+  loop46 = new AgentLoop({
+    cdpController: cdp46,
+    onPauseStateChange: (state) => {
+      pauseStates46.push(state);
+      if (state === 'paused') {
+        pauseRound46 += 1;
+        queueMicrotask(() => {
+          assert.strictEqual(loop46.isRunning, true);
+          assert.strictEqual(loop46.currentStep, 0, 'Aborted unexecuted step rolls back');
+          loop46.resume(pauseRound46 === 1 ? '필터 먼저 선택해줘' : '');
+        });
+      }
+    },
   });
+  const firstQueryInFlight = new Promise((resolve) => { notifyQuery46 = (n) => { if (n === 1) resolve(); }; });
   const run46 = loop46.start({
     goal: '검색하기',
     targetTabId: 134,
-    bridgeClient: loop46._mockBridge,
+    bridgeClient: mockBridge46,
   });
   await firstQueryInFlight;
+  const secondQueryInFlight = new Promise((resolve) => { notifyQuery46 = (n) => { if (n === 2) resolve(); }; });
+  assert.strictEqual(loop46.pause(), true);
+  await secondQueryInFlight;
   assert.strictEqual(loop46.pause(), true);
   const res46 = await run46;
   assert.strictEqual(res46.success, true);
   assert.strictEqual(querySignals46[0].aborted, true);
   assert.strictEqual(querySignals46[0].reason, 'paused');
-  assert.strictEqual(loop46._mockBridge.queries.length, 2);
-  assert.strictEqual(loop46._mockBridge.queries[1].runId, loop46._mockBridge.queries[0].runId);
-  assert.strictEqual(loop46._mockBridge.queries[1].step, 1);
-  assert.strictEqual(loop46._mockBridge.queries[1].userNote, '필터 먼저 선택해줘');
-
+  assert.strictEqual(querySignals46[1].aborted, true);
+  assert.strictEqual(querySignals46[1].reason, 'paused');
+  assert.strictEqual(mockBridge46.queries.length, 3);
+  assert.strictEqual(mockBridge46.queries[2].runId, mockBridge46.queries[0].runId);
+  assert.strictEqual(mockBridge46.queries[2].step, 1);
+  assert.strictEqual(mockBridge46.queries[2].userNote, '필터 먼저 선택해줘');
+  assert.deepStrictEqual(pauseStates46, ['pausing', 'paused', 'none', 'pausing', 'paused', 'none']);
   const scheduledLoop46 = new AgentLoop({ cdpController: new MockCdpController(), isScheduled: true });
   scheduledLoop46.isRunning = true;
   assert.strictEqual(scheduledLoop46.pause(), false, 'Scheduled runs cannot be paused');
