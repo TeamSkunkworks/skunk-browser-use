@@ -1291,7 +1291,9 @@ export class AgentLoop {
                     ? `${PAGE_UNCONTROLLABLE}. 뒤로 가거나 다른 탭으로 바꿀 수 있습니다.`
                     : reason === PAGE_UNREADABLE
                       ? '페이지를 읽지 못했습니다. 다음 스텝에서 다시 시도합니다.'
-                      : `대상을 찾지 못했거나 다른 요소가 가리고 있습니다 (${reason}). 다음 스텝에서 다시 봅니다.`;
+                      : reason === 'tool_error'
+                        ? '사이트 도구 실행 중 예외가 발생했습니다 (tool_error). 다음 스텝에서 다시 시도합니다.'
+                        : `대상을 찾지 못했거나 다른 요소가 가리고 있습니다 (${reason}). 다음 스텝에서 다시 봅니다.`;
     const historyReason = abortReason || (GUIDED_FAILURES.has(reason) ? retryReason : `실행 실패: ${reason}`);
     const stepReason = abortReason || retryReason;
     if ([historyReason, stepReason, abortReason].some((text) => String(text ?? '').length > FAILURE_REASON_CAP)) {

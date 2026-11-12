@@ -13251,9 +13251,16 @@ async function testLongCallToolFailureStaysBounded() {
       assert.ok(!entry.reason || entry.reason.length <= FAILURE_REASON_CAP, `historyReasonLen=${entry.reason?.length}`);
       assert.ok(!String(entry.reason || '').includes('UNIQUE_TAIL_MARKER'));
     }
+    const retries = logs.filter((entry) => entry.action === 'call_tool' && entry.status === '재시도');
+    assert.strictEqual(retries.length, 2);
+    for (const entry of retries) {
+      assert.ok(entry.reason.includes('사이트 도구 실행 중 예외가 발생했습니다'));
+      assert.ok(entry.reason.includes('tool_error'));
+    }
     for (const entry of logs) {
       assert.ok(!entry.reason || entry.reason.length <= FAILURE_REASON_CAP, `stepReasonLen=${entry.reason?.length}`);
       assert.ok(!String(entry.reason || '').includes('UNIQUE_TAIL_MARKER'));
+      assert.ok(!String(entry.reason || '').includes('대상을 찾지 못했거나'));
     }
     assert.ok(debugArgs.some((args) => args.includes(long)));
     assert.ok(statuses.every((status) => String(status.text || '').length <= FAILURE_REASON_CAP));
