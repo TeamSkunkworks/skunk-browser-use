@@ -200,7 +200,7 @@ export class BridgeClient {
           this.pendingRequests.delete('ping');
           handler.resolve(msg);
         }
-      } else if (msg.type === 'mcp_request' && msg.id) {
+      } else if ((msg.type === 'mcp_request' || msg.type === 'mcp_timeout') && msg.id) {
         this.onMcpRequest?.(msg);
       }
     };

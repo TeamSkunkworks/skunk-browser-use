@@ -140,6 +140,23 @@ test('matching cancellation stops only its loop and ignores stale cleanup and un
   assert.deepEqual(Object.keys(runs.getStatus()), ['running', 'runId', 'step', 'statusText', 'startedAt']);
 });
 
+test('timeout cancellation matches the original request even across subsequent runs', () => {
+  let stops = 0;
+  const runs = createMcpRunController();
+  const first = runs.reserve('first');
+  assert.equal(runs.cancelRequest('wrong').status, 'not_running');
+  assert.equal(runs.cancelRequest('first').status, 'stopped');
+  assert.equal(runs.bind(first, { stop() { assert.fail('cancelled request started'); } }), false);
+  runs.release(first);
+  const second = runs.reserve('second');
+  runs.bind(second, { isRunning: true, stop() { stops++; } });
+  assert.equal(runs.cancelRequest('first').status, 'not_running');
+  assert.equal(runs.getStatus().running, true);
+  assert.equal(stops, 0);
+  assert.equal(runs.cancelRequest('second').status, 'stopped');
+  assert.equal(stops, 1);
+});
+
 test('goal runs retain reserved identity and never capture either panel or model screenshots', async (t) => {
   const h = harness(t);
   h.queue.push({ action: 'click', ref: 1 }, { action: 'done', message: 'Read' });

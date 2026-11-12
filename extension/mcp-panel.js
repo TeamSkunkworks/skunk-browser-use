@@ -70,6 +70,10 @@ export function createMcpRunController({ onProgress = () => {}, onStop = (loop) 
       publish(run);
       return { status: 'stopped', runId: run.runId };
     },
+    cancelRequest(requestId) {
+      if (typeof requestId !== 'string' || !requestId || active?.requestId !== requestId) return { status: 'not_running' };
+      return this.cancel(active.runId);
+    },
     getStatus(loop) {
       if (active) {
         if (Number.isSafeInteger(active.loop?.currentStep)) active.step = active.loop.currentStep;

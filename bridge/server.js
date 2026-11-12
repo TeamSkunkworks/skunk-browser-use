@@ -132,7 +132,6 @@ function goalRestriction(ws, msg) {
   return restriction || null;
 }
 
-
 function validateGoalAction(action, restriction, currentUrl) {
   const reason = mcpGoalActionError(action, { allowedHosts: restriction.allowedHosts, currentUrl });
   if (reason) throw new Error(MCP_GOAL_ERRORS[reason]);

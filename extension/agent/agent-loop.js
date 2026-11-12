@@ -62,7 +62,6 @@ export const FAILURE_REASON_CAP = 300;
 
 const SAFE_RUN_STATUS = Object.freeze({ running: 'running', thinking: 'running', pausing: 'running', paused: 'paused', done: 'completed', error: 'error' });
 
-
 function capFailureText(text) {
   const value = text == null ? '' : String(text);
   if (value.length <= FAILURE_REASON_CAP) return value;

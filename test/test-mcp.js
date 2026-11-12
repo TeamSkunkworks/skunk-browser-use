@@ -555,6 +555,30 @@ test('a direct hub result is ignored when the id is unknown', () => {
   });
 });
 
+test('only expired execution requests send a timeout to their owning panel', async () => {
+  resetMcpHub();
+  setMcpTimeouts({ run_goal: 20, run_shortcut: 20, get_run_history: 20 });
+  const ws = { readyState: 1, sent: [], send(text) { this.sent.push(JSON.parse(text)); } };
+  const other = { readyState: 1, sent: [], send(text) { this.sent.push(JSON.parse(text)); } };
+  noteMcpPanel(other, { active: false });
+  noteMcpPanel(ws, { active: true });
+  try {
+    for (const name of ['run_goal', 'run_shortcut']) {
+      const outcome = dispatchMcpTool(name, {});
+      const request = ws.sent.at(-1);
+      assert.equal((await outcome).error, MCP_TIMEOUT_ERROR);
+      assert.deepEqual(ws.sent.at(-1), { type: 'mcp_timeout', id: request.id });
+    }
+    const read = dispatchMcpTool('get_run_history', {});
+    const request = ws.sent.at(-1);
+    assert.equal((await read).error, MCP_TIMEOUT_ERROR);
+    assert.equal(ws.sent.at(-1), request);
+    assert.deepEqual(other.sent, []);
+  } finally {
+    resetMcpHub();
+  }
+});
+
 test('HTTP /mcp returns 413 JSON-RPC error when body exceeds 16KB limit', async () => {
   resetMcpHub();
   const bridge = await startBridge(0, '127.0.0.1');

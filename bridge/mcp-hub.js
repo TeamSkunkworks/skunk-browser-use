@@ -91,6 +91,9 @@ export function dispatchMcpTool(name, args, { onProgress } = {}) {
   return new Promise((resolve) => {
     const timer = setTimeout(() => {
       pending.delete(id);
+      if (name === 'run_goal' || name === 'run_shortcut') {
+        send(panel.ws, { type: 'mcp_timeout', id });
+      }
       resolve({ ok: false, error: MCP_TIMEOUT_ERROR });
     }, timeoutMs);
     pending.set(id, { resolve, timer, panel: panel.ws, name, onProgress });

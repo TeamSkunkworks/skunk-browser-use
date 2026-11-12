@@ -2902,6 +2902,10 @@ function submitMcpShortcut(shortcut, run) {
 
 async function handleIncomingMcp(msg) {
   if (msg?.id === undefined || msg.id === null) return;
+  if (msg.type === 'mcp_timeout') {
+    mcpRuns.cancelRequest(msg.id);
+    return;
+  }
   const control = msg.tool === 'get_run_status' || msg.tool === 'cancel_run';
   const execution = msg.tool === 'run_goal' || msg.tool === 'run_shortcut';
   let release = null;
