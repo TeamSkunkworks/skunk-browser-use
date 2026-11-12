@@ -195,35 +195,29 @@ export function createScheduledRunner({
 
   async function checkWatch(shortcut, shortcutId, promptText) {
     const title = shortcut.title || shortcut.command;
+    const watch = { url: shortcut.schedule.url, phrase: shortcut.schedule.phrase };
     try {
-      const digest = await readWatchedDigest({
-        url: shortcut.schedule.url,
-        phrase: shortcut.schedule.phrase,
-        tabs,
-        readText: readWatchedText,
-      });
-      if (digest == null) return;
+      const digest = await readWatchedDigest({ ...watch, tabs, readText: readWatchedText });
       if (shortcut.lastDigest == null) {
-        await saveWatchDigest(shortcutId, digest);
+        await saveWatchDigest(shortcutId, digest, watch);
         return;
       }
       if (digest === shortcut.lastDigest) return;
-      if (shortcut.schedule.mode === 'run') {
-        await saveWatchDigest(shortcutId, digest);
-        let started = false;
-        try {
-          await submitScheduledRun(shortcut, shortcutId, `${promptText}\n\n감시 대상 페이지 주소: ${shortcut.schedule.url}`, {
-            onStarted: () => {
-              started = true;
-            },
-          });
-        } finally {
-          if (!started) await saveWatchDigest(shortcutId, shortcut.lastDigest);
-        }
+      if (!(await saveWatchDigest(shortcutId, digest, watch))) return;
+      if (shortcut.schedule.mode !== 'run') {
+        notifyScheduledRunFinished({ shortcutId, title, outcome: 'changed' });
         return;
       }
-      await saveWatchDigest(shortcutId, digest);
-      notifyScheduledRunFinished({ shortcutId, title, outcome: 'changed' });
+      let started = false;
+      try {
+        await submitScheduledRun(shortcut, shortcutId, `${promptText}\n\n감시 대상 페이지 주소: ${watch.url}`, {
+          onStarted: () => {
+            started = true;
+          },
+        });
+      } finally {
+        if (!started) await saveWatchDigest(shortcutId, shortcut.lastDigest, watch);
+      }
     } catch (error) {
       console.warn('[ScheduledWatch] Check failed:', error?.message || error);
       notifyScheduledRunFinished({ shortcutId, title, outcome: 'error' });

@@ -323,11 +323,19 @@ test('a watch check missed for hours runs once and does not queue the missed slo
 
 test('the watch digest survives title edits and is dropped when the watch settings change', () => withScheduler(async (s) => {
   await s.saveShortcut(shortcutFor('w', watchSchedule()), at(10, 9, 0));
-  await s.saveWatchDigest('w', 'digest-1');
+  await s.saveWatchDigest('w', 'digest-1', { url: 'https://example.com/news' });
   await s.saveShortcut({ id: 'w', command: '/w', title: '새 제목' }, at(10, 9, 5));
   let [saved] = await s.getShortcuts(at(10, 9, 5));
   assert.equal(saved.lastDigest, 'digest-1');
   await s.saveShortcut({ id: 'w', command: '/w', title: '새 제목', schedule: watchSchedule({ intervalMinutes: 60 }) }, at(10, 9, 6));
   [saved] = await s.getShortcuts(at(10, 9, 6));
+  assert.equal(saved.lastDigest, undefined);
+}));
+
+test('a watch digest read for an edited target is not saved', () => withScheduler(async (s) => {
+  await s.saveShortcut(shortcutFor('w', watchSchedule()), at(10, 9, 0));
+  await s.saveShortcut({ id: 'w', command: '/w', title: 'w', schedule: watchSchedule({ url: 'https://example.com/other' }) }, at(10, 9, 5));
+  assert.equal(await s.saveWatchDigest('w', 'digest-old', { url: 'https://example.com/news' }), false);
+  const [saved] = await s.getShortcuts(at(10, 9, 5));
   assert.equal(saved.lastDigest, undefined);
 }));

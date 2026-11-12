@@ -272,7 +272,7 @@ let formReplay = null;
 const submitGate = createSubmitGate();
 const scheduledRunner = createScheduledRunner({
   submit: (prompt, opts) => handleUserSubmit(prompt, { ...opts, silentRefusal: true }),
-  saveWatchDigest: (shortcutId, digest) => scheduler.saveWatchDigest(shortcutId, digest),
+  saveWatchDigest: (shortcutId, digest, watch) => scheduler.saveWatchDigest(shortcutId, digest, watch),
   readWatchedText: (tabId) => cdpController.withSession(tabId, (target) => cdpController.evaluate(target, WATCH_TEXT_EXPRESSION)),
 });
 let runActive = false;

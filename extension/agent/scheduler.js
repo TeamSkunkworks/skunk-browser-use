@@ -455,15 +455,17 @@ export class SchedulerManager {
     }
   }
 
-  async saveWatchDigest(shortcutId, digest) {
-    return this.withShortcutLock(() => this.saveWatchDigestBody(shortcutId, digest));
+  async saveWatchDigest(shortcutId, digest, watch) {
+    return this.withShortcutLock(() => this.saveWatchDigestBody(shortcutId, digest, watch));
   }
 
-  async saveWatchDigestBody(shortcutId, digest) {
+  async saveWatchDigestBody(shortcutId, digest, watch) {
     const list = await this.readShortcutsBody();
     const item = list.find((s) => s.id === shortcutId);
-    if (!item || item.schedule?.type !== 'watch') return;
+    if (!item || item.schedule?.type !== 'watch') return false;
+    if (item.schedule.url !== watch.url || (item.schedule.phrase ?? '') !== (watch.phrase ?? '')) return false;
     item.lastDigest = digest;
     await persistShortcuts(list);
+    return true;
   }
 }

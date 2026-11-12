@@ -26,10 +26,7 @@ export async function readWatchedDigest({ url, phrase, tabs, readText, timeoutMs
   try {
     const loaded = await waitForComplete(tabs, tab.id, timeoutMs, pollMs);
     const loadedHost = new URL(loaded.url).hostname;
-    if (loadedHost !== new URL(url).hostname) {
-      console.warn('[ScheduledWatch] Skipped check, page moved to another host:', loadedHost);
-      return null;
-    }
+    if (loadedHost !== new URL(url).hostname) throw new Error(`감시 페이지가 다른 호스트(${loadedHost})로 이동했습니다.`);
     const text = await readText(tab.id);
     if (typeof text !== 'string') throw new Error('감시할 페이지 본문을 읽지 못했습니다.');
     return watchDigest(text, phrase);

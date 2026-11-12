@@ -53,7 +53,7 @@ const watchShortcut = (schedulePatch = {}, patch = {}) => ({
   ...patch,
 });
 
-function watchRunner({ saved = [], submit = () => {}, digestText = 'header\nprice: 10', tabs = fakeTabs('https://example.com/news'), readWatchedText = async () => digestText, saveWatchDigest = async (id, digest) => saved.push({ id, digest }) } = {}) {
+function watchRunner({ saved = [], submit = () => {}, digestText = 'header\nprice: 10', tabs = fakeTabs('https://example.com/news'), readWatchedText = async () => digestText, saveWatchDigest = async (id, digest) => { saved.push({ id, digest }); return true; } } = {}) {
   return createScheduledRunner({
     locks: null,
     submit,
@@ -92,18 +92,20 @@ test('watch read rejects a non-text result instead of digesting it', async () =>
   );
 });
 
-test('watch read ignores a page redirected to another host and still closes its tab', async () => {
+test('watch read rejects a page redirected to another host and still closes its tab', async () => {
   const tabs = fakeTabs('https://elsewhere.example.org/');
   let read = false;
-  const digest = await readWatchedDigest({
-    url: 'https://example.com/news',
-    tabs,
-    readText: async () => {
-      read = true;
-      return 'x';
-    },
-  });
-  assert.equal(digest, null);
+  await assert.rejects(
+    readWatchedDigest({
+      url: 'https://example.com/news',
+      tabs,
+      readText: async () => {
+        read = true;
+        return 'x';
+      },
+    }),
+    /다른 호스트/,
+  );
   assert.equal(read, false);
   assert.deepEqual(tabs.removed, [7]);
 });
@@ -254,7 +256,7 @@ test('a failed digest save in run mode submits nothing and sends an error notice
   });
 });
 
-test('a redirected watch page is ignored without notifying or saving', async () => {
+test('a watch page redirected to another host sends an error notice without saving', async () => {
   const saved = [];
   await withRuntime(async (sent) => {
     const runner = watchRunner({
@@ -265,6 +267,24 @@ test('a redirected watch page is ignored without notifying or saving', async () 
     await runAccepted(runner, watchShortcut({}, { lastDigest: digestOf() }));
     await flush();
     assert.deepEqual(saved, []);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].outcome, 'error');
+  });
+});
+
+test('a check whose watch target was edited mid-read is discarded without notifying or submitting', async () => {
+  let submitted = false;
+  await withRuntime(async (sent) => {
+    const runner = watchRunner({
+      digestText: 'header\nprice: 20',
+      submit: () => {
+        submitted = true;
+      },
+      saveWatchDigest: async () => false,
+    });
+    await runAccepted(runner, watchShortcut({ mode: 'run' }, { lastDigest: digestOf() }));
+    await flush();
+    assert.equal(submitted, false);
     assert.deepEqual(sent, []);
   });
 });
