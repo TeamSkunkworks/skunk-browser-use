@@ -16109,6 +16109,19 @@ async function testQueryDistinctCrossOriginFrames() {
       concurrency,
       filter: (url) => shouldReadChildFrame(url, pageUrl, []),
     }, async (_scope, meta) => meta.sessionId || meta.frameId);
+    assert.deepEqual(result.results.map((item) => item.value), ['inline-frame', 's0', 's1']);
+    assert.deepEqual(result.unread, []);
+  }
+
+  for (const concurrency of [1, MAX_FRAME_CONCURRENCY]) {
+    const ambiguous = frameController({
+      children: sessions(2, () => frameUrl(0)),
+      treeFrames: [{ id: 'inline-frame', url: frameUrl(0) }],
+    });
+    const result = await ambiguous.eachChildFrame({ tabId: 1 }, {
+      concurrency,
+      filter: (url) => shouldReadChildFrame(url, pageUrl, []),
+    }, async (_scope, meta) => meta.sessionId || meta.frameId);
     assert.deepEqual(result.results.map((item) => item.value), ['s0', 's1']);
     assert.deepEqual(result.unread, [frameUrl(0)]);
   }

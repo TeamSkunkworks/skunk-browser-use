@@ -2552,7 +2552,7 @@ export class CdpController {
         };
       } catch (err) {
         if (err?.isDeadlineExceeded || err?.isAborted) throw err;
-        const child = this.findChildSession(cand.frameUrl, { except: seenSessions });
+        const child = cand.deferredToSessions ? null : this.findChildSession(cand.frameUrl, { except: seenSessions });
         if (!child) throw new Error('frame not readable');
         seenSessions.add(child.sessionId);
         return {
@@ -2597,7 +2597,6 @@ export class CdpController {
         const index = nextIndex;
         nextIndex += 1;
         const cand = rawCandidates[index];
-        if (cand.deferredToSessions) continue;
         if (!unknownChildUrl(cand) && !filter(cand.frameUrl)) continue;
         if (coveredChild(cand)) continue;
         if (cand.type === 'childSession') seenSessions.add(cand.child.sessionId);
