@@ -15989,6 +15989,154 @@ async function testChildFrameResolutionBudgetAndOrder() {
   console.log('✓ Child frame resolution honors the time budget and concurrency cap, and keeps tree order verified.');
 }
 
+async function testQueryDistinctCrossOriginFrames() {
+  console.log('\n[TEST] Query-distinct cross-origin frames stay distinct and capped frames stay unread (#713)...');
+
+  const pageUrl = 'http://127.0.0.1/xf-same';
+  const frameUrl = (index) => `http://127.0.0.2/xframe?i=${index}`;
+  const sessions = (count, urlOf = frameUrl) => Array.from({ length: count }, (_, index) => ({
+    type: 'iframe',
+    sessionId: `s${index}`,
+    url: urlOf(index),
+  }));
+
+  const finder = new CdpController();
+  finder.childSessions = new Map(sessions(5).map((child) => [child.sessionId, child]));
+  assert.equal(finder.findChildSession(frameUrl(4)).sessionId, 's4');
+  assert.equal(finder.findChildSession('http://127.0.0.2/xframe'), null);
+  finder.childSessions.set('only', { type: 'iframe', sessionId: 'only', url: 'http://127.0.0.2/only?q=1' });
+  assert.equal(finder.findChildSession('http://127.0.0.2/only').sessionId, 'only');
+
+  const frameController = ({ children, treeFrames = [], frameIds = {} }) => {
+    const ctl = new CdpController();
+    ctl.childSessions = new Map(children.map((child) => [child.sessionId, { ...child }]));
+    ctl.sendCommand = async (target, method) => {
+      if (method === 'Page.getFrameTree') {
+        if (target.sessionId) {
+          const child = ctl.childSessions.get(target.sessionId);
+          return {
+            frameTree: {
+              frame: {
+                id: frameIds[target.sessionId] || `fid-${target.sessionId}`,
+                url: child?.url || '',
+              },
+            },
+          };
+        }
+        return {
+          frameTree: {
+            frame: { id: 'root', url: pageUrl },
+            childFrames: treeFrames.map((frame) => ({ frame })),
+          },
+        };
+      }
+      if (method === 'Page.createIsolatedWorld') throw new Error('cross-origin');
+      throw new Error(`unexpected ${method}`);
+    };
+    return ctl;
+  };
+
+  const readFrames = async (ctl) => {
+    const seen = [];
+    const outcome = await ctl.eachChildFrame({ tabId: 1 }, {
+      filter: (url) => shouldReadChildFrame(url, pageUrl, []),
+    }, async (_scope, meta) => {
+      const id = meta.sessionId || meta.frameId;
+      seen.push(id);
+      return id;
+    });
+    return { seen, outcome };
+  };
+
+  const distinct = await readFrames(frameController({ children: sessions(5) }));
+  assert.deepEqual(distinct.outcome.results.map((item) => item.value), ['s0', 's1', 's2', 's3', 's4']);
+  assert.deepEqual(distinct.outcome.unread, []);
+
+  const paired = await readFrames(frameController({
+    children: sessions(2),
+    treeFrames: [{ id: 'frame-0', url: frameUrl(0) }],
+  }));
+  assert.deepEqual(paired.outcome.results.map((item) => item.value), ['s0', 's1']);
+  assert.deepEqual(paired.seen.filter((id) => id === 's0'), ['s0']);
+  assert.deepEqual(paired.outcome.unread, []);
+
+  const drifted = await readFrames(frameController({
+    children: [
+      { type: 'iframe', sessionId: 's0', url: 'http://127.0.0.2/xframe?i=0&extra=1' },
+      { type: 'iframe', sessionId: 's1', url: frameUrl(1) },
+    ],
+    treeFrames: [{ id: 'frame-a', url: frameUrl(0) }],
+    frameIds: { s0: 'frame-a', s1: 'frame-b' },
+  }));
+  assert.deepEqual(drifted.outcome.results.map((item) => item.value), ['s0', 's1']);
+  assert.deepEqual(drifted.seen.filter((id) => id === 's0'), ['s0']);
+  assert.deepEqual(drifted.outcome.unread, []);
+
+  const capped = frameController({ children: sessions(MAX_CHILD_FRAMES + 1) });
+  const cappedRead = await readFrames(capped);
+  assert.equal(cappedRead.outcome.visited, MAX_CHILD_FRAMES);
+  assert.deepEqual(cappedRead.outcome.unread, [frameUrl(MAX_CHILD_FRAMES)]);
+
+  const snapshotCtl = frameController({ children: sessions(MAX_CHILD_FRAMES + 1) });
+  snapshotCtl.frameContext = async () => ({ x: 0, y: 0 });
+  snapshotCtl.evaluate = async (target) => {
+    const child = snapshotCtl.childSessions.get(target.sessionId);
+    const index = new URL(child.url).searchParams.get('i');
+    return {
+      interactiveElements: [{
+        text: `Frame button ${index}`,
+        tag: 'button',
+        rect: { x: 1, y: 1, width: 10, height: 10, centerX: 6, centerY: 6 },
+      }],
+      visibleText: `body ${index}`,
+    };
+  };
+  const snapshot = {
+    url: pageUrl,
+    viewport: { width: 1280, height: 800 },
+    interactiveElements: [],
+    crossOriginFrames: [],
+    visibleText: '',
+  };
+  await snapshotCtl.collectChildFrames({ tabId: 2 }, snapshot);
+  assert.deepEqual(
+    snapshot.interactiveElements.map((el) => el.text),
+    Array.from({ length: MAX_CHILD_FRAMES }, (_, index) => `Frame button ${index}`),
+  );
+  assert.deepEqual(snapshot.unreadFrames, [frameUrl(MAX_CHILD_FRAMES)]);
+  assert.ok(snapshot.overflowNote.includes(`읽지 못한 프레임: ${frameUrl(MAX_CHILD_FRAMES)}`), snapshot.overflowNote);
+
+  const visibleCtl = frameController({ children: sessions(5) });
+  visibleCtl.frameContext = async () => ({ x: 0, y: 0 });
+  visibleCtl.evaluate = async (target) => {
+    const index = new URL(visibleCtl.childSessions.get(target.sessionId).url).searchParams.get('i');
+    return {
+      interactiveElements: [{
+        text: `Frame button ${index}`,
+        tag: 'button',
+        rect: { x: 1, y: 1, width: 10, height: 10, centerX: 6, centerY: 6 },
+      }],
+      visibleText: `body ${index}`,
+    };
+  };
+  const visible = {
+    url: pageUrl,
+    viewport: { width: 1280, height: 800 },
+    interactiveElements: [],
+    crossOriginFrames: [],
+    visibleText: '',
+  };
+  await visibleCtl.collectChildFrames({ tabId: 3 }, visible);
+  assert.deepEqual(
+    visible.interactiveElements.map((el) => el.text),
+    ['Frame button 0', 'Frame button 1', 'Frame button 2', 'Frame button 3', 'Frame button 4'],
+  );
+  assert.equal(visible.unreadFrames, undefined);
+  assert.ok(!visible.overflowNote);
+
+  console.log('✓ Query-distinct cross-origin frames stay distinct and capped frames stay unread.');
+}
+
 async function testChildFrameElementsUseParentViewport() {
   console.log('\n[TEST] Child frame elements are classified against the parent viewport (#590)...');
 
@@ -16245,6 +16393,7 @@ async function runAll() {
   await testExternalFrameFingerprintCoverage();
   await testParallelChildFrameReadingAndDeterministicOrder();
   await testChildFrameResolutionBudgetAndOrder();
+  await testQueryDistinctCrossOriginFrames();
   await testChildFrameElementsUseParentViewport();
   await testOutOfProcessFrameOffsetUsesOwnerFrame();
   await testManifest();
