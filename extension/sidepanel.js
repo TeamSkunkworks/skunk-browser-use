@@ -116,6 +116,11 @@ const historySearch = document.getElementById('historySearch');
 const historyListView = document.getElementById('historyListView');
 const historyList = document.getElementById('historyList');
 const historyDetailView = document.getElementById('historyDetailView');
+const historyOutcomeFilter = document.getElementById('historyOutcomeFilter');
+const historyPeriodFilter = document.getElementById('historyPeriodFilter');
+const historyDateRange = document.getElementById('historyDateRange');
+const historyDateFrom = document.getElementById('historyDateFrom');
+const historyDateTo = document.getElementById('historyDateTo');
 
 const savedShortcutsList = document.getElementById('savedShortcutsList');
 const secretList = document.getElementById('secretList');
@@ -338,6 +343,11 @@ const historyView = createHistoryView({
     btnBack: btnCloseHistory,
     btnClear: btnClearHistory,
     search: historySearch,
+    outcomeFilter: historyOutcomeFilter,
+    periodFilter: historyPeriodFilter,
+    dateRange: historyDateRange,
+    dateFrom: historyDateFrom,
+    dateTo: historyDateTo,
     listView: historyListView,
     list: historyList,
     detailView: historyDetailView,

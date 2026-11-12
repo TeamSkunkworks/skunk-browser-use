@@ -146,8 +146,31 @@
 
       <div class="settings-body">
         <div id="historyListView" class="history-list-view">
-          <label class="sr-only" for="historySearch">목표 검색</label>
-          <input type="search" id="historySearch" class="field" placeholder="목표로 검색" autocomplete="off" spellcheck="false">
+          <label class="sr-only" for="historySearch">기록 검색</label>
+          <input type="search" id="historySearch" class="field" placeholder="목표·결과·도메인으로 검색" autocomplete="off" spellcheck="false">
+          <div class="history-filters" id="historyFilters">
+            <div class="history-filter-group" id="historyOutcomeFilter" role="group" aria-label="결과 필터">
+              <button type="button" class="filter-chip" data-outcome="all" aria-pressed="true">전체</button>
+              <button type="button" class="filter-chip" data-outcome="done" aria-pressed="false">성공</button>
+              <button type="button" class="filter-chip" data-outcome="error" aria-pressed="false">실패</button>
+              <button type="button" class="filter-chip" data-outcome="stopped" aria-pressed="false">중지</button>
+              <button type="button" class="filter-chip" data-outcome="paused" aria-pressed="false">상한 도달</button>
+              <button type="button" class="filter-chip" data-outcome="scheduled" aria-pressed="false">예약</button>
+            </div>
+            <div class="history-filter-group" id="historyPeriodFilter" role="group" aria-label="기간 필터">
+              <button type="button" class="filter-chip" data-period="all" aria-pressed="true">전체 기간</button>
+              <button type="button" class="filter-chip" data-period="7d" aria-pressed="false">7일</button>
+              <button type="button" class="filter-chip" data-period="30d" aria-pressed="false">30일</button>
+              <button type="button" class="filter-chip" data-period="custom" aria-pressed="false">직접 입력</button>
+            </div>
+            <div class="history-date-range hidden" id="historyDateRange">
+              <label class="sr-only" for="historyDateFrom">시작일</label>
+              <input type="date" id="historyDateFrom" class="field field-mono" aria-label="시작일">
+              <span class="history-date-sep" aria-hidden="true">~</span>
+              <label class="sr-only" for="historyDateTo">종료일</label>
+              <input type="date" id="historyDateTo" class="field field-mono" aria-label="종료일">
+            </div>
+          </div>
           <ul class="card history-list" id="historyList"></ul>
         </div>
         <div id="historyDetailView" class="hidden"></div>

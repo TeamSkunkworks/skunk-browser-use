@@ -45,12 +45,29 @@ export function createHistoryView({
   confirmClear = (message) => globalThis.confirm(message),
   doc = document,
 }) {
-  const { drawer, title, btnBack, btnClear, search, listView, list, detailView, detailScroll, opener } = elements;
+  const {
+    drawer, title, btnBack, btnClear, search, listView, list, detailView, detailScroll, opener,
+    outcomeFilter = listView.querySelector('#historyOutcomeFilter'),
+    periodFilter = listView.querySelector('#historyPeriodFilter'),
+    dateRange = listView.querySelector('#historyDateRange'),
+    dateFrom = listView.querySelector('#historyDateFrom'),
+    dateTo = listView.querySelector('#historyDateTo'),
+  } = elements;
   let openThreadId = null;
   let renderSeq = 0;
   let detailSeq = 0;
   let searchTimer = null;
+  let selectedOutcome = 'all';
+  let selectedPeriod = 'all';
 
+  function currentFilters() {
+    return {
+      outcome: selectedOutcome,
+      period: selectedPeriod,
+      dateFrom: selectedPeriod === 'custom' ? (dateFrom?.value || '') : '',
+      dateTo: selectedPeriod === 'custom' ? (dateTo?.value || '') : '',
+    };
+  }
   function exportActions(getThreads, listMode = false) {
     const actions = element(doc, 'div', 'history-detail-actions');
     const status = element(doc, 'p', 'history-note');
@@ -86,8 +103,7 @@ export function createHistoryView({
   }
 
   const listExports = exportActions(async () => {
-    const query = search.value;
-    const summaries = searchThreads(await store.list(), query);
+    const summaries = searchThreads(await store.list(), search.value, currentFilters());
     const threads = [];
     for (const summary of summaries) {
       const thread = await store.get(summary.id);
@@ -136,7 +152,7 @@ export function createHistoryView({
     const seq = ++renderSeq;
     const all = await store.list();
     if (seq !== renderSeq) return;
-    const threads = searchThreads(all, search.value);
+    const threads = searchThreads(all, search.value, currentFilters());
     list.replaceChildren();
     listExports.querySelectorAll('button').forEach((button) => { button.disabled = !threads.length; });
     if (!threads.length) {
@@ -309,6 +325,36 @@ export function createHistoryView({
     clearTimeout(searchTimer);
     searchTimer = setTimeout(renderList, SEARCH_DEBOUNCE_MS);
   });
+  outcomeFilter?.addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-outcome]');
+    if (!button) return;
+    selectedOutcome = button.dataset.outcome || 'all';
+    for (const chip of outcomeFilter.querySelectorAll('button[data-outcome]')) {
+      chip.setAttribute('aria-pressed', String(chip.dataset.outcome === selectedOutcome));
+    }
+    clearTimeout(searchTimer);
+    renderList();
+  });
+  periodFilter?.addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-period]');
+    if (!button) return;
+    selectedPeriod = button.dataset.period || 'all';
+    for (const chip of periodFilter.querySelectorAll('button[data-period]')) {
+      chip.setAttribute('aria-pressed', String(chip.dataset.period === selectedPeriod));
+    }
+    dateRange?.classList.toggle('hidden', selectedPeriod !== 'custom');
+    clearTimeout(searchTimer);
+    renderList();
+  });
+  const onDateChange = () => {
+    if (selectedPeriod !== 'custom') return;
+    clearTimeout(searchTimer);
+    renderList();
+  };
+  dateFrom?.addEventListener('input', onDateChange);
+  dateFrom?.addEventListener('change', onDateChange);
+  dateTo?.addEventListener('input', onDateChange);
+  dateTo?.addEventListener('change', onDateChange);
   btnBack.onclick = back;
   btnClear.onclick = clearAll;
   drawer.addEventListener('keydown', (event) => {

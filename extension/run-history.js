@@ -3,7 +3,7 @@ import { publicPageUrl } from './agent/page-tools.js';
 export const LEGACY_HISTORY_KEY = 'runHistory';
 export const HISTORY_INDEX_KEY = 'runHistoryIndex';
 export const HISTORY_INDEX_VERSION_KEY = 'runHistoryIndexVersion';
-export const HISTORY_INDEX_VERSION = 3;
+export const HISTORY_INDEX_VERSION = 4;
 export const threadStorageKey = (id) => `runHistory:${id}`;
 export const HISTORY_SETTING_KEYS = ['historyEnabled', 'historyMaskInputs', 'historyMaxEntries', 'historyMaxDays'];
 export const DEFAULT_HISTORY_SETTINGS = Object.freeze({ enabled: true, maskInputs: true, maxEntries: 100, maxDays: 30 });
@@ -22,6 +22,8 @@ const URL_IN_TEXT_PATTERN = /\b[a-z][a-z\d+.-]*:\/\/[^\s"'`<>]*/gi;
 const NAVIGATE_ACTION_PATTERN = /^(navigate|new_tab) (\S+)/;
 const MIGRATE_BATCH = 10;
 const SEARCH_TURN_CHARS = 60;
+const SEARCH_RESULT_CHARS = 80;
+const MAX_INDEX_DOMAINS = 8;
 
 let sharedWriteChain = Promise.resolve();
 
@@ -81,6 +83,34 @@ function redactUrls(text) {
 
 function redactStepAction(action) {
   return redactUrls(action).replace(NAVIGATE_ACTION_PATTERN, (_, name, target) => `${name} ${publicPageUrl(target)}`);
+}
+
+function extractThreadDomains(turns) {
+  const domains = [];
+  const seen = new Set();
+  for (const turn of turns) {
+    for (const step of Array.isArray(turn?.steps) ? turn.steps : []) {
+      const match = NAVIGATE_ACTION_PATTERN.exec(String(step?.action ?? ''));
+      if (!match) continue;
+      try {
+        const target = match[2];
+        const href = target.includes('://')
+          ? target
+          : /^[^/:]+(?::\d+)?(?:\/|$)/.test(target) ? `http://${target}` : '';
+        if (!href) continue;
+        const url = new URL(href);
+        if ((url.protocol === 'http:' || url.protocol === 'https:') && url.hostname) {
+          const host = url.hostname.toLowerCase();
+          if (!seen.has(host)) {
+            seen.add(host);
+            domains.push(host);
+            if (domains.length >= MAX_INDEX_DOMAINS) return domains;
+          }
+        }
+      } catch (_) {}
+    }
+  }
+  return domains;
 }
 
 export function buildTurnRecord({
@@ -202,6 +232,7 @@ export function compareScheduledResults(previous, current) {
 export function summarizeThread(thread) {
   const turns = Array.isArray(thread?.turns) ? thread.turns : [];
   const last = turns[turns.length - 1] || {};
+  const resultTurn = [...turns].reverse().find((turn) => typeof turn?.result === 'string' && turn.result.trim()) || last;
   const tokenTurns = turns.filter((turn) => turn.metrics?.totals?.tokenReports);
   const goal = thread?.goal || turns[0]?.goal || '';
   return {
@@ -218,6 +249,8 @@ export function summarizeThread(thread) {
     durationMs: sum(turns, (turn) => turn.durationMs),
     totalTokens: sum(tokenTurns, (turn) => turn.metrics.totals.totalTokens),
     hasTokens: tokenTurns.length > 0,
+    result: headChars(resultTurn?.result, SEARCH_RESULT_CHARS),
+    domains: extractThreadDomains(turns),
     searchText: [...new Set(turns.filter((turn) => turn.goal !== goal).map((turn) => headChars(turn.goal, SEARCH_TURN_CHARS)))].join('\n').toLowerCase(),
   };
 }
@@ -230,11 +263,61 @@ export function pruneThreads(threads, { maxEntries, maxDays }, now = Date.now())
     .slice(0, maxEntries);
 }
 
-export function searchThreads(entries, query) {
+function parseDateBoundary(value, endOfDay = false) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value ?? '').trim());
+  if (!match) return null;
+  const [, y, m, d] = match.map(Number);
+  const date = endOfDay
+    ? new Date(y, m - 1, d, 23, 59, 59, 999)
+    : new Date(y, m - 1, d, 0, 0, 0, 0);
+  if (date.getFullYear() !== y || date.getMonth() !== m - 1 || date.getDate() !== d) return null;
+  return date.getTime();
+}
+
+function matchesFilter(entry, filters, now) {
+  const outcome = filters?.outcome;
+  if (outcome && outcome !== 'all') {
+    if (outcome === 'scheduled') {
+      if (!entry.scheduled) return false;
+    } else {
+      const entryOutcome = entry.outcome in OUTCOME_LABELS ? entry.outcome : 'error';
+      if (entryOutcome !== outcome) return false;
+    }
+  }
+  if (filters?.scheduled && !entry.scheduled) return false;
+  const period = String(filters?.period ?? 'all');
+  if (period === '7' || period === '7d' || period === '30' || period === '30d') {
+    const days = period.startsWith('7') ? 7 : 30;
+    if (!(entry.startedAt >= now - days * DAY_MS && entry.startedAt <= now)) return false;
+  } else if (period === 'custom' || (!filters?.period && (filters?.dateFrom !== undefined && filters?.dateFrom !== null && filters?.dateFrom !== '' || filters?.dateTo !== undefined && filters?.dateTo !== null && filters?.dateTo !== ''))) {
+    const startMs = parseDateBoundary(filters?.dateFrom, false);
+    const endMs = parseDateBoundary(filters?.dateTo, true);
+    if (startMs !== null && !(Number.isFinite(entry.startedAt) && entry.startedAt > 0 && entry.startedAt >= startMs)) return false;
+    if (endMs !== null && !(Number.isFinite(entry.startedAt) && entry.startedAt > 0 && entry.startedAt <= endMs)) return false;
+  }
+  return true;
+}
+
+export function searchThreads(entries, query, filters = {}) {
+  const list = Array.isArray(entries) ? entries : [];
   const terms = String(query ?? '').toLowerCase().split(/\s+/).filter(Boolean);
-  if (!terms.length) return entries;
-  return entries.filter((entry) => {
-    const haystack = `${entry.goal}\n${entry.searchText}`.toLowerCase();
+  const hasBound = (value) => value !== undefined && value !== null && value !== '';
+  const hasFilters = Boolean(filters && typeof filters === 'object' && (
+    (filters.outcome && filters.outcome !== 'all') ||
+    filters.scheduled ||
+    (filters.period && filters.period !== 'all') ||
+    hasBound(filters.dateFrom) ||
+    hasBound(filters.dateTo)
+  ));
+  if (!terms.length && !hasFilters) return list;
+  const now = Number.isFinite(filters?.now) ? filters.now : Date.now();
+  return list.filter((entry) => {
+    if (!entry) return false;
+    if (hasFilters && !matchesFilter(entry, filters, now)) return false;
+    if (!terms.length) return true;
+    const domains = Array.isArray(entry.domains) ? entry.domains.join(' ') : '';
+    const haystack = `${entry.goal || ''}\n${entry.searchText || ''}\n${entry.result || ''}\n${domains}`.toLowerCase();
     return terms.every((term) => haystack.includes(term));
   });
 }
