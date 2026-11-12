@@ -2533,6 +2533,34 @@ test('Scenarios 45-48: confirmRiskyActions confirmations, scheduled needs_confir
   }
   console.log('✓ Scenario 48 passed: bypass paths confirmed and resume preserves trust state');
 
+  console.log('[Scenario 49] confirmation wait does not count toward maxDurationMs');
+  {
+    setupMockChrome([{ id: 712, url: 'https://start.example.com/', title: 'Start' }]);
+    const cdp = new MockCdpController();
+    cdp.mockSnapshot = {
+      url: 'https://start.example.com/',
+      title: 'Start',
+      visibleText: '메인',
+      interactiveElements: [],
+    };
+    const bridge = new MockBridgeClient([
+      { action: 'javascript', code: 'return 1', reason: 'run script' },
+      { action: 'done', message: '완료' },
+    ]);
+    const loop = new AgentLoop({
+      cdpController: cdp,
+      confirmRiskyActions: true,
+      maxDurationMs: 1000,
+      onConfirmRisky: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+        return 'allow';
+      },
+    });
+    const res = await loop.start({ goal: '확인 대기 시간 제외', targetTabId: 712, bridgeClient: bridge });
+    assert.strictEqual(res.success, true);
+  }
+  console.log('✓ Scenario 49 passed: confirmation wait is excluded from the run time limit');
+
   for (const action of [
     { action: 'click', ref: 999 },
     { action: 'type', ref: 999, text: 'private' },

@@ -242,6 +242,42 @@ test('coordinate clicks fail closed when uninspected and classify inspected elem
   assert.equal(riskyInspected?.kind, 'risky_click');
 });
 
+test('nameless clicks require confirmation through ref and coordinate paths', () => {
+  const currentUrl = 'https://app.example.com/';
+  const state = createRiskyState();
+  const nameless = classifyRiskyAction({
+    action: { action: 'click', ref: 7 },
+    targetElement: { ref: 7, tag: 'button', text: '', ariaLabel: '', href: '', flags: {} },
+    currentUrl,
+    state,
+    normalizeUrl,
+  });
+  assert.equal(nameless?.kind, 'unverified_click');
+  assert.equal(nameless?.detail, 'ref 7');
+  const inspected = classifyRiskyAction({
+    action: { action: 'click_at', x: 9, y: 4 },
+    inspectedElement: { tag: 'div', text: '', ariaLabel: '', href: '' },
+    currentUrl,
+    state,
+    normalizeUrl,
+  });
+  assert.equal(inspected?.kind, 'unverified_click');
+  assert.equal(inspected?.detail, '9, 4');
+});
+
+test('risky click names cover withdrawal, deactivation, revocation, erasure and cancellation', () => {
+  const currentUrl = 'https://app.example.com/';
+  const state = createRiskyState();
+  for (const ariaLabel of ['Withdraw funds', 'Deactivate account', 'Revoke access', 'Close my account', 'Empty trash', 'Erase data', 'Cancel subscription', '구독 취소', '계정 비활성화']) {
+    const result = classifyRiskyAction({ action: { action: 'click', ref: 2 }, targetElement: { ref: 2, tag: 'button', ariaLabel, flags: {} }, currentUrl, state, normalizeUrl });
+    assert.equal(result?.kind, 'risky_click', ariaLabel);
+  }
+  for (const ariaLabel of ['Cancel', 'Account settings', '더보기']) {
+    const result = classifyRiskyAction({ action: { action: 'click', ref: 2 }, targetElement: { ref: 2, tag: 'button', ariaLabel, flags: {} }, currentUrl, state, normalizeUrl });
+    assert.equal(result, null, ariaLabel);
+  }
+});
+
 test('cross-origin link clicks, javascript, and history back/forward trigger confirmation', () => {
   const state = createRiskyState({ allowedHosts: ['allowed.example.com'] });
 
@@ -373,7 +409,7 @@ test('unresolved refs, activation keys, dialog acceptance and drop targets requi
 
 test('type with press_enter confirms on non-sensitive fields and keeps payment classification', () => {
   const currentUrl = 'https://app.example.com/';
-  const searchField = { ref: 3, tag: 'input', type: 'text', label: '검색어', flags: { isPayment: false, isIdentity: false } };
+  const searchField = { ref: 3, tag: 'input', type: 'text', ariaLabel: '검색어', flags: { isPayment: false, isIdentity: false } };
   assert.equal(classifyRiskyAction({ action: { action: 'type', ref: 3, text: 'shoes' }, targetElement: searchField, currentUrl }), null);
   const submitted = classifyRiskyAction({ action: { action: 'type', ref: 3, text: 'shoes', press_enter: true }, targetElement: searchField, currentUrl });
   assert.equal(submitted?.kind, 'press_enter');

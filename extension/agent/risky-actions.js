@@ -3,7 +3,7 @@ import { clipText, publicPageUrl } from './page-tools.js';
 
 
 const HOST_PATTERN = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
-const RISKY_CLICK_NAME_PATTERN = /결제|삭제|발송|구매|주문|송금|이체|환불|해지|탈퇴|(?<![a-z])(?:paypal|pay(?:s|ing|ment|ments)?|checkout|purchas(?:e|es|ed|ing)|buy|orders?|transfers?|refunds?|unsubscribe(?:s|d)?|remove(?:s|d)?|delet(?:e|es|ed|ing|ion|ions)|(?:re)?send(?:s|ing)?)(?![a-z])/i;
+const RISKY_CLICK_NAME_PATTERN = /결제|삭제|발송|구매|주문|송금|이체|환불|해지|탈퇴|구독\s*취소|계정\s*비활성화|(?<![a-z])(?:paypal|pay(?:s|ing|ment|ments)?|checkout|purchas(?:e|es|ed|ing)|buy|orders?|transfers?|refunds?|withdraw(?:s|al|als|ing|n)?|deactivat(?:e|es|ed|ing|ion|ions)|revok(?:e|es|ed|ing)|eras(?:e|es|ed|ing)|empty\s+(?:the\s+)?trash|close\s+(?:my\s+|your\s+|the\s+)?accounts?|cancel\s+(?:my\s+|your\s+|the\s+)?(?:orders?|subscriptions?|membership)|unsubscribe(?:s|d)?|remove(?:s|d)?|delet(?:e|es|ed|ing|ion|ions)|(?:re)?send(?:s|ing)?)(?![a-z])/i;
 
 function normalizeHostToken(raw) {
   const token = String(raw ?? '').trim().toLowerCase();
@@ -72,7 +72,6 @@ export function elementTargetName(targetElement) {
   if (!targetElement || typeof targetElement !== 'object') return '';
   return String(
     targetElement.ariaLabel
-    || targetElement.label
     || targetElement.placeholder
     || targetElement.text
     || targetElement.name
@@ -289,7 +288,6 @@ export function classifyRiskyAction({
     const crossOriginLink = resolvedHref ? checkOriginChange(resolvedHref, currentUrl, state) : null;
     const candidates = [
       el.ariaLabel,
-      el.label,
       el.placeholder,
       el.text,
       el.name,
@@ -312,6 +310,15 @@ export function classifyRiskyAction({
         targetHost: crossOriginLink.targetHost,
         detail: crossOriginLink.detail,
         originKey: crossOriginLink.destOrigin,
+      };
+    }
+    if (candidates.length === 0) {
+      return {
+        kind: 'unverified_click',
+        action: actionType,
+        actionLabel: '이름 없는 클릭 대상',
+        targetHost: hostDisplayOf(currentUrl),
+        detail: hasRef ? `ref ${action.ref}` : `${action.x}, ${action.y}`,
       };
     }
     return null;

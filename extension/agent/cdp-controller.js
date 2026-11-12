@@ -3494,20 +3494,27 @@ export class CdpController {
       return await this.withSession(tabId, async (target) => {
         const res = await this.evaluate(target, `(() => {
           ${labelHelpersSource()}
-          const hit = document.elementFromPoint(${nx}, ${ny});
-          if (!hit) return null;
-          const el = hit.closest?.(${JSON.stringify(INTERACTIVE_QUERY)}) || hit;
+          const hostHit = document.elementFromPoint(${nx}, ${ny});
+          if (!hostHit) return null;
+          let hit = hostHit;
+          while (hit.shadowRoot) {
+            const inner = hit.shadowRoot.elementFromPoint(${nx}, ${ny});
+            if (!inner || inner === hit) break;
+            hit = inner;
+          }
+          const el = hostHit.closest?.(${JSON.stringify(INTERACTIVE_QUERY)}) || hostHit;
+          const named = hit.closest?.(${JSON.stringify(INTERACTIVE_QUERY)}) || hit;
           const tag = String(el.tagName || '').toLowerCase();
           if (tag === 'iframe' || tag === 'frame') return null;
-          const ariaLabel = asText(el.getAttribute?.('aria-label') || '');
-          const computed = accessibleName(el, ariaLabel);
+          const ariaLabel = asText(named.getAttribute?.('aria-label') || '');
+          const computed = accessibleName(named, ariaLabel);
           return {
             tag,
             role: (el.getAttribute?.('role') || '').toLowerCase(),
             ariaLabel: computed || ariaLabel,
-            text: asText(el.innerText || el.textContent || el.value || ''),
-            name: el.getAttribute?.('name') || '',
-            placeholder: asText(el.getAttribute?.('placeholder') || ''),
+            text: asText(named.innerText || named.textContent || named.value || ''),
+            name: named.getAttribute?.('name') || '',
+            placeholder: asText(named.getAttribute?.('placeholder') || ''),
             href: el.getAttribute?.('href') || '',
           };
         })()`);
