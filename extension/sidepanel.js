@@ -121,6 +121,7 @@ const historyPeriodFilter = document.getElementById('historyPeriodFilter');
 const historyDateRange = document.getElementById('historyDateRange');
 const historyDateFrom = document.getElementById('historyDateFrom');
 const historyDateTo = document.getElementById('historyDateTo');
+const historyDateError = document.getElementById('historyDateError');
 
 const savedShortcutsList = document.getElementById('savedShortcutsList');
 const secretList = document.getElementById('secretList');
@@ -348,6 +349,7 @@ const historyView = createHistoryView({
     dateRange: historyDateRange,
     dateFrom: historyDateFrom,
     dateTo: historyDateTo,
+    dateError: historyDateError,
     listView: historyListView,
     list: historyList,
     detailView: historyDetailView,

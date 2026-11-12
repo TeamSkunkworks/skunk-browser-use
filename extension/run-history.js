@@ -263,6 +263,8 @@ export function pruneThreads(threads, { maxEntries, maxDays }, now = Date.now())
     .slice(0, maxEntries);
 }
 
+const PERIOD_DAYS = Object.freeze({ '7d': 7, '30d': 30 });
+
 function parseDateBoundary(value, endOfDay = false) {
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value ?? '').trim());
@@ -275,26 +277,30 @@ function parseDateBoundary(value, endOfDay = false) {
   return date.getTime();
 }
 
-function matchesFilter(entry, filters, now) {
-  const outcome = filters?.outcome;
-  if (outcome && outcome !== 'all') {
-    if (outcome === 'scheduled') {
-      if (!entry.scheduled) return false;
-    } else {
-      const entryOutcome = entry.outcome in OUTCOME_LABELS ? entry.outcome : 'error';
-      if (entryOutcome !== outcome) return false;
-    }
+function normalizeFilters(filters, now) {
+  if (!filters || typeof filters !== 'object') return null;
+  const outcome = filters.outcome && filters.outcome !== 'all' ? filters.outcome : '';
+  const period = filters.period && filters.period !== 'all' ? String(filters.period) : '';
+  const days = PERIOD_DAYS[period] || 0;
+  const startMs = period === 'custom' ? parseDateBoundary(filters.dateFrom, false) : null;
+  const endMs = period === 'custom' ? parseDateBoundary(filters.dateTo, true) : null;
+  if (!outcome && !days && startMs === null && endMs === null) return null;
+  return { outcome, days, startMs, endMs, now };
+}
+
+function matchesFilter(entry, active) {
+  if (active.outcome === 'scheduled') {
+    if (!entry.scheduled) return false;
+  } else if (active.outcome) {
+    const entryOutcome = entry.outcome in OUTCOME_LABELS ? entry.outcome : 'error';
+    if (entryOutcome !== active.outcome) return false;
   }
-  if (filters?.scheduled && !entry.scheduled) return false;
-  const period = String(filters?.period ?? 'all');
-  if (period === '7' || period === '7d' || period === '30' || period === '30d') {
-    const days = period.startsWith('7') ? 7 : 30;
-    if (!(entry.startedAt >= now - days * DAY_MS && entry.startedAt <= now)) return false;
-  } else if (period === 'custom' || (!filters?.period && (filters?.dateFrom !== undefined && filters?.dateFrom !== null && filters?.dateFrom !== '' || filters?.dateTo !== undefined && filters?.dateTo !== null && filters?.dateTo !== ''))) {
-    const startMs = parseDateBoundary(filters?.dateFrom, false);
-    const endMs = parseDateBoundary(filters?.dateTo, true);
-    if (startMs !== null && !(Number.isFinite(entry.startedAt) && entry.startedAt > 0 && entry.startedAt >= startMs)) return false;
-    if (endMs !== null && !(Number.isFinite(entry.startedAt) && entry.startedAt > 0 && entry.startedAt <= endMs)) return false;
+  if (active.days) {
+    if (!(entry.startedAt >= active.now - active.days * DAY_MS && entry.startedAt <= active.now)) return false;
+  } else if (active.startMs !== null || active.endMs !== null) {
+    if (!Number.isFinite(entry.startedAt) || entry.startedAt <= 0) return false;
+    if (active.startMs !== null && entry.startedAt < active.startMs) return false;
+    if (active.endMs !== null && entry.startedAt > active.endMs) return false;
   }
   return true;
 }
@@ -302,19 +308,12 @@ function matchesFilter(entry, filters, now) {
 export function searchThreads(entries, query, filters = {}) {
   const list = Array.isArray(entries) ? entries : [];
   const terms = String(query ?? '').toLowerCase().split(/\s+/).filter(Boolean);
-  const hasBound = (value) => value !== undefined && value !== null && value !== '';
-  const hasFilters = Boolean(filters && typeof filters === 'object' && (
-    (filters.outcome && filters.outcome !== 'all') ||
-    filters.scheduled ||
-    (filters.period && filters.period !== 'all') ||
-    hasBound(filters.dateFrom) ||
-    hasBound(filters.dateTo)
-  ));
-  if (!terms.length && !hasFilters) return list;
   const now = Number.isFinite(filters?.now) ? filters.now : Date.now();
+  const active = normalizeFilters(filters, now);
+  if (!terms.length && !active) return list;
   return list.filter((entry) => {
     if (!entry) return false;
-    if (hasFilters && !matchesFilter(entry, filters, now)) return false;
+    if (active && !matchesFilter(entry, active)) return false;
     if (!terms.length) return true;
     const domains = Array.isArray(entry.domains) ? entry.domains.join(' ') : '';
     const haystack = `${entry.goal || ''}\n${entry.searchText || ''}\n${entry.result || ''}\n${domains}`.toLowerCase();

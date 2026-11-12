@@ -1074,6 +1074,13 @@ try {
       const download = await downloaded;
       const exported = JSON.parse(fs.readFileSync(await download.path(), 'utf8'));
       assert.deepStrictEqual(exported.threads.map((t) => t.goal), ['셋째 실행']);
+
+      await page.fill('#historyDateFrom', '2026-12-31');
+      await page.fill('#historyDateTo', '2026-01-01');
+      await waitForText(page, '#historyDateError', '시작일은 종료일보다 늦을 수 없습니다.');
+      await waitForText(page, '#historyList', '시작일이 종료일보다 늦어 표시할 기록이 없습니다.');
+      await clickChip('#historyPeriodFilter', '전체 기간', ['첫 실행', '둘째 실행', '셋째 실행', '넷째 실행']);
+      assert.strictEqual(await isHidden(page, 'historyDateError'), true);
     }));
 
   await run('열린 기록 상세에 저장된 새 턴을 반영하고 삭제 시 목록으로 돌아간다', () =>
