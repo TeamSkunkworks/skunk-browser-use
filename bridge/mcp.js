@@ -37,8 +37,8 @@ function writeMessage(message) {
   fs.writeSync(1, `${JSON.stringify(message)}\n`);
 }
 
-function rpcError(id, message) {
-  return { jsonrpc: '2.0', id: id ?? null, error: { code: -32000, message } };
+function rpcError(id, code, message) {
+  return { jsonrpc: '2.0', id: id ?? null, error: { code, message } };
 }
 
 function expectsResponse(message) {
@@ -134,12 +134,12 @@ function postRpc(token, message) {
         try {
           resolve(JSON.parse(text));
         } catch (_) {
-          resolve(respond ? rpcError(message.id, '브리지 응답을 해석하지 못했습니다.') : null);
+          resolve(respond ? rpcError(message.id, -32000, '브리지 응답을 해석하지 못했습니다.') : null);
         }
       });
     });
     req.on('error', () => {
-      resolve(respond ? rpcError(message.id, '브리지에 연결할 수 없습니다. npm start로 브리지를 실행하세요.') : null);
+      resolve(respond ? rpcError(message.id, -32000, '브리지에 연결할 수 없습니다. npm start로 브리지를 실행하세요.') : null);
     });
     req.end(body);
   });
@@ -159,7 +159,7 @@ export async function runMcpStdio({
     try {
       message = JSON.parse(text);
     } catch (_) {
-      write(rpcError(null, 'Parse error'));
+      write(rpcError(null, -32700, 'Parse error'));
       return;
     }
     if (Array.isArray(message)) {

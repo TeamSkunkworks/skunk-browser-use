@@ -33,6 +33,7 @@ const savedShortcut = {
   updatedAt: 2,
   maxTokens: 5000,
   closeTabsOnSuccess: true,
+  notifyOnChangeOnly: true,
 };
 
 test('export contains only the portable settings and drops secrets, bridge state and run history', () => {
@@ -57,6 +58,7 @@ test('export strips run bookkeeping and storage identity from shortcuts while ke
     schedule: { enabled: true, type: 'daily', time: '09:00' },
     maxTokens: 5000,
     closeTabsOnSuccess: true,
+    notifyOnChangeOnly: true,
   }]);
 });
 
@@ -78,6 +80,7 @@ test('an exported file parses back to the same settings and shortcut entries', (
     schedule: { enabled: true, type: 'daily', time: '09:00' },
     maxTokens: 5000,
     closeTabsOnSuccess: true,
+    notifyOnChangeOnly: true,
   }]);
 });
 

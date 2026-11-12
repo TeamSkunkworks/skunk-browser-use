@@ -4,7 +4,7 @@ import { MAX_DAYS_CAP, MAX_ENTRIES_CAP } from './run-history.js';
 export const SETTINGS_FILE_FORMAT = 'agy-browser-use-settings';
 export const SETTINGS_FILE_VERSION = 1;
 
-const SHORTCUT_OPTIONAL_FIELDS = Object.freeze(['maxTokens', 'closeTabsOnSuccess', 'replayPath']);
+const SHORTCUT_OPTIONAL_FIELDS = Object.freeze(['maxTokens', 'closeTabsOnSuccess', 'notifyOnChangeOnly', 'replayPath']);
 const SHORTCUT_IMPORT_FIELDS = Object.freeze(['title', 'schedule', ...SHORTCUT_OPTIONAL_FIELDS]);
 
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);

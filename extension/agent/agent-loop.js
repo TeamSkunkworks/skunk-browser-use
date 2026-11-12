@@ -1573,7 +1573,7 @@ export class AgentLoop {
         return this.cdpController.formInput(tabId, {
           ref: action.ref,
           text: action.text,
-          option: action.option || '',
+          option: action.option,
           checked: action.checked,
           ...frame,
         });

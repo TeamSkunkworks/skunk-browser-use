@@ -1161,6 +1161,40 @@ try {
     });
   });
 
+  await run('예약 비교: 바뀔 때만 알림 옵션과 기록의 변경 줄을 표시한다', () =>
+    openSidepanel({}, async (page) => {
+      await page.click('#btnOpenSettings');
+      assert.strictEqual(await isHidden(page, 'schedNotifyChangesField'), true);
+      await page.locator('#schedType input[value="daily"]').check({ force: true });
+      await page.fill('#schedCmd', 'changes');
+      await page.fill('#schedPrompt', '가격 확인');
+      await page.check('#schedNotifyChanges');
+      await page.click('#btnCreateShortcut');
+      await waitForText(page, '#savedShortcutsList', '바뀔 때만 알림');
+      assert.strictEqual(await page.isChecked('#schedNotifyChanges'), false);
+      await page.click('#btnCloseSettings');
+      await page.evaluate(async () => {
+        const { RunHistoryStore } = await import('./run-history.js');
+        const store = new RunHistoryStore();
+        const { savedShortcuts } = await chrome.storage.local.get('savedShortcuts');
+        const shortcut = savedShortcuts[0];
+        if (!shortcut.notifyOnChangeOnly) throw new Error('알림 옵션 저장 실패');
+        const now = Date.now();
+        for (const [offset, result] of [[-2000, '상품\n가격: 100원'], [-1000, '상품\n가격: 200원']]) {
+          await store.recordTurn({
+            scheduled: true, shortcutId: shortcut.id, now: now + offset,
+            turn: { goal: '가격 확인', outcome: 'done', result, startedAt: now + offset, endedAt: now + offset },
+          });
+        }
+      });
+      await page.click('#btnOpenHistory');
+      await waitForText(page, '#historyList', '가격 확인');
+      await page.locator('#historyList .history-open').first().click();
+      await waitForText(page, '#historyDetailView', '이전 회차와 비교');
+      await waitForText(page, '#historyDetailView', '가격: 100원');
+      await waitForText(page, '#historyDetailView', '가격: 200원');
+    }));
+
   await run('기록 상세 코드 블록은 아이콘과 복사 피드백을 제공한다', () =>
     openSidepanel({ bridge: answerWith('```js\nconsole.log(42);\n```\n\n```sh\necho hi\n```') }, async (page) => {
       await waitForReady(page);

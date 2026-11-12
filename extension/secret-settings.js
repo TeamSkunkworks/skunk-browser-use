@@ -69,10 +69,17 @@ export function createSecretSettings({ elements, onChange }) {
     nameInput.focus();
   }
 
-  async function commit(next) {
-    const normalized = normalizeSecretValues(next);
-    await chrome.storage.local.set({ [SECRET_VALUES_KEY]: normalized });
-    applyEntries(normalized);
+  function commit(update) {
+    const task = async () => {
+      const latest = await loadSecretEntries();
+      const next = update(latest);
+      if (!next) return false;
+      const normalized = normalizeSecretValues(next);
+      await chrome.storage.local.set({ [SECRET_VALUES_KEY]: normalized });
+      applyEntries(normalized);
+      return true;
+    };
+    return navigator.locks.request('agy-secret-values', task);
   }
 
   async function handleSave() {
@@ -94,27 +101,33 @@ export function createSecretSettings({ elements, onChange }) {
       setError('이름은 중괄호와 줄바꿈 없이 1~64자로 적어 주세요.');
       return;
     }
-    if (entries.some((entry) => entry.name === name && entry.name !== editingName)) {
-      setError('같은 이름의 비밀 값이 이미 있어요.');
-      return;
-    }
-    const current = editingName ? entries.find((entry) => entry.name === editingName) : null;
+    const savedEditingName = editingName;
     const typedValue = valueInput.value;
-    if (!current && !typedValue) {
-      setError('값을 입력해 주세요.');
-      return;
-    }
     if (typedValue && !isUsableSecretValue(typedValue)) {
       setError(`값은 공백을 제외하고 ${SECRET_VALUE_MIN_LENGTH}자 이상 적어 주세요.`);
       return;
     }
-    const record = { name, value: typedValue || current.value, domains };
-    const next = current
-      ? entries.map((entry) => (entry === current ? record : entry))
-      : [...entries, record];
     try {
-      await commit(next);
-      resetForm();
+      const saved = await commit((latest) => {
+        if (latest.some((entry) => entry.name === name && entry.name !== savedEditingName)) {
+          setError('같은 이름의 비밀 값이 이미 있어요.');
+          return null;
+        }
+        const current = savedEditingName ? latest.find((entry) => entry.name === savedEditingName) : null;
+        if (savedEditingName && !current) {
+          setError('수정할 비밀 값이 삭제되었어요. 취소 후 목록을 확인해 주세요.');
+          return null;
+        }
+        if (!current && !typedValue) {
+          setError('값을 입력해 주세요.');
+          return null;
+        }
+        const record = { name, value: typedValue || current.value, domains };
+        return current
+          ? latest.map((entry) => (entry === current ? record : entry))
+          : [...latest, record];
+      });
+      if (saved) resetForm();
     } catch (_) {
       setError('저장하지 못했어요. 다시 시도해 주세요.');
     }
@@ -123,7 +136,7 @@ export function createSecretSettings({ elements, onChange }) {
   async function handleDelete(name) {
     if (editingName === name) resetForm();
     try {
-      await commit(entries.filter((entry) => entry.name !== name));
+      await commit((latest) => latest.filter((entry) => entry.name !== name));
     } catch (_) {
       setError('삭제하지 못했어요. 다시 시도해 주세요.');
     }

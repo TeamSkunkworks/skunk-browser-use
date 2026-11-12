@@ -12,8 +12,13 @@ function parseOptions(argv) {
     const value = argv[i + 1];
     if (value === undefined) throw new Error(`missing value for ${key}`);
     if (key === '--label') options.label = value;
-    else if (key === '--settle-ms') options.settleMs = Number(value);
-    else if (key === '--timeout-ms') options.timeoutMs = Number(value);
+    else if (key === '--settle-ms' || key === '--timeout-ms') {
+      const ms = Number(value);
+      if (value.trim() === '' || !Number.isFinite(ms) || ms < 0 || ms > 2 ** 31 - 1) {
+        throw new Error(`invalid option: ${key} ${value}`);
+      }
+      options[key === '--settle-ms' ? 'settleMs' : 'timeoutMs'] = ms;
+    }
     else throw new Error(`unknown option: ${key}`);
   }
   return options;
@@ -102,7 +107,7 @@ async function measure(options) {
   }
 }
 
-measure(parseOptions(process.argv.slice(2))).catch((err) => {
+Promise.resolve().then(() => measure(parseOptions(process.argv.slice(2)))).catch((err) => {
   console.error(err.message);
   process.exitCode = 1;
 });

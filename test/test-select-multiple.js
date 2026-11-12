@@ -62,6 +62,9 @@ test('form_input replaces multiple selections atomically and reports every selec
     assert.deepEqual(await ctl.formInput(1, { ref: singleRef, option: ['B'] }), { ok: true, detail: 'value=b' });
     await page.locator('#single').evaluate((el) => el.add(new Option('Placeholder', '')));
     assert.deepEqual(await ctl.formInput(1, { ref: singleRef, option: '' }), { ok: true, detail: 'value=' });
+    assert.deepEqual(await ctl.formInput(1, { ref: singleRef, option: '', text: 'B' }), { ok: true, detail: 'value=' });
+    assert.equal(await page.locator('#single').inputValue(), '');
+    assert.deepEqual(await ctl.formInput(1, { ref: singleRef, text: 'B' }), { ok: true, detail: 'value=b' });
     for (const id of ['input', 'textarea', 'editor']) {
       const textRef = snapshot.interactiveElements.find((item) => item.id === id).ref;
       const value = () => page.locator(`#${id}`).evaluate((el) => el.isContentEditable ? el.textContent : el.value);

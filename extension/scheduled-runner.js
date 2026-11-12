@@ -158,6 +158,7 @@ export function createScheduledRunner({
         isScheduled: true,
         ...(maxTokens ? { maxTokens } : {}),
         ...(closeTabsOnSuccess ? { closeTabsOnSuccess: true } : {}),
+        notifyOnChangeOnly: shortcut.notifyOnChangeOnly === true,
         ...(shortcut.replayPath && resolved.text === shortcut.prompt ? { replayPath: shortcut.replayPath } : {}),
         shortcutId,
         shortcutTitle: shortcut.title || shortcut.command,
@@ -207,10 +208,10 @@ export function createScheduledRunner({
   };
 }
 
-export function notifyScheduledRunFinished({ shortcutId, title, outcome, threadId = null, tabId = null }) {
+export function notifyScheduledRunFinished({ shortcutId, title, outcome, threadId = null, tabId = null, notifyOnChangeOnly = false, comparisonStatus = 'unavailable' }) {
   const runtime = globalThis.chrome?.runtime;
   if (!runtime?.sendMessage) return;
   try {
-    runtime.sendMessage({ type: 'SCHEDULED_RUN_FINISHED', shortcutId, title, outcome, threadId, tabId })?.catch?.(() => {});
+    runtime.sendMessage({ type: 'SCHEDULED_RUN_FINISHED', shortcutId, title, outcome, threadId, tabId, notifyOnChangeOnly, comparisonStatus })?.catch?.(() => {});
   } catch (_) {}
 }

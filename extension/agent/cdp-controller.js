@@ -460,7 +460,7 @@ export function buildCommitValueScript(ref, text) {
 export function buildFormInputScript(ref, text, option, checked) {
   const cleanRef = sanitizeRef(ref);
   const textJson = JSON.stringify(text ?? '');
-  const optionJson = JSON.stringify(option ?? '');
+  const optionJson = JSON.stringify(option ?? null);
   const checkedJson = typeof checked === 'boolean' ? String(checked) : 'null';
   return `(() => {
     ${findRefSource(cleanRef)}
@@ -488,7 +488,7 @@ export function buildFormInputScript(ref, text, option, checked) {
       ));
     }
     if (el.tagName === 'SELECT') {
-      const wants = Array.isArray(option) ? option : [String(option || text || '')];
+      const wants = Array.isArray(option) ? option : [String(option ?? text ?? '')];
       if (!wants.every((item) => typeof item === 'string')) return { ok: false, reason: 'invalid_option' };
       if (!el.multiple && wants.length !== 1) return { ok: false, reason: 'needs_multiple' };
       const opts = Array.from(el.options || []);

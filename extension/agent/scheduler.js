@@ -31,6 +31,12 @@ function assignCloseTabsOnSuccess(record, shortcut) {
   else delete record.closeTabsOnSuccess;
 }
 
+function assignNotifyOnChangeOnly(record, shortcut) {
+  if (!Object.prototype.hasOwnProperty.call(shortcut, 'notifyOnChangeOnly')) return;
+  if (shortcut.notifyOnChangeOnly === true) record.notifyOnChangeOnly = true;
+  else delete record.notifyOnChangeOnly;
+}
+
 function assignReplayPath(record, shortcut, previous) {
   const provided = Object.prototype.hasOwnProperty.call(shortcut, 'replayPath');
   const promptChanged = previous != null && previous.prompt !== record.prompt;
@@ -136,8 +142,9 @@ function getMostRecentOccurrence(sched, now) {
     const previousDay = current < start;
     const latest = previousDay ? end : Math.min(current, end);
     const minutes = start + Math.floor((latest - start) / (sched.intervalHours * 60)) * sched.intervalHours * 60;
-    return new Date(now.getFullYear(), now.getMonth(), now.getDate() - Number(previousDay),
+    const occurrence = new Date(now.getFullYear(), now.getMonth(), now.getDate() - Number(previousDay),
       Math.floor(minutes / 60), minutes % 60, 0, 0);
+    return occurrence.getTime() <= now.getTime() ? occurrence : null;
   }
 
   if (sched.type === 'daily') {
@@ -230,6 +237,7 @@ function upsertShortcut(list, shortcut, now) {
     const next = { ...existing, ...shortcut, command, updatedAt: toMillis(now) };
     assignTokenBudget(next, shortcut);
     assignCloseTabsOnSuccess(next, shortcut);
+    assignNotifyOnChangeOnly(next, shortcut);
     assignReplayPath(next, shortcut, existing);
     list[existingIdx] = next;
   } else {
@@ -243,6 +251,7 @@ function upsertShortcut(list, shortcut, now) {
     };
     assignTokenBudget(created, shortcut);
     assignCloseTabsOnSuccess(created, shortcut);
+    assignNotifyOnChangeOnly(created, shortcut);
     assignReplayPath(created, shortcut, null);
     list.push(created);
   }

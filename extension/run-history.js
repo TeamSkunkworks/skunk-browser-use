@@ -3,7 +3,7 @@ import { publicPageUrl } from './agent/page-tools.js';
 export const LEGACY_HISTORY_KEY = 'runHistory';
 export const HISTORY_INDEX_KEY = 'runHistoryIndex';
 export const HISTORY_INDEX_VERSION_KEY = 'runHistoryIndexVersion';
-export const HISTORY_INDEX_VERSION = 2;
+export const HISTORY_INDEX_VERSION = 3;
 export const threadStorageKey = (id) => `runHistory:${id}`;
 export const HISTORY_SETTING_KEYS = ['historyEnabled', 'historyMaskInputs', 'historyMaxEntries', 'historyMaxDays'];
 export const DEFAULT_HISTORY_SETTINGS = Object.freeze({ enabled: true, maskInputs: true, maxEntries: 100, maxDays: 30 });
@@ -131,6 +131,74 @@ export function buildTurnRecord({
   };
 }
 
+export function compareScheduledResults(previous, current) {
+  if (previous == null) return { status: 'unavailable', lines: [] };
+  const split = (text) => {
+    const value = clip(text, LIMITS.result);
+    return value ? value.split(/\r?\n/) : [];
+  };
+  const before = split(previous);
+  const after = split(current);
+  if (before.length === after.length && before.every((line, index) => line === after[index])) {
+    return { status: 'unchanged', lines: [] };
+  }
+  const forward = new Uint16Array(after.length + 1);
+  const backward = new Uint16Array(after.length + 1);
+  const matches = [];
+  function lengths(row, aStart, aEnd, bStart, bEnd, reverse) {
+    const width = bEnd - bStart;
+    row.fill(0, 0, width + 1);
+    for (let i = aStart; i < aEnd; i++) {
+      let diagonal = 0;
+      const line = before[reverse ? aEnd - 1 - (i - aStart) : i];
+      for (let j = 1; j <= width; j++) {
+        const below = row[j];
+        row[j] = line === after[reverse ? bEnd - j : bStart + j - 1]
+          ? diagonal + 1 : Math.max(below, row[j - 1]);
+        diagonal = below;
+      }
+    }
+  }
+  function align(aStart, aEnd, bStart, bEnd) {
+    if (aStart === aEnd || bStart === bEnd) return;
+    if (aEnd - aStart === 1) {
+      for (let j = bStart; j < bEnd; j++) {
+        if (before[aStart] === after[j]) {
+          matches.push([aStart, j]);
+          break;
+        }
+      }
+      return;
+    }
+    const middle = (aStart + aEnd) >>> 1;
+    lengths(forward, aStart, middle, bStart, bEnd, false);
+    lengths(backward, middle, aEnd, bStart, bEnd, true);
+    let splitAt = 0;
+    let best = -1;
+    for (let j = 0; j <= bEnd - bStart; j++) {
+      const score = forward[j] + backward[bEnd - bStart - j];
+      if (score > best) {
+        best = score;
+        splitAt = j;
+      }
+    }
+    align(aStart, middle, bStart, bStart + splitAt);
+    align(middle, aEnd, bStart + splitAt, bEnd);
+  }
+  align(0, before.length, 0, after.length);
+  matches.push([before.length, after.length]);
+  const lines = [];
+  let oldIndex = 0;
+  let newIndex = 0;
+  for (const [oldMatch, newMatch] of matches) {
+    while (oldIndex < oldMatch) lines.push({ type: 'removed', text: before[oldIndex++] });
+    while (newIndex < newMatch) lines.push({ type: 'added', text: after[newIndex++] });
+    oldIndex = oldMatch + 1;
+    newIndex = newMatch + 1;
+  }
+  return { status: 'changed', lines };
+}
+
 export function summarizeThread(thread) {
   const turns = Array.isArray(thread?.turns) ? thread.turns : [];
   const last = turns[turns.length - 1] || {};
@@ -140,6 +208,7 @@ export function summarizeThread(thread) {
     id: thread?.id || '',
     goal,
     scheduled: Boolean(thread?.scheduled),
+    shortcutId: typeof thread?.shortcutId === 'string' ? thread.shortcutId : null,
     startedAt: Number(thread?.createdAt) || Number(turns[0]?.startedAt) || 0,
     updatedAt: Number(thread?.updatedAt) || Number(last.endedAt) || 0,
     outcome: last.outcome || 'error',
@@ -274,6 +343,24 @@ export class RunHistoryStore {
     return data[key] ? structuredClone(data[key]) : null;
   }
 
+  async previousScheduledResult(index, thread, record) {
+    if (!thread.shortcutId) return null;
+    const endedAt = record.endedAt || thread.updatedAt;
+    const candidates = index.filter((entry) => entry.id !== thread.id
+      && entry.scheduled && entry.shortcutId === thread.shortcutId && entry.outcome === 'done'
+      && entry.startedAt < thread.createdAt && entry.updatedAt < endedAt)
+      .sort((a, b) => b.updatedAt - a.updatedAt || b.startedAt - a.startedAt);
+    for (const candidate of candidates) {
+      const previous = await this.readThread(candidate.id);
+      const last = previous?.turns?.at(-1);
+      if (previous?.scheduled && previous.shortcutId === thread.shortcutId && last?.outcome === 'done'
+        && (!last.endedAt || last.endedAt < endedAt) && typeof last.result === 'string') {
+        return last.result;
+      }
+    }
+    return null;
+  }
+
   async removeThreads(entries) {
     if (entries.length) await this.storage.remove(entries.map((entry) => threadStorageKey(entry.id)));
   }
@@ -304,7 +391,7 @@ export class RunHistoryStore {
     }
   }
 
-  async recordTurn({ threadId = null, scheduled = false, turn, now = Date.now() }) {
+  async recordTurn({ threadId = null, scheduled = false, shortcutId = null, turn, now = Date.now() }) {
     if (!this.storage) return null;
     const settings = await this.getSettings();
     if (!settings.enabled) return null;
@@ -318,12 +405,18 @@ export class RunHistoryStore {
         id: known ? threadId : newThreadId(now),
         goal: record.goal,
         scheduled: Boolean(scheduled),
+        shortcutId: typeof shortcutId === 'string' ? shortcutId : null,
         createdAt: record.startedAt || now,
         updatedAt: now,
         turns: [],
       };
       thread.turns = [...thread.turns, record].slice(-LIMITS.turns);
       thread.updatedAt = now;
+      if (thread.scheduled && record.outcome === 'done') {
+        thread.comparison = compareScheduledResults(await this.previousScheduledResult(index, thread, record), record.result);
+      } else {
+        delete thread.comparison;
+      }
       await this.writeThread(thread, index.filter((entry) => entry.id !== thread.id), settings, now,
         existing ? index.find((entry) => entry.id === thread.id) : null);
       return thread;

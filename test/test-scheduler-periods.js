@@ -52,6 +52,24 @@ const once = (date, time) => ({ enabled: true, type: 'once', date, time });
 
 const dueIds = async (scheduler, when) => (await scheduler.checkDueSchedules(when)).map((item) => item.id);
 
+test('change-only preference persists across create, partial update and import round trip', () => withScheduler(async (s) => {
+  await s.saveShortcut(shortcutFor('change-only', { enabled: false }, { notifyOnChangeOnly: true }), at(10));
+  let [saved] = await s.getShortcuts(at(10));
+  assert.equal(saved.notifyOnChangeOnly, true);
+  await s.saveShortcut({ id: saved.id, command: saved.command, title: '수정' }, at(10));
+  [saved] = await s.getShortcuts(at(10));
+  assert.equal(saved.notifyOnChangeOnly, true);
+  const exported = JSON.parse(JSON.stringify([saved]));
+  const imported = await s.importShortcuts(exported, at(10));
+  assert.equal(imported[1].notifyOnChangeOnly, true);
+  await s.saveShortcut({ id: saved.id, command: saved.command, notifyOnChangeOnly: false }, at(10));
+  [saved] = await s.getShortcuts(at(10));
+  assert.equal(Object.hasOwn(saved, 'notifyOnChangeOnly'), false);
+  await s.saveShortcut(shortcutFor('invalid-flag', { enabled: false }, { notifyOnChangeOnly: 'true' }), at(10));
+  const invalid = (await s.getShortcuts(at(10))).find((item) => item.id === 'invalid-flag');
+  assert.equal(Object.hasOwn(invalid, 'notifyOnChangeOnly'), false);
+}));
+
 test('daily, weekly and monthly schedules fire once per occurrence and catch up after a miss', () => withScheduler(async (s) => {
   const weekday = at(10).getDay();
   await s.saveShortcut(shortcutFor('sc_daily', { enabled: true, type: 'daily', time: '09:00' }), at(10, 8));
@@ -149,6 +167,67 @@ test('interval schedule catches up only the latest missed occurrence once', () =
   assert.deepEqual(await dueIds(s, at(11, 14, 59)), []);
   assert.deepEqual(await dueIds(s, at(11, 15, 0)), ['sc_every']);
 }));
+
+test('interval schedules handle DST gaps, saves during gaps and repeated local times', async () => {
+  const previousTZ = process.env.TZ;
+  process.env.TZ = 'America/New_York';
+  try {
+    for (const [day, expected] of [[8, ['03:30']], [9, ['02:30', '03:30']]]) {
+      await withScheduler(async (s) => {
+        const local = (hour, minute) => new Date(2026, 2, day, hour, minute);
+        await s.saveShortcut(shortcutFor('sc_dst', interval({
+          intervalHours: 1, startTime: '00:30', endTime: '06:00',
+        })), new Date(2026, 2, day - 1, 12));
+        await s.markExecuted('sc_dst', local(1, 30));
+        const fires = [];
+        for (let tick = local(1, 30).getTime() + 60000; tick < local(4, 0).getTime(); tick += 60000) {
+          const now = new Date(tick);
+          const due = await s.checkDueSchedules(now);
+          if (now.getHours() === 3 && now.getMinutes() === 0) assert.deepEqual(due, []);
+          for (const item of due) {
+            assert.ok(item.occurrenceTimestamp <= tick);
+            fires.push(`${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`);
+            await s.markExecuted(item.id, now);
+            assert.deepEqual(await dueIds(s, now), []);
+          }
+        }
+        assert.deepEqual(fires, expected);
+      });
+    }
+    await withScheduler(async (s) => {
+      const local = (hour, minute) => new Date(2026, 2, 8, hour, minute);
+      await s.saveShortcut(shortcutFor('sc_gap_save', interval({
+        intervalHours: 1, startTime: '00:30', endTime: '06:00',
+      })), local(3, 10));
+      assert.deepEqual(await dueIds(s, local(3, 10)), []);
+      assert.deepEqual(await dueIds(s, local(3, 29)), []);
+      assert.deepEqual(await dueIds(s, local(3, 30)), ['sc_gap_save']);
+      await s.markExecuted('sc_gap_save', local(3, 30));
+      assert.deepEqual(await dueIds(s, local(3, 31)), []);
+    });
+    await withScheduler(async (s) => {
+      await s.saveShortcut(shortcutFor('sc_fall', interval({
+        intervalHours: 1, startTime: '00:30', endTime: '06:00',
+      })), new Date('2026-10-31T12:00:00-04:00'));
+      await s.markExecuted('sc_fall', new Date('2026-11-01T00:30:00-04:00'));
+      const fires = [];
+      const stop = new Date('2026-11-01T03:00:00-05:00').getTime();
+      for (let tick = new Date('2026-11-01T01:00:00-04:00').getTime(); tick <= stop; tick += 60000) {
+        const now = new Date(tick);
+        const due = await s.checkDueSchedules(now);
+        for (const item of due) {
+          assert.ok(item.occurrenceTimestamp <= tick);
+          fires.push(now.toISOString());
+          await s.markExecuted(item.id, now);
+        }
+      }
+      assert.deepEqual(fires, ['2026-11-01T05:30:00.000Z', '2026-11-01T07:30:00.000Z']);
+    });
+  } finally {
+    if (previousTZ === undefined) delete process.env.TZ;
+    else process.env.TZ = previousTZ;
+  }
+});
 
 test('interval schedule is suppressed outside the window and resumes at the next window start', () => withScheduler(async (s) => {
   await s.saveShortcut(shortcutFor('sc_every', interval()), at(10, 8, 0));

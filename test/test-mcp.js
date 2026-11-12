@@ -357,6 +357,22 @@ test('stdio framing accepts newline JSON and Content-Length messages', () => {
   assert.equal(partial.rest.toString(), '[{"id":1}');
 });
 
+test('stdio returns the JSON-RPC parse error code for malformed JSON', async () => {
+  const writes = [];
+  await runMcpStdio({
+    input: (async function* () {
+      yield Buffer.from('{bad json\n');
+    })(),
+    token: 't',
+    write: (message) => writes.push(message),
+  });
+  assert.deepEqual(writes, [{
+    jsonrpc: '2.0',
+    id: null,
+    error: { code: -32700, message: 'Parse error' },
+  }]);
+});
+
 test('stdio proxy does not block later calls or answer notifications', async () => {
   const writes = [];
   let releaseSlow;
