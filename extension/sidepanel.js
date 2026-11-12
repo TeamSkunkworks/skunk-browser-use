@@ -1849,6 +1849,7 @@ function promptUserRiskyConfirmation(turn, info) {
   const actionText = secretVault.redact(info.detail ? `${info.actionLabel} — ${info.detail}` : info.actionLabel);
   const hostText = secretVault.redact(info.targetHost || '(알 수 없음)');
 
+  const skipButton = info.action === 'observe_origin' ? '' : '<button type="button" class="btn btn-secondary btn-sm" data-decision="skip">이번 동작 건너뛰기</button>';
   const card = document.createElement('div');
   card.className = 'confirm-card';
   card.setAttribute('role', 'alertdialog');
@@ -1865,7 +1866,7 @@ function promptUserRiskyConfirmation(turn, info) {
     </div>
     <div class="confirm-card-actions">
       <button type="button" class="btn btn-primary btn-sm" data-decision="allow">허용</button>
-      <button type="button" class="btn btn-secondary btn-sm" data-decision="skip">이번 동작 건너뛰기</button>
+      ${skipButton}
       <button type="button" class="btn btn-secondary btn-sm" data-decision="stop">실행 중지</button>
     </div>
     <div class="confirm-card-status hidden"></div>

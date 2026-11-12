@@ -3,7 +3,7 @@ import { clipText, publicPageUrl } from './page-tools.js';
 
 
 const HOST_PATTERN = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
-const RISKY_CLICK_NAME_PATTERN = /결제|삭제|발송|(?<![a-z])(?:pay(?:s|ing|ment|ments)?|checkout|purchas(?:e|es|ed|ing)|delet(?:e|es|ed|ing|ion|ions)|(?:re)?send(?:s|ing)?)(?![a-z])/i;
+const RISKY_CLICK_NAME_PATTERN = /결제|삭제|발송|구매|주문|송금|이체|환불|해지|탈퇴|(?<![a-z])(?:paypal|pay(?:s|ing|ment|ments)?|checkout|purchas(?:e|es|ed|ing)|buy|orders?|transfers?|refunds?|unsubscribe(?:s|d)?|remove(?:s|d)?|delet(?:e|es|ed|ing|ion|ions)|(?:re)?send(?:s|ing)?)(?![a-z])/i;
 
 function normalizeHostToken(raw) {
   const token = String(raw ?? '').trim().toLowerCase();
@@ -210,10 +210,19 @@ export function classifyRiskyAction({
       detail: clipText(code, 80),
     };
   }
+  if (actionType === 'call_tool') {
+    return {
+      kind: 'site_tool',
+      action: 'call_tool',
+      actionLabel: '사이트 도구 실행',
+      targetHost: hostDisplayOf(currentUrl),
+      detail: clipText(String(action.tool || action.text || '').trim(), 80),
+    };
+  }
 
   if (actionType === 'drag'
       || (actionType === 'dialog' && action.accept === true)
-      || (actionType === 'press_key' && /^(?:enter|return|space|spacebar| )$/i.test(String(action.key || '')))) {
+      || (actionType === 'press_key' && /^(?:enter|return|numpadenter|space|spacebar| )$/i.test(String(action.key || '').split('+').pop()))) {
     return {
       kind: actionType,
       action: actionType,

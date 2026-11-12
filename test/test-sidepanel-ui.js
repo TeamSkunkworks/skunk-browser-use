@@ -2488,6 +2488,54 @@ try {
       assert.deepStrictEqual(await page.evaluate(() => window.__agyRemovedTabs), []);
     }),
   );
+
+  await run('위험 동작 전 확인: 미확인 출처 도착 카드에는 건너뛰기가 없고 실행 중지가 작업을 멈춘다', () => {
+    let observeOriginPage = null;
+    let queries = 0;
+    return openSidepanel({
+      storage: { confirmRiskyActions: true },
+      bridge: bridgeHandler(async (ws, msg) => {
+        queries += 1;
+        if (queries === 1) {
+          await observeOriginPage.evaluate(() => { window.__agyTabUrl = 'https://away.example.com/'; });
+          ws.send(JSON.stringify({
+            type: 'action_result',
+            id: msg.id,
+            success: true,
+            action: { action: 'read', reason: '페이지 읽기' },
+            usage: { totalTokens: 1 },
+          }));
+          return;
+        }
+        ws.send(JSON.stringify({
+          type: 'action_result',
+          id: msg.id,
+          success: true,
+          action: { action: 'done', message: '확인 완료' },
+          usage: { totalTokens: 1 },
+        }));
+      }),
+    }, async (page) => {
+      observeOriginPage = page;
+      await page.evaluate((tabId) => {
+        const getTab = chrome.tabs.get;
+        chrome.tabs.get = async (id) => {
+          const tab = await getTab(id);
+          return id === tabId && window.__agyTabUrl ? { ...tab, url: window.__agyTabUrl } : tab;
+        };
+      }, TAB_ID);
+      await submitGoal(page, '미확인 출처 확인');
+
+      await page.waitForSelector('.confirm-card', { timeout: WAIT_MS });
+      await waitForText(page, '.confirm-card-action', '페이지가 이동한 미확인 출처에서 계속하기');
+      await waitForText(page, '.confirm-card-host', 'away.example.com');
+      assert.strictEqual(await page.locator('.confirm-card [data-decision="skip"]').count(), 0);
+      assert.strictEqual(await page.locator('.confirm-card [data-decision="allow"]').count(), 1);
+      await page.click('.confirm-card [data-decision="stop"]');
+      await waitForText(page, '.confirm-card-status', '실행 중지됨');
+      assert.strictEqual(queries, 1);
+    });
+  });
 } finally {
   try {
     await browser?.close();

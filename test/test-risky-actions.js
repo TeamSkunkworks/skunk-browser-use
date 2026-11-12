@@ -125,7 +125,7 @@ test('isPayment and isIdentity inputs trigger confirmation while password and no
 
 test('clicks matching 결제·삭제·발송 and uploads trigger confirmation', () => {
   const state = createRiskyState();
-  for (const label of ['지금 결제하기', '계정 삭제', '메일 발송', 'Pay Now', 'Delete Account', 'Send Email', 'deleteAccount', 'checkoutBtn', 'btnDelete', 'PayPal', 'Payments', 'Deleted', 'Resend invoice']) {
+  for (const label of ['지금 결제하기', '계정 삭제', '메일 발송', '구매하기', '주문 확정', '송금', '이체', '환불 요청', '해지', '탈퇴', 'Pay Now', 'Buy Now', 'Place order', 'Delete Account', 'Send Email', 'Transfer funds', 'Refund request', 'Unsubscribe', 'Remove item', 'deleteAccount', 'checkoutBtn', 'btnDelete', 'PayPal', 'Payments', 'Deleted', 'Resend invoice']) {
     const res = classifyRiskyAction({
       action: { action: 'click', ref: 1 },
       targetElement: { ref: 1, tag: 'button', text: label },
@@ -136,7 +136,7 @@ test('clicks matching 결제·삭제·발송 and uploads trigger confirmation', 
     assert.equal(res?.kind, 'risky_click', `expected risky click for ${label}`);
   }
 
-  for (const label of ['검색', '제출', 'Display Settings', 'Descending']) {
+  for (const label of ['검색', '제출', 'Display Settings', 'Descending', 'Repayment', 'Payroll', 'Paywall', 'Sender', 'Sent items', 'Ordered list']) {
     assert.equal(
       classifyRiskyAction({
         action: { action: 'click', ref: 1 },
@@ -380,4 +380,22 @@ test('type with press_enter confirms on non-sensitive fields and keeps payment c
   assert.equal(submitted?.detail, '검색어');
   const cardField = { ...searchField, flags: { isPayment: true, isIdentity: false } };
   assert.equal(classifyRiskyAction({ action: { action: 'type', ref: 3, text: '4111', press_enter: true }, targetElement: cardField, currentUrl })?.kind, 'payment_input');
+});
+
+test('call_tool always requires confirmation because tool names cannot prove a safe action', () => {
+  const result = classifyRiskyAction({ action: { action: 'call_tool', tool: 'add_to_cart', args: { id: 1 } }, currentUrl: 'https://app.example.com/' });
+  assert.equal(result?.kind, 'site_tool');
+  assert.equal(result.action, 'call_tool');
+  assert.equal(result.targetHost, 'app.example.com');
+  assert.equal(result.detail, 'add_to_cart');
+});
+
+test('press_key confirms when the activation key is the last token of a modifier combo', () => {
+  const currentUrl = 'https://app.example.com/';
+  for (const key of ['Control+Enter', 'Shift+Enter', 'Meta+Return', 'Ctrl+NumpadEnter', 'Shift+Space']) {
+    assert.equal(classifyRiskyAction({ action: { action: 'press_key', key }, currentUrl })?.kind, 'press_key');
+  }
+  for (const key of ['Control+a', 'Shift+Tab', 'Escape']) {
+    assert.equal(classifyRiskyAction({ action: { action: 'press_key', key }, currentUrl }), null);
+  }
 });
