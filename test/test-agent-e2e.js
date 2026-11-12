@@ -2394,7 +2394,7 @@ test('Scenarios 45-48: confirmRiskyActions confirmations, scheduled needs_confir
   }
   console.log('✓ Scenario 45 passed: confirmRiskyActions allow, skip, stop, allowedHosts, and batch');
 
-  console.log('[Scenario 46] Scheduled run with confirmRiskyActions stops with needs_confirm unless allowRisky is true');
+  console.log('[Scenario 46] Scheduled runs protect payment and identity actions even with allowRisky');
   {
     setupMockChrome([{ id: 600, url: 'about:blank', title: 'Blank' }]);
     const cdpStop = new MockCdpController();
@@ -2428,8 +2428,68 @@ test('Scenarios 45-48: confirmRiskyActions confirmations, scheduled needs_confir
     const passRes = await scheduledPass.start({ goal: '허용된 예약', targetTabId: 601, bridgeClient: bridgePass });
     assert.strictEqual(passRes.success, true);
     assert.strictEqual((await chrome.tabs.get(601)).url, 'https://pay.example.com/bill');
+
+    const elements = [
+      { ref: 1, tag: 'input', type: 'text', text: '카드 번호', flags: { isPayment: true } },
+      { ref: 2, tag: 'input', type: 'text', text: '주민등록번호', flags: { isIdentity: true } },
+      { ref: 3, tag: 'button', text: '결제하기', flags: {} },
+      { ref: 4, tag: 'button', text: '계정 삭제', flags: {} },
+      { ref: 5, tag: 'a', text: '다음', href: 'https://other.example.com/next', flags: {} },
+    ];
+    const protectedActions = [
+      { action: 'type', ref: 1, text: '4111' },
+      { action: 'form_input', ref: 2, text: '900101' },
+      { action: 'click', ref: 3 },
+      { action: 'click', ref: 4 },
+      { action: 'click_at', x: 10, y: 20 },
+      { action: 'batch', actions: [{ action: 'click', ref: 5 }, { action: 'click', ref: 4 }] },
+    ];
+    for (const action of protectedActions) {
+      setupMockChrome([{ id: 602, url: 'https://shop.example.com/cart', title: 'Cart' }]);
+      const cdp = new MockCdpController();
+      cdp.mockSnapshot = {
+        url: 'https://shop.example.com/cart',
+        title: 'Cart',
+        visibleText: '장바구니',
+        interactiveElements: elements,
+      };
+      cdp.inspectPoint = async () => elements[3];
+      const bridge = new MockBridgeClient([action, { action: 'done', message: '완료' }]);
+      const loop = new AgentLoop({
+        cdpController: cdp,
+        isScheduled: true,
+        confirmRiskyActions: true,
+        allowRisky: true,
+      });
+      const result = await loop.start({ goal: '예약 작업', targetTabId: 602, bridgeClient: bridge });
+      assert.strictEqual(result.success, false, action.action);
+      assert.strictEqual(result.outcome, 'needs_confirm', action.action);
+      assert.deepStrictEqual(cdp.executedActions.map((entry) => entry.ref), action.action === 'batch' ? [5] : [], action.action);
+    }
+
+    setupMockChrome([{ id: 603, url: 'https://shop.example.com/cart', title: 'Cart' }]);
+    const safeCdp = new MockCdpController();
+    safeCdp.mockSnapshot = {
+      url: 'https://shop.example.com/cart',
+      title: 'Cart',
+      visibleText: '장바구니',
+      interactiveElements: elements,
+    };
+    const safeBridge = new MockBridgeClient([
+      { action: 'click', ref: 5 },
+      { action: 'done', message: '완료' },
+    ]);
+    const safeLoop = new AgentLoop({
+      cdpController: safeCdp,
+      isScheduled: true,
+      confirmRiskyActions: true,
+      allowRisky: true,
+    });
+    const safeRes = await safeLoop.start({ goal: '예약 작업', targetTabId: 603, bridgeClient: safeBridge });
+    assert.strictEqual(safeRes.success, true);
+    assert.strictEqual(safeCdp.executedActions[0].ref, 5);
   }
-  console.log('✓ Scenario 46 passed: Scheduled runs return needs_confirm by default and pass with allowRisky: true');
+  console.log('✓ Scenario 46 passed: Scheduled runs protect sensitive actions and allow other risks when configured');
 
   console.log('[Scenario 47] confirmRiskyActions does not prompt again on full-scope shell or write_file');
   {

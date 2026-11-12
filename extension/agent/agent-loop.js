@@ -1614,7 +1614,7 @@ export class AgentLoop {
   }
 
   async enforceRiskyAction(snapshot, action, targetElement) {
-    if (!this.confirmRiskyActions || (this.isScheduled && this.allowRisky)) {
+    if (!this.confirmRiskyActions) {
       return { status: 'allow' };
     }
     const actionType = action?.action?.toLowerCase() || '';
@@ -1648,6 +1648,9 @@ export class AgentLoop {
       normalizeUrl,
     });
     if (!risky) return { status: 'allow' };
+    if (this.isScheduled && this.allowRisky && !['payment_input', 'identity_input', 'risky_click'].includes(risky.kind)) {
+      return { status: 'allow' };
+    }
     const formattedAction = this.formatStepActionLabel(action);
     if (this.isScheduled || !this.onConfirmRisky) {
       const reason = `안전 모드가 켜져 있어 확인이 필요한 동작(${risky.actionLabel} · ${risky.targetHost})에서 실행을 멈췄습니다.`;

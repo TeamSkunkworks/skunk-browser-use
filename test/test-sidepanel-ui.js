@@ -1999,7 +1999,7 @@ run('단축키: 매월 일자가 비었거나 범위를 벗어나면 저장하�
 );
 
 run('설정 백업: 내보낸 설정과 단축키를 다시 가져오면 복원되고 이름이 겹친 단축키는 덮어쓰지 않는다', () =>
-  openSidepanel({ storage: { preferredEffort: 'low' } }, async (page) => {
+  openSidepanel({ storage: { preferredEffort: 'low', confirmRiskyActions: true } }, async (page) => {
     await page.click('#btnOpenSettings');
     await page.fill('#schedCmd', 'report');
     await page.fill('#schedPrompt', '주간 보고서 작성');
@@ -2022,8 +2022,8 @@ run('설정 백업: 내보낸 설정과 단축키를 다시 가져오면 복원�
       buffer: Buffer.from(JSON.stringify({
         format: 'agy-browser-use-settings',
         version: 1,
-        settings: { preferredEffort: 'high' },
-        shortcuts: [{ command: exported.shortcuts[0].command, prompt: '가져온 보고서' }],
+        settings: { preferredEffort: 'high', confirmRiskyActions: false },
+        shortcuts: [{ command: exported.shortcuts[0].command, prompt: '가져온 보고서', allowRisky: true }],
       })),
     });
     await waitForText(page, '#settingsTransferStatus', '이름이 겹친 단축키 1개는 새 명령어로 추가했습니다.');
@@ -2034,6 +2034,9 @@ run('설정 백업: 내보낸 설정과 단축키를 다시 가져오면 복원�
       await page.evaluate(async () => (await chrome.storage.local.get('preferredEffort')).preferredEffort),
       'high',
     );
+    assert.strictEqual(await page.evaluate(async () => (await chrome.storage.local.get('confirmRiskyActions')).confirmRiskyActions), true);
+    assert.strictEqual(await page.isChecked('#drawerConfirmRiskyActionsToggle'), true);
+    assert.strictEqual(await page.evaluate(async () => (await chrome.storage.local.get('savedShortcuts')).savedShortcuts[1].allowRisky), undefined);
 
     await page.setInputFiles('#settingsImportInput', {
       name: 'broken.json',
@@ -2098,6 +2101,17 @@ run('예약 위험 동작 허용: 안전 모드를 켠 뒤에만 보이고 켠 �
       return savedShortcuts.map((item) => [item.command, item.allowRisky === true]);
     });
     assert.deepStrictEqual(flags, [['/risky', true]]);
+    await page.check('#schedAllowRisky');
+    await page.click('#drawerConfirmRiskyActionsToggle');
+    await page.waitForFunction(async () => {
+      const data = await chrome.storage.local.get(['confirmRiskyActions', 'savedShortcuts']);
+      return data.confirmRiskyActions === false && data.savedShortcuts.every((item) => !Object.hasOwn(item, 'allowRisky'));
+    }, null, { timeout: WAIT_MS });
+    assert.strictEqual(await page.isChecked('#schedAllowRisky'), false);
+    await page.click('#drawerConfirmRiskyActionsToggle');
+    await page.waitForFunction(async () => (await chrome.storage.local.get('confirmRiskyActions')).confirmRiskyActions === true, null, { timeout: WAIT_MS });
+    assert.strictEqual(await page.isChecked('#schedAllowRisky'), false);
+    assert.strictEqual(await page.evaluate(async () => Object.hasOwn((await chrome.storage.local.get('savedShortcuts')).savedShortcuts[0], 'allowRisky')), false);
   }),
 );
 

@@ -174,6 +174,7 @@ const settingsTransferStatus = document.getElementById('settingsTransferStatus')
 let confirmRiskyActions = false;
 
 function renderConfirmRiskyActionsUI() {
+  if (!confirmRiskyActions && schedAllowRisky) schedAllowRisky.checked = false;
   if (drawerConfirmRiskyActionsToggle) {
     drawerConfirmRiskyActionsToggle.checked = confirmRiskyActions;
   }
@@ -2607,10 +2608,6 @@ async function applyImportedSettings(settings) {
   if (settings.execScope !== undefined) execScope = settings.execScope;
   renderEffortOptions();
   renderExecScope();
-  if (settings.confirmRiskyActions !== undefined) {
-    confirmRiskyActions = settings.confirmRiskyActions === true;
-    renderConfirmRiskyActionsUI();
-  }
   await loadHistorySettings();
   const sessionChanged = ['preferredModel', 'preferredEffort', 'execScope'].some((key) => settings[key] !== undefined);
   if (sessionChanged) {
@@ -2741,9 +2738,21 @@ function setupSettingsDrawerListeners() {
   }
   if (drawerConfirmRiskyActionsToggle) {
     drawerConfirmRiskyActionsToggle.onchange = async () => {
-      confirmRiskyActions = drawerConfirmRiskyActionsToggle.checked;
+      const enabled = drawerConfirmRiskyActionsToggle.checked;
+      drawerConfirmRiskyActionsToggle.disabled = true;
+      const previous = confirmRiskyActions;
+      confirmRiskyActions = enabled;
       renderConfirmRiskyActionsUI();
-      await chrome.storage.local.set({ confirmRiskyActions });
+      try {
+        await scheduler.setConfirmRiskyActions(enabled);
+      } catch (error) {
+        confirmRiskyActions = previous;
+        renderConfirmRiskyActionsUI();
+        throw error;
+      } finally {
+        drawerConfirmRiskyActionsToggle.disabled = false;
+      }
+      if (!enabled) await renderShortcutsList();
     };
   }
   if (drawerMaxStepsInput) {

@@ -304,6 +304,18 @@ export class SchedulerManager {
     return run;
   }
 
+  async setConfirmRiskyActions(enabled) {
+    return this.withShortcutLock(async () => {
+      if (enabled) {
+        await chrome.storage.local.set({ confirmRiskyActions: true });
+        return;
+      }
+      const shortcuts = await this.readShortcutsBody();
+      for (const shortcut of shortcuts) delete shortcut.allowRisky;
+      await chrome.storage.local.set({ confirmRiskyActions: false, savedShortcuts: shortcuts });
+    });
+  }
+
   async getShortcuts(now = new Date()) {
     return this.withShortcutLock(() => this.readShortcutsBody(now));
   }

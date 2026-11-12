@@ -72,10 +72,12 @@ test('exported file records the format, version and export time', () => {
   assert.equal(data.exportedAt, '2026-11-10T01:02:03.000Z');
 });
 
-test('an exported file parses back to the same settings and shortcut entries', () => {
+test('an exported file parses portable settings and shortcut entries without safety mode', () => {
   const data = buildSettingsExport(storedSettings, [savedShortcut], exportedAt);
   const parsed = parseSettingsFile(JSON.stringify(data));
-  assert.deepEqual(parsed.settings, data.settings);
+  const { confirmRiskyActions, ...importableSettings } = data.settings;
+  assert.equal(confirmRiskyActions, true);
+  assert.deepEqual(parsed.settings, importableSettings);
   assert.deepEqual(parsed.shortcuts, [{
     command: '/report',
     title: 'Report',
@@ -130,9 +132,11 @@ test('parse rejects a shortcut without a prompt and names its position', () => {
   assert.throws(() => parseSettingsFile(text), /단축어 2번/);
 });
 
-test('confirmRiskyActions defaults to omitted when false/invalid and exports when boolean', () => {
-  const exported = buildSettingsExport({ confirmRiskyActions: false }, [], exportedAt);
-  assert.equal(exported.settings.confirmRiskyActions, false);
-  const parsed = parseSettingsFile(JSON.stringify(exported));
-  assert.equal(parsed.settings.confirmRiskyActions, false);
+test('confirmRiskyActions is exported but never imported', () => {
+  for (const value of [true, false]) {
+    const exported = buildSettingsExport({ confirmRiskyActions: value }, [], exportedAt);
+    assert.equal(exported.settings.confirmRiskyActions, value);
+    const parsed = parseSettingsFile(JSON.stringify(exported));
+    assert.equal(Object.hasOwn(parsed.settings, 'confirmRiskyActions'), false);
+  }
 });

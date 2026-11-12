@@ -100,7 +100,7 @@ export function parseSettingsFile(text) {
     throw new Error('설정 파일에 단축어 목록(shortcuts)이 없습니다.');
   }
   return {
-    settings: pickValidSettings(data.settings),
+    settings: Object.fromEntries(Object.entries(pickValidSettings(data.settings)).filter(([key]) => key !== 'confirmRiskyActions')),
     shortcuts: data.shortcuts.map(parseShortcutEntry),
   };
 }
