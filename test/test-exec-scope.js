@@ -334,6 +334,24 @@ async function testLocalActionExecutor() {
       assert.match(await shell('cmd /c "exit 5"'), /^exit code 5\n\(no output\)$/);
       assert.match(await shell('cmd /c "exit 5" # comment'), /^exit code 5\n\(no output\)$/);
       assert.match(await shell('cmd /c "exit 5" `'), /^exit code 5\n\(no output\)$/);
+      for (const quote of ["'", '‘', '’', '‚', '‛']) {
+        assert.strictEqual(await shell(`Write-Output "it${quote}s"`), `exit code 0\nstdout:\nit${quote}s`);
+        assert.strictEqual(await shell(`Write-Output 1 # don${quote}t`), 'exit code 0\nstdout:\n1');
+      }
+      assert.strictEqual(await shell("Write-Output 'it''s'"), "exit code 0\nstdout:\nit's");
+      const longCommand = `$text = '${'x'.repeat(40000)}'; Write-Output $text.Length`;
+      assert.strictEqual(await shell(longCommand), 'exit code 0\nstdout:\n40000');
+      const parseError = await shell("@'\nhello");
+      assert.match(parseError, /^exit code 1\nstderr:\n/);
+      assert.match(parseError, /FullyQualifiedErrorId\s*:\s*ParseException/);
+      const culture = await shell('(Get-UICulture).Name');
+      if (/stdout:\nko(?:-|$)/.test(culture)) assert.match(parseError, /종결자/);
+      assert.ok(!parseError.includes('\ufffd'), parseError);
+      const koreanTokenError = await shell('1 한글');
+      assert.match(koreanTokenError, /^exit code 1\nstderr:\n/);
+      assert.match(koreanTokenError, /FullyQualifiedErrorId\s*:\s*ParseException/);
+      assert.match(koreanTokenError, /한글/);
+      assert.ok(!koreanTokenError.includes('\ufffd'), koreanTokenError);
     }
     const started = Date.now();
     const timedOut = await runLocalAction({ action: 'shell', command: nodeCommand('setTimeout(() => {}, 60000)'), timeoutMs: 1000 }, { scope: 'full' });
