@@ -195,9 +195,9 @@ export function createScheduledRunner({
 
   async function checkWatch(shortcut, shortcutId, promptText) {
     const title = shortcut.title || shortcut.command;
-    const watch = { url: shortcut.schedule.url, phrase: shortcut.schedule.phrase };
+    const watch = shortcut.schedule;
     try {
-      const digest = await readWatchedDigest({ ...watch, tabs, readText: readWatchedText });
+      const digest = await readWatchedDigest({ url: watch.url, phrase: watch.phrase, tabs, readText: readWatchedText });
       if (shortcut.lastDigest == null) {
         await saveWatchDigest(shortcutId, digest, watch);
         return;

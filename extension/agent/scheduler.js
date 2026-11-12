@@ -462,8 +462,7 @@ export class SchedulerManager {
   async saveWatchDigestBody(shortcutId, digest, watch) {
     const list = await this.readShortcutsBody();
     const item = list.find((s) => s.id === shortcutId);
-    if (!item || item.schedule?.type !== 'watch') return false;
-    if (item.schedule.url !== watch.url || (item.schedule.phrase ?? '') !== (watch.phrase ?? '')) return false;
+    if (!item || watchStateChanged(item.schedule ?? {}, watch)) return false;
     item.lastDigest = digest;
     await persistShortcuts(list);
     return true;
