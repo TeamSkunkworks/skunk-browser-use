@@ -594,33 +594,51 @@ export function buildFindScript(query) {
       const flags = sensitiveValueFlags(el, computedNameOf(el));
       return Boolean(flags.isPassword || flags.isPayment || flags.isIdentity || attrOf(el, 'type').toLowerCase() === 'password');
     }
-    function fieldsOf(el, { maskSensitive = false } = {}) {
+    function hasSensitiveDescendant(root) {
+      if (!root) return false;
+      const stack = Array.from(childNodesOf(root) || []);
+      while (stack.length) {
+        const node = stack.pop();
+        if (!node || node.nodeType !== 1) continue;
+        if ((skippedTag(node) && node.tagName !== 'TEXTAREA') || isSensitiveValueControl(node)) return true;
+        for (const child of childNodesOf(node) || []) stack.push(child);
+      }
+      return false;
+    }
+    function safeContainerText(node) {
+      if (!node) return '';
+      if (node.nodeType === 3) return node.textContent || '';
+      if (node.nodeType !== 1 || skippedTag(node) || isSensitiveValueControl(node)) return '';
+      return Array.from(childNodesOf(node) || [], safeContainerText).join(' ');
+    }
+    function fieldsOf(el, { maskSensitive = false, includeValue = true } = {}) {
       if (!el) return [];
       const val = String(el.value || '');
-      const text = clean(el.innerText || el.textContent || '');
-      if (maskSensitive && isSensitive(el)) {
-        return [
-          attrOf(el, 'aria-label'),
-          attrOf(el, 'placeholder'),
-          attrOf(el, 'title'),
-          attrOf(el, 'alt'),
-          computedNameOf(el),
-          maskSensitiveText(val || text),
-        ];
-      }
-      return [
+      const rawText = clean(el.innerText || el.textContent || '');
+      const base = [
         attrOf(el, 'aria-label'),
         attrOf(el, 'placeholder'),
         attrOf(el, 'title'),
         attrOf(el, 'alt'),
         computedNameOf(el),
+      ];
+      if (isSensitive(el)) {
+        if (!includeValue) return base;
+        return [...base, maskSensitive ? maskSensitiveText(val || rawText) : (val || rawText)];
+      }
+      if (hasSensitiveDescendant(el)) {
+        const safeText = clean(safeContainerText(el));
+        return [...base, safeText, val];
+      }
+      return [
+        ...base,
         el.innerText || '',
         el.textContent || '',
         val,
       ];
     }
     function blobOf(el) {
-      return fieldsOf(el).join(' ').replace(/\\s+/g, ' ').toLowerCase();
+      return fieldsOf(el, { includeValue: false }).join(' ').replace(/\\s+/g, ' ').toLowerCase();
     }
     const blockedBy = (${createInteractionScope.toString()})();
     ${refOfSource()}

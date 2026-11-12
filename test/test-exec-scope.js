@@ -1,3 +1,4 @@
+import { test } from 'node:test';
 import assert from 'assert';
 import fs from 'fs';
 import os from 'os';
@@ -334,6 +335,30 @@ async function testLocalActionExecutor() {
       assert.match(await shell('cmd /c "exit 5"'), /^exit code 5\n\(no output\)$/);
       assert.match(await shell('cmd /c "exit 5" # comment'), /^exit code 5\n\(no output\)$/);
       assert.match(await shell('cmd /c "exit 5" `'), /^exit code 5\n\(no output\)$/);
+      for (const quote of ["'", '‘', '’', '‚', '‛']) {
+        assert.strictEqual(await shell(`Write-Output "it${quote}s"`), `exit code 0\nstdout:\nit${quote}s`);
+        assert.strictEqual(await shell(`Write-Output 1 # don${quote}t`), 'exit code 0\nstdout:\n1');
+      }
+      assert.strictEqual(await shell("Write-Output 'it''s'"), "exit code 0\nstdout:\nit's");
+      const longCommand = `$text = '${'x'.repeat(40000)}'; Write-Output $text.Length`;
+      assert.strictEqual(await shell(longCommand), 'exit code 0\nstdout:\n40000');
+      const parseError = await shell("@'\nhello");
+      assert.match(parseError, /^exit code 1\nstderr:\n/);
+      assert.match(parseError, /CategoryInfo\s*:\s*ParserError:.*ParseException/);
+      const culture = await shell('(Get-UICulture).Name');
+      if (/stdout:\nko(?:-|$)/.test(culture)) assert.match(parseError, /종결자/);
+      assert.ok(!parseError.includes('\ufffd'), parseError);
+      const koreanTokenError = await shell('1 한글');
+      assert.match(koreanTokenError, /^exit code 1\nstderr:\n/);
+      assert.match(koreanTokenError, /CategoryInfo\s*:\s*ParserError:.*ParseException/);
+      assert.match(koreanTokenError, /한글/);
+      assert.ok(!koreanTokenError.includes('\ufffd'), koreanTokenError);
+      const writeError = await shell("Write-Error 'boom'");
+      assert.match(writeError, /^exit code 1\nstderr:\n/);
+      assert.match(writeError, /\bboom\b/);
+      assert.ok(!writeError.includes('[Console]::OutputEncoding'));
+      assert.ok(!writeError.includes('exit 0'));
+      assert.strictEqual(await shell('Write-Output "한글"'), 'exit code 0\nstdout:\n한글');
     }
     const started = Date.now();
     const timedOut = await runLocalAction({ action: 'shell', command: nodeCommand('setTimeout(() => {}, 60000)'), timeoutMs: 1000 }, { scope: 'full' });
@@ -1099,36 +1124,32 @@ async function testStandbyKeepsImageViewerRule() {
   console.log('✓ standby sessions are reused only when their view tool matches the run images.');
 }
 
-async function runAll() {
-  testScopeDefinitions();
-  testScopedActionValidation();
-  testScopedSchemaAndPreamble();
-  testAgySessionCarriesScope();
-  await testBridgeAgentTurnsOffBuiltInTools();
-  await testImageViewerOnlyWithAttachmentsOutsideBrowser();
-  await testBridgeRefusesImagesInBrowserScope();
-  await testStandbyKeepsImageViewerRule();
-  await testLocalActionExecutor();
-  await testListDirMarksDirectoryLinks();
-  await testListDirKeepsLocaleOrderWithFoldersFirst();
-  await testWriteFileSkipsDriveRootParent();
-  await testAgentLoopRoutesLocalActions();
-  testBatchOfLocalReads();
-  testBatchedLocalResultsAreLabeled();
-  await testAgentLoopRunsLocalReadBatch();
-  await testLocalReadsAreNotStalls();
-  await testLocalFailureRecovery();
-  await testBridgeLocalActionProtocol();
-  await testStoppedQueuedLocalActionNeverStarts();
-  await testFailedLocalActionReportsFailure();
-  await testStoppedShellReportsFailure();
-  await testLocalActionKeepsSessionPastIdleTimer();
-  await testBridgeRejectsForeignOrigin();
-  await testSecretTokenFileIsProtected();
-  console.log('\n✅ execution scope tests passed');
+for (const fn of [
+  testScopeDefinitions,
+  testScopedActionValidation,
+  testScopedSchemaAndPreamble,
+  testAgySessionCarriesScope,
+  testBridgeAgentTurnsOffBuiltInTools,
+  testImageViewerOnlyWithAttachmentsOutsideBrowser,
+  testBridgeRefusesImagesInBrowserScope,
+  testStandbyKeepsImageViewerRule,
+  testLocalActionExecutor,
+  testListDirMarksDirectoryLinks,
+  testListDirKeepsLocaleOrderWithFoldersFirst,
+  testWriteFileSkipsDriveRootParent,
+  testAgentLoopRoutesLocalActions,
+  testBatchOfLocalReads,
+  testBatchedLocalResultsAreLabeled,
+  testAgentLoopRunsLocalReadBatch,
+  testLocalReadsAreNotStalls,
+  testLocalFailureRecovery,
+  testBridgeLocalActionProtocol,
+  testStoppedQueuedLocalActionNeverStarts,
+  testFailedLocalActionReportsFailure,
+  testStoppedShellReportsFailure,
+  testLocalActionKeepsSessionPastIdleTimer,
+  testBridgeRejectsForeignOrigin,
+  testSecretTokenFileIsProtected,
+]) {
+  test(fn.name, () => fn());
 }
-
-runAll().catch((err) => {
-  console.error('\n❌ execution scope tests failed:', err);
-  process.exit(1);
-});
