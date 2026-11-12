@@ -384,6 +384,12 @@ kbd {
   color: transparent;
   animation: shimmer 2.2s linear infinite;
 }
+.agent-turn.is-paused .turn-status-text {
+  background: none;
+  color: var(--text);
+  animation: none;
+}
+
 
 .turn-meta {
   flex-shrink: 0;
@@ -1446,7 +1452,9 @@ select option {
 }
 
 .send-btn,
-.stop-btn {
+.stop-btn,
+.pause-btn,
+.resume-btn {
   width: 36px;
   height: 36px;
   flex-shrink: 0;
@@ -1459,16 +1467,26 @@ select option {
   transition: transform 0.1s ease, background-color 0.15s ease, color 0.15s ease;
 }
 
+.pause-btn {
+  background-color: var(--raised);
+  color: var(--text);
+  border: 1px solid var(--line);
+}
+
 .send-btn .i {
   stroke-width: 2.2;
 }
 
 .send-btn:hover:not(:disabled),
-.stop-btn:hover {
+.stop-btn:hover,
+.pause-btn:hover:not(:disabled),
+.resume-btn:hover:not(:disabled) {
   transform: scale(1.05);
 }
 
-.send-btn:disabled {
+.send-btn:disabled,
+.pause-btn:disabled,
+.resume-btn:disabled {
   background-color: var(--line);
   color: var(--text-off);
 }

@@ -7,6 +7,7 @@ import { LOCAL_ACTIONS, normalizeExecScope } from './exec-scope.js';
 import { modelScreenAllowed, modelScreenFrameFits, shouldSendModelFrame } from './screen-capture.js';
 import { captureReplayStep, normalizeReplayPath, replayGuard, replayPathContainsInput, resolveReplayAction, sameReplayGuard } from './replay.js';
 import { createSecretVault } from '../secret-values.js';
+import { normalizeUserNote } from '../user-instructions.js';
 
 export { pageSignature };
 
@@ -257,6 +258,7 @@ export class AgentLoop {
     cdpController,
     onStepLog,
     onStatusChange,
+    onPauseStateChange,
     onObservation,
     onMetrics,
     allowedUploadDirs,
@@ -273,9 +275,9 @@ export class AgentLoop {
     this.secretVault = createSecretVault([]);
     this.onStepLog = (entry) => onStepLog?.(this.secretVault.redact(entry));
     this.onStatusChange = (entry) => onStatusChange?.(this.secretVault.redact(entry));
+    this.onPauseStateChange = onPauseStateChange || (() => {});
     this.onObservation = (entry) => onObservation?.(this.secretVault.redact(entry));
     this.onMetrics = onMetrics || (() => {});
-    this.allowedUploadDirs = allowedUploadDirs || [];
     this.isScheduled = Boolean(isScheduled);
     this.maxSteps = maxSteps != null ? maxSteps : (this.isScheduled ? 30 : 50);
     this.maxDurationMs = maxDurationMs != null ? maxDurationMs : (this.isScheduled ? 300000 : 900000);
@@ -287,6 +289,11 @@ export class AgentLoop {
 
     this.isRunning = false;
     this.isStopped = false;
+    this.pauseRequested = false;
+    this.isPaused = false;
+    this.pendingUserNote = '';
+    this.pauseWaiter = null;
+    this.queryAbortController = null;
     this.stopReason = '';
     this.currentStep = 0;
     this.stepOffset = 0;
@@ -438,11 +445,75 @@ export class AgentLoop {
     await ignoreErrorAsync(() => chrome.tabs.remove(closing));
   }
 
+  pause() {
+    if (!this.isRunning || this.isStopped || this.isScheduled || this.isPaused || this.pauseRequested) {
+      return false;
+    }
+    this.pauseRequested = true;
+    if (this.queryAbortController) {
+      this.queryAbortController.abort('paused');
+    } else {
+      this.onPauseStateChange('pausing');
+      this.onStatusChange({ status: 'pausing', text: '일시정지하는 중' });
+    }
+    return true;
+  }
+
+  resume(userNote = '') {
+    if (!this.isRunning || this.isStopped || !this.isPaused) {
+      return false;
+    }
+    this.isPaused = false;
+    this.pauseRequested = false;
+    const rawNote = typeof userNote === 'string' ? userNote : String(userNote ?? '');
+    if (this.pauseWaiter) {
+      const resolve = this.pauseWaiter;
+      this.pauseWaiter = null;
+      resolve(rawNote);
+    }
+    return true;
+  }
+
+  async enterPause() {
+    if (!this.isRunning || this.isStopped || this.isScheduled) return;
+    this.pauseRequested = false;
+    this.isPaused = true;
+    this.onPauseStateChange('paused');
+    this.onStatusChange({ status: 'paused', text: '일시정지됨' });
+    const rawNote = await new Promise((resolve) => {
+      this.pauseWaiter = resolve;
+    });
+    this.isPaused = false;
+    if (this.isStopped || !this.isRunning) return;
+    await this.refreshSecretVault();
+    this.pendingUserNote = normalizeUserNote(this.secretVault.redact(rawNote));
+    if (this.pendingUserNote) {
+      this.onStepLog({
+        step: this.currentStep,
+        url: '',
+        action: 'user_note',
+        reason: this.pendingUserNote,
+        badge: 'ok',
+        status: '안내 추가',
+      });
+    }
+    this.onPauseStateChange('none');
+    this.onStatusChange({ status: 'running', text: '작업 진행 중' });
+  }
+
   stop(reason = '') {
     this.stopReason = reason;
     this.isStopped = true;
     this.isRunning = false;
+    this.pauseRequested = false;
+    this.isPaused = false;
     this.abortController?.abort();
+    this.queryAbortController?.abort('stopped');
+    if (this.pauseWaiter) {
+      const resolve = this.pauseWaiter;
+      this.pauseWaiter = null;
+      resolve('');
+    }
   }
   formatProgressSummary() {
     const successSteps = this.history.filter((h) => h.status === 'success');
@@ -572,6 +643,29 @@ export class AgentLoop {
     return attachments.length > 0 ? attachments : undefined;
   }
 
+  takePendingUserNote() {
+    const note = this.pendingUserNote;
+    this.pendingUserNote = '';
+    return note;
+  }
+
+  restoreStepState(backup, { lastResults, attachments } = {}) {
+    this.currentStep = backup.currentStep;
+    this.stepMetrics.length = backup.stepMetricsLen;
+    this.stepMetric = null;
+    this.lastSignature = backup.lastSignature;
+    this.consecutiveUnchangedSignatures = backup.consecutiveUnchangedSignatures;
+    this.consecutiveReadChunks = backup.consecutiveReadChunks;
+    this.repeatState = backup.repeatState;
+    this.observeFailures = backup.observeFailures;
+    this.observeFailureReason = backup.observeFailureReason;
+    this.lastElements = backup.lastElements;
+    this.modelFrames = backup.modelFrames;
+    if (lastResults !== undefined) this.lastResults = lastResults;
+    if (attachments?.length) this.pendingAttachments = attachments;
+    this.emitMetrics();
+  }
+
   runMetrics() {
     return summarizeRunMetrics(this.stepMetrics, this.runStartedAt ? Date.now() - this.runStartedAt : 0);
   }
@@ -666,6 +760,11 @@ export class AgentLoop {
     this.runId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     this.isRunning = true;
     this.isStopped = false;
+    this.pauseRequested = false;
+    this.isPaused = false;
+    this.pendingUserNote = '';
+    this.pauseWaiter = null;
+    this.queryAbortController = null;
     this.stopReason = '';
     const abortController = new AbortController();
     this.abortController = abortController;
@@ -704,6 +803,10 @@ export class AgentLoop {
 
     try {
       while (this.isRunning && !this.isStopped) {
+        if (this.pauseRequested) {
+          await this.enterPause();
+          if (!this.isRunning || this.isStopped) break;
+        }
         await this.refreshSecretVault();
         if (this.maxSteps && this.currentStep - this.stepOffset >= this.maxSteps) {
           const reason = this.isScheduled
@@ -739,10 +842,21 @@ export class AgentLoop {
           return { success: false, reason };
         }
 
+        const stepBackup = {
+          currentStep: this.currentStep,
+          stepMetricsLen: this.stepMetrics.length,
+          lastSignature: this.lastSignature,
+          consecutiveUnchangedSignatures: this.consecutiveUnchangedSignatures,
+          consecutiveReadChunks: this.consecutiveReadChunks,
+          repeatState: this.repeatState,
+          observeFailures: this.observeFailures,
+          observeFailureReason: this.observeFailureReason,
+          lastElements: this.lastElements,
+          modelFrames: this.modelFrames,
+        };
         this.currentStep++;
         this.stepMetric = createStepMetric(this.currentStep);
         this.stepMetrics.push(this.stepMetric);
-
         if (typeof chrome === 'undefined' || !chrome.tabs) {
           throw new Error('chrome.tabs API not available');
         }
@@ -874,6 +988,10 @@ export class AgentLoop {
           if (!guard) this.replayRecordingInvalid = true;
         }
         let replayAction = null;
+        if (this.activeReplay && this.pendingUserNote) {
+          this.activeReplay = null;
+          this.replayRecordingInvalid = true;
+        }
         if (this.activeReplay) {
           const previous = this.activeReplay.steps[this.replayIndex - 1];
           const next = this.activeReplay.steps[this.replayIndex];
@@ -891,16 +1009,39 @@ export class AgentLoop {
           }
         }
         const modelFrame = await this.captureModelFrame();
+        if (this.pauseRequested) {
+          this.restoreStepState(stepBackup);
+          await this.enterPause();
+          continue;
+        }
 
         this.onStatusChange({ status: 'thinking', text: 'agy CLI 생각 중...' });
 
         const currentLastResults = this.lastResults;
         this.lastResults = [];
+        const stepAttachments = replayAction ? undefined : this.takePendingAttachments();
+        const currentUserNote = replayAction ? '' : normalizeUserNote(this.secretVault.redact(this.takePendingUserNote()));
+        const queryAbortController = new AbortController();
+        this.queryAbortController = queryAbortController;
+        let removeAbortListener = () => {};
+        const queryAbortPromise = new Promise((_, reject) => {
+          const rejectAbort = () => reject(Object.assign(new Error('질의가 취소되었습니다.'), {
+            name: 'AbortError',
+            aborted: true,
+            reason: queryAbortController.signal.reason,
+          }));
+          if (queryAbortController.signal.aborted) {
+            rejectAbort();
+            return;
+          }
+          queryAbortController.signal.addEventListener('abort', rejectAbort, { once: true });
+          removeAbortListener = () => queryAbortController.signal.removeEventListener('abort', rejectAbort);
+        });
 
         const queryStartedAt = Date.now();
         const queryPromise = replayAction ? Promise.resolve({ success: true, action: replayAction }) : this.bridgeClient.queryAction(this.secretVault.redact({
           goal: this.goal,
-          attachments: this.takePendingAttachments(),
+          attachments: stepAttachments,
           url: snapshot.url,
           title: snapshot.title,
           snapshotText: snapshot.visibleText,
@@ -927,15 +1068,32 @@ export class AgentLoop {
           screenshot: modelFrame,
           mcp: this.mcp ? true : undefined,
           userInstructions: this.userInstructions,
-        }));
+          userNote: currentUserNote,
+        }), { signal: queryAbortController.signal });
+        queryPromise.catch(() => {});
         const shotPromise = this.startPanelShot(snapshot);
         let bridgeResponse;
         try {
-          bridgeResponse = this.secretVault.redact(await queryPromise);
+          bridgeResponse = this.secretVault.redact(await Promise.race([queryPromise, queryAbortPromise]));
         } catch (e) {
+          if (this.isStopped) {
+            shotPromise.discard();
+            break;
+          }
+          if (this.pauseRequested || queryAbortController.signal.aborted) {
+            shotPromise.discard();
+            this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments });
+            await this.enterPause();
+            continue;
+          }
           await this.waitPanelShot(shotPromise);
           if (this.isStopped) break;
           throw new Error('agy CLI 질의 실패: ' + e.message);
+        } finally {
+          removeAbortListener();
+          if (this.queryAbortController === queryAbortController) {
+            this.queryAbortController = null;
+          }
         }
         this.stepMetric.queryMs = replayAction ? 0 : Date.now() - queryStartedAt;
         applyBridgeMetrics(this.stepMetric, bridgeResponse);
@@ -948,7 +1106,11 @@ export class AgentLoop {
         }
 
         if (this.isStopped) break;
-
+        if (this.pauseRequested && (bridgeResponse?.paused || bridgeResponse?.action?.action?.toLowerCase() !== 'done')) {
+          this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments });
+          await this.enterPause();
+          continue;
+        }
         if (!bridgeResponse.success) {
           const error = bridgeResponse.error || '행동 결정 실패';
           const exhausted = this.tokenBudgetReason();
@@ -1082,6 +1244,14 @@ export class AgentLoop {
     } finally {
       this.detachScheduledActivation();
       this.detachScheduledActivation = () => {};
+      this.pauseRequested = false;
+      this.isPaused = false;
+      this.queryAbortController = null;
+      if (this.pauseWaiter) {
+        const resolve = this.pauseWaiter;
+        this.pauseWaiter = null;
+        resolve('');
+      }
       abortController.abort();
       await this.releaseDebugger();
       bridgeClient?.endRun?.(this.runId);

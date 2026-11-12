@@ -1,4 +1,4 @@
-import { normalizeUserInstructions } from './user-instructions.js';
+import { normalizeUserInstructions, normalizeUserNote } from './user-instructions.js';
 
 const QUERY_ACTION_FIELDS = [
   'goal',
@@ -29,6 +29,7 @@ const QUERY_ACTION_FIELDS = [
   'screenshot',
   'mcp',
   'userInstructions',
+  'userNote',
 ];
 
 const QUERY_ACTION_HISTORY_LIMIT = 8;
@@ -44,6 +45,9 @@ export function buildQueryActionPayload(params) {
   const userInstructions = normalizeUserInstructions(payload.userInstructions);
   if (userInstructions) payload.userInstructions = userInstructions;
   else delete payload.userInstructions;
+  const userNote = normalizeUserNote(payload.userNote);
+  if (userNote) payload.userNote = userNote;
+  else delete payload.userNote;
   return payload;
 }
 
@@ -236,19 +240,32 @@ export class BridgeClient {
     });
   }
 
-  async queryAction(params) {
+  async queryAction(params, { signal } = {}) {
+    const abortedError = () => Object.assign(new Error('질의가 취소되었습니다.'), {
+      name: 'AbortError',
+      aborted: true,
+      reason: signal?.reason,
+    });
+    if (signal?.aborted) {
+      throw abortedError();
+    }
     if (!this.isConnected) {
       await this.connect();
+    }
+    if (signal?.aborted) {
+      throw abortedError();
     }
 
     const id = 'req_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
 
     return new Promise((resolve, reject) => {
       let settled = false;
+      let onAbort = null;
       const finish = (fn, value) => {
         if (settled) return;
         settled = true;
         clearTimeout(timeout);
+        if (signal && onAbort) signal.removeEventListener('abort', onAbort);
         this.pendingRequests.delete(id);
         fn(value);
       };
@@ -260,6 +277,19 @@ export class BridgeClient {
         } catch (_) {}
         finish(reject, new Error('agy 응답이 제한 시간 안에 오지 않았습니다.'));
       }, this.queryTimeoutMs);
+
+      if (signal) {
+        onAbort = () => {
+          if (settled) return;
+          if (signal.reason !== 'stopped' && this.ws && this.ws.readyState === WebSocket.OPEN) {
+            try {
+              this.ws.send(JSON.stringify({ type: 'abort_query', queryId: id, runId: params?.runId }));
+            } catch (_) {}
+          }
+          finish(reject, abortedError());
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
 
       this.pendingRequests.set(id, {
         kind: 'query',

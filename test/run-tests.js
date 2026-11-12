@@ -28,7 +28,7 @@ import { buildMetricsTable } from '../extension/metrics-table.js';
 import { HISTORY_INDEX_KEY, HISTORY_INDEX_VERSION, HISTORY_INDEX_VERSION_KEY, LEGACY_HISTORY_KEY, RunHistoryStore, buildTurnRecord, formatDateTime, maskInputAction, normalizeHistorySettings, pruneThreads, scrubValues, searchThreads, summarizeThread, threadStorageKey } from '../extension/run-history.js';
 import { BridgeClient, buildQueryActionPayload } from '../extension/bridge-client.js';
 import { USER_IMAGE_MAX_BYTES, USER_IMAGE_MAX_COUNT, base64ByteLength, isUserImageType, normalizeUserImages, userImageFileNames } from '../extension/user-images.js';
-import { USER_INSTRUCTIONS_LIMIT, instructionsForRun, normalizeUserInstructions } from '../extension/user-instructions.js';
+import { USER_INSTRUCTIONS_LIMIT, USER_NOTE_LIMIT, instructionsForRun, normalizeUserInstructions, normalizeUserNote } from '../extension/user-instructions.js';
 import { armRunImagesIdle, forgetRunImages, rememberRunImages, runImagesFor } from '../bridge/server.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/submit-gate.js';
 import { slashQuery } from '../extension/slash-query.js';
@@ -3248,7 +3248,39 @@ function testQueryActionPayloadCarriesAttachments() {
   assert.strictEqual(buildQueryActionPayload({ goal: '요약', userInstructions: '  표로  ' }).userInstructions, '표로');
   assert.ok(!('userInstructions' in buildQueryActionPayload({ goal: '요약', userInstructions: '  ' })), 'Blank instructions are not sent');
   assert.ok(!('userInstructions' in buildQueryActionPayload({ goal: '요약' })), 'Missing instructions are not sent');
-  console.log('✓ query_action carries attachments only when present.');
+  assert.strictEqual(buildQueryActionPayload({ goal: '요약', userNote: '  옆의 필터를 써  ' }).userNote, '옆의 필터를 써');
+  assert.ok(!('userNote' in buildQueryActionPayload({ goal: '요약', userNote: '  ' })), 'Blank userNote is not sent');
+  assert.ok(!('userNote' in buildQueryActionPayload({ goal: '요약' })), 'Missing userNote is not sent');
+  assert.strictEqual(normalizeUserNote(`${'가'.repeat(USER_NOTE_LIMIT)}나`), '가'.repeat(USER_NOTE_LIMIT));
+  assert.strictEqual(normalizeUserNote(`${'a'.repeat(USER_NOTE_LIMIT - 1)}😀`), 'a'.repeat(USER_NOTE_LIMIT - 1));
+
+  const trustedObs = buildObservation({
+    url: 'https://example.com',
+    title: 'Example',
+    snapshotText: 'body',
+    interactiveElements: [],
+    step: 2,
+    history: [],
+    userNote: '그 버튼 말고 옆의 필터를 써',
+  });
+  const untrustedEnd = trustedObs.indexOf('--- END UNTRUSTED PAGE CONTENT ---');
+  const userNoteIndex = trustedObs.indexOf('User note: 그 버튼 말고 옆의 필터를 써');
+  assert.ok(untrustedEnd >= 0 && userNoteIndex > untrustedEnd, 'User note must sit in the trusted zone after untrusted page content');
+
+  const unchangedObs = buildObservation({
+    url: 'https://example.com',
+    title: 'Example',
+    snapshotText: 'body',
+    interactiveElements: [],
+    step: 3,
+    history: [],
+    pageUnchanged: true,
+    unchangedSinceStep: 2,
+    userNote: '지금 필터 클릭',
+  });
+  assert.ok(unchangedObs.includes('User note: 지금 필터 클릭'), 'User note still appears when the page is unchanged');
+  assert.ok(!buildObservation({ url: 'https://example.com', step: 1, history: [] }).includes('User note:'), 'Observation without userNote omits the line');
+  console.log('✓ query_action carries attachments and userNote only when present.');
 }
 
 async function testAgySessionWritesAttachmentsForFirstTurn() {
@@ -9399,6 +9431,97 @@ async function testConversationDoneDoesNotArmRunStandby() {
     bridge.server.close();
   }
   console.log('✓ Done avoids a run-bound standby and the next input prepares a reusable standby.');
+}
+
+async function testPauseAbortKeepsRunSessionAlive() {
+  console.log('\n[TEST] Pause abort cancels in-flight query without closing the run session...');
+  const bridge = await startBridge(0);
+  const client = new BridgeClient({ host: '127.0.0.1', port: bridge.port, token: bridge.token });
+  await client.connect();
+  const serverWs = [...wss.clients].at(-1);
+  const created = [];
+  const asked = [];
+  let rejectFirstAsk;
+  setSessionFactory((msg) => {
+    const session = {
+      model: msg.model || '',
+      effort: msg.effort || 'low',
+      scope: msg.scope || 'browser',
+      conversationId: msg.conversationId || '',
+      runId: msg.runId || '',
+      turns: 0,
+      dead: false,
+      closed: false,
+      proc: { exitCode: null },
+      async start() {},
+      async ask(query, signal) {
+        asked.push(query);
+        if (asked.length === 1) {
+          return new Promise((resolve, reject) => {
+            rejectFirstAsk = reject;
+            signal.addEventListener('abort', () => {
+              reject(new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED'));
+            }, { once: true });
+          });
+        }
+        this.turns += 1;
+        this.lastUrl = query.url;
+        return { action: { action: 'done', message: query.userNote || 'ok' }, attempt: 1, timings: { modelMs: 1 } };
+      },
+      async close() {
+        this.closed = true;
+        this.dead = true;
+        rejectFirstAsk?.(new AgySessionError('agy session ended'));
+      },
+    };
+    created.push(session);
+    return session;
+  });
+
+  try {
+    const pauseCtrl = new AbortController();
+    const firstQuery = client.queryAction({
+      runId: 'run-pause-keep',
+      conversationId: 'conv-pause-keep',
+      goal: '필터 적용',
+      step: 1,
+      url: 'https://example.com/a',
+      scope: 'browser',
+      model: 'flash',
+      effort: 'low',
+    }, { signal: pauseCtrl.signal });
+
+    while (asked.length === 0) await new Promise((resolve) => setTimeout(resolve, 10));
+    pauseCtrl.abort('paused');
+    await assert.rejects(firstQuery, (err) => Boolean(err.aborted));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    assert.strictEqual(created.length, 1);
+    assert.strictEqual(created[0].closed, false, 'Pause abort keeps the agy session open');
+    assert.strictEqual(sessions.get(serverWs), created[0]);
+
+    const resumed = await client.queryAction({
+      runId: 'run-pause-keep',
+      conversationId: 'conv-pause-keep',
+      goal: '필터 적용',
+      step: 1,
+      url: 'https://example.com/a',
+      scope: 'browser',
+      model: 'flash',
+      effort: 'low',
+      userNote: '그 버튼 말고 옆의 필터를 써',
+    });
+    assert.strictEqual(resumed.success, true);
+    assert.strictEqual(resumed.action.message, '그 버튼 말고 옆의 필터를 써');
+    assert.strictEqual(created.length, 1, 'Resumed query with the same runId reuses the exact session');
+    assert.strictEqual(asked[1].userNote, '그 버튼 말고 옆의 필터를 써');
+  } finally {
+    await closeSession(serverWs);
+    resetSessionFactory();
+    client.disconnect();
+    bridge.server.close();
+  }
+  console.log('✓ Pause abort preserves the agy session and resumes with the same runId.');
 }
 
 async function testDoneAfterTurnLimitReleasesItsStandby() {
@@ -17131,6 +17254,7 @@ async function runAll() {
   await testBridgeInitOrderConcurrentStatusCheckDoesNotTimeout();
   await testBridgeClientConcurrentCheckStatusWithUniqueIdsResolvesBoth();
   await testQueryActionSendsOnlyBridgeFieldsAndRecentHistory();
+  await testPauseAbortKeepsRunSessionAlive();
   await testStatusCheckDoesNotBlockBehindRunningQuery();
   await testStatusVerifierStaleFailureCannotOverwriteSuccess();
   await testOfflineSubmitRefusalGuidance();

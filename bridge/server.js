@@ -300,6 +300,7 @@ function guardMessageHandler(handler) {
   };
 }
 
+const PAUSE_ABORT_REASON = 'pause_query';
 const activeQueries = new Map();
 
 function trackQuery(ws, ctrl) {
@@ -318,15 +319,18 @@ function untrackQuery(ws, ctrl) {
   if (ctrls.size === 0) activeQueries.delete(ws);
 }
 
-function abortQueries(ws) {
+function abortQueries(ws, { queryId = '', runId = '', reason = undefined } = {}) {
   const ctrls = activeQueries.get(ws);
   if (!ctrls) return;
-  activeQueries.delete(ws);
-  for (const ctrl of ctrls) {
-    try { ctrl.abort(); } catch (err) {
+  for (const ctrl of [...ctrls]) {
+    if (queryId && ctrl.queryId !== queryId) continue;
+    if (runId && ctrl.runId !== runId) continue;
+    ctrls.delete(ctrl);
+    try { ctrl.abort(reason); } catch (err) {
       console.warn('[Bridge] Failed to abort query:', err.message);
     }
   }
+  if (ctrls.size === 0) activeQueries.delete(ws);
 }
 export const sessions = new Map();
 const isolatedSessions = new Map();
@@ -718,6 +722,10 @@ async function askSessionAttempts(ws, msg, signal, totals) {
       totals.usage = err.usage || null;
       totals.modelMs = err.modelMs || 0;
       const recoverable = err instanceof AgySessionError && err.code === 'AGY_SESSION_ENDED';
+      const paused = Boolean(signal?.aborted && signal.reason === PAUSE_ABORT_REASON);
+      if (paused && session && !session.dead) {
+        throw err;
+      }
       if (signal?.aborted || !recoverable) {
         await closeSession(ws, slot, Boolean(msg.conversationId));
         throw err;
@@ -829,6 +837,14 @@ wss.on('connection', (ws, req) => {
 
     let queryAbortCtrl = null;
     const receivedAt = Date.now();
+    if (msg.type === 'abort_query') {
+      abortQueries(ws, {
+        queryId: msg.queryId || '',
+        runId: msg.runId || '',
+        reason: PAUSE_ABORT_REASON,
+      });
+      return;
+    }
     if (msg.type === 'stop') {
       abortQueries(ws);
     }
@@ -842,6 +858,8 @@ wss.on('connection', (ws, req) => {
 
     if (msg.type === 'query_action' || msg.type === 'local_action') {
       queryAbortCtrl = new AbortController();
+      queryAbortCtrl.queryId = msg.id || '';
+      queryAbortCtrl.runId = msg.runId || '';
       trackQuery(ws, queryAbortCtrl);
     }
     if (msg.type === 'check_status') {
@@ -1048,13 +1066,18 @@ wss.on('connection', (ws, req) => {
           }
         } catch (err) {
           untrackQuery(ws, abortCtrl);
-          forgetRunImages(msg.runId);
           const aborted = Boolean(abortCtrl?.signal?.aborted);
-          const error = aborted ? '작업이 중지되었습니다.' : (err?.message || '행동 결정 실패');
+          const paused = aborted && abortCtrl?.signal?.reason === PAUSE_ABORT_REASON;
+          if (!paused) {
+            forgetRunImages(msg.runId);
+          }
+          const error = paused
+            ? '질의가 일시정지되었습니다.'
+            : (aborted ? '작업이 중지되었습니다.' : (err?.message || '행동 결정 실패'));
           const usage = err?.usage || null;
           const timings = { queueMs, sessionMs: err?.timings?.sessionMs || 0, modelMs: err?.timings?.modelMs || 0 };
           if (aborted) {
-            console.log(`[Bridge] Step ${step ?? '?'} aborted`);
+            console.log(`[Bridge] Step ${step ?? '?'} ${paused ? 'paused' : 'aborted'}`);
             devLog(`step aborted (step ${step ?? '?'})`, error, {
               kind: 'error',
               step,
@@ -1084,11 +1107,17 @@ wss.on('connection', (ws, req) => {
               success: false,
               error,
               aborted,
+              paused,
               usage,
               timings,
             }));
           }
-          await closeSession(ws, slot, Boolean(msg.conversationId));
+          if (paused && slot.get(ws) && !slot.get(ws).dead) {
+            armIdleClose(ws, SESSION_IDLE_LIMIT_MS, slot);
+            armRunImagesIdle(msg.runId);
+          } else {
+            await closeSession(ws, slot, Boolean(msg.conversationId));
+          }
         }
       }
     });

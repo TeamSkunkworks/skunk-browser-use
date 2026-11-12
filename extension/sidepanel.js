@@ -75,6 +75,8 @@ const composerModelSelect = document.getElementById('composerModelSelect');
 const composerEffortSelect = document.getElementById('composerEffortSelect');
 const composerScopeSelect = document.getElementById('composerScopeSelect');
 const composerScopeChip = document.getElementById('composerScopeChip');
+const btnPause = document.getElementById('btnPause');
+const btnResume = document.getElementById('btnResume');
 const btnSend = document.getElementById('btnSend');
 const btnStop = document.getElementById('btnStop');
 const PROMPT_PLACEHOLDER = promptInput.placeholder;
@@ -954,9 +956,18 @@ async function validateSubmitPrerequisites(goal, options) {
   return true;
 }
 
-function setRunningUI(running) {
+function setRunningUI(running, { isScheduled = false, pauseState = 'none' } = {}) {
   btnSend.classList.toggle('hidden', running);
   btnStop.classList.toggle('hidden', !running);
+  const showPause = running && !isScheduled && pauseState !== 'paused';
+  const showResume = running && !isScheduled && pauseState === 'paused';
+  if (btnPause) {
+    btnPause.classList.toggle('hidden', !showPause);
+    btnPause.disabled = pauseState === 'pausing';
+  }
+  if (btnResume) {
+    btnResume.classList.toggle('hidden', !showResume);
+  }
   btnNewChat.disabled = running;
   if (composerModelSelect) composerModelSelect.disabled = running;
   if (composerEffortSelect) composerEffortSelect.disabled = running;
@@ -964,7 +975,28 @@ function setRunningUI(running) {
   tabContextPill.classList.toggle('is-live', running);
   tabContextPill.disabled = running;
   if (running) closeTabPicker();
-  promptInput.placeholder = running ? '끝나면 이어서 시킬 수 있어요' : PROMPT_PLACEHOLDER;
+  if (!running) {
+    promptInput.placeholder = PROMPT_PLACEHOLDER;
+  } else if (isScheduled) {
+    promptInput.placeholder = '끝나면 이어서 시킬 수 있어요';
+  } else if (pauseState === 'paused') {
+    promptInput.placeholder = '일시정지됨 · 추가 안내 입력 후 계속 (500자 이하)';
+  } else if (pauseState === 'pausing') {
+    promptInput.placeholder = '일시정지하는 중...';
+  } else {
+    promptInput.placeholder = '일시정지 후 안내를 넣거나 끝나면 이어서 시킬 수 있어요';
+  }
+}
+
+function updateTurnPauseUI(turn, isScheduled, pauseState) {
+  setRunningUI(true, { isScheduled, pauseState });
+  if (!turn?.card || turn.finished) return;
+  const paused = pauseState === 'paused';
+  turn.card.classList.toggle('is-paused', paused);
+  if (turn.summaryIcon) {
+    turn.summaryIcon.innerHTML = paused ? icon('pause', 14) : '<span class="spinner"></span>';
+  }
+  if (paused) promptInput.focus();
 }
 
 function prepareSubmitUI(goal, options) {
@@ -984,7 +1016,7 @@ function prepareSubmitUI(goal, options) {
   turn.goal = goal;
   currentTurnElements = turn;
 
-  setRunningUI(true);
+  setRunningUI(true, { isScheduled: Boolean(options?.isScheduled) });
   options?.onStarted?.();
 
   return turn;
@@ -1033,6 +1065,7 @@ async function executeAgentTurn(goal, turn, options) {
     onObservation: (view) => updateRunView(view, turn),
     onMetrics: (metrics) => renderRunMetrics(turn, metrics),
     onStatusChange: (statusInfo) => setTurnStatus(turn, statusInfo.text),
+    onPauseStateChange: (pauseState) => updateTurnPauseUI(turn, isScheduled, pauseState),
   });
 
   try {
@@ -1084,6 +1117,7 @@ async function executeAgentTurn(goal, turn, options) {
     runActive = false;
     preparedStandby = false;
     submitGate.leave();
+    turn.card.classList.remove('is-paused');
     setRunningUI(false);
     finishTurn(turn);
     const savedThread = await saveTurnToHistory(turn, { goal, isScheduled, shortcutId: options.shortcutId });
@@ -1205,6 +1239,21 @@ async function handleUserSubmit(promptText, options = {}) {
   return true;
 }
 
+function pauseCurrentExecution() {
+  if (!currentAgentLoop?.isRunning || currentAgentLoop.isScheduled) return;
+  currentAgentLoop.pause();
+}
+
+function resumeCurrentExecution() {
+  if (!currentAgentLoop?.isRunning || !currentAgentLoop.isPaused) return;
+  const note = promptInput.value;
+  promptInput.value = '';
+  resizePromptInput();
+  hideSlashPopup();
+  composerShortcut = null;
+  currentAgentLoop.resume(note);
+}
+
 function stopCurrentExecution() {
   preparedStandby = false;
   if (currentAgentLoop) {
@@ -1265,6 +1314,7 @@ const ACTION_META = {
   new_tab: ['새 탭', 'tabPlus'],
   close_tab: ['탭 닫기', 'x'],
   save_pdf: ['PDF 저장', 'download'],
+  user_note: ['안내 추가', 'message'],
   timeout: ['제한 도달', 'clock'],
 };
 
@@ -1654,7 +1704,7 @@ function handleStepLog(rawEntry, turn) {
   attachStepShot(turn, entry);
 
   const thoughtText = entry.thought || (entry.badge !== 'done' ? entry.reason : '');
-  if (thoughtText) {
+  if (thoughtText && entry.action !== 'user_note') {
     appendThought(turn, `Step ${entry.step} · ${thoughtText}`);
   }
 
@@ -1663,7 +1713,7 @@ function handleStepLog(rawEntry, turn) {
     return;
   }
 
-  if (!TERMINAL_STEP_ACTIONS.has(entry.action)) {
+  if (!TERMINAL_STEP_ACTIONS.has(entry.action) && entry.action !== 'user_note') {
     turn.historySteps.push({
       step: entry.step,
       action: entry.action,
@@ -1926,6 +1976,7 @@ async function addPendingImages(files) {
 }
 
 function handlePromptPaste(e) {
+  if (runActive || currentAgentLoop?.isRunning) return;
   const files = [...(e.clipboardData?.items || [])]
     .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
     .map((item) => item.getAsFile())
@@ -1936,7 +1987,10 @@ function handlePromptPaste(e) {
 async function handlePromptInput() {
   composerShortcut = null;
   resizePromptInput();
-
+  if (runActive || currentAgentLoop?.isRunning) {
+    hideSlashPopup();
+    return;
+  }
   const text = promptInput.value;
   if (text.trim().length > 0) maybePrepareSession();
   const cursorPos = promptInput.selectionStart;
@@ -2321,6 +2375,10 @@ function handlePromptKeydown(e) {
 
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
     e.preventDefault();
+    if (currentAgentLoop?.isPaused) {
+      resumeCurrentExecution();
+      return;
+    }
     handleUserSubmit();
   }
 }
@@ -2437,6 +2495,8 @@ function setupPromptListeners() {
     if (promptInput.value.trim().length > 0) maybePrepareSession();
   });
 
+  if (btnPause) btnPause.onclick = pauseCurrentExecution;
+  if (btnResume) btnResume.onclick = resumeCurrentExecution;
   btnSend.onclick = () => handleUserSubmit();
   btnStop.onclick = stopCurrentExecution;
   btnNewChat.onclick = startNewChat;
