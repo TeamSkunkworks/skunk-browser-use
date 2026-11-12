@@ -347,6 +347,11 @@ async function testLocalActionExecutor() {
       const culture = await shell('(Get-UICulture).Name');
       if (/stdout:\nko(?:-|$)/.test(culture)) assert.match(parseError, /종결자/);
       assert.ok(!parseError.includes('\ufffd'), parseError);
+      const koreanTokenError = await shell('1 한글');
+      assert.match(koreanTokenError, /^exit code 1\nstderr:\n/);
+      assert.match(koreanTokenError, /FullyQualifiedErrorId\s*:\s*ParseException/);
+      assert.match(koreanTokenError, /한글/);
+      assert.ok(!koreanTokenError.includes('\ufffd'), koreanTokenError);
     }
     const started = Date.now();
     const timedOut = await runLocalAction({ action: 'shell', command: nodeCommand('setTimeout(() => {}, 60000)'), timeoutMs: 1000 }, { scope: 'full' });
