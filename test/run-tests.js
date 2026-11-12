@@ -15198,6 +15198,28 @@ function testRunHistoryRecordLimits() {
   console.log('✓ Stored turns are bounded and detached from live state.');
 }
 
+function testRunHistoryKeepsSurrogatePairsAtLimits() {
+  console.log('\n[TEST] Run history never splits an emoji at a field limit...');
+  const emoji = '😀';
+  const hasLoneSurrogate = (text) => /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text);
+  const fields = [
+    { name: 'goal', limit: 500, make: (text) => ({ goal: text }), read: (record) => record.goal },
+    { name: 'result', limit: 4000, make: (text) => ({ result: text }), read: (record) => record.result },
+    { name: 'action', limit: 300, make: (text) => ({ steps: [historyStep(1, text)] }), read: (record) => record.steps[0].action },
+    { name: 'reason', limit: 600, make: (text) => ({ steps: [historyStep(1, 'click [Ref 1]', text)] }), read: (record) => record.steps[0].reason },
+  ];
+  for (const { name, limit, make, read } of fields) {
+    for (let offset = limit - 3; offset <= limit; offset++) {
+      const text = `${'a'.repeat(offset)}${emoji}tail`;
+      const value = read(buildTurnRecord({ ...historyTurn(), ...make(text) }));
+      assert.ok(value.length <= limit, `${name} stays within ${limit} chars at offset ${offset}`);
+      assert.ok(!hasLoneSurrogate(value), `${name} never keeps a lone surrogate at offset ${offset}`);
+      assert.ok(value.endsWith('…') && text.startsWith(value.slice(0, -1)), `${name} is a clipped prefix at offset ${offset}`);
+    }
+  }
+  console.log('✓ Run history never splits an emoji at a field limit.');
+}
+
 function testRunHistoryRedactsUrlQueries() {
   console.log('\n[TEST] Run history keeps only origin and path of URLs in steps...');
   const oauth = 'https://accounts.example.com/oauth/callback?code=4%2F0AfJohXn-SECRET&state=abc123';
@@ -17342,6 +17364,7 @@ const TEST_SUITES = [
   ['Run history, modifiers and PDF export', [
     testRunHistoryMasksInputValues,
     testRunHistoryRecordLimits,
+    testRunHistoryKeepsSurrogatePairsAtLimits,
     testRunHistoryRedactsUrlQueries,
     testRunHistoryStoreSaveListDelete,
     testRunHistorySettingsControlStorage,
