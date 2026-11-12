@@ -1,5 +1,7 @@
 const MAX_STEPS = 100;
 const ELEMENT_ACTIONS = new Set(['click', 'double_click', 'right_click', 'hover', 'type']);
+const SENSITIVE_PATH_SEGMENT = /(?:^|[^a-z0-9])(?:reset(?:password)?|password(?:reset)?|forgot(?:password)?|setpassword|recover(?:y)?|verify|verification|confirm(?:ation)?|activate|activation|invite|invitation|join|signup|sign[^a-z0-9]up|register|registration|unsubscribe|magic[^a-z0-9]?link|token|auth|oauth|sso)(?:$|[^a-z0-9])/i;
+const OPAQUE_PATH_SEGMENT = /^(?:[a-fA-F0-9]{24,}|(?=[A-Za-z0-9_+\/-]*[A-Za-z])(?=[A-Za-z0-9_+\/-]*\d)(?=[A-Za-z0-9_+\/=-]*[A-Z+\/=])[A-Za-z0-9_+\/-]{32,}={0,2})$/;
 export const MASKED_REPLAY_VALUE = /•••|\(filled, \d+ chars\)|^[*•●·∙]+$/;
 
 export function replayIdentity(element) {
@@ -12,9 +14,18 @@ export function replayIdentity(element) {
   return { role, name, label: element.ariaLabel || '', region: JSON.stringify([element.region || '', element.context || null]), type: element.type || '', href };
 }
 
+function isSensitivePath(url) {
+  return url.pathname.split('/').some((part) => {
+    const decoded = decodeURIComponent(part);
+    return OPAQUE_PATH_SEGMENT.test(decoded) || decoded.split(/[\/\\;]/).some((segment) =>
+      SENSITIVE_PATH_SEGMENT.test(segment) || OPAQUE_PATH_SEGMENT.test(segment));
+  });
+}
+
 function safeUrl(value) {
   try {
     const url = new URL(value);
+    if (isSensitivePath(url)) return null;
     return ['http:', 'https:', 'about:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash ? url.href : null;
   } catch { return null; }
 }
@@ -78,6 +89,7 @@ export function normalizeReplayPath(path) {
       target[key] = step.target[key];
     }
     if (!target.role || !target.name) return null;
+    if (target.href && safeUrl(target.href) !== target.href) return null;
     const inputSlot = step.action.inputSlot;
     if (kind === 'type' && !/^input_[1-9]\d*$/.test(inputSlot)) return null;
     steps.push({ before, after, action: { action: kind, ...(kind === 'type' ? { inputSlot, append: step.action.append === true, press_enter: step.action.press_enter === true } : {}) }, target });
