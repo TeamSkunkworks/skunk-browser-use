@@ -1013,6 +1013,139 @@ try {
       }),
     );
   }
+  await run('중첩 네이티브 모달은 가려진 아래 버튼을 차단하고 위 모달을 닫으면 복원한다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`<style>dialog { position:fixed; inset:0; width:200px; height:120px; }</style>
+        <dialog id="lower"><button id="lower-action">Lower action</button></dialog>
+        <dialog id="upper"><button id="upper-action">Upper action</button></dialog>`);
+      await page.evaluate(() => {
+        document.getElementById('lower').showModal();
+        document.getElementById('upper').showModal();
+      });
+      const stacked = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.deepEqual(stacked.interactiveElements.map((el) => el.id), ['upper-action']);
+      assert.equal(stacked.interactiveElements[0].inViewport, true);
+      assert.match(stacked.overflowNote, /1 controls blocked/);
+      assert.equal(await page.locator('#lower-action').getAttribute('data-agy-ref'), null);
+      await page.evaluate(() => document.getElementById('upper').close());
+      const restored = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.deepEqual(restored.interactiveElements.map((el) => el.id), ['lower-action']);
+      assert.equal(restored.interactiveElements[0].inViewport, true);
+      assert.equal(restored.overflowNote, '');
+    }));
+
+  await run('겹친 ARIA 모달은 아래 컨트롤을 차단하고 위 모달을 닫으면 복원한다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`<style>[role=dialog] { position:fixed; left:100px; top:100px; width:200px; height:120px; background:white; }</style>
+        <div role="dialog" aria-modal="true"><button id="lower-action">Lower action</button></div>
+        <div id="upper" role="dialog" aria-modal="true"><button id="upper-action">Upper action</button></div>`);
+      const stacked = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.deepEqual(stacked.interactiveElements.map((el) => el.id), ['upper-action']);
+      assert.match(stacked.overflowNote, /1 controls blocked/);
+      await page.evaluate(() => document.getElementById('upper').remove());
+      const restored = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.deepEqual(restored.interactiveElements.map((el) => el.id), ['lower-action']);
+      assert.equal(restored.overflowNote, '');
+    }));
+
+  for (const location of ['native-stack', 'aria-background']) {
+    await run(`라벨 입력 ${location}: 덮인 체크박스와 라디오를 수집하고 클릭한다`, () =>
+      withController('/quiet', async ({ page, ctl }) => {
+        const inputs = ['checkbox', 'radio'].map((type) => `<div style="position:relative;width:160px;height:40px">
+          <input id="${type}" type="${type}" style="position:absolute;left:0;top:0;width:20px;height:20px;margin:0">
+          <label for="${type}" style="position:absolute;inset:0;background:white"><span>${type} action</span></label>
+        </div>`).join('');
+        await page.setContent(location === 'native-stack'
+          ? `<dialog id="other" style="position:fixed;inset:auto;left:0;top:0;width:100px;height:80px">Other modal</dialog>
+            <dialog id="modal">${inputs}</dialog>`
+          : `<main>${inputs}</main><div role="dialog" aria-modal="true" style="position:fixed;right:0;top:0;width:200px;height:100vh;background:white">ARIA panel</div>`);
+        if (location === 'native-stack') await page.evaluate(() => {
+          document.getElementById('other').showModal();
+          document.getElementById('modal').showModal();
+        });
+        const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+        for (const type of ['checkbox', 'radio']) {
+          assert.equal(await page.locator(`#${type}`).evaluate((el) => {
+            const rect = el.getBoundingClientRect();
+            const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+            return !!hit?.closest('label')?.control?.isSameNode(el);
+          }), true);
+          const input = snapshot.interactiveElements.find((el) => el.id === type);
+          assert.ok(input, `${type} must remain listable through its label`);
+          assert.equal(input.inViewport, true);
+          const clicked = await ctl.click(TAB_ID, { ref: input.ref });
+          assert.equal(clicked.ok, true, JSON.stringify(clicked));
+          assert.equal(await page.locator(`#${type}`).isChecked(), true);
+        }
+      }));
+  }
+
+  for (const kind of ['native', 'aria']) {
+    for (const layout of ['clipped', 'below']) {
+      await run(`모달 ${kind}: ${layout} 컨트롤을 유지하고 스크롤 후 클릭한다`, () =>
+        withController('/quiet', async ({ page, ctl }) => {
+          await page.setViewportSize({ width: 800, height: 600 });
+          const buttons = Array.from({ length: layout === 'clipped' ? 8 : 20 }, (_, index) =>
+            `<button id="action-${index}" style="display:block;height:60px" onclick="document.body.dataset.clicked=this.id">Action ${index}</button>`).join('');
+          const content = layout === 'clipped'
+            ? `<div style="height:120px;overflow:auto">${buttons}</div><button id="footer">Footer</button>`
+            : buttons;
+          await page.setContent(kind === 'native'
+            ? `<dialog id="modal" style="position:absolute;top:0;margin:0;max-height:none">${content}</dialog>`
+            : `<div role="dialog" aria-modal="true" style="position:absolute;top:0;background:white">${content}</div>`);
+          if (kind === 'native') await page.evaluate(() => document.getElementById('modal').showModal());
+          const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+          assert.deepEqual(new Set(snapshot.interactiveElements.map((el) => el.id)),
+            new Set([...Array.from({ length: layout === 'clipped' ? 8 : 20 }, (_, index) => `action-${index}`),
+              ...(layout === 'clipped' ? ['footer'] : [])]));
+          const last = snapshot.interactiveElements.find((el) => el.id === (layout === 'clipped' ? 'action-7' : 'action-19'));
+          assert.equal(last.inViewport, false);
+          assert.equal(last.direction, layout);
+          assert.doesNotMatch(snapshot.overflowNote, /controls blocked|Close the open modal/);
+          const clicked = await ctl.click(TAB_ID, { ref: last.ref });
+          assert.equal(clicked.ok, true, JSON.stringify(clicked));
+          assert.equal(await page.evaluate(() => document.body.dataset.clicked), last.id);
+        }));
+    }
+  }
+
+  for (const kind of ['native', 'aria']) {
+    await run(`스택 모달 ${kind}: 화면 아래 버튼은 유지하지만 위 모달을 닫아야 클릭할 수 있다`, () =>
+      withController('/quiet', async ({ page, ctl }) => {
+        await page.setViewportSize({ width: 800, height: 600 });
+        const lower = '<button id="below" style="position:absolute;top:1140px" onclick="document.body.dataset.clicked=this.id">Below action</button>';
+        await page.setContent(kind === 'native'
+          ? `<dialog id="lower" style="position:absolute;top:0;margin:0;height:1200px;max-height:none">${lower}</dialog>
+            <dialog id="upper" style="position:fixed;inset:0;width:200px;height:120px"><button>Upper action</button></dialog>`
+          : `<div role="dialog" aria-modal="true" style="position:absolute;top:0;width:300px;height:1200px">${lower}</div>
+            <div id="upper" role="dialog" aria-modal="true" style="position:fixed;inset:0;background:white"><button>Upper action</button></div>`);
+        if (kind === 'native') await page.evaluate(() => {
+          document.getElementById('lower').showModal();
+          document.getElementById('upper').showModal();
+        });
+        await page.evaluate(() => window.scrollTo(0, 0));
+        const stacked = await ctl.takeSnapshot(TAB_ID, { vision: false });
+        const below = stacked.interactiveElements.find((el) => el.id === 'below');
+        assert.ok(below);
+        assert.equal(below.inViewport, false);
+        assert.equal(below.direction, 'below');
+        const blocked = await ctl.click(TAB_ID, { ref: below.ref });
+        assert.equal(blocked.ok, false, JSON.stringify(blocked));
+        assert.equal(await page.evaluate(() => document.body.dataset.clicked), undefined);
+        await page.evaluate((kind) => {
+          const upper = document.getElementById('upper');
+          if (kind === 'native') upper.close();
+          else upper.remove();
+        }, kind);
+        const restored = await ctl.takeSnapshot(TAB_ID, { vision: false });
+        const target = restored.interactiveElements.find((el) => el.id === 'below');
+        assert.ok(target);
+        const clicked = await ctl.click(TAB_ID, { ref: target.ref });
+        assert.equal(clicked.ok, true, JSON.stringify(clicked));
+        assert.equal(await page.evaluate(() => document.body.dataset.clicked), 'below');
+      }));
+  }
+
   await run('클릭을 통과시키는 전체 화면 ARIA 오버레이는 배경 본문을 유지한다', () =>
     withController('/quiet', async ({ page, ctl }) => {
       await page.setContent('<main><button>BG main action</button></main><div role="dialog" aria-modal="true" style="position:fixed;inset:0;pointer-events:none"><p>OVERLAY TEXT</p></div>');
