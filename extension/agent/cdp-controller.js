@@ -556,6 +556,7 @@ export function buildFindScript(query) {
         if (!node) break;
         const holder = node.parentElement || (node.parentNode && node.parentNode.host) || null;
         if (!holder || SKIPPED_TEXT_PARENTS.has(holder.tagName)) continue;
+        if (skippedTag(holder) || isSensitiveValueControl(holder) || (hasSensitiveTextAncestor(holder) && !isActionControl(holder))) continue;
         if (String(node.data || '').length < needle.length) continue;
         const text = String(node.data || '').replace(/\\s+/g, ' ');
         const at = text.toLowerCase().indexOf(needle);
@@ -589,13 +590,24 @@ export function buildFindScript(query) {
     }
     function isSensitive(el) {
       if (!el) return false;
+      if (isSensitiveValueControl(el) || (hasSensitiveTextAncestor(el) && !isActionControl(el))) return true;
       const flags = sensitiveValueFlags(el, computedNameOf(el));
       return Boolean(flags.isPassword || flags.isPayment || flags.isIdentity || attrOf(el, 'type').toLowerCase() === 'password');
     }
     function fieldsOf(el, { maskSensitive = false } = {}) {
       if (!el) return [];
       const val = String(el.value || '');
-      const safeVal = maskSensitive && isSensitive(el) ? maskSensitiveText(val) : val;
+      const text = clean(el.innerText || el.textContent || '');
+      if (maskSensitive && isSensitive(el)) {
+        return [
+          attrOf(el, 'aria-label'),
+          attrOf(el, 'placeholder'),
+          attrOf(el, 'title'),
+          attrOf(el, 'alt'),
+          computedNameOf(el),
+          maskSensitiveText(val || text),
+        ];
+      }
       return [
         attrOf(el, 'aria-label'),
         attrOf(el, 'placeholder'),
@@ -604,7 +616,7 @@ export function buildFindScript(query) {
         computedNameOf(el),
         el.innerText || '',
         el.textContent || '',
-        safeVal,
+        val,
       ];
     }
     function blobOf(el) {
@@ -770,7 +782,7 @@ export function buildReadTextScript(ref) {
       if (!el) return { ok: false, reason: 'not_found' };
       const tag = String(el.tagName || '').toUpperCase();
       const { isPassword, isPayment, isIdentity } = sensitiveValueFlags(el, accessibleName(el, el.getAttribute('aria-label') || ''));
-      const sensitive = isPassword || isPayment || isIdentity || hasSensitiveTextAncestor(el);
+      const sensitive = isPassword || isPayment || isIdentity || (hasSensitiveTextAncestor(el) && !isActionControl(el));
       const needsTraversal = Boolean(el.shadowRoot) || Array.from(el.querySelectorAll?.('*') || [])
         .some((node) => node.shadowRoot || isSensitiveValueControl(node));
       function shadowAwareText(node, parentShown = true) {
@@ -1124,7 +1136,6 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
       const matched = href.includes(want.url);
       return { matched, detail: matched ? ('url contains ' + want.url) : 'url waiting' };
     }
-    ${textHelpersSource()}
     ${composePageTextSource()}
     function normalizeText(value) {
       return String(value || '').replace(/\\s+/g, ' ').toLowerCase();
@@ -1132,8 +1143,6 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
     function textOk() {
       if (!want.text) return true;
       const needle = normalizeText(want.text);
-      const body = document.body ? (document.body.innerText || document.body.textContent || '') : '';
-      if (normalizeText(body).includes(needle)) return true;
       let composed = '';
       try { composed = composePageText(document); } catch (e) { composed = ''; }
       return normalizeText(composed).includes(needle);

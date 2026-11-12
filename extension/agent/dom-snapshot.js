@@ -738,27 +738,48 @@ export function sensitiveValueFlags(el, label) {
   return flags;
 }
 
-function isSensitiveValueControl(el) {
+function isActionControl(el) {
   if (!el || el.nodeType !== 1) return false;
+  const tag = String(el.tagName || '').toLowerCase();
+  const type = String((typeof el.getAttribute === 'function' ? el.getAttribute('type') : el.type) || '').toLowerCase();
+  const role = String((typeof el.getAttribute === 'function' ? el.getAttribute('role') : el.role) || '').toLowerCase();
+  if (['button', 'summary'].includes(tag)) return true;
+  if (tag === 'input' && ['button', 'submit', 'reset', 'image', 'file', 'checkbox', 'radio'].includes(type)) return true;
+  return ['button', 'menuitem', 'treeitem', 'menuitemcheckbox', 'menuitemradio', 'tab', 'checkbox', 'radio', 'switch', 'option'].includes(role);
+}
+
+function sensitiveControlFlags(el) {
+  if (!el || el.nodeType !== 1) return null;
   const tag = String(el.tagName || '').toLowerCase();
   const role = String((typeof el.getAttribute === 'function' ? el.getAttribute('role') : el.role) || '').toLowerCase();
   if (!isValueControl(el) && tag !== 'meter' && tag !== 'progress' && !['slider', 'spinbutton', 'progressbar', 'meter'].includes(role)) {
-    return false;
+    return null;
   }
   const ariaLabel = typeof el.getAttribute === 'function' ? (el.getAttribute('aria-label') || '') : '';
   const flags = sensitiveValueFlags(el, accessibleName(el, ariaLabel));
-  return Boolean(flags.isPassword || flags.isPayment || flags.isIdentity);
+  return (flags.isPassword || flags.isPayment || flags.isIdentity) ? flags : null;
+}
+
+function isSensitiveValueControl(el) {
+  return Boolean(sensitiveControlFlags(el));
+}
+
+function sensitiveTextAncestorFlags(node) {
+  for (let cur = parentNodeOf(node); cur; cur = parentNodeOf(cur)) {
+    if (cur.nodeType !== 1) continue;
+    if (skippedTag(cur) && cur.tagName !== 'TEXTAREA') return { isPassword: true, isPayment: false, isIdentity: false };
+    const flags = sensitiveControlFlags(cur);
+    if (flags) return flags;
+  }
+  return null;
 }
 
 function hasSensitiveTextAncestor(node) {
-  for (let cur = parentNodeOf(node); cur; cur = parentNodeOf(cur)) {
-    if (cur.nodeType === 1 && ((skippedTag(cur) && cur.tagName !== 'TEXTAREA') || isSensitiveValueControl(cur))) return true;
-  }
-  return false;
+  return Boolean(sensitiveTextAncestorFlags(node));
 }
 
 export function labelHelpersSource() {
-  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, hiddenStyle, parentNodeOf, childNodesOf, hiddenElement, skippedElement, visibilityHidden, flatTextOf, nameTextOf, nodeLabel, labelScope, accessibleName, sensitiveFieldFlags, isDesignModeEditor, isValueControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, sensitiveValueFlags, isSensitiveValueControl, hasSensitiveTextAncestor, maskSensitiveText];
+  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, hiddenStyle, parentNodeOf, childNodesOf, hiddenElement, skippedElement, visibilityHidden, flatTextOf, nameTextOf, nodeLabel, labelScope, accessibleName, sensitiveFieldFlags, isDesignModeEditor, isValueControl, isActionControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, sensitiveValueFlags, sensitiveControlFlags, isSensitiveValueControl, sensitiveTextAncestorFlags, hasSensitiveTextAncestor, maskSensitiveText];
   return [textHelpersSource(), fns.map((fn) => fn.toString()).join('\n')].join('\n');
 }
 
@@ -1173,7 +1194,11 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         if (!text && !ariaLabel) text = asText(clipText(flatTextOf(el, false, true, 'ariaHidden').trim(), 80));
       }
 
-      const { isPassword, isPayment, isIdentity } = sensitiveValueFlags(el, ariaLabel);
+      const ownFlags = sensitiveValueFlags(el, ariaLabel);
+      const ancestorFlags = isActionControl(el) ? null : sensitiveTextAncestorFlags(el);
+      const isPassword = ownFlags.isPassword || Boolean(ancestorFlags?.isPassword);
+      const isPayment = ownFlags.isPayment || Boolean(ancestorFlags?.isPayment);
+      const isIdentity = ownFlags.isIdentity || Boolean(ancestorFlags?.isIdentity);
       if ((isPassword || isPayment || isIdentity) && text) {
         text = '(filled, ' + text.length + ' chars)';
       }
@@ -1341,7 +1366,6 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
 
       function consider(el, offsetX, offsetY, outerClip) {
         if (!el || el.nodeType !== 1 || seen.has(el)) return;
-        if (hasSensitiveTextAncestor(el)) return;
         seen.add(el);
         let rect;
         try {

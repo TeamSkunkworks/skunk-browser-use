@@ -588,7 +588,7 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
     <form id="secret-form">
       <textarea autocomplete="current-password">Hunter2-Secret!</textarea>
       <div contenteditable="true" aria-label="Card number"><span id="card-inner" tabindex="0">4111111111111111</span></div>
-      <div role="textbox" aria-label="CVC">987</div>
+      <div role="textbox" aria-label="CVC">987<button id="toggle-secret" type="button">Show secret</button></div>
       <div contenteditable="true" aria-label="Comment">Public note text</div>
       <p>Public page heading</p>
       <textarea aria-label="Memo">Plain memo text</textarea>
@@ -672,6 +672,20 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
   assert.strictEqual(cardInnerRead.ok, true);
   assert.ok(!cardInnerRead.detail.includes('4111111111111111'), cardInnerRead.detail);
   assert.ok(cardInnerRead.detail.includes('(filled, 16 chars)'), cardInnerRead.detail);
+  const toggleBtn = snapshot.interactiveElements.find((item) => item.id === 'toggle-secret');
+  assert.ok(toggleBtn, 'Action button inside sensitive wrapper must keep its ref');
+  assert.strictEqual(toggleBtn.text, 'Show secret');
+  const toggleRead = await controller.readText(1, { ref: toggleBtn.ref });
+  assert.strictEqual(toggleRead.ok, true);
+  assert.ok(toggleRead.detail.includes('Show secret'), toggleRead.detail);
+  const findCard = await controller.find(1, { query: '4111' });
+  assert.ok(!findCard.detail.includes('4111111111111111'), `find leaked card text:\n${findCard.detail}`);
+  const findPw = await controller.find(1, { query: 'Hunter2' });
+  assert.ok(!findPw.detail.includes('Hunter2-Secret!'), `find leaked textarea text:\n${findPw.detail}`);
+  const waitCard = await controller.waitFor(1, { text: '4111111111111111', timeoutMs: 100 });
+  assert.deepStrictEqual(waitCard, { ok: false, reason: 'timeout' });
+  const waitPw = await controller.waitFor(1, { text: 'Hunter2-Secret!', timeoutMs: 100 });
+  assert.deepStrictEqual(waitPw, { ok: false, reason: 'timeout' });
   console.log('✓ Sensitive textarea and contenteditable values stay out of visibleText and read.');
 }
 
