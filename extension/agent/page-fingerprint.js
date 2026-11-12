@@ -1,4 +1,4 @@
-import { controlDisabled, customRolePagePrelude } from './dom-snapshot.js';
+import { ancestorClippingHelpersSource, controlDisabled, customRolePagePrelude } from './dom-snapshot.js';
 import { createInteractionScope } from './interaction-scope.js';
 
 export const PAGE_CHANGE_CONTROL_LIMIT = 3000;
@@ -134,6 +134,18 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
   const controlKey = ${controlKey.toString()};
   const pageChangeKey = ${pageChangeKey.toString()};
   const controlDisabled = ${controlDisabled.toString()};
+  ${ancestorClippingHelpersSource()}
+  const styles = new WeakMap();
+  const styleOf = (el) => {
+    if (!styles.has(el)) styles.set(el, el.ownerDocument.defaultView.getComputedStyle(el));
+    return styles.get(el);
+  };
+  const { registerCollapsedPanels, ancestorClipOf, clipBoxOf, intersectClips } = createAncestorClipping(styleOf);
+  function clippingKey(el, frame = false) {
+    const ancestor = ancestorClipOf(el);
+    const clip = frame ? intersectClips(ancestor, clipBoxOf(el, true, true)) : ancestor;
+    return JSON.stringify([clip.left, clip.right, clip.top, clip.bottom, clip.collapsed]);
+  }
   const blockedBy = (${createInteractionScope.toString()})();
   const CONTROL_SELECTOR = 'button,a,input,textarea,select,summary,[role],[tabindex],[onclick],[contenteditable],[data-agy-ref]';
   ${customRolePagePrelude()}
@@ -156,6 +168,7 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
       }
     }
     const controls = [];
+    const clipKeys = [];
     const roots = [doc];
     const shadowTexts = [];
     let undefinedCustomElements = 0;
@@ -172,6 +185,7 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
     }
     const nodes = [];
     for (const root of roots) {
+      registerCollapsedPanels(root);
       for (const el of root.querySelectorAll(CONTROL_SELECTOR)) {
         if (nodes.length >= PAGE_CHANGE_CONTROL_LIMIT) break;
         nodes.push(el);
@@ -179,6 +193,7 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
     }
     for (const el of nodes) {
       const r = el.getBoundingClientRect();
+      clipKeys.push(clippingKey(el));
       const shown = r.width >= 1 && r.height >= 1 && !blockedBy(el);
       controls.push({
         tag: String(el.tagName || '').toLowerCase(),
@@ -207,13 +222,14 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
       controls,
       bodyText: (doc.body ? String(doc.body.textContent || '') : '') + shadowTexts.join(' '),
       visibleText: (doc.body ? String(doc.body.innerText || '') : '') + shadowTexts.join(' '),
-    });
+    }) + '|' + clipKeys.join(';');
     const frameKeys = [];
     for (const frame of doc.querySelectorAll('iframe, frame')) {
       const tag = String(frame.tagName || '').toUpperCase();
       if (tag !== 'IFRAME' && tag !== 'FRAME') continue;
       const r = frame.getBoundingClientRect();
       const shown = r.width >= 1 && r.height >= 1;
+      const frameClip = clippingKey(frame, true);
       let inner = null;
       if (framesLeft > 0 && depth < PAGE_FRAME_DEPTH_LIMIT) {
         try {
@@ -227,12 +243,12 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
           framesLeft -= 1;
           needsExternalFrames = true;
           externalFrameUrls.push(frame.src || '');
-          frameKeys.push(JSON.stringify(['external', frame.src || '', Math.round(r.top), Math.round(r.left), Math.round(r.width), Math.round(r.height)]));
+          frameKeys.push(JSON.stringify(['external', frame.src || '', Math.round(r.top), Math.round(r.left), Math.round(r.width), Math.round(r.height), frameClip]));
         } else if (shown || externalFrames) unreadableFrame = true;
         continue;
       }
       framesLeft -= 1;
-      frameKeys.push(\`[\${shown ? 1 : 0},\${Math.round(r.top)},\${Math.round(r.left)}]\${documentKey(inner, String(inner.URL || ''), depth + 1)}\`);
+      frameKeys.push(\`[\${shown ? 1 : 0},\${Math.round(r.top)},\${Math.round(r.left)},\${frameClip}]\${documentKey(inner, String(inner.URL || ''), depth + 1)}\`);
     }
     const baseKey = \`\${key}|u\${undefinedCustomElements}\`;
     return frameKeys.length ? \`\${baseKey}{\${frameKeys.join('}{')}}\` : baseKey;
