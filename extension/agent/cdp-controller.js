@@ -3665,6 +3665,7 @@ export class CdpController {
       } catch (error) {
         if (!isEvaluationError(error)) throw error;
         const message = this.secretVault.redact(String(error?.message || ''));
+        console.debug('Site tool evaluation failed:', message);
         return { ok: false, reason: 'tool_error', detail: capTextOnce(message, ACTION_RESULT_CAP) };
       }
       if (!result?.ok) return { ok: false, reason: result?.reason || 'tool_not_found' };

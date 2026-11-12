@@ -13201,20 +13201,25 @@ async function testLongCallToolFailureStaysBounded() {
   const originalDebug = console.debug;
   const debugArgs = [];
   console.debug = (...args) => { debugArgs.push(args); };
-  const long = `CDP evaluation error: ${JSON.stringify({ exception: { description: 'boom' }, stack: 'S'.repeat(40000) })} UNIQUE_TAIL_MARKER`;
+  const exceptionDetails = { exception: { description: 'boom' }, stack: 'S'.repeat(40000), tail: 'UNIQUE_TAIL_MARKER' };
+  const long = `CDP evaluation error: ${JSON.stringify(exceptionDetails)}`;
   try {
     const tab = { id: 715, url: 'https://example.com/tools', title: 'Tools', windowId: 1 };
     globalThis.chrome = { tabs: { get: async () => tab, query: async () => [tab] } };
     let calls = 0;
-    const cdp = {
-      async takeSnapshot() {
-        return { url: tab.url, title: tab.title, visibleText: 'page', interactiveElements: [] };
-      },
-      async callSiteTool() {
-        calls += 1;
-        throw new Error(long);
-      },
-      hasBlockingDialog() { return false; },
+    const cdp = new CdpController();
+    cdp.session = { tabId: tab.id, target: { tabId: tab.id } };
+    cdp.beginSession = async () => null;
+    cdp.endSession = async () => {};
+    cdp.isPageHidden = async () => false;
+    cdp.capturePanelShot = async () => '';
+    cdp.takeSnapshot = async () => ({
+      url: tab.url, title: tab.title, visibleText: 'page', interactiveElements: [],
+    });
+    cdp.sendCommand = async (_target, method) => {
+      assert.strictEqual(method, 'Runtime.evaluate');
+      calls += 1;
+      return { exceptionDetails };
     };
     const statuses = [];
     const logs = [];
@@ -13236,7 +13241,7 @@ async function testLongCallToolFailureStaysBounded() {
     assert.ok(errorStatus);
     assert.ok(errorStatus.text.length <= FAILURE_REASON_CAP, `statusTextLen=${errorStatus.text.length}`);
     assert.ok(errorStatus.text.includes('3회 반복'));
-    assert.ok(errorStatus.text.includes('CDP evaluation error:'));
+    assert.ok(errorStatus.text.includes('tool_error'));
     assert.strictEqual(result.reason, errorStatus.text);
     assert.ok(result.reason.length <= FAILURE_REASON_CAP);
     assert.ok(!errorStatus.text.includes('UNIQUE_TAIL_MARKER'));
