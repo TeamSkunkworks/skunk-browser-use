@@ -6,7 +6,7 @@ import os from 'os';
 import path from 'path';
 import WebSocket from 'ws';
 import { CdpController } from '../extension/agent/cdp-controller.js';
-import { formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
+import { formatObservationLine, formatObservationLines, sensitiveFieldFlags } from '../extension/agent/dom-snapshot.js';
 import { buildObservation } from '../bridge/agy-client.js';
 
 const FORM = `<label for="user">Email</label><input id="user" type="email">
@@ -598,6 +598,15 @@ async function testFindChromeFallsBackToPlaywright() {
 }
 
 test('testFindChromeFallsBackToPlaywright', () => testFindChromeFallsBackToPlaywright());
+
+test('sensitiveFieldFlags masks Korean/Japanese password labels and skips encryption labels', () => {
+  for (const label of ['암호', '새 암호', '암호 확인', '패스워드', '비번', 'パスワード']) {
+    assert.strictEqual(sensitiveFieldFlags({ label }).isPassword, true, label);
+  }
+  for (const label of ['암호화 방식', '암호화폐', '암호 알고리즘', '암호 방식', '암호문', '이메일']) {
+    assert.strictEqual(sensitiveFieldFlags({ label }).isPassword, false, label);
+  }
+});
 
 describe('observation masking on real Chrome', () => {
   let chrome;
