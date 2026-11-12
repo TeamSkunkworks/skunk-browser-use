@@ -269,8 +269,17 @@ function skipCode(src, i) {
   return code ? code.end - 1 : i + runLength(src, i, '`') - 1;
 }
 
-function unescape(text) {
-  return text.replace(/\\(.)/g, (all, c) => (ESCAPABLE.test(c) ? c : all));
+function entityValue(all, name, decimal, hex) {
+  if (name) return Object.hasOwn(NAMED_ENTITIES, name) ? NAMED_ENTITIES[name] : all;
+  const point = decimal ? Number(decimal) : parseInt(hex, 16);
+  return String.fromCodePoint(point === 0 || point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff) ? 0xfffd : point);
+}
+
+function decodeEntities(text, escapes = false) {
+  return text.replace(/\\(.)|&(?:([A-Za-z][A-Za-z0-9]{1,31})|#([0-9]{1,7})|#[xX]([0-9a-fA-F]{1,6}));/g,
+    (all, escaped, name, decimal, hex) => escaped !== undefined
+      ? (escapes && ESCAPABLE.test(escaped) ? escaped : all)
+      : entityValue(all, name, decimal, hex));
 }
 
 function skipEscape(src, j) {
@@ -311,7 +320,7 @@ function matchLink(src, i, scan) {
   if (k < 0) return null;
   const rawDest = src.slice(j + 2, k).trim();
   const dest = rawDest.startsWith('<') ? rawDest.slice(1, rawDest.indexOf('>') >>> 0) : rawDest.split(/\s+/)[0];
-  return { label: src.slice(i + 1, j), href: unescape(dest || ''), end: k + 1 };
+  return { label: src.slice(i + 1, j), href: decodeEntities(dest || '', true), end: k + 1 };
 }
 
 function matchBareUrl(src, i) {
@@ -320,13 +329,19 @@ function matchBareUrl(src, i) {
   if (!m) return null;
   let url = m[0];
   for (;;) {
+    const entity = /&(?:[A-Za-z][A-Za-z0-9]{1,31}|#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6});$/.exec(url);
+    if (entity) {
+      url = url.slice(0, entity.index);
+      continue;
+    }
     const last = url[url.length - 1];
     if (/[.,;:!?'"*_~]/.test(last)) url = url.slice(0, -1);
     else if (last === ')' && (url.match(/\(/g) || []).length < (url.match(/\)/g) || []).length) url = url.slice(0, -1);
     else break;
   }
-  const href = safeHref(/^www\./i.test(url) ? `https://${url}` : url);
-  return href ? { text: url, href, end: i + url.length } : null;
+  const text = decodeEntities(url);
+  const href = safeHref(/^www\./i.test(text) ? `https://${text}` : text);
+  return href ? { text, href, end: i + url.length } : null;
 }
 
 function isCloserAt(src, j, ch, delimLength) {
@@ -420,18 +435,9 @@ export function parseInline(src, ctx = { depth: 0, inLink: false }) {
     if (ch === '&') {
       const entity = /^&(?:([A-Za-z][A-Za-z0-9]{1,31})|#([0-9]{1,7})|#[xX]([0-9a-fA-F]{1,6}));/.exec(src.slice(i, i + 34));
       if (entity) {
-        let value;
-        if (entity[1]) {
-          value = Object.hasOwn(NAMED_ENTITIES, entity[1]) ? NAMED_ENTITIES[entity[1]] : undefined;
-        } else {
-          const point = entity[2] ? Number(entity[2]) : parseInt(entity[3], 16);
-          value = String.fromCodePoint(point === 0 || point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff) ? 0xfffd : point);
-        }
-        if (value !== undefined) {
-          text += value;
-          i += entity[0].length;
-          continue;
-        }
+        text += entityValue(...entity);
+        i += entity[0].length;
+        continue;
       }
     }
 
@@ -464,7 +470,7 @@ export function parseInline(src, ctx = { depth: 0, inLink: false }) {
         const href = safeHref(link.href);
         if (href) {
           flush();
-          const label = image ? [{ type: 'text', value: link.label || href }] : parseInline(link.label, { depth: ctx.depth + 1, inLink: true });
+          const label = image ? [{ type: 'text', value: decodeEntities(link.label, true) || href }] : parseInline(link.label, { depth: ctx.depth + 1, inLink: true });
           out.push({ type: 'link', href, children: label.length ? label : [{ type: 'text', value: href }] });
         } else {
           text += src.slice(i, link.end);
