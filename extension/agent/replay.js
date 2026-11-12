@@ -15,6 +15,8 @@ export function replayIdentity(element) {
 function safeUrl(value) {
   try {
     const url = new URL(value);
+    const segments = decodeURIComponent(url.pathname).split(/[\/\\;]/);
+    if (segments.some((segment) => /^(?:reset(?:[-_]?password)?|password[-_]?reset|recover(?:y)?|verify|verification|activate|activation|invite|invitation|magic[-_]?link|token|auth|oauth|sso)(?:[=._-].*)?$/i.test(segment))) return null;
     return ['http:', 'https:', 'about:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash ? url.href : null;
   } catch { return null; }
 }
@@ -78,6 +80,7 @@ export function normalizeReplayPath(path) {
       target[key] = step.target[key];
     }
     if (!target.role || !target.name) return null;
+    if (target.href && safeUrl(target.href) !== target.href) return null;
     const inputSlot = step.action.inputSlot;
     if (kind === 'type' && !/^input_[1-9]\d*$/.test(inputSlot)) return null;
     steps.push({ before, after, action: { action: kind, ...(kind === 'type' ? { inputSlot, append: step.action.append === true, press_enter: step.action.press_enter === true } : {}) }, target });

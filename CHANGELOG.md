@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 재생 기록에서 비밀번호 재설정·인증 등 민감 경로를 차단하고, 설정 내보내기에서도 기존 재생 경로를 재검증하여 경로 토큰 유출을 방지 (#816)
+
 - LICENSE, CONTRIBUTING.md, CHANGELOG.md 추가 및 `package.json`·`package-lock.json` 버전을 manifest와 맞춤 (#886)
 
 ## [1.0.0]
