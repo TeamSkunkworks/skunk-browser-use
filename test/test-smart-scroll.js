@@ -105,7 +105,7 @@ test('ref scroll preserves requested distances and reports movement at boundarie
   }
 });
 
-test('scroll actions preserve zero, default omitted amounts, and reject invalid amounts', async () => {
+test('scroll actions preserve zero, default omitted or null amounts, and reject invalid amounts', async () => {
   const browser = await chromium.launch({ headless: true });
   try {
     const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
@@ -128,10 +128,13 @@ test('scroll actions preserve zero, default omitted amounts, and reject invalid 
         }
       }
     }
-    await page.evaluate(() => window.scrollTo(0, 0));
-    assert.equal((await loop.dispatchAction({ action: 'scroll', direction: 'down' })).ok, true);
-    assert.equal(await page.evaluate(() => scrollY), 300);
-    for (const amount of [-1, NaN, Infinity, null, '500px', '', true, 1.5]) {
+    for (const amount of [undefined, null]) {
+      await page.evaluate(() => window.scrollTo(0, 0));
+      const action = extractAndValidateAction({ action: 'scroll', direction: 'down', amount });
+      assert.equal((await loop.dispatchAction(action)).ok, true);
+      assert.equal(await page.evaluate(() => scrollY), 300);
+    }
+    for (const amount of [-1, NaN, Infinity, '500px', '', true, 1.5]) {
       assert.deepEqual(await loop.dispatchAction({ action: 'scroll', amount }), { ok: false, reason: 'bad_amount' });
       assert.equal(await page.evaluate(() => scrollY), 300);
     }
