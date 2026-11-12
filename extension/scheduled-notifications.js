@@ -97,7 +97,10 @@ export function createScheduledNotifications({
   async function activeTabId() {
     try {
       const [tab] = await chromeApi.tabs.query({ active: true, lastFocusedWindow: true });
-      return positiveInteger(tab?.id);
+      const id = positiveInteger(tab?.id);
+      if (id != null) return id;
+      const [fallback] = await chromeApi.tabs.query({ active: true, windowType: 'normal' });
+      return positiveInteger(fallback?.id);
     } catch (_) {
       return null;
     }
@@ -159,7 +162,7 @@ export function createScheduledNotifications({
         ? '예약 결과가 바뀌었습니다'
         : RESULT_TITLES.get(message?.outcome);
       if (!title || !(await isEnabled())) return false;
-      const tabId = positiveInteger(message.tabId);
+      const tabId = positiveInteger(message.tabId) ?? (await activeTabId());
       const id = notificationIdFor(tabId);
       const threadId = threadIdOf(message.threadId);
       const body = displayTitle(message.title);
@@ -177,7 +180,8 @@ export function createScheduledNotifications({
   async function onNotificationClicked(notificationId) {
     const parsed = parseNotificationId(notificationId);
     if (!parsed) return false;
-    const opened = parsed.tabId == null ? Promise.resolve(false) : openSidePanel(parsed.tabId).catch(() => false);
+    const tabId = parsed.tabId ?? (await activeTabId());
+    const opened = tabId == null ? Promise.resolve(false) : openSidePanel(tabId).catch(() => false);
     const target = await mutate((state) => {
       const found = state.clickTargets[notificationId] ?? null;
       delete state.clickTargets[notificationId];
@@ -186,9 +190,9 @@ export function createScheduledNotifications({
     await clearNotification(notificationId);
     if (!(await opened) || target == null) return false;
     await mutate((state) => {
-      state.navigations[parsed.tabId] = { threadId: target.threadId, view: target.view, createdAt: now() };
+      state.navigations[tabId] = { threadId: target.threadId, view: target.view, createdAt: now() };
     });
-    await deliverNavigation(parsed.tabId);
+    await deliverNavigation(tabId);
     return true;
   }
 

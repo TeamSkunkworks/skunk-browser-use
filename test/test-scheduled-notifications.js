@@ -257,8 +257,55 @@ test('click for a closed tab drops the navigation target', async () => {
   assert.deepEqual(chromeApi.store.scheduledNotificationState.navigations, {});
 });
 
-test('click without a tab id opens nothing', async () => {
+test('result notification without a tab id opens the active tab and delivers history on click', async () => {
   const chromeApi = fakeChrome();
+  const opened = [];
+  const posted = [];
+  const notifier = makeNotifier(chromeApi, {
+    openSidePanel: (tabId) => {
+      opened.push(tabId);
+      return Promise.resolve(true);
+    },
+    postToReadyPanels: (tabId, message) => {
+      posted.push({ tabId, message });
+      return true;
+    },
+  });
+
+  await notifier.notifyResult({ outcome: 'error', title: '비밀 로그인', tabId: null, threadId: 'thread-1' });
+  const pending = notifier.onNotificationClicked(chromeApi.created[0].id);
+  assert.deepEqual(opened, [42]);
+  assert.equal(await pending, true);
+  assert.deepEqual(posted, [{ tabId: 42, message: { type: 'OPEN_SCHEDULED_HISTORY', threadId: 'thread-1' } }]);
+});
+
+test('result notification created with no active tab resolves the active tab when clicked', async () => {
+  const chromeApi = fakeChrome();
+  let activeTabs = [];
+  chromeApi.tabs.query = async () => activeTabs;
+  const opened = [];
+  const posted = [];
+  const notifier = makeNotifier(chromeApi, {
+    openSidePanel: (tabId) => {
+      opened.push(tabId);
+      return Promise.resolve(true);
+    },
+    postToReadyPanels: (tabId, message) => {
+      posted.push({ tabId, message });
+      return true;
+    },
+  });
+
+  await notifier.notifyResult({ outcome: 'error', title: '비밀 로그인', tabId: null, threadId: null });
+  activeTabs = [{ id: 7 }];
+  assert.equal(await notifier.onNotificationClicked(chromeApi.created[0].id), true);
+  assert.deepEqual(opened, [7]);
+  assert.deepEqual(posted, [{ tabId: 7, message: { type: 'OPEN_SCHEDULED_HISTORY', threadId: null } }]);
+});
+
+test('click without any active tab opens nothing', async () => {
+  const chromeApi = fakeChrome();
+  chromeApi.tabs.query = async () => [];
   const opened = [];
   const notifier = makeNotifier(chromeApi, {
     openSidePanel: (tabId) => {
@@ -270,6 +317,7 @@ test('click without a tab id opens nothing', async () => {
   await notifier.notifyResult({ outcome: 'error', title: '작업', tabId: null, threadId: 'thread-1' });
   assert.equal(await notifier.onNotificationClicked(chromeApi.created[0].id), false);
   assert.deepEqual(opened, []);
+  assert.deepEqual(chromeApi.store.scheduledNotificationState.navigations, {});
 });
 
 test('closing a tab removes its pending navigation', async () => {
