@@ -15904,6 +15904,7 @@ async function testChildFrameResolutionBudgetAndOrder() {
   const makeCtl = ({ ids, worldDelay = () => 0, hang = new Set() }) => {
     const ctl = new CdpController();
     const stats = { active: 0, peak: 0 };
+    ctl.frameContext = async () => ({ x: 0, y: 0 });
     ctl.sendCommand = async (target, method, params = {}) => {
       if (method === 'Page.getFrameTree') return frameTreeOf(ids);
       if (method === 'Page.createIsolatedWorld') {
@@ -16071,6 +16072,53 @@ async function testQueryDistinctCrossOriginFrames() {
   assert.deepEqual(drifted.outcome.results.map((item) => item.value), ['s0', 's1']);
   assert.deepEqual(drifted.seen.filter((id) => id === 's0'), ['s0']);
   assert.deepEqual(drifted.outcome.unread, []);
+
+  const sameUrl = () => frameUrl(0);
+  const excluded = frameController({
+    children: sessions(20, sameUrl),
+    treeFrames: [{ id: 'frame-a', url: sameUrl() }],
+  });
+  let excludedLookups = 0;
+  excluded.childMainFrame = async () => {
+    excludedLookups += 1;
+    throw new Error('excluded session queried');
+  };
+  const excludedRead = await excluded.eachChildFrame({ tabId: 1 }, {
+    concurrency: 1,
+    filter: () => false,
+  }, async () => assert.fail('excluded frame visited'));
+  assert.equal(excludedLookups, 0);
+  assert.deepEqual(excludedRead.unread, []);
+
+  const limited = frameController({
+    children: sessions(20, sameUrl),
+    treeFrames: [{ id: 'frame-a', url: sameUrl() }],
+  });
+  let activeLookups = 0;
+  let peakLookups = 0;
+  let lookupCount = 0;
+  limited.childMainFrame = async (target) => {
+    lookupCount += 1;
+    activeLookups += 1;
+    peakLookups = Math.max(peakLookups, activeLookups);
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    activeLookups -= 1;
+    return { id: `fid-${target.sessionId}`, url: sameUrl() };
+  };
+  const limitedRead = await limited.eachChildFrame({ tabId: 1 }, {
+    concurrency: 1,
+  }, async (_scope, meta) => meta.sessionId);
+  assert.equal(peakLookups, 1);
+  assert.equal(lookupCount, MAX_CHILD_FRAMES);
+  assert.deepEqual(limitedRead.results.map((item) => item.value),
+    Array.from({ length: MAX_CHILD_FRAMES }, (_, index) => `s${index}`));
+  assert.equal(limitedRead.unread.length, 20 - MAX_CHILD_FRAMES);
+  lookupCount = 0;
+  const earlyRead = await limited.eachChildFrame({ tabId: 1 }, {
+    concurrency: 1,
+  }, async () => true);
+  assert.equal(earlyRead.visited, 1);
+  assert.equal(lookupCount, 1);
 
   const capped = frameController({ children: sessions(MAX_CHILD_FRAMES + 1) });
   const cappedRead = await readFrames(capped);

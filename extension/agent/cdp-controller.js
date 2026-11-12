@@ -2512,45 +2512,17 @@ export class CdpController {
         if (child.type === 'iframe') sessionEntries.push(child);
       }
     }
-    const preparedFrames = new Map();
-    await Promise.all(sessionEntries.map(async (child) => {
-      delete child.frameId;
-      if (child.url && child.url !== 'about:blank') return;
-      const mainFrame = await this.childMainFrame({ tabId: target.tabId, sessionId: child.sessionId }, commandOptions);
-      if (mainFrame?.url) child.url = mainFrame.url;
-      if (mainFrame?.id) child.frameId = mainFrame.id;
-      if (mainFrame) preparedFrames.set(child.sessionId, mainFrame);
-    }));
-    const treeCandidates = rawCandidates.slice();
-    const sessionsForKey = (key) => sessionEntries.filter((child) => child.url && this.frameUrlKey(child.url) === key);
-    const ambiguous = [];
-    for (const cand of treeCandidates) {
-      if (!cand.frameUrl) continue;
-      const group = sessionsForKey(this.frameUrlKey(cand.frameUrl));
-      if (group.length < 2) continue;
-      const exact = group.filter((child) => child.url === cand.frameUrl);
-      if (exact.length === 1) continue;
-      for (const child of group) {
-        if (!child.frameId && !ambiguous.includes(child)) ambiguous.push(child);
+    for (const child of sessionEntries) delete child.frameId;
+    for (const cand of rawCandidates) {
+      const group = sessionEntries.filter((child) => child.url && this.frameUrlKey(child.url) === this.frameUrlKey(cand.frameUrl));
+      if (group.length > 1 && group.filter((child) => child.url === cand.frameUrl).length !== 1) {
+        cand.deferredToSessions = true;
       }
     }
-    await Promise.all(ambiguous.map(async (child) => {
-      try {
-        const mainFrame = await withTimeBudget(
-          this.childMainFrame({ tabId: target.tabId, sessionId: child.sessionId }, commandOptions),
-          timeoutMs || FRAME_READ_TIMEOUT_MS,
-        );
-        if (mainFrame?.id) child.frameId = mainFrame.id;
-        if (mainFrame) preparedFrames.set(child.sessionId, mainFrame);
-      } catch (err) {
-        if (err?.isDeadlineExceeded || err?.isAborted) throw err;
-      }
-    }));
     for (const child of sessionEntries) {
       rawCandidates.push({
         type: 'childSession',
         child,
-        mainFrame: preparedFrames.get(child.sessionId),
         frameUrl: child.url || '',
       });
     }
@@ -2562,7 +2534,9 @@ export class CdpController {
     const resolveScope = async (cand) => {
       if (cand.type === 'childSession') {
         const scope = childScope(cand.child.sessionId);
-        const mainFrame = cand.mainFrame ?? await this.childMainFrame(scope.target, commandOptions);
+        const mainFrame = await this.childMainFrame(scope.target, commandOptions);
+        cand.mainFrame = mainFrame;
+        if (mainFrame?.url) cand.frameUrl = cand.child.url = mainFrame.url;
         if (mainFrame?.id && !frameParents.has(mainFrame.id)) {
           const parentId = mainFrame.parentId || tree?.frameTree?.frame?.id;
           if (parentId) frameParents.set(mainFrame.id, parentId);
@@ -2597,6 +2571,12 @@ export class CdpController {
     const readCandidate = async (cand) => {
       const read = async () => {
         const { scope, meta } = await resolveScope(cand);
+        if (!filter(cand.frameUrl)) return { skipped: true };
+        if (cand.type === 'childSession') {
+          const frameId = frameIdOf(cand);
+          if (frameId && coveredFrames.has(frameId)) return { skipped: true };
+          if (frameId) coveredFrames.add(frameId);
+        }
         return { ok: true, value: await visit(scope, meta), scope, meta };
       };
       try {
@@ -2626,8 +2606,6 @@ export class CdpController {
     const claim = (cand) => {
       if (cand.type === 'childSession') {
         if (cand.child?.sessionId) seenSessions.add(cand.child.sessionId);
-        const frameId = frameIdOf(cand);
-        if (frameId) coveredFrames.add(frameId);
         return;
       }
       if (cand.linkedSession?.sessionId) {
@@ -2647,7 +2625,9 @@ export class CdpController {
         const index = nextIndex;
         nextIndex += 1;
         const cand = rawCandidates[index];
-        if (!filter(cand.frameUrl)) continue;
+        if (cand.deferredToSessions) continue;
+        const unknownUrl = cand.type === 'childSession' && (!cand.frameUrl || cand.frameUrl === 'about:blank');
+        if (!unknownUrl && !filter(cand.frameUrl)) continue;
         if (cand.type === 'childSession' && coveredChild(cand)) continue;
         claim(cand);
         return index;
@@ -2673,7 +2653,7 @@ export class CdpController {
     let halt = false;
     for (let index = 0; index < rawCandidates.length; index += 1) {
       const outcome = outcomes.get(index);
-      if (!outcome) continue;
+      if (!outcome || outcome.skipped) continue;
       if (halt) continue;
       if (!outcome.ok) {
         unread.push(outcome.unread);
@@ -2690,7 +2670,7 @@ export class CdpController {
       for (let index = 0; index < rawCandidates.length; index += 1) {
         if (outcomes.has(index)) continue;
         const cand = rawCandidates[index];
-        if (!filter(cand.frameUrl)) continue;
+        if (cand.deferredToSessions || !filter(cand.frameUrl)) continue;
         if (cand.type === 'childSession' && coveredChild(cand)) continue;
         claim(cand);
         unread.push(labelOf(cand));
