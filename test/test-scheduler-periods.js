@@ -150,6 +150,38 @@ test('interval schedule catches up only the latest missed occurrence once', () =
   assert.deepEqual(await dueIds(s, at(11, 15, 0)), ['sc_every']);
 }));
 
+test('interval schedules do not repeat a future normalized occurrence during spring DST', async () => {
+  const previousTZ = process.env.TZ;
+  process.env.TZ = 'America/New_York';
+  try {
+    for (const [day, expected] of [[8, ['03:30']], [9, ['02:30', '03:30']]]) {
+      await withScheduler(async (s) => {
+        const local = (hour, minute) => new Date(2026, 2, day, hour, minute);
+        await s.saveShortcut(shortcutFor('sc_dst', interval({
+          intervalHours: 1, startTime: '00:30', endTime: '06:00',
+        })), new Date(2026, 2, day - 1, 12));
+        await s.markExecuted('sc_dst', local(1, 30));
+        const fires = [];
+        for (let tick = local(1, 30).getTime() + 60000; tick < local(4, 0).getTime(); tick += 60000) {
+          const now = new Date(tick);
+          const due = await s.checkDueSchedules(now);
+          if (now.getHours() === 3 && now.getMinutes() === 0) assert.deepEqual(due, []);
+          for (const item of due) {
+            assert.ok(item.occurrenceTimestamp <= tick);
+            fires.push(`${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`);
+            await s.markExecuted(item.id, now);
+            assert.deepEqual(await dueIds(s, now), []);
+          }
+        }
+        assert.deepEqual(fires, expected);
+      });
+    }
+  } finally {
+    if (previousTZ === undefined) delete process.env.TZ;
+    else process.env.TZ = previousTZ;
+  }
+});
+
 test('interval schedule is suppressed outside the window and resumes at the next window start', () => withScheduler(async (s) => {
   await s.saveShortcut(shortcutFor('sc_every', interval()), at(10, 8, 0));
   await s.markExecuted('sc_every', at(11, 15, 0));

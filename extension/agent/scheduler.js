@@ -136,8 +136,9 @@ function getMostRecentOccurrence(sched, now) {
     const previousDay = current < start;
     const latest = previousDay ? end : Math.min(current, end);
     const minutes = start + Math.floor((latest - start) / (sched.intervalHours * 60)) * sched.intervalHours * 60;
-    return new Date(now.getFullYear(), now.getMonth(), now.getDate() - Number(previousDay),
+    const occurrence = new Date(now.getFullYear(), now.getMonth(), now.getDate() - Number(previousDay),
       Math.floor(minutes / 60), minutes % 60, 0, 0);
+    return occurrence.getTime() <= now.getTime() ? occurrence : null;
   }
 
   if (sched.type === 'daily') {
