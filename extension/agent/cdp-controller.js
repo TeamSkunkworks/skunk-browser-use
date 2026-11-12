@@ -1171,9 +1171,18 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
       function walk(node, parentShown = true) {
         if (node.nodeType === 3) return parentShown ? (node.textContent || '') : '';
         if (node.nodeType !== 1 || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/i.test(node.tagName || '')) return '';
-        if (isSensitiveValueControl(node) || hasInheritedSensitiveAncestor(node)) return '';
         const style = getComputedStyle(node);
         if (style.display === 'none' || style.contentVisibility === 'hidden') return '';
+        if (isSensitiveValueControl(node)) {
+          if (isEditableElement(node)) return '';
+          const actionsOf = (parent) => Array.from(parent.childNodes, (child) => {
+            if (child.nodeType !== 1) return '';
+            if (isActionControl(child) && !hasInheritedSensitiveAncestor(child)) return '\\n' + walk(child, style.visibility === 'visible');
+            return actionsOf(child);
+          }).join('');
+          return actionsOf(node);
+        }
+        if (hasInheritedSensitiveAncestor(node)) return '';
         const shown = style.visibility === 'visible';
         if (node.tagName === 'BR') return shown ? '\\n' : '';
         const block = shown && !['inline', 'contents', 'inline-block'].includes(style.display);

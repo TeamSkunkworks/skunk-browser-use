@@ -339,7 +339,7 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
 
 
   function linesOf(el, skip = null, onLine = null) {
-    if (!el || hasSensitiveTextAncestor(el)) return [];
+    if (!el || hasInheritedSensitiveAncestor(el)) return [];
     const lines = [];
     let buffer = '';
     let stopped = false;
@@ -370,7 +370,23 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
       const inert = (inertAncestor || isInert(node)) && !isNativeModal(node);
       const style = styleOf(node);
       if (style.display === 'none' || style.contentVisibility === 'hidden') return;
-      if (isSensitiveValueControl(node)) return;
+      if (isSensitiveValueControl(node)) {
+        if (isEditableElement(node)) return;
+        const visitActions = (parent) => {
+          for (const child of childrenOf(parent)) {
+            if (stopped) return;
+            if (child.nodeType !== 1) continue;
+            if (isActionControl(child) && !hasInheritedSensitiveAncestor(child)) {
+              push('\n');
+              visit(child, inert);
+            } else {
+              visitActions(child);
+            }
+          }
+        };
+        visitActions(node);
+        return;
+      }
       if (!inert && (style.display === 'table-row' || node.getAttribute?.('role') === 'row')) {
         const cells = Array.from(childrenOf(node)).filter((child) => {
           if (child.nodeType !== 1 || isInert(child)) return false;

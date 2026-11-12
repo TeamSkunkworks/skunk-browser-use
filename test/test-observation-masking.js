@@ -639,7 +639,7 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
     assert.ok(!snapshot.visibleText.includes(secret), `Secret "${secret}" leaked into visibleText:\n${snapshot.visibleText}`);
     assert.ok(!observed.includes(secret), `Secret "${secret}" leaked into interactiveElements:\n${observed}`);
   }
-  for (const visible of ['Public note text', 'Public page heading', 'Plain memo text', 'Frame visible text', 'Shadow visible text', 'Ordinary card memo', 'Order 123 saved', 'Meter label marker']) {
+  for (const visible of ['Public note text', 'Public page heading', 'Plain memo text', 'Frame visible text', 'Shadow visible text', 'Ordinary card memo', 'Order 123 saved', 'Meter label marker', 'Show secret']) {
     assert.ok(snapshot.visibleText.includes(visible), `Ordinary text "${visible}" missing from visibleText:\n${snapshot.visibleText}`);
   }
 
@@ -648,7 +648,7 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
   for (const secret of secrets) {
     assert.ok(!pageRead.detail.includes(secret), `Secret "${secret}" leaked into page read:\n${pageRead.detail}`);
   }
-  for (const visible of ['Public note text', 'Public page heading', 'Plain memo text', 'Shadow visible text', 'Ordinary card memo', 'Order 123 saved', 'Meter label marker']) {
+  for (const visible of ['Public note text', 'Public page heading', 'Plain memo text', 'Shadow visible text', 'Ordinary card memo', 'Order 123 saved', 'Meter label marker', 'Show secret']) {
     assert.ok(pageRead.detail.includes(visible), `Ordinary text "${visible}" missing from page read:\n${pageRead.detail}`);
   }
 
@@ -733,6 +733,8 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
   assert.deepStrictEqual(waitFrameSecret, { ok: false, reason: 'timeout' });
   const waitFrameCard = await controller.waitFor(1, { text: '5500000000000004', timeoutMs: 100 });
   assert.deepStrictEqual(waitFrameCard, { ok: false, reason: 'timeout' });
+  const waitToggleLabel = await controller.waitFor(1, { text: 'Show secret', timeoutMs: 1000 });
+  assert.strictEqual(waitToggleLabel.ok, true);
   await evaluate(`
     const modal = document.createElement('div');
     modal.setAttribute('role', 'dialog');
