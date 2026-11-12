@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const WORKFLOW_DIR = path.join(ROOT, '.github', 'workflows');
-const USES_LINE = /^\s*(?:-\s+)?uses:\s*(\S+)/;
+const USES_LINE = /^\s*(?:-\s+)?uses:\s*["']?([^"'\s]+)/;
 const SHA_PINNED_ACTION = /^[\w.-]+\/[\w./-]+@[0-9a-f]{40}$/;
 const REMOTE_DOWNLOAD = /\b(?:curl|wget)\b/;
 
