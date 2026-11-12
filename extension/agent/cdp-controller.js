@@ -1,4 +1,4 @@
-import { clearAgyRefs, composePageTextSource, controlDisabled, FRAME_TEXT_LIMIT, frameTextBlock, getSnapshotScript, INTERACTIVE_QUERY, labelHelpersSource, PDF_VIEWER_NOTE, pageModalHelpersSource, stripPrivateUse, viewportGapOf } from './dom-snapshot.js';
+import { clearAgyRefs, CLIPPED_ELEMENTS_NOTE, COLLAPSED_ELEMENTS_NOTE, composePageTextSource, controlDisabled, FRAME_TEXT_LIMIT, frameTextBlock, getFrameContextScript, getSnapshotScript, INTERACTIVE_QUERY, labelHelpersSource, PDF_VIEWER_NOTE, pageModalHelpersSource, stripPrivateUse, viewportGapOf } from './dom-snapshot.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from './ignore-error.js';
 import { createInteractionScope } from './interaction-scope.js';
 import { getPageFingerprintScript, PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
@@ -183,10 +183,14 @@ function frameOffsetSource() {
       let depth = 0;
       let view = doc && doc.defaultView;
       while (view && view.frameElement && depth < 16) {
-        const box = view.frameElement.getBoundingClientRect();
-        x += box.x;
-        y += box.y;
-        view = view.frameElement.ownerDocument.defaultView;
+        const frame = view.frameElement;
+        const box = frame.getBoundingClientRect();
+        const style = frame.ownerDocument.defaultView.getComputedStyle(frame);
+        const scaleX = frame.offsetWidth > 0 ? box.width / frame.offsetWidth : 1;
+        const scaleY = frame.offsetHeight > 0 ? box.height / frame.offsetHeight : 1;
+        x += box.x + ((frame.clientLeft || 0) + (parseFloat(style.paddingLeft) || 0)) * scaleX;
+        y += box.y + ((frame.clientTop || 0) + (parseFloat(style.paddingTop) || 0)) * scaleY;
+        view = frame.ownerDocument.defaultView;
         depth += 1;
       }
       return { x, y, depth };
@@ -2345,6 +2349,84 @@ export class CdpController {
     }
   }
 
+  async localFrameContext(target, frameId) {
+    const targets = [target, ...Array.from(this.childSessions?.values() || [])
+      .filter((child) => child.type === 'iframe' && child.sessionId !== target.sessionId)
+      .map((child) => ({ tabId: target.tabId, sessionId: child.sessionId }))];
+    for (const ownerTarget of targets) {
+      let owner;
+      try {
+        owner = await this.sendCommand(ownerTarget, 'DOM.getFrameOwner', { frameId });
+      } catch (_) {
+        continue;
+      }
+      if (!owner?.backendNodeId) continue;
+      let objectId;
+      try {
+        const resolved = await this.sendCommand(ownerTarget, 'DOM.resolveNode', { backendNodeId: owner.backendNodeId });
+        objectId = resolved?.object?.objectId;
+        if (objectId) {
+          const result = await this.sendCommand(ownerTarget, 'Runtime.callFunctionOn', {
+            objectId,
+            functionDeclaration: getFrameContextScript(),
+            returnByValue: true,
+          });
+          if (!result?.exceptionDetails && result?.result?.value?.clip) return result.result.value;
+        }
+      } catch (_) {
+      } finally {
+        if (objectId) await ignoreErrorAsync(() => this.sendCommand(ownerTarget, 'Runtime.releaseObject', { objectId }));
+      }
+      try {
+        const box = await this.sendCommand(ownerTarget, 'DOM.getBoxModel', { backendNodeId: owner.backendNodeId });
+        const quad = box?.model?.content || box?.model?.border;
+        if (quad?.length === 8 && quad.every(Number.isFinite)) {
+          return {
+            x: Math.round(quad[0]),
+            y: Math.round(quad[1]),
+            clip: {
+              left: Math.min(quad[0], quad[2], quad[4], quad[6]),
+              right: Math.max(quad[0], quad[2], quad[4], quad[6]),
+              top: Math.min(quad[1], quad[3], quad[5], quad[7]),
+              bottom: Math.max(quad[1], quad[3], quad[5], quad[7]),
+              collapsed: (quad[0] === quad[2] && quad[2] === quad[4] && quad[4] === quad[6])
+                || (quad[1] === quad[3] && quad[3] === quad[5] && quad[5] === quad[7]),
+            },
+            clippingUnknown: true,
+          };
+        }
+      } catch (_) {
+      }
+    }
+    return { x: 0, y: 0, clippingUnknown: true };
+  }
+
+  frameContext(target, frameId, frameParents, contexts) {
+    if (!frameId || frameParents.get(frameId) === '') return Promise.resolve({ x: 0, y: 0 });
+    if (contexts.has(frameId)) return contexts.get(frameId);
+    const pending = (async () => {
+      const local = await this.localFrameContext(target, frameId);
+      const parentId = frameParents.get(frameId);
+      const parent = parentId ? await this.frameContext(target, parentId, frameParents, contexts) : { x: 0, y: 0 };
+      const context = { x: local.x + parent.x, y: local.y + parent.y };
+      if (local.clippingUnknown || parent.clippingUnknown) context.clippingUnknown = true;
+      if (local.clip) {
+        context.clip = {
+          left: Math.max(parent.clip?.left ?? -Infinity, local.clip.left + parent.x),
+          right: Math.min(parent.clip?.right ?? Infinity, local.clip.right + parent.x),
+          top: Math.max(parent.clip?.top ?? -Infinity, local.clip.top + parent.y),
+          bottom: Math.min(parent.clip?.bottom ?? Infinity, local.clip.bottom + parent.y),
+          collapsed: Boolean(parent.clip?.collapsed || local.clip.collapsed),
+        };
+      } else if (parent.clip) {
+        context.clip = parent.clip;
+      }
+      return context;
+    })();
+    contexts.set(frameId, pending);
+    return pending;
+  }
+
   frameRefBase(tabId, meta, blockIndex = 0) {
     if (!this.frameRefSlots) this.frameRefSlots = new Map();
     const key = `${tabId}:${meta.frameId || meta.sessionId || meta.url || ''}${blockIndex ? `:block:${blockIndex}` : ''}`;
@@ -2359,7 +2441,7 @@ export class CdpController {
     for (const el of inner?.interactiveElements || []) {
       if (meta.frameId) el.frameId = meta.frameId;
       if (meta.sessionId) el.sessionId = meta.sessionId;
-      if (el.rect) {
+      if (el.rect && !meta.frameContext) {
         el.rect = {
           ...el.rect,
           x: (el.rect.x || 0) + offset.x,
@@ -2367,11 +2449,17 @@ export class CdpController {
           centerX: (el.rect.centerX || 0) + offset.x,
           centerY: (el.rect.centerY || 0) + offset.y,
         };
-        const gap = viewportGapOf(el.rect, snapshot.viewport);
-        el.inViewport = !gap.direction;
-        el.direction = gap.direction;
+        if (el.direction !== 'clipped' && el.direction !== 'collapsed') {
+          const gap = viewportGapOf(el.rect, snapshot.viewport);
+          el.inViewport = !gap.direction;
+          el.direction = gap.direction;
+        }
       }
       snapshot.interactiveElements.push(el);
+      const note = el.direction === 'clipped' ? CLIPPED_ELEMENTS_NOTE : el.direction === 'collapsed' ? COLLAPSED_ELEMENTS_NOTE : '';
+      if (note && !snapshot.overflowNote?.includes(note)) {
+        snapshot.overflowNote = [snapshot.overflowNote, note].filter(Boolean).join('\n');
+      }
     }
   }
 
@@ -2387,6 +2475,13 @@ export class CdpController {
       if (err?.isDeadlineExceeded || err?.isAborted) throw err;
       tree = null;
     }
+    const frameParents = new Map();
+    const rememberParents = (node, parentId = '') => {
+      if (!node?.frame) return;
+      frameParents.set(node.frame.id, node.frame.parentId || parentId);
+      for (const child of node.childFrames || []) rememberParents(child, node.frame.id);
+    };
+    rememberParents(tree?.frameTree);
     const rawCandidates = flattenFrameTree(tree?.frameTree).slice(1).map((frame) => ({
       type: 'frame',
       frame,
@@ -2418,6 +2513,10 @@ export class CdpController {
       if (cand.type === 'childSession') {
         const scope = childScope(cand.child.sessionId);
         const mainFrame = cand.mainFrame ?? await this.childMainFrame(scope.target, commandOptions);
+        if (mainFrame?.id && !frameParents.has(mainFrame.id)) {
+          const parentId = mainFrame.parentId || tree?.frameTree?.frame?.id;
+          if (parentId) frameParents.set(mainFrame.id, parentId);
+        }
         return {
           scope,
           meta: { frameId: '', ownerFrameId: mainFrame?.id || '', sessionId: cand.child.sessionId, url: cand.frameUrl },
@@ -2504,7 +2603,7 @@ export class CdpController {
       if (outcome.value === true) break;
     }
 
-    return { visited: results.length, unread, results };
+    return { visited: results.length, unread, results, frameParents };
   }
 
   async childMainFrame(target, commandOptions = {}) {
@@ -2525,11 +2624,18 @@ export class CdpController {
 
   async readSnapshotFrame(target, job) {
     const read = async () => {
-      job.inner = await this.evaluate(job.scope.target, getSnapshotScript({ stableRefs: true, refBase: job.refBases[0], refBases: job.refBases }), { contextId: job.scope.contextId }) || {};
       if (!job.offset) {
         const ownerFrameId = job.meta.frameId || job.meta.ownerFrameId;
-        job.offset = ownerFrameId ? await this.frameOffset(target, ownerFrameId) : { x: 0, y: 0 };
+        const context = await this.frameContext(target, ownerFrameId, job.frameParents, job.contexts);
+        job.offset = context;
+        if (context.clip) job.frameContext = { ...context, viewport: job.viewport };
       }
+      job.inner = await this.evaluate(job.scope.target, getSnapshotScript({
+        stableRefs: true,
+        refBase: job.refBases[0],
+        refBases: job.refBases,
+        frameContext: job.frameContext,
+      }), { contextId: job.scope.contextId }) || {};
     };
     try {
       await withTimeBudget(read(), FRAME_READ_TIMEOUT_MS);
@@ -2539,12 +2645,13 @@ export class CdpController {
   }
 
   async collectChildFrames(target, snapshot) {
-    const { visited, unread, results } = await this.eachChildFrame(target, {
+    const { visited, unread, results, frameParents = new Map() } = await this.eachChildFrame(target, {
       filter: (frameUrl) => shouldReadChildFrame(frameUrl, snapshot.url, snapshot.crossOriginFrames),
       timeoutMs: FRAME_READ_TIMEOUT_MS,
     }, async (scope, meta) => ({ scope, meta, refBases: [] }));
 
-    const jobs = results.map((item) => item.value);
+    const contexts = new Map();
+    const jobs = results.map((item) => ({ ...item.value, frameParents, contexts, viewport: snapshot.viewport }));
     let pending = jobs;
     while (pending.length) {
       for (const job of pending) {
@@ -2560,7 +2667,11 @@ export class CdpController {
         unread.push(job.meta.url || job.meta.frameId || job.meta.sessionId || 'frame');
         continue;
       }
-      this.absorbFrameElements(snapshot, job.inner, job.offset, { frameId: job.meta.frameId, sessionId: job.meta.sessionId });
+      if (job.offset?.clippingUnknown) {
+        const label = job.meta.url || job.meta.frameId || job.meta.sessionId || 'frame';
+        if (!unread.includes(label)) unread.push(label);
+      }
+      this.absorbFrameElements(snapshot, job.inner, job.offset, { frameId: job.meta.frameId, sessionId: job.meta.sessionId, frameContext: job.frameContext });
       this.appendFrameText(snapshot, job.meta.url, job.inner.visibleText);
     }
 

@@ -93,12 +93,12 @@ async function testManifest() {
 
   // Strict permission requirement:
   // "권한은 sidePanel, tabs, tabGroups, debugger, storage만."
-  const expectedPermissions = ['sidePanel', 'tabs', 'tabGroups', 'debugger', 'storage', 'alarms', 'notifications'].sort();
+  const expectedPermissions = ['sidePanel', 'contextMenus', 'tabs', 'tabGroups', 'debugger', 'storage', 'alarms', 'notifications'].sort();
   const actualPermissions = [...content.permissions].sort();
   assert.deepStrictEqual(
     actualPermissions,
     expectedPermissions,
-    'Permissions must be EXACTLY sidePanel, tabs, tabGroups, debugger, storage'
+    'Permissions must be EXACTLY sidePanel, contextMenus, tabs, tabGroups, debugger, storage'
   );
 
   assert.ok(content.side_panel?.default_path, 'side_panel default_path must be configured');
@@ -583,6 +583,7 @@ async function testSensitiveDataMasking() {
   {
     const makeEl = (label, { shown = true, top = 10, expanded = '' } = {}) => ({
       tagName: 'BUTTON',
+      ownerDocument: { querySelectorAll: () => [], defaultView: { getComputedStyle: () => ({ position: 'static' }) } },
       value: '',
       getAttribute(name) {
         if (name === 'aria-expanded') return expanded;
@@ -702,6 +703,7 @@ async function testSensitiveDataMasking() {
   {
     const makeControl = (label, value = '') => ({
       tagName: 'INPUT',
+      ownerDocument: { querySelectorAll: () => [], defaultView: { getComputedStyle: () => ({ position: 'static' }) } },
       innerText: '',
       textContent: '',
       value,
@@ -721,6 +723,7 @@ async function testSensitiveDataMasking() {
     });
     const makeFrame = (contentDocument, { shown = true, top = 100 } = {}) => ({
       tagName: 'IFRAME',
+      ownerDocument: { querySelectorAll: () => [], defaultView: { getComputedStyle: () => ({ position: 'static' }) } },
       contentDocument,
       getBoundingClientRect: () => (shown ? { width: 400, height: 200, top, left: 8 } : { width: 0, height: 0, top: 0, left: 0 }),
     });
@@ -6662,6 +6665,139 @@ function testSnapshotFoldDirections() {
   console.log('✓ off-screen controls are labelled by direction and the note counts every one of them.');
 }
 
+function querySnapshotNodes(nodes, sel) {
+  const queryText = String(sel);
+  if (queryText.includes('data-agy-ref') || queryText.includes('data-agy-found')) {
+    return nodes.filter((node) => node.getAttribute('data-agy-ref') || node.getAttribute('data-agy-found'));
+  }
+  if (queryText === '*') return nodes.slice();
+  if (queryText === 'iframe, frame') return [];
+  if (queryText === '[aria-expanded="false"][aria-controls]') {
+    return nodes.filter((node) => node.getAttribute('aria-expanded') === 'false' && node.getAttribute('aria-controls'));
+  }
+  if (queryText.includes('button')) return nodes.filter((node) => node.tagName === 'BUTTON');
+  return [];
+}
+
+function testSlottedCollapsedPanelIsRegisteredBeforeClipping() {
+  console.log('\n[TEST] a slotted control in a non-zero shadow panel is collapsed, not merely clipped...');
+  const styles = new Map();
+  const attrs = new Map();
+  const win = {
+    location: { href: 'https://example.com/shadow-panel', pathname: '/shadow-panel', search: '' },
+    innerWidth: 1280,
+    innerHeight: 800,
+    getComputedStyle: (el) => styles.get(el),
+  };
+  const doc = {
+    nodeType: 9,
+    title: 'Shadow panel',
+    body: { textContent: '' },
+    defaultView: win,
+    querySelector: () => null,
+    querySelectorAll: (sel) => querySnapshotNodes(light, sel),
+  };
+  const visibleStyle = { display: 'block', visibility: 'visible', opacity: '1', overflow: 'visible', position: 'static' };
+  const panelRect = { x: 0, y: 0, width: 120, height: 40, top: 0, left: 0, bottom: 40, right: 120 };
+  const buttonRect = { x: 8, y: 70, width: 80, height: 24, top: 70, left: 8, bottom: 94, right: 88 };
+  const element = (tag, id, style, rect, extra = {}) => {
+    const node = {
+      nodeType: 1,
+      tagName: tag,
+      id,
+      value: '',
+      textContent: extra.text || '',
+      title: '',
+      ownerDocument: doc,
+      parentElement: extra.parent || null,
+      assignedSlot: extra.slot || null,
+      shadowRoot: null,
+      getRootNode: () => extra.root || doc,
+      getAttribute: (name) => (attrs.get(node) || {})[name] ?? null,
+      hasAttribute: (name) => (attrs.get(node) || {})[name] != null,
+      setAttribute(name, value) {
+        const store = attrs.get(node) || {};
+        store[name] = String(value);
+        attrs.set(node, store);
+      },
+      removeAttribute(name) {
+        const store = attrs.get(node) || {};
+        delete store[name];
+      },
+      getBoundingClientRect: () => rect,
+      checkVisibility: () => true,
+      closest: () => null,
+      offsetWidth: rect.width,
+      offsetHeight: rect.height,
+      clientWidth: extra.clientWidth ?? rect.width,
+      clientHeight: extra.clientHeight ?? rect.height,
+    };
+    styles.set(node, style);
+    if (extra.attrs) attrs.set(node, { ...extra.attrs });
+    return node;
+  };
+  const host = element('DIV', 'host', visibleStyle, panelRect);
+  const panel = element('DIV', 'panel', { ...visibleStyle, overflow: 'hidden', overflowX: 'hidden', overflowY: 'hidden' }, panelRect, { clientWidth: 120, clientHeight: 40 });
+  const slot = element('SLOT', '', visibleStyle, panelRect);
+  const toggle = element('BUTTON', 'toggle', visibleStyle, { x: 0, y: 0, width: 80, height: 24, top: 0, left: 0, bottom: 24, right: 80 }, {
+    text: 'Toggle',
+    attrs: { 'aria-expanded': 'false', 'aria-controls': 'panel' },
+  });
+  const slotted = element('BUTTON', 'slotted', visibleStyle, buttonRect, { text: 'Slotted action', slot });
+  const shadow = {
+    nodeType: 11,
+    host,
+    getElementById: (id) => (id === 'panel' ? panel : null),
+    querySelector: () => null,
+    querySelectorAll: (sel) => querySnapshotNodes([toggle, panel, slot], sel),
+  };
+  host.shadowRoot = shadow;
+  panel.getRootNode = () => shadow;
+  slot.getRootNode = () => shadow;
+  slot.parentElement = panel;
+  toggle.getRootNode = () => shadow;
+  slotted.parentElement = host;
+  const light = [host, slotted];
+  const snap = new Function('window', 'document', `return ${getSnapshotScript()}`)(win, doc);
+  const item = snap.interactiveElements.find((entry) => entry.id === 'slotted');
+  assert.ok(item, `slotted control missing: ${JSON.stringify(snap.interactiveElements.map((entry) => entry.id))}`);
+  assert.strictEqual(item.inViewport, false);
+  assert.strictEqual(item.direction, 'collapsed', item.direction);
+  assert.ok(snap.overflowNote.includes('Expand the panel'), snap.overflowNote);
+  console.log('✓ slotted controls in a collapsed shadow panel are marked collapsed.');
+}
+
+async function testFrameContextInheritsParentClip() {
+  console.log('\n[TEST] a frame whose local clip is missing keeps its parent clip...');
+  const outerClip = { left: 10, right: 100, top: 20, bottom: 80, collapsed: true };
+  const parents = new Map([['top', ''], ['outer', 'top'], ['inner', 'outer'], ['nested', 'inner'], ['bare', 'top']]);
+  const cdp = new CdpController();
+  cdp.localFrameContext = async (_target, frameId) => {
+    if (frameId === 'outer') return { x: 30, y: 40, clip: outerClip };
+    if (frameId === 'inner') return { x: 5, y: 6 };
+    if (frameId === 'nested') return { x: 1, y: 2 };
+    if (frameId === 'bare') return { x: 4, y: 7 };
+    return { x: 0, y: 0 };
+  };
+  const contexts = new Map();
+  const inner = await cdp.frameContext({}, 'inner', parents, contexts);
+  assert.deepStrictEqual(inner, { x: 35, y: 46, clip: outerClip });
+  const nested = await cdp.frameContext({}, 'nested', parents, contexts);
+  assert.strictEqual(nested.x, 36);
+  assert.strictEqual(nested.y, 48);
+  assert.strictEqual(nested.clip, inner.clip);
+  const bare = await cdp.frameContext({}, 'bare', parents, contexts);
+  assert.deepStrictEqual(bare, { x: 4, y: 7 });
+
+  cdp.localFrameContext = async (_target, frameId) => {
+    if (frameId === 'outer') return { x: 30, y: 40, clip: outerClip };
+    return { x: 5, y: 6, clip: { left: 0, right: 50, top: 0, bottom: 40, collapsed: false } };
+  };
+  const intersected = await cdp.frameContext({}, 'inner', parents, new Map());
+  assert.deepStrictEqual(intersected.clip, { left: 30, right: 80, top: 40, bottom: 80, collapsed: true });
+  console.log('✓ missing local frame clips inherit the parent clip without changing a successful intersection.');
+}
+
 function testFoundMarkIsListedPastTheCap() {
   console.log('\n[TEST 10c] a find-tagged control is listed past the 80-control cap, and the rest still are not...');
   const control = (text, y, marks = {}) => ({
@@ -7174,6 +7310,7 @@ function testDisabledControlObservationAndClick() {
   const fingerprintOf = (matchesDisabled) => {
     const el = {
       tagName: 'BUTTON',
+      ownerDocument: { querySelectorAll: () => [], defaultView: { getComputedStyle: () => ({ position: 'static' }) } },
       value: '',
       getAttribute: () => null,
       matches: (selector) => selector === ':disabled' && matchesDisabled,
@@ -15921,11 +16058,39 @@ async function testOutOfProcessFrameOffsetUsesOwnerFrame() {
     }
     throw new Error(`unexpected ${method}`);
   };
-  ctl.evaluate = async () => ({
-    interactiveElements: [
-      { ref: 1, role: 'button', text: 'Frame action', tag: 'button', inViewport: true, direction: '', rect: { x: 20, y: 10, width: 80, height: 30, centerX: 60, centerY: 25 } },
-    ],
-  });
+  ctl.evaluate = async (_target, expression) => {
+    const attrs = new Map();
+    const win = {
+      location: { href: childUrl, pathname: '/', search: '' },
+      innerWidth: 80,
+      innerHeight: 30,
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1', position: 'static' }),
+    };
+    const doc = {
+      nodeType: 9,
+      title: 'Frame',
+      body: { textContent: '' },
+      defaultView: win,
+      querySelector: () => null,
+      querySelectorAll: (sel) => querySnapshotNodes([button], sel),
+    };
+    const button = {
+      nodeType: 1,
+      tagName: 'BUTTON',
+      id: '',
+      textContent: 'Frame action',
+      ownerDocument: doc,
+      getRootNode: () => doc,
+      hasAttribute: (name) => attrs.has(name),
+      getAttribute: (name) => attrs.get(name) ?? null,
+      setAttribute: (name, value) => attrs.set(name, String(value)),
+      removeAttribute: (name) => attrs.delete(name),
+      getBoundingClientRect: () => ({ x: 20, y: 10, left: 20, top: 10, right: 100, bottom: 40, width: 80, height: 30 }),
+      checkVisibility: () => true,
+      closest: () => null,
+    };
+    return new Function('window', 'document', `return ${expression}`)(win, doc);
+  };
 
   const snapshot = {
     url: 'https://example.com/app',
@@ -16194,6 +16359,8 @@ async function runAll() {
   testFormatObservationLine();
   testFormatObservationLinesGroupsRegions();
   testSnapshotFoldDirections();
+  testSlottedCollapsedPanelIsRegisteredBeforeClipping();
+  await testFrameContextInheritsParentClip();
   testFoundMarkIsListedPastTheCap();
   testFormatSearchDetail();
   testDescribeRunResultMapping();
