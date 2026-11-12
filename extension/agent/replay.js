@@ -1,7 +1,7 @@
 const MAX_STEPS = 100;
 const ELEMENT_ACTIONS = new Set(['click', 'double_click', 'right_click', 'hover', 'type']);
-const SENSITIVE_PATH_SEGMENT = /(?:^|[-_.=])(?:reset(?:password)?|password(?:reset)?|forgot(?:password)?|setpassword|recover(?:y)?|verify|verification|confirm(?:ation)?|activate|activation|invite|invitation|join|unsubscribe|magic[-_]?link|token|auth|oauth|sso)(?:$|[-_.=])/i;
-const OPAQUE_PATH_SEGMENT = /^(?:[a-f0-9]{24,}|(?=[A-Za-z0-9_+\/-]*[A-Za-z])(?=[A-Za-z0-9_+\/-]*\d)[A-Za-z0-9_+\/-]{32,}={0,2})$/i;
+const SENSITIVE_PATH_SEGMENT = /(?:^|[^a-z0-9])(?:reset(?:password)?|password(?:reset)?|forgot(?:password)?|setpassword|recover(?:y)?|verify|verification|confirm(?:ation)?|activate|activation|invite|invitation|join|signup|sign[^a-z0-9]up|register|registration|unsubscribe|magic[^a-z0-9]?link|token|auth|oauth|sso)(?:$|[^a-z0-9])/i;
+const OPAQUE_PATH_SEGMENT = /^(?:[a-fA-F0-9]{24,}|(?=[A-Za-z0-9_+\/-]*[A-Za-z])(?=[A-Za-z0-9_+\/-]*\d)(?=[A-Za-z0-9_+\/=-]*[A-Z+\/=])[A-Za-z0-9_+\/-]{32,}={0,2})$/;
 export const MASKED_REPLAY_VALUE = /•••|\(filled, \d+ chars\)|^[*•●·∙]+$/;
 
 export function replayIdentity(element) {
