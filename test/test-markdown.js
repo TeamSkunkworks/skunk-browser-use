@@ -1,3 +1,4 @@
+import { test } from 'node:test';
 import assert from 'assert';
 import { renderMarkdown, parseMarkdown, safeHref } from '../extension/markdown.js';
 
@@ -236,12 +237,15 @@ function testRobustness() {
   console.log('  ✓ deep nesting and unmatched delimiters do not hang or overflow');
 }
 
-testInlineFormatting();
-testEntities();
-testLinks();
-testSanitization();
-testBlocks();
-testTableCellBackticks();
-testUnclosedDelimiters();
-testRobustness();
-console.log('\n✅ markdown rendering tests passed');
+for (const fn of [
+  testInlineFormatting,
+  testEntities,
+  testLinks,
+  testSanitization,
+  testBlocks,
+  testTableCellBackticks,
+  testUnclosedDelimiters,
+  testRobustness,
+]) {
+  test(fn.name, () => fn());
+}
