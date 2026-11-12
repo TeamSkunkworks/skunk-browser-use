@@ -1068,6 +1068,35 @@ try {
       }
     }));
 
+  for (const kind of ['native', 'aria']) {
+    for (const layout of ['clipped', 'below']) {
+      await run(`모달 ${kind}: ${layout} 컨트롤을 유지하고 스크롤 후 클릭한다`, () =>
+        withController('/quiet', async ({ page, ctl }) => {
+          await page.setViewportSize({ width: 800, height: 600 });
+          const buttons = Array.from({ length: layout === 'clipped' ? 8 : 20 }, (_, index) =>
+            `<button id="action-${index}" style="display:block;height:60px" onclick="document.body.dataset.clicked=this.id">Action ${index}</button>`).join('');
+          const content = layout === 'clipped'
+            ? `<div style="height:120px;overflow:auto">${buttons}</div><button id="footer">Footer</button>`
+            : buttons;
+          await page.setContent(kind === 'native'
+            ? `<dialog id="modal" style="position:absolute;top:0;margin:0;max-height:none">${content}</dialog>`
+            : `<div role="dialog" aria-modal="true" style="position:absolute;top:0;background:white">${content}</div>`);
+          if (kind === 'native') await page.evaluate(() => document.getElementById('modal').showModal());
+          const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+          assert.deepEqual(new Set(snapshot.interactiveElements.map((el) => el.id)),
+            new Set([...Array.from({ length: layout === 'clipped' ? 8 : 20 }, (_, index) => `action-${index}`),
+              ...(layout === 'clipped' ? ['footer'] : [])]));
+          const last = snapshot.interactiveElements.find((el) => el.id === (layout === 'clipped' ? 'action-7' : 'action-19'));
+          assert.equal(last.inViewport, false);
+          assert.equal(last.direction, layout);
+          assert.doesNotMatch(snapshot.overflowNote, /controls blocked|Close the open modal/);
+          const clicked = await ctl.click(TAB_ID, { ref: last.ref });
+          assert.equal(clicked.ok, true, JSON.stringify(clicked));
+          assert.equal(await page.evaluate(() => document.body.dataset.clicked), last.id);
+        }));
+    }
+  }
+
   await run('클릭을 통과시키는 전체 화면 ARIA 오버레이는 배경 본문을 유지한다', () =>
     withController('/quiet', async ({ page, ctl }) => {
       await page.setContent('<main><button>BG main action</button></main><div role="dialog" aria-modal="true" style="position:fixed;inset:0;pointer-events:none"><p>OVERLAY TEXT</p></div>');

@@ -41,7 +41,7 @@ export function createInteractionScope() {
     return hit;
   }
 
-  function isTopmostAtVisibleCenter(el, modals) {
+  function isTopmostAtVisibleCenter(el, modals, modalChain = null) {
     const box = el.getBoundingClientRect();
     const doc = el.ownerDocument;
     const view = doc.defaultView;
@@ -50,6 +50,7 @@ export function createInteractionScope() {
     const outsideX = box.right <= 0 || box.left >= width;
     const outsideY = box.bottom <= 0 || box.top >= height;
     if (outsideX || outsideY) {
+      if (modalChain) return true;
       return !modals.some((modal) => {
         const rect = modal.getBoundingClientRect();
         if (rect.right <= 0 || rect.bottom <= 0 || rect.left >= width || rect.top >= height) return false;
@@ -60,8 +61,9 @@ export function createInteractionScope() {
     const x = (Math.max(box.left, 0) + Math.min(box.right, width)) / 2;
     const y = (Math.max(box.top, 0) + Math.min(box.bottom, height)) / 2;
     const hit = topmostAt(doc, x, y);
-    if (!hit) return false;
+    if (!hit) return !!modalChain;
     const chain = ancestors(hit);
+    if (modalChain) return !modals.some((modal) => chain.includes(modal) && !modalChain.includes(modal));
     if (chain.includes(el)) return true;
     return !!el.labels && Array.from(el.labels).some((label) => chain.includes(label));
   }
@@ -75,7 +77,12 @@ export function createInteractionScope() {
       const nativeIndex = chain.findIndex((ancestor) => ancestor.matches?.('dialog:modal'));
       const inertChain = nativeIndex < 0 ? chain : chain.slice(0, nativeIndex + 1);
       if (inertChain.some((ancestor) => ancestor.hasAttribute?.('inert'))) return 'inert';
-      if (modals.length && ((trusted && !modals.some((modal) => chain.includes(modal))) || !isTopmostAtVisibleCenter(node, modals))) return 'modal';
+      if (modals.length) {
+        const insideModal = modals.some((modal) => chain.includes(modal));
+        if (insideModal
+          ? modals.length > 1 && !isTopmostAtVisibleCenter(node, modals, chain)
+          : trusted || !isTopmostAtVisibleCenter(node, modals)) return 'modal';
+      }
       try { node = doc.defaultView?.frameElement; } catch (e) { node = null; }
     }
     return '';
