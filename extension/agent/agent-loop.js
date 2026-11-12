@@ -2017,7 +2017,7 @@ export class AgentLoop {
       case 'scroll':
         return this.cdpController.scroll(tabId, {
           direction: action.direction || 'down',
-          amount: action.amount || 300,
+          amount: action.amount ?? undefined,
           ref: action.ref,
           ...frame,
         });

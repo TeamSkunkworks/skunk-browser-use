@@ -3,7 +3,7 @@ import { clipText, publicPageUrl } from './page-tools.js';
 
 
 const HOST_PATTERN = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
-const RISKY_CLICK_NAME_PATTERN = /결제|삭제|발송|전송|구매|주문|송금|이체|환불|해지|탈퇴|구독\s*취소|계정\s*비활성화|(?<![a-z])(?:paypal|pay(?:s|ing|ment|ments)?|checkout|purchas(?:e|es|ed|ing)|buy|orders?|transfers?|refunds?|withdraw(?:s|al|als|ing|n)?|deactivat(?:e|es|ed|ing|ion|ions)|revok(?:e|es|ed|ing)|eras(?:e|es|ed|ing)|empty\s+(?:the\s+)?trash|close\s+(?:my\s+|your\s+|the\s+)?accounts?|cancel\s+(?:my\s+|your\s+|the\s+)?(?:orders?|subscriptions?|membership)|unsubscribe(?:s|d)?|remove(?:s|d)?|delet(?:e|es|ed|ing|ion|ions)|(?:re)?send(?:s|ing)?)(?![a-z])/i;
+const RISKY_CLICK_NAME_PATTERN = /결제|삭제|발송|전송|구매|주문|송금|이체|환불|해지|탈퇴|지불|납부|출금|충전|입금|지우기|비우기|폐기|구독\s*취소|계정\s*비활성화|(?<![a-z])(?:paypal|pay(?:s|ing|ment|ments)?|checkout|purchas(?:e|es|ed|ing)|buy|orders?|transfers?|refunds?|withdraw(?:s|al|als|ing|n)?|deactivat(?:e|es|ed|ing|ion|ions)|revok(?:e|es|ed|ing)|eras(?:e|es|ed|ing)|empty\s+(?:the\s+)?trash|move\s+(?:\w+\s+)?to\s+(?:the\s+)?trash|terminat(?:e|es|ed|ing)\s+(?:my\s+|your\s+|the\s+)?accounts?|close\s+(?:my\s+|your\s+|the\s+)?accounts?|cancel\s+(?:my\s+|your\s+|the\s+)?(?:orders?|subscriptions?|membership)|unsubscribe(?:s|d)?|remove(?:s|d)?|delet(?:e|es|ed|ing|ion|ions)|(?:re)?send(?:s|ing)?)(?![a-z])/i;
 const RISKY_KEY_PATTERN = /^(?:enter|return|numpadenter|space|spacebar)?$/i;
 const POINT_TARGET_FIELDS = ['tag', 'role', 'ariaLabel', 'text', 'name', 'placeholder', 'resolvedHref'];
 

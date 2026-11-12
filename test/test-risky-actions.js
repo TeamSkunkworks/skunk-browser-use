@@ -126,7 +126,7 @@ test('isPayment and isIdentity inputs trigger confirmation while password and no
 
 test('clicks matching 결제·삭제·발송 and uploads trigger confirmation', () => {
   const state = createRiskyState();
-  for (const label of ['지금 결제하기', '계정 삭제', '메일 발송', '메시지 전송', '구매하기', '주문 확정', '송금', '이체', '환불 요청', '해지', '탈퇴', 'Pay Now', 'Buy Now', 'Place order', 'Delete Account', 'Send Email', 'Transfer funds', 'Refund request', 'Unsubscribe', 'Remove item', 'deleteAccount', 'checkoutBtn', 'btnDelete', 'PayPal', 'Payments', 'Deleted', 'Resend invoice']) {
+  for (const label of ['지금 결제하기', '계정 삭제', '메일 발송', '메시지 전송', '구매하기', '주문 확정', '송금', '이체', '환불 요청', '해지', '탈퇴', '지불하기', '납부하기', '출금', '충전', '입금', '지우기', '휴지통 비우기', '폐기', 'Move to trash', 'Terminate account', 'Pay Now', 'Buy Now', 'Place order', 'Delete Account', 'Send Email', 'Transfer funds', 'Refund request', 'Unsubscribe', 'Remove item', 'deleteAccount', 'checkoutBtn', 'btnDelete', 'PayPal', 'Payments', 'Deleted', 'Resend invoice']) {
     const res = classifyRiskyAction({
       action: { action: 'click', ref: 1 },
       targetElement: { ref: 1, tag: 'button', text: label },
@@ -439,7 +439,7 @@ test('press_key confirms when the activation key is the last token of a modifier
 
 test('press_key confirms when the activation key has surrounding whitespace or a line break', () => {
   const currentUrl = 'https://app.example.com/';
-  for (const key of [' Enter', 'Enter ', 'Enter\n', 'Control+ Enter', '\r', '\n', ' ']) {
+  for (const key of [' Enter', 'Enter ', 'Enter\n', 'Control+ Enter', '\r', '\n', ' ', undefined, null, '']) {
     assert.equal(classifyRiskyAction({ action: { action: 'press_key', key }, currentUrl })?.kind, 'press_key');
   }
 });
