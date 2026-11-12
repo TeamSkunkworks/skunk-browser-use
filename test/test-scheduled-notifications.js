@@ -131,6 +131,20 @@ test('result notifications map each outcome and reject unknown outcomes', async 
   }
 });
 
+test('watch errors show a safe reason without exposing arbitrary details', async () => {
+  const chromeApi = fakeChrome();
+  const notifier = makeNotifier(chromeApi);
+  for (const watchReason of ['timeout', 'redirect', 'unreadable', 'secret page text']) {
+    await notifier.notifyResult({ outcome: 'error', title: '작업', tabId: 42, watchReason });
+  }
+  assert.deepEqual(chromeApi.created.map(({ options }) => options.message), [
+    '작업 · 페이지 로딩 시간 초과',
+    '작업 · 다른 호스트로 이동',
+    '작업 · 페이지 본문 읽기 실패',
+    '작업',
+  ]);
+});
+
 test('change-only notifications suppress only unchanged successful results', async () => {
   for (const outcome of ['done', 'error', 'stopped', 'paused']) {
     for (const comparisonStatus of ['changed', 'unchanged', 'unavailable', undefined]) {

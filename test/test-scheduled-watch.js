@@ -269,6 +269,7 @@ test('a watch page redirected to another host sends an error notice without savi
     assert.deepEqual(saved, []);
     assert.equal(sent.length, 1);
     assert.equal(sent[0].outcome, 'error');
+    assert.equal(sent[0].watchReason, 'redirect');
   });
 });
 

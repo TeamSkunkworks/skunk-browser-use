@@ -1,5 +1,6 @@
 import { formatObservationLines } from './agent/dom-snapshot.js';
 import { publicPageUrl } from './agent/page-tools.js';
+import { t } from './i18n.js';
 import { searchThreads } from './run-history.js';
 import { DEFAULT_EXEC_SCOPE } from './agent/exec-scope.js';
 
@@ -35,24 +36,24 @@ export function missingShortcutMessage(command, shortcuts) {
   const commands = (Array.isArray(shortcuts) ? shortcuts : [])
     .map((item) => item?.command)
     .filter(Boolean);
-  if (!commands.length) return `단축어 ${wanted}을 찾지 못했습니다. 등록된 단축어가 없습니다.`;
-  return `단축어 ${wanted}을 찾지 못했습니다. 등록된 명령: ${commands.join(', ')}`;
+  if (!commands.length) return t('mcp.shortcutNotFoundNone', { command: wanted });
+  return t('mcp.shortcutNotFound', { command: wanted, commands: commands.join(', ') });
 }
 
 export function mcpNotice(tool, args = {}) {
-  if (tool === 'run_shortcut') return `MCP · 단축어 ${normalizeShortcutCommand(args.command)}`.trim();
-  if (tool === 'get_run_history') return 'MCP · 실행 기록 조회';
-  if (tool === 'observe_current_tab') return 'MCP · 현재 탭 관찰';
-  return 'MCP · 요청';
+  if (tool === 'run_shortcut') return t('mcp.notice.runShortcut', { command: normalizeShortcutCommand(args.command) }).trim();
+  if (tool === 'get_run_history') return t('mcp.notice.history');
+  if (tool === 'observe_current_tab') return t('mcp.notice.observe');
+  return t('mcp.notice.request');
 }
 
 export function mcpRefusalText(reason) {
-  if (reason === 'busy') return '이미 작업이 진행 중입니다.';
-  if (reason === 'bridge_offline') return '브리지 서버에 연결되어 있지 않습니다.';
-  if (reason === 'agy_not_ready') return 'agy CLI가 준비되지 않았습니다.';
-  if (reason === 'no_tab') return '대상 탭을 찾을 수 없습니다.';
-  if (reason === 'empty_goal') return '단축어 프롬프트가 비어 있습니다.';
-  return '실행을 시작하지 못했습니다.';
+  if (reason === 'busy') return t('mcp.refusal.busy');
+  if (reason === 'bridge_offline') return t('mcp.refusal.bridgeOffline');
+  if (reason === 'agy_not_ready') return t('mcp.refusal.agyNotReady');
+  if (reason === 'no_tab') return t('mcp.refusal.noTab');
+  if (reason === 'empty_goal') return t('mcp.refusal.emptyGoal');
+  return t('mcp.refusal.default');
 }
 
 function historyLimit(value) {
@@ -139,13 +140,13 @@ export async function handleMcpPanelRequest(msg, deps) {
   const tool = msg?.tool;
   const args = msg?.args && typeof msg.args === 'object' && !Array.isArray(msg.args) ? msg.args : {};
   if (!MCP_TOOL_NAMES.includes(tool)) {
-    return { ok: false, error: '노출되지 않은 도구입니다.' };
+    return { ok: false, error: t('mcp.error.toolNotExposed') };
   }
   if (tool === 'get_run_history') {
     deps.notify?.(mcpNotice(tool, args));
     if (args.threadId) {
       const thread = await deps.getThread(args.threadId);
-      if (!thread) return { ok: false, error: '기록을 찾지 못했습니다.' };
+      if (!thread) return { ok: false, error: t('mcp.error.threadNotFound') };
       return { ok: true, result: formatHistoryThread(thread) };
     }
     const entries = await deps.listHistory();
@@ -154,10 +155,10 @@ export async function handleMcpPanelRequest(msg, deps) {
   if (tool === 'observe_current_tab') {
     deps.notify?.(mcpNotice(tool, args));
     const release = deps.tryLock?.();
-    if (!release) return { ok: false, error: '이미 작업이 진행 중입니다.' };
+    if (!release) return { ok: false, error: t('mcp.refusal.busy') };
     try {
       const snapshot = await deps.observeTab();
-      if (!snapshot) return { ok: false, error: '대상 탭을 찾을 수 없습니다.' };
+      if (!snapshot) return { ok: false, error: t('mcp.refusal.noTab') };
       return { ok: true, result: formatObservation(snapshot) };
     } finally {
       release();

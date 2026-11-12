@@ -1,0 +1,100 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { AgentLoop } from '../extension/agent/agent-loop.js';
+import { captureReplayStep, normalizeReplayPath, replayGuard } from '../extension/agent/replay.js';
+import { buildSettingsExport } from '../extension/settings-transfer.js';
+import { SchedulerManager } from '../extension/agent/scheduler.js';
+
+const token = 's3cret';
+const ordinaryUrl = 'https://app.example/inbox';
+const target = { role: 'link', name: 'Continue', label: '', region: '["",null]', type: '', href: ordinaryUrl };
+const guard = { url: ordinaryUrl, digest: 'a'.repeat(64) };
+const path = () => ({ version: 1, steps: [{ before: { ...guard }, after: { ...guard }, action: { action: 'click' }, target: { ...target } }] });
+
+for (const route of ['reset', 'reset-password', 'password/reset', 'forgot', 'forgot-password', 'password', 'set-password', 'confirm', 'confirmation', 'join', 'signup', 'sign-up', 'sign%20up', 'register', 'registration', 'unsubscribe', 'verify', 'invite', 'magic-link', 'oauth', '%72eset', 'reset%2Fnested', 'accept-invite', 'team-invite', 'email-verification', 'new-password', 'forgotten-password', 'change-password', 'team_INVITE', 'email.verification', 'account=confirm', 'accept%2Dinvite', 'forgot%20password', 'reset+password', 'accept+invite', 'reset~abc', 'reset:abc', 'u/3f9a8c7d6e5b4a3f2e1d0c9b', 'u/aB3dE5gH7jK9mN2pQ4sT6vW8xY0zABCD', 'accounts/aB3+dE5gH7jK9mN2pQ4sT6vW8xY0zABCDeF1==', 'accounts/aB3%2FdE5gH7jK9mN2pQ4sT6vW8xY0zABCDeF1==', 'search/100%']) {
+  test(`sensitive route ${route} is excluded from capture, guards and all exported URL positions`, async () => {
+    const url = `https://app.example/${route}/${token}`;
+    const snapshot = { url: ordinaryUrl, interactiveElements: [{ ref: 1, role: 'link', text: 'Continue', href: url }] };
+    assert.equal(captureReplayStep(snapshot, { action: 'click', ref: 1 }, 0), null);
+    assert.equal(captureReplayStep(snapshot, { action: 'navigate', url }, 0), null);
+    assert.equal(await replayGuard({ ...snapshot, url }), null);
+    for (const position of ['before', 'after', 'target', 'action']) {
+      const replayPath = path();
+      const step = replayPath.steps[0];
+      if (position === 'target') step.target.href = url;
+      else if (position === 'action') {
+        step.action = { action: 'navigate', url };
+        step.target = null;
+      } else step[position].url = url;
+      assert.equal(normalizeReplayPath(replayPath), null);
+      const exported = buildSettingsExport({}, [{ command: '/task', prompt: 'Task', replayPath }]);
+      assert.equal(Object.hasOwn(exported.shortcuts[0], 'replayPath'), false);
+      assert.equal(JSON.stringify(exported).includes(token), false);
+    }
+  });
+}
+
+test('ordinary words containing sensitive substrings still support replay and export', async () => {
+  for (const route of ['author', 'tokenizer', 'invited-team', 'resettable', 'confirmationary', 'news/the-top-10-things-everyone-should-know-about-javascript-2025', 'products/iphone-15-pro-max-256gb-space-black-unlocked', 'docs/getting-started-with-web-components-v2-guide']) {
+    const url = `https://app.example/${route}/42`;
+    const snapshot = { url, interactiveElements: [{ ref: 1, role: 'link', text: 'Continue', href: url }] };
+    assert.ok(captureReplayStep(snapshot, { action: 'click', ref: 1 }, 0));
+    assert.equal((await replayGuard(snapshot)).url, url);
+    const replayPath = path();
+    replayPath.steps[0].target.href = url;
+    assert.deepEqual(buildSettingsExport({}, [{ replayPath }]).shortcuts[0].replayPath, replayPath);
+  }
+});
+
+test('ordinary replay paths survive export and unknown replay metadata is discarded', () => {
+  const replayPath = path();
+  replayPath.steps[0].privateUrl = `https://app.example/reset/${token}`;
+  const exported = buildSettingsExport({}, [{ command: '/task', prompt: 'Task', replayPath }]);
+  assert.deepEqual(exported.shortcuts[0].replayPath, path());
+  assert.equal(JSON.stringify(exported).includes(token), false);
+});
+
+test('clicking a reset link completes normally without retaining a replay path or exporting its token', async () => {
+  for (const exposedHref of [true, false]) {
+    let clicked = false;
+    let query = 0;
+    const url = `https://app.example/reset/${token}`;
+    const tab = { id: 1, windowId: 1, url: ordinaryUrl, title: 'Inbox' };
+    globalThis.chrome = { tabs: { get: async () => tab, query: async () => [tab] } };
+    const cdp = {
+      beginSession: async () => {},
+      endSession: async () => {},
+      takeSnapshot: async () => ({ url: clicked ? url : ordinaryUrl, title: 'Inbox', visibleText: clicked ? 'Reset password' : 'Ready', interactiveElements: clicked ? [] : [{ ref: 1, role: 'link', text: 'Continue', ...(exposedHref ? { href: url } : {}) }] }),
+      click: async () => { clicked = true; return { ok: true }; },
+    };
+    const bridge = { queryAction: async () => ({ success: true, action: query++ === 0 ? { action: 'click', ref: 1 } : { action: 'done', message: 'Complete' } }), stop() {} };
+    const result = await new AgentLoop({ cdpController: cdp }).start({ goal: 'Continue', targetTabId: 1, bridgeClient: bridge, vision: false });
+    assert.equal(clicked, true);
+    assert.equal(result.success, true);
+    assert.equal(result.replayPath, null);
+    const exported = buildSettingsExport({}, [{ command: '/task', prompt: 'Continue', replayPath: result.replayPath }]);
+    assert.equal(JSON.stringify(exported).includes(token), false);
+  }
+});
+
+test('reading legacy shortcuts removes unsafe replay paths from persistent storage without rewriting clean data', async () => {
+  const unsafe = path();
+  unsafe.steps[0].after.url = `https://app.example/forgot-password/${token}`;
+  const store = { savedShortcuts: [
+    { id: 'unsafe', command: '/unsafe', prompt: 'Unsafe', replayPath: unsafe },
+    { id: 'safe', command: '/safe', prompt: 'Safe', replayPath: path() },
+  ] };
+  let writes = 0;
+  globalThis.chrome = { storage: { local: {
+    get: async () => structuredClone(store),
+    set: async (data) => { writes++; Object.assign(store, structuredClone(data)); },
+  } } };
+  const scheduler = new SchedulerManager();
+  const shortcuts = await scheduler.getShortcuts();
+  assert.equal(Object.hasOwn(shortcuts[0], 'replayPath'), false);
+  assert.equal(JSON.stringify(store).includes(token), false);
+  assert.deepEqual(shortcuts[1].replayPath, path());
+  assert.equal(writes, 1);
+  assert.deepEqual(await scheduler.getShortcuts(), shortcuts);
+  assert.equal(writes, 1);
+});

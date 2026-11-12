@@ -24,7 +24,8 @@ import { icon } from './ui-icons.js';
 import { createStatusVerifier } from './status-verifier.js';
 import { renderMarkdown } from './markdown.js';
 import { baseModelIds, nearestEffort, resolveSelectedModel, supportedEfforts } from './model-options.js';
-import { DEFAULT_EXEC_SCOPE, EXEC_SCOPE_CONFIRMS, IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, isWiderScope, normalizeExecScope } from './agent/exec-scope.js';
+import { DEFAULT_EXEC_SCOPE, imageAttachmentsAllowed, isWiderScope, normalizeExecScope } from './agent/exec-scope.js';
+import { applyTranslations, normalizeLocalePreference, numberLocale, onLocaleChange, resolveLocale, setLocale, t } from './i18n.js';
 import { USER_IMAGE_MAX_COUNT } from './user-images.js';
 import { prepareUserImage } from './user-image-input.js';
 import { modelScreenAllowed } from './agent/screen-capture.js';
@@ -80,9 +81,9 @@ const btnPause = document.getElementById('btnPause');
 const btnResume = document.getElementById('btnResume');
 const btnSend = document.getElementById('btnSend');
 const btnStop = document.getElementById('btnStop');
-const PROMPT_PLACEHOLDER = promptInput.placeholder;
 
 const settingsDrawer = document.getElementById('settingsDrawer');
+const drawerLocaleSelect = document.getElementById('drawerLocaleSelect');
 const btnCloseSettings = document.getElementById('btnCloseSettings');
 const bridgeDot = document.getElementById('bridgeDot');
 const bridgeAddrText = document.getElementById('bridgeAddrText');
@@ -170,7 +171,7 @@ const settingsTransferError = document.getElementById('settingsTransferError');
 const settingsTransferStatus = document.getElementById('settingsTransferStatus');
 
 function modelChipLabel(id) {
-  if (!id || id === 'default') return 'agy 기본값';
+  if (!id || id === 'default') return t('model.default');
   const words = [];
   for (const part of String(id).split('-')) {
     const prev = words[words.length - 1];
@@ -203,7 +204,6 @@ function selectedModel() {
   return composerModelSelect?.value || 'default';
 }
 
-const EFFORT_LABELS = { low: '낮음', medium: '중간', high: '높음' };
 let availableModels = [];
 let preferredEffort = 'low';
 
@@ -214,7 +214,7 @@ function renderEffortOptions() {
   for (const effort of efforts) {
     const opt = document.createElement('option');
     opt.value = effort;
-    opt.textContent = EFFORT_LABELS[effort];
+    opt.textContent = t(`effort.${effort}`);
     composerEffortSelect.appendChild(opt);
   }
   composerEffortSelect.value = nearestEffort(efforts, preferredEffort);
@@ -231,9 +231,7 @@ function renderModelScreenAvailability() {
   const allowed = imageAttachmentsAllowed(execScope);
   drawerModelScreenToggle.disabled = !allowed;
   if (drawerModelScreenHint) {
-    drawerModelScreenHint.textContent = allowed
-      ? '켜면 매 관찰마다 화면을 이미지로 모델에 보냅니다(실행당 최대 20장). 가림 처리된 입력값도 이미지에 보이며 토큰 사용량이 늘어납니다.'
-      : '브라우저 전용 실행에서는 사용할 수 없습니다. 로컬 읽기 이상 실행에서 켤 수 있습니다.';
+    drawerModelScreenHint.textContent = t(allowed ? 'settings.modelScreenHint' : 'settings.modelScreenHintDisabled');
   }
 }
 
@@ -258,7 +256,7 @@ const scheduler = new SchedulerManager();
 const bridgeClient = new BridgeClient();
 bridgeClient.onMcpRequest = (msg) => {
   handleIncomingMcp(msg).catch((err) => {
-    bridgeClient.replyMcp({ id: msg?.id, ok: false, error: secretVault.redact(err?.message || '요청을 처리하지 못했습니다.') });
+    bridgeClient.replyMcp({ id: msg?.id, ok: false, error: secretVault.redact(err?.message || t('panel.requestFailed')) });
   });
 };
 
@@ -375,80 +373,64 @@ const historyView = createHistoryView({
   },
 });
 
-const CONNECTION_STATES = {
-  ready: { dot: 'online', title: 'agy 준비됨' },
-  connecting: { dot: 'connecting', title: '브리지에 연결 중' },
-  offline: {
-    dot: 'offline',
-    title: '브리지 연결 끊김',
-    banner: {
-      icon: 'plug',
-      title: '브리지에 연결할 수 없어요',
-      text: ['터미널에서 ', { code: 'npm start' }, ' 로 브리지를 켜 주세요. 자동으로 다시 연결을 시도합니다.'],
-      retry: '다시 연결',
+function connectionStates() {
+  const retryReconnect = t('conn.retryReconnect');
+  const retryCheck = t('conn.retryCheck');
+  return {
+    ready: { dot: 'online', title: t('conn.ready.title') },
+    connecting: { dot: 'connecting', title: t('topbar.connecting') },
+    offline: {
+      dot: 'offline',
+      title: t('conn.offline.title'),
+      banner: {
+        icon: 'plug',
+        title: t('conn.offline.bannerTitle'),
+        text: [t('conn.offline.textBefore'), { code: 'npm start' }, t('conn.offline.textAfter')],
+        retry: retryReconnect,
+      },
     },
-  },
-  token: {
-    dot: 'offline',
-    title: '토큰 불일치',
-    banner: {
-      icon: 'key',
-      title: '브리지 토큰을 자동으로 받지 못했어요',
-      text: ['브리지를 다시 시작한 뒤 다시 연결해 보세요. 계속 안 되면 설정의 고급 설정에 ', { code: 'bridge/secret.token' }, ' 값을 붙여 넣으세요.'],
-      retry: '다시 연결',
+    token: {
+      dot: 'offline',
+      title: t('conn.token.title'),
+      banner: {
+        icon: 'key',
+        title: t('conn.token.bannerTitle'),
+        text: [t('conn.token.textBefore'), { code: 'bridge/secret.token' }, t('conn.token.textAfter')],
+        retry: retryReconnect,
+      },
     },
-  },
-  notInstalled: {
-    dot: 'offline',
-    title: 'agy CLI 미설치',
-    banner: {
-      icon: 'terminal',
-      title: 'agy CLI를 찾을 수 없어요',
-      text: ['agy를 설치하거나 ', { code: 'AGY_PATH' }, ' 를 지정한 뒤 브리지를 다시 시작하세요.'],
-      retry: '다시 확인',
+    notInstalled: {
+      dot: 'offline',
+      title: t('conn.missing.title'),
+      banner: {
+        icon: 'terminal',
+        title: t('conn.missing.bannerTitle'),
+        text: [t('conn.missing.textBefore'), { code: 'AGY_PATH' }, t('conn.missing.textAfter')],
+        retry: retryCheck,
+      },
     },
-  },
-  notLoggedIn: {
-    dot: 'warning',
-    title: 'agy CLI 미로그인',
-    banner: {
-      icon: 'key',
-      title: 'agy CLI에 로그인되어 있지 않아요',
-      text: ['터미널에서 agy에 로그인한 뒤 다시 확인하세요.'],
-      retry: '다시 확인',
+    notLoggedIn: {
+      dot: 'warning',
+      title: t('conn.login.title'),
+      banner: { icon: 'key', title: t('conn.login.bannerTitle'), text: [t('conn.login.text')], retry: retryCheck },
     },
-  },
-  checkTimeout: {
-    dot: 'warning',
-    title: 'agy 상태 확인 실패 (시간 초과)',
-    banner: {
-      icon: 'alert',
-      title: 'agy 상태 확인이 시간 안에 끝나지 않았어요',
-      text: ['로그인 문제가 아닐 수 있어요. 이 PC의 디스크나 네트워크가 느린지 확인한 뒤 다시 확인하세요.'],
-      retry: '다시 확인',
+    checkTimeout: {
+      dot: 'warning',
+      title: t('conn.timeout.title'),
+      banner: { icon: 'alert', title: t('conn.timeout.bannerTitle'), text: [t('conn.timeout.text')], retry: retryCheck },
     },
-  },
-  checkFailed: {
-    dot: 'warning',
-    title: 'agy 상태 확인 실패',
-    banner: {
-      icon: 'alert',
-      title: 'agy CLI가 상태 확인에 실패했어요',
-      text: ['브리지 터미널의 로그를 확인한 뒤 다시 확인하세요.'],
-      retry: '다시 확인',
+    checkFailed: {
+      dot: 'warning',
+      title: t('conn.failed.title'),
+      banner: { icon: 'alert', title: t('conn.failed.bannerTitle'), text: [t('conn.failed.text')], retry: retryCheck },
     },
-  },
-  error: {
-    dot: 'offline',
-    title: 'agy 상태 오류',
-    banner: {
-      icon: 'alert',
-      title: 'agy 상태를 확인하지 못했어요',
-      text: ['브리지 터미널의 로그를 확인한 뒤 다시 시도하세요.'],
-      retry: '다시 확인',
+    error: {
+      dot: 'offline',
+      title: t('conn.error.title'),
+      banner: { icon: 'alert', title: t('conn.error.bannerTitle'), text: [t('conn.error.text')], retry: retryCheck },
     },
-  },
-};
+  };
+}
 
 function renderBannerText(target, parts) {
   const nodes = parts.map((part) => {
@@ -460,8 +442,12 @@ function renderBannerText(target, parts) {
   target.replaceChildren(...nodes);
 }
 
+let currentConnectionState = 'connecting';
+
 function setConnectionState(state) {
-  const config = CONNECTION_STATES[state] || CONNECTION_STATES.error;
+  currentConnectionState = state;
+  const states = connectionStates();
+  const config = states[state] || states.error;
   globalStatusDot.className = `status-dot ${config.dot}`;
   globalStatusDot.title = config.title;
   btnSend.disabled = state !== 'ready';
@@ -488,9 +474,52 @@ function setBridgeIndicator(connected) {
   bridgeAddrText.textContent = `ws://${bridgeClient.host}:${bridgeClient.port}`;
 }
 
+const AGY_BADGE_KEYS = [
+  'settings.checking',
+  'agy.badge.offline',
+  'conn.token.title',
+  'agy.badge.notInstalled',
+  'agy.badge.checkFailed',
+  'agy.badge.notLoggedIn',
+  'agy.badge.loggedIn',
+];
+let agyBadgeKey = 'settings.checking';
+let agyBadgeTone = '';
+
 function setAgyBadge(text, tone) {
+  agyBadgeKey = AGY_BADGE_KEYS.find((key) => t(key) === text) || null;
+  agyBadgeTone = tone || '';
   agyDot.className = tone ? `status-dot ${tone}` : 'status-dot';
   agyDrawerBadge.textContent = text;
+}
+
+function localeFor(preference) {
+  return resolveLocale(preference, globalThis.chrome?.i18n?.getUILanguage?.());
+}
+
+function setUiLocalePreference(value) {
+  const preference = normalizeLocalePreference(value);
+  if (drawerLocaleSelect) drawerLocaleSelect.value = preference;
+  setLocale(localeFor(preference));
+}
+
+function renderLocale() {
+  applyTranslations();
+  renderPromptPlaceholder();
+  const defaultModelOption = composerModelSelect?.querySelector('option[value="default"]');
+  if (defaultModelOption) defaultModelOption.textContent = modelChipLabel('default');
+  renderEffortOptions();
+  renderModelScreenAvailability();
+  setConnectionState(currentConnectionState);
+  if (agyBadgeKey) setAgyBadge(t(agyBadgeKey), agyBadgeTone);
+  secretSettings.refresh();
+  historyView.refresh();
+  renderAttachmentStrip();
+  closeTabPicker();
+  if (!slashPopup.classList.contains('hidden')) hideSlashPopup();
+  renderShortcutsList();
+  if (!settingsDrawer.classList.contains('hidden')) refreshHistorySummary();
+  refreshActiveTab();
 }
 
 async function init() {
@@ -507,7 +536,13 @@ async function init() {
     'userInstructions',
     'applyUserInstructionsToScheduled',
     'scheduledNotificationsEnabled',
+    'uiLocale',
   ]);
+  const initialLocalePreference = normalizeLocalePreference(stored.uiLocale);
+  if (drawerLocaleSelect) drawerLocaleSelect.value = initialLocalePreference;
+  setLocale(localeFor(initialLocalePreference));
+  applyTranslations();
+  onLocaleChange(renderLocale);
   const port = Number(stored.bridgePort) || 8765;
   bridgeClient.setPort(port);
   if (drawerPortInput) drawerPortInput.value = port;
@@ -553,6 +588,7 @@ async function init() {
       applyUserInstructionsToScheduled = changes.applyUserInstructionsToScheduled.newValue === true;
       if (drawerUserInstructionsScheduled) drawerUserInstructionsScheduled.checked = applyUserInstructionsToScheduled;
     }
+    if (changes.uiLocale) setUiLocalePreference(changes.uiLocale.newValue);
     if (changes.scheduledNotificationsEnabled && drawerScheduledNotificationsToggle) {
       drawerScheduledNotificationsToggle.checked = changes.scheduledNotificationsEnabled.newValue !== false;
     }
@@ -577,7 +613,7 @@ async function init() {
     if (!connected) {
       statusVerifier.reset();
       setBridgeIndicator(false);
-      setAgyBadge('브리지 미연결');
+      setAgyBadge(t('agy.badge.offline'));
       setConnectionState('offline');
       scheduleAutoReconnect();
     } else {
@@ -613,7 +649,7 @@ async function refreshHistorySummary() {
     if (seq !== historySummarySeq) return;
     renderHistorySummary(historySummary, entries, settings);
   } catch (_) {
-    if (seq === historySummarySeq) historySummary.textContent = '기록 요약을 불러오지 못했습니다. 설정을 다시 열어 주세요.';
+    if (seq === historySummarySeq) historySummary.textContent = t('settings.historySummaryFailed');
   }
 }
 
@@ -708,10 +744,10 @@ async function connectBridgeOnce(silent) {
     if (!silent) {
       setBridgeIndicator(false);
       if (tokenMismatch) {
-        setAgyBadge('토큰 불일치', 'offline');
+        setAgyBadge(t('conn.token.title'), 'offline');
         setConnectionState('token');
       } else {
-        setAgyBadge('브리지 미연결');
+        setAgyBadge(t('agy.badge.offline'));
         setConnectionState('offline');
       }
       scheduleAutoReconnect();
@@ -796,7 +832,7 @@ async function openTabPicker() {
   tabPicker.classList.remove('hidden');
   tabContextPill.setAttribute('aria-expanded', 'true');
   tabPickerList.replaceChildren();
-  tabPickerStatus.textContent = '탭을 불러오는 중…';
+  tabPickerStatus.textContent = t('tabPicker.loading');
   try {
     const tabs = await chrome.tabs.query({ currentWindow: true });
     if (tabPicker.classList.contains('hidden')) return;
@@ -827,10 +863,10 @@ async function openTabPicker() {
       });
       tabPickerList.appendChild(button);
     }
-    tabPickerStatus.textContent = tabs.length ? '선택은 다음 한 번의 실행에만 적용됩니다.' : '현재 창에 탭이 없습니다.';
+    tabPickerStatus.textContent = t(tabs.length ? 'tabPicker.hint' : 'tabPicker.empty');
     btnResetTargetTab.focus();
   } catch (_) {
-    tabPickerStatus.textContent = '탭 목록을 불러오지 못했습니다. 닫고 다시 열어 주세요.';
+    tabPickerStatus.textContent = t('tabPicker.failed');
   }
 }
 
@@ -858,7 +894,7 @@ async function refreshActiveTab() {
     if (!tabId) {
       if (!running) {
         currentTab = null;
-        contextHost.textContent = '탭 없음';
+        contextHost.textContent = t('tab.none');
         showTabIcon(null);
       }
       return;
@@ -872,7 +908,7 @@ async function refreshActiveTab() {
       }
     }
     if (!tab) {
-      if (!running) contextHost.textContent = '탭 없음';
+      if (!running) contextHost.textContent = t('tab.none');
       return;
     }
     if (!running) {
@@ -883,20 +919,20 @@ async function refreshActiveTab() {
       try {
         tab = await chrome.tabs.get(selectedTargetTabId);
       } catch (_) {
-        contextHost.textContent = '이번 실행 · 닫힌 탭';
-        tabContextPill.title = '선택한 탭이 닫혔습니다. 실행 대상을 다시 선택하세요.';
+        contextHost.textContent = t('tab.oneShotClosed');
+        tabContextPill.title = t('tab.closedTitle');
         showTabIcon(null);
         return;
       }
     }
 
     const oneShot = !running && selectedTargetTabId;
-    contextHost.textContent = `${oneShot ? '이번 실행 · ' : ''}${tabDomain(tab)}`;
-    const label = oneShot ? '이번 실행 대상' : '대상 탭';
+    contextHost.textContent = `${oneShot ? t('tab.oneShotPrefix') : ''}${tabDomain(tab)}`;
+    const label = t(oneShot ? 'tab.oneShotLabel' : 'composer.targetTab');
     tabContextPill.title = tab.title ? `${label} · ${tab.title}` : label;
     showTabIcon(tab);
   } catch (err) {
-    contextHost.textContent = '탭 오류';
+    contextHost.textContent = t('tab.error');
   }
 }
 
@@ -917,17 +953,17 @@ async function validateSubmitPrerequisites(goal, options) {
       }
     } else if (evaluation.reason === 'bridge_offline') {
       if (!options?.silentRefusal) {
-        showSubmitRefusal(goal, '브리지 서버에 연결되어 있지 않아 작업을 시작할 수 없습니다.', {
-          badge: '시작 안 됨',
-          title: '시작할 수 없음',
+        showSubmitRefusal(goal, t('refuse.bridgeOffline'), {
+          badge: t('refuse.badge'),
+          title: t('refuse.title'),
           note: options?.note || '',
         });
       }
     } else if (evaluation.reason === 'agy_not_ready') {
       if (!options?.silentRefusal) {
-        showSubmitRefusal(goal, 'agy CLI가 준비되지 않아 작업을 시작할 수 없습니다. 상태 배너를 확인하세요.', {
-          badge: '시작 안 됨',
-          title: '시작할 수 없음',
+        showSubmitRefusal(goal, t('refuse.agyNotReady'), {
+          badge: t('refuse.badge'),
+          title: t('refuse.title'),
           note: options?.note || '',
         });
       }
@@ -962,9 +998,9 @@ async function validateSubmitPrerequisites(goal, options) {
   if (!options.targetTabId) {
     submitGate.leave();
     if (!options?.silentRefusal) {
-      showSubmitRefusal(goal, '대상 탭을 찾을 수 없습니다.', {
-        badge: '시작 안 됨',
-        title: '시작할 수 없음',
+      showSubmitRefusal(goal, t('refuse.noTab'), {
+        badge: t('refuse.badge'),
+        title: t('refuse.title'),
         note: options?.note || '',
       });
     }
@@ -994,17 +1030,22 @@ function setRunningUI(running, { isScheduled = false, pauseState = 'none' } = {}
   tabContextPill.classList.toggle('is-live', running);
   tabContextPill.disabled = running;
   if (running) closeTabPicker();
-  if (!running) {
-    promptInput.placeholder = PROMPT_PLACEHOLDER;
-  } else if (isScheduled) {
-    promptInput.placeholder = '끝나면 이어서 시킬 수 있어요';
-  } else if (pauseState === 'paused') {
-    promptInput.placeholder = '일시정지됨 · 추가 안내 입력 후 계속 (500자 이하)';
-  } else if (pauseState === 'pausing') {
-    promptInput.placeholder = '일시정지하는 중...';
-  } else {
-    promptInput.placeholder = '일시정지 후 안내를 넣거나 끝나면 이어서 시킬 수 있어요';
+  runningUiState = { running, isScheduled, pauseState };
+  renderPromptPlaceholder();
+}
+
+let runningUiState = { running: false, isScheduled: false, pauseState: 'none' };
+
+function renderPromptPlaceholder() {
+  const { running, isScheduled, pauseState } = runningUiState;
+  let key = 'composer.promptPlaceholder';
+  if (running) {
+    if (isScheduled) key = 'composer.placeholderScheduled';
+    else if (pauseState === 'paused') key = 'composer.placeholderPaused';
+    else if (pauseState === 'pausing') key = 'composer.placeholderPausing';
+    else key = 'composer.placeholderRunning';
   }
+  promptInput.placeholder = t(key);
 }
 
 function updateTurnPauseUI(turn, isScheduled, pauseState) {
@@ -1017,7 +1058,7 @@ function updateTurnPauseUI(turn, isScheduled, pauseState) {
   }
   if (paused) {
     if (pendingImages.length > 0) {
-      setAttachmentHint('첨부된 이미지는 일시정지 재개에 포함되지 않고 다음 새 요청에 남아요.');
+      setAttachmentHint(t('attach.pausedKeep'));
     }
     promptInput.focus();
   } else if (pauseState === 'none') {
@@ -1207,7 +1248,7 @@ function isUsableReplayValue(value) {
 function collectReplayInputs(replayPath) {
   const inputs = {};
   for (const slot of replayInputSlots(replayPath)) {
-    const value = window.prompt(`${slot} 값을 입력해 주세요. 비워 두면 일반 에이전트가 처리합니다.`, '');
+    const value = window.prompt(t('replay.prompt', { slot }), '');
     if (value === null) return null;
     if (isUsableReplayValue(value)) inputs[slot] = value;
   }
@@ -1220,25 +1261,25 @@ async function handleUserSubmit(promptText, options = {}) {
   if (!secretVaultLoaded) await refreshSecretVault();
   const goal = secretVault.redact(rawGoal);
   if (fromComposer && preparingImageCount > 0) {
-    setAttachmentHint('이미지를 준비하는 중이에요. 잠시 후 다시 보내 주세요.');
+    setAttachmentHint(t('attach.preparing'));
     return false;
   }
   if (fromComposer && !goal && pendingImages.length > 0) {
-    setAttachmentHint('이미지와 함께 보낼 요청을 입력해 주세요.');
+    setAttachmentHint(t('attach.needGoal'));
     return false;
   }
   if (fromComposer && pendingImages.length > 0 && secretVault.entries.length > 0) {
-    setAttachmentHint('비밀 값이 설정돼 있어 이미지를 첨부할 수 없어요. 이미지에 비밀 값이 보일 수 있어 가릴 수 없습니다. 이미지를 지운 뒤 다시 보내 주세요.');
+    setAttachmentHint(t('attach.secretBlocked'));
     return false;
   }
   if (fromComposer && pendingImages.length > 0 && !imageAttachmentsAllowed(execScope)) {
-    setAttachmentHint(IMAGE_ATTACHMENT_SCOPE_MESSAGE);
+    setAttachmentHint(t('attach.scopeDenied'));
     return false;
   }
   if (agyCheckPending) {
     if (submitAwaitingCheck) return false;
     submitAwaitingCheck = true;
-    setAttachmentHint('agy 상태를 확인하는 중이에요. 확인이 끝나면 바로 시작합니다.');
+    setAttachmentHint(t('attach.checkingAgy'));
     try {
       await agyCheckPending;
     } catch (_) {
@@ -1287,7 +1328,7 @@ function stopCurrentExecution() {
     currentAgentLoop.stop();
   }
   bridgeClient.stop();
-  setTurnStatus(currentTurnElements, '중지하는 중');
+  setTurnStatus(currentTurnElements, t('turn.stopping'));
 }
 
 function startNewChat() {
@@ -1310,41 +1351,43 @@ function startNewChat() {
   promptInput.focus();
 }
 
-const ACTION_META = {
-  click: ['클릭', 'pointer'],
-  double_click: ['더블 클릭', 'pointer'],
-  right_click: ['우클릭', 'pointer'],
-  click_at: ['좌표 클릭', 'pointer'],
-  drag: ['드래그', 'move'],
-  hover: ['가리키기', 'target'],
-  type: ['입력', 'type'],
-  form_input: ['입력', 'type'],
-  press_key: ['키 입력', 'keyboard'],
-  scroll: ['스크롤', 'scroll'],
-  navigate: ['이동', 'navigate'],
-  history: ['기록 이동', 'undo'],
-  snapshot: ['페이지 확인', 'eye'],
-  read: ['읽기', 'file'],
-  extract_table: ['표 추출', 'file'],
-  find: ['찾기', 'search'],
-  find_search: ['검색', 'search'],
-  wait: ['대기', 'clock'],
-  javascript: ['스크립트', 'code'],
-  read_console: ['콘솔 확인', 'terminal'],
-  read_network: ['네트워크 확인', 'activity'],
-  list_tools: ['사이트 도구', 'wrench'],
-  call_tool: ['도구 실행', 'wrench'],
-  upload: ['파일 업로드', 'upload'],
-  dialog: ['대화상자', 'message'],
-  list_tabs: ['탭 목록', 'list'],
-  switch_tab: ['탭 전환', 'swap'],
-  new_tab: ['새 탭', 'tabPlus'],
-  close_tab: ['탭 닫기', 'x'],
-  save_pdf: ['PDF 저장', 'download'],
-  user_note: ['안내 추가', 'message'],
-  timeout: ['제한 도달', 'clock'],
+const ACTION_ICONS = {
+  click: 'pointer',
+  double_click: 'pointer',
+  right_click: 'pointer',
+  click_at: 'pointer',
+  drag: 'move',
+  hover: 'target',
+  type: 'type',
+  form_input: 'type',
+  press_key: 'keyboard',
+  scroll: 'scroll',
+  navigate: 'navigate',
+  history: 'undo',
+  snapshot: 'eye',
+  read: 'file',
+  extract_table: 'file',
+  find: 'search',
+  find_search: 'search',
+  wait: 'clock',
+  javascript: 'code',
+  read_console: 'terminal',
+  read_network: 'activity',
+  list_tools: 'wrench',
+  call_tool: 'wrench',
+  upload: 'upload',
+  dialog: 'message',
+  list_tabs: 'list',
+  switch_tab: 'swap',
+  new_tab: 'tabPlus',
+  close_tab: 'x',
+  save_pdf: 'download',
+  user_note: 'message',
+  timeout: 'clock',
 };
 
+const STEP_RETRY_STATUS = '재시도';
+const DONE_FALLBACK_MESSAGE = '작업 완료';
 const TERMINAL_STEP_ACTIONS = new Set(['error', 'timeout', 'stall', 'read_limit', 'budget']);
 
 function describeAction(actionText) {
@@ -1353,7 +1396,9 @@ function describeAction(actionText) {
   const ref = raw.match(/\[Ref ([^\]]+)\]/);
   let detail = rest.join(' ').replace(/\[Ref [^\]]+\]/g, '').replace(/https?:\/\//g, '').trim();
   if (!detail && ref) detail = `ref ${ref[1]}`;
-  const [verb, iconName] = ACTION_META[type.toLowerCase()] || [type || '동작', 'zap'];
+  const actionKey = type.toLowerCase();
+  const iconName = ACTION_ICONS[actionKey] || 'zap';
+  const verb = ACTION_ICONS[actionKey] ? t(`action.${actionKey}`) : (type || t('action.fallback'));
   return { verb, iconName, detail };
 }
 
@@ -1375,7 +1420,7 @@ function appendUserMessage(text, imageCount = 0, note = '') {
   if (imageCount > 0) {
     const imageNote = document.createElement('div');
     imageNote.className = 'user-msg-note';
-    imageNote.textContent = `이미지 ${imageCount}장 첨부`;
+    imageNote.textContent = t('turn.imageCount', { count: imageCount });
     div.appendChild(imageNote);
   }
   messageStream.appendChild(div);
@@ -1385,40 +1430,40 @@ function appendUserMessage(text, imageCount = 0, note = '') {
 function createAssistantTurn() {
   const turnCard = document.createElement('section');
   turnCard.className = 'agent-turn is-running';
-  turnCard.setAttribute('aria-label', 'agy 응답');
+  turnCard.setAttribute('aria-label', t('turn.aria'));
 
   turnCard.innerHTML = `
     <div class="sr-only turn-live-status" role="status" aria-live="polite"></div>
     <div class="sr-only turn-live-result" role="status" aria-live="polite"></div>
     <button type="button" class="turn-summary" aria-expanded="true" disabled>
       <span class="turn-summary-icon"><span class="spinner"></span></span>
-      <span class="turn-status-text">생각 중</span>
+      <span class="turn-status-text">${t('turn.thinking')}</span>
       <span class="turn-meta">STEP 00 · 0:00</span>
       ${icon('chevronDown', 14, 'turn-chevron')}
     </button>
     <div class="turn-trace">
       <details class="turn-thought hidden">
-        <summary>생각 과정 ${icon('chevronRight', 14)}</summary>
+        <summary><span data-i18n="turn.thoughtSummary"></span> ${icon('chevronRight', 14)}</summary>
         <div class="thought-body"></div>
       </details>
       <ol class="step-list"></ol>
     </div>
     <div class="turn-result"></div>
     <div class="turn-tools hidden">
-      <button type="button" class="tool-btn tool-copy" aria-label="답변 복사" title="답변 복사">${icon('copy', 16)}</button>
-      <button type="button" class="tool-btn tool-copy-table hidden" aria-label="표 복사(TSV)" title="답변의 모든 표 복사 · 표 사이는 빈 행으로 구분">${icon('copy', 16)}<span>표 복사(TSV)</span></button>
-      <button type="button" class="tool-btn tool-save-csv hidden" aria-label="CSV 저장" title="답변의 모든 표 저장 · 표 사이는 빈 행으로 구분">${icon('download', 16)}<span>CSV 저장</span></button>
-      <button type="button" class="tool-btn tool-save">${icon('bookmark', 16)}<span>단축키로 저장</span></button>
-      <button type="button" class="tool-btn tool-recording hidden" aria-label="실행 녹화" title="실행 녹화" aria-pressed="true">${icon('film', 16)}</button>
-      <button type="button" class="tool-btn tool-logs" aria-label="콘솔과 네트워크 로그" title="콘솔 · 네트워크" aria-pressed="false">${icon('terminal', 16)}</button>
+      <button type="button" class="tool-btn tool-copy" data-i18n-aria-label="turn.copyAnswer" data-i18n-title="turn.copyAnswer">${icon('copy', 16)}</button>
+      <button type="button" class="tool-btn tool-copy-table hidden" data-i18n-aria-label="turn.copyTableAria" data-i18n-title="turn.copyTableTitle">${icon('copy', 16)}<span data-i18n="turn.copyTableAria"></span></button>
+      <button type="button" class="tool-btn tool-save-csv hidden" data-i18n-aria-label="turn.saveCsvAria" data-i18n-title="turn.saveCsvTitle">${icon('download', 16)}<span data-i18n="turn.saveCsvAria"></span></button>
+      <button type="button" class="tool-btn tool-save">${icon('bookmark', 16)}<span data-i18n="turn.saveShortcut"></span></button>
+      <button type="button" class="tool-btn tool-recording hidden" data-i18n-aria-label="turn.recording" data-i18n-title="turn.recording" aria-pressed="true">${icon('film', 16)}</button>
+      <button type="button" class="tool-btn tool-logs" data-i18n-aria-label="turn.logsAria" data-i18n-title="turn.logsTitle" aria-pressed="false">${icon('terminal', 16)}</button>
     </div>
     <div class="turn-recording hidden">
-      <button type="button" class="recording-thumb" aria-label="녹화 크게 보기" title="크게 보기"><img class="run-gif" alt="실행 녹화" hidden /></button>
+      <button type="button" class="recording-thumb" data-i18n-aria-label="turn.recordingEnlarge" data-i18n-title="turn.enlarge"><img class="run-gif" data-i18n-alt="turn.recording" hidden /></button>
       <div class="recording-info">
-        <span class="recording-title">실행 녹화</span>
+        <span class="recording-title" data-i18n="turn.recording"></span>
         <span class="recording-meta"></span>
       </div>
-      <button type="button" class="icon-btn recording-download" aria-label="녹화 저장" title="녹화 저장">${icon('download', 16)}</button>
+      <button type="button" class="icon-btn recording-download" data-i18n-aria-label="turn.recordingSave" data-i18n-title="turn.recordingSave">${icon('download', 16)}</button>
     </div>
     <div class="turn-logs hidden">
       <div class="log-label">Steps</div>
@@ -1432,12 +1477,13 @@ function createAssistantTurn() {
         </table>
       </div>
       <div class="log-label">Console</div>
-      <pre class="console-log">기록 없음</pre>
+      <pre class="console-log">${t('turn.noLog')}</pre>
       <div class="log-label">Network</div>
-      <pre class="network-log">기록 없음</pre>
+      <pre class="network-log">${t('turn.noLog')}</pre>
     </div>
   `;
 
+  applyTranslations(turnCard);
   messageStream.appendChild(turnCard);
   scrollChatToBottom();
 
@@ -1503,7 +1549,7 @@ function wireTurnControls(turn) {
     openSettingsDrawer();
     formReplay = turn.replayPath ? { prompt: (turn.goal || '').trim(), replayPath: turn.replayPath } : null;
     if (schedPrompt) schedPrompt.value = turn.goal || currentAgentLoop?.goal || '';
-    if (schedTitle) schedTitle.value = '완료된 작업: ' + (turn.goal || '').slice(0, 20);
+    if (schedTitle) schedTitle.value = t('turn.savedTitlePrefix') + (turn.goal || '').slice(0, 20);
     if (schedCmd) {
       schedCmd.value = await scheduler.suggestTaskCommand();
       schedCmd.focus();
@@ -1606,18 +1652,18 @@ function finishTurn(turn) {
   const tokenNote = describeTokenSuffix(turn.metrics);
   const tokenSuffix = tokenNote ? ` · ${tokenNote}` : '';
   let summaryIcon = 'check';
-  let summaryText = steps ? `${steps}단계 완료 · ${elapsed}${tokenSuffix}` : `완료 · ${elapsed}`;
+  const stepsLabel = t(steps === 1 ? 'turn.steps.one' : 'turn.steps.other', { steps });
+  const labeledSummary = (label) => (steps ? t('turn.summaryLabeled', { steps: stepsLabel, label, suffix: tokenSuffix }) : label);
+  let summaryText = steps ? t('turn.summaryDone', { steps: stepsLabel, elapsed, suffix: tokenSuffix }) : t('turn.summaryDoneNoSteps', { elapsed });
   if (outcome === 'stopped') {
     summaryIcon = 'stop';
-    summaryText = steps ? `${steps}단계 · 중지됨${tokenSuffix}` : '중지됨';
+    summaryText = labeledSummary(t('turn.stoppedLabel'));
   } else if (outcome === 'paused') {
     summaryIcon = 'info';
-    const label = turn.failureLabel || '상한 도달';
-    summaryText = steps ? `${steps}단계 · ${label}${tokenSuffix}` : label;
+    summaryText = labeledSummary(turn.failureLabel || t('outcome.paused'));
   } else if (outcome !== 'done') {
     summaryIcon = 'alert';
-    const label = turn.failureLabel || '중단됨';
-    summaryText = steps ? `${steps}단계 · ${label}${tokenSuffix}` : label;
+    summaryText = labeledSummary(turn.failureLabel || t('turn.abortedLabel'));
   }
   turn.summaryIcon.innerHTML = icon(summaryIcon, 14);
   turn.summaryIcon.dataset.tone = outcome;
@@ -1676,7 +1722,7 @@ function attachStepShot(turn, entry) {
   if (!img) {
     img = document.createElement('img');
     img.className = 'step-shot';
-    img.alt = '에이전트가 본 현재 화면';
+    img.alt = t('step.alt');
     turn.thoughtDetails.appendChild(img);
   }
   turn.thoughtDetails.classList.remove('hidden');
@@ -1696,7 +1742,7 @@ function appendThought(turn, line) {
 function buildStepItem(entry) {
   const { verb, iconName, detail } = describeAction(entry.action);
   const failed = entry.badge === 'blocked';
-  const retrying = failed && (!entry.status || entry.status === '재시도');
+  const retrying = failed && (!entry.status || entry.status === STEP_RETRY_STATUS);
   const item = document.createElement('li');
   item.className = failed ? `step is-failed${retrying ? '' : ' is-fatal'}` : 'step';
   item.innerHTML = `
@@ -1709,8 +1755,8 @@ function buildStepItem(entry) {
       ${entry.reason ? `<div class="step-reason">${escapeHtml(entry.reason)}</div>` : ''}
     </div>
     ${failed
-      ? `<span class="step-tag">${escapeHtml(entry.status || '재시도')}</span>`
-      : `<span class="step-state" title="완료">${icon('check', 14)}</span>`}
+      ? `<span class="step-tag">${escapeHtml(entry.status || t('step.retry'))}</span>`
+      : `<span class="step-state" title="${t('step.done')}">${icon('check', 14)}</span>`}
   `;
   return item;
 }
@@ -1736,7 +1782,7 @@ function handleStepLog(rawEntry, turn) {
   }
 
   if (entry.badge === 'done') {
-    renderInThreadDone(entry.message || entry.reason || '작업 완료', turn, entry.followups);
+    renderInThreadDone(entry.message || entry.reason || t('turn.doneFallback'), turn, entry.followups);
     return;
   }
 
@@ -1757,9 +1803,9 @@ function handleStepLog(rawEntry, turn) {
 }
 
 function showBusySubmitRefusal(goal, note = '') {
-  showSubmitRefusal(goal, '이미 작업이 진행 중입니다. 끝난 뒤 다시 보내거나 중지를 누르세요.', {
-    badge: '진행 중',
-    title: '안내',
+  showSubmitRefusal(goal, t('refuse.busy'), {
+    badge: t('refuse.busyBadge'),
+    title: t('refuse.busyTitle'),
     tone: 'neutral',
     note,
   });
@@ -1821,7 +1867,7 @@ function renderFollowups(turn, followups) {
 function renderInThreadDone(message, turn, followups) {
   message = secretVault.redact(message);
   if (turn.doneCard) {
-    if (message && message !== '작업 완료') {
+    if (message && message !== DONE_FALLBACK_MESSAGE && message !== t('turn.doneFallback')) {
       renderAnswer(turn.doneCard, message);
       syncTableTools(turn);
       turn.answerText = message;
@@ -1853,9 +1899,9 @@ function renderInThreadError(errorMessage, turn, options = {}) {
   turn.errorText = String(errorMessage || '');
   const stopped = /중지/.test(String(errorMessage || ''));
   const promptContinue = /이어서 할까요/.test(String(errorMessage || ''));
-  const title = options.title || (promptContinue ? '상한 도달' : (stopped ? '작업 중지' : '실행 중단'));
+  const title = options.title || t(promptContinue ? 'outcome.paused' : (stopped ? 'turn.errorTitleStopped' : 'turn.errorTitleAborted'));
   turn.outcome = promptContinue ? 'paused' : (stopped && !options.title ? 'stopped' : 'error');
-  turn.failureLabel = options.badge || (promptContinue ? '상한 도달' : (stopped ? '중지됨' : '중단됨'));
+  turn.failureLabel = options.badge || t(promptContinue ? 'outcome.paused' : (stopped ? 'turn.stoppedLabel' : 'turn.abortedLabel'));
   const neutral = turn.outcome === 'stopped' || turn.outcome === 'paused' || options.tone === 'neutral';
 
   const row = document.createElement('div');
@@ -1866,7 +1912,7 @@ function renderInThreadError(errorMessage, turn, options = {}) {
     <div class="turn-error-body">
       <span class="turn-error-title">${escapeHtml(title)}</span>
       <span class="turn-error-text">${escapeHtml(errorMessage)}</span>
-      ${promptContinue ? `<div class="turn-error-actions" style="margin-top: 8px;"><button type="button" class="btn btn-secondary btn-continue-turn" style="padding: 4px 10px; font-size: 12px;">이어서 계속하기</button></div>` : ''}
+      ${promptContinue ? `<div class="turn-error-actions" style="margin-top: 8px;"><button type="button" class="btn btn-secondary btn-continue-turn" style="padding: 4px 10px; font-size: 12px;">${t('turn.continue')}</button></div>` : ''}
     </div>
   `;
 
@@ -1877,7 +1923,7 @@ function renderInThreadError(errorMessage, turn, options = {}) {
     const continueBtn = row.querySelector('.btn-continue-turn');
     if (continueBtn) {
       continueBtn.onclick = () => {
-        handleUserSubmit('이어서 계속 진행해줘', { resumeFrom: turn.resumeFrom });
+        handleUserSubmit(t('turn.continuePrompt'), { resumeFrom: turn.resumeFrom });
       };
     }
   }
@@ -1902,26 +1948,29 @@ let slashSelectedIndex = -1;
 let slashCurrentItems = [];
 let slashSearchSeq = 0;
 
-const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
+const WEEKDAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 
 function describeSchedule(schedule) {
-  if (schedule?.type === 'once') return `1회 ${schedule.date} ${schedule.time}${schedule.enabled ? '' : schedule.lastRunTimestamp != null ? ' · 실행 접수됨' : ' · 예약 꺼짐'}`;
-  if (!schedule?.enabled) return '반복 없음';
-  if (schedule.type === 'daily') return `매일 ${schedule.time}`;
-  if (schedule.type === 'weekly') return `매주 ${WEEKDAYS[schedule.dayOfWeek ?? 1]}요일 ${schedule.time}`;
-  if (schedule.type === 'monthly') return `매월 ${schedule.dayOfMonth || 1}일 ${schedule.time}`;
-  if (schedule.type === 'interval') return `${schedule.intervalHours}시간마다 ${schedule.startTime}~${schedule.endTime}`;
-  if (schedule.type === 'watch') return `${schedule.intervalMinutes}분마다 페이지 감시 · ${schedule.mode === 'run' ? '바뀌면 실행' : '바뀌면 알림'}`;
-  return '반복 없음';
+  if (schedule?.type === 'once') {
+    const state = schedule.enabled ? '' : t(schedule.lastRunTimestamp != null ? 'sched.desc.onceAccepted' : 'sched.desc.onceOff');
+    return t('sched.desc.once', { date: schedule.date, time: schedule.time, state });
+  }
+  if (!schedule?.enabled) return t('sched.desc.none');
+  if (schedule.type === 'daily') return t('sched.desc.daily', { time: schedule.time });
+  if (schedule.type === 'weekly') return t('sched.desc.weekly', { day: t(`day.${WEEKDAY_KEYS[schedule.dayOfWeek ?? 1]}`), time: schedule.time });
+  if (schedule.type === 'monthly') return t('sched.desc.monthly', { day: schedule.dayOfMonth || 1, time: schedule.time });
+  if (schedule.type === 'interval') return t('sched.desc.interval', { hours: schedule.intervalHours, start: schedule.startTime, end: schedule.endTime });
+  if (schedule.type === 'watch') return t('sched.desc.watch', { minutes: schedule.intervalMinutes, action: t(schedule.mode === 'run' ? 'sched.desc.watchRun' : 'sched.desc.watchNotify') });
+  return t('sched.desc.none');
 }
 
 function describeShortcutMeta(item) {
   const parts = [describeSchedule(item.schedule)];
   const budget = positiveTokenBudget(item.maxTokens);
-  if (budget) parts.push(`토큰 ${budget.toLocaleString('ko-KR')}`);
-  if (item.schedule?.enabled && item.closeTabsOnSuccess === true) parts.push('끝나면 탭 닫기');
-  if (item.notifyOnChangeOnly === true) parts.push('바뀔 때만 알림');
-  if (item.replayPath) parts.push('재생 가능');
+  if (budget) parts.push(t('sched.meta.tokens', { count: budget.toLocaleString(numberLocale()) }));
+  if (item.schedule?.enabled && item.closeTabsOnSuccess === true) parts.push(t('sched.meta.closeTabs'));
+  if (item.notifyOnChangeOnly === true) parts.push(t('sched.notifyChanges'));
+  if (item.replayPath) parts.push(t('sched.meta.replay'));
   return parts.join(' · ');
 }
 
@@ -1942,12 +1991,12 @@ function renderAttachmentStrip() {
     item.className = 'attachment-item';
     const preview = document.createElement('img');
     preview.src = image.previewUrl;
-    preview.alt = `첨부 이미지 ${index + 1}`;
+    preview.alt = t('attach.alt', { n: index + 1 });
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.className = 'attachment-remove';
-    remove.title = '제거';
-    remove.setAttribute('aria-label', `첨부 이미지 ${index + 1} 제거`);
+    remove.title = t('attach.remove');
+    remove.setAttribute('aria-label', t('attach.removeAria', { n: index + 1 }));
     remove.innerHTML = icon('x', 12);
     remove.onclick = () => removePendingImage(image.id);
     item.append(preview, remove);
@@ -1978,7 +2027,7 @@ async function addPendingImages(files) {
   for (const file of files) {
     if (chatGeneration !== generation) return;
     if (pendingImages.length + preparingImageCount >= USER_IMAGE_MAX_COUNT) {
-      setAttachmentHint(`이미지는 최대 ${USER_IMAGE_MAX_COUNT}장까지 첨부할 수 있어요.`);
+      setAttachmentHint(t('attach.max', { max: USER_IMAGE_MAX_COUNT }));
       return;
     }
     preparingImageCount += 1;
@@ -2010,7 +2059,7 @@ function handlePromptPaste(e) {
     .filter(Boolean);
   if (files.length === 0) return;
   if (currentAgentLoop?.isPaused) {
-    setAttachmentHint('일시정지 중에는 텍스트 안내만 추가할 수 있어요.');
+    setAttachmentHint(t('attach.pausedTextOnly'));
     return;
   }
   addPendingImages(files);
@@ -2114,7 +2163,7 @@ function openSlashFill(item, range) {
   slashFillOpen = true;
   slashCurrentItems = [];
   slashSelectedIndex = -1;
-  slashPopupLabel.textContent = `자리표시자 입력 · ${item.command}`;
+  slashPopupLabel.textContent = t('slash.fillLabel', { command: item.command });
   slashPopupList.setAttribute('role', 'group');
   slashPopupList.setAttribute('aria-label', slashPopupLabel.textContent);
   slashPopupHints.classList.add('hidden');
@@ -2134,7 +2183,7 @@ function openSlashFill(item, range) {
     input.className = 'field';
     input.dataset.slot = slot.name;
     input.value = slot.defaultValue ?? '';
-    if (slot.defaultValue === null) input.placeholder = '값을 입력하세요';
+    if (slot.defaultValue === null) input.placeholder = t('slash.valuePlaceholder');
     field.append(name, input);
     form.appendChild(field);
     return input;
@@ -2147,12 +2196,12 @@ function openSlashFill(item, range) {
   const cancel = document.createElement('button');
   cancel.type = 'button';
   cancel.className = 'btn btn-secondary btn-sm';
-  cancel.textContent = '취소';
+  cancel.textContent = t('slash.cancel');
   cancel.onclick = closeSlashFill;
   const apply = document.createElement('button');
   apply.type = 'submit';
   apply.className = 'btn btn-primary btn-sm';
-  apply.textContent = '삽입';
+  apply.textContent = t('slash.insert');
   actions.append(cancel, apply);
   form.append(error, actions);
   form.onkeydown = (e) => {
@@ -2184,9 +2233,9 @@ function closeSlashFill() {
 
 function restoreSlashPopupChrome() {
   slashFillOpen = false;
-  slashPopupLabel.textContent = '저장된 단축키';
+  slashPopupLabel.textContent = t('slash.savedShortcuts');
   slashPopupList.setAttribute('role', 'listbox');
-  slashPopupList.setAttribute('aria-label', '저장된 단축키');
+  slashPopupList.setAttribute('aria-label', t('slash.savedShortcuts'));
   slashPopupHints.classList.remove('hidden');
 }
 
@@ -2219,7 +2268,7 @@ async function renderShortcutsList() {
   savedShortcutsList.innerHTML = '';
 
   if (list.length === 0) {
-    savedShortcutsList.innerHTML = '<li class="shortcut-empty">저장된 단축키가 없습니다.</li>';
+    savedShortcutsList.innerHTML = `<li class="shortcut-empty">${t('slash.empty')}</li>`;
     return;
   }
 
@@ -2237,7 +2286,7 @@ async function renderShortcutsList() {
         </div>
         <span class="shortcut-sched">${scheduled ? icon('clock', 12) : ''}${escapeHtml(describeShortcutMeta(item))}</span>
       </div>
-      <button type="button" class="icon-btn btn-del" aria-label="${escapeHtml(item.command)} 삭제" title="삭제">${icon('trash', 16)}</button>
+      <button type="button" class="icon-btn btn-del" aria-label="${escapeHtml(t('slash.deleteAria', { command: item.command }))}" title="${t('common.delete')}">${icon('trash', 16)}</button>
     `;
 
     row.querySelector('.btn-del').onclick = async () => {
@@ -2263,12 +2312,12 @@ function buildScheduleFromForm(sType) {
   if (sType === 'once') {
     const date = schedDate.value;
     const time = schedTime.value;
-    if (!date) return { error: '예약 날짜를 입력해 주세요.' };
-    if (!time) return { error: '예약 시각을 입력해 주세요.' };
+    if (!date) return { error: t('sched.err.date') };
+    if (!time) return { error: t('sched.err.time') };
     const [year, month, day] = date.split('-').map(Number);
     const [hours, minutes] = time.split(':').map(Number);
     if (new Date(year, month - 1, day, hours, minutes, 0, 0).getTime() <= Date.now()) {
-      return { error: '예약 날짜와 시각은 지금보다 뒤로 정해 주세요.' };
+      return { error: t('sched.err.past') };
     }
     return { schedule: { enabled: true, type: 'once', date, time } };
   }
@@ -2298,11 +2347,11 @@ function buildScheduleFromForm(sType) {
     const startTime = schedWindowStart.value;
     const endTime = schedWindowEnd.value;
     if (!/^\d+$/.test(raw) || !Number.isSafeInteger(intervalHours) || intervalHours < 1) {
-      return { error: '반복 간격은 1 이상의 정수(시간)로 입력해 주세요.' };
+      return { error: t('sched.err.interval') };
     }
-    if (!startTime || !endTime) return { error: '시작 시각과 종료 시각을 입력해 주세요.' };
+    if (!startTime || !endTime) return { error: t('sched.err.window') };
     if (clockToMinutes(startTime) >= clockToMinutes(endTime)) {
-      return { error: '종료 시각은 시작 시각보다 뒤여야 합니다.' };
+      return { error: t('sched.err.windowOrder') };
     }
     return { schedule: { enabled: true, type: 'interval', intervalHours, startTime, endTime } };
   }
@@ -2332,11 +2381,11 @@ async function handleCreateShortcut() {
   const dayOfMonth = sType === 'monthly' ? Number(schedDayOfMonth.value) : 1;
 
   if (!cmd || !prompt) {
-    showFormError('단축어와 프롬프트를 입력해 주세요.');
+    showFormError(t('sched.err.required'));
     return;
   }
   if (sType === 'monthly' && (!Number.isInteger(dayOfMonth) || dayOfMonth < 1 || dayOfMonth > 31)) {
-    showFormError('매월 일자는 1부터 31까지의 정수를 입력해 주세요.');
+    showFormError(t('sched.err.dayOfMonth'));
     return;
   }
   const built = buildScheduleFromForm(sType);
@@ -2359,7 +2408,7 @@ async function handleCreateShortcut() {
     });
   } catch (error) {
     if (error instanceof DuplicateShortcutError) {
-      showFormError('같은 단축어가 이미 있습니다. 다른 단축어를 입력하거나 기존 단축키를 먼저 삭제해 주세요.');
+      showFormError(t('sched.err.duplicate'));
       return;
     }
     if (error instanceof RangeError) {
@@ -2463,7 +2512,7 @@ async function handleEffortChange(e) {
 
 async function handleScopeChange(e) {
   const next = normalizeExecScope(e.target.value);
-  if (isWiderScope(next, execScope) && !globalThis.confirm(EXEC_SCOPE_CONFIRMS[next])) {
+  if (isWiderScope(next, execScope) && !globalThis.confirm(t(`scope.confirm.${next}`))) {
     renderExecScope();
     return;
   }
@@ -2494,9 +2543,9 @@ async function handleExportSettings() {
       new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }),
       `agy-settings-${data.exportedAt.slice(0, 10)}.json`,
     );
-    showSettingsTransferMessage(`설정 ${Object.keys(data.settings).length}개와 단축키 ${data.shortcuts.length}개를 내보냈습니다.`);
+    showSettingsTransferMessage(t('backup.exported', { settings: Object.keys(data.settings).length, shortcuts: data.shortcuts.length }));
   } catch (err) {
-    showSettingsTransferMessage(`내보내기에 실패했습니다: ${err.message}`, true);
+    showSettingsTransferMessage(t('backup.exportFailed', { message: err.message }), true);
   }
 }
 
@@ -2521,7 +2570,7 @@ async function handleImportSettingsFile() {
   if (!file) return;
   try {
     const { settings, shortcuts } = parseSettingsFile(await file.text());
-    if (settings.execScope && isWiderScope(settings.execScope, execScope) && !globalThis.confirm(EXEC_SCOPE_CONFIRMS[settings.execScope])) {
+    if (settings.execScope && isWiderScope(settings.execScope, execScope) && !globalThis.confirm(t(`scope.confirm.${settings.execScope}`))) {
       delete settings.execScope;
     }
     const list = await scheduler.importShortcuts(shortcuts);
@@ -2531,12 +2580,12 @@ async function handleImportSettingsFile() {
     const added = list.slice(list.length - shortcuts.length);
     const renamed = added.filter((item, index) => item.command !== withSlash(shortcuts[index].command)).length;
     const armed = added.filter((item) => item.schedule?.enabled).length;
-    const parts = [`설정 ${Object.keys(settings).length}개와 단축키 ${shortcuts.length}개를 가져왔습니다.`];
-    if (renamed) parts.push(`이름이 겹친 단축키 ${renamed}개는 새 명령어로 추가했습니다.`);
-    if (armed) parts.push(`예약이 켜진 단축키 ${armed}개는 예약 시각에 자동 실행됩니다.`);
+    const parts = [t('backup.imported', { settings: Object.keys(settings).length, shortcuts: shortcuts.length })];
+    if (renamed) parts.push(t('backup.renamed', { count: renamed }));
+    if (armed) parts.push(t('backup.armed', { count: armed }));
     showSettingsTransferMessage(parts.join(' '));
   } catch (err) {
-    showSettingsTransferMessage(`가져오기에 실패했습니다: ${err.message}`, true);
+    showSettingsTransferMessage(t('backup.importFailed', { message: err.message }), true);
   } finally {
     settingsImportInput.value = '';
   }
@@ -2693,6 +2742,11 @@ function setupSettingsDrawerListeners() {
   drawerHistoryMaskToggle.onchange = async () => {
     await chrome.storage.local.set({ historyMaskInputs: drawerHistoryMaskToggle.checked });
   };
+  drawerLocaleSelect.onchange = async () => {
+    const uiLocale = normalizeLocalePreference(drawerLocaleSelect.value);
+    setUiLocalePreference(uiLocale);
+    await chrome.storage.local.set({ uiLocale });
+  };
   drawerScheduledNotificationsToggle.onchange = async () => {
     await chrome.storage.local.set({ scheduledNotificationsEnabled: drawerScheduledNotificationsToggle.checked });
   };
@@ -2701,9 +2755,9 @@ function setupSettingsDrawerListeners() {
   btnClearHistorySettings.onclick = async () => {
     if (!(await historyView.clearAll())) return;
     await refreshHistorySummary();
-    btnClearHistorySettings.textContent = '삭제했어요';
+    btnClearHistorySettings.textContent = t('settings.historyCleared');
     setTimeout(() => {
-      btnClearHistorySettings.textContent = '전체 삭제';
+      btnClearHistorySettings.textContent = t('common.clearAll');
     }, 1500);
   };
 
@@ -2837,8 +2891,8 @@ function submitMcpShortcut(shortcut) {
       onRefused: (reason) => finish({ ok: false, error: mcpRefusalText(reason) }),
       onComplete: (reply) => finish({ ok: true, result: formatRunResult(reply) }),
     }).then((started) => {
-      if (!started) finish({ ok: false, error: '실행을 시작하지 못했습니다.' });
-    }).catch((err) => finish({ ok: false, error: err?.message || '실행에 실패했습니다.' }));
+      if (!started) finish({ ok: false, error: t('run.startFailed') });
+    }).catch((err) => finish({ ok: false, error: err?.message || t('run.failed') }));
   });
 }
 
