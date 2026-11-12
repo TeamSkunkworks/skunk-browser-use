@@ -583,13 +583,13 @@ export function buildFindScript(query) {
       const box = el.getBoundingClientRect();
       return box.width > 0 && box.height > 0;
     }
-    function computedNameOf(el) {
+    function computedNameOf(el, embeddedValues = true) {
       if (!listable(el)) return '';
-      return ignoreError(() => accessibleName(el, attrOf(el, 'aria-label')), '');
+      return ignoreError(() => accessibleName(el, attrOf(el, 'aria-label'), embeddedValues), '');
     }
     function isSensitive(el) {
       if (!el) return false;
-      const flags = sensitiveValueFlags(el, computedNameOf(el));
+      const flags = sensitiveValueFlags(el, computedNameOf(el, false));
       return Boolean(flags.isPassword || flags.isPayment || flags.isIdentity || attrOf(el, 'type').toLowerCase() === 'password');
     }
     function fieldsOf(el, { maskSensitive = false } = {}) {
@@ -1219,7 +1219,7 @@ export function buildFindSearchScript() {
       const aria = el.getAttribute && el.getAttribute('aria-label');
       const placeholder = el.getAttribute && el.getAttribute('placeholder');
       const name = el.getAttribute && el.getAttribute('name');
-      return clipText(clean(accessibleName(el, aria) || placeholder || name || el.id || ''), 80);
+      return clipText(clean(accessibleName(el, aria, true) || placeholder || name || el.id || ''), 80);
     }
     function isField(el) {
       const tag = String(el.tagName || '').toUpperCase();

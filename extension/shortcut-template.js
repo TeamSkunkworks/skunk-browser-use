@@ -1,4 +1,5 @@
 import { GOAL_CHAR_LIMIT } from './run-history.js';
+import { t } from './i18n.js';
 
 const PLACEHOLDER = /\{\{([^{}]*)\}\}/g;
 
@@ -21,8 +22,8 @@ export function parseShortcutTemplate(template) {
   const slots = new Map();
   for (const [, body] of String(template ?? '').matchAll(PLACEHOLDER)) {
     const { name, fallback } = splitPlaceholder(body);
-    if (!name) return { slots: [], error: `자리표시자 이름이 비어 있습니다: {{${body}}}` };
-    if (fallback === '') return { slots: [], error: `기본값이 비어 있습니다: {{${body}}}` };
+    if (!name) return { slots: [], error: t('template.emptyName', { body: `{{${body}}}` }) };
+    if (fallback === '') return { slots: [], error: t('template.emptyDefault', { body: `{{${body}}}` }) };
     const slot = slots.get(name) ?? { name, defaultValue: null };
     slot.defaultValue ??= fallback;
     slots.set(name, slot);
@@ -38,13 +39,13 @@ export function resolveShortcutPrompt(template, values = {}) {
 
   const missing = slots.filter((slot) => suppliedValue(values, slot.name) === '' && slot.defaultValue === null);
   if (missing.length > 0) {
-    return { ok: false, error: `값이 필요합니다: ${missing.map((slot) => placeholderLabel(slot.name)).join(', ')}` };
+    return { ok: false, error: t('template.valueRequired', { names: missing.map((slot) => placeholderLabel(slot.name)).join(', ') }) };
   }
 
   const filled = new Map(slots.map((slot) => [slot.name, suppliedValue(values, slot.name) || slot.defaultValue]));
   const rendered = text.replace(PLACEHOLDER, (_, body) => filled.get(splitPlaceholder(body).name));
   if (rendered.length > GOAL_CHAR_LIMIT) {
-    return { ok: false, error: `치환한 프롬프트가 ${GOAL_CHAR_LIMIT}자를 넘습니다. 값을 줄여 주세요.` };
+    return { ok: false, error: t('template.tooLong', { limit: GOAL_CHAR_LIMIT }) };
   }
   return { ok: true, text: rendered };
 }
@@ -56,7 +57,7 @@ export function shortcutPromptError(template, { scheduled = false } = {}) {
 
   const withoutDefault = slots.filter((slot) => slot.defaultValue === null);
   if (withoutDefault.length > 0) {
-    return `예약 실행 단축어의 자리표시자에는 기본값이 필요합니다: ${withoutDefault.map((slot) => placeholderLabel(slot.name)).join(', ')}`;
+    return t('template.scheduledNeedsDefault', { names: withoutDefault.map((slot) => placeholderLabel(slot.name)).join(', ') });
   }
   const resolved = resolveShortcutPrompt(template);
   return resolved.ok ? null : resolved.error;

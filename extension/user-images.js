@@ -1,3 +1,5 @@
+import { t } from './i18n.js';
+
 export const USER_IMAGE_MAX_COUNT = 4;
 export const USER_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
 export const USER_IMAGE_MAX_SIDE = 2048;
@@ -21,9 +23,9 @@ export function base64ByteLength(data) {
 
 export function normalizeUserImages(raw) {
   if (raw === undefined || raw === null) return { ok: true, images: [] };
-  if (!Array.isArray(raw)) return { ok: false, error: '첨부 이미지 형식이 올바르지 않습니다.' };
+  if (!Array.isArray(raw)) return { ok: false, error: t('images.invalidFormat') };
   if (raw.length > USER_IMAGE_MAX_COUNT) {
-    return { ok: false, error: `이미지는 최대 ${USER_IMAGE_MAX_COUNT}장까지 보낼 수 있습니다.` };
+    return { ok: false, error: t('images.tooMany', { max: USER_IMAGE_MAX_COUNT }) };
   }
   for (const image of raw) {
     const valid = image
@@ -32,9 +34,9 @@ export function normalizeUserImages(raw) {
       && image.data.length > 0
       && image.data.length % 4 === 0
       && BASE64_PATTERN.test(image.data);
-    if (!valid) return { ok: false, error: 'PNG, JPEG, WebP 이미지만 보낼 수 있습니다.' };
+    if (!valid) return { ok: false, error: t('images.typeOnlySend') };
     if (base64ByteLength(image.data) > USER_IMAGE_MAX_BYTES) {
-      return { ok: false, error: `이미지는 장당 ${USER_IMAGE_MAX_BYTES / (1024 * 1024)}MB 이하만 보낼 수 있습니다.` };
+      return { ok: false, error: t('images.tooLargeSend', { mb: USER_IMAGE_MAX_BYTES / (1024 * 1024) }) };
     }
   }
   return { ok: true, images: raw.map(({ mimeType, data }) => ({ mimeType, data })) };

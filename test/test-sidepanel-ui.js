@@ -2101,6 +2101,7 @@ run('예약 위험 동작 허용: 안전 모드를 켠 뒤에만 보이고 켠 �
       return savedShortcuts.map((item) => [item.command, item.allowRisky === true]);
     });
     assert.deepStrictEqual(flags, [['/risky', true]]);
+    await page.locator('#schedType input[value="daily"]').check({ force: true });
     await page.check('#schedAllowRisky');
     await page.click('#drawerConfirmRiskyActionsToggle');
     await page.waitForFunction(async () => {
@@ -2707,3 +2708,39 @@ run('예약 실행에는 일시정지 버튼을 두지 않고, 일시정지 중 
     assert.strictEqual(await isHidden(page, 'btnStop'), true);
   });
 });
+
+run('언어: 저장된 uiLocale이 en이면 패널을 영어로 그린다', () =>
+  openSidepanel({ bridge: answerWith('ok'), storage: { uiLocale: 'en' } }, async (page) => {
+    await waitForReady(page);
+    assert.strictEqual(await page.textContent('.welcome-title'), 'What can I do for you?');
+    assert.strictEqual(await page.getAttribute('html', 'lang'), 'en');
+    assert.strictEqual(await page.getAttribute('#promptInput', 'placeholder'), 'Ask for anything  ·  / for shortcuts');
+    assert.strictEqual(await page.getAttribute('#btnOpenSettings', 'aria-label'), 'Settings');
+    assert.strictEqual(await page.inputValue('#drawerLocaleSelect'), 'en');
+  }),
+);
+
+run('언어: 실행 중 언어를 바꿔도 실행은 이어지고 설정이 저장된다', () =>
+  openSidepanel({ bridge: snapshotForever() }, async (page) => {
+    await waitForReady(page);
+    assert.strictEqual(await page.getAttribute('html', 'lang'), 'ko');
+    assert.strictEqual(await page.inputValue('#drawerLocaleSelect'), 'system');
+    await submitGoal(page, GOAL);
+    await waitForCount(page, '.step', 1);
+    await page.click('#btnOpenSettings');
+    await page.selectOption('#drawerLocaleSelect', 'en');
+    await waitForText(page, '#settingsTitle', 'Settings');
+    assert.strictEqual(await page.getAttribute('html', 'lang'), 'en');
+    assert.strictEqual(await page.getAttribute('#promptInput', 'placeholder'), 'Pause to add guidance, or follow up once it finishes');
+    assert.strictEqual(await page.getAttribute('.tool-copy', 'aria-label'), 'Copy answer');
+    assert.strictEqual(await isHidden(page, 'btnStop'), false);
+    assert.strictEqual(await page.evaluate(async () => (await chrome.storage.local.get('uiLocale')).uiLocale), 'en');
+    const stepsBefore = await page.locator('.step').count();
+    await page.waitForFunction((count) => document.querySelectorAll('.step').length > count, stepsBefore, { timeout: WAIT_MS });
+    await page.selectOption('#drawerLocaleSelect', 'ko');
+    await waitForText(page, '#settingsTitle', '설정');
+    await page.click('#btnCloseSettings');
+    await page.click('#btnStop');
+    await waitForText(page, '.turn-status-text', '중지됨');
+  }),
+);

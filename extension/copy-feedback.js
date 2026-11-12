@@ -1,4 +1,5 @@
 import { icon } from './ui-icons.js';
+import { t } from './i18n.js';
 
 const feedbackStates = new WeakMap();
 const feedbackTimers = new WeakMap();
@@ -20,7 +21,7 @@ export async function copyWithFeedback(button, text, size) {
   if (feedbackStates.get(button) !== state) return;
   clearTimeout(feedbackTimers.get(button));
   button.innerHTML = icon(feedbackIcon, size);
-  const status = feedbackIcon === 'alert' ? '실패' : '완료';
+  const status = feedbackIcon === 'alert' ? t('copyFeedback.failed') : t('copyFeedback.done');
   if (state.originalLabel !== null) button.setAttribute('aria-label', `${state.originalLabel} ${status}`);
   button.title = state.originalTitle ? `${state.originalTitle} ${status}` : '';
   const timer = setTimeout(() => {

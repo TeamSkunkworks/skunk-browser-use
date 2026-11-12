@@ -1,14 +1,13 @@
 import { bindCodeCopyButtons } from './copy-feedback.js';
+import { t } from './i18n.js';
 import { icon } from './ui-icons.js';
 import { renderMarkdown } from './markdown.js';
 import { buildMetricsTable } from './metrics-table.js';
 import { describeTokenSuffix, formatDuration } from './agent/run-metrics.js';
-import { HISTORY_INDEX_KEY, OUTCOME_LABELS, formatDateTime, searchThreads, summarizeThread } from './run-history.js';
+import { HISTORY_INDEX_KEY, OUTCOME_LABELS, formatDateTime, outcomeLabel, searchThreads, summarizeThread } from './run-history.js';
 import { syncBackgroundInert, trapTabFocus } from './drawer-focus.js';
 import { formatHistoryExport } from './history-export.js';
 
-const CLEAR_CONFIRM = '저장된 기록을 모두 삭제할까요? 되돌릴 수 없습니다.';
-const EXPORT_CONFIRM = '목표와 답변에는 페이지에서 읽은 개인정보가 포함될 수 있습니다. 저장된 입력값·URL 가림은 유지되지만 파일 공유와 보관에 주의해 주세요. 기록을 내보낼까요?';
 const SEARCH_DEBOUNCE_MS = 150;
 
 function element(doc, tag, className, text) {
@@ -29,8 +28,7 @@ function iconButton(doc, name, label, onClick) {
 }
 
 function outcomePill(doc, outcome, label) {
-  const fallback = outcome === 'needs_confirm' ? '확인 필요' : OUTCOME_LABELS.error;
-  const pill = element(doc, 'span', 'history-outcome', label || OUTCOME_LABELS[outcome] || fallback);
+  const pill = element(doc, 'span', 'history-outcome', label || (outcome === 'needs_confirm' ? '확인 필요' : outcomeLabel(outcome)));
   pill.dataset.tone = outcome === 'needs_confirm' ? 'needs_confirm' : (outcome in OUTCOME_LABELS ? outcome : 'error');
   return pill;
 }
@@ -68,7 +66,7 @@ export function createHistoryView({
 
   function syncDateRangeError() {
     const invalid = selectedPeriod === 'custom' && Boolean(dateFrom.value && dateTo.value && dateFrom.value > dateTo.value);
-    dateError.textContent = invalid ? '시작일은 종료일보다 늦을 수 없습니다.' : '';
+    dateError.textContent = invalid ? t('history.dateRangeInvalid') : '';
     dateError.classList.toggle('hidden', !invalid);
     if (invalid) {
       dateFrom.setAttribute('aria-invalid', 'true');
@@ -85,17 +83,17 @@ export function createHistoryView({
     const status = element(doc, 'p', 'history-note');
     status.setAttribute('role', 'status');
     const buttons = ['markdown', 'json'].map((format) => {
-      const label = format === 'json' ? 'JSON 저장' : 'Markdown 저장';
-      const button = element(doc, 'button', 'btn btn-secondary btn-sm', listMode ? `검색 결과 ${label}` : label);
+      const label = format === 'json' ? t('history.saveJson') : t('history.saveMarkdown');
+      const button = element(doc, 'button', 'btn btn-secondary btn-sm', listMode ? t('history.saveResults', { label }) : label);
       button.type = 'button';
       button.onclick = async () => {
-        if (!confirmExport(EXPORT_CONFIRM)) return;
+        if (!confirmExport(t('history.exportConfirm'))) return;
         buttons.forEach((item) => { item.disabled = true; });
         status.textContent = '';
         try {
           const threads = await getThreads();
           if (!threads.length) {
-            status.textContent = '내보낼 기록이 없습니다.';
+            status.textContent = t('history.exportEmpty');
             return;
           }
           const content = formatHistoryExport(prepareExport(threads), format);
@@ -103,7 +101,7 @@ export function createHistoryView({
           const extension = format === 'json' ? 'json' : 'md';
           downloadBlob(new Blob([content], { type }), `agy-history-${Date.now()}.${extension}`);
         } catch (_) {
-          status.textContent = '기록을 내보내지 못했습니다. 다시 시도해 주세요.';
+          status.textContent = t('history.exportFailed');
         } finally {
           buttons.forEach((item) => { item.disabled = false; });
         }
@@ -114,7 +112,7 @@ export function createHistoryView({
     return actions;
   }
 
-  const listExports = exportActions(async () => {
+  async function listExportThreads() {
     const summaries = searchThreads(await store.list(), search.value, currentFilters());
     const threads = [];
     for (const summary of summaries) {
@@ -122,7 +120,9 @@ export function createHistoryView({
       if (thread) threads.push(thread);
     }
     return threads;
-  }, true);
+  }
+
+  let listExports = exportActions(listExportThreads, true);
   listView.insertBefore(listExports, list);
 
   function isOpen() {
@@ -142,17 +142,17 @@ export function createHistoryView({
 
     const meta = [
       formatDateTime(summary.updatedAt),
-      `${summary.stepCount}단계`,
+      t('history.stepCount', { count: summary.stepCount }),
       formatDuration(summary.durationMs),
-      summary.turnCount > 1 ? `${summary.turnCount}턴` : '',
+      summary.turnCount > 1 ? t('history.turnCount', { count: summary.turnCount }) : '',
     ].filter(Boolean).join(' · ');
     const metaLine = element(doc, 'span', 'history-meta', meta);
-    if (summary.scheduled) metaLine.prepend(element(doc, 'span', 'history-tag', '예약'));
+    if (summary.scheduled) metaLine.prepend(element(doc, 'span', 'history-tag', t('history.scheduledTag')));
 
     open.append(head, metaLine);
     item.append(
       open,
-      iconButton(doc, 'trash', `${summary.goal} 기록 삭제`, async () => {
+      iconButton(doc, 'trash', t('history.deleteEntry', { goal: summary.goal }), async () => {
         await store.remove(summary.id);
         await renderList();
       }),
@@ -170,8 +170,8 @@ export function createHistoryView({
     listExports.querySelectorAll('button').forEach((button) => { button.disabled = !threads.length; });
     if (!threads.length) {
       const emptyText = invalidDates
-        ? '시작일이 종료일보다 늦어 표시할 기록이 없습니다.'
-        : all.length ? '검색 결과가 없습니다.' : '저장된 기록이 없습니다.';
+        ? t('history.emptyDateInvalid')
+        : all.length ? t('history.emptySearch') : t('history.emptyAll');
       list.appendChild(element(doc, 'li', 'shortcut-empty', emptyText));
       return;
     }
@@ -192,7 +192,7 @@ export function createHistoryView({
     const meta = element(doc, 'div', 'history-turn-meta');
     meta.appendChild(outcomePill(doc, turn.outcome, turn.outcome === 'done' ? '' : turn.label));
     const tokens = describeTokenSuffix(turn.metrics?.totals);
-    const parts = [`${turn.stepCount}단계`, formatDuration(turn.durationMs), tokens, turn.model].filter(Boolean);
+    const parts = [t('history.stepCount', { count: turn.stepCount }), formatDuration(turn.durationMs), tokens, turn.model].filter(Boolean);
     meta.appendChild(element(doc, 'span', 'history-meta', parts.join(' · ')));
     section.appendChild(meta);
 
@@ -210,25 +210,25 @@ export function createHistoryView({
     if (turn.steps.length) {
       const steps = element(doc, 'ol', 'step-list');
       for (const entry of turn.steps) steps.appendChild(renderStep(entry));
-      const truncated = turn.stepCount > turn.steps.length ? ` · 마지막 ${turn.steps.length}개만 저장됨` : '';
-      section.appendChild(buildFold(`스텝 타임라인 (${turn.stepCount})${truncated}`, steps));
+      const truncated = turn.stepCount > turn.steps.length ? t('history.lastStepsOnly', { count: turn.steps.length }) : '';
+      section.appendChild(buildFold(t('history.stepTimeline', { count: turn.stepCount }) + truncated, steps));
     }
 
     if (turn.metrics?.steps?.length) {
       const scroll = element(doc, 'div', 'metrics-scroll');
       scroll.appendChild(buildMetricsTable(turn.metrics, doc));
-      section.appendChild(buildFold('스텝별 지표', scroll));
+      section.appendChild(buildFold(t('history.stepMetrics'), scroll));
     }
 
     if (turn.masked) {
-      section.appendChild(element(doc, 'p', 'history-note', '입력값은 ••• 로 가려서 저장했어요.'));
+      section.appendChild(element(doc, 'p', 'history-note', t('history.maskedNote')));
     }
     return section;
   }
 
   function buildComparison(comparison) {
     const section = element(doc, 'section', 'history-comparison');
-    section.appendChild(element(doc, 'h4', '', '이전 회차와 비교'));
+    section.appendChild(element(doc, 'h4', '', t('history.comparisonTitle')));
     if (comparison?.status === 'changed') {
       const lines = element(doc, 'pre', 'history-comparison-lines');
       lines.style.whiteSpace = 'pre-wrap';
@@ -236,7 +236,7 @@ export function createHistoryView({
       section.appendChild(lines);
     } else {
       section.appendChild(element(doc, 'p', 'history-note',
-        comparison?.status === 'unchanged' ? '변화 없음' : '비교할 이전 회차 없음'));
+        comparison?.status === 'unchanged' ? t('history.comparisonUnchanged') : t('history.comparisonNone')));
     }
     return section;
   }
@@ -248,17 +248,17 @@ export function createHistoryView({
     const head = element(doc, 'div', 'history-detail-head');
     head.appendChild(element(doc, 'h3', 'history-detail-goal', summary.goal));
     const meta = element(doc, 'span', 'history-meta', formatDateTime(summary.startedAt));
-    if (summary.scheduled) meta.prepend(element(doc, 'span', 'history-tag', '예약'));
+    if (summary.scheduled) meta.prepend(element(doc, 'span', 'history-tag', t('history.scheduledTag')));
     head.appendChild(meta);
 
     const actions = element(doc, 'div', 'history-detail-actions');
-    const reuse = element(doc, 'button', 'btn btn-secondary btn-sm', '입력창에 불러오기');
+    const reuse = element(doc, 'button', 'btn btn-secondary btn-sm', t('history.reuse'));
     reuse.type = 'button';
     reuse.onclick = () => {
       close();
       onReuseGoal?.(summary.goal);
     };
-    const remove = element(doc, 'button', 'btn btn-secondary btn-sm', '삭제');
+    const remove = element(doc, 'button', 'btn btn-secondary btn-sm', t('history.delete'));
     remove.type = 'button';
     remove.onclick = async () => {
       await store.remove(summary.id);
@@ -280,7 +280,7 @@ export function createHistoryView({
   async function showList() {
     detailSeq += 1;
     openThreadId = null;
-    title.textContent = '기록';
+    title.textContent = t('history.title');
     detailView.classList.add('hidden');
     detailView.replaceChildren();
     listView.classList.remove('hidden');
@@ -297,7 +297,7 @@ export function createHistoryView({
       return;
     }
     openThreadId = id;
-    title.textContent = '상세';
+    title.textContent = t('history.detailTitle');
     listView.classList.add('hidden');
     btnClear.classList.add('hidden');
     detailView.replaceChildren(buildDetail(thread));
@@ -331,7 +331,7 @@ export function createHistoryView({
   }
 
   async function clearAll() {
-    if (!confirmClear(CLEAR_CONFIRM)) return false;
+    if (!confirmClear(t('history.clearConfirm'))) return false;
     await store.clear();
     if (isOpen()) await showList();
     return true;
@@ -396,5 +396,19 @@ export function createHistoryView({
     });
   });
 
-  return { open, close, back, clearAll, isOpen };
+  function refresh() {
+    if (!isOpen()) return;
+    const nextExports = exportActions(listExportThreads, true);
+    listExports.replaceWith(nextExports);
+    listExports = nextExports;
+    syncDateRangeError();
+    if (openThreadId) {
+      showDetail(openThreadId);
+    } else {
+      title.textContent = t('history.title');
+      renderList();
+    }
+  }
+
+  return { open, close, back, clearAll, isOpen, refresh };
 }

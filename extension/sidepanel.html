@@ -11,16 +11,16 @@
     <header class="topbar">
       <div class="brand">
         <span class="wordmark">agy</span>
-        <span class="status-dot connecting" id="globalStatusDot" title="브리지에 연결 중"></span>
+        <span class="status-dot connecting" id="globalStatusDot" title="브리지에 연결 중" data-i18n-title="topbar.connecting"></span>
       </div>
       <div class="topbar-actions">
-        <button type="button" class="icon-btn" id="btnNewChat" aria-label="새 대화" title="새 대화">
+        <button type="button" class="icon-btn" id="btnNewChat" aria-label="새 대화" data-i18n-aria-label="topbar.newChat" title="새 대화" data-i18n-title="topbar.newChat">
           <svg class="i" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/><path d="M17.5 3.5a2.1 2.1 0 0 1 3 3L13 14l-4 1 1-4z"/></svg>
         </button>
-        <button type="button" class="icon-btn" id="btnOpenHistory" aria-label="기록" title="기록">
+        <button type="button" class="icon-btn" id="btnOpenHistory" aria-label="기록" data-i18n-aria-label="settings.section.history" data-i18n-aria-label="common.history" title="기록" data-i18n-title="settings.section.history" data-i18n-title="common.history">
           <svg class="i" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7.5V12l3 2"/></svg>
         </button>
-        <button type="button" class="icon-btn" id="btnOpenSettings" aria-label="설정" title="설정">
+        <button type="button" class="icon-btn" id="btnOpenSettings" aria-label="설정" data-i18n-aria-label="common.settings" title="설정" data-i18n-title="common.settings">
           <svg class="i" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h9M17 8h3M4 16h3M11 16h9"/><circle cx="15" cy="8" r="2"/><circle cx="9" cy="16" r="2"/></svg>
         </button>
       </div>
@@ -28,24 +28,24 @@
 
     <main class="thread" id="chatViewport">
       <section class="welcome" id="welcomeHero">
-        <h1 class="welcome-title">무엇을 해드릴까요?</h1>
-        <p class="welcome-sub">지금 보고 있는 탭에서 바로 작업합니다.</p>
+        <h1 class="welcome-title" data-i18n="welcome.title">무엇을 해드릴까요?</h1>
+        <p class="welcome-sub" data-i18n="welcome.sub">지금 보고 있는 탭에서 바로 작업합니다.</p>
         <div class="suggestions">
-          <button type="button" class="suggestion" data-prompt="이 페이지의 핵심 내용과 결론을 3줄로 요약해줘">
+          <button type="button" class="suggestion" data-prompt="이 페이지의 핵심 내용과 결론을 3줄로 요약해줘" data-i18n-prompt="suggest.summary.prompt">
             <svg class="i" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3.5H7A1.5 1.5 0 0 0 5.5 5v14A1.5 1.5 0 0 0 7 20.5h10a1.5 1.5 0 0 0 1.5-1.5V8z"/><path d="M14 3.5V8h4.5M9 12.5h6M9 16h4"/></svg>
-            페이지 요약
+            <span data-i18n="suggest.summary">페이지 요약</span>
           </button>
-          <button type="button" class="suggestion" data-prompt="페이지에서 주요 항목과 링크 목록을 찾아 정리해줘">
+          <button type="button" class="suggestion" data-prompt="페이지에서 주요 항목과 링크 목록을 찾아 정리해줘" data-i18n-prompt="suggest.links.prompt">
             <svg class="i" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/></svg>
-            링크 정리
+            <span data-i18n="suggest.links">링크 정리</span>
           </button>
-          <button type="button" class="suggestion" data-prompt="첫 번째 검색 결과나 주요 콘텐츠를 클릭해서 내용을 확인해줘">
+          <button type="button" class="suggestion" data-prompt="첫 번째 검색 결과나 주요 콘텐츠를 클릭해서 내용을 확인해줘" data-i18n-prompt="suggest.firstResult.prompt">
             <svg class="i" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 4.5l15 6.2-6.4 1.8-1.8 6.4z"/></svg>
-            첫 결과 열기
+            <span data-i18n="suggest.firstResult">첫 결과 열기</span>
           </button>
-          <button type="button" class="suggestion" data-prompt="아래로 스크롤하면서 새로운 콘텐츠가 있는지 확인해줘">
+          <button type="button" class="suggestion" data-prompt="아래로 스크롤하면서 새로운 콘텐츠가 있는지 확인해줘" data-i18n-prompt="suggest.scroll.prompt">
             <svg class="i" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"/></svg>
-            아래로 살펴보기
+            <span data-i18n="suggest.scroll">아래로 살펴보기</span>
           </button>
         </div>
       </section>
@@ -62,78 +62,78 @@
           <span class="banner-meta" id="connectionBannerMeta"></span>
           <div class="banner-actions">
             <button type="button" class="btn btn-primary btn-sm" id="btnBannerRetry"></button>
-            <button type="button" class="btn btn-secondary btn-sm" id="btnBannerSettings">설정 열기</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btnBannerSettings" data-i18n="banner.openSettings">설정 열기</button>
           </div>
         </div>
       </div>
 
       <div class="slash-menu hidden" id="slashPopup">
-        <div class="slash-menu-label" id="slashPopupLabel">저장된 단축키</div>
-        <div class="slash-menu-list" id="slashPopupList" role="listbox" aria-label="저장된 단축키"></div>
+        <div class="slash-menu-label" id="slashPopupLabel" data-i18n="slash.savedShortcuts">저장된 단축키</div>
+        <div class="slash-menu-list" id="slashPopupList" role="listbox" aria-label="저장된 단축키" data-i18n-aria-label="slash.savedShortcuts"></div>
         <div class="slash-menu-hints" id="slashPopupHints">
-          <span><kbd>↑↓</kbd>이동</span>
-          <span><kbd>Enter</kbd>선택</span>
-          <span><kbd>Esc</kbd>닫기</span>
+          <span data-i18n-html="slash.hint.move"><kbd>↑↓</kbd>이동</span>
+          <span data-i18n-html="slash.hint.select"><kbd>Enter</kbd>선택</span>
+          <span data-i18n-html="slash.hint.close"><kbd>Esc</kbd>닫기</span>
         </div>
       </div>
 
-      <section class="tab-picker hidden" id="tabPicker" aria-label="이번 실행 대상 탭 선택">
-        <div class="tab-picker-heading">이번 실행 대상 · 현재 창</div>
-        <button type="button" class="tab-picker-option" id="btnResetTargetTab">기본 대상 사용</button>
+      <section class="tab-picker hidden" id="tabPicker" aria-label="이번 실행 대상 탭 선택" data-i18n-aria-label="tabPicker.aria">
+        <div class="tab-picker-heading" data-i18n="tabPicker.heading">이번 실행 대상 · 현재 창</div>
+        <button type="button" class="tab-picker-option" id="btnResetTargetTab" data-i18n="tabPicker.reset">기본 대상 사용</button>
         <div id="tabPickerList"></div>
         <p class="tab-picker-heading" id="tabPickerStatus" role="status"></p>
       </section>
 
       <div class="composer">
-        <div class="attachment-strip hidden" id="attachmentStrip" aria-label="첨부한 이미지"></div>
+        <div class="attachment-strip hidden" id="attachmentStrip" aria-label="첨부한 이미지" data-i18n-aria-label="composer.attachmentsAria"></div>
         <p class="attachment-hint hidden" id="attachmentHint" role="status" aria-live="polite"></p>
-        <label class="sr-only" for="promptInput">요청 입력</label>
-        <textarea id="promptInput" class="composer-input" rows="1" placeholder="무엇이든 시켜보세요  ·  / 로 단축키"></textarea>
+        <label class="sr-only" for="promptInput" data-i18n="composer.promptLabel">요청 입력</label>
+        <textarea id="promptInput" class="composer-input" rows="1" placeholder="무엇이든 시켜보세요  ·  / 로 단축키" data-i18n-placeholder="composer.promptPlaceholder"></textarea>
         <div class="allowed-hosts-row hidden" id="allowedHostsRow">
           <label class="sr-only" for="allowedHostsInput">이번 실행 허용 호스트</label>
           <input type="text" id="allowedHostsInput" class="allowed-hosts-input" placeholder="이번 실행 허용 호스트 (선택, 예: example.com)" autocomplete="off" spellcheck="false">
         </div>
         <div class="composer-row">
-          <button type="button" class="tab-chip" id="tabContextPill" title="대상 탭" aria-expanded="false" aria-controls="tabPicker">
+          <button type="button" class="tab-chip" id="tabContextPill" title="대상 탭" data-i18n-title="composer.targetTab" aria-expanded="false" aria-controls="tabPicker">
             <span class="tab-chip-icon" id="contextIcon"></span>
-            <span class="tab-chip-host" id="contextHost">탭 확인 중</span>
+            <span class="tab-chip-host" id="contextHost" data-i18n="composer.tabChecking">탭 확인 중</span>
           </button>
-          <label class="model-chip" title="모델">
-            <span class="sr-only">모델</span>
+          <label class="model-chip" title="모델" data-i18n-title="composer.model">
+            <span class="sr-only" data-i18n="composer.model">모델</span>
             <select id="composerModelSelect">
-              <option value="" disabled selected>모델 확인 중</option>
+              <option value="" disabled selected data-i18n="composer.modelChecking">모델 확인 중</option>
             </select>
             <svg class="i" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
           </label>
-          <label class="model-chip effort-chip" title="추론 강도">
-            <span class="sr-only">추론 강도</span>
+          <label class="model-chip effort-chip" title="추론 강도" data-i18n-title="composer.effort">
+            <span class="sr-only" data-i18n="composer.effort">추론 강도</span>
             <select id="composerEffortSelect">
-              <option value="low" selected>낮음</option>
-              <option value="medium">중간</option>
-              <option value="high">높음</option>
+              <option value="low" selected data-i18n="effort.low">낮음</option>
+              <option value="medium" data-i18n="effort.medium">중간</option>
+              <option value="high" data-i18n="effort.high">높음</option>
             </select>
             <svg class="i" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
           </label>
-          <label class="model-chip scope-chip" id="composerScopeChip" title="실행 범위">
-            <span class="sr-only">실행 범위</span>
+          <label class="model-chip scope-chip" id="composerScopeChip" title="실행 범위" data-i18n-title="composer.scope">
+            <span class="sr-only" data-i18n="composer.scope">실행 범위</span>
             <select id="composerScopeSelect">
-              <option value="browser" selected>브라우저</option>
-              <option value="local-read">로컬 조회</option>
-              <option value="full">전체 허용</option>
+              <option value="browser" selected data-i18n="scope.browser">브라우저</option>
+              <option value="local-read" data-i18n="scope.localRead">로컬 조회</option>
+              <option value="full" data-i18n="scope.full">전체 허용</option>
             </select>
             <svg class="i" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
           </label>
           <span class="composer-spacer"></span>
-          <button type="button" id="btnPause" class="pause-btn hidden" aria-label="일시정지" title="일시정지">
+          <button type="button" id="btnPause" class="pause-btn hidden" aria-label="일시정지" data-i18n-aria-label="composer.pause" title="일시정지" data-i18n-title="composer.pause">
             <svg class="i" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
           </button>
-          <button type="button" id="btnResume" class="resume-btn hidden" aria-label="계속" title="계속 (Enter)">
+          <button type="button" id="btnResume" class="resume-btn hidden" aria-label="계속" data-i18n-aria-label="composer.resume" title="계속 (Enter)" data-i18n-title="composer.resumeTitle">
             <svg class="i" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5l12 7-12 7z"/></svg>
           </button>
-          <button type="button" id="btnSend" class="send-btn" aria-label="보내기" title="보내기 (Enter)">
+          <button type="button" id="btnSend" class="send-btn" aria-label="보내기" data-i18n-aria-label="composer.send" title="보내기 (Enter)" data-i18n-title="composer.sendTitle">
             <svg class="i" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
           </button>
-          <button type="button" id="btnStop" class="stop-btn hidden" aria-label="중지" title="중지">
+          <button type="button" id="btnStop" class="stop-btn hidden" aria-label="중지" data-i18n-aria-label="composer.stop" title="중지" data-i18n-title="composer.stop">
             <span class="stop-square"></span>
           </button>
         </div>
@@ -141,44 +141,44 @@
 
       <p class="dock-note">
         <svg class="i" width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3L5.5 13H11l-1 8 7.5-10H12z"/></svg>
-        <span id="dockNoteText">확인 없이 바로 실행됩니다</span>
+        <span id="dockNoteText" data-i18n="dock.note">확인 없이 바로 실행됩니다</span>
       </p>
     </footer>
 
     <div class="settings hidden" id="historyDrawer" role="dialog" aria-modal="true" aria-labelledby="historyTitle" tabindex="-1">
       <header class="settings-header">
-        <button type="button" class="icon-btn" id="btnCloseHistory" aria-label="뒤로" title="뒤로">
+        <button type="button" class="icon-btn" id="btnCloseHistory" aria-label="뒤로" data-i18n-aria-label="common.back" title="뒤로" data-i18n-title="common.back">
           <svg class="i" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6"/></svg>
         </button>
-        <h2 class="settings-title" id="historyTitle">기록</h2>
-        <button type="button" class="btn btn-secondary btn-sm history-clear" id="btnClearHistory">전체 삭제</button>
+        <h2 class="settings-title" id="historyTitle" data-i18n="common.history">기록</h2>
+        <button type="button" class="btn btn-secondary btn-sm history-clear" id="btnClearHistory" data-i18n="common.clearAll">전체 삭제</button>
       </header>
 
       <div class="settings-body">
         <div id="historyListView" class="history-list-view">
-          <label class="sr-only" for="historySearch">기록 검색</label>
-          <input type="search" id="historySearch" class="field" placeholder="목표·결과·도메인으로 검색" autocomplete="off" spellcheck="false">
+          <label class="sr-only" for="historySearch" data-i18n="history.search">기록 검색</label>
+          <input type="search" id="historySearch" class="field" placeholder="목표·결과·도메인으로 검색" data-i18n-placeholder="history.searchPlaceholder" autocomplete="off" spellcheck="false">
           <div class="history-filters" id="historyFilters">
-            <div class="history-filter-group" id="historyOutcomeFilter" role="group" aria-label="결과 필터">
-              <button type="button" class="filter-chip" data-outcome="all" aria-pressed="true">전체</button>
-              <button type="button" class="filter-chip" data-outcome="done" aria-pressed="false">성공</button>
-              <button type="button" class="filter-chip" data-outcome="error" aria-pressed="false">실패</button>
-              <button type="button" class="filter-chip" data-outcome="stopped" aria-pressed="false">중지</button>
-              <button type="button" class="filter-chip" data-outcome="paused" aria-pressed="false">상한 도달</button>
-              <button type="button" class="filter-chip" data-outcome="scheduled" aria-pressed="false">예약</button>
+            <div class="history-filter-group" id="historyOutcomeFilter" role="group" aria-label="결과 필터" data-i18n-aria-label="history.outcomeFilter">
+              <button type="button" class="filter-chip" data-outcome="all" aria-pressed="true" data-i18n="common.all">전체</button>
+              <button type="button" class="filter-chip" data-outcome="done" aria-pressed="false" data-i18n="outcome.done">성공</button>
+              <button type="button" class="filter-chip" data-outcome="error" aria-pressed="false" data-i18n="outcome.error">실패</button>
+              <button type="button" class="filter-chip" data-outcome="stopped" aria-pressed="false" data-i18n="outcome.stopped">중지</button>
+              <button type="button" class="filter-chip" data-outcome="paused" aria-pressed="false" data-i18n="outcome.paused">상한 도달</button>
+              <button type="button" class="filter-chip" data-outcome="scheduled" aria-pressed="false" data-i18n="outcome.scheduled">예약</button>
             </div>
-            <div class="history-filter-group" id="historyPeriodFilter" role="group" aria-label="기간 필터">
-              <button type="button" class="filter-chip" data-period="all" aria-pressed="true">전체 기간</button>
-              <button type="button" class="filter-chip" data-period="7d" aria-pressed="false">7일</button>
-              <button type="button" class="filter-chip" data-period="30d" aria-pressed="false">30일</button>
-              <button type="button" class="filter-chip" data-period="custom" aria-pressed="false">직접 입력</button>
+            <div class="history-filter-group" id="historyPeriodFilter" role="group" aria-label="기간 필터" data-i18n-aria-label="history.periodFilter">
+              <button type="button" class="filter-chip" data-period="all" aria-pressed="true" data-i18n="period.all">전체 기간</button>
+              <button type="button" class="filter-chip" data-period="7d" aria-pressed="false" data-i18n="period.7d">7일</button>
+              <button type="button" class="filter-chip" data-period="30d" aria-pressed="false" data-i18n="period.30d">30일</button>
+              <button type="button" class="filter-chip" data-period="custom" aria-pressed="false" data-i18n="period.custom">직접 입력</button>
             </div>
             <div class="history-date-range hidden" id="historyDateRange">
-              <label class="sr-only" for="historyDateFrom">시작일</label>
-              <input type="date" id="historyDateFrom" class="field field-mono" aria-label="시작일">
+              <label class="sr-only" for="historyDateFrom" data-i18n="history.dateFrom">시작일</label>
+              <input type="date" id="historyDateFrom" class="field field-mono" aria-label="시작일" data-i18n-aria-label="history.dateFrom">
               <span class="history-date-sep" aria-hidden="true">~</span>
-              <label class="sr-only" for="historyDateTo">종료일</label>
-              <input type="date" id="historyDateTo" class="field field-mono" aria-label="종료일">
+              <label class="sr-only" for="historyDateTo" data-i18n="history.dateTo">종료일</label>
+              <input type="date" id="historyDateTo" class="field field-mono" aria-label="종료일" data-i18n-aria-label="history.dateTo">
             </div>
             <p class="form-error hidden" id="historyDateError" role="alert"></p>
           </div>
@@ -190,18 +190,18 @@
 
     <div class="settings hidden" id="settingsDrawer" role="dialog" aria-modal="true" aria-labelledby="settingsTitle" tabindex="-1">
       <header class="settings-header">
-        <button type="button" class="icon-btn" id="btnCloseSettings" aria-label="뒤로" title="뒤로">
+        <button type="button" class="icon-btn" id="btnCloseSettings" aria-label="뒤로" data-i18n-aria-label="common.back" title="뒤로" data-i18n-title="common.back">
           <svg class="i" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6"/></svg>
         </button>
-        <h2 class="settings-title" id="settingsTitle">설정</h2>
+        <h2 class="settings-title" id="settingsTitle" data-i18n="common.settings">설정</h2>
       </header>
 
       <div class="settings-body">
         <section class="settings-section">
-          <h3 class="section-label">연결</h3>
+          <h3 class="section-label" data-i18n="settings.section.connection">연결</h3>
           <div class="card">
             <div class="row">
-              <span class="row-label">브리지</span>
+              <span class="row-label" data-i18n="settings.bridge">브리지</span>
               <span class="row-value mono">
                 <span class="status-dot connecting" id="bridgeDot"></span>
                 <span class="row-value-text" id="bridgeAddrText">ws://127.0.0.1:8765</span>
@@ -211,48 +211,48 @@
               <span class="row-label">agy CLI</span>
               <span class="row-value">
                 <span class="status-dot" id="agyDot"></span>
-                <span id="agyDrawerBadge">확인 중</span>
+                <span id="agyDrawerBadge" data-i18n="settings.checking">확인 중</span>
               </span>
             </div>
             <div class="row">
-              <label class="row-label" for="drawerPortInput">포트</label>
+              <label class="row-label" for="drawerPortInput" data-i18n="settings.port">포트</label>
               <div class="row-controls">
                 <input type="number" id="drawerPortInput" class="field field-mono field-port" placeholder="8765" min="1024" max="65535" step="1" aria-describedby="drawerPortError">
-                <button type="button" id="btnSaveDrawerPort" class="btn btn-secondary">변경</button>
+                <button type="button" id="btnSaveDrawerPort" class="btn btn-secondary" data-i18n="settings.change">변경</button>
               </div>
             </div>
-            <p class="form-error row-error hidden" id="drawerPortError" role="alert">포트는 1024~65535 사이의 정수만 저장할 수 있어요.</p>
+            <p class="form-error row-error hidden" id="drawerPortError" role="alert" data-i18n="settings.portError">포트는 1024~65535 사이의 정수만 저장할 수 있어요.</p>
             <details class="advanced" id="advancedConnection">
               <summary class="advanced-summary">
-                <span class="row-label">고급 설정</span>
+                <span class="row-label" data-i18n="settings.advanced">고급 설정</span>
                 <svg class="i advanced-chevron" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
               </summary>
               <div class="row row-stack">
                 <div class="row-text">
-                  <label class="row-label" for="drawerTokenInput">공유 토큰</label>
-                  <span class="row-hint">토큰은 브리지에서 자동으로 가져옵니다. 자동 연결이 안 될 때만 <code>bridge/secret.token</code> 값을 직접 붙여 넣으세요.</span>
+                  <label class="row-label" for="drawerTokenInput" data-i18n="settings.sharedToken">공유 토큰</label>
+                  <span class="row-hint" data-i18n-html="settings.tokenHint">토큰은 브리지에서 자동으로 가져옵니다. 자동 연결이 안 될 때만 <code>bridge/secret.token</code> 값을 직접 붙여 넣으세요.</span>
                 </div>
-                <input type="password" id="drawerTokenInput" class="field field-mono" placeholder="bridge/secret.token 값" autocomplete="off" spellcheck="false">
-                <button type="button" id="btnSaveDrawerToken" class="btn btn-primary btn-block">저장 후 재연결</button>
+                <input type="password" id="drawerTokenInput" class="field field-mono" placeholder="bridge/secret.token 값" data-i18n-placeholder="settings.tokenPlaceholder" autocomplete="off" spellcheck="false">
+                <button type="button" id="btnSaveDrawerToken" class="btn btn-primary btn-block" data-i18n="settings.saveReconnect">저장 후 재연결</button>
               </div>
             </details>
           </div>
         </section>
 
         <section class="settings-section">
-          <h3 class="section-label">실행</h3>
+          <h3 class="section-label" data-i18n="settings.section.run">실행</h3>
           <div class="card">
             <div class="row">
               <div class="row-text">
-                <label class="row-label" for="drawerVisionToggle">실행 화면 기록</label>
-                <span class="row-hint">패널에만 남기고 모델에는 보내지 않아요</span>
+                <label class="row-label" for="drawerVisionToggle" data-i18n="settings.vision">실행 화면 기록</label>
+                <span class="row-hint" data-i18n="settings.visionHint">패널에만 남기고 모델에는 보내지 않아요</span>
               </div>
               <input type="checkbox" id="drawerVisionToggle" class="switch" role="switch" checked>
             </div>
             <div class="row">
               <div class="row-text">
-                <label class="row-label" for="drawerModelScreenToggle">화면을 모델에 보내기</label>
-                <span class="row-hint" id="drawerModelScreenHint">켜면 매 관찰마다 화면을 이미지로 모델에 보냅니다(실행당 최대 20장). 가림 처리된 입력값도 이미지에 보이며 토큰 사용량이 늘어납니다.</span>
+                <label class="row-label" for="drawerModelScreenToggle" data-i18n="settings.modelScreen">화면을 모델에 보내기</label>
+                <span class="row-hint" id="drawerModelScreenHint" data-i18n="settings.modelScreenHint">켜면 매 관찰마다 화면을 이미지로 모델에 보냅니다(실행당 최대 20장). 가림 처리된 입력값도 이미지에 보이며 토큰 사용량이 늘어납니다.</span>
               </div>
               <input type="checkbox" id="drawerModelScreenToggle" class="switch" role="switch">
             </div>
@@ -265,37 +265,37 @@
             </div>
             <div class="row">
               <div class="row-text">
-                <label class="row-label" for="drawerMaxStepsInput">최대 스텝</label>
-                <span class="row-hint">상한 도달 시 진행 결과를 확인하고 계속 여부를 묻습니다</span>
+                <label class="row-label" for="drawerMaxStepsInput" data-i18n="settings.maxSteps">최대 스텝</label>
+                <span class="row-hint" data-i18n="settings.maxStepsHint">상한 도달 시 진행 결과를 확인하고 계속 여부를 묻습니다</span>
               </div>
               <input type="number" id="drawerMaxStepsInput" class="field field-mono field-port" placeholder="50" min="1" max="500">
             </div>
             <div class="row">
               <div class="row-text">
-                <label class="row-label" for="drawerMaxMinutesInput">최대 실행 시간(분)</label>
-                <span class="row-hint">대화형 실행 1회의 최대 시간</span>
+                <label class="row-label" for="drawerMaxMinutesInput" data-i18n="settings.maxMinutes">최대 실행 시간(분)</label>
+                <span class="row-hint" data-i18n="settings.maxMinutesHint">대화형 실행 1회의 최대 시간</span>
               </div>
               <input type="number" id="drawerMaxMinutesInput" class="field field-mono field-port" placeholder="15" min="1" max="180">
             </div>
             <div class="row">
               <div class="row-text">
-                <label class="row-label" for="drawerMaxTokensInput">토큰 예산</label>
-                <span class="row-hint">대화형 실행 1회의 토큰 상한. 비우면 제한 없음</span>
+                <label class="row-label" for="drawerMaxTokensInput" data-i18n="settings.maxTokens">토큰 예산</label>
+                <span class="row-hint" data-i18n="settings.maxTokensHint">대화형 실행 1회의 토큰 상한. 비우면 제한 없음</span>
               </div>
-              <input type="number" id="drawerMaxTokensInput" class="field field-mono field-port" placeholder="없음" min="1" step="1000">
+              <input type="number" id="drawerMaxTokensInput" class="field field-mono field-port" placeholder="없음" data-i18n-placeholder="sched.none" data-i18n-placeholder="settings.maxTokensPlaceholder" min="1" step="1000">
             </div>
             <div class="row row-stack">
               <div class="row-text">
-                <label class="row-label" for="drawerUserInstructions">항상 적용할 지침</label>
-                <span class="row-hint">대화형 실행마다 목표 앞에 붙입니다. 비우면 보내지 않아요.</span>
+                <label class="row-label" for="drawerUserInstructions" data-i18n="settings.instructions">항상 적용할 지침</label>
+                <span class="row-hint" data-i18n="settings.instructionsHint">대화형 실행마다 목표 앞에 붙입니다. 비우면 보내지 않아요.</span>
               </div>
-              <textarea id="drawerUserInstructions" class="field" rows="3" maxlength="800" placeholder="답변은 표로, 가격은 원화로"></textarea>
+              <textarea id="drawerUserInstructions" class="field" rows="3" maxlength="800" placeholder="답변은 표로, 가격은 원화로" data-i18n-placeholder="settings.instructionsPlaceholder"></textarea>
               <span class="row-hint" id="drawerUserInstructionsCount">0/800</span>
             </div>
             <div class="row">
               <div class="row-text">
-                <label class="row-label" for="drawerUserInstructionsScheduled">예약 실행에도 적용</label>
-                <span class="row-hint">켜면 예약 실행에도 같은 지침을 붙입니다</span>
+                <label class="row-label" for="drawerUserInstructionsScheduled" data-i18n="settings.instructionsScheduled">예약 실행에도 적용</label>
+                <span class="row-hint" data-i18n="settings.instructionsScheduledHint">켜면 예약 실행에도 같은 지침을 붙입니다</span>
               </div>
               <input type="checkbox" id="drawerUserInstructionsScheduled" class="switch" role="switch">
             </div>
@@ -303,84 +303,84 @@
         </section>
 
         <section class="settings-section">
-          <h3 class="section-label">비밀 값</h3>
-          <p class="section-hint secret-warning" role="note">비밀 값은 암호화되지 않고 이 브라우저의 chrome.storage.local에 평문으로 저장돼요. 이 브라우저 프로필과 로컬 파일에 접근할 수 있는 사람은 값을 읽을 수 있어요.</p>
-          <p class="section-hint">입력창이나 단축키 프롬프트에 <code>{{secret:이름}}</code>을 쓰면 실행 중 해당 사이트에서 값으로 바꿔 입력해요. 모델·브리지·기록·로그에는 실제 값이 가지 않고, 직접 적은 값은 자동으로 플레이스홀더로 바뀌어요. 비밀 값이 하나라도 있으면 화면 캡처, GIF, 모델 이미지가 모두 꺼지고, 이미지 첨부가 포함된 요청은 보낼 수 없어요.</p>
+          <h3 class="section-label" data-i18n="settings.section.secrets">비밀 값</h3>
+          <p class="section-hint secret-warning" role="note" data-i18n="settings.secretWarning">비밀 값은 암호화되지 않고 이 브라우저의 chrome.storage.local에 평문으로 저장돼요. 이 브라우저 프로필과 로컬 파일에 접근할 수 있는 사람은 값을 읽을 수 있어요.</p>
+          <p class="section-hint" data-i18n-html="settings.secretIntro">입력창이나 단축키 프롬프트에 <code>{{secret:이름}}</code>을 쓰면 실행 중 해당 사이트에서 값으로 바꿔 입력해요. 모델·브리지·기록·로그에는 실제 값이 가지 않고, 직접 적은 값은 자동으로 플레이스홀더로 바뀌어요. 비밀 값이 하나라도 있으면 화면 캡처, GIF, 모델 이미지가 모두 꺼지고, 이미지 첨부가 포함된 요청은 보낼 수 없어요.</p>
           <ul class="card shortcut-list" id="secretList"></ul>
 
           <div class="card shortcut-form">
-            <h4 class="form-title">비밀 값 추가 · 수정</h4>
+            <h4 class="form-title" data-i18n="settings.secretFormTitle">비밀 값 추가 · 수정</h4>
             <div class="form-field">
-              <label for="secretName">이름</label>
+              <label for="secretName" data-i18n="settings.secretName">이름</label>
               <input type="text" id="secretName" class="field field-mono" placeholder="login_password" maxlength="64" autocomplete="off" spellcheck="false">
             </div>
             <div class="form-field">
-              <label for="secretValue">값</label>
+              <label for="secretValue" data-i18n="settings.secretValue">값</label>
               <input type="password" id="secretValue" class="field field-mono" placeholder="" autocomplete="new-password" spellcheck="false">
             </div>
             <div class="form-field">
-              <label for="secretDomains">허용 도메인</label>
+              <label for="secretDomains" data-i18n="settings.secretDomains">허용 도메인</label>
               <input type="text" id="secretDomains" class="field field-mono" placeholder="example.com, login.example.com" autocomplete="off" spellcheck="false">
-              <span class="row-hint">쉼표로 여러 개를 적을 수 있어요. 비워 두면 모든 사이트에서 쓸 수 있어서, 페이지의 지시로 엉뚱한 사이트에 입력될 수 있어요. 입력하면 정확히 같은 호스트에서만 쓰고, http·https 페이지에서만 입력해요.</span>
+              <span class="row-hint" data-i18n="settings.secretDomainsHint">쉼표로 여러 개를 적을 수 있어요. 비워 두면 모든 사이트에서 쓸 수 있어서, 페이지의 지시로 엉뚱한 사이트에 입력될 수 있어요. 입력하면 정확히 같은 호스트에서만 쓰고, http·https 페이지에서만 입력해요.</span>
             </div>
             <p class="form-error hidden" id="secretFormError" role="alert"></p>
             <div class="form-grid">
-              <button type="button" id="btnCancelSecret" class="btn btn-secondary hidden">편집 취소</button>
-              <button type="button" id="btnSaveSecret" class="btn btn-primary">저장</button>
+              <button type="button" id="btnCancelSecret" class="btn btn-secondary hidden" data-i18n="settings.cancelEdit">편집 취소</button>
+              <button type="button" id="btnSaveSecret" class="btn btn-primary" data-i18n="common.save">저장</button>
             </div>
           </div>
         </section>
 
         <section class="settings-section">
-          <h3 class="section-label">기록</h3>
-          <p class="section-hint">저장되는 항목은 목표, 스텝(동작·이유·결과), 최종 답변, 소요 시간과 토큰 지표입니다. 페이지 스냅샷, 화면 캡처, 콘솔·네트워크 로그는 저장하지 않습니다. 기록은 이 브라우저 프로필에만 남습니다.</p>
-          <div id="historySummary" class="history-summary" aria-live="polite">설정을 열면 최근 7일·30일 기록 요약을 표시합니다.</div>
+          <h3 class="section-label" data-i18n="common.history">기록</h3>
+          <p class="section-hint" data-i18n="settings.historyIntro">저장되는 항목은 목표, 스텝(동작·이유·결과), 최종 답변, 소요 시간과 토큰 지표입니다. 페이지 스냅샷, 화면 캡처, 콘솔·네트워크 로그는 저장하지 않습니다. 기록은 이 브라우저 프로필에만 남습니다.</p>
+          <div id="historySummary" class="history-summary" aria-live="polite" data-i18n="settings.historySummaryPlaceholder">설정을 열면 최근 7일·30일 기록 요약을 표시합니다.</div>
           <div class="card">
             <div class="row">
               <div class="row-text">
-                <label class="row-label" for="drawerHistoryToggle">기록 저장</label>
-                <span class="row-hint">끄면 새 실행은 저장하지 않아요. 이미 저장된 기록은 그대로 남습니다</span>
+                <label class="row-label" for="drawerHistoryToggle" data-i18n="settings.historyEnabled">기록 저장</label>
+                <span class="row-hint" data-i18n="settings.historyEnabledHint">끄면 새 실행은 저장하지 않아요. 이미 저장된 기록은 그대로 남습니다</span>
               </div>
               <input type="checkbox" id="drawerHistoryToggle" class="switch" role="switch" checked>
             </div>
             <div class="row">
               <div class="row-text">
-                <label class="row-label" for="drawerHistoryMaskToggle">입력값 가리기</label>
-                <span class="row-hint">입력 동작의 텍스트를 ••• 로 바꿔 저장해요. 등록된 비밀 값은 이 설정과 관계없이 참조로 가립니다</span>
+                <label class="row-label" for="drawerHistoryMaskToggle" data-i18n="settings.historyMask">입력값 가리기</label>
+                <span class="row-hint" data-i18n="settings.historyMaskHint">입력 동작의 텍스트를 ••• 로 바꿔 저장해요. 등록된 비밀 값은 이 설정과 관계없이 참조로 가립니다</span>
               </div>
               <input type="checkbox" id="drawerHistoryMaskToggle" class="switch" role="switch" checked>
             </div>
             <div class="row">
               <div class="row-text">
-                <label class="row-label" for="drawerHistoryMaxEntriesInput">보관 개수</label>
-                <span class="row-hint">넘치면 오래된 기록부터 지워요</span>
+                <label class="row-label" for="drawerHistoryMaxEntriesInput" data-i18n="settings.historyMaxEntries">보관 개수</label>
+                <span class="row-hint" data-i18n="settings.historyMaxEntriesHint">넘치면 오래된 기록부터 지워요</span>
               </div>
               <input type="number" id="drawerHistoryMaxEntriesInput" class="field field-mono field-port" placeholder="100" min="1" max="1000">
             </div>
             <div class="row">
               <div class="row-text">
-                <label class="row-label" for="drawerHistoryMaxDaysInput">보관 기간(일)</label>
-                <span class="row-hint">이 기간이 지난 기록은 자동으로 지워요</span>
+                <label class="row-label" for="drawerHistoryMaxDaysInput" data-i18n="settings.historyMaxDays">보관 기간(일)</label>
+                <span class="row-hint" data-i18n="settings.historyMaxDaysHint">이 기간이 지난 기록은 자동으로 지워요</span>
               </div>
               <input type="number" id="drawerHistoryMaxDaysInput" class="field field-mono field-port" placeholder="30" min="1" max="3650">
             </div>
             <div class="row">
               <div class="row-text">
-                <span class="row-label">저장된 기록</span>
-                <span class="row-hint">모든 대화와 실행 기록을 지웁니다</span>
+                <span class="row-label" data-i18n="settings.storedHistory">저장된 기록</span>
+                <span class="row-hint" data-i18n="settings.storedHistoryHint">모든 대화와 실행 기록을 지웁니다</span>
               </div>
-              <button type="button" id="btnClearHistorySettings" class="btn btn-secondary">전체 삭제</button>
+              <button type="button" id="btnClearHistorySettings" class="btn btn-secondary" data-i18n="common.clearAll">전체 삭제</button>
             </div>
           </div>
         </section>
 
         <section class="settings-section">
-          <h3 class="section-label">알림</h3>
+          <h3 class="section-label" data-i18n="settings.section.notifications">알림</h3>
           <div class="card">
             <div class="row">
               <div class="row-text">
-                <label class="row-label" for="drawerScheduledNotificationsToggle">예약 실행 알림</label>
-                <span class="row-hint">예약 실행이 끝나거나 실패·중지·일시정지되면 알림을 보내요. 알림을 누르면 해당 기록을 열어요</span>
+                <label class="row-label" for="drawerScheduledNotificationsToggle" data-i18n="settings.scheduledNotify">예약 실행 알림</label>
+                <span class="row-hint" data-i18n="settings.scheduledNotifyHint">예약 실행이 끝나거나 실패·중지·일시정지되면 알림을 보내요. 알림을 누르면 해당 기록을 열어요</span>
               </div>
               <input type="checkbox" id="drawerScheduledNotificationsToggle" class="switch" role="switch" checked>
             </div>
@@ -388,86 +388,103 @@
         </section>
 
         <section class="settings-section">
-          <h3 class="section-label">단축키 · 예약</h3>
-          <p class="section-hint">입력창에서 / 로 불러옵니다. 예약 시각에는 새 백그라운드 탭을 열어 확인 없이 실행합니다.</p>
+          <h3 class="section-label" data-i18n="settings.section.language">언어</h3>
+          <div class="card">
+            <div class="row">
+              <div class="row-text">
+                <label class="row-label" for="drawerLocaleSelect" data-i18n="settings.language">표시 언어</label>
+                <span class="row-hint" data-i18n="settings.languageHint">패널 화면의 언어만 바뀝니다. 답변 언어는 항상 적용할 지침이 정합니다.</span>
+              </div>
+              <select id="drawerLocaleSelect" class="field field-short">
+                <option value="system" data-i18n="settings.language.system">시스템</option>
+                <option value="ko" data-i18n="settings.language.ko">한국어</option>
+                <option value="en" data-i18n="settings.language.en">English</option>
+              </select>
+            </div>
+          </div>
+        </section>
+
+        <section class="settings-section">
+          <h3 class="section-label" data-i18n="settings.section.shortcuts">단축키 · 예약</h3>
+          <p class="section-hint" data-i18n="settings.shortcutsIntro">입력창에서 / 로 불러옵니다. 예약 시각에는 새 백그라운드 탭을 열어 확인 없이 실행합니다.</p>
           <ul class="card shortcut-list" id="savedShortcutsList"></ul>
 
           <div class="card shortcut-form">
-            <h4 class="form-title">새 단축키</h4>
+            <h4 class="form-title" data-i18n="settings.newShortcut">새 단축키</h4>
             <div class="form-grid">
               <div class="form-field">
-                <label for="schedCmd">단축어</label>
+                <label for="schedCmd" data-i18n="settings.schedCmd">단축어</label>
                 <input type="text" id="schedCmd" class="field field-mono" placeholder="/daily-check" autocomplete="off" spellcheck="false">
               </div>
               <div class="form-field">
-                <label for="schedTitle">제목</label>
-                <input type="text" id="schedTitle" class="field" placeholder="일일 사이트 점검" autocomplete="off">
+                <label for="schedTitle" data-i18n="settings.schedTitle">제목</label>
+                <input type="text" id="schedTitle" class="field" placeholder="일일 사이트 점검" data-i18n-placeholder="settings.schedTitlePlaceholder" autocomplete="off">
               </div>
             </div>
             <div class="form-field">
-              <label for="schedPrompt">프롬프트</label>
-              <textarea id="schedPrompt" class="field" rows="3" placeholder="자연어로 목표를 적어 주세요"></textarea>
-              <p class="section-hint">{{이름}} 또는 {{이름|기본값}}으로 입력값을 받을 수 있습니다. 예약 실행은 모든 자리표시자에 기본값이 있어야 합니다.</p>
+              <label for="schedPrompt" data-i18n="settings.schedPrompt">프롬프트</label>
+              <textarea id="schedPrompt" class="field" rows="3" placeholder="자연어로 목표를 적어 주세요" data-i18n-placeholder="settings.schedPromptPlaceholder"></textarea>
+              <p class="section-hint" data-i18n="settings.schedPlaceholderHint">{{이름}} 또는 {{이름|기본값}}으로 입력값을 받을 수 있습니다. 예약 실행은 모든 자리표시자에 기본값이 있어야 합니다.</p>
             </div>
             <div class="form-field">
-              <span class="form-label" id="schedTypeLabel">반복</span>
+              <span class="form-label" id="schedTypeLabel" data-i18n="settings.schedRepeat">반복</span>
               <div class="segmented segmented-fill" id="schedType" role="radiogroup" aria-labelledby="schedTypeLabel">
-                <label><input type="radio" name="schedType" value="none" checked><span>없음</span></label>
-                <label><input type="radio" name="schedType" value="once"><span>한 번</span></label>
-                <label><input type="radio" name="schedType" value="daily"><span>매일</span></label>
-                <label><input type="radio" name="schedType" value="weekly"><span>매주</span></label>
-                <label><input type="radio" name="schedType" value="monthly"><span>매월</span></label>
-                <label><input type="radio" name="schedType" value="interval"><span>간격</span></label>
+                <label><input type="radio" name="schedType" value="none" checked><span data-i18n="settings.maxTokensPlaceholder">없음</span></label>
+                <label><input type="radio" name="schedType" value="once"><span data-i18n="sched.once">한 번</span></label>
+                <label><input type="radio" name="schedType" value="daily"><span data-i18n="sched.daily">매일</span></label>
+                <label><input type="radio" name="schedType" value="weekly"><span data-i18n="sched.weekly">매주</span></label>
+                <label><input type="radio" name="schedType" value="monthly"><span data-i18n="sched.monthly">매월</span></label>
+                <label><input type="radio" name="schedType" value="interval"><span data-i18n="sched.interval">간격</span></label>
               </div>
             </div>
             <div class="form-field hidden" id="schedDayOfWeekField">
-              <span class="form-label" id="schedDayLabel">요일</span>
+              <span class="form-label" id="schedDayLabel" data-i18n="sched.dayOfWeek">요일</span>
               <div class="day-picker" id="schedDayOfWeek" role="radiogroup" aria-labelledby="schedDayLabel">
-                <label><input type="radio" name="schedDayOfWeek" value="1" checked><span>월</span></label>
-                <label><input type="radio" name="schedDayOfWeek" value="2"><span>화</span></label>
-                <label><input type="radio" name="schedDayOfWeek" value="3"><span>수</span></label>
-                <label><input type="radio" name="schedDayOfWeek" value="4"><span>목</span></label>
-                <label><input type="radio" name="schedDayOfWeek" value="5"><span>금</span></label>
-                <label><input type="radio" name="schedDayOfWeek" value="6"><span>토</span></label>
-                <label><input type="radio" name="schedDayOfWeek" value="0"><span>일</span></label>
+                <label><input type="radio" name="schedDayOfWeek" value="1" checked><span data-i18n="day.mon">월</span></label>
+                <label><input type="radio" name="schedDayOfWeek" value="2"><span data-i18n="day.tue">화</span></label>
+                <label><input type="radio" name="schedDayOfWeek" value="3"><span data-i18n="day.wed">수</span></label>
+                <label><input type="radio" name="schedDayOfWeek" value="4"><span data-i18n="day.thu">목</span></label>
+                <label><input type="radio" name="schedDayOfWeek" value="5"><span data-i18n="day.fri">금</span></label>
+                <label><input type="radio" name="schedDayOfWeek" value="6"><span data-i18n="day.sat">토</span></label>
+                <label><input type="radio" name="schedDayOfWeek" value="0"><span data-i18n="day.sun">일</span></label>
               </div>
             </div>
             <div class="form-field hidden" id="schedDayOfMonthField">
-              <label for="schedDayOfMonth">매월 일자</label>
+              <label for="schedDayOfMonth" data-i18n="sched.dayOfMonth">매월 일자</label>
               <input type="number" id="schedDayOfMonth" class="field field-mono field-short" min="1" max="31" value="1">
             </div>
             <div class="form-field hidden" id="schedDateField">
-              <label for="schedDate">날짜</label>
+              <label for="schedDate" data-i18n="sched.date">날짜</label>
               <input type="date" id="schedDate" class="field field-mono field-short">
             </div>
             <div class="form-field hidden" id="schedTimeField">
-              <label for="schedTime">시각</label>
+              <label for="schedTime" data-i18n="sched.time">시각</label>
               <input type="time" id="schedTime" class="field field-mono field-short" value="09:00">
             </div>
             <div class="form-field hidden" id="schedIntervalField">
-              <label for="schedIntervalHours">반복 간격(시간)</label>
-              <input type="number" id="schedIntervalHours" class="field field-mono field-short" min="1" step="1" placeholder="예: 2">
+              <label for="schedIntervalHours" data-i18n="sched.intervalHours">반복 간격(시간)</label>
+              <input type="number" id="schedIntervalHours" class="field field-mono field-short" min="1" step="1" placeholder="예: 2" data-i18n-placeholder="sched.intervalPlaceholder">
             </div>
             <div class="form-grid hidden" id="schedWindowField">
               <div class="form-field">
-                <label for="schedWindowStart">시작 시각</label>
+                <label for="schedWindowStart" data-i18n="sched.windowStart">시작 시각</label>
                 <input type="time" id="schedWindowStart" class="field field-mono" value="09:00">
               </div>
               <div class="form-field">
-                <label for="schedWindowEnd">종료 시각</label>
+                <label for="schedWindowEnd" data-i18n="sched.windowEnd">종료 시각</label>
                 <input type="time" id="schedWindowEnd" class="field field-mono" value="18:00">
               </div>
             </div>
             <div class="form-field hidden" id="schedMaxTokensField">
-              <label for="schedMaxTokens">토큰 예산</label>
-              <input type="number" id="schedMaxTokens" class="field field-mono field-short" min="1" step="1000" placeholder="제한 없음">
-              <span class="row-hint hidden" id="schedTokenHint">간격 예약은 실행 횟수만큼 토큰 사용량이 늘어납니다. 이 단축키의 실행당 토큰 예산을 정해 두세요.</span>
+              <label for="schedMaxTokens" data-i18n="settings.maxTokens">토큰 예산</label>
+              <input type="number" id="schedMaxTokens" class="field field-mono field-short" min="1" step="1000" placeholder="제한 없음" data-i18n-placeholder="sched.tokenPlaceholder">
+              <span class="row-hint hidden" id="schedTokenHint" data-i18n="sched.tokenHint">간격 예약은 실행 횟수만큼 토큰 사용량이 늘어납니다. 이 단축키의 실행당 토큰 예산을 정해 두세요.</span>
             </div>
             <div class="form-field hidden" id="schedCloseTabsField">
               <div class="form-option">
                 <div class="row-text">
-                  <label class="row-label" for="schedCloseTabs">끝나면 전용 탭 닫기</label>
-                  <span class="row-hint">성공하면 전용 탭과, 이번 실행이 연 탭 중 한번도 선택하지 않은 탭을 닫아요. 실패하거나 중지하면 남겨 둡니다</span>
+                  <label class="row-label" for="schedCloseTabs" data-i18n="sched.closeTabs">끝나면 전용 탭 닫기</label>
+                  <span class="row-hint" data-i18n="sched.closeTabsHint">성공하면 전용 탭과, 이번 실행이 연 탭 중 한번도 선택하지 않은 탭을 닫아요. 실패하거나 중지하면 남겨 둡니다</span>
                 </div>
                 <input type="checkbox" id="schedCloseTabs" class="switch" role="switch">
               </div>
@@ -475,8 +492,8 @@
             <div class="form-field hidden" id="schedNotifyChangesField">
               <div class="form-option">
                 <div class="row-text">
-                  <label class="row-label" for="schedNotifyChanges">바뀔 때만 알림</label>
-                  <span class="row-hint">직전 성공 답변과 같으면 완료 알림을 생략해요. 첫 회차와 실패·중지 알림은 표시합니다</span>
+                  <label class="row-label" for="schedNotifyChanges" data-i18n="sched.notifyChanges">바뀔 때만 알림</label>
+                  <span class="row-hint" data-i18n="sched.notifyChangesHint">직전 성공 답변과 같으면 완료 알림을 생략해요. 첫 회차와 실패·중지 알림은 표시합니다</span>
                 </div>
                 <input type="checkbox" id="schedNotifyChanges" class="switch" role="switch">
               </div>
@@ -491,16 +508,16 @@
               </div>
             </div>
             <p class="form-error hidden" id="schedFormError" role="alert"></p>
-            <button type="button" id="btnCreateShortcut" class="btn btn-primary btn-block btn-lg">단축키 등록</button>
+            <button type="button" id="btnCreateShortcut" class="btn btn-primary btn-block btn-lg" data-i18n="sched.create">단축키 등록</button>
           </div>
         </section>
 
         <section class="settings-section">
-          <h3 class="section-label">설정 백업</h3>
-          <p class="section-hint">모델, 추론 강도, 실행 범위, 기록 설정과 단축키·예약을 JSON 파일로 내보내고 가져옵니다. 실행 기록, 브리지 토큰, API 키는 포함하지 않습니다.</p>
+          <h3 class="section-label" data-i18n="settings.section.backup">설정 백업</h3>
+          <p class="section-hint" data-i18n="settings.backupIntro">모델, 추론 강도, 실행 범위, 기록 설정과 단축키·예약을 JSON 파일로 내보내고 가져옵니다. 실행 기록, 브리지 토큰, API 키는 포함하지 않습니다.</p>
           <div class="card">
-            <button type="button" id="btnExportSettings" class="btn btn-block">설정 내보내기</button>
-            <button type="button" id="btnImportSettings" class="btn btn-block">설정 가져오기</button>
+            <button type="button" id="btnExportSettings" class="btn btn-block" data-i18n="settings.export">설정 내보내기</button>
+            <button type="button" id="btnImportSettings" class="btn btn-block" data-i18n="settings.import">설정 가져오기</button>
             <input type="file" id="settingsImportInput" accept="application/json,.json" class="hidden">
             <p class="form-error hidden" id="settingsTransferError" role="alert"></p>
             <p class="section-hint hidden" id="settingsTransferStatus" role="status"></p>

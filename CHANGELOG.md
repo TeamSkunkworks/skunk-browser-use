@@ -4,7 +4,10 @@
 
 ## [Unreleased]
 
+- 설정에 **표시 언어**(시스템·한국어·English) 추가. 패널 문자열만 바뀌고 모델 규칙·저장된 기록은 번역하지 않음 (#876)
 - LICENSE, CONTRIBUTING.md, CHANGELOG.md 추가 및 `package.json`·`package-lock.json` 버전을 manifest와 맞춤 (#886)
+- `aria-labelledby`가 참조하는 요소 안의 입력값과 선택된 옵션을 접근 가능한 이름에 포함하고, OTP/PIN 그룹을 포함한 민감 값은 순환 참조에서도 마스킹 (#846)
+- 접근 가능 이름의 임베드 값을 민감도 판정에서 제외하고 숨김 컨트롤·숨김 조상의 입력값 노출을 방지 (#846)
 - 스크롤 `amount: 0`을 그대로 보존하고 생략 또는 `null`이면 기존대로 300px를 적용하며, 음수·NaN 등 잘못된 값은 `bad_amount`로 거절 (#887)
 
 ## [1.0.0]

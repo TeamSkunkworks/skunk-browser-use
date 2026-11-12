@@ -1,4 +1,6 @@
 import { EXEC_SCOPES } from './agent/exec-scope.js';
+import { t } from './i18n.js';
+import { LOCALE_PREFERENCES } from './i18n.js';
 import { MAX_DAYS_CAP, MAX_ENTRIES_CAP } from './run-history.js';
 
 export const SETTINGS_FILE_FORMAT = 'agy-browser-use-settings';
@@ -16,6 +18,7 @@ const SETTING_VALIDATORS = Object.freeze({
   preferredModel: isNonEmptyString,
   preferredEffort: isNonEmptyString,
   execScope: (value) => EXEC_SCOPES.includes(value),
+  uiLocale: (value) => LOCALE_PREFERENCES.includes(value),
   historyEnabled: isBoolean,
   historyMaskInputs: isBoolean,
   historyMaxEntries: boundedInteger(MAX_ENTRIES_CAP),
@@ -68,13 +71,13 @@ export function buildSettingsExport(stored, shortcuts, exportedAt = new Date()) 
 function parseShortcutEntry(entry, index) {
   const position = index + 1;
   if (!isPlainObject(entry) || !isNonEmptyString(entry.command) || !isNonEmptyString(entry.prompt)) {
-    throw new Error(`단축어 ${position}번 항목에 command 또는 prompt가 없습니다.`);
+    throw new Error(t('transfer.shortcutMissingField', { position }));
   }
   if (entry.title !== undefined && typeof entry.title !== 'string') {
-    throw new Error(`단축어 ${position}번 항목의 title 형식이 올바르지 않습니다.`);
+    throw new Error(t('transfer.shortcutBadTitle', { position }));
   }
   if (entry.schedule !== undefined && !isPlainObject(entry.schedule)) {
-    throw new Error(`단축어 ${position}번 항목의 예약 형식이 올바르지 않습니다.`);
+    throw new Error(t('transfer.shortcutBadSchedule', { position }));
   }
   const shortcut = { command: entry.command, prompt: entry.prompt };
   for (const key of SHORTCUT_IMPORT_FIELDS) {
@@ -88,16 +91,16 @@ export function parseSettingsFile(text) {
   try {
     data = JSON.parse(text);
   } catch {
-    throw new Error('설정 파일이 올바른 JSON 형식이 아닙니다.');
+    throw new Error(t('transfer.invalidJson'));
   }
   if (!isPlainObject(data) || data.format !== SETTINGS_FILE_FORMAT) {
-    throw new Error('이 앱에서 내보낸 설정 파일이 아닙니다.');
+    throw new Error(t('transfer.notExport'));
   }
   if (data.version !== SETTINGS_FILE_VERSION) {
-    throw new Error(`지원하지 않는 설정 파일 버전입니다: ${data.version}`);
+    throw new Error(t('transfer.unsupportedVersion', { version: data.version }));
   }
   if (!Array.isArray(data.shortcuts)) {
-    throw new Error('설정 파일에 단축어 목록(shortcuts)이 없습니다.');
+    throw new Error(t('transfer.missingShortcuts'));
   }
   return {
     settings: Object.fromEntries(Object.entries(pickValidSettings(data.settings)).filter(([key]) => key !== 'confirmRiskyActions')),
