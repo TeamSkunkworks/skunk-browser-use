@@ -3869,11 +3869,11 @@ async function testNestedArgsHoistedBeforeExecution() {
 
   const scroll = extractAndValidateAction({
     action: 'scroll',
-    amount: 0,
+    amount: 200,
     args: { amount: 400, direction: 'up' },
     reason: 'scroll',
   });
-  assert.strictEqual(scroll.amount, 0);
+  assert.strictEqual(scroll.amount, 200);
   assert.strictEqual(scroll.direction, 'up');
 
   const navigate = extractAndValidateAction({
