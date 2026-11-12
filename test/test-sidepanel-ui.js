@@ -430,6 +430,74 @@ function run(name, scenario) {
   return test(name, scenario);
 }
 
+run('MCP 목표: 실행 전 표시, 진행 중 상태 조회와 실행별 취소를 처리한다', () => {
+  let socket;
+  let panel;
+  let queryReached;
+  let visibleBeforeQuery = false;
+  const queried = new Promise((resolve) => { queryReached = resolve; });
+  const replies = new Map();
+  const progress = [];
+  const request = (id, tool, args = {}) => new Promise((resolve) => {
+    replies.set(id, resolve);
+    socket.send(JSON.stringify({ type: 'mcp_request', id, tool, args }));
+  });
+  const goal = '이 PR 페이지의 검사 상태를 확인해 줘';
+  return openSidepanel({ bridge: (ws) => {
+    socket = ws;
+    ws.onMessage(async (raw) => {
+      const msg = JSON.parse(String(raw));
+      if (msg.type === 'check_status') {
+        ws.send(JSON.stringify({
+          type: 'status_result', id: msg.id, installed: true, loggedIn: true,
+          availableModels: ['gemini-3.8-flash'],
+        }));
+      }
+      if (msg.type === 'query_action') {
+        visibleBeforeQuery = await panel.locator('.user-msg').filter({ hasText: goal }).isVisible();
+        assert.strictEqual(msg.scope, 'browser');
+        assert.strictEqual(msg.mcpGoal, true);
+        assert.strictEqual(msg.screenToModel, false);
+        assert.ok(!msg.screenshot);
+        queryReached();
+      }
+      if (msg.type === 'mcp_progress') progress.push(msg);
+      if (msg.type !== 'mcp_result') return;
+      replies.get(msg.id)?.(msg);
+      replies.delete(msg.id);
+    });
+  } }, async (page) => {
+    panel = page;
+    await waitForReady(page);
+    const run = request('goal-start', 'run_goal', { goal, maxSteps: 3, maxTokens: 1000 });
+    await queried;
+    assert.strictEqual(visibleBeforeQuery, true);
+    assert.strictEqual(await isHidden(page, 'btnStop'), false);
+    const state = await request('status', 'get_run_status');
+    assert.strictEqual(state.ok, true);
+    assert.deepStrictEqual(Object.keys(state.result).sort(), ['running', 'runId', 'step', 'statusText', 'startedAt'].sort());
+    assert.strictEqual(state.result.running, true);
+    assert.ok(state.result.runId);
+    assert.ok(state.result.startedAt > 0);
+    assert.strictEqual(JSON.stringify(state.result).includes(goal), false);
+    const stale = await request('stale-cancel', 'cancel_run', { runId: 'old-run' });
+    assert.strictEqual(stale.result.status, 'not_running');
+    assert.strictEqual((await request('still-running', 'get_run_status')).result.running, true);
+    const busy = await request('busy', 'run_goal', { goal: '다른 목표' });
+    assert.strictEqual(busy.ok, false);
+    assert.match(busy.error, /진행 중/);
+    assert.ok(progress.some((item) => item.id === 'goal-start' && item.status.running && item.status.runId === state.result.runId));
+    if (process.env.UI_TEST_SCREENSHOT) await page.screenshot({ path: process.env.UI_TEST_SCREENSHOT });
+    const cancelled = await request('cancel', 'cancel_run', { runId: state.result.runId });
+    assert.strictEqual(cancelled.ok, true);
+    assert.notStrictEqual(cancelled.result.status, 'not_running');
+    await run;
+    await page.waitForFunction(() => document.getElementById('btnStop').classList.contains('hidden'));
+    assert.strictEqual((await request('idle', 'get_run_status')).result.running, false);
+    assert.strictEqual((await request('cancel-again', 'cancel_run')).result.status, 'not_running');
+  });
+});
+
 run('우클릭 목표: 새 패널은 준비된 뒤 선택 인용 초안을 표시하고 직접 보낼 때만 실행한다', () => {
   const received = [];
   const goal = buildContextMenuGoal({

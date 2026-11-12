@@ -5,6 +5,7 @@
 ## [Unreleased]
 
 - LICENSE, CONTRIBUTING.md, CHANGELOG.md 추가 및 `package.json`·`package-lock.json` 버전을 manifest와 맞춤 (#886)
+- MCP `run_goal`·`cancel_run`·`get_run_status` 추가: 목표·실행 한도·허용 호스트 지정, 실행별 취소, 본문 없는 상태 조회와 같은 연결의 진행 알림 지원 (#879)
 
 ## [1.0.0]
 

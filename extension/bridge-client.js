@@ -28,6 +28,8 @@ const QUERY_ACTION_FIELDS = [
   'screenToModel',
   'screenshot',
   'mcp',
+  'mcpGoal',
+  'allowedHosts',
   'userInstructions',
   'userNote',
 ];

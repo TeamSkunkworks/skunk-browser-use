@@ -9,6 +9,7 @@ import { closeAllSessions, resetSessionFactory, setSessionFactory, startBridge, 
 import {
   completeMcpResult,
   dispatchMcpTool,
+  forwardMcpProgress,
   MCP_NO_PANEL_ERROR,
   MCP_PANEL_CLOSED_ERROR,
   MCP_TIMEOUT_ERROR,
@@ -17,7 +18,7 @@ import {
   selectMcpPanel,
   setMcpTimeouts,
 } from '../bridge/mcp-hub.js';
-import { runMcpStdio, takeStdioMessages } from '../bridge/mcp.js';
+import { postRpc, runMcpStdio, takeStdioMessages } from '../bridge/mcp.js';
 import {
   DENIED_MCP_TOOLS,
   handleMcpRpc,
@@ -39,7 +40,7 @@ import { wsAuth } from './test-helpers.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-function postMcp(port, body, { token = '', origin = '', method = 'POST' } = {}) {
+function postMcp(port, body, { token = '', origin = '', method = 'POST', accept = '', onEvent } = {}) {
   const payload = body == null ? '' : JSON.stringify(body);
   return new Promise((resolve, reject) => {
     const req = http.request({
@@ -52,12 +53,26 @@ function postMcp(port, body, { token = '', origin = '', method = 'POST' } = {}) 
         'content-length': Buffer.byteLength(payload),
         ...(token ? { authorization: `Bearer ${token}` } : {}),
         ...(origin ? { origin } : {}),
+        ...(accept ? { accept } : {}),
       },
     }, (res) => {
       const chunks = [];
-      res.on('data', (chunk) => chunks.push(chunk));
+      let eventBuffer = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => {
+        chunks.push(chunk);
+        if (!onEvent) return;
+        eventBuffer += chunk;
+        let end;
+        while ((end = eventBuffer.indexOf('\n\n')) !== -1) {
+          const event = eventBuffer.slice(0, end);
+          eventBuffer = eventBuffer.slice(end + 2);
+          const data = event.split('\n').find((line) => line.startsWith('data: '));
+          if (data) onEvent(JSON.parse(data.slice(6)));
+        }
+      });
       res.on('end', () => {
-        const text = Buffer.concat(chunks).toString('utf8');
+        const text = chunks.join('');
         let json = null;
         try { json = text ? JSON.parse(text) : null; } catch (_) { json = null; }
         resolve({ status: res.statusCode, headers: res.headers, text, json });
@@ -95,9 +110,9 @@ async function openPanel(port, token, { tabId = 1, active = true } = {}) {
   return ws;
 }
 
-test('MCP exposes only shortcut, history, and tab observation', async () => {
+test('MCP exposes goal, cancellation, status, shortcuts, history, and observation in order', async () => {
   assert.deepEqual(PANEL_TOOL_NAMES, BRIDGE_TOOL_NAMES);
-  assert.deepEqual([...BRIDGE_TOOL_NAMES], ['run_shortcut', 'get_run_history', 'observe_current_tab']);
+  assert.deepEqual([...BRIDGE_TOOL_NAMES], ['run_shortcut', 'run_goal', 'cancel_run', 'get_run_status', 'get_run_history', 'observe_current_tab']);
   assert.equal(MCP_RUN_SCOPE, 'browser');
   assert.equal(incomingQueryScope('full', true), 'browser');
   assert.equal(incomingQueryScope('full', false), 'full');
@@ -561,5 +576,293 @@ test('HTTP /mcp returns 413 JSON-RPC error when body exceeds 16KB limit', async 
     resetMcpHub();
     for (const client of wss.clients) client.close();
     await new Promise((resolve) => bridge.server.close(resolve));
+  }
+});
+
+test('MCP validates required goals, budgets, hostnames, and cancellation ids strictly', async () => {
+  for (const name of ['run_goal', 'run_shortcut']) {
+    for (const args of [undefined, null, {}, [], 'goal']) {
+      assert.equal(validateToolArguments(name, args).ok, false);
+    }
+  }
+  for (const goal of ['', ' ', 'x'.repeat(501), 1, null]) {
+    assert.equal(validateToolArguments('run_goal', { goal }).ok, false);
+  }
+  for (const key of ['maxSteps', 'maxTokens']) {
+    for (const value of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, Infinity, '2', null]) {
+      assert.equal(validateToolArguments('run_goal', { goal: 'read', [key]: value }).ok, false);
+    }
+  }
+  for (const host of ['*.example.com', 'https://example.com', 'example.com/path', 'user@example.com', 'example.com:443', 'example.com?x', ' example.com', 'example.com\\evil']) {
+    assert.equal(validateToolArguments('run_goal', { goal: 'read', allowedHosts: [host] }).ok, false, host);
+  }
+  assert.equal(validateToolArguments('run_goal', { goal: 'read', allowedHosts: null }).ok, false);
+  assert.equal(validateToolArguments('run_goal', { goal: 'read', scope: 'full' }).ok, false);
+  assert.deepEqual(validateToolArguments('run_goal', { goal: ' read ', allowedHosts: ['EXAMPLE.com', 'example.com'], maxSteps: 1, maxTokens: Number.MAX_SAFE_INTEGER }).args, {
+    goal: 'read', allowedHosts: ['example.com'], maxSteps: 1, maxTokens: Number.MAX_SAFE_INTEGER,
+  });
+  assert.equal(validateToolArguments('run_goal', { goal: 'x'.repeat(500) }).ok, true);
+  for (const runId of ['', ' ', 'x'.repeat(101), null, 1]) {
+    assert.equal(validateToolArguments('cancel_run', { runId }).ok, false);
+  }
+  assert.deepEqual(validateToolArguments('cancel_run').args, {});
+  assert.equal(validateToolArguments('get_run_status', { query: 'private' }).ok, false);
+  let called = false;
+  assert.equal(await handleMcpRpc({
+    jsonrpc: '2.0', method: 'tools/call', params: { name: 'cancel_run', arguments: {} },
+  }, { callTool: () => { called = true; } }), null);
+  assert.equal(called, false);
+});
+
+test('MCP progress requires a token and stays owned by its pending panel request', async () => {
+  resetMcpHub();
+  const ws = { readyState: 1, send(text) { this.request = JSON.parse(text); } };
+  const other = { readyState: 1, send() {} };
+  noteMcpPanel(ws, { active: true });
+  const progress = [];
+  const status = { running: true, runId: 'run-1', step: 2, statusText: 'running', startedAt: 10 };
+  const result = handleMcpRpc({
+    jsonrpc: '2.0', id: 1, method: 'tools/call',
+    params: { name: 'run_goal', arguments: { goal: 'read' }, _meta: { progressToken: 0 } },
+  }, { callTool: dispatchMcpTool, onProgress: (message) => progress.push(message) });
+  const id = ws.request.id;
+  assert.equal(forwardMcpProgress({ id, status }, other), false);
+  assert.equal(forwardMcpProgress({ id, status: { ...status, statusText: 'private page content' } }, ws), false);
+  assert.equal(forwardMcpProgress({ id, status: { ...status, step: Infinity } }, ws), false);
+  assert.equal(forwardMcpProgress({ id, status: { ...status, goal: 'private goal' } }, ws), true);
+  assert.deepEqual(progress, [{
+    jsonrpc: '2.0', method: 'notifications/progress', params: { progressToken: 0, progress: 2, message: 'running' },
+  }]);
+  completeMcpResult({ id, ok: true, result: { outcome: 'done' } }, ws);
+  assert.equal((await result).result.isError, false);
+  assert.equal(forwardMcpProgress({ id, status }, ws), false);
+  for (const token of [undefined, '']) {
+    const messages = [];
+    await handleMcpRpc({
+      jsonrpc: '2.0', id: 2, method: 'tools/call',
+      params: { name: 'run_shortcut', arguments: { command: '/read' }, _meta: { progressToken: token } },
+    }, {
+      onProgress: (message) => messages.push(message),
+      callTool: async (name, args, context) => {
+        context.onProgress?.(status);
+        return { ok: true, result: {} };
+      },
+    });
+    assert.equal(messages.length, token === undefined ? 0 : 1);
+  }
+  resetMcpHub();
+});
+
+test('goal restrictions survive omitted metadata and validate all result actions', async () => {
+  const bridge = await startBridge(0);
+  let action = { action: 'snapshot' };
+  const seen = [];
+  let calls = 0;
+  setSessionFactory((msg) => ({
+    runId: msg.runId, scope: msg.scope,
+    async start() {},
+    async ask(query) {
+      calls += 1;
+      seen.push({ scope: query.scope, screenToModel: query.screenToModel });
+      return { action, attempt: 1 };
+    },
+    async close() {},
+  }));
+  const ws = await openSocket(bridge.port, bridge.token);
+  let nextId = 0;
+  const query = async (extra = {}) => {
+    const result = onceMessage(ws, 'action_result');
+    ws.send(JSON.stringify({
+      type: 'query_action', id: `goal-${++nextId}`, runId: 'restricted',
+      step: nextId, scope: 'full', screenToModel: true,
+      goal: 'read', url: 'https://example.com/start', interactiveElements: [], ...extra,
+    }));
+    return result;
+  };
+  try {
+    assert.equal((await query({ mcp: true, mcpGoal: true, allowedHosts: [] })).success, true);
+    for (const name of ['navigate', 'new_tab', 'switch_tab', 'close_tab', 'history']) {
+      action = { action: name, url: 'https://example.com/next', go: 'back' };
+      const result = await query();
+      assert.equal(result.success, false, name);
+      assert.match(result.error, /current tab/);
+    }
+    action = { action: 'batch', actions: [{ action: 'click', ref: 1 }, { action: 'navigate', url: 'https://example.com' }] };
+    assert.equal((await query({ mcpGoal: false, allowedHosts: ['example.com'] })).success, false);
+    action = { action: 'done' };
+    const callsBefore = calls;
+    assert.equal((await query({ screenshot: 'private screenshot' })).success, false);
+    assert.equal(calls, callsBefore);
+    const local = onceMessage(ws, 'local_result');
+    ws.send(JSON.stringify({ type: 'local_action', id: 'local', runId: 'restricted', scope: 'full', action: { action: 'shell', command: 'echo forbidden' } }));
+    assert.equal((await local).success, false);
+    assert.equal(seen.every((item) => item.scope === 'browser' && item.screenToModel === false), true);
+    action = { action: 'navigate', url: 'https://EXAMPLE.com/next' };
+    assert.equal((await query({ runId: 'allowed', mcpGoal: true, allowedHosts: ['EXAMPLE.com'] })).success, true);
+    for (const url of ['https://evil.test', 'https://sub.example.com', 'https://example.com.evil.test', 'file:///tmp/x', 'javascript:alert(1)', '/relative', 'https://user:password@example.com']) {
+      action = { action: 'navigate', url };
+      assert.equal((await query({ runId: 'allowed' })).success, false, url);
+    }
+    action = { action: 'batch', actions: [{ action: 'click', ref: 1 }, { action: 'batch', actions: [{ action: 'new_tab', url: 'https://evil.test' }] }] };
+    assert.equal((await query({ runId: 'allowed' })).success, false);
+    for (const name of ['shell', 'read_file', 'write_file', 'list_dir', 'system_info', 'screenshot', 'save_pdf', 'upload']) {
+      action = { action: 'batch', actions: [{ action: name }] };
+      assert.equal((await query({ runId: 'allowed' })).success, false, name);
+    }
+    action = { action: 'history', go: 'back', url: 'https://example.com' };
+    assert.equal((await query({ runId: 'allowed' })).success, false);
+    action = { action: 'history', go: 'reload' };
+    assert.equal((await query({ runId: 'allowed' })).success, true);
+    action = { action: 'new_tab', url: 'http://example.com:8080/path' };
+    assert.equal((await query({ runId: 'allowed' })).success, true);
+  } finally {
+    resetSessionFactory();
+    await closeAllSessions();
+    ws.close();
+    for (const client of wss.clients) client.close();
+    await new Promise((resolve) => bridge.server.close(resolve));
+  }
+});
+
+test('HTTP goal progress streams on the pending call while status and cancellation remain responsive', async () => {
+  resetMcpHub();
+  const bridge = await startBridge(0);
+  const panel = await openPanel(bridge.port, bridge.token);
+  const events = [];
+  let receiveProgress;
+  const progressed = new Promise((resolve) => { receiveProgress = resolve; });
+  let runRequest;
+  let stopped = false;
+  panel.on('message', (data) => {
+    const request = JSON.parse(data.toString());
+    if (request.type !== 'mcp_request') return;
+    if (request.tool === 'run_goal') {
+      runRequest = request;
+      panel.send(JSON.stringify({
+        type: 'mcp_progress', id: request.id,
+        status: { running: true, runId: 'live-run', step: 0, statusText: 'starting', startedAt: 10 },
+      }));
+      return;
+    }
+    const result = request.tool === 'get_run_status'
+      ? { running: true, runId: 'live-run', step: 0, statusText: 'starting', startedAt: 10 }
+      : { status: request.args.runId === 'other-run' ? 'not_running' : 'stopped' };
+    if (request.tool === 'cancel_run' && request.args.runId !== 'other-run') stopped = true;
+    panel.send(JSON.stringify({ type: 'mcp_result', id: request.id, ok: true, result }));
+  });
+  try {
+    let complete = false;
+    const run = postMcp(bridge.port, {
+      jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'run_goal', arguments: { goal: 'read' }, _meta: { progressToken: 'live' } },
+    }, {
+      token: bridge.token, accept: 'application/json, text/event-stream',
+      onEvent: (event) => { events.push(event); if (event.method) receiveProgress(); },
+    }).then((result) => { complete = true; return result; });
+    await progressed;
+    assert.equal(complete, false);
+    assert.equal(events[0].params.progressToken, 'live');
+    const status = await postMcp(bridge.port, {
+      jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'get_run_status', arguments: {} },
+    }, { token: bridge.token });
+    assert.deepEqual(Object.keys(JSON.parse(status.json.result.content[0].text)), ['running', 'runId', 'step', 'statusText', 'startedAt']);
+    const notification = await postMcp(bridge.port, {
+      jsonrpc: '2.0', method: 'tools/call', params: { name: 'cancel_run', arguments: {} },
+    }, { token: bridge.token, accept: 'text/event-stream' });
+    assert.equal(notification.status, 202);
+    assert.equal(stopped, false);
+    const mismatch = await postMcp(bridge.port, {
+      jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'cancel_run', arguments: { runId: 'other-run' } },
+    }, { token: bridge.token });
+    assert.equal(JSON.parse(mismatch.json.result.content[0].text).status, 'not_running');
+    assert.equal(stopped, false);
+    const cancel = await postMcp(bridge.port, {
+      jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'cancel_run', arguments: { runId: 'live-run' } },
+    }, { token: bridge.token });
+    assert.equal(cancel.json.result.isError, false);
+    assert.equal(stopped, true);
+    assert.equal(complete, false);
+    panel.send(JSON.stringify({ type: 'mcp_result', id: runRequest.id, ok: true, result: { outcome: 'stopped' } }));
+    const response = await run;
+    assert.equal(response.headers['content-type'], 'text/event-stream');
+    assert.equal(events.length, 2);
+    assert.equal(events[1].id, 1);
+    assert.equal(JSON.parse(events[1].result.content[0].text).outcome, 'stopped');
+  } finally {
+    resetMcpHub();
+    panel.close();
+    for (const client of wss.clients) client.close();
+    await new Promise((resolve) => bridge.server.close(resolve));
+  }
+});
+
+test('stdio parses fragmented SSE and forwards only requested progress before completion', async () => {
+  const received = [];
+  const proxy = http.createServer((req, res) => {
+    assert.match(req.headers.accept, /text\/event-stream/);
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => {
+      const message = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      received.push(message);
+      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+      const progress = JSON.stringify({ jsonrpc: '2.0', method: 'notifications/progress', params: { progressToken: message.params?._meta?.progressToken ?? 'unsolicited', progress: 1, message: 'running' } });
+      res.write(`: heartbeat\r\n\r\nevent: message\r\ndata: ${progress.slice(0, 25)}`);
+      res.write(`${progress.slice(25)}\r\n\r\n`);
+      setImmediate(() => res.end(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: message.id, result: {} })}\n\n`));
+    });
+  });
+  await new Promise((resolve) => proxy.listen(0, '127.0.0.1', resolve));
+  const oldPort = process.env.AGY_BRIDGE_PORT;
+  const oldHost = process.env.AGY_BRIDGE_HOST;
+  process.env.AGY_BRIDGE_HOST = '127.0.0.1';
+  process.env.AGY_BRIDGE_PORT = String(proxy.address().port);
+  try {
+    const writes = [];
+    const messages = [
+      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { _meta: { progressToken: 'token' } } },
+      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: {} },
+    ];
+    await runMcpStdio({
+      token: 'secret',
+      input: (async function* () { for (const message of messages) yield Buffer.from(`${JSON.stringify(message)}\n`); })(),
+      post: (message, onNotification) => postRpc('secret', message, onNotification),
+      write: (message) => writes.push(message),
+    });
+    assert.equal(received.length, 2);
+    assert.equal(writes.filter((message) => message.method === 'notifications/progress').length, 1);
+    assert.equal(writes[0].method, 'notifications/progress');
+    assert.equal(writes[0].params.progressToken, 'token');
+    assert.deepEqual(writes.filter((message) => Object.hasOwn(message, 'id')).map((message) => message.id).sort(), [1, 2]);
+  } finally {
+    if (oldPort === undefined) delete process.env.AGY_BRIDGE_PORT; else process.env.AGY_BRIDGE_PORT = oldPort;
+    if (oldHost === undefined) delete process.env.AGY_BRIDGE_HOST; else process.env.AGY_BRIDGE_HOST = oldHost;
+    await new Promise((resolve) => proxy.close(resolve));
+  }
+});
+
+test('status responses discard private fields and reject unsafe status text', async () => {
+  resetMcpHub();
+  const ws = { readyState: 1, send(text) { this.request = JSON.parse(text); } };
+  noteMcpPanel(ws, { active: true });
+  const status = { running: false, runId: null, step: 0, statusText: 'idle', startedAt: null };
+  try {
+    const pending = dispatchMcpTool('get_run_status', {});
+    completeMcpResult({ id: ws.request.id, ok: true, result: { ...status, goal: 'private', url: 'https://example.com?secret', pageContent: 'private' } }, ws);
+    assert.deepEqual(await pending, { ok: true, result: status });
+    const unsafe = dispatchMcpTool('get_run_status', {});
+    completeMcpResult({ id: ws.request.id, ok: true, result: { ...status, statusText: 'private goal' } }, ws);
+    assert.deepEqual(await unsafe, { ok: false, error: 'Invalid run status' });
+    for (const token of [null, {}, [], Infinity, true]) {
+      let called = false;
+      const response = await handleMcpRpc({
+        jsonrpc: '2.0', id: 1, method: 'tools/call',
+        params: { name: 'run_goal', arguments: { goal: 'read' }, _meta: { progressToken: token } },
+      }, { callTool: () => { called = true; } });
+      assert.equal(response.error.code, -32602);
+      assert.equal(called, false);
+    }
+  } finally {
+    resetMcpHub();
   }
 });
