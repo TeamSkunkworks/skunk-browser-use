@@ -614,6 +614,26 @@ test('MCP validates required goals, budgets, hostnames, and cancellation ids str
   assert.equal(called, false);
 });
 
+test('MCP preserves null arguments and nullable history filters for existing clients', async () => {
+  for (const name of ['get_run_history', 'observe_current_tab', 'get_run_status', 'cancel_run']) {
+    let dispatched = false;
+    const response = await handleMcpRpc({
+      jsonrpc: '2.0', id: name, method: 'tools/call', params: { name, arguments: null },
+    }, {
+      callTool: async (tool, args) => {
+        dispatched = true;
+        assert.equal(tool, name);
+        assert.deepEqual(args, {});
+        return { ok: true, result: { status: 'not_running' } };
+      },
+    });
+    assert.equal(dispatched, true, name);
+    assert.equal(response.result.isError, false);
+  }
+  assert.deepEqual(validateToolArguments('get_run_history', { query: null, threadId: null, limit: null }), { ok: true, args: {} });
+  assert.equal(validateToolArguments('get_run_history', { query: 1 }).ok, false);
+});
+
 test('MCP progress requires a token and stays owned by its pending panel request', async () => {
   resetMcpHub();
   const ws = { readyState: 1, send(text) { this.request = JSON.parse(text); } };
@@ -680,7 +700,14 @@ test('goal restrictions survive omitted metadata and validate all result actions
     return result;
   };
   try {
+    const callsWithoutRunId = calls;
+    const missingRunId = await query({ runId: undefined, mcpGoal: true, allowedHosts: ['example.com'] });
+    assert.equal(missingRunId.success, false);
+    assert.match(missingRunId.error, /runId is required/);
+    assert.equal(calls, callsWithoutRunId);
     assert.equal((await query({ mcp: true, mcpGoal: true, allowedHosts: [] })).success, true);
+    assert.equal((await query({ runId: undefined })).success, false);
+    assert.equal(calls, callsWithoutRunId + 1);
     for (const name of ['navigate', 'new_tab', 'switch_tab', 'close_tab', 'history']) {
       action = { action: name, url: 'https://example.com/next', go: 'back' };
       const result = await query();
@@ -712,6 +739,8 @@ test('goal restrictions survive omitted metadata and validate all result actions
     action = { action: 'history', go: 'back', url: 'https://example.com' };
     assert.equal((await query({ runId: 'allowed' })).success, false);
     action = { action: 'history', go: 'reload' };
+    assert.equal((await query({ runId: 'allowed' })).success, true);
+    action = { action: 'history', go: 'RELOAD' };
     assert.equal((await query({ runId: 'allowed' })).success, true);
     action = { action: 'new_tab', url: 'http://example.com:8080/path' };
     assert.equal((await query({ runId: 'allowed' })).success, true);

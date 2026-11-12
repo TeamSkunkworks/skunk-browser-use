@@ -8,7 +8,7 @@ import { modelScreenAllowed, modelScreenFrameFits, shouldSendModelFrame } from '
 import { captureReplayStep, normalizeReplayPath, replayGuard, replayPathContainsInput, resolveReplayAction, sameReplayGuard } from './replay.js';
 import { createSecretVault } from '../secret-values.js';
 import { normalizeUserNote } from '../user-instructions.js';
-import { normalizeMcpAllowedHosts } from '../mcp-policy.js';
+import { mcpGoalActionError, mcpGoalHostAllowed, normalizeMcpAllowedHosts } from '../mcp-policy.js';
 
 export { pageSignature };
 
@@ -60,8 +60,6 @@ export const PAGE_UNCONTROLLABLE = '이 페이지에서는 조작할 수 없습�
 export const PAGE_UNREADABLE = '페이지를 읽지 못했습니다';
 export const FAILURE_REASON_CAP = 300;
 
-const MCP_TAB_ACTIONS = new Set(['navigate', 'new_tab', 'switch_tab', 'close_tab', 'history']);
-const MCP_FILE_ACTIONS = new Set([...LOCAL_ACTIONS, 'upload', 'save_pdf', 'screenshot', 'capture_screenshot']);
 const SAFE_RUN_STATUS = Object.freeze({ running: 'running', thinking: 'running', pausing: 'running', paused: 'paused', done: 'completed', error: 'error' });
 
 
@@ -1681,28 +1679,19 @@ export class AgentLoop {
     if (!this.mcpGoal) return '';
     if ((!opened && !this.ownsGoalTab(tab?.id)) || (!this.allowedHosts.length && tab?.id !== this.initialTabId)) return 'mcp_tab_not_allowed';
     if (!this.allowedHosts.length) return '';
-    try {
-      const url = new URL(tab?.pendingUrl || tab?.url);
-      return (url.protocol === 'http:' || url.protocol === 'https:') && this.allowedHosts.includes(url.hostname) ? '' : 'mcp_host_not_allowed';
-    } catch (_) {
-      return 'mcp_host_not_allowed';
-    }
+    return mcpGoalHostAllowed(tab?.pendingUrl || tab?.url, this.allowedHosts) ? '' : 'mcp_host_not_allowed';
   }
 
   goalActionError(action) {
     if (!this.mcpGoal) return '';
+    const reason = mcpGoalActionError(action, { allowedHosts: this.allowedHosts });
+    if (reason) return reason;
     const type = action?.action?.toLowerCase();
-    if (MCP_FILE_ACTIONS.has(type)) return 'mcp_action_not_allowed';
-    if (type === 'history' && this.allowedHosts.length && String(action.go || '').toLowerCase() !== 'reload') return 'mcp_host_not_allowed';
-    if (!this.allowedHosts.length && MCP_TAB_ACTIONS.has(type)) return 'mcp_current_tab_only';
     if (type === 'batch') {
       for (const sub of Array.isArray(action.actions) ? action.actions : []) {
         const reason = this.goalActionError(sub);
         if (reason) return reason;
       }
-    }
-    if (type === 'navigate' || type === 'new_tab') {
-      return this.goalTabError({ id: this.targetTabId, url: normalizeUrl(action.url) });
     }
     if ((type === 'switch_tab' || type === 'close_tab') && !this.ownsGoalTab(Number(action.tabId) || this.targetTabId)) return 'mcp_tab_not_allowed';
     return '';

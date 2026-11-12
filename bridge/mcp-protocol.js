@@ -143,7 +143,7 @@ export function validateToolArguments(name, args) {
         : `도구 "${name}"는 없습니다. 사용 가능: ${MCP_TOOL_NAMES.join(', ')}`,
     };
   }
-  if (args === undefined) args = {};
+  if (args == null) args = {};
   if (!args || typeof args !== 'object' || Array.isArray(args)) {
     return { ok: false, error: 'arguments는 객체여야 합니다.' };
   }
@@ -179,18 +179,18 @@ export function validateToolArguments(name, args) {
   }
   if (name === 'get_run_history') {
     const next = {};
-    if (Object.hasOwn(args, 'query')) {
+    if (args.query != null) {
       if (typeof args.query !== 'string' || args.query.trim().length > QUERY_MAX) {
         return { ok: false, error: 'query가 너무 깁니다.' };
       }
       next.query = args.query.trim();
     }
-    if (Object.hasOwn(args, 'threadId')) {
+    if (args.threadId != null) {
       const threadId = stringArg(args.threadId, THREAD_ID_MAX);
       if (!threadId || !THREAD_ID_PATTERN.test(threadId)) return { ok: false, error: 'threadId 형식이 올바르지 않습니다.' };
       next.threadId = threadId;
     }
-    if (Object.hasOwn(args, 'limit')) {
+    if (args.limit != null) {
       const limit = args.limit;
       if (!Number.isInteger(limit) || limit < 1 || limit > HISTORY_LIMIT_MAX) {
         return { ok: false, error: `limit는 1에서 ${HISTORY_LIMIT_MAX} 사이의 정수여야 합니다.` };

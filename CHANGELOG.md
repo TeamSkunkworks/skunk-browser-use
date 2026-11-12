@@ -6,6 +6,7 @@
 
 - LICENSE, CONTRIBUTING.md, CHANGELOG.md 추가 및 `package.json`·`package-lock.json` 버전을 manifest와 맞춤 (#886)
 - MCP `run_goal`·`cancel_run`·`get_run_status` 추가: 목표·실행 한도·허용 호스트 지정, 실행별 취소, 본문 없는 상태 조회와 같은 연결의 진행 알림 지원 (#879)
+- MCP 기존 조회 도구의 `null` 인자 호환성을 유지하고, 브리지·패널의 목표 액션 정책을 통합했으며 실행 ID 없는 목표 요청을 거절하도록 명확화 (#879)
 - 스크롤 `amount: 0`을 그대로 보존하고 생략 또는 `null`이면 기존대로 300px를 적용하며, 음수·NaN 등 잘못된 값은 `bad_amount`로 거절 (#887)
 
 ## [1.0.0]

@@ -1,3 +1,15 @@
+import { LOCAL_ACTIONS } from './agent/exec-scope.js';
+
+const TAB_ACTIONS = new Set(['navigate', 'new_tab', 'switch_tab', 'close_tab', 'history']);
+const FILE_ACTIONS = new Set([...LOCAL_ACTIONS, 'local_action', 'upload', 'save_pdf', 'screenshot', 'capture_screenshot']);
+
+export const MCP_GOAL_ERRORS = Object.freeze({
+  mcp_invalid_action: 'MCP goal action is invalid',
+  mcp_action_not_allowed: 'MCP goals allow browser actions only, without files or screenshots',
+  mcp_current_tab_only: 'MCP goal is restricted to the current tab',
+  mcp_host_not_allowed: 'MCP goal destination is unknown or outside allowedHosts',
+});
+
 export function normalizeMcpAllowedHosts(value = []) {
   if (!Array.isArray(value)) throw new Error('allowedHosts는 호스트 이름 배열이어야 합니다.');
   return [...new Set(value.map((host) => {
@@ -18,4 +30,41 @@ export function normalizeMcpAllowedHosts(value = []) {
     }
     return url.hostname.toLowerCase();
   }))];
+}
+
+export function mcpGoalHostAllowed(value, allowedHosts) {
+  if (typeof value !== 'string') return false;
+  try {
+    const url = new URL(value);
+    return (url.protocol === 'https:' || url.protocol === 'http:')
+      && !url.username && !url.password && allowedHosts.includes(url.hostname);
+  } catch (_) {
+    return false;
+  }
+}
+
+export function mcpGoalActionError(action, { allowedHosts, currentUrl }) {
+  if (!action || typeof action !== 'object') return 'mcp_invalid_action';
+  if (Array.isArray(action)) {
+    for (const sub of action) {
+      const reason = mcpGoalActionError(sub, { allowedHosts, currentUrl });
+      if (reason) return reason;
+    }
+    return '';
+  }
+  if (typeof action.action !== 'string') return 'mcp_invalid_action';
+  const type = action.action.toLowerCase();
+  if (FILE_ACTIONS.has(type)) return 'mcp_action_not_allowed';
+  if (!allowedHosts.length && TAB_ACTIONS.has(type)) return 'mcp_current_tab_only';
+  if (type === 'batch') {
+    if (!Array.isArray(action.actions)) return 'mcp_invalid_action';
+    for (const sub of action.actions) {
+      const reason = mcpGoalActionError(sub, { allowedHosts, currentUrl });
+      if (reason) return reason;
+    }
+  }
+  if ((type === 'navigate' || type === 'new_tab') && !mcpGoalHostAllowed(action.url, allowedHosts)) return 'mcp_host_not_allowed';
+  if (type === 'history' && (String(action.go || '').toLowerCase() !== 'reload'
+    || (currentUrl !== undefined && !mcpGoalHostAllowed(currentUrl, allowedHosts)))) return 'mcp_host_not_allowed';
+  return '';
 }

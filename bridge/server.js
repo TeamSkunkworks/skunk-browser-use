@@ -8,14 +8,14 @@ import { getAgyStatus, invalidateAgyStatusCache, isAgyLoginFailure } from './agy
 import { AgySession, AgySessionError, cleanupStaleDirs, shouldReanchor, REANCHOR_TURN_LIMIT, isProcessAlive } from './agy-session.js';
 import { isDevMode, devLog } from './dev-log.js';
 import { runLocalAction } from './local-actions.js';
-import { IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, isWiderScope, LOCAL_ACTIONS, normalizeExecScope } from '../extension/agent/exec-scope.js';
+import { IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, isWiderScope, normalizeExecScope } from '../extension/agent/exec-scope.js';
 import { publicPageUrl } from '../extension/agent/page-tools.js';
 import { normalizeUserImages } from '../extension/user-images.js';
 import { normalizeUserInstructions } from '../extension/user-instructions.js';
 import { modelScreenFrameFits } from '../extension/agent/screen-capture.js';
 import { pickDefaultModel } from '../extension/model-options.js';
 import { handleMcpRpc, incomingQueryScope } from './mcp-protocol.js';
-import { normalizeMcpAllowedHosts } from '../extension/mcp-policy.js';
+import { MCP_GOAL_ERRORS, mcpGoalActionError, normalizeMcpAllowedHosts } from '../extension/mcp-policy.js';
 import { completeMcpResult, dispatchMcpTool, forgetMcpPanel, forwardMcpProgress, noteMcpPanel } from './mcp-hub.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -115,9 +115,12 @@ const mcpGoalRuns = new WeakMap();
 
 function goalRestriction(ws, msg) {
   let runs = mcpGoalRuns.get(ws);
-  const runId = msg.runId || '';
+  const runId = typeof msg.runId === 'string' ? msg.runId : '';
+  if (!runId.trim() && (msg.type === 'query_action' || msg.type === 'local_action')
+    && (msg.mcpGoal === true || runs?.size)) {
+    return { allowedHosts: [], error: 'MCP goal runId is required' };
+  }
   let restriction = runs?.get(runId);
-  if (!restriction && !runId && runs?.size) restriction = runs.values().next().value;
   if (msg.type === 'query_action' && msg.mcpGoal === true && !restriction) {
     let error = '';
     let allowedHosts = [];
@@ -129,38 +132,10 @@ function goalRestriction(ws, msg) {
   return restriction || null;
 }
 
-function goalDestinationAllowed(value, restriction) {
-  if (typeof value !== 'string') return false;
-  try {
-    const url = new URL(value);
-    return (url.protocol === 'https:' || url.protocol === 'http:')
-      && !url.username && !url.password && restriction.allowedHosts.includes(url.hostname.toLowerCase());
-  } catch (_) { return false; }
-}
 
 function validateGoalAction(action, restriction, currentUrl) {
-  if (!action || typeof action !== 'object') throw new Error('MCP goal action is invalid');
-  if (Array.isArray(action)) {
-    for (const item of action) validateGoalAction(item, restriction, currentUrl);
-    return;
-  }
-  const name = action.action;
-  if (typeof name !== 'string' || LOCAL_ACTIONS.includes(name)
-    || ['local_action', 'screenshot', 'save_pdf', 'upload'].includes(name)) throw new Error('MCP goals allow browser actions only, without files or screenshots');
-  if (name === 'batch') {
-    if (!Array.isArray(action.actions)) throw new Error('MCP goal batch is invalid');
-    for (const item of action.actions) validateGoalAction(item, restriction, currentUrl);
-    return;
-  }
-  if (!restriction.allowedHosts.length && ['navigate', 'new_tab', 'switch_tab', 'close_tab', 'history'].includes(name)) {
-    throw new Error('MCP goal is restricted to the current tab');
-  }
-  if (['navigate', 'new_tab'].includes(name) && !goalDestinationAllowed(action.url, restriction)) {
-    throw new Error('MCP goal destination is outside allowedHosts');
-  }
-  if (name === 'history' && (action.go !== 'reload' || !goalDestinationAllowed(currentUrl, restriction))) {
-    throw new Error('MCP goal history destination is unknown or outside allowedHosts');
-  }
+  const reason = mcpGoalActionError(action, { allowedHosts: restriction.allowedHosts, currentUrl });
+  if (reason) throw new Error(MCP_GOAL_ERRORS[reason]);
 }
 const pausedRuns = new WeakMap();
 const pausedRunIds = new Set();

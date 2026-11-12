@@ -209,6 +209,23 @@ test('allowlisted goal blocks an entire unsafe batch and cannot switch to unrela
   assert.equal(listed.detail.includes('Unrelated private tab'), false);
 });
 
+test('goal reload accepts normalized casing and credentialed destinations block a whole batch', async (t) => {
+  const h = harness(t);
+  const reloads = [];
+  chrome.tabs.reload = async (id) => { reloads.push(id); };
+  h.queue.push({ action: 'history', go: 'RELOAD' });
+  assert.equal((await h.run({ allowedHosts: ['example.com'] })).success, true);
+  assert.deepEqual(reloads, [1]);
+  h.queue.push({
+    action: 'batch',
+    actions: [{ action: 'click', ref: 1 }, { action: 'navigate', url: 'https://user:password@example.com/next' }],
+  });
+  await h.run({ allowedHosts: ['example.com'] });
+  assert.deepEqual(h.calls.clicks, []);
+  assert.deepEqual(h.calls.updates, []);
+  assert.ok(h.loop.history.some((row) => row.status === 'failed'));
+});
+
 test('current-tab goal ignores page popups and never falls back to an arbitrary tab after target closes', async (t) => {
   const h = harness(t);
   h.cdp.click = async (id) => {
