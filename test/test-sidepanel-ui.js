@@ -2337,6 +2337,17 @@ try {
       assert.ok(messages.some((m) => m.type === 'abort_query'), '일시정지 시 abort_query를 보냅니다');
       assert.ok(!messages.some((m) => m.type === 'stop'), '일시정지 시 stop을 보내지 않습니다');
 
+      await page.evaluate(() => {
+        const file = new File([new Uint8Array([137, 80, 78, 71])], 'shot.png', { type: 'image/png' });
+        const event = new Event('paste', { bubbles: true, cancelable: true });
+        Object.defineProperty(event, 'clipboardData', {
+          value: { items: [{ kind: 'file', type: 'image/png', getAsFile: () => file }] },
+        });
+        document.getElementById('promptInput').dispatchEvent(event);
+      });
+      assert.strictEqual(await isHidden(page, 'attachmentStrip'), true);
+      await waitForText(page, '#attachmentHint', '일시정지 중에는 텍스트 안내만 추가할 수 있어요.');
+
       const longNote = `옆의 필터 sk-ui-secret 를 써 ${'가'.repeat(520)}`;
       await page.fill('#promptInput', longNote);
       await page.press('#promptInput', 'Enter');
@@ -2346,6 +2357,9 @@ try {
       assert.strictEqual(await isHidden(page, 'btnSend'), false);
       assert.strictEqual(await isHidden(page, 'btnPause'), true);
       assert.strictEqual(await isHidden(page, 'btnResume'), true);
+      assert.strictEqual(await isHidden(page, 'attachmentHint'), true);
+      assert.strictEqual(await isHidden(page, 'attachmentStrip'), true);
+      assert.ok(!('attachments' in messages.filter((m) => m.type === 'query_action')[1]));
 
       const queries = messages.filter((m) => m.type === 'query_action');
       assert.strictEqual(queries.length, 2);

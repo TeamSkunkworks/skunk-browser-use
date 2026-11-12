@@ -296,6 +296,7 @@ export class AgySession {
     this.reasoningChunks = [];
     this.waiters = [];
     this.discardedResults = 0;
+    this.abortedTurnWritten = false;
     this.dead = false;
     this.introduced = false;
     this.seenStep = 0;
@@ -342,6 +343,7 @@ export class AgySession {
     this.shownLogFailures = null;
     this.elementLines = null;
     this.elementChain = 0;
+    this.abortedTurnWritten = false;
   }
 
   args() {
@@ -583,23 +585,25 @@ export class AgySession {
       : null;
     const isInteraction = Boolean(lastHistoryAction && INTERACTION_ACTIONS.has(lastHistoryAction));
     const sameUrl = Boolean(this.lastUrl && stripHash(params?.url) === stripHash(this.lastUrl));
-    const compactText = Boolean(this.introduced && sameUrl && isInteraction);
+    const previousTurnDiscarded = Boolean(this.abortedTurnWritten);
+    const forceFullObservation = Boolean(params?.previousError || previousTurnDiscarded);
+    const compactText = Boolean(this.introduced && sameUrl && isInteraction && !forceFullObservation);
     const seenStep = this.introduced ? this.seenStep : null;
     const keys = pageIdentities({ ...params, compactText });
     const textUnchanged = this.introduced && keys.text === this.textKey
       && this.textReuses < PAGE_REUSE_LIMIT
-      && !params?.previousError;
+      && !forceFullObservation;
     const pageKey = JSON.stringify([keys.elements, keys.text]);
     const pageUnchanged = textUnchanged && pageKey === this.pageKey
       && this.pageStep === this.textStep
       && this.pageReuses < PAGE_REUSE_LIMIT
-      && !params?.previousError;
+      && !forceFullObservation;
     const elementLines = elementLineMap(params?.interactiveElements);
-    const elementDelta = pageUnchanged ? null : this.elementDeltaFor(params, elementLines);
-    const shownLogFailures = params?.previousError ? null : this.shownLogFailures;
+    const elementDelta = pageUnchanged || forceFullObservation ? null : this.elementDeltaFor(params, elementLines);
+    const shownLogFailures = forceFullObservation ? null : this.shownLogFailures;
     const parts = [{
       kind: 'observation',
-      text: buildObservation({ ...params, compactText, seenStep, pageUnchanged, unchangedSinceStep: this.pageStep, textUnchanged, textSinceStep: this.textStep, elementDelta, screenFile, shownLogFailures }),
+      text: buildObservation({ ...params, compactText, seenStep, pageUnchanged, unchangedSinceStep: this.pageStep, textUnchanged, textSinceStep: this.textStep, elementDelta, screenFile, shownLogFailures, previousTurnDiscarded }),
     }];
     if (!this.introduced) {
       let sessionNote;
@@ -622,34 +626,44 @@ export class AgySession {
     } else if (this.newRunPending) {
       parts.unshift({ kind: 'goal', text: buildRunGoalPrompt(this.goal) });
     }
-    return this.exchange(parts, signal, () => {
-      this.introduced = true;
-      this.newRunPending = false;
-      this.seenStep = latestHistoryStep(params?.history);
-      this.lastUrl = params?.url || '';
-      this.observedProc = this.proc;
-      if (textUnchanged) {
-        this.textReuses += 1;
-      } else {
-        this.textKey = keys.text;
-        this.textStep = params?.step;
-        this.textReuses = 0;
+    let written = false;
+    try {
+      return await this.exchange(parts, signal, () => {
+        written = true;
+        this.abortedTurnWritten = false;
+        this.introduced = true;
+        this.newRunPending = false;
+        this.seenStep = latestHistoryStep(params?.history);
+        this.lastUrl = params?.url || '';
+        this.observedProc = this.proc;
+        if (textUnchanged) {
+          this.textReuses += 1;
+        } else {
+          this.textKey = keys.text;
+          this.textStep = params?.step;
+          this.textReuses = 0;
+        }
+        if (!pageUnchanged) {
+          this.elementLines = elementLines;
+          this.elementPath = pagePath(params?.url);
+          this.elementStep = params?.step;
+          this.elementChain = elementDelta ? this.elementChain + 1 : 0;
+        }
+        if (pageUnchanged) {
+          this.pageReuses += 1;
+        } else {
+          this.pageKey = pageKey;
+          this.pageStep = params?.step;
+          this.pageReuses = 0;
+        }
+        this.shownLogFailures = logFailureLines(params);
+      }, meta || { step: params?.step, attempt: 1 });
+    } catch (err) {
+      if (written && err?.code === 'AGY_SESSION_ABORTED') {
+        this.abortedTurnWritten = true;
       }
-      if (!pageUnchanged) {
-        this.elementLines = elementLines;
-        this.elementPath = pagePath(params?.url);
-        this.elementStep = params?.step;
-        this.elementChain = elementDelta ? this.elementChain + 1 : 0;
-      }
-      if (pageUnchanged) {
-        this.pageReuses += 1;
-      } else {
-        this.pageKey = pageKey;
-        this.pageStep = params?.step;
-        this.pageReuses = 0;
-      }
-      this.shownLogFailures = logFailureLines(params);
-    }, meta || { step: params?.step, attempt: 1 });
+      throw err;
+    }
   }
 
   elementDeltaFor(params, elementLines) {

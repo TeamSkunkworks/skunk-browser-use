@@ -478,6 +478,7 @@ export class AgentLoop {
     if (!this.isRunning || this.isStopped || this.isScheduled) return;
     this.pauseRequested = false;
     this.isPaused = true;
+    this.bridgeClient?.pauseRun?.(this.runId);
     this.onPauseStateChange('paused');
     this.onStatusChange({ status: 'paused', text: '일시정지됨' });
     const rawNote = await new Promise((resolve) => {

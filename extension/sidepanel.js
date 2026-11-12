@@ -997,6 +997,7 @@ function updateTurnPauseUI(turn, isScheduled, pauseState) {
     turn.summaryIcon.innerHTML = paused ? icon('pause', 14) : '<span class="spinner"></span>';
   }
   if (paused) promptInput.focus();
+  else if (pauseState === 'none') setAttachmentHint('');
 }
 
 function prepareSubmitUI(goal, options) {
@@ -1249,6 +1250,7 @@ function resumeCurrentExecution() {
   const note = promptInput.value;
   promptInput.value = '';
   resizePromptInput();
+  setAttachmentHint('');
   hideSlashPopup();
   composerShortcut = null;
   currentAgentLoop.resume(note);
@@ -1980,7 +1982,12 @@ function handlePromptPaste(e) {
     .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
     .map((item) => item.getAsFile())
     .filter(Boolean);
-  if (files.length > 0) addPendingImages(files);
+  if (files.length === 0) return;
+  if (currentAgentLoop?.isPaused) {
+    setAttachmentHint('일시정지 중에는 텍스트 안내만 추가할 수 있어요.');
+    return;
+  }
+  addPendingImages(files);
 }
 
 async function handlePromptInput() {

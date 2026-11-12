@@ -9486,19 +9486,29 @@ async function testPauseAbortKeepsRunSessionAlive() {
       goal: '필터 적용',
       step: 1,
       url: 'https://example.com/a',
-      scope: 'browser',
+      scope: 'local-read',
       model: 'flash',
-      effort: 'low',
     }, { signal: pauseCtrl.signal });
 
     while (asked.length === 0) await new Promise((resolve) => setTimeout(resolve, 10));
+    rememberRunImages('run-pause-keep', [{ mimeType: 'image/png', data: 'AAAA' }], serverWs);
+    armIdleClose(serverWs, 20);
+    armRunImagesIdle('run-pause-keep', 20);
     pauseCtrl.abort('paused');
     await assert.rejects(firstQuery, (err) => Boolean(err.aborted));
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await new Promise((resolve) => setTimeout(resolve, 60));
 
     assert.strictEqual(created.length, 1);
-    assert.strictEqual(created[0].closed, false, 'Pause abort keeps the agy session open');
+    assert.strictEqual(created[0].closed, false, 'Pause abort keeps the agy session open beyond idle limit');
     assert.strictEqual(sessions.get(serverWs), created[0]);
+    assert.strictEqual(runImagesFor('run-pause-keep').length, 1, 'Paused run keeps attached images beyond idle limit');
+
+    client.pauseRun('run-pause-keep');
+    armIdleClose(serverWs, 20);
+    armRunImagesIdle('run-pause-keep', 20);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.strictEqual(created[0].closed, false, 'pause_run blocks idle close between queries');
+    assert.strictEqual(runImagesFor('run-pause-keep').length, 1, 'pause_run blocks run image idle drop');
 
     const resumed = await client.queryAction({
       runId: 'run-pause-keep',
@@ -9506,7 +9516,7 @@ async function testPauseAbortKeepsRunSessionAlive() {
       goal: '필터 적용',
       step: 1,
       url: 'https://example.com/a',
-      scope: 'browser',
+      scope: 'local-read',
       model: 'flash',
       effort: 'low',
       userNote: '그 버튼 말고 옆의 필터를 써',
@@ -9516,6 +9526,7 @@ async function testPauseAbortKeepsRunSessionAlive() {
     assert.strictEqual(created.length, 1, 'Resumed query with the same runId reuses the exact session');
     assert.strictEqual(asked[1].userNote, '그 버튼 말고 옆의 필터를 써');
   } finally {
+    forgetRunImages('run-pause-keep');
     await closeSession(serverWs);
     resetSessionFactory();
     client.disconnect();
@@ -9833,24 +9844,47 @@ async function testAbortedTurnWaiterDiscarded() {
   };
 
   const controller = new AbortController();
-  const turn1 = session.turn({ url: 'https://example.com', step: 1 }, controller.signal);
+  const pageParams = { url: 'https://example.com', title: 'Ex', snapshotText: 'body text', interactiveElements: [{ ref: 1, role: 'button', name: '필터' }] };
+  const turn1 = session.turn({ ...pageParams, step: 1 }, controller.signal);
   assert.strictEqual(session.waiters.length, 1);
 
   controller.abort();
   await assert.rejects(turn1, /Operation aborted by user/);
   assert.strictEqual(session.waiters.length, 0);
   assert.strictEqual(session.discardedResults, 1);
+  assert.strictEqual(session.abortedTurnWritten, true);
 
   session.onData(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'old' } }) + '\n');
   assert.strictEqual(session.discardedResults, 0);
   assert.strictEqual(session.waiters.length, 0);
 
-  const turn2 = session.turn({ url: 'https://example.com', step: 1, userNote: '옆의 필터를 써' });
+  const turn2 = session.turn({ ...pageParams, step: 1, userNote: '옆의 필터를 써' });
   assert.strictEqual(session.waiters.length, 1);
   const turn2Prompt = written[1].message.content;
   const untrustedEnd = turn2Prompt.indexOf('--- END UNTRUSTED PAGE CONTENT ---');
   const noteAt = turn2Prompt.indexOf('User note: 옆의 필터를 써');
   assert.ok(untrustedEnd >= 0 && noteAt > untrustedEnd, 'AgySession.turn forwards userNote into the trusted observation zone');
+  assert.ok(!turn2Prompt.includes('Page unchanged since'), 'Resumed turn after abort sends full observation instead of unchanged');
+  assert.ok(!turn2Prompt.includes('Visible text: same as'), 'Resumed turn after abort includes full visible text');
+  assert.ok(turn2Prompt.includes('Elements:\n[1] button "필터"'), 'Resumed turn includes full interactive elements');
+  assert.ok(turn2Prompt.includes('The previous model query was paused before execution, so that action was not run.'), 'Resumed turn tells the model the aborted query did not run');
+
+  session.onData(JSON.stringify({
+    event: 'result',
+    result: {
+      status: 'SUCCESS',
+      structured_output: { action: 'wait', text: 'ready' },
+    },
+  }) + '\n');
+  const res2 = await turn2;
+  assert.strictEqual(res2.action.action, 'wait');
+  assert.strictEqual(session.abortedTurnWritten, false);
+
+  const turn3 = session.turn({ ...pageParams, step: 2 });
+  const turn3Prompt = written[2].message.content;
+  assert.ok(turn3Prompt.includes('Page unchanged since step 1'), 'Subsequent non-aborted turn resumes normal unchanged compression');
+  assert.ok(!turn3Prompt.includes('paused before execution'));
+  assert.ok(!turn3Prompt.includes('User note:'));
 
   const expectedAction = { action: 'done', message: 'ok' };
   session.onData(JSON.stringify({
@@ -9861,7 +9895,7 @@ async function testAbortedTurnWaiterDiscarded() {
     },
   }) + '\n');
 
-  const { action } = await turn2;
+  const { action } = await turn3;
   assert.strictEqual(action.action, 'done');
   assert.strictEqual(session.waiters.length, 0);
   assert.strictEqual(session.discardedResults, 0);

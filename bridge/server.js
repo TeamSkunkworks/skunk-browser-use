@@ -110,6 +110,49 @@ export function extractHttpToken(req) {
 }
 
 const clientRuns = new WeakMap();
+const pausedRuns = new WeakMap();
+const pausedRunIds = new Map();
+
+function markRunPaused(ws, runId) {
+  let runs = pausedRuns.get(ws);
+  if (!runs) {
+    runs = new Set();
+    pausedRuns.set(ws, runs);
+  }
+  const key = runId || '';
+  runs.add(key);
+  if (key) pausedRunIds.set(key, (pausedRunIds.get(key) || 0) + 1);
+  clearIdleClose(ws, sessions);
+  clearIdleClose(ws, isolatedSessions);
+  if (key) clearRunImagesIdle(key);
+}
+
+function unmarkRunPaused(ws, runId) {
+  const runs = pausedRuns.get(ws);
+  if (!runs) return;
+  if (runId) {
+    if (runs.delete(runId)) {
+      const count = (pausedRunIds.get(runId) || 1) - 1;
+      if (count <= 0) pausedRunIds.delete(runId);
+      else pausedRunIds.set(runId, count);
+    }
+  } else {
+    for (const key of runs) {
+      if (!key) continue;
+      const count = (pausedRunIds.get(key) || 1) - 1;
+      if (count <= 0) pausedRunIds.delete(key);
+      else pausedRunIds.set(key, count);
+    }
+    runs.clear();
+  }
+  if (runs.size === 0) pausedRuns.delete(ws);
+}
+
+function isClientPaused(ws, runId = '') {
+  const runs = pausedRuns.get(ws);
+  if (!runs) return false;
+  return runId ? (runs.has(runId) || runs.has('')) : runs.size > 0;
+}
 
 function registerClientRun(ws, runId, scope) {
   if (typeof runId !== 'string' || !runId) return;
@@ -127,6 +170,7 @@ function clientRunScope(ws, runId) {
 
 function forgetClientRun(ws, runId) {
   clientRuns.get(ws)?.delete(runId);
+  unmarkRunPaused(ws, runId);
 }
 
 function listeningPort() {
@@ -522,6 +566,7 @@ function clearIdleClose(ws, slot = sessions) {
 
 export function armIdleClose(ws, limitMs = SESSION_IDLE_LIMIT_MS, slot = sessions) {
   clearIdleClose(ws, slot);
+  if (isClientPaused(ws)) return;
   const timers = timerStore(slot);
   const timer = setTimeout(() => {
     timers.delete(ws);
@@ -606,7 +651,7 @@ export function rememberRunImages(runId, images, owner = null) {
 
 export function armRunImagesIdle(runId, limitMs = SESSION_IDLE_LIMIT_MS) {
   clearRunImagesIdle(runId);
-  if (!runImages.has(runId)) return;
+  if (!runImages.has(runId) || pausedRunIds.has(runId)) return;
   const timer = setTimeout(() => {
     console.log(`[Bridge] Dropped images of run ${runId} after ${limitMs}ms idle`);
     forgetRunImages(runId);
@@ -838,6 +883,7 @@ wss.on('connection', (ws, req) => {
     let queryAbortCtrl = null;
     const receivedAt = Date.now();
     if (msg.type === 'abort_query') {
+      markRunPaused(ws, msg.runId || '');
       abortQueries(ws, {
         queryId: msg.queryId || '',
         runId: msg.runId || '',
@@ -845,7 +891,12 @@ wss.on('connection', (ws, req) => {
       });
       return;
     }
+    if (msg.type === 'pause_run') {
+      markRunPaused(ws, msg.runId || '');
+      return;
+    }
     if (msg.type === 'stop') {
+      unmarkRunPaused(ws);
       abortQueries(ws);
     }
 
@@ -854,8 +905,10 @@ wss.on('connection', (ws, req) => {
       msg.screenToModel = false;
     }
 
-    if (msg.type === 'query_action') registerClientRun(ws, msg.runId, msg.scope);
-
+    if (msg.type === 'query_action') {
+      unmarkRunPaused(ws, msg.runId || '');
+      registerClientRun(ws, msg.runId, msg.scope);
+    }
     if (msg.type === 'query_action' || msg.type === 'local_action') {
       queryAbortCtrl = new AbortController();
       queryAbortCtrl.queryId = msg.id || '';
@@ -926,6 +979,7 @@ wss.on('connection', (ws, req) => {
 
       if (msg.type === 'stop') {
         console.log('[Bridge] Received stop signal');
+        unmarkRunPaused(ws);
         await closeSession(ws);
         await closeSession(ws, isolatedSessions);
         return ws.send(JSON.stringify({ type: 'stopped', id: msg.id }));
@@ -1113,9 +1167,9 @@ wss.on('connection', (ws, req) => {
             }));
           }
           if (paused && slot.get(ws) && !slot.get(ws).dead) {
-            armIdleClose(ws, SESSION_IDLE_LIMIT_MS, slot);
-            armRunImagesIdle(msg.runId);
+            markRunPaused(ws, msg.runId || '');
           } else {
+            unmarkRunPaused(ws, msg.runId || '');
             await closeSession(ws, slot, Boolean(msg.conversationId));
           }
         }
@@ -1131,6 +1185,7 @@ wss.on('connection', (ws, req) => {
     });
     forgetClientRunImages(ws);
     forgetMcpPanel(ws);
+    unmarkRunPaused(ws);
     clientRuns.delete(ws);
     console.log('[Bridge] Client disconnected');
   });

@@ -1207,6 +1207,7 @@ export function buildObservation({
   screenFile,
   shownLogFailures,
   userNote,
+  previousTurnDiscarded,
 }) {
   const logs = selectPageLogs({ history, consoleText, networkText, shownLogFailures });
   const formattedLastResult = formatLastActionResult(lastResults);
@@ -1271,6 +1272,9 @@ ${fenceUntrusted(pageParts.join('\n'))}
   }
   if (repeatNote) prompt += `\n${repeatNote}\n`;
   if (controlNote) prompt += `\n${String(controlNote).trim()}\n`;
+  if (previousTurnDiscarded) {
+    prompt += `\nThe previous model query was paused before execution, so that action was not run. Continue from this current observation.\n`;
+  }
   const normalizedUserNote = normalizeUserNote(userNote);
   if (normalizedUserNote) prompt += `\nUser note: ${normalizedUserNote}\n`;
   if (recentHistory.lines.length) {
