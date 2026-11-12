@@ -556,7 +556,7 @@ export function buildFindScript(query) {
         if (!node) break;
         const holder = node.parentElement || (node.parentNode && node.parentNode.host) || null;
         if (!holder || SKIPPED_TEXT_PARENTS.has(holder.tagName)) continue;
-        if (skippedTag(holder) || isSensitiveValueControl(holder) || (hasSensitiveTextAncestor(holder) && !isActionControl(holder))) continue;
+        if (skippedTag(holder) || isSensitiveValueControl(holder) || hasInheritedSensitiveAncestor(holder)) continue;
         if (String(node.data || '').length < needle.length) continue;
         const text = String(node.data || '').replace(/\\s+/g, ' ');
         const at = text.toLowerCase().indexOf(needle);
@@ -590,20 +590,27 @@ export function buildFindScript(query) {
     }
     function isSensitive(el) {
       if (!el) return false;
-      if (isSensitiveValueControl(el) || (hasSensitiveTextAncestor(el) && !isActionControl(el))) return true;
+      if (isSensitiveValueControl(el) || hasInheritedSensitiveAncestor(el)) return true;
       const flags = sensitiveValueFlags(el, computedNameOf(el));
       return Boolean(flags.isPassword || flags.isPayment || flags.isIdentity || attrOf(el, 'type').toLowerCase() === 'password');
     }
+    const sensitiveDescendantCache = new WeakMap();
     function hasSensitiveDescendant(root) {
-      if (!root) return false;
+      if (!root || typeof root !== 'object') return false;
+      if (sensitiveDescendantCache.has(root)) return sensitiveDescendantCache.get(root);
+      let found = false;
       const stack = Array.from(childNodesOf(root) || []);
       while (stack.length) {
         const node = stack.pop();
         if (!node || node.nodeType !== 1) continue;
-        if ((skippedTag(node) && node.tagName !== 'TEXTAREA') || isSensitiveValueControl(node)) return true;
+        if ((skippedTag(node) && node.tagName !== 'TEXTAREA') || isSensitiveValueControl(node)) {
+          found = true;
+          break;
+        }
         for (const child of childNodesOf(node) || []) stack.push(child);
       }
-      return false;
+      sensitiveDescendantCache.set(root, found);
+      return found;
     }
     function safeContainerText(node) {
       if (!node) return '';
@@ -614,7 +621,6 @@ export function buildFindScript(query) {
     function fieldsOf(el, { maskSensitive = false, includeValue = true } = {}) {
       if (!el) return [];
       const val = String(el.value || '');
-      const rawText = clean(el.innerText || el.textContent || '');
       const base = [
         attrOf(el, 'aria-label'),
         attrOf(el, 'placeholder'),
@@ -624,6 +630,7 @@ export function buildFindScript(query) {
       ];
       if (isSensitive(el)) {
         if (!includeValue) return base;
+        const rawText = clean(el.innerText || el.textContent || '');
         return [...base, maskSensitive ? maskSensitiveText(val || rawText) : (val || rawText)];
       }
       if (hasSensitiveDescendant(el)) {
@@ -800,7 +807,7 @@ export function buildReadTextScript(ref) {
       if (!el) return { ok: false, reason: 'not_found' };
       const tag = String(el.tagName || '').toUpperCase();
       const { isPassword, isPayment, isIdentity } = sensitiveValueFlags(el, accessibleName(el, el.getAttribute('aria-label') || ''));
-      const sensitive = isPassword || isPayment || isIdentity || (hasSensitiveTextAncestor(el) && !isActionControl(el));
+      const sensitive = isPassword || isPayment || isIdentity || hasInheritedSensitiveAncestor(el);
       const needsTraversal = Boolean(el.shadowRoot) || Array.from(el.querySelectorAll?.('*') || [])
         .some((node) => node.shadowRoot || isSensitiveValueControl(node));
       function shadowAwareText(node, parentShown = true) {

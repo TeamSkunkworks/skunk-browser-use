@@ -551,19 +551,20 @@ function visibilityHidden(node) {
   return Boolean(cs && ['hidden', 'collapse'].includes(cs.visibility));
 }
 
-function flatTextOf(node, excludeNestedButtons = false, parentShown = true, mode = 'visible') {
+function flatTextOf(node, excludeNestedButtons = false, parentShown = true, mode = 'visible', isRoot = true) {
   if (!node) return '';
   if (typeof node.nodeType !== 'number' || (!node.childNodes && !node.children)) return stripPrivateUse(node.textContent);
   if (node.nodeType === 3) return (parentShown || mode === 'all') ? stripPrivateUse(node.textContent) : '';
   if (node.nodeType !== 1 || skippedTag(node)) return '';
+  if (!isRoot && isSensitiveValueControl(node)) return '';
   if (excludeNestedButtons && String(node.tagName || '').toUpperCase() === 'BUTTON') return '';
   const shown = !visibilityHidden(node);
-  return Array.from(childNodesOf(node), (child) => (skippedElement(child, mode) ? '' : flatTextOf(child, excludeNestedButtons, shown, mode))).join('');
+  return Array.from(childNodesOf(node), (child) => (skippedElement(child, mode) ? '' : flatTextOf(child, excludeNestedButtons, shown, mode, false))).join('');
 }
 
 function nameTextOf(node, parentShown = true, useAlt = true, useText = true, useTitle = true) {
   if (node.nodeType === 3) return parentShown && useText ? stripPrivateUse(node.textContent) : '';
-  if (node.nodeType !== 1 || hiddenElement(node)) return '';
+  if (node.nodeType !== 1 || hiddenElement(node) || isSensitiveValueControl(node)) return '';
   const shown = !visibilityHidden(node);
   const getAttr = (name) => (typeof node.getAttribute === 'function' ? node.getAttribute(name) : node[name]);
   const label = getAttr('aria-label') || (useAlt ? getAttr('alt') : '') || '';
@@ -764,12 +765,19 @@ function isSensitiveValueControl(el) {
   return Boolean(sensitiveControlFlags(el));
 }
 
-function sensitiveTextAncestorFlags(node) {
+function isEditableElement(el) {
+  if (!el || el.nodeType !== 1) return false;
+  const editable = typeof el.getAttribute === 'function' ? el.getAttribute('contenteditable') : el.contenteditable;
+  return editable === '' || editable === 'true' || editable === 'plaintext-only' || isDesignModeEditor(el);
+}
+
+function sensitiveTextAncestorFlags(node, respectActionControl = false) {
+  const action = respectActionControl && isActionControl(node);
   for (let cur = parentNodeOf(node); cur; cur = parentNodeOf(cur)) {
     if (cur.nodeType !== 1) continue;
     if (skippedTag(cur) && cur.tagName !== 'TEXTAREA') return { isPassword: true, isPayment: false, isIdentity: false };
     const flags = sensitiveControlFlags(cur);
-    if (flags) return flags;
+    if (flags && (!action || isEditableElement(cur))) return flags;
   }
   return null;
 }
@@ -778,8 +786,12 @@ function hasSensitiveTextAncestor(node) {
   return Boolean(sensitiveTextAncestorFlags(node));
 }
 
+function hasInheritedSensitiveAncestor(node) {
+  return Boolean(sensitiveTextAncestorFlags(node, true));
+}
+
 export function labelHelpersSource() {
-  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, hiddenStyle, parentNodeOf, childNodesOf, hiddenElement, skippedElement, visibilityHidden, flatTextOf, nameTextOf, nodeLabel, labelScope, accessibleName, sensitiveFieldFlags, isDesignModeEditor, isValueControl, isActionControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, sensitiveValueFlags, sensitiveControlFlags, isSensitiveValueControl, sensitiveTextAncestorFlags, hasSensitiveTextAncestor, maskSensitiveText];
+  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, hiddenStyle, parentNodeOf, childNodesOf, hiddenElement, skippedElement, visibilityHidden, flatTextOf, nameTextOf, nodeLabel, labelScope, accessibleName, sensitiveFieldFlags, isDesignModeEditor, isEditableElement, isValueControl, isActionControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, sensitiveValueFlags, sensitiveControlFlags, isSensitiveValueControl, sensitiveTextAncestorFlags, hasSensitiveTextAncestor, hasInheritedSensitiveAncestor, maskSensitiveText];
   return [textHelpersSource(), fns.map((fn) => fn.toString()).join('\n')].join('\n');
 }
 
@@ -1195,7 +1207,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       }
 
       const ownFlags = sensitiveValueFlags(el, ariaLabel);
-      const ancestorFlags = isActionControl(el) ? null : sensitiveTextAncestorFlags(el);
+      const ancestorFlags = sensitiveTextAncestorFlags(el, true);
       const isPassword = ownFlags.isPassword || Boolean(ancestorFlags?.isPassword);
       const isPayment = ownFlags.isPayment || Boolean(ancestorFlags?.isPayment);
       const isIdentity = ownFlags.isIdentity || Boolean(ancestorFlags?.isIdentity);
