@@ -160,7 +160,7 @@ export function createScheduledNotifications({
         ? '예약 결과가 바뀌었습니다'
         : RESULT_TITLES.get(message?.outcome);
       if (!title || !(await isEnabled())) return false;
-      const tabId = positiveInteger(message.tabId);
+      const tabId = positiveInteger(message.tabId) ?? (await activeTabId());
       const id = notificationIdFor(tabId);
       const threadId = threadIdOf(message.threadId);
       const body = displayTitle(message.title);

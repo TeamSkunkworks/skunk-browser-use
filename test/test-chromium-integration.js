@@ -1048,6 +1048,84 @@ try {
       assert.equal(restored.overflowNote, '');
     }));
 
+  await run('열린 팝오버는 덮인 배경 컨트롤을 차단하고 닫히면 복원한다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setViewportSize({ width: 800, height: 600 });
+      await page.setContent(`
+        <button id="bg-action" style="position:fixed;left:20px;top:20px">Background action</button>
+        <button id="visible-action" style="position:fixed;left:20px;top:200px">Visible action</button>
+        <div style="position:fixed;left:300px;top:20px;height:60px;overflow:auto">
+          <button id="clip-top" style="display:block;height:60px">Clip top</button>
+          <button id="clipped-action" style="display:block;height:60px">Clipped action</button>
+        </div>
+        <button id="below-action" style="position:absolute;left:20px;top:1500px">Below action</button>
+        <div id="pop" popover="manual" style="position:fixed;inset:auto;left:10px;top:10px;width:200px;height:100px;margin:0;background:white">
+          <button id="menu-item">Menu item</button>
+        </div>`);
+      await page.evaluate(() => document.getElementById('pop').showPopover());
+      const opened = await page.evaluate(PAGE_FINGERPRINT_SCRIPT);
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.deepEqual(
+        snapshot.interactiveElements.map((el) => el.id).sort(),
+        ['below-action', 'clip-top', 'clipped-action', 'menu-item', 'visible-action'],
+      );
+      assert.match(snapshot.overflowNote, /1 controls blocked/);
+      assert.equal(await page.locator('#bg-action').getAttribute('data-agy-ref'), null);
+      assert.equal(snapshot.interactiveElements.find((el) => el.id === 'clipped-action')?.direction, 'clipped');
+      await page.evaluate(() => document.getElementById('pop').hidePopover());
+      assert.notEqual(await page.evaluate(PAGE_FINGERPRINT_SCRIPT), opened);
+      const restored = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.equal(restored.interactiveElements.find((el) => el.id === 'bg-action')?.inViewport, true);
+      assert.doesNotMatch(restored.overflowNote, /controls blocked/);
+    }));
+
+  await run('열린 비모달 dialog는 덮인 배경 컨트롤을 차단하고 닫히면 복원한다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`
+        <button id="bg-action" style="position:fixed;left:20px;top:20px">Background action</button>
+        <button id="visible-action" style="position:fixed;left:20px;top:200px">Visible action</button>
+        <dialog id="non-modal" open style="position:fixed;inset:auto;left:10px;top:10px;width:200px;height:100px;margin:0;background:white">
+          <button id="dialog-item">Dialog item</button>
+        </dialog>`);
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.deepEqual(
+        snapshot.interactiveElements.map((el) => el.id).sort(),
+        ['dialog-item', 'visible-action'],
+      );
+      assert.match(snapshot.overflowNote, /1 controls blocked/);
+      assert.equal(await page.locator('#bg-action').getAttribute('data-agy-ref'), null);
+      await page.evaluate(() => document.getElementById('non-modal').close());
+      const restored = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.deepEqual(
+        restored.interactiveElements.map((el) => el.id).sort(),
+        ['bg-action', 'visible-action'],
+      );
+      assert.equal(restored.interactiveElements.find((el) => el.id === 'bg-action')?.inViewport, true);
+      assert.equal(restored.overflowNote, '');
+    }));
+
+  await run('네이티브 모달 안의 팝오버는 가려진 모달 버튼을 차단하고 닫히면 복원한다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`
+        <dialog id="modal" style="position:fixed;inset:0;width:300px;height:200px">
+          <button id="modal-action" style="position:fixed;left:20px;top:20px">Modal action</button>
+          <div id="pop" popover="manual" style="position:fixed;inset:auto;left:10px;top:10px;width:200px;height:100px;margin:0;background:white">
+            <button id="pop-action">Popover action</button>
+          </div>
+        </dialog>`);
+      await page.evaluate(() => {
+        document.getElementById('modal').showModal();
+        document.getElementById('pop').showPopover();
+      });
+      const covered = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.deepEqual(covered.interactiveElements.map((el) => el.id), ['pop-action']);
+      assert.match(covered.overflowNote, /1 controls blocked/);
+      await page.evaluate(() => document.getElementById('pop').hidePopover());
+      const restored = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.deepEqual(restored.interactiveElements.map((el) => el.id), ['modal-action']);
+      assert.equal(restored.overflowNote, '');
+    }));
+
   for (const location of ['native-stack', 'aria-background']) {
     await run(`라벨 입력 ${location}: 덮인 체크박스와 라디오를 수집하고 클릭한다`, () =>
       withController('/quiet', async ({ page, ctl }) => {
