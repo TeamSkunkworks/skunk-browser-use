@@ -1,7 +1,9 @@
 {
   "name": "agy-browser-use",
+  "version": "1.0.0",
   "type": "module",
   "description": "Chrome MV3 Side Panel extension and local WebSocket bridge powered by agy CLI",
+  "license": "MIT",
   "main": "bridge/server.js",
   "scripts": {
     "start": "node bridge/server.js",
