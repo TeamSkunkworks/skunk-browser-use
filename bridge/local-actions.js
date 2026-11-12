@@ -337,8 +337,9 @@ function windowsShellScript(command) {
     'if ($null -ne $code -and $code -ne 0) { exit $code }',
     'if (-not $ok) { exit 1 }',
     'exit 0',
-  ].join('\n').replaceAll("'", "''");
-  return `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n& ([scriptblock]::Create('${script}'))`;
+  ].join('\n');
+  const encodedScript = Buffer.from(script, 'utf16le').toString('base64');
+  return `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n& ([scriptblock]::Create([System.Text.Encoding]::Unicode.GetString([System.Convert]::FromBase64String('${encodedScript}'))))`;
 }
 
 function shellInvocation(command) {
