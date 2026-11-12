@@ -29,7 +29,7 @@ import { HISTORY_INDEX_KEY, HISTORY_INDEX_VERSION, HISTORY_INDEX_VERSION_KEY, LE
 import { BridgeClient, buildQueryActionPayload } from '../extension/bridge-client.js';
 import { USER_IMAGE_MAX_BYTES, USER_IMAGE_MAX_COUNT, base64ByteLength, isUserImageType, normalizeUserImages, userImageFileNames } from '../extension/user-images.js';
 import { USER_INSTRUCTIONS_LIMIT, USER_NOTE_LIMIT, instructionsForRun, normalizeUserInstructions, normalizeUserNote } from '../extension/user-instructions.js';
-import { armRunImagesIdle, forgetRunImages, rememberRunImages, runImagesFor } from '../bridge/server.js';
+import { armRunImagesIdle, forgetRunImages, isRunPaused, rememberRunImages, runImagesFor } from '../bridge/server.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/submit-gate.js';
 import { slashQuery } from '../extension/slash-query.js';
 import { parseShortcutTemplate, resolveShortcutPrompt, shortcutPromptError } from '../extension/shortcut-template.js';
@@ -9525,6 +9525,10 @@ async function testPauseAbortKeepsRunSessionAlive() {
     assert.strictEqual(resumed.action.message, '그 버튼 말고 옆의 필터를 써');
     assert.strictEqual(created.length, 1, 'Resumed query with the same runId reuses the exact session');
     assert.strictEqual(asked[1].userNote, '그 버튼 말고 옆의 필터를 써');
+    assert.strictEqual(isRunPaused('run-pause-keep'), false, 'Resuming clears pausedRunIds without counter leak');
+    armRunImagesIdle('run-pause-keep', 20);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.strictEqual(runImagesFor('run-pause-keep').length, 0, 'After resume, run image idle cleanup resumes normally');
   } finally {
     forgetRunImages('run-pause-keep');
     await closeSession(serverWs);

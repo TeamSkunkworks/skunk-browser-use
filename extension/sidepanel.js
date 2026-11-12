@@ -996,8 +996,14 @@ function updateTurnPauseUI(turn, isScheduled, pauseState) {
   if (turn.summaryIcon) {
     turn.summaryIcon.innerHTML = paused ? icon('pause', 14) : '<span class="spinner"></span>';
   }
-  if (paused) promptInput.focus();
-  else if (pauseState === 'none') setAttachmentHint('');
+  if (paused) {
+    if (pendingImages.length > 0) {
+      setAttachmentHint('첨부된 이미지는 일시정지 재개에 포함되지 않고 다음 새 요청에 남아요.');
+    }
+    promptInput.focus();
+  } else if (pauseState === 'none') {
+    setAttachmentHint('');
+  }
 }
 
 function prepareSubmitUI(goal, options) {

@@ -120,8 +120,10 @@ function markRunPaused(ws, runId) {
     pausedRuns.set(ws, runs);
   }
   const key = runId || '';
-  runs.add(key);
-  if (key) pausedRunIds.set(key, (pausedRunIds.get(key) || 0) + 1);
+  if (!runs.has(key)) {
+    runs.add(key);
+    if (key) pausedRunIds.set(key, (pausedRunIds.get(key) || 0) + 1);
+  }
   clearIdleClose(ws, sessions);
   clearIdleClose(ws, isolatedSessions);
   if (key) clearRunImagesIdle(key);
@@ -152,6 +154,10 @@ function isClientPaused(ws, runId = '') {
   const runs = pausedRuns.get(ws);
   if (!runs) return false;
   return runId ? (runs.has(runId) || runs.has('')) : runs.size > 0;
+}
+
+export function isRunPaused(runId) {
+  return Boolean(runId && pausedRunIds.has(runId));
 }
 
 function registerClientRun(ws, runId, scope) {

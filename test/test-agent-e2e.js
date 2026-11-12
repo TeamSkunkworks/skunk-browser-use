@@ -2439,6 +2439,31 @@ async function runE2ETests() {
   assert.strictEqual(loop47.isPaused, false);
   inFlightResolve47?.({ success: false, aborted: true });
   console.log('✓ Scenario 47 passed: Stop while paused terminates the run.');
+
+  console.log('[Scenario 48] Real query failure surfaces even if pause is requested during panel shot wait');
+  setupMockChrome([{ id: 136, url: 'https://shop.example.com/err', title: 'Err' }]);
+  const loop48 = new AgentLoop({
+    cdpController: new MockCdpController(),
+    panelShotWaitMs: 50,
+  });
+  loop48.cdpController.capturePanelShot = async () => {
+    loop48.pause();
+    return '';
+  };
+  const res48 = await loop48.start({
+    goal: '실제 오류 보존 확인',
+    targetTabId: 136,
+    bridgeClient: {
+      async queryAction() {
+        return { success: false, error: '모델 권한 오류' };
+      },
+      stop() {},
+    },
+  });
+  assert.strictEqual(res48.success, false);
+  assert.strictEqual(res48.reason, '모델 권한 오류');
+  assert.strictEqual(loop48.isPaused, false);
+  console.log('✓ Scenario 48 passed: Real query failures surface even if pause is requested.');
   console.log('\nAll End-to-End Simulation Scenarios Passed Successfully!');
 }
 

@@ -1085,7 +1085,7 @@ export class AgentLoop {
             shotPromise.discard();
             break;
           }
-          if (this.pauseRequested || queryAbortController.signal.aborted) {
+          if (queryAbortController.signal.aborted && queryAbortController.signal.reason === 'paused') {
             shotPromise.discard();
             this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
             await this.enterPause();
@@ -1112,7 +1112,7 @@ export class AgentLoop {
 
         if (this.isStopped) break;
         if (!bridgeResponse.success) {
-          if (bridgeResponse.paused || this.pauseRequested) {
+          if (bridgeResponse.paused) {
             this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
             await this.enterPause();
             continue;
