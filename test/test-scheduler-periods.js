@@ -150,7 +150,7 @@ test('interval schedule catches up only the latest missed occurrence once', () =
   assert.deepEqual(await dueIds(s, at(11, 15, 0)), ['sc_every']);
 }));
 
-test('interval schedules do not repeat a future normalized occurrence during spring DST', async () => {
+test('interval schedules handle DST gaps, saves during gaps and repeated local times', async () => {
   const previousTZ = process.env.TZ;
   process.env.TZ = 'America/New_York';
   try {
@@ -176,6 +176,35 @@ test('interval schedules do not repeat a future normalized occurrence during spr
         assert.deepEqual(fires, expected);
       });
     }
+    await withScheduler(async (s) => {
+      const local = (hour, minute) => new Date(2026, 2, 8, hour, minute);
+      await s.saveShortcut(shortcutFor('sc_gap_save', interval({
+        intervalHours: 1, startTime: '00:30', endTime: '06:00',
+      })), local(3, 10));
+      assert.deepEqual(await dueIds(s, local(3, 10)), []);
+      assert.deepEqual(await dueIds(s, local(3, 29)), []);
+      assert.deepEqual(await dueIds(s, local(3, 30)), ['sc_gap_save']);
+      await s.markExecuted('sc_gap_save', local(3, 30));
+      assert.deepEqual(await dueIds(s, local(3, 31)), []);
+    });
+    await withScheduler(async (s) => {
+      await s.saveShortcut(shortcutFor('sc_fall', interval({
+        intervalHours: 1, startTime: '00:30', endTime: '06:00',
+      })), new Date('2026-10-31T12:00:00-04:00'));
+      await s.markExecuted('sc_fall', new Date('2026-11-01T00:30:00-04:00'));
+      const fires = [];
+      const stop = new Date('2026-11-01T03:00:00-05:00').getTime();
+      for (let tick = new Date('2026-11-01T01:00:00-04:00').getTime(); tick <= stop; tick += 60000) {
+        const now = new Date(tick);
+        const due = await s.checkDueSchedules(now);
+        for (const item of due) {
+          assert.ok(item.occurrenceTimestamp <= tick);
+          fires.push(now.toISOString());
+          await s.markExecuted(item.id, now);
+        }
+      }
+      assert.deepEqual(fires, ['2026-11-01T05:30:00.000Z', '2026-11-01T07:30:00.000Z']);
+    });
   } finally {
     if (previousTZ === undefined) delete process.env.TZ;
     else process.env.TZ = previousTZ;
