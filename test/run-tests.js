@@ -12929,9 +12929,16 @@ async function testBridgeDisconnectStatusAndScheduledRunGuard() {
   assert.strictEqual(client.isConnected, true);
   assert.deepStrictEqual(statusChanges, [true]);
 
+  const disconnected = new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error('Bridge WebSocket did not close within 5 seconds')), 5000);
+    client.ws.addEventListener('close', () => {
+      clearTimeout(timeout);
+      resolve();
+    }, { once: true });
+  });
   bridge.server.close();
-  client.ws?.close();
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  client.ws.close();
+  await disconnected;
 
   assert.strictEqual(client.isConnected, false);
   assert.deepStrictEqual(statusChanges, [true, false]);
