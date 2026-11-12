@@ -95,3 +95,25 @@ test('dispatchClick rejects invalid coordinates without issuing CDP commands', a
   assert.equal((await CdpController.prototype.dispatchClick.call(controller, {}, 0, 0)).ok, true);
   assert.deepEqual(calls.slice(1).map(([, , params]) => [params.x, params.y]), [[0, 0], [0, 0]]);
 });
+
+test('dispatchClick on a visible page hovers the point once before pressing', async () => {
+  const calls = [];
+  const controller = {
+    async isPageHidden() { return false; },
+    async sendCommand(...args) { calls.push(args); },
+  };
+  const result = await CdpController.prototype.dispatchClick.call(controller, {}, 40.2, 50.8, { modifiers: ['shift'] });
+  assert.equal(result.ok, true);
+  assert.deepEqual(calls.map(([, method, params]) => [method, params.type, params.x, params.y, params.modifiers]), [
+    ['Input.dispatchMouseEvent', 'mouseMoved', 40, 51, 8],
+    ['Input.dispatchMouseEvent', 'mousePressed', 40, 51, 8],
+    ['Input.dispatchMouseEvent', 'mouseReleased', 40, 51, 8],
+  ]);
+  calls.length = 0;
+  const doubled = await CdpController.prototype.dispatchClick.call(controller, {}, 10, 20, { clickCount: 2 });
+  assert.equal(doubled.ok, true);
+  assert.deepEqual(calls.map(([, , params]) => params.type), [
+    'mouseMoved', 'mousePressed', 'mouseReleased', 'mousePressed', 'mouseReleased',
+  ]);
+  assert.ok(calls.every(([, , params]) => params.x === 10 && params.y === 20));
+});

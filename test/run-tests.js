@@ -12,7 +12,7 @@ import http from 'http';
 import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, armIdleClose, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession, armStandbySession, closeStandbySession, standbySessions, STANDBY_IDLE_LIMIT_MS } from '../bridge/server.js';
 import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree, PAGE_LOG_LIMIT } from '../bridge/agy-client.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
-import { buildFocusAndSelectScript, buildSettleScript, buildSettleWatchScript, buildSettleReadScript, buildSettleStopScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, findUploadAcceptMismatch, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp-controller.js';
+import { buildFocusAndSelectScript, buildSettleScript, buildSettleWatchScript, buildSettleReadScript, buildSettleStopScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, hiddenSettleDelayMs, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, findUploadAcceptMismatch, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
@@ -2843,7 +2843,9 @@ async function testDebuggerSession() {
   hiddenPage.state = 'visible';
   pageCalls.length = 0;
   await cdpHidden.click(10, { ref: 2 });
-  assert.strictEqual(pageCalls.filter(isMouseMove).length, 4, 'A visible page keeps the four-step glide');
+  const visibleMouse = pageCalls.filter((call) => call[1] === 'Input.dispatchMouseEvent').map((call) => call[2]);
+  assert.deepStrictEqual(visibleMouse.map((params) => params.type), ['mouseMoved', 'mousePressed', 'mouseReleased'], 'A visible page moves once onto the point so hover runs before the click');
+  assert.deepStrictEqual(visibleMouse.map((params) => [params.x, params.y]), [[12, 34], [12, 34], [12, 34]]);
   hiddenPage.state = 'hidden';
   pageCalls.length = 0;
   assert.strictEqual((await cdpHidden.hover(10, { ref: 2 })).ok, true);
@@ -15708,6 +15710,80 @@ async function testHiddenSettlePollsPageActivity() {
   console.log('✓ hidden-tab settle follows page idle time, stops at the cap, and falls back when the watcher cannot install.');
 }
 
+function testHiddenSettleDelayMs() {
+  console.log('\n[TEST] hidden settle sleeps only the time left until quiet, and keeps the 40ms poll after that...');
+  assert.strictEqual(hiddenSettleDelayMs(170, 200), 30);
+  assert.strictEqual(hiddenSettleDelayMs(199.2, 200), 5);
+  assert.strictEqual(hiddenSettleDelayMs(0, 200), 40);
+  assert.strictEqual(hiddenSettleDelayMs(0, 30), 30);
+  assert.strictEqual(hiddenSettleDelayMs(200, 200), 40);
+  assert.strictEqual(hiddenSettleDelayMs(260, 200), 40);
+  assert.strictEqual(hiddenSettleDelayMs(-1, 200), 40);
+  console.log('✓ hidden settle delay matches the remaining quiet time and stays at 40ms once idle has passed it.');
+}
+
+async function withSettlePauses(run) {
+  const pauses = [];
+  const original = globalThis.setTimeout;
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    if (typeof ms === 'number' && ms <= 40) pauses.push(ms);
+    return original(fn, ms, ...args);
+  };
+  try {
+    await run();
+  } finally {
+    globalThis.setTimeout = original;
+  }
+  return pauses;
+}
+
+function hiddenSettleController(readIdle) {
+  const cdp = new CdpController();
+  cdp.withSession = (tabId, fn) => fn({ tabId });
+  cdp.evaluate = async (_target, expression) => {
+    if (expression === 'document.visibilityState') return 'hidden';
+    if (expression === buildSettleWatchScript()) return true;
+    if (expression === buildSettleReadScript()) return readIdle();
+    if (expression === buildSettleStopScript()) return true;
+    throw new Error(`unexpected expression: ${expression.slice(0, 60)}`);
+  };
+  return cdp;
+}
+
+async function testHiddenSettlePauseFollowsRemainingQuiet() {
+  console.log('\n[TEST] hidden settle pauses for the remaining quiet time, then keeps a 40ms poll while the network is busy...');
+  let reads = 0;
+  const approaching = hiddenSettleController(() => {
+    reads += 1;
+    return reads === 1 ? 170 : 400;
+  });
+  const approachingPauses = await withSettlePauses(() => approaching.waitForSettle(1, { quietMs: 200, timeoutMs: 1000 }));
+  assert.strictEqual(approachingPauses[0], 30);
+  assert.ok(approachingPauses.length > 1, `expected later polls, got ${approachingPauses}`);
+  assert.ok(approachingPauses.slice(1).every((ms) => ms === 40), `polls after quiet stay at 40ms: ${approachingPauses}`);
+
+  const busy = hiddenSettleController(() => 500);
+  busy.noteRequestStart('busy', 'XHR');
+  const busyPauses = [];
+  const originalSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    if (typeof ms === 'number' && ms <= 40) busyPauses.push(ms);
+    return originalSetTimeout(fn, ms, ...args);
+  };
+  try {
+    const pending = busy.waitForSettle(1, { quietMs: 80, timeoutMs: 1000 });
+    await new Promise((resolve) => originalSetTimeout(resolve, 150));
+    assert.ok(busyPauses.length >= 2, `expected repeated polls while the network is busy, got ${busyPauses}`);
+    assert.ok(busyPauses.every((ms) => ms === 40), `a busy network keeps the 40ms poll: ${busyPauses}`);
+    busy.noteRequestDone('busy');
+    assert.strictEqual(await pending, 'quiet');
+    assert.ok(busyPauses.every((ms) => ms === 40), `polls stay at 40ms after the DOM is already quiet: ${busyPauses}`);
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+  }
+  console.log('✓ hidden settle shortens the last quiet wait and does not poll faster while the network is busy.');
+}
+
 async function testIgnoreErrorHelpersAndInjectedScriptScope() {
   console.log('\n[TEST] ignoreError helpers and injected scripts define every helper they call...');
   assert.strictEqual(ignoreError(() => 7, 'fallback'), 7);
@@ -16697,6 +16773,8 @@ async function runAll() {
   await testBatchTypingSettlesBriefly();
   await testSettleSkipsLongLivedRequestsAndAdaptsTimeout();
   await testHiddenSettlePollsPageActivity();
+  testHiddenSettleDelayMs();
+  await testHiddenSettlePauseFollowsRemainingQuiet();
   await testIgnoreErrorHelpersAndInjectedScriptScope();
 
   testExtractWsToken();
