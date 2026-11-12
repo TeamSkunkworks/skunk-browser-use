@@ -1,0 +1,75 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { messages as panelMessages } from '../extension/locales/panel.js';
+import { messages as moduleMessages } from '../extension/locales/modules.js';
+import { getLocale, normalizeLocalePreference, resolveLocale, setLocale, t } from '../extension/i18n.js';
+
+const EXTENSION_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'extension');
+const ko = { ...panelMessages.ko, ...moduleMessages.ko };
+const en = { ...panelMessages.en, ...moduleMessages.en };
+
+afterEach(() => setLocale('ko'));
+
+function listJsFiles(dir) {
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) return entry.name === 'locales' || entry.name === 'fonts' ? [] : listJsFiles(full);
+    return entry.name.endsWith('.js') ? [full] : [];
+  });
+}
+
+const placeholders = (text) => [...text.matchAll(/(?<!\{)\{(\w+)\}(?!\})/g)].map((match) => match[1]).sort();
+
+test('system preference follows the browser UI language, defaulting to Korean', () => {
+  assert.equal(resolveLocale('system', 'en'), 'en');
+  assert.equal(resolveLocale('system', 'en-GB'), 'en');
+  assert.equal(resolveLocale('system', 'ko'), 'ko');
+  assert.equal(resolveLocale('system', 'ja'), 'ko');
+  assert.equal(resolveLocale('system', undefined), 'ko');
+  assert.equal(resolveLocale('ko', 'en-US'), 'ko');
+  assert.equal(resolveLocale('en', 'ko'), 'en');
+  assert.equal(normalizeLocalePreference('fr'), 'system');
+});
+
+test('t() switches language and interpolates parameters', () => {
+  assert.equal(t('attach.max', { max: 4 }), '이미지는 최대 4장까지 첨부할 수 있어요.');
+  assert.equal(setLocale('en'), true);
+  assert.equal(getLocale(), 'en');
+  assert.equal(t('attach.max', { max: 4 }), 'You can attach up to 4 images.');
+  assert.equal(t('no.such.key'), 'no.such.key');
+  assert.equal(setLocale('en'), false);
+});
+
+test('every Korean message has an English counterpart with the same placeholders', () => {
+  assert.deepEqual(Object.keys(en).sort(), Object.keys(ko).sort());
+  for (const key of Object.keys(ko)) {
+    assert.deepEqual(placeholders(en[key]), placeholders(ko[key]), key);
+    assert.notEqual(en[key].trim(), '', key);
+  }
+});
+
+test('panel markup and scripts only reference defined message keys', () => {
+  const html = fs.readFileSync(path.join(EXTENSION_DIR, 'sidepanel.html'), 'utf8');
+  const used = new Set([...html.matchAll(/data-i18n(?:-[a-z-]+)?="([^"]+)"/g)].map((match) => match[1]));
+  for (const file of listJsFiles(EXTENSION_DIR)) {
+    const source = fs.readFileSync(file, 'utf8');
+    for (const match of source.matchAll(/(?<![\w.])t\('([\w.-]+)'/g)) used.add(match[1]);
+    for (const match of source.matchAll(/data-i18n(?:-[a-z-]+)?="([^"]+)"/g)) used.add(match[1]);
+  }
+  const missing = [...used].filter((key) => !(key in ko));
+  assert.deepEqual(missing, []);
+});
+
+test('panel markup keeps a Korean document language by default', () => {
+  const html = fs.readFileSync(path.join(EXTENSION_DIR, 'sidepanel.html'), 'utf8');
+  assert.match(html, /<html lang="ko">/);
+  const manifest = JSON.parse(fs.readFileSync(path.join(EXTENSION_DIR, 'manifest.json'), 'utf8'));
+  assert.equal(manifest.default_locale, 'ko');
+  for (const locale of ['ko', 'en']) {
+    const file = path.join(EXTENSION_DIR, '_locales', locale, 'messages.json');
+    assert.ok(JSON.parse(fs.readFileSync(file, 'utf8')).commandToggleSidePanel.message);
+  }
+});

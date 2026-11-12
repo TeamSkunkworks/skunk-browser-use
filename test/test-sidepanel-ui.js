@@ -430,7 +430,7 @@ function run(name, scenario) {
   return test(name, scenario);
 }
 
-run('MCP 목표: 실행 전 표시, 진행 중 상태 조회와 실행별 취소를 처리한다', () => {
+for (const locale of ['ko', 'en']) run(`MCP 목표: ${locale} 실행 전 표시, 진행 중 상태 조회와 실행별 취소를 처리한다`, () => {
   let socket;
   let panel;
   let queryReached;
@@ -443,7 +443,7 @@ run('MCP 목표: 실행 전 표시, 진행 중 상태 조회와 실행별 취소
     socket.send(JSON.stringify({ type: 'mcp_request', id, tool, args }));
   });
   const goal = '이 PR 페이지의 검사 상태를 확인해 줘';
-  return openSidepanel({ bridge: (ws) => {
+  return openSidepanel({ storage: { uiLocale: locale }, bridge: (ws) => {
     socket = ws;
     ws.onMessage(async (raw) => {
       const msg = JSON.parse(String(raw));
@@ -472,6 +472,7 @@ run('MCP 목표: 실행 전 표시, 진행 중 상태 조회와 실행별 취소
     const run = request('goal-start', 'run_goal', { goal, maxSteps: 3, maxTokens: 1000 });
     await queried;
     assert.strictEqual(visibleBeforeQuery, true);
+    await waitForText(page, '.user-msg', locale === 'en' ? 'MCP · Run goal' : 'MCP · 목표 실행');
     assert.strictEqual(await isHidden(page, 'btnStop'), false);
     const state = await request('status', 'get_run_status');
     assert.strictEqual(state.ok, true);
@@ -485,7 +486,7 @@ run('MCP 목표: 실행 전 표시, 진행 중 상태 조회와 실행별 취소
     assert.strictEqual((await request('still-running', 'get_run_status')).result.running, true);
     const busy = await request('busy', 'run_goal', { goal: '다른 목표' });
     assert.strictEqual(busy.ok, false);
-    assert.match(busy.error, /진행 중/);
+    assert.match(busy.error, locale === 'en' ? /already running/ : /진행 중/);
     assert.ok(progress.some((item) => item.id === 'goal-start' && item.status.running && item.status.runId === state.result.runId));
     if (process.env.UI_TEST_SCREENSHOT) await page.screenshot({ path: process.env.UI_TEST_SCREENSHOT });
     const cancelled = await request('cancel', 'cancel_run', { runId: state.result.runId });
@@ -2605,3 +2606,39 @@ run('예약 실행에는 일시정지 버튼을 두지 않고, 일시정지 중 
     assert.strictEqual(await isHidden(page, 'btnStop'), true);
   });
 });
+
+run('언어: 저장된 uiLocale이 en이면 패널을 영어로 그린다', () =>
+  openSidepanel({ bridge: answerWith('ok'), storage: { uiLocale: 'en' } }, async (page) => {
+    await waitForReady(page);
+    assert.strictEqual(await page.textContent('.welcome-title'), 'What can I do for you?');
+    assert.strictEqual(await page.getAttribute('html', 'lang'), 'en');
+    assert.strictEqual(await page.getAttribute('#promptInput', 'placeholder'), 'Ask for anything  ·  / for shortcuts');
+    assert.strictEqual(await page.getAttribute('#btnOpenSettings', 'aria-label'), 'Settings');
+    assert.strictEqual(await page.inputValue('#drawerLocaleSelect'), 'en');
+  }),
+);
+
+run('언어: 실행 중 언어를 바꿔도 실행은 이어지고 설정이 저장된다', () =>
+  openSidepanel({ bridge: snapshotForever() }, async (page) => {
+    await waitForReady(page);
+    assert.strictEqual(await page.getAttribute('html', 'lang'), 'ko');
+    assert.strictEqual(await page.inputValue('#drawerLocaleSelect'), 'system');
+    await submitGoal(page, GOAL);
+    await waitForCount(page, '.step', 1);
+    await page.click('#btnOpenSettings');
+    await page.selectOption('#drawerLocaleSelect', 'en');
+    await waitForText(page, '#settingsTitle', 'Settings');
+    assert.strictEqual(await page.getAttribute('html', 'lang'), 'en');
+    assert.strictEqual(await page.getAttribute('#promptInput', 'placeholder'), 'Pause to add guidance, or follow up once it finishes');
+    assert.strictEqual(await page.getAttribute('.tool-copy', 'aria-label'), 'Copy answer');
+    assert.strictEqual(await isHidden(page, 'btnStop'), false);
+    assert.strictEqual(await page.evaluate(async () => (await chrome.storage.local.get('uiLocale')).uiLocale), 'en');
+    const stepsBefore = await page.locator('.step').count();
+    await page.waitForFunction((count) => document.querySelectorAll('.step').length > count, stepsBefore, { timeout: WAIT_MS });
+    await page.selectOption('#drawerLocaleSelect', 'ko');
+    await waitForText(page, '#settingsTitle', '설정');
+    await page.click('#btnCloseSettings');
+    await page.click('#btnStop');
+    await waitForText(page, '.turn-status-text', '중지됨');
+  }),
+);

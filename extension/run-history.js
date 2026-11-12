@@ -1,4 +1,5 @@
 import { publicPageUrl } from './agent/page-tools.js';
+import { getLocale, t } from './i18n.js';
 
 export const LEGACY_HISTORY_KEY = 'runHistory';
 export const HISTORY_INDEX_KEY = 'runHistoryIndex';
@@ -9,6 +10,7 @@ export const HISTORY_SETTING_KEYS = ['historyEnabled', 'historyMaskInputs', 'his
 export const DEFAULT_HISTORY_SETTINGS = Object.freeze({ enabled: true, maskInputs: true, maxEntries: 100, maxDays: 30 });
 export const MASKED_INPUT = '•••';
 export const OUTCOME_LABELS = Object.freeze({ done: '성공', error: '실패', stopped: '중지', paused: '상한 도달' });
+export const outcomeLabel = (outcome) => t(`outcome.${outcome in OUTCOME_LABELS ? outcome : 'error'}`);
 
 export const MAX_ENTRIES_CAP = 1000;
 export const MAX_DAYS_CAP = 3650;
@@ -321,12 +323,19 @@ export function searchThreads(entries, query, filters = {}) {
   });
 }
 
+const EN_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const pad2 = (n) => String(n).padStart(2, '0');
 
 export function formatDateTime(ms, now = Date.now()) {
   const date = new Date(ms);
-  const year = date.getFullYear() === new Date(now).getFullYear() ? '' : `${date.getFullYear()}년 `;
-  return `${year}${date.getMonth() + 1}월 ${date.getDate()}일 ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+  const sameYear = date.getFullYear() === new Date(now).getFullYear();
+  const time = `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+  if (getLocale() === 'en') {
+    const month = EN_MONTHS[date.getMonth()];
+    return `${month} ${date.getDate()},${sameYear ? '' : ` ${date.getFullYear()},`} ${time}`;
+  }
+  const year = sameYear ? '' : `${date.getFullYear()}년 `;
+  return `${year}${date.getMonth() + 1}월 ${date.getDate()}일 ${time}`;
 }
 
 function newThreadId(now) {
