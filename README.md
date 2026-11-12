@@ -329,3 +329,15 @@ npm run test:chromium
 키보드 회귀 테스트만 실행하려면 `node --test test/test-keyboard.js`를 사용합니다. `press_key`는 Ctrl·Alt·Meta와 Shift를 함께 눌러도 US 배열 기준으로 Shift가 적용된 `key`(`a` → `A`, `1` → `!`)를 전달하며, 단축키 조합에서는 문자 입력용 `text`를 보내지 않습니다.
 
 조건 대기 제한 회귀 테스트만 실행하려면 `node --test test/test-wait-deadline.js test/test-wait-deadline-chromium.js`를 사용합니다. 이 Chromium 테스트는 15초 메인 스레드 점유 중 1초 제한을 확인하며, 설치된 Edge를 사용하려면 `PLAYWRIGHT_CHANNEL=msedge`를 지정할 수 있습니다. ElementInternals 역할 회귀 테스트는 `npm run test:chromium`에 포함된 `node --test test/test-element-internals.js`로 실행합니다.
+
+### CI 및 머지 절차
+
+- PR의 이전 CI 실행만 새 커밋으로 취소합니다. `main` 푸시 CI는 다음 푸시가 와도 진행 중인 실행을 취소하지 않습니다. GitHub concurrency 그룹에는 대기 실행이 하나만 유지되므로 모든 main 커밋의 실행을 보장하지는 않습니다.
+- 비공개 저장소를 유지하고, 공개 전환이나 Pro 플랜 변경 전까지 필수 상태 검사 대신 아래 절차로 머지합니다. 실패·취소·대기 중인 검사는 머지하지 않습니다.
+
+```bash
+gh pr checks <PR번호> --watch &&
+gh pr merge <PR번호> --squash --match-head-commit <검증한_HEAD_SHA>
+```
+
+검사 전에 `gh pr view <PR번호> --json headRefOid --jq .headRefOid`로 HEAD SHA를 기록하고 해당 HEAD의 `test (24)`와 `test-windows`가 모두 통과했는지 확인합니다. 검사 중 새 커밋이 올라오면 새 HEAD로 다시 검사합니다. 머지 후에는 `gh run list --branch main --workflow CI --event push`로 실행을 확인하고, 연속된 main 실행이 통과했는지 기록합니다.
