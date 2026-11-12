@@ -169,7 +169,7 @@ test('run mode records the digest and submits the goal on change', async () => {
     await runAccepted(runner, watchShortcut({ mode: 'run' }, { lastDigest: digestOf() }));
     await flush();
     assert.equal(submits.length, 1);
-    assert.equal(submits[0].text, '가격을 정리해 줘');
+    assert.equal(submits[0].text, '가격을 정리해 줘\n\n감시 대상 페이지 주소: https://example.com/news');
     assert.equal(submits[0].opts.isScheduled, true);
     assert.equal(submits[0].opts.shortcutId, 'watch-1');
     assert.deepEqual(saved, [{ id: 'watch-1', digest: digestOf('header\nprice: 20') }]);

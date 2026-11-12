@@ -212,7 +212,7 @@ export function createScheduledRunner({
         await saveWatchDigest(shortcutId, digest);
         let started = false;
         try {
-          await submitScheduledRun(shortcut, shortcutId, promptText, {
+          await submitScheduledRun(shortcut, shortcutId, `${promptText}\n\n감시 대상 페이지 주소: ${shortcut.schedule.url}`, {
             onStarted: () => {
               started = true;
             },

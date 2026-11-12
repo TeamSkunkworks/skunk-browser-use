@@ -2325,8 +2325,9 @@ async function handleCreateShortcut() {
   const replayPath = formReplay && formReplay.prompt === prompt ? formReplay.replayPath : null;
   const sType = radioValue('schedType') || 'none';
   const scheduled = sType !== 'none';
-  const maxTokens = scheduled ? positiveTokenBudget(schedMaxTokens?.value) : null;
-  const closeTabsOnSuccess = scheduled && schedCloseTabs?.checked === true;
+  const runsGoal = schedRunsGoal(sType);
+  const maxTokens = runsGoal ? positiveTokenBudget(schedMaxTokens?.value) : null;
+  const closeTabsOnSuccess = runsGoal && schedCloseTabs?.checked === true;
   const notifyOnChangeOnly = scheduled && sType !== 'watch' && schedNotifyChanges?.checked === true;
   const dayOfMonth = sType === 'monthly' ? Number(schedDayOfMonth.value) : 1;
 
@@ -2386,6 +2387,10 @@ async function handleCreateShortcut() {
   renderShortcutsList();
 }
 
+function schedRunsGoal(type) {
+  return type !== 'none' && !(type === 'watch' && radioValue('schedWatchMode') !== 'run');
+}
+
 function toggleSchedFields() {
   const type = radioValue('schedType') || 'none';
   schedDateField.classList.toggle('hidden', type !== 'once');
@@ -2395,8 +2400,9 @@ function toggleSchedFields() {
   schedIntervalField.classList.toggle('hidden', type !== 'interval');
   schedWindowField.classList.toggle('hidden', type !== 'interval');
   schedTokenHint.classList.toggle('hidden', type !== 'interval');
-  if (schedMaxTokensField) schedMaxTokensField.classList.toggle('hidden', type === 'none');
-  if (schedCloseTabsField) schedCloseTabsField.classList.toggle('hidden', type === 'none');
+  const runsGoal = schedRunsGoal(type);
+  if (schedMaxTokensField) schedMaxTokensField.classList.toggle('hidden', !runsGoal);
+  if (schedCloseTabsField) schedCloseTabsField.classList.toggle('hidden', !runsGoal);
   if (schedNotifyChangesField) schedNotifyChangesField.classList.toggle('hidden', type === 'none' || type === 'watch');
   schedWatchField.classList.toggle('hidden', type !== 'watch');
 }
@@ -2702,6 +2708,7 @@ function setupSettingsDrawerListeners() {
   };
 
   schedType.addEventListener('change', toggleSchedFields);
+  schedWatchField.addEventListener('change', toggleSchedFields);
   btnCreateShortcut.onclick = handleCreateShortcut;
   btnExportSettings.onclick = handleExportSettings;
   btnImportSettings.onclick = () => settingsImportInput.click();
