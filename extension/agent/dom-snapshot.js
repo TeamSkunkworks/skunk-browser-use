@@ -337,7 +337,6 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
     return String(str ?? '').replace(/[\uE000-\uF8FF]/g, '');
   }
 
-
   function linesOf(el, skip = null, onLine = null) {
     if (!el || hasInheritedSensitiveAncestor(el)) return [];
     const lines = [];
@@ -567,15 +566,34 @@ function visibilityHidden(node) {
   return Boolean(cs && ['hidden', 'collapse'].includes(cs.visibility));
 }
 
-function flatTextOf(node, excludeNestedButtons = false, parentShown = true, mode = 'visible', isRoot = true) {
+function isEmbeddedValueControl(node) {
+  return /^(INPUT|TEXTAREA|SELECT)$/i.test(node?.tagName || '');
+}
+
+function flatTextOf(node, excludeNestedButtons = false, parentShown = true, mode = 'visible', embeddedValues = false, isRoot = true) {
   if (!node) return '';
   if (typeof node.nodeType !== 'number' || (!node.childNodes && !node.children)) return stripPrivateUse(node.textContent);
   if (node.nodeType === 3) return (parentShown || mode === 'all') ? stripPrivateUse(node.textContent) : '';
-  if (node.nodeType !== 1 || skippedTag(node)) return '';
+  if (node.nodeType !== 1) return '';
+  if (embeddedValues && isEmbeddedValueControl(node)) {
+    for (let ancestor = node; ancestor; ancestor = ancestor.parentElement || ancestor.getRootNode?.().host) {
+      if (hiddenElement(ancestor) || visibilityHidden(ancestor)) return '';
+    }
+    const type = String(node.type || '').toLowerCase();
+    if (['checkbox', 'radio', 'hidden', 'file', 'button', 'submit', 'reset', 'image'].includes(type)) return '';
+    const value = node.tagName === 'SELECT'
+      ? Array.from(node.selectedOptions || [], (option) => option.label || option.textContent || '').join(' ')
+      : String(node.value || '');
+    const label = accessibleName(node, node.getAttribute?.('aria-label'), false);
+    const flags = sensitiveValueFlags(node, label);
+    const text = flags.isPassword || flags.isPayment || flags.isIdentity ? maskSensitiveText(value) : value;
+    return text ? ` ${stripPrivateUse(text)} ` : '';
+  }
   if (!isRoot && isSensitiveValueControl(node)) return '';
+  if (skippedTag(node)) return '';
   if (excludeNestedButtons && String(node.tagName || '').toUpperCase() === 'BUTTON') return '';
   const shown = !visibilityHidden(node);
-  return Array.from(childNodesOf(node), (child) => (skippedElement(child, mode) ? '' : flatTextOf(child, excludeNestedButtons, shown, mode, false))).join('');
+  return Array.from(childNodesOf(node), (child) => ((embeddedValues && isEmbeddedValueControl(child)) || !skippedElement(child, mode) ? flatTextOf(child, excludeNestedButtons, shown, mode, embeddedValues, false) : '')).join('');
 }
 
 function nameTextOf(node, parentShown = true, useAlt = true, useText = true, useTitle = true) {
@@ -592,10 +610,10 @@ function nameTextOf(node, parentShown = true, useAlt = true, useText = true, use
   return title ? ` ${title} ` : '';
 }
 
-function nodeLabel(node) {
+function nodeLabel(node, embeddedValues = false) {
   if (!node) return '';
   if (typeof node.cloneNode === 'function') {
-    return clipText(asText(String(flatTextOf(node, node.tagName === 'LABEL', true, 'all')).replace(/\s+/g, ' ').trim()), 80);
+    return clipText(asText(String(flatTextOf(node, node.tagName === 'LABEL', true, 'all', embeddedValues)).replace(/\s+/g, ' ').trim()), 80);
   }
   const raw = typeof node.innerText === 'string' && node.innerText
     ? node.innerText
@@ -609,18 +627,18 @@ function labelScope(el) {
   return el.ownerDocument || document;
 }
 
-function accessibleName(el, ariaLabel) {
+function accessibleName(el, ariaLabel, embeddedValues = false) {
   const active = accessibleName.active || (accessibleName.active = new Set());
   if (active.has(el)) return '';
   active.add(el);
   try {
-    return accessibleNameOf(el, ariaLabel);
+    return accessibleNameOf(el, ariaLabel, embeddedValues);
   } finally {
     active.delete(el);
   }
 }
 
-function accessibleNameOf(el, ariaLabel) {
+function accessibleNameOf(el, ariaLabel, embeddedValues = false) {
   const labelledBy = asText(el.getAttribute('aria-labelledby') || '').trim();
   const scope = labelScope(el);
   if (labelledBy && typeof scope.getElementById === 'function') {
@@ -629,7 +647,7 @@ function accessibleNameOf(el, ariaLabel) {
     for (let i = 0; i < ids.length; i += 1) {
       let node = null;
       try { node = scope.getElementById(ids[i]); } catch (e) { node = null; }
-      const text = nodeLabel(node);
+      const text = nodeLabel(node, embeddedValues);
       if (text) parts.push(text);
     }
     if (parts.length) return clipText(parts.join(' '), 80);
@@ -681,7 +699,7 @@ export function sensitiveFieldFlags({ type = '', autocomplete = '', name = '', i
   const isPassword = kind === 'password'
     || ac.includes('password')
     || ac.includes('one-time-code')
-    || /passwort|kennwort|密码|密碼|mot[\s_-]+de[\s_-]+passe|contraseña/.test(hints)
+    || /passwort|kennwort|密码|密碼|mot[\s_-]+de[\s_-]+passe|contraseña|암호(?!화|문|\s*(?:방식|알고리즘))|패스워드|비번|パスワード/.test(hints)
     || /password|passwd|passcode|비밀번호|one[\s_-]*time[\s_-]*code|인증\s*(?:번호|코드|문자)|보안\s*문자|(?<![a-z])(?:pwd|otp)(?![a-z])|(?<![a-z])(?:auth|verify|verification)[\s_-]*code(?![a-z])|(?<![a-z])pin(?![a-z])(?![\s_-]*code)/.test(hints)
     || (isNumeric && /(?<![a-z])code(?![a-z])/.test(hints) && !/pin|postal|zip|area/.test(hints));
   const isPayment = ac.includes('cc-')
@@ -736,7 +754,7 @@ function isSingleCharacterInput(el) {
 function isSensitiveInputGroup(el) {
   const isSeed = (candidate) => candidate !== el
     && isSingleCharacterInput(candidate)
-    && ownSensitiveValueFlags(candidate, accessibleName(candidate, candidate.getAttribute('aria-label'))).isPassword;
+    && ownSensitiveValueFlags(candidate, accessibleName(candidate, candidate.getAttribute('aria-label'), false)).isPassword;
   for (const direction of ['previousElementSibling', 'nextElementSibling']) {
     for (let sibling = el[direction]; isSingleCharacterInput(sibling); sibling = sibling[direction]) {
       if (isSeed(sibling)) return true;
@@ -808,16 +826,12 @@ function sensitiveTextAncestorFlags(node, respectActionControl = false) {
   return null;
 }
 
-function hasSensitiveTextAncestor(node) {
-  return Boolean(sensitiveTextAncestorFlags(node));
-}
-
 function hasInheritedSensitiveAncestor(node) {
   return Boolean(sensitiveTextAncestorFlags(node, true));
 }
 
 export function labelHelpersSource() {
-  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, hiddenStyle, parentNodeOf, childNodesOf, hiddenElement, skippedElement, visibilityHidden, flatTextOf, nameTextOf, nodeLabel, labelScope, accessibleName, accessibleNameOf, sensitiveFieldFlags, isDesignModeEditor, isEditableElement, isValueControl, isActionControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, sensitiveValueFlags, sensitiveControlFlags, isSensitiveValueControl, sensitiveTextAncestorFlags, hasSensitiveTextAncestor, hasInheritedSensitiveAncestor, maskSensitiveText];
+  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, hiddenStyle, parentNodeOf, childNodesOf, hiddenElement, skippedElement, visibilityHidden, isEmbeddedValueControl, flatTextOf, nameTextOf, nodeLabel, labelScope, accessibleName, accessibleNameOf, sensitiveFieldFlags, isDesignModeEditor, isEditableElement, isValueControl, isActionControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, sensitiveValueFlags, sensitiveControlFlags, isSensitiveValueControl, sensitiveTextAncestorFlags, hasInheritedSensitiveAncestor, maskSensitiveText];
   return [textHelpersSource(), fns.map((fn) => fn.toString()).join('\n')].join('\n');
 }
 
@@ -1221,7 +1235,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       const id = el.id || '';
       const placeholder = asText(el.getAttribute('placeholder') || '');
       let ariaLabel = asText(el.getAttribute('aria-label') || '');
-      const computedName = accessibleName(el, ariaLabel);
+      const computedName = accessibleName(el, ariaLabel, true);
       if (computedName) ariaLabel = computedName;
 
       let text = '';

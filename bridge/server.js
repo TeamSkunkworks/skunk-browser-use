@@ -110,6 +110,42 @@ export function extractHttpToken(req) {
 }
 
 const clientRuns = new WeakMap();
+const pausedRuns = new WeakMap();
+const pausedRunIds = new Set();
+
+function markRunPaused(ws, runId) {
+  let runs = pausedRuns.get(ws);
+  if (!runs) {
+    runs = new Set();
+    pausedRuns.set(ws, runs);
+  }
+  const key = runId || '';
+  if (!runs.has(key)) {
+    runs.add(key);
+    if (key) pausedRunIds.add(key);
+  }
+  clearIdleClose(ws, sessions);
+  clearIdleClose(ws, isolatedSessions);
+  if (key) clearRunImagesIdle(key);
+}
+
+function unmarkRunPaused(ws, runId) {
+  const runs = pausedRuns.get(ws);
+  if (!runs) return;
+  if (runId) {
+    if (runs.delete(runId)) pausedRunIds.delete(runId);
+  } else {
+    for (const key of runs) {
+      if (key) pausedRunIds.delete(key);
+    }
+    runs.clear();
+  }
+  if (runs.size === 0) pausedRuns.delete(ws);
+}
+
+function isClientPaused(ws) {
+  return Boolean(pausedRuns.get(ws)?.size);
+}
 
 function registerClientRun(ws, runId, scope) {
   if (typeof runId !== 'string' || !runId) return;
@@ -127,6 +163,7 @@ function clientRunScope(ws, runId) {
 
 function forgetClientRun(ws, runId) {
   clientRuns.get(ws)?.delete(runId);
+  unmarkRunPaused(ws, runId);
 }
 
 function listeningPort() {
@@ -322,6 +359,7 @@ function guardMessageHandler(handler) {
   };
 }
 
+const PAUSE_ABORT_REASON = 'pause_query';
 const activeQueries = new Map();
 
 function trackQuery(ws, ctrl) {
@@ -340,15 +378,18 @@ function untrackQuery(ws, ctrl) {
   if (ctrls.size === 0) activeQueries.delete(ws);
 }
 
-function abortQueries(ws) {
+function abortQueries(ws, { queryId = '', runId = '', reason = undefined } = {}) {
   const ctrls = activeQueries.get(ws);
   if (!ctrls) return;
-  activeQueries.delete(ws);
-  for (const ctrl of ctrls) {
-    try { ctrl.abort(); } catch (err) {
+  for (const ctrl of [...ctrls]) {
+    if (queryId && ctrl.queryId !== queryId) continue;
+    if (runId && ctrl.runId !== runId) continue;
+    ctrls.delete(ctrl);
+    try { ctrl.abort(reason); } catch (err) {
       console.warn('[Bridge] Failed to abort query:', err.message);
     }
   }
+  if (ctrls.size === 0) activeQueries.delete(ws);
 }
 export const sessions = new Map();
 const isolatedSessions = new Map();
@@ -540,6 +581,7 @@ function clearIdleClose(ws, slot = sessions) {
 
 export function armIdleClose(ws, limitMs = SESSION_IDLE_LIMIT_MS, slot = sessions) {
   clearIdleClose(ws, slot);
+  if (isClientPaused(ws)) return;
   const timers = timerStore(slot);
   const timer = setTimeout(() => {
     timers.delete(ws);
@@ -624,7 +666,7 @@ export function rememberRunImages(runId, images, owner = null) {
 
 export function armRunImagesIdle(runId, limitMs = SESSION_IDLE_LIMIT_MS) {
   clearRunImagesIdle(runId);
-  if (!runImages.has(runId)) return;
+  if (!runImages.has(runId) || pausedRunIds.has(runId)) return;
   const timer = setTimeout(() => {
     console.log(`[Bridge] Dropped images of run ${runId} after ${limitMs}ms idle`);
     forgetRunImages(runId);
@@ -740,6 +782,10 @@ async function askSessionAttempts(ws, msg, signal, totals) {
       totals.usage = err.usage || null;
       totals.modelMs = err.modelMs || 0;
       const recoverable = err instanceof AgySessionError && err.code === 'AGY_SESSION_ENDED';
+      const paused = Boolean(signal?.aborted && signal.reason === PAUSE_ABORT_REASON);
+      if (paused && session && !session.dead) {
+        throw err;
+      }
       if (signal?.aborted || !recoverable) {
         await closeSession(ws, slot, Boolean(msg.conversationId));
         throw err;
@@ -814,7 +860,6 @@ server.on('upgrade', (req, socket, head) => {
   }
 
   wss.handleUpgrade(req, socket, head, (ws) => {
-    ws.isAuthenticated = true;
     wss.emit('connection', ws, req);
   });
 });
@@ -832,26 +877,27 @@ wss.on('connection', (ws, req) => {
       return ws.send(JSON.stringify({ type: 'error', error: 'Invalid message' }));
     }
 
-    if (msg.type === 'auth') {
-      if (tokensMatch(msg.token)) {
-        ws.isAuthenticated = true;
-        return ws.send(JSON.stringify({ type: 'auth_ok' }));
-      }
-      ws.send(JSON.stringify({ type: 'error', error: 'Invalid secret token' }));
-      return ws.close(4401, 'Unauthorized');
-    }
-
-    if (!ws.isAuthenticated) {
-      return ws.send(JSON.stringify({ type: 'error', error: 'Unauthorized: authenticate first' }));
-    }
-
     if (msg.type === 'ping') {
       return ws.send(JSON.stringify({ type: 'pong', timestamp: Date.now() }));
     }
 
     let queryAbortCtrl = null;
     const receivedAt = Date.now();
+    if (msg.type === 'abort_query') {
+      markRunPaused(ws, msg.runId || '');
+      abortQueries(ws, {
+        queryId: msg.queryId || '',
+        runId: msg.runId || '',
+        reason: PAUSE_ABORT_REASON,
+      });
+      return;
+    }
+    if (msg.type === 'pause_run') {
+      markRunPaused(ws, msg.runId || '');
+      return;
+    }
     if (msg.type === 'stop') {
+      unmarkRunPaused(ws);
       abortQueries(ws);
     }
 
@@ -860,10 +906,14 @@ wss.on('connection', (ws, req) => {
       msg.screenToModel = false;
     }
 
-    if (msg.type === 'query_action') registerClientRun(ws, msg.runId, msg.scope);
-
+    if (msg.type === 'query_action') {
+      unmarkRunPaused(ws, msg.runId || '');
+      registerClientRun(ws, msg.runId, msg.scope);
+    }
     if (msg.type === 'query_action' || msg.type === 'local_action') {
       queryAbortCtrl = new AbortController();
+      queryAbortCtrl.queryId = msg.id || '';
+      queryAbortCtrl.runId = msg.runId || '';
       trackQuery(ws, queryAbortCtrl);
     }
     if (msg.type === 'check_status') {
@@ -1070,13 +1120,18 @@ wss.on('connection', (ws, req) => {
           }
         } catch (err) {
           untrackQuery(ws, abortCtrl);
-          forgetRunImages(msg.runId);
           const aborted = Boolean(abortCtrl?.signal?.aborted);
-          const error = aborted ? '작업이 중지되었습니다.' : (err?.message || '행동 결정 실패');
+          const paused = aborted && abortCtrl?.signal?.reason === PAUSE_ABORT_REASON;
+          if (!paused) {
+            forgetRunImages(msg.runId);
+          }
+          const error = paused
+            ? '질의가 일시정지되었습니다.'
+            : (aborted ? '작업이 중지되었습니다.' : (err?.message || '행동 결정 실패'));
           const usage = err?.usage || null;
           const timings = { queueMs, sessionMs: err?.timings?.sessionMs || 0, modelMs: err?.timings?.modelMs || 0 };
           if (aborted) {
-            console.log(`[Bridge] Step ${step ?? '?'} aborted`);
+            console.log(`[Bridge] Step ${step ?? '?'} ${paused ? 'paused' : 'aborted'}`);
             devLog(`step aborted (step ${step ?? '?'})`, error, {
               kind: 'error',
               step,
@@ -1106,11 +1161,17 @@ wss.on('connection', (ws, req) => {
               success: false,
               error,
               aborted,
+              paused,
               usage,
               timings,
             }));
           }
-          await closeSession(ws, slot, Boolean(msg.conversationId));
+          if (paused && slot.get(ws) && !slot.get(ws).dead) {
+            markRunPaused(ws, msg.runId || '');
+          } else {
+            unmarkRunPaused(ws, msg.runId || '');
+            await closeSession(ws, slot, Boolean(msg.conversationId));
+          }
         }
       }
     });
@@ -1124,6 +1185,7 @@ wss.on('connection', (ws, req) => {
     });
     forgetClientRunImages(ws);
     forgetMcpPanel(ws);
+    unmarkRunPaused(ws);
     clientRuns.delete(ws);
     console.log('[Bridge] Client disconnected');
   });

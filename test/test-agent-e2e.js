@@ -2293,3 +2293,189 @@ test('Scenarios 42-44: javascript progress, unchanging repetition and polling st
   console.log('✓ Scenario 44 passed: Changing results of a repeated javascript call are not progress');
 
 });
+
+test('Scenarios 45-48: pause, resume with userNote, stop while paused, and error preservation', async () => {
+  console.log('[Scenario 45] Pause during page action finishes action, pauses before next query, and injects redacted bounded User note once');
+  setupMockChrome([{ id: 133, url: 'https://shop.example.com/list', title: 'List' }]);
+  globalThis.chrome.storage.local.store.secretValues = [
+    { name: 'apiKey', value: 'sk-secret-9999', domains: ['shop.example.com'] },
+  ];
+  const cdp45 = new MockCdpController();
+  let releaseClick45;
+  let clickCount45 = 0;
+  const clickStarted45 = new Promise((resolve) => {
+    cdp45.click = async (tabId, params) => {
+      clickCount45 += 1;
+      cdp45.executedActions.push({ type: 'click', ...params });
+      if (clickCount45 === 1) {
+        resolve();
+        await new Promise((done) => { releaseClick45 = done; });
+      }
+      return { ok: true };
+    };
+  });
+  const pauseStates45 = [];
+  let loop45;
+  const pausedPromise45 = new Promise((resolve) => {
+    loop45 = new AgentLoop({
+      cdpController: cdp45,
+      onPauseStateChange: (state) => {
+        pauseStates45.push(state);
+        if (state === 'paused') resolve();
+      },
+    });
+  });
+  const mockBridge45 = new MockBridgeClient([
+    { action: 'click', ref: 1, reason: 'click item' },
+    { action: 'click', ref: 2, reason: 'use filter' },
+    { action: 'done', message: '완료' },
+  ]);
+  const run45 = loop45.start({
+    goal: '상품 필터링 후 결과 확인',
+    targetTabId: 133,
+    bridgeClient: mockBridge45,
+  });
+  await clickStarted45;
+  assert.strictEqual(loop45.pause(), true);
+  assert.strictEqual(loop45.isPaused, false, 'Still finishing active page action before entering pause');
+  releaseClick45();
+  await pausedPromise45;
+  assert.strictEqual(loop45.isRunning, true, 'isRunning stays true while paused');
+  assert.strictEqual(loop45.isPaused, true);
+  assert.strictEqual(mockBridge45.queries.length, 1, 'Paused before the second model query');
+  const runId45 = mockBridge45.queries[0].runId;
+
+  const longNote = `옆의 필터 sk-secret-9999 말고 ${'가'.repeat(510)}`;
+  assert.strictEqual(loop45.resume(longNote), true);
+  const res45 = await run45;
+  assert.strictEqual(res45.success, true);
+  assert.strictEqual(mockBridge45.queries.length, 3);
+  assert.strictEqual(mockBridge45.queries[1].runId, runId45, 'Resumed query keeps the same runId');
+  assert.strictEqual(mockBridge45.queries[1].goal, '상품 필터링 후 결과 확인', 'Goal stays unchanged');
+  assert.ok(mockBridge45.queries[1].userNote.includes('{{secret:apiKey}}'), 'Secret in userNote is redacted');
+  assert.ok(!mockBridge45.queries[1].userNote.includes('sk-secret-9999'));
+  assert.strictEqual(mockBridge45.queries[1].userNote.length, 500, 'userNote is bounded to 500 chars');
+  assert.ok(!('userNote' in mockBridge45.queries[2]) || !mockBridge45.queries[2].userNote, 'userNote is sent only once');
+  assert.deepStrictEqual(pauseStates45, ['pausing', 'paused', 'none']);
+  console.log('✓ Scenario 45 passed: Pause waits for page action, keeps isRunning, and attaches userNote once.');
+
+  console.log('[Scenario 46] Pause during in-flight query aborts query without stopping, keeps step count, and scheduled runs ignore pause');
+  setupMockChrome([{ id: 134, url: 'https://shop.example.com/search', title: 'Search' }]);
+  const cdp46 = new MockCdpController();
+  let loop46;
+  const querySignals46 = [];
+  const pauseStates46 = [];
+  let pauseRound46 = 0;
+  let notifyQuery46;
+  const mockBridge46 = {
+    queries: [],
+    async queryAction(params, opts = {}) {
+      this.queries.push(params);
+      querySignals46.push(opts.signal);
+      notifyQuery46?.(this.queries.length);
+      if (this.queries.length <= 2) {
+        return new Promise(() => {});
+      }
+      return { success: true, action: { action: 'done', message: '재개 완료' } };
+    },
+    stop() {},
+  };
+  loop46 = new AgentLoop({
+    cdpController: cdp46,
+    onPauseStateChange: (state) => {
+      pauseStates46.push(state);
+      if (state === 'paused') {
+        pauseRound46 += 1;
+        queueMicrotask(() => {
+          assert.strictEqual(loop46.isRunning, true);
+          assert.strictEqual(loop46.currentStep, 0, 'Aborted unexecuted step rolls back');
+          loop46.resume(pauseRound46 === 1 ? '필터 먼저 선택해줘' : '정렬도 눌러');
+        });
+      }
+    },
+  });
+  const firstQueryInFlight = new Promise((resolve) => { notifyQuery46 = (n) => { if (n === 1) resolve(); }; });
+  const run46 = loop46.start({
+    goal: '검색하기',
+    targetTabId: 134,
+    bridgeClient: mockBridge46,
+  });
+  await firstQueryInFlight;
+  const secondQueryInFlight = new Promise((resolve) => { notifyQuery46 = (n) => { if (n === 2) resolve(); }; });
+  assert.strictEqual(loop46.pause(), true);
+  await secondQueryInFlight;
+  assert.strictEqual(loop46.pause(), true);
+  const res46 = await run46;
+  assert.strictEqual(res46.success, true);
+  assert.strictEqual(querySignals46[0].aborted, true);
+  assert.strictEqual(querySignals46[0].reason, 'paused');
+  assert.strictEqual(querySignals46[1].aborted, true);
+  assert.strictEqual(querySignals46[1].reason, 'paused');
+  assert.strictEqual(mockBridge46.queries.length, 3);
+  assert.strictEqual(mockBridge46.queries[2].runId, mockBridge46.queries[0].runId);
+  assert.strictEqual(mockBridge46.queries[2].step, 1);
+  assert.strictEqual(mockBridge46.queries[2].userNote, '필터 먼저 선택해줘\n정렬도 눌러');
+  assert.deepStrictEqual(pauseStates46, ['pausing', 'paused', 'none', 'pausing', 'paused', 'none']);
+  const scheduledLoop46 = new AgentLoop({ cdpController: new MockCdpController(), isScheduled: true });
+  scheduledLoop46.isRunning = true;
+  assert.strictEqual(scheduledLoop46.pause(), false, 'Scheduled runs cannot be paused');
+  console.log('✓ Scenario 46 passed: In-flight query abort keeps isRunning and scheduled runs disallow pause.');
+
+  console.log('[Scenario 47] Stop while paused ends the run cleanly');
+  setupMockChrome([{ id: 135, url: 'https://shop.example.com/stop', title: 'Stop' }]);
+  const loop47 = new AgentLoop({
+    cdpController: new MockCdpController(),
+    onPauseStateChange: (state) => {
+      if (state === 'paused') {
+        queueMicrotask(() => loop47.stop());
+      }
+    },
+  });
+  let inFlightResolve47;
+  const mockBridge47 = {
+    queries: [],
+    async queryAction(params) {
+      this.queries.push(params);
+      return new Promise((resolve) => { inFlightResolve47 = resolve; });
+    },
+    stop() {},
+  };
+  const run47 = loop47.start({
+    goal: '일시정지 후 중지',
+    targetTabId: 135,
+    bridgeClient: mockBridge47,
+  });
+  while (mockBridge47.queries.length === 0) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.strictEqual(loop47.pause(), true);
+  const res47 = await run47;
+  assert.strictEqual(res47.success, false);
+  assert.strictEqual(loop47.isRunning, false);
+  assert.strictEqual(loop47.isPaused, false);
+  inFlightResolve47?.({ success: false, aborted: true });
+  console.log('✓ Scenario 47 passed: Stop while paused terminates the run.');
+
+  console.log('[Scenario 48] Real query failure surfaces even if pause is requested during panel shot wait');
+  setupMockChrome([{ id: 136, url: 'https://shop.example.com/err', title: 'Err' }]);
+  const loop48 = new AgentLoop({
+    cdpController: new MockCdpController(),
+    panelShotWaitMs: 50,
+  });
+  loop48.cdpController.capturePanelShot = async () => {
+    loop48.pause();
+    return '';
+  };
+  const res48 = await loop48.start({
+    goal: '실제 오류 보존 확인',
+    targetTabId: 136,
+    bridgeClient: {
+      async queryAction() {
+        return { success: false, error: '모델 권한 오류' };
+      },
+      stop() {},
+    },
+  });
+  assert.strictEqual(res48.success, false);
+  assert.strictEqual(res48.reason, '모델 권한 오류');
+  assert.strictEqual(loop48.isPaused, false);
+  console.log('✓ Scenario 48 passed: Real query failures surface even if pause is requested.');
+});

@@ -6,7 +6,7 @@ import os from 'os';
 import path from 'path';
 import WebSocket from 'ws';
 import { CdpController } from '../extension/agent/cdp-controller.js';
-import { formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
+import { formatObservationLine, formatObservationLines, sensitiveFieldFlags } from '../extension/agent/dom-snapshot.js';
 import { buildObservation } from '../bridge/agy-client.js';
 
 const FORM = `<label for="user">Email</label><input id="user" type="email">
@@ -308,7 +308,7 @@ async function testObservationMasksSecretsOnRealChrome(client) {
 async function testInternationalSecretsOnRealChrome(client) {
   console.log('\n[TEST] International password, payment, and identity hints mask text inputs...');
   const fields = [
-    ...['Passwort', 'Kennwort', '密码', '密碼', 'Mot de passe', 'Contraseña', 'IBAN', 'Social security number'].map((label) => ({ label })),
+    ...['Passwort', 'Kennwort', '密码', '密碼', 'Mot de passe', 'Contraseña', '암호', '패스워드', '비번', 'パスワード', 'IBAN', 'Social security number'].map((label) => ({ label })),
     ...['cc_number', 'ccnum', 'cc-number', 'iban', 'social_security_number'].flatMap((hint) => [{ name: hint }, { id: hint }]),
   ].map((field, index) => ({ ...field, id: field.id || `secret-${index}`, value: `private-value-${index}` }));
   const html = fields.map(({ id, label, name, value }) => `<label for="${id}">${label || 'Field'}</label><input type="text" id="${id}" name="${name || ''}" value="${value}">`).join('');
@@ -766,6 +766,15 @@ async function testFindChromeFallsBackToPlaywright() {
 }
 
 test('testFindChromeFallsBackToPlaywright', () => testFindChromeFallsBackToPlaywright());
+
+test('sensitiveFieldFlags masks Korean/Japanese password labels and skips encryption labels', () => {
+  for (const label of ['암호', '새 암호', '암호 확인', '패스워드', '비번', 'パスワード']) {
+    assert.strictEqual(sensitiveFieldFlags({ label }).isPassword, true, label);
+  }
+  for (const label of ['암호화 방식', '암호화폐', '암호 알고리즘', '암호 방식', '암호문', '이메일']) {
+    assert.strictEqual(sensitiveFieldFlags({ label }).isPassword, false, label);
+  }
+});
 
 describe('observation masking on real Chrome', () => {
   let chrome;

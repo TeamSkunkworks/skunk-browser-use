@@ -584,14 +584,14 @@ export function buildFindScript(query) {
       const box = el.getBoundingClientRect();
       return box.width > 0 && box.height > 0;
     }
-    function computedNameOf(el) {
+    function computedNameOf(el, embeddedValues = true) {
       if (!listable(el)) return '';
-      return ignoreError(() => accessibleName(el, attrOf(el, 'aria-label')), '');
+      return ignoreError(() => accessibleName(el, attrOf(el, 'aria-label'), embeddedValues), '');
     }
     function isSensitive(el) {
       if (!el) return false;
       if (isSensitiveValueControl(el) || hasInheritedSensitiveAncestor(el)) return true;
-      const flags = sensitiveValueFlags(el, computedNameOf(el));
+      const flags = sensitiveValueFlags(el, computedNameOf(el, false));
       return Boolean(flags.isPassword || flags.isPayment || flags.isIdentity || attrOf(el, 'type').toLowerCase() === 'password');
     }
     const sensitiveDescendantCache = new WeakMap();
@@ -1300,7 +1300,7 @@ export function buildFindSearchScript() {
       const aria = el.getAttribute && el.getAttribute('aria-label');
       const placeholder = el.getAttribute && el.getAttribute('placeholder');
       const name = el.getAttribute && el.getAttribute('name');
-      return clipText(clean(accessibleName(el, aria) || placeholder || name || el.id || ''), 80);
+      return clipText(clean(accessibleName(el, aria, true) || placeholder || name || el.id || ''), 80);
     }
     function isField(el) {
       const tag = String(el.tagName || '').toUpperCase();
@@ -3931,10 +3931,11 @@ export class CdpController {
   }
 
   async scroll(tabId, { direction = 'down', amount = 300, ref, frameId, sessionId }) {
+    const distance = typeof amount === 'string' && /^\d+$/.test(amount) ? Number(amount) : amount;
+    if (!Number.isSafeInteger(distance) || distance < 0) return { ok: false, reason: 'bad_amount' };
     return this.withSession(tabId, async (target) => {
       let deltaX = 0;
       let deltaY = 0;
-      const distance = Number(amount) || 300;
       switch (String(direction || 'down').toLowerCase()) {
         case 'up':
           deltaY = -distance;
