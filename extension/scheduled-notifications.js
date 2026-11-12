@@ -153,7 +153,11 @@ export function createScheduledNotifications({
 
   async function notifyResult(message) {
     try {
-      const title = RESULT_TITLES.get(message?.outcome);
+      const changeOnly = message?.outcome === 'done' && message.notifyOnChangeOnly === true;
+      if (changeOnly && message.comparisonStatus === 'unchanged') return false;
+      const title = changeOnly && message.comparisonStatus === 'changed'
+        ? '예약 결과가 바뀌었습니다'
+        : RESULT_TITLES.get(message?.outcome);
       if (!title || !(await isEnabled())) return false;
       const tabId = positiveInteger(message.tabId);
       const id = notificationIdFor(tabId);

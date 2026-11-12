@@ -14,7 +14,9 @@ function parseOptions(argv) {
     if (key === '--label') options.label = value;
     else if (key === '--settle-ms' || key === '--timeout-ms') {
       const ms = Number(value);
-      if (!Number.isFinite(ms) || ms < 0) throw new Error(`invalid option: ${key} ${value}`);
+      if (value.trim() === '' || !Number.isFinite(ms) || ms < 0 || ms > 2 ** 31 - 1) {
+        throw new Error(`invalid option: ${key} ${value}`);
+      }
       options[key === '--settle-ms' ? 'settleMs' : 'timeoutMs'] = ms;
     }
     else throw new Error(`unknown option: ${key}`);
