@@ -686,8 +686,8 @@ const isPositiveIntegerArg = (value) => {
 };
 
 const TYPED_ARG_RULES = {
-  press_enter: { ok: (value) => typeof value === 'boolean', need: 'a boolean' },
-  amount: { ok: isPositiveIntegerArg, need: 'a positive integer' },
+  type: { press_enter: { ok: (value) => typeof value === 'boolean', need: 'a boolean' } },
+  scroll: { amount: { ok: isPositiveIntegerArg, need: 'a positive integer' } },
 };
 
 function requireActionArgs(action, actionName) {
@@ -703,7 +703,7 @@ function requireActionArgs(action, actionName) {
       throw new Error(`Action "${actionName}" needs "${field}" to be a finite number or numeric string`);
     }
   }
-  for (const [field, rule] of Object.entries(TYPED_ARG_RULES)) {
+  for (const [field, rule] of Object.entries(TYPED_ARG_RULES[actionName] ?? {})) {
     const value = action[field];
     if (value == null || rule.ok(value)) continue;
     throw new Error(`Action "${actionName}" needs "${field}" to be ${rule.need}`);

@@ -41,3 +41,13 @@ test('scroll amount accepts only positive integers or positive integer strings',
     assert.equal(extractAndValidateAction({ action: 'scroll', direction: 'down', amount, reason: 'scroll' }).amount, amount);
   }
 });
+
+test('typed args are checked only for the actions that read them', () => {
+  const click = extractAndValidateAction({ action: 'click', ref: 1, press_enter: 'false', amount: '500px', reason: 'click' });
+  assert.equal(click.action, 'click');
+  assert.equal(click.ref, 1);
+  const type = extractAndValidateAction({ action: 'type', ref: 1, text: 'hi', amount: '500px', press_enter: false, reason: 'type' });
+  assert.equal(type.press_enter, false);
+  const scroll = extractAndValidateAction({ action: 'scroll', direction: 'down', press_enter: 'false', reason: 'scroll' });
+  assert.equal(scroll.direction, 'down');
+});
