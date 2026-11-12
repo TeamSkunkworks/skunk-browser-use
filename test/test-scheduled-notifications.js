@@ -131,6 +131,49 @@ test('result notifications map each outcome and reject unknown outcomes', async 
   }
 });
 
+test('change-only notifications suppress only unchanged successful results', async () => {
+  for (const outcome of ['done', 'error', 'stopped', 'paused']) {
+    for (const comparisonStatus of ['changed', 'unchanged', 'unavailable', undefined]) {
+      for (const notifyOnChangeOnly of [true, false]) {
+        const chromeApi = fakeChrome();
+        const notifier = makeNotifier(chromeApi);
+        const suppressed = outcome === 'done' && notifyOnChangeOnly && comparisonStatus === 'unchanged';
+        assert.equal(await notifier.notifyResult({
+          outcome, comparisonStatus, notifyOnChangeOnly, title: '작업', tabId: 42, threadId: 'thread-1',
+        }), !suppressed);
+        assert.equal(chromeApi.created.length, suppressed ? 0 : 1);
+        if (suppressed) {
+          assert.equal(chromeApi.store.scheduledNotificationState, undefined);
+        } else if (outcome === 'done') {
+          assert.equal(chromeApi.created[0].options.title,
+            notifyOnChangeOnly && comparisonStatus === 'changed'
+              ? '예약 결과가 바뀌었습니다'
+              : '예약 작업이 완료되었습니다');
+        }
+      }
+    }
+  }
+});
+
+test('changed result notifications reuse the saved history click target', async () => {
+  const chromeApi = fakeChrome();
+  const posted = [];
+  const notifier = makeNotifier(chromeApi, {
+    postToReadyPanels: (tabId, message) => {
+      posted.push({ tabId, message });
+      return true;
+    },
+  });
+  await notifier.notifyResult({
+    outcome: 'done', notifyOnChangeOnly: true, comparisonStatus: 'changed',
+    title: '작업', tabId: 42, threadId: 'changed-thread',
+  });
+  await notifier.onNotificationClicked(chromeApi.created[0].id);
+  assert.deepEqual(posted, [{
+    tabId: 42, message: { type: 'OPEN_SCHEDULED_HISTORY', threadId: 'changed-thread' },
+  }]);
+});
+
 test('result notification does not expose answer or page body', async () => {
   const chromeApi = fakeChrome();
   await makeNotifier(chromeApi).notifyResult({

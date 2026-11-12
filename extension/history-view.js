@@ -194,6 +194,21 @@ export function createHistoryView({
     return section;
   }
 
+  function buildComparison(comparison) {
+    const section = element(doc, 'section', 'history-comparison');
+    section.appendChild(element(doc, 'h4', '', '이전 회차와 비교'));
+    if (comparison?.status === 'changed') {
+      const lines = element(doc, 'pre', 'history-comparison-lines');
+      lines.style.whiteSpace = 'pre-wrap';
+      lines.textContent = comparison.lines.map((line) => `${line.type === 'removed' ? '−' : '+'} ${line.text}`).join('\n');
+      section.appendChild(lines);
+    } else {
+      section.appendChild(element(doc, 'p', 'history-note',
+        comparison?.status === 'unchanged' ? '변화 없음' : '비교할 이전 회차 없음'));
+    }
+    return section;
+  }
+
   function buildDetail(thread) {
     const summary = summarizeThread(thread);
     const wrapper = element(doc, 'div', 'history-detail');
@@ -226,6 +241,7 @@ export function createHistoryView({
     wrapper.appendChild(head);
 
     for (const turn of thread.turns || []) wrapper.appendChild(buildTurn(turn));
+    if (summary.scheduled && summary.outcome === 'done') wrapper.appendChild(buildComparison(thread.comparison));
     return wrapper;
   }
 

@@ -31,6 +31,12 @@ function assignCloseTabsOnSuccess(record, shortcut) {
   else delete record.closeTabsOnSuccess;
 }
 
+function assignNotifyOnChangeOnly(record, shortcut) {
+  if (!Object.prototype.hasOwnProperty.call(shortcut, 'notifyOnChangeOnly')) return;
+  if (shortcut.notifyOnChangeOnly === true) record.notifyOnChangeOnly = true;
+  else delete record.notifyOnChangeOnly;
+}
+
 function assignReplayPath(record, shortcut, previous) {
   const provided = Object.prototype.hasOwnProperty.call(shortcut, 'replayPath');
   const promptChanged = previous != null && previous.prompt !== record.prompt;
@@ -230,6 +236,7 @@ function upsertShortcut(list, shortcut, now) {
     const next = { ...existing, ...shortcut, command, updatedAt: toMillis(now) };
     assignTokenBudget(next, shortcut);
     assignCloseTabsOnSuccess(next, shortcut);
+    assignNotifyOnChangeOnly(next, shortcut);
     assignReplayPath(next, shortcut, existing);
     list[existingIdx] = next;
   } else {
@@ -243,6 +250,7 @@ function upsertShortcut(list, shortcut, now) {
     };
     assignTokenBudget(created, shortcut);
     assignCloseTabsOnSuccess(created, shortcut);
+    assignNotifyOnChangeOnly(created, shortcut);
     assignReplayPath(created, shortcut, null);
     list.push(created);
   }
