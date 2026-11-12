@@ -53,6 +53,7 @@ npm start
 - **iframe 클리핑 폴백**: 소유 요소의 클리핑 평가가 실패하면 CDP content quad로 iframe 자체의 범위를 적용하고, 확인할 수 없는 조상 클리핑은 하위 프레임까지 `unreadFrames`와 `읽지 못한 프레임` 안내에 반영합니다. 읽은 내용은 유지하지만 조상 클리핑까지 정확히 판정했다고 보장하지 않습니다. 관찰과 ref 클릭은 iframe의 border·padding을 제외한 content box 원점을 사용합니다.
 - **클리핑 변경과 관찰 캐시**: 조상 영역의 크기나 overflow가 바뀌어 요소·iframe의 실제 노출 범위가 달라지면, 요소 좌표가 그대로여도 이전 스냅샷을 재사용하지 않습니다.
 - **범위형 위젯 관찰**: `slider`·`spinbutton`·`progressbar`·`meter`는 `aria-valuetext`를 가장 먼저 쓰고, 그다음 네이티브 range·meter·progress·input은 DOM 값을, 커스텀 위젯은 `aria-valuenow`를 `value`로 표시합니다. 경계도 네이티브 요소는 DOM의 `min`·`max`를, 커스텀 위젯은 `aria-valuemin`·`aria-valuemax`를 씁니다. 관찰 줄에 `min`·`max`를 함께 표시하며, 범위가 없는 spinbutton은 경계를 생략하고, 현재 값이 없는 progressbar는 값을 추정하지 않습니다. `progressbar`·`meter`는 읽기 전용이지만 값을 관찰에 남기려고 상호작용 목록에 넣어 ref를 붙입니다. 그래서 모델이 이를 클릭 대상으로 고를 수 있고, 요소 하나마다 관찰 줄이 한 줄 늘어납니다. 값 변화는 페이지 변화 판정에도 반영되므로, 값이 계속 바뀌는 진행 막대는 정지 감지를 늦출 수 있습니다.
+- **커스텀 요소의 내부 역할**: `attachInternals().role`로만 `button` 등 대화형 역할을 지정한 정의된 HTML 커스텀 요소도 `tabindex` 없이 ref와 함께 관찰합니다. 명시적인 `role` 속성이 있으면 그 속성을 우선하고, 역할 없는 커스텀 요소를 일괄 버튼으로 취급하지 않습니다. SVG의 하이픈 태그와 아직 정의되지 않은 요소는 접근성 조회 대상이 아닙니다. 후보가 적으면 요소별 `Accessibility.getPartialAXTree`로, 많으면 역할별 `Accessibility.queryAXTree`로 계산된 역할만 확인합니다. 후보가 없으면 이전 관찰을 재사용합니다. 후보가 있으면 계산된 역할 서명을 캐시 키에 넣어, 역할이 그대로면 스냅샷을 다시 찍지 않고 내부 역할만 바뀌면 다시 관찰합니다. 미정의 커스텀 요소 수가 바뀌면 지문도 바뀌므로 정의된 뒤의 역할을 놓치지 않습니다.
 - **대화·실행 기록**: 상단 시계 아이콘에서 지난 대화를 다시 열어 턴 요약, 스텝 타임라인, 스텝별 지표를 확인합니다.
 - **탐색 이력 없음 처리**: `history`의 뒤로/앞으로 이동 대상이 없으면 예외 대신 `{ ok: false, reason: 'no_history' }`를 반환합니다. 탭 소멸 등 다른 API 오류는 기존 실패 처리로 전달합니다.
 - **비활성 컨트롤 클릭**: 관찰 줄의 `disabled`는 `disabled` 속성, `<fieldset disabled>`로 막힌 컨트롤(그 fieldset의 첫 `legend` 안은 제외), `aria-disabled="true"`를 포함합니다. 그 ref의 `click`·`double_click`·`right_click`은 이벤트를 보내지 않고 `{ ok: false, reason: 'disabled' }`를 반환합니다. 좌표만 주는 `click_at`과 `drag`는 그대로 실행합니다.
@@ -321,4 +322,4 @@ npm run test:chromium
 
 키보드 회귀 테스트만 실행하려면 `node --test test/test-keyboard.js`를 사용합니다. `press_key`는 Ctrl·Alt·Meta와 Shift를 함께 눌러도 US 배열 기준으로 Shift가 적용된 `key`(`a` → `A`, `1` → `!`)를 전달하며, 단축키 조합에서는 문자 입력용 `text`를 보내지 않습니다.
 
-조건 대기 제한 회귀 테스트만 실행하려면 `node --test test/test-wait-deadline.js test/test-wait-deadline-chromium.js`를 사용합니다. 이 Chromium 테스트는 15초 메인 스레드 점유 중 1초 제한을 확인하며, 설치된 Edge를 사용하려면 `PLAYWRIGHT_CHANNEL=msedge`를 지정할 수 있습니다.
+조건 대기 제한 회귀 테스트만 실행하려면 `node --test test/test-wait-deadline.js test/test-wait-deadline-chromium.js`를 사용합니다. 이 Chromium 테스트는 15초 메인 스레드 점유 중 1초 제한을 확인하며, 설치된 Edge를 사용하려면 `PLAYWRIGHT_CHANNEL=msedge`를 지정할 수 있습니다. ElementInternals 역할 회귀 테스트는 `npm run test:chromium`에 포함된 `node --test test/test-element-internals.js`로 실행합니다.

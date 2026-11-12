@@ -92,13 +92,13 @@ async function testManifest() {
   assert.strictEqual(content.minimum_chrome_version, '116', 'sidePanel.open() needs Chrome 116+');
 
   // Strict permission requirement:
-  // "권한은 sidePanel, tabs, tabGroups, debugger, storage만."
+  // "권한은 sidePanel, contextMenus, tabs, tabGroups, debugger, storage, alarms, notifications만."
   const expectedPermissions = ['sidePanel', 'contextMenus', 'tabs', 'tabGroups', 'debugger', 'storage', 'alarms', 'notifications'].sort();
   const actualPermissions = [...content.permissions].sort();
   assert.deepStrictEqual(
     actualPermissions,
     expectedPermissions,
-    'Permissions must be EXACTLY sidePanel, contextMenus, tabs, tabGroups, debugger, storage'
+    'Permissions must be EXACTLY sidePanel, contextMenus, tabs, tabGroups, debugger, storage, alarms, notifications',
   );
 
   assert.ok(content.side_panel?.default_path, 'side_panel default_path must be configured');
@@ -813,6 +813,35 @@ async function testSensitiveDataMasking() {
       '',
       'a visible frameset frame whose content cannot be read must disable the cache',
     );
+  }
+  {
+    const custom = (defined) => ({
+      namespaceURI: 'http://www.w3.org/1999/xhtml',
+      localName: 'x-btn',
+      hasAttribute: () => false,
+      matches: (selector) => selector === ':defined' && defined,
+    });
+    const docOf = (elements) => ({
+      title: 'T',
+      scrollingElement: { scrollTop: 0 },
+      body: { textContent: 'page', innerText: 'page' },
+      createTreeWalker: () => ({ nextNode: () => null }),
+      querySelectorAll: (selector) => (selector === '*' ? elements : []),
+    });
+    const run = (elements) => new Function('document', 'location', 'window', 'NodeFilter', `return ${getPageFingerprintScript({ externalFrames: true })}`)(
+      docOf(elements),
+      { href: 'https://example.com/' },
+      { innerHeight: 800 },
+      { SHOW_TEXT: 4 },
+    );
+    const plain = run([]);
+    const undefinedElement = run([custom(false)]);
+    const definedElement = run([custom(true)]);
+    assert.notStrictEqual(undefinedElement.fingerprint, plain.fingerprint, 'an undefined custom element must change the fingerprint');
+    assert.strictEqual(definedElement.fingerprint, plain.fingerprint, 'a defined custom element must not change the DOM fingerprint by itself');
+    assert.strictEqual(plain.roleCandidateCount, 0);
+    assert.strictEqual(undefinedElement.roleCandidateCount, 0);
+    assert.strictEqual(definedElement.roleCandidateCount, 1);
   }
   assert.ok(PAGE_FINGERPRINT_SCRIPT.includes(pageChangeKey.toString()), 'cache fingerprint must use pageChangeKey');
   assert.ok(PAGE_FINGERPRINT_SCRIPT.includes(controlKey.toString()), 'cache fingerprint must use controlKey');
@@ -15602,6 +15631,26 @@ async function testExternalFrameFingerprintCoverage() {
   console.log('✓ External frame fingerprints cache complete reads and reject incomplete coverage.');
 }
 
+async function testCustomRoleDiscoveryFailureStillSnapshots() {
+  const ctl = new CdpController();
+  let snapshots = 0;
+  ctl.evaluate = async (target, expression) => {
+    if (expression.includes('const request =')) return { ok: true, tools: [] };
+    if (expression.includes('inPageSnapshot')) {
+      snapshots += 1;
+      return { url: 'https://main.example/', interactiveElements: [], visibleText: 'page' };
+    }
+    if (expression.includes('collectCustomElements')) return 3;
+    return { fingerprint: 'main', roleCandidateCount: 3, needsExternalFrames: false, url: 'https://main.example/', externalFrameUrls: [] };
+  };
+  ctl.collectChildFrames = async () => {};
+  const snapshot = await ctl.captureSnapshot(1, { tabId: 1 });
+  assert.equal(snapshot.visibleText, 'page');
+  assert.equal(snapshots, 1);
+  assert.equal(ctl.cachedSnapshot, null, 'an unreadable role signature must not be cached');
+  console.log('✓ Custom role discovery failure still returns a snapshot and skips the cache.');
+}
+
 async function testParallelChildFrameReadingAndDeterministicOrder() {
   console.log('\n[TEST] Cross-origin child frames read in parallel with concurrency cap, deterministic ordering, and time budget (#584)...');
 
@@ -16243,6 +16292,7 @@ async function runAll() {
   console.log('========================================================');
 
   await testExternalFrameFingerprintCoverage();
+  await testCustomRoleDiscoveryFailureStillSnapshots();
   await testParallelChildFrameReadingAndDeterministicOrder();
   await testChildFrameResolutionBudgetAndOrder();
   await testChildFrameElementsUseParentViewport();
