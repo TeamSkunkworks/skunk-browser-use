@@ -357,6 +357,30 @@ test('stdio framing accepts newline JSON and Content-Length messages', () => {
   assert.equal(partial.rest.toString(), '[{"id":1}');
 });
 
+test('stdio header-looking lines do not block or swallow later requests', async () => {
+  const ping = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' });
+  for (const chunks of [['Foo: bar\n', `${ping}\n`], [`Foo: bar\n${ping}\n\n`]]) {
+    const writes = [];
+    await runMcpStdio({
+      input: (async function* () {
+        for (const chunk of chunks) yield Buffer.from(chunk);
+      })(),
+      token: 't',
+      post: async (message) => ({ jsonrpc: '2.0', id: message.id, result: {} }),
+      write: (message) => writes.push(message),
+    });
+    assert.deepEqual(writes, [{ jsonrpc: '2.0', id: 1, result: {} }], JSON.stringify(chunks));
+  }
+});
+
+test('stdio framing skips header lines that precede Content-Length', () => {
+  const body = '{"jsonrpc":"2.0","id":5,"method":"ping"}';
+  const framed = Buffer.from(`Content-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+  const taken = takeStdioMessages(framed);
+  assert.deepEqual(taken.messages, [body]);
+  assert.equal(taken.rest.length, 0);
+});
+
 test('stdio returns the JSON-RPC parse error code for malformed JSON', async () => {
   const writes = [];
   await runMcpStdio({

@@ -29,7 +29,7 @@ let sharedWriteChain = Promise.resolve();
 
 function clip(text, limit) {
   const value = String(text ?? '');
-  return value.length > limit ? `${value.slice(0, limit - 1)}…` : value;
+  return value.length > limit ? `${headChars(value, limit - 1)}…` : value;
 }
 
 function headChars(text, limit) {

@@ -860,7 +860,6 @@ server.on('upgrade', (req, socket, head) => {
   }
 
   wss.handleUpgrade(req, socket, head, (ws) => {
-    ws.isAuthenticated = true;
     wss.emit('connection', ws, req);
   });
 });
@@ -876,19 +875,6 @@ wss.on('connection', (ws, req) => {
 
     if (typeof msg !== 'object' || msg === null || Array.isArray(msg)) {
       return ws.send(JSON.stringify({ type: 'error', error: 'Invalid message' }));
-    }
-
-    if (msg.type === 'auth') {
-      if (tokensMatch(msg.token)) {
-        ws.isAuthenticated = true;
-        return ws.send(JSON.stringify({ type: 'auth_ok' }));
-      }
-      ws.send(JSON.stringify({ type: 'error', error: 'Invalid secret token' }));
-      return ws.close(4401, 'Unauthorized');
-    }
-
-    if (!ws.isAuthenticated) {
-      return ws.send(JSON.stringify({ type: 'error', error: 'Unauthorized: authenticate first' }));
     }
 
     if (msg.type === 'ping') {

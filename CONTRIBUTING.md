@@ -1,0 +1,24 @@
+# 기여 안내
+
+이 저장소는 이슈와 풀 리퀘스트(PR)만 받습니다.
+
+## 이슈
+
+- 재현 단계, 기대 동작, 실제 동작을 적어 주세요.
+- 확장 프로그램 버전(`extension/manifest.json`), Chrome 버전, Node.js 버전, 실행 방식(`npm start` 또는 `npm run dev`)을 함께 적어 주세요.
+- 토큰, 비밀번호, 실행 기록 원문 등 개인정보나 비밀 값은 이슈에 붙이지 마세요.
+
+## 풀 리퀘스트
+
+- PR 제목과 본문은 한국어로 작성합니다.
+- 본문에 해결하는 이슈를 연결합니다. 예: `Closes #<이슈번호>`
+- 관련 라벨(`bug`, `enhancement`, `documentation` 등)을 지정합니다.
+- 변경 범위에 맞는 테스트를 실행합니다.
+  - `npm test`
+  - 크롬 통합 테스트가 영향을 받으면 `npm run test:chromium`
+- CI 필수 검사(`test (24)`, `test-windows`)가 통과해야 머지합니다. 절차는 README의 "CI 및 머지 절차"를 따릅니다.
+- `bridge/`와 `extension/`의 코드에는 TODO를 제외한 설명 주석을 달지 않습니다. `test/test-comment-policy.js`가 이를 검사합니다.
+
+## 라이선스
+
+기여물은 저장소의 [LICENSE](LICENSE)(MIT)에 따라 배포됩니다.
