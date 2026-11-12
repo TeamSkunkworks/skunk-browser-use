@@ -11,7 +11,7 @@ const target = { role: 'link', name: 'Continue', label: '', region: '["",null]',
 const guard = { url: ordinaryUrl, digest: 'a'.repeat(64) };
 const path = () => ({ version: 1, steps: [{ before: { ...guard }, after: { ...guard }, action: { action: 'click' }, target: { ...target } }] });
 
-for (const route of ['reset', 'reset-password', 'password/reset', 'forgot', 'forgot-password', 'password', 'set-password', 'confirm', 'confirmation', 'join', 'unsubscribe', 'verify', 'invite', 'magic-link', 'oauth', '%72eset', 'reset%2Fnested', 'u/3f9a8c7d6e5b4a3f2e1d0c9b', 'u/aB3dE5gH7jK9mN2pQ4sT6vW8xY0zABCD', 'search/100%']) {
+for (const route of ['reset', 'reset-password', 'password/reset', 'forgot', 'forgot-password', 'password', 'set-password', 'confirm', 'confirmation', 'join', 'unsubscribe', 'verify', 'invite', 'magic-link', 'oauth', '%72eset', 'reset%2Fnested', 'accept-invite', 'team-invite', 'email-verification', 'new-password', 'forgotten-password', 'change-password', 'team_INVITE', 'email.verification', 'account=confirm', 'accept%2Dinvite', 'u/3f9a8c7d6e5b4a3f2e1d0c9b', 'u/aB3dE5gH7jK9mN2pQ4sT6vW8xY0zABCD', 'accounts/aB3+dE5gH7jK9mN2pQ4sT6vW8xY0zABCDeF1==', 'accounts/aB3%2FdE5gH7jK9mN2pQ4sT6vW8xY0zABCDeF1==', 'search/100%']) {
   test(`sensitive route ${route} is excluded from capture, guards and all exported URL positions`, async () => {
     const url = `https://app.example/${route}/${token}`;
     const snapshot = { url: ordinaryUrl, interactiveElements: [{ ref: 1, role: 'link', text: 'Continue', href: url }] };
@@ -33,6 +33,18 @@ for (const route of ['reset', 'reset-password', 'password/reset', 'forgot', 'for
     }
   });
 }
+
+test('ordinary words containing sensitive substrings still support replay and export', async () => {
+  for (const route of ['author', 'tokenizer', 'invited-team', 'resettable', 'confirmationary']) {
+    const url = `https://app.example/${route}/42`;
+    const snapshot = { url, interactiveElements: [{ ref: 1, role: 'link', text: 'Continue', href: url }] };
+    assert.ok(captureReplayStep(snapshot, { action: 'click', ref: 1 }, 0));
+    assert.equal((await replayGuard(snapshot)).url, url);
+    const replayPath = path();
+    replayPath.steps[0].target.href = url;
+    assert.deepEqual(buildSettingsExport({}, [{ replayPath }]).shortcuts[0].replayPath, replayPath);
+  }
+});
 
 test('ordinary replay paths survive export and unknown replay metadata is discarded', () => {
   const replayPath = path();

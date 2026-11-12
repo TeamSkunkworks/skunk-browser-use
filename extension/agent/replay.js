@@ -1,7 +1,7 @@
 const MAX_STEPS = 100;
 const ELEMENT_ACTIONS = new Set(['click', 'double_click', 'right_click', 'hover', 'type']);
-const SENSITIVE_PATH_SEGMENT = /^(?:reset(?:[-_]?password)?|password(?:[-_]?reset)?|forgot(?:[-_]?password)?|set[-_]?password|recover(?:y)?|verify|verification|confirm(?:ation)?|activate|activation|invite|invitation|join|unsubscribe|magic[-_]?link|token|auth|oauth|sso)(?:[=._-].*)?$/i;
-const OPAQUE_PATH_SEGMENT = /^(?:[a-f0-9]{24,}|(?=[A-Za-z0-9_-]*[A-Za-z])(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{32,}={0,2})$/i;
+const SENSITIVE_PATH_SEGMENT = /(?:^|[-_.=])(?:reset(?:password)?|password(?:reset)?|forgot(?:password)?|setpassword|recover(?:y)?|verify|verification|confirm(?:ation)?|activate|activation|invite|invitation|join|unsubscribe|magic[-_]?link|token|auth|oauth|sso)(?:$|[-_.=])/i;
+const OPAQUE_PATH_SEGMENT = /^(?:[a-f0-9]{24,}|(?=[A-Za-z0-9_+\/-]*[A-Za-z])(?=[A-Za-z0-9_+\/-]*\d)[A-Za-z0-9_+\/-]{32,}={0,2})$/i;
 export const MASKED_REPLAY_VALUE = /•••|\(filled, \d+ chars\)|^[*•●·∙]+$/;
 
 export function replayIdentity(element) {
@@ -15,8 +15,11 @@ export function replayIdentity(element) {
 }
 
 function isSensitivePath(url) {
-  return decodeURIComponent(url.pathname).split(/[\/\\;]/).some((segment) =>
-    SENSITIVE_PATH_SEGMENT.test(segment) || OPAQUE_PATH_SEGMENT.test(segment));
+  return url.pathname.split('/').some((part) => {
+    const decoded = decodeURIComponent(part);
+    return OPAQUE_PATH_SEGMENT.test(decoded) || decoded.split(/[\/\\;]/).some((segment) =>
+      SENSITIVE_PATH_SEGMENT.test(segment) || OPAQUE_PATH_SEGMENT.test(segment));
+  });
 }
 
 function safeUrl(value) {
