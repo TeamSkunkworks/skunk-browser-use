@@ -162,7 +162,7 @@ export async function runMcpStdio({
       write(rpcError(null, -32700, 'Parse error'));
       return;
     }
-    if (Array.isArray(message)) {
+    if (!message || typeof message !== 'object' || Array.isArray(message)) {
       write(invalidRequest());
       return;
     }
