@@ -3850,10 +3850,11 @@ export class CdpController {
   }
 
   async scroll(tabId, { direction = 'down', amount = 300, ref, frameId, sessionId }) {
+    const distance = typeof amount === 'string' && /^\d+$/.test(amount) ? Number(amount) : amount;
+    if (!Number.isSafeInteger(distance) || distance < 0) return { ok: false, reason: 'bad_amount' };
     return this.withSession(tabId, async (target) => {
       let deltaX = 0;
       let deltaY = 0;
-      const distance = Number(amount) || 300;
       switch (String(direction || 'down').toLowerCase()) {
         case 'up':
           deltaY = -distance;
