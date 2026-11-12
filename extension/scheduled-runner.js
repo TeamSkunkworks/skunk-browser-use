@@ -210,13 +210,16 @@ export function createScheduledRunner({
       if (digest === shortcut.lastDigest) return;
       if (shortcut.schedule.mode === 'run') {
         await saveWatchDigest(shortcutId, digest);
-        await submitScheduledRun(shortcut, shortcutId, promptText, {
-          onRefused: () => {
-            saveWatchDigest(shortcutId, shortcut.lastDigest).catch((err) => {
-              console.warn('[ScheduledWatch] Digest restore failed:', err?.message || err);
-            });
-          },
-        });
+        let started = false;
+        try {
+          await submitScheduledRun(shortcut, shortcutId, promptText, {
+            onStarted: () => {
+              started = true;
+            },
+          });
+        } finally {
+          if (!started) await saveWatchDigest(shortcutId, shortcut.lastDigest);
+        }
         return;
       }
       await saveWatchDigest(shortcutId, digest);

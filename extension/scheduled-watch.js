@@ -25,7 +25,11 @@ export async function readWatchedDigest({ url, phrase, tabs, readText, timeoutMs
   const tab = await tabs.create({ url, active: false });
   try {
     const loaded = await waitForComplete(tabs, tab.id, timeoutMs, pollMs);
-    if (new URL(loaded.url).hostname !== new URL(url).hostname) return null;
+    const loadedHost = new URL(loaded.url).hostname;
+    if (loadedHost !== new URL(url).hostname) {
+      console.warn('[ScheduledWatch] Skipped check, page moved to another host:', loadedHost);
+      return null;
+    }
     const text = await readText(tab.id);
     if (typeof text !== 'string') throw new Error('감시할 페이지 본문을 읽지 못했습니다.');
     return watchDigest(text, phrase);

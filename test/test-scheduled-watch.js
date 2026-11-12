@@ -163,6 +163,7 @@ test('run mode records the digest and submits the goal on change', async () => {
       digestText: 'header\nprice: 20',
       submit: (text, opts) => {
         submits.push({ text, opts });
+        opts.onStarted();
       },
     });
     await runAccepted(runner, watchShortcut({ mode: 'run' }, { lastDigest: digestOf() }));
@@ -182,7 +183,7 @@ test('a refused watch run keeps the old digest so the next interval checks again
     const runner = watchRunner({
       saved,
       digestText: 'header\nprice: 20',
-      submit: (_text, opts) => opts.onRefused('busy'),
+      submit: () => false,
     });
     await runAccepted(runner, watchShortcut({ mode: 'run' }, { lastDigest: digestOf() }));
     await flush();
@@ -190,6 +191,46 @@ test('a refused watch run keeps the old digest so the next interval checks again
       { id: 'watch-1', digest: digestOf('header\nprice: 20') },
       { id: 'watch-1', digest: digestOf() },
     ]);
+  });
+});
+
+test('a run that throws before starting restores the old digest and sends an error notice', async () => {
+  const saved = [];
+  await withRuntime(async (sent) => {
+    const runner = watchRunner({
+      saved,
+      digestText: 'header\nprice: 20',
+      submit: async () => {
+        throw new Error('vault unavailable');
+      },
+    });
+    await runAccepted(runner, watchShortcut({ mode: 'run' }, { lastDigest: digestOf() }));
+    await flush();
+    assert.deepEqual(saved, [
+      { id: 'watch-1', digest: digestOf('header\nprice: 20') },
+      { id: 'watch-1', digest: digestOf() },
+    ]);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].outcome, 'error');
+  });
+});
+
+test('a run that throws after starting keeps the new digest', async () => {
+  const saved = [];
+  await withRuntime(async (sent) => {
+    const runner = watchRunner({
+      saved,
+      digestText: 'header\nprice: 20',
+      submit: (_text, opts) => {
+        opts.onStarted();
+        throw new Error('stream failed');
+      },
+    });
+    await runAccepted(runner, watchShortcut({ mode: 'run' }, { lastDigest: digestOf() }));
+    await flush();
+    assert.deepEqual(saved, [{ id: 'watch-1', digest: digestOf('header\nprice: 20') }]);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].outcome, 'error');
   });
 });
 
