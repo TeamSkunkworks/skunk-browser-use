@@ -8,6 +8,8 @@ export const MAX_FRAME_TEXTS = 8;
 export const CONTEXT_ROW_TEXT_LIMIT = 300;
 export const PDF_VIEWER_NOTE = "This tab shows a PDF in Chrome's viewer, and its text cannot be read from the page. Do not click viewer controls (print, download, save to Drive) unless the goal asks for them.";
 export const BACKGROUND_TAB_NOTE = 'This tab is in the background, so Chrome has paused its rendering. Lazy-loaded content (infinite lists, lazy images and sections) does not load while it stays hidden, so scrolling will not add new items here.';
+export const CLIPPED_ELEMENTS_NOTE = 'Some interactive elements are clipped by an ancestor. Scroll the containing area, or click a listed ref to scroll a scrollable area into view. Otherwise reveal the clipping ancestor; page scrolling alone may not reveal it.';
+export const COLLAPSED_ELEMENTS_NOTE = 'Some interactive elements are inside collapsed panels. Expand the panel before using their refs.';
 
 export const INTERACTIVE_QUERY = [
   'button',
@@ -763,11 +765,145 @@ export function controlDisabled(el) {
   return Boolean(el.disabled) || (typeof el.getAttribute === 'function' && el.getAttribute('aria-disabled') === 'true');
 }
 
-export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = [refBase] } = {}) {
+function createAncestorClipping(styleOf) {
+  const unboundedClip = { left: -Infinity, right: Infinity, top: -Infinity, bottom: Infinity, collapsed: false };
+  const clipCache = new WeakMap();
+  const collapsedPanels = new WeakSet();
+
+  function registerCollapsedPanels(root) {
+    if (!root || typeof root.querySelectorAll !== 'function') return;
+    for (const control of root.querySelectorAll('[aria-expanded="false"][aria-controls]')) {
+      for (const id of (control.getAttribute('aria-controls') || '').trim().split(/\s+/)) {
+        const panel = root.getElementById?.(id);
+        if (panel) collapsedPanels.add(panel);
+      }
+    }
+  }
+
+  function clipBoxOf(el, clipX, clipY, contentBox = false) {
+    const rect = el.getBoundingClientRect();
+    const scaleX = el.offsetWidth > 0 ? rect.width / el.offsetWidth : 1;
+    const scaleY = el.offsetHeight > 0 ? rect.height / el.offsetHeight : 1;
+    const style = contentBox ? styleOf(el) : null;
+    const paddingLeft = contentBox ? (parseFloat(style?.paddingLeft) || 0) * scaleX : 0;
+    const paddingRight = contentBox ? (parseFloat(style?.paddingRight) || 0) * scaleX : 0;
+    const paddingTop = contentBox ? (parseFloat(style?.paddingTop) || 0) * scaleY : 0;
+    const paddingBottom = contentBox ? (parseFloat(style?.paddingBottom) || 0) * scaleY : 0;
+    const left = (rect.left ?? rect.x ?? 0) + (el.clientLeft || 0) * scaleX + paddingLeft;
+    const top = (rect.top ?? rect.y ?? 0) + (el.clientTop || 0) * scaleY + paddingTop;
+    const width = (el.clientWidth ?? rect.width) * scaleX - paddingLeft - paddingRight;
+    const height = (el.clientHeight ?? rect.height) * scaleY - paddingTop - paddingBottom;
+    return {
+      left: clipX ? left : -Infinity,
+      right: clipX ? left + width : Infinity,
+      top: clipY ? top : -Infinity,
+      bottom: clipY ? top + height : Infinity,
+      collapsed: (clipX && width <= 0) || (clipY && height <= 0) || collapsedPanels.has(el),
+    };
+  }
+
+  function intersectClips(a, b, offsetX = 0, offsetY = 0) {
+    return {
+      left: Math.max(a.left, b.left + offsetX),
+      right: Math.min(a.right, b.right + offsetX),
+      top: Math.max(a.top, b.top + offsetY),
+      bottom: Math.min(a.bottom, b.bottom + offsetY),
+      collapsed: a.collapsed || b.collapsed,
+    };
+  }
+
+  function establishesContainingBlock(el, style, fixed) {
+    if (!style || style.display === 'none' || style.display === 'contents') return false;
+    if (!fixed && style.position && style.position !== 'static') return true;
+    const transformable = !/^(inline|table-column|table-column-group)$/.test(style.display);
+    if (transformable && [style.transform, style.perspective, style.translate, style.rotate, style.scale]
+      .some((value) => value && value !== 'none')) return true;
+    if (el !== el.ownerDocument?.documentElement
+        && [style.filter, style.backdropFilter].some((value) => value && value !== 'none')) return true;
+    if (/(^|\s)(layout|paint|strict|content)(\s|$)/.test(style.contain || '')
+        || style.contentVisibility === 'auto') return true;
+    return (style.willChange || '').split(',').some((value) => {
+      const property = value.trim();
+      return (transformable && /^(transform|perspective|translate|rotate|scale)$/.test(property))
+        || (el !== el.ownerDocument?.documentElement && /^(filter|backdrop-filter)$/.test(property))
+        || property === 'contain';
+    });
+  }
+
+  function viewportOverflowOf(el, style) {
+    const doc = el.ownerDocument;
+    if (el === doc?.scrollingElement || el === doc?.documentElement) return true;
+    if (el !== doc?.body || doc.documentElement?.tagName !== 'HTML' || el.tagName !== 'BODY') return false;
+    const rootStyle = styleOf(doc.documentElement);
+    return rootStyle
+      && (rootStyle.overflowX || rootStyle.overflow || 'visible') === 'visible'
+      && (rootStyle.overflowY || rootStyle.overflow || 'visible') === 'visible'
+      && !/(^|\s)(size|inline-size|layout|paint|strict|content)(\s|$)/.test(rootStyle.contain || '')
+      && !/(^|\s)(size|inline-size|layout|paint|strict|content)(\s|$)/.test(style.contain || '');
+  }
+
+  function ownClipOf(el) {
+    const style = styleOf(el);
+    if (!style || style.display === 'none' || style.display === 'contents' || style.display === 'inline'
+        || viewportOverflowOf(el, style)) return unboundedClip;
+    const paint = /(^|\s)(paint|strict|content)(\s|$)/.test(style.contain || '');
+    const clipX = paint || /^(hidden|clip|auto|scroll)$/.test(style.overflowX || style.overflow);
+    const clipY = paint || /^(hidden|clip|auto|scroll)$/.test(style.overflowY || style.overflow);
+    return clipX || clipY ? clipBoxOf(el, clipX, clipY) : unboundedClip;
+  }
+
+  function ancestorClipOf(el) {
+    if (!el) return unboundedClip;
+    if (clipCache.has(el)) return clipCache.get(el);
+    const style = styleOf(el);
+    let parent = parentNodeOf(el);
+    if (style?.position === 'absolute' || style?.position === 'fixed') {
+      const fixed = style.position === 'fixed';
+      while (parent && !establishesContainingBlock(parent, styleOf(parent), fixed)) {
+        parent = parentNodeOf(parent);
+      }
+    }
+    const clip = parent ? intersectClips(ancestorClipOf(parent), ownClipOf(parent)) : unboundedClip;
+    clipCache.set(el, clip);
+    return clip;
+  }
+
+  return { unboundedClip, registerCollapsedPanels, clipBoxOf, intersectClips, ancestorClipOf };
+}
+
+export function ancestorClippingHelpersSource() {
+  return [parentNodeOf, createAncestorClipping].map((fn) => fn.toString()).join('\n');
+}
+
+export function getFrameContextScript() {
+  return `function () {
+    ${ancestorClippingHelpersSource()}
+    const styles = new WeakMap();
+    const styleOf = (el) => {
+      if (!styles.has(el)) styles.set(el, el.ownerDocument.defaultView.getComputedStyle(el));
+      return styles.get(el);
+    };
+    const { registerCollapsedPanels, clipBoxOf, intersectClips, ancestorClipOf } = createAncestorClipping(styleOf);
+    const roots = new Set();
+    for (let el = this; el; el = parentNodeOf(el)) {
+      const root = el.getRootNode();
+      if (!roots.has(root)) {
+        roots.add(root);
+        registerCollapsedPanels(root);
+      }
+    }
+    const box = clipBoxOf(this, true, true, true);
+    return { x: box.left, y: box.top, clip: intersectClips(ancestorClipOf(this), box) };
+  }`;
+}
+
+export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = [refBase], frameContext = null } = {}) {
   return `(function () {
   const STABLE_REFS = ${stableRefs ? 'true' : 'false'};
   const REF_BASE = ${Math.max(0, Math.floor(Number(refBase)) || 0)};
   const REF_BASES = ${JSON.stringify(refBases)};
+  const FRAME_CONTEXT = ${JSON.stringify(frameContext)};
+  const createAncestorClipping = ${createAncestorClipping.toString()};
   ${labelHelpersSource()}
   const createInteractionScope = ${createInteractionScope.toString()};
   ${composePageTextSource()}
@@ -784,6 +920,8 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
   const MAX_FRAME_TEXTS = ${MAX_FRAME_TEXTS};
   const CONTEXT_ROW_TEXT_LIMIT = ${CONTEXT_ROW_TEXT_LIMIT};
   const BACKGROUND_TAB_NOTE = ${JSON.stringify(BACKGROUND_TAB_NOTE)};
+  const CLIPPED_ELEMENTS_NOTE = ${JSON.stringify(CLIPPED_ELEMENTS_NOTE)};
+  const COLLAPSED_ELEMENTS_NOTE = ${JSON.stringify(COLLAPSED_ELEMENTS_NOTE)};
   return (${function inPageSnapshot() {
     function isFormControl(el) {
       return el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA';
@@ -810,7 +948,24 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
     }
 
     function viewportSize() {
-      return { width: window.innerWidth || 1280, height: window.innerHeight || 800 };
+      return FRAME_CONTEXT?.viewport || { width: window.innerWidth || 1280, height: window.innerHeight || 800 };
+    }
+
+    const { unboundedClip, registerCollapsedPanels, clipBoxOf, intersectClips, ancestorClipOf } = createAncestorClipping(computedStyleOf);
+
+    function visibilityGapOf(el, rect, offsetX, offsetY, outerClip) {
+      const clip = intersectClips(outerClip, ancestorClipOf(el), offsetX, offsetY);
+      const left = Math.max(rect.left, clip.left);
+      const right = Math.min(rect.right, clip.right);
+      const top = Math.max(rect.top, clip.top);
+      const bottom = Math.min(rect.bottom, clip.bottom);
+      if (right <= left || bottom <= top) {
+        return {
+          direction: clip.collapsed ? 'collapsed' : 'clipped',
+          distance: Math.max(clip.left - rect.right, rect.left - clip.right, clip.top - rect.bottom, rect.top - clip.bottom, 0),
+        };
+      }
+      return viewportGapOf({ left, right, top, bottom }, viewportSize());
     }
 
     const blockedBy = createInteractionScope();
@@ -1073,7 +1228,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       const crossOriginFrames = [];
       let omittedBlocked = 0;
 
-      function consider(el, offsetX, offsetY) {
+      function consider(el, offsetX, offsetY, outerClip) {
         if (!el || el.nodeType !== 1 || seen.has(el)) return;
         seen.add(el);
         let rect;
@@ -1102,7 +1257,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
           return;
         }
         const hidden = fileInput && !laidOut;
-        const gap = hidden ? { direction: '', distance: 0 } : viewportGapOf(rect, viewportSize());
+        const gap = hidden ? { direction: '', distance: 0 } : visibilityGapOf(el, rect, offsetX, offsetY, outerClip);
         candidates.push({
           el,
           rect,
@@ -1114,10 +1269,28 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         });
       }
 
-      function walkRoot(root, offsetX, offsetY) {
+      const rootNodes = new WeakMap();
+
+      function registerCollapsedTree(root) {
+        if (!root || rootNodes.has(root) || typeof root.querySelectorAll !== 'function') return;
+        registerCollapsedPanels(root);
+        let hosts = [];
+        try {
+          hosts = root.querySelectorAll('*');
+        } catch (e) {
+          hosts = [];
+        }
+        rootNodes.set(root, hosts);
+        for (const host of hosts) {
+          if (host && host.shadowRoot) registerCollapsedTree(host.shadowRoot);
+        }
+      }
+
+      function walkRoot(root, offsetX, offsetY, outerClip = unboundedClip) {
         if (!root || typeof root.querySelectorAll !== 'function') return;
+        registerCollapsedTree(root);
         if (root.nodeType === 9 && root.designMode?.toLowerCase() === 'on') {
-          consider(root.body || root.documentElement, offsetX || 0, offsetY || 0);
+          consider(root.body || root.documentElement, offsetX || 0, offsetY || 0, outerClip);
         }
         let nodes = [];
         try {
@@ -1126,16 +1299,11 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
           nodes = [];
         }
         for (const el of nodes) {
-          consider(el, offsetX || 0, offsetY || 0);
+          consider(el, offsetX || 0, offsetY || 0, outerClip);
         }
-        let hosts = [];
-        try {
-          hosts = Array.from(root.querySelectorAll('*'));
-        } catch (e) {
-          hosts = [];
-        }
+        const hosts = rootNodes.get(root) || [];
         for (const host of hosts) {
-          if (host && host.shadowRoot) walkRoot(host.shadowRoot, offsetX || 0, offsetY || 0);
+          if (host && host.shadowRoot) walkRoot(host.shadowRoot, offsetX || 0, offsetY || 0, outerClip);
         }
         let frames = [];
         try {
@@ -1148,8 +1316,10 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
           if (tag !== 'IFRAME' && tag !== 'FRAME') continue;
           try {
             if (frame.contentDocument) {
-              const fr = frame.getBoundingClientRect();
-              walkRoot(frame.contentDocument, (offsetX || 0) + fr.x, (offsetY || 0) + fr.y);
+              const box = clipBoxOf(frame, true, true, true);
+              const inherited = intersectClips(outerClip, ancestorClipOf(frame), offsetX || 0, offsetY || 0);
+              const frameClip = intersectClips(inherited, box, offsetX || 0, offsetY || 0);
+              walkRoot(frame.contentDocument, (offsetX || 0) + box.left, (offsetY || 0) + box.top, frameClip);
             } else {
               crossOriginFrames.push(frameLabel(frame));
             }
@@ -1159,7 +1329,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         }
       }
 
-      walkRoot(document, 0, 0);
+      walkRoot(document, FRAME_CONTEXT?.x || 0, FRAME_CONTEXT?.y || 0, FRAME_CONTEXT?.clip || unboundedClip);
 
       const view = viewportSize();
       const byOrder = (a, b) => a.order - b.order;
@@ -1174,7 +1344,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       const hiddenAll = candidates.filter((item) => item.hidden).sort(byOrder);
       const visibleShown = visibleAll.filter((item, index) => item.found || index < MAX_VISIBLE).sort(byOrder);
       const offscreenShown = offscreenAll.filter((item, index) => item.found || index < MAX_OFFSCREEN).sort(byOrder);
-      const offscreenCounts = { above: 0, below: 0, left: 0, right: 0 };
+      const offscreenCounts = { above: 0, below: 0, left: 0, right: 0, clipped: 0, collapsed: 0 };
       for (const item of offscreenAll) offscreenCounts[item.direction] += 1;
 
       return {
@@ -1299,6 +1469,8 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
     for (const [direction, phrase] of offscreenNotes) {
       if (offscreenCounts[direction] > 0) notes.push(offscreenCounts[direction] + ' interactive elements are ' + phrase);
     }
+    if (offscreenCounts.clipped > 0) notes.push(CLIPPED_ELEMENTS_NOTE);
+    if (offscreenCounts.collapsed > 0) notes.push(COLLAPSED_ELEMENTS_NOTE);
     if (document.visibilityState === 'hidden') notes.push(BACKGROUND_TAB_NOTE);
 
     return {

@@ -1,0 +1,67 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { CdpController } from '../extension/agent/cdp-controller.js';
+
+for (const failure of ['DOM.resolveNode', 'Runtime.callFunctionOn', 'missing clip']) {
+  test(`frame geometry fallback preserves its box and parent clip after ${failure}`, async () => {
+    const ctl = new CdpController();
+    ctl.sendCommand = async (_target, method) => {
+      if (method === failure) throw new Error('owner script unavailable');
+      if (method === 'DOM.getFrameOwner') return { backendNodeId: 1 };
+      if (method === 'DOM.resolveNode') return { object: { objectId: 'owner' } };
+      if (method === 'DOM.getBoxModel') return { model: { content: [5, 6, 105, 6, 105, 86, 5, 86], width: 100, height: 80 } };
+      return {};
+    };
+    const local = await ctl.localFrameContext({ tabId: 1 }, 'inner');
+    assert.deepEqual(local, {
+      x: 5, y: 6,
+      clip: { left: 5, right: 105, top: 6, bottom: 86, collapsed: false },
+      clippingUnknown: true,
+    });
+    ctl.localFrameContext = async (_target, id) => id === 'outer'
+      ? { x: 30, y: 40, clip: { left: 30, right: 100, top: 40, bottom: 80, collapsed: true } }
+      : local;
+    const parents = new Map([['top', ''], ['outer', 'top'], ['inner', 'outer'], ['nested', 'inner']]);
+    const contexts = new Map();
+    const inner = await ctl.frameContext({ tabId: 1 }, 'inner', parents, contexts);
+    assert.deepEqual(inner, {
+      x: 35, y: 46,
+      clip: { left: 35, right: 100, top: 46, bottom: 80, collapsed: true },
+      clippingUnknown: true,
+    });
+    const nested = await ctl.frameContext({ tabId: 1 }, 'nested', parents, contexts);
+    assert.equal(nested.clippingUnknown, true);
+    assert.equal(nested.clip.collapsed, true);
+    assert.equal(nested.clip.right, 100);
+    assert.equal(nested.clip.bottom, 80);
+  });
+}
+
+test('missing owner geometry reports unread frames while retaining partial frame content', async () => {
+  const ctl = new CdpController();
+  ctl.sendCommand = async () => { throw new Error('owner unavailable'); };
+  const local = await ctl.localFrameContext({ tabId: 1 }, 'inner');
+  assert.deepEqual(local, { x: 0, y: 0, clippingUnknown: true });
+  const url = 'https://frame.example/';
+  ctl.eachChildFrame = async () => ({
+    visited: 1, unread: [],
+    frameParents: new Map([['top', ''], ['inner', 'top']]),
+    results: [{ value: { scope: { target: { tabId: 1 }, contextId: 2 }, meta: { frameId: 'inner', url }, refBases: [] } }],
+  });
+  ctl.evaluate = async () => ({ interactiveElements: [], visibleText: 'Readable frame text' });
+  const snapshot = { url: 'https://parent.example/', viewport: { width: 800, height: 600 }, interactiveElements: [] };
+  await ctl.collectChildFrames({ tabId: 1 }, snapshot);
+  assert.deepEqual(snapshot.unreadFrames, [url]);
+  assert.ok(snapshot.overflowNote.includes(url));
+  assert.ok(snapshot.visibleText.includes('Readable frame text'));
+});
+
+test('an unavailable ancestor clip remains unknown through a successful child owner script', async () => {
+  const ctl = new CdpController();
+  ctl.localFrameContext = async (_target, id) => id === 'outer'
+    ? { x: 10, y: 20, clippingUnknown: true }
+    : { x: 5, y: 6, clip: { left: 5, right: 105, top: 6, bottom: 86, collapsed: false } };
+  const context = await ctl.frameContext({}, 'inner', new Map([['top', ''], ['outer', 'top'], ['inner', 'outer']]), new Map());
+  assert.equal(context.clippingUnknown, true);
+  assert.deepEqual(context.clip, { left: 15, right: 115, top: 26, bottom: 106, collapsed: false });
+});

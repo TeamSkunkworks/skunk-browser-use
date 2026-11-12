@@ -7,7 +7,7 @@ import { AgentLoop, describeRunResult } from './agent/agent-loop.js';
 import { MASKED_REPLAY_VALUE, replayInputSlots } from './agent/replay.js';
 import { METRICS_COLUMNS, describeTokenSuffix, formatDuration } from './agent/run-metrics.js';
 import { fillMetricsRows } from './metrics-table.js';
-import { HISTORY_INDEX_KEY, HISTORY_SETTING_KEYS, MASKED_INPUT, RunHistoryStore, normalizeHistorySettings } from './run-history.js';
+import { GOAL_CHAR_LIMIT, HISTORY_INDEX_KEY, HISTORY_SETTING_KEYS, MASKED_INPUT, RunHistoryStore, normalizeHistorySettings } from './run-history.js';
 import { createHistoryView } from './history-view.js';
 import { renderHistorySummary } from './history-summary.js';
 import { syncBackgroundInert, trapTabFocus } from './drawer-focus.js';
@@ -890,12 +890,7 @@ async function validateSubmitPrerequisites(goal, options) {
   if (!evaluation.ok) {
     if (evaluation.reason === 'busy') {
       if (goal && (runActive || currentAgentLoop?.isRunning) && !options?.silentRefusal) {
-        showSubmitRefusal(goal, '이미 작업이 진행 중입니다. 끝난 뒤 다시 보내거나 중지를 누르세요.', {
-          badge: '진행 중',
-          title: '안내',
-          tone: 'neutral',
-          note: options?.note || '',
-        });
+        showBusySubmitRefusal(goal, options?.note);
       }
     } else if (evaluation.reason === 'bridge_offline') {
       if (!options?.silentRefusal) {
@@ -1677,6 +1672,34 @@ function handleStepLog(rawEntry, turn) {
   }
   turn.actionTimeline.appendChild(buildStepItem(entry));
   scrollChatToBottom();
+}
+
+function showBusySubmitRefusal(goal, note = '') {
+  showSubmitRefusal(goal, '이미 작업이 진행 중입니다. 끝난 뒤 다시 보내거나 중지를 누르세요.', {
+    badge: '진행 중',
+    title: '안내',
+    tone: 'neutral',
+    note,
+  });
+}
+
+function fillContextGoal(message) {
+  if (message.tabId !== boundTabId || typeof message.goal !== 'string') return;
+  const goal = message.goal.slice(0, GOAL_CHAR_LIMIT).trim();
+  if (!goal) return;
+  if (runActive || currentAgentLoop?.isRunning || submitAwaitingCheck || !submitGate.tryEnter()) {
+    showBusySubmitRefusal(secretVault.redact(goal));
+    return;
+  }
+  submitGate.leave();
+  selectedTargetTabId = null;
+  composerShortcut = null;
+  closeTabPicker();
+  promptInput.value = goal;
+  resizePromptInput();
+  hideSlashPopup();
+  refreshActiveTab();
+  promptInput.focus();
 }
 
 function showSubmitRefusal(goal, message, options) {
@@ -2596,6 +2619,7 @@ function setupBackgroundCommunication() {
       if (cdpController.session) cdpController.onSessionChange(cdpController.session.tabId, true);
       bgPort.onMessage.addListener((message) => {
         if (message?.type === 'FOCUS_PROMPT') promptInput.focus();
+        if (message?.type === 'FILL_CONTEXT_GOAL') fillContextGoal(message);
         if (message?.type === 'TRIGGER_SCHEDULED_RUN' && message.shortcut) {
           scheduledRunner.run(message.shortcut, (resp) => {
             try {
