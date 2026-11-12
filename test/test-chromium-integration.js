@@ -119,6 +119,29 @@ for (const type of ['input', 'change']) {
 <input id="hidden-labeled-card" type="text" value="4111111111111111">
 </body></html>`,
   '/click': `<html><body><button id="b" onclick="document.body.dataset.clicked='1'">확인</button></body></html>`,
+  '/hover-menu': `<html><body style="margin:0">
+<style>
+  #menu { position: absolute; left: 40px; top: 40px; width: 180px; }
+  #panel { visibility: hidden; }
+  #menu:hover #panel { visibility: visible; }
+</style>
+<div id="menu">
+  <button id="trigger" type="button">더보기</button>
+  <div id="panel"><button id="item" type="button">설정</button></div>
+</div>
+<script>
+  const log = [];
+  const menu = document.getElementById('menu');
+  menu.addEventListener('mouseenter', () => log.push('enter'));
+  document.getElementById('item').addEventListener('click', () => {
+    log.push('item');
+    document.body.dataset.picked = 'item';
+  });
+  document.addEventListener('mousemove', (event) => log.push('move:' + (event.target.id || event.target.tagName)), true);
+  document.addEventListener('mousedown', (event) => log.push('down:' + (event.target.id || event.target.tagName)), true);
+  window.__log = log;
+</script>
+</body></html>`,
   '/html5-drag': `<html><body style="margin:0">
 <div id="card" draggable="true" style="position:absolute;left:20px;top:20px;width:120px;height:60px;background:#eee">카드</div>
 <div id="zone" style="position:absolute;left:260px;top:20px;width:240px;height:200px;background:#cfc">완료</div>
@@ -1107,6 +1130,28 @@ try {
       const result = await ctl.click(TAB_ID, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
       assert.equal(result.ok, true);
       assert.equal(await page.evaluate(() => document.body.dataset.clicked), '1');
+    }),
+  );
+
+  await run('click: 호버로 열리는 메뉴는 좌표로 한 번 이동한 뒤 항목이 눌린다', () =>
+    withController('/hover-menu', async ({ page, ctl }) => {
+      const box = await page.locator('#item').boundingBox();
+      const x = box.x + box.width / 2;
+      const y = box.y + box.height / 2;
+      const point = { x, y, button: 'left', clickCount: 1 };
+      await ctl.sendCommand({ tabId: TAB_ID }, 'Input.dispatchMouseEvent', { ...point, type: 'mousePressed', buttons: 1 });
+      await ctl.sendCommand({ tabId: TAB_ID }, 'Input.dispatchMouseEvent', { ...point, type: 'mouseReleased', buttons: 0 });
+      assert.equal(await page.evaluate(() => document.body.dataset.picked || ''), '', '이동 없이 누르면 숨은 메뉴 항목이 눌리면 안 된다');
+      await ctl.sendCommand({ tabId: TAB_ID }, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
+      await page.evaluate(() => { window.__log.length = 0; delete document.body.dataset.picked; });
+      const result = await ctl.click(TAB_ID, { x, y });
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.equal(await page.evaluate(() => document.body.dataset.picked), 'item');
+      const log = await page.evaluate(() => window.__log);
+      const enterAt = log.indexOf('enter');
+      const downAt = log.indexOf('down:item');
+      assert.ok(enterAt >= 0 && downAt > enterAt, JSON.stringify(log));
+      assert.equal(log.filter((entry) => entry.startsWith('move:')).length, 1, JSON.stringify(log));
     }),
   );
 
