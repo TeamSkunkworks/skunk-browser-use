@@ -490,3 +490,27 @@ test('a direct hub result is ignored when the id is unknown', () => {
     resetMcpHub();
   });
 });
+
+test('HTTP /mcp returns 413 JSON-RPC error when body exceeds 16KB limit', async () => {
+  resetMcpHub();
+  const bridge = await startBridge(0, '127.0.0.1');
+  try {
+    const oversized = await postMcp(bridge.port, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'ping',
+      params: { pad: 'x'.repeat(20000) },
+    }, { token: bridge.token });
+    assert.equal(oversized.status, 413);
+    assert.equal(oversized.headers.connection, 'close');
+    assert.deepEqual(oversized.json, {
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32700, message: 'Parse error' },
+    });
+  } finally {
+    resetMcpHub();
+    for (const client of wss.clients) client.close();
+    await new Promise((resolve) => bridge.server.close(resolve));
+  }
+});

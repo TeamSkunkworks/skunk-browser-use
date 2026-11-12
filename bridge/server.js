@@ -135,12 +135,13 @@ function listeningPort() {
 }
 const MCP_BODY_LIMIT = 16384;
 
-function mcpJson(res, status, body) {
+function mcpJson(res, status, body, headers = {}) {
   res.removeHeader('Access-Control-Allow-Origin');
   res.removeHeader('Access-Control-Allow-Headers');
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
+    ...headers,
   });
   res.end(JSON.stringify(body));
 }
@@ -149,17 +150,32 @@ function readHttpBody(req, limit) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
-    req.on('data', (chunk) => {
+    let settled = false;
+    const onData = (chunk) => {
+      if (settled) return;
       size += chunk.length;
       if (size > limit) {
+        settled = true;
+        req.off('data', onData);
+        req.resume();
         reject(Object.assign(new Error('body too large'), { status: 413 }));
-        req.destroy();
         return;
       }
       chunks.push(chunk);
+    };
+    req.on('data', onData);
+    req.on('end', () => {
+      if (!settled) {
+        settled = true;
+        resolve(Buffer.concat(chunks));
+      }
     });
-    req.on('end', () => resolve(Buffer.concat(chunks)));
-    req.on('error', reject);
+    req.on('error', (err) => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
   });
 }
 
@@ -183,7 +199,13 @@ async function handleMcpHttp(req, res) {
   try {
     raw = await readHttpBody(req, MCP_BODY_LIMIT);
   } catch (err) {
-    mcpJson(res, err.status || 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+    const status = err.status || 400;
+    mcpJson(
+      res,
+      status,
+      { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } },
+      status === 413 ? { Connection: 'close' } : {},
+    );
     return;
   }
   let message;
