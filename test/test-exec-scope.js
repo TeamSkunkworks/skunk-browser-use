@@ -339,6 +339,8 @@ async function testLocalActionExecutor() {
         assert.strictEqual(await shell(`Write-Output 1 # don${quote}t`), 'exit code 0\nstdout:\n1');
       }
       assert.strictEqual(await shell("Write-Output 'it''s'"), "exit code 0\nstdout:\nit's");
+      const longCommand = `$text = '${'x'.repeat(13000)}'; Write-Output $text.Length`;
+      assert.strictEqual(await shell(longCommand), 'exit code 0\nstdout:\n13000');
       const parseError = await shell("@'\nhello");
       assert.match(parseError, /^exit code 1\nstderr:\n/);
       assert.match(parseError, /FullyQualifiedErrorId\s*:\s*ParseException/);

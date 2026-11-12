@@ -328,7 +328,7 @@ async function writeFile(action) {
 }
 
 function windowsShellScript(command) {
-  const script = [
+  return [
     '$global:LASTEXITCODE = $null',
     command,
     '',
@@ -338,15 +338,15 @@ function windowsShellScript(command) {
     'if (-not $ok) { exit 1 }',
     'exit 0',
   ].join('\n');
-  const encodedScript = Buffer.from(script, 'utf16le').toString('base64');
-  return `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n& ([scriptblock]::Create([System.Text.Encoding]::Unicode.GetString([System.Convert]::FromBase64String('${encodedScript}'))))`;
 }
 
 function shellInvocation(command) {
   if (process.platform === 'win32') {
     return {
       file: 'powershell.exe',
-      args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', windowsShellScript(command)],
+      args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command',
+        '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n& ([scriptblock]::Create([System.Text.Encoding]::Unicode.GetString([System.Convert]::FromBase64String([Console]::In.ReadToEnd()))))'],
+      input: Buffer.from(windowsShellScript(command), 'utf16le').toString('base64'),
     };
   }
   return { file: '/bin/sh', args: ['-c', command] };
@@ -400,13 +400,13 @@ async function runShell(action, signal) {
     if (signal?.aborted) throw new Error('Operation aborted by user');
   }
   const timeoutMs = clampInt(action.timeoutMs, SHELL_TIMEOUT_MIN_MS, SHELL_TIMEOUT_MAX_MS, SHELL_TIMEOUT_DEFAULT_MS);
-  const { file, args } = shellInvocation(command);
+  const { file, args, input } = shellInvocation(command);
   return new Promise((resolve, reject) => {
     const child = spawn(file, args, {
       cwd,
       windowsHide: true,
       detached: process.platform !== 'win32',
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
     });
     const stdoutDecoder = new StringDecoder('utf8');
     const stderrDecoder = new StringDecoder('utf8');
@@ -453,6 +453,12 @@ async function runShell(action, signal) {
       }
       finish(resolve, formatShellResult({ code, stdout, stderr, stdoutLength, stderrLength, timedOut, timeoutMs }));
     });
+    if (input !== undefined) {
+      child.stdin.on('error', (err) => {
+        if (err.code !== 'EPIPE') finish(reject, err);
+      });
+      child.stdin.end(input);
+    }
   });
 }
 
