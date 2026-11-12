@@ -454,7 +454,7 @@ const ACTION_PROPERTIES = {
   x: { type: 'integer' },
   y: { type: 'integer' },
   query: { type: 'string' },
-  option: { type: 'string' },
+  option: { anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }] },
   checked: { type: 'boolean' },
   tabId: { type: 'integer' },
   code: { type: 'string' },
@@ -665,7 +665,7 @@ const REQUIRED_ARG_RULES = {
   hover: { ok: (a) => isPresent(a.ref), need: 'a "ref"' },
   drag: { ok: (a) => hasTarget(a) && hasDestination(a), need: 'a source ("ref" or "x" and "y") and a destination ("toRef" or "toX" and "toY")' },
   type: { ok: (a) => isPresent(a.ref) && typeof a.text === 'string', need: 'a "ref" and a "text" string (use "" to clear)' },
-  form_input: { ok: (a) => isPresent(a.ref) && (typeof a.text === 'string' || isPresent(a.option) || typeof a.checked === 'boolean'), need: 'a "ref" and one of "text", "option" or "checked"' },
+  form_input: { ok: (a) => isPresent(a.ref) && (a.option === undefined || typeof a.option === 'string' || (Array.isArray(a.option) && a.option.every((item) => typeof item === 'string'))) && (typeof a.text === 'string' || typeof a.option === 'string' || Array.isArray(a.option) || typeof a.checked === 'boolean'), need: 'a "ref" and one of "text", "option" (string or string array) or "checked"' },
   upload: { ok: (a) => isPresent(a.ref) && (hasAny(a, ['path', 'text']) || (Array.isArray(a.files) && a.files.length > 0)), need: 'a "ref" and a "path" or "files"' },
   navigate: { ok: (a) => isPresent(a.url), need: 'a "url"' },
   new_tab: { ok: (a) => isPresent(a.url), need: 'a "url"' },
@@ -890,7 +890,7 @@ Allowed actions:
 - drag { ref, toRef } or { ref, toX, toY } or { x, y, toX, toY }
 - click_at { x, y } only when no ref matches the control you see
 - type { ref, text, append?, press_enter? }
-- form_input { ref, text?, option?, checked? } for inputs, selects, checkboxes, and radio buttons. Checkboxes and radio buttons require checked: true or checked: false; text and option do not set their checked state (needs_checked).
+- form_input { ref, text?, option?, checked? } for inputs, selects, checkboxes, and radio buttons. option accepts a string or string array matching option labels, text, or values. For select multiple, the list replaces the entire selection; [] clears it. All requested options must exist and be enabled before any selection changes. Single selects accept only one option. Successful multiple selections report all selected values in detail. Checkboxes and radio buttons require checked: true or checked: false; text and option do not set their checked state (needs_checked).
 - type and form_input replace the whole current value. To keep existing text, send the full new text, or use type with append: true.
 - upload { ref, path } sets a file input. path must be an absolute file path. files may be an array of absolute paths. A file input marked (hidden) is not on screen; use its ref directly instead of scrolling.
 - scroll { direction, amount, ref? } ref scrolls that element or the nearest scrollable parent
