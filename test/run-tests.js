@@ -21,7 +21,7 @@ import { maskSensitiveText, sensitiveFieldFlags, sensitiveValueFlags, getSnapsho
 import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capText, capTextOnce, capTextWithin, textHelpersSource, countPdfPages, sanitizePdfFilename, decodeBase64Pdf, MAX_PDF_BYTES } from '../extension/agent/page-tools.js';
 import { buildExtractTableScript, formatExtractedTable } from '../extension/agent/cdp-controller.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
-import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from '../extension/agent/agent-loop.js';
+import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE, FAILURE_REASON_CAP } from '../extension/agent/agent-loop.js';
 import { getPageFingerprintScript, pageChangeKey, controlKey, hashText } from '../extension/agent/page-fingerprint.js';
 import { createStepMetric, applyBridgeMetrics, summarizeRunMetrics, formatTokenCount, formatSeconds, describeTokenSuffix, formatDuration, metricsTableRows, METRICS_COLUMNS } from '../extension/agent/run-metrics.js';
 import { buildMetricsTable } from '../extension/metrics-table.js';
@@ -5435,6 +5435,34 @@ async function testPageReading() {
   assert.strictEqual(dumped.ok, true);
   assert.ok(dumped.detail.includes('[truncated: showing 4000 of 5000 chars]'));
   assert.ok(!dumped.detail.includes('Q'.repeat(4001)));
+
+  const siteToolCtl = new CdpController();
+  siteToolCtl.session = { tabId: 12, target: { tabId: 12 } };
+  siteToolCtl.evaluate = async () => ({ ok: true, detail: 'called' });
+  assert.deepStrictEqual(await siteToolCtl.callSiteTool(12, { tool: 'dump', args: { n: 1 } }), { ok: true, detail: 'called' });
+  siteToolCtl.evaluate = async () => { throw new Error('CDP evaluation error: small'); };
+  assert.deepStrictEqual(await siteToolCtl.callSiteTool(12, { tool: 'dump' }), {
+    ok: false,
+    reason: 'tool_error',
+    detail: 'CDP evaluation error: small',
+  });
+  const hugeEvaluation = `CDP evaluation error: head ${'Z'.repeat(20000)} UNIQUE_TAIL_MARKER`;
+  siteToolCtl.evaluate = async () => { throw Object.assign(new Error(hugeEvaluation), { isEvaluationError: true }); };
+  const hugeTool = await siteToolCtl.callSiteTool(12, { tool: 'dump' });
+  assert.strictEqual(hugeTool.ok, false);
+  assert.strictEqual(hugeTool.reason, 'tool_error');
+  assert.ok(hugeTool.detail.startsWith('CDP evaluation error: head'));
+  assert.ok(hugeTool.detail.includes('[truncated: showing'));
+  assert.ok(!hugeTool.detail.includes('UNIQUE_TAIL_MARKER'));
+  siteToolCtl.evaluate = async () => { throw new Error('CDP 응답 시간 초과: Runtime.evaluate'); };
+  await assert.rejects(() => siteToolCtl.callSiteTool(12, { tool: 'dump' }), /CDP 응답 시간 초과/);
+  const dialogError = new Error('dialog opened: alert "hi"');
+  dialogError.isDialogOpened = true;
+  dialogError.dialog = { type: 'alert', message: 'hi' };
+  siteToolCtl.evaluate = async () => { throw dialogError; };
+  const dialogTool = await siteToolCtl.callSiteTool(12, { tool: 'dump' });
+  assert.strictEqual(dialogTool.dialog, true);
+  assert.ok(dialogTool.detail.includes('dialog opened'));
 
   const readDoc = { querySelector: () => null, body: { tagName: 'BODY', textContent: 'Article body' } };
   const read = new Function('document', 'window', `return ${buildReadTextScript()}`)(readDoc, {});
@@ -13169,6 +13197,80 @@ async function testLoopFailureCapAndScheduledCaps() {
   console.log('✓ Consecutive failure abortion and scheduled limits verified.');
 }
 
+async function testLongCallToolFailureStaysBounded() {
+  console.log('\n[TEST] A long call_tool exception stays within the failure reason cap...');
+  const previousChrome = globalThis.chrome;
+  const originalDebug = console.debug;
+  const debugArgs = [];
+  console.debug = (...args) => { debugArgs.push(args); };
+  const exceptionDetails = { exception: { description: 'boom' }, stack: 'S'.repeat(40000), tail: 'UNIQUE_TAIL_MARKER' };
+  const long = `CDP evaluation error: ${JSON.stringify(exceptionDetails)}`;
+  try {
+    const tab = { id: 715, url: 'https://example.com/tools', title: 'Tools', windowId: 1 };
+    globalThis.chrome = { tabs: { get: async () => tab, query: async () => [tab] } };
+    let calls = 0;
+    const cdp = new CdpController();
+    cdp.session = { tabId: tab.id, target: { tabId: tab.id } };
+    cdp.beginSession = async () => null;
+    cdp.endSession = async () => {};
+    cdp.isPageHidden = async () => false;
+    cdp.capturePanelShot = async () => '';
+    cdp.takeSnapshot = async () => ({
+      url: tab.url, title: tab.title, visibleText: 'page', interactiveElements: [],
+    });
+    cdp.sendCommand = async (_target, method) => {
+      assert.strictEqual(method, 'Runtime.evaluate');
+      calls += 1;
+      return { exceptionDetails };
+    };
+    const statuses = [];
+    const logs = [];
+    const bridge = {
+      async queryAction() {
+        return { success: true, action: { action: 'call_tool', tool: 'dump', args: {} } };
+      },
+    };
+    const loop = new AgentLoop({
+      cdpController: cdp,
+      maxConsecutiveFailures: 3,
+      onStepLog(entry) { logs.push(entry); },
+      onStatusChange(status) { statuses.push(status); },
+    });
+    const result = await loop.start({ goal: 'call the tool', targetTabId: 715, bridgeClient: bridge });
+    assert.strictEqual(result.success, false);
+    assert.strictEqual(calls, 3);
+    const errorStatus = statuses.find((status) => status.status === 'error');
+    assert.ok(errorStatus);
+    assert.ok(errorStatus.text.length <= FAILURE_REASON_CAP, `statusTextLen=${errorStatus.text.length}`);
+    assert.ok(errorStatus.text.includes('3회 반복'));
+    assert.ok(errorStatus.text.includes('tool_error'));
+    assert.strictEqual(result.reason, errorStatus.text);
+    assert.ok(result.reason.length <= FAILURE_REASON_CAP);
+    assert.ok(!errorStatus.text.includes('UNIQUE_TAIL_MARKER'));
+    for (const entry of loop.history) {
+      assert.ok(!entry.reason || entry.reason.length <= FAILURE_REASON_CAP, `historyReasonLen=${entry.reason?.length}`);
+      assert.ok(!String(entry.reason || '').includes('UNIQUE_TAIL_MARKER'));
+    }
+    const retries = logs.filter((entry) => entry.action === 'call_tool' && entry.status === '재시도');
+    assert.strictEqual(retries.length, 2);
+    for (const entry of retries) {
+      assert.ok(entry.reason.includes('사이트 도구 실행 중 예외가 발생했습니다'));
+      assert.ok(entry.reason.includes('tool_error'));
+    }
+    for (const entry of logs) {
+      assert.ok(!entry.reason || entry.reason.length <= FAILURE_REASON_CAP, `stepReasonLen=${entry.reason?.length}`);
+      assert.ok(!String(entry.reason || '').includes('UNIQUE_TAIL_MARKER'));
+      assert.ok(!String(entry.reason || '').includes('대상을 찾지 못했거나'));
+    }
+    assert.ok(debugArgs.some((args) => args.includes(long)));
+    assert.ok(statuses.every((status) => String(status.text || '').length <= FAILURE_REASON_CAP));
+  } finally {
+    console.debug = originalDebug;
+    globalThis.chrome = previousChrome;
+  }
+  console.log('✓ Long call_tool exceptions stay within the failure reason cap.');
+}
+
 async function testUnchangingRepetitionAndInteractiveCaps() {
   console.log('\n[TEST] AgentLoop interactive caps and unchanging repetition abortion...');
   const previousChrome = globalThis.chrome;
@@ -16670,6 +16772,7 @@ async function runAll() {
   testModelAndEffortAreIndependent();
   await testDefaultModelFollowsNewerListing();
   await testLoopFailureCapAndScheduledCaps();
+  await testLongCallToolFailureStaysBounded();
   await testUnchangingRepetitionAndInteractiveCaps();
   await testAgentLoopBatchExecution();
   testNormalizeUrlUnit();
