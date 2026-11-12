@@ -24,8 +24,8 @@ test('boolean and omitted press_enter pass through unchanged', () => {
   assert.equal(extractAndValidateAction({ action: 'scroll', direction: 'down', amount: null, reason: 'scroll' }).amount, null);
 });
 
-test('scroll amount accepts only positive integers or positive integer strings', () => {
-  for (const amount of ['500px', 'abc', '', ' ', '\t', '1.5', '1e3', '0', '-100', '99999999999999999999999', 0, -100, 1.5, true, [], {}]) {
+test('scroll amount accepts only non-negative integers or integer strings', () => {
+  for (const amount of ['500px', 'abc', '', ' ', '\t', '1.5', '1e3', '-100', '99999999999999999999999', -100, 1.5, true, [], {}]) {
     const scroll = { action: 'scroll', direction: 'down', amount, reason: 'scroll' };
     for (const input of [
       scroll,
@@ -34,10 +34,10 @@ test('scroll amount accepts only positive integers or positive integer strings',
       { structured_output: structuredClone(scroll) },
       JSON.stringify(scroll),
     ]) {
-      assert.throws(() => extractAndValidateAction(input), /"amount" to be a positive integer/, String(amount));
+      assert.throws(() => extractAndValidateAction(input), /"amount" to be a non-negative integer/, String(amount));
     }
   }
-  for (const amount of [1, 500, '500']) {
+  for (const amount of [0, '0', 1, 500, '500']) {
     assert.equal(extractAndValidateAction({ action: 'scroll', direction: 'down', amount, reason: 'scroll' }).amount, amount);
   }
 });
