@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import {
   classifyRiskyAction,
   createRiskyState,
+  isSamePointTarget,
   markRiskyAllowed,
   normalizeAllowedHosts,
   originKeyOf,
@@ -284,7 +285,7 @@ test('cross-origin link clicks, javascript, and history back/forward trigger con
   assert.equal(
     classifyRiskyAction({
       action: { action: 'click', ref: 1 },
-      targetElement: { ref: 1, tag: 'a', text: '상품', href: '/items/1' },
+      targetElement: { ref: 1, tag: 'a', text: '상품', href: '/items/1', resolvedHref: 'https://app.example.com/items/1' },
       currentUrl: 'https://app.example.com/',
       state,
       normalizeUrl,
@@ -295,7 +296,7 @@ test('cross-origin link clicks, javascript, and history back/forward trigger con
   assert.equal(
     classifyRiskyAction({
       action: { action: 'click', ref: 1 },
-      targetElement: { ref: 1, tag: 'a', text: '허용 링크', href: 'https://allowed.example.com/home' },
+      targetElement: { ref: 1, tag: 'a', text: '허용 링크', href: 'https://allowed.example.com/home', resolvedHref: 'https://allowed.example.com/home' },
       currentUrl: 'https://app.example.com/',
       state,
       normalizeUrl,
@@ -305,7 +306,7 @@ test('cross-origin link clicks, javascript, and history back/forward trigger con
 
   const crossLink = classifyRiskyAction({
     action: { action: 'click', ref: 1 },
-    targetElement: { ref: 1, tag: 'a', text: '외부 사이트', href: 'https://other.example.com/page' },
+    targetElement: { ref: 1, tag: 'a', text: '외부 사이트', href: 'https://other.example.com/page', resolvedHref: 'https://other.example.com/page' },
     currentUrl: 'https://app.example.com/',
     state,
     normalizeUrl,
@@ -434,4 +435,42 @@ test('press_key confirms when the activation key is the last token of a modifier
   for (const key of ['Control+a', 'Shift+Tab', 'Escape']) {
     assert.equal(classifyRiskyAction({ action: { action: 'press_key', key }, currentUrl }), null);
   }
+});
+
+test('press_key confirms when the activation key has surrounding whitespace or a line break', () => {
+  const currentUrl = 'https://app.example.com/';
+  for (const key of [' Enter', 'Enter ', 'Enter\n', 'Control+ Enter', '\r', '\n', ' ']) {
+    assert.equal(classifyRiskyAction({ action: { action: 'press_key', key }, currentUrl })?.kind, 'press_key');
+  }
+});
+
+test('whitespace-only click names are nameless and need confirmation', () => {
+  const result = classifyRiskyAction({
+    action: { action: 'click', ref: 8 },
+    targetElement: { ref: 8, tag: 'button', text: ' ', ariaLabel: '   ', name: '\n', placeholder: '', href: '', flags: {} },
+    currentUrl: 'https://app.example.com/',
+    state: createRiskyState(),
+    normalizeUrl,
+  });
+  assert.equal(result?.kind, 'unverified_click');
+});
+
+test('links resolve against the document base before the origin check', () => {
+  const result = classifyRiskyAction({
+    action: { action: 'click', ref: 9 },
+    targetElement: { ref: 9, tag: 'a', text: '자료', href: '/docs', resolvedHref: 'https://docs.other.example.net/docs', flags: {} },
+    currentUrl: 'https://app.example.com/',
+    state: createRiskyState(),
+    normalizeUrl,
+  });
+  assert.equal(result?.kind, 'new_origin');
+  assert.equal(result?.targetHost, 'docs.other.example.net');
+});
+
+test('a confirmed point is stale when the element under it changes', () => {
+  const before = { tag: 'button', role: '', ariaLabel: '', text: '결제하기', name: '', placeholder: '', resolvedHref: '' };
+  assert.equal(isSamePointTarget(before, { ...before }), true);
+  assert.equal(isSamePointTarget(before, { ...before, text: '취소' }), false);
+  assert.equal(isSamePointTarget(before, { ...before, resolvedHref: 'https://pay.example.net/' }), false);
+  assert.equal(isSamePointTarget(before, null), false);
 });

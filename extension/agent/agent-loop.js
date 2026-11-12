@@ -10,6 +10,7 @@ import { createSecretVault } from '../secret-values.js';
 import {
   classifyRiskyAction,
   createRiskyState,
+  isSamePointTarget,
   markRiskyAllowed,
   normalizeAllowedHosts,
   originKeyOf,
@@ -1523,17 +1524,22 @@ export class AgentLoop {
       }
       return { status: 'stop', reason: this.stopReason || stopReason };
     }
-    if (decision === 'skip') {
+    const pointChanged = decision === 'allow'
+      && Boolean(inspectedElement)
+      && !isSamePointTarget(inspectedElement, await ignoreErrorAsync(() => this.cdpController.inspectPoint(this.targetTabId, { x: action.x, y: action.y }), null));
+    if (decision === 'skip' || pointChanged) {
       this.consecutiveFailures = { key: '', count: 0 };
       this.replayRecordingInvalid = true;
       this.activeReplay = null;
-      const skipReason = '사용자가 이번 동작을 건너뛰었습니다. 이 동작을 다시 시도하지 말고 다른 방법을 찾거나 사용자에게 안내하세요.';
+      const skipReason = pointChanged
+        ? '확인 뒤 클릭 대상을 다시 확인하지 못했거나 대상이 바뀌어 이번 동작을 실행하지 않았습니다. 이 동작을 다시 시도하지 말고 새 스냅샷에서 대상을 다시 확인하세요.'
+        : '사용자가 이번 동작을 건너뛰었습니다. 이 동작을 다시 시도하지 말고 다른 방법을 찾거나 사용자에게 안내하세요.';
       this.recordHistory(snapshot, action, 'skipped', skipReason);
       this.onStepLog({
         step: this.currentStep,
         url: snapshot?.url || '',
         action: formattedAction,
-        reason: '사용자 확인에서 이번 동작을 건너뛰었습니다.',
+        reason: pointChanged ? '확인 후 클릭 대상을 다시 확인하지 못했거나 대상이 바뀌어 실행하지 않았습니다.' : '사용자 확인에서 이번 동작을 건너뛰었습니다.',
         badge: 'auto',
         status: '건너뜀',
       });

@@ -4,6 +4,12 @@ import { clipText, publicPageUrl } from './page-tools.js';
 
 const HOST_PATTERN = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
 const RISKY_CLICK_NAME_PATTERN = /결제|삭제|발송|구매|주문|송금|이체|환불|해지|탈퇴|구독\s*취소|계정\s*비활성화|(?<![a-z])(?:paypal|pay(?:s|ing|ment|ments)?|checkout|purchas(?:e|es|ed|ing)|buy|orders?|transfers?|refunds?|withdraw(?:s|al|als|ing|n)?|deactivat(?:e|es|ed|ing|ion|ions)|revok(?:e|es|ed|ing)|eras(?:e|es|ed|ing)|empty\s+(?:the\s+)?trash|close\s+(?:my\s+|your\s+|the\s+)?accounts?|cancel\s+(?:my\s+|your\s+|the\s+)?(?:orders?|subscriptions?|membership)|unsubscribe(?:s|d)?|remove(?:s|d)?|delet(?:e|es|ed|ing|ion|ions)|(?:re)?send(?:s|ing)?)(?![a-z])/i;
+const RISKY_KEY_PATTERN = /^(?:enter|return|numpadenter|space|spacebar)?$/i;
+const POINT_TARGET_FIELDS = ['tag', 'role', 'ariaLabel', 'text', 'name', 'placeholder', 'resolvedHref'];
+
+function pressedKeyName(key) {
+  return String(key ?? '').split('+').pop().trim();
+}
 
 function normalizeHostToken(raw) {
   const token = String(raw ?? '').trim().toLowerCase();
@@ -84,6 +90,11 @@ export function isRiskyClickName(name) {
   return RISKY_CLICK_NAME_PATTERN.test(separated);
 }
 
+export function isSamePointTarget(before, after) {
+  if (!before || !after) return false;
+  return POINT_TARGET_FIELDS.every((field) => String(before[field] ?? '') === String(after[field] ?? ''));
+}
+
 export function createRiskyState({ allowedHosts = [], confirmedOrigins = [], initialUrl = '' } = {}) {
   const normalizedHosts = normalizeAllowedHosts(allowedHosts);
   const confirmed = new Set(
@@ -140,14 +151,11 @@ function checkOriginChange(destUrl, currentUrl, state) {
   };
 }
 
-function resolveLinkHref(href, currentUrl) {
-  if (typeof href !== 'string' || !href.trim()) return '';
+function safeLinkHref(resolvedHref) {
+  if (typeof resolvedHref !== 'string' || !resolvedHref) return '';
   try {
-    const resolved = new URL(href, currentUrl || undefined);
-    if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:' && resolved.protocol !== 'file:') {
-      return '';
-    }
-    return resolved.href;
+    const { protocol, href } = new URL(resolvedHref);
+    return protocol === 'http:' || protocol === 'https:' || protocol === 'file:' ? href : '';
   } catch (_) {
     return '';
   }
@@ -221,7 +229,7 @@ export function classifyRiskyAction({
 
   if (actionType === 'drag'
       || (actionType === 'dialog' && action.accept === true)
-      || (actionType === 'press_key' && /^(?:enter|return|numpadenter|space|spacebar| )$/i.test(String(action.key || '').split('+').pop()))) {
+      || (actionType === 'press_key' && RISKY_KEY_PATTERN.test(pressedKeyName(action.key)))) {
     return {
       kind: actionType,
       action: actionType,
@@ -284,14 +292,14 @@ export function classifyRiskyAction({
         detail: coords,
       };
     }
-    const resolvedHref = resolveLinkHref(el.href, currentUrl);
+    const resolvedHref = safeLinkHref(el.resolvedHref);
     const crossOriginLink = resolvedHref ? checkOriginChange(resolvedHref, currentUrl, state) : null;
     const candidates = [
       el.ariaLabel,
       el.placeholder,
       el.text,
       el.name,
-    ].filter(Boolean).map((value) => String(value).replace(/\s+/g, ' ').trim());
+    ].map((value) => String(value ?? '').replace(/\s+/g, ' ').trim()).filter(Boolean);
     if (candidates.some((text) => isRiskyClickName(text))) {
       const targetName = elementTargetName(el);
       return {
