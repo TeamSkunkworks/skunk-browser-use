@@ -11,7 +11,8 @@ export function summarizeHistoryPeriod(entries, days, now = Date.now()) {
     if (!(entry.startedAt >= now - days * DAY_MS && entry.startedAt <= now)) continue;
     for (const group of [groups[0], groups[entry.scheduled ? 2 : 1]]) {
       group.count++;
-      group.outcomes[entry.outcome in group.outcomes ? entry.outcome : 'error']++;
+      const outcomeKey = entry.outcome === 'needs_confirm' ? 'paused' : (entry.outcome in group.outcomes ? entry.outcome : 'error');
+      group.outcomes[outcomeKey]++;
       if (entry.hasTokens) {
         group.totalTokens += entry.totalTokens;
         group.tokenSamples.push(entry.totalTokens);

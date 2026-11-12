@@ -2280,6 +2280,172 @@ async function runE2ETests() {
   assert.strictEqual(loop43.isRunning, false);
   console.log('✓ Scenario 44 passed: Changing results of a repeated javascript call are not progress');
 
+  console.log('[Scenario 45] confirmRiskyActions pauses before risky actions and handles allow, skip, stop, and allowedHosts');
+  {
+    setupMockChrome([
+      { id: 500, url: 'https://shop.example.com/cart', title: 'Cart' },
+      { id: 501, url: 'https://other.example.com/', title: 'Other' },
+    ]);
+    const cdp = new MockCdpController();
+    cdp.mockSnapshot = {
+      url: 'https://shop.example.com/cart',
+      title: 'Cart',
+      visibleText: '장바구니',
+      interactiveElements: [
+        { ref: 1, tag: 'input', type: 'text', text: '카드 번호', flags: { isPayment: true, isIdentity: false, isPassword: false } },
+        { ref: 2, tag: 'button', text: '결제하기', flags: {} },
+        { ref: 3, tag: 'button', text: '다음', flags: {} },
+      ],
+    };
+    cdp.takeSnapshot = async (tabId) => ({
+      ...cdp.mockSnapshot,
+      url: (await chrome.tabs.get(tabId)).url,
+    });
+    const prompts = [];
+    const decisions = ['skip', 'allow', 'allow', 'allow'];
+    const bridge = new MockBridgeClient([
+      { action: 'click', ref: 3, reason: 'safe next' },
+      { action: 'type', ref: 1, text: '4111-1111', reason: 'pay card' },
+      { action: 'click', ref: 2, reason: 'pay submit' },
+      { action: 'navigate', url: 'https://sub.shop.example.com/receipt', reason: 'subdomain' },
+      { action: 'navigate', url: 'https://sub.shop.example.com/detail', reason: 'same confirmed origin' },
+      { action: 'close_tab', tabId: 501, reason: 'close pre-existing tab' },
+      { action: 'done', message: '완료' },
+    ]);
+    const loop = new AgentLoop({
+      cdpController: cdp,
+      confirmRiskyActions: true,
+      maxUnchangedSteps: 20,
+      onConfirmRisky: async (info) => {
+        prompts.push({ kind: info.kind, action: info.action, targetHost: info.targetHost });
+        return decisions.shift();
+      },
+    });
+    const res = await loop.start({ goal: '결제 진행', targetTabId: 500, bridgeClient: bridge });
+    assert.strictEqual(res.success, true);
+    assert.deepStrictEqual(prompts, [
+      { kind: 'payment_input', action: 'type', targetHost: 'shop.example.com' },
+      { kind: 'risky_click', action: 'click', targetHost: 'shop.example.com' },
+      { kind: 'new_origin', action: 'navigate', targetHost: 'sub.shop.example.com' },
+      { kind: 'close_tab', action: 'close_tab', targetHost: 'other.example.com' },
+    ]);
+    assert.ok(!cdp.executedActions.some((a) => a.type === 'type'));
+    assert.ok(cdp.executedActions.some((a) => a.type === 'click' && a.ref === 3));
+    assert.ok(cdp.executedActions.some((a) => a.type === 'click' && a.ref === 2));
+    assert.ok(loop.history.some((row) => row.action === 'type' && row.status === 'skipped'));
+
+    setupMockChrome([{ id: 510, url: 'https://start.example.com/', title: 'Start' }]);
+    const allowedPrompts = [];
+    const allowedBridge = new MockBridgeClient([
+      { action: 'navigate', url: 'https://allowed.example.com/a', reason: 'exact host allowed' },
+      { action: 'new_tab', url: 'https://sub.allowed.example.com/b', reason: 'subdomain still prompts' },
+      { action: 'done', message: '중지됨' },
+    ]);
+    const allowedLoop = new AgentLoop({
+      cdpController: new MockCdpController(),
+      confirmRiskyActions: true,
+      allowedHosts: ['allowed.example.com'],
+      onConfirmRisky: async (info) => {
+        allowedPrompts.push(info.targetHost);
+        return 'stop';
+      },
+    });
+    const stopRes = await allowedLoop.start({ goal: '허용 호스트 확인', targetTabId: 510, bridgeClient: allowedBridge });
+    assert.strictEqual(stopRes.success, false);
+    assert.match(stopRes.reason, /중지/);
+    assert.deepStrictEqual(allowedPrompts, ['sub.allowed.example.com']);
+
+    setupMockChrome([{ id: 520, url: 'https://shop.example.com/cart', title: 'Cart' }]);
+    const batchCdp = new MockCdpController();
+    batchCdp.mockSnapshot = cdp.mockSnapshot;
+    const batchBridge = new MockBridgeClient([
+      {
+        action: 'batch',
+        actions: [
+          { action: 'click', ref: 3, reason: 'safe step' },
+          { action: 'click', ref: 2, reason: 'pay step' },
+        ],
+      },
+      { action: 'done', message: '배치 건너뜀 후 완료' },
+    ]);
+    const batchLoop = new AgentLoop({
+      cdpController: batchCdp,
+      confirmRiskyActions: true,
+      onConfirmRisky: async () => 'skip',
+    });
+    const batchRes = await batchLoop.start({ goal: '배치 확인', targetTabId: 520, bridgeClient: batchBridge });
+    assert.strictEqual(batchRes.success, true);
+    assert.strictEqual(batchCdp.executedActions.filter((a) => a.ref === 3).length, 1);
+    assert.strictEqual(batchCdp.executedActions.filter((a) => a.ref === 2).length, 0);
+  }
+  console.log('✓ Scenario 45 passed: confirmRiskyActions allow, skip, stop, allowedHosts, and batch');
+
+  console.log('[Scenario 46] Scheduled run with confirmRiskyActions stops with needs_confirm unless allowRisky is true');
+  {
+    setupMockChrome([{ id: 600, url: 'about:blank', title: 'Blank' }]);
+    const cdpStop = new MockCdpController();
+    const bridgeStop = new MockBridgeClient([
+      { action: 'navigate', url: 'https://pay.example.com/bill', reason: 'open payment' },
+      { action: 'done', message: '완료' },
+    ]);
+    const scheduledStop = new AgentLoop({
+      cdpController: cdpStop,
+      isScheduled: true,
+      confirmRiskyActions: true,
+      allowRisky: false,
+    });
+    const stopRes = await scheduledStop.start({ goal: '예약 결제', targetTabId: 600, bridgeClient: bridgeStop });
+    assert.strictEqual(stopRes.success, false);
+    assert.strictEqual(stopRes.outcome, 'needs_confirm');
+    assert.strictEqual(describeRunResult(stopRes).outcome, 'needs_confirm');
+    assert.strictEqual((await chrome.tabs.get(600)).url, 'about:blank');
+
+    setupMockChrome([{ id: 601, url: 'about:blank', title: 'Blank' }]);
+    const bridgePass = new MockBridgeClient([
+      { action: 'navigate', url: 'https://pay.example.com/bill', reason: 'open payment' },
+      { action: 'done', message: '통과 완료' },
+    ]);
+    const scheduledPass = new AgentLoop({
+      cdpController: new MockCdpController(),
+      isScheduled: true,
+      confirmRiskyActions: true,
+      allowRisky: true,
+    });
+    const passRes = await scheduledPass.start({ goal: '허용된 예약', targetTabId: 601, bridgeClient: bridgePass });
+    assert.strictEqual(passRes.success, true);
+    assert.strictEqual((await chrome.tabs.get(601)).url, 'https://pay.example.com/bill');
+  }
+  console.log('✓ Scenario 46 passed: Scheduled runs return needs_confirm by default and pass with allowRisky: true');
+
+  console.log('[Scenario 47] confirmRiskyActions does not prompt again on full-scope shell or write_file');
+  {
+    setupMockChrome([{ id: 700, url: 'https://local.example.com/', title: 'Local' }]);
+    const localCalls = [];
+    const promptCalls = [];
+    const localBridge = new MockBridgeClient([
+      { action: 'write_file', path: '/tmp/out.txt', content: 'hi', reason: 'write' },
+      { action: 'shell', command: 'echo ok', reason: 'run shell' },
+      { action: 'done', message: '로컬 완료' },
+    ]);
+    localBridge.runLocalAction = async (payload) => {
+      localCalls.push(payload.action);
+      return { success: true, detail: 'ok' };
+    };
+    const localLoop = new AgentLoop({
+      cdpController: new MockCdpController(),
+      confirmRiskyActions: true,
+      onConfirmRisky: async (info) => {
+        promptCalls.push(info);
+        return 'allow';
+      },
+    });
+    const res = await localLoop.start({ goal: '로컬 작업', targetTabId: 700, bridgeClient: localBridge, scope: 'full' });
+    assert.strictEqual(res.success, true);
+    assert.deepStrictEqual(localCalls, ['write_file', 'shell']);
+    assert.deepStrictEqual(promptCalls, []);
+  }
+  console.log('✓ Scenario 47 passed: shell and write_file do not trigger per-action confirmation');
+
   console.log('\nAll End-to-End Simulation Scenarios Passed Successfully!');
 }
 

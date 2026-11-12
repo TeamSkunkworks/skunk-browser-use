@@ -1,0 +1,210 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  classifyRiskyAction,
+  createRiskyState,
+  markRiskyAllowed,
+  normalizeAllowedHosts,
+  originKeyOf,
+  parseAllowedHosts,
+} from '../extension/agent/risky-actions.js';
+import { normalizeUrl } from '../extension/agent/agent-loop.js';
+
+test('parseAllowedHosts splits, lowercases, punycodes, and rejects non-hostnames', () => {
+  assert.deepEqual(parseAllowedHosts('Example.COM, shop.test localhost'), ['example.com', 'shop.test', 'localhost']);
+  assert.deepEqual(parseAllowedHosts('한국.kr'), ['xn--3e0b707e.kr']);
+  assert.deepEqual(parseAllowedHosts(''), []);
+  assert.throws(() => parseAllowedHosts('https://example.com'), /호스트/);
+  assert.throws(() => parseAllowedHosts('*.example.com'), /호스트/);
+  assert.throws(() => parseAllowedHosts('example.com/path'), /호스트/);
+});
+
+test('normalizeAllowedHosts drops malformed values instead of widening', () => {
+  assert.deepEqual(normalizeAllowedHosts(['Good.COM', '*.bad.com', 'https://bad.com', 'ok.test']), ['good.com', 'ok.test']);
+});
+
+test('new origin check confirms once when allowedHosts is empty and never auto-allows subdomains', () => {
+  const state = createRiskyState({ allowedHosts: [], initialUrl: 'https://shop.example.com/cart' });
+
+  assert.equal(
+    classifyRiskyAction({
+      action: { action: 'navigate', url: 'https://shop.example.com/checkout' },
+      currentUrl: 'https://shop.example.com/cart',
+      state,
+      normalizeUrl,
+    }),
+    null,
+  );
+
+  const crossOrigin = classifyRiskyAction({
+    action: { action: 'navigate', url: 'https://pay.example.com/start' },
+    currentUrl: 'https://shop.example.com/cart',
+    state,
+    normalizeUrl,
+  });
+  assert.equal(crossOrigin?.kind, 'new_origin');
+  assert.equal(crossOrigin?.targetHost, 'pay.example.com');
+
+  markRiskyAllowed(state, crossOrigin);
+
+  assert.equal(
+    classifyRiskyAction({
+      action: { action: 'new_tab', url: 'https://pay.example.com/confirm' },
+      currentUrl: 'https://shop.example.com/cart',
+      state,
+      normalizeUrl,
+    }),
+    null,
+  );
+
+  const subdomain = classifyRiskyAction({
+    action: { action: 'navigate', url: 'https://sub.pay.example.com/' },
+    currentUrl: 'https://pay.example.com/confirm',
+    state,
+    normalizeUrl,
+  });
+  assert.equal(subdomain?.kind, 'new_origin');
+  assert.equal(subdomain?.targetHost, 'sub.pay.example.com');
+});
+
+test('explicit allowedHosts allows only exact hostnames and ignores subdomains', () => {
+  const state = createRiskyState({ allowedHosts: ['example.com'], initialUrl: 'https://start.test/' });
+
+  assert.equal(
+    classifyRiskyAction({
+      action: { action: 'navigate', url: 'https://example.com/items' },
+      currentUrl: 'https://start.test/',
+      state,
+      normalizeUrl,
+    }),
+    null,
+  );
+
+  const sub = classifyRiskyAction({
+    action: { action: 'new_tab', url: 'https://www.example.com/' },
+    currentUrl: 'https://example.com/items',
+    state,
+    normalizeUrl,
+  });
+  assert.equal(sub?.kind, 'new_origin');
+  assert.equal(sub?.targetHost, 'www.example.com');
+});
+
+test('isPayment and isIdentity inputs trigger confirmation while password and normal inputs do not', () => {
+  const state = createRiskyState();
+  const payment = classifyRiskyAction({
+    action: { action: 'type', ref: 1, text: '4111' },
+    targetElement: { ref: 1, tag: 'input', text: '카드 번호', flags: { isPayment: true, isIdentity: false, isPassword: false } },
+    currentUrl: 'https://pay.example.com/',
+    state,
+    normalizeUrl,
+  });
+  assert.equal(payment?.kind, 'payment_input');
+  assert.equal(payment?.targetHost, 'pay.example.com');
+
+  const identity = classifyRiskyAction({
+    action: { action: 'form_input', ref: 2, text: '900101-1234567' },
+    targetElement: { ref: 2, tag: 'input', text: '주민등록번호', flags: { isPayment: false, isIdentity: true, isPassword: false } },
+    currentUrl: 'https://auth.example.com/',
+    state,
+    normalizeUrl,
+  });
+  assert.equal(identity?.kind, 'identity_input');
+
+  assert.equal(
+    classifyRiskyAction({
+      action: { action: 'type', ref: 3, text: 'pw' },
+      targetElement: { ref: 3, tag: 'input', type: 'password', flags: { isPayment: false, isIdentity: false, isPassword: true } },
+      currentUrl: 'https://auth.example.com/',
+      state,
+      normalizeUrl,
+    }),
+    null,
+  );
+});
+
+test('clicks matching 결제·삭제·발송 and uploads trigger confirmation', () => {
+  const state = createRiskyState();
+  for (const label of ['지금 결제하기', '계정 삭제', '메일 발송', 'Pay Now', 'Delete Account', 'Send Email']) {
+    const res = classifyRiskyAction({
+      action: { action: 'click', ref: 1 },
+      targetElement: { ref: 1, tag: 'button', text: label },
+      currentUrl: 'https://app.example.com/',
+      state,
+      normalizeUrl,
+    });
+    assert.equal(res?.kind, 'risky_click', `expected risky click for ${label}`);
+  }
+
+  for (const label of ['검색', '제출', 'Display Settings', 'Descending']) {
+    assert.equal(
+      classifyRiskyAction({
+        action: { action: 'click', ref: 1 },
+        targetElement: { ref: 1, tag: 'button', text: label },
+        currentUrl: 'https://app.example.com/',
+        state,
+        normalizeUrl,
+      }),
+      null,
+      `did not expect risky click for ${label}`,
+    );
+  }
+
+  const upload = classifyRiskyAction({
+    action: { action: 'upload', ref: 4, path: '/tmp/doc.pdf' },
+    currentUrl: 'https://app.example.com/',
+    state,
+    normalizeUrl,
+  });
+  assert.equal(upload?.kind, 'upload');
+  assert.equal(upload?.targetHost, 'app.example.com');
+});
+
+test('close_tab triggers only for pre-existing tabs, and shell/write_file never trigger', () => {
+  const state = createRiskyState();
+  const preExistingTabIds = new Set([10, 11]);
+  const openedTabIds = new Set([20]);
+
+  const closingExisting = classifyRiskyAction({
+    action: { action: 'close_tab', tabId: 10 },
+    currentUrl: 'https://app.example.com/',
+    state,
+    preExistingTabIds,
+    openedTabIds,
+    targetTabId: 10,
+    closingTab: { id: 10, url: 'https://bank.example.com/', title: 'Bank' },
+    normalizeUrl,
+  });
+  assert.equal(closingExisting?.kind, 'close_tab');
+  assert.equal(closingExisting?.targetHost, 'bank.example.com');
+
+  assert.equal(
+    classifyRiskyAction({
+      action: { action: 'close_tab', tabId: 20 },
+      currentUrl: 'https://app.example.com/',
+      state,
+      preExistingTabIds,
+      openedTabIds,
+      targetTabId: 20,
+      closingTab: { id: 20, url: 'https://app.example.com/', title: 'Opened' },
+      normalizeUrl,
+    }),
+    null,
+  );
+
+  for (const localAction of ['shell', 'write_file']) {
+    assert.equal(
+      classifyRiskyAction({
+        action: { action: localAction, command: 'rm -rf /tmp/x', path: '/tmp/x' },
+        currentUrl: 'https://app.example.com/',
+        state,
+        preExistingTabIds,
+        openedTabIds,
+        normalizeUrl,
+      }),
+      null,
+    );
+  }
+
+  assert.notEqual(originKeyOf('about:blank'), originKeyOf('file:///tmp/a.html'));
+});

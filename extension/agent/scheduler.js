@@ -37,6 +37,12 @@ function assignNotifyOnChangeOnly(record, shortcut) {
   else delete record.notifyOnChangeOnly;
 }
 
+function assignAllowRisky(record, shortcut) {
+  if (!Object.prototype.hasOwnProperty.call(shortcut, 'allowRisky')) return;
+  if (shortcut.allowRisky === true) record.allowRisky = true;
+  else delete record.allowRisky;
+}
+
 function assignReplayPath(record, shortcut, previous) {
   const provided = Object.prototype.hasOwnProperty.call(shortcut, 'replayPath');
   const promptChanged = previous != null && previous.prompt !== record.prompt;
@@ -238,6 +244,7 @@ function upsertShortcut(list, shortcut, now) {
     assignTokenBudget(next, shortcut);
     assignCloseTabsOnSuccess(next, shortcut);
     assignNotifyOnChangeOnly(next, shortcut);
+    assignAllowRisky(next, shortcut);
     assignReplayPath(next, shortcut, existing);
     list[existingIdx] = next;
   } else {
@@ -252,6 +259,7 @@ function upsertShortcut(list, shortcut, now) {
     assignTokenBudget(created, shortcut);
     assignCloseTabsOnSuccess(created, shortcut);
     assignNotifyOnChangeOnly(created, shortcut);
+    assignAllowRisky(created, shortcut);
     assignReplayPath(created, shortcut, null);
     list.push(created);
   }

@@ -89,6 +89,10 @@
         <p class="attachment-hint hidden" id="attachmentHint" role="status" aria-live="polite"></p>
         <label class="sr-only" for="promptInput">요청 입력</label>
         <textarea id="promptInput" class="composer-input" rows="1" placeholder="무엇이든 시켜보세요  ·  / 로 단축키"></textarea>
+        <div class="allowed-hosts-row hidden" id="allowedHostsRow">
+          <label class="sr-only" for="allowedHostsInput">이번 실행 허용 호스트</label>
+          <input type="text" id="allowedHostsInput" class="allowed-hosts-input" placeholder="이번 실행 허용 호스트 (선택, 예: example.com)" autocomplete="off" spellcheck="false">
+        </div>
         <div class="composer-row">
           <button type="button" class="tab-chip" id="tabContextPill" title="대상 탭" aria-expanded="false" aria-controls="tabPicker">
             <span class="tab-chip-icon" id="contextIcon"></span>
@@ -131,7 +135,7 @@
 
       <p class="dock-note">
         <svg class="i" width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3L5.5 13H11l-1 8 7.5-10H12z"/></svg>
-        확인 없이 바로 실행됩니다
+        <span id="dockNoteText">확인 없이 바로 실행됩니다</span>
       </p>
     </footer>
 
@@ -221,6 +225,13 @@
                 <span class="row-hint" id="drawerModelScreenHint">켜면 매 관찰마다 화면을 이미지로 모델에 보냅니다(실행당 최대 20장). 가림 처리된 입력값도 이미지에 보이며 토큰 사용량이 늘어납니다.</span>
               </div>
               <input type="checkbox" id="drawerModelScreenToggle" class="switch" role="switch">
+            </div>
+            <div class="row">
+              <div class="row-text">
+                <label class="row-label" for="drawerConfirmRiskyActionsToggle">위험 동작 전 확인</label>
+                <span class="row-hint">새 출처 이동, 결제·신원 입력, 결제·삭제·발송 클릭, 파일 업로드, 기존 탭 닫기 전에 확인합니다</span>
+              </div>
+              <input type="checkbox" id="drawerConfirmRiskyActionsToggle" class="switch" role="switch">
             </div>
             <div class="row">
               <div class="row-text">
@@ -438,6 +449,15 @@
                   <span class="row-hint">직전 성공 답변과 같으면 완료 알림을 생략해요. 첫 회차와 실패·중지 알림은 표시합니다</span>
                 </div>
                 <input type="checkbox" id="schedNotifyChanges" class="switch" role="switch">
+              </div>
+            </div>
+            <div class="form-field hidden" id="schedAllowRiskyField">
+              <div class="form-option">
+                <div class="row-text">
+                  <label class="row-label" for="schedAllowRisky">위험 동작 확인 없이 실행</label>
+                  <span class="row-hint">안전 모드가 켜져 있어도 예약 실행이 위험 동작에서 멈추지 않고 통과합니다</span>
+                </div>
+                <input type="checkbox" id="schedAllowRisky" class="switch" role="switch">
               </div>
             </div>
             <p class="form-error hidden" id="schedFormError" role="alert"></p>

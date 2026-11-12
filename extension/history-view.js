@@ -29,8 +29,9 @@ function iconButton(doc, name, label, onClick) {
 }
 
 function outcomePill(doc, outcome, label) {
-  const pill = element(doc, 'span', 'history-outcome', label || OUTCOME_LABELS[outcome] || OUTCOME_LABELS.error);
-  pill.dataset.tone = outcome in OUTCOME_LABELS ? outcome : 'error';
+  const fallback = outcome === 'needs_confirm' ? '확인 필요' : OUTCOME_LABELS.error;
+  const pill = element(doc, 'span', 'history-outcome', label || OUTCOME_LABELS[outcome] || fallback);
+  pill.dataset.tone = outcome === 'needs_confirm' ? 'needs_confirm' : (outcome in OUTCOME_LABELS ? outcome : 'error');
   return pill;
 }
 

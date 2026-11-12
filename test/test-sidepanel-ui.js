@@ -2280,6 +2280,93 @@ try {
       assert.ok(ratios.codeRatio >= 4.5, `codeblock lang contrast ${ratios.codeRatio} < 4.5`);
     }),
   );
+
+  await run('위험 동작 전 확인: 설정을 켜면 허용 호스트 입력창이 열리고, 확인 카드의 허용·건너뛰기·중지가 동작한다', () =>
+    openSidepanel({
+      storage: { confirmRiskyActions: false },
+      bridge: bridgeHandler((ws, msg) => {
+        const step = msg.step || 1;
+        if (step === 1) {
+          ws.send(JSON.stringify({
+            type: 'action_result',
+            id: msg.id,
+            success: true,
+            action: { action: 'upload', ref: 1, path: '/tmp/report.pdf', reason: '업로드' },
+            usage: { totalTokens: 1 },
+          }));
+          return;
+        }
+        if (step === 2) {
+          ws.send(JSON.stringify({
+            type: 'action_result',
+            id: msg.id,
+            success: true,
+            action: { action: 'new_tab', url: 'https://allowed.example.com/', reason: '허용 호스트 이동' },
+            usage: { totalTokens: 1 },
+          }));
+          return;
+        }
+        if (step === 3) {
+          ws.send(JSON.stringify({
+            type: 'action_result',
+            id: msg.id,
+            success: true,
+            action: { action: 'new_tab', url: 'https://blocked.example.com/', reason: '새 출처 이동' },
+            usage: { totalTokens: 1 },
+          }));
+          return;
+        }
+        if (step === 4) {
+          ws.send(JSON.stringify({
+            type: 'action_result',
+            id: msg.id,
+            success: true,
+            action: { action: 'close_tab', tabId: TAB_ID, reason: '기존 탭 닫기' },
+            usage: { totalTokens: 1 },
+          }));
+          return;
+        }
+        ws.send(JSON.stringify({
+          type: 'action_result',
+          id: msg.id,
+          success: true,
+          action: { action: 'done', message: '확인 완료' },
+          usage: { totalTokens: 1 },
+        }));
+      }),
+    }, async (page) => {
+      assert.strictEqual(await isHidden(page, 'allowedHostsRow'), true);
+      await page.click('#btnOpenSettings');
+      await page.click('#drawerConfirmRiskyActionsToggle');
+      await page.waitForFunction(async () => (await chrome.storage.local.get('confirmRiskyActions')).confirmRiskyActions === true, null, { timeout: WAIT_MS });
+      await page.click('#btnCloseSettings');
+
+      assert.strictEqual(await isHidden(page, 'allowedHostsRow'), false);
+      await page.fill('#allowedHostsInput', 'allowed.example.com');
+      await submitGoal(page, '테스트 업로드 /tmp/report.pdf');
+
+      await page.waitForSelector('.confirm-card', { timeout: WAIT_MS });
+      await waitForText(page, '.confirm-card-action', '파일 업로드');
+      await waitForText(page, '.confirm-card-host', '127.0.0.1');
+      await page.click('.confirm-card [data-decision="skip"]');
+      await waitForText(page, '.confirm-card-status', '이번 동작 건너뜀');
+
+      await waitForCount(page, '.confirm-card', 2);
+      const secondCard = page.locator('.confirm-card').nth(1);
+      await secondCard.locator('.confirm-card-host').waitFor({ state: 'visible', timeout: WAIT_MS });
+      assert.ok((await secondCard.locator('.confirm-card-host').textContent()).includes('blocked.example.com'));
+      await secondCard.locator('[data-decision="allow"]').click();
+      await waitForText(page, '.confirm-card-status', '허용됨');
+
+      await waitForCount(page, '.confirm-card', 3);
+      const thirdCard = page.locator('.confirm-card').nth(2);
+      await thirdCard.locator('.confirm-card-action').waitFor({ state: 'visible', timeout: WAIT_MS });
+      assert.ok((await thirdCard.locator('.confirm-card-action').textContent()).includes('기존 탭 닫기'));
+      await thirdCard.locator('[data-decision="stop"]').click();
+      await waitForText(page, '.turn-error-title', '작업 중지');
+      assert.deepStrictEqual(await page.evaluate(() => window.__agyRemovedTabs), []);
+    }),
+  );
 } finally {
   try {
     await browser?.close();

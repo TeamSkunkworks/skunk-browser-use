@@ -32,6 +32,7 @@ import { USER_INSTRUCTIONS_LIMIT, instructionsForRun } from './user-instructions
 import { EXPORTED_SETTING_KEYS, buildSettingsExport, parseSettingsFile } from './settings-transfer.js';
 import { createSecretVault } from './secret-values.js';
 import { createSecretSettings, loadSecretEntries } from './secret-settings.js';
+import { parseAllowedHosts } from './agent/risky-actions.js';
 
 const globalStatusDot = document.getElementById('globalStatusDot');
 const btnNewChat = document.getElementById('btnNewChat');
@@ -64,6 +65,9 @@ let slashFillOpen = false;
 const promptInput = document.getElementById('promptInput');
 const attachmentStrip = document.getElementById('attachmentStrip');
 const attachmentHint = document.getElementById('attachmentHint');
+const allowedHostsRow = document.getElementById('allowedHostsRow');
+const allowedHostsInput = document.getElementById('allowedHostsInput');
+const dockNoteText = document.getElementById('dockNoteText');
 const tabContextPill = document.getElementById('tabContextPill');
 const tabPicker = document.getElementById('tabPicker');
 const tabPickerList = document.getElementById('tabPickerList');
@@ -94,6 +98,7 @@ const advancedConnection = document.getElementById('advancedConnection');
 const drawerVisionToggle = document.getElementById('drawerVisionToggle');
 const drawerModelScreenToggle = document.getElementById('drawerModelScreenToggle');
 const drawerModelScreenHint = document.getElementById('drawerModelScreenHint');
+const drawerConfirmRiskyActionsToggle = document.getElementById('drawerConfirmRiskyActionsToggle');
 const drawerMaxStepsInput = document.getElementById('drawerMaxStepsInput');
 const drawerMaxMinutesInput = document.getElementById('drawerMaxMinutesInput');
 const drawerMaxTokensInput = document.getElementById('drawerMaxTokensInput');
@@ -137,6 +142,8 @@ const schedCloseTabsField = document.getElementById('schedCloseTabsField');
 const schedCloseTabs = document.getElementById('schedCloseTabs');
 const schedNotifyChangesField = document.getElementById('schedNotifyChangesField');
 const schedNotifyChanges = document.getElementById('schedNotifyChanges');
+const schedAllowRiskyField = document.getElementById('schedAllowRiskyField');
+const schedAllowRisky = document.getElementById('schedAllowRisky');
 const schedDayOfWeekField = document.getElementById('schedDayOfWeekField');
 const schedDayOfMonthField = document.getElementById('schedDayOfMonthField');
 const schedDayOfMonth = document.getElementById('schedDayOfMonth');
@@ -156,6 +163,19 @@ const settingsImportInput = document.getElementById('settingsImportInput');
 const settingsTransferError = document.getElementById('settingsTransferError');
 const settingsTransferStatus = document.getElementById('settingsTransferStatus');
 
+let confirmRiskyActions = false;
+
+function renderConfirmRiskyActionsUI() {
+  if (drawerConfirmRiskyActionsToggle) {
+    drawerConfirmRiskyActionsToggle.checked = confirmRiskyActions;
+  }
+  if (allowedHostsRow) {
+    allowedHostsRow.classList.toggle('hidden', !confirmRiskyActions);
+  }
+  if (dockNoteText) {
+    dockNoteText.textContent = confirmRiskyActions ? '위험 동작 전 확인이 켜져 있습니다' : '확인 없이 바로 실행됩니다';
+  }
+}
 function modelChipLabel(id) {
   if (!id || id === 'default') return 'agy 기본값';
   const words = [];
@@ -486,6 +506,7 @@ async function init() {
     'userInstructions',
     'applyUserInstructionsToScheduled',
     'scheduledNotificationsEnabled',
+    'confirmRiskyActions',
   ]);
   const port = Number(stored.bridgePort) || 8765;
   bridgeClient.setPort(port);
@@ -504,6 +525,8 @@ async function init() {
   if (drawerModelScreenToggle) {
     drawerModelScreenToggle.checked = stored.modelScreenEnabled === true;
   }
+  confirmRiskyActions = stored.confirmRiskyActions === true;
+  renderConfirmRiskyActionsUI();
   if (drawerMaxStepsInput && stored.interactiveMaxSteps) {
     drawerMaxStepsInput.value = stored.interactiveMaxSteps;
   }
@@ -534,6 +557,10 @@ async function init() {
     }
     if (changes.scheduledNotificationsEnabled && drawerScheduledNotificationsToggle) {
       drawerScheduledNotificationsToggle.checked = changes.scheduledNotificationsEnabled.newValue !== false;
+    }
+    if (changes.confirmRiskyActions) {
+      confirmRiskyActions = changes.confirmRiskyActions.newValue === true;
+      renderConfirmRiskyActionsUI();
     }
   });
   await loadHistorySettings();
@@ -964,6 +991,7 @@ function setRunningUI(running) {
   tabContextPill.classList.toggle('is-live', running);
   tabContextPill.disabled = running;
   if (running) closeTabPicker();
+  if (allowedHostsInput) allowedHostsInput.disabled = running;
   promptInput.placeholder = running ? '끝나면 이어서 시킬 수 있어요' : PROMPT_PLACEHOLDER;
 }
 
@@ -1022,6 +1050,10 @@ async function executeAgentTurn(goal, turn, options) {
   } else {
     maxTokens = positiveTokenBudget(maxTokens);
   }
+  const { confirmRiskyActions: storedConfirmRisky } = await chrome.storage.local.get('confirmRiskyActions');
+  const runConfirmRisky = options?.confirmRiskyActions !== undefined
+    ? options.confirmRiskyActions === true
+    : storedConfirmRisky === true;
 
   currentAgentLoop = new AgentLoop({
     cdpController,
@@ -1033,6 +1065,10 @@ async function executeAgentTurn(goal, turn, options) {
     onObservation: (view) => updateRunView(view, turn),
     onMetrics: (metrics) => renderRunMetrics(turn, metrics),
     onStatusChange: (statusInfo) => setTurnStatus(turn, statusInfo.text),
+    confirmRiskyActions: runConfirmRisky,
+    allowRisky: options?.allowRisky === true,
+    allowedHosts: options?.allowedHosts || [],
+    onConfirmRisky: isScheduled ? null : (info) => promptUserRiskyConfirmation(turn, info),
   });
 
   try {
@@ -1061,6 +1097,9 @@ async function executeAgentTurn(goal, turn, options) {
         isScheduled,
         applyToScheduled: applyUserInstructionsToScheduled,
       }),
+      confirmRiskyActions: runConfirmRisky,
+      allowRisky: options?.allowRisky === true,
+      allowedHosts: options?.allowedHosts || [],
     });
     const reply = redactReply(describeRunResult(result));
     turn.replayPath = reply.ok && !resumed ? result.replayPath || null : null;
@@ -1072,6 +1111,13 @@ async function executeAgentTurn(goal, turn, options) {
     turn.resumeFrom = { goal: runGoal, history: currentAgentLoop.history, step: currentAgentLoop.currentStep, entry };
     if (reply.ok) {
       renderInThreadDone(reply.text, turn);
+    } else if (reply.outcome === 'needs_confirm') {
+      renderInThreadError(reply.text, turn, {
+        outcome: 'needs_confirm',
+        title: '확인 필요',
+        badge: '확인 필요',
+        tone: 'neutral',
+      });
     } else {
       renderInThreadError(reply.text, turn);
     }
@@ -1187,6 +1233,15 @@ async function handleUserSubmit(promptText, options = {}) {
       setAttachmentHint('');
     }
   }
+  let allowedHosts = options.allowedHosts;
+  if (fromComposer && confirmRiskyActions && allowedHostsInput) {
+    try {
+      allowedHosts = parseAllowedHosts(allowedHostsInput.value);
+    } catch (err) {
+      setAttachmentHint(err.message);
+      return false;
+    }
+  }
   const valid = await validateSubmitPrerequisites(goal, options);
   if (!valid) return false;
   const replayPath = fromComposer ? composerReplayPathFor(goal) : options.replayPath || null;
@@ -1199,9 +1254,10 @@ async function handleUserSubmit(promptText, options = {}) {
 
   const attachments = fromComposer ? pendingImages.map(({ mimeType, data }) => ({ mimeType, data })) : [];
   if (fromComposer) clearPendingImages();
+  if (fromComposer && allowedHostsInput) allowedHostsInput.value = '';
   runActive = true;
   const turn = prepareSubmitUI(goal, { ...options, attachments, fromComposer });
-  await executeAgentTurn(goal, turn, { ...options, attachments, replayPath, replayInputs });
+  await executeAgentTurn(goal, turn, { ...options, allowedHosts, attachments, replayPath, replayInputs });
   return true;
 }
 
@@ -1533,9 +1589,9 @@ function finishTurn(turn) {
   if (outcome === 'stopped') {
     summaryIcon = 'stop';
     summaryText = steps ? `${steps}단계 · 중지됨${tokenSuffix}` : '중지됨';
-  } else if (outcome === 'paused') {
+  } else if (outcome === 'paused' || outcome === 'needs_confirm') {
     summaryIcon = 'info';
-    const label = turn.failureLabel || '상한 도달';
+    const label = turn.failureLabel || (outcome === 'needs_confirm' ? '확인 필요' : '상한 도달');
     summaryText = steps ? `${steps}단계 · ${label}${tokenSuffix}` : label;
   } else if (outcome !== 'done') {
     summaryIcon = 'alert';
@@ -1769,6 +1825,71 @@ function renderInThreadDone(message, turn, followups) {
   scrollChatToBottom();
 }
 
+function promptUserRiskyConfirmation(turn, info) {
+  setTurnStatus(turn, '확인 대기 중');
+  const actionText = secretVault.redact(info.detail ? `${info.actionLabel} — ${info.detail}` : info.actionLabel);
+  const hostText = secretVault.redact(info.targetHost || '(알 수 없음)');
+
+  const card = document.createElement('div');
+  card.className = 'confirm-card';
+  card.setAttribute('role', 'alertdialog');
+  card.innerHTML = `
+    <div class="confirm-card-head">
+      <span class="confirm-card-icon">${icon('alert', 14)}</span>
+      <div class="confirm-card-body">
+        <div class="confirm-card-title">실행 전 확인</div>
+        <div class="confirm-card-meta">
+          <span class="confirm-card-action">동작: ${escapeHtml(actionText)}</span>
+          <span>대상 호스트: <span class="confirm-card-host">${escapeHtml(hostText)}</span></span>
+        </div>
+      </div>
+    </div>
+    <div class="confirm-card-actions">
+      <button type="button" class="btn btn-primary btn-sm" data-decision="allow">허용</button>
+      <button type="button" class="btn btn-secondary btn-sm" data-decision="skip">이번 동작 건너뛰기</button>
+      <button type="button" class="btn btn-secondary btn-sm" data-decision="stop">실행 중지</button>
+    </div>
+    <div class="confirm-card-status hidden"></div>
+  `;
+
+  turn.cardsContainer.appendChild(card);
+  scrollChatToBottom();
+
+  const buttons = Array.from(card.querySelectorAll('button[data-decision]'));
+  const statusEl = card.querySelector('.confirm-card-status');
+  const decisionLabels = {
+    allow: '허용됨',
+    skip: '이번 동작 건너뜀',
+    stop: '실행 중지됨',
+  };
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const settle = (decision) => {
+      if (settled) return;
+      settled = true;
+      info?.signal?.removeEventListener('abort', onAbort);
+      card.classList.add('is-resolved');
+      for (const button of buttons) button.disabled = true;
+      if (statusEl) {
+        statusEl.textContent = decisionLabels[decision] || '처리됨';
+        statusEl.classList.remove('hidden');
+      }
+      if (decision !== 'stop') setTurnStatus(turn, '작업 진행 중');
+      resolve(decision);
+    };
+    const onAbort = () => settle('stop');
+    if (info?.signal?.aborted) {
+      onAbort();
+      return;
+    }
+    info?.signal?.addEventListener('abort', onAbort, { once: true });
+    for (const button of buttons) {
+      button.onclick = () => settle(button.dataset.decision);
+    }
+  });
+}
+
 function renderInThreadError(errorMessage, turn, options = {}) {
   errorMessage = secretVault.redact(errorMessage);
   if (!turn || turn.isComplete) return;
@@ -1777,9 +1898,9 @@ function renderInThreadError(errorMessage, turn, options = {}) {
   const stopped = /중지/.test(String(errorMessage || ''));
   const promptContinue = /이어서 할까요/.test(String(errorMessage || ''));
   const title = options.title || (promptContinue ? '상한 도달' : (stopped ? '작업 중지' : '실행 중단'));
-  turn.outcome = promptContinue ? 'paused' : (stopped && !options.title ? 'stopped' : 'error');
+  turn.outcome = options.outcome || (promptContinue ? 'paused' : (stopped && !options.title ? 'stopped' : 'error'));
   turn.failureLabel = options.badge || (promptContinue ? '상한 도달' : (stopped ? '중지됨' : '중단됨'));
-  const neutral = turn.outcome === 'stopped' || turn.outcome === 'paused' || options.tone === 'neutral';
+  const neutral = turn.outcome === 'stopped' || turn.outcome === 'paused' || turn.outcome === 'needs_confirm' || options.tone === 'neutral';
 
   const row = document.createElement('div');
   row.className = neutral ? 'turn-error is-neutral' : 'turn-error';
@@ -1843,6 +1964,7 @@ function describeShortcutMeta(item) {
   if (budget) parts.push(`토큰 ${budget.toLocaleString('ko-KR')}`);
   if (item.schedule?.enabled && item.closeTabsOnSuccess === true) parts.push('끝나면 탭 닫기');
   if (item.notifyOnChangeOnly === true) parts.push('바뀔 때만 알림');
+  if (item.schedule?.enabled && item.allowRisky === true) parts.push('위험 동작 허용');
   if (item.replayPath) parts.push('재생 가능');
   return parts.join(' · ');
 }
@@ -2222,6 +2344,7 @@ async function handleCreateShortcut() {
   const maxTokens = scheduled ? positiveTokenBudget(schedMaxTokens?.value) : null;
   const closeTabsOnSuccess = scheduled && schedCloseTabs?.checked === true;
   const notifyOnChangeOnly = scheduled && schedNotifyChanges?.checked === true;
+  const allowRisky = scheduled && schedAllowRisky?.checked === true;
   const dayOfMonth = sType === 'monthly' ? Number(schedDayOfMonth.value) : 1;
 
   if (!cmd || !prompt) {
@@ -2248,6 +2371,7 @@ async function handleCreateShortcut() {
       maxTokens,
       closeTabsOnSuccess,
       notifyOnChangeOnly,
+      allowRisky,
       schedule: built.schedule,
     });
   } catch (error) {
@@ -2269,6 +2393,7 @@ async function handleCreateShortcut() {
   if (schedMaxTokens) schedMaxTokens.value = '';
   if (schedCloseTabs) schedCloseTabs.checked = false;
   if (schedNotifyChanges) schedNotifyChanges.checked = false;
+  if (schedAllowRisky) schedAllowRisky.checked = false;
   schedDate.value = '';
   schedIntervalHours.value = '';
   setRadioValue('schedType', 'none');
@@ -2288,6 +2413,7 @@ function toggleSchedFields() {
   if (schedMaxTokensField) schedMaxTokensField.classList.toggle('hidden', type === 'none');
   if (schedCloseTabsField) schedCloseTabsField.classList.toggle('hidden', type === 'none');
   if (schedNotifyChangesField) schedNotifyChangesField.classList.toggle('hidden', type === 'none');
+  if (schedAllowRiskyField) schedAllowRiskyField.classList.toggle('hidden', type === 'none');
 }
 
 function handlePromptKeydown(e) {
@@ -2387,6 +2513,10 @@ async function applyImportedSettings(settings) {
   if (settings.execScope !== undefined) execScope = settings.execScope;
   renderEffortOptions();
   renderExecScope();
+  if (settings.confirmRiskyActions !== undefined) {
+    confirmRiskyActions = settings.confirmRiskyActions === true;
+    renderConfirmRiskyActionsUI();
+  }
   await loadHistorySettings();
   const sessionChanged = ['preferredModel', 'preferredEffort', 'execScope'].some((key) => settings[key] !== undefined);
   if (sessionChanged) {
@@ -2511,6 +2641,13 @@ function setupSettingsDrawerListeners() {
     drawerModelScreenToggle.onchange = async () => {
       preparedStandby = false;
       await chrome.storage.local.set({ modelScreenEnabled: drawerModelScreenToggle.checked });
+    };
+  }
+  if (drawerConfirmRiskyActionsToggle) {
+    drawerConfirmRiskyActionsToggle.onchange = async () => {
+      confirmRiskyActions = drawerConfirmRiskyActionsToggle.checked;
+      renderConfirmRiskyActionsUI();
+      await chrome.storage.local.set({ confirmRiskyActions });
     };
   }
   if (drawerMaxStepsInput) {

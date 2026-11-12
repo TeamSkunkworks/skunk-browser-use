@@ -17,6 +17,7 @@ const storedSettings = {
   historyMaskInputs: true,
   historyMaxEntries: 50,
   historyMaxDays: 7,
+  confirmRiskyActions: true,
   bridgeToken: 'secret-token',
   bridgePort: 4317,
   runHistoryIndex: [{ id: 'thread-1' }],
@@ -34,6 +35,7 @@ const savedShortcut = {
   maxTokens: 5000,
   closeTabsOnSuccess: true,
   notifyOnChangeOnly: true,
+  allowRisky: true,
 };
 
 test('export contains only the portable settings and drops secrets, bridge state and run history', () => {
@@ -46,6 +48,7 @@ test('export contains only the portable settings and drops secrets, bridge state
     historyMaskInputs: true,
     historyMaxEntries: 50,
     historyMaxDays: 7,
+    confirmRiskyActions: true,
   });
 });
 
@@ -59,6 +62,7 @@ test('export strips run bookkeeping and storage identity from shortcuts while ke
     maxTokens: 5000,
     closeTabsOnSuccess: true,
     notifyOnChangeOnly: true,
+    allowRisky: true,
   }]);
 });
 
@@ -81,6 +85,7 @@ test('an exported file parses back to the same settings and shortcut entries', (
     maxTokens: 5000,
     closeTabsOnSuccess: true,
     notifyOnChangeOnly: true,
+    allowRisky: true,
   }]);
 });
 
@@ -95,6 +100,7 @@ test('settings with values outside their allowed range are dropped on parse', ()
       historyMaxEntries: 5000,
       historyMaxDays: 0,
       historyMaskInputs: false,
+      confirmRiskyActions: 'true',
     },
     shortcuts: [],
   });
@@ -124,4 +130,11 @@ test('parse rejects a shortcut without a prompt and names its position', () => {
     shortcuts: [{ command: '/ok', prompt: 'run' }, { command: '/broken' }],
   });
   assert.throws(() => parseSettingsFile(text), /단축어 2번/);
+});
+
+test('confirmRiskyActions defaults to omitted when false/invalid and exports when boolean', () => {
+  const exported = buildSettingsExport({ confirmRiskyActions: false }, [], exportedAt);
+  assert.equal(exported.settings.confirmRiskyActions, false);
+  const parsed = parseSettingsFile(JSON.stringify(exported));
+  assert.equal(parsed.settings.confirmRiskyActions, false);
 });

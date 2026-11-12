@@ -366,6 +366,10 @@ kbd {
   color: var(--accent);
 }
 
+.turn-summary-icon[data-tone="needs_confirm"] {
+  color: var(--warn);
+}
+
 .turn-status-text {
   flex: 1;
   min-width: 0;
@@ -818,6 +822,88 @@ kbd {
   word-break: break-word;
 }
 
+.confirm-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--warn-line);
+  border-radius: 14px;
+  background-color: var(--warn-tint);
+}
+
+.confirm-card.is-resolved {
+  border-color: var(--line);
+  background-color: var(--surface);
+}
+
+.confirm-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.confirm-card-icon {
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  border-radius: 8px;
+  border: 1px solid var(--warn-line);
+  background-color: rgba(245, 181, 68, 0.14);
+  color: var(--warn);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.confirm-card.is-resolved .confirm-card-icon {
+  border-color: var(--line);
+  background-color: var(--raised);
+  color: var(--text-3);
+}
+
+.confirm-card-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.confirm-card-title {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.confirm-card-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-2);
+  word-break: break-word;
+}
+
+.confirm-card-host {
+  font-family: var(--font-mono);
+  color: var(--text);
+}
+
+.confirm-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.confirm-card-status {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-3);
+}
+
 .turn-tools {
   margin-left: -6px;
   display: flex;
@@ -1213,6 +1299,29 @@ kbd {
 
 .composer-input:focus-visible {
   outline: none;
+}
+
+.allowed-hosts-row {
+  display: flex;
+  align-items: center;
+  padding-top: 4px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.allowed-hosts-input {
+  width: 100%;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  font-size: 12px;
+  line-height: 18px;
+  font-family: var(--font-mono);
+  color: var(--text-soft);
+}
+
+.allowed-hosts-input::placeholder {
+  color: var(--text-4);
+  font-family: var(--font-sans);
 }
 
 .attachment-strip {
@@ -2100,6 +2209,11 @@ textarea.field {
 }
 
 .history-outcome[data-tone="paused"] {
+  background-color: var(--warn-tint);
+  color: var(--warn);
+}
+
+.history-outcome[data-tone="needs_confirm"] {
   background-color: var(--warn-tint);
   color: var(--warn);
 }
