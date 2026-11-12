@@ -5,6 +5,7 @@
 ## [Unreleased]
 
 - LICENSE, CONTRIBUTING.md, CHANGELOG.md 추가 및 `package.json`·`package-lock.json` 버전을 manifest와 맞춤 (#886)
+- `aria-labelledby`가 참조하는 요소 안의 입력값과 선택된 옵션을 접근 가능한 이름에 포함하고 민감 값은 마스킹 (#846)
 
 ## [1.0.0]
 

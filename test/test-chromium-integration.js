@@ -2627,6 +2627,25 @@ run('라벨은 연결된 컨트롤에만 적용하고 내부 링크·버튼 이�
   }),
 );
 
+run('aria-labelledby는 임베드된 입력값과 선택 옵션을 포함하고 민감 값은 마스킹한다', () =>
+  withController('/label-links', async ({ page, ctl }) => {
+    await page.setContent(`<span id="ship">Ship to <input value="Seoul" aria-label="City"> today</span><button id="go" aria-labelledby="ship">Go</button>
+<span id="pick">Color <select><option value="blue-code" selected>Blue</option><option>Red</option></select> finish</span><button id="apply" aria-labelledby="pick">Apply</button>
+<span id="secret">Use <input type="password" value="secret-value"> now</span><button id="use" aria-labelledby="secret">Use</button>
+<input id="direct" value="Busan"><button id="direct-button" aria-labelledby="direct">Direct</button>`);
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const byId = (id) => snapshot.interactiveElements.find((el) => el.id === id);
+    assert.equal(byId('go').ariaLabel, 'Ship to Seoul today');
+    assert.equal(byId('apply').ariaLabel, 'Color Blue finish');
+    assert.equal(byId('use').ariaLabel, 'Use (filled, 12 chars) now');
+    assert.equal(byId('direct-button').ariaLabel, 'Busan');
+    assert.ok(!snapshot.visibleText.includes('Seoul'));
+    assert.ok(!snapshot.visibleText.includes('Blue'));
+    assert.ok(!JSON.stringify(snapshot).includes('secret-value'));
+    console.log(formatObservationLines([byId('go'), byId('apply'), byId('use')]));
+  }),
+);
+
 run('find_search: label for·감싼 label·aria-labelledby·열린 shadow root의 검색 입력을 찾는다', async () => {
   for (const [route, label] of [['/search-label-for', 'Search products'], ['/search-label-wrap', 'Search'], ['/search-labelledby', 'Search the store'], ['/search-shadow', 'Site search']]) {
     await withController(route, async ({ ctl }) => {

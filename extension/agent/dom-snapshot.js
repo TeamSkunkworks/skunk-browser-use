@@ -542,14 +542,26 @@ function visibilityHidden(node) {
   return Boolean(cs && ['hidden', 'collapse'].includes(cs.visibility));
 }
 
-function flatTextOf(node, excludeNestedButtons = false, parentShown = true, mode = 'visible') {
+function flatTextOf(node, excludeNestedButtons = false, parentShown = true, mode = 'visible', embeddedValues = false) {
   if (!node) return '';
   if (typeof node.nodeType !== 'number' || (!node.childNodes && !node.children)) return stripPrivateUse(node.textContent);
   if (node.nodeType === 3) return (parentShown || mode === 'all') ? stripPrivateUse(node.textContent) : '';
-  if (node.nodeType !== 1 || skippedTag(node)) return '';
+  if (node.nodeType !== 1) return '';
+  if (embeddedValues && /^(INPUT|TEXTAREA|SELECT)$/i.test(node.tagName || '')) {
+    const type = String(node.type || '').toLowerCase();
+    if (['checkbox', 'radio', 'hidden', 'file', 'button', 'submit', 'reset', 'image'].includes(type)) return '';
+    const value = node.tagName === 'SELECT'
+      ? Array.from(node.selectedOptions || [], (option) => option.label || option.textContent || '').join(' ')
+      : String(node.value || '');
+    const label = node.getAttribute?.('aria-label') || Array.from(node.labels || [], (item) => nodeLabel(item)).join(' ');
+    const flags = ownSensitiveValueFlags(node, label);
+    const text = flags.isPassword || flags.isPayment || flags.isIdentity ? maskSensitiveText(value) : value;
+    return text ? ` ${stripPrivateUse(text)} ` : '';
+  }
+  if (skippedTag(node)) return '';
   if (excludeNestedButtons && String(node.tagName || '').toUpperCase() === 'BUTTON') return '';
   const shown = !visibilityHidden(node);
-  return Array.from(childNodesOf(node), (child) => (skippedElement(child, mode) ? '' : flatTextOf(child, excludeNestedButtons, shown, mode))).join('');
+  return Array.from(childNodesOf(node), (child) => ((embeddedValues && /^(INPUT|TEXTAREA|SELECT)$/i.test(child.tagName || '')) || !skippedElement(child, mode) ? flatTextOf(child, excludeNestedButtons, shown, mode, embeddedValues) : '')).join('');
 }
 
 function nameTextOf(node, parentShown = true, useAlt = true, useText = true, useTitle = true) {
@@ -566,10 +578,10 @@ function nameTextOf(node, parentShown = true, useAlt = true, useText = true, use
   return title ? ` ${title} ` : '';
 }
 
-function nodeLabel(node) {
+function nodeLabel(node, embeddedValues = false) {
   if (!node) return '';
   if (typeof node.cloneNode === 'function') {
-    return clipText(asText(String(flatTextOf(node, node.tagName === 'LABEL', true, 'all')).replace(/\s+/g, ' ').trim()), 80);
+    return clipText(asText(String(flatTextOf(node, node.tagName === 'LABEL', true, 'all', embeddedValues)).replace(/\s+/g, ' ').trim()), 80);
   }
   const raw = typeof node.innerText === 'string' && node.innerText
     ? node.innerText
@@ -592,7 +604,7 @@ function accessibleName(el, ariaLabel) {
     for (let i = 0; i < ids.length; i += 1) {
       let node = null;
       try { node = scope.getElementById(ids[i]); } catch (e) { node = null; }
-      const text = nodeLabel(node);
+      const text = nodeLabel(node, true);
       if (text) parts.push(text);
     }
     if (parts.length) return clipText(parts.join(' '), 80);
