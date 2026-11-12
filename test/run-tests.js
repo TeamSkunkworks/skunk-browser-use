@@ -4908,6 +4908,22 @@ function testComposePageTextStyleLookups() {
   styleReads.clear();
   const iconDoc = documentOf(element('BODY', { children: [element('P', { children: [textNode('\uE866 저장됨 \uF8FF 본문')] })] }));
   assert.strictEqual(composePageText(iconDoc), '저장됨 본문', 'private-use icon glyphs are removed from body text');
+  const controlElement = (tagName, attrs, children = []) => {
+    const node = {
+      ...element(tagName, { children }),
+      getAttribute: (name) => (name in attrs ? attrs[name] : null),
+    };
+    return node;
+  };
+  const sensitiveDoc = documentOf(element('BODY', {
+    children: [
+      controlElement('TEXTAREA', { autocomplete: 'current-password' }, [textNode('Hunter2-Secret!')]),
+      controlElement('DIV', { contenteditable: 'true', 'aria-label': 'Card number' }, [textNode('4111111111111111')]),
+      controlElement('DIV', { contenteditable: 'true', 'aria-label': 'Memo' }, [textNode('일반 메모')]),
+      element('P', { children: [textNode('일반 본문')] }),
+    ],
+  }));
+  assert.strictEqual(composePageText(sensitiveDoc), '일반 메모\n일반 본문', 'composePageText excludes textarea and sensitive contenteditable values');
   console.log('✓ composePageText reads each style once and picks the first reachable main.');
 }
 

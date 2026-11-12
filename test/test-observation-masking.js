@@ -581,6 +581,67 @@ async function testPrivateUseGlyphsOnRealChrome(client) {
   assert.ok(!/[\uE000-\uF8FF]/.test(observed), observed);
   console.log('✓ Icon names are cleaned and normalized sensitive values stay out of row contexts.');
 }
+async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
+  console.log('\n[TEST] Sensitive textarea and contenteditable values stay out of visibleText and read across frames and shadow DOM...');
+  const html = `
+    <form id="secret-form">
+      <textarea autocomplete="current-password">Hunter2-Secret!</textarea>
+      <div contenteditable="true" aria-label="Card number">4111111111111111</div>
+      <div role="textbox" aria-label="CVC">987</div>
+      <div contenteditable="true" aria-label="Comment">Public note text</div>
+      <p>Public page heading</p>
+    </form>
+    <iframe srcdoc="<textarea autocomplete='current-password'>FRAME-PW-SECRET</textarea><div contenteditable='true' aria-label='Card number'>5500000000000004</div><p>Frame visible text</p>"></iframe>
+    <div id="shadow-host"></div>
+    <script>
+      document.getElementById('shadow-host').attachShadow({ mode: 'open' }).innerHTML =
+        '<textarea autocomplete="current-password">SHADOW-PW-SECRET</textarea><div contenteditable="true" aria-label="Card number">378282246310005</div><p>Shadow visible text</p>';
+    </script>
+  `;
+  const { evaluate, controller } = await openPage(
+    client,
+    html,
+    "Boolean(document.getElementById('shadow-host')?.shadowRoot && document.querySelector('iframe')?.contentDocument?.body?.textContent)",
+    { width: 1280, height: 2000 },
+  );
+  const snapshot = await controller.takeSnapshot(1, { vision: false });
+  const observed = formatObservationLines(snapshot.interactiveElements);
+  const secrets = [
+    'Hunter2-Secret!',
+    '4111111111111111',
+    '987',
+    'FRAME-PW-SECRET',
+    '5500000000000004',
+    'SHADOW-PW-SECRET',
+    '378282246310005',
+  ];
+  for (const secret of secrets) {
+    assert.ok(!snapshot.visibleText.includes(secret), `Secret "${secret}" leaked into visibleText:\n${snapshot.visibleText}`);
+    assert.ok(!observed.includes(secret), `Secret "${secret}" leaked into interactiveElements:\n${observed}`);
+  }
+  for (const visible of ['Public note text', 'Public page heading', 'Frame visible text', 'Shadow visible text']) {
+    assert.ok(snapshot.visibleText.includes(visible), `Ordinary text "${visible}" missing from visibleText:\n${snapshot.visibleText}`);
+  }
+
+  const pageRead = await controller.readText(1, {});
+  assert.strictEqual(pageRead.ok, true);
+  for (const secret of secrets) {
+    assert.ok(!pageRead.detail.includes(secret), `Secret "${secret}" leaked into page read:\n${pageRead.detail}`);
+  }
+  for (const visible of ['Public note text', 'Public page heading', 'Shadow visible text']) {
+    assert.ok(pageRead.detail.includes(visible), `Ordinary text "${visible}" missing from page read:\n${pageRead.detail}`);
+  }
+
+  await evaluate("document.getElementById('secret-form').setAttribute('data-agy-ref', '999')");
+  const formRead = await controller.readText(1, { ref: 999 });
+  assert.strictEqual(formRead.ok, true);
+  for (const secret of ['Hunter2-Secret!', '4111111111111111', '987']) {
+    assert.ok(!formRead.detail.includes(secret), `Secret "${secret}" leaked into form ref read:\n${formRead.detail}`);
+  }
+  assert.ok(formRead.detail.includes('Public note text'), formRead.detail);
+  assert.ok(formRead.detail.includes('Public page heading'), formRead.detail);
+  console.log('✓ Sensitive textarea and contenteditable values stay out of visibleText and read.');
+}
 
 async function testFindChromeFallsBackToPlaywright() {
   console.log('\n[TEST] findChrome falls back to Playwright Chromium when system paths are absent...');
@@ -606,6 +667,7 @@ async function runAll() {
     installChromeShim(client);
     await testPrivateUseGlyphsOnRealChrome(client);
     await testObservationMasksSecretsOnRealChrome(client);
+    await testBodyTextExcludesSensitiveEditorsOnRealChrome(client);
     await testInternationalSecretsOnRealChrome(client);
     await testSplitOtpOnRealChrome(client);
     await testPortalObservationGroupsRegionsOnRealChrome(client);
