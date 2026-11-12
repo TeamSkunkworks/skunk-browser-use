@@ -1,5 +1,6 @@
 import { sensitiveFieldFlags } from './dom-snapshot.js';
-import { publicPageUrl } from './page-tools.js';
+import { clipText, publicPageUrl } from './page-tools.js';
+
 
 const HOST_PATTERN = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
 const RISKY_CLICK_NAME_PATTERN = /결제|삭제|발송|(?<![a-z])(?:pay|payment|checkout|purchase|delete|send)(?![a-z])/i;
@@ -80,24 +81,28 @@ export function elementTargetName(targetElement) {
 }
 
 export function isRiskyClickName(name) {
-  return RISKY_CLICK_NAME_PATTERN.test(String(name || ''));
+  const separated = String(name || '').replace(/([a-z])([A-Z])/g, '$1 $2');
+  return RISKY_CLICK_NAME_PATTERN.test(separated);
 }
 
-export function createRiskyState({ allowedHosts = [], initialUrl = '' } = {}) {
+export function createRiskyState({ allowedHosts = [], confirmedOrigins = [], initialUrl = '' } = {}) {
   const normalizedHosts = normalizeAllowedHosts(allowedHosts);
-  const confirmedOrigins = new Set();
+  const confirmed = new Set(
+    (Array.isArray(confirmedOrigins) ? confirmedOrigins : [])
+      .map((origin) => originKeyOf(origin) || String(origin || '').trim().toLowerCase())
+      .filter(Boolean),
+  );
   if (normalizedHosts.length === 0) {
     const initialOrigin = originKeyOf(initialUrl);
     if (initialOrigin && initialOrigin !== 'about://blank') {
-      confirmedOrigins.add(initialOrigin);
+      confirmed.add(initialOrigin);
     }
   }
   return {
     allowedHosts: new Set(normalizedHosts),
-    confirmedOrigins,
+    confirmedOrigins: confirmed,
   };
 }
-
 export function recordInitialOrigin(state, initialUrl) {
   if (!state || state.allowedHosts.size > 0) return;
   const initialOrigin = originKeyOf(initialUrl);
@@ -113,9 +118,46 @@ export function markRiskyAllowed(state, risky) {
   }
 }
 
+function checkOriginChange(destUrl, currentUrl, state) {
+  if (!destUrl) return null;
+  const destOrigin = originKeyOf(destUrl);
+  const currentOrigin = originKeyOf(currentUrl);
+  if (destOrigin && currentOrigin && destOrigin === currentOrigin) return null;
+  if (destOrigin && state?.confirmedOrigins?.has(destOrigin)) return null;
+  let destHostname = '';
+  let isWebScheme = false;
+  try {
+    const parsed = new URL(destUrl);
+    destHostname = parsed.hostname.toLowerCase();
+    isWebScheme = parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch (_) {}
+  if (state?.allowedHosts?.size > 0 && isWebScheme && destHostname && state.allowedHosts.has(destHostname)) {
+    return null;
+  }
+  return {
+    destOrigin,
+    targetHost: hostDisplayOf(destUrl),
+    detail: publicPageUrl(destUrl),
+  };
+}
+
+function resolveLinkHref(href, currentUrl) {
+  if (typeof href !== 'string' || !href.trim()) return '';
+  try {
+    const resolved = new URL(href, currentUrl || undefined);
+    if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:' && resolved.protocol !== 'file:') {
+      return '';
+    }
+    return resolved.href;
+  } catch (_) {
+    return '';
+  }
+}
+
 export function classifyRiskyAction({
   action,
   targetElement,
+  inspectedElement = null,
   currentUrl = '',
   state,
   preExistingTabIds,
@@ -123,6 +165,7 @@ export function classifyRiskyAction({
   scheduledTabId = null,
   targetTabId = null,
   closingTab = null,
+  secretCount = 0,
   normalizeUrl,
 }) {
   const actionType = action?.action?.toLowerCase();
@@ -130,31 +173,43 @@ export function classifyRiskyAction({
 
   if (actionType === 'navigate' || actionType === 'new_tab') {
     const dest = typeof normalizeUrl === 'function' ? normalizeUrl(action.url) : action.url;
-    if (!dest) return null;
-    const destOrigin = originKeyOf(dest);
-    const currentOrigin = originKeyOf(currentUrl);
-    if (destOrigin && currentOrigin && destOrigin === currentOrigin) return null;
-    if (destOrigin && state?.confirmedOrigins?.has(destOrigin)) return null;
-    let destHostname = '';
-    let isWebScheme = false;
-    try {
-      const parsed = new URL(dest);
-      destHostname = parsed.hostname.toLowerCase();
-      isWebScheme = parsed.protocol === 'http:' || parsed.protocol === 'https:';
-    } catch (_) {}
-    if (state?.allowedHosts?.size > 0 && isWebScheme && destHostname && state.allowedHosts.has(destHostname)) {
-      return null;
-    }
+    const originCheck = checkOriginChange(dest, currentUrl, state);
+    if (!originCheck) return null;
     return {
       kind: 'new_origin',
       action: actionType,
       actionLabel: actionType === 'new_tab' ? '새 탭에서 새 출처로 이동' : '새 출처로 이동',
-      targetHost: hostDisplayOf(dest),
-      detail: publicPageUrl(dest),
-      originKey: destOrigin,
+      targetHost: originCheck.targetHost,
+      detail: originCheck.detail,
+      originKey: originCheck.destOrigin,
     };
   }
 
+  if (actionType === 'history') {
+    const go = String(action?.go || '').toLowerCase();
+    if (go === 'back' || go === 'forward') {
+      return {
+        kind: 'history_navigation',
+        action: 'history',
+        actionLabel: go === 'back' ? '이전 페이지로 이동' : '다음 페이지로 이동',
+        targetHost: hostDisplayOf(currentUrl),
+        detail: `history ${go}`,
+      };
+    }
+    return null;
+  }
+
+  if (actionType === 'javascript') {
+    if (secretCount > 0) return null;
+    const code = String(action?.code || action?.script || action?.text || '').replace(/\s+/g, ' ').trim();
+    return {
+      kind: 'javascript',
+      action: 'javascript',
+      actionLabel: '페이지 스크립트 실행',
+      targetHost: hostDisplayOf(currentUrl),
+      detail: clipText(code, 80),
+    };
+  }
   if (actionType === 'type' || actionType === 'form_input') {
     if (!targetElement) return null;
     const flags = targetElement.flags && typeof targetElement.flags === 'object'
@@ -182,23 +237,47 @@ export function classifyRiskyAction({
     return null;
   }
 
-  if (actionType === 'click' || actionType === 'double_click') {
-    if (!targetElement) return null;
+  if (actionType === 'click' || actionType === 'double_click' || actionType === 'click_at' || actionType === 'right_click' || actionType === 'drag') {
+    const hasRef = action?.ref !== undefined && action?.ref !== null && action?.ref !== '';
+    const el = hasRef ? targetElement : inspectedElement;
+    if (hasRef && !targetElement) return null;
+    if (!hasRef && !inspectedElement) {
+      const coords = action?.x != null && action?.y != null ? `${action.x}, ${action.y}` : '';
+      return {
+        kind: 'unverified_click',
+        action: actionType,
+        actionLabel: '좌표 동작 확인',
+        targetHost: hostDisplayOf(currentUrl),
+        detail: coords,
+      };
+    }
+    const resolvedHref = resolveLinkHref(el.href, currentUrl);
+    const crossOriginLink = resolvedHref ? checkOriginChange(resolvedHref, currentUrl, state) : null;
     const candidates = [
-      targetElement.ariaLabel,
-      targetElement.label,
-      targetElement.placeholder,
-      targetElement.text,
-      targetElement.name,
+      el.ariaLabel,
+      el.label,
+      el.placeholder,
+      el.text,
+      el.name,
     ].filter(Boolean).map((value) => String(value).replace(/\s+/g, ' ').trim());
     if (candidates.some((text) => isRiskyClickName(text))) {
-      const targetName = elementTargetName(targetElement);
+      const targetName = elementTargetName(el);
       return {
         kind: 'risky_click',
         action: actionType,
         actionLabel: '위험 동작 클릭',
-        targetHost: hostDisplayOf(currentUrl),
-        detail: targetName || (action.ref ? `ref ${action.ref}` : ''),
+        targetHost: crossOriginLink ? crossOriginLink.targetHost : hostDisplayOf(currentUrl),
+        detail: targetName || (hasRef ? `ref ${action.ref}` : ''),
+      };
+    }
+    if (crossOriginLink && (actionType === 'click' || actionType === 'double_click' || actionType === 'click_at')) {
+      return {
+        kind: 'new_origin',
+        action: actionType,
+        actionLabel: '새 출처 링크 클릭',
+        targetHost: crossOriginLink.targetHost,
+        detail: crossOriginLink.detail,
+        originKey: crossOriginLink.destOrigin,
       };
     }
     return null;

@@ -643,6 +643,7 @@ export class AgentLoop {
     confirmRiskyActions,
     allowRisky,
     allowedHosts,
+    confirmedOrigins,
     onConfirmRisky,
   }) {
     await this.refreshSecretVault();
@@ -671,8 +672,11 @@ export class AgentLoop {
     if (allowRisky !== undefined) this.allowRisky = allowRisky === true;
     if (allowedHosts !== undefined) this.allowedHosts = normalizeAllowedHosts(allowedHosts);
     if (onConfirmRisky !== undefined) this.onConfirmRisky = typeof onConfirmRisky === 'function' ? onConfirmRisky : null;
-    this.riskyState = createRiskyState({ allowedHosts: this.allowedHosts });
-    this.initialOriginRecorded = false;
+    this.riskyState = createRiskyState({
+      allowedHosts: this.allowedHosts,
+      confirmedOrigins: resume ? (confirmedOrigins ?? resume?.confirmedOrigins ?? []) : confirmedOrigins,
+    });
+    this.initialOriginRecorded = Boolean(resume);
     this.goal = resume ? continuationGoal(goal) : goal;
     this.pendingAttachments = Array.isArray(attachments) ? attachments : [];
     this.targetTabId = targetTabId;
@@ -1143,6 +1147,7 @@ export class AgentLoop {
     const subActions = Array.isArray(action?.actions) ? action.actions : [];
     const total = subActions.length;
     const initialTabId = this.targetTabId;
+    let batchCurrentUrl = snapshot?.url || '';
 
     for (let i = 0; i < total; i++) {
       if (this.isStopped) break;
@@ -1152,7 +1157,8 @@ export class AgentLoop {
       if (sub?.ref && snapshot?.interactiveElements) {
         targetElement = snapshot.interactiveElements.find((el) => String(el.ref) === String(sub.ref)) || null;
       }
-      const riskyDecision = await this.enforceRiskyAction(snapshot, sub, targetElement);
+      const subSnapshot = batchCurrentUrl === (snapshot?.url || '') ? snapshot : { ...snapshot, url: batchCurrentUrl };
+      const riskyDecision = await this.enforceRiskyAction(subSnapshot, sub, targetElement);
       if (riskyDecision.status === 'needs_confirm') {
         return { aborted: true, outcome: 'needs_confirm', reason: riskyDecision.reason };
       }
@@ -1165,7 +1171,6 @@ export class AgentLoop {
         }
         return { ok: false };
       }
-
 
       let outcome;
       let failed = false;
@@ -1214,6 +1219,7 @@ export class AgentLoop {
             const tab = await ignoreErrorAsync(() => chrome.tabs.get(this.targetTabId), null);
             currentUrl = tab?.url || null;
           }
+          if (currentUrl) batchCurrentUrl = currentUrl;
           if (currentUrl && !urlsEqualIgnoreHash(snapshot?.url, currentUrl)) {
             interruption = 'page navigated';
           }
@@ -1430,9 +1436,18 @@ export class AgentLoop {
         closingTab = await ignoreErrorAsync(() => chrome.tabs.get(closingId), null);
       }
     }
+    let inspectedElement = null;
+    const needsPointInspect = (actionType === 'click_at' || actionType === 'click' || actionType === 'double_click' || actionType === 'right_click' || actionType === 'drag')
+      && (action?.ref === undefined || action?.ref === null || action?.ref === '')
+      && action?.x != null
+      && action?.y != null;
+    if (needsPointInspect && typeof this.cdpController?.inspectPoint === 'function') {
+      inspectedElement = await ignoreErrorAsync(() => this.cdpController.inspectPoint(this.targetTabId, { x: action.x, y: action.y }), null);
+    }
     const risky = classifyRiskyAction({
       action,
       targetElement,
+      inspectedElement,
       currentUrl: snapshot?.url || '',
       state: this.riskyState,
       preExistingTabIds: this.preExistingTabIds,
@@ -1440,6 +1455,7 @@ export class AgentLoop {
       scheduledTabId: this.scheduledTabId,
       targetTabId: this.targetTabId,
       closingTab,
+      secretCount: this.secretVault.entries.length,
       normalizeUrl,
     });
     if (!risky) return { status: 'allow' };

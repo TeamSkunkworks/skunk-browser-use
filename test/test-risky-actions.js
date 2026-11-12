@@ -125,7 +125,7 @@ test('isPayment and isIdentity inputs trigger confirmation while password and no
 
 test('clicks matching 결제·삭제·발송 and uploads trigger confirmation', () => {
   const state = createRiskyState();
-  for (const label of ['지금 결제하기', '계정 삭제', '메일 발송', 'Pay Now', 'Delete Account', 'Send Email']) {
+  for (const label of ['지금 결제하기', '계정 삭제', '메일 발송', 'Pay Now', 'Delete Account', 'Send Email', 'deleteAccount', 'checkoutBtn', 'btnDelete', 'PayPal']) {
     const res = classifyRiskyAction({
       action: { action: 'click', ref: 1 },
       targetElement: { ref: 1, tag: 'button', text: label },
@@ -207,4 +207,145 @@ test('close_tab triggers only for pre-existing tabs, and shell/write_file never 
   }
 
   assert.notEqual(originKeyOf('about:blank'), originKeyOf('file:///tmp/a.html'));
+});
+
+test('coordinate clicks fail closed when uninspected and classify inspected elements', () => {
+  const state = createRiskyState({ allowedHosts: ['allowed.example.com'] });
+  const uninspected = classifyRiskyAction({
+    action: { action: 'click_at', x: 50, y: 80 },
+    inspectedElement: null,
+    currentUrl: 'https://app.example.com/',
+    state,
+    normalizeUrl,
+  });
+  assert.equal(uninspected?.kind, 'unverified_click');
+  assert.equal(uninspected?.targetHost, 'app.example.com');
+
+  assert.equal(
+    classifyRiskyAction({
+      action: { action: 'click', x: 50, y: 80 },
+      inspectedElement: { tag: 'button', text: '더보기', href: '' },
+      currentUrl: 'https://app.example.com/',
+      state,
+      normalizeUrl,
+    }),
+    null,
+  );
+
+  const riskyInspected = classifyRiskyAction({
+    action: { action: 'click_at', x: 50, y: 80 },
+    inspectedElement: { tag: 'button', text: '결제하기', href: '' },
+    currentUrl: 'https://app.example.com/',
+    state,
+    normalizeUrl,
+  });
+  assert.equal(riskyInspected?.kind, 'risky_click');
+});
+
+test('cross-origin link clicks, javascript, and history back/forward trigger confirmation', () => {
+  const state = createRiskyState({ allowedHosts: ['allowed.example.com'] });
+
+  assert.equal(
+    classifyRiskyAction({
+      action: { action: 'click', ref: 1 },
+      targetElement: { ref: 1, tag: 'a', text: '상품', href: '/items/1' },
+      currentUrl: 'https://app.example.com/',
+      state,
+      normalizeUrl,
+    }),
+    null,
+  );
+
+  assert.equal(
+    classifyRiskyAction({
+      action: { action: 'click', ref: 1 },
+      targetElement: { ref: 1, tag: 'a', text: '허용 링크', href: 'https://allowed.example.com/home' },
+      currentUrl: 'https://app.example.com/',
+      state,
+      normalizeUrl,
+    }),
+    null,
+  );
+
+  const crossLink = classifyRiskyAction({
+    action: { action: 'click', ref: 1 },
+    targetElement: { ref: 1, tag: 'a', text: '외부 사이트', href: 'https://other.example.com/page' },
+    currentUrl: 'https://app.example.com/',
+    state,
+    normalizeUrl,
+  });
+  assert.equal(crossLink?.kind, 'new_origin');
+  assert.equal(crossLink?.targetHost, 'other.example.com');
+
+  const jsAction = classifyRiskyAction({
+    action: { action: 'javascript', code: 'location.href="https://evil.test"' },
+    currentUrl: 'https://app.example.com/',
+    state,
+    normalizeUrl,
+  });
+  assert.equal(jsAction?.kind, 'javascript');
+
+  assert.equal(
+    classifyRiskyAction({
+      action: { action: 'javascript', code: 'return 1' },
+      currentUrl: 'https://app.example.com/',
+      state,
+      secretCount: 1,
+      normalizeUrl,
+    }),
+    null,
+  );
+
+  assert.equal(
+    classifyRiskyAction({
+      action: { action: 'history', go: 'back' },
+      currentUrl: 'https://app.example.com/',
+      state,
+      normalizeUrl,
+    })?.kind,
+    'history_navigation',
+  );
+  assert.equal(
+    classifyRiskyAction({
+      action: { action: 'history', go: 'forward' },
+      currentUrl: 'https://app.example.com/',
+      state,
+      normalizeUrl,
+    })?.kind,
+    'history_navigation',
+  );
+  assert.equal(
+    classifyRiskyAction({
+      action: { action: 'history', go: 'reload' },
+      currentUrl: 'https://app.example.com/',
+      state,
+      normalizeUrl,
+    }),
+    null,
+  );
+});
+
+test('createRiskyState restores confirmedOrigins without trusting unconfirmed hosts', () => {
+  const state = createRiskyState({
+    allowedHosts: ['allowed.example.com'],
+    confirmedOrigins: ['https://confirmed.example.com'],
+  });
+  assert.equal(
+    classifyRiskyAction({
+      action: { action: 'navigate', url: 'https://confirmed.example.com/a' },
+      currentUrl: 'https://unconfirmed.example.com/',
+      state,
+      normalizeUrl,
+    }),
+    null,
+  );
+  assert.equal(
+    classifyRiskyAction({
+      action: { action: 'navigate', url: 'https://unconfirmed.example.com/b' },
+      currentUrl: 'https://allowed.example.com/',
+      state,
+      normalizeUrl,
+    })?.kind,
+    'new_origin',
+  );
 });

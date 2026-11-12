@@ -2446,6 +2446,79 @@ async function runE2ETests() {
   }
   console.log('✓ Scenario 47 passed: shell and write_file do not trigger per-action confirmation');
 
+  console.log('[Scenario 48] confirmRiskyActions catches click_at, javascript, history back, cross-origin links, and keeps trust on resume');
+  {
+    setupMockChrome([{ id: 710, url: 'https://start.example.com/', title: 'Start' }]);
+    const cdp = new MockCdpController();
+    cdp.mockSnapshot = {
+      url: 'https://start.example.com/',
+      title: 'Start',
+      visibleText: '메인',
+      interactiveElements: [
+        { ref: 1, tag: 'a', href: 'https://ext.example.com/go', text: '외부 이동', flags: {} },
+      ],
+    };
+    const seen = [];
+    const bridge = new MockBridgeClient([
+      { action: 'click_at', x: 10, y: 20, reason: 'coord click' },
+      { action: 'javascript', code: 'return 1', reason: 'run script' },
+      { action: 'history', go: 'back', reason: 'go back' },
+      { action: 'click', ref: 1, reason: 'cross-origin link' },
+      { action: 'done', message: '완료' },
+    ]);
+    const loop = new AgentLoop({
+      cdpController: cdp,
+      confirmRiskyActions: true,
+      maxUnchangedSteps: 20,
+      onConfirmRisky: async (info) => {
+        seen.push(info.kind);
+        return 'allow';
+      },
+    });
+    const res = await loop.start({ goal: '우회 경로 확인', targetTabId: 710, bridgeClient: bridge });
+    assert.strictEqual(res.success, true);
+    assert.deepStrictEqual(seen, ['unverified_click', 'javascript', 'history_navigation', 'new_origin']);
+
+    setupMockChrome([{ id: 711, url: 'https://other.example.com/', title: 'Other' }]);
+    const resumeSeen = [];
+    const resumeBridge = new MockBridgeClient([
+      { action: 'navigate', url: 'https://confirmed.example.com/ok', reason: 'already confirmed before pause' },
+      { action: 'navigate', url: 'https://allowed.example.com/ok', reason: 'from allowedHosts' },
+      { action: 'navigate', url: 'https://other.example.com/again', reason: 'unconfirmed current origin must not auto-trust on resume' },
+      { action: 'done', message: '재개 완료' },
+    ]);
+    const resumeCdp = new MockCdpController();
+    resumeCdp.mockSnapshot = {
+      url: 'https://other.example.com/',
+      title: 'Other',
+      visibleText: 'Other',
+      interactiveElements: [],
+    };
+    resumeCdp.takeSnapshot = async (tabId) => ({
+      ...resumeCdp.mockSnapshot,
+      url: (await chrome.tabs.get(tabId)).url,
+    });
+    const resumeLoop = new AgentLoop({
+      cdpController: resumeCdp,
+      confirmRiskyActions: true,
+      allowedHosts: ['allowed.example.com'],
+      onConfirmRisky: async (info) => {
+        resumeSeen.push(info.targetHost);
+        return 'allow';
+      },
+    });
+    const resumeRes = await resumeLoop.start({
+      goal: '재개 작업',
+      targetTabId: 711,
+      bridgeClient: resumeBridge,
+      confirmedOrigins: ['https://confirmed.example.com'],
+      resume: { history: [], step: 2 },
+    });
+    assert.strictEqual(resumeRes.success, true);
+    assert.deepStrictEqual(resumeSeen, ['other.example.com']);
+  }
+  console.log('✓ Scenario 48 passed: bypass paths confirmed and resume preserves trust state');
+
   console.log('\nAll End-to-End Simulation Scenarios Passed Successfully!');
 }
 

@@ -1051,9 +1051,7 @@ async function executeAgentTurn(goal, turn, options) {
     maxTokens = positiveTokenBudget(maxTokens);
   }
   const { confirmRiskyActions: storedConfirmRisky } = await chrome.storage.local.get('confirmRiskyActions');
-  const runConfirmRisky = options?.confirmRiskyActions !== undefined
-    ? options.confirmRiskyActions === true
-    : storedConfirmRisky === true;
+  const runConfirmRisky = storedConfirmRisky === true;
 
   currentAgentLoop = new AgentLoop({
     cdpController,
@@ -1100,6 +1098,7 @@ async function executeAgentTurn(goal, turn, options) {
       confirmRiskyActions: runConfirmRisky,
       allowRisky: options?.allowRisky === true,
       allowedHosts: options?.allowedHosts || [],
+      confirmedOrigins: options?.confirmedOrigins || resumed?.confirmedOrigins || [],
     });
     const reply = redactReply(describeRunResult(result));
     turn.replayPath = reply.ok && !resumed ? result.replayPath || null : null;
@@ -1108,7 +1107,14 @@ async function executeAgentTurn(goal, turn, options) {
     threadTurns = threadTurns.filter((item) => item !== resumed?.entry);
     threadTurns.push(entry);
     if (threadTurns.length > 8) threadTurns.shift();
-    turn.resumeFrom = { goal: runGoal, history: currentAgentLoop.history, step: currentAgentLoop.currentStep, entry };
+    turn.resumeFrom = {
+      goal: runGoal,
+      history: currentAgentLoop.history,
+      step: currentAgentLoop.currentStep,
+      entry,
+      allowedHosts: [...(currentAgentLoop.allowedHosts || [])],
+      confirmedOrigins: [...(currentAgentLoop.riskyState?.confirmedOrigins || [])],
+    };
     if (reply.ok) {
       renderInThreadDone(reply.text, turn);
     } else if (reply.outcome === 'needs_confirm') {
@@ -1921,7 +1927,11 @@ function renderInThreadError(errorMessage, turn, options = {}) {
     const continueBtn = row.querySelector('.btn-continue-turn');
     if (continueBtn) {
       continueBtn.onclick = () => {
-        handleUserSubmit('이어서 계속 진행해줘', { resumeFrom: turn.resumeFrom });
+        handleUserSubmit('이어서 계속 진행해줘', {
+          resumeFrom: turn.resumeFrom,
+          allowedHosts: turn.resumeFrom?.allowedHosts,
+          confirmedOrigins: turn.resumeFrom?.confirmedOrigins,
+        });
       };
     }
   }
