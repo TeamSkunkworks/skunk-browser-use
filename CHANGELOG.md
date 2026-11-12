@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 설정에 **표시 언어**(시스템·한국어·English) 추가. 패널 문자열만 바뀌고 모델 규칙·저장된 기록은 번역하지 않음 (#876)
 - LICENSE, CONTRIBUTING.md, CHANGELOG.md 추가 및 `package.json`·`package-lock.json` 버전을 manifest와 맞춤 (#886)
 - 스크롤 `amount: 0`을 그대로 보존하고 생략 또는 `null`이면 기존대로 300px를 적용하며, 음수·NaN 등 잘못된 값은 `bad_amount`로 거절 (#887)
 
