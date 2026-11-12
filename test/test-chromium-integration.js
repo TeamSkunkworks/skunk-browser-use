@@ -6,7 +6,7 @@ import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { chromium } from 'playwright';
 import { CdpController } from '../extension/agent/cdp-controller.js';
-import { CONTEXT_ROW_TEXT_LIMIT, formatObservationLines, getSnapshotScript } from '../extension/agent/dom-snapshot.js';
+import { CONTEXT_ROW_TEXT_LIMIT, formatObservationLine, formatObservationLines, getSnapshotScript } from '../extension/agent/dom-snapshot.js';
 import { pageControlFailureReason, PAGE_UNCONTROLLABLE } from '../extension/agent/agent-loop.js';
 import { PAGE_FINGERPRINT_SCRIPT, pageSignature } from '../extension/agent/page-fingerprint.js';
 
@@ -4036,6 +4036,9 @@ html{overflow:visible}body{margin:0;height:40px;overflow:hidden}button{width:80p
     withController('/quiet', async ({ page, ctl }) => {
       await page.setContent('<input id="single" type="file"><input id="multi" type="file" multiple><input id="pdf" type="file" accept=".pdf">');
       const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const visibleFile = snapshot.interactiveElements.find((el) => el.id === 'single');
+      assert.ok(!visibleFile.hidden);
+      assert.doesNotMatch(formatObservationLine(visibleFile), /\(hidden\)/);
       const refOf = (id) => snapshot.interactiveElements.find((el) => el.id === id).ref;
       const first = path.resolve('test/test-comment-policy.js');
       const second = path.resolve('test/test-chromium-integration.js');
@@ -4046,16 +4049,71 @@ html{overflow:visible}body{margin:0;height:40px;overflow:hidden}button{width:80p
       assert.equal(await filesOf('single'), 0);
 
       const single = await ctl.upload(TAB_ID, { ref: refOf('single'), path: first });
-      assert.deepStrictEqual(single, { ok: true, detail: 'uploaded 1 file(s)' });
+      assert.equal(single.ok, true, JSON.stringify(single));
+      assert.deepStrictEqual(single.target, { id: 'single', name: '', ref: String(refOf('single')) });
       assert.equal(await filesOf('single'), 1);
 
       const multi = await ctl.upload(TAB_ID, { ref: refOf('multi'), files: [first, second] });
-      assert.deepStrictEqual(multi, { ok: true, detail: 'uploaded 2 file(s)' });
+      assert.equal(multi.ok, true, JSON.stringify(multi));
+      assert.deepStrictEqual(multi.target, { id: 'multi', name: '', ref: String(refOf('multi')) });
       assert.equal(await filesOf('multi'), 2);
 
       const rejectedType = await ctl.upload(TAB_ID, { ref: refOf('pdf'), path: first });
       assert.deepStrictEqual(rejectedType, { ok: false, reason: 'file_type_not_accepted' });
       assert.equal(await filesOf('pdf'), 0);
+    }));
+
+  await run('업로드: 숨겨진 file input을 snapshot ref로 직접 지정한다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`<div style="position:absolute;top:-4000px">${Array.from({ length: 20 }, (_, index) => `<button>위 ${index}</button>`).join('')}</div>
+        <div><button type="button">Attach</button>
+        <input id="hidden-upload" name="attachment" type="file" style="display:none"></div>
+        <script>window.uploadChanges = 0; document.querySelector('#hidden-upload').addEventListener('change', () => window.uploadChanges++);</script>`);
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const input = snapshot.interactiveElements.find((el) => el.id === 'hidden-upload');
+      assert.ok(input?.ref);
+      assert.equal(input.hidden, true);
+      assert.equal(input.direction, '');
+      assert.equal(input.inViewport, true);
+      const hiddenLine = formatObservationLine(input);
+      assert.match(hiddenLine, /file-input \(hidden\)/);
+      assert.doesNotMatch(hiddenLine, /\(above\)/);
+      const rows = formatObservationLines(snapshot.interactiveElements);
+      for (let index = 0; index < 20; index += 1) {
+        assert.ok(rows.includes(`button "위 ${index}" (above)`), rows);
+      }
+      assert.match(snapshot.overflowNote, /20 interactive elements are above the fold/);
+      assert.doesNotMatch(snapshot.overflowNote, /21 interactive elements are above/);
+      const uploaded = await ctl.upload(TAB_ID, { ref: input.ref, path: path.resolve('test/test-comment-policy.js') });
+      assert.equal(uploaded.ok, true, JSON.stringify(uploaded));
+      assert.deepStrictEqual(uploaded.target, { id: 'hidden-upload', name: 'attachment', ref: String(input.ref) });
+      assert.deepStrictEqual(await page.evaluate(() => ({
+        count: document.querySelector('input').files.length, changes: window.uploadChanges,
+      })), { count: 1, changes: 1 });
+    }));
+
+  await run('업로드: 연결되지 않은 버튼은 같은 form의 다른 input을 선택하지 않는다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`<form>
+        <input id="cover" type="file">
+        <button type="button" data-agy-ref="2" onclick="document.getElementById('resume').click()">Attach resume</button>
+      </form><input id="resume" name="resume" type="file" data-agy-ref="3">
+      <script>
+        window.changes = { cover: 0, resume: 0 };
+        for (const id of ['cover', 'resume']) document.getElementById(id).addEventListener('change', () => window.changes[id]++);
+      </script>`);
+      const file = path.resolve('test/test-comment-policy.js');
+      assert.deepStrictEqual(await ctl.upload(TAB_ID, { ref: 2, path: file }), { ok: false, reason: 'not_found' });
+      assert.deepStrictEqual(await page.evaluate(() => window.changes), { cover: 0, resume: 0 });
+      const direct = await ctl.upload(TAB_ID, { ref: 3, path: file });
+      assert.equal(direct.ok, true, JSON.stringify(direct));
+      assert.deepStrictEqual(direct.target, { id: 'resume', name: 'resume', ref: '3' });
+      assert.deepStrictEqual(await page.evaluate(() => window.changes), { cover: 0, resume: 1 });
+      await page.$eval('button', (button) => button.setAttribute('aria-controls', 'cover'));
+      const linked = await ctl.upload(TAB_ID, { ref: 2, path: file });
+      assert.equal(linked.ok, true, JSON.stringify(linked));
+      assert.equal(linked.target.id, 'cover');
+      assert.deepStrictEqual(await page.evaluate(() => window.changes), { cover: 1, resume: 1 });
     }));
 
   await run('업로드: 다중 점 확장자를 허용하고 change에서 열린 대화상자를 보고한다', () =>
@@ -4068,7 +4126,8 @@ html{overflow:visible}body{margin:0;height:40px;overflow:hidden}button{width:80p
         const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
         const refOf = (id) => snapshot.interactiveElements.find((el) => el.id === id).ref;
         const uploaded = await ctl.upload(TAB_ID, { ref: refOf('archive'), path: archive });
-        assert.deepStrictEqual(uploaded, { ok: true, detail: 'uploaded 1 file(s)' });
+        assert.equal(uploaded.ok, true, JSON.stringify(uploaded));
+        assert.deepStrictEqual(uploaded.target, { id: 'archive', name: '', ref: String(refOf('archive')) });
         assert.equal(await page.$eval('#archive', (input) => input.files[0].name), 'backup.TAR.GZ');
 
         const interrupted = await ctl.upload(TAB_ID, { ref: refOf('dialog'), path: archive });
