@@ -26,7 +26,9 @@ export async function readWatchedDigest({ url, phrase, tabs, readText, timeoutMs
   try {
     const loaded = await waitForComplete(tabs, tab.id, timeoutMs, pollMs);
     if (new URL(loaded.url).hostname !== new URL(url).hostname) return null;
-    return watchDigest(await readText(tab.id), phrase);
+    const text = await readText(tab.id);
+    if (typeof text !== 'string') throw new Error('감시할 페이지 본문을 읽지 못했습니다.');
+    return watchDigest(text, phrase);
   } finally {
     await tabs.remove(tab.id).catch(() => {});
   }

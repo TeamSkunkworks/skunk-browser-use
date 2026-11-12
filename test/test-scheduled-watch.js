@@ -53,15 +53,13 @@ const watchShortcut = (schedulePatch = {}, patch = {}) => ({
   ...patch,
 });
 
-function watchRunner({ saved = [], submit = () => {}, digestText = 'header\nprice: 10', tabs = fakeTabs('https://example.com/news'), readWatchedText = async () => digestText } = {}) {
+function watchRunner({ saved = [], submit = () => {}, digestText = 'header\nprice: 10', tabs = fakeTabs('https://example.com/news'), readWatchedText = async () => digestText, saveWatchDigest = async (id, digest) => saved.push({ id, digest }) } = {}) {
   return createScheduledRunner({
     locks: null,
     submit,
     tabs,
     readWatchedText,
-    saveWatchDigest: async (id, digest) => {
-      saved.push({ id, digest });
-    },
+    saveWatchDigest,
   });
 }
 
@@ -84,6 +82,14 @@ test('watch read digests the loaded page and closes its tab', async () => {
   });
   assert.equal(digest, digestOf());
   assert.deepEqual(tabs.removed, [7]);
+});
+
+test('watch read rejects a non-text result instead of digesting it', async () => {
+  const tabs = fakeTabs('https://example.com/news');
+  await assert.rejects(
+    readWatchedDigest({ url: 'https://example.com/news', tabs, readText: async () => ({ ok: false }) }),
+    /본문을 읽지/,
+  );
 });
 
 test('watch read ignores a page redirected to another host and still closes its tab', async () => {
@@ -148,7 +154,7 @@ test('notify mode records the new digest and sends a changed notice carrying onl
   });
 });
 
-test('run mode submits the goal on change and records the digest once the run starts', async () => {
+test('run mode records the digest and submits the goal on change', async () => {
   const saved = [];
   const submits = [];
   await withRuntime(async (sent) => {
@@ -157,7 +163,6 @@ test('run mode submits the goal on change and records the digest once the run st
       digestText: 'header\nprice: 20',
       submit: (text, opts) => {
         submits.push({ text, opts });
-        opts.onStarted();
       },
     });
     await runAccepted(runner, watchShortcut({ mode: 'run' }, { lastDigest: digestOf() }));
@@ -181,7 +186,30 @@ test('a refused watch run keeps the old digest so the next interval checks again
     });
     await runAccepted(runner, watchShortcut({ mode: 'run' }, { lastDigest: digestOf() }));
     await flush();
-    assert.deepEqual(saved, []);
+    assert.deepEqual(saved, [
+      { id: 'watch-1', digest: digestOf('header\nprice: 20') },
+      { id: 'watch-1', digest: digestOf() },
+    ]);
+  });
+});
+
+test('a failed digest save in run mode submits nothing and sends an error notice', async () => {
+  let submitted = false;
+  await withRuntime(async (sent) => {
+    const runner = watchRunner({
+      digestText: 'header\nprice: 20',
+      submit: () => {
+        submitted = true;
+      },
+      saveWatchDigest: async () => {
+        throw new Error('quota exceeded');
+      },
+    });
+    await runAccepted(runner, watchShortcut({ mode: 'run' }, { lastDigest: digestOf() }));
+    await flush();
+    assert.equal(submitted, false);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].outcome, 'error');
   });
 });
 

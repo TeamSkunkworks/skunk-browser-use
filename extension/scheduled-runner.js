@@ -209,15 +209,20 @@ export function createScheduledRunner({
       }
       if (digest === shortcut.lastDigest) return;
       if (shortcut.schedule.mode === 'run') {
+        await saveWatchDigest(shortcutId, digest);
         await submitScheduledRun(shortcut, shortcutId, promptText, {
-          onStarted: () => saveWatchDigest(shortcutId, digest),
-          onRefused: () => {},
+          onRefused: () => {
+            saveWatchDigest(shortcutId, shortcut.lastDigest).catch((err) => {
+              console.warn('[ScheduledWatch] Digest restore failed:', err?.message || err);
+            });
+          },
         });
         return;
       }
       await saveWatchDigest(shortcutId, digest);
       notifyScheduledRunFinished({ shortcutId, title, outcome: 'changed' });
-    } catch (_) {
+    } catch (error) {
+      console.warn('[ScheduledWatch] Check failed:', error?.message || error);
       notifyScheduledRunFinished({ shortcutId, title, outcome: 'error' });
     }
   }
