@@ -6321,6 +6321,8 @@ function findElement(tag, attrs = {}, extra = {}) {
     },
     matches(selector) {
       if (selector === 'dialog:modal') return false;
+      if (selector === ':popover-open') return Boolean(this.attrs['popover-open']);
+      if (selector === 'dialog[open]') return this.tagName === 'DIALOG' && this.hasAttribute('open');
       if (selector === '[aria-modal="true"]') return this.attrs['aria-modal'] === 'true';
       return ['BUTTON', 'A', 'INPUT', 'SELECT', 'TEXTAREA', 'SUMMARY'].includes(this.tagName) || this.attrs.role === 'button';
     },
