@@ -373,8 +373,9 @@ test('stdio returns the JSON-RPC parse error code for malformed JSON', async () 
   }]);
 });
 
-test('stdio returns invalid request error for non-object JSON values', async () => {
+test('stdio returns invalid request error for non-request JSON values', async () => {
   for (const input of ['42\n', 'null\n', '"hello"\n', 'true\n', '[{"jsonrpc":"2.0","id":1,"method":"ping"}]\n']) {
+    const label = JSON.stringify(input);
     const writes = [];
     let posted = false;
     await runMcpStdio({
@@ -392,8 +393,8 @@ test('stdio returns invalid request error for non-object JSON values', async () 
       jsonrpc: '2.0',
       id: null,
       error: { code: -32600, message: 'Invalid Request' },
-    }]);
-    assert.equal(posted, false);
+    }], label);
+    assert.equal(posted, false, label);
   }
 });
 

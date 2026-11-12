@@ -2,6 +2,7 @@ import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { isRpcMessageObject } from './mcp-protocol.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const TOKEN_FILE = path.join(__dirname, 'secret.token');
@@ -42,9 +43,7 @@ function rpcError(id, code, message) {
 }
 
 function expectsResponse(message) {
-  return Boolean(message)
-    && typeof message === 'object'
-    && !Array.isArray(message)
+  return isRpcMessageObject(message)
     && Object.prototype.hasOwnProperty.call(message, 'id');
 }
 
@@ -162,7 +161,7 @@ export async function runMcpStdio({
       write(rpcError(null, -32700, 'Parse error'));
       return;
     }
-    if (!message || typeof message !== 'object' || Array.isArray(message)) {
+    if (!isRpcMessageObject(message)) {
       write(invalidRequest());
       return;
     }
