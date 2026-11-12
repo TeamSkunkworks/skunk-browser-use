@@ -454,9 +454,7 @@ async function runShell(action, signal) {
       finish(resolve, formatShellResult({ code, stdout, stderr, stdoutLength, stderrLength, timedOut, timeoutMs }));
     });
     if (input !== undefined) {
-      child.stdin.on('error', (err) => {
-        if (err.code !== 'EPIPE') finish(reject, err);
-      });
+      child.stdin.on('error', () => {});
       child.stdin.end(input);
     }
   });
