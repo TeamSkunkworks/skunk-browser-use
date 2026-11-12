@@ -1,3 +1,5 @@
+import { NAMED_ENTITIES } from './markdown-entities.js';
+
 const MAX_BLOCK_DEPTH = 8;
 const MAX_INLINE_DEPTH = 8;
 const SAFE_PROTOCOLS = new Set(['http:', 'https:', 'mailto:']);
@@ -413,6 +415,24 @@ export function parseInline(src, ctx = { depth: 0, inLink: false }) {
       text += src[i + 1];
       i += 2;
       continue;
+    }
+
+    if (ch === '&') {
+      const entity = /^&(?:([A-Za-z][A-Za-z0-9]{1,31})|#([0-9]{1,7})|#[xX]([0-9a-fA-F]{1,6}));/.exec(src.slice(i, i + 34));
+      if (entity) {
+        let value;
+        if (entity[1]) {
+          value = Object.hasOwn(NAMED_ENTITIES, entity[1]) ? NAMED_ENTITIES[entity[1]] : undefined;
+        } else {
+          const point = entity[2] ? Number(entity[2]) : parseInt(entity[3], 16);
+          value = String.fromCodePoint(point === 0 || point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff) ? 0xfffd : point);
+        }
+        if (value !== undefined) {
+          text += value;
+          i += entity[0].length;
+          continue;
+        }
+      }
     }
 
     if (ch === '\n') {

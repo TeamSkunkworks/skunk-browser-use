@@ -58,6 +58,25 @@ function testInlineFormatting() {
   console.log('  ✓ bold/italic/code/del/escapes/line breaks render correctly');
 }
 
+function testEntities() {
+  const text = (src) => {
+    const collect = (node) => node.text ?? node.children.map(collect).join('');
+    return collect(renderMarkdown(src, fakeDocument));
+  };
+  assert.strictEqual(text('A &amp; B'), 'A & B');
+  assert.strictEqual(text('R&amp;D'), 'R&D');
+  assert.strictEqual(text('&lt;b&gt;x&lt;/b&gt;'), '<b>x</b>');
+  assert.deepStrictEqual(collectTags(renderMarkdown('&lt;b&gt;', fakeDocument)), ['p']);
+  assert.strictEqual(text('&quot;&apos;&#39;&nbsp;&#x1F600;&#128512;'), '"\'\'\u00a0😀😀');
+  assert.strictEqual(text('&NotEqualTilde;&CounterClockwiseContourIntegral;'), '\u2242\u0338∳');
+  assert.strictEqual(text('&#0; &#xD800; &#1114112;'), '� � �');
+  assert.strictEqual(text('&bogus; &amp &#12345678; &#x1234567;'), '&bogus; &amp &#12345678; &#x1234567;');
+  assert.strictEqual(text('\\&amp; &amp;lt; &#42;not emphasis&#42;'), '&amp; &lt; *not emphasis*');
+  assert.strictEqual(text('**A &amp; B** [R&amp;D](https://example.com)'), 'A & B R&D');
+  assert.strictEqual(text('`&amp;`'), '&amp;');
+  assert.ok(html('```\n&amp;\n```').includes('<pre><code>&amp;amp;</code></pre>'));
+}
+
 function testLinks() {
   console.log('\n[TEST] markdown links open safely in new tab...');
   const attrs = 'target="_blank" rel="noopener noreferrer"';
@@ -208,6 +227,7 @@ function testRobustness() {
 }
 
 testInlineFormatting();
+testEntities();
 testLinks();
 testSanitization();
 testBlocks();
