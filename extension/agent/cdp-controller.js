@@ -770,16 +770,17 @@ export function buildReadTextScript(ref) {
       if (!el) return { ok: false, reason: 'not_found' };
       const tag = String(el.tagName || '').toUpperCase();
       const { isPassword, isPayment, isIdentity } = sensitiveValueFlags(el, accessibleName(el, el.getAttribute('aria-label') || ''));
-      const shadowed = Boolean(el.shadowRoot) || Array.from(el.querySelectorAll?.('*') || []).some((node) => node.shadowRoot);
-      const hasControls = Boolean(el.querySelector?.('select, textarea, input, [contenteditable], [role="textbox"], [role="searchbox"], [role="slider"], [role="spinbutton"], meter, progress'));
-      function shadowAwareText(node) {
-        if (node.nodeType === 3) return node.textContent || '';
+      const needsTraversal = Boolean(el.shadowRoot) || Array.from(el.querySelectorAll?.('*') || [])
+        .some((node) => node.shadowRoot || isValueControl(node) || isSensitiveValueControl(node));
+      function shadowAwareText(node, parentShown = true) {
+        if (node.nodeType === 3) return parentShown ? (node.textContent || '') : '';
         if (node.nodeType !== 1 || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/i.test(node.tagName || '')) return '';
         if (node !== el && (/^(SELECT|DATALIST|OPTION|INPUT)$/i.test(node.tagName || '') || isSensitiveValueControl(node))) return '';
         const style = getComputedStyle(node);
         if (style.display === 'none') return '';
-        if (node.tagName === 'BR') return '\\n';
-        const block = !['inline', 'contents', 'inline-block'].includes(style.display);
+        const shown = style.visibility === 'visible';
+        if (node.tagName === 'BR') return shown ? '\\n' : '';
+        const block = shown && !['inline', 'contents', 'inline-block'].includes(style.display);
         let children = node.childNodes;
         if (node.shadowRoot) {
           children = node.shadowRoot.childNodes;
@@ -787,11 +788,11 @@ export function buildReadTextScript(ref) {
           const assigned = node.assignedNodes({ flatten: true });
           if (assigned.length) children = assigned;
         }
-        return (block ? '\\n' : '') + Array.from(children, shadowAwareText).join('') + (block ? '\\n' : '');
+        return (block ? '\\n' : '') + Array.from(children, (child) => shadowAwareText(child, shown)).join('') + (block ? '\\n' : '');
       }
       const text = String((tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT')
         ? (el.value == null ? '' : el.value)
-        : ((shadowed || hasControls)
+        : (needsTraversal
           ? shadowAwareText(el).split('\\n').map((line) => line.replace(/\\s+/g, ' ').trim()).filter(Boolean).join('\\n')
           : (el.innerText || el.textContent || '')));
       if (isPassword || isPayment || isIdentity) {
@@ -801,7 +802,6 @@ export function buildReadTextScript(ref) {
     })()`;
   }
   return `(() => {
-    ${textHelpersSource()}
     ${composePageTextSource()}
     return { ok: true, text: composePageText(document), source: 'page' };
   })()`;

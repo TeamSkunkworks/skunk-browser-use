@@ -248,15 +248,16 @@ function activeModalsIn(doc, styleOf = styleFor(doc)) {
   return selectActiveModalNodes(doc, modals, styleOf);
 }
 
+const pageModalHelpers = [inertNode, nativeModalNode, hiddenStyle, styleFor, parentNodeOf, insideNode, childNodesOf, renderedNode, reachableNode, modalDialogNode, backdropModalNode, selectActiveModalNodes, activeModalsIn];
+
 export function pageModalHelpersSource() {
-  const fns = [inertNode, nativeModalNode, hiddenStyle, styleFor, parentNodeOf, insideNode, childNodesOf, renderedNode, reachableNode, modalDialogNode, backdropModalNode, selectActiveModalNodes, activeModalsIn];
-  return fns.map((fn) => fn.toString()).join('\n');
+  return pageModalHelpers.map((fn) => fn.toString()).join('\n');
 }
 
 export function composePageTextSource({ includeLabelHelpers = true } = {}) {
   return [
     includeLabelHelpers ? labelHelpersSource() : '',
-    pageModalHelpersSource(),
+    pageModalHelpers.filter((fn) => fn !== hiddenStyle && fn !== childNodesOf).map((fn) => fn.toString()).join('\n'),
     `  const composePageText = ${composePageText.toString()};`,
   ].filter(Boolean).join('\n');
 }
@@ -337,7 +338,7 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
 
   function hasSensitiveAncestor(node) {
     for (let cur = parentNodeOf(node); cur; cur = parentNodeOf(cur)) {
-      if (cur.nodeType === 1 && (skippedTag(cur) && cur.tagName !== 'TEXTAREA' || isSensitiveValueControl(cur))) return true;
+      if (cur.nodeType === 1 && ((skippedTag(cur) && cur.tagName !== 'TEXTAREA') || isSensitiveValueControl(cur))) return true;
     }
     return false;
   }

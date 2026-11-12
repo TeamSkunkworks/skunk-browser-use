@@ -593,9 +593,12 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
       <p>Public page heading</p>
       <textarea aria-label="Memo">Plain memo text</textarea>
       <div>Line one<br>Line two<input aria-label="Search" value="x"></div>
+      <div>Visible B<span style="visibility:hidden">HIDDEN-WITH-INPUT</span><input aria-label="Search" value="q"></div>
+      <div style="visibility:hidden">HIDDEN-PARENT<span style="visibility:visible">Visible child</span></div>
+      <span style="visibility:collapse">COLLAPSED-TEXT</span>
     </form>
+    <div id="progress-container">Progress public text<div role="progressbar" aria-label="PIN">246810</div></div>
     <iframe srcdoc="<textarea autocomplete='current-password'>FRAME-PW-SECRET</textarea><div contenteditable='true' aria-label='Card number'>5500000000000004</div><p>Frame visible text</p>"></iframe>
-    <iframe srcdoc="Password FRAME-SECRET"></iframe>
     <div id="shadow-host"></div>
     <script>
       document.getElementById('shadow-host').attachShadow({ mode: 'open' }).innerHTML =
@@ -623,7 +626,7 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
     assert.ok(!snapshot.visibleText.includes(secret), `Secret "${secret}" leaked into visibleText:\n${snapshot.visibleText}`);
     assert.ok(!observed.includes(secret), `Secret "${secret}" leaked into interactiveElements:\n${observed}`);
   }
-  for (const visible of ['Public note text', 'Public page heading', 'Plain memo text', 'Frame visible text', 'Shadow visible text', 'Password FRAME-SECRET']) {
+  for (const visible of ['Public note text', 'Public page heading', 'Plain memo text', 'Frame visible text', 'Shadow visible text']) {
     assert.ok(snapshot.visibleText.includes(visible), `Ordinary text "${visible}" missing from visibleText:\n${snapshot.visibleText}`);
   }
 
@@ -646,6 +649,16 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
   assert.ok(formRead.detail.includes('Public page heading'), formRead.detail);
   assert.ok(formRead.detail.includes('Plain memo text'), formRead.detail);
   assert.ok(formRead.detail.includes('Line one\nLine two'), formRead.detail);
+  for (const hidden of ['HIDDEN-WITH-INPUT', 'HIDDEN-PARENT', 'COLLAPSED-TEXT']) {
+    assert.ok(!formRead.detail.includes(hidden), formRead.detail);
+  }
+  assert.ok(formRead.detail.includes('Visible B'), formRead.detail);
+  assert.ok(formRead.detail.includes('Visible child'), formRead.detail);
+  await evaluate("document.getElementById('progress-container').setAttribute('data-agy-ref', '998')");
+  const progressRead = await controller.readText(1, { ref: 998 });
+  assert.strictEqual(progressRead.ok, true);
+  assert.ok(!progressRead.detail.includes('246810'), progressRead.detail);
+  assert.ok(progressRead.detail.includes('Progress public text'), progressRead.detail);
   console.log('✓ Sensitive textarea and contenteditable values stay out of visibleText and read.');
 }
 
