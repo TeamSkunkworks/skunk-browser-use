@@ -32,6 +32,7 @@ test('form_input replaces multiple selections atomically and reports every selec
       <option value="a" selected>A</option><option value="b">B</option><option value="c" selected>C</option>
       <option value="d" disabled>D</option><optgroup disabled><option value="e">E</option></optgroup>
     </select><select id="single"><option value="a">A</option><option value="b">B</option></select>
+    <input id="input" value="keep"><textarea id="textarea">keep</textarea><div id="editor" contenteditable="true">keep</div>
     <script>window.events = []; document.querySelector('#choices').addEventListener('input', () => events.push('input'));
     document.querySelector('#choices').addEventListener('change', () => events.push('change'));</script>`);
     const snapshot = await ctl.takeSnapshot(1, { vision: false });
@@ -59,6 +60,19 @@ test('form_input replaces multiple selections atomically and reports every selec
       assert.equal(await page.locator('#single').inputValue(), 'a');
     }
     assert.deepEqual(await ctl.formInput(1, { ref: singleRef, option: ['B'] }), { ok: true, detail: 'value=b' });
+    await page.locator('#single').evaluate((el) => el.add(new Option('Placeholder', '')));
+    assert.deepEqual(await ctl.formInput(1, { ref: singleRef, option: '' }), { ok: true, detail: 'value=' });
+    for (const id of ['input', 'textarea', 'editor']) {
+      const textRef = snapshot.interactiveElements.find((item) => item.id === id).ref;
+      const value = () => page.locator(`#${id}`).evaluate((el) => el.isContentEditable ? el.textContent : el.value);
+      for (const option of ['', ' ', 'B', [], ['B']]) {
+        const action = extractAndValidateAction({ action: 'form_input', ref: textRef, option });
+        assert.deepEqual(await ctl.formInput(1, action), { ok: false, reason: 'needs_text' });
+        assert.equal(await value(), 'keep');
+      }
+      assert.equal((await ctl.formInput(1, { ref: textRef, text: '' })).ok, true);
+      assert.equal(await value(), '');
+    }
     for (const option of [42, ['A', 42], null]) {
       assert.throws(() => extractAndValidateAction({ action: 'form_input', ref, option }));
     }

@@ -891,6 +891,7 @@ Allowed actions:
 - click_at { x, y } only when no ref matches the control you see
 - type { ref, text, append?, press_enter? }
 - form_input { ref, text?, option?, checked? } for inputs, selects, checkboxes, and radio buttons. option accepts a string or string array matching option labels, text, or values. For select multiple, the list replaces the entire selection; [] clears it. All requested options must exist and be enabled before any selection changes. Single selects accept only one option. Successful multiple selections report all selected values in detail. Checkboxes and radio buttons require checked: true or checked: false; text and option do not set their checked state (needs_checked).
+- form_input on text inputs, textareas, and editable elements requires a text string (needs_text); option alone never clears text. Use text: "" to explicitly clear.
 - type and form_input replace the whole current value. To keep existing text, send the full new text, or use type with append: true.
 - upload { ref, path } sets a file input. path must be an absolute file path. files may be an array of absolute paths. A file input marked (hidden) is not on screen; use its ref directly instead of scrolling.
 - scroll { direction, amount, ref? } ref scrolls that element or the nearest scrollable parent

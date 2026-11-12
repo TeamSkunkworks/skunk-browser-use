@@ -3513,7 +3513,10 @@ export class CdpController {
         }
         throw err;
       }
-      if (result?.editable) return this.typeInScope(scoped, { ref, text: text ?? '' });
+      if (result?.editable) {
+        if (typeof text !== 'string') return { ok: false, reason: 'needs_text' };
+        return this.typeInScope(scoped, { ref, text });
+      }
       if (result?.ok) return { ok: true, detail: result.detail ?? (result.value != null ? `value=${result.value}` : `checked=${result.checked}`) };
       return { ok: false, reason: result?.reason || 'not_editable', ...(result?.detail ? { detail: result.detail } : {}) };
     });
