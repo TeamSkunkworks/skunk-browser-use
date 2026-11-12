@@ -151,11 +151,11 @@ function checkOriginChange(destUrl, currentUrl, state) {
   };
 }
 
-function safeLinkHref(resolvedHref) {
-  if (typeof resolvedHref !== 'string' || !resolvedHref) return '';
+function safeLinkHref(href, base) {
+  if (typeof href !== 'string' || !href) return '';
   try {
-    const { protocol, href } = new URL(resolvedHref);
-    return protocol === 'http:' || protocol === 'https:' || protocol === 'file:' ? href : '';
+    const { protocol, href: resolved } = new URL(href, base || undefined);
+    return protocol === 'http:' || protocol === 'https:' || protocol === 'file:' ? resolved : '';
   } catch (_) {
     return '';
   }
@@ -292,7 +292,7 @@ export function classifyRiskyAction({
         detail: coords,
       };
     }
-    const resolvedHref = safeLinkHref(el.resolvedHref);
+    const resolvedHref = typeof el.resolvedHref === 'string' ? safeLinkHref(el.resolvedHref) : safeLinkHref(el.href, currentUrl);
     const crossOriginLink = resolvedHref ? checkOriginChange(resolvedHref, currentUrl, state) : null;
     const candidates = [
       el.ariaLabel,
