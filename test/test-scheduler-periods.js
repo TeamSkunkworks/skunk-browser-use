@@ -52,6 +52,24 @@ const once = (date, time) => ({ enabled: true, type: 'once', date, time });
 
 const dueIds = async (scheduler, when) => (await scheduler.checkDueSchedules(when)).map((item) => item.id);
 
+test('change-only preference persists across create, partial update and import round trip', () => withScheduler(async (s) => {
+  await s.saveShortcut(shortcutFor('change-only', { enabled: false }, { notifyOnChangeOnly: true }), at(10));
+  let [saved] = await s.getShortcuts(at(10));
+  assert.equal(saved.notifyOnChangeOnly, true);
+  await s.saveShortcut({ id: saved.id, command: saved.command, title: '수정' }, at(10));
+  [saved] = await s.getShortcuts(at(10));
+  assert.equal(saved.notifyOnChangeOnly, true);
+  const exported = JSON.parse(JSON.stringify([saved]));
+  const imported = await s.importShortcuts(exported, at(10));
+  assert.equal(imported[1].notifyOnChangeOnly, true);
+  await s.saveShortcut({ id: saved.id, command: saved.command, notifyOnChangeOnly: false }, at(10));
+  [saved] = await s.getShortcuts(at(10));
+  assert.equal(Object.hasOwn(saved, 'notifyOnChangeOnly'), false);
+  await s.saveShortcut(shortcutFor('invalid-flag', { enabled: false }, { notifyOnChangeOnly: 'true' }), at(10));
+  const invalid = (await s.getShortcuts(at(10))).find((item) => item.id === 'invalid-flag');
+  assert.equal(Object.hasOwn(invalid, 'notifyOnChangeOnly'), false);
+}));
+
 test('daily, weekly and monthly schedules fire once per occurrence and catch up after a miss', () => withScheduler(async (s) => {
   const weekday = at(10).getDay();
   await s.saveShortcut(shortcutFor('sc_daily', { enabled: true, type: 'daily', time: '09:00' }), at(10, 8));

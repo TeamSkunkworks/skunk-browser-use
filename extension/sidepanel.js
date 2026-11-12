@@ -135,6 +135,8 @@ const schedMaxTokensField = document.getElementById('schedMaxTokensField');
 const schedMaxTokens = document.getElementById('schedMaxTokens');
 const schedCloseTabsField = document.getElementById('schedCloseTabsField');
 const schedCloseTabs = document.getElementById('schedCloseTabs');
+const schedNotifyChangesField = document.getElementById('schedNotifyChangesField');
+const schedNotifyChanges = document.getElementById('schedNotifyChanges');
 const schedDayOfWeekField = document.getElementById('schedDayOfWeekField');
 const schedDayOfMonthField = document.getElementById('schedDayOfMonthField');
 const schedDayOfMonth = document.getElementById('schedDayOfMonth');
@@ -1084,13 +1086,15 @@ async function executeAgentTurn(goal, turn, options) {
     submitGate.leave();
     setRunningUI(false);
     finishTurn(turn);
-    const threadId = await saveTurnToHistory(turn, { goal, isScheduled });
+    const savedThread = await saveTurnToHistory(turn, { goal, isScheduled, shortcutId: options.shortcutId });
     if (isScheduled) {
       notifyScheduledRunFinished({
         shortcutId: options.shortcutId,
         title: options.shortcutTitle,
         outcome: turn.outcome || 'error',
-        threadId,
+        threadId: savedThread?.id ?? null,
+        comparisonStatus: savedThread?.comparison?.status ?? 'unavailable',
+        notifyOnChangeOnly: options.notifyOnChangeOnly === true,
         tabId: boundTabId,
       });
     }
@@ -1103,11 +1107,12 @@ function redactReply(reply) {
   return { ...reply, text: secretVault.redact(reply.text) };
 }
 
-async function saveTurnToHistory(turn, { goal, isScheduled }) {
+async function saveTurnToHistory(turn, { goal, isScheduled, shortcutId }) {
   try {
     const thread = await runHistoryStore.recordTurn({
       threadId: isScheduled ? null : historyThreadId,
       scheduled: isScheduled,
+      shortcutId: isScheduled ? shortcutId : null,
       turn: secretVault.redact({
         goal,
         startedAt: turn.startedAt,
@@ -1123,7 +1128,7 @@ async function saveTurnToHistory(turn, { goal, isScheduled }) {
       }),
     });
     if (thread && !isScheduled) historyThreadId = thread.id;
-    return thread?.id ?? null;
+    return thread;
   } catch (_) {
     return null;
   }
@@ -1837,6 +1842,7 @@ function describeShortcutMeta(item) {
   const budget = positiveTokenBudget(item.maxTokens);
   if (budget) parts.push(`토큰 ${budget.toLocaleString('ko-KR')}`);
   if (item.schedule?.enabled && item.closeTabsOnSuccess === true) parts.push('끝나면 탭 닫기');
+  if (item.notifyOnChangeOnly === true) parts.push('바뀔 때만 알림');
   if (item.replayPath) parts.push('재생 가능');
   return parts.join(' · ');
 }
@@ -2215,6 +2221,7 @@ async function handleCreateShortcut() {
   const scheduled = sType !== 'none';
   const maxTokens = scheduled ? positiveTokenBudget(schedMaxTokens?.value) : null;
   const closeTabsOnSuccess = scheduled && schedCloseTabs?.checked === true;
+  const notifyOnChangeOnly = scheduled && schedNotifyChanges?.checked === true;
   const dayOfMonth = sType === 'monthly' ? Number(schedDayOfMonth.value) : 1;
 
   if (!cmd || !prompt) {
@@ -2240,6 +2247,7 @@ async function handleCreateShortcut() {
       replayPath,
       maxTokens,
       closeTabsOnSuccess,
+      notifyOnChangeOnly,
       schedule: built.schedule,
     });
   } catch (error) {
@@ -2260,6 +2268,7 @@ async function handleCreateShortcut() {
   schedPrompt.value = '';
   if (schedMaxTokens) schedMaxTokens.value = '';
   if (schedCloseTabs) schedCloseTabs.checked = false;
+  if (schedNotifyChanges) schedNotifyChanges.checked = false;
   schedDate.value = '';
   schedIntervalHours.value = '';
   setRadioValue('schedType', 'none');
@@ -2278,6 +2287,7 @@ function toggleSchedFields() {
   schedTokenHint.classList.toggle('hidden', type !== 'interval');
   if (schedMaxTokensField) schedMaxTokensField.classList.toggle('hidden', type === 'none');
   if (schedCloseTabsField) schedCloseTabsField.classList.toggle('hidden', type === 'none');
+  if (schedNotifyChangesField) schedNotifyChangesField.classList.toggle('hidden', type === 'none');
 }
 
 function handlePromptKeydown(e) {
