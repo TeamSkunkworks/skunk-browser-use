@@ -1,4 +1,4 @@
-import { ancestorClippingHelpersSource, controlDisabled } from './dom-snapshot.js';
+import { ancestorClippingHelpersSource, controlDisabled, customRolePagePrelude } from './dom-snapshot.js';
 import { createInteractionScope } from './interaction-scope.js';
 
 export const PAGE_CHANGE_CONTROL_LIMIT = 3000;
@@ -148,10 +148,12 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
   }
   const blockedBy = (${createInteractionScope.toString()})();
   const CONTROL_SELECTOR = 'button,a,input,textarea,select,summary,[role],[tabindex],[onclick],[contenteditable],[data-agy-ref]';
+  ${customRolePagePrelude()}
   let framesLeft = PAGE_FRAME_LIMIT;
   let unreadableFrame = false;
   let needsExternalFrames = false;
   const externalFrameUrls = [];
+  let roleCandidateCount = 0;
   function documentKey(doc, href, depth) {
     const scroller = doc.scrollingElement;
     let sample = '';
@@ -169,8 +171,12 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
     const clipKeys = [];
     const roots = [doc];
     const shadowTexts = [];
+    let undefinedCustomElements = 0;
     for (let i = 0; i < roots.length; i += 1) {
       for (const host of roots[i].querySelectorAll('*')) {
+        const state = customElementState(host);
+        if (state === 'defined') roleCandidateCount += 1;
+        else if (state === 'undefined') undefinedCustomElements += 1;
         if (host.shadowRoot) {
           roots.push(host.shadowRoot);
           shadowTexts.push(String(host.shadowRoot.textContent || ''));
@@ -244,12 +250,13 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
       framesLeft -= 1;
       frameKeys.push(\`[\${shown ? 1 : 0},\${Math.round(r.top)},\${Math.round(r.left)},\${frameClip}]\${documentKey(inner, String(inner.URL || ''), depth + 1)}\`);
     }
-    return frameKeys.length ? \`\${key}{\${frameKeys.join('}{')}}\` : key;
+    const baseKey = \`\${key}|u\${undefinedCustomElements}\`;
+    return frameKeys.length ? \`\${baseKey}{\${frameKeys.join('}{')}}\` : baseKey;
   }
   const key = documentKey(document, String(location.href || ''), 0);
   const generation = externalFrames ? String(document.defaultView?.performance?.timeOrigin || '') : '';
   const fingerprint = unreadableFrame ? '' : \`\${document.visibilityState}|\${generation}|\${key}\`;
-  return externalFrames ? { fingerprint, needsExternalFrames, url: String(location.href || ''), externalFrameUrls } : fingerprint;
+  return externalFrames ? { fingerprint, needsExternalFrames, roleCandidateCount, url: String(location.href || ''), externalFrameUrls } : fingerprint;
 })()`;
 }
 

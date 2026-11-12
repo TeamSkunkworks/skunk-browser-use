@@ -48,6 +48,87 @@ export const INTERACTIVE_QUERY = [
   '[contenteditable="plaintext-only"]',
 ].join(',');
 
+export const HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml';
+export const CUSTOM_INTERACTIVE_ROLES = [
+  'button', 'link', 'menuitem', 'treeitem', 'menuitemcheckbox', 'menuitemradio',
+  'tab', 'checkbox', 'radio', 'switch', 'searchbox', 'textbox', 'combobox', 'slider',
+  'spinbutton', 'progressbar', 'meter', 'option',
+];
+export const CUSTOM_GRID_ROLES = ['gridcell', 'row', 'columnheader'];
+export const CUSTOM_GRID_ATTRIBUTES = ['aria-selected', 'aria-expanded', 'aria-sort'];
+
+export function customElementState(el) {
+  if (!el || el.namespaceURI !== HTML_NAMESPACE) return '';
+  if (typeof el.localName !== 'string' || !el.localName.includes('-')) return '';
+  if (typeof el.hasAttribute !== 'function' || el.hasAttribute('role')) return '';
+  try {
+    if (typeof el.matches === 'function' && el.matches(':defined')) return 'defined';
+  } catch (e) {
+    return '';
+  }
+  return 'undefined';
+}
+
+export function isCustomRoleCandidate(el) {
+  return customElementState(el) === 'defined';
+}
+
+export function acceptedCustomRole(role, hasAttribute) {
+  const name = String(role || '').toLowerCase();
+  if (!name) return '';
+  if (CUSTOM_GRID_ROLES.includes(name)) {
+    return CUSTOM_GRID_ATTRIBUTES.some((attribute) => hasAttribute(attribute)) ? name : '';
+  }
+  return CUSTOM_INTERACTIVE_ROLES.includes(name) ? name : '';
+}
+
+export function describedCustomRole(node, axRole) {
+  const localName = String(node?.localName || '');
+  if (!localName.includes('-') || String(node?.nodeName || '') !== localName.toUpperCase()) return '';
+  const names = new Set();
+  const attributes = node?.attributes || [];
+  for (let index = 0; index < attributes.length; index += 2) names.add(attributes[index]);
+  if (names.has('role')) return '';
+  return acceptedCustomRole(axRole, (attribute) => names.has(attribute));
+}
+
+export function collectCustomElements(root = document) {
+  const elements = [];
+  const roots = [root];
+  for (let index = 0; index < roots.length; index += 1) {
+    for (const el of roots[index].querySelectorAll('*')) {
+      if (isCustomRoleCandidate(el)) elements.push(el);
+      if (el.shadowRoot) roots.push(el.shadowRoot);
+      if (el.localName === 'iframe' || el.localName === 'frame') {
+        try {
+          if (el.contentDocument) roots.push(el.contentDocument);
+        } catch (e) {}
+      }
+    }
+  }
+  return elements;
+}
+
+function interactiveCustomRole(el, roles) {
+  if (!isCustomRoleCandidate(el)) return '';
+  return acceptedCustomRole(roles.get(el), (attribute) => el.hasAttribute(attribute));
+}
+
+export function customRolePagePrelude() {
+  return `const HTML_NAMESPACE = ${JSON.stringify(HTML_NAMESPACE)};
+const CUSTOM_INTERACTIVE_ROLES = ${JSON.stringify(CUSTOM_INTERACTIVE_ROLES)};
+const CUSTOM_GRID_ROLES = ${JSON.stringify(CUSTOM_GRID_ROLES)};
+const CUSTOM_GRID_ATTRIBUTES = ${JSON.stringify(CUSTOM_GRID_ATTRIBUTES)};
+const customElementState = ${customElementState.toString()};
+const isCustomRoleCandidate = ${isCustomRoleCandidate.toString()};
+const acceptedCustomRole = ${acceptedCustomRole.toString()};
+const interactiveCustomRole = ${interactiveCustomRole.toString()};`;
+}
+
+export function customRoleCountExpression() {
+  return `(() => { ${customRolePagePrelude()} return (${collectCustomElements.toString()})().length; })()`;
+}
+
 function inertNode(node) {
   return Boolean(node?.inert) || Boolean(node?.hasAttribute?.('inert'));
 }
@@ -679,7 +760,8 @@ export function formatObservationLine(item) {
   if (item?.options?.length) parts.push(`options=${item.options.slice(0, 8).join('|')}`);
   if (item?.optionCount > (item?.options?.length || 0)) parts.push(`(+${item.optionCount - (item.options?.length || 0)} more)`);
   if (item?.found) parts.push('(found)');
-  if (item?.inViewport === false) parts.push(`(${item.direction || 'below'})`);
+  if (item?.hidden) parts.push('(hidden)');
+  else if (item?.inViewport === false) parts.push(`(${item.direction || 'below'})`);
   return parts.join(' ');
 }
 
@@ -896,7 +978,7 @@ export function getFrameContextScript() {
   }`;
 }
 
-export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = [refBase], frameContext = null } = {}) {
+export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = [refBase], customRoleSource = 'new WeakMap()', frameContext = null } = {}) {
   return `(function () {
   const STABLE_REFS = ${stableRefs ? 'true' : 'false'};
   const REF_BASE = ${Math.max(0, Math.floor(Number(refBase)) || 0)};
@@ -913,6 +995,8 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
   const viewportGapOf = ${viewportGapOf.toString()};
   const observationKeyOf = ${observationKeyOf.toString()};
   const interactiveQuery = ${JSON.stringify(INTERACTIVE_QUERY)};
+  ${customRolePagePrelude()}
+  const customElementRoles = ${customRoleSource};
   const PAGE_TEXT_LIMIT = ${PAGE_TEXT_LIMIT};
   const LIVE_TEXT_LIMIT = ${LIVE_TEXT_LIMIT};
   const FRAME_TEXT_LIMIT = ${FRAME_TEXT_LIMIT};
@@ -1043,7 +1127,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
     function describe(el, rect, direction) {
       const tag = el.tagName.toLowerCase();
       const type = (el.getAttribute('type') || '').toLowerCase();
-      const explicitRole = (el.getAttribute('role') || '').toLowerCase();
+      const explicitRole = (el.getAttribute('role') || interactiveCustomRole(el, customElementRoles)).toLowerCase();
       const role = impliedRole(el, tag, type, explicitRole);
       const href = el.getAttribute('href') || '';
       const name = el.getAttribute('name') || '';
@@ -1248,17 +1332,21 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         } catch (e) {
           return;
         }
-        if (!isLaidOut(el, rect)) return;
+        const fileInput = el.tagName === 'INPUT' && el.type === 'file';
+        const laidOut = isLaidOut(el, rect);
+        if (!fileInput && !laidOut) return;
         if (blockedBy(el)) {
           omittedBlocked += 1;
           return;
         }
-        const gap = visibilityGapOf(el, rect, offsetX, offsetY, outerClip);
+        const hidden = fileInput && !laidOut;
+        const gap = hidden ? { direction: '', distance: 0 } : visibilityGapOf(el, rect, offsetX, offsetY, outerClip);
         candidates.push({
           el,
           rect,
           direction: gap.direction,
           distance: gap.distance,
+          hidden,
           order: candidates.length,
           found: el.getAttribute('data-agy-found') === '1',
         });
@@ -1298,6 +1386,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         }
         const hosts = rootNodes.get(root) || [];
         for (const host of hosts) {
+          if (interactiveCustomRole(host, customElementRoles)) consider(host, offsetX || 0, offsetY || 0, outerClip);
           if (host && host.shadowRoot) walkRoot(host.shadowRoot, offsetX || 0, offsetY || 0, outerClip);
         }
         let frames = [];
@@ -1331,18 +1420,19 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       const centerGap = (item) => Math.abs(item.rect.y + item.rect.height / 2 - view.height / 2)
         + Math.abs(item.rect.x + item.rect.width / 2 - view.width / 2);
       const visibleAll = candidates
-        .filter((item) => !item.direction)
+        .filter((item) => !item.hidden && !item.direction)
         .sort((a, b) => centerGap(a) - centerGap(b) || byOrder(a, b));
       const offscreenAll = candidates
-        .filter((item) => item.direction)
+        .filter((item) => !item.hidden && item.direction)
         .sort((a, b) => a.distance - b.distance || byOrder(a, b));
+      const hiddenAll = candidates.filter((item) => item.hidden).sort(byOrder);
       const visibleShown = visibleAll.filter((item, index) => item.found || index < MAX_VISIBLE).sort(byOrder);
       const offscreenShown = offscreenAll.filter((item, index) => item.found || index < MAX_OFFSCREEN).sort(byOrder);
       const offscreenCounts = { above: 0, below: 0, left: 0, right: 0, clipped: 0, collapsed: 0 };
       for (const item of offscreenAll) offscreenCounts[item.direction] += 1;
 
       return {
-        collected: visibleShown.concat(offscreenShown),
+        collected: visibleShown.concat(offscreenShown, hiddenAll),
         crossOriginFrames,
         omittedBlocked,
         omittedVisible: visibleAll.length - visibleShown.length,
@@ -1431,6 +1521,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         min: item.min,
         max: item.max,
         found: candidate.found,
+        ...(candidate.hidden ? { hidden: true } : {}),
       });
     }
 

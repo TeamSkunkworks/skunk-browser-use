@@ -92,13 +92,13 @@ async function testManifest() {
   assert.strictEqual(content.minimum_chrome_version, '116', 'sidePanel.open() needs Chrome 116+');
 
   // Strict permission requirement:
-  // "권한은 sidePanel, tabs, tabGroups, debugger, storage만."
+  // "권한은 sidePanel, contextMenus, tabs, tabGroups, debugger, storage, alarms, notifications만."
   const expectedPermissions = ['sidePanel', 'contextMenus', 'tabs', 'tabGroups', 'debugger', 'storage', 'alarms', 'notifications'].sort();
   const actualPermissions = [...content.permissions].sort();
   assert.deepStrictEqual(
     actualPermissions,
     expectedPermissions,
-    'Permissions must be EXACTLY sidePanel, contextMenus, tabs, tabGroups, debugger, storage'
+    'Permissions must be EXACTLY sidePanel, contextMenus, tabs, tabGroups, debugger, storage, alarms, notifications',
   );
 
   assert.ok(content.side_panel?.default_path, 'side_panel default_path must be configured');
@@ -814,6 +814,35 @@ async function testSensitiveDataMasking() {
       'a visible frameset frame whose content cannot be read must disable the cache',
     );
   }
+  {
+    const custom = (defined) => ({
+      namespaceURI: 'http://www.w3.org/1999/xhtml',
+      localName: 'x-btn',
+      hasAttribute: () => false,
+      matches: (selector) => selector === ':defined' && defined,
+    });
+    const docOf = (elements) => ({
+      title: 'T',
+      scrollingElement: { scrollTop: 0 },
+      body: { textContent: 'page', innerText: 'page' },
+      createTreeWalker: () => ({ nextNode: () => null }),
+      querySelectorAll: (selector) => (selector === '*' ? elements : []),
+    });
+    const run = (elements) => new Function('document', 'location', 'window', 'NodeFilter', `return ${getPageFingerprintScript({ externalFrames: true })}`)(
+      docOf(elements),
+      { href: 'https://example.com/' },
+      { innerHeight: 800 },
+      { SHOW_TEXT: 4 },
+    );
+    const plain = run([]);
+    const undefinedElement = run([custom(false)]);
+    const definedElement = run([custom(true)]);
+    assert.notStrictEqual(undefinedElement.fingerprint, plain.fingerprint, 'an undefined custom element must change the fingerprint');
+    assert.strictEqual(definedElement.fingerprint, plain.fingerprint, 'a defined custom element must not change the DOM fingerprint by itself');
+    assert.strictEqual(plain.roleCandidateCount, 0);
+    assert.strictEqual(undefinedElement.roleCandidateCount, 0);
+    assert.strictEqual(definedElement.roleCandidateCount, 1);
+  }
   assert.ok(PAGE_FINGERPRINT_SCRIPT.includes(pageChangeKey.toString()), 'cache fingerprint must use pageChangeKey');
   assert.ok(PAGE_FINGERPRINT_SCRIPT.includes(controlKey.toString()), 'cache fingerprint must use controlKey');
   assert.ok(PAGE_FINGERPRINT_SCRIPT.includes(hashText.toString()), 'cache fingerprint must use hashText');
@@ -914,18 +943,20 @@ async function testSensitiveDataMasking() {
     controller.sendCommand = async (_target, method, params) => {
       commands.push(method);
       const stage = method === 'DOM.setFileInputFiles' ? 'set'
-        : method === 'Runtime.callFunctionOn' ? (params.functionDeclaration.includes('this.files') ? 'count' : 'info') : '';
+        : method === 'Runtime.callFunctionOn' ? (params.objectId === 'tracker-1' ? 'count' : 'info') : '';
       if (stage && inputState.dialogAt === stage) {
         throw controller.dialogOpenedError({ type: 'alert', message: 'upload dialog' }, inputState.alreadyOpen);
       }
       if (method === 'Runtime.evaluate') return { result: { objectId: 'obj-1' } };
       if (method === 'DOM.requestNode') return { nodeId: 7 };
       if (method === 'Runtime.callFunctionOn') {
-        const isCount = params.functionDeclaration.includes('this.files');
+        if (params.functionDeclaration.includes('removeEventListener')) return {};
+        if (params.functionDeclaration.includes('addEventListener')) return { result: { objectId: 'tracker-1' } };
+        const isCount = params.objectId === 'tracker-1';
         if (isCount && inputState.countFails) throw new Error('count failed');
         if (!isCount && inputState.infoFails) throw new Error('info failed');
         return isCount
-          ? { result: { value: inputState.filesAfter } }
+          ? { result: { value: { count: inputState.filesAfter, changed: inputState.changed !== false, target: inputState.target || { id: 'file', name: '', ref: '2' } } } }
           : { result: { value: { multiple: inputState.multiple, accept: inputState.accept } } };
       }
       return {};
@@ -938,21 +969,28 @@ async function testSensitiveDataMasking() {
     { ok: false, reason: 'multiple_not_allowed' },
   );
   assert.ok(!singleInput.commands.includes('DOM.setFileInputFiles'));
-  assert.deepStrictEqual(
-    await singleInput.controller.upload(1, { ref: 2, path: '/tmp/a.txt' }),
-    { ok: true, detail: 'uploaded 1 file(s)' },
-  );
   const pdfInput = uploadInputController({ multiple: true, accept: '.pdf', filesAfter: 1 });
   assert.deepStrictEqual(
     await pdfInput.controller.upload(1, { ref: 2, path: '/tmp/a.txt' }),
     { ok: false, reason: 'file_type_not_accepted' },
   );
   assert.ok(!pdfInput.commands.includes('DOM.setFileInputFiles'));
-  const multiInput = uploadInputController({ multiple: true, accept: '', filesAfter: 2 });
-  assert.deepStrictEqual(
-    await multiInput.controller.upload(1, { ref: 2, files: ['/tmp/a.txt', '/tmp/b.txt'] }),
-    { ok: true, detail: 'uploaded 2 file(s)' },
-  );
+  for (const count of [1, 2]) {
+    const success = uploadInputController({ multiple: count > 1, accept: '', filesAfter: count });
+    const result = await success.controller.upload(1, { ref: 2, files: ['/tmp/a.txt', '/tmp/b.txt'].slice(0, count) });
+    assert.equal(result.ok, true);
+    assert.deepStrictEqual(result.target, { id: 'file', name: '', ref: '2' });
+  }
+  const longTarget = uploadInputController({
+    multiple: false,
+    accept: '',
+    filesAfter: 1,
+    target: { id: 'i'.repeat(120), name: 'n'.repeat(90), ref: '2' },
+  });
+  const clipped = await longTarget.controller.upload(1, { ref: 2, path: '/tmp/a.txt' });
+  assert.equal(clipped.ok, true, JSON.stringify(clipped));
+  assert.deepStrictEqual(clipped.target, { id: 'i'.repeat(80), name: 'n'.repeat(80), ref: '2' });
+  assert.ok(!clipped.detail.includes('i'.repeat(81)));
   const emptyAfter = uploadInputController({ multiple: false, accept: '', filesAfter: 0 });
   assert.deepStrictEqual(
     await emptyAfter.controller.upload(1, { ref: 2, path: '/tmp/a.txt' }),
@@ -967,6 +1005,11 @@ async function testSensitiveDataMasking() {
   const countFailed = uploadInputController({ multiple: false, accept: '', countFails: true });
   assert.deepStrictEqual(
     await countFailed.controller.upload(1, { ref: 2, path: '/tmp/a.txt' }),
+    { ok: false, reason: 'upload_not_applied' },
+  );
+  const unchangedInput = uploadInputController({ multiple: false, accept: '', filesAfter: 1, changed: false });
+  assert.deepStrictEqual(
+    await unchangedInput.controller.upload(1, { ref: 2, path: '/tmp/a.txt' }),
     { ok: false, reason: 'upload_not_applied' },
   );
   for (const dialogAt of ['info', 'set', 'count']) {
@@ -5984,7 +6027,7 @@ async function testObservationGaps() {
     getElementById: () => null,
   };
   const siblingResolved = new Function('document', `return ${buildFileInputScript(5)}`)(siblingDoc);
-  assert.strictEqual(siblingResolved, siblingFile, 'upload resolves a sibling hidden file input');
+  assert.strictEqual(siblingResolved, null, 'upload must not guess a sibling file input');
 
 
   const calls = [];
@@ -6020,7 +6063,10 @@ async function testObservationGaps() {
         return;
       }
       if (method === 'Runtime.callFunctionOn') {
-        cb({ result: { value: String(params?.functionDeclaration || '').includes('this.files') ? lastSetFileCount : { multiple: true, accept: '' } } });
+        const declaration = String(params?.functionDeclaration || '');
+        if (declaration.includes('addEventListener')) cb({ result: { objectId: 'upload-tracker' } });
+        else if (declaration.includes('input.files')) cb({ result: { value: { count: lastSetFileCount, changed: true, target: { id: '', name: '', ref: '4' } } } });
+        else cb({ result: { value: { multiple: true, accept: '' } } });
         return;
       }
       if (method === 'Page.createIsolatedWorld') {
@@ -6398,6 +6444,7 @@ function testFormatObservationLine() {
   assert.strictEqual(formatObservationLine({ role: 'button', text: 'Next', inViewport: false, direction: 'right' }), 'button "Next" (right)');
   assert.strictEqual(formatObservationLine({ role: 'button', text: 'Header', inViewport: true }), 'button "Header"');
   assert.strictEqual(formatObservationLine({ ref: 7, role: 'button', type: 'file', text: 'Choose file' }), '[7] button "Choose file" file-input');
+  assert.strictEqual(formatObservationLine({ ref: 9, role: 'button', type: 'file', text: 'Attach', hidden: true, inViewport: false, direction: 'above' }), '[9] button "Attach" file-input (hidden)');
   assert.strictEqual(formatObservationLine({ ref: 8, role: 'button', type: 'button', text: 'Go' }), '[8] button "Go"');
 
   const fullItem = {
@@ -6691,6 +6738,99 @@ function testSnapshotFoldDirections() {
   assert.ok(!lines.includes('"위 21"'), 'only the 20 controls nearest the viewport are listed');
   assert.ok(!lines.includes('below-fold'), lines);
   console.log('✓ off-screen controls are labelled by direction and the note counts every one of them.');
+}
+
+function testHiddenFileInputIsNotOffscreen() {
+  console.log('\n[TEST] a hidden file input is listed as (hidden) and does not take an off-screen slot...');
+  const rectAt = (x, y, width = 40, height = 16) => ({ x, y, width, height, top: y, left: x, bottom: y + height, right: x + width });
+  const control = (text, rect) => ({
+    nodeType: 1,
+    tagName: 'BUTTON',
+    id: '',
+    value: '',
+    textContent: text,
+    title: '',
+    hasAttribute: () => false,
+    getAttribute: () => null,
+    getBoundingClientRect: () => rect,
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+  });
+  const fileInput = (id, rect, visible) => ({
+    nodeType: 1,
+    tagName: 'INPUT',
+    id,
+    type: 'file',
+    value: '',
+    textContent: '',
+    title: '',
+    hasAttribute: (name) => name === 'type' || name === 'id',
+    getAttribute: (name) => (name === 'type' ? 'file' : name === 'id' ? id : null),
+    getBoundingClientRect: () => rect,
+    checkVisibility: () => visible,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+  });
+  const above = Array.from({ length: 20 }, (_, index) => control(`위 ${index}`, rectAt(10, -40 - index * 20)));
+  const hiddenFiles = [
+    fileInput('display-none-file', rectAt(0, 0, 0, 0), false),
+    fileInput('zero-size-file', rectAt(0, 0, 0, 0), true),
+  ];
+  const doc = {
+    title: 'Hidden file',
+    body: { textContent: 'hidden file' },
+    querySelector: () => null,
+    querySelectorAll: (sel) => {
+      const query = String(sel);
+      if (query.includes('data-agy-ref') || query.includes('iframe')) return [];
+      return [...above, ...hiddenFiles];
+    },
+  };
+  const win = {
+    location: { href: 'https://example.com/hidden-file', pathname: '/hidden-file', search: '' },
+    innerHeight: 800,
+    innerWidth: 1280,
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+  };
+  const snap = new Function('window', 'document', `return ${getSnapshotScript()}`)(win, doc);
+  assert.ok(snap.overflowNote.includes('20 interactive elements are above the fold. Scroll up to reach them.'), snap.overflowNote);
+  assert.ok(!/2[12] interactive elements are above/.test(snap.overflowNote), snap.overflowNote);
+  const lines = formatObservationLines(snap.interactiveElements);
+  for (let index = 0; index < 20; index += 1) {
+    assert.ok(lines.includes(`button "위 ${index}" (above)`), `missing 위 ${index}\n${lines}`);
+  }
+  const hidden = snap.interactiveElements.filter((el) => el.type === 'file');
+  assert.strictEqual(hidden.length, 2, lines);
+  for (const item of hidden) {
+    assert.strictEqual(item.hidden, true, item.id);
+    assert.strictEqual(item.direction, '', item.id);
+    assert.strictEqual(item.inViewport, true, item.id);
+    const line = formatObservationLine(item);
+    assert.match(line, /file-input \(hidden\)/);
+    assert.doesNotMatch(line, /\(above\)/);
+  }
+  const offscreenFile = fileInput('offscreen-file', rectAt(10, -80), true);
+  const offscreenDoc = {
+    ...doc,
+    querySelectorAll: (sel) => {
+      const query = String(sel);
+      if (query.includes('data-agy-ref') || query.includes('iframe')) return [];
+      return [offscreenFile];
+    },
+  };
+  const offscreenSnap = new Function('window', 'document', `return ${getSnapshotScript()}`)(win, offscreenDoc);
+  const laidOut = offscreenSnap.interactiveElements.find((el) => el.id === 'offscreen-file');
+  assert.ok(laidOut, formatObservationLines(offscreenSnap.interactiveElements));
+  assert.strictEqual(laidOut.hidden, undefined);
+  assert.strictEqual(laidOut.inViewport, false);
+  assert.strictEqual(laidOut.direction, 'above');
+  assert.match(formatObservationLine(laidOut), /\(above\)/);
+  assert.doesNotMatch(formatObservationLine(laidOut), /\(hidden\)/);
+  assert.ok(offscreenSnap.overflowNote.includes('1 interactive elements are above the fold.'), offscreenSnap.overflowNote);
+  console.log('✓ a hidden file input is marked (hidden) and does not consume an off-screen slot.');
 }
 
 function querySnapshotNodes(nodes, sel) {
@@ -15692,6 +15832,26 @@ async function testExternalFrameFingerprintCoverage() {
   console.log('✓ External frame fingerprints cache complete reads and reject incomplete coverage.');
 }
 
+async function testCustomRoleDiscoveryFailureStillSnapshots() {
+  const ctl = new CdpController();
+  let snapshots = 0;
+  ctl.evaluate = async (target, expression) => {
+    if (expression.includes('const request =')) return { ok: true, tools: [] };
+    if (expression.includes('inPageSnapshot')) {
+      snapshots += 1;
+      return { url: 'https://main.example/', interactiveElements: [], visibleText: 'page' };
+    }
+    if (expression.includes('collectCustomElements')) return 3;
+    return { fingerprint: 'main', roleCandidateCount: 3, needsExternalFrames: false, url: 'https://main.example/', externalFrameUrls: [] };
+  };
+  ctl.collectChildFrames = async () => {};
+  const snapshot = await ctl.captureSnapshot(1, { tabId: 1 });
+  assert.equal(snapshot.visibleText, 'page');
+  assert.equal(snapshots, 1);
+  assert.equal(ctl.cachedSnapshot, null, 'an unreadable role signature must not be cached');
+  console.log('✓ Custom role discovery failure still returns a snapshot and skips the cache.');
+}
+
 async function testParallelChildFrameReadingAndDeterministicOrder() {
   console.log('\n[TEST] Cross-origin child frames read in parallel with concurrency cap, deterministic ordering, and time budget (#584)...');
 
@@ -16120,6 +16280,25 @@ async function testChildFrameElementsUseParentViewport() {
   const order = ['Top', 'Frame visible', 'Frame below', 'Frame above'].map((text) => lines.indexOf(lineOf(text)));
   assert.ok(order[1] < order[2] && order[1] < order[3], `off-screen frame elements must sort after visible ones: ${order}`);
 
+  ctl.absorbFrameElements(snapshot, {
+    interactiveElements: [{
+      ref: 7001,
+      role: 'button',
+      type: 'file',
+      text: 'Hidden file',
+      tag: 'input',
+      hidden: true,
+      inViewport: true,
+      direction: '',
+      rect: { x: 0, y: 0, width: 0, height: 0, centerX: 0, centerY: 0 },
+    }],
+  }, { x: 0, y: -900 }, { frameId: 'frame-hidden', sessionId: 'session-hidden' });
+  const hiddenFrame = snapshot.interactiveElements.find((el) => el.ref === 7001);
+  assert.equal(hiddenFrame.hidden, true);
+  assert.equal(hiddenFrame.inViewport, true);
+  assert.equal(hiddenFrame.direction, '');
+  assert.match(formatObservationLine(hiddenFrame), /file-input \(hidden\)/);
+  assert.doesNotMatch(formatObservationLine(hiddenFrame), /\(above\)/);
   console.log('✓ Child frame elements are labeled and sorted against the parent viewport.');
 }
 
@@ -16333,6 +16512,7 @@ async function runAll() {
   console.log('========================================================');
 
   await testExternalFrameFingerprintCoverage();
+  await testCustomRoleDiscoveryFailureStillSnapshots();
   await testParallelChildFrameReadingAndDeterministicOrder();
   await testChildFrameResolutionBudgetAndOrder();
   await testChildFrameElementsUseParentViewport();
@@ -16449,6 +16629,7 @@ async function runAll() {
   testFormatObservationLine();
   testFormatObservationLinesGroupsRegions();
   testSnapshotFoldDirections();
+  testHiddenFileInputIsNotOffscreen();
   testSlottedCollapsedPanelIsRegisteredBeforeClipping();
   await testFrameContextInheritsParentClip();
   testFoundMarkIsListedPastTheCap();

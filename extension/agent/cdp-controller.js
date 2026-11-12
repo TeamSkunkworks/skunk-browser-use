@@ -1,4 +1,4 @@
-import { clearAgyRefs, CLIPPED_ELEMENTS_NOTE, COLLAPSED_ELEMENTS_NOTE, composePageTextSource, controlDisabled, FRAME_TEXT_LIMIT, frameTextBlock, getFrameContextScript, getSnapshotScript, INTERACTIVE_QUERY, labelHelpersSource, PDF_VIEWER_NOTE, pageModalHelpersSource, stripPrivateUse, viewportGapOf } from './dom-snapshot.js';
+import { clearAgyRefs, CLIPPED_ELEMENTS_NOTE, COLLAPSED_ELEMENTS_NOTE, collectCustomElements, composePageTextSource, controlDisabled, CUSTOM_GRID_ROLES, CUSTOM_INTERACTIVE_ROLES, customRoleCountExpression, customRolePagePrelude, describedCustomRole, FRAME_TEXT_LIMIT, frameTextBlock, getFrameContextScript, getSnapshotScript, INTERACTIVE_QUERY, labelHelpersSource, PDF_VIEWER_NOTE, pageModalHelpersSource, stripPrivateUse, viewportGapOf } from './dom-snapshot.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from './ignore-error.js';
 import { createInteractionScope } from './interaction-scope.js';
 import { getPageFingerprintScript, PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
@@ -18,6 +18,19 @@ function isContextLostError(error) {
 
 function isEvaluationError(error) {
   return Boolean(error?.isEvaluationError) || String(error?.message || '').startsWith('CDP evaluation error:');
+}
+
+function evaluationError(details, fallback) {
+  const detail = details ? JSON.stringify(details) : '';
+  return new Error(detail ? `${fallback}: ${detail}` : fallback);
+}
+
+function customRoleSignature(matches) {
+  return matches
+    .filter((item) => item.role && item.backendDOMNodeId)
+    .map((item) => `${item.backendDOMNodeId}:${item.role}`)
+    .sort()
+    .join('\n');
 }
 
 function valueFailure(result, fallbackReason) {
@@ -68,6 +81,7 @@ const REF_CLEANUP_TIMEOUT_MS = 1000;
 const PAGE_FINGERPRINT_EXTERNAL_SCRIPT = getPageFingerprintScript({ externalFrames: true });
 export const MAX_CHILD_FRAMES = 8;
 export const MAX_FRAME_CONCURRENCY = 4;
+export const CUSTOM_ROLE_ELEMENT_LIMIT = 16;
 export const FRAME_READ_TIMEOUT_MS = 1500;
 const FRAME_REF_BLOCK = 1000;
 
@@ -1136,13 +1150,6 @@ export function buildFileInputScript(ref) {
       if (!root || !id || typeof root.getElementById !== 'function') return null;
       try { return root.getElementById(id); } catch (e) { return null; }
     }
-    function nextParent(node) {
-      if (!node) return null;
-      if (node.parentElement) return node.parentElement;
-      const root = node.getRootNode && node.getRootNode();
-      if (root && root.host && root.host !== node) return root.host;
-      return null;
-    }
     function fromControl(el) {
       if (!el) return null;
       if (isFileInput(el)) return el;
@@ -1172,14 +1179,6 @@ export function buildFileInputScript(ref) {
       for (const input of seen) {
         const labels = input.labels ? Array.from(input.labels) : [];
         if (labels.indexOf(el) !== -1) return input;
-      }
-      let parent = nextParent(el);
-      for (let depth = 0; parent && depth < 5; depth += 1) {
-        const found = [];
-        deepFiles(parent, found);
-        if (found.length === 1) return found[0];
-        if (found.length > 1) return null;
-        parent = nextParent(parent);
       }
       return null;
     }
@@ -2455,7 +2454,7 @@ export class CdpController {
           centerX: (el.rect.centerX || 0) + offset.x,
           centerY: (el.rect.centerY || 0) + offset.y,
         };
-        if (el.direction !== 'clipped' && el.direction !== 'collapsed') {
+        if (!el.hidden && el.direction !== 'clipped' && el.direction !== 'collapsed') {
           const gap = viewportGapOf(el.rect, snapshot.viewport);
           el.inViewport = !gap.direction;
           el.direction = gap.direction;
@@ -2628,6 +2627,242 @@ export class CdpController {
     snapshot.visibleText = [snapshot.visibleText, frameTextBlock(url, body)].filter(Boolean).join('\n');
   }
 
+  async discoverCustomRoles(scope) {
+    let count;
+    try {
+      count = await this.evaluate(scope.target, customRoleCountExpression(), { contextId: scope.contextId });
+    } catch (err) {
+      if (err?.isDialogOpened || isContextLostError(err)) throw err;
+      return { signature: null, matches: [] };
+    }
+    if (typeof count !== 'number' || count < 1) return { signature: '', matches: [] };
+    try {
+      return count <= CUSTOM_ROLE_ELEMENT_LIMIT
+        ? await this.partialCustomRoles(scope)
+        : await this.queriedCustomRoles(scope);
+    } catch (err) {
+      if (err?.isDialogOpened || isContextLostError(err)) throw err;
+      return { signature: null, matches: [] };
+    }
+  }
+
+  async partialCustomRoles(scope) {
+    const objectGroup = `agy-custom-element-roles-${crypto.randomUUID()}`;
+    let incomplete = false;
+    try {
+      const evaluated = await this.sendCommand(scope.target, 'Runtime.evaluate', {
+        expression: `(() => { ${customRolePagePrelude()} return (${collectCustomElements.toString()})(); })()`,
+        returnByValue: false,
+        objectGroup,
+        ...(scope.contextId ? { contextId: scope.contextId } : {}),
+      });
+      if (evaluated?.exceptionDetails) throw evaluationError(evaluated.exceptionDetails, 'Custom element discovery failed');
+      const objectId = evaluated?.result?.objectId;
+      if (!objectId) return { signature: '', matches: [] };
+      const properties = await this.sendCommand(scope.target, 'Runtime.getProperties', { objectId, ownProperties: true });
+      const elements = (properties?.result || []).filter((property) => /^\d+$/.test(property.name) && property.value?.objectId);
+      if (!elements.length) return { signature: '', matches: [] };
+      const raw = [];
+      const backendIds = [];
+      await runLimited(elements, MAX_FRAME_CONCURRENCY, async (property) => {
+        const index = Number(property.name);
+        try {
+          const tree = await this.sendCommand(scope.target, 'Accessibility.getPartialAXTree', {
+            objectId: property.value.objectId,
+            fetchRelatives: false,
+          });
+          const node = tree?.nodes?.[0];
+          raw[index] = node && !node.ignored ? node.role?.value || '' : '';
+          backendIds[index] = node?.backendDOMNodeId || 0;
+        } catch (err) {
+          if (err?.isDialogOpened || isContextLostError(err)) throw err;
+          incomplete = true;
+          raw[index] = '';
+          backendIds[index] = 0;
+        }
+      });
+      const filtered = await this.sendCommand(scope.target, 'Runtime.callFunctionOn', {
+        objectId,
+        functionDeclaration: `function(rawRoles) {
+          ${customRolePagePrelude()}
+          return this.map((el, index) => acceptedCustomRole(rawRoles[index], (attribute) => el.hasAttribute(attribute)));
+        }`,
+        arguments: [{ value: raw }],
+        returnByValue: true,
+      });
+      if (filtered?.exceptionDetails) throw evaluationError(filtered.exceptionDetails, 'Custom element role filter failed');
+      const roles = filtered?.result?.value || [];
+      const matches = [];
+      for (let index = 0; index < roles.length; index += 1) {
+        if (!roles[index] || !backendIds[index]) {
+          if (raw[index] && !backendIds[index]) incomplete = true;
+          continue;
+        }
+        matches.push({ backendDOMNodeId: backendIds[index], role: roles[index] });
+      }
+      return { signature: incomplete ? null : customRoleSignature(matches), matches };
+    } finally {
+      await this.sendCommand(scope.target, 'Runtime.releaseObjectGroup', { objectGroup }).catch(logIgnored);
+    }
+  }
+
+  async customRoleDocumentIds(scope) {
+    const objectGroup = `agy-custom-element-docs-${crypto.randomUUID()}`;
+    try {
+      const root = await this.sendCommand(scope.target, 'DOM.getDocument', { depth: 0 });
+      const ids = [];
+      if (root?.root?.nodeId) ids.push(root.root.nodeId);
+      const evaluated = await this.sendCommand(scope.target, 'Runtime.evaluate', {
+        expression: `(() => {
+          const docs = [];
+          const roots = [document];
+          for (let index = 0; index < roots.length; index += 1) {
+            let nodes = [];
+            try { nodes = [...roots[index].querySelectorAll('*')]; } catch (e) { nodes = []; }
+            for (const el of nodes) {
+              if (el.shadowRoot) roots.push(el.shadowRoot);
+              if (el.localName === 'iframe' || el.localName === 'frame') {
+                try {
+                  if (el.contentDocument) {
+                    docs.push(el.contentDocument);
+                    roots.push(el.contentDocument);
+                  }
+                } catch (e) {}
+              }
+            }
+          }
+          return docs;
+        })()`,
+        returnByValue: false,
+        objectGroup,
+        ...(scope.contextId ? { contextId: scope.contextId } : {}),
+      });
+      if (evaluated?.exceptionDetails) throw evaluationError(evaluated.exceptionDetails, 'Frame document discovery failed');
+      const objectId = evaluated?.result?.objectId;
+      if (!objectId) return ids;
+      const properties = await this.sendCommand(scope.target, 'Runtime.getProperties', { objectId, ownProperties: true });
+      const docs = (properties?.result || []).filter((property) => /^\d+$/.test(property.name) && property.value?.objectId);
+      for (const property of docs) {
+        const requested = await this.sendCommand(scope.target, 'DOM.requestNode', { objectId: property.value.objectId });
+        if (requested?.nodeId) ids.push(requested.nodeId);
+      }
+      return ids;
+    } finally {
+      await this.sendCommand(scope.target, 'Runtime.releaseObjectGroup', { objectGroup }).catch(logIgnored);
+    }
+  }
+
+  async queriedCustomRoles(scope) {
+    const documents = await this.customRoleDocumentIds(scope);
+    if (!documents.length) return this.partialCustomRoles(scope);
+    const jobs = [];
+    for (const nodeId of documents) {
+      for (const role of [...CUSTOM_INTERACTIVE_ROLES, ...CUSTOM_GRID_ROLES]) jobs.push({ nodeId, role });
+    }
+    const found = new Map();
+    let incomplete = false;
+    await runLimited(jobs, MAX_FRAME_CONCURRENCY, async (job) => {
+      try {
+        const tree = await this.sendCommand(scope.target, 'Accessibility.queryAXTree', {
+          nodeId: job.nodeId,
+          role: job.role,
+        });
+        for (const node of tree?.nodes || []) {
+          if (node.ignored || !node.backendDOMNodeId || found.has(node.backendDOMNodeId)) continue;
+          found.set(node.backendDOMNodeId, node.role?.value || job.role);
+        }
+      } catch (err) {
+        if (err?.isDialogOpened || isContextLostError(err)) throw err;
+        incomplete = true;
+      }
+    });
+    const matches = [];
+    await runLimited([...found.entries()], MAX_FRAME_CONCURRENCY, async ([backendDOMNodeId, axRole]) => {
+      try {
+        const described = await this.sendCommand(scope.target, 'DOM.describeNode', { backendNodeId: backendDOMNodeId });
+        const role = describedCustomRole(described?.node, axRole);
+        if (role) matches.push({ backendDOMNodeId, role });
+      } catch (err) {
+        if (err?.isDialogOpened || isContextLostError(err)) throw err;
+        incomplete = true;
+      }
+    });
+    return { signature: incomplete ? null : customRoleSignature(matches), matches };
+  }
+
+  async snapshotWithMatches(scope, options, matches) {
+    const active = matches.filter((item) => item.role && item.backendDOMNodeId);
+    if (!active.length) {
+      return await this.evaluate(scope.target, getSnapshotScript(options), { contextId: scope.contextId });
+    }
+    const objectGroup = `agy-custom-element-roles-${crypto.randomUUID()}`;
+    try {
+      const nodes = [];
+      const roles = [];
+      let incomplete = false;
+      for (const item of active) {
+        try {
+          const resolved = await this.sendCommand(scope.target, 'DOM.resolveNode', {
+            backendNodeId: item.backendDOMNodeId,
+            objectGroup,
+            ...(scope.contextId ? { executionContextId: scope.contextId } : {}),
+          });
+          if (!resolved?.object?.objectId) {
+            incomplete = true;
+            continue;
+          }
+          nodes.push({ objectId: resolved.object.objectId });
+          roles.push(item.role);
+        } catch (err) {
+          if (err?.isDialogOpened || isContextLostError(err)) throw err;
+          incomplete = true;
+        }
+      }
+      if (!nodes.length) {
+        const value = await this.evaluate(scope.target, getSnapshotScript(options), { contextId: scope.contextId });
+        if (value && incomplete) value.customRoleIncomplete = true;
+        return value;
+      }
+      const holder = await this.sendCommand(scope.target, 'Runtime.evaluate', {
+        expression: '[]',
+        returnByValue: false,
+        objectGroup,
+        ...(scope.contextId ? { contextId: scope.contextId } : {}),
+      });
+      if (holder?.exceptionDetails) throw evaluationError(holder.exceptionDetails, 'Custom element snapshot failed');
+      const result = await this.sendCommand(scope.target, 'Runtime.callFunctionOn', {
+        objectId: holder.result.objectId,
+        functionDeclaration: [
+          'function(roleNames, ...nodes) {',
+          'const customRoles = new WeakMap(nodes.map((el, index) => [el, roleNames[index] || ""]));',
+          'return (' + getSnapshotScript({ ...options, customRoleSource: 'customRoles' }) + ');',
+          '}',
+        ].join('\n'),
+        arguments: [{ value: roles }, ...nodes],
+        returnByValue: true,
+        awaitPromise: true,
+      });
+      if (result?.exceptionDetails) throw evaluationError(result.exceptionDetails, 'Custom element snapshot failed');
+      const value = result?.result?.value;
+      if (value && incomplete) value.customRoleIncomplete = true;
+      return value;
+    } finally {
+      await this.sendCommand(scope.target, 'Runtime.releaseObjectGroup', { objectGroup }).catch(logIgnored);
+    }
+  }
+
+  async readDomSnapshot(scope, options, known = null) {
+    const found = known || await this.discoverCustomRoles(scope);
+    if (!found.matches?.length) {
+      const value = await this.evaluate(scope.target, getSnapshotScript(options), { contextId: scope.contextId });
+      if (value && found.signature == null) value.customRoleIncomplete = true;
+      return value;
+    }
+    const value = await this.snapshotWithMatches(scope, options, found.matches);
+    if (value && found.signature == null) value.customRoleIncomplete = true;
+    return value;
+  }
+
   async readSnapshotFrame(target, job) {
     const read = async () => {
       if (!job.offset) {
@@ -2636,12 +2871,12 @@ export class CdpController {
         job.offset = context;
         if (context.clip) job.frameContext = { ...context, viewport: job.viewport };
       }
-      job.inner = await this.evaluate(job.scope.target, getSnapshotScript({
+      job.inner = await this.readDomSnapshot(job.scope, {
         stableRefs: true,
         refBase: job.refBases[0],
         refBases: job.refBases,
         frameContext: job.frameContext,
-      }), { contextId: job.scope.contextId }) || {};
+      }) || {};
     };
     try {
       await withTimeBudget(read(), FRAME_READ_TIMEOUT_MS);
@@ -2770,6 +3005,7 @@ export class CdpController {
     const siteToolNames = siteTools?.ok ? siteTools.tools.map((tool) => tool.name).slice(0, 12) : [];
     const scoped = await this.scopeFor(target);
     let fingerprint = '';
+    let discovery = null;
     try {
       const script = PAGE_FINGERPRINT_EXTERNAL_SCRIPT;
       const page = await this.evaluateScoped(target, {}, script, scoped);
@@ -2786,14 +3022,25 @@ export class CdpController {
         }, async (scope, meta) => {
           const inner = await this.evaluate(scope.target, script, { contextId: scope.contextId });
           if (!inner?.fingerprint) complete = false;
+          let childSignature = '';
+          if (inner?.roleCandidateCount) {
+            const childRoles = await this.discoverCustomRoles(scope);
+            if (childRoles.signature == null) complete = false;
+            childSignature = childRoles.signature || '';
+          }
           externalFrameUrls.push(...(inner?.externalFrameUrls || []));
-          keys.push([meta.frameId, meta.sessionId, meta.url, inner?.fingerprint]);
+          keys.push([meta.frameId, meta.sessionId, meta.url, inner?.fingerprint, childSignature]);
         });
         if (!visited || visited >= MAX_CHILD_FRAMES || unread.length) complete = false;
       }
-      fingerprint = complete ? JSON.stringify([tabId, pageFp, frameFp, keys]) : '';
+      if (complete && page?.roleCandidateCount) {
+        discovery = await this.discoverCustomRoles(scoped);
+        if (discovery.signature == null) complete = false;
+      }
+      fingerprint = complete ? JSON.stringify([tabId, pageFp, frameFp, keys, discovery?.signature || '']) : '';
     } catch (_) {
       fingerprint = '';
+      discovery = null;
     }
     if (fingerprint && fingerprint === this.cachedFingerprint && this.cachedSnapshot) {
       return {
@@ -2808,8 +3055,18 @@ export class CdpController {
       };
     }
 
-    const script = getSnapshotScript({ stableRefs: true });
-    const snapshot = await this.evaluateScoped(target, {}, script, scoped) || {};
+    let snapshot;
+    try {
+      snapshot = await this.readDomSnapshot(scoped, { stableRefs: true }, discovery) || {};
+    } catch (err) {
+      if (!scoped.contextId || err?.isDialogOpened || err?.isCommandTimeout || err?.isAborted || !isContextLostError(err)) throw err;
+      Object.assign(scoped, await this.scopeFor(target));
+      snapshot = await this.readDomSnapshot(scoped, { stableRefs: true }) || {};
+    }
+    if (snapshot.customRoleIncomplete) {
+      fingerprint = '';
+      delete snapshot.customRoleIncomplete;
+    }
     snapshot.interactiveElements = snapshot.interactiveElements || [];
     snapshot.siteTools = siteToolNames;
 
@@ -3081,6 +3338,7 @@ export class CdpController {
       if (!scopedResult.ok) return scopedResult;
       const scoped = scopedResult.scoped;
       let objectId = '';
+      let trackerId = '';
       try {
         await this.sendCommand(scoped.target, 'DOM.getDocument', { depth: 0, pierce: true }).catch(logIgnored);
         const evaluated = await this.sendCommand(scoped.target, 'Runtime.evaluate', {
@@ -3106,6 +3364,18 @@ export class CdpController {
         if (!info) return { ok: false, reason: 'upload_not_applied' };
         if (!info.multiple && clean.length > 1) return { ok: false, reason: 'multiple_not_allowed' };
         if (findUploadAcceptMismatch(clean, info.accept)) return { ok: false, reason: 'file_type_not_accepted' };
+        const tracking = await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
+          objectId,
+          functionDeclaration: `function() {
+            const tracker = { input: this, changed: false };
+            tracker.listener = (event) => { if (event.target === this) tracker.changed = true; };
+            this.addEventListener('change', tracker.listener, true);
+            return tracker;
+          }`,
+          returnByValue: false,
+        });
+        trackerId = tracking?.result?.objectId || '';
+        if (!trackerId) return { ok: false, reason: 'upload_not_applied' };
         try {
           await this.sendCommand(scoped.target, 'DOM.setFileInputFiles', { nodeId: node.nodeId, files: clean });
         } catch (err) {
@@ -3113,21 +3383,43 @@ export class CdpController {
           return { ok: false, reason: 'not_file_input' };
         }
         const applied = await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
-          objectId,
-          functionDeclaration: 'function() { return this.files ? this.files.length : 0; }',
+          objectId: trackerId,
+          functionDeclaration: `function() {
+            const input = this.input;
+            return {
+              count: input.files ? input.files.length : 0,
+              changed: this.changed,
+              target: { id: input.id || '', name: input.name || '', ref: input.getAttribute('data-agy-ref') || '' },
+            };
+          }`,
           returnByValue: true,
         }).catch((err) => {
           if (err?.isDialogOpened) throw err;
           return null;
         });
-        const count = applied?.result?.value;
-        if (!Number.isFinite(count) || count < 1) return { ok: false, reason: 'upload_not_applied' };
-        return { ok: true, detail: `uploaded ${count} file(s)` };
+        const result = applied?.result?.value;
+        if (!result?.changed || !Number.isFinite(result.count) || result.count !== clean.length) {
+          return { ok: false, reason: 'upload_not_applied' };
+        }
+        const reported = result.target && typeof result.target === 'object' ? result.target : {};
+        const target = {
+          id: clipText(reported.id || '', 80),
+          name: clipText(reported.name || '', 80),
+          ref: reported.ref || '',
+        };
+        return { ok: true, detail: `uploaded ${result.count} file(s); change input ${JSON.stringify(target)}`, target };
       } catch (err) {
         if (err?.isDialogOpened) throw err;
         if (isContextLostError(err)) return { ok: false, reason: 'context_destroyed' };
         return { ok: false, reason: 'not_found' };
       } finally {
+        if (trackerId) {
+          await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
+            objectId: trackerId,
+            functionDeclaration: 'function() { this.input.removeEventListener("change", this.listener, true); }',
+          }).catch(logIgnored);
+          await this.sendCommand(scoped.target, 'Runtime.releaseObject', { objectId: trackerId }).catch(logIgnored);
+        }
         if (objectId) await this.sendCommand(scoped.target, 'Runtime.releaseObject', { objectId }).catch(logIgnored);
       }
     });
