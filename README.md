@@ -72,6 +72,7 @@ npm start
 - **입력 결과 검증**: `type`·`form_input`은 최종 저장값을 브라우저가 정규화한 요청값과 비교하며, 불일치하면 `{ ok: false, reason: 'value_rejected', value: 실제값 }`를 반환합니다. 비밀번호·결제·신원 입력칸처럼 관찰에서 가려지는 필드는 `value`와 `truncated by maxlength` 안내의 값도 `(filled, N chars)`로 가립니다. 에이전트 루프는 이 실패를 대상 가림이 아닌 입력값 거부로 안내하고, 실제 저장값을 다음 관찰의 `Last action result`에 실어 모델에 전달합니다. `maxlength` 잘림은 입력 전후 값이 달라지고 일부 문자가 실제로 저장된 경우에만 성공으로 보고합니다. 따라서 `maxlength=0`이나 이미 가득 찬 입력칸에 추가 입력이 반영되지 않으면 실패하며, `maxlength=5`에 `abcde`가 있는 상태에서 `abcdefgh`로 교체해 결과가 이전 값과 같아지는 경우도 입력이 차단된 경우와 구분할 수 없어 실패로 봅니다. 숫자 입력의 `1,200`·`$50`·`12abc`는 임의로 숫자로 바꾸지 않고 거부하므로 `1200`·`50`처럼 유효한 숫자 문자열을 사용하세요.
 - **입력칸 비우기**: 일반 텍스트 입력칸을 `type`으로 비울 때는 Backspace 입력만 사용합니다. Backspace가 페이지에 의해 막혀 값이 남으면 직접 대입하지 않고 `{ ok: false, reason: 'not_cleared' }`를 반환합니다. 날짜·시간·색상·범위 입력은 Backspace로 일부 칸만 지워지는 것을 막기 위해 취소 가능한 입력 이벤트를 거친 직접 대입으로 비우며, 대입 뒤에도 값이 남으면 `{ ok: false, reason: 'value_rejected', value: 실제값 }`를 반환합니다.
 - **좌표 검증**: 값이 있는 `x`·`y`·`toX`·`toY`는 유한한 숫자 또는 숫자 문자열(`Number()`로 해석 가능한 형식)만 허용합니다. `ref`·`toRef` 등으로 필수 대상이 지정되어 있으면 선택 좌표의 `null`·빈 문자열·공백 문자열은 생략값으로 취급하지만, 좌표가 필수인 액션에서는 거부합니다. `args`에서 올린 값과 배치 액션에도 같은 검사를 적용하며, `500px`·`abc`·`NaN`·무한대·불리언 등은 검증 오류로 모델에 재선택을 요청합니다. 클릭 실행기는 빈 값이나 잘못된 좌표를 `(0,0)`으로 바꾸지 않고 `{ ok: false, reason: 'bad_point' }`를 반환하며 마우스 이벤트를 보내지 않습니다. 이 실패는 대상 가림이 아닌 좌표 오류로 안내합니다.
+- **인자 타입 검증**: `type`의 `press_enter`는 불리언만, `scroll`의 `amount`는 양의 정수(또는 양의 정수 문자열)만 허용합니다. `"false"`·`"500px"`처럼 타입이 맞지 않는 값은 실행 전에 검증 오류로 거부하고 모델에 다시 선택을 요청하며, 기본값으로 조용히 바꾸지 않습니다.
 - **페이지 데이터 펜스**: 페이지 관찰과 이전 턴 결과는 비신뢰 데이터 펜스로 감쌉니다. 본문에 있는 `START·END UNTRUSTED PAGE CONTENT` 표식은 공백 개수·하이픈 개수·대소문자와 관계없이 대괄호 형태로 치환해, 변형된 표식이나 겹친 표식도 실제 펜스 경계로 읽히지 않게 합니다.
 
 ### 토큰 절감 동작
@@ -365,3 +366,10 @@ gh pr merge <PR번호> --squash --match-head-commit <검증한_HEAD_SHA>
 ```
 
 검사 전에 `gh pr view <PR번호> --json headRefOid --jq .headRefOid`로 HEAD SHA를 기록하고 해당 HEAD의 `test (24)`와 `test-windows`가 모두 통과했는지 확인합니다. 검사 중 새 커밋이 올라오면 새 HEAD로 다시 검사합니다. 머지 후에는 `gh run list --branch main --workflow CI --event push`로 실행을 확인하고, 연속된 main 실행이 통과했는지 기록합니다.
+
+## 라이선스·기여·변경 이력
+
+- 라이선스: [LICENSE](LICENSE) (MIT)
+- 기여 방법: [CONTRIBUTING.md](CONTRIBUTING.md)
+- 변경 이력: [CHANGELOG.md](CHANGELOG.md)
+- 버전: 확장 프로그램(`extension/manifest.json`), npm 패키지(`package.json`), MCP 서버(`MCP_SERVER_VERSION`)는 모두 `1.0.0`입니다. 버전 정책은 CHANGELOG.md를 봅니다.

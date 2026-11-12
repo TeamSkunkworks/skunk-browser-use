@@ -644,7 +644,7 @@ export function sensitiveFieldFlags({ type = '', autocomplete = '', name = '', i
   const isPassword = kind === 'password'
     || ac.includes('password')
     || ac.includes('one-time-code')
-    || /passwort|kennwort|密码|密碼|mot[\s_-]+de[\s_-]+passe|contraseña/.test(hints)
+    || /passwort|kennwort|密码|密碼|mot[\s_-]+de[\s_-]+passe|contraseña|암호(?!화|문|\s*(?:방식|알고리즘))|패스워드|비번|パスワード/.test(hints)
     || /password|passwd|passcode|비밀번호|one[\s_-]*time[\s_-]*code|인증\s*(?:번호|코드|문자)|보안\s*문자|(?<![a-z])(?:pwd|otp)(?![a-z])|(?<![a-z])(?:auth|verify|verification)[\s_-]*code(?![a-z])|(?<![a-z])pin(?![a-z])(?![\s_-]*code)/.test(hints)
     || (isNumeric && /(?<![a-z])code(?![a-z])/.test(hints) && !/pin|postal|zip|area/.test(hints));
   const isPayment = ac.includes('cc-')
