@@ -60,7 +60,10 @@ export function createInteractionScope() {
     const x = (Math.max(box.left, 0) + Math.min(box.right, width)) / 2;
     const y = (Math.max(box.top, 0) + Math.min(box.bottom, height)) / 2;
     const hit = topmostAt(doc, x, y);
-    return !!hit && ancestors(hit).includes(el);
+    if (!hit) return false;
+    const chain = ancestors(hit);
+    if (chain.includes(el)) return true;
+    return !!el.labels && Array.from(el.labels).some((label) => chain.includes(label));
   }
 
   return function blockedBy(el) {

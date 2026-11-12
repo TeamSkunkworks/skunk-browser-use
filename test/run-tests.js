@@ -6319,7 +6319,9 @@ function findElement(tag, attrs = {}, extra = {}) {
     checkVisibility() {
       return this.visible;
     },
-    matches() {
+    matches(selector) {
+      if (selector === 'dialog:modal') return false;
+      if (selector === '[aria-modal="true"]') return this.attrs['aria-modal'] === 'true';
       return ['BUTTON', 'A', 'INPUT', 'SELECT', 'TEXTAREA', 'SUMMARY'].includes(this.tagName) || this.attrs.role === 'button';
     },
     getBoundingClientRect() {

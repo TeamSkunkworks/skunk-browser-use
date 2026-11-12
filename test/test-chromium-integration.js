@@ -1034,6 +1034,40 @@ try {
       assert.equal(restored.overflowNote, '');
     }));
 
+  await run('겹친 ARIA 모달은 아래 컨트롤을 차단하고 위 모달을 닫으면 복원한다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`<style>[role=dialog] { position:fixed; left:100px; top:100px; width:200px; height:120px; background:white; }</style>
+        <div role="dialog" aria-modal="true"><button id="lower-action">Lower action</button></div>
+        <div id="upper" role="dialog" aria-modal="true"><button id="upper-action">Upper action</button></div>`);
+      const stacked = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.deepEqual(stacked.interactiveElements.map((el) => el.id), ['upper-action']);
+      assert.match(stacked.overflowNote, /1 controls blocked/);
+      await page.evaluate(() => document.getElementById('upper').remove());
+      const restored = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.deepEqual(restored.interactiveElements.map((el) => el.id), ['lower-action']);
+      assert.equal(restored.overflowNote, '');
+    }));
+
+  await run('네이티브 모달에서 라벨에 덮인 체크박스와 라디오를 수집하고 클릭한다', () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`<dialog id="modal">
+        ${['checkbox', 'radio'].map((type) => `<div style="position:relative;width:160px;height:40px">
+          <input id="${type}" type="${type}" style="position:absolute;left:0;top:0;width:20px;height:20px;margin:0">
+          <label for="${type}" style="position:absolute;inset:0;background:white"><span>${type} action</span></label>
+        </div>`).join('')}
+        </dialog>`);
+      await page.evaluate(() => document.getElementById('modal').showModal());
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      for (const type of ['checkbox', 'radio']) {
+        const input = snapshot.interactiveElements.find((el) => el.id === type);
+        assert.ok(input, `${type} must remain listable through its label`);
+        assert.equal(input.inViewport, true);
+        const clicked = await ctl.click(TAB_ID, { ref: input.ref });
+        assert.equal(clicked.ok, true, JSON.stringify(clicked));
+        assert.equal(await page.locator(`#${type}`).isChecked(), true);
+      }
+    }));
+
   await run('클릭을 통과시키는 전체 화면 ARIA 오버레이는 배경 본문을 유지한다', () =>
     withController('/quiet', async ({ page, ctl }) => {
       await page.setContent('<main><button>BG main action</button></main><div role="dialog" aria-modal="true" style="position:fixed;inset:0;pointer-events:none"><p>OVERLAY TEXT</p></div>');
