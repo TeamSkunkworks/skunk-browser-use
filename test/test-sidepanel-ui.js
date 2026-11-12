@@ -983,6 +983,106 @@ try {
       assert.strictEqual(await page.getByRole('button', { name: '검색 결과 JSON 저장', exact: true }).isDisabled(), true);
     }));
 
+  await run('기록 목록은 결과·도메인 검색과 결과·기간 필터를 적용하고 내보내기도 같은 필터를 따른다', () =>
+    openSidepanel({ storage: { historyMaxDays: 90 } }, async (page) => {
+      const tenDaysDate = await page.evaluate(async () => {
+        const { RunHistoryStore } = await import('./run-history.js');
+        const store = new RunHistoryStore();
+        const now = Date.now();
+        const day = 86400000;
+        const d10 = new Date(now - 10 * day);
+        d10.setHours(12, 0, 0, 0);
+        const fmt = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        await store.recordTurn({ now: now - 40 * day, turn: {
+          goal: '넷째 실행', startedAt: now - 40 * day, endedAt: now - 40 * day + 1000,
+          outcome: 'paused', result: '한도 초과', stepCount: 1,
+          steps: [{ step: 1, action: 'navigate https://old.example.org/page', reason: '', badge: '', status: 'done' }],
+        } });
+        await store.recordTurn({ now: d10.getTime() + 1000, turn: {
+          goal: '셋째 실행', startedAt: d10.getTime(), endedAt: d10.getTime() + 1000,
+          outcome: 'stopped', result: '중단 응답', stepCount: 1,
+          steps: [{ step: 1, action: 'navigate https://docs.example.net/guide', reason: '', badge: '', status: 'done' }],
+        } });
+        await store.recordTurn({ now: now - 2 * day + 1000, scheduled: true, turn: {
+          goal: '둘째 실행', startedAt: now - 2 * day, endedAt: now - 2 * day + 1000,
+          outcome: 'error', result: '장바구니 오류 발생', stepCount: 1,
+          steps: [{ step: 1, action: 'new_tab https://shop.example.org/cart', reason: '', badge: '', status: 'done' }],
+        } });
+        await store.recordTurn({ now: now - 1000, turn: {
+          goal: '첫 실행', startedAt: now - 2000, endedAt: now - 1000,
+          outcome: 'done', result: '성공 요약입니다', stepCount: 1,
+          steps: [{ step: 1, action: 'navigate https://alpha.example.com/start', reason: '', badge: '', status: 'done' }],
+        } });
+        return fmt(d10);
+      });
+
+      await page.click('#btnOpenHistory');
+      await waitForText(page, '#historyList', '첫 실행');
+      const listTitles = () => page.evaluate(() => [...document.querySelectorAll('#historyList .history-goal')].map((el) => el.textContent));
+      assert.deepStrictEqual(await listTitles(), ['첫 실행', '둘째 실행', '셋째 실행', '넷째 실행']);
+
+      await page.evaluate(() => {
+        window.__historyKeyReads = [];
+        const origGet = chrome.storage.local.get.bind(chrome.storage.local);
+        chrome.storage.local.get = (keys) => {
+          window.__historyKeyReads.push(...[keys].flat());
+          return origGet(keys);
+        };
+      });
+
+      await page.fill('#historySearch', 'shop.example.org');
+      await page.waitForFunction(() => document.querySelectorAll('#historyList .history-open').length === 1);
+      assert.deepStrictEqual(await listTitles(), ['둘째 실행']);
+
+      await page.fill('#historySearch', '성공 요약');
+      await page.waitForFunction(() => document.querySelector('#historyList .history-goal')?.textContent === '첫 실행');
+
+      await page.fill('#historySearch', '');
+      await page.waitForFunction(() => document.querySelectorAll('#historyList .history-open').length === 4);
+
+      const clickChip = async (groupSelector, label, expected) => {
+        await page.locator(`${groupSelector} button`, { hasText: new RegExp(`^${label}$`) }).click();
+        await page.waitForFunction(
+          (want) => JSON.stringify([...document.querySelectorAll('#historyList .history-goal')].map((el) => el.textContent)) === JSON.stringify(want),
+          expected,
+        );
+      };
+
+      await clickChip('#historyOutcomeFilter', '성공', ['첫 실행']);
+      await clickChip('#historyOutcomeFilter', '실패', ['둘째 실행']);
+      await clickChip('#historyOutcomeFilter', '중지', ['셋째 실행']);
+      await clickChip('#historyOutcomeFilter', '상한 도달', ['넷째 실행']);
+      await clickChip('#historyOutcomeFilter', '예약', ['둘째 실행']);
+      await clickChip('#historyOutcomeFilter', '전체', ['첫 실행', '둘째 실행', '셋째 실행', '넷째 실행']);
+
+      const threadBodyReads = await page.evaluate(() => window.__historyKeyReads.filter((key) => String(key).startsWith('runHistory:')));
+      assert.deepStrictEqual(threadBodyReads, []);
+
+      await clickChip('#historyPeriodFilter', '7일', ['첫 실행', '둘째 실행']);
+      await clickChip('#historyPeriodFilter', '30일', ['첫 실행', '둘째 실행', '셋째 실행']);
+
+      await page.locator('#historyPeriodFilter button', { hasText: '직접 입력' }).click();
+      assert.strictEqual(await isHidden(page, 'historyDateRange'), false);
+      await page.fill('#historyDateFrom', tenDaysDate);
+      await page.fill('#historyDateTo', tenDaysDate);
+      await page.waitForFunction(() => document.querySelectorAll('#historyList .history-open').length === 1);
+      assert.deepStrictEqual(await listTitles(), ['셋째 실행']);
+
+      page.once('dialog', (dialog) => dialog.accept());
+      const downloaded = page.waitForEvent('download');
+      await page.getByRole('button', { name: '검색 결과 JSON 저장', exact: true }).click();
+      const download = await downloaded;
+      const exported = JSON.parse(fs.readFileSync(await download.path(), 'utf8'));
+      assert.deepStrictEqual(exported.threads.map((t) => t.goal), ['셋째 실행']);
+
+      await page.fill('#historyDateFrom', '2026-12-31');
+      await page.fill('#historyDateTo', '2026-01-01');
+      await waitForText(page, '#historyDateError', '시작일은 종료일보다 늦을 수 없습니다.');
+      await waitForText(page, '#historyList', '시작일이 종료일보다 늦어 표시할 기록이 없습니다.');
+      await clickChip('#historyPeriodFilter', '전체 기간', ['첫 실행', '둘째 실행', '셋째 실행', '넷째 실행']);
+      assert.strictEqual(await isHidden(page, 'historyDateError'), true);
+    }));
+
   await run('열린 기록 상세에 저장된 새 턴을 반영하고 삭제 시 목록으로 돌아간다', () =>
     openSidepanel({ bridge: answerWith('첫 번째 답변\n\n' + '긴 답변 문단입니다.\n\n'.repeat(60)) }, async (page) => {
       await waitForReady(page);

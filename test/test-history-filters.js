@@ -1,0 +1,197 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  HISTORY_INDEX_KEY,
+  HISTORY_INDEX_VERSION,
+  HISTORY_INDEX_VERSION_KEY,
+  RunHistoryStore,
+  searchThreads,
+  summarizeThread,
+  threadStorageKey,
+} from '../extension/run-history.js';
+
+function withStorage(fn, seed = {}) {
+  const previous = globalThis.chrome;
+  const data = structuredClone(seed);
+  const reads = [];
+  globalThis.chrome = {
+    storage: {
+      local: {
+        async get(keys) {
+          reads.push(...[keys].flat());
+          return Object.fromEntries(
+            [keys].flat().filter((key) => key in data).map((key) => [key, structuredClone(data[key])]),
+          );
+        },
+        async set(items) {
+          Object.assign(data, structuredClone(items));
+        },
+        async remove(keys) {
+          for (const key of [keys].flat()) delete data[key];
+        },
+      },
+    },
+  };
+  return fn(new RunHistoryStore(), data, reads).finally(() => {
+    globalThis.chrome = previous;
+  });
+}
+
+test('summarizeThread stores 80-char result head and up to 8 navigation hosts', () => {
+  const longResult = `${'r'.repeat(79)}😀tail_hidden`;
+  const navSteps = Array.from({ length: 10 }, (_, i) => ({
+    step: i + 1,
+    action: `${i % 2 === 0 ? 'navigate' : 'new_tab'} https://Site${i}.Example.com/path/${i}`,
+  }));
+  navSteps.push(
+    { step: 11, action: 'navigate https://site0.example.com/duplicate' },
+    { step: 12, action: 'click [Ref 1]' },
+    { step: 13, action: 'navigate about:blank' },
+    { step: 14, action: 'navigate chrome://settings' },
+  );
+  const summary = summarizeThread({
+    id: 't1',
+    goal: '도메인 수집',
+    turns: [{ goal: '도메인 수집', outcome: 'done', result: longResult, steps: navSteps }],
+  });
+
+  assert.equal(summary.result, 'r'.repeat(79));
+  assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(summary.result));
+  assert.deepEqual(summary.domains, Array.from({ length: 8 }, (_, i) => `site${i}.example.com`));
+  assert.deepEqual(searchThreads([summary], 'rrrr'), [summary]);
+  assert.deepEqual(searchThreads([summary], 'tail_hidden'), []);
+  assert.deepEqual(searchThreads([summary], 'site7.example.com'), [summary]);
+  assert.deepEqual(searchThreads([summary], 'site8.example.com'), []);
+});
+
+test('summarizeThread falls back to earlier non-empty turn result and ignores non-http steps', () => {
+  const summary = summarizeThread({
+    id: 't2',
+    goal: '다중 턴',
+    turns: [
+      {
+        goal: '다중 턴',
+        outcome: 'done',
+        result: '첫 번째 응답 요약입니다',
+        steps: [
+          { step: 1, action: 'navigate about:blank' },
+          { step: 2, action: 'navigate chrome://extensions' },
+          { step: 3, action: 'navigate https://Docs.GitHub.com/ko' },
+        ],
+      },
+      { goal: '후속 질문', outcome: 'stopped', result: '', steps: [] },
+    ],
+  });
+
+  assert.equal(summary.result, '첫 번째 응답 요약입니다');
+  assert.deepEqual(summary.domains, ['docs.github.com']);
+  assert.deepEqual(searchThreads([summary], '응답 docs.github.com'), [summary]);
+  assert.deepEqual(searchThreads([summary], 'extensions'), []);
+});
+
+test('searchThreads filters by outcome, scheduled flag, preset period, and local custom dates', () => {
+  const day = 86400000;
+  const now = new Date(2026, 10, 12, 15, 0, 0, 0).getTime();
+  const make = (id, { outcome, scheduled = false, startedAt, goal = id, result = '', domains = [] }) => ({
+    id, goal, scheduled, startedAt, updatedAt: startedAt + 1000, outcome, result, domains, searchText: '',
+  });
+  const entries = [
+    make('today_done', {
+      outcome: 'done',
+      startedAt: new Date(2026, 10, 12, 9, 0, 0).getTime(),
+      result: '성공 결과',
+      domains: ['example.com'],
+    }),
+    make('week_err_sched', {
+      outcome: 'error',
+      scheduled: true,
+      startedAt: now - 7 * day,
+      result: '예약 실패',
+      domains: ['shop.example.org'],
+    }),
+    make('month_stopped', {
+      outcome: 'stopped',
+      startedAt: now - 10 * day,
+    }),
+    make('month_paused_sched', {
+      outcome: 'paused',
+      scheduled: true,
+      startedAt: now - 30 * day,
+    }),
+    make('old_done', {
+      outcome: 'done',
+      startedAt: now - 40 * day,
+    }),
+    make('missing_start', {
+      outcome: 'done',
+      startedAt: 0,
+    }),
+  ];
+
+  assert.deepEqual(searchThreads(entries, '', { outcome: 'done' }).map((e) => e.id), ['today_done', 'old_done', 'missing_start']);
+  assert.deepEqual(searchThreads(entries, '', { outcome: 'error' }).map((e) => e.id), ['week_err_sched']);
+  assert.deepEqual(searchThreads(entries, '', { outcome: 'stopped' }).map((e) => e.id), ['month_stopped']);
+  assert.deepEqual(searchThreads(entries, '', { outcome: 'paused' }).map((e) => e.id), ['month_paused_sched']);
+  assert.deepEqual(searchThreads(entries, '', { outcome: 'scheduled' }).map((e) => e.id), ['week_err_sched', 'month_paused_sched']);
+
+  assert.deepEqual(searchThreads(entries, '', { period: '7d', now }).map((e) => e.id), ['today_done', 'week_err_sched']);
+  assert.deepEqual(
+    searchThreads(entries, '', { period: '30d', now }).map((e) => e.id),
+    ['today_done', 'week_err_sched', 'month_stopped', 'month_paused_sched'],
+  );
+
+  assert.deepEqual(
+    searchThreads(entries, '', { period: 'custom', dateFrom: '2026-11-12', dateTo: '2026-11-12' }).map((e) => e.id),
+    ['today_done'],
+  );
+  assert.deepEqual(
+    searchThreads(entries, '', { period: 'custom', dateFrom: '2026-11-01', dateTo: '2026-11-05' }).map((e) => e.id),
+    ['week_err_sched', 'month_stopped'],
+  );
+  assert.deepEqual(
+    searchThreads(entries, '', { period: 'custom', dateTo: '2026-10-15' }).map((e) => e.id),
+    ['month_paused_sched', 'old_done'],
+  );
+  assert.deepEqual(
+    searchThreads(entries, 'shop.example.org', { outcome: 'scheduled', period: '7d', now }).map((e) => e.id),
+    ['week_err_sched'],
+  );
+});
+
+test('version 3 indexes are rebuilt once to populate result and domains, and searches read only the index', async () => {
+  const thread = {
+    id: 'v3_thread',
+    goal: '가격 조회',
+    scheduled: false,
+    shortcutId: null,
+    createdAt: 1000,
+    updatedAt: 2000,
+    turns: [{
+      goal: '가격 조회',
+      startedAt: 1000,
+      endedAt: 2000,
+      outcome: 'done',
+      result: '현재 가격은 12,000원입니다.',
+      steps: [{ step: 1, action: 'navigate https://shop.example.com/item' }],
+    }],
+  };
+  const legacySummary = summarizeThread(thread);
+  delete legacySummary.result;
+  delete legacySummary.domains;
+
+  await withStorage(async (store, data, reads) => {
+    const listed = await store.list();
+    assert.equal(data[HISTORY_INDEX_VERSION_KEY], HISTORY_INDEX_VERSION);
+    assert.equal(listed[0].result, '현재 가격은 12,000원입니다.');
+    assert.deepEqual(listed[0].domains, ['shop.example.com']);
+
+    reads.length = 0;
+    const secondList = await store.list();
+    assert.ok(reads.every((key) => key !== threadStorageKey(thread.id)));
+    assert.deepEqual(searchThreads(secondList, '12,000원 shop.example.com').map((e) => e.id), [thread.id]);
+  }, {
+    [HISTORY_INDEX_VERSION_KEY]: 3,
+    [HISTORY_INDEX_KEY]: [legacySummary],
+    [threadStorageKey(thread.id)]: thread,
+  });
+});
