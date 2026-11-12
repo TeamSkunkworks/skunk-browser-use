@@ -1097,6 +1097,43 @@ try {
     }
   }
 
+  for (const kind of ['native', 'aria']) {
+    await run(`스택 모달 ${kind}: 화면 아래 버튼은 유지하지만 위 모달을 닫아야 클릭할 수 있다`, () =>
+      withController('/quiet', async ({ page, ctl }) => {
+        await page.setViewportSize({ width: 800, height: 600 });
+        const lower = '<button id="below" style="position:absolute;top:1140px" onclick="document.body.dataset.clicked=this.id">Below action</button>';
+        await page.setContent(kind === 'native'
+          ? `<dialog id="lower" style="position:absolute;top:0;margin:0;height:1200px;max-height:none">${lower}</dialog>
+            <dialog id="upper" style="position:fixed;inset:0;width:200px;height:120px"><button>Upper action</button></dialog>`
+          : `<div role="dialog" aria-modal="true" style="position:absolute;top:0;width:300px;height:1200px">${lower}</div>
+            <div id="upper" role="dialog" aria-modal="true" style="position:fixed;inset:0;background:white"><button>Upper action</button></div>`);
+        if (kind === 'native') await page.evaluate(() => {
+          document.getElementById('lower').showModal();
+          document.getElementById('upper').showModal();
+        });
+        await page.evaluate(() => window.scrollTo(0, 0));
+        const stacked = await ctl.takeSnapshot(TAB_ID, { vision: false });
+        const below = stacked.interactiveElements.find((el) => el.id === 'below');
+        assert.ok(below);
+        assert.equal(below.inViewport, false);
+        assert.equal(below.direction, 'below');
+        const blocked = await ctl.click(TAB_ID, { ref: below.ref });
+        assert.equal(blocked.ok, false, JSON.stringify(blocked));
+        assert.equal(await page.evaluate(() => document.body.dataset.clicked), undefined);
+        await page.evaluate((kind) => {
+          const upper = document.getElementById('upper');
+          if (kind === 'native') upper.close();
+          else upper.remove();
+        }, kind);
+        const restored = await ctl.takeSnapshot(TAB_ID, { vision: false });
+        const target = restored.interactiveElements.find((el) => el.id === 'below');
+        assert.ok(target);
+        const clicked = await ctl.click(TAB_ID, { ref: target.ref });
+        assert.equal(clicked.ok, true, JSON.stringify(clicked));
+        assert.equal(await page.evaluate(() => document.body.dataset.clicked), 'below');
+      }));
+  }
+
   await run('클릭을 통과시키는 전체 화면 ARIA 오버레이는 배경 본문을 유지한다', () =>
     withController('/quiet', async ({ page, ctl }) => {
       await page.setContent('<main><button>BG main action</button></main><div role="dialog" aria-modal="true" style="position:fixed;inset:0;pointer-events:none"><p>OVERLAY TEXT</p></div>');
