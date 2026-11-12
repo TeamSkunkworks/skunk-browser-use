@@ -12,6 +12,7 @@ import {
   createRiskyState,
   markRiskyAllowed,
   normalizeAllowedHosts,
+  originKeyOf,
   recordInitialOrigin,
 } from './risky-actions.js';
 
@@ -677,6 +678,7 @@ export class AgentLoop {
       confirmedOrigins: resume ? (confirmedOrigins ?? resume?.confirmedOrigins ?? []) : confirmedOrigins,
     });
     this.initialOriginRecorded = Boolean(resume);
+    this.lastObservedOrigin = resume ? '' : null;
     this.goal = resume ? continuationGoal(goal) : goal;
     this.pendingAttachments = Array.isArray(attachments) ? attachments : [];
     this.targetTabId = targetTabId;
@@ -796,6 +798,16 @@ export class AgentLoop {
         this.targetWindowId = tab.windowId;
 
         if (this.isStopped) break;
+        const observedOrigin = originKeyOf(tab.url);
+        if (this.lastObservedOrigin !== null && observedOrigin !== this.lastObservedOrigin) {
+          const decision = await this.enforceRiskyAction({ url: '' }, { action: 'observe_origin', url: tab.url });
+          if (decision.status !== 'allow') {
+            const reason = decision.reason || '미확인 출처에서 실행을 계속하지 않고 중지했습니다.';
+            this.stop(reason);
+            return { success: false, ...(decision.status === 'needs_confirm' ? { outcome: 'needs_confirm' } : {}), reason };
+          }
+        }
+        this.lastObservedOrigin = observedOrigin;
 
         this.observeFailureReason = '';
         const snapshotStartedAt = Date.now();

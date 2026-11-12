@@ -349,3 +349,24 @@ test('createRiskyState restores confirmedOrigins without trusting unconfirmed ho
     'new_origin',
   );
 });
+
+test('unresolved refs, activation keys, dialog acceptance and drop targets require confirmation', () => {
+  const currentUrl = 'https://app.example.com/';
+  for (const action of [
+    { action: 'click', ref: 999 },
+    { action: 'type', ref: 999, text: 'private' },
+    { action: 'form_input', ref: 999, text: 'private' },
+    { action: 'press_key', key: 'Enter' },
+    { action: 'press_key', key: 'Space' },
+    { action: 'press_key', key: ' ' },
+    { action: 'dialog', accept: true },
+    { action: 'drag', ref: 1, toRef: 999 },
+    { action: 'drag', ref: 1, toX: 50, toY: 80 },
+  ]) {
+    const result = classifyRiskyAction({ action, currentUrl, targetElement: action.action === 'drag' ? { text: '문서' } : null });
+    assert.equal(result.action, action.action);
+    assert.equal(result.targetHost, 'app.example.com');
+  }
+  assert.equal(classifyRiskyAction({ action: { action: 'press_key', key: 'Tab' }, currentUrl }), null);
+  assert.equal(classifyRiskyAction({ action: { action: 'dialog', accept: false }, currentUrl }), null);
+});

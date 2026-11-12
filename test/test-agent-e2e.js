@@ -2519,6 +2519,54 @@ async function runE2ETests() {
   }
   console.log('✓ Scenario 48 passed: bypass paths confirmed and resume preserves trust state');
 
+  for (const action of [
+    { action: 'click', ref: 999 },
+    { action: 'type', ref: 999, text: 'private' },
+    { action: 'form_input', ref: 999, text: 'private' },
+    { action: 'press_key', key: 'Enter' },
+    { action: 'dialog', accept: true },
+    { action: 'drag', ref: 2, toRef: 999 },
+  ]) {
+    setupMockChrome([{ id: 720, url: 'https://app.example.com/', title: 'App' }]);
+    const cdp = new MockCdpController();
+    const loop = new AgentLoop({ cdpController: cdp, isScheduled: true, confirmRiskyActions: true });
+    const result = await loop.start({
+      goal: '미확인 동작 차단',
+      targetTabId: 720,
+      bridgeClient: new MockBridgeClient([action]),
+    });
+    assert.equal(result.outcome, 'needs_confirm', action.action);
+    assert.deepStrictEqual(cdp.executedActions, []);
+    assert.equal(cdp.dialogs || 0, 0);
+  }
+
+  for (const popup of [false, true]) {
+    setupMockChrome([{ id: 730, url: 'https://app.example.com/', title: 'App' }]);
+    const cdp = new MockCdpController();
+    const observedTabs = [];
+    cdp.takeSnapshot = async (tabId) => {
+      observedTabs.push(tabId);
+      return {
+        url: (await chrome.tabs.get(tabId)).url,
+        title: 'App',
+        visibleText: 'Open',
+        interactiveElements: [{ ref: 1, tag: 'button', text: 'Open', flags: {} }],
+      };
+    };
+    cdp.click = async (tabId) => {
+      if (popup) await chrome.tabs.create({ url: 'https://unconfirmed.example.com/', openerTabId: tabId });
+      else await chrome.tabs.update(tabId, { url: 'https://unconfirmed.example.com/' });
+      return { ok: true };
+    };
+    const bridge = new MockBridgeClient([{ action: 'click', ref: 1 }, { action: 'done', message: '실행되면 안 됨' }]);
+    const loop = new AgentLoop({ cdpController: cdp, isScheduled: true, confirmRiskyActions: true });
+    const result = await loop.start({ goal: '페이지 이동 차단', targetTabId: 730, bridgeClient: bridge });
+    assert.equal(result.outcome, 'needs_confirm');
+    assert.equal(bridge.queries.length, 1);
+    assert.deepStrictEqual(observedTabs, [730]);
+  }
+  console.log('✓ Unresolved refs, activation, drop targets and page-driven origin changes stop before execution or observation');
+
   console.log('\nAll End-to-End Simulation Scenarios Passed Successfully!');
 }
 

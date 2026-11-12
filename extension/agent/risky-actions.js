@@ -171,14 +171,14 @@ export function classifyRiskyAction({
   const actionType = action?.action?.toLowerCase();
   if (!actionType) return null;
 
-  if (actionType === 'navigate' || actionType === 'new_tab') {
-    const dest = typeof normalizeUrl === 'function' ? normalizeUrl(action.url) : action.url;
+  if (actionType === 'navigate' || actionType === 'new_tab' || actionType === 'observe_origin') {
+    const dest = actionType === 'observe_origin' ? action.url : (typeof normalizeUrl === 'function' ? normalizeUrl(action.url) : action.url);
     const originCheck = checkOriginChange(dest, currentUrl, state);
     if (!originCheck) return null;
     return {
       kind: 'new_origin',
       action: actionType,
-      actionLabel: actionType === 'new_tab' ? '새 탭에서 새 출처로 이동' : '새 출처로 이동',
+      actionLabel: actionType === 'observe_origin' ? '페이지가 이동한 미확인 출처에서 계속하기' : actionType === 'new_tab' ? '새 탭에서 새 출처로 이동' : '새 출처로 이동',
       targetHost: originCheck.targetHost,
       detail: originCheck.detail,
       originKey: originCheck.destOrigin,
@@ -210,8 +210,22 @@ export function classifyRiskyAction({
       detail: clipText(code, 80),
     };
   }
+
+  if (actionType === 'drag'
+      || (actionType === 'dialog' && action.accept === true)
+      || (actionType === 'press_key' && /^(?:enter|return|space|spacebar| )$/i.test(String(action.key || '')))) {
+    return {
+      kind: actionType,
+      action: actionType,
+      actionLabel: actionType === 'drag' ? '드래그·드롭 실행' : actionType === 'dialog' ? '페이지 대화상자 수락' : '키보드로 동작 실행',
+      targetHost: hostDisplayOf(currentUrl),
+      detail: actionType === 'drag' ? `대상: ${action.toRef ? `ref ${action.toRef}` : `${action.toX}, ${action.toY}`}` : actionType === 'press_key' ? action.key : '',
+    };
+  }
   if (actionType === 'type' || actionType === 'form_input') {
-    if (!targetElement) return null;
+    if (!targetElement) {
+      return { kind: 'unverified_input', action: actionType, actionLabel: '미확인 입력 대상', targetHost: hostDisplayOf(currentUrl), detail: `ref ${action.ref}` };
+    }
     const flags = targetElement.flags && typeof targetElement.flags === 'object'
       ? targetElement.flags
       : sensitiveFieldFlags({
@@ -240,7 +254,9 @@ export function classifyRiskyAction({
   if (actionType === 'click' || actionType === 'double_click' || actionType === 'click_at' || actionType === 'right_click' || actionType === 'drag') {
     const hasRef = action?.ref !== undefined && action?.ref !== null && action?.ref !== '';
     const el = hasRef ? targetElement : inspectedElement;
-    if (hasRef && !targetElement) return null;
+    if (hasRef && !targetElement) {
+      return { kind: 'unverified_click', action: actionType, actionLabel: '미확인 클릭 대상', targetHost: hostDisplayOf(currentUrl), detail: `ref ${action.ref}` };
+    }
     if (!hasRef && !inspectedElement) {
       const coords = action?.x != null && action?.y != null ? `${action.x}, ${action.y}` : '';
       return {
