@@ -680,6 +680,16 @@ const REQUIRED_ARG_RULES = {
   done: { ok: (a) => isPresent(a.message), need: 'a non-empty "message"' },
 };
 
+const isPositiveIntegerArg = (value) => {
+  const number = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
+  return Number.isSafeInteger(number) && number > 0;
+};
+
+const TYPED_ARG_RULES = {
+  type: { press_enter: { ok: (value) => typeof value === 'boolean', need: 'a boolean' } },
+  scroll: { amount: { ok: isPositiveIntegerArg, need: 'a positive integer' } },
+};
+
 function requireActionArgs(action, actionName) {
   const rule = REQUIRED_ARG_RULES[actionName];
   if (rule && !rule.ok(action)) {
@@ -692,6 +702,11 @@ function requireActionArgs(action, actionName) {
       || !Number.isFinite(Number(value))) {
       throw new Error(`Action "${actionName}" needs "${field}" to be a finite number or numeric string`);
     }
+  }
+  for (const [field, rule] of Object.entries(TYPED_ARG_RULES[actionName] ?? {})) {
+    const value = action[field];
+    if (value == null || rule.ok(value)) continue;
+    throw new Error(`Action "${actionName}" needs "${field}" to be ${rule.need}`);
   }
 }
 
