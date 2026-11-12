@@ -16,6 +16,10 @@ function isContextLostError(error) {
   return /Cannot find context with specified id|Execution context was destroyed|Cannot find default execution context/i.test(String(error?.message || ''));
 }
 
+function isEvaluationError(error) {
+  return Boolean(error?.isEvaluationError) || String(error?.message || '').startsWith('CDP evaluation error:');
+}
+
 function valueFailure(result, fallbackReason) {
   const reason = result?.reason || fallbackReason;
   return { ok: false, reason, ...(reason === 'value_rejected' && result.value !== undefined ? { value: result.value } : {}) };
@@ -2273,7 +2277,9 @@ export class CdpController {
     if (contextId) params.contextId = contextId;
     const result = await this.sendCommand(target, 'Runtime.evaluate', params, timeoutMs, { deadline, signal });
     if (result?.exceptionDetails) {
-      throw new Error('CDP evaluation error: ' + this.secretVault.redact(JSON.stringify(result.exceptionDetails)));
+      const error = new Error('CDP evaluation error: ' + this.secretVault.redact(JSON.stringify(result.exceptionDetails)));
+      error.isEvaluationError = true;
+      throw error;
     }
     return result?.result?.value;
   }
@@ -3361,7 +3367,14 @@ export class CdpController {
   async callSiteTool(tabId, { tool, args } = {}) {
     if (!String(tool || '').trim()) return { ok: false, reason: 'missing_tool' };
     return this.withSession(tabId, async (target) => {
-      const result = await this.evaluate(target, buildSiteToolScript('call', tool, args));
+      let result;
+      try {
+        result = await this.evaluate(target, buildSiteToolScript('call', tool, args));
+      } catch (error) {
+        if (!isEvaluationError(error)) throw error;
+        const message = this.secretVault.redact(String(error?.message || ''));
+        return { ok: false, reason: 'tool_error', detail: capTextOnce(message, ACTION_RESULT_CAP) };
+      }
       if (!result?.ok) return { ok: false, reason: result?.reason || 'tool_not_found' };
       return { ok: true, detail: capTextOnce(result.detail || 'called', ACTION_RESULT_CAP) };
     });

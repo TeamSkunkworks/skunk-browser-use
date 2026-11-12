@@ -1,7 +1,7 @@
 import { formatNetworkRow, isUploadPathAllowed } from './cdp-controller.js';
 import { ignoreErrorAsync } from './ignore-error.js';
 import { hashText, pageSignature } from './page-fingerprint.js';
-import { clipSnippet, publicPageUrl } from './page-tools.js';
+import { clipSnippet, clipText, publicPageUrl } from './page-tools.js';
 import { applyBridgeMetrics, createStepMetric, summarizeRunMetrics } from './run-metrics.js';
 import { LOCAL_ACTIONS, normalizeExecScope } from './exec-scope.js';
 import { modelScreenAllowed, modelScreenFrameFits, shouldSendModelFrame } from './screen-capture.js';
@@ -56,6 +56,13 @@ const NO_OWNED_TAB_REASON = '예약 실행이 소유한 대체 탭이 없어 작
 
 export const PAGE_UNCONTROLLABLE = '이 페이지에서는 조작할 수 없습니다';
 export const PAGE_UNREADABLE = '페이지를 읽지 못했습니다';
+export const FAILURE_REASON_CAP = 300;
+
+function capFailureText(text) {
+  const value = text == null ? '' : String(text);
+  if (value.length <= FAILURE_REASON_CAP) return value;
+  return clipText(value, FAILURE_REASON_CAP);
+}
 
 const UNCONTROLLABLE_URL = /^(?:chrome(?:-untrusted|-extension|-error)?|edge|devtools|view-source|brave|opera|vivaldi):/i;
 const DEBUGGER_DENIED = /cannot access (?:a |an )?[\w-]+:\/\/|cannot attach to this target|cannot access contents of (?:the )?(?:url|page)|extensions gallery cannot be scripted/i;
@@ -1285,20 +1292,28 @@ export class AgentLoop {
                     : reason === PAGE_UNREADABLE
                       ? '페이지를 읽지 못했습니다. 다음 스텝에서 다시 시도합니다.'
                       : `대상을 찾지 못했거나 다른 요소가 가리고 있습니다 (${reason}). 다음 스텝에서 다시 봅니다.`;
+    const historyReason = abortReason || (GUIDED_FAILURES.has(reason) ? retryReason : `실행 실패: ${reason}`);
+    const stepReason = abortReason || retryReason;
+    if ([historyReason, stepReason, abortReason].some((text) => String(text ?? '').length > FAILURE_REASON_CAP)) {
+      console.debug('Action failure reason truncated:', reason);
+    }
+    const shownHistory = capFailureText(historyReason);
+    const shownStep = capFailureText(stepReason);
+    const shownAbort = aborted ? capFailureText(abortReason) : '';
 
-    this.recordHistory(snapshot, action, 'failed', abortReason || (GUIDED_FAILURES.has(reason) ? retryReason : `실행 실패: ${reason}`));
+    this.recordHistory(snapshot, action, 'failed', shownHistory);
     this.onStepLog({
       step: this.currentStep,
       url: snapshot?.url || '',
       action: actionType,
-      reason: abortReason || retryReason,
+      reason: shownStep,
       badge: 'blocked',
       status: aborted ? '실패로 종료' : '재시도',
     });
 
     if (aborted) {
-      this.onStatusChange({ status: 'error', text: abortReason });
-      return { aborted: true, reason: abortReason };
+      this.onStatusChange({ status: 'error', text: shownAbort });
+      return { aborted: true, reason: shownAbort };
     }
     return { aborted: false };
   }
