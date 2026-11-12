@@ -1,7 +1,7 @@
+import { test } from 'node:test';
 import assert from 'assert';
 import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
-import { guardUnfinishedRun } from './test-helpers.js';
 import { buildContextMenuGoal, SELECTION_MENU_ID, SUMMARY_MENU_ID } from '../extension/context-menu-goal.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -286,13 +286,6 @@ async function testBackgroundServiceWorker() {
   console.log('✓ background.js 실제 모듈: 탭별 패널·단축키 토글, 우클릭 메뉴 등록·초안 전달·로드 타이밍, 포트 추적, 탭 제거, PING 응답을 검증했습니다.');
 }
 
-async function run() {
+test('background service worker per-tab sidepanel', async () => {
   await testBackgroundServiceWorker();
-}
-
-const markRunFinished = guardUnfinishedRun('Per-tab sidepanel tests (test-per-tab-sidepanel.js)');
-
-run().then(markRunFinished).catch((err) => {
-  console.error(err);
-  process.exit(1);
 });

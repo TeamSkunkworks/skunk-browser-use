@@ -34,19 +34,6 @@ export function ensureMockAgy() {
   process.env.AGY_PATH = mockAgy;
 }
 
-export function guardUnfinishedRun(name) {
-  let finished = false;
-  process.on('exit', (code) => {
-    if (code === 0 && !finished) {
-      console.error(`\n❌ ${name} did not finish: an awaited promise never settled`);
-      process.exitCode = 1;
-    }
-  });
-  return () => {
-    finished = true;
-  };
-}
-
 export function wsAuth(token) {
   return ['agy-bridge', `agy-auth.${Buffer.from(token).toString('base64url')}`];
 }

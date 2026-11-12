@@ -1,3 +1,4 @@
+import { after, before, describe, test } from 'node:test';
 import assert from 'assert';
 import { spawn } from 'child_process';
 import fs from 'fs';
@@ -7,7 +8,6 @@ import WebSocket from 'ws';
 import { CdpController } from '../extension/agent/cdp-controller.js';
 import { formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
 import { buildObservation } from '../bridge/agy-client.js';
-import { guardUnfinishedRun } from './test-helpers.js';
 
 const FORM = `<label for="user">Email</label><input id="user" type="email">
 <label for="pw">Password</label><input id="pw" type="password">
@@ -597,28 +597,22 @@ async function testFindChromeFallsBackToPlaywright() {
   console.log('✓ findChrome resolves Playwright Chromium when system browser paths are missing.');
 }
 
-async function runAll() {
-  await testFindChromeFallsBackToPlaywright();
-  const chrome = await startChrome();
-  const client = connect(chrome.url);
-  try {
+test('testFindChromeFallsBackToPlaywright', () => testFindChromeFallsBackToPlaywright());
+
+describe('observation masking on real Chrome', () => {
+  let chrome;
+  let client;
+
+  before(async () => {
+    chrome = await startChrome();
+    client = connect(chrome.url);
     await client.ready;
     installChromeShim(client);
-    await testPrivateUseGlyphsOnRealChrome(client);
-    await testObservationMasksSecretsOnRealChrome(client);
-    await testInternationalSecretsOnRealChrome(client);
-    await testSplitOtpOnRealChrome(client);
-    await testPortalObservationGroupsRegionsOnRealChrome(client);
-    await testSignupFormListsLabeledControlsOnceOnRealChrome(client);
-    await testNonControlsKeepTheirTextOnRealChrome(client);
-    await testReadRefReadsShadowTextOnRealChrome(client);
-    await testStaticTextWithTabindexIsNotListed(client);
-    await testFigureCaptionNamesImageLinkOnRealChrome(client);
-    await testFigureCaptionSkipsIconLinkOnRealChrome(client);
-    await testFigureAltTextBeatsCaptionOnRealChrome(client);
-    await testAccessibleNameHiddenDescendantsOnRealChrome(client);
-  } finally {
-    client.close();
+  });
+
+  after(async () => {
+    client?.close();
+    if (!chrome) return;
     const exited = new Promise((resolve) => chrome.proc.once('exit', resolve));
     chrome.proc.kill();
     await exited;
@@ -633,15 +627,23 @@ async function runAll() {
     if (fs.existsSync(chrome.profile)) {
       try { fs.rmSync(chrome.profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch (_) {}
     }
+  });
+
+  for (const fn of [
+    testPrivateUseGlyphsOnRealChrome,
+    testObservationMasksSecretsOnRealChrome,
+    testInternationalSecretsOnRealChrome,
+    testSplitOtpOnRealChrome,
+    testPortalObservationGroupsRegionsOnRealChrome,
+    testSignupFormListsLabeledControlsOnceOnRealChrome,
+    testNonControlsKeepTheirTextOnRealChrome,
+    testReadRefReadsShadowTextOnRealChrome,
+    testStaticTextWithTabindexIsNotListed,
+    testFigureCaptionNamesImageLinkOnRealChrome,
+    testFigureCaptionSkipsIconLinkOnRealChrome,
+    testFigureAltTextBeatsCaptionOnRealChrome,
+    testAccessibleNameHiddenDescendantsOnRealChrome,
+  ]) {
+    test(fn.name, () => fn(client));
   }
-}
-
-const markRunFinished = guardUnfinishedRun('Observation browser tests (test-observation-masking.js)');
-
-runAll().then(() => {
-  markRunFinished();
-  console.log('\n🎉 Observation browser tests passed.');
-}).catch((err) => {
-  console.error('\n❌ Observation browser tests failed:', err);
-  process.exit(1);
 });
