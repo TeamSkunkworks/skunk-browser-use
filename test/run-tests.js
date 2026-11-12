@@ -16093,6 +16093,26 @@ async function testQueryDistinctCrossOriginFrames() {
     }
   }
 
+  for (const concurrency of [1, MAX_FRAME_CONCURRENCY]) {
+    const mixed = frameController({
+      children: sessions(2, (index) => frameUrl(index + 1)),
+      treeFrames: [{ id: 'inline-frame', url: frameUrl(0) }],
+    });
+    const send = mixed.sendCommand;
+    mixed.sendCommand = async (target, method, params) => {
+      if (method === 'Page.createIsolatedWorld' && params.frameId === 'inline-frame') {
+        return { executionContextId: 7 };
+      }
+      return send(target, method, params);
+    };
+    const result = await mixed.eachChildFrame({ tabId: 1 }, {
+      concurrency,
+      filter: (url) => shouldReadChildFrame(url, pageUrl, []),
+    }, async (_scope, meta) => meta.sessionId || meta.frameId);
+    assert.deepEqual(result.results.map((item) => item.value), ['s0', 's1']);
+    assert.deepEqual(result.unread, [frameUrl(0)]);
+  }
+
   for (const initialUrl of ['', 'about:blank']) {
     const pending = () => frameController({
       children: [{ type: 'iframe', sessionId: 's0', url: initialUrl }],
@@ -16124,6 +16144,18 @@ async function testQueryDistinctCrossOriginFrames() {
     }, async () => assert.fail('resolved excluded frame visited'));
     assert.equal(excludedUnknown.visited, 0);
     assert.deepEqual(excludedUnknown.unread, []);
+
+    const unavailable = frameController({
+      children: [{ type: 'iframe', sessionId: 'unknown-session', url: initialUrl }],
+    });
+    const sendUnavailable = unavailable.sendCommand;
+    unavailable.sendCommand = async (target, method, params) => {
+      if (target.sessionId && method === 'Page.getFrameTree') throw new Error('session detached');
+      return sendUnavailable(target, method, params);
+    };
+    const unreadUnknown = await readFrames(unavailable);
+    assert.deepEqual(unreadUnknown.seen, []);
+    assert.deepEqual(unreadUnknown.outcome.unread, [initialUrl || 'unknown-session']);
   }
 
   const drifted = await readFrames(frameController({
@@ -16158,17 +16190,19 @@ async function testQueryDistinctCrossOriginFrames() {
   const limited = frameController({
     children: sessions(20, sameUrl),
     treeFrames: [{ id: 'frame-a', url: sameUrl() }],
+    frameIds: { s0: 'frame-a' },
   });
   let activeLookups = 0;
   let peakLookups = 0;
   let lookupCount = 0;
+  const lookupFrame = limited.childMainFrame.bind(limited);
   limited.childMainFrame = async (target) => {
     lookupCount += 1;
     activeLookups += 1;
     peakLookups = Math.max(peakLookups, activeLookups);
     await new Promise((resolve) => setTimeout(resolve, 1));
     activeLookups -= 1;
-    return { id: `fid-${target.sessionId}`, url: sameUrl() };
+    return lookupFrame(target);
   };
   const limitedRead = await limited.eachChildFrame({ tabId: 1 }, {
     concurrency: 1,

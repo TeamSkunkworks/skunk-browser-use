@@ -2528,6 +2528,7 @@ export class CdpController {
       if (cand.type === 'childSession') {
         const scope = childScope(cand.child.sessionId);
         const mainFrame = await this.childMainFrame(scope.target, commandOptions);
+        if (!mainFrame && unknownChildUrl(cand)) throw new Error('frame URL unavailable');
         if (mainFrame?.url) cand.frameUrl = cand.child.url = mainFrame.url;
         if (mainFrame?.id && !frameParents.has(mainFrame.id)) {
           const parentId = mainFrame.parentId || tree?.frameTree?.frame?.id;
@@ -2642,7 +2643,8 @@ export class CdpController {
       for (let index = 0; index < rawCandidates.length; index += 1) {
         if (outcomes.has(index)) continue;
         const cand = rawCandidates[index];
-        if (cand.deferredToSessions || (!unknownChildUrl(cand) && !filter(cand.frameUrl))) continue;
+        if (!unknownChildUrl(cand) && !filter(cand.frameUrl)) continue;
+        if (cand.type === 'frame' && sessionFrames.has(cand.frame.id)) continue;
         if (coveredChild(cand)) continue;
         unread.push(labelOf(cand));
       }
