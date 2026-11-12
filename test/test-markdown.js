@@ -58,6 +58,26 @@ function testInlineFormatting() {
   console.log('  ✓ bold/italic/code/del/escapes/line breaks render correctly');
 }
 
+function testEntities() {
+  const text = (src) => {
+    const collect = (node) => node.text ?? node.children.map(collect).join('');
+    return collect(renderMarkdown(src, fakeDocument));
+  };
+  assert.strictEqual(text('A &amp; B'), 'A & B');
+  assert.strictEqual(text('R&amp;D'), 'R&D');
+  assert.strictEqual(text('&lt;b&gt;x&lt;/b&gt;'), '<b>x</b>');
+  assert.deepStrictEqual(collectTags(renderMarkdown('&lt;b&gt;', fakeDocument)), ['p']);
+  assert.strictEqual(text('&quot;&apos;&#39;&nbsp;&#x1F600;&#128512;'), '"\'\'\u00a0😀😀');
+  assert.strictEqual(text('&NotEqualTilde;&CounterClockwiseContourIntegral;'), '\u2242\u0338∳');
+  assert.strictEqual(text('&#0; &#xD800; &#1114112;'), '� � �');
+  assert.strictEqual(text('&bogus; &amp &#12345678; &#x1234567;'), '&bogus; &amp &#12345678; &#x1234567;');
+  assert.strictEqual(text('\\&amp; &amp;lt; &#42;not emphasis&#42;'), '&amp; &lt; *not emphasis*');
+  assert.strictEqual(text('**A &amp; B** [R&amp;D](https://example.com)'), 'A & B R&D');
+  assert.strictEqual(text('`&amp;`'), '&amp;');
+  assert.ok(html('```\n&amp;\n```').includes('<pre><code>&amp;amp;</code></pre>'));
+  console.log('  ✓ named and numeric entities decode without reparsing markup');
+}
+
 function testLinks() {
   console.log('\n[TEST] markdown links open safely in new tab...');
   const attrs = 'target="_blank" rel="noopener noreferrer"';
@@ -67,6 +87,13 @@ function testLinks() {
   assert.strictEqual(html('<https://example.com>'), `<p><a href="https://example.com/" ${attrs}>https://example.com</a></p>`);
   assert.strictEqual(html('[**굵은 링크**](https://a.com)'), `<p><a href="https://a.com/" ${attrs}><strong>굵은 링크</strong></a></p>`);
   assert.strictEqual(html('![이미지](https://a.com/x.png)'), `<p><a href="https://a.com/x.png" ${attrs}>이미지</a></p>`);
+  assert.strictEqual(html('&lt;https://example.com&gt;'), `<p>&lt;<a href="https://example.com/" ${attrs}>https://example.com</a>&gt;</p>`);
+  assert.strictEqual(html('https://example.com&#62;.'), `<p><a href="https://example.com/" ${attrs}>https://example.com</a>&gt;.</p>`);
+  assert.strictEqual(html('[x](https://a.com/?a=1&amp;b=2)'), `<p><a href="https://a.com/?a=1&amp;b=2" ${attrs}>x</a></p>`);
+  assert.strictEqual(html('www.example.com/?a=1&amp;b=2'), `<p><a href="https://www.example.com/?a=1&amp;b=2" ${attrs}>www.example.com/?a=1&amp;b=2</a></p>`);
+  assert.strictEqual(html('![A &amp; B](https://a.com/x.png)'), `<p><a href="https://a.com/x.png" ${attrs}>A &amp; B</a></p>`);
+  assert.strictEqual(html('![\\&amp; &amp;lt;](https://a.com/x.png)'), `<p><a href="https://a.com/x.png" ${attrs}>&amp;amp; &amp;lt;</a></p>`);
+  assert.strictEqual(html('<https://a.com/?a=1&amp;b=2>'), `<p><a href="https://a.com/?a=1&amp;amp;b=2" ${attrs}>https://a.com/?a=1&amp;amp;b=2</a></p>`);
   assert.strictEqual(html('[각주] 없음'), '<p>[각주] 없음</p>');
   console.log('  ✓ links, bare URLs, autolinks and images render as safe anchors');
 }
@@ -83,6 +110,8 @@ function testSanitization() {
   assert.strictEqual(safeHref('mailto:a@b.com'), 'mailto:a@b.com');
 
   assert.strictEqual(html('[클릭](javascript:alert(1))'), '<p>[클릭](javascript:alert(1))</p>');
+  assert.strictEqual(html('[클릭](javascript&#58;alert(1))'), '<p>[클릭](javascript&amp;#58;alert(1))</p>');
+  assert.strictEqual(html('[클릭](java&#x09;script&#58;alert(1))'), '<p>[클릭](java&amp;#x09;script&amp;#58;alert(1))</p>');
   assert.strictEqual(html('![x](data:image/svg+xml,<svg onload=alert(1)>)'), '<p>![x](data:image/svg+xml,&lt;svg onload=alert(1)&gt;)</p>');
   assert.strictEqual(html('<script>alert(1)</script>'), '<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>');
   assert.strictEqual(html('<img src=x onerror=alert(1)>'), '<p>&lt;img src=x onerror=alert(1)&gt;</p>');
@@ -208,6 +237,7 @@ function testRobustness() {
 }
 
 testInlineFormatting();
+testEntities();
 testLinks();
 testSanitization();
 testBlocks();
