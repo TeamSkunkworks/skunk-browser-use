@@ -62,7 +62,6 @@ test('export strips run bookkeeping and storage identity from shortcuts while ke
     maxTokens: 5000,
     closeTabsOnSuccess: true,
     notifyOnChangeOnly: true,
-    allowRisky: true,
   }]);
 });
 
@@ -85,7 +84,6 @@ test('an exported file parses back to the same settings and shortcut entries', (
     maxTokens: 5000,
     closeTabsOnSuccess: true,
     notifyOnChangeOnly: true,
-    allowRisky: true,
   }]);
 });
 
