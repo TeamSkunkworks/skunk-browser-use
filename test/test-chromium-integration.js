@@ -1048,25 +1048,37 @@ try {
       assert.equal(restored.overflowNote, '');
     }));
 
-  await run('네이티브 모달에서 라벨에 덮인 체크박스와 라디오를 수집하고 클릭한다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent(`<dialog id="modal">
-        ${['checkbox', 'radio'].map((type) => `<div style="position:relative;width:160px;height:40px">
+  for (const location of ['native-stack', 'aria-background']) {
+    await run(`라벨 입력 ${location}: 덮인 체크박스와 라디오를 수집하고 클릭한다`, () =>
+      withController('/quiet', async ({ page, ctl }) => {
+        const inputs = ['checkbox', 'radio'].map((type) => `<div style="position:relative;width:160px;height:40px">
           <input id="${type}" type="${type}" style="position:absolute;left:0;top:0;width:20px;height:20px;margin:0">
           <label for="${type}" style="position:absolute;inset:0;background:white"><span>${type} action</span></label>
-        </div>`).join('')}
-        </dialog>`);
-      await page.evaluate(() => document.getElementById('modal').showModal());
-      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      for (const type of ['checkbox', 'radio']) {
-        const input = snapshot.interactiveElements.find((el) => el.id === type);
-        assert.ok(input, `${type} must remain listable through its label`);
-        assert.equal(input.inViewport, true);
-        const clicked = await ctl.click(TAB_ID, { ref: input.ref });
-        assert.equal(clicked.ok, true, JSON.stringify(clicked));
-        assert.equal(await page.locator(`#${type}`).isChecked(), true);
-      }
-    }));
+        </div>`).join('');
+        await page.setContent(location === 'native-stack'
+          ? `<dialog id="other" style="position:fixed;inset:auto;left:0;top:0;width:100px;height:80px">Other modal</dialog>
+            <dialog id="modal">${inputs}</dialog>`
+          : `<main>${inputs}</main><div role="dialog" aria-modal="true" style="position:fixed;right:0;top:0;width:200px;height:100vh;background:white">ARIA panel</div>`);
+        if (location === 'native-stack') await page.evaluate(() => {
+          document.getElementById('other').showModal();
+          document.getElementById('modal').showModal();
+        });
+        const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+        for (const type of ['checkbox', 'radio']) {
+          assert.equal(await page.locator(`#${type}`).evaluate((el) => {
+            const rect = el.getBoundingClientRect();
+            const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+            return !!hit?.closest('label')?.control?.isSameNode(el);
+          }), true);
+          const input = snapshot.interactiveElements.find((el) => el.id === type);
+          assert.ok(input, `${type} must remain listable through its label`);
+          assert.equal(input.inViewport, true);
+          const clicked = await ctl.click(TAB_ID, { ref: input.ref });
+          assert.equal(clicked.ok, true, JSON.stringify(clicked));
+          assert.equal(await page.locator(`#${type}`).isChecked(), true);
+        }
+      }));
+  }
 
   for (const kind of ['native', 'aria']) {
     for (const layout of ['clipped', 'below']) {
