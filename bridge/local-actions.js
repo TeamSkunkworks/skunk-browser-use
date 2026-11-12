@@ -328,8 +328,7 @@ async function writeFile(action) {
 }
 
 function windowsShellScript(command) {
-  return [
-    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+  const script = [
     '$global:LASTEXITCODE = $null',
     command,
     '',
@@ -338,7 +337,8 @@ function windowsShellScript(command) {
     'if ($null -ne $code -and $code -ne 0) { exit $code }',
     'if (-not $ok) { exit 1 }',
     'exit 0',
-  ].join('\n');
+  ].join('\n').replaceAll("'", "''");
+  return `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n& ([scriptblock]::Create('${script}'))`;
 }
 
 function shellInvocation(command) {

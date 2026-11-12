@@ -334,6 +334,10 @@ async function testLocalActionExecutor() {
       assert.match(await shell('cmd /c "exit 5"'), /^exit code 5\n\(no output\)$/);
       assert.match(await shell('cmd /c "exit 5" # comment'), /^exit code 5\n\(no output\)$/);
       assert.match(await shell('cmd /c "exit 5" `'), /^exit code 5\n\(no output\)$/);
+      const parseError = await shell("@'\nhello");
+      assert.match(parseError, /^exit code 1\nstderr:\n/);
+      assert.match(parseError, /종결자/);
+      assert.ok(!parseError.includes('\ufffd'), parseError);
     }
     const started = Date.now();
     const timedOut = await runLocalAction({ action: 'shell', command: nodeCommand('setTimeout(() => {}, 60000)'), timeoutMs: 1000 }, { scope: 'full' });
