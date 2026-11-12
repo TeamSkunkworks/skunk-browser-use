@@ -1890,12 +1890,6 @@ export class CdpController {
       if (except?.has(child.sessionId)) continue;
       available.push(child);
     }
-    if (options.frameId) {
-      const byFrame = available.find((child) => child.frameId && child.frameId === options.frameId);
-      if (byFrame) return byFrame;
-      const taken = [...this.childSessions.values()].some((child) => child.frameId === options.frameId);
-      if (taken) return null;
-    }
     if (!url) return null;
     const exact = available.find((child) => child.url === url);
     if (exact) return exact;
@@ -2512,7 +2506,6 @@ export class CdpController {
         if (child.type === 'iframe') sessionEntries.push(child);
       }
     }
-    for (const child of sessionEntries) delete child.frameId;
     for (const cand of rawCandidates) {
       const group = sessionEntries.filter((child) => child.url && this.frameUrlKey(child.url) === this.frameUrlKey(cand.frameUrl));
       if (group.length > 1 && group.filter((child) => child.url === cand.frameUrl).length !== 1) {
@@ -2559,7 +2552,7 @@ export class CdpController {
         };
       } catch (err) {
         if (err?.isDeadlineExceeded || err?.isAborted) throw err;
-        const child = cand.linkedSession || this.findChildSession(cand.frameUrl, { except: seenSessions, frameId: cand.frame?.id });
+        const child = cand.linkedSession || this.findChildSession(cand.frameUrl, { except: seenSessions });
         if (!child) throw new Error('frame not readable');
         return {
           scope: childScope(child.sessionId),
@@ -2571,13 +2564,13 @@ export class CdpController {
     const readCandidate = async (cand) => {
       const read = async () => {
         const { scope, meta } = await resolveScope(cand);
-        if (!filter(cand.frameUrl)) return { skipped: true };
-        if (cand.type === 'childSession') {
-          const frameId = frameIdOf(cand);
-          if (frameId && coveredFrames.has(frameId)) return { skipped: true };
-          if (frameId) coveredFrames.add(frameId);
-        }
-        return { ok: true, value: await visit(scope, meta), scope, meta };
+        if (cand.type === 'childSession' && !filter(cand.frameUrl)) return { skipped: true };
+        const frameId = meta.ownerFrameId || meta.frameId;
+        if (frameId && readingFrames.has(frameId)) return { skipped: true };
+        if (frameId) readingFrames.add(frameId);
+        const value = await visit(scope, meta);
+        if (frameId) successfulFrames.add(frameId);
+        return { ok: true, value, scope, meta };
       };
       try {
         return await withTimeBudget(read(), timeoutMs);
@@ -2589,12 +2582,14 @@ export class CdpController {
 
     const seenSessions = new Set();
     const coveredFrames = new Set();
+    const readingFrames = new Set();
+    const successfulFrames = new Set();
     const outcomes = new Map();
     let nextIndex = 0;
     let successCount = 0;
     let stopped = false;
 
-    const frameIdOf = (cand) => cand.mainFrame?.id || cand.child?.frameId || cand.frame?.id || '';
+    const frameIdOf = (cand) => cand.mainFrame?.id || cand.frame?.id || '';
 
     const coveredChild = (cand) => {
       const sessionId = cand.child?.sessionId || '';
@@ -2612,12 +2607,11 @@ export class CdpController {
         seenSessions.add(cand.linkedSession.sessionId);
         return;
       }
-      const linked = this.findChildSession(cand.frameUrl, { except: seenSessions, frameId: cand.frame?.id });
+      const linked = this.findChildSession(cand.frameUrl, { except: seenSessions });
       if (!linked?.sessionId) return;
       seenSessions.add(linked.sessionId);
       cand.linkedSession = linked;
       if (cand.frame?.id) coveredFrames.add(cand.frame.id);
-      if (linked.frameId) coveredFrames.add(linked.frameId);
     };
 
     const pickNext = () => {
@@ -2656,6 +2650,8 @@ export class CdpController {
       if (!outcome || outcome.skipped) continue;
       if (halt) continue;
       if (!outcome.ok) {
+        const cand = rawCandidates[index];
+        if (cand.type === 'frame' && successfulFrames.has(cand.frame.id)) continue;
         unread.push(outcome.unread);
         continue;
       }
