@@ -771,13 +771,14 @@ export function buildReadTextScript(ref) {
       const tag = String(el.tagName || '').toUpperCase();
       const { isPassword, isPayment, isIdentity } = sensitiveValueFlags(el, accessibleName(el, el.getAttribute('aria-label') || ''));
       const shadowed = Boolean(el.shadowRoot) || Array.from(el.querySelectorAll?.('*') || []).some((node) => node.shadowRoot);
-      const hasControls = Boolean(el.childNodes && typeof getComputedStyle === 'function' && el.querySelector?.('select, textarea, input, [contenteditable], [role="textbox"], [role="searchbox"], [role="slider"], [role="spinbutton"], meter, progress'));
+      const hasControls = Boolean(el.querySelector?.('select, textarea, input, [contenteditable], [role="textbox"], [role="searchbox"], [role="slider"], [role="spinbutton"], meter, progress'));
       function shadowAwareText(node) {
         if (node.nodeType === 3) return node.textContent || '';
         if (node.nodeType !== 1 || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/i.test(node.tagName || '')) return '';
-        if (node !== el && (/^(SELECT|DATALIST|OPTION|TEXTAREA|INPUT)$/i.test(node.tagName || '') || isSensitiveValueControl(node))) return '';
+        if (node !== el && (/^(SELECT|DATALIST|OPTION|INPUT)$/i.test(node.tagName || '') || isSensitiveValueControl(node))) return '';
         const style = getComputedStyle(node);
         if (style.display === 'none') return '';
+        if (node.tagName === 'BR') return '\\n';
         const block = !['inline', 'contents', 'inline-block'].includes(style.display);
         let children = node.childNodes;
         if (node.shadowRoot) {

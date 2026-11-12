@@ -581,6 +581,7 @@ async function testPrivateUseGlyphsOnRealChrome(client) {
   assert.ok(!/[\uE000-\uF8FF]/.test(observed), observed);
   console.log('✓ Icon names are cleaned and normalized sensitive values stay out of row contexts.');
 }
+
 async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
   console.log('\n[TEST] Sensitive textarea and contenteditable values stay out of visibleText and read across frames and shadow DOM...');
   const html = `
@@ -590,8 +591,11 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
       <div role="textbox" aria-label="CVC">987</div>
       <div contenteditable="true" aria-label="Comment">Public note text</div>
       <p>Public page heading</p>
+      <textarea aria-label="Memo">Plain memo text</textarea>
+      <div>Line one<br>Line two<input aria-label="Search" value="x"></div>
     </form>
     <iframe srcdoc="<textarea autocomplete='current-password'>FRAME-PW-SECRET</textarea><div contenteditable='true' aria-label='Card number'>5500000000000004</div><p>Frame visible text</p>"></iframe>
+    <iframe srcdoc="Password FRAME-SECRET"></iframe>
     <div id="shadow-host"></div>
     <script>
       document.getElementById('shadow-host').attachShadow({ mode: 'open' }).innerHTML =
@@ -619,7 +623,7 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
     assert.ok(!snapshot.visibleText.includes(secret), `Secret "${secret}" leaked into visibleText:\n${snapshot.visibleText}`);
     assert.ok(!observed.includes(secret), `Secret "${secret}" leaked into interactiveElements:\n${observed}`);
   }
-  for (const visible of ['Public note text', 'Public page heading', 'Frame visible text', 'Shadow visible text']) {
+  for (const visible of ['Public note text', 'Public page heading', 'Plain memo text', 'Frame visible text', 'Shadow visible text', 'Password FRAME-SECRET']) {
     assert.ok(snapshot.visibleText.includes(visible), `Ordinary text "${visible}" missing from visibleText:\n${snapshot.visibleText}`);
   }
 
@@ -628,7 +632,7 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
   for (const secret of secrets) {
     assert.ok(!pageRead.detail.includes(secret), `Secret "${secret}" leaked into page read:\n${pageRead.detail}`);
   }
-  for (const visible of ['Public note text', 'Public page heading', 'Shadow visible text']) {
+  for (const visible of ['Public note text', 'Public page heading', 'Plain memo text', 'Shadow visible text']) {
     assert.ok(pageRead.detail.includes(visible), `Ordinary text "${visible}" missing from page read:\n${pageRead.detail}`);
   }
 
@@ -640,6 +644,8 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
   }
   assert.ok(formRead.detail.includes('Public note text'), formRead.detail);
   assert.ok(formRead.detail.includes('Public page heading'), formRead.detail);
+  assert.ok(formRead.detail.includes('Plain memo text'), formRead.detail);
+  assert.ok(formRead.detail.includes('Line one\nLine two'), formRead.detail);
   console.log('✓ Sensitive textarea and contenteditable values stay out of visibleText and read.');
 }
 

@@ -4849,12 +4849,14 @@ function testComposePageTextStyleLookups() {
     .flatMap((child) => [child, ...descendants(child)]);
   const documentOf = (body) => {
     const all = descendants(body);
-    return {
+    const doc = {
       body,
       defaultView,
       querySelectorAll: (selector) => all.filter((node) => node.matches(selector)),
       querySelector: (selector) => all.find((node) => node.matches(selector)) || null,
     };
+    for (const node of [body, ...all]) node.ownerDocument = doc;
+    return doc;
   };
 
   const hiddenMain = element('DIV', { display: 'none', children: [element('MAIN', { children: [textNode('숨긴 본문')] })] });
@@ -4920,10 +4922,11 @@ function testComposePageTextStyleLookups() {
       controlElement('TEXTAREA', { autocomplete: 'current-password' }, [textNode('Hunter2-Secret!')]),
       controlElement('DIV', { contenteditable: 'true', 'aria-label': 'Card number' }, [textNode('4111111111111111')]),
       controlElement('DIV', { contenteditable: 'true', 'aria-label': 'Memo' }, [textNode('일반 메모')]),
+      controlElement('TEXTAREA', { 'aria-label': 'Memo' }, [textNode('일반 textarea')]),
       element('P', { children: [textNode('일반 본문')] }),
     ],
   }));
-  assert.strictEqual(composePageText(sensitiveDoc), '일반 메모\n일반 본문', 'composePageText excludes textarea and sensitive contenteditable values');
+  assert.strictEqual(composePageText(sensitiveDoc), '일반 메모\n일반 textarea\n일반 본문', 'composePageText excludes sensitive editors and retains ordinary textarea text');
   console.log('✓ composePageText reads each style once and picks the first reachable main.');
 }
 

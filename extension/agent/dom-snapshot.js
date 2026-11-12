@@ -337,7 +337,7 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
 
   function hasSensitiveAncestor(node) {
     for (let cur = parentNodeOf(node); cur; cur = parentNodeOf(cur)) {
-      if (cur.nodeType === 1 && (skippedTag(cur) || isSensitiveValueControl(cur))) return true;
+      if (cur.nodeType === 1 && (skippedTag(cur) && cur.tagName !== 'TEXTAREA' || isSensitiveValueControl(cur))) return true;
     }
     return false;
   }
@@ -370,7 +370,7 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
         if (!inertAncestor) push(stripPrivateUse(node.textContent));
         return;
       }
-      if (node.nodeType !== 1 || skippedTag(node)) return;
+      if (node.nodeType !== 1 || (skippedTag(node) && node.tagName !== 'TEXTAREA')) return;
       const inert = (inertAncestor || isInert(node)) && !isNativeModal(node);
       const style = styleOf(node);
       if (style.display === 'none' || style.contentVisibility === 'hidden') return;
@@ -400,7 +400,7 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
     if (el.childNodes && doc.defaultView) {
       visit(el);
       if (!stopped) flush();
-    } else if (!isInert(el) && !skippedTag(el) && !isSensitiveValueControl(el)) {
+    } else if (!isInert(el) && !(skippedTag(el) && el.tagName !== 'TEXTAREA') && !isSensitiveValueControl(el)) {
       push(stripPrivateUse(typeof el.innerText === 'string' ? el.innerText : String(el.textContent || '')));
       if (!stopped) flush();
     }
@@ -593,13 +593,13 @@ function nodeLabel(node) {
 function labelScope(el) {
   const root = typeof el.getRootNode === 'function' ? el.getRootNode() : null;
   if (root && typeof root.getElementById === 'function') return root;
-  return el.ownerDocument || (typeof document !== 'undefined' ? document : null);
+  return el.ownerDocument || document;
 }
 
 function accessibleName(el, ariaLabel) {
-  const labelledBy = asText(el.getAttribute?.('aria-labelledby') || '').trim();
+  const labelledBy = asText(el.getAttribute('aria-labelledby') || '').trim();
   const scope = labelScope(el);
-  if (labelledBy && typeof scope?.getElementById === 'function') {
+  if (labelledBy && typeof scope.getElementById === 'function') {
     const parts = [];
     const ids = labelledBy.split(/\s+/);
     for (let i = 0; i < ids.length; i += 1) {
@@ -624,9 +624,9 @@ function accessibleName(el, ariaLabel) {
   try { wrapping = typeof el.closest === 'function' ? el.closest('label') : null; } catch (e) { wrapping = null; }
   const wrappingText = wrapping?.control === el ? nodeLabel(wrapping) : '';
   if (wrappingText) return wrappingText;
-  const alt = asText(el.getAttribute?.('alt') || '').replace(/\s+/g, ' ').trim();
+  const alt = asText(el.getAttribute('alt') || '').replace(/\s+/g, ' ').trim();
   if (alt) return clipText(alt, 80);
-  const placeholder = asText(el.getAttribute?.('placeholder') || '').replace(/\s+/g, ' ').trim();
+  const placeholder = asText(el.getAttribute('placeholder') || '').replace(/\s+/g, ' ').trim();
   if (placeholder) return clipText(placeholder, 80);
   const visibleText = flatTextOf(el).replace(/\s+/g, ' ').trim();
   const hasVisibleText = visibleText !== '';
@@ -634,16 +634,16 @@ function accessibleName(el, ariaLabel) {
   const content = Array.from(childNodesOf(el), (child) => nameTextOf(child, !visibilityHidden(el), !hasVisibleText, textual, !hasVisibleText)).join('').replace(/\s+/g, ' ').trim();
   if (hasVisibleText) return content === visibleText ? '' : clipText(content, 80);
   if (content) return clipText(content, 80);
-  const title = asText(el.getAttribute?.('title') || el.title || '').replace(/\s+/g, ' ').trim();
+  const title = asText(el.getAttribute('title') || el.title || '').replace(/\s+/g, ' ').trim();
   if (title) return clipText(title, 80);
-  if (el.tagName === 'A' && el.querySelector?.('img')) {
+  if (el.tagName === 'A' && el.querySelector('img')) {
     const figure = typeof el.closest === 'function' ? el.closest('figure') : null;
     const caption = nodeLabel(figure?.querySelector('figcaption'));
     if (caption) return clipText(caption, 80);
   }
   const root = typeof el.getRootNode === 'function' ? el.getRootNode() : null;
   const host = root && root.host ? root.host : null;
-  const hostName = host ? asText(host.getAttribute?.('aria-label') || host.getAttribute?.('label') || host.getAttribute?.('title') || '') : '';
+  const hostName = host ? asText(host.getAttribute('aria-label') || host.getAttribute('label') || host.getAttribute('title') || '') : '';
   return clipText(hostName.replace(/\s+/g, ' ').trim(), 80);
 }
 
@@ -712,7 +712,7 @@ function isSingleCharacterInput(el) {
 function isSensitiveInputGroup(el) {
   const isSeed = (candidate) => candidate !== el
     && isSingleCharacterInput(candidate)
-    && ownSensitiveValueFlags(candidate, accessibleName(candidate, candidate.getAttribute?.('aria-label'))).isPassword;
+    && ownSensitiveValueFlags(candidate, accessibleName(candidate, candidate.getAttribute('aria-label'))).isPassword;
   for (const direction of ['previousElementSibling', 'nextElementSibling']) {
     for (let sibling = el[direction]; isSingleCharacterInput(sibling); sibling = sibling[direction]) {
       if (isSeed(sibling)) return true;
@@ -722,10 +722,10 @@ function isSensitiveInputGroup(el) {
   const group = el.closest?.(groupSelector);
   if (group) {
     for (const candidate of group.querySelectorAll('input[maxlength="1"]')) {
-      if (candidate.closest?.(groupSelector) === group && isSeed(candidate)) return true;
+      if (candidate.closest(groupSelector) === group && isSeed(candidate)) return true;
     }
   }
-  const labelIds = (el.getAttribute?.('aria-labelledby') || '').trim().split(/\s+/).filter(Boolean);
+  const labelIds = (el.getAttribute('aria-labelledby') || '').trim().split(/\s+/).filter(Boolean);
   if (labelIds.length) {
     const root = el.getRootNode?.() || el.ownerDocument;
     for (const candidate of root?.querySelectorAll('input[maxlength="1"][aria-labelledby]') || []) {
