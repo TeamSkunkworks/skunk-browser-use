@@ -770,14 +770,15 @@ export function buildReadTextScript(ref) {
       if (!el) return { ok: false, reason: 'not_found' };
       const tag = String(el.tagName || '').toUpperCase();
       const { isPassword, isPayment, isIdentity } = sensitiveValueFlags(el, accessibleName(el, el.getAttribute('aria-label') || ''));
+      const sensitive = isPassword || isPayment || isIdentity || hasSensitiveTextAncestor(el);
       const needsTraversal = Boolean(el.shadowRoot) || Array.from(el.querySelectorAll?.('*') || [])
-        .some((node) => node.shadowRoot || isValueControl(node) || isSensitiveValueControl(node));
+        .some((node) => node.shadowRoot || isSensitiveValueControl(node));
       function shadowAwareText(node, parentShown = true) {
         if (node.nodeType === 3) return parentShown ? (node.textContent || '') : '';
         if (node.nodeType !== 1 || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/i.test(node.tagName || '')) return '';
         if (node !== el && (/^(SELECT|DATALIST|OPTION|INPUT)$/i.test(node.tagName || '') || isSensitiveValueControl(node))) return '';
         const style = getComputedStyle(node);
-        if (style.display === 'none') return '';
+        if (style.display === 'none' || style.contentVisibility === 'hidden') return '';
         const shown = style.visibility === 'visible';
         if (node.tagName === 'BR') return shown ? '\\n' : '';
         const block = shown && !['inline', 'contents', 'inline-block'].includes(style.display);
@@ -788,6 +789,10 @@ export function buildReadTextScript(ref) {
           const assigned = node.assignedNodes({ flatten: true });
           if (assigned.length) children = assigned;
         }
+        if (node.tagName === 'DETAILS' && !node.open) {
+          const summary = Array.from(node.children).find((child) => child.tagName === 'SUMMARY');
+          children = summary ? [summary] : [];
+        }
         return (block ? '\\n' : '') + Array.from(children, (child) => shadowAwareText(child, shown)).join('') + (block ? '\\n' : '');
       }
       const text = String((tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT')
@@ -795,7 +800,7 @@ export function buildReadTextScript(ref) {
         : (needsTraversal
           ? shadowAwareText(el).split('\\n').map((line) => line.replace(/\\s+/g, ' ').trim()).filter(Boolean).join('\\n')
           : (el.innerText || el.textContent || '')));
-      if (isPassword || isPayment || isIdentity) {
+      if (sensitive) {
         return { ok: true, text: text ? ('(filled, ' + text.length + ' chars)') : '', source: 'ref ${cleanRef}' };
       }
       return { ok: true, text, source: 'ref ${cleanRef}' };

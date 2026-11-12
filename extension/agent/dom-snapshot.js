@@ -248,7 +248,8 @@ function activeModalsIn(doc, styleOf = styleFor(doc)) {
   return selectActiveModalNodes(doc, modals, styleOf);
 }
 
-const pageModalHelpers = [inertNode, nativeModalNode, hiddenStyle, styleFor, parentNodeOf, insideNode, childNodesOf, renderedNode, reachableNode, modalDialogNode, backdropModalNode, selectActiveModalNodes, activeModalsIn];
+const modalOnlyHelpers = [inertNode, nativeModalNode, styleFor, insideNode, renderedNode, reachableNode, modalDialogNode, backdropModalNode, selectActiveModalNodes, activeModalsIn];
+const pageModalHelpers = [hiddenStyle, parentNodeOf, childNodesOf, ...modalOnlyHelpers];
 
 export function pageModalHelpersSource() {
   return pageModalHelpers.map((fn) => fn.toString()).join('\n');
@@ -257,7 +258,7 @@ export function pageModalHelpersSource() {
 export function composePageTextSource({ includeLabelHelpers = true } = {}) {
   return [
     includeLabelHelpers ? labelHelpersSource() : '',
-    pageModalHelpers.filter((fn) => fn !== hiddenStyle && fn !== childNodesOf).map((fn) => fn.toString()).join('\n'),
+    modalOnlyHelpers.map((fn) => fn.toString()).join('\n'),
     `  const composePageText = ${composePageText.toString()};`,
   ].filter(Boolean).join('\n');
 }
@@ -336,15 +337,9 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
     return String(str ?? '').replace(/[\uE000-\uF8FF]/g, '');
   }
 
-  function hasSensitiveAncestor(node) {
-    for (let cur = parentNodeOf(node); cur; cur = parentNodeOf(cur)) {
-      if (cur.nodeType === 1 && ((skippedTag(cur) && cur.tagName !== 'TEXTAREA') || isSensitiveValueControl(cur))) return true;
-    }
-    return false;
-  }
 
   function linesOf(el, skip = null, onLine = null) {
-    if (!el || hasSensitiveAncestor(el)) return [];
+    if (!el || hasSensitiveTextAncestor(el)) return [];
     const lines = [];
     let buffer = '';
     let stopped = false;
@@ -755,8 +750,15 @@ function isSensitiveValueControl(el) {
   return Boolean(flags.isPassword || flags.isPayment || flags.isIdentity);
 }
 
+function hasSensitiveTextAncestor(node) {
+  for (let cur = parentNodeOf(node); cur; cur = parentNodeOf(cur)) {
+    if (cur.nodeType === 1 && ((skippedTag(cur) && cur.tagName !== 'TEXTAREA') || isSensitiveValueControl(cur))) return true;
+  }
+  return false;
+}
+
 export function labelHelpersSource() {
-  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, hiddenStyle, childNodesOf, hiddenElement, skippedElement, visibilityHidden, flatTextOf, nameTextOf, nodeLabel, labelScope, accessibleName, sensitiveFieldFlags, isDesignModeEditor, isValueControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, sensitiveValueFlags, isSensitiveValueControl, maskSensitiveText];
+  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, hiddenStyle, parentNodeOf, childNodesOf, hiddenElement, skippedElement, visibilityHidden, flatTextOf, nameTextOf, nodeLabel, labelScope, accessibleName, sensitiveFieldFlags, isDesignModeEditor, isValueControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, sensitiveValueFlags, isSensitiveValueControl, hasSensitiveTextAncestor, maskSensitiveText];
   return [textHelpersSource(), fns.map((fn) => fn.toString()).join('\n')].join('\n');
 }
 
@@ -1339,6 +1341,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
 
       function consider(el, offsetX, offsetY, outerClip) {
         if (!el || el.nodeType !== 1 || seen.has(el)) return;
+        if (hasSensitiveTextAncestor(el)) return;
         seen.add(el);
         let rect;
         try {

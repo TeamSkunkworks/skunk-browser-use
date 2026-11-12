@@ -587,7 +587,7 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
   const html = `
     <form id="secret-form">
       <textarea autocomplete="current-password">Hunter2-Secret!</textarea>
-      <div contenteditable="true" aria-label="Card number">4111111111111111</div>
+      <div contenteditable="true" aria-label="Card number"><span id="card-inner" tabindex="0">4111111111111111</span></div>
       <div role="textbox" aria-label="CVC">987</div>
       <div contenteditable="true" aria-label="Comment">Public note text</div>
       <p>Public page heading</p>
@@ -596,8 +596,11 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
       <div>Visible B<span style="visibility:hidden">HIDDEN-WITH-INPUT</span><input aria-label="Search" value="q"></div>
       <div style="visibility:hidden">HIDDEN-PARENT<span style="visibility:visible">Visible child</span></div>
       <span style="visibility:collapse">COLLAPSED-TEXT</span>
+      <details><summary>Secret form summary</summary>CLOSED-SECRET-FORM</details>
+      <div style="content-visibility:hidden">CV-SECRET-FORM</div>
     </form>
     <div id="progress-container">Progress public text<div role="progressbar" aria-label="PIN">246810</div></div>
+    <div id="ordinary-container">Visible A<details><summary>Sum</summary>CLOSED-DETAILS-TEXT</details><div style="content-visibility:hidden">CV-HIDDEN-TEXT</div><table><tr><td>cell1</td><td>cell2</td></tr></table><input aria-label="Search" value="q"></div>
     <iframe srcdoc="<textarea autocomplete='current-password'>FRAME-PW-SECRET</textarea><div contenteditable='true' aria-label='Card number'>5500000000000004</div><p>Frame visible text</p>"></iframe>
     <div id="shadow-host"></div>
     <script>
@@ -649,16 +652,26 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
   assert.ok(formRead.detail.includes('Public page heading'), formRead.detail);
   assert.ok(formRead.detail.includes('Plain memo text'), formRead.detail);
   assert.ok(formRead.detail.includes('Line one\nLine two'), formRead.detail);
-  for (const hidden of ['HIDDEN-WITH-INPUT', 'HIDDEN-PARENT', 'COLLAPSED-TEXT']) {
+  for (const hidden of ['HIDDEN-WITH-INPUT', 'HIDDEN-PARENT', 'COLLAPSED-TEXT', 'CLOSED-SECRET-FORM', 'CV-SECRET-FORM']) {
     assert.ok(!formRead.detail.includes(hidden), formRead.detail);
   }
   assert.ok(formRead.detail.includes('Visible B'), formRead.detail);
   assert.ok(formRead.detail.includes('Visible child'), formRead.detail);
+  assert.ok(formRead.detail.includes('Secret form summary'), formRead.detail);
   await evaluate("document.getElementById('progress-container').setAttribute('data-agy-ref', '998')");
   const progressRead = await controller.readText(1, { ref: 998 });
   assert.strictEqual(progressRead.ok, true);
   assert.ok(!progressRead.detail.includes('246810'), progressRead.detail);
   assert.ok(progressRead.detail.includes('Progress public text'), progressRead.detail);
+  await evaluate("document.getElementById('ordinary-container').setAttribute('data-agy-ref', '997')");
+  const ordinaryRead = await controller.readText(1, { ref: 997 });
+  assert.strictEqual(ordinaryRead.ok, true);
+  assert.strictEqual(ordinaryRead.detail.split('\n').slice(1).join('\n'), 'Visible A\nSum\ncell1\tcell2');
+  await evaluate("document.getElementById('card-inner').setAttribute('data-agy-ref', '996')");
+  const cardInnerRead = await controller.readText(1, { ref: 996 });
+  assert.strictEqual(cardInnerRead.ok, true);
+  assert.ok(!cardInnerRead.detail.includes('4111111111111111'), cardInnerRead.detail);
+  assert.ok(cardInnerRead.detail.includes('(filled, 16 chars)'), cardInnerRead.detail);
   console.log('✓ Sensitive textarea and contenteditable values stay out of visibleText and read.');
 }
 
