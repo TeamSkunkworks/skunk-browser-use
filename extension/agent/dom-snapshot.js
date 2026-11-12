@@ -542,26 +542,30 @@ function visibilityHidden(node) {
   return Boolean(cs && ['hidden', 'collapse'].includes(cs.visibility));
 }
 
+function isEmbeddedValueControl(node) {
+  return /^(INPUT|TEXTAREA|SELECT)$/i.test(node?.tagName || '');
+}
+
 function flatTextOf(node, excludeNestedButtons = false, parentShown = true, mode = 'visible', embeddedValues = false) {
   if (!node) return '';
   if (typeof node.nodeType !== 'number' || (!node.childNodes && !node.children)) return stripPrivateUse(node.textContent);
   if (node.nodeType === 3) return (parentShown || mode === 'all') ? stripPrivateUse(node.textContent) : '';
   if (node.nodeType !== 1) return '';
-  if (embeddedValues && /^(INPUT|TEXTAREA|SELECT)$/i.test(node.tagName || '')) {
+  if (embeddedValues && isEmbeddedValueControl(node)) {
     const type = String(node.type || '').toLowerCase();
     if (['checkbox', 'radio', 'hidden', 'file', 'button', 'submit', 'reset', 'image'].includes(type)) return '';
     const value = node.tagName === 'SELECT'
       ? Array.from(node.selectedOptions || [], (option) => option.label || option.textContent || '').join(' ')
       : String(node.value || '');
-    const label = node.getAttribute?.('aria-label') || Array.from(node.labels || [], (item) => nodeLabel(item)).join(' ');
-    const flags = ownSensitiveValueFlags(node, label);
+    const label = accessibleName(node, node.getAttribute?.('aria-label'), false);
+    const flags = sensitiveValueFlags(node, label);
     const text = flags.isPassword || flags.isPayment || flags.isIdentity ? maskSensitiveText(value) : value;
     return text ? ` ${stripPrivateUse(text)} ` : '';
   }
   if (skippedTag(node)) return '';
   if (excludeNestedButtons && String(node.tagName || '').toUpperCase() === 'BUTTON') return '';
   const shown = !visibilityHidden(node);
-  return Array.from(childNodesOf(node), (child) => ((embeddedValues && /^(INPUT|TEXTAREA|SELECT)$/i.test(child.tagName || '')) || !skippedElement(child, mode) ? flatTextOf(child, excludeNestedButtons, shown, mode, embeddedValues) : '')).join('');
+  return Array.from(childNodesOf(node), (child) => ((embeddedValues && isEmbeddedValueControl(child)) || !skippedElement(child, mode) ? flatTextOf(child, excludeNestedButtons, shown, mode, embeddedValues) : '')).join('');
 }
 
 function nameTextOf(node, parentShown = true, useAlt = true, useText = true, useTitle = true) {
@@ -595,7 +599,7 @@ function labelScope(el) {
   return el.ownerDocument || document;
 }
 
-function accessibleName(el, ariaLabel) {
+function accessibleName(el, ariaLabel, embeddedValues = true) {
   const labelledBy = asText(el.getAttribute('aria-labelledby') || '').trim();
   const scope = labelScope(el);
   if (labelledBy && typeof scope.getElementById === 'function') {
@@ -604,7 +608,7 @@ function accessibleName(el, ariaLabel) {
     for (let i = 0; i < ids.length; i += 1) {
       let node = null;
       try { node = scope.getElementById(ids[i]); } catch (e) { node = null; }
-      const text = nodeLabel(node, true);
+      const text = nodeLabel(node, embeddedValues);
       if (text) parts.push(text);
     }
     if (parts.length) return clipText(parts.join(' '), 80);
@@ -711,7 +715,7 @@ function isSingleCharacterInput(el) {
 function isSensitiveInputGroup(el) {
   const isSeed = (candidate) => candidate !== el
     && isSingleCharacterInput(candidate)
-    && ownSensitiveValueFlags(candidate, accessibleName(candidate, candidate.getAttribute('aria-label'))).isPassword;
+    && ownSensitiveValueFlags(candidate, accessibleName(candidate, candidate.getAttribute('aria-label'), false)).isPassword;
   for (const direction of ['previousElementSibling', 'nextElementSibling']) {
     for (let sibling = el[direction]; isSingleCharacterInput(sibling); sibling = sibling[direction]) {
       if (isSeed(sibling)) return true;
@@ -742,7 +746,7 @@ export function sensitiveValueFlags(el, label) {
 }
 
 export function labelHelpersSource() {
-  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, hiddenStyle, childNodesOf, hiddenElement, skippedElement, visibilityHidden, flatTextOf, nameTextOf, nodeLabel, labelScope, accessibleName, sensitiveFieldFlags, isDesignModeEditor, isValueControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, sensitiveValueFlags, maskSensitiveText];
+  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, hiddenStyle, childNodesOf, hiddenElement, skippedElement, visibilityHidden, isEmbeddedValueControl, flatTextOf, nameTextOf, nodeLabel, labelScope, accessibleName, sensitiveFieldFlags, isDesignModeEditor, isValueControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, sensitiveValueFlags, maskSensitiveText];
   return [textHelpersSource(), 'const labelStyleCache = new WeakMap();', fns.map((fn) => fn.toString()).join('\n')].join('\n');
 }
 

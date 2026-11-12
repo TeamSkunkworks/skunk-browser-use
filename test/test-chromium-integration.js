@@ -2646,6 +2646,23 @@ run('aria-labelledby는 임베드된 입력값과 선택 옵션을 포함하고 
   }),
 );
 
+run('aria-labelledby는 일부 칸에만 힌트가 있는 OTP 그룹과 순환 참조를 안전하게 마스킹한다', () =>
+  withController('/label-links', async ({ page, ctl }) => {
+    await page.setContent(`<span id="otp"><input maxlength="1" value="1" autocomplete="one-time-code"><input maxlength="1" value="2"><input maxlength="1" value="3"></span>
+<button id="confirm" aria-labelledby="otp">확인</button>
+<span id="cycle">PIN <input maxlength="1" value="4" aria-labelledby="cycle"><input maxlength="1" value="5" aria-labelledby="cycle"></span>
+<button id="cycle-confirm" aria-labelledby="cycle">확인</button>`);
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const byId = (id) => snapshot.interactiveElements.find((el) => el.id === id);
+    assert.equal(byId('confirm').ariaLabel, '(filled, 1 chars) (filled, 1 chars) (filled, 1 chars)');
+    assert.equal(byId('cycle-confirm').ariaLabel, 'PIN (filled, 1 chars) (filled, 1 chars)');
+    for (const el of snapshot.interactiveElements.filter((el) => el.tag === 'input')) {
+      assert.equal(el.value, '(filled, 1 chars)');
+    }
+    console.log(formatObservationLines([byId('confirm'), byId('cycle-confirm')]));
+  }),
+);
+
 run('find_search: label for·감싼 label·aria-labelledby·열린 shadow root의 검색 입력을 찾는다', async () => {
   for (const [route, label] of [['/search-label-for', 'Search products'], ['/search-label-wrap', 'Search'], ['/search-labelledby', 'Search the store'], ['/search-shadow', 'Site search']]) {
     await withController(route, async ({ ctl }) => {
