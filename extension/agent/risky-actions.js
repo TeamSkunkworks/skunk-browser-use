@@ -3,7 +3,7 @@ import { clipText, publicPageUrl } from './page-tools.js';
 
 
 const HOST_PATTERN = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
-const RISKY_CLICK_NAME_PATTERN = /결제|삭제|발송|(?<![a-z])(?:pay|payment|checkout|purchase|delete|send)(?![a-z])/i;
+const RISKY_CLICK_NAME_PATTERN = /결제|삭제|발송|(?<![a-z])(?:pay(?:s|ing|ment|ments)?|checkout|purchas(?:e|es|ed|ing)|delet(?:e|es|ed|ing|ion|ions)|(?:re)?send(?:s|ing)?)(?![a-z])/i;
 
 function normalizeHostToken(raw) {
   const token = String(raw ?? '').trim().toLowerCase();
@@ -248,10 +248,19 @@ export function classifyRiskyAction({
         detail: elementTargetName(targetElement) || (action.ref ? `ref ${action.ref}` : ''),
       };
     }
+    if (action.press_enter === true) {
+      return {
+        kind: 'press_enter',
+        action: actionType,
+        actionLabel: '입력 후 Enter 제출',
+        targetHost: hostDisplayOf(currentUrl),
+        detail: elementTargetName(targetElement) || (action.ref ? `ref ${action.ref}` : ''),
+      };
+    }
     return null;
   }
 
-  if (actionType === 'click' || actionType === 'double_click' || actionType === 'click_at' || actionType === 'right_click' || actionType === 'drag') {
+  if (actionType === 'click' || actionType === 'double_click' || actionType === 'click_at' || actionType === 'right_click') {
     const hasRef = action?.ref !== undefined && action?.ref !== null && action?.ref !== '';
     const el = hasRef ? targetElement : inspectedElement;
     if (hasRef && !targetElement) {

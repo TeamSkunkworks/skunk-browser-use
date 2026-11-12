@@ -2070,6 +2070,27 @@ try {
     }),
   );
 
+  await run('예약 위험 동작 허용: 안전 모드를 켠 뒤에만 보이고 켠 예약만 저장한다', () =>
+    openSidepanel({ storage: { confirmRiskyActions: false } }, async (page) => {
+      await page.click('#btnOpenSettings');
+      await page.locator('#schedType input[value="daily"]').check({ force: true });
+      assert.strictEqual(await isHidden(page, 'schedAllowRiskyField'), true);
+      await page.click('#drawerConfirmRiskyActionsToggle');
+      await page.waitForFunction(async () => (await chrome.storage.local.get('confirmRiskyActions')).confirmRiskyActions === true, null, { timeout: WAIT_MS });
+      assert.strictEqual(await isHidden(page, 'schedAllowRiskyField'), false);
+      await page.fill('#schedCmd', 'risky');
+      await page.fill('#schedPrompt', '결제 진행');
+      await page.check('#schedAllowRisky');
+      await page.click('#btnCreateShortcut');
+      await waitForText(page, '.shortcut-cmd', '/risky');
+      const flags = await page.evaluate(async () => {
+        const { savedShortcuts } = await chrome.storage.local.get('savedShortcuts');
+        return savedShortcuts.map((item) => [item.command, item.allowRisky === true]);
+      });
+      assert.deepStrictEqual(flags, [['/risky', true]]);
+    }),
+  );
+
   await run('이미지 붙여넣기: 클립보드 이미지는 썸네일로 보이고 제거할 수 있으며, 글 없이는 보내지 않고 첨부를 남긴다', () =>
     openSidepanel({ bridge: answerWith('확인했습니다.') }, async (page) => {
       await waitForReady(page);

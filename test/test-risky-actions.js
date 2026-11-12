@@ -125,7 +125,7 @@ test('isPayment and isIdentity inputs trigger confirmation while password and no
 
 test('clicks matching 결제·삭제·발송 and uploads trigger confirmation', () => {
   const state = createRiskyState();
-  for (const label of ['지금 결제하기', '계정 삭제', '메일 발송', 'Pay Now', 'Delete Account', 'Send Email', 'deleteAccount', 'checkoutBtn', 'btnDelete', 'PayPal']) {
+  for (const label of ['지금 결제하기', '계정 삭제', '메일 발송', 'Pay Now', 'Delete Account', 'Send Email', 'deleteAccount', 'checkoutBtn', 'btnDelete', 'PayPal', 'Payments', 'Deleted', 'Resend invoice']) {
     const res = classifyRiskyAction({
       action: { action: 'click', ref: 1 },
       targetElement: { ref: 1, tag: 'button', text: label },
@@ -369,4 +369,15 @@ test('unresolved refs, activation keys, dialog acceptance and drop targets requi
   }
   assert.equal(classifyRiskyAction({ action: { action: 'press_key', key: 'Tab' }, currentUrl }), null);
   assert.equal(classifyRiskyAction({ action: { action: 'dialog', accept: false }, currentUrl }), null);
+});
+
+test('type with press_enter confirms on non-sensitive fields and keeps payment classification', () => {
+  const currentUrl = 'https://app.example.com/';
+  const searchField = { ref: 3, tag: 'input', type: 'text', label: '검색어', flags: { isPayment: false, isIdentity: false } };
+  assert.equal(classifyRiskyAction({ action: { action: 'type', ref: 3, text: 'shoes' }, targetElement: searchField, currentUrl }), null);
+  const submitted = classifyRiskyAction({ action: { action: 'type', ref: 3, text: 'shoes', press_enter: true }, targetElement: searchField, currentUrl });
+  assert.equal(submitted?.kind, 'press_enter');
+  assert.equal(submitted?.detail, '검색어');
+  const cardField = { ...searchField, flags: { isPayment: true, isIdentity: false } };
+  assert.equal(classifyRiskyAction({ action: { action: 'type', ref: 3, text: '4111', press_enter: true }, targetElement: cardField, currentUrl })?.kind, 'payment_input');
 });

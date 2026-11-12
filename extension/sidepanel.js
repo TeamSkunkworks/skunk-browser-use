@@ -178,6 +178,7 @@ function renderConfirmRiskyActionsUI() {
   if (allowedHostsRow) {
     allowedHostsRow.classList.toggle('hidden', !confirmRiskyActions);
   }
+  toggleSchedFields();
   if (dockNoteText) {
     dockNoteText.textContent = confirmRiskyActions ? '위험 동작 전 확인이 켜져 있습니다' : '확인 없이 바로 실행됩니다';
   }
@@ -2366,7 +2367,7 @@ async function handleCreateShortcut() {
   const maxTokens = scheduled ? positiveTokenBudget(schedMaxTokens?.value) : null;
   const closeTabsOnSuccess = scheduled && schedCloseTabs?.checked === true;
   const notifyOnChangeOnly = scheduled && schedNotifyChanges?.checked === true;
-  const allowRisky = scheduled && schedAllowRisky?.checked === true;
+  const allowRisky = scheduled && confirmRiskyActions && schedAllowRisky?.checked === true;
   const dayOfMonth = sType === 'monthly' ? Number(schedDayOfMonth.value) : 1;
 
   if (!cmd || !prompt) {
@@ -2435,7 +2436,7 @@ function toggleSchedFields() {
   if (schedMaxTokensField) schedMaxTokensField.classList.toggle('hidden', type === 'none');
   if (schedCloseTabsField) schedCloseTabsField.classList.toggle('hidden', type === 'none');
   if (schedNotifyChangesField) schedNotifyChangesField.classList.toggle('hidden', type === 'none');
-  if (schedAllowRiskyField) schedAllowRiskyField.classList.toggle('hidden', type === 'none');
+  if (schedAllowRiskyField) schedAllowRiskyField.classList.toggle('hidden', type === 'none' || !confirmRiskyActions);
 }
 
 function handlePromptKeydown(e) {
