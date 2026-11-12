@@ -15635,6 +15635,11 @@ async function testParallelChildFrameReadingAndDeterministicOrder() {
       detach: async () => {},
       sendCommand: (target, method, params, cb) => {
         if (method === 'Page.getFrameTree') {
+          if (target.sessionId) {
+            const frameId = target.sessionId.replace('session-', 'frame-');
+            cb({ frameTree: { frame: currentFrames.find((frame) => frame.id === frameId) } });
+            return;
+          }
           cb({
             frameTree: {
               frame: { id: 'root', url: 'https://example.com/app' },
@@ -16056,10 +16061,37 @@ async function testQueryDistinctCrossOriginFrames() {
   const paired = await readFrames(frameController({
     children: sessions(2),
     treeFrames: [{ id: 'frame-0', url: frameUrl(0) }],
+    frameIds: { s0: 'frame-0' },
   }));
   assert.deepEqual(paired.outcome.results.map((item) => item.value), ['s0', 's1']);
   assert.deepEqual(paired.seen.filter((id) => id === 's0'), ['s0']);
   assert.deepEqual(paired.outcome.unread, []);
+
+  for (const concurrency of [1, MAX_FRAME_CONCURRENCY]) {
+    for (const includeRemoteFrame of [false, true]) {
+      const mixed = frameController({
+        children: sessions(1),
+        treeFrames: [
+          { id: 'inline-frame', url: frameUrl(0) },
+          ...(includeRemoteFrame ? [{ id: 'remote-frame', url: frameUrl(0) }] : []),
+        ],
+        frameIds: { s0: 'remote-frame' },
+      });
+      const send = mixed.sendCommand;
+      mixed.sendCommand = async (target, method, params) => {
+        if (method === 'Page.createIsolatedWorld' && params.frameId === 'inline-frame') {
+          return { executionContextId: 7 };
+        }
+        return send(target, method, params);
+      };
+      const result = await mixed.eachChildFrame({ tabId: 1 }, {
+        concurrency,
+        filter: (url) => shouldReadChildFrame(url, pageUrl, []),
+      }, async (_scope, meta) => meta.sessionId || meta.frameId);
+      assert.deepEqual(result.results.map((item) => item.value), ['inline-frame', 's0']);
+      assert.deepEqual(result.unread, []);
+    }
+  }
 
   for (const initialUrl of ['', 'about:blank']) {
     const pending = () => frameController({
@@ -16157,6 +16189,23 @@ async function testQueryDistinctCrossOriginFrames() {
   const cappedRead = await readFrames(capped);
   assert.equal(cappedRead.outcome.visited, MAX_CHILD_FRAMES);
   assert.deepEqual(cappedRead.outcome.unread, [frameUrl(MAX_CHILD_FRAMES)]);
+
+  for (const initialUrl of ['', 'about:blank']) {
+    const unknownCapped = frameController({
+      children: [
+        ...sessions(MAX_CHILD_FRAMES + 3),
+        { type: 'iframe', sessionId: 'unknown-session', url: initialUrl },
+      ],
+    });
+    const result = await readFrames(unknownCapped);
+    assert.equal(result.outcome.visited, MAX_CHILD_FRAMES);
+    assert.deepEqual(result.outcome.unread, [
+      frameUrl(MAX_CHILD_FRAMES),
+      frameUrl(MAX_CHILD_FRAMES + 1),
+      frameUrl(MAX_CHILD_FRAMES + 2),
+      initialUrl || 'unknown-session',
+    ]);
+  }
 
   const snapshotCtl = frameController({ children: sessions(MAX_CHILD_FRAMES + 1) });
   snapshotCtl.frameContext = async () => ({ x: 0, y: 0 });

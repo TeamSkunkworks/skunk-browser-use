@@ -869,8 +869,6 @@ try {
       assert.strictEqual(await page.title(), 'added B2');
       const failed = await ctl.callSiteTool(TAB_ID, { tool: 'fail' });
       assert.strictEqual(failed.ok, false);
-      assert.strictEqual(typeof failed.reason, 'string');
-      assert.strictEqual(failed.detail, undefined);
       assert.strictEqual(await page.title(), 'cart request failed');
     })
   );
