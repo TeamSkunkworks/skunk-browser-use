@@ -552,6 +552,9 @@ function flatTextOf(node, excludeNestedButtons = false, parentShown = true, mode
   if (node.nodeType === 3) return (parentShown || mode === 'all') ? stripPrivateUse(node.textContent) : '';
   if (node.nodeType !== 1) return '';
   if (embeddedValues && isEmbeddedValueControl(node)) {
+    for (let ancestor = node; ancestor; ancestor = ancestor.parentElement || ancestor.getRootNode?.().host) {
+      if (hiddenElement(ancestor) || visibilityHidden(ancestor)) return '';
+    }
     const type = String(node.type || '').toLowerCase();
     if (['checkbox', 'radio', 'hidden', 'file', 'button', 'submit', 'reset', 'image'].includes(type)) return '';
     const value = node.tagName === 'SELECT'
@@ -599,7 +602,7 @@ function labelScope(el) {
   return el.ownerDocument || document;
 }
 
-function accessibleName(el, ariaLabel, embeddedValues = true) {
+function accessibleName(el, ariaLabel, embeddedValues = false) {
   const labelledBy = asText(el.getAttribute('aria-labelledby') || '').trim();
   const scope = labelScope(el);
   if (labelledBy && typeof scope.getElementById === 'function') {
@@ -1150,7 +1153,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       const id = el.id || '';
       const placeholder = asText(el.getAttribute('placeholder') || '');
       let ariaLabel = asText(el.getAttribute('aria-label') || '');
-      const computedName = accessibleName(el, ariaLabel);
+      const computedName = accessibleName(el, ariaLabel, true);
       if (computedName) ariaLabel = computedName;
 
       let text = '';
@@ -1161,7 +1164,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         if (!text && !ariaLabel) text = asText(clipText(flatTextOf(el, false, true, 'ariaHidden').trim(), 80));
       }
 
-      const { isPassword, isPayment, isIdentity } = sensitiveValueFlags(el, ariaLabel);
+      const { isPassword, isPayment, isIdentity } = sensitiveValueFlags(el, accessibleName(el, el.getAttribute('aria-label')));
       if ((isPassword || isPayment || isIdentity) && text) {
         text = '(filled, ' + text.length + ' chars)';
       }

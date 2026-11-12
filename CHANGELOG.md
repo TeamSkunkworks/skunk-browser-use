@@ -6,6 +6,7 @@
 
 - LICENSE, CONTRIBUTING.md, CHANGELOG.md 추가 및 `package.json`·`package-lock.json` 버전을 manifest와 맞춤 (#886)
 - `aria-labelledby`가 참조하는 요소 안의 입력값과 선택된 옵션을 접근 가능한 이름에 포함하고, OTP/PIN 그룹을 포함한 민감 값은 순환 참조에서도 마스킹 (#846)
+- 접근 가능 이름의 임베드 값을 민감도 판정에서 제외하고 숨김 컨트롤·숨김 조상의 입력값 노출을 방지 (#846)
 
 ## [1.0.0]
 

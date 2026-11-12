@@ -2663,6 +2663,30 @@ run('aria-labelledby는 일부 칸에만 힌트가 있는 OTP 그룹과 순환 �
   }),
 );
 
+run('aria-labelledby는 숨김 컨트롤과 토글 값을 제외하고 이웃 값으로 민감도 판정을 바꾸지 않는다', () =>
+  withController('/label-links', async ({ page, ctl }) => {
+    await page.setContent(`<span id="pin-label">PIN <input id="neighbor" value="code"></span>
+<input id="pin-field" aria-labelledby="pin-label" value="9876">
+<span id="hidden-label">Total
+<input value="display-secret" style="display:none">
+<input value="hidden-secret" hidden>
+<input value="aria-secret" aria-hidden="true">
+<input value="visibility-secret" style="visibility:hidden">
+<span hidden><input value="ancestor-secret"></span>
+<input type="checkbox" value="toggle-secret" checked>
+<input type="radio" value="radio-secret" checked>
+</span><button id="hidden-button" aria-labelledby="hidden-label">Go</button>`);
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const byId = (id) => snapshot.interactiveElements.find((el) => el.id === id);
+    assert.equal(byId('pin-field').value, '(filled, 4 chars)');
+    assert.equal(byId('hidden-button').ariaLabel, 'Total');
+    const read = await ctl.readText(TAB_ID, { ref: byId('pin-field').ref });
+    assert.equal(read.ok, true);
+    assert.ok(read.detail.endsWith('\n(filled, 4 chars)'), read.detail);
+    console.log(formatObservationLines([byId('pin-field'), byId('hidden-button')]));
+  }),
+);
+
 run('find_search: label for·감싼 label·aria-labelledby·열린 shadow root의 검색 입력을 찾는다', async () => {
   for (const [route, label] of [['/search-label-for', 'Search products'], ['/search-label-wrap', 'Search'], ['/search-labelledby', 'Search the store'], ['/search-shadow', 'Site search']]) {
     await withController(route, async ({ ctl }) => {
