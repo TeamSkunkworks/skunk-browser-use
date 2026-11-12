@@ -5,6 +5,7 @@
 ## [Unreleased]
 
 - LICENSE, CONTRIBUTING.md, CHANGELOG.md 추가 및 `package.json`·`package-lock.json` 버전을 manifest와 맞춤 (#886)
+- 스크롤 `amount: 0`을 그대로 보존하고 생략 시에만 300px를 적용하며, 음수·NaN 등 잘못된 값은 `bad_amount`로 거절 (#887)
 
 ## [1.0.0]
 
