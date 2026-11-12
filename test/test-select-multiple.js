@@ -1,0 +1,97 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { chromium } from 'playwright';
+import { CdpController } from '../extension/agent/cdp-controller.js';
+import { extractAndValidateAction } from '../bridge/agy-client.js';
+import { createSecretVault } from '../extension/secret-values.js';
+
+test('form_input replaces multiple selections atomically and reports every selected value', async () => {
+  const browser = await chromium.launch({ headless: true });
+  const previousChrome = globalThis.chrome;
+  const runtime = { lastError: undefined };
+  let ctl;
+  try {
+    const page = await browser.newPage();
+    const session = await page.context().newCDPSession(page);
+    globalThis.chrome = {
+      runtime,
+      debugger: {
+        attach: async () => {},
+        detach: async () => {},
+        sendCommand(target, method, params, callback) {
+          session.send(method, params).then(callback, (error) => {
+            runtime.lastError = { message: error.message };
+            try { callback(); } finally { runtime.lastError = undefined; }
+          });
+        },
+      },
+    };
+    ctl = new CdpController();
+    await ctl.beginSession(1);
+    await page.setContent(`<select id="choices" multiple>
+      <option value="a" selected>A</option><option value="b">B</option><option value="c" selected>C</option>
+      <option value="d" disabled>D</option><optgroup disabled><option value="e">E</option></optgroup>
+    </select><select id="single"><option value="a">A</option><option value="b">B</option></select>
+    <input id="input" value="keep"><textarea id="textarea">keep</textarea><div id="editor" contenteditable="true">keep</div>
+    <script>window.events = []; document.querySelector('#choices').addEventListener('input', () => events.push('input'));
+    document.querySelector('#choices').addEventListener('change', () => events.push('change'));</script>`);
+    const snapshot = await ctl.takeSnapshot(1, { vision: false });
+    const ref = snapshot.interactiveElements.find((item) => item.id === 'choices').ref;
+    const selected = () => page.locator('#choices').evaluate((el) => Array.from(el.selectedOptions, (item) => item.value));
+    const apply = (option) => {
+      const action = extractAndValidateAction({ action: 'form_input', ref, option });
+      return ctl.formInput(1, action);
+    };
+    for (const [option, reason] of [[['B', 'missing'], 'option_not_found'], [['B', 'D'], 'option_disabled'], [['B', 'E'], 'option_disabled']]) {
+      assert.equal((await apply(option)).reason, reason);
+      assert.deepEqual(await selected(), ['a', 'c']);
+      assert.deepEqual(await page.evaluate(() => window.events), []);
+    }
+    assert.deepEqual(await apply(['B', 'a', 'B']), { ok: true, detail: 'values=["a","b"]' });
+    assert.deepEqual(await selected(), ['a', 'b']);
+    assert.deepEqual(await page.evaluate(() => window.events), ['input', 'change']);
+    assert.deepEqual(await apply('C'), { ok: true, detail: 'values=["c"]' });
+    assert.deepEqual(await selected(), ['c']);
+    assert.deepEqual(await apply([]), { ok: true, detail: 'values=[]' });
+    assert.deepEqual(await selected(), []);
+    const singleRef = snapshot.interactiveElements.find((item) => item.id === 'single').ref;
+    for (const option of [[], ['A', 'B']]) {
+      assert.equal((await ctl.formInput(1, { ref: singleRef, option })).reason, 'needs_multiple');
+      assert.equal(await page.locator('#single').inputValue(), 'a');
+    }
+    assert.deepEqual(await ctl.formInput(1, { ref: singleRef, option: ['B'] }), { ok: true, detail: 'value=b' });
+    await page.locator('#single').evaluate((el) => el.add(new Option('Placeholder', '')));
+    assert.deepEqual(await ctl.formInput(1, { ref: singleRef, option: '' }), { ok: true, detail: 'value=' });
+    assert.deepEqual(await ctl.formInput(1, { ref: singleRef, option: '', text: 'B' }), { ok: true, detail: 'value=' });
+    assert.equal(await page.locator('#single').inputValue(), '');
+    assert.deepEqual(await ctl.formInput(1, { ref: singleRef, text: 'B' }), { ok: true, detail: 'value=b' });
+    for (const id of ['input', 'textarea', 'editor']) {
+      const textRef = snapshot.interactiveElements.find((item) => item.id === id).ref;
+      const value = () => page.locator(`#${id}`).evaluate((el) => el.isContentEditable ? el.textContent : el.value);
+      for (const option of ['', ' ', 'B', [], ['B']]) {
+        const action = extractAndValidateAction({ action: 'form_input', ref: textRef, option });
+        assert.deepEqual(await ctl.formInput(1, action), { ok: false, reason: 'needs_text' });
+        assert.equal(await value(), 'keep');
+      }
+      assert.equal((await ctl.formInput(1, { ref: textRef, text: '' })).ok, true);
+      assert.equal(await value(), '');
+    }
+    for (const option of [42, ['A', 42], null]) {
+      assert.throws(() => extractAndValidateAction({ action: 'form_input', ref, option }));
+    }
+  } finally {
+    await ctl?.endSession();
+    globalThis.chrome = previousChrome;
+    await browser.close();
+  }
+});
+
+test('option arrays resolve secret references only on allowed domains', async () => {
+  const ctl = new CdpController();
+  ctl.secretVault = createSecretVault([{ name: 'choice', value: 'private-value', domains: ['allowed.example'] }]);
+  const scoped = { target: {}, contextId: 1 };
+  ctl.evaluate = async () => 'https://allowed.example/';
+  assert.deepEqual(await ctl.resolveSecretInput(scoped, { option: ['public', '{{secret:choice}}'] }), { option: ['public', 'private-value'] });
+  ctl.evaluate = async () => 'https://blocked.example/';
+  await assert.rejects(ctl.resolveSecretInput(scoped, { option: ['{{secret:choice}}'] }), /secret_domain_not_allowed/);
+});
