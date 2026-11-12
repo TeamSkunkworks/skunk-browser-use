@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
-import { buildScrollRefScript, buildSmartScrollScript } from '../extension/agent/cdp-controller.js';
+import { buildScrollRefScript, buildSmartScrollScript, CdpController } from '../extension/agent/cdp-controller.js';
+import { AgentLoop } from '../extension/agent/agent-loop.js';
+import { extractAndValidateAction } from '../bridge/agy-client.js';
 
 test('smart scroll follows shadow roots, slots, and edge containers', async () => {
   const browser = await chromium.launch({ headless: true });
@@ -98,6 +100,44 @@ test('ref scroll preserves requested distances and reports movement at boundarie
     await page.evaluate(() => document.getElementById('outer').setAttribute('data-agy-ref', '2'));
     assert.deepEqual(await run(0, -300, 2), { ok: true, target: 'ref', moved: true });
     assert.deepEqual(await position(), [400, 0, 300]);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('scroll actions preserve zero, default omitted or null amounts, and reject invalid amounts', async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
+    await page.setContent('<style>body{margin:0;width:4000px;height:4000px}</style><div data-agy-ref="1">Target</div>');
+    const controller = new CdpController();
+    controller.withSession = async (_tabId, run) => run({});
+    controller.scopeFor = async () => ({});
+    controller.evaluateScoped = async (_target, _options, script) => page.evaluate((source) => eval(source), script);
+    const loop = new AgentLoop({ cdpController: controller });
+    loop.targetTabId = 1;
+    for (const amount of [0, '0']) {
+      for (const direction of ['down', 'up', 'left', 'right']) {
+        for (const ref of [undefined, 1]) {
+          await page.evaluate(() => window.scrollTo(200, 200));
+          const action = extractAndValidateAction({ action: 'scroll', direction, amount, ref });
+          const result = await loop.dispatchAction(action);
+          assert.equal(result.ok, true);
+          assert.equal(result.moved, false);
+          assert.deepEqual(await page.evaluate(() => [scrollX, scrollY]), [200, 200]);
+        }
+      }
+    }
+    for (const amount of [undefined, null]) {
+      await page.evaluate(() => window.scrollTo(0, 0));
+      const action = extractAndValidateAction({ action: 'scroll', direction: 'down', amount });
+      assert.equal((await loop.dispatchAction(action)).ok, true);
+      assert.equal(await page.evaluate(() => scrollY), 300);
+    }
+    for (const amount of [-1, NaN, Infinity, '500px', '', true, 1.5]) {
+      assert.deepEqual(await loop.dispatchAction({ action: 'scroll', amount }), { ok: false, reason: 'bad_amount' });
+      assert.equal(await page.evaluate(() => scrollY), 300);
+    }
   } finally {
     await browser.close();
   }

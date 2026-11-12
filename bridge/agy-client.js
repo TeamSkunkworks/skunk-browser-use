@@ -680,14 +680,14 @@ const REQUIRED_ARG_RULES = {
   done: { ok: (a) => isPresent(a.message), need: 'a non-empty "message"' },
 };
 
-const isPositiveIntegerArg = (value) => {
+const isNonNegativeIntegerArg = (value) => {
   const number = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
-  return Number.isSafeInteger(number) && number > 0;
+  return Number.isSafeInteger(number) && number >= 0;
 };
 
 const TYPED_ARG_RULES = {
   type: { press_enter: { ok: (value) => typeof value === 'boolean', need: 'a boolean' } },
-  scroll: { amount: { ok: isPositiveIntegerArg, need: 'a positive integer' } },
+  scroll: { amount: { ok: isNonNegativeIntegerArg, need: 'a non-negative integer' } },
 };
 
 function requireActionArgs(action, actionName) {
