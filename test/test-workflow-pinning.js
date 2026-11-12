@@ -41,6 +41,15 @@ test('workflows do not download remote files with curl, wget or PowerShell', () 
   assert.deepStrictEqual(violations, [], 'remote downloads are not allowed in workflows; use pinned tooling instead');
 });
 
+test('workflow jobs use only GitHub-hosted runners', () => {
+  const violations = workflowFiles().flatMap((file) => linesOf(file).flatMap(({ location, text }) => {
+    const match = text.match(/^\s*runs-on\s*:\s*(.*)$/);
+    if (!match || /^(?:ubuntu|windows|macos)-(?:latest|\d+(?:\.\d+)?)\s*(?:#.*)?$/.test(match[1])) return [];
+    return [`${location}: ${text.trim()}`];
+  }));
+  assert.deepStrictEqual(violations, [], 'workflow jobs must use GitHub-hosted runners');
+});
+
 test('remote download guard reports curl and PowerShell downloaders', () => {
   const lines = [
     'run: curl -fsSL -o x https://example.com/x',

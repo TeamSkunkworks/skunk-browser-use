@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- Linux CI를 GitHub 호스티드 러너로 전환하고 워크플로 러너 지정 회귀 검사 추가 (#884)
 - 설정에 **표시 언어**(시스템·한국어·English) 추가. 패널 문자열만 바뀌고 모델 규칙·저장된 기록은 번역하지 않음 (#876)
 - LICENSE, CONTRIBUTING.md, CHANGELOG.md 추가 및 `package.json`·`package-lock.json` 버전을 manifest와 맞춤 (#886)
 - `aria-labelledby`가 참조하는 요소 안의 입력값과 선택된 옵션을 접근 가능한 이름에 포함하고, OTP/PIN 그룹을 포함한 민감 값은 순환 참조에서도 마스킹 (#846)
