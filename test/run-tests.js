@@ -15973,6 +15973,11 @@ async function testParallelChildFrameReadingAndDeterministicOrder() {
       detach: async () => {},
       sendCommand: (target, method, params, cb) => {
         if (method === 'Page.getFrameTree') {
+          if (target.sessionId) {
+            const frameId = target.sessionId.replace('session-', 'frame-');
+            cb({ frameTree: { frame: currentFrames.find((frame) => frame.id === frameId) } });
+            return;
+          }
           cb({
             frameTree: {
               frame: { id: 'root', url: 'https://example.com/app' },
@@ -16242,6 +16247,7 @@ async function testChildFrameResolutionBudgetAndOrder() {
   const makeCtl = ({ ids, worldDelay = () => 0, hang = new Set() }) => {
     const ctl = new CdpController();
     const stats = { active: 0, peak: 0 };
+    ctl.frameContext = async () => ({ x: 0, y: 0 });
     ctl.sendCommand = async (target, method, params = {}) => {
       if (method === 'Page.getFrameTree') return frameTreeOf(ids);
       if (method === 'Page.createIsolatedWorld') {
@@ -16325,6 +16331,325 @@ async function testChildFrameResolutionBudgetAndOrder() {
   assert.strictEqual(slowMatch?.text, 'found in 1');
 
   console.log('✓ Child frame resolution honors the time budget and concurrency cap, and keeps tree order verified.');
+}
+
+async function testQueryDistinctCrossOriginFrames() {
+  console.log('\n[TEST] Query-distinct cross-origin frames stay distinct and capped frames stay unread (#713)...');
+
+  const pageUrl = 'http://127.0.0.1/xf-same';
+  const frameUrl = (index) => `http://127.0.0.2/xframe?i=${index}`;
+  const sessions = (count, urlOf = frameUrl) => Array.from({ length: count }, (_, index) => ({
+    type: 'iframe',
+    sessionId: `s${index}`,
+    url: urlOf(index),
+  }));
+
+  const finder = new CdpController();
+  finder.childSessions = new Map(sessions(5).map((child) => [child.sessionId, child]));
+  assert.equal(finder.findChildSession(frameUrl(4)).sessionId, 's4');
+  assert.equal(finder.findChildSession('http://127.0.0.2/xframe'), null);
+  finder.childSessions.set('only', { type: 'iframe', sessionId: 'only', url: 'http://127.0.0.2/only?q=1' });
+  assert.equal(finder.findChildSession('http://127.0.0.2/only').sessionId, 'only');
+
+  const frameController = ({ children, treeFrames = [], frameIds = {}, frameUrls = {} }) => {
+    const ctl = new CdpController();
+    ctl.childSessions = new Map(children.map((child) => [child.sessionId, { ...child }]));
+    ctl.sendCommand = async (target, method) => {
+      if (method === 'Page.getFrameTree') {
+        if (target.sessionId) {
+          const child = ctl.childSessions.get(target.sessionId);
+          return {
+            frameTree: {
+              frame: {
+                id: frameIds[target.sessionId] || `fid-${target.sessionId}`,
+                url: frameUrls[target.sessionId] ?? child?.url ?? '',
+              },
+            },
+          };
+        }
+        return {
+          frameTree: {
+            frame: { id: 'root', url: pageUrl },
+            childFrames: treeFrames.map((frame) => ({ frame })),
+          },
+        };
+      }
+      if (method === 'Page.createIsolatedWorld') throw new Error('cross-origin');
+      throw new Error(`unexpected ${method}`);
+    };
+    return ctl;
+  };
+
+  const readFrames = async (ctl) => {
+    const seen = [];
+    const outcome = await ctl.eachChildFrame({ tabId: 1 }, {
+      filter: (url) => shouldReadChildFrame(url, pageUrl, []),
+    }, async (_scope, meta) => {
+      const id = meta.sessionId || meta.frameId;
+      seen.push(id);
+      return id;
+    });
+    return { seen, outcome };
+  };
+
+  const distinct = await readFrames(frameController({ children: sessions(5) }));
+  assert.deepEqual(distinct.outcome.results.map((item) => item.value), ['s0', 's1', 's2', 's3', 's4']);
+  assert.deepEqual(distinct.outcome.unread, []);
+
+  const paired = await readFrames(frameController({
+    children: sessions(2),
+    treeFrames: [{ id: 'frame-0', url: frameUrl(0) }],
+    frameIds: { s0: 'frame-0' },
+  }));
+  assert.deepEqual(paired.outcome.results.map((item) => item.value), ['s0', 's1']);
+  assert.deepEqual(paired.seen.filter((id) => id === 's0'), ['s0']);
+  assert.deepEqual(paired.outcome.unread, []);
+
+  for (const concurrency of [1, MAX_FRAME_CONCURRENCY]) {
+    for (const includeRemoteFrame of [false, true]) {
+      const mixed = frameController({
+        children: sessions(1),
+        treeFrames: [
+          { id: 'inline-frame', url: frameUrl(0) },
+          ...(includeRemoteFrame ? [{ id: 'remote-frame', url: frameUrl(0) }] : []),
+        ],
+        frameIds: { s0: 'remote-frame' },
+      });
+      const send = mixed.sendCommand;
+      mixed.sendCommand = async (target, method, params) => {
+        if (method === 'Page.createIsolatedWorld' && params.frameId === 'inline-frame') {
+          return { executionContextId: 7 };
+        }
+        return send(target, method, params);
+      };
+      const result = await mixed.eachChildFrame({ tabId: 1 }, {
+        concurrency,
+        filter: (url) => shouldReadChildFrame(url, pageUrl, []),
+      }, async (_scope, meta) => meta.sessionId || meta.frameId);
+      assert.deepEqual(result.results.map((item) => item.value), ['inline-frame', 's0']);
+      assert.deepEqual(result.unread, []);
+    }
+  }
+
+  for (const concurrency of [1, MAX_FRAME_CONCURRENCY]) {
+    const mixed = frameController({
+      children: sessions(2, (index) => frameUrl(index + 1)),
+      treeFrames: [{ id: 'inline-frame', url: frameUrl(0) }],
+    });
+    const send = mixed.sendCommand;
+    mixed.sendCommand = async (target, method, params) => {
+      if (method === 'Page.createIsolatedWorld' && params.frameId === 'inline-frame') {
+        return { executionContextId: 7 };
+      }
+      return send(target, method, params);
+    };
+    const result = await mixed.eachChildFrame({ tabId: 1 }, {
+      concurrency,
+      filter: (url) => shouldReadChildFrame(url, pageUrl, []),
+    }, async (_scope, meta) => meta.sessionId || meta.frameId);
+    assert.deepEqual(result.results.map((item) => item.value), ['inline-frame', 's0', 's1']);
+    assert.deepEqual(result.unread, []);
+  }
+
+  for (const concurrency of [1, MAX_FRAME_CONCURRENCY]) {
+    const ambiguous = frameController({
+      children: sessions(2, () => frameUrl(0)),
+      treeFrames: [{ id: 'inline-frame', url: frameUrl(0) }],
+    });
+    const result = await ambiguous.eachChildFrame({ tabId: 1 }, {
+      concurrency,
+      filter: (url) => shouldReadChildFrame(url, pageUrl, []),
+    }, async (_scope, meta) => meta.sessionId || meta.frameId);
+    assert.deepEqual(result.results.map((item) => item.value), ['s0', 's1']);
+    assert.deepEqual(result.unread, [frameUrl(0)]);
+  }
+
+  for (const initialUrl of ['', 'about:blank']) {
+    const pending = () => frameController({
+      children: [{ type: 'iframe', sessionId: 's0', url: initialUrl }],
+      treeFrames: [{ id: 'frame-a', url: frameUrl(0) }],
+      frameIds: { s0: 'frame-a' },
+      frameUrls: { s0: frameUrl(0) },
+    });
+    const resolved = await readFrames(pending());
+    assert.deepEqual(resolved.outcome.results.map((item) => item.value), ['s0']);
+    assert.deepEqual(resolved.outcome.unread, []);
+
+    const inline = pending();
+    const send = inline.sendCommand;
+    inline.sendCommand = async (target, method) => method === 'Page.createIsolatedWorld'
+      ? { executionContextId: 7 }
+      : send(target, method);
+    const inlineRead = await readFrames(inline);
+    assert.deepEqual(inlineRead.seen, ['frame-a']);
+    assert.deepEqual(inlineRead.outcome.unread, []);
+
+    const failed = await pending().eachChildFrame({ tabId: 1 }, {}, async () => {
+      throw new Error('session read failed');
+    });
+    assert.equal(failed.visited, 0);
+    assert.ok(failed.unread.includes(frameUrl(0)));
+
+    const excludedUnknown = await pending().eachChildFrame({ tabId: 1 }, {
+      filter: (url) => url !== frameUrl(0),
+    }, async () => assert.fail('resolved excluded frame visited'));
+    assert.equal(excludedUnknown.visited, 0);
+    assert.deepEqual(excludedUnknown.unread, []);
+
+    const unavailable = frameController({
+      children: [{ type: 'iframe', sessionId: 'unknown-session', url: initialUrl }],
+    });
+    const sendUnavailable = unavailable.sendCommand;
+    unavailable.sendCommand = async (target, method, params) => {
+      if (target.sessionId && method === 'Page.getFrameTree') throw new Error('session detached');
+      return sendUnavailable(target, method, params);
+    };
+    const unreadUnknown = await readFrames(unavailable);
+    assert.deepEqual(unreadUnknown.seen, []);
+    assert.deepEqual(unreadUnknown.outcome.unread, [initialUrl || 'unknown-session']);
+  }
+
+  const drifted = await readFrames(frameController({
+    children: [
+      { type: 'iframe', sessionId: 's0', url: 'http://127.0.0.2/xframe?i=0&extra=1' },
+      { type: 'iframe', sessionId: 's1', url: frameUrl(1) },
+    ],
+    treeFrames: [{ id: 'frame-a', url: frameUrl(0) }],
+    frameIds: { s0: 'frame-a', s1: 'frame-b' },
+  }));
+  assert.deepEqual(drifted.outcome.results.map((item) => item.value), ['s0', 's1']);
+  assert.deepEqual(drifted.seen.filter((id) => id === 's0'), ['s0']);
+  assert.deepEqual(drifted.outcome.unread, []);
+
+  const sameUrl = () => frameUrl(0);
+  const excluded = frameController({
+    children: sessions(20, sameUrl),
+    treeFrames: [{ id: 'frame-a', url: sameUrl() }],
+  });
+  let excludedLookups = 0;
+  excluded.childMainFrame = async () => {
+    excludedLookups += 1;
+    throw new Error('excluded session queried');
+  };
+  const excludedRead = await excluded.eachChildFrame({ tabId: 1 }, {
+    concurrency: 1,
+    filter: () => false,
+  }, async () => assert.fail('excluded frame visited'));
+  assert.equal(excludedLookups, 0);
+  assert.deepEqual(excludedRead.unread, []);
+
+  const limited = frameController({
+    children: sessions(20, sameUrl),
+    treeFrames: [{ id: 'frame-a', url: sameUrl() }],
+    frameIds: { s0: 'frame-a' },
+  });
+  let activeLookups = 0;
+  let peakLookups = 0;
+  let lookupCount = 0;
+  const lookupFrame = limited.childMainFrame.bind(limited);
+  limited.childMainFrame = async (target) => {
+    lookupCount += 1;
+    activeLookups += 1;
+    peakLookups = Math.max(peakLookups, activeLookups);
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    activeLookups -= 1;
+    return lookupFrame(target);
+  };
+  const limitedRead = await limited.eachChildFrame({ tabId: 1 }, {
+    concurrency: 1,
+  }, async (_scope, meta) => meta.sessionId);
+  assert.equal(peakLookups, 1);
+  assert.equal(lookupCount, MAX_CHILD_FRAMES);
+  assert.deepEqual(limitedRead.results.map((item) => item.value),
+    Array.from({ length: MAX_CHILD_FRAMES }, (_, index) => `s${index}`));
+  assert.equal(limitedRead.unread.length, 20 - MAX_CHILD_FRAMES);
+  lookupCount = 0;
+  const earlyRead = await limited.eachChildFrame({ tabId: 1 }, {
+    concurrency: 1,
+  }, async () => true);
+  assert.equal(earlyRead.visited, 1);
+  assert.equal(lookupCount, 1);
+
+  const capped = frameController({ children: sessions(MAX_CHILD_FRAMES + 1) });
+  const cappedRead = await readFrames(capped);
+  assert.equal(cappedRead.outcome.visited, MAX_CHILD_FRAMES);
+  assert.deepEqual(cappedRead.outcome.unread, [frameUrl(MAX_CHILD_FRAMES)]);
+
+  for (const initialUrl of ['', 'about:blank']) {
+    const unknownCapped = frameController({
+      children: [
+        ...sessions(MAX_CHILD_FRAMES + 3),
+        { type: 'iframe', sessionId: 'unknown-session', url: initialUrl },
+      ],
+    });
+    const result = await readFrames(unknownCapped);
+    assert.equal(result.outcome.visited, MAX_CHILD_FRAMES);
+    assert.deepEqual(result.outcome.unread, [
+      frameUrl(MAX_CHILD_FRAMES),
+      frameUrl(MAX_CHILD_FRAMES + 1),
+      frameUrl(MAX_CHILD_FRAMES + 2),
+      initialUrl || 'unknown-session',
+    ]);
+  }
+
+  const snapshotCtl = frameController({ children: sessions(MAX_CHILD_FRAMES + 1) });
+  snapshotCtl.frameContext = async () => ({ x: 0, y: 0 });
+  snapshotCtl.evaluate = async (target) => {
+    const child = snapshotCtl.childSessions.get(target.sessionId);
+    const index = new URL(child.url).searchParams.get('i');
+    return {
+      interactiveElements: [{
+        text: `Frame button ${index}`,
+        tag: 'button',
+        rect: { x: 1, y: 1, width: 10, height: 10, centerX: 6, centerY: 6 },
+      }],
+      visibleText: `body ${index}`,
+    };
+  };
+  const snapshot = {
+    url: pageUrl,
+    viewport: { width: 1280, height: 800 },
+    interactiveElements: [],
+    crossOriginFrames: [],
+    visibleText: '',
+  };
+  await snapshotCtl.collectChildFrames({ tabId: 2 }, snapshot);
+  assert.deepEqual(
+    snapshot.interactiveElements.map((el) => el.text),
+    Array.from({ length: MAX_CHILD_FRAMES }, (_, index) => `Frame button ${index}`),
+  );
+  assert.deepEqual(snapshot.unreadFrames, [frameUrl(MAX_CHILD_FRAMES)]);
+  assert.ok(snapshot.overflowNote.includes(`읽지 못한 프레임: ${frameUrl(MAX_CHILD_FRAMES)}`), snapshot.overflowNote);
+
+  const visibleCtl = frameController({ children: sessions(5) });
+  visibleCtl.frameContext = async () => ({ x: 0, y: 0 });
+  visibleCtl.evaluate = async (target) => {
+    const index = new URL(visibleCtl.childSessions.get(target.sessionId).url).searchParams.get('i');
+    return {
+      interactiveElements: [{
+        text: `Frame button ${index}`,
+        tag: 'button',
+        rect: { x: 1, y: 1, width: 10, height: 10, centerX: 6, centerY: 6 },
+      }],
+      visibleText: `body ${index}`,
+    };
+  };
+  const visible = {
+    url: pageUrl,
+    viewport: { width: 1280, height: 800 },
+    interactiveElements: [],
+    crossOriginFrames: [],
+    visibleText: '',
+  };
+  await visibleCtl.collectChildFrames({ tabId: 3 }, visible);
+  assert.deepEqual(
+    visible.interactiveElements.map((el) => el.text),
+    ['Frame button 0', 'Frame button 1', 'Frame button 2', 'Frame button 3', 'Frame button 4'],
+  );
+  assert.equal(visible.unreadFrames, undefined);
+  assert.ok(!visible.overflowNote);
+
+  console.log('✓ Query-distinct cross-origin frames stay distinct and capped frames stay unread.');
 }
 
 async function testChildFrameElementsUseParentViewport() {
@@ -16603,6 +16928,7 @@ async function runAll() {
   await testCustomRoleDiscoveryFailureStillSnapshots();
   await testParallelChildFrameReadingAndDeterministicOrder();
   await testChildFrameResolutionBudgetAndOrder();
+  await testQueryDistinctCrossOriginFrames();
   await testChildFrameElementsUseParentViewport();
   await testOutOfProcessFrameOffsetUsesOwnerFrame();
   await testManifest();

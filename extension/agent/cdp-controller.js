@@ -1896,13 +1896,25 @@ export class CdpController {
     return frameUrlKey(url);
   }
 
-  findChildSession(url) {
-    if (!this.childSessions || !url) return null;
-    const want = this.frameUrlKey(url);
+  findChildSession(url, options = {}) {
+    if (!this.childSessions) return null;
+    const except = options.except;
+    const available = [];
     for (const child of this.childSessions.values()) {
-      if (child.url === url || this.frameUrlKey(child.url) === want) return child;
+      if (except?.has(child.sessionId)) continue;
+      available.push(child);
     }
-    return null;
+    if (!url) return null;
+    const exact = available.find((child) => child.url === url);
+    if (exact) return exact;
+    const want = this.frameUrlKey(url);
+    const keyed = [];
+    for (const child of this.childSessions.values()) {
+      if (child.url && this.frameUrlKey(child.url) === want) keyed.push(child);
+    }
+    if (keyed.length !== 1) return null;
+    if (except?.has(keyed[0].sessionId)) return null;
+    return keyed[0];
   }
 
   async beginSession(tabId) {
@@ -2504,21 +2516,24 @@ export class CdpController {
       frameUrl: frame.url || '',
     }));
 
+    const sessionEntries = [];
     if (this.childSessions) {
       for (const child of this.childSessions.values()) {
-        if (child.type !== 'iframe') continue;
-        let mainFrame;
-        if (!child.url || child.url === 'about:blank') {
-          mainFrame = await this.childMainFrame({ tabId: target.tabId, sessionId: child.sessionId }, commandOptions);
-          child.url = mainFrame?.url || '';
-        }
-        rawCandidates.push({
-          type: 'childSession',
-          child,
-          mainFrame,
-          frameUrl: child.url || '',
-        });
+        if (child.type === 'iframe') sessionEntries.push(child);
       }
+    }
+    for (const cand of rawCandidates) {
+      const group = sessionEntries.filter((child) => child.url && this.frameUrlKey(child.url) === this.frameUrlKey(cand.frameUrl));
+      if (group.length > 1 && group.filter((child) => child.url === cand.frameUrl).length !== 1) {
+        cand.deferredToSessions = true;
+      }
+    }
+    for (const child of sessionEntries) {
+      rawCandidates.push({
+        type: 'childSession',
+        child,
+        frameUrl: child.url || '',
+      });
     }
 
     const labelOf = (cand) => cand.frameUrl || cand.frame?.id || cand.child?.sessionId || 'frame';
@@ -2528,7 +2543,9 @@ export class CdpController {
     const resolveScope = async (cand) => {
       if (cand.type === 'childSession') {
         const scope = childScope(cand.child.sessionId);
-        const mainFrame = cand.mainFrame ?? await this.childMainFrame(scope.target, commandOptions);
+        const mainFrame = await this.childMainFrame(scope.target, commandOptions);
+        if (!mainFrame && unknownChildUrl(cand)) throw new Error('frame URL unavailable');
+        if (mainFrame?.url) cand.frameUrl = cand.child.url = mainFrame.url;
         if (mainFrame?.id && !frameParents.has(mainFrame.id)) {
           const parentId = mainFrame.parentId || tree?.frameTree?.frame?.id;
           if (parentId) frameParents.set(mainFrame.id, parentId);
@@ -2551,8 +2568,9 @@ export class CdpController {
         };
       } catch (err) {
         if (err?.isDeadlineExceeded || err?.isAborted) throw err;
-        const child = this.findChildSession(cand.frameUrl);
+        const child = cand.deferredToSessions ? null : this.findChildSession(cand.frameUrl, { except: seenSessions });
         if (!child) throw new Error('frame not readable');
+        seenSessions.add(child.sessionId);
         return {
           scope: childScope(child.sessionId),
           meta: { frameId: cand.frame.id, sessionId: child.sessionId, url: cand.frameUrl },
@@ -2563,7 +2581,13 @@ export class CdpController {
     const readCandidate = async (cand) => {
       const read = async () => {
         const { scope, meta } = await resolveScope(cand);
-        return { ok: true, value: await visit(scope, meta), scope, meta };
+        if (cand.type === 'childSession' && !filter(cand.frameUrl)) return { skipped: true };
+        if (cand.type === 'childSession' && meta.ownerFrameId) sessionFrames.add(meta.ownerFrameId);
+        const frameId = meta.ownerFrameId || meta.frameId;
+        if (frameId && readingFrames.has(frameId)) return { skipped: true };
+        if (frameId) readingFrames.add(frameId);
+        const value = await visit(scope, meta);
+        return { ok: true, value, scope, meta };
       };
       try {
         return await withTimeBudget(read(), timeoutMs);
@@ -2573,21 +2597,25 @@ export class CdpController {
       }
     };
 
-    const considered = new Set();
+    const seenSessions = new Set();
+    const readingFrames = new Set();
+    const sessionFrames = new Set();
     const outcomes = new Map();
     let nextIndex = 0;
     let successCount = 0;
     let stopped = false;
+
+    const unknownChildUrl = (cand) => cand.type === 'childSession' && (!cand.frameUrl || cand.frameUrl === 'about:blank');
+    const coveredChild = (cand) => cand.type === 'childSession' && seenSessions.has(cand.child.sessionId);
 
     const pickNext = () => {
       while (nextIndex < rawCandidates.length) {
         const index = nextIndex;
         nextIndex += 1;
         const cand = rawCandidates[index];
-        if (!filter(cand.frameUrl)) continue;
-        const key = this.frameUrlKey(cand.frameUrl);
-        if (cand.type === 'childSession' && considered.has(key)) continue;
-        if (cand.frameUrl) considered.add(key);
+        if (!unknownChildUrl(cand) && !filter(cand.frameUrl)) continue;
+        if (coveredChild(cand)) continue;
+        if (cand.type === 'childSession') seenSessions.add(cand.child.sessionId);
         return index;
       }
       return -1;
@@ -2608,15 +2636,33 @@ export class CdpController {
 
     const unread = [];
     const results = [];
-    for (let index = 0; index < rawCandidates.length && results.length < MAX_CHILD_FRAMES; index += 1) {
+    let halt = false;
+    for (let index = 0; index < rawCandidates.length; index += 1) {
       const outcome = outcomes.get(index);
-      if (!outcome) continue;
+      if (!outcome || outcome.skipped) continue;
+      if (halt) continue;
       if (!outcome.ok) {
+        const cand = rawCandidates[index];
+        if (cand.type === 'frame' && sessionFrames.has(cand.frame.id)) continue;
         unread.push(outcome.unread);
         continue;
       }
+      if (results.length >= MAX_CHILD_FRAMES) {
+        unread.push(labelOf(rawCandidates[index]));
+        continue;
+      }
       results.push(outcome);
-      if (outcome.value === true) break;
+      if (outcome.value === true) halt = true;
+    }
+    if (!halt) {
+      for (let index = 0; index < rawCandidates.length; index += 1) {
+        if (outcomes.has(index)) continue;
+        const cand = rawCandidates[index];
+        if (!unknownChildUrl(cand) && !filter(cand.frameUrl)) continue;
+        if (cand.type === 'frame' && sessionFrames.has(cand.frame.id)) continue;
+        if (coveredChild(cand)) continue;
+        unread.push(labelOf(cand));
+      }
     }
 
     return { visited: results.length, unread, results, frameParents };

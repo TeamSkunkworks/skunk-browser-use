@@ -877,7 +877,7 @@ try {
         });
         document.modelContext.registerTool({
           name: 'fail', description: 'Fail the request', inputSchema: { type: 'object' },
-          execute: async () => { throw new Error('cart unavailable'); },
+          execute: async () => { document.title = 'cart request failed'; throw new Error('cart unavailable'); },
         });
       });
       const snapshot = await ctl.takeSnapshot(TAB_ID);
@@ -892,7 +892,7 @@ try {
       assert.strictEqual(await page.title(), 'added B2');
       const failed = await ctl.callSiteTool(TAB_ID, { tool: 'fail' });
       assert.strictEqual(failed.ok, false);
-      assert.strictEqual(failed.reason, 'Tool was executed but the invocation failed. For example, the script function threw an error');
+      assert.strictEqual(await page.title(), 'cart request failed');
     })
   );
   await run('shadow root 안에서만 바뀐 화면은 스냅샷 캐시를 무효화한다', () =>
