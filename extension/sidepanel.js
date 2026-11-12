@@ -19,6 +19,7 @@ import { slashQuery } from './slash-query.js';
 import { parseShortcutTemplate, resolveShortcutPrompt } from './shortcut-template.js';
 import { headerTabId } from './header-tab.js';
 import { createScheduledRunner, notifyScheduledRunFinished } from './scheduled-runner.js';
+import { WATCH_TEXT_EXPRESSION } from './scheduled-watch.js';
 import { icon } from './ui-icons.js';
 import { createStatusVerifier } from './status-verifier.js';
 import { renderMarkdown } from './markdown.js';
@@ -155,6 +156,10 @@ const schedIntervalHours = document.getElementById('schedIntervalHours');
 const schedWindowField = document.getElementById('schedWindowField');
 const schedWindowStart = document.getElementById('schedWindowStart');
 const schedWindowEnd = document.getElementById('schedWindowEnd');
+const schedWatchField = document.getElementById('schedWatchField');
+const schedWatchUrl = document.getElementById('schedWatchUrl');
+const schedWatchPhrase = document.getElementById('schedWatchPhrase');
+const schedWatchInterval = document.getElementById('schedWatchInterval');
 const schedTokenHint = document.getElementById('schedTokenHint');
 const schedFormError = document.getElementById('schedFormError');
 const btnCreateShortcut = document.getElementById('btnCreateShortcut');
@@ -267,6 +272,8 @@ let formReplay = null;
 const submitGate = createSubmitGate();
 const scheduledRunner = createScheduledRunner({
   submit: (prompt, opts) => handleUserSubmit(prompt, { ...opts, silentRefusal: true }),
+  saveWatchDigest: (shortcutId, digest) => scheduler.saveWatchDigest(shortcutId, digest),
+  readWatchedText: (tabId) => cdpController.withSession(tabId, (target) => cdpController.evaluate(target, WATCH_TEXT_EXPRESSION)),
 });
 let runActive = false;
 let preparedStandby = false;
@@ -1904,6 +1911,7 @@ function describeSchedule(schedule) {
   if (schedule.type === 'weekly') return `매주 ${WEEKDAYS[schedule.dayOfWeek ?? 1]}요일 ${schedule.time}`;
   if (schedule.type === 'monthly') return `매월 ${schedule.dayOfMonth || 1}일 ${schedule.time}`;
   if (schedule.type === 'interval') return `${schedule.intervalHours}시간마다 ${schedule.startTime}~${schedule.endTime}`;
+  if (schedule.type === 'watch') return `${schedule.intervalMinutes}분마다 페이지 감시 · ${schedule.mode === 'run' ? '바뀌면 실행' : '바뀌면 알림'}`;
   return '반복 없음';
 }
 
@@ -2264,6 +2272,26 @@ function buildScheduleFromForm(sType) {
     }
     return { schedule: { enabled: true, type: 'once', date, time } };
   }
+  if (sType === 'watch') {
+    const url = schedWatchUrl.value.trim();
+    const phrase = schedWatchPhrase.value.trim();
+    const raw = schedWatchInterval.value.trim();
+    const intervalMinutes = Number(raw);
+    if (!url) return { error: '감시할 주소를 입력해 주세요.' };
+    if (!/^\d+$/.test(raw) || !Number.isSafeInteger(intervalMinutes) || intervalMinutes < 15) {
+      return { error: '확인 간격은 15분 이상의 정수(분)로 입력해 주세요.' };
+    }
+    return {
+      schedule: {
+        enabled: true,
+        type: 'watch',
+        url,
+        ...(phrase ? { phrase } : {}),
+        intervalMinutes,
+        mode: radioValue('schedWatchMode') || 'notify',
+      },
+    };
+  }
   if (sType === 'interval') {
     const raw = schedIntervalHours.value.trim();
     const intervalHours = Number(raw);
@@ -2299,7 +2327,7 @@ async function handleCreateShortcut() {
   const scheduled = sType !== 'none';
   const maxTokens = scheduled ? positiveTokenBudget(schedMaxTokens?.value) : null;
   const closeTabsOnSuccess = scheduled && schedCloseTabs?.checked === true;
-  const notifyOnChangeOnly = scheduled && schedNotifyChanges?.checked === true;
+  const notifyOnChangeOnly = scheduled && sType !== 'watch' && schedNotifyChanges?.checked === true;
   const dayOfMonth = sType === 'monthly' ? Number(schedDayOfMonth.value) : 1;
 
   if (!cmd || !prompt) {
@@ -2347,6 +2375,10 @@ async function handleCreateShortcut() {
   if (schedMaxTokens) schedMaxTokens.value = '';
   if (schedCloseTabs) schedCloseTabs.checked = false;
   if (schedNotifyChanges) schedNotifyChanges.checked = false;
+  schedWatchUrl.value = '';
+  schedWatchPhrase.value = '';
+  schedWatchInterval.value = '';
+  setRadioValue('schedWatchMode', 'notify');
   schedDate.value = '';
   schedIntervalHours.value = '';
   setRadioValue('schedType', 'none');
@@ -2357,7 +2389,7 @@ async function handleCreateShortcut() {
 function toggleSchedFields() {
   const type = radioValue('schedType') || 'none';
   schedDateField.classList.toggle('hidden', type !== 'once');
-  schedTimeField.classList.toggle('hidden', type === 'none' || type === 'interval');
+  schedTimeField.classList.toggle('hidden', type === 'none' || type === 'interval' || type === 'watch');
   schedDayOfWeekField.classList.toggle('hidden', type !== 'weekly');
   schedDayOfMonthField.classList.toggle('hidden', type !== 'monthly');
   schedIntervalField.classList.toggle('hidden', type !== 'interval');
@@ -2365,7 +2397,8 @@ function toggleSchedFields() {
   schedTokenHint.classList.toggle('hidden', type !== 'interval');
   if (schedMaxTokensField) schedMaxTokensField.classList.toggle('hidden', type === 'none');
   if (schedCloseTabsField) schedCloseTabsField.classList.toggle('hidden', type === 'none');
-  if (schedNotifyChangesField) schedNotifyChangesField.classList.toggle('hidden', type === 'none');
+  if (schedNotifyChangesField) schedNotifyChangesField.classList.toggle('hidden', type === 'none' || type === 'watch');
+  schedWatchField.classList.toggle('hidden', type !== 'watch');
 }
 
 function handlePromptKeydown(e) {

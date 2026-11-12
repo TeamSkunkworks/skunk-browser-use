@@ -15,6 +15,7 @@ const RESULT_TITLES = new Map([
   ['error', '예약 작업에 오류가 발생했습니다'],
   ['stopped', '예약 작업이 중지되었습니다'],
   ['paused', '예약 작업이 일시 정지되었습니다'],
+  ['changed', '내용이 바뀌었습니다'],
 ]);
 
 function positiveInteger(value) {

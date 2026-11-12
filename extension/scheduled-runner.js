@@ -1,5 +1,6 @@
 import { positiveTokenBudget } from './agent/scheduler.js';
 import { resolveShortcutPrompt } from './shortcut-template.js';
+import { readWatchedDigest } from './scheduled-watch.js';
 
 export function createScheduledDispatcher({
   connectedPanels = new Set(),
@@ -121,6 +122,9 @@ export function createScheduledDispatcher({
 export function createScheduledRunner({
   submit,
   locks = globalThis.navigator?.locks,
+  saveWatchDigest,
+  readWatchedText,
+  tabs = globalThis.chrome?.tabs,
 } = {}) {
   const runningIds = new Set();
   const reportedInvalid = new Set();
@@ -152,16 +156,12 @@ export function createScheduledRunner({
         reportInvalidTemplate(shortcut, shortcutId);
         throw new Error(resolved.error);
       }
-      const maxTokens = positiveTokenBudget(shortcut.maxTokens);
-      const closeTabsOnSuccess = shortcut.closeTabsOnSuccess === true;
-      await submit(resolved.text, {
-        isScheduled: true,
-        ...(maxTokens ? { maxTokens } : {}),
-        ...(closeTabsOnSuccess ? { closeTabsOnSuccess: true } : {}),
-        notifyOnChangeOnly: shortcut.notifyOnChangeOnly === true,
-        ...(shortcut.replayPath && resolved.text === shortcut.prompt ? { replayPath: shortcut.replayPath } : {}),
-        shortcutId,
-        shortcutTitle: shortcut.title || shortcut.command,
+      if (shortcut.schedule?.type === 'watch') {
+        reply({ accepted: true });
+        await checkWatch(shortcut, shortcutId, resolved.text);
+        return;
+      }
+      await submitScheduledRun(shortcut, shortcutId, resolved.text, {
         onStarted: () => reply({ accepted: true }),
         onRefused: (reason) => {
           runningIds.delete(shortcutId);
@@ -174,6 +174,51 @@ export function createScheduledRunner({
       reply({ accepted: false, reason: err?.message || 'error' });
     } finally {
       runningIds.delete(shortcutId);
+    }
+  }
+
+  function submitScheduledRun(shortcut, shortcutId, text, { onStarted, onRefused }) {
+    const maxTokens = positiveTokenBudget(shortcut.maxTokens);
+    const closeTabsOnSuccess = shortcut.closeTabsOnSuccess === true;
+    return submit(text, {
+      isScheduled: true,
+      ...(maxTokens ? { maxTokens } : {}),
+      ...(closeTabsOnSuccess ? { closeTabsOnSuccess: true } : {}),
+      notifyOnChangeOnly: shortcut.notifyOnChangeOnly === true,
+      ...(shortcut.replayPath && text === shortcut.prompt ? { replayPath: shortcut.replayPath } : {}),
+      shortcutId,
+      shortcutTitle: shortcut.title || shortcut.command,
+      onStarted,
+      onRefused,
+    });
+  }
+
+  async function checkWatch(shortcut, shortcutId, promptText) {
+    const title = shortcut.title || shortcut.command;
+    try {
+      const digest = await readWatchedDigest({
+        url: shortcut.schedule.url,
+        phrase: shortcut.schedule.phrase,
+        tabs,
+        readText: readWatchedText,
+      });
+      if (digest == null) return;
+      if (shortcut.lastDigest == null) {
+        await saveWatchDigest(shortcutId, digest);
+        return;
+      }
+      if (digest === shortcut.lastDigest) return;
+      if (shortcut.schedule.mode === 'run') {
+        await submitScheduledRun(shortcut, shortcutId, promptText, {
+          onStarted: () => saveWatchDigest(shortcutId, digest),
+          onRefused: () => {},
+        });
+        return;
+      }
+      await saveWatchDigest(shortcutId, digest);
+      notifyScheduledRunFinished({ shortcutId, title, outcome: 'changed' });
+    } catch (_) {
+      notifyScheduledRunFinished({ shortcutId, title, outcome: 'error' });
     }
   }
 

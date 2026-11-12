@@ -116,7 +116,7 @@ test('scheduled notifications are enabled by default and respect opt-out', async
 test('result notifications map each outcome and reject unknown outcomes', async () => {
   const chromeApi = fakeChrome();
   const notifier = makeNotifier(chromeApi);
-  const outcomes = ['done', 'error', 'stopped', 'paused'];
+  const outcomes = ['done', 'error', 'stopped', 'paused', 'changed'];
 
   for (const outcome of outcomes) {
     assert.equal(await notifier.notifyResult({ outcome, title: '작업', tabId: 42, threadId: `t-${outcome}` }), true);
