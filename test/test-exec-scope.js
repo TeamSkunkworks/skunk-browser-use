@@ -1,3 +1,4 @@
+import { test } from 'node:test';
 import assert from 'assert';
 import fs from 'fs';
 import os from 'os';
@@ -1123,36 +1124,32 @@ async function testStandbyKeepsImageViewerRule() {
   console.log('✓ standby sessions are reused only when their view tool matches the run images.');
 }
 
-async function runAll() {
-  testScopeDefinitions();
-  testScopedActionValidation();
-  testScopedSchemaAndPreamble();
-  testAgySessionCarriesScope();
-  await testBridgeAgentTurnsOffBuiltInTools();
-  await testImageViewerOnlyWithAttachmentsOutsideBrowser();
-  await testBridgeRefusesImagesInBrowserScope();
-  await testStandbyKeepsImageViewerRule();
-  await testLocalActionExecutor();
-  await testListDirMarksDirectoryLinks();
-  await testListDirKeepsLocaleOrderWithFoldersFirst();
-  await testWriteFileSkipsDriveRootParent();
-  await testAgentLoopRoutesLocalActions();
-  testBatchOfLocalReads();
-  testBatchedLocalResultsAreLabeled();
-  await testAgentLoopRunsLocalReadBatch();
-  await testLocalReadsAreNotStalls();
-  await testLocalFailureRecovery();
-  await testBridgeLocalActionProtocol();
-  await testStoppedQueuedLocalActionNeverStarts();
-  await testFailedLocalActionReportsFailure();
-  await testStoppedShellReportsFailure();
-  await testLocalActionKeepsSessionPastIdleTimer();
-  await testBridgeRejectsForeignOrigin();
-  await testSecretTokenFileIsProtected();
-  console.log('\n✅ execution scope tests passed');
+for (const fn of [
+  testScopeDefinitions,
+  testScopedActionValidation,
+  testScopedSchemaAndPreamble,
+  testAgySessionCarriesScope,
+  testBridgeAgentTurnsOffBuiltInTools,
+  testImageViewerOnlyWithAttachmentsOutsideBrowser,
+  testBridgeRefusesImagesInBrowserScope,
+  testStandbyKeepsImageViewerRule,
+  testLocalActionExecutor,
+  testListDirMarksDirectoryLinks,
+  testListDirKeepsLocaleOrderWithFoldersFirst,
+  testWriteFileSkipsDriveRootParent,
+  testAgentLoopRoutesLocalActions,
+  testBatchOfLocalReads,
+  testBatchedLocalResultsAreLabeled,
+  testAgentLoopRunsLocalReadBatch,
+  testLocalReadsAreNotStalls,
+  testLocalFailureRecovery,
+  testBridgeLocalActionProtocol,
+  testStoppedQueuedLocalActionNeverStarts,
+  testFailedLocalActionReportsFailure,
+  testStoppedShellReportsFailure,
+  testLocalActionKeepsSessionPastIdleTimer,
+  testBridgeRejectsForeignOrigin,
+  testSecretTokenFileIsProtected,
+]) {
+  test(fn.name, () => fn());
 }
-
-runAll().catch((err) => {
-  console.error('\n❌ execution scope tests failed:', err);
-  process.exit(1);
-});

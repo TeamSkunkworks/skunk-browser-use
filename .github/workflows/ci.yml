@@ -59,6 +59,8 @@ jobs:
           fi
 
       - name: Run tests
+        id: unit-tests
+        continue-on-error: true
         run: npm test
 
       - name: Get Playwright version
@@ -80,7 +82,17 @@ jobs:
         run: npx playwright install chromium
 
       - name: Run Chromium integration tests
+        id: chromium-tests
+        if: ${{ !cancelled() }}
         run: npm run test:chromium
+
+      - name: Verify test suites
+        if: ${{ !cancelled() }}
+        run: |
+          if [ "${{ steps.unit-tests.outcome }}" != "success" ] || [ "${{ steps.chromium-tests.outcome }}" != "success" ]; then
+            echo "Test suite failed (unit=${{ steps.unit-tests.outcome }}, chromium=${{ steps.chromium-tests.outcome }})" >&2
+            exit 1
+          fi
 
   test-windows:
     runs-on: windows-latest
@@ -116,9 +128,21 @@ jobs:
         run: npx playwright install chromium
 
       - name: Run tests
+        id: unit-tests
+        continue-on-error: true
         run: |
           $env:CHROME_PATH = node -p "require('playwright').chromium.executablePath()"
           npm test
 
       - name: Run Chromium integration tests
+        id: chromium-tests
+        if: ${{ !cancelled() }}
         run: npm run test:chromium
+
+      - name: Verify test suites
+        if: ${{ !cancelled() }}
+        run: |
+          if ('${{ steps.unit-tests.outcome }}' -ne 'success' -or '${{ steps.chromium-tests.outcome }}' -ne 'success') {
+            Write-Error "Test suite failed (unit=${{ steps.unit-tests.outcome }}, chromium=${{ steps.chromium-tests.outcome }})"
+            exit 1
+          }

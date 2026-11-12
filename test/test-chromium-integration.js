@@ -1,3 +1,4 @@
+import { after, before, test } from 'node:test';
 import assert from 'assert';
 import fs from 'fs';
 import http from 'http';
@@ -564,9 +565,24 @@ async function waitUntil(predicate, message) {
   }
 }
 
-const server = await startServer();
-const base = `http://127.0.0.1:${server.address().port}`;
-const browser = await chromium.launch({ headless: true, args: ['--enable-features=WebMCP'] });
+let server;
+let base;
+let browser;
+
+before(async () => {
+  server = await startServer();
+  base = `http://127.0.0.1:${server.address().port}`;
+  browser = await chromium.launch({ headless: true, args: ['--enable-features=WebMCP'] });
+});
+
+after(async () => {
+  try {
+    await browser?.close();
+  } finally {
+    server?.closeAllConnections();
+    server?.close();
+  }
+});
 
 async function withController(path, scenario) {
   const context = await browser.newContext();
@@ -585,10 +601,9 @@ async function withController(path, scenario) {
   }
 }
 
-async function run(name, scenario) {
+function run(name, scenario) {
   if (process.env.TEST_NAME_FILTER && !new RegExp(process.env.TEST_NAME_FILTER).test(name)) return;
-  await scenario();
-  console.log(`✓ ${name}`);
+  return test(name, scenario);
 }
 
 async function assertDebuggerAccess(httpUrl) {
@@ -864,194 +879,193 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-try {
-  await run('WebMCP registered tools support observation, discovery and execution', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      assert.strictEqual(await page.evaluate(() => typeof document.modelContext?.getTools), 'function');
-      assert.deepStrictEqual((await ctl.takeSnapshot(TAB_ID)).siteTools, []);
-      await page.evaluate(() => {
-        document.modelContext.registerTool({
-          name: 'add_to_cart', description: 'Add an item to the cart',
-          inputSchema: { type: 'object', properties: { sku: { type: 'string' } }, required: ['sku'] },
-          execute: async ({ sku }) => { document.title = 'added ' + sku; return { added: sku }; },
-        });
-        document.modelContext.registerTool({
-          name: 'fail', description: 'Fail the request', inputSchema: { type: 'object' },
-          execute: async () => { document.title = 'cart request failed'; throw new Error('cart unavailable'); },
-        });
+run('WebMCP registered tools support observation, discovery and execution', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    assert.strictEqual(await page.evaluate(() => typeof document.modelContext?.getTools), 'function');
+    assert.deepStrictEqual((await ctl.takeSnapshot(TAB_ID)).siteTools, []);
+    await page.evaluate(() => {
+      document.modelContext.registerTool({
+        name: 'add_to_cart', description: 'Add an item to the cart',
+        inputSchema: { type: 'object', properties: { sku: { type: 'string' } }, required: ['sku'] },
+        execute: async ({ sku }) => { document.title = 'added ' + sku; return { added: sku }; },
       });
-      const snapshot = await ctl.takeSnapshot(TAB_ID);
-      assert.ok(snapshot.siteTools.includes('add_to_cart'));
+      document.modelContext.registerTool({
+        name: 'fail', description: 'Fail the request', inputSchema: { type: 'object' },
+        execute: async () => { document.title = 'cart request failed'; throw new Error('cart unavailable'); },
+      });
+    });
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    assert.ok(snapshot.siteTools.includes('add_to_cart'));
 
-      const listed = await ctl.listSiteTools(TAB_ID);
-      assert.strictEqual(listed.ok, true);
-      assert.ok(listed.detail.includes('add_to_cart'));
-      assert.ok(listed.detail.includes('sku'));
-      const called = await ctl.callSiteTool(TAB_ID, { tool: 'add_to_cart', args: { sku: 'B2' } });
-      assert.deepStrictEqual(called, { ok: true, detail: '{"added":"B2"}' });
-      assert.strictEqual(await page.title(), 'added B2');
-      const failed = await ctl.callSiteTool(TAB_ID, { tool: 'fail' });
-      assert.strictEqual(failed.ok, false);
-      assert.strictEqual(await page.title(), 'cart request failed');
-    })
-  );
-  await run('shadow root 안에서만 바뀐 화면은 스냅샷 캐시를 무효화한다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent('<div id="host"></div>');
-      await page.evaluate(() => {
-        const root = document.getElementById('host').attachShadow({ mode: 'open' });
-        root.innerHTML = '<p id="status">Status: open, 42 items pending</p><button id="toggle" aria-expanded="false">Show details</button><div id="slot"></div>';
-        root.getElementById('toggle').addEventListener('click', (event) => {
-          root.getElementById('status').textContent = 'Status: closed';
-          event.target.setAttribute('aria-expanded', 'true');
-          root.getElementById('slot').innerHTML = '<button>Approve all</button>';
-        });
+    const listed = await ctl.listSiteTools(TAB_ID);
+    assert.strictEqual(listed.ok, true);
+    assert.ok(listed.detail.includes('add_to_cart'));
+    assert.ok(listed.detail.includes('sku'));
+    const called = await ctl.callSiteTool(TAB_ID, { tool: 'add_to_cart', args: { sku: 'B2' } });
+    assert.deepStrictEqual(called, { ok: true, detail: '{"added":"B2"}' });
+    assert.strictEqual(await page.title(), 'added B2');
+    const failed = await ctl.callSiteTool(TAB_ID, { tool: 'fail' });
+    assert.strictEqual(failed.ok, false);
+    assert.strictEqual(await page.title(), 'cart request failed');
+  })
+);
+run('shadow root 안에서만 바뀐 화면은 스냅샷 캐시를 무효화한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<div id="host"></div>');
+    await page.evaluate(() => {
+      const root = document.getElementById('host').attachShadow({ mode: 'open' });
+      root.innerHTML = '<p id="status">Status: open, 42 items pending</p><button id="toggle" aria-expanded="false">Show details</button><div id="slot"></div>';
+      root.getElementById('toggle').addEventListener('click', (event) => {
+        root.getElementById('status').textContent = 'Status: closed';
+        event.target.setAttribute('aria-expanded', 'true');
+        root.getElementById('slot').innerHTML = '<button>Approve all</button>';
       });
-      const before = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.match(before.visibleText, /Status: open/);
-      const fingerprintBefore = await page.evaluate(PAGE_FINGERPRINT_SCRIPT);
-      await page.evaluate(() => document.getElementById('host').shadowRoot.getElementById('toggle').click());
-      assert.notEqual(await page.evaluate(PAGE_FINGERPRINT_SCRIPT), fingerprintBefore);
-      const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.match(after.visibleText, /Status: closed/);
-      assert.ok(after.interactiveElements.some((el) => /Approve all/.test(el.text)), JSON.stringify(after.interactiveElements));
-    }));
+    });
+    const before = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.match(before.visibleText, /Status: open/);
+    const fingerprintBefore = await page.evaluate(PAGE_FINGERPRINT_SCRIPT);
+    await page.evaluate(() => document.getElementById('host').shadowRoot.getElementById('toggle').click());
+    assert.notEqual(await page.evaluate(PAGE_FINGERPRINT_SCRIPT), fingerprintBefore);
+    const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.match(after.visibleText, /Status: closed/);
+    assert.ok(after.interactiveElements.some((el) => /Approve all/.test(el.text)), JSON.stringify(after.interactiveElements));
+  }));
 
-  await run('같은 요소는 스냅샷이 바뀌어도 같은 ref를 유지하고 새 요소는 새 번호를 받는다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent('<main>' + Array.from({ length: 6 }, (_, i) => `<a id="l${i}" href="#${i}">Link ${i}</a>`).join('') + '</main>');
-      const refsById = (snapshot) => Object.fromEntries(snapshot.interactiveElements.map((el) => [el.id, el.ref]));
-      const first = refsById(await ctl.takeSnapshot(TAB_ID, { vision: false }));
-      assert.equal(Object.keys(first).length, 6);
-      await page.evaluate(() => {
-        document.getElementById('l2').remove();
-        const added = document.createElement('a');
-        added.id = 'fresh';
-        added.href = '#fresh';
-        added.textContent = 'Fresh link';
-        document.querySelector('main').prepend(added);
-      });
-      const second = refsById(await ctl.takeSnapshot(TAB_ID, { vision: false }));
-      for (const id of ['l0', 'l1', 'l3', 'l4', 'l5']) assert.equal(second[id], first[id], `${id} keeps its ref`);
-      assert.ok(second.fresh > Math.max(...Object.values(first)), 'a new element gets a number above every earlier one');
-      assert.equal(await page.locator('[data-agy-ref]').count(), 6);
-      await page.evaluate(() => {
-        const again = document.createElement('a');
-        again.id = 'l2';
-        again.href = '#2';
-        again.textContent = 'Link 2';
-        document.querySelector('main').append(again);
-      });
-      const third = refsById(await ctl.takeSnapshot(TAB_ID, { vision: false }));
-      assert.ok(third.l2 > second.fresh, 'a removed element never gets its old number back');
-    }));
+run('같은 요소는 스냅샷이 바뀌어도 같은 ref를 유지하고 새 요소는 새 번호를 받는다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<main>' + Array.from({ length: 6 }, (_, i) => `<a id="l${i}" href="#${i}">Link ${i}</a>`).join('') + '</main>');
+    const refsById = (snapshot) => Object.fromEntries(snapshot.interactiveElements.map((el) => [el.id, el.ref]));
+    const first = refsById(await ctl.takeSnapshot(TAB_ID, { vision: false }));
+    assert.equal(Object.keys(first).length, 6);
+    await page.evaluate(() => {
+      document.getElementById('l2').remove();
+      const added = document.createElement('a');
+      added.id = 'fresh';
+      added.href = '#fresh';
+      added.textContent = 'Fresh link';
+      document.querySelector('main').prepend(added);
+    });
+    const second = refsById(await ctl.takeSnapshot(TAB_ID, { vision: false }));
+    for (const id of ['l0', 'l1', 'l3', 'l4', 'l5']) assert.equal(second[id], first[id], `${id} keeps its ref`);
+    assert.ok(second.fresh > Math.max(...Object.values(first)), 'a new element gets a number above every earlier one');
+    assert.equal(await page.locator('[data-agy-ref]').count(), 6);
+    await page.evaluate(() => {
+      const again = document.createElement('a');
+      again.id = 'l2';
+      again.href = '#2';
+      again.textContent = 'Link 2';
+      document.querySelector('main').append(again);
+    });
+    const third = refsById(await ctl.takeSnapshot(TAB_ID, { vision: false }));
+    assert.ok(third.l2 > second.fresh, 'a removed element never gets its old number back');
+  }));
 
-  for (const kind of ['aria', 'native']) {
-    await run(`모달 ${kind}: 차단된 배경을 제외하고 닫힌 뒤 복원한다`, () =>
-      withController('/quiet', async ({ page, ctl }) => {
-        const termClause = '서비스 이용약관 동의 안내 문구입니다. 전체 내용을 확인해 주세요.';
-        const longModalText = Array.from({ length: 65 }, (_, index) => `${index + 1}조 ${termClause}`).join(' ');
-        await page.setContent(`<main id="app" aria-hidden="true"><p>배경 본문 텍스트입니다</p><button id="background">Background action</button><div id="host"></div><iframe src="/frame"></iframe></main>
+for (const kind of ['aria', 'native']) {
+  run(`모달 ${kind}: 차단된 배경을 제외하고 닫힌 뒤 복원한다`, () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      const termClause = '서비스 이용약관 동의 안내 문구입니다. 전체 내용을 확인해 주세요.';
+      const longModalText = Array.from({ length: 65 }, (_, index) => `${index + 1}조 ${termClause}`).join(' ');
+      await page.setContent(`<main id="app" aria-hidden="true"><p>배경 본문 텍스트입니다</p><button id="background">Background action</button><div id="host"></div><iframe src="/frame"></iframe></main>
           <div id="bg-alert" role="alert">배경 알림 문구</div>
           ${kind === 'native' ? '<dialog id="modal">' : '<div id="modal" role="dialog" aria-modal="true" hidden style="position:fixed;inset:0">'}
           <div role="alert">모달 내부 알림</div>
           <p>${longModalText}</p>
           <button id="ok">OK</button>${kind === 'native' ? '</dialog>' : '</div>'}`);
-        await page.locator('iframe').evaluate((frame) => new Promise((resolve) => {
-          if (frame.contentDocument.readyState === 'complete') resolve();
-          else frame.addEventListener('load', resolve, { once: true });
-        }));
-        await page.evaluate(() => {
-          document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<button>Shadow action</button>';
-        });
-        const before = await page.evaluate(PAGE_FINGERPRINT_SCRIPT);
-        const initial = await ctl.takeSnapshot(TAB_ID, { vision: false });
-        assert.equal(initial.interactiveElements.length, 4, JSON.stringify(initial.interactiveElements));
-        await page.evaluate((kind) => {
-          const modal = document.getElementById('modal');
-          if (kind === 'native') modal.showModal();
-          else {
-            modal.hidden = false;
-            document.getElementById('app').inert = true;
-          }
-        }, kind);
-        const opened = await page.evaluate(PAGE_FINGERPRINT_SCRIPT);
-        assert.notEqual(opened, before);
-        const active = await ctl.takeSnapshot(TAB_ID, { vision: false });
-        assert.deepEqual(active.interactiveElements.map((el) => el.id), ['ok']);
-        assert.match(active.overflowNote, /4 controls blocked/);
-        assert.equal(active.interactiveElements[0].region, 'dialog');
-        assert.equal(await page.locator('#background').getAttribute('data-agy-ref'), null);
-        assert.ok(active.visibleText.startsWith('모달 내부 알림\n1조 '), active.visibleText.slice(0, 120));
-        assert.ok(active.visibleText.includes(`65조 ${termClause}`), '1,000자를 넘는 모달 본문이 4,000자 한도 안에서 온전히 수집되어야 한다');
-        assert.ok(!active.visibleText.includes('배경 본문 텍스트입니다'), '모달이 열려 있을 때 배경 본문은 수집하지 않는다');
-        assert.ok(!active.visibleText.includes('배경 알림 문구'), '모달 밖 배경 알림은 수집하지 않는다');
-        if (kind === 'aria') {
-          await page.evaluate(() => { document.getElementById('app').inert = false; });
-          const ariaOnly = await ctl.takeSnapshot(TAB_ID, { vision: false });
-          assert.deepEqual(ariaOnly.interactiveElements.map((el) => el.id), ['ok']);
-          assert.ok(ariaOnly.visibleText.includes(`65조 ${termClause}`));
-          assert.ok(!ariaOnly.visibleText.includes('배경 본문 텍스트입니다'));
+      await page.locator('iframe').evaluate((frame) => new Promise((resolve) => {
+        if (frame.contentDocument.readyState === 'complete') resolve();
+        else frame.addEventListener('load', resolve, { once: true });
+      }));
+      await page.evaluate(() => {
+        document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<button>Shadow action</button>';
+      });
+      const before = await page.evaluate(PAGE_FINGERPRINT_SCRIPT);
+      const initial = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.equal(initial.interactiveElements.length, 4, JSON.stringify(initial.interactiveElements));
+      await page.evaluate((kind) => {
+        const modal = document.getElementById('modal');
+        if (kind === 'native') modal.showModal();
+        else {
+          modal.hidden = false;
+          document.getElementById('app').inert = true;
         }
-        await page.evaluate((kind) => {
-          const modal = document.getElementById('modal');
-          if (kind === 'native') modal.close();
-          else modal.hidden = true;
-          document.getElementById('app').inert = false;
-        }, kind);
-        assert.notEqual(await page.evaluate(PAGE_FINGERPRINT_SCRIPT), opened);
-        const closed = await ctl.takeSnapshot(TAB_ID, { vision: false });
-        assert.equal(closed.interactiveElements.length, 4);
-        assert.equal(closed.overflowNote, '');
-        assert.ok(closed.visibleText.includes('배경 본문 텍스트입니다'));
-        await page.evaluate(() => { document.getElementById('app').inert = true; });
-        assert.notEqual(await page.evaluate(PAGE_FINGERPRINT_SCRIPT), before);
-        const inert = await ctl.takeSnapshot(TAB_ID, { vision: false });
-        assert.equal(inert.interactiveElements.length, 0);
-        assert.match(inert.overflowNote, /4 controls blocked/);
-        assert.ok(!inert.visibleText.includes('배경 본문 텍스트입니다'), 'inert 영역의 텍스트는 수집하지 않는다');
-      }),
-    );
-  }
-  await run('중첩 네이티브 모달은 가려진 아래 버튼을 차단하고 위 모달을 닫으면 복원한다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent(`<style>dialog { position:fixed; inset:0; width:200px; height:120px; }</style>
+      }, kind);
+      const opened = await page.evaluate(PAGE_FINGERPRINT_SCRIPT);
+      assert.notEqual(opened, before);
+      const active = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.deepEqual(active.interactiveElements.map((el) => el.id), ['ok']);
+      assert.match(active.overflowNote, /4 controls blocked/);
+      assert.equal(active.interactiveElements[0].region, 'dialog');
+      assert.equal(await page.locator('#background').getAttribute('data-agy-ref'), null);
+      assert.ok(active.visibleText.startsWith('모달 내부 알림\n1조 '), active.visibleText.slice(0, 120));
+      assert.ok(active.visibleText.includes(`65조 ${termClause}`), '1,000자를 넘는 모달 본문이 4,000자 한도 안에서 온전히 수집되어야 한다');
+      assert.ok(!active.visibleText.includes('배경 본문 텍스트입니다'), '모달이 열려 있을 때 배경 본문은 수집하지 않는다');
+      assert.ok(!active.visibleText.includes('배경 알림 문구'), '모달 밖 배경 알림은 수집하지 않는다');
+      if (kind === 'aria') {
+        await page.evaluate(() => { document.getElementById('app').inert = false; });
+        const ariaOnly = await ctl.takeSnapshot(TAB_ID, { vision: false });
+        assert.deepEqual(ariaOnly.interactiveElements.map((el) => el.id), ['ok']);
+        assert.ok(ariaOnly.visibleText.includes(`65조 ${termClause}`));
+        assert.ok(!ariaOnly.visibleText.includes('배경 본문 텍스트입니다'));
+      }
+      await page.evaluate((kind) => {
+        const modal = document.getElementById('modal');
+        if (kind === 'native') modal.close();
+        else modal.hidden = true;
+        document.getElementById('app').inert = false;
+      }, kind);
+      assert.notEqual(await page.evaluate(PAGE_FINGERPRINT_SCRIPT), opened);
+      const closed = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.equal(closed.interactiveElements.length, 4);
+      assert.equal(closed.overflowNote, '');
+      assert.ok(closed.visibleText.includes('배경 본문 텍스트입니다'));
+      await page.evaluate(() => { document.getElementById('app').inert = true; });
+      assert.notEqual(await page.evaluate(PAGE_FINGERPRINT_SCRIPT), before);
+      const inert = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.equal(inert.interactiveElements.length, 0);
+      assert.match(inert.overflowNote, /4 controls blocked/);
+      assert.ok(!inert.visibleText.includes('배경 본문 텍스트입니다'), 'inert 영역의 텍스트는 수집하지 않는다');
+    }),
+  );
+}
+run('중첩 네이티브 모달은 가려진 아래 버튼을 차단하고 위 모달을 닫으면 복원한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`<style>dialog { position:fixed; inset:0; width:200px; height:120px; }</style>
         <dialog id="lower"><button id="lower-action">Lower action</button></dialog>
         <dialog id="upper"><button id="upper-action">Upper action</button></dialog>`);
-      await page.evaluate(() => {
-        document.getElementById('lower').showModal();
-        document.getElementById('upper').showModal();
-      });
-      const stacked = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.deepEqual(stacked.interactiveElements.map((el) => el.id), ['upper-action']);
-      assert.equal(stacked.interactiveElements[0].inViewport, true);
-      assert.match(stacked.overflowNote, /1 controls blocked/);
-      assert.equal(await page.locator('#lower-action').getAttribute('data-agy-ref'), null);
-      await page.evaluate(() => document.getElementById('upper').close());
-      const restored = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.deepEqual(restored.interactiveElements.map((el) => el.id), ['lower-action']);
-      assert.equal(restored.interactiveElements[0].inViewport, true);
-      assert.equal(restored.overflowNote, '');
-    }));
+    await page.evaluate(() => {
+      document.getElementById('lower').showModal();
+      document.getElementById('upper').showModal();
+    });
+    const stacked = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.deepEqual(stacked.interactiveElements.map((el) => el.id), ['upper-action']);
+    assert.equal(stacked.interactiveElements[0].inViewport, true);
+    assert.match(stacked.overflowNote, /1 controls blocked/);
+    assert.equal(await page.locator('#lower-action').getAttribute('data-agy-ref'), null);
+    await page.evaluate(() => document.getElementById('upper').close());
+    const restored = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.deepEqual(restored.interactiveElements.map((el) => el.id), ['lower-action']);
+    assert.equal(restored.interactiveElements[0].inViewport, true);
+    assert.equal(restored.overflowNote, '');
+  }));
 
-  await run('겹친 ARIA 모달은 아래 컨트롤을 차단하고 위 모달을 닫으면 복원한다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent(`<style>[role=dialog] { position:fixed; left:100px; top:100px; width:200px; height:120px; background:white; }</style>
+run('겹친 ARIA 모달은 아래 컨트롤을 차단하고 위 모달을 닫으면 복원한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`<style>[role=dialog] { position:fixed; left:100px; top:100px; width:200px; height:120px; background:white; }</style>
         <div role="dialog" aria-modal="true"><button id="lower-action">Lower action</button></div>
         <div id="upper" role="dialog" aria-modal="true"><button id="upper-action">Upper action</button></div>`);
-      const stacked = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.deepEqual(stacked.interactiveElements.map((el) => el.id), ['upper-action']);
-      assert.match(stacked.overflowNote, /1 controls blocked/);
-      await page.evaluate(() => document.getElementById('upper').remove());
-      const restored = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.deepEqual(restored.interactiveElements.map((el) => el.id), ['lower-action']);
-      assert.equal(restored.overflowNote, '');
-    }));
+    const stacked = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.deepEqual(stacked.interactiveElements.map((el) => el.id), ['upper-action']);
+    assert.match(stacked.overflowNote, /1 controls blocked/);
+    await page.evaluate(() => document.getElementById('upper').remove());
+    const restored = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.deepEqual(restored.interactiveElements.map((el) => el.id), ['lower-action']);
+    assert.equal(restored.overflowNote, '');
+  }));
 
-  await run('열린 팝오버는 덮인 배경 컨트롤을 차단하고 닫히면 복원한다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setViewportSize({ width: 800, height: 600 });
-      await page.setContent(`
+run('열린 팝오버는 덮인 배경 컨트롤을 차단하고 닫히면 복원한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setViewportSize({ width: 800, height: 600 });
+    await page.setContent(`
         <button id="bg-action" style="position:fixed;left:20px;top:20px">Background action</button>
         <button id="visible-action" style="position:fixed;left:20px;top:200px">Visible action</button>
         <div style="position:fixed;left:300px;top:20px;height:60px;overflow:auto">
@@ -1062,233 +1076,233 @@ try {
         <div id="pop" popover="manual" style="position:fixed;inset:auto;left:10px;top:10px;width:200px;height:100px;margin:0;background:white">
           <button id="menu-item">Menu item</button>
         </div>`);
-      await page.evaluate(() => document.getElementById('pop').showPopover());
-      const opened = await page.evaluate(PAGE_FINGERPRINT_SCRIPT);
-      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.deepEqual(
-        snapshot.interactiveElements.map((el) => el.id).sort(),
-        ['below-action', 'clip-top', 'clipped-action', 'menu-item', 'visible-action'],
-      );
-      assert.match(snapshot.overflowNote, /1 controls blocked/);
-      assert.equal(await page.locator('#bg-action').getAttribute('data-agy-ref'), null);
-      assert.equal(snapshot.interactiveElements.find((el) => el.id === 'clipped-action')?.direction, 'clipped');
-      await page.evaluate(() => document.getElementById('pop').hidePopover());
-      assert.notEqual(await page.evaluate(PAGE_FINGERPRINT_SCRIPT), opened);
-      const restored = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.equal(restored.interactiveElements.find((el) => el.id === 'bg-action')?.inViewport, true);
-      assert.doesNotMatch(restored.overflowNote, /controls blocked/);
-    }));
+    await page.evaluate(() => document.getElementById('pop').showPopover());
+    const opened = await page.evaluate(PAGE_FINGERPRINT_SCRIPT);
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.deepEqual(
+      snapshot.interactiveElements.map((el) => el.id).sort(),
+      ['below-action', 'clip-top', 'clipped-action', 'menu-item', 'visible-action'],
+    );
+    assert.match(snapshot.overflowNote, /1 controls blocked/);
+    assert.equal(await page.locator('#bg-action').getAttribute('data-agy-ref'), null);
+    assert.equal(snapshot.interactiveElements.find((el) => el.id === 'clipped-action')?.direction, 'clipped');
+    await page.evaluate(() => document.getElementById('pop').hidePopover());
+    assert.notEqual(await page.evaluate(PAGE_FINGERPRINT_SCRIPT), opened);
+    const restored = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.equal(restored.interactiveElements.find((el) => el.id === 'bg-action')?.inViewport, true);
+    assert.doesNotMatch(restored.overflowNote, /controls blocked/);
+  }));
 
-  await run('열린 비모달 dialog는 덮인 배경 컨트롤을 차단하고 닫히면 복원한다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent(`
+run('열린 비모달 dialog는 덮인 배경 컨트롤을 차단하고 닫히면 복원한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
         <button id="bg-action" style="position:fixed;left:20px;top:20px">Background action</button>
         <button id="visible-action" style="position:fixed;left:20px;top:200px">Visible action</button>
         <dialog id="non-modal" open style="position:fixed;inset:auto;left:10px;top:10px;width:200px;height:100px;margin:0;background:white">
           <button id="dialog-item">Dialog item</button>
         </dialog>`);
-      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.deepEqual(
-        snapshot.interactiveElements.map((el) => el.id).sort(),
-        ['dialog-item', 'visible-action'],
-      );
-      assert.match(snapshot.overflowNote, /1 controls blocked/);
-      assert.equal(await page.locator('#bg-action').getAttribute('data-agy-ref'), null);
-      await page.evaluate(() => document.getElementById('non-modal').close());
-      const restored = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.deepEqual(
-        restored.interactiveElements.map((el) => el.id).sort(),
-        ['bg-action', 'visible-action'],
-      );
-      assert.equal(restored.interactiveElements.find((el) => el.id === 'bg-action')?.inViewport, true);
-      assert.equal(restored.overflowNote, '');
-    }));
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.deepEqual(
+      snapshot.interactiveElements.map((el) => el.id).sort(),
+      ['dialog-item', 'visible-action'],
+    );
+    assert.match(snapshot.overflowNote, /1 controls blocked/);
+    assert.equal(await page.locator('#bg-action').getAttribute('data-agy-ref'), null);
+    await page.evaluate(() => document.getElementById('non-modal').close());
+    const restored = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.deepEqual(
+      restored.interactiveElements.map((el) => el.id).sort(),
+      ['bg-action', 'visible-action'],
+    );
+    assert.equal(restored.interactiveElements.find((el) => el.id === 'bg-action')?.inViewport, true);
+    assert.equal(restored.overflowNote, '');
+  }));
 
-  await run('네이티브 모달 안의 팝오버는 가려진 모달 버튼을 차단하고 닫히면 복원한다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent(`
+run('네이티브 모달 안의 팝오버는 가려진 모달 버튼을 차단하고 닫히면 복원한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
         <dialog id="modal" style="position:fixed;inset:0;width:300px;height:200px">
           <button id="modal-action" style="position:fixed;left:20px;top:20px">Modal action</button>
           <div id="pop" popover="manual" style="position:fixed;inset:auto;left:10px;top:10px;width:200px;height:100px;margin:0;background:white">
             <button id="pop-action">Popover action</button>
           </div>
         </dialog>`);
-      await page.evaluate(() => {
-        document.getElementById('modal').showModal();
-        document.getElementById('pop').showPopover();
-      });
-      const covered = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.deepEqual(covered.interactiveElements.map((el) => el.id), ['pop-action']);
-      assert.match(covered.overflowNote, /1 controls blocked/);
-      await page.evaluate(() => document.getElementById('pop').hidePopover());
-      const restored = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.deepEqual(restored.interactiveElements.map((el) => el.id), ['modal-action']);
-      assert.equal(restored.overflowNote, '');
-    }));
+    await page.evaluate(() => {
+      document.getElementById('modal').showModal();
+      document.getElementById('pop').showPopover();
+    });
+    const covered = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.deepEqual(covered.interactiveElements.map((el) => el.id), ['pop-action']);
+    assert.match(covered.overflowNote, /1 controls blocked/);
+    await page.evaluate(() => document.getElementById('pop').hidePopover());
+    const restored = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.deepEqual(restored.interactiveElements.map((el) => el.id), ['modal-action']);
+    assert.equal(restored.overflowNote, '');
+  }));
 
-  for (const location of ['native-stack', 'aria-background']) {
-    await run(`라벨 입력 ${location}: 덮인 체크박스와 라디오를 수집하고 클릭한다`, () =>
-      withController('/quiet', async ({ page, ctl }) => {
-        const inputs = ['checkbox', 'radio'].map((type) => `<div style="position:relative;width:160px;height:40px">
+for (const location of ['native-stack', 'aria-background']) {
+  run(`라벨 입력 ${location}: 덮인 체크박스와 라디오를 수집하고 클릭한다`, () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      const inputs = ['checkbox', 'radio'].map((type) => `<div style="position:relative;width:160px;height:40px">
           <input id="${type}" type="${type}" style="position:absolute;left:0;top:0;width:20px;height:20px;margin:0">
           <label for="${type}" style="position:absolute;inset:0;background:white"><span>${type} action</span></label>
         </div>`).join('');
-        await page.setContent(location === 'native-stack'
-          ? `<dialog id="other" style="position:fixed;inset:auto;left:0;top:0;width:100px;height:80px">Other modal</dialog>
+      await page.setContent(location === 'native-stack'
+        ? `<dialog id="other" style="position:fixed;inset:auto;left:0;top:0;width:100px;height:80px">Other modal</dialog>
             <dialog id="modal">${inputs}</dialog>`
-          : `<main>${inputs}</main><div role="dialog" aria-modal="true" style="position:fixed;right:0;top:0;width:200px;height:100vh;background:white">ARIA panel</div>`);
-        if (location === 'native-stack') await page.evaluate(() => {
-          document.getElementById('other').showModal();
-          document.getElementById('modal').showModal();
-        });
-        const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-        for (const type of ['checkbox', 'radio']) {
-          assert.equal(await page.locator(`#${type}`).evaluate((el) => {
-            const rect = el.getBoundingClientRect();
-            const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
-            return !!hit?.closest('label')?.control?.isSameNode(el);
-          }), true);
-          const input = snapshot.interactiveElements.find((el) => el.id === type);
-          assert.ok(input, `${type} must remain listable through its label`);
-          assert.equal(input.inViewport, true);
-          const clicked = await ctl.click(TAB_ID, { ref: input.ref });
-          assert.equal(clicked.ok, true, JSON.stringify(clicked));
-          assert.equal(await page.locator(`#${type}`).isChecked(), true);
-        }
-      }));
-  }
-
-  for (const kind of ['native', 'aria']) {
-    for (const layout of ['clipped', 'below']) {
-      await run(`모달 ${kind}: ${layout} 컨트롤을 유지하고 스크롤 후 클릭한다`, () =>
-        withController('/quiet', async ({ page, ctl }) => {
-          await page.setViewportSize({ width: 800, height: 600 });
-          const buttons = Array.from({ length: layout === 'clipped' ? 8 : 20 }, (_, index) =>
-            `<button id="action-${index}" style="display:block;height:60px" onclick="document.body.dataset.clicked=this.id">Action ${index}</button>`).join('');
-          const content = layout === 'clipped'
-            ? `<div style="height:120px;overflow:auto">${buttons}</div><button id="footer">Footer</button>`
-            : buttons;
-          await page.setContent(kind === 'native'
-            ? `<dialog id="modal" style="position:absolute;top:0;margin:0;max-height:none">${content}</dialog>`
-            : `<div role="dialog" aria-modal="true" style="position:absolute;top:0;background:white">${content}</div>`);
-          if (kind === 'native') await page.evaluate(() => document.getElementById('modal').showModal());
-          const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-          assert.deepEqual(new Set(snapshot.interactiveElements.map((el) => el.id)),
-            new Set([...Array.from({ length: layout === 'clipped' ? 8 : 20 }, (_, index) => `action-${index}`),
-              ...(layout === 'clipped' ? ['footer'] : [])]));
-          const last = snapshot.interactiveElements.find((el) => el.id === (layout === 'clipped' ? 'action-7' : 'action-19'));
-          assert.equal(last.inViewport, false);
-          assert.equal(last.direction, layout);
-          assert.doesNotMatch(snapshot.overflowNote, /controls blocked|Close the open modal/);
-          const clicked = await ctl.click(TAB_ID, { ref: last.ref });
-          assert.equal(clicked.ok, true, JSON.stringify(clicked));
-          assert.equal(await page.evaluate(() => document.body.dataset.clicked), last.id);
-        }));
-    }
-  }
-
-  for (const kind of ['native', 'aria']) {
-    await run(`스택 모달 ${kind}: 화면 아래 버튼은 유지하지만 위 모달을 닫아야 클릭할 수 있다`, () =>
-      withController('/quiet', async ({ page, ctl }) => {
-        await page.setViewportSize({ width: 800, height: 600 });
-        const lower = '<button id="below" style="position:absolute;top:1140px" onclick="document.body.dataset.clicked=this.id">Below action</button>';
-        await page.setContent(kind === 'native'
-          ? `<dialog id="lower" style="position:absolute;top:0;margin:0;height:1200px;max-height:none">${lower}</dialog>
-            <dialog id="upper" style="position:fixed;inset:0;width:200px;height:120px"><button>Upper action</button></dialog>`
-          : `<div role="dialog" aria-modal="true" style="position:absolute;top:0;width:300px;height:1200px">${lower}</div>
-            <div id="upper" role="dialog" aria-modal="true" style="position:fixed;inset:0;background:white"><button>Upper action</button></div>`);
-        if (kind === 'native') await page.evaluate(() => {
-          document.getElementById('lower').showModal();
-          document.getElementById('upper').showModal();
-        });
-        await page.evaluate(() => window.scrollTo(0, 0));
-        const stacked = await ctl.takeSnapshot(TAB_ID, { vision: false });
-        const below = stacked.interactiveElements.find((el) => el.id === 'below');
-        assert.ok(below);
-        assert.equal(below.inViewport, false);
-        assert.equal(below.direction, 'below');
-        const blocked = await ctl.click(TAB_ID, { ref: below.ref });
-        assert.equal(blocked.ok, false, JSON.stringify(blocked));
-        assert.equal(await page.evaluate(() => document.body.dataset.clicked), undefined);
-        await page.evaluate((kind) => {
-          const upper = document.getElementById('upper');
-          if (kind === 'native') upper.close();
-          else upper.remove();
-        }, kind);
-        const restored = await ctl.takeSnapshot(TAB_ID, { vision: false });
-        const target = restored.interactiveElements.find((el) => el.id === 'below');
-        assert.ok(target);
-        const clicked = await ctl.click(TAB_ID, { ref: target.ref });
-        assert.equal(clicked.ok, true, JSON.stringify(clicked));
-        assert.equal(await page.evaluate(() => document.body.dataset.clicked), 'below');
-      }));
-  }
-
-  await run('클릭을 통과시키는 전체 화면 ARIA 오버레이는 배경 본문을 유지한다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent('<main><button>BG main action</button></main><div role="dialog" aria-modal="true" style="position:fixed;inset:0;pointer-events:none"><p>OVERLAY TEXT</p></div>');
-      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.match(snapshot.visibleText, /BG main action/);
-      assert.match(snapshot.visibleText, /OVERLAY TEXT/);
-      assert.ok(snapshot.interactiveElements.some((el) => el.text === 'BG main action'));
-    }));
-
-  await run('루트가 pointer-events:none이어도 자식 백드롭이 전체 화면 입력을 차단하면 배경 본문을 제외한다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent('<main><p>BG main text</p><button>BG main action</button></main><div role="dialog" aria-modal="true" style="position:fixed;inset:0;pointer-events:none"><div style="position:fixed;inset:0;pointer-events:auto;background:rgba(0,0,0,0.4)"></div><div style="position:relative;pointer-events:auto"><p>MODAL TEXT</p><button>Modal action</button></div></div>');
-      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.match(snapshot.visibleText, /MODAL TEXT/);
-      assert.doesNotMatch(snapshot.visibleText, /BG main text/);
-      assert.deepEqual(snapshot.interactiveElements.map((el) => el.text), ['Modal action']);
-    }));
-
-  for (const role of ['dialog', 'alertdialog']) {
-    await run(`전체 화면 ARIA 모달 위의 형제 ${role} 본문을 보존한다`, () =>
-      withController('/quiet', async ({ page, ctl }) => {
-        await page.setContent(`<main>BG main text</main>
-          <div role="dialog" aria-modal="true" style="position:fixed;inset:0;background:white"><p>설정 화면</p></div>
-          <div role="${role}" aria-modal="true" style="position:fixed;top:100px;left:100px;background:white"><p>삭제하시겠습니까?</p><button>삭제</button></div>`);
-        for (const shadow of [false, true]) {
-          if (shadow) await page.evaluate(() => {
-            const host = document.createElement('div');
-            document.body.append(host);
-            host.attachShadow({ mode: 'open' }).innerHTML = '<span>BG shadow text</span>';
-          });
-          const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-          assert.match(snapshot.visibleText, /설정 화면/);
-          assert.match(snapshot.visibleText, /삭제하시겠습니까\?/);
-          assert.match(snapshot.visibleText, /삭제/);
-          assert.doesNotMatch(snapshot.visibleText, /BG main text|BG shadow text/);
-        }
-      }));
-  }
-
-  await run('ARIA 모달 안의 네이티브 모달은 불활성 바깥 본문을 제외한다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent('<main>BG main text</main><div role="dialog" aria-modal="true" style="position:fixed;inset:0"><p>OUTER BODY</p><dialog id="inner"><p>INNER BODY</p><button>Inner action</button></dialog></div>');
-      await page.evaluate(() => document.getElementById('inner').showModal());
-      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.match(snapshot.visibleText, /INNER BODY/);
-      assert.doesNotMatch(snapshot.visibleText, /OUTER BODY|BG main text/);
-      assert.deepEqual(snapshot.interactiveElements.map((el) => el.text), ['Inner action']);
-    }));
-
-  await run('aria-modal 패널이 배경을 가리지 않으면 배경 컨트롤을 막지 않는다 (Bootstrap offcanvas)', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent(`<main><button>Add to cart 3</button><a href="#">Feature link</a><div id="host"></div><button style="position:fixed;top:0;right:0">Under panel</button></main>
-        <div role="dialog" aria-modal="true" style="position:fixed;top:0;right:0;width:320px;height:100vh;background:#fff"><a href="#">Panel link</a></div>`);
-      await page.evaluate(() => {
-        document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<button>Shadow cart</button>';
+        : `<main>${inputs}</main><div role="dialog" aria-modal="true" style="position:fixed;right:0;top:0;width:200px;height:100vh;background:white">ARIA panel</div>`);
+      if (location === 'native-stack') await page.evaluate(() => {
+        document.getElementById('other').showModal();
+        document.getElementById('modal').showModal();
       });
       const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.deepEqual(snapshot.interactiveElements.map((el) => el.text).sort(), ['Add to cart 3', 'Feature link', 'Panel link', 'Shadow cart']);
-      assert.match(snapshot.overflowNote, /1 controls blocked/);
-    }),
-  );
+      for (const type of ['checkbox', 'radio']) {
+        assert.equal(await page.locator(`#${type}`).evaluate((el) => {
+          const rect = el.getBoundingClientRect();
+          const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+          return !!hit?.closest('label')?.control?.isSameNode(el);
+        }), true);
+        const input = snapshot.interactiveElements.find((el) => el.id === type);
+        assert.ok(input, `${type} must remain listable through its label`);
+        assert.equal(input.inViewport, true);
+        const clicked = await ctl.click(TAB_ID, { ref: input.ref });
+        assert.equal(clicked.ok, true, JSON.stringify(clicked));
+        assert.equal(await page.locator(`#${type}`).isChecked(), true);
+      }
+    }));
+}
 
-  await run('aria-modal 서랍은 화면 밖 컨트롤을 차단하지 않고 네이티브 모달과 inert는 차단한다', () =>
+for (const kind of ['native', 'aria']) {
+  for (const layout of ['clipped', 'below']) {
+    run(`모달 ${kind}: ${layout} 컨트롤을 유지하고 스크롤 후 클릭한다`, () =>
+      withController('/quiet', async ({ page, ctl }) => {
+        await page.setViewportSize({ width: 800, height: 600 });
+        const buttons = Array.from({ length: layout === 'clipped' ? 8 : 20 }, (_, index) =>
+          `<button id="action-${index}" style="display:block;height:60px" onclick="document.body.dataset.clicked=this.id">Action ${index}</button>`).join('');
+        const content = layout === 'clipped'
+          ? `<div style="height:120px;overflow:auto">${buttons}</div><button id="footer">Footer</button>`
+          : buttons;
+        await page.setContent(kind === 'native'
+          ? `<dialog id="modal" style="position:absolute;top:0;margin:0;max-height:none">${content}</dialog>`
+          : `<div role="dialog" aria-modal="true" style="position:absolute;top:0;background:white">${content}</div>`);
+        if (kind === 'native') await page.evaluate(() => document.getElementById('modal').showModal());
+        const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+        assert.deepEqual(new Set(snapshot.interactiveElements.map((el) => el.id)),
+          new Set([...Array.from({ length: layout === 'clipped' ? 8 : 20 }, (_, index) => `action-${index}`),
+            ...(layout === 'clipped' ? ['footer'] : [])]));
+        const last = snapshot.interactiveElements.find((el) => el.id === (layout === 'clipped' ? 'action-7' : 'action-19'));
+        assert.equal(last.inViewport, false);
+        assert.equal(last.direction, layout);
+        assert.doesNotMatch(snapshot.overflowNote, /controls blocked|Close the open modal/);
+        const clicked = await ctl.click(TAB_ID, { ref: last.ref });
+        assert.equal(clicked.ok, true, JSON.stringify(clicked));
+        assert.equal(await page.evaluate(() => document.body.dataset.clicked), last.id);
+      }));
+  }
+}
+
+for (const kind of ['native', 'aria']) {
+  run(`스택 모달 ${kind}: 화면 아래 버튼은 유지하지만 위 모달을 닫아야 클릭할 수 있다`, () =>
     withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent(`<main style="height:2400px">
+      await page.setViewportSize({ width: 800, height: 600 });
+      const lower = '<button id="below" style="position:absolute;top:1140px" onclick="document.body.dataset.clicked=this.id">Below action</button>';
+      await page.setContent(kind === 'native'
+        ? `<dialog id="lower" style="position:absolute;top:0;margin:0;height:1200px;max-height:none">${lower}</dialog>
+            <dialog id="upper" style="position:fixed;inset:0;width:200px;height:120px"><button>Upper action</button></dialog>`
+        : `<div role="dialog" aria-modal="true" style="position:absolute;top:0;width:300px;height:1200px">${lower}</div>
+            <div id="upper" role="dialog" aria-modal="true" style="position:fixed;inset:0;background:white"><button>Upper action</button></div>`);
+      if (kind === 'native') await page.evaluate(() => {
+        document.getElementById('lower').showModal();
+        document.getElementById('upper').showModal();
+      });
+      await page.evaluate(() => window.scrollTo(0, 0));
+      const stacked = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const below = stacked.interactiveElements.find((el) => el.id === 'below');
+      assert.ok(below);
+      assert.equal(below.inViewport, false);
+      assert.equal(below.direction, 'below');
+      const blocked = await ctl.click(TAB_ID, { ref: below.ref });
+      assert.equal(blocked.ok, false, JSON.stringify(blocked));
+      assert.equal(await page.evaluate(() => document.body.dataset.clicked), undefined);
+      await page.evaluate((kind) => {
+        const upper = document.getElementById('upper');
+        if (kind === 'native') upper.close();
+        else upper.remove();
+      }, kind);
+      const restored = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const target = restored.interactiveElements.find((el) => el.id === 'below');
+      assert.ok(target);
+      const clicked = await ctl.click(TAB_ID, { ref: target.ref });
+      assert.equal(clicked.ok, true, JSON.stringify(clicked));
+      assert.equal(await page.evaluate(() => document.body.dataset.clicked), 'below');
+    }));
+}
+
+run('클릭을 통과시키는 전체 화면 ARIA 오버레이는 배경 본문을 유지한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<main><button>BG main action</button></main><div role="dialog" aria-modal="true" style="position:fixed;inset:0;pointer-events:none"><p>OVERLAY TEXT</p></div>');
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.match(snapshot.visibleText, /BG main action/);
+    assert.match(snapshot.visibleText, /OVERLAY TEXT/);
+    assert.ok(snapshot.interactiveElements.some((el) => el.text === 'BG main action'));
+  }));
+
+run('루트가 pointer-events:none이어도 자식 백드롭이 전체 화면 입력을 차단하면 배경 본문을 제외한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<main><p>BG main text</p><button>BG main action</button></main><div role="dialog" aria-modal="true" style="position:fixed;inset:0;pointer-events:none"><div style="position:fixed;inset:0;pointer-events:auto;background:rgba(0,0,0,0.4)"></div><div style="position:relative;pointer-events:auto"><p>MODAL TEXT</p><button>Modal action</button></div></div>');
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.match(snapshot.visibleText, /MODAL TEXT/);
+    assert.doesNotMatch(snapshot.visibleText, /BG main text/);
+    assert.deepEqual(snapshot.interactiveElements.map((el) => el.text), ['Modal action']);
+  }));
+
+for (const role of ['dialog', 'alertdialog']) {
+  run(`전체 화면 ARIA 모달 위의 형제 ${role} 본문을 보존한다`, () =>
+    withController('/quiet', async ({ page, ctl }) => {
+      await page.setContent(`<main>BG main text</main>
+          <div role="dialog" aria-modal="true" style="position:fixed;inset:0;background:white"><p>설정 화면</p></div>
+          <div role="${role}" aria-modal="true" style="position:fixed;top:100px;left:100px;background:white"><p>삭제하시겠습니까?</p><button>삭제</button></div>`);
+      for (const shadow of [false, true]) {
+        if (shadow) await page.evaluate(() => {
+          const host = document.createElement('div');
+          document.body.append(host);
+          host.attachShadow({ mode: 'open' }).innerHTML = '<span>BG shadow text</span>';
+        });
+        const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+        assert.match(snapshot.visibleText, /설정 화면/);
+        assert.match(snapshot.visibleText, /삭제하시겠습니까\?/);
+        assert.match(snapshot.visibleText, /삭제/);
+        assert.doesNotMatch(snapshot.visibleText, /BG main text|BG shadow text/);
+      }
+    }));
+}
+
+run('ARIA 모달 안의 네이티브 모달은 불활성 바깥 본문을 제외한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<main>BG main text</main><div role="dialog" aria-modal="true" style="position:fixed;inset:0"><p>OUTER BODY</p><dialog id="inner"><p>INNER BODY</p><button>Inner action</button></dialog></div>');
+    await page.evaluate(() => document.getElementById('inner').showModal());
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.match(snapshot.visibleText, /INNER BODY/);
+    assert.doesNotMatch(snapshot.visibleText, /OUTER BODY|BG main text/);
+    assert.deepEqual(snapshot.interactiveElements.map((el) => el.text), ['Inner action']);
+  }));
+
+run('aria-modal 패널이 배경을 가리지 않으면 배경 컨트롤을 막지 않는다 (Bootstrap offcanvas)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`<main><button>Add to cart 3</button><a href="#">Feature link</a><div id="host"></div><button style="position:fixed;top:0;right:0">Under panel</button></main>
+        <div role="dialog" aria-modal="true" style="position:fixed;top:0;right:0;width:320px;height:100vh;background:#fff"><a href="#">Panel link</a></div>`);
+    await page.evaluate(() => {
+      document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<button>Shadow cart</button>';
+    });
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.deepEqual(snapshot.interactiveElements.map((el) => el.text).sort(), ['Add to cart 3', 'Feature link', 'Panel link', 'Shadow cart']);
+    assert.match(snapshot.overflowNote, /1 controls blocked/);
+  }),
+);
+
+run('aria-modal 서랍은 화면 밖 컨트롤을 차단하지 않고 네이티브 모달과 inert는 차단한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`<main style="height:2400px">
         <button id="top">Top action</button>
         <button id="below" style="position:absolute;top:1500px">Below action</button>
         <button style="position:absolute;top:1500px;right:0">Covered below</button>
@@ -1300,159 +1314,159 @@ try {
       </main>
       <div id="drawer" role="dialog" aria-modal="true" style="position:fixed;top:0;right:0;width:320px;height:100vh;background:white"><button>Drawer action</button></div>
       <dialog id="native"><button>Native action</button></dialog>`);
-      await page.evaluate(() => {
-        document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<button>Shadow below</button>';
-      });
-      const snapshot = await ctl.takeSnapshot(TAB_ID);
-      assert.deepEqual(snapshot.interactiveElements.map((el) => el.text).sort(), ['Below action', 'Drawer action', 'Partial action', 'Shadow below', 'Top action']);
-      const below = snapshot.interactiveElements.find((el) => el.id === 'below');
-      assert.equal(below.inViewport, false);
-      assert.match(formatObservationLines(snapshot.interactiveElements), /\(below\).*Below action|Below action.*\(below\)/);
-      assert.match(snapshot.overflowNote, /4 controls blocked/);
-      await page.evaluate(() => {
-        const drawer = document.getElementById('drawer');
-        drawer.style.width = '100vw';
-      });
-      const backdrop = await ctl.takeSnapshot(TAB_ID);
-      assert.deepEqual(backdrop.interactiveElements.map((el) => el.text), ['Drawer action']);
-      assert.match(backdrop.overflowNote, /8 controls blocked/);
-      await page.evaluate(() => document.getElementById('native').showModal());
-      const modal = await ctl.takeSnapshot(TAB_ID);
-      assert.deepEqual(modal.interactiveElements.map((el) => el.text), ['Native action']);
-    }),
-  );
+    await page.evaluate(() => {
+      document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<button>Shadow below</button>';
+    });
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    assert.deepEqual(snapshot.interactiveElements.map((el) => el.text).sort(), ['Below action', 'Drawer action', 'Partial action', 'Shadow below', 'Top action']);
+    const below = snapshot.interactiveElements.find((el) => el.id === 'below');
+    assert.equal(below.inViewport, false);
+    assert.match(formatObservationLines(snapshot.interactiveElements), /\(below\).*Below action|Below action.*\(below\)/);
+    assert.match(snapshot.overflowNote, /4 controls blocked/);
+    await page.evaluate(() => {
+      const drawer = document.getElementById('drawer');
+      drawer.style.width = '100vw';
+    });
+    const backdrop = await ctl.takeSnapshot(TAB_ID);
+    assert.deepEqual(backdrop.interactiveElements.map((el) => el.text), ['Drawer action']);
+    assert.match(backdrop.overflowNote, /8 controls blocked/);
+    await page.evaluate(() => document.getElementById('native').showModal());
+    const modal = await ctl.takeSnapshot(TAB_ID);
+    assert.deepEqual(modal.interactiveElements.map((el) => el.text), ['Native action']);
+  }),
+);
 
-  await run('find: 열린 모달에 가려진 배경 버튼은 (found)를 약속하지 않고 막혔다고 알린다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent(`<main><button>Background action</button></main>
+run('find: 열린 모달에 가려진 배경 버튼은 (found)를 약속하지 않고 막혔다고 알린다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`<main><button>Background action</button></main>
         <div role="dialog" aria-modal="true" style="position:fixed;inset:0;background:#fff"><button>Modal action</button></div>`);
-      await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const result = await ctl.find(TAB_ID, { query: 'Background action' });
-      assert.equal(result.ok, true);
-      assert.match(result.detail, /blocked by inert content or an open modal dialog/);
-      const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.deepEqual(after.interactiveElements.filter((el) => el.found), []);
-    }),
-  );
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const result = await ctl.find(TAB_ID, { query: 'Background action' });
+    assert.equal(result.ok, true);
+    assert.match(result.detail, /blocked by inert content or an open modal dialog/);
+    const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.deepEqual(after.interactiveElements.filter((el) => el.found), []);
+  }),
+);
 
-  await run('click: 실제 브라우저에서 마우스 이벤트로 버튼이 눌린다', () =>
-    withController('/click', async ({ page, ctl }) => {
-      const box = await page.locator('#b').boundingBox();
-      const result = await ctl.click(TAB_ID, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
-      assert.equal(result.ok, true);
-      assert.equal(await page.evaluate(() => document.body.dataset.clicked), '1');
-    }),
-  );
+run('click: 실제 브라우저에서 마우스 이벤트로 버튼이 눌린다', () =>
+  withController('/click', async ({ page, ctl }) => {
+    const box = await page.locator('#b').boundingBox();
+    const result = await ctl.click(TAB_ID, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+    assert.equal(result.ok, true);
+    assert.equal(await page.evaluate(() => document.body.dataset.clicked), '1');
+  }),
+);
 
-  await run('click: 호버로 열리는 메뉴는 좌표로 한 번 이동한 뒤 항목이 눌린다', () =>
-    withController('/hover-menu', async ({ page, ctl }) => {
-      const box = await page.locator('#item').boundingBox();
-      const x = box.x + box.width / 2;
-      const y = box.y + box.height / 2;
-      const point = { x, y, button: 'left', clickCount: 1 };
-      await ctl.sendCommand({ tabId: TAB_ID }, 'Input.dispatchMouseEvent', { ...point, type: 'mousePressed', buttons: 1 });
-      await ctl.sendCommand({ tabId: TAB_ID }, 'Input.dispatchMouseEvent', { ...point, type: 'mouseReleased', buttons: 0 });
-      assert.equal(await page.evaluate(() => document.body.dataset.picked || ''), '', '이동 없이 누르면 숨은 메뉴 항목이 눌리면 안 된다');
-      await ctl.sendCommand({ tabId: TAB_ID }, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
-      await page.evaluate(() => { window.__log.length = 0; delete document.body.dataset.picked; });
-      const result = await ctl.click(TAB_ID, { x, y });
-      assert.equal(result.ok, true, JSON.stringify(result));
-      assert.equal(await page.evaluate(() => document.body.dataset.picked), 'item');
-      const log = await page.evaluate(() => window.__log);
-      const enterAt = log.indexOf('enter');
-      const downAt = log.indexOf('down:item');
-      assert.ok(enterAt >= 0 && downAt > enterAt, JSON.stringify(log));
-      assert.equal(log.filter((entry) => entry.startsWith('move:')).length, 1, JSON.stringify(log));
-    }),
-  );
+run('click: 호버로 열리는 메뉴는 좌표로 한 번 이동한 뒤 항목이 눌린다', () =>
+  withController('/hover-menu', async ({ page, ctl }) => {
+    const box = await page.locator('#item').boundingBox();
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    const point = { x, y, button: 'left', clickCount: 1 };
+    await ctl.sendCommand({ tabId: TAB_ID }, 'Input.dispatchMouseEvent', { ...point, type: 'mousePressed', buttons: 1 });
+    await ctl.sendCommand({ tabId: TAB_ID }, 'Input.dispatchMouseEvent', { ...point, type: 'mouseReleased', buttons: 0 });
+    assert.equal(await page.evaluate(() => document.body.dataset.picked || ''), '', '이동 없이 누르면 숨은 메뉴 항목이 눌리면 안 된다');
+    await ctl.sendCommand({ tabId: TAB_ID }, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
+    await page.evaluate(() => { window.__log.length = 0; delete document.body.dataset.picked; });
+    const result = await ctl.click(TAB_ID, { x, y });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(await page.evaluate(() => document.body.dataset.picked), 'item');
+    const log = await page.evaluate(() => window.__log);
+    const enterAt = log.indexOf('enter');
+    const downAt = log.indexOf('down:item');
+    assert.ok(enterAt >= 0 && downAt > enterAt, JSON.stringify(log));
+    assert.equal(log.filter((entry) => entry.startsWith('move:')).length, 1, JSON.stringify(log));
+  }),
+);
 
-  await run('find: 링크 텍스트를 찾으면 다음 관찰에 (found)로 올라온다', () =>
-    withController('/find', async ({ ctl }) => {
-      await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const result = await ctl.find(TAB_ID, { query: '상품' });
-      assert.equal(result.ok, true);
-      assert.equal(result.detail, 'found "상품 0" - listed in the next observation, tagged (found)');
-      const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.deepEqual(after.interactiveElements.filter((el) => el.found).map((el) => el.text), ['상품 0']);
+run('find: 링크 텍스트를 찾으면 다음 관찰에 (found)로 올라온다', () =>
+  withController('/find', async ({ ctl }) => {
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const result = await ctl.find(TAB_ID, { query: '상품' });
+    assert.equal(result.ok, true);
+    assert.equal(result.detail, 'found "상품 0" - listed in the next observation, tagged (found)');
+    const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.deepEqual(after.interactiveElements.filter((el) => el.found).map((el) => el.text), ['상품 0']);
 
-      const closeHit = await ctl.find(TAB_ID, { query: '닫기' });
-      assert.equal(closeHit.ok, true);
-      assert.equal(closeHit.detail, 'found "닫기" - listed in the next observation, tagged (found)');
-      const afterClose = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.deepEqual(afterClose.interactiveElements.filter((el) => el.found).map((el) => el.ariaLabel), ['닫기']);
+    const closeHit = await ctl.find(TAB_ID, { query: '닫기' });
+    assert.equal(closeHit.ok, true);
+    assert.equal(closeHit.detail, 'found "닫기" - listed in the next observation, tagged (found)');
+    const afterClose = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.deepEqual(afterClose.interactiveElements.filter((el) => el.found).map((el) => el.ariaLabel), ['닫기']);
 
-      const searchHit = await ctl.find(TAB_ID, { query: '검색어' });
-      assert.equal(searchHit.ok, true);
-      assert.equal(searchHit.detail, 'found "검색어 입력" - listed in the next observation, tagged (found)');
-      const afterSearch = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.deepEqual(afterSearch.interactiveElements.filter((el) => el.found).map((el) => el.placeholder), ['검색어 입력']);
+    const searchHit = await ctl.find(TAB_ID, { query: '검색어' });
+    assert.equal(searchHit.ok, true);
+    assert.equal(searchHit.detail, 'found "검색어 입력" - listed in the next observation, tagged (found)');
+    const afterSearch = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.deepEqual(afterSearch.interactiveElements.filter((el) => el.found).map((el) => el.placeholder), ['검색어 입력']);
 
-      const cartHit = await ctl.find(TAB_ID, { query: '장바구니' });
-      assert.equal(cartHit.ok, true);
-      assert.equal(cartHit.detail, 'found "장바구니 열기" - listed in the next observation, tagged (found)');
-      const afterCart = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.deepEqual(afterCart.interactiveElements.filter((el) => el.found).map((el) => el.ariaLabel), ['장바구니 열기']);
+    const cartHit = await ctl.find(TAB_ID, { query: '장바구니' });
+    assert.equal(cartHit.ok, true);
+    assert.equal(cartHit.detail, 'found "장바구니 열기" - listed in the next observation, tagged (found)');
+    const afterCart = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.deepEqual(afterCart.interactiveElements.filter((el) => el.found).map((el) => el.ariaLabel), ['장바구니 열기']);
 
-      const pickupHit = await ctl.find(TAB_ID, { query: '수령' });
-      assert.equal(pickupHit.ok, true);
-      assert.equal(pickupHit.detail, 'found "수령 시간" - listed in the next observation, tagged (found)');
-      const afterPickup = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.deepEqual(afterPickup.interactiveElements.filter((el) => el.found).map((el) => el.ariaLabel), ['수령 시간']);
+    const pickupHit = await ctl.find(TAB_ID, { query: '수령' });
+    assert.equal(pickupHit.ok, true);
+    assert.equal(pickupHit.detail, 'found "수령 시간" - listed in the next observation, tagged (found)');
+    const afterPickup = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.deepEqual(afterPickup.interactiveElements.filter((el) => el.found).map((el) => el.ariaLabel), ['수령 시간']);
 
-      const passwordHit = await ctl.find(TAB_ID, { query: 'hunter' });
-      assert.equal(passwordHit.ok, true);
-      assert.equal(passwordHit.detail.includes('hunter2'), false);
-      assert.equal(passwordHit.detail, 'found "(filled, 7 chars)" - listed in the next observation, tagged (found)');
-    }),
-  );
+    const passwordHit = await ctl.find(TAB_ID, { query: 'hunter' });
+    assert.equal(passwordHit.ok, true);
+    assert.equal(passwordHit.detail.includes('hunter2'), false);
+    assert.equal(passwordHit.detail, 'found "(filled, 7 chars)" - listed in the next observation, tagged (found)');
+  }),
+);
 
-  await run('비대화형 호스트 아래 open shadow root의 버튼도 스냅샷에 포함된다', () =>
-    withController('/shadow', async ({ ctl }) => {
-      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.ok(snapshot.interactiveElements.some((el) => el.text === 'Shadow Action'), 'shadow button is listed');
-    }),
-  );
+run('비대화형 호스트 아래 open shadow root의 버튼도 스냅샷에 포함된다', () =>
+  withController('/shadow', async ({ ctl }) => {
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.ok(snapshot.interactiveElements.some((el) => el.text === 'Shadow Action'), 'shadow button is listed');
+  }),
+);
 
-  await run('웹 컴포넌트: 슬롯 라벨이 shadow 안 버튼·체크박스의 이름이 되고 find와 click이 그 버튼에 닿는다', () =>
-    withController('/web-components', async ({ page, ctl }) => {
-      const snapshot = await ctl.takeSnapshot(TAB_ID);
-      const named = (name) => snapshot.interactiveElements.find((el) => el.ariaLabel === name || el.text === name);
-      assert.ok(named('Save changes'), `슬롯 라벨이 버튼 이름이 되지 않음\n${JSON.stringify(snapshot.interactiveElements)}`);
-      assert.ok(named('Close dialog'), 'shadow 호스트의 aria-label이 버튼 이름으로 쓰이지 않음');
-      const checkbox = snapshot.interactiveElements.find((el) => el.type === 'checkbox');
-      assert.equal(checkbox.ariaLabel, 'Remember me', '체크박스 이름이 슬롯 라벨이 아님');
-      assert.ok(!snapshot.interactiveElements.some((el) => el.type === 'checkbox' && el.text === 'on'), '체크박스 이름으로 value on이 쓰임');
+run('웹 컴포넌트: 슬롯 라벨이 shadow 안 버튼·체크박스의 이름이 되고 find와 click이 그 버튼에 닿는다', () =>
+  withController('/web-components', async ({ page, ctl }) => {
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    const named = (name) => snapshot.interactiveElements.find((el) => el.ariaLabel === name || el.text === name);
+    assert.ok(named('Save changes'), `슬롯 라벨이 버튼 이름이 되지 않음\n${JSON.stringify(snapshot.interactiveElements)}`);
+    assert.ok(named('Close dialog'), 'shadow 호스트의 aria-label이 버튼 이름으로 쓰이지 않음');
+    const checkbox = snapshot.interactiveElements.find((el) => el.type === 'checkbox');
+    assert.equal(checkbox.ariaLabel, 'Remember me', '체크박스 이름이 슬롯 라벨이 아님');
+    assert.ok(!snapshot.interactiveElements.some((el) => el.type === 'checkbox' && el.text === 'on'), '체크박스 이름으로 value on이 쓰임');
 
-      const found = await ctl.find(TAB_ID, { query: 'Delete account' });
-      assert.equal(found.ok, true, JSON.stringify(found));
-      const after = await ctl.takeSnapshot(TAB_ID);
-      const tagged = after.interactiveElements.filter((el) => el.found);
-      assert.deepEqual(tagged.map((el) => el.text), ['Delete account'], 'find가 슬롯 글에서 shadow 안 버튼의 ref를 올리지 못함');
-      const clicked = await ctl.click(TAB_ID, { ref: tagged[0].ref });
-      assert.equal(clicked.ok, true, JSON.stringify(clicked));
-      assert.equal(await page.evaluate(() => document.body.dataset.deleted), '1', '클릭이 슬롯 버튼에 닿지 않음');
-    }),
-  );
+    const found = await ctl.find(TAB_ID, { query: 'Delete account' });
+    assert.equal(found.ok, true, JSON.stringify(found));
+    const after = await ctl.takeSnapshot(TAB_ID);
+    const tagged = after.interactiveElements.filter((el) => el.found);
+    assert.deepEqual(tagged.map((el) => el.text), ['Delete account'], 'find가 슬롯 글에서 shadow 안 버튼의 ref를 올리지 못함');
+    const clicked = await ctl.click(TAB_ID, { ref: tagged[0].ref });
+    assert.equal(clicked.ok, true, JSON.stringify(clicked));
+    assert.equal(await page.evaluate(() => document.body.dataset.deleted), '1', '클릭이 슬롯 버튼에 닿지 않음');
+  }),
+);
 
-  await run('open shadow 본문과 슬롯은 관찰과 read에 한 번씩 포함되고 알림과 main이 우선한다', () =>
-    withController('/shadow-text', async ({ ctl }) => {
-      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const read = await ctl.readText(TAB_ID, {});
-      assert.equal(read.ok, true);
-      for (const text of [snapshot.visibleText, read.detail]) {
-        for (const phrase of ['호스트 제목', '섀도 상품명 갤럭시', '가격 1,290,000원 배송 무료', '장바구니 담기', '중첩 상품 설명', '기본 배송 안내', '재고 3개 남음']) {
-          assert.equal(text.split(phrase).length - 1, 1, `${phrase}: ${text}`);
-        }
-        for (const phrase of ['할당되지 않은 글', '대체 상품명', '숨겨진 가격']) assert.ok(!text.includes(phrase), text);
-        assert.ok(text.indexOf('재고 3개 남음') < text.indexOf('섀도 상품명 갤럭시'), text);
-        assert.ok(text.indexOf('섀도 상품명 갤럭시') < text.indexOf('호스트 제목'), text);
+run('open shadow 본문과 슬롯은 관찰과 read에 한 번씩 포함되고 알림과 main이 우선한다', () =>
+  withController('/shadow-text', async ({ ctl }) => {
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const read = await ctl.readText(TAB_ID, {});
+    assert.equal(read.ok, true);
+    for (const text of [snapshot.visibleText, read.detail]) {
+      for (const phrase of ['호스트 제목', '섀도 상품명 갤럭시', '가격 1,290,000원 배송 무료', '장바구니 담기', '중첩 상품 설명', '기본 배송 안내', '재고 3개 남음']) {
+        assert.equal(text.split(phrase).length - 1, 1, `${phrase}: ${text}`);
       }
-    }),
-  );
+      for (const phrase of ['할당되지 않은 글', '대체 상품명', '숨겨진 가격']) assert.ok(!text.includes(phrase), text);
+      assert.ok(text.indexOf('재고 3개 남음') < text.indexOf('섀도 상품명 갤럭시'), text);
+      assert.ok(text.indexOf('섀도 상품명 갤럭시') < text.indexOf('호스트 제목'), text);
+    }
+  }),
+);
 
-  await run('표의 행과 빈 셀 위치가 관찰과 read에 보존된다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent(`<main><table>
+run('표의 행과 빈 셀 위치가 관찰과 read에 보존된다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`<main><table>
         <tr><th>상품</th><th>가격</th><th>재고</th><th>배송</th></tr>
         <tr><td>사과</td><td>1,000원</td><td></td><td>무료</td></tr>
         <tr><td></td><td>2,500원</td><td>0</td><td></td></tr>
@@ -1462,176 +1476,176 @@ try {
         <div role="cell"><p>배송</p><p>유료</p></div>
         <div role="cell" style="display:none">숨긴 셀</div>
       </div></main>`);
-      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const read = await ctl.readText(TAB_ID, {});
-      assert.equal(read.ok, true);
-      const expected = '상품 | 가격 | 재고 | 배송\n사과 | 1,000원 | | 무료\n| 2,500원 | 0 |\n배 | | 배송 유료';
-      assert.equal(snapshot.visibleText, expected);
-      assert.ok(read.detail.includes(expected), read.detail);
-      assert.ok(!read.detail.includes('숨긴'), read.detail);
-    }),
-  );
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const read = await ctl.readText(TAB_ID, {});
+    assert.equal(read.ok, true);
+    const expected = '상품 | 가격 | 재고 | 배송\n사과 | 1,000원 | | 무료\n| 2,500원 | 0 |\n배 | | 배송 유료';
+    assert.equal(snapshot.visibleText, expected);
+    assert.ok(read.detail.includes(expected), read.detail);
+    assert.ok(!read.detail.includes('숨긴'), read.detail);
+  }),
+);
 
-  await run(`waitForSettle: 정적 페이지는 ${SETTLE_BUDGET_MS}ms 안에 안정화된다`, () =>
-    withController('/quiet', async ({ ctl }) => {
+run(`waitForSettle: 정적 페이지는 ${SETTLE_BUDGET_MS}ms 안에 안정화된다`, () =>
+  withController('/quiet', async ({ ctl }) => {
+    const started = Date.now();
+    await ctl.waitForSettle(TAB_ID);
+    assert.ok(Date.now() - started < SETTLE_BUDGET_MS);
+  }),
+);
+
+run('백그라운드 탭: waitForSettle이 DOM 변화 뒤 조용해지면 반환하고 감시자를 남기지 않는다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await setDocumentVisibility(page, 'hidden');
+    const started = Date.now();
+    const pending = ctl.waitForSettle(TAB_ID);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    await page.evaluate(() => document.body.appendChild(document.createElement('p')));
+    await pending;
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed >= 300, `DOM 변화 뒤 조용함 판정 전에 끝남: ${elapsed}ms`);
+    assert.ok(elapsed < SETTLE_BUDGET_MS, `백그라운드 탭 settle이 ${elapsed}ms 걸림`);
+    assert.equal(await page.evaluate(() => typeof window.__agySettleWatch), 'undefined');
+  }),
+);
+
+run('백그라운드 탭: 주기적 DOM 변화가 있어도 반복 한도 뒤 안정화된다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await setDocumentVisibility(page, 'hidden');
+    await page.evaluate(() => {
+      window.__ticker = setInterval(() => document.body.appendChild(document.createElement('i')), 30);
+    });
+    try {
       const started = Date.now();
-      await ctl.waitForSettle(TAB_ID);
+      assert.equal(await ctl.waitForSettle(TAB_ID), 'quiet');
       assert.ok(Date.now() - started < SETTLE_BUDGET_MS);
-    }),
-  );
+    } finally {
+      await page.evaluate(() => clearInterval(window.__ticker));
+    }
+  }),
+);
 
-  await run('백그라운드 탭: waitForSettle이 DOM 변화 뒤 조용해지면 반환하고 감시자를 남기지 않는다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await setDocumentVisibility(page, 'hidden');
+run('백그라운드 탭 스냅샷은 지연 로딩 안내를 붙이고, 다시 보이면 안내를 뺀다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const visible = await ctl.takeSnapshot(TAB_ID);
+    assert.ok(!visible.overflowNote.includes('Lazy-loaded content'), visible.overflowNote);
+    await setDocumentVisibility(page, 'hidden');
+    const hidden = await ctl.takeSnapshot(TAB_ID);
+    assert.ok(hidden.overflowNote.includes('Lazy-loaded content'), hidden.overflowNote);
+    await setDocumentVisibility(page, 'visible');
+    const shown = await ctl.takeSnapshot(TAB_ID);
+    assert.ok(!shown.overflowNote.includes('Lazy-loaded content'), shown.overflowNote);
+  }),
+);
+
+const DIALOG_CASES = [
+  { selector: '#b', type: 'confirm', message: '정말 삭제할까요?', promptText: undefined },
+  { selector: '#btn-alert', type: 'alert', message: '경고 안내', promptText: undefined },
+  { selector: '#btn-prompt', type: 'prompt', message: '이름을 입력해 주세요', promptText: '홍길동' },
+];
+
+run('대화상자(confirm·alert·prompt)가 떠도 click과 스냅샷이 즉시 응답하고 처리가 지속된다', () =>
+  withController('/dialog', async ({ page, ctl }) => {
+    for (const { selector, type, message, promptText } of DIALOG_CASES) {
+      const box = await page.locator(selector).boundingBox();
       const started = Date.now();
-      const pending = ctl.waitForSettle(TAB_ID);
-      await new Promise((resolve) => setTimeout(resolve, 120));
-      await page.evaluate(() => document.body.appendChild(document.createElement('p')));
-      await pending;
-      const elapsed = Date.now() - started;
-      assert.ok(elapsed >= 300, `DOM 변화 뒤 조용함 판정 전에 끝남: ${elapsed}ms`);
-      assert.ok(elapsed < SETTLE_BUDGET_MS, `백그라운드 탭 settle이 ${elapsed}ms 걸림`);
-      assert.equal(await page.evaluate(() => typeof window.__agySettleWatch), 'undefined');
-    }),
-  );
+      const opened = await ctl.click(TAB_ID, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+      assert.ok(Date.now() - started < COMMAND_TIMEOUT_MS, `${type}: click이 대화상자를 기다리며 멈춤`);
+      assert.equal(opened.ok, true, type);
+      assert.ok(opened.dialog, type);
 
-  await run('백그라운드 탭: 주기적 DOM 변화가 있어도 반복 한도 뒤 안정화된다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await setDocumentVisibility(page, 'hidden');
-      await page.evaluate(() => {
-        window.__ticker = setInterval(() => document.body.appendChild(document.createElement('i')), 30);
-      });
-      try {
-        const started = Date.now();
-        assert.equal(await ctl.waitForSettle(TAB_ID), 'quiet');
-        assert.ok(Date.now() - started < SETTLE_BUDGET_MS);
-      } finally {
-        await page.evaluate(() => clearInterval(window.__ticker));
-      }
-    }),
-  );
+      const snap = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.ok(snap.blockingDialog, type);
+      assert.equal(snap.dialogType, type);
+      assert.equal(snap.dialogMessage, message);
 
-  await run('백그라운드 탭 스냅샷은 지연 로딩 안내를 붙이고, 다시 보이면 안내를 뺀다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      const visible = await ctl.takeSnapshot(TAB_ID);
-      assert.ok(!visible.overflowNote.includes('Lazy-loaded content'), visible.overflowNote);
-      await setDocumentVisibility(page, 'hidden');
-      const hidden = await ctl.takeSnapshot(TAB_ID);
-      assert.ok(hidden.overflowNote.includes('Lazy-loaded content'), hidden.overflowNote);
-      await setDocumentVisibility(page, 'visible');
-      const shown = await ctl.takeSnapshot(TAB_ID);
-      assert.ok(!shown.overflowNote.includes('Lazy-loaded content'), shown.overflowNote);
-    }),
-  );
+      const rejected = await ctl.click(TAB_ID, { x: 10, y: 10 });
+      assert.equal(rejected.ok, false, `${type}: 대화상자 중 전송되지 않은 입력이 성공으로 기록됨`);
+      assert.equal(rejected.reason, 'dialog_open');
+      await assert.rejects(ctl.sendCommand({ tabId: TAB_ID }, 'Input.dispatchMouseEvent', {}), /dialog opened/);
 
-  const DIALOG_CASES = [
-    { selector: '#b', type: 'confirm', message: '정말 삭제할까요?', promptText: undefined },
-    { selector: '#btn-alert', type: 'alert', message: '경고 안내', promptText: undefined },
-    { selector: '#btn-prompt', type: 'prompt', message: '이름을 입력해 주세요', promptText: '홍길동' },
-  ];
+      const ack = await ctl.acknowledgeDialog(TAB_ID, true, promptText);
+      assert.equal(ack.ok, true, type);
+      const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      assert.strictEqual(after.blockingDialog, null, type);
+    }
+  }),
+);
 
-  await run('대화상자(confirm·alert·prompt)가 떠도 click과 스냅샷이 즉시 응답하고 처리가 지속된다', () =>
-    withController('/dialog', async ({ page, ctl }) => {
-      for (const { selector, type, message, promptText } of DIALOG_CASES) {
-        const box = await page.locator(selector).boundingBox();
-        const started = Date.now();
-        const opened = await ctl.click(TAB_ID, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
-        assert.ok(Date.now() - started < COMMAND_TIMEOUT_MS, `${type}: click이 대화상자를 기다리며 멈춤`);
-        assert.equal(opened.ok, true, type);
-        assert.ok(opened.dialog, type);
+run('ref 기반 click·type이 blur 대화상자를 만나도 명령 시간 초과까지 멈추지 않는다', () =>
+  withController('/dialog-blur', async ({ page, ctl }) => {
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refs = await readRefs(page);
+    assert.ok(refs.a && refs.b, 'ref 없음');
 
-        const snap = await ctl.takeSnapshot(TAB_ID, { vision: false });
-        assert.ok(snap.blockingDialog, type);
-        assert.equal(snap.dialogType, type);
-        assert.equal(snap.dialogMessage, message);
+    await page.focus('#a');
+    const clickStarted = Date.now();
+    const clicked = await ctl.click(TAB_ID, { ref: refs.b });
+    assert.ok(Date.now() - clickStarted < COMMAND_TIMEOUT_MS, 'ref click이 대화상자를 기다리며 멈춤');
+    assert.equal(clicked.ok, true);
+    assert.ok(clicked.dialog);
+    assert.equal((await ctl.takeSnapshot(TAB_ID, { vision: false })).dialogType, 'alert');
+    await ctl.acknowledgeDialog(TAB_ID, true);
 
-        const rejected = await ctl.click(TAB_ID, { x: 10, y: 10 });
-        assert.equal(rejected.ok, false, `${type}: 대화상자 중 전송되지 않은 입력이 성공으로 기록됨`);
-        assert.equal(rejected.reason, 'dialog_open');
-        await assert.rejects(ctl.sendCommand({ tabId: TAB_ID }, 'Input.dispatchMouseEvent', {}), /dialog opened/);
+    await page.focus('#a');
+    const typeStarted = Date.now();
+    const typed = await ctl.type(TAB_ID, { ref: refs.b, text: 'x' });
+    assert.ok(Date.now() - typeStarted < COMMAND_TIMEOUT_MS, 'ref type이 대화상자를 기다리며 멈춤');
+    assert.equal(typed.ok, true);
+    assert.ok(typed.dialog);
 
-        const ack = await ctl.acknowledgeDialog(TAB_ID, true, promptText);
-        assert.equal(ack.ok, true, type);
-        const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
-        assert.strictEqual(after.blockingDialog, null, type);
-      }
-    }),
-  );
+    const uploadStarted = Date.now();
+    const blocked = await ctl.upload(TAB_ID, { ref: refs.b, path: '/tmp/none' });
+    assert.ok(Date.now() - uploadStarted < COMMAND_TIMEOUT_MS, 'upload가 대화상자를 기다리며 멈춤');
+    assert.equal(blocked.reason, 'dialog_open');
 
-  await run('ref 기반 click·type이 blur 대화상자를 만나도 명령 시간 초과까지 멈추지 않는다', () =>
-    withController('/dialog-blur', async ({ page, ctl }) => {
-      await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const refs = await readRefs(page);
-      assert.ok(refs.a && refs.b, 'ref 없음');
+    const waitStarted = Date.now();
+    const waitBlocked = await ctl.waitFor(TAB_ID, { text: 'second', timeoutMs: 1000 });
+    assert.ok(Date.now() - waitStarted < COMMAND_TIMEOUT_MS, 'wait가 대화상자를 기다리며 멈춤');
+    assert.equal(waitBlocked.ok, false);
+    assert.equal(waitBlocked.reason, 'dialog_open');
+  }),
+);
 
-      await page.focus('#a');
-      const clickStarted = Date.now();
-      const clicked = await ctl.click(TAB_ID, { ref: refs.b });
-      assert.ok(Date.now() - clickStarted < COMMAND_TIMEOUT_MS, 'ref click이 대화상자를 기다리며 멈춤');
-      assert.equal(clicked.ok, true);
-      assert.ok(clicked.dialog);
-      assert.equal((await ctl.takeSnapshot(TAB_ID, { vision: false })).dialogType, 'alert');
-      await ctl.acknowledgeDialog(TAB_ID, true);
+run('중복 컨트롤에만 행·질문 문맥을 붙이고 입력값과 민감 판정을 분리한다', () =>
+  withController('/duplicate-controls', async ({ ctl }) => {
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    const rows = formatObservationLines(snapshot.interactiveElements);
+    for (const id of [1000, 1001]) {
+      assert.ok(rows.includes(`button "Edit" in "Order #${id} Item Delete"`), rows);
+      assert.ok(rows.includes(`button "Delete" in "Order #${id} Item Edit"`), rows);
+    }
+    for (const question of ['Do you smoke?', 'Do you drink?']) {
+      assert.ok(rows.includes(`radio "Yes" group "${question}"`), rows);
+      assert.ok(rows.includes(`radio "No" group "${question}"`), rows);
+    }
+    assert.match(rows, /button "Yes" group "Delivery method\?"/);
+    assert.match(rows, /button "Yes" group "Payment method\?"/);
+    assert.match(rows, /button "Unique action"(?:\n|$)/);
+    for (const item of snapshot.interactiveElements) {
+      assert.ok(!item.context?.text.includes('secret-context-value'));
+      assert.ok(!item.context || item.context.text.length <= 30);
+    }
+    const quantities = snapshot.interactiveElements.filter((item) => item.ariaLabel === 'Quantity');
+    assert.equal(quantities.length, 2);
+    assert.ok(quantities.every((item) => !item.flags.isPayment && item.value));
+    assert.match(rows, /textbox "Quantity" in "Card purchase Buy" value="2"/);
+    for (const id of [1001, 1002]) {
+      assert.ok(rows.includes(`button "Confirm" in "Action Confirmation #${id}"`), rows);
+      assert.ok(rows.includes(`button "Open" in "Location #${id}"`), rows);
+    }
+    for (const id of [101, 102]) {
+      assert.ok(rows.includes(`button "No" in "Notice #${id} x 1"`), rows);
+      assert.ok(rows.includes(`button "x" in "Notice #${id} No 1"`), rows);
+      assert.ok(rows.includes(`button "1" in "Notice #${id} No x"`), rows);
+    }
+  }),
+);
 
-      await page.focus('#a');
-      const typeStarted = Date.now();
-      const typed = await ctl.type(TAB_ID, { ref: refs.b, text: 'x' });
-      assert.ok(Date.now() - typeStarted < COMMAND_TIMEOUT_MS, 'ref type이 대화상자를 기다리며 멈춤');
-      assert.equal(typed.ok, true);
-      assert.ok(typed.dialog);
-
-      const uploadStarted = Date.now();
-      const blocked = await ctl.upload(TAB_ID, { ref: refs.b, path: '/tmp/none' });
-      assert.ok(Date.now() - uploadStarted < COMMAND_TIMEOUT_MS, 'upload가 대화상자를 기다리며 멈춤');
-      assert.equal(blocked.reason, 'dialog_open');
-
-      const waitStarted = Date.now();
-      const waitBlocked = await ctl.waitFor(TAB_ID, { text: 'second', timeoutMs: 1000 });
-      assert.ok(Date.now() - waitStarted < COMMAND_TIMEOUT_MS, 'wait가 대화상자를 기다리며 멈춤');
-      assert.equal(waitBlocked.ok, false);
-      assert.equal(waitBlocked.reason, 'dialog_open');
-    }),
-  );
-
-  await run('중복 컨트롤에만 행·질문 문맥을 붙이고 입력값과 민감 판정을 분리한다', () =>
-    withController('/duplicate-controls', async ({ ctl }) => {
-      const snapshot = await ctl.takeSnapshot(TAB_ID);
-      const rows = formatObservationLines(snapshot.interactiveElements);
-      for (const id of [1000, 1001]) {
-        assert.ok(rows.includes(`button "Edit" in "Order #${id} Item Delete"`), rows);
-        assert.ok(rows.includes(`button "Delete" in "Order #${id} Item Edit"`), rows);
-      }
-      for (const question of ['Do you smoke?', 'Do you drink?']) {
-        assert.ok(rows.includes(`radio "Yes" group "${question}"`), rows);
-        assert.ok(rows.includes(`radio "No" group "${question}"`), rows);
-      }
-      assert.match(rows, /button "Yes" group "Delivery method\?"/);
-      assert.match(rows, /button "Yes" group "Payment method\?"/);
-      assert.match(rows, /button "Unique action"(?:\n|$)/);
-      for (const item of snapshot.interactiveElements) {
-        assert.ok(!item.context?.text.includes('secret-context-value'));
-        assert.ok(!item.context || item.context.text.length <= 30);
-      }
-      const quantities = snapshot.interactiveElements.filter((item) => item.ariaLabel === 'Quantity');
-      assert.equal(quantities.length, 2);
-      assert.ok(quantities.every((item) => !item.flags.isPayment && item.value));
-      assert.match(rows, /textbox "Quantity" in "Card purchase Buy" value="2"/);
-      for (const id of [1001, 1002]) {
-        assert.ok(rows.includes(`button "Confirm" in "Action Confirmation #${id}"`), rows);
-        assert.ok(rows.includes(`button "Open" in "Location #${id}"`), rows);
-      }
-      for (const id of [101, 102]) {
-        assert.ok(rows.includes(`button "No" in "Notice #${id} x 1"`), rows);
-        assert.ok(rows.includes(`button "x" in "Notice #${id} No 1"`), rows);
-        assert.ok(rows.includes(`button "1" in "Notice #${id} No x"`), rows);
-      }
-    }),
-  );
-
-  await run('큰 article의 문맥 탐색은 중복 링크 수와 무관하게 한 번만 제한된 노드를 읽는다', () =>
-    withController('/large-article', async ({ ctl }) => {
-      const scope = await ctl.scopeFor(ctl.session.target);
-      await ctl.evaluate(scope.target, `(() => {
+run('큰 article의 문맥 탐색은 중복 링크 수와 무관하게 한 번만 제한된 노드를 읽는다', () =>
+  withController('/large-article', async ({ ctl }) => {
+    const scope = await ctl.scopeFor(ctl.session.target);
+    await ctl.evaluate(scope.target, `(() => {
         window.__articleWalks = { created: 0, visited: 0 };
         const createTreeWalker = Document.prototype.createTreeWalker;
         Document.prototype.createTreeWalker = function (...args) {
@@ -1647,18 +1661,18 @@ try {
           return walker;
         };
       })()`, { contextId: scope.contextId });
-      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const walks = await ctl.evaluate(scope.target, 'window.__articleWalks', { contextId: scope.contextId });
-      assert.equal(walks.created, 1);
-      assert.equal(walks.visited, CONTEXT_ROW_TEXT_LIMIT + 1);
-      assert.equal(snapshot.interactiveElements.filter((item) => item.text === 'Read more').length, 31);
-      assert.ok(snapshot.interactiveElements.every((item) => !item.context || item.context.text.length <= 30));
-    }),
-  );
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const walks = await ctl.evaluate(scope.target, 'window.__articleWalks', { contextId: scope.contextId });
+    assert.equal(walks.created, 1);
+    assert.equal(walks.visited, CONTEXT_ROW_TEXT_LIMIT + 1);
+    assert.equal(snapshot.interactiveElements.filter((item) => item.text === 'Read more').length, 31);
+    assert.ok(snapshot.interactiveElements.every((item) => !item.context || item.context.text.length <= 30));
+  }),
+);
 
-  await run('type·form_input은 잠긴 입력과 beforeinput 거부를 우회하지 않는다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent(`<input id="ro" readonly value="original"><textarea id="roarea" readonly>original</textarea>
+run('type·form_input은 잠긴 입력과 beforeinput 거부를 우회하지 않는다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`<input id="ro" readonly value="original"><textarea id="roarea" readonly>original</textarea>
 <input id="disabled" disabled value="original"><textarea id="disarea" disabled>original</textarea>
 <fieldset disabled><input id="fieldset" value="original"><legend><input id="legend" value="original"></legend></fieldset>
 <input id="mask" value="123"><textarea id="maskarea">123</textarea>
@@ -1672,148 +1686,148 @@ document.getElementById('restored').addEventListener('input', (e) => {
   requestAnimationFrame(() => { e.target.value = '2026-01-01'; });
 });
 </script>`);
-      await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const refs = await readRefs(page);
-      for (const method of ['type', 'formInput']) {
-        for (const id of ['ro', 'roarea', 'disabled', 'disarea', 'fieldset']) {
-          for (const text of ['changed', '']) {
-            const result = await ctl[method](TAB_ID, { ref: refs[id], text });
-            assert.deepEqual(result, { ok: false, reason: 'not_editable' }, `${method}: ${id}`);
-            assert.equal(await page.inputValue('#' + id), 'original');
-          }
-        }
-        for (const [id, text, original] of [
-          ['mask', 'abc', '123'], ['maskarea', 'abc', '123'], ['shortmask', 'abc', '12'],
-          ['date', '2026-11-06', '2026-01-01'], ['restored', '2026-11-06', '2026-01-01'],
-        ]) {
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refs = await readRefs(page);
+    for (const method of ['type', 'formInput']) {
+      for (const id of ['ro', 'roarea', 'disabled', 'disarea', 'fieldset']) {
+        for (const text of ['changed', '']) {
           const result = await ctl[method](TAB_ID, { ref: refs[id], text });
-          assert.equal(result.ok, false, `${method}: ${id}: ${JSON.stringify(result)}`);
-          assert.equal(await page.inputValue('#' + id), original);
+          assert.deepEqual(result, { ok: false, reason: 'not_editable' }, `${method}: ${id}`);
+          assert.equal(await page.inputValue('#' + id), 'original');
         }
-        const result = await ctl[method](TAB_ID, { ref: refs.legend, text: 'allowed' });
-        assert.equal(result.ok, true, JSON.stringify(result));
-        assert.equal(await page.inputValue('#legend'), 'allowed');
       }
-    }),
-  );
+      for (const [id, text, original] of [
+        ['mask', 'abc', '123'], ['maskarea', 'abc', '123'], ['shortmask', 'abc', '12'],
+        ['date', '2026-11-06', '2026-01-01'], ['restored', '2026-11-06', '2026-01-01'],
+      ]) {
+        const result = await ctl[method](TAB_ID, { ref: refs[id], text });
+        assert.equal(result.ok, false, `${method}: ${id}: ${JSON.stringify(result)}`);
+        assert.equal(await page.inputValue('#' + id), original);
+      }
+      const result = await ctl[method](TAB_ID, { ref: refs.legend, text: 'allowed' });
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.equal(await page.inputValue('#legend'), 'allowed');
+    }
+  }),
+);
 
-  await run('type·form_input은 브라우저가 정규화한 값을 저장값과 비교한다', () =>
-    withController('/normalized', async ({ page, ctl }) => {
-      await page.setContent(`<input id="color" type="color" value="#000000">
+run('type·form_input은 브라우저가 정규화한 값을 저장값과 비교한다', () =>
+  withController('/normalized', async ({ page, ctl }) => {
+    await page.setContent(`<input id="color" type="color" value="#000000">
 <input id="dt" type="datetime-local" value="2026-01-01T00:00">
 <input id="range" type="range" min="0" max="40" value="0">
 <input id="email" type="email">
 <input id="emails" type="email" multiple>
 <textarea id="area"></textarea>
 <input id="date" type="date" value="2026-01-01">`);
-      await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const refs = await readRefs(page);
-      for (const method of ['type', 'formInput']) {
-        for (const [id, text, expected] of [
-          ['color', '#FF0000', '#ff0000'],
-          ['dt', '2026-11-06T09:30:00', '2026-11-06T09:30'],
-          ['range', '50', '40'],
-          ['email', 'hi@x.com ', 'hi@x.com'],
-          ['emails', 'a@x.com, b@x.com', 'a@x.com,b@x.com'],
-          ['area', 'a\r\nb', 'a\nb'],
-        ]) {
-          const result = await ctl[method](TAB_ID, { ref: refs[id], text });
-          assert.equal(result.ok, true, `${method}: ${id}: ${JSON.stringify(result)}`);
-          assert.equal(await page.inputValue('#' + id), expected, `${method}: ${id}`);
-        }
-        const invalid = await ctl[method](TAB_ID, { ref: refs.date, text: 'not-a-date' });
-        assert.equal(invalid.ok, false, `${method}: ${JSON.stringify(invalid)}`);
-        assert.equal(await page.inputValue('#date'), '2026-01-01', `${method}: invalid date value`);
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refs = await readRefs(page);
+    for (const method of ['type', 'formInput']) {
+      for (const [id, text, expected] of [
+        ['color', '#FF0000', '#ff0000'],
+        ['dt', '2026-11-06T09:30:00', '2026-11-06T09:30'],
+        ['range', '50', '40'],
+        ['email', 'hi@x.com ', 'hi@x.com'],
+        ['emails', 'a@x.com, b@x.com', 'a@x.com,b@x.com'],
+        ['area', 'a\r\nb', 'a\nb'],
+      ]) {
+        const result = await ctl[method](TAB_ID, { ref: refs[id], text });
+        assert.equal(result.ok, true, `${method}: ${id}: ${JSON.stringify(result)}`);
+        assert.equal(await page.inputValue('#' + id), expected, `${method}: ${id}`);
       }
-    }),
-  );
+      const invalid = await ctl[method](TAB_ID, { ref: refs.date, text: 'not-a-date' });
+      assert.equal(invalid.ok, false, `${method}: ${JSON.stringify(invalid)}`);
+      assert.equal(await page.inputValue('#date'), '2026-01-01', `${method}: invalid date value`);
+    }
+  }),
+);
 
-  await run('type 비우기는 취소된 beforeinput과 차단된 Backspace를 성공으로 보고하지 않는다', () =>
-    withController('/clear-blocked', async ({ page, ctl }) => {
-      await page.setContent(`<div id="editor" contenteditable="true">keep</div>
+run('type 비우기는 취소된 beforeinput과 차단된 Backspace를 성공으로 보고하지 않는다', () =>
+  withController('/clear-blocked', async ({ page, ctl }) => {
+    await page.setContent(`<div id="editor" contenteditable="true">keep</div>
 <input id="blocked" value="keep">
 <script>
 document.getElementById('editor').addEventListener('beforeinput', (e) => e.preventDefault());
 document.getElementById('blocked').addEventListener('keydown', (e) => { if (e.key === 'Backspace') e.preventDefault(); });
 </script>`);
-      await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const refs = await readRefs(page);
-      assert.deepEqual(await ctl.type(TAB_ID, { ref: refs.editor, text: '' }), { ok: false, reason: 'not_editable' });
-      assert.equal(await page.textContent('#editor'), 'keep');
-      assert.deepEqual(await ctl.type(TAB_ID, { ref: refs.blocked, text: '' }), { ok: false, reason: 'not_cleared' });
-      assert.equal(await page.inputValue('#blocked'), 'keep');
-    }),
-  );
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refs = await readRefs(page);
+    assert.deepEqual(await ctl.type(TAB_ID, { ref: refs.editor, text: '' }), { ok: false, reason: 'not_editable' });
+    assert.equal(await page.textContent('#editor'), 'keep');
+    assert.deepEqual(await ctl.type(TAB_ID, { ref: refs.blocked, text: '' }), { ok: false, reason: 'not_cleared' });
+    assert.equal(await page.inputValue('#blocked'), 'keep');
+  }),
+);
 
-  await run('type·form_input은 보이지 않는 ref를 포커스하지 못하면 포커스된 다른 입력에 글자를 쓰지 않는다', () =>
-    withController('/hidden-ref', async ({ page, ctl }) => {
-      await page.setContent(`<input id="target" value="orig"><input id="other" value="keep">`);
-      await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const refs = await readRefs(page);
-      for (const method of ['type', 'formInput']) {
-        await page.focus('#other');
-        await page.$eval('#target', (el) => { el.style.display = 'none'; });
-        assert.deepEqual(await ctl[method](TAB_ID, { ref: refs.target, text: 'NEW' }), { ok: false, reason: 'not_focusable' }, method);
-        assert.equal(await page.inputValue('#other'), 'keep');
-        await page.$eval('#target', (el) => { el.style.display = ''; });
-        assert.equal(await page.inputValue('#target'), 'orig');
-      }
-    }),
-  );
+run('type·form_input은 보이지 않는 ref를 포커스하지 못하면 포커스된 다른 입력에 글자를 쓰지 않는다', () =>
+  withController('/hidden-ref', async ({ page, ctl }) => {
+    await page.setContent(`<input id="target" value="orig"><input id="other" value="keep">`);
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refs = await readRefs(page);
+    for (const method of ['type', 'formInput']) {
+      await page.focus('#other');
+      await page.$eval('#target', (el) => { el.style.display = 'none'; });
+      assert.deepEqual(await ctl[method](TAB_ID, { ref: refs.target, text: 'NEW' }), { ok: false, reason: 'not_focusable' }, method);
+      assert.equal(await page.inputValue('#other'), 'keep');
+      await page.$eval('#target', (el) => { el.style.display = ''; });
+      assert.equal(await page.inputValue('#target'), 'orig');
+    }
+  }),
+);
 
-  await run('type·form_input은 편집기 기존 글자와 겹치는 입력을 적용된 것으로 보고하지 않는다', () =>
-    withController('/contains-check', async ({ page, ctl }) => {
-      await page.setContent(`<div id="editor" contenteditable="true">원본 글</div>
+run('type·form_input은 편집기 기존 글자와 겹치는 입력을 적용된 것으로 보고하지 않는다', () =>
+  withController('/contains-check', async ({ page, ctl }) => {
+    await page.setContent(`<div id="editor" contenteditable="true">원본 글</div>
 <script>
 document.getElementById('editor').addEventListener('beforeinput', (e) => e.preventDefault());
 </script>`);
-      await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const refs = await readRefs(page);
-      for (const method of ['type', 'formInput']) {
-        assert.deepEqual(await ctl[method](TAB_ID, { ref: refs.editor, text: '원본' }), { ok: false, reason: 'value_rejected', value: '원본 글' }, method);
-        assert.equal(await page.textContent('#editor'), '원본 글');
-      }
-    }),
-  );
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refs = await readRefs(page);
+    for (const method of ['type', 'formInput']) {
+      assert.deepEqual(await ctl[method](TAB_ID, { ref: refs.editor, text: '원본' }), { ok: false, reason: 'value_rejected', value: '원본 글' }, method);
+      assert.equal(await page.textContent('#editor'), '원본 글');
+    }
+  }),
+);
 
-  await run('type 비우기는 Backspace가 막힌 편집기와 날짜 입력도 직접 비우고 값을 확인한다', () =>
-    withController('/clear-fallback', async ({ page, ctl }) => {
-      await page.setContent(`<div id="editor" contenteditable="true">keep</div>
+run('type 비우기는 Backspace가 막힌 편집기와 날짜 입력도 직접 비우고 값을 확인한다', () =>
+  withController('/clear-fallback', async ({ page, ctl }) => {
+    await page.setContent(`<div id="editor" contenteditable="true">keep</div>
 <input id="date" type="date" value="2026-01-01">
 <script>
 for (const id of ['editor', 'date']) {
   document.getElementById(id).addEventListener('keydown', (e) => { if (e.key === 'Backspace') e.preventDefault(); });
 }
 </script>`);
-      await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const refs = await readRefs(page);
-      const editor = await ctl.type(TAB_ID, { ref: refs.editor, text: '' });
-      assert.equal(editor.ok, true, JSON.stringify(editor));
-      assert.equal(editor.detail, 'replaced 4 chars');
-      assert.equal(await page.textContent('#editor'), '');
-      const date = await ctl.type(TAB_ID, { ref: refs.date, text: '' });
-      assert.equal(date.ok, true, JSON.stringify(date));
-      assert.equal(date.detail, 'replaced 10 chars');
-      assert.equal(await page.inputValue('#date'), '');
-    }),
-  );
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refs = await readRefs(page);
+    const editor = await ctl.type(TAB_ID, { ref: refs.editor, text: '' });
+    assert.equal(editor.ok, true, JSON.stringify(editor));
+    assert.equal(editor.detail, 'replaced 4 chars');
+    assert.equal(await page.textContent('#editor'), '');
+    const date = await ctl.type(TAB_ID, { ref: refs.date, text: '' });
+    assert.equal(date.ok, true, JSON.stringify(date));
+    assert.equal(date.detail, 'replaced 10 chars');
+    assert.equal(await page.inputValue('#date'), '');
+  }),
+);
 
-  await run('type 비우기는 날짜 입력에 부분 삭제 상태를 남기지 않는다', () =>
-    withController('/clear-date', async ({ page, ctl }) => {
-      await page.setContent(`<input id="date" type="date" value="2026-01-15">`);
-      await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const refs = await readRefs(page);
-      const result = await ctl.type(TAB_ID, { ref: refs.date, text: '' });
-      assert.equal(result.ok, true, JSON.stringify(result));
-      assert.equal(await page.inputValue('#date'), '');
-      assert.equal(await page.$eval('#date', (el) => el.validity.badInput), false);
-    }),
-  );
+run('type 비우기는 날짜 입력에 부분 삭제 상태를 남기지 않는다', () =>
+  withController('/clear-date', async ({ page, ctl }) => {
+    await page.setContent(`<input id="date" type="date" value="2026-01-15">`);
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refs = await readRefs(page);
+    const result = await ctl.type(TAB_ID, { ref: refs.date, text: '' });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(await page.inputValue('#date'), '');
+    assert.equal(await page.$eval('#date', (el) => el.validity.badInput), false);
+  }),
+);
 
-  await run('type·form_input은 무입력 잘림과 거부된 값을 실제 저장값과 함께 실패로 보고한다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      for (const method of ['type', 'formInput']) {
-        await page.setContent(`<input id="zero" maxlength="0">
+run('type·form_input은 무입력 잘림과 거부된 값을 실제 저장값과 함께 실패로 보고한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    for (const method of ['type', 'formInput']) {
+      await page.setContent(`<input id="zero" maxlength="0">
 <input id="locked" readonly maxlength="5">
 <input id="blocked" value="2026-01-01">
 <input id="limited" maxlength="5" value="abcde">
@@ -1822,40 +1836,40 @@ for (const id of ['editor', 'date']) {
 <script>
 document.getElementById('blocked').addEventListener('beforeinput', (e) => e.preventDefault());
 </script>`);
-        await page.$$eval('input', (elements) => elements.forEach((el, index) => el.setAttribute('data-agy-ref', String(index + 1))));
-        const refs = await readRefs(page);
-        const locked = await ctl[method](TAB_ID, { ref: refs.locked, text: 'abcdefghij' });
-        assert.deepEqual(locked, { ok: false, reason: 'not_editable' });
-        assert.equal(await page.inputValue('#locked'), '');
-        for (const [id, text] of [
-          ['zero', 'abc'],
-          ['blocked', '2026'],
-          ['limited', 'abcdefghij'],
-          ['number', '12abc'],
-          ['number', '1,200'],
-          ['number', '$50'],
-          ['date', '2026-13-45'],
-        ]) {
-          const result = await ctl[method](TAB_ID, { ref: refs[id], text });
-          assert.equal(result.ok, false, `${method}: ${id}: ${text}`);
-          assert.equal(result.reason, 'value_rejected');
-          assert.equal(result.value, await page.inputValue('#' + id));
-          assert.equal(result.detail, undefined);
-        }
-        assert.equal(await page.inputValue('#blocked'), '2026-01-01');
-        assert.equal(await page.inputValue('#limited'), 'abcde');
-        assert.equal(await page.inputValue('#date'), '2026-01-01');
-        const valid = await ctl[method](TAB_ID, { ref: refs.number, text: '1200' });
-        assert.equal(valid.ok, true, JSON.stringify(valid));
-        assert.equal(await page.inputValue('#number'), '1200');
+      await page.$$eval('input', (elements) => elements.forEach((el, index) => el.setAttribute('data-agy-ref', String(index + 1))));
+      const refs = await readRefs(page);
+      const locked = await ctl[method](TAB_ID, { ref: refs.locked, text: 'abcdefghij' });
+      assert.deepEqual(locked, { ok: false, reason: 'not_editable' });
+      assert.equal(await page.inputValue('#locked'), '');
+      for (const [id, text] of [
+        ['zero', 'abc'],
+        ['blocked', '2026'],
+        ['limited', 'abcdefghij'],
+        ['number', '12abc'],
+        ['number', '1,200'],
+        ['number', '$50'],
+        ['date', '2026-13-45'],
+      ]) {
+        const result = await ctl[method](TAB_ID, { ref: refs[id], text });
+        assert.equal(result.ok, false, `${method}: ${id}: ${text}`);
+        assert.equal(result.reason, 'value_rejected');
+        assert.equal(result.value, await page.inputValue('#' + id));
+        assert.equal(result.detail, undefined);
       }
-    }),
-  );
+      assert.equal(await page.inputValue('#blocked'), '2026-01-01');
+      assert.equal(await page.inputValue('#limited'), 'abcde');
+      assert.equal(await page.inputValue('#date'), '2026-01-01');
+      const valid = await ctl[method](TAB_ID, { ref: refs.number, text: '1200' });
+      assert.equal(valid.ok, true, JSON.stringify(valid));
+      assert.equal(await page.inputValue('#number'), '1200');
+    }
+  }),
+);
 
-  await run('type·form_input은 거부된 민감 입력값을 마스킹하고 비우기 실패에도 실제 값을 싣는다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      for (const method of ['type', 'formInput']) {
-        await page.setContent(`<input id="pw" type="password" value="hunter22">
+run('type·form_input은 거부된 민감 입력값을 마스킹하고 비우기 실패에도 실제 값을 싣는다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    for (const method of ['type', 'formInput']) {
+      await page.setContent(`<input id="pw" type="password" value="hunter22">
 <input id="shortpw" type="password" maxlength="5">
 <div id="rrn" contenteditable="true" aria-label="주민등록번호">123456</div>
 <input id="expiry" type="month" autocomplete="cc-exp" value="2030-01">
@@ -1869,129 +1883,129 @@ for (const id of ['expiry', 'birth']) {
   el.addEventListener('input', () => { el.value = kept; });
 }
 </script>`);
-        await page.$$eval('input, [contenteditable]', (elements) => elements.forEach((el, index) => el.setAttribute('data-agy-ref', String(index + 1))));
-        const refs = await readRefs(page);
-        for (const [id, text, value] of [
-          ['pw', 'abc', '(filled, 8 chars)'],
-          ['rrn', 'abc', '(filled, 6 chars)'],
-          ['expiry', '2031-02', '(filled, 7 chars)'],
-          ['plain', 'abc', 'visible'],
-        ]) {
-          assert.deepEqual(await ctl[method](TAB_ID, { ref: refs[id], text }), { ok: false, reason: 'value_rejected', value }, `${method}: ${id}`);
-        }
-        assert.deepEqual(await ctl[method](TAB_ID, { ref: refs.birth, text: '' }), { ok: false, reason: 'value_rejected', value: '2026-01-01' }, method);
-        const truncated = await ctl[method](TAB_ID, { ref: refs.shortpw, text: 'abcdefghij' });
-        assert.equal(truncated.ok, true, JSON.stringify(truncated));
-        assert.equal(truncated.detail, 'truncated by maxlength 5: "(filled, 5 chars)"', method);
-      }
-    }),
-  );
-
-  await run('type과 form_input은 maxlength를 지키고 잘린 실제 값을 보고한다', () =>
-    withController('/maxlength', async ({ page, ctl }) => {
-      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.match(formatObservationLines(snapshot.interactiveElements), /maxlength=5/);
+      await page.$$eval('input, [contenteditable]', (elements) => elements.forEach((el, index) => el.setAttribute('data-agy-ref', String(index + 1))));
       const refs = await readRefs(page);
-      for (const method of ['type', 'formInput']) {
-        for (const [id, text, expected, limit] of [
-          ['limited', '1234567890', '12345', 5],
-          ['area', 'abcdefghijkl', 'abcdefgh', 8],
-          ['limited', 'abcde', 'abcde', null],
-          ['limited', 'abc', 'abc', null],
-          ['limited', '', '', null],
-          ['free', 'unlimited text', 'unlimited text', null],
-          ['invalid', 'unlimited text', 'unlimited text', null],
-          ['limited', '가😀나다라', '가😀나다', 5],
-          ['tiny', '🙂🙂', '🙂', 3],
-        ]) {
-          if (limit !== null) await page.$eval('#' + id, (el) => { el.value = ''; });
-          const result = await ctl[method](TAB_ID, { ref: refs[id], text });
-          assert.equal(result.ok, true, JSON.stringify(result));
-          assert.equal(await page.$eval('#' + id, (el) => el.value), expected);
-          if (limit !== null) assert.ok(result.detail.startsWith(`truncated by maxlength ${limit}: ${JSON.stringify(expected)}`));
-          else assert.ok(!result.detail?.includes('truncated'));
-        }
+      for (const [id, text, value] of [
+        ['pw', 'abc', '(filled, 8 chars)'],
+        ['rrn', 'abc', '(filled, 6 chars)'],
+        ['expiry', '2031-02', '(filled, 7 chars)'],
+        ['plain', 'abc', 'visible'],
+      ]) {
+        assert.deepEqual(await ctl[method](TAB_ID, { ref: refs[id], text }), { ok: false, reason: 'value_rejected', value }, `${method}: ${id}`);
       }
-    }),
-  );
+      assert.deepEqual(await ctl[method](TAB_ID, { ref: refs.birth, text: '' }), { ok: false, reason: 'value_rejected', value: '2026-01-01' }, method);
+      const truncated = await ctl[method](TAB_ID, { ref: refs.shortpw, text: 'abcdefghij' });
+      assert.equal(truncated.ok, true, JSON.stringify(truncated));
+      assert.equal(truncated.detail, 'truncated by maxlength 5: "(filled, 5 chars)"', method);
+    }
+  }),
+);
 
-  await run('type은 기존 글 뒤에 덧붙이고 교체·비우기에서 사라진 글자 수를 보고한다', () =>
-    withController('/rich-editor', async ({ page, ctl }) => {
-      await page.setContent(`<input id="input" value="기존"><textarea id="area">기존 메모</textarea><div id="ce" contenteditable="true"><p>인사</p><blockquote>인용문</blockquote><p>서명</p></div>`);
-      await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const refs = await readRefs(page);
-      for (const id of ['input', 'area', 'ce']) {
-        const read = () => page.$eval('#' + id, (el) => 'value' in el ? el.value : el.textContent);
-        const before = await read();
-        const appended = await ctl.type(TAB_ID, { ref: refs[id], text: ' 추가', append: true });
-        assert.equal(appended.ok, true, JSON.stringify(appended));
-        assert.equal(await read(), before + ' 추가');
-        assert.ok(!appended.detail?.includes('replaced'));
-        if (id === 'ce') assert.equal(await page.locator('#ce blockquote').textContent(), '인용문');
-        const unchanged = await ctl.type(TAB_ID, { ref: refs[id], text: '', append: true });
-        assert.equal(unchanged.ok, true);
-        assert.equal(await read(), before + ' 추가');
-        const replaced = await ctl.type(TAB_ID, { ref: refs[id], text: '새 글' });
-        assert.equal(replaced.ok, true);
-        assert.equal(await read(), '새 글');
-        assert.equal(replaced.detail, `replaced ${before.length + 3} chars`);
-        const cleared = await ctl.type(TAB_ID, { ref: refs[id], text: '' });
-        assert.equal(cleared.ok, true);
-        assert.equal(await read(), '');
-        assert.equal(cleared.detail, 'replaced 3 chars');
-        const empty = await ctl.type(TAB_ID, { ref: refs[id], text: '처음' });
-        assert.equal(empty.ok, true);
-        assert.ok(!empty.detail?.includes('replaced'));
-        const form = await ctl.formInput(TAB_ID, { ref: refs[id], text: '폼 교체' });
-        assert.equal(form.ok, true);
-        assert.equal(await read(), '폼 교체');
-        assert.equal(form.detail, 'replaced 2 chars');
+run('type과 form_input은 maxlength를 지키고 잘린 실제 값을 보고한다', () =>
+  withController('/maxlength', async ({ page, ctl }) => {
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.match(formatObservationLines(snapshot.interactiveElements), /maxlength=5/);
+    const refs = await readRefs(page);
+    for (const method of ['type', 'formInput']) {
+      for (const [id, text, expected, limit] of [
+        ['limited', '1234567890', '12345', 5],
+        ['area', 'abcdefghijkl', 'abcdefgh', 8],
+        ['limited', 'abcde', 'abcde', null],
+        ['limited', 'abc', 'abc', null],
+        ['limited', '', '', null],
+        ['free', 'unlimited text', 'unlimited text', null],
+        ['invalid', 'unlimited text', 'unlimited text', null],
+        ['limited', '가😀나다라', '가😀나다', 5],
+        ['tiny', '🙂🙂', '🙂', 3],
+      ]) {
+        if (limit !== null) await page.$eval('#' + id, (el) => { el.value = ''; });
+        const result = await ctl[method](TAB_ID, { ref: refs[id], text });
+        assert.equal(result.ok, true, JSON.stringify(result));
+        assert.equal(await page.$eval('#' + id, (el) => el.value), expected);
+        if (limit !== null) assert.ok(result.detail.startsWith(`truncated by maxlength ${limit}: ${JSON.stringify(expected)}`));
+        else assert.ok(!result.detail?.includes('truncated'));
       }
-    }),
-  );
+    }
+  }),
+);
 
-  await run('append는 Selection API를 지원하지 않는 input에서도 기존 값 뒤에 입력한다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      const cases = [
-        ['number', '12', '34', '1234'],
-        ['email', 'user', '@example.com', 'user@example.com'],
-        ['date', '', '2026-10-26', '2026-10-26'],
-        ['time', '', '12:34', '12:34'],
-        ['color', '#123456', '', '#123456'],
-        ['range', '12', '3', '123'],
-      ];
-      await page.setContent(cases.map(([type, value]) => `<input id="${type}" type="${type}" value="${value}" max="1000">`).join(''));
-      await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const refs = await readRefs(page);
-      for (const [type, , text, expected] of cases) {
-        const result = await ctl.type(TAB_ID, { ref: refs[type], text, append: true });
-        assert.equal(result.ok, true, `${type}: ${JSON.stringify(result)}`);
-        assert.equal(await page.inputValue('#' + type), expected, type);
-        const unchanged = await ctl.type(TAB_ID, { ref: refs[type], text: '', append: true });
-        assert.equal(unchanged.ok, true);
-        assert.equal(await page.inputValue('#' + type), expected, type);
-      }
-    }),
-  );
+run('type은 기존 글 뒤에 덧붙이고 교체·비우기에서 사라진 글자 수를 보고한다', () =>
+  withController('/rich-editor', async ({ page, ctl }) => {
+    await page.setContent(`<input id="input" value="기존"><textarea id="area">기존 메모</textarea><div id="ce" contenteditable="true"><p>인사</p><blockquote>인용문</blockquote><p>서명</p></div>`);
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refs = await readRefs(page);
+    for (const id of ['input', 'area', 'ce']) {
+      const read = () => page.$eval('#' + id, (el) => 'value' in el ? el.value : el.textContent);
+      const before = await read();
+      const appended = await ctl.type(TAB_ID, { ref: refs[id], text: ' 추가', append: true });
+      assert.equal(appended.ok, true, JSON.stringify(appended));
+      assert.equal(await read(), before + ' 추가');
+      assert.ok(!appended.detail?.includes('replaced'));
+      if (id === 'ce') assert.equal(await page.locator('#ce blockquote').textContent(), '인용문');
+      const unchanged = await ctl.type(TAB_ID, { ref: refs[id], text: '', append: true });
+      assert.equal(unchanged.ok, true);
+      assert.equal(await read(), before + ' 추가');
+      const replaced = await ctl.type(TAB_ID, { ref: refs[id], text: '새 글' });
+      assert.equal(replaced.ok, true);
+      assert.equal(await read(), '새 글');
+      assert.equal(replaced.detail, `replaced ${before.length + 3} chars`);
+      const cleared = await ctl.type(TAB_ID, { ref: refs[id], text: '' });
+      assert.equal(cleared.ok, true);
+      assert.equal(await read(), '');
+      assert.equal(cleared.detail, 'replaced 3 chars');
+      const empty = await ctl.type(TAB_ID, { ref: refs[id], text: '처음' });
+      assert.equal(empty.ok, true);
+      assert.ok(!empty.detail?.includes('replaced'));
+      const form = await ctl.formInput(TAB_ID, { ref: refs[id], text: '폼 교체' });
+      assert.equal(form.ok, true);
+      assert.equal(await read(), '폼 교체');
+      assert.equal(form.detail, 'replaced 2 chars');
+    }
+  }),
+);
 
-  await run('append는 maxlength의 남은 공간만 채우고 잘림 결과를 유지한다', () =>
-    withController('/maxlength', async ({ page, ctl }) => {
-      await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const refs = await readRefs(page);
-      await ctl.type(TAB_ID, { ref: refs.limited, text: 'abc' });
-      const result = await ctl.type(TAB_ID, { ref: refs.limited, text: 'defgh', append: true });
-      assert.equal(result.ok, true);
-      assert.equal(await page.inputValue('#limited'), 'abcde');
-      assert.equal(result.detail, 'truncated by maxlength 5: "abcde"');
-      const full = await ctl.type(TAB_ID, { ref: refs.limited, text: 'f', append: true });
-      assert.deepEqual(full, { ok: false, reason: 'value_rejected', value: 'abcde' });
-      assert.equal(await page.inputValue('#limited'), 'abcde');
-    }),
-  );
+run('append는 Selection API를 지원하지 않는 input에서도 기존 값 뒤에 입력한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const cases = [
+      ['number', '12', '34', '1234'],
+      ['email', 'user', '@example.com', 'user@example.com'],
+      ['date', '', '2026-10-26', '2026-10-26'],
+      ['time', '', '12:34', '12:34'],
+      ['color', '#123456', '', '#123456'],
+      ['range', '12', '3', '123'],
+    ];
+    await page.setContent(cases.map(([type, value]) => `<input id="${type}" type="${type}" value="${value}" max="1000">`).join(''));
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refs = await readRefs(page);
+    for (const [type, , text, expected] of cases) {
+      const result = await ctl.type(TAB_ID, { ref: refs[type], text, append: true });
+      assert.equal(result.ok, true, `${type}: ${JSON.stringify(result)}`);
+      assert.equal(await page.inputValue('#' + type), expected, type);
+      const unchanged = await ctl.type(TAB_ID, { ref: refs[type], text: '', append: true });
+      assert.equal(unchanged.ok, true);
+      assert.equal(await page.inputValue('#' + type), expected, type);
+    }
+  }),
+);
 
-  await run('범위형 위젯의 현재 값과 경계 및 미정 진행 상태를 관찰한다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent(`
+run('append는 maxlength의 남은 공간만 채우고 잘림 결과를 유지한다', () =>
+  withController('/maxlength', async ({ page, ctl }) => {
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refs = await readRefs(page);
+    await ctl.type(TAB_ID, { ref: refs.limited, text: 'abc' });
+    const result = await ctl.type(TAB_ID, { ref: refs.limited, text: 'defgh', append: true });
+    assert.equal(result.ok, true);
+    assert.equal(await page.inputValue('#limited'), 'abcde');
+    assert.equal(result.detail, 'truncated by maxlength 5: "abcde"');
+    const full = await ctl.type(TAB_ID, { ref: refs.limited, text: 'f', append: true });
+    assert.deepEqual(full, { ok: false, reason: 'value_rejected', value: 'abcde' });
+    assert.equal(await page.inputValue('#limited'), 'abcde');
+  }),
+);
+
+run('범위형 위젯의 현재 값과 경계 및 미정 진행 상태를 관찰한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
         <div role="slider" aria-label="Rating" aria-valuenow="7" aria-valuetext="7 of 10" aria-valuemin="1" aria-valuemax="10">Rating</div>
         <input type="range" aria-label="Volume" value="40">
         <input type="range" aria-label="Balance" min="-10" max="10" value="0">
@@ -2008,1319 +2022,1319 @@ for (const id of ['expiry', 'birth']) {
         <input type="range" aria-label="Brightness" min="0" max="20" value="5" aria-valuenow="99" aria-valuemin="50" aria-valuemax="60">
         <meter aria-label="Load" min="0" max="10" value="4" aria-valuenow="9"></meter>
       `);
-      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const rows = formatObservationLines(snapshot.interactiveElements);
-      for (const expected of [
-        'slider "Rating" value="7 of 10" min="1" max="10"',
-        'slider "Volume" value="40" min="0" max="100"',
-        'slider "Balance" value="0" min="-10" max="10"',
-        'spinbutton "Quantity" value="0"',
-        'progressbar "Upload" value="40" min="0" max="100"',
-        'meter "Battery" value="Half full" min="0" max="100"',
-        'meter "Disk" value="72" min="0" max="100"',
-        'meter "Ratio" value="0.5" min="0" max="1"',
-        'progressbar "Download" value="3" min="0" max="10"',
-        'progressbar "Waiting" min="0" max="1"',
-        'progressbar "Pending" min="0" max="100"',
-        'slider "0" value="0" min="0" max="100"',
-        'slider "Brightness" value="5" min="0" max="20"',
-        'meter "Load" value="4" min="0" max="10"',
-        'spinbutton "PIN" value="(filled, 4 chars)"',
-      ]) assert.ok(rows.includes(expected), rows);
-      const quantity = snapshot.interactiveElements.find((el) => el.ariaLabel === 'Quantity');
-      assert.equal(quantity.min, undefined);
-      assert.equal(quantity.max, undefined);
-      assert.ok(!rows.includes('1234'), rows);
-      await page.locator('[aria-label="Rating"]').evaluate((el) => el.removeAttribute('aria-valuetext'));
-      const updated = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.ok(formatObservationLines(updated.interactiveElements).includes('slider "Rating" value="7" min="1" max="10"'));
-    }),
-  );
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const rows = formatObservationLines(snapshot.interactiveElements);
+    for (const expected of [
+      'slider "Rating" value="7 of 10" min="1" max="10"',
+      'slider "Volume" value="40" min="0" max="100"',
+      'slider "Balance" value="0" min="-10" max="10"',
+      'spinbutton "Quantity" value="0"',
+      'progressbar "Upload" value="40" min="0" max="100"',
+      'meter "Battery" value="Half full" min="0" max="100"',
+      'meter "Disk" value="72" min="0" max="100"',
+      'meter "Ratio" value="0.5" min="0" max="1"',
+      'progressbar "Download" value="3" min="0" max="10"',
+      'progressbar "Waiting" min="0" max="1"',
+      'progressbar "Pending" min="0" max="100"',
+      'slider "0" value="0" min="0" max="100"',
+      'slider "Brightness" value="5" min="0" max="20"',
+      'meter "Load" value="4" min="0" max="10"',
+      'spinbutton "PIN" value="(filled, 4 chars)"',
+    ]) assert.ok(rows.includes(expected), rows);
+    const quantity = snapshot.interactiveElements.find((el) => el.ariaLabel === 'Quantity');
+    assert.equal(quantity.min, undefined);
+    assert.equal(quantity.max, undefined);
+    assert.ok(!rows.includes('1234'), rows);
+    await page.locator('[aria-label="Rating"]').evaluate((el) => el.removeAttribute('aria-valuetext'));
+    const updated = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.ok(formatObservationLines(updated.interactiveElements).includes('slider "Rating" value="7" min="1" max="10"'));
+  }),
+);
 
-  await run('라벨이 있는 편집기 값을 관찰에 표시하고 민감한 값은 가린다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      const cases = [
-        ['editable', 'contenteditable="true"', '메모 내용', '오늘 14시 회의 안건 정리'],
-        ['plain', 'contenteditable="plaintext-only"', '회의 기록', '결정 사항'],
-        ['textbox', 'role="textbox"', '댓글 작성', '잘 읽었습니다!'],
-        ['searchbox', 'role="searchbox"', '문서 검색', '회의록'],
-        ['card', 'contenteditable="true"', '카드 번호', '1234-5678-9012-3456', '(filled, 19 chars)'],
-        ['empty', 'contenteditable="true"', '빈 메모', ''],
-      ];
-      await page.setContent(cases.map(([id, attributes, label, value]) => `<div id="${id}" ${attributes} aria-label="${label}" style="min-height:30px">${value}</div>`).join(''));
-      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      for (const [id, , label, value, masked] of cases) {
-        const editor = snapshot.interactiveElements.find((el) => el.id === id);
-        assert.ok(editor, id);
-        assert.equal(editor.value, masked ?? value, id);
-        const observation = formatObservationLines([editor]);
-        assert.ok(observation.includes(`"${label}"`), observation);
-        if (value) assert.ok(observation.includes(`value="${masked ?? value}"`), observation);
-        else assert.ok(!observation.includes('value='), observation);
-        if (masked) {
-          assert.ok(!JSON.stringify(editor).includes(value));
-          assert.ok(!observation.includes(value));
-        }
+run('라벨이 있는 편집기 값을 관찰에 표시하고 민감한 값은 가린다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const cases = [
+      ['editable', 'contenteditable="true"', '메모 내용', '오늘 14시 회의 안건 정리'],
+      ['plain', 'contenteditable="plaintext-only"', '회의 기록', '결정 사항'],
+      ['textbox', 'role="textbox"', '댓글 작성', '잘 읽었습니다!'],
+      ['searchbox', 'role="searchbox"', '문서 검색', '회의록'],
+      ['card', 'contenteditable="true"', '카드 번호', '1234-5678-9012-3456', '(filled, 19 chars)'],
+      ['empty', 'contenteditable="true"', '빈 메모', ''],
+    ];
+    await page.setContent(cases.map(([id, attributes, label, value]) => `<div id="${id}" ${attributes} aria-label="${label}" style="min-height:30px">${value}</div>`).join(''));
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    for (const [id, , label, value, masked] of cases) {
+      const editor = snapshot.interactiveElements.find((el) => el.id === id);
+      assert.ok(editor, id);
+      assert.equal(editor.value, masked ?? value, id);
+      const observation = formatObservationLines([editor]);
+      assert.ok(observation.includes(`"${label}"`), observation);
+      if (value) assert.ok(observation.includes(`value="${masked ?? value}"`), observation);
+      else assert.ok(!observation.includes('value='), observation);
+      if (masked) {
+        assert.ok(!JSON.stringify(editor).includes(value));
+        assert.ok(!observation.includes(value));
       }
-    }),
-  );
+    }
+  }),
+);
 
-  await run('버튼형 input의 value가 관찰에 보존되고 aria-label과 다르면 value로 표시된다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent(`
+run('버튼형 input의 value가 관찰에 보존되고 aria-label과 다르면 value로 표시된다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
         <input id="submit-btn" type="submit" value="Go" aria-label="Submit form">
         <input id="button-btn" type="button" value="Execute" aria-label="Run action">
         <input id="reset-btn" type="reset" value="Clear" aria-label="Reset form">
         <input id="plain-submit" type="submit" value="Send">
       `);
-      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const submit = snapshot.interactiveElements.find((el) => el.id === 'submit-btn');
-      const button = snapshot.interactiveElements.find((el) => el.id === 'button-btn');
-      const reset = snapshot.interactiveElements.find((el) => el.id === 'reset-btn');
-      const plain = snapshot.interactiveElements.find((el) => el.id === 'plain-submit');
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const submit = snapshot.interactiveElements.find((el) => el.id === 'submit-btn');
+    const button = snapshot.interactiveElements.find((el) => el.id === 'button-btn');
+    const reset = snapshot.interactiveElements.find((el) => el.id === 'reset-btn');
+    const plain = snapshot.interactiveElements.find((el) => el.id === 'plain-submit');
 
-      assert.ok(submit);
-      assert.equal(submit.value, 'Go');
-      assert.match(formatObservationLines([submit]), /button "Submit form" value="Go"/);
+    assert.ok(submit);
+    assert.equal(submit.value, 'Go');
+    assert.match(formatObservationLines([submit]), /button "Submit form" value="Go"/);
 
-      assert.ok(button);
-      assert.equal(button.value, 'Execute');
-      assert.match(formatObservationLines([button]), /button "Run action" value="Execute"/);
+    assert.ok(button);
+    assert.equal(button.value, 'Execute');
+    assert.match(formatObservationLines([button]), /button "Run action" value="Execute"/);
 
-      assert.ok(reset);
-      assert.equal(reset.value, 'Clear');
-      assert.match(formatObservationLines([reset]), /button "Reset form" value="Clear"/);
+    assert.ok(reset);
+    assert.equal(reset.value, 'Clear');
+    assert.match(formatObservationLines([reset]), /button "Reset form" value="Clear"/);
 
-      assert.ok(plain);
-      assert.equal(plain.value, 'Send');
-      assert.match(formatObservationLines([plain]), /button "Send"/);
-    }),
-  );
+    assert.ok(plain);
+    assert.equal(plain.value, 'Send');
+    assert.match(formatObservationLines([plain]), /button "Send"/);
+  }),
+);
 
-  await run('contenteditable에 여러 문단을 type하면 검증 폴백이 편집기 DOM을 덮어쓰지 않고 문단이 나뉜 채 남는다', () =>
-    withController('/rich-editor', async ({ page, ctl }) => {
-      await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const refs = await readRefs(page);
-      assert.ok(refs.ce, 'ref 없음');
-      const typed = await ctl.type(TAB_ID, { ref: refs.ce, text: '첫 문단입니다.\n\n둘째 문단입니다.' });
-      assert.equal(typed.ok, true, JSON.stringify(typed));
-      const paragraphs = await page.$eval('#ce', (el) => el.innerText.split('\n').map((line) => line.trim()).filter(Boolean));
-      assert.deepStrictEqual(paragraphs, ['첫 문단입니다.', '둘째 문단입니다.']);
-    }),
-  );
+run('contenteditable에 여러 문단을 type하면 검증 폴백이 편집기 DOM을 덮어쓰지 않고 문단이 나뉜 채 남는다', () =>
+  withController('/rich-editor', async ({ page, ctl }) => {
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refs = await readRefs(page);
+    assert.ok(refs.ce, 'ref 없음');
+    const typed = await ctl.type(TAB_ID, { ref: refs.ce, text: '첫 문단입니다.\n\n둘째 문단입니다.' });
+    assert.equal(typed.ok, true, JSON.stringify(typed));
+    const paragraphs = await page.$eval('#ce', (el) => el.innerText.split('\n').map((line) => line.trim()).filter(Boolean));
+    assert.deepStrictEqual(paragraphs, ['첫 문단입니다.', '둘째 문단입니다.']);
+  }),
+);
 
-  await run('plaintext-only 편집기가 textbox로 보이고 type으로 입력되며 민감한 값은 가려진다', () =>
-    withController('/plain-editor', async ({ page, ctl }) => {
-      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const editor = snapshot.interactiveElements.find((el) => el.id === 'plain');
-      const card = snapshot.interactiveElements.find((el) => el.id === 'card');
-      assert.equal(editor?.role, 'textbox');
-      assert.equal(card?.role, 'textbox');
-      const typed = await ctl.type(TAB_ID, { ref: editor.ref, text: 'hello agent' });
-      assert.equal(typed.ok, true, JSON.stringify(typed));
-      assert.equal(await page.locator('#plain').textContent(), 'hello agent');
-      const cardTyped = await ctl.type(TAB_ID, { ref: card.ref, text: '1234567890' });
-      assert.equal(cardTyped.ok, true, JSON.stringify(cardTyped));
-      const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.equal(after.interactiveElements.find((el) => el.id === 'card').text, '(filled, 10 chars)');
-    }),
-  );
+run('plaintext-only 편집기가 textbox로 보이고 type으로 입력되며 민감한 값은 가려진다', () =>
+  withController('/plain-editor', async ({ page, ctl }) => {
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const editor = snapshot.interactiveElements.find((el) => el.id === 'plain');
+    const card = snapshot.interactiveElements.find((el) => el.id === 'card');
+    assert.equal(editor?.role, 'textbox');
+    assert.equal(card?.role, 'textbox');
+    const typed = await ctl.type(TAB_ID, { ref: editor.ref, text: 'hello agent' });
+    assert.equal(typed.ok, true, JSON.stringify(typed));
+    assert.equal(await page.locator('#plain').textContent(), 'hello agent');
+    const cardTyped = await ctl.type(TAB_ID, { ref: card.ref, text: '1234567890' });
+    assert.equal(cardTyped.ok, true, JSON.stringify(cardTyped));
+    const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.equal(after.interactiveElements.find((el) => el.id === 'card').text, '(filled, 10 chars)');
+  }),
+);
 
-  await run('designMode iframe 본문이 textbox로 보이고 type으로 입력된다', () =>
-    withController('/design-host', async ({ page, ctl }) => {
-      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const editor = snapshot.interactiveElements.find((el) => el.ariaLabel === '본문 편집기');
-      assert.equal(editor?.tag, 'body');
-      assert.equal(editor?.role, 'textbox');
-      assert.equal(editor.value, 'start');
-      assert.match(formatObservationLines([editor]), /value="start"/);
-      const typed = await ctl.type(TAB_ID, { ref: editor.ref, text: 'hello agent' });
-      assert.equal(typed.ok, true, JSON.stringify(typed));
-      const frame = page.frames().find((item) => item.url().endsWith('/design-editor'));
-      assert.equal(await frame.evaluate(() => document.body.innerText), 'hello agent');
-    }),
-  );
+run('designMode iframe 본문이 textbox로 보이고 type으로 입력된다', () =>
+  withController('/design-host', async ({ page, ctl }) => {
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const editor = snapshot.interactiveElements.find((el) => el.ariaLabel === '본문 편집기');
+    assert.equal(editor?.tag, 'body');
+    assert.equal(editor?.role, 'textbox');
+    assert.equal(editor.value, 'start');
+    assert.match(formatObservationLines([editor]), /value="start"/);
+    const typed = await ctl.type(TAB_ID, { ref: editor.ref, text: 'hello agent' });
+    assert.equal(typed.ok, true, JSON.stringify(typed));
+    const frame = page.frames().find((item) => item.url().endsWith('/design-editor'));
+    assert.equal(await frame.evaluate(() => document.body.innerText), 'hello agent');
+  }),
+);
 
-  await run('contenteditable 편집기가 입력을 거부하면 type은 실제 값과 함께 실패하고 편집기 DOM을 건드리지 않는다', () =>
-    withController('/locked-editor', async ({ page, ctl }) => {
-      await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const refs = await readRefs(page);
-      assert.ok(refs.ce, 'ref 없음');
-      const before = await page.$eval('#ce', (el) => el.innerHTML);
-      const typed = await ctl.type(TAB_ID, { ref: refs.ce, text: '새 문단\n\n둘째 문단' });
-      assert.equal(typed.ok, false, JSON.stringify(typed));
-      assert.equal(typed.reason, 'value_rejected');
-      assert.equal(typed.value, await page.$eval('#ce', (el) => el.innerText));
-      assert.equal(await page.$eval('#ce', (el) => el.innerHTML), before);
-    }),
-  );
+run('contenteditable 편집기가 입력을 거부하면 type은 실제 값과 함께 실패하고 편집기 DOM을 건드리지 않는다', () =>
+  withController('/locked-editor', async ({ page, ctl }) => {
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refs = await readRefs(page);
+    assert.ok(refs.ce, 'ref 없음');
+    const before = await page.$eval('#ce', (el) => el.innerHTML);
+    const typed = await ctl.type(TAB_ID, { ref: refs.ce, text: '새 문단\n\n둘째 문단' });
+    assert.equal(typed.ok, false, JSON.stringify(typed));
+    assert.equal(typed.reason, 'value_rejected');
+    assert.equal(typed.value, await page.$eval('#ce', (el) => el.innerText));
+    assert.equal(await page.$eval('#ce', (el) => el.innerHTML), before);
+  }),
+);
 
-  await run('form_input은 편집기가 DOM을 되돌리면 성공으로 보고하지 않고 입력을 편집기 모델에 반영한다', () =>
-    withController('/model-editor', async ({ page, ctl }) => {
-      await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const refs = await readRefs(page);
-      assert.ok(refs.ce, 'ref 없음');
-      const result = await ctl.formInput(TAB_ID, { ref: refs.ce, text: '에이전트 입력' });
-      assert.equal(result.ok, true, JSON.stringify(result));
-      assert.equal(await page.$eval('#ce', (el) => el.innerText.trim()), '에이전트 입력');
-    }),
-  );
+run('form_input은 편집기가 DOM을 되돌리면 성공으로 보고하지 않고 입력을 편집기 모델에 반영한다', () =>
+  withController('/model-editor', async ({ page, ctl }) => {
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refs = await readRefs(page);
+    assert.ok(refs.ce, 'ref 없음');
+    const result = await ctl.formInput(TAB_ID, { ref: refs.ce, text: '에이전트 입력' });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(await page.$eval('#ce', (el) => el.innerText.trim()), '에이전트 입력');
+  }),
+);
 
-  await run('form_input도 편집기가 입력을 거부하면 실제 값과 함께 실패하고 편집기 DOM을 건드리지 않는다', () =>
-    withController('/locked-editor', async ({ page, ctl }) => {
-      await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const refs = await readRefs(page);
-      assert.ok(refs.ce, 'ref 없음');
-      const before = await page.$eval('#ce', (el) => el.innerHTML);
-      const result = await ctl.formInput(TAB_ID, { ref: refs.ce, text: '새 문단' });
-      assert.equal(result.ok, false, JSON.stringify(result));
-      assert.equal(result.reason, 'value_rejected');
-      assert.equal(result.value, await page.$eval('#ce', (el) => el.innerText));
-      assert.equal(await page.$eval('#ce', (el) => el.innerHTML), before);
-    }),
-  );
+run('form_input도 편집기가 입력을 거부하면 실제 값과 함께 실패하고 편집기 DOM을 건드리지 않는다', () =>
+  withController('/locked-editor', async ({ page, ctl }) => {
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refs = await readRefs(page);
+    assert.ok(refs.ce, 'ref 없음');
+    const before = await page.$eval('#ce', (el) => el.innerHTML);
+    const result = await ctl.formInput(TAB_ID, { ref: refs.ce, text: '새 문단' });
+    assert.equal(result.ok, false, JSON.stringify(result));
+    assert.equal(result.reason, 'value_rejected');
+    assert.equal(result.value, await page.$eval('#ce', (el) => el.innerText));
+    assert.equal(await page.$eval('#ce', (el) => el.innerHTML), before);
+  }),
+);
 
-  await run('라벨 붙은 비밀번호·카드 입력값은 평문으로 노출되지 않고 ref가 유지된다', () =>
-    withController('/form', async ({ page, ctl }) => {
-      await page.fill('#pw', SECRET_PASSWORD);
-      await page.fill('#pw2', SECRET_PASSWORD);
-      await page.fill('#cc', CARD_NUMBER);
-      const first = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const before = await readRefs(page);
-      const second = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const after = await readRefs(page);
-      for (const snapshot of [first, second]) {
-        const serialized = JSON.stringify(snapshot);
-        assert.ok(!serialized.includes(SECRET_PASSWORD), '비밀번호 평문 노출');
-        assert.ok(!serialized.includes(CARD_NUMBER), '카드번호 평문 노출');
-      }
-      for (const id of ['user', 'pw', 'pw2', 'cc']) {
-        assert.ok(before[id], `ref 없음: ${id}`);
-        assert.equal(after[id], before[id], `ref 변경: ${id}`);
-      }
-    }),
-  );
-
-  await run('이미지와 아이콘 자손에서 빈 이름을 채우고 기존 이름과 민감값 마스킹을 유지한다', () =>
-    withController('/content-names', async ({ page, ctl }) => {
-      await page.evaluate(() => {
-        const input = document.getElementById('sensitive');
-        const icon = document.createElement('img');
-        icon.alt = 'Card number';
-        input.appendChild(icon);
-        input.value = '4111111111111111';
-      });
-      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const refs = await readRefs(page);
-      const rows = formatObservationLines(snapshot.interactiveElements).split('\n');
-      const expected = {
-        logo: 'link "Acme home"', search: 'button "Search"', close: 'button "Close dialog"',
-        settings: 'button "Settings gear"', vote: 'link "upvote"', image: 'link "Go"',
-        explicit: 'button "Explicit"', text: 'button "Visible text"',
-        multiple: 'button "First icon Second icon"', long: `button "${'x'.repeat(80)}"`, empty: 'button ""',
-        astral: `button "${'y'.repeat(79)}"`,
-        'commit-open': 'link "fix: bug ("', 'commit-close': 'link ")"',
-        'hidden-descendants': 'button "Save"',
-        'hidden-link': 'link "Open"',
-        'child-aria': 'button "Delete project"',
-        'aria-hidden-descendant': 'button "Save"',
-        'aria-hidden-only': 'button "Save"',
-        'hidden-only': 'button ""',
-        'text-with-title': 'button "Save"',
-        'hidden-labeled-card': 'textbox "Card number" value="(filled, 16 chars)"',
-      };
-      for (const [id, line] of Object.entries(expected)) {
-        assert.ok(refs[id], `ref 없음: ${id}`);
-        assert.ok(rows.some((row) => row.startsWith(`[${refs[id]}] ${line}`)), `${id}: ${rows.join('\n')}`);
-      }
-      assert.ok(rows.some((row) => row.includes('button "Go"')));
-      assert.ok(rows.some((row) => row.includes('textbox "Card number" value="(filled, 16 chars)"')));
-      assert.ok(!JSON.stringify(snapshot).includes('4111111111111111'));
-      assert.ok(!rows.some((row) => row.includes('Save Save')));
-    })
-  );
-
-  await run('라벨·aria-label·aria-labelledby로만 식별되는 민감 입력칸은 관찰과 read에서 마스킹되고 이름 자리에도 값이 남지 않는다', () =>
-    withController('/form', async ({ page, ctl }) => {
-      const secrets = {
-        c3: '7x3',
-        rrn: '900101-1234567',
-        otp: '482913',
-        acct: '110-123-456789',
-        secode: 'Q9z',
-        pwd: 'hunter2',
-        passwd: 'hunter3',
-        pin: '4321',
-      };
-      for (const [id, value] of Object.entries(secrets)) {
-        await page.fill(`#${id}`, value);
-      }
-      await page.fill('#nick', 'kim');
-      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+run('라벨 붙은 비밀번호·카드 입력값은 평문으로 노출되지 않고 ref가 유지된다', () =>
+  withController('/form', async ({ page, ctl }) => {
+    await page.fill('#pw', SECRET_PASSWORD);
+    await page.fill('#pw2', SECRET_PASSWORD);
+    await page.fill('#cc', CARD_NUMBER);
+    const first = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const before = await readRefs(page);
+    const second = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const after = await readRefs(page);
+    for (const snapshot of [first, second]) {
       const serialized = JSON.stringify(snapshot);
-      for (const value of Object.values(secrets)) {
-        assert.ok(!serialized.includes(value), `민감값 평문 노출: ${value}`);
-      }
+      assert.ok(!serialized.includes(SECRET_PASSWORD), '비밀번호 평문 노출');
+      assert.ok(!serialized.includes(CARD_NUMBER), '카드번호 평문 노출');
+    }
+    for (const id of ['user', 'pw', 'pw2', 'cc']) {
+      assert.ok(before[id], `ref 없음: ${id}`);
+      assert.equal(after[id], before[id], `ref 변경: ${id}`);
+    }
+  }),
+);
 
-      const rows = formatObservationLines(snapshot.interactiveElements).split('\n');
-      const refs = await readRefs(page);
-      const expected = {
-        c3: 'textbox "CVC" value="(filled, 3 chars)"',
-        rrn: 'textbox "주민등록번호" value="(filled, 14 chars)"',
-        otp: 'textbox "OTP 인증번호" value="(filled, 6 chars)"',
-        acct: 'textbox "계좌번호" value="(filled, 14 chars)"',
-        secode: 'textbox "Security code" value="(filled, 3 chars)"',
-        pwd: 'textbox "(filled, 7 chars)"',
-        passwd: 'textbox "(filled, 7 chars)"',
-        pin: 'textbox "Card PIN" value="(filled, 4 chars)"',
-        nick: 'textbox "닉네임" value="kim"',
+run('이미지와 아이콘 자손에서 빈 이름을 채우고 기존 이름과 민감값 마스킹을 유지한다', () =>
+  withController('/content-names', async ({ page, ctl }) => {
+    await page.evaluate(() => {
+      const input = document.getElementById('sensitive');
+      const icon = document.createElement('img');
+      icon.alt = 'Card number';
+      input.appendChild(icon);
+      input.value = '4111111111111111';
+    });
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refs = await readRefs(page);
+    const rows = formatObservationLines(snapshot.interactiveElements).split('\n');
+    const expected = {
+      logo: 'link "Acme home"', search: 'button "Search"', close: 'button "Close dialog"',
+      settings: 'button "Settings gear"', vote: 'link "upvote"', image: 'link "Go"',
+      explicit: 'button "Explicit"', text: 'button "Visible text"',
+      multiple: 'button "First icon Second icon"', long: `button "${'x'.repeat(80)}"`, empty: 'button ""',
+      astral: `button "${'y'.repeat(79)}"`,
+      'commit-open': 'link "fix: bug ("', 'commit-close': 'link ")"',
+      'hidden-descendants': 'button "Save"',
+      'hidden-link': 'link "Open"',
+      'child-aria': 'button "Delete project"',
+      'aria-hidden-descendant': 'button "Save"',
+      'aria-hidden-only': 'button "Save"',
+      'hidden-only': 'button ""',
+      'text-with-title': 'button "Save"',
+      'hidden-labeled-card': 'textbox "Card number" value="(filled, 16 chars)"',
+    };
+    for (const [id, line] of Object.entries(expected)) {
+      assert.ok(refs[id], `ref 없음: ${id}`);
+      assert.ok(rows.some((row) => row.startsWith(`[${refs[id]}] ${line}`)), `${id}: ${rows.join('\n')}`);
+    }
+    assert.ok(rows.some((row) => row.includes('button "Go"')));
+    assert.ok(rows.some((row) => row.includes('textbox "Card number" value="(filled, 16 chars)"')));
+    assert.ok(!JSON.stringify(snapshot).includes('4111111111111111'));
+    assert.ok(!rows.some((row) => row.includes('Save Save')));
+  })
+);
+
+run('라벨·aria-label·aria-labelledby로만 식별되는 민감 입력칸은 관찰과 read에서 마스킹되고 이름 자리에도 값이 남지 않는다', () =>
+  withController('/form', async ({ page, ctl }) => {
+    const secrets = {
+      c3: '7x3',
+      rrn: '900101-1234567',
+      otp: '482913',
+      acct: '110-123-456789',
+      secode: 'Q9z',
+      pwd: 'hunter2',
+      passwd: 'hunter3',
+      pin: '4321',
+    };
+    for (const [id, value] of Object.entries(secrets)) {
+      await page.fill(`#${id}`, value);
+    }
+    await page.fill('#nick', 'kim');
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const serialized = JSON.stringify(snapshot);
+    for (const value of Object.values(secrets)) {
+      assert.ok(!serialized.includes(value), `민감값 평문 노출: ${value}`);
+    }
+
+    const rows = formatObservationLines(snapshot.interactiveElements).split('\n');
+    const refs = await readRefs(page);
+    const expected = {
+      c3: 'textbox "CVC" value="(filled, 3 chars)"',
+      rrn: 'textbox "주민등록번호" value="(filled, 14 chars)"',
+      otp: 'textbox "OTP 인증번호" value="(filled, 6 chars)"',
+      acct: 'textbox "계좌번호" value="(filled, 14 chars)"',
+      secode: 'textbox "Security code" value="(filled, 3 chars)"',
+      pwd: 'textbox "(filled, 7 chars)"',
+      passwd: 'textbox "(filled, 7 chars)"',
+      pin: 'textbox "Card PIN" value="(filled, 4 chars)"',
+      nick: 'textbox "닉네임" value="kim"',
+    };
+    for (const [id, line] of Object.entries(expected)) {
+      assert.ok(refs[id], `ref 없음: ${id}`);
+      assert.ok(rows.some((row) => row.startsWith(`[${refs[id]}] ${line}`)), `#${id}가 "${line}"로 관찰되지 않음:\n${rows.join('\n')}`);
+    }
+
+    const read = await ctl.readText(TAB_ID, { ref: refs.c3 });
+    assert.equal(read.ok, true);
+    assert.ok(read.detail.endsWith('\n(filled, 3 chars)'), `read가 CVC를 마스킹하지 않음:\n${read.detail}`);
+    const readPwd = await ctl.readText(TAB_ID, { ref: refs.pwd });
+    assert.ok(readPwd.detail.endsWith('\n(filled, 7 chars)'), `read가 이름만 있는 pwd를 마스킹하지 않음:\n${readPwd.detail}`);
+    const readNick = await ctl.readText(TAB_ID, { ref: refs.nick });
+    assert.ok(readNick.detail.endsWith('\nkim'), `일반 입력칸 값이 read에서 사라짐:\n${readNick.detail}`);
+  }),
+);
+
+run('스냅샷 캐시: 길이가 같은 본문 변경은 이전 visibleText를 재사용하지 않는다', () =>
+  withController('/cart-total', async ({ page, ctl }) => {
+    let snapshotEvals = 0;
+    const originalEvaluate = ctl.evaluate.bind(ctl);
+    ctl.evaluate = async (target, expression, options) => {
+      if (String(expression).includes('inPageSnapshot')) snapshotEvals += 1;
+      return originalEvaluate(target, expression, options);
+    };
+
+    const first = await ctl.takeSnapshot(TAB_ID);
+    assert.ok(first.visibleText.includes('Total: $12.00'), first.visibleText);
+    assert.equal(snapshotEvals, 1);
+
+    const cached = await ctl.takeSnapshot(TAB_ID);
+    assert.ok(cached.visibleText.includes('Total: $12.00'), cached.visibleText);
+    assert.equal(snapshotEvals, 1, '같은 페이지는 전체 스냅샷을 다시 찍지 않아야 한다');
+
+    const changed = await page.evaluate(() => {
+      const beforeLen = document.body.textContent.length;
+      const beforeMain = document.querySelector('main').innerText;
+      document.getElementById('total').textContent = 'Total: $15.00';
+      return {
+        beforeLen,
+        afterLen: document.body.textContent.length,
+        beforeMain,
+        afterMain: document.querySelector('main').innerText,
       };
-      for (const [id, line] of Object.entries(expected)) {
-        assert.ok(refs[id], `ref 없음: ${id}`);
-        assert.ok(rows.some((row) => row.startsWith(`[${refs[id]}] ${line}`)), `#${id}가 "${line}"로 관찰되지 않음:\n${rows.join('\n')}`);
+    });
+    assert.equal(changed.beforeLen, changed.afterLen, '본문 길이가 달라지면 이 버그의 재현이 아니다');
+    assert.ok(changed.beforeMain.includes('$12.00'));
+    assert.ok(changed.afterMain.includes('$15.00'));
+
+    const updated = await ctl.takeSnapshot(TAB_ID);
+    assert.ok(updated.visibleText.includes('Total: $15.00'), updated.visibleText);
+    assert.ok(!updated.visibleText.includes('$12.00'), updated.visibleText);
+    assert.equal(snapshotEvals, 2, '본문이 바뀌면 캐시된 스냅샷을 반환하면 안 된다');
+  }),
+);
+
+run('form_input: 값 추적기가 있는 제어 체크박스·라디오도 앱 상태에 반영되고 다른 입력 뒤에도 유지된다', () =>
+  withController('/controlled-choice', async ({ page, ctl }) => {
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refs = await readRefs(page);
+
+    const agree = await ctl.formInput(TAB_ID, { ref: refs.agree, checked: true });
+    assert.equal(agree.ok, true, JSON.stringify(agree));
+    const pro = await ctl.formInput(TAB_ID, { ref: refs.pro, checked: true });
+    assert.equal(pro.ok, true, JSON.stringify(pro));
+    const name = await ctl.formInput(TAB_ID, { ref: refs.name, text: '홍길동' });
+    assert.equal(name.ok, true, JSON.stringify(name));
+
+    assert.deepEqual(await readControlledState(page), { agree: true, news: false, plan: 'pro', name: '홍길동' });
+    assert.equal(await page.locator('#agree').isChecked(), true, '입력 뒤 리렌더로 약관 동의가 풀렸다');
+    assert.equal(await page.locator('#pro').isChecked(), true, '입력 뒤 리렌더로 프로 라디오가 풀렸다');
+  }),
+);
+
+run('form_input: 체크박스·라디오는 불리언 checked 없이 성공하지 않고 상태와 이벤트를 유지한다', () =>
+  withController('/controlled-choice', async ({ page, ctl }) => {
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refs = await readRefs(page);
+    assert.equal((await ctl.formInput(TAB_ID, { ref: refs.news, checked: true })).ok, true);
+    await page.evaluate(() => {
+      window.__choiceEvents = [];
+      for (const type of ['click', 'input', 'change']) {
+        document.addEventListener(type, (event) => window.__choiceEvents.push(`${type}:${event.target.id}`));
       }
+    });
 
-      const read = await ctl.readText(TAB_ID, { ref: refs.c3 });
-      assert.equal(read.ok, true);
-      assert.ok(read.detail.endsWith('\n(filled, 3 chars)'), `read가 CVC를 마스킹하지 않음:\n${read.detail}`);
-      const readPwd = await ctl.readText(TAB_ID, { ref: refs.pwd });
-      assert.ok(readPwd.detail.endsWith('\n(filled, 7 chars)'), `read가 이름만 있는 pwd를 마스킹하지 않음:\n${readPwd.detail}`);
-      const readNick = await ctl.readText(TAB_ID, { ref: refs.nick });
-      assert.ok(readNick.detail.endsWith('\nkim'), `일반 입력칸 값이 read에서 사라짐:\n${readNick.detail}`);
-    }),
-  );
-
-  await run('스냅샷 캐시: 길이가 같은 본문 변경은 이전 visibleText를 재사용하지 않는다', () =>
-    withController('/cart-total', async ({ page, ctl }) => {
-      let snapshotEvals = 0;
-      const originalEvaluate = ctl.evaluate.bind(ctl);
-      ctl.evaluate = async (target, expression, options) => {
-        if (String(expression).includes('inPageSnapshot')) snapshotEvals += 1;
-        return originalEvaluate(target, expression, options);
-      };
-
-      const first = await ctl.takeSnapshot(TAB_ID);
-      assert.ok(first.visibleText.includes('Total: $12.00'), first.visibleText);
-      assert.equal(snapshotEvals, 1);
-
-      const cached = await ctl.takeSnapshot(TAB_ID);
-      assert.ok(cached.visibleText.includes('Total: $12.00'), cached.visibleText);
-      assert.equal(snapshotEvals, 1, '같은 페이지는 전체 스냅샷을 다시 찍지 않아야 한다');
-
-      const changed = await page.evaluate(() => {
-        const beforeLen = document.body.textContent.length;
-        const beforeMain = document.querySelector('main').innerText;
-        document.getElementById('total').textContent = 'Total: $15.00';
-        return {
-          beforeLen,
-          afterLen: document.body.textContent.length,
-          beforeMain,
-          afterMain: document.querySelector('main').innerText,
-        };
-      });
-      assert.equal(changed.beforeLen, changed.afterLen, '본문 길이가 달라지면 이 버그의 재현이 아니다');
-      assert.ok(changed.beforeMain.includes('$12.00'));
-      assert.ok(changed.afterMain.includes('$15.00'));
-
-      const updated = await ctl.takeSnapshot(TAB_ID);
-      assert.ok(updated.visibleText.includes('Total: $15.00'), updated.visibleText);
-      assert.ok(!updated.visibleText.includes('$12.00'), updated.visibleText);
-      assert.equal(snapshotEvals, 2, '본문이 바뀌면 캐시된 스냅샷을 반환하면 안 된다');
-    }),
-  );
-
-  await run('form_input: 값 추적기가 있는 제어 체크박스·라디오도 앱 상태에 반영되고 다른 입력 뒤에도 유지된다', () =>
-    withController('/controlled-choice', async ({ page, ctl }) => {
-      await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const refs = await readRefs(page);
-
-      const agree = await ctl.formInput(TAB_ID, { ref: refs.agree, checked: true });
-      assert.equal(agree.ok, true, JSON.stringify(agree));
-      const pro = await ctl.formInput(TAB_ID, { ref: refs.pro, checked: true });
-      assert.equal(pro.ok, true, JSON.stringify(pro));
-      const name = await ctl.formInput(TAB_ID, { ref: refs.name, text: '홍길동' });
-      assert.equal(name.ok, true, JSON.stringify(name));
-
-      assert.deepEqual(await readControlledState(page), { agree: true, news: false, plan: 'pro', name: '홍길동' });
-      assert.equal(await page.locator('#agree').isChecked(), true, '입력 뒤 리렌더로 약관 동의가 풀렸다');
-      assert.equal(await page.locator('#pro').isChecked(), true, '입력 뒤 리렌더로 프로 라디오가 풀렸다');
-    }),
-  );
-
-  await run('form_input: 체크박스·라디오는 불리언 checked 없이 성공하지 않고 상태와 이벤트를 유지한다', () =>
-    withController('/controlled-choice', async ({ page, ctl }) => {
-      await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const refs = await readRefs(page);
-      assert.equal((await ctl.formInput(TAB_ID, { ref: refs.news, checked: true })).ok, true);
-      await page.evaluate(() => {
-        window.__choiceEvents = [];
-        for (const type of ['click', 'input', 'change']) {
-          document.addEventListener(type, (event) => window.__choiceEvents.push(`${type}:${event.target.id}`));
-        }
-      });
-
-      for (const [id, checked] of [['agree', false], ['news', true], ['free', true], ['pro', false]]) {
-        for (const args of [{ text: 'yes' }, { text: 'true' }, { text: 'false' }, { option: 'on' }, { text: 'yes', checked: 'true' }, { text: 'no', checked: null }]) {
-          const result = await ctl.formInput(TAB_ID, { ref: refs[id], ...args });
-          assert.deepEqual(result, { ok: false, reason: 'needs_checked' }, `${id}: ${JSON.stringify(args)}`);
-          assert.equal(await page.locator(`#${id}`).isChecked(), checked, `${id}: 거절한 입력이 DOM을 바꿨다`);
-        }
+    for (const [id, checked] of [['agree', false], ['news', true], ['free', true], ['pro', false]]) {
+      for (const args of [{ text: 'yes' }, { text: 'true' }, { text: 'false' }, { option: 'on' }, { text: 'yes', checked: 'true' }, { text: 'no', checked: null }]) {
+        const result = await ctl.formInput(TAB_ID, { ref: refs[id], ...args });
+        assert.deepEqual(result, { ok: false, reason: 'needs_checked' }, `${id}: ${JSON.stringify(args)}`);
+        assert.equal(await page.locator(`#${id}`).isChecked(), checked, `${id}: 거절한 입력이 DOM을 바꿨다`);
       }
-      assert.deepEqual(await readControlledState(page), { agree: false, news: true, plan: 'free', name: '' });
-      assert.deepEqual(await page.evaluate(() => window.__choiceEvents), []);
+    }
+    assert.deepEqual(await readControlledState(page), { agree: false, news: true, plan: 'free', name: '' });
+    assert.deepEqual(await page.evaluate(() => window.__choiceEvents), []);
 
-      assert.deepEqual(await ctl.formInput(TAB_ID, { ref: refs.agree, text: 'no', checked: true }), { ok: true, detail: 'checked=true' });
-      assert.equal(await page.locator('#agree').isChecked(), true);
-      assert.deepEqual(await ctl.formInput(TAB_ID, { ref: refs.agree, text: 'yes', checked: false }), { ok: true, detail: 'checked=false' });
-      assert.equal(await page.locator('#agree').isChecked(), false);
-      assert.deepEqual(await readControlledState(page), { agree: false, news: true, plan: 'free', name: '' });
-    }),
-  );
+    assert.deepEqual(await ctl.formInput(TAB_ID, { ref: refs.agree, text: 'no', checked: true }), { ok: true, detail: 'checked=true' });
+    assert.equal(await page.locator('#agree').isChecked(), true);
+    assert.deepEqual(await ctl.formInput(TAB_ID, { ref: refs.agree, text: 'yes', checked: false }), { ok: true, detail: 'checked=false' });
+    assert.equal(await page.locator('#agree').isChecked(), false);
+    assert.deepEqual(await readControlledState(page), { agree: false, news: true, plan: 'free', name: '' });
+  }),
+);
 
-  await run('form_input: 이미 원하는 상태인 체크박스는 클릭하지 않는다', () =>
-    withController('/controlled-choice', async ({ page, ctl }) => {
-      await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const refs = await readRefs(page);
+run('form_input: 이미 원하는 상태인 체크박스는 클릭하지 않는다', () =>
+  withController('/controlled-choice', async ({ page, ctl }) => {
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refs = await readRefs(page);
 
-      const result = await ctl.formInput(TAB_ID, { ref: refs.news, checked: false });
-      assert.equal(result.ok, true, JSON.stringify(result));
-      assert.deepEqual(await readControlledState(page), { agree: false, news: false, plan: 'free', name: '' });
-    }),
-  );
+    const result = await ctl.formInput(TAB_ID, { ref: refs.news, checked: false });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepEqual(await readControlledState(page), { agree: false, news: false, plan: 'free', name: '' });
+  }),
+);
 
-  await run('form_input: 프레임이 멈춘 숨김 탭에서도 시간 초과 전에 체크 결과를 돌려준다', () =>
-    withController('/controlled-choice', async ({ page, ctl }) => {
-      await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const refs = await readRefs(page);
-      await page.evaluate(() => { window.requestAnimationFrame = () => 0; });
+run('form_input: 프레임이 멈춘 숨김 탭에서도 시간 초과 전에 체크 결과를 돌려준다', () =>
+  withController('/controlled-choice', async ({ page, ctl }) => {
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refs = await readRefs(page);
+    await page.evaluate(() => { window.requestAnimationFrame = () => 0; });
 
-      const started = Date.now();
-      const result = await ctl.formInput(TAB_ID, { ref: refs.agree, checked: true });
-      assert.equal(result.ok, true, JSON.stringify(result));
-      assert.ok(Date.now() - started < COMMAND_TIMEOUT_MS, '프레임 콜백을 기다리다 명령 시간이 초과됐다');
-      assert.equal((await readControlledState(page)).agree, true);
-    }),
-  );
+    const started = Date.now();
+    const result = await ctl.formInput(TAB_ID, { ref: refs.agree, checked: true });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.ok(Date.now() - started < COMMAND_TIMEOUT_MS, '프레임 콜백을 기다리다 명령 시간이 초과됐다');
+    assert.equal((await readControlledState(page)).agree, true);
+  }),
+);
 
-  await run('form_input: 비활성화되거나 클릭을 막은 체크박스는 성공이 아니라 not_applied로 실패한다', () =>
-    withController('/controlled-choice', async ({ page, ctl }) => {
-      await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const refs = await readRefs(page);
+run('form_input: 비활성화되거나 클릭을 막은 체크박스는 성공이 아니라 not_applied로 실패한다', () =>
+  withController('/controlled-choice', async ({ page, ctl }) => {
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refs = await readRefs(page);
 
-      for (const id of ['locked', 'blocked']) {
-        const result = await ctl.formInput(TAB_ID, { ref: refs[id], checked: true });
-        assert.equal(result.ok, false, `${id}: ${JSON.stringify(result)}`);
-        assert.equal(result.reason, 'not_applied', `${id}: ${JSON.stringify(result)}`);
-        assert.equal(await page.locator(`#${id}`).isChecked(), false, `${id}: DOM이 바뀌었다`);
-      }
-      assert.deepEqual(await readControlledState(page), { agree: false, news: false, plan: 'free', name: '' });
-    }),
-  );
+    for (const id of ['locked', 'blocked']) {
+      const result = await ctl.formInput(TAB_ID, { ref: refs[id], checked: true });
+      assert.equal(result.ok, false, `${id}: ${JSON.stringify(result)}`);
+      assert.equal(result.reason, 'not_applied', `${id}: ${JSON.stringify(result)}`);
+      assert.equal(await page.locator(`#${id}`).isChecked(), false, `${id}: DOM이 바뀌었다`);
+    }
+    assert.deepEqual(await readControlledState(page), { agree: false, news: false, plan: 'free', name: '' });
+  }),
+);
 
-  await run('opacity 0으로 가린 스위치(체크박스)는 관찰 목록에 올라 ref로 켜지고, 기본값 on은 줄에 쓰지 않는다', () =>
-    withController('/visually-hidden-controls', async ({ page, ctl }) => {
-      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const rows = formatObservationLines(snapshot.interactiveElements);
-      assert.match(rows, /checkbox "뉴스레터 수신"/, rows);
-      assert.doesNotMatch(rows, /value="on"/, rows);
+run('opacity 0으로 가린 스위치(체크박스)는 관찰 목록에 올라 ref로 켜지고, 기본값 on은 줄에 쓰지 않는다', () =>
+  withController('/visually-hidden-controls', async ({ page, ctl }) => {
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const rows = formatObservationLines(snapshot.interactiveElements);
+    assert.match(rows, /checkbox "뉴스레터 수신"/, rows);
+    assert.doesNotMatch(rows, /value="on"/, rows);
 
-      const refs = await readRefs(page);
-      const switched = await ctl.click(TAB_ID, { ref: refs.news });
-      assert.equal(switched.ok, true, JSON.stringify(switched));
-      assert.equal(await page.locator('#news').isChecked(), true);
-    }),
-  );
+    const refs = await readRefs(page);
+    const switched = await ctl.click(TAB_ID, { ref: refs.news });
+    assert.equal(switched.ok, true, JSON.stringify(switched));
+    assert.equal(await page.locator('#news').isChecked(), true);
+  }),
+);
 
-  await run('1×1로 가린 체크박스·라디오는 감싼 라벨을 눌러 켜지고 다음 관찰에 checked로 보인다', () =>
-    withController('/visually-hidden-controls', async ({ page, ctl }) => {
-      await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const refs = await readRefs(page);
+run('1×1로 가린 체크박스·라디오는 감싼 라벨을 눌러 켜지고 다음 관찰에 checked로 보인다', () =>
+  withController('/visually-hidden-controls', async ({ page, ctl }) => {
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refs = await readRefs(page);
 
-      const terms = await ctl.click(TAB_ID, { ref: refs.terms });
-      assert.equal(terms.ok, true, JSON.stringify(terms));
-      const pro = await ctl.click(TAB_ID, { ref: refs.pro });
-      assert.equal(pro.ok, true, JSON.stringify(pro));
-      assert.equal(await page.locator('#terms').isChecked(), true);
-      assert.equal(await page.locator('#pro').isChecked(), true);
-      assert.equal(await page.locator('#free').isChecked(), false);
+    const terms = await ctl.click(TAB_ID, { ref: refs.terms });
+    assert.equal(terms.ok, true, JSON.stringify(terms));
+    const pro = await ctl.click(TAB_ID, { ref: refs.pro });
+    assert.equal(pro.ok, true, JSON.stringify(pro));
+    assert.equal(await page.locator('#terms').isChecked(), true);
+    assert.equal(await page.locator('#pro').isChecked(), true);
+    assert.equal(await page.locator('#free').isChecked(), false);
 
-      const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const rows = formatObservationLines(after.interactiveElements);
-      assert.match(rows, /checkbox "\[필수\] 이용약관에 동의합니다" checked/, rows);
-      assert.match(rows, /radio "프로 요금제"[^\n]*checked/, rows);
-    }),
-  );
+    const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const rows = formatObservationLines(after.interactiveElements);
+    assert.match(rows, /checkbox "\[필수\] 이용약관에 동의합니다" checked/, rows);
+    assert.match(rows, /radio "프로 요금제"[^\n]*checked/, rows);
+  }),
+);
 
-  await run('라벨이 없는 1×1 체크박스는 covered 대신 covered_by_label_missing으로 실패하고 DOM은 그대로다', () =>
-    withController('/blind-no-label', async ({ page, ctl }) => {
-      await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const refs = await readRefs(page);
+run('라벨이 없는 1×1 체크박스는 covered 대신 covered_by_label_missing으로 실패하고 DOM은 그대로다', () =>
+  withController('/blind-no-label', async ({ page, ctl }) => {
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refs = await readRefs(page);
 
-      const result = await ctl.click(TAB_ID, { ref: refs.bare });
-      assert.equal(result.ok, false, JSON.stringify(result));
-      assert.equal(result.reason, 'covered_by_label_missing', JSON.stringify(result));
-      assert.equal(await page.locator('#bare').isChecked(), false);
-    }),
-  );
+    const result = await ctl.click(TAB_ID, { ref: refs.bare });
+    assert.equal(result.ok, false, JSON.stringify(result));
+    assert.equal(result.reason, 'covered_by_label_missing', JSON.stringify(result));
+    assert.equal(await page.locator('#bare').isChecked(), false);
+  }),
+);
 
-  await run('opacity 0인 상위 요소 안의 체크박스는 여전히 관찰 목록에서 빠진다', () =>
-    withController('/hidden-wrapper', async ({ ctl }) => {
-      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.ok(snapshot.interactiveElements.some((el) => el.text === '보임'), '보이는 버튼이 목록에 없다');
-      assert.equal(snapshot.interactiveElements.some((el) => el.role === 'checkbox'), false, '투명 상위 요소 안의 체크박스가 목록에 올랐다');
-    }),
-  );
+run('opacity 0인 상위 요소 안의 체크박스는 여전히 관찰 목록에서 빠진다', () =>
+  withController('/hidden-wrapper', async ({ ctl }) => {
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.ok(snapshot.interactiveElements.some((el) => el.text === '보임'), '보이는 버튼이 목록에 없다');
+    assert.equal(snapshot.interactiveElements.some((el) => el.role === 'checkbox'), false, '투명 상위 요소 안의 체크박스가 목록에 올랐다');
+  }),
+);
 
-  const ARIA_STATE_CASES = [
-    { path: '/aria-switch', label: '알림 받기', state: 'checked', kind: 'role="switch" aria-checked' },
-    { path: '/aria-pressed', label: '굵게', state: 'pressed', kind: 'aria-pressed' },
-    { path: '/aria-checkbox', label: '약관 동의', state: 'checked', kind: 'div role="checkbox" aria-checked' },
-  ];
+const ARIA_STATE_CASES = [
+  { path: '/aria-switch', label: '알림 받기', state: 'checked', kind: 'role="switch" aria-checked' },
+  { path: '/aria-pressed', label: '굵게', state: 'pressed', kind: 'aria-pressed' },
+  { path: '/aria-checkbox', label: '약관 동의', state: 'checked', kind: 'div role="checkbox" aria-checked' },
+];
 
-  for (const { path: pagePath, label, state, kind } of ARIA_STATE_CASES) {
-    await run(`스냅샷 캐시: 클릭으로 ${kind} 상태가 바뀌면 캐시 대신 바뀐 관찰을 돌려준다`, () =>
-      withController(pagePath, async ({ ctl }) => {
-        const before = await ctl.takeSnapshot(TAB_ID, { vision: false });
-        const control = before.interactiveElements.find((el) => el.text === label);
-        assert.ok(control, `관찰에 ${label} 요소가 없음`);
-        assert.ok(!control.state.includes(state), `클릭 전부터 ${state} 상태임: ${control.state}`);
-
-        const clicked = await ctl.click(TAB_ID, { ref: control.ref });
-        assert.equal(clicked.ok, true);
-        await ctl.waitForSettle(TAB_ID);
-
-        const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
-        const toggled = after.interactiveElements.find((el) => el.text === label);
-        assert.ok(toggled.state.includes(state), `클릭 뒤 관찰에 ${state} 상태가 없음: ${toggled.state}`);
-        assert.notEqual(pageSignature(after), pageSignature(before), '상태가 바뀌었는데 페이지 서명이 같다');
-      }),
-    );
-  }
-
-  await run('관찰 상태: 접힘·정렬·혼합 선택·현재 위치·입력 오류가 관찰 줄에 보인다', () =>
-    withController('/aria-state-extra', async ({ ctl }) => {
-      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const rows = formatObservationLines(snapshot.interactiveElements);
-      assert.match(rows, /treeitem "docs" collapsed/, rows);
-      assert.match(rows, /treeitem "src" expanded/, rows);
-      assert.match(rows, /"Advanced options" collapsed/, rows);
-      assert.match(rows, /"Notes" expanded/, rows);
-      assert.match(rows, /columnheader "Name" sort=ascending/, rows);
-      assert.match(rows, /checkbox "Select all" mixed/, rows);
-      assert.match(rows, /link "Home" current=page/, rows);
-      assert.match(rows, /textbox "Email" invalid/, rows);
-    }),
-  );
-
-  await run('관찰 상태: readonly·required 입력과 ARIA 속성이 관찰 줄에 보이고 잠금 전환이 페이지 서명을 바꾼다', () =>
-    withController('/form-constraints', async ({ ctl }) => {
+for (const { path: pagePath, label, state, kind } of ARIA_STATE_CASES) {
+  run(`스냅샷 캐시: 클릭으로 ${kind} 상태가 바뀌면 캐시 대신 바뀐 관찰을 돌려준다`, () =>
+    withController(pagePath, async ({ ctl }) => {
       const before = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const byId = (id) => before.interactiveElements.find((el) => el.id === id);
-      assert.match(byId('ro').state, /readonly/, JSON.stringify(byId('ro')));
-      assert.match(byId('rq').state, /required/, JSON.stringify(byId('rq')));
-      assert.match(byId('ar').state, /readonly/, JSON.stringify(byId('ar')));
-      assert.match(byId('ax').state, /required/, JSON.stringify(byId('ax')));
-      const rows = formatObservationLines(before.interactiveElements);
-      assert.match(rows, /textbox "주문 번호"[^\n]*readonly/, rows);
-      assert.match(rows, /textbox "이메일"[^\n]*required/, rows);
+      const control = before.interactiveElements.find((el) => el.text === label);
+      assert.ok(control, `관찰에 ${label} 요소가 없음`);
+      assert.ok(!control.state.includes(state), `클릭 전부터 ${state} 상태임: ${control.state}`);
 
-      const toggle = byId('tg');
-      assert.ok(toggle, '관찰에 잠금 전환 버튼이 없음');
-      const clicked = await ctl.click(TAB_ID, { ref: toggle.ref });
-      assert.equal(clicked.ok, true, JSON.stringify(clicked));
-      await ctl.waitForSettle(TAB_ID);
-
-      const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const unlocked = after.interactiveElements.find((el) => el.id === 'ro');
-      assert.ok(!unlocked.state.includes('readonly'), unlocked.state);
-      assert.notEqual(pageSignature(after), pageSignature(before), 'readonly 전환 뒤 페이지 서명이 같다');
-    }),
-  );
-
-  await run('비활성 컨트롤은 관찰에 disabled로 보이고 클릭은 실패로 보고된다', () =>
-    withController('/disabled-click', async ({ page, ctl }) => {
-      const before = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const byId = (id, snapshot = before) => snapshot.interactiveElements.find((el) => el.id === id);
-      const rows = formatObservationLines(before.interactiveElements);
-      for (const [id, label] of [['pay', 'Pay now'], ['go', 'Continue'], ['locked', 'Locked'], ['aria', 'Blocked']]) {
-        assert.match(byId(id).state, /disabled/, `${id}: ${byId(id).state}`);
-        assert.match(rows, new RegExp(`button "${label}"[^\\n]*disabled`), rows);
-      }
-      assert.equal(await page.locator('#pay').evaluate((el) => el.disabled), false);
-      assert.equal(await page.locator('#pay').evaluate((el) => el.matches(':disabled')), true);
-      assert.doesNotMatch(byId('legend').state, /disabled/, byId('legend').state);
-      assert.doesNotMatch(rows, /button "Edit label"[^\n]*disabled/, rows);
-      assert.doesNotMatch(byId('ok').state, /disabled/);
-
-      for (const id of ['pay', 'go', 'locked', 'aria']) {
-        const clicked = await ctl.click(TAB_ID, { ref: byId(id).ref });
-        assert.deepEqual(
-          { ok: clicked.ok, reason: clicked.reason },
-          { ok: false, reason: 'disabled' },
-          `${id}: ${JSON.stringify(clicked)}`,
-        );
-      }
-      assert.deepEqual(await page.evaluate(() => document.body.dataset.clicked || ''), '');
-
-      const legend = await ctl.click(TAB_ID, { ref: byId('legend').ref });
-      assert.equal(legend.ok, true, JSON.stringify(legend));
-      assert.equal(await page.evaluate(() => document.body.dataset.clicked), 'legend');
-      const enabled = await ctl.click(TAB_ID, { ref: byId('ok').ref });
-      assert.equal(enabled.ok, true, JSON.stringify(enabled));
-      assert.equal(await page.evaluate(() => document.body.dataset.clicked), 'ok');
-
-      const unlocked = await ctl.click(TAB_ID, { ref: byId('unlock').ref });
-      assert.equal(unlocked.ok, true, JSON.stringify(unlocked));
-      const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.doesNotMatch(byId('pay', after).state, /disabled/, byId('pay', after).state);
-      assert.notEqual(pageSignature(after), pageSignature(before), 'fieldset 비활성 해제가 캐시된 관찰에 반영되지 않음');
-      const paid = await ctl.click(TAB_ID, { ref: byId('pay', after).ref });
-      assert.equal(paid.ok, true, JSON.stringify(paid));
-      assert.equal(await page.evaluate(() => document.body.dataset.clicked), 'pay');
-    }),
-  );
-
-  await run('스냅샷 캐시: 역할도 조작 요소도 없는 본문 패널이 표시 전환되면 캐시 대신 바뀐 본문을 돌려준다', () =>
-    withController('/text-panels', async ({ ctl }) => {
-      const before = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.ok(before.visibleText.includes('무료 체험 14일'), before.visibleText);
-      const tab = before.interactiveElements.find((el) => el.text === '가격');
-      assert.ok(tab, '관찰에 가격 탭이 없음');
-
-      const clicked = await ctl.click(TAB_ID, { ref: tab.ref });
+      const clicked = await ctl.click(TAB_ID, { ref: control.ref });
       assert.equal(clicked.ok, true);
       await ctl.waitForSettle(TAB_ID);
 
       const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.ok(after.visibleText.includes('월 29,000원부터 시작'), after.visibleText);
-      assert.ok(!after.visibleText.includes('무료 체험 14일'), after.visibleText);
-      assert.notEqual(pageSignature(after), pageSignature(before), '보이는 본문이 바뀌었는데 페이지 서명이 같다');
+      const toggled = after.interactiveElements.find((el) => el.text === label);
+      assert.ok(toggled.state.includes(state), `클릭 뒤 관찰에 ${state} 상태가 없음: ${toggled.state}`);
+      assert.notEqual(pageSignature(after), pageSignature(before), '상태가 바뀌었는데 페이지 서명이 같다');
     }),
   );
+}
 
-  await run('라벨은 연결된 컨트롤에만 적용하고 내부 링크·버튼 이름을 보존한다', () =>
-    withController('/label-links', async ({ ctl }) => {
-      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const byId = (id) => snapshot.interactiveElements.find((el) => el.id === id);
-      assert.equal(byId('agree').ariaLabel, '서비스 이용약관 및 개인정보 처리방침에 동의합니다.');
-      assert.equal(byId('query').ariaLabel, '검색어:');
-      assert.equal(byId('unrelated').ariaLabel, '별도 입력');
-      for (const [id, name] of [['terms', '이용약관'], ['privacy', '개인정보 처리방침'], ['clear', '지우기'], ['help', '도움말'], ['only-button', '단독 버튼']]) {
-        assert.equal(byId(id).ariaLabel, '');
-        assert.equal(byId(id).text, name);
-        assert.ok(formatObservationLines([byId(id)]).includes(`"${name}"`));
-      }
-    }),
-  );
+run('관찰 상태: 접힘·정렬·혼합 선택·현재 위치·입력 오류가 관찰 줄에 보인다', () =>
+  withController('/aria-state-extra', async ({ ctl }) => {
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const rows = formatObservationLines(snapshot.interactiveElements);
+    assert.match(rows, /treeitem "docs" collapsed/, rows);
+    assert.match(rows, /treeitem "src" expanded/, rows);
+    assert.match(rows, /"Advanced options" collapsed/, rows);
+    assert.match(rows, /"Notes" expanded/, rows);
+    assert.match(rows, /columnheader "Name" sort=ascending/, rows);
+    assert.match(rows, /checkbox "Select all" mixed/, rows);
+    assert.match(rows, /link "Home" current=page/, rows);
+    assert.match(rows, /textbox "Email" invalid/, rows);
+  }),
+);
 
-  await run('find_search: label for·감싼 label·aria-labelledby·열린 shadow root의 검색 입력을 찾는다', async () => {
-    for (const [route, label] of [['/search-label-for', 'Search products'], ['/search-label-wrap', 'Search'], ['/search-labelledby', 'Search the store'], ['/search-shadow', 'Site search']]) {
-      await withController(route, async ({ ctl }) => {
-        await ctl.takeSnapshot(TAB_ID, { vision: false });
-        const result = await ctl.findSearch(TAB_ID);
-        assert.equal(result.ok, true, route);
-        assert.ok(result.detail.startsWith('searchable=true'), `${route}: ${result.detail}`);
-        assert.ok(/field ref=[1-9]\d* hidden=false/.test(result.detail), `${route}: ${result.detail}`);
-        assert.ok(result.detail.includes(`"${label}"`), `${route}: ${result.detail}`);
-      });
+run('관찰 상태: readonly·required 입력과 ARIA 속성이 관찰 줄에 보이고 잠금 전환이 페이지 서명을 바꾼다', () =>
+  withController('/form-constraints', async ({ ctl }) => {
+    const before = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const byId = (id) => before.interactiveElements.find((el) => el.id === id);
+    assert.match(byId('ro').state, /readonly/, JSON.stringify(byId('ro')));
+    assert.match(byId('rq').state, /required/, JSON.stringify(byId('rq')));
+    assert.match(byId('ar').state, /readonly/, JSON.stringify(byId('ar')));
+    assert.match(byId('ax').state, /required/, JSON.stringify(byId('ax')));
+    const rows = formatObservationLines(before.interactiveElements);
+    assert.match(rows, /textbox "주문 번호"[^\n]*readonly/, rows);
+    assert.match(rows, /textbox "이메일"[^\n]*required/, rows);
+
+    const toggle = byId('tg');
+    assert.ok(toggle, '관찰에 잠금 전환 버튼이 없음');
+    const clicked = await ctl.click(TAB_ID, { ref: toggle.ref });
+    assert.equal(clicked.ok, true, JSON.stringify(clicked));
+    await ctl.waitForSettle(TAB_ID);
+
+    const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const unlocked = after.interactiveElements.find((el) => el.id === 'ro');
+    assert.ok(!unlocked.state.includes('readonly'), unlocked.state);
+    assert.notEqual(pageSignature(after), pageSignature(before), 'readonly 전환 뒤 페이지 서명이 같다');
+  }),
+);
+
+run('비활성 컨트롤은 관찰에 disabled로 보이고 클릭은 실패로 보고된다', () =>
+  withController('/disabled-click', async ({ page, ctl }) => {
+    const before = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const byId = (id, snapshot = before) => snapshot.interactiveElements.find((el) => el.id === id);
+    const rows = formatObservationLines(before.interactiveElements);
+    for (const [id, label] of [['pay', 'Pay now'], ['go', 'Continue'], ['locked', 'Locked'], ['aria', 'Blocked']]) {
+      assert.match(byId(id).state, /disabled/, `${id}: ${byId(id).state}`);
+      assert.match(rows, new RegExp(`button "${label}"[^\\n]*disabled`), rows);
     }
-  });
+    assert.equal(await page.locator('#pay').evaluate((el) => el.disabled), false);
+    assert.equal(await page.locator('#pay').evaluate((el) => el.matches(':disabled')), true);
+    assert.doesNotMatch(byId('legend').state, /disabled/, byId('legend').state);
+    assert.doesNotMatch(rows, /button "Edit label"[^\n]*disabled/, rows);
+    assert.doesNotMatch(byId('ok').state, /disabled/);
 
-  await run('find_search: 최상위 문서에 검색 입력이 없으면 자식 프레임의 검색 입력을 찾고 프레임을 표시한다', () =>
-    withController('/search-frame-host', async ({ ctl }) => {
+    for (const id of ['pay', 'go', 'locked', 'aria']) {
+      const clicked = await ctl.click(TAB_ID, { ref: byId(id).ref });
+      assert.deepEqual(
+        { ok: clicked.ok, reason: clicked.reason },
+        { ok: false, reason: 'disabled' },
+        `${id}: ${JSON.stringify(clicked)}`,
+      );
+    }
+    assert.deepEqual(await page.evaluate(() => document.body.dataset.clicked || ''), '');
+
+    const legend = await ctl.click(TAB_ID, { ref: byId('legend').ref });
+    assert.equal(legend.ok, true, JSON.stringify(legend));
+    assert.equal(await page.evaluate(() => document.body.dataset.clicked), 'legend');
+    const enabled = await ctl.click(TAB_ID, { ref: byId('ok').ref });
+    assert.equal(enabled.ok, true, JSON.stringify(enabled));
+    assert.equal(await page.evaluate(() => document.body.dataset.clicked), 'ok');
+
+    const unlocked = await ctl.click(TAB_ID, { ref: byId('unlock').ref });
+    assert.equal(unlocked.ok, true, JSON.stringify(unlocked));
+    const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.doesNotMatch(byId('pay', after).state, /disabled/, byId('pay', after).state);
+    assert.notEqual(pageSignature(after), pageSignature(before), 'fieldset 비활성 해제가 캐시된 관찰에 반영되지 않음');
+    const paid = await ctl.click(TAB_ID, { ref: byId('pay', after).ref });
+    assert.equal(paid.ok, true, JSON.stringify(paid));
+    assert.equal(await page.evaluate(() => document.body.dataset.clicked), 'pay');
+  }),
+);
+
+run('스냅샷 캐시: 역할도 조작 요소도 없는 본문 패널이 표시 전환되면 캐시 대신 바뀐 본문을 돌려준다', () =>
+  withController('/text-panels', async ({ ctl }) => {
+    const before = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.ok(before.visibleText.includes('무료 체험 14일'), before.visibleText);
+    const tab = before.interactiveElements.find((el) => el.text === '가격');
+    assert.ok(tab, '관찰에 가격 탭이 없음');
+
+    const clicked = await ctl.click(TAB_ID, { ref: tab.ref });
+    assert.equal(clicked.ok, true);
+    await ctl.waitForSettle(TAB_ID);
+
+    const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.ok(after.visibleText.includes('월 29,000원부터 시작'), after.visibleText);
+    assert.ok(!after.visibleText.includes('무료 체험 14일'), after.visibleText);
+    assert.notEqual(pageSignature(after), pageSignature(before), '보이는 본문이 바뀌었는데 페이지 서명이 같다');
+  }),
+);
+
+run('라벨은 연결된 컨트롤에만 적용하고 내부 링크·버튼 이름을 보존한다', () =>
+  withController('/label-links', async ({ ctl }) => {
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const byId = (id) => snapshot.interactiveElements.find((el) => el.id === id);
+    assert.equal(byId('agree').ariaLabel, '서비스 이용약관 및 개인정보 처리방침에 동의합니다.');
+    assert.equal(byId('query').ariaLabel, '검색어:');
+    assert.equal(byId('unrelated').ariaLabel, '별도 입력');
+    for (const [id, name] of [['terms', '이용약관'], ['privacy', '개인정보 처리방침'], ['clear', '지우기'], ['help', '도움말'], ['only-button', '단독 버튼']]) {
+      assert.equal(byId(id).ariaLabel, '');
+      assert.equal(byId(id).text, name);
+      assert.ok(formatObservationLines([byId(id)]).includes(`"${name}"`));
+    }
+  }),
+);
+
+run('find_search: label for·감싼 label·aria-labelledby·열린 shadow root의 검색 입력을 찾는다', async () => {
+  for (const [route, label] of [['/search-label-for', 'Search products'], ['/search-label-wrap', 'Search'], ['/search-labelledby', 'Search the store'], ['/search-shadow', 'Site search']]) {
+    await withController(route, async ({ ctl }) => {
       await ctl.takeSnapshot(TAB_ID, { vision: false });
       const result = await ctl.findSearch(TAB_ID);
-      assert.equal(result.ok, true);
-      assert.ok(result.detail.includes('frame sessionId='), result.detail);
-      assert.ok(/field ref=[1-9]\d* hidden=false "Search"/.test(result.detail), result.detail);
-    }),
-  );
+      assert.equal(result.ok, true, route);
+      assert.ok(result.detail.startsWith('searchable=true'), `${route}: ${result.detail}`);
+      assert.ok(/field ref=[1-9]\d* hidden=false/.test(result.detail), `${route}: ${result.detail}`);
+      assert.ok(result.detail.includes(`"${label}"`), `${route}: ${result.detail}`);
+    });
+  }
+});
 
-  await run('큰 select의 옵션은 본문과 이름에서 제외하고 선택값·개수·실패 후보를 제공한다', () =>
-    withController('/large-select', async ({ ctl }) => {
-      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.ok(snapshot.visibleText.includes('By continuing you accept the Terms of Service.'));
-      assert.ok(snapshot.visibleText.includes('Create account'));
-      for (const text of ['Country name', 'Hidden suggestion', 'Choose', 'Seoul']) {
-        assert.ok(!snapshot.visibleText.includes(text), snapshot.visibleText);
-      }
-      const country = snapshot.interactiveElements.find((el) => el.id === 'country');
-      assert.equal(country.ariaLabel, 'Country');
-      assert.equal(country.value, 'Country name 240');
-      assert.equal(country.optionCount, 250);
-      assert.equal(country.options.length, 8);
-      assert.ok(country.options.includes('Country name 240'));
-      assert.match(formatObservationLines([country]), /value="Country name 240".*\(\+242 more\)/);
-      const state = snapshot.interactiveElements.find((el) => el.ariaLabel === 'State' && el.tag === 'select');
-      assert.equal(state.value, 'Seoul');
-      const unlabelled = snapshot.interactiveElements.find((el) => el.id === 'unlabelled');
-      assert.equal(unlabelled.text, '');
-      assert.equal(unlabelled.ariaLabel, '');
-      const failure = await ctl.formInput(TAB_ID, { ref: country.ref, option: 'Korea' });
-      assert.equal(failure.reason, 'option_not_found');
-      assert.deepEqual(failure.detail.candidates[0], { label: 'Korea, Republic of', value: 'kr' });
-      const broad = await ctl.formInput(TAB_ID, { ref: country.ref, option: 'Country name 24x' });
-      assert.equal(broad.detail.candidates.length, 8);
-      assert.equal(broad.detail.input, 'Country name 24x');
-      assert.equal((await ctl.formInput(TAB_ID, { ref: country.ref, option: failure.detail.candidates[0].value })).ok, true);
-    }),
-  );
+run('find_search: 최상위 문서에 검색 입력이 없으면 자식 프레임의 검색 입력을 찾고 프레임을 표시한다', () =>
+  withController('/search-frame-host', async ({ ctl }) => {
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const result = await ctl.findSearch(TAB_ID);
+    assert.equal(result.ok, true);
+    assert.ok(result.detail.includes('frame sessionId='), result.detail);
+    assert.ok(/field ref=[1-9]\d* hidden=false "Search"/.test(result.detail), result.detail);
+  }),
+);
 
-  await run('form_input은 비활성 옵션과 optgroup을 거부하고 실패 후보에서 제외한다', () =>
-    withController('/disabled-select-options', async ({ page, ctl }) => {
-      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const booking = snapshot.interactiveElements.find((el) => el.id === 'booking');
-      for (const [option, value] of [
-        ['sold-out', 'sold-out'],
-        ['Unavailable afternoon', 'sold-out'],
-        ['Sold out afternoon', 'sold-out'],
-        ['closed', 'closed'],
-        ['Unavailable evening', 'closed'],
-      ]) {
-        assert.deepEqual(await ctl.formInput(TAB_ID, { ref: booking.ref, option }), {
-          ok: false, reason: 'option_disabled', detail: { input: option, value },
-        });
-        assert.equal(await page.locator('#booking').inputValue(), 'open');
-        assert.deepEqual(await page.evaluate(() => window.__events), []);
-      }
-      const failure = await ctl.formInput(TAB_ID, { ref: booking.ref, option: 'Unavailable' });
-      assert.equal(failure.reason, 'option_not_found');
-      assert.deepEqual(failure.detail.candidates, []);
-      const available = await ctl.formInput(TAB_ID, { ref: booking.ref, option: 'Available' });
-      assert.deepEqual(available.detail.candidates, [
-        { label: 'Available morning', value: 'open' },
-        { label: 'Available night', value: 'late' },
-      ]);
-      assert.deepEqual(await ctl.formInput(TAB_ID, { ref: booking.ref, option: 'late' }), { ok: true, detail: 'value=late' });
-      assert.equal(await page.locator('#booking').inputValue(), 'late');
-      assert.deepEqual(await page.evaluate(() => window.__events), ['input', 'change']);
-    }),
-  );
-
-  await run('form_input은 비활성 옵션·optgroup과 동일한 label 또는 value를 가진 활성 옵션을 우선 선택한다', () =>
-    withController('/disabled-select-options', async ({ page, ctl }) => {
-      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const dup = snapshot.interactiveElements.find((el) => el.id === 'duplicate-options');
-      assert.deepEqual(await ctl.formInput(TAB_ID, { ref: dup.ref, option: 'only-disabled' }), {
-        ok: false, reason: 'option_disabled', detail: { input: 'only-disabled', value: 'only-disabled' },
-      });
-      assert.deepEqual(await ctl.formInput(TAB_ID, { ref: dup.ref, option: 'dup-value' }), { ok: true, detail: 'value=dup-value' });
-      assert.equal(await page.locator('#duplicate-options').inputValue(), 'dup-value');
-      assert.equal(await page.evaluate(() => document.querySelector('#duplicate-options').selectedOptions[0].text), 'Active duplicate value');
-      assert.deepEqual(await ctl.formInput(TAB_ID, { ref: dup.ref, option: 'Shared label' }), { ok: true, detail: 'value=dup-label-active' });
-      assert.equal(await page.locator('#duplicate-options').inputValue(), 'dup-label-active');
-      assert.equal(await page.evaluate(() => document.querySelector('#duplicate-options').selectedOptions[0].text), 'Active duplicate label');
-      assert.deepEqual(await ctl.formInput(TAB_ID, { ref: dup.ref, option: 'group-dup-value' }), { ok: true, detail: 'value=group-dup-value' });
-      assert.equal(await page.locator('#duplicate-options').inputValue(), 'group-dup-value');
-      assert.equal(await page.evaluate(() => document.querySelector('#duplicate-options').selectedOptions[0].text), 'Open group duplicate value');
-      assert.deepEqual(await ctl.formInput(TAB_ID, { ref: dup.ref, option: 'Shared group label' }), { ok: true, detail: 'value=group-dup-label-active' });
-      assert.equal(await page.locator('#duplicate-options').inputValue(), 'group-dup-label-active');
-      assert.equal(await page.evaluate(() => document.querySelector('#duplicate-options').selectedOptions[0].text), 'Open group duplicate label');
-      assert.deepEqual(await page.evaluate(() => window.__dupEvents), ['input', 'change', 'input', 'change', 'input', 'change', 'input', 'change']);
-    }),
-  );
-
-  const OUTSIDE_MAIN_PHRASES = [
-    '로그인 실패: 비밀번호가 올바르지 않습니다 (남은 시도 2회)',
-    '상품 3개 · 합계 30,000원',
-    '쿠키 정책에 동의하시겠습니까?',
-    '고객센터 1588-0000',
-  ];
-
-  await run('main이 있어도 main 밖 알림·대화상자·사이드바·푸터 텍스트가 관찰과 read에 들어가고 알림이 먼저 온다', () =>
-    withController('/outside-main', async ({ ctl }) => {
-      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      for (const phrase of OUTSIDE_MAIN_PHRASES) {
-        assert.ok(snapshot.visibleText.includes(phrase), `관찰에 없음: ${phrase}\n${snapshot.visibleText}`);
-      }
-      assert.ok(!snapshot.visibleText.includes('숨겨진 알림 문구'), '렌더되지 않은 알림이 섞임');
-      const text = snapshot.visibleText;
-      assert.ok(text.indexOf('로그인 실패') < text.indexOf('이메일'), '알림이 main보다 먼저 와야 한다');
-      assert.ok(text.indexOf('쿠키 정책') < text.indexOf('이메일'), '대화상자가 main보다 먼저 와야 한다');
-      assert.equal(text.split('로그인 실패').length - 1, 1, '알림 문구가 중복됨');
-
-      const read = await ctl.readText(TAB_ID, {});
-      assert.equal(read.ok, true);
-      for (const phrase of OUTSIDE_MAIN_PHRASES) {
-        assert.ok(read.detail.includes(phrase), `read에 없음: ${phrase}\n${read.detail}`);
-      }
-      assert.ok(!read.detail.includes('숨겨진 알림 문구'), 'read에 렌더되지 않은 알림이 섞임');
-    }),
-  );
-
-  await run('main 밖 알림·사이드바 문구가 바뀌면 관찰 텍스트와 페이지 서명이 바뀐다', () =>
-    withController('/outside-main', async ({ page, ctl }) => {
-      const before = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      await page.evaluate(() => {
-        document.querySelector('[role="alert"]').textContent = '계정이 잠겼습니다. 30분 후 다시 시도하세요';
-        document.querySelector('aside p').textContent = '상품 5개 · 합계 50,000원';
-      });
-      const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.ok(after.visibleText.includes('계정이 잠겼습니다'), after.visibleText);
-      assert.ok(after.visibleText.includes('합계 50,000원'), after.visibleText);
-      assert.notEqual(pageSignature(after), pageSignature(before), '문구가 바뀌었는데 서명이 같다');
-    }),
-  );
-
-  await run('긴 main과 긴 live 영역이 있어도 관찰 텍스트는 4000자 안이고 알림이 맨 앞에 온다', () =>
-    withController('/long-main', async ({ ctl }) => {
-      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.ok(snapshot.visibleText.length <= 4000, `길이 초과: ${snapshot.visibleText.length}`);
-      assert.ok(snapshot.visibleText.startsWith('결제 실패: 카드 한도를 초과했습니다'), snapshot.visibleText.slice(0, 80));
-      assert.ok(snapshot.visibleText.includes('본문 문장입니다. '.repeat(100).trim()), 'live 영역이 main 본문을 밀어냄');
-    }),
-  );
-
-  await run('스냅샷 캐시: 같은 출처 iframe 안의 변경은 이전 관찰을 재사용하지 않는다', () =>
-    withController('/iframe-host', async ({ page, ctl }) => {
-      const snapshots = countPageSnapshots(ctl);
-      const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
-      assert.ok(frame, 'iframe이 로드되지 않았다');
-
-      const first = await ctl.takeSnapshot(TAB_ID);
-      assert.match(formatObservationLines(first.interactiveElements), /textbox "카드 번호"/);
-      assert.match(formatObservationLines(first.interactiveElements), /button "결제"/);
-      assert.equal(snapshots.count, 1);
-
-      await ctl.takeSnapshot(TAB_ID);
-      assert.equal(snapshots.count, 1, 'iframe이 그대로면 캐시를 재사용해야 한다');
-
-      await frame.fill('#card', '4111 1111 1111 1111');
-      const filled = await ctl.takeSnapshot(TAB_ID);
-      assert.equal(snapshots.count, 2, 'iframe 입력값이 바뀌면 캐시를 쓰면 안 된다');
-      assert.match(formatObservationLines(filled.interactiveElements), /textbox "카드 번호" value="\(filled, 19 chars\)"/);
-      assert.ok(!JSON.stringify(filled).includes('4111 1111 1111 1111'), '카드번호 평문 노출');
-
-      await frame.evaluate(() => {
-        const retry = document.createElement('button');
-        retry.type = 'button';
-        retry.textContent = '다시 시도';
-        document.body.appendChild(retry);
-      });
-      const added = await ctl.takeSnapshot(TAB_ID);
-      assert.equal(snapshots.count, 3, 'iframe에 요소가 추가되면 캐시를 쓰면 안 된다');
-      assert.match(formatObservationLines(added.interactiveElements), /button "다시 시도"/);
-
-      await frame.evaluate(() => {
-        document.getElementById('msg').textContent = '결제에 실패했습니다';
-      });
-      const messaged = await ctl.takeSnapshot(TAB_ID);
-      assert.equal(snapshots.count, 4, 'iframe 문구가 바뀌면 캐시를 쓰면 안 된다');
-      assert.ok(!messaged.visibleText.includes('카드 정보를 입력해 주세요'), messaged.visibleText);
-
-      await ctl.takeSnapshot(TAB_ID);
-      assert.equal(snapshots.count, 4, '변경이 멈추면 다시 캐시를 재사용해야 한다');
-    }),
-  );
-
-  await run('hidden cross-origin frames invalidate cached text among same-origin and blank frames', () =>
-    withController('/iframe-cross-host', async ({ page, ctl }) => {
-      const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
-      await page.evaluate(async () => {
-        document.querySelector('iframe').style.display = 'none';
-        for (let i = 0; i < 8; i += 1) {
-          const child = document.createElement('iframe');
-          const loaded = new Promise((resolve) => { child.onload = resolve; });
-          if (i % 2) child.src = '/frame';
-          document.body.appendChild(child);
-          await loaded;
-        }
-      });
-      const snapshots = countPageSnapshots(ctl);
-      const first = await ctl.takeSnapshot(TAB_ID);
-      await ctl.takeSnapshot(TAB_ID);
-      assert.equal(snapshots.count, 1);
-      await frame.evaluate(() => { document.getElementById('msg').textContent = 'hidden frame changed'; });
-      const changed = await ctl.takeSnapshot(TAB_ID);
-      assert.equal(snapshots.count, 2);
-      assert.notEqual(changed.visibleText, first.visibleText);
-      assert.match(changed.visibleText, /hidden frame changed/);
-      await ctl.takeSnapshot(TAB_ID);
-      assert.equal(snapshots.count, 2);
-    }),
-  );
-
-  await run('스냅샷 캐시: 교차 출처 iframe도 캐시하고 내부 변경과 탐색은 무효화한다', () =>
-    withController('/iframe-cross-host', async ({ page, ctl }) => {
-      const snapshots = countPageSnapshots(ctl);
-      const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
-      assert.ok(frame, 'iframe이 로드되지 않았다');
-      assert.notEqual(new URL(frame.url()).origin, new URL(page.url()).origin, '교차 출처 iframe이어야 한다');
-
-      await ctl.takeSnapshot(TAB_ID);
-      await ctl.takeSnapshot(TAB_ID);
-      assert.equal(snapshots.count, 1, '변경되지 않은 교차 출처 iframe은 캐시를 재사용해야 한다');
-      await frame.fill('#card', '4111');
-      await ctl.takeSnapshot(TAB_ID);
-      assert.equal(snapshots.count, 2, 'iframe 입력값 변경은 캐시를 무효화해야 한다');
-      await frame.evaluate(() => {
-        document.getElementById('msg').textContent = '결제에 실패했습니다';
-        const button = document.createElement('button');
-        button.textContent = '다시 시도';
-        document.body.appendChild(button);
-      });
-      const changed = await ctl.takeSnapshot(TAB_ID);
-      assert.equal(snapshots.count, 3);
-      assert.match(changed.visibleText, /결제에 실패했습니다/);
-      assert.ok(changed.interactiveElements.some((el) => el.text === '다시 시도'));
-      await ctl.takeSnapshot(TAB_ID);
-      assert.equal(snapshots.count, 3, '변경이 멈추면 다시 캐시해야 한다');
-      await frame.goto(frame.url() + '?reloaded=1');
-      await ctl.takeSnapshot(TAB_ID);
-      assert.equal(snapshots.count, 4, 'iframe 탐색은 캐시를 무효화해야 한다');
-      await frame.goto(frame.url());
-      await ctl.takeSnapshot(TAB_ID);
-      assert.equal(snapshots.count, 5, '같은 URL과 내용으로 새로고침해도 새 문서에 ref를 부여해야 한다');
-      assert.ok(await frame.locator('#pay').getAttribute('data-agy-ref'));
-      assert.ok(ctl.frameRefSlots.size > 0);
-      ctl.resetSessionState();
-      assert.equal(ctl.frameRefSlots.size, 0, '세션 재설정은 프레임 슬롯을 비워야 한다');
-    }),
-  );
-
-  await run('iframe 본문: 같은 출처 iframe의 글이 관찰 텍스트와 페이지 read에 프레임 머리글과 함께 들어간다', () =>
-    withController('/iframe-host', async ({ ctl }) => {
-      const snapshot = await ctl.takeSnapshot(TAB_ID);
-      assert.match(snapshot.visibleText, /\[frame [^\]\n]*\/frame\]\n카드 정보를 입력해 주세요/, snapshot.visibleText);
-      const read = await ctl.readText(TAB_ID, {});
-      assert.equal(read.ok, true);
-      assert.ok(read.detail.includes('카드 정보를 입력해 주세요'), `read에 iframe 본문이 없음\n${read.detail}`);
-    }),
-  );
-
-  await run('srcdoc iframe: 같은 출처는 한 번만 관찰하고 sandbox의 불투명 출처는 읽는다', async () => {
-    for (const [path, framePath] of [['/srcdoc-host', false], ['/srcdoc-same-origin-sandbox-host', false], ['/srcdoc-sandbox-host', true]]) {
-      await withController(path, async ({ page, ctl }) => {
-        const snapshot = await ctl.takeSnapshot(TAB_ID);
-        const buttons = snapshot.interactiveElements.filter((el) => el.text === 'Subscribe');
-        assert.equal(buttons.length, 1, `${path}: Subscribe가 중복됨`);
-        assert.equal(Boolean(buttons[0].frameId || buttons[0].sessionId), framePath, `${path}: 잘못된 프레임 경로`);
-        assert.equal(snapshot.visibleText.split('Frame body text.').length - 1, 1, `${path}: 프레임 본문이 중복됨`);
-        assert.equal(new Set(snapshot.interactiveElements.map((el) => el.ref)).size, snapshot.interactiveElements.length, `${path}: ref가 중복됨`);
-        const clicked = await ctl.click(TAB_ID, buttons[0]);
-        assert.equal(clicked.ok, true, JSON.stringify(clicked));
-        assert.equal(await page.frameLocator('#f').locator('body').getAttribute('data-clicked'), '1', `${path}: 버튼 클릭 실패`);
-        if (!framePath) {
-          const tree = await ctl.sendCommand({ tabId: TAB_ID }, 'Page.getFrameTree', {});
-          const frameId = tree.frameTree.childFrames[0].frame.id;
-          const frameClick = await ctl.click(TAB_ID, { ref: buttons[0].ref, frameId });
-          assert.equal(frameClick.ok, true, JSON.stringify(frameClick));
-          assert.equal(await page.frameLocator('#f').locator('body').getAttribute('data-clicked'), '2', `${path}: 프레임 경로 클릭 좌표 오류`);
-        }
-      });
+run('큰 select의 옵션은 본문과 이름에서 제외하고 선택값·개수·실패 후보를 제공한다', () =>
+  withController('/large-select', async ({ ctl }) => {
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.ok(snapshot.visibleText.includes('By continuing you accept the Terms of Service.'));
+    assert.ok(snapshot.visibleText.includes('Create account'));
+    for (const text of ['Country name', 'Hidden suggestion', 'Choose', 'Seoul']) {
+      assert.ok(!snapshot.visibleText.includes(text), snapshot.visibleText);
     }
-  });
+    const country = snapshot.interactiveElements.find((el) => el.id === 'country');
+    assert.equal(country.ariaLabel, 'Country');
+    assert.equal(country.value, 'Country name 240');
+    assert.equal(country.optionCount, 250);
+    assert.equal(country.options.length, 8);
+    assert.ok(country.options.includes('Country name 240'));
+    assert.match(formatObservationLines([country]), /value="Country name 240".*\(\+242 more\)/);
+    const state = snapshot.interactiveElements.find((el) => el.ariaLabel === 'State' && el.tag === 'select');
+    assert.equal(state.value, 'Seoul');
+    const unlabelled = snapshot.interactiveElements.find((el) => el.id === 'unlabelled');
+    assert.equal(unlabelled.text, '');
+    assert.equal(unlabelled.ariaLabel, '');
+    const failure = await ctl.formInput(TAB_ID, { ref: country.ref, option: 'Korea' });
+    assert.equal(failure.reason, 'option_not_found');
+    assert.deepEqual(failure.detail.candidates[0], { label: 'Korea, Republic of', value: 'kr' });
+    const broad = await ctl.formInput(TAB_ID, { ref: country.ref, option: 'Country name 24x' });
+    assert.equal(broad.detail.candidates.length, 8);
+    assert.equal(broad.detail.input, 'Country name 24x');
+    assert.equal((await ctl.formInput(TAB_ID, { ref: country.ref, option: failure.detail.candidates[0].value })).ok, true);
+  }),
+);
 
-  await run('iframe 본문: 같은 출처 iframe 안의 요소를 read {ref}와 find로 읽는다', () =>
-    withController('/iframe-host', async ({ ctl }) => {
-      const snapshot = await ctl.takeSnapshot(TAB_ID);
-      const pay = snapshot.interactiveElements.find((el) => el.text === '결제');
-      assert.ok(pay, 'iframe 버튼이 관찰에 없음');
-      const read = await ctl.readText(TAB_ID, { ref: pay.ref, frameId: pay.frameId, sessionId: pay.sessionId });
-      assert.equal(read.ok, true, JSON.stringify(read));
-      assert.ok(read.detail.includes('결제'), read.detail);
-
-      const found = await ctl.find(TAB_ID, { query: '카드 번호' });
-      assert.equal(found.ok, true, 'find가 iframe 안의 입력칸을 찾지 못함');
-      const after = await ctl.takeSnapshot(TAB_ID);
-      const tagged = after.interactiveElements.filter((el) => el.found);
-      assert.deepEqual(tagged.map((el) => el.ariaLabel), ['카드 번호'], 'find가 찾은 iframe 입력칸이 다음 관찰에 (found)로 올라오지 않음');
-    }),
-  );
-
-  await run('중첩 iframe: 두 단계 안 같은 출처 iframe의 요소를 read·hover·click·type이 ref로 다룬다', () =>
-    withController('/nested-frames', async ({ page, ctl }) => {
-      const snapshot = await ctl.takeSnapshot(TAB_ID);
-      const deep = snapshot.interactiveElements.find((el) => el.text === '안쪽 버튼');
-      assert.ok(deep, '두 단계 중첩 iframe의 버튼이 관찰에 없음');
-      const input = snapshot.interactiveElements.find((el) => el.ariaLabel === '안쪽 입력');
-      assert.ok(input, '두 단계 중첩 iframe의 입력칸이 관찰에 없음');
-      const innerFrame = () => page.frames().find((frame) => frame.url().endsWith('/nested-inner'));
-
-      const read = await ctl.readText(TAB_ID, { ref: deep.ref });
-      assert.equal(read.ok, true, JSON.stringify(read));
-      assert.ok(read.detail.includes('안쪽 버튼'), read.detail);
-
-      await innerFrame().evaluate(() => {
-        window.__movedOn = [];
-        document.addEventListener('mousemove', (event) => window.__movedOn.push(event.target.id), true);
+run('form_input은 비활성 옵션과 optgroup을 거부하고 실패 후보에서 제외한다', () =>
+  withController('/disabled-select-options', async ({ page, ctl }) => {
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const booking = snapshot.interactiveElements.find((el) => el.id === 'booking');
+    for (const [option, value] of [
+      ['sold-out', 'sold-out'],
+      ['Unavailable afternoon', 'sold-out'],
+      ['Sold out afternoon', 'sold-out'],
+      ['closed', 'closed'],
+      ['Unavailable evening', 'closed'],
+    ]) {
+      assert.deepEqual(await ctl.formInput(TAB_ID, { ref: booking.ref, option }), {
+        ok: false, reason: 'option_disabled', detail: { input: option, value },
       });
-      const hovered = await ctl.hover(TAB_ID, { ref: deep.ref });
-      assert.equal(hovered.ok, true, JSON.stringify(hovered));
-      assert.ok((await innerFrame().evaluate(() => window.__movedOn)).includes('deep'), '호버 좌표가 안쪽 버튼에 닿지 않음');
+      assert.equal(await page.locator('#booking').inputValue(), 'open');
+      assert.deepEqual(await page.evaluate(() => window.__events), []);
+    }
+    const failure = await ctl.formInput(TAB_ID, { ref: booking.ref, option: 'Unavailable' });
+    assert.equal(failure.reason, 'option_not_found');
+    assert.deepEqual(failure.detail.candidates, []);
+    const available = await ctl.formInput(TAB_ID, { ref: booking.ref, option: 'Available' });
+    assert.deepEqual(available.detail.candidates, [
+      { label: 'Available morning', value: 'open' },
+      { label: 'Available night', value: 'late' },
+    ]);
+    assert.deepEqual(await ctl.formInput(TAB_ID, { ref: booking.ref, option: 'late' }), { ok: true, detail: 'value=late' });
+    assert.equal(await page.locator('#booking').inputValue(), 'late');
+    assert.deepEqual(await page.evaluate(() => window.__events), ['input', 'change']);
+  }),
+);
 
-      const clicked = await ctl.click(TAB_ID, { ref: deep.ref });
-      assert.equal(clicked.ok, true, JSON.stringify(clicked));
-      assert.equal(await innerFrame().evaluate(() => document.body.dataset.clicked), '1', '클릭 좌표가 안쪽 버튼에 닿지 않음');
+run('form_input은 비활성 옵션·optgroup과 동일한 label 또는 value를 가진 활성 옵션을 우선 선택한다', () =>
+  withController('/disabled-select-options', async ({ page, ctl }) => {
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const dup = snapshot.interactiveElements.find((el) => el.id === 'duplicate-options');
+    assert.deepEqual(await ctl.formInput(TAB_ID, { ref: dup.ref, option: 'only-disabled' }), {
+      ok: false, reason: 'option_disabled', detail: { input: 'only-disabled', value: 'only-disabled' },
+    });
+    assert.deepEqual(await ctl.formInput(TAB_ID, { ref: dup.ref, option: 'dup-value' }), { ok: true, detail: 'value=dup-value' });
+    assert.equal(await page.locator('#duplicate-options').inputValue(), 'dup-value');
+    assert.equal(await page.evaluate(() => document.querySelector('#duplicate-options').selectedOptions[0].text), 'Active duplicate value');
+    assert.deepEqual(await ctl.formInput(TAB_ID, { ref: dup.ref, option: 'Shared label' }), { ok: true, detail: 'value=dup-label-active' });
+    assert.equal(await page.locator('#duplicate-options').inputValue(), 'dup-label-active');
+    assert.equal(await page.evaluate(() => document.querySelector('#duplicate-options').selectedOptions[0].text), 'Active duplicate label');
+    assert.deepEqual(await ctl.formInput(TAB_ID, { ref: dup.ref, option: 'group-dup-value' }), { ok: true, detail: 'value=group-dup-value' });
+    assert.equal(await page.locator('#duplicate-options').inputValue(), 'group-dup-value');
+    assert.equal(await page.evaluate(() => document.querySelector('#duplicate-options').selectedOptions[0].text), 'Open group duplicate value');
+    assert.deepEqual(await ctl.formInput(TAB_ID, { ref: dup.ref, option: 'Shared group label' }), { ok: true, detail: 'value=group-dup-label-active' });
+    assert.equal(await page.locator('#duplicate-options').inputValue(), 'group-dup-label-active');
+    assert.equal(await page.evaluate(() => document.querySelector('#duplicate-options').selectedOptions[0].text), 'Open group duplicate label');
+    assert.deepEqual(await page.evaluate(() => window.__dupEvents), ['input', 'change', 'input', 'change', 'input', 'change', 'input', 'change']);
+  }),
+);
 
-      const typed = await ctl.type(TAB_ID, { ref: input.ref, text: '안쪽 값' });
-      assert.equal(typed.ok, true, JSON.stringify(typed));
-      assert.equal(await innerFrame().evaluate(() => document.querySelector('input').value), '안쪽 값', '입력이 안쪽 iframe 입력칸에 닿지 않음');
-    }),
-  );
+const OUTSIDE_MAIN_PHRASES = [
+  '로그인 실패: 비밀번호가 올바르지 않습니다 (남은 시도 2회)',
+  '상품 3개 · 합계 30,000원',
+  '쿠키 정책에 동의하시겠습니까?',
+  '고객센터 1588-0000',
+];
 
-  await run('wait text: shadow root·같은 출처·교차 출처 iframe의 글을 관찰과 같은 기준으로 기다리고 nbsp를 공백으로 본다', () =>
-    withController('/wait-scopes', async ({ ctl }) => {
-      const waitText = (text, options = {}) => ctl.waitFor(TAB_ID, { text, timeoutMs: 1000, ...options });
-      assert.equal((await waitText('Order complete')).ok, true, 'shadow root 글을 기다리지 못함');
-      assert.equal((await waitText('Total: 12,000 원')).ok, true, 'nbsp가 든 글을 기다리지 못함');
-      assert.equal((await waitText('Payment approved')).ok, true, '같은 출처 iframe 글을 기다리지 못함');
-      assert.equal((await waitText('Bank confirmed')).ok, true, '교차 출처 iframe 글을 기다리지 못함');
-      assert.equal((await waitText('Order complete', { state: 'hidden', timeoutMs: 400 })).reason, 'timeout', 'hidden이 보이는 글에 성공함');
-      assert.equal((await waitText('Missing text', { state: 'hidden', timeoutMs: 400 })).ok, true, '없는 글을 hidden으로 기다리지 못함');
-    }),
-  );
+run('main이 있어도 main 밖 알림·대화상자·사이드바·푸터 텍스트가 관찰과 read에 들어가고 알림이 먼저 온다', () =>
+  withController('/outside-main', async ({ ctl }) => {
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    for (const phrase of OUTSIDE_MAIN_PHRASES) {
+      assert.ok(snapshot.visibleText.includes(phrase), `관찰에 없음: ${phrase}\n${snapshot.visibleText}`);
+    }
+    assert.ok(!snapshot.visibleText.includes('숨겨진 알림 문구'), '렌더되지 않은 알림이 섞임');
+    const text = snapshot.visibleText;
+    assert.ok(text.indexOf('로그인 실패') < text.indexOf('이메일'), '알림이 main보다 먼저 와야 한다');
+    assert.ok(text.indexOf('쿠키 정책') < text.indexOf('이메일'), '대화상자가 main보다 먼저 와야 한다');
+    assert.equal(text.split('로그인 실패').length - 1, 1, '알림 문구가 중복됨');
 
-  await run('wait text: 나중에 붙는 shadow root와 같은 출처 iframe의 글도 제한 시간 안에 찾는다', () =>
-    withController('/wait-late', async ({ ctl }) => {
-      assert.equal((await ctl.waitFor(TAB_ID, { text: 'Late shadow text', timeoutMs: 3000 })).ok, true, '나중에 붙은 shadow root 글을 기다리지 못함');
-      assert.equal((await ctl.waitFor(TAB_ID, { text: 'Payment approved', timeoutMs: 3000 })).ok, true, '나중에 붙은 iframe 글을 기다리지 못함');
-    }),
-  );
+    const read = await ctl.readText(TAB_ID, {});
+    assert.equal(read.ok, true);
+    for (const phrase of OUTSIDE_MAIN_PHRASES) {
+      assert.ok(read.detail.includes(phrase), `read에 없음: ${phrase}\n${read.detail}`);
+    }
+    assert.ok(!read.detail.includes('숨겨진 알림 문구'), 'read에 렌더되지 않은 알림이 섞임');
+  }),
+);
 
-  await run('wait text: 기다리는 도중 문서가 이동해도 새 문서의 글을 기다려 성공한다', () =>
-    withController('/iframe-cross-host', async ({ ctl, page }) => {
-      const pending = ctl.waitFor(TAB_ID, { text: 'Order complete', timeoutMs: 5000 });
-      await sleep(400);
-      await page.goto(base + '/wait-scopes');
-      const result = await pending;
-      assert.equal(result.ok, true, JSON.stringify(result));
-    }),
-  );
+run('main 밖 알림·사이드바 문구가 바뀌면 관찰 텍스트와 페이지 서명이 바뀐다', () =>
+  withController('/outside-main', async ({ page, ctl }) => {
+    const before = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    await page.evaluate(() => {
+      document.querySelector('[role="alert"]').textContent = '계정이 잠겼습니다. 30분 후 다시 시도하세요';
+      document.querySelector('aside p').textContent = '상품 5개 · 합계 50,000원';
+    });
+    const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.ok(after.visibleText.includes('계정이 잠겼습니다'), after.visibleText);
+    assert.ok(after.visibleText.includes('합계 50,000원'), after.visibleText);
+    assert.notEqual(pageSignature(after), pageSignature(before), '문구가 바뀌었는데 서명이 같다');
+  }),
+);
 
-  await run('iframe 본문: 교차 출처 iframe의 글이 관찰·페이지 read에 들어가고 요소는 read {ref}·find로 읽힌다', () =>
-    withController('/iframe-cross-host', async ({ ctl }) => {
+run('긴 main과 긴 live 영역이 있어도 관찰 텍스트는 4000자 안이고 알림이 맨 앞에 온다', () =>
+  withController('/long-main', async ({ ctl }) => {
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.ok(snapshot.visibleText.length <= 4000, `길이 초과: ${snapshot.visibleText.length}`);
+    assert.ok(snapshot.visibleText.startsWith('결제 실패: 카드 한도를 초과했습니다'), snapshot.visibleText.slice(0, 80));
+    assert.ok(snapshot.visibleText.includes('본문 문장입니다. '.repeat(100).trim()), 'live 영역이 main 본문을 밀어냄');
+  }),
+);
+
+run('스냅샷 캐시: 같은 출처 iframe 안의 변경은 이전 관찰을 재사용하지 않는다', () =>
+  withController('/iframe-host', async ({ page, ctl }) => {
+    const snapshots = countPageSnapshots(ctl);
+    const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
+    assert.ok(frame, 'iframe이 로드되지 않았다');
+
+    const first = await ctl.takeSnapshot(TAB_ID);
+    assert.match(formatObservationLines(first.interactiveElements), /textbox "카드 번호"/);
+    assert.match(formatObservationLines(first.interactiveElements), /button "결제"/);
+    assert.equal(snapshots.count, 1);
+
+    await ctl.takeSnapshot(TAB_ID);
+    assert.equal(snapshots.count, 1, 'iframe이 그대로면 캐시를 재사용해야 한다');
+
+    await frame.fill('#card', '4111 1111 1111 1111');
+    const filled = await ctl.takeSnapshot(TAB_ID);
+    assert.equal(snapshots.count, 2, 'iframe 입력값이 바뀌면 캐시를 쓰면 안 된다');
+    assert.match(formatObservationLines(filled.interactiveElements), /textbox "카드 번호" value="\(filled, 19 chars\)"/);
+    assert.ok(!JSON.stringify(filled).includes('4111 1111 1111 1111'), '카드번호 평문 노출');
+
+    await frame.evaluate(() => {
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.textContent = '다시 시도';
+      document.body.appendChild(retry);
+    });
+    const added = await ctl.takeSnapshot(TAB_ID);
+    assert.equal(snapshots.count, 3, 'iframe에 요소가 추가되면 캐시를 쓰면 안 된다');
+    assert.match(formatObservationLines(added.interactiveElements), /button "다시 시도"/);
+
+    await frame.evaluate(() => {
+      document.getElementById('msg').textContent = '결제에 실패했습니다';
+    });
+    const messaged = await ctl.takeSnapshot(TAB_ID);
+    assert.equal(snapshots.count, 4, 'iframe 문구가 바뀌면 캐시를 쓰면 안 된다');
+    assert.ok(!messaged.visibleText.includes('카드 정보를 입력해 주세요'), messaged.visibleText);
+
+    await ctl.takeSnapshot(TAB_ID);
+    assert.equal(snapshots.count, 4, '변경이 멈추면 다시 캐시를 재사용해야 한다');
+  }),
+);
+
+run('hidden cross-origin frames invalidate cached text among same-origin and blank frames', () =>
+  withController('/iframe-cross-host', async ({ page, ctl }) => {
+    const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
+    await page.evaluate(async () => {
+      document.querySelector('iframe').style.display = 'none';
+      for (let i = 0; i < 8; i += 1) {
+        const child = document.createElement('iframe');
+        const loaded = new Promise((resolve) => { child.onload = resolve; });
+        if (i % 2) child.src = '/frame';
+        document.body.appendChild(child);
+        await loaded;
+      }
+    });
+    const snapshots = countPageSnapshots(ctl);
+    const first = await ctl.takeSnapshot(TAB_ID);
+    await ctl.takeSnapshot(TAB_ID);
+    assert.equal(snapshots.count, 1);
+    await frame.evaluate(() => { document.getElementById('msg').textContent = 'hidden frame changed'; });
+    const changed = await ctl.takeSnapshot(TAB_ID);
+    assert.equal(snapshots.count, 2);
+    assert.notEqual(changed.visibleText, first.visibleText);
+    assert.match(changed.visibleText, /hidden frame changed/);
+    await ctl.takeSnapshot(TAB_ID);
+    assert.equal(snapshots.count, 2);
+  }),
+);
+
+run('스냅샷 캐시: 교차 출처 iframe도 캐시하고 내부 변경과 탐색은 무효화한다', () =>
+  withController('/iframe-cross-host', async ({ page, ctl }) => {
+    const snapshots = countPageSnapshots(ctl);
+    const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
+    assert.ok(frame, 'iframe이 로드되지 않았다');
+    assert.notEqual(new URL(frame.url()).origin, new URL(page.url()).origin, '교차 출처 iframe이어야 한다');
+
+    await ctl.takeSnapshot(TAB_ID);
+    await ctl.takeSnapshot(TAB_ID);
+    assert.equal(snapshots.count, 1, '변경되지 않은 교차 출처 iframe은 캐시를 재사용해야 한다');
+    await frame.fill('#card', '4111');
+    await ctl.takeSnapshot(TAB_ID);
+    assert.equal(snapshots.count, 2, 'iframe 입력값 변경은 캐시를 무효화해야 한다');
+    await frame.evaluate(() => {
+      document.getElementById('msg').textContent = '결제에 실패했습니다';
+      const button = document.createElement('button');
+      button.textContent = '다시 시도';
+      document.body.appendChild(button);
+    });
+    const changed = await ctl.takeSnapshot(TAB_ID);
+    assert.equal(snapshots.count, 3);
+    assert.match(changed.visibleText, /결제에 실패했습니다/);
+    assert.ok(changed.interactiveElements.some((el) => el.text === '다시 시도'));
+    await ctl.takeSnapshot(TAB_ID);
+    assert.equal(snapshots.count, 3, '변경이 멈추면 다시 캐시해야 한다');
+    await frame.goto(frame.url() + '?reloaded=1');
+    await ctl.takeSnapshot(TAB_ID);
+    assert.equal(snapshots.count, 4, 'iframe 탐색은 캐시를 무효화해야 한다');
+    await frame.goto(frame.url());
+    await ctl.takeSnapshot(TAB_ID);
+    assert.equal(snapshots.count, 5, '같은 URL과 내용으로 새로고침해도 새 문서에 ref를 부여해야 한다');
+    assert.ok(await frame.locator('#pay').getAttribute('data-agy-ref'));
+    assert.ok(ctl.frameRefSlots.size > 0);
+    ctl.resetSessionState();
+    assert.equal(ctl.frameRefSlots.size, 0, '세션 재설정은 프레임 슬롯을 비워야 한다');
+  }),
+);
+
+run('iframe 본문: 같은 출처 iframe의 글이 관찰 텍스트와 페이지 read에 프레임 머리글과 함께 들어간다', () =>
+  withController('/iframe-host', async ({ ctl }) => {
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    assert.match(snapshot.visibleText, /\[frame [^\]\n]*\/frame\]\n카드 정보를 입력해 주세요/, snapshot.visibleText);
+    const read = await ctl.readText(TAB_ID, {});
+    assert.equal(read.ok, true);
+    assert.ok(read.detail.includes('카드 정보를 입력해 주세요'), `read에 iframe 본문이 없음\n${read.detail}`);
+  }),
+);
+
+run('srcdoc iframe: 같은 출처는 한 번만 관찰하고 sandbox의 불투명 출처는 읽는다', async () => {
+  for (const [path, framePath] of [['/srcdoc-host', false], ['/srcdoc-same-origin-sandbox-host', false], ['/srcdoc-sandbox-host', true]]) {
+    await withController(path, async ({ page, ctl }) => {
       const snapshot = await ctl.takeSnapshot(TAB_ID);
-      assert.ok(snapshot.visibleText.includes('카드 정보를 입력해 주세요'), `관찰에 iframe 본문이 없음\n${snapshot.visibleText}`);
-      const read = await ctl.readText(TAB_ID, {});
-      assert.equal(read.ok, true);
-      assert.ok(read.detail.includes('카드 정보를 입력해 주세요'), `read에 iframe 본문이 없음\n${read.detail}`);
+      const buttons = snapshot.interactiveElements.filter((el) => el.text === 'Subscribe');
+      assert.equal(buttons.length, 1, `${path}: Subscribe가 중복됨`);
+      assert.equal(Boolean(buttons[0].frameId || buttons[0].sessionId), framePath, `${path}: 잘못된 프레임 경로`);
+      assert.equal(snapshot.visibleText.split('Frame body text.').length - 1, 1, `${path}: 프레임 본문이 중복됨`);
+      assert.equal(new Set(snapshot.interactiveElements.map((el) => el.ref)).size, snapshot.interactiveElements.length, `${path}: ref가 중복됨`);
+      const clicked = await ctl.click(TAB_ID, buttons[0]);
+      assert.equal(clicked.ok, true, JSON.stringify(clicked));
+      assert.equal(await page.frameLocator('#f').locator('body').getAttribute('data-clicked'), '1', `${path}: 버튼 클릭 실패`);
+      if (!framePath) {
+        const tree = await ctl.sendCommand({ tabId: TAB_ID }, 'Page.getFrameTree', {});
+        const frameId = tree.frameTree.childFrames[0].frame.id;
+        const frameClick = await ctl.click(TAB_ID, { ref: buttons[0].ref, frameId });
+        assert.equal(frameClick.ok, true, JSON.stringify(frameClick));
+        assert.equal(await page.frameLocator('#f').locator('body').getAttribute('data-clicked'), '2', `${path}: 프레임 경로 클릭 좌표 오류`);
+      }
+    });
+  }
+});
 
-      const pay = snapshot.interactiveElements.find((el) => el.text === '결제');
-      assert.ok(pay, 'iframe 버튼이 관찰에 없음');
-      const byRef = await ctl.readText(TAB_ID, { ref: pay.ref, frameId: pay.frameId, sessionId: pay.sessionId });
-      assert.equal(byRef.ok, true, JSON.stringify(byRef));
-      assert.ok(byRef.detail.includes('결제'), byRef.detail);
+run('iframe 본문: 같은 출처 iframe 안의 요소를 read {ref}와 find로 읽는다', () =>
+  withController('/iframe-host', async ({ ctl }) => {
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    const pay = snapshot.interactiveElements.find((el) => el.text === '결제');
+    assert.ok(pay, 'iframe 버튼이 관찰에 없음');
+    const read = await ctl.readText(TAB_ID, { ref: pay.ref, frameId: pay.frameId, sessionId: pay.sessionId });
+    assert.equal(read.ok, true, JSON.stringify(read));
+    assert.ok(read.detail.includes('결제'), read.detail);
 
-      const found = await ctl.find(TAB_ID, { query: '카드 번호' });
-      assert.equal(found.ok, true, 'find가 교차 출처 iframe 안의 입력칸을 찾지 못함');
-      const after = await ctl.takeSnapshot(TAB_ID);
-      const tagged = after.interactiveElements.filter((el) => el.found);
-      assert.deepEqual(tagged.map((el) => el.ariaLabel), ['카드 번호'], 'find가 찾은 교차 출처 iframe 입력칸이 다음 관찰에 (found)로 올라오지 않음');
-    }),
-  );
+    const found = await ctl.find(TAB_ID, { query: '카드 번호' });
+    assert.equal(found.ok, true, 'find가 iframe 안의 입력칸을 찾지 못함');
+    const after = await ctl.takeSnapshot(TAB_ID);
+    const tagged = after.interactiveElements.filter((el) => el.found);
+    assert.deepEqual(tagged.map((el) => el.ariaLabel), ['카드 번호'], 'find가 찾은 iframe 입력칸이 다음 관찰에 (found)로 올라오지 않음');
+  }),
+);
 
-  await run('본문 ref가 1000을 넘어도 교차 출처 iframe ref와 겹치지 않는다', () =>
-    withController('/iframe-cross-host', async ({ page, ctl }) => {
-      const scope = await ctl.scopeFor(ctl.session.target);
-      await ctl.evaluate(scope.target, `(() => {
+run('중첩 iframe: 두 단계 안 같은 출처 iframe의 요소를 read·hover·click·type이 ref로 다룬다', () =>
+  withController('/nested-frames', async ({ page, ctl }) => {
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    const deep = snapshot.interactiveElements.find((el) => el.text === '안쪽 버튼');
+    assert.ok(deep, '두 단계 중첩 iframe의 버튼이 관찰에 없음');
+    const input = snapshot.interactiveElements.find((el) => el.ariaLabel === '안쪽 입력');
+    assert.ok(input, '두 단계 중첩 iframe의 입력칸이 관찰에 없음');
+    const innerFrame = () => page.frames().find((frame) => frame.url().endsWith('/nested-inner'));
+
+    const read = await ctl.readText(TAB_ID, { ref: deep.ref });
+    assert.equal(read.ok, true, JSON.stringify(read));
+    assert.ok(read.detail.includes('안쪽 버튼'), read.detail);
+
+    await innerFrame().evaluate(() => {
+      window.__movedOn = [];
+      document.addEventListener('mousemove', (event) => window.__movedOn.push(event.target.id), true);
+    });
+    const hovered = await ctl.hover(TAB_ID, { ref: deep.ref });
+    assert.equal(hovered.ok, true, JSON.stringify(hovered));
+    assert.ok((await innerFrame().evaluate(() => window.__movedOn)).includes('deep'), '호버 좌표가 안쪽 버튼에 닿지 않음');
+
+    const clicked = await ctl.click(TAB_ID, { ref: deep.ref });
+    assert.equal(clicked.ok, true, JSON.stringify(clicked));
+    assert.equal(await innerFrame().evaluate(() => document.body.dataset.clicked), '1', '클릭 좌표가 안쪽 버튼에 닿지 않음');
+
+    const typed = await ctl.type(TAB_ID, { ref: input.ref, text: '안쪽 값' });
+    assert.equal(typed.ok, true, JSON.stringify(typed));
+    assert.equal(await innerFrame().evaluate(() => document.querySelector('input').value), '안쪽 값', '입력이 안쪽 iframe 입력칸에 닿지 않음');
+  }),
+);
+
+run('wait text: shadow root·같은 출처·교차 출처 iframe의 글을 관찰과 같은 기준으로 기다리고 nbsp를 공백으로 본다', () =>
+  withController('/wait-scopes', async ({ ctl }) => {
+    const waitText = (text, options = {}) => ctl.waitFor(TAB_ID, { text, timeoutMs: 1000, ...options });
+    assert.equal((await waitText('Order complete')).ok, true, 'shadow root 글을 기다리지 못함');
+    assert.equal((await waitText('Total: 12,000 원')).ok, true, 'nbsp가 든 글을 기다리지 못함');
+    assert.equal((await waitText('Payment approved')).ok, true, '같은 출처 iframe 글을 기다리지 못함');
+    assert.equal((await waitText('Bank confirmed')).ok, true, '교차 출처 iframe 글을 기다리지 못함');
+    assert.equal((await waitText('Order complete', { state: 'hidden', timeoutMs: 400 })).reason, 'timeout', 'hidden이 보이는 글에 성공함');
+    assert.equal((await waitText('Missing text', { state: 'hidden', timeoutMs: 400 })).ok, true, '없는 글을 hidden으로 기다리지 못함');
+  }),
+);
+
+run('wait text: 나중에 붙는 shadow root와 같은 출처 iframe의 글도 제한 시간 안에 찾는다', () =>
+  withController('/wait-late', async ({ ctl }) => {
+    assert.equal((await ctl.waitFor(TAB_ID, { text: 'Late shadow text', timeoutMs: 3000 })).ok, true, '나중에 붙은 shadow root 글을 기다리지 못함');
+    assert.equal((await ctl.waitFor(TAB_ID, { text: 'Payment approved', timeoutMs: 3000 })).ok, true, '나중에 붙은 iframe 글을 기다리지 못함');
+  }),
+);
+
+run('wait text: 기다리는 도중 문서가 이동해도 새 문서의 글을 기다려 성공한다', () =>
+  withController('/iframe-cross-host', async ({ ctl, page }) => {
+    const pending = ctl.waitFor(TAB_ID, { text: 'Order complete', timeoutMs: 5000 });
+    await sleep(400);
+    await page.goto(base + '/wait-scopes');
+    const result = await pending;
+    assert.equal(result.ok, true, JSON.stringify(result));
+  }),
+);
+
+run('iframe 본문: 교차 출처 iframe의 글이 관찰·페이지 read에 들어가고 요소는 read {ref}·find로 읽힌다', () =>
+  withController('/iframe-cross-host', async ({ ctl }) => {
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    assert.ok(snapshot.visibleText.includes('카드 정보를 입력해 주세요'), `관찰에 iframe 본문이 없음\n${snapshot.visibleText}`);
+    const read = await ctl.readText(TAB_ID, {});
+    assert.equal(read.ok, true);
+    assert.ok(read.detail.includes('카드 정보를 입력해 주세요'), `read에 iframe 본문이 없음\n${read.detail}`);
+
+    const pay = snapshot.interactiveElements.find((el) => el.text === '결제');
+    assert.ok(pay, 'iframe 버튼이 관찰에 없음');
+    const byRef = await ctl.readText(TAB_ID, { ref: pay.ref, frameId: pay.frameId, sessionId: pay.sessionId });
+    assert.equal(byRef.ok, true, JSON.stringify(byRef));
+    assert.ok(byRef.detail.includes('결제'), byRef.detail);
+
+    const found = await ctl.find(TAB_ID, { query: '카드 번호' });
+    assert.equal(found.ok, true, 'find가 교차 출처 iframe 안의 입력칸을 찾지 못함');
+    const after = await ctl.takeSnapshot(TAB_ID);
+    const tagged = after.interactiveElements.filter((el) => el.found);
+    assert.deepEqual(tagged.map((el) => el.ariaLabel), ['카드 번호'], 'find가 찾은 교차 출처 iframe 입력칸이 다음 관찰에 (found)로 올라오지 않음');
+  }),
+);
+
+run('본문 ref가 1000을 넘어도 교차 출처 iframe ref와 겹치지 않는다', () =>
+  withController('/iframe-cross-host', async ({ page, ctl }) => {
+    const scope = await ctl.scopeFor(ctl.session.target);
+    await ctl.evaluate(scope.target, `(() => {
         window[Symbol.for('agy.refCounter')] = 995;
         const controls = document.createElement('div');
         controls.innerHTML = Array.from({ length: 20 }, (_, index) => '<button>Post ' + index + '</button>').join('');
         document.body.prepend(controls);
       })()`, { contextId: scope.contextId });
-      const snapshot = await ctl.takeSnapshot(TAB_ID);
-      const refs = snapshot.interactiveElements.map((el) => el.ref);
-      assert.equal(new Set(refs).size, refs.length);
-      assert.ok(snapshot.interactiveElements.some((el) => el.text.startsWith('Post ') && el.ref > 2000));
-      const pay = snapshot.interactiveElements.find((el) => el.text === '결제');
-      assert.ok(pay.ref > 1000 && pay.ref < 2000);
-      assert.equal((await ctl.click(TAB_ID, pay)).ok, true);
-      const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
-      assert.equal(await frame.locator('#pay').getAttribute('data-agy-ref'), String(pay.ref));
-    }),
-  );
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    const refs = snapshot.interactiveElements.map((el) => el.ref);
+    assert.equal(new Set(refs).size, refs.length);
+    assert.ok(snapshot.interactiveElements.some((el) => el.text.startsWith('Post ') && el.ref > 2000));
+    const pay = snapshot.interactiveElements.find((el) => el.text === '결제');
+    assert.ok(pay.ref > 1000 && pay.ref < 2000);
+    assert.equal((await ctl.click(TAB_ID, pay)).ok, true);
+    const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
+    assert.equal(await frame.locator('#pay').getAttribute('data-agy-ref'), String(pay.ref));
+  }),
+);
 
-  await run('교차 출처 iframe 블록이 소진되면 기존 ref를 보존하고 새 블록을 할당한다', () =>
-    withController('/iframe-cross-host', async ({ ctl }) => {
-      const first = await ctl.takeSnapshot(TAB_ID);
-      const pay = first.interactiveElements.find((el) => el.text === '결제');
-      const scope = await ctl.scopeFor(ctl.session.target, pay);
-      await ctl.evaluate(scope.target, `(() => {
+run('교차 출처 iframe 블록이 소진되면 기존 ref를 보존하고 새 블록을 할당한다', () =>
+  withController('/iframe-cross-host', async ({ ctl }) => {
+    const first = await ctl.takeSnapshot(TAB_ID);
+    const pay = first.interactiveElements.find((el) => el.text === '결제');
+    const scope = await ctl.scopeFor(ctl.session.target, pay);
+    await ctl.evaluate(scope.target, `(() => {
         window[Symbol.for('agy.refCounter')] = 1999;
         document.body.appendChild(document.createElement('button')).textContent = 'New payment action';
       })()`, { contextId: scope.contextId });
-      ctl.cachedFingerprint = '';
-      const second = await ctl.takeSnapshot(TAB_ID);
-      const frameRefs = second.interactiveElements.filter((el) => el.frameId).map((el) => el.ref);
-      assert.ok(frameRefs.length > 0);
-      assert.ok(frameRefs.every((ref) => Math.floor(ref / 1000) % 2 === 1));
-      assert.equal(second.interactiveElements.find((el) => el.text === '결제').ref, pay.ref);
-      const added = second.interactiveElements.find((el) => el.text === 'New payment action');
-      assert.ok(added.ref > 3000 && added.ref < 4000);
-      assert.equal(new Set(second.interactiveElements.map((el) => el.ref)).size, second.interactiveElements.length);
-      assert.equal((await ctl.click(TAB_ID, pay)).ok, true);
-      const third = await ctl.takeSnapshot(TAB_ID);
-      assert.equal(third.interactiveElements.find((el) => el.text === 'New payment action').ref, added.ref);
-    }),
-  );
+    ctl.cachedFingerprint = '';
+    const second = await ctl.takeSnapshot(TAB_ID);
+    const frameRefs = second.interactiveElements.filter((el) => el.frameId).map((el) => el.ref);
+    assert.ok(frameRefs.length > 0);
+    assert.ok(frameRefs.every((ref) => Math.floor(ref / 1000) % 2 === 1));
+    assert.equal(second.interactiveElements.find((el) => el.text === '결제').ref, pay.ref);
+    const added = second.interactiveElements.find((el) => el.text === 'New payment action');
+    assert.ok(added.ref > 3000 && added.ref < 4000);
+    assert.equal(new Set(second.interactiveElements.map((el) => el.ref)).size, second.interactiveElements.length);
+    assert.equal((await ctl.click(TAB_ID, pay)).ok, true);
+    const third = await ctl.takeSnapshot(TAB_ID);
+    assert.equal(third.interactiveElements.find((el) => el.text === 'New payment action').ref, added.ref);
+  }),
+);
 
-  await run('교차 출처 iframe의 상호작용 요소가 1000개를 넘어도 읽고 고유 ref를 부여한다', () =>
-    withController('/iframe-cross-host', async ({ page, ctl }) => {
-      const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
-      await frame.evaluate(() => {
-        document.body.innerHTML = '';
-        for (let index = 0; index < 1001; index += 1) {
-          const button = document.createElement('button');
-          button.textContent = 'Action ' + index;
-          button.setAttribute('data-agy-found', '1');
-          button.style.cssText = 'position:fixed;left:0;top:0';
-          document.body.appendChild(button);
-        }
-      });
-      const snapshot = await ctl.takeSnapshot(TAB_ID);
-      const elements = snapshot.interactiveElements.filter((el) => el.frameId);
-      assert.equal(elements.length, 1001);
-      assert.equal(new Set(snapshot.interactiveElements.map((el) => el.ref)).size, snapshot.interactiveElements.length);
-      assert.ok(elements.every((el) => Math.floor(el.ref / 1000) % 2 === 1));
-      assert.ok(!snapshot.unreadFrames?.length);
-    }),
-  );
-
-  await run('최상위 문서를 새로고침하면 이전 iframe 슬롯을 해제한다', () =>
-    withController('/iframe-cross-host', async ({ page, ctl }) => {
-      await ctl.takeSnapshot(TAB_ID);
-      for (let index = 0; index < 3; index += 1) {
-        await page.reload();
-        const snapshot = await ctl.takeSnapshot(TAB_ID);
-        assert.equal(ctl.frameRefSlots.size, 1);
-        const pay = snapshot.interactiveElements.find((el) => el.text === '결제');
-        assert.ok(pay.ref > 0 && Math.floor(pay.ref / 1000) % 2 === 1);
+run('교차 출처 iframe의 상호작용 요소가 1000개를 넘어도 읽고 고유 ref를 부여한다', () =>
+  withController('/iframe-cross-host', async ({ page, ctl }) => {
+    const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
+    await frame.evaluate(() => {
+      document.body.innerHTML = '';
+      for (let index = 0; index < 1001; index += 1) {
+        const button = document.createElement('button');
+        button.textContent = 'Action ' + index;
+        button.setAttribute('data-agy-found', '1');
+        button.style.cssText = 'position:fixed;left:0;top:0';
+        document.body.appendChild(button);
       }
-    }),
-  );
+    });
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    const elements = snapshot.interactiveElements.filter((el) => el.frameId);
+    assert.equal(elements.length, 1001);
+    assert.equal(new Set(snapshot.interactiveElements.map((el) => el.ref)).size, snapshot.interactiveElements.length);
+    assert.ok(elements.every((el) => Math.floor(el.ref / 1000) % 2 === 1));
+    assert.ok(!snapshot.unreadFrames?.length);
+  }),
+);
 
-  await run('다른 탭의 최상위 이동 뒤에도 남아 있는 프레임 슬롯을 재사용하지 않는다', () =>
-    withController('/quiet', async ({ ctl }) => {
-      const otherTabId = 10;
-      const bases = [
-        ctl.frameRefBase(otherTabId, { frameId: 'a1' }),
-        ctl.frameRefBase(TAB_ID, { frameId: 'b1' }),
-        ctl.frameRefBase(TAB_ID, { frameId: 'b2' }),
-        ctl.frameRefBase(otherTabId, { frameId: 'a2' }),
-      ];
-      ctl.cachedFingerprint = 'previous';
-      ctl.cachedSnapshot = {};
-      ctl._boundEvent({ tabId: TAB_ID }, 'Page.frameNavigated', { frame: { id: 'main' } });
-      assert.deepEqual([...ctl.frameRefSlots.keys()], ['10:a1', '10:a2']);
-      assert.equal(ctl.cachedFingerprint, '');
-      assert.equal(ctl.cachedSnapshot, null);
-      assert.equal(ctl.frameRefBase(otherTabId, { frameId: 'a2' }), bases[3]);
-      bases.push(ctl.frameRefBase(otherTabId, { frameId: 'a3' }));
-      bases.push(ctl.frameRefBase(otherTabId, { frameId: 'a4' }));
-      assert.equal(new Set(bases).size, bases.length);
-    }),
-  );
-
-  await run('실행을 다시 시작하면 같은 문서의 ref 카운터가 처음 번호로 돌아간다', () =>
-    withController('/iframe-cross-host', async ({ page, ctl }) => {
-      const first = await ctl.takeSnapshot(TAB_ID);
-      await ctl.endSession();
-      for (const frame of page.frames()) {
-        assert.equal(await frame.evaluate(() => window[Symbol.for('agy.refCounter')]), undefined);
-      }
-      await ctl.beginSession(TAB_ID);
-      const second = await ctl.takeSnapshot(TAB_ID);
-      assert.deepEqual(second.interactiveElements.map((el) => el.ref), first.interactiveElements.map((el) => el.ref));
-    }),
-  );
-
-  await run('iframe 본문: 프레임 본문은 프레임당 상한에서 잘리고, read로 끝까지 읽힌다', () =>
-    withController('/iframe-long-host', async ({ ctl }) => {
+run('최상위 문서를 새로고침하면 이전 iframe 슬롯을 해제한다', () =>
+  withController('/iframe-cross-host', async ({ page, ctl }) => {
+    await ctl.takeSnapshot(TAB_ID);
+    for (let index = 0; index < 3; index += 1) {
+      await page.reload();
       const snapshot = await ctl.takeSnapshot(TAB_ID);
-      assert.ok(snapshot.visibleText.includes('긴 프레임 본문입니다.'), snapshot.visibleText.slice(0, 200));
-      assert.ok(!snapshot.visibleText.includes('끝 표지'), '프레임 본문이 상한 없이 관찰에 들어감');
-      const read = await ctl.readText(TAB_ID, { maxLength: 20000 });
-      assert.ok(read.detail.includes('끝 표지'), 'read가 프레임 끝까지 읽지 못함');
-    }),
-  );
+      assert.equal(ctl.frameRefSlots.size, 1);
+      const pay = snapshot.interactiveElements.find((el) => el.text === '결제');
+      assert.ok(pay.ref > 0 && Math.floor(pay.ref / 1000) % 2 === 1);
+    }
+  }),
+);
 
-  await run('frameset: 같은 출처 <frame> 본문과 요소가 관찰 텍스트와 요소 목록에 들어간다', () =>
-    withController('/frameset-host', async ({ ctl }) => {
-      const snapshot = await ctl.takeSnapshot(TAB_ID);
-      assert.match(snapshot.visibleText, /\[frame [^\]\n]*\/frameset-content\]\n계좌 잔액은 1,200,000원입니다/, snapshot.visibleText);
-      assert.match(snapshot.visibleText, /\[frame [^\]\n]*\/frameset-menu\]\n계좌 조회/, snapshot.visibleText);
-      const lines = formatObservationLines(snapshot.interactiveElements);
-      assert.match(lines, /link "계좌 조회"/, lines);
-      assert.match(lines, /button "이체"/, lines);
-      const pay = snapshot.interactiveElements.find((el) => el.text === '이체');
-      assert.ok(pay.rect.x >= 200, `frame의 위치(200px)가 요소 좌표에 더해지지 않음: ${pay.rect.x}`);
-    }),
-  );
+run('다른 탭의 최상위 이동 뒤에도 남아 있는 프레임 슬롯을 재사용하지 않는다', () =>
+  withController('/quiet', async ({ ctl }) => {
+    const otherTabId = 10;
+    const bases = [
+      ctl.frameRefBase(otherTabId, { frameId: 'a1' }),
+      ctl.frameRefBase(TAB_ID, { frameId: 'b1' }),
+      ctl.frameRefBase(TAB_ID, { frameId: 'b2' }),
+      ctl.frameRefBase(otherTabId, { frameId: 'a2' }),
+    ];
+    ctl.cachedFingerprint = 'previous';
+    ctl.cachedSnapshot = {};
+    ctl._boundEvent({ tabId: TAB_ID }, 'Page.frameNavigated', { frame: { id: 'main' } });
+    assert.deepEqual([...ctl.frameRefSlots.keys()], ['10:a1', '10:a2']);
+    assert.equal(ctl.cachedFingerprint, '');
+    assert.equal(ctl.cachedSnapshot, null);
+    assert.equal(ctl.frameRefBase(otherTabId, { frameId: 'a2' }), bases[3]);
+    bases.push(ctl.frameRefBase(otherTabId, { frameId: 'a3' }));
+    bases.push(ctl.frameRefBase(otherTabId, { frameId: 'a4' }));
+    assert.equal(new Set(bases).size, bases.length);
+  }),
+);
 
-  await run('frameset: <frame> 안의 요소를 관찰 ref로 클릭하면 그 프레임에서 동작한다', () =>
-    withController('/frameset-host', async ({ page, ctl }) => {
-      const snapshot = await ctl.takeSnapshot(TAB_ID);
-      const pay = snapshot.interactiveElements.find((el) => el.text === '이체');
-      assert.ok(pay, 'frame 버튼이 관찰에 없음');
-      const clicked = await ctl.click(TAB_ID, { ref: pay.ref });
-      assert.equal(clicked.ok, true, JSON.stringify(clicked));
-      const content = page.frames().find((frame) => frame.url().endsWith('/frameset-content'));
-      assert.ok(content, 'frame이 로드되지 않았다');
-      assert.equal(await content.evaluate(() => document.body.dataset.clicked), '1', 'frame 버튼이 클릭되지 않음');
-    }),
-  );
+run('실행을 다시 시작하면 같은 문서의 ref 카운터가 처음 번호로 돌아간다', () =>
+  withController('/iframe-cross-host', async ({ page, ctl }) => {
+    const first = await ctl.takeSnapshot(TAB_ID);
+    await ctl.endSession();
+    for (const frame of page.frames()) {
+      assert.equal(await frame.evaluate(() => window[Symbol.for('agy.refCounter')]), undefined);
+    }
+    await ctl.beginSession(TAB_ID);
+    const second = await ctl.takeSnapshot(TAB_ID);
+    assert.deepEqual(second.interactiveElements.map((el) => el.ref), first.interactiveElements.map((el) => el.ref));
+  }),
+);
 
-  await run('frameset: 교차 출처 <frame>의 글과 요소도 관찰과 ref 클릭에 들어간다', () =>
-    withController('/frameset-cross-host', async ({ page, ctl }) => {
-      const snapshot = await ctl.takeSnapshot(TAB_ID);
-      assert.ok(snapshot.visibleText.includes('계좌 잔액은 1,200,000원입니다'), `관찰에 교차 출처 frame 본문이 없음\n${snapshot.visibleText}`);
-      assert.ok(snapshot.visibleText.includes('계좌 조회'), `관찰에 같은 출처 frame 본문이 없음\n${snapshot.visibleText}`);
-      const pay = snapshot.interactiveElements.find((el) => el.text === '이체');
-      assert.ok(pay, 'frame 버튼이 관찰에 없음');
-      const clicked = await ctl.click(TAB_ID, { ref: pay.ref, frameId: pay.frameId, sessionId: pay.sessionId });
-      assert.equal(clicked.ok, true, JSON.stringify(clicked));
-      const content = page.frames().find((frame) => frame.url().startsWith('http://localhost'));
-      assert.ok(content, '교차 출처 frame이 로드되지 않았다');
-      assert.equal(await content.evaluate(() => document.body.dataset.clicked), '1', '교차 출처 frame 버튼이 클릭되지 않음');
-    }),
-  );
+run('iframe 본문: 프레임 본문은 프레임당 상한에서 잘리고, read로 끝까지 읽힌다', () =>
+  withController('/iframe-long-host', async ({ ctl }) => {
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    assert.ok(snapshot.visibleText.includes('긴 프레임 본문입니다.'), snapshot.visibleText.slice(0, 200));
+    assert.ok(!snapshot.visibleText.includes('끝 표지'), '프레임 본문이 상한 없이 관찰에 들어감');
+    const read = await ctl.readText(TAB_ID, { maxLength: 20000 });
+    assert.ok(read.detail.includes('끝 표지'), 'read가 프레임 끝까지 읽지 못함');
+  }),
+);
 
-  await run('frameset: 프레임 본문이 바뀌면 이전 관찰을 재사용하지 않는다', () =>
-    withController('/frameset-host', async ({ page, ctl }) => {
-      const snapshots = countPageSnapshots(ctl);
-      const content = page.frames().find((frame) => frame.url().endsWith('/frameset-content'));
-      assert.ok(content, 'frame이 로드되지 않았다');
+run('frameset: 같은 출처 <frame> 본문과 요소가 관찰 텍스트와 요소 목록에 들어간다', () =>
+  withController('/frameset-host', async ({ ctl }) => {
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    assert.match(snapshot.visibleText, /\[frame [^\]\n]*\/frameset-content\]\n계좌 잔액은 1,200,000원입니다/, snapshot.visibleText);
+    assert.match(snapshot.visibleText, /\[frame [^\]\n]*\/frameset-menu\]\n계좌 조회/, snapshot.visibleText);
+    const lines = formatObservationLines(snapshot.interactiveElements);
+    assert.match(lines, /link "계좌 조회"/, lines);
+    assert.match(lines, /button "이체"/, lines);
+    const pay = snapshot.interactiveElements.find((el) => el.text === '이체');
+    assert.ok(pay.rect.x >= 200, `frame의 위치(200px)가 요소 좌표에 더해지지 않음: ${pay.rect.x}`);
+  }),
+);
 
-      await ctl.takeSnapshot(TAB_ID);
-      await ctl.takeSnapshot(TAB_ID);
-      assert.equal(snapshots.count, 1, 'frame이 그대로면 캐시를 재사용해야 한다');
+run('frameset: <frame> 안의 요소를 관찰 ref로 클릭하면 그 프레임에서 동작한다', () =>
+  withController('/frameset-host', async ({ page, ctl }) => {
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    const pay = snapshot.interactiveElements.find((el) => el.text === '이체');
+    assert.ok(pay, 'frame 버튼이 관찰에 없음');
+    const clicked = await ctl.click(TAB_ID, { ref: pay.ref });
+    assert.equal(clicked.ok, true, JSON.stringify(clicked));
+    const content = page.frames().find((frame) => frame.url().endsWith('/frameset-content'));
+    assert.ok(content, 'frame이 로드되지 않았다');
+    assert.equal(await content.evaluate(() => document.body.dataset.clicked), '1', 'frame 버튼이 클릭되지 않음');
+  }),
+);
 
-      await content.evaluate(() => {
-        document.getElementById('msg').textContent = '계좌가 잠겼습니다';
-      });
-      const changed = await ctl.takeSnapshot(TAB_ID);
-      assert.equal(snapshots.count, 2, 'frame 본문이 바뀌면 캐시를 쓰면 안 된다');
-      assert.ok(changed.visibleText.includes('계좌가 잠겼습니다'), changed.visibleText);
-    }),
-  );
+run('frameset: 교차 출처 <frame>의 글과 요소도 관찰과 ref 클릭에 들어간다', () =>
+  withController('/frameset-cross-host', async ({ page, ctl }) => {
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    assert.ok(snapshot.visibleText.includes('계좌 잔액은 1,200,000원입니다'), `관찰에 교차 출처 frame 본문이 없음\n${snapshot.visibleText}`);
+    assert.ok(snapshot.visibleText.includes('계좌 조회'), `관찰에 같은 출처 frame 본문이 없음\n${snapshot.visibleText}`);
+    const pay = snapshot.interactiveElements.find((el) => el.text === '이체');
+    assert.ok(pay, 'frame 버튼이 관찰에 없음');
+    const clicked = await ctl.click(TAB_ID, { ref: pay.ref, frameId: pay.frameId, sessionId: pay.sessionId });
+    assert.equal(clicked.ok, true, JSON.stringify(clicked));
+    const content = page.frames().find((frame) => frame.url().startsWith('http://localhost'));
+    assert.ok(content, '교차 출처 frame이 로드되지 않았다');
+    assert.equal(await content.evaluate(() => document.body.dataset.clicked), '1', '교차 출처 frame 버튼이 클릭되지 않음');
+  }),
+);
 
-  await run('URL 접근: file:// 로컬 HTML을 읽고 조작하며 chrome:// 디버거 제한을 분류한다', () =>
-    assertDebuggerAccess(`${base}/quiet`),
-  );
+run('frameset: 프레임 본문이 바뀌면 이전 관찰을 재사용하지 않는다', () =>
+  withController('/frameset-host', async ({ page, ctl }) => {
+    const snapshots = countPageSnapshots(ctl);
+    const content = page.frames().find((frame) => frame.url().endsWith('/frameset-content'));
+    assert.ok(content, 'frame이 로드되지 않았다');
 
-  await run('PDF 탭: 뷰어 도구 모음을 요소로 올리지 않고 본문이 없다는 안내를 관찰에 붙인다', () =>
-    assertPdfViewerObservation(`${base}/one-page.pdf`),
-  );
+    await ctl.takeSnapshot(TAB_ID);
+    await ctl.takeSnapshot(TAB_ID);
+    assert.equal(snapshots.count, 1, 'frame이 그대로면 캐시를 재사용해야 한다');
 
-  await run('find: span·td·h5 안의 텍스트도 찾는다', () =>
-    withController('/find', async ({ ctl }) => {
-      await ctl.takeSnapshot(TAB_ID, { vision: false });
-      for (const [query, text] of [['가격', '가격 0원'], ['배송 상태', '배송 상태'], ['공지 제목', '공지 제목']]) {
-        const result = await ctl.find(TAB_ID, { query });
-        assert.equal(result.ok, true, `find 실패: ${query}`);
-        assert.equal(result.detail, `found "${text}" - scrolled into view`, `find가 텍스트 요소를 반환하지 않음: ${query}`);
-        assert.equal(result.ref, undefined, `텍스트 전용 요소에 번호가 붙음: ${query}`);
-      }
-    }),
-  );
+    await content.evaluate(() => {
+      document.getElementById('msg').textContent = '계좌가 잠겼습니다';
+    });
+    const changed = await ctl.takeSnapshot(TAB_ID);
+    assert.equal(snapshots.count, 2, 'frame 본문이 바뀌면 캐시를 쓰면 안 된다');
+    assert.ok(changed.visibleText.includes('계좌가 잠겼습니다'), changed.visibleText);
+  }),
+);
 
-  await run('로빙 tabindex ARIA 항목과 상호작용 속성이 있는 표 항목은 ref로 찾고 클릭할 수 있다', () =>
-    withController('/roving-aria', async ({ page, ctl }) => {
-      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const expected = ['src', 'docs', 'check', 'radio', ...['gridcell', 'row', 'columnheader'].flatMap((role) =>
-        ['aria-selected', 'aria-expanded', 'aria-sort'].map((attribute) => `${role}-${attribute}`),
-      )];
-      assert.deepEqual(snapshot.interactiveElements.map((el) => el.id).sort(), expected.sort());
-      for (const id of expected) {
-        const query = await page.locator(`[id="${id}"]`).innerText();
-        const found = await ctl.find(TAB_ID, { query });
-        assert.equal(found.ok, true, JSON.stringify(found));
-        assert.match(found.detail, /listed in the next observation/);
-        const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
-        const tagged = after.interactiveElements.filter((el) => el.found);
-        assert.deepEqual(tagged.map((el) => el.id), [id]);
-        assert.ok(tagged[0].ref);
-        const clicked = await ctl.click(TAB_ID, { ref: tagged[0].ref });
-        assert.equal(clicked.ok, true, JSON.stringify(clicked));
-        assert.equal(await page.evaluate(() => document.body.dataset.picked), id);
-      }
-      for (const role of ['gridcell', 'row', 'columnheader']) {
-        const found = await ctl.find(TAB_ID, { query: `Static ${role}` });
-        assert.equal(found.detail, `found "Static ${role}" - scrolled into view`);
-        const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
-        assert.ok(!after.interactiveElements.some((el) => el.id === `${role}-plain`));
-      }
-    }),
-  );
+run('URL 접근: file:// 로컬 HTML을 읽고 조작하며 chrome:// 디버거 제한을 분류한다', () =>
+  assertDebuggerAccess(`${base}/quiet`),
+);
 
-  await run('find로 스크롤해 찾은 버튼은 다음 관찰에 (found)로 올라, 그 ref로 누르면 찾은 버튼이 눌린다', () =>
-    withController('/many-rows', async ({ page, ctl }) => {
-      await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const found = await ctl.find(TAB_ID, { query: '담기 120번' });
+run('PDF 탭: 뷰어 도구 모음을 요소로 올리지 않고 본문이 없다는 안내를 관찰에 붙인다', () =>
+  assertPdfViewerObservation(`${base}/one-page.pdf`),
+);
+
+run('find: span·td·h5 안의 텍스트도 찾는다', () =>
+  withController('/find', async ({ ctl }) => {
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    for (const [query, text] of [['가격', '가격 0원'], ['배송 상태', '배송 상태'], ['공지 제목', '공지 제목']]) {
+      const result = await ctl.find(TAB_ID, { query });
+      assert.equal(result.ok, true, `find 실패: ${query}`);
+      assert.equal(result.detail, `found "${text}" - scrolled into view`, `find가 텍스트 요소를 반환하지 않음: ${query}`);
+      assert.equal(result.ref, undefined, `텍스트 전용 요소에 번호가 붙음: ${query}`);
+    }
+  }),
+);
+
+run('로빙 tabindex ARIA 항목과 상호작용 속성이 있는 표 항목은 ref로 찾고 클릭할 수 있다', () =>
+  withController('/roving-aria', async ({ page, ctl }) => {
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const expected = ['src', 'docs', 'check', 'radio', ...['gridcell', 'row', 'columnheader'].flatMap((role) =>
+      ['aria-selected', 'aria-expanded', 'aria-sort'].map((attribute) => `${role}-${attribute}`),
+    )];
+    assert.deepEqual(snapshot.interactiveElements.map((el) => el.id).sort(), expected.sort());
+    for (const id of expected) {
+      const query = await page.locator(`[id="${id}"]`).innerText();
+      const found = await ctl.find(TAB_ID, { query });
       assert.equal(found.ok, true, JSON.stringify(found));
-      assert.equal(found.ref, undefined, `find가 번호를 돌려주면 다음 관찰에서 번호가 바뀐다: ${found.detail}`);
-      assert.equal(found.detail, 'found "담기 120번" - listed in the next observation, tagged (found)');
+      assert.match(found.detail, /listed in the next observation/);
       const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
       const tagged = after.interactiveElements.filter((el) => el.found);
-      assert.deepEqual(tagged.map((el) => el.text), ['담기 120번'], JSON.stringify(tagged));
+      assert.deepEqual(tagged.map((el) => el.id), [id]);
+      assert.ok(tagged[0].ref);
       const clicked = await ctl.click(TAB_ID, { ref: tagged[0].ref });
       assert.equal(clicked.ok, true, JSON.stringify(clicked));
-      assert.equal(await page.evaluate(() => document.body.dataset.picked), '120');
-    }),
-  );
-
-  await run('find: 글자가 자식 span에 있는 화면 밖 버튼을 찾으면 버튼 자체에 (found)가 붙는다', () =>
-    withController('/many-rows', async ({ page, ctl }) => {
-      const rows = Array.from({ length: 160 }, (_, i) => `<li style="height:11px;font-size:9px;line-height:11px"><a href="#r${i}">상품 ${i}</a> <button type="button" style="margin:0;padding:0;border:0;height:11px;line-height:11px;font-size:9px" onclick="document.body.dataset.picked='${i}'"><span>담기 ${i}번</span></button></li>`).join('');
-      await page.setContent(`<html><body style="margin:0"><ul>${rows}</ul></body></html>`);
-      await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const found = await ctl.find(TAB_ID, { query: '담기 120번' });
-      assert.equal(found.detail, 'found "담기 120번" - listed in the next observation, tagged (found)', found.detail);
+      assert.equal(await page.evaluate(() => document.body.dataset.picked), id);
+    }
+    for (const role of ['gridcell', 'row', 'columnheader']) {
+      const found = await ctl.find(TAB_ID, { query: `Static ${role}` });
+      assert.equal(found.detail, `found "Static ${role}" - scrolled into view`);
       const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const tagged = after.interactiveElements.filter((el) => el.found);
-      assert.deepEqual(tagged.map((el) => el.text), ['담기 120번'], JSON.stringify(tagged));
-      const clicked = await ctl.click(TAB_ID, { ref: tagged[0].ref });
-      assert.equal(clicked.ok, true, JSON.stringify(clicked));
-      assert.equal(await page.evaluate(() => document.body.dataset.picked), '120');
-    }),
-  );
+      assert.ok(!after.interactiveElements.some((el) => el.id === `${role}-plain`));
+    }
+  }),
+);
 
-  await run('find가 이미 화면 안에 있는 버튼을 찾으면 캐시된 관찰 대신 (found)가 붙은 관찰을 돌려준다', () =>
-    withController('/many-rows', async ({ page, ctl }) => {
-      await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const found = await ctl.find(TAB_ID, { query: '담기 3번' });
-      assert.equal(found.ok, true, JSON.stringify(found));
-      const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const tagged = after.interactiveElements.filter((el) => el.found);
-      assert.deepEqual(tagged.map((el) => el.text), ['담기 3번'], JSON.stringify(tagged));
-      const clicked = await ctl.click(TAB_ID, { ref: tagged[0].ref });
-      assert.equal(clicked.ok, true, JSON.stringify(clicked));
-      assert.equal(await page.evaluate(() => document.body.dataset.picked), '3');
-    }),
-  );
+run('find로 스크롤해 찾은 버튼은 다음 관찰에 (found)로 올라, 그 ref로 누르면 찾은 버튼이 눌린다', () =>
+  withController('/many-rows', async ({ page, ctl }) => {
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const found = await ctl.find(TAB_ID, { query: '담기 120번' });
+    assert.equal(found.ok, true, JSON.stringify(found));
+    assert.equal(found.ref, undefined, `find가 번호를 돌려주면 다음 관찰에서 번호가 바뀐다: ${found.detail}`);
+    assert.equal(found.detail, 'found "담기 120번" - listed in the next observation, tagged (found)');
+    const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const tagged = after.interactiveElements.filter((el) => el.found);
+    assert.deepEqual(tagged.map((el) => el.text), ['담기 120번'], JSON.stringify(tagged));
+    const clicked = await ctl.click(TAB_ID, { ref: tagged[0].ref });
+    assert.equal(clicked.ok, true, JSON.stringify(clicked));
+    assert.equal(await page.evaluate(() => document.body.dataset.picked), '120');
+  }),
+);
 
-  await run('화면 안 요소가 80개를 넘어 관찰에서 잘린 버튼도 find로 찾으면 (found)로 올라 누를 수 있다', () =>
-    withController('/many-rows', async ({ page, ctl }) => {
-      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const shown = snapshot.interactiveElements.filter((el) => el.inViewport);
-      assert.equal(shown.length, 80, `화면 안 요소가 80개로 잘리지 않음: ${shown.length}`);
-      assert.match(snapshot.overflowNote, /visible interactive elements were omitted/, snapshot.overflowNote);
+run('find: 글자가 자식 span에 있는 화면 밖 버튼을 찾으면 버튼 자체에 (found)가 붙는다', () =>
+  withController('/many-rows', async ({ page, ctl }) => {
+    const rows = Array.from({ length: 160 }, (_, i) => `<li style="height:11px;font-size:9px;line-height:11px"><a href="#r${i}">상품 ${i}</a> <button type="button" style="margin:0;padding:0;border:0;height:11px;line-height:11px;font-size:9px" onclick="document.body.dataset.picked='${i}'"><span>담기 ${i}번</span></button></li>`).join('');
+    await page.setContent(`<html><body style="margin:0"><ul>${rows}</ul></body></html>`);
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const found = await ctl.find(TAB_ID, { query: '담기 120번' });
+    assert.equal(found.detail, 'found "담기 120번" - listed in the next observation, tagged (found)', found.detail);
+    const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const tagged = after.interactiveElements.filter((el) => el.found);
+    assert.deepEqual(tagged.map((el) => el.text), ['담기 120번'], JSON.stringify(tagged));
+    const clicked = await ctl.click(TAB_ID, { ref: tagged[0].ref });
+    assert.equal(clicked.ok, true, JSON.stringify(clicked));
+    assert.equal(await page.evaluate(() => document.body.dataset.picked), '120');
+  }),
+);
 
-      const listedTexts = new Set(snapshot.interactiveElements.map((el) => el.text));
-      const visibleButtons = await page.$$eval('button', (buttons) => buttons
-        .filter((button) => {
-          const box = button.getBoundingClientRect();
-          return box.top >= 0 && box.bottom <= innerHeight;
-        })
-        .map((button) => button.textContent.trim()));
-      const missing = visibleButtons.find((text) => !listedTexts.has(text));
-      assert.ok(missing, `관찰에서 잘린 화면 안 버튼이 없음:\n${snapshot.overflowNote}`);
+run('find가 이미 화면 안에 있는 버튼을 찾으면 캐시된 관찰 대신 (found)가 붙은 관찰을 돌려준다', () =>
+  withController('/many-rows', async ({ page, ctl }) => {
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const found = await ctl.find(TAB_ID, { query: '담기 3번' });
+    assert.equal(found.ok, true, JSON.stringify(found));
+    const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const tagged = after.interactiveElements.filter((el) => el.found);
+    assert.deepEqual(tagged.map((el) => el.text), ['담기 3번'], JSON.stringify(tagged));
+    const clicked = await ctl.click(TAB_ID, { ref: tagged[0].ref });
+    assert.equal(clicked.ok, true, JSON.stringify(clicked));
+    assert.equal(await page.evaluate(() => document.body.dataset.picked), '3');
+  }),
+);
 
-      const found = await ctl.find(TAB_ID, { query: missing });
-      assert.equal(found.ok, true, `find 실패: ${missing}`);
-      const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const tagged = after.interactiveElements.filter((el) => el.found);
-      assert.deepEqual(tagged.map((el) => el.text), [missing], `find가 찾은 버튼이 (found)로 올라오지 않음: ${missing}`);
-      const clicked = await ctl.click(TAB_ID, { ref: tagged[0].ref });
-      assert.equal(clicked.ok, true, JSON.stringify(clicked));
-      assert.equal(await page.evaluate(() => document.body.dataset.picked), missing.match(/\d+/)[0]);
-    }),
-  );
+run('화면 안 요소가 80개를 넘어 관찰에서 잘린 버튼도 find로 찾으면 (found)로 올라 누를 수 있다', () =>
+  withController('/many-rows', async ({ page, ctl }) => {
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const shown = snapshot.interactiveElements.filter((el) => el.inViewport);
+    assert.equal(shown.length, 80, `화면 안 요소가 80개로 잘리지 않음: ${shown.length}`);
+    assert.match(snapshot.overflowNote, /visible interactive elements were omitted/, snapshot.overflowNote);
 
-  await run('overflow 클리핑: 접힌 아코디언과 내부 목록을 구분하고 ref 클릭은 내부 영역을 스크롤한다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent(`<html><body style="margin:0;min-height:2000px">
+    const listedTexts = new Set(snapshot.interactiveElements.map((el) => el.text));
+    const visibleButtons = await page.$$eval('button', (buttons) => buttons
+      .filter((button) => {
+        const box = button.getBoundingClientRect();
+        return box.top >= 0 && box.bottom <= innerHeight;
+      })
+      .map((button) => button.textContent.trim()));
+    const missing = visibleButtons.find((text) => !listedTexts.has(text));
+    assert.ok(missing, `관찰에서 잘린 화면 안 버튼이 없음:\n${snapshot.overflowNote}`);
+
+    const found = await ctl.find(TAB_ID, { query: missing });
+    assert.equal(found.ok, true, `find 실패: ${missing}`);
+    const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const tagged = after.interactiveElements.filter((el) => el.found);
+    assert.deepEqual(tagged.map((el) => el.text), [missing], `find가 찾은 버튼이 (found)로 올라오지 않음: ${missing}`);
+    const clicked = await ctl.click(TAB_ID, { ref: tagged[0].ref });
+    assert.equal(clicked.ok, true, JSON.stringify(clicked));
+    assert.equal(await page.evaluate(() => document.body.dataset.picked), missing.match(/\d+/)[0]);
+  }),
+);
+
+run('overflow 클리핑: 접힌 아코디언과 내부 목록을 구분하고 ref 클릭은 내부 영역을 스크롤한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`<html><body style="margin:0;min-height:2000px">
 <button id="toggle" aria-expanded="false" aria-controls="panel" onclick="this.setAttribute('aria-expanded','true');document.getElementById('panel').style.height='40px'">Accordion</button>
 <div id="panel" style="height:0;overflow:hidden"><button id="accordion-item">Accordion item</button></div>
 <div id="list" style="height:300px;overflow:auto;border:1px solid">
@@ -3328,38 +3342,38 @@ ${Array.from({ length: 50 }, (_, i) => `<button id="row-${i}" style="display:blo
 </div>
 <button id="page-below" style="position:absolute;top:1800px">Page below</button>
 </body></html>`);
-      const initial = await ctl.takeSnapshot(TAB_ID);
-      const byId = (snapshot, id) => snapshot.interactiveElements.find((item) => item.id === id);
-      assert.equal(byId(initial, 'toggle').inViewport, true);
-      assert.equal(byId(initial, 'toggle').state, 'collapsed');
-      assert.equal(byId(initial, 'accordion-item').inViewport, false);
-      assert.equal(byId(initial, 'accordion-item').direction, 'collapsed');
-      assert.equal(byId(initial, 'row-0').inViewport, true);
-      assert.equal(byId(initial, 'row-7').inViewport, true, 'partially visible rows remain visible');
-      assert.equal(byId(initial, 'row-8').inViewport, false);
-      assert.equal(byId(initial, 'row-9').direction, 'clipped');
-      const lines = formatObservationLines(initial.interactiveElements);
-      assert.match(lines, /"Accordion item" \(collapsed\)/);
-      assert.match(lines, /"Row 9" \(clipped\)/);
-      const rowRef = byId(initial, 'row-9').ref;
-      const clicked = await ctl.click(TAB_ID, { ref: rowRef });
-      assert.equal(clicked.ok, true, JSON.stringify(clicked));
-      assert.equal(await page.evaluate(() => document.body.dataset.picked), '9');
-      assert.ok(await page.locator('#list').evaluate((el) => el.scrollTop) > 0);
-      assert.equal(await page.evaluate(() => scrollY), 0, 'ref click scrolls the internal list, not the page');
-      const afterClick = await ctl.takeSnapshot(TAB_ID);
-      assert.equal(byId(afterClick, 'row-9').ref, rowRef);
-      assert.equal(byId(afterClick, 'row-9').inViewport, true);
-      assert.equal(byId(afterClick, 'row-0').direction, 'clipped');
-      const expanded = await ctl.click(TAB_ID, { ref: byId(afterClick, 'toggle').ref });
-      assert.equal(expanded.ok, true, JSON.stringify(expanded));
-      assert.equal(byId(await ctl.takeSnapshot(TAB_ID), 'accordion-item').inViewport, true);
-    }),
-  );
+    const initial = await ctl.takeSnapshot(TAB_ID);
+    const byId = (snapshot, id) => snapshot.interactiveElements.find((item) => item.id === id);
+    assert.equal(byId(initial, 'toggle').inViewport, true);
+    assert.equal(byId(initial, 'toggle').state, 'collapsed');
+    assert.equal(byId(initial, 'accordion-item').inViewport, false);
+    assert.equal(byId(initial, 'accordion-item').direction, 'collapsed');
+    assert.equal(byId(initial, 'row-0').inViewport, true);
+    assert.equal(byId(initial, 'row-7').inViewport, true, 'partially visible rows remain visible');
+    assert.equal(byId(initial, 'row-8').inViewport, false);
+    assert.equal(byId(initial, 'row-9').direction, 'clipped');
+    const lines = formatObservationLines(initial.interactiveElements);
+    assert.match(lines, /"Accordion item" \(collapsed\)/);
+    assert.match(lines, /"Row 9" \(clipped\)/);
+    const rowRef = byId(initial, 'row-9').ref;
+    const clicked = await ctl.click(TAB_ID, { ref: rowRef });
+    assert.equal(clicked.ok, true, JSON.stringify(clicked));
+    assert.equal(await page.evaluate(() => document.body.dataset.picked), '9');
+    assert.ok(await page.locator('#list').evaluate((el) => el.scrollTop) > 0);
+    assert.equal(await page.evaluate(() => scrollY), 0, 'ref click scrolls the internal list, not the page');
+    const afterClick = await ctl.takeSnapshot(TAB_ID);
+    assert.equal(byId(afterClick, 'row-9').ref, rowRef);
+    assert.equal(byId(afterClick, 'row-9').inViewport, true);
+    assert.equal(byId(afterClick, 'row-0').direction, 'clipped');
+    const expanded = await ctl.click(TAB_ID, { ref: byId(afterClick, 'toggle').ref });
+    assert.equal(expanded.ok, true, JSON.stringify(expanded));
+    assert.equal(byId(await ctl.takeSnapshot(TAB_ID), 'accordion-item').inViewport, true);
+  }),
+);
 
-  await run('overflow 클리핑: absolute와 fixed containing block 및 body viewport 전파를 구분한다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent(`<style>
+run('overflow 클리핑: absolute와 fixed containing block 및 body viewport 전파를 구분한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`<style>
 html{overflow:visible}body{margin:0;height:40px;overflow:hidden}button{width:80px;height:25px}
 .clip{width:100px;height:30px;overflow:hidden}
 </style>
@@ -3368,98 +3382,98 @@ html{overflow:visible}body{margin:0;height:40px;overflow:hidden}button{width:80p
 <div class="clip" style="transform:translateX(0)"><button id="fixed-clipped" style="position:fixed;left:150px">Contained fixed</button></div>
 <div class="clip" aria-expanded="false"><button id="not-panel" style="margin-left:150px">Not a panel</button></div>
 <button id="body-escape" style="display:block;margin-top:100px">Body overflow</button>`);
-      const snapshot = await ctl.takeSnapshot(TAB_ID);
-      const byId = (id) => snapshot.interactiveElements.find((item) => item.id === id);
-      for (const id of ['absolute-escape', 'fixed-escape', 'body-escape']) {
-        assert.equal(byId(id).inViewport, true, id);
-        const rect = await page.locator(`#${id}`).boundingBox();
-        assert.equal(await page.evaluate(({ x, y, id }) => document.elementFromPoint(x, y)?.id === id,
-          { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, id }), true, id);
-      }
-      for (const id of ['absolute-clipped', 'fixed-clipped', 'not-panel']) {
-        assert.equal(byId(id).inViewport, false, id);
-        assert.equal(byId(id).direction, 'clipped', id);
-      }
-    }),
-  );
-
-  await run('overflow 클리핑: padding과 border가 있는 iframe의 좌표와 부모 클리핑 및 ref 클릭을 반영한다', async () => {
-    for (const framePath of ['/iframe-host', '/iframe-cross-host']) {
-      await withController(framePath, async ({ page, ctl }) => {
-        const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
-        await frame.evaluate(() => {
-          document.body.style.margin = '0';
-          document.body.innerHTML = '<button id="frame-top" style="display:block;width:30px;height:30px;padding:0;border:0" onclick="document.body.dataset.picked=1">Top</button><button id="frame-padding-edge" style="position:absolute;left:120px;top:44px;height:10px;padding:0;border:0">Edge</button><button id="frame-bottom" style="display:block;margin-top:100px">Bottom</button>';
-        });
-        await page.locator('iframe').evaluate((el) => {
-          const parent = document.createElement('div');
-          parent.id = 'frame-clip';
-          parent.style.cssText = 'height:60px;overflow:hidden';
-          el.before(parent);
-          parent.moveBefore(el, null);
-          el.style.cssText = 'display:block;width:420px;height:220px;border:7px solid;padding:11px 17px 19px 23px';
-        });
-        const partial = await ctl.takeSnapshot(TAB_ID);
-        const byId = (id) => partial.interactiveElements.find((el) => el.id === id);
-        assert.equal(byId('frame-top').inViewport, true, framePath);
-        assert.equal(byId('frame-padding-edge').direction, 'clipped', framePath);
-        assert.equal(byId('frame-bottom').direction, 'clipped', framePath);
-        for (const id of ['frame-top', 'frame-padding-edge', 'frame-bottom']) {
-          const actual = await frame.locator(`#${id}`).boundingBox();
-          assert.ok(actual, `${framePath}: ${id}`);
-          assert.equal(byId(id).rect.x, Math.round(actual.x), `${framePath}: ${id} x`);
-          assert.equal(byId(id).rect.y, Math.round(actual.y), `${framePath}: ${id} y`);
-        }
-        const clicked = await ctl.click(TAB_ID, byId('frame-top'));
-        assert.equal(clicked.ok, true, JSON.stringify(clicked));
-        assert.equal(await frame.evaluate(() => document.body.dataset.picked), '1', framePath);
-        await page.locator('#frame-clip').evaluate((el) => { el.style.height = '0'; });
-        const hidden = await ctl.takeSnapshot(TAB_ID);
-        for (const id of ['frame-top', 'frame-padding-edge', 'frame-bottom']) {
-          const item = hidden.interactiveElements.find((el) => el.id === id);
-          assert.equal(item.inViewport, false, `${framePath}: ${id}`);
-          assert.equal(item.direction, 'collapsed', `${framePath}: ${id}`);
-        }
-      });
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    const byId = (id) => snapshot.interactiveElements.find((item) => item.id === id);
+    for (const id of ['absolute-escape', 'fixed-escape', 'body-escape']) {
+      assert.equal(byId(id).inViewport, true, id);
+      const rect = await page.locator(`#${id}`).boundingBox();
+      assert.equal(await page.evaluate(({ x, y, id }) => document.elementFromPoint(x, y)?.id === id,
+        { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, id }), true, id);
     }
-  });
+    for (const id of ['absolute-clipped', 'fixed-clipped', 'not-panel']) {
+      assert.equal(byId(id).inViewport, false, id);
+      assert.equal(byId(id).direction, 'clipped', id);
+    }
+  }),
+);
 
-  await run('overflow 클리핑: iframe 평가 실패 시 content box를 적용하고 알 수 없는 부모 클리핑을 알린다', () =>
-    withController('/iframe-cross-host', async ({ page, ctl }) => {
+run('overflow 클리핑: padding과 border가 있는 iframe의 좌표와 부모 클리핑 및 ref 클릭을 반영한다', async () => {
+  for (const framePath of ['/iframe-host', '/iframe-cross-host']) {
+    await withController(framePath, async ({ page, ctl }) => {
       const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
-      await page.locator('iframe').evaluate((el) => {
-        el.style.cssText = 'display:block;width:420px;height:120px;border:7px solid;padding:11px 17px 19px 23px';
-      });
       await frame.evaluate(() => {
         document.body.style.margin = '0';
-        document.body.innerHTML = '<button id="frame-shown">Shown</button><button id="frame-outside" style="position:absolute;top:180px">Outside frame</button>';
+        document.body.innerHTML = '<button id="frame-top" style="display:block;width:30px;height:30px;padding:0;border:0" onclick="document.body.dataset.picked=1">Top</button><button id="frame-padding-edge" style="position:absolute;left:120px;top:44px;height:10px;padding:0;border:0">Edge</button><button id="frame-bottom" style="display:block;margin-top:100px">Bottom</button>';
       });
-      const sendCommand = ctl.sendCommand;
-      let failures = 0;
-      ctl.sendCommand = async (target, method, params) => {
-        if (method === 'Runtime.callFunctionOn' && params?.functionDeclaration?.includes('createAncestorClipping')) {
-          failures += 1;
-          throw new Error('Frame context evaluation unavailable');
-        }
-        return sendCommand.call(ctl, target, method, params);
-      };
-      try {
-        const snapshot = await ctl.takeSnapshot(TAB_ID);
-        const byId = (id) => snapshot.interactiveElements.find((item) => item.id === id);
-        assert.ok(failures > 0, 'frame context evaluation failure was not exercised');
-        assert.equal(byId('frame-shown').inViewport, true);
-        assert.equal(byId('frame-outside').inViewport, false);
-        assert.equal(byId('frame-outside').direction, 'clipped');
-        assert.ok(snapshot.unreadFrames?.includes(frame.url()), JSON.stringify(snapshot.unreadFrames));
-      } finally {
-        ctl.sendCommand = sendCommand;
+      await page.locator('iframe').evaluate((el) => {
+        const parent = document.createElement('div');
+        parent.id = 'frame-clip';
+        parent.style.cssText = 'height:60px;overflow:hidden';
+        el.before(parent);
+        parent.moveBefore(el, null);
+        el.style.cssText = 'display:block;width:420px;height:220px;border:7px solid;padding:11px 17px 19px 23px';
+      });
+      const partial = await ctl.takeSnapshot(TAB_ID);
+      const byId = (id) => partial.interactiveElements.find((el) => el.id === id);
+      assert.equal(byId('frame-top').inViewport, true, framePath);
+      assert.equal(byId('frame-padding-edge').direction, 'clipped', framePath);
+      assert.equal(byId('frame-bottom').direction, 'clipped', framePath);
+      for (const id of ['frame-top', 'frame-padding-edge', 'frame-bottom']) {
+        const actual = await frame.locator(`#${id}`).boundingBox();
+        assert.ok(actual, `${framePath}: ${id}`);
+        assert.equal(byId(id).rect.x, Math.round(actual.x), `${framePath}: ${id} x`);
+        assert.equal(byId(id).rect.y, Math.round(actual.y), `${framePath}: ${id} y`);
       }
-    }),
-  );
+      const clicked = await ctl.click(TAB_ID, byId('frame-top'));
+      assert.equal(clicked.ok, true, JSON.stringify(clicked));
+      assert.equal(await frame.evaluate(() => document.body.dataset.picked), '1', framePath);
+      await page.locator('#frame-clip').evaluate((el) => { el.style.height = '0'; });
+      const hidden = await ctl.takeSnapshot(TAB_ID);
+      for (const id of ['frame-top', 'frame-padding-edge', 'frame-bottom']) {
+        const item = hidden.interactiveElements.find((el) => el.id === id);
+        assert.equal(item.inViewport, false, `${framePath}: ${id}`);
+        assert.equal(item.direction, 'collapsed', `${framePath}: ${id}`);
+      }
+    });
+  }
+});
 
-  await run('overflow 클리핑: 축별 overflow와 중첩 영역, shadow 및 슬롯 경계를 반영한다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent(`<style>body{margin:0}button{width:80px;height:30px}
+run('overflow 클리핑: iframe 평가 실패 시 content box를 적용하고 알 수 없는 부모 클리핑을 알린다', () =>
+  withController('/iframe-cross-host', async ({ page, ctl }) => {
+    const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
+    await page.locator('iframe').evaluate((el) => {
+      el.style.cssText = 'display:block;width:420px;height:120px;border:7px solid;padding:11px 17px 19px 23px';
+    });
+    await frame.evaluate(() => {
+      document.body.style.margin = '0';
+      document.body.innerHTML = '<button id="frame-shown">Shown</button><button id="frame-outside" style="position:absolute;top:180px">Outside frame</button>';
+    });
+    const sendCommand = ctl.sendCommand;
+    let failures = 0;
+    ctl.sendCommand = async (target, method, params) => {
+      if (method === 'Runtime.callFunctionOn' && params?.functionDeclaration?.includes('createAncestorClipping')) {
+        failures += 1;
+        throw new Error('Frame context evaluation unavailable');
+      }
+      return sendCommand.call(ctl, target, method, params);
+    };
+    try {
+      const snapshot = await ctl.takeSnapshot(TAB_ID);
+      const byId = (id) => snapshot.interactiveElements.find((item) => item.id === id);
+      assert.ok(failures > 0, 'frame context evaluation failure was not exercised');
+      assert.equal(byId('frame-shown').inViewport, true);
+      assert.equal(byId('frame-outside').inViewport, false);
+      assert.equal(byId('frame-outside').direction, 'clipped');
+      assert.ok(snapshot.unreadFrames?.includes(frame.url()), JSON.stringify(snapshot.unreadFrames));
+    } finally {
+      ctl.sendCommand = sendCommand;
+    }
+  }),
+);
+
+run('overflow 클리핑: 축별 overflow와 중첩 영역, shadow 및 슬롯 경계를 반영한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`<style>body{margin:0}button{width:80px;height:30px}
 .box{position:absolute;width:100px;height:60px}
 </style>
 <div class="box" style="left:10px;top:10px;overflow-x:clip;overflow-y:visible"><button id="x-clipped" style="margin-left:120px">X clipped</button><button id="y-visible" style="margin-top:50px">Y visible</button></div>
@@ -3471,509 +3485,509 @@ html{overflow:visible}body{margin:0;height:40px;overflow:hidden}button{width:80p
 <div id="semantic-panel" class="box" style="left:10px;top:400px;height:10px;overflow:hidden"><button id="semantic-collapsed" style="margin-top:30px">Semantic collapsed</button></div>
 <button id="above" style="position:absolute;top:-40px">Above</button>
 <button id="right" style="position:absolute;left:1400px">Right</button>`);
-      await page.locator('#host').evaluate((el) => {
-        el.attachShadow({ mode: 'open' }).innerHTML = '<button aria-expanded="false" aria-controls="shadow-panel" style="position:absolute">Shadow controller</button><button id="shadow" style="margin-top:100px">Shadow clipped</button><div id="shadow-panel" style="height:10px;overflow:hidden"><slot name="control"></slot></div>';
+    await page.locator('#host').evaluate((el) => {
+      el.attachShadow({ mode: 'open' }).innerHTML = '<button aria-expanded="false" aria-controls="shadow-panel" style="position:absolute">Shadow controller</button><button id="shadow" style="margin-top:100px">Shadow clipped</button><div id="shadow-panel" style="height:10px;overflow:hidden"><slot name="control"></slot></div>';
+    });
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    const byId = (id) => snapshot.interactiveElements.find((item) => item.id === id);
+    for (const id of ['x-clipped', 'y-clipped', 'nested', 'shadow', 'scroll-clipped']) {
+      assert.equal(byId(id).inViewport, false, id);
+      assert.equal(byId(id).direction, 'clipped', id);
+    }
+    assert.equal(byId('slotted').direction, 'collapsed');
+    assert.equal(byId('semantic-collapsed').direction, 'collapsed');
+    for (const id of ['x-visible', 'y-visible']) assert.equal(byId(id).inViewport, true, id);
+    assert.equal(byId('above').direction, 'above');
+    assert.equal(byId('right').direction, 'right');
+  }),
+);
+
+run('overflow 클리핑: 같은 출처 및 교차 출처 iframe 내부 상태와 안내를 보존한다', async () => {
+  for (const framePath of ['/iframe-host', '/iframe-cross-host']) {
+    await withController(framePath, async ({ page, ctl }) => {
+      const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
+      await frame.evaluate(() => {
+        document.body.style.margin = '0';
+        document.body.innerHTML = '<div style="height:0;overflow:hidden"><button id="frame-collapsed">Frame collapsed</button></div><div style="height:60px;overflow:auto"><button id="frame-shown">Frame shown</button><button id="frame-clipped" style="display:block;margin-top:100px" onclick="document.body.dataset.picked=1">Frame clipped</button></div>';
       });
       const snapshot = await ctl.takeSnapshot(TAB_ID);
       const byId = (id) => snapshot.interactiveElements.find((item) => item.id === id);
-      for (const id of ['x-clipped', 'y-clipped', 'nested', 'shadow', 'scroll-clipped']) {
-        assert.equal(byId(id).inViewport, false, id);
-        assert.equal(byId(id).direction, 'clipped', id);
-      }
-      assert.equal(byId('slotted').direction, 'collapsed');
-      assert.equal(byId('semantic-collapsed').direction, 'collapsed');
-      for (const id of ['x-visible', 'y-visible']) assert.equal(byId(id).inViewport, true, id);
-      assert.equal(byId('above').direction, 'above');
-      assert.equal(byId('right').direction, 'right');
-    }),
-  );
-
-  await run('overflow 클리핑: 같은 출처 및 교차 출처 iframe 내부 상태와 안내를 보존한다', async () => {
-    for (const framePath of ['/iframe-host', '/iframe-cross-host']) {
-      await withController(framePath, async ({ page, ctl }) => {
-        const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
-        await frame.evaluate(() => {
-          document.body.style.margin = '0';
-          document.body.innerHTML = '<div style="height:0;overflow:hidden"><button id="frame-collapsed">Frame collapsed</button></div><div style="height:60px;overflow:auto"><button id="frame-shown">Frame shown</button><button id="frame-clipped" style="display:block;margin-top:100px" onclick="document.body.dataset.picked=1">Frame clipped</button></div>';
-        });
-        const snapshot = await ctl.takeSnapshot(TAB_ID);
-        const byId = (id) => snapshot.interactiveElements.find((item) => item.id === id);
-        assert.equal(byId('frame-shown').inViewport, true, framePath);
-        assert.equal(byId('frame-collapsed').direction, 'collapsed', framePath);
-        assert.equal(byId('frame-clipped').inViewport, false, framePath);
-        assert.equal(byId('frame-clipped').direction, 'clipped', framePath);
-        const clicked = await ctl.click(TAB_ID, byId('frame-clipped'));
-        assert.equal(clicked.ok, true, JSON.stringify(clicked));
-        assert.equal(await frame.evaluate(() => document.body.dataset.picked), '1', framePath);
-      });
-    }
-  });
-
-  await run('맨 아래까지 내린 뒤 위쪽 요소는 (above)로 세고, 맨 마지막 버튼도 find로 누른다', () =>
-    withController('/many-rows', async ({ page, ctl }) => {
-      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const rows = formatObservationLines(snapshot.interactiveElements);
-      assert.match(snapshot.overflowNote, /\d+ interactive elements are above the fold\. Scroll up to reach them\./, snapshot.overflowNote);
-      assert.ok(!snapshot.overflowNote.includes('below the fold'), `맨 아래인데 아래 요소가 있다고 안내함:\n${snapshot.overflowNote}`);
-      assert.ok(rows.includes('(above)'), rows.slice(0, 300));
-      assert.ok(!rows.includes('(below)'), rows.slice(0, 300));
-
-      const found = await ctl.find(TAB_ID, { query: '담기 159번' });
-      assert.equal(found.ok, true, 'find가 맨 마지막 버튼을 찾지 못함');
-      const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const tagged = after.interactiveElements.filter((el) => el.found);
-      assert.deepEqual(tagged.map((el) => el.text), ['담기 159번'], 'find가 맨 마지막 버튼을 (found)로 올리지 않음');
-      const clicked = await ctl.click(TAB_ID, { ref: tagged[0].ref });
+      assert.equal(byId('frame-shown').inViewport, true, framePath);
+      assert.equal(byId('frame-collapsed').direction, 'collapsed', framePath);
+      assert.equal(byId('frame-clipped').inViewport, false, framePath);
+      assert.equal(byId('frame-clipped').direction, 'clipped', framePath);
+      const clicked = await ctl.click(TAB_ID, byId('frame-clipped'));
       assert.equal(clicked.ok, true, JSON.stringify(clicked));
-      assert.equal(await page.evaluate(() => document.body.dataset.picked), '159');
-    }),
-  );
-
-  for (const [label, path] of [
-    ['SSE 스트림이', '/sse'],
-    ['롱폴링 루프가', '/longpoll'],
-    ['주기적 DOM 변화(ticker)가', '/ticker'],
-  ]) {
-    await run(`waitForSettle: ${label} 있어도 ${SETTLE_BUDGET_MS}ms 안에 반환한다`, () =>
-      withController(path, async ({ page, ctl }) => {
-        await page.waitForTimeout(300);
-        for (let i = 0; i < SETTLE_RUNS; i++) {
-          const started = Date.now();
-          await ctl.waitForSettle(TAB_ID, { since: started });
-          const elapsed = Date.now() - started;
-          assert.ok(elapsed < SETTLE_BUDGET_MS, `settle 예산 초과 ${elapsed}ms`);
-        }
-      }),
-    );
+      assert.equal(await frame.evaluate(() => document.body.dataset.picked), '1', framePath);
+    });
   }
+});
 
-  await run('waitForSettle: 장기 요청·주기적 DOM 변화 속에서도 클릭으로 시작된 요청은 기다린다', () =>
-    withController('/busy', async ({ page, ctl }) => {
+run('맨 아래까지 내린 뒤 위쪽 요소는 (above)로 세고, 맨 마지막 버튼도 find로 누른다', () =>
+  withController('/many-rows', async ({ page, ctl }) => {
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const rows = formatObservationLines(snapshot.interactiveElements);
+    assert.match(snapshot.overflowNote, /\d+ interactive elements are above the fold\. Scroll up to reach them\./, snapshot.overflowNote);
+    assert.ok(!snapshot.overflowNote.includes('below the fold'), `맨 아래인데 아래 요소가 있다고 안내함:\n${snapshot.overflowNote}`);
+    assert.ok(rows.includes('(above)'), rows.slice(0, 300));
+    assert.ok(!rows.includes('(below)'), rows.slice(0, 300));
+
+    const found = await ctl.find(TAB_ID, { query: '담기 159번' });
+    assert.equal(found.ok, true, 'find가 맨 마지막 버튼을 찾지 못함');
+    const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const tagged = after.interactiveElements.filter((el) => el.found);
+    assert.deepEqual(tagged.map((el) => el.text), ['담기 159번'], 'find가 맨 마지막 버튼을 (found)로 올리지 않음');
+    const clicked = await ctl.click(TAB_ID, { ref: tagged[0].ref });
+    assert.equal(clicked.ok, true, JSON.stringify(clicked));
+    assert.equal(await page.evaluate(() => document.body.dataset.picked), '159');
+  }),
+);
+
+for (const [label, path] of [
+  ['SSE 스트림이', '/sse'],
+  ['롱폴링 루프가', '/longpoll'],
+  ['주기적 DOM 변화(ticker)가', '/ticker'],
+]) {
+  run(`waitForSettle: ${label} 있어도 ${SETTLE_BUDGET_MS}ms 안에 반환한다`, () =>
+    withController(path, async ({ page, ctl }) => {
       await page.waitForTimeout(300);
-      const box = await page.locator('#b').boundingBox();
-      const since = Date.now();
-      const clicked = await ctl.click(TAB_ID, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
-      assert.equal(clicked.ok, true);
-      const started = Date.now();
-      await ctl.waitForSettle(TAB_ID, { since });
-      const elapsed = Date.now() - started;
-      assert.equal(await page.evaluate(() => document.body.dataset.loaded), '1', '클릭으로 시작된 요청을 기다리지 않음');
-      assert.ok(elapsed < SLOW_RESPONSE_MS + SETTLE_BUDGET_MS, `settle 예산 초과 ${elapsed}ms`);
-    }),
-  );
-
-  await run('waitForSettle: 주기적 DOM 변화가 있어도 클릭 뒤 새로 붙는 요소는 기다린다', () =>
-    withController('/delayed', async ({ page, ctl }) => {
-      await page.waitForTimeout(300);
-      const box = await page.locator('#b').boundingBox();
-      const since = Date.now();
-      await ctl.click(TAB_ID, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
-      const started = Date.now();
-      await ctl.waitForSettle(TAB_ID, { since });
-      const elapsed = Date.now() - started;
-      assert.equal(await page.locator('#result').count(), 1, '클릭 뒤 DOM 변경을 기다리지 않음');
-      assert.ok(elapsed < SETTLE_BUDGET_MS, `settle 예산 초과 ${elapsed}ms`);
-    }),
-  );
-
-  await run('scroll: scroll-behavior smooth 페이지에서도 스크롤 직후 스냅샷이 스크롤된 화면을 읽는다', () =>
-    withController('/smooth-scroll', async ({ page, ctl }) => {
-      await page.waitForTimeout(300);
-      const scrolled = await ctl.scroll(TAB_ID, { direction: 'down', amount: 2400 });
-      assert.equal(scrolled.ok, true, JSON.stringify(scrolled));
-      assert.equal(await page.evaluate(() => window.scrollY), 2400, '스크롤이 즉시 끝나지 않음');
-      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.equal(snapshot.scrollTop, 2400, `스냅샷이 스크롤 전 화면을 읽음: ${snapshot.scrollTop}`);
-    }),
-  );
-
-  await run('앵커 클릭: smooth 스크롤이 끝날 때까지 waitForSettle이 기다리고 목적지에 도달한다', () =>
-    withController('/smooth-scroll', async ({ page, ctl }) => {
-      await page.waitForTimeout(300);
-      const box = await page.locator('#jump').boundingBox();
-      const since = Date.now();
-      const clicked = await ctl.click(TAB_ID, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
-      assert.equal(clicked.ok, true, JSON.stringify(clicked));
-      await ctl.waitForSettle(TAB_ID, { since });
-      const settled = await page.evaluate(() => ({
-        y: window.scrollY,
-        top: document.getElementById('r150').getBoundingClientRect().top,
-      }));
-      await page.waitForTimeout(600);
-      const later = await page.evaluate(() => window.scrollY);
-      assert.equal(later, settled.y, `waitForSettle이 스크롤 도중 끝남: ${settled.y} → ${later}`);
-      assert.ok(Math.abs(settled.top) <= 1, `앵커 목적지에 도달하지 않음: top ${settled.top}`);
-    }),
-  );
-
-  await run('console: console.log·warn·error를 한 번씩 호출하면 버퍼에 한 줄씩만 기록된다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.evaluate(() => {
-        console.log('hello from page');
-        console.warn('careful');
-        console.error('boom');
-      });
-      await page.waitForTimeout(300);
-      assert.deepStrictEqual(ctl.consoleLogs, [
-        { level: 'log', text: 'hello from page' },
-        { level: 'warning', text: 'careful' },
-        { level: 'error', text: 'boom' },
-      ]);
-    }),
-  );
-
-  await run('console: 미처리 예외는 "Uncaught"가 아니라 실제 메시지를 기록한다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.evaluate(() => {
-        setTimeout(() => { throw new Error('uncaught thing'); }, 0);
-      });
-      await page.evaluate(() => {
-        setTimeout(() => { throw 'plain string thrown'; }, 0);
-      });
-      await page.waitForTimeout(300);
-      const texts = ctl.consoleLogs.map((row) => row.text);
-      assert.ok(texts.some((text) => text.startsWith('Error: uncaught thing')), JSON.stringify(ctl.consoleLogs));
-      assert.ok(texts.includes('plain string thrown'), JSON.stringify(ctl.consoleLogs));
-      assert.ok(!texts.includes('Uncaught'), JSON.stringify(ctl.consoleLogs));
-    }),
-  );
-
-  await run('network: 연결에 실패한 요청은 시작 줄에 URL을 남기고 오류 사유로 갱신되며 중복 줄이 생기지 않는다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.evaluate(() => fetch('http://127.0.0.1:1/api/orders').catch(() => {}));
-      await page.waitForTimeout(300);
-      assert.deepStrictEqual(ctl.networkLogs.filter((row) => row.url.includes('/api/orders')), [
-        { method: 'GET', url: 'http://127.0.0.1:1/api/orders', status: 'net::ERR_UNSAFE_PORT' },
-      ], JSON.stringify(ctl.networkLogs));
-    }),
-  );
-
-  await run('beginSession: 브라우저가 거부하는 CDP 명령을 보내지 않는다', async () => {
-    const context = await browser.newContext();
-    const page = await context.newPage();
-    const rejected = installChromeDebuggerShim(await context.newCDPSession(page));
-    const ctl = new CdpController();
-    ctl.commandTimeoutMs = COMMAND_TIMEOUT_MS;
-    try {
-      await ctl.beginSession(TAB_ID);
-      assert.deepStrictEqual(rejected, [], `거부된 CDP 명령: ${JSON.stringify(rejected)}`);
-    } finally {
-      await ctl.endSession().catch(() => {});
-      await context.close();
-    }
-  });
-
-  await run('하이라이트: 클릭·입력·호버 뒤에도 요소의 인라인 box-shadow와 outline이 원래 값으로 돌아온다', () =>
-    withController('/inline-style', async ({ page, ctl }) => {
-      await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const refs = await readRefs(page);
-      assert.ok(refs.a && refs.b, 'ref 없음');
-      const before = await readInlineStyles(page);
-      assert.ok(before.every(([, shadow]) => shadow), '테스트 전제: 인라인 box-shadow가 있어야 한다');
-
-      await ctl.click(TAB_ID, { ref: refs.b });
-      await waitUntil(async () => JSON.stringify(await readInlineStyles(page)) === JSON.stringify(before), '클릭 뒤 인라인 스타일이 바뀌었다');
-      assert.deepStrictEqual(await readInlineStyles(page), before, '클릭 뒤 인라인 스타일이 바뀌었다');
-
-      await ctl.type(TAB_ID, { ref: refs.a, text: 'x' });
-      await waitUntil(async () => JSON.stringify(await readInlineStyles(page)) === JSON.stringify(before), '입력 뒤 인라인 스타일이 바뀌었다');
-      assert.deepStrictEqual(await readInlineStyles(page), before, '입력 뒤 인라인 스타일이 바뀌었다');
-
-      await ctl.hover(TAB_ID, { ref: refs.b });
-      await waitUntil(async () => JSON.stringify(await readInlineStyles(page)) === JSON.stringify(before), '호버 뒤 인라인 스타일이 바뀌었다');
-      assert.deepStrictEqual(await readInlineStyles(page), before, '호버 뒤 인라인 스타일이 바뀌었다');
-    }),
-  );
-
-  await run('하이라이트: 같은 요소를 연달아 건드려도 인라인 box-shadow가 하이라이트 색으로 굳지 않는다', () =>
-    withController('/inline-style', async ({ page, ctl }) => {
-      await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const refs = await readRefs(page);
-      const before = await readInlineStyles(page);
-
-      await ctl.click(TAB_ID, { ref: refs.b });
-      await ctl.click(TAB_ID, { ref: refs.b });
-      await ctl.hover(TAB_ID, { ref: refs.b });
-      await waitUntil(async () => JSON.stringify(await readInlineStyles(page)) === JSON.stringify(before), '연속 하이라이트 뒤 인라인 스타일이 굳었다');
-      assert.deepStrictEqual(await readInlineStyles(page), before, '연속 하이라이트 뒤 인라인 스타일이 굳었다');
-    }),
-  );
-
-  await run('실행이 끝나면 그림자 DOM·같은 출처 iframe에 남은 data-agy-ref를 모두 지운다', () =>
-    withController('/agent-refs', async ({ page, ctl }) => {
-      await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
-      assert.ok(frame, 'iframe이 로드되지 않았다');
-      assert.ok(await page.locator('#top').getAttribute('data-agy-ref'), 'ref 없음: 본문');
-      assert.ok(await page.locator('#sb').getAttribute('data-agy-ref'), 'ref 없음: 그림자 DOM');
-      assert.ok(await frame.locator('#pay').getAttribute('data-agy-ref'), 'ref 없음: iframe');
-
-      await ctl.endSession();
-      assert.equal(await countAgyRefs(page), 0, '실행이 끝난 뒤에도 data-agy-ref가 남아 있다');
-    }),
-  );
-
-  await run('실행이 끝나면 교차 출처 iframe에 남은 data-agy-ref도 지운다', () =>
-    withController('/iframe-cross-host', async ({ page, ctl }) => {
-      await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
-      assert.ok(frame, 'iframe이 로드되지 않았다');
-      assert.ok(await frame.locator('#pay').getAttribute('data-agy-ref'), 'ref 없음: 교차 출처 iframe');
-
-      await ctl.endSession();
-      assert.equal(await countAgyRefs(page), 0, '실행이 끝난 뒤에도 교차 출처 iframe에 data-agy-ref가 남아 있다');
-    }),
-  );
-
-  await run('실행이 끝날 때 멈춘 페이지가 있어도 디버거 분리가 명령 시간 초과까지 기다리지 않는다', () =>
-    withController('/agent-refs', async ({ page, ctl }) => {
-      await ctl.takeSnapshot(TAB_ID, { vision: false });
-      await page.evaluate(() => setTimeout(() => { while (true) {} }, 0));
-      const started = Date.now();
-      await ctl.endSession();
-      assert.ok(Date.now() - started < COMMAND_TIMEOUT_MS, 'endSession이 멈춘 페이지의 명령을 기다렸다');
-    }),
-  );
-
-  await run('다운로드: 클릭으로 받은 파일이 completed로 추적되고 관찰 결과에 나온다', () =>
-    withController('/download', async ({ page, ctl }) => {
-      const box = await page.locator('#dl').boundingBox();
-      const clicked = await ctl.click(TAB_ID, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
-      assert.equal(clicked.ok, true);
-      await waitUntil(() => ctl.downloads.some((row) => row.state === 'completed'), '다운로드가 completed로 추적되지 않음');
-      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.match(snapshot.downloadText, /^completed report\.csv /m);
-    }),
-  );
-
-  await run('save_pdf: 현재 페이지를 PDF로 저장하고 결과 및 다운로드 목록에 반영된다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent('<h1>Page 1</h1><div style="page-break-before: always">Page 2</div>');
-      const downloadClicks = [];
-      globalThis.document = {
-        body: { appendChild() {} },
-        createElement() {
-          const link = { click: () => downloadClicks.push(link.download), remove() {} };
-          return link;
-        },
-      };
-      try {
-        const res = await ctl.savePdf(TAB_ID, { landscape: false, printBackground: true, filename: 'test-print.pdf' });
-        assert.equal(res.ok, true, JSON.stringify(res));
-        assert.match(res.detail, /^completed test-print\.pdf \(2 pages\)/);
-        assert.deepEqual(downloadClicks, ['test-print.pdf']);
-        assert.ok(ctl.downloads.some((d) => d.state === 'completed' && d.filename === 'test-print.pdf (2 pages)'));
-        const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-        assert.match(snapshot.downloadText, /^completed test-print\.pdf \(2 pages\)/m);
-      } finally {
-        delete globalThis.document;
+      for (let i = 0; i < SETTLE_RUNS; i++) {
+        const started = Date.now();
+        await ctl.waitForSettle(TAB_ID, { since: started });
+        const elapsed = Date.now() - started;
+        assert.ok(elapsed < SETTLE_BUDGET_MS, `settle 예산 초과 ${elapsed}ms`);
       }
     }),
   );
+}
 
-  await run('save_pdf: 크기 제한을 초과하면 size_limit_exceeded로 실패한다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent('<h1>Small Page</h1>');
-      const res = await ctl.savePdf(TAB_ID, { maxBytes: 10 });
-      assert.equal(res.ok, false);
-      assert.equal(res.reason, 'size_limit_exceeded');
-    }),
-  );
+run('waitForSettle: 장기 요청·주기적 DOM 변화 속에서도 클릭으로 시작된 요청은 기다린다', () =>
+  withController('/busy', async ({ page, ctl }) => {
+    await page.waitForTimeout(300);
+    const box = await page.locator('#b').boundingBox();
+    const since = Date.now();
+    const clicked = await ctl.click(TAB_ID, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+    assert.equal(clicked.ok, true);
+    const started = Date.now();
+    await ctl.waitForSettle(TAB_ID, { since });
+    const elapsed = Date.now() - started;
+    assert.equal(await page.evaluate(() => document.body.dataset.loaded), '1', '클릭으로 시작된 요청을 기다리지 않음');
+    assert.ok(elapsed < SLOW_RESPONSE_MS + SETTLE_BUDGET_MS, `settle 예산 초과 ${elapsed}ms`);
+  }),
+);
 
-  await run('drag: HTML5 드래그 카드는 dragstart와 drop을 받고 결과에 HTML5 드래그로 적힌다', () =>
-    withController('/html5-drag', async ({ page, ctl }) => {
-      const card = await page.locator('#card').boundingBox();
-      const zone = await page.locator('#zone').boundingBox();
-      const result = await ctl.drag(TAB_ID, {
-        x: card.x + card.width / 2,
-        y: card.y + card.height / 2,
-        toX: zone.x + zone.width / 2,
-        toY: zone.y + zone.height / 2,
-      });
-      assert.equal(result.ok, true, JSON.stringify(result));
-      assert.match(result.detail, /html5 drag dispatched/);
-      assert.equal(await page.evaluate(() => document.body.dataset.dropped), 'card');
-    }),
-  );
+run('waitForSettle: 주기적 DOM 변화가 있어도 클릭 뒤 새로 붙는 요소는 기다린다', () =>
+  withController('/delayed', async ({ page, ctl }) => {
+    await page.waitForTimeout(300);
+    const box = await page.locator('#b').boundingBox();
+    const since = Date.now();
+    await ctl.click(TAB_ID, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+    const started = Date.now();
+    await ctl.waitForSettle(TAB_ID, { since });
+    const elapsed = Date.now() - started;
+    assert.equal(await page.locator('#result').count(), 1, '클릭 뒤 DOM 변경을 기다리지 않음');
+    assert.ok(elapsed < SETTLE_BUDGET_MS, `settle 예산 초과 ${elapsed}ms`);
+  }),
+);
 
-  await run('drag: 마우스 이벤트만 듣는 요소는 mousedown·mousemove·mouseup을 받고 결과에 마우스 드래그로 적힌다', () =>
-    withController('/mouse-drag', async ({ page, ctl }) => {
-      const knob = await page.locator('#knob').boundingBox();
-      const result = await ctl.drag(TAB_ID, {
-        x: knob.x + knob.width / 2,
-        y: knob.y + knob.height / 2,
-        toX: 300,
-        toY: 200,
-      });
-      assert.equal(result.ok, true, JSON.stringify(result));
-      assert.match(result.detail, /mouse drag only/);
-      const events = await page.evaluate(() => window.__events);
-      assert.equal(events[0], 'mousedown');
-      assert.equal(events.filter((type) => type === 'move').length, 8);
-      assert.equal(events.at(-1), 'mouseup');
-    }),
-  );
+run('scroll: scroll-behavior smooth 페이지에서도 스크롤 직후 스냅샷이 스크롤된 화면을 읽는다', () =>
+  withController('/smooth-scroll', async ({ page, ctl }) => {
+    await page.waitForTimeout(300);
+    const scrolled = await ctl.scroll(TAB_ID, { direction: 'down', amount: 2400 });
+    assert.equal(scrolled.ok, true, JSON.stringify(scrolled));
+    assert.equal(await page.evaluate(() => window.scrollY), 2400, '스크롤이 즉시 끝나지 않음');
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.equal(snapshot.scrollTop, 2400, `스냅샷이 스크롤 전 화면을 읽음: ${snapshot.scrollTop}`);
+  }),
+);
 
-  await run('drag: toRef 스크롤로 ref가 화면 밖으로 밀리면 누르지 않고 source_scrolled_out_of_view를 반환한다', () =>
-    withController('/drag-scroll-far', async ({ page, ctl }) => {
-      const result = await ctl.drag(TAB_ID, { ref: 1, toRef: 2 });
-      assert.deepEqual(result, { ok: false, reason: 'source_scrolled_out_of_view' });
-      assert.deepEqual(await page.evaluate(() => window.__events), []);
-    }),
-  );
+run('앵커 클릭: smooth 스크롤이 끝날 때까지 waitForSettle이 기다리고 목적지에 도달한다', () =>
+  withController('/smooth-scroll', async ({ page, ctl }) => {
+    await page.waitForTimeout(300);
+    const box = await page.locator('#jump').boundingBox();
+    const since = Date.now();
+    const clicked = await ctl.click(TAB_ID, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+    assert.equal(clicked.ok, true, JSON.stringify(clicked));
+    await ctl.waitForSettle(TAB_ID, { since });
+    const settled = await page.evaluate(() => ({
+      y: window.scrollY,
+      top: document.getElementById('r150').getBoundingClientRect().top,
+    }));
+    await page.waitForTimeout(600);
+    const later = await page.evaluate(() => window.scrollY);
+    assert.equal(later, settled.y, `waitForSettle이 스크롤 도중 끝남: ${settled.y} → ${later}`);
+    assert.ok(Math.abs(settled.top) <= 1, `앵커 목적지에 도달하지 않음: top ${settled.top}`);
+  }),
+);
 
-  await run('drag: toRef 스크롤 뒤에도 ref가 보이면 옮겨진 시작점에서 눌러 ref를 드래그한다', () =>
-    withController('/drag-scroll-near', async ({ page, ctl }) => {
-      const result = await ctl.drag(TAB_ID, { ref: 1, toRef: 2 });
-      assert.equal(result.ok, true, JSON.stringify(result));
-      assert.deepEqual(await page.evaluate(() => window.__events), ['mousedown:source', 'mouseup:target']);
-    }),
-  );
+run('console: console.log·warn·error를 한 번씩 호출하면 버퍼에 한 줄씩만 기록된다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.evaluate(() => {
+      console.log('hello from page');
+      console.warn('careful');
+      console.error('boom');
+    });
+    await page.waitForTimeout(300);
+    assert.deepStrictEqual(ctl.consoleLogs, [
+      { level: 'log', text: 'hello from page' },
+      { level: 'warning', text: 'careful' },
+      { level: 'error', text: 'boom' },
+    ]);
+  }),
+);
 
-  await run('drag: 숨김 탭에서 늦은 mouseMoved 응답을 기다리지 않고 마우스 드래그를 완료한다', () =>
-    assertDelayedHiddenDrag('/mouse-drag', () => window.__events, 'mouse drag only', 'mouseup'),
-  );
+run('console: 미처리 예외는 "Uncaught"가 아니라 실제 메시지를 기록한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.evaluate(() => {
+      setTimeout(() => { throw new Error('uncaught thing'); }, 0);
+    });
+    await page.evaluate(() => {
+      setTimeout(() => { throw 'plain string thrown'; }, 0);
+    });
+    await page.waitForTimeout(300);
+    const texts = ctl.consoleLogs.map((row) => row.text);
+    assert.ok(texts.some((text) => text.startsWith('Error: uncaught thing')), JSON.stringify(ctl.consoleLogs));
+    assert.ok(texts.includes('plain string thrown'), JSON.stringify(ctl.consoleLogs));
+    assert.ok(!texts.includes('Uncaught'), JSON.stringify(ctl.consoleLogs));
+  }),
+);
 
-  await run('drag: 숨김 탭에서 늦은 mouseMoved 응답에도 HTML5 drop을 완료한다', () =>
-    assertDelayedHiddenDrag('/html5-drag', () => document.body.dataset.dropped, 'html5 drag dispatched', 'card'),
-  );
+run('network: 연결에 실패한 요청은 시작 줄에 URL을 남기고 오류 사유로 갱신되며 중복 줄이 생기지 않는다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.evaluate(() => fetch('http://127.0.0.1:1/api/orders').catch(() => {}));
+    await page.waitForTimeout(300);
+    assert.deepStrictEqual(ctl.networkLogs.filter((row) => row.url.includes('/api/orders')), [
+      { method: 'GET', url: 'http://127.0.0.1:1/api/orders', status: 'net::ERR_UNSAFE_PORT' },
+    ], JSON.stringify(ctl.networkLogs));
+  }),
+);
 
-  await run('격리 월드: 페이지가 getBoundingClientRect·querySelector·elementFromPoint를 변조해도 실제 요소 좌표를 읽어 교차 출처 iframe 대신 원래 버튼을 클릭한다', () =>
-    withController('/iframe-cross-host', async ({ page, ctl }) => {
-      const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
-      assert.ok(frame, '교차 출처 iframe이 로드되지 않았다');
-      await frame.evaluate(() => {
-        const pay = document.getElementById('pay');
-        pay.addEventListener('click', () => {
-          document.body.dataset.clicked = '1';
-        });
-      });
-      await page.evaluate(() => {
-        const cancel = document.createElement('button');
-        cancel.id = 'cancel';
-        cancel.type = 'button';
-        cancel.textContent = '취소';
-        cancel.style.cssText = 'position:fixed;left:20px;top:20px;width:80px;height:30px;z-index:10';
-        cancel.addEventListener('click', () => {
-          document.body.dataset.canceled = '1';
-        });
-        const decoy = document.createElement('button');
-        decoy.id = 'decoy';
-        decoy.type = 'button';
-        decoy.textContent = '함정';
-        decoy.style.cssText = 'position:fixed;left:300px;top:20px;width:80px;height:30px;z-index:10';
-        decoy.addEventListener('click', () => {
-          document.body.dataset.decoy = '1';
-        });
-        const input = document.createElement('input');
-        input.id = 'real-input';
-        input.type = 'text';
-        input.value = '';
-        input.style.cssText = 'position:fixed;left:20px;top:70px;width:120px;height:30px;z-index:10';
-        const file = document.createElement('input');
-        file.id = 'real-file';
-        file.type = 'file';
-        file.style.cssText = 'position:fixed;left:20px;top:120px;width:120px;height:30px;z-index:10';
-        document.body.prepend(file);
-        document.body.prepend(input);
-        document.body.prepend(decoy);
-        document.body.prepend(cancel);
-      });
+run('beginSession: 브라우저가 거부하는 CDP 명령을 보내지 않는다', async () => {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const rejected = installChromeDebuggerShim(await context.newCDPSession(page));
+  const ctl = new CdpController();
+  ctl.commandTimeoutMs = COMMAND_TIMEOUT_MS;
+  try {
+    await ctl.beginSession(TAB_ID);
+    assert.deepStrictEqual(rejected, [], `거부된 CDP 명령: ${JSON.stringify(rejected)}`);
+  } finally {
+    await ctl.endSession().catch(() => {});
+    await context.close();
+  }
+});
 
-      const payBox = await frame.locator('#pay').boundingBox();
-      assert.ok(payBox, '교차 출처 iframe 버튼 좌표를 읽지 못함');
+run('하이라이트: 클릭·입력·호버 뒤에도 요소의 인라인 box-shadow와 outline이 원래 값으로 돌아온다', () =>
+  withController('/inline-style', async ({ page, ctl }) => {
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refs = await readRefs(page);
+    assert.ok(refs.a && refs.b, 'ref 없음');
+    const before = await readInlineStyles(page);
+    assert.ok(before.every(([, shadow]) => shadow), '테스트 전제: 인라인 box-shadow가 있어야 한다');
 
-      await page.evaluate((spoofRect) => {
-        const cancel = document.getElementById('cancel');
-        const decoy = document.getElementById('decoy');
-        Element.prototype.getBoundingClientRect = function () {
-          return {
-            x: spoofRect.x,
-            y: spoofRect.y,
-            top: spoofRect.y,
-            left: spoofRect.x,
-            width: spoofRect.width,
-            height: spoofRect.height,
-            right: spoofRect.x + spoofRect.width,
-            bottom: spoofRect.y + spoofRect.height,
-            toJSON() { return this; },
-          };
-        };
-        Document.prototype.querySelector = function () {
-          return decoy;
-        };
-        Element.prototype.querySelector = function () {
-          return decoy;
-        };
-        Document.prototype.querySelectorAll = function () {
-          return [decoy];
-        };
-        Element.prototype.querySelectorAll = function () {
-          return [decoy];
-        };
-        Document.prototype.elementFromPoint = function () {
-          return cancel;
-        };
-      }, payBox);
+    await ctl.click(TAB_ID, { ref: refs.b });
+    await waitUntil(async () => JSON.stringify(await readInlineStyles(page)) === JSON.stringify(before), '클릭 뒤 인라인 스타일이 바뀌었다');
+    assert.deepStrictEqual(await readInlineStyles(page), before, '클릭 뒤 인라인 스타일이 바뀌었다');
 
+    await ctl.type(TAB_ID, { ref: refs.a, text: 'x' });
+    await waitUntil(async () => JSON.stringify(await readInlineStyles(page)) === JSON.stringify(before), '입력 뒤 인라인 스타일이 바뀌었다');
+    assert.deepStrictEqual(await readInlineStyles(page), before, '입력 뒤 인라인 스타일이 바뀌었다');
+
+    await ctl.hover(TAB_ID, { ref: refs.b });
+    await waitUntil(async () => JSON.stringify(await readInlineStyles(page)) === JSON.stringify(before), '호버 뒤 인라인 스타일이 바뀌었다');
+    assert.deepStrictEqual(await readInlineStyles(page), before, '호버 뒤 인라인 스타일이 바뀌었다');
+  }),
+);
+
+run('하이라이트: 같은 요소를 연달아 건드려도 인라인 box-shadow가 하이라이트 색으로 굳지 않는다', () =>
+  withController('/inline-style', async ({ page, ctl }) => {
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refs = await readRefs(page);
+    const before = await readInlineStyles(page);
+
+    await ctl.click(TAB_ID, { ref: refs.b });
+    await ctl.click(TAB_ID, { ref: refs.b });
+    await ctl.hover(TAB_ID, { ref: refs.b });
+    await waitUntil(async () => JSON.stringify(await readInlineStyles(page)) === JSON.stringify(before), '연속 하이라이트 뒤 인라인 스타일이 굳었다');
+    assert.deepStrictEqual(await readInlineStyles(page), before, '연속 하이라이트 뒤 인라인 스타일이 굳었다');
+  }),
+);
+
+run('실행이 끝나면 그림자 DOM·같은 출처 iframe에 남은 data-agy-ref를 모두 지운다', () =>
+  withController('/agent-refs', async ({ page, ctl }) => {
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
+    assert.ok(frame, 'iframe이 로드되지 않았다');
+    assert.ok(await page.locator('#top').getAttribute('data-agy-ref'), 'ref 없음: 본문');
+    assert.ok(await page.locator('#sb').getAttribute('data-agy-ref'), 'ref 없음: 그림자 DOM');
+    assert.ok(await frame.locator('#pay').getAttribute('data-agy-ref'), 'ref 없음: iframe');
+
+    await ctl.endSession();
+    assert.equal(await countAgyRefs(page), 0, '실행이 끝난 뒤에도 data-agy-ref가 남아 있다');
+  }),
+);
+
+run('실행이 끝나면 교차 출처 iframe에 남은 data-agy-ref도 지운다', () =>
+  withController('/iframe-cross-host', async ({ page, ctl }) => {
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
+    assert.ok(frame, 'iframe이 로드되지 않았다');
+    assert.ok(await frame.locator('#pay').getAttribute('data-agy-ref'), 'ref 없음: 교차 출처 iframe');
+
+    await ctl.endSession();
+    assert.equal(await countAgyRefs(page), 0, '실행이 끝난 뒤에도 교차 출처 iframe에 data-agy-ref가 남아 있다');
+  }),
+);
+
+run('실행이 끝날 때 멈춘 페이지가 있어도 디버거 분리가 명령 시간 초과까지 기다리지 않는다', () =>
+  withController('/agent-refs', async ({ page, ctl }) => {
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    await page.evaluate(() => setTimeout(() => { while (true) {} }, 0));
+    const started = Date.now();
+    await ctl.endSession();
+    assert.ok(Date.now() - started < COMMAND_TIMEOUT_MS, 'endSession이 멈춘 페이지의 명령을 기다렸다');
+  }),
+);
+
+run('다운로드: 클릭으로 받은 파일이 completed로 추적되고 관찰 결과에 나온다', () =>
+  withController('/download', async ({ page, ctl }) => {
+    const box = await page.locator('#dl').boundingBox();
+    const clicked = await ctl.click(TAB_ID, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+    assert.equal(clicked.ok, true);
+    await waitUntil(() => ctl.downloads.some((row) => row.state === 'completed'), '다운로드가 completed로 추적되지 않음');
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.match(snapshot.downloadText, /^completed report\.csv /m);
+  }),
+);
+
+run('save_pdf: 현재 페이지를 PDF로 저장하고 결과 및 다운로드 목록에 반영된다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<h1>Page 1</h1><div style="page-break-before: always">Page 2</div>');
+    const downloadClicks = [];
+    globalThis.document = {
+      body: { appendChild() {} },
+      createElement() {
+        const link = { click: () => downloadClicks.push(link.download), remove() {} };
+        return link;
+      },
+    };
+    try {
+      const res = await ctl.savePdf(TAB_ID, { landscape: false, printBackground: true, filename: 'test-print.pdf' });
+      assert.equal(res.ok, true, JSON.stringify(res));
+      assert.match(res.detail, /^completed test-print\.pdf \(2 pages\)/);
+      assert.deepEqual(downloadClicks, ['test-print.pdf']);
+      assert.ok(ctl.downloads.some((d) => d.state === 'completed' && d.filename === 'test-print.pdf (2 pages)'));
       const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const cancelItem = snapshot.interactiveElements.find((el) => el.id === 'cancel');
-      assert.ok(cancelItem, '변조된 페이지에서 실제 취소 버튼을 찾지 못함');
-      assert.equal(cancelItem.rect.centerX, 60);
-      assert.equal(cancelItem.rect.centerY, 35);
+      assert.match(snapshot.downloadText, /^completed test-print\.pdf \(2 pages\)/m);
+    } finally {
+      delete globalThis.document;
+    }
+  }),
+);
 
-      const resolved = await ctl.resolveRefPoint(ctl.session.target, { ref: cancelItem.ref });
-      assert.deepStrictEqual(
-        { ok: resolved.ok, x: resolved.x, y: resolved.y },
-        { ok: true, x: 60, y: 35 },
-      );
+run('save_pdf: 크기 제한을 초과하면 size_limit_exceeded로 실패한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<h1>Small Page</h1>');
+    const res = await ctl.savePdf(TAB_ID, { maxBytes: 10 });
+    assert.equal(res.ok, false);
+    assert.equal(res.reason, 'size_limit_exceeded');
+  }),
+);
 
-      const clicked = await ctl.click(TAB_ID, { ref: cancelItem.ref });
-      assert.equal(clicked.ok, true, JSON.stringify(clicked));
-      assert.equal(await page.evaluate(() => document.body.dataset.canceled), '1', '실제 취소 버튼이 클릭되지 않음');
-      assert.equal(await page.evaluate(() => document.body.dataset.decoy), undefined, '변조된 querySelector 대상이 클릭됨');
-      assert.equal(await frame.evaluate(() => document.body.dataset.clicked), undefined, '교차 출처 iframe 버튼이 가로채기로 클릭됨');
+run('drag: HTML5 드래그 카드는 dragstart와 drop을 받고 결과에 HTML5 드래그로 적힌다', () =>
+  withController('/html5-drag', async ({ page, ctl }) => {
+    const card = await page.locator('#card').boundingBox();
+    const zone = await page.locator('#zone').boundingBox();
+    const result = await ctl.drag(TAB_ID, {
+      x: card.x + card.width / 2,
+      y: card.y + card.height / 2,
+      toX: zone.x + zone.width / 2,
+      toY: zone.y + zone.height / 2,
+    });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.match(result.detail, /html5 drag dispatched/);
+    assert.equal(await page.evaluate(() => document.body.dataset.dropped), 'card');
+  }),
+);
 
-      const inputItem = snapshot.interactiveElements.find((el) => el.id === 'real-input');
-      assert.ok(inputItem, '변조된 페이지에서 실제 입력 요소를 찾지 못함');
-      const inputted = await ctl.formInput(TAB_ID, { ref: inputItem.ref, text: 'safe-text' });
-      assert.equal(inputted.ok, true, JSON.stringify(inputted));
-      assert.equal(await page.evaluate(() => document.getElementById('real-input').value), 'safe-text');
-      assert.equal(await page.evaluate(() => document.getElementById('decoy').value || ''), '');
+run('drag: 마우스 이벤트만 듣는 요소는 mousedown·mousemove·mouseup을 받고 결과에 마우스 드래그로 적힌다', () =>
+  withController('/mouse-drag', async ({ page, ctl }) => {
+    const knob = await page.locator('#knob').boundingBox();
+    const result = await ctl.drag(TAB_ID, {
+      x: knob.x + knob.width / 2,
+      y: knob.y + knob.height / 2,
+      toX: 300,
+      toY: 200,
+    });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.match(result.detail, /mouse drag only/);
+    const events = await page.evaluate(() => window.__events);
+    assert.equal(events[0], 'mousedown');
+    assert.equal(events.filter((type) => type === 'move').length, 8);
+    assert.equal(events.at(-1), 'mouseup');
+  }),
+);
 
-      const fileItem = snapshot.interactiveElements.find((el) => el.id === 'real-file');
-      assert.ok(fileItem, '변조된 페이지에서 실제 파일 입력 요소를 찾지 못함');
-      const uploaded = await ctl.upload(TAB_ID, { ref: fileItem.ref, path: path.resolve('test/test-comment-policy.js') });
-      assert.equal(uploaded.ok, true, JSON.stringify(uploaded));
-      assert.equal(await page.evaluate(() => document.getElementById('real-file').files.length), 1);
-      const typed = await ctl.type(TAB_ID, { ref: inputItem.ref, text: 'safe-typed' });
-      assert.equal(typed.ok, true, JSON.stringify(typed));
-      assert.equal(await page.evaluate(() => document.getElementById('real-input').value), 'safe-typed');
-      assert.equal(await page.evaluate(() => document.getElementById('decoy').value || ''), '');
+run('drag: toRef 스크롤로 ref가 화면 밖으로 밀리면 누르지 않고 source_scrolled_out_of_view를 반환한다', () =>
+  withController('/drag-scroll-far', async ({ page, ctl }) => {
+    const result = await ctl.drag(TAB_ID, { ref: 1, toRef: 2 });
+    assert.deepEqual(result, { ok: false, reason: 'source_scrolled_out_of_view' });
+    assert.deepEqual(await page.evaluate(() => window.__events), []);
+  }),
+);
 
-      const hovered = await ctl.hover(TAB_ID, { ref: cancelItem.ref });
-      assert.equal(hovered.ok, true, JSON.stringify(hovered));
-      assert.equal(hovered.x, 60);
-      assert.equal(hovered.y, 35);
+run('drag: toRef 스크롤 뒤에도 ref가 보이면 옮겨진 시작점에서 눌러 ref를 드래그한다', () =>
+  withController('/drag-scroll-near', async ({ page, ctl }) => {
+    const result = await ctl.drag(TAB_ID, { ref: 1, toRef: 2 });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepEqual(await page.evaluate(() => window.__events), ['mousedown:source', 'mouseup:target']);
+  }),
+);
 
-      const failedFormInput = await ctl.formInput(TAB_ID, { ref: inputItem.ref, frameId: 'non-existent-frame', text: 'fail' });
-      assert.deepStrictEqual(failedFormInput, { ok: false, reason: 'isolated_world_failed' });
-      const failedUpload = await ctl.upload(TAB_ID, { ref: fileItem.ref, frameId: 'non-existent-frame', path: path.resolve('test/test-comment-policy.js') });
-      assert.deepStrictEqual(failedUpload, { ok: false, reason: 'isolated_world_failed' });
-      const failedType = await ctl.type(TAB_ID, { ref: inputItem.ref, frameId: 'non-existent-frame', text: 'fail' });
-      assert.deepStrictEqual(failedType, { ok: false, reason: 'isolated_world_failed' });
-      const failedHover = await ctl.hover(TAB_ID, { ref: cancelItem.ref, frameId: 'non-existent-frame' });
-      assert.deepStrictEqual(failedHover, { ok: false, reason: 'isolated_world_failed' });
-    }),
-  );
+run('drag: 숨김 탭에서 늦은 mouseMoved 응답을 기다리지 않고 마우스 드래그를 완료한다', () =>
+  assertDelayedHiddenDrag('/mouse-drag', () => window.__events, 'mouse drag only', 'mouseup'),
+);
 
-  const tableRows = (detail) => detail.split('\n').slice(1).map((line) => line.split('\t'));
-  const endsTable = (detail) => / end(\n|$)/.test(detail.split('\n')[0]);
+run('drag: 숨김 탭에서 늦은 mouseMoved 응답에도 HTML5 drop을 완료한다', () =>
+  assertDelayedHiddenDrag('/html5-drag', () => document.body.dataset.dropped, 'html5 drag dispatched', 'card'),
+);
 
-  await run('표 추출: 숨김·inert·presentation 표는 건너뛰고 보이는 표를 고른다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent(`<main>
+run('격리 월드: 페이지가 getBoundingClientRect·querySelector·elementFromPoint를 변조해도 실제 요소 좌표를 읽어 교차 출처 iframe 대신 원래 버튼을 클릭한다', () =>
+  withController('/iframe-cross-host', async ({ page, ctl }) => {
+    const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
+    assert.ok(frame, '교차 출처 iframe이 로드되지 않았다');
+    await frame.evaluate(() => {
+      const pay = document.getElementById('pay');
+      pay.addEventListener('click', () => {
+        document.body.dataset.clicked = '1';
+      });
+    });
+    await page.evaluate(() => {
+      const cancel = document.createElement('button');
+      cancel.id = 'cancel';
+      cancel.type = 'button';
+      cancel.textContent = '취소';
+      cancel.style.cssText = 'position:fixed;left:20px;top:20px;width:80px;height:30px;z-index:10';
+      cancel.addEventListener('click', () => {
+        document.body.dataset.canceled = '1';
+      });
+      const decoy = document.createElement('button');
+      decoy.id = 'decoy';
+      decoy.type = 'button';
+      decoy.textContent = '함정';
+      decoy.style.cssText = 'position:fixed;left:300px;top:20px;width:80px;height:30px;z-index:10';
+      decoy.addEventListener('click', () => {
+        document.body.dataset.decoy = '1';
+      });
+      const input = document.createElement('input');
+      input.id = 'real-input';
+      input.type = 'text';
+      input.value = '';
+      input.style.cssText = 'position:fixed;left:20px;top:70px;width:120px;height:30px;z-index:10';
+      const file = document.createElement('input');
+      file.id = 'real-file';
+      file.type = 'file';
+      file.style.cssText = 'position:fixed;left:20px;top:120px;width:120px;height:30px;z-index:10';
+      document.body.prepend(file);
+      document.body.prepend(input);
+      document.body.prepend(decoy);
+      document.body.prepend(cancel);
+    });
+
+    const payBox = await frame.locator('#pay').boundingBox();
+    assert.ok(payBox, '교차 출처 iframe 버튼 좌표를 읽지 못함');
+
+    await page.evaluate((spoofRect) => {
+      const cancel = document.getElementById('cancel');
+      const decoy = document.getElementById('decoy');
+      Element.prototype.getBoundingClientRect = function () {
+        return {
+          x: spoofRect.x,
+          y: spoofRect.y,
+          top: spoofRect.y,
+          left: spoofRect.x,
+          width: spoofRect.width,
+          height: spoofRect.height,
+          right: spoofRect.x + spoofRect.width,
+          bottom: spoofRect.y + spoofRect.height,
+          toJSON() { return this; },
+        };
+      };
+      Document.prototype.querySelector = function () {
+        return decoy;
+      };
+      Element.prototype.querySelector = function () {
+        return decoy;
+      };
+      Document.prototype.querySelectorAll = function () {
+        return [decoy];
+      };
+      Element.prototype.querySelectorAll = function () {
+        return [decoy];
+      };
+      Document.prototype.elementFromPoint = function () {
+        return cancel;
+      };
+    }, payBox);
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const cancelItem = snapshot.interactiveElements.find((el) => el.id === 'cancel');
+    assert.ok(cancelItem, '변조된 페이지에서 실제 취소 버튼을 찾지 못함');
+    assert.equal(cancelItem.rect.centerX, 60);
+    assert.equal(cancelItem.rect.centerY, 35);
+
+    const resolved = await ctl.resolveRefPoint(ctl.session.target, { ref: cancelItem.ref });
+    assert.deepStrictEqual(
+      { ok: resolved.ok, x: resolved.x, y: resolved.y },
+      { ok: true, x: 60, y: 35 },
+    );
+
+    const clicked = await ctl.click(TAB_ID, { ref: cancelItem.ref });
+    assert.equal(clicked.ok, true, JSON.stringify(clicked));
+    assert.equal(await page.evaluate(() => document.body.dataset.canceled), '1', '실제 취소 버튼이 클릭되지 않음');
+    assert.equal(await page.evaluate(() => document.body.dataset.decoy), undefined, '변조된 querySelector 대상이 클릭됨');
+    assert.equal(await frame.evaluate(() => document.body.dataset.clicked), undefined, '교차 출처 iframe 버튼이 가로채기로 클릭됨');
+
+    const inputItem = snapshot.interactiveElements.find((el) => el.id === 'real-input');
+    assert.ok(inputItem, '변조된 페이지에서 실제 입력 요소를 찾지 못함');
+    const inputted = await ctl.formInput(TAB_ID, { ref: inputItem.ref, text: 'safe-text' });
+    assert.equal(inputted.ok, true, JSON.stringify(inputted));
+    assert.equal(await page.evaluate(() => document.getElementById('real-input').value), 'safe-text');
+    assert.equal(await page.evaluate(() => document.getElementById('decoy').value || ''), '');
+
+    const fileItem = snapshot.interactiveElements.find((el) => el.id === 'real-file');
+    assert.ok(fileItem, '변조된 페이지에서 실제 파일 입력 요소를 찾지 못함');
+    const uploaded = await ctl.upload(TAB_ID, { ref: fileItem.ref, path: path.resolve('test/test-comment-policy.js') });
+    assert.equal(uploaded.ok, true, JSON.stringify(uploaded));
+    assert.equal(await page.evaluate(() => document.getElementById('real-file').files.length), 1);
+    const typed = await ctl.type(TAB_ID, { ref: inputItem.ref, text: 'safe-typed' });
+    assert.equal(typed.ok, true, JSON.stringify(typed));
+    assert.equal(await page.evaluate(() => document.getElementById('real-input').value), 'safe-typed');
+    assert.equal(await page.evaluate(() => document.getElementById('decoy').value || ''), '');
+
+    const hovered = await ctl.hover(TAB_ID, { ref: cancelItem.ref });
+    assert.equal(hovered.ok, true, JSON.stringify(hovered));
+    assert.equal(hovered.x, 60);
+    assert.equal(hovered.y, 35);
+
+    const failedFormInput = await ctl.formInput(TAB_ID, { ref: inputItem.ref, frameId: 'non-existent-frame', text: 'fail' });
+    assert.deepStrictEqual(failedFormInput, { ok: false, reason: 'isolated_world_failed' });
+    const failedUpload = await ctl.upload(TAB_ID, { ref: fileItem.ref, frameId: 'non-existent-frame', path: path.resolve('test/test-comment-policy.js') });
+    assert.deepStrictEqual(failedUpload, { ok: false, reason: 'isolated_world_failed' });
+    const failedType = await ctl.type(TAB_ID, { ref: inputItem.ref, frameId: 'non-existent-frame', text: 'fail' });
+    assert.deepStrictEqual(failedType, { ok: false, reason: 'isolated_world_failed' });
+    const failedHover = await ctl.hover(TAB_ID, { ref: cancelItem.ref, frameId: 'non-existent-frame' });
+    assert.deepStrictEqual(failedHover, { ok: false, reason: 'isolated_world_failed' });
+  }),
+);
+
+const tableRows = (detail) => detail.split('\n').slice(1).map((line) => line.split('\t'));
+const endsTable = (detail) => / end(\n|$)/.test(detail.split('\n')[0]);
+
+run('표 추출: 숨김·inert·presentation 표는 건너뛰고 보이는 표를 고른다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`<main>
 <table hidden><tr><th>숨김 머리</th></tr><tr><td>숨긴 표 값</td></tr></table>
 <div style="display:none"><table><tr><th>없음 머리</th></tr><tr><td>없는 표 값</td></tr></table></div>
 <div style="visibility:hidden"><table><tr><th>보이지않음 머리</th></tr><tr><td>보이지 않는 표 값</td></tr></table></div>
@@ -3981,376 +3995,376 @@ html{overflow:visible}body{margin:0;height:40px;overflow:hidden}button{width:80p
 <table role="presentation"><tr><td>레이아웃 값</td></tr></table>
 <table><tr><th>상품</th><th>가격</th></tr><tr><td>사과</td><td>1,000</td></tr></table>
 </main>`);
-      const result = await ctl.extractTable(TAB_ID, {});
-      assert.equal(result.ok, true, JSON.stringify(result));
-      assert.deepStrictEqual(tableRows(result.detail), [['상품', '가격'], ['사과', '1,000']]);
-      assert.ok(endsTable(result.detail), result.detail);
-    }));
+    const result = await ctl.extractTable(TAB_ID, {});
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepStrictEqual(tableRows(result.detail), [['상품', '가격'], ['사과', '1,000']]);
+    assert.ok(endsTable(result.detail), result.detail);
+  }));
 
-  await run('표 추출 모달 aria: 전체 화면 비-inert aria-modal이 열리면 배경 표를 제외하고 모달 표만 고른다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent(`<main><table><tr><th>배경 머리</th></tr><tr><td>배경 표 값</td></tr></table></main>
+run('표 추출 모달 aria: 전체 화면 비-inert aria-modal이 열리면 배경 표를 제외하고 모달 표만 고른다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`<main><table><tr><th>배경 머리</th></tr><tr><td>배경 표 값</td></tr></table></main>
 <div role="dialog" aria-modal="true" style="position:fixed;inset:0;background:#fff">
 <table><tr><th>모달 머리</th></tr><tr><td>모달 표 값</td></tr></table><button>OK</button>
 </div>`);
-      const result = await ctl.extractTable(TAB_ID, {});
-      assert.equal(result.ok, true, JSON.stringify(result));
-      assert.deepStrictEqual(tableRows(result.detail), [['모달 머리'], ['모달 표 값']]);
-      assert.ok(endsTable(result.detail), result.detail);
-    }));
+    const result = await ctl.extractTable(TAB_ID, {});
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepStrictEqual(tableRows(result.detail), [['모달 머리'], ['모달 표 값']]);
+    assert.ok(endsTable(result.detail), result.detail);
+  }));
 
-  await run('표 추출 모달 native: 활성 dialog가 열리면 배경 표를 제외하고 모달 표만 고른다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent(`<main><table><tr><th>배경 머리</th></tr><tr><td>배경 표 값</td></tr></table></main>
+run('표 추출 모달 native: 활성 dialog가 열리면 배경 표를 제외하고 모달 표만 고른다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`<main><table><tr><th>배경 머리</th></tr><tr><td>배경 표 값</td></tr></table></main>
 <dialog id="modal"><table><tr><th>모달 머리</th></tr><tr><td>모달 표 값</td></tr></table><button>OK</button></dialog>`);
-      await page.evaluate(() => document.getElementById('modal').showModal());
-      const result = await ctl.extractTable(TAB_ID, {});
-      assert.equal(result.ok, true, JSON.stringify(result));
-      assert.deepStrictEqual(tableRows(result.detail), [['모달 머리'], ['모달 표 값']]);
-      assert.ok(endsTable(result.detail), result.detail);
-    }));
+    await page.evaluate(() => document.getElementById('modal').showModal());
+    const result = await ctl.extractTable(TAB_ID, {});
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepStrictEqual(tableRows(result.detail), [['모달 머리'], ['모달 표 값']]);
+    assert.ok(endsTable(result.detail), result.detail);
+  }));
 
-  await run('표 추출 모달 native: inert 조상 안에서 열린 dialog의 표를 고른다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent(`<main><table><tr><th>배경 머리</th></tr><tr><td>배경 표 값</td></tr></table></main>
+run('표 추출 모달 native: inert 조상 안에서 열린 dialog의 표를 고른다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`<main><table><tr><th>배경 머리</th></tr><tr><td>배경 표 값</td></tr></table></main>
 <section inert><dialog id="modal"><table><tr><th>모달 머리</th></tr><tr><td>모달 표 값</td></tr></table><button>OK</button></dialog></section>`);
-      await page.evaluate(() => document.getElementById('modal').showModal());
-      const result = await ctl.extractTable(TAB_ID, {});
-      assert.equal(result.ok, true, JSON.stringify(result));
-      assert.deepStrictEqual(tableRows(result.detail), [['모달 머리'], ['모달 표 값']]);
-      assert.ok(endsTable(result.detail), result.detail);
-    }));
+    await page.evaluate(() => document.getElementById('modal').showModal());
+    const result = await ctl.extractTable(TAB_ID, {});
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepStrictEqual(tableRows(result.detail), [['모달 머리'], ['모달 표 값']]);
+    assert.ok(endsTable(result.detail), result.detail);
+  }));
 
-  await run('표 추출: aria-colindex로 건너뛴 열은 빈 칸으로 열 위치를 보존한다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent(`<div role="table">
+run('표 추출: aria-colindex로 건너뛴 열은 빈 칸으로 열 위치를 보존한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`<div role="table">
 <div role="row"><div role="columnheader" aria-colindex="1">이름</div><div role="columnheader" aria-colindex="3">점수</div></div>
 <div role="row"><div role="gridcell" aria-colindex="1">철수</div><div role="gridcell" aria-colindex="3">90</div></div>
 </div>`);
-      const result = await ctl.extractTable(TAB_ID, {});
-      assert.equal(result.ok, true, JSON.stringify(result));
-      assert.deepStrictEqual(tableRows(result.detail), [['이름', '', '점수'], ['철수', '', '90']]);
-      assert.ok(endsTable(result.detail), result.detail);
-    }));
+    const result = await ctl.extractTable(TAB_ID, {});
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepStrictEqual(tableRows(result.detail), [['이름', '', '점수'], ['철수', '', '90']]);
+    assert.ok(endsTable(result.detail), result.detail);
+  }));
 
-  await run('표 추출: 과대한 aria-colindex·colspan·rowspan은 1000열과 렌더된 행 안으로 제한된다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent(`<div role="table">
+run('표 추출: 과대한 aria-colindex·colspan·rowspan은 1000열과 렌더된 행 안으로 제한된다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`<div role="table">
 <div role="row"><div role="columnheader">항목</div><div role="columnheader" aria-colindex="999999999">먼 열</div></div>
 <div role="row"><div role="gridcell" aria-rowspan="100000000" aria-colspan="100000000">넓은 값</div></div>
 <div role="row"><div role="gridcell">다음 값</div></div>
 </div>`);
-      const started = Date.now();
-      const result = await ctl.extractTable(TAB_ID, {});
-      assert.ok(Date.now() - started < COMMAND_TIMEOUT_MS, '과대 span을 할당하지 않고 제한 시간 안에 끝나야 한다');
-      assert.equal(result.ok, true, JSON.stringify(result));
-      assert.match(result.detail, /clipped=columns/);
-      assert.doesNotMatch(result.detail, /clipped=cells/);
-      const rows = tableRows(result.detail);
-      assert.ok(rows.length <= 2, `렌더된 행 수를 넘지 않아야 한다: ${rows.length}`);
-      for (const row of rows) assert.ok(row.length <= 1000, `한 행은 1000열을 넘지 않아야 한다: ${row.length}`);
-    }));
+    const started = Date.now();
+    const result = await ctl.extractTable(TAB_ID, {});
+    assert.ok(Date.now() - started < COMMAND_TIMEOUT_MS, '과대 span을 할당하지 않고 제한 시간 안에 끝나야 한다');
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.match(result.detail, /clipped=columns/);
+    assert.doesNotMatch(result.detail, /clipped=cells/);
+    const rows = tableRows(result.detail);
+    assert.ok(rows.length <= 2, `렌더된 행 수를 넘지 않아야 한다: ${rows.length}`);
+    for (const row of rows) assert.ok(row.length <= 1000, `한 행은 1000열을 넘지 않아야 한다: ${row.length}`);
+  }));
 
-  await run('표 추출: 출력 셀 상한 뒤의 행도 커서로 이어 읽고 rendered_only로 부르지 않는다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      ctl.commandTimeoutMs = 20000;
-      await page.evaluate(() => {
-        const table = document.createElement('table');
-        const head = document.createElement('tr');
+run('표 추출: 출력 셀 상한 뒤의 행도 커서로 이어 읽고 rendered_only로 부르지 않는다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    ctl.commandTimeoutMs = 20000;
+    await page.evaluate(() => {
+      const table = document.createElement('table');
+      const head = document.createElement('tr');
+      for (let c = 0; c < 1000; c += 1) {
+        const th = document.createElement('th');
+        th.textContent = 'h';
+        head.appendChild(th);
+      }
+      table.appendChild(head);
+      for (let r = 0; r < 201; r += 1) {
+        const tr = document.createElement('tr');
         for (let c = 0; c < 1000; c += 1) {
-          const th = document.createElement('th');
-          th.textContent = 'h';
-          head.appendChild(th);
+          const td = document.createElement('td');
+          td.textContent = c === 0 ? String(r) : 'x';
+          tr.appendChild(td);
         }
-        table.appendChild(head);
-        for (let r = 0; r < 201; r += 1) {
-          const tr = document.createElement('tr');
-          for (let c = 0; c < 1000; c += 1) {
-            const td = document.createElement('td');
-            td.textContent = c === 0 ? String(r) : 'x';
-            tr.appendChild(td);
-          }
-          table.appendChild(tr);
-        }
-        document.body.replaceChildren(table);
-      });
-      const first = await ctl.extractTable(TAB_ID, { maxRows: 1, maxLength: 20000 });
-      assert.equal(first.ok, true, JSON.stringify(first));
-      const header = first.detail.split('\n')[0];
-      assert.match(header, /rows=1-1 of 201/);
-      assert.doesNotMatch(header, /rendered_only/);
-      assert.doesNotMatch(header, /clipped=cells/);
-      const cursor = /cursor=(\d+)\.([0-9a-f]{8})/.exec(header);
-      assert.ok(cursor, first.detail);
-      const second = await ctl.extractTable(TAB_ID, { cursor: `${cursor[1]}.${cursor[2]}`, maxRows: 1, maxLength: 20000 });
-      assert.equal(second.ok, true, JSON.stringify(second));
-      assert.match(second.detail, /rows=2-2 of 201/);
-      assert.doesNotMatch(second.detail, /^stale:/);
-      const later = await ctl.extractTable(TAB_ID, { cursor: `200.${cursor[2]}`, maxRows: 1, maxLength: 20000 });
-      assert.equal(later.ok, true, JSON.stringify(later));
-      assert.match(later.detail, /rows=201-201 of 201/);
-      assert.doesNotMatch(later.detail, /rendered_only/);
-      assert.ok(later.detail.includes('\n200\t'), later.detail.split('\n')[1]);
-      assert.ok(endsTable(later.detail), later.detail);
-      assert.match((await ctl.extractTable(TAB_ID, { cursor: `999.${cursor[2]}` })).detail, /^stale:/);
-    }));
+        table.appendChild(tr);
+      }
+      document.body.replaceChildren(table);
+    });
+    const first = await ctl.extractTable(TAB_ID, { maxRows: 1, maxLength: 20000 });
+    assert.equal(first.ok, true, JSON.stringify(first));
+    const header = first.detail.split('\n')[0];
+    assert.match(header, /rows=1-1 of 201/);
+    assert.doesNotMatch(header, /rendered_only/);
+    assert.doesNotMatch(header, /clipped=cells/);
+    const cursor = /cursor=(\d+)\.([0-9a-f]{8})/.exec(header);
+    assert.ok(cursor, first.detail);
+    const second = await ctl.extractTable(TAB_ID, { cursor: `${cursor[1]}.${cursor[2]}`, maxRows: 1, maxLength: 20000 });
+    assert.equal(second.ok, true, JSON.stringify(second));
+    assert.match(second.detail, /rows=2-2 of 201/);
+    assert.doesNotMatch(second.detail, /^stale:/);
+    const later = await ctl.extractTable(TAB_ID, { cursor: `200.${cursor[2]}`, maxRows: 1, maxLength: 20000 });
+    assert.equal(later.ok, true, JSON.stringify(later));
+    assert.match(later.detail, /rows=201-201 of 201/);
+    assert.doesNotMatch(later.detail, /rendered_only/);
+    assert.ok(later.detail.includes('\n200\t'), later.detail.split('\n')[1]);
+    assert.ok(endsTable(later.detail), later.detail);
+    assert.match((await ctl.extractTable(TAB_ID, { cursor: `999.${cursor[2]}` })).detail, /^stale:/);
+  }));
 
-  await run('표 추출: 머리글이 없는 바깥 표는 건너뛰고 안쪽 표를 고른다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent('<table><tr><td><table><tr><th>안쪽</th></tr><tr><td>안쪽값</td></tr></table></td></tr></table>');
-      const result = await ctl.extractTable(TAB_ID, {});
-      assert.equal(result.ok, true, JSON.stringify(result));
-      assert.deepStrictEqual(tableRows(result.detail), [['안쪽'], ['안쪽값']]);
-    }));
+run('표 추출: 머리글이 없는 바깥 표는 건너뛰고 안쪽 표를 고른다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<table><tr><td><table><tr><th>안쪽</th></tr><tr><td>안쪽값</td></tr></table></td></tr></table>');
+    const result = await ctl.extractTable(TAB_ID, {});
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepStrictEqual(tableRows(result.detail), [['안쪽'], ['안쪽값']]);
+  }));
 
-  await run('표 추출: 머리글이 있는 바깥 표는 중첩 표가 있어도 먼저 고른다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent('<table><tr><th>바깥</th></tr><tr><td><table><tr><th>안쪽</th></tr><tr><td>안쪽값</td></tr></table></td></tr></table>');
-      const result = await ctl.extractTable(TAB_ID, {});
-      assert.equal(result.ok, true, JSON.stringify(result));
-      assert.equal(tableRows(result.detail)[0][0], '바깥');
-      assert.match(result.detail, /안쪽값/);
-    }));
+run('표 추출: 머리글이 있는 바깥 표는 중첩 표가 있어도 먼저 고른다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<table><tr><th>바깥</th></tr><tr><td><table><tr><th>안쪽</th></tr><tr><td>안쪽값</td></tr></table></td></tr></table>');
+    const result = await ctl.extractTable(TAB_ID, {});
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(tableRows(result.detail)[0][0], '바깥');
+    assert.match(result.detail, /안쪽값/);
+  }));
 
-  await run('표 추출: rowspan=0은 같은 행 그룹의 남은 행까지 확장하고 다음 그룹은 밀지 않는다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent(`<table>
+run('표 추출: rowspan=0은 같은 행 그룹의 남은 행까지 확장하고 다음 그룹은 밀지 않는다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`<table>
         <thead><tr><th>이름</th><th>값</th></tr></thead>
         <tbody><tr><td rowspan="0">묶음</td><td>1</td></tr><tr><td>2</td></tr></tbody>
         <tbody><tr><td>다른</td><td>3</td></tr></tbody>
       </table>`);
-      const result = await ctl.extractTable(TAB_ID, {});
-      assert.equal(result.ok, true, JSON.stringify(result));
-      assert.deepStrictEqual(tableRows(result.detail), [['이름', '값'], ['묶음', '1'], ['묶음', '2'], ['다른', '3']]);
-    }));
+    const result = await ctl.extractTable(TAB_ID, {});
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepStrictEqual(tableRows(result.detail), [['이름', '값'], ['묶음', '1'], ['묶음', '2'], ['다른', '3']]);
+  }));
 
-  await run('표 추출: aria-rowcount 가상 그리드는 렌더된 행만 가져왔다고 알리고 끝을 주장하지 않는다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent(`<div role="grid" aria-label="주문" aria-rowcount="250">
+run('표 추출: aria-rowcount 가상 그리드는 렌더된 행만 가져왔다고 알리고 끝을 주장하지 않는다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`<div role="grid" aria-label="주문" aria-rowcount="250">
 <div role="row" aria-rowindex="1"><div role="columnheader" aria-colindex="1">번호</div><div role="columnheader" aria-colindex="2">품목</div></div>
 <div role="row" aria-rowindex="101"><div role="gridcell" aria-colindex="1">101</div><div role="gridcell" aria-colindex="2">항목 101</div></div>
 <div role="row" aria-rowindex="102"><div role="gridcell" aria-colindex="1">102</div><div role="gridcell" aria-colindex="2">항목 102</div></div>
 </div>`);
-      const result = await ctl.extractTable(TAB_ID, {});
-      assert.equal(result.ok, true, JSON.stringify(result));
-      assert.deepStrictEqual(tableRows(result.detail), [['번호', '품목'], ['101', '항목 101'], ['102', '항목 102']]);
-      const header = result.detail.split('\n')[0];
-      assert.ok(/ rendered_only(\s|$)/.test(header), '렌더된 행만 있으면 표 끝이라고 표시하지 않는다');
-      assert.match(header, /coverage=rendered_only/);
-      assert.match(header, /warning=rendered_rows_only/);
-      assert.match(header, /declared_rows=250/);
-      assert.match(header, /rowindex=101-102/);
-    }));
+    const result = await ctl.extractTable(TAB_ID, {});
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepStrictEqual(tableRows(result.detail), [['번호', '품목'], ['101', '항목 101'], ['102', '항목 102']]);
+    const header = result.detail.split('\n')[0];
+    assert.ok(/ rendered_only(\s|$)/.test(header), '렌더된 행만 있으면 표 끝이라고 표시하지 않는다');
+    assert.match(header, /coverage=rendered_only/);
+    assert.match(header, /warning=rendered_rows_only/);
+    assert.match(header, /declared_rows=250/);
+    assert.match(header, /rowindex=101-102/);
+  }));
 
-  await run('표 추출 JSON: 렌더된 행만 있는 가상 그리드도 둘째 줄부터 유효한 JSON 본문을 준다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent(`<div role="grid" aria-label="주문" aria-rowcount="250">
+run('표 추출 JSON: 렌더된 행만 있는 가상 그리드도 둘째 줄부터 유효한 JSON 본문을 준다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`<div role="grid" aria-label="주문" aria-rowcount="250">
 <div role="row" aria-rowindex="1"><div role="columnheader" aria-colindex="1">번호</div><div role="columnheader" aria-colindex="2">품목</div></div>
 <div role="row" aria-rowindex="101"><div role="gridcell" aria-colindex="1">101</div><div role="gridcell" aria-colindex="2">항목 101</div></div>
 <div role="row" aria-rowindex="102"><div role="gridcell" aria-colindex="1">102</div><div role="gridcell" aria-colindex="2">항목 102</div></div>
 </div>`);
-      const result = await ctl.extractTable(TAB_ID, { format: 'json' });
-      assert.equal(result.ok, true, JSON.stringify(result));
-      const [header, ...body] = result.detail.split('\n');
-      assert.match(header, /coverage=rendered_only/);
-      assert.match(header, /warning=rendered_rows_only/);
-      const parsed = JSON.parse(body.join('\n'));
-      assert.deepStrictEqual(parsed.headers, ['번호', '품목']);
-      assert.deepStrictEqual(parsed.rows, [['101', '항목 101'], ['102', '항목 102']]);
-    }));
+    const result = await ctl.extractTable(TAB_ID, { format: 'json' });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    const [header, ...body] = result.detail.split('\n');
+    assert.match(header, /coverage=rendered_only/);
+    assert.match(header, /warning=rendered_rows_only/);
+    const parsed = JSON.parse(body.join('\n'));
+    assert.deepStrictEqual(parsed.headers, ['번호', '품목']);
+    assert.deepStrictEqual(parsed.rows, [['101', '항목 101'], ['102', '항목 102']]);
+  }));
 
-  await run('표 추출 페이지: 내용은 같고 aria-rowindex만 바뀌면 이전 커서는 stale로 거부된다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      const grid = (base) => `<div role="grid" aria-label="주문" aria-rowcount="250">
+run('표 추출 페이지: 내용은 같고 aria-rowindex만 바뀌면 이전 커서는 stale로 거부된다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const grid = (base) => `<div role="grid" aria-label="주문" aria-rowcount="250">
 <div role="row" aria-rowindex="1"><div role="columnheader" aria-colindex="1">번호</div><div role="columnheader" aria-colindex="2">품목</div></div>
 <div role="row" aria-rowindex="${base}"><div role="gridcell" aria-colindex="1">101</div><div role="gridcell" aria-colindex="2">항목 101</div></div>
 <div role="row" aria-rowindex="${base + 1}"><div role="gridcell" aria-colindex="1">102</div><div role="gridcell" aria-colindex="2">항목 102</div></div>
 <div role="row" aria-rowindex="${base + 2}"><div role="gridcell" aria-colindex="1">103</div><div role="gridcell" aria-colindex="2">항목 103</div></div>
 </div>`;
-      await page.setContent(grid(101));
-      const first = await ctl.extractTable(TAB_ID, { maxRows: 1 });
-      assert.equal(first.ok, true, JSON.stringify(first));
-      const cursor = /cursor=(\S+)/.exec(first.detail.split('\n')[0])?.[1];
-      assert.ok(cursor, first.detail);
-      await page.setContent(grid(201));
-      const second = await ctl.extractTable(TAB_ID, { cursor, maxRows: 1 });
-      assert.equal(second.ok, true, JSON.stringify(second));
-      assert.match(second.detail, /^stale:/, second.detail);
-    }));
+    await page.setContent(grid(101));
+    const first = await ctl.extractTable(TAB_ID, { maxRows: 1 });
+    assert.equal(first.ok, true, JSON.stringify(first));
+    const cursor = /cursor=(\S+)/.exec(first.detail.split('\n')[0])?.[1];
+    assert.ok(cursor, first.detail);
+    await page.setContent(grid(201));
+    const second = await ctl.extractTable(TAB_ID, { cursor, maxRows: 1 });
+    assert.equal(second.ok, true, JSON.stringify(second));
+    assert.match(second.detail, /^stale:/, second.detail);
+  }));
 
-  await run('표 추출: 건너뛴 큰 열 번호의 셀 내용은 결과에 새어 나오지 않는다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent(`<div role="table">
+run('표 추출: 건너뛴 큰 열 번호의 셀 내용은 결과에 새어 나오지 않는다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`<div role="table">
 <div role="row"><div role="columnheader">항목</div><div role="columnheader" aria-colindex="1001">누출 머리</div></div>
 <div role="row"><div role="gridcell">사과</div><div role="gridcell" aria-colindex="1001">누출 값</div></div>
 </div>`);
-      const result = await ctl.extractTable(TAB_ID, {});
-      assert.equal(result.ok, true, JSON.stringify(result));
-      assert.doesNotMatch(result.detail, /누출/, result.detail);
-      assert.match(result.detail.split('\n')[0], /clipped=columns/);
-      assert.doesNotMatch(result.detail, /clipped=cells/);
-      assert.deepStrictEqual(tableRows(result.detail), [['항목'], ['사과']]);
-    }));
+    const result = await ctl.extractTable(TAB_ID, {});
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.doesNotMatch(result.detail, /누출/, result.detail);
+    assert.match(result.detail.split('\n')[0], /clipped=columns/);
+    assert.doesNotMatch(result.detail, /clipped=cells/);
+    assert.deepStrictEqual(tableRows(result.detail), [['항목'], ['사과']]);
+  }));
 
-  await run('표 추출: aria-rowcount가 없는 일반 그리드는 끝까지 추출한다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent('<div role="grid"><div role="row"><div role="columnheader">번호</div></div><div role="row"><div role="gridcell">1</div></div></div>');
-      const result = await ctl.extractTable(TAB_ID, {});
-      assert.equal(result.ok, true, JSON.stringify(result));
-      assert.deepStrictEqual(tableRows(result.detail), [['번호'], ['1']]);
-      assert.ok(endsTable(result.detail), result.detail);
-    }));
+run('표 추출: aria-rowcount가 없는 일반 그리드는 끝까지 추출한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<div role="grid"><div role="row"><div role="columnheader">번호</div></div><div role="row"><div role="gridcell">1</div></div></div>');
+    const result = await ctl.extractTable(TAB_ID, {});
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepStrictEqual(tableRows(result.detail), [['번호'], ['1']]);
+    assert.ok(endsTable(result.detail), result.detail);
+  }));
 
-  await run('표 추출 ref: 그 요소를 포함한 표만 고르고 표 밖 ref와 없는 ref는 사유를 알린다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent(`<main>
+run('표 추출 ref: 그 요소를 포함한 표만 고르고 표 밖 ref와 없는 ref는 사유를 알린다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`<main>
 <table><tr><th>앞 머리</th></tr><tr><td>앞 표 값</td></tr></table>
 <table><tr><th>둘째 머리</th><th>기준</th></tr><tr><td tabindex="0" id="target">뒤 표 값</td><td>2</td></tr></table>
 <button id="outside">표 밖 버튼</button>
 </main>`);
-      await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const targetRef = Number(await page.locator('#target').getAttribute('data-agy-ref'));
-      const outsideRef = Number(await page.locator('#outside').getAttribute('data-agy-ref'));
-      assert.ok(targetRef > 0 && outsideRef > 0, 'both elements receive refs');
-      const result = await ctl.extractTable(TAB_ID, { ref: targetRef });
-      assert.equal(result.ok, true, JSON.stringify(result));
-      assert.deepStrictEqual(tableRows(result.detail), [['둘째 머리', '기준'], ['뒤 표 값', '2']]);
-      assert.deepStrictEqual(await ctl.extractTable(TAB_ID, { ref: outsideRef }), { ok: false, reason: 'no_table' });
-      assert.deepStrictEqual(await ctl.extractTable(TAB_ID, { ref: 999999 }), { ok: false, reason: 'not_found' });
-    }));
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const targetRef = Number(await page.locator('#target').getAttribute('data-agy-ref'));
+    const outsideRef = Number(await page.locator('#outside').getAttribute('data-agy-ref'));
+    assert.ok(targetRef > 0 && outsideRef > 0, 'both elements receive refs');
+    const result = await ctl.extractTable(TAB_ID, { ref: targetRef });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepStrictEqual(tableRows(result.detail), [['둘째 머리', '기준'], ['뒤 표 값', '2']]);
+    assert.deepStrictEqual(await ctl.extractTable(TAB_ID, { ref: outsideRef }), { ok: false, reason: 'no_table' });
+    assert.deepStrictEqual(await ctl.extractTable(TAB_ID, { ref: 999999 }), { ok: false, reason: 'not_found' });
+  }));
 
-  await run('표 추출 컨트롤러: 잘못된 format, 표 없음, 없는 ref, 잘못된 cursor는 각각의 사유를 반환한다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      assert.deepStrictEqual(await ctl.extractTable(TAB_ID, { format: 'xml' }), { ok: false, reason: 'bad_format' });
-      await page.setContent('<main><p>표가 없는 본문</p></main>');
-      assert.deepStrictEqual(await ctl.extractTable(TAB_ID, {}), { ok: false, reason: 'no_table' });
-      await page.setContent('<main><table><tr><th>머리</th></tr><tr><td>값</td></tr></table></main>');
-      assert.deepStrictEqual(await ctl.extractTable(TAB_ID, { ref: 999999 }), { ok: false, reason: 'not_found' });
-      assert.deepStrictEqual(await ctl.extractTable(TAB_ID, { cursor: 'bogus' }), { ok: false, reason: 'invalid_cursor' });
-      assert.match((await ctl.extractTable(TAB_ID, { cursor: '5.00000000' })).detail, /^stale:/);
-    }));
+run('표 추출 컨트롤러: 잘못된 format, 표 없음, 없는 ref, 잘못된 cursor는 각각의 사유를 반환한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    assert.deepStrictEqual(await ctl.extractTable(TAB_ID, { format: 'xml' }), { ok: false, reason: 'bad_format' });
+    await page.setContent('<main><p>표가 없는 본문</p></main>');
+    assert.deepStrictEqual(await ctl.extractTable(TAB_ID, {}), { ok: false, reason: 'no_table' });
+    await page.setContent('<main><table><tr><th>머리</th></tr><tr><td>값</td></tr></table></main>');
+    assert.deepStrictEqual(await ctl.extractTable(TAB_ID, { ref: 999999 }), { ok: false, reason: 'not_found' });
+    assert.deepStrictEqual(await ctl.extractTable(TAB_ID, { cursor: 'bogus' }), { ok: false, reason: 'invalid_cursor' });
+    assert.match((await ctl.extractTable(TAB_ID, { cursor: '5.00000000' })).detail, /^stale:/);
+  }));
 
-  await run('표 추출: 숨김·presentation 행은 DOM 순서를 밀어도 부분 렌더링이 아니다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent(`<div role="grid" aria-rowcount="4">
+run('표 추출: 숨김·presentation 행은 DOM 순서를 밀어도 부분 렌더링이 아니다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`<div role="grid" aria-rowcount="4">
 <div role="row" style="display:none"><div role="gridcell">숨김</div></div>
 <div role="row" aria-rowindex="1"><div role="columnheader">이름</div></div>
 <div role="row" aria-rowindex="2"><div role="gridcell">사과</div></div>
 <div role="row" aria-rowindex="3"><div role="gridcell">배</div></div>
 </div>`);
-      const excluded = await ctl.extractTable(TAB_ID, {});
-      assert.equal(excluded.ok, true, JSON.stringify(excluded));
-      assert.deepStrictEqual(tableRows(excluded.detail), [['이름'], ['사과'], ['배']]);
-      assert.ok(endsTable(excluded.detail), excluded.detail);
-      assert.doesNotMatch(excluded.detail, /rendered_only/);
+    const excluded = await ctl.extractTable(TAB_ID, {});
+    assert.equal(excluded.ok, true, JSON.stringify(excluded));
+    assert.deepStrictEqual(tableRows(excluded.detail), [['이름'], ['사과'], ['배']]);
+    assert.ok(endsTable(excluded.detail), excluded.detail);
+    assert.doesNotMatch(excluded.detail, /rendered_only/);
 
-      await page.setContent(`<div role="grid" aria-rowcount="4">
+    await page.setContent(`<div role="grid" aria-rowcount="4">
 <div role="row" style="display:none" aria-rowindex="1"><div role="gridcell">숨김</div></div>
 <div role="row" aria-rowindex="2"><div role="columnheader">이름</div></div>
 <div role="row" aria-rowindex="3"><div role="gridcell">사과</div></div>
 <div role="row" aria-rowindex="4"><div role="gridcell">배</div></div>
 </div>`);
-      const counted = await ctl.extractTable(TAB_ID, {});
-      assert.equal(counted.ok, true, JSON.stringify(counted));
-      assert.deepStrictEqual(tableRows(counted.detail), [['이름'], ['사과'], ['배']]);
-      assert.ok(endsTable(counted.detail), counted.detail);
-      assert.doesNotMatch(counted.detail, /rendered_only/);
+    const counted = await ctl.extractTable(TAB_ID, {});
+    assert.equal(counted.ok, true, JSON.stringify(counted));
+    assert.deepStrictEqual(tableRows(counted.detail), [['이름'], ['사과'], ['배']]);
+    assert.ok(endsTable(counted.detail), counted.detail);
+    assert.doesNotMatch(counted.detail, /rendered_only/);
 
-      await page.setContent(`<table aria-rowcount="4">
+    await page.setContent(`<table aria-rowcount="4">
 <tr role="presentation"><td>레이아웃</td></tr>
 <tr aria-rowindex="1"><th>이름</th></tr>
 <tr aria-rowindex="2"><td>사과</td></tr>
 <tr aria-rowindex="3"><td>배</td></tr>
 </table>`);
-      const presentation = await ctl.extractTable(TAB_ID, {});
-      assert.equal(presentation.ok, true, JSON.stringify(presentation));
-      assert.deepStrictEqual(tableRows(presentation.detail), [['이름'], ['사과'], ['배']]);
-      assert.ok(endsTable(presentation.detail), presentation.detail);
-      assert.doesNotMatch(presentation.detail, /rendered_only/);
+    const presentation = await ctl.extractTable(TAB_ID, {});
+    assert.equal(presentation.ok, true, JSON.stringify(presentation));
+    assert.deepStrictEqual(tableRows(presentation.detail), [['이름'], ['사과'], ['배']]);
+    assert.ok(endsTable(presentation.detail), presentation.detail);
+    assert.doesNotMatch(presentation.detail, /rendered_only/);
 
-      await page.setContent(`<div role="grid" aria-rowcount="3">
+    await page.setContent(`<div role="grid" aria-rowcount="3">
 <div role="row" style="display:none"><div role="gridcell">숨김</div></div>
 <div role="row" aria-rowindex="1"><div role="columnheader">이름</div></div>
 <div role="row" aria-rowindex="50"><div role="gridcell">창</div></div>
 </div>`);
-      const gap = await ctl.extractTable(TAB_ID, {});
-      assert.equal(gap.ok, true, JSON.stringify(gap));
-      assert.match(gap.detail, /coverage=rendered_only/);
-      assert.doesNotMatch(gap.detail.split('\n')[0], / end$/);
-    }));
+    const gap = await ctl.extractTable(TAB_ID, {});
+    assert.equal(gap.ok, true, JSON.stringify(gap));
+    assert.match(gap.detail, /coverage=rendered_only/);
+    assert.doesNotMatch(gap.detail.split('\n')[0], / end$/);
+  }));
 
-  await run('표 추출: 머리글의 아이콘 글리프는 제거하고 머리글만 있는 표는 첫 행 이후를 데이터로 읽는다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent('<table><tr><th>\uE000이름</th></tr><tr><th>둘</th></tr><tr><th>셋</th></tr></table>');
-      const result = await ctl.extractTable(TAB_ID, {});
-      assert.equal(result.ok, true, JSON.stringify(result));
-      assert.doesNotMatch(result.detail, /[\uE000-\uF8FF]/);
-      assert.deepStrictEqual(tableRows(result.detail), [['이름'], ['둘'], ['셋']]);
-    }));
+run('표 추출: 머리글의 아이콘 글리프는 제거하고 머리글만 있는 표는 첫 행 이후를 데이터로 읽는다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<table><tr><th>\uE000이름</th></tr><tr><th>둘</th></tr><tr><th>셋</th></tr></table>');
+    const result = await ctl.extractTable(TAB_ID, {});
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.doesNotMatch(result.detail, /[\uE000-\uF8FF]/);
+    assert.deepStrictEqual(tableRows(result.detail), [['이름'], ['둘'], ['셋']]);
+  }));
 
-  await run('업로드: multiple이 아닌 input에 여러 파일은 거절하고 accept에 맞지 않는 파일은 설정하지 않는다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent('<input id="single" type="file"><input id="multi" type="file" multiple><input id="pdf" type="file" accept=".pdf">');
-      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const visibleFile = snapshot.interactiveElements.find((el) => el.id === 'single');
-      assert.ok(!visibleFile.hidden);
-      assert.doesNotMatch(formatObservationLine(visibleFile), /\(hidden\)/);
-      const refOf = (id) => snapshot.interactiveElements.find((el) => el.id === id).ref;
-      const first = path.resolve('test/test-comment-policy.js');
-      const second = path.resolve('test/test-chromium-integration.js');
-      const filesOf = (id) => page.evaluate((target) => document.getElementById(target).files.length, id);
+run('업로드: multiple이 아닌 input에 여러 파일은 거절하고 accept에 맞지 않는 파일은 설정하지 않는다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<input id="single" type="file"><input id="multi" type="file" multiple><input id="pdf" type="file" accept=".pdf">');
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const visibleFile = snapshot.interactiveElements.find((el) => el.id === 'single');
+    assert.ok(!visibleFile.hidden);
+    assert.doesNotMatch(formatObservationLine(visibleFile), /\(hidden\)/);
+    const refOf = (id) => snapshot.interactiveElements.find((el) => el.id === id).ref;
+    const first = path.resolve('test/test-comment-policy.js');
+    const second = path.resolve('test/test-chromium-integration.js');
+    const filesOf = (id) => page.evaluate((target) => document.getElementById(target).files.length, id);
 
-      const rejectedMultiple = await ctl.upload(TAB_ID, { ref: refOf('single'), files: [first, second] });
-      assert.deepStrictEqual(rejectedMultiple, { ok: false, reason: 'multiple_not_allowed' });
-      assert.equal(await filesOf('single'), 0);
+    const rejectedMultiple = await ctl.upload(TAB_ID, { ref: refOf('single'), files: [first, second] });
+    assert.deepStrictEqual(rejectedMultiple, { ok: false, reason: 'multiple_not_allowed' });
+    assert.equal(await filesOf('single'), 0);
 
-      const single = await ctl.upload(TAB_ID, { ref: refOf('single'), path: first });
-      assert.equal(single.ok, true, JSON.stringify(single));
-      assert.deepStrictEqual(single.target, { id: 'single', name: '', ref: String(refOf('single')) });
-      assert.equal(await filesOf('single'), 1);
+    const single = await ctl.upload(TAB_ID, { ref: refOf('single'), path: first });
+    assert.equal(single.ok, true, JSON.stringify(single));
+    assert.deepStrictEqual(single.target, { id: 'single', name: '', ref: String(refOf('single')) });
+    assert.equal(await filesOf('single'), 1);
 
-      const multi = await ctl.upload(TAB_ID, { ref: refOf('multi'), files: [first, second] });
-      assert.equal(multi.ok, true, JSON.stringify(multi));
-      assert.deepStrictEqual(multi.target, { id: 'multi', name: '', ref: String(refOf('multi')) });
-      assert.equal(await filesOf('multi'), 2);
+    const multi = await ctl.upload(TAB_ID, { ref: refOf('multi'), files: [first, second] });
+    assert.equal(multi.ok, true, JSON.stringify(multi));
+    assert.deepStrictEqual(multi.target, { id: 'multi', name: '', ref: String(refOf('multi')) });
+    assert.equal(await filesOf('multi'), 2);
 
-      const rejectedType = await ctl.upload(TAB_ID, { ref: refOf('pdf'), path: first });
-      assert.deepStrictEqual(rejectedType, { ok: false, reason: 'file_type_not_accepted' });
-      assert.equal(await filesOf('pdf'), 0);
-    }));
+    const rejectedType = await ctl.upload(TAB_ID, { ref: refOf('pdf'), path: first });
+    assert.deepStrictEqual(rejectedType, { ok: false, reason: 'file_type_not_accepted' });
+    assert.equal(await filesOf('pdf'), 0);
+  }));
 
-  await run('업로드: 숨겨진 file input을 snapshot ref로 직접 지정한다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent(`<div style="position:absolute;top:-4000px">${Array.from({ length: 20 }, (_, index) => `<button>위 ${index}</button>`).join('')}</div>
+run('업로드: 숨겨진 file input을 snapshot ref로 직접 지정한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`<div style="position:absolute;top:-4000px">${Array.from({ length: 20 }, (_, index) => `<button>위 ${index}</button>`).join('')}</div>
         <div><button type="button">Attach</button>
         <input id="hidden-upload" name="attachment" type="file" style="display:none"></div>
         <script>window.uploadChanges = 0; document.querySelector('#hidden-upload').addEventListener('change', () => window.uploadChanges++);</script>`);
-      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const input = snapshot.interactiveElements.find((el) => el.id === 'hidden-upload');
-      assert.ok(input?.ref);
-      assert.equal(input.hidden, true);
-      assert.equal(input.direction, '');
-      assert.equal(input.inViewport, true);
-      const hiddenLine = formatObservationLine(input);
-      assert.match(hiddenLine, /file-input \(hidden\)/);
-      assert.doesNotMatch(hiddenLine, /\(above\)/);
-      const rows = formatObservationLines(snapshot.interactiveElements);
-      for (let index = 0; index < 20; index += 1) {
-        assert.ok(rows.includes(`button "위 ${index}" (above)`), rows);
-      }
-      assert.match(snapshot.overflowNote, /20 interactive elements are above the fold/);
-      assert.doesNotMatch(snapshot.overflowNote, /21 interactive elements are above/);
-      const uploaded = await ctl.upload(TAB_ID, { ref: input.ref, path: path.resolve('test/test-comment-policy.js') });
-      assert.equal(uploaded.ok, true, JSON.stringify(uploaded));
-      assert.deepStrictEqual(uploaded.target, { id: 'hidden-upload', name: 'attachment', ref: String(input.ref) });
-      assert.deepStrictEqual(await page.evaluate(() => ({
-        count: document.querySelector('input').files.length, changes: window.uploadChanges,
-      })), { count: 1, changes: 1 });
-    }));
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const input = snapshot.interactiveElements.find((el) => el.id === 'hidden-upload');
+    assert.ok(input?.ref);
+    assert.equal(input.hidden, true);
+    assert.equal(input.direction, '');
+    assert.equal(input.inViewport, true);
+    const hiddenLine = formatObservationLine(input);
+    assert.match(hiddenLine, /file-input \(hidden\)/);
+    assert.doesNotMatch(hiddenLine, /\(above\)/);
+    const rows = formatObservationLines(snapshot.interactiveElements);
+    for (let index = 0; index < 20; index += 1) {
+      assert.ok(rows.includes(`button "위 ${index}" (above)`), rows);
+    }
+    assert.match(snapshot.overflowNote, /20 interactive elements are above the fold/);
+    assert.doesNotMatch(snapshot.overflowNote, /21 interactive elements are above/);
+    const uploaded = await ctl.upload(TAB_ID, { ref: input.ref, path: path.resolve('test/test-comment-policy.js') });
+    assert.equal(uploaded.ok, true, JSON.stringify(uploaded));
+    assert.deepStrictEqual(uploaded.target, { id: 'hidden-upload', name: 'attachment', ref: String(input.ref) });
+    assert.deepStrictEqual(await page.evaluate(() => ({
+      count: document.querySelector('input').files.length, changes: window.uploadChanges,
+    })), { count: 1, changes: 1 });
+  }));
 
-  await run('업로드: 연결되지 않은 버튼은 같은 form의 다른 input을 선택하지 않는다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      await page.setContent(`<form>
+run('업로드: 연결되지 않은 버튼은 같은 form의 다른 input을 선택하지 않는다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`<form>
         <input id="cover" type="file">
         <button type="button" data-agy-ref="2" onclick="document.getElementById('resume').click()">Attach resume</button>
       </form><input id="resume" name="resume" type="file" data-agy-ref="3">
@@ -4358,49 +4372,41 @@ html{overflow:visible}body{margin:0;height:40px;overflow:hidden}button{width:80p
         window.changes = { cover: 0, resume: 0 };
         for (const id of ['cover', 'resume']) document.getElementById(id).addEventListener('change', () => window.changes[id]++);
       </script>`);
-      const file = path.resolve('test/test-comment-policy.js');
-      assert.deepStrictEqual(await ctl.upload(TAB_ID, { ref: 2, path: file }), { ok: false, reason: 'not_found' });
-      assert.deepStrictEqual(await page.evaluate(() => window.changes), { cover: 0, resume: 0 });
-      const direct = await ctl.upload(TAB_ID, { ref: 3, path: file });
-      assert.equal(direct.ok, true, JSON.stringify(direct));
-      assert.deepStrictEqual(direct.target, { id: 'resume', name: 'resume', ref: '3' });
-      assert.deepStrictEqual(await page.evaluate(() => window.changes), { cover: 0, resume: 1 });
-      await page.$eval('button', (button) => button.setAttribute('aria-controls', 'cover'));
-      const linked = await ctl.upload(TAB_ID, { ref: 2, path: file });
-      assert.equal(linked.ok, true, JSON.stringify(linked));
-      assert.equal(linked.target.id, 'cover');
-      assert.deepStrictEqual(await page.evaluate(() => window.changes), { cover: 1, resume: 1 });
-    }));
+    const file = path.resolve('test/test-comment-policy.js');
+    assert.deepStrictEqual(await ctl.upload(TAB_ID, { ref: 2, path: file }), { ok: false, reason: 'not_found' });
+    assert.deepStrictEqual(await page.evaluate(() => window.changes), { cover: 0, resume: 0 });
+    const direct = await ctl.upload(TAB_ID, { ref: 3, path: file });
+    assert.equal(direct.ok, true, JSON.stringify(direct));
+    assert.deepStrictEqual(direct.target, { id: 'resume', name: 'resume', ref: '3' });
+    assert.deepStrictEqual(await page.evaluate(() => window.changes), { cover: 0, resume: 1 });
+    await page.$eval('button', (button) => button.setAttribute('aria-controls', 'cover'));
+    const linked = await ctl.upload(TAB_ID, { ref: 2, path: file });
+    assert.equal(linked.ok, true, JSON.stringify(linked));
+    assert.equal(linked.target.id, 'cover');
+    assert.deepStrictEqual(await page.evaluate(() => window.changes), { cover: 1, resume: 1 });
+  }));
 
-  await run('업로드: 다중 점 확장자를 허용하고 change에서 열린 대화상자를 보고한다', () =>
-    withController('/quiet', async ({ page, ctl }) => {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-upload-'));
-      const archive = path.join(dir, 'backup.TAR.GZ');
-      try {
-        fs.writeFileSync(archive, 'archive fixture');
-        await page.setContent('<input id="archive" type="file" accept=".tar.gz"><input id="dialog" type="file" accept=".tar.gz" onchange="alert(\'upload complete\')">');
-        const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-        const refOf = (id) => snapshot.interactiveElements.find((el) => el.id === id).ref;
-        const uploaded = await ctl.upload(TAB_ID, { ref: refOf('archive'), path: archive });
-        assert.equal(uploaded.ok, true, JSON.stringify(uploaded));
-        assert.deepStrictEqual(uploaded.target, { id: 'archive', name: '', ref: String(refOf('archive')) });
-        assert.equal(await page.$eval('#archive', (input) => input.files[0].name), 'backup.TAR.GZ');
+run('업로드: 다중 점 확장자를 허용하고 change에서 열린 대화상자를 보고한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-upload-'));
+    const archive = path.join(dir, 'backup.TAR.GZ');
+    try {
+      fs.writeFileSync(archive, 'archive fixture');
+      await page.setContent('<input id="archive" type="file" accept=".tar.gz"><input id="dialog" type="file" accept=".tar.gz" onchange="alert(\'upload complete\')">');
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refOf = (id) => snapshot.interactiveElements.find((el) => el.id === id).ref;
+      const uploaded = await ctl.upload(TAB_ID, { ref: refOf('archive'), path: archive });
+      assert.equal(uploaded.ok, true, JSON.stringify(uploaded));
+      assert.deepStrictEqual(uploaded.target, { id: 'archive', name: '', ref: String(refOf('archive')) });
+      assert.equal(await page.$eval('#archive', (input) => input.files[0].name), 'backup.TAR.GZ');
 
-        const interrupted = await ctl.upload(TAB_ID, { ref: refOf('dialog'), path: archive });
-        assert.equal(interrupted.ok, true, JSON.stringify(interrupted));
-        assert.equal(interrupted.dialog, true, JSON.stringify(interrupted));
-        assert.match(interrupted.detail, /upload complete/);
-        await ctl.acknowledgeDialog(TAB_ID, true);
-        assert.equal(await page.$eval('#dialog', (input) => input.files[0].name), 'backup.TAR.GZ');
-      } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
-      }
-    }));
-} finally {
-  try {
-    await browser.close();
-  } finally {
-    server.closeAllConnections();
-    server.close();
-  }
-}
+      const interrupted = await ctl.upload(TAB_ID, { ref: refOf('dialog'), path: archive });
+      assert.equal(interrupted.ok, true, JSON.stringify(interrupted));
+      assert.equal(interrupted.dialog, true, JSON.stringify(interrupted));
+      assert.match(interrupted.detail, /upload complete/);
+      await ctl.acknowledgeDialog(TAB_ID, true);
+      assert.equal(await page.$eval('#dialog', (input) => input.files[0].name), 'backup.TAR.GZ');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }));
