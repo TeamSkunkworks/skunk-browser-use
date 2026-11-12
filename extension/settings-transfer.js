@@ -50,8 +50,12 @@ function exportShortcut(shortcut) {
     schedule: exportSchedule(shortcut.schedule),
   };
   for (const key of SHORTCUT_OPTIONAL_FIELDS) {
-    const value = key === 'replayPath' ? normalizeReplayPath(shortcut[key]) : shortcut[key];
-    if (value !== undefined && (key !== 'replayPath' || value)) entry[key] = value;
+    if (key === 'replayPath') {
+      const replayPath = normalizeReplayPath(shortcut.replayPath);
+      if (replayPath) entry.replayPath = replayPath;
+    } else if (shortcut[key] !== undefined) {
+      entry[key] = shortcut[key];
+    }
   }
   return entry;
 }

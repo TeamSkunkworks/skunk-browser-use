@@ -1,5 +1,7 @@
 const MAX_STEPS = 100;
 const ELEMENT_ACTIONS = new Set(['click', 'double_click', 'right_click', 'hover', 'type']);
+const SENSITIVE_PATH_SEGMENT = /^(?:reset(?:[-_]?password)?|password(?:[-_]?reset)?|forgot(?:[-_]?password)?|set[-_]?password|recover(?:y)?|verify|verification|confirm(?:ation)?|activate|activation|invite|invitation|join|unsubscribe|magic[-_]?link|token|auth|oauth|sso)(?:[=._-].*)?$/i;
+const OPAQUE_PATH_SEGMENT = /^(?:[a-f0-9]{24,}|(?=[A-Za-z0-9_-]*[A-Za-z])(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{32,}={0,2})$/i;
 export const MASKED_REPLAY_VALUE = /•••|\(filled, \d+ chars\)|^[*•●·∙]+$/;
 
 export function replayIdentity(element) {
@@ -12,11 +14,15 @@ export function replayIdentity(element) {
   return { role, name, label: element.ariaLabel || '', region: JSON.stringify([element.region || '', element.context || null]), type: element.type || '', href };
 }
 
+function isSensitivePath(url) {
+  return decodeURIComponent(url.pathname).split(/[\/\\;]/).some((segment) =>
+    SENSITIVE_PATH_SEGMENT.test(segment) || OPAQUE_PATH_SEGMENT.test(segment));
+}
+
 function safeUrl(value) {
   try {
     const url = new URL(value);
-    const segments = decodeURIComponent(url.pathname).split(/[\/\\;]/);
-    if (segments.some((segment) => /^(?:reset(?:[-_]?password)?|password[-_]?reset|recover(?:y)?|verify|verification|activate|activation|invite|invitation|magic[-_]?link|token|auth|oauth|sso)(?:[=._-].*)?$/i.test(segment))) return null;
+    if (isSensitivePath(url)) return null;
     return ['http:', 'https:', 'about:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash ? url.href : null;
   } catch { return null; }
 }

@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
 import { captureReplayStep, normalizeReplayPath, replayGuard } from '../extension/agent/replay.js';
 import { buildSettingsExport } from '../extension/settings-transfer.js';
+import { SchedulerManager } from '../extension/agent/scheduler.js';
 
 const token = 's3cret-token';
 const ordinaryUrl = 'https://app.example/inbox';
@@ -10,7 +11,7 @@ const target = { role: 'link', name: 'Continue', label: '', region: '["",null]',
 const guard = { url: ordinaryUrl, digest: 'a'.repeat(64) };
 const path = () => ({ version: 1, steps: [{ before: { ...guard }, after: { ...guard }, action: { action: 'click' }, target: { ...target } }] });
 
-for (const route of ['reset', 'reset-password', 'password/reset', 'verify', 'invite', 'magic-link', 'oauth', '%72eset', 'reset%2Fnested']) {
+for (const route of ['reset', 'reset-password', 'password/reset', 'forgot', 'forgot-password', 'password', 'set-password', 'confirm', 'confirmation', 'join', 'unsubscribe', 'verify', 'invite', 'magic-link', 'oauth', '%72eset', 'reset%2Fnested', 'u/3f9a8c7d6e5b4a3f2e1d0c9b', 'u/aB3dE5gH7jK9mN2pQ4sT6vW8xY0zABCD', 'search/100%']) {
   test(`sensitive route ${route} is excluded from capture, guards and all exported URL positions`, async () => {
     const url = `https://app.example/${route}/${token}`;
     const snapshot = { url: ordinaryUrl, interactiveElements: [{ ref: 1, role: 'link', text: 'Continue', href: url }] };
@@ -62,4 +63,26 @@ test('clicking a reset link completes normally without retaining a replay path o
     const exported = buildSettingsExport({}, [{ command: '/task', prompt: 'Continue', replayPath: result.replayPath }]);
     assert.equal(JSON.stringify(exported).includes(token), false);
   }
+});
+
+test('reading legacy shortcuts removes unsafe replay paths from persistent storage without rewriting clean data', async () => {
+  const unsafe = path();
+  unsafe.steps[0].after.url = `https://app.example/forgot-password/${token}`;
+  const store = { savedShortcuts: [
+    { id: 'unsafe', command: '/unsafe', prompt: 'Unsafe', replayPath: unsafe },
+    { id: 'safe', command: '/safe', prompt: 'Safe', replayPath: path() },
+  ] };
+  let writes = 0;
+  globalThis.chrome = { storage: { local: {
+    get: async () => structuredClone(store),
+    set: async (data) => { writes++; Object.assign(store, structuredClone(data)); },
+  } } };
+  const scheduler = new SchedulerManager();
+  const shortcuts = await scheduler.getShortcuts();
+  assert.equal(Object.hasOwn(shortcuts[0], 'replayPath'), false);
+  assert.equal(JSON.stringify(store).includes(token), false);
+  assert.deepEqual(shortcuts[1].replayPath, path());
+  assert.equal(writes, 1);
+  assert.deepEqual(await scheduler.getShortcuts(), shortcuts);
+  assert.equal(writes, 1);
 });
