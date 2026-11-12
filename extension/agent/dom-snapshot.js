@@ -745,8 +745,8 @@ function isActionControl(el) {
   const type = String((typeof el.getAttribute === 'function' ? el.getAttribute('type') : el.type) || '').toLowerCase();
   const role = String((typeof el.getAttribute === 'function' ? el.getAttribute('role') : el.role) || '').toLowerCase();
   if (['button', 'summary'].includes(tag)) return true;
-  if (tag === 'input' && ['button', 'submit', 'reset', 'image', 'file', 'checkbox', 'radio'].includes(type)) return true;
-  return ['button', 'menuitem', 'treeitem', 'menuitemcheckbox', 'menuitemradio', 'tab', 'checkbox', 'radio', 'switch', 'option'].includes(role);
+  if (tag === 'input' && ['button', 'submit', 'reset', 'image', 'file'].includes(type)) return true;
+  return ['button', 'menuitem', 'tab', 'switch'].includes(role);
 }
 
 function sensitiveControlFlags(el) {
@@ -775,7 +775,6 @@ function sensitiveTextAncestorFlags(node, respectActionControl = false) {
   const action = respectActionControl && isActionControl(node);
   for (let cur = parentNodeOf(node); cur; cur = parentNodeOf(cur)) {
     if (cur.nodeType !== 1) continue;
-    if (skippedTag(cur) && cur.tagName !== 'TEXTAREA') return { isPassword: true, isPayment: false, isIdentity: false };
     const flags = sensitiveControlFlags(cur);
     if (flags && (!action || isEditableElement(cur))) return flags;
   }

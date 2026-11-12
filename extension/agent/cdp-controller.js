@@ -556,7 +556,7 @@ export function buildFindScript(query) {
         if (!node) break;
         const holder = node.parentElement || (node.parentNode && node.parentNode.host) || null;
         if (!holder || SKIPPED_TEXT_PARENTS.has(holder.tagName)) continue;
-        if (skippedTag(holder) || isSensitiveValueControl(holder) || hasInheritedSensitiveAncestor(holder)) continue;
+        if (isSensitiveValueControl(holder) || hasInheritedSensitiveAncestor(holder)) continue;
         if (String(node.data || '').length < needle.length) continue;
         const text = String(node.data || '').replace(/\\s+/g, ' ');
         const at = text.toLowerCase().indexOf(needle);
@@ -603,7 +603,7 @@ export function buildFindScript(query) {
       while (stack.length) {
         const node = stack.pop();
         if (!node || node.nodeType !== 1) continue;
-        if ((skippedTag(node) && node.tagName !== 'TEXTAREA') || isSensitiveValueControl(node)) {
+        if (isSensitiveValueControl(node)) {
           found = true;
           break;
         }
@@ -615,7 +615,7 @@ export function buildFindScript(query) {
     function safeContainerText(node) {
       if (!node) return '';
       if (node.nodeType === 3) return node.textContent || '';
-      if (node.nodeType !== 1 || skippedTag(node) || isSensitiveValueControl(node)) return '';
+      if (node.nodeType !== 1 || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/i.test(node.tagName || '') || isSensitiveValueControl(node)) return '';
       return Array.from(childNodesOf(node) || [], safeContainerText).join(' ');
     }
     function fieldsOf(el, { maskSensitive = false, includeValue = true } = {}) {
@@ -1165,9 +1165,41 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
     function normalizeText(value) {
       return String(value || '').replace(/\\s+/g, ' ').toLowerCase();
     }
+    function safeBodyText(root) {
+      if (!root) return '';
+      if (!root.childNodes || typeof getComputedStyle !== 'function') {
+        return root.innerText || root.textContent || '';
+      }
+      function walk(node, parentShown = true) {
+        if (node.nodeType === 3) return parentShown ? (node.textContent || '') : '';
+        if (node.nodeType !== 1 || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/i.test(node.tagName || '')) return '';
+        if (isSensitiveValueControl(node) || hasInheritedSensitiveAncestor(node)) return '';
+        const style = getComputedStyle(node);
+        if (style.display === 'none' || style.contentVisibility === 'hidden') return '';
+        const shown = style.visibility === 'visible';
+        if (node.tagName === 'BR') return shown ? '\\n' : '';
+        const block = shown && !['inline', 'contents', 'inline-block'].includes(style.display);
+        let children = node.childNodes;
+        if (node.shadowRoot) {
+          children = node.shadowRoot.childNodes;
+        } else if (node.tagName === 'SLOT' && typeof node.assignedNodes === 'function') {
+          const assigned = node.assignedNodes({ flatten: true });
+          if (assigned.length) children = assigned;
+        }
+        if (node.tagName === 'DETAILS' && !node.open) {
+          const summary = Array.from(node.children).find((child) => child.tagName === 'SUMMARY');
+          children = summary ? [summary] : [];
+        }
+        return (block ? '\\n' : '') + Array.from(children, (child) => walk(child, shown)).join('') + (block ? '\\n' : '');
+      }
+      return walk(root);
+    }
     function textOk() {
       if (!want.text) return true;
       const needle = normalizeText(want.text);
+      let bodyText = '';
+      try { bodyText = safeBodyText(document.body); } catch (e) { bodyText = ''; }
+      if (normalizeText(bodyText).includes(needle)) return true;
       let composed = '';
       try { composed = composePageText(document); } catch (e) { composed = ''; }
       return normalizeText(composed).includes(needle);

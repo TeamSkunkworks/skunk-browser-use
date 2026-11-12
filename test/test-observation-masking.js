@@ -588,7 +588,7 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
     <form id="secret-form">
       <textarea autocomplete="current-password">Hunter2-Secret!</textarea>
       <div contenteditable="true" aria-label="Card number"><span id="card-inner" tabindex="0">4111111111111111</span></div>
-      <div role="textbox" aria-label="CVC">987<button id="toggle-secret" type="button">Show secret</button></div>
+      <div role="textbox" aria-label="CVC">9871<button id="toggle-secret" type="button">Show secret</button></div>
       <div contenteditable="true" aria-label="Comment">Public note text</div>
       <p>Public page heading</p>
       <textarea aria-label="Memo">Plain memo text</textarea>
@@ -601,6 +601,8 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
     </form>
     <div id="progress-container">Progress public text<div role="progressbar" aria-label="PIN">246810</div></div>
     <div id="ordinary-container">Visible A<details><summary>Sum</summary>CLOSED-DETAILS-TEXT</details><div style="content-visibility:hidden">CV-HIDDEN-TEXT</div><table><tr><td>cell1</td><td>cell2</td></tr></table><input aria-label="Search" value="q"></div>
+    <label for="city-select">도시</label><select id="city-select"><option>서울</option><option>부산</option></select>
+    <main id="bg-main"><p>Order 123 saved</p></main>
     <div id="card-btn-wrapper" role="button" tabindex="0"><div contenteditable="true" aria-label="Card number">4111 2222 3333 4444</div></div>
     <label>약관 <span contenteditable="true" aria-label="Card number">4111 5555 6666 7777</span> <input id="terms-cb" type="checkbox"></label>
     <div contenteditable="true" aria-label="Card number"><button id="editable-card-btn" type="button">4111 8888 9999 0000</button></div>
@@ -623,7 +625,7 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
   const secrets = [
     'Hunter2-Secret!',
     '4111111111111111',
-    '987',
+    '9871',
     'FRAME-PW-SECRET',
     '5500000000000004',
     'SHADOW-PW-SECRET',
@@ -636,7 +638,7 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
     assert.ok(!snapshot.visibleText.includes(secret), `Secret "${secret}" leaked into visibleText:\n${snapshot.visibleText}`);
     assert.ok(!observed.includes(secret), `Secret "${secret}" leaked into interactiveElements:\n${observed}`);
   }
-  for (const visible of ['Public note text', 'Public page heading', 'Plain memo text', 'Frame visible text', 'Shadow visible text', 'Ordinary card memo']) {
+  for (const visible of ['Public note text', 'Public page heading', 'Plain memo text', 'Frame visible text', 'Shadow visible text', 'Ordinary card memo', 'Order 123 saved']) {
     assert.ok(snapshot.visibleText.includes(visible), `Ordinary text "${visible}" missing from visibleText:\n${snapshot.visibleText}`);
   }
 
@@ -645,14 +647,14 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
   for (const secret of secrets) {
     assert.ok(!pageRead.detail.includes(secret), `Secret "${secret}" leaked into page read:\n${pageRead.detail}`);
   }
-  for (const visible of ['Public note text', 'Public page heading', 'Plain memo text', 'Shadow visible text', 'Ordinary card memo']) {
+  for (const visible of ['Public note text', 'Public page heading', 'Plain memo text', 'Shadow visible text', 'Ordinary card memo', 'Order 123 saved']) {
     assert.ok(pageRead.detail.includes(visible), `Ordinary text "${visible}" missing from page read:\n${pageRead.detail}`);
   }
 
   await evaluate("document.getElementById('secret-form').setAttribute('data-agy-ref', '999')");
   const formRead = await controller.readText(1, { ref: 999 });
   assert.strictEqual(formRead.ok, true);
-  for (const secret of ['Hunter2-Secret!', '4111111111111111', '987']) {
+  for (const secret of ['Hunter2-Secret!', '4111111111111111', '9871']) {
     assert.ok(!formRead.detail.includes(secret), `Secret "${secret}" leaked into form ref read:\n${formRead.detail}`);
   }
   assert.ok(formRead.detail.includes('Public note text'), formRead.detail);
@@ -707,8 +709,12 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
   assert.deepStrictEqual(findCard, { ok: false, reason: 'not_found' });
   const findPw = await controller.find(1, { query: 'Hunter2' });
   assert.deepStrictEqual(findPw, { ok: false, reason: 'not_found' });
-  const findCvc = await controller.find(1, { query: '987' });
+  const findCvc = await controller.find(1, { query: '9871' });
   assert.deepStrictEqual(findCvc, { ok: false, reason: 'not_found' });
+  const findCityUnselected = await controller.find(1, { query: '부산' });
+  assert.strictEqual(findCityUnselected.ok, true);
+  assert.ok(findCityUnselected.detail.includes('tagged (found)'), findCityUnselected.detail);
+  assert.ok(findCityUnselected.detail.includes('부산'), findCityUnselected.detail);
   const findCardByLabel = await controller.find(1, { query: 'Card number' });
   assert.strictEqual(findCardByLabel.ok, true);
   assert.ok(!findCardByLabel.detail.includes('4111111111111111'), findCardByLabel.detail);
@@ -726,6 +732,18 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
   assert.deepStrictEqual(waitFrameSecret, { ok: false, reason: 'timeout' });
   const waitFrameCard = await controller.waitFor(1, { text: '5500000000000004', timeoutMs: 100 });
   assert.deepStrictEqual(waitFrameCard, { ok: false, reason: 'timeout' });
+  await evaluate(`
+    const modal = document.createElement('div');
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.5)';
+    modal.innerHTML = '<h2>Modal Title</h2>';
+    document.body.appendChild(modal);
+  `);
+  const waitBgTextBehindModal = await controller.waitFor(1, { text: 'Order 123 saved', timeoutMs: 1000 });
+  assert.strictEqual(waitBgTextBehindModal.ok, true);
+  const waitModalSecret = await controller.waitFor(1, { text: 'Hunter2-Secret!', timeoutMs: 100 });
+  assert.deepStrictEqual(waitModalSecret, { ok: false, reason: 'timeout' });
   console.log('✓ Sensitive textarea and contenteditable values stay out of visibleText and read.');
 }
 
