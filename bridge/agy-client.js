@@ -680,8 +680,10 @@ const REQUIRED_ARG_RULES = {
   done: { ok: (a) => isPresent(a.message), need: 'a non-empty "message"' },
 };
 
-const isPositiveIntegerArg = (value) => (typeof value === 'number' && Number.isSafeInteger(value) && value > 0)
-  || (typeof value === 'string' && /^\d+$/.test(value) && Number(value) > 0);
+const isPositiveIntegerArg = (value) => {
+  const number = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
+  return Number.isSafeInteger(number) && number > 0;
+};
 
 const TYPED_ARG_RULES = {
   press_enter: { ok: (value) => typeof value === 'boolean', need: 'a boolean' },
@@ -703,7 +705,7 @@ function requireActionArgs(action, actionName) {
   }
   for (const [field, rule] of Object.entries(TYPED_ARG_RULES)) {
     const value = action[field];
-    if (actionFieldIsEmpty(value) || rule.ok(value)) continue;
+    if (value == null || rule.ok(value)) continue;
     throw new Error(`Action "${actionName}" needs "${field}" to be ${rule.need}`);
   }
 }

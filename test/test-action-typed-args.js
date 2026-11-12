@@ -3,7 +3,7 @@ import test from 'node:test';
 import { extractAndValidateAction } from '../bridge/agy-client.js';
 
 test('press_enter accepts only boolean values in every action input format', () => {
-  for (const pressEnter of ['false', 'true', 0, 1, [], {}]) {
+  for (const pressEnter of ['false', 'true', 0, 1, [], {}, '   ', '\t', '']) {
     const type = { action: 'type', ref: 1, text: 'hi', press_enter: pressEnter, reason: 'type' };
     for (const input of [
       type,
@@ -21,10 +21,11 @@ test('boolean and omitted press_enter pass through unchanged', () => {
   assert.equal(extractAndValidateAction({ action: 'type', ref: 1, text: 'hi', press_enter: false }).press_enter, false);
   assert.equal(extractAndValidateAction({ action: 'type', ref: 1, text: 'hi', press_enter: true }).press_enter, true);
   assert.equal(extractAndValidateAction({ action: 'type', ref: 1, text: 'hi', press_enter: null }).press_enter, null);
+  assert.equal(extractAndValidateAction({ action: 'scroll', direction: 'down', amount: null, reason: 'scroll' }).amount, null);
 });
 
 test('scroll amount accepts only positive integers or positive integer strings', () => {
-  for (const amount of ['500px', 'abc', '', '1.5', '1e3', '0', '-100', 0, -100, 1.5, true, [], {}]) {
+  for (const amount of ['500px', 'abc', '', ' ', '\t', '1.5', '1e3', '0', '-100', '99999999999999999999999', 0, -100, 1.5, true, [], {}]) {
     const scroll = { action: 'scroll', direction: 'down', amount, reason: 'scroll' };
     for (const input of [
       scroll,
@@ -33,10 +34,6 @@ test('scroll amount accepts only positive integers or positive integer strings',
       { structured_output: structuredClone(scroll) },
       JSON.stringify(scroll),
     ]) {
-      if (amount === '') {
-        assert.doesNotThrow(() => extractAndValidateAction(input));
-        continue;
-      }
       assert.throws(() => extractAndValidateAction(input), /"amount" to be a positive integer/, String(amount));
     }
   }
