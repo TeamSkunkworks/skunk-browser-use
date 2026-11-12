@@ -73,6 +73,17 @@ const SETTLE_REPEAT_TIMEOUT_MS = 1000;
 const SETTLE_STALE_REQUEST_MS = 1000;
 const SETTLE_REPEAT_LIMIT = 3;
 const SETTLE_POLL_MS = 40;
+const SETTLE_POLL_MIN_MS = 5;
+
+export function hiddenSettleDelayMs(idle, quietMs) {
+  if (!(idle >= 0) || idle >= quietMs) return SETTLE_POLL_MS;
+  return Math.min(SETTLE_POLL_MS, Math.max(SETTLE_POLL_MIN_MS, quietMs - idle));
+}
+
+function hoverMoveBeforeClick(x, y, modifiers) {
+  return { type: 'mouseMoved', x, y, modifiers };
+}
+
 const REF_CLEANUP_TIMEOUT_MS = 1000;
 const PAGE_FINGERPRINT_EXTERNAL_SCRIPT = getPageFingerprintScript({ externalFrames: true });
 export const MAX_CHILD_FRAMES = 8;
@@ -3169,17 +3180,8 @@ export class CdpController {
     const name = button === 'right' ? 'right' : button === 'middle' ? 'middle' : 'left';
     const buttons = name === 'right' ? 2 : name === 'middle' ? 4 : 1;
     const bits = modifierBits(modifiers);
-    const fromX = px - 28;
-    const fromY = py - 16;
     if (!(await this.isPageHidden(target))) {
-      for (let step = 1; step <= 4; step += 1) {
-        await this.sendCommand(target, 'Input.dispatchMouseEvent', {
-          type: 'mouseMoved',
-          x: Math.round(fromX + ((px - fromX) * step) / 4),
-          y: Math.round(fromY + ((py - fromY) * step) / 4),
-          modifiers: bits,
-        });
-      }
+      await this.sendCommand(target, 'Input.dispatchMouseEvent', hoverMoveBeforeClick(px, py, bits));
     }
     if (name === 'left' && Number(clickCount) === 2) {
       await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: px, y: py, button: 'left', clickCount: 1, buttons: 1, modifiers: bits });
@@ -3892,7 +3894,7 @@ export class CdpController {
 
   async settleHiddenPage(target, { since, quietMs, started, limit }) {
     const armed = await this.evaluate(target, buildSettleWatchScript()).then(() => true, () => false);
-    const pause = () => new Promise((resolve) => setTimeout(resolve, SETTLE_POLL_MS));
+    const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     try {
       while (Date.now() - started < limit) {
         if (this.hasBlockingDialog()) return 'dialog';
@@ -3901,7 +3903,7 @@ export class CdpController {
         const idle = armed ? await this.evaluate(target, buildSettleReadScript()).catch(() => -1) : -1;
         const domQuiet = !(idle >= 0) || idle >= quietMs;
         if (domQuiet && networkIsQuiet({ inflight, lastEventAt: this.lastNetAt, now, quietMs })) return 'quiet';
-        await pause();
+        await pause(hiddenSettleDelayMs(idle, quietMs));
       }
       return 'timeout';
     } finally {
