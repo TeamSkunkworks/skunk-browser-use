@@ -1,3 +1,4 @@
+import { t } from './i18n.js';
 import { SECRET_VALUE_MIN_LENGTH, isUsableSecretValue, normalizeSecretValues } from './secret-values.js';
 
 export const SECRET_VALUES_KEY = 'secretValues';
@@ -16,7 +17,7 @@ export function parseSecretDomains(text) {
       } catch (_) {}
     }
     if (!HOST_PATTERN.test(host)) {
-      throw new Error(`도메인 "${raw}"은(는) 호스트 이름이 아니에요. 도메인만 적어 주세요 (예: example.com).`);
+      throw new Error(t('secret.invalidDomain', { domain: raw }));
     }
     if (!hosts.includes(host)) hosts.push(host);
   }
@@ -52,7 +53,7 @@ export function createSecretSettings({ elements, onChange }) {
     valueInput.value = '';
     valueInput.placeholder = '';
     domainsInput.value = '';
-    saveButton.textContent = '저장';
+    saveButton.textContent = t('secret.save');
     cancelButton.classList.add('hidden');
     setError('');
   }
@@ -61,9 +62,9 @@ export function createSecretSettings({ elements, onChange }) {
     editingName = entry.name;
     nameInput.value = entry.name;
     valueInput.value = '';
-    valueInput.placeholder = '바꾸지 않으려면 비워 두세요';
+    valueInput.placeholder = t('secret.keepPlaceholder');
     domainsInput.value = entry.domains.join(', ');
-    saveButton.textContent = '수정 저장';
+    saveButton.textContent = t('secret.saveEdit');
     cancelButton.classList.remove('hidden');
     setError('');
     nameInput.focus();
@@ -94,32 +95,32 @@ export function createSecretSettings({ elements, onChange }) {
     }
     if (domains.length === 0 && !allSitesAcknowledged) {
       allSitesAcknowledged = true;
-      setError('허용 도메인이 비어 있으면 페이지 지시에 속은 에이전트가 다른 사이트에도 이 값을 입력할 수 있어요. 도메인을 적거나, 모든 사이트를 허용하려면 저장을 한 번 더 눌러 주세요.');
+      setError(t('secret.allSitesWarning'));
       return;
     }
     if (!NAME_PATTERN.test(name)) {
-      setError('이름은 중괄호와 줄바꿈 없이 1~64자로 적어 주세요.');
+      setError(t('secret.invalidName'));
       return;
     }
     const savedEditingName = editingName;
     const typedValue = valueInput.value;
     if (typedValue && !isUsableSecretValue(typedValue)) {
-      setError(`값은 공백을 제외하고 ${SECRET_VALUE_MIN_LENGTH}자 이상 적어 주세요.`);
+      setError(t('secret.valueTooShort', { min: SECRET_VALUE_MIN_LENGTH }));
       return;
     }
     try {
       const saved = await commit((latest) => {
         if (latest.some((entry) => entry.name === name && entry.name !== savedEditingName)) {
-          setError('같은 이름의 비밀 값이 이미 있어요.');
+          setError(t('secret.duplicateName'));
           return null;
         }
         const current = savedEditingName ? latest.find((entry) => entry.name === savedEditingName) : null;
         if (savedEditingName && !current) {
-          setError('수정할 비밀 값이 삭제되었어요. 취소 후 목록을 확인해 주세요.');
+          setError(t('secret.editedDeleted'));
           return null;
         }
         if (!current && !typedValue) {
-          setError('값을 입력해 주세요.');
+          setError(t('secret.valueRequired'));
           return null;
         }
         const record = { name, value: typedValue || current.value, domains };
@@ -129,7 +130,7 @@ export function createSecretSettings({ elements, onChange }) {
       });
       if (saved) resetForm();
     } catch (_) {
-      setError('저장하지 못했어요. 다시 시도해 주세요.');
+      setError(t('secret.saveFailed'));
     }
   }
 
@@ -138,7 +139,7 @@ export function createSecretSettings({ elements, onChange }) {
     try {
       await commit((latest) => latest.filter((entry) => entry.name !== name));
     } catch (_) {
-      setError('삭제하지 못했어요. 다시 시도해 주세요.');
+      setError(t('secret.deleteFailed'));
     }
   }
 
@@ -147,7 +148,7 @@ export function createSecretSettings({ elements, onChange }) {
     if (entries.length === 0) {
       const empty = document.createElement('li');
       empty.className = 'shortcut-empty';
-      empty.textContent = '저장된 비밀 값이 없습니다.';
+      empty.textContent = t('secret.empty');
       list.appendChild(empty);
       return;
     }
@@ -165,22 +166,22 @@ export function createSecretSettings({ elements, onChange }) {
       placeholder.textContent = `{{secret:${entry.name}}}`;
       const scope = document.createElement('span');
       scope.className = 'shortcut-title';
-      scope.textContent = domains.length > 0 ? domains.join(', ') : '모든 사이트';
+      scope.textContent = domains.length > 0 ? domains.join(', ') : t('secret.allSites');
       head.append(placeholder, scope);
       main.appendChild(head);
 
       const editButton = document.createElement('button');
       editButton.type = 'button';
       editButton.className = 'btn btn-secondary btn-sm';
-      editButton.textContent = '수정';
-      editButton.setAttribute('aria-label', `${entry.name} 수정`);
+      editButton.textContent = t('secret.edit');
+      editButton.setAttribute('aria-label', t('secret.editLabel', { name: entry.name }));
       editButton.onclick = () => startEdit({ ...entry, domains });
 
       const deleteButton = document.createElement('button');
       deleteButton.type = 'button';
       deleteButton.className = 'btn btn-secondary btn-sm';
-      deleteButton.textContent = '삭제';
-      deleteButton.setAttribute('aria-label', `${entry.name} 삭제`);
+      deleteButton.textContent = t('secret.delete');
+      deleteButton.setAttribute('aria-label', t('secret.deleteLabel', { name: entry.name }));
       deleteButton.onclick = () => handleDelete(entry.name);
 
       row.append(main, editButton, deleteButton);
@@ -208,5 +209,11 @@ export function createSecretSettings({ elements, onChange }) {
   });
   resetForm();
 
-  return { load };
+  function refresh() {
+    valueInput.placeholder = editingName === null ? '' : t('secret.keepPlaceholder');
+    saveButton.textContent = t(editingName === null ? 'secret.save' : 'secret.saveEdit');
+    renderList();
+  }
+
+  return { load, refresh };
 }

@@ -1,3 +1,4 @@
+import { t } from './i18n.js';
 import { USER_IMAGE_MAX_BYTES, USER_IMAGE_MAX_SIDE, isUserImageType } from './user-images.js';
 
 function readBase64(blob) {
@@ -48,14 +49,14 @@ async function shrink(bitmap, file) {
 
 export async function prepareUserImage(file) {
   if (!isUserImageType(file.type)) {
-    throw new Error('PNG, JPEG, WebP 이미지만 첨부할 수 있어요.');
+    throw new Error(t('images.typeOnlyAttach'));
   }
 
   let bitmap;
   try {
     bitmap = await createImageBitmap(file);
   } catch (_) {
-    throw new Error('이미지를 읽을 수 없어요.');
+    throw new Error(t('images.unreadable'));
   }
 
   let blob = file;
@@ -68,7 +69,7 @@ export async function prepareUserImage(file) {
   }
 
   if (!blob || !isUserImageType(blob.type) || blob.size > USER_IMAGE_MAX_BYTES) {
-    throw new Error(`이미지는 장당 ${USER_IMAGE_MAX_BYTES / (1024 * 1024)}MB 이하만 첨부할 수 있어요.`);
+    throw new Error(t('images.tooLargeAttach', { mb: USER_IMAGE_MAX_BYTES / (1024 * 1024) }));
   }
 
   return {

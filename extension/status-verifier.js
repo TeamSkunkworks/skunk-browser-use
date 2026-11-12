@@ -1,3 +1,5 @@
+import { t } from './i18n.js';
+
 const CHECK_FAILURE_STATES = {
   timeout: 'checkTimeout',
   exited: 'checkFailed',
@@ -26,16 +28,16 @@ export function createStatusVerifier({
       }
 
       if (!status?.installed) {
-        onBadgeChange?.('미설치', 'offline');
+        onBadgeChange?.(t('agy.badge.notInstalled'), 'offline');
         onStateChange?.('notInstalled');
       } else if (!status?.loggedIn && CHECK_FAILURE_STATES[status.reason]) {
-        onBadgeChange?.('확인 실패', 'warning');
+        onBadgeChange?.(t('agy.badge.checkFailed'), 'warning');
         onStateChange?.(CHECK_FAILURE_STATES[status.reason]);
       } else if (!status?.loggedIn) {
-        onBadgeChange?.('미로그인', 'warning');
+        onBadgeChange?.(t('agy.badge.notLoggedIn'), 'warning');
         onStateChange?.('notLoggedIn');
       } else {
-        onBadgeChange?.('로그인됨', 'online');
+        onBadgeChange?.(t('agy.badge.loggedIn'), 'online');
         onStateChange?.('ready');
         if (status?.availableModels?.length && onModels) {
           await onModels(status.availableModels, status.defaultModel);
@@ -45,7 +47,7 @@ export function createStatusVerifier({
     } catch (err) {
       if (seq >= lastAppliedSeq) {
         lastAppliedSeq = seq;
-        onBadgeChange?.('확인 실패', 'warning');
+        onBadgeChange?.(t('agy.badge.checkFailed'), 'warning');
         onStateChange?.('error');
       }
     }
