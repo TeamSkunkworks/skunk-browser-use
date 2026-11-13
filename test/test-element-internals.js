@@ -54,6 +54,50 @@ function byId(snapshot, id) {
   return snapshot.interactiveElements.find((element) => element.id === id);
 }
 
+test('generated text contributes to button names in rendered order', async () => {
+  await withController(async ({ page, ctl }) => {
+    await page.setContent(`<style>
+      #cssonly::before { content: "Download report"; }
+      #mixed::before { content: "Save "; }
+      #mixed span::after { content: " now"; }
+      #mixed::after { content: "!"; }
+      #explicit::before { content: "Ignored"; }
+      #hidden::before { content: "Hidden"; display: none; }
+      #vis::before { content: "Ghost"; visibility: hidden; }
+      #escaped::before { content: 'Say "hello"'; }
+      #multilit::before { content: "[" "]"; }
+      #countercontent { counter-reset: item 1; }
+      #countercontent::before { content: counter(item); }
+      #mixedcounter { counter-reset: item 1; }
+      #mixedcounter::before { content: "[" counter(item) "]"; }
+      #p1::before { content: "• "; }
+      #p2::before { content: "[draft] "; }
+    </style>
+    <button id="cssonly"></button>
+    <button id="mixed"><span>file</span></button>
+    <button id="explicit" aria-label="Actual"></button>
+    <button id="hidden" title="Fallback"></button>
+    <button id="vis"></button>
+    <button id="escaped"></button>
+    <button id="multilit"></button>
+    <button id="countercontent"></button>
+    <button id="mixedcounter"></button>
+    <div id="editor" contenteditable="true"><p id="p1">hello world</p><p id="p2">second line</p></div>`);
+    const snapshot = await ctl.takeSnapshot(1);
+    const line = (id) => formatObservationLines([byId(snapshot, id)]);
+    assert.match(line('cssonly'), /\[\d+\] button "Download report"/);
+    assert.match(line('mixed'), /\[\d+\] button "Save file now!"/);
+    assert.match(line('explicit'), /\[\d+\] button "Actual"/);
+    assert.match(line('hidden'), /\[\d+\] button "Fallback"/);
+    assert.match(line('vis'), /\[\d+\] button ""/);
+    assert.match(line('escaped'), /\[\d+\] button "Say "hello""/);
+    assert.match(line('multilit'), /\[\d+\] button "\[\]"/);
+    assert.match(line('countercontent'), /\[\d+\] button ""/);
+    assert.match(line('mixedcounter'), /\[\d+\] button ""/);
+    assert.match(line('editor'), /^\[\d+\] textbox "hello worldsecond line"$/);
+  });
+});
+
 test('ElementInternals roles expose tabindex-free buttons without inventing interactive custom elements', async () => {
   await withController(async ({ page, ctl, calls }) => {
     await page.setContent(`<style>x-btn,x-static{display:inline-block;padding:8px}x-btn[hidden]{display:none}</style>

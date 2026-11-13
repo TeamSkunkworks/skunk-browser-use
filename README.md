@@ -392,7 +392,7 @@ gh pr checks <PR번호> --watch &&
 gh pr merge <PR번호> --squash --match-head-commit <검증한_HEAD_SHA>
 ```
 
-검사 전에 `gh pr view <PR번호> --json headRefOid --jq .headRefOid`로 HEAD SHA를 기록하고 해당 HEAD의 `test (24)`와 `test-windows`가 모두 통과했는지 확인합니다. 검사 중 새 커밋이 올라오면 새 HEAD로 다시 검사합니다. 머지 후에는 `gh run list --branch main --workflow CI --event push`로 실행을 확인하고, 연속된 main 실행이 통과했는지 기록합니다.
+검사 전에 `gh pr view <PR번호> --json headRefOid --jq .headRefOid`로 HEAD SHA를 기록하고 해당 HEAD의 `lint`, `test (24)`, `test-windows`가 모두 통과했는지 확인합니다. 검사 중 새 커밋이 올라오면 새 HEAD로 다시 검사합니다. 머지 후에는 `gh run list --branch main --workflow CI --event push`로 실행을 확인하고, 연속된 main 실행이 통과했는지 기록합니다.
 
 ## 라이선스·기여·변경 이력
 
