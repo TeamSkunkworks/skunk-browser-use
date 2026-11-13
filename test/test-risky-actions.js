@@ -474,3 +474,26 @@ test('a confirmed point is stale when the element under it changes', () => {
   assert.equal(isSamePointTarget(before, { ...before, resolvedHref: 'https://pay.example.net/' }), false);
   assert.equal(isSamePointTarget(before, null), false);
 });
+
+test('form destinations are classified for ref and coordinate clicks', () => {
+  const currentUrl = 'https://app.example.com/page';
+  const state = createRiskyState();
+  const classify = (element, coordinate = false) => classifyRiskyAction({
+    action: coordinate ? { action: 'click_at', x: 1, y: 2 } : { action: 'click', ref: 1 },
+    ...(coordinate ? { inspectedElement: element } : { targetElement: element }),
+    currentUrl,
+    state,
+    normalizeUrl,
+  });
+  const submit = { tag: 'button', text: 'Continue', resolvedFormAction: 'https://other.example.com/submit' };
+  for (const coordinate of [false, true]) {
+    assert.equal(classify(submit, coordinate)?.kind, 'new_origin');
+    assert.equal(classify({ ...submit, text: '결제하기' }, coordinate)?.kind, 'risky_click');
+    assert.equal(classify(submit, coordinate)?.targetHost, 'other.example.com');
+    assert.equal(classify({ ...submit, resolvedFormAction: 'https://app.example.com/submit' }, coordinate), null);
+    assert.equal(classify({ ...submit, resolvedFormAction: '' }, coordinate), null);
+    assert.equal(classify({ ...submit, resolvedFormAction: 'javascript:alert(1)' }, coordinate), null);
+    assert.equal(classify({ ...submit, resolvedFormAction: 'file:///tmp/form' }, coordinate)?.kind, 'new_origin');
+  }
+  assert.equal(isSamePointTarget(submit, { ...submit, resolvedFormAction: 'https://other.example.com/new' }), false);
+});

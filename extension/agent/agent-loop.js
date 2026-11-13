@@ -20,6 +20,15 @@ import { normalizeUserNote } from '../user-instructions.js';
 
 export { pageSignature };
 
+const SCHEDULED_ALLOWED_RISK_KINDS = new Set([
+  'new_origin', 'history_navigation', 'javascript', 'site_tool', 'drag',
+  'dialog', 'press_key', 'press_enter', 'upload', 'close_tab',
+]);
+
+export function isScheduledRiskAllowed(kind) {
+  return SCHEDULED_ALLOWED_RISK_KINDS.has(kind);
+}
+
 const STALL_EXEMPT = new Set([
   'scroll',
   'hover',
@@ -1648,7 +1657,7 @@ export class AgentLoop {
       normalizeUrl,
     });
     if (!risky) return { status: 'allow' };
-    if (this.isScheduled && this.allowRisky && !['payment_input', 'identity_input', 'risky_click'].includes(risky.kind)) {
+    if (this.isScheduled && this.allowRisky && isScheduledRiskAllowed(risky.kind)) {
       return { status: 'allow' };
     }
     const formattedAction = this.formatStepActionLabel(action);
@@ -1704,8 +1713,8 @@ export class AgentLoop {
       return { status: 'stop', reason: this.stopReason || stopReason };
     }
     const pointChanged = decision === 'allow'
-      && Boolean(inspectedElement)
-      && !isSamePointTarget(inspectedElement, await ignoreErrorAsync(() => this.cdpController.inspectPoint(this.targetTabId, { x: action.x, y: action.y }), null));
+      && needsPointInspect
+      && !isSamePointTarget(inspectedElement, await ignoreErrorAsync(() => this.cdpController?.inspectPoint?.(this.targetTabId, { x: action.x, y: action.y }), null));
     if (decision === 'skip' || pointChanged) {
       this.consecutiveFailures = { key: '', count: 0 };
       this.replayRecordingInvalid = true;

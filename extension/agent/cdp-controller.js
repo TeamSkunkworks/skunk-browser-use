@@ -3517,6 +3517,7 @@ export class CdpController {
             placeholder: asText(named.getAttribute?.('placeholder') || ''),
             href: el.getAttribute?.('href') || '',
             resolvedHref: resolvedHrefOf(el),
+            resolvedFormAction: resolvedFormActionOf(named),
           };
         })()`);
         return res && typeof res === 'object' ? res : null;

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'assert';
 import { buildObservation } from '../bridge/agy-client.js';
-import { AgentLoop, describeRunResult, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from '../extension/agent/agent-loop.js';
+import { AgentLoop, describeRunResult, isScheduledRiskAllowed, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE } from '../extension/agent/agent-loop.js';
 
 // Mock CDP Controller to track attach/detach lifecycle and actions
 class MockCdpController {
@@ -2429,6 +2429,27 @@ test('Scenarios 45-48: confirmRiskyActions confirmations, scheduled needs_confir
     assert.strictEqual(passRes.success, true);
     assert.strictEqual((await chrome.tabs.get(601)).url, 'https://pay.example.com/bill');
 
+    assert.strictEqual(isScheduledRiskAllowed('future_unknown_kind'), false);
+    assert.strictEqual(isScheduledRiskAllowed('unverified_click'), false);
+    assert.strictEqual(isScheduledRiskAllowed('unverified_input'), false);
+    assert.strictEqual(isScheduledRiskAllowed('new_origin'), true);
+
+    for (const action of [
+      { action: 'click_at', x: 10, y: 20 },
+      { action: 'type', ref: 999, text: 'test' },
+    ]) {
+      const cdp = new MockCdpController();
+      const loop = new AgentLoop({
+        cdpController: cdp,
+        isScheduled: true,
+        confirmRiskyActions: true,
+        allowRisky: true,
+      });
+      const result = await loop.enforceRiskyAction({ url: 'https://shop.example.com/' }, action, null);
+      assert.strictEqual(result.status, 'needs_confirm', action.action);
+      assert.deepStrictEqual(cdp.executedActions, []);
+    }
+
     const elements = [
       { ref: 1, tag: 'input', type: 'text', text: '카드 번호', flags: { isPayment: true } },
       { ref: 2, tag: 'input', type: 'text', text: '주민등록번호', flags: { isIdentity: true } },
@@ -2552,6 +2573,35 @@ test('Scenarios 45-48: confirmRiskyActions confirmations, scheduled needs_confir
     const res = await loop.start({ goal: '우회 경로 확인', targetTabId: 710, bridgeClient: bridge });
     assert.strictEqual(res.success, true);
     assert.deepStrictEqual(seen, ['unverified_click', 'javascript', 'history_navigation', 'new_origin']);
+
+    for (const inspectPoint of [
+      undefined,
+      (() => {
+        let calls = 0;
+        return async () => (++calls === 1 ? null : { tag: 'button', text: 'Submit' });
+      })(),
+    ]) {
+      setupMockChrome([{ id: 712, url: 'https://start.example.com/', title: 'Start' }]);
+      const pointCdp = new MockCdpController();
+      pointCdp.inspectPoint = inspectPoint;
+      const prompts = [];
+      const pointLoop = new AgentLoop({
+        cdpController: pointCdp,
+        confirmRiskyActions: true,
+        onConfirmRisky: async (info) => {
+          prompts.push(info.kind);
+          return 'allow';
+        },
+      });
+      const pointBridge = new MockBridgeClient([
+        { action: 'click_at', x: 10, y: 20 },
+        { action: 'done', message: '완료' },
+      ]);
+      const pointResult = await pointLoop.start({ goal: '좌표 확인', targetTabId: 712, bridgeClient: pointBridge });
+      assert.strictEqual(pointResult.success, true);
+      assert.deepStrictEqual(prompts, ['unverified_click']);
+      assert.strictEqual(pointCdp.executedActions.filter((entry) => entry.type === 'click_at').length, 0);
+    }
 
     setupMockChrome([{ id: 711, url: 'https://other.example.com/', title: 'Other' }]);
     const resumeSeen = [];
