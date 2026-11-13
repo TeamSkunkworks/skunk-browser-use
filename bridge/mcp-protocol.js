@@ -1,8 +1,10 @@
+import { normalizeMcpAllowedHosts } from '../extension/mcp-policy.js';
+
 export const MCP_PROTOCOL_VERSION = '2024-11-05';
 export const MCP_PROTOCOL_VERSIONS = Object.freeze(['2024-11-05', '2025-03-26', '2025-06-18']);
 export const MCP_SERVER_NAME = 'agy-browser-use';
 export const MCP_SERVER_VERSION = '1.0.0';
-export const MCP_TOOL_NAMES = Object.freeze(['run_shortcut', 'get_run_history', 'observe_current_tab']);
+export const MCP_TOOL_NAMES = Object.freeze(['run_shortcut', 'run_goal', 'cancel_run', 'get_run_status', 'get_run_history', 'observe_current_tab']);
 export const DENIED_MCP_TOOLS = Object.freeze([
   'shell',
   'write_file',
@@ -27,11 +29,40 @@ export const MCP_TOOLS = Object.freeze([
     inputSchema: {
       type: 'object',
       properties: {
-        command: { type: 'string', description: '단축어 명령. 예: /news' },
+        command: { type: 'string', minLength: 1, maxLength: COMMAND_MAX, description: '단축어 명령. 예: /news' },
       },
       required: ['command'],
       additionalProperties: false,
     },
+  },
+  {
+    name: 'run_goal',
+    description: '열린 사이드 패널에 목표를 표시하고 브라우저에서 실행합니다. 이미 실행 중이면 거절됩니다. allowedHosts가 없으면 현재 탭만 사용합니다. 셸·파일·화면 캡처·임의 JavaScript·사이트 도구 호출은 사용할 수 없습니다. 호스트 제한은 페이지 스크립트나 폼의 네트워크 전송을 차단하지 않습니다.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        goal: { type: 'string', minLength: 1, maxLength: 500 },
+        maxSteps: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
+        maxTokens: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
+        allowedHosts: { type: 'array', items: { type: 'string', minLength: 1 }, description: '이동을 허용할 정확한 호스트 이름 목록. 생략하거나 비우면 현재 탭만 사용합니다.' },
+      },
+      required: ['goal'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'cancel_run',
+    description: '현재 실행 중인 MCP 실행만 중지합니다. runId가 있으면 일치하는 실행만 중지하며 실행 잠금을 잡지 않습니다.',
+    inputSchema: {
+      type: 'object',
+      properties: { runId: { type: 'string', minLength: 1, maxLength: 100 } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'get_run_status',
+    description: '현재 실행 상태만 조회합니다. 페이지 내용이나 목표를 반환하지 않고 실행 잠금을 잡지 않습니다.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
     name: 'get_run_history',
@@ -59,8 +90,8 @@ export const MCP_TOOLS = Object.freeze([
 
 const MCP_INSTRUCTIONS = [
   'Open the agy-browser-use side panel before calling tools.',
-  'Only run_shortcut, get_run_history, and observe_current_tab are available.',
-  'Shortcut runs use browser scope, appear in the panel, and only one run may be active.',
+  'Only run_shortcut, run_goal, cancel_run, get_run_status, get_run_history, and observe_current_tab are available.',
+  'Runs use browser scope, appear in the panel, and only one run may be active. Goals without allowedHosts stay in the current tab.',
   'Shell, file read, and file write tools are not exposed.',
   '사이드 패널이 열려 있어야 합니다. 단축어 실행은 브라우저 범위로 고정되고 패널에 표시되며 한 번에 하나만 실행됩니다.',
 ].join(' ');
@@ -111,8 +142,8 @@ export function validateToolArguments(name, args) {
         : `도구 "${name}"는 없습니다. 사용 가능: ${MCP_TOOL_NAMES.join(', ')}`,
     };
   }
-  if (args == null) return { ok: true, args: {} };
-  if (typeof args !== 'object' || Array.isArray(args)) {
+  if (args == null) args = {};
+  if (!args || typeof args !== 'object' || Array.isArray(args)) {
     return { ok: false, error: 'arguments는 객체여야 합니다.' };
   }
   const tool = MCP_TOOLS.find((item) => item.name === name);
@@ -124,6 +155,26 @@ export function validateToolArguments(name, args) {
     const command = stringArg(args.command, COMMAND_MAX);
     if (!command) return { ok: false, error: 'command가 필요합니다.' };
     return { ok: true, args: { command } };
+  }
+  if (name === 'run_goal') {
+    const goal = stringArg(args.goal, 500);
+    if (!goal || args.goal.length > 500) return { ok: false, error: 'goal은 1에서 500자 사이여야 합니다.' };
+    const next = { goal };
+    for (const key of ['maxSteps', 'maxTokens']) {
+      if (!Object.hasOwn(args, key)) continue;
+      if (!Number.isSafeInteger(args[key]) || args[key] <= 0) return { ok: false, error: `${key}는 양의 안전한 정수여야 합니다.` };
+      next[key] = args[key];
+    }
+    if (Object.hasOwn(args, 'allowedHosts')) {
+      try { next.allowedHosts = normalizeMcpAllowedHosts(args.allowedHosts); } catch (err) { return { ok: false, error: err.message }; }
+    }
+    return { ok: true, args: next };
+  }
+  if (name === 'cancel_run') {
+    if (!Object.hasOwn(args, 'runId')) return { ok: true, args: {} };
+    const runId = stringArg(args.runId, 100);
+    if (!runId || args.runId.length > 100) return { ok: false, error: 'runId는 1에서 100자 사이의 문자열이어야 합니다.' };
+    return { ok: true, args: { runId } };
   }
   if (name === 'get_run_history') {
     const next = {};
@@ -158,7 +209,7 @@ export function isRpcMessageObject(message) {
   return Boolean(message) && typeof message === 'object' && !Array.isArray(message);
 }
 
-export async function handleMcpRpc(message, { callTool } = {}) {
+export async function handleMcpRpc(message, { callTool, onProgress } = {}) {
   if (!isRpcMessageObject(message)) {
     return rpcError(null, -32600, 'Invalid Request');
   }
@@ -189,8 +240,20 @@ export async function handleMcpRpc(message, { callTool } = {}) {
     const name = message.params?.name;
     const validated = validateToolArguments(name, message.params?.arguments);
     if (!validated.ok) return toolError(id, validated.error);
+    const token = message.params?._meta?.progressToken;
+    if (token !== undefined && typeof token !== 'string' && !(typeof token === 'number' && Number.isFinite(token))) {
+      return rpcError(id, -32602, 'progressToken must be a string or finite number');
+    }
     try {
-      const outcome = await callTool(name, validated.args);
+      const outcome = await callTool(name, validated.args, {
+        onProgress: token !== undefined && typeof onProgress === 'function'
+          ? (status) => onProgress({
+            jsonrpc: '2.0',
+            method: 'notifications/progress',
+            params: { progressToken: token, progress: status.step, message: status.statusText },
+          })
+          : undefined,
+      });
       if (!outcome?.ok) return toolError(id, outcome?.error || '요청이 거절되었습니다.');
       return toolSuccess(id, outcome.result);
     } catch (err) {

@@ -8,6 +8,9 @@ const panels = new Map();
 const pending = new Map();
 let timeouts = {
   run_shortcut: MCP_RUN_TIMEOUT_MS,
+  run_goal: MCP_RUN_TIMEOUT_MS,
+  cancel_run: MCP_READ_TIMEOUT_MS,
+  get_run_status: MCP_READ_TIMEOUT_MS,
   get_run_history: MCP_READ_TIMEOUT_MS,
   observe_current_tab: MCP_READ_TIMEOUT_MS,
 };
@@ -24,6 +27,9 @@ export function selectMcpPanel(entries) {
 export function setMcpTimeouts(next) {
   timeouts = {
     run_shortcut: MCP_RUN_TIMEOUT_MS,
+    run_goal: MCP_RUN_TIMEOUT_MS,
+    cancel_run: MCP_READ_TIMEOUT_MS,
+    get_run_status: MCP_READ_TIMEOUT_MS,
     get_run_history: MCP_READ_TIMEOUT_MS,
     observe_current_tab: MCP_READ_TIMEOUT_MS,
     ...next,
@@ -76,7 +82,7 @@ function send(ws, message) {
   }
 }
 
-export function dispatchMcpTool(name, args) {
+export function dispatchMcpTool(name, args, { onProgress } = {}) {
   const panel = selectMcpPanel([...panels.values()]);
   if (!panel) return Promise.resolve({ ok: false, error: MCP_NO_PANEL_ERROR });
   nextId += 1;
@@ -85,9 +91,12 @@ export function dispatchMcpTool(name, args) {
   return new Promise((resolve) => {
     const timer = setTimeout(() => {
       pending.delete(id);
+      if (name === 'run_goal' || name === 'run_shortcut') {
+        send(panel.ws, { type: 'mcp_timeout', id });
+      }
       resolve({ ok: false, error: MCP_TIMEOUT_ERROR });
     }, timeoutMs);
-    pending.set(id, { resolve, timer, panel: panel.ws });
+    pending.set(id, { resolve, timer, panel: panel.ws, name, onProgress });
     if (!send(panel.ws, { type: 'mcp_request', id, tool: name, args })) {
       clearTimeout(timer);
       pending.delete(id);
@@ -103,7 +112,40 @@ export function completeMcpResult(msg, ws) {
   if (!req || req.panel !== ws) return false;
   clearTimeout(req.timer);
   pending.delete(msg.id);
-  if (msg.ok === true) req.resolve({ ok: true, result: msg.result ?? null });
-  else req.resolve({ ok: false, error: String(msg.error || '요청이 거절되었습니다.') });
+  if (msg.ok === true) {
+    const result = req.name === 'get_run_status' ? safeRunStatus(msg.result) : (msg.result ?? null);
+    req.resolve(req.name === 'get_run_status' && !result
+      ? { ok: false, error: 'Invalid run status' }
+      : { ok: true, result });
+  } else req.resolve({ ok: false, error: String(msg.error || '요청이 거절되었습니다.') });
+  return true;
+}
+
+const STATUS_TEXTS = new Set(['idle', 'starting', 'running', 'paused', 'completed', 'stopped', 'error']);
+
+function safeRunStatus(status) {
+  if (!status || typeof status.running !== 'boolean'
+    || !(status.runId === null || (typeof status.runId === 'string' && status.runId.length <= 100))
+    || !Number.isSafeInteger(status.step) || status.step < 0
+    || !STATUS_TEXTS.has(status.statusText)
+    || !(status.startedAt === null || (Number.isFinite(status.startedAt) && status.startedAt >= 0))) return null;
+  return {
+    running: status.running,
+    runId: status.runId,
+    step: status.step,
+    statusText: status.statusText,
+    startedAt: status.startedAt,
+  };
+}
+
+export function forwardMcpProgress(msg, ws) {
+  if (!msg || typeof msg.id !== 'string' || !ws) return false;
+  const req = pending.get(msg.id);
+  if (!req || req.panel !== ws) return false;
+  const status = safeRunStatus(msg.status);
+  if (!status) return false;
+  if (typeof req.onProgress === 'function') {
+    try { req.onProgress(status); } catch (_) {}
+  }
   return true;
 }

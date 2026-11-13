@@ -28,7 +28,7 @@ import { applyTranslations, normalizeLocalePreference, numberLocale, onLocaleCha
 import { USER_IMAGE_MAX_COUNT } from './user-images.js';
 import { prepareUserImage } from './user-image-input.js';
 import { modelScreenAllowed } from './agent/screen-capture.js';
-import { formatRunResult, handleMcpPanelRequest, mcpNotice, mcpRefusalText } from './mcp-panel.js';
+import { createMcpRunController, formatRunResult, handleMcpPanelRequest, mcpNotice, mcpRefusalText } from './mcp-panel.js';
 import { USER_INSTRUCTIONS_LIMIT, instructionsForRun } from './user-instructions.js';
 import { EXPORTED_SETTING_KEYS, buildSettingsExport, parseSettingsFile } from './settings-transfer.js';
 import { createSecretVault } from './secret-values.js';
@@ -285,6 +285,10 @@ let currentAgentLoop = null;
 let composerShortcut = null;
 let formReplay = null;
 const submitGate = createSubmitGate();
+const mcpRuns = createMcpRunController({
+  onProgress: (id, status) => bridgeClient.send({ type: 'mcp_progress', id, status }),
+  onStop: (loop) => stopAgentExecution(loop),
+});
 const scheduledRunner = createScheduledRunner({
   submit: (prompt, opts) => handleUserSubmit(prompt, { ...opts, silentRefusal: true }),
 });
@@ -962,7 +966,7 @@ async function validateSubmitPrerequisites(goal, options) {
   const evaluation = evaluateSubmitPrerequisites({
     runActive,
     isLoopRunning: Boolean(currentAgentLoop?.isRunning),
-    submitGate,
+    submitGate: options.mcpRun ? null : submitGate,
     goal,
     isConnected: Boolean(bridgeClient?.isConnected),
     agyState,
@@ -1004,6 +1008,10 @@ async function validateSubmitPrerequisites(goal, options) {
       return false;
     }
   } else {
+    if (options.mcpRun?.cancelled) {
+      options.onRefused?.('stopped');
+      return false;
+    }
     await refreshActiveTab();
     options.useSelectedTab = !options.mcp && Boolean(selectedTargetTabId);
     if (options.useSelectedTab) {
@@ -1017,8 +1025,12 @@ async function validateSubmitPrerequisites(goal, options) {
       options.targetTabId = currentTab?.id;
     }
   }
+  if (options.mcpRun?.cancelled) {
+    options.onRefused?.('stopped');
+    return false;
+  }
   if (!options.targetTabId) {
-    submitGate.leave();
+    if (!options.mcpRun) submitGate.leave();
     if (!options?.silentRefusal) {
       showSubmitRefusal(goal, t('refuse.noTab'), {
         badge: t('refuse.badge'),
@@ -1124,48 +1136,60 @@ async function executeAgentTurn(goal, turn, options) {
   let maxDurationMs = options?.maxDurationMs;
   let maxTokens = options?.maxTokens;
 
-  if (!isScheduled) {
-    const storedKeys = [];
-    if (maxSteps === undefined) storedKeys.push('interactiveMaxSteps');
-    if (maxDurationMs === undefined) storedKeys.push('interactiveMaxMinutes');
-    if (maxTokens === undefined) storedKeys.push('interactiveMaxTokens');
-    if (storedKeys.length > 0) {
-      const storedLimit = await chrome.storage.local.get(storedKeys);
-      if (maxSteps === undefined && storedLimit.interactiveMaxSteps) {
-        maxSteps = Number(storedLimit.interactiveMaxSteps);
-      }
-      if (maxDurationMs === undefined && storedLimit.interactiveMaxMinutes) {
-        maxDurationMs = Number(storedLimit.interactiveMaxMinutes) * 60000;
-      }
-      if (maxTokens === undefined) {
-        maxTokens = positiveTokenBudget(storedLimit.interactiveMaxTokens);
-      }
-    }
-  } else {
-    maxTokens = positiveTokenBudget(maxTokens);
-  }
-  const { confirmRiskyActions: storedConfirmRisky } = await chrome.storage.local.get('confirmRiskyActions');
-  const runConfirmRisky = storedConfirmRisky === true;
-
-  currentAgentLoop = new AgentLoop({
-    cdpController,
-    isScheduled,
-    maxSteps,
-    maxDurationMs,
-    maxTokens,
-    onStepLog: (entry) => handleStepLog(entry, turn),
-    onObservation: (view) => updateRunView(view, turn),
-    onMetrics: (metrics) => renderRunMetrics(turn, metrics),
-    onStatusChange: (statusInfo) => setTurnStatus(turn, statusInfo.text),
-    confirmRiskyActions: runConfirmRisky,
-    allowRisky: options?.allowRisky === true,
-    allowedHosts: options?.allowedHosts || [],
-    onConfirmRisky: isScheduled ? null : (info) => promptUserRiskyConfirmation(turn, info),
-    onPauseStateChange: (pauseState) => updateTurnPauseUI(turn, isScheduled, pauseState),
-  });
+  let loop = null;
 
   try {
-    const result = await currentAgentLoop.start({
+    if (!isScheduled) {
+      const storedKeys = [];
+      if (maxSteps === undefined) storedKeys.push('interactiveMaxSteps');
+      if (maxDurationMs === undefined) storedKeys.push('interactiveMaxMinutes');
+      if (maxTokens === undefined) storedKeys.push('interactiveMaxTokens');
+      if (storedKeys.length > 0) {
+        const storedLimit = await chrome.storage.local.get(storedKeys);
+        if (maxSteps === undefined && storedLimit.interactiveMaxSteps) {
+          maxSteps = Number(storedLimit.interactiveMaxSteps);
+        }
+        if (maxDurationMs === undefined && storedLimit.interactiveMaxMinutes) {
+          maxDurationMs = Number(storedLimit.interactiveMaxMinutes) * 60000;
+        }
+        if (maxTokens === undefined) {
+          maxTokens = positiveTokenBudget(storedLimit.interactiveMaxTokens);
+        }
+      }
+    } else {
+      maxTokens = positiveTokenBudget(maxTokens);
+    }
+    const { confirmRiskyActions: storedConfirmRisky } = await chrome.storage.local.get('confirmRiskyActions');
+    const runConfirmRisky = storedConfirmRisky === true;
+
+
+    if (options.mcpRun?.cancelled) throw new Error(t('mcp.refusal.stopped'));
+    loop = new AgentLoop({
+      cdpController,
+      isScheduled,
+      maxSteps,
+      maxDurationMs,
+      maxTokens,
+      confirmRiskyActions: runConfirmRisky,
+      allowRisky: options?.allowRisky === true,
+      allowedHosts: options.mcpGoal ? [] : (options?.allowedHosts || []),
+      onConfirmRisky: isScheduled ? null : (info) => promptUserRiskyConfirmation(turn, info),
+      onStepLog: (entry) => {
+        handleStepLog(entry, turn);
+        mcpRuns.progress(options.mcpRun, loop.safeStatus, loop.currentStep);
+      },
+      onObservation: (view) => updateRunView(view, turn),
+      onMetrics: (metrics) => renderRunMetrics(turn, metrics),
+      onStatusChange: (statusInfo) => {
+        setTurnStatus(turn, statusInfo.text);
+        mcpRuns.progress(options.mcpRun, loop.safeStatus, loop.currentStep);
+      },
+      onPauseStateChange: (pauseState) => updateTurnPauseUI(turn, isScheduled, pauseState),
+    });
+
+    if (options.mcpRun && !mcpRuns.bind(options.mcpRun, loop)) throw new Error(t('mcp.refusal.stopped'));
+    currentAgentLoop = loop;
+    const result = await loop.start({
       goal: runGoal,
       targetTabId: options.targetTabId,
       bridgeClient,
@@ -1173,7 +1197,9 @@ async function executeAgentTurn(goal, turn, options) {
       effort: selectedEffort(),
       scope: mcp || isScheduled ? DEFAULT_EXEC_SCOPE : execScope,
       mcp,
-      vision: drawerVisionToggle ? drawerVisionToggle.checked : true,
+      mcpGoal: options.mcpGoal === true,
+      runId: options.mcpRun?.runId,
+      vision: options.mcpGoal ? false : drawerVisionToggle ? drawerVisionToggle.checked : true,
       screenToModel: mcp ? false : drawerModelScreenToggle?.checked === true,
       threadContext: priorTurns.map((entry) => secretVault.redact(entry)),
       conversationId: mcp || isScheduled ? '' : conversationId,
@@ -1204,11 +1230,11 @@ async function executeAgentTurn(goal, turn, options) {
     if (threadTurns.length > 8) threadTurns.shift();
     turn.resumeFrom = {
       goal: runGoal,
-      history: currentAgentLoop.history,
-      step: currentAgentLoop.currentStep,
+      history: loop.history,
+      step: loop.currentStep,
       entry,
-      allowedHosts: [...(currentAgentLoop.allowedHosts || [])],
-      confirmedOrigins: [...(currentAgentLoop.riskyState?.confirmedOrigins || [])],
+      allowedHosts: [...(loop.allowedHosts || [])],
+      confirmedOrigins: [...(loop.riskyState?.confirmedOrigins || [])],
     };
     if (reply.ok) {
       renderInThreadDone(reply.text, turn);
@@ -1228,11 +1254,12 @@ async function executeAgentTurn(goal, turn, options) {
     options?.onComplete?.({ ok: false, text: secretVault.redact(err.message), metrics: null });
   } finally {
     if (options.useSelectedTab) selectedTargetTabId = null;
+    if (currentAgentLoop === loop) currentAgentLoop = null;
     runActive = false;
     preparedStandby = false;
-    submitGate.leave();
-    turn.card.classList.remove('is-paused');
     setRunningUI(false);
+    if (!options.mcpRun) submitGate.leave();
+    turn.card.classList.remove('is-paused');
     finishTurn(turn);
     const savedThread = await saveTurnToHistory(turn, { goal, isScheduled, shortcutId: options.shortcutId });
     if (isScheduled) {
@@ -1303,9 +1330,13 @@ function collectReplayInputs(replayPath) {
 }
 
 async function handleUserSubmit(promptText, options = {}) {
+  if (options.mcpRun?.cancelled) {
+    options.onRefused?.('stopped');
+    return false;
+  }
   const fromComposer = promptText === undefined;
   const rawGoal = (promptText || promptInput.value || '').trim();
-  if (!secretVaultLoaded) await refreshSecretVault();
+  if (!secretVaultLoaded || options.mcp) await refreshSecretVault();
   const goal = secretVault.redact(rawGoal);
   if (fromComposer && preparingImageCount > 0) {
     setAttachmentHint(t('attach.preparing'));
@@ -1335,6 +1366,10 @@ async function handleUserSubmit(promptText, options = {}) {
       setAttachmentHint('');
     }
   }
+  if (options.mcpRun?.cancelled) {
+    options.onRefused?.('stopped');
+    return false;
+  }
   let allowedHosts = options.allowedHosts;
   if (fromComposer && confirmRiskyActions && allowedHostsInput) {
     try {
@@ -1349,7 +1384,7 @@ async function handleUserSubmit(promptText, options = {}) {
   const replayPath = fromComposer ? composerReplayPathFor(goal) : options.replayPath || null;
   const replayInputs = replayPath && fromComposer ? collectReplayInputs(replayPath) : options.replayInputs || {};
   if (replayInputs === null) {
-    submitGate.leave();
+    if (!options.mcpRun) submitGate.leave();
     return false;
   }
   if (fromComposer) composerShortcut = null;
@@ -1379,13 +1414,15 @@ function resumeCurrentExecution() {
   currentAgentLoop.resume(note);
 }
 
-function stopCurrentExecution() {
+function stopAgentExecution(loop) {
   preparedStandby = false;
-  if (currentAgentLoop) {
-    currentAgentLoop.stop();
-  }
+  loop?.stop();
   bridgeClient.stop();
   setTurnStatus(currentTurnElements, t('turn.stopping'));
+}
+
+function stopCurrentExecution() {
+  if (mcpRuns.cancel().status === 'not_running') stopAgentExecution(currentAgentLoop);
 }
 
 function startNewChat() {
@@ -2020,7 +2057,7 @@ function renderInThreadError(errorMessage, turn, options = {}) {
   if (!turn || turn.isComplete) return;
   turn.isComplete = true;
   turn.errorText = String(errorMessage || '');
-  const stopped = /중지/.test(String(errorMessage || ''));
+  const stopped = /중지/.test(String(errorMessage || '')) || errorMessage === t('mcp.refusal.stopped');
   const promptContinue = /이어서 할까요/.test(String(errorMessage || ''));
   const title = options.title || t(promptContinue ? 'outcome.paused' : (stopped ? 'turn.errorTitleStopped' : 'turn.errorTitleAborted'));
   turn.outcome = options.outcome || (promptContinue ? 'paused' : (stopped && !options.title ? 'stopped' : 'error'));
@@ -2991,46 +3028,93 @@ function tryMcpLock() {
   return () => submitGate.leave();
 }
 
-function submitMcpShortcut(shortcut) {
+async function submitMcpExecution(goal, options, run) {
+  let outcome = null;
+  const started = await handleUserSubmit(goal, {
+    ...options,
+    mcp: true,
+    mcpRun: run,
+    onRefused: (reason) => {
+      outcome = { ok: false, error: mcpRefusalText(reason) };
+      mcpRuns.complete(run, false);
+    },
+    onComplete: (reply) => {
+      mcpRuns.complete(run, reply.ok);
+      outcome = { ok: true, result: formatRunResult(reply) };
+    },
+  });
+  return outcome || { ok: false, error: started ? t('run.failed') : t('run.startFailed') };
+}
+
+function submitMcpShortcut(shortcut, run) {
   const resolved = resolveShortcutPrompt(shortcut.prompt);
   if (!resolved.ok) return Promise.resolve({ ok: false, error: resolved.error });
   const budget = positiveTokenBudget(shortcut.maxTokens);
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = (payload) => {
-      if (settled) return;
-      settled = true;
-      resolve(payload);
-    };
-    handleUserSubmit(resolved.text, {
-      mcp: true,
-      note: mcpNotice('run_shortcut', { command: shortcut.command }),
-      ...(budget ? { maxTokens: budget } : {}),
-      onRefused: (reason) => finish({ ok: false, error: mcpRefusalText(reason) }),
-      onComplete: (reply) => finish({ ok: true, result: formatRunResult(reply) }),
-    }).then((started) => {
-      if (!started) finish({ ok: false, error: t('run.startFailed') });
-    }).catch((err) => finish({ ok: false, error: err?.message || t('run.failed') }));
-  });
+  return submitMcpExecution(resolved.text, {
+    note: mcpNotice('run_shortcut', { command: shortcut.command }),
+    ...(budget ? { maxTokens: budget } : {}),
+  }, run);
 }
 
 async function handleIncomingMcp(msg) {
-  await refreshSecretVault();
-  cdpController.secretVault = secretVault;
-  const outcome = await handleMcpPanelRequest(msg, {
-    notify: appendMcpNotice,
-    getShortcuts: () => scheduler.getShortcuts(),
-    listHistory: async () => secretVault.redact(await runHistoryStore.list()),
-    getThread: async (id) => secretVault.redact(await runHistoryStore.get(id)),
-    tryLock: tryMcpLock,
-    observeTab: async () => {
-      await refreshActiveTab();
-      if (!currentTab?.id) return null;
-      return secretVault.redact(await cdpController.takeSnapshot(currentTab.id));
-    },
-    submit: submitMcpShortcut,
-  });
-  bridgeClient.replyMcp({ id: msg.id, ...secretVault.redact(outcome) });
+  if (msg?.id === undefined || msg.id === null) return;
+  if (msg.type === 'mcp_timeout') {
+    mcpRuns.cancelRequest(msg.id);
+    return;
+  }
+  const control = msg.tool === 'get_run_status' || msg.tool === 'cancel_run';
+  const execution = msg.tool === 'run_goal' || msg.tool === 'run_shortcut';
+  let release = null;
+  let run = null;
+  if (execution) {
+    release = tryMcpLock();
+    if (!release) {
+      bridgeClient.replyMcp({ id: msg.id, ok: false, error: mcpRefusalText('busy') });
+      return;
+    }
+    run = mcpRuns.reserve(msg.id);
+    if (!run) {
+      release();
+      bridgeClient.replyMcp({ id: msg.id, ok: false, error: mcpRefusalText('busy') });
+      return;
+    }
+  }
+  try {
+    if (!control && !execution) {
+      await refreshSecretVault();
+      cdpController.secretVault = secretVault;
+    }
+    const outcome = await handleMcpPanelRequest(msg, {
+      notify: appendMcpNotice,
+      getShortcuts: () => scheduler.getShortcuts(),
+      getRunStatus: () => mcpRuns.getStatus(currentAgentLoop),
+      cancelRun: (runId) => mcpRuns.cancel(runId),
+      listHistory: async () => secretVault.redact(await runHistoryStore.list()),
+      getThread: async (id) => secretVault.redact(await runHistoryStore.get(id)),
+      tryLock: tryMcpLock,
+      observeTab: async () => {
+        await refreshActiveTab();
+        if (!currentTab?.id) return null;
+        return secretVault.redact(await cdpController.takeSnapshot(currentTab.id));
+      },
+      submit: (shortcut) => submitMcpShortcut(shortcut, run),
+      submitGoal: ({ goal, maxSteps, maxTokens, allowedHosts }) => submitMcpExecution(goal, {
+        mcpGoal: true,
+        maxSteps,
+        maxTokens,
+        allowedHosts,
+        note: mcpNotice('run_goal'),
+      }, run),
+    });
+    if (run?.running) mcpRuns.complete(run, false);
+    bridgeClient.replyMcp({ id: msg.id, ...(control ? outcome : secretVault.redact(outcome)) });
+  } catch (error) {
+    if (run) mcpRuns.complete(run, false);
+    bridgeClient.replyMcp({ id: msg.id, ok: false, error: secretVault.redact(error?.message || t('run.failed')) });
+  } finally {
+    if (run) mcpRuns.release(run);
+    release?.();
+  }
 }
 
 function setupTabListeners() {

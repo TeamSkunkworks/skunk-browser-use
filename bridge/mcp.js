@@ -105,7 +105,7 @@ export function takeStdioMessages(buffer) {
   return { messages, rest };
 }
 
-function postRpc(token, message) {
+export function postRpc(token, message, onNotification = () => {}) {
   const body = JSON.stringify(message);
   const host = bridgeHost();
   const port = bridgePort();
@@ -119,23 +119,54 @@ function postRpc(token, message) {
       headers: {
         'content-type': 'application/json',
         'content-length': Buffer.byteLength(body),
+        accept: 'application/json, text/event-stream',
         authorization: `Bearer ${token}`,
       },
     }, (res) => {
-      const chunks = [];
-      res.on('data', (chunk) => chunks.push(chunk));
-      res.on('end', () => {
-        const text = Buffer.concat(chunks).toString('utf8');
-        if (!text) {
-          resolve(null);
-          return;
-        }
-        try {
-          resolve(JSON.parse(text));
-        } catch (_) {
-          resolve(respond ? rpcError(message.id, -32000, '브리지 응답을 해석하지 못했습니다.') : null);
-        }
-      });
+      if (String(res.headers['content-type'] || '').split(';')[0].trim() === 'text/event-stream') {
+        res.setEncoding('utf8');
+        let buffer = '';
+        let response = null;
+        let malformed = false;
+        const token = message.params?._meta?.progressToken;
+        const consume = (event) => {
+          const data = event.split(/\r?\n/).filter((line) => line.startsWith('data:'))
+            .map((line) => line.slice(5).replace(/^ /, '')).join('\n');
+          if (!data) return;
+          try {
+            const value = JSON.parse(data);
+            if (!isRpcMessageObject(value) || value.jsonrpc !== '2.0') { malformed = true; return; }
+            if (Object.hasOwn(value, 'id')) {
+              if (respond && value.id === message.id) response = value;
+            } else if (respond && token !== undefined && value.method === 'notifications/progress'
+              && value.params?.progressToken === token) onNotification(value);
+          } catch (_) { malformed = true; }
+        };
+        res.on('data', (chunk) => {
+          buffer += chunk;
+          let match;
+          while ((match = /\r?\n\r?\n/.exec(buffer))) {
+            consume(buffer.slice(0, match.index));
+            buffer = buffer.slice(match.index + match[0].length);
+          }
+        });
+        res.on('end', () => {
+          if (buffer.trim()) consume(buffer);
+          resolve(response || (respond ? rpcError(message.id, -32000, malformed
+            ? '브리지 응답을 해석하지 못했습니다.' : '브리지 응답이 완료되지 않았습니다.') : null));
+        });
+      } else {
+        const chunks = [];
+        res.on('data', (chunk) => chunks.push(chunk));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          if (!text) { resolve(null); return; }
+          try { resolve(JSON.parse(text)); } catch (_) {
+            resolve(respond ? rpcError(message.id, -32000, '브리지 응답을 해석하지 못했습니다.') : null);
+          }
+        });
+      }
+      res.on('error', () => resolve(respond ? rpcError(message.id, -32000, '브리지 연결이 끊어졌습니다.') : null));
     });
     req.on('error', () => {
       resolve(respond ? rpcError(message.id, -32000, '브리지에 연결할 수 없습니다. npm start로 브리지를 실행하세요.') : null);
@@ -147,7 +178,7 @@ function postRpc(token, message) {
 export async function runMcpStdio({
   input = process.stdin,
   token = loadToken(),
-  post = (message) => postRpc(token, message),
+  post = (message, onNotification) => postRpc(token, message, onNotification),
   write = writeMessage,
 } = {}) {
   let buffer = Buffer.alloc(0);
@@ -166,7 +197,12 @@ export async function runMcpStdio({
       return;
     }
     const task = Promise.resolve().then(async () => {
-      const response = await post(message);
+      const response = await post(message, (notification) => {
+        const token = message.params?._meta?.progressToken;
+        if (expectsResponse(message) && token !== undefined
+          && notification?.jsonrpc === '2.0' && notification.method === 'notifications/progress'
+          && notification.params?.progressToken === token) write(notification);
+      });
       if (response && expectsResponse(message)) write(response);
     }).catch((err) => {
       process.stderr.write(`${err?.message || err}\n`);

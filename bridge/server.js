@@ -15,7 +15,8 @@ import { normalizeUserInstructions } from '../extension/user-instructions.js';
 import { modelScreenFrameFits } from '../extension/agent/screen-capture.js';
 import { pickDefaultModel } from '../extension/model-options.js';
 import { handleMcpRpc, incomingQueryScope } from './mcp-protocol.js';
-import { completeMcpResult, dispatchMcpTool, forgetMcpPanel, noteMcpPanel } from './mcp-hub.js';
+import { MCP_GOAL_ERRORS, mcpGoalActionError, normalizeMcpAllowedHosts } from '../extension/mcp-policy.js';
+import { completeMcpResult, dispatchMcpTool, forgetMcpPanel, forwardMcpProgress, noteMcpPanel } from './mcp-hub.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -110,6 +111,31 @@ export function extractHttpToken(req) {
 }
 
 const clientRuns = new WeakMap();
+const mcpGoalRuns = new WeakMap();
+
+function goalRestriction(ws, msg) {
+  let runs = mcpGoalRuns.get(ws);
+  const runId = typeof msg.runId === 'string' ? msg.runId : '';
+  if (!runId.trim() && (msg.type === 'query_action' || msg.type === 'local_action')
+    && (msg.mcpGoal === true || runs?.size)) {
+    return { allowedHosts: [], error: 'MCP goal runId is required' };
+  }
+  let restriction = runs?.get(runId);
+  if (msg.type === 'query_action' && msg.mcpGoal === true && !restriction) {
+    let error = '';
+    let allowedHosts = [];
+    try { allowedHosts = normalizeMcpAllowedHosts(msg.allowedHosts); } catch (err) { error = err.message; }
+    restriction = { allowedHosts, error };
+    if (!runs) { runs = new Map(); mcpGoalRuns.set(ws, runs); }
+    runs.set(runId, restriction);
+  }
+  return restriction || null;
+}
+
+function validateGoalAction(action, restriction, currentUrl) {
+  const reason = mcpGoalActionError(action, { allowedHosts: restriction.allowedHosts, currentUrl });
+  if (reason) throw new Error(MCP_GOAL_ERRORS[reason]);
+}
 const pausedRuns = new WeakMap();
 const pausedRunIds = new Set();
 
@@ -252,14 +278,33 @@ async function handleMcpHttp(req, res) {
     mcpJson(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
     return;
   }
+  const stream = message?.method === 'tools/call' && Object.hasOwn(message, 'id')
+    && String(req.headers.accept || '').split(',').some((item) => {
+      const [type, ...parameters] = item.trim().toLowerCase().split(';');
+      return type.trim() === 'text/event-stream' && !parameters.some((param) => /^q\s*=\s*0(?:\.0*)?$/.test(param.trim()));
+    });
+  const sendEvent = (value) => {
+    if (res.destroyed || res.writableEnded) return;
+    if (!res.headersSent) {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
+      res.flushHeaders();
+    }
+    res.write(`event: message\ndata: ${JSON.stringify(value)}\n\n`);
+  };
   const response = await handleMcpRpc(message, {
-    callTool: async (name, args) => {
+    onProgress: stream ? sendEvent : undefined,
+    callTool: async (name, args, context) => {
       console.log(`[Bridge] MCP ${name}`);
-      return dispatchMcpTool(name, args);
+      return dispatchMcpTool(name, args, context);
     },
   });
   if (!response) {
     res.writeHead(202);
+    res.end();
+    return;
+  }
+  if (stream) {
+    sendEvent(response);
     res.end();
     return;
   }
@@ -901,7 +946,8 @@ wss.on('connection', (ws, req) => {
       abortQueries(ws);
     }
 
-    if (msg.type === 'query_action' && msg.mcp === true) {
+    const restriction = goalRestriction(ws, msg);
+    if (msg.type === 'query_action' && (msg.mcp === true || restriction)) {
       msg.scope = incomingQueryScope(msg.scope, true);
       msg.screenToModel = false;
     }
@@ -975,6 +1021,10 @@ wss.on('connection', (ws, req) => {
       completeMcpResult(msg, ws);
       return;
     }
+    if (msg.type === 'mcp_progress') {
+      forwardMcpProgress(msg, ws);
+      return;
+    }
 
     enqueueMessage(ws, async () => {
 
@@ -982,6 +1032,7 @@ wss.on('connection', (ws, req) => {
         console.log('[Bridge] Received stop signal');
         await closeSession(ws);
         await closeSession(ws, isolatedSessions);
+        mcpGoalRuns.delete(ws);
         return ws.send(JSON.stringify({ type: 'stopped', id: msg.id }));
       }
 
@@ -989,6 +1040,7 @@ wss.on('connection', (ws, req) => {
         await closeRunSession(ws, msg.runId);
         forgetRunImages(msg.runId);
         forgetClientRun(ws, msg.runId);
+        mcpGoalRuns.get(ws)?.delete(msg.runId || '');
         return;
       }
 
@@ -1013,6 +1065,7 @@ wss.on('connection', (ws, req) => {
           if (abortCtrl?.signal?.aborted) {
             throw new Error('Operation aborted by user');
           }
+          if (restriction) throw new Error('Local actions are forbidden for MCP goals');
           const runScope = clientRunScope(ws, msg.runId);
           if (!runScope) throw new Error('No run in progress for this local action');
           if (isWiderScope(scope, runScope)) {
@@ -1046,6 +1099,10 @@ wss.on('connection', (ws, req) => {
           if (abortCtrl?.signal?.aborted) {
             throw new Error('Operation aborted by user');
           }
+          if (restriction?.error) throw new Error(restriction.error);
+          if (restriction && (msg.screenshot || (Array.isArray(msg.attachments) && msg.attachments.length))) {
+            throw new Error('Files and screenshots are forbidden for MCP goals');
+          }
           const attachments = normalizeUserImages(msg.attachments);
           if (!attachments.ok) {
             throw new Error(attachments.error);
@@ -1068,6 +1125,7 @@ wss.on('connection', (ws, req) => {
           const scopeNote = scope === 'browser' ? '' : ` · scope ${scope}`;
           console.log(`[Bridge] Querying agy session (${model || 'auto'}${scopeNote}) for step ${step} on ${publicPageUrl(msg.url)}`);
           const result = await askSession(ws, { ...msg, screenshot: screenshot.images[0] ?? null }, abortCtrl.signal);
+          if (restriction) validateGoalAction(result.action, restriction, msg.url);
           const finished = result?.action?.action === 'done';
           if (finished) {
             forgetRunImages(msg.runId);
@@ -1187,6 +1245,7 @@ wss.on('connection', (ws, req) => {
     forgetMcpPanel(ws);
     unmarkRunPaused(ws);
     clientRuns.delete(ws);
+    mcpGoalRuns.delete(ws);
     console.log('[Bridge] Client disconnected');
   });
 

@@ -1,0 +1,310 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { AgentLoop } from '../extension/agent/agent-loop.js';
+import { normalizeMcpAllowedHosts } from '../extension/mcp-policy.js';
+import { createMcpRunController, handleMcpPanelRequest } from '../extension/mcp-panel.js';
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+function harness(t, { getStorage = async () => ({}) } = {}) {
+  const previous = globalThis.chrome;
+  const tabs = new Map([
+    [1, { id: 1, windowId: 1, active: true, url: 'https://example.com/start', title: 'Target' }],
+    [2, { id: 2, windowId: 1, active: false, url: 'https://example.com/private', title: 'Unrelated private tab' }],
+  ]);
+  const calls = { snapshots: [], clicks: [], updates: [], removed: [], modelShots: 0, panelShots: 0, local: 0 };
+  const getTab = async (id) => {
+    if (!tabs.has(id)) throw new Error(`No tab with id: ${id}`);
+    return { ...tabs.get(id) };
+  };
+  globalThis.chrome = {
+    storage: { local: { get: getStorage } },
+    tabs: {
+      get: getTab,
+      query: async () => [...tabs.values()].map((tab) => ({ ...tab })),
+      update: async (id, changes) => {
+        calls.updates.push({ id, ...changes });
+        const tab = { ...await getTab(id), ...changes };
+        tabs.set(id, tab);
+        return tab;
+      },
+      create: async (properties) => {
+        const tab = { id: Math.max(...tabs.keys()) + 1, windowId: 1, ...properties };
+        tabs.set(tab.id, tab);
+        return tab;
+      },
+      remove: async (id) => { calls.removed.push(id); tabs.delete(id); },
+      goBack: async () => { throw new Error('History must not run'); },
+    },
+  };
+  t.after(() => { globalThis.chrome = previous; });
+  const cdp = {
+    async takeSnapshot(id) {
+      calls.snapshots.push(id);
+      return { url: (await getTab(id)).url, title: 'Target', visibleText: 'Page text', interactiveElements: [{ ref: 1, tag: 'button', text: 'Continue' }] };
+    },
+    async click(id) { calls.clicks.push(id); return { ok: true }; },
+    async captureModelShot() { calls.modelShots++; return 'image'; },
+    async capturePanelShot() { calls.panelShots++; return 'image'; },
+  };
+  const queries = [];
+  const queue = [];
+  const bridge = {
+    async queryAction(params) {
+      queries.push(params);
+      return { success: true, action: queue.shift() || { action: 'done', message: 'Completed' }, usage: { totalTokens: 1 } };
+    },
+    async runLocalAction() { calls.local++; return { success: true }; },
+    endRun() {},
+  };
+  const loop = new AgentLoop({ cdpController: cdp, maxSteps: 5 });
+  return {
+    tabs, calls, cdp, bridge, queries, queue, loop,
+    run: (options = {}) => loop.start({ goal: 'Read the page', targetTabId: 1, bridgeClient: bridge, mcpGoal: true, scope: 'full', vision: true, screenToModel: true, runId: 'reserved-goal', ...options }),
+  };
+}
+
+test('goal arguments reject unsafe limits and hosts before submitting', async () => {
+  let submissions = 0;
+  const deps = { submitGoal: async (args) => { submissions++; return { ok: true, result: args }; } };
+  for (const args of [
+    { goal: '' }, { goal: 'x'.repeat(501) }, { goal: 'Read', maxSteps: 0 },
+    { goal: 'Read', maxTokens: Number.MAX_SAFE_INTEGER + 1 }, { goal: 'Read', maxSteps: 1.5 },
+    { goal: 'Read', allowedHosts: ['https://example.com'] }, { goal: 'Read', allowedHosts: ['*.example.com'] },
+    { goal: 'Read', allowedHosts: ['example.com:443'] }, { goal: 'Read', allowedHosts: ['user@example.com'] },
+    { goal: 'Read', allowedHosts: ['example.com/path'] }, { goal: 'Read', allowedHosts: ['127.1'] },
+  ]) {
+    const outcome = await handleMcpPanelRequest({ tool: 'run_goal', args }, deps);
+    assert.equal(outcome.ok, false, JSON.stringify(args));
+  }
+  assert.equal(submissions, 0);
+  const accepted = await handleMcpPanelRequest({ tool: 'run_goal', args: { goal: ' Read ', maxSteps: 2, maxTokens: 100, allowedHosts: ['EXAMPLE.com', 'example.com'] } }, deps);
+  assert.deepEqual(accepted.result, { goal: 'Read', maxSteps: 2, maxTokens: 100, allowedHosts: ['example.com'] });
+  assert.deepEqual(normalizeMcpAllowedHosts(undefined), []);
+});
+
+test('status and stale cancellation do not acquire a lock or invoke data dependencies', async () => {
+  const manual = { isRunning: true, runId: 'manual', currentStep: 7, safeStatus: 'running', runStartedAt: 123, stop() { assert.fail('Manual run stopped'); } };
+  const runs = createMcpRunController();
+  const deps = {
+    getRunStatus: () => runs.getStatus(manual),
+    cancelRun: (id) => runs.cancel(id),
+    tryLock() { assert.fail('Control request acquired a lock'); },
+    getShortcuts() { assert.fail('Control request loaded shortcuts'); },
+  };
+  const status = await handleMcpPanelRequest({ tool: 'get_run_status' }, deps);
+  assert.deepEqual(status, { ok: true, result: { running: true, runId: 'manual', step: 7, statusText: 'running', startedAt: 123 } });
+  assert.deepEqual(await handleMcpPanelRequest({ tool: 'cancel_run' }, deps), { ok: true, result: { status: 'not_running' } });
+  assert.equal((await handleMcpPanelRequest({ tool: 'cancel_run', args: { runId: '' } }, deps)).ok, false);
+});
+
+test('pending MCP reservation cancels without binding or stopping an unrelated loop', () => {
+  const progress = [];
+  const runs = createMcpRunController({ onProgress: (id, status) => progress.push({ id, status }) });
+  const run = runs.reserve('request-1');
+  assert.equal(runs.reserve('busy'), null);
+  assert.equal(progress[0].status.statusText, 'starting');
+  assert.ok(progress[0].status.startedAt > 0);
+  assert.deepEqual(runs.cancel('stale'), { status: 'not_running' });
+  assert.equal(runs.getStatus().running, true);
+  assert.equal(runs.cancel(run.runId).status, 'stopped');
+  assert.equal(runs.bind(run, { stop() { assert.fail('Cancelled reservation was bound'); } }), false);
+  assert.deepEqual(runs.cancel(), { status: 'not_running' });
+  runs.complete(run, true);
+  assert.equal(runs.getStatus().statusText, 'stopped');
+  runs.release(run);
+  assert.deepEqual(runs.getStatus(), { running: false, runId: null, step: 0, statusText: 'idle', startedAt: null });
+});
+
+test('matching cancellation stops only its loop and ignores stale cleanup and untrusted status text', () => {
+  let stops = 0;
+  const progress = [];
+  const runs = createMcpRunController({ onProgress: (id, status) => progress.push({ id, status }) });
+  const first = runs.reserve('first-request');
+  assert.equal(runs.bind(first, { currentStep: 3, stop() { stops++; } }), true);
+  runs.progress(first, 'Page secret query=token', 3);
+  assert.equal(runs.getStatus().statusText, 'starting');
+  assert.equal(runs.cancel(first.runId).status, 'stopped');
+  assert.equal(stops, 1);
+  runs.release(first);
+  const second = runs.reserve('second-request');
+  runs.complete(first, true);
+  runs.release(first);
+  assert.equal(runs.getStatus().runId, second.runId);
+  assert.equal(runs.getStatus().running, true);
+  assert.equal(JSON.stringify(progress).includes('Page secret'), false);
+  assert.deepEqual(Object.keys(runs.getStatus()), ['running', 'runId', 'step', 'statusText', 'startedAt']);
+});
+
+test('timeout cancellation matches the original request even across subsequent runs', () => {
+  let stops = 0;
+  const runs = createMcpRunController();
+  const first = runs.reserve('first');
+  assert.equal(runs.cancelRequest('wrong').status, 'not_running');
+  assert.equal(runs.cancelRequest('first').status, 'stopped');
+  assert.equal(runs.bind(first, { stop() { assert.fail('cancelled request started'); } }), false);
+  runs.release(first);
+  const second = runs.reserve('second');
+  runs.bind(second, { isRunning: true, stop() { stops++; } });
+  assert.equal(runs.cancelRequest('first').status, 'not_running');
+  assert.equal(runs.getStatus().running, true);
+  assert.equal(stops, 0);
+  assert.equal(runs.cancelRequest('second').status, 'stopped');
+  assert.equal(stops, 1);
+});
+
+test('goal runs retain reserved identity and never capture either panel or model screenshots', async (t) => {
+  const h = harness(t);
+  h.queue.push({ action: 'click', ref: 1 }, { action: 'done', message: 'Read' });
+  const result = await h.run({ allowedHosts: ['EXAMPLE.com'], maxSteps: 2, maxTokens: 20 });
+  assert.equal(result.success, true);
+  assert.equal(h.loop.runId, 'reserved-goal');
+  assert.equal(h.loop.maxSteps, 2);
+  assert.equal(h.loop.maxTokens, 20);
+  assert.equal(h.calls.modelShots, 0);
+  assert.equal(h.calls.panelShots, 0);
+  assert.equal(h.queries.length, 2);
+  for (const query of h.queries) {
+    assert.equal(query.scope, 'browser');
+    assert.equal(query.mcp, true);
+    assert.equal(query.mcpGoal, true);
+    assert.equal(query.screenToModel, false);
+    assert.equal(query.screenshot, undefined);
+    assert.deepEqual(query.allowedHosts, ['example.com']);
+  }
+});
+
+test('MCP allowed hosts do not bypass risky-action confirmation', async (t) => {
+  const h = harness(t);
+  h.cdp.takeSnapshot = async (id) => {
+    h.calls.snapshots.push(id);
+    return { url: h.tabs.get(id).url, title: 'Target', visibleText: '', interactiveElements: [{ ref: 1, tag: 'button', text: '결제' }] };
+  };
+  const prompts = [];
+  h.queue.push({ action: 'click', ref: 1 });
+  const result = await h.run({
+    allowedHosts: ['example.com'],
+    confirmRiskyActions: true,
+    onConfirmRisky: async (risk) => { prompts.push(risk.kind); return 'stop'; },
+  });
+  assert.equal(result.success, false);
+  assert.deepEqual(prompts, ['risky_click']);
+  assert.deepEqual(h.calls.clicks, []);
+});
+
+test('stop during initial vault refresh cannot reset the reserved run into executing', async (t) => {
+  const gate = deferred();
+  const h = harness(t, { getStorage: () => gate.promise });
+  const pending = h.run();
+  assert.equal(h.loop.runId, 'reserved-goal');
+  assert.equal(h.loop.isRunning, true);
+  h.loop.stop();
+  gate.resolve({});
+  const result = await pending;
+  assert.equal(result.success, false);
+  assert.equal(h.loop.isRunning, false);
+  assert.deepEqual(h.calls.snapshots, []);
+  assert.deepEqual(h.queries, []);
+  assert.deepEqual(h.calls.clicks, []);
+});
+
+test('current-tab goal rejects navigation, tab changes, history, and file actions before effects', async (t) => {
+  const h = harness(t);
+  await h.run();
+  h.loop.isStopped = false;
+  for (const action of [
+    { action: 'navigate', url: 'https://example.com/next' }, { action: 'new_tab', url: 'https://example.com/next' },
+    { action: 'switch_tab', tabId: 2 }, { action: 'close_tab', tabId: 1 }, { action: 'history', go: 'back' },
+    { action: 'shell', command: 'echo no' }, { action: 'read_file', path: 'private.txt' },
+    { action: 'upload', path: 'private.txt' }, { action: 'save_pdf' }, { action: 'screenshot' },
+    { action: 'javascript', code: 'fetch("https://evil.test")' }, { action: 'call_tool', tool: 'send-data' },
+  ]) {
+    const result = await h.loop.executeAction(action);
+    assert.equal(result.ok, false, action.action);
+    assert.match(result.reason, /^mcp_/);
+  }
+  assert.deepEqual(h.calls.updates, []);
+  assert.deepEqual(h.calls.removed, []);
+  assert.equal(h.calls.local, 0);
+});
+
+test('allowlisted goal blocks an entire unsafe batch and cannot switch to unrelated same-host tabs', async (t) => {
+  const h = harness(t);
+  h.queue.push({ action: 'batch', actions: [{ action: 'click', ref: 1 }, { action: 'navigate', url: 'https://example.com.evil.test/' }] });
+  await h.run({ allowedHosts: ['example.com'] });
+  assert.deepEqual(h.calls.clicks, []);
+  assert.deepEqual(h.calls.updates, []);
+  h.loop.isStopped = false;
+  assert.equal((await h.loop.executeAction({ action: 'switch_tab', tabId: 2 })).reason, 'mcp_tab_not_allowed');
+  assert.equal((await h.loop.executeAction({ action: 'history', go: 'back' })).ok, false);
+  const listed = await h.loop.executeAction({ action: 'list_tabs' });
+  assert.equal(listed.detail.includes('Unrelated private tab'), false);
+});
+
+test('goal reload accepts normalized casing and credentialed destinations block a whole batch', async (t) => {
+  const h = harness(t);
+  const reloads = [];
+  chrome.tabs.reload = async (id) => { reloads.push(id); };
+  h.queue.push({ action: 'history', go: 'RELOAD' });
+  assert.equal((await h.run({ allowedHosts: ['example.com'] })).success, true);
+  assert.deepEqual(reloads, [1]);
+  h.queue.push({
+    action: 'batch',
+    actions: [{ action: 'click', ref: 1 }, { action: 'navigate', url: 'https://user:password@example.com/next' }],
+  });
+  await h.run({ allowedHosts: ['example.com'] });
+  assert.deepEqual(h.calls.clicks, []);
+  assert.deepEqual(h.calls.updates, []);
+  assert.ok(h.loop.history.some((row) => row.status === 'failed'));
+});
+
+test('current-tab goal ignores page popups and never falls back to an arbitrary tab after target closes', async (t) => {
+  const h = harness(t);
+  h.cdp.click = async (id) => {
+    h.calls.clicks.push(id);
+    h.tabs.set(3, { id: 3, openerTabId: 1, windowId: 1, url: 'https://outside.test/', active: true });
+    return { ok: true };
+  };
+  h.queue.push({ action: 'click', ref: 1 });
+  assert.equal((await h.run()).success, true);
+  assert.equal(h.loop.targetTabId, 1);
+  assert.deepEqual(h.calls.snapshots, [1, 1]);
+  assert.deepEqual(h.calls.updates, []);
+  h.cdp.click = async () => { h.tabs.delete(1); return { ok: true }; };
+  h.queue.push({ action: 'click', ref: 1 });
+  await assert.rejects(h.run(), /대상 탭을 찾을 수 없습니다/);
+  assert.equal(h.calls.snapshots.includes(2), false);
+  assert.equal(h.calls.snapshots.includes(3), false);
+});
+
+test('disallowed initial hosts and redirected destinations are never sent to the model', async (t) => {
+  const h = harness(t);
+  h.tabs.get(1).url = 'https://outside.test/';
+  await assert.rejects(h.run({ allowedHosts: ['example.com'] }), /mcp_host_not_allowed/);
+  assert.deepEqual(h.calls.snapshots, []);
+  assert.deepEqual(h.queries, []);
+  h.tabs.get(1).url = 'https://example.com/start';
+  h.cdp.click = async () => { h.tabs.get(1).url = 'https://outside.test/redirected'; return { ok: true }; };
+  h.queue.push({ action: 'click', ref: 1 });
+  await assert.rejects(h.run({ allowedHosts: ['example.com'] }), /mcp_host_not_allowed/);
+  assert.equal(h.queries.length, 1);
+  assert.equal(h.queries[0].url, 'https://example.com/start');
+  assert.deepEqual(h.calls.snapshots, [1]);
+});
+
+test('completed MCP loop cannot be stopped again while its completion cleanup is pending', () => {
+  let stops = 0;
+  const runs = createMcpRunController();
+  const run = runs.reserve('completion-request');
+  const loop = { isRunning: true, currentStep: 1, stop() { stops++; } };
+  runs.bind(run, loop);
+  runs.progress(run, 'completed', 1);
+  loop.isRunning = false;
+  assert.equal(runs.getStatus().running, false);
+  assert.deepEqual(runs.cancel(run.runId), { status: 'not_running' });
+  assert.equal(stops, 0);
+});

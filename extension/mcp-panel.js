@@ -3,13 +3,92 @@ import { publicPageUrl } from './agent/page-tools.js';
 import { t } from './i18n.js';
 import { searchThreads } from './run-history.js';
 import { DEFAULT_EXEC_SCOPE } from './agent/exec-scope.js';
+import { normalizeMcpAllowedHosts } from './mcp-policy.js';
 
-export const MCP_TOOL_NAMES = Object.freeze(['run_shortcut', 'get_run_history', 'observe_current_tab']);
+export const MCP_TOOL_NAMES = Object.freeze(['run_shortcut', 'run_goal', 'cancel_run', 'get_run_status', 'get_run_history', 'observe_current_tab']);
 export const MCP_RUN_SCOPE = DEFAULT_EXEC_SCOPE;
 const TEXT_LIMIT = 4000;
 const ELEMENT_LIMIT = 80;
 const HISTORY_LIMIT_DEFAULT = 10;
 const HISTORY_LIMIT_MAX = 20;
+const RUN_STATUSES = new Set(['idle', 'starting', 'running', 'paused', 'completed', 'stopped', 'error']);
+
+export function createMcpRunController({ onProgress = () => {}, onStop = (loop) => loop.stop() } = {}) {
+  let active = null;
+  const snapshot = (run) => ({
+    running: Boolean(run?.running),
+    runId: run?.runId || null,
+    step: Number.isSafeInteger(run?.step) && run.step >= 0 ? run.step : 0,
+    statusText: RUN_STATUSES.has(run?.statusText) ? run.statusText : 'idle',
+    startedAt: Number(run?.startedAt) || null,
+  });
+  const publish = (run) => onProgress(run.requestId, snapshot(run));
+  return {
+    reserve(requestId) {
+      if (active) return null;
+      active = {
+        requestId,
+        runId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        step: 0,
+        startedAt: Date.now(),
+        running: true,
+        statusText: 'starting',
+        loop: null,
+        cancelled: false,
+      };
+      publish(active);
+      return active;
+    },
+    bind(run, loop) {
+      if (active !== run || !run.running) return false;
+      run.loop = loop;
+      return true;
+    },
+    progress(run, statusText, step) {
+      if (!run || active !== run || !run.running) return;
+      if (RUN_STATUSES.has(statusText)) run.statusText = statusText;
+      if (Number.isSafeInteger(step) && step >= 0) run.step = step;
+      publish(run);
+    },
+    complete(run, ok) {
+      if (active !== run) return;
+      run.running = false;
+      run.statusText = run.cancelled ? 'stopped' : ok ? 'completed' : 'error';
+      if (Number.isSafeInteger(run.loop?.currentStep)) run.step = run.loop.currentStep;
+      publish(run);
+    },
+    release(run) {
+      if (active === run) active = null;
+    },
+    cancel(runId) {
+      if (!active?.running || active.loop?.isRunning === false || (runId !== undefined && runId !== active.runId)) return { status: 'not_running' };
+      const run = active;
+      run.cancelled = true;
+      run.running = false;
+      run.statusText = 'stopped';
+      if (run.loop) onStop(run.loop);
+      publish(run);
+      return { status: 'stopped', runId: run.runId };
+    },
+    cancelRequest(requestId) {
+      if (typeof requestId !== 'string' || !requestId || active?.requestId !== requestId) return { status: 'not_running' };
+      return this.cancel(active.runId);
+    },
+    getStatus(loop) {
+      if (active) {
+        if (Number.isSafeInteger(active.loop?.currentStep)) active.step = active.loop.currentStep;
+        return snapshot({ ...active, running: active.running && active.loop?.isRunning !== false });
+      }
+      return loop?.isRunning ? snapshot({
+        running: true,
+        runId: loop.runId,
+        step: loop.currentStep,
+        statusText: loop.safeStatus,
+        startedAt: loop.runStartedAt,
+      }) : snapshot(null);
+    },
+  };
+}
 
 function clip(text, limit) {
   const value = String(text ?? '');
@@ -42,6 +121,7 @@ export function missingShortcutMessage(command, shortcuts) {
 
 export function mcpNotice(tool, args = {}) {
   if (tool === 'run_shortcut') return t('mcp.notice.runShortcut', { command: normalizeShortcutCommand(args.command) }).trim();
+  if (tool === 'run_goal') return t('mcp.notice.runGoal');
   if (tool === 'get_run_history') return t('mcp.notice.history');
   if (tool === 'observe_current_tab') return t('mcp.notice.observe');
   return t('mcp.notice.request');
@@ -49,6 +129,7 @@ export function mcpNotice(tool, args = {}) {
 
 export function mcpRefusalText(reason) {
   if (reason === 'busy') return t('mcp.refusal.busy');
+  if (reason === 'stopped') return t('mcp.refusal.stopped');
   if (reason === 'bridge_offline') return t('mcp.refusal.bridgeOffline');
   if (reason === 'agy_not_ready') return t('mcp.refusal.agyNotReady');
   if (reason === 'no_tab') return t('mcp.refusal.noTab');
@@ -141,6 +222,25 @@ export async function handleMcpPanelRequest(msg, deps) {
   const args = msg?.args && typeof msg.args === 'object' && !Array.isArray(msg.args) ? msg.args : {};
   if (!MCP_TOOL_NAMES.includes(tool)) {
     return { ok: false, error: t('mcp.error.toolNotExposed') };
+  }
+  if (tool === 'get_run_status') return { ok: true, result: deps.getRunStatus() };
+  if (tool === 'cancel_run') {
+    if (args.runId !== undefined && (typeof args.runId !== 'string' || !args.runId.trim() || args.runId.length > 100)) {
+      return { ok: false, error: t('mcp.error.invalidRunId') };
+    }
+    return { ok: true, result: deps.cancelRun(args.runId) };
+  }
+  if (tool === 'run_goal') {
+    if (typeof args.goal !== 'string' || !args.goal.trim() || args.goal.length > 500) return { ok: false, error: t('mcp.error.invalidGoal') };
+    for (const key of ['maxSteps', 'maxTokens']) {
+      if (args[key] !== undefined && (!Number.isSafeInteger(args[key]) || args[key] <= 0)) return { ok: false, error: t('mcp.error.invalidBudget', { key }) };
+    }
+    try {
+      const allowedHosts = normalizeMcpAllowedHosts(args.allowedHosts);
+      return deps.submitGoal({ ...args, goal: args.goal.trim(), allowedHosts });
+    } catch (error) {
+      return { ok: false, error: error.message };
+    }
   }
   if (tool === 'get_run_history') {
     deps.notify?.(mcpNotice(tool, args));
