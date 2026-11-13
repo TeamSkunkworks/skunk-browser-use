@@ -7,9 +7,27 @@ import { LOCAL_ACTIONS, normalizeExecScope } from './exec-scope.js';
 import { modelScreenAllowed, modelScreenFrameFits, shouldSendModelFrame } from './screen-capture.js';
 import { captureReplayStep, normalizeReplayPath, replayGuard, replayPathContainsInput, resolveReplayAction, sameReplayGuard } from './replay.js';
 import { createSecretVault } from '../secret-values.js';
+import {
+  classifyRiskyAction,
+  createRiskyState,
+  isSamePointTarget,
+  markRiskyAllowed,
+  normalizeAllowedHosts,
+  originKeyOf,
+  recordInitialOrigin,
+} from './risky-actions.js';
 import { normalizeUserNote } from '../user-instructions.js';
 
 export { pageSignature };
+
+const SCHEDULED_ALLOWED_RISK_KINDS = new Set([
+  'new_origin', 'history_navigation', 'javascript', 'site_tool', 'drag',
+  'dialog', 'press_key', 'press_enter', 'upload', 'close_tab',
+]);
+
+export function isScheduledRiskAllowed(kind) {
+  return SCHEDULED_ALLOWED_RISK_KINDS.has(kind);
+}
 
 const STALL_EXEMPT = new Set([
   'scroll',
@@ -164,7 +182,12 @@ export function describeRunResult(result) {
   if (result?.success) {
     return { ok: true, text: result.message || '목표를 성공적으로 완수했습니다.', metrics };
   }
-  return { ok: false, text: result?.reason || '작업이 중단되었습니다.', metrics };
+  return {
+    ok: false,
+    ...(result?.outcome ? { outcome: result.outcome } : {}),
+    text: result?.reason || '작업이 중단되었습니다.',
+    metrics,
+  };
 }
 
 function continuationGoal(goal) {
@@ -269,6 +292,10 @@ export class AgentLoop {
     maxUnchangedSteps = 6,
     maxReadChunks = DEFAULT_MAX_READ_CHUNKS,
     maxTokens = null,
+    confirmRiskyActions = false,
+    allowRisky = false,
+    allowedHosts = [],
+    onConfirmRisky = null,
     panelShotWaitMs = 1500,
   } = {}) {
     this.cdpController = cdpController;
@@ -286,6 +313,12 @@ export class AgentLoop {
     this.maxUnchangedSteps = maxUnchangedSteps != null ? maxUnchangedSteps : 6;
     this.maxReadChunks = maxReadChunks != null ? maxReadChunks : DEFAULT_MAX_READ_CHUNKS;
     this.maxTokens = maxTokens != null ? maxTokens : null;
+    this.confirmRiskyActions = confirmRiskyActions === true;
+    this.allowRisky = allowRisky === true;
+    this.allowedHosts = normalizeAllowedHosts(allowedHosts);
+    this.onConfirmRisky = typeof onConfirmRisky === 'function' ? onConfirmRisky : null;
+    this.riskyState = createRiskyState({ allowedHosts: this.allowedHosts });
+    this.initialOriginRecorded = false;
     this.panelShotWaitMs = panelShotWaitMs;
 
     this.isRunning = false;
@@ -309,6 +342,7 @@ export class AgentLoop {
     this.returnTabIds = [];
     this.actionStartedAt = 0;
     this.knownTabIds = new Set();
+    this.preExistingTabIds = new Set();
     this.threadContext = [];
     this.repeatState = null;
     this.observeFailures = { key: '', count: 0 };
@@ -717,6 +751,11 @@ export class AgentLoop {
     userInstructions,
     replayPath,
     replayInputs,
+    confirmRiskyActions,
+    allowRisky,
+    allowedHosts,
+    confirmedOrigins,
+    onConfirmRisky,
   }) {
     await this.refreshSecretVault();
     goal = this.secretVault.redact(goal);
@@ -740,6 +779,16 @@ export class AgentLoop {
     if (maxReadChunks !== undefined) this.maxReadChunks = maxReadChunks != null ? maxReadChunks : DEFAULT_MAX_READ_CHUNKS;
     if (maxTokens !== undefined) this.maxTokens = maxTokens;
     if (closeTabsOnSuccess !== undefined) this.closeTabsOnSuccess = closeTabsOnSuccess === true;
+    if (confirmRiskyActions !== undefined) this.confirmRiskyActions = confirmRiskyActions === true;
+    if (allowRisky !== undefined) this.allowRisky = allowRisky === true;
+    if (allowedHosts !== undefined) this.allowedHosts = normalizeAllowedHosts(allowedHosts);
+    if (onConfirmRisky !== undefined) this.onConfirmRisky = typeof onConfirmRisky === 'function' ? onConfirmRisky : null;
+    this.riskyState = createRiskyState({
+      allowedHosts: this.allowedHosts,
+      confirmedOrigins: resume ? (confirmedOrigins ?? resume?.confirmedOrigins ?? []) : confirmedOrigins,
+    });
+    this.initialOriginRecorded = Boolean(resume);
+    this.lastObservedOrigin = resume ? '' : null;
     this.goal = resume ? continuationGoal(goal) : goal;
     this.pendingAttachments = Array.isArray(attachments) ? attachments : [];
     this.targetTabId = targetTabId;
@@ -831,7 +880,7 @@ export class AgentLoop {
           return { success: false, reason };
         }
 
-        if (this.maxDurationMs && (Date.now() - startTime) >= this.maxDurationMs) {
+        if (this.maxDurationMs && (Date.now() - this.runStartedAt) >= this.maxDurationMs) {
           const reason = this.isScheduled
             ? `예약 실행 최대 제한 시간(${Math.round(this.maxDurationMs / 1000)}초)에 도달하여 작업을 중단했습니다.`
             : `최대 실행 시간을 초과했습니다. ${this.formatProgressSummary()}이어서 할까요?`;
@@ -879,6 +928,16 @@ export class AgentLoop {
         this.targetWindowId = tab.windowId;
 
         if (this.isStopped) break;
+        const observedOrigin = originKeyOf(tab.url);
+        if (this.lastObservedOrigin !== null && observedOrigin !== this.lastObservedOrigin) {
+          const decision = await this.enforceRiskyAction({ url: '' }, { action: 'observe_origin', url: tab.url });
+          if (decision.status !== 'allow') {
+            const reason = decision.reason || '미확인 출처에서 실행을 계속하지 않고 중지했습니다.';
+            this.stop(reason);
+            return { success: false, ...(decision.status === 'needs_confirm' ? { outcome: 'needs_confirm' } : {}), reason };
+          }
+        }
+        this.lastObservedOrigin = observedOrigin;
 
         this.observeFailureReason = '';
         const snapshotStartedAt = Date.now();
@@ -916,6 +975,10 @@ export class AgentLoop {
 
         snapshot = this.secretVault.redact(snapshot);
         if (this.isStopped) break;
+        if (!this.initialOriginRecorded) {
+          recordInitialOrigin(this.riskyState, tab?.url || snapshot.url);
+          this.initialOriginRecorded = true;
+        }
 
         const signature = pageSignature(snapshot);
         const lastActionType = this.repeatState?.lastActionType || '';
@@ -1201,9 +1264,22 @@ export class AgentLoop {
           const batchResult = await this.runBatch(snapshot, action, modelReason);
           if (batchResult?.aborted) {
             this.stop();
-            return { success: false, reason: batchResult.reason };
+            return batchResult.outcome
+              ? { success: false, outcome: batchResult.outcome, reason: batchResult.reason }
+              : { success: false, reason: batchResult.reason };
           }
           if (this.isStopped) break;
+          continue;
+        }
+
+        const riskyDecision = await this.enforceRiskyAction(snapshot, action, targetElement);
+        if (riskyDecision.status === 'needs_confirm') {
+          return { success: false, outcome: 'needs_confirm', reason: riskyDecision.reason };
+        }
+        if (riskyDecision.status === 'stop') {
+          return { success: false, reason: riskyDecision.reason };
+        }
+        if (riskyDecision.status === 'skip') {
           continue;
         }
 
@@ -1269,6 +1345,7 @@ export class AgentLoop {
     const subActions = Array.isArray(action?.actions) ? action.actions : [];
     const total = subActions.length;
     const initialTabId = this.targetTabId;
+    let batchCurrentUrl = snapshot?.url || '';
 
     for (let i = 0; i < total; i++) {
       if (this.isStopped) break;
@@ -1277,6 +1354,20 @@ export class AgentLoop {
       let targetElement = null;
       if (sub?.ref && snapshot?.interactiveElements) {
         targetElement = snapshot.interactiveElements.find((el) => String(el.ref) === String(sub.ref)) || null;
+      }
+      const subSnapshot = batchCurrentUrl === (snapshot?.url || '') ? snapshot : { ...snapshot, url: batchCurrentUrl };
+      const riskyDecision = await this.enforceRiskyAction(subSnapshot, sub, targetElement);
+      if (riskyDecision.status === 'needs_confirm') {
+        return { aborted: true, outcome: 'needs_confirm', reason: riskyDecision.reason };
+      }
+      if (riskyDecision.status === 'stop') {
+        return { aborted: true, reason: riskyDecision.reason };
+      }
+      if (riskyDecision.status === 'skip') {
+        if (i < total - 1) {
+          this.recordBatchInterruption(snapshot, `Stopped after ${i + 1}/${total} actions: user skipped risky action. Remaining actions were not run.`);
+        }
+        return { ok: false };
       }
 
       let outcome;
@@ -1326,6 +1417,7 @@ export class AgentLoop {
             const tab = await ignoreErrorAsync(() => chrome.tabs.get(this.targetTabId), null);
             currentUrl = tab?.url || null;
           }
+          if (currentUrl) batchCurrentUrl = currentUrl;
           if (currentUrl && !urlsEqualIgnoreHash(snapshot?.url, currentUrl)) {
             interruption = 'page navigated';
           }
@@ -1510,9 +1602,146 @@ export class AgentLoop {
 
   async rememberOpenTabs() {
     this.knownTabIds = new Set();
-    if (typeof chrome === 'undefined' || !chrome.tabs?.query) return;
-    const tabs = await ignoreErrorAsync(() => chrome.tabs.query({}), []);
-    for (const tab of tabs) this.knownTabIds.add(tab.id);
+    this.preExistingTabIds = new Set();
+    if (typeof chrome !== 'undefined' && chrome.tabs?.query) {
+      const tabs = await ignoreErrorAsync(() => chrome.tabs.query({}), []);
+      for (const tab of tabs) {
+        this.knownTabIds.add(tab.id);
+        if (!this.isScheduled || tab.id !== this.scheduledTabId) {
+          this.preExistingTabIds.add(tab.id);
+        }
+      }
+    }
+    if (!this.isScheduled && Number.isInteger(this.targetTabId)) {
+      this.preExistingTabIds.add(this.targetTabId);
+    }
+  }
+
+  formatStepActionLabel(action) {
+    const actionType = action?.action?.toLowerCase() || '';
+    return `${actionType} ${action?.ref ? `[Ref ${action.ref}]` : ''} ${action?.text ? `"${action.text}"` : ''} ${action?.go || ''} ${action?.tool || ''} ${action?.url ? action.url : ''}`.replace(/\s+/g, ' ').trim();
+  }
+
+  async enforceRiskyAction(snapshot, action, targetElement) {
+    if (!this.confirmRiskyActions) {
+      return { status: 'allow' };
+    }
+    const actionType = action?.action?.toLowerCase() || '';
+    let closingTab = null;
+    if (actionType === 'close_tab' && typeof chrome !== 'undefined' && chrome.tabs?.get) {
+      const closingId = Number(action.tabId) || this.targetTabId;
+      if (closingId) {
+        closingTab = await ignoreErrorAsync(() => chrome.tabs.get(closingId), null);
+      }
+    }
+    let inspectedElement = null;
+    const needsPointInspect = (actionType === 'click_at' || actionType === 'click' || actionType === 'double_click' || actionType === 'right_click' || actionType === 'drag')
+      && (action?.ref === undefined || action?.ref === null || action?.ref === '')
+      && action?.x != null
+      && action?.y != null;
+    if (needsPointInspect && typeof this.cdpController?.inspectPoint === 'function') {
+      inspectedElement = await ignoreErrorAsync(() => this.cdpController.inspectPoint(this.targetTabId, { x: action.x, y: action.y }), null);
+    }
+    const risky = classifyRiskyAction({
+      action,
+      targetElement,
+      inspectedElement,
+      currentUrl: snapshot?.url || '',
+      state: this.riskyState,
+      preExistingTabIds: this.preExistingTabIds,
+      openedTabIds: this.openedTabIds,
+      scheduledTabId: this.scheduledTabId,
+      targetTabId: this.targetTabId,
+      closingTab,
+      secretCount: this.secretVault.entries.length,
+      normalizeUrl,
+    });
+    if (!risky) return { status: 'allow' };
+    if (this.isScheduled && this.allowRisky && isScheduledRiskAllowed(risky.kind)) {
+      return { status: 'allow' };
+    }
+    const formattedAction = this.formatStepActionLabel(action);
+    if (this.isScheduled || !this.onConfirmRisky) {
+      const reason = `안전 모드가 켜져 있어 확인이 필요한 동작(${risky.actionLabel} · ${risky.targetHost})에서 실행을 멈췄습니다.`;
+      this.onStepLog({
+        step: this.currentStep,
+        url: snapshot?.url || '',
+        action: formattedAction,
+        reason,
+        badge: 'blocked',
+        status: '확인 필요',
+      });
+      this.onStatusChange({ status: 'error', text: reason });
+      this.stop(reason);
+      return { status: 'needs_confirm', reason };
+    }
+    const waitStartedAt = Date.now();
+    const signal = this.abortController?.signal;
+    const decision = await new Promise((resolve) => {
+      let settled = false;
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener('abort', onAbort);
+        resolve(value);
+      };
+      const onAbort = () => finish('stop');
+      if (signal?.aborted || this.isStopped) {
+        onAbort();
+        return;
+      }
+      signal?.addEventListener('abort', onAbort, { once: true });
+      Promise.resolve(this.onConfirmRisky({ ...risky, step: this.currentStep, signal }))
+        .then(finish, () => finish('stop'));
+    });
+    const waitMs = Math.max(0, Date.now() - waitStartedAt);
+    if (this.runStartedAt) this.runStartedAt += waitMs;
+    if (this.isStopped || decision === 'stop') {
+      const stopReason = '사용자가 실행을 중지했습니다.';
+      if (!this.isStopped) {
+        this.onStepLog({
+          step: this.currentStep,
+          url: snapshot?.url || '',
+          action: formattedAction,
+          reason: stopReason,
+          badge: 'blocked',
+          status: '중지됨',
+        });
+        this.onStatusChange({ status: 'stopped', text: stopReason });
+        this.stop(stopReason);
+      }
+      return { status: 'stop', reason: this.stopReason || stopReason };
+    }
+    const pointChanged = decision === 'allow'
+      && needsPointInspect
+      && !isSamePointTarget(inspectedElement, await ignoreErrorAsync(() => this.cdpController?.inspectPoint?.(this.targetTabId, { x: action.x, y: action.y }), null));
+    if (decision === 'skip' || pointChanged) {
+      this.consecutiveFailures = { key: '', count: 0 };
+      this.replayRecordingInvalid = true;
+      this.activeReplay = null;
+      const skipReason = pointChanged
+        ? '확인 뒤 클릭 대상을 다시 확인하지 못했거나 대상이 바뀌어 이번 동작을 실행하지 않았습니다. 이 동작을 다시 시도하지 말고 새 스냅샷에서 대상을 다시 확인하세요.'
+        : '사용자가 이번 동작을 건너뛰었습니다. 이 동작을 다시 시도하지 말고 다른 방법을 찾거나 사용자에게 안내하세요.';
+      this.recordHistory(snapshot, action, 'skipped', skipReason);
+      this.onStepLog({
+        step: this.currentStep,
+        url: snapshot?.url || '',
+        action: formattedAction,
+        reason: pointChanged ? '확인 후 클릭 대상을 다시 확인하지 못했거나 대상이 바뀌어 실행하지 않았습니다.' : '사용자 확인에서 이번 동작을 건너뛰었습니다.',
+        badge: 'auto',
+        status: '건너뜀',
+      });
+      this.onStatusChange({ status: 'running', text: `Step ${this.currentStep} 건너뜀` });
+      return { status: 'skip' };
+    }
+    if (decision === 'allow') {
+      markRiskyAllowed(this.riskyState, risky);
+      this.onStatusChange({ status: 'running', text: '작업 진행 중' });
+      return { status: 'allow' };
+    }
+    const stopReason = '사용자가 실행을 중지했습니다.';
+    this.stop(stopReason);
+    return { status: 'stop', reason: stopReason };
   }
 
   async maybeFollowOpenedTab(snapshotBefore) {

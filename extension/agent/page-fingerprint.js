@@ -193,7 +193,7 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
     }
     for (const el of nodes) {
       const r = el.getBoundingClientRect();
-      clipKeys.push(clippingKey(el));
+      clipKeys.push(JSON.stringify([clippingKey(el), el.getAttribute('type'), el.getAttribute('formaction'), el.form?.getAttribute('action'), el.baseURI, el.form?.baseURI]));
       const shown = r.width >= 1 && r.height >= 1 && !blockedBy(el);
       controls.push({
         tag: String(el.tagName || '').toLowerCase(),

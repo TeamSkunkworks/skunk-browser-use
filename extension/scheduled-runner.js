@@ -158,6 +158,7 @@ export function createScheduledRunner({
         isScheduled: true,
         ...(maxTokens ? { maxTokens } : {}),
         ...(closeTabsOnSuccess ? { closeTabsOnSuccess: true } : {}),
+        ...(shortcut.allowRisky === true ? { allowRisky: true } : {}),
         notifyOnChangeOnly: shortcut.notifyOnChangeOnly === true,
         ...(shortcut.replayPath && resolved.text === shortcut.prompt ? { replayPath: shortcut.replayPath } : {}),
         shortcutId,
