@@ -1497,6 +1497,24 @@ run('상태 확인 예외는 배지를 갱신하고 오래된 실패는 최신 �
     });
   }));
 
+run('좁은 패널: 전송 버튼이 보이고 클릭하여 요청을 보낼 수 있다', () =>
+  openSidepanel({ bridge: answerWith('전송 완료') }, async (page) => {
+    await waitForReady(page);
+    for (const width of [200, 240, 280]) {
+      await page.setViewportSize({ width, height: 800 });
+      const bounds = await page.locator('#btnSend').evaluate((button) => {
+        const rect = button.getBoundingClientRect();
+        return { left: rect.left, right: rect.right, viewport: innerWidth };
+      });
+      assert.ok(bounds.left >= 0 && bounds.right <= bounds.viewport, JSON.stringify(bounds));
+    }
+    await page.setViewportSize({ width: 240, height: 800 });
+    await page.locator('#promptInput').fill(GOAL);
+    await page.locator('#btnSend').click();
+    await waitForText(page, '.turn-answer', '전송 완료');
+  }),
+);
+
 run('좁은 패널: 표는 단어와 가격을 보존하며 가로 스크롤하고 문단과 코드는 기존 표시를 유지한다', () => {
   const longUrl = `https://example.com/${'longpath'.repeat(40)}`;
   const message = [
