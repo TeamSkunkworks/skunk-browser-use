@@ -84,6 +84,16 @@ test('watch read digests the loaded page and closes its tab', async () => {
   assert.deepEqual(tabs.removed, [7]);
 });
 
+test('watch waits for navigation when the initial blank tab reports complete', async () => {
+  const tabs = fakeTabs('https://example.com/news');
+  let calls = 0;
+  tabs.get = async () => ({ id: 7, status: 'complete', url: ++calls === 1 ? 'about:blank' : 'https://example.com/news' });
+  const digest = await readWatchedDigest({ url: 'https://example.com/news', phrase: 'price', tabs, readText: async () => 'price: 10', pollMs: 0 });
+  assert.equal(digest, digestOf('price: 10'));
+  assert.equal(calls, 2);
+  assert.deepEqual(tabs.removed, [7]);
+});
+
 test('watch read rejects a non-text result instead of digesting it', async () => {
   const tabs = fakeTabs('https://example.com/news');
   await assert.rejects(

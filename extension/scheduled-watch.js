@@ -15,7 +15,7 @@ async function waitForComplete(tabs, tabId, timeoutMs, pollMs) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const tab = await tabs.get(tabId);
-    if (tab.status === 'complete') return tab;
+    if (tab.status === 'complete' && tab.url && tab.url !== 'about:blank') return tab;
     if (Date.now() >= deadline) throw Object.assign(new Error('감시할 페이지가 제때 열리지 않았습니다.'), { watchReason: 'timeout' });
     await new Promise((resolve) => setTimeout(resolve, pollMs));
   }
