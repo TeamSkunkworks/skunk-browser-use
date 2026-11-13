@@ -28,8 +28,8 @@ function iconButton(doc, name, label, onClick) {
 }
 
 function outcomePill(doc, outcome, label) {
-  const pill = element(doc, 'span', 'history-outcome', label || outcomeLabel(outcome));
-  pill.dataset.tone = outcome in OUTCOME_LABELS ? outcome : 'error';
+  const pill = element(doc, 'span', 'history-outcome', label || (outcome === 'needs_confirm' ? '확인 필요' : outcomeLabel(outcome)));
+  pill.dataset.tone = outcome === 'needs_confirm' ? 'needs_confirm' : (outcome in OUTCOME_LABELS ? outcome : 'error');
   return pill;
 }
 

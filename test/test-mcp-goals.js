@@ -178,6 +178,24 @@ test('goal runs retain reserved identity and never capture either panel or model
   }
 });
 
+test('MCP allowed hosts do not bypass risky-action confirmation', async (t) => {
+  const h = harness(t);
+  h.cdp.takeSnapshot = async (id) => {
+    h.calls.snapshots.push(id);
+    return { url: h.tabs.get(id).url, title: 'Target', visibleText: '', interactiveElements: [{ ref: 1, tag: 'button', text: '결제' }] };
+  };
+  const prompts = [];
+  h.queue.push({ action: 'click', ref: 1 });
+  const result = await h.run({
+    allowedHosts: ['example.com'],
+    confirmRiskyActions: true,
+    onConfirmRisky: async (risk) => { prompts.push(risk.kind); return 'stop'; },
+  });
+  assert.equal(result.success, false);
+  assert.deepEqual(prompts, ['risky_click']);
+  assert.deepEqual(h.calls.clicks, []);
+});
+
 test('stop during initial vault refresh cannot reset the reserved run into executing', async (t) => {
   const gate = deferred();
   const h = harness(t, { getStorage: () => gate.promise });

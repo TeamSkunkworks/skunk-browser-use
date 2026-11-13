@@ -10,6 +10,7 @@ import { CdpController } from '../extension/agent/cdp-controller.js';
 import { CONTEXT_ROW_TEXT_LIMIT, formatObservationLine, formatObservationLines, getSnapshotScript } from '../extension/agent/dom-snapshot.js';
 import { pageControlFailureReason, PAGE_UNCONTROLLABLE } from '../extension/agent/agent-loop.js';
 import { PAGE_FINGERPRINT_SCRIPT, pageSignature } from '../extension/agent/page-fingerprint.js';
+import { classifyRiskyAction, createRiskyState, isSamePointTarget } from '../extension/agent/risky-actions.js';
 
 const TAB_ID = 1;
 
@@ -909,6 +910,47 @@ run('WebMCP registered tools support observation, discovery and execution', () =
     assert.strictEqual(await page.title(), 'cart request failed');
   })
 );
+
+run('form submit destinations are captured for snapshots and point inspection', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const currentUrl = page.url();
+    await page.setContent(`<base href="https://external.example/base/">
+      <form id="f" action="submit"><button id="default"><span>Continue</span></button>
+        <button id="local" formaction="${currentUrl}">Local</button>
+        <button id="plain" type="button">Plain</button>
+        <button id="reset" type="reset">Reset</button>
+        <input id="input" type="submit" value="Go">
+        <input id="image" type="image" alt="Image" style="width:30px;height:30px">
+      </form><button id="outside" form="f" formaction="other">External</button>`);
+    const state = createRiskyState();
+    const classify = (element, point = false) => classifyRiskyAction({
+      action: point ? { action: 'click_at', x: 1, y: 1 } : { action: 'click', ref: element.ref },
+      ...(point ? { inspectedElement: element } : { targetElement: element }),
+      currentUrl,
+      state,
+    });
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const byId = (id) => snapshot.interactiveElements.find((el) => el.id === id);
+    for (const id of ['default', 'input', 'image', 'outside']) {
+      const element = byId(id);
+      assert.ok(element, id);
+      assert.equal(classify(element)?.kind, 'new_origin', id);
+      const box = await page.locator(`#${id}`).boundingBox();
+      const point = await ctl.inspectPoint(TAB_ID, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+      assert.equal(point.resolvedFormAction, element.resolvedFormAction, id);
+      assert.equal(classify(point, true)?.kind, 'new_origin', id);
+    }
+    assert.equal(byId('default').resolvedFormAction, 'https://external.example/base/submit');
+    assert.equal(byId('outside').resolvedFormAction, 'https://external.example/base/other');
+    for (const id of ['local', 'plain', 'reset']) assert.equal(classify(byId(id)), null, id);
+    const box = await page.locator('#default').boundingBox();
+    const before = await ctl.inspectPoint(TAB_ID, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+    await page.evaluate(() => { document.querySelector('#f').action = 'https://changed.example/next'; });
+    const updated = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.equal(updated.interactiveElements.find((el) => el.id === 'default').resolvedFormAction, 'https://changed.example/next');
+    const after = await ctl.inspectPoint(TAB_ID, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+    assert.equal(isSamePointTarget(before, after), false);
+  }));
 run('shadow root 안에서만 바뀐 화면은 스냅샷 캐시를 무효화한다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent('<div id="host"></div>');

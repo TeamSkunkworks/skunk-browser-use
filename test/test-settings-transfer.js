@@ -17,6 +17,7 @@ const storedSettings = {
   historyMaskInputs: true,
   historyMaxEntries: 50,
   historyMaxDays: 7,
+  confirmRiskyActions: true,
   bridgeToken: 'secret-token',
   bridgePort: 4317,
   runHistoryIndex: [{ id: 'thread-1' }],
@@ -34,6 +35,7 @@ const savedShortcut = {
   maxTokens: 5000,
   closeTabsOnSuccess: true,
   notifyOnChangeOnly: true,
+  allowRisky: true,
 };
 
 test('export contains only the portable settings and drops secrets, bridge state and run history', () => {
@@ -46,6 +48,7 @@ test('export contains only the portable settings and drops secrets, bridge state
     historyMaskInputs: true,
     historyMaxEntries: 50,
     historyMaxDays: 7,
+    confirmRiskyActions: true,
   });
 });
 
@@ -69,10 +72,12 @@ test('exported file records the format, version and export time', () => {
   assert.equal(data.exportedAt, '2026-11-10T01:02:03.000Z');
 });
 
-test('an exported file parses back to the same settings and shortcut entries', () => {
+test('an exported file parses portable settings and shortcut entries without safety mode', () => {
   const data = buildSettingsExport(storedSettings, [savedShortcut], exportedAt);
   const parsed = parseSettingsFile(JSON.stringify(data));
-  assert.deepEqual(parsed.settings, data.settings);
+  const { confirmRiskyActions, ...importableSettings } = data.settings;
+  assert.equal(confirmRiskyActions, true);
+  assert.deepEqual(parsed.settings, importableSettings);
   assert.deepEqual(parsed.shortcuts, [{
     command: '/report',
     title: 'Report',
@@ -95,6 +100,7 @@ test('settings with values outside their allowed range are dropped on parse', ()
       historyMaxEntries: 5000,
       historyMaxDays: 0,
       historyMaskInputs: false,
+      confirmRiskyActions: 'true',
     },
     shortcuts: [],
   });
@@ -124,4 +130,13 @@ test('parse rejects a shortcut without a prompt and names its position', () => {
     shortcuts: [{ command: '/ok', prompt: 'run' }, { command: '/broken' }],
   });
   assert.throws(() => parseSettingsFile(text), /단축어 2번/);
+});
+
+test('confirmRiskyActions is exported but never imported', () => {
+  for (const value of [true, false]) {
+    const exported = buildSettingsExport({ confirmRiskyActions: value }, [], exportedAt);
+    assert.equal(exported.settings.confirmRiskyActions, value);
+    const parsed = parseSettingsFile(JSON.stringify(exported));
+    assert.equal(Object.hasOwn(parsed.settings, 'confirmRiskyActions'), false);
+  }
 });
