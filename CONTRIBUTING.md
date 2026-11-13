@@ -14,6 +14,7 @@
 - 본문에 해결하는 이슈를 연결합니다. 예: `Closes #<이슈번호>`
 - 관련 라벨(`bug`, `enhancement`, `documentation` 등)을 지정합니다.
 - 변경 범위에 맞는 테스트를 실행합니다.
+  - `npm run lint` (기존 미사용 바인딩은 `eslint-suppressions.json`에 기록되어 있으며 새 문제는 수정합니다)
   - `npm test`
   - 크롬 통합 테스트가 영향을 받으면 `npm run test:chromium`
 - CI 필수 검사(`test (24)`, `test-windows`)가 통과해야 머지합니다. 절차는 README의 "CI 및 머지 절차"를 따릅니다.
