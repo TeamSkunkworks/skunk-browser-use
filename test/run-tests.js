@@ -155,6 +155,7 @@ function testPublicPageUrl() {
   console.log('\n[TEST] publicPageUrl keeps only scheme, host, and path of page URLs...');
   assert.strictEqual(publicPageUrl('https://example.com/cb?code=abc123&state=xyz#access_token=SECRET'), 'https://example.com/cb');
   assert.strictEqual(publicPageUrl('https://user:pw@intranet.example:8443/a?x=SECRET'), 'https://intranet.example:8443/a');
+  assert.strictEqual(publicPageUrl('https://user:p@ss@host/x'), 'https://host/x');
   assert.strictEqual(publicPageUrl('http://localhost:8080/reset?token=SECRET#frag'), 'http://localhost:8080/reset');
   assert.strictEqual(publicPageUrl('https://example.com/?code=SECRET'), 'https://example.com/');
   assert.strictEqual(publicPageUrl('example.com/cb?code=SECRET'), 'example.com/cb');

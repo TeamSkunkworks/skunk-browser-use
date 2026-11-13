@@ -30,7 +30,7 @@ export function isScheduledRiskAllowed(kind) {
   return SCHEDULED_ALLOWED_RISK_KINDS.has(kind);
 }
 
-const URL_OR_QUERY_HOST_IN_TEXT = /\b(?:[a-z][a-z\d+.-]*:\/\/[^\s"'`<>()[\]{}]*|(?:localhost|(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z\d](?:[a-z\d-]*[a-z\d])?)(?::\d+)?(?:\/[^\s"'`<>()[\]{}?#]*)?[?#][^\s"'`<>()[\]{}]*)/gi;
+const URL_OR_QUERY_HOST_IN_TEXT = /(?:\b(?:[a-z][a-z\d+.-]*:\/\/[^\s"'`<>()[\]{}]*|(?:localhost|(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z\d](?:[a-z\d-]*[a-z\d])?)(?::\d+)?(?:\/[^\s"'`<>()[\]{}?#]*)?[?#][^\s"'`<>()[\]{}]*)|(?<![^\s"'`<>()[\]{}])\/[^\s"'`<>()[\]{}?#]+[?#][^\s"'`<>()[\]{}]*)/gi;
 
 function redactUrlsInText(value) {
   if (typeof value !== 'string') return value;
@@ -1494,7 +1494,7 @@ export class AgentLoop {
       step: this.currentStep,
       action: 'batch',
       status: 'interrupted',
-      reason,
+      reason: redactUrlsInText(reason),
       url: publicPageUrl(snapshot?.url),
     });
     this.onStepLog({
@@ -1533,7 +1533,7 @@ export class AgentLoop {
       step: this.currentStep,
       action: actionType,
       ref: action?.ref,
-      text: action?.text,
+      text: redactUrlsInText(action?.text),
       url: publicPageUrl(snapshot?.url),
       reason: redactUrlsInText(reason),
       status,

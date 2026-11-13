@@ -237,7 +237,8 @@ test('history sent after model new_tab redacts result URL and preserves surround
     {
       action: 'new_tab',
       url: 'https://oauth.example/first?code=SECRETCODE#token',
-      reason: `Continue (${callback})에서 확인, see oauth.example/cb?code=BARESECRET#tok and https://ko.wikipedia.org/wiki/한국?code=SECRETCODE#token 및 https://a.example/c에서.`,
+      text: 'https://oauth.example/input?code=TEXTSECRET#texttok',
+      reason: `Continue (${callback})에서 확인, see oauth.example/cb?code=BARESECRET#tok, /verify?token=RELSECRET#reltok and https://ko.wikipedia.org/wiki/한국?code=SECRETCODE#token 및 https://a.example/c에서.`,
     },
     { action: 'done', message: 'Done' },
   ]);
@@ -251,10 +252,11 @@ test('history sent after model new_tab redacts result URL and preserves surround
   assert.strictEqual(result.success, true);
   const history = histories[1];
   assert.ok(history);
-  assert.doesNotMatch(JSON.stringify(history), /SECRETCODE|BARESECRET|#token|#tok/);
+  assert.doesNotMatch(JSON.stringify(history), /SECRETCODE|BARESECRET|RELSECRET|TEXTSECRET|#token|#tok|#reltok|#texttok/);
   const entry = history.find((item) => item.action === 'new_tab');
+  assert.strictEqual(entry.text, 'https://oauth.example/input');
   assert.strictEqual(entry.result, 'opened https://oauth.example/first');
-  assert.strictEqual(entry.reason, 'Continue (https://oauth.example/callback)에서 확인, see oauth.example/cb and https://ko.wikipedia.org/wiki/한국 및 https://a.example/c에서.');
+  assert.strictEqual(entry.reason, 'Continue (https://oauth.example/callback)에서 확인, see oauth.example/cb, /verify and https://ko.wikipedia.org/wiki/한국 및 https://a.example/c에서.');
 });
 
 // Mock Chrome API

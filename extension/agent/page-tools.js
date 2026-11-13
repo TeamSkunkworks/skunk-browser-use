@@ -207,7 +207,7 @@ export function formatToolsDetail(result) {
 
 export function publicPageUrl(url) {
   const bare = String(url ?? '').split(/[?#]/)[0];
-  return bare.replace(/^([a-z][a-z\d+.-]*:\/\/)[^/@]+@/i, '$1');
+  return bare.replace(/^([a-z][a-z\d+.-]*:\/\/)[^/]*@/i, '$1');
 }
 
 export const MAX_PDF_BYTES = 50 * 1024 * 1024;
