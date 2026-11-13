@@ -613,7 +613,7 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
     <label>약관 <span contenteditable="true" aria-label="Card number">4111 5555 6666 7777</span> <input id="terms-cb" type="checkbox"></label>
     <div contenteditable="true" aria-label="Card number"><button id="editable-card-btn" type="button">4111 8888 9999 0000</button></div>
     <div contenteditable="true" aria-label="카드 메모">Ordinary card memo</div>
-    <iframe srcdoc="<textarea autocomplete='current-password'>FRAME-PW-SECRET</textarea><div contenteditable='true' aria-label='Card number'>5500000000000004</div><p>Frame visible text</p>"></iframe>
+    <iframe srcdoc="<textarea autocomplete='current-password'>FRAME-PW-SECRET</textarea><div contenteditable='true' aria-label='Card number'>5500000000000004</div><p>Password FRAME-SECRET</p><p>Card number: 4111 9999 8888 7777</p><p>Password must be at least 8 characters</p><p>Frame visible text</p>"></iframe>
     <div id="shadow-host"></div>
     <script>
       document.getElementById('shadow-host').attachShadow({ mode: 'open' }).innerHTML =
@@ -637,6 +637,8 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
     'CVC-SECRET-985731',
     'WRAPPED-EDIT-SECRET-462731',
     'FRAME-PW-SECRET',
+    'FRAME-SECRET',
+    '4111 9999 8888 7777',
     '5500000000000004',
     'SHADOW-PW-SECRET',
     '378282246310005',
@@ -648,7 +650,7 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
     assert.ok(!snapshot.visibleText.includes(secret), `Secret "${secret}" leaked into visibleText:\n${snapshot.visibleText}`);
     assert.ok(!observed.includes(secret), `Secret "${secret}" leaked into interactiveElements:\n${observed}`);
   }
-  for (const visible of ['Public note text', 'Public page heading', 'Plain memo text', 'Frame visible text', 'Shadow visible text', 'Ordinary card memo', 'Order 123 saved', 'Meter label marker', 'Show secret', 'WRAPPED-PUBLIC-TEXT-795321']) {
+  for (const visible of ['Public note text', 'Public page heading', 'Plain memo text', 'Frame visible text', 'Password (filled, 12 chars)', 'Password must be at least 8 characters', 'Shadow visible text', 'Ordinary card memo', 'Order 123 saved', 'Meter label marker', 'Show secret', 'WRAPPED-PUBLIC-TEXT-795321']) {
     assert.ok(snapshot.visibleText.includes(visible), `Ordinary text "${visible}" missing from visibleText:\n${snapshot.visibleText}`);
   }
 
@@ -737,9 +739,11 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
   const findToggle = await controller.find(1, { query: 'Show secret' });
   assert.strictEqual(findToggle.ok, true);
   assert.ok(findToggle.detail.includes('Show secret'), findToggle.detail);
-  for (const secretQuery of ['4111 2222', '4111 5555', '4111 8888', 'FRAME-PW-SECRET', '5500000000000004']) {
+  for (const secretQuery of ['4111 2222', '4111 5555', '4111 8888', 'FRAME-PW-SECRET', 'FRAME-SECRET', '4111 9999 8888 7777', '5500000000000004']) {
     assert.deepStrictEqual(await controller.find(1, { query: secretQuery }), { ok: false, reason: 'not_found' });
   }
+  const waitFramePlainSecret = await controller.waitFor(1, { text: 'FRAME-SECRET', timeoutMs: 100 });
+  assert.deepStrictEqual(waitFramePlainSecret, { ok: false, reason: 'timeout' });
   const waitCard = await controller.waitFor(1, { text: '4111111111111111', timeoutMs: 100 });
   assert.deepStrictEqual(waitCard, { ok: false, reason: 'timeout' });
   const waitPw = await controller.waitFor(1, { text: 'Hunter2-Secret!', timeoutMs: 100 });

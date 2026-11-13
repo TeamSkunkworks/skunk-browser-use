@@ -343,7 +343,7 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
     let buffer = '';
     let stopped = false;
     function flush() {
-      const line = buffer.replace(/\s+/g, ' ').trim();
+      const line = maskSensitivePlainText(buffer.replace(/\s+/g, ' ').trim());
       buffer = '';
       if (!line) return;
       if (onLine) {
@@ -514,6 +514,24 @@ export function maskSensitiveText(text) {
   if (typeof text !== 'string' || !text) return '';
   if (/^\(filled, \d+ chars\)$/.test(text)) return text;
   return `(filled, ${text.length} chars)`;
+}
+
+export function maskSensitivePlainText(text) {
+  if (typeof text !== 'string' || !text) return '';
+  const pattern = /(^|[\s([{"'“‘])((?:social[\s_-]+security[\s_-]+number|one[\s_-]*time[\s_-]*code|(?:credit|debit)[\s_-]*card|card[\s_-]*(?:number|no|num|exp(?:iry|iration)?|cvc|cvv|code)|security[\s_-]*code|account[\s_-]*(?:number|no|num)|driver[\s_-]*license|passport(?:[\s_-]*(?:number|no|num))?|exp(?:iry|iration|ire)?[\s_-]*(?:date|month|year)?|mot[\s_-]+de[\s_-]+passe|contraseña|passwort|kennwort|password|passwd|passcode|pwd|otp|pin|cvc|cvv|iban|rrn|ssn|비밀번호|패스워드|비번|암호|인증[ \t]*(?:번호|코드|문자)|보안[ \t]*(?:문자|코드)|(?:신용|체크|법인)[ \t]*카드|카드[ \t]*번호|만료[ \t]*일|유효[ \t]*기간|계좌(?:[ \t]*번호)?|주민(?:등록)?(?:[ \t]*번호)?|외국인[ \t]*등록(?:[ \t]*번호)?|운전[ \t]*면허(?:[ \t]*번호)?|여권(?:[ \t]*번호)?|密码|密碼|パスワード))([ \t]*[:=：][ \t]*|[ \t]+)(\(filled,[ \t]*\d+[ \t]*chars\)|\d{3,}(?:[ \t-]+\d+)*|\d{1,2}\/\d{2,4}|\S+)/gi;
+  return text.replace(pattern, (full, prefix, label, sep, value) => {
+    if (/^\(filled,\s*\d+\s*chars\)$/i.test(value)) return full;
+    const flags = sensitiveFieldFlags({ label });
+    if (!flags.isPassword && !flags.isPayment && !flags.isIdentity) return full;
+    const isGroupedDigits = /^\d+(?:[ \t-]+\d+)+$/.test(value) || /^\d{1,2}\/\d{2,4}$/.test(value);
+    if (isGroupedDigits) {
+      const digitCount = (value.match(/\d/g) || []).length;
+      return digitCount >= 3 ? `${prefix}${label}${sep}${maskSensitiveText(value)}` : full;
+    }
+    if (value.length < 3) return full;
+    if (!/[0-9!@#$%^&*_+\-=\\|/<>~]|[A-Z].*[A-Z]|^[a-z].*[A-Z]/.test(value)) return full;
+    return `${prefix}${label}${sep}${maskSensitiveText(value)}`;
+  });
 }
 
 export function stripPrivateUse(str) {
@@ -894,7 +912,7 @@ function resolvedFormActionOf(el) {
 
 
 export function labelHelpersSource() {
-  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, pseudoTextOf, hiddenStyle, parentNodeOf, childNodesOf, hiddenElement, skippedElement, visibilityHidden, isEmbeddedValueControl, flatTextOf, nameContentOf, nameTextOf, nodeLabel, labelScope, accessibleName, accessibleNameOf, sensitiveFieldFlags, isDesignModeEditor, isEditableElement, isValueControl, isActionControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, sensitiveValueFlags, sensitiveControlFlags, isSensitiveValueControl, sensitiveTextAncestorFlags, hasInheritedSensitiveAncestor, maskSensitiveText, resolvedHrefOf, resolvedFormActionOf];
+  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, pseudoTextOf, hiddenStyle, parentNodeOf, childNodesOf, hiddenElement, skippedElement, visibilityHidden, isEmbeddedValueControl, flatTextOf, nameContentOf, nameTextOf, nodeLabel, labelScope, accessibleName, accessibleNameOf, sensitiveFieldFlags, isDesignModeEditor, isEditableElement, isValueControl, isActionControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, sensitiveValueFlags, sensitiveControlFlags, isSensitiveValueControl, sensitiveTextAncestorFlags, hasInheritedSensitiveAncestor, maskSensitiveText, maskSensitivePlainText, resolvedHrefOf, resolvedFormActionOf];
   return [textHelpersSource(), fns.map((fn) => fn.toString()).join('\n')].join('\n');
 }
 

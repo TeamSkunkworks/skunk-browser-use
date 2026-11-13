@@ -559,7 +559,7 @@ export function buildFindScript(query) {
         if (!holder || SKIPPED_TEXT_PARENTS.has(holder.tagName)) continue;
         if (isSensitiveValueControl(holder) || hasInheritedSensitiveAncestor(holder)) continue;
         if (String(node.data || '').length < needle.length) continue;
-        const text = String(node.data || '').replace(/\\s+/g, ' ');
+        const text = maskSensitivePlainText(String(node.data || '').replace(/\\s+/g, ' '));
         const at = text.toLowerCase().indexOf(needle);
         if (at >= 0) { const from = Math.max(0, at - 20); const low = text.charCodeAt(from); const start = from > 0 && low >= 0xDC00 && low <= 0xDFFF ? from - 1 : from; texts.push({ holder, slot: node.assignedSlot || null, text: text.slice(start) }); }
       }
@@ -635,13 +635,13 @@ export function buildFindScript(query) {
         return [...base, maskSensitive ? maskSensitiveText(val || rawText) : (val || rawText)];
       }
       if (hasSensitiveDescendant(el)) {
-        const safeText = clean(safeContainerText(el));
+        const safeText = maskSensitivePlainText(clean(safeContainerText(el)));
         return [...base, safeText, val];
       }
       return [
         ...base,
-        el.innerText || '',
-        el.textContent || '',
+        maskSensitivePlainText(el.innerText || ''),
+        maskSensitivePlainText(el.textContent || ''),
         val,
       ];
     }
@@ -841,7 +841,8 @@ export function buildReadTextScript(ref) {
       if (sensitive) {
         return { ok: true, text: text ? ('(filled, ' + text.length + ' chars)') : '', source: 'ref ${cleanRef}' };
       }
-      return { ok: true, text, source: 'ref ${cleanRef}' };
+      const masked = (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') ? text : maskSensitivePlainText(text);
+      return { ok: true, text: masked, source: 'ref ${cleanRef}' };
     })()`;
   }
   return `(() => {
@@ -1206,7 +1207,7 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
       if (!want.text) return true;
       const needle = normalizeText(want.text);
       let bodyText = '';
-      try { bodyText = safeBodyText(document.body); } catch (e) { bodyText = ''; }
+      try { bodyText = maskSensitivePlainText(safeBodyText(document.body)); } catch (e) { bodyText = ''; }
       if (normalizeText(bodyText).includes(needle)) return true;
       let composed = '';
       try { composed = composePageText(document); } catch (e) { composed = ''; }
