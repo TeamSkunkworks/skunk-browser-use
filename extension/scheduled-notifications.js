@@ -15,7 +15,14 @@ const RESULT_TITLES = new Map([
   ['error', '예약 작업에 오류가 발생했습니다'],
   ['stopped', '예약 작업이 중지되었습니다'],
   ['paused', '예약 작업이 일시 정지되었습니다'],
+  ['changed', '내용이 바뀌었습니다'],
   ['needs_confirm', '예약 작업에 확인이 필요합니다'],
+]);
+const WATCH_ERROR_REASONS = new Map([
+  ['timeout', '페이지 로딩 시간 초과'],
+  ['redirect', '다른 호스트로 이동'],
+  ['unreadable', '페이지 본문 읽기 실패'],
+  ['refused', '목표 실행을 시작하지 못해 다음 확인 때 재시도'],
 ]);
 
 function positiveInteger(value) {
@@ -163,7 +170,8 @@ export function createScheduledNotifications({
       const tabId = positiveInteger(message.tabId) ?? (await activeTabId());
       const id = notificationIdFor(tabId);
       const threadId = threadIdOf(message.threadId);
-      const body = displayTitle(message.title);
+      const reason = message.outcome === 'error' && WATCH_ERROR_REASONS.get(message.watchReason);
+      const body = reason ? `${displayTitle(message.title)} · ${reason}` : displayTitle(message.title);
       return await mutate(async (state) => {
         await show(id, title, body);
         state.clickTargets[id] = { threadId, view: null, createdAt: now() };

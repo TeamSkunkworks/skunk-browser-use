@@ -289,3 +289,58 @@ test('unchanged past once schedule resaved while enabled keeps its missed catch-
   await s.markExecuted('sc_once', at(13, 10, 0));
   assert.deepEqual(await dueIds(s, at(13, 11, 0)), []);
 }));
+
+const watchSchedule = (patch = {}) => ({
+  enabled: true,
+  type: 'watch',
+  url: 'https://example.com/news',
+  intervalMinutes: 30,
+  mode: 'notify',
+  ...patch,
+});
+
+test('watch schedules reject non-https urls and intervals under 15 minutes', () => withScheduler(async (s) => {
+  await assert.rejects(s.saveShortcut(shortcutFor('w', watchSchedule({ url: 'http://example.com/news' })), at(10, 9)), RangeError);
+  await assert.rejects(s.saveShortcut(shortcutFor('w', watchSchedule({ intervalMinutes: 10 })), at(10, 9)), RangeError);
+  assert.deepEqual(await s.getShortcuts(at(10, 9)), []);
+}));
+
+test('watch checks are due at creation, then once per interval after the last check', () => withScheduler(async (s) => {
+  await s.saveShortcut(shortcutFor('w', watchSchedule()), at(10, 9, 0));
+  assert.deepEqual(await dueIds(s, at(10, 9, 0)), ['w']);
+  await s.markExecuted('w', at(10, 9, 0));
+  assert.deepEqual(await dueIds(s, at(10, 9, 29)), []);
+  assert.deepEqual(await dueIds(s, at(10, 9, 30)), ['w']);
+}));
+
+test('a watch check missed for hours runs once and does not queue the missed slots', () => withScheduler(async (s) => {
+  await s.saveShortcut(shortcutFor('w', watchSchedule()), at(10, 9, 0));
+  await s.markExecuted('w', at(10, 9, 0));
+  assert.deepEqual(await dueIds(s, at(10, 15, 0)), ['w']);
+  await s.markExecuted('w', at(10, 15, 0));
+  assert.deepEqual(await dueIds(s, at(10, 15, 29)), []);
+}));
+
+test('the watch digest survives title edits and is dropped when the watch settings change', () => withScheduler(async (s) => {
+  await s.saveShortcut(shortcutFor('w', watchSchedule()), at(10, 9, 0));
+  await s.saveWatchDigest('w', 'digest-1', watchSchedule());
+  await s.saveShortcut({ id: 'w', command: '/w', title: '새 제목' }, at(10, 9, 5));
+  let [saved] = await s.getShortcuts(at(10, 9, 5));
+  assert.equal(saved.lastDigest, 'digest-1');
+  await s.saveShortcut({ id: 'w', command: '/w', title: '새 제목', schedule: watchSchedule({ intervalMinutes: 60 }) }, at(10, 9, 6));
+  [saved] = await s.getShortcuts(at(10, 9, 6));
+  assert.equal(saved.lastDigest, undefined);
+}));
+
+test('a watch digest read before settings change is not saved', async () => {
+  for (const patch of [{ url: 'https://example.com/other' }, { phrase: 'new' }, { mode: 'run' }, { intervalMinutes: 60 }, { enabled: false }]) {
+    await withScheduler(async (s) => {
+      const original = watchSchedule();
+      await s.saveShortcut(shortcutFor('w', original), at(10, 9, 0));
+      await s.saveShortcut(shortcutFor('w', watchSchedule(patch)), at(10, 9, 5));
+      assert.equal(await s.saveWatchDigest('w', 'digest-old', original), false);
+      const [saved] = await s.getShortcuts(at(10, 9, 5));
+      assert.equal(saved.lastDigest, undefined);
+    });
+  }
+});

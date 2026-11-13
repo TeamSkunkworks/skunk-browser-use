@@ -19,6 +19,7 @@ import { slashQuery } from './slash-query.js';
 import { parseShortcutTemplate, resolveShortcutPrompt } from './shortcut-template.js';
 import { headerTabId } from './header-tab.js';
 import { createScheduledRunner, notifyScheduledRunFinished } from './scheduled-runner.js';
+import { WATCH_TEXT_EXPRESSION } from './scheduled-watch.js';
 import { icon } from './ui-icons.js';
 import { createStatusVerifier } from './status-verifier.js';
 import { renderMarkdown } from './markdown.js';
@@ -163,6 +164,10 @@ const schedIntervalHours = document.getElementById('schedIntervalHours');
 const schedWindowField = document.getElementById('schedWindowField');
 const schedWindowStart = document.getElementById('schedWindowStart');
 const schedWindowEnd = document.getElementById('schedWindowEnd');
+const schedWatchField = document.getElementById('schedWatchField');
+const schedWatchUrl = document.getElementById('schedWatchUrl');
+const schedWatchPhrase = document.getElementById('schedWatchPhrase');
+const schedWatchInterval = document.getElementById('schedWatchInterval');
 const schedTokenHint = document.getElementById('schedTokenHint');
 const schedFormError = document.getElementById('schedFormError');
 const btnCreateShortcut = document.getElementById('btnCreateShortcut');
@@ -291,6 +296,8 @@ const mcpRuns = createMcpRunController({
 });
 const scheduledRunner = createScheduledRunner({
   submit: (prompt, opts) => handleUserSubmit(prompt, { ...opts, silentRefusal: true }),
+  saveWatchDigest: (shortcutId, digest, watch) => scheduler.saveWatchDigest(shortcutId, digest, watch),
+  readWatchedText: (tabId) => cdpController.withSession(tabId, (target) => cdpController.evaluate(target, WATCH_TEXT_EXPRESSION)),
 });
 let runActive = false;
 let preparedStandby = false;
@@ -2124,6 +2131,7 @@ function describeSchedule(schedule) {
   if (schedule.type === 'weekly') return t('sched.desc.weekly', { day: t(`day.${WEEKDAY_KEYS[schedule.dayOfWeek ?? 1]}`), time: schedule.time });
   if (schedule.type === 'monthly') return t('sched.desc.monthly', { day: schedule.dayOfMonth || 1, time: schedule.time });
   if (schedule.type === 'interval') return t('sched.desc.interval', { hours: schedule.intervalHours, start: schedule.startTime, end: schedule.endTime });
+  if (schedule.type === 'watch') return t('sched.desc.watch', { minutes: schedule.intervalMinutes, action: t(schedule.mode === 'run' ? 'sched.desc.watchRun' : 'sched.desc.watchNotify') });
   return t('sched.desc.none');
 }
 
@@ -2485,6 +2493,26 @@ function buildScheduleFromForm(sType) {
     }
     return { schedule: { enabled: true, type: 'once', date, time } };
   }
+  if (sType === 'watch') {
+    const url = schedWatchUrl.value.trim();
+    const phrase = schedWatchPhrase.value.trim();
+    const raw = schedWatchInterval.value.trim();
+    const intervalMinutes = Number(raw);
+    if (!url) return { error: t('sched.err.watchUrl') };
+    if (!/^\d+$/.test(raw) || !Number.isSafeInteger(intervalMinutes) || intervalMinutes < 15) {
+      return { error: t('sched.err.watchInterval') };
+    }
+    return {
+      schedule: {
+        enabled: true,
+        type: 'watch',
+        url,
+        ...(phrase ? { phrase } : {}),
+        intervalMinutes,
+        mode: radioValue('schedWatchMode') || 'notify',
+      },
+    };
+  }
   if (sType === 'interval') {
     const raw = schedIntervalHours.value.trim();
     const intervalHours = Number(raw);
@@ -2518,10 +2546,11 @@ async function handleCreateShortcut() {
   const replayPath = formReplay && formReplay.prompt === prompt ? formReplay.replayPath : null;
   const sType = radioValue('schedType') || 'none';
   const scheduled = sType !== 'none';
-  const maxTokens = scheduled ? positiveTokenBudget(schedMaxTokens?.value) : null;
-  const closeTabsOnSuccess = scheduled && schedCloseTabs?.checked === true;
-  const notifyOnChangeOnly = scheduled && schedNotifyChanges?.checked === true;
-  const allowRisky = scheduled && confirmRiskyActions && schedAllowRisky?.checked === true;
+  const runsGoal = schedRunsGoal(sType);
+  const maxTokens = runsGoal ? positiveTokenBudget(schedMaxTokens?.value) : null;
+  const closeTabsOnSuccess = runsGoal && schedCloseTabs?.checked === true;
+  const notifyOnChangeOnly = scheduled && sType !== 'watch' && schedNotifyChanges?.checked === true;
+  const allowRisky = runsGoal && confirmRiskyActions && schedAllowRisky?.checked === true;
   const dayOfMonth = sType === 'monthly' ? Number(schedDayOfMonth.value) : 1;
 
   if (!cmd || !prompt) {
@@ -2570,6 +2599,10 @@ async function handleCreateShortcut() {
   if (schedMaxTokens) schedMaxTokens.value = '';
   if (schedCloseTabs) schedCloseTabs.checked = false;
   if (schedNotifyChanges) schedNotifyChanges.checked = false;
+  schedWatchUrl.value = '';
+  schedWatchPhrase.value = '';
+  schedWatchInterval.value = '';
+  setRadioValue('schedWatchMode', 'notify');
   if (schedAllowRisky) schedAllowRisky.checked = false;
   schedDate.value = '';
   schedIntervalHours.value = '';
@@ -2578,19 +2611,25 @@ async function handleCreateShortcut() {
   renderShortcutsList();
 }
 
+function schedRunsGoal(type) {
+  return type !== 'none' && !(type === 'watch' && radioValue('schedWatchMode') !== 'run');
+}
+
 function toggleSchedFields() {
   const type = radioValue('schedType') || 'none';
   schedDateField.classList.toggle('hidden', type !== 'once');
-  schedTimeField.classList.toggle('hidden', type === 'none' || type === 'interval');
+  schedTimeField.classList.toggle('hidden', type === 'none' || type === 'interval' || type === 'watch');
   schedDayOfWeekField.classList.toggle('hidden', type !== 'weekly');
   schedDayOfMonthField.classList.toggle('hidden', type !== 'monthly');
   schedIntervalField.classList.toggle('hidden', type !== 'interval');
   schedWindowField.classList.toggle('hidden', type !== 'interval');
   schedTokenHint.classList.toggle('hidden', type !== 'interval');
-  if (schedMaxTokensField) schedMaxTokensField.classList.toggle('hidden', type === 'none');
-  if (schedCloseTabsField) schedCloseTabsField.classList.toggle('hidden', type === 'none');
-  if (schedNotifyChangesField) schedNotifyChangesField.classList.toggle('hidden', type === 'none');
-  if (schedAllowRiskyField) schedAllowRiskyField.classList.toggle('hidden', type === 'none' || !confirmRiskyActions);
+  const runsGoal = schedRunsGoal(type);
+  if (schedMaxTokensField) schedMaxTokensField.classList.toggle('hidden', !runsGoal);
+  if (schedCloseTabsField) schedCloseTabsField.classList.toggle('hidden', !runsGoal);
+  if (schedNotifyChangesField) schedNotifyChangesField.classList.toggle('hidden', type === 'none' || type === 'watch');
+  schedWatchField.classList.toggle('hidden', type !== 'watch');
+  if (schedAllowRiskyField) schedAllowRiskyField.classList.toggle('hidden', !runsGoal || !confirmRiskyActions);
 }
 
 function handlePromptKeydown(e) {
@@ -2918,6 +2957,7 @@ function setupSettingsDrawerListeners() {
   };
 
   schedType.addEventListener('change', toggleSchedFields);
+  schedWatchField.addEventListener('change', toggleSchedFields);
   btnCreateShortcut.onclick = handleCreateShortcut;
   btnExportSettings.onclick = handleExportSettings;
   btnImportSettings.onclick = () => settingsImportInput.click();

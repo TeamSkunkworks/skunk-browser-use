@@ -11,6 +11,10 @@ export class DuplicateShortcutError extends Error {
   }
 }
 
+const MINUTE_MS = 60000;
+const WATCH_MIN_INTERVAL_MINUTES = 15;
+const WATCH_MODES = ['notify', 'run'];
+
 export function positiveTokenBudget(value) {
   if (value == null || value === '') return null;
   const parsed = Number(value);
@@ -88,6 +92,26 @@ function validInterval(sched) {
     start != null && end != null && start < end;
 }
 
+function validWatch(sched) {
+  if (!Number.isSafeInteger(sched.intervalMinutes) || sched.intervalMinutes < WATCH_MIN_INTERVAL_MINUTES) return false;
+  if (!WATCH_MODES.includes(sched.mode)) return false;
+  if (sched.phrase != null && typeof sched.phrase !== 'string') return false;
+  try {
+    return new URL(sched.url).protocol === 'https:';
+  } catch (_) {
+    return false;
+  }
+}
+
+function watchStateChanged(sched, previous) {
+  if (sched.type !== 'watch' || sched.enabled !== true) return true;
+  return previous?.type !== 'watch' || previous.enabled !== true ||
+    sched.url !== previous.url ||
+    (sched.phrase ?? '') !== (previous.phrase ?? '') ||
+    sched.intervalMinutes !== previous.intervalMinutes ||
+    sched.mode !== previous.mode;
+}
+
 function validateSchedule(sched, previous, now) {
   if (sched?.type === 'once') {
     const occurrence = onceOccurrence(sched);
@@ -108,6 +132,9 @@ function validateSchedule(sched, previous, now) {
   }
   if (sched?.type === 'monthly' && !(Number.isInteger(sched.dayOfMonth) && sched.dayOfMonth >= 1 && sched.dayOfMonth <= 31)) {
     throw new RangeError('매월 예약의 일자는 1부터 31까지의 정수로 설정해 주세요.');
+  }
+  if (sched?.type === 'watch' && !validWatch(sched)) {
+    throw new RangeError('페이지 감시는 https 주소, 15분 이상의 확인 간격, 알림 또는 실행 방식을 설정해 주세요.');
   }
 }
 
@@ -232,6 +259,10 @@ function upsertShortcut(list, shortcut, now) {
       );
     }
   }
+  const watchReset = sched != null && watchStateChanged(sched, previousSchedule);
+  if (watchReset && sched.type === 'watch' && sched.enabled === true) {
+    sched.lastRunTimestamp = toMillis(now) - sched.intervalMinutes * MINUTE_MS;
+  }
   if (sched?.enabled && sched.type !== 'once' && sched.lastRunTimestamp == null) {
     const mostRecent = getMostRecentOccurrence(sched, now);
     if (mostRecent) {
@@ -246,6 +277,7 @@ function upsertShortcut(list, shortcut, now) {
     assignNotifyOnChangeOnly(next, shortcut);
     assignAllowRisky(next, shortcut);
     assignReplayPath(next, shortcut, existing);
+    if (watchReset) delete next.lastDigest;
     list[existingIdx] = next;
   } else {
     const created = {
@@ -413,6 +445,14 @@ export class SchedulerManager {
         if (!validInterval(sched) || current < clockMinutes(sched.startTime) || current > clockMinutes(sched.endTime)) continue;
       }
 
+      if (sched.type === 'watch') {
+        if (sched.lastRunTimestamp == null) continue;
+        const base = Math.min(toMillis(sched.lastRunTimestamp), toMillis(now));
+        const occurrence = base + sched.intervalMinutes * MINUTE_MS;
+        if (occurrence <= toMillis(now)) due.push({ ...item, occurrenceTimestamp: occurrence });
+        continue;
+      }
+
       const occurrence = getMostRecentOccurrence(sched, now);
       if (!occurrence) continue;
       if (!hasFutureRunRecord(sched, now)) {
@@ -441,5 +481,18 @@ export class SchedulerManager {
     if (typeof chrome !== 'undefined' && chrome.storage?.local) {
       await chrome.storage.local.set({ savedShortcuts: list });
     }
+  }
+
+  async saveWatchDigest(shortcutId, digest, watch) {
+    return this.withShortcutLock(() => this.saveWatchDigestBody(shortcutId, digest, watch));
+  }
+
+  async saveWatchDigestBody(shortcutId, digest, watch) {
+    const list = await this.readShortcutsBody();
+    const item = list.find((s) => s.id === shortcutId);
+    if (!item || watchStateChanged(item.schedule ?? {}, watch)) return false;
+    item.lastDigest = digest;
+    await persistShortcuts(list);
+    return true;
   }
 }

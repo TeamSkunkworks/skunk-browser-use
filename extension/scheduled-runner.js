@@ -1,5 +1,6 @@
 import { positiveTokenBudget } from './agent/scheduler.js';
 import { resolveShortcutPrompt } from './shortcut-template.js';
+import { readWatchedDigest } from './scheduled-watch.js';
 
 export function createScheduledDispatcher({
   connectedPanels = new Set(),
@@ -121,6 +122,9 @@ export function createScheduledDispatcher({
 export function createScheduledRunner({
   submit,
   locks = globalThis.navigator?.locks,
+  saveWatchDigest,
+  readWatchedText,
+  tabs = globalThis.chrome?.tabs,
 } = {}) {
   const runningIds = new Set();
   const reportedInvalid = new Set();
@@ -152,17 +156,12 @@ export function createScheduledRunner({
         reportInvalidTemplate(shortcut, shortcutId);
         throw new Error(resolved.error);
       }
-      const maxTokens = positiveTokenBudget(shortcut.maxTokens);
-      const closeTabsOnSuccess = shortcut.closeTabsOnSuccess === true;
-      await submit(resolved.text, {
-        isScheduled: true,
-        ...(maxTokens ? { maxTokens } : {}),
-        ...(closeTabsOnSuccess ? { closeTabsOnSuccess: true } : {}),
-        ...(shortcut.allowRisky === true ? { allowRisky: true } : {}),
-        notifyOnChangeOnly: shortcut.notifyOnChangeOnly === true,
-        ...(shortcut.replayPath && resolved.text === shortcut.prompt ? { replayPath: shortcut.replayPath } : {}),
-        shortcutId,
-        shortcutTitle: shortcut.title || shortcut.command,
+      if (shortcut.schedule?.type === 'watch') {
+        reply({ accepted: true });
+        await checkWatch(shortcut, shortcutId, resolved.text);
+        return;
+      }
+      await submitScheduledRun(shortcut, shortcutId, resolved.text, {
         onStarted: () => reply({ accepted: true }),
         onRefused: (reason) => {
           runningIds.delete(shortcutId);
@@ -175,6 +174,55 @@ export function createScheduledRunner({
       reply({ accepted: false, reason: err?.message || 'error' });
     } finally {
       runningIds.delete(shortcutId);
+    }
+  }
+
+  function submitScheduledRun(shortcut, shortcutId, text, { onStarted, onRefused }) {
+    const maxTokens = positiveTokenBudget(shortcut.maxTokens);
+    const closeTabsOnSuccess = shortcut.closeTabsOnSuccess === true;
+    return submit(text, {
+      isScheduled: true,
+      ...(maxTokens ? { maxTokens } : {}),
+      ...(closeTabsOnSuccess ? { closeTabsOnSuccess: true } : {}),
+      ...(shortcut.allowRisky === true ? { allowRisky: true } : {}),
+      notifyOnChangeOnly: shortcut.notifyOnChangeOnly === true,
+      ...(shortcut.replayPath && text === shortcut.prompt ? { replayPath: shortcut.replayPath } : {}),
+      shortcutId,
+      shortcutTitle: shortcut.title || shortcut.command,
+      onStarted,
+      onRefused,
+    });
+  }
+
+  async function checkWatch(shortcut, shortcutId, promptText) {
+    const title = shortcut.title || shortcut.command;
+    const watch = shortcut.schedule;
+    try {
+      const digest = await readWatchedDigest({ url: watch.url, phrase: watch.phrase, tabs, readText: readWatchedText });
+      if (shortcut.lastDigest == null) {
+        await saveWatchDigest(shortcutId, digest, watch);
+        return;
+      }
+      if (digest === shortcut.lastDigest) return;
+      if (!(await saveWatchDigest(shortcutId, digest, watch))) return;
+      if (shortcut.schedule.mode !== 'run') {
+        notifyScheduledRunFinished({ shortcutId, title, outcome: 'changed' });
+        return;
+      }
+      let started = false;
+      try {
+        await submitScheduledRun(shortcut, shortcutId, `${promptText}\n\n감시 대상 페이지 주소: ${watch.url}`, {
+          onStarted: () => {
+            started = true;
+          },
+        });
+      } finally {
+        if (!started) await saveWatchDigest(shortcutId, shortcut.lastDigest, watch);
+      }
+      if (!started) notifyScheduledRunFinished({ shortcutId, title, outcome: 'error', watchReason: 'refused' });
+    } catch (error) {
+      console.warn('[ScheduledWatch] Check failed:', error?.message || error);
+      notifyScheduledRunFinished({ shortcutId, title, outcome: 'error', watchReason: error?.watchReason });
     }
   }
 
@@ -209,10 +257,10 @@ export function createScheduledRunner({
   };
 }
 
-export function notifyScheduledRunFinished({ shortcutId, title, outcome, threadId = null, tabId = null, notifyOnChangeOnly = false, comparisonStatus = 'unavailable' }) {
+export function notifyScheduledRunFinished({ shortcutId, title, outcome, threadId = null, tabId = null, notifyOnChangeOnly = false, comparisonStatus = 'unavailable', watchReason }) {
   const runtime = globalThis.chrome?.runtime;
   if (!runtime?.sendMessage) return;
   try {
-    runtime.sendMessage({ type: 'SCHEDULED_RUN_FINISHED', shortcutId, title, outcome, threadId, tabId, notifyOnChangeOnly, comparisonStatus })?.catch?.(() => {});
+    runtime.sendMessage({ type: 'SCHEDULED_RUN_FINISHED', shortcutId, title, outcome, threadId, tabId, notifyOnChangeOnly, comparisonStatus, watchReason })?.catch?.(() => {});
   } catch (_) {}
 }
