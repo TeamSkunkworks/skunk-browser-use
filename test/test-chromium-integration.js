@@ -2780,6 +2780,29 @@ run('큰 select의 옵션은 본문과 이름에서 제외하고 선택값·개�
   }),
 );
 
+run('form_input은 비활성 select와 fieldset에서 상속된 비활성 select를 거부한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+<select id="disabled" disabled><option value="a">A</option><option value="b">B</option></select>
+<fieldset disabled><legend><select id="legend"><option value="a">A</option><option value="b">B</option></select></legend>
+<select id="fieldset"><option value="a">A</option><option value="b">B</option></select></fieldset>
+<script>
+window.__selectEvents = [];
+document.addEventListener('input', (event) => window.__selectEvents.push(event.target.id + ':input'));
+document.addEventListener('change', (event) => window.__selectEvents.push(event.target.id + ':change'));
+</script>`);
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refs = await readRefs(page);
+    for (const id of ['disabled', 'fieldset']) {
+      assert.deepEqual(await ctl.formInput(TAB_ID, { ref: refs[id], option: 'B' }), { ok: false, reason: 'not_editable' });
+      assert.equal(await page.inputValue('#' + id), 'a');
+    }
+    assert.deepEqual(await page.evaluate(() => window.__selectEvents), []);
+    assert.deepEqual(await ctl.formInput(TAB_ID, { ref: refs.legend, option: 'B' }), { ok: true, detail: 'value=b' });
+    assert.equal(await page.inputValue('#legend'), 'b');
+  }),
+);
+
 run('form_input은 비활성 옵션과 optgroup을 거부하고 실패 후보에서 제외한다', () =>
   withController('/disabled-select-options', async ({ page, ctl }) => {
     const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });

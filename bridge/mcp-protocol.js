@@ -239,7 +239,7 @@ export async function handleMcpRpc(message, { callTool, onProgress } = {}) {
   if (message.method === 'tools/call') {
     const name = message.params?.name;
     const validated = validateToolArguments(name, message.params?.arguments);
-    if (!validated.ok) return toolError(id, validated.error);
+    if (!validated.ok) return rpcError(id, -32602, validated.error);
     const token = message.params?._meta?.progressToken;
     if (token !== undefined && typeof token !== 'string' && !(typeof token === 'number' && Number.isFinite(token))) {
       return rpcError(id, -32602, 'progressToken must be a string or finite number');

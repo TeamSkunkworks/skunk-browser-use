@@ -549,18 +549,29 @@ function computedStyleOf(node) {
 }
 
 function pseudoTextOf(node, pseudo) {
+  const cache = pseudoTextOf.cache || (pseudoTextOf.cache = new WeakMap());
+  let entry = node && typeof node === 'object' ? cache.get(node) : null;
+  if (entry && pseudo in entry) return entry[pseudo];
+  let text = '';
   try {
     const win = node?.ownerDocument?.defaultView;
     const style = win?.getComputedStyle(node, pseudo);
-    if (!style || style.display === 'none' || ['hidden', 'collapse'].includes(style.visibility)) return '';
-    const match = /^(["'])((?:\\.|[^\\])*?)\1$/.exec(style.content);
-    if (!match) return '';
-    return asText(match[2].replace(/\\([0-9a-fA-F]{1,6})(?:\s)?|\\([^\r\n\f])/g, (_, hex, char) => {
-      if (!hex) return char;
-      const code = parseInt(hex, 16);
-      return String.fromCodePoint(code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) ? 0xfffd : code);
-    }));
-  } catch (e) { return ''; }
+    if (style && style.display !== 'none' && !['hidden', 'collapse'].includes(style.visibility)) {
+      const match = /^(["'])((?:\\.|[^\\])*?)\1$/.exec(style.content);
+      if (match) {
+        text = asText(match[2].replace(/\\([0-9a-fA-F]{1,6})(?:\s)?|\\([^\r\n\f])/g, (_, hex, char) => {
+          if (!hex) return char;
+          const code = parseInt(hex, 16);
+          return String.fromCodePoint(code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) ? 0xfffd : code);
+        }));
+      }
+    }
+  } catch (e) {}
+  if (node && typeof node === 'object') {
+    if (!entry) cache.set(node, (entry = { __proto__: null }));
+    entry[pseudo] = text;
+  }
+  return text;
 }
 
 function hiddenElement(node, ariaHidden = true) {
@@ -620,9 +631,9 @@ function nameTextOf(node, parentShown = true, useAlt = true, useText = true, use
   const own = shown ? stripPrivateUse(label).replace(/\s+/g, ' ').trim() : '';
   if (own) return ` ${own} `;
   const content = skippedTag(node) ? '' : [
-    shown ? pseudoTextOf(node, '::before') : '',
+    shown && useText ? pseudoTextOf(node, '::before') : '',
     ...Array.from(childNodesOf(node), (child) => nameTextOf(child, shown, useAlt, useText, useTitle)),
-    shown ? pseudoTextOf(node, '::after') : '',
+    shown && useText ? pseudoTextOf(node, '::after') : '',
   ].join('');
   if (content.trim() || !shown || !useTitle) return content;
   const title = stripPrivateUse(getAttr('title') || '').replace(/\s+/g, ' ').trim();

@@ -63,20 +63,27 @@ test('generated text contributes to button names in rendered order', async () =>
       #mixed::after { content: "!"; }
       #explicit::before { content: "Ignored"; }
       #hidden::before { content: "Hidden"; display: none; }
+      #vis::before { content: "Ghost"; visibility: hidden; }
       #escaped::before { content: 'Say "hello"'; }
+      #p1::before { content: "• "; }
+      #p2::before { content: "[draft] "; }
     </style>
     <button id="cssonly"></button>
     <button id="mixed"><span>file</span></button>
     <button id="explicit" aria-label="Actual"></button>
     <button id="hidden" title="Fallback"></button>
-    <button id="escaped"></button>`);
+    <button id="vis"></button>
+    <button id="escaped"></button>
+    <div id="editor" contenteditable="true"><p id="p1">hello world</p><p id="p2">second line</p></div>`);
     const snapshot = await ctl.takeSnapshot(1);
     const line = (id) => formatObservationLines([byId(snapshot, id)]);
     assert.match(line('cssonly'), /\[\d+\] button "Download report"/);
     assert.match(line('mixed'), /\[\d+\] button "Save file now!"/);
     assert.match(line('explicit'), /\[\d+\] button "Actual"/);
     assert.match(line('hidden'), /\[\d+\] button "Fallback"/);
-    assert.match(line('escaped'), /Say.*hello/);
+    assert.match(line('vis'), /\[\d+\] button ""/);
+    assert.match(line('escaped'), /\[\d+\] button "Say "hello""/);
+    assert.match(line('editor'), /^\[\d+\] textbox "hello worldsecond line"$/);
   });
 });
 
