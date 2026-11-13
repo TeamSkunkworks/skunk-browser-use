@@ -395,18 +395,17 @@ const historyView = createHistoryView({
   prepareExport: (threads) => secretVault.redact(threads),
   canRetryStep: () => !runActive && !currentAgentLoop?.isRunning,
   onRetryStep: (turn, entry) => {
-    composerRetry = { step: entry.step - 1, history: turn.steps.filter((item) => item.step < entry.step) };
+    composerRetry = { step: entry.step - 1, retryStep: entry.step };
     composerShortcut = null;
     selectedTargetTabId = null;
     refreshActiveTab();
     promptInput.value = turn.goal;
     resizePromptInput();
-    setAttachmentHint(t('history.retryNotice', { step: entry.step }));
+    setAttachmentHint('');
     promptInput.focus();
   },
   onReuseGoal: (goal) => {
-    composerRetry = null;
-    setAttachmentHint('');
+    clearComposerRetry();
     promptInput.value = goal;
     resizePromptInput();
     promptInput.focus();
@@ -554,6 +553,7 @@ function renderLocale() {
   if (agyBadgeKey) setAgyBadge(t(agyBadgeKey), agyBadgeTone);
   secretSettings.refresh();
   historyView.refresh();
+  if (composerRetry) setAttachmentHint('');
   renderAttachmentStrip();
   closeTabPicker();
   if (!slashPopup.classList.contains('hidden')) hideSlashPopup();
@@ -1088,7 +1088,7 @@ function setRunningUI(running, { isScheduled = false, pauseState = 'none' } = {}
   if (allowedHostsInput) allowedHostsInput.disabled = running;
   runningUiState = { running, isScheduled, pauseState };
   renderPromptPlaceholder();
-  historyView.refresh();
+  historyView.syncRetryState();
 }
 
 let runningUiState = { running: false, isScheduled: false, pauseState: 'none' };
@@ -1150,6 +1150,8 @@ async function executeAgentTurn(goal, turn, options) {
   const resumed = options?.resumeFrom || null;
   const runGoal = resumed && !resumed.historyRetry ? resumed.goal : goal;
   if (resumed?.historyRetry) {
+    bridgeClient.endConversation(conversationId);
+    preparedStandby = false;
     conversationId = newConversationId();
     threadTurns = [];
   }
@@ -1229,7 +1231,7 @@ async function executeAgentTurn(goal, turn, options) {
       screenToModel: mcp ? false : drawerModelScreenToggle?.checked === true,
       threadContext: priorTurns.map((entry) => secretVault.redact(entry)),
       conversationId: mcp || isScheduled ? '' : conversationId,
-      resume: resumed ? { history: resumed.historyRetry ? [] : resumed.history, step: resumed.step, historyRetry: resumed.historyRetry } : undefined,
+      resume: resumed ? { history: resumed.history, step: resumed.step, historyRetry: resumed.historyRetry } : undefined,
       isScheduled,
       maxSteps,
       maxDurationMs,
@@ -1410,7 +1412,7 @@ async function handleUserSubmit(promptText, options = {}) {
   if (!valid) return false;
   const retry = fromComposer ? composerRetry : null;
   if (retry) {
-    options.resumeFrom = { ...retry, historyRetry: true };
+    options.resumeFrom = { step: retry.step, history: [], historyRetry: true };
   }
   const replayPath = fromComposer ? (retry ? null : composerReplayPathFor(goal)) : options.replayPath || null;
   const replayInputs = replayPath && fromComposer ? collectReplayInputs(replayPath) : options.replayInputs || {};
@@ -1419,7 +1421,7 @@ async function handleUserSubmit(promptText, options = {}) {
     return false;
   }
   if (fromComposer) composerShortcut = null;
-  if (fromComposer) composerRetry = null;
+  if (!options.isScheduled && !options.mcp) clearComposerRetry();
 
   const attachments = fromComposer ? pendingImages.map(({ mimeType, data }) => ({ mimeType, data })) : [];
   if (fromComposer) clearPendingImages();
@@ -1466,7 +1468,7 @@ function startNewChat() {
   messageStream.innerHTML = '';
   threadTurns = [];
   composerShortcut = null;
-  composerRetry = null;
+  clearComposerRetry();
   historyThreadId = null;
   conversationId = newConversationId();
   currentTurnElements = null;
@@ -1949,7 +1951,7 @@ function fillContextGoal(message) {
   submitGate.leave();
   selectedTargetTabId = null;
   composerShortcut = null;
-  composerRetry = null;
+  clearComposerRetry();
   closeTabPicker();
   promptInput.value = goal;
   resizePromptInput();
@@ -1982,6 +1984,7 @@ function renderFollowups(turn, followups) {
     chip.className = 'suggestion';
     chip.textContent = text;
     chip.onclick = () => {
+      clearComposerRetry();
       promptInput.value = text;
       promptInput.dispatchEvent(new Event('input', { bubbles: true }));
       promptInput.focus();
@@ -2178,9 +2181,16 @@ function resizePromptInput() {
   promptInput.style.height = Math.min(promptInput.scrollHeight, 160) + 'px';
 }
 
+function clearComposerRetry() {
+  if (!composerRetry) return;
+  composerRetry = null;
+  setAttachmentHint('');
+}
+
 function setAttachmentHint(message) {
-  attachmentHint.textContent = message;
-  attachmentHint.classList.toggle('hidden', !message);
+  const text = message || (composerRetry ? t('history.retryNotice', { step: composerRetry.retryStep }) : '');
+  attachmentHint.textContent = text;
+  attachmentHint.classList.toggle('hidden', !text);
 }
 
 function renderAttachmentStrip() {
@@ -2334,7 +2344,7 @@ function selectSlashItem(item) {
 function insertSlashPrompt(text, range, replayPath) {
   promptInput.setRangeText(text, range.start, range.end, 'end');
   composerShortcut = replayPath ? { prompt: String(text || '').trim(), replayPath } : null;
-  composerRetry = null;
+  clearComposerRetry();
   if (!composerShortcut && promptInput.value.trim().length > 0) maybePrepareSession();
   resizePromptInput();
   hideSlashPopup();

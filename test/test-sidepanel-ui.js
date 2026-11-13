@@ -168,7 +168,7 @@ function installChromeStub({ tab, storage, contextGoal }) {
   };
 }
 
-function bridgeHandler(onQuery) {
+function bridgeHandler(onQuery, onOther) {
   return (ws) => {
     ws.onMessage((raw) => {
       const msg = JSON.parse(String(raw));
@@ -184,6 +184,8 @@ function bridgeHandler(onQuery) {
         onQuery(ws, msg);
       } else if (msg.type === 'stop') {
         ws.send(JSON.stringify({ type: 'stopped', id: msg.id }));
+      } else {
+        onOther?.(ws, msg);
       }
     });
   };
@@ -238,6 +240,8 @@ function recordSnapshotsInto(received) {
       action: { action: 'snapshot', reason: '현재 화면 확인' },
       usage: { totalTokens: 1 },
     }));
+  }, (_ws, msg) => {
+    if (msg.type === 'end_conversation') received.push(msg);
   });
 }
 
@@ -1497,6 +1501,24 @@ run('상태 확인 예외는 배지를 갱신하고 오래된 실패는 최신 �
     });
   }));
 
+run('좁은 패널: 전송 버튼이 보이고 클릭하여 요청을 보낼 수 있다', () =>
+  openSidepanel({ bridge: answerWith('전송 완료') }, async (page) => {
+    await waitForReady(page);
+    for (const width of [200, 240, 280]) {
+      await page.setViewportSize({ width, height: 800 });
+      const bounds = await page.locator('#btnSend').evaluate((button) => {
+        const rect = button.getBoundingClientRect();
+        return { left: rect.left, right: rect.right, viewport: innerWidth };
+      });
+      assert.ok(bounds.left >= 0 && bounds.right <= bounds.viewport, JSON.stringify(bounds));
+    }
+    await page.setViewportSize({ width: 240, height: 800 });
+    await page.locator('#promptInput').fill(GOAL);
+    await page.locator('#btnSend').click();
+    await waitForText(page, '.turn-answer', '전송 완료');
+  }),
+);
+
 run('좁은 패널: 표는 단어와 가격을 보존하며 가로 스크롤하고 문단과 코드는 기존 표시를 유지한다', () => {
   const longUrl = `https://example.com/${'longpath'.repeat(40)}`;
   const message = [
@@ -1785,13 +1807,15 @@ run('기록의 단계부터 수정해 다시 실행하면 현재 관찰과 단�
     await page.locator('#historyDetailView .history-fold summary').first().click();
     await page.locator('.history-retry-step').nth(1).click();
     assert.strictEqual(await page.inputValue('#promptInput'), GOAL);
-    await waitForText(page, '#attachmentHint', '현재 탭');
+    await waitForText(page, '#attachmentHint', '2단계부터 다시 시작합니다.');
     await page.fill('#promptInput', '수정한 목표');
     await page.click('#btnSend');
     await page.waitForFunction(() => document.querySelectorAll('.user-msg').length >= 2);
     await page.waitForSelector('.btn-continue-turn >> nth=1', { timeout: WAIT_MS });
     const queries = received.filter((msg) => msg.type === 'query_action');
+    const ended = received.filter((msg) => msg.type === 'end_conversation');
     const retry = queries[2];
+    assert.ok(ended.some((msg) => msg.conversationId === queries[0].conversationId));
     assert.match(retry.goal, /^수정한 목표/);
     assert.match(retry.goal, /1단계까지는 이미 수행/);
     assert.strictEqual(retry.step, 2);
@@ -1799,6 +1823,109 @@ run('기록의 단계부터 수정해 다시 실행하면 현재 관찰과 단�
     assert.deepStrictEqual(retry.threadContext, []);
     assert.notStrictEqual(retry.conversationId, queries[0].conversationId);
     assert.deepStrictEqual([...new Set(await page.evaluate(() => window.__agyCdpTabs))], [TAB_ID]);
+
+    await page.click('#btnOpenHistory');
+    await waitForText(page, '#historyList', GOAL);
+    await page.locator('#historyList .history-open').first().click();
+    await page.locator('#historyDetailView .history-fold summary').first().click();
+    await page.locator('.history-retry-step').first().click();
+    await waitForText(page, '#attachmentHint', '1단계부터 다시 시작합니다.');
+    await page.fill('#promptInput', '1단계부터 다시');
+    await page.click('#btnSend');
+    await page.waitForSelector('.btn-continue-turn >> nth=2', { timeout: WAIT_MS });
+    const allQueries = received.filter((msg) => msg.type === 'query_action');
+    const firstStepRetry = allQueries[4];
+    assert.match(firstStepRetry.goal, /^1단계부터 다시/);
+    assert.match(firstStepRetry.goal, /현재 탭의 상태가 당시와 다를 수 있습니다/);
+    assert.doesNotMatch(firstStepRetry.goal, /0단계까지는 이미 수행/);
+    assert.strictEqual(firstStepRetry.step, 1);
+  });
+});
+
+run('기록의 단계부터 다시 실행: 중복 단계 버튼 방지·실행 중 비활성화·취소 및 다른 제출 시 상태 해제', () => {
+  const received = [];
+  let holdNextQuery = false;
+  let releaseHeldQuery = null;
+  const bridge = bridgeHandler((ws, msg) => {
+    received.push(msg);
+    const reply = () => ws.send(JSON.stringify({
+      type: 'action_result',
+      id: msg.id,
+      success: true,
+      action: { action: 'snapshot', reason: '현재 화면 확인' },
+      usage: { totalTokens: 1 },
+    }));
+    if (holdNextQuery) {
+      holdNextQuery = false;
+      releaseHeldQuery = reply;
+    } else {
+      reply();
+    }
+  });
+  return openSidepanel({ bridge, storage: { interactiveMaxSteps: 1 } }, async (page) => {
+    await waitForReady(page);
+    await submitGoal(page, GOAL);
+    await page.waitForSelector('.btn-continue-turn', { timeout: WAIT_MS });
+    await waitForThreadId(page);
+
+    await page.evaluate(async () => {
+      const data = await chrome.storage.local.get(null);
+      const key = Object.keys(data).find((k) => k.startsWith('runHistory:'));
+      const thread = data[key];
+      thread.turns[0].steps = [
+        { step: 1, action: 'click [Ref b1]', reason: '첫 시도 실패', badge: 'blocked', status: '재시도' },
+        { step: 1, action: 'snapshot', reason: '현재 화면 확인', badge: 'ok' },
+      ];
+      await chrome.storage.local.set({ [key]: thread });
+    });
+
+    await page.click('#btnOpenHistory');
+    await waitForText(page, '#historyList', GOAL);
+    await page.click('#historyList .history-open');
+    await page.locator('#historyDetailView .history-fold summary').first().click();
+    assert.strictEqual(await page.locator('#historyDetailView .step-list > li').count(), 2);
+    assert.strictEqual(await page.locator('.history-retry-step').count(), 1);
+    assert.strictEqual(await page.locator('.history-retry-step').first().isDisabled(), false);
+
+    await page.locator('.history-retry-step').first().click();
+    await waitForText(page, '#attachmentHint', '1단계부터 다시 시작합니다.');
+    await pasteImages(page, [{ width: 320, height: 200 }]);
+    await waitForCount(page, '.attachment-item', 1);
+    await page.click('.attachment-remove');
+    await waitForCount(page, '.attachment-item', 0);
+    await waitForText(page, '#attachmentHint', '1단계부터 다시 시작합니다.');
+
+    await page.click('#btnNewChat');
+    assert.strictEqual(await isHidden(page, 'attachmentHint'), true);
+
+    await submitGoal(page, GOAL);
+    await page.waitForSelector('.btn-continue-turn', { timeout: WAIT_MS });
+    await page.click('#btnOpenHistory');
+    await page.locator('#historyList .history-open').first().click();
+    await page.locator('#historyDetailView .history-fold summary').first().click();
+    await page.locator('.history-retry-step').first().click();
+    await waitForText(page, '#attachmentHint', '1단계부터 다시 시작합니다.');
+
+    holdNextQuery = true;
+    await page.click('.btn-continue-turn');
+    await page.waitForFunction(() => typeof document.querySelector('.agent-turn.is-running') === 'object' && document.querySelector('.agent-turn.is-running') !== null);
+    assert.strictEqual(await isHidden(page, 'attachmentHint'), true);
+
+    await page.click('#btnOpenHistory');
+    await page.locator('#historyList .history-open').first().click();
+    await page.locator('#historyDetailView .history-fold summary').first().click();
+    assert.strictEqual(await page.locator('.history-retry-step').first().isDisabled(), true);
+
+    releaseHeldQuery();
+    await page.waitForFunction(() => !document.querySelector('.history-retry-step').disabled);
+    await page.click('#btnCloseHistory');
+    await page.click('#btnCloseHistory');
+
+    await submitGoal(page, '일반 새 요청');
+    await waitForCount(page, '.btn-continue-turn', 3);
+    const lastQuery = received.at(-1);
+    assert.strictEqual(lastQuery.goal, '일반 새 요청');
+    assert.strictEqual(lastQuery.step, 1);
   });
 });
 
