@@ -205,18 +205,9 @@ export function formatToolsDetail(result) {
   return lines.join('\n');
 }
 
-const SCHEME_URL_PATTERN = /^[a-z][a-z\d+.-]*:\/\//i;
-
 export function publicPageUrl(url) {
-  const text = String(url ?? '');
-  const bare = text.split(/[?#]/)[0];
-  if (!SCHEME_URL_PATTERN.test(text)) return bare;
-  try {
-    const parsed = new URL(text);
-    return `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
-  } catch (_) {
-    return bare;
-  }
+  const bare = String(url ?? '').split(/[?#]/)[0];
+  return bare.replace(/^([a-z][a-z\d+.-]*:\/\/)[^/@]+@/i, '$1');
 }
 
 export const MAX_PDF_BYTES = 50 * 1024 * 1024;

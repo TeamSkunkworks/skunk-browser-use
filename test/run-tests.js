@@ -163,6 +163,7 @@ function testPublicPageUrl() {
   assert.strictEqual(publicPageUrl('file:///C:/Users/Admin/test.html?foo=1#bar'), 'file:///C:/Users/Admin/test.html');
   assert.strictEqual(publicPageUrl('data:text/html,x#frag'), 'data:text/html,x');
   assert.strictEqual(publicPageUrl('chrome://settings/passwords?search=x#top'), 'chrome://settings/passwords');
+  assert.strictEqual(publicPageUrl('https://ko.wikipedia.org/wiki/한국?code=SECRET#frag'), 'https://ko.wikipedia.org/wiki/한국');
   assert.strictEqual(publicPageUrl(''), '');
   assert.strictEqual(publicPageUrl(undefined), '');
   assert.strictEqual(publicPageUrl(null), '');

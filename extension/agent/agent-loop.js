@@ -30,9 +30,11 @@ export function isScheduledRiskAllowed(kind) {
   return SCHEDULED_ALLOWED_RISK_KINDS.has(kind);
 }
 
+const URL_OR_QUERY_HOST_IN_TEXT = /\b(?:[a-z][a-z\d+.-]*:\/\/[^\s"'`<>()[\]{}]*|(?:localhost|(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z\d](?:[a-z\d-]*[a-z\d])?)(?::\d+)?(?:\/[^\s"'`<>()[\]{}?#]*)?[?#][^\s"'`<>()[\]{}]*)/gi;
+
 function redactUrlsInText(value) {
   if (typeof value !== 'string') return value;
-  return value.replace(/\b[a-z][a-z\d+.-]*:\/\/[^\s"'`<>()[\]{}]*/gi, (match) => {
+  return value.replace(URL_OR_QUERY_HOST_IN_TEXT, (match) => {
     const trimmed = match.replace(/[.,;:!?]+$/, '');
     const suffix = match.slice(trimmed.length);
     return `${publicPageUrl(trimmed)}${suffix}`;
