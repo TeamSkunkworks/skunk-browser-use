@@ -53,6 +53,11 @@ jobs:
       - name: Lint JavaScript
         run: npm run lint
 
+      - name: Verify lint suppressions are not stale
+        run: |
+          npx eslint --prune-suppressions bridge extension scripts test
+          git diff --exit-code eslint-suppressions.json
+
       - name: Verify lint regression
         run: node --test test/test-lint.js
 
