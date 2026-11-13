@@ -28,7 +28,7 @@ function turnMarkdown(turn, index) {
     `- 시작: ${timestamp(turn.startedAt)}`,
     `- 종료: ${timestamp(turn.endedAt)}`,
     `- 소요 시간: ${turn.durationMs} ms`,
-    `- 결과: ${OUTCOME_LABELS[turn.outcome] || turn.outcome}`,
+    `- 결과: ${turn.outcome === 'needs_confirm' ? '확인 필요' : (OUTCOME_LABELS[turn.outcome] || turn.outcome)}`,
     `- 스텝 수: ${turn.stepCount}`,
     `- 입력값 가림: ${turn.masked ? '예' : '아니요'}`,
     '#### 답변·오류', block(turn.result),

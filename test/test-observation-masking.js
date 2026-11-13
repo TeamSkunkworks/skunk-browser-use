@@ -587,8 +587,11 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
   const html = `
     <form id="secret-form">
       <textarea autocomplete="current-password">Hunter2-Secret!</textarea>
-      <div contenteditable="true" aria-label="Card number"><span id="card-inner" tabindex="0">4111111111111111</span></div>
-      <div role="textbox" aria-label="CVC">CVC-SECRET-985731<button id="toggle-secret" type="button">Show secret</button></div>
+      <div id="label-card" contenteditable="true" aria-label="Card number"><span id="card-inner" tabindex="0">4111111111111111</span></div>
+      <div id="label-cvc" role="textbox" aria-label="CVC">CVC-SECRET-985731<button id="toggle-secret" type="button">Show secret</button></div>
+      <button id="card-label-button" aria-labelledby="label-card">Pay</button>
+      <button id="cvc-label-button" aria-labelledby="label-cvc">Confirm</button>
+      <button id="inner-label-button" aria-labelledby="card-inner">Next</button>
       <label id="wrapped-secret-label">Card number <div id="wrapped-secret-editor" contenteditable="true"><span>WRAPPED-EDIT-SECRET-462731</span></div></label>
       <label>Notes <div contenteditable="true">WRAPPED-PUBLIC-TEXT-795321</div></label>
       <div contenteditable="true" aria-label="Comment">Public note text</div>
@@ -625,6 +628,9 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
   );
   const snapshot = await controller.takeSnapshot(1, { vision: false });
   const observed = formatObservationLines(snapshot.interactiveElements);
+  for (const id of ['card-label-button', 'cvc-label-button', 'inner-label-button']) {
+    assert.ok(snapshot.interactiveElements.some((item) => item.id === id), `Missing button ${id}`);
+  }
   const secrets = [
     'Hunter2-Secret!',
     '4111111111111111',

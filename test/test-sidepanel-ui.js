@@ -1999,7 +1999,7 @@ run('단축키: 매월 일자가 비었거나 범위를 벗어나면 저장하�
 );
 
 run('설정 백업: 내보낸 설정과 단축키를 다시 가져오면 복원되고 이름이 겹친 단축키는 덮어쓰지 않는다', () =>
-  openSidepanel({ storage: { preferredEffort: 'low' } }, async (page) => {
+  openSidepanel({ storage: { preferredEffort: 'low', confirmRiskyActions: true } }, async (page) => {
     await page.click('#btnOpenSettings');
     await page.fill('#schedCmd', 'report');
     await page.fill('#schedPrompt', '주간 보고서 작성');
@@ -2022,8 +2022,8 @@ run('설정 백업: 내보낸 설정과 단축키를 다시 가져오면 복원�
       buffer: Buffer.from(JSON.stringify({
         format: 'agy-browser-use-settings',
         version: 1,
-        settings: { preferredEffort: 'high' },
-        shortcuts: [{ command: exported.shortcuts[0].command, prompt: '가져온 보고서' }],
+        settings: { preferredEffort: 'high', confirmRiskyActions: false },
+        shortcuts: [{ command: exported.shortcuts[0].command, prompt: '가져온 보고서', allowRisky: true }],
       })),
     });
     await waitForText(page, '#settingsTransferStatus', '이름이 겹친 단축키 1개는 새 명령어로 추가했습니다.');
@@ -2034,6 +2034,9 @@ run('설정 백업: 내보낸 설정과 단축키를 다시 가져오면 복원�
       await page.evaluate(async () => (await chrome.storage.local.get('preferredEffort')).preferredEffort),
       'high',
     );
+    assert.strictEqual(await page.evaluate(async () => (await chrome.storage.local.get('confirmRiskyActions')).confirmRiskyActions), true);
+    assert.strictEqual(await page.isChecked('#drawerConfirmRiskyActionsToggle'), true);
+    assert.strictEqual(await page.evaluate(async () => (await chrome.storage.local.get('savedShortcuts')).savedShortcuts[1].allowRisky), undefined);
 
     await page.setInputFiles('#settingsImportInput', {
       name: 'broken.json',
@@ -2077,6 +2080,39 @@ run('단축키: 반복을 켜야 끝나면 전용 탭 닫기가 보이고, 켠 �
       return savedShortcuts.map((item) => [item.command, Object.hasOwn(item, 'closeTabsOnSuccess')]);
     });
     assert.deepStrictEqual(flags, [['/daily', true], ['/plain', false]]);
+  }),
+);
+
+run('예약 위험 동작 허용: 안전 모드를 켠 뒤에만 보이고 켠 예약만 저장한다', () =>
+  openSidepanel({ storage: { confirmRiskyActions: false } }, async (page) => {
+    await page.click('#btnOpenSettings');
+    await page.locator('#schedType input[value="daily"]').check({ force: true });
+    assert.strictEqual(await isHidden(page, 'schedAllowRiskyField'), true);
+    await page.click('#drawerConfirmRiskyActionsToggle');
+    await page.waitForFunction(async () => (await chrome.storage.local.get('confirmRiskyActions')).confirmRiskyActions === true, null, { timeout: WAIT_MS });
+    assert.strictEqual(await isHidden(page, 'schedAllowRiskyField'), false);
+    await page.fill('#schedCmd', 'risky');
+    await page.fill('#schedPrompt', '결제 진행');
+    await page.check('#schedAllowRisky');
+    await page.click('#btnCreateShortcut');
+    await waitForText(page, '.shortcut-cmd', '/risky');
+    const flags = await page.evaluate(async () => {
+      const { savedShortcuts } = await chrome.storage.local.get('savedShortcuts');
+      return savedShortcuts.map((item) => [item.command, item.allowRisky === true]);
+    });
+    assert.deepStrictEqual(flags, [['/risky', true]]);
+    await page.locator('#schedType input[value="daily"]').check({ force: true });
+    await page.check('#schedAllowRisky');
+    await page.click('#drawerConfirmRiskyActionsToggle');
+    await page.waitForFunction(async () => {
+      const data = await chrome.storage.local.get(['confirmRiskyActions', 'savedShortcuts']);
+      return data.confirmRiskyActions === false && data.savedShortcuts.every((item) => !Object.hasOwn(item, 'allowRisky'));
+    }, null, { timeout: WAIT_MS });
+    assert.strictEqual(await page.isChecked('#schedAllowRisky'), false);
+    await page.click('#drawerConfirmRiskyActionsToggle');
+    await page.waitForFunction(async () => (await chrome.storage.local.get('confirmRiskyActions')).confirmRiskyActions === true, null, { timeout: WAIT_MS });
+    assert.strictEqual(await page.isChecked('#schedAllowRisky'), false);
+    assert.strictEqual(await page.evaluate(async () => Object.hasOwn((await chrome.storage.local.get('savedShortcuts')).savedShortcuts[0], 'allowRisky')), false);
   }),
 );
 
@@ -2390,6 +2426,141 @@ run('접근성: 연결 배너 보조 정보와 코드 블록 언어 라벨의 �
     assert.ok(ratios.codeRatio >= 4.5, `codeblock lang contrast ${ratios.codeRatio} < 4.5`);
   }),
 );
+
+run('위험 동작 전 확인: 설정을 켜면 허용 호스트 입력창이 열리고, 확인 카드의 허용·건너뛰기·중지가 동작한다', () =>
+  openSidepanel({
+    storage: { confirmRiskyActions: false },
+    bridge: bridgeHandler((ws, msg) => {
+      const step = msg.step || 1;
+      if (step === 1) {
+        ws.send(JSON.stringify({
+          type: 'action_result',
+          id: msg.id,
+          success: true,
+          action: { action: 'upload', ref: 1, path: '/tmp/report.pdf', reason: '업로드' },
+          usage: { totalTokens: 1 },
+        }));
+        return;
+      }
+      if (step === 2) {
+        ws.send(JSON.stringify({
+          type: 'action_result',
+          id: msg.id,
+          success: true,
+          action: { action: 'new_tab', url: 'https://allowed.example.com/', reason: '허용 호스트 이동' },
+          usage: { totalTokens: 1 },
+        }));
+        return;
+      }
+      if (step === 3) {
+        ws.send(JSON.stringify({
+          type: 'action_result',
+          id: msg.id,
+          success: true,
+          action: { action: 'new_tab', url: 'https://blocked.example.com/', reason: '새 출처 이동' },
+          usage: { totalTokens: 1 },
+        }));
+        return;
+      }
+      if (step === 4) {
+        ws.send(JSON.stringify({
+          type: 'action_result',
+          id: msg.id,
+          success: true,
+          action: { action: 'close_tab', tabId: TAB_ID, reason: '기존 탭 닫기' },
+          usage: { totalTokens: 1 },
+        }));
+        return;
+      }
+      ws.send(JSON.stringify({
+        type: 'action_result',
+        id: msg.id,
+        success: true,
+        action: { action: 'done', message: '확인 완료' },
+        usage: { totalTokens: 1 },
+      }));
+    }),
+  }, async (page) => {
+    assert.strictEqual(await isHidden(page, 'allowedHostsRow'), true);
+    await page.click('#btnOpenSettings');
+    await page.click('#drawerConfirmRiskyActionsToggle');
+    await page.waitForFunction(async () => (await chrome.storage.local.get('confirmRiskyActions')).confirmRiskyActions === true, null, { timeout: WAIT_MS });
+    await page.click('#btnCloseSettings');
+
+    assert.strictEqual(await isHidden(page, 'allowedHostsRow'), false);
+    await page.fill('#allowedHostsInput', 'allowed.example.com');
+    await submitGoal(page, '테스트 업로드 /tmp/report.pdf');
+
+    await page.waitForSelector('.confirm-card', { timeout: WAIT_MS });
+    await waitForText(page, '.confirm-card-action', '파일 업로드');
+    await waitForText(page, '.confirm-card-host', '127.0.0.1');
+    await page.click('.confirm-card [data-decision="skip"]');
+    await waitForText(page, '.confirm-card-status', '이번 동작 건너뜀');
+
+    await waitForCount(page, '.confirm-card', 2);
+    const secondCard = page.locator('.confirm-card').nth(1);
+    await secondCard.locator('.confirm-card-host').waitFor({ state: 'visible', timeout: WAIT_MS });
+    assert.ok((await secondCard.locator('.confirm-card-host').textContent()).includes('blocked.example.com'));
+    await secondCard.locator('[data-decision="allow"]').click();
+    await waitForText(page, '.confirm-card-status', '허용됨');
+
+    await waitForCount(page, '.confirm-card', 3);
+    const thirdCard = page.locator('.confirm-card').nth(2);
+    await thirdCard.locator('.confirm-card-action').waitFor({ state: 'visible', timeout: WAIT_MS });
+    assert.ok((await thirdCard.locator('.confirm-card-action').textContent()).includes('기존 탭 닫기'));
+    await thirdCard.locator('[data-decision="stop"]').click();
+    await waitForText(page, '.turn-error-title', '작업 중지');
+    assert.deepStrictEqual(await page.evaluate(() => window.__agyRemovedTabs), []);
+  }),
+);
+
+run('위험 동작 전 확인: 미확인 출처 도착 카드에는 건너뛰기가 없고 실행 중지가 작업을 멈춘다', () => {
+  let observeOriginPage = null;
+  let queries = 0;
+  return openSidepanel({
+    storage: { confirmRiskyActions: true },
+    bridge: bridgeHandler(async (ws, msg) => {
+      queries += 1;
+      if (queries === 1) {
+        await observeOriginPage.evaluate(() => { window.__agyTabUrl = 'https://away.example.com/'; });
+        ws.send(JSON.stringify({
+          type: 'action_result',
+          id: msg.id,
+          success: true,
+          action: { action: 'read', reason: '페이지 읽기' },
+          usage: { totalTokens: 1 },
+        }));
+        return;
+      }
+      ws.send(JSON.stringify({
+        type: 'action_result',
+        id: msg.id,
+        success: true,
+        action: { action: 'done', message: '확인 완료' },
+        usage: { totalTokens: 1 },
+      }));
+    }),
+  }, async (page) => {
+    observeOriginPage = page;
+    await page.evaluate((tabId) => {
+      const getTab = chrome.tabs.get;
+      chrome.tabs.get = async (id) => {
+        const tab = await getTab(id);
+        return id === tabId && window.__agyTabUrl ? { ...tab, url: window.__agyTabUrl } : tab;
+      };
+    }, TAB_ID);
+    await submitGoal(page, '미확인 출처 확인');
+
+    await page.waitForSelector('.confirm-card', { timeout: WAIT_MS });
+    await waitForText(page, '.confirm-card-action', '페이지가 이동한 미확인 출처에서 계속하기');
+    await waitForText(page, '.confirm-card-host', 'away.example.com');
+    assert.strictEqual(await page.locator('.confirm-card [data-decision="skip"]').count(), 0);
+    assert.strictEqual(await page.locator('.confirm-card [data-decision="allow"]').count(), 1);
+    await page.click('.confirm-card [data-decision="stop"]');
+    await waitForText(page, '.confirm-card-status', '실행 중지됨');
+    assert.strictEqual(queries, 1);
+  });
+});
 
 run('일시정지 후 추가 안내를 넣어 같은 실행으로 이어 가고, 500자 제한과 비밀 값 가림을 지킨다', async () => {
   const messages = [];

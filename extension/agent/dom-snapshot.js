@@ -612,6 +612,7 @@ function nameTextOf(node, parentShown = true, useAlt = true, useText = true, use
 
 function nodeLabel(node, embeddedValues = false, skip = null) {
   if (!node) return '';
+  if (node.nodeType === 1 && ((!isEmbeddedValueControl(node) && isSensitiveValueControl(node)) || sensitiveTextAncestorFlags(node))) return '';
   if (typeof node.cloneNode === 'function') {
     return clipText(asText(String(flatTextOf(node, node.tagName === 'LABEL', true, 'all', embeddedValues, true, skip)).replace(/\s+/g, ' ').trim()), 80);
   }
@@ -831,9 +832,33 @@ function sensitiveTextAncestorFlags(node, respectActionControl = false) {
 function hasInheritedSensitiveAncestor(node) {
   return Boolean(sensitiveTextAncestorFlags(node, true));
 }
+function resolvedHrefOf(el) {
+  const href = el.getAttribute?.('href') || '';
+  if (!href) return '';
+  try {
+    return new URL(href, el.baseURI).href;
+  } catch (_) {
+    return '';
+  }
+}
+
+function resolvedFormActionOf(el) {
+  const tag = String(el?.tagName || '').toLowerCase();
+  const type = String(el?.type || '').toLowerCase();
+  if (!(tag === 'button' && type === 'submit') && !(tag === 'input' && (type === 'submit' || type === 'image'))) return '';
+  const form = el.form;
+  if (!form) return '';
+  const action = el.hasAttribute('formaction') ? el.getAttribute('formaction') : form.getAttribute('action');
+  try {
+    return new URL(action || el.ownerDocument.URL, el.baseURI).href;
+  } catch (_) {
+    return '';
+  }
+}
+
 
 export function labelHelpersSource() {
-  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, hiddenStyle, parentNodeOf, childNodesOf, hiddenElement, skippedElement, visibilityHidden, isEmbeddedValueControl, flatTextOf, nameTextOf, nodeLabel, labelScope, accessibleName, accessibleNameOf, sensitiveFieldFlags, isDesignModeEditor, isEditableElement, isValueControl, isActionControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, sensitiveValueFlags, sensitiveControlFlags, isSensitiveValueControl, sensitiveTextAncestorFlags, hasInheritedSensitiveAncestor, maskSensitiveText];
+  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, hiddenStyle, parentNodeOf, childNodesOf, hiddenElement, skippedElement, visibilityHidden, isEmbeddedValueControl, flatTextOf, nameTextOf, nodeLabel, labelScope, accessibleName, accessibleNameOf, sensitiveFieldFlags, isDesignModeEditor, isEditableElement, isValueControl, isActionControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, sensitiveValueFlags, sensitiveControlFlags, isSensitiveValueControl, sensitiveTextAncestorFlags, hasInheritedSensitiveAncestor, maskSensitiveText, resolvedHrefOf, resolvedFormActionOf];
   return [textHelpersSource(), fns.map((fn) => fn.toString()).join('\n')].join('\n');
 }
 
@@ -1305,6 +1330,8 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         maxLength: (tag === 'input' || tag === 'textarea') && el.maxLength >= 0 ? el.maxLength : undefined,
         ariaLabel,
         href,
+        resolvedHref: resolvedHrefOf(el),
+        resolvedFormAction: resolvedFormActionOf(el),
         name,
         id,
         inViewport: !direction,
@@ -1614,6 +1641,8 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         placeholder: item.placeholder,
         ariaLabel: item.ariaLabel,
         href: item.href,
+        resolvedHref: item.resolvedHref,
+        resolvedFormAction: item.resolvedFormAction,
         name: item.name,
         id: item.id,
         inViewport: item.inViewport,

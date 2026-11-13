@@ -3567,6 +3567,47 @@ export class CdpController {
     return this.withSession(tabId, async (target) => this.dispatchClick(target, x, y));
   }
 
+  async inspectPoint(tabId, { x, y }) {
+    const nx = Number(x);
+    const ny = Number(y);
+    if (!Number.isFinite(nx) || !Number.isFinite(ny)) return null;
+    try {
+      return await this.withSession(tabId, async (target) => {
+        const res = await this.evaluate(target, `(() => {
+          ${labelHelpersSource()}
+          const hostHit = document.elementFromPoint(${nx}, ${ny});
+          if (!hostHit) return null;
+          let hit = hostHit;
+          while (hit.shadowRoot) {
+            const inner = hit.shadowRoot.elementFromPoint(${nx}, ${ny});
+            if (!inner || inner === hit) break;
+            hit = inner;
+          }
+          const el = hostHit.closest?.(${JSON.stringify(INTERACTIVE_QUERY)}) || hostHit;
+          const named = hit.closest?.(${JSON.stringify(INTERACTIVE_QUERY)}) || hit;
+          const tag = String(el.tagName || '').toLowerCase();
+          if (tag === 'iframe' || tag === 'frame') return null;
+          const ariaLabel = asText(named.getAttribute?.('aria-label') || '');
+          const computed = accessibleName(named, ariaLabel);
+          return {
+            tag,
+            role: (el.getAttribute?.('role') || '').toLowerCase(),
+            ariaLabel: computed || ariaLabel,
+            text: asText(named.innerText || named.textContent || named.value || ''),
+            name: named.getAttribute?.('name') || '',
+            placeholder: asText(named.getAttribute?.('placeholder') || ''),
+            href: el.getAttribute?.('href') || '',
+            resolvedHref: resolvedHrefOf(el),
+            resolvedFormAction: resolvedFormActionOf(named),
+          };
+        })()`);
+        return res && typeof res === 'object' ? res : null;
+      });
+    } catch (_) {
+      return null;
+    }
+  }
+
   async runPageScript(tabId, { code }) {
     return this.withSession(tabId, async (target) => {
       const source = String(code || '');
