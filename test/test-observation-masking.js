@@ -6,7 +6,7 @@ import os from 'os';
 import path from 'path';
 import WebSocket from 'ws';
 import { CdpController } from '../extension/agent/cdp-controller.js';
-import { formatObservationLine, formatObservationLines, sensitiveFieldFlags } from '../extension/agent/dom-snapshot.js';
+import { formatObservationLine, formatObservationLines, frameTextBlock, redactSensitiveBodyText, sensitiveFieldFlags } from '../extension/agent/dom-snapshot.js';
 import { buildObservation } from '../bridge/agy-client.js';
 
 const FORM = `<label for="user">Email</label><input id="user" type="email">
@@ -791,6 +791,77 @@ test('sensitiveFieldFlags masks Korean/Japanese password labels and skips encryp
   }
 });
 
+test('redactSensitiveBodyText masks labeled and standalone secrets while preserving ordinary prose', () => {
+  assert.strictEqual(redactSensitiveBodyText('Password FRAME-SECRET'), 'Password (filled, 12 chars)');
+  assert.strictEqual(redactSensitiveBodyText('Password: Hunter2-Secret!'), 'Password: (filled, 15 chars)');
+  assert.strictEqual(redactSensitiveBodyText('비밀번호: mySecret99'), '비밀번호: (filled, 10 chars)');
+  assert.strictEqual(redactSensitiveBodyText('User: kim Password: FRAME-SECRET PIN: 1234'), 'User: kim Password: (filled, 12 chars) PIN: (filled, 4 chars)');
+  assert.strictEqual(redactSensitiveBodyText('Card number: 4111 2222 3333 4444'), 'Card number: (filled, 19 chars)');
+  assert.strictEqual(redactSensitiveBodyText('Card 5500-0000-0000-0004'), 'Card (filled, 19 chars)');
+  assert.strictEqual(redactSensitiveBodyText('Bearer abcdefghijklmnopqrstuvwxyz123456'), 'Bearer (filled, 32 chars)');
+  assert.strictEqual(redactSensitiveBodyText('Token: ghp_12345678901234567890123456'), 'Token: (filled, 30 chars)');
+  assert.strictEqual(frameTextBlock('about:srcdoc', 'Password FRAME-SECRET'), '[frame about:srcdoc]\nPassword (filled, 12 chars)');
+
+  for (const safe of [
+    'Password reset',
+    'Password Reset',
+    'Password must be at least 8 characters',
+    'Password: required',
+    'Password: must be at least 8 characters',
+    'Forgot password?',
+    '비밀번호 찾기',
+    '비밀번호 변경',
+    '암호화 방식: AES-256',
+    '카드 혜택 안내',
+    '계좌번호 확인 방법',
+    'CVC 도움말 보기',
+    'Frame visible text',
+    'Order 1234567890123456 saved',
+    'Password (filled, 12 chars)',
+    'Password ••••••',
+  ]) {
+    assert.strictEqual(redactSensitiveBodyText(safe), safe, `False positive on: ${safe}`);
+  }
+});
+
+async function testIframePlainBodySecretRedactionOnRealChrome(client) {
+  console.log('\n[TEST] Plain-text secrets in srcdoc and sandboxed iframes are masked while preserving ordinary prose (#927)...');
+  const html = `
+    <main><p>Host page content</p></main>
+    <iframe id="plain-srcdoc" style="width:420px;height:220px" srcdoc="
+      <p>Password FRAME-SECRET</p>
+      <p>비밀번호: secret99</p>
+      <p>Card number: 4111 2222 3333 4444</p>
+      <p>Password reset</p>
+      <p>Password must be at least 8 characters</p>
+      <p>비밀번호 찾기</p>
+      <p>Frame visible text</p>
+    "></iframe>
+  `;
+  const { controller } = await openPage(
+    client,
+    html,
+    "Boolean(document.getElementById('plain-srcdoc')?.contentDocument?.body?.textContent)",
+  );
+  const snapshot = await controller.takeSnapshot(1, { vision: false });
+  for (const secret of ['FRAME-SECRET', 'secret99', '4111 2222 3333 4444']) {
+    assert.ok(!snapshot.visibleText.includes(secret), `Secret "${secret}" leaked into visibleText:\n${snapshot.visibleText}`);
+  }
+  for (const visible of ['Host page content', 'Password reset', 'Password must be at least 8 characters', '비밀번호 찾기', 'Frame visible text']) {
+    assert.ok(snapshot.visibleText.includes(visible), `Ordinary text "${visible}" missing from visibleText:\n${snapshot.visibleText}`);
+  }
+
+  const pageRead = await controller.readText(1, {});
+  assert.strictEqual(pageRead.ok, true);
+  for (const secret of ['FRAME-SECRET', 'secret99', '4111 2222 3333 4444']) {
+    assert.ok(!pageRead.detail.includes(secret), `Secret "${secret}" leaked into page read:\n${pageRead.detail}`);
+  }
+  for (const visible of ['Host page content', 'Password reset', 'Password must be at least 8 characters', '비밀번호 찾기']) {
+    assert.ok(pageRead.detail.includes(visible), `Ordinary text "${visible}" missing from page read:\n${pageRead.detail}`);
+  }
+  console.log('✓ Plain-text secrets in srcdoc iframe are masked while ordinary prose stays intact.');
+}
+
 describe('observation masking on real Chrome', () => {
   let chrome;
   let client;
@@ -836,6 +907,7 @@ describe('observation masking on real Chrome', () => {
     testFigureCaptionSkipsIconLinkOnRealChrome,
     testFigureAltTextBeatsCaptionOnRealChrome,
     testAccessibleNameHiddenDescendantsOnRealChrome,
+    testIframePlainBodySecretRedactionOnRealChrome,
   ]) {
     test(fn.name, () => fn(client));
   }
