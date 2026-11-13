@@ -1772,6 +1772,36 @@ run('이어서 하기: 원문 전체와 직전 진행 내역을 새 실행에 �
   });
 });
 
+run('기록의 단계부터 수정해 다시 실행하면 현재 관찰과 단계 번호만 전달한다', () => {
+  const received = [];
+  return openSidepanel({ bridge: recordSnapshotsInto(received), storage: { interactiveMaxSteps: 2 } }, async (page) => {
+    await waitForReady(page);
+    await submitGoal(page, GOAL);
+    await page.waitForSelector('.btn-continue-turn', { timeout: WAIT_MS });
+    await waitForThreadId(page);
+    await page.click('#btnOpenHistory');
+    await waitForText(page, '#historyList', GOAL);
+    await page.click('#historyList .history-open');
+    await page.locator('#historyDetailView .history-fold summary').first().click();
+    await page.locator('.history-retry-step').nth(1).click();
+    assert.strictEqual(await page.inputValue('#promptInput'), GOAL);
+    await waitForText(page, '#attachmentHint', '현재 탭');
+    await page.fill('#promptInput', '수정한 목표');
+    await page.click('#btnSend');
+    await page.waitForFunction(() => document.querySelectorAll('.user-msg').length >= 2);
+    await page.waitForSelector('.btn-continue-turn >> nth=1', { timeout: WAIT_MS });
+    const queries = received.filter((msg) => msg.type === 'query_action');
+    const retry = queries[2];
+    assert.match(retry.goal, /^수정한 목표/);
+    assert.match(retry.goal, /1단계까지는 이미 수행/);
+    assert.strictEqual(retry.step, 2);
+    assert.deepStrictEqual(retry.history, []);
+    assert.deepStrictEqual(retry.threadContext, []);
+    assert.notStrictEqual(retry.conversationId, queries[0].conversationId);
+    assert.deepStrictEqual([...new Set(await page.evaluate(() => window.__agyCdpTabs))], [TAB_ID]);
+  });
+});
+
 run('첫 질의 실패: 실행한 스텝이 없으면 단계 수를 세지 않고 중단됨으로 표시한다', () =>
   openSidepanel({ bridge: failQueryWith('agy 응답을 받지 못했습니다.') }, async (page) => {
     await waitForReady(page);

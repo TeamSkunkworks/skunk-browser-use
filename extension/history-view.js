@@ -38,6 +38,8 @@ export function createHistoryView({
   elements,
   renderStep,
   onReuseGoal,
+  onRetryStep,
+  canRetryStep = () => true,
   downloadBlob,
   prepareExport = (threads) => threads,
   confirmExport = (message) => globalThis.confirm(message),
@@ -209,7 +211,20 @@ export function createHistoryView({
 
     if (turn.steps.length) {
       const steps = element(doc, 'ol', 'step-list');
-      for (const entry of turn.steps) steps.appendChild(renderStep(entry));
+      for (const entry of turn.steps) {
+        const item = renderStep(entry);
+        if (Number.isInteger(entry.step) && entry.step > 0 && canRetryStep()) {
+          const retry = element(doc, 'button', 'btn btn-secondary btn-sm history-retry-step', t('history.retryStep'));
+          retry.type = 'button';
+          retry.onclick = () => {
+            if (!canRetryStep()) return;
+            close();
+            onRetryStep?.(turn, entry);
+          };
+          item.appendChild(retry);
+        }
+        steps.appendChild(item);
+      }
       const truncated = turn.stepCount > turn.steps.length ? t('history.lastStepsOnly', { count: turn.steps.length }) : '';
       section.appendChild(buildFold(t('history.stepTimeline', { count: turn.stepCount }) + truncated, steps));
     }

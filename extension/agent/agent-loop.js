@@ -819,9 +819,11 @@ export class AgentLoop {
       allowedHosts: this.allowedHosts,
       confirmedOrigins: resume ? (confirmedOrigins ?? resume?.confirmedOrigins ?? []) : confirmedOrigins,
     });
-    this.initialOriginRecorded = Boolean(resume);
-    this.lastObservedOrigin = resume ? '' : null;
-    this.goal = resume ? continuationGoal(goal) : goal;
+    this.initialOriginRecorded = Boolean(resume && !resume.historyRetry);
+    this.lastObservedOrigin = resume && !resume.historyRetry ? '' : null;
+    this.goal = resume?.historyRetry
+      ? `${goal}\n\n${resume.step}단계까지는 이미 수행했습니다. 현재 탭의 상태가 당시와 다를 수 있습니다. 현재 관찰만 사용해 다음 단계부터 진행하고 이전 ref나 좌표는 사용하지 마세요.`
+      : resume ? continuationGoal(goal) : goal;
     this.pendingAttachments = mcpGoal ? [] : Array.isArray(attachments) ? attachments : [];
     this.targetTabId = targetTabId;
     this.initialTabId = targetTabId;
