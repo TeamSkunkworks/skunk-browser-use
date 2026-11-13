@@ -748,8 +748,32 @@ export function sensitiveValueFlags(el, label) {
   return flags;
 }
 
+function resolvedHrefOf(el) {
+  const href = el.getAttribute?.('href') || '';
+  if (!href) return '';
+  try {
+    return new URL(href, el.baseURI).href;
+  } catch (_) {
+    return '';
+  }
+}
+function resolvedFormActionOf(el) {
+  const tag = String(el?.tagName || '').toLowerCase();
+  const type = String(el?.type || '').toLowerCase();
+  if (!(tag === 'button' && type === 'submit') && !(tag === 'input' && (type === 'submit' || type === 'image'))) return '';
+  const form = el.form;
+  if (!form) return '';
+  const action = el.hasAttribute('formaction') ? el.getAttribute('formaction') : form.getAttribute('action');
+  try {
+    return new URL(action || el.ownerDocument.URL, el.baseURI).href;
+  } catch (_) {
+    return '';
+  }
+}
+
+
 export function labelHelpersSource() {
-  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, hiddenStyle, childNodesOf, hiddenElement, skippedElement, visibilityHidden, isEmbeddedValueControl, flatTextOf, nameTextOf, nodeLabel, labelScope, accessibleName, sensitiveFieldFlags, isDesignModeEditor, isValueControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, sensitiveValueFlags, maskSensitiveText];
+  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, hiddenStyle, childNodesOf, hiddenElement, skippedElement, visibilityHidden, isEmbeddedValueControl, flatTextOf, nameTextOf, nodeLabel, labelScope, accessibleName, sensitiveFieldFlags, isDesignModeEditor, isValueControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, sensitiveValueFlags, maskSensitiveText, resolvedHrefOf, resolvedFormActionOf];
   return [textHelpersSource(), 'const labelStyleCache = new WeakMap();', fns.map((fn) => fn.toString()).join('\n')].join('\n');
 }
 
@@ -1217,6 +1241,8 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         maxLength: (tag === 'input' || tag === 'textarea') && el.maxLength >= 0 ? el.maxLength : undefined,
         ariaLabel,
         href,
+        resolvedHref: resolvedHrefOf(el),
+        resolvedFormAction: resolvedFormActionOf(el),
         name,
         id,
         inViewport: !direction,
@@ -1526,6 +1552,8 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         placeholder: item.placeholder,
         ariaLabel: item.ariaLabel,
         href: item.href,
+        resolvedHref: item.resolvedHref,
+        resolvedFormAction: item.resolvedFormAction,
         name: item.name,
         id: item.id,
         inViewport: item.inViewport,

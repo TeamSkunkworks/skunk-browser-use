@@ -41,6 +41,12 @@ function assignNotifyOnChangeOnly(record, shortcut) {
   else delete record.notifyOnChangeOnly;
 }
 
+function assignAllowRisky(record, shortcut) {
+  if (!Object.prototype.hasOwnProperty.call(shortcut, 'allowRisky')) return;
+  if (shortcut.allowRisky === true) record.allowRisky = true;
+  else delete record.allowRisky;
+}
+
 function assignReplayPath(record, shortcut, previous) {
   const provided = Object.prototype.hasOwnProperty.call(shortcut, 'replayPath');
   const promptChanged = previous != null && previous.prompt !== record.prompt;
@@ -269,6 +275,7 @@ function upsertShortcut(list, shortcut, now) {
     assignTokenBudget(next, shortcut);
     assignCloseTabsOnSuccess(next, shortcut);
     assignNotifyOnChangeOnly(next, shortcut);
+    assignAllowRisky(next, shortcut);
     assignReplayPath(next, shortcut, existing);
     if (watchReset) delete next.lastDigest;
     list[existingIdx] = next;
@@ -284,6 +291,7 @@ function upsertShortcut(list, shortcut, now) {
     assignTokenBudget(created, shortcut);
     assignCloseTabsOnSuccess(created, shortcut);
     assignNotifyOnChangeOnly(created, shortcut);
+    assignAllowRisky(created, shortcut);
     assignReplayPath(created, shortcut, null);
     list.push(created);
   }
@@ -326,6 +334,18 @@ export class SchedulerManager {
     const run = prev.then(task, task);
     sharedWriteChain = run.then(() => {}, () => {});
     return run;
+  }
+
+  async setConfirmRiskyActions(enabled) {
+    return this.withShortcutLock(async () => {
+      if (enabled) {
+        await chrome.storage.local.set({ confirmRiskyActions: true });
+        return;
+      }
+      const shortcuts = await this.readShortcutsBody();
+      for (const shortcut of shortcuts) delete shortcut.allowRisky;
+      await chrome.storage.local.set({ confirmRiskyActions: false, savedShortcuts: shortcuts });
+    });
   }
 
   async getShortcuts(now = new Date()) {

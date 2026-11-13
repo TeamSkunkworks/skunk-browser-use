@@ -116,7 +116,7 @@ test('scheduled notifications are enabled by default and respect opt-out', async
 test('result notifications map each outcome and reject unknown outcomes', async () => {
   const chromeApi = fakeChrome();
   const notifier = makeNotifier(chromeApi);
-  const outcomes = ['done', 'error', 'stopped', 'paused', 'changed'];
+  const outcomes = ['done', 'error', 'stopped', 'paused', 'changed', 'needs_confirm'];
 
   for (const outcome of outcomes) {
     assert.equal(await notifier.notifyResult({ outcome, title: '작업', tabId: 42, threadId: `t-${outcome}` }), true);
@@ -146,7 +146,7 @@ test('watch errors show a safe reason without exposing arbitrary details', async
 });
 
 test('change-only notifications suppress only unchanged successful results', async () => {
-  for (const outcome of ['done', 'error', 'stopped', 'paused']) {
+  for (const outcome of ['done', 'error', 'stopped', 'paused', 'needs_confirm']) {
     for (const comparisonStatus of ['changed', 'unchanged', 'unavailable', undefined]) {
       for (const notifyOnChangeOnly of [true, false]) {
         const chromeApi = fakeChrome();

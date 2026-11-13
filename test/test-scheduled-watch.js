@@ -178,12 +178,13 @@ test('run mode records the digest and submits the goal on change', async () => {
         opts.onStarted();
       },
     });
-    await runAccepted(runner, watchShortcut({ mode: 'run' }, { lastDigest: digestOf() }));
+    await runAccepted(runner, watchShortcut({ mode: 'run' }, { lastDigest: digestOf(), allowRisky: true }));
     await flush();
     assert.equal(submits.length, 1);
     assert.equal(submits[0].text, '가격을 정리해 줘\n\n감시 대상 페이지 주소: https://example.com/news');
     assert.equal(submits[0].opts.isScheduled, true);
     assert.equal(submits[0].opts.shortcutId, 'watch-1');
+    assert.equal(submits[0].opts.allowRisky, true);
     assert.deepEqual(saved, [{ id: 'watch-1', digest: digestOf('header\nprice: 20') }]);
     assert.deepEqual(sent, []);
   });
@@ -191,7 +192,7 @@ test('run mode records the digest and submits the goal on change', async () => {
 
 test('a refused watch run keeps the old digest so the next interval checks again', async () => {
   const saved = [];
-  await withRuntime(async () => {
+  await withRuntime(async (sent) => {
     const runner = watchRunner({
       saved,
       digestText: 'header\nprice: 20',
@@ -203,6 +204,8 @@ test('a refused watch run keeps the old digest so the next interval checks again
       { id: 'watch-1', digest: digestOf('header\nprice: 20') },
       { id: 'watch-1', digest: digestOf() },
     ]);
+    assert.equal(sent[0].watchReason, 'refused');
+    assert.equal(sent[0].outcome, 'error');
   });
 });
 

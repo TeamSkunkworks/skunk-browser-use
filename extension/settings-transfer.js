@@ -24,6 +24,7 @@ const SETTING_VALIDATORS = Object.freeze({
   historyMaskInputs: isBoolean,
   historyMaxEntries: boundedInteger(MAX_ENTRIES_CAP),
   historyMaxDays: boundedInteger(MAX_DAYS_CAP),
+  confirmRiskyActions: isBoolean,
 });
 
 export const EXPORTED_SETTING_KEYS = Object.freeze(Object.keys(SETTING_VALIDATORS));
@@ -108,7 +109,7 @@ export function parseSettingsFile(text) {
     throw new Error(t('transfer.missingShortcuts'));
   }
   return {
-    settings: pickValidSettings(data.settings),
+    settings: Object.fromEntries(Object.entries(pickValidSettings(data.settings)).filter(([key]) => key !== 'confirmRiskyActions')),
     shortcuts: data.shortcuts.map(parseShortcutEntry),
   };
 }

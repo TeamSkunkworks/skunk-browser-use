@@ -184,6 +184,7 @@ export function createScheduledRunner({
       isScheduled: true,
       ...(maxTokens ? { maxTokens } : {}),
       ...(closeTabsOnSuccess ? { closeTabsOnSuccess: true } : {}),
+      ...(shortcut.allowRisky === true ? { allowRisky: true } : {}),
       notifyOnChangeOnly: shortcut.notifyOnChangeOnly === true,
       ...(shortcut.replayPath && text === shortcut.prompt ? { replayPath: shortcut.replayPath } : {}),
       shortcutId,
@@ -218,6 +219,7 @@ export function createScheduledRunner({
       } finally {
         if (!started) await saveWatchDigest(shortcutId, shortcut.lastDigest, watch);
       }
+      if (!started) notifyScheduledRunFinished({ shortcutId, title, outcome: 'error', watchReason: 'refused' });
     } catch (error) {
       console.warn('[ScheduledWatch] Check failed:', error?.message || error);
       notifyScheduledRunFinished({ shortcutId, title, outcome: 'error', watchReason: error?.watchReason });
