@@ -194,6 +194,39 @@ class MockBridgeClient {
   stop() {}
 }
 
+test('history sent after navigation redacts page and opened-tab URLs', async () => {
+  const callback = 'https://oauth.example/callback?code=SECRETCODE&state=xyz#token';
+  setupMockChrome([{ id: 1, url: callback, title: 'Login' }]);
+  const cdp = new MockCdpController();
+  cdp.mockSnapshot = { url: callback, title: 'Login', visibleText: '', interactiveElements: [{ ref: 1, tag: 'button', text: 'Continue' }] };
+  cdp.click = async (tabId) => {
+    cdp.mockSnapshot = { url: 'https://oauth.example/complete', title: 'Complete', visibleText: '', interactiveElements: [] };
+    await chrome.tabs.create({ url: 'https://oauth.example/first?code=SECRETCODE#token', openerTabId: tabId });
+    await chrome.tabs.create({ url: 'https://oauth.example/second?code=SECRETCODE#token', openerTabId: tabId });
+  };
+  const histories = [];
+  const bridge = new MockBridgeClient([
+    { action: 'click', ref: 1, reason: `Continue from ${callback}` },
+    { action: 'done', message: 'Done' },
+  ]);
+  const query = bridge.queryAction.bind(bridge);
+  bridge.queryAction = async (params) => {
+    histories.push(JSON.parse(JSON.stringify(params.history)));
+    return query(params);
+  };
+  const loop = new AgentLoop({ cdpController: cdp });
+  const result = await loop.start({ goal: 'Finish login', targetTabId: 1, bridgeClient: bridge, vision: false });
+  assert.strictEqual(result.success, true);
+  const history = histories[1];
+  assert.ok(history);
+  assert.doesNotMatch(JSON.stringify(history), /SECRETCODE|#token/);
+  assert.strictEqual(history.find((entry) => entry.action === 'click').url, 'https://oauth.example/callback');
+  assert.deepStrictEqual(history.filter((entry) => entry.action === 'new_tab').map((entry) => [entry.url, entry.status]), [
+    ['https://oauth.example/first', 'success'],
+    ['https://oauth.example/second', 'followed'],
+  ]);
+});
+
 // Mock Chrome API
 function setupMockChrome(tabs, windows = [{ id: 1, type: 'normal', focused: true }]) {
   const tabsMap = new Map(tabs.map((t) => [t.id, { windowId: 1, ...t }]));

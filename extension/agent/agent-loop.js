@@ -1484,7 +1484,7 @@ export class AgentLoop {
       action: 'batch',
       status: 'interrupted',
       reason,
-      url: snapshot?.url,
+      url: publicPageUrl(snapshot?.url),
     });
     this.onStepLog({
       step: this.currentStep,
@@ -1523,8 +1523,8 @@ export class AgentLoop {
       action: actionType,
       ref: action?.ref,
       text: action?.text,
-      url: snapshot?.url,
-      reason,
+      url: publicPageUrl(snapshot?.url),
+      reason: typeof reason === 'string' ? reason.replace(/\b[a-z][a-z\d+.-]*:\/\/[^\s"'`<>]*/gi, publicPageUrl) : reason,
       status,
       result: result ? clipSnippet(result, 200) : undefined,
     });
@@ -1811,9 +1811,9 @@ export class AgentLoop {
       this.history.push({
         step: this.currentStep,
         action: 'new_tab',
-        url: opened.url,
+        url: publicPageUrl(opened.url),
         status: 'success',
-        reason: `페이지가 새 탭을 열었습니다 (${opened.url || ''}). 이전 페이지: ${snapshotBefore?.url || ''}`,
+        reason: `페이지가 새 탭을 열었습니다 (${publicPageUrl(opened.url)}). 이전 페이지: ${publicPageUrl(snapshotBefore?.url)}`,
       });
     }
     const followedEntry = this.history[this.history.length - 1];
@@ -1833,9 +1833,9 @@ export class AgentLoop {
     if (!this.isScheduled) await ignoreErrorAsync(() => chrome.tabs.update(tab.id, { active: true }));
     await this.deferDebugger(tab.id);
     await this.ensureAgentTabGroup(tab.id);
-    followedEntry.url = tab.url;
+    followedEntry.url = publicPageUrl(tab.url);
     followedEntry.status = 'followed';
-    followedEntry.reason = `페이지가 연 새 탭을 따라갔습니다 (${tab.url || ''}). 이전 페이지: ${snapshotBefore?.url || ''}`;
+    followedEntry.reason = `페이지가 연 새 탭을 따라갔습니다 (${publicPageUrl(tab.url)}). 이전 페이지: ${publicPageUrl(snapshotBefore?.url)}`;
   }
 
   moveTargetTab(tab) {
@@ -1864,7 +1864,7 @@ export class AgentLoop {
     this.history.push({
       step: this.currentStep,
       action: 'return_tab',
-      url: tab.url,
+      url: publicPageUrl(tab.url),
       status: 'returned',
       reason: `target tab #${closedTabId} closed; returned to #${tab.id}`,
     });
