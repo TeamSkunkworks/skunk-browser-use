@@ -570,8 +570,8 @@ function isEmbeddedValueControl(node) {
   return /^(INPUT|TEXTAREA|SELECT)$/i.test(node?.tagName || '');
 }
 
-function flatTextOf(node, excludeNestedButtons = false, parentShown = true, mode = 'visible', embeddedValues = false, isRoot = true) {
-  if (!node) return '';
+function flatTextOf(node, excludeNestedButtons = false, parentShown = true, mode = 'visible', embeddedValues = false, isRoot = true, skip = null) {
+  if (!node || node === skip) return '';
   if (typeof node.nodeType !== 'number' || (!node.childNodes && !node.children)) return stripPrivateUse(node.textContent);
   if (node.nodeType === 3) return (parentShown || mode === 'all') ? stripPrivateUse(node.textContent) : '';
   if (node.nodeType !== 1) return '';
@@ -593,7 +593,7 @@ function flatTextOf(node, excludeNestedButtons = false, parentShown = true, mode
   if (skippedTag(node)) return '';
   if (excludeNestedButtons && String(node.tagName || '').toUpperCase() === 'BUTTON') return '';
   const shown = !visibilityHidden(node);
-  return Array.from(childNodesOf(node), (child) => ((embeddedValues && isEmbeddedValueControl(child)) || !skippedElement(child, mode) ? flatTextOf(child, excludeNestedButtons, shown, mode, embeddedValues, false) : '')).join('');
+  return Array.from(childNodesOf(node), (child) => ((embeddedValues && isEmbeddedValueControl(child)) || !skippedElement(child, mode) ? flatTextOf(child, excludeNestedButtons, shown, mode, embeddedValues, false, skip) : '')).join('');
 }
 
 function nameTextOf(node, parentShown = true, useAlt = true, useText = true, useTitle = true) {
@@ -610,10 +610,10 @@ function nameTextOf(node, parentShown = true, useAlt = true, useText = true, use
   return title ? ` ${title} ` : '';
 }
 
-function nodeLabel(node, embeddedValues = false) {
+function nodeLabel(node, embeddedValues = false, skip = null) {
   if (!node) return '';
   if (typeof node.cloneNode === 'function') {
-    return clipText(asText(String(flatTextOf(node, node.tagName === 'LABEL', true, 'all', embeddedValues)).replace(/\s+/g, ' ').trim()), 80);
+    return clipText(asText(String(flatTextOf(node, node.tagName === 'LABEL', true, 'all', embeddedValues, true, skip)).replace(/\s+/g, ' ').trim()), 80);
   }
   const raw = typeof node.innerText === 'string' && node.innerText
     ? node.innerText
@@ -664,7 +664,9 @@ function accessibleNameOf(el, ariaLabel, embeddedValues = false) {
   }
   let wrapping = null;
   try { wrapping = typeof el.closest === 'function' ? el.closest('label') : null; } catch (e) { wrapping = null; }
-  const wrappingText = wrapping?.control === el ? nodeLabel(wrapping) : '';
+  const wrappingText = wrapping && (wrapping.control === el || (!wrapping.control && isEditableElement(el)))
+    ? nodeLabel(wrapping, false, isEditableElement(el) ? el : null)
+    : '';
   if (wrappingText) return wrappingText;
   const alt = asText(el.getAttribute('alt') || '').replace(/\s+/g, ' ').trim();
   if (alt) return clipText(alt, 80);

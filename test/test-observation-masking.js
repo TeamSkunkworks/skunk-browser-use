@@ -588,7 +588,9 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
     <form id="secret-form">
       <textarea autocomplete="current-password">Hunter2-Secret!</textarea>
       <div contenteditable="true" aria-label="Card number"><span id="card-inner" tabindex="0">4111111111111111</span></div>
-      <div role="textbox" aria-label="CVC">9871<button id="toggle-secret" type="button">Show secret</button></div>
+      <div role="textbox" aria-label="CVC">CVC-SECRET-985731<button id="toggle-secret" type="button">Show secret</button></div>
+      <label id="wrapped-secret-label">Card number <div id="wrapped-secret-editor" contenteditable="true"><span>WRAPPED-EDIT-SECRET-462731</span></div></label>
+      <label>Notes <div contenteditable="true">WRAPPED-PUBLIC-TEXT-795321</div></label>
       <div contenteditable="true" aria-label="Comment">Public note text</div>
       <p>Public page heading</p>
       <textarea aria-label="Memo">Plain memo text</textarea>
@@ -626,7 +628,8 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
   const secrets = [
     'Hunter2-Secret!',
     '4111111111111111',
-    '9871',
+    'CVC-SECRET-985731',
+    'WRAPPED-EDIT-SECRET-462731',
     'FRAME-PW-SECRET',
     '5500000000000004',
     'SHADOW-PW-SECRET',
@@ -639,7 +642,7 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
     assert.ok(!snapshot.visibleText.includes(secret), `Secret "${secret}" leaked into visibleText:\n${snapshot.visibleText}`);
     assert.ok(!observed.includes(secret), `Secret "${secret}" leaked into interactiveElements:\n${observed}`);
   }
-  for (const visible of ['Public note text', 'Public page heading', 'Plain memo text', 'Frame visible text', 'Shadow visible text', 'Ordinary card memo', 'Order 123 saved', 'Meter label marker', 'Show secret']) {
+  for (const visible of ['Public note text', 'Public page heading', 'Plain memo text', 'Frame visible text', 'Shadow visible text', 'Ordinary card memo', 'Order 123 saved', 'Meter label marker', 'Show secret', 'WRAPPED-PUBLIC-TEXT-795321']) {
     assert.ok(snapshot.visibleText.includes(visible), `Ordinary text "${visible}" missing from visibleText:\n${snapshot.visibleText}`);
   }
 
@@ -648,16 +651,20 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
   for (const secret of secrets) {
     assert.ok(!pageRead.detail.includes(secret), `Secret "${secret}" leaked into page read:\n${pageRead.detail}`);
   }
-  for (const visible of ['Public note text', 'Public page heading', 'Plain memo text', 'Shadow visible text', 'Ordinary card memo', 'Order 123 saved', 'Meter label marker', 'Show secret']) {
+  for (const visible of ['Public note text', 'Public page heading', 'Plain memo text', 'Shadow visible text', 'Ordinary card memo', 'Order 123 saved', 'Meter label marker', 'Show secret', 'WRAPPED-PUBLIC-TEXT-795321']) {
     assert.ok(pageRead.detail.includes(visible), `Ordinary text "${visible}" missing from page read:\n${pageRead.detail}`);
   }
 
   await evaluate("document.getElementById('secret-form').setAttribute('data-agy-ref', '999')");
   const formRead = await controller.readText(1, { ref: 999 });
   assert.strictEqual(formRead.ok, true);
-  for (const secret of ['Hunter2-Secret!', '4111111111111111', '9871']) {
+  for (const secret of ['Hunter2-Secret!', '4111111111111111', 'CVC-SECRET-985731', 'WRAPPED-EDIT-SECRET-462731']) {
     assert.ok(!formRead.detail.includes(secret), `Secret "${secret}" leaked into form ref read:\n${formRead.detail}`);
   }
+  await evaluate("document.getElementById('wrapped-secret-label').setAttribute('data-agy-ref', '994')");
+  const wrappedRead = await controller.readText(1, { ref: 994 });
+  assert.strictEqual(wrappedRead.ok, true);
+  assert.ok(!wrappedRead.detail.includes('WRAPPED-EDIT-SECRET-462731'), wrappedRead.detail);
   assert.ok(formRead.detail.includes('Public note text'), formRead.detail);
   assert.ok(formRead.detail.includes('Public page heading'), formRead.detail);
   assert.ok(formRead.detail.includes('Plain memo text'), formRead.detail);
@@ -706,12 +713,14 @@ async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
   assert.ok(!shadowRead.detail.includes('SHADOW-PW-SECRET'), shadowRead.detail);
   assert.ok(!shadowRead.detail.includes('378282246310005'), shadowRead.detail);
   assert.ok(shadowRead.detail.includes('Shadow visible text'), shadowRead.detail);
-  const findCard = await controller.find(1, { query: '4111' });
+  const findCard = await controller.find(1, { query: '4111111111111111' });
   assert.deepStrictEqual(findCard, { ok: false, reason: 'not_found' });
   const findPw = await controller.find(1, { query: 'Hunter2' });
   assert.deepStrictEqual(findPw, { ok: false, reason: 'not_found' });
-  const findCvc = await controller.find(1, { query: '9871' });
+  const findCvc = await controller.find(1, { query: 'CVC-SECRET-985731' });
   assert.deepStrictEqual(findCvc, { ok: false, reason: 'not_found' });
+  assert.deepStrictEqual(await controller.find(1, { query: 'WRAPPED-EDIT-SECRET-462731' }), { ok: false, reason: 'not_found' });
+  assert.deepStrictEqual(await controller.waitFor(1, { text: 'WRAPPED-EDIT-SECRET-462731', timeoutMs: 100 }), { ok: false, reason: 'timeout' });
   const findCityUnselected = await controller.find(1, { query: '부산' });
   assert.strictEqual(findCityUnselected.ok, true);
   assert.ok(findCityUnselected.detail.includes('tagged (found)'), findCityUnselected.detail);
