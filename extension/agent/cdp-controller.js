@@ -488,6 +488,7 @@ export function buildFormInputScript(ref, text, option, checked) {
       ));
     }
     if (el.tagName === 'SELECT') {
+      if (el.matches(':disabled')) return { ok: false, reason: 'not_editable' };
       const wants = Array.isArray(option) ? option : [String(option ?? text ?? '')];
       if (!wants.every((item) => typeof item === 'string')) return { ok: false, reason: 'invalid_option' };
       if (!el.multiple && wants.length !== 1) return { ok: false, reason: 'needs_multiple' };
