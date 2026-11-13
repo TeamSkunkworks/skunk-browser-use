@@ -2326,9 +2326,9 @@ function buildScheduleFromForm(sType) {
     const phrase = schedWatchPhrase.value.trim();
     const raw = schedWatchInterval.value.trim();
     const intervalMinutes = Number(raw);
-    if (!url) return { error: '감시할 주소를 입력해 주세요.' };
+    if (!url) return { error: t('sched.err.watchUrl') };
     if (!/^\d+$/.test(raw) || !Number.isSafeInteger(intervalMinutes) || intervalMinutes < 15) {
-      return { error: '확인 간격은 15분 이상의 정수(분)로 입력해 주세요.' };
+      return { error: t('sched.err.watchInterval') };
     }
     return {
       schedule: {

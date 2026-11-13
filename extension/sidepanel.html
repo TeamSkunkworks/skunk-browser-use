@@ -466,17 +466,18 @@
               </div>
             </div>
             <div class="form-field hidden" id="schedWatchField">
-              <label for="schedWatchUrl">감시할 주소</label>
+              <label for="schedWatchUrl" data-i18n="sched.watchUrl">감시할 주소</label>
               <input type="url" id="schedWatchUrl" class="field field-mono" placeholder="https://example.com/page">
-              <label for="schedWatchPhrase">포함할 문구 (선택)</label>
-              <input type="text" id="schedWatchPhrase" class="field" placeholder="이 문구가 포함된 줄만 비교해요">
-              <span class="row-hint">문구를 비우면 본문 전체를 비교해요. 광고·조회수·현재 시각처럼 매번 바뀌는 요소가 있으면 문구를 적으세요.</span>
-              <label for="schedWatchInterval">확인 간격(분)</label>
-              <input type="number" id="schedWatchInterval" class="field field-mono field-short" min="15" step="1" placeholder="예: 30">
-              <span class="form-label" id="schedWatchModeLabel">바뀌면</span>
+              <label for="schedWatchPhrase" data-i18n="sched.watchPhrase">포함할 문구 (선택)</label>
+              <input type="text" id="schedWatchPhrase" class="field" placeholder="이 문구가 포함된 줄만 비교해요" data-i18n-placeholder="sched.watchPhrasePlaceholder">
+              <span class="row-hint" data-i18n="sched.watchPhraseHint">문구를 비우면 본문 전체를 비교해요. 광고·조회수·현재 시각처럼 매번 바뀌는 요소가 있으면 문구를 적으세요.</span>
+              <label for="schedWatchInterval" data-i18n="sched.watchInterval">확인 간격(분)</label>
+              <input type="number" id="schedWatchInterval" class="field field-mono field-short" min="15" step="1" placeholder="예: 30" data-i18n-placeholder="sched.watchIntervalPlaceholder">
+              <span class="row-hint" data-i18n="sched.watchPanelHint">패널이 열려 있을 때만 확인하며, 닫혀 있던 기간은 다시 열 때 한 번만 확인해요. 그 사이에 바뀌었다가 되돌아간 내용은 감지하지 못해요.</span>
+              <span class="form-label" id="schedWatchModeLabel" data-i18n="sched.watchMode">바뀌면</span>
               <div class="segmented segmented-fill" id="schedWatchMode" role="radiogroup" aria-labelledby="schedWatchModeLabel">
-                <label><input type="radio" name="schedWatchMode" value="notify" checked><span>알림만</span></label>
-                <label><input type="radio" name="schedWatchMode" value="run"><span>목표 실행</span></label>
+                <label><input type="radio" name="schedWatchMode" value="notify" checked><span data-i18n="sched.watchNotify">알림만</span></label>
+                <label><input type="radio" name="schedWatchMode" value="run"><span data-i18n="sched.watchRun">목표 실행</span></label>
               </div>
             </div>
             <div class="form-field hidden" id="schedMaxTokensField">
