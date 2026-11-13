@@ -227,6 +227,36 @@ test('history sent after navigation redacts page and opened-tab URLs', async () 
   ]);
 });
 
+test('history sent after model new_tab redacts result URL and preserves surrounding reason text', async () => {
+  const callback = 'https://oauth.example/callback?code=SECRETCODE&state=xyz#token';
+  setupMockChrome([{ id: 1, url: callback, title: 'Login' }]);
+  const cdp = new MockCdpController();
+  cdp.mockSnapshot = { url: callback, title: 'Login', visibleText: '', interactiveElements: [] };
+  const histories = [];
+  const bridge = new MockBridgeClient([
+    {
+      action: 'new_tab',
+      url: 'https://oauth.example/first?code=SECRETCODE#token',
+      reason: `Continue (${callback})에서 확인.`,
+    },
+    { action: 'done', message: 'Done' },
+  ]);
+  const query = bridge.queryAction.bind(bridge);
+  bridge.queryAction = async (params) => {
+    histories.push(JSON.parse(JSON.stringify(params.history)));
+    return query(params);
+  };
+  const loop = new AgentLoop({ cdpController: cdp });
+  const result = await loop.start({ goal: 'Open tab', targetTabId: 1, bridgeClient: bridge, vision: false });
+  assert.strictEqual(result.success, true);
+  const history = histories[1];
+  assert.ok(history);
+  assert.doesNotMatch(JSON.stringify(history), /SECRETCODE|#token/);
+  const entry = history.find((item) => item.action === 'new_tab');
+  assert.strictEqual(entry.result, 'opened https://oauth.example/first');
+  assert.strictEqual(entry.reason, 'Continue (https://oauth.example/callback)에서 확인.');
+});
+
 // Mock Chrome API
 function setupMockChrome(tabs, windows = [{ id: 1, type: 'normal', focused: true }]) {
   const tabsMap = new Map(tabs.map((t) => [t.id, { windowId: 1, ...t }]));

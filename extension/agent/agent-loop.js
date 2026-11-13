@@ -30,6 +30,15 @@ export function isScheduledRiskAllowed(kind) {
   return SCHEDULED_ALLOWED_RISK_KINDS.has(kind);
 }
 
+function redactUrlsInText(value) {
+  if (typeof value !== 'string') return value;
+  return value.replace(/\b[a-z][a-z\d+.-]*:\/\/[^\s"'`<>()[\]{}]*/gi, (match) => {
+    const trimmed = match.replace(/[.,;:!?]+$/, '');
+    const suffix = match.slice(trimmed.length);
+    return `${publicPageUrl(trimmed)}${suffix}`;
+  });
+}
+
 const STALL_EXEMPT = new Set([
   'scroll',
   'hover',
@@ -1524,9 +1533,9 @@ export class AgentLoop {
       ref: action?.ref,
       text: action?.text,
       url: publicPageUrl(snapshot?.url),
-      reason: typeof reason === 'string' ? reason.replace(/\b[a-z][a-z\d+.-]*:\/\/[^\s"'`<>]*/gi, publicPageUrl) : reason,
+      reason: redactUrlsInText(reason),
       status,
-      result: result ? clipSnippet(result, 200) : undefined,
+      result: result ? clipSnippet(redactUrlsInText(String(result)), 200) : undefined,
     });
   }
 
