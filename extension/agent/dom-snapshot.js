@@ -557,9 +557,9 @@ function pseudoTextOf(node, pseudo) {
     const win = node?.ownerDocument?.defaultView;
     const style = win?.getComputedStyle(node, pseudo);
     if (style && style.display !== 'none' && !['hidden', 'collapse'].includes(style.visibility)) {
-      const match = /^(["'])((?:\\.|[^\\])*?)\1$/.exec(style.content);
+      const match = /^(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')$/.exec(style.content);
       if (match) {
-        text = asText(match[2].replace(/\\([0-9a-fA-F]{1,6})(?:\s)?|\\([^\r\n\f])/g, (_, hex, char) => {
+        text = asText((match[1] ?? match[2]).replace(/\\([0-9a-fA-F]{1,6})(?:\s)?|\\([^\r\n\f])/g, (_, hex, char) => {
           if (!hex) return char;
           const code = parseInt(hex, 16);
           return String.fromCodePoint(code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) ? 0xfffd : code);
@@ -622,6 +622,15 @@ function flatTextOf(node, excludeNestedButtons = false, parentShown = true, mode
   return Array.from(childNodesOf(node), (child) => ((embeddedValues && isEmbeddedValueControl(child)) || !skippedElement(child, mode) ? flatTextOf(child, excludeNestedButtons, shown, mode, embeddedValues, false, skip) : '')).join('');
 }
 
+function nameContentOf(node, shown, useAlt, useText, useTitle) {
+  const showPseudo = shown && useText;
+  return [
+    showPseudo ? pseudoTextOf(node, '::before') : '',
+    ...Array.from(childNodesOf(node), (child) => nameTextOf(child, shown, useAlt, useText, useTitle)),
+    showPseudo ? pseudoTextOf(node, '::after') : '',
+  ].join('');
+}
+
 function nameTextOf(node, parentShown = true, useAlt = true, useText = true, useTitle = true) {
   if (node.nodeType === 3) return parentShown && useText ? stripPrivateUse(node.textContent) : '';
   if (node.nodeType !== 1 || hiddenElement(node) || isSensitiveValueControl(node)) return '';
@@ -630,11 +639,7 @@ function nameTextOf(node, parentShown = true, useAlt = true, useText = true, use
   const label = getAttr('aria-label') || (useAlt ? getAttr('alt') : '') || '';
   const own = shown ? stripPrivateUse(label).replace(/\s+/g, ' ').trim() : '';
   if (own) return ` ${own} `;
-  const content = skippedTag(node) ? '' : [
-    shown && useText ? pseudoTextOf(node, '::before') : '',
-    ...Array.from(childNodesOf(node), (child) => nameTextOf(child, shown, useAlt, useText, useTitle)),
-    shown && useText ? pseudoTextOf(node, '::after') : '',
-  ].join('');
+  const content = skippedTag(node) ? '' : nameContentOf(node, shown, useAlt, useText, useTitle);
   if (content.trim() || !shown || !useTitle) return content;
   const title = stripPrivateUse(getAttr('title') || '').replace(/\s+/g, ' ').trim();
   return title ? ` ${title} ` : '';
@@ -705,12 +710,9 @@ function accessibleNameOf(el, ariaLabel, embeddedValues = false) {
   if (placeholder) return clipText(placeholder, 80);
   const visibleText = flatTextOf(el).replace(/\s+/g, ' ').trim();
   const hasVisibleText = visibleText !== '';
+  const shown = !visibilityHidden(el);
   const textual = !skippedTag(el) && !isValueControl(el);
-  const content = [
-    textual && !visibilityHidden(el) ? pseudoTextOf(el, '::before') : '',
-    ...Array.from(childNodesOf(el), (child) => nameTextOf(child, !visibilityHidden(el), !hasVisibleText, textual, !hasVisibleText)),
-    textual && !visibilityHidden(el) ? pseudoTextOf(el, '::after') : '',
-  ].join('').replace(/\s+/g, ' ').trim();
+  const content = nameContentOf(el, shown, !hasVisibleText, textual, !hasVisibleText).replace(/\s+/g, ' ').trim();
   if (hasVisibleText) return content === visibleText ? '' : clipText(content, 80);
   if (content) return clipText(content, 80);
   const title = asText(el.getAttribute('title') || el.title || '').replace(/\s+/g, ' ').trim();
@@ -892,7 +894,7 @@ function resolvedFormActionOf(el) {
 
 
 export function labelHelpersSource() {
-  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, pseudoTextOf, hiddenStyle, parentNodeOf, childNodesOf, hiddenElement, skippedElement, visibilityHidden, isEmbeddedValueControl, flatTextOf, nameTextOf, nodeLabel, labelScope, accessibleName, accessibleNameOf, sensitiveFieldFlags, isDesignModeEditor, isEditableElement, isValueControl, isActionControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, sensitiveValueFlags, sensitiveControlFlags, isSensitiveValueControl, sensitiveTextAncestorFlags, hasInheritedSensitiveAncestor, maskSensitiveText, resolvedHrefOf, resolvedFormActionOf];
+  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, pseudoTextOf, hiddenStyle, parentNodeOf, childNodesOf, hiddenElement, skippedElement, visibilityHidden, isEmbeddedValueControl, flatTextOf, nameContentOf, nameTextOf, nodeLabel, labelScope, accessibleName, accessibleNameOf, sensitiveFieldFlags, isDesignModeEditor, isEditableElement, isValueControl, isActionControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, sensitiveValueFlags, sensitiveControlFlags, isSensitiveValueControl, sensitiveTextAncestorFlags, hasInheritedSensitiveAncestor, maskSensitiveText, resolvedHrefOf, resolvedFormActionOf];
   return [textHelpersSource(), fns.map((fn) => fn.toString()).join('\n')].join('\n');
 }
 
