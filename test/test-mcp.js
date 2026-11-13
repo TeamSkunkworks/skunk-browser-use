@@ -132,8 +132,8 @@ test('MCP exposes goal, cancellation, status, shortcuts, history, and observatio
     params: { name: 'write_file', arguments: { path: 'x', content: 'y' } },
   }, { callTool: async () => { called = true; return { ok: true, result: {} }; } });
   assert.equal(called, false);
-  assert.equal(rejected.result.isError, true);
-  assert.match(rejected.result.content[0].text, /노출되지 않습니다/);
+  assert.equal(rejected.error.code, -32602);
+  assert.match(rejected.error.message, /노출되지 않습니다/);
 
   const widened = await handleMcpRpc({
     jsonrpc: '2.0',
@@ -142,7 +142,20 @@ test('MCP exposes goal, cancellation, status, shortcuts, history, and observatio
     params: { name: 'run_shortcut', arguments: { command: '/news', scope: 'full' } },
   }, { callTool: async () => { called = true; return { ok: true, result: {} }; } });
   assert.equal(called, false);
-  assert.match(widened.result.content[0].text, /scope/);
+  assert.equal(widened.error.code, -32602);
+  assert.match(widened.error.message, /scope/);
+});
+
+test('MCP rejects unknown, denied, and missing tool names as invalid parameters', async () => {
+  for (const params of [{ name: 'nope' }, { name: 'shell' }, {}]) {
+    let called = false;
+    const response = await handleMcpRpc({
+      jsonrpc: '2.0', id: 1, method: 'tools/call', params,
+    }, { callTool: () => { called = true; } });
+    assert.equal(response.error.code, -32602);
+    assert.match(response.error.message, params.name === 'shell' ? /노출되지 않습니다/ : /사용 가능/);
+    assert.equal(called, false);
+  }
 });
 
 test('panel MCP handler stays inside the narrow tools and browser scope', async () => {
