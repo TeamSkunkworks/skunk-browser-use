@@ -197,6 +197,11 @@ function continuationGoal(goal) {
   return `${goal}\n\n직전 실행이 한도에 도달해 중단됐습니다. 진행 내역이 있으면 Recent step results를 참고해 이어서 목표를 끝까지 완료하세요. 이전 실행에서 본 ref는 무효이니 현재 관찰의 ref만 사용하세요.`;
 }
 
+function historyRetryGoal(goal, step) {
+  const prefix = step > 0 ? `${step}단계까지는 이미 수행했습니다. ` : '';
+  return `${goal}\n\n${prefix}현재 탭의 상태가 당시와 다를 수 있습니다. 현재 관찰만 사용해 다음 단계부터 진행하고 이전 ref나 좌표는 사용하지 마세요.`;
+}
+
 function isTypingAction(action) {
   const actionType = action?.action?.toLowerCase();
   return actionType === 'form_input' || (actionType === 'type' && !action.press_enter);
@@ -819,9 +824,11 @@ export class AgentLoop {
       allowedHosts: this.allowedHosts,
       confirmedOrigins: resume ? (confirmedOrigins ?? resume?.confirmedOrigins ?? []) : confirmedOrigins,
     });
-    this.initialOriginRecorded = Boolean(resume);
-    this.lastObservedOrigin = resume ? '' : null;
-    this.goal = resume ? continuationGoal(goal) : goal;
+    this.initialOriginRecorded = Boolean(resume && !resume.historyRetry);
+    this.lastObservedOrigin = resume && !resume.historyRetry ? '' : null;
+    this.goal = resume?.historyRetry
+      ? historyRetryGoal(goal, resume.step)
+      : resume ? continuationGoal(goal) : goal;
     this.pendingAttachments = mcpGoal ? [] : Array.isArray(attachments) ? attachments : [];
     this.targetTabId = targetTabId;
     this.initialTabId = targetTabId;

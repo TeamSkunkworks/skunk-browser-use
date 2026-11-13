@@ -38,6 +38,8 @@ export function createHistoryView({
   elements,
   renderStep,
   onReuseGoal,
+  onRetryStep,
+  canRetryStep = () => true,
   downloadBlob,
   prepareExport = (threads) => threads,
   confirmExport = (message) => globalThis.confirm(message),
@@ -209,7 +211,24 @@ export function createHistoryView({
 
     if (turn.steps.length) {
       const steps = element(doc, 'ol', 'step-list');
-      for (const entry of turn.steps) steps.appendChild(renderStep(entry));
+      const seenSteps = new Set();
+      const retryAllowed = canRetryStep();
+      for (const entry of turn.steps) {
+        const item = renderStep(entry);
+        if (Number.isInteger(entry.step) && entry.step > 0 && !seenSteps.has(entry.step)) {
+          seenSteps.add(entry.step);
+          const retry = element(doc, 'button', 'btn btn-secondary btn-sm history-retry-step', t('history.retryStep'));
+          retry.type = 'button';
+          retry.disabled = !retryAllowed;
+          retry.onclick = () => {
+            if (!canRetryStep()) return;
+            close();
+            onRetryStep?.(turn, entry);
+          };
+          item.appendChild(retry);
+        }
+        steps.appendChild(item);
+      }
       const truncated = turn.stepCount > turn.steps.length ? t('history.lastStepsOnly', { count: turn.steps.length }) : '';
       section.appendChild(buildFold(t('history.stepTimeline', { count: turn.stepCount }) + truncated, steps));
     }
@@ -396,6 +415,13 @@ export function createHistoryView({
     });
   });
 
+  function syncRetryState() {
+    const disabled = !canRetryStep();
+    for (const button of detailView.querySelectorAll('.history-retry-step')) {
+      button.disabled = disabled;
+    }
+  }
+
   function refresh() {
     if (!isOpen()) return;
     const nextExports = exportActions(listExportThreads, true);
@@ -408,7 +434,8 @@ export function createHistoryView({
       title.textContent = t('history.title');
       renderList();
     }
+    syncRetryState();
   }
 
-  return { open, close, back, clearAll, isOpen, refresh };
+  return { open, close, back, clearAll, isOpen, refresh, syncRetryState };
 }
