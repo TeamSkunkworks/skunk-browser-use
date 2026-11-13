@@ -4,7 +4,7 @@ import { BridgeClient } from './bridge-client.js';
 import { CdpController } from './agent/cdp-controller.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from './agent/scheduler.js';
 import { AgentLoop, describeRunResult } from './agent/agent-loop.js';
-import { MASKED_REPLAY_VALUE, replayInputSlots } from './agent/replay.js';
+import { MASKED_REPLAY_VALUE, buildReplayScript, replayInputSlots } from './agent/replay.js';
 import { METRICS_COLUMNS, describeTokenSuffix, formatDuration } from './agent/run-metrics.js';
 import { fillMetricsRows } from './metrics-table.js';
 import { GOAL_CHAR_LIMIT, HISTORY_INDEX_KEY, HISTORY_SETTING_KEYS, MASKED_INPUT, RunHistoryStore, normalizeHistorySettings } from './run-history.js';
@@ -1811,6 +1811,18 @@ function finishTurn(turn) {
   const done = outcome === 'done';
   turn.tools.querySelector('.tool-copy').classList.toggle('hidden', !done);
   turn.tools.querySelector('.tool-save').classList.toggle('hidden', !done);
+  if (done && buildReplayScript(turn.replayPath) && !turn.tools.querySelector('.tool-save-script')) {
+    const scriptBtn = document.createElement('button');
+    scriptBtn.type = 'button';
+    scriptBtn.className = 'tool-btn tool-save-script';
+    scriptBtn.innerHTML = `${icon('code', 16)}<span data-i18n="turn.saveScript"></span>`;
+    applyTranslations(scriptBtn);
+    scriptBtn.onclick = () => {
+      const script = buildReplayScript(turn.replayPath);
+      if (script) downloadBlob(new Blob([script], { type: 'text/javascript;charset=utf-8' }), `agy-replay-${Date.now()}.spec.js`);
+    };
+    turn.tools.querySelector('.tool-save').after(scriptBtn);
+  }
   if (done || steps > 0) turn.tools.classList.remove('hidden');
 }
 
