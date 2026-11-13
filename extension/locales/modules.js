@@ -46,6 +46,9 @@ export const messages = {
     'mcp.refusal.default': '실행을 시작하지 못했습니다.',
     'mcp.error.toolNotExposed': '노출되지 않은 도구입니다.',
     'mcp.error.threadNotFound': '기록을 찾지 못했습니다.',
+    'mcp.error.invalidRunId': 'runId는 100자 이하의 비어 있지 않은 문자열이어야 합니다.',
+    'mcp.error.invalidGoal': 'goal은 500자 이하의 비어 있지 않은 문자열이어야 합니다.',
+    'mcp.error.invalidBudget': '{key}는 양의 안전한 정수여야 합니다.',
 
     'secret.invalidDomain': '도메인 "{domain}"은(는) 호스트 이름이 아니에요. 도메인만 적어 주세요 (예: example.com).',
     'secret.save': '저장',
@@ -151,6 +154,9 @@ export const messages = {
     'mcp.refusal.default': 'Couldn\u2019t start the run.',
     'mcp.error.toolNotExposed': 'This tool is not exposed.',
     'mcp.error.threadNotFound': 'Couldn\u2019t find the history entry.',
+    'mcp.error.invalidRunId': 'runId must be a non-empty string of at most 100 characters.',
+    'mcp.error.invalidGoal': 'goal must be a non-empty string of at most 500 characters.',
+    'mcp.error.invalidBudget': '{key} must be a positive safe integer.',
 
     'secret.invalidDomain': '"{domain}" is not a hostname. Enter the domain only (e.g. example.com).',
     'secret.save': 'Save',

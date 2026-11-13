@@ -37,7 +37,7 @@ export const MCP_TOOLS = Object.freeze([
   },
   {
     name: 'run_goal',
-    description: '열린 사이드 패널에 목표를 표시하고 브라우저에서 실행합니다. 이미 실행 중이면 거절됩니다. allowedHosts가 없으면 현재 탭만 사용하며 셸·파일·화면 캡처는 사용할 수 없습니다.',
+    description: '열린 사이드 패널에 목표를 표시하고 브라우저에서 실행합니다. 이미 실행 중이면 거절됩니다. allowedHosts가 없으면 현재 탭만 사용합니다. 셸·파일·화면 캡처·임의 JavaScript·사이트 도구 호출은 사용할 수 없습니다. 호스트 제한은 페이지 스크립트나 폼의 네트워크 전송을 차단하지 않습니다.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -131,7 +131,6 @@ function stringArg(value, max) {
   if (!text || text.length > max) return null;
   return text;
 }
-
 
 export function validateToolArguments(name, args) {
   if (!MCP_TOOL_NAMES.includes(name)) {

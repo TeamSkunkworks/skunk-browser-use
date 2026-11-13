@@ -430,7 +430,7 @@ function run(name, scenario) {
   return test(name, scenario);
 }
 
-for (const locale of ['ko', 'en']) run(`MCP 목표: ${locale} 실행 전 표시, 진행 중 상태 조회와 실행별 취소를 처리한다`, () => {
+for (const locale of ['ko', 'en']) for (const cancelMode of ['timeout', 'tool']) run(`MCP 목표: ${locale} ${cancelMode} 실행 전 표시, 진행 중 상태 조회와 실행별 취소를 처리한다`, () => {
   let socket;
   let panel;
   let queryReached;
@@ -489,7 +489,7 @@ for (const locale of ['ko', 'en']) run(`MCP 목표: ${locale} 실행 전 표시,
     assert.match(busy.error, locale === 'en' ? /already running/ : /진행 중/);
     assert.ok(progress.some((item) => item.id === 'goal-start' && item.status.running && item.status.runId === state.result.runId));
     if (process.env.UI_TEST_SCREENSHOT) await page.screenshot({ path: process.env.UI_TEST_SCREENSHOT });
-    if (locale === 'ko') {
+    if (cancelMode === 'timeout') {
       socket.send(JSON.stringify({ type: 'mcp_timeout', id: 'stale-request' }));
       assert.strictEqual((await request('status-after-stale-timeout', 'get_run_status')).result.running, true);
       socket.send(JSON.stringify({ type: 'mcp_timeout', id: 'goal-start' }));
@@ -499,6 +499,7 @@ for (const locale of ['ko', 'en']) run(`MCP 목표: ${locale} 실행 전 표시,
       assert.notStrictEqual(cancelled.result.status, 'not_running');
     }
     await run;
+    assert.ok(progress.some((item) => item.id === 'goal-start' && item.status.statusText === 'stopped' && !item.status.running));
     await page.waitForFunction(() => document.getElementById('btnStop').classList.contains('hidden'));
     assert.strictEqual((await request('idle', 'get_run_status')).result.running, false);
     assert.strictEqual((await request('cancel-again', 'cancel_run')).result.status, 'not_running');

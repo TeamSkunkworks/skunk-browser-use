@@ -226,14 +226,14 @@ export async function handleMcpPanelRequest(msg, deps) {
   if (tool === 'get_run_status') return { ok: true, result: deps.getRunStatus() };
   if (tool === 'cancel_run') {
     if (args.runId !== undefined && (typeof args.runId !== 'string' || !args.runId.trim() || args.runId.length > 100)) {
-      return { ok: false, error: 'runId는 100자 이하의 비어 있지 않은 문자열이어야 합니다.' };
+      return { ok: false, error: t('mcp.error.invalidRunId') };
     }
     return { ok: true, result: deps.cancelRun(args.runId) };
   }
   if (tool === 'run_goal') {
-    if (typeof args.goal !== 'string' || !args.goal.trim() || args.goal.length > 500) return { ok: false, error: 'goal은 500자 이하의 비어 있지 않은 문자열이어야 합니다.' };
+    if (typeof args.goal !== 'string' || !args.goal.trim() || args.goal.length > 500) return { ok: false, error: t('mcp.error.invalidGoal') };
     for (const key of ['maxSteps', 'maxTokens']) {
-      if (args[key] !== undefined && (!Number.isSafeInteger(args[key]) || args[key] <= 0)) return { ok: false, error: `${key}는 양의 안전한 정수여야 합니다.` };
+      if (args[key] !== undefined && (!Number.isSafeInteger(args[key]) || args[key] <= 0)) return { ok: false, error: t('mcp.error.invalidBudget', { key }) };
     }
     try {
       const allowedHosts = normalizeMcpAllowedHosts(args.allowedHosts);

@@ -617,7 +617,7 @@ test('MCP validates required goals, budgets, hostnames, and cancellation ids str
       assert.equal(validateToolArguments('run_goal', { goal: 'read', [key]: value }).ok, false);
     }
   }
-  for (const host of ['*.example.com', 'https://example.com', 'example.com/path', 'user@example.com', 'example.com:443', 'example.com?x', ' example.com', 'example.com\\evil']) {
+  for (const host of ['*.example.com', 'example.com.', 'https://example.com', 'example.com/path', 'user@example.com', 'example.com:443', 'example.com?x', ' example.com', 'example.com\\evil']) {
     assert.equal(validateToolArguments('run_goal', { goal: 'read', allowedHosts: [host] }).ok, false, host);
   }
   assert.equal(validateToolArguments('run_goal', { goal: 'read', allowedHosts: null }).ok, false);
@@ -756,7 +756,7 @@ test('goal restrictions survive omitted metadata and validate all result actions
     }
     action = { action: 'batch', actions: [{ action: 'click', ref: 1 }, { action: 'batch', actions: [{ action: 'new_tab', url: 'https://evil.test' }] }] };
     assert.equal((await query({ runId: 'allowed' })).success, false);
-    for (const name of ['shell', 'read_file', 'write_file', 'list_dir', 'system_info', 'screenshot', 'save_pdf', 'upload']) {
+    for (const name of ['shell', 'read_file', 'write_file', 'list_dir', 'system_info', 'screenshot', 'save_pdf', 'upload', 'javascript', 'call_tool']) {
       action = { action: 'batch', actions: [{ action: name }] };
       assert.equal((await query({ runId: 'allowed' })).success, false, name);
     }

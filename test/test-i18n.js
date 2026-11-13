@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { messages as panelMessages } from '../extension/locales/panel.js';
 import { messages as moduleMessages } from '../extension/locales/modules.js';
 import { getLocale, normalizeLocalePreference, resolveLocale, setLocale, t } from '../extension/i18n.js';
+import { handleMcpPanelRequest } from '../extension/mcp-panel.js';
 
 const EXTENSION_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'extension');
 const ko = { ...panelMessages.ko, ...moduleMessages.ko };
@@ -41,6 +42,13 @@ test('t() switches language and interpolates parameters', () => {
   assert.equal(t('attach.max', { max: 4 }), 'You can attach up to 4 images.');
   assert.equal(t('no.such.key'), 'no.such.key');
   assert.equal(setLocale('en'), false);
+});
+
+test('MCP goal and cancellation validation use the selected language', async () => {
+  setLocale('en');
+  assert.match((await handleMcpPanelRequest({ tool: 'run_goal', args: { goal: '' } }, {})).error, /non-empty string/);
+  assert.match((await handleMcpPanelRequest({ tool: 'run_goal', args: { goal: 'read', maxTokens: 0 } }, {})).error, /maxTokens must be a positive/);
+  assert.match((await handleMcpPanelRequest({ tool: 'cancel_run', args: { runId: '' } }, {})).error, /runId must be/);
 });
 
 test('every Korean message has an English counterpart with the same placeholders', () => {
