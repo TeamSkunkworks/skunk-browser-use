@@ -2,6 +2,7 @@ import { EXEC_SCOPES } from './agent/exec-scope.js';
 import { t } from './i18n.js';
 import { LOCALE_PREFERENCES } from './i18n.js';
 import { MAX_DAYS_CAP, MAX_ENTRIES_CAP } from './run-history.js';
+import { normalizeReplayPath } from './agent/replay.js';
 
 export const SETTINGS_FILE_FORMAT = 'agy-browser-use-settings';
 export const SETTINGS_FILE_VERSION = 1;
@@ -53,7 +54,12 @@ function exportShortcut(shortcut) {
     schedule: exportSchedule(shortcut.schedule),
   };
   for (const key of SHORTCUT_OPTIONAL_FIELDS) {
-    if (shortcut[key] !== undefined) entry[key] = shortcut[key];
+    if (key === 'replayPath') {
+      const replayPath = normalizeReplayPath(shortcut.replayPath);
+      if (replayPath) entry.replayPath = replayPath;
+    } else if (shortcut[key] !== undefined) {
+      entry[key] = shortcut[key];
+    }
   }
   return entry;
 }

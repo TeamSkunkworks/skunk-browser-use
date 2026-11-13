@@ -330,6 +330,14 @@ export class SchedulerManager {
     let migrated = false;
     for (const item of shortcuts) {
       if (item.schedule && migrateRunRecord(item.schedule, now)) migrated = true;
+      if (Object.prototype.hasOwnProperty.call(item, 'replayPath')) {
+        const replayPath = normalizeReplayPath(item.replayPath);
+        if (JSON.stringify(replayPath) !== JSON.stringify(item.replayPath) || !replayPath) {
+          if (replayPath) item.replayPath = replayPath;
+          else delete item.replayPath;
+          migrated = true;
+        }
+      }
     }
     if (migrated) await chrome.storage.local.set({ savedShortcuts: shortcuts });
     return shortcuts;
