@@ -4882,12 +4882,14 @@ function testComposePageTextStyleLookups() {
     .flatMap((child) => [child, ...descendants(child)]);
   const documentOf = (body) => {
     const all = descendants(body);
-    return {
+    const doc = {
       body,
       defaultView,
       querySelectorAll: (selector) => all.filter((node) => node.matches(selector)),
       querySelector: (selector) => all.find((node) => node.matches(selector)) || null,
     };
+    for (const node of [body, ...all]) node.ownerDocument = doc;
+    return doc;
   };
 
   const hiddenMain = element('DIV', { display: 'none', children: [element('MAIN', { children: [textNode('숨긴 본문')] })] });
@@ -4941,6 +4943,23 @@ function testComposePageTextStyleLookups() {
   styleReads.clear();
   const iconDoc = documentOf(element('BODY', { children: [element('P', { children: [textNode('\uE866 저장됨 \uF8FF 본문')] })] }));
   assert.strictEqual(composePageText(iconDoc), '저장됨 본문', 'private-use icon glyphs are removed from body text');
+  const controlElement = (tagName, attrs, children = []) => {
+    const node = {
+      ...element(tagName, { children }),
+      getAttribute: (name) => (name in attrs ? attrs[name] : null),
+    };
+    return node;
+  };
+  const sensitiveDoc = documentOf(element('BODY', {
+    children: [
+      controlElement('TEXTAREA', { autocomplete: 'current-password' }, [textNode('Hunter2-Secret!')]),
+      controlElement('DIV', { contenteditable: 'true', 'aria-label': 'Card number' }, [textNode('4111111111111111')]),
+      controlElement('DIV', { contenteditable: 'true', 'aria-label': 'Memo' }, [textNode('일반 메모')]),
+      controlElement('TEXTAREA', { 'aria-label': 'Memo' }, [textNode('일반 textarea')]),
+      element('P', { children: [textNode('일반 본문')] }),
+    ],
+  }));
+  assert.strictEqual(composePageText(sensitiveDoc), '일반 메모\n일반 textarea\n일반 본문', 'composePageText excludes sensitive editors and retains ordinary textarea text');
   console.log('✓ composePageText reads each style once and picks the first reachable main.');
 }
 
@@ -6719,12 +6738,9 @@ function testFindTagsMatchForNextObservation() {
   assert.strictEqual(pickupSelect.getAttribute('data-agy-found'), '1');
   assert.strictEqual(pickupSelect.scrolled, true);
   const pwHit = runFindScript('hunter', [header]);
-  assert.strictEqual(pwHit.ok, true);
-  assert.strictEqual(pwHit.listed, true);
-  assert.strictEqual(pwHit.text.includes('hunter2'), false);
-  assert.strictEqual(pwHit.text, '(filled, 7 chars)');
-  assert.strictEqual(pwInput.getAttribute('data-agy-found'), '1');
-  assert.strictEqual(pwInput.scrolled, true);
+  assert.deepStrictEqual(pwHit, { ok: false, reason: 'not_found' });
+  assert.strictEqual(pwInput.getAttribute('data-agy-found'), null);
+  assert.strictEqual(pwInput.scrolled, false);
   console.log('✓ find tags a control for the next observation and assigns no ref.');
 }
 

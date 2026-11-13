@@ -582,6 +582,189 @@ async function testPrivateUseGlyphsOnRealChrome(client) {
   console.log('✓ Icon names are cleaned and normalized sensitive values stay out of row contexts.');
 }
 
+async function testBodyTextExcludesSensitiveEditorsOnRealChrome(client) {
+  console.log('\n[TEST] Sensitive textarea and contenteditable values stay out of visibleText and read across frames and shadow DOM...');
+  const html = `
+    <form id="secret-form">
+      <textarea autocomplete="current-password">Hunter2-Secret!</textarea>
+      <div id="label-card" contenteditable="true" aria-label="Card number"><span id="card-inner" tabindex="0">4111111111111111</span></div>
+      <div id="label-cvc" role="textbox" aria-label="CVC">CVC-SECRET-985731<button id="toggle-secret" type="button">Show secret</button></div>
+      <button id="card-label-button" aria-labelledby="label-card">Pay</button>
+      <button id="cvc-label-button" aria-labelledby="label-cvc">Confirm</button>
+      <button id="inner-label-button" aria-labelledby="card-inner">Next</button>
+      <label id="wrapped-secret-label">Card number <div id="wrapped-secret-editor" contenteditable="true"><span>WRAPPED-EDIT-SECRET-462731</span></div></label>
+      <label>Notes <div contenteditable="true">WRAPPED-PUBLIC-TEXT-795321</div></label>
+      <div contenteditable="true" aria-label="Comment">Public note text</div>
+      <p>Public page heading</p>
+      <textarea aria-label="Memo">Plain memo text</textarea>
+      <div>Line one<br>Line two<input aria-label="Search" value="x"></div>
+      <div>Visible B<span style="visibility:hidden">HIDDEN-WITH-INPUT</span><input aria-label="Search" value="q"></div>
+      <div style="visibility:hidden">HIDDEN-PARENT<span style="visibility:visible">Visible child</span></div>
+      <span style="visibility:collapse">COLLAPSED-TEXT</span>
+      <details><summary>Secret form summary</summary>CLOSED-SECRET-FORM</details>
+      <div style="content-visibility:hidden">CV-SECRET-FORM</div>
+    </form>
+    <div id="progress-container">Progress public text<div role="progressbar" aria-label="PIN">246810</div></div>
+    <div id="ordinary-container">Visible A<details><summary>Sum</summary>CLOSED-DETAILS-TEXT</details><div style="content-visibility:hidden">CV-HIDDEN-TEXT</div><table><tr><td>cell1</td><td>cell2</td></tr></table><input aria-label="Search" value="q"></div>
+    <label for="city-select">도시</label><select id="city-select"><option>서울</option><option>부산</option></select>
+    <label>Level <meter value="0.5" min="0" max="1"></meter> <progress value="0.3" max="1"></progress></label><p>Meter label marker</p>
+    <main id="bg-main"><p>Order 123 saved</p></main>
+    <div id="card-btn-wrapper" role="button" tabindex="0"><div contenteditable="true" aria-label="Card number">4111 2222 3333 4444</div></div>
+    <label>약관 <span contenteditable="true" aria-label="Card number">4111 5555 6666 7777</span> <input id="terms-cb" type="checkbox"></label>
+    <div contenteditable="true" aria-label="Card number"><button id="editable-card-btn" type="button">4111 8888 9999 0000</button></div>
+    <div contenteditable="true" aria-label="카드 메모">Ordinary card memo</div>
+    <iframe srcdoc="<textarea autocomplete='current-password'>FRAME-PW-SECRET</textarea><div contenteditable='true' aria-label='Card number'>5500000000000004</div><p>Frame visible text</p>"></iframe>
+    <div id="shadow-host"></div>
+    <script>
+      document.getElementById('shadow-host').attachShadow({ mode: 'open' }).innerHTML =
+        '<textarea autocomplete="current-password">SHADOW-PW-SECRET</textarea><div contenteditable="true" aria-label="Card number">378282246310005</div><p>Shadow visible text</p>';
+    </script>
+  `;
+  const { evaluate, controller } = await openPage(
+    client,
+    html,
+    "Boolean(document.getElementById('shadow-host')?.shadowRoot && document.querySelector('iframe')?.contentDocument?.body?.textContent)",
+    { width: 1280, height: 2000 },
+  );
+  const snapshot = await controller.takeSnapshot(1, { vision: false });
+  const observed = formatObservationLines(snapshot.interactiveElements);
+  for (const id of ['card-label-button', 'cvc-label-button', 'inner-label-button']) {
+    assert.ok(snapshot.interactiveElements.some((item) => item.id === id), `Missing button ${id}`);
+  }
+  const secrets = [
+    'Hunter2-Secret!',
+    '4111111111111111',
+    'CVC-SECRET-985731',
+    'WRAPPED-EDIT-SECRET-462731',
+    'FRAME-PW-SECRET',
+    '5500000000000004',
+    'SHADOW-PW-SECRET',
+    '378282246310005',
+    '4111 2222 3333 4444',
+    '4111 5555 6666 7777',
+    '4111 8888 9999 0000',
+  ];
+  for (const secret of secrets) {
+    assert.ok(!snapshot.visibleText.includes(secret), `Secret "${secret}" leaked into visibleText:\n${snapshot.visibleText}`);
+    assert.ok(!observed.includes(secret), `Secret "${secret}" leaked into interactiveElements:\n${observed}`);
+  }
+  for (const visible of ['Public note text', 'Public page heading', 'Plain memo text', 'Frame visible text', 'Shadow visible text', 'Ordinary card memo', 'Order 123 saved', 'Meter label marker', 'Show secret', 'WRAPPED-PUBLIC-TEXT-795321']) {
+    assert.ok(snapshot.visibleText.includes(visible), `Ordinary text "${visible}" missing from visibleText:\n${snapshot.visibleText}`);
+  }
+
+  const pageRead = await controller.readText(1, {});
+  assert.strictEqual(pageRead.ok, true);
+  for (const secret of secrets) {
+    assert.ok(!pageRead.detail.includes(secret), `Secret "${secret}" leaked into page read:\n${pageRead.detail}`);
+  }
+  for (const visible of ['Public note text', 'Public page heading', 'Plain memo text', 'Shadow visible text', 'Ordinary card memo', 'Order 123 saved', 'Meter label marker', 'Show secret', 'WRAPPED-PUBLIC-TEXT-795321']) {
+    assert.ok(pageRead.detail.includes(visible), `Ordinary text "${visible}" missing from page read:\n${pageRead.detail}`);
+  }
+
+  await evaluate("document.getElementById('secret-form').setAttribute('data-agy-ref', '999')");
+  const formRead = await controller.readText(1, { ref: 999 });
+  assert.strictEqual(formRead.ok, true);
+  for (const secret of ['Hunter2-Secret!', '4111111111111111', 'CVC-SECRET-985731', 'WRAPPED-EDIT-SECRET-462731']) {
+    assert.ok(!formRead.detail.includes(secret), `Secret "${secret}" leaked into form ref read:\n${formRead.detail}`);
+  }
+  await evaluate("document.getElementById('wrapped-secret-label').setAttribute('data-agy-ref', '994')");
+  const wrappedRead = await controller.readText(1, { ref: 994 });
+  assert.strictEqual(wrappedRead.ok, true);
+  assert.ok(!wrappedRead.detail.includes('WRAPPED-EDIT-SECRET-462731'), wrappedRead.detail);
+  assert.ok(formRead.detail.includes('Public note text'), formRead.detail);
+  assert.ok(formRead.detail.includes('Public page heading'), formRead.detail);
+  assert.ok(formRead.detail.includes('Plain memo text'), formRead.detail);
+  assert.ok(formRead.detail.includes('Line one\nLine two'), formRead.detail);
+  for (const hidden of ['HIDDEN-WITH-INPUT', 'HIDDEN-PARENT', 'COLLAPSED-TEXT', 'CLOSED-SECRET-FORM', 'CV-SECRET-FORM']) {
+    assert.ok(!formRead.detail.includes(hidden), formRead.detail);
+  }
+  assert.ok(formRead.detail.includes('Visible B'), formRead.detail);
+  assert.ok(formRead.detail.includes('Visible child'), formRead.detail);
+  assert.ok(formRead.detail.includes('Secret form summary'), formRead.detail);
+  await evaluate("document.getElementById('progress-container').setAttribute('data-agy-ref', '998')");
+  const progressRead = await controller.readText(1, { ref: 998 });
+  assert.strictEqual(progressRead.ok, true);
+  assert.ok(!progressRead.detail.includes('246810'), progressRead.detail);
+  assert.ok(progressRead.detail.includes('Progress public text'), progressRead.detail);
+  await evaluate("document.getElementById('ordinary-container').setAttribute('data-agy-ref', '997')");
+  const ordinaryRead = await controller.readText(1, { ref: 997 });
+  assert.strictEqual(ordinaryRead.ok, true);
+  assert.strictEqual(ordinaryRead.detail.split('\n').slice(1).join('\n'), 'Visible A\nSum\ncell1\tcell2');
+  await evaluate("document.getElementById('card-inner').setAttribute('data-agy-ref', '996')");
+  const cardInnerRead = await controller.readText(1, { ref: 996 });
+  assert.strictEqual(cardInnerRead.ok, true);
+  assert.ok(!cardInnerRead.detail.includes('4111111111111111'), cardInnerRead.detail);
+  assert.ok(cardInnerRead.detail.includes('(filled, 16 chars)'), cardInnerRead.detail);
+  const toggleBtn = snapshot.interactiveElements.find((item) => item.id === 'toggle-secret');
+  assert.ok(toggleBtn, 'Action button inside sensitive wrapper must keep its ref');
+  assert.strictEqual(toggleBtn.text, 'Show secret');
+  const toggleRead = await controller.readText(1, { ref: toggleBtn.ref });
+  assert.strictEqual(toggleRead.ok, true);
+  assert.ok(toggleRead.detail.includes('Show secret'), toggleRead.detail);
+  const cardWrapper = snapshot.interactiveElements.find((item) => item.id === 'card-btn-wrapper');
+  assert.ok(cardWrapper);
+  assert.ok(!cardWrapper.text.includes('4111'), cardWrapper.text);
+  const termsCb = snapshot.interactiveElements.find((item) => item.id === 'terms-cb');
+  assert.ok(termsCb);
+  assert.strictEqual(termsCb.ariaLabel, '약관');
+  const editableCardBtn = snapshot.interactiveElements.find((item) => item.id === 'editable-card-btn');
+  assert.ok(editableCardBtn);
+  assert.ok(!editableCardBtn.text.includes('4111'), editableCardBtn.text);
+  const editableBtnRead = await controller.readText(1, { ref: editableCardBtn.ref });
+  assert.strictEqual(editableBtnRead.ok, true);
+  assert.ok(!editableBtnRead.detail.includes('4111'), editableBtnRead.detail);
+  await evaluate("document.getElementById('shadow-host').setAttribute('data-agy-ref', '995')");
+  const shadowRead = await controller.readText(1, { ref: 995 });
+  assert.strictEqual(shadowRead.ok, true);
+  assert.ok(!shadowRead.detail.includes('SHADOW-PW-SECRET'), shadowRead.detail);
+  assert.ok(!shadowRead.detail.includes('378282246310005'), shadowRead.detail);
+  assert.ok(shadowRead.detail.includes('Shadow visible text'), shadowRead.detail);
+  const findCard = await controller.find(1, { query: '4111111111111111' });
+  assert.deepStrictEqual(findCard, { ok: false, reason: 'not_found' });
+  const findPw = await controller.find(1, { query: 'Hunter2' });
+  assert.deepStrictEqual(findPw, { ok: false, reason: 'not_found' });
+  const findCvc = await controller.find(1, { query: 'CVC-SECRET-985731' });
+  assert.deepStrictEqual(findCvc, { ok: false, reason: 'not_found' });
+  assert.deepStrictEqual(await controller.find(1, { query: 'WRAPPED-EDIT-SECRET-462731' }), { ok: false, reason: 'not_found' });
+  assert.deepStrictEqual(await controller.waitFor(1, { text: 'WRAPPED-EDIT-SECRET-462731', timeoutMs: 100 }), { ok: false, reason: 'timeout' });
+  const findCityUnselected = await controller.find(1, { query: '부산' });
+  assert.strictEqual(findCityUnselected.ok, true);
+  assert.ok(findCityUnselected.detail.includes('tagged (found)'), findCityUnselected.detail);
+  assert.ok(findCityUnselected.detail.includes('부산'), findCityUnselected.detail);
+  const findCardByLabel = await controller.find(1, { query: 'Card number' });
+  assert.strictEqual(findCardByLabel.ok, true);
+  assert.ok(!findCardByLabel.detail.includes('4111111111111111'), findCardByLabel.detail);
+  const findToggle = await controller.find(1, { query: 'Show secret' });
+  assert.strictEqual(findToggle.ok, true);
+  assert.ok(findToggle.detail.includes('Show secret'), findToggle.detail);
+  for (const secretQuery of ['4111 2222', '4111 5555', '4111 8888', 'FRAME-PW-SECRET', '5500000000000004']) {
+    assert.deepStrictEqual(await controller.find(1, { query: secretQuery }), { ok: false, reason: 'not_found' });
+  }
+  const waitCard = await controller.waitFor(1, { text: '4111111111111111', timeoutMs: 100 });
+  assert.deepStrictEqual(waitCard, { ok: false, reason: 'timeout' });
+  const waitPw = await controller.waitFor(1, { text: 'Hunter2-Secret!', timeoutMs: 100 });
+  assert.deepStrictEqual(waitPw, { ok: false, reason: 'timeout' });
+  const waitFrameSecret = await controller.waitFor(1, { text: 'FRAME-PW-SECRET', timeoutMs: 100 });
+  assert.deepStrictEqual(waitFrameSecret, { ok: false, reason: 'timeout' });
+  const waitFrameCard = await controller.waitFor(1, { text: '5500000000000004', timeoutMs: 100 });
+  assert.deepStrictEqual(waitFrameCard, { ok: false, reason: 'timeout' });
+  const waitToggleLabel = await controller.waitFor(1, { text: 'Show secret', timeoutMs: 1000 });
+  assert.strictEqual(waitToggleLabel.ok, true);
+  await evaluate(`
+    const modal = document.createElement('div');
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.5)';
+    modal.innerHTML = '<h2>Modal Title</h2>';
+    document.body.appendChild(modal);
+  `);
+  const waitBgTextBehindModal = await controller.waitFor(1, { text: 'Order 123 saved', timeoutMs: 1000 });
+  assert.strictEqual(waitBgTextBehindModal.ok, true);
+  const waitModalSecret = await controller.waitFor(1, { text: 'Hunter2-Secret!', timeoutMs: 100 });
+  assert.deepStrictEqual(waitModalSecret, { ok: false, reason: 'timeout' });
+  console.log('✓ Sensitive textarea and contenteditable values stay out of visibleText and read.');
+}
+
 async function testFindChromeFallsBackToPlaywright() {
   console.log('\n[TEST] findChrome falls back to Playwright Chromium when system paths are absent...');
   const expectedPath = process.execPath;
@@ -641,6 +824,7 @@ describe('observation masking on real Chrome', () => {
   for (const fn of [
     testPrivateUseGlyphsOnRealChrome,
     testObservationMasksSecretsOnRealChrome,
+    testBodyTextExcludesSensitiveEditorsOnRealChrome,
     testInternationalSecretsOnRealChrome,
     testSplitOtpOnRealChrome,
     testPortalObservationGroupsRegionsOnRealChrome,

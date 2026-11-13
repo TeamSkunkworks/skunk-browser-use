@@ -556,6 +556,7 @@ export function buildFindScript(query) {
         if (!node) break;
         const holder = node.parentElement || (node.parentNode && node.parentNode.host) || null;
         if (!holder || SKIPPED_TEXT_PARENTS.has(holder.tagName)) continue;
+        if (isSensitiveValueControl(holder) || hasInheritedSensitiveAncestor(holder)) continue;
         if (String(node.data || '').length < needle.length) continue;
         const text = String(node.data || '').replace(/\\s+/g, ' ');
         const at = text.toLowerCase().indexOf(needle);
@@ -589,26 +590,62 @@ export function buildFindScript(query) {
     }
     function isSensitive(el) {
       if (!el) return false;
+      if (isSensitiveValueControl(el) || hasInheritedSensitiveAncestor(el)) return true;
       const flags = sensitiveValueFlags(el, computedNameOf(el, false));
       return Boolean(flags.isPassword || flags.isPayment || flags.isIdentity || attrOf(el, 'type').toLowerCase() === 'password');
     }
-    function fieldsOf(el, { maskSensitive = false } = {}) {
+    const sensitiveDescendantCache = new WeakMap();
+    function hasSensitiveDescendant(root) {
+      if (!root || typeof root !== 'object') return false;
+      if (sensitiveDescendantCache.has(root)) return sensitiveDescendantCache.get(root);
+      let found = false;
+      const stack = Array.from(childNodesOf(root) || []);
+      while (stack.length) {
+        const node = stack.pop();
+        if (!node || node.nodeType !== 1) continue;
+        if (isSensitiveValueControl(node)) {
+          found = true;
+          break;
+        }
+        for (const child of childNodesOf(node) || []) stack.push(child);
+      }
+      sensitiveDescendantCache.set(root, found);
+      return found;
+    }
+    function safeContainerText(node) {
+      if (!node) return '';
+      if (node.nodeType === 3) return node.textContent || '';
+      if (node.nodeType !== 1 || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/i.test(node.tagName || '') || isSensitiveValueControl(node)) return '';
+      return Array.from(childNodesOf(node) || [], safeContainerText).join(' ');
+    }
+    function fieldsOf(el, { maskSensitive = false, includeValue = true } = {}) {
       if (!el) return [];
       const val = String(el.value || '');
-      const safeVal = maskSensitive && isSensitive(el) ? maskSensitiveText(val) : val;
-      return [
+      const base = [
         attrOf(el, 'aria-label'),
         attrOf(el, 'placeholder'),
         attrOf(el, 'title'),
         attrOf(el, 'alt'),
         computedNameOf(el),
+      ];
+      if (isSensitive(el)) {
+        if (!includeValue) return base;
+        const rawText = clean(el.innerText || el.textContent || '');
+        return [...base, maskSensitive ? maskSensitiveText(val || rawText) : (val || rawText)];
+      }
+      if (hasSensitiveDescendant(el)) {
+        const safeText = clean(safeContainerText(el));
+        return [...base, safeText, val];
+      }
+      return [
+        ...base,
         el.innerText || '',
         el.textContent || '',
-        safeVal,
+        val,
       ];
     }
     function blobOf(el) {
-      return fieldsOf(el).join(' ').replace(/\\s+/g, ' ').toLowerCase();
+      return fieldsOf(el, { includeValue: false }).join(' ').replace(/\\s+/g, ' ').toLowerCase();
     }
     const blockedBy = (${createInteractionScope.toString()})();
     ${refOfSource()}
@@ -770,13 +807,18 @@ export function buildReadTextScript(ref) {
       if (!el) return { ok: false, reason: 'not_found' };
       const tag = String(el.tagName || '').toUpperCase();
       const { isPassword, isPayment, isIdentity } = sensitiveValueFlags(el, accessibleName(el, el.getAttribute('aria-label') || ''));
-      const shadowed = Boolean(el.shadowRoot) || Array.from(el.querySelectorAll?.('*') || []).some((node) => node.shadowRoot);
-      function shadowAwareText(node) {
-        if (node.nodeType === 3) return node.textContent || '';
-        if (node.nodeType !== 1 || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(node.tagName)) return '';
+      const sensitive = isPassword || isPayment || isIdentity || hasInheritedSensitiveAncestor(el);
+      const needsTraversal = Boolean(el.shadowRoot) || Array.from(el.querySelectorAll?.('*') || [])
+        .some((node) => node.shadowRoot || isSensitiveValueControl(node));
+      function shadowAwareText(node, parentShown = true) {
+        if (node.nodeType === 3) return parentShown ? (node.textContent || '') : '';
+        if (node.nodeType !== 1 || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/i.test(node.tagName || '')) return '';
+        if (node !== el && (/^(SELECT|DATALIST|OPTION|INPUT)$/i.test(node.tagName || '') || isSensitiveValueControl(node))) return '';
         const style = getComputedStyle(node);
-        if (style.display === 'none') return '';
-        const block = !['inline', 'contents', 'inline-block'].includes(style.display);
+        if (style.display === 'none' || style.contentVisibility === 'hidden') return '';
+        const shown = style.visibility === 'visible';
+        if (node.tagName === 'BR') return shown ? '\\n' : '';
+        const block = shown && !['inline', 'contents', 'inline-block'].includes(style.display);
         let children = node.childNodes;
         if (node.shadowRoot) {
           children = node.shadowRoot.childNodes;
@@ -784,21 +826,24 @@ export function buildReadTextScript(ref) {
           const assigned = node.assignedNodes({ flatten: true });
           if (assigned.length) children = assigned;
         }
-        return (block ? '\\n' : '') + Array.from(children, shadowAwareText).join('') + (block ? '\\n' : '');
+        if (node.tagName === 'DETAILS' && !node.open) {
+          const summary = Array.from(node.children).find((child) => child.tagName === 'SUMMARY');
+          children = summary ? [summary] : [];
+        }
+        return (block ? '\\n' : '') + Array.from(children, (child) => shadowAwareText(child, shown)).join('') + (block ? '\\n' : '');
       }
       const text = String((tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT')
         ? (el.value == null ? '' : el.value)
-        : (shadowed
+        : (needsTraversal
           ? shadowAwareText(el).split('\\n').map((line) => line.replace(/\\s+/g, ' ').trim()).filter(Boolean).join('\\n')
           : (el.innerText || el.textContent || '')));
-      if (isPassword || isPayment || isIdentity) {
+      if (sensitive) {
         return { ok: true, text: text ? ('(filled, ' + text.length + ' chars)') : '', source: 'ref ${cleanRef}' };
       }
       return { ok: true, text, source: 'ref ${cleanRef}' };
     })()`;
   }
   return `(() => {
-    ${textHelpersSource()}
     ${composePageTextSource()}
     return { ok: true, text: composePageText(document), source: 'page' };
   })()`;
@@ -1116,16 +1161,52 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
       const matched = href.includes(want.url);
       return { matched, detail: matched ? ('url contains ' + want.url) : 'url waiting' };
     }
-    ${textHelpersSource()}
     ${composePageTextSource()}
     function normalizeText(value) {
       return String(value || '').replace(/\\s+/g, ' ').toLowerCase();
     }
+    function safeBodyText(root) {
+      if (!root) return '';
+      if (!root.childNodes || typeof getComputedStyle !== 'function') return '';
+      function walk(node, parentShown = true) {
+        if (node.nodeType === 3) return parentShown ? (node.textContent || '') : '';
+        if (node.nodeType !== 1 || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/i.test(node.tagName || '')) return '';
+        const style = getComputedStyle(node);
+        if (style.display === 'none' || style.contentVisibility === 'hidden') return '';
+        if (isSensitiveValueControl(node)) {
+          if (isEditableElement(node)) return '';
+          const actionsOf = (parent) => Array.from(parent.childNodes, (child) => {
+            if (child.nodeType !== 1) return '';
+            if (isActionControl(child) && !hasInheritedSensitiveAncestor(child)) return '\\n' + walk(child, style.visibility === 'visible');
+            return actionsOf(child);
+          }).join('');
+          return actionsOf(node);
+        }
+        if (hasInheritedSensitiveAncestor(node)) return '';
+        const shown = style.visibility === 'visible';
+        if (node.tagName === 'BR') return shown ? '\\n' : '';
+        const block = shown && !['inline', 'contents', 'inline-block'].includes(style.display);
+        let children = node.childNodes;
+        if (node.shadowRoot) {
+          children = node.shadowRoot.childNodes;
+        } else if (node.tagName === 'SLOT' && typeof node.assignedNodes === 'function') {
+          const assigned = node.assignedNodes({ flatten: true });
+          if (assigned.length) children = assigned;
+        }
+        if (node.tagName === 'DETAILS' && !node.open) {
+          const summary = Array.from(node.children).find((child) => child.tagName === 'SUMMARY');
+          children = summary ? [summary] : [];
+        }
+        return (block ? '\\n' : '') + Array.from(children, (child) => walk(child, shown)).join('') + (block ? '\\n' : '');
+      }
+      return walk(root);
+    }
     function textOk() {
       if (!want.text) return true;
       const needle = normalizeText(want.text);
-      const body = document.body ? (document.body.innerText || document.body.textContent || '') : '';
-      if (normalizeText(body).includes(needle)) return true;
+      let bodyText = '';
+      try { bodyText = safeBodyText(document.body); } catch (e) { bodyText = ''; }
+      if (normalizeText(bodyText).includes(needle)) return true;
       let composed = '';
       try { composed = composePageText(document); } catch (e) { composed = ''; }
       return normalizeText(composed).includes(needle);

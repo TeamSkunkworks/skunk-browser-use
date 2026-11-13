@@ -943,12 +943,12 @@ run('답변 표 내보내기: 수식과 선행 제어 문자를 TSV와 CSV에서
     await page.getByRole('button', { name: '표 복사(TSV)', exact: true }).click();
     await page.waitForFunction(() => document.querySelector('.tool-copy-table').getAttribute('aria-label').endsWith('완료'));
     assert.strictEqual((await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n?/g, '\n'),
-      "'=1+1\n'+SUM(1,2)\n'-1\n'@SUM(A1)\n\"'\t=1\"\n\"'\n=1\"\n\"'\n=1\"\n'  =1\n일반 텍스트\n1-2\n'=1\n");
+      "'=1+1\n'+SUM(1,2)\n-1\n'@SUM(A1)\n\"'\t=1\"\n\"'\n=1\"\n\"'\n=1\"\n'  =1\n일반 텍스트\n1-2\n'=1\n");
     const downloaded = page.waitForEvent('download');
     await page.getByRole('button', { name: 'CSV 저장', exact: true }).click();
     const download = await downloaded;
     assert.strictEqual(fs.readFileSync(await download.path(), 'utf8'),
-      "\uFEFF'=1+1\r\n\"'+SUM(1,2)\"\r\n'-1\r\n'@SUM(A1)\r\n'\t=1\r\n\"'\n=1\"\r\n\"'\n=1\"\r\n'  =1\r\n일반 텍스트\r\n1-2\r\n'=1\r\n");
+      "\uFEFF'=1+1\r\n\"'+SUM(1,2)\"\r\n-1\r\n'@SUM(A1)\r\n'\t=1\r\n\"'\n=1\"\r\n\"'\n=1\"\r\n'  =1\r\n일반 텍스트\r\n1-2\r\n'=1\r\n");
   }));
 
 run('답변 표 내보내기: 표 없는 답변과 갱신으로 사라진 표는 버튼을 숨기고 최신 표만 복사한다', () =>

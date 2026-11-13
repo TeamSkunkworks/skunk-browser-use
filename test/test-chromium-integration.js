@@ -1456,9 +1456,7 @@ run('find: 링크 텍스트를 찾으면 다음 관찰에 (found)로 올라온�
     assert.deepEqual(afterPickup.interactiveElements.filter((el) => el.found).map((el) => el.ariaLabel), ['수령 시간']);
 
     const passwordHit = await ctl.find(TAB_ID, { query: 'hunter' });
-    assert.equal(passwordHit.ok, true);
-    assert.equal(passwordHit.detail.includes('hunter2'), false);
-    assert.equal(passwordHit.detail, 'found "(filled, 7 chars)" - listed in the next observation, tagged (found)');
+    assert.deepEqual(passwordHit, { ok: false, reason: 'not_found' });
   }),
 );
 
