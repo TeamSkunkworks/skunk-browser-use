@@ -548,6 +548,21 @@ function computedStyleOf(node) {
   return style;
 }
 
+function pseudoTextOf(node, pseudo) {
+  try {
+    const win = node?.ownerDocument?.defaultView;
+    const style = win?.getComputedStyle(node, pseudo);
+    if (!style || style.display === 'none' || ['hidden', 'collapse'].includes(style.visibility)) return '';
+    const match = /^(["'])((?:\\.|[^\\])*?)\1$/.exec(style.content);
+    if (!match) return '';
+    return asText(match[2].replace(/\\([0-9a-fA-F]{1,6})(?:\s)?|\\([^\r\n\f])/g, (_, hex, char) => {
+      if (!hex) return char;
+      const code = parseInt(hex, 16);
+      return String.fromCodePoint(code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) ? 0xfffd : code);
+    }));
+  } catch (e) { return ''; }
+}
+
 function hiddenElement(node, ariaHidden = true) {
   if (typeof node?.hasAttribute === 'function' && node.hasAttribute('hidden')) return true;
   if (ariaHidden && typeof node?.getAttribute === 'function' && node.getAttribute('aria-hidden') === 'true') return true;
@@ -604,7 +619,11 @@ function nameTextOf(node, parentShown = true, useAlt = true, useText = true, use
   const label = getAttr('aria-label') || (useAlt ? getAttr('alt') : '') || '';
   const own = shown ? stripPrivateUse(label).replace(/\s+/g, ' ').trim() : '';
   if (own) return ` ${own} `;
-  const content = skippedTag(node) ? '' : Array.from(childNodesOf(node), (child) => nameTextOf(child, shown, useAlt, useText, useTitle)).join('');
+  const content = skippedTag(node) ? '' : [
+    shown ? pseudoTextOf(node, '::before') : '',
+    ...Array.from(childNodesOf(node), (child) => nameTextOf(child, shown, useAlt, useText, useTitle)),
+    shown ? pseudoTextOf(node, '::after') : '',
+  ].join('');
   if (content.trim() || !shown || !useTitle) return content;
   const title = stripPrivateUse(getAttr('title') || '').replace(/\s+/g, ' ').trim();
   return title ? ` ${title} ` : '';
@@ -676,7 +695,11 @@ function accessibleNameOf(el, ariaLabel, embeddedValues = false) {
   const visibleText = flatTextOf(el).replace(/\s+/g, ' ').trim();
   const hasVisibleText = visibleText !== '';
   const textual = !skippedTag(el) && !isValueControl(el);
-  const content = Array.from(childNodesOf(el), (child) => nameTextOf(child, !visibilityHidden(el), !hasVisibleText, textual, !hasVisibleText)).join('').replace(/\s+/g, ' ').trim();
+  const content = [
+    textual && !visibilityHidden(el) ? pseudoTextOf(el, '::before') : '',
+    ...Array.from(childNodesOf(el), (child) => nameTextOf(child, !visibilityHidden(el), !hasVisibleText, textual, !hasVisibleText)),
+    textual && !visibilityHidden(el) ? pseudoTextOf(el, '::after') : '',
+  ].join('').replace(/\s+/g, ' ').trim();
   if (hasVisibleText) return content === visibleText ? '' : clipText(content, 80);
   if (content) return clipText(content, 80);
   const title = asText(el.getAttribute('title') || el.title || '').replace(/\s+/g, ' ').trim();
@@ -858,7 +881,7 @@ function resolvedFormActionOf(el) {
 
 
 export function labelHelpersSource() {
-  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, hiddenStyle, parentNodeOf, childNodesOf, hiddenElement, skippedElement, visibilityHidden, isEmbeddedValueControl, flatTextOf, nameTextOf, nodeLabel, labelScope, accessibleName, accessibleNameOf, sensitiveFieldFlags, isDesignModeEditor, isEditableElement, isValueControl, isActionControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, sensitiveValueFlags, sensitiveControlFlags, isSensitiveValueControl, sensitiveTextAncestorFlags, hasInheritedSensitiveAncestor, maskSensitiveText, resolvedHrefOf, resolvedFormActionOf];
+  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, pseudoTextOf, hiddenStyle, parentNodeOf, childNodesOf, hiddenElement, skippedElement, visibilityHidden, isEmbeddedValueControl, flatTextOf, nameTextOf, nodeLabel, labelScope, accessibleName, accessibleNameOf, sensitiveFieldFlags, isDesignModeEditor, isEditableElement, isValueControl, isActionControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, sensitiveValueFlags, sensitiveControlFlags, isSensitiveValueControl, sensitiveTextAncestorFlags, hasInheritedSensitiveAncestor, maskSensitiveText, resolvedHrefOf, resolvedFormActionOf];
   return [textHelpersSource(), fns.map((fn) => fn.toString()).join('\n')].join('\n');
 }
 
