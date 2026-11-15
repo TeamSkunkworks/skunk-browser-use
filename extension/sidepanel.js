@@ -20,6 +20,7 @@ import { parseShortcutTemplate, resolveShortcutPrompt } from './shortcut-templat
 import { headerTabId } from './header-tab.js';
 import { createScheduledRunner, notifyScheduledRunFinished } from './scheduled-runner.js';
 import { WATCH_TEXT_EXPRESSION } from './scheduled-watch.js';
+import { effectiveTheme, normalizeThemePreference } from './ui-theme.js';
 import { icon } from './ui-icons.js';
 import { createStatusVerifier } from './status-verifier.js';
 import { renderMarkdown } from './markdown.js';
@@ -88,6 +89,7 @@ const btnStop = document.getElementById('btnStop');
 
 const settingsDrawer = document.getElementById('settingsDrawer');
 const drawerLocaleSelect = document.getElementById('drawerLocaleSelect');
+const drawerThemeSelect = document.getElementById('drawerThemeSelect');
 const btnCloseSettings = document.getElementById('btnCloseSettings');
 const bridgeDot = document.getElementById('bridgeDot');
 const bridgeAddrText = document.getElementById('bridgeAddrText');
@@ -542,6 +544,17 @@ function setUiLocalePreference(value) {
   setLocale(localeFor(preference));
 }
 
+const themeQuery = globalThis.matchMedia?.('(prefers-color-scheme: light)') ?? null;
+let uiThemePreference = 'dark';
+
+function applyUiTheme(value) {
+  uiThemePreference = normalizeThemePreference(value);
+  document.documentElement.dataset.theme = effectiveTheme(uiThemePreference, themeQuery?.matches === true);
+  if (drawerThemeSelect) drawerThemeSelect.value = uiThemePreference;
+}
+
+themeQuery?.addEventListener?.('change', () => applyUiTheme(uiThemePreference));
+
 function renderLocale() {
   applyTranslations();
   renderPromptPlaceholder();
@@ -578,7 +591,9 @@ async function init() {
     'scheduledNotificationsEnabled',
     'confirmRiskyActions',
     'uiLocale',
+    'uiTheme',
   ]);
+  applyUiTheme(stored.uiTheme);
   const initialLocalePreference = normalizeLocalePreference(stored.uiLocale);
   if (drawerLocaleSelect) drawerLocaleSelect.value = initialLocalePreference;
   setLocale(localeFor(initialLocalePreference));
@@ -632,6 +647,7 @@ async function init() {
       if (drawerUserInstructionsScheduled) drawerUserInstructionsScheduled.checked = applyUserInstructionsToScheduled;
     }
     if (changes.uiLocale) setUiLocalePreference(changes.uiLocale.newValue);
+    if (changes.uiTheme) applyUiTheme(changes.uiTheme.newValue);
     if (changes.scheduledNotificationsEnabled && drawerScheduledNotificationsToggle) {
       drawerScheduledNotificationsToggle.checked = changes.scheduledNotificationsEnabled.newValue !== false;
     }
@@ -2991,6 +3007,10 @@ function setupSettingsDrawerListeners() {
     const uiLocale = normalizeLocalePreference(drawerLocaleSelect.value);
     setUiLocalePreference(uiLocale);
     await chrome.storage.local.set({ uiLocale });
+  };
+  drawerThemeSelect.onchange = async () => {
+    applyUiTheme(drawerThemeSelect.value);
+    await chrome.storage.local.set({ uiTheme: uiThemePreference });
   };
   drawerScheduledNotificationsToggle.onchange = async () => {
     await chrome.storage.local.set({ scheduledNotificationsEnabled: drawerScheduledNotificationsToggle.checked });
