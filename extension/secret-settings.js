@@ -1,5 +1,5 @@
 import { t } from './i18n.js';
-import { SECRET_VALUE_MIN_LENGTH, isUsableSecretValue, normalizeSecretValues } from './secret-values.js';
+import { SECRET_VALUE_MIN_LENGTH, isUsableSecretValue, isValidSecretDomain, normalizeSecretValues } from './secret-values.js';
 
 export const SECRET_VALUES_KEY = 'secretValues';
 
@@ -16,7 +16,7 @@ export function parseSecretDomains(text) {
         host = new URL(`https://${host}`).hostname;
       } catch (_) {}
     }
-    if (!HOST_PATTERN.test(host)) {
+    if (!HOST_PATTERN.test(host) || !isValidSecretDomain(host)) {
       throw new Error(t('secret.invalidDomain', { domain: raw }));
     }
     if (!hosts.includes(host)) hosts.push(host);
@@ -72,11 +72,14 @@ export function createSecretSettings({ elements, onChange }) {
 
   function commit(update) {
     const task = async () => {
-      const latest = await loadSecretEntries();
-      const next = update(latest);
+      const stored = await chrome.storage.local.get(SECRET_VALUES_KEY);
+      const raw = Array.isArray(stored[SECRET_VALUES_KEY]) ? stored[SECRET_VALUES_KEY] : [];
+      const next = update(normalizeSecretValues(raw));
       if (!next) return false;
       const normalized = normalizeSecretValues(next);
-      await chrome.storage.local.set({ [SECRET_VALUES_KEY]: normalized });
+      if (normalized.length !== next.length) throw new Error('secret_entry_rejected');
+      const unreadable = raw.filter((entry) => normalizeSecretValues([entry]).length === 0);
+      await chrome.storage.local.set({ [SECRET_VALUES_KEY]: [...normalized, ...unreadable] });
       applyEntries(normalized);
       return true;
     };

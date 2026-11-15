@@ -279,6 +279,15 @@ test('risky click names cover withdrawal, deactivation, revocation, erasure and 
   }
 });
 
+test('risky click names match through full-width letters, zero-width characters and NBSP', () => {
+  const currentUrl = 'https://app.example.com/';
+  const state = createRiskyState();
+  for (const ariaLabel of ['Ｄｅｌｅｔｅ', 'Del​ete', 'De‍lete', 'Ｒｅｍｏｖｅ', 'Pay now', 'Ｃｈｅｃｋｏｕｔ', '삭​제', '﻿결제']) {
+    const result = classifyRiskyAction({ action: { action: 'click', ref: 2 }, targetElement: { ref: 2, tag: 'button', ariaLabel, flags: {} }, currentUrl, state, normalizeUrl });
+    assert.equal(result?.kind, 'risky_click', JSON.stringify(ariaLabel));
+  }
+});
+
 test('cross-origin link clicks, javascript, and history back/forward trigger confirmation', () => {
   const state = createRiskyState({ allowedHosts: ['allowed.example.com'] });
 
