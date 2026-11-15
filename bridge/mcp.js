@@ -47,6 +47,12 @@ function expectsResponse(message) {
     && Object.prototype.hasOwnProperty.call(message, 'id');
 }
 
+function withRequestId(response, message) {
+  return isRpcMessageObject(response) && response.id === null && expectsResponse(message)
+    ? { ...response, id: message.id }
+    : response;
+}
+
 function invalidRequest() {
   return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } };
 }
@@ -161,7 +167,7 @@ export function postRpc(token, message, onNotification = () => {}) {
         res.on('end', () => {
           const text = Buffer.concat(chunks).toString('utf8');
           if (!text) { resolve(null); return; }
-          try { resolve(JSON.parse(text)); } catch (_) {
+          try { resolve(withRequestId(JSON.parse(text), message)); } catch (_) {
             resolve(respond ? rpcError(message.id, -32000, '브리지 응답을 해석하지 못했습니다.') : null);
           }
         });
@@ -184,6 +190,7 @@ export async function runMcpStdio({
   let buffer = Buffer.alloc(0);
   let chain = Promise.resolve();
   const inflight = new Set();
+  const cancelled = new Set();
   const handleText = (text) => {
     let message;
     try {
@@ -196,13 +203,17 @@ export async function runMcpStdio({
       write(invalidRequest());
       return;
     }
+    if (message.method === 'notifications/cancelled' && message.params?.requestId !== undefined) {
+      cancelled.add(message.params.requestId);
+    }
     const task = Promise.resolve().then(async () => {
       const response = await post(message, (notification) => {
         const token = message.params?._meta?.progressToken;
-        if (expectsResponse(message) && token !== undefined
+        if (expectsResponse(message) && token !== undefined && !cancelled.has(message.id)
           && notification?.jsonrpc === '2.0' && notification.method === 'notifications/progress'
           && notification.params?.progressToken === token) write(notification);
       });
+      if (expectsResponse(message) && cancelled.delete(message.id)) return;
       if (response && expectsResponse(message)) write(response);
     }).catch((err) => {
       process.stderr.write(`${err?.message || err}\n`);
