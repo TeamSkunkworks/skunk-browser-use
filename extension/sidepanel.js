@@ -1,3 +1,4 @@
+import { effectiveTheme, normalizeThemePreference } from './ui-theme.js';
 import { bindCodeCopyButtons, copyWithFeedback } from './copy-feedback.js';
 import { serializeAnswerTables } from './answer-tables.js';
 import { BridgeClient } from './bridge-client.js';
@@ -20,7 +21,6 @@ import { parseShortcutTemplate, resolveShortcutPrompt } from './shortcut-templat
 import { headerTabId } from './header-tab.js';
 import { createScheduledRunner, notifyScheduledRunFinished } from './scheduled-runner.js';
 import { WATCH_TEXT_EXPRESSION } from './scheduled-watch.js';
-import { effectiveTheme, normalizeThemePreference } from './ui-theme.js';
 import { icon } from './ui-icons.js';
 import { createStatusVerifier } from './status-verifier.js';
 import { renderMarkdown } from './markdown.js';
