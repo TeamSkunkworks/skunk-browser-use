@@ -444,6 +444,9 @@ async function runShell(action, signal) {
       const timer = setTimeout(() => {
         timedOut = true;
         kill();
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finish(resolve, formatShellResult({ code: null, stdout, stderr, stdoutLength, stderrLength, timedOut, timeoutMs }));
       }, timeoutMs);
       signal?.addEventListener('abort', kill, { once: true });
       child.stdout.on('data', (chunk) => {

@@ -1153,3 +1153,33 @@ for (const fn of [
 ]) {
   test(fn.name, () => fn());
 }
+
+test('a shell command whose background child keeps the output pipe open returns at its timeout', async () => {
+  const command = process.platform === 'win32'
+    ? "Start-Process -NoNewWindow ping -ArgumentList '-n','8','127.0.0.1'; 'parent done'"
+    : "sleep 8 & echo 'parent done'";
+  const started = Date.now();
+  const result = await runLocalAction({ action: 'shell', command, timeoutMs: 1000 }, { scope: 'full' });
+  assert.ok(Date.now() - started < 5000, `returned after ${Date.now() - started} ms`);
+  assert.match(result, /timed out after 1000 ms/);
+  assert.match(result, /parent done/);
+});
+
+test('a prompt write that races an agy exit rejects instead of crashing the bridge', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-stdin-'));
+  const agyPath = path.join(dir, process.platform === 'win32' ? 'agy.cmd' : 'agy');
+  if (process.platform === 'win32') {
+    fs.writeFileSync(agyPath, '@echo off' + String.fromCharCode(13, 10) + 'ping -n 3 127.0.0.1 >nul' + String.fromCharCode(13, 10));
+  } else {
+    fs.writeFileSync(agyPath, '#!/bin/sh' + String.fromCharCode(10) + 'sleep 1' + String.fromCharCode(10));
+    fs.chmodSync(agyPath, 0o755);
+  }
+  const session = new AgySession({ agyPath, scope: 'browser', goal: 'G' });
+  try {
+    await session.start();
+    await assert.rejects(session.writeMessage('x'.repeat(8 * 1024 * 1024)));
+  } finally {
+    await session.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

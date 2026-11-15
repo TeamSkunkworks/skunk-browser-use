@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 import { summarize, statistics, formatSummary } from '../scripts/summarize-dev-log.js';
 import { REANCHOR_TURN_LIMIT } from '../bridge/agy-session.js';
+import { devLog, resetDevLog } from '../bridge/dev-log.js';
 
 const event = (step, kind, seconds, extra = {}) => JSON.stringify({ runId: 'run', step, kind, attempt: 1, ts: new Date(Date.UTC(2026, 9, 18, 0, 0, seconds)).toISOString(), text: 'PRIVATE_CONTENT', ...extra });
 const action = (step, seconds, name = 'click', extra = {}) => event(step, 'action', seconds, { data: { action: name, text: 'PRIVATE_CONTENT' }, ...extra });
@@ -151,4 +155,42 @@ test('carries turns only within the same conversation when runs interleave', asy
 
   const withoutConversation = await summarize([...session('a1', undefined, REANCHOR_TURN_LIMIT - 1, 0), ...reanchoredGoal('a2', undefined, 100)]);
   assert.equal(withoutConversation.causes['turn-limit (inferred)'], undefined);
+});
+
+test('dev log moves the file to one previous generation once it passes its byte limit', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-rotate-'));
+  const logPath = path.join(dir, 'dev.jsonl');
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: logPath, AGY_BRIDGE_DEV_LOG_MAX_BYTES: '700' };
+  resetDevLog();
+  try {
+    for (let step = 1; step <= 6; step += 1) {
+      devLog({ kind: 'action', step, runId: 'run' }, 'x'.repeat(200), undefined, env);
+    }
+    assert.ok(fs.existsSync(`${logPath}.1`));
+    assert.ok(fs.statSync(logPath).size <= 700);
+    assert.ok(fs.statSync(`${logPath}.1`).size <= 700);
+    assert.match(fs.readFileSync(logPath, 'utf8'), /"step":6/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('dev log forgets the oldest preamble once its cache is full, so a repeat is logged again', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-preamble-'));
+  const logPath = path.join(dir, 'dev.jsonl');
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: logPath };
+  const lastEntry = () => JSON.parse(fs.readFileSync(logPath, 'utf8').trim().split(String.fromCharCode(10)).at(-1));
+  resetDevLog();
+  try {
+    devLog({ kind: 'stdin.preamble', runId: 'run' }, 'preamble-0', undefined, env);
+    for (let index = 1; index <= 500; index += 1) {
+      devLog({ kind: 'stdin.preamble', runId: 'run' }, `preamble-${index}`, undefined, env);
+    }
+    devLog({ kind: 'stdin.preamble', runId: 'run' }, 'preamble-0', undefined, env);
+    assert.equal(lastEntry().text, 'preamble-0');
+    devLog({ kind: 'stdin.preamble', runId: 'run' }, 'preamble-500', undefined, env);
+    assert.equal(lastEntry().omitted, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
