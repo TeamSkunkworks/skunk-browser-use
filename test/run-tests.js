@@ -18,7 +18,7 @@ import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
-import { maskSensitiveText, sensitiveFieldFlags, sensitiveValueFlags, getSnapshotScript, composePageText, formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
+import { maskSensitiveText, maskSensitivePlainText, sensitiveFieldFlags, sensitiveValueFlags, getSnapshotScript, composePageText, formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
 import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capText, capTextOnce, capTextWithin, textHelpersSource, countPdfPages, sanitizePdfFilename, decodeBase64Pdf, MAX_PDF_BYTES } from '../extension/agent/page-tools.js';
 import { buildExtractTableScript, formatExtractedTable } from '../extension/agent/cdp-controller.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
@@ -4962,6 +4962,23 @@ function testComposePageTextStyleLookups() {
     ],
   }));
   assert.strictEqual(composePageText(sensitiveDoc), '일반 메모\n일반 textarea\n일반 본문', 'composePageText excludes sensitive editors and retains ordinary textarea text');
+  const plainSensitiveDoc = documentOf(element('BODY', {
+    children: [
+      element('P', { children: [textNode('Password FRAME-SECRET')] }),
+      element('P', { children: [textNode('Card number: 4111 1111 1111 1111')] }),
+      element('P', { children: [textNode('비밀번호: secret123')] }),
+      element('P', { children: [textNode('Password must be at least 8 characters')] }),
+      element('P', { children: [textNode('Password: Required')] }),
+      element('P', { children: [textNode('비밀번호 로그인')] }),
+      element('P', { children: [textNode('암호화 방식: AES-256')] }),
+    ],
+  }));
+  assert.strictEqual(
+    composePageText(plainSensitiveDoc),
+    'Password (filled, 12 chars)\nCard number: (filled, 19 chars)\n비밀번호: (filled, 9 chars)\nPassword must be at least 8 characters\nPassword: Required\n비밀번호 로그인\n암호화 방식: AES-256',
+    'composePageText masks sensitive key-value plain text while preserving normal prose',
+  );
+  assert.strictEqual(maskSensitivePlainText('Password (filled, 12 chars)'), 'Password (filled, 12 chars)');
   console.log('✓ composePageText reads each style once and picks the first reachable main.');
 }
 
