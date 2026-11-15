@@ -90,7 +90,7 @@ test('generated text contributes to button names in rendered order', async () =>
     assert.match(line('explicit'), /\[\d+\] button "Actual"/);
     assert.match(line('hidden'), /\[\d+\] button "Fallback"/);
     assert.match(line('vis'), /\[\d+\] button ""/);
-    assert.match(line('escaped'), /\[\d+\] button "Say "hello""/);
+    assert.match(line('escaped'), /\[\d+\] button "Say \\"hello\\""/);
     assert.match(line('multilit'), /\[\d+\] button "\[\]"/);
     assert.match(line('countercontent'), /\[\d+\] button ""/);
     assert.match(line('mixedcounter'), /\[\d+\] button ""/);
@@ -191,5 +191,35 @@ customElements.define('x-static', class extends HTMLElement {});
       window.internals.get(document.getElementById('publish')).role = 'generic';
     });
     assert.equal(byId(await ctl.takeSnapshot(1), 'publish'), undefined);
+  });
+});
+
+test('observation lists rowheader and cell rows, pressed states, escaped names, pre indentation and duplicate hrefs, and skips clipped or transparent text', async () => {
+  await withController(async ({ page, ctl }) => {
+    await page.setContent(`<div role="rowheader" aria-expanded="false" tabindex="-1">Folder</div>
+<div role="cell" aria-selected="true" tabindex="-1">Cell</div>
+<button aria-pressed="false">Bold</button>
+<button aria-pressed="mixed">Underline</button>
+<button>Say "hello" now</button>
+<pre>def f():
+    return 1</pre>
+<a href="/item/0">Read more</a>
+<a href="/item/1">Read more</a>
+<p style="opacity:0">OPACITY_ZERO_TEXT</p>
+<div style="clip-path:inset(100%)"><button>Clipped</button></div>
+<p>VISIBLE_MARKER</p>`);
+    const snapshot = await ctl.takeSnapshot(1);
+    const lines = formatObservationLines(snapshot.interactiveElements);
+    assert.match(lines, /rowheader "Folder" collapsed/);
+    assert.match(lines, /cell "Cell" selected/);
+    assert.match(lines, /button "Bold" pressed=false/);
+    assert.match(lines, /button "Underline" pressed=mixed/);
+    assert.match(lines, /button "Say \\"hello\\" now"/);
+    assert.match(lines, /link "Read more" href="\/item\/0"/);
+    assert.match(lines, /link "Read more" href="\/item\/1"/);
+    assert.match(lines, /button "Clipped" \(clipped\)/);
+    assert.match(snapshot.visibleText, /def f\(\):\n    return 1/);
+    assert.match(snapshot.visibleText, /VISIBLE_MARKER/);
+    assert.doesNotMatch(snapshot.visibleText, /OPACITY_ZERO_TEXT/);
   });
 });

@@ -26,7 +26,7 @@ export const INTERACTIVE_QUERY = [
   '[role="treeitem"]',
   '[role="menuitemcheckbox"]',
   '[role="menuitemradio"]',
-  ...['gridcell', 'row', 'columnheader'].flatMap((role) =>
+  ...['gridcell', 'row', 'columnheader', 'rowheader', 'cell'].flatMap((role) =>
     ['aria-selected', 'aria-expanded', 'aria-sort'].map((attribute) => `[role="${role}"][${attribute}]`),
   ),
   '[role="tab"]',
@@ -145,6 +145,31 @@ function hiddenStyle(style) {
   return style.display === 'none' || style.contentVisibility === 'hidden';
 }
 
+function zeroAreaClip(style) {
+  const path = /^inset\(([^)]*)\)$/.exec(String(style?.clipPath || '').trim().replace(/\s*round\b.*$/, ''));
+  if (path) {
+    const sides = path[1].trim().split(/\s+/).map((side) => (side.endsWith('%') ? parseFloat(side) : NaN));
+    if (sides.every(Number.isFinite)) {
+      const [top, right = top, bottom = top, left = right] = sides;
+      if (top + bottom >= 100 || left + right >= 100) return true;
+    }
+  }
+  const rect = /^rect\(([^)]*)\)$/.exec(String(style?.clip || '').trim());
+  if (rect) {
+    const [top, right, bottom, left] = rect[1].split(/[\s,]+/).map(parseFloat);
+    if (right - left <= 0 || bottom - top <= 0) return true;
+  }
+  return false;
+}
+
+export function escapeObservationText(text) {
+  return String(text).replace(/[\\"]/g, '\\$&');
+}
+
+function quoteObservationText(text) {
+  return `"${escapeObservationText(text)}"`;
+}
+
 function styleFor(doc, cache = new Map()) {
   return (node) => {
     let style = cache.get(node);
@@ -259,6 +284,7 @@ export function composePageTextSource({ includeLabelHelpers = true } = {}) {
   return [
     includeLabelHelpers ? labelHelpersSource() : '',
     modalOnlyHelpers.map((fn) => fn.toString()).join('\n'),
+    zeroAreaClip.toString(),
     `  const composePageText = ${composePageText.toString()};`,
   ].filter(Boolean).join('\n');
 }
@@ -337,14 +363,24 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
     return String(str ?? '').replace(/[\uE000-\uF8FF]/g, '');
   }
 
+  function preformattedText(node) {
+    for (let el = node.parentElement; el; el = el.parentElement) {
+      if (el.tagName === 'PRE' || /^pre(-wrap)?$/.test(styleOf(el)?.whiteSpace || '')) return true;
+    }
+    return false;
+  }
+
   function linesOf(el, skip = null, onLine = null) {
     if (!el || hasInheritedSensitiveAncestor(el)) return [];
     const lines = [];
     let buffer = '';
+    let keepSpace = false;
     let stopped = false;
     function flush() {
-      const line = maskSensitivePlainText(buffer.replace(/\s+/g, ' ').trim());
+      const text = keepSpace ? buffer.replace(/\s+$/, '') : buffer.replace(/\s+/g, ' ').trim();
+      const line = maskSensitivePlainText(text);
       buffer = '';
+      keepSpace = false;
       if (!line) return;
       if (onLine) {
         if (onLine(line) === false) stopped = true;
@@ -352,23 +388,24 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
         lines.push(line);
       }
     }
-    function push(chunk) {
+    function push(chunk, preformatted = false) {
       const parts = chunk.split('\n');
       for (let i = 0; i < parts.length && !stopped; i += 1) {
         if (i > 0) flush();
         buffer += parts[i];
+        if (preformatted) keepSpace = true;
       }
     }
     function visit(node, inertAncestor = false) {
       if (stopped || node === skip) return;
       if (node.nodeType === 3) {
-        if (!inertAncestor) push(stripPrivateUse(node.textContent));
+        if (!inertAncestor) push(stripPrivateUse(node.textContent), preformattedText(node));
         return;
       }
       if (node.nodeType !== 1 || (skippedTag(node) && node.tagName !== 'TEXTAREA')) return;
       const inert = (inertAncestor || isInert(node)) && !isNativeModal(node);
       const style = styleOf(node);
-      if (style.display === 'none' || style.contentVisibility === 'hidden') return;
+      if (style.display === 'none' || style.contentVisibility === 'hidden' || style.opacity === '0' || zeroAreaClip(style)) return;
       if (isSensitiveValueControl(node)) {
         if (isEditableElement(node)) return;
         const visitActions = (parent) => {
@@ -1017,7 +1054,7 @@ export function formatObservationLine(item) {
   const ref = item?.ref ? `[${item.ref}] ` : '';
   const role = item?.role || item?.tag || 'element';
   const name = clipText(String(item?.ariaLabel || item?.placeholder || item?.text || item?.name || '').replace(/\s+/g, ' '), 80);
-  const parts = [`${ref}${role} "${name}"`];
+  const parts = [`${ref}${role} ${quoteObservationText(name)}`];
   if (item?.context?.text) parts.push(`${item.context.kind} ${JSON.stringify(item.context.text)}`);
   const rawValue = item?.value;
   const isSensitive = item?.flags?.isPassword || item?.flags?.isPayment || item?.flags?.isIdentity || item?.type === 'password';
@@ -1025,10 +1062,11 @@ export function formatObservationLine(item) {
   const isRange = ['slider', 'spinbutton', 'progressbar', 'meter'].includes(role);
   if (rawValue && (rawValue !== name || item?.tag === 'select' || isRange) && !(isToggle && rawValue === 'on')) {
     const shown = isSensitive ? maskSensitiveText(String(rawValue)) : clipText(String(rawValue).replace(/\s+/g, ' '), 80);
-    if (shown) parts.push(`value="${shown}"`);
+    if (shown) parts.push(`value=${quoteObservationText(shown)}`);
   }
-  if (item?.min !== undefined) parts.push(`min="${clipText(String(item.min).replace(/\s+/g, ' '), 80)}"`);
-  if (item?.max !== undefined) parts.push(`max="${clipText(String(item.max).replace(/\s+/g, ' '), 80)}"`);
+  if (item?.showHref && item.href) parts.push(`href=${quoteObservationText(clipText(String(item.href).replace(/\s+/g, ' '), 120))}`);
+  if (item?.min !== undefined) parts.push(`min=${quoteObservationText(clipText(String(item.min).replace(/\s+/g, ' '), 80))}`);
+  if (item?.max !== undefined) parts.push(`max=${quoteObservationText(clipText(String(item.max).replace(/\s+/g, ' '), 80))}`);
   if (item?.type === 'file') parts.push('file-input');
   if (item?.state) parts.push(String(item.state));
   if (item?.region) parts.push(`region=${item.region}`);
@@ -1060,7 +1098,7 @@ export function observationEntries(items) {
   return ordered.map((item) => ({
     ref: item.ref,
     region: String(item.region || ''),
-    line: formatObservationLine({ ...item, region: '', context: counts.get(observationKeyOf(item)) > 1 ? item.context : undefined }),
+    line: formatObservationLine({ ...item, region: '', context: counts.get(observationKeyOf(item)) > 1 ? item.context : undefined, showHref: counts.get(observationKeyOf(item)) > 1 }),
   }));
 }
 
@@ -1206,6 +1244,10 @@ function createAncestorClipping(styleOf) {
     const style = styleOf(el);
     if (!style || style.display === 'none' || style.display === 'contents' || style.display === 'inline'
         || viewportOverflowOf(el, style)) return unboundedClip;
+    if (zeroAreaClip(style)) {
+      const box = clipBoxOf(el, true, true);
+      return { ...box, right: box.left, bottom: box.top };
+    }
     const paint = /(^|\s)(paint|strict|content)(\s|$)/.test(style.contain || '');
     const clipX = paint || /^(hidden|clip|auto|scroll)$/.test(style.overflowX || style.overflow);
     const clipY = paint || /^(hidden|clip|auto|scroll)$/.test(style.overflowY || style.overflow);
@@ -1232,7 +1274,7 @@ function createAncestorClipping(styleOf) {
 }
 
 export function ancestorClippingHelpersSource() {
-  return [parentNodeOf, createAncestorClipping].map((fn) => fn.toString()).join('\n');
+  return [parentNodeOf, zeroAreaClip, createAncestorClipping].map((fn) => fn.toString()).join('\n');
 }
 
 export function getFrameContextScript() {
@@ -1390,7 +1432,9 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement;
         if (active === el) bits.push('focused');
       } catch (e) {}
-      if (el.getAttribute('aria-pressed') === 'true') bits.push('pressed');
+      const pressed = el.getAttribute('aria-pressed');
+      if (pressed === 'true') bits.push('pressed');
+      else if (pressed === 'false' || pressed === 'mixed') bits.push(`pressed=${pressed}`);
       if (el.selected || el.getAttribute('aria-selected') === 'true') bits.push('selected');
       if (el.readOnly || el.getAttribute('aria-readonly') === 'true') bits.push('readonly');
       if (el.required || el.getAttribute('aria-required') === 'true') bits.push('required');
