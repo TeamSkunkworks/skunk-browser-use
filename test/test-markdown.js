@@ -237,6 +237,16 @@ function testRobustness() {
   console.log('  ✓ deep nesting and unmatched delimiters do not hang or overflow');
 }
 
+function testTableDelimiterWhitespace() {
+  console.log('\n[TEST] table delimiter check stays linear on long whitespace runs...');
+  const started = Date.now();
+  html(`a | b\n-${' '.repeat(40000)}x`);
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 1000, `40k-space delimiter candidate must render within 1000ms (took ${elapsed}ms)`);
+  assert.match(html('a | b\n:--- | ---:'), /<table>/);
+  console.log('  ✓ long whitespace delimiter candidates render quickly and real tables still parse');
+}
+
 for (const fn of [
   testInlineFormatting,
   testEntities,
@@ -246,6 +256,7 @@ for (const fn of [
   testTableCellBackticks,
   testUnclosedDelimiters,
   testRobustness,
+  testTableDelimiterWhitespace,
 ]) {
   test(fn.name, () => fn());
 }
