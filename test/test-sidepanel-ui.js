@@ -3009,3 +3009,84 @@ run('언어: 실행 중 언어를 바꿔도 실행은 이어지고 설정이 저
     await waitForText(page, '.turn-status-text', '중지됨');
   }),
 );
+
+run('스크립트 저장: 재생 경로가 있는 성공 턴에만 버튼을 만들고 입력값 없이 Playwright 스크립트를 내려받는다', () => {
+  let step = 0;
+  return openSidepanel({
+    bridge: bridgeHandler((ws, msg) => {
+      step += 1;
+      if (step === 1) {
+        ws.send(JSON.stringify({
+          type: 'action_result',
+          id: msg.id,
+          success: true,
+          action: { action: 'done', message: '경로 없는 완료' },
+        }));
+        return;
+      }
+      if (step === 2) {
+        const input = msg.interactiveElements.find((element) => element.ariaLabel === '검색어');
+        ws.send(JSON.stringify({
+          type: 'action_result',
+          id: msg.id,
+          success: true,
+          action: { action: 'type', ref: input.ref, text: 'secret-term' },
+        }));
+        return;
+      }
+      if (step === 3) {
+        const button = msg.interactiveElements.find((element) => element.text === '확인');
+        ws.send(JSON.stringify({
+          type: 'action_result',
+          id: msg.id,
+          success: true,
+          action: { action: 'click', ref: button.ref },
+        }));
+        return;
+      }
+      ws.send(JSON.stringify({
+        type: 'action_result',
+        id: msg.id,
+        success: true,
+        action: { action: 'done', message: '스크립트 준비 완료' },
+      }));
+    }),
+  }, async (page) => {
+    await waitForReady(page);
+    await submitGoal(page, '즉시 완료 요청');
+    await waitForText(page, '.turn-answer', '경로 없는 완료');
+    await waitForCount(page, '.agent-turn.is-running', 0);
+    assert.strictEqual(await page.locator('.tool-save-script').count(), 0);
+
+    await page.evaluate(() => window.__agyCdpSend('Runtime.evaluate', {
+      expression: 'const input = document.createElement("input"); input.id = "q"; input.type = "text"; input.setAttribute("aria-label", "검색어"); document.querySelector("main").prepend(input);',
+    }));
+    await submitGoal(page, '검색어 입력 후 확인');
+    await waitForText(page, '.turn-answer', '스크립트 준비 완료');
+    await waitForCount(page, '.agent-turn.is-running', 0);
+
+    const scriptBtn = page.locator('.tool-save-script');
+    assert.strictEqual(await scriptBtn.count(), 1);
+    assert.strictEqual(await scriptBtn.isVisible(), true);
+    assert.strictEqual(await scriptBtn.textContent(), '스크립트 저장');
+
+    const downloaded = page.waitForEvent('download');
+    await scriptBtn.click();
+    const download = await downloaded;
+    assert.match(download.suggestedFilename(), /^agy-replay-\d+\.spec\.js$/);
+    const script = fs.readFileSync(await download.path(), 'utf8');
+    const lines = script.split('\n');
+    assert.match(lines[0], /^\/\/ .*쿼리·해시.*batch.*javascript.*지문/);
+    assert.match(lines[1], /^\/\/ .*통과를 보장하지 않/);
+    assert.ok(script.includes(`await page.goto(${JSON.stringify(`${base}/target`)});`));
+    assert.ok(script.includes('export async function replay(page, { input_1 } = {}) {'));
+    assert.ok(script.includes('await page.getByRole("textbox", { name: "검색어" }).fill(input_1);'));
+    assert.ok(script.includes('await page.getByRole("button", { name: "확인" }).click();'));
+    assert.equal(script.includes('secret-term'), false);
+
+    await page.click('#btnOpenSettings');
+    await page.selectOption('#drawerLocaleSelect', 'en');
+    await waitForText(page, '#settingsTitle', 'Settings');
+    assert.strictEqual(await scriptBtn.textContent(), 'Save script');
+  });
+});

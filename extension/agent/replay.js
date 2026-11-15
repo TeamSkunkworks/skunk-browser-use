@@ -121,3 +121,55 @@ export function resolveReplayAction(step, snapshot, inputs) {
   }
   return action;
 }
+
+const SCRIPT_LIMIT_NOTES = [
+  '쿼리·해시가 있는 URL, batch, javascript, 지문이 달라진 페이지는 재생과 같이 빠지거나 실패할 수 있습니다.',
+  '저장은 스크립트를 실행하지 않으며 통과를 보장하지 않습니다.',
+];
+
+const SIMPLE_PLAYWRIGHT_CALLS = {
+  click: 'click()',
+  double_click: 'dblclick()',
+  right_click: "click({ button: 'right' })",
+  hover: 'hover()',
+};
+
+export function buildReplayScript(path) {
+  const normalized = normalizeReplayPath(path);
+  if (!normalized) return null;
+  const slots = replayInputSlots(normalized);
+  const body = [];
+  if (normalized.steps[0].action.action !== 'navigate') {
+    body.push(`  await page.goto(${JSON.stringify(normalized.steps[0].before.url)});`);
+  }
+  for (const { action, target } of normalized.steps) {
+    if (action.action === 'navigate') {
+      body.push(`  await page.goto(${JSON.stringify(action.url)});`);
+      continue;
+    }
+    const locator = `page.getByRole(${JSON.stringify(target.role)}, { name: ${JSON.stringify(target.name)} })`;
+    if (action.action === 'type') {
+      const method = action.append ? `pressSequentially(${action.inputSlot})` : `fill(${action.inputSlot})`;
+      body.push(`  await ${locator}.${method};`);
+      if (action.press_enter) body.push(`  await ${locator}.press('Enter');`);
+      continue;
+    }
+    const call = SIMPLE_PLAYWRIGHT_CALLS[action.action];
+    if (!call) return null;
+    body.push(`  await ${locator}.${call};`);
+  }
+  const params = slots.length ? `page, { ${slots.join(', ')} } = {}` : 'page';
+  return [
+    ...SCRIPT_LIMIT_NOTES.map((line) => '// ' + line),
+    "import { test } from '@playwright/test';",
+    '',
+    `export async function replay(${params}) {`,
+    ...body,
+    '}',
+    '',
+    "test('replay', async ({ page }) => {",
+    '  await replay(page);',
+    '});',
+    '',
+  ].join('\n');
+}

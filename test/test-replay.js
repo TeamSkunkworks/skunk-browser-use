@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
-import { replayInputSlots, normalizeReplayPath } from '../extension/agent/replay.js';
+import { buildReplayScript, normalizeReplayPath, replayInputSlots } from '../extension/agent/replay.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
 
 function harness({ ref = 1, duplicate = false, changed = false, fail = false, input = false, echoLabel = false } = {}) {
@@ -165,4 +165,52 @@ test('shortcut edits invalidate a replay recorded for another goal', async () =>
   assert.deepEqual(renamed.replayPath, replayPath);
   const [changed] = await scheduler.saveShortcut({ id: saved.id, command: '/renamed', prompt: 'Different goal' });
   assert.equal(changed.replayPath, undefined);
+});
+
+test('buildReplayScript returns null for missing or invalid paths', () => {
+  assert.equal(buildReplayScript(null), null);
+  assert.equal(buildReplayScript({ version: 999, steps: [] }), null);
+  assert.equal(buildReplayScript({ version: 1, steps: [] }), null);
+});
+
+test('buildReplayScript generates Playwright script with limitations and input parameters without values', async () => {
+  const clickOnlyScript = buildReplayScript(await record());
+  assert.ok(clickOnlyScript.includes('export async function replay(page) {'));
+  assert.ok(clickOnlyScript.includes('await page.goto("https://example.com/task");'));
+  assert.ok(clickOnlyScript.includes('await page.getByRole("button", { name: "Confirm" }).click();'));
+
+  const guard = { url: 'https://example.com/start', digest: 'a'.repeat(64) };
+  const target = (role, name) => ({ role, name, label: '', region: '["",null]', type: '', href: '' });
+  const script = buildReplayScript({
+    version: 1,
+    steps: [
+      { before: guard, after: { url: 'https://example.com/next', digest: 'b'.repeat(64) }, action: { action: 'navigate', url: 'https://example.com/next' }, target: null },
+      { before: { url: 'https://example.com/next', digest: 'b'.repeat(64) }, after: guard, action: { action: 'click' }, target: target('button', 'Submit') },
+      { before: guard, after: guard, action: { action: 'double_click' }, target: target('button', 'Open') },
+      { before: guard, after: guard, action: { action: 'right_click' }, target: target('link', 'Options') },
+      { before: guard, after: guard, action: { action: 'hover' }, target: target('menuitem', 'More') },
+      { before: guard, after: guard, action: { action: 'type', inputSlot: 'input_1', append: false, press_enter: false }, target: target('textbox', 'Email') },
+      { before: guard, after: guard, action: { action: 'type', inputSlot: 'input_2', append: true, press_enter: true }, target: target('textbox', 'Query') },
+    ],
+  });
+  const lines = script.split('\n');
+  assert.match(lines[0], /^\/\/ .*쿼리·해시.*batch.*javascript.*지문/);
+  assert.match(lines[1], /^\/\/ .*통과를 보장하지 않/);
+  assert.ok(script.includes("import { test } from '@playwright/test';"));
+  assert.ok(script.includes('export async function replay(page, { input_1, input_2 } = {}) {'));
+  assert.ok(script.includes('  await page.goto("https://example.com/next");'));
+  assert.ok(script.includes('  await page.getByRole("button", { name: "Submit" }).click();'));
+  assert.ok(script.includes('  await page.getByRole("button", { name: "Open" }).dblclick();'));
+  assert.ok(script.includes('  await page.getByRole("link", { name: "Options" }).click({ button: \'right\' });'));
+  assert.ok(script.includes('  await page.getByRole("menuitem", { name: "More" }).hover();'));
+  assert.ok(script.includes('  await page.getByRole("textbox", { name: "Email" }).fill(input_1);'));
+  assert.ok(script.includes('  await page.getByRole("textbox", { name: "Query" }).pressSequentially(input_2);'));
+  assert.ok(script.includes('  await page.getByRole("textbox", { name: "Query" }).press(\'Enter\');'));
+  assert.ok(script.includes("test('replay', async ({ page }) => {\n  await replay(page);\n});"));
+
+  const recordedInput = await record(true, 'never-store-secret');
+  const recordedScript = buildReplayScript(recordedInput);
+  assert.ok(recordedScript.includes('export async function replay(page, { input_1 } = {}) {'));
+  assert.equal(recordedScript.includes('never-store-secret'), false);
+  assert.equal(recordedScript.includes('•••'), false);
 });
