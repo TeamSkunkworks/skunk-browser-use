@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
+import { parseShortcutTemplate, resolveShortcutPrompt, shortcutPromptError } from '../extension/shortcut-template.js';
 
 class MemoryLocalStorage {
   constructor() {
@@ -128,3 +129,11 @@ test('imported recurring schedules with a malformed time or day are rejected wit
   assert.deepEqual(list.map((item) => item.command), ['/existing']);
   assert.deepEqual(await dueIds(s, at(11, 9)), []);
 }));
+
+test('secret placeholders are not template variables and reach the run unchanged', () => {
+  const template = 'login with {{secret:비밀번호}} as {{name|guest}}';
+  assert.deepEqual(parseShortcutTemplate(template).slots, [{ name: 'name', defaultValue: 'guest' }]);
+  assert.equal(shortcutPromptError(template, { scheduled: true }), null);
+  assert.deepEqual(resolveShortcutPrompt(template), { ok: true, text: 'login with {{secret:비밀번호}} as guest' });
+  assert.deepEqual(resolveShortcutPrompt('{{secret:pw}}'), { ok: true, text: '{{secret:pw}}' });
+});
