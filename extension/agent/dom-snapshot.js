@@ -483,9 +483,106 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
   return capTextWithin(live.concat(mainLines, bodyLines).join('\n'), limit, true);
 }
 
+export function redactSensitiveBodyText(text) {
+  if (typeof text !== 'string' || !text) return '';
+
+  const luhnValid = (digits) => {
+    if (!/^\d{13,19}$/.test(digits) || /^(\d)\1+$/.test(digits)) return false;
+    let sum = 0;
+    let alt = false;
+    for (let i = digits.length - 1; i >= 0; i -= 1) {
+      let n = Number(digits[i]);
+      if (alt) {
+        n *= 2;
+        if (n > 9) n -= 9;
+      }
+      sum += n;
+      alt = !alt;
+    }
+    return sum % 10 === 0;
+  };
+
+  const isAlreadyMasked = (val) => /^\(filled, \d+ chars\)$/.test(val) || /^[*•●·∙]{3,}$/.test(val);
+
+  const isSecretLikeToken = (val) => {
+    if (!val || val.length < 3 || isAlreadyMasked(val)) return false;
+    if (/\d/.test(val)) return true;
+    if (/^[A-Z0-9_-]{4,}$/.test(val) && (val.match(/[A-Z]/g) || []).length >= 2) return true;
+    if (/[a-z][A-Z]/.test(val)) return true;
+    if (/[!@#$%^&*_+=~`|\\/<>]/.test(val)) return true;
+    return false;
+  };
+
+  const nonSecretWords = /^(?:required|optional|none|null|undefined|n\/a|na|hidden|masked|redacted|empty|unknown|invalid|valid|incorrect|correct|enabled|disabled|active|inactive|true|false|yes|no|필수|선택|없음)$/i;
+  const isCardOrFormattedId = (val) => /^\d[\d -]{6,}\d$/.test(val);
+
+  let out = text;
+
+  out = out.replace(
+    /\b(Bearer|Basic)\s+([A-Za-z0-9._~+/=-]{16,})\b/gi,
+    (_, scheme, token) => `${scheme} ${maskSensitiveText(token)}`,
+  );
+
+  out = out.replace(
+    /\b((?:sk|pk)_(?:live|test)_[A-Za-z0-9]{12,}|sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|xox[baprs]-[0-9A-Za-z-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/g,
+    (token) => maskSensitiveText(token),
+  );
+
+  out = out.replace(
+    /(?<![\dA-Za-z_-])(\d{4}(?:[ -]\d{4}){2,3}(?:[ -]\d{1,4})?|\d{13,19})(?![\dA-Za-z_-])/g,
+    (match) => (luhnValid(match.replace(/[ -]/g, '')) ? maskSensitiveText(match) : match),
+  );
+
+  const labelPattern = [
+    'password', 'passwd', 'pwd', 'passcode', 'passphrase', 'passwort', 'kennwort',
+    'mot\\s+de\\s+passe', 'contraseña',
+    'api[\\s_-]*key', 'access[\\s_-]*key', 'secret[\\s_-]*key', 'private[\\s_-]*key', 'client[\\s_-]*secret',
+    'access[\\s_-]*token', 'auth[\\s_-]*token', 'refresh[\\s_-]*token', 'api[\\s_-]*token',
+    'secret', 'one[\\s_-]*time[\\s_-]*code', 'otp', 'pin', 'cvc', 'cvv', 'security[\\s_-]*code',
+    'card[\\s_-]*(?:number|no|num)', 'credit[\\s_-]*card', 'debit[\\s_-]*card',
+    'account[\\s_-]*(?:number|no|num)', 'ssn', 'social[\\s_-]*security[\\s_-]*number',
+    'passport[\\s_-]*(?:number|no|num)',
+    '비밀번호', '패스워드', '비번', '암호(?!화|문|\\s*(?:방식|알고리즘))',
+    '인증\\s*(?:번호|코드)', '보안\\s*(?:코드|문자)', '카드\\s*번호', '계좌\\s*번호',
+    '주민등록번호', '여권\\s*번호', 'パスワード', '密码', '密碼',
+  ].join('|');
+
+  const valuePattern = '\\(filled, \\d+ chars\\)|\\d[\\d -]{6,}\\d|[^\\s,;|)\\]}"\'\\r\\n]+';
+
+  const separatedRe = new RegExp(
+    `(^|[\\s,;|(\\[{"'])(${labelPattern})(\\s*[:=：]\\s*)(${valuePattern})`,
+    'gim',
+  );
+
+  out = out.replace(separatedRe, (full, prefix, label, sep, value, offset, whole) => {
+    if (isAlreadyMasked(value)) return full;
+    if (isCardOrFormattedId(value)) return `${prefix}${label}${sep}${maskSensitiveText(value)}`;
+    if (value.length < 3 || nonSecretWords.test(value)) return full;
+    const rest = whole.slice(offset + full.length).split(/\r?\n/)[0];
+    const hasTrailingProse = /^\s+[a-z가-힣]/i.test(rest) && !/^\s*(?:[,;|]|$)/.test(rest);
+    if (hasTrailingProse && !isSecretLikeToken(value)) return full;
+    return `${prefix}${label}${sep}${maskSensitiveText(value)}`;
+  });
+
+  const spacedRe = new RegExp(
+    `(^|[\\s,;|(\\[{"'])(${labelPattern})(\\s+)(${valuePattern})`,
+    'gim',
+  );
+
+  out = out.replace(spacedRe, (full, prefix, label, space, value) => {
+    if (isAlreadyMasked(value)) return full;
+    if (isCardOrFormattedId(value) || isSecretLikeToken(value)) {
+      return `${prefix}${label}${space}${maskSensitiveText(value)}`;
+    }
+    return full;
+  });
+
+  return out;
+}
+
 export function frameTextBlock(url, text) {
   const label = clipText(String(url || '').split(/[?#]/)[0], 180) || 'frame';
-  return `[frame ${label}]\n${text}`;
+  return `[frame ${label}]\n${redactSensitiveBodyText(text)}`;
 }
 
 export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity, max = Infinity } = {}) {
@@ -1152,6 +1249,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
   ${labelHelpersSource()}
   const createInteractionScope = ${createInteractionScope.toString()};
   ${composePageTextSource({ includeLabelHelpers: false })}
+  const redactSensitiveBodyText = ${redactSensitiveBodyText.toString()};
   const frameTextBlock = ${frameTextBlock.toString()};
   const composeFrameTexts = ${composeFrameTexts.toString()};
   const controlDisabled = ${controlDisabled.toString()};
