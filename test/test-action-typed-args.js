@@ -51,3 +51,31 @@ test('typed args are checked only for the actions that read them', () => {
   const scroll = extractAndValidateAction({ action: 'scroll', direction: 'down', press_enter: 'false', reason: 'scroll' });
   assert.equal(scroll.direction, 'down');
 });
+
+test('args values are checked against their enums and integer types, not only top-level fields', () => {
+  for (const input of [
+    { action: 'scroll', direction: 'sideways', reason: 'scroll' },
+    { action: 'scroll', args: { direction: 'sideways' }, reason: 'scroll' },
+    { action: 'wait', state: 'gone', timeoutMs: 100, reason: 'wait' },
+    { action: 'wait', args: { state: 'gone' }, reason: 'wait' },
+    { action: 'click', args: { ref: 'abc' }, reason: 'click' },
+    { action: 'switch_tab', args: { tabId: 'tab-2' }, reason: 'switch' },
+  ]) {
+    assert.throws(() => extractAndValidateAction(JSON.stringify(input)), undefined, JSON.stringify(input));
+  }
+  assert.equal(extractAndValidateAction(JSON.stringify({ action: 'scroll', direction: 'Up', reason: 'scroll' })).direction, 'Up');
+  assert.equal(extractAndValidateAction(JSON.stringify({ action: 'wait', args: { state: 'hidden', timeoutMs: 100 }, reason: 'wait' })).state, 'hidden');
+});
+
+test('the first complete action is found in prose, fences, nested brackets and strings containing fences', () => {
+  const done = (message) => JSON.stringify({ action: 'done', message, reason: 'finish' });
+  const cases = [
+    `Plan [step 1] then:\n${done('hi')}`,
+    `${done('hi')}\nTrailing note with a closing brace }`,
+    `${done('hi')}\n${done('bye')}`,
+    `Example:\n\`\`\`js\nconsole.log(1)\n\`\`\`\nAnswer:\n\`\`\`json\n${done('hi')}\n\`\`\``,
+    JSON.stringify({ action: 'done', message: '```hi```', reason: 'finish' }),
+  ];
+  const messages = cases.map((text) => extractAndValidateAction(text).message);
+  assert.deepEqual(messages, ['hi', 'hi', 'hi', 'hi', '```hi```']);
+});

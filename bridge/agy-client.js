@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from 'child_process';
+import { StringDecoder } from 'string_decoder';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -64,6 +65,8 @@ const COMPACT_TEXT_LENGTH = 800;
 const FULL_TEXT_LENGTH = 4000;
 const OBSERVATION_TITLE_LENGTH = 200;
 const OBSERVATION_ELEMENT_NAME_LENGTH = 80;
+const OBSERVATION_URL_LENGTH = 300;
+const OBSERVATION_SITE_TOOL_LENGTH = 300;
 const RESULT_TARGET_LENGTH = 200;
 export const THREAD_GOAL_LENGTH = 200;
 export const THREAD_RESULT_LENGTH = 500;
@@ -353,6 +356,8 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS } = {})
   return new Promise((resolve) => {
     let output = '';
     let errorOutput = '';
+    const stdoutDecoder = new StringDecoder('utf8');
+    const stderrDecoder = new StringDecoder('utf8');
     let child;
     let timer;
     let settled = false;
@@ -384,8 +389,8 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS } = {})
       }));
     }, timeoutMs);
 
-    child.stdout.on('data', (d) => { output += d.toString(); });
-    child.stderr.on('data', (d) => { errorOutput += d.toString(); });
+    child.stdout.on('data', (d) => { output += stdoutDecoder.write(d); });
+    child.stderr.on('data', (d) => { errorOutput += stderrDecoder.write(d); });
 
     child.on('error', (err) => {
       settle(failedAgyStatus({
@@ -397,6 +402,8 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS } = {})
 
     child.on('close', (code) => {
       if (settled) return;
+      output += stdoutDecoder.end();
+      errorOutput += stderrDecoder.end();
       const models = code === 0 ? parseAvailableModels(output) : [];
       if (models.length > 0) {
         cachedAvailableModels = models;
@@ -577,6 +584,44 @@ function hoistArgsFields(action) {
   if (moved && Object.keys(nested).length === 0) delete action.args;
 }
 
+const JSON_CANDIDATE_LIMIT = 200;
+
+function balancedJsonAt(text, start) {
+  const closer = text[start] === '{' ? '}' : ']';
+  let depth = 0;
+  let inString = false;
+  for (let i = start; i < text.length; i += 1) {
+    const char = text[i];
+    if (inString) {
+      if (char === '\\') i += 1;
+      else if (char === '"') inString = false;
+    } else if (char === '"') {
+      inString = true;
+    } else if (char === '{' || char === '[') {
+      depth += 1;
+    } else if (char === '}' || char === ']') {
+      depth -= 1;
+      if (depth === 0) return char === closer ? text.slice(start, i + 1) : null;
+      if (depth < 0) return null;
+    }
+  }
+  return null;
+}
+
+function* jsonCandidates(text) {
+  for (const match of text.matchAll(/```(?:json)?\s*([\s\S]*?)\s*```/gi)) {
+    yield match[1].trim();
+  }
+  let produced = 0;
+  for (let i = 0; i < text.length && produced < JSON_CANDIDATE_LIMIT; i += 1) {
+    if (text[i] !== '{' && text[i] !== '[') continue;
+    const candidate = balancedJsonAt(text, i);
+    if (candidate === null) continue;
+    produced += 1;
+    yield candidate;
+  }
+}
+
 export function extractAndValidateAction(rawOutput, scope = 'browser') {
   if (rawOutput && typeof rawOutput === 'object') {
     if (!Array.isArray(rawOutput) && rawOutput.structured_output && typeof rawOutput.structured_output === 'object') {
@@ -598,41 +643,19 @@ export function extractAndValidateAction(rawOutput, scope = 'browser') {
   } catch (_) {
   }
 
-  let jsonString = '';
-  const fenceMatch = responseText.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
-  if (fenceMatch) {
-    jsonString = fenceMatch[1].trim();
-  } else {
-    const trimmed = responseText.trim();
-    if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
-      jsonString = trimmed;
-    } else {
-      const firstBrace = responseText.indexOf('{');
-      const firstBracket = responseText.indexOf('[');
-      let startIdx = -1;
-      let endIdx = -1;
-
-      if (firstBracket !== -1 && (firstBrace === -1 || firstBracket < firstBrace)) {
-        startIdx = firstBracket;
-        endIdx = responseText.lastIndexOf(']');
-      } else if (firstBrace !== -1) {
-        startIdx = firstBrace;
-        endIdx = responseText.lastIndexOf('}');
-      }
-
-      if (startIdx !== -1 && endIdx > startIdx) {
-        jsonString = responseText.substring(startIdx, endIdx + 1).trim();
-      } else {
-        throw new Error('No JSON object found in response: ' + responseText.slice(0, 200));
-      }
+  let parsed;
+  let firstFailure = null;
+  for (const candidate of jsonCandidates(responseText)) {
+    try {
+      parsed = JSON.parse(candidate);
+      break;
+    } catch (e) {
+      firstFailure ??= { message: e.message, candidate };
     }
   }
-
-  let parsed;
-  try {
-    parsed = JSON.parse(jsonString);
-  } catch (e) {
-    throw new Error('JSON parsing failed: ' + e.message + ' -> ' + jsonString.slice(0, 200));
+  if (parsed === undefined) {
+    if (!firstFailure) throw new Error('No JSON object found in response: ' + responseText.slice(0, 200));
+    throw new Error('JSON parsing failed: ' + firstFailure.message + ' -> ' + firstFailure.candidate.slice(0, 200));
   }
   return normalizeAction(parsed, scope);
 }
@@ -685,10 +708,22 @@ const isNonNegativeIntegerArg = (value) => {
   return Number.isSafeInteger(number) && number >= 0;
 };
 
+const oneOfArg = (values) => ({
+  ok: (value) => typeof value === 'string' && values.includes(value.trim().toLowerCase()),
+  need: `one of ${values.map((item) => `"${item}"`).join(', ')}`,
+});
+
 const TYPED_ARG_RULES = {
   type: { press_enter: { ok: (value) => typeof value === 'boolean', need: 'a boolean' } },
-  scroll: { amount: { ok: isNonNegativeIntegerArg, need: 'a non-negative integer' } },
+  scroll: {
+    amount: { ok: isNonNegativeIntegerArg, need: 'a non-negative integer' },
+    direction: oneOfArg(['down', 'up', 'left', 'right']),
+  },
+  wait: { state: oneOfArg(['visible', 'hidden']) },
+  extract_table: { format: oneOfArg(['tsv', 'json']) },
 };
+
+const INTEGER_ARG_FIELDS = ['ref', 'toRef', 'tabId', 'timeoutMs', 'maxLength', 'maxRows', 'maxBytes'];
 
 function requireActionArgs(action, actionName) {
   const rule = REQUIRED_ARG_RULES[actionName];
@@ -702,6 +737,11 @@ function requireActionArgs(action, actionName) {
       || !Number.isFinite(Number(value))) {
       throw new Error(`Action "${actionName}" needs "${field}" to be a finite number or numeric string`);
     }
+  }
+  for (const field of INTEGER_ARG_FIELDS) {
+    const value = action[field];
+    if (value == null || isNonNegativeIntegerArg(value)) continue;
+    throw new Error(`Action "${actionName}" needs "${field}" to be a non-negative integer`);
   }
   for (const [field, rule] of Object.entries(TYPED_ARG_RULES[actionName] ?? {})) {
     const value = action[field];
@@ -1032,9 +1072,36 @@ function selectPageLogs({ history, consoleText, networkText, shownLogFailures })
 const UNTRUSTED_START = '--- START UNTRUSTED PAGE CONTENT ---';
 const UNTRUSTED_END = '--- END UNTRUSTED PAGE CONTENT ---';
 const UNTRUSTED_MARKER = /(START|END)\s+UNTRUSTED\s+PAGE\s+CONTENT/gi;
+const UNTRUSTED_INVISIBLE = /[­​-‍⁠﻿]/;
+const UNTRUSTED_CONFUSABLES = new Map([
+  ['А', 'A'], ['В', 'B'], ['Е', 'E'], ['Н', 'H'], ['К', 'K'], ['М', 'M'], ['О', 'O'], ['Р', 'P'], ['С', 'C'], ['Т', 'T'], ['Х', 'X'],
+  ['а', 'a'], ['е', 'e'], ['о', 'o'], ['р', 'p'], ['с', 'c'], ['у', 'y'], ['х', 'x'],
+  ['Ν', 'N'], ['Ο', 'O'], ['Ε', 'E'], ['Α', 'A'], ['Τ', 'T'], ['Ι', 'I'], ['ο', 'o'], ['ν', 'v'], ['ι', 'i'],
+]);
+
+function neutralizeUntrustedMarkers(text) {
+  const source = String(text || '');
+  let skeleton = '';
+  const origin = [];
+  for (let i = 0; i < source.length; i += 1) {
+    const char = source[i];
+    if (UNTRUSTED_INVISIBLE.test(char)) continue;
+    skeleton += UNTRUSTED_CONFUSABLES.get(char) ?? char;
+    origin.push(i);
+  }
+  let out = '';
+  let last = 0;
+  for (const match of skeleton.matchAll(new RegExp(UNTRUSTED_MARKER.source, 'gi'))) {
+    const start = origin[match.index];
+    const end = origin[match.index + match[0].length - 1] + 1;
+    out += `${source.slice(last, start)}[${match[1]} UNTRUSTED PAGE CONTENT (quoted)]`;
+    last = end;
+  }
+  return out + source.slice(last);
+}
 
 function fenceUntrusted(text) {
-  const body = String(text || '').replace(UNTRUSTED_MARKER, '[$1 UNTRUSTED PAGE CONTENT (quoted)]');
+  const body = neutralizeUntrustedMarkers(text);
   return `${UNTRUSTED_START}\n${body}\n${UNTRUSTED_END}`;
 }
 
@@ -1189,8 +1256,8 @@ function pageSections({ interactiveElements, snapshotText, compactText }) {
 export function pageIdentities({ url, interactiveElements, snapshotText, overflowNote, compactText }) {
   const { elements, visibleText } = pageSections({ interactiveElements, snapshotText, compactText });
   return {
-    elements: JSON.stringify([oneLine(url), elements, String(overflowNote ?? '')]),
-    text: JSON.stringify([oneLine(url), visibleText]),
+    elements: JSON.stringify([oneLine(url, OBSERVATION_URL_LENGTH), elements, String(overflowNote ?? '')]),
+    text: JSON.stringify([oneLine(url, OBSERVATION_URL_LENGTH), visibleText]),
   };
 }
 
@@ -1229,10 +1296,10 @@ export function buildObservation({
   const recentHistory = selectRecentHistory(history, seenStep, formattedLastResult && Number.isFinite(step) ? step - 1 : null);
   const overflow = splitOverflowNote(overflowNote);
   const toolNames = Array.isArray(siteTools)
-    ? siteTools.map((tool) => oneLine(tool)).filter(Boolean)
+    ? siteTools.map((tool) => oneLine(tool, OBSERVATION_SITE_TOOL_LENGTH)).filter(Boolean)
     : [];
   const pageParts = [
-    `URL: ${oneLine(url)}`,
+    `URL: ${oneLine(url, OBSERVATION_URL_LENGTH)}`,
     `Title: ${oneLine(title, OBSERVATION_TITLE_LENGTH)}`,
   ];
   if (!pageUnchanged) {
