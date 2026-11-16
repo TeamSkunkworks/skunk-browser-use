@@ -210,6 +210,8 @@ test('observation lists rowheader and cell rows, pressed states, escaped names, 
 <div style="position:absolute;clip:rect(0,0,0,0)">HIDDEN_WORD_RECT</div>
 <div style="clip-path:inset(50%)">HIDDEN_WORD_INSET</div>
 <div style="clip-path:inset(100%)"><button>Clipped</button></div>
+<p style="clip:rect(0,0,0,0)">VISIBLE_STATIC_CLIP</p>
+<button style="clip-path:inset(100%)">Self clipped</button>
 <p>VISIBLE_MARKER</p>`);
     const snapshot = await ctl.takeSnapshot(1);
     const lines = formatObservationLines(snapshot.interactiveElements);
@@ -224,6 +226,8 @@ test('observation lists rowheader and cell rows, pressed states, escaped names, 
     assert.match(lines, /button "Clipped" \(clipped\)/);
     assert.match(snapshot.visibleText, /def f\(\):\n    return 1/);
     assert.match(snapshot.visibleText, /VISIBLE_MARKER/);
+    assert.match(snapshot.visibleText, /VISIBLE_STATIC_CLIP/);
+    assert.match(lines, /button "Self clipped" \(clipped\)/);
     assert.doesNotMatch(snapshot.visibleText, /OPACITY_ZERO_TEXT/);
     assert.doesNotMatch(snapshot.visibleText, /HIDDEN_WORD_RECT|HIDDEN_WORD_INSET|Clipped/);
   });

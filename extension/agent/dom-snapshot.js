@@ -155,7 +155,7 @@ function zeroAreaClip(style) {
     }
   }
   const rect = /^rect\(([^)]*)\)$/.exec(String(style?.clip || '').trim());
-  if (rect) {
+  if (rect && /^(absolute|fixed)$/.test(style.position)) {
     const [top, right, bottom, left] = rect[1].split(/[\s,]+/).map(parseFloat);
     if (right - left <= 0 || bottom - top <= 0) return true;
   }
@@ -1359,6 +1359,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
     const { unboundedClip, registerCollapsedPanels, clipBoxOf, intersectClips, ancestorClipOf } = createAncestorClipping(computedStyleOf);
 
     function visibilityGapOf(el, rect, offsetX, offsetY, outerClip) {
+      if (zeroAreaClip(computedStyleOf(el))) return { direction: 'clipped', distance: 0 };
       const clip = intersectClips(outerClip, ancestorClipOf(el), offsetX, offsetY);
       const left = Math.max(rect.left, clip.left);
       const right = Math.min(rect.right, clip.right);
