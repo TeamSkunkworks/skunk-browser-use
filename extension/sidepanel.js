@@ -1,3 +1,4 @@
+import { effectiveTheme, normalizeThemePreference } from './ui-theme.js';
 import { bindCodeCopyButtons, copyWithFeedback } from './copy-feedback.js';
 import { serializeAnswerTables } from './answer-tables.js';
 import { BridgeClient } from './bridge-client.js';
@@ -19,7 +20,7 @@ import { slashQuery } from './slash-query.js';
 import { parseShortcutTemplate, resolveShortcutPrompt } from './shortcut-template.js';
 import { headerTabId } from './header-tab.js';
 import { createScheduledRunner, notifyScheduledRunFinished } from './scheduled-runner.js';
-import { WATCH_TEXT_EXPRESSION } from './scheduled-watch.js';
+import { watchTextExpression } from './scheduled-watch.js';
 import { icon } from './ui-icons.js';
 import { createStatusVerifier } from './status-verifier.js';
 import { renderMarkdown } from './markdown.js';
@@ -88,6 +89,7 @@ const btnStop = document.getElementById('btnStop');
 
 const settingsDrawer = document.getElementById('settingsDrawer');
 const drawerLocaleSelect = document.getElementById('drawerLocaleSelect');
+const drawerThemeSelect = document.getElementById('drawerThemeSelect');
 const btnCloseSettings = document.getElementById('btnCloseSettings');
 const bridgeDot = document.getElementById('bridgeDot');
 const bridgeAddrText = document.getElementById('bridgeAddrText');
@@ -167,6 +169,9 @@ const schedWindowEnd = document.getElementById('schedWindowEnd');
 const schedWatchField = document.getElementById('schedWatchField');
 const schedWatchUrl = document.getElementById('schedWatchUrl');
 const schedWatchPhrase = document.getElementById('schedWatchPhrase');
+const schedWatchSelector = document.getElementById('schedWatchSelector');
+const schedWatchCondition = document.getElementById('schedWatchCondition');
+const schedWatchThreshold = document.getElementById('schedWatchThreshold');
 const schedWatchInterval = document.getElementById('schedWatchInterval');
 const schedTokenHint = document.getElementById('schedTokenHint');
 const schedFormError = document.getElementById('schedFormError');
@@ -298,7 +303,7 @@ const mcpRuns = createMcpRunController({
 const scheduledRunner = createScheduledRunner({
   submit: (prompt, opts) => handleUserSubmit(prompt, { ...opts, silentRefusal: true }),
   saveWatchDigest: (shortcutId, digest, watch) => scheduler.saveWatchDigest(shortcutId, digest, watch),
-  readWatchedText: (tabId) => cdpController.withSession(tabId, (target) => cdpController.evaluate(target, WATCH_TEXT_EXPRESSION)),
+  readWatchedText: (tabId, selector) => cdpController.withSession(tabId, (target) => cdpController.evaluate(target, watchTextExpression(selector))),
 });
 let runActive = false;
 let preparedStandby = false;
@@ -542,6 +547,17 @@ function setUiLocalePreference(value) {
   setLocale(localeFor(preference));
 }
 
+const themeQuery = globalThis.matchMedia?.('(prefers-color-scheme: light)') ?? null;
+let uiThemePreference = 'dark';
+
+function applyUiTheme(value) {
+  uiThemePreference = normalizeThemePreference(value);
+  document.documentElement.dataset.theme = effectiveTheme(uiThemePreference, themeQuery?.matches === true);
+  if (drawerThemeSelect) drawerThemeSelect.value = uiThemePreference;
+}
+
+themeQuery?.addEventListener?.('change', () => applyUiTheme(uiThemePreference));
+
 function renderLocale() {
   applyTranslations();
   renderPromptPlaceholder();
@@ -578,7 +594,9 @@ async function init() {
     'scheduledNotificationsEnabled',
     'confirmRiskyActions',
     'uiLocale',
+    'uiTheme',
   ]);
+  applyUiTheme(stored.uiTheme);
   const initialLocalePreference = normalizeLocalePreference(stored.uiLocale);
   if (drawerLocaleSelect) drawerLocaleSelect.value = initialLocalePreference;
   setLocale(localeFor(initialLocalePreference));
@@ -632,6 +650,7 @@ async function init() {
       if (drawerUserInstructionsScheduled) drawerUserInstructionsScheduled.checked = applyUserInstructionsToScheduled;
     }
     if (changes.uiLocale) setUiLocalePreference(changes.uiLocale.newValue);
+    if (changes.uiTheme) applyUiTheme(changes.uiTheme.newValue);
     if (changes.scheduledNotificationsEnabled && drawerScheduledNotificationsToggle) {
       drawerScheduledNotificationsToggle.checked = changes.scheduledNotificationsEnabled.newValue !== false;
     }
@@ -2546,18 +2565,37 @@ function buildScheduleFromForm(sType) {
   if (sType === 'watch') {
     const url = schedWatchUrl.value.trim();
     const phrase = schedWatchPhrase.value.trim();
+    const selector = schedWatchSelector.value.trim();
+    const conditionKind = schedWatchCondition.value;
+    const thresholdRaw = schedWatchThreshold.value.trim();
     const raw = schedWatchInterval.value.trim();
     const intervalMinutes = Number(raw);
     if (!url) return { error: t('sched.err.watchUrl') };
     if (!/^\d+$/.test(raw) || !Number.isSafeInteger(intervalMinutes) || intervalMinutes < 15) {
       return { error: t('sched.err.watchInterval') };
     }
+    if (selector) {
+      try {
+        document.createDocumentFragment().querySelector(selector);
+      } catch {
+        return { error: t('sched.err.watchSelector') };
+      }
+    }
+    if (conditionKind && !phrase) return { error: t('sched.err.watchCondition') };
+    if (conditionKind && conditionKind !== 'absent' && (thresholdRaw === '' || !Number.isFinite(Number(thresholdRaw)))) {
+      return { error: t('sched.err.watchThreshold') };
+    }
+    const condition = conditionKind === 'absent'
+      ? { kind: 'absent' }
+      : conditionKind ? { kind: conditionKind, value: Number(thresholdRaw) } : null;
     return {
       schedule: {
         enabled: true,
         type: 'watch',
         url,
         ...(phrase ? { phrase } : {}),
+        ...(selector ? { selector } : {}),
+        ...(condition ? { condition } : {}),
         intervalMinutes,
         mode: radioValue('schedWatchMode') || 'notify',
       },
@@ -2651,6 +2689,9 @@ async function handleCreateShortcut() {
   if (schedNotifyChanges) schedNotifyChanges.checked = false;
   schedWatchUrl.value = '';
   schedWatchPhrase.value = '';
+  schedWatchSelector.value = '';
+  schedWatchCondition.value = '';
+  schedWatchThreshold.value = '';
   schedWatchInterval.value = '';
   setRadioValue('schedWatchMode', 'notify');
   if (schedAllowRisky) schedAllowRisky.checked = false;
@@ -2991,6 +3032,10 @@ function setupSettingsDrawerListeners() {
     const uiLocale = normalizeLocalePreference(drawerLocaleSelect.value);
     setUiLocalePreference(uiLocale);
     await chrome.storage.local.set({ uiLocale });
+  };
+  drawerThemeSelect.onchange = async () => {
+    applyUiTheme(drawerThemeSelect.value);
+    await chrome.storage.local.set({ uiTheme: uiThemePreference });
   };
   drawerScheduledNotificationsToggle.onchange = async () => {
     await chrome.storage.local.set({ scheduledNotificationsEnabled: drawerScheduledNotificationsToggle.checked });

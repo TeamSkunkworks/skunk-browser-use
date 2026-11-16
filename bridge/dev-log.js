@@ -3,6 +3,8 @@ import path from 'path';
 import crypto from 'crypto';
 
 const UNSAFE_CONTROL_CHARS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
+const DEV_LOG_MAX_BYTES_DEFAULT = 20 * 1024 * 1024;
+const SEEN_PREAMBLES_LIMIT = 500;
 const seenPreambles = new Set();
 let writeWarningLogged = false;
 
@@ -12,6 +14,27 @@ export function isDevMode(env = process.env) {
 
 export function devLogFilePath(env = process.env) {
   return String(env.AGY_BRIDGE_DEV_LOG || '').trim();
+}
+
+export function devLogMaxBytes(env = process.env) {
+  const configured = Number.parseInt(env.AGY_BRIDGE_DEV_LOG_MAX_BYTES || '', 10);
+  return Number.isSafeInteger(configured) && configured > 0 ? configured : DEV_LOG_MAX_BYTES_DEFAULT;
+}
+
+function rotateDevLogIfNeeded(resolvedPath, incomingBytes, maxBytes) {
+  let size = 0;
+  try {
+    size = fs.statSync(resolvedPath).size;
+  } catch {
+    return;
+  }
+  if (size + incomingBytes <= maxBytes) return;
+  fs.renameSync(resolvedPath, `${resolvedPath}.1`);
+}
+
+function rememberPreamble(hash) {
+  if (seenPreambles.size >= SEEN_PREAMBLES_LIMIT) seenPreambles.delete(seenPreambles.values().next().value);
+  seenPreambles.add(hash);
 }
 
 export function resetDevLog() {
@@ -118,7 +141,7 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
     if (seenPreambles.has(hash)) {
       entry.omitted = true;
     } else {
-      seenPreambles.add(hash);
+      rememberPreamble(hash);
       entry.text = text;
     }
   } else if (context.data == null) {
@@ -143,11 +166,19 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
     entry.aborted = context.aborted;
   }
 
-  const line = JSON.stringify(entry);
+  const serialized = JSON.stringify(entry) + '\n';
   try {
     const resolvedPath = path.resolve(filePath);
     fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
-    fs.appendFileSync(resolvedPath, line + '\n', 'utf8');
+    try {
+      rotateDevLogIfNeeded(resolvedPath, Buffer.byteLength(serialized, 'utf8'), devLogMaxBytes(env));
+    } catch (err) {
+      if (!writeWarningLogged) {
+        writeWarningLogged = true;
+        console.warn(`[Bridge][dev] Failed to rotate dev log at ${filePath}:`, err?.message || err);
+      }
+    }
+    fs.appendFileSync(resolvedPath, serialized, 'utf8');
   } catch (err) {
     if (!writeWarningLogged) {
       writeWarningLogged = true;

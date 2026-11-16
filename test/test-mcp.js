@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
-import { spawn } from 'node:child_process';
+import os from 'node:os';
+import { spawn, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import WebSocket from 'ws';
-import { closeAllSessions, resetSessionFactory, setSessionFactory, startBridge, wss } from '../bridge/server.js';
+import { closeAllSessions, resetSessionFactory, restrictTokenFile, setSessionFactory, startBridge, WS_MAX_PAYLOAD_BYTES, wss } from '../bridge/server.js';
 import {
   completeMcpResult,
   dispatchMcpTool,
@@ -25,6 +27,7 @@ import {
   incomingQueryScope,
   MCP_TOOL_NAMES as BRIDGE_TOOL_NAMES,
   MCP_TOOLS,
+  negotiateProtocolVersion,
   validateToolArguments,
 } from '../bridge/mcp-protocol.js';
 import {
@@ -37,6 +40,8 @@ import {
   resolveShortcut,
 } from '../extension/mcp-panel.js';
 import { wsAuth } from './test-helpers.js';
+import { USER_IMAGE_MAX_BYTES, USER_IMAGE_MAX_COUNT } from '../extension/user-images.js';
+import { MODEL_SCREEN_MAX_BYTES } from '../extension/agent/screen-capture.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -109,6 +114,104 @@ async function openPanel(port, token, { tabId = 1, active = true } = {}) {
   await ack;
   return ws;
 }
+
+test('stdio MCP answers a bridge auth failure under the request id', async () => {
+  const bridge = http.createServer((req, res) => {
+    res.writeHead(401, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Unauthorized' } }));
+  });
+  await new Promise((resolve) => bridge.listen(0, '127.0.0.1', resolve));
+  const previousPort = process.env.AGY_BRIDGE_PORT;
+  process.env.AGY_BRIDGE_PORT = String(bridge.address().port);
+  try {
+    const response = await postRpc('wrong-token', { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'get_run_history', arguments: {} } });
+    assert.equal(response.id, 7);
+    assert.equal(response.error.code, -32001);
+  } finally {
+    if (previousPort === undefined) delete process.env.AGY_BRIDGE_PORT;
+    else process.env.AGY_BRIDGE_PORT = previousPort;
+    bridge.closeAllConnections();
+    bridge.close();
+  }
+});
+
+test('stdio MCP sends no response or progress for a request the client cancelled', async () => {
+  const writes = [];
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const frame = (message) => Buffer.from(`${JSON.stringify(message)}\n`);
+  await runMcpStdio({
+    input: (async function* () {
+      yield frame({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'get_run_status', arguments: {}, _meta: { progressToken: 'p' } } });
+      yield frame({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 3 } });
+      yield frame({ jsonrpc: '2.0', id: 4, method: 'ping' });
+      release();
+    })(),
+    token: 't',
+    post: async (message, onNotification) => {
+      if (message.method === 'notifications/cancelled') return null;
+      if (message.id === 3) {
+        await gate;
+        onNotification({ jsonrpc: '2.0', method: 'notifications/progress', params: { progressToken: 'p', progress: 1 } });
+      }
+      return { jsonrpc: '2.0', id: message.id, result: {} };
+    },
+    write: (message) => writes.push(message),
+  });
+  assert.deepEqual(writes, [{ jsonrpc: '2.0', id: 4, result: {} }]);
+});
+
+test('the bridge WebSocket limit fits all attachments, a screenshot, and message overhead', () => {
+  const encodedSize = (bytes) => 4 * Math.ceil(bytes / 3);
+  const imageBytes = USER_IMAGE_MAX_COUNT * encodedSize(USER_IMAGE_MAX_BYTES) + encodedSize(MODEL_SCREEN_MAX_BYTES);
+  assert.equal(wss.options.maxPayload, WS_MAX_PAYLOAD_BYTES);
+  assert.ok(WS_MAX_PAYLOAD_BYTES >= imageBytes + 1024 * 1024);
+});
+
+test('stdio MCP ignores cancellation for a completed or unknown request id', async () => {
+  const writes = [];
+  const frame = (message) => Buffer.from(`${JSON.stringify(message)}\n`);
+  await runMcpStdio({
+    input: (async function* () {
+      yield frame({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 3 } });
+      yield frame({ jsonrpc: '2.0', id: 3, method: 'ping' });
+      await new Promise((resolve) => setImmediate(resolve));
+      yield frame({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 3 } });
+      yield frame({ jsonrpc: '2.0', id: 3, method: 'ping' });
+    })(),
+    post: async (message) => message.id === undefined ? null : { jsonrpc: '2.0', id: message.id, result: {} },
+    write: (message) => writes.push(message),
+  });
+  assert.equal(writes.length, 2);
+  assert.ok(writes.every((message) => message.id === 3));
+});
+
+test('restrictTokenFile removes group and other permissions on POSIX', { skip: process.platform === 'win32' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-mode-'));
+  const file = path.join(dir, 'secret.token');
+  try {
+    fs.writeFileSync(file, 'token');
+    fs.chmodSync(file, 0o644);
+    restrictTokenFile(file);
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('restrictTokenFile removes inherited access on Windows and keeps the current user', { skip: process.platform !== 'win32' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-acl-'));
+  const file = path.join(dir, 'secret.token');
+  fs.writeFileSync(file, 'agy-test-token-value-0000');
+  try {
+    restrictTokenFile(file);
+    const acl = spawnSync('icacls', [file], { encoding: 'utf8', windowsHide: true }).stdout;
+    assert.doesNotMatch(acl, /\(I\)/);
+    assert.match(acl, new RegExp(os.userInfo().username, 'i'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test('MCP exposes goal, cancellation, status, shortcuts, history, and observation in order', async () => {
   assert.deepEqual(PANEL_TOOL_NAMES, BRIDGE_TOOL_NAMES);
@@ -931,4 +1034,30 @@ test('status responses discard private fields and reject unsafe status text', as
   } finally {
     resetMcpHub();
   }
+});
+
+test('MCP negotiates the latest supported protocol version for versions it does not know', () => {
+  assert.equal(negotiateProtocolVersion('2025-11-25'), '2025-06-18');
+  assert.equal(negotiateProtocolVersion('2025-03-26'), '2025-03-26');
+  const schema = MCP_TOOLS.find((tool) => tool.name === 'get_run_history').inputSchema.properties.limit;
+  assert.equal(schema.minimum, 1);
+  assert.equal(schema.maximum, 20);
+});
+
+test('MCP progress values increase strictly, so repeated panel updates are not forwarded', async () => {
+  resetMcpHub();
+  const ws = { readyState: 1, send(text) { this.request = JSON.parse(text); } };
+  noteMcpPanel(ws, { active: true });
+  const progress = [];
+  const result = handleMcpRpc({
+    jsonrpc: '2.0', id: 9, method: 'tools/call',
+    params: { name: 'run_goal', arguments: { goal: 'read' }, _meta: { progressToken: 'p' } },
+  }, { callTool: dispatchMcpTool, onProgress: (message) => progress.push(message.params.progress) });
+  const id = ws.request.id;
+  for (const step of [0, 0, 0, 1, 1]) {
+    forwardMcpProgress({ id, status: { running: true, runId: 'run-9', step, statusText: 'running', startedAt: 10 } }, ws);
+  }
+  assert.deepEqual(progress, [0, 1]);
+  completeMcpResult({ id, ok: true, result: { outcome: 'done' } }, ws);
+  assert.equal((await result).result.isError, false);
 });

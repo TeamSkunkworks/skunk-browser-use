@@ -389,6 +389,11 @@ export class AgySession {
         windowsHide: true,
       });
       const proc = this.proc;
+      proc.stdin.on('error', (err) => {
+        if (this.proc !== proc) return;
+        this.dead = true;
+        this.rejectWaiters(this.withStderr(new AgySessionError(err.message)));
+      });
       proc.stdout.on('data', (data) => {
         if (this.proc === proc) this.onData(this.decodeChunk(this.stdoutDecoder, data));
       });

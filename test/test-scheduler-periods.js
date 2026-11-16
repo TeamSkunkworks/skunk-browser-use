@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DuplicateShortcutError, SchedulerManager } from '../extension/agent/scheduler.js';
+import { readWatchedSnapshot, watchConditionMet, watchTextExpression } from '../extension/scheduled-watch.js';
 
 class MemoryLocalStorage {
   constructor() {
@@ -344,3 +345,53 @@ test('a watch digest read before settings change is not saved', async () => {
     });
   }
 });
+
+test('a duplicate check ignores letter case, matching how MCP resolves shortcut commands', () => withScheduler(async (s) => {
+  await s.saveShortcut(shortcutFor('sc_upper', { ...once('2026-11-12', '09:30'), enabled: false }), at(10, 8));
+  await assert.rejects(
+    s.saveShortcut({ id: 'sc_lower', command: '/SC_UPPER', prompt: 'x', schedule: { enabled: false, type: 'daily', time: '09:00' } }, at(13, 10)),
+    DuplicateShortcutError,
+  );
+}));
+
+test('watch conditions compare the first number on the matching line and alert when no number can be read', () => {
+  assert.equal(watchConditionMet({ kind: 'lte', value: 10000 }, 'price 9,500 won'), true);
+  assert.equal(watchConditionMet({ kind: 'lte', value: 10000 }, 'price 12,000 won'), false);
+  assert.equal(watchConditionMet({ kind: 'lte', value: 1000000 }, 'price 1,234,567 won'), false);
+  assert.equal(watchConditionMet({ kind: 'gte', value: 12345678 }, 'price 12,345,678 won'), true);
+  assert.equal(watchConditionMet({ kind: 'gte', value: 1.5 }, 'rating 1.6'), true);
+  assert.equal(watchConditionMet({ kind: 'lte', value: 10 }, 'sold out'), true);
+  assert.equal(watchConditionMet({ kind: 'absent' }, ''), true);
+  assert.equal(watchConditionMet({ kind: 'absent' }, 'in stock'), false);
+  assert.equal(watchConditionMet(null, 'anything'), true);
+});
+
+test('a watched selector reads only that element and fails when nothing matches', async () => {
+  assert.equal(watchTextExpression(''), "document.body ? document.body.innerText : ''");
+  assert.match(watchTextExpression('.price'), /querySelector\(".price"\)/);
+  const tabs = {
+    create: async () => ({ id: 1 }),
+    get: async () => ({ id: 1, status: 'complete', url: 'https://example.com/a' }),
+    remove: async () => {},
+  };
+  const options = { url: 'https://example.com/a', tabs, timeoutMs: 1000, pollMs: 1 };
+  await assert.rejects(
+    readWatchedSnapshot({ ...options, selector: '.missing', readText: async () => null }),
+    (error) => error.watchReason === 'selector',
+  );
+  const snapshot = await readWatchedSnapshot({
+    ...options,
+    selector: '.price',
+    phrase: 'won',
+    readText: async (tabId, selector) => (selector === '.price' ? 'price 9,000 won\nclock 12:00' : null),
+  });
+  assert.equal(snapshot.kept, 'price 9,000 won');
+});
+
+test('a watch condition needs a matching phrase and a known kind', () => withScheduler(async (s) => {
+  const schedule = { enabled: true, type: 'watch', url: 'https://example.com/a', intervalMinutes: 30, mode: 'notify' };
+  const shortcut = (extra) => ({ id: 'sc_cond', command: '/cond', prompt: 'run', schedule: { ...schedule, ...extra } });
+  await assert.rejects(s.saveShortcut(shortcut({ condition: { kind: 'lte', value: 5 } }), at(10, 8)));
+  await assert.rejects(s.saveShortcut(shortcut({ phrase: 'won', condition: { kind: 'bogus', value: 1 } }), at(10, 8)));
+  await s.saveShortcut(shortcut({ phrase: 'won', selector: '.price', condition: { kind: 'lte', value: 5 } }), at(10, 8));
+}));

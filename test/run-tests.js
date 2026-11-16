@@ -3713,7 +3713,7 @@ function testPageValuesStayInsideObservationFence() {
   const inchLines = observationFence(inch).inside.split('\n');
   const inchButton = inchLines.find((line) => line.startsWith('[1] '));
   const inchLink = inchLines.find((line) => line.startsWith('[2] '));
-  assert.ok(inchButton.includes('12"'));
+  assert.ok(inchButton.includes('12\\"'));
   assert.ok(inchButton.includes('MacBook'));
   assert.ok(!inchButton.includes('[2]'));
   assert.ok(inchLink.includes('Next'));

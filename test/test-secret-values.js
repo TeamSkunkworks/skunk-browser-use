@@ -587,3 +587,87 @@ for (const typedValue of ['', OTHER]) {
     }
   });
 }
+
+test('invalid numeric hosts are rejected at input and dropped by the normalizer', () => {
+  for (const domain of ['10.0.0.256', 'intranet.123', '1.2.3.4.5']) {
+    assert.throws(() => parseSecretDomains(domain), undefined, domain);
+    assert.deepEqual(normalizeSecretValues([{ name: 'pw', value: SECRET, domains: [domain] }]), [], domain);
+  }
+  assert.deepEqual(parseSecretDomains('192.168.1.30'), ['192.168.1.30']);
+  assert.equal(normalizeSecretValues([{ name: 'pw', value: SECRET, domains: ['192.168.1.30'] }]).length, 1);
+});
+
+function secretSettingsHarness(initial) {
+  const stored = structuredClone(initial);
+  const previousChrome = globalThis.chrome;
+  const previousDocument = globalThis.document;
+  globalThis.chrome = { storage: { local: {
+    get: async () => structuredClone(stored),
+    set: async (values) => Object.assign(stored, structuredClone(values)),
+  } } };
+  const field = () => ({
+    value: '', children: [], classList: { add() {}, remove() {}, toggle() {} },
+    append(...nodes) { this.children.push(...nodes); },
+    appendChild(node) { this.children.push(node); },
+    replaceChildren() { this.children = []; },
+    setAttribute() {}, focus() {}, addEventListener() {},
+  });
+  globalThis.document = { createElement: field };
+  const elements = Object.fromEntries(['list', 'nameInput', 'valueInput', 'domainsInput', 'error', 'saveButton', 'cancelButton'].map((key) => [key, field()]));
+  const settings = createSecretSettings({ elements, onChange() {} });
+  const restore = () => {
+    globalThis.chrome = previousChrome;
+    globalThis.document = previousDocument;
+  };
+  return { stored, elements, settings, restore };
+}
+
+test('a save with an invalid domain is refused and the typed form stays filled', async () => {
+  const harness = secretSettingsHarness({});
+  try {
+    const { elements } = harness;
+    elements.nameInput.value = 'pw';
+    elements.valueInput.value = SECRET;
+    elements.domainsInput.value = '10.0.0.256';
+    await elements.saveButton.onclick();
+    assert.equal(harness.stored.secretValues, undefined);
+    assert.notEqual(elements.error.textContent, '');
+    assert.equal(elements.nameInput.value, 'pw');
+    assert.equal(elements.valueInput.value, SECRET);
+  } finally {
+    harness.restore();
+  }
+});
+
+test('editing an existing entry to an invalid domain keeps the stored entry', async () => {
+  const harness = secretSettingsHarness({ secretValues: [{ name: 'alpha', value: SECRET, domains: ['example.com'] }] });
+  try {
+    const { elements, settings } = harness;
+    await settings.load();
+    elements.list.children[0].children[1].onclick();
+    elements.domainsInput.value = '192.168.1.300';
+    await elements.saveButton.onclick();
+    assert.deepEqual(harness.stored.secretValues, [{ name: 'alpha', value: SECRET, domains: ['example.com'] }]);
+    assert.notEqual(elements.error.textContent, '');
+  } finally {
+    harness.restore();
+  }
+});
+
+test('a save keeps stored entries that the loader hides so they are not erased', async () => {
+  const unreadable = { name: 'legacy', value: OTHER, domains: ['10.0.0.256'] };
+  const harness = secretSettingsHarness({ secretValues: [unreadable] });
+  try {
+    const { elements } = harness;
+    elements.nameInput.value = 'fresh';
+    elements.valueInput.value = SECRET;
+    elements.domainsInput.value = 'example.com';
+    await elements.saveButton.onclick();
+    assert.deepEqual(harness.stored.secretValues, [
+      { name: 'fresh', value: SECRET, domains: ['example.com'] },
+      unreadable,
+    ]);
+  } finally {
+    harness.restore();
+  }
+});

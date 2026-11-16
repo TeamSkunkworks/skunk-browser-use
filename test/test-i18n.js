@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { messages as panelMessages } from '../extension/locales/panel.js';
+import { effectiveTheme, normalizeThemePreference } from '../extension/ui-theme.js';
 import { messages as moduleMessages } from '../extension/locales/modules.js';
 import { getLocale, normalizeLocalePreference, resolveLocale, setLocale, t } from '../extension/i18n.js';
 import { handleMcpPanelRequest } from '../extension/mcp-panel.js';
@@ -80,4 +81,15 @@ test('panel markup keeps a Korean document language by default', () => {
     const file = path.join(EXTENSION_DIR, '_locales', locale, 'messages.json');
     assert.ok(JSON.parse(fs.readFileSync(file, 'utf8')).commandToggleSidePanel.message);
   }
+});
+
+test('theme preference defaults to dark and system follows the operating system brightness', () => {
+  assert.equal(normalizeThemePreference(undefined), 'dark');
+  assert.equal(normalizeThemePreference('neon'), 'dark');
+  assert.equal(normalizeThemePreference('light'), 'light');
+  assert.equal(effectiveTheme('dark', true), 'dark');
+  assert.equal(effectiveTheme('light', false), 'light');
+  assert.equal(effectiveTheme('system', true), 'light');
+  assert.equal(effectiveTheme('system', false), 'dark');
+  assert.equal(effectiveTheme(undefined, true), 'dark');
 });

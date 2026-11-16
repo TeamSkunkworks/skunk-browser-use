@@ -1,7 +1,9 @@
 import http from 'http';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import crypto from 'crypto';
+import { spawnSync } from 'child_process';
 import { WebSocketServer, WebSocket } from 'ws';
 import { fileURLToPath } from 'url';
 import { getAgyStatus, invalidateAgyStatusCache, isAgyLoginFailure } from './agy-client.js';
@@ -34,6 +36,7 @@ export function getOrCreateSharedToken() {
     if (fs.existsSync(TOKEN_FILE)) {
       const saved = fs.readFileSync(TOKEN_FILE, 'utf8').trim();
       if (saved.length >= 16) {
+        restrictTokenFile(TOKEN_FILE);
         return saved;
       }
     }
@@ -44,10 +47,26 @@ export function getOrCreateSharedToken() {
   const token = 'agy-' + crypto.randomBytes(24).toString('hex');
   try {
     fs.writeFileSync(TOKEN_FILE, token, { encoding: 'utf8', mode: 0o600 });
+    restrictTokenFile(TOKEN_FILE);
   } catch (err) {
     console.warn('Could not persist secret.token file:', err.message);
   }
   return token;
+}
+
+export function restrictTokenFile(file) {
+  try {
+    if (process.platform !== 'win32') {
+      if ((fs.statSync(file).mode & 0o077) !== 0) fs.chmodSync(file, 0o600);
+      return;
+    }
+    const principals = [...new Set([os.userInfo().username, 'SYSTEM'])];
+    const grants = principals.flatMap((principal) => ['/grant:r', `${principal}:F`]);
+    const result = spawnSync('icacls', [file, '/inheritance:r', ...grants], { encoding: 'utf8', windowsHide: true });
+    if (result.status !== 0) throw new Error((result.stderr || result.stdout || 'icacls failed').trim());
+  } catch (err) {
+    console.warn('Could not restrict secret.token permissions:', err.message);
+  }
 }
 
 const SHARED_TOKEN = getOrCreateSharedToken();
@@ -378,8 +397,11 @@ const server = http.createServer((req, res) => {
   res.end('Not Found');
 });
 
+export const WS_MAX_PAYLOAD_BYTES = 64 * 1024 * 1024;
+
 export const wss = new WebSocketServer({
   noServer: true,
+  maxPayload: WS_MAX_PAYLOAD_BYTES,
   handleProtocols: (protocols) => (protocols.has(AUTH_SUBPROTOCOL) ? AUTH_SUBPROTOCOL : false),
 });
 

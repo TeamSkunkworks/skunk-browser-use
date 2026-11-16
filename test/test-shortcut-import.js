@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
+import { parseShortcutTemplate, resolveShortcutPrompt, shortcutPromptError } from '../extension/shortcut-template.js';
 
 class MemoryLocalStorage {
   constructor() {
@@ -60,6 +61,18 @@ test('two entries with the same command inside one import are both kept under un
   await s.importShortcuts([incoming('/x', { prompt: 'first' }), incoming('/x', { prompt: 'second' })], at(10, 8));
   const list = await s.getShortcuts(at(10, 8));
   assert.deepEqual(list.map((item) => [item.command, item.prompt]), [['/x', 'first'], ['/x-2', 'second']]);
+}));
+
+test('import renames case-insensitive collisions, including collisions within the backup', () => withScheduler(async (s) => {
+  await s.saveShortcut(incoming('/foo'), at(10, 8));
+  await s.saveShortcut(incoming('/FOO-2'), at(10, 8));
+  await s.importShortcuts([incoming('/Foo'), incoming('/foo')], at(10, 8));
+  assert.deepEqual((await s.getShortcuts(at(10, 8))).map((item) => item.command), ['/foo', '/FOO-2', '/Foo-3', '/foo-4']);
+}));
+
+test('suggested task commands skip case-insensitive collisions', () => withScheduler(async (s) => {
+  await s.saveShortcut(incoming('/Task-1'), at(10, 8));
+  assert.equal(await s.suggestTaskCommand(), '/task-2');
 }));
 
 test('imported recurring schedule does not fire for an occurrence that already passed at import time', () => withScheduler(async (s) => {
@@ -128,3 +141,11 @@ test('imported recurring schedules with a malformed time or day are rejected wit
   assert.deepEqual(list.map((item) => item.command), ['/existing']);
   assert.deepEqual(await dueIds(s, at(11, 9)), []);
 }));
+
+test('secret placeholders are not template variables and reach the run unchanged', () => {
+  const template = 'login with {{secret:비밀번호}} as {{name|guest}}';
+  assert.deepEqual(parseShortcutTemplate(template).slots, [{ name: 'name', defaultValue: 'guest' }]);
+  assert.equal(shortcutPromptError(template, { scheduled: true }), null);
+  assert.deepEqual(resolveShortcutPrompt(template), { ok: true, text: 'login with {{secret:비밀번호}} as guest' });
+  assert.deepEqual(resolveShortcutPrompt('{{secret:pw}}'), { ok: true, text: '{{secret:pw}}' });
+});

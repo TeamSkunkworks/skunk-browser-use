@@ -144,6 +144,7 @@ npm start
 | `AGY_EXTENSION_ID` | `nefibgmnajbbgfafiohbgiekcdfocaci` | 브리지가 `/token`과 CORS를 허용할 확장 프로그램 ID 목록(쉼표로 구분). 지정하면 기본값 대신 이 목록만 허용합니다. 확장을 포크하거나 `manifest.json`의 `key`가 다른 빌드를 로드했을 때 그 빌드의 ID를 넣어야 토큰을 자동으로 받습니다. |
 | `AGY_BRIDGE_DEV` | 꺼짐 | `1` 또는 `true`이면 dev 모드로 `agy`에 보낸 메시지·추론·선택한 액션을 콘솔에 남깁니다. `npm run dev`가 이 값을 켭니다. |
 | `AGY_BRIDGE_DEV_LOG` | 비어 있음 | `AGY_BRIDGE_DEV`가 켜져 있을 때 dev 로그를 저장할 JSONL 파일 경로. 지정하지 않으면 파일로 저장하지 않습니다. |
+| `AGY_BRIDGE_DEV_LOG_MAX_BYTES` | `20971520` (20MiB) | `AGY_BRIDGE_DEV_LOG` 파일이 이 바이트를 넘으면 `<경로>.1`로 옮기고 새 파일에 이어 씁니다. 이전 `.1` 파일은 덮어씁니다. 회전에 실패하면 기존 파일에 계속 기록하며, 한 항목이 상한보다 크면 해당 항목은 통째로 기록합니다. |
 | `AGY_BRIDGE_ISOLATE_HOME` | 꺼짐 | `1` 또는 `true`이면 세션마다 `agy`의 홈 폴더(`HOME`·`USERPROFILE`)를 세션 임시 폴더로 바꿔 사용자 전역 설정을 읽지 않게 합니다. 로그인 정보는 그대로 씁니다. 아래 "agy 전역 설정과 세션 기동"을 봅니다. |
 
 확장 프로그램 설정 서랍의 `포트`는 확장이 연결할 브리지 포트를 바꿉니다. 1024~65535 사이의 정수만 저장하며, 그 밖의 값(빈 값, 소수 포함)은 오류를 보여 주고 저장하지 않아 기존 포트와 연결을 그대로 둡니다.
@@ -186,7 +187,7 @@ npm run dev
 
 - 관찰에는 페이지 내용과 입력칸의 실제 값이 들어가므로 dev 모드는 개발할 때만 켜세요. 공유 토큰은 로그에 남지 않고, 페이지 텍스트에 섞인 제어 문자는 `\x1b`처럼 이스케이프해서 출력합니다.
 - 같은 추론 텍스트는 `action_result.reasoning`으로 확장에 전달되어 패널의 **생각 과정**에 액션의 `reason`과 함께 표시됩니다. 이 값은 dev 모드와 상관없이 채워집니다.
-- 현재 `agy`(1.3.3, Gemini 모델)는 스트림에 추론 문장을 싣지 않고 `thinking_tokens` 수치만 줍니다. 이때는 `agy reasoning not streamed (thinking N tokens)` 한 줄만 남고 `reasoning`은 빈 문자열입니다. 추론 문장은 `step_type`에 `think`·`reason`·`thought`가 들어간 스트림 이벤트(또는 `thinking`·`reasoning`·`thought` 필드)로 오면 자동으로 모아 로그와 패널에 넣습니다.
+- `agy` 1.3.3(Gemini 모델)에서는 스트림에 추론 문장을 싣지 않고 `thinking_tokens` 수치만 줬습니다. 1.4.2에서 같은 동작인지는 재확인하지 않았습니다. 이때는 `agy reasoning not streamed (thinking N tokens)` 한 줄만 남고 `reasoning`은 빈 문자열입니다. 추론 문장은 `step_type`에 `think`·`reason`·`thought`가 들어간 스트림 이벤트(또는 `thinking`·`reasoning`·`thought` 필드)로 오면 자동으로 모아 로그와 패널에 넣습니다.
 - `AGY_BRIDGE_DEV_LOG=<경로>`를 지정하면 dev 로그와 같은 내용을 한 줄에 한 이벤트씩 JSON Lines(UTF-8) 형식으로 파일에도 남깁니다. 각 줄은 `ts`, `runId`, `step`, `attempt`, `kind`(`stdin.preamble`·`stdin.goal`·`stdin.observation`·`stdin.retry`·`reasoning`·`action`·`rejected`·`error`), `text`(또는 `data`) 필드를 가집니다.
 - 프리앰블(`stdin.preamble`)은 파일 크기와 컨텍스트 낭비를 줄이기 위해 첫 기록에만 본문(`text`)을 남기고, 이후 동일 내용에는 `hash`와 `length`만 남기며 본문(`omitted: true`)을 생략합니다.
 

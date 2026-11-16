@@ -2537,7 +2537,7 @@ for (const { path: pagePath, label, state, kind } of ARIA_STATE_CASES) {
       const before = await ctl.takeSnapshot(TAB_ID, { vision: false });
       const control = before.interactiveElements.find((el) => el.text === label);
       assert.ok(control, `관찰에 ${label} 요소가 없음`);
-      assert.ok(!control.state.includes(state), `클릭 전부터 ${state} 상태임: ${control.state}`);
+      assert.ok(!control.state.split(',').includes(state), `클릭 전부터 ${state} 상태임: ${control.state}`);
 
       const clicked = await ctl.click(TAB_ID, { ref: control.ref });
       assert.equal(clicked.ok, true);
@@ -2545,7 +2545,7 @@ for (const { path: pagePath, label, state, kind } of ARIA_STATE_CASES) {
 
       const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
       const toggled = after.interactiveElements.find((el) => el.text === label);
-      assert.ok(toggled.state.includes(state), `클릭 뒤 관찰에 ${state} 상태가 없음: ${toggled.state}`);
+      assert.ok(toggled.state.split(',').includes(state), `클릭 뒤 관찰에 ${state} 상태가 없음: ${toggled.state}`);
       assert.notEqual(pageSignature(after), pageSignature(before), '상태가 바뀌었는데 페이지 서명이 같다');
     }),
   );

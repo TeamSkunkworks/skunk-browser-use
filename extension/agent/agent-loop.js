@@ -258,12 +258,14 @@ export function normalizeUrl(rawUrl) {
   let hasExplicitHttp = false;
   if (target.startsWith('//')) {
     if (target.startsWith('///')) return null;
-    const rawHost = target.slice(2);
-    const hostPart = rawHost.startsWith('[')
-      ? (rawHost.slice(0, rawHost.indexOf(']') + 1) || '')
-      : rawHost.split(/[:\/?#\\]/)[0];
-    if (!hostPart) return null;
-    target = (isLoopback(hostPart) ? 'http:' : 'https:') + target;
+    let realHost;
+    try {
+      realHost = new URL(`https:${target}`).hostname;
+    } catch {
+      return null;
+    }
+    if (!realHost) return null;
+    target = (isLoopback(realHost) ? 'http:' : 'https:') + target;
   } else {
     const schemeMatch = target.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):(.*)$/);
     if (schemeMatch && !/^\d+(?:[\/?#]|$)/.test(schemeMatch[2])) {
@@ -286,8 +288,9 @@ export function normalizeUrl(rawUrl) {
 
   try {
     const parsed = new URL(target);
-    if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && !hasValidHost(parsed.hostname, { allowSingleLabel: hasExplicitHttp })) {
-      return null;
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      if (parsed.username || parsed.password) return null;
+      if (!hasValidHost(parsed.hostname, { allowSingleLabel: hasExplicitHttp })) return null;
     }
     return parsed.href;
   } catch {
@@ -541,10 +544,12 @@ export class AgentLoop {
     this.bridgeClient?.pauseRun?.(this.runId);
     this.onPauseStateChange('paused');
     this.onStatusChange({ status: 'paused', text: '일시정지됨' });
+    const pausedAt = Date.now();
     const rawNote = await new Promise((resolve) => {
       this.pauseWaiter = resolve;
     });
     this.isPaused = false;
+    if (this.runStartedAt) this.runStartedAt += Date.now() - pausedAt;
     if (this.isStopped || !this.isRunning) return;
     await this.refreshSecretVault();
     const nextNote = normalizeUserNote(this.secretVault.redact(rawNote));
@@ -2211,7 +2216,11 @@ export class AgentLoop {
       }
 
       case 'close_tab': {
-        const id = Number(action.tabId) || tabId;
+        const requestedTabId = action.tabId == null || String(action.tabId).trim() === '' ? null : Number(action.tabId);
+        if (requestedTabId !== null && !(Number.isSafeInteger(requestedTabId) && requestedTabId > 0)) {
+          return { ok: false, reason: 'bad_tab_id' };
+        }
+        const id = requestedTabId ?? tabId;
         if (typeof chrome === 'undefined' || !chrome.tabs?.remove) return { ok: false, reason: 'tabs_unavailable' };
         if (this.isScheduled && !this.ownsScheduledTab(id)) {
           return { ok: false, reason: '예약 실행이 소유하지 않은 탭을 닫을 수 없습니다.' };

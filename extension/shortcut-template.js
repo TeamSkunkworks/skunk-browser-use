@@ -2,6 +2,11 @@ import { GOAL_CHAR_LIMIT } from './run-history.js';
 import { t } from './i18n.js';
 
 const PLACEHOLDER = /\{\{([^{}]*)\}\}/g;
+const SECRET_BODY = /^\s*secret:/;
+
+function isSecretBody(body) {
+  return SECRET_BODY.test(body);
+}
 
 function splitPlaceholder(body) {
   const bar = body.indexOf('|');
@@ -21,6 +26,7 @@ function suppliedValue(values, name) {
 export function parseShortcutTemplate(template) {
   const slots = new Map();
   for (const [, body] of String(template ?? '').matchAll(PLACEHOLDER)) {
+    if (isSecretBody(body)) continue;
     const { name, fallback } = splitPlaceholder(body);
     if (!name) return { slots: [], error: t('template.emptyName', { body: `{{${body}}}` }) };
     if (fallback === '') return { slots: [], error: t('template.emptyDefault', { body: `{{${body}}}` }) };
@@ -43,7 +49,7 @@ export function resolveShortcutPrompt(template, values = {}) {
   }
 
   const filled = new Map(slots.map((slot) => [slot.name, suppliedValue(values, slot.name) || slot.defaultValue]));
-  const rendered = text.replace(PLACEHOLDER, (_, body) => filled.get(splitPlaceholder(body).name));
+  const rendered = text.replace(PLACEHOLDER, (match, body) => (isSecretBody(body) ? match : filled.get(splitPlaceholder(body).name)));
   if (rendered.length > GOAL_CHAR_LIMIT) {
     return { ok: false, error: t('template.tooLong', { limit: GOAL_CHAR_LIMIT }) };
   }

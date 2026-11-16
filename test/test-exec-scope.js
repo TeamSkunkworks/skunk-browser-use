@@ -15,6 +15,60 @@ import { BridgeClient } from '../extension/bridge-client.js';
 import { EXEC_SCOPES, IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, isWiderScope, localActionsFor, normalizeExecScope } from '../extension/agent/exec-scope.js';
 import { ensureMockAgy, isolateTempDir, wsAuth } from './test-helpers.js';
 
+test('a shell command whose background child keeps the output pipe open returns at its timeout', async () => {
+  const command = process.platform === 'win32'
+    ? "Start-Process -NoNewWindow ping -ArgumentList '-n','8','127.0.0.1'; 'parent done'"
+    : "sleep 8 & echo 'parent done'";
+  const started = Date.now();
+  const result = await runLocalAction({ action: 'shell', command, timeoutMs: 1000 }, { scope: 'full' });
+  assert.ok(Date.now() - started < 5000, `returned after ${Date.now() - started} ms`);
+  assert.match(result, /timed out after 1000 ms/);
+  assert.match(result, /parent done/);
+});
+
+test('aborting a shell after its parent exits rejects without waiting for inherited pipes', async () => {
+  const command = process.platform === 'win32'
+    ? "Start-Process -NoNewWindow ping -ArgumentList '-n','5','127.0.0.1'; 'parent done'"
+    : "sleep 5 & echo 'parent done'";
+  const controller = new AbortController();
+  const started = Date.now();
+  const timer = setTimeout(() => controller.abort(), 1500);
+  try {
+    await assert.rejects(
+      runLocalAction({ action: 'shell', command, timeoutMs: 3000 }, { scope: 'full', signal: controller.signal }),
+      { message: 'Operation aborted by user' },
+    );
+    assert.ok(Date.now() - started < 2800, `rejected after ${Date.now() - started} ms`);
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
+test('shell timeout flushes incomplete UTF-8 output', async () => {
+  const script = "process.stdout.write(Buffer.from([0xe2,0x82]));setTimeout(()=>{},10000)";
+  const result = await runLocalAction({ action: 'shell', command: nodeCommand(script), timeoutMs: 1000 }, { scope: 'full' });
+  assert.match(result, /stdout:\n�/);
+});
+
+test('a prompt write that races an agy exit rejects instead of crashing the bridge', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-stdin-'));
+  const agyPath = path.join(dir, process.platform === 'win32' ? 'agy.cmd' : 'agy');
+  if (process.platform === 'win32') {
+    fs.writeFileSync(agyPath, '@echo off' + String.fromCharCode(13, 10) + 'ping -n 3 127.0.0.1 >nul' + String.fromCharCode(13, 10));
+  } else {
+    fs.writeFileSync(agyPath, '#!/bin/sh' + String.fromCharCode(10) + 'sleep 1' + String.fromCharCode(10));
+    fs.chmodSync(agyPath, 0o755);
+  }
+  const session = new AgySession({ agyPath, scope: 'browser', goal: 'G' });
+  try {
+    await session.start();
+    await assert.rejects(session.writeMessage('x'.repeat(8 * 1024 * 1024)));
+  } finally {
+    await session.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 isolateTempDir();
 
 const nodeCommand = (script) => (process.platform === 'win32'
@@ -835,7 +889,7 @@ async function testStoppedShellReportsFailure() {
     ws.close();
     bridge.server.close();
     for (const client of wss.clients) client.terminate();
-    fs.rmSync(dir, { recursive: true, force: true });
+    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
   }
   console.log('✓ a stopped running shell command reports success:false with the abort error.');
 }

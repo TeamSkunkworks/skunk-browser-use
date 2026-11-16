@@ -1,6 +1,6 @@
 import { positiveTokenBudget } from './agent/scheduler.js';
 import { resolveShortcutPrompt } from './shortcut-template.js';
-import { readWatchedDigest } from './scheduled-watch.js';
+import { readWatchedSnapshot, watchConditionMet } from './scheduled-watch.js';
 
 export function createScheduledDispatcher({
   connectedPanels = new Set(),
@@ -198,13 +198,14 @@ export function createScheduledRunner({
     const title = shortcut.title || shortcut.command;
     const watch = shortcut.schedule;
     try {
-      const digest = await readWatchedDigest({ url: watch.url, phrase: watch.phrase, tabs, readText: readWatchedText });
+      const { digest, kept } = await readWatchedSnapshot({ url: watch.url, phrase: watch.phrase, selector: watch.selector, tabs, readText: readWatchedText });
       if (shortcut.lastDigest == null) {
         await saveWatchDigest(shortcutId, digest, watch);
         return;
       }
       if (digest === shortcut.lastDigest) return;
       if (!(await saveWatchDigest(shortcutId, digest, watch))) return;
+      if (!watchConditionMet(watch.condition, kept)) return;
       if (shortcut.schedule.mode !== 'run') {
         notifyScheduledRunFinished({ shortcutId, title, outcome: 'changed' });
         return;

@@ -22,6 +22,7 @@ const WATCH_ERROR_REASONS = new Map([
   ['timeout', '페이지 로딩 시간 초과'],
   ['redirect', '다른 호스트로 이동'],
   ['unreadable', '페이지 본문 읽기 실패'],
+  ['selector', '감시 영역 선택자와 맞는 요소 없음'],
   ['refused', '목표 실행을 시작하지 못해 다음 확인 때 재시도'],
 ]);
 

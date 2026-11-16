@@ -5,10 +5,32 @@ const LOAD_POLL_MS = 500;
 
 export const WATCH_TEXT_EXPRESSION = "document.body ? document.body.innerText : ''";
 
-export function watchDigest(text, phrase) {
+export function watchTextExpression(selector) {
+  if (!selector) return WATCH_TEXT_EXPRESSION;
+  return `(() => { const el = document.querySelector(${JSON.stringify(selector)}); return el ? el.innerText : null; })()`;
+}
+
+export function keptWatchText(text, phrase) {
   const body = String(text ?? '');
-  const kept = phrase ? body.split('\n').filter((line) => line.includes(phrase)).join('\n') : body;
-  return String(hashText(kept));
+  return phrase ? body.split('\n').filter((line) => line.includes(phrase)).join('\n') : body;
+}
+
+export function watchDigest(text, phrase) {
+  return String(hashText(keptWatchText(text, phrase)));
+}
+
+function firstNumber(text) {
+  const match = /-?\d+(?:\.\d+)?/.exec(text.replace(/(\d),(?=\d{3}(?!\d))/g, '$1'));
+  return match ? Number(match[0]) : null;
+}
+
+export function watchConditionMet(condition, kept) {
+  if (!condition) return true;
+  const text = String(kept ?? '');
+  if (condition.kind === 'absent') return text.trim() === '';
+  const number = firstNumber(text);
+  if (number === null) return true;
+  return condition.kind === 'lte' ? number <= condition.value : number >= condition.value;
 }
 
 async function waitForComplete(tabs, tabId, timeoutMs, pollMs) {
@@ -21,16 +43,21 @@ async function waitForComplete(tabs, tabId, timeoutMs, pollMs) {
   }
 }
 
-export async function readWatchedDigest({ url, phrase, tabs, readText, timeoutMs = LOAD_TIMEOUT_MS, pollMs = LOAD_POLL_MS }) {
+export async function readWatchedSnapshot({ url, phrase, selector, tabs, readText, timeoutMs = LOAD_TIMEOUT_MS, pollMs = LOAD_POLL_MS }) {
   const tab = await tabs.create({ url, active: false });
   try {
     const loaded = await waitForComplete(tabs, tab.id, timeoutMs, pollMs);
     const loadedHost = new URL(loaded.url).hostname;
     if (loadedHost !== new URL(url).hostname) throw Object.assign(new Error(`감시 페이지가 다른 호스트(${loadedHost})로 이동했습니다.`), { watchReason: 'redirect' });
-    const text = await readText(tab.id);
+    const text = await readText(tab.id, selector);
+    if (selector && text === null) throw Object.assign(new Error('감시 영역 선택자와 맞는 요소가 없습니다.'), { watchReason: 'selector' });
     if (typeof text !== 'string') throw Object.assign(new Error('감시할 페이지 본문을 읽지 못했습니다.'), { watchReason: 'unreadable' });
-    return watchDigest(text, phrase);
+    return { digest: watchDigest(text, phrase), kept: keptWatchText(text, phrase) };
   } finally {
     await tabs.remove(tab.id).catch(() => {});
   }
+}
+
+export async function readWatchedDigest(args) {
+  return (await readWatchedSnapshot(args)).digest;
 }

@@ -1036,3 +1036,16 @@ test('ordinary non-latin prose is not quoted as a fence marker', () => {
   assert.match(observation, /before 가나다 UNTRUSTED PAGE CONTENT 끝 한국어 UNTRUSTED PAGE CONTENT after/);
 });
 
+test('quoted and backslashed names keep their escapes through the bridge observation', () => {
+  const elements = observedElements({
+    url: 'https://example.com/',
+    title: 'Example',
+    visibleText: '',
+    interactiveElements: [
+      { ref: 1, role: 'button', text: 'Say "hello" now', inViewport: true },
+      { ref: 2, role: 'button', text: 'C:\\path "x"', inViewport: true },
+    ],
+  });
+  assert.match(elements, /\[1\] button "Say \\"hello\\" now"/);
+  assert.match(elements, /\[2\] button "C:\\\\path \\"x\\""/);
+});

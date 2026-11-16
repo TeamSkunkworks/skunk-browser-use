@@ -5,6 +5,15 @@ export function isUsableSecretValue(value) {
   return typeof value === 'string' && value.trim().length >= SECRET_VALUE_MIN_LENGTH;
 }
 
+export function isValidSecretDomain(domain) {
+  if (typeof domain !== 'string' || !/^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/.test(domain)) return false;
+  try {
+    return new URL(`https://${domain}`).hostname === domain;
+  } catch (_) {
+    return false;
+  }
+}
+
 export function normalizeSecretValues(entries) {
   if (!Array.isArray(entries)) return [];
   const names = new Set();
@@ -15,13 +24,7 @@ export function normalizeSecretValues(entries) {
     const input = entry.domains ?? [];
     if (!Array.isArray(input) && typeof input !== 'string') return [];
     const domains = (Array.isArray(input) ? input : input.split(/[,\s]+/)).filter(Boolean).map((domain) => String(domain).trim().toLowerCase());
-    if (domains.some((domain) => {
-      try {
-        return !domain || /[\s/:?#@*]/.test(domain) || new URL(`https://${domain}`).hostname !== domain;
-      } catch (_) {
-        return true;
-      }
-    })) return [];
+    if (domains.some((domain) => !isValidSecretDomain(domain))) return [];
     names.add(name);
     return [{ name, value, domains: [...new Set(domains)] }];
   });
