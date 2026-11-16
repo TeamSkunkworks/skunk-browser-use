@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from 'child_process';
+import { StringDecoder } from 'string_decoder';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -64,6 +65,8 @@ const COMPACT_TEXT_LENGTH = 800;
 const FULL_TEXT_LENGTH = 4000;
 const OBSERVATION_TITLE_LENGTH = 200;
 const OBSERVATION_ELEMENT_NAME_LENGTH = 80;
+const OBSERVATION_URL_LENGTH = 300;
+const OBSERVATION_SITE_TOOL_LENGTH = 300;
 const RESULT_TARGET_LENGTH = 200;
 export const THREAD_GOAL_LENGTH = 200;
 export const THREAD_RESULT_LENGTH = 500;
@@ -353,6 +356,8 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS } = {})
   return new Promise((resolve) => {
     let output = '';
     let errorOutput = '';
+    const stdoutDecoder = new StringDecoder('utf8');
+    const stderrDecoder = new StringDecoder('utf8');
     let child;
     let timer;
     let settled = false;
@@ -384,8 +389,8 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS } = {})
       }));
     }, timeoutMs);
 
-    child.stdout.on('data', (d) => { output += d.toString(); });
-    child.stderr.on('data', (d) => { errorOutput += d.toString(); });
+    child.stdout.on('data', (d) => { output += stdoutDecoder.write(d); });
+    child.stderr.on('data', (d) => { errorOutput += stderrDecoder.write(d); });
 
     child.on('error', (err) => {
       settle(failedAgyStatus({
@@ -397,6 +402,8 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS } = {})
 
     child.on('close', (code) => {
       if (settled) return;
+      output += stdoutDecoder.end();
+      errorOutput += stderrDecoder.end();
       const models = code === 0 ? parseAvailableModels(output) : [];
       if (models.length > 0) {
         cachedAvailableModels = models;
@@ -577,6 +584,82 @@ function hoistArgsFields(action) {
   if (moved && Object.keys(nested).length === 0) delete action.args;
 }
 
+const JSON_CANDIDATE_LIMIT = 200;
+
+function spanContains(outer, inner) {
+  return inner.start >= outer.start && inner.end <= outer.end;
+}
+
+function trimmedSpan(text, start, end) {
+  if (end <= start) return null;
+  const raw = text.slice(start, end);
+  const body = raw.trim();
+  if (!body) return null;
+  const lead = raw.length - raw.trimStart().length;
+  return { text: body, start: start + lead, end: start + lead + body.length };
+}
+
+function balancedJsonSpans(text) {
+  const spans = [];
+  const stack = [];
+  let inString = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i];
+    if (inString) {
+      if (char === '\\') i += 1;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') {
+      inString = true;
+      continue;
+    }
+    if (char === '{' || char === '[') {
+      stack.push(i);
+      continue;
+    }
+    if (char !== '}' && char !== ']') continue;
+    if (stack.length === 0) continue;
+    const start = stack.pop();
+    const closer = text[start] === '{' ? '}' : ']';
+    if (char !== closer) continue;
+    spans.push([start, i + 1]);
+  }
+  spans.sort((left, right) => left[0] - right[0] || right[1] - left[1]);
+  return spans;
+}
+
+function legacyJsonSpan(text) {
+  const trimmed = text.trim();
+  const trimStart = text.length - text.trimStart().length;
+  if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+    return trimmedSpan(text, trimStart, trimStart + trimmed.length);
+  }
+  const firstBrace = text.indexOf('{');
+  const firstBracket = text.indexOf('[');
+  let start = -1;
+  let end = -1;
+  if (firstBracket !== -1 && (firstBrace === -1 || firstBracket < firstBrace)) {
+    start = firstBracket;
+    end = text.lastIndexOf(']');
+  } else if (firstBrace !== -1) {
+    start = firstBrace;
+    end = text.lastIndexOf('}');
+  }
+  if (start === -1 || end <= start) return null;
+  return trimmedSpan(text, start, end + 1);
+}
+
+function* jsonCandidates(text) {
+  for (const match of text.matchAll(/```(?:json)?\s*([\s\S]*?)\s*```/gid)) {
+    const span = trimmedSpan(text, match.indices[1][0], match.indices[1][1]);
+    if (span) yield span;
+  }
+  for (const [start, end] of balancedJsonSpans(text)) {
+    yield { text: text.slice(start, end), start, end };
+  }
+}
+
 export function extractAndValidateAction(rawOutput, scope = 'browser') {
   if (rawOutput && typeof rawOutput === 'object') {
     if (!Array.isArray(rawOutput) && rawOutput.structured_output && typeof rawOutput.structured_output === 'object') {
@@ -598,43 +681,39 @@ export function extractAndValidateAction(rawOutput, scope = 'browser') {
   } catch (_) {
   }
 
-  let jsonString = '';
-  const fenceMatch = responseText.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
-  if (fenceMatch) {
-    jsonString = fenceMatch[1].trim();
-  } else {
-    const trimmed = responseText.trim();
-    if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
-      jsonString = trimmed;
-    } else {
-      const firstBrace = responseText.indexOf('{');
-      const firstBracket = responseText.indexOf('[');
-      let startIdx = -1;
-      let endIdx = -1;
-
-      if (firstBracket !== -1 && (firstBrace === -1 || firstBracket < firstBrace)) {
-        startIdx = firstBracket;
-        endIdx = responseText.lastIndexOf(']');
-      } else if (firstBrace !== -1) {
-        startIdx = firstBrace;
-        endIdx = responseText.lastIndexOf('}');
-      }
-
-      if (startIdx !== -1 && endIdx > startIdx) {
-        jsonString = responseText.substring(startIdx, endIdx + 1).trim();
-      } else {
-        throw new Error('No JSON object found in response: ' + responseText.slice(0, 200));
-      }
+  let firstFailure = null;
+  const rejected = [];
+  let attempts = 0;
+  const consider = (candidate) => {
+    if (!candidate || rejected.some((span) => spanContains(span, candidate))) return null;
+    attempts += 1;
+    let parsed;
+    try {
+      parsed = JSON.parse(candidate.text);
+    } catch (error) {
+      firstFailure ??= new Error('JSON parsing failed: ' + error.message + ' -> ' + candidate.text.slice(0, 200));
+      return null;
     }
+    try {
+      return normalizeAction(parsed, scope);
+    } catch (error) {
+      firstFailure ??= error;
+      rejected.push(candidate);
+      return null;
+    }
+  };
+  for (const candidate of jsonCandidates(responseText)) {
+    if (attempts >= JSON_CANDIDATE_LIMIT) break;
+    const action = consider(candidate);
+    if (action) return action;
   }
-
-  let parsed;
-  try {
-    parsed = JSON.parse(jsonString);
-  } catch (e) {
-    throw new Error('JSON parsing failed: ' + e.message + ' -> ' + jsonString.slice(0, 200));
+  const legacy = legacyJsonSpan(responseText);
+  if (legacy && !rejected.some((span) => spanContains(span, legacy))) {
+    const action = consider(legacy);
+    if (action) return action;
   }
-  return normalizeAction(parsed, scope);
+  if (!firstFailure) throw new Error('No JSON object found in response: ' + responseText.slice(0, 200));
+  throw firstFailure;
 }
 
 function allowedActionsFor(scope) {
@@ -685,10 +764,23 @@ const isNonNegativeIntegerArg = (value) => {
   return Number.isSafeInteger(number) && number >= 0;
 };
 
+const oneOfArg = (values) => ({
+  ok: (value) => typeof value === 'string' && values.includes(value.trim().toLowerCase()),
+  normalize: (value) => value.trim().toLowerCase(),
+  need: `one of ${values.map((item) => `"${item}"`).join(', ')}`,
+});
+
 const TYPED_ARG_RULES = {
   type: { press_enter: { ok: (value) => typeof value === 'boolean', need: 'a boolean' } },
-  scroll: { amount: { ok: isNonNegativeIntegerArg, need: 'a non-negative integer' } },
+  scroll: {
+    amount: { ok: isNonNegativeIntegerArg, integer: true, need: 'a non-negative integer' },
+    direction: oneOfArg(['down', 'up', 'left', 'right']),
+  },
+  wait: { state: oneOfArg(['visible', 'hidden']) },
+  extract_table: { format: oneOfArg(['tsv', 'json']) },
 };
+
+const INTEGER_ARG_FIELDS = ['ref', 'toRef', 'tabId', 'timeoutMs', 'maxLength', 'maxRows', 'maxBytes'];
 
 function requireActionArgs(action, actionName) {
   const rule = REQUIRED_ARG_RULES[actionName];
@@ -703,10 +795,25 @@ function requireActionArgs(action, actionName) {
       throw new Error(`Action "${actionName}" needs "${field}" to be a finite number or numeric string`);
     }
   }
+  for (const field of INTEGER_ARG_FIELDS) {
+    const value = action[field];
+    if (actionFieldIsEmpty(value)) continue;
+    const normalized = typeof value === 'string' ? value.trim() : value;
+    if (!isNonNegativeIntegerArg(normalized)) {
+      throw new Error(`Action "${actionName}" needs "${field}" to be a non-negative integer`);
+    }
+    if (normalized !== value) action[field] = normalized;
+  }
   for (const [field, rule] of Object.entries(TYPED_ARG_RULES[actionName] ?? {})) {
     const value = action[field];
-    if (value == null || rule.ok(value)) continue;
-    throw new Error(`Action "${actionName}" needs "${field}" to be ${rule.need}`);
+    if (value == null) continue;
+    if (rule.normalize && actionFieldIsEmpty(value)) continue;
+    const normalized = rule.integer && typeof value === 'string' ? value.trim() : value;
+    if (!rule.ok(normalized)) {
+      throw new Error(`Action "${actionName}" needs "${field}" to be ${rule.need}`);
+    }
+    if (rule.normalize) action[field] = rule.normalize(normalized);
+    else if (normalized !== value) action[field] = normalized;
   }
 }
 
@@ -1031,10 +1138,108 @@ function selectPageLogs({ history, consoleText, networkText, shownLogFailures })
 }
 const UNTRUSTED_START = '--- START UNTRUSTED PAGE CONTENT ---';
 const UNTRUSTED_END = '--- END UNTRUSTED PAGE CONTENT ---';
-const UNTRUSTED_MARKER = /(START|END)\s+UNTRUSTED\s+PAGE\s+CONTENT/gi;
+const UNTRUSTED_INVISIBLE = /[\p{Cf}\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/u;
+const UNTRUSTED_MARK = /\p{M}/u;
+const UNTRUSTED_CONFUSABLES = new Map([
+  ['А', 'A'], ['В', 'B'], ['Е', 'E'], ['Н', 'H'], ['К', 'K'], ['М', 'M'], ['О', 'O'], ['Р', 'P'], ['С', 'C'], ['Т', 'T'], ['Х', 'X'],
+  ['а', 'a'], ['е', 'e'], ['о', 'o'], ['р', 'p'], ['с', 'c'], ['у', 'y'], ['х', 'x'],
+  ['Ѕ', 'S'], ['ѕ', 's'], ['Ԁ', 'D'], ['ԁ', 'd'],
+  ['Ν', 'N'], ['Ο', 'O'], ['Ε', 'E'], ['Α', 'A'], ['Τ', 'T'], ['Ι', 'I'], ['Ρ', 'P'], ['Ϲ', 'C'],
+  ['ο', 'o'], ['ν', 'v'], ['ι', 'i'], ['ρ', 'p'], ['ϲ', 'c'],
+]);
+
+function markerSkeleton(source) {
+  let skeleton = '';
+  const origin = [];
+  let i = 0;
+  for (const char of source) {
+    const start = i;
+    i += char.length;
+    if (UNTRUSTED_INVISIBLE.test(char)) continue;
+    const normalized = char.normalize('NFKD');
+    for (const piece of normalized) {
+      if (UNTRUSTED_INVISIBLE.test(piece) || UNTRUSTED_MARK.test(piece)) continue;
+      skeleton += UNTRUSTED_CONFUSABLES.get(piece) ?? piece;
+      for (let j = 0; j < piece.length; j += 1) origin.push({ start, end: i });
+    }
+  }
+  return { skeleton, origin };
+}
+
+function readSkeletonChar(text, index) {
+  const unit = text.charCodeAt(index);
+  if (Number.isNaN(unit)) return null;
+  if (unit >= 0xd800 && unit <= 0xdbff && index + 1 < text.length) {
+    const next = text.charCodeAt(index + 1);
+    if (next >= 0xdc00 && next <= 0xdfff) return { char: text.slice(index, index + 2), end: index + 2 };
+  }
+  return { char: text[index], end: index + 1 };
+}
+
+function matchMarkerWord(skeleton, index, word) {
+  let i = index;
+  let ascii = true;
+  for (const expected of word) {
+    const read = readSkeletonChar(skeleton, i);
+    if (!read) return null;
+    const { char } = read;
+    if (char.toUpperCase() !== expected) return null;
+    if (char.charCodeAt(0) > 127) ascii = false;
+    i = read.end;
+  }
+  return { end: i, ascii };
+}
+
+function matchMarkerPhrase(skeleton, index) {
+  const startWord = matchMarkerWord(skeleton, index, 'START');
+  const endWord = startWord ? null : matchMarkerWord(skeleton, index, 'END');
+  const head = startWord || endWord;
+  if (!head) return null;
+  let cursor = head.end;
+  for (const word of ['UNTRUSTED', 'PAGE', 'CONTENT']) {
+    const gap = /^\s+/.exec(skeleton.slice(cursor));
+    if (!gap) return null;
+    const part = matchMarkerWord(skeleton, cursor + gap[0].length, word);
+    if (!part) return null;
+    cursor = part.end;
+  }
+  const label = head.ascii ? skeleton.slice(index, head.end) : (startWord ? 'START' : 'END');
+  return { index, end: cursor, label };
+}
+
+function markerPhrases(skeleton) {
+  const matches = [];
+  let i = 0;
+  while (i < skeleton.length) {
+    const found = matchMarkerPhrase(skeleton, i);
+    if (!found) {
+      i = readSkeletonChar(skeleton, i)?.end ?? i + 1;
+      continue;
+    }
+    matches.push(found);
+    i = found.end;
+  }
+  return matches;
+}
+
+function neutralizeUntrustedMarkers(text) {
+  const source = String(text || '');
+  const { skeleton, origin } = markerSkeleton(source);
+  if (origin.length === 0) return source;
+  let out = '';
+  let last = 0;
+  for (const match of markerPhrases(skeleton)) {
+    const start = origin[match.index]?.start;
+    const end = origin[match.end - 1]?.end;
+    if (start == null || end == null || start < last) continue;
+    out += `${source.slice(last, start)}[${match.label} UNTRUSTED PAGE CONTENT (quoted)]`;
+    last = end;
+  }
+  return out + source.slice(last);
+}
 
 function fenceUntrusted(text) {
-  const body = String(text || '').replace(UNTRUSTED_MARKER, '[$1 UNTRUSTED PAGE CONTENT (quoted)]');
+  const body = neutralizeUntrustedMarkers(text);
   return `${UNTRUSTED_START}\n${body}\n${UNTRUSTED_END}`;
 }
 
@@ -1234,10 +1439,10 @@ export function buildObservation({
   const recentHistory = selectRecentHistory(history, seenStep, formattedLastResult && Number.isFinite(step) ? step - 1 : null);
   const overflow = splitOverflowNote(overflowNote);
   const toolNames = Array.isArray(siteTools)
-    ? siteTools.map((tool) => oneLine(tool)).filter(Boolean)
+    ? siteTools.map((tool) => oneLine(tool, OBSERVATION_SITE_TOOL_LENGTH)).filter(Boolean)
     : [];
   const pageParts = [
-    `URL: ${oneLine(url)}`,
+    `URL: ${oneLine(url, OBSERVATION_URL_LENGTH)}`,
     `Title: ${oneLine(title, OBSERVATION_TITLE_LENGTH)}`,
   ];
   if (!pageUnchanged) {

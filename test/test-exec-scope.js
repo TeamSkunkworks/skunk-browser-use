@@ -6,7 +6,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import WebSocket from 'ws';
 
-import { ACTION_SCHEMA, BRIDGE_AGENT_NAME, actionSchemaFor, batchActionsFor, buildObservation, buildSessionPreamble, bridgeAgentDefinition, extractAndValidateAction, formatLastActionResult } from '../bridge/agy-client.js';
+import { checkAgyStatus, resetAgyStatusCache, ACTION_SCHEMA, BRIDGE_AGENT_NAME, actionSchemaFor, batchActionsFor, buildObservation, buildSessionPreamble, bridgeAgentDefinition, extractAndValidateAction, formatLastActionResult } from '../bridge/agy-client.js';
 import { AgySession } from '../bridge/agy-session.js';
 import { runLocalAction } from '../bridge/local-actions.js';
 import { armIdleClose, closeAllSessions, getAllowedExtensionOrigins, armStandbySession, claimStandbySession, forgetRunImages, rememberRunImages, resetSessionFactory, runImagesFor, sessions, setSessionFactory, startBridge, wss } from '../bridge/server.js';
@@ -1207,3 +1207,32 @@ for (const fn of [
 ]) {
   test(fn.name, () => fn());
 }
+
+test('agy status check decodes a multibyte login hint split across stderr chunks', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-status-'));
+  const bytes = Buffer.from('오류: 로그인되어 있지 않습니다. 다시 시도하세요.\n', 'utf8');
+  const cut = bytes.indexOf(Buffer.from('로그인')) + 1;
+  const script = path.join(dir, 'fake-agy.cjs');
+  fs.writeFileSync(script, [
+    `const bytes = Buffer.from(${JSON.stringify(bytes.toString('base64'))}, 'base64');`,
+    `process.stderr.write(bytes.subarray(0, ${cut}));`,
+    `setTimeout(() => { process.stderr.write(bytes.subarray(${cut})); process.exit(1); }, 40);`,
+  ].join('\n'));
+  const wrapper = path.join(dir, process.platform === 'win32' ? 'agy.cmd' : 'agy');
+  fs.writeFileSync(wrapper, process.platform === 'win32'
+    ? `@echo off\r\n"${process.execPath}" "${script}"\r\n`
+    : `#!/bin/sh\nexec "${process.execPath}" "${script}"\n`);
+  if (process.platform !== 'win32') fs.chmodSync(wrapper, 0o755);
+  const previous = process.env.AGY_PATH;
+  process.env.AGY_PATH = wrapper;
+  resetAgyStatusCache();
+  try {
+    const status = await checkAgyStatus({ timeoutMs: 5000 });
+    assert.equal(status.reason, 'notLoggedIn', status.error);
+  } finally {
+    if (previous === undefined) delete process.env.AGY_PATH;
+    else process.env.AGY_PATH = previous;
+    resetAgyStatusCache();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

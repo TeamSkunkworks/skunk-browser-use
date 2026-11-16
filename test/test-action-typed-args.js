@@ -51,3 +51,86 @@ test('typed args are checked only for the actions that read them', () => {
   const scroll = extractAndValidateAction({ action: 'scroll', direction: 'down', press_enter: 'false', reason: 'scroll' });
   assert.equal(scroll.direction, 'down');
 });
+
+test('args values are checked against their enums and integer types, not only top-level fields', () => {
+  for (const input of [
+    { action: 'scroll', direction: 'sideways', reason: 'scroll' },
+    { action: 'scroll', args: { direction: 'sideways' }, reason: 'scroll' },
+    { action: 'wait', state: 'gone', timeoutMs: 100, reason: 'wait' },
+    { action: 'wait', args: { state: 'gone' }, reason: 'wait' },
+    { action: 'click', args: { ref: 'abc' }, reason: 'click' },
+    { action: 'switch_tab', args: { tabId: 'tab-2' }, reason: 'switch' },
+  ]) {
+    assert.throws(() => extractAndValidateAction(JSON.stringify(input)), undefined, JSON.stringify(input));
+  }
+  assert.equal(extractAndValidateAction(JSON.stringify({ action: 'scroll', direction: 'Up', reason: 'scroll' })).direction, 'up');
+  assert.equal(extractAndValidateAction(JSON.stringify({ action: 'scroll', args: { direction: ' up ' }, reason: 'scroll' })).direction, 'up');
+  assert.equal(extractAndValidateAction(JSON.stringify({ action: 'wait', args: { state: 'Hidden', timeoutMs: 100 }, reason: 'wait' })).state, 'hidden');
+  assert.equal(extractAndValidateAction(JSON.stringify({ action: 'extract_table', format: 'JSON', reason: 'read table' })).format, 'json');
+});
+
+test('empty optional integers and enums stay absent, and spaced integers are trimmed', () => {
+  assert.equal(extractAndValidateAction({ action: 'close_tab', tabId: '' }).action, 'close_tab');
+  assert.equal(extractAndValidateAction({ action: 'click', ref: 3, toRef: '' }).toRef, '');
+  assert.equal(extractAndValidateAction({ action: 'wait', text: 'hello', timeoutMs: '' }).timeoutMs, '');
+  assert.equal(extractAndValidateAction({ action: 'scroll', direction: '' }).direction, '');
+  assert.equal(extractAndValidateAction({ action: 'scroll', direction: '   ' }).direction, '   ');
+  assert.equal(extractAndValidateAction({ action: 'click', ref: ' 3 ' }).ref, '3');
+  assert.equal(extractAndValidateAction({ action: 'scroll', direction: 'down', amount: ' 12 ' }).amount, '12');
+  assert.throws(() => extractAndValidateAction({ action: 'click', ref: ' 3px ' }), /"ref" to be a non-negative integer/);
+});
+
+test('a parsed non-action does not hide a later action', () => {
+  const done = JSON.stringify({ action: 'done', message: 'hi', reason: 'finish' });
+  assert.equal(extractAndValidateAction(`Plan [1, 2] then: ${done}`).message, 'hi');
+  assert.equal(extractAndValidateAction(`Use {} for defaults. ${done}`).message, 'hi');
+  assert.equal(extractAndValidateAction(`I will pass ["ref"] and then: ${done}`).message, 'hi');
+  assert.equal(extractAndValidateAction(`{"note":1} ${done}`).message, 'hi');
+  assert.throws(() => extractAndValidateAction('{"note":1}'), /Missing "action" string field/);
+  assert.throws(() => extractAndValidateAction('Plan [1, 2] then: {"note":1}'), /Batch action 1 must be a JSON object/);
+});
+
+test('a parsed batch that fails validation is not replaced by an inner action', () => {
+  const items = [
+    { action: 'click', ref: 3, reason: 'a' },
+    { action: 'type', ref: 4, reason: 'b' },
+  ];
+  const array = JSON.stringify(items);
+  const wrapped = JSON.stringify({ action: 'batch', actions: items });
+  const fence = `\`\`\`json\n${array}\n\`\`\``;
+  for (const input of [array, wrapped, fence]) {
+    assert.throws(() => extractAndValidateAction(input), /Action "type" needs a "ref" and a "text" string/);
+  }
+  const done = JSON.stringify({ action: 'done', message: 'hi', reason: 'finish' });
+  assert.equal(extractAndValidateAction(`${array} ${done}`).message, 'hi');
+});
+
+test('an unmatched quote in prose does not hide a later action', () => {
+  const done = JSON.stringify({ action: 'done', message: 'hi', reason: 'finish' });
+  assert.equal(extractAndValidateAction(`Button is 5" wide. ${done}`).message, 'hi');
+});
+
+
+test('unclosed brackets before a valid action do not exhaust the scan', () => {
+  const noise = '{'.repeat(5) + 'x'.repeat(2000);
+  const action = JSON.stringify({ action: 'done', message: 'hi', reason: 'finish' });
+  assert.equal(extractAndValidateAction(`${noise} ${action}`).message, 'hi');
+});
+
+test('the first complete action is found in prose, fences, nested brackets and strings containing fences', () => {
+  const done = (message) => JSON.stringify({ action: 'done', message, reason: 'finish' });
+  const cases = [
+    `Plan [step 1] then:\n${done('hi')}`,
+    `${done('hi')}\nTrailing note with a closing brace }`,
+    `${done('hi')}\n${done('bye')}`,
+    `Example:\n\`\`\`js\nconsole.log(1)\n\`\`\`\nAnswer:\n\`\`\`json\n${done('hi')}\n\`\`\``,
+    JSON.stringify({ action: 'done', message: '```hi```', reason: 'finish' }),
+  ];
+  const messages = cases.map((text) => extractAndValidateAction(text).message);
+  assert.deepEqual(messages, ['hi', 'hi', 'hi', 'hi', '```hi```']);
+});
+
+
+test('unclosed JSON candidates are bounded', () => {
+  assert.throws(() => extractAndValidateAction('['.repeat(100000)));
+});
