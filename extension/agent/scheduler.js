@@ -14,6 +14,8 @@ export class DuplicateShortcutError extends Error {
 const MINUTE_MS = 60000;
 const WATCH_MIN_INTERVAL_MINUTES = 15;
 const WATCH_MODES = ['notify', 'run'];
+const WATCH_SELECTOR_MAX = 200;
+const WATCH_CONDITION_KINDS = ['lte', 'gte', 'absent'];
 
 export function positiveTokenBudget(value) {
   if (value == null || value === '') return null;
@@ -92,10 +94,19 @@ function validInterval(sched) {
     start != null && end != null && start < end;
 }
 
+function validWatchCondition(condition, phrase) {
+  if (!phrase || !condition || typeof condition !== 'object') return false;
+  if (!WATCH_CONDITION_KINDS.includes(condition.kind)) return false;
+  if (condition.kind === 'absent') return true;
+  return Number.isFinite(condition.value);
+}
+
 function validWatch(sched) {
   if (!Number.isSafeInteger(sched.intervalMinutes) || sched.intervalMinutes < WATCH_MIN_INTERVAL_MINUTES) return false;
   if (!WATCH_MODES.includes(sched.mode)) return false;
   if (sched.phrase != null && typeof sched.phrase !== 'string') return false;
+  if (sched.selector != null && (typeof sched.selector !== 'string' || sched.selector.length > WATCH_SELECTOR_MAX)) return false;
+  if (sched.condition != null && !validWatchCondition(sched.condition, sched.phrase)) return false;
   try {
     return new URL(sched.url).protocol === 'https:';
   } catch (_) {
@@ -108,6 +119,8 @@ function watchStateChanged(sched, previous) {
   return previous?.type !== 'watch' || previous.enabled !== true ||
     sched.url !== previous.url ||
     (sched.phrase ?? '') !== (previous.phrase ?? '') ||
+    (sched.selector ?? '') !== (previous.selector ?? '') ||
+    JSON.stringify(sched.condition ?? null) !== JSON.stringify(previous.condition ?? null) ||
     sched.intervalMinutes !== previous.intervalMinutes ||
     sched.mode !== previous.mode;
 }
@@ -222,7 +235,7 @@ function upsertShortcut(list, shortcut, now) {
   const command = shortcut.command.startsWith('/') ? shortcut.command : '/' + shortcut.command;
   const existingIdx = shortcut.id ? list.findIndex((s) => s.id === shortcut.id) : -1;
   const existing = existingIdx === -1 ? null : list[existingIdx];
-  if (list.some((s, idx) => idx !== existingIdx && s.command === command)) {
+  if (list.some((s, idx) => idx !== existingIdx && String(s.command).toLowerCase() === command.toLowerCase())) {
     throw new DuplicateShortcutError(command);
   }
   const promptError = shortcutPromptError(shortcut.prompt ?? existing?.prompt, {
@@ -299,10 +312,10 @@ function upsertShortcut(list, shortcut, now) {
 
 function uniqueCommand(command, list) {
   const base = command.startsWith('/') ? command : '/' + command;
-  const taken = new Set(list.map((s) => s.command));
-  if (!taken.has(base)) return base;
+  const taken = new Set(list.map((s) => String(s.command).toLowerCase()));
+  if (!taken.has(base.toLowerCase())) return base;
   let n = 2;
-  while (taken.has(`${base}-${n}`)) n += 1;
+  while (taken.has(`${base}-${n}`.toLowerCase())) n += 1;
   return `${base}-${n}`;
 }
 
@@ -376,7 +389,7 @@ export class SchedulerManager {
   }
 
   async suggestTaskCommand() {
-    const taken = new Set((await this.getShortcuts()).map((item) => item.command));
+    const taken = new Set((await this.getShortcuts()).map((item) => String(item.command).toLowerCase()));
     let n = 1;
     while (taken.has(`/task-${n}`)) n += 1;
     return `/task-${n}`;

@@ -19,7 +19,7 @@ import { slashQuery } from './slash-query.js';
 import { parseShortcutTemplate, resolveShortcutPrompt } from './shortcut-template.js';
 import { headerTabId } from './header-tab.js';
 import { createScheduledRunner, notifyScheduledRunFinished } from './scheduled-runner.js';
-import { WATCH_TEXT_EXPRESSION } from './scheduled-watch.js';
+import { watchTextExpression } from './scheduled-watch.js';
 import { icon } from './ui-icons.js';
 import { createStatusVerifier } from './status-verifier.js';
 import { renderMarkdown } from './markdown.js';
@@ -167,6 +167,9 @@ const schedWindowEnd = document.getElementById('schedWindowEnd');
 const schedWatchField = document.getElementById('schedWatchField');
 const schedWatchUrl = document.getElementById('schedWatchUrl');
 const schedWatchPhrase = document.getElementById('schedWatchPhrase');
+const schedWatchSelector = document.getElementById('schedWatchSelector');
+const schedWatchCondition = document.getElementById('schedWatchCondition');
+const schedWatchThreshold = document.getElementById('schedWatchThreshold');
 const schedWatchInterval = document.getElementById('schedWatchInterval');
 const schedTokenHint = document.getElementById('schedTokenHint');
 const schedFormError = document.getElementById('schedFormError');
@@ -298,7 +301,7 @@ const mcpRuns = createMcpRunController({
 const scheduledRunner = createScheduledRunner({
   submit: (prompt, opts) => handleUserSubmit(prompt, { ...opts, silentRefusal: true }),
   saveWatchDigest: (shortcutId, digest, watch) => scheduler.saveWatchDigest(shortcutId, digest, watch),
-  readWatchedText: (tabId) => cdpController.withSession(tabId, (target) => cdpController.evaluate(target, WATCH_TEXT_EXPRESSION)),
+  readWatchedText: (tabId, selector) => cdpController.withSession(tabId, (target) => cdpController.evaluate(target, watchTextExpression(selector))),
 });
 let runActive = false;
 let preparedStandby = false;
@@ -2546,18 +2549,37 @@ function buildScheduleFromForm(sType) {
   if (sType === 'watch') {
     const url = schedWatchUrl.value.trim();
     const phrase = schedWatchPhrase.value.trim();
+    const selector = schedWatchSelector.value.trim();
+    const conditionKind = schedWatchCondition.value;
+    const thresholdRaw = schedWatchThreshold.value.trim();
     const raw = schedWatchInterval.value.trim();
     const intervalMinutes = Number(raw);
     if (!url) return { error: t('sched.err.watchUrl') };
     if (!/^\d+$/.test(raw) || !Number.isSafeInteger(intervalMinutes) || intervalMinutes < 15) {
       return { error: t('sched.err.watchInterval') };
     }
+    if (selector) {
+      try {
+        document.createDocumentFragment().querySelector(selector);
+      } catch {
+        return { error: t('sched.err.watchSelector') };
+      }
+    }
+    if (conditionKind && !phrase) return { error: t('sched.err.watchCondition') };
+    if (conditionKind && conditionKind !== 'absent' && (thresholdRaw === '' || !Number.isFinite(Number(thresholdRaw)))) {
+      return { error: t('sched.err.watchThreshold') };
+    }
+    const condition = conditionKind === 'absent'
+      ? { kind: 'absent' }
+      : conditionKind ? { kind: conditionKind, value: Number(thresholdRaw) } : null;
     return {
       schedule: {
         enabled: true,
         type: 'watch',
         url,
         ...(phrase ? { phrase } : {}),
+        ...(selector ? { selector } : {}),
+        ...(condition ? { condition } : {}),
         intervalMinutes,
         mode: radioValue('schedWatchMode') || 'notify',
       },
@@ -2651,6 +2673,9 @@ async function handleCreateShortcut() {
   if (schedNotifyChanges) schedNotifyChanges.checked = false;
   schedWatchUrl.value = '';
   schedWatchPhrase.value = '';
+  schedWatchSelector.value = '';
+  schedWatchCondition.value = '';
+  schedWatchThreshold.value = '';
   schedWatchInterval.value = '';
   setRadioValue('schedWatchMode', 'notify');
   if (schedAllowRisky) schedAllowRisky.checked = false;
