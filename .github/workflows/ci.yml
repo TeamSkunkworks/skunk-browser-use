@@ -52,6 +52,13 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Audit production dependencies
+        run: npm audit --omit=dev
+
+      - name: Audit all dependencies
+        continue-on-error: true
+        run: npm audit
+
       - name: Lint JavaScript
         run: npm run lint
 
