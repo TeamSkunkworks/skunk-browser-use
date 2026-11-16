@@ -506,3 +506,9 @@ test('form destinations are classified for ref and coordinate clicks', () => {
   }
   assert.equal(isSamePointTarget(submit, { ...submit, resolvedFormAction: 'https://other.example.com/new' }), false);
 });
+
+test('invisible and bidirectional characters cannot bypass click confirmation', () => {
+  for (const ariaLabel of ['Del\uFEFFete', '삭\uFEFF제', 'Che\uFEFFckout', 'Del\u200Eete', 'Del\u2066ete', 'Del\u034Fete', 'Del\uFE0Fete', '\u202EeteleD']) {
+    assert.equal(classifyRiskyAction({ action: { action: 'click', ref: 2 }, targetElement: { ariaLabel }, currentUrl: 'https://example.com' })?.kind, 'risky_click', ariaLabel);
+  }
+});

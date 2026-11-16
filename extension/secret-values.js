@@ -6,7 +6,7 @@ export function isUsableSecretValue(value) {
 }
 
 export function isValidSecretDomain(domain) {
-  if (typeof domain !== 'string' || !domain || /[\s/:?#@*]/.test(domain)) return false;
+  if (typeof domain !== 'string' || !/^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/.test(domain)) return false;
   try {
     return new URL(`https://${domain}`).hostname === domain;
   } catch (_) {

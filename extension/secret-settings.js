@@ -14,7 +14,7 @@ export function parseSecretDomains(text) {
     if (/[^\x00-\x7f]/.test(host) && !/[\s/:?#@*]/.test(host)) {
       try {
         host = new URL(`https://${host}`).hostname;
-      } catch (_) {}
+      } catch {}
     }
     if (!HOST_PATTERN.test(host) || !isValidSecretDomain(host)) {
       throw new Error(t('secret.invalidDomain', { domain: raw }));
@@ -32,6 +32,7 @@ export async function loadSecretEntries() {
 export function createSecretSettings({ elements, onChange }) {
   const { list, nameInput, valueInput, domainsInput, error, saveButton, cancelButton } = elements;
   let entries = [];
+  let unreadableEntries = [];
   let editingName = null;
   let allSitesAcknowledged = false;
 
@@ -80,6 +81,7 @@ export function createSecretSettings({ elements, onChange }) {
       if (normalized.length !== next.length) throw new Error('secret_entry_rejected');
       const unreadable = raw.filter((entry) => normalizeSecretValues([entry]).length === 0);
       await chrome.storage.local.set({ [SECRET_VALUES_KEY]: [...normalized, ...unreadable] });
+      unreadableEntries = unreadable;
       applyEntries(normalized);
       return true;
     };
@@ -132,7 +134,7 @@ export function createSecretSettings({ elements, onChange }) {
           : [...latest, record];
       });
       if (saved) resetForm();
-    } catch (_) {
+    } catch {
       setError(t('secret.saveFailed'));
     }
   }
@@ -141,19 +143,48 @@ export function createSecretSettings({ elements, onChange }) {
     if (editingName === name) resetForm();
     try {
       await commit((latest) => latest.filter((entry) => entry.name !== name));
-    } catch (_) {
+    } catch {
       setError(t('secret.deleteFailed'));
     }
   }
 
   function renderList() {
     list.replaceChildren();
-    if (entries.length === 0) {
+    if (entries.length === 0 && unreadableEntries.length === 0) {
       const empty = document.createElement('li');
       empty.className = 'shortcut-empty';
       empty.textContent = t('secret.empty');
       list.appendChild(empty);
       return;
+    }
+    for (const [index, entry] of unreadableEntries.entries()) {
+      const row = document.createElement('li');
+      row.className = 'shortcut';
+      const label = document.createElement('span');
+      label.textContent = `${t('secret.invalidStored')} ${typeof entry?.name === 'string' ? entry.name : ''}`;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'btn btn-secondary btn-sm';
+      button.textContent = t('secret.delete');
+      button.onclick = async () => {
+        try {
+          await navigator.locks.request('agy-secret-values', async () => {
+            const stored = await chrome.storage.local.get(SECRET_VALUES_KEY);
+            const raw = Array.isArray(stored[SECRET_VALUES_KEY]) ? stored[SECRET_VALUES_KEY] : [];
+            const invalid = raw.filter((item) => normalizeSecretValues([item]).length === 0);
+            if (JSON.stringify(invalid[index]) !== JSON.stringify(entry)) throw new Error('secret_entry_changed');
+            const target = raw.indexOf(invalid[index]);
+            raw.splice(target, 1);
+            await chrome.storage.local.set({ [SECRET_VALUES_KEY]: raw });
+            unreadableEntries = raw.filter((item) => normalizeSecretValues([item]).length === 0);
+            applyEntries(normalizeSecretValues(raw));
+          });
+        } catch {
+          setError(t('secret.deleteFailed'));
+        }
+      };
+      row.append(label, button);
+      list.appendChild(row);
     }
     for (const entry of entries) {
       const domains = Array.isArray(entry.domains) ? entry.domains : [];
@@ -194,6 +225,7 @@ export function createSecretSettings({ elements, onChange }) {
 
   async function load() {
     const stored = await chrome.storage.local.get(SECRET_VALUES_KEY);
+    unreadableEntries = (Array.isArray(stored[SECRET_VALUES_KEY]) ? stored[SECRET_VALUES_KEY] : []).filter((entry) => normalizeSecretValues([entry]).length === 0);
     entries = normalizeSecretValues(stored[SECRET_VALUES_KEY] ?? []);
     onChange(entries);
     renderList();
@@ -206,7 +238,9 @@ export function createSecretSettings({ elements, onChange }) {
   cancelButton.onclick = resetForm;
   chrome.storage?.onChanged?.addListener((changes, area) => {
     if (area !== 'local' || !(SECRET_VALUES_KEY in changes)) return;
-    entries = normalizeSecretValues(changes[SECRET_VALUES_KEY].newValue ?? []);
+    const raw = changes[SECRET_VALUES_KEY].newValue;
+    unreadableEntries = (Array.isArray(raw) ? raw : []).filter((entry) => normalizeSecretValues([entry]).length === 0);
+    entries = normalizeSecretValues(raw ?? []);
     onChange(entries);
     renderList();
   });
