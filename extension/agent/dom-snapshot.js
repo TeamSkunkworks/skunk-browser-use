@@ -1467,7 +1467,6 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         text = asText(type === 'checkbox' || type === 'radio' ? '' : el.value || '');
       } else if (tag !== 'select') {
         text = asText(clipText(flatTextOf(el).trim(), 80));
-        if (!text && !ariaLabel) text = asText(clipText(flatTextOf(el, false, true, 'ariaHidden').trim(), 80));
       }
 
       const ownFlags = sensitiveValueFlags(el, ariaLabel);
