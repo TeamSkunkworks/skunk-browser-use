@@ -586,6 +586,19 @@ function hoistArgsFields(action) {
 
 const JSON_CANDIDATE_LIMIT = 200;
 
+function spanContains(outer, inner) {
+  return inner.start >= outer.start && inner.end <= outer.end;
+}
+
+function trimmedSpan(text, start, end) {
+  if (end <= start) return null;
+  const raw = text.slice(start, end);
+  const body = raw.trim();
+  if (!body) return null;
+  const lead = raw.length - raw.trimStart().length;
+  return { text: body, start: start + lead, end: start + lead + body.length };
+}
+
 function balancedJsonSpans(text) {
   const spans = [];
   const stack = [];
@@ -612,18 +625,38 @@ function balancedJsonSpans(text) {
     if (char !== closer) continue;
     spans.push([start, i + 1]);
   }
-  spans.sort((left, right) => left[0] - right[0]);
+  spans.sort((left, right) => left[0] - right[0] || right[1] - left[1]);
   return spans;
 }
 
-function* jsonCandidates(text) {
-  for (const match of text.matchAll(/```(?:json)?\s*([\s\S]*?)\s*```/gi)) {
-    yield match[1].trim();
+function legacyJsonSpan(text) {
+  const trimmed = text.trim();
+  const trimStart = text.length - text.trimStart().length;
+  if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+    return trimmedSpan(text, trimStart, trimStart + trimmed.length);
   }
-  const spans = balancedJsonSpans(text);
-  const limit = Math.min(spans.length, JSON_CANDIDATE_LIMIT);
-  for (let i = 0; i < limit; i += 1) {
-    yield text.slice(spans[i][0], spans[i][1]);
+  const firstBrace = text.indexOf('{');
+  const firstBracket = text.indexOf('[');
+  let start = -1;
+  let end = -1;
+  if (firstBracket !== -1 && (firstBrace === -1 || firstBracket < firstBrace)) {
+    start = firstBracket;
+    end = text.lastIndexOf(']');
+  } else if (firstBrace !== -1) {
+    start = firstBrace;
+    end = text.lastIndexOf('}');
+  }
+  if (start === -1 || end <= start) return null;
+  return trimmedSpan(text, start, end + 1);
+}
+
+function* jsonCandidates(text) {
+  for (const match of text.matchAll(/```(?:json)?\s*([\s\S]*?)\s*```/gid)) {
+    const span = trimmedSpan(text, match.indices[1][0], match.indices[1][1]);
+    if (span) yield span;
+  }
+  for (const [start, end] of balancedJsonSpans(text)) {
+    yield { text: text.slice(start, end), start, end };
   }
 }
 
@@ -649,19 +682,35 @@ export function extractAndValidateAction(rawOutput, scope = 'browser') {
   }
 
   let firstFailure = null;
-  for (const candidate of jsonCandidates(responseText)) {
+  const rejected = [];
+  let attempts = 0;
+  const consider = (candidate) => {
+    if (!candidate || rejected.some((span) => spanContains(span, candidate))) return null;
+    attempts += 1;
     let parsed;
     try {
-      parsed = JSON.parse(candidate);
+      parsed = JSON.parse(candidate.text);
     } catch (error) {
-      firstFailure ??= new Error('JSON parsing failed: ' + error.message + ' -> ' + candidate.slice(0, 200));
-      continue;
+      firstFailure ??= new Error('JSON parsing failed: ' + error.message + ' -> ' + candidate.text.slice(0, 200));
+      return null;
     }
     try {
       return normalizeAction(parsed, scope);
     } catch (error) {
       firstFailure ??= error;
+      rejected.push(candidate);
+      return null;
     }
+  };
+  for (const candidate of jsonCandidates(responseText)) {
+    if (attempts >= JSON_CANDIDATE_LIMIT) break;
+    const action = consider(candidate);
+    if (action) return action;
+  }
+  const legacy = legacyJsonSpan(responseText);
+  if (legacy && !rejected.some((span) => spanContains(span, legacy))) {
+    const action = consider(legacy);
+    if (action) return action;
   }
   if (!firstFailure) throw new Error('No JSON object found in response: ' + responseText.slice(0, 200));
   throw firstFailure;
@@ -1091,11 +1140,12 @@ const UNTRUSTED_START = '--- START UNTRUSTED PAGE CONTENT ---';
 const UNTRUSTED_END = '--- END UNTRUSTED PAGE CONTENT ---';
 const UNTRUSTED_INVISIBLE = /[\p{Cf}\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/u;
 const UNTRUSTED_MARK = /\p{M}/u;
-const UNTRUSTED_LETTER = /^\p{L}$/u;
 const UNTRUSTED_CONFUSABLES = new Map([
   ['А', 'A'], ['В', 'B'], ['Е', 'E'], ['Н', 'H'], ['К', 'K'], ['М', 'M'], ['О', 'O'], ['Р', 'P'], ['С', 'C'], ['Т', 'T'], ['Х', 'X'],
   ['а', 'a'], ['е', 'e'], ['о', 'o'], ['р', 'p'], ['с', 'c'], ['у', 'y'], ['х', 'x'],
-  ['Ν', 'N'], ['Ο', 'O'], ['Ε', 'E'], ['Α', 'A'], ['Τ', 'T'], ['Ι', 'I'], ['ο', 'o'], ['ν', 'v'], ['ι', 'i'],
+  ['Ѕ', 'S'], ['ѕ', 's'], ['Ԁ', 'D'], ['ԁ', 'd'],
+  ['Ν', 'N'], ['Ο', 'O'], ['Ε', 'E'], ['Α', 'A'], ['Τ', 'T'], ['Ι', 'I'], ['Ρ', 'P'], ['Ϲ', 'C'],
+  ['ο', 'o'], ['ν', 'v'], ['ι', 'i'], ['ρ', 'p'], ['ϲ', 'c'],
 ]);
 
 function markerSkeleton(source) {
@@ -1133,9 +1183,7 @@ function matchMarkerWord(skeleton, index, word) {
     const read = readSkeletonChar(skeleton, i);
     if (!read) return null;
     const { char } = read;
-    const sameLetter = char.toUpperCase() === expected;
-    const otherLetter = !sameLetter && char.charCodeAt(0) > 127 && UNTRUSTED_LETTER.test(char);
-    if (!sameLetter && !otherLetter) return null;
+    if (char.toUpperCase() !== expected) return null;
     if (char.charCodeAt(0) > 127) ascii = false;
     i = read.end;
   }

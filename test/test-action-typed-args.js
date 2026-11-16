@@ -90,6 +90,27 @@ test('a parsed non-action does not hide a later action', () => {
   assert.throws(() => extractAndValidateAction('Plan [1, 2] then: {"note":1}'), /Batch action 1 must be a JSON object/);
 });
 
+test('a parsed batch that fails validation is not replaced by an inner action', () => {
+  const items = [
+    { action: 'click', ref: 3, reason: 'a' },
+    { action: 'type', ref: 4, reason: 'b' },
+  ];
+  const array = JSON.stringify(items);
+  const wrapped = JSON.stringify({ action: 'batch', actions: items });
+  const fence = `\`\`\`json\n${array}\n\`\`\``;
+  for (const input of [array, wrapped, fence]) {
+    assert.throws(() => extractAndValidateAction(input), /Action "type" needs a "ref" and a "text" string/);
+  }
+  const done = JSON.stringify({ action: 'done', message: 'hi', reason: 'finish' });
+  assert.equal(extractAndValidateAction(`${array} ${done}`).message, 'hi');
+});
+
+test('an unmatched quote in prose does not hide a later action', () => {
+  const done = JSON.stringify({ action: 'done', message: 'hi', reason: 'finish' });
+  assert.equal(extractAndValidateAction(`Button is 5" wide. ${done}`).message, 'hi');
+});
+
+
 test('unclosed brackets before a valid action do not exhaust the scan', () => {
   const noise = '{'.repeat(5) + 'x'.repeat(2000);
   const action = JSON.stringify({ action: 'done', message: 'hi', reason: 'finish' });
