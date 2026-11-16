@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { formatHistoryExport } from '../extension/history-export.js';
+import { setLocale } from '../extension/i18n.js';
 import {
   HISTORY_INDEX_KEY,
   HISTORY_INDEX_VERSION,
   HISTORY_INDEX_VERSION_KEY,
+  OUTCOME_LABELS,
   RunHistoryStore,
+  outcomeLabel,
   searchThreads,
   summarizeThread,
   threadStorageKey,
@@ -194,4 +198,50 @@ test('version 3 indexes are rebuilt once to populate result and domains, and sea
     [HISTORY_INDEX_KEY]: [legacySummary],
     [threadStorageKey(thread.id)]: thread,
   });
+});
+
+test('needs_confirm outcome is labeled 확인 필요 and filtered separately from error and paused', () => {
+  const entries = [{
+    id: 'confirm_1',
+    goal: '위험 작업 확인',
+    scheduled: false,
+    startedAt: Date.UTC(2026, 10, 12, 14, 0, 0),
+    updatedAt: Date.UTC(2026, 10, 12, 14, 1, 0),
+    outcome: 'needs_confirm',
+    result: '',
+    domains: [],
+    searchText: '',
+  }];
+  assert.equal(OUTCOME_LABELS.needs_confirm, '확인 필요');
+  assert.equal(outcomeLabel('needs_confirm'), '확인 필요');
+  setLocale('en');
+  try {
+    assert.equal(outcomeLabel('needs_confirm'), 'Needs confirmation');
+  } finally {
+    setLocale('ko');
+  }
+  assert.deepEqual(searchThreads(entries, '', { outcome: 'error' }), []);
+  assert.deepEqual(searchThreads(entries, '', { outcome: 'paused' }), []);
+  assert.deepEqual(searchThreads(entries, '', { outcome: 'needs_confirm' }).map((e) => e.id), ['confirm_1']);
+});
+
+test('needs_confirm turns export the 확인 필요 result line', () => {
+  const markdown = formatHistoryExport([{
+    goal: '결제 확인',
+    createdAt: Date.UTC(2026, 10, 12, 14, 0, 0),
+    updatedAt: Date.UTC(2026, 10, 12, 14, 1, 0),
+    scheduled: false,
+    turns: [{
+      goal: '결제 확인',
+      startedAt: Date.UTC(2026, 10, 12, 14, 0, 0),
+      endedAt: Date.UTC(2026, 10, 12, 14, 1, 0),
+      durationMs: 60000,
+      outcome: 'needs_confirm',
+      stepCount: 1,
+      masked: false,
+      result: '확인이 필요합니다.',
+      steps: [],
+    }],
+  }], 'markdown');
+  assert.match(markdown, /^- 결과: 확인 필요$/m);
 });

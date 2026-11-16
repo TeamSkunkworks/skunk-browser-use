@@ -7455,6 +7455,10 @@ async function testKeyEventsProduceCharEvents() {
   assert.deepStrictEqual(keyDescriptor('a', 8), { key: 'A', code: 'KeyA', windowsVirtualKeyCode: 65, text: 'A' });
   assert.deepStrictEqual(keyDescriptor('1', 8), { key: '!', code: 'Digit1', windowsVirtualKeyCode: 49, text: '!' });
   assert.deepStrictEqual(keyDescriptor('0', 8), { key: ')', code: 'Digit0', windowsVirtualKeyCode: 48, text: ')' });
+  assert.deepStrictEqual(keyDescriptor(';', 8), { key: ':', code: 'Semicolon', windowsVirtualKeyCode: 186, text: ':' });
+  assert.deepStrictEqual(keyDescriptor('/', 8), { key: '?', code: 'Slash', windowsVirtualKeyCode: 191, text: '?' });
+  assert.deepStrictEqual(keyDescriptor('-', 2), { key: '-', code: 'Minus', windowsVirtualKeyCode: 189, text: undefined });
+  assert.deepStrictEqual(keyDescriptor('=', 2), { key: '=', code: 'Equal', windowsVirtualKeyCode: 187, text: undefined });
   assert.strictEqual(keyDescriptor('a', 8 | 2).text, undefined);
   assert.strictEqual(keyDescriptor('Tab').text, undefined);
 
@@ -7535,7 +7539,9 @@ async function testKeyComboResolvesToModifiers() {
     assert.deepStrictEqual(combo.events.map((k) => [k.type, k.key, k.modifiers]), [['rawKeyDown', 'a', 2], ['keyUp', 'a', 2]]);
     assert.deepStrictEqual((await press({ key: 'Ctrl+Enter' })).events.map((k) => [k.type, k.key, k.modifiers]), [['rawKeyDown', 'Enter', 2], ['keyUp', 'Enter', 2]]);
     assert.deepStrictEqual((await press({ key: 'Shift+Tab' })).events.map((k) => [k.type, k.key, k.modifiers]), [['rawKeyDown', 'Tab', 8], ['keyUp', 'Tab', 8]]);
-    assert.deepStrictEqual((await press({ key: 'Ctrl++' })).events.map((k) => [k.key, k.modifiers]), [['+', 2], ['+', 2]]);
+    assert.deepStrictEqual((await press({ key: 'Ctrl++' })).events.map((k) => [k.key, k.code, k.windowsVirtualKeyCode, k.modifiers]), [['+', 'Equal', 187, 2], ['+', 'Equal', 187, 2]]);
+    assert.deepStrictEqual((await press({ key: 'Shift+;' })).events.map((k) => [k.type, k.key, k.code, k.windowsVirtualKeyCode, k.text, k.modifiers]), [['keyDown', ':', 'Semicolon', 186, ':', 8], ['keyUp', ':', 'Semicolon', 186, undefined, 8]]);
+    assert.deepStrictEqual((await press({ key: 'Ctrl+-' })).events.map((k) => [k.type, k.key, k.code, k.windowsVirtualKeyCode, k.text, k.modifiers]), [['rawKeyDown', '-', 'Minus', 189, undefined, 2], ['keyUp', '-', 'Minus', 189, undefined, 2]]);
     assert.strictEqual((await press({ key: 'F5' })).events[0].windowsVirtualKeyCode, 116);
     for (const [params, reason] of [
       [{ key: 'Foo' }, 'unknown_key'],
@@ -13419,6 +13425,37 @@ async function testLoopFailureCapAndScheduledCaps() {
   assert.match(disabledLogs[0].reason, /비활성/);
   assert.doesNotMatch(disabledLogs[0].reason, /가리고/);
   assert.strictEqual(disabledLoop.history[0].reason, '실행 실패: disabled');
+
+  const nonElementCases = [
+    [{ action: 'history', go: 'back' }, 'no_history', /히스토리/],
+    [{ action: 'form_input', ref: 2, option: '없는옵션' }, 'option_not_found', /옵션/],
+    [{ action: 'type', ref: 3, text: 'hello' }, 'not_editable', /편집 가능/],
+    [{ action: 'javascript', code: '1+1' }, 'secret_values_registered', /비밀 값/],
+    [{ action: 'click', ref: 5 }, 'custom_unknown_reason', /실행하지 못했습니다 \(custom_unknown_reason\)/],
+  ];
+  for (const [action, reason, expectedPattern] of nonElementCases) {
+    const stepLogs = [];
+    const caseLoop = new AgentLoop({
+      cdpController: {},
+      onStepLog(entry) { stepLogs.push(entry); },
+    });
+    const outcome = caseLoop.recordFailure({ url: 'https://example.com' }, action, reason);
+    assert.strictEqual(outcome.aborted, false);
+    assert.match(stepLogs[0].reason, expectedPattern);
+    assert.doesNotMatch(stepLogs[0].reason, /가리고 있습니다/);
+    assert.strictEqual(caseLoop.history[0].reason, `실행 실패: ${reason}`);
+  }
+
+  for (const elementReason of ['not_found', 'missing_ref', 'bad_ref', 'covered', 'out_of_view']) {
+    const stepLogs = [];
+    const caseLoop = new AgentLoop({
+      cdpController: {},
+      onStepLog(entry) { stepLogs.push(entry); },
+    });
+    caseLoop.recordFailure({ url: 'https://example.com' }, { action: 'click', ref: 1 }, elementReason);
+    assert.match(stepLogs[0].reason, /대상을 찾지 못했거나 다른 요소가 가리고 있습니다/);
+    assert.ok(stepLogs[0].reason.includes(elementReason));
+  }
 
   const schedLoop = new AgentLoop({
     cdpController: {},

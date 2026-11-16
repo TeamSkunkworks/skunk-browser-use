@@ -718,7 +718,7 @@ function pseudoTextOf(node, pseudo) {
         }));
       }
     }
-  } catch (e) {}
+  } catch {}
   if (node && typeof node === 'object') {
     if (!entry) cache.set(node, (entry = { __proto__: null }));
     entry[pseudo] = text;
