@@ -586,41 +586,44 @@ function hoistArgsFields(action) {
 
 const JSON_CANDIDATE_LIMIT = 200;
 
-function balancedJsonAt(text, start, budget) {
-  const closer = text[start] === '{' ? '}' : ']';
-  let depth = 0;
+function balancedJsonSpans(text) {
+  const spans = [];
+  const stack = [];
   let inString = false;
-  for (let i = start; i < text.length; i += 1) {
-    if (--budget.remaining < 0) return null;
+  for (let i = 0; i < text.length; i += 1) {
     const char = text[i];
     if (inString) {
       if (char === '\\') i += 1;
       else if (char === '"') inString = false;
-    } else if (char === '"') {
-      inString = true;
-    } else if (char === '{' || char === '[') {
-      depth += 1;
-    } else if (char === '}' || char === ']') {
-      depth -= 1;
-      if (depth === 0) return char === closer ? text.slice(start, i + 1) : null;
-      if (depth < 0) return null;
+      continue;
     }
+    if (char === '"') {
+      inString = true;
+      continue;
+    }
+    if (char === '{' || char === '[') {
+      stack.push(i);
+      continue;
+    }
+    if (char !== '}' && char !== ']') continue;
+    if (stack.length === 0) continue;
+    const start = stack.pop();
+    const closer = text[start] === '{' ? '}' : ']';
+    if (char !== closer) continue;
+    spans.push([start, i + 1]);
   }
-  return null;
+  spans.sort((left, right) => left[0] - right[0]);
+  return spans;
 }
 
 function* jsonCandidates(text) {
   for (const match of text.matchAll(/```(?:json)?\s*([\s\S]*?)\s*```/gi)) {
     yield match[1].trim();
   }
-  let produced = 0;
-  const budget = { remaining: Math.max(text.length * 4, 10000) };
-  for (let i = 0; i < text.length && produced < JSON_CANDIDATE_LIMIT && budget.remaining > 0; i += 1) {
-    if (text[i] !== '{' && text[i] !== '[') continue;
-    const candidate = balancedJsonAt(text, i, budget);
-    if (candidate === null) continue;
-    produced += 1;
-    yield candidate;
+  const spans = balancedJsonSpans(text);
+  const limit = Math.min(spans.length, JSON_CANDIDATE_LIMIT);
+  for (let i = 0; i < limit; i += 1) {
+    yield text.slice(spans[i][0], spans[i][1]);
   }
 }
 
@@ -645,21 +648,23 @@ export function extractAndValidateAction(rawOutput, scope = 'browser') {
   } catch (_) {
   }
 
-  let parsed;
   let firstFailure = null;
   for (const candidate of jsonCandidates(responseText)) {
+    let parsed;
     try {
       parsed = JSON.parse(candidate);
-      break;
-    } catch (e) {
-      firstFailure ??= { message: e.message, candidate };
+    } catch (error) {
+      firstFailure ??= new Error('JSON parsing failed: ' + error.message + ' -> ' + candidate.slice(0, 200));
+      continue;
+    }
+    try {
+      return normalizeAction(parsed, scope);
+    } catch (error) {
+      firstFailure ??= error;
     }
   }
-  if (parsed === undefined) {
-    if (!firstFailure) throw new Error('No JSON object found in response: ' + responseText.slice(0, 200));
-    throw new Error('JSON parsing failed: ' + firstFailure.message + ' -> ' + firstFailure.candidate.slice(0, 200));
-  }
-  return normalizeAction(parsed, scope);
+  if (!firstFailure) throw new Error('No JSON object found in response: ' + responseText.slice(0, 200));
+  throw firstFailure;
 }
 
 function allowedActionsFor(scope) {
@@ -719,7 +724,7 @@ const oneOfArg = (values) => ({
 const TYPED_ARG_RULES = {
   type: { press_enter: { ok: (value) => typeof value === 'boolean', need: 'a boolean' } },
   scroll: {
-    amount: { ok: isNonNegativeIntegerArg, need: 'a non-negative integer' },
+    amount: { ok: isNonNegativeIntegerArg, integer: true, need: 'a non-negative integer' },
     direction: oneOfArg(['down', 'up', 'left', 'right']),
   },
   wait: { state: oneOfArg(['visible', 'hidden']) },
@@ -743,16 +748,23 @@ function requireActionArgs(action, actionName) {
   }
   for (const field of INTEGER_ARG_FIELDS) {
     const value = action[field];
-    if (value == null || isNonNegativeIntegerArg(value)) continue;
-    throw new Error(`Action "${actionName}" needs "${field}" to be a non-negative integer`);
+    if (actionFieldIsEmpty(value)) continue;
+    const normalized = typeof value === 'string' ? value.trim() : value;
+    if (!isNonNegativeIntegerArg(normalized)) {
+      throw new Error(`Action "${actionName}" needs "${field}" to be a non-negative integer`);
+    }
+    if (normalized !== value) action[field] = normalized;
   }
   for (const [field, rule] of Object.entries(TYPED_ARG_RULES[actionName] ?? {})) {
     const value = action[field];
     if (value == null) continue;
-    if (!rule.ok(value)) {
+    if (rule.normalize && actionFieldIsEmpty(value)) continue;
+    const normalized = rule.integer && typeof value === 'string' ? value.trim() : value;
+    if (!rule.ok(normalized)) {
       throw new Error(`Action "${actionName}" needs "${field}" to be ${rule.need}`);
     }
-    if (rule.normalize) action[field] = rule.normalize(value);
+    if (rule.normalize) action[field] = rule.normalize(normalized);
+    else if (normalized !== value) action[field] = normalized;
   }
 }
 
@@ -1077,8 +1089,9 @@ function selectPageLogs({ history, consoleText, networkText, shownLogFailures })
 }
 const UNTRUSTED_START = '--- START UNTRUSTED PAGE CONTENT ---';
 const UNTRUSTED_END = '--- END UNTRUSTED PAGE CONTENT ---';
-const UNTRUSTED_MARKER = /(START|END)\s+UNTRUSTED\s+PAGE\s+CONTENT/gi;
 const UNTRUSTED_INVISIBLE = /[\p{Cf}\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/u;
+const UNTRUSTED_MARK = /\p{M}/u;
+const UNTRUSTED_LETTER = /^\p{L}$/u;
 const UNTRUSTED_CONFUSABLES = new Map([
   ['А', 'A'], ['В', 'B'], ['Е', 'E'], ['Н', 'H'], ['К', 'K'], ['М', 'M'], ['О', 'O'], ['Р', 'P'], ['С', 'C'], ['Т', 'T'], ['Х', 'X'],
   ['а', 'a'], ['е', 'e'], ['о', 'o'], ['р', 'p'], ['с', 'c'], ['у', 'y'], ['х', 'x'],
@@ -1093,8 +1106,9 @@ function markerSkeleton(source) {
     const start = i;
     i += char.length;
     if (UNTRUSTED_INVISIBLE.test(char)) continue;
-    const normalized = char.normalize('NFKC');
+    const normalized = char.normalize('NFKD');
     for (const piece of normalized) {
+      if (UNTRUSTED_INVISIBLE.test(piece) || UNTRUSTED_MARK.test(piece)) continue;
       skeleton += UNTRUSTED_CONFUSABLES.get(piece) ?? piece;
       for (let j = 0; j < piece.length; j += 1) origin.push({ start, end: i });
     }
@@ -1102,15 +1116,75 @@ function markerSkeleton(source) {
   return { skeleton, origin };
 }
 
+function readSkeletonChar(text, index) {
+  const unit = text.charCodeAt(index);
+  if (Number.isNaN(unit)) return null;
+  if (unit >= 0xd800 && unit <= 0xdbff && index + 1 < text.length) {
+    const next = text.charCodeAt(index + 1);
+    if (next >= 0xdc00 && next <= 0xdfff) return { char: text.slice(index, index + 2), end: index + 2 };
+  }
+  return { char: text[index], end: index + 1 };
+}
+
+function matchMarkerWord(skeleton, index, word) {
+  let i = index;
+  let ascii = true;
+  for (const expected of word) {
+    const read = readSkeletonChar(skeleton, i);
+    if (!read) return null;
+    const { char } = read;
+    const sameLetter = char.toUpperCase() === expected;
+    const otherLetter = !sameLetter && char.charCodeAt(0) > 127 && UNTRUSTED_LETTER.test(char);
+    if (!sameLetter && !otherLetter) return null;
+    if (char.charCodeAt(0) > 127) ascii = false;
+    i = read.end;
+  }
+  return { end: i, ascii };
+}
+
+function matchMarkerPhrase(skeleton, index) {
+  const startWord = matchMarkerWord(skeleton, index, 'START');
+  const endWord = startWord ? null : matchMarkerWord(skeleton, index, 'END');
+  const head = startWord || endWord;
+  if (!head) return null;
+  let cursor = head.end;
+  for (const word of ['UNTRUSTED', 'PAGE', 'CONTENT']) {
+    const gap = /^\s+/.exec(skeleton.slice(cursor));
+    if (!gap) return null;
+    const part = matchMarkerWord(skeleton, cursor + gap[0].length, word);
+    if (!part) return null;
+    cursor = part.end;
+  }
+  const label = head.ascii ? skeleton.slice(index, head.end) : (startWord ? 'START' : 'END');
+  return { index, end: cursor, label };
+}
+
+function markerPhrases(skeleton) {
+  const matches = [];
+  let i = 0;
+  while (i < skeleton.length) {
+    const found = matchMarkerPhrase(skeleton, i);
+    if (!found) {
+      i = readSkeletonChar(skeleton, i)?.end ?? i + 1;
+      continue;
+    }
+    matches.push(found);
+    i = found.end;
+  }
+  return matches;
+}
+
 function neutralizeUntrustedMarkers(text) {
   const source = String(text || '');
   const { skeleton, origin } = markerSkeleton(source);
+  if (origin.length === 0) return source;
   let out = '';
   let last = 0;
-  for (const match of skeleton.matchAll(new RegExp(UNTRUSTED_MARKER.source, 'gi'))) {
-    const start = origin[match.index].start;
-    const end = origin[match.index + match[0].length - 1].end;
-    out += `${source.slice(last, start)}[${match[1]} UNTRUSTED PAGE CONTENT (quoted)]`;
+  for (const match of markerPhrases(skeleton)) {
+    const start = origin[match.index]?.start;
+    const end = origin[match.end - 1]?.end;
+    if (start == null || end == null || start < last) continue;
+    out += `${source.slice(last, start)}[${match.label} UNTRUSTED PAGE CONTENT (quoted)]`;
     last = end;
   }
   return out + source.slice(last);

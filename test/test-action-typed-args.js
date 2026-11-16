@@ -69,6 +69,33 @@ test('args values are checked against their enums and integer types, not only to
   assert.equal(extractAndValidateAction(JSON.stringify({ action: 'extract_table', format: 'JSON', reason: 'read table' })).format, 'json');
 });
 
+test('empty optional integers and enums stay absent, and spaced integers are trimmed', () => {
+  assert.equal(extractAndValidateAction({ action: 'close_tab', tabId: '' }).action, 'close_tab');
+  assert.equal(extractAndValidateAction({ action: 'click', ref: 3, toRef: '' }).toRef, '');
+  assert.equal(extractAndValidateAction({ action: 'wait', text: 'hello', timeoutMs: '' }).timeoutMs, '');
+  assert.equal(extractAndValidateAction({ action: 'scroll', direction: '' }).direction, '');
+  assert.equal(extractAndValidateAction({ action: 'scroll', direction: '   ' }).direction, '   ');
+  assert.equal(extractAndValidateAction({ action: 'click', ref: ' 3 ' }).ref, '3');
+  assert.equal(extractAndValidateAction({ action: 'scroll', direction: 'down', amount: ' 12 ' }).amount, '12');
+  assert.throws(() => extractAndValidateAction({ action: 'click', ref: ' 3px ' }), /"ref" to be a non-negative integer/);
+});
+
+test('a parsed non-action does not hide a later action', () => {
+  const done = JSON.stringify({ action: 'done', message: 'hi', reason: 'finish' });
+  assert.equal(extractAndValidateAction(`Plan [1, 2] then: ${done}`).message, 'hi');
+  assert.equal(extractAndValidateAction(`Use {} for defaults. ${done}`).message, 'hi');
+  assert.equal(extractAndValidateAction(`I will pass ["ref"] and then: ${done}`).message, 'hi');
+  assert.equal(extractAndValidateAction(`{"note":1} ${done}`).message, 'hi');
+  assert.throws(() => extractAndValidateAction('{"note":1}'), /Missing "action" string field/);
+  assert.throws(() => extractAndValidateAction('Plan [1, 2] then: {"note":1}'), /Batch action 1 must be a JSON object/);
+});
+
+test('unclosed brackets before a valid action do not exhaust the scan', () => {
+  const noise = '{'.repeat(5) + 'x'.repeat(2000);
+  const action = JSON.stringify({ action: 'done', message: 'hi', reason: 'finish' });
+  assert.equal(extractAndValidateAction(`${noise} ${action}`).message, 'hi');
+});
+
 test('the first complete action is found in prose, fences, nested brackets and strings containing fences', () => {
   const done = (message) => JSON.stringify({ action: 'done', message, reason: 'finish' });
   const cases = [
