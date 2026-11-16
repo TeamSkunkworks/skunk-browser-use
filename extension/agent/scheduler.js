@@ -312,10 +312,10 @@ function upsertShortcut(list, shortcut, now) {
 
 function uniqueCommand(command, list) {
   const base = command.startsWith('/') ? command : '/' + command;
-  const taken = new Set(list.map((s) => s.command));
-  if (!taken.has(base)) return base;
+  const taken = new Set(list.map((s) => String(s.command).toLowerCase()));
+  if (!taken.has(base.toLowerCase())) return base;
   let n = 2;
-  while (taken.has(`${base}-${n}`)) n += 1;
+  while (taken.has(`${base}-${n}`.toLowerCase())) n += 1;
   return `${base}-${n}`;
 }
 
@@ -389,7 +389,7 @@ export class SchedulerManager {
   }
 
   async suggestTaskCommand() {
-    const taken = new Set((await this.getShortcuts()).map((item) => item.command));
+    const taken = new Set((await this.getShortcuts()).map((item) => String(item.command).toLowerCase()));
     let n = 1;
     while (taken.has(`/task-${n}`)) n += 1;
     return `/task-${n}`;

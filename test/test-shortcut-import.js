@@ -63,6 +63,18 @@ test('two entries with the same command inside one import are both kept under un
   assert.deepEqual(list.map((item) => [item.command, item.prompt]), [['/x', 'first'], ['/x-2', 'second']]);
 }));
 
+test('import renames case-insensitive collisions, including collisions within the backup', () => withScheduler(async (s) => {
+  await s.saveShortcut(incoming('/foo'), at(10, 8));
+  await s.saveShortcut(incoming('/FOO-2'), at(10, 8));
+  await s.importShortcuts([incoming('/Foo'), incoming('/foo')], at(10, 8));
+  assert.deepEqual((await s.getShortcuts(at(10, 8))).map((item) => item.command), ['/foo', '/FOO-2', '/Foo-3', '/foo-4']);
+}));
+
+test('suggested task commands skip case-insensitive collisions', () => withScheduler(async (s) => {
+  await s.saveShortcut(incoming('/Task-1'), at(10, 8));
+  assert.equal(await s.suggestTaskCommand(), '/task-2');
+}));
+
 test('imported recurring schedule does not fire for an occurrence that already passed at import time', () => withScheduler(async (s) => {
   await s.importShortcuts([incoming('/morning', { schedule: { enabled: true, type: 'daily', time: '09:00' } })], at(10, 14));
   const [saved] = await s.getShortcuts(at(10, 14));

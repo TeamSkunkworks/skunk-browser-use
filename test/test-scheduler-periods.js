@@ -357,6 +357,8 @@ test('a duplicate check ignores letter case, matching how MCP resolves shortcut 
 test('watch conditions compare the first number on the matching line and alert when no number can be read', () => {
   assert.equal(watchConditionMet({ kind: 'lte', value: 10000 }, 'price 9,500 won'), true);
   assert.equal(watchConditionMet({ kind: 'lte', value: 10000 }, 'price 12,000 won'), false);
+  assert.equal(watchConditionMet({ kind: 'lte', value: 1000000 }, 'price 1,234,567 won'), false);
+  assert.equal(watchConditionMet({ kind: 'gte', value: 12345678 }, 'price 12,345,678 won'), true);
   assert.equal(watchConditionMet({ kind: 'gte', value: 1.5 }, 'rating 1.6'), true);
   assert.equal(watchConditionMet({ kind: 'lte', value: 10 }, 'sold out'), true);
   assert.equal(watchConditionMet({ kind: 'absent' }, ''), true);
