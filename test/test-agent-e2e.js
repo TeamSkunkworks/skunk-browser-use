@@ -2971,3 +2971,46 @@ test('Scenarios 45-48: pause, resume with userNote, stop while paused, and error
   assert.strictEqual(loop48.isPaused, false);
   console.log('✓ Scenario 48 passed: Real query failures surface even if pause is requested.');
 });
+
+test('pause time does not count toward maxDurationMs', async () => {
+  setupMockChrome([{ id: 716, url: 'https://pause.example.com/', title: 'Pause' }]);
+  const cdp = new MockCdpController();
+  cdp.mockSnapshot = { url: 'https://pause.example.com/', title: 'Pause', visibleText: '메인', interactiveElements: [] };
+  const loop = new AgentLoop({ cdpController: cdp, maxDurationMs: 1000 });
+  const bridge = new MockBridgeClient([
+    { action: 'javascript', code: 'return 1', reason: 'run script' },
+    { action: 'done', message: '완료' },
+  ]);
+  const queryAction = bridge.queryAction.bind(bridge);
+  let queries = 0;
+  bridge.queryAction = async (params) => {
+    queries += 1;
+    if (queries === 2) {
+      assert.strictEqual(loop.pause(), true);
+      setTimeout(() => loop.resume(), 1200);
+    }
+    return queryAction(params);
+  };
+  const res = await loop.start({ goal: '일시정지 시간 제외', targetTabId: 716, bridgeClient: bridge });
+  assert.strictEqual(res.success, true, res.reason);
+});
+
+test('close_tab refuses a tabId that is not a positive integer and keeps the current tab open', async () => {
+  setupMockChrome([{ id: 717, url: 'https://close.example.com/', title: 'Close' }]);
+  const removed = [];
+  const originalRemove = globalThis.chrome.tabs.remove;
+  globalThis.chrome.tabs.remove = async (ids) => {
+    removed.push(ids);
+    return originalRemove(ids);
+  };
+  const cdp = new MockCdpController();
+  cdp.mockSnapshot = { url: 'https://close.example.com/', title: 'Close', visibleText: '메인', interactiveElements: [] };
+  const loop = new AgentLoop({ cdpController: cdp });
+  const bridge = new MockBridgeClient([
+    { action: 'close_tab', tabId: 'abc', reason: 'close' },
+    { action: 'done', message: '완료' },
+  ]);
+  const res = await loop.start({ goal: '잘못된 탭 번호', targetTabId: 717, bridgeClient: bridge });
+  assert.strictEqual(res.success, true, res.reason);
+  assert.deepStrictEqual(removed, []);
+});

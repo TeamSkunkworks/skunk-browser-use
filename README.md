@@ -186,7 +186,7 @@ npm run dev
 
 - 관찰에는 페이지 내용과 입력칸의 실제 값이 들어가므로 dev 모드는 개발할 때만 켜세요. 공유 토큰은 로그에 남지 않고, 페이지 텍스트에 섞인 제어 문자는 `\x1b`처럼 이스케이프해서 출력합니다.
 - 같은 추론 텍스트는 `action_result.reasoning`으로 확장에 전달되어 패널의 **생각 과정**에 액션의 `reason`과 함께 표시됩니다. 이 값은 dev 모드와 상관없이 채워집니다.
-- 현재 `agy`(1.3.3, Gemini 모델)는 스트림에 추론 문장을 싣지 않고 `thinking_tokens` 수치만 줍니다. 이때는 `agy reasoning not streamed (thinking N tokens)` 한 줄만 남고 `reasoning`은 빈 문자열입니다. 추론 문장은 `step_type`에 `think`·`reason`·`thought`가 들어간 스트림 이벤트(또는 `thinking`·`reasoning`·`thought` 필드)로 오면 자동으로 모아 로그와 패널에 넣습니다.
+- `agy` 1.3.3(Gemini 모델)에서는 스트림에 추론 문장을 싣지 않고 `thinking_tokens` 수치만 줬습니다. 1.4.2에서 같은 동작인지는 재확인하지 않았습니다. 이때는 `agy reasoning not streamed (thinking N tokens)` 한 줄만 남고 `reasoning`은 빈 문자열입니다. 추론 문장은 `step_type`에 `think`·`reason`·`thought`가 들어간 스트림 이벤트(또는 `thinking`·`reasoning`·`thought` 필드)로 오면 자동으로 모아 로그와 패널에 넣습니다.
 - `AGY_BRIDGE_DEV_LOG=<경로>`를 지정하면 dev 로그와 같은 내용을 한 줄에 한 이벤트씩 JSON Lines(UTF-8) 형식으로 파일에도 남깁니다. 각 줄은 `ts`, `runId`, `step`, `attempt`, `kind`(`stdin.preamble`·`stdin.goal`·`stdin.observation`·`stdin.retry`·`reasoning`·`action`·`rejected`·`error`), `text`(또는 `data`) 필드를 가집니다.
 - 프리앰블(`stdin.preamble`)은 파일 크기와 컨텍스트 낭비를 줄이기 위해 첫 기록에만 본문(`text`)을 남기고, 이후 동일 내용에는 `hash`와 `length`만 남기며 본문(`omitted: true`)을 생략합니다.
 

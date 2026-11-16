@@ -512,3 +512,10 @@ test('invisible and bidirectional characters cannot bypass click confirmation', 
     assert.equal(classifyRiskyAction({ action: { action: 'click', ref: 2 }, targetElement: { ariaLabel }, currentUrl: 'https://example.com' })?.kind, 'risky_click', ariaLabel);
   }
 });
+
+test('protocol-relative URLs take loopback only from the real host and URLs with userinfo are refused', () => {
+  assert.strictEqual(normalizeUrl('//localhost:1@evil.com/'), null);
+  assert.strictEqual(normalizeUrl('https://localhost@evil.com/'), null);
+  assert.strictEqual(normalizeUrl('//evil.com/localhost:1'), 'https://evil.com/localhost:1');
+  assert.strictEqual(normalizeUrl('//localhost:3000'), 'http://localhost:3000/');
+});
