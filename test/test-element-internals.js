@@ -201,11 +201,14 @@ test('observation lists rowheader and cell rows, pressed states, escaped names, 
 <button aria-pressed="false">Bold</button>
 <button aria-pressed="mixed">Underline</button>
 <button>Say "hello" now</button>
+<input aria-label="Quote" value='He said "no"'>
 <pre>def f():
     return 1</pre>
 <a href="/item/0">Read more</a>
 <a href="/item/1">Read more</a>
 <p style="opacity:0">OPACITY_ZERO_TEXT</p>
+<div style="position:absolute;clip:rect(0,0,0,0)">HIDDEN_WORD_RECT</div>
+<div style="clip-path:inset(50%)">HIDDEN_WORD_INSET</div>
 <div style="clip-path:inset(100%)"><button>Clipped</button></div>
 <p>VISIBLE_MARKER</p>`);
     const snapshot = await ctl.takeSnapshot(1);
@@ -215,11 +218,13 @@ test('observation lists rowheader and cell rows, pressed states, escaped names, 
     assert.match(lines, /button "Bold" pressed=false/);
     assert.match(lines, /button "Underline" pressed=mixed/);
     assert.match(lines, /button "Say \\"hello\\" now"/);
+    assert.match(lines, /textbox "Quote" value="He said \\"no\\""/);
     assert.match(lines, /link "Read more" href="\/item\/0"/);
     assert.match(lines, /link "Read more" href="\/item\/1"/);
     assert.match(lines, /button "Clipped" \(clipped\)/);
     assert.match(snapshot.visibleText, /def f\(\):\n    return 1/);
     assert.match(snapshot.visibleText, /VISIBLE_MARKER/);
     assert.doesNotMatch(snapshot.visibleText, /OPACITY_ZERO_TEXT/);
+    assert.doesNotMatch(snapshot.visibleText, /HIDDEN_WORD_RECT|HIDDEN_WORD_INSET|Clipped/);
   });
 });
