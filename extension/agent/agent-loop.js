@@ -364,7 +364,6 @@ export class AgentLoop {
     onPauseStateChange,
     onObservation,
     onMetrics,
-    allowedUploadDirs,
     isScheduled = false,
     maxSteps = null,
     maxDurationMs = null,
@@ -388,7 +387,6 @@ export class AgentLoop {
     this.onPauseStateChange = onPauseStateChange || (() => {});
     this.onObservation = (entry) => onObservation?.(this.secretVault.redact(entry));
     this.onMetrics = onMetrics || (() => {});
-    this.allowedUploadDirs = allowedUploadDirs || [];
     this.isScheduled = Boolean(isScheduled);
     this.maxSteps = maxSteps != null ? maxSteps : (this.isScheduled ? 30 : 50);
     this.maxDurationMs = maxDurationMs != null ? maxDurationMs : (this.isScheduled ? 300000 : 900000);
@@ -2148,12 +2146,11 @@ export class AgentLoop {
 
       case 'upload': {
         const goalAndContext = [this.goal, ...(this.threadContext || []).map((t) => t.goal || '')].join('\n');
-        const allowedDirs = this.allowedUploadDirs || [];
         const filesToCheck = [];
         if (Array.isArray(action.files)) filesToCheck.push(...action.files);
         if (action.path || action.text) filesToCheck.push(action.path || action.text);
         for (const file of filesToCheck) {
-          if (!isUploadPathAllowed(file, { allowedContext: goalAndContext, allowedDirs })) {
+          if (!isUploadPathAllowed(file, { allowedContext: goalAndContext })) {
             return { ok: false, reason: 'path_not_allowed' };
           }
         }
@@ -2162,7 +2159,6 @@ export class AgentLoop {
           path: action.path || action.text || '',
           files: action.files,
           allowedContext: goalAndContext,
-          allowedDirs,
           ...frame,
         });
       }
