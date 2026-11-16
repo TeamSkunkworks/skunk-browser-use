@@ -123,7 +123,32 @@ const NAMED_KEYS = {
   space: { key: ' ', code: 'Space', vk: 32, text: ' ' },
 };
 
-const SHIFTED_DIGITS = { 1: '!', 2: '@', 3: '#', 4: '$', 5: '%', 6: '^', 7: '&', 8: '*', 9: '(', 0: ')' };
+const US_SYMBOL_KEYS = Object.fromEntries([
+  ['1', '!', 'Digit1', 49],
+  ['2', '@', 'Digit2', 50],
+  ['3', '#', 'Digit3', 51],
+  ['4', '$', 'Digit4', 52],
+  ['5', '%', 'Digit5', 53],
+  ['6', '^', 'Digit6', 54],
+  ['7', '&', 'Digit7', 55],
+  ['8', '*', 'Digit8', 56],
+  ['9', '(', 'Digit9', 57],
+  ['0', ')', 'Digit0', 48],
+  [';', ':', 'Semicolon', 186],
+  ['=', '+', 'Equal', 187],
+  [',', '<', 'Comma', 188],
+  ['-', '_', 'Minus', 189],
+  ['.', '>', 'Period', 190],
+  ['/', '?', 'Slash', 191],
+  ['`', '~', 'Backquote', 192],
+  ['[', '{', 'BracketLeft', 219],
+  ['\\', '|', 'Backslash', 220],
+  [']', '}', 'BracketRight', 221],
+  ["'", '"', 'Quote', 222],
+].flatMap(([unshifted, shifted, code, vk]) => [
+  [unshifted, { shifted, code, vk }],
+  [shifted, { shifted, code, vk }],
+]));
 
 function namedKey(name) {
   const lower = String(name ?? '').toLowerCase().trim();
@@ -159,10 +184,11 @@ export function keyDescriptor(name, modifiers = 0) {
       code = `Key${upper}`;
       vk = upper.charCodeAt(0);
       if (shifted) key = upper;
-    } else if (/[0-9]/.test(raw)) {
-      code = `Digit${raw}`;
-      vk = raw.charCodeAt(0);
-      if (shifted) key = SHIFTED_DIGITS[raw] ?? raw;
+    } else if (Object.hasOwn(US_SYMBOL_KEYS, raw)) {
+      const symbol = US_SYMBOL_KEYS[raw];
+      code = symbol.code;
+      vk = symbol.vk;
+      if (shifted) key = symbol.shifted;
     }
     return { key, code, windowsVirtualKeyCode: vk, text: shortcut ? undefined : key };
   }
