@@ -710,6 +710,7 @@ const isNonNegativeIntegerArg = (value) => {
 
 const oneOfArg = (values) => ({
   ok: (value) => typeof value === 'string' && values.includes(value.trim().toLowerCase()),
+  normalize: (value) => value.trim().toLowerCase(),
   need: `one of ${values.map((item) => `"${item}"`).join(', ')}`,
 });
 
@@ -745,8 +746,11 @@ function requireActionArgs(action, actionName) {
   }
   for (const [field, rule] of Object.entries(TYPED_ARG_RULES[actionName] ?? {})) {
     const value = action[field];
-    if (value == null || rule.ok(value)) continue;
-    throw new Error(`Action "${actionName}" needs "${field}" to be ${rule.need}`);
+    if (value == null) continue;
+    if (!rule.ok(value)) {
+      throw new Error(`Action "${actionName}" needs "${field}" to be ${rule.need}`);
+    }
+    if (rule.normalize) action[field] = rule.normalize(value);
   }
 }
 
@@ -1079,16 +1083,24 @@ const UNTRUSTED_CONFUSABLES = new Map([
   ['Ν', 'N'], ['Ο', 'O'], ['Ε', 'E'], ['Α', 'A'], ['Τ', 'T'], ['Ι', 'I'], ['ο', 'o'], ['ν', 'v'], ['ι', 'i'],
 ]);
 
-function neutralizeUntrustedMarkers(text) {
-  const source = String(text || '');
+function markerSkeleton(source) {
   let skeleton = '';
   const origin = [];
   for (let i = 0; i < source.length; i += 1) {
     const char = source[i];
     if (UNTRUSTED_INVISIBLE.test(char)) continue;
-    skeleton += UNTRUSTED_CONFUSABLES.get(char) ?? char;
-    origin.push(i);
+    const normalized = char.normalize('NFKC');
+    for (const piece of normalized) {
+      skeleton += UNTRUSTED_CONFUSABLES.get(piece) ?? piece;
+      origin.push(i);
+    }
   }
+  return { skeleton, origin };
+}
+
+function neutralizeUntrustedMarkers(text) {
+  const source = String(text || '');
+  const { skeleton, origin } = markerSkeleton(source);
   let out = '';
   let last = 0;
   for (const match of skeleton.matchAll(new RegExp(UNTRUSTED_MARKER.source, 'gi'))) {
@@ -1256,8 +1268,8 @@ function pageSections({ interactiveElements, snapshotText, compactText }) {
 export function pageIdentities({ url, interactiveElements, snapshotText, overflowNote, compactText }) {
   const { elements, visibleText } = pageSections({ interactiveElements, snapshotText, compactText });
   return {
-    elements: JSON.stringify([oneLine(url, OBSERVATION_URL_LENGTH), elements, String(overflowNote ?? '')]),
-    text: JSON.stringify([oneLine(url, OBSERVATION_URL_LENGTH), visibleText]),
+    elements: JSON.stringify([oneLine(url), elements, String(overflowNote ?? '')]),
+    text: JSON.stringify([oneLine(url), visibleText]),
   };
 }
 

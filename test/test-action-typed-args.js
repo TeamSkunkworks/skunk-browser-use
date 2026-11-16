@@ -63,8 +63,10 @@ test('args values are checked against their enums and integer types, not only to
   ]) {
     assert.throws(() => extractAndValidateAction(JSON.stringify(input)), undefined, JSON.stringify(input));
   }
-  assert.equal(extractAndValidateAction(JSON.stringify({ action: 'scroll', direction: 'Up', reason: 'scroll' })).direction, 'Up');
-  assert.equal(extractAndValidateAction(JSON.stringify({ action: 'wait', args: { state: 'hidden', timeoutMs: 100 }, reason: 'wait' })).state, 'hidden');
+  assert.equal(extractAndValidateAction(JSON.stringify({ action: 'scroll', direction: 'Up', reason: 'scroll' })).direction, 'up');
+  assert.equal(extractAndValidateAction(JSON.stringify({ action: 'scroll', args: { direction: ' up ' }, reason: 'scroll' })).direction, 'up');
+  assert.equal(extractAndValidateAction(JSON.stringify({ action: 'wait', args: { state: 'Hidden', timeoutMs: 100 }, reason: 'wait' })).state, 'hidden');
+  assert.equal(extractAndValidateAction(JSON.stringify({ action: 'extract_table', format: 'JSON', reason: 'read table' })).format, 'json');
 });
 
 test('the first complete action is found in prose, fences, nested brackets and strings containing fences', () => {
