@@ -194,7 +194,7 @@ function renderConfirmRiskyActionsUI() {
   }
   toggleSchedFields();
   if (dockNoteText) {
-    dockNoteText.textContent = confirmRiskyActions ? '위험 동작 전 확인이 켜져 있습니다' : '확인 없이 바로 실행됩니다';
+    dockNoteText.textContent = t(confirmRiskyActions ? 'dock.confirm' : 'dock.note');
   }
 }
 function modelChipLabel(id) {
@@ -560,6 +560,7 @@ themeQuery?.addEventListener?.('change', () => applyUiTheme(uiThemePreference));
 
 function renderLocale() {
   applyTranslations();
+  renderConfirmRiskyActionsUI();
   renderPromptPlaceholder();
   const defaultModelOption = composerModelSelect?.querySelector('option[value="default"]');
   if (defaultModelOption) defaultModelOption.textContent = modelChipLabel('default');
@@ -1916,7 +1917,7 @@ function buildStepItem(entry) {
       ${entry.reason ? `<div class="step-reason">${escapeHtml(entry.reason)}</div>` : ''}
     </div>
     ${failed
-      ? `<span class="step-tag">${escapeHtml(entry.status || t('step.retry'))}</span>`
+      ? `<span class="step-tag">${escapeHtml(!entry.status || entry.status === STEP_RETRY_STATUS ? t('step.retry') : entry.status)}</span>`
       : `<span class="step-state" title="${t('step.done')}">${icon('check', 14)}</span>`}
   `;
   return item;
@@ -2056,11 +2057,11 @@ function renderInThreadDone(message, turn, followups) {
 }
 
 function promptUserRiskyConfirmation(turn, info) {
-  setTurnStatus(turn, '확인 대기 중');
+  setTurnStatus(turn, t('risk.waiting'));
   const actionText = secretVault.redact(info.detail ? `${info.actionLabel} — ${info.detail}` : info.actionLabel);
-  const hostText = secretVault.redact(info.targetHost || '(알 수 없음)');
+  const hostText = secretVault.redact(info.targetHost || t('risk.unknown'));
 
-  const skipButton = info.action === 'observe_origin' ? '' : '<button type="button" class="btn btn-secondary btn-sm" data-decision="skip">이번 동작 건너뛰기</button>';
+  const skipButton = info.action === 'observe_origin' ? '' : `<button type="button" class="btn btn-secondary btn-sm" data-decision="skip">${escapeHtml(t('risk.skip'))}</button>`;
   const card = document.createElement('div');
   card.className = 'confirm-card';
   card.setAttribute('role', 'alertdialog');
@@ -2068,17 +2069,17 @@ function promptUserRiskyConfirmation(turn, info) {
     <div class="confirm-card-head">
       <span class="confirm-card-icon">${icon('alert', 14)}</span>
       <div class="confirm-card-body">
-        <div class="confirm-card-title">실행 전 확인</div>
+        <div class="confirm-card-title">${escapeHtml(t('risk.title'))}</div>
         <div class="confirm-card-meta">
-          <span class="confirm-card-action">동작: ${escapeHtml(actionText)}</span>
-          <span>대상 호스트: <span class="confirm-card-host">${escapeHtml(hostText)}</span></span>
+          <span class="confirm-card-action">${escapeHtml(t('risk.action'))} ${escapeHtml(actionText)}</span>
+          <span>${escapeHtml(t('risk.host'))} <span class="confirm-card-host">${escapeHtml(hostText)}</span></span>
         </div>
       </div>
     </div>
     <div class="confirm-card-actions">
-      <button type="button" class="btn btn-primary btn-sm" data-decision="allow">허용</button>
+      <button type="button" class="btn btn-primary btn-sm" data-decision="allow">${escapeHtml(t('risk.allow'))}</button>
       ${skipButton}
-      <button type="button" class="btn btn-secondary btn-sm" data-decision="stop">실행 중지</button>
+      <button type="button" class="btn btn-secondary btn-sm" data-decision="stop">${escapeHtml(t('risk.stop'))}</button>
     </div>
     <div class="confirm-card-status hidden"></div>
   `;
@@ -2089,9 +2090,9 @@ function promptUserRiskyConfirmation(turn, info) {
   const buttons = Array.from(card.querySelectorAll('button[data-decision]'));
   const statusEl = card.querySelector('.confirm-card-status');
   const decisionLabels = {
-    allow: '허용됨',
-    skip: '이번 동작 건너뜀',
-    stop: '실행 중지됨',
+    allow: t('risk.allowed'),
+    skip: t('risk.skipped'),
+    stop: t('risk.stopped'),
   };
 
   return new Promise((resolve) => {
@@ -2103,10 +2104,10 @@ function promptUserRiskyConfirmation(turn, info) {
       card.classList.add('is-resolved');
       for (const button of buttons) button.disabled = true;
       if (statusEl) {
-        statusEl.textContent = decisionLabels[decision] || '처리됨';
+        statusEl.textContent = decisionLabels[decision] || t('risk.resolved');
         statusEl.classList.remove('hidden');
       }
-      if (decision !== 'stop') setTurnStatus(turn, '작업 진행 중');
+      if (decision !== 'stop') setTurnStatus(turn, t('risk.running'));
       resolve(decision);
     };
     const onAbort = () => settle('stop');
@@ -2203,7 +2204,7 @@ function describeShortcutMeta(item) {
   if (budget) parts.push(t('sched.meta.tokens', { count: budget.toLocaleString(numberLocale()) }));
   if (item.schedule?.enabled && item.closeTabsOnSuccess === true) parts.push(t('sched.meta.closeTabs'));
   if (item.notifyOnChangeOnly === true) parts.push(t('sched.notifyChanges'));
-  if (item.schedule?.enabled && item.allowRisky === true) parts.push('위험 동작 허용');
+  if (item.schedule?.enabled && item.allowRisky === true) parts.push(t('risk.scheduleAllowed'));
   if (item.replayPath) parts.push(t('sched.meta.replay'));
   return parts.join(' · ');
 }

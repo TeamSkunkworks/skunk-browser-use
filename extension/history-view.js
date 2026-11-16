@@ -326,6 +326,7 @@ export function createHistoryView({
 
   async function open({ threadId = null } = {}) {
     drawer.classList.remove('hidden');
+    refresh();
     syncBackgroundInert(drawer);
     if (threadId) {
       await showDetail(threadId);
@@ -423,10 +424,10 @@ export function createHistoryView({
   }
 
   function refresh() {
-    if (!isOpen()) return;
     const nextExports = exportActions(listExportThreads, true);
     listExports.replaceWith(nextExports);
     listExports = nextExports;
+    if (!isOpen()) return;
     syncDateRangeError();
     if (openThreadId) {
       showDetail(openThreadId);

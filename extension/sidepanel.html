@@ -90,8 +90,8 @@
         <label class="sr-only" for="promptInput" data-i18n="composer.promptLabel">요청 입력</label>
         <textarea id="promptInput" class="composer-input" rows="1" placeholder="무엇이든 시켜보세요  ·  / 로 단축키" data-i18n-placeholder="composer.promptPlaceholder"></textarea>
         <div class="allowed-hosts-row hidden" id="allowedHostsRow">
-          <label class="sr-only" for="allowedHostsInput">이번 실행 허용 호스트</label>
-          <input type="text" id="allowedHostsInput" class="allowed-hosts-input" placeholder="이번 실행 허용 호스트 (선택, 예: example.com)" autocomplete="off" spellcheck="false">
+          <label class="sr-only" for="allowedHostsInput" data-i18n="hosts.label">이번 실행 허용 호스트</label>
+          <input type="text" id="allowedHostsInput" data-i18n-placeholder="hosts.placeholder" class="allowed-hosts-input" placeholder="이번 실행 허용 호스트 (선택, 예: example.com)" autocomplete="off" spellcheck="false">
         </div>
         <div class="composer-row">
           <button type="button" class="tab-chip" id="tabContextPill" title="대상 탭" data-i18n-title="composer.targetTab" aria-expanded="false" aria-controls="tabPicker">
@@ -259,8 +259,8 @@
             </div>
             <div class="row">
               <div class="row-text">
-                <label class="row-label" for="drawerConfirmRiskyActionsToggle">위험 동작 전 확인</label>
-                <span class="row-hint">새 출처 이동, 결제·신원 입력, 결제·삭제·발송·전송 클릭, 파일 업로드, 기존 탭 닫기 전에 확인합니다</span>
+                <label class="row-label" for="drawerConfirmRiskyActionsToggle" data-i18n="risk.setting">위험 동작 전 확인</label>
+                <span class="row-hint" data-i18n="risk.hint">새 출처 이동, 결제·신원 입력, 결제·삭제·발송·전송 클릭, 파일 업로드, 기존 탭 닫기 전에 확인합니다</span>
               </div>
               <input type="checkbox" id="drawerConfirmRiskyActionsToggle" class="switch" role="switch">
             </div>
@@ -542,8 +542,8 @@
             <div class="form-field hidden" id="schedAllowRiskyField">
               <div class="form-option">
                 <div class="row-text">
-                  <label class="row-label" for="schedAllowRisky">위험 동작 확인 없이 실행</label>
-                  <span class="row-hint">예약 실행에서 일부 위험 동작을 확인 없이 실행합니다. 결제·신원 입력과 위험 이름이 감지된 클릭은 멈춥니다</span>
+                  <label class="row-label" for="schedAllowRisky" data-i18n="risk.schedule">위험 동작 확인 없이 실행</label>
+                  <span class="row-hint" data-i18n="risk.scheduleHint">예약 실행에서 일부 위험 동작을 확인 없이 실행합니다. 결제·신원 입력과 위험 이름이 감지된 클릭은 멈춥니다</span>
                 </div>
                 <input type="checkbox" id="schedAllowRisky" class="switch" role="switch">
               </div>
