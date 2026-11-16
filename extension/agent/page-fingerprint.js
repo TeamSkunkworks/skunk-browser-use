@@ -104,10 +104,20 @@ function controlFromObservation(el) {
   };
 }
 
-export function normalizeVolatileText(value) {
+const CLOCK_TOKEN = /(?:(?:오전|오후)\s*)?\b\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:[ap]m|오전|오후))?(?![A-Za-z0-9])/gi;
+const KOREAN_CLOCK_TOKEN = /(?:(?:오전|오후)\s*)?\b\d{1,2}\s*시(?!간)(?:\s*\d{1,2}\s*분(?:\s*\d{1,2}\s*초)?)?/g;
+const MERIDIEM_HOUR = /\b\d{1,2}\s*[ap]m\b/gi;
+const CURRENCY_AMOUNT = '(?:\\d{1,3}(?:[.,]\\d{3})+|\\d+)(?:[.,]\\d+)?';
+const CURRENCY_PREFIX = new RegExp(`(?:US\\$|[$€£¥₩￦]|\\b(?:USD|EUR|GBP|JPY|KRW|CNY)(?=\\s*\\d))\\s*${CURRENCY_AMOUNT}`, 'gi');
+const CURRENCY_SUFFIX = new RegExp(`${CURRENCY_AMOUNT}\\s*(?:[$€£¥₩￦]|\\b(?:USD|EUR|GBP|JPY|KRW|CNY)\\b|원|달러|엔|유로)(?![가-힣A-Za-z])`, 'gi');
+
+function normalizeVolatileText(value) {
   return String(value ?? '')
-    .replace(/\d+(?:[.,]\d+)*/g, '#')
-    .replace(/\b(?:am|pm)\b/gi, '#');
+    .replace(CLOCK_TOKEN, '#')
+    .replace(KOREAN_CLOCK_TOKEN, '#')
+    .replace(MERIDIEM_HOUR, '#')
+    .replace(CURRENCY_PREFIX, '#')
+    .replace(CURRENCY_SUFFIX, '#');
 }
 
 export function pageSignature(snapshot, { normalizeVolatile = false } = {}) {

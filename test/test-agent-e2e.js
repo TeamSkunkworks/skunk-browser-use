@@ -3015,7 +3015,7 @@ test('close_tab refuses a tabId that is not a positive integer and keeps the cur
   assert.deepStrictEqual(removed, []);
 });
 
-test('stall guard stops repeated clicks when only volatile numbers in visibleText change (#999)', async () => {
+test('stall guard stops repeated clicks when only clock and currency text changes (#999)', async () => {
   setupMockChrome([{ id: 999, url: 'https://ticker.example.com/', title: 'Ticker' }]);
   const cdp = new MockCdpController();
   let tick = 0;
@@ -3024,7 +3024,7 @@ test('stall guard stops repeated clicks when only volatile numbers in visibleTex
     return {
       url: 'https://ticker.example.com/',
       title: 'Ticker',
-      visibleText: `Live price updated ${tick} (12:34:${String(tick).padStart(2, '0')} PM)`,
+      visibleText: `Live price $${tick}.50 at 12:34:${String(tick).padStart(2, '0')} PM`,
       interactiveElements: [{ ref: 1, tag: 'button', role: 'button', text: 'Refresh' }],
     };
   };
@@ -3062,7 +3062,7 @@ test('stall guard stops repeated clicks when only volatile numbers in visibleTex
     return {
       url: 'https://ticker.example.com/article',
       title: 'Article',
-      visibleText: `Live clock ${readTick}`,
+      visibleText: `Live clock 09:${String(readTick).padStart(2, '0')} AM`,
       interactiveElements: [],
     };
   };
@@ -3080,4 +3080,40 @@ test('stall guard stops repeated clicks when only volatile numbers in visibleTex
   });
   assert.strictEqual(readRes.success, true, readRes.reason);
   assert.strictEqual(readCdp.executedActions.filter((entry) => entry.type === 'read').length, 8);
+});
+
+test('stall guard treats a bare quantity change as progress (#999)', async () => {
+  setupMockChrome([{ id: 1001, url: 'https://shop.example.com/cart', title: 'Cart' }]);
+  const cdp = new MockCdpController();
+  let tick = 0;
+  cdp.takeSnapshot = async () => {
+    tick += 1;
+    return {
+      url: 'https://shop.example.com/cart',
+      title: 'Cart',
+      visibleText: `Quantity ${tick}`,
+      interactiveElements: [{ ref: 1, tag: 'button', role: 'button', text: '+' }],
+    };
+  };
+  const logs = [];
+  const actions = Array.from({ length: 8 }, () => ({
+    action: 'click',
+    ref: 1,
+    reason: 'Increase quantity',
+  }));
+  actions.push({ action: 'done', message: '수량 반영' });
+  const loop = new AgentLoop({
+    cdpController: cdp,
+    maxSteps: 12,
+    maxUnchangedSteps: 6,
+    onStepLog: (entry) => logs.push(entry),
+  });
+  const res = await loop.start({
+    goal: '수량을 여덟 번 올린다',
+    targetTabId: 1001,
+    bridgeClient: new MockBridgeClient(actions),
+  });
+  assert.strictEqual(res.success, true, res.reason);
+  assert.strictEqual(cdp.executedActions.filter((entry) => entry.type === 'click').length, 8);
+  assert.strictEqual(logs.filter((entry) => entry.action === 'stall').length, 0);
 });

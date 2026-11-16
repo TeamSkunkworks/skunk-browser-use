@@ -900,9 +900,44 @@ async function testSensitiveDataMasking() {
       );
     }
     assert.strictEqual(
-      stallSignature(snap(elements, 'Live price updated 9 at 09:59 AM')),
-      stallSignature(snap(elements, 'Live price updated 100 at 10:00 PM')),
-      'stallSignature must ignore volatile numbers and clock tokens in visibleText',
+      stallSignature(snap(elements, 'Live price $1,234.50 at 09:59 AM')),
+      stallSignature(snap(elements, 'Live price $9.00 at 10:00:01 PM')),
+      'stallSignature must ignore clock and currency tokens in visibleText',
+    );
+    assert.strictEqual(
+      stallSignature(snap(elements, '시세 1,200원 오후 3시 5분')),
+      stallSignature(snap(elements, '시세 85,000원 오전 11시 59분 10초')),
+      'stallSignature must ignore won amounts and Korean clock text',
+    );
+    assert.strictEqual(
+      stallSignature({ ...snap(elements, 'Same'), overflowNote: 'Total $12.00 at 09:59 AM' }),
+      stallSignature({ ...snap(elements, 'Same'), overflowNote: 'Total €1,500.00 at 10:00 PM' }),
+      'stallSignature must ignore volatile tokens in the overflow note',
+    );
+    assert.notStrictEqual(
+      pageSignature(snap(elements, 'Live price $9.00 at 09:59 AM')),
+      pageSignature(snap(elements, 'Live price $10.00 at 10:00 PM')),
+      'pageSignature must still change when only clock or currency text changes',
+    );
+    assert.notStrictEqual(
+      stallSignature(snap(elements, 'Quantity 3')),
+      stallSignature(snap(elements, 'Quantity 4')),
+      'stallSignature must treat a bare quantity change as progress',
+    );
+    assert.notStrictEqual(
+      stallSignature(snap(elements, 'March 15')),
+      stallSignature(snap(elements, 'March 16')),
+      'stallSignature must treat a calendar day change as progress',
+    );
+    assert.notStrictEqual(
+      stallSignature(snap(elements, '배송 3시간')),
+      stallSignature(snap(elements, '배송 4시간')),
+      'stallSignature must treat a duration change as progress',
+    );
+    assert.notStrictEqual(
+      stallSignature(snap(elements, 'Live price updated 9')),
+      stallSignature(snap(elements, 'Live price updated 100')),
+      'stallSignature must keep a bare counter that is not a clock or currency amount',
     );
     assert.notStrictEqual(
       stallSignature(snap(elements, 'Live price updated 9')),
