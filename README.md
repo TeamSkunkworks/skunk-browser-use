@@ -144,6 +144,7 @@ npm start
 | `AGY_EXTENSION_ID` | `nefibgmnajbbgfafiohbgiekcdfocaci` | 브리지가 `/token`과 CORS를 허용할 확장 프로그램 ID 목록(쉼표로 구분). 지정하면 기본값 대신 이 목록만 허용합니다. 확장을 포크하거나 `manifest.json`의 `key`가 다른 빌드를 로드했을 때 그 빌드의 ID를 넣어야 토큰을 자동으로 받습니다. |
 | `AGY_BRIDGE_DEV` | 꺼짐 | `1` 또는 `true`이면 dev 모드로 `agy`에 보낸 메시지·추론·선택한 액션을 콘솔에 남깁니다. `npm run dev`가 이 값을 켭니다. |
 | `AGY_BRIDGE_DEV_LOG` | 비어 있음 | `AGY_BRIDGE_DEV`가 켜져 있을 때 dev 로그를 저장할 JSONL 파일 경로. 지정하지 않으면 파일로 저장하지 않습니다. |
+| `AGY_BRIDGE_DEV_LOG_MAX_BYTES` | `20971520` (20MiB) | `AGY_BRIDGE_DEV_LOG` 파일이 이 바이트를 넘으면 `<경로>.1`로 옮기고 새 파일에 이어 씁니다. 이전 `.1` 파일은 덮어씁니다. 회전에 실패하면 기존 파일에 계속 기록하며, 한 항목이 상한보다 크면 해당 항목은 통째로 기록합니다. |
 | `AGY_BRIDGE_ISOLATE_HOME` | 꺼짐 | `1` 또는 `true`이면 세션마다 `agy`의 홈 폴더(`HOME`·`USERPROFILE`)를 세션 임시 폴더로 바꿔 사용자 전역 설정을 읽지 않게 합니다. 로그인 정보는 그대로 씁니다. 아래 "agy 전역 설정과 세션 기동"을 봅니다. |
 
 확장 프로그램 설정 서랍의 `포트`는 확장이 연결할 브리지 포트를 바꿉니다. 1024~65535 사이의 정수만 저장하며, 그 밖의 값(빈 값, 소수 포함)은 오류를 보여 주고 저장하지 않아 기존 포트와 연결을 그대로 둡니다.
