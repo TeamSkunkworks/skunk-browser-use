@@ -21,6 +21,8 @@ test('lint rejects unimported files with syntax errors or unused bindings and pr
 
     const syntaxErrorFile = path.join(directory, 'scripts', 'syntax-error.js');
     const unusedBindingFile = path.join(directory, 'scripts', 'unused-binding.js');
+    const undefinedFile = path.join(directory, 'extension', 'undefined.js');
+    writeFileSync(undefinedFile, 'missingFn(window.location, chrome.runtime);\n');
     writeFileSync(syntaxErrorFile, 'const broken = ;\n');
     writeFileSync(unusedBindingFile, 'const unusedRegressionBinding = 1;\n');
 
@@ -29,6 +31,9 @@ test('lint rejects unimported files with syntax errors or unused bindings and pr
     assert.match(result.stdout, /syntax-error\.js[\s\S]*Parsing error/);
     assert.match(result.stdout, /unused-binding\.js[\s\S]*unusedRegressionBinding.*no-unused-vars/);
 
+    assert.match(result.stdout, /undefined\.js[\s\S]*missingFn.*no-undef/);
+    assert.doesNotMatch(result.stdout, /'window' is not defined|'chrome' is not defined/);
+    unlinkSync(undefinedFile);
     unlinkSync(syntaxErrorFile);
     const suppressionsPath = path.join(directory, 'eslint-suppressions.json');
     writeFileSync(suppressionsPath, JSON.stringify({
