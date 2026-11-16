@@ -72,7 +72,7 @@ export const MCP_TOOLS = Object.freeze([
       properties: {
         query: { type: 'string', description: '목표 텍스트 검색어. 비우면 최근 기록입니다.' },
         threadId: { type: 'string', description: '한 대화의 id. 있으면 query보다 우선합니다.' },
-        limit: { type: 'integer', description: '목록 개수. 1에서 20, 기본 10.' },
+        limit: { type: 'integer', minimum: 1, maximum: HISTORY_LIMIT_MAX, description: '목록 개수. 1에서 20, 기본 10.' },
       },
       additionalProperties: false,
     },
@@ -101,7 +101,7 @@ export function incomingQueryScope(scope, mcp) {
 }
 
 export function negotiateProtocolVersion(version) {
-  return MCP_PROTOCOL_VERSIONS.includes(version) ? version : MCP_PROTOCOL_VERSION;
+  return MCP_PROTOCOL_VERSIONS.includes(version) ? version : MCP_PROTOCOL_VERSIONS[MCP_PROTOCOL_VERSIONS.length - 1];
 }
 
 function rpcError(id, code, message) {
@@ -244,14 +244,20 @@ export async function handleMcpRpc(message, { callTool, onProgress } = {}) {
     if (token !== undefined && typeof token !== 'string' && !(typeof token === 'number' && Number.isFinite(token))) {
       return rpcError(id, -32602, 'progressToken must be a string or finite number');
     }
+    let lastProgress = -Infinity;
     try {
       const outcome = await callTool(name, validated.args, {
         onProgress: token !== undefined && typeof onProgress === 'function'
-          ? (status) => onProgress({
-            jsonrpc: '2.0',
-            method: 'notifications/progress',
-            params: { progressToken: token, progress: status.step, message: status.statusText },
-          })
+          ? (status) => {
+            const progress = Number(status.step);
+            if (!Number.isFinite(progress) || progress <= lastProgress) return;
+            lastProgress = progress;
+            onProgress({
+              jsonrpc: '2.0',
+              method: 'notifications/progress',
+              params: { progressToken: token, progress, message: status.statusText },
+            });
+          }
           : undefined,
       });
       if (!outcome?.ok) return toolError(id, outcome?.error || '요청이 거절되었습니다.');

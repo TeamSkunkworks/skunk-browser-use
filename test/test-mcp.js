@@ -25,6 +25,7 @@ import {
   incomingQueryScope,
   MCP_TOOL_NAMES as BRIDGE_TOOL_NAMES,
   MCP_TOOLS,
+  negotiateProtocolVersion,
   validateToolArguments,
 } from '../bridge/mcp-protocol.js';
 import {
@@ -931,4 +932,30 @@ test('status responses discard private fields and reject unsafe status text', as
   } finally {
     resetMcpHub();
   }
+});
+
+test('MCP negotiates the latest supported protocol version for versions it does not know', () => {
+  assert.equal(negotiateProtocolVersion('2025-11-25'), '2025-06-18');
+  assert.equal(negotiateProtocolVersion('2025-03-26'), '2025-03-26');
+  const schema = MCP_TOOLS.find((tool) => tool.name === 'get_run_history').inputSchema.properties.limit;
+  assert.equal(schema.minimum, 1);
+  assert.equal(schema.maximum, 20);
+});
+
+test('MCP progress values increase strictly, so repeated panel updates are not forwarded', async () => {
+  resetMcpHub();
+  const ws = { readyState: 1, send(text) { this.request = JSON.parse(text); } };
+  noteMcpPanel(ws, { active: true });
+  const progress = [];
+  const result = handleMcpRpc({
+    jsonrpc: '2.0', id: 9, method: 'tools/call',
+    params: { name: 'run_goal', arguments: { goal: 'read' }, _meta: { progressToken: 'p' } },
+  }, { callTool: dispatchMcpTool, onProgress: (message) => progress.push(message.params.progress) });
+  const id = ws.request.id;
+  for (const step of [0, 0, 0, 1, 1]) {
+    forwardMcpProgress({ id, status: { running: true, runId: 'run-9', step, statusText: 'running', startedAt: 10 } }, ws);
+  }
+  assert.deepEqual(progress, [0, 1]);
+  completeMcpResult({ id, ok: true, result: { outcome: 'done' } }, ws);
+  assert.equal((await result).result.isError, false);
 });
