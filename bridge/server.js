@@ -397,7 +397,7 @@ const server = http.createServer((req, res) => {
   res.end('Not Found');
 });
 
-export const WS_MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
+export const WS_MAX_PAYLOAD_BYTES = 64 * 1024 * 1024;
 
 export const wss = new WebSocketServer({
   noServer: true,

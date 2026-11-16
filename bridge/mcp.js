@@ -190,7 +190,7 @@ export async function runMcpStdio({
   let buffer = Buffer.alloc(0);
   let chain = Promise.resolve();
   const inflight = new Set();
-  const cancelled = new Set();
+  const activeRequests = new Map();
   const handleText = (text) => {
     let message;
     try {
@@ -204,22 +204,28 @@ export async function runMcpStdio({
       return;
     }
     if (message.method === 'notifications/cancelled' && message.params?.requestId !== undefined) {
-      cancelled.add(message.params.requestId);
+      const active = activeRequests.get(message.params.requestId);
+      if (active) active.cancelled = true;
     }
+    const active = expectsResponse(message) ? { cancelled: false } : null;
+    if (active) activeRequests.set(message.id, active);
     const task = Promise.resolve().then(async () => {
       const response = await post(message, (notification) => {
         const token = message.params?._meta?.progressToken;
-        if (expectsResponse(message) && token !== undefined && !cancelled.has(message.id)
+        if (expectsResponse(message) && token !== undefined && !active.cancelled
           && notification?.jsonrpc === '2.0' && notification.method === 'notifications/progress'
           && notification.params?.progressToken === token) write(notification);
       });
-      if (expectsResponse(message) && cancelled.delete(message.id)) return;
+      if (active?.cancelled) return;
       if (response && expectsResponse(message)) write(response);
     }).catch((err) => {
       process.stderr.write(`${err?.message || err}\n`);
     });
     inflight.add(task);
-    task.finally(() => inflight.delete(task));
+    task.finally(() => {
+      inflight.delete(task);
+      if (active && activeRequests.get(message.id) === active) activeRequests.delete(message.id);
+    });
   };
   const onChunk = async (chunk) => {
     buffer = Buffer.concat([buffer, Buffer.from(chunk)]);
