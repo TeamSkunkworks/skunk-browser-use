@@ -4,6 +4,7 @@ export const messages = {
     'outcome.error': '실패',
     'outcome.stopped': '중지',
     'outcome.paused': '상한 도달',
+    'outcome.needs_confirm': '확인 필요',
 
     'copyFeedback.failed': '실패',
     'copyFeedback.done': '완료',
@@ -115,6 +116,7 @@ export const messages = {
     'outcome.error': 'Failed',
     'outcome.stopped': 'Stopped',
     'outcome.paused': 'Limit reached',
+    'outcome.needs_confirm': 'Needs confirmation',
 
     'copyFeedback.failed': 'failed',
     'copyFeedback.done': 'done',

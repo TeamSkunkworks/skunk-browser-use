@@ -1286,10 +1286,11 @@ async function executeAgentTurn(goal, turn, options) {
     if (reply.ok) {
       renderInThreadDone(reply.text, turn);
     } else if (reply.outcome === 'needs_confirm') {
+      const confirmLabel = t('outcome.needs_confirm');
       renderInThreadError(reply.text, turn, {
         outcome: 'needs_confirm',
-        title: '확인 필요',
-        badge: '확인 필요',
+        title: confirmLabel,
+        badge: confirmLabel,
         tone: 'neutral',
       });
     } else {
@@ -1808,7 +1809,7 @@ function finishTurn(turn) {
     summaryText = labeledSummary(t('turn.stoppedLabel'));
   } else if (outcome === 'paused' || outcome === 'needs_confirm') {
     summaryIcon = 'info';
-    summaryText = labeledSummary(turn.failureLabel || (outcome === 'needs_confirm' ? '확인 필요' : t('outcome.paused')));
+    summaryText = labeledSummary(turn.failureLabel || t(outcome === 'needs_confirm' ? 'outcome.needs_confirm' : 'outcome.paused'));
   } else if (outcome !== 'done') {
     summaryIcon = 'alert';
     summaryText = labeledSummary(turn.failureLabel || t('turn.abortedLabel'));
