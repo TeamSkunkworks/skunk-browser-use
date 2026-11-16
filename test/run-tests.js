@@ -7405,6 +7405,10 @@ async function testKeyEventsProduceCharEvents() {
   assert.deepStrictEqual(keyDescriptor('a', 8), { key: 'A', code: 'KeyA', windowsVirtualKeyCode: 65, text: 'A' });
   assert.deepStrictEqual(keyDescriptor('1', 8), { key: '!', code: 'Digit1', windowsVirtualKeyCode: 49, text: '!' });
   assert.deepStrictEqual(keyDescriptor('0', 8), { key: ')', code: 'Digit0', windowsVirtualKeyCode: 48, text: ')' });
+  assert.deepStrictEqual(keyDescriptor(';', 8), { key: ':', code: 'Semicolon', windowsVirtualKeyCode: 186, text: ':' });
+  assert.deepStrictEqual(keyDescriptor('/', 8), { key: '?', code: 'Slash', windowsVirtualKeyCode: 191, text: '?' });
+  assert.deepStrictEqual(keyDescriptor('-', 2), { key: '-', code: 'Minus', windowsVirtualKeyCode: 189, text: undefined });
+  assert.deepStrictEqual(keyDescriptor('=', 2), { key: '=', code: 'Equal', windowsVirtualKeyCode: 187, text: undefined });
   assert.strictEqual(keyDescriptor('a', 8 | 2).text, undefined);
   assert.strictEqual(keyDescriptor('Tab').text, undefined);
 
@@ -7485,7 +7489,9 @@ async function testKeyComboResolvesToModifiers() {
     assert.deepStrictEqual(combo.events.map((k) => [k.type, k.key, k.modifiers]), [['rawKeyDown', 'a', 2], ['keyUp', 'a', 2]]);
     assert.deepStrictEqual((await press({ key: 'Ctrl+Enter' })).events.map((k) => [k.type, k.key, k.modifiers]), [['rawKeyDown', 'Enter', 2], ['keyUp', 'Enter', 2]]);
     assert.deepStrictEqual((await press({ key: 'Shift+Tab' })).events.map((k) => [k.type, k.key, k.modifiers]), [['rawKeyDown', 'Tab', 8], ['keyUp', 'Tab', 8]]);
-    assert.deepStrictEqual((await press({ key: 'Ctrl++' })).events.map((k) => [k.key, k.modifiers]), [['+', 2], ['+', 2]]);
+    assert.deepStrictEqual((await press({ key: 'Ctrl++' })).events.map((k) => [k.key, k.code, k.windowsVirtualKeyCode, k.modifiers]), [['+', 'Equal', 187, 2], ['+', 'Equal', 187, 2]]);
+    assert.deepStrictEqual((await press({ key: 'Shift+;' })).events.map((k) => [k.type, k.key, k.code, k.windowsVirtualKeyCode, k.text, k.modifiers]), [['keyDown', ':', 'Semicolon', 186, ':', 8], ['keyUp', ':', 'Semicolon', 186, undefined, 8]]);
+    assert.deepStrictEqual((await press({ key: 'Ctrl+-' })).events.map((k) => [k.type, k.key, k.code, k.windowsVirtualKeyCode, k.text, k.modifiers]), [['rawKeyDown', '-', 'Minus', 189, undefined, 2], ['keyUp', '-', 'Minus', 189, undefined, 2]]);
     assert.strictEqual((await press({ key: 'F5' })).events[0].windowsVirtualKeyCode, 116);
     for (const [params, reason] of [
       [{ key: 'Foo' }, 'unknown_key'],
