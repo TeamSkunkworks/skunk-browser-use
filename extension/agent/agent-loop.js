@@ -105,6 +105,64 @@ const OBSERVE_RECOVERY_ACTIONS = new Set(['history', 'switch_tab', 'list_tabs', 
 const UNCONTROLLABLE_NOTE = 'This page cannot be controlled. Leave it with history { go: "back" }, switch_tab, list_tabs, navigate, new_tab, close_tab, or done. Do not click, type, or snapshot.';
 const UNREADABLE_NOTE = 'The page could not be read. Leave it with history { go: "back" }, switch_tab, list_tabs, navigate, new_tab, close_tab, or done. Do not click, type, or snapshot.';
 const GUIDED_FAILURES = new Set(['needs_checked', 'value_rejected']);
+const ELEMENT_TARGET_FAILURES = new Set([
+  'not_found',
+  'missing_ref',
+  'bad_ref',
+  'covered',
+  'covered_by_label_missing',
+  'out_of_view',
+  'source_scrolled_out_of_view',
+]);
+const RETRY_REASON_MESSAGES = Object.freeze({
+  timeout: '기다리는 동안 조건이 맞지 않았습니다 (timeout). 다음 스텝에서 다시 봅니다.',
+  no_site_tools: '이 페이지는 사이트 도구를 등록하지 않았습니다. 다음 스텝에서 ref로 진행합니다.',
+  disabled: '요소가 비활성이라 클릭하지 않았습니다 (disabled). 활성화된 다른 컨트롤을 사용하세요.',
+  bad_point: '좌표가 유효하지 않아 실행하지 않았습니다 (bad_point). 유한한 숫자 좌표나 유효한 ref로 다시 선택하세요.',
+  needs_checked: '체크박스·라디오는 checked: true 또는 false가 필요합니다 (needs_checked). 텍스트나 option으로는 상태가 바뀌지 않습니다.',
+  value_rejected: '입력값이 요청과 다르게 저장되었거나 거부되었습니다 (value_rejected). 결과의 실제 값을 확인하고 숫자·날짜 형식과 maxlength 제한에 맞는 값으로 다시 입력하세요.',
+  [PAGE_UNCONTROLLABLE]: `${PAGE_UNCONTROLLABLE}. 뒤로 가거나 다른 탭으로 바꿀 수 있습니다.`,
+  [PAGE_UNREADABLE]: '페이지를 읽지 못했습니다. 다음 스텝에서 다시 시도합니다.',
+  tool_error: '사이트 도구 실행 중 예외가 발생했습니다 (tool_error). 다음 스텝에서 다시 시도합니다.',
+  no_history: '이동할 브라우저 히스토리가 없습니다 (no_history). navigate나 다른 탭으로 이동하세요.',
+  option_not_found: '요청한 선택 옵션을 찾지 못했습니다 (option_not_found). 관찰의 선택 목록과 옵션 값을 확인해 다시 선택하세요.',
+  option_disabled: '선택하려는 옵션이 비활성 상태입니다 (option_disabled). 선택 가능한 다른 옵션을 사용하세요.',
+  needs_text: '이 입력 동작에는 문자열 text가 필요합니다 (needs_text). text 값을 지정해 다시 시도하세요.',
+  needs_multiple: '단일 선택 상자에는 하나의 옵션만 지정할 수 있습니다 (needs_multiple). option 값을 하나로 줄여 다시 선택하세요.',
+  not_editable: '대상이 편집 가능한 입력 요소가 아닙니다 (not_editable). 활성화된 입력칸이나 적절한 ref를 선택하세요.',
+  not_cleared: '입력칸의 기존 값이 비워지지 않았습니다 (not_cleared). 입력 방식이나 다른 ref를 확인하세요.',
+  secret_values_registered: '등록된 비밀 값이 있어 JavaScript·콘솔·네트워크 읽기를 실행하지 않았습니다 (secret_values_registered). 브라우저 조작 액션이나 일반 읽기를 사용하세요.',
+  unknown_key: '지원하지 않는 키 이름입니다 (unknown_key). 유효한 키 이름으로 다시 시도하세요.',
+  unknown_modifier: '지원하지 않는 보조 키입니다 (unknown_modifier). 유효한 보조 키 이름으로 다시 시도하세요.',
+  upload_not_applied: '파일 업로드가 입력 요소에 반영되지 않았습니다 (upload_not_applied). 파일 입력 요소를 다시 확인해 시도하세요.',
+  file_type_not_accepted: '이 파일 입력 요소가 허용하지 않는 파일 형식입니다 (file_type_not_accepted). 허용되는 확장자나 파일 형식을 확인하세요.',
+  path_not_allowed: '허용되지 않은 파일 경로라 업로드하지 않았습니다 (path_not_allowed). 허용된 작업 경로의 파일을 사용하세요.',
+  size_limit_exceeded: '파일 또는 응답 크기가 허용 한도를 넘었습니다 (size_limit_exceeded). 범위를 줄이거나 다른 방법으로 시도하세요.',
+  pdf_failed: '페이지 PDF 생성에 실패했습니다 (pdf_failed). 페이지 상태를 확인한 뒤 다시 시도하세요.',
+  download_failed: '파일 다운로드 저장에 실패했습니다 (download_failed). 대상 페이지나 권한을 확인해 다시 시도하세요.',
+  no_table: '추출할 표를 찾지 못했습니다 (no_table). 다른 영역이나 read 액션을 사용하세요.',
+  bad_format: '지원하지 않는 출력 형식입니다 (bad_format). 유효한 format 값을 지정하세요.',
+  invalid_cursor: '유효하지 않은 커서 값입니다 (invalid_cursor). 이전 결과의 커서나 처음 위치로 다시 읽으세요.',
+  mcp_host_not_allowed: 'MCP 목표에서 허용되지 않은 호스트입니다 (mcp_host_not_allowed). 허용된 도메인에서 진행하세요.',
+  mcp_tab_not_allowed: 'MCP 목표가 허용하지 않는 탭입니다 (mcp_tab_not_allowed). 허용된 탭으로 돌아가세요.',
+  mcp_action_not_allowed: 'MCP 목표에서는 허용되지 않는 액션입니다 (mcp_action_not_allowed). 다른 브라우저 액션을 사용하세요.',
+  tabs_unavailable: '브라우저 탭 제어 기능을 사용할 수 없습니다 (tabs_unavailable). 현재 페이지에서 진행하거나 다시 시도하세요.',
+  tab_not_found: '대상 탭을 찾지 못했습니다 (tab_not_found). list_tabs로 열린 탭을 다시 확인하세요.',
+  bad_args: '액션 인자가 올바르지 않습니다 (bad_args). 필요한 파라미터 형식을 확인해 다시 시도하세요.',
+});
+
+function formatRetryFailureReason(actionType, reason) {
+  if (LOCAL_ACTIONS.includes(actionType)) {
+    return `로컬 동작 ${actionType} 실행에 실패했습니다 (${reason}). 다음 스텝에서 다시 시도합니다.`;
+  }
+  if (Object.hasOwn(RETRY_REASON_MESSAGES, reason)) {
+    return RETRY_REASON_MESSAGES[reason];
+  }
+  if (ELEMENT_TARGET_FAILURES.has(reason)) {
+    return `대상을 찾지 못했거나 다른 요소가 가리고 있습니다 (${reason}). 다음 스텝에서 다시 봅니다.`;
+  }
+  return `실행하지 못했습니다 (${reason}). 다음 스텝에서 다시 봅니다.`;
+}
 
 function failureDetail(outcome) {
   if (outcome?.detail) return outcome.detail;
@@ -1602,27 +1660,7 @@ export class AgentLoop {
       : reason === PAGE_UNCONTROLLABLE
         ? `${PAGE_UNCONTROLLABLE}: ${publicPageUrl(snapshot?.url) || '알 수 없는 페이지'}`
         : `동일한 액션 실패가 ${count}회 반복되어 작업을 종료합니다: ${reason || actionType}`;
-    const retryReason = LOCAL_ACTIONS.includes(actionType)
-      ? `로컬 동작 ${actionType} 실행에 실패했습니다 (${reason}). 다음 스텝에서 다시 시도합니다.`
-      : reason === 'timeout'
-        ? '기다리는 동안 조건이 맞지 않았습니다 (timeout). 다음 스텝에서 다시 봅니다.'
-        : reason === 'no_site_tools'
-          ? '이 페이지는 사이트 도구를 등록하지 않았습니다. 다음 스텝에서 ref로 진행합니다.'
-          : reason === 'disabled'
-            ? '요소가 비활성이라 클릭하지 않았습니다 (disabled). 활성화된 다른 컨트롤을 사용하세요.'
-            : reason === 'bad_point'
-              ? '좌표가 유효하지 않아 실행하지 않았습니다 (bad_point). 유한한 숫자 좌표나 유효한 ref로 다시 선택하세요.'
-              : reason === 'needs_checked'
-                ? '체크박스·라디오는 checked: true 또는 false가 필요합니다 (needs_checked). 텍스트나 option으로는 상태가 바뀌지 않습니다.'
-                : reason === 'value_rejected'
-                  ? '입력값이 요청과 다르게 저장되었거나 거부되었습니다 (value_rejected). 결과의 실제 값을 확인하고 숫자·날짜 형식과 maxlength 제한에 맞는 값으로 다시 입력하세요.'
-                  : reason === PAGE_UNCONTROLLABLE
-                    ? `${PAGE_UNCONTROLLABLE}. 뒤로 가거나 다른 탭으로 바꿀 수 있습니다.`
-                    : reason === PAGE_UNREADABLE
-                      ? '페이지를 읽지 못했습니다. 다음 스텝에서 다시 시도합니다.'
-                      : reason === 'tool_error'
-                        ? '사이트 도구 실행 중 예외가 발생했습니다 (tool_error). 다음 스텝에서 다시 시도합니다.'
-                        : `대상을 찾지 못했거나 다른 요소가 가리고 있습니다 (${reason}). 다음 스텝에서 다시 봅니다.`;
+    const retryReason = formatRetryFailureReason(actionType, reason);
     const historyReason = abortReason || (GUIDED_FAILURES.has(reason) ? retryReason : `실행 실패: ${reason}`);
     const stepReason = abortReason || retryReason;
     if ([historyReason, stepReason, abortReason].some((text) => String(text ?? '').length > FAILURE_REASON_CAP)) {
