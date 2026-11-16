@@ -105,7 +105,7 @@ function controlFromObservation(el) {
 }
 
 const CLOCK_TOKEN = /(?:(?:오전|오후)\s*)?\b\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:[ap]m|오전|오후))?(?![A-Za-z0-9])/gi;
-const KOREAN_CLOCK_TOKEN = /(?:(?:오전|오후)\s*)?\b\d{1,2}\s*시(?!간)(?:\s*\d{1,2}\s*분(?:\s*\d{1,2}\s*초)?)?/g;
+const KOREAN_CLOCK_TOKEN = /(?:(?:오전|오후)\s*)?\b\d{1,2}\s*시(?![가-힣])(?:\s*\d{1,2}\s*분(?:\s*\d{1,2}\s*초)?)?/g;
 const MERIDIEM_HOUR = /\b\d{1,2}\s*[ap]m\b/gi;
 const CURRENCY_AMOUNT = '(?:\\d{1,3}(?:[.,]\\d{3})+|\\d+)(?:[.,]\\d+)?';
 const CURRENCY_PREFIX = new RegExp(`(?:US\\$|[$€£¥₩￦]|\\b(?:USD|EUR|GBP|JPY|KRW|CNY)(?=\\s*\\d))\\s*${CURRENCY_AMOUNT}`, 'gi');

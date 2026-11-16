@@ -934,6 +934,13 @@ async function testSensitiveDataMasking() {
       stallSignature(snap(elements, '배송 4시간')),
       'stallSignature must treat a duration change as progress',
     );
+    for (const word of ['시험', '시장', '시작']) {
+      assert.notStrictEqual(
+        stallSignature(snap(elements, `Step 1 ${word} 안내`)),
+        stallSignature(snap(elements, `Step 2 ${word} 안내`)),
+        `stallSignature must not mistake ${word} for a clock`,
+      );
+    }
     assert.notStrictEqual(
       stallSignature(snap(elements, 'Live price updated 9')),
       stallSignature(snap(elements, 'Live price updated 100')),

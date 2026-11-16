@@ -3117,3 +3117,28 @@ test('stall guard treats a bare quantity change as progress (#999)', async () =>
   assert.strictEqual(cdp.executedActions.filter((entry) => entry.type === 'click').length, 8);
   assert.strictEqual(logs.filter((entry) => entry.action === 'stall').length, 0);
 });
+
+test('stall guard can stop time or price selections visible only as text (#999)', async () => {
+  for (const [index, textAt] of [
+    (value) => `예약 시간 오후 ${value}시 선택됨`,
+    (value) => `Selected plan total $${value}.00`,
+  ].entries()) {
+    const tabId = 1002 + index;
+    setupMockChrome([{ id: tabId, url: 'https://selection.example.com/', title: 'Selection' }]);
+    const cdp = new MockCdpController();
+    let value = 0;
+    cdp.takeSnapshot = async () => ({
+      url: 'https://selection.example.com/',
+      title: 'Selection',
+      visibleText: textAt(++value),
+      interactiveElements: [{ ref: 1, tag: 'button', role: 'button', text: '+' }],
+    });
+    const actions = Array.from({ length: 8 }, () => ({ action: 'click', ref: 1, reason: 'Increase selection' }));
+    actions.push({ action: 'done', message: '완료' });
+    const loop = new AgentLoop({ cdpController: cdp, maxSteps: 12, maxUnchangedSteps: 6 });
+    const res = await loop.start({ goal: '선택값을 여덟 번 올린다', targetTabId: tabId, bridgeClient: new MockBridgeClient(actions) });
+    assert.strictEqual(res.success, false);
+    assert.ok(String(res.reason).includes('페이지 변화 없는 상태가 6스텝 연속'), res.reason);
+    assert.strictEqual(cdp.executedActions.filter((entry) => entry.type === 'click').length, 6);
+  }
+});
