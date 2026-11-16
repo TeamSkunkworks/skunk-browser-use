@@ -175,6 +175,21 @@ test('dev log moves the file to one previous generation once it passes its byte 
   }
 });
 
+test('dev log keeps the entry when rotation fails', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-rotate-fail-'));
+  const logPath = path.join(dir, 'dev.jsonl');
+  const env = { AGY_BRIDGE_DEV: '1', AGY_BRIDGE_DEV_LOG: logPath, AGY_BRIDGE_DEV_LOG_MAX_BYTES: '1' };
+  resetDevLog();
+  try {
+    fs.writeFileSync(logPath, 'existing\n');
+    fs.mkdirSync(`${logPath}.1`);
+    devLog({ kind: 'action', toConsole: false }, 'retained', undefined, env);
+    assert.match(fs.readFileSync(logPath, 'utf8'), /retained/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('dev log forgets the oldest preamble once its cache is full, so a repeat is logged again', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-log-preamble-'));
   const logPath = path.join(dir, 'dev.jsonl');

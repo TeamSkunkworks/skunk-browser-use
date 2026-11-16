@@ -438,17 +438,39 @@ async function runShell(action, signal) {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        signal?.removeEventListener('abort', kill);
+        signal?.removeEventListener('abort', abort);
         settle(value);
       };
-      const timer = setTimeout(() => {
-        timedOut = true;
-        kill();
+      const closePipes = () => {
         child.stdout.destroy();
         child.stderr.destroy();
+      };
+      const flushDecoders = () => {
+        const stdoutTail = stdoutDecoder.end();
+        const stderrTail = stderrDecoder.end();
+        stdoutLength += stdoutTail.length;
+        stderrLength += stderrTail.length;
+        stdout = appendCapped(stdout, stdoutTail);
+        stderr = appendCapped(stderr, stderrTail);
+      };
+      const abort = () => {
+        kill();
+        closePipes();
+        finish(reject, new Error('Operation aborted by user'));
+      };
+      const timer = setTimeout(() => {
+        if (signal?.aborted) {
+          abort();
+          return;
+        }
+        timedOut = true;
+        kill();
+        closePipes();
+        flushDecoders();
         finish(resolve, formatShellResult({ code: null, stdout, stderr, stdoutLength, stderrLength, timedOut, timeoutMs }));
       }, timeoutMs);
-      signal?.addEventListener('abort', kill, { once: true });
+      signal?.addEventListener('abort', abort, { once: true });
+      if (signal?.aborted) abort();
       child.stdout.on('data', (chunk) => {
         const text = stdoutDecoder.write(chunk);
         stdoutLength += text.length;
@@ -461,12 +483,8 @@ async function runShell(action, signal) {
       });
       child.on('error', (err) => finish(reject, err));
       child.on('close', (code) => {
-        const stdoutTail = stdoutDecoder.end();
-        const stderrTail = stderrDecoder.end();
-        stdoutLength += stdoutTail.length;
-        stderrLength += stderrTail.length;
-        stdout = appendCapped(stdout, stdoutTail);
-        stderr = appendCapped(stderr, stderrTail);
+        if (settled) return;
+        flushDecoders();
         if (signal?.aborted) {
           finish(reject, new Error('Operation aborted by user'));
           return;

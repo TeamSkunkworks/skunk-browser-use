@@ -170,7 +170,14 @@ export function devLog(titleOrContext, body = '', extraContext, env = process.en
   try {
     const resolvedPath = path.resolve(filePath);
     fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
-    rotateDevLogIfNeeded(resolvedPath, Buffer.byteLength(serialized, 'utf8'), devLogMaxBytes(env));
+    try {
+      rotateDevLogIfNeeded(resolvedPath, Buffer.byteLength(serialized, 'utf8'), devLogMaxBytes(env));
+    } catch (err) {
+      if (!writeWarningLogged) {
+        writeWarningLogged = true;
+        console.warn(`[Bridge][dev] Failed to rotate dev log at ${filePath}:`, err?.message || err);
+      }
+    }
     fs.appendFileSync(resolvedPath, serialized, 'utf8');
   } catch (err) {
     if (!writeWarningLogged) {
