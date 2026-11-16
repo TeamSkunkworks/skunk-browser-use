@@ -2,7 +2,7 @@ import { spawn, spawnSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
-import { formatObservationLines } from '../extension/agent/dom-snapshot.js';
+import { escapeObservationText, formatObservationLines } from '../extension/agent/dom-snapshot.js';
 import { elementDeltaText } from './element-delta.js';
 import { ACTION_RESULT_CAP, capText, capTextOnce, clipSnippet, clipText } from '../extension/agent/page-tools.js';
 import { normalizeUserInstructions, normalizeUserNote } from '../extension/user-instructions.js';
@@ -1051,6 +1051,11 @@ function collapseQuotedWhitespace(text) {
   let span = '';
   for (let i = 0; i < src.length; i += 1) {
     const char = src[i];
+    if (inQuote && char === '\\' && i + 1 < src.length) {
+      span += `${char}${src[i + 1]}`;
+      i += 1;
+      continue;
+    }
     if (char === '"') {
       if (inQuote) {
         out += `"${span.replace(/\s+/g, ' ')}"`;
@@ -1082,11 +1087,11 @@ function collapseQuotedWhitespace(text) {
 function capFirstQuotedName(line) {
   const open = line.indexOf('"');
   if (open < 0) return line;
-  const close = line.indexOf('"', open + 1);
-  const end = close < 0 ? line.length : close;
-  const name = line.slice(open + 1, end).replace(/\s+/g, ' ');
-  const capped = clipText(name, OBSERVATION_ELEMENT_NAME_LENGTH);
-  if (close < 0) return `${line.slice(0, open + 1)}${capped}`;
+  let close = open + 1;
+  while (close < line.length && line[close] !== '"') close += line[close] === '\\' ? 2 : 1;
+  const name = line.slice(open + 1, close).replace(/\\(["\\])/g, '$1').replace(/\s+/g, ' ');
+  const capped = escapeObservationText(clipText(name, OBSERVATION_ELEMENT_NAME_LENGTH));
+  if (close >= line.length) return `${line.slice(0, open + 1)}${capped}`;
   return `${line.slice(0, open + 1)}${capped}${line.slice(close)}`;
 }
 

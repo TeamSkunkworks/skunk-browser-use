@@ -916,3 +916,17 @@ describe('observation masking on real Chrome', () => {
     test(fn.name, () => fn(client));
   }
 });
+
+test('quoted and backslashed names keep their escapes through the bridge observation', () => {
+  const elements = observedElements({
+    url: 'https://example.com/',
+    title: 'Example',
+    visibleText: '',
+    interactiveElements: [
+      { ref: 1, role: 'button', text: 'Say "hello" now', inViewport: true },
+      { ref: 2, role: 'button', text: 'C:\\path "x"', inViewport: true },
+    ],
+  });
+  assert.match(elements, /\[1\] button "Say \\"hello\\" now"/);
+  assert.match(elements, /\[2\] button "C:\\\\path \\"x\\""/);
+});
