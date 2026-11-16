@@ -13370,6 +13370,37 @@ async function testLoopFailureCapAndScheduledCaps() {
   assert.doesNotMatch(disabledLogs[0].reason, /가리고/);
   assert.strictEqual(disabledLoop.history[0].reason, '실행 실패: disabled');
 
+  const nonElementCases = [
+    [{ action: 'history', go: 'back' }, 'no_history', /히스토리/],
+    [{ action: 'form_input', ref: 2, option: '없는옵션' }, 'option_not_found', /옵션/],
+    [{ action: 'type', ref: 3, text: 'hello' }, 'not_editable', /편집 가능/],
+    [{ action: 'javascript', code: '1+1' }, 'secret_values_registered', /비밀 값/],
+    [{ action: 'click', ref: 5 }, 'custom_unknown_reason', /실행하지 못했습니다 \(custom_unknown_reason\)/],
+  ];
+  for (const [action, reason, expectedPattern] of nonElementCases) {
+    const stepLogs = [];
+    const caseLoop = new AgentLoop({
+      cdpController: {},
+      onStepLog(entry) { stepLogs.push(entry); },
+    });
+    const outcome = caseLoop.recordFailure({ url: 'https://example.com' }, action, reason);
+    assert.strictEqual(outcome.aborted, false);
+    assert.match(stepLogs[0].reason, expectedPattern);
+    assert.doesNotMatch(stepLogs[0].reason, /가리고 있습니다/);
+    assert.strictEqual(caseLoop.history[0].reason, `실행 실패: ${reason}`);
+  }
+
+  for (const elementReason of ['not_found', 'missing_ref', 'bad_ref', 'covered', 'out_of_view']) {
+    const stepLogs = [];
+    const caseLoop = new AgentLoop({
+      cdpController: {},
+      onStepLog(entry) { stepLogs.push(entry); },
+    });
+    caseLoop.recordFailure({ url: 'https://example.com' }, { action: 'click', ref: 1 }, elementReason);
+    assert.match(stepLogs[0].reason, /대상을 찾지 못했거나 다른 요소가 가리고 있습니다/);
+    assert.ok(stepLogs[0].reason.includes(elementReason));
+  }
+
   const schedLoop = new AgentLoop({
     cdpController: {},
     isScheduled: true,
