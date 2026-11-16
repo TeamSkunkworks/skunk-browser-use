@@ -586,11 +586,12 @@ function hoistArgsFields(action) {
 
 const JSON_CANDIDATE_LIMIT = 200;
 
-function balancedJsonAt(text, start) {
+function balancedJsonAt(text, start, budget) {
   const closer = text[start] === '{' ? '}' : ']';
   let depth = 0;
   let inString = false;
   for (let i = start; i < text.length; i += 1) {
+    if (--budget.remaining < 0) return null;
     const char = text[i];
     if (inString) {
       if (char === '\\') i += 1;
@@ -613,9 +614,10 @@ function* jsonCandidates(text) {
     yield match[1].trim();
   }
   let produced = 0;
-  for (let i = 0; i < text.length && produced < JSON_CANDIDATE_LIMIT; i += 1) {
+  const budget = { remaining: Math.max(text.length * 4, 10000) };
+  for (let i = 0; i < text.length && produced < JSON_CANDIDATE_LIMIT && budget.remaining > 0; i += 1) {
     if (text[i] !== '{' && text[i] !== '[') continue;
-    const candidate = balancedJsonAt(text, i);
+    const candidate = balancedJsonAt(text, i, budget);
     if (candidate === null) continue;
     produced += 1;
     yield candidate;
@@ -1076,7 +1078,7 @@ function selectPageLogs({ history, consoleText, networkText, shownLogFailures })
 const UNTRUSTED_START = '--- START UNTRUSTED PAGE CONTENT ---';
 const UNTRUSTED_END = '--- END UNTRUSTED PAGE CONTENT ---';
 const UNTRUSTED_MARKER = /(START|END)\s+UNTRUSTED\s+PAGE\s+CONTENT/gi;
-const UNTRUSTED_INVISIBLE = /[­​-‍⁠﻿]/;
+const UNTRUSTED_INVISIBLE = /[\p{Cf}\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/u;
 const UNTRUSTED_CONFUSABLES = new Map([
   ['А', 'A'], ['В', 'B'], ['Е', 'E'], ['Н', 'H'], ['К', 'K'], ['М', 'M'], ['О', 'O'], ['Р', 'P'], ['С', 'C'], ['Т', 'T'], ['Х', 'X'],
   ['а', 'a'], ['е', 'e'], ['о', 'o'], ['р', 'p'], ['с', 'c'], ['у', 'y'], ['х', 'x'],
@@ -1086,13 +1088,15 @@ const UNTRUSTED_CONFUSABLES = new Map([
 function markerSkeleton(source) {
   let skeleton = '';
   const origin = [];
-  for (let i = 0; i < source.length; i += 1) {
-    const char = source[i];
+  let i = 0;
+  for (const char of source) {
+    const start = i;
+    i += char.length;
     if (UNTRUSTED_INVISIBLE.test(char)) continue;
     const normalized = char.normalize('NFKC');
     for (const piece of normalized) {
       skeleton += UNTRUSTED_CONFUSABLES.get(piece) ?? piece;
-      origin.push(i);
+      for (let j = 0; j < piece.length; j += 1) origin.push({ start, end: i });
     }
   }
   return { skeleton, origin };
@@ -1104,8 +1108,8 @@ function neutralizeUntrustedMarkers(text) {
   let out = '';
   let last = 0;
   for (const match of skeleton.matchAll(new RegExp(UNTRUSTED_MARKER.source, 'gi'))) {
-    const start = origin[match.index];
-    const end = origin[match.index + match[0].length - 1] + 1;
+    const start = origin[match.index].start;
+    const end = origin[match.index + match[0].length - 1].end;
     out += `${source.slice(last, start)}[${match[1]} UNTRUSTED PAGE CONTENT (quoted)]`;
     last = end;
   }

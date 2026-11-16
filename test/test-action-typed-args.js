@@ -81,3 +81,8 @@ test('the first complete action is found in prose, fences, nested brackets and s
   const messages = cases.map((text) => extractAndValidateAction(text).message);
   assert.deepEqual(messages, ['hi', 'hi', 'hi', 'hi', '```hi```']);
 });
+
+
+test('unclosed JSON candidates are bounded', () => {
+  assert.throws(() => extractAndValidateAction('['.repeat(100000)));
+});
