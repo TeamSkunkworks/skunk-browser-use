@@ -22,7 +22,7 @@ import { maskSensitiveText, maskSensitivePlainText, sensitiveFieldFlags, sensiti
 import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capText, capTextOnce, capTextWithin, textHelpersSource, countPdfPages, sanitizePdfFilename, decodeBase64Pdf, MAX_PDF_BYTES } from '../extension/agent/page-tools.js';
 import { buildExtractTableScript, formatExtractedTable } from '../extension/agent/cdp-controller.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
-import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE, FAILURE_REASON_CAP } from '../extension/agent/agent-loop.js';
+import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature, stallSignature, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE, FAILURE_REASON_CAP } from '../extension/agent/agent-loop.js';
 import { getPageFingerprintScript, pageChangeKey, controlKey, hashText } from '../extension/agent/page-fingerprint.js';
 import { createStepMetric, applyBridgeMetrics, summarizeRunMetrics, formatTokenCount, formatSeconds, describeTokenSuffix, formatDuration, metricsTableRows, METRICS_COLUMNS } from '../extension/agent/run-metrics.js';
 import { buildMetricsTable } from '../extension/metrics-table.js';
@@ -899,6 +899,21 @@ async function testSensitiveDataMasking() {
         `a ${state} control must change the signature`,
       );
     }
+    assert.strictEqual(
+      stallSignature(snap(elements, 'Live price updated 9 at 09:59 AM')),
+      stallSignature(snap(elements, 'Live price updated 100 at 10:00 PM')),
+      'stallSignature must ignore volatile numbers and clock tokens in visibleText',
+    );
+    assert.notStrictEqual(
+      stallSignature(snap(elements, 'Live price updated 9')),
+      stallSignature(snap(elements, 'Checkout complete 9')),
+      'stallSignature must still detect non-numeric text changes',
+    );
+    assert.notStrictEqual(
+      stallSignature(snap(inputAt(valueBefore), bodyBefore)),
+      stallSignature(snap(inputAt(valueAfter), bodyBefore)),
+      'stallSignature must still detect input value changes',
+    );
   }
   assert.strictEqual(isAbsolutePath('C:\\\\Users\\\\me\\\\a.txt'), true);
   assert.strictEqual(isAbsolutePath('/tmp/a.txt'), true);

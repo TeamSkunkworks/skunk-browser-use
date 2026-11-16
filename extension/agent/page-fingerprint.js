@@ -104,10 +104,18 @@ function controlFromObservation(el) {
   };
 }
 
-export function pageSignature(snapshot) {
+export function normalizeVolatileText(value) {
+  return String(value ?? '')
+    .replace(/\d+(?:[.,]\d+)*/g, '#')
+    .replace(/\b(?:am|pm)\b/gi, '#');
+}
+
+export function pageSignature(snapshot, { normalizeVolatile = false } = {}) {
   const elements = Array.isArray(snapshot?.interactiveElements) ? snapshot.interactiveElements : [];
-  const visibleText = String(snapshot?.visibleText || '');
-  const overflowNote = String(snapshot?.overflowNote || '');
+  const rawVisibleText = String(snapshot?.visibleText || '');
+  const rawOverflowNote = String(snapshot?.overflowNote || '');
+  const visibleText = normalizeVolatile ? normalizeVolatileText(rawVisibleText) : rawVisibleText;
+  const overflowNote = normalizeVolatile ? normalizeVolatileText(rawOverflowNote) : rawOverflowNote;
   return pageChangeKey({
     url: snapshot?.url || '',
     title: snapshot?.title || '',
@@ -116,6 +124,10 @@ export function pageSignature(snapshot) {
     controls: elements.map(controlFromObservation),
     bodyText: overflowNote ? `${visibleText}\n${overflowNote}` : visibleText,
   });
+}
+
+export function stallSignature(snapshot) {
+  return pageSignature(snapshot, { normalizeVolatile: true });
 }
 
 export const PAGE_FRAME_DEPTH_LIMIT = 4;
