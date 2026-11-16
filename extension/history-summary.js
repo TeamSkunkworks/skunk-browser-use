@@ -5,14 +5,14 @@ const DAY_MS = 86400000;
 
 export function summarizeHistoryPeriod(entries, days, now = Date.now()) {
   const groups = ['all', 'interactive', 'scheduled'].map((key) => ({
-    label: t(`history.group.${key}`), count: 0, outcomes: { done: 0, error: 0, stopped: 0, paused: 0 },
+    label: t(`history.group.${key}`), count: 0, outcomes: { done: 0, error: 0, stopped: 0, paused: 0, needs_confirm: 0 },
     totalTokens: 0, tokenSamples: [],
   }));
   for (const entry of entries) {
     if (!(entry.startedAt >= now - days * DAY_MS && entry.startedAt <= now)) continue;
     for (const group of [groups[0], groups[entry.scheduled ? 2 : 1]]) {
       group.count++;
-      const outcomeKey = entry.outcome === 'needs_confirm' ? 'paused' : (entry.outcome in group.outcomes ? entry.outcome : 'error');
+      const outcomeKey = entry.outcome in group.outcomes ? entry.outcome : 'error';
       group.outcomes[outcomeKey]++;
       if (entry.hasTokens) {
         group.totalTokens += entry.totalTokens;

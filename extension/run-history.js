@@ -9,7 +9,7 @@ export const threadStorageKey = (id) => `runHistory:${id}`;
 export const HISTORY_SETTING_KEYS = ['historyEnabled', 'historyMaskInputs', 'historyMaxEntries', 'historyMaxDays'];
 export const DEFAULT_HISTORY_SETTINGS = Object.freeze({ enabled: true, maskInputs: true, maxEntries: 100, maxDays: 30 });
 export const MASKED_INPUT = '•••';
-export const OUTCOME_LABELS = Object.freeze({ done: '성공', error: '실패', stopped: '중지', paused: '상한 도달' });
+export const OUTCOME_LABELS = Object.freeze({ done: '성공', error: '실패', stopped: '중지', paused: '상한 도달', needs_confirm: '확인 필요' });
 export const outcomeLabel = (outcome) => t(`outcome.${outcome in OUTCOME_LABELS ? outcome : 'error'}`);
 
 export const MAX_ENTRIES_CAP = 1000;
