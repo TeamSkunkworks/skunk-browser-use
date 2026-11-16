@@ -61,7 +61,7 @@
   },
   "extension/agent/page-tools.js": {
     "no-unused-vars": {
-      "count": 2
+      "count": 1
     }
   },
   "extension/agent/risky-actions.js": {
@@ -107,11 +107,6 @@
   "extension/scheduled-runner.js": {
     "no-unused-vars": {
       "count": 2
-    }
-  },
-  "extension/secret-settings.js": {
-    "no-unused-vars": {
-      "count": 3
     }
   },
   "extension/secret-values.js": {
