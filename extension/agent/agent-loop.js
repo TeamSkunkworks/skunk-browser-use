@@ -1,6 +1,6 @@
 import { formatNetworkRow, isUploadPathAllowed } from './cdp-controller.js';
 import { ignoreErrorAsync } from './ignore-error.js';
-import { hashText, pageSignature } from './page-fingerprint.js';
+import { hashText, pageSignature, stallSignature } from './page-fingerprint.js';
 import { clipSnippet, clipText, publicPageUrl } from './page-tools.js';
 import { applyBridgeMetrics, createStepMetric, summarizeRunMetrics } from './run-metrics.js';
 import { LOCAL_ACTIONS, normalizeExecScope } from './exec-scope.js';
@@ -19,7 +19,7 @@ import {
 import { normalizeUserNote } from '../user-instructions.js';
 import { mcpGoalActionError, mcpGoalHostAllowed, normalizeMcpAllowedHosts } from '../mcp-policy.js';
 
-export { pageSignature };
+export { pageSignature, stallSignature };
 
 const SCHEDULED_ALLOWED_RISK_KINDS = new Set([
   'new_origin', 'history_navigation', 'javascript', 'site_tool', 'drag',
@@ -1091,7 +1091,7 @@ export class AgentLoop {
           this.initialOriginRecorded = true;
         }
 
-        const signature = pageSignature(snapshot);
+        const signature = stallSignature(snapshot);
         const lastActionType = this.repeatState?.lastActionType || '';
         const lastActionYielded = Boolean(this.repeatState?.lastActionYielded);
         if (!this.lastSignature || signature !== this.lastSignature) {

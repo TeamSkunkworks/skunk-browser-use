@@ -3014,3 +3014,131 @@ test('close_tab refuses a tabId that is not a positive integer and keeps the cur
   assert.strictEqual(res.success, true, res.reason);
   assert.deepStrictEqual(removed, []);
 });
+
+test('stall guard stops repeated clicks when only clock and currency text changes (#999)', async () => {
+  setupMockChrome([{ id: 999, url: 'https://ticker.example.com/', title: 'Ticker' }]);
+  const cdp = new MockCdpController();
+  let tick = 0;
+  cdp.takeSnapshot = async () => {
+    tick += 1;
+    return {
+      url: 'https://ticker.example.com/',
+      title: 'Ticker',
+      visibleText: `Live price $${tick}.50 at 12:34:${String(tick).padStart(2, '0')} PM`,
+      interactiveElements: [{ ref: 1, tag: 'button', role: 'button', text: 'Refresh' }],
+    };
+  };
+  const logs = [];
+  const loop = new AgentLoop({
+    cdpController: cdp,
+    maxSteps: 12,
+    maxUnchangedSteps: 6,
+    onStepLog: (entry) => logs.push(entry),
+  });
+  const actions = Array.from({ length: 12 }, () => ({
+    action: 'click',
+    ref: 1,
+    reason: 'Click the same button again',
+  }));
+  const bridge = new MockBridgeClient(actions);
+  const res = await loop.start({
+    goal: '변동 숫자 본문에서 반복 클릭 정지 확인',
+    targetTabId: 999,
+    bridgeClient: bridge,
+  });
+  assert.strictEqual(res.success, false);
+  assert.ok(String(res.reason).includes('페이지 변화 없는 상태가 6스텝 연속'), res.reason);
+  assert.strictEqual(cdp.executedActions.filter((entry) => entry.type === 'click').length, 6);
+  assert.strictEqual(bridge.queries.length, 6);
+  assert.ok(String(bridge.queries[2].repeatNote || '').includes('did not change'));
+  assert.strictEqual(logs.filter((entry) => entry.action === 'stall' && entry.status === '진전 없음').length, 1);
+  assert.strictEqual(loop.isRunning, false);
+
+  setupMockChrome([{ id: 1000, url: 'https://ticker.example.com/article', title: 'Article' }]);
+  const readCdp = new MockCdpController();
+  let readTick = 0;
+  readCdp.takeSnapshot = async () => {
+    readTick += 1;
+    return {
+      url: 'https://ticker.example.com/article',
+      title: 'Article',
+      visibleText: `Live clock 09:${String(readTick).padStart(2, '0')} AM`,
+      interactiveElements: [],
+    };
+  };
+  const readActions = Array.from({ length: 8 }, (_, i) => ({
+    action: 'read',
+    cursor: i === 0 ? '' : `${i * 8000}.aaaaaaaa`,
+    reason: `read chunk ${i + 1}`,
+  }));
+  readActions.push({ action: 'done', message: '읽기 완료' });
+  const readLoop = new AgentLoop({ cdpController: readCdp, maxSteps: 12, maxUnchangedSteps: 6 });
+  const readRes = await readLoop.start({
+    goal: '변동 숫자 본문에서 읽기 계속 진행',
+    targetTabId: 1000,
+    bridgeClient: new MockBridgeClient(readActions),
+  });
+  assert.strictEqual(readRes.success, true, readRes.reason);
+  assert.strictEqual(readCdp.executedActions.filter((entry) => entry.type === 'read').length, 8);
+});
+
+test('stall guard treats a bare quantity change as progress (#999)', async () => {
+  setupMockChrome([{ id: 1001, url: 'https://shop.example.com/cart', title: 'Cart' }]);
+  const cdp = new MockCdpController();
+  let tick = 0;
+  cdp.takeSnapshot = async () => {
+    tick += 1;
+    return {
+      url: 'https://shop.example.com/cart',
+      title: 'Cart',
+      visibleText: `Quantity ${tick}`,
+      interactiveElements: [{ ref: 1, tag: 'button', role: 'button', text: '+' }],
+    };
+  };
+  const logs = [];
+  const actions = Array.from({ length: 8 }, () => ({
+    action: 'click',
+    ref: 1,
+    reason: 'Increase quantity',
+  }));
+  actions.push({ action: 'done', message: '수량 반영' });
+  const loop = new AgentLoop({
+    cdpController: cdp,
+    maxSteps: 12,
+    maxUnchangedSteps: 6,
+    onStepLog: (entry) => logs.push(entry),
+  });
+  const res = await loop.start({
+    goal: '수량을 여덟 번 올린다',
+    targetTabId: 1001,
+    bridgeClient: new MockBridgeClient(actions),
+  });
+  assert.strictEqual(res.success, true, res.reason);
+  assert.strictEqual(cdp.executedActions.filter((entry) => entry.type === 'click').length, 8);
+  assert.strictEqual(logs.filter((entry) => entry.action === 'stall').length, 0);
+});
+
+test('stall guard can stop time or price selections visible only as text (#999)', async () => {
+  for (const [index, textAt] of [
+    (value) => `예약 시간 오후 ${value}시 선택됨`,
+    (value) => `Selected plan total $${value}.00`,
+  ].entries()) {
+    const tabId = 1002 + index;
+    setupMockChrome([{ id: tabId, url: 'https://selection.example.com/', title: 'Selection' }]);
+    const cdp = new MockCdpController();
+    let value = 0;
+    cdp.takeSnapshot = async () => ({
+      url: 'https://selection.example.com/',
+      title: 'Selection',
+      visibleText: textAt(++value),
+      interactiveElements: [{ ref: 1, tag: 'button', role: 'button', text: '+' }],
+    });
+    const actions = Array.from({ length: 8 }, () => ({ action: 'click', ref: 1, reason: 'Increase selection' }));
+    actions.push({ action: 'done', message: '완료' });
+    const loop = new AgentLoop({ cdpController: cdp, maxSteps: 12, maxUnchangedSteps: 6 });
+    const res = await loop.start({ goal: '선택값을 여덟 번 올린다', targetTabId: tabId, bridgeClient: new MockBridgeClient(actions) });
+    assert.strictEqual(res.success, false);
+    assert.ok(String(res.reason).includes('페이지 변화 없는 상태가 6스텝 연속'), res.reason);
+    assert.strictEqual(cdp.executedActions.filter((entry) => entry.type === 'click').length, 6);
+  }
+});

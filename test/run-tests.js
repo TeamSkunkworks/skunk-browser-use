@@ -22,7 +22,7 @@ import { maskSensitiveText, maskSensitivePlainText, sensitiveFieldFlags, sensiti
 import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capText, capTextOnce, capTextWithin, textHelpersSource, countPdfPages, sanitizePdfFilename, decodeBase64Pdf, MAX_PDF_BYTES } from '../extension/agent/page-tools.js';
 import { buildExtractTableScript, formatExtractedTable } from '../extension/agent/cdp-controller.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
-import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE, FAILURE_REASON_CAP } from '../extension/agent/agent-loop.js';
+import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature, stallSignature, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE, FAILURE_REASON_CAP } from '../extension/agent/agent-loop.js';
 import { getPageFingerprintScript, pageChangeKey, controlKey, hashText } from '../extension/agent/page-fingerprint.js';
 import { createStepMetric, applyBridgeMetrics, summarizeRunMetrics, formatTokenCount, formatSeconds, describeTokenSuffix, formatDuration, metricsTableRows, METRICS_COLUMNS } from '../extension/agent/run-metrics.js';
 import { buildMetricsTable } from '../extension/metrics-table.js';
@@ -899,6 +899,63 @@ async function testSensitiveDataMasking() {
         `a ${state} control must change the signature`,
       );
     }
+    assert.strictEqual(
+      stallSignature(snap(elements, 'Live price $1,234.50 at 09:59 AM')),
+      stallSignature(snap(elements, 'Live price $9.00 at 10:00:01 PM')),
+      'stallSignature must ignore clock and currency tokens in visibleText',
+    );
+    assert.strictEqual(
+      stallSignature(snap(elements, '시세 1,200원 오후 3시 5분')),
+      stallSignature(snap(elements, '시세 85,000원 오전 11시 59분 10초')),
+      'stallSignature must ignore won amounts and Korean clock text',
+    );
+    assert.strictEqual(
+      stallSignature({ ...snap(elements, 'Same'), overflowNote: 'Total $12.00 at 09:59 AM' }),
+      stallSignature({ ...snap(elements, 'Same'), overflowNote: 'Total €1,500.00 at 10:00 PM' }),
+      'stallSignature must ignore volatile tokens in the overflow note',
+    );
+    assert.notStrictEqual(
+      pageSignature(snap(elements, 'Live price $9.00 at 09:59 AM')),
+      pageSignature(snap(elements, 'Live price $10.00 at 10:00 PM')),
+      'pageSignature must still change when only clock or currency text changes',
+    );
+    assert.notStrictEqual(
+      stallSignature(snap(elements, 'Quantity 3')),
+      stallSignature(snap(elements, 'Quantity 4')),
+      'stallSignature must treat a bare quantity change as progress',
+    );
+    assert.notStrictEqual(
+      stallSignature(snap(elements, 'March 15')),
+      stallSignature(snap(elements, 'March 16')),
+      'stallSignature must treat a calendar day change as progress',
+    );
+    assert.notStrictEqual(
+      stallSignature(snap(elements, '배송 3시간')),
+      stallSignature(snap(elements, '배송 4시간')),
+      'stallSignature must treat a duration change as progress',
+    );
+    for (const word of ['시험', '시장', '시작']) {
+      assert.notStrictEqual(
+        stallSignature(snap(elements, `Step 1 ${word} 안내`)),
+        stallSignature(snap(elements, `Step 2 ${word} 안내`)),
+        `stallSignature must not mistake ${word} for a clock`,
+      );
+    }
+    assert.notStrictEqual(
+      stallSignature(snap(elements, 'Live price updated 9')),
+      stallSignature(snap(elements, 'Live price updated 100')),
+      'stallSignature must keep a bare counter that is not a clock or currency amount',
+    );
+    assert.notStrictEqual(
+      stallSignature(snap(elements, 'Live price updated 9')),
+      stallSignature(snap(elements, 'Checkout complete 9')),
+      'stallSignature must still detect non-numeric text changes',
+    );
+    assert.notStrictEqual(
+      stallSignature(snap(inputAt(valueBefore), bodyBefore)),
+      stallSignature(snap(inputAt(valueAfter), bodyBefore)),
+      'stallSignature must still detect input value changes',
+    );
   }
   assert.strictEqual(isAbsolutePath('C:\\\\Users\\\\me\\\\a.txt'), true);
   assert.strictEqual(isAbsolutePath('/tmp/a.txt'), true);

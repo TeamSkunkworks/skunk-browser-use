@@ -104,10 +104,28 @@ function controlFromObservation(el) {
   };
 }
 
-export function pageSignature(snapshot) {
+const CLOCK_TOKEN = /(?:(?:오전|오후)\s*)?\b\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:[ap]m|오전|오후))?(?![A-Za-z0-9])/gi;
+const KOREAN_CLOCK_TOKEN = /(?:(?:오전|오후)\s*)?\b\d{1,2}\s*시(?![가-힣])(?:\s*\d{1,2}\s*분(?:\s*\d{1,2}\s*초)?)?/g;
+const MERIDIEM_HOUR = /\b\d{1,2}\s*[ap]m\b/gi;
+const CURRENCY_AMOUNT = '(?:\\d{1,3}(?:[.,]\\d{3})+|\\d+)(?:[.,]\\d+)?';
+const CURRENCY_PREFIX = new RegExp(`(?:US\\$|[$€£¥₩￦]|\\b(?:USD|EUR|GBP|JPY|KRW|CNY)(?=\\s*\\d))\\s*${CURRENCY_AMOUNT}`, 'gi');
+const CURRENCY_SUFFIX = new RegExp(`${CURRENCY_AMOUNT}\\s*(?:[$€£¥₩￦]|\\b(?:USD|EUR|GBP|JPY|KRW|CNY)\\b|원|달러|엔|유로)(?![가-힣A-Za-z])`, 'gi');
+
+function normalizeVolatileText(value) {
+  return String(value ?? '')
+    .replace(CLOCK_TOKEN, '#')
+    .replace(KOREAN_CLOCK_TOKEN, '#')
+    .replace(MERIDIEM_HOUR, '#')
+    .replace(CURRENCY_PREFIX, '#')
+    .replace(CURRENCY_SUFFIX, '#');
+}
+
+export function pageSignature(snapshot, { normalizeVolatile = false } = {}) {
   const elements = Array.isArray(snapshot?.interactiveElements) ? snapshot.interactiveElements : [];
-  const visibleText = String(snapshot?.visibleText || '');
-  const overflowNote = String(snapshot?.overflowNote || '');
+  const rawVisibleText = String(snapshot?.visibleText || '');
+  const rawOverflowNote = String(snapshot?.overflowNote || '');
+  const visibleText = normalizeVolatile ? normalizeVolatileText(rawVisibleText) : rawVisibleText;
+  const overflowNote = normalizeVolatile ? normalizeVolatileText(rawOverflowNote) : rawOverflowNote;
   return pageChangeKey({
     url: snapshot?.url || '',
     title: snapshot?.title || '',
@@ -116,6 +134,10 @@ export function pageSignature(snapshot) {
     controls: elements.map(controlFromObservation),
     bodyText: overflowNote ? `${visibleText}\n${overflowNote}` : visibleText,
   });
+}
+
+export function stallSignature(snapshot) {
+  return pageSignature(snapshot, { normalizeVolatile: true });
 }
 
 export const PAGE_FRAME_DEPTH_LIMIT = 4;
