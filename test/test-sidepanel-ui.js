@@ -2982,6 +2982,58 @@ run('언어: 저장된 uiLocale이 en이면 패널을 영어로 그린다', () =
     assert.strictEqual(await page.getAttribute('#promptInput', 'placeholder'), 'Ask for anything  ·  / for shortcuts');
     assert.strictEqual(await page.getAttribute('#btnOpenSettings', 'aria-label'), 'Settings');
     assert.strictEqual(await page.inputValue('#drawerLocaleSelect'), 'en');
+    assert.strictEqual(await page.textContent('#dockNoteText'), 'Runs immediately without confirmation');
+    assert.match(await page.getAttribute('#allowedHostsInput', 'placeholder'), /Allowed hosts/);
+    await page.click('#btnOpenHistory');
+    assert.deepStrictEqual(await page.locator('.history-detail-actions button').allTextContents(), ['Save Markdown (search results)', 'Save JSON (search results)']);
+  }),
+);
+
+run('언어: 영어 패널은 스텝 초과 태그를 Step limit으로 그리고 기록의 한국어 status도 그때 번역한다', () =>
+  openSidepanel({ bridge: snapshotForever(), storage: { uiLocale: 'en', interactiveMaxSteps: 1 } }, async (page) => {
+    await waitForReady(page);
+    await submitGoal(page, GOAL);
+    await waitForText(page, '.turn-error-title', 'Limit reached');
+    assert.deepStrictEqual(await page.locator('.agent-turn .step-tag').allTextContents(), ['Step limit']);
+    assert.strictEqual(await page.locator('.agent-turn .step.is-fatal').count(), 1);
+    await waitForThreadId(page);
+
+    await page.evaluate(async () => {
+      const data = await chrome.storage.local.get(null);
+      const key = Object.keys(data).find((name) => name.startsWith('runHistory:'));
+      const thread = data[key];
+      thread.turns[0].steps = [
+        { step: 1, action: 'click [Ref b1]', reason: '첫 시도 실패', badge: 'blocked', status: '재시도' },
+        { step: 2, action: 'timeout', reason: '한도', badge: 'blocked', status: '스텝 초과' },
+        { step: 3, action: 'click [Ref b2]', reason: '알 수 없는 상태', badge: 'blocked', status: 'custom-status' },
+        { step: 4, action: 'click [Ref b3]', reason: '상태 없음', badge: 'blocked' },
+      ];
+      await chrome.storage.local.set({ [key]: thread });
+    });
+
+    await page.click('#btnOpenHistory');
+    await waitForText(page, '#historyList', GOAL);
+    await page.click('#historyList .history-open');
+    await page.locator('#historyDetailView .history-fold summary').first().click();
+    assert.deepStrictEqual(await page.locator('#historyDetailView .step-tag').allTextContents(), [
+      'Retrying', 'Step limit', 'custom-status', 'Retrying',
+    ]);
+    const fatal = await page.locator('#historyDetailView .step-list > li').evaluateAll((items) => items.map((item) => item.classList.contains('is-fatal')));
+    assert.deepStrictEqual(fatal, [false, true, true, false]);
+
+    await page.click('#btnCloseHistory');
+    await page.click('#btnCloseHistory');
+    await page.waitForFunction(() => document.getElementById('historyDrawer').classList.contains('hidden'), null, { timeout: WAIT_MS });
+    await page.click('#btnOpenSettings');
+    await page.selectOption('#drawerLocaleSelect', 'ko');
+    await waitForText(page, '#settingsTitle', '설정');
+    await page.click('#btnCloseSettings');
+    await page.click('#btnOpenHistory');
+    await page.locator('#historyList .history-open').first().click();
+    await page.locator('#historyDetailView .history-fold summary').first().click();
+    assert.deepStrictEqual(await page.locator('#historyDetailView .step-tag').allTextContents(), [
+      '재시도', '스텝 초과', 'custom-status', '재시도',
+    ]);
   }),
 );
 
