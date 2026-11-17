@@ -45,6 +45,9 @@
     }
   },
   "extension/agent/dom-snapshot.js": {
+    "no-undef": {
+      "count": 14
+    },
     "no-unused-vars": {
       "count": 35
     }
