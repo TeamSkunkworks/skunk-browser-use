@@ -114,7 +114,8 @@ for (const type of ['input', 'change']) {
 <a id="hidden-link" href="#y"><span hidden>HIDDEN-THREE</span>Open</a>
 <button id="child-aria"><span aria-label="Delete project">🗑</span></button>
 <button id="aria-hidden-descendant"><span aria-hidden="true">Cancel</span> Save</button>
-<button id="aria-hidden-only"><span aria-hidden="true">Save</span></button>
+<button id="aria-hidden-only"><span aria-hidden="true">ICON</span></button>
+<a id="aria-hidden-link" href="/z"><span aria-hidden="true">HIDDENLABEL</span></a>
 <button id="hidden-only"><span hidden>HIDDEN</span></button>
 <button id="text-with-title">Save<i title="Save"></i></button>
 <label for="hidden-labeled-card"><span aria-hidden="true">Card number</span></label>
@@ -2255,7 +2256,7 @@ run('라벨 붙은 비밀번호·카드 입력값은 평문으로 노출되지 �
   }),
 );
 
-run('이미지와 아이콘 자손에서 빈 이름을 채우고 기존 이름과 민감값 마스킹을 유지한다', () =>
+run('이미지와 아이콘 대체 텍스트로 빈 이름을 채우고 aria-hidden 자손은 제외하며 민감값 마스킹을 유지한다', () =>
   withController('/content-names', async ({ page, ctl }) => {
     await page.evaluate(() => {
       const input = document.getElementById('sensitive');
@@ -2278,7 +2279,8 @@ run('이미지와 아이콘 자손에서 빈 이름을 채우고 기존 이름�
       'hidden-link': 'link "Open"',
       'child-aria': 'button "Delete project"',
       'aria-hidden-descendant': 'button "Save"',
-      'aria-hidden-only': 'button "Save"',
+      'aria-hidden-only': 'button ""',
+      'aria-hidden-link': 'link ""',
       'hidden-only': 'button ""',
       'text-with-title': 'button "Save"',
       'hidden-labeled-card': 'textbox "Card number" value="(filled, 16 chars)"',
