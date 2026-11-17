@@ -13350,7 +13350,6 @@ async function testUploadPathRestrictionAndUntrustedObservationBoundary() {
   for (const quote of ['"', "'"]) {
     assert.strictEqual(isUploadPathAllowed(`${quote}C:/test.txt${quote}`, { allowedContext: 'C:/test.txt하고 다른 파일을 업로드해줘' }), true);
     assert.strictEqual(isUploadPathAllowed(`${quote}C:/test.txt${quote}`, { allowedContext: `${quote}C:/test.txt.bak${quote}` }), false);
-    assert.strictEqual(isUploadPathAllowed(`${quote}/home/user/uploads/pic.jpg${quote}`, { allowedDirs: [`${quote}/home/user/uploads${quote}`] }), true);
   }
   const uploadCalls = [];
   const uploadLoop = new AgentLoop({
@@ -13371,11 +13370,6 @@ async function testUploadPathRestrictionAndUntrustedObservationBoundary() {
 
   assert.strictEqual(isUploadPathAllowed('/home/user/document.pdf', { allowedContext: 'Upload /home/user/document.pdf...' }), true);
   assert.strictEqual(isUploadPathAllowed('/home/user/document.pdf', { allowedContext: 'Upload /home/user/document.pdf...bak' }), false);
-
-  const allowedDirs = ['/home/user/uploads'];
-  assert.strictEqual(isUploadPathAllowed('/home/user/uploads/pic.jpg', { allowedContext: 'empty', allowedDirs }), true);
-  assert.strictEqual(isUploadPathAllowed('/home/user/secret.txt', { allowedContext: 'empty', allowedDirs }), false);
-  assert.strictEqual(isUploadPathAllowed('/home/user/uploads-extra/pic.jpg', { allowedContext: 'empty', allowedDirs }), false);
 
   const cdp = new CdpController();
   const res = await cdp.upload(1, {

@@ -1775,20 +1775,12 @@ function contextMentionsPath(normContext, normFile) {
   return false;
 }
 
-export function isUploadPathAllowed(filePath, { allowedContext = '', allowedDirs = [] } = {}) {
+export function isUploadPathAllowed(filePath, { allowedContext = '' } = {}) {
   const normFile = normalizePathForCheck(normalizeUploadPath(filePath));
   if (!normFile) return false;
   if (allowedContext) {
     const normContext = normalizePathForCheck(allowedContext);
     if (contextMentionsPath(normContext, normFile)) return true;
-  }
-  if (Array.isArray(allowedDirs)) {
-    for (const dir of allowedDirs) {
-      const normDir = normalizePathForCheck(normalizeUploadPath(dir)).replace(/\/+$/, '');
-      if (normDir && (normFile === normDir || normFile.startsWith(normDir + '/'))) {
-        return true;
-      }
-    }
   }
   return false;
 }
@@ -3478,7 +3470,7 @@ export class CdpController {
     });
   }
 
-  async upload(tabId, { ref, path, files, sessionId, frameId, allowedContext, allowedDirs } = {}) {
+  async upload(tabId, { ref, path, files, sessionId, frameId, allowedContext } = {}) {
     const list = [];
     if (Array.isArray(files)) {
       for (const file of files) list.push(String(file || '').trim());
@@ -3488,8 +3480,8 @@ export class CdpController {
     if (!ref) return { ok: false, reason: 'missing_ref' };
     if (!clean.length) return { ok: false, reason: 'missing_path' };
     if (clean.some((file) => !isAbsolutePath(file))) return { ok: false, reason: 'absolute_path_required' };
-    if (allowedContext !== undefined || (Array.isArray(allowedDirs) && allowedDirs.length)) {
-      if (clean.some((file) => !isUploadPathAllowed(file, { allowedContext, allowedDirs }))) {
+    if (allowedContext !== undefined) {
+      if (clean.some((file) => !isUploadPathAllowed(file, { allowedContext }))) {
         return { ok: false, reason: 'path_not_allowed' };
       }
     }
