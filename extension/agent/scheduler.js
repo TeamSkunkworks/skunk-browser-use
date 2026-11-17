@@ -43,6 +43,12 @@ function assignNotifyOnChangeOnly(record, shortcut) {
   else delete record.notifyOnChangeOnly;
 }
 
+function assignSaveOnComplete(record, shortcut) {
+  if (!Object.prototype.hasOwnProperty.call(shortcut, 'saveOnComplete')) return;
+  if (shortcut.saveOnComplete === true) record.saveOnComplete = true;
+  else delete record.saveOnComplete;
+}
+
 function assignAllowRisky(record, shortcut) {
   if (!Object.prototype.hasOwnProperty.call(shortcut, 'allowRisky')) return;
   if (shortcut.allowRisky === true) record.allowRisky = true;
@@ -288,6 +294,7 @@ function upsertShortcut(list, shortcut, now) {
     assignTokenBudget(next, shortcut);
     assignCloseTabsOnSuccess(next, shortcut);
     assignNotifyOnChangeOnly(next, shortcut);
+    assignSaveOnComplete(next, shortcut);
     assignAllowRisky(next, shortcut);
     assignReplayPath(next, shortcut, existing);
     if (watchReset) delete next.lastDigest;
@@ -304,6 +311,7 @@ function upsertShortcut(list, shortcut, now) {
     assignTokenBudget(created, shortcut);
     assignCloseTabsOnSuccess(created, shortcut);
     assignNotifyOnChangeOnly(created, shortcut);
+    assignSaveOnComplete(created, shortcut);
     assignAllowRisky(created, shortcut);
     assignReplayPath(created, shortcut, null);
     list.push(created);

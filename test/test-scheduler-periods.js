@@ -71,6 +71,24 @@ test('change-only preference persists across create, partial update and import r
   assert.equal(Object.hasOwn(invalid, 'notifyOnChangeOnly'), false);
 }));
 
+test('save-on-complete preference persists across create, partial update and import round trip', () => withScheduler(async (s) => {
+  await s.saveShortcut(shortcutFor('save-file', { enabled: false }, { saveOnComplete: true }), at(10));
+  let [saved] = await s.getShortcuts(at(10));
+  assert.equal(saved.saveOnComplete, true);
+  await s.saveShortcut({ id: saved.id, command: saved.command, title: '수정' }, at(10));
+  [saved] = await s.getShortcuts(at(10));
+  assert.equal(saved.saveOnComplete, true);
+  const exported = JSON.parse(JSON.stringify([saved]));
+  const imported = await s.importShortcuts(exported, at(10));
+  assert.equal(imported[1].saveOnComplete, true);
+  await s.saveShortcut({ id: saved.id, command: saved.command, saveOnComplete: false }, at(10));
+  [saved] = await s.getShortcuts(at(10));
+  assert.equal(Object.hasOwn(saved, 'saveOnComplete'), false);
+  await s.saveShortcut(shortcutFor('invalid-save-flag', { enabled: false }, { saveOnComplete: 'true' }), at(10));
+  const invalid = (await s.getShortcuts(at(10))).find((item) => item.id === 'invalid-save-flag');
+  assert.equal(Object.hasOwn(invalid, 'saveOnComplete'), false);
+}));
+
 test('daily, weekly and monthly schedules fire once per occurrence and catch up after a miss', () => withScheduler(async (s) => {
   const weekday = at(10).getDay();
   await s.saveShortcut(shortcutFor('sc_daily', { enabled: true, type: 'daily', time: '09:00' }), at(10, 8));

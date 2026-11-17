@@ -8,7 +8,7 @@ import { AgentLoop, describeRunResult } from './agent/agent-loop.js';
 import { MASKED_REPLAY_VALUE, buildReplayScript, replayInputSlots } from './agent/replay.js';
 import { METRICS_COLUMNS, describeTokenSuffix, formatDuration } from './agent/run-metrics.js';
 import { fillMetricsRows } from './metrics-table.js';
-import { GOAL_CHAR_LIMIT, HISTORY_INDEX_KEY, HISTORY_SETTING_KEYS, MASKED_INPUT, RunHistoryStore, normalizeHistorySettings } from './run-history.js';
+import { GOAL_CHAR_LIMIT, HISTORY_INDEX_KEY, HISTORY_SETTING_KEYS, MASKED_INPUT, RunHistoryStore, buildTurnRecord, normalizeHistorySettings } from './run-history.js';
 import { createHistoryView } from './history-view.js';
 import { renderHistorySummary } from './history-summary.js';
 import { syncBackgroundInert, trapTabFocus } from './drawer-focus.js';
@@ -19,7 +19,7 @@ import { createSubmitGate, evaluateSubmitPrerequisites } from './submit-gate.js'
 import { slashQuery } from './slash-query.js';
 import { parseShortcutTemplate, resolveShortcutPrompt } from './shortcut-template.js';
 import { headerTabId } from './header-tab.js';
-import { createScheduledRunner, notifyScheduledRunFinished } from './scheduled-runner.js';
+import { containsSecretReference, createScheduledRunner, notifyScheduledRunFinished } from './scheduled-runner.js';
 import { watchTextExpression } from './scheduled-watch.js';
 import { icon } from './ui-icons.js';
 import { createStatusVerifier } from './status-verifier.js';
@@ -154,6 +154,9 @@ const schedCloseTabsField = document.getElementById('schedCloseTabsField');
 const schedCloseTabs = document.getElementById('schedCloseTabs');
 const schedNotifyChangesField = document.getElementById('schedNotifyChangesField');
 const schedNotifyChanges = document.getElementById('schedNotifyChanges');
+const schedSaveFileField = document.getElementById('schedSaveFileField');
+const schedSaveFile = document.getElementById('schedSaveFile');
+const schedSaveFileFirstUseHint = document.getElementById('schedSaveFileFirstUseHint');
 const schedAllowRiskyField = document.getElementById('schedAllowRiskyField');
 const schedAllowRisky = document.getElementById('schedAllowRisky');
 const schedDayOfWeekField = document.getElementById('schedDayOfWeekField');
@@ -183,6 +186,7 @@ const settingsTransferError = document.getElementById('settingsTransferError');
 const settingsTransferStatus = document.getElementById('settingsTransferStatus');
 
 let confirmRiskyActions = false;
+let scheduledSaveFileNoticeShown = false;
 
 function renderConfirmRiskyActionsUI() {
   if (!confirmRiskyActions && schedAllowRisky) schedAllowRisky.checked = false;
@@ -304,6 +308,8 @@ const scheduledRunner = createScheduledRunner({
   submit: (prompt, opts) => handleUserSubmit(prompt, { ...opts, silentRefusal: true }),
   saveWatchDigest: (shortcutId, digest, watch) => scheduler.saveWatchDigest(shortcutId, digest, watch),
   readWatchedText: (tabId, selector) => cdpController.withSession(tabId, (target) => cdpController.evaluate(target, watchTextExpression(selector))),
+  downloadBlob,
+  prepareExport: (value) => secretVault.redact(value),
 });
 let runActive = false;
 let preparedStandby = false;
@@ -593,6 +599,7 @@ async function init() {
     'userInstructions',
     'applyUserInstructionsToScheduled',
     'scheduledNotificationsEnabled',
+    'scheduledSaveFileNoticeShown',
     'confirmRiskyActions',
     'uiLocale',
     'uiTheme',
@@ -636,6 +643,7 @@ async function init() {
   if (drawerUserInstructions) drawerUserInstructions.value = userInstructions;
   if (drawerUserInstructionsScheduled) drawerUserInstructionsScheduled.checked = applyUserInstructionsToScheduled;
   if (drawerScheduledNotificationsToggle) drawerScheduledNotificationsToggle.checked = stored.scheduledNotificationsEnabled !== false;
+  scheduledSaveFileNoticeShown = stored.scheduledSaveFileNoticeShown === true;
   renderUserInstructionsCount();
   await secretSettings.load();
   chrome.storage?.onChanged?.addListener((changes, area) => {
@@ -654,6 +662,10 @@ async function init() {
     if (changes.uiTheme) applyUiTheme(changes.uiTheme.newValue);
     if (changes.scheduledNotificationsEnabled && drawerScheduledNotificationsToggle) {
       drawerScheduledNotificationsToggle.checked = changes.scheduledNotificationsEnabled.newValue !== false;
+    }
+    if (changes.scheduledSaveFileNoticeShown) {
+      scheduledSaveFileNoticeShown = changes.scheduledSaveFileNoticeShown.newValue === true;
+      syncSaveFileFirstUseHint();
     }
     if (changes.confirmRiskyActions) {
       confirmRiskyActions = changes.confirmRiskyActions.newValue === true;
@@ -1310,17 +1322,51 @@ async function executeAgentTurn(goal, turn, options) {
     if (!options.mcpRun) submitGate.leave();
     turn.card.classList.remove('is-paused');
     finishTurn(turn);
-    const savedThread = await saveTurnToHistory(turn, { goal, isScheduled, shortcutId: options.shortcutId });
+    await refreshSecretVault().catch(() => {});
+    const endedAt = Date.now();
+    const outcome = turn.outcome || 'error';
+    const turnData = secretVault.redact({
+      goal,
+      startedAt: turn.startedAt,
+      endedAt,
+      outcome,
+      label: turn.failureLabel,
+      result: outcome === 'done' ? turn.answerText : turn.errorText,
+      stepCount: turn.stepCount,
+      steps: turn.historySteps,
+      metrics: turn.runMetrics,
+      model: selectedModel(),
+      effort: selectedEffort(),
+    });
+    const savedThread = await saveTurnToHistory(turn, { goal, isScheduled, shortcutId: options.shortcutId, turnData });
     if (isScheduled) {
       notifyScheduledRunFinished({
         shortcutId: options.shortcutId,
         title: options.shortcutTitle,
-        outcome: turn.outcome || 'error',
+        outcome,
         threadId: savedThread?.id ?? null,
         comparisonStatus: savedThread?.comparison?.status ?? 'unavailable',
         notifyOnChangeOnly: options.notifyOnChangeOnly === true,
         tabId: boundTabId,
       });
+      const maskInputs = drawerHistoryMaskToggle ? drawerHistoryMaskToggle.checked : true;
+      const fallbackRecord = savedThread || options.saveOnComplete !== true
+        ? null
+        : buildTurnRecord({ ...turnData, maskInputs });
+      const exportThread = savedThread || (fallbackRecord ? {
+        id: null,
+        goal: fallbackRecord.goal,
+        scheduled: true,
+        shortcutId: options.shortcutId ?? null,
+        createdAt: turn.startedAt || endedAt,
+        updatedAt: endedAt,
+        turns: [fallbackRecord],
+      } : null);
+      const hasSecret = containsSecretReference(turnData)
+        || containsSecretReference(secretVault.redact(turn.thoughtBody?.textContent))
+        || containsSecretReference(secretVault.redact(turn.consolePre?.textContent))
+        || containsSecretReference(secretVault.redact(turn.networkPre?.textContent));
+      options?.onFinished?.({ outcome, thread: exportThread, hasSecret });
     }
     await finishRunGif(turn);
     await refreshActiveTab();
@@ -1331,13 +1377,13 @@ function redactReply(reply) {
   return { ...reply, text: secretVault.redact(reply.text) };
 }
 
-async function saveTurnToHistory(turn, { goal, isScheduled, shortcutId }) {
+async function saveTurnToHistory(turn, { goal, isScheduled, shortcutId, turnData }) {
   try {
     const thread = await runHistoryStore.recordTurn({
       threadId: isScheduled ? null : historyThreadId,
       scheduled: isScheduled,
       shortcutId: isScheduled ? shortcutId : null,
-      turn: secretVault.redact({
+      turn: turnData || secretVault.redact({
         goal,
         startedAt: turn.startedAt,
         endedAt: Date.now(),
@@ -2225,6 +2271,7 @@ function describeShortcutMeta(item) {
   if (budget) parts.push(t('sched.meta.tokens', { count: budget.toLocaleString(numberLocale()) }));
   if (item.schedule?.enabled && item.closeTabsOnSuccess === true) parts.push(t('sched.meta.closeTabs'));
   if (item.notifyOnChangeOnly === true) parts.push(t('sched.notifyChanges'));
+  if (item.saveOnComplete === true) parts.push(t('sched.saveFile'));
   if (item.schedule?.enabled && item.allowRisky === true) parts.push(t('risk.scheduleAllowed'));
   if (item.replayPath) parts.push(t('sched.meta.replay'));
   return parts.join(' · ');
@@ -2661,6 +2708,7 @@ async function handleCreateShortcut() {
   const maxTokens = runsGoal ? positiveTokenBudget(schedMaxTokens?.value) : null;
   const closeTabsOnSuccess = runsGoal && schedCloseTabs?.checked === true;
   const notifyOnChangeOnly = scheduled && sType !== 'watch' && schedNotifyChanges?.checked === true;
+  const saveOnComplete = runsGoal && schedSaveFile?.checked === true;
   const allowRisky = runsGoal && confirmRiskyActions && schedAllowRisky?.checked === true;
   const dayOfMonth = sType === 'monthly' ? Number(schedDayOfMonth.value) : 1;
 
@@ -2688,6 +2736,7 @@ async function handleCreateShortcut() {
       maxTokens,
       closeTabsOnSuccess,
       notifyOnChangeOnly,
+      saveOnComplete,
       allowRisky,
       schedule: built.schedule,
     });
@@ -2702,6 +2751,10 @@ async function handleCreateShortcut() {
     }
     throw error;
   }
+  if (saveOnComplete && !scheduledSaveFileNoticeShown) {
+    scheduledSaveFileNoticeShown = true;
+    await chrome.storage.local.set({ scheduledSaveFileNoticeShown: true });
+  }
   formReplay = null;
 
   schedCmd.value = '';
@@ -2710,6 +2763,7 @@ async function handleCreateShortcut() {
   if (schedMaxTokens) schedMaxTokens.value = '';
   if (schedCloseTabs) schedCloseTabs.checked = false;
   if (schedNotifyChanges) schedNotifyChanges.checked = false;
+  if (schedSaveFile) schedSaveFile.checked = false;
   schedWatchUrl.value = '';
   schedWatchPhrase.value = '';
   schedWatchSelector.value = '';
@@ -2729,6 +2783,12 @@ function schedRunsGoal(type) {
   return type !== 'none' && !(type === 'watch' && radioValue('schedWatchMode') !== 'run');
 }
 
+function syncSaveFileFirstUseHint() {
+  if (!schedSaveFileFirstUseHint) return;
+  const runsGoal = schedRunsGoal(radioValue('schedType') || 'none');
+  schedSaveFileFirstUseHint.classList.toggle('hidden', !runsGoal || !schedSaveFile?.checked || scheduledSaveFileNoticeShown);
+}
+
 function toggleSchedFields() {
   const type = radioValue('schedType') || 'none';
   schedDateField.classList.toggle('hidden', type !== 'once');
@@ -2742,6 +2802,8 @@ function toggleSchedFields() {
   if (schedMaxTokensField) schedMaxTokensField.classList.toggle('hidden', !runsGoal);
   if (schedCloseTabsField) schedCloseTabsField.classList.toggle('hidden', !runsGoal);
   if (schedNotifyChangesField) schedNotifyChangesField.classList.toggle('hidden', type === 'none' || type === 'watch');
+  if (schedSaveFileField) schedSaveFileField.classList.toggle('hidden', !runsGoal);
+  syncSaveFileFirstUseHint();
   schedWatchField.classList.toggle('hidden', type !== 'watch');
   if (schedAllowRiskyField) schedAllowRiskyField.classList.toggle('hidden', !runsGoal || !confirmRiskyActions);
 }
@@ -3076,6 +3138,7 @@ function setupSettingsDrawerListeners() {
 
   schedType.addEventListener('change', toggleSchedFields);
   schedWatchField.addEventListener('change', toggleSchedFields);
+  schedSaveFile?.addEventListener('change', syncSaveFileFirstUseHint);
   btnCreateShortcut.onclick = handleCreateShortcut;
   btnExportSettings.onclick = handleExportSettings;
   btnImportSettings.onclick = () => settingsImportInput.click();
