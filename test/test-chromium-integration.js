@@ -2256,7 +2256,7 @@ run('라벨 붙은 비밀번호·카드 입력값은 평문으로 노출되지 �
   }),
 );
 
-run('이미지와 아이콘 자손에서 빈 이름을 채우고 기존 이름과 민감값 마스킹을 유지한다', () =>
+run('이미지와 아이콘 대체 텍스트로 빈 이름을 채우고 aria-hidden 자손은 제외하며 민감값 마스킹을 유지한다', () =>
   withController('/content-names', async ({ page, ctl }) => {
     await page.evaluate(() => {
       const input = document.getElementById('sensitive');

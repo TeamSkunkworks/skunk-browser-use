@@ -726,9 +726,9 @@ function pseudoTextOf(node, pseudo) {
   return text;
 }
 
-function hiddenElement(node, ariaHidden = true) {
+function hiddenElement(node) {
   if (typeof node?.hasAttribute === 'function' && node.hasAttribute('hidden')) return true;
-  if (ariaHidden && typeof node?.getAttribute === 'function' && node.getAttribute('aria-hidden') === 'true') return true;
+  if (typeof node?.getAttribute === 'function' && node.getAttribute('aria-hidden') === 'true') return true;
   if (svgTitle(node)) return false;
   const cs = computedStyleOf(node);
   return Boolean(cs && hiddenStyle(cs));
@@ -736,7 +736,7 @@ function hiddenElement(node, ariaHidden = true) {
 
 function skippedElement(node, mode = 'visible') {
   if (node?.nodeType !== 1) return false;
-  return skippedTag(node) || (mode !== 'all' && hiddenElement(node, mode === 'visible'));
+  return skippedTag(node) || (mode !== 'all' && hiddenElement(node));
 }
 
 function visibilityHidden(node) {
