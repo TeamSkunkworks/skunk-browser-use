@@ -194,18 +194,25 @@ function resultCallKey(action) {
   return JSON.stringify([action.command ?? null, action.cwd ?? null]);
 }
 
-export function nextRepeatState(state, signature) {
+export function nextRepeatState(state, signature, exactSignature = signature) {
   const previousSignature = state?.previousSignature || '';
+  const previousExactSignature = state?.previousExactSignature || previousSignature;
   const lastActionType = state?.lastActionType || '';
   const lastActionRef = state?.lastActionRef || '';
   const lastActionYielded = Boolean(state?.lastActionYielded);
   const actionKey = `${lastActionType} ${lastActionRef}`;
+  const exactChanged = Boolean(previousExactSignature && exactSignature !== previousExactSignature);
   let streakAction = state?.streakAction || '';
   let unchangedStreak = state?.unchangedStreak || 0;
   let repeatNote = '';
   if (previousSignature && signature === previousSignature && lastActionType && !STALL_EXEMPT.has(lastActionType) && !lastActionYielded) {
-    streakAction = unchangedStreak === 0 || streakAction === actionKey ? actionKey : '';
-    unchangedStreak += 1;
+    if (exactChanged && unchangedStreak > 0 && streakAction !== actionKey) {
+      streakAction = actionKey;
+      unchangedStreak = 1;
+    } else {
+      streakAction = unchangedStreak === 0 || streakAction === actionKey ? actionKey : '';
+      unchangedStreak += 1;
+    }
     if (unchangedStreak >= 2) {
       const ref = lastActionRef ? ` ref ${lastActionRef}` : '';
       repeatNote = streakAction
@@ -218,6 +225,7 @@ export function nextRepeatState(state, signature) {
   }
   return {
     previousSignature: signature,
+    previousExactSignature: exactSignature,
     lastActionType,
     lastActionRef,
     streakAction,
@@ -432,6 +440,8 @@ export class AgentLoop {
     this.consecutiveUnchangedSignatures = 0;
     this.consecutiveReadChunks = 0;
     this.lastSignature = '';
+    this.lastExactSignature = '';
+    this.lastStallActionKey = '';
     this.lastResults = [];
     this.lastResultByAction = {};
     this.totalTokens = 0;
@@ -800,6 +810,8 @@ export class AgentLoop {
     this.stepMetrics.length = backup.stepMetricsLen;
     this.stepMetric = null;
     this.lastSignature = backup.lastSignature;
+    this.lastExactSignature = backup.lastExactSignature;
+    this.lastStallActionKey = backup.lastStallActionKey;
     this.consecutiveUnchangedSignatures = backup.consecutiveUnchangedSignatures;
     this.consecutiveReadChunks = backup.consecutiveReadChunks;
     this.repeatState = backup.repeatState;
@@ -943,6 +955,8 @@ export class AgentLoop {
     this.consecutiveUnchangedSignatures = 0;
     this.consecutiveReadChunks = 0;
     this.lastSignature = '';
+    this.lastExactSignature = '';
+    this.lastStallActionKey = '';
     this.lastResults = [];
     this.lastResultByAction = {};
     this.totalTokens = 0;
@@ -1006,6 +1020,8 @@ export class AgentLoop {
           currentStep: this.currentStep,
           stepMetricsLen: this.stepMetrics.length,
           lastSignature: this.lastSignature,
+          lastExactSignature: this.lastExactSignature,
+          lastStallActionKey: this.lastStallActionKey,
           consecutiveUnchangedSignatures: this.consecutiveUnchangedSignatures,
           consecutiveReadChunks: this.consecutiveReadChunks,
           repeatState: this.repeatState,
@@ -1089,20 +1105,35 @@ export class AgentLoop {
           this.initialOriginRecorded = true;
         }
 
+        const exactSignature = pageSignature(snapshot);
         const signature = stallSignature(snapshot);
         const lastActionType = this.repeatState?.lastActionType || '';
+        const lastActionRef = this.repeatState?.lastActionRef || '';
         const lastActionYielded = Boolean(this.repeatState?.lastActionYielded);
+        const actionKey = `${lastActionType} ${lastActionRef}`;
+        const exactChanged = Boolean(this.lastExactSignature && exactSignature !== this.lastExactSignature);
         if (!this.lastSignature || signature !== this.lastSignature) {
           this.consecutiveUnchangedSignatures = 0;
           this.consecutiveReadChunks = 0;
           this.lastSignature = signature;
+          this.lastExactSignature = exactSignature;
+          this.lastStallActionKey = '';
         } else if (lastActionType === 'read' || lastActionType === 'extract_table') {
           this.consecutiveReadChunks += 1;
+          this.lastExactSignature = exactSignature;
         } else if (READ_ONLY_ACTIONS.has(lastActionType) || lastActionYielded) {
           this.consecutiveReadChunks = 0;
+          this.lastExactSignature = exactSignature;
+        } else if (exactChanged && this.lastStallActionKey && actionKey !== this.lastStallActionKey) {
+          this.consecutiveUnchangedSignatures = 1;
+          this.consecutiveReadChunks = 0;
+          this.lastExactSignature = exactSignature;
+          this.lastStallActionKey = actionKey;
         } else {
           this.consecutiveUnchangedSignatures += 1;
           this.consecutiveReadChunks = 0;
+          this.lastExactSignature = exactSignature;
+          this.lastStallActionKey = !this.lastStallActionKey || this.lastStallActionKey === actionKey ? actionKey : '*';
         }
 
         if (this.maxReadChunks && this.consecutiveReadChunks >= this.maxReadChunks) {
@@ -1140,9 +1171,10 @@ export class AgentLoop {
         }
 
         this.lastElements = snapshot.interactiveElements || [];
-        const repeat = nextRepeatState(this.repeatState, signature);
+        const repeat = nextRepeatState(this.repeatState, signature, exactSignature);
         this.repeatState = {
           previousSignature: repeat.previousSignature,
+          previousExactSignature: repeat.previousExactSignature,
           lastActionType: this.repeatState?.lastActionType || '',
           lastActionRef: this.repeatState?.lastActionRef || '',
           lastActionYielded: lastActionYielded,
