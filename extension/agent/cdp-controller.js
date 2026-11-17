@@ -3470,7 +3470,7 @@ export class CdpController {
     });
   }
 
-  async upload(tabId, { ref, path, files, sessionId, frameId, allowedContext, allowedDirs } = {}) {
+  async upload(tabId, { ref, path, files, sessionId, frameId, allowedContext } = {}) {
     const list = [];
     if (Array.isArray(files)) {
       for (const file of files) list.push(String(file || '').trim());
@@ -3480,7 +3480,7 @@ export class CdpController {
     if (!ref) return { ok: false, reason: 'missing_ref' };
     if (!clean.length) return { ok: false, reason: 'missing_path' };
     if (clean.some((file) => !isAbsolutePath(file))) return { ok: false, reason: 'absolute_path_required' };
-    if (allowedContext !== undefined || (Array.isArray(allowedDirs) && allowedDirs.length)) {
+    if (allowedContext !== undefined) {
       if (clean.some((file) => !isUploadPathAllowed(file, { allowedContext }))) {
         return { ok: false, reason: 'path_not_allowed' };
       }
