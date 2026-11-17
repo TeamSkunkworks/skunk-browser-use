@@ -7427,6 +7427,70 @@ function testControlsInsideNonInteractiveShadowHosts() {
   console.log('✓ Shadow roots of non-interactive hosts are walked.');
 }
 
+function testImageMapAreaObservation() {
+  console.log('\n[TEST] <area href> linked to <img usemap> is listed as a link...');
+  const img = {
+    nodeType: 1,
+    tagName: 'IMG',
+    getAttribute: (name) => (name === 'usemap' ? '#m' : null),
+    getBoundingClientRect: () => ({ x: 10, y: 20, width: 80, height: 40, top: 20, left: 10, bottom: 60, right: 90 }),
+    checkVisibility: () => true,
+  };
+  let doc;
+  const map = {
+    nodeType: 1,
+    tagName: 'MAP',
+    id: '',
+    get ownerDocument() { return doc; },
+    getRootNode: () => doc,
+    getAttribute: (name) => (name === 'name' ? 'm' : null),
+  };
+  const area = {
+    nodeType: 1,
+    tagName: 'AREA',
+    id: 'area1',
+    value: '',
+    textContent: '',
+    title: '',
+    baseURI: 'https://example.com/',
+    hasAttribute: (name) => name === 'href' || name === 'alt' || name === 'shape' || name === 'coords',
+    getAttribute: (name) => ({ shape: 'rect', coords: '0,0,40,40', href: '/home', alt: 'Home area' }[name] ?? null),
+    getBoundingClientRect: () => ({ x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, bottom: 0, right: 0 }),
+    checkVisibility: () => false,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: (selector) => (String(selector) === 'map' ? map : null),
+  };
+  doc = {
+    title: 'Map',
+    activeElement: null,
+    body: { innerText: 'Map body', textContent: 'Map body' },
+    getElementById: () => null,
+    querySelectorAll: (sel) => {
+      const query = String(sel);
+      if (query === 'img[usemap]') return [img];
+      if (query.includes('area[href]')) return [area];
+      return [];
+    },
+    querySelector: () => null,
+  };
+  const win = {
+    location: { href: 'https://example.com/map', pathname: '/map', search: '' },
+    innerHeight: 800,
+    innerWidth: 1280,
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+  };
+  const snap = new Function('window', 'document', `return ${getSnapshotScript()}`)(win, doc);
+  const found = snap.interactiveElements.find((el) => el.id === 'area1');
+  assert.ok(found, 'area[href] linked to img[usemap] must be collected');
+  assert.strictEqual(found.role, 'link');
+  assert.strictEqual(found.ariaLabel, 'Home area');
+  assert.strictEqual(found.href, '/home');
+  assert.deepStrictEqual(found.rect, { x: 10, y: 20, width: 40, height: 40, centerX: 30, centerY: 40 });
+  assert.ok(formatObservationLines(snap.interactiveElements).includes('link "Home area"'));
+  console.log('✓ Image map <area href> elements are collected with host coordinates and alt label.');
+}
+
 function testModifierBits() {
   console.log('\n[TEST] modifierBits maps modifier names to CDP bits...');
   assert.strictEqual(modifierBits('Alt'), 1);
@@ -17302,6 +17366,7 @@ const TEST_SUITES = [
     testShadowAndFileControls,
     testFrameFocusAndSelectRoles,
     testControlsInsideNonInteractiveShadowHosts,
+    testImageMapAreaObservation,
     testKeyEventsProduceCharEvents,
     testKeyComboResolvesToModifiers,
     testInstantScrollBeforeClick,

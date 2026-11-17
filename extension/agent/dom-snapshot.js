@@ -14,6 +14,7 @@ export const COLLAPSED_ELEMENTS_NOTE = 'Some interactive elements are inside col
 export const INTERACTIVE_QUERY = [
   'button',
   'a[href]',
+  'area[href]',
   'input',
   'select',
   'textarea',
@@ -1045,8 +1046,102 @@ function resolvedFormActionOf(el) {
 }
 
 
+function imageMapHostOf(el) {
+  if (!el || String(el.tagName || '').toUpperCase() !== 'AREA') return null;
+  const map = typeof el.closest === 'function' ? el.closest('map') : null;
+  if (!map) return null;
+  const mapName = typeof map.getAttribute === 'function' ? map.getAttribute('name') : '';
+  const names = new Set([mapName || map.name, map.id].map((value) => String(value || '').trim().toLowerCase()).filter(Boolean));
+  if (!names.size) return null;
+  const root = (typeof map.getRootNode === 'function' ? map.getRootNode() : null) || map.ownerDocument || document;
+  if (!root || typeof root.querySelectorAll !== 'function') return null;
+  let fallback = null;
+  for (const img of root.querySelectorAll('img[usemap]')) {
+    const usemap = String((typeof img.getAttribute === 'function' ? img.getAttribute('usemap') : img.useMap) || '').trim();
+    if (!usemap.startsWith('#')) continue;
+    if (!names.has(usemap.slice(1).trim().toLowerCase())) continue;
+    if (!fallback) fallback = img;
+    const box = typeof img.getBoundingClientRect === 'function' ? img.getBoundingClientRect() : null;
+    const visible = typeof img.checkVisibility !== 'function' || img.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+    if (box && box.width > 0 && box.height > 0 && visible) return img;
+  }
+  return fallback;
+}
+
+function areaRectOf(el, img = imageMapHostOf(el)) {
+  if (!img || typeof img.getBoundingClientRect !== 'function') return null;
+  const imgRect = img.getBoundingClientRect();
+  const imgLeft = imgRect.left != null ? imgRect.left : (imgRect.x || 0);
+  const imgTop = imgRect.top != null ? imgRect.top : (imgRect.y || 0);
+  const imgWidth = imgRect.width || 0;
+  const imgHeight = imgRect.height || 0;
+  if (!(imgWidth > 0 && imgHeight > 0)) {
+    return { x: imgLeft, y: imgTop, width: 0, height: 0, top: imgTop, left: imgLeft, right: imgLeft, bottom: imgTop };
+  }
+  const getAttr = (name) => (typeof el.getAttribute === 'function' ? el.getAttribute(name) : el[name]);
+  const shape = String(getAttr('shape') || 'rect').trim().toLowerCase();
+  const rawCoords = String(getAttr('coords') || '').trim();
+  const nums = rawCoords ? rawCoords.split(/[\s,;]+/).filter(Boolean).map(Number).filter(Number.isFinite) : [];
+  let x1 = 0;
+  let y1 = 0;
+  let x2 = 0;
+  let y2 = 0;
+  if (shape === 'default') {
+    x2 = imgWidth;
+    y2 = imgHeight;
+  } else if (shape === 'circle' || shape === 'circ') {
+    if (nums.length >= 3 && nums[2] > 0) {
+      x1 = nums[0] - nums[2];
+      y1 = nums[1] - nums[2];
+      x2 = nums[0] + nums[2];
+      y2 = nums[1] + nums[2];
+    }
+  } else if (shape === 'poly' || shape === 'polygon') {
+    const pairs = nums.length - (nums.length % 2);
+    if (pairs >= 4) {
+      x1 = Infinity;
+      y1 = Infinity;
+      x2 = -Infinity;
+      y2 = -Infinity;
+      for (let i = 0; i < pairs; i += 2) {
+        if (nums[i] < x1) x1 = nums[i];
+        if (nums[i] > x2) x2 = nums[i];
+        if (nums[i + 1] < y1) y1 = nums[i + 1];
+        if (nums[i + 1] > y2) y2 = nums[i + 1];
+      }
+    }
+  } else if (nums.length >= 4) {
+    x1 = Math.min(nums[0], nums[2]);
+    y1 = Math.min(nums[1], nums[3]);
+    x2 = Math.max(nums[0], nums[2]);
+    y2 = Math.max(nums[1], nums[3]);
+  } else if (!rawCoords) {
+    x2 = imgWidth;
+    y2 = imgHeight;
+  }
+  const left = imgLeft + Math.max(0, Math.min(imgWidth, x1));
+  const top = imgTop + Math.max(0, Math.min(imgHeight, y1));
+  const right = imgLeft + Math.max(0, Math.min(imgWidth, x2));
+  const bottom = imgTop + Math.max(0, Math.min(imgHeight, y2));
+  const width = Math.max(0, right - left);
+  const height = Math.max(0, bottom - top);
+  return { x: left, y: top, width, height, top, left, right, bottom };
+}
+
+function elementRectOf(el) {
+  if (String(el?.tagName || '').toUpperCase() === 'AREA') {
+    const rect = areaRectOf(el);
+    if (rect) return rect;
+  }
+  return el.getBoundingClientRect();
+}
+
+export function areaLayoutHelpersSource() {
+  return [imageMapHostOf, areaRectOf, elementRectOf].map((fn) => fn.toString()).join('\n');
+}
+
 export function labelHelpersSource() {
-  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, pseudoTextOf, hiddenStyle, parentNodeOf, childNodesOf, hiddenElement, skippedElement, visibilityHidden, isEmbeddedValueControl, flatTextOf, nameContentOf, nameTextOf, nodeLabel, labelScope, accessibleName, accessibleNameOf, sensitiveFieldFlags, isDesignModeEditor, isEditableElement, isValueControl, isActionControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, sensitiveValueFlags, sensitiveControlFlags, isSensitiveValueControl, sensitiveTextAncestorFlags, hasInheritedSensitiveAncestor, maskSensitiveText, maskSensitivePlainText, resolvedHrefOf, resolvedFormActionOf];
+  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, pseudoTextOf, hiddenStyle, parentNodeOf, childNodesOf, hiddenElement, skippedElement, visibilityHidden, isEmbeddedValueControl, flatTextOf, nameContentOf, nameTextOf, nodeLabel, labelScope, accessibleName, accessibleNameOf, sensitiveFieldFlags, isDesignModeEditor, isEditableElement, isValueControl, isActionControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, sensitiveValueFlags, sensitiveControlFlags, isSensitiveValueControl, sensitiveTextAncestorFlags, hasInheritedSensitiveAncestor, maskSensitiveText, maskSensitivePlainText, resolvedHrefOf, resolvedFormActionOf, imageMapHostOf, areaRectOf, elementRectOf];
   return [textHelpersSource(), fns.map((fn) => fn.toString()).join('\n')].join('\n');
 }
 
@@ -1381,7 +1476,8 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
     function landmarkOf(el) {
       try {
         if (!el || typeof el.closest !== 'function') return '';
-        const node = el.closest('dialog, [role="dialog"], [role="alertdialog"], nav, main, article, aside, form, header, footer, [role="navigation"], [role="main"], [role="search"], [role="complementary"], [role="form"], [role="banner"], [role="contentinfo"]');
+        const selector = 'dialog, [role="dialog"], [role="alertdialog"], nav, main, article, aside, form, header, footer, [role="navigation"], [role="main"], [role="search"], [role="complementary"], [role="form"], [role="banner"], [role="contentinfo"]';
+        const node = el.closest(selector) || imageMapHostOf(el)?.closest?.(selector);
         if (!node) return '';
         const tag = String(node.tagName || '').toLowerCase();
         const role = node.getAttribute ? (node.getAttribute('role') || '') : '';
@@ -1398,7 +1494,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       if (tag === 'textarea') return 'textbox';
       if (tag === 'select') return el.multiple || Number(el.size) > 1 ? 'listbox' : 'combobox';
       if (tag === 'button' || tag === 'summary') return 'button';
-      if (tag === 'a') return 'link';
+      if (tag === 'a' || tag === 'area') return 'link';
       if (tag === 'option') return 'option';
       if (tag === 'progress') return 'progressbar';
       if (tag === 'meter') return 'meter';
@@ -1644,9 +1740,11 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       function consider(el, offsetX, offsetY, outerClip) {
         if (!el || el.nodeType !== 1 || seen.has(el)) return;
         seen.add(el);
+        const areaHost = el.tagName === 'AREA' ? imageMapHostOf(el) : null;
+        const layoutEl = areaHost || el;
         let rect;
         try {
-          const raw = el.getBoundingClientRect();
+          const raw = areaHost ? areaRectOf(el, areaHost) : el.getBoundingClientRect();
           const rawTop = raw.top != null ? raw.top : (raw.y || 0);
           const rawLeft = raw.left != null ? raw.left : (raw.x || 0);
           rect = {
@@ -1663,14 +1761,14 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
           return;
         }
         const fileInput = el.tagName === 'INPUT' && el.type === 'file';
-        const laidOut = isLaidOut(el, rect);
+        const laidOut = !(typeof el.hasAttribute === 'function' && el.hasAttribute('hidden')) && isLaidOut(layoutEl, rect);
         if (!fileInput && !laidOut) return;
-        if (blockedBy(el)) {
+        if (blockedBy(layoutEl) || (areaHost && blockedBy(el) === 'inert')) {
           omittedBlocked += 1;
           return;
         }
         const hidden = fileInput && !laidOut;
-        const gap = hidden ? { direction: '', distance: 0 } : visibilityGapOf(el, rect, offsetX, offsetY, outerClip);
+        const gap = hidden ? { direction: '', distance: 0 } : visibilityGapOf(layoutEl, rect, offsetX, offsetY, outerClip);
         candidates.push({
           el,
           rect,

@@ -1,4 +1,4 @@
-import { clearAgyRefs, CLIPPED_ELEMENTS_NOTE, COLLAPSED_ELEMENTS_NOTE, collectCustomElements, composePageTextSource, controlDisabled, CUSTOM_GRID_ROLES, CUSTOM_INTERACTIVE_ROLES, customRoleCountExpression, customRolePagePrelude, describedCustomRole, FRAME_TEXT_LIMIT, frameTextBlock, getFrameContextScript, getSnapshotScript, INTERACTIVE_QUERY, labelHelpersSource, PDF_VIEWER_NOTE, pageModalHelpersSource, redactSensitiveBodyText, stripPrivateUse, viewportGapOf } from './dom-snapshot.js';
+import { areaLayoutHelpersSource, clearAgyRefs, CLIPPED_ELEMENTS_NOTE, COLLAPSED_ELEMENTS_NOTE, collectCustomElements, composePageTextSource, controlDisabled, CUSTOM_GRID_ROLES, CUSTOM_INTERACTIVE_ROLES, customRoleCountExpression, customRolePagePrelude, describedCustomRole, FRAME_TEXT_LIMIT, frameTextBlock, getFrameContextScript, getSnapshotScript, INTERACTIVE_QUERY, labelHelpersSource, PDF_VIEWER_NOTE, pageModalHelpersSource, redactSensitiveBodyText, stripPrivateUse, viewportGapOf } from './dom-snapshot.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from './ignore-error.js';
 import { createInteractionScope } from './interaction-scope.js';
 import { getPageFingerprintScript, PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
@@ -302,16 +302,19 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
     if (controlDisabled(el)) return { ok: false, reason: 'disabled' };`
     : '';
   return `(() => {
+    ${areaLayoutHelpersSource()}
     ${findRefSource(cleanRef)}
     ${highlightSource('#8b5cf6', '0 0 12px rgba(139, 92, 246, 0.7)', 700)}
     ${frameOffsetSource()}
     let el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
     ${disabledGuard}
-    if (${scroll}) ignoreError(() => { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
-    highlight(el);
+    const host = imageMapHostOf(el);
+    const target = host || el;
+    if (${scroll}) ignoreError(() => { target.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
+    highlight(target);
     const frame = frameOffsetOf(el.ownerDocument);
-    const rect = el.getBoundingClientRect();
+    const rect = (host && areaRectOf(el, host)) || el.getBoundingClientRect();
     let aim = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
     const view = el.ownerDocument.defaultView;
     if (!${scroll} && (aim.x < 0 || aim.y < 0 || aim.x >= view.innerWidth || aim.y >= view.innerHeight)) return { ok: false, reason: 'out_of_view' };
@@ -360,7 +363,7 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
     }
     const coverable = el.ownerDocument === document || Boolean(el.ownerDocument && el.ownerDocument.elementFromPoint);
     const top = deepFromPoint(el.ownerDocument, aim.x, aim.y);
-    if (coverable && !hitOwns(top, el) && !slottedHitOwns(top, el, aim)) {
+    if (coverable && !hitOwns(top, el) && !(host && hitOwns(top, host)) && !slottedHitOwns(top, target, aim)) {
       const label = labelOwning(top, el);
       if (!label) {
         const type = (el.getAttribute('type') || '').toLowerCase();
@@ -593,7 +596,7 @@ export function buildFindScript(query) {
     function walk(root, acc, texts) {
       if (!root || typeof root.querySelectorAll !== 'function') return;
       let nodes = [];
-      nodes = ignoreError(() => Array.from(root.querySelectorAll('a,button,input,textarea,select,h1,h2,h3,h4,p,li,label,[role],[data-agy-ref]')), []);
+      nodes = ignoreError(() => Array.from(root.querySelectorAll('a,area,button,input,textarea,select,h1,h2,h3,h4,p,li,label,[role],[data-agy-ref]')), []);
       for (const el of nodes) acc.push(el);
       collectTextHolders(root, texts);
       let hosts = [];
@@ -608,7 +611,7 @@ export function buildFindScript(query) {
     }
     function listable(el) {
       if (!ignoreError(() => el.matches(${JSON.stringify(INTERACTIVE_QUERY)}), false)) return false;
-      const box = el.getBoundingClientRect();
+      const box = elementRectOf(el);
       return box.width > 0 && box.height > 0;
     }
     function computedNameOf(el, embeddedValues = true) {
@@ -716,9 +719,10 @@ export function buildFindScript(query) {
     }
     const leaves = pool.filter((el) => !containers.has(el));
     const el = leaves[0] || pool[0];
-    ignoreError(() => { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
+    const host = imageMapHostOf(el);
+    ignoreError(() => { (host || el).scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
     const interactive = listable(el);
-    const blocked = interactive && blockedBy(el) !== '';
+    const blocked = interactive && (host ? (blockedBy(host) !== '' || blockedBy(el) === 'inert') : blockedBy(el) !== '');
     const listed = interactive && !blocked;
     if (listed) el.setAttribute('data-agy-found', '1');
     const candidates = [
@@ -1586,14 +1590,17 @@ export function buildTypedTextCheckScript(ref, text, previousValue) {
 export function buildHoverScript(ref) {
   const cleanRef = sanitizeRef(ref);
   return `(() => {
+    ${areaLayoutHelpersSource()}
     ${findRefSource(cleanRef)}
     ${highlightSource('#8b5cf6', '', 600)}
     ${frameOffsetSource()}
     const el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
-    highlight(el);
-    ignoreError(() => { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); });
-    const rect = el.getBoundingClientRect();
+    const host = imageMapHostOf(el);
+    const target = host || el;
+    highlight(target);
+    ignoreError(() => { target.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); });
+    const rect = (host && areaRectOf(el, host)) || el.getBoundingClientRect();
     const x = rect.x + rect.width / 2;
     const y = rect.y + rect.height / 2;
     el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, clientX: x, clientY: y }));
