@@ -1433,6 +1433,7 @@ export function buildObservation({
   shownLogFailures,
   userNote,
   previousTurnDiscarded,
+  planOnly,
 }) {
   const logs = selectPageLogs({ history, consoleText, networkText, shownLogFailures });
   const formattedLastResult = formatLastActionResult(lastResults);
@@ -1508,6 +1509,10 @@ ${fenceUntrusted(pageParts.join('\n'))}
   if (previousError) {
     prompt += `\nYour previous response failed validation: ${previousError}\nReturn one corrected action.\n`;
   }
-  prompt += `\nReply with the next action.\n`;
+  if (planOnly) {
+    prompt += `\nPLAN ONLY MODE (DO NOT EXECUTE ANY BROWSER ACTION): Do not return a browser action yet. Reply with a JSON object containing only your execution plan: { "action": "plan", "goalSummary": "...", "expectedHosts": ["..."], "estimatedSteps": <number>, "reason": "..." }.\n`;
+  } else {
+    prompt += `\nReply with the next action.\n`;
+  }
   return prompt;
 }

@@ -25,6 +25,7 @@ const SETTING_VALIDATORS = Object.freeze({
   historyMaxEntries: boundedInteger(MAX_ENTRIES_CAP),
   historyMaxDays: boundedInteger(MAX_DAYS_CAP),
   confirmRiskyActions: isBoolean,
+  previewPlanBeforeRun: isBoolean,
 });
 
 export const EXPORTED_SETTING_KEYS = Object.freeze(Object.keys(SETTING_VALIDATORS));

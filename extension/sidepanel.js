@@ -105,6 +105,7 @@ const drawerVisionToggle = document.getElementById('drawerVisionToggle');
 const drawerModelScreenToggle = document.getElementById('drawerModelScreenToggle');
 const drawerModelScreenHint = document.getElementById('drawerModelScreenHint');
 const drawerConfirmRiskyActionsToggle = document.getElementById('drawerConfirmRiskyActionsToggle');
+const drawerPreviewPlanToggle = document.getElementById('drawerPreviewPlanToggle');
 const drawerMaxStepsInput = document.getElementById('drawerMaxStepsInput');
 const drawerMaxMinutesInput = document.getElementById('drawerMaxMinutesInput');
 const drawerMaxTokensInput = document.getElementById('drawerMaxTokensInput');
@@ -183,11 +184,15 @@ const settingsTransferError = document.getElementById('settingsTransferError');
 const settingsTransferStatus = document.getElementById('settingsTransferStatus');
 
 let confirmRiskyActions = false;
+let previewPlanBeforeRun = false;
 
 function renderConfirmRiskyActionsUI() {
   if (!confirmRiskyActions && schedAllowRisky) schedAllowRisky.checked = false;
   if (drawerConfirmRiskyActionsToggle) {
     drawerConfirmRiskyActionsToggle.checked = confirmRiskyActions;
+  }
+  if (drawerPreviewPlanToggle) {
+    drawerPreviewPlanToggle.checked = previewPlanBeforeRun;
   }
   if (allowedHostsRow) {
     allowedHostsRow.classList.toggle('hidden', !confirmRiskyActions);
@@ -594,6 +599,7 @@ async function init() {
     'applyUserInstructionsToScheduled',
     'scheduledNotificationsEnabled',
     'confirmRiskyActions',
+    'previewPlanBeforeRun',
     'uiLocale',
     'uiTheme',
   ]);
@@ -621,6 +627,7 @@ async function init() {
     drawerModelScreenToggle.checked = stored.modelScreenEnabled === true;
   }
   confirmRiskyActions = stored.confirmRiskyActions === true;
+  previewPlanBeforeRun = stored.previewPlanBeforeRun === true;
   renderConfirmRiskyActionsUI();
   if (drawerMaxStepsInput && stored.interactiveMaxSteps) {
     drawerMaxStepsInput.value = stored.interactiveMaxSteps;
@@ -1207,8 +1214,9 @@ async function executeAgentTurn(goal, turn, options) {
     } else {
       maxTokens = positiveTokenBudget(maxTokens);
     }
-    const { confirmRiskyActions: storedConfirmRisky } = await chrome.storage.local.get('confirmRiskyActions');
+    const { confirmRiskyActions: storedConfirmRisky, previewPlanBeforeRun: storedPreviewPlan } = await chrome.storage.local.get(['confirmRiskyActions', 'previewPlanBeforeRun']);
     const runConfirmRisky = storedConfirmRisky === true;
+    const runPreviewPlan = !isScheduled && storedPreviewPlan === true;
 
 
     if (options.mcpRun?.cancelled) throw new Error(t('mcp.refusal.stopped'));
@@ -1222,6 +1230,8 @@ async function executeAgentTurn(goal, turn, options) {
       allowRisky: options?.allowRisky === true,
       allowedHosts: options.mcpGoal ? [] : (options?.allowedHosts || []),
       onConfirmRisky: isScheduled ? null : (info) => promptUserRiskyConfirmation(turn, info),
+      previewPlanBeforeRun: runPreviewPlan,
+      onConfirmPlan: isScheduled ? null : (plan) => promptUserPlanConfirmation(turn, plan),
       onStepLog: (entry) => {
         handleStepLog(entry, turn);
         mcpRuns.progress(options.mcpRun, loop.safeStatus, loop.currentStep);
@@ -2075,6 +2085,76 @@ function renderInThreadDone(message, turn, followups) {
   renderFollowups(turn, followups);
   turn.resultLive.textContent = answer.textContent;
   scrollChatToBottom();
+}
+
+function promptUserPlanConfirmation(turn, plan) {
+  setTurnStatus(turn, t('plan.waiting'));
+  const goalText = secretVault.redact(plan.goalSummary || t('plan.unknown'));
+  const hostsText = secretVault.redact(
+    Array.isArray(plan.expectedHosts) && plan.expectedHosts.length
+      ? plan.expectedHosts.join(', ')
+      : t('plan.unknown'),
+  );
+  const stepsText = plan.estimatedSteps != null ? String(plan.estimatedSteps) : t('plan.unknown');
+
+  const card = document.createElement('div');
+  card.className = 'confirm-card';
+  card.setAttribute('role', 'alertdialog');
+  card.innerHTML = `
+    <div class="confirm-card-head">
+      <span class="confirm-card-icon">${icon('alert', 14)}</span>
+      <div class="confirm-card-body">
+        <div class="confirm-card-title">${escapeHtml(t('plan.title'))}</div>
+        <div class="confirm-card-meta">
+          <span>${escapeHtml(t('plan.goal'))} ${escapeHtml(goalText)}</span>
+          <span>${escapeHtml(t('plan.hosts'))} <span class="confirm-card-host">${escapeHtml(hostsText)}</span></span>
+          <span>${escapeHtml(t('plan.steps'))} ${escapeHtml(stepsText)}</span>
+          <span class="row-hint">${escapeHtml(t('plan.disclaimer'))}</span>
+        </div>
+      </div>
+    </div>
+    <div class="confirm-card-actions">
+      <button type="button" class="btn btn-primary btn-sm" data-decision="approve">${escapeHtml(t('plan.approve'))}</button>
+      <button type="button" class="btn btn-secondary btn-sm" data-decision="stop">${escapeHtml(t('plan.stop'))}</button>
+    </div>
+    <div class="confirm-card-status hidden"></div>
+  `;
+
+  turn.cardsContainer.appendChild(card);
+  scrollChatToBottom();
+
+  const buttons = Array.from(card.querySelectorAll('button[data-decision]'));
+  const statusEl = card.querySelector('.confirm-card-status');
+  const decisionLabels = {
+    approve: t('plan.approved'),
+    stop: t('plan.stopped'),
+  };
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const settle = (decision) => {
+      if (settled) return;
+      settled = true;
+      plan?.signal?.removeEventListener('abort', onAbort);
+      card.classList.add('is-resolved');
+      for (const button of buttons) button.disabled = true;
+      if (statusEl) {
+        statusEl.textContent = decisionLabels[decision] || t('plan.stopped');
+        statusEl.classList.remove('hidden');
+      }
+      if (decision === 'approve') setTurnStatus(turn, t('plan.running'));
+      resolve(decision);
+    };
+    const onAbort = () => settle('stop');
+    if (plan?.signal?.aborted) {
+      settle('stop');
+      return;
+    }
+    plan?.signal?.addEventListener('abort', onAbort, { once: true });
+    for (const button of buttons) {
+      button.addEventListener('click', () => settle(button.dataset.decision || 'stop'));
+    }
+  });
 }
 
 function promptUserRiskyConfirmation(turn, info) {
@@ -2973,6 +3053,22 @@ function setupSettingsDrawerListeners() {
     drawerModelScreenToggle.onchange = async () => {
       preparedStandby = false;
       await chrome.storage.local.set({ modelScreenEnabled: drawerModelScreenToggle.checked });
+    };
+  }
+  if (drawerPreviewPlanToggle) {
+    drawerPreviewPlanToggle.onchange = async () => {
+      const enabled = drawerPreviewPlanToggle.checked;
+      drawerPreviewPlanToggle.disabled = true;
+      const previous = previewPlanBeforeRun;
+      previewPlanBeforeRun = enabled;
+      try {
+        await chrome.storage.local.set({ previewPlanBeforeRun: enabled });
+      } catch {
+        previewPlanBeforeRun = previous;
+        drawerPreviewPlanToggle.checked = previous;
+      } finally {
+        drawerPreviewPlanToggle.disabled = false;
+      }
     };
   }
   if (drawerConfirmRiskyActionsToggle) {

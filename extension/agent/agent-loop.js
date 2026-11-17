@@ -375,6 +375,8 @@ export class AgentLoop {
     allowRisky = false,
     allowedHosts = [],
     onConfirmRisky = null,
+    previewPlanBeforeRun = false,
+    onConfirmPlan = null,
     panelShotWaitMs = 1500,
   } = {}) {
     this.cdpController = cdpController;
@@ -398,6 +400,9 @@ export class AgentLoop {
     this.allowRisky = allowRisky === true;
     this.allowedHosts = normalizeAllowedHosts(allowedHosts);
     this.onConfirmRisky = typeof onConfirmRisky === 'function' ? onConfirmRisky : null;
+    this.previewPlanBeforeRun = previewPlanBeforeRun === true;
+    this.onConfirmPlan = typeof onConfirmPlan === 'function' ? onConfirmPlan : null;
+    this.planApproved = false;
     this.riskyState = createRiskyState({ allowedHosts: this.allowedHosts });
     this.initialOriginRecorded = false;
     this.panelShotWaitMs = panelShotWaitMs;
@@ -864,6 +869,8 @@ export class AgentLoop {
     allowedHosts,
     confirmedOrigins,
     onConfirmRisky,
+    previewPlanBeforeRun,
+    onConfirmPlan,
   }) {
     await this.refreshSecretVault();
     if (this.isStopped) return { success: false, reason: this.stopReason || '작업이 중지되었습니다.' };
@@ -892,6 +899,9 @@ export class AgentLoop {
     if (allowRisky !== undefined) this.allowRisky = allowRisky === true;
     if (allowedHosts !== undefined) this.allowedHosts = mcpGoal ? [] : normalizeAllowedHosts(allowedHosts);
     if (onConfirmRisky !== undefined) this.onConfirmRisky = typeof onConfirmRisky === 'function' ? onConfirmRisky : null;
+    if (previewPlanBeforeRun !== undefined) this.previewPlanBeforeRun = previewPlanBeforeRun === true;
+    if (onConfirmPlan !== undefined) this.onConfirmPlan = typeof onConfirmPlan === 'function' ? onConfirmPlan : null;
+    this.planApproved = Boolean(resume);
     this.riskyState = createRiskyState({
       allowedHosts: this.allowedHosts,
       confirmedOrigins: resume ? (confirmedOrigins ?? resume?.confirmedOrigins ?? []) : confirmedOrigins,
@@ -961,6 +971,13 @@ export class AgentLoop {
     const startTime = this.runStartedAt;
 
     try {
+      if (this.previewPlanBeforeRun && !this.planApproved && !this.isScheduled && !this.activeReplay && this.onConfirmPlan) {
+        const approved = await this.requestPlanApproval();
+        if (!approved) {
+          return { success: false, reason: '계획 승인이 취소되었습니다.' };
+        }
+      }
+
       while (this.isRunning && !this.isStopped) {
         if (this.pauseRequested) {
           await this.enterPause();
@@ -1948,7 +1965,100 @@ export class AgentLoop {
     return this.lastElements.find((el) => String(el.ref) === String(ref)) || null;
   }
 
+  async requestPlanApproval() {
+    this.onStatusChange({ status: 'thinking', text: '실행 계획 작성 중...' });
+    let snapshot = { url: '', title: '', visibleText: '', interactiveElements: [] };
+    try {
+      const observed = await this.cdpController.captureSnapshot(this.targetTabId, { maxReadChunks: this.maxReadChunks });
+      if (observed) snapshot = this.secretVault.redact(observed);
+    } catch {
+      // Proceed with empty snapshot if page cannot be observed yet.
+    }
+    if (this.isStopped) return false;
+
+    const queryAbortController = new AbortController();
+    this.queryAbortController = queryAbortController;
+    let bridgeResponse;
+    try {
+      bridgeResponse = this.secretVault.redact(await this.bridge.queryAction(this.secretVault.redact({
+        goal: this.goal,
+        url: snapshot.url || '',
+        title: snapshot.title || '',
+        snapshotText: snapshot.visibleText || '',
+        interactiveElements: snapshot.interactiveElements || [],
+        step: 0,
+        history: [],
+        threadContext: this.threadContext,
+        model: this.model,
+        effort: this.effort,
+        scope: this.scope,
+        runId: this.runId,
+        conversationId: this.conversationId,
+        mcp: this.mcp ? true : undefined,
+        mcpGoal: this.mcpGoal ? true : undefined,
+        allowedHosts: this.mcpGoal ? this.mcpAllowedHosts : undefined,
+        userInstructions: this.userInstructions,
+        planOnly: true,
+      }), { signal: queryAbortController.signal }));
+    } finally {
+      if (this.queryAbortController === queryAbortController) {
+        this.queryAbortController = null;
+      }
+    }
+
+    if (this.isStopped) return false;
+    const tokens = Number(bridgeResponse?.usage?.totalTokens || bridgeResponse?.usage?.total_tokens || bridgeResponse?.tokens || 0);
+    if (tokens > 0) this.totalTokens += tokens;
+
+    const action = bridgeResponse?.action || {};
+    const expectedHosts = Array.isArray(action.expectedHosts)
+      ? action.expectedHosts.map((h) => String(h).trim()).filter(Boolean)
+      : (action.expectedHost ? [String(action.expectedHost).trim()].filter(Boolean) : []);
+    const estimatedSteps = Number.isFinite(Number(action.estimatedSteps)) && Number(action.estimatedSteps) > 0
+      ? Number(action.estimatedSteps)
+      : null;
+
+    const plan = {
+      goalSummary: String(action.goalSummary || action.goal || this.goal || '').trim(),
+      expectedHosts,
+      estimatedSteps,
+      reason: String(action.reason || bridgeResponse?.reasoning || '').trim(),
+    };
+
+    const confirmController = new AbortController();
+    const onStop = () => confirmController.abort('stopped');
+    const decision = await Promise.race([
+      Promise.resolve(this.onConfirmPlan({ ...plan, signal: confirmController.signal })),
+      new Promise((resolve) => {
+        if (this.isStopped) resolve('stop');
+        else {
+          const timer = setInterval(() => {
+            if (this.isStopped) {
+              clearInterval(timer);
+              onStop();
+              resolve('stop');
+            }
+          }, 100);
+          confirmController.signal.addEventListener('abort', () => clearInterval(timer), { once: true });
+        }
+      }),
+    ]);
+
+    if (decision === 'approve' && !this.isStopped) {
+      this.planApproved = true;
+      this.onStatusChange({ status: 'running', text: '작업 진행 중' });
+      return true;
+    }
+
+    this.stop();
+    this.onStatusChange({ status: 'stopped', text: '계획 승인이 취소되어 실행을 중지했습니다.' });
+    return false;
+  }
+
   async executeAction(action, targetElement) {
+    if (this.previewPlanBeforeRun && !this.planApproved && !this.isScheduled) {
+      throw new Error('실행 전 계획 승인이 필요합니다.');
+    }
     try {
       return this.secretVault.redact(await this.dispatchAction(this.secretVault.redact(action), targetElement));
     } catch (error) {
