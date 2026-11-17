@@ -324,9 +324,15 @@ export function createHistoryView({
     detailScroll.scrollTop = 0;
   }
 
+  function refreshExportActions() {
+    const nextExports = exportActions(listExportThreads, true);
+    listExports.replaceWith(nextExports);
+    listExports = nextExports;
+  }
+
   async function open({ threadId = null } = {}) {
     drawer.classList.remove('hidden');
-    refresh();
+    refreshExportActions();
     syncBackgroundInert(drawer);
     if (threadId) {
       await showDetail(threadId);
@@ -424,9 +430,7 @@ export function createHistoryView({
   }
 
   function refresh() {
-    const nextExports = exportActions(listExportThreads, true);
-    listExports.replaceWith(nextExports);
-    listExports = nextExports;
+    refreshExportActions();
     if (!isOpen()) return;
     syncDateRangeError();
     if (openThreadId) {

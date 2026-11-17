@@ -1536,7 +1536,18 @@ const ACTION_ICONS = {
   timeout: 'clock',
 };
 
-const STEP_RETRY_STATUS = '재시도';
+const STEP_STATUS_KEYS = Object.freeze({
+  '재시도': 'step.retry',
+  '토큰 초과': 'step.status.tokens',
+  '스텝 초과': 'step.status.steps',
+  '시간 초과': 'step.status.time',
+  '읽기 한도': 'step.status.read',
+  '진전 없음': 'step.status.stall',
+  '실패': 'step.status.failed',
+  '실패로 종료': 'step.status.aborted',
+  '확인 필요': 'step.status.confirm',
+  '중지됨': 'step.status.stopped',
+});
 const DONE_FALLBACK_MESSAGE = '작업 완료';
 const TERMINAL_STEP_ACTIONS = new Set(['error', 'timeout', 'stall', 'read_limit', 'budget']);
 
@@ -1901,10 +1912,20 @@ function appendThought(turn, line) {
   turn.thoughtDetails.classList.remove('hidden');
 }
 
+function stepStatusKey(status) {
+  if (!status) return 'step.retry';
+  return STEP_STATUS_KEYS[status] || '';
+}
+
+function stepStatusLabel(status) {
+  const key = stepStatusKey(status);
+  return key ? t(key) : status;
+}
+
 function buildStepItem(entry) {
   const { verb, iconName, detail } = describeAction(entry.action);
   const failed = entry.badge === 'blocked';
-  const retrying = failed && (!entry.status || entry.status === STEP_RETRY_STATUS);
+  const retrying = failed && stepStatusKey(entry.status) === 'step.retry';
   const item = document.createElement('li');
   item.className = failed ? `step is-failed${retrying ? '' : ' is-fatal'}` : 'step';
   item.innerHTML = `
@@ -1917,7 +1938,7 @@ function buildStepItem(entry) {
       ${entry.reason ? `<div class="step-reason">${escapeHtml(entry.reason)}</div>` : ''}
     </div>
     ${failed
-      ? `<span class="step-tag">${escapeHtml(!entry.status || entry.status === STEP_RETRY_STATUS ? t('step.retry') : entry.status)}</span>`
+      ? `<span class="step-tag">${escapeHtml(stepStatusLabel(entry.status))}</span>`
       : `<span class="step-state" title="${t('step.done')}">${icon('check', 14)}</span>`}
   `;
   return item;
