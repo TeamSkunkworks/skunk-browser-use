@@ -2244,6 +2244,7 @@ export class CdpController {
     if (!this.session || this.session.tabId !== tabId) return;
     this.forgetDebuggerListeners();
     this.clearAttachedSession();
+    this.onSessionChange?.(tabId, false);
   }
 
   async clearRefs(target) {
