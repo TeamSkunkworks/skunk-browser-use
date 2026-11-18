@@ -4750,6 +4750,42 @@ run('업로드: webkitdirectory 입력에 폴더를 올리면 첨부된 파일 �
     }
   }));
 
+run('업로드: webkitdirectory 입력도 허용되지 않은 파일 형식과 빈 폴더가 섞인 다중 업로드를 거절한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-webkitdir-reject-'));
+    const mixedFolder = path.join(rootDir, 'mixeddir');
+    const filledFolder = path.join(rootDir, 'filleddir');
+    const emptyFolder = path.join(rootDir, 'emptydir');
+    try {
+      fs.mkdirSync(mixedFolder);
+      fs.mkdirSync(filledFolder);
+      fs.mkdirSync(emptyFolder);
+      fs.writeFileSync(path.join(mixedFolder, 'note.txt'), 'ok');
+      fs.writeFileSync(path.join(mixedFolder, 'payload.bin'), 'bad');
+      fs.writeFileSync(path.join(filledFolder, 'only.txt'), 'ok');
+      await page.setContent('<input id="accept-dir" type="file" webkitdirectory accept=".txt"><input id="multi-dir" type="file" webkitdirectory multiple>');
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refOf = (id) => snapshot.interactiveElements.find((el) => el.id === id).ref;
+
+      const rejectedAccept = await ctl.upload(TAB_ID, {
+        ref: refOf('accept-dir'),
+        path: mixedFolder,
+        allowedContext: `Upload ${mixedFolder}`,
+      });
+      assert.deepStrictEqual(rejectedAccept, { ok: false, reason: 'file_type_not_accepted' });
+      assert.equal(await page.$eval('#accept-dir', (input) => input.files.length), 0);
+
+      const rejectedPartial = await ctl.upload(TAB_ID, {
+        ref: refOf('multi-dir'),
+        files: [filledFolder, emptyFolder],
+        allowedContext: `Upload ${filledFolder} and ${emptyFolder}`,
+      });
+      assert.equal(rejectedPartial.ok, false, JSON.stringify(rejectedPartial));
+    } finally {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+  }));
+
 run('capturePanelShot: 1920×1080·DPR 2 화면을 크기 상한 안에서 캡처한다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await ctl.sendCommand({ tabId: TAB_ID }, 'Emulation.setDeviceMetricsOverride', {

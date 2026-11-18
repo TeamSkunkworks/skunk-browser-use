@@ -1836,10 +1836,10 @@ function isUploadApplied(result, clean, webkitdirectory) {
   if (!webkitdirectory) return result.count === clean.length;
   if (result.count <= 0) return false;
   const expectedNames = new Set(clean.map(uploadPathBasename).filter(Boolean));
+  if (expectedNames.size === 0) return false;
   const roots = Array.isArray(result.relativeRoots) ? result.relativeRoots : [];
-  if (roots.length !== result.count) return false;
-  if (expectedNames.size === 0) return true;
-  return roots.every((root) => !root || expectedNames.has(root));
+  const attachedRoots = new Set(roots);
+  return roots.every((root) => expectedNames.has(root)) && [...expectedNames].every((name) => attachedRoots.has(name));
 }
 
 export function buildScrollRefScript(ref, deltaX, deltaY) {
@@ -3623,6 +3623,7 @@ export class CdpController {
             const attached = Array.from(input.files || []);
             return {
               count: attached.length,
+              fileNames: attached.map((file) => String(file.name || '')),
               relativeRoots: attached.map((file) => String(file.webkitRelativePath || '').split('/')[0] || file.name || ''),
               changed: this.changed,
               target: { id: input.id || '', name: input.name || '', ref: input.getAttribute('data-agy-ref') || '' },
@@ -3634,6 +3635,21 @@ export class CdpController {
           return null;
         });
         const result = applied?.result?.value;
+        if (info.webkitdirectory && result?.fileNames?.length && findUploadAcceptMismatch(result.fileNames, info.accept)) {
+          await this.sendCommand(scoped.target, 'DOM.setFileInputFiles', { nodeId: node.nodeId, files: [] }).catch((err) => {
+            if (err?.isDialogOpened) throw err;
+            logIgnored(err);
+          });
+          await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
+            objectId,
+            functionDeclaration: 'function() { if (this.files && this.files.length) this.value = ""; }',
+            returnByValue: true,
+          }).catch((err) => {
+            if (err?.isDialogOpened) throw err;
+            logIgnored(err);
+          });
+          return { ok: false, reason: 'file_type_not_accepted' };
+        }
         if (!isUploadApplied(result, clean, info.webkitdirectory)) {
           return { ok: false, reason: 'upload_not_applied' };
         }
