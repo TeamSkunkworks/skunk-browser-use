@@ -35,6 +35,7 @@ const savedShortcut = {
   maxTokens: 5000,
   closeTabsOnSuccess: true,
   notifyOnChangeOnly: true,
+  saveOnComplete: true,
   allowRisky: true,
 };
 
@@ -62,6 +63,7 @@ test('export strips run bookkeeping and storage identity from shortcuts while ke
     maxTokens: 5000,
     closeTabsOnSuccess: true,
     notifyOnChangeOnly: true,
+    saveOnComplete: true,
   }]);
 });
 
@@ -86,6 +88,7 @@ test('an exported file parses portable settings and shortcut entries without saf
     maxTokens: 5000,
     closeTabsOnSuccess: true,
     notifyOnChangeOnly: true,
+    saveOnComplete: true,
   }]);
 });
 

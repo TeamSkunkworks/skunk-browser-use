@@ -3142,3 +3142,134 @@ run('스크립트 저장: 재생 경로가 있는 성공 턴에만 버튼을 만
     assert.strictEqual(await scriptBtn.textContent(), 'Save script');
   });
 });
+
+run('예약 실행: 회차 완료 시 파일로 저장 옵션, 첫 사용 안내와 비밀 값 제외 Markdown 다운로드를 처리한다', () => {
+  const answers = [
+    '예약 요약 완료',
+    '옵션 꺼짐 완료',
+    '비밀 자리표시자 완료',
+    '비밀번호는 SecretPass123! 입니다',
+    '기록 꺼짐 저장 완료',
+  ];
+  let index = 0;
+  return openSidepanel({
+    bridge: bridgeHandler((ws, msg) => {
+      const message = answers[index++] ?? '완료';
+      ws.send(JSON.stringify({
+        type: 'action_result',
+        id: msg.id,
+        success: true,
+        action: { action: 'done', message },
+        usage: { totalTokens: 15 },
+      }));
+    }),
+  }, async (page) => {
+    await waitForReady(page);
+    await page.click('#btnOpenSettings');
+    assert.strictEqual(await isHidden(page, 'schedSaveFileField'), true);
+    assert.strictEqual(await isHidden(page, 'schedSaveFileFirstUseHint'), true);
+
+    await page.locator('#schedType input[value="watch"]').check({ force: true });
+    assert.strictEqual(await isHidden(page, 'schedSaveFileField'), true);
+    await page.locator('#schedWatchMode input[value="run"]').check({ force: true });
+    assert.strictEqual(await isHidden(page, 'schedSaveFileField'), false);
+
+    await page.locator('#schedType input[value="daily"]').check({ force: true });
+    assert.strictEqual(await isHidden(page, 'schedSaveFileField'), false);
+    assert.strictEqual(await page.isChecked('#schedSaveFile'), false);
+    assert.strictEqual(await isHidden(page, 'schedSaveFileFirstUseHint'), true);
+
+    await page.check('#schedSaveFile');
+    assert.strictEqual(await isHidden(page, 'schedSaveFileFirstUseHint'), false);
+
+    await page.fill('#schedCmd', 'morning');
+    await page.fill('#schedPrompt', '오늘 요약해줘');
+    await page.click('#btnCreateShortcut');
+    await waitForText(page, '#savedShortcutsList', '회차 완료 시 파일로 저장');
+    assert.strictEqual(await isHidden(page, 'schedSaveFileField'), true);
+    assert.strictEqual(await page.isChecked('#schedSaveFile'), false);
+    assert.strictEqual(await isHidden(page, 'schedSaveFileFirstUseHint'), true);
+
+    const storedState = await page.evaluate(async () => chrome.storage.local.get(['savedShortcuts', 'scheduledSaveFileNoticeShown']));
+    assert.strictEqual(storedState.savedShortcuts[0].saveOnComplete, true);
+    assert.strictEqual(storedState.scheduledSaveFileNoticeShown, true);
+
+    await page.locator('#schedType input[value="daily"]').check({ force: true });
+    await page.check('#schedSaveFile');
+    assert.strictEqual(await isHidden(page, 'schedSaveFileFirstUseHint'), true);
+    await page.click('#btnCloseSettings');
+
+    const downloads = [];
+    page.on('download', (item) => downloads.push(item));
+
+    await page.evaluate(() => {
+      window.__finishedRuns = [];
+      const sendMessage = chrome.runtime.sendMessage;
+      chrome.runtime.sendMessage = async (message) => {
+        if (message.type === 'SCHEDULED_RUN_FINISHED') window.__finishedRuns.push(message);
+        return sendMessage(message);
+      };
+    });
+
+    const [firstDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.evaluate(() => window.__agyPortObjects[0].onMessage.emit({
+        type: 'TRIGGER_SCHEDULED_RUN',
+        shortcut: { id: 'save-1', command: '/morning', title: '아침 요약', prompt: '오늘 요약해줘', saveOnComplete: true },
+      })),
+    ]);
+    await page.waitForFunction(() => window.__finishedRuns.length === 1);
+    assert.match(firstDownload.suggestedFilename(), /^agy-예약-morning-\d+\.md$/);
+    const mdText = fs.readFileSync(await firstDownload.path(), 'utf8');
+    assert.match(mdText, /^# 대화·실행 기록/);
+    assert.match(mdText, /예약 실행: 예/);
+    assert.match(mdText, /오늘 요약해줘/);
+    assert.match(mdText, /예약 요약 완료/);
+
+    await page.evaluate(() => window.__agyPortObjects[0].onMessage.emit({
+      type: 'TRIGGER_SCHEDULED_RUN',
+      shortcut: { id: 'save-off', command: '/plain', title: '일반 예약', prompt: '저장 안 함' },
+    }));
+    await page.waitForFunction(() => window.__finishedRuns.length === 2);
+    await waitForText(page, '.turn-answer', '옵션 꺼짐 완료');
+    assert.strictEqual(downloads.length, 1);
+
+    await page.evaluate(async () => {
+      await chrome.storage.local.set({
+        secretValues: [{ name: 'pw', value: 'SecretPass123!', domains: ['127.0.0.1'] }],
+      });
+      window.__agyPortObjects[0].onMessage.emit({
+        type: 'TRIGGER_SCHEDULED_RUN',
+        shortcut: { id: 'secret-1', command: '/secret', title: '비밀 실행', prompt: '{{secret:pw}} 확인', saveOnComplete: true },
+      });
+    });
+    await page.waitForFunction(() => window.__finishedRuns.length === 3);
+    await waitForText(page, '.turn-answer', '비밀 자리표시자 완료');
+    assert.strictEqual(downloads.length, 1);
+
+    await page.evaluate(() => window.__agyPortObjects[0].onMessage.emit({
+      type: 'TRIGGER_SCHEDULED_RUN',
+      shortcut: { id: 'secret-2', command: '/secret-leak', title: '비밀 노출', prompt: '확인해줘', saveOnComplete: true },
+    }));
+    await page.waitForFunction(() => window.__finishedRuns.length === 4);
+    await waitForText(page, '.turn-answer', '비밀번호는 {{secret:pw}} 입니다');
+    assert.strictEqual(downloads.length, 1);
+
+    await page.evaluate(async () => {
+      await chrome.storage.local.set({ secretValues: [], historyEnabled: false });
+    });
+    const [historyOffDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.evaluate(() => window.__agyPortObjects[0].onMessage.emit({
+        type: 'TRIGGER_SCHEDULED_RUN',
+        shortcut: { id: 'save-no-history', command: '/nohist', title: '기록 꺼짐', prompt: '기록 꺼짐 테스트', saveOnComplete: true },
+      })),
+    ]);
+    await page.waitForFunction(() => window.__finishedRuns.length === 5);
+    assert.match(historyOffDownload.suggestedFilename(), /^agy-예약-nohist-\d+\.md$/);
+    const noHistText = fs.readFileSync(await historyOffDownload.path(), 'utf8');
+    assert.match(noHistText, /기록 꺼짐 테스트/);
+    assert.match(noHistText, /기록 꺼짐 저장 완료/);
+    assert.strictEqual(downloads.length, 2);
+  });
+});
