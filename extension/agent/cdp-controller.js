@@ -1847,6 +1847,23 @@ export function isUploadPathAllowed(filePath, { allowedContext = '' } = {}) {
   return false;
 }
 
+function uploadPathBasename(filePath) {
+  const trimmed = String(filePath || '').replace(/[\\/]+$/, '');
+  const parts = trimmed.split(/[\\/]/);
+  return parts[parts.length - 1] || '';
+}
+
+function isUploadApplied(result, clean, webkitdirectory) {
+  if (!result?.changed || !Number.isFinite(result.count)) return false;
+  if (!webkitdirectory) return result.count === clean.length;
+  if (result.count <= 0) return false;
+  const expectedNames = new Set(clean.map(uploadPathBasename).filter(Boolean));
+  if (expectedNames.size === 0) return false;
+  const roots = Array.isArray(result.relativeRoots) ? result.relativeRoots : [];
+  const attachedRoots = new Set(roots);
+  return roots.every((root) => expectedNames.has(root)) && [...expectedNames].every((name) => attachedRoots.has(name));
+}
+
 export function buildScrollRefScript(ref, deltaX, deltaY) {
   const cleanRef = sanitizeRef(ref);
   const x = Number.isFinite(Number(deltaX)) ? Math.trunc(Number(deltaX)) : 0;
@@ -3678,6 +3695,21 @@ export class CdpController {
     });
   }
 
+  async clearFileInput(target, { nodeId, objectId }) {
+    await this.sendCommand(target, 'DOM.setFileInputFiles', { nodeId, files: [] }).catch((err) => {
+      if (err?.isDialogOpened) throw err;
+      logIgnored(err);
+    });
+    await this.sendCommand(target, 'Runtime.callFunctionOn', {
+      objectId,
+      functionDeclaration: 'function() { if (this.files && this.files.length) this.value = ""; }',
+      returnByValue: true,
+    }).catch((err) => {
+      if (err?.isDialogOpened) throw err;
+      logIgnored(err);
+    });
+  }
+
   async upload(tabId, { ref, path, files, sessionId, frameId, allowedContext } = {}) {
     const list = [];
     if (Array.isArray(files)) {
@@ -3720,7 +3752,7 @@ export class CdpController {
         if (!node?.nodeId) return { ok: false, reason: 'not_found' };
         const inputInfo = await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
           objectId,
-          functionDeclaration: 'function() { return { multiple: !!this.multiple, accept: this.getAttribute("accept") || "" }; }',
+          functionDeclaration: 'function() { return { multiple: !!this.multiple, webkitdirectory: !!this.webkitdirectory, accept: this.getAttribute("accept") || "" }; }',
           returnByValue: true,
         }).catch((err) => {
           if (err?.isDialogOpened) throw err;
@@ -3729,7 +3761,7 @@ export class CdpController {
         const info = inputInfo?.result?.value;
         if (!info) return { ok: false, reason: 'upload_not_applied' };
         if (!info.multiple && clean.length > 1) return { ok: false, reason: 'multiple_not_allowed' };
-        if (findUploadAcceptMismatch(clean, info.accept)) return { ok: false, reason: 'file_type_not_accepted' };
+        if (!info.webkitdirectory && findUploadAcceptMismatch(clean, info.accept)) return { ok: false, reason: 'file_type_not_accepted' };
         const tracking = await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
           objectId,
           functionDeclaration: `function() {
@@ -3752,8 +3784,11 @@ export class CdpController {
           objectId: trackerId,
           functionDeclaration: `function() {
             const input = this.input;
+            const attached = Array.from(input.files || []);
             return {
-              count: input.files ? input.files.length : 0,
+              count: attached.length,
+              fileNames: attached.map((file) => String(file.name || '')),
+              relativeRoots: attached.map((file) => String(file.webkitRelativePath || '').split('/')[0] || file.name || ''),
               changed: this.changed,
               target: { id: input.id || '', name: input.name || '', ref: input.getAttribute('data-agy-ref') || '' },
             };
@@ -3764,7 +3799,12 @@ export class CdpController {
           return null;
         });
         const result = applied?.result?.value;
-        if (!result?.changed || !Number.isFinite(result.count) || result.count !== clean.length) {
+        if (info.webkitdirectory && result?.fileNames?.length && findUploadAcceptMismatch(result.fileNames, info.accept)) {
+          await this.clearFileInput(scoped.target, { nodeId: node.nodeId, objectId });
+          return { ok: false, reason: 'file_type_not_accepted' };
+        }
+        if (!isUploadApplied(result, clean, info.webkitdirectory)) {
+          await this.clearFileInput(scoped.target, { nodeId: node.nodeId, objectId });
           return { ok: false, reason: 'upload_not_applied' };
         }
         const reported = result.target && typeof result.target === 'object' ? result.target : {};
