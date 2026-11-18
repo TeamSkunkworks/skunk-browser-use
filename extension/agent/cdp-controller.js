@@ -315,11 +315,15 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
     const host = imageMapHostOf(el);
     const target = host || el;
     if (${scroll}) ignoreError(() => { target.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
+    const rect = (host && areaRectOf(el, host)) || el.getBoundingClientRect();
+    const view = el.ownerDocument.defaultView;
+    const style = ignoreError(() => view.getComputedStyle(target), null);
+    if (rect.width <= 0 || rect.height <= 0 || style?.display === 'none' || style?.visibility === 'hidden') {
+      return { ok: false, reason: 'not_visible' };
+    }
     highlight(target);
     const frame = frameOffsetOf(el.ownerDocument);
-    const rect = (host && areaRectOf(el, host)) || el.getBoundingClientRect();
     let aim = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
-    const view = el.ownerDocument.defaultView;
     if (!${scroll} && (aim.x < 0 || aim.y < 0 || aim.x >= view.innerWidth || aim.y >= view.innerHeight)) return { ok: false, reason: 'out_of_view' };
     function deepFromPoint(doc, px, py) {
       if (!doc || typeof doc.elementFromPoint !== 'function') return null;

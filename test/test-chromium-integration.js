@@ -440,6 +440,13 @@ setTimeout(() => {
   '/blind-no-label': `<html><head><style>
   .blind { position: absolute; left: 0; top: 0; width: 1px; height: 1px; margin: 0; padding: 0; border: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 </style></head><body><main><input id="bare" class="blind" type="checkbox"><button>다음</button></main></body></html>`,
+  '/not-visible-click': `<html><body>
+<button style="position:absolute;inset:0 auto auto 0">원점</button>
+<button data-agy-ref="3" style="display:none">숨김</button>
+<button data-agy-ref="4" style="width:0;height:0;padding:0;border:0;display:block"></button>
+<button data-agy-ref="5" style="visibility:hidden">투명하지 않은 숨김</button>
+<script>document.addEventListener('click', () => { document.title = 'clicked'; });</script>
+</body></html>`,
   '/hidden-wrapper': `<html><body><main><button>보임</button><div style="opacity: 0"><input type="checkbox" aria-label="숨김 동의"></div><div style="opacity: 0"><p><input type="checkbox" aria-label="깊은 숨김 동의"></p></div></main></body></html>`,
   '/text-panels': `<html><body>
 <nav><a id="t1" href="#">소개</a> <a id="t2" href="#">가격</a></nav>
@@ -2624,6 +2631,15 @@ run('라벨이 없는 1×1 체크박스는 covered 대신 covered_by_label_missi
     assert.equal(result.ok, false, JSON.stringify(result));
     assert.equal(result.reason, 'covered_by_label_missing', JSON.stringify(result));
     assert.equal(await page.locator('#bare').isChecked(), false);
+  }),
+);
+
+run('숨김 또는 크기가 0인 ref는 not_visible을 반환하고 클릭하지 않는다', () =>
+  withController('/not-visible-click', async ({ page, ctl }) => {
+    for (const ref of ['3', '4', '5']) {
+      assert.deepEqual(await ctl.click(TAB_ID, { ref }), { ok: false, reason: 'not_visible' }, `ref ${ref}`);
+    }
+    assert.equal(await page.title(), '');
   }),
 );
 
