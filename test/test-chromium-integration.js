@@ -6,7 +6,7 @@ import os from 'os';
 import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { chromium } from 'playwright';
-import { CdpController } from '../extension/agent/cdp-controller.js';
+import { CdpController, buildCommitValueScript } from '../extension/agent/cdp-controller.js';
 import { CONTEXT_ROW_TEXT_LIMIT, formatObservationLine, formatObservationLines, getSnapshotScript } from '../extension/agent/dom-snapshot.js';
 import { pageControlFailureReason, PAGE_UNCONTROLLABLE } from '../extension/agent/agent-loop.js';
 import { PAGE_FINGERPRINT_SCRIPT, pageSignature } from '../extension/agent/page-fingerprint.js';
@@ -1832,6 +1832,15 @@ document.getElementById('editor').addEventListener('beforeinput', (e) => e.preve
       assert.deepEqual(await ctl[method](TAB_ID, { ref: refs.editor, text: '원본' }), { ok: false, reason: 'value_rejected', value: '원본 글' }, method);
       assert.equal(await page.textContent('#editor'), '원본 글');
     }
+  }),
+);
+
+run('직접 대입은 비밀번호의 개행을 브라우저 규칙에 따라 제거한다', () =>
+  withController('/secret-newline', async ({ page }) => {
+    await page.setContent(`<input id="password" type="password" data-agy-ref="1">`);
+    const result = await page.evaluate(buildCommitValueScript('1', 'pw\n'));
+    assert.equal(result.ok, true);
+    assert.equal(await page.inputValue('#password'), 'pw');
   }),
 );
 

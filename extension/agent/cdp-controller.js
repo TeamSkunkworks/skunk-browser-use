@@ -419,9 +419,9 @@ function expectedStoredValueSource() {
       const normalized = normalizeInputText(el, text);
       return el.maxLength >= 0 ? clipText(normalized, el.maxLength) : normalized;
     }
-    function expectedStoredValue(el, text) {
+    function expectedStoredValue(el, text, typed = false) {
       if (!(el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') || el.type === 'file') return text;
-      const clipped = clipInputText(el, text);
+      const clipped = typed ? clipInputText(el, text) : (el.maxLength >= 0 ? clipText(text, el.maxLength) : text);
       const probe = document.createElement(el.tagName.toLowerCase());
       if (el.tagName === 'INPUT') {
         probe.type = el.type;
@@ -432,9 +432,9 @@ function expectedStoredValueSource() {
       probe.value = clipped;
       return probe.value === '' && clipped !== '' ? null : probe.value;
     }
-    function matchesStoredValue(el, text, value) {
-      const expected = expectedStoredValue(el, text);
-      return expected !== null && (value === expected || value === clipInputText(el, text));
+    function matchesStoredValue(el, text, value, typed = false) {
+      const expected = expectedStoredValue(el, text, typed);
+      return expected !== null && (value === expected || (typed && value === clipInputText(el, text)));
     }`;
 }
 
@@ -453,7 +453,7 @@ function setTextValueSource() {
       if (el.readOnly || el.matches(':disabled')) return false;
       if (!el.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, composed: true, cancelable: true, data: text, inputType: text ? 'insertText' : 'deleteContentBackward' }))) return false;
       if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
-        text = clipInputText(el, text);
+        text = el.maxLength >= 0 ? clipText(text, el.maxLength) : text;
         const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
         const desc = Object.getOwnPropertyDescriptor(proto, 'value');
         if (desc && desc.set) desc.set.call(el, text);
@@ -1589,7 +1589,7 @@ export function buildTypedTextCheckScript(ref, text, previousValue) {
     const value = String(('value' in el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') ? el.value : el.textContent) || '');
     const normalized = normalizeInputText(el, text);
     const truncated = el.maxLength >= 0 && normalized.length > el.maxLength;
-    const applied = matchesStoredValue(el, text, value) && (!truncated || (value !== '' && value !== ${previousJson}));
+    const applied = matchesStoredValue(el, text, value, true) && (!truncated || (value !== '' && value !== ${previousJson}));
     const shown = shownValue(el, value);
     return { ok: true, applied, editable: false,
       ...(!applied ? { reason: 'value_rejected', value: shown } : truncated ? { detail: 'truncated by maxlength ' + el.maxLength + ': ' + JSON.stringify(shown) } : {}) };
