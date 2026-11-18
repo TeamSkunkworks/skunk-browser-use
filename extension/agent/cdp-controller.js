@@ -393,6 +393,7 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
       const xs = [];
       const ys = [];
       function collect(start, len, list) {
+        const edge = Math.min(1, len / 4);
         const pad = Math.min(3, len / 4);
         const raw = [
           start + len * 0.5,
@@ -402,6 +403,8 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
           start + len * 0.9,
           start + pad,
           start + len - pad,
+          start + edge,
+          start + len - edge,
         ];
         for (const v of raw) {
           if (v > start && v < start + len && !list.includes(v)) list.push(v);
@@ -419,34 +422,32 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
       }
       return null;
     }
-    const { hit: top, ok: centerHit } = hitsTargetAt(aim);
-    let hitTarget = centerHit;
-    if (!hitTarget && targetVisible && coverable) {
-      const uncovered = findUncoveredPoint();
-      if (uncovered) {
-        aim = uncovered;
-        hitTarget = true;
-      }
-    }
+    const { hit: top, ok: hitTarget } = hitsTargetAt(aim);
     if (!hitTarget && (!targetVisible || coverable)) {
       const label = (coverable ? findLabel(el, (candidate) => hitOwns(top, candidate)) : null)
         || (!targetVisible ? findLabel(el) : null);
       if (!label) {
         if (!targetVisible) return { ok: false, reason: 'not_visible' };
-        const type = (el.getAttribute('type') || '').toLowerCase();
-        const toggle = el.tagName === 'INPUT' && (type === 'checkbox' || type === 'radio');
-        const unlabeled = toggle && !(el.labels && el.labels.length);
-        return { ok: false, reason: unlabeled ? 'covered_by_label_missing' : 'covered', ...aimPoint() };
-      }
-      if (!targetVisible && ${scroll}) {
-        ignoreError(() => { label.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
-      }
-      const box = label.getBoundingClientRect();
-      if (!boxVisible(label, box)) return { ok: false, reason: 'not_visible' };
-      aim = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-      if (outOfView(aim)) return { ok: false, reason: 'out_of_view' };
-      if (coverable && !hitOwns(deepFromPoint(el.ownerDocument, aim.x, aim.y), label)) {
-        return { ok: false, reason: 'covered', ...aimPoint() };
+        const uncovered = !host ? findUncoveredPoint() : null;
+        if (uncovered) {
+          aim = uncovered;
+        } else {
+          const type = (el.getAttribute('type') || '').toLowerCase();
+          const toggle = el.tagName === 'INPUT' && (type === 'checkbox' || type === 'radio');
+          const unlabeled = toggle && !(el.labels && el.labels.length);
+          return { ok: false, reason: unlabeled ? 'covered_by_label_missing' : 'covered', ...aimPoint() };
+        }
+      } else {
+        if (!targetVisible && ${scroll}) {
+          ignoreError(() => { label.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
+        }
+        const box = label.getBoundingClientRect();
+        if (!boxVisible(label, box)) return { ok: false, reason: 'not_visible' };
+        aim = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+        if (outOfView(aim)) return { ok: false, reason: 'out_of_view' };
+        if (coverable && !hitOwns(deepFromPoint(el.ownerDocument, aim.x, aim.y), label)) {
+          return { ok: false, reason: 'covered', ...aimPoint() };
+        }
       }
     }
     ignoreError(() => el.focus({ preventScroll: ${!scroll} }));

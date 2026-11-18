@@ -471,6 +471,7 @@ setTimeout(() => {
 <header id="hdr" style="position:fixed;top:0;left:0;right:0;height:220px;z-index:10;background:#eee">헤더</header>
 <button id="pay-btn" data-agy-ref="30" style="position:absolute;top:150px;left:40px;width:160px;height:100px" onclick="document.body.dataset.pay='1'">결제</button>
 <button id="full-covered-btn" data-agy-ref="31" style="position:absolute;top:40px;left:40px;width:160px;height:100px" onclick="document.body.dataset.blocked='1'">가려짐</button>
+<button id="thin-edge-btn" data-agy-ref="32" style="position:absolute;top:122px;left:220px;width:160px;height:100px" onclick="document.body.dataset.thin='1'">얇은 가장자리</button>
 </body></html>`,
   '/hidden-wrapper': `<html><body><main><button>보임</button><div style="opacity: 0"><input type="checkbox" aria-label="숨김 동의"></div><div style="opacity: 0"><p><input type="checkbox" aria-label="깊은 숨김 동의"></p></div></main></body></html>`,
   '/text-panels': `<html><body>
@@ -2708,6 +2709,10 @@ run('fixed 헤더가 버튼 중앙만 가리면 드러난 영역을 찾아 클�
     assert.equal(full.ok, false, JSON.stringify(full));
     assert.equal(full.reason, 'covered', JSON.stringify(full));
     assert.equal(await page.evaluate(() => document.body.dataset.blocked || ''), '');
+
+    const thin = await ctl.click(TAB_ID, { ref: '32' });
+    assert.equal(thin.ok, true, JSON.stringify(thin));
+    assert.equal(await page.evaluate(() => document.body.dataset.thin), '1');
   }),
 );
 
