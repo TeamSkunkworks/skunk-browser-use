@@ -4535,3 +4535,38 @@ run('업로드: 다중 점 확장자를 허용하고 change에서 열린 대화�
       fs.rmSync(dir, { recursive: true, force: true });
     }
   }));
+
+run('이미지맵(<img usemap> + <area href>) 링크를 수집해 관찰과 클릭에 반영한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <img width="80" height="40" usemap="#m" alt="map" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">
+      <map name="m">
+        <area id="area1" shape="rect" coords="0,0,40,40" href="/home" alt="Home area">
+        <area id="area-hidden" hidden shape="rect" coords="40,0,80,40" href="/secret" alt="Hidden area">
+      </map>
+      <button id="shown-hidden" hidden style="display:block">Still shown</button>
+      <script>
+        window.__clickedArea = null;
+        document.getElementById('area1').addEventListener('click', (event) => {
+          event.preventDefault();
+          window.__clickedArea = event.currentTarget.id;
+        });
+      </script>
+    `);
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const area = snapshot.interactiveElements.find((el) => el.id === 'area1');
+    assert.ok(area, JSON.stringify(snapshot.interactiveElements));
+    assert.equal(area.role, 'link');
+    assert.equal(area.ariaLabel, 'Home area');
+    assert.equal(area.href, '/home');
+    const rows = formatObservationLines(snapshot.interactiveElements);
+    assert.ok(rows.includes(`[${area.ref}] link "Home area"`), rows);
+    assert.equal(snapshot.interactiveElements.some((el) => el.id === 'area-hidden'), false);
+    const shown = snapshot.interactiveElements.find((el) => el.id === 'shown-hidden');
+    assert.ok(shown, JSON.stringify(snapshot.interactiveElements.map((el) => el.id)));
+    assert.equal(shown.role, 'button');
+    assert.equal(shown.text, 'Still shown');
+    const clicked = await ctl.click(TAB_ID, { ref: area.ref });
+    assert.equal(clicked.ok, true, JSON.stringify(clicked));
+    assert.equal(await page.evaluate(() => window.__clickedArea), 'area1');
+  }));
