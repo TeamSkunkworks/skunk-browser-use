@@ -1983,6 +1983,8 @@ export class CdpController {
     this.cachedSnapshot = null;
     this._dialogWaiters = new Set();
     this.dragIntercept = null;
+    this._crashWaiters = new Set();
+    this.sessionCrashed = false;
   }
 
   retireExecutionContext(id) {
@@ -2105,7 +2107,22 @@ export class CdpController {
     if (chrome.debugger.onEvent?.addListener) {
       this._boundEvent = (source, method, params) => {
         if (!source || source.tabId !== tabId) return;
+        if (method === 'Inspector.targetCrashed' && !source.sessionId) {
+          this.sessionCrashed = true;
+          this.pendingDialog = null;
+          this.cachedFingerprint = '';
+          this.cachedSnapshot = null;
+          for (const waiter of this._crashWaiters) {
+            ignoreError(() => { waiter(); });
+          }
+          return;
+        }
+        if (method === 'Inspector.targetReloadedAfterCrash' && !source.sessionId) {
+          this.sessionCrashed = false;
+          return;
+        }
         if (method === 'Page.frameNavigated' && !source.sessionId && params?.frame && !params.frame.parentId) {
+          this.sessionCrashed = false;
           for (const key of this.frameRefSlots?.keys() || []) {
             if (key.startsWith(`${tabId}:`)) this.frameRefSlots.delete(key);
           }
@@ -2439,6 +2456,12 @@ export class CdpController {
     return err;
   }
 
+  targetCrashedError(method) {
+    const err = new Error(method ? `탭 렌더러 충돌: ${method}` : '탭 렌더러 충돌');
+    err.isTargetCrashed = true;
+    return err;
+  }
+
   sendCommand(target, method, params = {}, timeoutMs = this.commandTimeoutMs, { deadline, signal } = {}) {
     return new Promise((resolve, reject) => {
       const remaining = deadline === undefined ? Infinity : deadline - Date.now();
@@ -2453,13 +2476,19 @@ export class CdpController {
         reject(signal?.aborted ? abortError() : timeoutError());
         return;
       }
-      const watchDialog = !DIALOG_EXEMPT_METHODS.has(method) && target?.tabId === this.session?.tabId;
+      const sameSessionTab = Boolean(this.session && target?.tabId === this.session.tabId);
+      if (sameSessionTab && this.sessionCrashed) {
+        reject(this.targetCrashedError(method));
+        return;
+      }
+      const watchDialog = !DIALOG_EXEMPT_METHODS.has(method) && sameSessionTab;
       if (watchDialog && this.pendingDialog) {
         reject(this.dialogOpenedError(this.pendingDialog, true));
         return;
       }
       let settled = false;
       let onDialog = null;
+      let onCrash = null;
       const onAbort = () => finish(reject, abortError());
       const timer = setTimeout(() => finish(reject, timeoutError()), Math.min(timeoutMs, remaining));
       const finish = (fn, value) => {
@@ -2467,11 +2496,16 @@ export class CdpController {
         settled = true;
         clearTimeout(timer);
         if (onDialog) this._dialogWaiters.delete(onDialog);
+        if (onCrash) this._crashWaiters.delete(onCrash);
         signal?.removeEventListener('abort', onAbort);
         if (fn === reject && value instanceof Error) value.message = this.secretVault.redact(value.message);
         fn(value);
       };
       signal?.addEventListener('abort', onAbort, { once: true });
+      if (sameSessionTab) {
+        onCrash = () => finish(reject, this.targetCrashedError(method));
+        this._crashWaiters.add(onCrash);
+      }
       if (watchDialog) {
         onDialog = (dialog) => finish(reject, this.dialogOpenedError(dialog, false));
         this._dialogWaiters.add(onDialog);

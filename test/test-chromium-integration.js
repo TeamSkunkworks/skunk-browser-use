@@ -5072,3 +5072,25 @@ run('이미지맵(<img usemap> + <area href>) 링크를 수집해 관찰과 클�
     assert.equal(clicked.ok, true, JSON.stringify(clicked));
     assert.equal(await page.evaluate(() => window.__clickedArea), 'area1');
   }));
+
+run('Page.crash 이후 evaluate는 응답 시간 초과를 기다리지 않고 탭 렌더러 충돌로 즉시 실패한다', () =>
+  withController('/quiet', async ({ ctl, session }) => {
+    const crashed = new Promise((resolve) => {
+      session.once('Inspector.targetCrashed', resolve);
+    });
+    session.send('Page.crash').catch(() => {});
+    await crashed;
+
+    const startedAt = Date.now();
+    await assert.rejects(
+      ctl.evaluate({ tabId: TAB_ID }, 'location.href'),
+      (err) => {
+        assert.match(err.message, /탭 렌더러 충돌/);
+        assert.doesNotMatch(err.message, /응답 시간 초과/);
+        assert.equal(err.isTargetCrashed, true);
+        return true;
+      },
+    );
+    const elapsedMs = Date.now() - startedAt;
+    assert.ok(elapsedMs < COMMAND_TIMEOUT_MS, `Expected immediate failure, took ${elapsedMs}ms`);
+  }));
