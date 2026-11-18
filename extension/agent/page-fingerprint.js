@@ -110,6 +110,8 @@ const MERIDIEM_HOUR = /\b\d{1,2}\s*[ap]m\b/gi;
 const CURRENCY_AMOUNT = '(?:\\d{1,3}(?:[.,]\\d{3})+|\\d+)(?:[.,]\\d+)?';
 const CURRENCY_PREFIX = new RegExp(`(?:US\\$|[$€£¥₩￦]|\\b(?:USD|EUR|GBP|JPY|KRW|CNY)(?=\\s*\\d))\\s*${CURRENCY_AMOUNT}`, 'gi');
 const CURRENCY_SUFFIX = new RegExp(`${CURRENCY_AMOUNT}\\s*(?:[$€£¥₩￦]|\\b(?:USD|EUR|GBP|JPY|KRW|CNY)\\b|원|달러|엔|유로)(?![가-힣A-Za-z])`, 'gi');
+const NUMBER_TOKEN = /[+-]?\d+(?:[.,]\d+)*%?/g;
+const PLURAL_TIME_UNIT = /(#\s*(?:second|minute|hour|day|week|month|year|sec|min|hr))s\b/gi;
 
 function normalizeVolatileText(value) {
   return String(value ?? '')
@@ -117,7 +119,9 @@ function normalizeVolatileText(value) {
     .replace(KOREAN_CLOCK_TOKEN, '#')
     .replace(MERIDIEM_HOUR, '#')
     .replace(CURRENCY_PREFIX, '#')
-    .replace(CURRENCY_SUFFIX, '#');
+    .replace(CURRENCY_SUFFIX, '#')
+    .replace(NUMBER_TOKEN, '#')
+    .replace(PLURAL_TIME_UNIT, '$1');
 }
 
 export function pageSignature(snapshot, { normalizeVolatile = false } = {}) {

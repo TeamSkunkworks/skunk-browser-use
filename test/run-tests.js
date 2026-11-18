@@ -931,9 +931,9 @@ async function testSensitiveDataMasking() {
       );
     }
     assert.strictEqual(
-      stallSignature(snap(elements, 'Live price $1,234.50 at 09:59 AM')),
-      stallSignature(snap(elements, 'Live price $9.00 at 10:00:01 PM')),
-      'stallSignature must ignore clock and currency tokens in visibleText',
+      stallSignature(snap(elements, 'Live price $1,234.50 (+1.25%) at 09:59 AM')),
+      stallSignature(snap(elements, 'Live price $9.00 (-0.40%) at 10:00:01 PM')),
+      'stallSignature must ignore clock, currency, and percentage tokens in visibleText',
     );
     assert.strictEqual(
       stallSignature(snap(elements, '시세 1,200원 오후 3시 5분')),
@@ -941,41 +941,44 @@ async function testSensitiveDataMasking() {
       'stallSignature must ignore won amounts and Korean clock text',
     );
     assert.strictEqual(
+      stallSignature(snap(elements, 'Live price updated 9')),
+      stallSignature(snap(elements, 'Live price updated 100')),
+      'stallSignature must ignore bare numeric counters in visibleText',
+    );
+    assert.strictEqual(
+      stallSignature(snap(elements, 'Updated 1 second ago')),
+      stallSignature(snap(elements, 'Updated 4 seconds ago')),
+      'stallSignature must normalize singular and plural relative time units',
+    );
+    assert.strictEqual(
+      stallSignature(snap(elements, 'Last updated 1 min ago')),
+      stallSignature(snap(elements, 'Last updated 2 mins ago')),
+      'stallSignature must normalize abbreviated relative time units',
+    );
+    assert.strictEqual(
       stallSignature({ ...snap(elements, 'Same'), overflowNote: 'Total $12.00 at 09:59 AM' }),
       stallSignature({ ...snap(elements, 'Same'), overflowNote: 'Total €1,500.00 at 10:00 PM' }),
       'stallSignature must ignore volatile tokens in the overflow note',
     );
     assert.notStrictEqual(
+      pageSignature(snap(elements, 'Live price updated 9')),
+      pageSignature(snap(elements, 'Live price updated 100')),
+      'pageSignature must still change when numeric counters change',
+    );
+    assert.notStrictEqual(
+      pageSignature(snap(elements, 'Quantity 3')),
+      pageSignature(snap(elements, 'Quantity 4')),
+      'pageSignature must still change when quantity text changes',
+    );
+    assert.notStrictEqual(
+      pageSignature(snap(elements, 'March 15')),
+      pageSignature(snap(elements, 'March 16')),
+      'pageSignature must still change when calendar date text changes',
+    );
+    assert.notStrictEqual(
       pageSignature(snap(elements, 'Live price $9.00 at 09:59 AM')),
       pageSignature(snap(elements, 'Live price $10.00 at 10:00 PM')),
       'pageSignature must still change when only clock or currency text changes',
-    );
-    assert.notStrictEqual(
-      stallSignature(snap(elements, 'Quantity 3')),
-      stallSignature(snap(elements, 'Quantity 4')),
-      'stallSignature must treat a bare quantity change as progress',
-    );
-    assert.notStrictEqual(
-      stallSignature(snap(elements, 'March 15')),
-      stallSignature(snap(elements, 'March 16')),
-      'stallSignature must treat a calendar day change as progress',
-    );
-    assert.notStrictEqual(
-      stallSignature(snap(elements, '배송 3시간')),
-      stallSignature(snap(elements, '배송 4시간')),
-      'stallSignature must treat a duration change as progress',
-    );
-    for (const word of ['시험', '시장', '시작']) {
-      assert.notStrictEqual(
-        stallSignature(snap(elements, `Step 1 ${word} 안내`)),
-        stallSignature(snap(elements, `Step 2 ${word} 안내`)),
-        `stallSignature must not mistake ${word} for a clock`,
-      );
-    }
-    assert.notStrictEqual(
-      stallSignature(snap(elements, 'Live price updated 9')),
-      stallSignature(snap(elements, 'Live price updated 100')),
-      'stallSignature must keep a bare counter that is not a clock or currency amount',
     );
     assert.notStrictEqual(
       stallSignature(snap(elements, 'Live price updated 9')),
@@ -1142,6 +1145,22 @@ async function testSensitiveDataMasking() {
   assert.strictEqual(restarted.repeatNote, '');
   repeatState = nextRepeatState({ ...restarted, lastActionType: 'type', lastActionRef: 3 }, 'changed');
   assert.ok(repeatState.repeatNote.includes('type ref 3') && repeatState.repeatNote.includes('repeated 2 times'));
+  let volatileRepeat = nextRepeatState(null, 'norm', 'exact-1');
+  volatileRepeat = nextRepeatState({ ...volatileRepeat, lastActionType: 'click', lastActionRef: 1 }, 'norm', 'exact-2');
+  assert.strictEqual(volatileRepeat.unchangedStreak, 1);
+  assert.strictEqual(volatileRepeat.repeatNote, '');
+  const sameActionVolatile = nextRepeatState({ ...volatileRepeat, lastActionType: 'click', lastActionRef: 1 }, 'norm', 'exact-3');
+  assert.strictEqual(sameActionVolatile.unchangedStreak, 2);
+  assert.ok(sameActionVolatile.repeatNote.includes('click ref 1') && sameActionVolatile.repeatNote.includes('repeated 2 times'));
+  const differentActionVolatile = nextRepeatState({ ...volatileRepeat, lastActionType: 'click', lastActionRef: 2 }, 'norm', 'exact-3');
+  assert.strictEqual(differentActionVolatile.unchangedStreak, 1);
+  assert.strictEqual(differentActionVolatile.repeatNote, '');
+  const revisitedVolatile = nextRepeatState({ ...differentActionVolatile, lastActionType: 'click', lastActionRef: 1 }, 'norm', 'exact-4');
+  assert.strictEqual(revisitedVolatile.unchangedStreak, 2);
+  assert.ok(revisitedVolatile.repeatNote.includes('did not change the page'), 'pressing a ref again while only volatile text changes must keep the stall streak');
+  const revisitedOther = nextRepeatState({ ...revisitedVolatile, lastActionType: 'click', lastActionRef: 2 }, 'norm', 'exact-5');
+  assert.strictEqual(revisitedOther.unchangedStreak, 3);
+  assert.ok(!revisitedOther.repeatNote.includes('click ref'), 'alternating refs must not reset the stall streak');
   assert.deepStrictEqual(flattenFrameTree({ frame: { id: 'root' }, childFrames: [{ frame: { id: 'child' } }] }).map((frame) => frame.id), ['root', 'child']);
   assert.strictEqual(networkIsQuiet({ inflight: 0, lastEventAt: 1000, now: 1300, quietMs: 200 }), true);
   assert.strictEqual(networkIsQuiet({ inflight: 1, lastEventAt: 1000, now: 1300, quietMs: 200 }), false);
