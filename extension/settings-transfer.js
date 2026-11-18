@@ -110,7 +110,8 @@ export function parseSettingsFile(text) {
     throw new Error(t('transfer.missingShortcuts'));
   }
   return {
-    settings: Object.fromEntries(Object.entries(pickValidSettings(data.settings)).filter(([key]) => key !== 'confirmRiskyActions')),
+    settings: Object.fromEntries(Object.entries(pickValidSettings(data.settings))
+      .filter(([key]) => key !== 'confirmRiskyActions' && key !== 'previewPlanBeforeRun')),
     shortcuts: data.shortcuts.map(parseShortcutEntry),
   };
 }

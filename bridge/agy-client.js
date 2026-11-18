@@ -1545,11 +1545,11 @@ ${fenceUntrusted(pageParts.join('\n'))}
   if (screenFile) {
     prompt += `\nA screenshot of the current page is in the working directory as ${screenFile}. View it with view_file before choosing the next action.\n`;
   }
-  if (toolNames.length) {
+  if (toolNames.length && !planOnly) {
     prompt += `\nPrefer call_tool when one of the site tools does the step.\n`;
   }
   if (overflow.trusted) prompt += `\n${overflow.trusted}\n`;
-  if (dialogMessage) {
+  if (dialogMessage && !planOnly) {
     prompt += `\nAnswer it with dialog { accept: true|false, text? } before any other action.\n`;
   }
   if (repeatNote) prompt += `\n${repeatNote}\n`;

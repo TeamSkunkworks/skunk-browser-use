@@ -143,3 +143,12 @@ test('confirmRiskyActions is exported but never imported', () => {
     assert.equal(Object.hasOwn(parsed.settings, 'confirmRiskyActions'), false);
   }
 });
+
+test('previewPlanBeforeRun is exported but never imported', () => {
+  for (const value of [true, false]) {
+    const exported = buildSettingsExport({ previewPlanBeforeRun: value }, [], exportedAt);
+    assert.equal(exported.settings.previewPlanBeforeRun, value);
+    const parsed = parseSettingsFile(JSON.stringify(exported));
+    assert.equal(Object.hasOwn(parsed.settings, 'previewPlanBeforeRun'), false);
+  }
+});

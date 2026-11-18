@@ -353,7 +353,7 @@ export class AgySession {
     const args = [
       '--input-format', 'stream-json',
       '--output-format', 'stream-json',
-      '--json-schema', JSON.stringify(actionSchemaFor(this.scope)),
+      '--json-schema', JSON.stringify(actionSchemaFor(this.scope)), // Fixed at spawn: shared sessions advertise plan on all turns; normal turns reject it and may retry.
       '--disable-slash-commands',
       '--effort', effort,
       '--agent', BRIDGE_AGENT_NAME,

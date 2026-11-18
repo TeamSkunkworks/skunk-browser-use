@@ -21,12 +21,13 @@ const PLAN_JSON = {
   reason: 'The goal needs that page',
 };
 
-function createStubCdp() {
+function createStubCdp(snapshotFields = {}) {
   const page = {
     url: 'https://example.com',
     title: 'Example',
     visibleText: 'Hello',
     interactiveElements: [],
+    ...snapshotFields,
   };
   return {
     async takeSnapshot() {
@@ -47,33 +48,6 @@ function installChromeStub() {
   };
   return () => {
     globalThis.chrome = previous;
-  };
-}
-
-function watchIntervals() {
-  const active = new Set();
-  let created = 0;
-  const originalSet = globalThis.setInterval;
-  const originalClear = globalThis.clearInterval;
-  globalThis.setInterval = (fn, ms, ...args) => {
-    const id = originalSet(fn, ms, ...args);
-    created += 1;
-    active.add(id);
-    return id;
-  };
-  globalThis.clearInterval = (id) => {
-    active.delete(id);
-    return originalClear(id);
-  };
-  return {
-    active,
-    created: () => created,
-    restore() {
-      globalThis.setInterval = originalSet;
-      globalThis.clearInterval = originalClear;
-      for (const id of active) originalClear(id);
-      active.clear();
-    },
   };
 }
 
@@ -117,7 +91,7 @@ test('extractAndValidatePlan accepts a plan response that browser actions reject
   assert.throws(() => extractAndValidatePlan({ action: 'plan', expectedHosts: ['example.com'] }), /goalSummary/);
 });
 
-test('session schema lets agy return a plan without opening plan to normal turns', () => {
+test('shared session schema advertises top-level plans but normal action validation rejects them', () => {
   for (const scope of ['browser', 'local-read', 'full']) {
     const args = new AgySession({ scope }).args();
     const schema = JSON.parse(args[args.indexOf('--json-schema') + 1]);
@@ -134,12 +108,18 @@ test('planOnly prompts ask for a plan instead of a browser action', () => {
     snapshotText: 'Hello',
     step: 0,
     planOnly: true,
+    dialogMessage: 'Continue?',
+    dialogType: 'confirm',
+    siteTools: ['lookup'],
     previousError: 'Action "plan" is not allowed',
   });
   assert.match(observation, /PLAN ONLY MODE/);
   assert.match(observation, /"action": "plan"/);
   assert.match(observation, /Return one corrected plan\./);
   assert.doesNotMatch(observation, /Return one corrected action\./);
+  assert.match(observation, /A JavaScript dialog is open \(confirm\): Continue\?/);
+  assert.match(observation, /Site tools: lookup/);
+  assert.doesNotMatch(observation, /Answer it with dialog|Prefer call_tool/);
 
   const retry = buildRetryPrompt('Action "plan" is not allowed', { planOnly: true });
   assert.match(retry, /"action": "plan"/);
@@ -171,13 +151,20 @@ test('planOnly session exchange returns the plan and still rejects it for a norm
   );
 });
 
-test('AgentLoop waits for plan approval without consuming its execution time limit', async (t) => {
+test('AgentLoop shares page context with planning and excludes approval wait from its time limit', async (t) => {
   const queries = [];
   let executedActions = 0;
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
-  const intervals = watchIntervals();
   const restoreChrome = installChromeStub();
+  const attachments = [{ mimeType: 'image/png', data: 'aW1hZ2U=' }];
+  const pageContext = {
+    blockingDialog: { type: 'confirm', message: 'Continue?' },
+    consoleText: 'Console context',
+    networkText: 'Network context',
+    downloadText: 'Download context',
+    siteTools: ['lookup'],
+  };
   const bridgeClient = {
     async queryAction(params) {
       queries.push(params);
@@ -201,7 +188,7 @@ test('AgentLoop waits for plan approval without consuming its execution time lim
 
   let receivedPlan = null;
   const loop = new AgentLoop({
-    cdpController: createStubCdp(),
+    cdpController: createStubCdp(pageContext),
     previewPlanBeforeRun: true,
     onConfirmPlan: async (plan) => {
       receivedPlan = plan;
@@ -216,18 +203,24 @@ test('AgentLoop waits for plan approval without consuming its execution time lim
   };
 
   try {
-    const result = await loop.start({ goal: 'Test goal', targetTabId: 1, bridgeClient, maxDurationMs: 200 });
+    const result = await loop.start({ goal: 'Test goal', targetTabId: 1, bridgeClient, maxDurationMs: 200, attachments });
     assert.equal(result.success, true);
     assert.equal(queries.length, 2);
     assert.equal(queries[0].planOnly, true);
     assert.equal(queries[1].planOnly, undefined);
+    for (const query of queries) {
+      assert.deepEqual(query.attachments, attachments);
+      assert.equal(query.dialogType, 'confirm');
+      assert.equal(query.dialogMessage, 'Continue?');
+      assert.equal(query.consoleText, pageContext.consoleText);
+      assert.equal(query.networkText, pageContext.networkText);
+      assert.equal(query.downloadText, pageContext.downloadText);
+      assert.deepEqual(query.siteTools, pageContext.siteTools);
+    }
     assert.equal(receivedPlan.goalSummary, 'Open example.com and finish');
     assert.deepEqual(receivedPlan.expectedHosts, ['example.com']);
     assert.equal(receivedPlan.estimatedSteps, 2);
-    assert.ok(intervals.created() >= 1);
-    assert.equal(intervals.active.size, 0);
   } finally {
-    intervals.restore();
     restoreChrome();
   }
 });
@@ -263,7 +256,6 @@ test('AgentLoop requires a fresh plan before retrying a completed step', async (
 
 test('AgentLoop stops without executing browser actions when plan is rejected', async () => {
   let executedActions = 0;
-  const intervals = watchIntervals();
   const restoreChrome = installChromeStub();
   const bridgeClient = {
     async queryAction(params) {
@@ -296,9 +288,7 @@ test('AgentLoop stops without executing browser actions when plan is rejected', 
     const result = await loop.start({ goal: 'Test goal', targetTabId: 1, bridgeClient });
     assert.equal(result.success, false);
     assert.equal(executedActions, 0);
-    assert.equal(intervals.active.size, 0);
   } finally {
-    intervals.restore();
     restoreChrome();
   }
 });

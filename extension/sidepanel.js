@@ -676,6 +676,11 @@ async function init() {
     }
     if (changes.confirmRiskyActions) {
       confirmRiskyActions = changes.confirmRiskyActions.newValue === true;
+    }
+    if (changes.previewPlanBeforeRun) {
+      previewPlanBeforeRun = changes.previewPlanBeforeRun.newValue === true;
+    }
+    if (changes.confirmRiskyActions || changes.previewPlanBeforeRun) {
       renderConfirmRiskyActionsUI();
     }
   });
@@ -2182,6 +2187,11 @@ function promptUserPlanConfirmation(turn, plan) {
       if (settled) return;
       settled = true;
       plan?.signal?.removeEventListener('abort', onAbort);
+      if (decision === 'paused') {
+        card.remove();
+        resolve(decision);
+        return;
+      }
       card.classList.add('is-resolved');
       for (const button of buttons) button.disabled = true;
       if (statusEl) {
@@ -2191,9 +2201,9 @@ function promptUserPlanConfirmation(turn, plan) {
       if (decision === 'approve') setTurnStatus(turn, t('plan.running'));
       resolve(decision);
     };
-    const onAbort = () => settle('stop');
+    const onAbort = () => settle(plan.signal.reason === 'paused' ? 'paused' : 'stop');
     if (plan?.signal?.aborted) {
-      settle('stop');
+      onAbort();
       return;
     }
     plan?.signal?.addEventListener('abort', onAbort, { once: true });
