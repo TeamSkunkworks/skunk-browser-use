@@ -75,7 +75,13 @@ test('late startup failure does not close a replacement or claimed session', asy
 
 test('panel throttles preparation while typing and retries after idle expiry', () => {
   const source = fs.readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
-  const prepare = source.slice(source.indexOf('let preparedStandby ='), source.indexOf('let agyState ='));
+  const startMarker = 'let preparedStandby =';
+  const endMarker = 'let agyState =';
+  const startIdx = source.indexOf(startMarker);
+  const endIdx = source.indexOf(endMarker, startIdx === -1 ? 0 : startIdx);
+  assert.notEqual(startIdx, -1, `Expected "${startMarker}" in extension/sidepanel.js`);
+  assert.notEqual(endIdx, -1, `Expected "${endMarker}" after "${startMarker}" in extension/sidepanel.js`);
+  const prepare = source.slice(startIdx, endIdx);
   let now = 0;
   const calls = [];
   const context = vm.createContext({

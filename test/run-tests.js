@@ -105,19 +105,50 @@ async function testManifest() {
   assert.ok(content.side_panel?.default_path, 'side_panel default_path must be configured');
   assert.ok(content.background?.service_worker, 'background service_worker must be configured');
 
+function extractHtmlElementIds(html) {
+  const withoutCommentsAndBlocks = html
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<script\b[\s\S]*?<\/script>/gi, '')
+    .replace(/<style\b[\s\S]*?<\/style>/gi, '');
+  const ids = new Set();
+  const tagRegex = /<[a-zA-Z][^>]*>/g;
+  const idAttrRegex = /(?:^|[\s"'/])id\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi;
+  let tagMatch;
+  while ((tagMatch = tagRegex.exec(withoutCommentsAndBlocks)) !== null) {
+    const tag = tagMatch[0];
+    idAttrRegex.lastIndex = 0;
+    let attrMatch;
+    while ((attrMatch = idAttrRegex.exec(tag)) !== null) {
+      const id = attrMatch[1] ?? attrMatch[2] ?? attrMatch[3];
+      if (id) ids.add(id);
+    }
+  }
+  return ids;
+}
+
+function findMissingHtmlIds(html, queriedIds) {
+  const presentIds = extractHtmlElementIds(html);
+  return queriedIds.filter((id) => !presentIds.has(id));
+}
+
   // Test UI wiring: verify all getElementById in sidepanel.js exist in sidepanel.html
   const sidepanelHtml = fs.readFileSync(path.join(__dirname, '..', 'extension', 'sidepanel.html'), 'utf8');
   const sidepanelJs = fs.readFileSync(path.join(__dirname, '..', 'extension', 'sidepanel.js'), 'utf8');
   const idRegex = /document\.getElementById\(['"]([^'"]+)['"]\)/g;
   let match;
-  const missingIds = [];
+  const queriedIds = [];
   while ((match = idRegex.exec(sidepanelJs)) !== null) {
-    const id = match[1];
-    if (!sidepanelHtml.includes(`id="${id}"`) && !sidepanelHtml.includes(`id='${id}'`)) {
-      missingIds.push(id);
-    }
+    queriedIds.push(match[1]);
   }
+  const missingIds = findMissingHtmlIds(sidepanelHtml, queriedIds);
   assert.deepStrictEqual(missingIds, [], 'All IDs queried in sidepanel.js must exist in sidepanel.html');
+
+  const regressionHtml = '<div data-row-id="ghost"></div><!-- id="gone" --><span id="present"></span>';
+  assert.deepStrictEqual(
+    findMissingHtmlIds(regressionHtml, ['ghost', 'gone', 'present']),
+    ['ghost', 'gone'],
+    'HTML ID check must ignore data-*-id attributes and HTML comments',
+  );
 
   console.log('✓ Manifest V3, strict permissions, and UI ID wiring verified.');
 }
