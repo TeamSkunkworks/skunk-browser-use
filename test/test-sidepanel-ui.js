@@ -1730,6 +1730,41 @@ run('예약 알림으로 기록을 열 때 설정을 닫고 정확한 회차를 
   }),
 );
 
+run('예약 실행이 상한에 도달하면 오류로 기록하고 오류 알림을 보낸다', () =>
+  openSidepanel({ bridge: snapshotForever() }, async (page) => {
+    await waitForReady(page);
+    await page.evaluate(async () => {
+      const { createScheduledNotifications } = await import('./scheduled-notifications.js');
+      const notifications = createScheduledNotifications({
+        chromeApi: {
+          ...chrome,
+          runtime: { getURL: (path) => path },
+          notifications: { create: async (_id, options) => { window.__scheduledNotification = options; } },
+        },
+      });
+      const sendMessage = chrome.runtime.sendMessage;
+      chrome.runtime.sendMessage = async (message) => {
+        if (message.type !== 'SCHEDULED_RUN_FINISHED') return sendMessage(message);
+        window.__scheduledFinish = message;
+        return notifications.notifyResult(message);
+      };
+      window.__agyPortObjects[0].onMessage.emit({
+        type: 'TRIGGER_SCHEDULED_RUN',
+        shortcut: { id: 'budget-notification', title: '예약 이름', prompt: '예약 작업', maxTokens: 1 },
+      });
+    });
+    await page.waitForFunction(() => window.__scheduledNotification, null, { timeout: WAIT_MS });
+    const result = await page.evaluate(async () => {
+      const { RunHistoryStore } = await import('./run-history.js');
+      const thread = await new RunHistoryStore().get(window.__scheduledFinish.threadId);
+      return { outcome: thread?.turns[0].outcome, title: window.__scheduledNotification.title };
+    });
+    assert.deepStrictEqual(result, { outcome: 'error', title: '예약 작업에 오류가 발생했습니다' });
+    await waitForText(page, '.turn-error-title', '토큰 예산 도달');
+    assert.strictEqual(await page.locator('.btn-continue-turn').count(), 0);
+  }),
+);
+
 run('예약 실행은 옵션이 켜져 있고 성공하면 전용 탭만 닫는다', () =>
   openSidepanel({ bridge: answerWith('예약 완료') }, async (page) => {
     await waitForReady(page);
@@ -1784,6 +1819,20 @@ run('실패 문구에 "중지"가 들어가도 실패 카드를 표시한다', (
     await waitForText(page, '.turn-error-text', '"중지" 버튼을 찾을 수 없습니다.');
     assert.strictEqual(await page.getAttribute('.turn-error', 'role'), 'alert');
     assert.strictEqual(await page.textContent('.turn-error-title'), 'Failed');
+  }),
+);
+
+run('사용자가 누르지 않아도 브리지의 stopped 응답은 오류 대신 중지로 표시한다', () =>
+  openSidepanel({
+    bridge: bridgeHandler((ws, msg) => {
+      ws.send(JSON.stringify({ type: 'stopped', id: msg.id, error: '브리지에서 실행을 중지했습니다.' }));
+    }),
+  }, async (page) => {
+    await waitForReady(page);
+    await submitGoal(page, GOAL);
+    await waitForText(page, '.turn-error-title', '중지');
+    assert.strictEqual(await page.textContent('.turn-error-text'), '브리지에서 실행을 중지했습니다.');
+    assert.strictEqual(await page.getAttribute('.turn-error', 'role'), 'status');
   }),
 );
 

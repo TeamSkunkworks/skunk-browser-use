@@ -2285,7 +2285,7 @@ function renderInThreadError(errorMessage, turn, options = {}) {
   const limitReached = LIMIT_OUTCOMES.has(outcome);
   const promptContinue = limitReached && options.canContinue;
   const title = options.title || t(`outcome.${outcome}`);
-  turn.outcome = limitReached ? 'paused' : outcome;
+  turn.outcome = limitReached ? (promptContinue ? 'paused' : 'error') : outcome;
   turn.failureLabel = options.badge || t(`outcome.${turn.outcome}`);
   const neutral = turn.outcome === 'stopped' || turn.outcome === 'paused' || turn.outcome === 'needs_confirm' || options.tone === 'neutral';
 

@@ -1210,6 +1210,26 @@ test('Scenarios 25-28: unchanging repetition, cursor reads and read chunk limits
   console.log('✓ Scenario 26 passed: Interactive run maxSteps cap enforced');
 });
 
+test('AgentLoop stops querying when the run reaches its time limit', async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  setupMockChrome([{ id: 127, url: 'https://store.example.com/items', title: 'Store' }]);
+  const loop = new AgentLoop({ cdpController: new MockCdpController(), maxDurationMs: 1000 });
+  const queryAction = t.mock.fn(async () => {
+    now += 1000;
+    return { success: true, action: { action: 'snapshot', reason: '현재 화면 확인' } };
+  });
+  const result = await loop.start({
+    goal: '상품 목록 확인',
+    targetTabId: 127,
+    bridgeClient: { queryAction },
+  });
+  assert.strictEqual(result.success, false);
+  assert.strictEqual(result.outcome, 'paused_time');
+  assert.match(result.reason, /최대 실행 시간을 초과했습니다/);
+  assert.strictEqual(queryAction.mock.callCount(), 1);
+});
+
 test('Scenarios 29-30 & Budget: token budget enforces limits while preserving done and failed-turn usage', async () => {
   async function runTokenBudget(steps, { maxTokens, isScheduled = false } = {}) {
     setupMockChrome([{ id: 128, url: 'https://store.example.com/items', title: 'Store' }]);
