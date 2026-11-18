@@ -4,6 +4,7 @@ import path from 'path';
 import { StringDecoder } from 'string_decoder';
 import {
   actionFromResultEvent,
+  planFromResultEvent,
   actionSchemaFor,
   BRIDGE_AGENT_NAME,
   bridgeAgentDefinition,
@@ -662,7 +663,7 @@ export class AgySession {
           this.pageReuses = 0;
         }
         this.shownLogFailures = logFailureLines(params);
-      }, meta || { step: params?.step, attempt: 1 });
+      }, meta || { step: params?.step, attempt: 1 }, { planOnly: params?.planOnly === true });
     } catch (err) {
       if (written && err?.code === 'AGY_SESSION_ABORTED') {
         this.abortedTurnWritten = true;
@@ -682,13 +683,19 @@ export class AgySession {
     return { ...diff, sinceStep: this.elementStep };
   }
 
-  async retry(previousError, signal, meta) {
+  async retry(previousError, signal, meta, { planOnly = false } = {}) {
     if (signal?.aborted) throw new AgySessionError('Operation aborted by user', 'AGY_SESSION_ABORTED');
     if (!this.proc || this.dead) throw new AgySessionError('agy session ended');
-    return this.exchange([{ kind: 'retry', text: buildRetryPrompt(previousError) }], signal, null, meta || { attempt: 1 });
+    return this.exchange(
+      [{ kind: 'retry', text: buildRetryPrompt(previousError, { planOnly }) }],
+      signal,
+      null,
+      meta || { attempt: 1 },
+      { planOnly },
+    );
   }
 
-  async exchange(parts, signal, onWritten, meta) {
+  async exchange(parts, signal, onWritten, meta, { planOnly = false } = {}) {
     const pending = this.waitForResult(signal);
     const sentAt = Date.now();
     let usage = null;
@@ -712,7 +719,9 @@ export class AgySession {
       }
       let action;
       try {
-        action = actionFromResultEvent(event, this.scope);
+        action = planOnly
+          ? planFromResultEvent(event)
+          : actionFromResultEvent(event, this.scope);
       } catch (err) {
         logRejected(meta, err?.message || String(err), formatRawResponse(result), this.runId);
         throw err;
@@ -742,8 +751,9 @@ export class AgySession {
       try {
         let turn;
         const meta = { step: params?.step, attempt: attempt + 1 };
+        const planOnly = params?.planOnly === true;
         if (!lastError) turn = await this.turn(params, signal, meta);
-        else if (this.observedProc && this.observedProc === this.proc) turn = await this.retry(lastError.message, signal, meta);
+        else if (this.observedProc && this.observedProc === this.proc) turn = await this.retry(lastError.message, signal, meta, { planOnly });
         else turn = await this.turn({ ...params, previousError: lastError.message }, signal, meta);
         const totalUsage = addUsage(usage, turn.usage);
         const timings = { sessionMs: sessionMs(), modelMs: modelMs + turn.modelMs };

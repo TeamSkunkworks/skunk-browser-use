@@ -1967,12 +1967,13 @@ export class AgentLoop {
 
   async requestPlanApproval() {
     this.onStatusChange({ status: 'thinking', text: '실행 계획 작성 중...' });
-    let snapshot = { url: '', title: '', visibleText: '', interactiveElements: [] };
+    const emptySnapshot = { url: '', title: '', visibleText: '', interactiveElements: [] };
+    let snapshot = emptySnapshot;
     try {
       const observed = await this.cdpController.captureSnapshot(this.targetTabId, { maxReadChunks: this.maxReadChunks });
       if (observed) snapshot = this.secretVault.redact(observed);
     } catch {
-      // Proceed with empty snapshot if page cannot be observed yet.
+      snapshot = emptySnapshot;
     }
     if (this.isStopped) return false;
 
@@ -1980,7 +1981,7 @@ export class AgentLoop {
     this.queryAbortController = queryAbortController;
     let bridgeResponse;
     try {
-      bridgeResponse = this.secretVault.redact(await this.bridge.queryAction(this.secretVault.redact({
+      bridgeResponse = this.secretVault.redact(await this.bridgeClient.queryAction(this.secretVault.redact({
         goal: this.goal,
         url: snapshot.url || '',
         title: snapshot.title || '',
@@ -2026,23 +2027,28 @@ export class AgentLoop {
     };
 
     const confirmController = new AbortController();
-    const onStop = () => confirmController.abort('stopped');
-    const decision = await Promise.race([
-      Promise.resolve(this.onConfirmPlan({ ...plan, signal: confirmController.signal })),
-      new Promise((resolve) => {
-        if (this.isStopped) resolve('stop');
-        else {
-          const timer = setInterval(() => {
-            if (this.isStopped) {
-              clearInterval(timer);
-              onStop();
-              resolve('stop');
-            }
+    let stopWatch = null;
+    let decision;
+    try {
+      decision = await Promise.race([
+        Promise.resolve(this.onConfirmPlan({ ...plan, signal: confirmController.signal })),
+        new Promise((resolve) => {
+          if (this.isStopped) {
+            resolve('stop');
+            return;
+          }
+          stopWatch = setInterval(() => {
+            if (!this.isStopped) return;
+            clearInterval(stopWatch);
+            stopWatch = null;
+            confirmController.abort('stopped');
+            resolve('stop');
           }, 100);
-          confirmController.signal.addEventListener('abort', () => clearInterval(timer), { once: true });
-        }
-      }),
-    ]);
+        }),
+      ]);
+    } finally {
+      if (stopWatch) clearInterval(stopWatch);
+    }
 
     if (decision === 'approve' && !this.isStopped) {
       this.planApproved = true;

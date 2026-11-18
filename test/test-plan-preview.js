@@ -1,23 +1,99 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { AgySession } from '../bridge/agy-session.js';
+import {
+  actionFromResultEvent,
+  buildObservation,
+  buildRetryPrompt,
+  extractAndValidateAction,
+  extractAndValidatePlan,
+  planFromResultEvent,
+} from '../bridge/agy-client.js';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
 import { buildQueryActionPayload } from '../extension/bridge-client.js';
 
+const PLAN_JSON = {
+  action: 'plan',
+  goalSummary: 'Open example.com and finish',
+  expectedHosts: ['example.com'],
+  estimatedSteps: 2,
+  reason: 'The goal needs that page',
+};
+
 function createStubCdp() {
+  const page = {
+    url: 'https://example.com',
+    title: 'Example',
+    visibleText: 'Hello',
+    interactiveElements: [],
+  };
   return {
     async captureSnapshot() {
-      return {
-        url: 'https://example.com',
-        title: 'Example',
-        visibleText: 'Hello',
-        interactiveElements: [],
-      };
+      return page;
     },
-    async executeAction() {
-      throw new Error('executeAction should not be called directly in stub');
+    async takeSnapshot() {
+      return page;
     },
   };
+}
+
+function installChromeStub() {
+  const previous = globalThis.chrome;
+  const tab = { id: 1, windowId: 1, url: 'https://example.com', title: 'Example', active: true };
+  globalThis.chrome = {
+    tabs: {
+      get: async () => tab,
+      query: async () => [tab],
+      update: async () => tab,
+    },
+  };
+  return () => {
+    globalThis.chrome = previous;
+  };
+}
+
+function watchIntervals() {
+  const active = new Set();
+  let created = 0;
+  const originalSet = globalThis.setInterval;
+  const originalClear = globalThis.clearInterval;
+  globalThis.setInterval = (fn, ms, ...args) => {
+    const id = originalSet(fn, ms, ...args);
+    created += 1;
+    active.add(id);
+    return id;
+  };
+  globalThis.clearInterval = (id) => {
+    active.delete(id);
+    return originalClear(id);
+  };
+  return {
+    active,
+    created: () => created,
+    restore() {
+      globalThis.setInterval = originalSet;
+      globalThis.clearInterval = originalClear;
+      for (const id of active) originalClear(id);
+      active.clear();
+    },
+  };
+}
+
+function planEvent(result) {
+  return { event: 'result', result };
+}
+
+function stubSession(event) {
+  const session = Object.create(AgySession.prototype);
+  session.scope = 'browser';
+  session.cumulativeUsage = null;
+  session.runId = 'run-plan';
+  session.turns = 0;
+  session.initAt = Date.now();
+  session.writeMessage = async () => {};
+  session.waitForResult = async () => event;
+  return session;
 }
 
 test('buildQueryActionPayload preserves planOnly flag', () => {
@@ -25,9 +101,74 @@ test('buildQueryActionPayload preserves planOnly flag', () => {
   assert.equal(payload.planOnly, true);
 });
 
+test('extractAndValidatePlan accepts a plan response that browser actions reject', () => {
+  const raw = JSON.stringify(PLAN_JSON);
+  assert.throws(() => extractAndValidateAction(raw), /Action "plan" is not allowed/);
+  assert.throws(() => actionFromResultEvent(planEvent({ response: raw })), /Action "plan" is not allowed/);
+
+  const parsed = extractAndValidatePlan(raw);
+  assert.deepEqual(parsed, PLAN_JSON);
+  assert.deepEqual(extractAndValidatePlan({ structured_output: PLAN_JSON }), PLAN_JSON);
+  assert.deepEqual(extractAndValidatePlan(`Before the plan:\n\`\`\`json\n${raw}\n\`\`\``), PLAN_JSON);
+  assert.deepEqual(planFromResultEvent(planEvent({ status: 'SUCCESS', response: raw })), PLAN_JSON);
+  assert.deepEqual(planFromResultEvent(planEvent({
+    status: 'SUCCESS',
+    structured_output: { action: 'Plan', goal: 'Open example.com and finish', expectedHost: 'example.com', estimatedSteps: '2', reason: 'The goal needs that page' },
+  })), PLAN_JSON);
+
+  assert.throws(() => extractAndValidatePlan({ action: 'click', ref: 1 }), /must use action "plan"/);
+  assert.throws(() => extractAndValidatePlan({ action: 'plan', expectedHosts: ['example.com'] }), /goalSummary/);
+});
+
+test('planOnly prompts ask for a plan instead of a browser action', () => {
+  const observation = buildObservation({
+    url: 'https://example.com',
+    title: 'Example',
+    snapshotText: 'Hello',
+    step: 0,
+    planOnly: true,
+    previousError: 'Action "plan" is not allowed',
+  });
+  assert.match(observation, /PLAN ONLY MODE/);
+  assert.match(observation, /"action": "plan"/);
+  assert.match(observation, /Return one corrected plan\./);
+  assert.doesNotMatch(observation, /Return one corrected action\./);
+
+  const retry = buildRetryPrompt('Action "plan" is not allowed', { planOnly: true });
+  assert.match(retry, /"action": "plan"/);
+  assert.doesNotMatch(retry, /corrected action/);
+  assert.match(buildRetryPrompt('bad click'), /corrected action/);
+});
+
+test('planOnly session exchange returns the plan and still rejects it for a normal turn', async () => {
+  const event = planEvent({ status: 'SUCCESS', response: JSON.stringify(PLAN_JSON) });
+  const approved = await stubSession(event).exchange(
+    [{ kind: 'observation', text: 'obs' }],
+    undefined,
+    () => {},
+    { step: 0, attempt: 1 },
+    { planOnly: true },
+  );
+  assert.equal(approved.action.action, 'plan');
+  assert.equal(approved.action.goalSummary, PLAN_JSON.goalSummary);
+  assert.deepEqual(approved.action.expectedHosts, ['example.com']);
+
+  await assert.rejects(
+    () => stubSession(event).exchange(
+      [{ kind: 'observation', text: 'obs' }],
+      undefined,
+      () => {},
+      { step: 1, attempt: 1 },
+    ),
+    /Action "plan" is not allowed/,
+  );
+});
+
 test('AgentLoop requests plan first, blocks actions until approved, and runs after approval', async () => {
   const queries = [];
   let executedActions = 0;
+  const intervals = watchIntervals();
+  const restoreChrome = installChromeStub();
   const bridgeClient = {
     async queryAction(params) {
       queries.push(params);
@@ -52,7 +193,6 @@ test('AgentLoop requests plan first, blocks actions until approved, and runs aft
   let receivedPlan = null;
   const loop = new AgentLoop({
     cdpController: createStubCdp(),
-    bridgeClient,
     previewPlanBeforeRun: true,
     onConfirmPlan: async (plan) => {
       receivedPlan = plan;
@@ -60,24 +200,32 @@ test('AgentLoop requests plan first, blocks actions until approved, and runs aft
       return 'approve';
     },
   });
-  loop.bridge = bridgeClient;
   loop.executeAction = async () => {
     executedActions += 1;
     return { success: true };
   };
 
-  const result = await loop.start({ goal: 'Test goal', targetTabId: 1 });
-  assert.equal(result.success, true);
-  assert.equal(queries.length, 2);
-  assert.equal(queries[0].planOnly, true);
-  assert.equal(queries[1].planOnly, undefined);
-  assert.equal(receivedPlan.goalSummary, 'Open example.com and finish');
-  assert.deepEqual(receivedPlan.expectedHosts, ['example.com']);
-  assert.equal(receivedPlan.estimatedSteps, 2);
+  try {
+    const result = await loop.start({ goal: 'Test goal', targetTabId: 1, bridgeClient });
+    assert.equal(result.success, true);
+    assert.equal(queries.length, 2);
+    assert.equal(queries[0].planOnly, true);
+    assert.equal(queries[1].planOnly, undefined);
+    assert.equal(receivedPlan.goalSummary, 'Open example.com and finish');
+    assert.deepEqual(receivedPlan.expectedHosts, ['example.com']);
+    assert.equal(receivedPlan.estimatedSteps, 2);
+    assert.ok(intervals.created() >= 1);
+    assert.equal(intervals.active.size, 0);
+  } finally {
+    intervals.restore();
+    restoreChrome();
+  }
 });
 
 test('AgentLoop stops without executing browser actions when plan is rejected', async () => {
   let executedActions = 0;
+  const intervals = watchIntervals();
+  const restoreChrome = installChromeStub();
   const bridgeClient = {
     async queryAction(params) {
       if (params.planOnly) {
@@ -97,25 +245,28 @@ test('AgentLoop stops without executing browser actions when plan is rejected', 
 
   const loop = new AgentLoop({
     cdpController: createStubCdp(),
-    bridgeClient,
     previewPlanBeforeRun: true,
     onConfirmPlan: async () => 'stop',
   });
-  loop.bridge = bridgeClient;
   loop.executeAction = async () => {
     executedActions += 1;
     return { success: true };
   };
 
-  const result = await loop.start({ goal: 'Test goal', targetTabId: 1 });
-  assert.equal(result.success, false);
-  assert.equal(executedActions, 0);
+  try {
+    const result = await loop.start({ goal: 'Test goal', targetTabId: 1, bridgeClient });
+    assert.equal(result.success, false);
+    assert.equal(executedActions, 0);
+    assert.equal(intervals.active.size, 0);
+  } finally {
+    intervals.restore();
+    restoreChrome();
+  }
 });
 
 test('AgentLoop.executeAction blocks execution when plan is not yet approved', async () => {
   const loop = new AgentLoop({
     cdpController: createStubCdp(),
-    bridgeClient: {},
     previewPlanBeforeRun: true,
   });
 
