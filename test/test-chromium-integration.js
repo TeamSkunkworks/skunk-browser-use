@@ -1525,6 +1525,25 @@ run('click: 실제 브라우저에서 마우스 이벤트로 버튼이 눌린다
   }),
 );
 
+run('click_at: 뷰포트 밖 좌표를 거부하고 mousedown을 보내지 않는다', () =>
+  withController('/click', async ({ page, ctl }) => {
+    const { width, height } = await page.evaluate(() => {
+      window.__mouseDowns = 0;
+      document.addEventListener('mousedown', () => { window.__mouseDowns++; });
+      return { width: innerWidth, height: innerHeight };
+    });
+    for (const point of [{ x: -1, y: 1 }, { x: 1, y: -1 }, { x: width, y: 1 }, { x: 1, y: height }]) {
+      assert.deepEqual(await ctl.clickAt(TAB_ID, point), { ok: false, reason: 'out_of_view' });
+    }
+    assert.equal(await page.evaluate(() => window.__mouseDowns), 0);
+
+    const box = await page.locator('#b').boundingBox();
+    const result = await ctl.clickAt(TAB_ID, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+    assert.equal(result.ok, true);
+    assert.equal(await page.evaluate(() => window.__mouseDowns), 1);
+  }),
+);
+
 run('click: 호버로 열리는 메뉴는 좌표로 한 번 이동한 뒤 항목이 눌린다', () =>
   withController('/hover-menu', async ({ page, ctl }) => {
     const box = await page.locator('#item').boundingBox();

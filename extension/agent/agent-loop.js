@@ -121,6 +121,8 @@ const RETRY_REASON_MESSAGES = Object.freeze({
   disabled: '요소가 비활성이라 클릭하지 않았습니다 (disabled). 활성화된 다른 컨트롤을 사용하세요.',
   not_visible: '요소가 화면에 표시되지 않습니다 (not_visible). 다음 스텝에서 다시 봅니다.',
   bad_point: '좌표가 유효하지 않아 실행하지 않았습니다 (bad_point). 유한한 숫자 좌표나 유효한 ref로 다시 선택하세요.',
+  out_of_view: '좌표가 현재 화면 밖이라 클릭하지 않았습니다 (out_of_view). scroll로 해당 위치를 화면 안에 넣은 뒤 다시 관찰하세요.',
+  viewport_unavailable: '현재 화면 크기를 읽지 못해 클릭하지 않았습니다 (viewport_unavailable). 페이지를 다시 관찰한 뒤 시도하세요.',
   needs_checked: '체크박스·라디오는 checked: true 또는 false가 필요합니다 (needs_checked). 텍스트나 option으로는 상태가 바뀌지 않습니다.',
   value_rejected: '입력값이 요청과 다르게 저장되었거나 거부되었습니다 (value_rejected). 결과의 실제 값을 확인하고 숫자·날짜 형식과 maxlength 제한에 맞는 값으로 다시 입력하세요.',
   [PAGE_UNCONTROLLABLE]: `${PAGE_UNCONTROLLABLE}. 뒤로 가거나 다른 탭으로 바꿀 수 있습니다.`,

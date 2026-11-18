@@ -87,6 +87,11 @@ export function hiddenSettleDelayMs(idle, quietMs) {
   return Math.min(SETTLE_POLL_MS, Math.max(SETTLE_POLL_MIN_MS, quietMs - idle));
 }
 
+function isClickCoordinate(value) {
+  return (typeof value === 'number' || (typeof value === 'string' && value.trim() !== ''))
+    && Number.isFinite(Number(value));
+}
+
 function hoverMoveBeforeClick(x, y, modifiers) {
   return { type: 'mouseMoved', x, y, modifiers };
 }
@@ -3468,8 +3473,7 @@ export class CdpController {
   }
 
   async dispatchClick(target, x, y, { button = 'left', clickCount = 1, modifiers } = {}) {
-    if (![x, y].every((value) => (typeof value === 'number' || (typeof value === 'string' && value.trim() !== ''))
-      && Number.isFinite(Number(value)))) {
+    if (!isClickCoordinate(x) || !isClickCoordinate(y)) {
       return { ok: false, reason: 'bad_point' };
     }
     const px = Math.round(Number(x));
@@ -3538,10 +3542,29 @@ export class CdpController {
     }
   }
 
+  async dispatchClickInView(target, x, y, options = {}) {
+    if (!isClickCoordinate(x) || !isClickCoordinate(y)) return { ok: false, reason: 'bad_point' };
+    const px = Math.round(Number(x));
+    const py = Math.round(Number(y));
+    let viewport = null;
+    try {
+      viewport = await this.evaluate(target, '({ width: innerWidth, height: innerHeight })');
+    } catch (err) {
+      if (err?.isDialogOpened) throw err;
+    }
+    if (!Number.isFinite(viewport?.width) || viewport.width <= 0 || !Number.isFinite(viewport?.height) || viewport.height <= 0) {
+      return { ok: false, reason: 'viewport_unavailable' };
+    }
+    if (px < 0 || py < 0 || px >= viewport.width || py >= viewport.height) {
+      return { ok: false, reason: 'out_of_view' };
+    }
+    return this.dispatchClick(target, px, py, options);
+  }
+
   async click(tabId, { ref, frameId, sessionId, x, y, button, clickCount, modifiers }) {
     return this.withSession(tabId, async (target) => {
       if (!ref && x != null && y != null) {
-        return this.dispatchClick(target, x, y, { button, clickCount, modifiers });
+        return this.dispatchClickInView(target, x, y, { button, clickCount, modifiers });
       }
       const point = await this.resolveRefPoint(target, { ref, frameId, sessionId, rejectDisabled: true });
       if (!point.ok) return point;
@@ -3719,7 +3742,7 @@ export class CdpController {
   }
 
   async clickAt(tabId, { x, y }) {
-    return this.withSession(tabId, async (target) => this.dispatchClick(target, x, y));
+    return this.withSession(tabId, async (target) => this.dispatchClickInView(target, x, y));
   }
 
   async inspectPoint(tabId, { x, y }) {
