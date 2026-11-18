@@ -473,6 +473,11 @@ setTimeout(() => {
 <button id="full-covered-btn" data-agy-ref="31" style="position:absolute;top:40px;left:40px;width:160px;height:100px" onclick="document.body.dataset.blocked='1'">가려짐</button>
 <button id="thin-edge-btn" data-agy-ref="32" style="position:absolute;top:122px;left:220px;width:160px;height:100px" onclick="document.body.dataset.thin='1'">얇은 가장자리</button>
 </body></html>`,
+  '/fixed-header-fractional-cover': `<html><body style="margin:0;height:400px">
+<header id="hdr" style="position:fixed;top:0;left:0;right:0;height:220.3px;z-index:10;background:#eee">헤더</header>
+<button id="frac-hit-btn" data-agy-ref="33" style="position:absolute;top:121.4px;left:40px;width:160px;height:100px" onclick="document.body.dataset.frac='1'">소수점 적중</button>
+<button id="frac-miss-btn" data-agy-ref="34" style="position:absolute;top:120.8px;left:220px;width:160px;height:100px" onclick="document.body.dataset.fracBlocked='1'">소수점 가려짐</button>
+</body></html>`,
   '/hidden-wrapper': `<html><body><main><button>보임</button><div style="opacity: 0"><input type="checkbox" aria-label="숨김 동의"></div><div style="opacity: 0"><p><input type="checkbox" aria-label="깊은 숨김 동의"></p></div></main></body></html>`,
   '/text-panels': `<html><body>
 <nav><a id="t1" href="#">소개</a> <a id="t2" href="#">가격</a></nav>
@@ -2732,6 +2737,19 @@ run('fixed 헤더가 버튼 중앙만 가리면 드러난 영역을 찾아 클�
     const thin = await ctl.click(TAB_ID, { ref: '32' });
     assert.equal(thin.ok, true, JSON.stringify(thin));
     assert.equal(await page.evaluate(() => document.body.dataset.thin), '1');
+  }),
+);
+
+run('fixed 헤더 하단이 소수점 좌표여도 반올림된 정수 클릭 좌표 기준으로 적중과 covered를 판정한다', () =>
+  withController('/fixed-header-fractional-cover', async ({ page, ctl }) => {
+    const hit = await ctl.click(TAB_ID, { ref: '33' });
+    assert.equal(hit.ok, true, JSON.stringify(hit));
+    assert.equal(await page.evaluate(() => document.body.dataset.frac), '1');
+
+    const miss = await ctl.click(TAB_ID, { ref: '34' });
+    assert.equal(miss.ok, false, JSON.stringify(miss));
+    assert.equal(miss.reason, 'covered', JSON.stringify(miss));
+    assert.equal(await page.evaluate(() => document.body.dataset.fracBlocked || ''), '');
   }),
 );
 

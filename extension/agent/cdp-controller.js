@@ -410,11 +410,14 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
           start + len - pad,
           start + edge,
           start + len - edge,
+          Math.ceil(start),
+          Math.floor(start + len - 1e-6),
         ];
         for (const v of raw) {
-          if (v > start && v < start + len && !list.includes(v)) list.push(v);
+          const rounded = Math.round(v);
+          if (rounded >= start && rounded < start + len && !list.includes(rounded)) list.push(rounded);
         }
-        if (list.length === 0) list.push(start + len / 2);
+        if (list.length === 0) list.push(Math.round(start + len / 2));
       }
       collect(left, w, xs);
       collect(topY, h, ys);
