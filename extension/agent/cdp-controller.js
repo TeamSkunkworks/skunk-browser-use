@@ -444,12 +444,14 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
         || (!targetVisible ? findLabel(el) : null);
       if (!label) {
         if (!targetVisible) return { ok: false, reason: 'not_visible' };
-        const uncovered = !host ? findUncoveredPoint() : null;
+        const tag = (el.tagName || '').toUpperCase();
+        const type = (el.getAttribute('type') || '').toLowerCase();
+        const positionSensitive = tag === 'CANVAS' || (tag === 'INPUT' && type === 'range');
+        const uncovered = !host && !positionSensitive ? findUncoveredPoint() : null;
         if (uncovered) {
           aim = uncovered;
         } else {
-          const type = (el.getAttribute('type') || '').toLowerCase();
-          const toggle = el.tagName === 'INPUT' && (type === 'checkbox' || type === 'radio');
+          const toggle = tag === 'INPUT' && (type === 'checkbox' || type === 'radio');
           const unlabeled = toggle && !(el.labels && el.labels.length);
           return { ok: false, reason: unlabeled ? 'covered_by_label_missing' : 'covered', ...aimPoint() };
         }
