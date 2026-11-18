@@ -1,4 +1,5 @@
 # 변경 이력
+- 네트워크 기록에서 `data:` URL은 미디어 타입만 남기고, `blob:` URL은 출처를 한 번만 표시합니다. `javascript:` 등 다른 비HTTP(S) URL은 스킴만 남깁니다. (#837)
 
 이 파일은 사용자에게 보이는 변경을 기록합니다. 형식은 [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/)를 따릅니다.
 
