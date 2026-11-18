@@ -454,6 +454,17 @@ for (const [tab, shown, hidden] of [['t1', 'p1', 'p2'], ['t2', 'p2', 'p1']]) {
   });
 }
 </script></body></html>`,
+  '/about-blank-frame': `<html><body>
+<main><p>Main host</p></main>
+<iframe id="blank-empty" style="width:200px;height:60px"></iframe>
+<iframe id="blank-written" style="width:420px;height:180px"></iframe>
+<script>
+const doc = document.getElementById('blank-written').contentDocument;
+doc.open();
+doc.write('<p>BLANK-FRAME-PHRASE</p><table><tr><td>BlankCell</td></tr></table>');
+doc.close();
+</script>
+</body></html>`,
 };
 
 function crossOriginHostPage(port) {
@@ -4796,4 +4807,27 @@ run('이미지맵(<img usemap> + <area href>) 링크를 수집해 관찰과 클�
     const clicked = await ctl.click(TAB_ID, { ref: area.ref });
     assert.equal(clicked.ok, true, JSON.stringify(clicked));
     assert.equal(await page.evaluate(() => window.__clickedArea), 'area1');
+  }));
+
+run('contentDocument로 내용을 쓴 about:blank iframe은 wait visible·find·read에 포함되고 wait hidden은 시간 초과한다', () =>
+  withController('/about-blank-frame', async ({ ctl }) => {
+    const visible = await ctl.waitFor(TAB_ID, { text: 'BLANK-FRAME-PHRASE', timeoutMs: 1000 });
+    assert.equal(visible.ok, true, JSON.stringify(visible));
+    assert.equal(visible.detail, 'visible');
+
+    const hidden = await ctl.waitFor(TAB_ID, { text: 'BLANK-FRAME-PHRASE', state: 'hidden', timeoutMs: 300 });
+    assert.equal(hidden.ok, false, JSON.stringify(hidden));
+    assert.equal(hidden.reason, 'timeout');
+
+    const found = await ctl.find(TAB_ID, { query: 'BLANK-FRAME-PHRASE' });
+    assert.equal(found.ok, true, JSON.stringify(found));
+
+    const foundCell = await ctl.find(TAB_ID, { query: 'BlankCell' });
+    assert.equal(foundCell.ok, true, JSON.stringify(foundCell));
+
+    const read = await ctl.readText(TAB_ID, {});
+    assert.equal(read.ok, true, JSON.stringify(read));
+    assert.ok(read.detail.includes('BLANK-FRAME-PHRASE'), read.detail);
+    assert.ok(read.detail.includes('BlankCell'), read.detail);
+    assert.ok(!read.detail.includes('읽지 못한 프레임'), read.detail);
   }));

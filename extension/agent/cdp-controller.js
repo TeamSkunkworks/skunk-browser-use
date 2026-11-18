@@ -802,7 +802,7 @@ export function shouldReadChildFrame(frameUrl, pageUrl, blockedHints) {
 }
 
 function readableFrameUrl(frameUrl) {
-  return Boolean(frameUrl) && frameUrl !== 'about:blank';
+  return Boolean(frameUrl);
 }
 
 function withTimeBudget(task, ms) {
@@ -3733,7 +3733,8 @@ export class CdpController {
     for (const item of results) {
       if (item.value) blocks.push(item.value);
     }
-    if (unread.length) blocks.push(`[읽지 못한 프레임: ${unread.map((url) => redactNetUrl(url)).join(', ')}]`);
+    const unreadFrames = unread.filter((url) => url !== 'about:blank');
+    if (unreadFrames.length) blocks.push(`[읽지 못한 프레임: ${unreadFrames.map((url) => redactNetUrl(url)).join(', ')}]`);
     return blocks.join('\n');
   }
 
