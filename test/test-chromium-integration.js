@@ -6,7 +6,8 @@ import os from 'os';
 import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { chromium } from 'playwright';
-import { CdpController, buildCommitValueScript } from '../extension/agent/cdp-controller.js';
+import { CdpController } from '../extension/agent/cdp-controller.js';
+import { createSecretVault } from '../extension/secret-values.js';
 import { CONTEXT_ROW_TEXT_LIMIT, formatObservationLine, formatObservationLines, getSnapshotScript } from '../extension/agent/dom-snapshot.js';
 import { pageControlFailureReason, PAGE_UNCONTROLLABLE } from '../extension/agent/agent-loop.js';
 import { PAGE_FINGERPRINT_SCRIPT, pageSignature } from '../extension/agent/page-fingerprint.js';
@@ -1835,12 +1836,13 @@ document.getElementById('editor').addEventListener('beforeinput', (e) => e.preve
   }),
 );
 
-run('직접 대입은 비밀번호의 개행을 브라우저 규칙에 따라 제거한다', () =>
-  withController('/secret-newline', async ({ page }) => {
+run('secret 치환은 비밀번호의 개행을 브라우저 setter 규칙에 따라 제거한다', () =>
+  withController('/secret-newline', async ({ page, ctl }) => {
     await page.setContent(`<input id="password" type="password" data-agy-ref="1">`);
-    const result = await page.evaluate(buildCommitValueScript('1', 'pw\n'));
+    ctl.secretVault = createSecretVault([{ name: 'password', value: 'pass\n', domains: [] }]);
+    const result = await ctl.type(TAB_ID, { ref: '1', text: '{{secret:password}}' });
     assert.equal(result.ok, true);
-    assert.equal(await page.inputValue('#password'), 'pw');
+    assert.equal(await page.inputValue('#password'), 'pass');
   }),
 );
 

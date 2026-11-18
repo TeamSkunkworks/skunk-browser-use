@@ -481,8 +481,7 @@ export function buildCommitValueScript(ref, text) {
     const text = ${textJson};
     const readValue = () => ('value' in el ? el.value : (el.textContent || ''));
     const rejected = () => ({ ok: false, reason: 'value_rejected', value: shownValue(el, readValue()) });
-    const expected = expectedStoredValue(el, text);
-    if (expected === null) return rejected();
+    if (expectedStoredValue(el, text) === null) return rejected();
     if (!setElementTextValue(el, text)) {
       return { ok: false, reason: 'not_editable' };
     }
@@ -1569,10 +1568,11 @@ export function buildSettledReadValueScript(ref) {
   })()`;
 }
 
-export function buildTypedTextCheckScript(ref, text, previousValue) {
+export function buildTypedTextCheckScript(ref, text, previousValue, typed = true) {
   const cleanRef = sanitizeRef(ref);
   const textJson = JSON.stringify(text ?? '');
   const previousJson = JSON.stringify(previousValue ?? '');
+  const typedJson = typed ? 'true' : 'false';
   return `(() => {
     ${findRefSource(cleanRef)}
     ${shownValueSource()}
@@ -1580,6 +1580,7 @@ export function buildTypedTextCheckScript(ref, text, previousValue) {
     const el = findRef();
     if (!el) return { ok: false, applied: false, editable: false };
     const text = ${textJson};
+    const typed = ${typedJson};
     if (el.isContentEditable) {
       const squash = (value) => String(value || '').replace(/\\s+/g, '');
       const value = el.innerText || '';
@@ -1587,9 +1588,9 @@ export function buildTypedTextCheckScript(ref, text, previousValue) {
       return { ok: true, applied, editable: true, ...(applied ? {} : { reason: 'value_rejected', value: shownValue(el, value) }) };
     }
     const value = String(('value' in el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') ? el.value : el.textContent) || '');
-    const normalized = normalizeInputText(el, text);
+    const normalized = typed ? normalizeInputText(el, text) : text;
     const truncated = el.maxLength >= 0 && normalized.length > el.maxLength;
-    const applied = matchesStoredValue(el, text, value, true) && (!truncated || (value !== '' && value !== ${previousJson}));
+    const applied = matchesStoredValue(el, text, value, typed) && (!truncated || (value !== '' && value !== ${previousJson}));
     const shown = shownValue(el, value);
     return { ok: true, applied, editable: false,
       ...(!applied ? { reason: 'value_rejected', value: shown } : truncated ? { detail: 'truncated by maxlength ' + el.maxLength + ': ' + JSON.stringify(shown) } : {}) };
@@ -3982,7 +3983,8 @@ export class CdpController {
       }
       if (current !== '') return { ok: false, reason: 'not_cleared' };
     } else if (text) {
-      if (focused?.directValue || scoped.secretInput) {
+      const typed = !focused?.directValue && !scoped.secretInput;
+      if (!typed) {
         const committed = await this.evaluate(scoped.target, buildCommitValueScript(ref, expectedText), { userGesture: true, contextId: scoped.contextId });
         if (!committed?.ok) return valueFailure(committed, 'not_applied');
       } else {
@@ -3992,7 +3994,7 @@ export class CdpController {
         await this.sendCommand(scoped.target, 'Input.insertText', { text });
       }
       await this.evaluate(scoped.target, buildSettledReadValueScript(ref), { contextId: scoped.contextId });
-      const check = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildTypedTextCheckScript(ref, expectedText, focused?.previousValue), { contextId: scoped.contextId }), null);
+      const check = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildTypedTextCheckScript(ref, expectedText, focused?.previousValue, typed), { contextId: scoped.contextId }), null);
       detail = check?.detail;
       if (!check?.applied) return valueFailure(check, 'not_applied');
     }
