@@ -443,7 +443,7 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS } = {})
 const ACTION_PROPERTIES = {
   action: {
     type: 'string',
-    enum: ['snapshot', 'click', 'click_at', 'double_click', 'right_click', 'drag', 'type', 'form_input', 'upload', 'scroll', 'press_key', 'hover', 'navigate', 'find', 'list_tabs', 'switch_tab', 'new_tab', 'close_tab', 'javascript', 'read_console', 'read_network', 'save_pdf', 'dialog', 'read', 'extract_table', 'wait', 'history', 'find_search', 'list_tools', 'call_tool', 'batch', 'done'],
+    enum: ['snapshot', 'click', 'click_at', 'double_click', 'right_click', 'drag', 'type', 'form_input', 'upload', 'scroll', 'press_key', 'hover', 'navigate', 'find', 'list_tabs', 'switch_tab', 'new_tab', 'close_tab', 'javascript', 'read_console', 'read_network', 'save_pdf', 'dialog', 'read', 'extract_table', 'wait', 'history', 'find_search', 'list_tools', 'call_tool', 'batch', 'done', 'plan'],
   },
   reason: { type: 'string', description: 'Brief internal rationale for choosing this action' },
   ref: { type: 'integer' },
@@ -531,6 +531,9 @@ export function actionSchemaFor(scope) {
     type: 'object',
     properties: {
       ...actionPropertiesFor(scope),
+      goalSummary: { type: 'string' },
+      expectedHosts: { type: 'array', items: { type: 'string' } },
+      estimatedSteps: { type: 'integer' },
       actions: {
         type: 'array',
         maxItems: MAX_BATCH_ACTIONS,

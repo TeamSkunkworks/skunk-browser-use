@@ -117,6 +117,16 @@ test('extractAndValidatePlan accepts a plan response that browser actions reject
   assert.throws(() => extractAndValidatePlan({ action: 'plan', expectedHosts: ['example.com'] }), /goalSummary/);
 });
 
+test('session schema lets agy return a plan without opening plan to normal turns', () => {
+  for (const scope of ['browser', 'local-read', 'full']) {
+    const args = new AgySession({ scope }).args();
+    const schema = JSON.parse(args[args.indexOf('--json-schema') + 1]);
+    assert.ok(schema.properties.action.enum.includes('plan'), `${scope}: top-level schema allows plan`);
+    assert.ok(!schema.properties.actions.items.properties.action.enum.includes('plan'), `${scope}: plan is not a batch item`);
+    assert.throws(() => extractAndValidateAction(PLAN_JSON, scope), /Action "plan" is not allowed/);
+  }
+});
+
 test('planOnly prompts ask for a plan instead of a browser action', () => {
   const observation = buildObservation({
     url: 'https://example.com',
@@ -138,7 +148,7 @@ test('planOnly prompts ask for a plan instead of a browser action', () => {
 });
 
 test('planOnly session exchange returns the plan and still rejects it for a normal turn', async () => {
-  const event = planEvent({ status: 'SUCCESS', response: JSON.stringify(PLAN_JSON) });
+  const event = planEvent({ status: 'SUCCESS', structured_output: PLAN_JSON });
   const approved = await stubSession(event).exchange(
     [{ kind: 'observation', text: 'obs' }],
     undefined,
