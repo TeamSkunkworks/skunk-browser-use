@@ -446,8 +446,11 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
         if (!targetVisible) return { ok: false, reason: 'not_visible' };
         const tag = (el.tagName || '').toUpperCase();
         const type = (el.getAttribute('type') || '').toLowerCase();
-        const positionSensitive = tag === 'CANVAS' || (tag === 'INPUT' && type === 'range');
-        const uncovered = !host && !positionSensitive ? findUncoveredPoint() : null;
+        const allowUncovered = tag === 'BUTTON'
+          || (tag === 'A' && el.hasAttribute('href'))
+          || tag === 'SUMMARY'
+          || (tag === 'INPUT' && ['button', 'submit', 'reset', 'checkbox', 'radio'].includes(type));
+        const uncovered = !host && allowUncovered ? findUncoveredPoint() : null;
         if (uncovered) {
           aim = uncovered;
         } else {

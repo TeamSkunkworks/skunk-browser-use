@@ -494,6 +494,7 @@ setTimeout(() => {
 <header id="hdr" style="position:fixed;top:0;left:0;right:0;height:220px;z-index:10;background:#eee">헤더</header>
 <input id="range-slider" data-agy-ref="38" type="range" min="0" max="100" value="50" style="position:absolute;top:150px;left:40px;width:160px;height:100px">
 <canvas id="draw-canvas" data-agy-ref="39" width="160" height="100" style="position:absolute;top:150px;left:220px;width:160px;height:100px" onclick="document.body.dataset.canvasClicked='1'"></canvas>
+<select id="multi-select" data-agy-ref="40" multiple size="5" style="position:absolute;top:150px;left:400px;width:160px;height:100px"><option value="A">A</option><option value="B">B</option><option value="C" selected>C</option><option value="D">D</option><option value="E">E</option></select>
 </body></html>`,
   '/hidden-wrapper': `<html><body><main><button>보임</button><div style="opacity: 0"><input type="checkbox" aria-label="숨김 동의"></div><div style="opacity: 0"><p><input type="checkbox" aria-label="깊은 숨김 동의"></p></div></main></body></html>`,
   '/text-panels': `<html><body>
@@ -2829,7 +2830,7 @@ run('소수점 오프셋 iframe 안 버튼은 최상위 반올림 클릭 좌표 
   }),
 );
 
-run('input[type=range]와 canvas는 아래쪽이 드러나도 중심이 가려지면 우회 클릭하지 않고 covered를 반환한다', () =>
+run('input[type=range], canvas, select[multiple]는 아래쪽이 드러나도 중심이 가려지면 우회 클릭하지 않고 covered를 반환한다', () =>
   withController('/fixed-header-position-sensitive', async ({ page, ctl }) => {
     const rangeRes = await ctl.click(TAB_ID, { ref: '38' });
     assert.equal(rangeRes.ok, false, JSON.stringify(rangeRes));
@@ -2840,6 +2841,14 @@ run('input[type=range]와 canvas는 아래쪽이 드러나도 중심이 가려�
     assert.equal(canvasRes.ok, false, JSON.stringify(canvasRes));
     assert.equal(canvasRes.reason, 'covered', JSON.stringify(canvasRes));
     assert.equal(await page.evaluate(() => document.body.dataset.canvasClicked || ''), '');
+
+    const selectRes = await ctl.click(TAB_ID, { ref: '40' });
+    assert.equal(selectRes.ok, false, JSON.stringify(selectRes));
+    assert.equal(selectRes.reason, 'covered', JSON.stringify(selectRes));
+    assert.deepEqual(
+      await page.evaluate(() => Array.from(document.getElementById('multi-select').selectedOptions, (o) => o.value)),
+      ['C'],
+    );
   }),
 );
 
