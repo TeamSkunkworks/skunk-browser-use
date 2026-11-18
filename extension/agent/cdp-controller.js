@@ -843,9 +843,24 @@ export function formatNetworkRow(row) {
 export function redactNetUrl(url) {
   try {
     const parsed = new URL(url);
-    return clipText(`${parsed.origin}${parsed.pathname}`, 180);
+    switch (parsed.protocol) {
+      case 'http:':
+      case 'https:':
+        return clipText(`${parsed.origin}${parsed.pathname}`, 180);
+      case 'data:': {
+        const mediaType = /^([a-z\d!#$%&'*+.^_`|~-]+\/[a-z\d!#$%&'*+.^_`|~-]+)(?=,|;[^,]*,)/i.exec(parsed.pathname)?.[1];
+        return clipText(mediaType ? `data:${mediaType}` : 'data:', 180);
+      }
+      case 'blob:':
+        return parsed.origin === 'null' ? 'blob:' : clipText(`blob:${parsed.origin}`, 180);
+      default:
+        return clipText(parsed.protocol, 180);
+    }
   } catch (_) {
-    return clipText(String(url || '').split('?')[0], 180);
+    const fallback = String(url || '');
+    const scheme = /^[a-z][a-z\d+.-]*:/i.exec(fallback.replace(/^[\p{Cc}\s]+|[\t\n\r]/gu, ''))?.[0].toLowerCase();
+    if (scheme) return clipText(scheme, 180);
+    return clipText(fallback.split('?')[0], 180);
   }
 }
 
@@ -1209,10 +1224,8 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
   return `(() => {
     const want = ${payload};
     ${finder}
-    const href = String(location.href || '');
-    if (want.url) {
-      const matched = href.includes(want.url);
-      return { matched, detail: matched ? ('url contains ' + want.url) : 'url waiting' };
+    if (want.url && !String(location.href || '').includes(want.url)) {
+      return { matched: false, detail: 'url waiting' };
     }
     ${composePageTextSource()}
     function normalizeText(value) {
@@ -1271,7 +1284,10 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
     }
     const present = textOk() && refOk();
     const matched = want.state === 'hidden' ? !present : present;
-    return { matched, present, detail: matched ? want.state : 'waiting' };
+    const detail = matched
+      ? (want.url && !want.text && !want.ref ? 'url contains ' + want.url : want.state)
+      : 'waiting';
+    return { matched, present, urlMatched: true, detail };
   })()`;
 }
 
@@ -2298,6 +2314,7 @@ export class CdpController {
     if (!this.session || this.session.tabId !== tabId) return;
     this.forgetDebuggerListeners();
     this.clearAttachedSession();
+    this.onSessionChange?.(tabId, false);
   }
 
   async clearRefs(target) {
@@ -3856,7 +3873,12 @@ export class CdpController {
   async waitFor(tabId, { ref, text, url, state, timeoutMs, frameId, sessionId, signal } = {}) {
     if (signal?.aborted) return { ok: false, reason: 'aborted' };
     const timeout = clampInt(timeoutMs, 200, 15000, 5000);
-    if (!ref && !String(text || '').trim() && !String(url || '').trim()) {
+    const waitText = String(text || '').trim();
+    const waitUrl = String(url || '');
+    if (state === 'hidden' && !ref && !waitText) {
+      return { ok: false, reason: 'bad_wait', detail: 'wait with state "hidden" requires text or ref' };
+    }
+    if (!ref && !waitText && !waitUrl.trim()) {
       if (timeoutMs === undefined || timeoutMs === null || timeoutMs === '') return { ok: false, reason: 'bad_wait' };
       let timer;
       let onAbort;
@@ -3876,7 +3898,7 @@ export class CdpController {
     return this.withSession(tabId, async (target) => {
       const pending = new AbortController();
       const commandOptions = { deadline, signal: pending.signal };
-      const textOnly = !ref && !String(url || '').trim();
+      const checkChildText = !ref && Boolean(waitText);
       let expression;
       try {
         expression = buildWaitProbeScript({ ref, text, url, state });
@@ -3908,7 +3930,7 @@ export class CdpController {
           ]);
           if (signal?.aborted) return { ok: false, reason: 'aborted' };
           if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
-          if (textOnly) {
+          if (checkChildText && (!waitUrl || probe?.urlMatched)) {
             const present = probe?.present || await this.textInChildFrames(target, text, commandOptions);
             if (signal?.aborted) return { ok: false, reason: 'aborted' };
             if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
