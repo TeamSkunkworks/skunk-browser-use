@@ -177,10 +177,14 @@ export class BridgeClient {
         if (handler) handler.resolve(msg);
       } else if (msg.type === 'error' || msg.type === 'stopped') {
         const handler = msg.id ? this.pendingRequests.get(msg.id) : null;
+        const error = Object.assign(
+          new Error(msg.error || (msg.type === 'stopped' ? '작업이 중지되었습니다.' : '브리지 오류')),
+          { outcome: msg.type },
+        );
         if (handler) {
-          handler.reject(new Error(msg.error || '작업이 중지되었습니다.'));
+          handler.reject(error);
         } else if (!msg.id) {
-          this.failQueries(new Error(msg.error || (msg.type === 'stopped' ? '작업이 중지되었습니다.' : '브리지 오류')));
+          this.failQueries(error);
         }
       } else if (msg.type === 'status_result') {
         let handler = msg.id ? this.pendingRequests.get(msg.id) : null;
@@ -359,7 +363,7 @@ export class BridgeClient {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       try { this.ws.send(JSON.stringify({ type: 'stop', id })); } catch (_) {}
     }
-    this.failQueries(new Error('작업이 중지되었습니다.'));
+    this.failQueries(Object.assign(new Error('작업이 중지되었습니다.'), { outcome: 'stopped' }));
   }
 
   endRun(runId) {

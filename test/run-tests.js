@@ -3015,6 +3015,7 @@ function testDescribeRunResultMapping() {
   assert.strictEqual(done.text, '요약을 마쳤습니다.');
   const failed = describeRunResult({ success: false, reason: 'agy session timed out' });
   assert.strictEqual(failed.ok, false);
+  assert.strictEqual(failed.outcome, 'error');
   assert.strictEqual(failed.text, 'agy session timed out');
   const missing = describeRunResult(undefined);
   assert.strictEqual(missing.ok, false);
@@ -13887,7 +13888,7 @@ async function testUnchangingRepetitionAndInteractiveCaps() {
 
     assert.strictEqual(res.success, false);
     assert.ok(res.reason.includes('6스텝 연속'));
-    assert.ok(res.reason.includes('이어서 할까요?'));
+    assert.strictEqual(res.outcome, 'paused_stall');
     assert.strictEqual(scrollTurns, 6);
 
     let stepTurns = 0;
@@ -13916,7 +13917,7 @@ async function testUnchangingRepetitionAndInteractiveCaps() {
 
     assert.strictEqual(stepRes.success, false);
     assert.ok(stepRes.reason.includes('최대 스텝(3)'));
-    assert.ok(stepRes.reason.includes('이어서 할까요?'));
+    assert.strictEqual(stepRes.outcome, 'paused_steps');
     assert.strictEqual(stepTurns, 3);
 
     let readTurns = 0;
@@ -14000,7 +14001,7 @@ async function testUnchangingRepetitionAndInteractiveCaps() {
     assert.ok(limitedRes.reason.includes('읽기 청크가 3회'));
     assert.ok(limitedRes.reason.includes('작업을 중단했습니다'));
     assert.ok(!limitedRes.reason.includes('페이지 변화'));
-    assert.ok(!limitedRes.reason.includes('이어서 할까요?'));
+    assert.strictEqual(limitedRes.outcome, 'paused_read_chunks');
   } finally {
     globalThis.chrome = previousChrome;
   }

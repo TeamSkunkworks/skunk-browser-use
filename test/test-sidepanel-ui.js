@@ -1772,11 +1772,26 @@ run('성공: 브리지가 done을 돌려주면 답변이 렌더링되고 기록�
   }),
 );
 
+run('실패 문구에 "중지"가 들어가도 실패 카드를 표시한다', () =>
+  openSidepanel({
+    bridge: bridgeHandler((ws, msg) => {
+      ws.send(JSON.stringify({ type: 'error', id: msg.id, error: '"중지" 버튼을 찾을 수 없습니다.' }));
+    }),
+    storage: { uiLocale: 'en' },
+  }, async (page) => {
+    await waitForReady(page);
+    await submitGoal(page, GOAL);
+    await waitForText(page, '.turn-error-text', '"중지" 버튼을 찾을 수 없습니다.');
+    assert.strictEqual(await page.getAttribute('.turn-error', 'role'), 'alert');
+    assert.strictEqual(await page.textContent('.turn-error-title'), 'Failed');
+  }),
+);
+
 run('상한 도달: 스텝 상한에 걸리면 상한 카드와 이어서 계속하기 버튼이 나오고, 누르면 새 턴이 시작된다', () =>
   openSidepanel({ bridge: snapshotForever(), storage: { interactiveMaxSteps: 1 } }, async (page) => {
     await waitForReady(page);
     await submitGoal(page, GOAL);
-    await waitForText(page, '.turn-error-title', '상한 도달');
+    await waitForText(page, '.turn-error-title', '스텝 상한 도달');
     await waitForText(page, '.turn-status-text', '1단계 · 상한 도달');
     await waitForText(page, '.turn-live-status', '1단계 · 상한 도달');
     assert.strictEqual(await page.getAttribute('.turn-error', 'role'), 'status');
@@ -1802,7 +1817,7 @@ run('이어서 하기: 원문 전체와 직전 진행 내역을 새 실행에 �
   return openSidepanel({ bridge: recordSnapshotsInto(received), storage: { interactiveMaxSteps: 1 } }, async (page) => {
     await waitForReady(page);
     await submitGoal(page, longGoal);
-    await waitForText(page, '.turn-error-title', '상한 도달');
+    await waitForText(page, '.turn-error-title', '스텝 상한 도달');
     await page.waitForSelector('.btn-continue-turn', { timeout: WAIT_MS });
     await page.click('.btn-continue-turn');
     await waitForCount(page, '.user-msg', 2);
@@ -2814,7 +2829,7 @@ run('위험 동작 전 확인: 설정을 켜면 허용 호스트 입력창이 �
     await thirdCard.locator('.confirm-card-action').waitFor({ state: 'visible', timeout: WAIT_MS });
     assert.ok((await thirdCard.locator('.confirm-card-action').textContent()).includes('기존 탭 닫기'));
     await thirdCard.locator('[data-decision="stop"]').click();
-    await waitForText(page, '.turn-error-title', '작업 중지');
+    await waitForText(page, '.turn-error-title', '중지');
     assert.deepStrictEqual(await page.evaluate(() => window.__agyRemovedTabs), []);
   }),
 );
@@ -3005,7 +3020,7 @@ run('예약 실행에는 일시정지 버튼을 두지 않고, 일시정지 중 
     await page.click('#btnPause');
     await page.waitForFunction(() => !document.getElementById('btnResume').classList.contains('hidden'), null, { timeout: WAIT_MS });
     await page.click('#btnStop');
-    await waitForText(page, '.turn-error-title', '작업 중지');
+    await waitForText(page, '.turn-error-title', '중지');
     assert.ok(messages.some((m) => m.type === 'stop'));
     assert.strictEqual(await isHidden(page, 'btnSend'), false);
     assert.strictEqual(await isHidden(page, 'btnPause'), true);
