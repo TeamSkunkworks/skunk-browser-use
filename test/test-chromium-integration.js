@@ -283,6 +283,16 @@ root.querySelector('#nested').attachShadow({ mode: 'open' }).innerHTML = '<p>중
   '/iframe-host': `<html><body><h1>주문 결제</h1>
 <iframe id="f" src="/frame" style="width:420px;height:220px"></iframe>
 </body></html>`,
+  '/iframe-isolated-host': `<html><body><iframe sandbox="allow-scripts" src="/frame-internal-role"></iframe></body></html>`,
+  '/frame-internal-role': `<html><body><frame-button id="frame-button">Frame publish</frame-button>
+<script>
+customElements.define('frame-button', class extends HTMLElement {
+  constructor() {
+    super();
+    this.attachInternals().role = 'button';
+  }
+});
+</script></body></html>`,
   '/srcdoc-host': `<html><body><button>Reply</button>
 <iframe id="f" srcdoc="<p>Frame body text.</p><button id='subscribe' onclick='document.body.dataset.clicked=Number(document.body.dataset.clicked||0)+1'>Subscribe</button>" style="width:420px;height:220px"></iframe>
 </body></html>`,
@@ -3284,6 +3294,63 @@ run('캐시 미스 때 교차 출처 iframe의 커스텀 역할을 한 번만 �
     assert.equal(calls.filter((call) =>
       call.contextId === scope.contextId && call.target.sessionId === scope.target.sessionId).length, 1);
     assert.equal(snapshot.interactiveElements.filter((element) => element.text.startsWith('Payment tab ')).length, 3);
+  }),
+);
+
+run('캐시 미스 때 같은 출처 URL의 샌드박스 iframe에서 커스텀 역할을 한 번만 탐색한다', () =>
+  withController('/iframe-isolated-host', async ({ ctl }) => {
+    const worlds = [];
+    const send = ctl.sendCommand.bind(ctl);
+    ctl.sendCommand = async (target, method, params, ...options) => {
+      const result = await send(target, method, params, ...options);
+      if (method === 'Page.createIsolatedWorld') {
+        worlds.push({ frameId: params.frameId, contextId: result.executionContextId });
+      }
+      return result;
+    };
+    const calls = [];
+    const discover = ctl.discoverCustomRoles.bind(ctl);
+    ctl.discoverCustomRoles = (scope) => {
+      calls.push(scope.contextId);
+      return discover(scope);
+    };
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    const button = snapshot.interactiveElements.find((element) => element.id === 'frame-button');
+    assert.equal(button?.role, 'button');
+    assert.ok(button.frameId);
+    assert.ok(!button.sessionId);
+    const contexts = worlds.filter(({ frameId }) => frameId === button.frameId).map(({ contextId }) => contextId);
+    assert.equal(contexts.length, 2);
+    const [contextId, readContextId] = contexts;
+    assert.ok(contextId);
+    assert.equal(readContextId, contextId);
+    assert.equal(calls.filter((id) => id === contextId).length, 1);
+    assert.ok(ctl.cachedFingerprint);
+  }),
+);
+
+run('iframe 커스텀 역할을 읽지 못한 스냅샷은 캐시하지 않는다', () =>
+  withController('/iframe-isolated-host', async ({ ctl }) => {
+    let rejectResolve = true;
+    const send = ctl.sendCommand.bind(ctl);
+    ctl.sendCommand = (target, method, params, ...options) => {
+      if (method === 'DOM.resolveNode' && params.executionContextId && rejectResolve) {
+        rejectResolve = false;
+        return Promise.reject(new Error('No node with given id found'));
+      }
+      return send(target, method, params, ...options);
+    };
+
+    const incomplete = await ctl.takeSnapshot(TAB_ID);
+    assert.equal(rejectResolve, false);
+    assert.notEqual(incomplete.interactiveElements.find((element) => element.id === 'frame-button')?.role, 'button');
+    assert.equal(ctl.cachedFingerprint, '');
+    assert.equal(ctl.cachedSnapshot, null);
+
+    const recovered = await ctl.takeSnapshot(TAB_ID);
+    assert.equal(recovered.interactiveElements.find((element) => element.id === 'frame-button')?.role, 'button');
+    assert.ok(ctl.cachedFingerprint);
   }),
 );
 

@@ -3110,6 +3110,7 @@ export class CdpController {
     }
 
     for (const job of jobs) {
+      if (job.inner?.customRoleIncomplete) snapshot.customRoleIncomplete = true;
       if (job.failed) {
         unread.push(job.meta.url || job.meta.frameId || job.meta.sessionId || 'frame');
         continue;
@@ -3271,10 +3272,6 @@ export class CdpController {
       Object.assign(scoped, await this.scopeFor(target));
       snapshot = await this.readDomSnapshot(scoped, { stableRefs: true }) || {};
     }
-    if (snapshot.customRoleIncomplete) {
-      fingerprint = '';
-      delete snapshot.customRoleIncomplete;
-    }
     snapshot.interactiveElements = snapshot.interactiveElements || [];
     snapshot.siteTools = siteToolNames;
 
@@ -3282,6 +3279,10 @@ export class CdpController {
       snapshot.overflowNote = [snapshot.overflowNote, PDF_VIEWER_NOTE].filter(Boolean).join('\n');
     } else {
       await this.collectChildFrames(target, snapshot, frameRoles).catch(logIgnored);
+    }
+    if (snapshot.customRoleIncomplete) {
+      fingerprint = '';
+      delete snapshot.customRoleIncomplete;
     }
 
     Object.assign(snapshot, this.blockingDialogFields(target));
