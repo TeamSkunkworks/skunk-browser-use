@@ -427,6 +427,7 @@ export class AgentLoop {
     this.onConfirmRisky = typeof onConfirmRisky === 'function' ? onConfirmRisky : null;
     this.previewPlanBeforeRun = previewPlanBeforeRun === true;
     this.onConfirmPlan = typeof onConfirmPlan === 'function' ? onConfirmPlan : null;
+    this.planGated = this.previewPlanBeforeRun && !this.isScheduled;
     this.planApproved = false;
     this.riskyState = createRiskyState({ allowedHosts: this.allowedHosts });
     this.initialOriginRecorded = false;
@@ -989,6 +990,7 @@ export class AgentLoop {
     this.totalTokens = 0;
     this.lastElements = [];
     this.activeReplay = resume ? null : normalizeReplayPath(replayPath);
+    this.planGated = this.previewPlanBeforeRun && !this.planApproved && !this.isScheduled && !this.activeReplay;
     this.replayIndex = 0;
     this.replayPending = null;
     this.replaySteps = [];
@@ -1002,7 +1004,7 @@ export class AgentLoop {
     const startTime = this.runStartedAt;
 
     try {
-      if (this.previewPlanBeforeRun && !this.planApproved && !this.isScheduled && !this.activeReplay && this.onConfirmPlan) {
+      if (this.planGated && this.onConfirmPlan) {
         const approved = await this.requestPlanApproval();
         if (!approved) {
           return { success: false, reason: '계획 승인이 취소되었습니다.' };
@@ -2052,6 +2054,9 @@ export class AgentLoop {
         userInstructions: this.userInstructions,
         planOnly: true,
       }), { signal: queryAbortController.signal }));
+    } catch (err) {
+      if (this.isStopped) return false;
+      throw err;
     } finally {
       if (this.queryAbortController === queryAbortController) {
         this.queryAbortController = null;
@@ -2113,7 +2118,7 @@ export class AgentLoop {
   }
 
   async executeAction(action, targetElement) {
-    if (this.previewPlanBeforeRun && !this.planApproved && !this.isScheduled) {
+    if (this.planGated && !this.planApproved) {
       throw new Error('실행 전 계획 승인이 필요합니다.');
     }
     try {

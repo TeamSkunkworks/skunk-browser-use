@@ -35,7 +35,6 @@ export const messages = {
     "plan.stopped": "실행 중지됨",
     "plan.waiting": "계획 승인 대기 중",
     "plan.running": "작업 진행 중",
-    "plan.thinking": "실행 계획 작성 중...",
     "plan.unknown": "(알 수 없음)",
 
     "topbar.connecting": "브리지에 연결 중",
@@ -455,7 +454,6 @@ export const messages = {
     "plan.stopped": "Run stopped",
     "plan.waiting": "Waiting for plan approval",
     "plan.running": "Task in progress",
-    "plan.thinking": "Drafting execution plan...",
     "plan.unknown": "(unknown)",
     "risk.scheduleAllowed": "Risky actions allowed",
 

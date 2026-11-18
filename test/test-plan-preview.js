@@ -1,33 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-test('stopping during plan generation returns normally', async () => {
-  const restoreChrome = installChromeStub();
-  let queryStarted;
-  const started = new Promise((resolve) => { queryStarted = resolve; });
-  const bridgeClient = {
-    queryAction(_params, { signal }) {
-      queryStarted();
-      return new Promise((_resolve, reject) => {
-        signal.addEventListener('abort', () => reject(new DOMException('Cancelled', 'AbortError')), { once: true });
-      });
-    },
-  };
-  const loop = new AgentLoop({
-    cdpController: createStubCdp(),
-    previewPlanBeforeRun: true,
-    onConfirmPlan: async () => { throw new Error('Unexpected confirmation'); },
-  });
-  try {
-    const run = loop.start({ goal: 'Test goal', targetTabId: 1, bridgeClient });
-    await started;
-    loop.stop();
-    const result = await run;
-    assert.equal(result.success, false);
-  } finally {
-    restoreChrome();
-  }
-});
-
 
 import { AgySession } from '../bridge/agy-session.js';
 import {
@@ -288,6 +260,34 @@ test('AgentLoop stops without executing browser actions when plan is rejected', 
     assert.equal(intervals.active.size, 0);
   } finally {
     intervals.restore();
+    restoreChrome();
+  }
+});
+
+test('stopping during plan generation returns normally', async () => {
+  const restoreChrome = installChromeStub();
+  let queryStarted;
+  const started = new Promise((resolve) => { queryStarted = resolve; });
+  const bridgeClient = {
+    queryAction(_params, { signal }) {
+      queryStarted();
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(new DOMException('Cancelled', 'AbortError')), { once: true });
+      });
+    },
+  };
+  const loop = new AgentLoop({
+    cdpController: createStubCdp(),
+    previewPlanBeforeRun: true,
+    onConfirmPlan: async () => { throw new Error('Unexpected confirmation'); },
+  });
+  try {
+    const run = loop.start({ goal: 'Test goal', targetTabId: 1, bridgeClient });
+    await started;
+    loop.stop();
+    const result = await run;
+    assert.equal(result.success, false);
+  } finally {
     restoreChrome();
   }
 });
