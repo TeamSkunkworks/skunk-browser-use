@@ -3233,8 +3233,8 @@ export class CdpController {
           let childSignature = '';
           if (inner?.roleCandidateCount) {
             const childRoles = await this.discoverCustomRoles(scope);
-            frameRoles.set(scope.contextId ?? scope.target.sessionId, childRoles);
             if (childRoles.signature == null) complete = false;
+            else frameRoles.set(scope.contextId ?? scope.target.sessionId, childRoles);
             childSignature = childRoles.signature || '';
           }
           externalFrameUrls.push(...(inner?.externalFrameUrls || []));

@@ -3266,8 +3266,8 @@ run('iframe 본문: 교차 출처 iframe의 글이 관찰·페이지 read에 들
   }),
 );
 
-run('캐시 미스 때 교차 출처 iframe의 커스텀 역할을 한 번만 탐색한다', () =>
-  withController('/iframe-cross-host', async ({ page, ctl }) => {
+function withPaymentTabs(scenario) {
+  return withController('/iframe-cross-host', async ({ page, ctl }) => {
     const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
     await frame.evaluate(() => {
       customElements.define('payment-tab', class extends HTMLElement {
@@ -3280,7 +3280,12 @@ run('캐시 미스 때 교차 출처 iframe의 커스텀 역할을 한 번만 �
         `<payment-tab tabindex="0">Payment tab ${index + 1}</payment-tab>`).join('');
       document.body.innerHTML = `${tabs}<button>Pay now</button>`;
     });
+    await scenario(ctl);
+  });
+}
 
+run('캐시 미스 때 교차 출처 iframe의 커스텀 역할을 한 번만 탐색한다', () =>
+  withPaymentTabs(async (ctl) => {
     const calls = [];
     const discover = ctl.discoverCustomRoles.bind(ctl);
     ctl.discoverCustomRoles = (scope) => {
@@ -3294,6 +3299,27 @@ run('캐시 미스 때 교차 출처 iframe의 커스텀 역할을 한 번만 �
     assert.equal(calls.filter((call) =>
       call.contextId === scope.contextId && call.target.sessionId === scope.target.sessionId).length, 1);
     assert.equal(snapshot.interactiveElements.filter((element) => element.text.startsWith('Payment tab ')).length, 3);
+  }),
+);
+
+run('교차 출처 iframe의 커스텀 역할 탐색에 실패하면 같은 스냅샷에서 다시 탐색한다', () =>
+  withPaymentTabs(async (ctl) => {
+    const mainScope = await ctl.scopeFor(ctl.session.target);
+    const discover = ctl.discoverCustomRoles.bind(ctl);
+    let childCalls = 0;
+    ctl.discoverCustomRoles = async (scope) => {
+      if ((scope.contextId !== mainScope.contextId || scope.target.sessionId !== mainScope.target.sessionId)
+        && ++childCalls === 1) {
+        return { signature: null, matches: [] };
+      }
+      return discover(scope);
+    };
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    assert.equal(childCalls, 2);
+    assert.deepEqual(snapshot.interactiveElements
+      .filter((element) => element.text.startsWith('Payment tab '))
+      .map((element) => element.text), ['Payment tab 1', 'Payment tab 2', 'Payment tab 3']);
   }),
 );
 
