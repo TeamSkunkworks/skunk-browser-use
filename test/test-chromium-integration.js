@@ -3256,6 +3256,37 @@ run('iframe 본문: 교차 출처 iframe의 글이 관찰·페이지 read에 들
   }),
 );
 
+run('캐시 미스 때 교차 출처 iframe의 커스텀 역할을 한 번만 탐색한다', () =>
+  withController('/iframe-cross-host', async ({ page, ctl }) => {
+    const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
+    await frame.evaluate(() => {
+      customElements.define('payment-tab', class extends HTMLElement {
+        constructor() {
+          super();
+          this.attachInternals().role = 'tab';
+        }
+      });
+      const tabs = Array.from({ length: 3 }, (_, index) =>
+        `<payment-tab tabindex="0">Payment tab ${index + 1}</payment-tab>`).join('');
+      document.body.innerHTML = `${tabs}<button>Pay now</button>`;
+    });
+
+    const calls = [];
+    const discover = ctl.discoverCustomRoles.bind(ctl);
+    ctl.discoverCustomRoles = (scope) => {
+      calls.push(scope);
+      return discover(scope);
+    };
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    const button = snapshot.interactiveElements.find((element) => element.text === 'Pay now');
+    assert.ok(button?.frameId || button?.sessionId);
+    const scope = await ctl.scopeFor(ctl.session.target, button);
+    assert.equal(calls.filter((call) =>
+      call.contextId === scope.contextId && call.target.sessionId === scope.target.sessionId).length, 1);
+    assert.equal(snapshot.interactiveElements.filter((element) => element.text.startsWith('Payment tab ')).length, 3);
+  }),
+);
+
 run('본문 ref가 1000을 넘어도 교차 출처 iframe ref와 겹치지 않는다', () =>
   withController('/iframe-cross-host', async ({ page, ctl }) => {
     const scope = await ctl.scopeFor(ctl.session.target);

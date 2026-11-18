@@ -3077,7 +3077,7 @@ export class CdpController {
         refBase: job.refBases[0],
         refBases: job.refBases,
         frameContext: job.frameContext,
-      }) || {};
+      }, job.knownRoles) || {};
     };
     try {
       await withTimeBudget(read(), FRAME_READ_TIMEOUT_MS);
@@ -3086,11 +3086,16 @@ export class CdpController {
     }
   }
 
-  async collectChildFrames(target, snapshot) {
+  async collectChildFrames(target, snapshot, frameRoles) {
     const { visited, unread, results, frameParents = new Map() } = await this.eachChildFrame(target, {
       filter: (frameUrl) => shouldReadChildFrame(frameUrl, snapshot.url, snapshot.crossOriginFrames),
       timeoutMs: FRAME_READ_TIMEOUT_MS,
-    }, async (scope, meta) => ({ scope, meta, refBases: [] }));
+    }, async (scope, meta) => ({
+      scope,
+      meta,
+      refBases: [],
+      knownRoles: frameRoles?.get(scope.contextId ?? scope.target.sessionId),
+    }));
 
     const contexts = new Map();
     const jobs = results.map((item) => ({ ...item.value, frameParents, contexts, viewport: snapshot.viewport }));
@@ -3207,6 +3212,7 @@ export class CdpController {
     const scoped = await this.scopeFor(target);
     let fingerprint = '';
     let discovery = null;
+    const frameRoles = new Map();
     try {
       const script = PAGE_FINGERPRINT_EXTERNAL_SCRIPT;
       const page = await this.evaluateScoped(target, {}, script, scoped);
@@ -3226,6 +3232,7 @@ export class CdpController {
           let childSignature = '';
           if (inner?.roleCandidateCount) {
             const childRoles = await this.discoverCustomRoles(scope);
+            frameRoles.set(scope.contextId ?? scope.target.sessionId, childRoles);
             if (childRoles.signature == null) complete = false;
             childSignature = childRoles.signature || '';
           }
@@ -3274,7 +3281,7 @@ export class CdpController {
     if (snapshot.pdfViewer) {
       snapshot.overflowNote = [snapshot.overflowNote, PDF_VIEWER_NOTE].filter(Boolean).join('\n');
     } else {
-      await this.collectChildFrames(target, snapshot).catch(logIgnored);
+      await this.collectChildFrames(target, snapshot, frameRoles).catch(logIgnored);
     }
 
     Object.assign(snapshot, this.blockingDialogFields(target));
