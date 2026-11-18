@@ -847,9 +847,24 @@ export function formatNetworkRow(row) {
 export function redactNetUrl(url) {
   try {
     const parsed = new URL(url);
-    return clipText(`${parsed.origin}${parsed.pathname}`, 180);
+    switch (parsed.protocol) {
+      case 'http:':
+      case 'https:':
+        return clipText(`${parsed.origin}${parsed.pathname}`, 180);
+      case 'data:': {
+        const mediaType = /^([a-z\d!#$%&'*+.^_`|~-]+\/[a-z\d!#$%&'*+.^_`|~-]+)(?=,|;[^,]*,)/i.exec(parsed.pathname)?.[1];
+        return clipText(mediaType ? `data:${mediaType}` : 'data:', 180);
+      }
+      case 'blob:':
+        return parsed.origin === 'null' ? 'blob:' : clipText(`blob:${parsed.origin}`, 180);
+      default:
+        return clipText(parsed.protocol, 180);
+    }
   } catch (_) {
-    return clipText(String(url || '').split('?')[0], 180);
+    const fallback = String(url || '');
+    const scheme = /^[a-z][a-z\d+.-]*:/i.exec(fallback.replace(/^[\p{Cc}\s]+|[\t\n\r]/gu, ''))?.[0].toLowerCase();
+    if (scheme) return clipText(scheme, 180);
+    return clipText(fallback.split('?')[0], 180);
   }
 }
 
