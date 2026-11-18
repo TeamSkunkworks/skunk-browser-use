@@ -9,8 +9,10 @@ import { chromium } from 'playwright';
 import { CdpController } from '../extension/agent/cdp-controller.js';
 import { CONTEXT_ROW_TEXT_LIMIT, formatObservationLine, formatObservationLines, getSnapshotScript } from '../extension/agent/dom-snapshot.js';
 import { pageControlFailureReason, PAGE_UNCONTROLLABLE } from '../extension/agent/agent-loop.js';
+import { bytesFromBase64, jpegPixelSize } from '../extension/agent/gif-frames.js';
 import { PAGE_FINGERPRINT_SCRIPT, pageSignature } from '../extension/agent/page-fingerprint.js';
 import { classifyRiskyAction, createRiskyState, isSamePointTarget } from '../extension/agent/risky-actions.js';
+import { MODEL_SCREEN_MAX_SIDE } from '../extension/agent/screen-capture.js';
 
 const TAB_ID = 1;
 
@@ -4534,4 +4536,32 @@ run('업로드: 다중 점 확장자를 허용하고 change에서 열린 대화�
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  }));
+
+run('captureModelShot: DPR 2 화면에서도 출력 이미지의 긴 변이 1024px 상한을 넘지 않는다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<body style="margin:0;height:3000px"><h1>Scrollable</h1></body>');
+    await page.evaluate(() => window.scrollTo(0, 2000));
+
+    await ctl.sendCommand({ tabId: TAB_ID }, 'Emulation.setDeviceMetricsOverride', {
+      width: 1280,
+      height: 800,
+      deviceScaleFactor: 2,
+      mobile: false,
+    });
+    const wideShot = await ctl.captureModelShot(TAB_ID);
+    const wideSize = jpegPixelSize(bytesFromBase64(wideShot));
+    assert.deepStrictEqual(wideSize, { width: 1024, height: 640 });
+    assert.ok(Math.max(wideSize.width, wideSize.height) <= MODEL_SCREEN_MAX_SIDE);
+
+    await ctl.sendCommand({ tabId: TAB_ID }, 'Emulation.setDeviceMetricsOverride', {
+      width: 800,
+      height: 600,
+      deviceScaleFactor: 2,
+      mobile: false,
+    });
+    const mediumShot = await ctl.captureModelShot(TAB_ID);
+    const mediumSize = jpegPixelSize(bytesFromBase64(mediumShot));
+    assert.deepStrictEqual(mediumSize, { width: 1024, height: 768 });
+    assert.ok(Math.max(mediumSize.width, mediumSize.height) <= MODEL_SCREEN_MAX_SIDE);
   }));

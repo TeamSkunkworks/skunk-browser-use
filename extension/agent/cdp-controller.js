@@ -2454,12 +2454,25 @@ export class CdpController {
   async captureModelShot(tabId) {
     return this.withSession(tabId, async (target) => {
       try {
-        const metrics = await this.sendCommand(target, 'Page.getLayoutMetrics', {}, this.panelShotTimeoutMs);
+        const [metrics, dprResult] = await Promise.all([
+          this.sendCommand(target, 'Page.getLayoutMetrics', {}, this.panelShotTimeoutMs),
+          this.sendCommand(target, 'Runtime.evaluate', {
+            expression: 'window.devicePixelRatio',
+            returnByValue: true,
+          }, this.panelShotTimeoutMs).catch(() => null),
+        ]);
         const view = metrics?.cssVisualViewport || {};
         const width = Math.round(view.clientWidth || 0);
         const height = Math.round(view.clientHeight || 0);
         if (width <= 0 || height <= 0) return '';
-        const scale = Math.min(1, MODEL_SCREEN_MAX_SIDE / Math.max(width, height));
+        const evaluatedDpr = Number(dprResult?.result?.value);
+        const layoutDpr = view.clientWidth > 0 && metrics?.visualViewport?.clientWidth > 0
+          ? metrics.visualViewport.clientWidth / view.clientWidth
+          : 1;
+        const dpr = Number.isFinite(evaluatedDpr) && evaluatedDpr > 0
+          ? evaluatedDpr
+          : (Number.isFinite(layoutDpr) && layoutDpr > 0 ? layoutDpr : 1);
+        const scale = Math.min(1, MODEL_SCREEN_MAX_SIDE / (Math.max(width, height) * dpr));
         const shot = await this.sendCommand(target, 'Page.captureScreenshot', {
           format: 'jpeg',
           quality: MODEL_SCREEN_JPEG_QUALITY,
