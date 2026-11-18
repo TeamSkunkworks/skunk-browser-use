@@ -3411,6 +3411,7 @@ export class CdpController {
         if (!error.isCommandTimeout) throw error;
       });
     };
+    const release = () => this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: endX, y: endY, button: 'left', clickCount: 1, buttons: 0 });
     let pressAttempted = false;
     try {
       await move({ type: 'mouseMoved', x: startX, y: startY });
@@ -3431,12 +3432,13 @@ export class CdpController {
           await this.sendCommand(target, 'Input.dispatchDragEvent', { type, x: endX, y: endY, data: intercept.data });
         }
       }
+      await release();
       const mode = html5 ? 'html5 drag dispatched' : 'mouse drag only';
       return { ok: true, detail: `dragged to ${endX},${endY} (${mode})` };
+    } catch (error) {
+      if (pressAttempted) await release().catch(logIgnored);
+      throw error;
     } finally {
-      if (pressAttempted) {
-        await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: endX, y: endY, button: 'left', clickCount: 1, buttons: 0 }).catch(logIgnored);
-      }
       await this.sendCommand(target, 'Input.setInterceptDrags', { enabled: false }).catch(logIgnored);
     }
   }
