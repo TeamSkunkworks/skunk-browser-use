@@ -4198,6 +4198,138 @@ async function testConsoleFormattingPreviewPrimitivesAndTrace() {
         },
       ],
     });
+    listener({ tabId: 101 }, 'Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [
+        { type: 'string', value: 'subtypes' },
+        {
+          type: 'object',
+          subtype: 'node',
+          className: 'HTMLDivElement',
+          description: 'div#x.a.b',
+          preview: {
+            type: 'object',
+            subtype: 'node',
+            description: 'div#x.a.b',
+            overflow: true,
+            properties: [
+              { name: 'align', type: 'string', value: '' },
+              { name: 'title', type: 'string', value: '' },
+              { name: 'lang', type: 'string', value: '' },
+              { name: 'translate', type: 'boolean', value: 'true' },
+            ],
+          },
+        },
+        {
+          type: 'object',
+          subtype: 'typedarray',
+          className: 'Uint8Array',
+          description: 'Uint8Array(2)',
+          preview: {
+            type: 'object',
+            subtype: 'typedarray',
+            description: 'Uint8Array(2)',
+            overflow: false,
+            properties: [
+              { name: '0', type: 'number', value: '1' },
+              { name: '1', type: 'number', value: '2' },
+              { name: 'buffer', type: 'object', subtype: 'arraybuffer', value: 'ArrayBuffer(2)' },
+              { name: 'byteLength', type: 'number', value: '2' },
+            ],
+          },
+        },
+        {
+          type: 'object',
+          subtype: 'promise',
+          className: 'Promise',
+          description: 'Promise',
+          preview: {
+            type: 'object',
+            subtype: 'promise',
+            description: 'Promise',
+            overflow: false,
+            properties: [
+              { name: '[[PromiseState]]', type: 'string', value: 'fulfilled' },
+              { name: '[[PromiseResult]]', type: 'number', value: '1' },
+            ],
+          },
+        },
+      ],
+    });
+    listener({ tabId: 101 }, 'Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [
+        { type: 'string', value: 'nested-subtypes' },
+        {
+          type: 'object',
+          description: 'Object',
+          preview: {
+            type: 'object',
+            description: 'Object',
+            overflow: false,
+            properties: [
+              {
+                name: 'el',
+                type: 'object',
+                subtype: 'node',
+                valuePreview: {
+                  type: 'object',
+                  subtype: 'node',
+                  description: 'div#x.a.b',
+                  overflow: true,
+                  properties: [{ name: 'align', type: 'string', value: '' }],
+                },
+              },
+              {
+                name: 'buf',
+                type: 'object',
+                subtype: 'typedarray',
+                value: 'Uint8Array(2)',
+                valuePreview: {
+                  type: 'object',
+                  subtype: 'typedarray',
+                  description: 'Uint8Array(2)',
+                  overflow: false,
+                  properties: [{ name: '0', type: 'number', value: '1' }],
+                },
+              },
+            ],
+          },
+        },
+        {
+          type: 'object',
+          subtype: 'set',
+          description: 'Set(2)',
+          preview: {
+            type: 'object',
+            subtype: 'set',
+            description: 'Set(2)',
+            overflow: false,
+            properties: [{ name: 'size', type: 'number', value: '2' }],
+            entries: [
+              {
+                value: {
+                  type: 'object',
+                  subtype: 'node',
+                  description: 'div#x.a.b',
+                  overflow: true,
+                  properties: [{ name: 'align', type: 'string', value: '' }],
+                },
+              },
+              {
+                value: {
+                  type: 'object',
+                  subtype: 'typedarray',
+                  description: 'Uint8Array(2)',
+                  overflow: false,
+                  properties: [{ name: '0', type: 'number', value: '1' }],
+                },
+              },
+            ],
+          },
+        },
+      ],
+    });
     const detail = ctl.consoleDetail();
     const lines = detail.split('\n');
     assert.strictEqual(lines[0], 'log: user ada id 7 int 42 flt 3.5');
@@ -4214,6 +4346,8 @@ async function testConsoleFormattingPreviewPrimitivesAndTrace() {
     assert.ok(!lines[7].includes('token=abc'));
     assert.strictEqual(lines[8], 'log: nested Map(1) {"k" => Map(1)} Set(1) {Set(2)}');
     assert.strictEqual(lines[9], 'log: props {x: (...), f: ƒ, m: Map(2), s: Set(3)}');
+    assert.strictEqual(lines[10], 'log: subtypes div#x.a.b Uint8Array(2) {[[PromiseState]]: "fulfilled", [[PromiseResult]]: 1}');
+    assert.strictEqual(lines[11], 'log: nested-subtypes {el: div#x.a.b, buf: Uint8Array(2)} Set(2) {div#x.a.b, Uint8Array(2)}');
     assert.ok(lines.every((line) => line.length <= 520));
   } finally {
     await ctl.endSession().catch(() => {});

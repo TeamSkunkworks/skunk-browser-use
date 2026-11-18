@@ -939,6 +939,7 @@ export function formatConsoleRow(row) {
 const CONSOLE_PREVIEW_LIMIT = 10;
 const CONSOLE_PREVIEW_DEPTH = 2;
 const CONSOLE_COLLECTION_SUBTYPES = new Set(['map', 'set', 'weakmap', 'weakset']);
+const CONSOLE_PREVIEW_SUBTYPES = new Set(['array', 'map', 'set', 'weakmap', 'weakset', 'promise']);
 const CONSOLE_STACK_LIMIT = 5;
 const CONSOLE_LINE_LIMIT = 500;
 const CONSOLE_MIN_STACK_BUDGET = 220;
@@ -954,9 +955,20 @@ function formatConsolePrimitive(obj) {
   return obj.description || obj.className || obj.type || '';
 }
 
+function shouldUseConsolePreview(obj) {
+  if (!obj || typeof obj !== 'object') return false;
+  if (obj.type === 'function') return false;
+  return !obj.subtype || CONSOLE_PREVIEW_SUBTYPES.has(obj.subtype);
+}
+
 function formatPreviewProp(prop, depth) {
   if (!prop || typeof prop !== 'object') return '';
-  if (prop.valuePreview && depth < CONSOLE_PREVIEW_DEPTH) {
+  if (
+    prop.valuePreview
+    && depth < CONSOLE_PREVIEW_DEPTH
+    && shouldUseConsolePreview(prop)
+    && shouldUseConsolePreview(prop.valuePreview)
+  ) {
     return formatObjectPreview(prop.valuePreview, depth + 1);
   }
   if (prop.type === 'undefined') return 'undefined';
@@ -968,11 +980,14 @@ function formatPreviewProp(prop, depth) {
     return prop.value || prop.description || prop.subtype;
   }
   if (prop.value != null) return String(prop.value);
-  return prop.description || prop.subtype || prop.type || '';
+  return prop.description || prop.valuePreview?.description || prop.subtype || prop.type || '';
 }
 
 function formatObjectPreview(preview, depth = 0) {
   if (!preview || typeof preview !== 'object') return '';
+  if (!shouldUseConsolePreview(preview)) {
+    return preview.description || preview.value || preview.className || preview.subtype || preview.type || '';
+  }
   if (Array.isArray(preview.entries)) {
     const entries = preview.entries.slice(0, CONSOLE_PREVIEW_LIMIT).map((entry) => {
       const valueText = formatObjectPreview(entry?.value, depth + 1);
@@ -1012,10 +1027,9 @@ function formatConsoleArg(arg) {
   if (arg.subtype === 'null') return 'null';
   if (Object.prototype.hasOwnProperty.call(arg, 'value')) return String(arg.value);
   if (arg.unserializableValue != null) return String(arg.unserializableValue);
-  if (arg.subtype === 'error' || arg.subtype === 'regexp' || arg.subtype === 'date' || arg.type === 'function') {
-    return arg.description || arg.className || arg.type || '';
+  if (arg.preview && shouldUseConsolePreview(arg) && shouldUseConsolePreview(arg.preview)) {
+    return formatObjectPreview(arg.preview, 0);
   }
-  if (arg.preview) return formatObjectPreview(arg.preview, 0);
   return arg.description || arg.className || arg.type || '';
 }
 
