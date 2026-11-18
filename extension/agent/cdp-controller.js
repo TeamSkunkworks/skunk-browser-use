@@ -446,7 +446,7 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
         if (!targetVisible) return { ok: false, reason: 'not_visible' };
         const tag = (el.tagName || '').toUpperCase();
         const type = (el.getAttribute('type') || '').toLowerCase();
-        const role = (el.getAttribute('role') || '').trim().toLowerCase().split(/\s+/)[0];
+        const role = (el.getAttribute('role') || '').trim().toLowerCase().split(/\\s+/)[0];
         const allowUncovered = tag === 'BUTTON'
           || (tag === 'A' && el.hasAttribute('href'))
           || tag === 'SUMMARY'

@@ -505,6 +505,7 @@ setTimeout(() => {
 <input id="allow-checkbox" data-agy-ref="45" type="checkbox" style="position:absolute;top:150px;left:460px;width:100px;height:100px;margin:0">
 <div id="allow-role-btn" data-agy-ref="46" role="button" tabindex="0" style="position:absolute;top:150px;left:570px;width:100px;height:100px" onclick="document.body.dataset.roleBtn='1'">역할 버튼</div>
 <div id="blocked-role-slider" data-agy-ref="47" role="slider" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" style="position:absolute;top:150px;left:680px;width:100px;height:100px" onclick="document.body.dataset.roleSlider='1'">슬라이더</div>
+<div id="allow-role-switch" data-agy-ref="48" role="switch" aria-checked="false" tabindex="0" style="position:absolute;top:150px;left:790px;width:100px;height:100px" onclick="document.body.dataset.roleSwitch='1'">역할 스위치</div>
 </body></html>`,
   '/hidden-wrapper': `<html><body><main><button>보임</button><div style="opacity: 0"><input type="checkbox" aria-label="숨김 동의"></div><div style="opacity: 0"><p><input type="checkbox" aria-label="깊은 숨김 동의"></p></div></main></body></html>`,
   '/text-panels': `<html><body>
@@ -2862,7 +2863,7 @@ run('input[type=range], canvas, select[multiple]는 아래쪽이 드러나도 �
   }),
 );
 
-run('허용 목록 요소(a[href], summary, input[type=submit], 라벨 없는 checkbox, div[role=button])는 중심이 가려져도 우회 클릭되고 a(no href)와 role=slider는 covered를 유지한다', () =>
+run('허용 목록 요소(a[href], summary, input[type=submit], 라벨 없는 checkbox, div[role=button], div[role=switch])는 중심이 가려져도 우회 클릭되고 a(no href)와 role=slider는 covered를 유지한다', () =>
   withController('/fixed-header-allowlist', async ({ page, ctl }) => {
     const linkRes = await ctl.click(TAB_ID, { ref: '41' });
     assert.equal(linkRes.ok, true, JSON.stringify(linkRes));
@@ -2893,6 +2894,10 @@ run('허용 목록 요소(a[href], summary, input[type=submit], 라벨 없는 ch
     assert.equal(roleSliderRes.ok, false, JSON.stringify(roleSliderRes));
     assert.equal(roleSliderRes.reason, 'covered', JSON.stringify(roleSliderRes));
     assert.equal(await page.evaluate(() => document.body.dataset.roleSlider || ''), '');
+
+    const roleSwitchRes = await ctl.click(TAB_ID, { ref: '48' });
+    assert.equal(roleSwitchRes.ok, true, JSON.stringify(roleSwitchRes));
+    assert.equal(await page.evaluate(() => document.body.dataset.roleSwitch), '1');
   }),
 );
 
