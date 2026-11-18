@@ -7393,6 +7393,55 @@ function testFindTagsMatchForNextObservation() {
   console.log('✓ find tags a control for the next observation and assigns no ref.');
 }
 
+function testFindPrefersExactMatch() {
+  console.log('\n[TEST 11d] find prefers exact normalized matches before partial matches...');
+  const partialLink = findElement('a', { href: '#', 'data-agy-ref': '1' }, { innerText: 'Contact us for pricing' });
+  const exactBtn = findElement('button', { 'data-agy-ref': '2' }, { innerText: 'Contact' });
+  const main = findElement('main', {}, { children: [partialLink, exactBtn] });
+  assert.deepStrictEqual(runFindScript('Contact', [main]), { ok: true, listed: true, blocked: false, text: 'Contact' });
+  assert.strictEqual(exactBtn.getAttribute('data-agy-found'), '1');
+  assert.strictEqual(exactBtn.scrolled, true);
+  assert.strictEqual(partialLink.getAttribute('data-agy-found'), null);
+  assert.strictEqual(partialLink.scrolled, false);
+
+  const partialWithRef = findElement('a', { href: '#', 'data-agy-ref': '1' }, { innerText: 'Contact us for pricing' });
+  const exactWithoutRef = findElement('button', {}, { innerText: '  CONTACT  ' });
+  assert.deepStrictEqual(
+    runFindScript('  contact ', [findElement('main', {}, { children: [partialWithRef, exactWithoutRef] })]),
+    { ok: true, listed: true, blocked: false, text: 'CONTACT' },
+  );
+  assert.strictEqual(exactWithoutRef.getAttribute('data-agy-found'), '1');
+  assert.strictEqual(partialWithRef.getAttribute('data-agy-found'), null);
+
+  const firstPartial = findElement('a', { href: '#', 'data-agy-ref': '1' }, { innerText: 'Contact us for pricing' });
+  const secondPartial = findElement('button', { 'data-agy-ref': '2' }, { innerText: 'Contact support' });
+  assert.deepStrictEqual(
+    runFindScript('Contact', [findElement('main', {}, { children: [firstPartial, secondPartial] })]),
+    { ok: true, listed: true, blocked: false, text: 'Contact us for pricing' },
+  );
+  assert.strictEqual(firstPartial.getAttribute('data-agy-found'), '1');
+  assert.strictEqual(secondPartial.getAttribute('data-agy-found'), null);
+
+  const partialTitleLink = findElement('a', { href: '#', 'data-agy-ref': '1' }, { innerText: 'Close dialog' });
+  const exactTitleBtn = findElement('button', { title: 'Close', 'data-agy-ref': '2' }, { children: [findElement('svg')] });
+  assert.deepStrictEqual(
+    runFindScript('Close', [findElement('main', {}, { children: [partialTitleLink, exactTitleBtn] })]),
+    { ok: true, listed: true, blocked: false, text: 'Close' },
+  );
+  assert.strictEqual(exactTitleBtn.getAttribute('data-agy-found'), '1');
+  assert.strictEqual(partialTitleLink.getAttribute('data-agy-found'), null);
+
+  const plainExact = findElement('span', {}, { innerText: 'Contact', ownText: 'Contact' });
+  const refExact = findElement('button', { 'data-agy-ref': '3' }, { innerText: 'Contact' });
+  assert.deepStrictEqual(
+    runFindScript('Contact', [findElement('main', {}, { children: [plainExact, refExact] })]),
+    { ok: true, listed: true, blocked: false, text: 'Contact' },
+  );
+  assert.strictEqual(refExact.getAttribute('data-agy-found'), '1');
+  assert.strictEqual(plainExact.scrolled, false);
+  console.log('✓ find prefers exact normalized matches and falls back to partial matches.');
+}
+
 function testSnapshotFoldDirections() {
   console.log('\n[TEST 10b] off-screen controls are labelled by direction and counted in full...');
   const rectAt = (x, y) => ({ x, y, width: 40, height: 16, top: y, left: x, bottom: y + 16, right: x + 40 });
@@ -18150,6 +18199,7 @@ const TEST_SUITES = [
     testFindPrefersInnerRef,
     testFindMatchesTextNodesInAnyElement,
     testFindTagsMatchForNextObservation,
+    testFindPrefersExactMatch,
     testFormatObservationLine,
     testFormatObservationLinesGroupsRegions,
     testSnapshotFoldDirections,
