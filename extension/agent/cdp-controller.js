@@ -891,7 +891,7 @@ export function shouldReadChildFrame(frameUrl, pageUrl, blockedHints) {
 }
 
 function readableFrameUrl(frameUrl) {
-  return Boolean(frameUrl) && frameUrl !== 'about:blank';
+  return Boolean(frameUrl);
 }
 
 function withTimeBudget(task, ms) {
@@ -2912,6 +2912,8 @@ export class CdpController {
         frameUrl: child.url || '',
       });
     }
+    const isBlankCandidate = (cand) => !cand.frameUrl || cand.frameUrl === 'about:blank';
+    rawCandidates.sort((a, b) => Number(isBlankCandidate(a)) - Number(isBlankCandidate(b)));
 
     const labelOf = (cand) => cand.frameUrl || cand.frame?.id || cand.child?.sessionId || 'frame';
 
@@ -2964,7 +2966,7 @@ export class CdpController {
         if (frameId && readingFrames.has(frameId)) return { skipped: true };
         if (frameId) readingFrames.add(frameId);
         const value = await visit(scope, meta);
-        return { ok: true, value, scope, meta };
+        return { ok: true, value, scope, meta, isBlank: isBlankCandidate(cand) };
       };
       try {
         return await withTimeBudget(read(), timeoutMs);
@@ -2979,7 +2981,8 @@ export class CdpController {
     const sessionFrames = new Set();
     const outcomes = new Map();
     let nextIndex = 0;
-    let successCount = 0;
+    let realSuccessCount = 0;
+    let blankSuccessCount = 0;
     let stopped = false;
 
     const unknownChildUrl = (cand) => cand.type === 'childSession' && (!cand.frameUrl || cand.frameUrl === 'about:blank');
@@ -2992,6 +2995,11 @@ export class CdpController {
         const cand = rawCandidates[index];
         if (!unknownChildUrl(cand) && !filter(cand.frameUrl)) continue;
         if (coveredChild(cand)) continue;
+        if (isBlankCandidate(cand) && filter(cand.frameUrl)) {
+          if (blankSuccessCount >= MAX_CHILD_FRAMES) continue;
+        } else if (realSuccessCount >= MAX_CHILD_FRAMES) {
+          continue;
+        }
         if (cand.type === 'childSession') seenSessions.add(cand.child.sessionId);
         return index;
       }
@@ -2999,13 +3007,14 @@ export class CdpController {
     };
 
     const worker = async () => {
-      while (!stopped && successCount < MAX_CHILD_FRAMES) {
+      while (!stopped) {
         const index = pickNext();
         if (index < 0) return;
         const outcome = await readCandidate(rawCandidates[index]);
         outcomes.set(index, outcome);
         if (!outcome.ok) continue;
-        successCount += 1;
+        if (outcome.isBlank) blankSuccessCount += 1;
+        else realSuccessCount += 1;
         if (outcome.value === true) stopped = true;
       }
     };
@@ -3013,20 +3022,28 @@ export class CdpController {
 
     const unread = [];
     const results = [];
+    let realCount = 0;
+    let blankCount = 0;
     let halt = false;
     for (let index = 0; index < rawCandidates.length; index += 1) {
       const outcome = outcomes.get(index);
       if (!outcome || outcome.skipped) continue;
       if (halt) continue;
+      const cand = rawCandidates[index];
       if (!outcome.ok) {
-        const cand = rawCandidates[index];
         if (cand.type === 'frame' && sessionFrames.has(cand.frame.id)) continue;
         unread.push(outcome.unread);
         continue;
       }
-      if (results.length >= MAX_CHILD_FRAMES) {
-        unread.push(labelOf(rawCandidates[index]));
-        continue;
+      if (outcome.isBlank) {
+        if (blankCount >= MAX_CHILD_FRAMES) continue;
+        blankCount += 1;
+      } else {
+        if (realCount >= MAX_CHILD_FRAMES) {
+          unread.push(labelOf(cand));
+          continue;
+        }
+        realCount += 1;
       }
       results.push(outcome);
       if (outcome.value === true) halt = true;
@@ -3038,6 +3055,7 @@ export class CdpController {
         if (!unknownChildUrl(cand) && !filter(cand.frameUrl)) continue;
         if (cand.type === 'frame' && sessionFrames.has(cand.frame.id)) continue;
         if (coveredChild(cand)) continue;
+        if (isBlankCandidate(cand) && filter(cand.frameUrl)) continue;
         unread.push(labelOf(cand));
       }
     }
