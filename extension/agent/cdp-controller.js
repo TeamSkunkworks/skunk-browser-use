@@ -375,12 +375,19 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
       const labels = input.labels ? Array.from(input.labels) : [];
       return labels.find((label) => boxVisible(label, label.getBoundingClientRect()) && (!predicate || predicate(label))) || null;
     }
+    function clickPointOf(point) {
+      return { x: Math.round(point.x + frame.x), y: Math.round(point.y + frame.y), frameOffsetApplied: frame.depth > 0 };
+    }
     function aimPoint() {
-      return { x: Math.round(aim.x + frame.x), y: Math.round(aim.y + frame.y), frameOffsetApplied: frame.depth > 0 };
+      return clickPointOf(aim);
+    }
+    function localHitPoint(point) {
+      const top = clickPointOf(point);
+      return { x: top.x - frame.x, y: top.y - frame.y };
     }
     const coverable = el.ownerDocument === document || Boolean(el.ownerDocument && el.ownerDocument.elementFromPoint);
     function hitsTargetAt(point) {
-      const p = { x: Math.round(point.x), y: Math.round(point.y) };
+      const p = localHitPoint(point);
       const hit = deepFromPoint(el.ownerDocument, p.x, p.y);
       return {
         hit,
@@ -454,7 +461,8 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
         if (!boxVisible(label, box)) return { ok: false, reason: 'not_visible' };
         aim = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
         if (outOfView(aim)) return { ok: false, reason: 'out_of_view' };
-        if (coverable && !hitOwns(deepFromPoint(el.ownerDocument, aim.x, aim.y), label)) {
+        const labelHit = localHitPoint(aim);
+        if (coverable && !hitOwns(deepFromPoint(el.ownerDocument, labelHit.x, labelHit.y), label)) {
           return { ok: false, reason: 'covered', ...aimPoint() };
         }
       }

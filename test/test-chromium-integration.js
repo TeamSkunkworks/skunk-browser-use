@@ -482,6 +482,14 @@ setTimeout(() => {
 <header id="hdr" style="position:fixed;top:0;left:0;right:0;height:220.3px;z-index:10;background:#eee">헤더</header>
 <button id="frac-center-btn" data-agy-ref="35" style="position:absolute;top:170.4px;left:40px;width:160px;height:100px" onclick="document.body.dataset.fracCenter='1'">소수점 중심</button>
 </body></html>`,
+  '/iframe-fractional-host': `<html><body style="margin:0;height:500px">
+<iframe id="frac-frame" src="/iframe-fractional-child" style="position:absolute;left:20.4px;top:100.6px;width:440px;height:320px;border:0"></iframe>
+</body></html>`,
+  '/iframe-fractional-child': `<html><body style="margin:0;height:320px">
+<header id="hdr" style="position:fixed;top:0;left:0;right:0;height:119.9px;z-index:10;background:#eee">헤더</header>
+<button id="iframe-frac-partial" data-agy-ref="36" style="position:absolute;top:69.6px;left:20px;width:160px;height:100px" onclick="document.body.dataset.iframePartial='1'">프레임 부분 가림</button>
+<button id="iframe-frac-missed" data-agy-ref="37" style="position:absolute;top:20.1px;left:200px;width:160px;height:100px" onclick="document.body.dataset.iframeMissed='1'">프레임 가려짐</button>
+</body></html>`,
   '/hidden-wrapper': `<html><body><main><button>보임</button><div style="opacity: 0"><input type="checkbox" aria-label="숨김 동의"></div><div style="opacity: 0"><p><input type="checkbox" aria-label="깊은 숨김 동의"></p></div></main></body></html>`,
   '/text-panels': `<html><body>
 <nav><a id="t1" href="#">소개</a> <a id="t2" href="#">가격</a></nav>
@@ -2762,6 +2770,21 @@ run('fixed 헤더 하단 바로 아래에 중심 y가 걸쳐도 반올림된 클
     const res = await ctl.click(TAB_ID, { ref: '35' });
     assert.equal(res.ok, true, JSON.stringify(res));
     assert.equal(await page.evaluate(() => document.body.dataset.fracCenter), '1');
+  }),
+);
+
+run('소수점 오프셋 iframe 안 버튼은 최상위 반올림 클릭 좌표 기준으로 적중을 판정해 우회 클릭하고 빗나간 클릭에 ok:true를 반환하지 않는다', () =>
+  withController('/iframe-fractional-host', async ({ page, ctl }) => {
+    const frame = page.frameLocator('#frac-frame');
+
+    const partial = await ctl.click(TAB_ID, { ref: '36' });
+    assert.equal(partial.ok, true, JSON.stringify(partial));
+    assert.equal(await frame.locator('body').evaluate((b) => b.dataset.iframePartial), '1');
+
+    const missed = await ctl.click(TAB_ID, { ref: '37' });
+    assert.equal(missed.ok, false, JSON.stringify(missed));
+    assert.equal(missed.reason, 'covered', JSON.stringify(missed));
+    assert.equal(await frame.locator('body').evaluate((b) => b.dataset.iframeMissed || ''), '');
   }),
 );
 
