@@ -315,6 +315,7 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
     const host = imageMapHostOf(el);
     const target = host || el;
     if (${scroll}) ignoreError(() => { target.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
+    highlight(target);
     const rect = (host && areaRectOf(el, host)) || el.getBoundingClientRect();
     const view = el.ownerDocument.defaultView;
     function boxVisible(node, box) {
@@ -374,9 +375,8 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
     }
     const coverable = el.ownerDocument === document || Boolean(el.ownerDocument && el.ownerDocument.elementFromPoint);
     const top = deepFromPoint(el.ownerDocument, aim.x, aim.y);
-    let highlightTarget = target;
     const hitTarget = hitOwns(top, el) || (host && hitOwns(top, host)) || slottedHitOwns(top, target, aim);
-    if (!targetVisible || (coverable && !hitTarget)) {
+    if (!hitTarget && (!targetVisible || coverable)) {
       const label = (coverable ? findLabel(el, (candidate) => hitOwns(top, candidate)) : null)
         || (!targetVisible ? findLabel(el) : null);
       if (!label) {
@@ -396,9 +396,7 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
       if (coverable && !hitOwns(deepFromPoint(el.ownerDocument, aim.x, aim.y), label)) {
         return { ok: false, reason: 'covered', ...aimPoint() };
       }
-      highlightTarget = label;
     }
-    highlight(highlightTarget);
     ignoreError(() => el.focus({ preventScroll: ${!scroll} }));
     return { ok: true, ...aimPoint() };
   })()`;

@@ -452,6 +452,10 @@ setTimeout(() => {
 <input id="linked" data-agy-ref="11" type="checkbox" style="width:0;height:0;padding:0;border:0;margin:0"><label for="linked" style="display:inline-block;padding:8px 16px">알림 동의</label>
 <label style="display:none"><input id="hidden-label" data-agy-ref="12" type="checkbox" style="width:0;height:0;padding:0;border:0;margin:0"><span>숨긴 라벨</span></label>
 </body></html>`,
+  '/painted-child-click': `<html><body style="margin:24px">
+<a id="icon-link" data-agy-ref="20" href="#icon" style="position:relative;display:block;width:0;height:0" onclick="event.preventDefault();document.body.dataset.icon='1'"><span style="position:absolute;left:-10px;top:-10px;width:24px;height:24px"></span></a>
+<button id="vis-btn" data-agy-ref="21" style="visibility:hidden;width:80px;height:32px;margin-top:32px" onclick="document.body.dataset.btn='1'"><span style="visibility:visible;display:inline-block;width:40px;height:20px">자식</span></button>
+</body></html>`,
   '/hidden-wrapper': `<html><body><main><button>보임</button><div style="opacity: 0"><input type="checkbox" aria-label="숨김 동의"></div><div style="opacity: 0"><p><input type="checkbox" aria-label="깊은 숨김 동의"></p></div></main></body></html>`,
   '/text-panels': `<html><body>
 <nav><a id="t1" href="#">소개</a> <a id="t2" href="#">가격</a></nav>
@@ -2660,6 +2664,18 @@ run('크기가 0인 input이라도 보이는 라벨이 있으면 라벨을 눌�
 
     assert.deepEqual(await ctl.click(TAB_ID, { ref: '12' }), { ok: false, reason: 'not_visible' });
     assert.equal(await page.locator('#hidden-label').isChecked(), false);
+  }),
+);
+
+run('자체 박스가 0×0이거나 visibility:hidden이어도 aim 지점에 보이는 자식이 있으면 클릭된다', () =>
+  withController('/painted-child-click', async ({ page, ctl }) => {
+    const iconClick = await ctl.click(TAB_ID, { ref: '20' });
+    assert.equal(iconClick.ok, true, JSON.stringify(iconClick));
+    assert.equal(await page.evaluate(() => document.body.dataset.icon), '1');
+
+    const btnClick = await ctl.click(TAB_ID, { ref: '21' });
+    assert.equal(btnClick.ok, true, JSON.stringify(btnClick));
+    assert.equal(await page.evaluate(() => document.body.dataset.btn), '1');
   }),
 );
 
