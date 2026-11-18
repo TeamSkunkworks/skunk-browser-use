@@ -7,6 +7,7 @@ import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { chromium } from 'playwright';
 import { CdpController } from '../extension/agent/cdp-controller.js';
+import { createSecretVault } from '../extension/secret-values.js';
 import { CONTEXT_ROW_TEXT_LIMIT, formatObservationLine, formatObservationLines, getSnapshotScript } from '../extension/agent/dom-snapshot.js';
 import { pageControlFailureReason, PAGE_UNCONTROLLABLE } from '../extension/agent/agent-loop.js';
 import { bytesFromBase64, jpegPixelSize } from '../extension/agent/gif-frames.js';
@@ -1846,7 +1847,9 @@ document.getElementById('restored').addEventListener('input', (e) => {
 
 run('type·form_input은 브라우저가 정규화한 값을 저장값과 비교한다', () =>
   withController('/normalized', async ({ page, ctl }) => {
-    await page.setContent(`<input id="color" type="color" value="#000000">
+    await page.setContent(`<input id="text" type="text">
+<input id="url" type="url">
+<input id="color" type="color" value="#000000">
 <input id="dt" type="datetime-local" value="2026-01-01T00:00">
 <input id="range" type="range" min="0" max="40" value="0">
 <input id="email" type="email">
@@ -1857,10 +1860,12 @@ run('type·form_input은 브라우저가 정규화한 값을 저장값과 비교
     const refs = await readRefs(page);
     for (const method of ['type', 'formInput']) {
       for (const [id, text, expected] of [
+        ['text', 'a\nb', 'a b'],
+        ['url', ' https://x.com/a ', ' https://x.com/a '],
         ['color', '#FF0000', '#ff0000'],
         ['dt', '2026-11-06T09:30:00', '2026-11-06T09:30'],
         ['range', '50', '40'],
-        ['email', 'hi@x.com ', 'hi@x.com'],
+        ['email', ' A@B.com ', 'A@B.com'],
         ['emails', 'a@x.com, b@x.com', 'a@x.com,b@x.com'],
         ['area', 'a\r\nb', 'a\nb'],
       ]) {
@@ -1920,6 +1925,16 @@ document.getElementById('editor').addEventListener('beforeinput', (e) => e.preve
       assert.deepEqual(await ctl[method](TAB_ID, { ref: refs.editor, text: '원본' }), { ok: false, reason: 'value_rejected', value: '원본 글' }, method);
       assert.equal(await page.textContent('#editor'), '원본 글');
     }
+  }),
+);
+
+run('secret 치환은 비밀번호의 개행을 브라우저 setter 규칙에 따라 제거한다', () =>
+  withController('/secret-newline', async ({ page, ctl }) => {
+    await page.setContent(`<input id="password" type="password" data-agy-ref="1">`);
+    ctl.secretVault = createSecretVault([{ name: 'password', value: 'pass\n', domains: [] }]);
+    const result = await ctl.type(TAB_ID, { ref: '1', text: '{{secret:password}}' });
+    assert.equal(result.ok, true);
+    assert.equal(await page.inputValue('#password'), 'pass');
   }),
 );
 
