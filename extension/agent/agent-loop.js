@@ -139,6 +139,7 @@ const RETRY_REASON_MESSAGES = Object.freeze({
   unknown_key: '지원하지 않는 키 이름입니다 (unknown_key). 유효한 키 이름으로 다시 시도하세요.',
   unknown_modifier: '지원하지 않는 보조 키입니다 (unknown_modifier). 유효한 보조 키 이름으로 다시 시도하세요.',
   upload_not_applied: '파일 업로드가 입력 요소에 반영되지 않았습니다 (upload_not_applied). 파일 입력 요소를 다시 확인해 시도하세요.',
+  file_not_found: '업로드할 파일을 찾지 못했거나 일반 파일이 아닙니다 (file_not_found). 파일 경로를 확인해 다시 시도하세요.',
   file_type_not_accepted: '이 파일 입력 요소가 허용하지 않는 파일 형식입니다 (file_type_not_accepted). 허용되는 확장자나 파일 형식을 확인하세요.',
   path_not_allowed: '허용되지 않은 파일 경로라 업로드하지 않았습니다 (path_not_allowed). 허용된 작업 경로의 파일을 사용하세요.',
   size_limit_exceeded: '파일 또는 응답 크기가 허용 한도를 넘었습니다 (size_limit_exceeded). 범위를 줄이거나 다른 방법으로 시도하세요.',
