@@ -17453,9 +17453,13 @@ async function testSavePdfAction() {
   assert.ok(decoded.createBlob());
 
   const cdp = new CdpController();
-  await cdp.beginSession(42);
-  const originalSendCommand = globalThis.chrome.debugger.sendCommand;
+  const previousChrome = globalThis.chrome;
   const cdpCalls = [];
+  globalThis.chrome = {
+    ...previousChrome,
+    runtime: {},
+    debugger: { attach: async () => {}, detach: async () => {} },
+  };
   globalThis.chrome.debugger.sendCommand = (target, method, params, cb) => {
     cdpCalls.push({ method, params });
     if (method === 'Page.printToPDF') {
@@ -17476,6 +17480,7 @@ async function testSavePdfAction() {
     },
   };
   try {
+    await cdp.beginSession(42);
     const saved = await cdp.savePdf(42, { landscape: true, printBackground: true, filename: 'my-receipt.pdf', maxBytes: samplePdf.length });
     assert.strictEqual(saved.ok, true);
     assert.strictEqual(saved.detail, 'unconfirmed my-receipt.pdf (2 pages) https://example.com/receipt');
@@ -17533,9 +17538,9 @@ async function testSavePdfAction() {
     assert.strictEqual(failed.ok, false);
     assert.match(failed.reason, /Printing failed/);
   } finally {
-    globalThis.chrome.debugger.sendCommand = originalSendCommand;
     delete globalThis.document;
     await cdp.endSession();
+    globalThis.chrome = previousChrome;
   }
 
   const loopCalls = [];
