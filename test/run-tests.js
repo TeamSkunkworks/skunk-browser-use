@@ -17447,6 +17447,7 @@ async function testSavePdfAction() {
 
   const samplePdf = '%PDF-1.4\n1 0 obj\n<< /Type /Pages /Count 2 >>\nendobj';
   const sampleB64 = Buffer.from(samplePdf).toString('base64');
+  let printData = sampleB64;
   const decoded = decodeBase64Pdf(sampleB64);
   assert.strictEqual(decoded.byteLength, samplePdf.length);
   assert.strictEqual(decoded.binaryString, samplePdf);
@@ -17463,7 +17464,7 @@ async function testSavePdfAction() {
   globalThis.chrome.debugger.sendCommand = (target, method, params, cb) => {
     cdpCalls.push({ method, params });
     if (method === 'Page.printToPDF') {
-      cb({ data: sampleB64 });
+      cb({ data: printData });
     } else if (method === 'Target.getTargetInfo') {
       cb({ targetInfo: { url: 'https://example.com/receipt', title: 'Receipt' } });
     } else {
@@ -17492,7 +17493,7 @@ async function testSavePdfAction() {
     const originalBufferFrom = Buffer.from;
     let decodeCalls = 0;
     Buffer.from = function (value, encoding, ...args) {
-      if (value === sampleB64 && encoding === 'base64') decodeCalls += 1;
+      if (value === printData && encoding === 'base64') decodeCalls += 1;
       return originalBufferFrom.call(this, value, encoding, ...args);
     };
     try {
@@ -17500,8 +17501,23 @@ async function testSavePdfAction() {
       assert.strictEqual(oversized.ok, false);
       assert.strictEqual(oversized.reason, 'size_limit_exceeded');
       assert.strictEqual(decodeCalls, 0);
+
+      for (const [suffix, padding] of [['\r\n', '='], ['\n', '==']]) {
+        const pdf = Buffer.from(samplePdf + suffix);
+        printData = pdf.toString('base64');
+        assert.strictEqual(printData.match(/=+$/)?.[0], padding);
+
+        const atLimit = await cdp.savePdf(42, { maxBytes: pdf.length });
+        assert.strictEqual(atLimit.ok, true, `padding ${padding}: exact byte limit`);
+
+        decodeCalls = 0;
+        const overLimit = await cdp.savePdf(42, { maxBytes: pdf.length - 1 });
+        assert.deepStrictEqual(overLimit, { ok: false, reason: 'size_limit_exceeded' }, `padding ${padding}: one byte over limit`);
+        assert.strictEqual(decodeCalls, 0, `padding ${padding}: oversized PDF was decoded`);
+      }
     } finally {
       Buffer.from = originalBufferFrom;
+      printData = sampleB64;
     }
 
     const createObjectURL = URL.createObjectURL;
