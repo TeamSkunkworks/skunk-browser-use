@@ -180,6 +180,48 @@ test('network responses stay with their request IDs', async (t) => {
       assert.deepEqual(controller.networkLogs, [{ method: 'ERR', url: '', status: 'net::ERR_CONNECTION_RESET' }]);
       assert.ok(controller.lastNetAt > 0);
     });
+    await t.test('redirect of a discarded request after navigation is ignored', () => {
+      listener({ tabId: 4 }, 'Page.frameNavigated', { frame: { id: 'main', loaderId: 'doc-redir-a' } });
+      emit('requestWillBeSent', {
+        requestId: 'old-redir', loaderId: 'doc-redir-a', type: 'Fetch',
+        request: { method: 'GET', url: 'https://example.com/old-start' },
+      });
+      assert.equal(controller.blockingRequestCount(), 1);
+      listener({ tabId: 4 }, 'Page.frameNavigated', { frame: { id: 'main', loaderId: 'doc-redir-b' } });
+      assert.equal(controller.blockingRequestCount(), 0);
+      assert.equal(controller.networkDetail(), '(empty)');
+
+      emit('requestWillBeSent', {
+        requestId: 'old-redir', loaderId: 'doc-redir-a', type: 'Fetch',
+        request: { method: 'GET', url: 'https://example.com/old-hop' },
+        redirectResponse: { url: 'https://example.com/old-start', status: 302 },
+      });
+      assert.equal(controller.networkDetail(), '(empty)');
+      assert.equal(controller.blockingRequestCount(), 0);
+      assert.equal(controller.pendingRequests.size, 0);
+      assert.equal(controller.inflight, 0);
+
+      emit('loadingFinished', { requestId: 'old-redir' });
+      assert.equal(controller.discardedRequestIds.has('old-redir'), false);
+    });
+    await t.test('untracked response after navigation is recorded only for the current loaderId', () => {
+      listener({ tabId: 4 }, 'Page.frameNavigated', { frame: { id: 'main', loaderId: 'doc-d' } });
+      emit('responseReceived', {
+        requestId: 'untracked-other', loaderId: 'doc-other',
+        response: { url: 'https://example.com/other.js', status: 200 },
+      });
+      emit('responseReceived', {
+        requestId: 'untracked-empty', loaderId: '',
+        response: { url: 'https://example.com/empty.js', status: 200 },
+      });
+      assert.equal(controller.networkDetail(), '(empty)');
+
+      emit('responseReceived', {
+        requestId: 'untracked-current', loaderId: 'doc-d',
+        response: { url: 'https://example.com/current.js', status: 200 },
+      });
+      assert.equal(controller.networkDetail(), '200 https://example.com/current.js');
+    });
   } finally {
     await controller.endSession();
     globalThis.chrome = previousChrome;

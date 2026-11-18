@@ -2179,7 +2179,7 @@ export class CdpController {
           return;
         }
         if (method === 'Network.requestWillBeSent') {
-          this.discardedRequestIds.delete(params?.requestId);
+          if (this.discardedRequestIds.has(params?.requestId)) return;
           const redirect = params?.redirectResponse;
           if (redirect) {
             const previous = this.pendingRequests?.get(params?.requestId)?.row;
