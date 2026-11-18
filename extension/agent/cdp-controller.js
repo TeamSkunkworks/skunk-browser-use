@@ -2107,13 +2107,21 @@ export class CdpController {
     if (chrome.debugger.onEvent?.addListener) {
       this._boundEvent = (source, method, params) => {
         if (!source || source.tabId !== tabId) return;
-        if (method === 'Inspector.targetCrashed' && !source.sessionId) {
-          this.sessionCrashed = true;
-          this.pendingDialog = null;
-          this.cachedFingerprint = '';
-          this.cachedSnapshot = null;
+        if (method === 'Inspector.targetCrashed') {
+          if (!source.sessionId) {
+            this.sessionCrashed = true;
+            this.pendingDialog = null;
+            this.cachedFingerprint = '';
+            this.cachedSnapshot = null;
+            for (const waiter of this._crashWaiters) {
+              ignoreError(() => { waiter.reject(); });
+            }
+            return;
+          }
           for (const waiter of this._crashWaiters) {
-            ignoreError(() => { waiter(); });
+            if (waiter.sessionId === source.sessionId) {
+              ignoreError(() => { waiter.reject(); });
+            }
           }
           return;
         }
@@ -2486,7 +2494,7 @@ export class CdpController {
       }
       let settled = false;
       let onDialog = null;
-      let onCrash = null;
+      let crashWaiter = null;
       const onAbort = () => finish(reject, abortError());
       const timer = setTimeout(() => finish(reject, timeoutError()), Math.min(timeoutMs, remaining));
       const finish = (fn, value) => {
@@ -2494,15 +2502,18 @@ export class CdpController {
         settled = true;
         clearTimeout(timer);
         if (onDialog) this._dialogWaiters.delete(onDialog);
-        if (onCrash) this._crashWaiters.delete(onCrash);
+        if (crashWaiter) this._crashWaiters.delete(crashWaiter);
         signal?.removeEventListener('abort', onAbort);
         if (fn === reject && value instanceof Error) value.message = this.secretVault.redact(value.message);
         fn(value);
       };
       signal?.addEventListener('abort', onAbort, { once: true });
       if (sameSessionTab) {
-        onCrash = () => finish(reject, this.targetCrashedError(method));
-        this._crashWaiters.add(onCrash);
+        crashWaiter = {
+          sessionId: target?.sessionId || '',
+          reject: () => finish(reject, this.targetCrashedError(method)),
+        };
+        this._crashWaiters.add(crashWaiter);
       }
       if (watchDialog) {
         onDialog = (dialog) => finish(reject, this.dialogOpenedError(dialog, false));

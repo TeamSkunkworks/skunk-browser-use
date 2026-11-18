@@ -5093,3 +5093,29 @@ run('Page.crash 이후 evaluate는 응답 시간 초과를 기다리지 않고 �
     const elapsedMs = Date.now() - startedAt;
     assert.ok(elapsedMs < COMMAND_TIMEOUT_MS, `Expected immediate failure, took ${elapsedMs}ms`);
   }));
+
+run('Page.crash 이후 내비게이션으로 복구되면 evaluate가 다시 성공한다', () =>
+  withController('/quiet', async ({ ctl, session }) => {
+    const crashed = new Promise((resolve) => {
+      session.once('Inspector.targetCrashed', resolve);
+    });
+    session.send('Page.crash').catch(() => {});
+    await crashed;
+
+    await assert.rejects(
+      ctl.evaluate({ tabId: TAB_ID }, 'location.href'),
+      (err) => {
+        assert.match(err.message, /탭 렌더러 충돌/);
+        assert.doesNotMatch(err.message, /응답 시간 초과/);
+        return true;
+      },
+    );
+
+    const loaded = new Promise((resolve) => {
+      session.once('Page.loadEventFired', resolve);
+    });
+    await session.send('Page.navigate', { url: `${base}/quiet` });
+    await loaded;
+
+    assert.equal(await ctl.evaluate({ tabId: TAB_ID }, 'document.body.textContent.trim()'), 'quiet');
+  }));
