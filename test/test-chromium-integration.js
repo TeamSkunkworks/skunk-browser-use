@@ -447,6 +447,11 @@ setTimeout(() => {
 <button data-agy-ref="5" style="visibility:hidden">투명하지 않은 숨김</button>
 <script>document.addEventListener('click', () => { document.title = 'clicked'; });</script>
 </body></html>`,
+  '/zero-size-labelled-input': `<html><body>
+<label style="display:inline-block;padding:8px 16px"><input id="wrapped" data-agy-ref="10" type="checkbox" style="width:0;height:0;padding:0;border:0;margin:0"><span>약관 동의</span></label>
+<input id="linked" data-agy-ref="11" type="checkbox" style="width:0;height:0;padding:0;border:0;margin:0"><label for="linked" style="display:inline-block;padding:8px 16px">알림 동의</label>
+<label style="display:none"><input id="hidden-label" data-agy-ref="12" type="checkbox" style="width:0;height:0;padding:0;border:0;margin:0"><span>숨긴 라벨</span></label>
+</body></html>`,
   '/hidden-wrapper': `<html><body><main><button>보임</button><div style="opacity: 0"><input type="checkbox" aria-label="숨김 동의"></div><div style="opacity: 0"><p><input type="checkbox" aria-label="깊은 숨김 동의"></p></div></main></body></html>`,
   '/text-panels': `<html><body>
 <nav><a id="t1" href="#">소개</a> <a id="t2" href="#">가격</a></nav>
@@ -2640,6 +2645,21 @@ run('숨김 또는 크기가 0인 ref는 not_visible을 반환하고 클릭하�
       assert.deepEqual(await ctl.click(TAB_ID, { ref }), { ok: false, reason: 'not_visible' }, `ref ${ref}`);
     }
     assert.equal(await page.title(), '');
+  }),
+);
+
+run('크기가 0인 input이라도 보이는 라벨이 있으면 라벨을 눌러 체크되고, 라벨까지 숨겨졌을 때만 not_visible을 반환한다', () =>
+  withController('/zero-size-labelled-input', async ({ page, ctl }) => {
+    const wrapped = await ctl.click(TAB_ID, { ref: '10' });
+    assert.equal(wrapped.ok, true, JSON.stringify(wrapped));
+    assert.equal(await page.locator('#wrapped').isChecked(), true);
+
+    const linked = await ctl.click(TAB_ID, { ref: '11' });
+    assert.equal(linked.ok, true, JSON.stringify(linked));
+    assert.equal(await page.locator('#linked').isChecked(), true);
+
+    assert.deepEqual(await ctl.click(TAB_ID, { ref: '12' }), { ok: false, reason: 'not_visible' });
+    assert.equal(await page.locator('#hidden-label').isChecked(), false);
   }),
 );
 
