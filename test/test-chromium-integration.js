@@ -212,6 +212,12 @@ document.getElementById('b').onclick=()=>setTimeout(()=>{const p=document.create
   '/dialog-blur': `<html><body>
 <input id="a" aria-label="first" onblur="alert('blur 경고')"><input id="b" aria-label="second">
 </body></html>`,
+  '/popup-dialog-opener': `<html><body>
+<button id="open" onclick="window.open('/popup','pay','width=420,height=320')">Open</button>
+</body></html>`,
+  '/popup': `<html><body><script>
+setTimeout(() => alert('POPUP_DIALOG'), 300);
+</script></body></html>`,
   '/form': `<html><body>
 <label for="user">Email</label><input id="user" type="email">
 <label for="pw">Password</label><input id="pw" type="password">
@@ -552,24 +558,71 @@ function startServer() {
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
 }
 
-function installChromeDebuggerShim(session) {
+function installChromeDebuggerShim(session, context = null) {
   const listeners = new Set();
   const rejected = [];
-  const emit = session.emit.bind(session);
-  session.emit = (method, ...args) => {
-    if (typeof method === 'string' && method.includes('.')) {
-      for (const listener of listeners) listener({ tabId: TAB_ID }, method, args[0]);
-    }
-    return emit(method, ...args);
+  const tabs = new Map([[TAB_ID, { id: TAB_ID, openerTabId: undefined, session, attached: false }]]);
+  const tabCreatedListeners = new Set();
+  const tabRemovedListeners = new Set();
+  let nextTabId = TAB_ID + 1;
+  const attachSessionEvents = (tabId, targetSession) => {
+    const emit = targetSession.emit.bind(targetSession);
+    targetSession.emit = (method, ...args) => {
+      if (typeof method === 'string' && method.includes('.') && tabs.get(tabId)?.attached) {
+        for (const listener of listeners) listener({ tabId }, method, args[0]);
+      }
+      return emit(method, ...args);
+    };
   };
+  attachSessionEvents(TAB_ID, session);
+  if (context) {
+    context.on('page', async (popupPage) => {
+      popupPage.on('dialog', () => {});
+      const popupSession = await context.newCDPSession(popupPage).catch(() => null);
+      if (!popupSession) return;
+      const popupTabId = nextTabId++;
+      tabs.set(popupTabId, { id: popupTabId, openerTabId: TAB_ID, session: popupSession, attached: false });
+      attachSessionEvents(popupTabId, popupSession);
+      popupPage.on('close', () => {
+        tabs.delete(popupTabId);
+        for (const listener of tabRemovedListeners) listener(popupTabId);
+      });
+      for (const listener of tabCreatedListeners) listener({ id: popupTabId, openerTabId: TAB_ID });
+    });
+  }
   const runtime = { lastError: undefined };
   globalThis.chrome = {
     runtime,
+    tabs: {
+      query: async () => [...tabs.values()].map(({ id, openerTabId }) => ({ id, openerTabId })),
+      get: async (id) => (tabs.has(id) ? { id, openerTabId: tabs.get(id).openerTabId } : null),
+      onCreated: {
+        addListener: (listener) => tabCreatedListeners.add(listener),
+        removeListener: (listener) => tabCreatedListeners.delete(listener),
+      },
+      onRemoved: {
+        addListener: (listener) => tabRemovedListeners.add(listener),
+        removeListener: (listener) => tabRemovedListeners.delete(listener),
+      },
+    },
     debugger: {
-      attach: async () => {},
-      detach: async () => {},
+      attach: async (target) => {
+        const entry = tabs.get(target?.tabId);
+        if (!entry) throw new Error('No tab with given id');
+        entry.attached = true;
+      },
+      detach: async (target) => {
+        const entry = tabs.get(target?.tabId);
+        if (entry) entry.attached = false;
+      },
       sendCommand(target, method, params, callback) {
-        session.send(method, params).then(
+        const entry = tabs.get(target?.tabId ?? TAB_ID);
+        if (!entry) {
+          runtime.lastError = { message: 'No tab with given id' };
+          try { callback(); } finally { runtime.lastError = undefined; }
+          return;
+        }
+        entry.session.send(method, params).then(
           (result) => callback(result),
           (error) => {
             rejected.push({ method, params, message: error.message });
@@ -624,7 +677,7 @@ async function withController(path, scenario) {
   const page = await context.newPage();
   page.on('dialog', () => {});
   const session = await context.newCDPSession(page);
-  installChromeDebuggerShim(session);
+  installChromeDebuggerShim(session, context);
   const ctl = new CdpController();
   ctl.commandTimeoutMs = COMMAND_TIMEOUT_MS;
   try {
@@ -1788,6 +1841,29 @@ run('ref 기반 click·type이 blur 대화상자를 만나도 명령 시간 초�
     assert.ok(Date.now() - waitStarted < COMMAND_TIMEOUT_MS, 'wait가 대화상자를 기다리며 멈춤');
     assert.equal(waitBlocked.ok, false);
     assert.equal(waitBlocked.reason, 'dialog_open');
+  }),
+);
+
+run('window.open 팝업의 alert가 열려도 부모 evaluate가 시간 초과 없이 대화상자 오류로 끝나고 dialog 액션으로 닫힌다', () =>
+  withController('/popup-dialog-opener', async ({ page, ctl }) => {
+    await page.evaluate(() => { window.open('/popup', 'pay', 'width=420,height=320'); });
+    await waitUntil(() => Boolean(ctl.pendingDialog), '팝업 대화상자가 열리지 않음');
+    assert.equal(ctl.pendingDialog.message, 'POPUP_DIALOG');
+
+    const started = Date.now();
+    await assert.rejects(ctl.evaluate({ tabId: TAB_ID }, '1+1'), /dialog opened/);
+    assert.ok(Date.now() - started < 300, '부모 evaluate가 팝업 대화상자 때문에 지연됨');
+
+    const blocked = await ctl.runPageScript(TAB_ID, { code: '1+1' });
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.reason, 'dialog_open');
+
+    const ack = await ctl.acknowledgeDialog(TAB_ID, false);
+    assert.equal(ack.ok, true);
+    assert.strictEqual(ctl.pendingDialog, null);
+
+    const after = await ctl.evaluate({ tabId: TAB_ID }, '1+1');
+    assert.equal(after, 2);
   }),
 );
 

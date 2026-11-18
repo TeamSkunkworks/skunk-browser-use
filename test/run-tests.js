@@ -9127,6 +9127,100 @@ async function testDialogOpeningRacesInputAndAvoidsEvaluateOnSnapshot() {
   }
   console.log('✓ Dialog opening races input and snapshot avoids evaluate.');
 }
+async function testPopupTabDialogDetectionAndCleanup() {
+  console.log('\n[TEST] Popup tab dialog interrupts parent commands, targets popup on acknowledge, and clears on close...');
+  const previous = globalThis.chrome;
+  let eventListener = null;
+  let tabCreatedListener = null;
+  let tabRemovedListener = null;
+  const attached = new Set();
+  const detached = [];
+  const commandLog = [];
+  let heldEvalCb = null;
+  globalThis.chrome = {
+    runtime: { lastError: null },
+    tabs: {
+      query: async () => [{ id: 4 }],
+      get: async (id) => ({ id, url: 'http://example.com', title: 'Parent' }),
+      onCreated: {
+        addListener(fn) { tabCreatedListener = fn; },
+        removeListener() { tabCreatedListener = null; },
+      },
+      onRemoved: {
+        addListener(fn) { tabRemovedListener = fn; },
+        removeListener() { tabRemovedListener = null; },
+      },
+    },
+    debugger: {
+      attach: async (target) => { attached.add(target.tabId); },
+      detach: async (target) => {
+        attached.delete(target.tabId);
+        detached.push(target.tabId);
+      },
+      sendCommand: (target, method, params, cb) => {
+        commandLog.push({ target, method, params });
+        if (method === 'Runtime.evaluate' && target.tabId === 4) {
+          heldEvalCb = cb;
+          return;
+        }
+        cb({});
+      },
+      onEvent: {
+        addListener(fn) { eventListener = fn; },
+        removeListener() { eventListener = null; },
+      },
+    },
+  };
+  try {
+    const cdp = new CdpController();
+    cdp.commandTimeoutMs = 1000;
+    await cdp.beginSession(4);
+    assert.ok(tabCreatedListener && tabRemovedListener);
+
+    tabCreatedListener({ id: 12, openerTabId: 4 });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(attached.has(12), 'popup tab should be attached');
+    assert.ok(commandLog.some((c) => c.target.tabId === 12 && c.method === 'Page.enable'));
+
+    const inflightEval = cdp.runPageScript(4, { code: '1+1' });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(heldEvalCb, 'parent evaluate should be in flight');
+
+    eventListener({ tabId: 12 }, 'Page.javascriptDialogOpening', { type: 'confirm', message: 'Popup confirm?' });
+    const evalOutcome = await inflightEval;
+    assert.strictEqual(evalOutcome.ok, true);
+    assert.strictEqual(evalOutcome.dialog, true);
+    assert.strictEqual(cdp.pendingDialog?.message, 'Popup confirm?');
+
+    const blocked = await cdp.runPageScript(4, { code: '1+1' });
+    assert.strictEqual(blocked.ok, false);
+    assert.strictEqual(blocked.reason, 'dialog_open');
+
+    const ack = await cdp.acknowledgeDialog(4, false);
+    assert.strictEqual(ack.ok, true);
+    assert.strictEqual(ack.detail, 'dismissed');
+    const handleCmd = commandLog.find((c) => c.method === 'Page.handleJavaScriptDialog');
+    assert.strictEqual(handleCmd?.target.tabId, 12);
+    assert.strictEqual(handleCmd?.params.accept, false);
+    assert.strictEqual(cdp.pendingDialog, null);
+
+    eventListener({ tabId: 12 }, 'Page.javascriptDialogOpening', { type: 'alert', message: 'Closing soon' });
+    assert.strictEqual(cdp.pendingDialog?.message, 'Closing soon');
+    tabRemovedListener(12);
+    assert.strictEqual(cdp.pendingDialog, null);
+
+    tabCreatedListener({ id: 15, openerTabId: 4 });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(attached.has(15));
+
+    if (heldEvalCb) heldEvalCb({ result: { value: { ok: true, value: 2 } } });
+    await cdp.endSession();
+    assert.ok(detached.includes(15), 'endSession should detach popup tabs');
+  } finally {
+    globalThis.chrome = previous;
+  }
+  console.log('✓ Popup tab dialog interrupts parent commands, targets popup on acknowledge, and clears on close.');
+}
 async function testDialogOpeningRacesEvaluateAndSnapshotCapture() {
   console.log('\n[TEST] Dialog opening during evaluate or snapshot capture is reported immediately...');
   const previous = globalThis.chrome;
@@ -17747,6 +17841,7 @@ const TEST_SUITES = [
     testDialogClosedClearsPending,
     testAcknowledgeDialogKeepsPendingStateOnFailure,
     testDialogOpeningRacesInputAndAvoidsEvaluateOnSnapshot,
+    testPopupTabDialogDetectionAndCleanup,
     testDialogOpeningRacesEvaluateAndSnapshotCapture,
     testShadowClickNotCovered,
     testExternalDebuggerDetach,
