@@ -69,13 +69,7 @@ export function pageTextCapInline(expr, cap = ACTION_RESULT_CAP) {
 }
 
 function isDomNode(value) {
-  if (!value || typeof value !== 'object') return false;
-  if (typeof Node === 'function' && value instanceof Node) return true;
-  if (typeof value.nodeType === 'number' && value.nodeType >= 1 && value.nodeType <= 11) {
-    return typeof value.nodeName === 'string' || typeof value.tagName === 'string' || 'textContent' in value;
-  }
-  return typeof value.tagName === 'string'
-    && ('textContent' in value || 'innerText' in value || typeof value.getAttribute === 'function' || typeof value.querySelector === 'function');
+  return typeof Node === 'function' && value instanceof Node;
 }
 
 function summarizeDomNode(node) {

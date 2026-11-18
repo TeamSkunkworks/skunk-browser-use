@@ -5609,7 +5609,7 @@ async function testPageReading() {
         },
         {
           name: 'dom',
-          execute: async () => ({
+          execute: async () => Object.assign(new FakeNode(), {
             nodeType: 1,
             tagName: 'H1',
             getAttribute: (name) => (name === 'id' ? 'title' : null),
@@ -5620,13 +5620,14 @@ async function testPageReading() {
       ],
     },
   };
+  class FakeNode {}
   const echoTool = await new Function('document', 'navigator', `return ${buildSiteToolScript('call', 'echo', {})}`)(richToolDoc, {});
   assert.deepStrictEqual(echoTool, { ok: true, detail: '{"n":"1","label":"ok"}' });
   assert.ok(echoTool.detail.includes('1'));
   assert.ok(echoTool.detail.includes('ok'));
   const loopTool = await new Function('document', 'navigator', `return ${buildSiteToolScript('call', 'loop', {})}`)(richToolDoc, {});
   assert.deepStrictEqual(loopTool, { ok: true, detail: '{"name":"loop","self":"[Circular]"}' });
-  const domTool = await new Function('document', 'navigator', `return ${buildSiteToolScript('call', 'dom', {})}`)(richToolDoc, {});
+  const domTool = await new Function('document', 'navigator', 'Node', `return ${buildSiteToolScript('call', 'dom', {})}`)(richToolDoc, {}, FakeNode);
   assert.deepStrictEqual(domTool, { ok: true, detail: '{"tag":"h1","id":"title","text":"Hello"}' });
   const badTool = await new Function('document', 'navigator', `return ${buildSiteToolScript('call', 'bad', {})}`)(richToolDoc, {});
   assert.strictEqual(badTool.ok, false);
@@ -14565,10 +14566,13 @@ async function testLastActionResultObservation() {
   assert.strictEqual(serializePageValue(undefined), '');
   assert.strictEqual(serializePageValue(1n), '1');
   assert.throws(() => serializePageValue(Symbol('s')), /Unserializable/);
+  assert.strictEqual(serializePageValue({ tagName: 'div', textContent: 'x', price: 3 }), '{"tagName":"div","textContent":"x","price":3}');
   const previousDocument = globalThis.document;
+  const previousNode = globalThis.Node;
+  globalThis.Node = class Node {};
   globalThis.document = {
     querySelector: (selector) => (selector === '#title'
-      ? { nodeType: 1, tagName: 'H1', getAttribute: (name) => (name === 'id' ? 'title' : null), innerText: 'Hello', textContent: 'Hello' }
+      ? Object.assign(new Node(), { nodeType: 1, tagName: 'H1', getAttribute: (name) => (name === 'id' ? 'title' : null), innerText: 'Hello', textContent: 'Hello' })
       : null),
   };
   try {
@@ -14578,6 +14582,8 @@ async function testLastActionResultObservation() {
   } finally {
     if (previousDocument === undefined) delete globalThis.document;
     else globalThis.document = previousDocument;
+    if (previousNode === undefined) delete globalThis.Node;
+    else globalThis.Node = previousNode;
   }
   const badScriptRes = await cdp.runPageScript(1, { code: 'return () => {}' });
   assert.strictEqual(badScriptRes.ok, false);
