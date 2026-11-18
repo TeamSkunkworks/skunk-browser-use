@@ -17600,12 +17600,59 @@ async function testSavePdfAction() {
   console.log('✓ save_pdf action, page counting, filename sanitization and size limits verified.');
 }
 
+async function testWaitHiddenTimesOutOnUnreadChildFrameFailure() {
+  console.log('\n[TEST] wait hidden does not succeed immediately when a child frame fails to read...');
+
+  const setupController = (isolatedWorldFails) => {
+    const ctl = new CdpController();
+    ctl.withSession = async (_tabId, fn) => fn({ tabId: 1 });
+    ctl.scopeFor = async () => ({ target: { tabId: 1 }, contextId: 1, local: false });
+    ctl.evaluateScoped = async () => ({ present: false });
+    ctl.sendCommand = async (_target, method) => {
+      if (method === 'Page.getFrameTree') {
+        return {
+          frameTree: {
+            frame: { id: 'root', url: 'https://example.com/' },
+            childFrames: [{ frame: { id: 'child-1', parentId: 'root', url: 'https://example.com/failing' } }],
+          },
+        };
+      }
+      if (method === 'Page.createIsolatedWorld') {
+        if (isolatedWorldFails) throw new Error('isolated world failed');
+        return { executionContextId: 2 };
+      }
+      throw new Error(`unexpected ${method}`);
+    };
+    ctl.evaluate = async () => {
+      throw new Error('child frame evaluate failed');
+    };
+    return ctl;
+  };
+
+  const resolveFailure = await setupController(true).waitFor(1, {
+    text: 'MISSING_PHRASE',
+    state: 'hidden',
+    timeoutMs: 250,
+  });
+  assert.deepStrictEqual(resolveFailure, { ok: false, reason: 'timeout', detail: 'unread child frames' });
+
+  const visitFailure = await setupController(false).waitFor(1, {
+    text: 'MISSING_PHRASE',
+    state: 'hidden',
+    timeoutMs: 250,
+  });
+  assert.deepStrictEqual(visitFailure, { ok: false, reason: 'timeout', detail: 'unread child frames' });
+
+  console.log('✓ wait hidden times out with unread child frames on both resolveScope and visit failures.');
+}
+
 const TEST_SUITES = [
   ['Frames and manifest', [
     testExternalFrameFingerprintCoverage,
     testCustomRoleDiscoveryFailureStillSnapshots,
     testParallelChildFrameReadingAndDeterministicOrder,
     testChildFrameResolutionBudgetAndOrder,
+    testWaitHiddenTimesOutOnUnreadChildFrameFailure,
     testQueryDistinctCrossOriginFrames,
     testChildFrameElementsUseParentViewport,
     testOutOfProcessFrameOffsetUsesOwnerFrame,

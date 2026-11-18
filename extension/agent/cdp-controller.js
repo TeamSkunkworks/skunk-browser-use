@@ -94,6 +94,7 @@ function hoverMoveBeforeClick(x, y, modifiers) {
 const REF_CLEANUP_TIMEOUT_MS = 1000;
 const PAGE_FINGERPRINT_EXTERNAL_SCRIPT = getPageFingerprintScript({ externalFrames: true });
 export const MAX_CHILD_FRAMES = 8;
+export const MAX_BLANK_CHILD_FRAMES = 6;
 export const MAX_FRAME_CONCURRENCY = 4;
 export const CUSTOM_ROLE_ELEMENT_LIMIT = 16;
 export const FRAME_READ_TIMEOUT_MS = 1500;
@@ -2817,7 +2818,7 @@ export class CdpController {
         if (frameId && readingFrames.has(frameId)) return { skipped: true };
         if (frameId) readingFrames.add(frameId);
         const value = await visit(scope, meta);
-        return { ok: true, value, scope, meta };
+        return { ok: true, value, scope, meta, isBlank: isBlankCandidate(cand) };
       };
       try {
         return await withTimeBudget(read(), timeoutMs);
@@ -2832,7 +2833,8 @@ export class CdpController {
     const sessionFrames = new Set();
     const outcomes = new Map();
     let nextIndex = 0;
-    let successCount = 0;
+    let realSuccessCount = 0;
+    let blankSuccessCount = 0;
     let stopped = false;
 
     const unknownChildUrl = (cand) => cand.type === 'childSession' && (!cand.frameUrl || cand.frameUrl === 'about:blank');
@@ -2845,6 +2847,7 @@ export class CdpController {
         const cand = rawCandidates[index];
         if (!unknownChildUrl(cand) && !filter(cand.frameUrl)) continue;
         if (coveredChild(cand)) continue;
+        if (isBlankCandidate(cand) ? blankSuccessCount >= MAX_BLANK_CHILD_FRAMES : realSuccessCount >= MAX_CHILD_FRAMES) continue;
         if (cand.type === 'childSession') seenSessions.add(cand.child.sessionId);
         return index;
       }
@@ -2852,13 +2855,14 @@ export class CdpController {
     };
 
     const worker = async () => {
-      while (!stopped && successCount < MAX_CHILD_FRAMES) {
+      while (!stopped && realSuccessCount < MAX_CHILD_FRAMES && blankSuccessCount < MAX_BLANK_CHILD_FRAMES) {
         const index = pickNext();
         if (index < 0) return;
         const outcome = await readCandidate(rawCandidates[index]);
         outcomes.set(index, outcome);
         if (!outcome.ok) continue;
-        successCount += 1;
+        if (outcome.isBlank) blankSuccessCount += 1;
+        else realSuccessCount += 1;
         if (outcome.value === true) stopped = true;
       }
     };
@@ -2866,21 +2870,28 @@ export class CdpController {
 
     const unread = [];
     const results = [];
+    let realCount = 0;
+    let blankCount = 0;
     let halt = false;
     for (let index = 0; index < rawCandidates.length; index += 1) {
       const outcome = outcomes.get(index);
       if (!outcome || outcome.skipped) continue;
       if (halt) continue;
+      const cand = rawCandidates[index];
       if (!outcome.ok) {
-        const cand = rawCandidates[index];
         if (cand.type === 'frame' && sessionFrames.has(cand.frame.id)) continue;
         unread.push(outcome.unread);
         continue;
       }
-      if (results.length >= MAX_CHILD_FRAMES) {
-        unread.push(labelOf(rawCandidates[index]));
+      const isBlank = outcome.isBlank;
+      const limit = isBlank ? MAX_BLANK_CHILD_FRAMES : MAX_CHILD_FRAMES;
+      const count = isBlank ? blankCount : realCount;
+      if (count >= limit) {
+        unread.push(labelOf(cand));
         continue;
       }
+      if (isBlank) blankCount += 1;
+      else realCount += 1;
       results.push(outcome);
       if (outcome.value === true) halt = true;
     }

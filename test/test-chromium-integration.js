@@ -478,6 +478,11 @@ ${Array.from({ length: 8 }, (_, i) => `<iframe id="blank-${i}" style="width:120p
 ${Array.from({ length: 8 }, (_, i) => `<iframe id="filler-${i}" srcdoc="<p>Filler ${i}</p>" style="width:120px;height:40px"></iframe>`).join('\n')}
 <iframe id="out-of-budget" srcdoc="<p>OUT-OF-BUDGET-TEXT</p>" style="width:420px;height:180px"></iframe>
 </body></html>`,
+  '/srcdoc-and-blank-frames': `<html><body>
+<main><p>Main host</p></main>
+${Array.from({ length: 5 }, (_, i) => `<iframe id="real-${i}" srcdoc="<p>Srcdoc ${i}</p>" style="width:120px;height:40px"></iframe>`).join('\n')}
+${Array.from({ length: 4 }, (_, i) => `<iframe id="blank-${i}" style="width:120px;height:40px"></iframe>`).join('\n')}
+</body></html>`,
 };
 
 function crossOriginHostPage(port) {
@@ -5143,4 +5148,15 @@ run('읽을 수 있는 child frame이 8개 넘게 먼저 있으면 예산 밖 �
     assert.equal(hidden.ok, false, JSON.stringify(hidden));
     assert.equal(hidden.reason, 'timeout');
     assert.equal(hidden.detail, 'unread child frames');
+  }));
+
+run('srcdoc 5개와 빈 about:blank 4개 페이지에서 없는 문구로 wait hidden이 성공하고 read에 읽지 못한 프레임 안내가 붙지 않는다', () =>
+  withController('/srcdoc-and-blank-frames', async ({ ctl }) => {
+    const hidden = await ctl.waitFor(TAB_ID, { text: 'NON_EXISTENT_PHRASE', state: 'hidden', timeoutMs: 300 });
+    assert.equal(hidden.ok, true, JSON.stringify(hidden));
+    assert.equal(hidden.detail, 'hidden');
+
+    const read = await ctl.readText(TAB_ID, {});
+    assert.equal(read.ok, true, JSON.stringify(read));
+    assert.ok(!read.detail.includes('읽지 못한 프레임'), read.detail);
   }));
