@@ -5055,7 +5055,7 @@ run('업로드: webkitdirectory 입력도 허용되지 않은 파일 형식과 �
         files: [filledFolder, emptyFolder],
         allowedContext: `Upload ${filledFolder} and ${emptyFolder}`,
       });
-      assert.equal(rejectedPartial.ok, false, JSON.stringify(rejectedPartial));
+      assert.deepStrictEqual(rejectedPartial, { ok: false, reason: 'upload_not_applied' });
     } finally {
       fs.rmSync(rootDir, { recursive: true, force: true });
     }
