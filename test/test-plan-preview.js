@@ -222,6 +222,35 @@ test('AgentLoop waits for plan approval without consuming its execution time lim
   }
 });
 
+test('AgentLoop requires a fresh plan before retrying a completed step', async (t) => {
+  t.after(installChromeStub());
+  const events = [];
+  const bridgeClient = {
+    async queryAction({ planOnly }) {
+      events.push(planOnly ? 'plan' : 'action');
+      return { success: true, action: planOnly ? PLAN_JSON : { action: 'done', message: 'Finished' } };
+    },
+  };
+  const loop = new AgentLoop({
+    cdpController: createStubCdp(),
+    previewPlanBeforeRun: true,
+    onConfirmPlan: async () => {
+      events.push('approve');
+      return 'approve';
+    },
+  });
+
+  const result = await loop.start({
+    goal: 'Retry this goal',
+    targetTabId: 1,
+    bridgeClient,
+    resume: { step: 1, history: [], historyRetry: true },
+  });
+
+  assert.equal(result.success, true);
+  assert.deepEqual(events, ['plan', 'approve', 'action']);
+});
+
 test('AgentLoop stops without executing browser actions when plan is rejected', async () => {
   let executedActions = 0;
   const intervals = watchIntervals();

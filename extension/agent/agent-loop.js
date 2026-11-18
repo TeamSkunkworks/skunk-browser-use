@@ -930,7 +930,7 @@ export class AgentLoop {
     if (onConfirmRisky !== undefined) this.onConfirmRisky = typeof onConfirmRisky === 'function' ? onConfirmRisky : null;
     if (previewPlanBeforeRun !== undefined) this.previewPlanBeforeRun = previewPlanBeforeRun === true;
     if (onConfirmPlan !== undefined) this.onConfirmPlan = typeof onConfirmPlan === 'function' ? onConfirmPlan : null;
-    this.planApproved = Boolean(resume);
+    this.planApproved = Boolean(resume && !resume.historyRetry);
     this.riskyState = createRiskyState({
       allowedHosts: this.allowedHosts,
       confirmedOrigins: resume ? (confirmedOrigins ?? resume?.confirmedOrigins ?? []) : confirmedOrigins,
