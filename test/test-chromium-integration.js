@@ -4708,6 +4708,48 @@ run('업로드: 다중 점 확장자를 허용하고 change에서 열린 대화�
     }
   }));
 
+run('업로드: webkitdirectory 입력에 폴더를 올리면 첨부된 파일 수와 목록을 기준으로 성공을 보고한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-webkitdir-'));
+    const folder = path.join(rootDir, 'docdir');
+    const emptyFolder = path.join(rootDir, 'emptydir');
+    try {
+      fs.mkdirSync(folder);
+      fs.mkdirSync(emptyFolder);
+      fs.writeFileSync(path.join(folder, 'first.txt'), 'one');
+      fs.writeFileSync(path.join(folder, 'second.txt'), 'two');
+      await page.setContent('<input id="dir" type="file" webkitdirectory accept=".txt"><input id="empty" type="file" webkitdirectory>');
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refOf = (id) => snapshot.interactiveElements.find((el) => el.id === id).ref;
+
+      const blocked = await ctl.upload(TAB_ID, {
+        ref: refOf('dir'),
+        path: folder,
+        allowedContext: `Upload ${path.join(rootDir, 'otherdir')}`,
+      });
+      assert.deepStrictEqual(blocked, { ok: false, reason: 'path_not_allowed' });
+
+      const uploaded = await ctl.upload(TAB_ID, {
+        ref: refOf('dir'),
+        path: folder,
+        allowedContext: `Upload ${folder}`,
+      });
+      assert.equal(uploaded.ok, true, JSON.stringify(uploaded));
+      assert.deepStrictEqual(uploaded.target, { id: 'dir', name: '', ref: String(refOf('dir')) });
+      const attached = await page.$eval('#dir', (input) => Array.from(input.files, (f) => f.webkitRelativePath).sort());
+      assert.deepStrictEqual(attached, ['docdir/first.txt', 'docdir/second.txt']);
+
+      const empty = await ctl.upload(TAB_ID, {
+        ref: refOf('empty'),
+        path: emptyFolder,
+        allowedContext: `Upload ${emptyFolder}`,
+      });
+      assert.deepStrictEqual(empty, { ok: false, reason: 'upload_not_applied' });
+    } finally {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+  }));
+
 run('capturePanelShot: 1920×1080·DPR 2 화면을 크기 상한 안에서 캡처한다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await ctl.sendCommand({ tabId: TAB_ID }, 'Emulation.setDeviceMetricsOverride', {
