@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { modelScreenAllowed, modelScreenFrameFits, shouldSendModelFrame, MODEL_SCREEN_MAX_BYTES, MODEL_SCREEN_MAX_FRAMES_PER_RUN } from '../extension/agent/screen-capture.js';
+import { modelScreenAllowed, modelScreenFrameFits, shouldSendModelFrame, MODEL_SCREEN_MAX_BYTES, MODEL_SCREEN_MAX_FRAMES_PER_RUN, MODEL_SCREEN_MAX_SIDE } from '../extension/agent/screen-capture.js';
+import { CdpController } from '../extension/agent/cdp-controller.js';
 import { armStandbySession, claimStandbySession, setSessionFactory, resetSessionFactory } from '../bridge/server.js';
 import { AgySession } from '../bridge/agy-session.js';
 
@@ -92,4 +93,53 @@ test('screen frame is rejected when the session cannot view images', async () =>
     session.turn({ step: 1, url: 'https://example.test/', history: [], screenshot: { mimeType: 'image/jpeg', data: 'QUJD' } }),
     /Screen capture requires/,
   );
+});
+
+test('captureModelShot scales clip by devicePixelRatio so physical output stays within MODEL_SCREEN_MAX_SIDE', async () => {
+  const calls = [];
+  const ctl = new CdpController();
+  ctl.session = { tabId: 7, target: { tabId: 7 } };
+  let metricsResponse = {
+    cssVisualViewport: { pageX: 0, pageY: 2000, clientWidth: 1280, clientHeight: 800 },
+    visualViewport: { clientWidth: 1280, clientHeight: 800 },
+  };
+  let dprResponse = Promise.resolve({ result: { value: 2 } });
+  ctl.sendCommand = async (_target, method, params) => {
+    calls.push({ method, params });
+    if (method === 'Page.getLayoutMetrics') return metricsResponse;
+    if (method === 'Runtime.evaluate') return dprResponse;
+    if (method === 'Page.captureScreenshot') return { data: 'shot-data' };
+    throw new Error(`Unexpected method: ${method}`);
+  };
+
+  const shot = await ctl.captureModelShot(7);
+  assert.equal(shot, 'shot-data');
+  const captureCall = calls.find((call) => call.method === 'Page.captureScreenshot');
+  assert.deepEqual(captureCall.params.clip, {
+    x: 0,
+    y: 2000,
+    width: 1280,
+    height: 800,
+    scale: MODEL_SCREEN_MAX_SIDE / (1280 * 2),
+  });
+
+  calls.length = 0;
+  metricsResponse = {
+    cssVisualViewport: { pageX: 0, pageY: 0, clientWidth: 1280, clientHeight: 800 },
+    visualViewport: { clientWidth: 2560, clientHeight: 1600 },
+  };
+  dprResponse = Promise.reject(new Error('eval failed'));
+  await ctl.captureModelShot(7);
+  const fallbackCall = calls.find((call) => call.method === 'Page.captureScreenshot');
+  assert.equal(fallbackCall.params.clip.scale, MODEL_SCREEN_MAX_SIDE / (1280 * 2));
+
+  calls.length = 0;
+  metricsResponse = {
+    cssVisualViewport: { pageX: 0, pageY: 0, clientWidth: 400, clientHeight: 300 },
+    visualViewport: { clientWidth: 400, clientHeight: 300 },
+  };
+  dprResponse = Promise.resolve({ result: { value: 2 } });
+  await ctl.captureModelShot(7);
+  const smallCall = calls.find((call) => call.method === 'Page.captureScreenshot');
+  assert.equal(smallCall.params.clip.scale, 1);
 });
