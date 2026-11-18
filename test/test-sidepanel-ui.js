@@ -1730,6 +1730,47 @@ run('예약 알림으로 기록을 열 때 설정을 닫고 정확한 회차를 
   }),
 );
 
+run('예약 실행이 상한에 도달하면 오류로 기록하고 오류 알림을 보낸다', () =>
+  openSidepanel({ bridge: snapshotForever() }, async (page) => {
+    await waitForReady(page);
+    await page.evaluate(async () => {
+      const { createScheduledNotifications } = await import('./scheduled-notifications.js');
+      const notifications = createScheduledNotifications({
+        chromeApi: {
+          ...chrome,
+          runtime: { getURL: (path) => path },
+          notifications: { create: async (_id, options) => { window.__scheduledNotification = options; } },
+        },
+      });
+      const sendMessage = chrome.runtime.sendMessage;
+      chrome.runtime.sendMessage = async (message) => {
+        if (message.type !== 'SCHEDULED_RUN_FINISHED') return sendMessage(message);
+        window.__scheduledFinish = message;
+        return notifications.notifyResult(message);
+      };
+      window.__agyPortObjects[0].onMessage.emit({
+        type: 'TRIGGER_SCHEDULED_RUN',
+        shortcut: { id: 'budget-notification', title: '예약 이름', prompt: '예약 작업', maxTokens: 1 },
+      });
+    });
+    await page.waitForFunction(() => window.__scheduledNotification, null, { timeout: WAIT_MS });
+    const result = await page.evaluate(async () => {
+      const { RunHistoryStore } = await import('./run-history.js');
+      const thread = await new RunHistoryStore().get(window.__scheduledFinish.threadId);
+      return {
+        outcome: thread?.turns[0].outcome,
+        label: thread?.turns[0].label,
+        title: window.__scheduledNotification.title,
+      };
+    });
+    assert.deepStrictEqual(result, { outcome: 'error', label: '실패', title: '예약 작업에 오류가 발생했습니다' });
+    await waitForText(page, '.turn-error-title', '실패');
+    assert.strictEqual(await page.getAttribute('.turn-error', 'role'), 'alert');
+    assert.match(await page.textContent('.turn-error-text'), /토큰/);
+    assert.strictEqual(await page.locator('.btn-continue-turn').count(), 0);
+  }),
+);
+
 run('예약 실행은 옵션이 켜져 있고 성공하면 전용 탭만 닫는다', () =>
   openSidepanel({ bridge: answerWith('예약 완료') }, async (page) => {
     await waitForReady(page);
@@ -1772,11 +1813,40 @@ run('성공: 브리지가 done을 돌려주면 답변이 렌더링되고 기록�
   }),
 );
 
+run('실패 문구에 "중지"가 들어가도 실패 카드를 표시한다', () =>
+  openSidepanel({
+    bridge: bridgeHandler((ws, msg) => {
+      ws.send(JSON.stringify({ type: 'error', id: msg.id, error: '"중지" 버튼을 찾을 수 없습니다.' }));
+    }),
+    storage: { uiLocale: 'en' },
+  }, async (page) => {
+    await waitForReady(page);
+    await submitGoal(page, GOAL);
+    await waitForText(page, '.turn-error-text', '"중지" 버튼을 찾을 수 없습니다.');
+    assert.strictEqual(await page.getAttribute('.turn-error', 'role'), 'alert');
+    assert.strictEqual(await page.textContent('.turn-error-title'), 'Failed');
+  }),
+);
+
+run('사용자가 누르지 않아도 브리지의 stopped 응답은 오류 대신 중지로 표시한다', () =>
+  openSidepanel({
+    bridge: bridgeHandler((ws, msg) => {
+      ws.send(JSON.stringify({ type: 'stopped', id: msg.id, error: '브리지에서 실행을 중지했습니다.' }));
+    }),
+  }, async (page) => {
+    await waitForReady(page);
+    await submitGoal(page, GOAL);
+    await waitForText(page, '.turn-error-title', '중지');
+    assert.strictEqual(await page.textContent('.turn-error-text'), '브리지에서 실행을 중지했습니다.');
+    assert.strictEqual(await page.getAttribute('.turn-error', 'role'), 'status');
+  }),
+);
+
 run('상한 도달: 스텝 상한에 걸리면 상한 카드와 이어서 계속하기 버튼이 나오고, 누르면 새 턴이 시작된다', () =>
   openSidepanel({ bridge: snapshotForever(), storage: { interactiveMaxSteps: 1 } }, async (page) => {
     await waitForReady(page);
     await submitGoal(page, GOAL);
-    await waitForText(page, '.turn-error-title', '상한 도달');
+    await waitForText(page, '.turn-error-title', '스텝 상한 도달');
     await waitForText(page, '.turn-status-text', '1단계 · 상한 도달');
     await waitForText(page, '.turn-live-status', '1단계 · 상한 도달');
     assert.strictEqual(await page.getAttribute('.turn-error', 'role'), 'status');
@@ -1802,7 +1872,7 @@ run('이어서 하기: 원문 전체와 직전 진행 내역을 새 실행에 �
   return openSidepanel({ bridge: recordSnapshotsInto(received), storage: { interactiveMaxSteps: 1 } }, async (page) => {
     await waitForReady(page);
     await submitGoal(page, longGoal);
-    await waitForText(page, '.turn-error-title', '상한 도달');
+    await waitForText(page, '.turn-error-title', '스텝 상한 도달');
     await page.waitForSelector('.btn-continue-turn', { timeout: WAIT_MS });
     await page.click('.btn-continue-turn');
     await waitForCount(page, '.user-msg', 2);
@@ -1957,17 +2027,34 @@ run('기록의 단계부터 다시 실행: 중복 단계 버튼 방지·실행 �
   });
 });
 
-run('첫 질의 실패: 실행한 스텝이 없으면 단계 수를 세지 않고 중단됨으로 표시한다', () =>
+run('첫 질의 실패: 실행한 스텝이 없으면 단계 수를 세지 않고 실패로 표시한다', () =>
   openSidepanel({ bridge: failQueryWith('agy 응답을 받지 못했습니다.') }, async (page) => {
     await waitForReady(page);
     await submitGoal(page, GOAL);
     await waitForText(page, '.turn-error-text', 'agy 응답을 받지 못했습니다.');
     await waitForCount(page, '.agent-turn.is-running', 0);
     assert.strictEqual(await page.getAttribute('.turn-error', 'role'), 'alert');
-    await waitForText(page, '.turn-live-status', '중단됨');
-    assert.strictEqual(await page.textContent('.turn-status-text'), '중단됨');
+    await waitForText(page, '.turn-live-status', '실패');
+    assert.strictEqual(await page.textContent('.turn-status-text'), '실패');
   }),
 );
+
+run('실행 도중 질의 실패: 첫 단계를 마친 뒤 오류가 나면 실패 라벨과 경고를 표시한다', () => {
+  const error = 'agy CLI 질의 실패';
+  const bridge = bridgeHandler((ws, msg) => {
+    const result = msg.step === 1
+      ? { success: true, action: { action: 'snapshot', reason: '현재 화면 확인' }, usage: { totalTokens: 1 } }
+      : { success: false, error };
+    ws.send(JSON.stringify({ type: 'action_result', id: msg.id, ...result }));
+  });
+  return openSidepanel({ bridge, storage: { interactiveMaxSteps: 3 } }, async (page) => {
+    await waitForReady(page);
+    await submitGoal(page, GOAL);
+    await waitForText(page, '.turn-error[role="alert"] .turn-error-text', error);
+    await waitForText(page, '.turn-status-text', '1단계 · 실패');
+    await waitForText(page, '.step-list', '현재 화면 확인');
+  });
+});
 
 run('브리지 끊김: 질의 도중 연결이 끊기면 오류 카드가 나오고 연결 배너가 뜬다', () =>
   openSidepanel({ bridge: dropConnectionOnQuery() }, async (page) => {
@@ -1978,6 +2065,35 @@ run('브리지 끊김: 질의 도중 연결이 끊기면 오류 카드가 나오
     assert.strictEqual(await page.isDisabled('#btnSend'), true);
   }),
 );
+
+run('중지 후 예외: 사용자가 중지한 뒤 연결이 끊겨도 실패 대신 중지 카드를 표시한다', () => {
+  let activeWs = null;
+  let markQueryReceived = null;
+  const queryReceived = new Promise((resolve) => { markQueryReceived = resolve; });
+  const bridge = bridgeHandler((ws, msg) => {
+    if (msg.type === 'query_action') {
+      activeWs = ws;
+      markQueryReceived();
+    }
+  });
+  return openSidepanel({ bridge }, async (page) => {
+    await waitForReady(page);
+    await submitGoal(page, GOAL);
+    await queryReceived;
+    await page.waitForFunction(() => !document.getElementById('btnStop').classList.contains('hidden'), null, { timeout: WAIT_MS });
+    await page.click('#btnStop');
+    activeWs.close();
+    await waitForText(page, '.turn-error-title', '중지');
+    assert.strictEqual(await page.getAttribute('.turn-error', 'role'), 'status');
+    const threadId = await waitForThreadId(page);
+    const saved = await page.evaluate(async (id) => {
+      const { RunHistoryStore } = await import('./run-history.js');
+      const thread = await new RunHistoryStore().get(id);
+      return thread?.turns[0]?.outcome;
+    }, threadId);
+    assert.strictEqual(saved, 'stopped');
+  });
+});
 
 run('설정 서랍: 열면 배경이 inert가 되고 Tab·Shift+Tab이 서랍 안에서만 순환하며, 닫으면 배경이 풀리고 설정 버튼으로 돌아간다', () =>
   openSidepanel({}, async (page) => {
@@ -2814,7 +2930,7 @@ run('위험 동작 전 확인: 설정을 켜면 허용 호스트 입력창이 �
     await thirdCard.locator('.confirm-card-action').waitFor({ state: 'visible', timeout: WAIT_MS });
     assert.ok((await thirdCard.locator('.confirm-card-action').textContent()).includes('기존 탭 닫기'));
     await thirdCard.locator('[data-decision="stop"]').click();
-    await waitForText(page, '.turn-error-title', '작업 중지');
+    await waitForText(page, '.turn-error-title', '중지');
     assert.deepStrictEqual(await page.evaluate(() => window.__agyRemovedTabs), []);
   }),
 );
@@ -3005,7 +3121,7 @@ run('예약 실행에는 일시정지 버튼을 두지 않고, 일시정지 중 
     await page.click('#btnPause');
     await page.waitForFunction(() => !document.getElementById('btnResume').classList.contains('hidden'), null, { timeout: WAIT_MS });
     await page.click('#btnStop');
-    await waitForText(page, '.turn-error-title', '작업 중지');
+    await waitForText(page, '.turn-error-title', '중지');
     assert.ok(messages.some((m) => m.type === 'stop'));
     assert.strictEqual(await isHidden(page, 'btnSend'), false);
     assert.strictEqual(await isHidden(page, 'btnPause'), true);
@@ -3033,7 +3149,7 @@ run('언어: 영어 패널은 스텝 초과 태그를 Step limit으로 그리고
   openSidepanel({ bridge: snapshotForever(), storage: { uiLocale: 'en', interactiveMaxSteps: 1 } }, async (page) => {
     await waitForReady(page);
     await submitGoal(page, GOAL);
-    await waitForText(page, '.turn-error-title', 'Limit reached');
+    await waitForText(page, '.turn-error-title', 'Step limit reached');
     assert.deepStrictEqual(await page.locator('.agent-turn .step-tag').allTextContents(), ['Step limit']);
     assert.strictEqual(await page.locator('.agent-turn .step.is-fatal').count(), 1);
     await waitForThreadId(page);
