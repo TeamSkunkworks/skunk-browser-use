@@ -939,6 +939,10 @@ export function formatConsoleRow(row) {
 const CONSOLE_PREVIEW_LIMIT = 10;
 const CONSOLE_PREVIEW_DEPTH = 2;
 const CONSOLE_STACK_LIMIT = 5;
+const CONSOLE_LINE_LIMIT = 500;
+const CONSOLE_MIN_STACK_BUDGET = 220;
+const CONSOLE_STACK_FN_LIMIT = 40;
+const CONSOLE_STACK_URL_LIMIT = 60;
 
 function formatConsolePrimitive(obj) {
   if (!obj || typeof obj !== 'object') return '';
@@ -1018,9 +1022,10 @@ function formatConsoleNumberArg(arg, parseFn) {
 function formatConsoleArgs(args) {
   if (!Array.isArray(args) || args.length === 0) return '';
   const first = args[0];
-  if (args.length > 1 && first?.type === 'string' && typeof first.value === 'string' && /%[sdifoOc]/.test(first.value)) {
+  if (args.length > 1 && first?.type === 'string' && typeof first.value === 'string' && /%[sdifoOc%]/.test(first.value)) {
     let argIdx = 1;
-    const formatted = first.value.replace(/%([sdifoOc])/g, (match, spec) => {
+    const formatted = first.value.replace(/%([sdifoOc%])/g, (match, spec) => {
+      if (spec === '%') return '%';
       if (argIdx >= args.length) return match;
       const arg = args[argIdx++];
       if (spec === 'c') return '';
@@ -1034,17 +1039,28 @@ function formatConsoleArgs(args) {
   return args.map(formatConsoleArg).join(' ');
 }
 
-function formatConsoleStack(stackTrace) {
+function formatConsoleStack(stackTrace, budget = CONSOLE_LINE_LIMIT) {
   const frames = stackTrace?.callFrames;
   if (!Array.isArray(frames) || frames.length === 0) return '';
-  const shown = frames.slice(0, CONSOLE_STACK_LIMIT).map((frame) => {
-    const fn = frame?.functionName || '(anonymous)';
-    const url = frame?.url ? redactNetUrl(frame.url) : '<anonymous>';
+  const shown = [];
+  let used = 0;
+  const maxFrames = Math.min(frames.length, CONSOLE_STACK_LIMIT);
+  for (let i = 0; i < maxFrames; i += 1) {
+    const frame = frames[i];
+    const fn = clipText(String(frame?.functionName || '(anonymous)').replace(/[\r\n]+/g, ' '), CONSOLE_STACK_FN_LIMIT);
+    const url = frame?.url ? clipText(redactNetUrl(frame.url), CONSOLE_STACK_URL_LIMIT) : '<anonymous>';
     const line = Number.isFinite(frame?.lineNumber) ? frame.lineNumber + 1 : 0;
     const col = Number.isFinite(frame?.columnNumber) ? frame.columnNumber + 1 : 0;
-    return `at ${fn} (${url}:${line}:${col})`;
-  });
-  if (frames.length > CONSOLE_STACK_LIMIT) shown.push(`+${frames.length - CONSOLE_STACK_LIMIT} more`);
+    const entry = `at ${fn} (${url}:${line}:${col})`;
+    const remaining = frames.length - (i + 1);
+    const suffix = remaining > 0 ? ` +${remaining} more` : '';
+    const nextUsed = used + (shown.length > 0 ? 1 : 0) + entry.length;
+    if (nextUsed + suffix.length > budget) break;
+    shown.push(entry);
+    used = nextUsed;
+  }
+  const remaining = frames.length - shown.length;
+  if (remaining > 0) shown.push(`+${remaining} more`);
   return shown.join(' ');
 }
 
@@ -2226,7 +2242,7 @@ export class CdpController {
   }
 
   pushConsole(level, text) {
-    const line = clipText(String(text || '').replace(/[\r\n]+/g, ' '), 500);
+    const line = clipText(String(text || '').replace(/[\r\n]+/g, ' '), CONSOLE_LINE_LIMIT);
     this.consoleLogs.push({ level: String(level || 'log').replace(/[\r\n]+/g, ' '), text: line });
     if (this.consoleLogs.length > 80) this.consoleLogs.shift();
   }
@@ -2421,10 +2437,17 @@ export class CdpController {
           if (!source.sessionId && this.retiredExecutionContexts.has(contextId)) return;
           if (method === 'Runtime.consoleAPICalled') {
             const type = params?.type || 'log';
-            const text = formatConsoleArgs(params?.args);
+            const rawText = formatConsoleArgs(params?.args).replace(/[\r\n]+/g, ' ');
             const includeStack = type === 'trace' || type === 'assert';
-            const stack = includeStack ? formatConsoleStack(params?.stackTrace) : '';
-            this.pushConsole(type, [text, stack].filter(Boolean).join(' '));
+            if (includeStack && params?.stackTrace?.callFrames?.length) {
+              const maxTextLen = CONSOLE_LINE_LIMIT - CONSOLE_MIN_STACK_BUDGET - 1;
+              const text = rawText.length > maxTextLen ? clipText(rawText, maxTextLen) : rawText;
+              const stackBudget = text ? CONSOLE_LINE_LIMIT - text.length - 1 : CONSOLE_LINE_LIMIT;
+              const stack = formatConsoleStack(params.stackTrace, stackBudget);
+              this.pushConsole(type, [text, stack].filter(Boolean).join(' '));
+            } else {
+              this.pushConsole(type, rawText);
+            }
           } else {
             const details = params?.exceptionDetails || {};
             const exception = details.exception || {};

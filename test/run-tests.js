@@ -4097,6 +4097,33 @@ async function testConsoleFormattingPreviewPrimitivesAndTrace() {
         ],
       },
     });
+    const longUrl = `https://cdn.example.com/${'segment/'.repeat(25)}bundle.js?token=abc`;
+    listener({ tabId: 101 }, 'Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [
+        { type: 'string', value: '100%% done %s' },
+        { type: 'string', value: 'x' },
+      ],
+    });
+    listener({ tabId: 101 }, 'Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [
+        { type: 'string', value: '100%%' },
+        { type: 'string', value: 'x' },
+      ],
+    });
+    listener({ tabId: 101 }, 'Runtime.consoleAPICalled', {
+      type: 'trace',
+      args: [{ type: 'string', value: 'long-trace' }],
+      stackTrace: {
+        callFrames: Array.from({ length: 7 }, (_, idx) => ({
+          functionName: `longFunctionName_${idx}_${'x'.repeat(30)}`,
+          url: longUrl,
+          lineNumber: idx,
+          columnNumber: idx + 1,
+        })),
+      },
+    });
     const detail = ctl.consoleDetail();
     const lines = detail.split('\n');
     assert.strictEqual(lines[0], 'log: user ada id 7 int 42 flt 3.5');
@@ -4106,6 +4133,11 @@ async function testConsoleFormattingPreviewPrimitivesAndTrace() {
     assert.ok(lines[4].startsWith('trace: traced-call at inner (https://example.com/app.js:10:5) at outer (https://example.com/app.js:5:3)'));
     assert.ok(lines[4].includes('+1 more'));
     assert.ok(!lines[4].includes('secret=1'));
+    assert.strictEqual(lines[5], 'log: 100% done x');
+    assert.strictEqual(lines[6], 'log: 100% x');
+    assert.ok(lines[7].startsWith('trace: long-trace at '));
+    assert.match(lines[7], /\+\d+ more$/);
+    assert.ok(!lines[7].includes('token=abc'));
     assert.ok(lines.every((line) => line.length <= 520));
   } finally {
     await ctl.endSession().catch(() => {});
