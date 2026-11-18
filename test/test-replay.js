@@ -3,6 +3,27 @@ import { test } from 'node:test';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
 import { buildReplayScript, normalizeReplayPath, replayInputSlots } from '../extension/agent/replay.js';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
+test('replay and model handoff execute without plan approval when preview is enabled', async () => {
+  const replayPath = await record();
+  for (const changed of [false, true]) {
+    const h = harness({ changed });
+    let confirmations = 0;
+    h.bridge.queryAction = async (query) => {
+      h.queries.push(query);
+      return { success: true, action: h.queries.length === 1 ? { action: 'click', ref: 1 } : { action: 'done', message: 'Done' } };
+    };
+    const result = await h.run({
+      replayPath,
+      previewPlanBeforeRun: true,
+      onConfirmPlan: async () => { confirmations++; return 'approve'; },
+    });
+    assert.equal(result.success, true);
+    assert.equal(confirmations, 0);
+    assert.equal(h.actions.length, changed ? 2 : 1);
+    assert.equal(h.queries.length, changed ? 2 : 0);
+  }
+});
+
 
 function harness({ ref = 1, duplicate = false, changed = false, fail = false, input = false, echoLabel = false } = {}) {
   let completed = false;
