@@ -83,7 +83,6 @@ test('Inspector.targetCrashed rejects pending and subsequent commands without wa
   await assert.rejects(inflight, (err) => {
     assert.match(err.message, /탭 렌더러 충돌/);
     assert.doesNotMatch(err.message, /응답 시간 초과/);
-    assert.equal(err.isTargetCrashed, true);
     return true;
   });
   assert.ok(Date.now() - startedAt < 1000);
@@ -91,7 +90,7 @@ test('Inspector.targetCrashed rejects pending and subsequent commands without wa
   const callsBeforeSubsequent = commandCalls;
   await assert.rejects(
     controller.evaluate({ tabId }, '1 + 1'),
-    (err) => /탭 렌더러 충돌/.test(err.message) && err.isTargetCrashed === true,
+    /탭 렌더러 충돌/,
   );
   assert.equal(commandCalls, callsBeforeSubsequent);
 

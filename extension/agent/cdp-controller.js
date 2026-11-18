@@ -2457,9 +2457,7 @@ export class CdpController {
   }
 
   targetCrashedError(method) {
-    const err = new Error(method ? `탭 렌더러 충돌: ${method}` : '탭 렌더러 충돌');
-    err.isTargetCrashed = true;
-    return err;
+    return new Error(method ? `탭 렌더러 충돌: ${method}` : '탭 렌더러 충돌');
   }
 
   sendCommand(target, method, params = {}, timeoutMs = this.commandTimeoutMs, { deadline, signal } = {}) {

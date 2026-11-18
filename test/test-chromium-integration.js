@@ -5087,7 +5087,6 @@ run('Page.crash 이후 evaluate는 응답 시간 초과를 기다리지 않고 �
       (err) => {
         assert.match(err.message, /탭 렌더러 충돌/);
         assert.doesNotMatch(err.message, /응답 시간 초과/);
-        assert.equal(err.isTargetCrashed, true);
         return true;
       },
     );
