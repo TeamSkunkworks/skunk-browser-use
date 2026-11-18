@@ -465,6 +465,11 @@ doc.write('<p>BLANK-FRAME-PHRASE</p><table><tr><td>BlankCell</td></tr></table>')
 doc.close();
 </script>
 </body></html>`,
+  '/about-blank-budget': `<html><body>
+<main><p>Main host</p></main>
+${Array.from({ length: 8 }, (_, i) => `<iframe id="blank-${i}" style="width:120px;height:40px"></iframe>`).join('\n')}
+<iframe id="real-after" srcdoc="<p>SRCDOC-AFTER-BLANKS</p><table><tr><td>BudgetCell</td></tr></table>" style="width:420px;height:180px"></iframe>
+</body></html>`,
 };
 
 function crossOriginHostPage(port) {
@@ -4830,4 +4835,24 @@ run('contentDocument로 내용을 쓴 about:blank iframe은 wait visible·find·
     assert.ok(read.detail.includes('BLANK-FRAME-PHRASE'), read.detail);
     assert.ok(read.detail.includes('BlankCell'), read.detail);
     assert.ok(!read.detail.includes('읽지 못한 프레임'), read.detail);
+  }));
+
+run('빈 about:blank iframe 8개 뒤에 있는 srcdoc iframe도 예산에 밀리지 않고 read·find·wait 대상이 된다', () =>
+  withController('/about-blank-budget', async ({ ctl }) => {
+    const visible = await ctl.waitFor(TAB_ID, { text: 'SRCDOC-AFTER-BLANKS', timeoutMs: 1000 });
+    assert.equal(visible.ok, true, JSON.stringify(visible));
+    assert.equal(visible.detail, 'visible');
+
+    const hidden = await ctl.waitFor(TAB_ID, { text: 'SRCDOC-AFTER-BLANKS', state: 'hidden', timeoutMs: 300 });
+    assert.equal(hidden.ok, false, JSON.stringify(hidden));
+    assert.equal(hidden.reason, 'timeout');
+
+    const found = await ctl.find(TAB_ID, { query: 'SRCDOC-AFTER-BLANKS' });
+    assert.equal(found.ok, true, JSON.stringify(found));
+
+    const read = await ctl.readText(TAB_ID, {});
+    assert.equal(read.ok, true, JSON.stringify(read));
+    assert.ok(read.detail.includes('SRCDOC-AFTER-BLANKS'), read.detail);
+    assert.ok(read.detail.includes('BudgetCell'), read.detail);
+    assert.ok(read.detail.includes('읽지 못한 프레임: about:'), read.detail);
   }));

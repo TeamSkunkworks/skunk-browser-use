@@ -2704,6 +2704,8 @@ export class CdpController {
         frameUrl: child.url || '',
       });
     }
+    const isBlankCandidate = (cand) => !cand.frameUrl || cand.frameUrl === 'about:blank';
+    rawCandidates.sort((a, b) => Number(isBlankCandidate(a)) - Number(isBlankCandidate(b)));
 
     const labelOf = (cand) => cand.frameUrl || cand.frame?.id || cand.child?.sessionId || 'frame';
 
@@ -3733,8 +3735,7 @@ export class CdpController {
     for (const item of results) {
       if (item.value) blocks.push(item.value);
     }
-    const unreadFrames = unread.filter((url) => url !== 'about:blank');
-    if (unreadFrames.length) blocks.push(`[읽지 못한 프레임: ${unreadFrames.map((url) => redactNetUrl(url)).join(', ')}]`);
+    if (unread.length) blocks.push(`[읽지 못한 프레임: ${unread.map((url) => redactNetUrl(url)).join(', ')}]`);
     return blocks.join('\n');
   }
 
