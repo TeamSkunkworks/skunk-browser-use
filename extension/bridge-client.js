@@ -32,6 +32,7 @@ const QUERY_ACTION_FIELDS = [
   'allowedHosts',
   'userInstructions',
   'userNote',
+  'planOnly',
 ];
 
 const QUERY_ACTION_HISTORY_LIMIT = 8;

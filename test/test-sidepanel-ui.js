@@ -542,6 +542,34 @@ run('MCP 목표: 안전 모드는 허용 호스트에서도 위험 동작을 사
   });
 });
 
+run('실행 계획: 승인 대기 중 일시정지하면 카드를 닫고 재개 후 새 계획을 승인받는다', () => {
+  const queries = [];
+  const bridge = bridgeHandler((ws, msg) => {
+    queries.push(msg);
+    const action = msg.planOnly
+      ? { action: 'plan', goalSummary: msg.userNote || '현재 페이지 확인', estimatedSteps: 1 }
+      : { action: 'done', message: '실행 완료' };
+    ws.send(JSON.stringify({ type: 'action_result', id: msg.id, success: true, action }));
+  });
+  return openSidepanel({ storage: { previewPlanBeforeRun: true }, bridge }, async (page) => {
+    await waitForReady(page);
+    await submitGoal(page, '현재 페이지를 알려줘');
+    await waitForText(page, '.confirm-card-meta', '현재 페이지 확인');
+    await page.click('#btnPause');
+    await page.waitForSelector('#btnResume', { timeout: WAIT_MS });
+    assert.strictEqual(await page.locator('.confirm-card').count(), 0);
+    assert.deepStrictEqual(queries.map((query) => query.planOnly), [true]);
+
+    await page.fill('#promptInput', '제목만 확인');
+    await page.click('#btnResume');
+    await waitForText(page, '.confirm-card-meta', '제목만 확인');
+    assert.deepStrictEqual(queries.map((query) => query.planOnly), [true, true]);
+    await page.click('.confirm-card [data-decision="approve"]');
+    await page.waitForSelector('#btnSend', { timeout: WAIT_MS });
+    assert.deepStrictEqual(queries.map((query) => query.planOnly), [true, true, undefined]);
+  });
+});
+
 run('우클릭 목표: 새 패널은 준비된 뒤 선택 인용 초안을 표시하고 직접 보낼 때만 실행한다', () => {
   const received = [];
   const goal = buildContextMenuGoal({
@@ -2266,6 +2294,11 @@ run('단축키: 매월 일자가 비었거나 범위를 벗어나면 저장하�
 run('설정 백업: 내보낸 설정과 단축키를 다시 가져오면 복원되고 이름이 겹친 단축키는 덮어쓰지 않는다', () =>
   openSidepanel({ storage: { preferredEffort: 'low', confirmRiskyActions: true } }, async (page) => {
     await page.click('#btnOpenSettings');
+    await page.evaluate(async () => {
+      await chrome.storage.local.set({ previewPlanBeforeRun: true });
+      chrome.storage.onChanged.emit({ previewPlanBeforeRun: { newValue: true } }, 'local');
+    });
+    assert.strictEqual(await page.isChecked('#drawerPreviewPlanToggle'), true);
     await page.fill('#schedCmd', 'report');
     await page.fill('#schedPrompt', '주간 보고서 작성');
     await page.click('#btnCreateShortcut');
@@ -2287,7 +2320,7 @@ run('설정 백업: 내보낸 설정과 단축키를 다시 가져오면 복원�
       buffer: Buffer.from(JSON.stringify({
         format: 'agy-browser-use-settings',
         version: 1,
-        settings: { preferredEffort: 'high', confirmRiskyActions: false },
+        settings: { preferredEffort: 'high', confirmRiskyActions: false, previewPlanBeforeRun: false },
         shortcuts: [{ command: exported.shortcuts[0].command, prompt: '가져온 보고서', allowRisky: true }],
       })),
     });
@@ -2301,6 +2334,13 @@ run('설정 백업: 내보낸 설정과 단축키를 다시 가져오면 복원�
     );
     assert.strictEqual(await page.evaluate(async () => (await chrome.storage.local.get('confirmRiskyActions')).confirmRiskyActions), true);
     assert.strictEqual(await page.isChecked('#drawerConfirmRiskyActionsToggle'), true);
+    assert.strictEqual(await page.evaluate(async () => (await chrome.storage.local.get('previewPlanBeforeRun')).previewPlanBeforeRun), true);
+    assert.strictEqual(await page.isChecked('#drawerPreviewPlanToggle'), true);
+    await page.evaluate(async () => {
+      await chrome.storage.local.remove('previewPlanBeforeRun');
+      chrome.storage.onChanged.emit({ previewPlanBeforeRun: { oldValue: true } }, 'local');
+    });
+    assert.strictEqual(await page.isChecked('#drawerPreviewPlanToggle'), false);
     assert.strictEqual(await page.evaluate(async () => (await chrome.storage.local.get('savedShortcuts')).savedShortcuts[1].allowRisky), undefined);
 
     await page.setInputFiles('#settingsImportInput', {

@@ -443,7 +443,7 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS } = {})
 const ACTION_PROPERTIES = {
   action: {
     type: 'string',
-    enum: ['snapshot', 'click', 'click_at', 'double_click', 'right_click', 'drag', 'type', 'form_input', 'upload', 'scroll', 'press_key', 'hover', 'navigate', 'find', 'list_tabs', 'switch_tab', 'new_tab', 'close_tab', 'javascript', 'read_console', 'read_network', 'save_pdf', 'dialog', 'read', 'extract_table', 'wait', 'history', 'find_search', 'list_tools', 'call_tool', 'batch', 'done'],
+    enum: ['snapshot', 'click', 'click_at', 'double_click', 'right_click', 'drag', 'type', 'form_input', 'upload', 'scroll', 'press_key', 'hover', 'navigate', 'find', 'list_tabs', 'switch_tab', 'new_tab', 'close_tab', 'javascript', 'read_console', 'read_network', 'save_pdf', 'dialog', 'read', 'extract_table', 'wait', 'history', 'find_search', 'list_tools', 'call_tool', 'batch', 'done', 'plan'],
   },
   reason: { type: 'string', description: 'Brief internal rationale for choosing this action' },
   ref: { type: 'integer' },
@@ -531,6 +531,9 @@ export function actionSchemaFor(scope) {
     type: 'object',
     properties: {
       ...actionPropertiesFor(scope),
+      goalSummary: { type: 'string' },
+      expectedHosts: { type: 'array', items: { type: 'string' } },
+      estimatedSteps: { type: 'integer' },
       actions: {
         type: 'array',
         maxItems: MAX_BATCH_ACTIONS,
@@ -660,12 +663,46 @@ function* jsonCandidates(text) {
   }
 }
 
-export function extractAndValidateAction(rawOutput, scope = 'browser') {
+const PLAN_RESPONSE_SHAPE = '{ "action": "plan", "goalSummary": "...", "expectedHosts": ["..."], "estimatedSteps": <number>, "reason": "..." }';
+
+function normalizePlan(parsed) {
+  if (Array.isArray(parsed)) {
+    if (parsed.length !== 1) throw new Error('Plan must be a single JSON object');
+    parsed = parsed[0];
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Plan must be a single JSON object, but received non-object');
+  }
+  const actionName = typeof parsed.action === 'string' ? parsed.action.toLowerCase().trim() : '';
+  if (actionName !== 'plan') {
+    throw new Error(actionName
+      ? `Plan response must use action "plan", but received "${actionName}"`
+      : 'Plan response must use action "plan"');
+  }
+  const goalSummary = String(parsed.goalSummary || parsed.goal || '').trim();
+  if (!goalSummary) throw new Error('Plan needs a non-empty "goalSummary"');
+  const hostSource = Array.isArray(parsed.expectedHosts)
+    ? parsed.expectedHosts
+    : (typeof parsed.expectedHost === 'string' ? [parsed.expectedHost] : []);
+  const expectedHosts = hostSource
+    .filter((host) => typeof host === 'string')
+    .map((host) => host.trim())
+    .filter(Boolean);
+  const steps = Number(parsed.estimatedSteps);
+  const estimatedSteps = Number.isFinite(steps) && steps > 0 ? Math.round(steps) : null;
+  const reason = typeof parsed.reason === 'string' ? parsed.reason.trim() : '';
+  const plan = { action: 'plan', goalSummary, expectedHosts };
+  if (estimatedSteps != null) plan.estimatedSteps = estimatedSteps;
+  if (reason) plan.reason = reason;
+  return plan;
+}
+
+function extractValidated(rawOutput, normalize) {
   if (rawOutput && typeof rawOutput === 'object') {
     if (!Array.isArray(rawOutput) && rawOutput.structured_output && typeof rawOutput.structured_output === 'object') {
-      return normalizeAction(rawOutput.structured_output, scope);
+      return normalize(rawOutput.structured_output);
     }
-    return normalizeAction(rawOutput, scope);
+    return normalize(rawOutput);
   }
 
   let responseText = typeof rawOutput === 'string' ? rawOutput : String(rawOutput || '');
@@ -673,7 +710,7 @@ export function extractAndValidateAction(rawOutput, scope = 'browser') {
   try {
     const agyJson = JSON.parse(rawOutput);
     if (agyJson && agyJson.structured_output && typeof agyJson.structured_output === 'object') {
-      return normalizeAction(agyJson.structured_output, scope);
+      return normalize(agyJson.structured_output);
     }
     if (agyJson && typeof agyJson.response === 'string') {
       responseText = agyJson.response;
@@ -695,7 +732,7 @@ export function extractAndValidateAction(rawOutput, scope = 'browser') {
       return null;
     }
     try {
-      return normalizeAction(parsed, scope);
+      return normalize(parsed);
     } catch (error) {
       firstFailure ??= error;
       rejected.push(candidate);
@@ -714,6 +751,14 @@ export function extractAndValidateAction(rawOutput, scope = 'browser') {
   }
   if (!firstFailure) throw new Error('No JSON object found in response: ' + responseText.slice(0, 200));
   throw firstFailure;
+}
+
+export function extractAndValidateAction(rawOutput, scope = 'browser') {
+  return extractValidated(rawOutput, (parsed) => normalizeAction(parsed, scope));
+}
+
+export function extractAndValidatePlan(rawOutput) {
+  return extractValidated(rawOutput, normalizePlan);
 }
 
 function allowedActionsFor(scope) {
@@ -963,16 +1008,24 @@ export function reasoningFromStreamEvent(event) {
   return REASONING_KIND.test(String(kind || '')) ? firstText(step, REASONING_KIND_TEXT_FIELDS) : '';
 }
 
-export function actionFromResultEvent(event, scope = 'browser') {
+function valueFromResultEvent(event, extract) {
   if (!event || event.event !== 'result') return null;
   const result = event.result || {};
   if (result.structured_output && typeof result.structured_output === 'object') {
-    return extractAndValidateAction(result.structured_output, scope);
+    return extract(result.structured_output);
   }
   if (typeof result.response === 'string' && result.response.trim()) {
-    return extractAndValidateAction(result.response, scope);
+    return extract(result.response);
   }
   return null;
+}
+
+export function actionFromResultEvent(event, scope = 'browser') {
+  return valueFromResultEvent(event, (value) => extractAndValidateAction(value, scope));
+}
+
+export function planFromResultEvent(event) {
+  return valueFromResultEvent(event, extractAndValidatePlan);
 }
 
 const BROWSER_RESULT_ACTIONS = ['read', 'extract_table', 'javascript', 'call_tool', 'read_console', 'read_network', 'list_tabs', 'find_search', 'list_tools', 'save_pdf'];
@@ -1087,8 +1140,11 @@ export function buildSessionPreamble({ goal, threadContext, sessionNote, scope, 
   return prompt;
 }
 
-export function buildRetryPrompt(previousError) {
-  return `Your previous response failed validation: ${previousError}\nReply with one corrected action for the observation above.\n`;
+export function buildRetryPrompt(previousError, { planOnly = false } = {}) {
+  const corrected = planOnly
+    ? `Return one corrected plan: ${PLAN_RESPONSE_SHAPE}`
+    : 'Reply with one corrected action for the observation above.';
+  return `Your previous response failed validation: ${previousError}\n${corrected}\n`;
 }
 
 export function buildRunGoalPrompt(goal) {
@@ -1433,6 +1489,7 @@ export function buildObservation({
   shownLogFailures,
   userNote,
   previousTurnDiscarded,
+  planOnly,
 }) {
   const logs = selectPageLogs({ history, consoleText, networkText, shownLogFailures });
   const formattedLastResult = formatLastActionResult(lastResults);
@@ -1488,11 +1545,11 @@ ${fenceUntrusted(pageParts.join('\n'))}
   if (screenFile) {
     prompt += `\nA screenshot of the current page is in the working directory as ${screenFile}. View it with view_file before choosing the next action.\n`;
   }
-  if (toolNames.length) {
+  if (toolNames.length && !planOnly) {
     prompt += `\nPrefer call_tool when one of the site tools does the step.\n`;
   }
   if (overflow.trusted) prompt += `\n${overflow.trusted}\n`;
-  if (dialogMessage) {
+  if (dialogMessage && !planOnly) {
     prompt += `\nAnswer it with dialog { accept: true|false, text? } before any other action.\n`;
   }
   if (repeatNote) prompt += `\n${repeatNote}\n`;
@@ -1506,8 +1563,13 @@ ${fenceUntrusted(pageParts.join('\n'))}
     prompt += `\nRecent step results:\n${recentHistory.lines.join('')}`;
   }
   if (previousError) {
-    prompt += `\nYour previous response failed validation: ${previousError}\nReturn one corrected action.\n`;
+    const corrected = planOnly ? 'Return one corrected plan.' : 'Return one corrected action.';
+    prompt += `\nYour previous response failed validation: ${previousError}\n${corrected}\n`;
   }
-  prompt += `\nReply with the next action.\n`;
+  if (planOnly) {
+    prompt += `\nPLAN ONLY MODE (DO NOT EXECUTE ANY BROWSER ACTION): Do not return a browser action yet. Reply with a JSON object containing only your execution plan: ${PLAN_RESPONSE_SHAPE}.\n`;
+  } else {
+    prompt += `\nReply with the next action.\n`;
+  }
   return prompt;
 }
