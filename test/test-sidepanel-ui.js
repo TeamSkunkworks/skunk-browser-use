@@ -2021,15 +2021,15 @@ run('기록의 단계부터 다시 실행: 중복 단계 버튼 방지·실행 �
   });
 });
 
-run('첫 질의 실패: 실행한 스텝이 없으면 단계 수를 세지 않고 중단됨으로 표시한다', () =>
+run('첫 질의 실패: 실행한 스텝이 없으면 단계 수를 세지 않고 실패로 표시한다', () =>
   openSidepanel({ bridge: failQueryWith('agy 응답을 받지 못했습니다.') }, async (page) => {
     await waitForReady(page);
     await submitGoal(page, GOAL);
     await waitForText(page, '.turn-error-text', 'agy 응답을 받지 못했습니다.');
     await waitForCount(page, '.agent-turn.is-running', 0);
     assert.strictEqual(await page.getAttribute('.turn-error', 'role'), 'alert');
-    await waitForText(page, '.turn-live-status', '중단됨');
-    assert.strictEqual(await page.textContent('.turn-status-text'), '중단됨');
+    await waitForText(page, '.turn-live-status', '실패');
+    assert.strictEqual(await page.textContent('.turn-status-text'), '실패');
   }),
 );
 
@@ -3097,7 +3097,7 @@ run('언어: 영어 패널은 스텝 초과 태그를 Step limit으로 그리고
   openSidepanel({ bridge: snapshotForever(), storage: { uiLocale: 'en', interactiveMaxSteps: 1 } }, async (page) => {
     await waitForReady(page);
     await submitGoal(page, GOAL);
-    await waitForText(page, '.turn-error-title', 'Limit reached');
+    await waitForText(page, '.turn-error-title', 'Step limit reached');
     assert.deepStrictEqual(await page.locator('.agent-turn .step-tag').allTextContents(), ['Step limit']);
     assert.strictEqual(await page.locator('.agent-turn .step.is-fatal').count(), 1);
     await waitForThreadId(page);

@@ -1,14 +1,16 @@
+import { LIMIT_OUTCOME } from '../agent/limit-outcomes.js';
+
 export const messages = {
   ko: {
     'outcome.done': '성공',
     'outcome.error': '실패',
     'outcome.stopped': '중지',
     'outcome.paused': '상한 도달',
-    'outcome.paused_budget': '토큰 예산 도달',
-    'outcome.paused_steps': '스텝 상한 도달',
-    'outcome.paused_time': '실행 시간 초과',
-    'outcome.paused_read_chunks': '읽기 한도 도달',
-    'outcome.paused_stall': '페이지 변화 없음',
+    [`outcome.${LIMIT_OUTCOME.BUDGET}`]: '토큰 예산 도달',
+    [`outcome.${LIMIT_OUTCOME.STEPS}`]: '스텝 상한 도달',
+    [`outcome.${LIMIT_OUTCOME.TIME}`]: '실행 시간 초과',
+    [`outcome.${LIMIT_OUTCOME.READ_CHUNKS}`]: '읽기 한도 도달',
+    [`outcome.${LIMIT_OUTCOME.STALL}`]: '페이지 변화 없음',
     'outcome.needs_confirm': '확인 필요',
 
     'copyFeedback.failed': '실패',
@@ -121,11 +123,11 @@ export const messages = {
     'outcome.error': 'Failed',
     'outcome.stopped': 'Stopped',
     'outcome.paused': 'Limit reached',
-    'outcome.paused_budget': 'Token budget reached',
-    'outcome.paused_steps': 'Step limit reached',
-    'outcome.paused_time': 'Run time limit reached',
-    'outcome.paused_read_chunks': 'Read limit reached',
-    'outcome.paused_stall': 'Page stopped changing',
+    [`outcome.${LIMIT_OUTCOME.BUDGET}`]: 'Token budget reached',
+    [`outcome.${LIMIT_OUTCOME.STEPS}`]: 'Step limit reached',
+    [`outcome.${LIMIT_OUTCOME.TIME}`]: 'Run time limit reached',
+    [`outcome.${LIMIT_OUTCOME.READ_CHUNKS}`]: 'Read limit reached',
+    [`outcome.${LIMIT_OUTCOME.STALL}`]: 'Page stopped changing',
     'outcome.needs_confirm': 'Needs confirmation',
 
     'copyFeedback.failed': 'failed',

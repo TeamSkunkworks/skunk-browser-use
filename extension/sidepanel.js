@@ -5,6 +5,7 @@ import { BridgeClient } from './bridge-client.js';
 import { CdpController } from './agent/cdp-controller.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from './agent/scheduler.js';
 import { AgentLoop, describeRunResult } from './agent/agent-loop.js';
+import { LIMIT_OUTCOME } from './agent/limit-outcomes.js';
 import { MASKED_REPLAY_VALUE, buildReplayScript, replayInputSlots } from './agent/replay.js';
 import { METRICS_COLUMNS, describeTokenSuffix, formatDuration } from './agent/run-metrics.js';
 import { fillMetricsRows } from './metrics-table.js';
@@ -2274,7 +2275,7 @@ function promptUserRiskyConfirmation(turn, info) {
   });
 }
 
-const LIMIT_OUTCOMES = new Set(['paused_budget', 'paused_steps', 'paused_time', 'paused_read_chunks', 'paused_stall']);
+const LIMIT_OUTCOMES = new Set(Object.values(LIMIT_OUTCOME));
 
 function renderInThreadError(errorMessage, turn, options = {}) {
   errorMessage = secretVault.redact(errorMessage);

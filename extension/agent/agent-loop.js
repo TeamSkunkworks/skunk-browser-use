@@ -18,6 +18,7 @@ import {
 } from './risky-actions.js';
 import { normalizeUserNote } from '../user-instructions.js';
 import { mcpGoalActionError, mcpGoalHostAllowed, normalizeMcpAllowedHosts } from '../mcp-policy.js';
+import { LIMIT_OUTCOME } from './limit-outcomes.js';
 
 export { pageSignature, stallSignature };
 
@@ -778,7 +779,7 @@ export class AgentLoop {
     });
     this.onStatusChange({ status: 'error', text: reason });
     this.stop();
-    return { success: false, outcome: 'paused_budget', reason };
+    return { success: false, outcome: LIMIT_OUTCOME.BUDGET, reason };
   }
 
   async refreshSecretVault() {
@@ -1026,7 +1027,7 @@ export class AgentLoop {
           });
           this.onStatusChange({ status: 'error', text: reason });
           this.stop();
-          return { success: false, outcome: 'paused_steps', reason };
+          return { success: false, outcome: LIMIT_OUTCOME.STEPS, reason };
         }
 
         if (this.maxDurationMs && (Date.now() - this.runStartedAt) >= this.maxDurationMs) {
@@ -1043,7 +1044,7 @@ export class AgentLoop {
           });
           this.onStatusChange({ status: 'error', text: reason });
           this.stop();
-          return { success: false, outcome: 'paused_time', reason };
+          return { success: false, outcome: LIMIT_OUTCOME.TIME, reason };
         }
 
         const stepBackup = {
@@ -1181,7 +1182,7 @@ export class AgentLoop {
           });
           this.onStatusChange({ status: 'error', text: reason });
           this.stop();
-          return { success: false, outcome: 'paused_read_chunks', reason };
+          return { success: false, outcome: LIMIT_OUTCOME.READ_CHUNKS, reason };
         }
 
         if (this.maxUnchangedSteps && this.consecutiveUnchangedSignatures >= this.maxUnchangedSteps) {
@@ -1198,7 +1199,7 @@ export class AgentLoop {
           });
           this.onStatusChange({ status: 'error', text: reason });
           this.stop();
-          return { success: false, outcome: 'paused_stall', reason };
+          return { success: false, outcome: LIMIT_OUTCOME.STALL, reason };
         }
 
         this.lastElements = snapshot.interactiveElements || [];
