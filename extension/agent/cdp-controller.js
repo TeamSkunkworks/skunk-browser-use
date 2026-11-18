@@ -8,6 +8,9 @@ import { createSecretVault } from '../secret-values.js';
 
 export { PAGE_FINGERPRINT_SCRIPT };
 
+const PANEL_SHOT_MAX_SIDE = 1024;
+const PANEL_SHOT_MAX_LENGTH = 250000;
+
 function logIgnored(error) {
   console.debug('CDP command ignored:', error?.message || error);
 }
@@ -2437,22 +2440,6 @@ export class CdpController {
     return result?.result?.value;
   }
 
-  async captureJpeg(target, quality, maxLen, timeoutMs = this.commandTimeoutMs) {
-    let q = quality;
-    let data = '';
-    while (q >= 25) {
-      const shot = await this.sendCommand(target, 'Page.captureScreenshot', {
-        format: 'jpeg',
-        quality: q,
-        captureBeyondViewport: false,
-      }, timeoutMs);
-      data = shot?.data || '';
-      if (!maxLen || data.length <= maxLen) return data;
-      q -= 15;
-    }
-    return '';
-  }
-
   async capturePanelShot(tabId) {
     if (this.panelShotTimeouts >= 2) return '';
     return this.withSession(tabId, async (target) => {
@@ -2462,9 +2449,24 @@ export class CdpController {
           returnByValue: true,
         }, this.panelShotTimeoutMs);
         if (visibility?.result?.value === 'hidden') return '';
-        const image = await this.captureJpeg(target, 40, 250000, this.panelShotTimeoutMs);
+        const clip = await this.#captureViewportClip(target, PANEL_SHOT_MAX_SIDE);
+        if (!clip) return '';
+        for (const quality of [40, 25]) {
+          const shot = await this.sendCommand(target, 'Page.captureScreenshot', {
+            format: 'jpeg',
+            quality,
+            captureBeyondViewport: false,
+            clip,
+          }, this.panelShotTimeoutMs);
+          const data = shot?.data || '';
+          if (data.length <= PANEL_SHOT_MAX_LENGTH) {
+            this.panelShotTimeouts = 0;
+            return data;
+          }
+        }
         this.panelShotTimeouts = 0;
-        return image || '';
+        console.warn(`Panel screenshot exceeded the ${PANEL_SHOT_MAX_LENGTH}-character limit at JPEG quality 25.`);
+        return '';
       } catch (error) {
         if (error.isCommandTimeout) this.panelShotTimeouts += 1;
         return '';
@@ -2472,33 +2474,39 @@ export class CdpController {
     });
   }
 
+  async #captureViewportClip(target, maxSide) {
+    const [metrics, dprResult] = await Promise.all([
+      this.sendCommand(target, 'Page.getLayoutMetrics', {}, this.panelShotTimeoutMs),
+      this.sendCommand(target, 'Runtime.evaluate', {
+        expression: 'window.devicePixelRatio',
+        returnByValue: true,
+      }, this.panelShotTimeoutMs).catch(() => null),
+    ]);
+    const view = metrics?.cssVisualViewport || {};
+    const width = Math.round(view.clientWidth || 0);
+    const height = Math.round(view.clientHeight || 0);
+    if (width <= 0 || height <= 0) return null;
+    const evaluatedDpr = Number(dprResult?.result?.value);
+    const layoutDpr = metrics?.visualViewport?.clientWidth > 0
+      ? metrics.visualViewport.clientWidth / view.clientWidth
+      : 1;
+    const dpr = Number.isFinite(evaluatedDpr) && evaluatedDpr > 0
+      ? evaluatedDpr
+      : (Number.isFinite(layoutDpr) && layoutDpr > 0 ? layoutDpr : 1);
+    const scale = Math.min(1, maxSide / (Math.max(width, height) * dpr));
+    return { x: view.pageX || 0, y: view.pageY || 0, width, height, scale };
+  }
+
   async captureModelShot(tabId) {
     return this.withSession(tabId, async (target) => {
       try {
-        const [metrics, dprResult] = await Promise.all([
-          this.sendCommand(target, 'Page.getLayoutMetrics', {}, this.panelShotTimeoutMs),
-          this.sendCommand(target, 'Runtime.evaluate', {
-            expression: 'window.devicePixelRatio',
-            returnByValue: true,
-          }, this.panelShotTimeoutMs).catch(() => null),
-        ]);
-        const view = metrics?.cssVisualViewport || {};
-        const width = Math.round(view.clientWidth || 0);
-        const height = Math.round(view.clientHeight || 0);
-        if (width <= 0 || height <= 0) return '';
-        const evaluatedDpr = Number(dprResult?.result?.value);
-        const layoutDpr = view.clientWidth > 0 && metrics?.visualViewport?.clientWidth > 0
-          ? metrics.visualViewport.clientWidth / view.clientWidth
-          : 1;
-        const dpr = Number.isFinite(evaluatedDpr) && evaluatedDpr > 0
-          ? evaluatedDpr
-          : (Number.isFinite(layoutDpr) && layoutDpr > 0 ? layoutDpr : 1);
-        const scale = Math.min(1, MODEL_SCREEN_MAX_SIDE / (Math.max(width, height) * dpr));
+        const clip = await this.#captureViewportClip(target, MODEL_SCREEN_MAX_SIDE);
+        if (!clip) return '';
         const shot = await this.sendCommand(target, 'Page.captureScreenshot', {
           format: 'jpeg',
           quality: MODEL_SCREEN_JPEG_QUALITY,
           captureBeyondViewport: false,
-          clip: { x: view.pageX || 0, y: view.pageY || 0, width, height, scale },
+          clip,
         }, this.panelShotTimeoutMs);
         return shot?.data || '';
       } catch (_) {
