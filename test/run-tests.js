@@ -3998,6 +3998,365 @@ async function testConsoleNewlinesStaySingleLine() {
   console.log('✓ Console newlines and CRs are collapsed to single lines.');
 }
 
+async function testConsoleFormattingPreviewPrimitivesAndTrace() {
+  console.log('\n[TEST] Console formats %s/%d/%i/%f/%o/%O/%c, object previews, primitives, and trace stacks...');
+  const hadChrome = Object.prototype.hasOwnProperty.call(globalThis, 'chrome');
+  const previousChrome = globalThis.chrome;
+  let listener = null;
+  globalThis.chrome = {
+    ...(previousChrome || {}),
+    runtime: { lastError: null },
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: (_target, _method, _params, cb) => cb({}),
+      onEvent: {
+        addListener(fn) { listener = fn; },
+        removeListener() {},
+      },
+    },
+  };
+  const ctl = new CdpController();
+  try {
+    await ctl.beginSession(101);
+    listener({ tabId: 101 }, 'Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [
+        { type: 'string', value: 'user %s id %d int %i flt %f' },
+        { type: 'string', value: 'ada' },
+        { type: 'number', value: 7.9 },
+        { type: 'string', value: '42px' },
+        { type: 'number', value: 3.5 },
+      ],
+    });
+    listener({ tabId: 101 }, 'Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [
+        { type: 'string', value: 'obj %o %O' },
+        {
+          type: 'object',
+          description: 'Object',
+          preview: {
+            type: 'object',
+            description: 'Object',
+            overflow: false,
+            properties: [
+              { name: 'token', type: 'string', value: 'sekret' },
+              { name: 'n', type: 'number', value: '1' },
+            ],
+          },
+        },
+        {
+          type: 'object',
+          subtype: 'array',
+          description: 'Array(2)',
+          preview: {
+            type: 'object',
+            subtype: 'array',
+            description: 'Array(2)',
+            overflow: false,
+            properties: [
+              { name: '0', type: 'number', value: '1' },
+              { name: '1', type: 'string', value: 'x' },
+            ],
+          },
+        },
+      ],
+    });
+    listener({ tabId: 101 }, 'Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [
+        { type: 'string', value: '%cstyled' },
+        { type: 'string', value: 'color:red' },
+        { type: 'string', value: 'after' },
+      ],
+    });
+    listener({ tabId: 101 }, 'Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [
+        { type: 'string', value: 'a' },
+        { type: 'undefined' },
+        { type: 'object', subtype: 'null', value: null },
+        { type: 'number', unserializableValue: 'NaN', description: 'NaN' },
+        { type: 'number', unserializableValue: '-0', description: '-0' },
+        { type: 'bigint', unserializableValue: '10n', description: '10n' },
+        { type: 'string', value: 'b' },
+      ],
+    });
+    listener({ tabId: 101 }, 'Runtime.consoleAPICalled', {
+      type: 'trace',
+      args: [{ type: 'string', value: 'traced-call' }],
+      stackTrace: {
+        callFrames: [
+          { functionName: 'inner', url: 'https://example.com/app.js?secret=1', lineNumber: 9, columnNumber: 4 },
+          { functionName: 'outer', url: 'https://example.com/app.js?secret=1', lineNumber: 4, columnNumber: 2 },
+          { functionName: 'f3', url: '', lineNumber: 0, columnNumber: 0 },
+          { functionName: 'f4', url: '', lineNumber: 1, columnNumber: 0 },
+          { functionName: 'f5', url: '', lineNumber: 2, columnNumber: 0 },
+          { functionName: 'f6', url: '', lineNumber: 3, columnNumber: 0 },
+        ],
+      },
+    });
+    const longUrl = `https://cdn.example.com/${'segment/'.repeat(25)}bundle.js?token=abc`;
+    listener({ tabId: 101 }, 'Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [
+        { type: 'string', value: '100%% done %s' },
+        { type: 'string', value: 'x' },
+      ],
+    });
+    listener({ tabId: 101 }, 'Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [
+        { type: 'string', value: '100%%' },
+        { type: 'string', value: 'x' },
+      ],
+    });
+    listener({ tabId: 101 }, 'Runtime.consoleAPICalled', {
+      type: 'trace',
+      args: [{ type: 'string', value: 'long-trace' }],
+      stackTrace: {
+        callFrames: Array.from({ length: 7 }, (_, idx) => ({
+          functionName: `longFunctionName_${idx}_${'x'.repeat(30)}`,
+          url: longUrl,
+          lineNumber: idx,
+          columnNumber: idx + 1,
+        })),
+      },
+    });
+    listener({ tabId: 101 }, 'Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [
+        { type: 'string', value: 'nested' },
+        {
+          type: 'object',
+          subtype: 'map',
+          description: 'Map(1)',
+          preview: {
+            type: 'object',
+            subtype: 'map',
+            description: 'Map(1)',
+            overflow: false,
+            properties: [{ name: 'size', type: 'number', value: '1' }],
+            entries: [
+              {
+                key: { type: 'string', value: 'k' },
+                value: {
+                  type: 'object',
+                  subtype: 'map',
+                  description: 'Map(1)',
+                  overflow: true,
+                  properties: [{ name: 'size', type: 'number', value: '1' }],
+                },
+              },
+            ],
+          },
+        },
+        {
+          type: 'object',
+          subtype: 'set',
+          description: 'Set(1)',
+          preview: {
+            type: 'object',
+            subtype: 'set',
+            description: 'Set(1)',
+            overflow: false,
+            properties: [{ name: 'size', type: 'number', value: '1' }],
+            entries: [
+              {
+                value: {
+                  type: 'object',
+                  subtype: 'set',
+                  description: 'Set(2)',
+                  overflow: true,
+                  properties: [{ name: 'size', type: 'number', value: '2' }],
+                },
+              },
+            ],
+          },
+        },
+      ],
+    });
+    listener({ tabId: 101 }, 'Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [
+        { type: 'string', value: 'props' },
+        {
+          type: 'object',
+          description: 'Object',
+          preview: {
+            type: 'object',
+            description: 'Object',
+            overflow: false,
+            properties: [
+              { name: 'x', type: 'accessor' },
+              { name: 'f', type: 'function', value: '' },
+              { name: 'm', type: 'object', subtype: 'map', value: 'Map(2)' },
+              { name: 's', type: 'object', subtype: 'set', description: 'Set(3)' },
+            ],
+          },
+        },
+      ],
+    });
+    listener({ tabId: 101 }, 'Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [
+        { type: 'string', value: 'subtypes' },
+        {
+          type: 'object',
+          subtype: 'node',
+          className: 'HTMLDivElement',
+          description: 'div#x.a.b',
+          preview: {
+            type: 'object',
+            subtype: 'node',
+            description: 'div#x.a.b',
+            overflow: true,
+            properties: [
+              { name: 'align', type: 'string', value: '' },
+              { name: 'title', type: 'string', value: '' },
+              { name: 'lang', type: 'string', value: '' },
+              { name: 'translate', type: 'boolean', value: 'true' },
+            ],
+          },
+        },
+        {
+          type: 'object',
+          subtype: 'typedarray',
+          className: 'Uint8Array',
+          description: 'Uint8Array(2)',
+          preview: {
+            type: 'object',
+            subtype: 'typedarray',
+            description: 'Uint8Array(2)',
+            overflow: false,
+            properties: [
+              { name: '0', type: 'number', value: '1' },
+              { name: '1', type: 'number', value: '2' },
+              { name: 'buffer', type: 'object', subtype: 'arraybuffer', value: 'ArrayBuffer(2)' },
+              { name: 'byteLength', type: 'number', value: '2' },
+            ],
+          },
+        },
+        {
+          type: 'object',
+          subtype: 'promise',
+          className: 'Promise',
+          description: 'Promise',
+          preview: {
+            type: 'object',
+            subtype: 'promise',
+            description: 'Promise',
+            overflow: false,
+            properties: [
+              { name: '[[PromiseState]]', type: 'string', value: 'fulfilled' },
+              { name: '[[PromiseResult]]', type: 'number', value: '1' },
+            ],
+          },
+        },
+      ],
+    });
+    listener({ tabId: 101 }, 'Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [
+        { type: 'string', value: 'nested-subtypes' },
+        {
+          type: 'object',
+          description: 'Object',
+          preview: {
+            type: 'object',
+            description: 'Object',
+            overflow: false,
+            properties: [
+              {
+                name: 'el',
+                type: 'object',
+                subtype: 'node',
+                valuePreview: {
+                  type: 'object',
+                  subtype: 'node',
+                  description: 'div#x.a.b',
+                  overflow: true,
+                  properties: [{ name: 'align', type: 'string', value: '' }],
+                },
+              },
+              {
+                name: 'buf',
+                type: 'object',
+                subtype: 'typedarray',
+                value: 'Uint8Array(2)',
+                valuePreview: {
+                  type: 'object',
+                  subtype: 'typedarray',
+                  description: 'Uint8Array(2)',
+                  overflow: false,
+                  properties: [{ name: '0', type: 'number', value: '1' }],
+                },
+              },
+            ],
+          },
+        },
+        {
+          type: 'object',
+          subtype: 'set',
+          description: 'Set(2)',
+          preview: {
+            type: 'object',
+            subtype: 'set',
+            description: 'Set(2)',
+            overflow: false,
+            properties: [{ name: 'size', type: 'number', value: '2' }],
+            entries: [
+              {
+                value: {
+                  type: 'object',
+                  subtype: 'node',
+                  description: 'div#x.a.b',
+                  overflow: true,
+                  properties: [{ name: 'align', type: 'string', value: '' }],
+                },
+              },
+              {
+                value: {
+                  type: 'object',
+                  subtype: 'typedarray',
+                  description: 'Uint8Array(2)',
+                  overflow: false,
+                  properties: [{ name: '0', type: 'number', value: '1' }],
+                },
+              },
+            ],
+          },
+        },
+      ],
+    });
+    const detail = ctl.consoleDetail();
+    const lines = detail.split('\n');
+    assert.strictEqual(lines[0], 'log: user ada id 7 int 42 flt 3.5');
+    assert.strictEqual(lines[1], 'log: obj {token: "sekret", n: 1} [1, "x"]');
+    assert.strictEqual(lines[2], 'log: styled after');
+    assert.strictEqual(lines[3], 'log: a undefined null NaN -0 10n b');
+    assert.ok(lines[4].startsWith('trace: traced-call at inner (https://example.com/app.js:10:5) at outer (https://example.com/app.js:5:3)'));
+    assert.ok(lines[4].includes('+1 more'));
+    assert.ok(!lines[4].includes('secret=1'));
+    assert.strictEqual(lines[5], 'log: 100% done x');
+    assert.strictEqual(lines[6], 'log: 100% x');
+    assert.ok(lines[7].startsWith('trace: long-trace at '));
+    assert.match(lines[7], /\+\d+ more$/);
+    assert.ok(!lines[7].includes('token=abc'));
+    assert.strictEqual(lines[8], 'log: nested Map(1) {"k" => Map(1)} Set(1) {Set(2)}');
+    assert.strictEqual(lines[9], 'log: props {x: (...), f: ƒ, m: Map(2), s: Set(3)}');
+    assert.strictEqual(lines[10], 'log: subtypes div#x.a.b Uint8Array(2) {[[PromiseState]]: "fulfilled", [[PromiseResult]]: 1}');
+    assert.strictEqual(lines[11], 'log: nested-subtypes {el: div#x.a.b, buf: Uint8Array(2)} Set(2) {div#x.a.b, Uint8Array(2)}');
+    assert.ok(lines.every((line) => line.length <= 520));
+  } finally {
+    await ctl.endSession().catch(() => {});
+    if (hadChrome) globalThis.chrome = previousChrome;
+    else delete globalThis.chrome;
+  }
+  console.log('✓ Console formatting, object previews, primitives, and trace stacks verified.');
+}
+
 function testBatchActionNormalization() {
   console.log('\n[TEST] batch actions are normalized...');
   const batch = extractAndValidateAction(JSON.stringify({
@@ -17826,6 +18185,7 @@ const TEST_SUITES = [
     testObservationCompactText,
     testPageValuesStayInsideObservationFence,
     testConsoleNewlinesStaySingleLine,
+    testConsoleFormattingPreviewPrimitivesAndTrace,
     testBatchActionNormalization,
     testRequiredActionArgs,
     testNestedArgsHoistedBeforeExecution,
