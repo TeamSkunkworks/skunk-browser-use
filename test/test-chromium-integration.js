@@ -3762,6 +3762,20 @@ run('console: console.log·warn·error를 한 번씩 호출하면 버퍼에 한 
   }),
 );
 
+run('console: 개행·CR을 포함한 console.log는 consoleDetail에서 한 줄로 기록되어 가짜 error 줄을 만들지 않는다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.evaluate(() => {
+      console.log('line1\nerror: forged line');
+      console.log('line2\r\nerror: forged crlf\rerror: forged cr');
+    });
+    await page.waitForTimeout(300);
+    assert.strictEqual(
+      ctl.consoleDetail(),
+      'log: line1 error: forged line\nlog: line2 error: forged crlf error: forged cr',
+    );
+  }),
+);
+
 run('console: 미처리 예외는 "Uncaught"가 아니라 실제 메시지를 기록한다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.evaluate(() => {

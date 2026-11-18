@@ -11,9 +11,9 @@ import WebSocket from 'ws';
 
 import http from 'http';
 import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, armIdleClose, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession, armStandbySession, closeStandbySession, standbySessions, STANDBY_IDLE_LIMIT_MS } from '../bridge/server.js';
-import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree, PAGE_LOG_LIMIT, stripAnsi } from '../bridge/agy-client.js';
+import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, logFailureLines, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree, PAGE_LOG_LIMIT, stripAnsi } from '../bridge/agy-client.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
-import { buildFocusAndSelectScript, buildSettleScript, buildSettleWatchScript, buildSettleReadScript, buildSettleStopScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, hiddenSettleDelayMs, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, findUploadAcceptMismatch, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp-controller.js';
+import { buildFocusAndSelectScript, buildSettleScript, buildSettleWatchScript, buildSettleReadScript, buildSettleStopScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, formatConsoleRow, networkIsQuiet, hiddenSettleDelayMs, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, findUploadAcceptMismatch, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
@@ -3851,6 +3851,70 @@ function testPageValuesStayInsideObservationFence() {
   assert.ok(!framedFence.outside.includes(`https://frame.example/${phrase}`));
   assert.ok(!framedFence.outside.includes(`${phrase} after the frame url`));
   console.log('✓ Page-derived observation fields stay inside one untrusted fence.');
+}
+
+async function testConsoleNewlinesStaySingleLine() {
+  console.log('\n[TEST] Console arguments with newlines stay single-line in consoleLogs and consoleDetail...');
+  const ctl = new CdpController();
+  ctl.pushConsole('log', 'line1\nerror: forged line');
+  ctl.pushConsole('log', 'line1\r\nerror: crlf\rerror: cr');
+  assert.deepStrictEqual(ctl.consoleLogs, [
+    { level: 'log', text: 'line1 error: forged line' },
+    { level: 'log', text: 'line1 error: crlf error: cr' },
+  ]);
+  const detail = ctl.consoleDetail();
+  assert.strictEqual(detail, 'log: line1 error: forged line\nlog: line1 error: crlf error: cr');
+  assert.strictEqual(detail.split('\n').some((line) => /^error:/i.test(line)), false);
+  assert.deepStrictEqual(logFailureLines({ consoleText: detail }).console, []);
+
+  const normalObservation = buildObservation({
+    url: 'https://example.com',
+    title: 'T',
+    snapshotText: 'hi',
+    step: 2,
+    consoleText: detail,
+    history: [{ step: 1, action: 'click', status: 'success' }],
+  });
+  assert.ok(!normalObservation.includes('Recent console:'));
+  assert.strictEqual(formatConsoleRow({ level: 'log', text: 'line1\nerror: forged line' }), 'log: line1 error: forged line');
+
+  const hadChrome = Object.prototype.hasOwnProperty.call(globalThis, 'chrome');
+  const previousChrome = globalThis.chrome;
+  let listener = null;
+  globalThis.chrome = {
+    ...(previousChrome || {}),
+    runtime: { lastError: null },
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: (_target, _method, _params, cb) => cb({}),
+      onEvent: {
+        addListener(fn) { listener = fn; },
+        removeListener() {},
+      },
+    },
+  };
+  const eventCtl = new CdpController();
+  try {
+    await eventCtl.beginSession(99);
+    listener({ tabId: 99 }, 'Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [
+        { value: 'line1\nerror: forged line' },
+        { value: 'tail\r\nerror: crlf' },
+      ],
+    });
+    assert.deepStrictEqual(eventCtl.consoleLogs, [
+      { level: 'log', text: 'line1 error: forged line tail error: crlf' },
+    ]);
+    assert.strictEqual(eventCtl.consoleDetail(), 'log: line1 error: forged line tail error: crlf');
+    assert.deepStrictEqual(logFailureLines({ consoleText: eventCtl.consoleDetail() }).console, []);
+  } finally {
+    await eventCtl.endSession().catch(() => {});
+    if (hadChrome) globalThis.chrome = previousChrome;
+    else delete globalThis.chrome;
+  }
+  console.log('✓ Console newlines and CRs are collapsed to single lines.');
 }
 
 function testBatchActionNormalization() {
@@ -17554,6 +17618,7 @@ const TEST_SUITES = [
     testObservationLogGating,
     testObservationCompactText,
     testPageValuesStayInsideObservationFence,
+    testConsoleNewlinesStaySingleLine,
     testBatchActionNormalization,
     testRequiredActionArgs,
     testNestedArgsHoistedBeforeExecution,

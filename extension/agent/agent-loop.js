@@ -1,4 +1,4 @@
-import { formatNetworkRow, isUploadPathAllowed } from './cdp-controller.js';
+import { formatConsoleRow, formatNetworkRow, isUploadPathAllowed } from './cdp-controller.js';
 import { ignoreErrorAsync } from './ignore-error.js';
 import { hashText, pageSignature, stallSignature } from './page-fingerprint.js';
 import { clipSnippet, clipText, publicPageUrl } from './page-tools.js';
@@ -241,7 +241,7 @@ function urlsEqualIgnoreHash(a, b) {
 
 function pageLogs(snapshot) {
   const consoleText = Array.isArray(snapshot?.consoleLogs)
-    ? snapshot.consoleLogs.map((row) => `${row.level || 'log'}: ${row.text || ''}`).join('\n')
+    ? snapshot.consoleLogs.map(formatConsoleRow).join('\n')
     : String(snapshot?.consoleText || '');
   const networkText = Array.isArray(snapshot?.networkLogs)
     ? snapshot.networkLogs.map(formatNetworkRow).join('\n')

@@ -813,6 +813,12 @@ async function runLimited(items, limit, fn) {
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
 }
 
+export function formatConsoleRow(row) {
+  const level = String(row?.level || 'log').replace(/[\r\n]+/g, ' ');
+  const text = String(row?.text || '').replace(/[\r\n]+/g, ' ');
+  return `${level}: ${text}`;
+}
+
 export function formatNetworkRow(row) {
   const parts = [row.method, row.status, row.url];
   if (row.redirectTo) parts.push(`→ ${row.redirectTo}`);
@@ -1948,8 +1954,8 @@ export class CdpController {
   }
 
   pushConsole(level, text) {
-    const line = clipText(String(text || ''), 500);
-    this.consoleLogs.push({ level: String(level || 'log'), text: line });
+    const line = clipText(String(text || '').replace(/[\r\n]+/g, ' '), 500);
+    this.consoleLogs.push({ level: String(level || 'log').replace(/[\r\n]+/g, ' '), text: line });
     if (this.consoleLogs.length > 80) this.consoleLogs.shift();
   }
 
@@ -1995,7 +2001,7 @@ export class CdpController {
   }
 
   consoleDetail() {
-    const lines = this.consoleLogs.slice(-40).map((row) => `${row.level}: ${row.text}`);
+    const lines = this.consoleLogs.slice(-40).map(formatConsoleRow);
     return lines.join('\n') || '(empty)';
   }
 
