@@ -4552,7 +4552,6 @@ run('업로드: 다중 점 확장자를 허용하고 change에서 열린 대화�
     }
   }));
 
-<<<<<<< HEAD
 run('captureModelShot: DPR 2 화면에서도 출력 이미지의 긴 변이 1024px 상한을 넘지 않는다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent('<body style="margin:0;height:3000px"><h1>Scrollable</h1></body>');
@@ -4579,7 +4578,8 @@ run('captureModelShot: DPR 2 화면에서도 출력 이미지의 긴 변이 1024
     const mediumSize = jpegPixelSize(bytesFromBase64(mediumShot));
     assert.deepStrictEqual(mediumSize, { width: 1024, height: 768 });
     assert.ok(Math.max(mediumSize.width, mediumSize.height) <= MODEL_SCREEN_MAX_SIDE);
-=======
+  }));
+
 run('이미지맵(<img usemap> + <area href>) 링크를 수집해 관찰과 클릭에 반영한다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent(`
@@ -4613,5 +4613,4 @@ run('이미지맵(<img usemap> + <area href>) 링크를 수집해 관찰과 클�
     const clicked = await ctl.click(TAB_ID, { ref: area.ref });
     assert.equal(clicked.ok, true, JSON.stringify(clicked));
     assert.equal(await page.evaluate(() => window.__clickedArea), 'area1');
->>>>>>> origin/main
   }));
