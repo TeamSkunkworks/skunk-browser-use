@@ -380,10 +380,11 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
     }
     const coverable = el.ownerDocument === document || Boolean(el.ownerDocument && el.ownerDocument.elementFromPoint);
     function hitsTargetAt(point) {
-      const hit = deepFromPoint(el.ownerDocument, point.x, point.y);
+      const p = { x: Math.round(point.x), y: Math.round(point.y) };
+      const hit = deepFromPoint(el.ownerDocument, p.x, p.y);
       return {
         hit,
-        ok: hitOwns(hit, el) || (host && hitOwns(hit, host)) || slottedHitOwns(hit, target, point),
+        ok: hitOwns(hit, el) || (host && hitOwns(hit, host)) || slottedHitOwns(hit, target, p),
       };
     }
     function findUncoveredPoint() {

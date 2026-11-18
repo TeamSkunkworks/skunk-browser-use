@@ -478,6 +478,10 @@ setTimeout(() => {
 <button id="frac-hit-btn" data-agy-ref="33" style="position:absolute;top:121.4px;left:40px;width:160px;height:100px" onclick="document.body.dataset.frac='1'">소수점 적중</button>
 <button id="frac-miss-btn" data-agy-ref="34" style="position:absolute;top:120.8px;left:220px;width:160px;height:100px" onclick="document.body.dataset.fracBlocked='1'">소수점 가려짐</button>
 </body></html>`,
+  '/fixed-header-fractional-center': `<html><body style="margin:0;height:400px">
+<header id="hdr" style="position:fixed;top:0;left:0;right:0;height:220.3px;z-index:10;background:#eee">헤더</header>
+<button id="frac-center-btn" data-agy-ref="35" style="position:absolute;top:170.4px;left:40px;width:160px;height:100px" onclick="document.body.dataset.fracCenter='1'">소수점 중심</button>
+</body></html>`,
   '/hidden-wrapper': `<html><body><main><button>보임</button><div style="opacity: 0"><input type="checkbox" aria-label="숨김 동의"></div><div style="opacity: 0"><p><input type="checkbox" aria-label="깊은 숨김 동의"></p></div></main></body></html>`,
   '/text-panels': `<html><body>
 <nav><a id="t1" href="#">소개</a> <a id="t2" href="#">가격</a></nav>
@@ -2750,6 +2754,14 @@ run('fixed 헤더 하단이 소수점 좌표여도 반올림된 정수 클릭 �
     assert.equal(miss.ok, false, JSON.stringify(miss));
     assert.equal(miss.reason, 'covered', JSON.stringify(miss));
     assert.equal(await page.evaluate(() => document.body.dataset.fracBlocked || ''), '');
+  }),
+);
+
+run('fixed 헤더 하단 바로 아래에 중심 y가 걸쳐도 반올림된 클릭 좌표 기준으로 우회해 실제 클릭이 도달한다', () =>
+  withController('/fixed-header-fractional-center', async ({ page, ctl }) => {
+    const res = await ctl.click(TAB_ID, { ref: '35' });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(await page.evaluate(() => document.body.dataset.fracCenter), '1');
   }),
 );
 
