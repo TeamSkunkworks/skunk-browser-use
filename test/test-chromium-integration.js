@@ -467,6 +467,47 @@ setTimeout(() => {
 <a id="icon-link" data-agy-ref="20" href="#icon" style="position:relative;display:block;width:0;height:0" onclick="event.preventDefault();document.body.dataset.icon='1'"><span style="position:absolute;left:-10px;top:-10px;width:24px;height:24px"></span></a>
 <button id="vis-btn" data-agy-ref="21" style="visibility:hidden;width:80px;height:32px;margin-top:32px" onclick="document.body.dataset.btn='1'"><span style="visibility:visible;display:inline-block;width:40px;height:20px">자식</span></button>
 </body></html>`,
+  '/fixed-header-partial-cover': `<html><body style="margin:0;height:400px">
+<header id="hdr" style="position:fixed;top:0;left:0;right:0;height:220px;z-index:10;background:#eee">헤더</header>
+<button id="pay-btn" data-agy-ref="30" style="position:absolute;top:150px;left:40px;width:160px;height:100px" onclick="document.body.dataset.pay='1'">결제</button>
+<button id="full-covered-btn" data-agy-ref="31" style="position:absolute;top:40px;left:40px;width:160px;height:100px" onclick="document.body.dataset.blocked='1'">가려짐</button>
+<button id="thin-edge-btn" data-agy-ref="32" style="position:absolute;top:122px;left:220px;width:160px;height:100px" onclick="document.body.dataset.thin='1'">얇은 가장자리</button>
+</body></html>`,
+  '/fixed-header-fractional-cover': `<html><body style="margin:0;height:400px">
+<header id="hdr" style="position:fixed;top:0;left:0;right:0;height:220.3px;z-index:10;background:#eee">헤더</header>
+<button id="frac-hit-btn" data-agy-ref="33" style="position:absolute;top:121.4px;left:40px;width:160px;height:100px" onclick="document.body.dataset.frac='1'">소수점 적중</button>
+<button id="frac-miss-btn" data-agy-ref="34" style="position:absolute;top:120.8px;left:220px;width:160px;height:100px" onclick="document.body.dataset.fracBlocked='1'">소수점 가려짐</button>
+</body></html>`,
+  '/fixed-header-fractional-center': `<html><body style="margin:0;height:400px">
+<header id="hdr" style="position:fixed;top:0;left:0;right:0;height:220.3px;z-index:10;background:#eee">헤더</header>
+<button id="frac-center-btn" data-agy-ref="35" style="position:absolute;top:170.4px;left:40px;width:160px;height:100px" onclick="document.body.dataset.fracCenter='1'">소수점 중심</button>
+</body></html>`,
+  '/iframe-fractional-host': `<html><body style="margin:0;height:500px">
+<iframe id="frac-frame" src="/iframe-fractional-child" style="position:absolute;left:20.4px;top:100.6px;width:440px;height:320px;border:0"></iframe>
+</body></html>`,
+  '/iframe-fractional-child': `<html><body style="margin:0;height:320px">
+<header id="hdr" style="position:fixed;top:0;left:0;right:0;height:119.9px;z-index:10;background:#eee">헤더</header>
+<button id="iframe-frac-partial" data-agy-ref="36" style="position:absolute;top:69.6px;left:20px;width:160px;height:100px" onclick="document.body.dataset.iframePartial='1'">프레임 부분 가림</button>
+<button id="iframe-frac-missed" data-agy-ref="37" style="position:absolute;top:20.1px;left:200px;width:160px;height:100px" onclick="document.body.dataset.iframeMissed='1'">프레임 가려짐</button>
+</body></html>`,
+  '/fixed-header-position-sensitive': `<html><body style="margin:0;height:400px">
+<header id="hdr" style="position:fixed;top:0;left:0;right:0;height:220px;z-index:10;background:#eee">헤더</header>
+<input id="range-slider" data-agy-ref="38" type="range" min="0" max="100" value="50" style="position:absolute;top:150px;left:40px;width:160px;height:100px">
+<canvas id="draw-canvas" data-agy-ref="39" width="160" height="100" style="position:absolute;top:150px;left:220px;width:160px;height:100px" onclick="document.body.dataset.canvasClicked='1'"></canvas>
+<select id="multi-select" data-agy-ref="40" multiple size="5" style="position:absolute;top:150px;left:400px;width:160px;height:100px"><option value="A">A</option><option value="B">B</option><option value="C" selected>C</option><option value="D">D</option><option value="E">E</option></select>
+<canvas id="role-canvas" data-agy-ref="49" role="button" width="160" height="100" style="position:absolute;top:150px;left:580px;width:160px;height:100px" onclick="document.body.dataset.roleCanvasClicked='1'"></canvas>
+</body></html>`,
+  '/fixed-header-allowlist': `<html><body style="margin:0;height:400px">
+<header id="hdr" style="position:fixed;top:0;left:0;right:0;height:220px;z-index:10;background:#eee">헤더</header>
+<a id="allow-link" data-agy-ref="41" href="#ok" style="position:absolute;top:150px;left:20px;width:100px;height:100px;display:block" onclick="event.preventDefault();document.body.dataset.link='1'">링크</a>
+<a id="plain-anchor" data-agy-ref="42" style="position:absolute;top:150px;left:130px;width:100px;height:100px;display:block" onclick="document.body.dataset.plainAnchor='1'">일반 앵커</a>
+<details open style="position:absolute;top:150px;left:240px;width:100px"><summary id="allow-summary" data-agy-ref="43" style="width:100px;height:100px;display:block" onclick="document.body.dataset.summary='1'">요약</summary><p>내용</p></details>
+<input id="allow-submit" data-agy-ref="44" type="submit" value="제출" style="position:absolute;top:150px;left:350px;width:100px;height:100px" onclick="event.preventDefault();document.body.dataset.submit='1'">
+<input id="allow-checkbox" data-agy-ref="45" type="checkbox" style="position:absolute;top:150px;left:460px;width:100px;height:100px;margin:0">
+<div id="allow-role-btn" data-agy-ref="46" role="button" tabindex="0" style="position:absolute;top:150px;left:570px;width:100px;height:100px" onclick="document.body.dataset.roleBtn='1'">역할 버튼</div>
+<div id="blocked-role-slider" data-agy-ref="47" role="slider" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" style="position:absolute;top:150px;left:680px;width:100px;height:100px" onclick="document.body.dataset.roleSlider='1'">슬라이더</div>
+<div id="allow-role-switch" data-agy-ref="48" role="switch" aria-checked="false" tabindex="0" style="position:absolute;top:150px;left:790px;width:100px;height:100px" onclick="document.body.dataset.roleSwitch='1'">역할 스위치</div>
+</body></html>`,
   '/hidden-wrapper': `<html><body><main><button>보임</button><div style="opacity: 0"><input type="checkbox" aria-label="숨김 동의"></div><div style="opacity: 0"><p><input type="checkbox" aria-label="깊은 숨김 동의"></p></div></main></body></html>`,
   '/text-panels': `<html><body>
 <nav><a id="t1" href="#">소개</a> <a id="t2" href="#">가격</a></nav>
@@ -2745,6 +2786,124 @@ run('자체 박스가 0×0이거나 visibility:hidden이어도 aim 지점에 보
     const btnClick = await ctl.click(TAB_ID, { ref: '21' });
     assert.equal(btnClick.ok, true, JSON.stringify(btnClick));
     assert.equal(await page.evaluate(() => document.body.dataset.btn), '1');
+  }),
+);
+
+run('fixed 헤더가 버튼 중앙만 가리면 드러난 영역을 찾아 클릭하고, 완전히 가려진 버튼은 covered를 반환한다', () =>
+  withController('/fixed-header-partial-cover', async ({ page, ctl }) => {
+    const partial = await ctl.click(TAB_ID, { ref: '30' });
+    assert.equal(partial.ok, true, JSON.stringify(partial));
+    assert.equal(await page.evaluate(() => document.body.dataset.pay), '1');
+
+    const full = await ctl.click(TAB_ID, { ref: '31' });
+    assert.equal(full.ok, false, JSON.stringify(full));
+    assert.equal(full.reason, 'covered', JSON.stringify(full));
+    assert.equal(await page.evaluate(() => document.body.dataset.blocked || ''), '');
+
+    const thin = await ctl.click(TAB_ID, { ref: '32' });
+    assert.equal(thin.ok, true, JSON.stringify(thin));
+    assert.equal(await page.evaluate(() => document.body.dataset.thin), '1');
+  }),
+);
+
+run('fixed 헤더 하단이 소수점 좌표여도 반올림된 정수 클릭 좌표 기준으로 적중과 covered를 판정한다', () =>
+  withController('/fixed-header-fractional-cover', async ({ page, ctl }) => {
+    const hit = await ctl.click(TAB_ID, { ref: '33' });
+    assert.equal(hit.ok, true, JSON.stringify(hit));
+    assert.equal(await page.evaluate(() => document.body.dataset.frac), '1');
+
+    const miss = await ctl.click(TAB_ID, { ref: '34' });
+    assert.equal(miss.ok, false, JSON.stringify(miss));
+    assert.equal(miss.reason, 'covered', JSON.stringify(miss));
+    assert.equal(await page.evaluate(() => document.body.dataset.fracBlocked || ''), '');
+  }),
+);
+
+run('fixed 헤더 하단 바로 아래에 중심 y가 걸쳐도 반올림된 클릭 좌표 기준으로 우회해 실제 클릭이 도달한다', () =>
+  withController('/fixed-header-fractional-center', async ({ page, ctl }) => {
+    const res = await ctl.click(TAB_ID, { ref: '35' });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(await page.evaluate(() => document.body.dataset.fracCenter), '1');
+  }),
+);
+
+run('소수점 오프셋 iframe 안 버튼은 최상위 반올림 클릭 좌표 기준으로 적중을 판정해 우회 클릭하고 빗나간 클릭에 ok:true를 반환하지 않는다', () =>
+  withController('/iframe-fractional-host', async ({ page, ctl }) => {
+    const frame = page.frameLocator('#frac-frame');
+
+    const partial = await ctl.click(TAB_ID, { ref: '36' });
+    assert.equal(partial.ok, true, JSON.stringify(partial));
+    assert.equal(await frame.locator('body').evaluate((b) => b.dataset.iframePartial), '1');
+
+    const missed = await ctl.click(TAB_ID, { ref: '37' });
+    assert.equal(missed.ok, false, JSON.stringify(missed));
+    assert.equal(missed.reason, 'covered', JSON.stringify(missed));
+    assert.equal(await frame.locator('body').evaluate((b) => b.dataset.iframeMissed || ''), '');
+  }),
+);
+
+run('input[type=range], canvas, select[multiple]는 아래쪽이 드러나도 중심이 가려지면 우회 클릭하지 않고 covered를 반환한다', () =>
+  withController('/fixed-header-position-sensitive', async ({ page, ctl }) => {
+    const rangeRes = await ctl.click(TAB_ID, { ref: '38' });
+    assert.equal(rangeRes.ok, false, JSON.stringify(rangeRes));
+    assert.equal(rangeRes.reason, 'covered', JSON.stringify(rangeRes));
+    assert.equal(await page.evaluate(() => document.getElementById('range-slider').value), '50');
+
+    const canvasRes = await ctl.click(TAB_ID, { ref: '39' });
+    assert.equal(canvasRes.ok, false, JSON.stringify(canvasRes));
+    assert.equal(canvasRes.reason, 'covered', JSON.stringify(canvasRes));
+    assert.equal(await page.evaluate(() => document.body.dataset.canvasClicked || ''), '');
+
+    const selectRes = await ctl.click(TAB_ID, { ref: '40' });
+    assert.equal(selectRes.ok, false, JSON.stringify(selectRes));
+    assert.equal(selectRes.reason, 'covered', JSON.stringify(selectRes));
+    assert.deepEqual(
+      await page.evaluate(() => Array.from(document.getElementById('multi-select').selectedOptions, (o) => o.value)),
+      ['C'],
+    );
+
+    const roleCanvasRes = await ctl.click(TAB_ID, { ref: '49' });
+    assert.equal(roleCanvasRes.ok, false, JSON.stringify(roleCanvasRes));
+    assert.equal(roleCanvasRes.reason, 'covered', JSON.stringify(roleCanvasRes));
+    assert.equal(await page.evaluate(() => document.body.dataset.roleCanvasClicked || ''), '');
+  }),
+);
+
+run('허용 목록 요소(a[href], summary, input[type=submit], 라벨 없는 checkbox, div[role=button], div[role=switch])는 중심이 가려져도 우회 클릭되고 a(no href)와 role=slider는 covered를 유지한다', () =>
+  withController('/fixed-header-allowlist', async ({ page, ctl }) => {
+    const linkRes = await ctl.click(TAB_ID, { ref: '41' });
+    assert.equal(linkRes.ok, true, JSON.stringify(linkRes));
+    assert.equal(await page.evaluate(() => document.body.dataset.link), '1');
+
+    const plainAnchorRes = await ctl.click(TAB_ID, { ref: '42' });
+    assert.equal(plainAnchorRes.ok, false, JSON.stringify(plainAnchorRes));
+    assert.equal(plainAnchorRes.reason, 'covered', JSON.stringify(plainAnchorRes));
+    assert.equal(await page.evaluate(() => document.body.dataset.plainAnchor || ''), '');
+
+    const summaryRes = await ctl.click(TAB_ID, { ref: '43' });
+    assert.equal(summaryRes.ok, true, JSON.stringify(summaryRes));
+    assert.equal(await page.evaluate(() => document.body.dataset.summary), '1');
+
+    const submitRes = await ctl.click(TAB_ID, { ref: '44' });
+    assert.equal(submitRes.ok, true, JSON.stringify(submitRes));
+    assert.equal(await page.evaluate(() => document.body.dataset.submit), '1');
+
+    const checkboxRes = await ctl.click(TAB_ID, { ref: '45' });
+    assert.equal(checkboxRes.ok, true, JSON.stringify(checkboxRes));
+    assert.equal(await page.evaluate(() => document.getElementById('allow-checkbox').checked), true);
+
+    const roleBtnRes = await ctl.click(TAB_ID, { ref: '46' });
+    assert.equal(roleBtnRes.ok, true, JSON.stringify(roleBtnRes));
+    assert.equal(await page.evaluate(() => document.body.dataset.roleBtn), '1');
+
+    const roleSliderRes = await ctl.click(TAB_ID, { ref: '47' });
+    assert.equal(roleSliderRes.ok, false, JSON.stringify(roleSliderRes));
+    assert.equal(roleSliderRes.reason, 'covered', JSON.stringify(roleSliderRes));
+    assert.equal(await page.evaluate(() => document.body.dataset.roleSlider || ''), '');
+
+    const roleSwitchRes = await ctl.click(TAB_ID, { ref: '48' });
+    assert.equal(roleSwitchRes.ok, true, JSON.stringify(roleSwitchRes));
+    assert.equal(await page.evaluate(() => document.body.dataset.roleSwitch), '1');
   }),
 );
 
