@@ -3168,6 +3168,42 @@ test('stall guard treats number changes from different actions or control value 
   assert.strictEqual(cartLogs.filter((entry) => entry.action === 'stall').length, 0);
 });
 
+test('stall guard stops alternating clicks when only a clock changes, and still stops on a static page (#999)', async () => {
+  for (const [index, clock] of [true, false].entries()) {
+    const tabId = 1100 + index;
+    setupMockChrome([{ id: tabId, url: 'https://board.example.com/', title: 'Board' }]);
+    const cdp = new MockCdpController();
+    let tick = 0;
+    cdp.takeSnapshot = async () => {
+      tick += 1;
+      const clockText = clock ? ` 09:${String(tick).padStart(2, '0')}:${String(tick).padStart(2, '0')} AM` : '';
+      return {
+        url: 'https://board.example.com/',
+        title: 'Board',
+        visibleText: `Status board${clockText}`,
+        interactiveElements: [
+          { ref: 1, tag: 'button', role: 'button', text: 'Left' },
+          { ref: 2, tag: 'button', role: 'button', text: 'Right' },
+        ],
+      };
+    };
+    const actions = Array.from({ length: 12 }, (_, i) => ({
+      action: 'click',
+      ref: (i % 2) + 1,
+      reason: 'Press the other button',
+    }));
+    const loop = new AgentLoop({ cdpController: cdp, maxSteps: 12, maxUnchangedSteps: 6 });
+    const res = await loop.start({
+      goal: '두 버튼을 번갈아 누른다',
+      targetTabId: tabId,
+      bridgeClient: new MockBridgeClient(actions),
+    });
+    assert.strictEqual(res.success, false);
+    assert.ok(String(res.reason).includes('페이지 변화 없는 상태가 6스텝 연속'), res.reason);
+    assert.strictEqual(cdp.executedActions.filter((entry) => entry.type === 'click').length, clock ? 7 : 6);
+  }
+});
+
 test('stall guard can stop number, time, or price selections visible only as text (#999)', async () => {
   for (const [index, textAt] of [
     (value) => `Quantity ${value}`,

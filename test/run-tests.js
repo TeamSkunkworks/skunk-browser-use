@@ -1124,6 +1124,12 @@ async function testSensitiveDataMasking() {
   const differentActionVolatile = nextRepeatState({ ...volatileRepeat, lastActionType: 'click', lastActionRef: 2 }, 'norm', 'exact-3');
   assert.strictEqual(differentActionVolatile.unchangedStreak, 1);
   assert.strictEqual(differentActionVolatile.repeatNote, '');
+  const revisitedVolatile = nextRepeatState({ ...differentActionVolatile, lastActionType: 'click', lastActionRef: 1 }, 'norm', 'exact-4');
+  assert.strictEqual(revisitedVolatile.unchangedStreak, 2);
+  assert.ok(revisitedVolatile.repeatNote.includes('did not change the page'), 'pressing a ref again while only volatile text changes must keep the stall streak');
+  const revisitedOther = nextRepeatState({ ...revisitedVolatile, lastActionType: 'click', lastActionRef: 2 }, 'norm', 'exact-5');
+  assert.strictEqual(revisitedOther.unchangedStreak, 3);
+  assert.ok(!revisitedOther.repeatNote.includes('click ref'), 'alternating refs must not reset the stall streak');
   assert.deepStrictEqual(flattenFrameTree({ frame: { id: 'root' }, childFrames: [{ frame: { id: 'child' } }] }).map((frame) => frame.id), ['root', 'child']);
   assert.strictEqual(networkIsQuiet({ inflight: 0, lastEventAt: 1000, now: 1300, quietMs: 200 }), true);
   assert.strictEqual(networkIsQuiet({ inflight: 1, lastEventAt: 1000, now: 1300, quietMs: 200 }), false);

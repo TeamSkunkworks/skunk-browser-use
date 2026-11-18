@@ -194,6 +194,23 @@ function resultCallKey(action) {
   return JSON.stringify([action.command ?? null, action.cwd ?? null]);
 }
 
+function applyUnchangedStallStep({ exactChanged, actionKey, unchangedStreak, seenActionKeys }) {
+  const seen = Array.isArray(seenActionKeys) ? seenActionKeys : [];
+  const revisited = seen.includes(actionKey);
+  if (exactChanged && seen.length > 0 && !revisited) {
+    return {
+      unchangedStreak: 1,
+      seenActionKeys: [...seen, actionKey],
+      resetStreak: true,
+    };
+  }
+  return {
+    unchangedStreak: unchangedStreak + 1,
+    seenActionKeys: revisited ? seen : [...seen, actionKey],
+    resetStreak: false,
+  };
+}
+
 export function nextRepeatState(state, signature, exactSignature = signature) {
   const previousSignature = state?.previousSignature || '';
   const previousExactSignature = state?.previousExactSignature || previousSignature;
@@ -204,15 +221,13 @@ export function nextRepeatState(state, signature, exactSignature = signature) {
   const exactChanged = Boolean(previousExactSignature && exactSignature !== previousExactSignature);
   let streakAction = state?.streakAction || '';
   let unchangedStreak = state?.unchangedStreak || 0;
+  let seenActionKeys = Array.isArray(state?.seenActionKeys) ? state.seenActionKeys : [];
   let repeatNote = '';
   if (previousSignature && signature === previousSignature && lastActionType && !STALL_EXEMPT.has(lastActionType) && !lastActionYielded) {
-    if (exactChanged && unchangedStreak > 0 && streakAction !== actionKey) {
-      streakAction = actionKey;
-      unchangedStreak = 1;
-    } else {
-      streakAction = unchangedStreak === 0 || streakAction === actionKey ? actionKey : '';
-      unchangedStreak += 1;
-    }
+    const step = applyUnchangedStallStep({ exactChanged, actionKey, unchangedStreak, seenActionKeys });
+    streakAction = step.resetStreak || unchangedStreak === 0 || streakAction === actionKey ? actionKey : '';
+    unchangedStreak = step.unchangedStreak;
+    seenActionKeys = step.seenActionKeys;
     if (unchangedStreak >= 2) {
       const ref = lastActionRef ? ` ref ${lastActionRef}` : '';
       repeatNote = streakAction
@@ -222,6 +237,7 @@ export function nextRepeatState(state, signature, exactSignature = signature) {
   } else if (!previousSignature || signature !== previousSignature) {
     unchangedStreak = 0;
     streakAction = '';
+    seenActionKeys = [];
   }
   return {
     previousSignature: signature,
@@ -229,6 +245,7 @@ export function nextRepeatState(state, signature, exactSignature = signature) {
     lastActionType,
     lastActionRef,
     streakAction,
+    seenActionKeys,
     unchangedStreak,
     repeatNote,
   };
@@ -441,7 +458,7 @@ export class AgentLoop {
     this.consecutiveReadChunks = 0;
     this.lastSignature = '';
     this.lastExactSignature = '';
-    this.lastStallActionKey = '';
+    this.stallActionKeys = [];
     this.lastResults = [];
     this.lastResultByAction = {};
     this.totalTokens = 0;
@@ -811,7 +828,7 @@ export class AgentLoop {
     this.stepMetric = null;
     this.lastSignature = backup.lastSignature;
     this.lastExactSignature = backup.lastExactSignature;
-    this.lastStallActionKey = backup.lastStallActionKey;
+    this.stallActionKeys = backup.stallActionKeys;
     this.consecutiveUnchangedSignatures = backup.consecutiveUnchangedSignatures;
     this.consecutiveReadChunks = backup.consecutiveReadChunks;
     this.repeatState = backup.repeatState;
@@ -956,7 +973,7 @@ export class AgentLoop {
     this.consecutiveReadChunks = 0;
     this.lastSignature = '';
     this.lastExactSignature = '';
-    this.lastStallActionKey = '';
+    this.stallActionKeys = [];
     this.lastResults = [];
     this.lastResultByAction = {};
     this.totalTokens = 0;
@@ -1021,7 +1038,7 @@ export class AgentLoop {
           stepMetricsLen: this.stepMetrics.length,
           lastSignature: this.lastSignature,
           lastExactSignature: this.lastExactSignature,
-          lastStallActionKey: this.lastStallActionKey,
+          stallActionKeys: [...this.stallActionKeys],
           consecutiveUnchangedSignatures: this.consecutiveUnchangedSignatures,
           consecutiveReadChunks: this.consecutiveReadChunks,
           repeatState: this.repeatState,
@@ -1117,23 +1134,24 @@ export class AgentLoop {
           this.consecutiveReadChunks = 0;
           this.lastSignature = signature;
           this.lastExactSignature = exactSignature;
-          this.lastStallActionKey = '';
+          this.stallActionKeys = [];
         } else if (lastActionType === 'read' || lastActionType === 'extract_table') {
           this.consecutiveReadChunks += 1;
           this.lastExactSignature = exactSignature;
         } else if (READ_ONLY_ACTIONS.has(lastActionType) || lastActionYielded) {
           this.consecutiveReadChunks = 0;
           this.lastExactSignature = exactSignature;
-        } else if (exactChanged && this.lastStallActionKey && actionKey !== this.lastStallActionKey) {
-          this.consecutiveUnchangedSignatures = 1;
-          this.consecutiveReadChunks = 0;
-          this.lastExactSignature = exactSignature;
-          this.lastStallActionKey = actionKey;
         } else {
-          this.consecutiveUnchangedSignatures += 1;
+          const step = applyUnchangedStallStep({
+            exactChanged,
+            actionKey,
+            unchangedStreak: this.consecutiveUnchangedSignatures,
+            seenActionKeys: this.stallActionKeys,
+          });
+          this.consecutiveUnchangedSignatures = step.unchangedStreak;
           this.consecutiveReadChunks = 0;
           this.lastExactSignature = exactSignature;
-          this.lastStallActionKey = !this.lastStallActionKey || this.lastStallActionKey === actionKey ? actionKey : '*';
+          this.stallActionKeys = step.seenActionKeys;
         }
 
         if (this.maxReadChunks && this.consecutiveReadChunks >= this.maxReadChunks) {
@@ -1179,6 +1197,7 @@ export class AgentLoop {
           lastActionRef: this.repeatState?.lastActionRef || '',
           lastActionYielded: lastActionYielded,
           streakAction: repeat.streakAction,
+          seenActionKeys: repeat.seenActionKeys,
           unchangedStreak: repeat.unchangedStreak,
         };
         if (snapshot.blockingDialog) {
