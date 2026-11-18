@@ -3998,6 +3998,123 @@ async function testConsoleNewlinesStaySingleLine() {
   console.log('✓ Console newlines and CRs are collapsed to single lines.');
 }
 
+async function testConsoleFormattingPreviewPrimitivesAndTrace() {
+  console.log('\n[TEST] Console formats %s/%d/%i/%f/%o/%O/%c, object previews, primitives, and trace stacks...');
+  const hadChrome = Object.prototype.hasOwnProperty.call(globalThis, 'chrome');
+  const previousChrome = globalThis.chrome;
+  let listener = null;
+  globalThis.chrome = {
+    ...(previousChrome || {}),
+    runtime: { lastError: null },
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: (_target, _method, _params, cb) => cb({}),
+      onEvent: {
+        addListener(fn) { listener = fn; },
+        removeListener() {},
+      },
+    },
+  };
+  const ctl = new CdpController();
+  try {
+    await ctl.beginSession(101);
+    listener({ tabId: 101 }, 'Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [
+        { type: 'string', value: 'user %s id %d int %i flt %f' },
+        { type: 'string', value: 'ada' },
+        { type: 'number', value: 7.9 },
+        { type: 'string', value: '42px' },
+        { type: 'number', value: 3.5 },
+      ],
+    });
+    listener({ tabId: 101 }, 'Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [
+        { type: 'string', value: 'obj %o %O' },
+        {
+          type: 'object',
+          description: 'Object',
+          preview: {
+            type: 'object',
+            description: 'Object',
+            overflow: false,
+            properties: [
+              { name: 'token', type: 'string', value: 'sekret' },
+              { name: 'n', type: 'number', value: '1' },
+            ],
+          },
+        },
+        {
+          type: 'object',
+          subtype: 'array',
+          description: 'Array(2)',
+          preview: {
+            type: 'object',
+            subtype: 'array',
+            description: 'Array(2)',
+            overflow: false,
+            properties: [
+              { name: '0', type: 'number', value: '1' },
+              { name: '1', type: 'string', value: 'x' },
+            ],
+          },
+        },
+      ],
+    });
+    listener({ tabId: 101 }, 'Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [
+        { type: 'string', value: '%cstyled' },
+        { type: 'string', value: 'color:red' },
+        { type: 'string', value: 'after' },
+      ],
+    });
+    listener({ tabId: 101 }, 'Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [
+        { type: 'string', value: 'a' },
+        { type: 'undefined' },
+        { type: 'object', subtype: 'null', value: null },
+        { type: 'number', unserializableValue: 'NaN', description: 'NaN' },
+        { type: 'number', unserializableValue: '-0', description: '-0' },
+        { type: 'bigint', unserializableValue: '10n', description: '10n' },
+        { type: 'string', value: 'b' },
+      ],
+    });
+    listener({ tabId: 101 }, 'Runtime.consoleAPICalled', {
+      type: 'trace',
+      args: [{ type: 'string', value: 'traced-call' }],
+      stackTrace: {
+        callFrames: [
+          { functionName: 'inner', url: 'https://example.com/app.js?secret=1', lineNumber: 9, columnNumber: 4 },
+          { functionName: 'outer', url: 'https://example.com/app.js?secret=1', lineNumber: 4, columnNumber: 2 },
+          { functionName: 'f3', url: '', lineNumber: 0, columnNumber: 0 },
+          { functionName: 'f4', url: '', lineNumber: 1, columnNumber: 0 },
+          { functionName: 'f5', url: '', lineNumber: 2, columnNumber: 0 },
+          { functionName: 'f6', url: '', lineNumber: 3, columnNumber: 0 },
+        ],
+      },
+    });
+    const detail = ctl.consoleDetail();
+    const lines = detail.split('\n');
+    assert.strictEqual(lines[0], 'log: user ada id 7 int 42 flt 3.5');
+    assert.strictEqual(lines[1], 'log: obj {token: "sekret", n: 1} [1, "x"]');
+    assert.strictEqual(lines[2], 'log: styled after');
+    assert.strictEqual(lines[3], 'log: a undefined null NaN -0 10n b');
+    assert.ok(lines[4].startsWith('trace: traced-call at inner (https://example.com/app.js:10:5) at outer (https://example.com/app.js:5:3)'));
+    assert.ok(lines[4].includes('+1 more'));
+    assert.ok(!lines[4].includes('secret=1'));
+    assert.ok(lines.every((line) => line.length <= 520));
+  } finally {
+    await ctl.endSession().catch(() => {});
+    if (hadChrome) globalThis.chrome = previousChrome;
+    else delete globalThis.chrome;
+  }
+  console.log('✓ Console formatting, object previews, primitives, and trace stacks verified.');
+}
+
 function testBatchActionNormalization() {
   console.log('\n[TEST] batch actions are normalized...');
   const batch = extractAndValidateAction(JSON.stringify({
@@ -17826,6 +17943,7 @@ const TEST_SUITES = [
     testObservationCompactText,
     testPageValuesStayInsideObservationFence,
     testConsoleNewlinesStaySingleLine,
+    testConsoleFormattingPreviewPrimitivesAndTrace,
     testBatchActionNormalization,
     testRequiredActionArgs,
     testNestedArgsHoistedBeforeExecution,

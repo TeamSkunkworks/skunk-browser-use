@@ -936,6 +936,118 @@ export function formatConsoleRow(row) {
   return `${level}: ${text}`;
 }
 
+const CONSOLE_PREVIEW_LIMIT = 10;
+const CONSOLE_PREVIEW_DEPTH = 2;
+const CONSOLE_STACK_LIMIT = 5;
+
+function formatConsolePrimitive(obj) {
+  if (!obj || typeof obj !== 'object') return '';
+  if (obj.type === 'undefined') return 'undefined';
+  if (obj.subtype === 'null') return 'null';
+  if (Object.prototype.hasOwnProperty.call(obj, 'value')) return String(obj.value);
+  if (obj.unserializableValue != null) return String(obj.unserializableValue);
+  return obj.description || obj.className || obj.type || '';
+}
+
+function formatPreviewProp(prop, depth) {
+  if (!prop || typeof prop !== 'object') return '';
+  if (prop.valuePreview && depth < CONSOLE_PREVIEW_DEPTH) {
+    return formatObjectPreview(prop.valuePreview, depth + 1);
+  }
+  if (prop.type === 'undefined') return 'undefined';
+  if (prop.subtype === 'null') return 'null';
+  if (prop.type === 'string') return JSON.stringify(prop.value ?? '');
+  if (prop.value != null) return String(prop.value);
+  return prop.subtype || prop.type || '';
+}
+
+function formatObjectPreview(preview, depth = 0) {
+  if (!preview || typeof preview !== 'object') return '';
+  if (Array.isArray(preview.entries)) {
+    const entries = preview.entries.slice(0, CONSOLE_PREVIEW_LIMIT).map((entry) => {
+      const valueText = formatObjectPreview(entry?.value, depth + 1);
+      if (!entry?.key) return valueText;
+      return `${formatObjectPreview(entry.key, depth + 1)} => ${valueText}`;
+    });
+    if (preview.overflow || preview.entries.length > CONSOLE_PREVIEW_LIMIT) entries.push('...');
+    const prefix = preview.description ? `${preview.description} ` : '';
+    return `${prefix}{${entries.join(', ')}}`;
+  }
+  if (!Array.isArray(preview.properties)) {
+    if (preview.type === 'string') return JSON.stringify(preview.value ?? '');
+    return formatConsolePrimitive(preview);
+  }
+  const props = preview.properties;
+  if (preview.subtype === 'array') {
+    const items = props.slice(0, CONSOLE_PREVIEW_LIMIT).map((prop) => (
+      /^\d+$/.test(prop.name) ? formatPreviewProp(prop, depth) : `${prop.name}: ${formatPreviewProp(prop, depth)}`
+    ));
+    if (preview.overflow || props.length > CONSOLE_PREVIEW_LIMIT) items.push('...');
+    return `[${items.join(', ')}]`;
+  }
+  if (props.length === 0 && !preview.overflow) {
+    return preview.description && preview.description !== 'Object' ? preview.description : '{}';
+  }
+  const items = props.slice(0, CONSOLE_PREVIEW_LIMIT).map((prop) => `${prop.name}: ${formatPreviewProp(prop, depth)}`);
+  if (preview.overflow || props.length > CONSOLE_PREVIEW_LIMIT) items.push('...');
+  return `{${items.join(', ')}}`;
+}
+
+function formatConsoleArg(arg) {
+  if (!arg || typeof arg !== 'object') return '';
+  if (arg.type === 'undefined') return 'undefined';
+  if (arg.subtype === 'null') return 'null';
+  if (Object.prototype.hasOwnProperty.call(arg, 'value')) return String(arg.value);
+  if (arg.unserializableValue != null) return String(arg.unserializableValue);
+  if (arg.subtype === 'error' || arg.subtype === 'regexp' || arg.subtype === 'date' || arg.type === 'function') {
+    return arg.description || arg.className || arg.type || '';
+  }
+  if (arg.preview) return formatObjectPreview(arg.preview, 0);
+  return arg.description || arg.className || arg.type || '';
+}
+
+function formatConsoleNumberArg(arg, parseFn) {
+  if (!arg || arg.type === 'symbol') return 'NaN';
+  const raw = Object.prototype.hasOwnProperty.call(arg, 'value')
+    ? arg.value
+    : (arg.unserializableValue ?? arg.description);
+  const num = parseFn(raw);
+  return Number.isNaN(num) ? 'NaN' : String(num);
+}
+
+function formatConsoleArgs(args) {
+  if (!Array.isArray(args) || args.length === 0) return '';
+  const first = args[0];
+  if (args.length > 1 && first?.type === 'string' && typeof first.value === 'string' && /%[sdifoOc]/.test(first.value)) {
+    let argIdx = 1;
+    const formatted = first.value.replace(/%([sdifoOc])/g, (match, spec) => {
+      if (argIdx >= args.length) return match;
+      const arg = args[argIdx++];
+      if (spec === 'c') return '';
+      if (spec === 'd' || spec === 'i') return formatConsoleNumberArg(arg, (raw) => Number.parseInt(raw, 10));
+      if (spec === 'f') return formatConsoleNumberArg(arg, (raw) => Number.parseFloat(raw));
+      return formatConsoleArg(arg);
+    });
+    const rest = args.slice(argIdx).map(formatConsoleArg);
+    return (formatted ? [formatted, ...rest] : rest).join(' ');
+  }
+  return args.map(formatConsoleArg).join(' ');
+}
+
+function formatConsoleStack(stackTrace) {
+  const frames = stackTrace?.callFrames;
+  if (!Array.isArray(frames) || frames.length === 0) return '';
+  const shown = frames.slice(0, CONSOLE_STACK_LIMIT).map((frame) => {
+    const fn = frame?.functionName || '(anonymous)';
+    const url = frame?.url ? redactNetUrl(frame.url) : '<anonymous>';
+    const line = Number.isFinite(frame?.lineNumber) ? frame.lineNumber + 1 : 0;
+    const col = Number.isFinite(frame?.columnNumber) ? frame.columnNumber + 1 : 0;
+    return `at ${fn} (${url}:${line}:${col})`;
+  });
+  if (frames.length > CONSOLE_STACK_LIMIT) shown.push(`+${frames.length - CONSOLE_STACK_LIMIT} more`);
+  return shown.join(' ');
+}
+
 export function formatNetworkRow(row) {
   const parts = [row.method, row.status, row.url];
   if (row.redirectTo) parts.push(`→ ${row.redirectTo}`);
@@ -2308,9 +2420,11 @@ export class CdpController {
             ? params?.executionContextId : params?.exceptionDetails?.executionContextId;
           if (!source.sessionId && this.retiredExecutionContexts.has(contextId)) return;
           if (method === 'Runtime.consoleAPICalled') {
-            const args = params?.args || [];
-            const text = args.map((arg) => (arg?.value != null ? String(arg.value) : (arg?.description || ''))).join(' ');
-            this.pushConsole(params?.type || 'log', text);
+            const type = params?.type || 'log';
+            const text = formatConsoleArgs(params?.args);
+            const includeStack = type === 'trace' || type === 'assert';
+            const stack = includeStack ? formatConsoleStack(params?.stackTrace) : '';
+            this.pushConsole(type, [text, stack].filter(Boolean).join(' '));
           } else {
             const details = params?.exceptionDetails || {};
             const exception = details.exception || {};

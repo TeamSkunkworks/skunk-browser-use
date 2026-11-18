@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- `read_console`(`Runtime.consoleAPICalled`)에서 `%s`·`%d`·`%i`·`%f`·`%o`·`%O`·`%c` 포맷 문자열을 치환하고(`%c` 스타일 인자는 제거), 객체 인자의 CDP `preview` 속성과 `undefined`·`null` 원시값을 그대로 기록하며 `console.trace` 및 `console.assert` 호출의 스택 프레임을 제한된 길이로 포함하도록 수정했습니다. (#836)
 - 고정 헤더 등으로 `button`, `a[href]`, `summary`, `input[type="button"|"submit"|"reset"|"checkbox"|"radio"]` 요소의 중앙이 가려졌을 때, 라벨 리다이렉트가 없으면 뷰포트 안의 요소 사각형 내부 샘플 지점(중심·격자·가장자리 안쪽 지점)을 탐색해 드러난 지점을 클릭하도록 수정했습니다. 샘플 지점 중 대상을 맞히는 지점이 없거나 `input[type="range"]`, `canvas`, `<select multiple>` 등 허용 목록 밖의 요소는 중심이 가려졌을 때 우회 탐색 없이 그대로 `covered`를 반환합니다. (#832)
 - 부모가 `contentDocument`로 내용을 쓴 `about:blank` iframe의 텍스트도 `read`·`find`·`wait`에서 읽고 찾도록 수정 (#831)
 - `<input type="file" webkitdirectory>` 요소에 폴더를 올릴 때 실제 첨부된 파일 목록과 `accept` 확장자·요청 폴더별 루트 경로를 모두 기준으로 성공을 판정하고, 허용되지 않은 파일이 섞여 있거나 요청한 폴더 중 빈 폴더가 있으면 입력을 비운 뒤 실패를 반환하도록 수정했습니다. (알려진 한계: `change` 이벤트가 발생한 뒤에 거절과 입력 초기화가 이루어지므로, 페이지의 change 핸들러가 허용되지 않은 파일 목록을 먼저 전달받을 수 있습니다. 또한 Chromium이 폴더 내 `.DS_Store`, `desktop.ini`, `Thumbs.db` 같은 OS 숨김 메타 파일도 함께 첨부하므로, 확장자 기준 `accept` 필터가 있는 입력에 이런 파일이 포함된 폴더를 올리면 항상 거절됩니다.) (#982)

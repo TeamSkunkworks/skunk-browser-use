@@ -4230,6 +4230,33 @@ run('console: 미처리 예외는 "Uncaught"가 아니라 실제 메시지를 �
   }),
 );
 
+run('console: 포맷 치환(%s·%d·%o·%c), 객체 preview, undefined/null 원시값, console.trace 스택을 기록한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.evaluate(() => {
+      function traceHelper() {
+        console.trace('traced-call');
+      }
+      console.log('user %s id %d', 'ada', 7);
+      console.log('obj %o', { token: 'sekret', n: 1 });
+      console.log('%cstyled', 'color:red', 'after');
+      console.log('a', undefined, null, NaN, -0, 10n, 'b');
+      console.log({ nested: { a: 1 } });
+      traceHelper();
+      console.error(new Error('boom-stack'));
+    });
+    await waitUntil(() => ctl.consoleLogs.length >= 7, '콘솔 로그 7건이 기록되지 않음');
+    const detail = ctl.consoleDetail();
+    const lines = detail.split('\n');
+    assert.ok(lines.includes('log: user ada id 7'), detail);
+    assert.ok(lines.includes('log: obj {token: "sekret", n: 1}'), detail);
+    assert.ok(lines.includes('log: styled after'), detail);
+    assert.ok(lines.includes('log: a undefined null NaN -0 10n b'), detail);
+    assert.ok(lines.includes('log: {nested: Object}'), detail);
+    assert.ok(lines.some((line) => line.startsWith('trace: traced-call at traceHelper (')), detail);
+    assert.ok(lines.some((line) => line.startsWith('error: Error: boom-stack')), detail);
+  }),
+);
+
 run('logs: 메인 프레임이 새 문서로 이동하면 이전 문서의 콘솔·네트워크 로그를 지운다', () =>
   withController('/log-document-a', async ({ page, ctl }) => {
     await waitUntil(() => ctl.consoleDetail() === 'error: PAGE_A_ERROR' &&
