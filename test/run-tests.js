@@ -17476,23 +17476,48 @@ async function testSavePdfAction() {
     },
   };
   try {
-    const saved = await cdp.savePdf(42, { landscape: true, printBackground: true, filename: 'my-receipt.pdf' });
+    const saved = await cdp.savePdf(42, { landscape: true, printBackground: true, filename: 'my-receipt.pdf', maxBytes: samplePdf.length });
     assert.strictEqual(saved.ok, true);
-    assert.strictEqual(saved.detail, 'completed my-receipt.pdf (2 pages) https://example.com/receipt');
+    assert.strictEqual(saved.detail, 'unconfirmed my-receipt.pdf (2 pages) https://example.com/receipt');
     assert.deepStrictEqual(downloadClicks, ['my-receipt.pdf']);
     assert.ok(cdpCalls.some((c) => c.method === 'Page.printToPDF' && c.params.landscape === true && c.params.printBackground === true));
-    assert.ok(cdp.downloads.some((d) => d.state === 'completed' && d.filename === 'my-receipt.pdf (2 pages)'));
-    assert.ok(cdp.downloadDetail().includes('completed my-receipt.pdf (2 pages) https://example.com/receipt'));
+    assert.ok(cdp.downloads.some((d) => d.state === 'unconfirmed' && d.filename === 'my-receipt.pdf (2 pages)'));
+    assert.ok(cdp.downloadDetail().includes('unconfirmed my-receipt.pdf (2 pages) https://example.com/receipt'));
 
-    const oversized = await cdp.savePdf(42, { maxBytes: 10 });
-    assert.strictEqual(oversized.ok, false);
-    assert.strictEqual(oversized.reason, 'size_limit_exceeded');
+    const originalBufferFrom = Buffer.from;
+    let decodeCalls = 0;
+    Buffer.from = function (value, encoding, ...args) {
+      if (value === sampleB64 && encoding === 'base64') decodeCalls += 1;
+      return originalBufferFrom.call(this, value, encoding, ...args);
+    };
+    try {
+      const oversized = await cdp.savePdf(42, { maxBytes: samplePdf.length - 1 });
+      assert.strictEqual(oversized.ok, false);
+      assert.strictEqual(oversized.reason, 'size_limit_exceeded');
+      assert.strictEqual(decodeCalls, 0);
+    } finally {
+      Buffer.from = originalBufferFrom;
+    }
 
-    delete globalThis.document;
+    const createObjectURL = URL.createObjectURL;
+    URL.createObjectURL = () => '';
     const downloadCount = cdp.downloads.length;
-    const unsaved = await cdp.savePdf(42, { filename: 'unsaved.pdf' });
+    let unsaved;
+    try {
+      unsaved = await cdp.savePdf(42, { filename: 'unsaved.pdf' });
+    } finally {
+      URL.createObjectURL = createObjectURL;
+    }
     assert.strictEqual(unsaved.ok, false);
     assert.strictEqual(unsaved.reason, 'download_failed');
+    assert.strictEqual(cdp.downloads.length, downloadCount);
+
+    globalThis.document.createElement = () => ({
+      click() { throw new Error('Download blocked'); },
+      remove() {},
+    });
+    const blocked = await cdp.savePdf(42, { filename: 'blocked.pdf' });
+    assert.deepStrictEqual(blocked, { ok: false, reason: 'download_failed' });
     assert.strictEqual(cdp.downloads.length, downloadCount);
 
     globalThis.chrome.debugger.sendCommand = (target, method, params, cb) => {
@@ -17517,7 +17542,7 @@ async function testSavePdfAction() {
   const mockLoopCdp = {
     async savePdf(tabId, params) {
       loopCalls.push({ tabId, params });
-      return { ok: true, detail: 'completed auto.pdf (1 page) https://example.com/' };
+      return { ok: true, detail: 'unconfirmed auto.pdf (1 page) https://example.com/' };
     },
   };
   const loop = new AgentLoop({ cdpController: mockLoopCdp });
