@@ -3930,6 +3930,23 @@ run('logs: 메인 프레임이 새 문서로 이동하면 이전 문서의 콘�
   }),
 );
 
+run('logs: 메인 프레임이 다른 호스트로 이동하면 새 문서의 콘솔·네트워크 로그만 남긴다', () =>
+  withController('/log-document-a', async ({ page, ctl }) => {
+    assert.equal(ctl.consoleDetail(), 'error: PAGE_A_ERROR');
+    const previousDocument = `${base}/log-document-a`;
+    assert.ok(ctl.networkDetail().split('\n').includes(`GET 200 ${previousDocument}`), ctl.networkDetail());
+
+    const nextDocument = new URL('/log-document-b', base);
+    nextDocument.hostname = 'localhost';
+    await page.goto(nextDocument.href);
+
+    assert.equal(ctl.consoleDetail(), 'error: PAGE_B_ERROR');
+    const network = ctl.networkDetail();
+    assert.ok(network.split('\n').includes(`GET 200 ${nextDocument.href}`), network);
+    assert.ok(!network.includes(previousDocument), network);
+  }),
+);
+
 run('network: 연결에 실패한 요청은 시작 줄에 URL을 남기고 오류 사유로 갱신되며 중복 줄이 생기지 않는다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.evaluate(() => fetch('http://127.0.0.1:1/api/orders').catch(() => {}));
