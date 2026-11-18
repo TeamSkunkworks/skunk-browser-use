@@ -3605,6 +3605,21 @@ export class CdpController {
     });
   }
 
+  async clearFileInput(target, { nodeId, objectId }) {
+    await this.sendCommand(target, 'DOM.setFileInputFiles', { nodeId, files: [] }).catch((err) => {
+      if (err?.isDialogOpened) throw err;
+      logIgnored(err);
+    });
+    await this.sendCommand(target, 'Runtime.callFunctionOn', {
+      objectId,
+      functionDeclaration: 'function() { if (this.files && this.files.length) this.value = ""; }',
+      returnByValue: true,
+    }).catch((err) => {
+      if (err?.isDialogOpened) throw err;
+      logIgnored(err);
+    });
+  }
+
   async upload(tabId, { ref, path, files, sessionId, frameId, allowedContext } = {}) {
     const list = [];
     if (Array.isArray(files)) {
@@ -3695,21 +3710,11 @@ export class CdpController {
         });
         const result = applied?.result?.value;
         if (info.webkitdirectory && result?.fileNames?.length && findUploadAcceptMismatch(result.fileNames, info.accept)) {
-          await this.sendCommand(scoped.target, 'DOM.setFileInputFiles', { nodeId: node.nodeId, files: [] }).catch((err) => {
-            if (err?.isDialogOpened) throw err;
-            logIgnored(err);
-          });
-          await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
-            objectId,
-            functionDeclaration: 'function() { if (this.files && this.files.length) this.value = ""; }',
-            returnByValue: true,
-          }).catch((err) => {
-            if (err?.isDialogOpened) throw err;
-            logIgnored(err);
-          });
+          await this.clearFileInput(scoped.target, { nodeId: node.nodeId, objectId });
           return { ok: false, reason: 'file_type_not_accepted' };
         }
         if (!isUploadApplied(result, clean, info.webkitdirectory)) {
+          await this.clearFileInput(scoped.target, { nodeId: node.nodeId, objectId });
           return { ok: false, reason: 'upload_not_applied' };
         }
         const reported = result.target && typeof result.target === 'object' ? result.target : {};

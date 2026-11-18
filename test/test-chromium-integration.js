@@ -5056,6 +5056,33 @@ run('업로드: webkitdirectory 입력도 허용되지 않은 파일 형식과 �
         allowedContext: `Upload ${filledFolder} and ${emptyFolder}`,
       });
       assert.deepStrictEqual(rejectedPartial, { ok: false, reason: 'upload_not_applied' });
+      assert.equal(await page.$eval('#multi-dir', (input) => input.files.length), 0);
+    } finally {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+  }));
+
+run('업로드: accept=".txt" webkitdirectory 입력에 OS 메타 파일이 섞인 폴더를 올리면 거절하고 입력을 비운다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-webkitdir-meta-'));
+    const metaFolder = path.join(rootDir, 'metadir');
+    try {
+      fs.mkdirSync(metaFolder);
+      fs.writeFileSync(path.join(metaFolder, 'note.txt'), 'ok');
+      fs.writeFileSync(path.join(metaFolder, '.DS_Store'), 'meta');
+      fs.writeFileSync(path.join(metaFolder, 'desktop.ini'), 'meta');
+      fs.writeFileSync(path.join(metaFolder, 'Thumbs.db'), 'meta');
+      await page.setContent('<input id="accept-meta-dir" type="file" webkitdirectory accept=".txt">');
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const ref = snapshot.interactiveElements.find((el) => el.id === 'accept-meta-dir').ref;
+
+      const rejected = await ctl.upload(TAB_ID, {
+        ref,
+        path: metaFolder,
+        allowedContext: `Upload ${metaFolder}`,
+      });
+      assert.deepStrictEqual(rejected, { ok: false, reason: 'file_type_not_accepted' });
+      assert.equal(await page.$eval('#accept-meta-dir', (input) => input.files.length), 0);
     } finally {
       fs.rmSync(rootDir, { recursive: true, force: true });
     }
