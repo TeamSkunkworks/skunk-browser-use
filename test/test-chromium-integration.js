@@ -3280,12 +3280,12 @@ function withPaymentTabs(scenario) {
         `<payment-tab tabindex="0">Payment tab ${index + 1}</payment-tab>`).join('');
       document.body.innerHTML = `${tabs}<button>Pay now</button>`;
     });
-    await scenario(ctl);
+    await scenario(ctl, frame);
   });
 }
 
 run('캐시 미스 때 교차 출처 iframe의 커스텀 역할을 한 번만 탐색한다', () =>
-  withPaymentTabs(async (ctl) => {
+  withPaymentTabs(async (ctl, frame) => {
     const calls = [];
     const discover = ctl.discoverCustomRoles.bind(ctl);
     ctl.discoverCustomRoles = (scope) => {
@@ -3299,6 +3299,16 @@ run('캐시 미스 때 교차 출처 iframe의 커스텀 역할을 한 번만 �
     assert.equal(calls.filter((call) =>
       call.contextId === scope.contextId && call.target.sessionId === scope.target.sessionId).length, 1);
     assert.equal(snapshot.interactiveElements.filter((element) => element.text.startsWith('Payment tab ')).length, 3);
+    assert.ok(ctl.cachedFingerprint);
+
+    await frame.evaluate(() => {
+      document.body.insertAdjacentHTML('beforeend', '<payment-tab tabindex="0">Payment tab 4</payment-tab>');
+    });
+
+    const updated = await ctl.takeSnapshot(TAB_ID);
+    assert.deepEqual(updated.interactiveElements
+      .filter((element) => element.role === 'tab' && element.text.startsWith('Payment tab '))
+      .map((element) => element.text), ['Payment tab 1', 'Payment tab 2', 'Payment tab 3', 'Payment tab 4']);
   }),
 );
 
