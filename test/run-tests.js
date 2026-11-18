@@ -4124,6 +4124,80 @@ async function testConsoleFormattingPreviewPrimitivesAndTrace() {
         })),
       },
     });
+    listener({ tabId: 101 }, 'Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [
+        { type: 'string', value: 'nested' },
+        {
+          type: 'object',
+          subtype: 'map',
+          description: 'Map(1)',
+          preview: {
+            type: 'object',
+            subtype: 'map',
+            description: 'Map(1)',
+            overflow: false,
+            properties: [{ name: 'size', type: 'number', value: '1' }],
+            entries: [
+              {
+                key: { type: 'string', value: 'k' },
+                value: {
+                  type: 'object',
+                  subtype: 'map',
+                  description: 'Map(1)',
+                  overflow: true,
+                  properties: [{ name: 'size', type: 'number', value: '1' }],
+                },
+              },
+            ],
+          },
+        },
+        {
+          type: 'object',
+          subtype: 'set',
+          description: 'Set(1)',
+          preview: {
+            type: 'object',
+            subtype: 'set',
+            description: 'Set(1)',
+            overflow: false,
+            properties: [{ name: 'size', type: 'number', value: '1' }],
+            entries: [
+              {
+                value: {
+                  type: 'object',
+                  subtype: 'set',
+                  description: 'Set(2)',
+                  overflow: true,
+                  properties: [{ name: 'size', type: 'number', value: '2' }],
+                },
+              },
+            ],
+          },
+        },
+      ],
+    });
+    listener({ tabId: 101 }, 'Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [
+        { type: 'string', value: 'props' },
+        {
+          type: 'object',
+          description: 'Object',
+          preview: {
+            type: 'object',
+            description: 'Object',
+            overflow: false,
+            properties: [
+              { name: 'x', type: 'accessor' },
+              { name: 'f', type: 'function', value: '' },
+              { name: 'm', type: 'object', subtype: 'map', value: 'Map(2)' },
+              { name: 's', type: 'object', subtype: 'set', description: 'Set(3)' },
+            ],
+          },
+        },
+      ],
+    });
     const detail = ctl.consoleDetail();
     const lines = detail.split('\n');
     assert.strictEqual(lines[0], 'log: user ada id 7 int 42 flt 3.5');
@@ -4138,6 +4212,8 @@ async function testConsoleFormattingPreviewPrimitivesAndTrace() {
     assert.ok(lines[7].startsWith('trace: long-trace at '));
     assert.match(lines[7], /\+\d+ more$/);
     assert.ok(!lines[7].includes('token=abc'));
+    assert.strictEqual(lines[8], 'log: nested Map(1) {"k" => Map(1)} Set(1) {Set(2)}');
+    assert.strictEqual(lines[9], 'log: props {x: (...), f: ƒ, m: Map(2), s: Set(3)}');
     assert.ok(lines.every((line) => line.length <= 520));
   } finally {
     await ctl.endSession().catch(() => {});

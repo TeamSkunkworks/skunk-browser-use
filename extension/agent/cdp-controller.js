@@ -938,6 +938,7 @@ export function formatConsoleRow(row) {
 
 const CONSOLE_PREVIEW_LIMIT = 10;
 const CONSOLE_PREVIEW_DEPTH = 2;
+const CONSOLE_COLLECTION_SUBTYPES = new Set(['map', 'set', 'weakmap', 'weakset']);
 const CONSOLE_STACK_LIMIT = 5;
 const CONSOLE_LINE_LIMIT = 500;
 const CONSOLE_MIN_STACK_BUDGET = 220;
@@ -960,9 +961,14 @@ function formatPreviewProp(prop, depth) {
   }
   if (prop.type === 'undefined') return 'undefined';
   if (prop.subtype === 'null') return 'null';
+  if (prop.type === 'function') return 'ƒ';
+  if (prop.type === 'accessor') return '(...)';
   if (prop.type === 'string') return JSON.stringify(prop.value ?? '');
+  if (CONSOLE_COLLECTION_SUBTYPES.has(prop.subtype)) {
+    return prop.value || prop.description || prop.subtype;
+  }
   if (prop.value != null) return String(prop.value);
-  return prop.subtype || prop.type || '';
+  return prop.description || prop.subtype || prop.type || '';
 }
 
 function formatObjectPreview(preview, depth = 0) {
@@ -976,6 +982,9 @@ function formatObjectPreview(preview, depth = 0) {
     if (preview.overflow || preview.entries.length > CONSOLE_PREVIEW_LIMIT) entries.push('...');
     const prefix = preview.description ? `${preview.description} ` : '';
     return `${prefix}{${entries.join(', ')}}`;
+  }
+  if (CONSOLE_COLLECTION_SUBTYPES.has(preview.subtype)) {
+    return preview.description || preview.value || preview.className || preview.subtype || '';
   }
   if (!Array.isArray(preview.properties)) {
     if (preview.type === 'string') return JSON.stringify(preview.value ?? '');
