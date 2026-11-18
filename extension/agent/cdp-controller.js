@@ -408,7 +408,7 @@ export function buildFocusAndSelectScript(ref, append = false) {
         if (${append === true}) s.collapseToEnd();
       }
     }
-    return { ok: true, previousValue, directValue: el.tagName === 'INPUT' && ['date', 'datetime-local', 'month', 'week', 'time', 'color', 'range'].includes(el.type), richText: el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && !!el.isContentEditable };
+    return { ok: true, previousValue, secretMarker: el.getAttribute(${JSON.stringify(SECRET_INPUT_ATTRIBUTE)}), directValue: el.tagName === 'INPUT' && ['date', 'datetime-local', 'month', 'week', 'time', 'color', 'range'].includes(el.type), richText: el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && !!el.isContentEditable };
   })()`;
 }
 
@@ -450,8 +450,8 @@ function shownValueSource(secretInput) {
     }`;
 }
 
-function setTextValueSource(secretInput) {
-  return `${shownValueSource(secretInput)}
+function setTextValueSource(secretMarker) {
+  return `${shownValueSource(secretMarker)}
     ${expectedStoredValueSource()}
     function setElementTextValue(el, text) {
       if (el.readOnly || el.matches(':disabled')) return false;
@@ -467,7 +467,10 @@ function setTextValueSource(secretInput) {
       } else {
         return false;
       }
-      ${secretInput ? `el.setAttribute(${JSON.stringify(SECRET_INPUT_ATTRIBUTE)}, '');` : ''}
+      if (secretMarker) {
+        el.setAttribute(SECRET_INPUT_ATTRIBUTE, secretMarker);
+        writtenValue = readValue();
+      }
       el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
       return true;
@@ -475,17 +478,23 @@ function setTextValueSource(secretInput) {
   `;
 }
 
-export function buildCommitValueScript(ref, text, secretInput = false) {
+export function buildCommitValueScript(ref, text, secretMarker = '') {
   const cleanRef = sanitizeRef(ref);
   const textJson = JSON.stringify(text ?? '');
   return `(async () => {
     ${findRefSource(cleanRef)}
-    ${setTextValueSource(secretInput)}
+    ${setTextValueSource(secretMarker)}
     const el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
     const text = ${textJson};
+    const secretMarker = ${JSON.stringify(secretMarker)};
+    let writtenValue;
     const readValue = () => ('value' in el ? el.value : (el.textContent || ''));
-    const rejected = () => ({ ok: false, reason: 'value_rejected', value: shownValue(el, readValue()) });
+    const secretResult = (value) => writtenValue === undefined ? {} : { storedSecretValues: [writtenValue, value] };
+    const rejected = () => {
+      const value = readValue();
+      return { ok: false, reason: 'value_rejected', value: shownValue(el, value), ...secretResult(value) };
+    };
     if (expectedStoredValue(el, text) === null) return rejected();
     if (!setElementTextValue(el, text)) {
       return { ok: false, reason: 'not_editable' };
@@ -496,7 +505,7 @@ export function buildCommitValueScript(ref, text, secretInput = false) {
     });
     const value = readValue();
     if (!matchesStoredValue(el, text, value)) return rejected();
-    return { ok: true, value: ${secretInput ? 'shownValue(el, value)' : 'value'} };
+    return { ok: true, value: ${secretMarker ? 'shownValue(el, value)' : 'value'}, ...secretResult(value) };
   })()`;
 }
 
@@ -1548,14 +1557,23 @@ export function buildClearRefsScript() {
   })()`;
 }
 
-export function buildReadValueScript(ref) {
+function clearSecretMarker(el) {
+  const marker = el.getAttribute(SECRET_INPUT_ATTRIBUTE);
+  if (marker !== null) el.removeAttribute(SECRET_INPUT_ATTRIBUTE);
+  return marker;
+}
+
+export function buildReadValueScript(ref, clearSecretOnEmpty = false) {
   const cleanRef = sanitizeRef(ref);
   return `(() => {
     ${findRefSource(cleanRef)}
     const el = findRef();
-    if (!el) return '';
-    if ('value' in el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) return el.value || '';
-    return el.textContent || '';
+    const value = !el ? '' : el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ? el.value || '' : el.textContent || '';
+    ${clearSecretOnEmpty ? `
+    const SECRET_INPUT_ATTRIBUTE = ${JSON.stringify(SECRET_INPUT_ATTRIBUTE)};
+    ${clearSecretMarker.toString()}
+    return { value, clearedMarker: el && value === '' ? clearSecretMarker(el) : null };
+    ` : 'return value;'}
   })()`;
 }
 
@@ -1574,7 +1592,7 @@ export function buildSettledReadValueScript(ref) {
   })()`;
 }
 
-export function buildTypedTextCheckScript(ref, text, previousValue, typed = true, secretInput = false) {
+export function buildTypedTextCheckScript(ref, text, previousValue, typed = true, secretInput = false, replacePlain = false) {
   const cleanRef = sanitizeRef(ref);
   const textJson = JSON.stringify(text ?? '');
   const previousJson = JSON.stringify(previousValue ?? '');
@@ -1583,22 +1601,27 @@ export function buildTypedTextCheckScript(ref, text, previousValue, typed = true
     ${findRefSource(cleanRef)}
     ${shownValueSource(secretInput)}
     ${expectedStoredValueSource()}
+    ${clearSecretMarker.toString()}
     const el = findRef();
     if (!el) return { ok: false, applied: false, editable: false };
     const text = ${textJson};
     const typed = ${typedJson};
+    const finish = (applied, value) => ({
+      ...(${Boolean(secretInput)} ? { storedSecretValues: [value] } : {}),
+      ...(applied && ${replacePlain} && value !== ${previousJson} ? { clearedMarker: clearSecretMarker(el) } : {}),
+    });
     if (el.isContentEditable) {
       const squash = (value) => String(value || '').replace(/\\s+/g, '');
       const value = el.innerText || '';
       const applied = squash(value) === squash(text);
-      return { ok: true, applied, editable: true, ...(applied ? {} : { reason: 'value_rejected', value: shownValue(el, value) }) };
+      return { ok: true, applied, editable: true, ...finish(applied, el.textContent || ''), ...(applied ? {} : { reason: 'value_rejected', value: shownValue(el, value) }) };
     }
     const value = String(('value' in el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') ? el.value : el.textContent) || '');
     const normalized = typed ? normalizeInputText(el, text) : text;
     const truncated = el.maxLength >= 0 && normalized.length > el.maxLength;
     const applied = matchesStoredValue(el, text, value, typed) && (!truncated || (value !== '' && value !== ${previousJson}));
     const shown = shownValue(el, value);
-    return { ok: true, applied, editable: false,
+    return { ok: true, applied, editable: false, ...finish(applied, value),
       ...(!applied ? { reason: 'value_rejected', value: shown } : truncated ? { detail: 'truncated by maxlength ' + el.maxLength + ': ' + JSON.stringify(shown) } : {}) };
   })()`;
 }
@@ -1946,6 +1969,7 @@ export class CdpController {
   }
 
   resetSessionState() {
+    this.storedSecretsByTab = new Map();
     this.frameRefSlots = new Map();
     this.frameRefSeq = 0;
     this.pendingDialog = null;
@@ -3055,6 +3079,14 @@ export class CdpController {
   }
 
   async readDomSnapshot(scope, options, known = null) {
+    const storedSecrets = this.storedSecretsByTab.get(scope.target.tabId);
+    if (storedSecrets?.size) {
+      const values = new Set();
+      for (const stored of storedSecrets.values()) {
+        for (const value of stored) values.add(value);
+      }
+      options = { ...options, storedSecretValues: [...values] };
+    }
     const found = known || await this.discoverCustomRoles(scope);
     if (!found.matches?.length) {
       const value = await this.evaluate(scope.target, getSnapshotScript(options), { contextId: scope.contextId });
@@ -3971,6 +4003,18 @@ export class CdpController {
     ]));
   }
 
+  rememberStoredSecrets(storedSecrets, marker, values) {
+    for (const value of values || []) {
+      if (!value) continue;
+      let stored = storedSecrets.get(marker);
+      if (!stored) {
+        stored = new Set();
+        storedSecrets.set(marker, stored);
+      }
+      stored.add(value);
+    }
+  }
+
   async typeInScope(scoped, { ref, text, append = false, pressEnter = false }) {
     let focused;
     try {
@@ -3985,6 +4029,15 @@ export class CdpController {
     if (focused && focused.ok === false) return focused;
 
     const expectedText = append === true ? (focused?.previousValue || '') + (text || '') : text;
+    const replacePlain = !scoped.secretInput && append !== true;
+    const secretMarker = scoped.secretInput ? focused?.secretMarker || crypto.randomUUID() : '';
+    const tabId = scoped.target.tabId;
+    let storedSecrets = this.storedSecretsByTab.get(tabId);
+    if (secretMarker && !storedSecrets) {
+      storedSecrets = new Map();
+      this.storedSecretsByTab.set(tabId, storedSecrets);
+    }
+    if (secretMarker || (replacePlain && focused?.secretMarker != null)) this.cachedSnapshot = null;
     let detail;
     if (text === '' && append !== true) {
       let deleted = false;
@@ -3994,21 +4047,22 @@ export class CdpController {
         deleted = settled === '';
       }
       const cleared = deleted ? { ok: true, value: '' } : focused?.richText || focused?.directValue
-        ? await this.evaluate(scoped.target, buildCommitValueScript(ref, '', scoped.secretInput), { userGesture: true, contextId: scoped.contextId })
+        ? await this.evaluate(scoped.target, buildCommitValueScript(ref, '', secretMarker), { userGesture: true, contextId: scoped.contextId })
         : { ok: !focused?.previousValue, value: focused?.previousValue || '' };
       if (!cleared?.ok || cleared.value !== '') return valueFailure(cleared, 'not_cleared');
       let current = null;
       try {
-        current = await this.evaluate(scoped.target, buildReadValueScript(ref), { contextId: scoped.contextId });
+        current = await this.evaluate(scoped.target, buildReadValueScript(ref, replacePlain), { contextId: scoped.contextId });
       } catch (_) {
         return { ok: false, reason: 'not_cleared' };
       }
-      if (current !== '') return { ok: false, reason: 'not_cleared' };
+      if ((replacePlain ? current?.value : current) !== '') return { ok: false, reason: 'not_cleared' };
+      if (storedSecrets?.delete(current?.clearedMarker)) this.cachedSnapshot = null;
     } else if (text) {
       const typed = !focused?.directValue && !scoped.secretInput;
       if (!typed) {
-        if (scoped.secretInput) this.cachedSnapshot = null;
-        const committed = await this.evaluate(scoped.target, buildCommitValueScript(ref, expectedText, scoped.secretInput), { userGesture: true, contextId: scoped.contextId });
+        const committed = await this.evaluate(scoped.target, buildCommitValueScript(ref, expectedText, secretMarker), { userGesture: true, contextId: scoped.contextId });
+        if (secretMarker) this.rememberStoredSecrets(storedSecrets, secretMarker, committed?.storedSecretValues);
         if (!committed?.ok) return valueFailure(committed, 'not_applied');
       } else {
         if (append === true && !focused?.richText) {
@@ -4017,7 +4071,9 @@ export class CdpController {
         await this.sendCommand(scoped.target, 'Input.insertText', { text });
       }
       await this.evaluate(scoped.target, buildSettledReadValueScript(ref), { contextId: scoped.contextId });
-      const check = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildTypedTextCheckScript(ref, expectedText, focused?.previousValue, typed, scoped.secretInput), { contextId: scoped.contextId }), null);
+      const check = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildTypedTextCheckScript(ref, expectedText, focused?.previousValue, typed, scoped.secretInput, replacePlain), { contextId: scoped.contextId }), null);
+      if (secretMarker) this.rememberStoredSecrets(storedSecrets, secretMarker, check?.storedSecretValues);
+      if (storedSecrets?.delete(check?.clearedMarker)) this.cachedSnapshot = null;
       detail = check?.detail;
       if (!check?.applied) return valueFailure(check, 'not_applied');
     }

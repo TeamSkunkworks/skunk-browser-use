@@ -971,11 +971,15 @@ function isSensitiveInputGroup(el) {
 }
 
 export const SECRET_INPUT_ATTRIBUTE = 'data-agy-secret-input';
+const storedSecretValues = null;
 
 export function sensitiveValueFlags(el, label) {
   const flags = ownSensitiveValueFlags(el, label);
   if (!flags.isPassword && isSingleCharacterInput(el) && isSensitiveInputGroup(el)) flags.isPassword = true;
-  if (el.hasAttribute?.(SECRET_INPUT_ATTRIBUTE)) flags.isSecret = true;
+  if (el.hasAttribute?.(SECRET_INPUT_ATTRIBUTE) ||
+      (storedSecretValues && storedSecretValues.has(isEmbeddedValueControl(el) ? el.value : el.isContentEditable ? el.textContent : undefined))) {
+    flags.isSecret = true;
+  }
   return flags;
 }
 
@@ -1147,9 +1151,14 @@ export function areaLayoutHelpersSource() {
   return [imageMapHostOf, areaRectOf, elementRectOf].map((fn) => fn.toString()).join('\n');
 }
 
-export function labelHelpersSource() {
+export function labelHelpersSource(secretValues = []) {
   const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, pseudoTextOf, hiddenStyle, parentNodeOf, childNodesOf, hiddenElement, skippedElement, visibilityHidden, isEmbeddedValueControl, flatTextOf, nameContentOf, nameTextOf, nodeLabel, labelScope, accessibleName, accessibleNameOf, sensitiveFieldFlags, isDesignModeEditor, isEditableElement, isValueControl, isActionControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, sensitiveValueFlags, isSensitiveValue, sensitiveControlFlags, isSensitiveValueControl, sensitiveTextAncestorFlags, hasInheritedSensitiveAncestor, maskSensitiveText, maskSensitivePlainText, resolvedHrefOf, resolvedFormActionOf, imageMapHostOf, areaRectOf, elementRectOf];
-  return [textHelpersSource(), `const SECRET_INPUT_ATTRIBUTE = ${JSON.stringify(SECRET_INPUT_ATTRIBUTE)};`, fns.map((fn) => fn.toString()).join('\n')].join('\n');
+  return [
+    textHelpersSource(),
+    `const SECRET_INPUT_ATTRIBUTE = ${JSON.stringify(SECRET_INPUT_ATTRIBUTE)};`,
+    `const storedSecretValues = ${secretValues.length ? `new Set(${JSON.stringify(secretValues)})` : 'null'};`,
+    fns.map((fn) => fn.toString()).join('\n'),
+  ].join('\n');
 }
 
 export function formatObservationLine(item) {
@@ -1401,14 +1410,14 @@ export function getFrameContextScript() {
   }`;
 }
 
-export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = [refBase], customRoleSource = 'new WeakMap()', frameContext = null } = {}) {
+export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = [refBase], customRoleSource = 'new WeakMap()', frameContext = null, storedSecretValues = [] } = {}) {
   return `(function () {
   const STABLE_REFS = ${stableRefs ? 'true' : 'false'};
   const REF_BASE = ${Math.max(0, Math.floor(Number(refBase)) || 0)};
   const REF_BASES = ${JSON.stringify(refBases)};
   const FRAME_CONTEXT = ${JSON.stringify(frameContext)};
   const createAncestorClipping = ${createAncestorClipping.toString()};
-  ${labelHelpersSource()}
+  ${labelHelpersSource(storedSecretValues)}
   const createInteractionScope = ${createInteractionScope.toString()};
   ${composePageTextSource({ includeLabelHelpers: false })}
   const redactSensitiveBodyText = ${redactSensitiveBodyText.toString()};

@@ -1962,7 +1962,7 @@ run('type은 비밀 참조가 잘리거나 거부되면 실제 값 대신 길이
   }),
 );
 
-run('type·form_input으로 입력한 비밀 값은 잘려도 다음 관찰에서 가린다', () =>
+run('type·form_input으로 넣은 비밀 값은 잘린 채 새 입력 요소에 복원돼도 관찰에서 가린다', () =>
   withController('/secret-maxlength', async ({ page, ctl }) => {
     await page.setContent(`<input id="unnamed" maxlength="5">
 <label for="memo">메모</label><input id="memo" maxlength="5">`);
@@ -1976,11 +1976,46 @@ run('type·form_input으로 입력한 비밀 값은 잘려도 다음 관찰에�
     assert.equal(await page.inputValue('#unnamed'), 'sec-v');
     assert.equal(await page.inputValue('#memo'), 'sec-v');
 
-    const snapshot = await ctl.takeSnapshot(TAB_ID);
-    const rows = formatObservationLines(snapshot.interactiveElements);
-    assert.doesNotMatch(`${rows}\n${snapshot.visibleText}`, /sec-v/);
-    assert.match(rows, /textbox "" value="\(filled, 5 chars\)"/);
-    assert.match(rows, /textbox "메모" value="\(filled, 5 chars\)"/);
+    const assertMasked = (snapshot) => {
+      const rows = formatObservationLines(snapshot.interactiveElements);
+      assert.doesNotMatch(`${rows}\n${snapshot.visibleText}`, /sec-v/);
+      assert.match(rows, /textbox "" value="\(filled, 5 chars\)"/);
+      assert.match(rows, /textbox "메모" value="\(filled, 5 chars\)"/);
+    };
+    assertMasked(await ctl.takeSnapshot(TAB_ID));
+
+    await page.$$eval('input', (inputs) => {
+      for (const old of inputs) {
+        const input = document.createElement('input');
+        input.id = old.id;
+        input.maxLength = old.maxLength;
+        input.value = old.value;
+        old.replaceWith(input);
+      }
+      document.body.append('입력칸 갱신 완료');
+    });
+    const updated = await ctl.takeSnapshot(TAB_ID);
+    assert.match(updated.visibleText, /입력칸 갱신 완료/);
+    assertMasked(updated);
+  }),
+);
+
+run('비밀 참조로 채운 입력칸을 일반 텍스트로 교체하면 관찰에 새 값을 표시한다', () =>
+  withController('/secret-replaced', async ({ page, ctl }) => {
+    await page.setContent(`<label for="memo">메모</label><input id="memo" maxlength="5">
+<label for="other">다른 칸</label><input id="other">`);
+    ctl.secretVault = createSecretVault([{ name: 'k', value: 'sec-value-1', domains: [] }]);
+    await ctl.takeSnapshot(TAB_ID);
+    const { memo: ref } = await readRefs(page);
+    assert.equal((await ctl.type(TAB_ID, { ref, text: '{{secret:k}}' })).ok, true);
+    assert.equal((await ctl.type(TAB_ID, { ref, text: 'plain' })).ok, true);
+
+    assert.equal(await page.locator('#memo').getAttribute('data-agy-secret-input'), null);
+    await page.locator('#other').fill('sec-v');
+    const { interactiveElements } = await ctl.takeSnapshot(TAB_ID);
+    const rows = formatObservationLines(interactiveElements);
+    assert.match(rows, /textbox "메모" value="plain"/);
+    assert.match(rows, /textbox "다른 칸" value="sec-v"/);
   }),
 );
 
