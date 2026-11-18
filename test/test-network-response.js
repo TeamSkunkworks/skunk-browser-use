@@ -144,6 +144,30 @@ test('network responses stay with their request IDs', async (t) => {
       emit('loadingFinished', { requestId: 'navigation' });
       assert.equal(controller.blockingRequestCount(), 0);
     });
+    await t.test('a late failure from document A does not enter document C after A → B → C', () => {
+      const navigate = (loaderId) => {
+        listener({ tabId: 4 }, 'Page.frameNavigated', { frame: { id: 'main', loaderId } });
+      };
+      navigate('sequence-a');
+      emit('requestWillBeSent', {
+        requestId: 'a-fetch', loaderId: 'sequence-a', type: 'Fetch',
+        request: { method: 'GET', url: 'https://example.com/api/item' },
+      });
+      navigate('sequence-b');
+      emit('requestWillBeSent', {
+        requestId: 'c-navigation', loaderId: 'sequence-c', type: 'Document',
+        request: { method: 'GET', url: 'https://example.com/page-c' },
+      });
+      navigate('sequence-c');
+      emit('responseReceived', {
+        requestId: 'c-navigation', loaderId: 'sequence-c',
+        response: { url: 'https://example.com/page-c', status: 200 },
+      });
+      emit('loadingFinished', { requestId: 'c-navigation' });
+      emit('loadingFailed', { requestId: 'a-fetch', errorText: 'net::ERR_ABORTED' });
+
+      assert.equal(controller.networkDetail(), 'GET 200 https://example.com/page-c');
+    });
     await t.test('untracked completions still update network activity after navigation', () => {
       listener({ tabId: 4 }, 'Page.frameNavigated', { frame: { id: 'main', loaderId: 'doc-c' } });
       controller.lastNetAt = 0;

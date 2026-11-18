@@ -2099,7 +2099,6 @@ export class CdpController {
           this.mainDocumentLoaderId = loaderId;
           this.consoleLogs.length = 0;
           this.networkLogs = this.networkLogs.filter((row) => loaderId && this.networkRowLoaders.get(row) === loaderId);
-          this.discardedRequestIds.clear();
           for (const [requestId, { row }] of this.pendingRequests) {
             if (!loaderId || this.networkRowLoaders.get(row) !== loaderId) {
               this.pendingRequests.delete(requestId);
@@ -2196,7 +2195,7 @@ export class CdpController {
           return;
         }
         if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
-          if (this.discardedRequestIds.has(params?.requestId)) return;
+          if (this.discardedRequestIds.delete(params?.requestId)) return;
           const row = this.pendingRequests?.get(params?.requestId)?.row;
           if (method === 'Network.loadingFailed') {
             const status = params?.errorText || 'failed';

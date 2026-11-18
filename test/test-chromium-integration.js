@@ -3904,8 +3904,9 @@ run('console: 미처리 예외는 "Uncaught"가 아니라 실제 메시지를 �
 
 run('logs: 메인 프레임이 새 문서로 이동하면 이전 문서의 콘솔·네트워크 로그를 지운다', () =>
   withController('/log-document-a', async ({ page, ctl }) => {
-    assert.equal(ctl.consoleDetail(), 'error: PAGE_A_ERROR');
-    assert.ok(ctl.networkDetail().includes(`GET 200 ${base}/log-document-a`), ctl.networkDetail());
+    await waitUntil(() => ctl.consoleDetail() === 'error: PAGE_A_ERROR' &&
+      ctl.networkDetail().split('\n').includes(`GET 200 ${base}/log-document-a`),
+    '첫 문서의 콘솔 오류와 GET 200 응답이 기록되지 않음');
 
     await page.evaluate(() => {
       location.hash = 'same-document';
@@ -3917,34 +3918,62 @@ run('logs: 메인 프레임이 새 문서로 이동하면 이전 문서의 콘�
       frame.src = '/quiet';
       document.body.append(frame);
     }));
-    assert.equal(ctl.consoleDetail(), 'error: PAGE_A_ERROR');
-    assert.ok(ctl.networkDetail().includes(`GET 200 ${base}/log-document-a`), ctl.networkDetail());
-    assert.ok(ctl.networkDetail().includes(`GET 200 ${base}/quiet`), ctl.networkDetail());
+    await waitUntil(() => {
+      const network = ctl.networkDetail().split('\n');
+      return ctl.consoleDetail() === 'error: PAGE_A_ERROR' &&
+        network.includes(`GET 200 ${base}/log-document-a`) &&
+        network.includes(`GET 200 ${base}/quiet`);
+    }, '해시 이동과 iframe 로드 뒤 첫 문서의 로그가 유지되지 않음');
 
     await page.goto(base + '/log-document-b');
     await page.evaluate(() => fetch('/slow').then((response) => response.text()));
-    assert.equal(ctl.consoleDetail(), 'error: PAGE_B_ERROR');
-    const network = ctl.networkDetail().split('\n');
-    assert.ok(network.includes(`GET 200 ${base}/log-document-b`), network.join('\n'));
-    assert.ok(network.includes(`GET 200 ${base}/slow`), network.join('\n'));
-    assert.ok(network.every((line) => !line.includes('/log-document-a') && !line.includes('/quiet')), network.join('\n'));
+    await waitUntil(() => {
+      const network = ctl.networkDetail().split('\n');
+      return ctl.consoleDetail() === 'error: PAGE_B_ERROR' &&
+        network.includes(`GET 200 ${base}/log-document-b`) &&
+        network.includes(`GET 200 ${base}/slow`) &&
+        network.every((line) => !line.includes('/log-document-a') && !line.includes('/quiet'));
+    }, '이동 뒤 새 문서의 콘솔·네트워크 로그만 남지 않음');
   }),
 );
 
 run('logs: 메인 프레임이 다른 호스트로 이동하면 새 문서의 콘솔·네트워크 로그만 남긴다', () =>
   withController('/log-document-a', async ({ page, ctl }) => {
-    assert.equal(ctl.consoleDetail(), 'error: PAGE_A_ERROR');
     const previousDocument = `${base}/log-document-a`;
-    assert.ok(ctl.networkDetail().split('\n').includes(`GET 200 ${previousDocument}`), ctl.networkDetail());
+    await waitUntil(() => ctl.consoleDetail() === 'error: PAGE_A_ERROR' &&
+      ctl.networkDetail().split('\n').includes(`GET 200 ${previousDocument}`),
+    '첫 호스트의 콘솔 오류와 GET 200 응답이 기록되지 않음');
 
     const nextDocument = new URL('/log-document-b', base);
     nextDocument.hostname = 'localhost';
     await page.goto(nextDocument.href);
 
-    assert.equal(ctl.consoleDetail(), 'error: PAGE_B_ERROR');
-    const network = ctl.networkDetail();
-    assert.ok(network.split('\n').includes(`GET 200 ${nextDocument.href}`), network);
-    assert.ok(!network.includes(previousDocument), network);
+    await waitUntil(() => {
+      const network = ctl.networkDetail().split('\n');
+      return ctl.consoleDetail() === 'error: PAGE_B_ERROR' &&
+        network.includes(`GET 200 ${nextDocument.href}`) &&
+        !network.some((line) => line.includes(previousDocument));
+    }, '호스트를 바꾼 뒤 새 문서의 콘솔·네트워크 로그만 남지 않음');
+  }),
+);
+
+run('logs: 메인 문서 요청이 실패하면 오류 페이지에 실패한 GET 로그를 남긴다', () =>
+  withController('/log-document-a', async ({ page, ctl, session }) => {
+    const previousDocument = `${base}/log-document-a`;
+    await waitUntil(() => ctl.consoleDetail() === 'error: PAGE_A_ERROR' &&
+      ctl.networkDetail().split('\n').includes(`GET 200 ${previousDocument}`),
+    '이동 전 문서의 콘솔 오류와 GET 200 응답이 기록되지 않음');
+
+    const failedDocument = `${base}/log-document-failed`;
+    await page.route(failedDocument, (route) => route.abort('connectionrefused'));
+    await assert.rejects(page.goto(failedDocument), /net::ERR_CONNECTION_REFUSED/);
+    await waitUntil(async () => {
+      const { frameTree } = await session.send('Page.getFrameTree');
+      return frameTree.frame.unreachableUrl === failedDocument;
+    }, '메인 프레임에 오류 페이지가 열리지 않음');
+
+    assert.equal(ctl.consoleDetail(), '(empty)');
+    assert.equal(ctl.networkDetail(), `GET net::ERR_CONNECTION_REFUSED ${failedDocument}`);
   }),
 );
 
