@@ -1084,7 +1084,7 @@ Allowed actions:
 - save_pdf { landscape?, printBackground?, filename?, maxBytes? } saves the current page as a PDF file
 - read { ref?, cursor?, maxLength? } reads rendered text in sentence-sized chunks. Pass cursor back to continue. If the result says stale, call read again with no cursor.
 - extract_table { ref?, format?, maxRows?, cursor?, maxLength? } reads a table or grid (HTML table or role=table/grid) as rows. format is tsv (default) or json. The first page starts with the header row. Pass cursor back to continue with the next rows. coverage=rendered_only means the page rendered only some rows; it is not an output limit. clipped=columns means columns past the limit were omitted. clipped=cells means cell text was shortened. If the result says stale, call extract_table again with no cursor.
-- wait { text?, ref?, url?, state?, timeoutMs? } waits until that text or ref is visible, until it is hidden when state is hidden, or until the URL contains url. With only timeoutMs it just waits that long. timeoutMs defaults to 5000 and is at most 15000.
+- wait { text?, ref?, url?, state?, timeoutMs? } waits for the text or ref to be visible (or hidden when state is hidden). If url is given, the URL must also contain it. Use text or ref with state: 'hidden'. With only url, it waits for a URL match; with only timeoutMs, it waits that long. timeoutMs defaults to 5000 and is at most 15000.
 - history { go } go is back, forward, or reload
 - find_search reports the search box, the control that reveals it, search links, and a URL template with {query}. It does not type or navigate.
 - list_tools lists WebMCP tools the page registered on document.modelContext or navigator.modelContext
