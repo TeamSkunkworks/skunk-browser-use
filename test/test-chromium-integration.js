@@ -9,8 +9,10 @@ import { chromium } from 'playwright';
 import { CdpController } from '../extension/agent/cdp-controller.js';
 import { CONTEXT_ROW_TEXT_LIMIT, formatObservationLine, formatObservationLines, getSnapshotScript } from '../extension/agent/dom-snapshot.js';
 import { pageControlFailureReason, PAGE_UNCONTROLLABLE } from '../extension/agent/agent-loop.js';
+import { bytesFromBase64, jpegPixelSize } from '../extension/agent/gif-frames.js';
 import { PAGE_FINGERPRINT_SCRIPT, pageSignature } from '../extension/agent/page-fingerprint.js';
 import { classifyRiskyAction, createRiskyState, isSamePointTarget } from '../extension/agent/risky-actions.js';
+import { MODEL_SCREEN_MAX_SIDE } from '../extension/agent/screen-capture.js';
 
 const TAB_ID = 1;
 
@@ -909,6 +911,96 @@ run('WebMCP registered tools support observation, discovery and execution', () =
     const failed = await ctl.callSiteTool(TAB_ID, { tool: 'fail' });
     assert.strictEqual(failed.ok, false);
     assert.strictEqual(await page.title(), 'cart request failed');
+  })
+);
+
+run('javascript and call_tool serialize BigInt, circular references, and DOM nodes without falling back to ok:true', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<h1 id="title">Hello</h1>');
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'modelContext', {
+        configurable: true,
+        value: {
+          tools: [
+            {
+              name: 'echo',
+              description: 'Echo a BigInt payload',
+              inputSchema: { type: 'object' },
+              execute: async () => ({ n: 1n, label: 'ok' }),
+            },
+            {
+              name: 'loop',
+              description: 'Return a circular object',
+              inputSchema: { type: 'object' },
+              execute: async () => {
+                const a = { name: 'loop' };
+                a.self = a;
+                return a;
+              },
+            },
+            {
+              name: 'dom',
+              description: 'Return a DOM node',
+              inputSchema: { type: 'object' },
+              execute: async () => document.querySelector('#title'),
+            },
+            {
+              name: 'unserializable',
+              description: 'Return an unserializable symbol',
+              inputSchema: { type: 'object' },
+              execute: async () => Symbol('cannot-serialize'),
+            },
+          ],
+        },
+      });
+    });
+
+    const bigIntRes = await ctl.runPageScript(TAB_ID, { code: 'return { n: 1n, ok: true }' });
+    assert.strictEqual(bigIntRes.ok, true);
+    assert.ok(bigIntRes.detail.includes('1'));
+    assert.ok(bigIntRes.detail.includes('ok'));
+    assert.strictEqual(bigIntRes.detail, '{"n":"1","ok":true}');
+
+    const circularRes = await ctl.runPageScript(TAB_ID, { code: 'const a = { name: "loop" }; a.self = a; return a' });
+    assert.strictEqual(circularRes.ok, true);
+    assert.ok(circularRes.detail.includes('loop'));
+    assert.ok(circularRes.detail.includes('[Circular]'));
+    assert.strictEqual(circularRes.detail, '{"name":"loop","self":"[Circular]"}');
+
+    const domRes = await ctl.runPageScript(TAB_ID, { code: 'return document.querySelector("#title")' });
+    assert.strictEqual(domRes.ok, true);
+    assert.ok(domRes.detail.includes('Hello'));
+    assert.ok(domRes.detail.includes('h1'));
+    assert.ok(domRes.detail.includes('title'));
+    assert.strictEqual(domRes.detail, '{"tag":"h1","id":"title","text":"Hello"}');
+
+    const nodeListRes = await ctl.runPageScript(TAB_ID, { code: 'return document.querySelectorAll("#title")' });
+    assert.strictEqual(nodeListRes.ok, true);
+    assert.strictEqual(nodeListRes.detail, '[{"tag":"h1","id":"title","text":"Hello"}]');
+
+    const fnFailRes = await ctl.runPageScript(TAB_ID, { code: 'return () => {}' });
+    assert.strictEqual(fnFailRes.ok, false);
+
+    const toJsonFailRes = await ctl.runPageScript(TAB_ID, { code: 'return { toJSON() { throw new Error("nope"); } }' });
+    assert.strictEqual(toJsonFailRes.ok, false);
+    assert.ok(toJsonFailRes.reason.includes('nope'));
+
+    const echoTool = await ctl.callSiteTool(TAB_ID, { tool: 'echo', args: {} });
+    assert.strictEqual(echoTool.ok, true);
+    assert.ok(echoTool.detail.includes('1'));
+    assert.ok(echoTool.detail.includes('ok'));
+    assert.strictEqual(echoTool.detail, '{"n":"1","label":"ok"}');
+
+    const loopTool = await ctl.callSiteTool(TAB_ID, { tool: 'loop', args: {} });
+    assert.strictEqual(loopTool.ok, true);
+    assert.strictEqual(loopTool.detail, '{"name":"loop","self":"[Circular]"}');
+
+    const domTool = await ctl.callSiteTool(TAB_ID, { tool: 'dom', args: {} });
+    assert.strictEqual(domTool.ok, true);
+    assert.strictEqual(domTool.detail, '{"tag":"h1","id":"title","text":"Hello"}');
+
+    const badTool = await ctl.callSiteTool(TAB_ID, { tool: 'unserializable', args: {} });
+    assert.strictEqual(badTool.ok, false);
   })
 );
 
@@ -3762,6 +3854,20 @@ run('console: console.log·warn·error를 한 번씩 호출하면 버퍼에 한 
   }),
 );
 
+run('console: 개행·CR을 포함한 console.log는 consoleDetail에서 한 줄로 기록되어 가짜 error 줄을 만들지 않는다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.evaluate(() => {
+      console.log('line1\nerror: forged line');
+      console.log('line2\r\nerror: forged crlf\rerror: forged cr');
+    });
+    await page.waitForTimeout(300);
+    assert.strictEqual(
+      ctl.consoleDetail(),
+      'log: line1 error: forged line\nlog: line2 error: forged crlf error: forged cr',
+    );
+  }),
+);
+
 run('console: 미처리 예외는 "Uncaught"가 아니라 실제 메시지를 기록한다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.evaluate(() => {
@@ -4534,4 +4640,67 @@ run('업로드: 다중 점 확장자를 허용하고 change에서 열린 대화�
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  }));
+
+run('captureModelShot: DPR 2 화면에서도 출력 이미지의 긴 변이 1024px 상한을 넘지 않는다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<body style="margin:0;height:3000px"><h1>Scrollable</h1></body>');
+    await page.evaluate(() => window.scrollTo(0, 2000));
+
+    await ctl.sendCommand({ tabId: TAB_ID }, 'Emulation.setDeviceMetricsOverride', {
+      width: 1280,
+      height: 800,
+      deviceScaleFactor: 2,
+      mobile: false,
+    });
+    const wideShot = await ctl.captureModelShot(TAB_ID);
+    const wideSize = jpegPixelSize(bytesFromBase64(wideShot));
+    assert.deepStrictEqual(wideSize, { width: 1024, height: 640 });
+    assert.ok(Math.max(wideSize.width, wideSize.height) <= MODEL_SCREEN_MAX_SIDE);
+
+    await ctl.sendCommand({ tabId: TAB_ID }, 'Emulation.setDeviceMetricsOverride', {
+      width: 800,
+      height: 600,
+      deviceScaleFactor: 2,
+      mobile: false,
+    });
+    const mediumShot = await ctl.captureModelShot(TAB_ID);
+    const mediumSize = jpegPixelSize(bytesFromBase64(mediumShot));
+    assert.deepStrictEqual(mediumSize, { width: 1024, height: 768 });
+    assert.ok(Math.max(mediumSize.width, mediumSize.height) <= MODEL_SCREEN_MAX_SIDE);
+  }));
+
+run('이미지맵(<img usemap> + <area href>) 링크를 수집해 관찰과 클릭에 반영한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <img width="80" height="40" usemap="#m" alt="map" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">
+      <map name="m">
+        <area id="area1" shape="rect" coords="0,0,40,40" href="/home" alt="Home area">
+        <area id="area-hidden" hidden shape="rect" coords="40,0,80,40" href="/secret" alt="Hidden area">
+      </map>
+      <button id="shown-hidden" hidden style="display:block">Still shown</button>
+      <script>
+        window.__clickedArea = null;
+        document.getElementById('area1').addEventListener('click', (event) => {
+          event.preventDefault();
+          window.__clickedArea = event.currentTarget.id;
+        });
+      </script>
+    `);
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const area = snapshot.interactiveElements.find((el) => el.id === 'area1');
+    assert.ok(area, JSON.stringify(snapshot.interactiveElements));
+    assert.equal(area.role, 'link');
+    assert.equal(area.ariaLabel, 'Home area');
+    assert.equal(area.href, '/home');
+    const rows = formatObservationLines(snapshot.interactiveElements);
+    assert.ok(rows.includes(`[${area.ref}] link "Home area"`), rows);
+    assert.equal(snapshot.interactiveElements.some((el) => el.id === 'area-hidden'), false);
+    const shown = snapshot.interactiveElements.find((el) => el.id === 'shown-hidden');
+    assert.ok(shown, JSON.stringify(snapshot.interactiveElements.map((el) => el.id)));
+    assert.equal(shown.role, 'button');
+    assert.equal(shown.text, 'Still shown');
+    const clicked = await ctl.click(TAB_ID, { ref: area.ref });
+    assert.equal(clicked.ok, true, JSON.stringify(clicked));
+    assert.equal(await page.evaluate(() => window.__clickedArea), 'area1');
   }));

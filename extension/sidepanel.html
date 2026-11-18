@@ -546,6 +546,16 @@
                 <input type="checkbox" id="schedNotifyChanges" class="switch" role="switch">
               </div>
             </div>
+            <div class="form-field hidden" id="schedSaveFileField">
+              <div class="form-option">
+                <div class="row-text">
+                  <label class="row-label" for="schedSaveFile" data-i18n="sched.saveFile">회차 완료 시 파일로 저장</label>
+                  <span class="row-hint" data-i18n="sched.saveFileHint">완료된 회차를 다운로드 폴더에 Markdown 파일로 저장해요. 비밀 값이 포함된 회차는 저장하지 않아요</span>
+                </div>
+                <input type="checkbox" id="schedSaveFile" class="switch" role="switch">
+              </div>
+              <span class="row-hint hidden" id="schedSaveFileFirstUseHint" role="status" data-i18n="sched.saveFileFirstUseHint">처음 저장할 때 Chrome의 '여러 파일 자동 다운로드' 허용 확인이 뜰 수 있어요. 결과는 다운로드 폴더에 평문으로 남습니다.</span>
+            </div>
             <div class="form-field hidden" id="schedAllowRiskyField">
               <div class="form-option">
                 <div class="row-text">

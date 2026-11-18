@@ -1,4 +1,4 @@
-import { clearAgyRefs, CLIPPED_ELEMENTS_NOTE, COLLAPSED_ELEMENTS_NOTE, collectCustomElements, composePageTextSource, controlDisabled, CUSTOM_GRID_ROLES, CUSTOM_INTERACTIVE_ROLES, customRoleCountExpression, customRolePagePrelude, describedCustomRole, FRAME_TEXT_LIMIT, frameTextBlock, getFrameContextScript, getSnapshotScript, INTERACTIVE_QUERY, labelHelpersSource, PDF_VIEWER_NOTE, pageModalHelpersSource, redactSensitiveBodyText, stripPrivateUse, viewportGapOf } from './dom-snapshot.js';
+import { areaLayoutHelpersSource, clearAgyRefs, CLIPPED_ELEMENTS_NOTE, COLLAPSED_ELEMENTS_NOTE, collectCustomElements, composePageTextSource, controlDisabled, CUSTOM_GRID_ROLES, CUSTOM_INTERACTIVE_ROLES, customRoleCountExpression, customRolePagePrelude, describedCustomRole, FRAME_TEXT_LIMIT, frameTextBlock, getFrameContextScript, getSnapshotScript, INTERACTIVE_QUERY, labelHelpersSource, PDF_VIEWER_NOTE, pageModalHelpersSource, redactSensitiveBodyText, stripPrivateUse, viewportGapOf } from './dom-snapshot.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from './ignore-error.js';
 import { createInteractionScope } from './interaction-scope.js';
 import { getPageFingerprintScript, PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
@@ -302,16 +302,19 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
     if (controlDisabled(el)) return { ok: false, reason: 'disabled' };`
     : '';
   return `(() => {
+    ${areaLayoutHelpersSource()}
     ${findRefSource(cleanRef)}
     ${highlightSource('#8b5cf6', '0 0 12px rgba(139, 92, 246, 0.7)', 700)}
     ${frameOffsetSource()}
     let el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
     ${disabledGuard}
-    if (${scroll}) ignoreError(() => { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
-    highlight(el);
+    const host = imageMapHostOf(el);
+    const target = host || el;
+    if (${scroll}) ignoreError(() => { target.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
+    highlight(target);
     const frame = frameOffsetOf(el.ownerDocument);
-    const rect = el.getBoundingClientRect();
+    const rect = (host && areaRectOf(el, host)) || el.getBoundingClientRect();
     let aim = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
     const view = el.ownerDocument.defaultView;
     if (!${scroll} && (aim.x < 0 || aim.y < 0 || aim.x >= view.innerWidth || aim.y >= view.innerHeight)) return { ok: false, reason: 'out_of_view' };
@@ -360,7 +363,7 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
     }
     const coverable = el.ownerDocument === document || Boolean(el.ownerDocument && el.ownerDocument.elementFromPoint);
     const top = deepFromPoint(el.ownerDocument, aim.x, aim.y);
-    if (coverable && !hitOwns(top, el) && !slottedHitOwns(top, el, aim)) {
+    if (coverable && !hitOwns(top, el) && !(host && hitOwns(top, host)) && !slottedHitOwns(top, target, aim)) {
       const label = labelOwning(top, el);
       if (!label) {
         const type = (el.getAttribute('type') || '').toLowerCase();
@@ -593,7 +596,7 @@ export function buildFindScript(query) {
     function walk(root, acc, texts) {
       if (!root || typeof root.querySelectorAll !== 'function') return;
       let nodes = [];
-      nodes = ignoreError(() => Array.from(root.querySelectorAll('a,button,input,textarea,select,h1,h2,h3,h4,p,li,label,[role],[data-agy-ref]')), []);
+      nodes = ignoreError(() => Array.from(root.querySelectorAll('a,area,button,input,textarea,select,h1,h2,h3,h4,p,li,label,[role],[data-agy-ref]')), []);
       for (const el of nodes) acc.push(el);
       collectTextHolders(root, texts);
       let hosts = [];
@@ -608,7 +611,7 @@ export function buildFindScript(query) {
     }
     function listable(el) {
       if (!ignoreError(() => el.matches(${JSON.stringify(INTERACTIVE_QUERY)}), false)) return false;
-      const box = el.getBoundingClientRect();
+      const box = elementRectOf(el);
       return box.width > 0 && box.height > 0;
     }
     function computedNameOf(el, embeddedValues = true) {
@@ -716,9 +719,10 @@ export function buildFindScript(query) {
     }
     const leaves = pool.filter((el) => !containers.has(el));
     const el = leaves[0] || pool[0];
-    ignoreError(() => { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
+    const host = imageMapHostOf(el);
+    ignoreError(() => { (host || el).scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
     const interactive = listable(el);
-    const blocked = interactive && blockedBy(el) !== '';
+    const blocked = interactive && (host ? (blockedBy(host) !== '' || blockedBy(el) === 'inert') : blockedBy(el) !== '');
     const listed = interactive && !blocked;
     if (listed) el.setAttribute('data-agy-found', '1');
     const candidates = [
@@ -807,6 +811,12 @@ async function runLimited(items, limit, fn) {
     }
   };
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+}
+
+export function formatConsoleRow(row) {
+  const level = String(row?.level || 'log').replace(/[\r\n]+/g, ' ');
+  const text = String(row?.text || '').replace(/[\r\n]+/g, ' ');
+  return `${level}: ${text}`;
 }
 
 export function formatNetworkRow(row) {
@@ -1491,8 +1501,7 @@ export function buildSiteToolScript(mode, name, args) {
         else if (typeof entry.ctx.callTool === 'function') value = await entry.ctx.callTool(request.name, request.args || {});
         else if (typeof entry.ctx.executeTool === 'function') value = await entry.ctx.executeTool(request.name, request.args || {});
         else return { ok: false, reason: 'not_callable' };
-        let text = '';
-        try { text = typeof value === 'string' ? value : JSON.stringify(value); } catch (e) { text = String(value); }
+        const text = serializePageValue(value);
         return { ok: true, detail: ${pageTextCapInline('text', ACTION_RESULT_CAP)} };
       } catch (err) {
         return { ok: false, reason: clipText(String(err && err.message ? err.message : err), 300) };
@@ -1510,12 +1519,7 @@ export function buildPageScript(code) {
       const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
       const fn = new AsyncFunction(${source});
       const value = await fn();
-      let text = '';
-      if (typeof value === 'string') text = value;
-      else {
-        try { text = JSON.stringify(value); } catch (e) { text = String(value); }
-      }
-      if (text == null) text = '';
+      const text = serializePageValue(value);
       return { ok: true, value: ${pageTextCapInline('text', ACTION_RESULT_CAP)} };
     } catch (err) {
       return { ok: false, reason: clipText(String(err && err.message ? err.message : err), 500) };
@@ -1586,14 +1590,17 @@ export function buildTypedTextCheckScript(ref, text, previousValue) {
 export function buildHoverScript(ref) {
   const cleanRef = sanitizeRef(ref);
   return `(() => {
+    ${areaLayoutHelpersSource()}
     ${findRefSource(cleanRef)}
     ${highlightSource('#8b5cf6', '', 600)}
     ${frameOffsetSource()}
     const el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
-    highlight(el);
-    ignoreError(() => { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); });
-    const rect = el.getBoundingClientRect();
+    const host = imageMapHostOf(el);
+    const target = host || el;
+    highlight(target);
+    ignoreError(() => { target.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); });
+    const rect = (host && areaRectOf(el, host)) || el.getBoundingClientRect();
     const x = rect.x + rect.width / 2;
     const y = rect.y + rect.height / 2;
     el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, clientX: x, clientY: y }));
@@ -1941,8 +1948,8 @@ export class CdpController {
   }
 
   pushConsole(level, text) {
-    const line = clipText(String(text || ''), 500);
-    this.consoleLogs.push({ level: String(level || 'log'), text: line });
+    const line = clipText(String(text || '').replace(/[\r\n]+/g, ' '), 500);
+    this.consoleLogs.push({ level: String(level || 'log').replace(/[\r\n]+/g, ' '), text: line });
     if (this.consoleLogs.length > 80) this.consoleLogs.shift();
   }
 
@@ -1988,7 +1995,7 @@ export class CdpController {
   }
 
   consoleDetail() {
-    const lines = this.consoleLogs.slice(-40).map((row) => `${row.level}: ${row.text}`);
+    const lines = this.consoleLogs.slice(-40).map(formatConsoleRow);
     return lines.join('\n') || '(empty)';
   }
 
@@ -2454,12 +2461,25 @@ export class CdpController {
   async captureModelShot(tabId) {
     return this.withSession(tabId, async (target) => {
       try {
-        const metrics = await this.sendCommand(target, 'Page.getLayoutMetrics', {}, this.panelShotTimeoutMs);
+        const [metrics, dprResult] = await Promise.all([
+          this.sendCommand(target, 'Page.getLayoutMetrics', {}, this.panelShotTimeoutMs),
+          this.sendCommand(target, 'Runtime.evaluate', {
+            expression: 'window.devicePixelRatio',
+            returnByValue: true,
+          }, this.panelShotTimeoutMs).catch(() => null),
+        ]);
         const view = metrics?.cssVisualViewport || {};
         const width = Math.round(view.clientWidth || 0);
         const height = Math.round(view.clientHeight || 0);
         if (width <= 0 || height <= 0) return '';
-        const scale = Math.min(1, MODEL_SCREEN_MAX_SIDE / Math.max(width, height));
+        const evaluatedDpr = Number(dprResult?.result?.value);
+        const layoutDpr = view.clientWidth > 0 && metrics?.visualViewport?.clientWidth > 0
+          ? metrics.visualViewport.clientWidth / view.clientWidth
+          : 1;
+        const dpr = Number.isFinite(evaluatedDpr) && evaluatedDpr > 0
+          ? evaluatedDpr
+          : (Number.isFinite(layoutDpr) && layoutDpr > 0 ? layoutDpr : 1);
+        const scale = Math.min(1, MODEL_SCREEN_MAX_SIDE / (Math.max(width, height) * dpr));
         const shot = await this.sendCommand(target, 'Page.captureScreenshot', {
           format: 'jpeg',
           quality: MODEL_SCREEN_JPEG_QUALITY,

@@ -11,15 +11,15 @@ import WebSocket from 'ws';
 
 import http from 'http';
 import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, armIdleClose, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession, armStandbySession, closeStandbySession, standbySessions, STANDBY_IDLE_LIMIT_MS } from '../bridge/server.js';
-import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree, PAGE_LOG_LIMIT, stripAnsi } from '../bridge/agy-client.js';
+import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, logFailureLines, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree, PAGE_LOG_LIMIT, stripAnsi } from '../bridge/agy-client.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
-import { buildFocusAndSelectScript, buildSettleScript, buildSettleWatchScript, buildSettleReadScript, buildSettleStopScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, hiddenSettleDelayMs, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, findUploadAcceptMismatch, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp-controller.js';
+import { buildFocusAndSelectScript, buildSettleScript, buildSettleWatchScript, buildSettleReadScript, buildSettleStopScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, formatConsoleRow, networkIsQuiet, hiddenSettleDelayMs, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, findUploadAcceptMismatch, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
 import { maskSensitiveText, maskSensitivePlainText, sensitiveFieldFlags, sensitiveValueFlags, getSnapshotScript, composePageText, formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
-import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capText, capTextOnce, capTextWithin, textHelpersSource, countPdfPages, sanitizePdfFilename, decodeBase64Pdf, MAX_PDF_BYTES } from '../extension/agent/page-tools.js';
+import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capText, capTextOnce, capTextWithin, textHelpersSource, serializePageValue, countPdfPages, sanitizePdfFilename, decodeBase64Pdf, MAX_PDF_BYTES } from '../extension/agent/page-tools.js';
 import { buildExtractTableScript, formatExtractedTable } from '../extension/agent/cdp-controller.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
 import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature, stallSignature, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE, FAILURE_REASON_CAP } from '../extension/agent/agent-loop.js';
@@ -105,19 +105,50 @@ async function testManifest() {
   assert.ok(content.side_panel?.default_path, 'side_panel default_path must be configured');
   assert.ok(content.background?.service_worker, 'background service_worker must be configured');
 
+function extractHtmlElementIds(html) {
+  const withoutCommentsAndBlocks = html
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<script\b[\s\S]*?<\/script>/gi, '')
+    .replace(/<style\b[\s\S]*?<\/style>/gi, '');
+  const ids = new Set();
+  const tagRegex = /<[a-zA-Z][^>]*>/g;
+  const idAttrRegex = /(?:^|[\s"'/])id\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi;
+  let tagMatch;
+  while ((tagMatch = tagRegex.exec(withoutCommentsAndBlocks)) !== null) {
+    const tag = tagMatch[0];
+    idAttrRegex.lastIndex = 0;
+    let attrMatch;
+    while ((attrMatch = idAttrRegex.exec(tag)) !== null) {
+      const id = attrMatch[1] ?? attrMatch[2] ?? attrMatch[3];
+      if (id) ids.add(id);
+    }
+  }
+  return ids;
+}
+
+function findMissingHtmlIds(html, queriedIds) {
+  const presentIds = extractHtmlElementIds(html);
+  return queriedIds.filter((id) => !presentIds.has(id));
+}
+
   // Test UI wiring: verify all getElementById in sidepanel.js exist in sidepanel.html
   const sidepanelHtml = fs.readFileSync(path.join(__dirname, '..', 'extension', 'sidepanel.html'), 'utf8');
   const sidepanelJs = fs.readFileSync(path.join(__dirname, '..', 'extension', 'sidepanel.js'), 'utf8');
   const idRegex = /document\.getElementById\(['"]([^'"]+)['"]\)/g;
   let match;
-  const missingIds = [];
+  const queriedIds = [];
   while ((match = idRegex.exec(sidepanelJs)) !== null) {
-    const id = match[1];
-    if (!sidepanelHtml.includes(`id="${id}"`) && !sidepanelHtml.includes(`id='${id}'`)) {
-      missingIds.push(id);
-    }
+    queriedIds.push(match[1]);
   }
+  const missingIds = findMissingHtmlIds(sidepanelHtml, queriedIds);
   assert.deepStrictEqual(missingIds, [], 'All IDs queried in sidepanel.js must exist in sidepanel.html');
+
+  const regressionHtml = '<div data-row-id="ghost"></div><!-- id="gone" --><span id="present"></span>';
+  assert.deepStrictEqual(
+    findMissingHtmlIds(regressionHtml, ['ghost', 'gone', 'present']),
+    ['ghost', 'gone'],
+    'HTML ID check must ignore data-*-id attributes and HTML comments',
+  );
 
   console.log('✓ Manifest V3, strict permissions, and UI ID wiring verified.');
 }
@@ -900,9 +931,9 @@ async function testSensitiveDataMasking() {
       );
     }
     assert.strictEqual(
-      stallSignature(snap(elements, 'Live price $1,234.50 at 09:59 AM')),
-      stallSignature(snap(elements, 'Live price $9.00 at 10:00:01 PM')),
-      'stallSignature must ignore clock and currency tokens in visibleText',
+      stallSignature(snap(elements, 'Live price $1,234.50 (+1.25%) at 09:59 AM')),
+      stallSignature(snap(elements, 'Live price $9.00 (-0.40%) at 10:00:01 PM')),
+      'stallSignature must ignore clock, currency, and percentage tokens in visibleText',
     );
     assert.strictEqual(
       stallSignature(snap(elements, '시세 1,200원 오후 3시 5분')),
@@ -910,41 +941,44 @@ async function testSensitiveDataMasking() {
       'stallSignature must ignore won amounts and Korean clock text',
     );
     assert.strictEqual(
+      stallSignature(snap(elements, 'Live price updated 9')),
+      stallSignature(snap(elements, 'Live price updated 100')),
+      'stallSignature must ignore bare numeric counters in visibleText',
+    );
+    assert.strictEqual(
+      stallSignature(snap(elements, 'Updated 1 second ago')),
+      stallSignature(snap(elements, 'Updated 4 seconds ago')),
+      'stallSignature must normalize singular and plural relative time units',
+    );
+    assert.strictEqual(
+      stallSignature(snap(elements, 'Last updated 1 min ago')),
+      stallSignature(snap(elements, 'Last updated 2 mins ago')),
+      'stallSignature must normalize abbreviated relative time units',
+    );
+    assert.strictEqual(
       stallSignature({ ...snap(elements, 'Same'), overflowNote: 'Total $12.00 at 09:59 AM' }),
       stallSignature({ ...snap(elements, 'Same'), overflowNote: 'Total €1,500.00 at 10:00 PM' }),
       'stallSignature must ignore volatile tokens in the overflow note',
     );
     assert.notStrictEqual(
+      pageSignature(snap(elements, 'Live price updated 9')),
+      pageSignature(snap(elements, 'Live price updated 100')),
+      'pageSignature must still change when numeric counters change',
+    );
+    assert.notStrictEqual(
+      pageSignature(snap(elements, 'Quantity 3')),
+      pageSignature(snap(elements, 'Quantity 4')),
+      'pageSignature must still change when quantity text changes',
+    );
+    assert.notStrictEqual(
+      pageSignature(snap(elements, 'March 15')),
+      pageSignature(snap(elements, 'March 16')),
+      'pageSignature must still change when calendar date text changes',
+    );
+    assert.notStrictEqual(
       pageSignature(snap(elements, 'Live price $9.00 at 09:59 AM')),
       pageSignature(snap(elements, 'Live price $10.00 at 10:00 PM')),
       'pageSignature must still change when only clock or currency text changes',
-    );
-    assert.notStrictEqual(
-      stallSignature(snap(elements, 'Quantity 3')),
-      stallSignature(snap(elements, 'Quantity 4')),
-      'stallSignature must treat a bare quantity change as progress',
-    );
-    assert.notStrictEqual(
-      stallSignature(snap(elements, 'March 15')),
-      stallSignature(snap(elements, 'March 16')),
-      'stallSignature must treat a calendar day change as progress',
-    );
-    assert.notStrictEqual(
-      stallSignature(snap(elements, '배송 3시간')),
-      stallSignature(snap(elements, '배송 4시간')),
-      'stallSignature must treat a duration change as progress',
-    );
-    for (const word of ['시험', '시장', '시작']) {
-      assert.notStrictEqual(
-        stallSignature(snap(elements, `Step 1 ${word} 안내`)),
-        stallSignature(snap(elements, `Step 2 ${word} 안내`)),
-        `stallSignature must not mistake ${word} for a clock`,
-      );
-    }
-    assert.notStrictEqual(
-      stallSignature(snap(elements, 'Live price updated 9')),
-      stallSignature(snap(elements, 'Live price updated 100')),
-      'stallSignature must keep a bare counter that is not a clock or currency amount',
     );
     assert.notStrictEqual(
       stallSignature(snap(elements, 'Live price updated 9')),
@@ -1111,6 +1145,22 @@ async function testSensitiveDataMasking() {
   assert.strictEqual(restarted.repeatNote, '');
   repeatState = nextRepeatState({ ...restarted, lastActionType: 'type', lastActionRef: 3 }, 'changed');
   assert.ok(repeatState.repeatNote.includes('type ref 3') && repeatState.repeatNote.includes('repeated 2 times'));
+  let volatileRepeat = nextRepeatState(null, 'norm', 'exact-1');
+  volatileRepeat = nextRepeatState({ ...volatileRepeat, lastActionType: 'click', lastActionRef: 1 }, 'norm', 'exact-2');
+  assert.strictEqual(volatileRepeat.unchangedStreak, 1);
+  assert.strictEqual(volatileRepeat.repeatNote, '');
+  const sameActionVolatile = nextRepeatState({ ...volatileRepeat, lastActionType: 'click', lastActionRef: 1 }, 'norm', 'exact-3');
+  assert.strictEqual(sameActionVolatile.unchangedStreak, 2);
+  assert.ok(sameActionVolatile.repeatNote.includes('click ref 1') && sameActionVolatile.repeatNote.includes('repeated 2 times'));
+  const differentActionVolatile = nextRepeatState({ ...volatileRepeat, lastActionType: 'click', lastActionRef: 2 }, 'norm', 'exact-3');
+  assert.strictEqual(differentActionVolatile.unchangedStreak, 1);
+  assert.strictEqual(differentActionVolatile.repeatNote, '');
+  const revisitedVolatile = nextRepeatState({ ...differentActionVolatile, lastActionType: 'click', lastActionRef: 1 }, 'norm', 'exact-4');
+  assert.strictEqual(revisitedVolatile.unchangedStreak, 2);
+  assert.ok(revisitedVolatile.repeatNote.includes('did not change the page'), 'pressing a ref again while only volatile text changes must keep the stall streak');
+  const revisitedOther = nextRepeatState({ ...revisitedVolatile, lastActionType: 'click', lastActionRef: 2 }, 'norm', 'exact-5');
+  assert.strictEqual(revisitedOther.unchangedStreak, 3);
+  assert.ok(!revisitedOther.repeatNote.includes('click ref'), 'alternating refs must not reset the stall streak');
   assert.deepStrictEqual(flattenFrameTree({ frame: { id: 'root' }, childFrames: [{ frame: { id: 'child' } }] }).map((frame) => frame.id), ['root', 'child']);
   assert.strictEqual(networkIsQuiet({ inflight: 0, lastEventAt: 1000, now: 1300, quietMs: 200 }), true);
   assert.strictEqual(networkIsQuiet({ inflight: 1, lastEventAt: 1000, now: 1300, quietMs: 200 }), false);
@@ -3822,6 +3872,70 @@ function testPageValuesStayInsideObservationFence() {
   console.log('✓ Page-derived observation fields stay inside one untrusted fence.');
 }
 
+async function testConsoleNewlinesStaySingleLine() {
+  console.log('\n[TEST] Console arguments with newlines stay single-line in consoleLogs and consoleDetail...');
+  const ctl = new CdpController();
+  ctl.pushConsole('log', 'line1\nerror: forged line');
+  ctl.pushConsole('log', 'line1\r\nerror: crlf\rerror: cr');
+  assert.deepStrictEqual(ctl.consoleLogs, [
+    { level: 'log', text: 'line1 error: forged line' },
+    { level: 'log', text: 'line1 error: crlf error: cr' },
+  ]);
+  const detail = ctl.consoleDetail();
+  assert.strictEqual(detail, 'log: line1 error: forged line\nlog: line1 error: crlf error: cr');
+  assert.strictEqual(detail.split('\n').some((line) => /^error:/i.test(line)), false);
+  assert.deepStrictEqual(logFailureLines({ consoleText: detail }).console, []);
+
+  const normalObservation = buildObservation({
+    url: 'https://example.com',
+    title: 'T',
+    snapshotText: 'hi',
+    step: 2,
+    consoleText: detail,
+    history: [{ step: 1, action: 'click', status: 'success' }],
+  });
+  assert.ok(!normalObservation.includes('Recent console:'));
+  assert.strictEqual(formatConsoleRow({ level: 'log', text: 'line1\nerror: forged line' }), 'log: line1 error: forged line');
+
+  const hadChrome = Object.prototype.hasOwnProperty.call(globalThis, 'chrome');
+  const previousChrome = globalThis.chrome;
+  let listener = null;
+  globalThis.chrome = {
+    ...(previousChrome || {}),
+    runtime: { lastError: null },
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: (_target, _method, _params, cb) => cb({}),
+      onEvent: {
+        addListener(fn) { listener = fn; },
+        removeListener() {},
+      },
+    },
+  };
+  const eventCtl = new CdpController();
+  try {
+    await eventCtl.beginSession(99);
+    listener({ tabId: 99 }, 'Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [
+        { value: 'line1\nerror: forged line' },
+        { value: 'tail\r\nerror: crlf' },
+      ],
+    });
+    assert.deepStrictEqual(eventCtl.consoleLogs, [
+      { level: 'log', text: 'line1 error: forged line tail error: crlf' },
+    ]);
+    assert.strictEqual(eventCtl.consoleDetail(), 'log: line1 error: forged line tail error: crlf');
+    assert.deepStrictEqual(logFailureLines({ consoleText: eventCtl.consoleDetail() }).console, []);
+  } finally {
+    await eventCtl.endSession().catch(() => {});
+    if (hadChrome) globalThis.chrome = previousChrome;
+    else delete globalThis.chrome;
+  }
+  console.log('✓ Console newlines and CRs are collapsed to single lines.');
+}
+
 function testBatchActionNormalization() {
   console.log('\n[TEST] batch actions are normalized...');
   const batch = extractAndValidateAction(JSON.stringify({
@@ -5563,6 +5677,44 @@ async function testPageReading() {
   assert.strictEqual(dumped.ok, true);
   assert.ok(dumped.detail.includes('[truncated: showing 4000 of 5000 chars]'));
   assert.ok(!dumped.detail.includes('Q'.repeat(4001)));
+
+  const richToolDoc = {
+    modelContext: {
+      tools: [
+        { name: 'echo', execute: async () => ({ n: 1n, label: 'ok' }) },
+        {
+          name: 'loop',
+          execute: async () => {
+            const a = { name: 'loop' };
+            a.self = a;
+            return a;
+          },
+        },
+        {
+          name: 'dom',
+          execute: async () => Object.assign(new FakeNode(), {
+            nodeType: 1,
+            tagName: 'H1',
+            getAttribute: (name) => (name === 'id' ? 'title' : null),
+            textContent: 'Hello',
+          }),
+        },
+        { name: 'bad', execute: async () => Symbol('bad') },
+      ],
+    },
+  };
+  class FakeNode {}
+  const echoTool = await new Function('document', 'navigator', `return ${buildSiteToolScript('call', 'echo', {})}`)(richToolDoc, {});
+  assert.deepStrictEqual(echoTool, { ok: true, detail: '{"n":"1","label":"ok"}' });
+  assert.ok(echoTool.detail.includes('1'));
+  assert.ok(echoTool.detail.includes('ok'));
+  const loopTool = await new Function('document', 'navigator', `return ${buildSiteToolScript('call', 'loop', {})}`)(richToolDoc, {});
+  assert.deepStrictEqual(loopTool, { ok: true, detail: '{"name":"loop","self":"[Circular]"}' });
+  const domTool = await new Function('document', 'navigator', 'Node', `return ${buildSiteToolScript('call', 'dom', {})}`)(richToolDoc, {}, FakeNode);
+  assert.deepStrictEqual(domTool, { ok: true, detail: '{"tag":"h1","id":"title","text":"Hello"}' });
+  const badTool = await new Function('document', 'navigator', `return ${buildSiteToolScript('call', 'bad', {})}`)(richToolDoc, {});
+  assert.strictEqual(badTool.ok, false);
+  assert.ok(badTool.reason.includes('Unserializable'));
 
   const siteToolCtl = new CdpController();
   siteToolCtl.session = { tabId: 12, target: { tabId: 12 } };
@@ -7425,6 +7577,106 @@ function testControlsInsideNonInteractiveShadowHosts() {
   assert.strictEqual(deep.role, 'button');
   assert.strictEqual(deep.text, 'Deep Action');
   console.log('✓ Shadow roots of non-interactive hosts are walked.');
+}
+
+function testImageMapAreaObservation() {
+  console.log('\n[TEST] <area href> linked to <img usemap> is listed as a link...');
+  const img = {
+    nodeType: 1,
+    tagName: 'IMG',
+    getAttribute: (name) => (name === 'usemap' ? '#m' : null),
+    getBoundingClientRect: () => ({ x: 10, y: 20, width: 80, height: 40, top: 20, left: 10, bottom: 60, right: 90 }),
+    checkVisibility: () => true,
+  };
+  let doc;
+  const map = {
+    nodeType: 1,
+    tagName: 'MAP',
+    id: '',
+    get ownerDocument() { return doc; },
+    getRootNode: () => doc,
+    getAttribute: (name) => (name === 'name' ? 'm' : null),
+  };
+  const area = {
+    nodeType: 1,
+    tagName: 'AREA',
+    id: 'area1',
+    value: '',
+    textContent: '',
+    title: '',
+    baseURI: 'https://example.com/',
+    hasAttribute: (name) => name === 'href' || name === 'alt' || name === 'shape' || name === 'coords',
+    getAttribute: (name) => ({ shape: 'rect', coords: '0,0,40,40', href: '/home', alt: 'Home area' }[name] ?? null),
+    getBoundingClientRect: () => ({ x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, bottom: 0, right: 0 }),
+    checkVisibility: () => false,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: (selector) => (String(selector) === 'map' ? map : null),
+  };
+  const hiddenArea = {
+    nodeType: 1,
+    tagName: 'AREA',
+    id: 'area-hidden',
+    value: '',
+    textContent: '',
+    title: '',
+    baseURI: 'https://example.com/',
+    hasAttribute: (name) => name === 'href' || name === 'alt' || name === 'shape' || name === 'coords' || name === 'hidden',
+    getAttribute: (name) => ({ shape: 'rect', coords: '40,0,80,40', href: '/secret', alt: 'Hidden area' }[name] ?? null),
+    getBoundingClientRect: () => ({ x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, bottom: 0, right: 0 }),
+    checkVisibility: () => false,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: (selector) => (String(selector) === 'map' ? map : null),
+  };
+  const shownButton = {
+    nodeType: 1,
+    tagName: 'BUTTON',
+    id: 'shown-hidden',
+    value: '',
+    textContent: 'Still shown',
+    title: '',
+    hasAttribute: (name) => name === 'hidden',
+    getAttribute: () => null,
+    getBoundingClientRect: () => ({ x: 10, y: 80, width: 100, height: 24, top: 80, left: 10, bottom: 104, right: 110 }),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+  };
+  doc = {
+    title: 'Map',
+    activeElement: null,
+    body: { innerText: 'Map body', textContent: 'Map body' },
+    getElementById: () => null,
+    querySelectorAll: (sel) => {
+      const query = String(sel);
+      if (query === 'img[usemap]') return [img];
+      if (query.includes('area[href]')) return [area, hiddenArea, shownButton];
+      return [];
+    },
+    querySelector: () => null,
+  };
+  const win = {
+    location: { href: 'https://example.com/map', pathname: '/map', search: '' },
+    innerHeight: 800,
+    innerWidth: 1280,
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+  };
+  const snap = new Function('window', 'document', `return ${getSnapshotScript()}`)(win, doc);
+  const found = snap.interactiveElements.find((el) => el.id === 'area1');
+  assert.ok(found, 'area[href] linked to img[usemap] must be collected');
+  assert.strictEqual(found.role, 'link');
+  assert.strictEqual(found.ariaLabel, 'Home area');
+  assert.strictEqual(found.href, '/home');
+  assert.deepStrictEqual(found.rect, { x: 10, y: 20, width: 40, height: 40, centerX: 30, centerY: 40 });
+  assert.ok(formatObservationLines(snap.interactiveElements).includes('link "Home area"'));
+  assert.ok(!snap.interactiveElements.some((el) => el.id === 'area-hidden'), 'hidden image-map area must be omitted');
+  const shown = snap.interactiveElements.find((el) => el.id === 'shown-hidden');
+  assert.ok(shown, 'a control with the hidden attribute stays listed when CSS lays it out');
+  assert.strictEqual(shown.role, 'button');
+  assert.strictEqual(shown.text, 'Still shown');
+  console.log('✓ Image map <area href> elements are collected with host coordinates and alt label.');
 }
 
 function testModifierBits() {
@@ -14485,6 +14737,42 @@ async function testLastActionResultObservation() {
   const emojiRes = await cdp.runPageScript(1, { code: "return 'X'.repeat(3999) + '😊' + 'Y'.repeat(50)" });
   assert.ok(emojiRes.detail.includes('[truncated: showing 3999 of 4051 chars]'));
   assert.ok(!emojiRes.detail.includes('😊'));
+  const bigIntRes = await cdp.runPageScript(1, { code: 'return { n: 1n, ok: true }' });
+  assert.deepStrictEqual(bigIntRes, { ok: true, detail: '{"n":"1","ok":true}' });
+  assert.ok(bigIntRes.detail.includes('1'));
+  assert.ok(bigIntRes.detail.includes('ok'));
+  const circularRes = await cdp.runPageScript(1, { code: 'const a = { name: "loop" }; a.self = a; return a' });
+  assert.deepStrictEqual(circularRes, { ok: true, detail: '{"name":"loop","self":"[Circular]"}' });
+  assert.ok(circularRes.detail.includes('loop'));
+  const shared = { x: 1 };
+  assert.strictEqual(serializePageValue({ a: shared, b: shared }), '{"a":{"x":1},"b":{"x":1}}');
+  assert.strictEqual(serializePageValue(undefined), '');
+  assert.strictEqual(serializePageValue(1n), '1');
+  assert.throws(() => serializePageValue(Symbol('s')), /Unserializable/);
+  assert.strictEqual(serializePageValue({ tagName: 'div', textContent: 'x', price: 3 }), '{"tagName":"div","textContent":"x","price":3}');
+  const previousDocument = globalThis.document;
+  const previousNode = globalThis.Node;
+  globalThis.Node = class Node {};
+  globalThis.document = {
+    querySelector: (selector) => (selector === '#title'
+      ? Object.assign(new Node(), { nodeType: 1, tagName: 'H1', getAttribute: (name) => (name === 'id' ? 'title' : null), innerText: 'Hello', textContent: 'Hello' })
+      : null),
+  };
+  try {
+    const domRes = await cdp.runPageScript(1, { code: 'return document.querySelector("#title")' });
+    assert.deepStrictEqual(domRes, { ok: true, detail: '{"tag":"h1","id":"title","text":"Hello"}' });
+    assert.ok(domRes.detail.includes('Hello'));
+  } finally {
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+    if (previousNode === undefined) delete globalThis.Node;
+    else globalThis.Node = previousNode;
+  }
+  const badScriptRes = await cdp.runPageScript(1, { code: 'return () => {}' });
+  assert.strictEqual(badScriptRes.ok, false);
+  const throwToJsonRes = await cdp.runPageScript(1, { code: 'return { toJSON() { throw new Error("boom"); } }' });
+  assert.strictEqual(throwToJsonRes.ok, false);
+  assert.ok(throwToJsonRes.reason.includes('boom'));
   const obsFromScript = buildObservation({
     step: 2,
     url: 'https://example.com',
@@ -17302,6 +17590,7 @@ const TEST_SUITES = [
     testShadowAndFileControls,
     testFrameFocusAndSelectRoles,
     testControlsInsideNonInteractiveShadowHosts,
+    testImageMapAreaObservation,
     testKeyEventsProduceCharEvents,
     testKeyComboResolvesToModifiers,
     testInstantScrollBeforeClick,
@@ -17422,6 +17711,7 @@ const TEST_SUITES = [
     testObservationLogGating,
     testObservationCompactText,
     testPageValuesStayInsideObservationFence,
+    testConsoleNewlinesStaySingleLine,
     testBatchActionNormalization,
     testRequiredActionArgs,
     testNestedArgsHoistedBeforeExecution,

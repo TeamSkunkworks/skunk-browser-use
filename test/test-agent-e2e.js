@@ -3015,44 +3015,50 @@ test('close_tab refuses a tabId that is not a positive integer and keeps the cur
   assert.deepStrictEqual(removed, []);
 });
 
-test('stall guard stops repeated clicks when only clock and currency text changes (#999)', async () => {
-  setupMockChrome([{ id: 999, url: 'https://ticker.example.com/', title: 'Ticker' }]);
-  const cdp = new MockCdpController();
-  let tick = 0;
-  cdp.takeSnapshot = async () => {
-    tick += 1;
-    return {
-      url: 'https://ticker.example.com/',
-      title: 'Ticker',
-      visibleText: `Live price $${tick}.50 at 12:34:${String(tick).padStart(2, '0')} PM`,
-      interactiveElements: [{ ref: 1, tag: 'button', role: 'button', text: 'Refresh' }],
+test('stall guard stops repeated clicks when only volatile numbers or clock text changes (#999)', async () => {
+  for (const [index, textAt] of [
+    (tick) => `Live price updated ${tick}`,
+    (tick) => `Live price $${tick}.50 (+${tick}.25%) at 12:34:${String(tick).padStart(2, '0')} PM`,
+  ].entries()) {
+    const tabId = 998 + index;
+    setupMockChrome([{ id: tabId, url: 'https://ticker.example.com/', title: 'Ticker' }]);
+    const cdp = new MockCdpController();
+    let tick = 0;
+    cdp.takeSnapshot = async () => {
+      tick += 1;
+      return {
+        url: 'https://ticker.example.com/',
+        title: 'Ticker',
+        visibleText: textAt(tick),
+        interactiveElements: [{ ref: 1, tag: 'button', role: 'button', text: 'Refresh' }],
+      };
     };
-  };
-  const logs = [];
-  const loop = new AgentLoop({
-    cdpController: cdp,
-    maxSteps: 12,
-    maxUnchangedSteps: 6,
-    onStepLog: (entry) => logs.push(entry),
-  });
-  const actions = Array.from({ length: 12 }, () => ({
-    action: 'click',
-    ref: 1,
-    reason: 'Click the same button again',
-  }));
-  const bridge = new MockBridgeClient(actions);
-  const res = await loop.start({
-    goal: '변동 숫자 본문에서 반복 클릭 정지 확인',
-    targetTabId: 999,
-    bridgeClient: bridge,
-  });
-  assert.strictEqual(res.success, false);
-  assert.ok(String(res.reason).includes('페이지 변화 없는 상태가 6스텝 연속'), res.reason);
-  assert.strictEqual(cdp.executedActions.filter((entry) => entry.type === 'click').length, 6);
-  assert.strictEqual(bridge.queries.length, 6);
-  assert.ok(String(bridge.queries[2].repeatNote || '').includes('did not change'));
-  assert.strictEqual(logs.filter((entry) => entry.action === 'stall' && entry.status === '진전 없음').length, 1);
-  assert.strictEqual(loop.isRunning, false);
+    const logs = [];
+    const loop = new AgentLoop({
+      cdpController: cdp,
+      maxSteps: 12,
+      maxUnchangedSteps: 6,
+      onStepLog: (entry) => logs.push(entry),
+    });
+    const actions = Array.from({ length: 12 }, () => ({
+      action: 'click',
+      ref: 1,
+      reason: 'Click the same button again',
+    }));
+    const bridge = new MockBridgeClient(actions);
+    const res = await loop.start({
+      goal: '변동 숫자 본문에서 반복 클릭 정지 확인',
+      targetTabId: tabId,
+      bridgeClient: bridge,
+    });
+    assert.strictEqual(res.success, false);
+    assert.ok(String(res.reason).includes('페이지 변화 없는 상태가 6스텝 연속'), res.reason);
+    assert.strictEqual(cdp.executedActions.filter((entry) => entry.type === 'click').length, 6);
+    assert.strictEqual(bridge.queries.length, 6);
+    assert.ok(String(bridge.queries[2].repeatNote || '').includes('did not change'));
+    assert.strictEqual(logs.filter((entry) => entry.action === 'stall' && entry.status === '진전 없음').length, 1);
+    assert.strictEqual(loop.isRunning, false);
+  }
 
   setupMockChrome([{ id: 1000, url: 'https://ticker.example.com/article', title: 'Article' }]);
   const readCdp = new MockCdpController();
@@ -3062,7 +3068,7 @@ test('stall guard stops repeated clicks when only clock and currency text change
     return {
       url: 'https://ticker.example.com/article',
       title: 'Article',
-      visibleText: `Live clock 09:${String(readTick).padStart(2, '0')} AM`,
+      visibleText: `Live clock 09:${String(readTick).padStart(2, '0')} AM (updated ${readTick} seconds ago)`,
       interactiveElements: [],
     };
   };
@@ -3082,48 +3088,129 @@ test('stall guard stops repeated clicks when only clock and currency text change
   assert.strictEqual(readCdp.executedActions.filter((entry) => entry.type === 'read').length, 8);
 });
 
-test('stall guard treats a bare quantity change as progress (#999)', async () => {
-  setupMockChrome([{ id: 1001, url: 'https://shop.example.com/cart', title: 'Cart' }]);
-  const cdp = new MockCdpController();
-  let tick = 0;
-  cdp.takeSnapshot = async () => {
-    tick += 1;
+test('stall guard treats number changes from different actions or control value updates as progress (#999)', async () => {
+  setupMockChrome([{ id: 1001, url: 'https://calendar.example.com/', title: 'Calendar' }]);
+  const calendarCdp = new MockCdpController();
+  let dayTick = 0;
+  calendarCdp.takeSnapshot = async () => {
+    dayTick += 1;
+    return {
+      url: 'https://calendar.example.com/',
+      title: 'Calendar',
+      visibleText: `March ${14 + dayTick}`,
+      interactiveElements: Array.from({ length: 8 }, (_, i) => ({
+        ref: i + 1,
+        tag: 'button',
+        role: 'button',
+        text: `Day ${15 + i}`,
+      })),
+    };
+  };
+  const calendarLogs = [];
+  const calendarActions = Array.from({ length: 8 }, (_, i) => ({
+    action: 'click',
+    ref: i + 1,
+    reason: `Select day ${15 + i}`,
+  }));
+  calendarActions.push({ action: 'done', message: '날짜 선택 완료' });
+  const calendarBridge = new MockBridgeClient(calendarActions);
+  const calendarLoop = new AgentLoop({
+    cdpController: calendarCdp,
+    maxSteps: 12,
+    maxUnchangedSteps: 6,
+    onStepLog: (entry) => calendarLogs.push(entry),
+  });
+  const calendarRes = await calendarLoop.start({
+    goal: '여러 날짜 버튼을 차례로 누른다',
+    targetTabId: 1001,
+    bridgeClient: calendarBridge,
+  });
+  assert.strictEqual(calendarRes.success, true, calendarRes.reason);
+  assert.strictEqual(calendarCdp.executedActions.filter((entry) => entry.type === 'click').length, 8);
+  assert.ok(calendarBridge.queries.every((query) => !query.repeatNote));
+  assert.strictEqual(calendarLogs.filter((entry) => entry.action === 'stall').length, 0);
+
+  setupMockChrome([{ id: 1002, url: 'https://shop.example.com/cart', title: 'Cart' }]);
+  const cartCdp = new MockCdpController();
+  let qtyTick = 0;
+  cartCdp.takeSnapshot = async () => {
+    qtyTick += 1;
     return {
       url: 'https://shop.example.com/cart',
       title: 'Cart',
-      visibleText: `Quantity ${tick}`,
-      interactiveElements: [{ ref: 1, tag: 'button', role: 'button', text: '+' }],
+      visibleText: `Quantity ${qtyTick}`,
+      interactiveElements: [
+        { ref: 1, tag: 'button', role: 'button', text: '+' },
+        { ref: 2, tag: 'input', role: 'spinbutton', value: String(qtyTick) },
+      ],
     };
   };
-  const logs = [];
-  const actions = Array.from({ length: 8 }, () => ({
+  const cartLogs = [];
+  const cartActions = Array.from({ length: 8 }, () => ({
     action: 'click',
     ref: 1,
     reason: 'Increase quantity',
   }));
-  actions.push({ action: 'done', message: '수량 반영' });
-  const loop = new AgentLoop({
-    cdpController: cdp,
+  cartActions.push({ action: 'done', message: '수량 반영' });
+  const cartLoop = new AgentLoop({
+    cdpController: cartCdp,
     maxSteps: 12,
     maxUnchangedSteps: 6,
-    onStepLog: (entry) => logs.push(entry),
+    onStepLog: (entry) => cartLogs.push(entry),
   });
-  const res = await loop.start({
+  const cartRes = await cartLoop.start({
     goal: '수량을 여덟 번 올린다',
-    targetTabId: 1001,
-    bridgeClient: new MockBridgeClient(actions),
+    targetTabId: 1002,
+    bridgeClient: new MockBridgeClient(cartActions),
   });
-  assert.strictEqual(res.success, true, res.reason);
-  assert.strictEqual(cdp.executedActions.filter((entry) => entry.type === 'click').length, 8);
-  assert.strictEqual(logs.filter((entry) => entry.action === 'stall').length, 0);
+  assert.strictEqual(cartRes.success, true, cartRes.reason);
+  assert.strictEqual(cartCdp.executedActions.filter((entry) => entry.type === 'click').length, 8);
+  assert.strictEqual(cartLogs.filter((entry) => entry.action === 'stall').length, 0);
 });
 
-test('stall guard can stop time or price selections visible only as text (#999)', async () => {
+test('stall guard stops alternating clicks when only a clock changes, and still stops on a static page (#999)', async () => {
+  for (const [index, clock] of [true, false].entries()) {
+    const tabId = 1100 + index;
+    setupMockChrome([{ id: tabId, url: 'https://board.example.com/', title: 'Board' }]);
+    const cdp = new MockCdpController();
+    let tick = 0;
+    cdp.takeSnapshot = async () => {
+      tick += 1;
+      const clockText = clock ? ` 09:${String(tick).padStart(2, '0')}:${String(tick).padStart(2, '0')} AM` : '';
+      return {
+        url: 'https://board.example.com/',
+        title: 'Board',
+        visibleText: `Status board${clockText}`,
+        interactiveElements: [
+          { ref: 1, tag: 'button', role: 'button', text: 'Left' },
+          { ref: 2, tag: 'button', role: 'button', text: 'Right' },
+        ],
+      };
+    };
+    const actions = Array.from({ length: 12 }, (_, i) => ({
+      action: 'click',
+      ref: (i % 2) + 1,
+      reason: 'Press the other button',
+    }));
+    const loop = new AgentLoop({ cdpController: cdp, maxSteps: 12, maxUnchangedSteps: 6 });
+    const res = await loop.start({
+      goal: '두 버튼을 번갈아 누른다',
+      targetTabId: tabId,
+      bridgeClient: new MockBridgeClient(actions),
+    });
+    assert.strictEqual(res.success, false);
+    assert.ok(String(res.reason).includes('페이지 변화 없는 상태가 6스텝 연속'), res.reason);
+    assert.strictEqual(cdp.executedActions.filter((entry) => entry.type === 'click').length, clock ? 7 : 6);
+  }
+});
+
+test('stall guard can stop number, time, or price selections visible only as text (#999)', async () => {
   for (const [index, textAt] of [
+    (value) => `Quantity ${value}`,
     (value) => `예약 시간 오후 ${value}시 선택됨`,
     (value) => `Selected plan total $${value}.00`,
   ].entries()) {
-    const tabId = 1002 + index;
+    const tabId = 1003 + index;
     setupMockChrome([{ id: tabId, url: 'https://selection.example.com/', title: 'Selection' }]);
     const cdp = new MockCdpController();
     let value = 0;

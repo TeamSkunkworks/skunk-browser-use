@@ -1,6 +1,64 @@
 import { positiveTokenBudget } from './agent/scheduler.js';
+import { formatHistoryExport } from './history-export.js';
 import { resolveShortcutPrompt } from './shortcut-template.js';
 import { readWatchedSnapshot, watchConditionMet } from './scheduled-watch.js';
+
+const SECRET_PLACEHOLDER = /\{\{\s*secret:[^{}]*\}\}/;
+
+export function containsSecretReference(value) {
+  if (typeof value === 'string') return SECRET_PLACEHOLDER.test(value);
+  if (Array.isArray(value)) return value.some(containsSecretReference);
+  if (value && typeof value === 'object') return Object.values(value).some(containsSecretReference);
+  return false;
+}
+
+export function scheduledResultFilename(shortcut, now = Date.now()) {
+  const raw = typeof shortcut === 'string'
+    ? shortcut
+    : (shortcut?.command || shortcut?.title || shortcut?.id || 'task');
+  const slug = String(raw)
+    .replace(/^\/+/, '')
+    .replace(/[\u0000-\u001f\u007f/\\?%*:|"<>\s]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^[.-]+|[.-]+$/g, '')
+    .slice(0, 60) || 'task';
+  const stamp = now instanceof Date
+    ? now.getTime()
+    : (Number.isFinite(now) && now > 0 ? Math.floor(now) : Date.now());
+  return `agy-예약-${slug}-${stamp}.md`;
+}
+
+export function saveScheduledRunResult({
+  shortcut,
+  outcome,
+  thread,
+  hasSecret = false,
+  downloadBlob,
+  prepareExport = (value) => value,
+  now = Date.now(),
+} = {}) {
+  if (shortcut?.saveOnComplete !== true || outcome !== 'done' || !thread || typeof downloadBlob !== 'function') {
+    return false;
+  }
+  const preparedShortcut = prepareExport(shortcut);
+  const rawThread = Array.isArray(thread) ? thread[0] : thread;
+  const preparedThread = prepareExport(rawThread);
+  if (!preparedThread || hasSecret || containsSecretReference(preparedShortcut) || containsSecretReference(preparedThread)) {
+    return false;
+  }
+  const content = formatHistoryExport([preparedThread], 'markdown');
+  if (containsSecretReference(content)) return false;
+  const timestamp = preparedThread.updatedAt || preparedThread.turns?.at(-1)?.endedAt || now;
+  try {
+    downloadBlob(
+      new Blob([content], { type: 'text/markdown;charset=utf-8' }),
+      scheduledResultFilename(preparedShortcut, timestamp),
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export function createScheduledDispatcher({
   connectedPanels = new Set(),
@@ -125,6 +183,8 @@ export function createScheduledRunner({
   saveWatchDigest,
   readWatchedText,
   tabs = globalThis.chrome?.tabs,
+  downloadBlob,
+  prepareExport = (value) => value,
 } = {}) {
   const runningIds = new Set();
   const reportedInvalid = new Set();
@@ -177,21 +237,38 @@ export function createScheduledRunner({
     }
   }
 
-  function submitScheduledRun(shortcut, shortcutId, text, { onStarted, onRefused }) {
+  async function submitScheduledRun(shortcut, shortcutId, text, { onStarted, onRefused }) {
     const maxTokens = positiveTokenBudget(shortcut.maxTokens);
     const closeTabsOnSuccess = shortcut.closeTabsOnSuccess === true;
-    return submit(text, {
+    let finishedRun = null;
+    const result = await submit(text, {
       isScheduled: true,
       ...(maxTokens ? { maxTokens } : {}),
       ...(closeTabsOnSuccess ? { closeTabsOnSuccess: true } : {}),
       ...(shortcut.allowRisky === true ? { allowRisky: true } : {}),
       notifyOnChangeOnly: shortcut.notifyOnChangeOnly === true,
+      saveOnComplete: shortcut.saveOnComplete === true,
       ...(shortcut.replayPath && text === shortcut.prompt ? { replayPath: shortcut.replayPath } : {}),
       shortcutId,
       shortcutTitle: shortcut.title || shortcut.command,
       onStarted,
       onRefused,
+      onFinished: (info) => {
+        finishedRun = info;
+      },
     });
+    const completed = finishedRun ?? (result && typeof result === 'object' ? result : null);
+    if (completed) {
+      saveScheduledRunResult({
+        shortcut,
+        outcome: completed.outcome,
+        thread: completed.thread,
+        hasSecret: completed.hasSecret === true,
+        downloadBlob,
+        prepareExport,
+      });
+    }
+    return result;
   }
 
   async function checkWatch(shortcut, shortcutId, promptText) {

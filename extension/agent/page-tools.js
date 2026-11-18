@@ -68,8 +68,50 @@ export function pageTextCapInline(expr, cap = ACTION_RESULT_CAP) {
   return `(() => { ${textHelpersSource()} return capText(String(${expr} == null ? '' : ${expr}), ${Number(cap)}); })()`;
 }
 
+function isDomNode(value) {
+  return typeof Node === 'function' && value instanceof Node;
+}
+
+function summarizeDomNode(node) {
+  const tag = String(node.tagName || node.nodeName || '').toLowerCase();
+  const attrId = typeof node.getAttribute === 'function' ? node.getAttribute('id') : null;
+  const id = typeof attrId === 'string' && attrId ? attrId : (typeof node.id === 'string' ? node.id : '');
+  const rawText = typeof node.innerText === 'string' && node.innerText.trim()
+    ? node.innerText
+    : String(node.textContent ?? '');
+  const text = clipText(rawText.replace(/\s+/g, ' ').trim(), 200);
+  return { tag, id, text };
+}
+
+export function serializePageValue(value) {
+  if (value === undefined) return '';
+  if (typeof value === 'string') return value;
+  if (typeof value === 'bigint') return String(value);
+  const ancestors = [];
+  const text = JSON.stringify(value, function (_key, current) {
+    if (typeof current === 'bigint') return String(current);
+    if (!current || typeof current !== 'object') return current;
+    while (ancestors.length > 0 && ancestors[ancestors.length - 1] !== this) {
+      ancestors.pop();
+    }
+    if (ancestors.includes(current)) return '[Circular]';
+    if (isDomNode(current)) return summarizeDomNode(current);
+    if ((typeof NodeList === 'function' && current instanceof NodeList) || (typeof HTMLCollection === 'function' && current instanceof HTMLCollection)) {
+      const list = Array.from(current);
+      ancestors.push(current, list);
+      return list;
+    }
+    ancestors.push(current);
+    return current;
+  });
+  if (typeof text !== 'string') {
+    throw new Error(`Unserializable value: ${typeof value}`);
+  }
+  return text;
+}
+
 export function textHelpersSource() {
-  return [snapCut, clipText, capText, capTextWithin].map((fn) => fn.toString()).join('\n');
+  return [snapCut, clipText, capText, capTextWithin, isDomNode, summarizeDomNode, serializePageValue].map((fn) => fn.toString()).join('\n');
 }
 
 export function snapCut(text, start, index) {

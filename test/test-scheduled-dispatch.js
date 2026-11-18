@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { SchedulerManager } from '../extension/agent/scheduler.js';
-import { createScheduledDispatcher, createScheduledRunner } from '../extension/scheduled-runner.js';
+import { formatHistoryExport } from '../extension/history-export.js';
+import { createSecretVault } from '../extension/secret-values.js';
+import {
+  containsSecretReference,
+  createScheduledDispatcher,
+  createScheduledRunner,
+  saveScheduledRunResult,
+  scheduledResultFilename,
+} from '../extension/scheduled-runner.js';
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -203,4 +211,102 @@ test('a submit that ends without starting or refusing releases the reservation f
   assert.equal(await dispatcher.dispatch(item), false);
   assert.equal(await dispatcher.dispatch(item), false);
   assert.equal(sends, 2);
+});
+
+test('scheduledResultFilename uses agy-예약-<단축어>-<시각>.md and sanitizes unsafe characters', () => {
+  assert.equal(
+    scheduledResultFilename({ command: '/morning-news', title: '아침 뉴스' }, 1700000000123),
+    'agy-예약-morning-news-1700000000123.md',
+  );
+  assert.equal(
+    scheduledResultFilename({ title: '가격 / 체크:*?"<>| 결과' }, 1700000000456),
+    'agy-예약-가격-체크-결과-1700000000456.md',
+  );
+  assert.equal(scheduledResultFilename({ command: '///' }, 1700000000789), 'agy-예약-task-1700000000789.md');
+});
+
+test('containsSecretReference detects secret placeholders recursively and ignores template variables', () => {
+  assert.equal(containsSecretReference('login with {{secret:pw}}'), true);
+  assert.equal(containsSecretReference({ nested: ['ok', { value: '{{ secret:token }}' }] }), true);
+  assert.equal(containsSecretReference({ goal: 'check {{city|Seoul}}', steps: [{ action: 'read' }] }), false);
+});
+
+test('saveScheduledRunResult saves completed runs as history Markdown and skips non-done or secret runs', async () => {
+  const sampleThread = {
+    id: 'h_1',
+    goal: '아침 뉴스 요약',
+    scheduled: true,
+    shortcutId: 'news',
+    createdAt: 1700000000000,
+    updatedAt: 1700000005000,
+    turns: [{
+      goal: '아침 뉴스 요약',
+      startedAt: 1700000000000,
+      endedAt: 1700000005000,
+      durationMs: 5000,
+      outcome: 'done',
+      result: '오늘 주요 뉴스입니다.',
+      stepCount: 1,
+      masked: true,
+      steps: [{ step: 1, action: 'read', reason: '본문 읽기', badge: 'ok', status: 'done' }],
+    }],
+  };
+
+  const savedFiles = [];
+  const vault = createSecretVault([{ name: 'pw', value: 'PlainSecret99!', domains: ['example.com'] }]);
+  const runner = createScheduledRunner({
+    locks: null,
+    downloadBlob: (blob, filename) => savedFiles.push({ blob, filename }),
+    prepareExport: (value) => vault.redact(value),
+    submit: async (_text, options) => {
+      assert.equal(options.saveOnComplete, true);
+      options.onStarted?.();
+      options.onFinished?.({ outcome: 'done', thread: sampleThread, hasSecret: false });
+      return true;
+    },
+  });
+
+  const accepted = await new Promise((resolve) => runner.run({
+    id: 'news',
+    command: '/news',
+    title: '뉴스',
+    prompt: '아침 뉴스 요약',
+    saveOnComplete: true,
+  }, resolve));
+  assert.deepEqual(accepted, { accepted: true });
+  assert.equal(savedFiles.length, 1);
+  assert.equal(savedFiles[0].filename, 'agy-예약-news-1700000005000.md');
+  assert.equal(savedFiles[0].blob.type, 'text/markdown;charset=utf-8');
+  assert.equal(await savedFiles[0].blob.text(), formatHistoryExport([sampleThread], 'markdown'));
+
+  for (const outcome of ['error', 'stopped', 'paused', 'needs_confirm']) {
+    assert.equal(saveScheduledRunResult({
+      shortcut: { command: '/news', saveOnComplete: true },
+      outcome,
+      thread: sampleThread,
+      downloadBlob: () => { throw new Error('should not download'); },
+    }), false);
+  }
+
+  assert.equal(saveScheduledRunResult({
+    shortcut: { command: '/news', saveOnComplete: false },
+    outcome: 'done',
+    thread: sampleThread,
+    downloadBlob: () => { throw new Error('should not download'); },
+  }), false);
+
+  for (const secretCase of [
+    { shortcut: { command: '/login', prompt: '{{secret:pw}} 입력', saveOnComplete: true }, thread: sampleThread, hasSecret: false },
+    { shortcut: { command: '/login', prompt: 'PlainSecret99! 입력', saveOnComplete: true }, thread: sampleThread, hasSecret: false },
+    { shortcut: { command: '/login', prompt: '로그인', saveOnComplete: true }, thread: { ...sampleThread, turns: [{ ...sampleThread.turns[0], result: '값: {{secret:pw}}' }] }, hasSecret: false },
+    { shortcut: { command: '/login', prompt: '로그인', saveOnComplete: true }, thread: { ...sampleThread, turns: [{ ...sampleThread.turns[0], result: '값: PlainSecret99!' }] }, hasSecret: false },
+    { shortcut: { command: '/login', prompt: '로그인', saveOnComplete: true }, thread: sampleThread, hasSecret: true },
+  ]) {
+    assert.equal(saveScheduledRunResult({
+      ...secretCase,
+      outcome: 'done',
+      prepareExport: (value) => vault.redact(value),
+      downloadBlob: () => { throw new Error('secret run must not download'); },
+    }), false);
+  }
 });
