@@ -3251,6 +3251,7 @@ run('wait url + text: URL은 본문에서, 텍스트는 iframe에서 찾을 수 
   withController('/wait-scopes', async ({ ctl }) => {
     const conditions = { url: '/wait-scopes', text: 'Payment approved' };
     assert.equal((await ctl.waitFor(TAB_ID, conditions)).ok, true);
+    assert.deepEqual(await ctl.waitFor(TAB_ID, { ...conditions, url: '/other', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
     assert.deepEqual(await ctl.waitFor(TAB_ID, { ...conditions, state: 'hidden', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
   }),
 );
