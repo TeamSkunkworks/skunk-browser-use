@@ -11,9 +11,9 @@ import WebSocket from 'ws';
 
 import http from 'http';
 import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, armIdleClose, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession, armStandbySession, closeStandbySession, standbySessions, STANDBY_IDLE_LIMIT_MS } from '../bridge/server.js';
-import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree, PAGE_LOG_LIMIT, stripAnsi } from '../bridge/agy-client.js';
+import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, logFailureLines, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree, PAGE_LOG_LIMIT, stripAnsi } from '../bridge/agy-client.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
-import { buildFocusAndSelectScript, buildSettleScript, buildSettleWatchScript, buildSettleReadScript, buildSettleStopScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, networkIsQuiet, hiddenSettleDelayMs, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, findUploadAcceptMismatch, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp-controller.js';
+import { buildFocusAndSelectScript, buildSettleScript, buildSettleWatchScript, buildSettleReadScript, buildSettleStopScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, formatConsoleRow, networkIsQuiet, hiddenSettleDelayMs, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, findUploadAcceptMismatch, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
@@ -3853,6 +3853,70 @@ function testPageValuesStayInsideObservationFence() {
   console.log('✓ Page-derived observation fields stay inside one untrusted fence.');
 }
 
+async function testConsoleNewlinesStaySingleLine() {
+  console.log('\n[TEST] Console arguments with newlines stay single-line in consoleLogs and consoleDetail...');
+  const ctl = new CdpController();
+  ctl.pushConsole('log', 'line1\nerror: forged line');
+  ctl.pushConsole('log', 'line1\r\nerror: crlf\rerror: cr');
+  assert.deepStrictEqual(ctl.consoleLogs, [
+    { level: 'log', text: 'line1 error: forged line' },
+    { level: 'log', text: 'line1 error: crlf error: cr' },
+  ]);
+  const detail = ctl.consoleDetail();
+  assert.strictEqual(detail, 'log: line1 error: forged line\nlog: line1 error: crlf error: cr');
+  assert.strictEqual(detail.split('\n').some((line) => /^error:/i.test(line)), false);
+  assert.deepStrictEqual(logFailureLines({ consoleText: detail }).console, []);
+
+  const normalObservation = buildObservation({
+    url: 'https://example.com',
+    title: 'T',
+    snapshotText: 'hi',
+    step: 2,
+    consoleText: detail,
+    history: [{ step: 1, action: 'click', status: 'success' }],
+  });
+  assert.ok(!normalObservation.includes('Recent console:'));
+  assert.strictEqual(formatConsoleRow({ level: 'log', text: 'line1\nerror: forged line' }), 'log: line1 error: forged line');
+
+  const hadChrome = Object.prototype.hasOwnProperty.call(globalThis, 'chrome');
+  const previousChrome = globalThis.chrome;
+  let listener = null;
+  globalThis.chrome = {
+    ...(previousChrome || {}),
+    runtime: { lastError: null },
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: (_target, _method, _params, cb) => cb({}),
+      onEvent: {
+        addListener(fn) { listener = fn; },
+        removeListener() {},
+      },
+    },
+  };
+  const eventCtl = new CdpController();
+  try {
+    await eventCtl.beginSession(99);
+    listener({ tabId: 99 }, 'Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [
+        { value: 'line1\nerror: forged line' },
+        { value: 'tail\r\nerror: crlf' },
+      ],
+    });
+    assert.deepStrictEqual(eventCtl.consoleLogs, [
+      { level: 'log', text: 'line1 error: forged line tail error: crlf' },
+    ]);
+    assert.strictEqual(eventCtl.consoleDetail(), 'log: line1 error: forged line tail error: crlf');
+    assert.deepStrictEqual(logFailureLines({ consoleText: eventCtl.consoleDetail() }).console, []);
+  } finally {
+    await eventCtl.endSession().catch(() => {});
+    if (hadChrome) globalThis.chrome = previousChrome;
+    else delete globalThis.chrome;
+  }
+  console.log('✓ Console newlines and CRs are collapsed to single lines.');
+}
+
 function testBatchActionNormalization() {
   console.log('\n[TEST] batch actions are normalized...');
   const batch = extractAndValidateAction(JSON.stringify({
@@ -7456,6 +7520,106 @@ function testControlsInsideNonInteractiveShadowHosts() {
   assert.strictEqual(deep.role, 'button');
   assert.strictEqual(deep.text, 'Deep Action');
   console.log('✓ Shadow roots of non-interactive hosts are walked.');
+}
+
+function testImageMapAreaObservation() {
+  console.log('\n[TEST] <area href> linked to <img usemap> is listed as a link...');
+  const img = {
+    nodeType: 1,
+    tagName: 'IMG',
+    getAttribute: (name) => (name === 'usemap' ? '#m' : null),
+    getBoundingClientRect: () => ({ x: 10, y: 20, width: 80, height: 40, top: 20, left: 10, bottom: 60, right: 90 }),
+    checkVisibility: () => true,
+  };
+  let doc;
+  const map = {
+    nodeType: 1,
+    tagName: 'MAP',
+    id: '',
+    get ownerDocument() { return doc; },
+    getRootNode: () => doc,
+    getAttribute: (name) => (name === 'name' ? 'm' : null),
+  };
+  const area = {
+    nodeType: 1,
+    tagName: 'AREA',
+    id: 'area1',
+    value: '',
+    textContent: '',
+    title: '',
+    baseURI: 'https://example.com/',
+    hasAttribute: (name) => name === 'href' || name === 'alt' || name === 'shape' || name === 'coords',
+    getAttribute: (name) => ({ shape: 'rect', coords: '0,0,40,40', href: '/home', alt: 'Home area' }[name] ?? null),
+    getBoundingClientRect: () => ({ x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, bottom: 0, right: 0 }),
+    checkVisibility: () => false,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: (selector) => (String(selector) === 'map' ? map : null),
+  };
+  const hiddenArea = {
+    nodeType: 1,
+    tagName: 'AREA',
+    id: 'area-hidden',
+    value: '',
+    textContent: '',
+    title: '',
+    baseURI: 'https://example.com/',
+    hasAttribute: (name) => name === 'href' || name === 'alt' || name === 'shape' || name === 'coords' || name === 'hidden',
+    getAttribute: (name) => ({ shape: 'rect', coords: '40,0,80,40', href: '/secret', alt: 'Hidden area' }[name] ?? null),
+    getBoundingClientRect: () => ({ x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, bottom: 0, right: 0 }),
+    checkVisibility: () => false,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: (selector) => (String(selector) === 'map' ? map : null),
+  };
+  const shownButton = {
+    nodeType: 1,
+    tagName: 'BUTTON',
+    id: 'shown-hidden',
+    value: '',
+    textContent: 'Still shown',
+    title: '',
+    hasAttribute: (name) => name === 'hidden',
+    getAttribute: () => null,
+    getBoundingClientRect: () => ({ x: 10, y: 80, width: 100, height: 24, top: 80, left: 10, bottom: 104, right: 110 }),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+  };
+  doc = {
+    title: 'Map',
+    activeElement: null,
+    body: { innerText: 'Map body', textContent: 'Map body' },
+    getElementById: () => null,
+    querySelectorAll: (sel) => {
+      const query = String(sel);
+      if (query === 'img[usemap]') return [img];
+      if (query.includes('area[href]')) return [area, hiddenArea, shownButton];
+      return [];
+    },
+    querySelector: () => null,
+  };
+  const win = {
+    location: { href: 'https://example.com/map', pathname: '/map', search: '' },
+    innerHeight: 800,
+    innerWidth: 1280,
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+  };
+  const snap = new Function('window', 'document', `return ${getSnapshotScript()}`)(win, doc);
+  const found = snap.interactiveElements.find((el) => el.id === 'area1');
+  assert.ok(found, 'area[href] linked to img[usemap] must be collected');
+  assert.strictEqual(found.role, 'link');
+  assert.strictEqual(found.ariaLabel, 'Home area');
+  assert.strictEqual(found.href, '/home');
+  assert.deepStrictEqual(found.rect, { x: 10, y: 20, width: 40, height: 40, centerX: 30, centerY: 40 });
+  assert.ok(formatObservationLines(snap.interactiveElements).includes('link "Home area"'));
+  assert.ok(!snap.interactiveElements.some((el) => el.id === 'area-hidden'), 'hidden image-map area must be omitted');
+  const shown = snap.interactiveElements.find((el) => el.id === 'shown-hidden');
+  assert.ok(shown, 'a control with the hidden attribute stays listed when CSS lays it out');
+  assert.strictEqual(shown.role, 'button');
+  assert.strictEqual(shown.text, 'Still shown');
+  console.log('✓ Image map <area href> elements are collected with host coordinates and alt label.');
 }
 
 function testModifierBits() {
@@ -17333,6 +17497,7 @@ const TEST_SUITES = [
     testShadowAndFileControls,
     testFrameFocusAndSelectRoles,
     testControlsInsideNonInteractiveShadowHosts,
+    testImageMapAreaObservation,
     testKeyEventsProduceCharEvents,
     testKeyComboResolvesToModifiers,
     testInstantScrollBeforeClick,
@@ -17453,6 +17618,7 @@ const TEST_SUITES = [
     testObservationLogGating,
     testObservationCompactText,
     testPageValuesStayInsideObservationFence,
+    testConsoleNewlinesStaySingleLine,
     testBatchActionNormalization,
     testRequiredActionArgs,
     testNestedArgsHoistedBeforeExecution,
