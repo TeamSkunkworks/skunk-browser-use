@@ -5148,6 +5148,111 @@ run('업로드: 다중 점 확장자를 허용하고 change에서 열린 대화�
     }
   }));
 
+run('업로드: webkitdirectory 입력에 폴더를 올리면 첨부된 파일 수와 목록을 기준으로 성공을 보고한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-webkitdir-'));
+    const folder = path.join(rootDir, 'docdir');
+    const emptyFolder = path.join(rootDir, 'emptydir');
+    try {
+      fs.mkdirSync(folder);
+      fs.mkdirSync(emptyFolder);
+      fs.writeFileSync(path.join(folder, 'first.txt'), 'one');
+      fs.writeFileSync(path.join(folder, 'second.txt'), 'two');
+      await page.setContent('<input id="dir" type="file" webkitdirectory accept=".txt"><input id="empty" type="file" webkitdirectory>');
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refOf = (id) => snapshot.interactiveElements.find((el) => el.id === id).ref;
+
+      const blocked = await ctl.upload(TAB_ID, {
+        ref: refOf('dir'),
+        path: folder,
+        allowedContext: `Upload ${path.join(rootDir, 'otherdir')}`,
+      });
+      assert.deepStrictEqual(blocked, { ok: false, reason: 'path_not_allowed' });
+
+      const uploaded = await ctl.upload(TAB_ID, {
+        ref: refOf('dir'),
+        path: folder,
+        allowedContext: `Upload ${folder}`,
+      });
+      assert.equal(uploaded.ok, true, JSON.stringify(uploaded));
+      assert.deepStrictEqual(uploaded.target, { id: 'dir', name: '', ref: String(refOf('dir')) });
+      const attached = await page.$eval('#dir', (input) => Array.from(input.files, (f) => f.webkitRelativePath).sort());
+      assert.deepStrictEqual(attached, ['docdir/first.txt', 'docdir/second.txt']);
+
+      const empty = await ctl.upload(TAB_ID, {
+        ref: refOf('empty'),
+        path: emptyFolder,
+        allowedContext: `Upload ${emptyFolder}`,
+      });
+      assert.deepStrictEqual(empty, { ok: false, reason: 'upload_not_applied' });
+    } finally {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+  }));
+
+run('업로드: webkitdirectory 입력도 허용되지 않은 파일 형식과 빈 폴더가 섞인 다중 업로드를 거절한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-webkitdir-reject-'));
+    const mixedFolder = path.join(rootDir, 'mixeddir');
+    const filledFolder = path.join(rootDir, 'filleddir');
+    const emptyFolder = path.join(rootDir, 'emptydir');
+    try {
+      fs.mkdirSync(mixedFolder);
+      fs.mkdirSync(filledFolder);
+      fs.mkdirSync(emptyFolder);
+      fs.writeFileSync(path.join(mixedFolder, 'note.txt'), 'ok');
+      fs.writeFileSync(path.join(mixedFolder, 'payload.bin'), 'bad');
+      fs.writeFileSync(path.join(filledFolder, 'only.txt'), 'ok');
+      await page.setContent('<input id="accept-dir" type="file" webkitdirectory accept=".txt"><input id="multi-dir" type="file" webkitdirectory multiple>');
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refOf = (id) => snapshot.interactiveElements.find((el) => el.id === id).ref;
+
+      const rejectedAccept = await ctl.upload(TAB_ID, {
+        ref: refOf('accept-dir'),
+        path: mixedFolder,
+        allowedContext: `Upload ${mixedFolder}`,
+      });
+      assert.deepStrictEqual(rejectedAccept, { ok: false, reason: 'file_type_not_accepted' });
+      assert.equal(await page.$eval('#accept-dir', (input) => input.files.length), 0);
+
+      const rejectedPartial = await ctl.upload(TAB_ID, {
+        ref: refOf('multi-dir'),
+        files: [filledFolder, emptyFolder],
+        allowedContext: `Upload ${filledFolder} and ${emptyFolder}`,
+      });
+      assert.deepStrictEqual(rejectedPartial, { ok: false, reason: 'upload_not_applied' });
+      assert.equal(await page.$eval('#multi-dir', (input) => input.files.length), 0);
+    } finally {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+  }));
+
+run('업로드: accept=".txt" webkitdirectory 입력에 OS 메타 파일이 섞인 폴더를 올리면 거절하고 입력을 비운다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-webkitdir-meta-'));
+    const metaFolder = path.join(rootDir, 'metadir');
+    try {
+      fs.mkdirSync(metaFolder);
+      fs.writeFileSync(path.join(metaFolder, 'note.txt'), 'ok');
+      fs.writeFileSync(path.join(metaFolder, '.DS_Store'), 'meta');
+      fs.writeFileSync(path.join(metaFolder, 'desktop.ini'), 'meta');
+      fs.writeFileSync(path.join(metaFolder, 'Thumbs.db'), 'meta');
+      await page.setContent('<input id="accept-meta-dir" type="file" webkitdirectory accept=".txt">');
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const ref = snapshot.interactiveElements.find((el) => el.id === 'accept-meta-dir').ref;
+
+      const rejected = await ctl.upload(TAB_ID, {
+        ref,
+        path: metaFolder,
+        allowedContext: `Upload ${metaFolder}`,
+      });
+      assert.deepStrictEqual(rejected, { ok: false, reason: 'file_type_not_accepted' });
+      assert.equal(await page.$eval('#accept-meta-dir', (input) => input.files.length), 0);
+    } finally {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+  }));
+
 run('capturePanelShot: 1920×1080·DPR 2 화면을 크기 상한 안에서 캡처한다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await ctl.sendCommand({ tabId: TAB_ID }, 'Emulation.setDeviceMetricsOverride', {
