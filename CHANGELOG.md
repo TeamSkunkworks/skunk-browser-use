@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 부모가 `contentDocument`로 내용을 쓴 `about:blank` iframe의 텍스트도 `read`·`find`·`wait`에서 읽고 찾도록 수정 (#831)
 - `<input type="file" webkitdirectory>` 요소에 폴더를 올릴 때 실제 첨부된 파일 목록과 `accept` 확장자·요청 폴더별 루트 경로를 모두 기준으로 성공을 판정하고, 허용되지 않은 파일이 섞여 있거나 요청한 폴더 중 빈 폴더가 있으면 입력을 비운 뒤 실패를 반환하도록 수정했습니다. (알려진 한계: `change` 이벤트가 발생한 뒤에 거절과 입력 초기화가 이루어지므로, 페이지의 change 핸들러가 허용되지 않은 파일 목록을 먼저 전달받을 수 있습니다. 또한 Chromium이 폴더 내 `.DS_Store`, `desktop.ini`, `Thumbs.db` 같은 OS 숨김 메타 파일도 함께 첨부하므로, 확장자 기준 `accept` 필터가 있는 입력에 이런 파일이 포함된 폴더를 올리면 항상 거절됩니다.) (#982)
 - 탭 렌더러가 충돌해 `Inspector.targetCrashed` 이벤트가 들어오면 진행 중이거나 이후에 보내는 명령을 제한 시간까지 기다리지 않고 `탭 렌더러 충돌` 오류로 즉시 실패 처리합니다. `Inspector.targetReloadedAfterCrash`나 메인 프레임 탐색, 세션 초기화가 일어나면 충돌 상태를 해제합니다. (#843)
 - `display: none`, `visibility: hidden` 또는 너비나 높이가 0인 ref를 클릭하면 `covered` 대신 `not_visible`을 반환합니다. 연결된 보이는 `<label>`이 있으면 라벨 영역으로 리다이렉트해 클릭하며, `scroll: false`일 때 라벨 영역이 뷰포트 밖에 있으면 `covered` 대신 `out_of_view`를 반환해 드래그 source에서는 `source_scrolled_out_of_view`로 매핑됩니다. (#983)

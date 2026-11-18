@@ -481,6 +481,42 @@ for (const [tab, shown, hidden] of [['t1', 'p1', 'p2'], ['t2', 'p2', 'p1']]) {
   });
 }
 </script></body></html>`,
+  '/about-blank-frame': `<html><body>
+<main><p>Main host</p></main>
+<iframe id="blank-empty" style="width:200px;height:60px"></iframe>
+<iframe id="blank-written" style="width:420px;height:180px"></iframe>
+<script>
+const doc = document.getElementById('blank-written').contentDocument;
+doc.open();
+doc.write('<p>BLANK-FRAME-PHRASE</p><table><tr><td>BlankCell</td></tr></table>');
+doc.close();
+</script>
+</body></html>`,
+  '/about-blank-budget': `<html><body>
+<main><p>Main host</p></main>
+${Array.from({ length: 8 }, (_, i) => `<iframe id="blank-${i}" style="width:120px;height:40px"></iframe>`).join('\n')}
+<iframe id="real-after" srcdoc="<p>SRCDOC-AFTER-BLANKS</p><table><tr><td>BudgetCell</td></tr></table>" style="width:420px;height:180px"></iframe>
+</body></html>`,
+  '/about-blank-cap': `<html><body>
+<main><p>Main host</p></main>
+<iframe id="blank-written" style="width:420px;height:180px"></iframe>
+${Array.from({ length: 19 }, (_, i) => `<iframe id="blank-empty-${i}" style="width:120px;height:40px"></iframe>`).join('\n')}
+<script>
+const doc = document.getElementById('blank-written').contentDocument;
+doc.open();
+doc.write('<p>BLANK-CAP-WRITTEN</p>');
+doc.close();
+</script>
+</body></html>`,
+  '/srcdoc-and-blank-frames': `<html><body>
+<main><p>Main host</p></main>
+${Array.from({ length: 5 }, (_, i) => `<iframe id="real-${i}" srcdoc="<p>Srcdoc ${i}</p>" style="width:120px;height:40px"></iframe>`).join('\n')}
+${Array.from({ length: 4 }, (_, i) => `<iframe id="blank-${i}" style="width:120px;height:40px"></iframe>`).join('\n')}
+</body></html>`,
+  '/many-blank-frames': `<html><body>
+<main><p>Main host</p></main>
+${Array.from({ length: 10 }, (_, i) => `<iframe id="blank-${i}" style="width:120px;height:40px"></iframe>`).join('\n')}
+</body></html>`,
 };
 
 function crossOriginHostPage(port) {
@@ -5265,6 +5301,86 @@ run('이미지맵(<img usemap> + <area href>) 링크를 수집해 관찰과 클�
     const clicked = await ctl.click(TAB_ID, { ref: area.ref });
     assert.equal(clicked.ok, true, JSON.stringify(clicked));
     assert.equal(await page.evaluate(() => window.__clickedArea), 'area1');
+  }));
+
+run('contentDocument로 내용을 쓴 about:blank iframe은 wait visible·find·read에 포함되고 wait hidden은 시간 초과한다', () =>
+  withController('/about-blank-frame', async ({ ctl }) => {
+    const visible = await ctl.waitFor(TAB_ID, { text: 'BLANK-FRAME-PHRASE', timeoutMs: 1000 });
+    assert.equal(visible.ok, true, JSON.stringify(visible));
+    assert.equal(visible.detail, 'visible');
+
+    const hidden = await ctl.waitFor(TAB_ID, { text: 'BLANK-FRAME-PHRASE', state: 'hidden', timeoutMs: 300 });
+    assert.equal(hidden.ok, false, JSON.stringify(hidden));
+    assert.equal(hidden.reason, 'timeout');
+
+    const found = await ctl.find(TAB_ID, { query: 'BLANK-FRAME-PHRASE' });
+    assert.equal(found.ok, true, JSON.stringify(found));
+
+    const foundCell = await ctl.find(TAB_ID, { query: 'BlankCell' });
+    assert.equal(foundCell.ok, true, JSON.stringify(foundCell));
+
+    const read = await ctl.readText(TAB_ID, {});
+    assert.equal(read.ok, true, JSON.stringify(read));
+    assert.ok(read.detail.includes('BLANK-FRAME-PHRASE'), read.detail);
+    assert.ok(read.detail.includes('BlankCell'), read.detail);
+    assert.ok(!read.detail.includes('읽지 못한 프레임'), read.detail);
+  }));
+
+run('빈 about:blank iframe 8개 뒤에 있는 srcdoc iframe도 예산에 밀리지 않고 read·find·wait 대상이 된다', () =>
+  withController('/about-blank-budget', async ({ ctl }) => {
+    const visible = await ctl.waitFor(TAB_ID, { text: 'SRCDOC-AFTER-BLANKS', timeoutMs: 1000 });
+    assert.equal(visible.ok, true, JSON.stringify(visible));
+    assert.equal(visible.detail, 'visible');
+
+    const hidden = await ctl.waitFor(TAB_ID, { text: 'SRCDOC-AFTER-BLANKS', state: 'hidden', timeoutMs: 300 });
+    assert.equal(hidden.ok, false, JSON.stringify(hidden));
+    assert.equal(hidden.reason, 'timeout');
+
+    const found = await ctl.find(TAB_ID, { query: 'SRCDOC-AFTER-BLANKS' });
+    assert.equal(found.ok, true, JSON.stringify(found));
+
+    const read = await ctl.readText(TAB_ID, {});
+    assert.equal(read.ok, true, JSON.stringify(read));
+    assert.ok(read.detail.includes('SRCDOC-AFTER-BLANKS'), read.detail);
+    assert.ok(read.detail.includes('BudgetCell'), read.detail);
+    assert.ok(!read.detail.includes('읽지 못한 프레임'), read.detail);
+  }));
+
+run('about:blank iframe이 상한을 넘겨도 상한 밖 빈 프레임은 평가하지 않고 상한 안의 작성된 blank 프레임은 읽는다', () =>
+  withController('/about-blank-cap', async ({ ctl }) => {
+    const origSendCommand = ctl.sendCommand.bind(ctl);
+    let isolatedWorldCalls = 0;
+    ctl.sendCommand = (target, method, params, timeoutMs, commandOptions) => {
+      if (method === 'Page.createIsolatedWorld') isolatedWorldCalls += 1;
+      return origSendCommand(target, method, params, timeoutMs, commandOptions);
+    };
+    const read = await ctl.readText(TAB_ID, {});
+    assert.equal(read.ok, true, JSON.stringify(read));
+    assert.ok(read.detail.includes('BLANK-CAP-WRITTEN'), read.detail);
+    assert.ok(!read.detail.includes('읽지 못한 프레임'), read.detail);
+    assert.ok(isolatedWorldCalls < 20, `expected blank cap to limit isolated world calls, got ${isolatedWorldCalls}`);
+  }));
+
+run('srcdoc 5개와 빈 about:blank 4개 페이지에서 없는 문구로 wait hidden이 성공하고 read에 읽지 못한 프레임 안내가 붙지 않는다', () =>
+  withController('/srcdoc-and-blank-frames', async ({ ctl }) => {
+    const hidden = await ctl.waitFor(TAB_ID, { text: 'NON_EXISTENT_PHRASE', state: 'hidden', timeoutMs: 300 });
+    assert.equal(hidden.ok, true, JSON.stringify(hidden));
+    assert.equal(hidden.detail, 'hidden');
+
+    const read = await ctl.readText(TAB_ID, {});
+    assert.equal(read.ok, true, JSON.stringify(read));
+    assert.ok(!read.detail.includes('읽지 못한 프레임'), read.detail);
+  }));
+
+run('빈 about:blank iframe 10개 페이지에서 없는 문구로 wait hidden이 성공하고 read에 읽지 못한 프레임 안내가 붙지 않는다', () =>
+  withController('/many-blank-frames', async ({ ctl }) => {
+    const hidden = await ctl.waitFor(TAB_ID, { text: 'NON_EXISTENT_PHRASE', state: 'hidden', timeoutMs: 300 });
+    assert.equal(hidden.ok, true, JSON.stringify(hidden));
+    assert.equal(hidden.detail, 'hidden');
+
+    const read = await ctl.readText(TAB_ID, {});
+    assert.equal(read.ok, true, JSON.stringify(read));
+    assert.ok(!read.detail.includes('읽지 못한 프레임'), read.detail);
   }));
 
 run('Page.crash 이후 evaluate는 응답 시간 초과를 기다리지 않고 탭 렌더러 충돌로 즉시 실패한다', () =>
