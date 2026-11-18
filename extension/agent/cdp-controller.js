@@ -441,16 +441,17 @@ function expectedStoredValueSource() {
     }`;
 }
 
-function shownValueSource() {
+function shownValueSource(secretInput) {
   return `${labelHelpersSource()}
     function shownValue(el, value) {
+      if (${Boolean(secretInput)}) return '(filled, ' + value.length + ' chars)';
       const { isPassword, isPayment, isIdentity } = sensitiveValueFlags(el, accessibleName(el, el.getAttribute('aria-label') || ''));
       return isPassword || isPayment || isIdentity ? maskSensitiveText(value) : value;
     }`;
 }
 
-function setTextValueSource() {
-  return `${shownValueSource()}
+function setTextValueSource(secretInput) {
+  return `${shownValueSource(secretInput)}
     ${expectedStoredValueSource()}
     function setElementTextValue(el, text) {
       if (el.readOnly || el.matches(':disabled')) return false;
@@ -473,12 +474,12 @@ function setTextValueSource() {
   `;
 }
 
-export function buildCommitValueScript(ref, text) {
+export function buildCommitValueScript(ref, text, secretInput = false) {
   const cleanRef = sanitizeRef(ref);
   const textJson = JSON.stringify(text ?? '');
   return `(async () => {
     ${findRefSource(cleanRef)}
-    ${setTextValueSource()}
+    ${setTextValueSource(secretInput)}
     const el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
     const text = ${textJson};
@@ -494,7 +495,7 @@ export function buildCommitValueScript(ref, text) {
     });
     const value = readValue();
     if (!matchesStoredValue(el, text, value)) return rejected();
-    return { ok: true, value };
+    return { ok: true, value: ${secretInput ? "value ? shownValue(el, value) : ''" : 'value'} };
   })()`;
 }
 
@@ -1572,14 +1573,14 @@ export function buildSettledReadValueScript(ref) {
   })()`;
 }
 
-export function buildTypedTextCheckScript(ref, text, previousValue, typed = true) {
+export function buildTypedTextCheckScript(ref, text, previousValue, typed = true, secretInput = false) {
   const cleanRef = sanitizeRef(ref);
   const textJson = JSON.stringify(text ?? '');
   const previousJson = JSON.stringify(previousValue ?? '');
   const typedJson = typed ? 'true' : 'false';
   return `(() => {
     ${findRefSource(cleanRef)}
-    ${shownValueSource()}
+    ${shownValueSource(secretInput)}
     ${expectedStoredValueSource()}
     const el = findRef();
     if (!el) return { ok: false, applied: false, editable: false };
@@ -3992,7 +3993,7 @@ export class CdpController {
         deleted = settled === '';
       }
       const cleared = deleted ? { ok: true, value: '' } : focused?.richText || focused?.directValue
-        ? await this.evaluate(scoped.target, buildCommitValueScript(ref, ''), { userGesture: true, contextId: scoped.contextId })
+        ? await this.evaluate(scoped.target, buildCommitValueScript(ref, '', scoped.secretInput), { userGesture: true, contextId: scoped.contextId })
         : { ok: !focused?.previousValue, value: focused?.previousValue || '' };
       if (!cleared?.ok || cleared.value !== '') return valueFailure(cleared, 'not_cleared');
       let current = null;
@@ -4005,7 +4006,7 @@ export class CdpController {
     } else if (text) {
       const typed = !focused?.directValue && !scoped.secretInput;
       if (!typed) {
-        const committed = await this.evaluate(scoped.target, buildCommitValueScript(ref, expectedText), { userGesture: true, contextId: scoped.contextId });
+        const committed = await this.evaluate(scoped.target, buildCommitValueScript(ref, expectedText, scoped.secretInput), { userGesture: true, contextId: scoped.contextId });
         if (!committed?.ok) return valueFailure(committed, 'not_applied');
       } else {
         if (append === true && !focused?.richText) {
@@ -4014,7 +4015,7 @@ export class CdpController {
         await this.sendCommand(scoped.target, 'Input.insertText', { text });
       }
       await this.evaluate(scoped.target, buildSettledReadValueScript(ref), { contextId: scoped.contextId });
-      const check = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildTypedTextCheckScript(ref, expectedText, focused?.previousValue, typed), { contextId: scoped.contextId }), null);
+      const check = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildTypedTextCheckScript(ref, expectedText, focused?.previousValue, typed, scoped.secretInput), { contextId: scoped.contextId }), null);
       detail = check?.detail;
       if (!check?.applied) return valueFailure(check, 'not_applied');
     }

@@ -1938,6 +1938,25 @@ run('secret 치환은 비밀번호의 개행을 브라우저 setter 규칙에 �
   }),
 );
 
+run('type은 비밀 참조가 잘리거나 거부되면 실제 값 대신 길이만 반환한다', () =>
+  withController('/secret-maxlength', async ({ page, ctl }) => {
+    await page.setContent(`<input name="note" maxlength="5" data-agy-ref="1">`);
+    ctl.secretVault = createSecretVault([{ name: 'k', value: 'sec-value-1', domains: [] }]);
+    const input = page.locator('[name="note"]');
+    const args = { ref: '1', text: '{{secret:k}}' };
+
+    const truncated = await ctl.type(TAB_ID, args);
+    assert.ok(!JSON.stringify(truncated).includes('sec-v'));
+    assert.deepEqual(truncated, { ok: true, detail: 'truncated by maxlength 5: "(filled, 5 chars)"' });
+    assert.equal(await input.inputValue(), 'sec-v');
+
+    await input.evaluate((el) => el.addEventListener('input', () => { el.value = el.value.slice(0, 4); }, { once: true }));
+    const rejected = await ctl.type(TAB_ID, args);
+    assert.deepEqual(rejected, { ok: false, reason: 'value_rejected', value: '(filled, 4 chars)' });
+    assert.equal(await input.inputValue(), 'sec-');
+  }),
+);
+
 run('type 비우기는 Backspace가 막힌 편집기와 날짜 입력도 직접 비우고 값을 확인한다', () =>
   withController('/clear-fallback', async ({ page, ctl }) => {
     await page.setContent(`<div id="editor" contenteditable="true">keep</div>
