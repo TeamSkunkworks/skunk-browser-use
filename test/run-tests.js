@@ -2871,13 +2871,57 @@ async function testDebuggerSession() {
   const atCalls = [];
   globalThis.chrome.debugger.sendCommand = (target, method, params, cb) => {
     atCalls.push(['cmd', method, params]);
-    if (method === 'Runtime.evaluate') {
+    if (method === 'Runtime.evaluate' && params?.expression === '({ width: innerWidth, height: innerHeight })') {
+      cb({ result: { value: { width: 800, height: 600 } } });
+    } else if (method === 'Runtime.evaluate') {
       cb({ result: { value: { ok: true, flags: { isSubmit: true, isDelete: true }, value: '4532-1234-5678-9012' } } });
     } else cb({});
   };
   const pointed = await cdpMouse.clickAt(8, { x: 5, y: 6 });
-  assert.strictEqual(pointed.ok, true, 'click_at clicks even when the point is a submit control');
+  assert.strictEqual(pointed.ok, true);
   assert.ok(atCalls.some((call) => call[1] === 'Input.dispatchMouseEvent' && call[2]?.type === 'mousePressed'));
+  atCalls.length = 0;
+  const outside = await cdpMouse.clickAt(8, { x: 800, y: 6 });
+  assert.deepStrictEqual(outside, { ok: false, reason: 'out_of_view' });
+  assert.strictEqual(atCalls.some((call) => call[1] === 'Input.dispatchMouseEvent'), false);
+  for (const [methodName, point] of [
+    ['click', { x: 800, y: 6 }],
+    ['doubleClick', { x: -1, y: 6 }],
+    ['rightClick', { x: 5, y: 600 }],
+  ]) {
+    atCalls.length = 0;
+    const rejected = await cdpMouse[methodName](8, point);
+    assert.deepStrictEqual(rejected, { ok: false, reason: 'out_of_view' });
+    assert.strictEqual(atCalls.some((call) => call[1] === 'Input.dispatchMouseEvent'), false);
+  }
+  for (const badViewportResponse of [
+    {},
+    { result: { value: null } },
+    { result: { value: { width: 0, height: 600 } } },
+    { result: { value: { width: 800, height: -10 } } },
+    { result: { value: { width: Number.NaN, height: 600 } } },
+    { result: { value: { width: '800', height: 600 } } },
+    { exceptionDetails: { text: 'viewport read failed' } },
+  ]) {
+    atCalls.length = 0;
+    globalThis.chrome.debugger.sendCommand = (target, method, params, cb) => {
+      atCalls.push(['cmd', method, params]);
+      if (method === 'Runtime.evaluate' && params?.expression === '({ width: innerWidth, height: innerHeight })') {
+        cb(badViewportResponse);
+      } else cb({});
+    };
+    const unavailable = await cdpMouse.clickAt(8, { x: 5, y: 6 });
+    assert.deepStrictEqual(unavailable, { ok: false, reason: 'viewport_unavailable' });
+    assert.strictEqual(atCalls.some((call) => call[1] === 'Input.dispatchMouseEvent'), false);
+  }
+  globalThis.chrome.debugger.sendCommand = (target, method, params, cb) => {
+    atCalls.push(['cmd', method, params]);
+    if (method === 'Runtime.evaluate' && params?.expression === '({ width: innerWidth, height: innerHeight })') {
+      cb({ result: { value: { width: 800, height: 600 } } });
+    } else if (method === 'Runtime.evaluate') {
+      cb({ result: { value: { ok: true, flags: { isSubmit: true, isDelete: true }, value: '4532-1234-5678-9012' } } });
+    } else cb({});
+  };
   const scripted = await cdpMouse.runPageScript(8, { code: 'return 1' });
   assert.strictEqual(scripted.ok, true);
   assert.ok(String(scripted.detail).includes('4532-1234-5678-9012'), 'script text keeps the returned card number');
@@ -9019,6 +9063,10 @@ async function testDialogOpeningRacesInputAndAvoidsEvaluateOnSnapshot() {
           mouseCallback = cb;
           return;
         }
+        if (method === 'Runtime.evaluate' && params?.expression === '({ width: innerWidth, height: innerHeight })') {
+          cb({ result: { value: { width: 800, height: 600 } } });
+          return;
+        }
         cb({});
       },
       onEvent: {
@@ -13702,6 +13750,8 @@ async function testLoopFailureCapAndScheduledCaps() {
     [{ action: 'form_input', ref: 2, option: '없는옵션' }, 'option_not_found', /옵션/],
     [{ action: 'type', ref: 3, text: 'hello' }, 'not_editable', /편집 가능/],
     [{ action: 'javascript', code: '1+1' }, 'secret_values_registered', /비밀 값/],
+    [{ action: 'click_at', x: 900, y: 10 }, 'out_of_view', /화면 밖.*scroll/],
+    [{ action: 'click_at', x: 10, y: 10 }, 'viewport_unavailable', /화면 크기를 읽지 못해/],
     [{ action: 'click', ref: 5 }, 'custom_unknown_reason', /실행하지 못했습니다 \(custom_unknown_reason\)/],
   ];
   for (const [action, reason, expectedPattern] of nonElementCases) {
@@ -13717,7 +13767,7 @@ async function testLoopFailureCapAndScheduledCaps() {
     assert.strictEqual(caseLoop.history[0].reason, `실행 실패: ${reason}`);
   }
 
-  for (const elementReason of ['not_found', 'missing_ref', 'bad_ref', 'covered', 'out_of_view']) {
+  for (const elementReason of ['not_found', 'missing_ref', 'bad_ref', 'covered']) {
     const stepLogs = [];
     const caseLoop = new AgentLoop({
       cdpController: {},

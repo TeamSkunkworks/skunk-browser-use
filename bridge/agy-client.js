@@ -1063,7 +1063,7 @@ Allowed actions:
 - double_click { ref } or { x, y }
 - right_click { ref } or { x, y }
 - drag { ref, toRef } or { ref, toX, toY } or { x, y, toX, toY }
-- click_at { x, y } only when no ref matches the control you see
+- click_at { x, y } only when no ref matches the control you see. Coordinates outside the current viewport fail with out_of_view.
 - type { ref, text, append?, press_enter? }
 - form_input { ref, text?, option?, checked? } for inputs, selects, checkboxes, and radio buttons. option accepts a string or string array matching option labels, text, or values. For select multiple, the list replaces the entire selection; [] clears it. All requested options must exist and be enabled before any selection changes. Single selects accept only one option. Successful multiple selections report all selected values in detail. Checkboxes and radio buttons require checked: true or checked: false; text and option do not set their checked state (needs_checked).
 - form_input on text inputs, textareas, and editable elements requires a text string (needs_text); option alone never clears text. Use text: "" to explicitly clear.
