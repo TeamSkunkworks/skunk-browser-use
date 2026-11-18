@@ -167,6 +167,9 @@ document.addEventListener('mousemove', (e) => { if (e.buttons) window.__events.p
   '/drag-scroll-near': dragScrollPage(900, 1050, 2000),
   '/drag-scroll-far': dragScrollPage(50, 2400, 3000),
   '/quiet': `<html><body><h1>quiet</h1></body></html>`,
+  '/log-document-a': `<html><body><script>console.error('PAGE_A_ERROR');</script></body></html>`,
+  '/log-document-a-no-store': `<html><body><script>console.error('PAGE_A_ERROR');</script></body></html>`,
+  '/log-document-b': `<html><body><script>console.error('PAGE_B_ERROR');</script></body></html>`,
   '/duplicate-controls': `<html><body><main>
 <input aria-label="Search" value="a"><input aria-label="Page" value="1"><select><option value="0">Zero</option></select><input type="checkbox">
 <table>${[1000, 1001].map((id) => `<tr><td>Order #${id} Item</td><td><button>Edit</button><button>Delete</button></td></tr>`).join('')}</table>
@@ -517,7 +520,9 @@ function startServer() {
       res.end();
       return;
     }
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    const headers = { 'content-type': 'text/html; charset=utf-8' };
+    if (pathname === '/log-document-a-no-store') headers['cache-control'] = 'no-store';
+    res.writeHead(200, headers);
     res.end(html);
   });
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
@@ -594,13 +599,14 @@ async function withController(path, scenario) {
   const context = await browser.newContext();
   const page = await context.newPage();
   page.on('dialog', () => {});
-  installChromeDebuggerShim(await context.newCDPSession(page));
+  const session = await context.newCDPSession(page);
+  installChromeDebuggerShim(session);
   const ctl = new CdpController();
   ctl.commandTimeoutMs = COMMAND_TIMEOUT_MS;
   try {
     await ctl.beginSession(TAB_ID);
     await page.goto(base + path);
-    await scenario({ page, ctl });
+    await scenario({ page, ctl, session });
   } finally {
     await ctl.endSession().catch(() => {});
     await context.close();
@@ -3949,6 +3955,275 @@ run('console: 미처리 예외는 "Uncaught"가 아니라 실제 메시지를 �
     assert.ok(!texts.includes('Uncaught'), JSON.stringify(ctl.consoleLogs));
   }),
 );
+
+run('logs: 메인 프레임이 새 문서로 이동하면 이전 문서의 콘솔·네트워크 로그를 지운다', () =>
+  withController('/log-document-a', async ({ page, ctl }) => {
+    await waitUntil(() => ctl.consoleDetail() === 'error: PAGE_A_ERROR' &&
+      ctl.networkDetail().split('\n').includes(`GET 200 ${base}/log-document-a`),
+    '첫 문서의 콘솔 오류와 GET 200 응답이 기록되지 않음');
+
+    await page.evaluate(() => {
+      location.hash = 'same-document';
+    });
+    await page.waitForURL('**/log-document-a#same-document');
+    await page.evaluate(() => new Promise((resolve) => {
+      const frame = document.createElement('iframe');
+      frame.onload = resolve;
+      frame.src = '/quiet';
+      document.body.append(frame);
+    }));
+    await waitUntil(() => {
+      const network = ctl.networkDetail().split('\n');
+      return ctl.consoleDetail() === 'error: PAGE_A_ERROR' &&
+        network.includes(`GET 200 ${base}/log-document-a`) &&
+        network.includes(`GET 200 ${base}/quiet`);
+    }, '해시 이동과 iframe 로드 뒤 첫 문서의 로그가 유지되지 않음');
+
+    await page.goto(base + '/log-document-b');
+    await page.evaluate(() => fetch('/slow').then((response) => response.text()));
+    await waitUntil(() => {
+      const network = ctl.networkDetail().split('\n');
+      return ctl.consoleDetail() === 'error: PAGE_B_ERROR' &&
+        network.includes(`GET 200 ${base}/log-document-b`) &&
+        network.includes(`GET 200 ${base}/slow`) &&
+        network.every((line) => !line.includes('/log-document-a') && !line.includes('/quiet'));
+    }, '이동 뒤 새 문서의 콘솔·네트워크 로그만 남지 않음');
+  }),
+);
+
+run('logs: 메인 프레임이 다른 호스트로 이동하면 새 문서의 콘솔·네트워크 로그만 남긴다', () =>
+  withController('/log-document-a', async ({ page, ctl }) => {
+    const previousDocument = `${base}/log-document-a`;
+    await waitUntil(() => ctl.consoleDetail() === 'error: PAGE_A_ERROR' &&
+      ctl.networkDetail().split('\n').includes(`GET 200 ${previousDocument}`),
+    '첫 호스트의 콘솔 오류와 GET 200 응답이 기록되지 않음');
+
+    const nextDocument = new URL('/log-document-b', base);
+    nextDocument.hostname = 'localhost';
+    await page.goto(nextDocument.href);
+
+    await waitUntil(() => {
+      const network = ctl.networkDetail().split('\n');
+      return ctl.consoleDetail() === 'error: PAGE_B_ERROR' &&
+        network.includes(`GET 200 ${nextDocument.href}`) &&
+        !network.some((line) => line.includes(previousDocument));
+    }, '호스트를 바꾼 뒤 새 문서의 콘솔·네트워크 로그만 남지 않음');
+  }),
+);
+
+run('logs: 메인 문서 요청이 실패하면 오류 페이지에 실패한 GET 로그를 남긴다', () =>
+  withController('/log-document-a', async ({ page, ctl, session }) => {
+    const previousDocument = `${base}/log-document-a`;
+    await waitUntil(() => ctl.consoleDetail() === 'error: PAGE_A_ERROR' &&
+      ctl.networkDetail().split('\n').includes(`GET 200 ${previousDocument}`),
+    '이동 전 문서의 콘솔 오류와 GET 200 응답이 기록되지 않음');
+
+    const failedDocument = `${base}/log-document-failed`;
+    await page.route(failedDocument, (route) => route.abort('connectionrefused'));
+    await assert.rejects(page.goto(failedDocument), /net::ERR_CONNECTION_REFUSED/);
+    await waitUntil(async () => {
+      const { frameTree } = await session.send('Page.getFrameTree');
+      return frameTree.frame.unreachableUrl === failedDocument;
+    }, '메인 프레임에 오류 페이지가 열리지 않음');
+
+    assert.equal(ctl.consoleDetail(), '(empty)');
+    assert.equal(ctl.networkDetail(), `GET net::ERR_CONNECTION_REFUSED ${failedDocument}`);
+  }),
+);
+
+run('logs: history.back()으로 이전 문서로 돌아가면 bfcache 복원 여부와 관계없이 다음 문서의 콘솔·네트워크 로그를 지운다', () =>
+  withController('/log-document-a', async ({ page, ctl, session }) => {
+    await waitUntil(() => ctl.consoleDetail() === 'error: PAGE_A_ERROR' &&
+      ctl.networkDetail().split('\n').includes(`GET 200 ${base}/log-document-a`),
+    '첫 문서의 콘솔 오류와 GET 200 응답이 기록되지 않음');
+
+    await page.evaluate(() => {
+      window.__bfcacheRestored = false;
+      window.addEventListener('pageshow', (event) => {
+        if (event.persisted) window.__bfcacheRestored = true;
+      });
+    });
+
+    await page.goto(base + '/log-document-b');
+    await waitUntil(() => ctl.consoleDetail() === 'error: PAGE_B_ERROR' &&
+      ctl.networkDetail().split('\n').includes(`GET 200 ${base}/log-document-b`),
+    '두 번째 문서의 콘솔 오류와 GET 200 응답이 기록되지 않음');
+
+    const mainFrameNavigated = new Promise((resolve) => {
+      const onNavigated = (params) => {
+        if (params?.frame && !params.frame.parentId) {
+          session.off('Page.frameNavigated', onNavigated);
+          resolve(params);
+        }
+      };
+      session.on('Page.frameNavigated', onNavigated);
+    });
+    await Promise.all([
+      mainFrameNavigated,
+      page.waitForURL(`${base}/log-document-a`),
+      page.evaluate(() => history.back()),
+    ]);
+
+    const restoredFromBfcache = await page.evaluate(() => window.__bfcacheRestored === true);
+    if (restoredFromBfcache) {
+      await waitUntil(() => !ctl.consoleDetail().includes('PAGE_B_ERROR') &&
+        !ctl.networkDetail().includes('/log-document-b'),
+      'bfcache 복원 뒤 두 번째 문서의 콘솔·네트워크 로그가 지워지지 않음');
+      assert.equal(ctl.consoleDetail(), '(empty)');
+    } else {
+      await waitUntil(() => ctl.consoleDetail() === 'error: PAGE_A_ERROR' &&
+        ctl.networkDetail().split('\n').includes(`GET 200 ${base}/log-document-a`) &&
+        !ctl.consoleDetail().includes('PAGE_B_ERROR') &&
+        !ctl.networkDetail().includes('/log-document-b'),
+      '뒤로 가기 재로드 뒤 첫 문서의 로그만 남지 않음');
+    }
+  }),
+);
+
+run('logs: history.back()으로 Cache-Control no-store 문서로 돌아가면 재로드된 문서의 콘솔·네트워크 로그만 남긴다', () =>
+  withController('/log-document-a-no-store', async ({ page, ctl, session }) => {
+    await waitUntil(() => ctl.consoleDetail() === 'error: PAGE_A_ERROR' &&
+      ctl.networkDetail().split('\n').includes(`GET 200 ${base}/log-document-a-no-store`),
+    '첫 문서의 콘솔 오류와 GET 200 응답이 기록되지 않음');
+
+    await page.evaluate(() => {
+      window.__bfcacheRestored = false;
+      window.addEventListener('pageshow', (event) => {
+        if (event.persisted) window.__bfcacheRestored = true;
+      });
+    });
+
+    await page.goto(base + '/log-document-b');
+    await waitUntil(() => ctl.consoleDetail() === 'error: PAGE_B_ERROR' &&
+      ctl.networkDetail().split('\n').includes(`GET 200 ${base}/log-document-b`),
+    '두 번째 문서의 콘솔 오류와 GET 200 응답이 기록되지 않음');
+
+    const mainFrameNavigated = new Promise((resolve) => {
+      const onNavigated = (params) => {
+        if (params?.frame && !params.frame.parentId) {
+          session.off('Page.frameNavigated', onNavigated);
+          resolve(params);
+        }
+      };
+      session.on('Page.frameNavigated', onNavigated);
+    });
+    await Promise.all([
+      mainFrameNavigated,
+      page.waitForURL(`${base}/log-document-a-no-store`),
+      page.evaluate(() => history.back()),
+    ]);
+
+    assert.equal(await page.evaluate(() => Boolean(window.__bfcacheRestored)), false);
+    await waitUntil(() => {
+      const network = ctl.networkDetail().split('\n');
+      return ctl.consoleDetail() === 'error: PAGE_A_ERROR' &&
+        network.includes(`GET 200 ${base}/log-document-a-no-store`) &&
+        !ctl.consoleDetail().includes('PAGE_B_ERROR') &&
+        !ctl.networkDetail().includes('/log-document-b');
+    }, 'no-store 문서로 뒤로 가기한 뒤 새 문서의 콘솔·네트워크 로그만 남지 않음');
+  }),
+);
+
+run('console: 메인 세션에서 늦게 도착한 이전 문서의 콘솔 로그와 예외를 버린다', () =>
+  withController('/log-document-a', async ({ page, ctl, session }) => {
+    const oldLog = new Promise((resolve) => session.once('Runtime.consoleAPICalled', resolve));
+    const oldException = new Promise((resolve) => session.once('Runtime.exceptionThrown', resolve));
+    await page.evaluate(() => {
+      console.error('MAIN_PREVIOUS_LOG');
+      setTimeout(() => { throw new Error('MAIN_PREVIOUS_EXCEPTION'); }, 0);
+    });
+    const [log, exception] = await Promise.all([oldLog, oldException]);
+    assert.equal(log.args[0].value, 'MAIN_PREVIOUS_LOG');
+    assert.match(exception.exceptionDetails.exception.description, /MAIN_PREVIOUS_EXCEPTION/);
+    assert.equal(exception.exceptionDetails.executionContextId, log.executionContextId);
+
+    await page.goto(base + '/log-document-b');
+    ctl._boundEvent({ tabId: TAB_ID }, 'Runtime.consoleAPICalled', log);
+    ctl._boundEvent({ tabId: TAB_ID }, 'Runtime.exceptionThrown', exception);
+    assert.equal(ctl.consoleDetail(), 'error: PAGE_B_ERROR');
+  }),
+);
+
+run('console: 메인 프레임 이동 뒤 이전 OOPIF의 콘솔 로그와 예외를 버린다', async () => {
+  const extensionPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../extension').replaceAll('\\', '/');
+  const userDataDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agy-oopif-console-'));
+  let context;
+  try {
+    context = await chromium.launchPersistentContext(userDataDir, {
+      headless: false,
+      args: [
+        '--headless=new',
+        '--site-per-process',
+        `--disable-extensions-except=${extensionPath}`,
+        `--load-extension=${extensionPath}`,
+      ],
+    });
+    const [page] = context.pages();
+    await page.goto(base + '/iframe-cross-host?document=a');
+    const [worker] = context.serviceWorkers();
+    const extensionWorker = worker || await context.waitForEvent('serviceworker', { timeout: 15000 });
+    const extensionPage = await context.newPage();
+    await extensionPage.goto(new URL('sidepanel.html', extensionWorker.url()).href);
+    await extensionPage.evaluate(async (url) => {
+      const { CdpController } = await import('./agent/cdp-controller.js');
+      const tab = (await chrome.tabs.query({})).find((item) => item.url === url);
+      const ctl = new CdpController();
+      await ctl.beginSession(tab.id);
+
+      const heldEvents = [];
+      let previousSessionId;
+      const forward = ctl._boundEvent;
+      chrome.debugger.onEvent.removeListener(forward);
+      ctl._boundEvent = (source, method, params) => {
+        if (source.tabId === tab.id) {
+          if (method === 'Runtime.consoleAPICalled' && params.args[0]?.value === 'OOPIF_IMMEDIATE') {
+            previousSessionId = source.sessionId;
+          } else if (previousSessionId && (
+            (source.sessionId === previousSessionId && (method === 'Runtime.consoleAPICalled' || method === 'Runtime.exceptionThrown')) ||
+            (method === 'Target.detachedFromTarget' && params.sessionId === previousSessionId)
+          )) {
+            heldEvents.push([source, method, params]);
+            return;
+          }
+        }
+        forward(source, method, params);
+      };
+      chrome.debugger.onEvent.addListener(ctl._boundEvent);
+      globalThis.oopifConsole = { ctl, heldEvents, forward };
+    }, page.url());
+
+    const iframeBody = page.locator('iframe').contentFrame().locator('body');
+    await iframeBody.evaluate(() => {
+      console.log('OOPIF_IMMEDIATE');
+      setTimeout(() => {
+        console.log('OOPIF_DELAYED');
+        throw new Error('OOPIF_EXCEPTION');
+      }, 50);
+    });
+    await waitUntil(() => extensionPage.evaluate(() => {
+      const { ctl, heldEvents } = globalThis.oopifConsole;
+      return ctl.consoleDetail().includes('log: OOPIF_IMMEDIATE') &&
+        heldEvents.some(([, method, params]) => method === 'Runtime.consoleAPICalled' && params.args[0]?.value === 'OOPIF_DELAYED') &&
+        heldEvents.some(([, method, params]) => method === 'Runtime.exceptionThrown' && params.exceptionDetails.exception?.description.includes('OOPIF_EXCEPTION'));
+    }), '이전 OOPIF의 콘솔 이벤트를 받지 못했습니다');
+
+    await page.goto(base + '/iframe-cross-host?document=b');
+    await iframeBody.evaluate(() => console.log('OOPIF_CURRENT'));
+    await waitUntil(() => extensionPage.evaluate(() => globalThis.oopifConsole.ctl.consoleDetail().includes('log: OOPIF_CURRENT')),
+      '현재 OOPIF의 콘솔 로그를 받지 못했습니다');
+
+    const detail = await extensionPage.evaluate(() => {
+      const { ctl, heldEvents, forward } = globalThis.oopifConsole;
+      for (const event of heldEvents) forward(...event);
+      return ctl.consoleDetail();
+    });
+    assert.match(detail, /log: OOPIF_CURRENT/);
+    assert.doesNotMatch(detail, /OOPIF_(IMMEDIATE|DELAYED|EXCEPTION)/);
+  } finally {
+    await context?.close();
+    await fs.promises.rm(userDataDir, { recursive: true, force: true });
+  }
+});
 
 run('network: 연결에 실패한 요청은 시작 줄에 URL을 남기고 오류 사유로 갱신되며 중복 줄이 생기지 않는다', () =>
   withController('/quiet', async ({ page, ctl }) => {
