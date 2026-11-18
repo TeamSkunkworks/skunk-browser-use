@@ -50,24 +50,47 @@ test('replay remaps refs and completes with no model request or stale answer', a
   assert.ok(h.ended > 0);
 });
 
-test('replay and model handoff execute without plan approval when preview is enabled', async () => {
+test('saved replay completes without a plan when preview is enabled', async () => {
   const replayPath = await record();
-  for (const changed of [false, true]) {
-    const h = harness({ changed });
-    let confirmations = 0;
+  const h = harness();
+  const result = await h.run({
+    replayPath,
+    previewPlanBeforeRun: true,
+    onConfirmPlan: () => assert.fail('Saved replay must not ask for approval'),
+  });
+  assert.equal(result.success, true);
+  assert.equal(h.actions.length, 1);
+  assert.deepEqual(h.queries, []);
+});
+
+test('model handoff plans from the replay result and requires approval before continuing', async () => {
+  const replayPath = await record();
+  for (const decision of ['approve', 'stop']) {
+    const h = harness({ changed: true });
+    const plan = { action: 'plan', goalSummary: 'Finish from the current page' };
     h.bridge.queryAction = async (query) => {
       h.queries.push(query);
-      return { success: true, action: h.queries.length === 1 ? { action: 'click', ref: 1 } : { action: 'done', message: 'Done' } };
+      const action = query.planOnly
+        ? plan
+        : h.queries.length === 2 ? { action: 'click', ref: 1 } : { action: 'done', message: 'Done' };
+      return { success: true, action };
     };
     const result = await h.run({
       replayPath,
       previewPlanBeforeRun: true,
-      onConfirmPlan: async () => { confirmations++; return 'approve'; },
+      onConfirmPlan: async ({ goalSummary }) => {
+        assert.equal(goalSummary, plan.goalSummary);
+        assert.equal(h.actions.length, 1);
+        assert.equal(h.queries.length, 1);
+        return decision;
+      },
     });
-    assert.equal(result.success, true);
-    assert.equal(confirmations, 0);
-    assert.equal(h.actions.length, changed ? 2 : 1);
-    assert.equal(h.queries.length, changed ? 2 : 0);
+    const approved = decision === 'approve';
+    assert.equal(result.success, approved);
+    assert.equal(h.actions.length, approved ? 2 : 1);
+    assert.deepEqual(h.queries.map((query) => query.planOnly), approved ? [true, undefined, undefined] : [true]);
+    assert.equal(h.queries[0].snapshotText, 'Unexpected result');
+    assert.ok(h.queries[0].history.some((entry) => entry.action === 'click'));
   }
 });
 

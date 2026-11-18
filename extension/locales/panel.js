@@ -23,7 +23,7 @@ export const messages = {
     "risk.scheduleAllowed": "위험 동작 허용",
 
     "plan.setting": "실행 전 계획 보기",
-    "plan.hint": "첫 단계에서 agy가 목표 해석, 예상 방문 사이트, 예상 단계 수만 먼저 작성하고 승인 후 실행합니다",
+    "plan.hint": "agy가 목표 해석, 예상 방문 사이트, 예상 단계 수를 먼저 제시하고 승인 후 실행합니다. 저장된 경로는 바로 재생하며, agy가 이어서 실행해야 할 때만 계획을 확인합니다.",
     "plan.title": "실행 전 계획 확인",
     "plan.goal": "목표 해석:",
     "plan.hosts": "예상 방문 사이트:",
@@ -442,7 +442,7 @@ export const messages = {
     "risk.resolved": "Processed",
     "risk.running": "Task in progress",
     "plan.setting": "Preview plan before running",
-    "plan.hint": "Have agy draft its goal interpretation, expected sites, and estimated steps first, then start after approval",
+    "plan.hint": "Review agy's goal interpretation, expected sites, and estimated steps before it acts. Saved paths replay immediately; if agy needs to take over, it asks for approval first.",
     "plan.title": "Review plan before running",
     "plan.goal": "Goal:",
     "plan.hosts": "Expected sites:",

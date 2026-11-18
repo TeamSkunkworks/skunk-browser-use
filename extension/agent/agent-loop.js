@@ -427,7 +427,6 @@ export class AgentLoop {
     this.onConfirmRisky = typeof onConfirmRisky === 'function' ? onConfirmRisky : null;
     this.previewPlanBeforeRun = previewPlanBeforeRun === true;
     this.onConfirmPlan = typeof onConfirmPlan === 'function' ? onConfirmPlan : null;
-    this.planGated = this.previewPlanBeforeRun && !this.isScheduled;
     this.planApproved = false;
     this.riskyState = createRiskyState({ allowedHosts: this.allowedHosts });
     this.initialOriginRecorded = false;
@@ -990,7 +989,6 @@ export class AgentLoop {
     this.totalTokens = 0;
     this.lastElements = [];
     this.activeReplay = resume ? null : normalizeReplayPath(replayPath);
-    this.planGated = this.previewPlanBeforeRun && !this.planApproved && !this.isScheduled && !this.activeReplay;
     this.replayIndex = 0;
     this.replayPending = null;
     this.replaySteps = [];
@@ -1004,13 +1002,6 @@ export class AgentLoop {
     const startTime = this.runStartedAt;
 
     try {
-      if (this.planGated && this.onConfirmPlan) {
-        const approved = await this.requestPlanApproval();
-        if (!approved) {
-          return { success: false, reason: '계획 승인이 취소되었습니다.' };
-        }
-      }
-
       while (this.isRunning && !this.isStopped) {
         if (this.pauseRequested) {
           await this.enterPause();
@@ -1255,6 +1246,15 @@ export class AgentLoop {
             this.history.push({ step: this.currentStep, action: 'replay', status: 'interrupted', reason: '재생 대상 또는 실행 결과가 일치하지 않아 현재 상태에서 일반 에이전트로 전환했습니다.' });
             this.onStatusChange({ status: 'running', text: '재생 불일치 · 일반 에이전트로 전환' });
           }
+        }
+        if (this.needsPlanApproval) {
+          const approved = await this.requestPlanApproval(snapshot);
+          if (this.isStopped) break;
+          if (!approved && !this.pauseRequested) {
+            throw new Error('실행 전 계획 승인이 필요합니다.');
+          }
+          this.restoreStepState(stepBackup);
+          continue;
         }
         const modelFrame = await this.captureModelFrame();
         if (this.isStopped) break;
@@ -2018,17 +2018,13 @@ export class AgentLoop {
     return this.lastElements.find((el) => String(el.ref) === String(ref)) || null;
   }
 
-  async requestPlanApproval() {
+  get needsPlanApproval() {
+    return this.previewPlanBeforeRun && !this.isScheduled && !this.activeReplay && !this.planApproved;
+  }
+
+  async requestPlanApproval(snapshot) {
+    if (!this.onConfirmPlan) return false;
     this.onStatusChange({ status: 'thinking', text: '실행 계획 작성 중...' });
-    const emptySnapshot = { url: '', title: '', visibleText: '', interactiveElements: [] };
-    let snapshot = emptySnapshot;
-    try {
-      const observed = await this.cdpController.captureSnapshot(this.targetTabId, { maxReadChunks: this.maxReadChunks });
-      if (observed) snapshot = this.secretVault.redact(observed);
-    } catch {
-      snapshot = emptySnapshot;
-    }
-    if (this.isStopped) return false;
 
     const queryAbortController = new AbortController();
     this.queryAbortController = queryAbortController;
@@ -2040,8 +2036,8 @@ export class AgentLoop {
         title: snapshot.title || '',
         snapshotText: snapshot.visibleText || '',
         interactiveElements: snapshot.interactiveElements || [],
-        step: 0,
-        history: [],
+        step: this.currentStep,
+        history: this.history,
         threadContext: this.threadContext,
         model: this.model,
         effort: this.effort,
@@ -2052,10 +2048,11 @@ export class AgentLoop {
         mcpGoal: this.mcpGoal ? true : undefined,
         allowedHosts: this.mcpGoal ? this.mcpAllowedHosts : undefined,
         userInstructions: this.userInstructions,
+        userNote: this.pendingUserNote,
         planOnly: true,
       }), { signal: queryAbortController.signal }));
     } catch (err) {
-      if (this.isStopped) return false;
+      if (this.isStopped || queryAbortController.signal.reason === 'paused') return false;
       throw err;
     } finally {
       if (this.queryAbortController === queryAbortController) {
@@ -2064,6 +2061,7 @@ export class AgentLoop {
     }
 
     if (this.isStopped) return false;
+    if (this.pauseRequested) return false;
     const tokens = Number(bridgeResponse?.usage?.totalTokens || bridgeResponse?.usage?.total_tokens || bridgeResponse?.tokens || 0);
     if (tokens > 0) this.totalTokens += tokens;
 
@@ -2085,6 +2083,7 @@ export class AgentLoop {
     const confirmController = new AbortController();
     let stopWatch = null;
     let decision;
+    const waitStartedAt = Date.now();
     try {
       decision = await Promise.race([
         Promise.resolve(this.onConfirmPlan({ ...plan, signal: confirmController.signal })),
@@ -2104,6 +2103,7 @@ export class AgentLoop {
       ]);
     } finally {
       if (stopWatch) clearInterval(stopWatch);
+      if (this.runStartedAt) this.runStartedAt += Math.max(0, Date.now() - waitStartedAt);
     }
 
     if (decision === 'approve' && !this.isStopped) {
@@ -2112,13 +2112,14 @@ export class AgentLoop {
       return true;
     }
 
-    this.stop();
-    this.onStatusChange({ status: 'stopped', text: '계획 승인이 취소되어 실행을 중지했습니다.' });
+    const reason = '계획 승인이 취소되어 실행을 중지했습니다.';
+    this.stop(reason);
+    this.onStatusChange({ status: 'stopped', text: reason });
     return false;
   }
 
   async executeAction(action, targetElement) {
-    if (this.planGated && !this.planApproved) {
+    if (this.needsPlanApproval) {
       throw new Error('실행 전 계획 승인이 필요합니다.');
     }
     try {

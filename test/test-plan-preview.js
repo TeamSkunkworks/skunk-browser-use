@@ -29,9 +29,6 @@ function createStubCdp() {
     interactiveElements: [],
   };
   return {
-    async captureSnapshot() {
-      return page;
-    },
     async takeSnapshot() {
       return page;
     },
@@ -164,9 +161,11 @@ test('planOnly session exchange returns the plan and still rejects it for a norm
   );
 });
 
-test('AgentLoop requests plan first, blocks actions until approved, and runs after approval', async () => {
+test('AgentLoop waits for plan approval without consuming its execution time limit', async (t) => {
   const queries = [];
   let executedActions = 0;
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
   const intervals = watchIntervals();
   const restoreChrome = installChromeStub();
   const bridgeClient = {
@@ -197,6 +196,7 @@ test('AgentLoop requests plan first, blocks actions until approved, and runs aft
     onConfirmPlan: async (plan) => {
       receivedPlan = plan;
       assert.equal(executedActions, 0);
+      now += 400;
       return 'approve';
     },
   });
@@ -206,7 +206,7 @@ test('AgentLoop requests plan first, blocks actions until approved, and runs aft
   };
 
   try {
-    const result = await loop.start({ goal: 'Test goal', targetTabId: 1, bridgeClient });
+    const result = await loop.start({ goal: 'Test goal', targetTabId: 1, bridgeClient, maxDurationMs: 200 });
     assert.equal(result.success, true);
     assert.equal(queries.length, 2);
     assert.equal(queries[0].planOnly, true);
