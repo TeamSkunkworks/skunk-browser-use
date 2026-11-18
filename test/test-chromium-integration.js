@@ -168,6 +168,7 @@ document.addEventListener('mousemove', (e) => { if (e.buttons) window.__events.p
   '/drag-scroll-far': dragScrollPage(50, 2400, 3000),
   '/quiet': `<html><body><h1>quiet</h1></body></html>`,
   '/log-document-a': `<html><body><script>console.error('PAGE_A_ERROR');</script></body></html>`,
+  '/log-document-a-no-store': `<html><body><script>console.error('PAGE_A_ERROR');</script></body></html>`,
   '/log-document-b': `<html><body><script>console.error('PAGE_B_ERROR');</script></body></html>`,
   '/duplicate-controls': `<html><body><main>
 <input aria-label="Search" value="a"><input aria-label="Page" value="1"><select><option value="0">Zero</option></select><input type="checkbox">
@@ -519,7 +520,9 @@ function startServer() {
       res.end();
       return;
     }
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    const headers = { 'content-type': 'text/html; charset=utf-8' };
+    if (pathname === '/log-document-a-no-store') headers['cache-control'] = 'no-store';
+    res.writeHead(200, headers);
     res.end(html);
   });
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
@@ -4025,6 +4028,99 @@ run('logs: 메인 문서 요청이 실패하면 오류 페이지에 실패한 GE
 
     assert.equal(ctl.consoleDetail(), '(empty)');
     assert.equal(ctl.networkDetail(), `GET net::ERR_CONNECTION_REFUSED ${failedDocument}`);
+  }),
+);
+
+run('logs: history.back()으로 이전 문서로 돌아가면 bfcache 복원 여부와 관계없이 다음 문서의 콘솔·네트워크 로그를 지운다', () =>
+  withController('/log-document-a', async ({ page, ctl, session }) => {
+    await waitUntil(() => ctl.consoleDetail() === 'error: PAGE_A_ERROR' &&
+      ctl.networkDetail().split('\n').includes(`GET 200 ${base}/log-document-a`),
+    '첫 문서의 콘솔 오류와 GET 200 응답이 기록되지 않음');
+
+    await page.evaluate(() => {
+      window.__bfcacheRestored = false;
+      window.addEventListener('pageshow', (event) => {
+        if (event.persisted) window.__bfcacheRestored = true;
+      });
+    });
+
+    await page.goto(base + '/log-document-b');
+    await waitUntil(() => ctl.consoleDetail() === 'error: PAGE_B_ERROR' &&
+      ctl.networkDetail().split('\n').includes(`GET 200 ${base}/log-document-b`),
+    '두 번째 문서의 콘솔 오류와 GET 200 응답이 기록되지 않음');
+
+    const mainFrameNavigated = new Promise((resolve) => {
+      const onNavigated = (params) => {
+        if (params?.frame && !params.frame.parentId) {
+          session.off('Page.frameNavigated', onNavigated);
+          resolve(params);
+        }
+      };
+      session.on('Page.frameNavigated', onNavigated);
+    });
+    await Promise.all([
+      mainFrameNavigated,
+      page.waitForURL(`${base}/log-document-a`),
+      page.evaluate(() => history.back()),
+    ]);
+
+    const restoredFromBfcache = await page.evaluate(() => window.__bfcacheRestored === true);
+    if (restoredFromBfcache) {
+      await waitUntil(() => !ctl.consoleDetail().includes('PAGE_B_ERROR') &&
+        !ctl.networkDetail().includes('/log-document-b'),
+      'bfcache 복원 뒤 두 번째 문서의 콘솔·네트워크 로그가 지워지지 않음');
+      assert.equal(ctl.consoleDetail(), '(empty)');
+    } else {
+      await waitUntil(() => ctl.consoleDetail() === 'error: PAGE_A_ERROR' &&
+        ctl.networkDetail().split('\n').includes(`GET 200 ${base}/log-document-a`) &&
+        !ctl.consoleDetail().includes('PAGE_B_ERROR') &&
+        !ctl.networkDetail().includes('/log-document-b'),
+      '뒤로 가기 재로드 뒤 첫 문서의 로그만 남지 않음');
+    }
+  }),
+);
+
+run('logs: history.back()으로 Cache-Control no-store 문서로 돌아가면 재로드된 문서의 콘솔·네트워크 로그만 남긴다', () =>
+  withController('/log-document-a-no-store', async ({ page, ctl, session }) => {
+    await waitUntil(() => ctl.consoleDetail() === 'error: PAGE_A_ERROR' &&
+      ctl.networkDetail().split('\n').includes(`GET 200 ${base}/log-document-a-no-store`),
+    '첫 문서의 콘솔 오류와 GET 200 응답이 기록되지 않음');
+
+    await page.evaluate(() => {
+      window.__bfcacheRestored = false;
+      window.addEventListener('pageshow', (event) => {
+        if (event.persisted) window.__bfcacheRestored = true;
+      });
+    });
+
+    await page.goto(base + '/log-document-b');
+    await waitUntil(() => ctl.consoleDetail() === 'error: PAGE_B_ERROR' &&
+      ctl.networkDetail().split('\n').includes(`GET 200 ${base}/log-document-b`),
+    '두 번째 문서의 콘솔 오류와 GET 200 응답이 기록되지 않음');
+
+    const mainFrameNavigated = new Promise((resolve) => {
+      const onNavigated = (params) => {
+        if (params?.frame && !params.frame.parentId) {
+          session.off('Page.frameNavigated', onNavigated);
+          resolve(params);
+        }
+      };
+      session.on('Page.frameNavigated', onNavigated);
+    });
+    await Promise.all([
+      mainFrameNavigated,
+      page.waitForURL(`${base}/log-document-a-no-store`),
+      page.evaluate(() => history.back()),
+    ]);
+
+    assert.equal(await page.evaluate(() => Boolean(window.__bfcacheRestored)), false);
+    await waitUntil(() => {
+      const network = ctl.networkDetail().split('\n');
+      return ctl.consoleDetail() === 'error: PAGE_A_ERROR' &&
+        network.includes(`GET 200 ${base}/log-document-a-no-store`) &&
+        !ctl.consoleDetail().includes('PAGE_B_ERROR') &&
+        !ctl.networkDetail().includes('/log-document-b');
+    }, 'no-store 문서로 뒤로 가기한 뒤 새 문서의 콘솔·네트워크 로그만 남지 않음');
   }),
 );
 
