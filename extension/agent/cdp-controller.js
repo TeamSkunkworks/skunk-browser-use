@@ -1967,10 +1967,15 @@ export class CdpController {
     this.frameRefSeq = 0;
     this.pendingDialog = null;
     this.consoleLogs = [];
+    this.frameExecutionContexts = new Set();
+    this.retiredExecutionContexts = new Set();
     this.networkLogs = [];
+    this.networkRowLoaders = new WeakMap();
+    this.mainDocumentLoaderId = null;
     this.downloads = [];
     this.childSessions = new Map();
     this.pendingRequests = new Map();
+    this.discardedRequestIds = new Set();
     this.inflight = 0;
     this.lastNetAt = 0;
     this.slowSettleTabId = null;
@@ -1978,6 +1983,13 @@ export class CdpController {
     this.cachedSnapshot = null;
     this._dialogWaiters = new Set();
     this.dragIntercept = null;
+  }
+
+  retireExecutionContext(id) {
+    this.retiredExecutionContexts.add(id);
+    if (this.retiredExecutionContexts.size > 1024) {
+      this.retiredExecutionContexts.delete(this.retiredExecutionContexts.values().next().value);
+    }
   }
 
   pushConsole(level, text) {
@@ -2099,6 +2111,18 @@ export class CdpController {
           }
           this.cachedFingerprint = '';
           this.cachedSnapshot = null;
+          const loaderId = params.frame.loaderId || '';
+          this.mainDocumentLoaderId = loaderId;
+          this.consoleLogs.length = 0;
+          this.networkLogs = this.networkLogs.filter((row) => loaderId && this.networkRowLoaders.get(row) === loaderId);
+          for (const [requestId, { row }] of this.pendingRequests) {
+            if (!loaderId || this.networkRowLoaders.get(row) !== loaderId) {
+              this.pendingRequests.delete(requestId);
+              this.discardedRequestIds.add(requestId);
+            }
+          }
+          this.inflight = this.pendingRequests.size;
+          this.lastNetAt = Date.now();
           return;
         }
         if (method === 'Page.javascriptDialogOpening') {
@@ -2114,16 +2138,40 @@ export class CdpController {
           this.cachedSnapshot = null;
           return;
         }
-        if (method === 'Runtime.consoleAPICalled') {
-          const args = params?.args || [];
-          const text = args.map((arg) => (arg?.value != null ? String(arg.value) : (arg?.description || ''))).join(' ');
-          this.pushConsole(params?.type || 'log', text);
-          return;
+        if (!source.sessionId) {
+          if (method === 'Runtime.executionContextCreated') {
+            const context = params?.context;
+            if (context?.id != null) {
+              this.retiredExecutionContexts.delete(context.id);
+              if (context.auxData?.frameId) this.frameExecutionContexts.add(context.id);
+            }
+            return;
+          }
+          if (method === 'Runtime.executionContextDestroyed') {
+            const id = params?.executionContextId;
+            if (this.frameExecutionContexts.delete(id)) this.retireExecutionContext(id);
+            return;
+          }
+          if (method === 'Runtime.executionContextsCleared') {
+            for (const id of this.frameExecutionContexts) this.retireExecutionContext(id);
+            this.frameExecutionContexts.clear();
+            return;
+          }
         }
-        if (method === 'Runtime.exceptionThrown') {
-          const details = params?.exceptionDetails || {};
-          const exception = details.exception || {};
-          this.pushConsole('error', exception.description || String(exception.value ?? '') || details.text || 'exception');
+        if (method === 'Runtime.consoleAPICalled' || method === 'Runtime.exceptionThrown') {
+          if (source.sessionId && this.childSessions.get(source.sessionId)?.documentLoaderId !== this.mainDocumentLoaderId) return;
+          const contextId = method === 'Runtime.consoleAPICalled'
+            ? params?.executionContextId : params?.exceptionDetails?.executionContextId;
+          if (!source.sessionId && this.retiredExecutionContexts.has(contextId)) return;
+          if (method === 'Runtime.consoleAPICalled') {
+            const args = params?.args || [];
+            const text = args.map((arg) => (arg?.value != null ? String(arg.value) : (arg?.description || ''))).join(' ');
+            this.pushConsole(params?.type || 'log', text);
+          } else {
+            const details = params?.exceptionDetails || {};
+            const exception = details.exception || {};
+            this.pushConsole('error', exception.description || String(exception.value ?? '') || details.text || 'exception');
+          }
           return;
         }
         if (method === 'Input.dragIntercepted') {
@@ -2131,6 +2179,7 @@ export class CdpController {
           return;
         }
         if (method === 'Network.requestWillBeSent') {
+          if (this.discardedRequestIds.has(params?.requestId)) return;
           const redirect = params?.redirectResponse;
           if (redirect) {
             const previous = this.pendingRequests?.get(params?.requestId)?.row;
@@ -2144,21 +2193,28 @@ export class CdpController {
             url: redactNetUrl(params?.request?.url || ''),
             status: '',
           });
+          if (!source.sessionId && params?.loaderId) this.networkRowLoaders.set(row, params.loaderId);
           this.noteRequestStart(params?.requestId, params?.type, row);
           return;
         }
         if (method === 'Network.responseReceived') {
+          if (this.discardedRequestIds.has(params?.requestId)) return;
           const url = redactNetUrl(params?.response?.url || '');
           const status = params?.response?.status || '';
           const row = this.pendingRequests?.get(params?.requestId)?.row;
           if (row && this.networkLogs.includes(row)) row.status = status;
-          else this.pushNetwork({ method: '', url, status });
+          else if (row || this.mainDocumentLoaderId === null ||
+            (!source.sessionId && params?.loaderId && params.loaderId === this.mainDocumentLoaderId)) {
+            const responseRow = this.pushNetwork({ method: '', url, status });
+            if (!source.sessionId && params?.loaderId) this.networkRowLoaders.set(responseRow, params.loaderId);
+          }
           return;
         }
         if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
+          if (this.discardedRequestIds.delete(params?.requestId)) return;
+          const row = this.pendingRequests?.get(params?.requestId)?.row;
           if (method === 'Network.loadingFailed') {
             const status = params?.errorText || 'failed';
-            const row = this.pendingRequests?.get(params?.requestId)?.row;
             if (row && this.networkLogs.includes(row)) row.status = status;
             else this.pushNetwork({ method: 'ERR', url: row?.url || '', status });
           }
@@ -2198,6 +2254,9 @@ export class CdpController {
             sessionId,
             url: info.url || '',
             type: info.type,
+            documentLoaderId: source.sessionId
+              ? this.childSessions.get(source.sessionId)?.documentLoaderId
+              : this.mainDocumentLoaderId,
             autoAttach: true,
           });
           const child = { tabId, sessionId };
