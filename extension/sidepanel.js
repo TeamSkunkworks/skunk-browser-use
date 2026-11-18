@@ -36,6 +36,7 @@ import { EXPORTED_SETTING_KEYS, buildSettingsExport, parseSettingsFile } from '.
 import { createSecretVault } from './secret-values.js';
 import { createSecretSettings, loadSecretEntries } from './secret-settings.js';
 import { parseAllowedHosts } from './agent/risky-actions.js';
+let previewPlanBeforeRun = false;
 
 const globalStatusDot = document.getElementById('globalStatusDot');
 const btnNewChat = document.getElementById('btnNewChat');
