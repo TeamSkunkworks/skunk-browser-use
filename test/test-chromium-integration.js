@@ -5399,6 +5399,50 @@ run('업로드: accept=".txt" webkitdirectory 입력에 OS 메타 파일이 섞�
     }
   }));
 
+run('업로드: 존재하지 않는 파일이나 디렉터리를 일반 file input에 올리면 file_not_found를 반환하고 입력을 비운다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-upload-missing-'));
+    const existing = path.join(dir, 'existing.txt');
+    const empty = path.join(dir, 'empty.txt');
+    const missing = path.join(dir, 'missing.txt');
+    const subDir = path.join(dir, 'subdir');
+    try {
+      fs.writeFileSync(existing, 'hello');
+      fs.writeFileSync(empty, '');
+      fs.mkdirSync(subDir);
+      await page.setContent('<input id="single" type="file"><input id="multi" type="file" multiple>');
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refOf = (id) => snapshot.interactiveElements.find((el) => el.id === id).ref;
+      const filesLen = (id) => page.evaluate((target) => document.getElementById(target).files.length, id);
+
+      const missingRes = await ctl.upload(TAB_ID, { ref: refOf('single'), path: missing });
+      assert.deepStrictEqual(missingRes, { ok: false, reason: 'file_not_found' });
+      assert.equal(await filesLen('single'), 0);
+
+      const emptyRes = await ctl.upload(TAB_ID, { ref: refOf('single'), path: empty });
+      assert.equal(emptyRes.ok, true, JSON.stringify(emptyRes));
+      assert.equal(await filesLen('single'), 1);
+
+      const existingRes = await ctl.upload(TAB_ID, { ref: refOf('single'), path: existing });
+      assert.equal(existingRes.ok, true, JSON.stringify(existingRes));
+      assert.equal(await filesLen('single'), 1);
+
+      const overwriteMissing = await ctl.upload(TAB_ID, { ref: refOf('single'), path: missing });
+      assert.deepStrictEqual(overwriteMissing, { ok: false, reason: 'file_not_found' });
+      assert.equal(await filesLen('single'), 0);
+
+      const dirRes = await ctl.upload(TAB_ID, { ref: refOf('single'), path: subDir });
+      assert.deepStrictEqual(dirRes, { ok: false, reason: 'file_not_found' });
+      assert.equal(await filesLen('single'), 0);
+
+      const partialMissing = await ctl.upload(TAB_ID, { ref: refOf('multi'), files: [existing, missing] });
+      assert.deepStrictEqual(partialMissing, { ok: false, reason: 'file_not_found' });
+      assert.equal(await filesLen('multi'), 0);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }));
+
 run('capturePanelShot: 1920×1080·DPR 2 화면을 크기 상한 안에서 캡처한다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await ctl.sendCommand({ tabId: TAB_ID }, 'Emulation.setDeviceMetricsOverride', {

@@ -1045,10 +1045,12 @@ async function testSensitiveDataMasking() {
   const uploadInputController = (inputState) => {
     const controller = new CdpController();
     const commands = [];
+    const calls = [];
     controller.withSession = async (_tabId, fn) => fn({});
     controller.scopeStrict = async () => ({ ok: true, scoped: { target: {} } });
     controller.sendCommand = async (_target, method, params) => {
       commands.push(method);
+      calls.push({ method, params });
       const stage = method === 'DOM.setFileInputFiles' ? 'set'
         : method === 'Runtime.callFunctionOn' ? (params.objectId === 'tracker-1' ? 'count' : 'info') : '';
       if (stage && inputState.dialogAt === stage) {
@@ -1063,12 +1065,12 @@ async function testSensitiveDataMasking() {
         if (isCount && inputState.countFails) throw new Error('count failed');
         if (!isCount && inputState.infoFails) throw new Error('info failed');
         return isCount
-          ? { result: { value: { count: inputState.filesAfter, changed: inputState.changed !== false, target: inputState.target || { id: 'file', name: '', ref: '2' } } } }
+          ? { result: { value: { count: inputState.filesAfter, allReadable: params.awaitPromise === true && inputState.allReadable !== false, changed: inputState.changed !== false, target: inputState.target || { id: 'file', name: '', ref: '2' } } } }
           : { result: { value: { multiple: inputState.multiple, accept: inputState.accept } } };
       }
       return {};
     };
-    return { controller, commands };
+    return { controller, commands, calls };
   };
   const singleInput = uploadInputController({ multiple: false, accept: '', filesAfter: 1 });
   assert.deepStrictEqual(
@@ -1118,6 +1120,18 @@ async function testSensitiveDataMasking() {
   assert.deepStrictEqual(
     await unchangedInput.controller.upload(1, { ref: 2, path: '/tmp/a.txt' }),
     { ok: false, reason: 'upload_not_applied' },
+  );
+  const unreadableInput = uploadInputController({ multiple: false, accept: '', filesAfter: 1, allReadable: false });
+  assert.deepStrictEqual(
+    await unreadableInput.controller.upload(1, { ref: 2, path: '/tmp/missing.txt' }),
+    { ok: false, reason: 'file_not_found' },
+  );
+  assert.deepStrictEqual(
+    unreadableInput.calls.filter((call) => call.method === 'DOM.setFileInputFiles').map((call) => call.params.files),
+    [['/tmp/missing.txt'], []],
+  );
+  assert.ok(
+    unreadableInput.calls.some((call) => call.method === 'Runtime.callFunctionOn' && String(call.params?.functionDeclaration || '').includes('this.value = ""')),
   );
   for (const dialogAt of ['info', 'set', 'count']) {
     for (const alreadyOpen of [false, true]) {
@@ -6768,7 +6782,7 @@ async function testObservationGaps() {
       if (method === 'Runtime.callFunctionOn') {
         const declaration = String(params?.functionDeclaration || '');
         if (declaration.includes('addEventListener')) cb({ result: { objectId: 'upload-tracker' } });
-        else if (declaration.includes('input.files')) cb({ result: { value: { count: lastSetFileCount, changed: true, target: { id: '', name: '', ref: '4' } } } });
+        else if (declaration.includes('input.files')) cb({ result: { value: { count: lastSetFileCount, allReadable: params?.awaitPromise === true, changed: true, target: { id: '', name: '', ref: '4' } } } });
         else cb({ result: { value: { multiple: true, accept: '' } } });
         return;
       }

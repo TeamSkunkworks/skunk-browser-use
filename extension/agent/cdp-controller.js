@@ -4033,11 +4033,31 @@ export class CdpController {
         }
         const applied = await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
           objectId: trackerId,
-          functionDeclaration: `function() {
+          functionDeclaration: `async function() {
             const input = this.input;
             const attached = Array.from(input.files || []);
+            let allReadable = attached.length > 0;
+            for (const file of attached) {
+              if (typeof file?.stream !== 'function') {
+                allReadable = false;
+                break;
+              }
+              let reader = null;
+              try {
+                reader = file.stream().getReader();
+                await reader.read();
+              } catch (_) {
+                allReadable = false;
+                break;
+              } finally {
+                if (reader) {
+                  try { await reader.cancel(); } catch (_) {}
+                }
+              }
+            }
             return {
               count: attached.length,
+              allReadable,
               fileNames: attached.map((file) => String(file.name || '')),
               relativeRoots: attached.map((file) => String(file.webkitRelativePath || '').split('/')[0] || file.name || ''),
               changed: this.changed,
@@ -4045,6 +4065,7 @@ export class CdpController {
             };
           }`,
           returnByValue: true,
+          awaitPromise: true,
         }).catch((err) => {
           if (err?.isDialogOpened) throw err;
           return null;
@@ -4057,6 +4078,10 @@ export class CdpController {
         if (!isUploadApplied(result, clean, info.webkitdirectory)) {
           await this.clearFileInput(scoped.target, { nodeId: node.nodeId, objectId });
           return { ok: false, reason: 'upload_not_applied' };
+        }
+        if (result.allReadable !== true) {
+          await this.clearFileInput(scoped.target, { nodeId: node.nodeId, objectId });
+          return { ok: false, reason: 'file_not_found' };
         }
         const reported = result.target && typeof result.target === 'object' ? result.target : {};
         const target = {
