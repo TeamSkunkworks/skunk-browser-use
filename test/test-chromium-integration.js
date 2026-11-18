@@ -4096,14 +4096,17 @@ run('drag: 이동을 마쳐도 mouseReleased 명령이 실패하면 원래 오�
   withController('/mouse-drag', async ({ page, ctl }) => {
     const failure = new Error('simulated mouseReleased failure');
     const sendCommand = ctl.sendCommand.bind(ctl);
+    let releaseAttempts = 0;
     ctl.sendCommand = async (target, method, params, ...options) => {
       if (method === 'Input.dispatchMouseEvent' && params.type === 'mouseReleased') {
+        releaseAttempts += 1;
         throw failure;
       }
       return sendCommand(target, method, params, ...options);
     };
 
     await assert.rejects(ctl.drag(TAB_ID, { x: 40, y: 40, toX: 300, toY: 200 }), (error) => error === failure);
+    assert.equal(releaseAttempts, 1);
     const events = await page.evaluate(() => window.__events);
     assert.deepEqual(events, ['mousedown', ...Array(8).fill('move')]);
   }),
