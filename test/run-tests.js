@@ -7461,6 +7461,37 @@ function testImageMapAreaObservation() {
     removeAttribute: () => {},
     closest: (selector) => (String(selector) === 'map' ? map : null),
   };
+  const hiddenArea = {
+    nodeType: 1,
+    tagName: 'AREA',
+    id: 'area-hidden',
+    value: '',
+    textContent: '',
+    title: '',
+    baseURI: 'https://example.com/',
+    hasAttribute: (name) => name === 'href' || name === 'alt' || name === 'shape' || name === 'coords' || name === 'hidden',
+    getAttribute: (name) => ({ shape: 'rect', coords: '40,0,80,40', href: '/secret', alt: 'Hidden area' }[name] ?? null),
+    getBoundingClientRect: () => ({ x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, bottom: 0, right: 0 }),
+    checkVisibility: () => false,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: (selector) => (String(selector) === 'map' ? map : null),
+  };
+  const shownButton = {
+    nodeType: 1,
+    tagName: 'BUTTON',
+    id: 'shown-hidden',
+    value: '',
+    textContent: 'Still shown',
+    title: '',
+    hasAttribute: (name) => name === 'hidden',
+    getAttribute: () => null,
+    getBoundingClientRect: () => ({ x: 10, y: 80, width: 100, height: 24, top: 80, left: 10, bottom: 104, right: 110 }),
+    checkVisibility: () => true,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => null,
+  };
   doc = {
     title: 'Map',
     activeElement: null,
@@ -7469,7 +7500,7 @@ function testImageMapAreaObservation() {
     querySelectorAll: (sel) => {
       const query = String(sel);
       if (query === 'img[usemap]') return [img];
-      if (query.includes('area[href]')) return [area];
+      if (query.includes('area[href]')) return [area, hiddenArea, shownButton];
       return [];
     },
     querySelector: () => null,
@@ -7488,6 +7519,11 @@ function testImageMapAreaObservation() {
   assert.strictEqual(found.href, '/home');
   assert.deepStrictEqual(found.rect, { x: 10, y: 20, width: 40, height: 40, centerX: 30, centerY: 40 });
   assert.ok(formatObservationLines(snap.interactiveElements).includes('link "Home area"'));
+  assert.ok(!snap.interactiveElements.some((el) => el.id === 'area-hidden'), 'hidden image-map area must be omitted');
+  const shown = snap.interactiveElements.find((el) => el.id === 'shown-hidden');
+  assert.ok(shown, 'a control with the hidden attribute stays listed when CSS lays it out');
+  assert.strictEqual(shown.role, 'button');
+  assert.strictEqual(shown.text, 'Still shown');
   console.log('✓ Image map <area href> elements are collected with host coordinates and alt label.');
 }
 

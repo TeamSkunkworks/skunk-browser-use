@@ -1761,7 +1761,8 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
           return;
         }
         const fileInput = el.tagName === 'INPUT' && el.type === 'file';
-        const laidOut = !(typeof el.hasAttribute === 'function' && el.hasAttribute('hidden')) && isLaidOut(layoutEl, rect);
+        const areaHidden = Boolean(areaHost && typeof el.hasAttribute === 'function' && el.hasAttribute('hidden'));
+        const laidOut = !areaHidden && isLaidOut(layoutEl, rect);
         if (!fileInput && !laidOut) return;
         if (blockedBy(layoutEl) || (areaHost && blockedBy(el) === 'inert')) {
           omittedBlocked += 1;
