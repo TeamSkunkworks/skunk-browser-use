@@ -497,10 +497,16 @@ doc.close();
 ${Array.from({ length: 8 }, (_, i) => `<iframe id="blank-${i}" style="width:120px;height:40px"></iframe>`).join('\n')}
 <iframe id="real-after" srcdoc="<p>SRCDOC-AFTER-BLANKS</p><table><tr><td>BudgetCell</td></tr></table>" style="width:420px;height:180px"></iframe>
 </body></html>`,
-  '/child-frame-budget-hidden': `<html><body>
+  '/about-blank-cap': `<html><body>
 <main><p>Main host</p></main>
-${Array.from({ length: 8 }, (_, i) => `<iframe id="filler-${i}" srcdoc="<p>Filler ${i}</p>" style="width:120px;height:40px"></iframe>`).join('\n')}
-<iframe id="out-of-budget" srcdoc="<p>OUT-OF-BUDGET-TEXT</p>" style="width:420px;height:180px"></iframe>
+<iframe id="blank-written" style="width:420px;height:180px"></iframe>
+${Array.from({ length: 19 }, (_, i) => `<iframe id="blank-empty-${i}" style="width:120px;height:40px"></iframe>`).join('\n')}
+<script>
+const doc = document.getElementById('blank-written').contentDocument;
+doc.open();
+doc.write('<p>BLANK-CAP-WRITTEN</p>');
+doc.close();
+</script>
 </body></html>`,
   '/srcdoc-and-blank-frames': `<html><body>
 <main><p>Main host</p></main>
@@ -5340,12 +5346,19 @@ run('빈 about:blank iframe 8개 뒤에 있는 srcdoc iframe도 예산에 밀리
     assert.ok(!read.detail.includes('읽지 못한 프레임'), read.detail);
   }));
 
-run('읽을 수 있는 child frame이 8개 넘게 먼저 있으면 예산 밖 프레임 때문에 wait hidden이 즉시 성공하지 않고 시간 초과로 끝난다', () =>
-  withController('/child-frame-budget-hidden', async ({ ctl }) => {
-    const hidden = await ctl.waitFor(TAB_ID, { text: 'OUT-OF-BUDGET-TEXT', state: 'hidden', timeoutMs: 300 });
-    assert.equal(hidden.ok, false, JSON.stringify(hidden));
-    assert.equal(hidden.reason, 'timeout');
-    assert.equal(hidden.detail, 'unread child frames');
+run('about:blank iframe이 상한을 넘겨도 상한 밖 빈 프레임은 평가하지 않고 상한 안의 작성된 blank 프레임은 읽는다', () =>
+  withController('/about-blank-cap', async ({ ctl }) => {
+    const origSendCommand = ctl.sendCommand.bind(ctl);
+    let isolatedWorldCalls = 0;
+    ctl.sendCommand = (target, method, params, timeoutMs, commandOptions) => {
+      if (method === 'Page.createIsolatedWorld') isolatedWorldCalls += 1;
+      return origSendCommand(target, method, params, timeoutMs, commandOptions);
+    };
+    const read = await ctl.readText(TAB_ID, {});
+    assert.equal(read.ok, true, JSON.stringify(read));
+    assert.ok(read.detail.includes('BLANK-CAP-WRITTEN'), read.detail);
+    assert.ok(!read.detail.includes('읽지 못한 프레임'), read.detail);
+    assert.ok(isolatedWorldCalls < 20, `expected blank cap to limit isolated world calls, got ${isolatedWorldCalls}`);
   }));
 
 run('srcdoc 5개와 빈 about:blank 4개 페이지에서 없는 문구로 wait hidden이 성공하고 read에 읽지 못한 프레임 안내가 붙지 않는다', () =>

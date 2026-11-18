@@ -2915,6 +2915,7 @@ export class CdpController {
     const outcomes = new Map();
     let nextIndex = 0;
     let realSuccessCount = 0;
+    let blankSuccessCount = 0;
     let stopped = false;
 
     const unknownChildUrl = (cand) => cand.type === 'childSession' && (!cand.frameUrl || cand.frameUrl === 'about:blank');
@@ -2927,7 +2928,11 @@ export class CdpController {
         const cand = rawCandidates[index];
         if (!unknownChildUrl(cand) && !filter(cand.frameUrl)) continue;
         if (coveredChild(cand)) continue;
-        if ((!isBlankCandidate(cand) || !filter(cand.frameUrl)) && realSuccessCount >= MAX_CHILD_FRAMES) continue;
+        if (isBlankCandidate(cand) && filter(cand.frameUrl)) {
+          if (blankSuccessCount >= MAX_CHILD_FRAMES) continue;
+        } else if (realSuccessCount >= MAX_CHILD_FRAMES) {
+          continue;
+        }
         if (cand.type === 'childSession') seenSessions.add(cand.child.sessionId);
         return index;
       }
@@ -2941,7 +2946,8 @@ export class CdpController {
         const outcome = await readCandidate(rawCandidates[index]);
         outcomes.set(index, outcome);
         if (!outcome.ok) continue;
-        if (!outcome.isBlank) realSuccessCount += 1;
+        if (outcome.isBlank) blankSuccessCount += 1;
+        else realSuccessCount += 1;
         if (outcome.value === true) stopped = true;
       }
     };
@@ -2950,6 +2956,7 @@ export class CdpController {
     const unread = [];
     const results = [];
     let realCount = 0;
+    let blankCount = 0;
     let halt = false;
     for (let index = 0; index < rawCandidates.length; index += 1) {
       const outcome = outcomes.get(index);
@@ -2961,7 +2968,10 @@ export class CdpController {
         unread.push(outcome.unread);
         continue;
       }
-      if (!outcome.isBlank) {
+      if (outcome.isBlank) {
+        if (blankCount >= MAX_CHILD_FRAMES) continue;
+        blankCount += 1;
+      } else {
         if (realCount >= MAX_CHILD_FRAMES) {
           unread.push(labelOf(cand));
           continue;
@@ -2978,6 +2988,7 @@ export class CdpController {
         if (!unknownChildUrl(cand) && !filter(cand.frameUrl)) continue;
         if (cand.type === 'frame' && sessionFrames.has(cand.frame.id)) continue;
         if (coveredChild(cand)) continue;
+        if (isBlankCandidate(cand) && filter(cand.frameUrl)) continue;
         unread.push(labelOf(cand));
       }
     }
@@ -3993,14 +4004,11 @@ export class CdpController {
 
   async textInChildFrames(target, text, commandOptions = {}) {
     const expression = buildWaitProbeScript({ text, state: 'visible' });
-    const { results = [], unread = [] } = await this.eachChildFrame(target, { filter: readableFrameUrl, ...commandOptions }, async (scope) => {
+    const { results = [] } = await this.eachChildFrame(target, { filter: readableFrameUrl, ...commandOptions }, async (scope) => {
       const probe = await this.evaluate(scope.target, expression, { contextId: scope.contextId, ...commandOptions });
       return Boolean(probe?.present);
     });
-    return {
-      present: results.some((item) => Boolean(item.value)),
-      hasUnread: unread.length > 0,
-    };
+    return results.some((item) => Boolean(item.value));
   }
 
   async waitFor(tabId, { ref, text, url, state, timeoutMs, frameId, sessionId, signal } = {}) {
@@ -4048,12 +4056,6 @@ export class CdpController {
         signal?.addEventListener('abort', onAbort, { once: true });
       });
       if (signal?.aborted) pending.abort();
-      let sawUnreadFrames = false;
-      const timeoutResult = () => (
-        state === 'hidden' && sawUnreadFrames
-          ? { ok: false, reason: 'timeout', detail: 'unread child frames' }
-          : { ok: false, reason: 'timeout' }
-      );
       try {
         const scoped = await this.scopeFor(target, scopeOptions).catch((err) => {
           if (err?.isDialogOpened || err?.isDeadlineExceeded || err?.isAborted) throw err;
@@ -4062,26 +4064,24 @@ export class CdpController {
         if (!scoped) return { ok: false, reason: 'not_found' };
         while (true) {
           if (signal?.aborted) return { ok: false, reason: 'aborted' };
-          if (Date.now() >= deadline) return timeoutResult();
+          if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
           const probe = await Promise.race([
             this.evaluateScoped(target, scopeOptions, expression, scoped, commandOptions),
             aborted,
           ]);
           if (signal?.aborted) return { ok: false, reason: 'aborted' };
-          if (Date.now() >= deadline) return timeoutResult();
+          if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
           if (checkChildText && (!waitUrl || probe?.urlMatched)) {
-            const childResult = probe?.present ? { present: true, hasUnread: false } : await this.textInChildFrames(target, text, commandOptions);
+            const present = probe?.present || await this.textInChildFrames(target, text, commandOptions);
             if (signal?.aborted) return { ok: false, reason: 'aborted' };
-            if (childResult.hasUnread) sawUnreadFrames = true;
-            if (Date.now() >= deadline) return timeoutResult();
-            const present = Boolean(probe?.present || childResult.present);
-            const matched = state === 'hidden' ? (!present && !childResult.hasUnread) : present;
+            if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
+            const matched = state === 'hidden' ? !present : present;
             if (matched) return { ok: true, detail: state === 'hidden' ? 'hidden' : 'visible' };
           } else if (probe?.matched) {
             return { ok: true, detail: probe.detail || 'matched' };
           }
           const left = deadline - Date.now();
-          if (left <= 0) return timeoutResult();
+          if (left <= 0) return { ok: false, reason: 'timeout' };
           let timer;
           await Promise.race([
             new Promise((resolve) => { timer = setTimeout(resolve, Math.min(150, left)); }),
@@ -4091,7 +4091,7 @@ export class CdpController {
         }
       } catch (err) {
         if (err?.isAborted) return { ok: false, reason: 'aborted' };
-        if (err?.isDeadlineExceeded) return timeoutResult();
+        if (err?.isDeadlineExceeded) return { ok: false, reason: 'timeout' };
         throw err;
       } finally {
         signal?.removeEventListener('abort', onAbort);
