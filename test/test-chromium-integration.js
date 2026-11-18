@@ -467,6 +467,11 @@ setTimeout(() => {
 <a id="icon-link" data-agy-ref="20" href="#icon" style="position:relative;display:block;width:0;height:0" onclick="event.preventDefault();document.body.dataset.icon='1'"><span style="position:absolute;left:-10px;top:-10px;width:24px;height:24px"></span></a>
 <button id="vis-btn" data-agy-ref="21" style="visibility:hidden;width:80px;height:32px;margin-top:32px" onclick="document.body.dataset.btn='1'"><span style="visibility:visible;display:inline-block;width:40px;height:20px">자식</span></button>
 </body></html>`,
+  '/fixed-header-partial-cover': `<html><body style="margin:0;height:400px">
+<header id="hdr" style="position:fixed;top:0;left:0;right:0;height:220px;z-index:10;background:#eee">헤더</header>
+<button id="pay-btn" data-agy-ref="30" style="position:absolute;top:150px;left:40px;width:160px;height:100px" onclick="document.body.dataset.pay='1'">결제</button>
+<button id="full-covered-btn" data-agy-ref="31" style="position:absolute;top:40px;left:40px;width:160px;height:100px" onclick="document.body.dataset.blocked='1'">가려짐</button>
+</body></html>`,
   '/hidden-wrapper': `<html><body><main><button>보임</button><div style="opacity: 0"><input type="checkbox" aria-label="숨김 동의"></div><div style="opacity: 0"><p><input type="checkbox" aria-label="깊은 숨김 동의"></p></div></main></body></html>`,
   '/text-panels': `<html><body>
 <nav><a id="t1" href="#">소개</a> <a id="t2" href="#">가격</a></nav>
@@ -2690,6 +2695,19 @@ run('자체 박스가 0×0이거나 visibility:hidden이어도 aim 지점에 보
     const btnClick = await ctl.click(TAB_ID, { ref: '21' });
     assert.equal(btnClick.ok, true, JSON.stringify(btnClick));
     assert.equal(await page.evaluate(() => document.body.dataset.btn), '1');
+  }),
+);
+
+run('fixed 헤더가 버튼 중앙만 가리면 드러난 영역을 찾아 클릭하고, 완전히 가려진 버튼은 covered를 반환한다', () =>
+  withController('/fixed-header-partial-cover', async ({ page, ctl }) => {
+    const partial = await ctl.click(TAB_ID, { ref: '30' });
+    assert.equal(partial.ok, true, JSON.stringify(partial));
+    assert.equal(await page.evaluate(() => document.body.dataset.pay), '1');
+
+    const full = await ctl.click(TAB_ID, { ref: '31' });
+    assert.equal(full.ok, false, JSON.stringify(full));
+    assert.equal(full.reason, 'covered', JSON.stringify(full));
+    assert.equal(await page.evaluate(() => document.body.dataset.blocked || ''), '');
   }),
 );
 

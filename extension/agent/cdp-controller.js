@@ -374,8 +374,60 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
       return { x: Math.round(aim.x + frame.x), y: Math.round(aim.y + frame.y), frameOffsetApplied: frame.depth > 0 };
     }
     const coverable = el.ownerDocument === document || Boolean(el.ownerDocument && el.ownerDocument.elementFromPoint);
-    const top = deepFromPoint(el.ownerDocument, aim.x, aim.y);
-    const hitTarget = hitOwns(top, el) || (host && hitOwns(top, host)) || slottedHitOwns(top, target, aim);
+    function hitsTargetAt(point) {
+      const hit = deepFromPoint(el.ownerDocument, point.x, point.y);
+      return {
+        hit,
+        ok: hitOwns(hit, el) || (host && hitOwns(hit, host)) || slottedHitOwns(hit, target, point),
+      };
+    }
+    function findUncoveredPoint() {
+      const hasView = view && typeof view.innerWidth === 'number' && typeof view.innerHeight === 'number';
+      const left = hasView ? Math.max(rect.x, 0) : rect.x;
+      const right = hasView ? Math.min(rect.x + rect.width, view.innerWidth) : rect.x + rect.width;
+      const topY = hasView ? Math.max(rect.y, 0) : rect.y;
+      const bottomY = hasView ? Math.min(rect.y + rect.height, view.innerHeight) : rect.y + rect.height;
+      const w = right - left;
+      const h = bottomY - topY;
+      if (w <= 0 || h <= 0) return null;
+      const xs = [];
+      const ys = [];
+      function collect(start, len, list) {
+        const pad = Math.min(3, len / 4);
+        const raw = [
+          start + len * 0.5,
+          start + len * 0.25,
+          start + len * 0.75,
+          start + len * 0.1,
+          start + len * 0.9,
+          start + pad,
+          start + len - pad,
+        ];
+        for (const v of raw) {
+          if (v > start && v < start + len && !list.includes(v)) list.push(v);
+        }
+        if (list.length === 0) list.push(start + len / 2);
+      }
+      collect(left, w, xs);
+      collect(topY, h, ys);
+      for (const y of ys) {
+        for (const x of xs) {
+          if (x === aim.x && y === aim.y) continue;
+          const pt = { x, y };
+          if (hitsTargetAt(pt).ok) return pt;
+        }
+      }
+      return null;
+    }
+    const { hit: top, ok: centerHit } = hitsTargetAt(aim);
+    let hitTarget = centerHit;
+    if (!hitTarget && targetVisible && coverable) {
+      const uncovered = findUncoveredPoint();
+      if (uncovered) {
+        aim = uncovered;
+        hitTarget = true;
+      }
+    }
     if (!hitTarget && (!targetVisible || coverable)) {
       const label = (coverable ? findLabel(el, (candidate) => hitOwns(top, candidate)) : null)
         || (!targetVisible ? findLabel(el) : null);
