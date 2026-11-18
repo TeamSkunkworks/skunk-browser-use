@@ -316,11 +316,20 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
     const target = host || el;
     if (${scroll}) ignoreError(() => { target.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
     highlight(target);
-    const frame = frameOffsetOf(el.ownerDocument);
     const rect = (host && areaRectOf(el, host)) || el.getBoundingClientRect();
-    let aim = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
     const view = el.ownerDocument.defaultView;
-    if (!${scroll} && (aim.x < 0 || aim.y < 0 || aim.x >= view.innerWidth || aim.y >= view.innerHeight)) return { ok: false, reason: 'out_of_view' };
+    function boxVisible(node, box) {
+      if (!box || box.width <= 0 || box.height <= 0) return false;
+      const style = ignoreError(() => view.getComputedStyle(node), null);
+      return style?.display !== 'none' && style?.visibility !== 'hidden';
+    }
+    const targetVisible = boxVisible(target, rect);
+    const frame = frameOffsetOf(el.ownerDocument);
+    let aim = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    function outOfView(point) {
+      return !${scroll} && (point.x < 0 || point.y < 0 || point.x >= view.innerWidth || point.y >= view.innerHeight);
+    }
+    if (targetVisible && outOfView(aim)) return { ok: false, reason: 'out_of_view' };
     function deepFromPoint(doc, px, py) {
       if (!doc || typeof doc.elementFromPoint !== 'function') return null;
       let node = doc.elementFromPoint(px, py);
@@ -357,26 +366,34 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
       if (!hitOwns(top, root.host)) return false;
       return hitOwns(root.elementsFromPoint(point.x, point.y)[0], el);
     }
-    function labelOwning(top, input) {
+    function findLabel(input, predicate) {
       const labels = input.labels ? Array.from(input.labels) : [];
-      return labels.find((label) => hitOwns(top, label)) || null;
+      return labels.find((label) => boxVisible(label, label.getBoundingClientRect()) && (!predicate || predicate(label))) || null;
     }
     function aimPoint() {
       return { x: Math.round(aim.x + frame.x), y: Math.round(aim.y + frame.y), frameOffsetApplied: frame.depth > 0 };
     }
     const coverable = el.ownerDocument === document || Boolean(el.ownerDocument && el.ownerDocument.elementFromPoint);
     const top = deepFromPoint(el.ownerDocument, aim.x, aim.y);
-    if (coverable && !hitOwns(top, el) && !(host && hitOwns(top, host)) && !slottedHitOwns(top, target, aim)) {
-      const label = labelOwning(top, el);
+    const hitTarget = hitOwns(top, el) || (host && hitOwns(top, host)) || slottedHitOwns(top, target, aim);
+    if (!hitTarget && (!targetVisible || coverable)) {
+      const label = (coverable ? findLabel(el, (candidate) => hitOwns(top, candidate)) : null)
+        || (!targetVisible ? findLabel(el) : null);
       if (!label) {
+        if (!targetVisible) return { ok: false, reason: 'not_visible' };
         const type = (el.getAttribute('type') || '').toLowerCase();
         const toggle = el.tagName === 'INPUT' && (type === 'checkbox' || type === 'radio');
         const unlabeled = toggle && !(el.labels && el.labels.length);
         return { ok: false, reason: unlabeled ? 'covered_by_label_missing' : 'covered', ...aimPoint() };
       }
+      if (!targetVisible && ${scroll}) {
+        ignoreError(() => { label.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
+      }
       const box = label.getBoundingClientRect();
+      if (!boxVisible(label, box)) return { ok: false, reason: 'not_visible' };
       aim = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-      if (!hitOwns(deepFromPoint(el.ownerDocument, aim.x, aim.y), label)) {
+      if (outOfView(aim)) return { ok: false, reason: 'out_of_view' };
+      if (coverable && !hitOwns(deepFromPoint(el.ownerDocument, aim.x, aim.y), label)) {
         return { ok: false, reason: 'covered', ...aimPoint() };
       }
     }
