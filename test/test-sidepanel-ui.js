@@ -1757,10 +1757,16 @@ run('예약 실행이 상한에 도달하면 오류로 기록하고 오류 알�
     const result = await page.evaluate(async () => {
       const { RunHistoryStore } = await import('./run-history.js');
       const thread = await new RunHistoryStore().get(window.__scheduledFinish.threadId);
-      return { outcome: thread?.turns[0].outcome, title: window.__scheduledNotification.title };
+      return {
+        outcome: thread?.turns[0].outcome,
+        label: thread?.turns[0].label,
+        title: window.__scheduledNotification.title,
+      };
     });
-    assert.deepStrictEqual(result, { outcome: 'error', title: '예약 작업에 오류가 발생했습니다' });
-    await waitForText(page, '.turn-error-title', '토큰 예산 도달');
+    assert.deepStrictEqual(result, { outcome: 'error', label: '실패', title: '예약 작업에 오류가 발생했습니다' });
+    await waitForText(page, '.turn-error-title', '실패');
+    assert.strictEqual(await page.getAttribute('.turn-error', 'role'), 'alert');
+    assert.match(await page.textContent('.turn-error-text'), /토큰/);
     assert.strictEqual(await page.locator('.btn-continue-turn').count(), 0);
   }),
 );
@@ -2059,6 +2065,35 @@ run('브리지 끊김: 질의 도중 연결이 끊기면 오류 카드가 나오
     assert.strictEqual(await page.isDisabled('#btnSend'), true);
   }),
 );
+
+run('중지 후 예외: 사용자가 중지한 뒤 연결이 끊겨도 실패 대신 중지 카드를 표시한다', () => {
+  let activeWs = null;
+  let markQueryReceived = null;
+  const queryReceived = new Promise((resolve) => { markQueryReceived = resolve; });
+  const bridge = bridgeHandler((ws, msg) => {
+    if (msg.type === 'query_action') {
+      activeWs = ws;
+      markQueryReceived();
+    }
+  });
+  return openSidepanel({ bridge }, async (page) => {
+    await waitForReady(page);
+    await submitGoal(page, GOAL);
+    await queryReceived;
+    await page.waitForFunction(() => !document.getElementById('btnStop').classList.contains('hidden'), null, { timeout: WAIT_MS });
+    await page.click('#btnStop');
+    activeWs.close();
+    await waitForText(page, '.turn-error-title', '중지');
+    assert.strictEqual(await page.getAttribute('.turn-error', 'role'), 'status');
+    const threadId = await waitForThreadId(page);
+    const saved = await page.evaluate(async (id) => {
+      const { RunHistoryStore } = await import('./run-history.js');
+      const thread = await new RunHistoryStore().get(id);
+      return thread?.turns[0]?.outcome;
+    }, threadId);
+    assert.strictEqual(saved, 'stopped');
+  });
+});
 
 run('설정 서랍: 열면 배경이 inert가 되고 Tab·Shift+Tab이 서랍 안에서만 순환하며, 닫으면 배경이 풀리고 설정 버튼으로 돌아간다', () =>
   openSidepanel({}, async (page) => {

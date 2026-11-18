@@ -660,8 +660,10 @@ export class AgentLoop {
   }
 
   stop(reason = '', outcome = 'stopped') {
-    this.stopReason = reason;
-    this.stopOutcome = outcome;
+    if (!this.isStopped) {
+      this.stopReason = reason;
+      this.stopOutcome = outcome;
+    }
     this.isStopped = true;
     this.isRunning = false;
     this.pauseRequested = false;

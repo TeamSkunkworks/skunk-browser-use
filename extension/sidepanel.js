@@ -1321,7 +1321,7 @@ async function executeAgentTurn(goal, turn, options) {
     }
     options?.onComplete?.(reply);
   } catch (err) {
-    const outcome = err.outcome || 'error';
+    const outcome = loop?.isStopped ? (loop.stopOutcome || 'stopped') : (err.outcome || 'error');
     renderInThreadError(err.message, turn, { outcome });
     options?.onComplete?.({ ok: false, outcome, text: secretVault.redact(err.message), metrics: null });
   } finally {
@@ -2285,8 +2285,8 @@ function renderInThreadError(errorMessage, turn, options = {}) {
   const outcome = options.outcome || 'error';
   const limitReached = LIMIT_OUTCOMES.has(outcome);
   const promptContinue = limitReached && options.canContinue;
-  const title = options.title || t(`outcome.${outcome}`);
   turn.outcome = limitReached ? (promptContinue ? 'paused' : 'error') : outcome;
+  const title = options.title || t(`outcome.${limitReached && !promptContinue ? 'error' : outcome}`);
   turn.failureLabel = options.badge || t(`outcome.${turn.outcome}`);
   const neutral = turn.outcome === 'stopped' || turn.outcome === 'paused' || turn.outcome === 'needs_confirm' || options.tone === 'neutral';
 
