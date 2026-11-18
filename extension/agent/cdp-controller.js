@@ -3455,8 +3455,16 @@ export class CdpController {
     if (!isClickCoordinate(x) || !isClickCoordinate(y)) return { ok: false, reason: 'bad_point' };
     const px = Math.round(Number(x));
     const py = Math.round(Number(y));
-    const viewport = await this.evaluate(target, '({ width: innerWidth, height: innerHeight })');
-    if (px < 0 || py < 0 || (viewport && (px >= viewport.width || py >= viewport.height))) {
+    let viewport = null;
+    try {
+      viewport = await this.evaluate(target, '({ width: innerWidth, height: innerHeight })');
+    } catch (err) {
+      if (err?.isDialogOpened) throw err;
+    }
+    if (!Number.isFinite(viewport?.width) || viewport.width <= 0 || !Number.isFinite(viewport?.height) || viewport.height <= 0) {
+      return { ok: false, reason: 'viewport_unavailable' };
+    }
+    if (px < 0 || py < 0 || px >= viewport.width || py >= viewport.height) {
       return { ok: false, reason: 'out_of_view' };
     }
     return this.dispatchClick(target, px, py, options);

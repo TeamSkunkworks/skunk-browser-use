@@ -2881,6 +2881,34 @@ async function testDebuggerSession() {
     assert.deepStrictEqual(rejected, { ok: false, reason: 'out_of_view' });
     assert.strictEqual(atCalls.some((call) => call[1] === 'Input.dispatchMouseEvent'), false);
   }
+  for (const badViewportResponse of [
+    {},
+    { result: { value: null } },
+    { result: { value: { width: 0, height: 600 } } },
+    { result: { value: { width: 800, height: -10 } } },
+    { result: { value: { width: Number.NaN, height: 600 } } },
+    { result: { value: { width: '800', height: 600 } } },
+    { exceptionDetails: { text: 'viewport read failed' } },
+  ]) {
+    atCalls.length = 0;
+    globalThis.chrome.debugger.sendCommand = (target, method, params, cb) => {
+      atCalls.push(['cmd', method, params]);
+      if (method === 'Runtime.evaluate' && params?.expression === '({ width: innerWidth, height: innerHeight })') {
+        cb(badViewportResponse);
+      } else cb({});
+    };
+    const unavailable = await cdpMouse.clickAt(8, { x: 5, y: 6 });
+    assert.deepStrictEqual(unavailable, { ok: false, reason: 'viewport_unavailable' });
+    assert.strictEqual(atCalls.some((call) => call[1] === 'Input.dispatchMouseEvent'), false);
+  }
+  globalThis.chrome.debugger.sendCommand = (target, method, params, cb) => {
+    atCalls.push(['cmd', method, params]);
+    if (method === 'Runtime.evaluate' && params?.expression === '({ width: innerWidth, height: innerHeight })') {
+      cb({ result: { value: { width: 800, height: 600 } } });
+    } else if (method === 'Runtime.evaluate') {
+      cb({ result: { value: { ok: true, flags: { isSubmit: true, isDelete: true }, value: '4532-1234-5678-9012' } } });
+    } else cb({});
+  };
   const scripted = await cdpMouse.runPageScript(8, { code: 'return 1' });
   assert.strictEqual(scripted.ok, true);
   assert.ok(String(scripted.detail).includes('4532-1234-5678-9012'), 'script text keeps the returned card number');
@@ -9021,6 +9049,10 @@ async function testDialogOpeningRacesInputAndAvoidsEvaluateOnSnapshot() {
           mouseCallback = cb;
           return;
         }
+        if (method === 'Runtime.evaluate' && params?.expression === '({ width: innerWidth, height: innerHeight })') {
+          cb({ result: { value: { width: 800, height: 600 } } });
+          return;
+        }
         cb({});
       },
       onEvent: {
@@ -13705,6 +13737,7 @@ async function testLoopFailureCapAndScheduledCaps() {
     [{ action: 'type', ref: 3, text: 'hello' }, 'not_editable', /편집 가능/],
     [{ action: 'javascript', code: '1+1' }, 'secret_values_registered', /비밀 값/],
     [{ action: 'click_at', x: 900, y: 10 }, 'out_of_view', /화면 밖.*scroll/],
+    [{ action: 'click_at', x: 10, y: 10 }, 'viewport_unavailable', /화면 크기를 읽지 못해/],
     [{ action: 'click', ref: 5 }, 'custom_unknown_reason', /실행하지 못했습니다 \(custom_unknown_reason\)/],
   ];
   for (const [action, reason, expectedPattern] of nonElementCases) {
