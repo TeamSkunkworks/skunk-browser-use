@@ -1113,7 +1113,7 @@ test('Scenarios 25-28: unchanging repetition, cursor reads and read chunk limits
   });
   assert.strictEqual(res25.success, false);
   assert.ok(String(res25.reason).includes('페이지 변화 없는 상태가 6스텝 연속'));
-  assert.ok(String(res25.reason).includes('이어서 할까요?'));
+  assert.strictEqual(res25.outcome, 'paused_stall');
   assert.strictEqual(loop25.isRunning, false);
   console.log('✓ Scenario 25 passed: Unchanging repetition cap enforced');
 
@@ -1169,7 +1169,7 @@ test('Scenarios 25-28: unchanging repetition, cursor reads and read chunk limits
   assert.strictEqual(res28.success, false);
   assert.ok(String(res28.reason).includes('읽기 청크가 4회'));
   assert.ok(String(res28.reason).includes('한도에 도달했습니다'));
-  assert.ok(String(res28.reason).includes('이어서 할까요?'));
+  assert.strictEqual(res28.outcome, 'paused_read_chunks');
   assert.ok(!String(res28.reason).includes('페이지 변화 없는 상태'));
   assert.strictEqual(cdp28.executedActions.filter((entry) => entry.type === 'read').length, 4);
   assert.strictEqual(mockBridge28.queries.length, 4);
@@ -1205,9 +1205,29 @@ test('Scenarios 25-28: unchanging repetition, cursor reads and read chunk limits
   });
   assert.strictEqual(res26.success, false);
   assert.ok(String(res26.reason).includes('최대 스텝(3)에 도달했습니다'));
-  assert.ok(String(res26.reason).includes('이어서 할까요?'));
+  assert.strictEqual(res26.outcome, 'paused_steps');
   assert.strictEqual(loop26.isRunning, false);
   console.log('✓ Scenario 26 passed: Interactive run maxSteps cap enforced');
+});
+
+test('AgentLoop stops querying when the run reaches its time limit', async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  setupMockChrome([{ id: 127, url: 'https://store.example.com/items', title: 'Store' }]);
+  const loop = new AgentLoop({ cdpController: new MockCdpController(), maxDurationMs: 1000 });
+  const queryAction = t.mock.fn(async () => {
+    now += 1000;
+    return { success: true, action: { action: 'snapshot', reason: '현재 화면 확인' } };
+  });
+  const result = await loop.start({
+    goal: '상품 목록 확인',
+    targetTabId: 127,
+    bridgeClient: { queryAction },
+  });
+  assert.strictEqual(result.success, false);
+  assert.strictEqual(result.outcome, 'paused_time');
+  assert.match(result.reason, /최대 실행 시간을 초과했습니다/);
+  assert.strictEqual(queryAction.mock.callCount(), 1);
 });
 
 test('Scenarios 29-30 & Budget: token budget enforces limits while preserving done and failed-turn usage', async () => {
@@ -1268,7 +1288,7 @@ test('Scenarios 29-30 & Budget: token budget enforces limits while preserving do
   ], { maxTokens: 100 });
   assert.strictEqual(blocked.result.success, false);
   assert.ok(String(blocked.result.reason).includes('토큰 예산(100)'));
-  assert.ok(String(blocked.result.reason).includes('이어서 할까요?'));
+  assert.strictEqual(blocked.result.outcome, 'paused_budget');
   assert.strictEqual(blocked.cdp.executedActions.filter((item) => item.type === 'click').length, 1);
   assert.strictEqual(blocked.logs.at(-1).status, '토큰 초과');
   assert.strictEqual(blocked.loop.totalTokens, 110);
@@ -1698,7 +1718,7 @@ test('History & Scenarios 31-35: navigation history, restricted pages, snapshot 
     ]),
   });
   assert.strictEqual(pausedRes.success, false);
-  assert.ok(String(pausedRes.reason).includes('이어서 할까요?'));
+  assert.strictEqual(pausedRes.outcome, 'paused_steps');
   const resumeBridge = new MockBridgeClient([
     { action: 'scroll', direction: 'down', amount: 100, reason: 'Third scroll' },
     { action: 'done', message: '추천 상품은 A입니다' },
