@@ -496,6 +496,16 @@ setTimeout(() => {
 <canvas id="draw-canvas" data-agy-ref="39" width="160" height="100" style="position:absolute;top:150px;left:220px;width:160px;height:100px" onclick="document.body.dataset.canvasClicked='1'"></canvas>
 <select id="multi-select" data-agy-ref="40" multiple size="5" style="position:absolute;top:150px;left:400px;width:160px;height:100px"><option value="A">A</option><option value="B">B</option><option value="C" selected>C</option><option value="D">D</option><option value="E">E</option></select>
 </body></html>`,
+  '/fixed-header-allowlist': `<html><body style="margin:0;height:400px">
+<header id="hdr" style="position:fixed;top:0;left:0;right:0;height:220px;z-index:10;background:#eee">헤더</header>
+<a id="allow-link" data-agy-ref="41" href="#ok" style="position:absolute;top:150px;left:20px;width:100px;height:100px;display:block" onclick="event.preventDefault();document.body.dataset.link='1'">링크</a>
+<a id="plain-anchor" data-agy-ref="42" style="position:absolute;top:150px;left:130px;width:100px;height:100px;display:block" onclick="document.body.dataset.plainAnchor='1'">일반 앵커</a>
+<details open style="position:absolute;top:150px;left:240px;width:100px"><summary id="allow-summary" data-agy-ref="43" style="width:100px;height:100px;display:block" onclick="document.body.dataset.summary='1'">요약</summary><p>내용</p></details>
+<input id="allow-submit" data-agy-ref="44" type="submit" value="제출" style="position:absolute;top:150px;left:350px;width:100px;height:100px" onclick="event.preventDefault();document.body.dataset.submit='1'">
+<input id="allow-checkbox" data-agy-ref="45" type="checkbox" style="position:absolute;top:150px;left:460px;width:100px;height:100px;margin:0">
+<div id="allow-role-btn" data-agy-ref="46" role="button" tabindex="0" style="position:absolute;top:150px;left:570px;width:100px;height:100px" onclick="document.body.dataset.roleBtn='1'">역할 버튼</div>
+<div id="blocked-role-slider" data-agy-ref="47" role="slider" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" style="position:absolute;top:150px;left:680px;width:100px;height:100px" onclick="document.body.dataset.roleSlider='1'">슬라이더</div>
+</body></html>`,
   '/hidden-wrapper': `<html><body><main><button>보임</button><div style="opacity: 0"><input type="checkbox" aria-label="숨김 동의"></div><div style="opacity: 0"><p><input type="checkbox" aria-label="깊은 숨김 동의"></p></div></main></body></html>`,
   '/text-panels': `<html><body>
 <nav><a id="t1" href="#">소개</a> <a id="t2" href="#">가격</a></nav>
@@ -2849,6 +2859,40 @@ run('input[type=range], canvas, select[multiple]는 아래쪽이 드러나도 �
       await page.evaluate(() => Array.from(document.getElementById('multi-select').selectedOptions, (o) => o.value)),
       ['C'],
     );
+  }),
+);
+
+run('허용 목록 요소(a[href], summary, input[type=submit], 라벨 없는 checkbox, div[role=button])는 중심이 가려져도 우회 클릭되고 a(no href)와 role=slider는 covered를 유지한다', () =>
+  withController('/fixed-header-allowlist', async ({ page, ctl }) => {
+    const linkRes = await ctl.click(TAB_ID, { ref: '41' });
+    assert.equal(linkRes.ok, true, JSON.stringify(linkRes));
+    assert.equal(await page.evaluate(() => document.body.dataset.link), '1');
+
+    const plainAnchorRes = await ctl.click(TAB_ID, { ref: '42' });
+    assert.equal(plainAnchorRes.ok, false, JSON.stringify(plainAnchorRes));
+    assert.equal(plainAnchorRes.reason, 'covered', JSON.stringify(plainAnchorRes));
+    assert.equal(await page.evaluate(() => document.body.dataset.plainAnchor || ''), '');
+
+    const summaryRes = await ctl.click(TAB_ID, { ref: '43' });
+    assert.equal(summaryRes.ok, true, JSON.stringify(summaryRes));
+    assert.equal(await page.evaluate(() => document.body.dataset.summary), '1');
+
+    const submitRes = await ctl.click(TAB_ID, { ref: '44' });
+    assert.equal(submitRes.ok, true, JSON.stringify(submitRes));
+    assert.equal(await page.evaluate(() => document.body.dataset.submit), '1');
+
+    const checkboxRes = await ctl.click(TAB_ID, { ref: '45' });
+    assert.equal(checkboxRes.ok, true, JSON.stringify(checkboxRes));
+    assert.equal(await page.evaluate(() => document.getElementById('allow-checkbox').checked), true);
+
+    const roleBtnRes = await ctl.click(TAB_ID, { ref: '46' });
+    assert.equal(roleBtnRes.ok, true, JSON.stringify(roleBtnRes));
+    assert.equal(await page.evaluate(() => document.body.dataset.roleBtn), '1');
+
+    const roleSliderRes = await ctl.click(TAB_ID, { ref: '47' });
+    assert.equal(roleSliderRes.ok, false, JSON.stringify(roleSliderRes));
+    assert.equal(roleSliderRes.reason, 'covered', JSON.stringify(roleSliderRes));
+    assert.equal(await page.evaluate(() => document.body.dataset.roleSlider || ''), '');
   }),
 );
 
