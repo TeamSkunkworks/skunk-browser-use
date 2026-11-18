@@ -3800,6 +3800,9 @@ export class CdpController {
     const timeout = clampInt(timeoutMs, 200, 15000, 5000);
     const waitText = String(text || '').trim();
     const waitUrl = String(url || '');
+    if (state === 'hidden' && !ref && !waitText) {
+      return { ok: false, reason: 'bad_wait', detail: 'wait with state "hidden" requires text or ref' };
+    }
     if (!ref && !waitText && !waitUrl.trim()) {
       if (timeoutMs === undefined || timeoutMs === null || timeoutMs === '') return { ok: false, reason: 'bad_wait' };
       let timer;

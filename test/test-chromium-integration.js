@@ -3224,7 +3224,11 @@ run('wait url + text: URL이 맞아도 Approved가 화면에 나타날 때까지
 run('wait url + hidden: URL이 맞아도 대상이 보이면 시간 초과한다', () =>
   withController('/done', async ({ ctl, page }) => {
     const conditions = { url: '/done', state: 'hidden' };
-    assert.deepEqual(await ctl.waitFor(TAB_ID, { ...conditions, timeoutMs: 400 }), { ok: false, reason: 'timeout' });
+    assert.deepEqual(await ctl.waitFor(TAB_ID, conditions), {
+      ok: false,
+      reason: 'bad_wait',
+      detail: 'wait with state "hidden" requires text or ref',
+    });
     assert.deepEqual(await ctl.waitFor(TAB_ID, { ...conditions, text: 'Loading', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
 
     await page.locator('p').evaluate((element) => { element.hidden = true; });
