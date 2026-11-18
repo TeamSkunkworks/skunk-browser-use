@@ -1,4 +1,4 @@
-import { areaLayoutHelpersSource, clearAgyRefs, CLIPPED_ELEMENTS_NOTE, COLLAPSED_ELEMENTS_NOTE, collectCustomElements, composePageTextSource, controlDisabled, CUSTOM_GRID_ROLES, CUSTOM_INTERACTIVE_ROLES, customRoleCountExpression, customRolePagePrelude, describedCustomRole, FRAME_TEXT_LIMIT, frameTextBlock, getFrameContextScript, getSnapshotScript, INTERACTIVE_QUERY, labelHelpersSource, PDF_VIEWER_NOTE, pageModalHelpersSource, redactSensitiveBodyText, stripPrivateUse, viewportGapOf } from './dom-snapshot.js';
+import { areaLayoutHelpersSource, clearAgyRefs, CLIPPED_ELEMENTS_NOTE, COLLAPSED_ELEMENTS_NOTE, collectCustomElements, composePageTextSource, controlDisabled, CUSTOM_GRID_ROLES, CUSTOM_INTERACTIVE_ROLES, customRoleCountExpression, customRolePagePrelude, describedCustomRole, FRAME_TEXT_LIMIT, frameTextBlock, getFrameContextScript, getSnapshotScript, INTERACTIVE_QUERY, labelHelpersSource, PDF_VIEWER_NOTE, pageModalHelpersSource, redactSensitiveBodyText, SECRET_INPUT_ATTRIBUTE, stripPrivateUse, viewportGapOf } from './dom-snapshot.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from './ignore-error.js';
 import { createInteractionScope } from './interaction-scope.js';
 import { getPageFingerprintScript, PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
@@ -445,8 +445,8 @@ function shownValueSource(secretInput) {
   return `${labelHelpersSource()}
     function shownValue(el, value) {
       if (${Boolean(secretInput)}) return value ? '(filled, ' + value.length + ' chars)' : '';
-      const { isPassword, isPayment, isIdentity } = sensitiveValueFlags(el, accessibleName(el, el.getAttribute('aria-label') || ''));
-      return isPassword || isPayment || isIdentity ? maskSensitiveText(value) : value;
+      const flags = sensitiveValueFlags(el, accessibleName(el, el.getAttribute('aria-label') || ''));
+      return isSensitiveValue(flags) ? maskSensitiveText(value) : value;
     }`;
 }
 
@@ -467,6 +467,7 @@ function setTextValueSource(secretInput) {
       } else {
         return false;
       }
+      ${secretInput ? `el.setAttribute(${JSON.stringify(SECRET_INPUT_ATTRIBUTE)}, '');` : ''}
       el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
       return true;
@@ -635,7 +636,7 @@ export function buildFindScript(query) {
       if (!el) return false;
       if (isSensitiveValueControl(el) || hasInheritedSensitiveAncestor(el)) return true;
       const flags = sensitiveValueFlags(el, computedNameOf(el, false));
-      return Boolean(flags.isPassword || flags.isPayment || flags.isIdentity || attrOf(el, 'type').toLowerCase() === 'password');
+      return isSensitiveValue(flags) || attrOf(el, 'type').toLowerCase() === 'password';
     }
     const sensitiveDescendantCache = new WeakMap();
     function hasSensitiveDescendant(root) {
@@ -856,8 +857,8 @@ export function buildReadTextScript(ref) {
       const el = findRef();
       if (!el) return { ok: false, reason: 'not_found' };
       const tag = String(el.tagName || '').toUpperCase();
-      const { isPassword, isPayment, isIdentity } = sensitiveValueFlags(el, accessibleName(el, el.getAttribute('aria-label') || ''));
-      const sensitive = isPassword || isPayment || isIdentity || hasInheritedSensitiveAncestor(el);
+      const flags = sensitiveValueFlags(el, accessibleName(el, el.getAttribute('aria-label') || ''));
+      const sensitive = isSensitiveValue(flags) || hasInheritedSensitiveAncestor(el);
       const needsTraversal = Boolean(el.shadowRoot) || Array.from(el.querySelectorAll?.('*') || [])
         .some((node) => node.shadowRoot || isSensitiveValueControl(node));
       function shadowAwareText(node, parentShown = true) {
@@ -4006,6 +4007,7 @@ export class CdpController {
     } else if (text) {
       const typed = !focused?.directValue && !scoped.secretInput;
       if (!typed) {
+        if (scoped.secretInput) this.cachedSnapshot = null;
         const committed = await this.evaluate(scoped.target, buildCommitValueScript(ref, expectedText, scoped.secretInput), { userGesture: true, contextId: scoped.contextId });
         if (!committed?.ok) return valueFailure(committed, 'not_applied');
       } else {

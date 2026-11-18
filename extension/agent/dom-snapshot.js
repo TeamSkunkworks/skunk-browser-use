@@ -765,7 +765,7 @@ function flatTextOf(node, excludeNestedButtons = false, parentShown = true, mode
       : String(node.value || '');
     const label = accessibleName(node, node.getAttribute?.('aria-label'), false);
     const flags = sensitiveValueFlags(node, label);
-    const text = flags.isPassword || flags.isPayment || flags.isIdentity ? maskSensitiveText(value) : value;
+    const text = isSensitiveValue(flags) ? maskSensitiveText(value) : value;
     return text ? ` ${stripPrivateUse(text)} ` : '';
   }
   if (!isRoot && isSensitiveValueControl(node)) return '';
@@ -970,10 +970,17 @@ function isSensitiveInputGroup(el) {
   return false;
 }
 
+export const SECRET_INPUT_ATTRIBUTE = 'data-agy-secret-input';
+
 export function sensitiveValueFlags(el, label) {
   const flags = ownSensitiveValueFlags(el, label);
   if (!flags.isPassword && isSingleCharacterInput(el) && isSensitiveInputGroup(el)) flags.isPassword = true;
+  if (el.hasAttribute?.(SECRET_INPUT_ATTRIBUTE)) flags.isSecret = true;
   return flags;
+}
+
+function isSensitiveValue(flags) {
+  return Boolean(flags?.isPassword || flags?.isPayment || flags?.isIdentity || flags?.isSecret);
 }
 
 function isActionControl(el) {
@@ -995,7 +1002,7 @@ function sensitiveControlFlags(el) {
   }
   const ariaLabel = typeof el.getAttribute === 'function' ? (el.getAttribute('aria-label') || '') : '';
   const flags = sensitiveValueFlags(el, accessibleName(el, ariaLabel));
-  return (flags.isPassword || flags.isPayment || flags.isIdentity) ? flags : null;
+  return isSensitiveValue(flags) ? flags : null;
 }
 
 function isSensitiveValueControl(el) {
@@ -1141,8 +1148,8 @@ export function areaLayoutHelpersSource() {
 }
 
 export function labelHelpersSource() {
-  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, pseudoTextOf, hiddenStyle, parentNodeOf, childNodesOf, hiddenElement, skippedElement, visibilityHidden, isEmbeddedValueControl, flatTextOf, nameContentOf, nameTextOf, nodeLabel, labelScope, accessibleName, accessibleNameOf, sensitiveFieldFlags, isDesignModeEditor, isEditableElement, isValueControl, isActionControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, sensitiveValueFlags, sensitiveControlFlags, isSensitiveValueControl, sensitiveTextAncestorFlags, hasInheritedSensitiveAncestor, maskSensitiveText, maskSensitivePlainText, resolvedHrefOf, resolvedFormActionOf, imageMapHostOf, areaRectOf, elementRectOf];
-  return [textHelpersSource(), fns.map((fn) => fn.toString()).join('\n')].join('\n');
+  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, pseudoTextOf, hiddenStyle, parentNodeOf, childNodesOf, hiddenElement, skippedElement, visibilityHidden, isEmbeddedValueControl, flatTextOf, nameContentOf, nameTextOf, nodeLabel, labelScope, accessibleName, accessibleNameOf, sensitiveFieldFlags, isDesignModeEditor, isEditableElement, isValueControl, isActionControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, sensitiveValueFlags, isSensitiveValue, sensitiveControlFlags, isSensitiveValueControl, sensitiveTextAncestorFlags, hasInheritedSensitiveAncestor, maskSensitiveText, maskSensitivePlainText, resolvedHrefOf, resolvedFormActionOf, imageMapHostOf, areaRectOf, elementRectOf];
+  return [textHelpersSource(), `const SECRET_INPUT_ATTRIBUTE = ${JSON.stringify(SECRET_INPUT_ATTRIBUTE)};`, fns.map((fn) => fn.toString()).join('\n')].join('\n');
 }
 
 export function formatObservationLine(item) {
@@ -1152,7 +1159,7 @@ export function formatObservationLine(item) {
   const parts = [`${ref}${role} ${quoteObservationText(name)}`];
   if (item?.context?.text) parts.push(`${item.context.kind} ${JSON.stringify(item.context.text)}`);
   const rawValue = item?.value;
-  const isSensitive = item?.flags?.isPassword || item?.flags?.isPayment || item?.flags?.isIdentity || item?.type === 'password';
+  const isSensitive = isSensitiveValue(item?.flags) || item?.type === 'password';
   const isToggle = item?.type === 'checkbox' || item?.type === 'radio';
   const isRange = ['slider', 'spinbutton', 'progressbar', 'meter'].includes(role);
   if (rawValue && (rawValue !== name || item?.tag === 'select' || isRange) && !(isToggle && rawValue === 'on')) {
@@ -1558,19 +1565,25 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       const computedName = accessibleName(el, ariaLabel, true);
       if (computedName) ariaLabel = computedName;
 
-      let text = '';
-      if (tag === 'input' || tag === 'textarea') {
-        text = asText(type === 'checkbox' || type === 'radio' ? '' : el.value || '');
-      } else if (tag !== 'select') {
-        text = asText(clipText(flatTextOf(el).trim(), 80));
-      }
-
       const ownFlags = sensitiveValueFlags(el, ariaLabel);
       const ancestorFlags = sensitiveTextAncestorFlags(el, true);
-      const isPassword = ownFlags.isPassword || Boolean(ancestorFlags?.isPassword);
-      const isPayment = ownFlags.isPayment || Boolean(ancestorFlags?.isPayment);
-      const isIdentity = ownFlags.isIdentity || Boolean(ancestorFlags?.isIdentity);
-      if ((isPassword || isPayment || isIdentity) && text) {
+      const flags = {
+        isPassword: Boolean(ownFlags.isPassword || ancestorFlags?.isPassword),
+        isPayment: Boolean(ownFlags.isPayment || ancestorFlags?.isPayment),
+        isIdentity: Boolean(ownFlags.isIdentity || ancestorFlags?.isIdentity),
+        ...(ownFlags.isSecret || ancestorFlags?.isSecret ? { isSecret: true } : {}),
+      };
+      const sensitive = isSensitiveValue(flags);
+
+      let text = '';
+      if (tag === 'input' || tag === 'textarea') {
+        const raw = type === 'checkbox' || type === 'radio' ? '' : el.value || '';
+        text = flags.isSecret ? raw : asText(raw);
+      } else if (tag !== 'select') {
+        text = ownFlags.isSecret ? el.textContent || '' : asText(clipText(flatTextOf(el).trim(), 80));
+      }
+
+      if (sensitive && text) {
         text = '(filled, ' + text.length + ' chars)';
       }
 
@@ -1588,7 +1601,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         options = all.filter((opt) => shown.includes(opt)).map((opt) => asText(String(opt.label || opt.text || opt.value || '')));
         optionCount = all.length;
         selectedValue = selected.map((opt) => opt.label || opt.text || opt.value || '').join('|');
-        if (isPassword || isPayment || isIdentity) {
+        if (sensitive) {
           options = options.map(maskSensitiveText);
           selectedValue = maskSensitiveText(selectedValue);
         }
@@ -1609,7 +1622,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         max = nativeBounded ? nativeMax : (el.getAttribute('aria-valuemax') ?? defaultMax);
         const nativeValue = (tag === 'input' || nativeMeter || (nativeProgress && el.hasAttribute('value'))) ? String(el.value) : '';
         value = asText(el.getAttribute('aria-valuetext') || nativeValue || el.getAttribute('aria-valuenow') || '');
-        if ((isPassword || isPayment || isIdentity) && value) value = '(filled, ' + value.length + ' chars)';
+        if (sensitive && value) value = '(filled, ' + value.length + ' chars)';
       }
 
       return {
@@ -1617,7 +1630,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         tag,
         type,
         role,
-        text,
+        text: flags.isSecret ? '' : text,
         placeholder,
         maxLength: (tag === 'input' || tag === 'textarea') && el.maxLength >= 0 ? el.maxLength : undefined,
         ariaLabel,
@@ -1636,11 +1649,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
           centerX: Math.round((rect.x || 0) + (rect.width || 0) / 2),
           centerY: Math.round((rect.y || 0) + (rect.height || 0) / 2),
         },
-        flags: {
-          isPassword: Boolean(isPassword),
-          isPayment: Boolean(isPayment),
-          isIdentity: Boolean(isIdentity),
-        },
+        flags,
         options,
         optionCount,
         region: landmarkOf(el),
@@ -1705,7 +1714,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
           .map((control) => {
             const value = stripPrivateUse(control.value || control.textContent || '').replace(/\s+/g, ' ').trim();
             const flags = sensitiveValueFlags(control, accessibleName(control, control.getAttribute('aria-label')));
-            return { value, sensitive: flags.isPassword || flags.isPayment || flags.isIdentity };
+            return { value, sensitive: isSensitiveValue(flags) };
           })
           .filter(({ value, sensitive }) => value && (sensitive || value.length >= 2))
           .sort((a, b) => b.value.length - a.value.length));

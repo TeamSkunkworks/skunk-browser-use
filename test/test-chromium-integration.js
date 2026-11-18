@@ -1962,6 +1962,28 @@ run('type은 비밀 참조가 잘리거나 거부되면 실제 값 대신 길이
   }),
 );
 
+run('type·form_input으로 입력한 비밀 값은 잘려도 다음 관찰에서 가린다', () =>
+  withController('/secret-maxlength', async ({ page, ctl }) => {
+    await page.setContent(`<input id="unnamed" maxlength="5">
+<label for="memo">메모</label><input id="memo" maxlength="5">`);
+    ctl.secretVault = createSecretVault([{ name: 'k', value: 'sec-value-1', domains: [] }]);
+    await ctl.takeSnapshot(TAB_ID);
+    const refs = await readRefs(page);
+    const text = '{{secret:k}}';
+
+    assert.equal((await ctl.type(TAB_ID, { ref: refs.unnamed, text })).ok, true);
+    assert.equal((await ctl.formInput(TAB_ID, { ref: refs.memo, text })).ok, true);
+    assert.equal(await page.inputValue('#unnamed'), 'sec-v');
+    assert.equal(await page.inputValue('#memo'), 'sec-v');
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    const rows = formatObservationLines(snapshot.interactiveElements);
+    assert.doesNotMatch(`${rows}\n${snapshot.visibleText}`, /sec-v/);
+    assert.match(rows, /textbox "" value="\(filled, 5 chars\)"/);
+    assert.match(rows, /textbox "메모" value="\(filled, 5 chars\)"/);
+  }),
+);
+
 run('type 비우기는 Backspace가 막힌 편집기와 날짜 입력도 직접 비우고 값을 확인한다', () =>
   withController('/clear-fallback', async ({ page, ctl }) => {
     await page.setContent(`<div id="editor" contenteditable="true">keep</div>
