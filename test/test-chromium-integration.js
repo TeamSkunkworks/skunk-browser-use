@@ -3947,6 +3947,87 @@ run('logs: 메인 프레임이 다른 호스트로 이동하면 새 문서의 �
   }),
 );
 
+run('console: 메인 프레임 이동 뒤 이전 OOPIF의 콘솔 로그와 예외를 버린다', async () => {
+  const extensionPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../extension').replaceAll('\\', '/');
+  const userDataDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agy-oopif-console-'));
+  let context;
+  try {
+    context = await chromium.launchPersistentContext(userDataDir, {
+      headless: false,
+      args: [
+        '--headless=new',
+        '--site-per-process',
+        `--disable-extensions-except=${extensionPath}`,
+        `--load-extension=${extensionPath}`,
+      ],
+    });
+    const [page] = context.pages();
+    await page.goto(base + '/iframe-cross-host?document=a');
+    const [worker] = context.serviceWorkers();
+    const extensionWorker = worker || await context.waitForEvent('serviceworker', { timeout: 15000 });
+    const extensionPage = await context.newPage();
+    await extensionPage.goto(new URL('sidepanel.html', extensionWorker.url()).href);
+    await extensionPage.evaluate(async (url) => {
+      const { CdpController } = await import('./agent/cdp-controller.js');
+      const tab = (await chrome.tabs.query({})).find((item) => item.url === url);
+      const ctl = new CdpController();
+      await ctl.beginSession(tab.id);
+
+      const heldEvents = [];
+      let previousSessionId;
+      const forward = ctl._boundEvent;
+      chrome.debugger.onEvent.removeListener(forward);
+      ctl._boundEvent = (source, method, params) => {
+        if (source.tabId === tab.id) {
+          if (method === 'Runtime.consoleAPICalled' && params.args[0]?.value === 'OOPIF_IMMEDIATE') {
+            previousSessionId = source.sessionId;
+          } else if (previousSessionId && (
+            (source.sessionId === previousSessionId && (method === 'Runtime.consoleAPICalled' || method === 'Runtime.exceptionThrown')) ||
+            (method === 'Target.detachedFromTarget' && params.sessionId === previousSessionId)
+          )) {
+            heldEvents.push([source, method, params]);
+            return;
+          }
+        }
+        forward(source, method, params);
+      };
+      chrome.debugger.onEvent.addListener(ctl._boundEvent);
+      globalThis.oopifConsole = { ctl, heldEvents, forward };
+    }, page.url());
+
+    const iframeBody = page.locator('iframe').contentFrame().locator('body');
+    await iframeBody.evaluate(() => {
+      console.log('OOPIF_IMMEDIATE');
+      setTimeout(() => {
+        console.log('OOPIF_DELAYED');
+        throw new Error('OOPIF_EXCEPTION');
+      }, 50);
+    });
+    await waitUntil(() => extensionPage.evaluate(() => {
+      const { ctl, heldEvents } = globalThis.oopifConsole;
+      return ctl.consoleDetail().includes('log: OOPIF_IMMEDIATE') &&
+        heldEvents.some(([, method, params]) => method === 'Runtime.consoleAPICalled' && params.args[0]?.value === 'OOPIF_DELAYED') &&
+        heldEvents.some(([, method, params]) => method === 'Runtime.exceptionThrown' && params.exceptionDetails.exception?.description.includes('OOPIF_EXCEPTION'));
+    }), '이전 OOPIF의 콘솔 이벤트를 받지 못했습니다');
+
+    await page.goto(base + '/iframe-cross-host?document=b');
+    await iframeBody.evaluate(() => console.log('OOPIF_CURRENT'));
+    await waitUntil(() => extensionPage.evaluate(() => globalThis.oopifConsole.ctl.consoleDetail().includes('log: OOPIF_CURRENT')),
+      '현재 OOPIF의 콘솔 로그를 받지 못했습니다');
+
+    const detail = await extensionPage.evaluate(() => {
+      const { ctl, heldEvents, forward } = globalThis.oopifConsole;
+      for (const event of heldEvents) forward(...event);
+      return ctl.consoleDetail();
+    });
+    assert.match(detail, /log: OOPIF_CURRENT/);
+    assert.doesNotMatch(detail, /OOPIF_(IMMEDIATE|DELAYED|EXCEPTION)/);
+  } finally {
+    await context?.close();
+    await fs.promises.rm(userDataDir, { recursive: true, force: true });
+  }
+});
+
 run('network: 연결에 실패한 요청은 시작 줄에 URL을 남기고 오류 사유로 갱신되며 중복 줄이 생기지 않는다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.evaluate(() => fetch('http://127.0.0.1:1/api/orders').catch(() => {}));

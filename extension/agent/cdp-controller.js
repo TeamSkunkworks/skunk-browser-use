@@ -2109,16 +2109,17 @@ export class CdpController {
           this.cachedSnapshot = null;
           return;
         }
-        if (method === 'Runtime.consoleAPICalled') {
-          const args = params?.args || [];
-          const text = args.map((arg) => (arg?.value != null ? String(arg.value) : (arg?.description || ''))).join(' ');
-          this.pushConsole(params?.type || 'log', text);
-          return;
-        }
-        if (method === 'Runtime.exceptionThrown') {
-          const details = params?.exceptionDetails || {};
-          const exception = details.exception || {};
-          this.pushConsole('error', exception.description || String(exception.value ?? '') || details.text || 'exception');
+        if (method === 'Runtime.consoleAPICalled' || method === 'Runtime.exceptionThrown') {
+          if (source.sessionId && this.childSessions.get(source.sessionId)?.documentLoaderId !== this.mainDocumentLoaderId) return;
+          if (method === 'Runtime.consoleAPICalled') {
+            const args = params?.args || [];
+            const text = args.map((arg) => (arg?.value != null ? String(arg.value) : (arg?.description || ''))).join(' ');
+            this.pushConsole(params?.type || 'log', text);
+          } else {
+            const details = params?.exceptionDetails || {};
+            const exception = details.exception || {};
+            this.pushConsole('error', exception.description || String(exception.value ?? '') || details.text || 'exception');
+          }
           return;
         }
         if (method === 'Input.dragIntercepted') {
@@ -2199,6 +2200,9 @@ export class CdpController {
             sessionId,
             url: info.url || '',
             type: info.type,
+            documentLoaderId: source.sessionId
+              ? this.childSessions.get(source.sessionId)?.documentLoaderId
+              : this.mainDocumentLoaderId,
             autoAttach: true,
           });
           const child = { tabId, sessionId };
