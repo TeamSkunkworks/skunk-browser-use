@@ -313,6 +313,7 @@ customElements.define('slot-checkbox', SlottedCheckbox);
 <slot-button aria-label="Close dialog"><svg width="12" height="12"></svg></slot-button>
 <script>document.getElementById('delete').addEventListener('click', () => { document.body.dataset.deleted = '1'; });</script>
 </body></html>`,
+  '/done': `<html><body><p>Loading</p></body></html>`,
   '/wait-frame': `<html><body><p>Payment approved</p></body></html>`,
   '/wait-cross-frame': `<html><body><p>Bank confirmed</p></body></html>`,
   '/wait-late': `<html><body><div id="host"></div><script>
@@ -3202,6 +3203,56 @@ run('중첩 iframe: 두 단계 안 같은 출처 iframe의 요소를 read·hover
     const typed = await ctl.type(TAB_ID, { ref: input.ref, text: '안쪽 값' });
     assert.equal(typed.ok, true, JSON.stringify(typed));
     assert.equal(await innerFrame().evaluate(() => document.querySelector('input').value), '안쪽 값', '입력이 안쪽 iframe 입력칸에 닿지 않음');
+  }),
+);
+
+run('wait url + text: URL이 맞아도 Approved가 화면에 나타날 때까지 기다린다', () =>
+  withController('/done', async ({ ctl, page }) => {
+    const conditions = { url: '/done', text: 'Approved' };
+    assert.deepEqual(await ctl.waitFor(TAB_ID, { ...conditions, timeoutMs: 400 }), { ok: false, reason: 'timeout' });
+
+    const pending = ctl.waitFor(TAB_ID, { ...conditions, timeoutMs: 2000 });
+    await page.evaluate(() => {
+      setTimeout(() => { document.querySelector('p').textContent = 'Approved'; }, 250);
+    });
+    assert.equal((await pending).ok, true);
+    assert.equal(await page.locator('p').textContent(), 'Approved');
+    assert.deepEqual(await ctl.waitFor(TAB_ID, { ...conditions, url: '/other', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
+  }),
+);
+
+run('wait url + hidden: URL이 맞아도 대상이 보이면 시간 초과한다', () =>
+  withController('/done', async ({ ctl, page }) => {
+    const conditions = { url: '/done', state: 'hidden' };
+    assert.deepEqual(await ctl.waitFor(TAB_ID, conditions), {
+      ok: false,
+      reason: 'bad_wait',
+      detail: 'wait with state "hidden" requires text or ref',
+    });
+    assert.deepEqual(await ctl.waitFor(TAB_ID, { ...conditions, text: 'Loading', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
+
+    await page.locator('p').evaluate((element) => { element.hidden = true; });
+    assert.equal((await ctl.waitFor(TAB_ID, { ...conditions, text: 'Loading' })).ok, true);
+    assert.deepEqual(await ctl.waitFor(TAB_ID, { ...conditions, url: '/other', text: 'Loading', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
+  }),
+);
+
+run('wait url + ref: URL이 맞아도 ref가 없으면 시간 초과한다', () =>
+  withController('/done', async ({ ctl, page }) => {
+    const conditions = { url: '/done', ref: 1 };
+    assert.deepEqual(await ctl.waitFor(TAB_ID, { ...conditions, timeoutMs: 400 }), { ok: false, reason: 'timeout' });
+
+    await page.locator('p').evaluate((element) => { element.setAttribute('data-agy-ref', '1'); });
+    assert.equal((await ctl.waitFor(TAB_ID, { ...conditions, text: 'Loading', state: 'visible' })).ok, true);
+  }),
+);
+
+run('wait url + text: URL은 본문에서, 텍스트는 iframe에서 찾을 수 있다', () =>
+  withController('/wait-scopes', async ({ ctl }) => {
+    const conditions = { url: '/wait-scopes', text: 'Payment approved' };
+    assert.equal((await ctl.waitFor(TAB_ID, conditions)).ok, true);
+    assert.deepEqual(await ctl.waitFor(TAB_ID, { ...conditions, url: '/other', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
+    assert.deepEqual(await ctl.waitFor(TAB_ID, { ...conditions, state: 'hidden', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
   }),
 );
 

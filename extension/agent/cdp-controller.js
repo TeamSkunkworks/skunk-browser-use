@@ -1209,10 +1209,8 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
   return `(() => {
     const want = ${payload};
     ${finder}
-    const href = String(location.href || '');
-    if (want.url) {
-      const matched = href.includes(want.url);
-      return { matched, detail: matched ? ('url contains ' + want.url) : 'url waiting' };
+    if (want.url && !String(location.href || '').includes(want.url)) {
+      return { matched: false, detail: 'url waiting' };
     }
     ${composePageTextSource()}
     function normalizeText(value) {
@@ -1271,7 +1269,10 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
     }
     const present = textOk() && refOk();
     const matched = want.state === 'hidden' ? !present : present;
-    return { matched, present, detail: matched ? want.state : 'waiting' };
+    const detail = matched
+      ? (want.url && !want.text && !want.ref ? 'url contains ' + want.url : want.state)
+      : 'waiting';
+    return { matched, present, urlMatched: true, detail };
   })()`;
 }
 
@@ -3797,7 +3798,12 @@ export class CdpController {
   async waitFor(tabId, { ref, text, url, state, timeoutMs, frameId, sessionId, signal } = {}) {
     if (signal?.aborted) return { ok: false, reason: 'aborted' };
     const timeout = clampInt(timeoutMs, 200, 15000, 5000);
-    if (!ref && !String(text || '').trim() && !String(url || '').trim()) {
+    const waitText = String(text || '').trim();
+    const waitUrl = String(url || '');
+    if (state === 'hidden' && !ref && !waitText) {
+      return { ok: false, reason: 'bad_wait', detail: 'wait with state "hidden" requires text or ref' };
+    }
+    if (!ref && !waitText && !waitUrl.trim()) {
       if (timeoutMs === undefined || timeoutMs === null || timeoutMs === '') return { ok: false, reason: 'bad_wait' };
       let timer;
       let onAbort;
@@ -3817,7 +3823,7 @@ export class CdpController {
     return this.withSession(tabId, async (target) => {
       const pending = new AbortController();
       const commandOptions = { deadline, signal: pending.signal };
-      const textOnly = !ref && !String(url || '').trim();
+      const checkChildText = !ref && Boolean(waitText);
       let expression;
       try {
         expression = buildWaitProbeScript({ ref, text, url, state });
@@ -3849,7 +3855,7 @@ export class CdpController {
           ]);
           if (signal?.aborted) return { ok: false, reason: 'aborted' };
           if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
-          if (textOnly) {
+          if (checkChildText && (!waitUrl || probe?.urlMatched)) {
             const present = probe?.present || await this.textInChildFrames(target, text, commandOptions);
             if (signal?.aborted) return { ok: false, reason: 'aborted' };
             if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
