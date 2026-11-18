@@ -595,13 +595,14 @@ async function withController(path, scenario) {
   const context = await browser.newContext();
   const page = await context.newPage();
   page.on('dialog', () => {});
-  installChromeDebuggerShim(await context.newCDPSession(page));
+  const session = await context.newCDPSession(page);
+  installChromeDebuggerShim(session);
   const ctl = new CdpController();
   ctl.commandTimeoutMs = COMMAND_TIMEOUT_MS;
   try {
     await ctl.beginSession(TAB_ID);
     await page.goto(base + path);
-    await scenario({ page, ctl });
+    await scenario({ page, ctl, session });
   } finally {
     await ctl.endSession().catch(() => {});
     await context.close();
@@ -3944,6 +3945,26 @@ run('logs: 메인 프레임이 다른 호스트로 이동하면 새 문서의 �
     const network = ctl.networkDetail();
     assert.ok(network.split('\n').includes(`GET 200 ${nextDocument.href}`), network);
     assert.ok(!network.includes(previousDocument), network);
+  }),
+);
+
+run('console: 메인 세션에서 늦게 도착한 이전 문서의 콘솔 로그와 예외를 버린다', () =>
+  withController('/log-document-a', async ({ page, ctl, session }) => {
+    const oldLog = new Promise((resolve) => session.once('Runtime.consoleAPICalled', resolve));
+    const oldException = new Promise((resolve) => session.once('Runtime.exceptionThrown', resolve));
+    await page.evaluate(() => {
+      console.error('MAIN_PREVIOUS_LOG');
+      setTimeout(() => { throw new Error('MAIN_PREVIOUS_EXCEPTION'); }, 0);
+    });
+    const [log, exception] = await Promise.all([oldLog, oldException]);
+    assert.equal(log.args[0].value, 'MAIN_PREVIOUS_LOG');
+    assert.match(exception.exceptionDetails.exception.description, /MAIN_PREVIOUS_EXCEPTION/);
+    assert.equal(exception.exceptionDetails.executionContextId, log.executionContextId);
+
+    await page.goto(base + '/log-document-b');
+    ctl._boundEvent({ tabId: TAB_ID }, 'Runtime.consoleAPICalled', log);
+    ctl._boundEvent({ tabId: TAB_ID }, 'Runtime.exceptionThrown', exception);
+    assert.equal(ctl.consoleDetail(), 'error: PAGE_B_ERROR');
   }),
 );
 

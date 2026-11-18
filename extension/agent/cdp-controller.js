@@ -1951,12 +1951,15 @@ export class CdpController {
     this.frameRefSeq = 0;
     this.pendingDialog = null;
     this.consoleLogs = [];
+    this.frameExecutionContexts = new Set();
+    this.retiredExecutionContexts = new Set();
     this.networkLogs = [];
     this.networkRowLoaders = new WeakMap();
     this.mainDocumentLoaderId = null;
     this.downloads = [];
     this.childSessions = new Map();
     this.pendingRequests = new Map();
+    this.discardedRequestIds = new Set();
     this.inflight = 0;
     this.lastNetAt = 0;
     this.slowSettleTabId = null;
@@ -1964,6 +1967,13 @@ export class CdpController {
     this.cachedSnapshot = null;
     this._dialogWaiters = new Set();
     this.dragIntercept = null;
+  }
+
+  retireExecutionContext(id) {
+    this.retiredExecutionContexts.add(id);
+    if (this.retiredExecutionContexts.size > 1024) {
+      this.retiredExecutionContexts.delete(this.retiredExecutionContexts.values().next().value);
+    }
   }
 
   pushConsole(level, text) {
@@ -2089,8 +2099,12 @@ export class CdpController {
           this.mainDocumentLoaderId = loaderId;
           this.consoleLogs.length = 0;
           this.networkLogs = this.networkLogs.filter((row) => loaderId && this.networkRowLoaders.get(row) === loaderId);
+          this.discardedRequestIds.clear();
           for (const [requestId, { row }] of this.pendingRequests) {
-            if (!loaderId || this.networkRowLoaders.get(row) !== loaderId) this.pendingRequests.delete(requestId);
+            if (!loaderId || this.networkRowLoaders.get(row) !== loaderId) {
+              this.pendingRequests.delete(requestId);
+              this.discardedRequestIds.add(requestId);
+            }
           }
           this.inflight = this.pendingRequests.size;
           this.lastNetAt = Date.now();
@@ -2109,8 +2123,31 @@ export class CdpController {
           this.cachedSnapshot = null;
           return;
         }
+        if (!source.sessionId) {
+          if (method === 'Runtime.executionContextCreated') {
+            const context = params?.context;
+            if (context?.id != null) {
+              this.retiredExecutionContexts.delete(context.id);
+              if (context.auxData?.frameId) this.frameExecutionContexts.add(context.id);
+            }
+            return;
+          }
+          if (method === 'Runtime.executionContextDestroyed') {
+            const id = params?.executionContextId;
+            if (this.frameExecutionContexts.delete(id)) this.retireExecutionContext(id);
+            return;
+          }
+          if (method === 'Runtime.executionContextsCleared') {
+            for (const id of this.frameExecutionContexts) this.retireExecutionContext(id);
+            this.frameExecutionContexts.clear();
+            return;
+          }
+        }
         if (method === 'Runtime.consoleAPICalled' || method === 'Runtime.exceptionThrown') {
           if (source.sessionId && this.childSessions.get(source.sessionId)?.documentLoaderId !== this.mainDocumentLoaderId) return;
+          const contextId = method === 'Runtime.consoleAPICalled'
+            ? params?.executionContextId : params?.exceptionDetails?.executionContextId;
+          if (!source.sessionId && this.retiredExecutionContexts.has(contextId)) return;
           if (method === 'Runtime.consoleAPICalled') {
             const args = params?.args || [];
             const text = args.map((arg) => (arg?.value != null ? String(arg.value) : (arg?.description || ''))).join(' ');
@@ -2127,6 +2164,7 @@ export class CdpController {
           return;
         }
         if (method === 'Network.requestWillBeSent') {
+          this.discardedRequestIds.delete(params?.requestId);
           const redirect = params?.redirectResponse;
           if (redirect) {
             const previous = this.pendingRequests?.get(params?.requestId)?.row;
@@ -2145,6 +2183,7 @@ export class CdpController {
           return;
         }
         if (method === 'Network.responseReceived') {
+          if (this.discardedRequestIds.has(params?.requestId)) return;
           const url = redactNetUrl(params?.response?.url || '');
           const status = params?.response?.status || '';
           const row = this.pendingRequests?.get(params?.requestId)?.row;
@@ -2157,8 +2196,8 @@ export class CdpController {
           return;
         }
         if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
+          if (this.discardedRequestIds.has(params?.requestId)) return;
           const row = this.pendingRequests?.get(params?.requestId)?.row;
-          if (!row && this.mainDocumentLoaderId !== null) return;
           if (method === 'Network.loadingFailed') {
             const status = params?.errorText || 'failed';
             if (row && this.networkLogs.includes(row)) row.status = status;

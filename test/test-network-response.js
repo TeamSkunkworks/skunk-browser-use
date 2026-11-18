@@ -130,7 +130,9 @@ test('network responses stay with their request IDs', async (t) => {
         requestId: 'old-response', loaderId: 'doc-a',
         response: { url: 'https://example.com/api/item', status: 200 },
       });
+      controller.lastNetAt = 0;
       emit('loadingFailed', { requestId: 'old-failure', errorText: 'net::ERR_ABORTED' });
+      assert.equal(controller.lastNetAt, 0);
       navigate('child-doc', { tabId: 4, sessionId: 'iframe' });
       emit('responseReceived', {
         requestId: 'navigation', loaderId: 'doc-b',
@@ -141,6 +143,18 @@ test('network responses stay with their request IDs', async (t) => {
       assert.equal(controller.blockingRequestCount(), 1);
       emit('loadingFinished', { requestId: 'navigation' });
       assert.equal(controller.blockingRequestCount(), 0);
+    });
+    await t.test('untracked completions still update network activity after navigation', () => {
+      listener({ tabId: 4 }, 'Page.frameNavigated', { frame: { id: 'main', loaderId: 'doc-c' } });
+      controller.lastNetAt = 0;
+      emit('loadingFinished', { requestId: 'untracked-success' });
+      assert.ok(controller.lastNetAt > 0);
+      assert.equal(controller.networkDetail(), '(empty)');
+
+      controller.lastNetAt = 0;
+      emit('loadingFailed', { requestId: 'untracked-failure', errorText: 'net::ERR_CONNECTION_RESET' });
+      assert.deepEqual(controller.networkLogs, [{ method: 'ERR', url: '', status: 'net::ERR_CONNECTION_RESET' }]);
+      assert.ok(controller.lastNetAt > 0);
     });
   } finally {
     await controller.endSession();
