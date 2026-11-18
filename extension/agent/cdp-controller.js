@@ -87,6 +87,11 @@ export function hiddenSettleDelayMs(idle, quietMs) {
   return Math.min(SETTLE_POLL_MS, Math.max(SETTLE_POLL_MIN_MS, quietMs - idle));
 }
 
+function isClickCoordinate(value) {
+  return (typeof value === 'number' || (typeof value === 'string' && value.trim() !== ''))
+    && Number.isFinite(Number(value));
+}
+
 function hoverMoveBeforeClick(x, y, modifiers) {
   return { type: 'mouseMoved', x, y, modifiers };
 }
@@ -316,11 +321,20 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
     const target = host || el;
     if (${scroll}) ignoreError(() => { target.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
     highlight(target);
-    const frame = frameOffsetOf(el.ownerDocument);
     const rect = (host && areaRectOf(el, host)) || el.getBoundingClientRect();
-    let aim = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
     const view = el.ownerDocument.defaultView;
-    if (!${scroll} && (aim.x < 0 || aim.y < 0 || aim.x >= view.innerWidth || aim.y >= view.innerHeight)) return { ok: false, reason: 'out_of_view' };
+    function boxVisible(node, box) {
+      if (!box || box.width <= 0 || box.height <= 0) return false;
+      const style = ignoreError(() => view.getComputedStyle(node), null);
+      return style?.display !== 'none' && style?.visibility !== 'hidden';
+    }
+    const targetVisible = boxVisible(target, rect);
+    const frame = frameOffsetOf(el.ownerDocument);
+    let aim = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    function outOfView(point) {
+      return !${scroll} && (point.x < 0 || point.y < 0 || point.x >= view.innerWidth || point.y >= view.innerHeight);
+    }
+    if (targetVisible && outOfView(aim)) return { ok: false, reason: 'out_of_view' };
     function deepFromPoint(doc, px, py) {
       if (!doc || typeof doc.elementFromPoint !== 'function') return null;
       let node = doc.elementFromPoint(px, py);
@@ -357,26 +371,34 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
       if (!hitOwns(top, root.host)) return false;
       return hitOwns(root.elementsFromPoint(point.x, point.y)[0], el);
     }
-    function labelOwning(top, input) {
+    function findLabel(input, predicate) {
       const labels = input.labels ? Array.from(input.labels) : [];
-      return labels.find((label) => hitOwns(top, label)) || null;
+      return labels.find((label) => boxVisible(label, label.getBoundingClientRect()) && (!predicate || predicate(label))) || null;
     }
     function aimPoint() {
       return { x: Math.round(aim.x + frame.x), y: Math.round(aim.y + frame.y), frameOffsetApplied: frame.depth > 0 };
     }
     const coverable = el.ownerDocument === document || Boolean(el.ownerDocument && el.ownerDocument.elementFromPoint);
     const top = deepFromPoint(el.ownerDocument, aim.x, aim.y);
-    if (coverable && !hitOwns(top, el) && !(host && hitOwns(top, host)) && !slottedHitOwns(top, target, aim)) {
-      const label = labelOwning(top, el);
+    const hitTarget = hitOwns(top, el) || (host && hitOwns(top, host)) || slottedHitOwns(top, target, aim);
+    if (!hitTarget && (!targetVisible || coverable)) {
+      const label = (coverable ? findLabel(el, (candidate) => hitOwns(top, candidate)) : null)
+        || (!targetVisible ? findLabel(el) : null);
       if (!label) {
+        if (!targetVisible) return { ok: false, reason: 'not_visible' };
         const type = (el.getAttribute('type') || '').toLowerCase();
         const toggle = el.tagName === 'INPUT' && (type === 'checkbox' || type === 'radio');
         const unlabeled = toggle && !(el.labels && el.labels.length);
         return { ok: false, reason: unlabeled ? 'covered_by_label_missing' : 'covered', ...aimPoint() };
       }
+      if (!targetVisible && ${scroll}) {
+        ignoreError(() => { label.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
+      }
       const box = label.getBoundingClientRect();
+      if (!boxVisible(label, box)) return { ok: false, reason: 'not_visible' };
       aim = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-      if (!hitOwns(deepFromPoint(el.ownerDocument, aim.x, aim.y), label)) {
+      if (outOfView(aim)) return { ok: false, reason: 'out_of_view' };
+      if (coverable && !hitOwns(deepFromPoint(el.ownerDocument, aim.x, aim.y), label)) {
         return { ok: false, reason: 'covered', ...aimPoint() };
       }
     }
@@ -3494,8 +3516,7 @@ export class CdpController {
   }
 
   async dispatchClick(target, x, y, { button = 'left', clickCount = 1, modifiers } = {}) {
-    if (![x, y].every((value) => (typeof value === 'number' || (typeof value === 'string' && value.trim() !== ''))
-      && Number.isFinite(Number(value)))) {
+    if (!isClickCoordinate(x) || !isClickCoordinate(y)) {
       return { ok: false, reason: 'bad_point' };
     }
     const px = Math.round(Number(x));
@@ -3564,10 +3585,29 @@ export class CdpController {
     }
   }
 
+  async dispatchClickInView(target, x, y, options = {}) {
+    if (!isClickCoordinate(x) || !isClickCoordinate(y)) return { ok: false, reason: 'bad_point' };
+    const px = Math.round(Number(x));
+    const py = Math.round(Number(y));
+    let viewport = null;
+    try {
+      viewport = await this.evaluate(target, '({ width: innerWidth, height: innerHeight })');
+    } catch (err) {
+      if (err?.isDialogOpened) throw err;
+    }
+    if (!Number.isFinite(viewport?.width) || viewport.width <= 0 || !Number.isFinite(viewport?.height) || viewport.height <= 0) {
+      return { ok: false, reason: 'viewport_unavailable' };
+    }
+    if (px < 0 || py < 0 || px >= viewport.width || py >= viewport.height) {
+      return { ok: false, reason: 'out_of_view' };
+    }
+    return this.dispatchClick(target, px, py, options);
+  }
+
   async click(tabId, { ref, frameId, sessionId, x, y, button, clickCount, modifiers }) {
     return this.withSession(tabId, async (target) => {
       if (!ref && x != null && y != null) {
-        return this.dispatchClick(target, x, y, { button, clickCount, modifiers });
+        return this.dispatchClickInView(target, x, y, { button, clickCount, modifiers });
       }
       const point = await this.resolveRefPoint(target, { ref, frameId, sessionId, rejectDisabled: true });
       if (!point.ok) return point;
@@ -3745,7 +3785,7 @@ export class CdpController {
   }
 
   async clickAt(tabId, { x, y }) {
-    return this.withSession(tabId, async (target) => this.dispatchClick(target, x, y));
+    return this.withSession(tabId, async (target) => this.dispatchClickInView(target, x, y));
   }
 
   async inspectPoint(tabId, { x, y }) {
