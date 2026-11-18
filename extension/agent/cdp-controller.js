@@ -410,9 +410,18 @@ export function buildFocusAndSelectScript(ref, append = false) {
 }
 
 function expectedStoredValueSource() {
-  return `function expectedStoredValue(el, text) {
+  return `function normalizeInputText(el, text) {
+      if (el.tagName === 'INPUT') return text.replace(/\\r\\n|\\r|\\n/g, ' ');
+      if (el.tagName === 'TEXTAREA') return text.replace(/\\r\\n|\\r/g, '\\n');
+      return text;
+    }
+    function clipInputText(el, text) {
+      const normalized = normalizeInputText(el, text);
+      return el.maxLength >= 0 ? clipText(normalized, el.maxLength) : normalized;
+    }
+    function expectedStoredValue(el, text) {
       if (!(el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') || el.type === 'file') return text;
-      const clipped = el.maxLength >= 0 ? clipText(text, el.maxLength) : text;
+      const clipped = clipInputText(el, text);
       const probe = document.createElement(el.tagName.toLowerCase());
       if (el.tagName === 'INPUT') {
         probe.type = el.type;
@@ -422,6 +431,10 @@ function expectedStoredValueSource() {
       }
       probe.value = clipped;
       return probe.value === '' && clipped !== '' ? null : probe.value;
+    }
+    function matchesStoredValue(el, text, value) {
+      const expected = expectedStoredValue(el, text);
+      return expected !== null && (value === expected || value === clipInputText(el, text));
     }`;
 }
 
@@ -440,7 +453,7 @@ function setTextValueSource() {
       if (el.readOnly || el.matches(':disabled')) return false;
       if (!el.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, composed: true, cancelable: true, data: text, inputType: text ? 'insertText' : 'deleteContentBackward' }))) return false;
       if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
-        if (el.maxLength >= 0) text = clipText(text, el.maxLength);
+        text = clipInputText(el, text);
         const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
         const desc = Object.getOwnPropertyDescriptor(proto, 'value');
         if (desc && desc.set) desc.set.call(el, text);
@@ -478,7 +491,7 @@ export function buildCommitValueScript(ref, text) {
       requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(timer); resolve(); }));
     });
     const value = readValue();
-    if (value !== expected) return rejected();
+    if (!matchesStoredValue(el, text, value)) return rejected();
     return { ok: true, value };
   })()`;
 }
@@ -1574,9 +1587,9 @@ export function buildTypedTextCheckScript(ref, text, previousValue) {
       return { ok: true, applied, editable: true, ...(applied ? {} : { reason: 'value_rejected', value: shownValue(el, value) }) };
     }
     const value = String(('value' in el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') ? el.value : el.textContent) || '');
-    const truncated = el.maxLength >= 0 && text.length > el.maxLength;
-    const expected = expectedStoredValue(el, text);
-    const applied = value === expected && (!truncated || (value !== '' && value !== ${previousJson}));
+    const normalized = normalizeInputText(el, text);
+    const truncated = el.maxLength >= 0 && normalized.length > el.maxLength;
+    const applied = matchesStoredValue(el, text, value) && (!truncated || (value !== '' && value !== ${previousJson}));
     const shown = shownValue(el, value);
     return { ok: true, applied, editable: false,
       ...(!applied ? { reason: 'value_rejected', value: shown } : truncated ? { detail: 'truncated by maxlength ' + el.maxLength + ': ' + JSON.stringify(shown) } : {}) };

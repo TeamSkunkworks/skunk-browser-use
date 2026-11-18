@@ -1754,7 +1754,9 @@ document.getElementById('restored').addEventListener('input', (e) => {
 
 run('type·form_input은 브라우저가 정규화한 값을 저장값과 비교한다', () =>
   withController('/normalized', async ({ page, ctl }) => {
-    await page.setContent(`<input id="color" type="color" value="#000000">
+    await page.setContent(`<input id="text" type="text">
+<input id="url" type="url">
+<input id="color" type="color" value="#000000">
 <input id="dt" type="datetime-local" value="2026-01-01T00:00">
 <input id="range" type="range" min="0" max="40" value="0">
 <input id="email" type="email">
@@ -1765,10 +1767,12 @@ run('type·form_input은 브라우저가 정규화한 값을 저장값과 비교
     const refs = await readRefs(page);
     for (const method of ['type', 'formInput']) {
       for (const [id, text, expected] of [
+        ['text', 'a\nb', 'a b'],
+        ['url', ' https://x.com/a ', ' https://x.com/a '],
         ['color', '#FF0000', '#ff0000'],
         ['dt', '2026-11-06T09:30:00', '2026-11-06T09:30'],
         ['range', '50', '40'],
-        ['email', 'hi@x.com ', 'hi@x.com'],
+        ['email', ' A@B.com ', 'A@B.com'],
         ['emails', 'a@x.com, b@x.com', 'a@x.com,b@x.com'],
         ['area', 'a\r\nb', 'a\nb'],
       ]) {
