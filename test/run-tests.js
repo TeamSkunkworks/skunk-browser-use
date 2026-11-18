@@ -19,7 +19,7 @@ import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
 import { maskSensitiveText, maskSensitivePlainText, sensitiveFieldFlags, sensitiveValueFlags, getSnapshotScript, composePageText, formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
-import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capText, capTextOnce, capTextWithin, textHelpersSource, countPdfPages, sanitizePdfFilename, decodeBase64Pdf, MAX_PDF_BYTES } from '../extension/agent/page-tools.js';
+import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capText, capTextOnce, capTextWithin, textHelpersSource, serializePageValue, countPdfPages, sanitizePdfFilename, decodeBase64Pdf, MAX_PDF_BYTES } from '../extension/agent/page-tools.js';
 import { buildExtractTableScript, formatExtractedTable } from '../extension/agent/cdp-controller.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
 import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature, stallSignature, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE, FAILURE_REASON_CAP } from '../extension/agent/agent-loop.js';
@@ -5594,6 +5594,43 @@ async function testPageReading() {
   assert.strictEqual(dumped.ok, true);
   assert.ok(dumped.detail.includes('[truncated: showing 4000 of 5000 chars]'));
   assert.ok(!dumped.detail.includes('Q'.repeat(4001)));
+
+  const richToolDoc = {
+    modelContext: {
+      tools: [
+        { name: 'echo', execute: async () => ({ n: 1n, label: 'ok' }) },
+        {
+          name: 'loop',
+          execute: async () => {
+            const a = { name: 'loop' };
+            a.self = a;
+            return a;
+          },
+        },
+        {
+          name: 'dom',
+          execute: async () => ({
+            nodeType: 1,
+            tagName: 'H1',
+            getAttribute: (name) => (name === 'id' ? 'title' : null),
+            textContent: 'Hello',
+          }),
+        },
+        { name: 'bad', execute: async () => Symbol('bad') },
+      ],
+    },
+  };
+  const echoTool = await new Function('document', 'navigator', `return ${buildSiteToolScript('call', 'echo', {})}`)(richToolDoc, {});
+  assert.deepStrictEqual(echoTool, { ok: true, detail: '{"n":"1","label":"ok"}' });
+  assert.ok(echoTool.detail.includes('1'));
+  assert.ok(echoTool.detail.includes('ok'));
+  const loopTool = await new Function('document', 'navigator', `return ${buildSiteToolScript('call', 'loop', {})}`)(richToolDoc, {});
+  assert.deepStrictEqual(loopTool, { ok: true, detail: '{"name":"loop","self":"[Circular]"}' });
+  const domTool = await new Function('document', 'navigator', `return ${buildSiteToolScript('call', 'dom', {})}`)(richToolDoc, {});
+  assert.deepStrictEqual(domTool, { ok: true, detail: '{"tag":"h1","id":"title","text":"Hello"}' });
+  const badTool = await new Function('document', 'navigator', `return ${buildSiteToolScript('call', 'bad', {})}`)(richToolDoc, {});
+  assert.strictEqual(badTool.ok, false);
+  assert.ok(badTool.reason.includes('Unserializable'));
 
   const siteToolCtl = new CdpController();
   siteToolCtl.session = { tabId: 12, target: { tabId: 12 } };
@@ -14516,6 +14553,37 @@ async function testLastActionResultObservation() {
   const emojiRes = await cdp.runPageScript(1, { code: "return 'X'.repeat(3999) + '😊' + 'Y'.repeat(50)" });
   assert.ok(emojiRes.detail.includes('[truncated: showing 3999 of 4051 chars]'));
   assert.ok(!emojiRes.detail.includes('😊'));
+  const bigIntRes = await cdp.runPageScript(1, { code: 'return { n: 1n, ok: true }' });
+  assert.deepStrictEqual(bigIntRes, { ok: true, detail: '{"n":"1","ok":true}' });
+  assert.ok(bigIntRes.detail.includes('1'));
+  assert.ok(bigIntRes.detail.includes('ok'));
+  const circularRes = await cdp.runPageScript(1, { code: 'const a = { name: "loop" }; a.self = a; return a' });
+  assert.deepStrictEqual(circularRes, { ok: true, detail: '{"name":"loop","self":"[Circular]"}' });
+  assert.ok(circularRes.detail.includes('loop'));
+  const shared = { x: 1 };
+  assert.strictEqual(serializePageValue({ a: shared, b: shared }), '{"a":{"x":1},"b":{"x":1}}');
+  assert.strictEqual(serializePageValue(undefined), '');
+  assert.strictEqual(serializePageValue(1n), '1');
+  assert.throws(() => serializePageValue(Symbol('s')), /Unserializable/);
+  const previousDocument = globalThis.document;
+  globalThis.document = {
+    querySelector: (selector) => (selector === '#title'
+      ? { nodeType: 1, tagName: 'H1', getAttribute: (name) => (name === 'id' ? 'title' : null), innerText: 'Hello', textContent: 'Hello' }
+      : null),
+  };
+  try {
+    const domRes = await cdp.runPageScript(1, { code: 'return document.querySelector("#title")' });
+    assert.deepStrictEqual(domRes, { ok: true, detail: '{"tag":"h1","id":"title","text":"Hello"}' });
+    assert.ok(domRes.detail.includes('Hello'));
+  } finally {
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+  }
+  const badScriptRes = await cdp.runPageScript(1, { code: 'return () => {}' });
+  assert.strictEqual(badScriptRes.ok, false);
+  const throwToJsonRes = await cdp.runPageScript(1, { code: 'return { toJSON() { throw new Error("boom"); } }' });
+  assert.strictEqual(throwToJsonRes.ok, false);
+  assert.ok(throwToJsonRes.reason.includes('boom'));
   const obsFromScript = buildObservation({
     step: 2,
     url: 'https://example.com',

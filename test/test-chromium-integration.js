@@ -912,6 +912,96 @@ run('WebMCP registered tools support observation, discovery and execution', () =
   })
 );
 
+run('javascript and call_tool serialize BigInt, circular references, and DOM nodes without falling back to ok:true', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<h1 id="title">Hello</h1>');
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'modelContext', {
+        configurable: true,
+        value: {
+          tools: [
+            {
+              name: 'echo',
+              description: 'Echo a BigInt payload',
+              inputSchema: { type: 'object' },
+              execute: async () => ({ n: 1n, label: 'ok' }),
+            },
+            {
+              name: 'loop',
+              description: 'Return a circular object',
+              inputSchema: { type: 'object' },
+              execute: async () => {
+                const a = { name: 'loop' };
+                a.self = a;
+                return a;
+              },
+            },
+            {
+              name: 'dom',
+              description: 'Return a DOM node',
+              inputSchema: { type: 'object' },
+              execute: async () => document.querySelector('#title'),
+            },
+            {
+              name: 'unserializable',
+              description: 'Return an unserializable symbol',
+              inputSchema: { type: 'object' },
+              execute: async () => Symbol('cannot-serialize'),
+            },
+          ],
+        },
+      });
+    });
+
+    const bigIntRes = await ctl.runPageScript(TAB_ID, { code: 'return { n: 1n, ok: true }' });
+    assert.strictEqual(bigIntRes.ok, true);
+    assert.ok(bigIntRes.detail.includes('1'));
+    assert.ok(bigIntRes.detail.includes('ok'));
+    assert.strictEqual(bigIntRes.detail, '{"n":"1","ok":true}');
+
+    const circularRes = await ctl.runPageScript(TAB_ID, { code: 'const a = { name: "loop" }; a.self = a; return a' });
+    assert.strictEqual(circularRes.ok, true);
+    assert.ok(circularRes.detail.includes('loop'));
+    assert.ok(circularRes.detail.includes('[Circular]'));
+    assert.strictEqual(circularRes.detail, '{"name":"loop","self":"[Circular]"}');
+
+    const domRes = await ctl.runPageScript(TAB_ID, { code: 'return document.querySelector("#title")' });
+    assert.strictEqual(domRes.ok, true);
+    assert.ok(domRes.detail.includes('Hello'));
+    assert.ok(domRes.detail.includes('h1'));
+    assert.ok(domRes.detail.includes('title'));
+    assert.strictEqual(domRes.detail, '{"tag":"h1","id":"title","text":"Hello"}');
+
+    const nodeListRes = await ctl.runPageScript(TAB_ID, { code: 'return document.querySelectorAll("#title")' });
+    assert.strictEqual(nodeListRes.ok, true);
+    assert.strictEqual(nodeListRes.detail, '[{"tag":"h1","id":"title","text":"Hello"}]');
+
+    const fnFailRes = await ctl.runPageScript(TAB_ID, { code: 'return () => {}' });
+    assert.strictEqual(fnFailRes.ok, false);
+
+    const toJsonFailRes = await ctl.runPageScript(TAB_ID, { code: 'return { toJSON() { throw new Error("nope"); } }' });
+    assert.strictEqual(toJsonFailRes.ok, false);
+    assert.ok(toJsonFailRes.reason.includes('nope'));
+
+    const echoTool = await ctl.callSiteTool(TAB_ID, { tool: 'echo', args: {} });
+    assert.strictEqual(echoTool.ok, true);
+    assert.ok(echoTool.detail.includes('1'));
+    assert.ok(echoTool.detail.includes('ok'));
+    assert.strictEqual(echoTool.detail, '{"n":"1","label":"ok"}');
+
+    const loopTool = await ctl.callSiteTool(TAB_ID, { tool: 'loop', args: {} });
+    assert.strictEqual(loopTool.ok, true);
+    assert.strictEqual(loopTool.detail, '{"name":"loop","self":"[Circular]"}');
+
+    const domTool = await ctl.callSiteTool(TAB_ID, { tool: 'dom', args: {} });
+    assert.strictEqual(domTool.ok, true);
+    assert.strictEqual(domTool.detail, '{"tag":"h1","id":"title","text":"Hello"}');
+
+    const badTool = await ctl.callSiteTool(TAB_ID, { tool: 'unserializable', args: {} });
+    assert.strictEqual(badTool.ok, false);
+  })
+);
+
 run('form submit destinations are captured for snapshots and point inspection', () =>
   withController('/quiet', async ({ page, ctl }) => {
     const currentUrl = page.url();

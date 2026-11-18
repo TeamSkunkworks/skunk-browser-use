@@ -1491,8 +1491,7 @@ export function buildSiteToolScript(mode, name, args) {
         else if (typeof entry.ctx.callTool === 'function') value = await entry.ctx.callTool(request.name, request.args || {});
         else if (typeof entry.ctx.executeTool === 'function') value = await entry.ctx.executeTool(request.name, request.args || {});
         else return { ok: false, reason: 'not_callable' };
-        let text = '';
-        try { text = typeof value === 'string' ? value : JSON.stringify(value); } catch (e) { text = String(value); }
+        const text = serializePageValue(value);
         return { ok: true, detail: ${pageTextCapInline('text', ACTION_RESULT_CAP)} };
       } catch (err) {
         return { ok: false, reason: clipText(String(err && err.message ? err.message : err), 300) };
@@ -1510,12 +1509,7 @@ export function buildPageScript(code) {
       const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
       const fn = new AsyncFunction(${source});
       const value = await fn();
-      let text = '';
-      if (typeof value === 'string') text = value;
-      else {
-        try { text = JSON.stringify(value); } catch (e) { text = String(value); }
-      }
-      if (text == null) text = '';
+      const text = serializePageValue(value);
       return { ok: true, value: ${pageTextCapInline('text', ACTION_RESULT_CAP)} };
     } catch (err) {
       return { ok: false, reason: clipText(String(err && err.message ? err.message : err), 500) };
