@@ -3451,10 +3451,21 @@ export class CdpController {
     }
   }
 
+  async dispatchClickInView(target, x, y, options = {}) {
+    if (!isClickCoordinate(x) || !isClickCoordinate(y)) return { ok: false, reason: 'bad_point' };
+    const px = Math.round(Number(x));
+    const py = Math.round(Number(y));
+    const viewport = await this.evaluate(target, '({ width: innerWidth, height: innerHeight })');
+    if (px < 0 || py < 0 || (viewport && (px >= viewport.width || py >= viewport.height))) {
+      return { ok: false, reason: 'out_of_view' };
+    }
+    return this.dispatchClick(target, px, py, options);
+  }
+
   async click(tabId, { ref, frameId, sessionId, x, y, button, clickCount, modifiers }) {
     return this.withSession(tabId, async (target) => {
       if (!ref && x != null && y != null) {
-        return this.dispatchClick(target, x, y, { button, clickCount, modifiers });
+        return this.dispatchClickInView(target, x, y, { button, clickCount, modifiers });
       }
       const point = await this.resolveRefPoint(target, { ref, frameId, sessionId, rejectDisabled: true });
       if (!point.ok) return point;
@@ -3632,16 +3643,7 @@ export class CdpController {
   }
 
   async clickAt(tabId, { x, y }) {
-    return this.withSession(tabId, async (target) => {
-      if (!isClickCoordinate(x) || !isClickCoordinate(y)) return { ok: false, reason: 'bad_point' };
-      const nx = Number(x);
-      const ny = Number(y);
-      const px = Math.round(nx);
-      const py = Math.round(ny);
-      const { width, height } = await this.evaluate(target, '({ width: innerWidth, height: innerHeight })');
-      if (nx < 0 || ny < 0 || px >= width || py >= height) return { ok: false, reason: 'out_of_view' };
-      return this.dispatchClick(target, px, py);
-    });
+    return this.withSession(tabId, async (target) => this.dispatchClickInView(target, x, y));
   }
 
   async inspectPoint(tabId, { x, y }) {
