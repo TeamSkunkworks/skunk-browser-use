@@ -507,6 +507,10 @@ ${Array.from({ length: 8 }, (_, i) => `<iframe id="filler-${i}" srcdoc="<p>Fille
 ${Array.from({ length: 5 }, (_, i) => `<iframe id="real-${i}" srcdoc="<p>Srcdoc ${i}</p>" style="width:120px;height:40px"></iframe>`).join('\n')}
 ${Array.from({ length: 4 }, (_, i) => `<iframe id="blank-${i}" style="width:120px;height:40px"></iframe>`).join('\n')}
 </body></html>`,
+  '/many-blank-frames': `<html><body>
+<main><p>Main host</p></main>
+${Array.from({ length: 10 }, (_, i) => `<iframe id="blank-${i}" style="width:120px;height:40px"></iframe>`).join('\n')}
+</body></html>`,
 };
 
 function crossOriginHostPage(port) {
@@ -5228,7 +5232,7 @@ run('빈 about:blank iframe 8개 뒤에 있는 srcdoc iframe도 예산에 밀리
     assert.equal(read.ok, true, JSON.stringify(read));
     assert.ok(read.detail.includes('SRCDOC-AFTER-BLANKS'), read.detail);
     assert.ok(read.detail.includes('BudgetCell'), read.detail);
-    assert.ok(read.detail.includes('읽지 못한 프레임: about:'), read.detail);
+    assert.ok(!read.detail.includes('읽지 못한 프레임'), read.detail);
   }));
 
 run('읽을 수 있는 child frame이 8개 넘게 먼저 있으면 예산 밖 프레임 때문에 wait hidden이 즉시 성공하지 않고 시간 초과로 끝난다', () =>
@@ -5241,6 +5245,17 @@ run('읽을 수 있는 child frame이 8개 넘게 먼저 있으면 예산 밖 �
 
 run('srcdoc 5개와 빈 about:blank 4개 페이지에서 없는 문구로 wait hidden이 성공하고 read에 읽지 못한 프레임 안내가 붙지 않는다', () =>
   withController('/srcdoc-and-blank-frames', async ({ ctl }) => {
+    const hidden = await ctl.waitFor(TAB_ID, { text: 'NON_EXISTENT_PHRASE', state: 'hidden', timeoutMs: 300 });
+    assert.equal(hidden.ok, true, JSON.stringify(hidden));
+    assert.equal(hidden.detail, 'hidden');
+
+    const read = await ctl.readText(TAB_ID, {});
+    assert.equal(read.ok, true, JSON.stringify(read));
+    assert.ok(!read.detail.includes('읽지 못한 프레임'), read.detail);
+  }));
+
+run('빈 about:blank iframe 10개 페이지에서 없는 문구로 wait hidden이 성공하고 read에 읽지 못한 프레임 안내가 붙지 않는다', () =>
+  withController('/many-blank-frames', async ({ ctl }) => {
     const hidden = await ctl.waitFor(TAB_ID, { text: 'NON_EXISTENT_PHRASE', state: 'hidden', timeoutMs: 300 });
     assert.equal(hidden.ok, true, JSON.stringify(hidden));
     assert.equal(hidden.detail, 'hidden');
