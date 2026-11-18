@@ -2393,22 +2393,6 @@ export class CdpController {
       waitForDebuggerOnStart: false,
       flatten: true,
     }).catch(logIgnored);
-    if (typeof chrome !== 'undefined' && chrome.tabs?.query) {
-      const existingTabs = await ignoreErrorAsync(() => chrome.tabs.query({}), []);
-      if (this.session !== session) return token;
-      const related = new Set([tabId]);
-      let added = true;
-      while (added) {
-        added = false;
-        for (const tab of existingTabs || []) {
-          if (Number.isInteger(tab?.id) && !related.has(tab.id) && related.has(tab.openerTabId)) {
-            related.add(tab.id);
-            added = true;
-            void this.attachPopupTab(tab.id, tabId, session);
-          }
-        }
-      }
-    }
     return token;
   }
 
@@ -2484,9 +2468,14 @@ export class CdpController {
     if (this.popupTabs.has(popupTabId)) return;
     this.popupTabs.add(popupTabId);
     const target = { tabId: popupTabId };
+    let abandoned = false;
     try {
-      await this.invokeDebugger(() => chrome.debugger.attach(target, '1.3'), 'attach');
+      await this.invokeDebugger(async () => {
+        await chrome.debugger.attach(target, '1.3');
+        if (abandoned) await ignoreErrorAsync(() => chrome.debugger.detach(target));
+      }, 'attach');
     } catch (err) {
+      abandoned = true;
       const msg = String(err?.message || err);
       if (!/already/i.test(msg)) {
         this.popupTabs.delete(popupTabId);
@@ -2498,7 +2487,12 @@ export class CdpController {
       await ignoreErrorAsync(() => chrome.debugger.detach(target));
       return;
     }
-    await this.sendCommand(target, 'Page.enable').catch(logIgnored);
+    try {
+      await this.sendCommand(target, 'Page.enable');
+    } catch (err) {
+      this.popupTabs.delete(popupTabId);
+      console.warn('[cdp-controller] popup Page.enable failed:', err?.message || err);
+    }
   }
 
   forgetDebuggerListeners() {
