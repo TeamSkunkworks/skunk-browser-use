@@ -859,7 +859,7 @@ export function redactNetUrl(url) {
   } catch (_) {
     const fallback = String(url || '');
     const scheme = /^[a-z][a-z\d+.-]*:/i.exec(fallback.replace(/^[\p{Cc}\s]+|[\t\n\r]/gu, ''))?.[0].toLowerCase();
-    if (scheme && scheme !== 'http:' && scheme !== 'https:') return clipText(scheme, 180);
+    if (scheme) return clipText(scheme, 180);
     return clipText(fallback.split('?')[0], 180);
   }
 }

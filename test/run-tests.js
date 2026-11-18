@@ -176,6 +176,8 @@ function testRedactNetUrl() {
   // 3. Malformed/invalid URL triggering catch block (fallback string splitting on ?)
   assert.strictEqual(redactNetUrl('not_a_url?token=secret#x'), 'not_a_url');
   assert.strictEqual(redactNetUrl('/relative/path?key=val'), '/relative/path');
+  assert.strictEqual(redactNetUrl('https://user:pass@exa mple.com/path?token=secret'), 'https:');
+  assert.strictEqual(redactNetUrl('https://user:pass@example.com:99999/path#token=secret'), 'https:');
   assert.strictEqual(redactNetUrl('\0 \tDa\nta://[secret'), 'data:');
   assert.strictEqual(redactNetUrl(' JaVaScRiPt://[secret'), 'javascript:');
 
