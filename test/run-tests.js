@@ -17447,19 +17447,24 @@ async function testSavePdfAction() {
 
   const samplePdf = '%PDF-1.4\n1 0 obj\n<< /Type /Pages /Count 2 >>\nendobj';
   const sampleB64 = Buffer.from(samplePdf).toString('base64');
+  let printData = sampleB64;
   const decoded = decodeBase64Pdf(sampleB64);
   assert.strictEqual(decoded.byteLength, samplePdf.length);
   assert.strictEqual(decoded.binaryString, samplePdf);
   assert.ok(decoded.createBlob());
 
   const cdp = new CdpController();
-  await cdp.beginSession(42);
-  const originalSendCommand = globalThis.chrome.debugger.sendCommand;
+  const previousChrome = globalThis.chrome;
   const cdpCalls = [];
+  globalThis.chrome = {
+    ...previousChrome,
+    runtime: {},
+    debugger: { attach: async () => {}, detach: async () => {} },
+  };
   globalThis.chrome.debugger.sendCommand = (target, method, params, cb) => {
     cdpCalls.push({ method, params });
     if (method === 'Page.printToPDF') {
-      cb({ data: sampleB64 });
+      cb({ data: printData });
     } else if (method === 'Target.getTargetInfo') {
       cb({ targetInfo: { url: 'https://example.com/receipt', title: 'Receipt' } });
     } else {
@@ -17476,23 +17481,64 @@ async function testSavePdfAction() {
     },
   };
   try {
-    const saved = await cdp.savePdf(42, { landscape: true, printBackground: true, filename: 'my-receipt.pdf' });
+    await cdp.beginSession(42);
+    const saved = await cdp.savePdf(42, { landscape: true, printBackground: true, filename: 'my-receipt.pdf', maxBytes: samplePdf.length });
     assert.strictEqual(saved.ok, true);
-    assert.strictEqual(saved.detail, 'completed my-receipt.pdf (2 pages) https://example.com/receipt');
+    assert.strictEqual(saved.detail, 'unconfirmed my-receipt.pdf (2 pages) https://example.com/receipt');
     assert.deepStrictEqual(downloadClicks, ['my-receipt.pdf']);
     assert.ok(cdpCalls.some((c) => c.method === 'Page.printToPDF' && c.params.landscape === true && c.params.printBackground === true));
-    assert.ok(cdp.downloads.some((d) => d.state === 'completed' && d.filename === 'my-receipt.pdf (2 pages)'));
-    assert.ok(cdp.downloadDetail().includes('completed my-receipt.pdf (2 pages) https://example.com/receipt'));
+    assert.ok(cdp.downloads.some((d) => d.state === 'unconfirmed' && d.filename === 'my-receipt.pdf (2 pages)'));
+    assert.ok(cdp.downloadDetail().includes('unconfirmed my-receipt.pdf (2 pages) https://example.com/receipt'));
 
-    const oversized = await cdp.savePdf(42, { maxBytes: 10 });
-    assert.strictEqual(oversized.ok, false);
-    assert.strictEqual(oversized.reason, 'size_limit_exceeded');
+    const originalBufferFrom = Buffer.from;
+    let decodeCalls = 0;
+    Buffer.from = function (value, encoding, ...args) {
+      if (value === printData && encoding === 'base64') decodeCalls += 1;
+      return originalBufferFrom.call(this, value, encoding, ...args);
+    };
+    try {
+      const oversized = await cdp.savePdf(42, { maxBytes: samplePdf.length - 1 });
+      assert.strictEqual(oversized.ok, false);
+      assert.strictEqual(oversized.reason, 'size_limit_exceeded');
+      assert.strictEqual(decodeCalls, 0);
 
-    delete globalThis.document;
+      for (const [suffix, padding] of [['\r\n', '='], ['\n', '==']]) {
+        const pdf = Buffer.from(samplePdf + suffix);
+        printData = pdf.toString('base64');
+        assert.strictEqual(printData.match(/=+$/)?.[0], padding);
+
+        const atLimit = await cdp.savePdf(42, { maxBytes: pdf.length });
+        assert.strictEqual(atLimit.ok, true, `padding ${padding}: exact byte limit`);
+
+        decodeCalls = 0;
+        const overLimit = await cdp.savePdf(42, { maxBytes: pdf.length - 1 });
+        assert.deepStrictEqual(overLimit, { ok: false, reason: 'size_limit_exceeded' }, `padding ${padding}: one byte over limit`);
+        assert.strictEqual(decodeCalls, 0, `padding ${padding}: oversized PDF was decoded`);
+      }
+    } finally {
+      Buffer.from = originalBufferFrom;
+      printData = sampleB64;
+    }
+
+    const createObjectURL = URL.createObjectURL;
+    URL.createObjectURL = () => '';
     const downloadCount = cdp.downloads.length;
-    const unsaved = await cdp.savePdf(42, { filename: 'unsaved.pdf' });
+    let unsaved;
+    try {
+      unsaved = await cdp.savePdf(42, { filename: 'unsaved.pdf' });
+    } finally {
+      URL.createObjectURL = createObjectURL;
+    }
     assert.strictEqual(unsaved.ok, false);
     assert.strictEqual(unsaved.reason, 'download_failed');
+    assert.strictEqual(cdp.downloads.length, downloadCount);
+
+    globalThis.document.createElement = () => ({
+      click() { throw new Error('Download blocked'); },
+      remove() {},
+    });
+    const blocked = await cdp.savePdf(42, { filename: 'blocked.pdf' });
+    assert.deepStrictEqual(blocked, { ok: false, reason: 'download_failed' });
     assert.strictEqual(cdp.downloads.length, downloadCount);
 
     globalThis.chrome.debugger.sendCommand = (target, method, params, cb) => {
@@ -17508,16 +17554,16 @@ async function testSavePdfAction() {
     assert.strictEqual(failed.ok, false);
     assert.match(failed.reason, /Printing failed/);
   } finally {
-    globalThis.chrome.debugger.sendCommand = originalSendCommand;
     delete globalThis.document;
     await cdp.endSession();
+    globalThis.chrome = previousChrome;
   }
 
   const loopCalls = [];
   const mockLoopCdp = {
     async savePdf(tabId, params) {
       loopCalls.push({ tabId, params });
-      return { ok: true, detail: 'completed auto.pdf (1 page) https://example.com/' };
+      return { ok: true, detail: 'unconfirmed auto.pdf (1 page) https://example.com/' };
     },
   };
   const loop = new AgentLoop({ cdpController: mockLoopCdp });

@@ -4202,11 +4202,12 @@ export class CdpController {
           return { ok: false, reason: 'pdf_failed' };
         }
 
-        const decoded = decodeBase64Pdf(data);
+        const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0;
         const byteLimit = clampInt(maxBytes, 1, MAX_PDF_BYTES, MAX_PDF_BYTES);
-        if (decoded.byteLength > byteLimit) {
+        if (Math.floor(data.length * 3 / 4) - padding > byteLimit) {
           return { ok: false, reason: 'size_limit_exceeded' };
         }
+        const decoded = decodeBase64Pdf(data);
 
         const pages = countPdfPages(decoded.binaryString);
 
@@ -4235,8 +4236,8 @@ export class CdpController {
           guid: `pdf-${Date.now()}`,
           filename: `${safeName} (${pageText})`,
           url: redactedUrl,
-          state: 'completed',
-          received: decoded.byteLength,
+          state: 'unconfirmed',
+          received: 0,
           total: decoded.byteLength,
         };
         this.downloads.push(downloadEntry);

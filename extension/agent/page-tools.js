@@ -321,20 +321,25 @@ export function decodeBase64Pdf(base64) {
 }
 
 export function saveBlobToFile(blob, filename) {
-  if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
-    const url = typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' ? URL.createObjectURL(blob) : '';
-    if (url) {
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = filename;
-      document.body.appendChild(link);
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function'
+    || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return false;
+  try {
+    const url = URL.createObjectURL(blob);
+    if (!url) return false;
+    setTimeout(() => {
+      try { URL.revokeObjectURL(url); } catch {}
+    }, 10000);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    try {
       link.click();
+    } finally {
       link.remove();
-      setTimeout(() => {
-        try { URL.revokeObjectURL(url); } catch (_) {}
-      }, 10000);
-      return true;
     }
+    return true;
+  } catch {
+    return false;
   }
-  return false;
 }
