@@ -9186,15 +9186,33 @@ async function testPopupTabDialogDetectionAndCleanup() {
     await new Promise((resolve) => setImmediate(resolve));
     assert.ok(heldEvalCb, 'parent evaluate should be in flight');
 
-    eventListener({ tabId: 12 }, 'Page.javascriptDialogOpening', { type: 'confirm', message: 'Popup confirm?' });
+    eventListener({ tabId: 12 }, 'Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: 'Popup confirm?',
+      url: 'https://user:pass@popup.example.com/pay?token=secret#frag',
+    });
     const evalOutcome = await inflightEval;
     assert.strictEqual(evalOutcome.ok, true);
     assert.strictEqual(evalOutcome.dialog, true);
+    assert.strictEqual(evalOutcome.tabId, 12);
+    assert.strictEqual(evalOutcome.url, 'https://popup.example.com/pay');
+    assert.ok(evalOutcome.detail.includes('[tab 12: https://popup.example.com/pay]'));
     assert.strictEqual(cdp.pendingDialog?.message, 'Popup confirm?');
 
     const blocked = await cdp.runPageScript(4, { code: '1+1' });
     assert.strictEqual(blocked.ok, false);
     assert.strictEqual(blocked.reason, 'dialog_open');
+    assert.strictEqual(blocked.tabId, 12);
+    assert.strictEqual(blocked.url, 'https://popup.example.com/pay');
+    assert.ok(blocked.detail.includes('[tab 12: https://popup.example.com/pay]'));
+
+    const snap = await cdp.takeSnapshot(4, { vision: false });
+    assert.deepStrictEqual(snap.blockingDialog, {
+      type: 'confirm',
+      message: 'Popup confirm?',
+      tabId: 12,
+      url: 'https://popup.example.com/pay',
+    });
 
     const ack = await cdp.acknowledgeDialog(4, false);
     assert.strictEqual(ack.ok, true);
@@ -9480,6 +9498,7 @@ async function testPopupAlreadyAttachedPageEnableFailureUntracksAndWarns() {
   const originalWarn = console.warn;
   let tabCreatedListener = null;
   const warnings = [];
+  const detached = [];
   console.warn = (...args) => { warnings.push(args.join(' ')); };
   globalThis.chrome = {
     runtime: { lastError: null },
@@ -9500,7 +9519,7 @@ async function testPopupAlreadyAttachedPageEnableFailureUntracksAndWarns() {
           throw new Error('Another debugger is already attached to the tab with id: 12.');
         }
       },
-      detach: async () => {},
+      detach: async (target) => { detached.push(target.tabId); },
       sendCommand: (target, method, params, cb) => {
         if (target.tabId === 12 && method === 'Page.enable') {
           globalThis.chrome.runtime.lastError = { message: 'Cannot access tab' };
@@ -9524,6 +9543,7 @@ async function testPopupAlreadyAttachedPageEnableFailureUntracksAndWarns() {
     await new Promise((resolve) => setImmediate(resolve));
 
     assert.ok(!cdp.popupTabs.has(12), 'popup tab must be removed from popupTabs when Page.enable fails');
+    assert.ok(!detached.includes(12), 'already-attached popup must not be detached on Page.enable failure');
     assert.ok(warnings.length > 0, 'Page.enable failure on popup must log a warning');
 
     await cdp.endSession();
@@ -9532,6 +9552,69 @@ async function testPopupAlreadyAttachedPageEnableFailureUntracksAndWarns() {
     globalThis.chrome = previous;
   }
   console.log('✓ Already-attached popup with Page.enable failure untracks tab and logs warning.');
+}
+async function testPopupAttachPageEnableFailureDetachesWhenAttachedByUs() {
+  console.log('\n[TEST] Popup attached by us with Page.enable failure detaches, untracks, and warns...');
+  const previous = globalThis.chrome;
+  const originalWarn = console.warn;
+  let tabCreatedListener = null;
+  const warnings = [];
+  const attached = new Set();
+  const detached = [];
+  console.warn = (...args) => { warnings.push(args.join(' ')); };
+  globalThis.chrome = {
+    runtime: { lastError: null },
+    tabs: {
+      get: async (id) => ({ id, url: 'http://example.com', title: 'Parent' }),
+      onCreated: {
+        addListener(fn) { tabCreatedListener = fn; },
+        removeListener() { tabCreatedListener = null; },
+      },
+      onRemoved: {
+        addListener() {},
+        removeListener() {},
+      },
+    },
+    debugger: {
+      attach: async (target) => { attached.add(target.tabId); },
+      detach: async (target) => {
+        attached.delete(target.tabId);
+        detached.push(target.tabId);
+      },
+      sendCommand: (target, method, params, cb) => {
+        if (target.tabId === 12 && method === 'Page.enable') {
+          globalThis.chrome.runtime.lastError = { message: 'Cannot access tab' };
+          cb();
+          globalThis.chrome.runtime.lastError = null;
+          return;
+        }
+        cb({});
+      },
+      onEvent: {
+        addListener() {},
+        removeListener() {},
+      },
+    },
+  };
+  try {
+    const cdp = new CdpController();
+    await cdp.beginSession(4);
+
+    tabCreatedListener({ id: 12, openerTabId: 4 });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.ok(!cdp.popupTabs.has(12), 'popup tab must be removed from popupTabs when Page.enable fails');
+    assert.ok(detached.includes(12), 'popup attached by us must be detached on Page.enable failure');
+    assert.ok(!attached.has(12), 'popup must not stay attached after Page.enable failure');
+    assert.ok(warnings.length > 0, 'Page.enable failure on popup must log a warning');
+
+    await cdp.endSession();
+    assert.strictEqual(attached.size, 0, 'no tabs should remain attached after endSession');
+  } finally {
+    console.warn = originalWarn;
+    globalThis.chrome = previous;
+  }
+  console.log('✓ Popup attached by us with Page.enable failure detaches, untracks, and warns.');
 }
 async function testDialogOpeningRacesEvaluateAndSnapshotCapture() {
   console.log('\n[TEST] Dialog opening during evaluate or snapshot capture is reported immediately...');
@@ -18159,6 +18242,7 @@ const TEST_SUITES = [
     testPopupAttachTimeoutDetachesLateSuccess,
     testUnrelatedTabDoesNotAttachAndDialogIgnored,
     testPopupAlreadyAttachedPageEnableFailureUntracksAndWarns,
+    testPopupAttachPageEnableFailureDetachesWhenAttachedByUs,
     testDialogOpeningRacesEvaluateAndSnapshotCapture,
     testShadowClickNotCovered,
     testExternalDebuggerDetach,

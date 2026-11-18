@@ -2008,6 +2008,7 @@ export class CdpController {
     this._manualPendingDialog = null;
     this.pendingDialogTarget = null;
     this.popupTabs = new Set();
+    this.popupTabUrls = new Map();
     this.consoleLogs = [];
     this.frameExecutionContexts = new Set();
     this.retiredExecutionContexts = new Set();
@@ -2174,7 +2175,14 @@ export class CdpController {
           return;
         }
         if (method === 'Page.javascriptDialogOpening') {
-          const dialog = params || { type: 'alert', message: '' };
+          const rawUrl = params?.url || (isPopupTab ? this.popupTabUrls?.get(source.tabId) : '') || '';
+          const redactedUrl = rawUrl ? redactNetUrl(rawUrl) : '';
+          const dialog = params ? { ...params } : { type: 'alert', message: '' };
+          if (isPopupTab) {
+            dialog.tabId = source.tabId;
+            if (redactedUrl) dialog.url = redactedUrl;
+            else delete dialog.url;
+          }
           const dialogTarget = source.sessionId
             ? { tabId: source.tabId, sessionId: source.sessionId }
             : { tabId: source.tabId };
@@ -2373,6 +2381,8 @@ export class CdpController {
       this._boundTabCreated = (tab) => {
         if (!tab || !Number.isInteger(tab.id)) return;
         if (tab.openerTabId === tabId || this.popupTabs?.has(tab.openerTabId)) {
+          const initialUrl = tab.url || tab.pendingUrl || '';
+          if (initialUrl) this.popupTabUrls?.set(tab.id, initialUrl);
           void this.attachPopupTab(tab.id, tabId, session);
         }
       };
@@ -2459,6 +2469,7 @@ export class CdpController {
 
   forgetPopupTab(popupTabId) {
     if (!this.popupTabs?.delete(popupTabId)) return;
+    this.popupTabUrls?.delete(popupTabId);
     this.clearPendingDialog({ tabId: popupTabId });
   }
 
@@ -2469,28 +2480,45 @@ export class CdpController {
     this.popupTabs.add(popupTabId);
     const target = { tabId: popupTabId };
     let abandoned = false;
+    let attachedByUs = false;
     try {
       await this.invokeDebugger(async () => {
         await chrome.debugger.attach(target, '1.3');
-        if (abandoned) await ignoreErrorAsync(() => chrome.debugger.detach(target));
+        if (abandoned) {
+          await ignoreErrorAsync(() => chrome.debugger.detach(target));
+          return;
+        }
+        attachedByUs = true;
       }, 'attach');
     } catch (err) {
       abandoned = true;
       const msg = String(err?.message || err);
       if (!/already/i.test(msg)) {
         this.popupTabs.delete(popupTabId);
+        this.popupTabUrls?.delete(popupTabId);
         return;
       }
     }
     if (!this.session || this.session !== session || this.session.tabId !== ownerTabId || !this.popupTabs.has(popupTabId)) {
       this.popupTabs.delete(popupTabId);
-      await ignoreErrorAsync(() => chrome.debugger.detach(target));
+      this.popupTabUrls?.delete(popupTabId);
+      if (attachedByUs) await ignoreErrorAsync(() => chrome.debugger.detach(target));
       return;
+    }
+    if (!this.popupTabUrls?.has(popupTabId) && typeof chrome !== 'undefined' && chrome.tabs?.get) {
+      void ignoreErrorAsync(() => chrome.tabs.get(popupTabId), null).then((tab) => {
+        const tabUrl = tab?.url || tab?.pendingUrl || '';
+        if (tabUrl && this.popupTabs?.has(popupTabId) && !this.popupTabUrls?.has(popupTabId)) {
+          this.popupTabUrls.set(popupTabId, tabUrl);
+        }
+      });
     }
     try {
       await this.sendCommand(target, 'Page.enable');
     } catch (err) {
       this.popupTabs.delete(popupTabId);
+      this.popupTabUrls?.delete(popupTabId);
+      if (attachedByUs) await ignoreErrorAsync(() => chrome.debugger.detach(target));
       console.warn('[cdp-controller] popup Page.enable failed:', err?.message || err);
     }
   }
@@ -2648,8 +2676,16 @@ export class CdpController {
     return Boolean(this.pendingDialog) && target?.tabId === this.session?.tabId;
   }
 
+  dialogOriginLabel(dialog) {
+    const originTabId = dialog?.tabId;
+    if (originTabId == null || originTabId === this.session?.tabId) return '';
+    const originUrl = dialog?.url ? redactNetUrl(dialog.url) : '';
+    return ` [tab ${originTabId}${originUrl ? `: ${originUrl}` : ''}]`;
+  }
+
   dialogOpenedError(dialog, alreadyOpen) {
-    const err = new Error(`dialog opened: ${dialog?.type || 'alert'} "${dialog?.message || ''}"`);
+    const origin = this.dialogOriginLabel(dialog);
+    const err = new Error(`dialog opened${origin}: ${dialog?.type || 'alert'} "${dialog?.message || ''}"`);
     err.isDialogOpened = true;
     err.alreadyOpen = alreadyOpen;
     err.dialog = dialog;
@@ -2727,11 +2763,15 @@ export class CdpController {
 
   dialogOutcome(err) {
     if (!err?.isDialogOpened) return null;
-    const detail = `dialog opened: ${err.dialog?.type || 'alert'} "${err.dialog?.message || ''}"`;
+    const origin = this.dialogOriginLabel(err.dialog);
+    const detail = `dialog opened${origin}: ${err.dialog?.type || 'alert'} "${err.dialog?.message || ''}"`;
+    const extra = origin
+      ? { tabId: err.dialog.tabId, ...(err.dialog.url ? { url: redactNetUrl(err.dialog.url) } : {}) }
+      : {};
     if (err.alreadyOpen) {
-      return { ok: false, reason: 'dialog_open', detail: `${detail} (action not performed; answer it with a dialog action)` };
+      return { ok: false, reason: 'dialog_open', detail: `${detail} (action not performed; answer it with a dialog action)`, ...extra };
     }
-    return { ok: true, dialog: true, detail };
+    return { ok: true, dialog: true, detail, ...extra };
   }
 
   async evaluate(target, expression, { userGesture = false, contextId, timeoutMs = this.commandTimeoutMs, deadline, signal } = {}) {
@@ -3452,7 +3492,13 @@ export class CdpController {
     if (!this.dialogBlocksTarget(target)) return { blockingDialog: null, dialogMessage: '', dialogType: '' };
     const dialogType = this.pendingDialog.type || 'alert';
     const dialogMessage = this.pendingDialog.message || '';
-    return { blockingDialog: { type: dialogType, message: dialogMessage }, dialogMessage, dialogType };
+    const originTabId = this.pendingDialog.tabId;
+    const isPopup = originTabId != null && originTabId !== this.session?.tabId;
+    const originUrl = isPopup && this.pendingDialog.url ? redactNetUrl(this.pendingDialog.url) : '';
+    const blockingDialog = isPopup
+      ? { type: dialogType, message: dialogMessage, tabId: originTabId, ...(originUrl ? { url: originUrl } : {}) }
+      : { type: dialogType, message: dialogMessage };
+    return { blockingDialog, dialogMessage, dialogType };
   }
 
   async dialogSnapshot(tabId, target) {
@@ -3484,7 +3530,7 @@ export class CdpController {
     return {
       url,
       title,
-      visibleText: `[JavaScript dialog open (${dialogFields.dialogType}): ${dialogFields.dialogMessage}]`,
+      visibleText: `[JavaScript dialog open${this.dialogOriginLabel(this.pendingDialog)} (${dialogFields.dialogType}): ${dialogFields.dialogMessage}]`,
       interactiveElements: [],
       overflowNote: '',
       siteTools: [],
