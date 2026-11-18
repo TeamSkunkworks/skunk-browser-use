@@ -2033,6 +2033,23 @@ run('첫 질의 실패: 실행한 스텝이 없으면 단계 수를 세지 않�
   }),
 );
 
+run('실행 도중 질의 실패: 첫 단계를 마친 뒤 오류가 나면 실패 라벨과 경고를 표시한다', () => {
+  const error = 'agy CLI 질의 실패';
+  const bridge = bridgeHandler((ws, msg) => {
+    const result = msg.step === 1
+      ? { success: true, action: { action: 'snapshot', reason: '현재 화면 확인' }, usage: { totalTokens: 1 } }
+      : { success: false, error };
+    ws.send(JSON.stringify({ type: 'action_result', id: msg.id, ...result }));
+  });
+  return openSidepanel({ bridge, storage: { interactiveMaxSteps: 3 } }, async (page) => {
+    await waitForReady(page);
+    await submitGoal(page, GOAL);
+    await waitForText(page, '.turn-error[role="alert"] .turn-error-text', error);
+    await waitForText(page, '.turn-status-text', '1단계 · 실패');
+    await waitForText(page, '.step-list', '현재 화면 확인');
+  });
+});
+
 run('브리지 끊김: 질의 도중 연결이 끊기면 오류 카드가 나오고 연결 배너가 뜬다', () =>
   openSidepanel({ bridge: dropConnectionOnQuery() }, async (page) => {
     await waitForReady(page);
