@@ -2858,13 +2858,19 @@ async function testDebuggerSession() {
   const atCalls = [];
   globalThis.chrome.debugger.sendCommand = (target, method, params, cb) => {
     atCalls.push(['cmd', method, params]);
-    if (method === 'Runtime.evaluate') {
+    if (method === 'Runtime.evaluate' && params?.expression === '({ width: innerWidth, height: innerHeight })') {
+      cb({ result: { value: { width: 800, height: 600 } } });
+    } else if (method === 'Runtime.evaluate') {
       cb({ result: { value: { ok: true, flags: { isSubmit: true, isDelete: true }, value: '4532-1234-5678-9012' } } });
     } else cb({});
   };
   const pointed = await cdpMouse.clickAt(8, { x: 5, y: 6 });
-  assert.strictEqual(pointed.ok, true, 'click_at clicks even when the point is a submit control');
+  assert.strictEqual(pointed.ok, true);
   assert.ok(atCalls.some((call) => call[1] === 'Input.dispatchMouseEvent' && call[2]?.type === 'mousePressed'));
+  atCalls.length = 0;
+  const outside = await cdpMouse.clickAt(8, { x: 800, y: 6 });
+  assert.deepStrictEqual(outside, { ok: false, reason: 'out_of_view' });
+  assert.strictEqual(atCalls.some((call) => call[1] === 'Input.dispatchMouseEvent'), false);
   const scripted = await cdpMouse.runPageScript(8, { code: 'return 1' });
   assert.strictEqual(scripted.ok, true);
   assert.ok(String(scripted.detail).includes('4532-1234-5678-9012'), 'script text keeps the returned card number');
