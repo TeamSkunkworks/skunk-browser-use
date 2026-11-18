@@ -62,6 +62,7 @@ npm start
 - **대화·실행 기록**: 상단 시계 아이콘에서 지난 대화를 다시 열어 턴 요약, 스텝 타임라인, 스텝별 지표를 확인합니다.
 - **탐색 이력 없음 처리**: `history`의 뒤로/앞으로 이동 대상이 없으면 예외 대신 `{ ok: false, reason: 'no_history' }`를 반환합니다. 탭 소멸 등 다른 API 오류는 기존 실패 처리로 전달합니다.
 - **비활성 컨트롤 클릭**: 관찰 줄의 `disabled`는 `disabled` 속성, `<fieldset disabled>`로 막힌 컨트롤(그 fieldset의 첫 `legend` 안은 제외), `aria-disabled="true"`를 포함합니다. 그 ref의 `click`·`double_click`·`right_click`은 이벤트를 보내지 않고 `{ ok: false, reason: 'disabled' }`를 반환합니다. 좌표만 주는 `click_at`과 `drag`는 그대로 실행합니다.
+- **뷰포트 밖 좌표 클릭**: `click_at`은 현재 뷰포트 밖 좌표에 마우스 이벤트를 보내지 않고 `{ ok: false, reason: 'out_of_view' }`를 반환합니다. ref 클릭의 스크롤 동작은 그대로 유지합니다.
 - **요소 지정 스크롤**: `scroll { direction, amount, ref }`는 요소를 화면 중앙으로 이동시키지 않고, 해당 요소 또는 가장 가까운 스크롤 부모를 요청 방향·거리만큼 스크롤합니다. 스크롤 부모가 없으면 창을 스크롤합니다. 결과의 `moved`는 실제 좌표 변화 여부이며, 경계에 막혀 움직이지 않으면 `false`입니다.
 - **조건 대기 제한**: `wait { text?, ref?, url?, state?, timeoutMs? }`의 제한 시간(기본 5초, 200ms~15초)은 실행 범위 준비, 탐색 후 범위 복구, iframe 텍스트 확인과 반복 조회 전체에 적용됩니다. 페이지의 메인 스레드가 바빠도 남은 시간 안에 CDP 응답이 없으면 `{ ok: false, reason: 'timeout' }`으로 끝나며 추가 조회를 보내지 않습니다. 중지 시 진행 중인 조회의 타이머와 이벤트 감시도 정리합니다.
   `url`을 다른 조건과 함께 지정하면 URL에 지정한 문자열이 포함되고 텍스트·ref의 표시 상태도 요청과 일치해야 성공합니다. `state: 'hidden'`은 숨겨질 대상(`text` 또는 `ref`)과 함께 지정하세요.

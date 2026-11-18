@@ -87,6 +87,11 @@ export function hiddenSettleDelayMs(idle, quietMs) {
   return Math.min(SETTLE_POLL_MS, Math.max(SETTLE_POLL_MIN_MS, quietMs - idle));
 }
 
+function isClickCoordinate(value) {
+  return (typeof value === 'number' || (typeof value === 'string' && value.trim() !== ''))
+    && Number.isFinite(Number(value));
+}
+
 function hoverMoveBeforeClick(x, y, modifiers) {
   return { type: 'mouseMoved', x, y, modifiers };
 }
@@ -3377,8 +3382,7 @@ export class CdpController {
   }
 
   async dispatchClick(target, x, y, { button = 'left', clickCount = 1, modifiers } = {}) {
-    if (![x, y].every((value) => (typeof value === 'number' || (typeof value === 'string' && value.trim() !== ''))
-      && Number.isFinite(Number(value)))) {
+    if (!isClickCoordinate(x) || !isClickCoordinate(y)) {
       return { ok: false, reason: 'bad_point' };
     }
     const px = Math.round(Number(x));
@@ -3628,7 +3632,16 @@ export class CdpController {
   }
 
   async clickAt(tabId, { x, y }) {
-    return this.withSession(tabId, async (target) => this.dispatchClick(target, x, y));
+    return this.withSession(tabId, async (target) => {
+      if (!isClickCoordinate(x) || !isClickCoordinate(y)) return { ok: false, reason: 'bad_point' };
+      const nx = Number(x);
+      const ny = Number(y);
+      const px = Math.round(nx);
+      const py = Math.round(ny);
+      const { width, height } = await this.evaluate(target, '({ width: innerWidth, height: innerHeight })');
+      if (nx < 0 || ny < 0 || px >= width || py >= height) return { ok: false, reason: 'out_of_view' };
+      return this.dispatchClick(target, px, py);
+    });
   }
 
   async inspectPoint(tabId, { x, y }) {
