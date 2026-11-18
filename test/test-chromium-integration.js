@@ -1531,6 +1531,25 @@ run('click: 실제 브라우저에서 마우스 이벤트로 버튼이 눌린다
   }),
 );
 
+run('click_at: 뷰포트 밖 좌표를 거부하고 mousedown을 보내지 않는다', () =>
+  withController('/click', async ({ page, ctl }) => {
+    const { width, height } = await page.evaluate(() => {
+      window.__mouseDowns = 0;
+      document.addEventListener('mousedown', () => { window.__mouseDowns++; });
+      return { width: innerWidth, height: innerHeight };
+    });
+    for (const point of [{ x: -1, y: 1 }, { x: 1, y: -1 }, { x: width, y: 1 }, { x: 1, y: height }]) {
+      assert.deepEqual(await ctl.clickAt(TAB_ID, point), { ok: false, reason: 'out_of_view' });
+    }
+    assert.equal(await page.evaluate(() => window.__mouseDowns), 0);
+
+    const box = await page.locator('#b').boundingBox();
+    const result = await ctl.clickAt(TAB_ID, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+    assert.equal(result.ok, true);
+    assert.equal(await page.evaluate(() => window.__mouseDowns), 1);
+  }),
+);
+
 run('click: 호버로 열리는 메뉴는 좌표로 한 번 이동한 뒤 항목이 눌린다', () =>
   withController('/hover-menu', async ({ page, ctl }) => {
     const box = await page.locator('#item').boundingBox();
@@ -5076,6 +5095,111 @@ run('업로드: 다중 점 확장자를 허용하고 change에서 열린 대화�
     }
   }));
 
+run('업로드: webkitdirectory 입력에 폴더를 올리면 첨부된 파일 수와 목록을 기준으로 성공을 보고한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-webkitdir-'));
+    const folder = path.join(rootDir, 'docdir');
+    const emptyFolder = path.join(rootDir, 'emptydir');
+    try {
+      fs.mkdirSync(folder);
+      fs.mkdirSync(emptyFolder);
+      fs.writeFileSync(path.join(folder, 'first.txt'), 'one');
+      fs.writeFileSync(path.join(folder, 'second.txt'), 'two');
+      await page.setContent('<input id="dir" type="file" webkitdirectory accept=".txt"><input id="empty" type="file" webkitdirectory>');
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refOf = (id) => snapshot.interactiveElements.find((el) => el.id === id).ref;
+
+      const blocked = await ctl.upload(TAB_ID, {
+        ref: refOf('dir'),
+        path: folder,
+        allowedContext: `Upload ${path.join(rootDir, 'otherdir')}`,
+      });
+      assert.deepStrictEqual(blocked, { ok: false, reason: 'path_not_allowed' });
+
+      const uploaded = await ctl.upload(TAB_ID, {
+        ref: refOf('dir'),
+        path: folder,
+        allowedContext: `Upload ${folder}`,
+      });
+      assert.equal(uploaded.ok, true, JSON.stringify(uploaded));
+      assert.deepStrictEqual(uploaded.target, { id: 'dir', name: '', ref: String(refOf('dir')) });
+      const attached = await page.$eval('#dir', (input) => Array.from(input.files, (f) => f.webkitRelativePath).sort());
+      assert.deepStrictEqual(attached, ['docdir/first.txt', 'docdir/second.txt']);
+
+      const empty = await ctl.upload(TAB_ID, {
+        ref: refOf('empty'),
+        path: emptyFolder,
+        allowedContext: `Upload ${emptyFolder}`,
+      });
+      assert.deepStrictEqual(empty, { ok: false, reason: 'upload_not_applied' });
+    } finally {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+  }));
+
+run('업로드: webkitdirectory 입력도 허용되지 않은 파일 형식과 빈 폴더가 섞인 다중 업로드를 거절한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-webkitdir-reject-'));
+    const mixedFolder = path.join(rootDir, 'mixeddir');
+    const filledFolder = path.join(rootDir, 'filleddir');
+    const emptyFolder = path.join(rootDir, 'emptydir');
+    try {
+      fs.mkdirSync(mixedFolder);
+      fs.mkdirSync(filledFolder);
+      fs.mkdirSync(emptyFolder);
+      fs.writeFileSync(path.join(mixedFolder, 'note.txt'), 'ok');
+      fs.writeFileSync(path.join(mixedFolder, 'payload.bin'), 'bad');
+      fs.writeFileSync(path.join(filledFolder, 'only.txt'), 'ok');
+      await page.setContent('<input id="accept-dir" type="file" webkitdirectory accept=".txt"><input id="multi-dir" type="file" webkitdirectory multiple>');
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refOf = (id) => snapshot.interactiveElements.find((el) => el.id === id).ref;
+
+      const rejectedAccept = await ctl.upload(TAB_ID, {
+        ref: refOf('accept-dir'),
+        path: mixedFolder,
+        allowedContext: `Upload ${mixedFolder}`,
+      });
+      assert.deepStrictEqual(rejectedAccept, { ok: false, reason: 'file_type_not_accepted' });
+      assert.equal(await page.$eval('#accept-dir', (input) => input.files.length), 0);
+
+      const rejectedPartial = await ctl.upload(TAB_ID, {
+        ref: refOf('multi-dir'),
+        files: [filledFolder, emptyFolder],
+        allowedContext: `Upload ${filledFolder} and ${emptyFolder}`,
+      });
+      assert.deepStrictEqual(rejectedPartial, { ok: false, reason: 'upload_not_applied' });
+      assert.equal(await page.$eval('#multi-dir', (input) => input.files.length), 0);
+    } finally {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+  }));
+
+run('업로드: accept=".txt" webkitdirectory 입력에 OS 메타 파일이 섞인 폴더를 올리면 거절하고 입력을 비운다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-webkitdir-meta-'));
+    const metaFolder = path.join(rootDir, 'metadir');
+    try {
+      fs.mkdirSync(metaFolder);
+      fs.writeFileSync(path.join(metaFolder, 'note.txt'), 'ok');
+      fs.writeFileSync(path.join(metaFolder, '.DS_Store'), 'meta');
+      fs.writeFileSync(path.join(metaFolder, 'desktop.ini'), 'meta');
+      fs.writeFileSync(path.join(metaFolder, 'Thumbs.db'), 'meta');
+      await page.setContent('<input id="accept-meta-dir" type="file" webkitdirectory accept=".txt">');
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const ref = snapshot.interactiveElements.find((el) => el.id === 'accept-meta-dir').ref;
+
+      const rejected = await ctl.upload(TAB_ID, {
+        ref,
+        path: metaFolder,
+        allowedContext: `Upload ${metaFolder}`,
+      });
+      assert.deepStrictEqual(rejected, { ok: false, reason: 'file_type_not_accepted' });
+      assert.equal(await page.$eval('#accept-meta-dir', (input) => input.files.length), 0);
+    } finally {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+  }));
+
 run('capturePanelShot: 1920×1080·DPR 2 화면을 크기 상한 안에서 캡처한다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await ctl.sendCommand({ tabId: TAB_ID }, 'Emulation.setDeviceMetricsOverride', {
@@ -5164,4 +5288,51 @@ run('이미지맵(<img usemap> + <area href>) 링크를 수집해 관찰과 클�
     const clicked = await ctl.click(TAB_ID, { ref: area.ref });
     assert.equal(clicked.ok, true, JSON.stringify(clicked));
     assert.equal(await page.evaluate(() => window.__clickedArea), 'area1');
+  }));
+
+run('Page.crash 이후 evaluate는 응답 시간 초과를 기다리지 않고 탭 렌더러 충돌로 즉시 실패한다', () =>
+  withController('/quiet', async ({ ctl, session }) => {
+    const crashed = new Promise((resolve) => {
+      session.once('Inspector.targetCrashed', resolve);
+    });
+    session.send('Page.crash').catch(() => {});
+    await crashed;
+
+    const startedAt = Date.now();
+    await assert.rejects(
+      ctl.evaluate({ tabId: TAB_ID }, 'location.href'),
+      (err) => {
+        assert.match(err.message, /탭 렌더러 충돌/);
+        assert.doesNotMatch(err.message, /응답 시간 초과/);
+        return true;
+      },
+    );
+    const elapsedMs = Date.now() - startedAt;
+    assert.ok(elapsedMs < COMMAND_TIMEOUT_MS, `Expected immediate failure, took ${elapsedMs}ms`);
+  }));
+
+run('Page.crash 이후 내비게이션으로 복구되면 evaluate가 다시 성공한다', () =>
+  withController('/quiet', async ({ ctl, session }) => {
+    const crashed = new Promise((resolve) => {
+      session.once('Inspector.targetCrashed', resolve);
+    });
+    session.send('Page.crash').catch(() => {});
+    await crashed;
+
+    await assert.rejects(
+      ctl.evaluate({ tabId: TAB_ID }, 'location.href'),
+      (err) => {
+        assert.match(err.message, /탭 렌더러 충돌/);
+        assert.doesNotMatch(err.message, /응답 시간 초과/);
+        return true;
+      },
+    );
+
+    const loaded = new Promise((resolve) => {
+      session.once('Page.loadEventFired', resolve);
+    });
+    await session.send('Page.navigate', { url: `${base}/quiet` });
+    await loaded;
+
+    assert.equal(await ctl.evaluate({ tabId: TAB_ID }, 'document.body.textContent.trim()'), 'quiet');
   }));

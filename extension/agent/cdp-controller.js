@@ -87,6 +87,11 @@ export function hiddenSettleDelayMs(idle, quietMs) {
   return Math.min(SETTLE_POLL_MS, Math.max(SETTLE_POLL_MIN_MS, quietMs - idle));
 }
 
+function isClickCoordinate(value) {
+  return (typeof value === 'number' || (typeof value === 'string' && value.trim() !== ''))
+    && Number.isFinite(Number(value));
+}
+
 function hoverMoveBeforeClick(x, y, modifiers) {
   return { type: 'mouseMoved', x, y, modifiers };
 }
@@ -1895,6 +1900,23 @@ export function isUploadPathAllowed(filePath, { allowedContext = '' } = {}) {
   return false;
 }
 
+function uploadPathBasename(filePath) {
+  const trimmed = String(filePath || '').replace(/[\\/]+$/, '');
+  const parts = trimmed.split(/[\\/]/);
+  return parts[parts.length - 1] || '';
+}
+
+function isUploadApplied(result, clean, webkitdirectory) {
+  if (!result?.changed || !Number.isFinite(result.count)) return false;
+  if (!webkitdirectory) return result.count === clean.length;
+  if (result.count <= 0) return false;
+  const expectedNames = new Set(clean.map(uploadPathBasename).filter(Boolean));
+  if (expectedNames.size === 0) return false;
+  const roots = Array.isArray(result.relativeRoots) ? result.relativeRoots : [];
+  const attachedRoots = new Set(roots);
+  return roots.every((root) => expectedNames.has(root)) && [...expectedNames].every((name) => attachedRoots.has(name));
+}
+
 export function buildScrollRefScript(ref, deltaX, deltaY) {
   const cleanRef = sanitizeRef(ref);
   const x = Number.isFinite(Number(deltaX)) ? Math.trunc(Number(deltaX)) : 0;
@@ -2053,6 +2075,8 @@ export class CdpController {
     this.cachedSnapshot = null;
     this._dialogWaiters = new Set();
     this.dragIntercept = null;
+    this._crashWaiters = new Set();
+    this.sessionCrashed = false;
   }
 
   retireExecutionContext(id) {
@@ -2175,7 +2199,30 @@ export class CdpController {
     if (chrome.debugger.onEvent?.addListener) {
       this._boundEvent = (source, method, params) => {
         if (!source || source.tabId !== tabId) return;
+        if (method === 'Inspector.targetCrashed') {
+          if (!source.sessionId) {
+            this.sessionCrashed = true;
+            this.pendingDialog = null;
+            this.cachedFingerprint = '';
+            this.cachedSnapshot = null;
+            for (const waiter of this._crashWaiters) {
+              ignoreError(() => { waiter.reject(); });
+            }
+            return;
+          }
+          for (const waiter of this._crashWaiters) {
+            if (waiter.sessionId === source.sessionId) {
+              ignoreError(() => { waiter.reject(); });
+            }
+          }
+          return;
+        }
+        if (method === 'Inspector.targetReloadedAfterCrash' && !source.sessionId) {
+          this.sessionCrashed = false;
+          return;
+        }
         if (method === 'Page.frameNavigated' && !source.sessionId && params?.frame && !params.frame.parentId) {
+          this.sessionCrashed = false;
           for (const key of this.frameRefSlots?.keys() || []) {
             if (key.startsWith(`${tabId}:`)) this.frameRefSlots.delete(key);
           }
@@ -2509,6 +2556,10 @@ export class CdpController {
     return err;
   }
 
+  targetCrashedError(method) {
+    return new Error(method ? `탭 렌더러 충돌: ${method}` : '탭 렌더러 충돌');
+  }
+
   sendCommand(target, method, params = {}, timeoutMs = this.commandTimeoutMs, { deadline, signal } = {}) {
     return new Promise((resolve, reject) => {
       const remaining = deadline === undefined ? Infinity : deadline - Date.now();
@@ -2523,13 +2574,19 @@ export class CdpController {
         reject(signal?.aborted ? abortError() : timeoutError());
         return;
       }
-      const watchDialog = !DIALOG_EXEMPT_METHODS.has(method) && target?.tabId === this.session?.tabId;
+      const sameSessionTab = Boolean(this.session && target?.tabId === this.session.tabId);
+      if (sameSessionTab && this.sessionCrashed) {
+        reject(this.targetCrashedError(method));
+        return;
+      }
+      const watchDialog = !DIALOG_EXEMPT_METHODS.has(method) && sameSessionTab;
       if (watchDialog && this.pendingDialog) {
         reject(this.dialogOpenedError(this.pendingDialog, true));
         return;
       }
       let settled = false;
       let onDialog = null;
+      let crashWaiter = null;
       const onAbort = () => finish(reject, abortError());
       const timer = setTimeout(() => finish(reject, timeoutError()), Math.min(timeoutMs, remaining));
       const finish = (fn, value) => {
@@ -2537,11 +2594,19 @@ export class CdpController {
         settled = true;
         clearTimeout(timer);
         if (onDialog) this._dialogWaiters.delete(onDialog);
+        if (crashWaiter) this._crashWaiters.delete(crashWaiter);
         signal?.removeEventListener('abort', onAbort);
         if (fn === reject && value instanceof Error) value.message = this.secretVault.redact(value.message);
         fn(value);
       };
       signal?.addEventListener('abort', onAbort, { once: true });
+      if (sameSessionTab) {
+        crashWaiter = {
+          sessionId: target?.sessionId || '',
+          reject: () => finish(reject, this.targetCrashedError(method)),
+        };
+        this._crashWaiters.add(crashWaiter);
+      }
       if (watchDialog) {
         onDialog = (dialog) => finish(reject, this.dialogOpenedError(dialog, false));
         this._dialogWaiters.add(onDialog);
@@ -3521,8 +3586,7 @@ export class CdpController {
   }
 
   async dispatchClick(target, x, y, { button = 'left', clickCount = 1, modifiers } = {}) {
-    if (![x, y].every((value) => (typeof value === 'number' || (typeof value === 'string' && value.trim() !== ''))
-      && Number.isFinite(Number(value)))) {
+    if (!isClickCoordinate(x) || !isClickCoordinate(y)) {
       return { ok: false, reason: 'bad_point' };
     }
     const px = Math.round(Number(x));
@@ -3591,10 +3655,29 @@ export class CdpController {
     }
   }
 
+  async dispatchClickInView(target, x, y, options = {}) {
+    if (!isClickCoordinate(x) || !isClickCoordinate(y)) return { ok: false, reason: 'bad_point' };
+    const px = Math.round(Number(x));
+    const py = Math.round(Number(y));
+    let viewport = null;
+    try {
+      viewport = await this.evaluate(target, '({ width: innerWidth, height: innerHeight })');
+    } catch (err) {
+      if (err?.isDialogOpened) throw err;
+    }
+    if (!Number.isFinite(viewport?.width) || viewport.width <= 0 || !Number.isFinite(viewport?.height) || viewport.height <= 0) {
+      return { ok: false, reason: 'viewport_unavailable' };
+    }
+    if (px < 0 || py < 0 || px >= viewport.width || py >= viewport.height) {
+      return { ok: false, reason: 'out_of_view' };
+    }
+    return this.dispatchClick(target, px, py, options);
+  }
+
   async click(tabId, { ref, frameId, sessionId, x, y, button, clickCount, modifiers }) {
     return this.withSession(tabId, async (target) => {
       if (!ref && x != null && y != null) {
-        return this.dispatchClick(target, x, y, { button, clickCount, modifiers });
+        return this.dispatchClickInView(target, x, y, { button, clickCount, modifiers });
       }
       const point = await this.resolveRefPoint(target, { ref, frameId, sessionId, rejectDisabled: true });
       if (!point.ok) return point;
@@ -3658,6 +3741,21 @@ export class CdpController {
     });
   }
 
+  async clearFileInput(target, { nodeId, objectId }) {
+    await this.sendCommand(target, 'DOM.setFileInputFiles', { nodeId, files: [] }).catch((err) => {
+      if (err?.isDialogOpened) throw err;
+      logIgnored(err);
+    });
+    await this.sendCommand(target, 'Runtime.callFunctionOn', {
+      objectId,
+      functionDeclaration: 'function() { if (this.files && this.files.length) this.value = ""; }',
+      returnByValue: true,
+    }).catch((err) => {
+      if (err?.isDialogOpened) throw err;
+      logIgnored(err);
+    });
+  }
+
   async upload(tabId, { ref, path, files, sessionId, frameId, allowedContext } = {}) {
     const list = [];
     if (Array.isArray(files)) {
@@ -3700,7 +3798,7 @@ export class CdpController {
         if (!node?.nodeId) return { ok: false, reason: 'not_found' };
         const inputInfo = await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
           objectId,
-          functionDeclaration: 'function() { return { multiple: !!this.multiple, accept: this.getAttribute("accept") || "" }; }',
+          functionDeclaration: 'function() { return { multiple: !!this.multiple, webkitdirectory: !!this.webkitdirectory, accept: this.getAttribute("accept") || "" }; }',
           returnByValue: true,
         }).catch((err) => {
           if (err?.isDialogOpened) throw err;
@@ -3709,7 +3807,7 @@ export class CdpController {
         const info = inputInfo?.result?.value;
         if (!info) return { ok: false, reason: 'upload_not_applied' };
         if (!info.multiple && clean.length > 1) return { ok: false, reason: 'multiple_not_allowed' };
-        if (findUploadAcceptMismatch(clean, info.accept)) return { ok: false, reason: 'file_type_not_accepted' };
+        if (!info.webkitdirectory && findUploadAcceptMismatch(clean, info.accept)) return { ok: false, reason: 'file_type_not_accepted' };
         const tracking = await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
           objectId,
           functionDeclaration: `function() {
@@ -3732,8 +3830,11 @@ export class CdpController {
           objectId: trackerId,
           functionDeclaration: `function() {
             const input = this.input;
+            const attached = Array.from(input.files || []);
             return {
-              count: input.files ? input.files.length : 0,
+              count: attached.length,
+              fileNames: attached.map((file) => String(file.name || '')),
+              relativeRoots: attached.map((file) => String(file.webkitRelativePath || '').split('/')[0] || file.name || ''),
               changed: this.changed,
               target: { id: input.id || '', name: input.name || '', ref: input.getAttribute('data-agy-ref') || '' },
             };
@@ -3744,7 +3845,12 @@ export class CdpController {
           return null;
         });
         const result = applied?.result?.value;
-        if (!result?.changed || !Number.isFinite(result.count) || result.count !== clean.length) {
+        if (info.webkitdirectory && result?.fileNames?.length && findUploadAcceptMismatch(result.fileNames, info.accept)) {
+          await this.clearFileInput(scoped.target, { nodeId: node.nodeId, objectId });
+          return { ok: false, reason: 'file_type_not_accepted' };
+        }
+        if (!isUploadApplied(result, clean, info.webkitdirectory)) {
+          await this.clearFileInput(scoped.target, { nodeId: node.nodeId, objectId });
           return { ok: false, reason: 'upload_not_applied' };
         }
         const reported = result.target && typeof result.target === 'object' ? result.target : {};
@@ -3772,7 +3878,7 @@ export class CdpController {
   }
 
   async clickAt(tabId, { x, y }) {
-    return this.withSession(tabId, async (target) => this.dispatchClick(target, x, y));
+    return this.withSession(tabId, async (target) => this.dispatchClickInView(target, x, y));
   }
 
   async inspectPoint(tabId, { x, y }) {
