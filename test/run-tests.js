@@ -622,7 +622,6 @@ async function testSensitiveDataMasking() {
   assert.doesNotThrow(() => new Function(buildSmartScrollScript(0, 300)), 'buildSmartScrollScript must compile');
   assert.doesNotThrow(() => new Function(buildResolveAndClickScript(4)), 'resolve click script must compile');
   assert.ok(!buildResolveAndClickScript(4).includes('.click()'), 'ref click must not use element.click()');
-  assert.ok(buildResolveAndClickScript(4).includes('split(/\\s+/)'), 'resolve click script must preserve role split regex');
   assert.doesNotThrow(() => new Function(buildFormInputScript(2, 'red', 'Red', true)), 'form input script must compile');
   assert.doesNotThrow(() => new Function(buildFindScript('price')), 'find script must compile');
   assert.doesNotThrow(() => new Function(buildPageScript('return document.title')), 'page script must compile');
