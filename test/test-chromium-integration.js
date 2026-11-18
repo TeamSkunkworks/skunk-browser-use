@@ -167,6 +167,8 @@ document.addEventListener('mousemove', (e) => { if (e.buttons) window.__events.p
   '/drag-scroll-near': dragScrollPage(900, 1050, 2000),
   '/drag-scroll-far': dragScrollPage(50, 2400, 3000),
   '/quiet': `<html><body><h1>quiet</h1></body></html>`,
+  '/log-document-a': `<html><body><script>console.error('PAGE_A_ERROR');</script></body></html>`,
+  '/log-document-b': `<html><body><script>console.error('PAGE_B_ERROR');</script></body></html>`,
   '/duplicate-controls': `<html><body><main>
 <input aria-label="Search" value="a"><input aria-label="Page" value="1"><select><option value="0">Zero</option></select><input type="checkbox">
 <table>${[1000, 1001].map((id) => `<tr><td>Order #${id} Item</td><td><button>Edit</button><button>Delete</button></td></tr>`).join('')}</table>
@@ -3896,6 +3898,35 @@ run('console: 미처리 예외는 "Uncaught"가 아니라 실제 메시지를 �
     assert.ok(texts.some((text) => text.startsWith('Error: uncaught thing')), JSON.stringify(ctl.consoleLogs));
     assert.ok(texts.includes('plain string thrown'), JSON.stringify(ctl.consoleLogs));
     assert.ok(!texts.includes('Uncaught'), JSON.stringify(ctl.consoleLogs));
+  }),
+);
+
+run('logs: 메인 프레임이 새 문서로 이동하면 이전 문서의 콘솔·네트워크 로그를 지운다', () =>
+  withController('/log-document-a', async ({ page, ctl }) => {
+    assert.equal(ctl.consoleDetail(), 'error: PAGE_A_ERROR');
+    assert.ok(ctl.networkDetail().includes(`GET 200 ${base}/log-document-a`), ctl.networkDetail());
+
+    await page.evaluate(() => {
+      location.hash = 'same-document';
+    });
+    await page.waitForURL('**/log-document-a#same-document');
+    await page.evaluate(() => new Promise((resolve) => {
+      const frame = document.createElement('iframe');
+      frame.onload = resolve;
+      frame.src = '/quiet';
+      document.body.append(frame);
+    }));
+    assert.equal(ctl.consoleDetail(), 'error: PAGE_A_ERROR');
+    assert.ok(ctl.networkDetail().includes(`GET 200 ${base}/log-document-a`), ctl.networkDetail());
+    assert.ok(ctl.networkDetail().includes(`GET 200 ${base}/quiet`), ctl.networkDetail());
+
+    await page.goto(base + '/log-document-b');
+    await page.evaluate(() => fetch('/slow').then((response) => response.text()));
+    assert.equal(ctl.consoleDetail(), 'error: PAGE_B_ERROR');
+    const network = ctl.networkDetail().split('\n');
+    assert.ok(network.includes(`GET 200 ${base}/log-document-b`), network.join('\n'));
+    assert.ok(network.includes(`GET 200 ${base}/slow`), network.join('\n'));
+    assert.ok(network.every((line) => !line.includes('/log-document-a') && !line.includes('/quiet')), network.join('\n'));
   }),
 );
 

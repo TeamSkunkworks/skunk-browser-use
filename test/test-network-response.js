@@ -114,6 +114,34 @@ test('network responses stay with their request IDs', async (t) => {
         assert.equal(controller.pendingRequests.size, 0);
       });
     }
+    await t.test('late events from the previous document cannot restore its network rows', () => {
+      const navigate = (loaderId, source = { tabId: 4 }) => {
+        listener(source, 'Page.frameNavigated', { frame: { id: 'main', loaderId } });
+      };
+      navigate('doc-a');
+      start('old-response', 'doc=a');
+      start('old-failure', 'doc=a');
+      emit('requestWillBeSent', {
+        requestId: 'navigation', loaderId: 'doc-b', type: 'Document',
+        request: { method: 'GET', url: 'https://example.com/page-b' },
+      });
+      navigate('doc-b');
+      emit('responseReceived', {
+        requestId: 'old-response', loaderId: 'doc-a',
+        response: { url: 'https://example.com/api/item', status: 200 },
+      });
+      emit('loadingFailed', { requestId: 'old-failure', errorText: 'net::ERR_ABORTED' });
+      navigate('child-doc', { tabId: 4, sessionId: 'iframe' });
+      emit('responseReceived', {
+        requestId: 'navigation', loaderId: 'doc-b',
+        response: { url: 'https://example.com/page-b', status: 200 },
+      });
+
+      assert.equal(controller.networkDetail(), 'GET 200 https://example.com/page-b');
+      assert.equal(controller.blockingRequestCount(), 1);
+      emit('loadingFinished', { requestId: 'navigation' });
+      assert.equal(controller.blockingRequestCount(), 0);
+    });
   } finally {
     await controller.endSession();
     globalThis.chrome = previousChrome;

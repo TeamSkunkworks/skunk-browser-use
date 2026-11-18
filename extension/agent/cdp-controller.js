@@ -1952,6 +1952,8 @@ export class CdpController {
     this.pendingDialog = null;
     this.consoleLogs = [];
     this.networkLogs = [];
+    this.networkRowLoaders = new WeakMap();
+    this.mainDocumentLoaderId = null;
     this.downloads = [];
     this.childSessions = new Map();
     this.pendingRequests = new Map();
@@ -2083,6 +2085,15 @@ export class CdpController {
           }
           this.cachedFingerprint = '';
           this.cachedSnapshot = null;
+          const loaderId = params.frame.loaderId || '';
+          this.mainDocumentLoaderId = loaderId;
+          this.consoleLogs.length = 0;
+          this.networkLogs = this.networkLogs.filter((row) => loaderId && this.networkRowLoaders.get(row) === loaderId);
+          for (const [requestId, { row }] of this.pendingRequests) {
+            if (!loaderId || this.networkRowLoaders.get(row) !== loaderId) this.pendingRequests.delete(requestId);
+          }
+          this.inflight = this.pendingRequests.size;
+          this.lastNetAt = Date.now();
           return;
         }
         if (method === 'Page.javascriptDialogOpening') {
@@ -2128,6 +2139,7 @@ export class CdpController {
             url: redactNetUrl(params?.request?.url || ''),
             status: '',
           });
+          if (!source.sessionId && params?.loaderId) this.networkRowLoaders.set(row, params.loaderId);
           this.noteRequestStart(params?.requestId, params?.type, row);
           return;
         }
@@ -2136,13 +2148,18 @@ export class CdpController {
           const status = params?.response?.status || '';
           const row = this.pendingRequests?.get(params?.requestId)?.row;
           if (row && this.networkLogs.includes(row)) row.status = status;
-          else this.pushNetwork({ method: '', url, status });
+          else if (row || this.mainDocumentLoaderId === null ||
+            (!source.sessionId && params?.loaderId && params.loaderId === this.mainDocumentLoaderId)) {
+            const responseRow = this.pushNetwork({ method: '', url, status });
+            if (!source.sessionId && params?.loaderId) this.networkRowLoaders.set(responseRow, params.loaderId);
+          }
           return;
         }
         if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
+          const row = this.pendingRequests?.get(params?.requestId)?.row;
+          if (!row && this.mainDocumentLoaderId !== null) return;
           if (method === 'Network.loadingFailed') {
             const status = params?.errorText || 'failed';
-            const row = this.pendingRequests?.get(params?.requestId)?.row;
             if (row && this.networkLogs.includes(row)) row.status = status;
             else this.pushNetwork({ method: 'ERR', url: row?.url || '', status });
           }
