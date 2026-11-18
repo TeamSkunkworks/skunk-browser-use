@@ -1987,7 +1987,8 @@ export class CdpController {
   resetSessionState() {
     this.frameRefSlots = new Map();
     this.frameRefSeq = 0;
-    this.pendingDialog = null;
+    this.pendingDialogs = new Map();
+    this._manualPendingDialog = null;
     this.pendingDialogTarget = null;
     this.popupTabs = new Set();
     this.consoleLogs = [];
@@ -2124,7 +2125,8 @@ export class CdpController {
       const msg = String(err?.message || err);
       if (!/already/i.test(msg)) throw err;
     }
-    this.session = { tabId, target, token };
+    const session = { tabId, target, token };
+    this.session = session;
     this.onSessionChange?.(tabId, true);
     this.resetSessionState();
 
@@ -2136,9 +2138,7 @@ export class CdpController {
         if (!isMainTab && !isPopupTab) return;
         if (method === 'Inspector.targetCrashed') {
           if (isPopupTab) {
-            if (this.pendingDialogTarget?.tabId === source.tabId) {
-              this.clearPendingDialog({ tabId: source.tabId });
-            }
+            this.clearPendingDialog({ tabId: source.tabId });
             return;
           }
           if (!source.sessionId) {
@@ -2157,12 +2157,17 @@ export class CdpController {
           return;
         }
         if (method === 'Page.javascriptDialogOpening') {
-          this.pendingDialog = params || { type: 'alert', message: '' };
-          this.pendingDialogTarget = source.sessionId
+          const dialog = params || { type: 'alert', message: '' };
+          const dialogTarget = source.sessionId
             ? { tabId: source.tabId, sessionId: source.sessionId }
             : { tabId: source.tabId };
+          const key = this.dialogTargetKey(dialogTarget);
+          this._manualPendingDialog = null;
+          this.pendingDialogs.delete(key);
+          this.pendingDialogs.set(key, { target: dialogTarget, dialog });
+          this.pendingDialogTarget = dialogTarget;
           for (const waiter of this._dialogWaiters) {
-            ignoreError(() => { waiter(this.pendingDialog); });
+            ignoreError(() => { waiter(dialog); });
           }
           return;
         }
@@ -2330,9 +2335,7 @@ export class CdpController {
         if (method === 'Target.detachedFromTarget') {
           if (params?.sessionId) {
             this.childSessions.delete(params.sessionId);
-            if (this.pendingDialogTarget?.tabId === tabId && this.pendingDialogTarget?.sessionId === params.sessionId) {
-              this.clearPendingDialog({ tabId, sessionId: params.sessionId });
-            }
+            this.clearPendingDialog({ tabId, sessionId: params.sessionId });
           }
         }
       };
@@ -2353,7 +2356,7 @@ export class CdpController {
       this._boundTabCreated = (tab) => {
         if (!tab || !Number.isInteger(tab.id)) return;
         if (tab.openerTabId === tabId || this.popupTabs?.has(tab.openerTabId)) {
-          void this.attachPopupTab(tab.id, tabId, token);
+          void this.attachPopupTab(tab.id, tabId, session);
         }
       };
       chrome.tabs.onCreated.addListener(this._boundTabCreated);
@@ -2375,7 +2378,7 @@ export class CdpController {
     }).catch(logIgnored);
     if (typeof chrome !== 'undefined' && chrome.tabs?.query) {
       const existingTabs = await ignoreErrorAsync(() => chrome.tabs.query({}), []);
-      if (this.session?.token !== token) return token;
+      if (this.session !== session) return token;
       const related = new Set([tabId]);
       let added = true;
       while (added) {
@@ -2384,7 +2387,7 @@ export class CdpController {
           if (Number.isInteger(tab?.id) && !related.has(tab.id) && related.has(tab.openerTabId)) {
             related.add(tab.id);
             added = true;
-            void this.attachPopupTab(tab.id, tabId, token);
+            void this.attachPopupTab(tab.id, tabId, session);
           }
         }
       }
@@ -2392,27 +2395,75 @@ export class CdpController {
     return token;
   }
 
-  clearPendingDialog(target = null) {
-    if (target && this.pendingDialogTarget) {
-      if (this.pendingDialogTarget.tabId !== target.tabId) return;
-      if ('sessionId' in target && (this.pendingDialogTarget.sessionId || '') !== (target.sessionId || '')) return;
+  dialogTargetKey(target) {
+    return `${target?.tabId ?? ''}:${target?.sessionId || ''}`;
+  }
+
+  currentPendingDialogEntry() {
+    if (!this.pendingDialogs?.size) return null;
+    let last = null;
+    for (const entry of this.pendingDialogs.values()) last = entry;
+    return last;
+  }
+
+  get pendingDialog() {
+    if (this._manualPendingDialog) return this._manualPendingDialog;
+    return this.currentPendingDialogEntry()?.dialog || null;
+  }
+
+  set pendingDialog(value) {
+    if (!value) {
+      this._manualPendingDialog = null;
+      this.pendingDialogs?.clear();
+      this.pendingDialogTarget = null;
+      return;
     }
-    this.pendingDialog = null;
-    this.pendingDialogTarget = null;
+    if (this.session?.tabId != null) {
+      this._manualPendingDialog = null;
+      const target = { tabId: this.session.tabId };
+      const key = this.dialogTargetKey(target);
+      this.pendingDialogs.delete(key);
+      this.pendingDialogs.set(key, { target, dialog: value });
+      this.pendingDialogTarget = target;
+      return;
+    }
+    this._manualPendingDialog = value;
+  }
+
+  clearPendingDialog(target = null) {
+    if (!target) {
+      this._manualPendingDialog = null;
+      this.pendingDialogs.clear();
+      this.pendingDialogTarget = null;
+      this.cachedFingerprint = '';
+      this.cachedSnapshot = null;
+      return;
+    }
+    let removed = false;
+    if ('sessionId' in target) {
+      removed = this.pendingDialogs.delete(this.dialogTargetKey(target));
+    } else {
+      for (const [key, entry] of this.pendingDialogs) {
+        if (entry.target.tabId === target.tabId) {
+          this.pendingDialogs.delete(key);
+          removed = true;
+        }
+      }
+    }
+    if (!removed) return;
+    this.pendingDialogTarget = this.currentPendingDialogEntry()?.target || null;
     this.cachedFingerprint = '';
     this.cachedSnapshot = null;
   }
 
   forgetPopupTab(popupTabId) {
     if (!this.popupTabs?.delete(popupTabId)) return;
-    if (this.pendingDialogTarget?.tabId === popupTabId) {
-      this.clearPendingDialog({ tabId: popupTabId });
-    }
+    this.clearPendingDialog({ tabId: popupTabId });
   }
 
-  async attachPopupTab(popupTabId, ownerTabId, token) {
+  async attachPopupTab(popupTabId, ownerTabId, session) {
     if (!Number.isInteger(popupTabId) || popupTabId === ownerTabId) return;
-    if (!this.session || this.session.tabId !== ownerTabId || this.session.token !== token) return;
+    if (!this.session || this.session !== session || this.session.tabId !== ownerTabId) return;
     if (this.popupTabs.has(popupTabId)) return;
     this.popupTabs.add(popupTabId);
     const target = { tabId: popupTabId };
@@ -2425,7 +2476,8 @@ export class CdpController {
         return;
       }
     }
-    if (!this.session || this.session.tabId !== ownerTabId || this.session.token !== token || !this.popupTabs.has(popupTabId)) {
+    if (!this.session || this.session !== session || this.session.tabId !== ownerTabId || !this.popupTabs.has(popupTabId)) {
+      this.popupTabs.delete(popupTabId);
       await ignoreErrorAsync(() => chrome.debugger.detach(target));
       return;
     }
@@ -4454,12 +4506,14 @@ export class CdpController {
     if (!this.session || this.session.tabId !== tabId) {
       return { ok: false, reason: !this.session ? 'no_session' : 'tab_mismatch' };
     }
-    const dialog = this.pendingDialog;
+    const entry = this.currentPendingDialogEntry();
+    const dialog = entry?.dialog || this.pendingDialog;
+    const target = entry?.target || this.pendingDialogTarget || this.session.target;
     const params = { accept: accept !== false };
     if (dialog?.type === 'prompt' || promptText) params.promptText = String(promptText || '');
     try {
-      await this.sendCommand(this.pendingDialogTarget || this.session.target, 'Page.handleJavaScriptDialog', params);
-      this.clearPendingDialog();
+      await this.sendCommand(target, 'Page.handleJavaScriptDialog', params);
+      this.clearPendingDialog({ tabId: target.tabId, sessionId: target.sessionId || '' });
       return { ok: true, detail: accept === false ? 'dismissed' : 'accepted' };
     } catch (err) {
       return { ok: false, reason: err?.message || 'dialog_failed' };
