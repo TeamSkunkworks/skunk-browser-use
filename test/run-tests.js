@@ -157,6 +157,15 @@ function testRedactNetUrl() {
   console.log('\n[TEST 2] redactNetUrl strips query and fragment and handles edge cases...');
   // 1. Valid URL with query and fragment
   assert.strictEqual(redactNetUrl('https://example.com/path?token=secret#x'), 'https://example.com/path');
+  assert.strictEqual(redactNetUrl('https://user:pass@example.com/path?token=secret#x'), 'https://example.com/path');
+  assert.strictEqual(redactNetUrl('data:text/html,<h1>secret-token-abc</h1>'), 'data:text/html');
+  assert.strictEqual(redactNetUrl(' DATA:text/plain;charset=utf-8;base64,c2VjcmV0'), 'data:text/plain');
+  assert.strictEqual(redactNetUrl('data:,secret'), 'data:');
+  assert.strictEqual(redactNetUrl('blob:https://example.com:8443/secret-uuid'), 'blob:https://example.com:8443');
+  assert.strictEqual(redactNetUrl('blob:null/secret-uuid'), 'blob:');
+  assert.strictEqual(redactNetUrl('javascript:alert("secret")'), 'javascript:');
+  assert.strictEqual(redactNetUrl('mailto:secret@example.com'), 'mailto:');
+  assert.strictEqual(redactNetUrl('file:///private/secret'), 'file:');
 
   // 2. Valid URL exceeding 180 characters
   const longValidUrl = 'https://example.com/' + 'a'.repeat(200) + '?token=secret';
@@ -167,6 +176,10 @@ function testRedactNetUrl() {
   // 3. Malformed/invalid URL triggering catch block (fallback string splitting on ?)
   assert.strictEqual(redactNetUrl('not_a_url?token=secret#x'), 'not_a_url');
   assert.strictEqual(redactNetUrl('/relative/path?key=val'), '/relative/path');
+  assert.strictEqual(redactNetUrl('https://user:pass@exa mple.com/path?token=secret'), 'https:');
+  assert.strictEqual(redactNetUrl('https://user:pass@example.com:99999/path#token=secret'), 'https:');
+  assert.strictEqual(redactNetUrl('\0 \tDa\nta://[secret'), 'data:');
+  assert.strictEqual(redactNetUrl(' JaVaScRiPt://[secret'), 'javascript:');
 
   // 4. Malformed URL exceeding 180 characters in catch block
   const longMalformedUrl = 'not_a_url_' + 'b'.repeat(200) + '?token=secret';
@@ -179,7 +192,7 @@ function testRedactNetUrl() {
   assert.strictEqual(redactNetUrl(undefined), '');
   assert.strictEqual(redactNetUrl(''), '');
 
-  console.log('✓ redactNetUrl keeps only origin and path and handles malformed/falsy inputs.');
+  console.log('✓ redactNetUrl strips network URL secrets and handles malformed/falsy inputs.');
 }
 
 function testPublicPageUrl() {
