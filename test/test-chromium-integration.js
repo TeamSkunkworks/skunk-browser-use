@@ -166,6 +166,14 @@ document.addEventListener('mousemove', (e) => { if (e.buttons) window.__events.p
 </script></body></html>`,
   '/drag-scroll-near': dragScrollPage(900, 1050, 2000),
   '/drag-scroll-far': dragScrollPage(50, 2400, 3000),
+  '/drag-label-scroll-far': `<html><body style="margin:0;height:3000px;position:relative">
+<input id="source" data-agy-ref="1" type="checkbox" style="position:absolute;left:20px;top:50px;width:0;height:0;padding:0;border:0;margin:0">
+<label for="source" style="position:absolute;left:20px;top:50px;width:120px;height:40px;background:#eee">source</label>
+<div id="target" data-agy-ref="2" style="position:absolute;left:20px;top:2400px;width:240px;height:200px;background:#cfc">target</div>
+<script>
+window.__events = [];
+for (const type of ['mousedown', 'mouseup']) document.addEventListener(type, (e) => window.__events.push(type + ':' + (e.target.id || e.target.tagName)));
+</script></body></html>`,
   '/quiet': `<html><body><h1>quiet</h1></body></html>`,
   '/log-document-a': `<html><body><script>console.error('PAGE_A_ERROR');</script></body></html>`,
   '/log-document-a-no-store': `<html><body><script>console.error('PAGE_A_ERROR');</script></body></html>`,
@@ -4458,6 +4466,16 @@ run('drag: toRef 스크롤로 ref가 화면 밖으로 밀리면 누르지 않고
     const result = await ctl.drag(TAB_ID, { ref: 1, toRef: 2 });
     assert.deepEqual(result, { ok: false, reason: 'source_scrolled_out_of_view' });
     assert.deepEqual(await page.evaluate(() => window.__events), []);
+  }),
+);
+
+run('drag: 0×0 input의 라벨이 toRef 스크롤로 화면 밖으로 밀리면 scroll:false 경로는 out_of_view, drag는 source_scrolled_out_of_view를 반환한다', () =>
+  withController('/drag-label-scroll-far', async ({ page, ctl }) => {
+    const result = await ctl.drag(TAB_ID, { ref: 1, toRef: 2 });
+    assert.deepEqual(result, { ok: false, reason: 'source_scrolled_out_of_view' });
+    assert.deepEqual(await page.evaluate(() => window.__events), []);
+    const resolved = await ctl.withSession(TAB_ID, (target) => ctl.resolveRefPoint(target, { ref: 1, scroll: false }));
+    assert.deepEqual(resolved, { ok: false, reason: 'out_of_view' });
   }),
 );
 
