@@ -4657,6 +4657,33 @@ run('업로드: 다중 점 확장자를 허용하고 change에서 열린 대화�
     }
   }));
 
+run('capturePanelShot: 1920×1080·DPR 2 화면을 크기 상한 안에서 캡처한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await ctl.sendCommand({ tabId: TAB_ID }, 'Emulation.setDeviceMetricsOverride', {
+      width: 1920,
+      height: 1080,
+      deviceScaleFactor: 2,
+      mobile: false,
+    });
+    await page.setContent('<body style="margin:0"><canvas width="1920" height="1080" style="display:block"></canvas></body>');
+    await page.$eval('canvas', (canvas) => {
+      const ctx = canvas.getContext('2d');
+      const image = ctx.createImageData(canvas.width, canvas.height);
+      let seed = 1;
+      for (let i = 0; i < image.data.length; i += 4) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        image.data[i] = image.data[i + 1] = image.data[i + 2] = seed >>> 24;
+        image.data[i + 3] = 255;
+      }
+      ctx.putImageData(image, 0, 0);
+    });
+
+    const shot = await ctl.capturePanelShot(TAB_ID);
+    assert.ok(shot.length > 0 && shot.length <= 250000, `Panel JPEG length: ${shot.length}`);
+    const size = jpegPixelSize(bytesFromBase64(shot));
+    assert.deepStrictEqual(size, { width: 1024, height: 576 });
+  }));
+
 run('captureModelShot: DPR 2 화면에서도 출력 이미지의 긴 변이 1024px 상한을 넘지 않는다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent('<body style="margin:0;height:3000px"><h1>Scrollable</h1></body>');

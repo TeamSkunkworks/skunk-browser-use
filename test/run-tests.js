@@ -2750,6 +2750,10 @@ async function testDebuggerSession() {
         cb({ executionContextId: 1 });
         return;
       }
+      if (method === 'Page.getLayoutMetrics') {
+        cb({ cssVisualViewport: { clientWidth: 800, clientHeight: 600 } });
+        return;
+      }
       if (method === 'Page.captureScreenshot') {
         cb({ data: 'abc' });
         return;
