@@ -1940,7 +1940,8 @@ run('secret 치환은 비밀번호의 개행을 브라우저 setter 규칙에 �
 
 run('type은 비밀 참조가 잘리거나 거부되면 실제 값 대신 길이만 반환한다', () =>
   withController('/secret-maxlength', async ({ page, ctl }) => {
-    await page.setContent(`<input name="note" maxlength="5" data-agy-ref="1">`);
+    await page.setContent(`<input name="note" maxlength="5" data-agy-ref="1">
+<input name="empty" maxlength="0" data-agy-ref="2">`);
     ctl.secretVault = createSecretVault([{ name: 'k', value: 'sec-value-1', domains: [] }]);
     const input = page.locator('[name="note"]');
     const args = { ref: '1', text: '{{secret:k}}' };
@@ -1954,6 +1955,10 @@ run('type은 비밀 참조가 잘리거나 거부되면 실제 값 대신 길이
     const rejected = await ctl.type(TAB_ID, args);
     assert.deepEqual(rejected, { ok: false, reason: 'value_rejected', value: '(filled, 4 chars)' });
     assert.equal(await input.inputValue(), 'sec-');
+
+    const empty = await ctl.type(TAB_ID, { ...args, ref: '2' });
+    assert.deepEqual(empty, { ok: false, reason: 'value_rejected', value: '' });
+    assert.equal(await page.locator('[name="empty"]').inputValue(), '');
   }),
 );
 

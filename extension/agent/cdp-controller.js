@@ -444,7 +444,7 @@ function expectedStoredValueSource() {
 function shownValueSource(secretInput) {
   return `${labelHelpersSource()}
     function shownValue(el, value) {
-      if (${Boolean(secretInput)}) return '(filled, ' + value.length + ' chars)';
+      if (${Boolean(secretInput)}) return value ? '(filled, ' + value.length + ' chars)' : '';
       const { isPassword, isPayment, isIdentity } = sensitiveValueFlags(el, accessibleName(el, el.getAttribute('aria-label') || ''));
       return isPassword || isPayment || isIdentity ? maskSensitiveText(value) : value;
     }`;
@@ -495,7 +495,7 @@ export function buildCommitValueScript(ref, text, secretInput = false) {
     });
     const value = readValue();
     if (!matchesStoredValue(el, text, value)) return rejected();
-    return { ok: true, value: ${secretInput ? "value ? shownValue(el, value) : ''" : 'value'} };
+    return { ok: true, value: ${secretInput ? 'shownValue(el, value)' : 'value'} };
   })()`;
 }
 
