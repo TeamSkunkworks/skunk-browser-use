@@ -35,3 +35,139 @@ test('external debugger detach notifies the panel once after clearing the sessio
 
   assert.deepEqual(changes, [[tabId, true], [tabId, false]]);
 });
+
+test('Inspector.targetCrashed rejects pending and subsequent commands without waiting for timeout', async (t) => {
+  const previousChrome = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previousChrome; });
+  const eventListeners = new Set();
+  const pendingCallbacks = [];
+  let commandCalls = 0;
+  globalThis.chrome = {
+    runtime: {},
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: (_target, method, _params, cb) => {
+        commandCalls += 1;
+        if (method === 'Runtime.evaluate') {
+          pendingCallbacks.push(cb);
+          return;
+        }
+        cb({ result: { value: 'ok' } });
+      },
+      onEvent: {
+        addListener: (listener) => eventListeners.add(listener),
+        removeListener: (listener) => eventListeners.delete(listener),
+      },
+      onDetach: { addListener() {}, removeListener() {} },
+    },
+  };
+
+  const tabId = 1;
+  const controller = new CdpController();
+  controller.commandTimeoutMs = 5000;
+  await controller.beginSession(tabId);
+
+  const startedAt = Date.now();
+  const inflight = controller.evaluate({ tabId }, 'location.href');
+
+  for (const listener of eventListeners) {
+    listener({ tabId, sessionId: 'child-oopif' }, 'Inspector.targetCrashed', {});
+  }
+  const afterChildCrash = controller.evaluate({ tabId }, '1 + 1');
+  const childCrashEvalCb = pendingCallbacks.pop();
+  assert.ok(childCrashEvalCb);
+  childCrashEvalCb({ result: { value: 2 } });
+  assert.equal(await afterChildCrash, 2);
+
+  for (const listener of eventListeners) {
+    listener({ tabId }, 'Inspector.targetCrashed', { status: 'crashed', errorCode: 11 });
+  }
+
+  await assert.rejects(inflight, (err) => {
+    assert.match(err.message, /탭 렌더러 충돌/);
+    assert.doesNotMatch(err.message, /응답 시간 초과/);
+    return true;
+  });
+  assert.ok(Date.now() - startedAt < 1000);
+
+  const callsBeforeSubsequent = commandCalls;
+  await assert.rejects(
+    controller.evaluate({ tabId }, '1 + 1'),
+    /탭 렌더러 충돌/,
+  );
+  assert.equal(commandCalls, callsBeforeSubsequent);
+
+  for (const listener of eventListeners) {
+    listener({ tabId }, 'Inspector.targetReloadedAfterCrash', {});
+  }
+
+  const evalPromise = controller.evaluate({ tabId }, '1 + 1');
+  const cb = pendingCallbacks.pop();
+  assert.ok(cb);
+  cb({ result: { value: 2 } });
+  assert.equal(await evalPromise, 2);
+
+  await controller.endSession();
+});
+
+test('Inspector.targetCrashed on child OOPIF session rejects only that child session commands', async (t) => {
+  const previousChrome = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previousChrome; });
+  const eventListeners = new Set();
+  const pendingBySession = new Map();
+  globalThis.chrome = {
+    runtime: {},
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: (target, method, _params, cb) => {
+        if (method === 'Runtime.evaluate') {
+          const key = target.sessionId || '';
+          const queue = pendingBySession.get(key) || [];
+          queue.push(cb);
+          pendingBySession.set(key, queue);
+          return;
+        }
+        cb({ result: { value: 'ok' } });
+      },
+      onEvent: {
+        addListener: (listener) => eventListeners.add(listener),
+        removeListener: (listener) => eventListeners.delete(listener),
+      },
+      onDetach: { addListener() {}, removeListener() {} },
+    },
+  };
+
+  const tabId = 1;
+  const controller = new CdpController();
+  controller.commandTimeoutMs = 5000;
+  await controller.beginSession(tabId);
+
+  const startedAt = Date.now();
+  const mainPending = controller.evaluate({ tabId }, 'main');
+  const crashedChildPending = controller.evaluate({ tabId, sessionId: 'child-oopif' }, 'crashed');
+  const otherChildPending = controller.evaluate({ tabId, sessionId: 'child-other' }, 'other');
+
+  for (const listener of eventListeners) {
+    listener({ tabId, sessionId: 'child-oopif' }, 'Inspector.targetCrashed', { status: 'crashed' });
+  }
+
+  await assert.rejects(crashedChildPending, (err) => {
+    assert.match(err.message, /탭 렌더러 충돌/);
+    assert.doesNotMatch(err.message, /응답 시간 초과/);
+    return true;
+  });
+  assert.ok(Date.now() - startedAt < 1000);
+
+  pendingBySession.get('')?.shift()?.({ result: { value: 'main-ok' } });
+  pendingBySession.get('child-other')?.shift()?.({ result: { value: 'other-ok' } });
+  assert.equal(await mainPending, 'main-ok');
+  assert.equal(await otherChildPending, 'other-ok');
+
+  const subsequentMain = controller.evaluate({ tabId }, 'after');
+  pendingBySession.get('')?.shift()?.({ result: { value: 'after-ok' } });
+  assert.equal(await subsequentMain, 'after-ok');
+
+  await controller.endSession();
+});

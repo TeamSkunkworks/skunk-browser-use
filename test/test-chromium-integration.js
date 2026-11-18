@@ -166,6 +166,14 @@ document.addEventListener('mousemove', (e) => { if (e.buttons) window.__events.p
 </script></body></html>`,
   '/drag-scroll-near': dragScrollPage(900, 1050, 2000),
   '/drag-scroll-far': dragScrollPage(50, 2400, 3000),
+  '/drag-label-scroll-far': `<html><body style="margin:0;height:3000px;position:relative">
+<input id="source" data-agy-ref="1" type="checkbox" style="position:absolute;left:20px;top:50px;width:0;height:0;padding:0;border:0;margin:0">
+<label for="source" style="position:absolute;left:20px;top:50px;width:120px;height:40px;background:#eee">source</label>
+<div id="target" data-agy-ref="2" style="position:absolute;left:20px;top:2400px;width:240px;height:200px;background:#cfc">target</div>
+<script>
+window.__events = [];
+for (const type of ['mousedown', 'mouseup']) document.addEventListener(type, (e) => window.__events.push(type + ':' + (e.target.id || e.target.tagName)));
+</script></body></html>`,
   '/quiet': `<html><body><h1>quiet</h1></body></html>`,
   '/log-document-a': `<html><body><script>console.error('PAGE_A_ERROR');</script></body></html>`,
   '/log-document-a-no-store': `<html><body><script>console.error('PAGE_A_ERROR');</script></body></html>`,
@@ -443,6 +451,22 @@ setTimeout(() => {
   '/blind-no-label': `<html><head><style>
   .blind { position: absolute; left: 0; top: 0; width: 1px; height: 1px; margin: 0; padding: 0; border: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 </style></head><body><main><input id="bare" class="blind" type="checkbox"><button>다음</button></main></body></html>`,
+  '/not-visible-click': `<html><body>
+<button style="position:absolute;inset:0 auto auto 0">원점</button>
+<button data-agy-ref="3" style="display:none">숨김</button>
+<button data-agy-ref="4" style="width:0;height:0;padding:0;border:0;display:block"></button>
+<button data-agy-ref="5" style="visibility:hidden">투명하지 않은 숨김</button>
+<script>document.addEventListener('click', () => { document.title = 'clicked'; });</script>
+</body></html>`,
+  '/zero-size-labelled-input': `<html><body>
+<label style="display:inline-block;padding:8px 16px"><input id="wrapped" data-agy-ref="10" type="checkbox" style="width:0;height:0;padding:0;border:0;margin:0"><span>약관 동의</span></label>
+<input id="linked" data-agy-ref="11" type="checkbox" style="width:0;height:0;padding:0;border:0;margin:0"><label for="linked" style="display:inline-block;padding:8px 16px">알림 동의</label>
+<label style="display:none"><input id="hidden-label" data-agy-ref="12" type="checkbox" style="width:0;height:0;padding:0;border:0;margin:0"><span>숨긴 라벨</span></label>
+</body></html>`,
+  '/painted-child-click': `<html><body style="margin:24px">
+<a id="icon-link" data-agy-ref="20" href="#icon" style="position:relative;display:block;width:0;height:0" onclick="event.preventDefault();document.body.dataset.icon='1'"><span style="position:absolute;left:-10px;top:-10px;width:24px;height:24px"></span></a>
+<button id="vis-btn" data-agy-ref="21" style="visibility:hidden;width:80px;height:32px;margin-top:32px" onclick="document.body.dataset.btn='1'"><span style="visibility:visible;display:inline-block;width:40px;height:20px">자식</span></button>
+</body></html>`,
   '/hidden-wrapper': `<html><body><main><button>보임</button><div style="opacity: 0"><input type="checkbox" aria-label="숨김 동의"></div><div style="opacity: 0"><p><input type="checkbox" aria-label="깊은 숨김 동의"></p></div></main></body></html>`,
   '/text-panels': `<html><body>
 <nav><a id="t1" href="#">소개</a> <a id="t2" href="#">가격</a></nav>
@@ -1498,6 +1522,25 @@ run('click: 실제 브라우저에서 마우스 이벤트로 버튼이 눌린다
     const result = await ctl.click(TAB_ID, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
     assert.equal(result.ok, true);
     assert.equal(await page.evaluate(() => document.body.dataset.clicked), '1');
+  }),
+);
+
+run('click_at: 뷰포트 밖 좌표를 거부하고 mousedown을 보내지 않는다', () =>
+  withController('/click', async ({ page, ctl }) => {
+    const { width, height } = await page.evaluate(() => {
+      window.__mouseDowns = 0;
+      document.addEventListener('mousedown', () => { window.__mouseDowns++; });
+      return { width: innerWidth, height: innerHeight };
+    });
+    for (const point of [{ x: -1, y: 1 }, { x: 1, y: -1 }, { x: width, y: 1 }, { x: 1, y: height }]) {
+      assert.deepEqual(await ctl.clickAt(TAB_ID, point), { ok: false, reason: 'out_of_view' });
+    }
+    assert.equal(await page.evaluate(() => window.__mouseDowns), 0);
+
+    const box = await page.locator('#b').boundingBox();
+    const result = await ctl.clickAt(TAB_ID, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+    assert.equal(result.ok, true);
+    assert.equal(await page.evaluate(() => window.__mouseDowns), 1);
   }),
 );
 
@@ -2630,6 +2673,42 @@ run('라벨이 없는 1×1 체크박스는 covered 대신 covered_by_label_missi
     assert.equal(result.ok, false, JSON.stringify(result));
     assert.equal(result.reason, 'covered_by_label_missing', JSON.stringify(result));
     assert.equal(await page.locator('#bare').isChecked(), false);
+  }),
+);
+
+run('숨김 또는 크기가 0인 ref는 not_visible을 반환하고 클릭하지 않는다', () =>
+  withController('/not-visible-click', async ({ page, ctl }) => {
+    for (const ref of ['3', '4', '5']) {
+      assert.deepEqual(await ctl.click(TAB_ID, { ref }), { ok: false, reason: 'not_visible' }, `ref ${ref}`);
+    }
+    assert.equal(await page.title(), '');
+  }),
+);
+
+run('크기가 0인 input이라도 보이는 라벨이 있으면 라벨을 눌러 체크되고, 라벨까지 숨겨졌을 때만 not_visible을 반환한다', () =>
+  withController('/zero-size-labelled-input', async ({ page, ctl }) => {
+    const wrapped = await ctl.click(TAB_ID, { ref: '10' });
+    assert.equal(wrapped.ok, true, JSON.stringify(wrapped));
+    assert.equal(await page.locator('#wrapped').isChecked(), true);
+
+    const linked = await ctl.click(TAB_ID, { ref: '11' });
+    assert.equal(linked.ok, true, JSON.stringify(linked));
+    assert.equal(await page.locator('#linked').isChecked(), true);
+
+    assert.deepEqual(await ctl.click(TAB_ID, { ref: '12' }), { ok: false, reason: 'not_visible' });
+    assert.equal(await page.locator('#hidden-label').isChecked(), false);
+  }),
+);
+
+run('자체 박스가 0×0이거나 visibility:hidden이어도 aim 지점에 보이는 자식이 있으면 클릭된다', () =>
+  withController('/painted-child-click', async ({ page, ctl }) => {
+    const iconClick = await ctl.click(TAB_ID, { ref: '20' });
+    assert.equal(iconClick.ok, true, JSON.stringify(iconClick));
+    assert.equal(await page.evaluate(() => document.body.dataset.icon), '1');
+
+    const btnClick = await ctl.click(TAB_ID, { ref: '21' });
+    assert.equal(btnClick.ok, true, JSON.stringify(btnClick));
+    assert.equal(await page.evaluate(() => document.body.dataset.btn), '1');
   }),
 );
 
@@ -4409,6 +4488,16 @@ run('drag: toRef 스크롤로 ref가 화면 밖으로 밀리면 누르지 않고
   }),
 );
 
+run('drag: 0×0 input의 라벨이 toRef 스크롤로 화면 밖으로 밀리면 scroll:false 경로는 out_of_view, drag는 source_scrolled_out_of_view를 반환한다', () =>
+  withController('/drag-label-scroll-far', async ({ page, ctl }) => {
+    const result = await ctl.drag(TAB_ID, { ref: 1, toRef: 2 });
+    assert.deepEqual(result, { ok: false, reason: 'source_scrolled_out_of_view' });
+    assert.deepEqual(await page.evaluate(() => window.__events), []);
+    const resolved = await ctl.withSession(TAB_ID, (target) => ctl.resolveRefPoint(target, { ref: 1, scroll: false }));
+    assert.deepEqual(resolved, { ok: false, reason: 'out_of_view' });
+  }),
+);
+
 run('drag: toRef 스크롤 뒤에도 ref가 보이면 옮겨진 시작점에서 눌러 ref를 드래그한다', () =>
   withController('/drag-scroll-near', async ({ page, ctl }) => {
     const result = await ctl.drag(TAB_ID, { ref: 1, toRef: 2 });
@@ -5176,4 +5265,51 @@ run('이미지맵(<img usemap> + <area href>) 링크를 수집해 관찰과 클�
     const clicked = await ctl.click(TAB_ID, { ref: area.ref });
     assert.equal(clicked.ok, true, JSON.stringify(clicked));
     assert.equal(await page.evaluate(() => window.__clickedArea), 'area1');
+  }));
+
+run('Page.crash 이후 evaluate는 응답 시간 초과를 기다리지 않고 탭 렌더러 충돌로 즉시 실패한다', () =>
+  withController('/quiet', async ({ ctl, session }) => {
+    const crashed = new Promise((resolve) => {
+      session.once('Inspector.targetCrashed', resolve);
+    });
+    session.send('Page.crash').catch(() => {});
+    await crashed;
+
+    const startedAt = Date.now();
+    await assert.rejects(
+      ctl.evaluate({ tabId: TAB_ID }, 'location.href'),
+      (err) => {
+        assert.match(err.message, /탭 렌더러 충돌/);
+        assert.doesNotMatch(err.message, /응답 시간 초과/);
+        return true;
+      },
+    );
+    const elapsedMs = Date.now() - startedAt;
+    assert.ok(elapsedMs < COMMAND_TIMEOUT_MS, `Expected immediate failure, took ${elapsedMs}ms`);
+  }));
+
+run('Page.crash 이후 내비게이션으로 복구되면 evaluate가 다시 성공한다', () =>
+  withController('/quiet', async ({ ctl, session }) => {
+    const crashed = new Promise((resolve) => {
+      session.once('Inspector.targetCrashed', resolve);
+    });
+    session.send('Page.crash').catch(() => {});
+    await crashed;
+
+    await assert.rejects(
+      ctl.evaluate({ tabId: TAB_ID }, 'location.href'),
+      (err) => {
+        assert.match(err.message, /탭 렌더러 충돌/);
+        assert.doesNotMatch(err.message, /응답 시간 초과/);
+        return true;
+      },
+    );
+
+    const loaded = new Promise((resolve) => {
+      session.once('Page.loadEventFired', resolve);
+    });
+    await session.send('Page.navigate', { url: `${base}/quiet` });
+    await loaded;
+
+    assert.equal(await ctl.evaluate({ tabId: TAB_ID }, 'document.body.textContent.trim()'), 'quiet');
   }));
