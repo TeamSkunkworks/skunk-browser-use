@@ -134,6 +134,7 @@ export function mcpRefusalText(reason) {
   if (reason === 'bridge_offline') return t('mcp.refusal.bridgeOffline');
   if (reason === 'agy_not_ready') return t('mcp.refusal.agyNotReady');
   if (reason === 'no_tab') return t('mcp.refusal.noTab');
+  if (reason === 'risky_host_blocked') return t('mcp.refusal.riskyHostBlocked');
   if (reason === 'empty_goal') return t('mcp.refusal.emptyGoal');
   return t('mcp.refusal.default');
 }

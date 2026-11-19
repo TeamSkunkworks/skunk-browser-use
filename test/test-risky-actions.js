@@ -322,6 +322,7 @@ test('cross-origin link clicks, javascript, and history back/forward trigger con
   });
   assert.equal(crossLink?.kind, 'new_origin');
   assert.equal(crossLink?.targetHost, 'other.example.com');
+  assert.equal(crossLink?.hostname, 'other.example.com');
 
   const jsAction = classifyRiskyAction({
     action: { action: 'javascript', code: 'location.href="https://evil.test"' },
@@ -499,6 +500,9 @@ test('form destinations are classified for ref and coordinate clicks', () => {
     assert.equal(classify(submit, coordinate)?.kind, 'new_origin');
     assert.equal(classify({ ...submit, text: '결제하기' }, coordinate)?.kind, 'risky_click');
     assert.equal(classify(submit, coordinate)?.targetHost, 'other.example.com');
+    assert.equal(classify(submit, coordinate)?.hostname, 'other.example.com');
+    assert.equal(classify({ ...submit, text: '결제하기' }, coordinate)?.hostname, 'other.example.com');
+    assert.equal(classify({ ...submit, resolvedFormAction: 'https://other.example.com./submit' }, coordinate)?.hostname, 'other.example.com');
     assert.equal(classify({ ...submit, resolvedFormAction: 'https://app.example.com/submit' }, coordinate), null);
     assert.equal(classify({ ...submit, resolvedFormAction: '' }, coordinate), null);
     assert.equal(classify({ ...submit, resolvedFormAction: 'javascript:alert(1)' }, coordinate), null);

@@ -1,0 +1,525 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { AgentLoop } from '../extension/agent/agent-loop.js';
+import { createRiskyState } from '../extension/agent/risky-actions.js';
+import {
+  RISKY_HOST_RULES_MAX,
+  matchRiskyHostRule,
+  normalizeRiskyHost,
+  normalizeRiskyHostRules,
+  riskyAllowCoversAction,
+  riskyHostBlocksRunStart,
+  riskyHostRuleForAction,
+  riskyHostnameOf,
+} from '../extension/risky-host-rules.js';
+
+const SHOP_URL = 'https://shop.example.com/cart';
+const PAY_BUTTON = { ref: 2, tag: 'button', text: '결제하기', flags: {} };
+const NEXT_BUTTON = { ref: 3, tag: 'button', text: '다음', flags: {} };
+const ENTER_FIELD = { ref: 4, tag: 'input', type: 'text', text: '', ariaLabel: '수량', flags: {}, enterFormAction: 'https://pay.example.com/checkout' };
+const ENTER_SUBMIT = { action: 'type', ref: 4, text: '2', press_enter: true };
+
+function snapshotAt(url) {
+  return { url, title: '', visibleText: '', interactiveElements: [] };
+}
+
+function loopWith(options = {}) {
+  return new AgentLoop({ cdpController: {}, ...options });
+}
+
+function enforce(loop, url, action, targetElement = null) {
+  return loop.enforceRiskyAction(snapshotAt(url), action, targetElement);
+}
+
+test('normalizeRiskyHost keeps only bare lowercase hostnames', () => {
+  assert.equal(normalizeRiskyHost(' Shop.Example.COM '), 'shop.example.com');
+  assert.equal(normalizeRiskyHost('한국.kr'), 'xn--3e0b707e.kr');
+  for (const raw of ['', null, 'https://shop.example.com', 'shop.example.com/cart', 'shop.example.com:8443', '*.example.com', 'shop example.com', 'user@example.com']) {
+    assert.equal(normalizeRiskyHost(raw), '', String(raw));
+  }
+});
+
+test('normalizeRiskyHostRules drops invalid entries, lets the last entry win for the same scope, and keeps scopes separate', () => {
+  assert.deepEqual(normalizeRiskyHostRules([
+    { host: 'Shop.example.com', mode: 'allow' },
+    { host: 'shop.example.com', mode: 'block' },
+    { host: 'shop.example.com', mode: 'confirm', includeSubdomains: true },
+    { host: 'shop.example.com', mode: 'bogus' },
+    { host: 'bad host', mode: 'allow' },
+    { host: 'x.example.com', mode: 'allow', includeSubdomains: 'yes' },
+  ]), [
+    { host: 'shop.example.com', mode: 'block', includeSubdomains: false },
+    { host: 'shop.example.com', mode: 'confirm', includeSubdomains: true },
+    { host: 'x.example.com', mode: 'allow', includeSubdomains: false },
+  ]);
+  assert.deepEqual(normalizeRiskyHostRules(undefined), []);
+});
+
+test('normalizeRiskyHostRules caps the stored rules at the maximum', () => {
+  const entries = Array.from({ length: RISKY_HOST_RULES_MAX + 5 }, (_, index) => ({ host: `h${index}.example.com`, mode: 'allow' }));
+  const rules = normalizeRiskyHostRules(entries);
+  assert.equal(rules.length, RISKY_HOST_RULES_MAX);
+  assert.equal(rules.at(-1).host, `h${RISKY_HOST_RULES_MAX - 1}.example.com`);
+});
+
+test('riskyHostnameOf returns the hostname only for http and https pages', () => {
+  assert.equal(riskyHostnameOf('https://Shop.Example.com/cart?x=1'), 'shop.example.com');
+  assert.equal(riskyHostnameOf('http://localhost:3000/'), 'localhost');
+  for (const raw of ['file:///tmp/a.html', 'chrome://settings', 'about:blank', 'not a url', '', undefined]) {
+    assert.equal(riskyHostnameOf(raw), '', String(raw));
+  }
+});
+
+test('trailing dots on hostnames do not change rule matching', () => {
+  assert.equal(normalizeRiskyHost('Pay.Example.com.'), 'pay.example.com');
+  assert.equal(normalizeRiskyHost('pay.example.com..'), 'pay.example.com');
+  assert.equal(riskyHostnameOf('https://pay.example.com./checkout'), 'pay.example.com');
+  assert.deepEqual(normalizeRiskyHostRules([{ host: 'pay.example.com.', mode: 'block' }]), [{ host: 'pay.example.com', mode: 'block', includeSubdomains: false }]);
+});
+
+test('matchRiskyHostRule matches exact hosts only unless includeSubdomains is set', () => {
+  const exact = { host: 'example.com', mode: 'allow', includeSubdomains: false };
+  const wide = { host: 'shop.example.com', mode: 'block', includeSubdomains: true };
+  assert.equal(matchRiskyHostRule([exact], 'example.com'), exact);
+  assert.equal(matchRiskyHostRule([exact], 'a.example.com'), null);
+  assert.equal(matchRiskyHostRule([wide], 'shop.example.com'), wide);
+  assert.equal(matchRiskyHostRule([wide], 'a.b.shop.example.com'), wide);
+  assert.equal(matchRiskyHostRule([wide], 'notshop.example.com'), null);
+  assert.equal(matchRiskyHostRule([wide], ''), null);
+});
+
+test('matchRiskyHostRule picks block over confirm over allow regardless of rule order', () => {
+  const rules = [
+    { host: 'shop.example.com', mode: 'allow', includeSubdomains: false },
+    { host: 'example.com', mode: 'confirm', includeSubdomains: true },
+    { host: 'pay.shop.example.com', mode: 'block', includeSubdomains: true },
+  ];
+  for (const ordered of [rules, [...rules].reverse()]) {
+    assert.equal(matchRiskyHostRule(ordered, 'shop.example.com').mode, 'confirm');
+    assert.equal(matchRiskyHostRule(ordered, 'other.example.com').mode, 'confirm');
+    assert.equal(matchRiskyHostRule(ordered, 'pay.shop.example.com').mode, 'block');
+  }
+});
+
+test('riskyHostRuleForAction checks the destination host for every action kind', () => {
+  const pay = [{ host: 'pay.example.com', mode: 'block', includeSubdomains: false }];
+  const shopRule = (mode) => ({ host: 'shop.example.com', mode, includeSubdomains: false });
+  assert.equal(riskyHostRuleForAction(pay, { kind: 'new_origin', hostname: 'pay.example.com' }, SHOP_URL).mode, 'block');
+  assert.equal(riskyHostRuleForAction(pay, { kind: 'risky_click', hostname: 'pay.example.com' }, SHOP_URL).mode, 'block');
+  assert.equal(riskyHostRuleForAction(pay, { kind: 'risky_click' }, SHOP_URL), null);
+  assert.equal(riskyHostRuleForAction([shopRule('allow')], { kind: 'new_origin', hostname: 'pay.example.com' }, SHOP_URL).mode, 'allow');
+  assert.equal(riskyHostRuleForAction([...pay, shopRule('allow')], { kind: 'risky_click', hostname: 'pay.example.com' }, SHOP_URL).mode, 'block');
+  assert.equal(riskyHostRuleForAction([shopRule('confirm'), { host: 'pay.example.com', mode: 'allow', includeSubdomains: false }], { kind: 'risky_click', hostname: 'pay.example.com' }, SHOP_URL).mode, 'confirm');
+});
+
+test('riskyAllowCoversAction covers only same-host interactions on a known http page', () => {
+  const click = { kind: 'risky_click', targetHost: 'shop.example.com' };
+  assert.equal(riskyAllowCoversAction(click, SHOP_URL), true);
+  assert.equal(riskyAllowCoversAction(click, SHOP_URL, ['http://shop.example.com/pay']), false);
+  assert.equal(riskyAllowCoversAction({ ...click, kind: 'payment_input' }, SHOP_URL), true);
+  assert.equal(riskyAllowCoversAction({ ...click, kind: 'new_origin' }, SHOP_URL), false);
+  assert.equal(riskyAllowCoversAction({ ...click, kind: 'javascript' }, SHOP_URL), false);
+  assert.equal(riskyAllowCoversAction({ ...click, targetHost: 'pay.example.com' }, SHOP_URL), false);
+  assert.equal(riskyAllowCoversAction(click, ''), false);
+  assert.equal(riskyAllowCoversAction(click, 'file:///tmp/a.html'), false);
+});
+
+test('a block rule refuses a risky click even when the global confirm setting is off', async () => {
+  const prompts = [];
+  const loop = loopWith({
+    riskyHostRules: [{ host: 'shop.example.com', mode: 'block' }],
+    onConfirmRisky: async () => {
+      prompts.push('called');
+      return 'allow';
+    },
+  });
+  const res = await enforce(loop, SHOP_URL, { action: 'click', ref: 2 }, PAY_BUTTON);
+  assert.equal(res.status, 'blocked');
+  assert.match(res.reason, /차단 규칙\(shop\.example\.com\)/);
+  assert.match(res.reason, /다시 시도하지 말고/);
+  assert.deepEqual(prompts, []);
+  assert.equal(loop.isStopped, false);
+});
+
+test('a block rule leaves ordinary clicks on the same host alone', async () => {
+  const loop = loopWith({ riskyHostRules: [{ host: 'shop.example.com', mode: 'block' }] });
+  assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'click', ref: 3 }, NEXT_BUTTON), { status: 'allow' });
+});
+
+test('a confirm rule asks before a risky click even when the global confirm setting is off', async () => {
+  const prompts = [];
+  const loop = loopWith({
+    riskyHostRules: [{ host: 'shop.example.com', mode: 'confirm' }],
+    onConfirmRisky: async (info) => {
+      prompts.push(info.kind);
+      return 'allow';
+    },
+  });
+  assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'click', ref: 2 }, PAY_BUTTON), { status: 'allow' });
+  assert.deepEqual(prompts, ['risky_click']);
+});
+
+test('without a rule and with the global confirm setting off, a risky click runs without asking', async () => {
+  const prompts = [];
+  const loop = loopWith({
+    onConfirmRisky: async () => {
+      prompts.push('called');
+      return 'stop';
+    },
+  });
+  assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'click', ref: 2 }, PAY_BUTTON), { status: 'allow' });
+  assert.deepEqual(prompts, []);
+});
+
+test('an allow rule skips the card for a risky click on the same host even with the global confirm setting on', async () => {
+  const prompts = [];
+  const loop = loopWith({
+    confirmRiskyActions: true,
+    riskyHostRules: [{ host: 'shop.example.com', mode: 'allow' }],
+    onConfirmRisky: async () => {
+      prompts.push('called');
+      return 'stop';
+    },
+  });
+  assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'click', ref: 2 }, PAY_BUTTON), { status: 'allow' });
+  assert.deepEqual(prompts, []);
+});
+
+test('an allow rule does not cover a link that only changes the scheme to http', async () => {
+  const prompts = [];
+  const loop = loopWith({
+    confirmRiskyActions: true,
+    riskyHostRules: [{ host: 'shop.example.com', mode: 'allow' }],
+    onConfirmRisky: async (info) => {
+      prompts.push(info.kind);
+      return 'skip';
+    },
+  });
+  const downgradeLink = { ref: 2, tag: 'a', text: '결제하기', flags: {}, resolvedHref: 'http://shop.example.com/pay' };
+  assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'click', ref: 2 }, downgradeLink), { status: 'skip' });
+  assert.deepEqual(prompts, ['risky_click']);
+});
+
+test('an allow rule still skips the card for a risky link to the same origin', async () => {
+  const loop = loopWith({
+    confirmRiskyActions: true,
+    riskyHostRules: [{ host: 'shop.example.com', mode: 'allow' }],
+    onConfirmRisky: async () => 'stop',
+  });
+  const sameOriginLink = { ref: 2, tag: 'a', text: '결제하기', flags: {}, resolvedHref: 'https://shop.example.com/pay' };
+  assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'click', ref: 2 }, sameOriginLink), { status: 'allow' });
+});
+
+test('a block rule on the form destination refuses Enter submit from a text field', async () => {
+  const loop = loopWith({ riskyHostRules: [{ host: 'pay.example.com', mode: 'block' }] });
+  const res = await enforce(loop, SHOP_URL, ENTER_SUBMIT, ENTER_FIELD);
+  assert.equal(res.status, 'blocked');
+  assert.match(res.reason, /차단 규칙\(pay\.example\.com\)/);
+  assert.match(res.reason, /입력 후 Enter 제출/);
+});
+
+test('Enter submit into a form on the same origin keeps the press_enter card', async () => {
+  const prompts = [];
+  const loop = loopWith({
+    confirmRiskyActions: true,
+    riskyHostRules: [{ host: 'pay.example.com', mode: 'block' }],
+    onConfirmRisky: async (info) => {
+      prompts.push(info.kind);
+      return 'skip';
+    },
+  });
+  const sameOriginField = { ...ENTER_FIELD, enterFormAction: 'https://shop.example.com/search' };
+  assert.deepEqual(await enforce(loop, SHOP_URL, ENTER_SUBMIT, sameOriginField), { status: 'skip' });
+  assert.deepEqual(prompts, ['press_enter']);
+});
+
+test('clicking a text field does not check the form destination it would submit to', async () => {
+  const loop = loopWith({ riskyHostRules: [{ host: 'pay.example.com', mode: 'block' }] });
+  assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'click', ref: 4 }, ENTER_FIELD), { status: 'allow' });
+});
+
+test('an allow rule does not skip the card for a cross-host navigation', async () => {
+  const prompts = [];
+  const loop = loopWith({
+    confirmRiskyActions: true,
+    riskyHostRules: [{ host: 'shop.example.com', mode: 'allow' }],
+    onConfirmRisky: async (info) => {
+      prompts.push(info.kind);
+      return 'skip';
+    },
+  });
+  assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'navigate', url: 'https://pay.example.com/checkout' }), { status: 'skip' });
+  assert.deepEqual(prompts, ['new_origin']);
+});
+
+test('a block rule on the destination refuses cross-host navigation even when the page host is allowed', async () => {
+  const prompts = [];
+  const loop = loopWith({
+    confirmRiskyActions: true,
+    riskyHostRules: [
+      { host: 'shop.example.com', mode: 'allow' },
+      { host: 'pay.example.com', mode: 'block' },
+    ],
+    onConfirmRisky: async () => {
+      prompts.push('called');
+      return 'allow';
+    },
+  });
+  const res = await enforce(loop, SHOP_URL, { action: 'navigate', url: 'https://pay.example.com/checkout' });
+  assert.equal(res.status, 'blocked');
+  assert.match(res.reason, /차단 규칙\(pay\.example\.com\)/);
+  assert.deepEqual(prompts, []);
+});
+
+test('a scheduled run stops at a confirm rule even when allowRisky is on', async () => {
+  const loop = loopWith({
+    isScheduled: true,
+    allowRisky: true,
+    riskyHostRules: [{ host: 'shop.example.com', mode: 'confirm' }],
+  });
+  const res = await enforce(loop, SHOP_URL, { action: 'click', ref: 2 }, PAY_BUTTON);
+  assert.equal(res.status, 'needs_confirm');
+  assert.equal(loop.isStopped, true);
+});
+
+test('a scheduled run stops at a risky click under an allow rule, with or without allowRisky', async () => {
+  for (const allowRisky of [false, true]) {
+    const loop = loopWith({
+      isScheduled: true,
+      allowRisky,
+      confirmRiskyActions: true,
+      riskyHostRules: [{ host: 'shop.example.com', mode: 'allow' }],
+    });
+    const res = await enforce(loop, SHOP_URL, { action: 'click', ref: 2 }, PAY_BUTTON);
+    assert.equal(res.status, 'needs_confirm', `allowRisky=${allowRisky}`);
+    assert.equal(loop.isStopped, true);
+  }
+});
+
+test('a block rule on the destination of observe_origin refuses the origin change', async () => {
+  const loop = loopWith({ riskyHostRules: [{ host: 'pay.example.com', mode: 'block' }] });
+  const res = await enforce(loop, '', { action: 'observe_origin', url: 'https://pay.example.com/checkout' });
+  assert.equal(res.status, 'blocked');
+});
+
+test('a block rule on the destination refuses cross-origin links and forms with the global confirm setting off', async () => {
+  const cases = [
+    ['submit form', { ref: 2, tag: 'button', text: '제출', flags: {}, resolvedFormAction: 'https://pay.example.com/checkout' }],
+    ['결제하기 form', { ref: 2, tag: 'button', text: '결제하기', flags: {}, resolvedFormAction: 'https://pay.example.com/checkout' }],
+    ['이동 link', { ref: 2, tag: 'a', text: '이동', flags: {}, resolvedHref: 'https://pay.example.com/checkout' }],
+    ['결제하기 link', { ref: 2, tag: 'a', text: '결제하기', flags: {}, resolvedHref: 'https://pay.example.com/checkout' }],
+  ];
+  for (const [label, target] of cases) {
+    const loop = loopWith({ confirmRiskyActions: false, riskyHostRules: [{ host: 'pay.example.com', mode: 'block' }] });
+    const res = await enforce(loop, SHOP_URL, { action: 'click', ref: 2 }, target);
+    assert.equal(res.status, 'blocked', label);
+    assert.match(res.reason, /차단 규칙\(pay\.example\.com\)/, label);
+  }
+});
+
+test('a trailing dot on the destination hostname does not slip past its block rule', async () => {
+  const rules = [{ host: 'pay.example.com', mode: 'block' }];
+  const dotted = 'https://pay.example.com./checkout';
+  assert.equal((await enforce(loopWith({ riskyHostRules: rules }), SHOP_URL, { action: 'click', ref: 2 }, { ref: 2, tag: 'a', text: '이동', flags: {}, resolvedHref: dotted })).status, 'blocked');
+  assert.equal((await enforce(loopWith({ riskyHostRules: rules }), SHOP_URL, { action: 'click', ref: 2 }, { ref: 2, tag: 'button', text: '결제하기', flags: {}, resolvedFormAction: dotted })).status, 'blocked');
+});
+
+test('an allow rule on the page does not auto-allow a risky click that goes to another host', async () => {
+  const prompts = [];
+  const loop = loopWith({
+    confirmRiskyActions: true,
+    riskyHostRules: [{ host: 'shop.example.com', mode: 'allow' }],
+    onConfirmRisky: async (info) => {
+      prompts.push(info.kind);
+      return 'skip';
+    },
+  });
+  const res = await enforce(loop, SHOP_URL, { action: 'click', ref: 2 }, { ref: 2, tag: 'a', text: '결제하기', flags: {}, resolvedHref: 'https://pay.example.com/checkout' });
+  assert.equal(res.status, 'skip');
+  assert.deepEqual(prompts, ['risky_click']);
+});
+
+const CANCEL_POINT = { tag: 'button', text: '취소', flags: {} };
+
+test('an allow rule skips a coordinate click whose target changes before it runs', async () => {
+  const inspected = [PAY_BUTTON, CANCEL_POINT];
+  const prompts = [];
+  const loop = loopWith({
+    confirmRiskyActions: true,
+    riskyHostRules: [{ host: 'shop.example.com', mode: 'allow' }],
+    cdpController: { inspectPoint: async () => inspected.shift() ?? null },
+    onConfirmRisky: async (info) => {
+      prompts.push(info.kind);
+      return 'allow';
+    },
+  });
+  assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'click_at', x: 10, y: 20 }), { status: 'skip' });
+  assert.deepEqual(prompts, []);
+});
+
+test('an allow rule runs a coordinate click without a card when the target is unchanged', async () => {
+  const prompts = [];
+  const loop = loopWith({
+    confirmRiskyActions: true,
+    riskyHostRules: [{ host: 'shop.example.com', mode: 'allow' }],
+    cdpController: { inspectPoint: async () => ({ ...PAY_BUTTON }) },
+    onConfirmRisky: async (info) => {
+      prompts.push(info.kind);
+      return 'allow';
+    },
+  });
+  assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'click_at', x: 10, y: 20 }), { status: 'allow' });
+  assert.deepEqual(prompts, []);
+});
+
+test('riskyAllowCoversAction leaves unverified clicks, unverified inputs, and history navigation to confirm', () => {
+  for (const kind of ['unverified_click', 'unverified_input', 'history_navigation']) {
+    assert.equal(riskyAllowCoversAction({ kind, targetHost: 'shop.example.com' }, SHOP_URL), false, kind);
+  }
+});
+
+test('an allow rule still asks before unnamed clicks, unverified inputs, and history navigation', async () => {
+  const prompts = [];
+  const loop = loopWith({
+    confirmRiskyActions: true,
+    riskyHostRules: [{ host: 'shop.example.com', mode: 'allow' }],
+    onConfirmRisky: async (info) => {
+      prompts.push(info.kind);
+      return 'skip';
+    },
+  });
+  assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'click', ref: 3 }), { status: 'skip' });
+  assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'type', ref: 4, text: 'hello' }), { status: 'skip' });
+  assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'history', go: 'back' }), { status: 'skip' });
+  assert.deepEqual(prompts, ['unverified_click', 'unverified_input', 'history_navigation']);
+});
+
+test('a block rule on the destination holds even when the destination origin was already confirmed or allowed for the run', async () => {
+  const blockRules = [{ host: 'pay.example.com', mode: 'block' }];
+  const loops = [
+    ['confirmed origin', () => {
+      const loop = loopWith({ riskyHostRules: blockRules });
+      loop.riskyState = createRiskyState({ confirmedOrigins: ['https://pay.example.com'] });
+      return loop;
+    }],
+    ['allowed host', () => loopWith({ riskyHostRules: blockRules, allowedHosts: ['pay.example.com'] })],
+  ];
+  const actions = [
+    ['navigate', { action: 'navigate', url: 'https://pay.example.com/checkout' }, null],
+    ['link', { action: 'click', ref: 2 }, { ref: 2, tag: 'a', text: '이동', flags: {}, resolvedHref: 'https://pay.example.com/checkout' }],
+    ['form', { action: 'click', ref: 2 }, { ref: 2, tag: 'button', text: '제출', flags: {}, resolvedFormAction: 'https://pay.example.com/checkout' }],
+  ];
+  for (const [setupLabel, makeLoop] of loops) {
+    for (const [label, action, target] of actions) {
+      const res = await enforce(makeLoop(), SHOP_URL, action, target);
+      assert.equal(res.status, 'blocked', `${setupLabel} ${label}`);
+      assert.match(res.reason, /차단 규칙\(pay\.example\.com\)/, `${setupLabel} ${label}`);
+    }
+  }
+});
+
+test('an allow rule on a confirmed destination does not skip the card for a risky click on the page', async () => {
+  const prompts = [];
+  const loop = loopWith({
+    confirmRiskyActions: true,
+    riskyHostRules: [{ host: 'pay.example.com', mode: 'allow' }],
+    onConfirmRisky: async (info) => {
+      prompts.push(info.kind);
+      return 'skip';
+    },
+  });
+  loop.riskyState = createRiskyState({ confirmedOrigins: ['https://pay.example.com'] });
+  const res = await enforce(loop, SHOP_URL, { action: 'click', ref: 2 }, { ref: 2, tag: 'a', text: '결제하기', flags: {}, resolvedHref: 'https://pay.example.com/checkout' });
+  assert.equal(res.status, 'skip');
+  assert.deepEqual(prompts, ['risky_click']);
+});
+
+test('a confirm rule on a confirmed destination asks before a risky click on the page', async () => {
+  const prompts = [];
+  const loop = loopWith({
+    riskyHostRules: [{ host: 'pay.example.com', mode: 'confirm' }],
+    onConfirmRisky: async (info) => {
+      prompts.push(info.kind);
+      return 'allow';
+    },
+  });
+  loop.riskyState = createRiskyState({ confirmedOrigins: ['https://pay.example.com'] });
+  assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'click', ref: 2 }, { ref: 2, tag: 'a', text: '결제하기', flags: {}, resolvedHref: 'https://pay.example.com/checkout' }), { status: 'allow' });
+  assert.deepEqual(prompts, ['risky_click']);
+});
+
+const PAY_CHECKOUT = 'https://pay.example.com/checkout';
+const PAY_LINK = { ref: 2, tag: 'a', text: '이동', flags: {}, resolvedHref: PAY_CHECKOUT };
+
+function confirmedPayLoop(options = {}) {
+  const loop = loopWith({ riskyHostRules: [{ host: 'pay.example.com', mode: 'confirm' }], ...options });
+  loop.riskyState = createRiskyState({ confirmedOrigins: ['https://pay.example.com'] });
+  return loop;
+}
+
+test('a confirm rule asks every time a confirmed destination is reached', async () => {
+  const prompts = [];
+  const loop = confirmedPayLoop({
+    onConfirmRisky: async (info) => {
+      prompts.push(`${info.kind} ${info.targetHost}`);
+      return 'allow';
+    },
+  });
+  assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'navigate', url: PAY_CHECKOUT }), { status: 'allow' });
+  assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'click', ref: 2 }, PAY_LINK), { status: 'allow' });
+  assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'navigate', url: PAY_CHECKOUT }), { status: 'allow' });
+  assert.deepEqual(prompts, Array(3).fill('host_rule_confirm pay.example.com'));
+});
+
+test('a scheduled run stops at a confirm rule on a confirmed destination, even when allowRisky is on', async () => {
+  const prompts = [];
+  for (const [action, target] of [[{ action: 'navigate', url: PAY_CHECKOUT }, null], [{ action: 'click', ref: 2 }, PAY_LINK]]) {
+    const loop = confirmedPayLoop({
+      isScheduled: true,
+      allowRisky: true,
+      onConfirmRisky: async () => {
+        prompts.push('called');
+        return 'allow';
+      },
+    });
+    assert.equal((await enforce(loop, SHOP_URL, action, target)).status, 'needs_confirm');
+    assert.equal(loop.isStopped, true);
+  }
+  assert.deepEqual(prompts, []);
+});
+
+test('a block rule on the current host leaves same-origin navigation alone', async () => {
+  const loop = loopWith({ riskyHostRules: [{ host: 'shop.example.com', mode: 'block' }] });
+  assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'navigate', url: 'https://shop.example.com/checkout' }), { status: 'allow' });
+});
+
+test('a blocked action in a batch stops the batch before the remaining actions run', async () => {
+  const loop = loopWith({ riskyHostRules: [{ host: 'pay.example.com', mode: 'block' }] });
+  const executed = [];
+  loop.executeAction = async (sub) => {
+    executed.push(sub.action);
+    return { ok: true };
+  };
+  const batch = {
+    action: 'batch',
+    reason: 'check out',
+    actions: [
+      { action: 'navigate', url: 'https://pay.example.com/checkout' },
+      { action: 'click', ref: 3 },
+    ],
+  };
+  const outcome = await loop.runBatch({ url: SHOP_URL, title: '', visibleText: '', interactiveElements: [NEXT_BUTTON] }, batch, 'check out');
+  assert.deepEqual(outcome, { ok: false });
+  assert.deepEqual(executed, []);
+  assert.equal(loop.history.at(-1).status, 'interrupted');
+  assert.match(loop.history.at(-1).reason, /1\/2 actions: host rule blocked risky action/);
+});
+
+test('riskyHostBlocksRunStart refuses an MCP run only when the current tab host is blocked', () => {
+  const block = normalizeRiskyHostRules([{ host: 'shop.example.com', mode: 'block', includeSubdomains: true }]);
+  assert.equal(riskyHostBlocksRunStart(block, SHOP_URL), true);
+  assert.equal(riskyHostBlocksRunStart(block, 'https://cart.shop.example.com/'), true);
+  assert.equal(riskyHostBlocksRunStart(block, 'https://other.example.com/'), false);
+  assert.equal(riskyHostBlocksRunStart(block, undefined), true);
+  assert.equal(riskyHostBlocksRunStart(normalizeRiskyHostRules([{ host: 'shop.example.com', mode: 'confirm' }]), undefined), false);
+});

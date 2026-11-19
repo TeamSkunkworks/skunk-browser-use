@@ -38,8 +38,10 @@ import { USER_INSTRUCTIONS_LIMIT, instructionsForRun } from './user-instructions
 import { EXPORTED_SETTING_KEYS, buildSettingsExport, parseSettingsFile } from './settings-transfer.js';
 import { createSecretVault } from './secret-values.js';
 import { createSiteNoteSettings } from './site-note-settings.js';
+import { createRiskyHostSettings } from './risky-host-settings.js';
 import { createSecretSettings, loadSecretEntries } from './secret-settings.js';
 import { parseAllowedHosts } from './agent/risky-actions.js';
+import { RISKY_HOST_RULES_KEY, normalizeRiskyHostRules, riskyHostBlocksRunStart } from './risky-host-rules.js';
 let previewPlanBeforeRun = false;
 let activeBatch = null;
 
@@ -156,6 +158,13 @@ const siteNoteCount = document.getElementById('siteNoteCount');
 const siteNoteFormError = document.getElementById('siteNoteFormError');
 const btnSaveSiteNote = document.getElementById('btnSaveSiteNote');
 const btnCancelSiteNote = document.getElementById('btnCancelSiteNote');
+const riskyHostList = document.getElementById('riskyHostList');
+const riskyHostInput = document.getElementById('riskyHostInput');
+const riskyHostMode = document.getElementById('riskyHostMode');
+const riskyHostSubdomains = document.getElementById('riskyHostSubdomains');
+const riskyHostFormError = document.getElementById('riskyHostFormError');
+const btnSaveRiskyHost = document.getElementById('btnSaveRiskyHost');
+const btnClearRiskyHost = document.getElementById('btnClearRiskyHost');
 const schedCmd = document.getElementById('schedCmd');
 const schedTitle = document.getElementById('schedTitle');
 const schedPrompt = document.getElementById('schedPrompt');
@@ -406,6 +415,17 @@ const siteNoteSettings = createSiteNoteSettings({
     cancelButton: btnCancelSiteNote,
   },
 });
+const riskyHostSettings = createRiskyHostSettings({
+  elements: {
+    list: riskyHostList,
+    hostInput: riskyHostInput,
+    modeInput: riskyHostMode,
+    subdomainsInput: riskyHostSubdomains,
+    error: riskyHostFormError,
+    saveButton: btnSaveRiskyHost,
+    cancelButton: btnClearRiskyHost,
+  },
+});
 async function refreshSecretVault() {
   secretVault = createSecretVault(await loadSecretEntries());
   secretVaultLoaded = true;
@@ -606,6 +626,7 @@ function renderLocale() {
   if (agyBadgeKey) setAgyBadge(t(agyBadgeKey), agyBadgeTone);
   secretSettings.refresh();
   siteNoteSettings.refresh();
+  riskyHostSettings.refresh();
   historyView.refresh();
   if (composerRetry) setAttachmentHint('');
   renderAttachmentStrip();
@@ -680,6 +701,7 @@ async function init() {
   renderUserInstructionsCount();
   await secretSettings.load();
   await siteNoteSettings.load();
+  await riskyHostSettings.load();
   chrome.storage?.onChanged?.addListener((changes, area) => {
     if (area !== 'local') return;
     if (changes.userInstructions && document.activeElement !== drawerUserInstructions) {
@@ -1135,6 +1157,17 @@ async function validateSubmitPrerequisites(goal, options) {
     return false;
   }
 
+  if (options.mcpGoal) {
+    const tab = await chrome.tabs.get(options.targetTabId).catch(() => null);
+    const stored = await chrome.storage.local.get(RISKY_HOST_RULES_KEY);
+    const rules = normalizeRiskyHostRules(stored[RISKY_HOST_RULES_KEY]);
+    const blocked = riskyHostBlocksRunStart(rules, tab?.url);
+    if (blocked) {
+      options.onRefused?.('risky_host_blocked');
+      return false;
+    }
+  }
+
   return true;
 }
 
@@ -1271,8 +1304,9 @@ async function executeAgentTurn(goal, turn, options) {
     } else {
       maxTokens = positiveTokenBudget(maxTokens);
     }
-    const { confirmRiskyActions: storedConfirmRisky, previewPlanBeforeRun: storedPreviewPlan } = await chrome.storage.local.get(['confirmRiskyActions', 'previewPlanBeforeRun']);
+    const { confirmRiskyActions: storedConfirmRisky, previewPlanBeforeRun: storedPreviewPlan, riskyHostRules: storedRiskyHostRules } = await chrome.storage.local.get(['confirmRiskyActions', 'previewPlanBeforeRun', RISKY_HOST_RULES_KEY]);
     const runConfirmRisky = storedConfirmRisky === true;
+    const runRiskyHostRules = normalizeRiskyHostRules(storedRiskyHostRules);
     const runPreviewPlan = !isScheduled && storedPreviewPlan === true;
 
 
@@ -1284,6 +1318,7 @@ async function executeAgentTurn(goal, turn, options) {
       maxDurationMs,
       maxTokens,
       confirmRiskyActions: runConfirmRisky,
+      riskyHostRules: runRiskyHostRules,
       allowRisky: options?.allowRisky === true,
       allowedHosts: options.mcpGoal ? [] : (options?.allowedHosts || []),
       onConfirmRisky: isScheduled ? null : (info) => promptUserRiskyConfirmation(turn, info),
@@ -1334,6 +1369,7 @@ async function executeAgentTurn(goal, turn, options) {
         applyToScheduled: applyUserInstructionsToScheduled,
       }),
       confirmRiskyActions: runConfirmRisky,
+      riskyHostRules: runRiskyHostRules,
       allowRisky: options?.allowRisky === true,
       allowedHosts: options?.allowedHosts || [],
       confirmedOrigins: options?.confirmedOrigins || resumed?.confirmedOrigins || [],

@@ -161,3 +161,11 @@ test('parse rejects a shortcut with an invalid resultSchema using a Korean error
   });
   assert.throws(() => parseSettingsFile(text), /[가-힣]/);
 });
+
+test('riskyHostRules is never exported and an imported riskyHostRules entry is ignored', () => {
+  const exported = buildSettingsExport({ ...storedSettings, riskyHostRules: [{ host: 'shop.example.com', mode: 'allow', includeSubdomains: true }] }, [], exportedAt);
+  assert.equal(Object.hasOwn(exported.settings, 'riskyHostRules'), false);
+  const tampered = { ...exported, settings: { ...exported.settings, riskyHostRules: [{ host: 'evil.example.com', mode: 'allow', includeSubdomains: true }] } };
+  const parsed = parseSettingsFile(JSON.stringify(tampered));
+  assert.equal(Object.hasOwn(parsed.settings, 'riskyHostRules'), false);
+});
