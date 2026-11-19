@@ -6591,3 +6591,92 @@ run('자식 프레임 읽기가 제한 시간을 넘기면 스냅샷을 캐시�
     }
   }),
 );
+
+run('최상위 뷰포트 밖으로 일부 나간 같은 출처 iframe 안 버튼 ref 클릭은 뷰포트 안 지점을 클릭하거나 out_of_view 등 실패를 반환한다 (#1061)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const setupFrame = async (hostHtml, childHtml) => {
+      await page.setContent(hostHtml);
+      await page.waitForFunction(() => Boolean(document.getElementById('f')?.contentDocument?.body));
+      const childFrame = page.frames().find((frame) => frame !== page.mainFrame());
+      assert.ok(childFrame, '같은 출처 iframe을 찾지 못했습니다');
+      await childFrame.setContent(childHtml);
+      return childFrame;
+    };
+
+    const fixedTopFrame = await setupFrame(
+      '<body style="margin:0"><iframe id="f" src="/quiet" style="position:fixed;left:20px;top:-80px;width:420px;height:220px;border:0"></iframe></body>',
+      `<body style="margin:0">
+        <button id="straddle" type="button" style="position:absolute;left:20px;top:40px;width:160px;height:60px" onclick="window.__straddleClicked = (window.__straddleClicked || 0) + 1">StraddleTop</button>
+        <button id="above" type="button" style="position:absolute;left:200px;top:10px;width:160px;height:50px" onclick="window.__aboveClicked = (window.__aboveClicked || 0) + 1">AboveTop</button>
+      </body>`,
+    );
+
+    let snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const straddleTop = snapshot.interactiveElements.find((el) => el.text === 'StraddleTop');
+    const aboveTop = snapshot.interactiveElements.find((el) => el.text === 'AboveTop');
+    assert.ok(straddleTop && aboveTop, JSON.stringify(snapshot.interactiveElements));
+
+    const straddleNoScroll = await ctl.withSession(TAB_ID, (target) =>
+      ctl.resolveRefPoint(target, { ref: straddleTop.ref, scroll: false, rejectDisabled: true }),
+    );
+    assert.equal(straddleNoScroll.ok, false, JSON.stringify(straddleNoScroll));
+    assert.equal(straddleNoScroll.reason, 'out_of_view', JSON.stringify(straddleNoScroll));
+
+    const straddleClick = await ctl.click(TAB_ID, { ref: straddleTop.ref });
+    assert.equal(straddleClick.ok, true, JSON.stringify(straddleClick));
+    assert.equal(await fixedTopFrame.evaluate(() => window.__straddleClicked), 1);
+
+    const aboveNoScroll = await ctl.withSession(TAB_ID, (target) =>
+      ctl.resolveRefPoint(target, { ref: aboveTop.ref, scroll: false, rejectDisabled: true }),
+    );
+    assert.equal(aboveNoScroll.ok, false, JSON.stringify(aboveNoScroll));
+    assert.equal(aboveNoScroll.reason, 'out_of_view', JSON.stringify(aboveNoScroll));
+
+    const aboveClick = await ctl.click(TAB_ID, { ref: aboveTop.ref });
+    assert.equal(aboveClick.ok, false, JSON.stringify(aboveClick));
+    assert.equal(await fixedTopFrame.evaluate(() => window.__aboveClicked || 0), 0);
+
+    const fixedLeftFrame = await setupFrame(
+      '<body style="margin:0"><iframe id="f" src="/quiet" style="position:fixed;left:-80px;top:120px;width:220px;height:200px;border:0"></iframe></body>',
+      `<body style="margin:0">
+        <button id="straddle-left" type="button" style="position:absolute;left:40px;top:20px;width:60px;height:50px" onclick="window.__leftClicked = (window.__leftClicked || 0) + 1">StraddleLeft</button>
+      </body>`,
+    );
+
+    snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const straddleLeft = snapshot.interactiveElements.find((el) => el.text === 'StraddleLeft');
+    assert.ok(straddleLeft, JSON.stringify(snapshot.interactiveElements));
+
+    const leftNoScroll = await ctl.withSession(TAB_ID, (target) =>
+      ctl.resolveRefPoint(target, { ref: straddleLeft.ref, scroll: false, rejectDisabled: true }),
+    );
+    assert.equal(leftNoScroll.ok, false, JSON.stringify(leftNoScroll));
+    assert.equal(leftNoScroll.reason, 'out_of_view', JSON.stringify(leftNoScroll));
+
+    const leftClick = await ctl.click(TAB_ID, { ref: straddleLeft.ref });
+    assert.equal(leftClick.ok, true, JSON.stringify(leftClick));
+    assert.equal(await fixedLeftFrame.evaluate(() => window.__leftClicked), 1);
+
+    const scrolledFrame = await setupFrame(
+      '<body style="margin:0;height:2000px"><iframe id="f" src="/quiet" style="position:absolute;left:20px;top:300px;width:420px;height:220px;border:0"></iframe></body>',
+      `<body style="margin:0">
+        <button id="scrolled-straddle" type="button" style="position:absolute;left:20px;top:40px;width:160px;height:60px" onclick="window.__scrolledClicked = (window.__scrolledClicked || 0) + 1">ScrolledStraddle</button>
+      </body>`,
+    );
+    await page.evaluate(() => window.scrollTo(0, 380));
+
+    snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const scrolledStraddle = snapshot.interactiveElements.find((el) => el.text === 'ScrolledStraddle');
+    assert.ok(scrolledStraddle, JSON.stringify(snapshot.interactiveElements));
+
+    const scrolledNoScroll = await ctl.withSession(TAB_ID, (target) =>
+      ctl.resolveRefPoint(target, { ref: scrolledStraddle.ref, scroll: false, rejectDisabled: true }),
+    );
+    assert.equal(scrolledNoScroll.ok, false, JSON.stringify(scrolledNoScroll));
+    assert.equal(scrolledNoScroll.reason, 'out_of_view', JSON.stringify(scrolledNoScroll));
+
+    const scrolledClick = await ctl.click(TAB_ID, { ref: scrolledStraddle.ref });
+    assert.equal(scrolledClick.ok, true, JSON.stringify(scrolledClick));
+    assert.equal(await scrolledFrame.evaluate(() => window.__scrolledClicked), 1);
+  }),
+);
