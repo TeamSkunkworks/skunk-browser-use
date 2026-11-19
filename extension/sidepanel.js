@@ -1217,13 +1217,15 @@ function prepareSubmitUI(goal, options) {
 async function executeAgentTurn(goal, turn, options) {
   const resumed = options?.resumeFrom || null;
   const runGoal = resumed && !resumed.historyRetry ? resumed.goal : goal;
-  if (resumed?.historyRetry) {
+  if (resumed?.historyRetry || options?.isolateConversation) {
     bridgeClient.endConversation(conversationId);
     preparedStandby = false;
     conversationId = newConversationId();
     threadTurns = [];
   }
-  const priorTurns = resumed?.historyRetry ? [] : threadTurns.filter((entry) => entry !== resumed?.entry).slice(-4);
+  const priorTurns = resumed?.historyRetry || options?.isolateConversation
+    ? []
+    : threadTurns.filter((entry) => entry !== resumed?.entry).slice(-4);
   const replayPath = resumed ? null : options?.replayPath || null;
 
   const isScheduled = Boolean(options?.isScheduled);
@@ -1325,10 +1327,12 @@ async function executeAgentTurn(goal, turn, options) {
     const reply = redactReply(describeRunResult(result));
     turn.replayPath = reply.ok && !resumed ? result.replayPath || null : null;
     if (reply.metrics) turn.metrics = reply.metrics;
-    const entry = { goal: runGoal, result: reply.text };
-    threadTurns = threadTurns.filter((item) => item !== resumed?.entry);
-    threadTurns.push(entry);
-    if (threadTurns.length > 8) threadTurns.shift();
+    const entry = options?.isolateConversation ? null : { goal: runGoal, result: reply.text };
+    if (entry) {
+      threadTurns = threadTurns.filter((item) => item !== resumed?.entry);
+      threadTurns.push(entry);
+      if (threadTurns.length > 8) threadTurns.shift();
+    }
     turn.resumeFrom = {
       goal: runGoal,
       history: loop.history,
@@ -1350,6 +1354,11 @@ async function executeAgentTurn(goal, turn, options) {
   } finally {
     if (options.useSelectedTab) selectedTargetTabId = null;
     if (currentAgentLoop === loop) currentAgentLoop = null;
+    if (options?.isolateConversation) {
+      bridgeClient.endConversation(conversationId);
+      conversationId = newConversationId();
+      threadTurns = [];
+    }
     runActive = false;
     preparedStandby = false;
     setRunningUI(false);
@@ -2591,10 +2600,10 @@ function hideSlashPopup() {
   slashPopup.classList.add('hidden');
 }
 
-async function runBatchShortcut(item, rows) {
+async function runBatchShortcut(item, rows, options = {}) {
   if (activeBatch || runActive || currentAgentLoop?.isRunning) return;
-  let allowedHosts;
-  if (confirmRiskyActions && allowedHostsInput) {
+  let allowedHosts = options.allowedHosts;
+  if (allowedHosts === undefined && confirmRiskyActions && allowedHostsInput) {
     try {
       allowedHosts = parseAllowedHosts(allowedHostsInput.value);
       allowedHostsInput.value = '';
@@ -2610,60 +2619,74 @@ async function runBatchShortcut(item, rows) {
   await refreshSecretVault().catch(() => {});
 
   try {
-    const { results } = await runBatchSequentially({
-      rows,
-      isCancelled: () => batchState.cancelled,
-      runRow: async (row) => {
-        let reply = null;
-        let savedThread = null;
-        let refusedReason = null;
-        const started = await handleUserSubmit(row.prompt, {
-          note: t('slash.batchRowNote', { command: item.command, row: row.index, total: rows.length }),
-          allowedHosts,
-          forceNewThread: true,
-          batchMeta: {
-            batchId,
-            rowIndex: row.index,
-            totalRows: rows.length,
-            input: secretVault.redact(row.input),
-          },
-          onComplete: (info) => { reply = info; },
-          onRefused: (reason) => { refusedReason = reason; },
-          onSaved: (thread) => { savedThread = thread; },
-        });
-        if (!started) {
+    let results;
+    try {
+      ({ results } = await runBatchSequentially({
+        rows,
+        isCancelled: () => batchState.cancelled,
+        runRow: async (row) => {
+          let reply = null;
+          let savedThread = null;
+          let refusedReason = null;
+          const started = await handleUserSubmit(row.prompt, {
+            note: t('slash.batchRowNote', { command: item.command, row: row.index, total: rows.length }),
+            allowedHosts,
+            forceNewThread: true,
+            isolateConversation: true,
+            batchMeta: {
+              batchId,
+              rowIndex: row.index,
+              totalRows: rows.length,
+              input: secretVault.redact(row.input),
+            },
+            onComplete: (info) => { reply = info; },
+            onRefused: (reason) => { refusedReason = reason; },
+            onSaved: (thread) => { savedThread = thread; },
+          });
+          if (!started) {
+            return {
+              ok: false,
+              outcome: refusedReason === 'stopped' ? 'stopped' : 'error',
+              text: refusedReason || '',
+              threadId: null,
+              abortBatch: true,
+            };
+          }
+          const savedTurn = savedThread?.turns?.at(-1);
           return {
-            ok: false,
-            outcome: refusedReason === 'stopped' ? 'stopped' : 'error',
-            text: refusedReason || '',
-            threadId: null,
-            abortBatch: true,
+            ok: Boolean(reply?.ok),
+            outcome: reply?.ok ? 'done' : (reply?.outcome || 'error'),
+            text: reply?.text || '',
+            stepCount: savedTurn?.stepCount || 0,
+            threadId: savedThread?.id ?? null,
           };
-        }
-        const savedTurn = savedThread?.turns?.at(-1);
-        return {
-          ok: Boolean(reply?.ok),
-          outcome: reply?.ok ? 'done' : (reply?.outcome || 'error'),
-          text: reply?.text || '',
-          stepCount: savedTurn?.stepCount || 0,
-          threadId: savedThread?.id ?? null,
-        };
-      },
-    });
+        },
+      }));
+    } finally {
+      bridgeClient.endConversation(conversationId);
+      preparedStandby = false;
+      conversationId = newConversationId();
+      threadTurns = [];
+      historyThreadId = null;
+    }
     const batchRows = results.map((row) => ({
       ...row,
       input: secretVault.redact(row.input),
       result: secretVault.redact(row.result),
     }));
-    await runHistoryStore.recordBatch({
-      goal: t('slash.batchSummaryGoal', { command: item.command, count: rows.length }),
-      command: item.command,
-      totalRows: rows.length,
-      rows: batchRows,
-      outcome: summarizeBatchOutcome(batchRows),
-      createdAt,
-      now: Date.now(),
-    });
+    try {
+      await runHistoryStore.recordBatch({
+        goal: t('slash.batchSummaryGoal', { command: item.command, count: rows.length }),
+        command: item.command,
+        totalRows: rows.length,
+        rows: batchRows,
+        outcome: summarizeBatchOutcome(batchRows),
+        createdAt,
+        now: Date.now(),
+      });
+    } catch (err) {
+      if (err?.message) setAttachmentHint(err.message);
+    }
   } finally {
     if (activeBatch === batchState) activeBatch = null;
   }
@@ -2816,6 +2839,11 @@ function openSlashFill(item, range) {
       return;
     }
 
+    if (activeBatch || runActive || currentAgentLoop?.isRunning || submitAwaitingCheck) {
+      error.textContent = t('refuse.busy');
+      return;
+    }
+
     const sharedValues = {};
     for (const [name, entry] of controls) {
       if (name !== batchSlotName) sharedValues[name] = entry.el.value;
@@ -2831,14 +2859,21 @@ function openSlashFill(item, range) {
       error.textContent = prepared.error;
       return;
     }
+    let allowedHosts;
+    if (confirmRiskyActions && allowedHostsInput) {
+      try {
+        allowedHosts = parseAllowedHosts(allowedHostsInput.value);
+      } catch (err) {
+        error.textContent = err.message;
+        setAttachmentHint(err.message);
+        return;
+      }
+      allowedHostsInput.value = '';
+    }
     promptInput.setRangeText('', range.start, range.end, 'end');
     resizePromptInput();
     hideSlashPopup();
-    if (prepared.rows.length === 1) {
-      handleUserSubmit(prepared.rows[0].prompt);
-      return;
-    }
-    runBatchShortcut(item, prepared.rows);
+    void runBatchShortcut(item, prepared.rows, { allowedHosts }).catch(() => {});
   };
   slashPopupList.appendChild(form);
   controls.get(slots[0].name)?.el.focus();
