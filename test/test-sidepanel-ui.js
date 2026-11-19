@@ -3429,3 +3429,72 @@ run('예약 실행: 회차 완료 시 파일로 저장 옵션, 첫 사용 안내
     assert.strictEqual(downloads.length, 2);
   });
 });
+
+run('실행 범위: 읽기 전용으로 줄이면 확인 없이 바로 적용되고, 브라우저 이상으로 넓히면 확인을 받으며, 실행 중에는 바꿀 수 없다', () => {
+  let markQueryArrived;
+  const queryArrived = new Promise((resolve) => {
+    markQueryArrived = resolve;
+  });
+  return openSidepanel({
+    bridge: bridgeHandler((ws, msg) => {
+      markQueryArrived(() => ws.send(JSON.stringify({
+        type: 'action_result',
+        id: msg.id,
+        success: true,
+        action: { action: 'done', message: '완료' },
+        usage: { totalTokens: 42 },
+      })));
+    }),
+  }, async (page) => {
+    await waitForReady(page);
+    assert.strictEqual(await page.inputValue('#composerScopeSelect'), 'browser');
+    assert.strictEqual(await page.locator('#composerScopeChip').evaluate((el) => el.classList.contains('is-elevated')), false);
+
+    await page.evaluate(() => {
+      window.__confirmCalls = [];
+      window.__confirmAnswer = false;
+      window.confirm = (msg) => {
+        window.__confirmCalls.push(msg);
+        return window.__confirmAnswer;
+      };
+    });
+
+    await page.selectOption('#composerScopeSelect', 'read-only');
+    assert.strictEqual(await page.evaluate(() => window.__confirmCalls.length), 0);
+    assert.strictEqual(await page.inputValue('#composerScopeSelect'), 'read-only');
+    assert.strictEqual(await page.locator('#composerScopeChip').evaluate((el) => el.classList.contains('is-elevated')), false);
+
+    await page.selectOption('#composerScopeSelect', 'browser');
+    assert.strictEqual(await page.evaluate(() => window.__confirmCalls.length), 1);
+    assert.strictEqual(await page.inputValue('#composerScopeSelect'), 'read-only');
+
+    await page.evaluate(() => { window.__confirmAnswer = true; });
+    await page.selectOption('#composerScopeSelect', 'browser');
+    assert.strictEqual(await page.evaluate(() => window.__confirmCalls.length), 2);
+    assert.strictEqual(await page.inputValue('#composerScopeSelect'), 'browser');
+
+    await page.selectOption('#composerScopeSelect', 'read-only');
+    await page.fill('#promptInput', '페이지 요약해줘');
+    await page.press('#promptInput', 'Enter');
+    await page.waitForFunction(() => document.getElementById('composerScopeSelect')?.disabled === true);
+    const finishQuery = await queryArrived;
+    finishQuery();
+    await waitForText(page, '.turn-answer', '완료');
+    await page.waitForFunction(() => document.getElementById('composerScopeSelect')?.disabled === false);
+  });
+});
+
+run('이미지 첨부: 읽기 전용 범위에서도 보내지 않고 실행 범위 안내를 띄우며 첨부를 남긴다', () => {
+  const received = [];
+  return openSidepanel({ bridge: recordAnswer(received, '확인했습니다.'), storage: { execScope: 'read-only' } }, async (page) => {
+    await waitForReady(page);
+    await pasteImages(page, [{ width: 320, height: 200 }]);
+    await waitForCount(page, '.attachment-item', 1);
+    await page.fill('#promptInput', '이 화면 설명해줘');
+    await page.press('#promptInput', 'Enter');
+    await waitForText(page, '#attachmentHint', '이미지 첨부는 로컬 조회 또는 전체 허용 범위에서만');
+    assert.strictEqual(await page.locator('.user-msg').count(), 0);
+    assert.strictEqual(await page.locator('.attachment-item').count(), 1);
+    assert.strictEqual(received.some((msg) => msg.type === 'query_action'), false);
+  });
+});

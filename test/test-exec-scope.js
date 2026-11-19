@@ -83,15 +83,21 @@ const TINY_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYP
 
 function testScopeDefinitions() {
   console.log('\n[TEST] execution scopes normalize and list their local actions...');
-  assert.deepStrictEqual(EXEC_SCOPES, ['browser', 'local-read', 'full']);
+  assert.deepStrictEqual(EXEC_SCOPES, ['read-only', 'browser', 'local-read', 'full']);
   assert.strictEqual(normalizeExecScope(undefined), 'browser');
   assert.strictEqual(normalizeExecScope('shell'), 'browser');
+  assert.strictEqual(normalizeExecScope('read-only'), 'read-only');
   assert.strictEqual(normalizeExecScope('full'), 'full');
+  assert.deepStrictEqual([...localActionsFor('read-only')], []);
   assert.deepStrictEqual([...localActionsFor('browser')], []);
   assert.deepStrictEqual([...localActionsFor('local-read')], ['system_info', 'list_dir', 'read_file']);
   assert.deepStrictEqual([...localActionsFor('full')], ['system_info', 'list_dir', 'read_file', 'write_file', 'shell']);
+  assert.strictEqual(isWiderScope('browser', 'read-only'), true);
+  assert.strictEqual(isWiderScope('local-read', 'read-only'), true);
   assert.strictEqual(isWiderScope('local-read', 'browser'), true);
   assert.strictEqual(isWiderScope('full', 'local-read'), true);
+  assert.strictEqual(isWiderScope('read-only', 'browser'), false);
+  assert.strictEqual(isWiderScope('read-only', 'read-only'), false);
   assert.strictEqual(isWiderScope('browser', 'full'), false);
   assert.strictEqual(isWiderScope('full', 'full'), false);
   console.log('✓ scope lists, normalization, and widening checks pass.');
@@ -99,6 +105,54 @@ function testScopeDefinitions() {
 
 function testScopedActionValidation() {
   console.log('\n[TEST] each scope accepts only its own actions...');
+  const readOnlyAllowed = [
+    { action: 'snapshot' },
+    { action: 'read' },
+    { action: 'extract_table' },
+    { action: 'find', query: 'price' },
+    { action: 'find_search' },
+    { action: 'list_tabs' },
+    { action: 'list_tools' },
+    { action: 'read_console' },
+    { action: 'read_network' },
+    { action: 'wait', timeoutMs: 500 },
+    { action: 'scroll', direction: 'down', amount: 300 },
+    { action: 'hover', ref: 1 },
+    { action: 'done', message: 'summary' },
+  ];
+  for (const payload of readOnlyAllowed) {
+    assert.strictEqual(extractAndValidateAction(JSON.stringify({ ...payload, reason: 'ok' }), 'read-only').action, payload.action);
+  }
+  const readOnlyDisallowed = [
+    { action: 'click', ref: 1 },
+    { action: 'click_at', x: 10, y: 20 },
+    { action: 'double_click', ref: 1 },
+    { action: 'right_click', ref: 1 },
+    { action: 'drag', ref: 1, toRef: 2 },
+    { action: 'type', ref: 1, text: 'hi' },
+    { action: 'form_input', ref: 1, text: 'hi' },
+    { action: 'press_key', key: 'Enter' },
+    { action: 'navigate', url: 'https://example.com' },
+    { action: 'new_tab', url: 'https://example.com' },
+    { action: 'close_tab' },
+    { action: 'switch_tab', tabId: 1 },
+    { action: 'history', go: 'back' },
+    { action: 'javascript', code: 'return 1' },
+    { action: 'upload', ref: 1, path: '/tmp/a.txt' },
+    { action: 'dialog', accept: true },
+    { action: 'save_pdf' },
+    { action: 'call_tool', tool: 'search' },
+    { action: 'batch', actions: [{ action: 'scroll', direction: 'down', amount: 100 }] },
+    { action: 'system_info' },
+    { action: 'list_dir', path: '/tmp' },
+    { action: 'read_file', path: '/tmp/x' },
+    { action: 'write_file', path: '/tmp/x', content: 'x' },
+    { action: 'shell', command: 'echo 1' },
+  ];
+  for (const payload of readOnlyDisallowed) {
+    assert.throws(() => extractAndValidateAction(JSON.stringify({ ...payload, reason: 'no' }), 'read-only'), /not allowed/, payload.action);
+  }
+
   const browserOnly = ['system_info', 'list_dir', 'read_file', 'write_file', 'shell'];
   for (const name of browserOnly) {
     assert.throws(() => extractAndValidateAction(JSON.stringify({ action: name, path: '/tmp/x', command: 'x', content: 'x' }), 'browser'), /not allowed/, name);
@@ -130,6 +184,22 @@ function testScopedActionValidation() {
 
 function testScopedSchemaAndPreamble() {
   console.log('\n[TEST] schema and preamble follow the scope...');
+  const readOnlyBrowserSchema = actionSchemaFor('read-only');
+  assert.strictEqual(batchActionsFor('read-only').size, 0);
+  assert.strictEqual(readOnlyBrowserSchema.properties.actions, undefined);
+  assert.ok(readOnlyBrowserSchema.properties.action.enum.includes('snapshot'));
+  assert.ok(!readOnlyBrowserSchema.properties.action.enum.includes('click'));
+  assert.ok(!readOnlyBrowserSchema.properties.action.enum.includes('navigate'));
+  assert.ok(!readOnlyBrowserSchema.properties.action.enum.includes('batch'));
+
+  const readOnlyBrowser = buildSessionPreamble({ goal: 'G', scope: 'read-only' });
+  assert.ok(readOnlyBrowser.includes('This run is read-only.'));
+  assert.ok(!readOnlyBrowser.includes('- click {'));
+  assert.ok(!readOnlyBrowser.includes('- navigate {'));
+  assert.ok(!readOnlyBrowser.includes('- javascript {'));
+  assert.ok(!readOnlyBrowser.includes('- batch {'));
+  assert.ok(readOnlyBrowser.includes('- extract_table {'));
+
   assert.deepStrictEqual(actionSchemaFor('browser'), ACTION_SCHEMA);
   const fullSchema = actionSchemaFor('full');
   assert.ok(fullSchema.properties.action.enum.includes('shell'));
@@ -1068,6 +1138,7 @@ async function testSecretTokenFileIsProtected() {
 
 async function testImageViewerOnlyWithAttachmentsOutsideBrowser() {
   console.log('\n[TEST] image attachments open the view tool only for local-read and full runs...');
+  assert.strictEqual(imageAttachmentsAllowed('read-only'), false);
   assert.strictEqual(imageAttachmentsAllowed('browser'), false);
   assert.strictEqual(imageAttachmentsAllowed('local-read'), true);
   assert.strictEqual(imageAttachmentsAllowed('full'), true);
@@ -1094,6 +1165,10 @@ async function testImageViewerOnlyWithAttachmentsOutsideBrowser() {
   } finally {
     await plain.close();
   }
+
+  const refusedReadOnly = new AgySession({ scope: 'read-only', attachments: [image], agyPath: process.env.AGY_PATH });
+  await assert.rejects(refusedReadOnly.start(), (err) => err.message === IMAGE_ATTACHMENT_SCOPE_MESSAGE);
+  assert.strictEqual(refusedReadOnly.dir, '', 'The refusal happens before any session directory exists');
 
   const refused = new AgySession({ scope: 'browser', attachments: [image], agyPath: process.env.AGY_PATH });
   await assert.rejects(refused.start(), (err) => err.message === IMAGE_ATTACHMENT_SCOPE_MESSAGE);
