@@ -17649,6 +17649,40 @@ async function testBridgeClientConcurrentCheckStatusWithUniqueIdsResolvesBoth() 
   console.log('✓ Concurrent checkAgyStatus calls send unique request ids and both resolve.');
 }
 
+async function testForcedStatusCheckOutlivesDefaultTimeout() {
+  console.log('\n[TEST] Forced agy status check is not cut off at the default status timeout...');
+  const { mock } = await import('node:test');
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const socket = installFakeWebSocket();
+  try {
+    const client = new BridgeClient({ token: 't' });
+    await client.connect();
+    mock.timers.enable({ apis: ['setTimeout'] });
+    const plain = trackSettlement(client.checkAgyStatus());
+    const forced = trackSettlement(client.checkAgyStatus({ force: true }));
+    const forcedRequest = socket.FakeWebSocket.latest.sent.at(-1);
+    mock.timers.tick(17000);
+    await flush();
+    assert.strictEqual(plain.status, 'rejected');
+    assert.match(plain.error.message, /상태 확인 응답 시간 초과/);
+    assert.strictEqual(forced.status, 'pending', 'A forced check outlives the default timeout while it queues behind an agy check');
+    mock.timers.tick(15000);
+    await flush();
+    assert.strictEqual(forced.status, 'pending', 'A forced check still waits for its reply after 32s');
+    socket.FakeWebSocket.latest.onmessage({
+      data: JSON.stringify({ type: 'status_result', id: forcedRequest.id, installed: true, loggedIn: true }),
+    });
+    await flush();
+    assert.strictEqual(forced.status, 'resolved');
+    assert.strictEqual(forced.value.loggedIn, true);
+    assert.strictEqual(client.pendingRequests.size, 0);
+  } finally {
+    mock.timers.reset();
+    socket.restore();
+  }
+  console.log('✓ Forced status checks wait past the default timeout for a queued agy check.');
+}
+
 async function testQueryActionSendsOnlyBridgeFieldsAndRecentHistory() {
   console.log('\n[TEST] query_action sends only the fields the bridge reads and the last 8 history entries...');
   const socket = installFakeWebSocket();
@@ -23542,6 +23576,7 @@ const TEST_SUITES = [
     testAgentTabGroupFollowsTabWindow,
     testBridgeInitOrderConcurrentStatusCheckDoesNotTimeout,
     testBridgeClientConcurrentCheckStatusWithUniqueIdsResolvesBoth,
+    testForcedStatusCheckOutlivesDefaultTimeout,
     testQueryActionSendsOnlyBridgeFieldsAndRecentHistory,
     testPauseAbortKeepsRunSessionAlive,
     testStatusCheckDoesNotBlockBehindRunningQuery,
