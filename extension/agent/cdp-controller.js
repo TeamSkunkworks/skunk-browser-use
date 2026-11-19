@@ -1018,64 +1018,6 @@ function blankFrameNonEmptyExpression() {
   return `((${isNonEmptyBlankDoc.toString()})(document))`;
 }
 
-function blankFrameSummaryExpression() {
-  return `((isNonEmptyDoc) => {
-    let accessibleEmpty = 0;
-    let accessibleNonEmpty = 0;
-    let inaccessibleBlank = 0;
-    const states = [];
-    const isBlankUrl = (url) => !url || url === 'about:blank';
-    const seen = new Set();
-    const walk = (root) => {
-      if (!root || seen.has(root)) return;
-      seen.add(root);
-      const elements = root.querySelectorAll ? root.querySelectorAll('*') : [];
-      for (const el of elements) {
-        const tag = (el.localName || '').toLowerCase();
-        if (tag === 'iframe' || tag === 'frame') {
-          let childDoc = null;
-          try {
-            childDoc = el.contentDocument;
-          } catch (_) {
-            childDoc = null;
-          }
-          const rawSrc = el.getAttribute('src');
-          const isBlankAttr = rawSrc === null || isBlankUrl(rawSrc.trim());
-          if (!childDoc) {
-            if (isBlankAttr && el.getAttribute('srcdoc') === null) {
-              inaccessibleBlank += 1;
-              states.push('inaccessible');
-            }
-            continue;
-          }
-          let childUrl = '';
-          try {
-            childUrl = childDoc.URL || '';
-          } catch (_) {
-            childUrl = '';
-          }
-          if (isBlankUrl(childUrl)) {
-            if (isNonEmptyDoc(childDoc)) {
-              accessibleNonEmpty += 1;
-              states.push('nonEmpty');
-            } else {
-              accessibleEmpty += 1;
-              states.push('empty');
-            }
-          }
-          walk(childDoc);
-          continue;
-        }
-        if (el.shadowRoot) {
-          walk(el.shadowRoot);
-        }
-      }
-    };
-    walk(document);
-    return { accessibleEmpty, accessibleNonEmpty, inaccessibleBlank, states };
-  })(${isNonEmptyBlankDoc.toString()})`;
-}
-
 function withTimeBudget(task, ms) {
   if (!ms) return task;
   let timer = null;
@@ -3656,7 +3598,7 @@ export class CdpController {
       }
     };
 
-    const readCandidate = async (cand) => {
+    const readCandidate = async (cand, { probeOnly = false } = {}) => {
       const read = async () => {
         const { scope, meta } = await resolveScope(cand);
         if (cand.type === 'childSession' && !filter(cand.frameUrl)) return { skipped: true };
@@ -3671,6 +3613,7 @@ export class CdpController {
             ...commandOptions,
           });
           if (!nonEmpty) return { skipped: true, emptyBlank: true };
+          if (probeOnly) return { ok: false, unread: labelOf(cand), transient: false };
         }
         const value = await visit(scope, meta);
         return { ok: true, value, scope, meta, isBlank };
@@ -3693,40 +3636,8 @@ export class CdpController {
     let blankEvaluatedCount = 0;
     let stopped = false;
 
-    const blankFrameCandidates = rawCandidates.filter(
-      (cand) => cand.type === 'frame' && isBlankCandidate(cand) && filter(cand.frameUrl),
-    );
-    let blankSummary = null;
-    if (blankFrameCandidates.length) {
-      try {
-        const summary = await this.evaluate(target, blankFrameSummaryExpression(), commandOptions);
-        if (summary && typeof summary.accessibleNonEmpty === 'number' && typeof summary.accessibleEmpty === 'number') {
-          const inaccessibleBlank = typeof summary.inaccessibleBlank === 'number' ? summary.inaccessibleBlank : 0;
-          const total = summary.accessibleEmpty + summary.accessibleNonEmpty;
-          const accounted = total + inaccessibleBlank === blankFrameCandidates.length;
-          blankSummary = {
-            accessibleEmpty: summary.accessibleEmpty,
-            accessibleNonEmpty: summary.accessibleNonEmpty,
-            accounted,
-            exact: inaccessibleBlank === 0 && accounted,
-          };
-          if (accounted && Array.isArray(summary.states) && summary.states.length === blankFrameCandidates.length) {
-            for (let i = 0; i < blankFrameCandidates.length; i += 1) {
-              blankFrameCandidates[i].blankState = summary.states[i];
-            }
-          }
-        }
-      } catch (err) {
-        if (err?.isDeadlineExceeded || err?.isAborted) throw err;
-        blankSummary = null;
-      }
-    }
-
     const unknownChildUrl = (cand) => cand.type === 'childSession' && (!cand.frameUrl || cand.frameUrl === 'about:blank');
     const coveredChild = (cand) => cand.type === 'childSession' && seenSessions.has(cand.child.sessionId);
-    const blankKnownExhausted = () => Boolean(
-      blankSummary?.exact && blankSuccessCount >= blankSummary.accessibleNonEmpty,
-    );
 
     const pickNext = () => {
       while (nextIndex < rawCandidates.length) {
@@ -3736,26 +3647,26 @@ export class CdpController {
         if (!unknownChildUrl(cand) && !filter(cand.frameUrl)) continue;
         if (coveredChild(cand)) continue;
         if (isBlankCandidate(cand) && filter(cand.frameUrl)) {
-          if (cand.blankState === 'empty') continue;
-          if (blankSummary?.exact && blankKnownExhausted()) continue;
-          if (blankSuccessCount >= MAX_CHILD_FRAMES) continue;
           if (blankEvaluatedCount >= MAX_BLANK_FRAME_PROBES) continue;
           blankEvaluatedCount += 1;
-        } else if (realSuccessCount >= MAX_CHILD_FRAMES) {
+          if (cand.type === 'childSession') seenSessions.add(cand.child.sessionId);
+          return { index, probeOnly: blankSuccessCount >= MAX_CHILD_FRAMES };
+        }
+        if (realSuccessCount >= MAX_CHILD_FRAMES) {
           continue;
         }
         if (cand.type === 'childSession') seenSessions.add(cand.child.sessionId);
-        return index;
+        return { index, probeOnly: false };
       }
-      return -1;
+      return null;
     };
 
     const worker = async () => {
       while (!stopped) {
-        const index = pickNext();
-        if (index < 0) return;
-        const outcome = await readCandidate(rawCandidates[index]);
-        outcomes.set(index, outcome);
+        const next = pickNext();
+        if (!next) return;
+        const outcome = await readCandidate(rawCandidates[next.index], { probeOnly: next.probeOnly });
+        outcomes.set(next.index, outcome);
         if (!outcome.ok) continue;
         if (outcome.isBlank) blankSuccessCount += 1;
         else realSuccessCount += 1;
@@ -3806,11 +3717,8 @@ export class CdpController {
         if (cand.type === 'frame' && sessionFrames.has(cand.frame.id)) continue;
         if (coveredChild(cand)) continue;
         if (isBlankCandidate(cand) && filter(cand.frameUrl) && cand.type === 'frame') {
-          if (cand.blankState === 'empty' || blankKnownExhausted()) continue;
-          if (cand.blankState !== 'nonEmpty') {
-            uncertainBlankCount += 1;
-            continue;
-          }
+          uncertainBlankCount += 1;
+          continue;
         }
         unread.push(labelOf(cand));
       }

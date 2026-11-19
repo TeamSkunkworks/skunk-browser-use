@@ -18796,7 +18796,7 @@ async function testEmptyBlankFramesDoNotConsumeBlankCap() {
   }, async () => assert.fail('empty blank frame should not be visited'));
   assert.equal(allEmptyOutcome.visited, 0);
   assert.deepStrictEqual(allEmptyOutcome.unread, []);
-  assert.equal(allEmpty.getIsolatedWorldCalls(), 0);
+  assert.equal(allEmpty.getIsolatedWorldCalls(), 12);
 
   const cappedNonEmpty = createBlankController(
     Array.from({ length: MAX_CHILD_FRAMES + 2 }, (_, index) => ({
@@ -18925,8 +18925,8 @@ async function testEmptyBlankFramesDoNotConsumeBlankCap() {
   assert.equal(manyEmptyThenOneOutcome.uncertainBlankCount, 0);
   assert.equal(manyEmptyThenOneOutcome.results[0].value.frameId, 'blank-30');
   assert.equal(manyEmptyThenOneOutcome.results[0].value.read.text, 'TRAILING-CONTENT');
-  assert.ok(manyEmptyThenOneContent.getIsolatedWorldCalls() <= MAX_CHILD_FRAMES, `expected at most ${MAX_CHILD_FRAMES} isolated world calls, got ${manyEmptyThenOneContent.getIsolatedWorldCalls()}`);
-  assert.equal(manyEmptyThenOneContent.getIsolatedWorldCalls(), 1);
+  assert.ok(manyEmptyThenOneContent.getIsolatedWorldCalls() <= MAX_BLANK_FRAME_PROBES, `expected at most ${MAX_BLANK_FRAME_PROBES} isolated world calls, got ${manyEmptyThenOneContent.getIsolatedWorldCalls()}`);
+  assert.equal(manyEmptyThenOneContent.getIsolatedWorldCalls(), 31);
 
   console.log('✓ empty about:blank frames do not consume the blank cap and capped blanks are reported unread.');
 }
