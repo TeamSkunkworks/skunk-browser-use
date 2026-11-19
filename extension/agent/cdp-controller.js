@@ -598,23 +598,25 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
     const { localHit, ok: hitTarget, outOfView: hitOutOfView } = hitsTargetAt(aim);
     if (!hitTarget && (!targetVisible || coverable)) {
       if (targetVisible && hitOutOfView && !${scroll}) return { ok: false, reason: 'out_of_view' };
-      const label = (coverable ? findLabel(el, (candidate) => hitOwns(localHit, candidate)) : null)
-        || (!targetVisible ? findLabel(el) : null);
+      const tag = (el.tagName || '').toUpperCase();
+      const type = (el.getAttribute('type') || '').toLowerCase();
+      const role = (el.getAttribute('role') || '').trim().toLowerCase().split(/\\s+/)[0];
+      const positionDependent = Boolean(host)
+        || tag === 'CANVAS'
+        || tag === 'SELECT'
+        || tag === 'TEXTAREA'
+        || tag === 'AREA'
+        || (tag === 'INPUT' && type === 'range');
+      const label = !(targetVisible && positionDependent)
+        ? ((coverable ? findLabel(el, (candidate) => hitOwns(localHit, candidate)) : null)
+          || (!targetVisible ? findLabel(el) : null))
+        : null;
       const labelResult = label ? resolveLabelAim(label) : null;
       if (labelResult && labelResult.ok) {
         aim = labelResult.point;
       } else {
         if (!targetVisible) return labelResult || { ok: false, reason: 'not_visible' };
         if (labelResult && labelResult.reason !== 'covered') return labelResult;
-        const tag = (el.tagName || '').toUpperCase();
-        const type = (el.getAttribute('type') || '').toLowerCase();
-        const role = (el.getAttribute('role') || '').trim().toLowerCase().split(/\\s+/)[0];
-        const positionDependent = Boolean(host)
-          || tag === 'CANVAS'
-          || tag === 'SELECT'
-          || tag === 'TEXTAREA'
-          || tag === 'AREA'
-          || (tag === 'INPUT' && type === 'range');
         const allowUncovered = !positionDependent && (
           tag === 'BUTTON'
           || (tag === 'A' && el.hasAttribute('href'))

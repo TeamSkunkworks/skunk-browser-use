@@ -20843,6 +20843,38 @@ async function testIframeAncestorCoverageCheck() {
   const outOfViewLabelRes = new Function('document', 'window', `return ${buildResolveAndClickScript(18, { scroll: false })}`)(outOfViewLabelChildDoc, labelChildWin);
   assert.strictEqual(outOfViewLabelRes.ok, false);
   assert.strictEqual(outOfViewLabelRes.reason, 'out_of_view');
+
+  let coveredRange;
+  const rangeLabel = {
+    tagName: 'LABEL',
+    scrollIntoView() {},
+    getBoundingClientRect: () => ({ x: 20, y: 10, width: 160, height: 240 }),
+    contains: (node) => node === coveredRange,
+  };
+  coveredRange = {
+    tagName: 'INPUT',
+    getAttribute: (name) => (name === 'type' ? 'range' : null),
+    hasAttribute: () => false,
+    scrollIntoView() {},
+    focus() {},
+    getBoundingClientRect: () => ({ x: 20, y: 10, width: 120, height: 20 }),
+    labels: [rangeLabel],
+    style: {},
+  };
+  const rangeLabelChildDoc = {
+    defaultView: labelChildWin,
+    querySelector: (sel) => (sel === '[data-agy-ref="19"]' ? coveredRange : null),
+    elementFromPoint: (px, py) => {
+      if (px >= 20 && px < 140 && py >= 10 && py < 30) return coveredRange;
+      if (px >= 20 && px < 180 && py >= 10 && py < 250) return rangeLabel;
+      return null;
+    },
+  };
+  coveredRange.ownerDocument = rangeLabelChildDoc;
+
+  const rangeLabelRes = new Function('document', 'window', `return ${buildResolveAndClickScript(19)}`)(rangeLabelChildDoc, labelChildWin);
+  assert.strictEqual(rangeLabelRes.ok, false);
+  assert.strictEqual(rangeLabelRes.reason, 'covered');
 }
 
 async function testWebSocketNetworkLogs() {
