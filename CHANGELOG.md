@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 브라우저 범위(예약 실행 포함)에서 이번 실행 중 마지막으로 성공한 `extract_table` 또는 `read` 결과를 `csv`·`tsv`·`json`·`md` 파일로 저장하는 `save_download` 액션을 추가했습니다. 한 번의 호출에서 끝까지 읽고 잘리지 않은 단일 결과만 저장하며(`extract_table` 최대 1000행·20000자, `read` 최대 20000자, `incomplete_source`; `cursor` 페이지 누적 저장은 아직 지원하지 않습니다(#1156)), 페이지·탭 전환이나 같은 탭 내 URL 변경(해시 제외)·`stale`·실패 응답 뒤에는 이전 소스를 비우고 `no_source_result`를 반환합니다. 또한 `click`·`type`·`form_input`·`javascript` 등 페이지를 바꿀 수 있는 액션이 실행되면 성공 여부와 무관하게 두 소스를 모두 비우므로, 같은 URL에서 DOM을 바꾼 뒤 저장하려면 다시 추출해야 합니다. CSV·TSV(`json`·`md` 제외) 저장 시 `extract_table` 셀이나 `read` 줄이 `=`·`+`·`-`·`@` 등 수식 문자로 시작하면(단독 숫자 제외) 앞에 작은따옴표(`'`)를 붙이며(예: `"- item"` → `"'- item"`), 파일 크기는 2MB로 제한하고 비밀 값이 등록된 동안에는 실행을 거부합니다. (#881)
+
 - 코드 전반에서 사용하지 않는 변수·매개변수·`catch` 바인딩을 정리해 `eslint-suppressions.json`의 `no-unused-vars` 억제 항목(185건)을 모두 제거하고, `test/test-lint.js`에 억제 총합 상한(16건)과 `no-unused-vars` 재유입 방지 검사를 추가했습니다. (#943)
 
 - 입력창 실행 범위 칩에 `read-only`(읽기 전용) 범위를 추가해 조회·대기·스크롤·호버·완료 동작만 허용하고, 클릭·입력·이동·`javascript`·`upload`·`dialog`·탭 전환·열기·닫기·`save_pdf`·`batch`·로컬 동작과 이미지 첨부를 브리지에서 거부하며, 브라우저 이상으로 범위를 넓힐 때만 확인 대화상자를 띄우도록 했습니다. (#889)

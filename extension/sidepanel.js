@@ -1610,6 +1610,7 @@ const ACTION_ICONS = {
   new_tab: 'tabPlus',
   close_tab: 'x',
   save_pdf: 'download',
+  save_download: 'download',
   user_note: 'message',
   timeout: 'clock',
 };

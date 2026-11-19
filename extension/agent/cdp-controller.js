@@ -3,7 +3,7 @@ import { bytesFromBase64, jpegPixelSize } from './gif-frames.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from './ignore-error.js';
 import { createInteractionScope } from './interaction-scope.js';
 import { getPageFingerprintScript, PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
-import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, countPdfPages, decodeBase64Pdf, formatSearchDetail, formatToolsDetail, MAX_PDF_BYTES, pageTextCapInline, sanitizePdfFilename, saveBlobToFile, sliceRead, sliceTable, textHelpersSource } from './page-tools.js';
+import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, countPdfPages, decodeBase64Pdf, DOWNLOAD_MIME_TYPES, formatSearchDetail, formatToolsDetail, MAX_DOWNLOAD_BYTES, MAX_PDF_BYTES, pageTextCapInline, sanitizeDownloadFilename, sanitizePdfFilename, saveBlobToFile, sliceRead, sliceTable, textHelpersSource, utf8ByteLength } from './page-tools.js';
 import { MODEL_SCREEN_JPEG_QUALITY, MODEL_SCREEN_MAX_SIDE, modelScreenFrameFits } from './screen-capture.js';
 import { createSecretVault, isSecretAllowedForUrl } from '../secret-values.js';
 
@@ -1700,9 +1700,17 @@ export function buildExtractTableScript(ref, options = {}) {
   })()`;
 }
 
+function normalizeExtractTableFormat(format) {
+  const kind = typeof format === 'string' ? format.trim().toLowerCase() : (format || 'tsv');
+  if (!kind) return 'tsv';
+  if (kind === 'csv' || kind === 'md') return 'tsv';
+  if (kind === 'tsv' || kind === 'json') return kind;
+  return null;
+}
+
 export function formatExtractedTable(raw, { format = 'tsv', maxRows, maxLength, cursor } = {}) {
-  const kind = format || 'tsv';
-  if (kind !== 'tsv' && kind !== 'json') return { ok: false, reason: 'bad_format' };
+  const kind = normalizeExtractTableFormat(format);
+  if (!kind) return { ok: false, reason: 'bad_format' };
   const parsed = tableCursor(cursor);
   if (parsed.invalid) return { ok: false, reason: 'invalid_cursor' };
   if (!raw?.ok) return { ok: false, reason: raw?.reason || 'not_found' };
@@ -1736,11 +1744,20 @@ export function formatExtractedTable(raw, { format = 'tsv', maxRows, maxLength, 
   const tail = truncated ? `cursor=${end}.${paging.digest}` : (renderedOnly ? 'rendered_only' : 'end');
   const cellClip = sliced.clipped || raw.table?.bounded ? ' clipped=cells' : '';
   const columnClip = raw.table?.columnsBounded ? ' clipped=columns' : '';
+  const hasHeaders = Array.isArray(raw.table?.headers);
+  const headersToken = hasHeaders ? '' : ' headers=none';
+  const clipped = Boolean(sliced.clipped || raw.table?.bounded || raw.table?.columnsBounded);
   const frameUrl = raw.frame ? redactNetUrl(raw.frame.url) : '';
   const source = raw.frame ? (frameUrl ? `frame ${frameUrl}` : 'frame') : raw.source;
   return {
     ok: true,
-    detail: `source=${source} format=${kind} ${range}${declaredText}${rowindex}${coverageText}${cellClip}${columnClip} ${tail}\n${sliced.content}`,
+    detail: `source=${source} format=${kind} ${range}${declaredText}${rowindex}${coverageText}${cellClip}${columnClip}${headersToken} ${tail}\n${sliced.content}`,
+    download: {
+      format: kind,
+      complete: !truncated && !renderedOnly && !clipped,
+      hasHeaders,
+      body: sliced.content,
+    },
   };
 }
 
@@ -5586,6 +5603,10 @@ export class CdpController {
       return {
         ok: true,
         detail: `source=${raw.source} offset=${sliced.offset} length=${sliced.length} ${tail}\n${sliced.content}`,
+        download: {
+          complete: !sliced.truncated,
+          text: sliced.content,
+        },
       };
     });
   }
@@ -5641,8 +5662,8 @@ export class CdpController {
   }
 
   async extractTable(tabId, { ref, cursor, maxRows, maxLength, format, frameId, sessionId } = {}) {
-    const kind = format || 'tsv';
-    if (kind !== 'tsv' && kind !== 'json') return { ok: false, reason: 'bad_format' };
+    const kind = normalizeExtractTableFormat(format);
+    if (!kind) return { ok: false, reason: 'bad_format' };
     const parsed = tableCursor(cursor);
     if (parsed.invalid) return { ok: false, reason: 'invalid_cursor' };
     const pageRows = clampInt(maxRows, 1, 1000, 1000);
@@ -6336,5 +6357,44 @@ export class CdpController {
         return { ok: false, reason: err?.message || 'pdf_failed' };
       }
     });
+  }
+
+  async saveDownload(tabId, { content, format, filename, maxBytes } = {}) {
+    const fmt = String(format || '').trim().toLowerCase();
+    const mimeType = DOWNLOAD_MIME_TYPES[fmt];
+    if (!mimeType) return { ok: false, reason: 'bad_format' };
+    if (typeof content !== 'string') return { ok: false, reason: 'no_source_result' };
+    const payload = fmt === 'csv' ? `\uFEFF${content}` : content;
+    const byteLength = utf8ByteLength(payload);
+    const byteLimit = clampInt(maxBytes, 1, MAX_DOWNLOAD_BYTES, MAX_DOWNLOAD_BYTES);
+    if (byteLength > byteLimit) {
+      return { ok: false, reason: 'size_limit_exceeded' };
+    }
+    let targetUrl = '';
+    let targetTitle = '';
+    if (typeof chrome !== 'undefined' && chrome.tabs?.get && Number.isInteger(tabId)) {
+      const tab = await ignoreErrorAsync(() => chrome.tabs.get(tabId), null);
+      if (tab) {
+        targetUrl = tab.url || '';
+        targetTitle = tab.title || '';
+      }
+    }
+    const safeName = sanitizeDownloadFilename(filename, fmt, targetTitle);
+    const blob = typeof Blob !== 'undefined'
+      ? new Blob([payload], { type: mimeType })
+      : (typeof Buffer !== 'undefined' ? Buffer.from(payload, 'utf8') : payload);
+    if (!saveBlobToFile(blob, safeName)) return { ok: false, reason: 'download_failed' };
+    const downloadEntry = {
+      guid: `download-${Date.now()}`,
+      filename: safeName,
+      url: redactNetUrl(targetUrl),
+      state: 'unconfirmed',
+      received: 0,
+      total: byteLength,
+    };
+    this.downloads.push(downloadEntry);
+    if (this.downloads.length > 20) this.downloads.shift();
+    const detail = [downloadEntry.state, downloadEntry.filename, downloadEntry.url].filter(Boolean).join(' ');
+    return { ok: true, detail };
   }
 }

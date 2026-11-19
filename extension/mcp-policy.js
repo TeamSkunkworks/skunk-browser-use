@@ -1,7 +1,7 @@
 import { LOCAL_ACTIONS } from './agent/exec-scope.js';
 
 const TAB_ACTIONS = new Set(['navigate', 'new_tab', 'switch_tab', 'close_tab', 'history']);
-const DENIED_ACTIONS = new Set([...LOCAL_ACTIONS, 'local_action', 'upload', 'save_pdf', 'screenshot', 'capture_screenshot', 'javascript', 'call_tool']);
+const DENIED_ACTIONS = new Set([...LOCAL_ACTIONS, 'local_action', 'upload', 'save_pdf', 'save_download', 'screenshot', 'capture_screenshot', 'javascript', 'call_tool']);
 
 export const MCP_GOAL_ERRORS = Object.freeze({
   mcp_invalid_action: 'MCP goal action is invalid',

@@ -59,6 +59,7 @@ const ALLOWED_ACTIONS = new Set([
   'call_tool',
   'batch',
   'save_pdf',
+  'save_download',
   'done',
 ]);
 
@@ -460,7 +461,7 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS } = {})
 const ACTION_PROPERTIES = {
   action: {
     type: 'string',
-    enum: ['snapshot', 'click', 'click_at', 'double_click', 'right_click', 'drag', 'type', 'form_input', 'upload', 'scroll', 'press_key', 'hover', 'navigate', 'find', 'list_tabs', 'switch_tab', 'new_tab', 'close_tab', 'javascript', 'read_console', 'read_network', 'save_pdf', 'dialog', 'read', 'extract_table', 'wait', 'history', 'find_search', 'list_tools', 'call_tool', 'batch', 'done', 'plan'],
+    enum: ['snapshot', 'click', 'click_at', 'double_click', 'right_click', 'drag', 'type', 'form_input', 'upload', 'scroll', 'press_key', 'hover', 'navigate', 'find', 'list_tabs', 'switch_tab', 'new_tab', 'close_tab', 'javascript', 'read_console', 'read_network', 'save_pdf', 'save_download', 'dialog', 'read', 'extract_table', 'wait', 'history', 'find_search', 'list_tools', 'call_tool', 'batch', 'done', 'plan'],
   },
   reason: { type: 'string', description: 'Brief internal rationale for choosing this action' },
   ref: { type: 'integer' },
@@ -490,7 +491,16 @@ const ACTION_PROPERTIES = {
   toY: { type: 'integer' },
   cursor: { type: 'string' },
   maxLength: { type: 'integer' },
-  format: { type: 'string', enum: ['tsv', 'json'] },
+  format: {
+    type: 'string',
+    enum: ['csv', 'tsv', 'json', 'md'],
+    description: 'extract_table outputs tsv/json (csv and md are treated as tsv); save_download writes csv/tsv/json/md',
+  },
+  source: {
+    type: 'string',
+    enum: ['extract_table', 'read'],
+    description: 'save_download only: saves a single complete extract_table (up to 1000 rows / 20000 chars) or read (up to 20000 chars) result from one call; accumulating cursor pages is not supported',
+  },
   maxRows: { type: 'integer' },
   timeoutMs: { type: 'integer' },
   state: { type: 'string', enum: ['visible', 'hidden'] },
@@ -829,6 +839,7 @@ const REQUIRED_ARG_RULES = {
   press_key: { ok: (a) => isPresent(a.key), need: 'a "key"' },
   history: { ok: (a) => HISTORY_MOVES.has(String(a.go || '').toLowerCase()), need: 'a "go" of "back", "forward" or "reload"' },
   dialog: { ok: (a) => typeof a.accept === 'boolean', need: 'a boolean "accept"' },
+  save_download: { ok: (a) => isPresent(a.source) && isPresent(a.format), need: 'a "source" ("extract_table" or "read") and a "format" ("csv", "tsv", "json", or "md")' },
   done: { ok: (a) => isPresent(a.message), need: 'a non-empty "message"' },
 };
 
@@ -850,7 +861,20 @@ const TYPED_ARG_RULES = {
     direction: oneOfArg(['down', 'up', 'left', 'right']),
   },
   wait: { state: oneOfArg(['visible', 'hidden']) },
-  extract_table: { format: oneOfArg(['tsv', 'json']) },
+  extract_table: {
+    format: {
+      ok: (value) => typeof value === 'string' && ['tsv', 'json', 'csv', 'md'].includes(value.trim().toLowerCase()),
+      normalize: (value) => {
+        const lower = value.trim().toLowerCase();
+        return lower === 'csv' || lower === 'md' ? 'tsv' : lower;
+      },
+      need: 'one of "tsv", "json", "csv", "md"',
+    },
+  },
+  save_download: {
+    source: oneOfArg(['extract_table', 'read']),
+    format: oneOfArg(['csv', 'tsv', 'json', 'md']),
+  },
 };
 
 const INTEGER_ARG_FIELDS = ['ref', 'toRef', 'tabId', 'timeoutMs', 'maxLength', 'maxRows', 'maxBytes'];
@@ -1056,7 +1080,7 @@ export function planFromResultEvent(event) {
   return valueFromResultEvent(event, extractAndValidatePlan);
 }
 
-const BROWSER_RESULT_ACTIONS = ['read', 'extract_table', 'javascript', 'call_tool', 'read_console', 'read_network', 'list_tabs', 'find_search', 'list_tools', 'save_pdf'];
+const BROWSER_RESULT_ACTIONS = ['read', 'extract_table', 'javascript', 'call_tool', 'read_console', 'read_network', 'list_tabs', 'find_search', 'list_tools', 'save_pdf', 'save_download'];
 const LOCAL_RESULT_ACTIONS = new Set(['system_info', 'list_dir', 'read_file', 'write_file', 'shell']);
 const LOCAL_BATCH_RESULT_CAP = 20000;
 
@@ -1147,6 +1171,7 @@ Allowed actions:
 - read_console
 - read_network
 - save_pdf { landscape?, printBackground?, filename?, maxBytes? } saves the current page as a PDF file
+- save_download { source, format, filename? } saves the last successful extract_table or read result of this run as a file. source is extract_table or read; format is csv, tsv, json, or md. Only a single complete result that fits in one call can be saved (extract_table up to 1000 rows / 20000 chars, read up to 20000 chars); accumulating cursor pages is not supported.
 - read { ref?, cursor?, maxLength? } reads rendered text in sentence-sized chunks. Pass cursor back to continue. If the result says stale, call read again with no cursor.
 - extract_table { ref?, format?, maxRows?, cursor?, maxLength? } reads a table or grid (HTML table or role=table/grid) as rows. format is tsv (default) or json. The first page starts with the header row. Pass cursor back to continue with the next rows. coverage=rendered_only means the page rendered only some rows; it is not an output limit. clipped=columns means columns past the limit were omitted. clipped=cells means cell text was shortened. If the result says stale, call extract_table again with no cursor.
 - wait { text?, ref?, url?, state?, timeoutMs? } waits for the text or ref to be visible (or hidden when state is hidden). If url is given, the URL must also contain it. Use text or ref with state: 'hidden'. With only url, it waits for a URL match; with only timeoutMs, it waits that long. timeoutMs defaults to 5000 and is at most 15000.
