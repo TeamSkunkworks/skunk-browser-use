@@ -2458,6 +2458,39 @@ document.getElementById('a').addEventListener('input', (e) => {
   }
 });
 
+run('id·name만 있는 필드가 빈 입력칸으로 교체될 때 입력 중 새로 생긴 같은 값의 다른 입력칸에 ref나 비밀 마커를 붙이지 않는다 (#1102)', async () => {
+  for (const useSecret of [false, true]) {
+    await withController(`/replace-empty-new-sibling-${useSecret ? 'secret' : 'plain'}`, async ({ page, ctl }) => {
+      const value = useSecret ? 'sec-1105' : 'plain-1105';
+      await page.setContent(`<input id="pw" name="pw">
+<script>
+document.getElementById('pw').addEventListener('input', (e) => {
+  const next = document.createElement('input');
+  next.id = 'pw2';
+  next.name = 'pw2';
+  e.target.replaceWith(next);
+  const other = document.createElement('input');
+  other.id = 'other';
+  other.value = ${JSON.stringify(value)};
+  document.body.appendChild(other);
+});
+</script>`);
+      if (useSecret) {
+        ctl.secretVault = createSecretVault([{ name: 'k', value, domains: [] }]);
+      }
+      await ctl.takeSnapshot(TAB_ID);
+      const refs = await readRefs(page);
+
+      const result = await ctl.type(TAB_ID, { ref: refs.pw, text: useSecret ? '{{secret:k}}' : value });
+      assert.deepEqual(result, { ok: false, reason: 'not_applied' });
+      assert.equal(await page.inputValue('#pw2'), '');
+      assert.equal(await page.getAttribute('#pw2', 'data-agy-ref'), null);
+      assert.equal(await page.getAttribute('#other', 'data-agy-ref'), null);
+      assert.equal(await page.getAttribute('#other', 'data-agy-secret-input'), null);
+    });
+  }
+});
+
 run('속성 없는 입력칸이 input 이벤트에서 교체돼도 성공을 반환하고 ref와 마스킹을 유지한다 (#986)', () =>
   withController('/secret-replace-plain-input', async ({ page, ctl }) => {
     await page.setContent(`<input class="plain-focused">

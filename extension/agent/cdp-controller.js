@@ -2123,38 +2123,38 @@ export function buildTypedTextCheckScript(ref, text, previousValue, typed = true
       if (expectedIdentity.type && (node.tagName === 'INPUT' ? String(node.type || '').toLowerCase() : '') !== expectedIdentity.type) return false;
       return true;
     }
-    function collectReplacementsByValue(root, matches) {
-      if (!root || typeof root.querySelectorAll !== 'function' || matches.length > 1) return;
+    function collectNewEditables(root, newEditables) {
+      if (!root || typeof root.querySelectorAll !== 'function' || newEditables.length > 1) return;
       const nodes = root.querySelectorAll(expectedTag);
       for (const node of nodes) {
         if (node.hasAttribute('data-agy-ref')) continue;
         if (preTypeNodes?.has(node)) continue;
         if (!(node.tagName === 'INPUT' || node.tagName === 'TEXTAREA' || node.isContentEditable)) continue;
-        if (!matchesReplacementHints(node)) continue;
-        if (evaluateTarget(node).applied) {
-          matches.push(node);
-          if (matches.length > 1) return;
-        }
+        newEditables.push(node);
+        if (newEditables.length > 1) return;
       }
       const hosts = root.querySelectorAll('*');
       for (const node of hosts) {
         if (node.shadowRoot) {
-          collectReplacementsByValue(node.shadowRoot, matches);
-          if (matches.length > 1) return;
+          collectNewEditables(node.shadowRoot, newEditables);
+          if (newEditables.length > 1) return;
         }
       }
       const frames = root.querySelectorAll('iframe, frame');
       for (const frame of frames) {
-        ignoreError(() => frame.contentDocument && collectReplacementsByValue(frame.contentDocument, matches), null);
-        if (matches.length > 1) return;
+        ignoreError(() => frame.contentDocument && collectNewEditables(frame.contentDocument, newEditables), null);
+        if (newEditables.length > 1) return;
       }
     }
     function findUniqueReplacementByValue(root) {
       if (!expectedTag) return null;
       if (preTypeToken && !preTypeNodes) return null;
-      const matches = [];
-      collectReplacementsByValue(root, matches);
-      return matches.length === 1 ? matches[0] : null;
+      const newEditables = [];
+      collectNewEditables(root, newEditables);
+      if (newEditables.length !== 1) return null;
+      const candidate = newEditables[0];
+      if (!matchesReplacementHints(candidate)) return null;
+      return evaluateTarget(candidate).applied ? candidate : null;
     }
     const refEl = findRef();
     let el = refEl;
