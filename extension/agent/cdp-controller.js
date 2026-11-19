@@ -2695,6 +2695,8 @@ export function scrubSnapshotOutput(snapshot, secretEntries = []) {
         ...(typeof item.value === 'string' ? { value: scrub(item.value) } : {}),
         ...(typeof item.ariaLabel === 'string' ? { ariaLabel: scrub(item.ariaLabel) } : {}),
         ...(typeof item.placeholder === 'string' ? { placeholder: scrub(item.placeholder) } : {}),
+        ...(typeof item.title === 'string' ? { title: scrub(item.title) } : {}),
+        ...(typeof item.alt === 'string' ? { alt: scrub(item.alt) } : {}),
         ...(item.context !== undefined ? { context: scrubContext(item.context) } : {}),
         ...(Array.isArray(item.options) ? { options: item.options.map((opt) => (typeof opt === 'string' ? scrub(opt) : opt)) } : {}),
       };
@@ -3948,6 +3950,9 @@ export class CdpController {
       if (note && !snapshot.overflowNote?.includes(note)) {
         snapshot.overflowNote = [snapshot.overflowNote, note].filter(Boolean).join('\n');
       }
+    }
+    if (inner?.thSortStates) {
+      snapshot.thSortStates = [snapshot.thSortStates, inner.thSortStates].filter(Boolean).join(';');
     }
   }
 

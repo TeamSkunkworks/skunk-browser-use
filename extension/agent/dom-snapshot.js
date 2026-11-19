@@ -1738,6 +1738,8 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       const name = el.getAttribute('name') || '';
       const id = el.id || '';
       const placeholder = asText(el.getAttribute('placeholder') || '');
+      const title = asText(el.getAttribute('title') || '');
+      const alt = asText(el.getAttribute('alt') || '');
       let ariaLabel = asText(el.getAttribute('aria-label') || '');
       const computedName = accessibleName(el, ariaLabel, true);
       if (computedName) ariaLabel = computedName;
@@ -1812,6 +1814,8 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         role,
         text: flags.isSecret ? '' : text,
         placeholder,
+        title,
+        alt,
         maxLength: (tag === 'input' || tag === 'textarea') && el.maxLength >= 0 ? el.maxLength : undefined,
         ariaLabel,
         href,
@@ -1974,6 +1978,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       }
 
       const rootNodes = new WeakMap();
+      const thSortValues = [];
 
       function registerCollapsedTree(root) {
         if (!root || rootNodes.has(root) || typeof root.querySelectorAll !== 'function') return;
@@ -2004,6 +2009,17 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         }
         for (const el of nodes) {
           consider(el, offsetX || 0, offsetY || 0, outerClip, scaleX, scaleY);
+        }
+        let thNodes = [];
+        try {
+          thNodes = Array.from(root.querySelectorAll('th[aria-sort]'));
+        } catch {
+          thNodes = [];
+        }
+        for (const th of thNodes) {
+          if (hiddenElement(th)) continue;
+          const sort = String(th.getAttribute('aria-sort') || '').trim();
+          if (sort) thSortValues.push(sort);
         }
         const hosts = rootNodes.get(root) || [];
         for (const host of hosts) {
@@ -2072,6 +2088,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         omittedBlocked,
         omittedVisible: visibleAll.length - visibleShown.length,
         offscreenCounts,
+        thSortStates: thSortValues.join(','),
       };
     }
 
@@ -2124,7 +2141,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       return assigned;
     }
 
-    const { collected, crossOriginFrames, omittedVisible, omittedBlocked, offscreenCounts } = collectInteractiveElements();
+    const { collected, crossOriginFrames, omittedVisible, omittedBlocked, offscreenCounts, thSortStates } = collectInteractiveElements();
     const refs = assignRefs(collected);
     if (!refs) return { refBlocksRequired: REF_BASES.length + 1 };
     const interactiveList = [];
@@ -2140,6 +2157,8 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         role: item.role,
         text: item.text,
         placeholder: item.placeholder,
+        title: item.title,
+        alt: item.alt,
         ariaLabel: item.ariaLabel,
         href: item.href,
         resolvedHref: item.resolvedHref,
@@ -2199,6 +2218,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       title: document.title || '',
       visibleText,
       interactiveElements: interactiveList,
+      ...(thSortStates ? { thSortStates } : {}),
       viewport: viewportSize(),
       overflowNote: notes.join('\n'),
       scrollTop: Math.round((document.scrollingElement && document.scrollingElement.scrollTop) || window.scrollY || 0),

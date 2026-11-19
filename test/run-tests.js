@@ -13,7 +13,7 @@ import http from 'http';
 import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, armIdleClose, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession, armStandbySession, closeStandbySession, standbySessions, STANDBY_IDLE_LIMIT_MS } from '../bridge/server.js';
 import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, logFailureLines, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree, PAGE_LOG_LIMIT, stripAnsi, pageIdentities } from '../bridge/agy-client.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
-import { buildFocusAndSelectScript, buildSettleScript, buildSettleWatchScript, buildSettleReadScript, buildSettleStopScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildDropTargetScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, formatConsoleRow, networkIsQuiet, hiddenSettleDelayMs, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, findUploadAcceptMismatch, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_BLANK_FRAME_PROBES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp-controller.js';
+import { buildFocusAndSelectScript, buildSettleScript, buildSettleWatchScript, buildSettleReadScript, buildSettleStopScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildDropTargetScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, formatConsoleRow, networkIsQuiet, hiddenSettleDelayMs, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, findUploadAcceptMismatch, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, scrubSnapshotOutput, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_BLANK_FRAME_PROBES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
@@ -1016,6 +1016,8 @@ async function testSensitiveDataMasking() {
     );
     for (const [label, beforeItem, afterItem] of [
       ['placeholder', { tag: 'input', role: 'textbox', ariaLabel: 'Search', placeholder: 'old' }, { tag: 'input', role: 'textbox', ariaLabel: 'Search', placeholder: 'new' }],
+      ['title', { tag: 'button', role: 'button', text: 'Save', title: 'Save draft' }, { tag: 'button', role: 'button', text: 'Save', title: 'Save and publish' }],
+      ['alt', { tag: 'a', role: 'link', href: '/home', alt: 'Old logo' }, { tag: 'a', role: 'link', href: '/home', alt: 'New logo' }],
       ['invalid', { tag: 'input', role: 'textbox', ariaLabel: 'Email', state: '' }, { tag: 'input', role: 'textbox', ariaLabel: 'Email', state: 'invalid' }],
       ['sort', { tag: 'th', role: 'columnheader', text: 'Name', state: 'sort=ascending' }, { tag: 'th', role: 'columnheader', text: 'Name', state: 'sort=descending' }],
     ]) {
@@ -1032,6 +1034,24 @@ async function testSensitiveDataMasking() {
         `${label}-only changes must change the stall signature`,
       );
     }
+    assert.notStrictEqual(
+      pageSignature({ ...snap(elements, bodyBefore), thSortStates: 'ascending,none' }),
+      pageSignature({ ...snap(elements, bodyBefore), thSortStates: 'descending,none' }),
+      'plain th aria-sort changes must change the page signature',
+    );
+    assert.notStrictEqual(
+      stallSignature({ ...snap(elements, bodyBefore), thSortStates: 'ascending,none' }),
+      stallSignature({ ...snap(elements, bodyBefore), thSortStates: 'descending,none' }),
+      'plain th aria-sort changes must change the stall signature',
+    );
+    const scrubbed = scrubSnapshotOutput({
+      interactiveElements: [
+        { ref: 1, tag: 'input', placeholder: 'secret-token-123', title: 'Hint secret-token-123', alt: 'Alt secret-token-123' },
+      ],
+    }, ['secret-token-123']);
+    assert.strictEqual(scrubbed.interactiveElements[0].placeholder, '(filled, 16 chars)');
+    assert.strictEqual(scrubbed.interactiveElements[0].title, 'Hint (filled, 16 chars)');
+    assert.strictEqual(scrubbed.interactiveElements[0].alt, 'Alt (filled, 16 chars)');
     assert.strictEqual(
       stallSignature(snap(elements, 'Live price $1,234.50 (+1.25%) at 09:59 AM')),
       stallSignature(snap(elements, 'Live price $9.00 (-0.40%) at 10:00:01 PM')),
@@ -16103,6 +16123,50 @@ async function testUnchangingRepetitionAndInteractiveCaps() {
     });
     assert.strictEqual(attrRes.success, true);
     assert.deepStrictEqual(attrStreaks, [0, 1, 0, 1, 0, 1]);
+
+    let extraAttrTurns = 0;
+    const extraAttrSnapshots = [
+      { url: tab.url, visibleText: 'Table', interactiveElements: [{ ref: 1, tag: 'button', role: 'button', text: 'Sort', title: 'Sort asc', alt: 'Arrow up' }], thSortStates: 'ascending' },
+      { url: tab.url, visibleText: 'Table', interactiveElements: [{ ref: 1, tag: 'button', role: 'button', text: 'Sort', title: 'Sort asc', alt: 'Arrow up' }], thSortStates: 'ascending' },
+      { url: tab.url, visibleText: 'Table', interactiveElements: [{ ref: 1, tag: 'button', role: 'button', text: 'Sort', title: 'Sort desc', alt: 'Arrow up' }], thSortStates: 'ascending' },
+      { url: tab.url, visibleText: 'Table', interactiveElements: [{ ref: 1, tag: 'button', role: 'button', text: 'Sort', title: 'Sort desc', alt: 'Arrow up' }], thSortStates: 'ascending' },
+      { url: tab.url, visibleText: 'Table', interactiveElements: [{ ref: 1, tag: 'button', role: 'button', text: 'Sort', title: 'Sort desc', alt: 'Arrow down' }], thSortStates: 'ascending' },
+      { url: tab.url, visibleText: 'Table', interactiveElements: [{ ref: 1, tag: 'button', role: 'button', text: 'Sort', title: 'Sort desc', alt: 'Arrow down' }], thSortStates: 'ascending' },
+      { url: tab.url, visibleText: 'Table', interactiveElements: [{ ref: 1, tag: 'button', role: 'button', text: 'Sort', title: 'Sort desc', alt: 'Arrow down' }], thSortStates: 'descending' },
+      { url: tab.url, visibleText: 'Table', interactiveElements: [{ ref: 1, tag: 'button', role: 'button', text: 'Sort', title: 'Sort desc', alt: 'Arrow down' }], thSortStates: 'descending' },
+    ];
+    const extraAttrStreaks = [];
+    let extraAttrLoop;
+    const extraAttrCdp = {
+      async takeSnapshot() {
+        const idx = Math.min(extraAttrTurns, extraAttrSnapshots.length - 1);
+        return extraAttrSnapshots[idx];
+      },
+      async click() { return { ok: true }; },
+      hasBlockingDialog() { return false; },
+    };
+    const bridgeExtraAttr = {
+      async queryAction() {
+        extraAttrStreaks.push(extraAttrLoop.consecutiveUnchangedSignatures);
+        extraAttrTurns += 1;
+        if (extraAttrTurns <= 7) {
+          return { success: true, action: { action: 'click', ref: 1, reason: `Extra attr step ${extraAttrTurns}` } };
+        }
+        return { success: true, action: { action: 'done', message: 'completed' } };
+      },
+    };
+    extraAttrLoop = new AgentLoop({
+      cdpController: extraAttrCdp,
+      isScheduled: false,
+      maxUnchangedSteps: 2,
+    });
+    const extraAttrRes = await extraAttrLoop.start({
+      goal: 'title·alt·th aria-sort 변경 스톨 초기화 테스트',
+      targetTabId: 201,
+      bridgeClient: bridgeExtraAttr,
+    });
+    assert.strictEqual(extraAttrRes.success, true);
+    assert.deepStrictEqual(extraAttrStreaks, [0, 1, 0, 1, 0, 1, 0, 1]);
   } finally {
     globalThis.chrome = previousChrome;
   }
