@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 식별자(id·name·aria-label·placeholder)가 없는 입력칸에서도 최소 비밀 길이(3자) 이상인 저장된 비밀 값과 입력칸 전체 값이 정확히 일치하면 재렌더링 뒤 관찰·read·find에서 평문 대신 길이만 표시하도록 수정했습니다. (#1094)
 - ref 클릭 우회 지점 탐색에서 고정 샘플 격자에 걸리지 않는 얇은 노출 띠도 제한된 행·열 스캔으로 찾아 클릭하도록 보강했습니다. (#1062)
 - 열린 modal(`dialog`·`aria-modal`) 안의 같은 출처 iframe에 있는 표도 `extract_table`이 찾도록 수정했습니다. (#1068)
 - `window.open` 팝업에서 디버거 attach와 `Page.enable` 완료 전에 열린 대화상자는 감지되지 않는 알려진 한계를 `README.md`에 문서화했습니다. (#1085)

@@ -2410,6 +2410,47 @@ document.getElementById('pw').addEventListener('input', (e) => {
   }),
 );
 
+run('식별자가 없는 입력칸에 3자 비밀 값을 입력한 뒤 페이지가 다시 렌더링해도 평문을 가리고 부분 일치는 유지한다 (#1094)', () =>
+  withController('/secret-identityless-short-rerender', async ({ page, ctl }) => {
+    await page.setContent(`<div id="secret-host"><input class="target"></div>
+<input class="unrelated" value="x-tok-y">
+<button id="rerender">Rerender</button>
+<script>
+document.getElementById('rerender').addEventListener('click', () => {
+  const host = document.getElementById('secret-host');
+  const next = document.createElement('input');
+  next.className = 'target-rerendered';
+  next.value = 'tok';
+  host.replaceChildren(next);
+});
+</script>`);
+    ctl.secretVault = createSecretVault([{ name: 'k', value: 'tok', domains: [] }]);
+    await ctl.takeSnapshot(TAB_ID);
+    const targetRef = await page.getAttribute('input.target', 'data-agy-ref');
+    const rerenderRef = await page.getAttribute('#rerender', 'data-agy-ref');
+
+    const typed = await ctl.type(TAB_ID, { ref: targetRef, text: '{{secret:k}}' });
+    assert.deepEqual(typed, { ok: true });
+    assert.equal(await page.inputValue('input.target'), 'tok');
+
+    await ctl.click(TAB_ID, { ref: rerenderRef });
+    assert.equal(await page.inputValue('input.target-rerendered'), 'tok');
+    assert.equal(await page.getAttribute('input.target-rerendered', 'data-agy-ref'), null);
+    assert.equal(await page.getAttribute('input.target-rerendered', 'data-agy-secret-input'), null);
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    const rows = formatObservationLines(snapshot.interactiveElements);
+    assert.match(rows, /value="\(filled, 3 chars\)"/);
+    assert.match(rows, /textbox "x-tok-y"/);
+    assert.doesNotMatch(`${rows}\n${snapshot.visibleText}`, /value="tok"/);
+
+    const rerenderedRef = await page.getAttribute('input.target-rerendered', 'data-agy-ref');
+    const unrelatedRef = await page.getAttribute('input.unrelated', 'data-agy-ref');
+    assert.match((await ctl.readText(TAB_ID, { ref: rerenderedRef })).detail, /\n\(filled, 3 chars\)$/);
+    assert.match((await ctl.readText(TAB_ID, { ref: unrelatedRef })).detail, /\nx-tok-y$/);
+  }),
+);
+
 run('포커스 이동 없이 id·name이 바뀐 요소로 교체돼도 일반 텍스트 입력이 성공하고 ref를 유지한다 (#1102)', () =>
   withController('/plain-replace-renamed-input', async ({ page, ctl }) => {
     await page.setContent(`<input id="pw" name="pw" aria-label="사용자 이름">
