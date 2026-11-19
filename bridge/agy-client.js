@@ -474,7 +474,11 @@ const ACTION_PROPERTIES = {
   toY: { type: 'integer' },
   cursor: { type: 'string' },
   maxLength: { type: 'integer' },
-  format: { type: 'string', enum: ['csv', 'tsv', 'json', 'md'] },
+  format: {
+    type: 'string',
+    enum: ['csv', 'tsv', 'json', 'md'],
+    description: 'extract_table accepts only tsv/json; csv and md are save_download only',
+  },
   source: { type: 'string', enum: ['extract_table', 'read'] },
   maxRows: { type: 'integer' },
   timeoutMs: { type: 'integer' },

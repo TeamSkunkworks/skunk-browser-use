@@ -1966,6 +1966,33 @@ export class AgentLoop {
     this.lastDownloadSources = { extract_table: null, read: null };
   }
 
+  async currentTabUrl(tabId) {
+    if (typeof chrome === 'undefined' || !chrome.tabs?.get || !tabId) return null;
+    const tab = await ignoreErrorAsync(() => chrome.tabs.get(tabId), null);
+    return tab?.url || null;
+  }
+
+  async storeDownloadSource(source, action, tabId, result) {
+    if (!result?.ok) {
+      this.lastDownloadSources[source] = null;
+      return;
+    }
+    const parsed = source === 'read'
+      ? parseReadDetail(result.detail)
+      : parseExtractedTableDetail(result.detail);
+    if (!parsed) {
+      this.lastDownloadSources[source] = null;
+      return;
+    }
+    if (String(action?.cursor || '').trim()) {
+      parsed.complete = false;
+      parsed.fromCursor = true;
+    }
+    parsed.tabId = tabId ?? null;
+    parsed.url = await this.currentTabUrl(tabId);
+    this.lastDownloadSources[source] = parsed;
+  }
+
   moveTargetTab(tab) {
     if (this.targetTabId && this.targetTabId !== tab.id) {
       this.returnTabIds = this.returnTabIds.filter((id) => id !== tab.id);
@@ -2268,7 +2295,7 @@ export class AgentLoop {
           maxLength: action.maxLength,
           ...frame,
         });
-        this.lastDownloadSources.read = result?.ok ? parseReadDetail(result.detail) : null;
+        await this.storeDownloadSource('read', action, tabId, result);
         return result;
       }
 
@@ -2281,7 +2308,7 @@ export class AgentLoop {
           format: action.format,
           ...frame,
         });
-        this.lastDownloadSources.extract_table = result?.ok ? parseExtractedTableDetail(result.detail) : null;
+        await this.storeDownloadSource('extract_table', action, tabId, result);
         return result;
       }
 
@@ -2322,10 +2349,19 @@ export class AgentLoop {
         if (!['csv', 'tsv', 'json', 'md'].includes(format)) return { ok: false, reason: 'bad_format' };
         const data = this.lastDownloadSources?.[source];
         if (!data) return { ok: false, reason: 'no_source_result' };
+        const currentUrl = await this.currentTabUrl(tabId);
+        if (data.tabId !== (tabId ?? null) || !urlsEqualIgnoreHash(data.url, currentUrl)) {
+          this.lastDownloadSources[source] = null;
+          return { ok: false, reason: 'no_source_result', detail: 'page changed since extraction, extract again' };
+        }
         if (!data.complete) {
-          const detail = source === 'read'
-            ? 'incomplete source: read did not reach the end (has cursor). Read to the end or narrow the target ref before saving.'
-            : 'incomplete source: extract_table did not reach the end or was clipped. Read to the end or narrow the target before saving.';
+          const detail = data.fromCursor
+            ? (source === 'read'
+              ? 'incomplete source: read was a continuation call with cursor, so only the last chunk is stored. Rerun read from the start without cursor with a larger maxLength (or a narrower ref) so the full result fits in one call, then save.'
+              : 'incomplete source: extract_table was a continuation call with cursor, so only the last page is stored. Rerun extract_table from the start without cursor with a larger maxRows/maxLength (or a narrower ref) so the full result fits in one call, then save.')
+            : (source === 'read'
+              ? 'incomplete source: read did not reach the end (has cursor). Read to the end or narrow the target ref before saving.'
+              : 'incomplete source: extract_table did not reach the end or was clipped. Read to the end or narrow the target before saving.');
           return { ok: false, reason: 'incomplete_source', detail };
         }
         const content = formatDownloadContent(source, data, format);

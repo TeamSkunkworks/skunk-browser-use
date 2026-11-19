@@ -20897,6 +20897,7 @@ async function testSaveDownloadAction() {
   assert.ok(browserSchema.properties.action.enum.includes('save_download'));
   assert.ok(!browserSchema.properties.action.enum.includes('shell'));
   assert.ok(!browserSchema.properties.action.enum.includes('write_file'));
+  assert.match(browserSchema.properties.format.description, /extract_table.*tsv\/json.*csv.*md.*save_download/i);
 
   const validTableCsv = extractAndValidateAction(JSON.stringify({
     action: 'save_download',
@@ -21130,6 +21131,80 @@ async function testSaveDownloadAction() {
       await staleAfterSuccessLoop.dispatchAction({ action: 'save_download', source: 'read', format: 'md' }, null),
       { ok: false, reason: 'no_source_result' },
     );
+
+    const multiPageLoop = new AgentLoop({
+      cdpController: {
+        extractTable: async ({ cursor }) => {
+          if (!cursor) {
+            return { ok: true, detail: 'source=page format=tsv rows=1-2 of 4 cursor=2.abc\nA\tB\n1\t2' };
+          }
+          return { ok: true, detail: 'source=page format=tsv rows=3-4 of 4 end\nA\tB\n3\t4' };
+        },
+        readText: async ({ cursor }) => {
+          if (!cursor) {
+            return { ok: true, detail: 'source=page offset=0 length=5 cursor=5.xyz\nhello' };
+          }
+          return { ok: true, detail: 'source=page offset=5 length=6 end\n world' };
+        },
+        saveDownload: async () => {
+          throw new Error('should not save multi-page continuation result');
+        },
+      },
+    });
+    multiPageLoop.targetTabId = 42;
+    await multiPageLoop.dispatchAction({ action: 'extract_table' }, null);
+    await multiPageLoop.dispatchAction({ action: 'extract_table', cursor: '2.abc' }, null);
+    const multiTableSave = await multiPageLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null);
+    assert.strictEqual(multiTableSave.ok, false);
+    assert.strictEqual(multiTableSave.reason, 'incomplete_source');
+    assert.match(multiTableSave.detail, /without cursor/i);
+    assert.match(multiTableSave.detail, /maxRows|maxLength/i);
+
+    await multiPageLoop.dispatchAction({ action: 'read' }, null);
+    await multiPageLoop.dispatchAction({ action: 'read', cursor: '5.xyz' }, null);
+    const multiReadSave = await multiPageLoop.dispatchAction({ action: 'save_download', source: 'read', format: 'md' }, null);
+    assert.strictEqual(multiReadSave.ok, false);
+    assert.strictEqual(multiReadSave.reason, 'incomplete_source');
+    assert.match(multiReadSave.detail, /without cursor/i);
+    assert.match(multiReadSave.detail, /maxLength/i);
+
+    let currentTabUrl = 'https://example.com/table?token=abc#top';
+    let currentTabId = 42;
+    globalThis.chrome.tabs.get = async (id) => ({ id, url: currentTabUrl, title: 'Example Table' });
+    const urlCheckLoop = new AgentLoop({
+      cdpController: {
+        extractTable: async () => ({
+          ok: true,
+          detail: 'source=page format=tsv rows=1-1 of 1 end\nCol\nVal',
+        }),
+        saveDownload: async (tabId, params) => cdp.saveDownload(tabId, params),
+      },
+    });
+    urlCheckLoop.targetTabId = currentTabId;
+    await urlCheckLoop.dispatchAction({ action: 'extract_table' }, null);
+    currentTabUrl = 'https://example.com/table?token=abc#bottom';
+    const hashOnlySave = await urlCheckLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null);
+    assert.strictEqual(hashOnlySave.ok, true);
+
+    currentTabUrl = 'https://example.com/other-page';
+    const changedUrlSave = await urlCheckLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null);
+    assert.deepEqual(changedUrlSave, {
+      ok: false,
+      reason: 'no_source_result',
+      detail: 'page changed since extraction, extract again',
+    });
+    assert.strictEqual(urlCheckLoop.lastDownloadSources.extract_table, null);
+
+    currentTabUrl = 'https://example.com/table?token=abc';
+    await urlCheckLoop.dispatchAction({ action: 'extract_table' }, null);
+    urlCheckLoop.targetTabId = 43;
+    const changedTabSave = await urlCheckLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null);
+    assert.deepEqual(changedTabSave, {
+      ok: false,
+      reason: 'no_source_result',
+      detail: 'page changed since extraction, extract again',
+    });
+    assert.strictEqual(urlCheckLoop.lastDownloadSources.extract_table, null);
   } finally {
     globalThis.chrome = previousChrome;
     globalThis.document = previousDocument;
