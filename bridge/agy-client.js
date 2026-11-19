@@ -1063,7 +1063,7 @@ Allowed actions:
 - double_click { ref } or { x, y }
 - right_click { ref } or { x, y }
 - drag { ref, toRef } or { ref, toX, toY } or { x, y, toX, toY }
-- click_at { x, y } only when no ref matches the control you see. Coordinates outside the current viewport fail with out_of_view.
+- click_at { x, y } only when no ref matches the control you see. Coordinates are pixels of the screenshot attached to the current observation (the extension scales them back to viewport CSS pixels); otherwise, they are viewport CSS pixels. This applies to x/y in click_at, double_click, right_click, and drag, and toX/toY in drag. Coordinates outside the current viewport fail with out_of_view.
 - type { ref, text, append?, press_enter? }
 - form_input { ref, text?, option?, checked? } for inputs, selects, checkboxes, and radio buttons. option accepts a string or string array matching option labels, text, or values. For select multiple, the list replaces the entire selection; [] clears it. All requested options must exist and be enabled before any selection changes. Single selects accept only one option. Successful multiple selections report all selected values in detail. Checkboxes and radio buttons require checked: true or checked: false; text and option do not set their checked state (needs_checked).
 - form_input on text inputs, textareas, and editable elements requires a text string (needs_text); option alone never clears text. Use text: "" to explicitly clear.
@@ -1460,6 +1460,26 @@ export function pageIdentities({ url, interactiveElements, snapshotText, overflo
   };
 }
 
+function formatScreenMetaNote(screenMeta) {
+  if (!screenMeta || typeof screenMeta !== 'object') return '';
+  const imageW = Number(screenMeta.imageWidth);
+  const imageH = Number(screenMeta.imageHeight);
+  const viewW = Number(screenMeta.viewportWidth);
+  const viewH = Number(screenMeta.viewportHeight);
+  const scale = Number(screenMeta.scale);
+  const parts = [];
+  if (Number.isFinite(imageW) && imageW > 0 && Number.isFinite(imageH) && imageH > 0) {
+    parts.push(`image ${imageW}x${imageH}px`);
+  }
+  if (Number.isFinite(viewW) && viewW > 0 && Number.isFinite(viewH) && viewH > 0) {
+    parts.push(`viewport ${viewW}x${viewH} CSS px`);
+  }
+  if (Number.isFinite(scale) && scale > 0) {
+    parts.push(`scale ${Number(scale.toFixed(4))}`);
+  }
+  return parts.length ? ` (${parts.join(', ')})` : '';
+}
+
 export function buildObservation({
   url,
   title,
@@ -1486,6 +1506,7 @@ export function buildObservation({
   textSinceStep,
   elementDelta,
   screenFile,
+  screenMeta,
   shownLogFailures,
   userNote,
   previousTurnDiscarded,
@@ -1543,7 +1564,8 @@ ${fenceUntrusted(pageParts.join('\n'))}
     prompt += `Elements delta since step ${elementDelta.sinceStep}: unchanged refs remain valid; gone=removed refs; region=X places a line under header [X].\n`;
   }
   if (screenFile) {
-    prompt += `\nA screenshot of the current page is in the working directory as ${screenFile}. View it with view_file before choosing the next action.\n`;
+    const metaNote = formatScreenMetaNote(screenMeta);
+    prompt += `\nA screenshot of the current page is in the working directory as ${screenFile}${metaNote}. View it with view_file before choosing the next action. Use pixel coordinates from this screenshot image for click_at and other coordinate actions.\n`;
   }
   if (toolNames.length && !planOnly) {
     prompt += `\nPrefer call_tool when one of the site tools does the step.\n`;
