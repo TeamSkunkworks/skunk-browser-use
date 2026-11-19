@@ -23,6 +23,7 @@ import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, format
 import { buildExtractTableScript, formatExtractedTable } from '../extension/agent/cdp-controller.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
 import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature, stallSignature, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE, FAILURE_REASON_CAP } from '../extension/agent/agent-loop.js';
+import { MODEL_SCREEN_MAX_BYTES, MODEL_SCREEN_MAX_FRAMES_PER_RUN } from '../extension/agent/screen-capture.js';
 import { getPageFingerprintScript, pageChangeKey, controlKey, hashText } from '../extension/agent/page-fingerprint.js';
 import { createStepMetric, applyBridgeMetrics, summarizeRunMetrics, formatTokenCount, formatSeconds, describeTokenSuffix, formatDuration, metricsTableRows, METRICS_COLUMNS } from '../extension/agent/run-metrics.js';
 import { buildMetricsTable } from '../extension/metrics-table.js';
@@ -3263,6 +3264,209 @@ async function testBridgeClientReconnectsWhenEndpointChanges() {
   }
   console.log('✓ A new port or token replaces the open socket with one to the new endpoint.');
 }
+function testModelScreenshotCoordinateConversion() {
+  console.log('\n[TEST] Coordinate actions convert screenshot pixels using per-tab model shot scale (#833)...');
+  const obs = buildObservation({
+    url: 'https://example.com/',
+    title: 'Wide',
+    step: 1,
+    interactiveElements: [],
+    snapshotText: '',
+    history: [],
+    screenFile: 'screen-1.jpg',
+    screenMeta: {
+      scale: 0.64,
+      imageWidth: 1024,
+      imageHeight: 576,
+      viewportWidth: 1600,
+      viewportHeight: 900,
+    },
+  });
+  assert.ok(obs.includes('screen-1.jpg (image 1024x576px, viewport 1600x900 CSS px, scale 0.64)'));
+  assert.ok(obs.includes('Use pixel coordinates from this screenshot image for click_at and other coordinate actions.'));
+
+  const ctl = new CdpController();
+  ctl.session = { tabId: 8, target: { tabId: 8 } };
+  const dispatched = [];
+  let currentViewport = { width: 1600, height: 900 };
+  let currentDpr = 1;
+  let inspectExpr = '';
+
+  let captureResult = async () => ({ data: 'mock-jpeg-base64' });
+
+  ctl.sendCommand = async (_target, method, params) => {
+    if (method === 'Page.getLayoutMetrics') {
+      return {
+        cssVisualViewport: { pageX: 0, pageY: 0, clientWidth: currentViewport.width, clientHeight: currentViewport.height },
+        visualViewport: { clientWidth: currentViewport.width * currentDpr, clientHeight: currentViewport.height * currentDpr },
+      };
+    }
+    if (method === 'Runtime.evaluate') {
+      if (params?.expression === 'window.devicePixelRatio') {
+        return { result: { value: currentDpr } };
+      }
+      if (params?.expression === '({ width: innerWidth, height: innerHeight })') {
+        return { result: { value: currentViewport } };
+      }
+      if (params?.expression === 'document.visibilityState') {
+        return { result: { value: 'visible' } };
+      }
+      if (String(params?.expression || '').includes('document.elementFromPoint(')) {
+        inspectExpr = params.expression;
+        return { result: { value: null } };
+      }
+      return { result: { value: null } };
+    }
+    if (method === 'Page.captureScreenshot') {
+      return captureResult();
+    }
+    if (method === 'Input.dispatchMouseEvent') {
+      dispatched.push(params);
+      return {};
+    }
+    return {};
+  };
+
+  return (async () => {
+    const noShot = await ctl.clickAt(8, { x: 1440, y: 60 });
+    assert.strictEqual(noShot.ok, true);
+    assert.strictEqual(noShot.x, 1440);
+    assert.strictEqual(noShot.y, 60);
+    assert.strictEqual(noShot.requestedX, 1440);
+    assert.strictEqual(noShot.requestedY, 60);
+    assert.strictEqual(noShot.cssX, 1440);
+    assert.strictEqual(noShot.cssY, 60);
+    assert.strictEqual(noShot.detail, undefined);
+    assert.ok(dispatched.some((e) => e.type === 'mousePressed' && e.x === 1440 && e.y === 60));
+
+    const shotData = await ctl.captureModelShot(8);
+    assert.strictEqual(shotData, 'mock-jpeg-base64');
+    assert.deepStrictEqual(ctl.getModelShotInfo(8), {
+      scale: 0.64,
+      imageWidth: 1024,
+      imageHeight: 576,
+      viewportWidth: 1600,
+      viewportHeight: 900,
+    });
+
+    dispatched.length = 0;
+    const scaledClickAt = await ctl.clickAt(8, { x: 922, y: 38 });
+    assert.strictEqual(scaledClickAt.ok, true);
+    assert.strictEqual(scaledClickAt.x, 1441);
+    assert.strictEqual(scaledClickAt.y, 59);
+    assert.strictEqual(scaledClickAt.requestedX, 922);
+    assert.strictEqual(scaledClickAt.requestedY, 38);
+    assert.strictEqual(scaledClickAt.cssX, 1441);
+    assert.strictEqual(scaledClickAt.cssY, 59);
+    assert.strictEqual(scaledClickAt.detail, 'image (922, 38) -> css (1441, 59)');
+    assert.ok(dispatched.some((e) => e.type === 'mousePressed' && e.x === 1441 && e.y === 59));
+
+    dispatched.length = 0;
+    const scaledDouble = await ctl.doubleClick(8, { x: 922, y: 38 });
+    assert.strictEqual(scaledDouble.ok, true);
+    assert.strictEqual(scaledDouble.cssX, 1441);
+    assert.strictEqual(scaledDouble.cssY, 59);
+    assert.strictEqual(scaledDouble.requestedX, 922);
+    assert.strictEqual(scaledDouble.requestedY, 38);
+    assert.strictEqual(scaledDouble.detail, 'image (922, 38) -> css (1441, 59)');
+
+    dispatched.length = 0;
+    const scaledDrag = await ctl.drag(8, { x: 64, y: 32, toX: 640, toY: 320 });
+    assert.strictEqual(scaledDrag.ok, true);
+    assert.strictEqual(scaledDrag.cssX, 100);
+    assert.strictEqual(scaledDrag.cssY, 50);
+    assert.strictEqual(scaledDrag.toCssX, 1000);
+    assert.strictEqual(scaledDrag.toCssY, 500);
+    assert.strictEqual(scaledDrag.requestedX, 64);
+    assert.strictEqual(scaledDrag.requestedY, 32);
+    assert.strictEqual(scaledDrag.requestedToX, 640);
+    assert.strictEqual(scaledDrag.requestedToY, 320);
+    assert.ok(scaledDrag.detail.includes('image (64, 32) -> css (100, 50)'));
+    assert.ok(scaledDrag.detail.includes('to image (640, 320) -> css (1000, 500)'));
+    assert.ok(dispatched.some((e) => e.type === 'mousePressed' && e.x === 100 && e.y === 50));
+    assert.ok(dispatched.some((e) => e.type === 'mouseReleased' && e.x === 1000 && e.y === 500));
+
+    inspectExpr = '';
+    await ctl.inspectPoint(8, { x: 922, y: 38 });
+    assert.ok(inspectExpr.includes('document.elementFromPoint(1441, 59)'));
+
+    const loop = new AgentLoop({ cdpController: ctl, onStepLog() {}, onStatusChange() {} });
+    loop.targetTabId = 8;
+    loop.screenToModel = true;
+    loop.recordSuccess({ url: 'https://example.com' }, { action: 'click_at', x: 922, y: 38 }, '', scaledClickAt);
+    assert.strictEqual(loop.lastResults.at(-1)?.detail, 'image (922, 38) -> css (1441, 59)');
+    assert.strictEqual(loop.history.at(-1)?.result, 'image (922, 38) -> css (1441, 59)');
+
+    // 1) After capture failure, stale scale must be cleared so click_at uses CSS coordinates unchanged.
+    captureResult = async () => { throw new Error('capture failed'); };
+    const failedShot = await ctl.captureModelShot(8);
+    assert.strictEqual(failedShot, '');
+    assert.strictEqual(ctl.getModelShotInfo(8), null);
+    dispatched.length = 0;
+    const afterFailureClick = await ctl.clickAt(8, { x: 922, y: 38 });
+    assert.strictEqual(afterFailureClick.ok, true);
+    assert.strictEqual(afterFailureClick.cssX, 922);
+    assert.strictEqual(afterFailureClick.cssY, 38);
+    assert.strictEqual(afterFailureClick.detail, undefined);
+    assert.ok(dispatched.some((e) => e.type === 'mousePressed' && e.x === 922 && e.y === 38));
+
+    // 2) After an oversized frame is dropped, stale scale must be cleared so click_at uses CSS coordinates unchanged.
+    captureResult = async () => ({ data: 'mock-jpeg-base64' });
+    await ctl.captureModelShot(8);
+    assert.strictEqual(ctl.getModelShotInfo(8)?.scale, 0.64);
+    const oversizedBase64 = 'A'.repeat(Math.ceil((MODEL_SCREEN_MAX_BYTES + 1024) * 4 / 3));
+    captureResult = async () => ({ data: oversizedBase64 });
+    const droppedFrame = await loop.captureModelFrame();
+    assert.strictEqual(droppedFrame, undefined);
+    assert.strictEqual(ctl.getModelShotInfo(8), null);
+    dispatched.length = 0;
+    const afterOversizedClick = await ctl.clickAt(8, { x: 922, y: 38 });
+    assert.strictEqual(afterOversizedClick.ok, true);
+    assert.strictEqual(afterOversizedClick.cssX, 922);
+    assert.strictEqual(afterOversizedClick.cssY, 38);
+    assert.strictEqual(afterOversizedClick.detail, undefined);
+    assert.ok(dispatched.some((e) => e.type === 'mousePressed' && e.x === 922 && e.y === 38));
+
+    // 3) After frame cap (no capture attempted), stale scale must be cleared so click_at uses CSS coordinates unchanged.
+    captureResult = async () => ({ data: 'mock-jpeg-base64' });
+    await ctl.captureModelShot(8);
+    assert.strictEqual(ctl.getModelShotInfo(8)?.scale, 0.64);
+    loop.modelFrames = MODEL_SCREEN_MAX_FRAMES_PER_RUN;
+    const cappedFrame = await loop.captureModelFrame();
+    assert.strictEqual(cappedFrame, undefined);
+    assert.strictEqual(ctl.getModelShotInfo(8), null);
+    dispatched.length = 0;
+    const afterCapClick = await ctl.clickAt(8, { x: 922, y: 38 });
+    assert.strictEqual(afterCapClick.ok, true);
+    assert.strictEqual(afterCapClick.cssX, 922);
+    assert.strictEqual(afterCapClick.cssY, 38);
+    assert.strictEqual(afterCapClick.detail, undefined);
+    assert.ok(dispatched.some((e) => e.type === 'mousePressed' && e.x === 922 && e.y === 38));
+
+    ctl.session = { tabId: 9, target: { tabId: 9 } };
+    currentViewport = { width: 1280, height: 800 };
+    currentDpr = 2;
+    await ctl.captureModelShot(9);
+    assert.deepStrictEqual(ctl.getModelShotInfo(9), {
+      scale: 0.8,
+      imageWidth: 1024,
+      imageHeight: 640,
+      viewportWidth: 1280,
+      viewportHeight: 800,
+    });
+    dispatched.length = 0;
+    const dprClick = await ctl.clickAt(9, { x: 512, y: 320 });
+    assert.strictEqual(dprClick.ok, true);
+    assert.strictEqual(dprClick.cssX, 640);
+    assert.strictEqual(dprClick.cssY, 400);
+    assert.strictEqual(dprClick.requestedX, 512);
+    assert.strictEqual(dprClick.requestedY, 320);
+    assert.strictEqual(dprClick.detail, 'image (512, 320) -> css (640, 400)');
+
+    console.log('✓ Model screenshot coordinate conversion and observation note verified.');
+  })();
+}
+
 function testBuildSessionPreambleUnit() {
   console.log('\n[TEST] buildSessionPreamble formats goal and thread context...');
   const basicPreamble = buildSessionPreamble({ goal: 'Search for shoes' });
@@ -3274,6 +3478,8 @@ function testBuildSessionPreambleUnit() {
   assert.ok(basicPreamble.includes('fails with disabled'));
   assert.ok(basicPreamble.includes('aria-disabled="true"'));
   assert.ok(basicPreamble.includes('click_at and drag are not refused'));
+  assert.ok(basicPreamble.includes('pixels of the screenshot attached to the current observation'));
+  assert.ok(basicPreamble.includes('viewport CSS pixels'));
   assert.ok(!basicPreamble.includes('When answering questions or providing summaries about the page'));
   assert.ok(!basicPreamble.includes('A single read_file result'));
   assert.ok(!basicPreamble.includes('20000-character result budget'));
@@ -20104,6 +20310,7 @@ const TEST_SUITES = [
   ]],
   ['Attachments, preambles and action normalization', [
     testBuildSessionPreambleUnit,
+    testModelScreenshotCoordinateConversion,
     testUserImageNormalization,
     testRunImageLifecycle,
     testQueryActionPayloadCarriesAttachments,

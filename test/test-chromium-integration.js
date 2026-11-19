@@ -893,8 +893,8 @@ after(async () => {
   }
 });
 
-async function withController(path, scenario) {
-  const context = await browser.newContext();
+async function withController(path, scenario, contextOptions) {
+  const context = await browser.newContext(contextOptions);
   const page = await context.newPage();
   page.on('dialog', () => {});
   const session = await context.newCDPSession(page);
@@ -7173,6 +7173,92 @@ run('최상위 뷰포트 밖으로 일부 나간 같은 출처 iframe 안 버튼
     assert.equal(scrolledClick.ok, true, JSON.stringify(scrolledClick));
     assert.equal(await scrolledFrame.evaluate(() => window.__scrolledClicked), 1);
   }),
+);
+
+run('click_at: 1600x900 뷰포트에서 모델 스크린샷(scale 0.64) 이후 이미지 픽셀 (922, 38)로 버튼 onclick을 실행한다 (#833)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
+    await page.setContent(`
+      <body style="margin:0">
+        <button id="target-btn" type="button" style="position:absolute;left:1380px;top:40px;width:120px;height:40px" onclick="window.__btnClicks = (window.__btnClicks || 0) + 1">Target</button>
+      </body>
+    `);
+
+    const cssClick = await ctl.clickAt(TAB_ID, { x: 1440, y: 60 });
+    assert.equal(cssClick.ok, true, JSON.stringify(cssClick));
+    assert.equal(cssClick.requestedX, 1440);
+    assert.equal(cssClick.requestedY, 60);
+    assert.equal(cssClick.cssX, 1440);
+    assert.equal(cssClick.cssY, 60);
+    assert.equal(cssClick.detail, undefined);
+    assert.equal(await page.evaluate(() => window.__btnClicks || 0), 1);
+
+    const shot = await ctl.captureModelShot(TAB_ID);
+    const shotSize = jpegPixelSize(bytesFromBase64(shot));
+    assert.deepStrictEqual(shotSize, { width: 1024, height: 576 });
+    const info = ctl.getModelShotInfo(TAB_ID);
+    assert.equal(info.scale, 0.64);
+    assert.equal(info.viewportWidth, 1600);
+    assert.equal(info.viewportHeight, 900);
+
+    const imageClick = await ctl.clickAt(TAB_ID, { x: 922, y: 38 });
+    assert.equal(imageClick.ok, true, JSON.stringify(imageClick));
+    assert.equal(imageClick.requestedX, 922);
+    assert.equal(imageClick.requestedY, 38);
+    assert.equal(imageClick.cssX, 1441);
+    assert.equal(imageClick.cssY, 59);
+    assert.equal(imageClick.detail, 'image (922, 38) -> css (1441, 59)');
+    assert.equal(await page.evaluate(() => window.__btnClicks || 0), 2);
+
+    const origSendCommand = ctl.sendCommand.bind(ctl);
+    ctl.sendCommand = async (target, method, params, timeoutMs) => {
+      if (method === 'Page.captureScreenshot') throw new Error('simulated capture failure');
+      return origSendCommand(target, method, params, timeoutMs);
+    };
+    const failedShot = await ctl.captureModelShot(TAB_ID);
+    ctl.sendCommand = origSendCommand;
+    assert.equal(failedShot, '');
+    assert.equal(ctl.getModelShotInfo(TAB_ID), null);
+
+    const postFailCssClick = await ctl.clickAt(TAB_ID, { x: 1440, y: 60 });
+    assert.equal(postFailCssClick.ok, true, JSON.stringify(postFailCssClick));
+    assert.equal(postFailCssClick.cssX, 1440);
+    assert.equal(postFailCssClick.cssY, 60);
+    assert.equal(postFailCssClick.detail, undefined);
+    assert.equal(await page.evaluate(() => window.__btnClicks || 0), 3);
+  }),
+);
+
+run('click_at: DPR 2 컨텍스트(1600x900)에서 모델 스크린샷이 1024x576으로 저장되고 이미지 픽셀 클릭으로 onclick을 실행한다 (#833)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    assert.equal(await page.evaluate(() => window.devicePixelRatio), 2);
+    await page.setContent(`
+      <body style="margin:0">
+        <button id="target-btn" type="button" style="position:absolute;left:1380px;top:40px;width:120px;height:40px" onclick="window.__btnClicks = (window.__btnClicks || 0) + 1">Target</button>
+      </body>
+    `);
+
+    const shot = await ctl.captureModelShot(TAB_ID);
+    const shotSize = jpegPixelSize(bytesFromBase64(shot));
+    assert.deepStrictEqual(shotSize, { width: 1024, height: 576 });
+    const info = ctl.getModelShotInfo(TAB_ID);
+    assert.deepStrictEqual(info, {
+      scale: 0.64,
+      imageWidth: 1024,
+      imageHeight: 576,
+      viewportWidth: 1600,
+      viewportHeight: 900,
+    });
+
+    const imageClick = await ctl.clickAt(TAB_ID, { x: 922, y: 38 });
+    assert.equal(imageClick.ok, true, JSON.stringify(imageClick));
+    assert.equal(imageClick.requestedX, 922);
+    assert.equal(imageClick.requestedY, 38);
+    assert.equal(imageClick.cssX, 1441);
+    assert.equal(imageClick.cssY, 59);
+    assert.equal(imageClick.detail, 'image (922, 38) -> css (1441, 59)');
+    assert.equal(await page.evaluate(() => window.__btnClicks || 0), 1);
+  }, { viewport: { width: 1600, height: 900 }, deviceScaleFactor: 2 }),
 );
 
 run('읽지 못한 교차 출처 iframe의 overflowNote와 페이지 지문에 쿼리·조각(access_token)을 남기지 않는다 (#973)', () =>
