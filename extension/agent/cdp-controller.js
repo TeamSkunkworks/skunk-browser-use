@@ -510,13 +510,52 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
       collect(left, w, xs);
       collect(topY, h, ys);
       let anyInView = !hitOutOfView && !pointOutsideViews(aim);
+      const seen = new Set();
+      function tryPoint(x, y) {
+        if (x === aim.x && y === aim.y) return null;
+        const key = x + ',' + y;
+        if (seen.has(key)) return null;
+        seen.add(key);
+        const pt = { x, y };
+        const hitResult = hitsTargetAt(pt);
+        if (hitResult.ok) return { point: pt, outOfView: false };
+        if (!hitResult.outOfView && !pointOutsideViews(pt)) anyInView = true;
+        return null;
+      }
       for (const y of ys) {
         for (const x of xs) {
-          if (x === aim.x && y === aim.y) continue;
-          const pt = { x, y };
-          const hitResult = hitsTargetAt(pt);
-          if (hitResult.ok) return { point: pt, outOfView: false };
-          if (!hitResult.outOfView && !pointOutsideViews(pt)) anyInView = true;
+          const found = tryPoint(x, y);
+          if (found) return found;
+        }
+      }
+      const maxScanProbes = 240;
+      let scanProbes = 0;
+      function scanPoint(x, y) {
+        if ((x === aim.x && y === aim.y) || seen.has(x + ',' + y)) return null;
+        scanProbes++;
+        return tryPoint(x, y);
+      }
+      const stepY = Math.max(2, Math.ceil(h / 80));
+      const stepX = Math.max(2, Math.ceil(w / 80));
+      const scanXs = xs.slice(0, 3);
+      const scanYs = ys.slice(0, 3);
+      const scanStartX = Math.ceil(left);
+      const scanStartY = Math.ceil(topY);
+      const maxCols = Math.max(scanXs.length, scanYs.length);
+      for (let i = 0; i < maxCols && scanProbes < maxScanProbes; i++) {
+        if (i < scanXs.length) {
+          const x = scanXs[i];
+          for (let y = scanStartY; y < bottomY && scanProbes < maxScanProbes; y += stepY) {
+            const found = scanPoint(x, y);
+            if (found) return found;
+          }
+        }
+        if (i < scanYs.length && scanProbes < maxScanProbes) {
+          const y = scanYs[i];
+          for (let x = scanStartX; x < right && scanProbes < maxScanProbes; x += stepX) {
+            const found = scanPoint(x, y);
+            if (found) return found;
+          }
         }
       }
       return { point: null, outOfView: !anyInView };
