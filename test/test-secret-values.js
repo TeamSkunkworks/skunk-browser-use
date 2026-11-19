@@ -1024,10 +1024,21 @@ test('scrubSecretText replaces stored secrets only as whole tokens', () => {
   const shortSecret = [{ name: 'pin', value: '123', domains: [] }];
   assert.equal(scrubSecretText('1234', shortSecret), '1234');
   assert.equal(scrubSecretText('A123B', shortSecret), 'A123B');
-  assert.equal(scrubSecretText('가123나', shortSecret), '가123나');
+  assert.equal(scrubSecretText('가123나', shortSecret), '가(filled, 3 chars)나');
+  assert.equal(scrubSecretText('코드123456를 입력하세요', [{ name: 'code', value: '123456', domains: [] }]), '코드(filled, 6 chars)를 입력하세요');
   assert.equal(scrubSecretText('123', shortSecret), '(filled, 3 chars)');
   assert.equal(scrubSecretText('PIN: 123, other 1234 and A123B', shortSecret), 'PIN: (filled, 3 chars), other 1234 and A123B');
   assert.equal(scrubSecretText('value="123"', shortSecret), 'value="(filled, 3 chars)"');
+
+  const symbolSecrets = [
+    { name: 'hash', value: '#Secret1', domains: [] },
+    { name: 'bangStart', value: '!abc', domains: [] },
+    { name: 'bangEnd', value: 'abc!', domains: [] },
+  ];
+  assert.equal(scrubSecretText('Pass#Secret1', symbolSecrets), 'Pass(filled, 8 chars)');
+  assert.equal(scrubSecretText('Pass#Secret1x', symbolSecrets), 'Pass#Secret1x');
+  assert.equal(scrubSecretText('x!abc', symbolSecrets), 'x(filled, 4 chars)');
+  assert.equal(scrubSecretText('abc!next', symbolSecrets), '(filled, 4 chars)next');
 
   const longerSecret = [{ name: 'pw', value: SECRET, domains: [] }, { name: 'pin', value: '123', domains: [] }];
   assert.equal(
