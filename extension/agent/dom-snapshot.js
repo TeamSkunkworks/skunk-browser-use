@@ -662,10 +662,10 @@ function consumeDateTimeWithTz(str) {
   const dateMatch = DATE_PART_RE.exec(str);
   if (dateMatch) {
     rest = str.slice(dateMatch[0].length);
-    const timeAfterDate = /^[Tt ](?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,9})?)?(?!\d)/.exec(rest);
-    if (timeAfterDate) {
-      rest = rest.slice(timeAfterDate[0].length);
-    }
+    if (!/^[Tt ]/.test(rest)) return rest;
+    const timeMatch = TIME_PART_RE.exec(rest.slice(1));
+    if (!timeMatch) return rest;
+    rest = rest.slice(1 + timeMatch[0].length);
   } else {
     const timeMatch = TIME_PART_RE.exec(str);
     if (!timeMatch) return null;

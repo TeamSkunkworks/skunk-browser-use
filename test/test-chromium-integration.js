@@ -7819,6 +7819,7 @@ run('select 요소의 read { ref }와 snapshot은 날짜·시간 범위와 시�
       ['range-hm', '2026-11-19 10:00 ~ 11:00'],
       ['dt-kst', '2026/11/19 10:00:00 KST'],
       ['dt-iana', '2026-11-19 10:00 (Asia/Seoul)'],
+      ['dt-offset', '2026-11-19 10:00 +09:00'],
       ['date-dash', '2026-11-19 - 2026-11-22'],
       ['date-dot-dash', '2026.11.19 - 2026.11.20'],
       ['date-dot-tilde', '2026.11.19 ~ 2026.11.25'],
@@ -7831,22 +7832,24 @@ run('select 요소의 read { ref }와 snapshot은 날짜·시간 범위와 시�
       ['card-dash', '4111-1111-1111-1111'],
       ['price-range', '10000 ~ 20000'],
       ['phone-seoul', '(02) 1234-5678'],
+      ['date-dash-digits', '2026-11-19-1234'],
+      ['tz-without-time', '2026-11-19 +0900'],
     ];
 
     const singleSelects = [...visibleValues, ...maskedValues]
       .map(([id, val]) => `<select id="${id}" aria-label="${id}"><option value="${val}" selected>${val}</option></select>`)
       .join('\n');
-    const snapVisibleOptions = visibleValues
+    const buildOptions = (items) => items
       .map(([, val], idx) => `<option value="${val}"${idx === 0 ? ' selected' : ''}>${val}</option>`)
       .join('\n');
-    const snapMaskedOptions = maskedValues
-      .map(([, val], idx) => `<option value="${val}"${idx === 0 ? ' selected' : ''}>${val}</option>`)
-      .join('\n');
+    const visibleFirst = visibleValues.slice(0, 8);
+    const visibleRest = visibleValues.slice(8);
 
     await page.setContent(`
       ${singleSelects}
-      <select id="snap-visible" aria-label="SnapVisible">${snapVisibleOptions}</select>
-      <select id="snap-masked" aria-label="SnapMasked">${snapMaskedOptions}</select>
+      <select id="snap-visible" aria-label="SnapVisible">${buildOptions(visibleFirst)}</select>
+      <select id="snap-visible-2" aria-label="SnapVisible2">${buildOptions(visibleRest)}</select>
+      <select id="snap-masked" aria-label="SnapMasked">${buildOptions(maskedValues)}</select>
     `);
 
     const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
@@ -7866,8 +7869,13 @@ run('select 요소의 read { ref }와 snapshot은 날짜·시간 범위와 시�
 
     const snapVisible = snapshot.interactiveElements.find((el) => el.id === 'snap-visible');
     assert.ok(snapVisible, JSON.stringify(snapshot.interactiveElements));
-    assert.equal(snapVisible.value, visibleValues[0][1]);
-    assert.deepEqual(snapVisible.options, visibleValues.map(([, val]) => val));
+    assert.equal(snapVisible.value, visibleFirst[0][1]);
+    assert.deepEqual(snapVisible.options, visibleFirst.map(([, val]) => val));
+
+    const snapVisible2 = snapshot.interactiveElements.find((el) => el.id === 'snap-visible-2');
+    assert.ok(snapVisible2, JSON.stringify(snapshot.interactiveElements));
+    assert.equal(snapVisible2.value, visibleRest[0][1]);
+    assert.deepEqual(snapVisible2.options, visibleRest.map(([, val]) => val));
 
     const snapMasked = snapshot.interactiveElements.find((el) => el.id === 'snap-masked');
     assert.ok(snapMasked, JSON.stringify(snapshot.interactiveElements));
