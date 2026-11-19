@@ -1366,8 +1366,8 @@ export function buildReadTextScript(ref, storedSecretValues = []) {
         const raw = String(value || '');
         if (!raw) return '';
         if (hasSensitivePlainTextKeyword(raw)) return maskSensitiveText(raw);
-        const digitRuns = raw.match(/\\d+(?:[ -]\\d+)*/g) || [];
-        if (digitRuns.some((run) => run.replace(/[ -]/g, '').length >= 10)) {
+        const digitRuns = raw.match(/\\d+(?:[ ./-]\\d+)*/g) || [];
+        if (digitRuns.some((run) => run.replace(/[ ./-]/g, '').length >= 10)) {
           return maskSensitiveText(raw);
         }
         return raw;

@@ -6796,6 +6796,9 @@ async function testPageReading() {
     ['card:1234567890123456', 'Visa', 'Visa (value=(filled, 21 chars))'],
     ['id-1234567890123456', 'Visa', 'Visa (value=(filled, 19 chars))'],
     ['1234567890123456-A', 'Visa', 'Visa (value=(filled, 18 chars))'],
+    ['x-pin:1234', 'Option', 'Option (value=(filled, 10 chars))'],
+    ['4111.1111.1111.1111', 'Visa', 'Visa (value=(filled, 19 chars))'],
+    ['4111/1111/1111/1111', 'Visa', 'Visa (value=(filled, 19 chars))'],
   ];
   for (const [value, label, expected] of delimitedValueCases) {
     const delimitedSelect = {
@@ -6810,6 +6813,24 @@ async function testPageReading() {
       `select read masks delimited sensitive value ${value}`,
     );
   }
+  const nonSensitiveKeywordSelect = {
+    tagName: 'SELECT',
+    value: 'express',
+    selectedOptions: [
+      { value: 'express', label: 'Express (2-day)' },
+      { value: 'shipping', label: 'Shipping' },
+      { value: 'opt-pinned', label: 'Pinned' },
+      { value: '계좌이체', label: 'Transfer' },
+      { value: '2026.11.19', label: 'DotDate' },
+      { value: '2026/11/19', label: 'SlashDate' },
+    ],
+    getAttribute(name) { return name === 'data-agy-ref' ? '5' : null; },
+  };
+  assert.strictEqual(
+    new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(nonSensitiveKeywordSelect)).text,
+    'Express (2-day) (value=express), Shipping (value=shipping), Pinned (value=opt-pinned), Transfer (value=계좌이체), DotDate (value=2026.11.19), SlashDate (value=2026/11/19)',
+    'select read keeps ordinary values with keyword substrings and short dot/slash numbers visible',
+  );
   const sensitivePinSelect = {
     tagName: 'SELECT',
     value: '1234567890123456',

@@ -655,7 +655,8 @@ const SENSITIVE_PLAIN_TEXT_KEYWORDS = String.raw`(?:social[\s_-]+security[\s_-]+
 
 export function hasSensitivePlainTextKeyword(text) {
   if (typeof text !== 'string' || !text) return false;
-  return new RegExp(SENSITIVE_PLAIN_TEXT_KEYWORDS, 'i').test(text);
+  const pattern = /(?<![a-z])(?:social[\s_-]+security[\s_-]+number|one[\s_-]*time[\s_-]*code|(?:credit|debit)[\s_-]*card|card[\s_-]*(?:number|no|num|exp(?:iry|iration)?|cvc|cvv|code)|security[\s_-]*code|account[\s_-]*(?:number|no|num)|driver[\s_-]*license|passport(?:[\s_-]*(?:number|no|num))?|exp(?:iry|iration|ire)?[\s_-]*(?:date|month|year)?|mot[\s_-]+de[\s_-]+passe|contraseña|passwort|kennwort|password|passwd|passcode|pwd|otp|pin|cvc|cvv|iban|rrn|ssn)(?![a-z])|비밀번호|패스워드|비번|암호|인증[ \t]*(?:번호|코드|문자)|보안[ \t]*(?:문자|코드)|(?:신용|체크|법인)[ \t]*카드|카드[ \t]*번호|만료[ \t]*일|유효[ \t]*기간|계좌[ \t]*번호|주민(?:등록)?[ \t]*번호|외국인[ \t]*등록(?:[ \t]*번호)?|운전[ \t]*면허(?:[ \t]*번호)?|여권(?:[ \t]*번호)?|密码|密碼|パスワード/i;
+  return pattern.test(text);
 }
 
 export function maskSensitivePlainText(text) {
