@@ -3735,7 +3735,7 @@ export class CdpController {
         refBase: job.refBases[0],
         refBases: job.refBases,
         frameContext: job.frameContext,
-      }) || {};
+      }, job.knownRoles) || {};
     };
     try {
       await withTimeBudget(read(), FRAME_READ_TIMEOUT_MS);
@@ -3744,11 +3744,16 @@ export class CdpController {
     }
   }
 
-  async collectChildFrames(target, snapshot) {
+  async collectChildFrames(target, snapshot, frameRoles) {
     const { visited, unread, results, frameParents = new Map() } = await this.eachChildFrame(target, {
       filter: (frameUrl) => shouldReadChildFrame(frameUrl, snapshot.url, snapshot.crossOriginFrames),
       timeoutMs: FRAME_READ_TIMEOUT_MS,
-    }, async (scope, meta) => ({ scope, meta, refBases: [] }));
+    }, async (scope, meta) => ({
+      scope,
+      meta,
+      refBases: [],
+      knownRoles: frameRoles?.get(scope.contextId ?? scope.target.sessionId),
+    }));
 
     const contexts = new Map();
     const jobs = results.map((item) => ({ ...item.value, frameParents, contexts, viewport: snapshot.viewport }));
@@ -3763,6 +3768,7 @@ export class CdpController {
     }
 
     for (const job of jobs) {
+      if (job.inner?.customRoleIncomplete) snapshot.customRoleIncomplete = true;
       if (job.failed) {
         unread.push(job.meta.url || job.meta.frameId || job.meta.sessionId || 'frame');
         continue;
@@ -3865,6 +3871,7 @@ export class CdpController {
     const scoped = await this.scopeFor(target);
     let fingerprint = '';
     let discovery = null;
+    const frameRoles = new Map();
     try {
       const script = PAGE_FINGERPRINT_EXTERNAL_SCRIPT;
       const page = await this.evaluateScoped(target, {}, script, scoped);
@@ -3889,6 +3896,7 @@ export class CdpController {
           if (inner?.roleCandidateCount) {
             const childRoles = await this.discoverCustomRoles(scope);
             if (childRoles.signature == null) complete = false;
+            else frameRoles.set(scope.contextId ?? scope.target.sessionId, childRoles);
             childSignature = childRoles.signature || '';
           }
           externalFrameUrls.push(...(inner?.externalFrameUrls || []));
@@ -3926,17 +3934,17 @@ export class CdpController {
       Object.assign(scoped, await this.scopeFor(target));
       snapshot = await this.readDomSnapshot(scoped, { stableRefs: true }) || {};
     }
-    if (snapshot.customRoleIncomplete) {
-      fingerprint = '';
-      delete snapshot.customRoleIncomplete;
-    }
     snapshot.interactiveElements = snapshot.interactiveElements || [];
     snapshot.siteTools = siteToolNames;
 
     if (snapshot.pdfViewer) {
       snapshot.overflowNote = [snapshot.overflowNote, PDF_VIEWER_NOTE].filter(Boolean).join('\n');
     } else {
-      await this.collectChildFrames(target, snapshot).catch(logIgnored);
+      await this.collectChildFrames(target, snapshot, frameRoles).catch(logIgnored);
+    }
+    if (snapshot.customRoleIncomplete) {
+      fingerprint = '';
+      delete snapshot.customRoleIncomplete;
     }
 
     Object.assign(snapshot, this.blockingDialogFields(target));
