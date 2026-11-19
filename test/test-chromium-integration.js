@@ -6684,7 +6684,7 @@ run('업로드: 연결되지 않은 버튼은 같은 form의 다른 input을 선
         for (const id of ['cover', 'resume']) document.getElementById(id).addEventListener('change', () => window.changes[id]++);
       </script>`);
     const file = path.resolve('test/test-comment-policy.js');
-    assert.deepStrictEqual(await ctl.upload(TAB_ID, { ref: 2, path: file }), { ok: false, reason: 'not_found' });
+    assert.deepStrictEqual(await ctl.upload(TAB_ID, { ref: 2, path: file }), { ok: false, reason: 'upload_not_applied' });
     assert.deepStrictEqual(await page.evaluate(() => window.changes), { cover: 0, resume: 0 });
     const direct = await ctl.upload(TAB_ID, { ref: 3, path: file });
     assert.equal(direct.ok, true, JSON.stringify(direct));
@@ -6695,6 +6695,73 @@ run('업로드: 연결되지 않은 버튼은 같은 form의 다른 input을 선
     assert.equal(linked.ok, true, JSON.stringify(linked));
     assert.equal(linked.target.id, 'cover');
     assert.deepStrictEqual(await page.evaluate(() => window.changes), { cover: 1, resume: 1 });
+  }));
+
+run('업로드: file input이 없는 드롭 영역에 drag/drop으로 파일을 전달하고, drop 처리가 없으면 upload_not_applied를 반환한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-drop-upload-'));
+    const first = path.join(dir, 'hello.txt');
+    const second = path.join(dir, 'second.txt');
+    try {
+      fs.writeFileSync(first, 'drop-one');
+      fs.writeFileSync(second, 'drop-two');
+      await page.setContent(`
+        <input id="hid" type="file" hidden accept=".txt,.pdf" data-agy-ref="51">
+        <div id="dropzone" data-agy-ref="52" style="width:120px;height:60px">drop here</div>
+        <div id="plain" data-agy-ref="53" style="width:120px;height:60px">no drop</div>
+        <div id="locked-drop" aria-disabled="true" data-agy-ref="54" style="width:120px;height:60px">disabled</div>
+        <script>
+          window.events = [];
+          window.dropped = [];
+          const hid = document.getElementById('hid');
+          hid.addEventListener('change', () => window.events.push('hid:' + hid.files.length));
+          const zone = document.getElementById('dropzone');
+          zone.addEventListener('dragenter', (e) => window.events.push('dragenter:' + e.dataTransfer.types.includes('Files')));
+          zone.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            window.events.push('dragover:' + e.dataTransfer.items.length);
+          });
+          zone.addEventListener('drop', async (e) => {
+            e.preventDefault();
+            const list = Array.from(e.dataTransfer.files || []);
+            window.dropped = await Promise.all(list.map(async (f) => ({ name: f.name, text: await f.text() })));
+            window.events.push('drop:' + list.length);
+          });
+        </script>`);
+      const uploaded = await ctl.upload(TAB_ID, { ref: 52, files: [first, second] });
+      assert.equal(uploaded.ok, true, JSON.stringify(uploaded));
+      assert.deepStrictEqual(uploaded.target, { id: 'dropzone', name: '', ref: '52' });
+      assert.deepStrictEqual(
+        await page.evaluate(() => ({
+          events: window.events,
+          dropped: window.dropped,
+          hidCount: document.getElementById('hid').files.length,
+          inputCount: document.querySelectorAll('input[type="file"]').length,
+        })),
+        {
+          events: ['dragenter:true', 'dragover:2', 'drop:2'],
+          dropped: [
+            { name: 'hello.txt', text: 'drop-one' },
+            { name: 'second.txt', text: 'drop-two' },
+          ],
+          hidCount: 0,
+          inputCount: 1,
+        },
+      );
+
+      const rejected = await ctl.upload(TAB_ID, { ref: 53, path: first });
+      assert.deepStrictEqual(rejected, { ok: false, reason: 'upload_not_applied' });
+      assert.equal(await page.evaluate(() => document.querySelectorAll('input[type="file"]').length), 1);
+
+      const disabledRes = await ctl.upload(TAB_ID, { ref: 54, path: first });
+      assert.deepStrictEqual(disabledRes, { ok: false, reason: 'disabled' });
+
+      const hiddenRes = await ctl.upload(TAB_ID, { ref: 51, path: first });
+      assert.equal(hiddenRes.ok, true, JSON.stringify(hiddenRes));
+      assert.equal(await page.evaluate(() => document.getElementById('hid').files.length), 1);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   }));
 
 run('업로드: 다중 점 확장자를 허용하고 change에서 열린 대화상자를 보고한다', () =>

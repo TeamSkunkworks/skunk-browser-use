@@ -13,7 +13,7 @@ import http from 'http';
 import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, armIdleClose, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession, armStandbySession, closeStandbySession, standbySessions, STANDBY_IDLE_LIMIT_MS } from '../bridge/server.js';
 import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, logFailureLines, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree, PAGE_LOG_LIMIT, stripAnsi, pageIdentities } from '../bridge/agy-client.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
-import { buildFocusAndSelectScript, buildSettleScript, buildSettleWatchScript, buildSettleReadScript, buildSettleStopScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, formatConsoleRow, networkIsQuiet, hiddenSettleDelayMs, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, findUploadAcceptMismatch, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_BLANK_FRAME_PROBES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp-controller.js';
+import { buildFocusAndSelectScript, buildSettleScript, buildSettleWatchScript, buildSettleReadScript, buildSettleStopScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildDropTargetScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, formatConsoleRow, networkIsQuiet, hiddenSettleDelayMs, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, findUploadAcceptMismatch, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_BLANK_FRAME_PROBES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
@@ -1234,6 +1234,78 @@ async function testSensitiveDataMasking() {
       if (dialogAt === 'info') assert.ok(!interrupted.commands.includes('DOM.setFileInputFiles'));
     }
   }
+  const uploadDropController = (dropState) => {
+    const controller = new CdpController();
+    const commands = [];
+    const calls = [];
+    controller.withSession = async (_tabId, fn) => fn({});
+    controller.scopeStrict = async () => ({ ok: true, scoped: { target: {} } });
+    controller.sendCommand = async (_target, method, params) => {
+      commands.push(method);
+      calls.push({ method, params });
+      if (method === 'Runtime.evaluate') {
+        if (String(params.expression || '').includes('fromControl(')) {
+          return { result: { subtype: 'null', value: null } };
+        }
+        return dropState.missingTarget
+          ? { result: { subtype: 'null', value: null } }
+          : { result: { objectId: 'drop-target-1' } };
+      }
+      if (method === 'Runtime.callFunctionOn') {
+        const decl = String(params.functionDeclaration || '');
+        if (decl.includes('createElement(\'input\')')) {
+          if (dropState.disabled) return { result: { value: 'disabled' } };
+          return { result: { objectId: 'temp-input-1' } };
+        }
+        if (decl.includes('DataTransfer')) {
+          if (dropState.allReadable === false) return { result: { value: { allReadable: false } } };
+          return {
+            result: {
+              value: {
+                accepted: dropState.accepted !== false,
+                count: dropState.count ?? 1,
+                target: dropState.target || { id: 'dropzone', name: '', ref: '52' },
+              },
+            },
+          };
+        }
+        if (decl.includes('removeChild')) return {};
+      }
+      if (method === 'DOM.requestNode') return { nodeId: 88 };
+      return {};
+    };
+    return { controller, commands, calls };
+  };
+  const dropMissing = uploadDropController({ missingTarget: true });
+  assert.deepStrictEqual(
+    await dropMissing.controller.upload(1, { ref: 52, path: '/tmp/a.txt' }),
+    { ok: false, reason: 'not_found' },
+  );
+  const dropDisabled = uploadDropController({ disabled: true });
+  assert.deepStrictEqual(
+    await dropDisabled.controller.upload(1, { ref: 52, path: '/tmp/a.txt' }),
+    { ok: false, reason: 'disabled' },
+  );
+  assert.ok(!dropDisabled.commands.includes('DOM.setFileInputFiles'));
+  const dropAccepted = uploadDropController({ accepted: true, count: 2 });
+  const dropOk = await dropAccepted.controller.upload(1, { ref: 52, files: ['/tmp/a.txt', '/tmp/b.txt'] });
+  assert.equal(dropOk.ok, true, JSON.stringify(dropOk));
+  assert.deepStrictEqual(dropOk.target, { id: 'dropzone', name: '', ref: '52' });
+  assert.ok(dropOk.detail.includes('uploaded 2 file(s); drop'));
+  assert.ok(dropAccepted.calls.some((c) => c.method === 'DOM.setFileInputFiles' && c.params.nodeId === 88));
+  assert.ok(dropAccepted.calls.some((c) => c.method === 'Runtime.releaseObject' && c.params.objectId === 'temp-input-1'));
+  assert.ok(dropAccepted.calls.some((c) => c.method === 'Runtime.releaseObject' && c.params.objectId === 'drop-target-1'));
+  const dropRejected = uploadDropController({ accepted: false, count: 1 });
+  assert.deepStrictEqual(
+    await dropRejected.controller.upload(1, { ref: 52, path: '/tmp/a.txt' }),
+    { ok: false, reason: 'upload_not_applied' },
+  );
+  assert.ok(dropRejected.calls.some((c) => c.method === 'Runtime.callFunctionOn' && String(c.params?.functionDeclaration || '').includes('removeChild')));
+  const dropUnreadable = uploadDropController({ allReadable: false });
+  assert.deepStrictEqual(
+    await dropUnreadable.controller.upload(1, { ref: 52, path: '/tmp/missing.txt' }),
+    { ok: false, reason: 'file_not_found' },
+  );
   const stalled = nextRepeatState({ previousSignature: 'same', lastActionType: 'click', lastActionRef: 4, streakAction: 'click 4', unchangedStreak: 1 }, 'same');
   assert.ok(stalled.repeatNote.includes('did not change'));
   assert.strictEqual(stalled.unchangedStreak, 2);
@@ -7297,6 +7369,8 @@ async function testObservationGaps() {
   };
   const siblingResolved = new Function('document', `return ${buildFileInputScript(5)}`)(siblingDoc);
   assert.strictEqual(siblingResolved, null, 'upload must not guess a sibling file input');
+  const dropTargetResolved = new Function('document', `return ${buildDropTargetScript(5)}`)(siblingDoc);
+  assert.strictEqual(dropTargetResolved, siblingButton, 'drop target script resolves the ref element itself');
 
 
   const calls = [];
