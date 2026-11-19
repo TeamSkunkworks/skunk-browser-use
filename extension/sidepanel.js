@@ -1053,8 +1053,9 @@ async function refreshActiveTab() {
 }
 
 async function validateSubmitPrerequisites(goal, options) {
+  const batchBusy = Boolean(activeBatch && !options?.batchMeta);
   const evaluation = evaluateSubmitPrerequisites({
-    runActive,
+    runActive: runActive || batchBusy,
     isLoopRunning: Boolean(currentAgentLoop?.isRunning),
     submitGate: options.mcpRun ? null : submitGate,
     goal,
@@ -1064,7 +1065,7 @@ async function validateSubmitPrerequisites(goal, options) {
 
   if (!evaluation.ok) {
     if (evaluation.reason === 'busy') {
-      if (goal && (runActive || currentAgentLoop?.isRunning) && !options?.silentRefusal) {
+      if (goal && (runActive || currentAgentLoop?.isRunning || batchBusy) && !options?.silentRefusal) {
         showBusySubmitRefusal(goal, options?.note);
       }
     } else if (evaluation.reason === 'bridge_offline') {
@@ -1367,7 +1368,8 @@ async function executeAgentTurn(goal, turn, options) {
     }
     runActive = false;
     preparedStandby = false;
-    setRunningUI(false);
+    if (activeBatch) setRunningUI(true);
+    else setRunningUI(false);
     if (!options.mcpRun) submitGate.leave();
     turn.card.classList.remove('is-paused');
     finishTurn(turn);
@@ -1489,6 +1491,12 @@ async function handleUserSubmit(promptText, options = {}) {
   }
   const fromComposer = promptText === undefined;
   const rawGoal = (promptText || promptInput.value || '').trim();
+  if (activeBatch && !options.batchMeta) {
+    if (fromComposer) setAttachmentHint(t('refuse.busy'));
+    else if (rawGoal && !options?.silentRefusal) showBusySubmitRefusal(secretVault.redact(rawGoal), options?.note);
+    options.onRefused?.('busy');
+    return false;
+  }
   if (!secretVaultLoaded || options.mcp) await refreshSecretVault();
   const goal = secretVault.redact(rawGoal);
   if (fromComposer && preparingImageCount > 0) {
@@ -2105,7 +2113,7 @@ function fillContextGoal(message) {
   if (message.tabId !== boundTabId || typeof message.goal !== 'string') return;
   const goal = message.goal.slice(0, GOAL_CHAR_LIMIT).trim();
   if (!goal) return;
-  if (runActive || currentAgentLoop?.isRunning || submitAwaitingCheck || !submitGate.tryEnter()) {
+  if (activeBatch || runActive || currentAgentLoop?.isRunning || submitAwaitingCheck || !submitGate.tryEnter()) {
     showBusySubmitRefusal(secretVault.redact(goal));
     return;
   }
@@ -2623,6 +2631,7 @@ async function runBatchShortcut(item, rows, options = {}) {
   const batchId = `b_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const batchState = { cancelled: false };
   activeBatch = batchState;
+  setRunningUI(true);
   const createdAt = Date.now();
   await refreshSecretVault().catch(() => {});
 
@@ -2697,7 +2706,10 @@ async function runBatchShortcut(item, rows, options = {}) {
       if (err?.message) setAttachmentHint(err.message);
     }
   } finally {
-    if (activeBatch === batchState) activeBatch = null;
+    if (activeBatch === batchState) {
+      activeBatch = null;
+      setRunningUI(false);
+    }
   }
 }
 

@@ -3790,3 +3790,119 @@ run('단축키 일괄 실행: 행 시작이 거부되면 현지화된 거절 사
     assert.doesNotMatch(errorText, /bridge_offline/);
   });
 });
+
+run('단축키 일괄 실행: 행 사이 저장 중에도 실행 UI를 유지하고 Enter/전송 버튼 일반 전송을 차단한다', () => {
+  return openSidepanel({
+    storage: {
+      savedShortcuts: [{ id: 's1', command: '/check', title: '점검', prompt: '{{item}} 확인' }],
+    },
+    bridge: bridgeHandler((ws, msg) => {
+      ws.send(JSON.stringify({
+        type: 'action_result',
+        id: msg.id,
+        success: true,
+        action: { action: 'done', message: `완료: ${msg.goal}` },
+        usage: { totalTokens: 10 },
+      }));
+    }),
+  }, async (page) => {
+    await waitForReady(page);
+    await page.evaluate(() => {
+      const origSet = chrome.storage.local.set.bind(chrome.storage.local);
+      let pausedFirstRow = false;
+      chrome.storage.local.set = async (items) => {
+        const isFirstRowChild = !pausedFirstRow && Object.values(items).some((v) => v && typeof v === 'object' && v.batchMeta?.rowIndex === 1);
+        if (isFirstRowChild) {
+          pausedFirstRow = true;
+          await new Promise((resolve) => { window.__releaseRowSave = resolve; });
+        }
+        return origSet(items);
+      };
+    });
+
+    await page.fill('#promptInput', '/ch');
+    await page.waitForFunction(() => !document.getElementById('slashPopup').classList.contains('hidden'), null, { timeout: WAIT_MS });
+    await page.press('#promptInput', 'Enter');
+    await page.waitForSelector('.slash-fill-batch-check');
+    await page.check('.slash-fill-batch-check');
+    await page.fill('.slash-fill-textarea', 'row1\nrow2');
+    await page.click('.slash-fill button[type="submit"]');
+
+    await page.waitForFunction(() => typeof window.__releaseRowSave === 'function', null, { timeout: WAIT_MS });
+    assert.strictEqual(await isHidden(page, 'btnSend'), true);
+    assert.strictEqual(await isHidden(page, 'btnStop'), false);
+
+    await page.fill('#promptInput', '중간 입력');
+    await page.press('#promptInput', 'Enter');
+    await waitForText(page, '#attachmentHint', '이미 작업이 진행 중입니다');
+    assert.strictEqual(await page.inputValue('#promptInput'), '중간 입력');
+
+    await page.evaluate(() => {
+      document.getElementById('attachmentHint').textContent = '';
+      document.getElementById('btnSend').click();
+    });
+    await waitForText(page, '#attachmentHint', '이미 작업이 진행 중입니다');
+    assert.strictEqual(await page.inputValue('#promptInput'), '중간 입력');
+
+    await page.evaluate(() => window.__releaseRowSave?.());
+    await waitForText(page, '.turn-answer', '완료: row2 확인');
+    await page.waitForFunction(() => !document.getElementById('btnSend').classList.contains('hidden'), null, { timeout: WAIT_MS });
+  });
+});
+
+run('단축키 일괄 실행: 자식 스레드가 없으면 회차 보기 클릭 시 기록 없음 힌트를 표시한다', () => {
+  const now = Date.now();
+  const parent = {
+    id: 'h_missing_child_batch',
+    goal: '/check · 일괄 실행 (1행)',
+    scheduled: false,
+    shortcutId: null,
+    createdAt: now - 1000,
+    updatedAt: now,
+    turns: [],
+    batch: {
+      command: '/check',
+      totalRows: 1,
+      outcome: 'done',
+      rows: [{ index: 1, input: 'alpha', status: 'done', outcome: 'done', result: 'ok', stepCount: 1, threadId: 'h_missing_child' }],
+    },
+  };
+  return openSidepanel({
+    bridge: bridgeHandler(() => {}),
+    storage: {
+      runHistoryIndexVersion: 6,
+      runHistoryIndex: [{
+        id: parent.id,
+        goal: parent.goal,
+        scheduled: false,
+        shortcutId: null,
+        startedAt: now - 1000,
+        updatedAt: now,
+        outcome: 'done',
+        label: '',
+        turnCount: 1,
+        stepCount: 1,
+        durationMs: 1000,
+        totalTokens: 0,
+        hasTokens: false,
+        result: '#1 alpha: ok',
+        domains: [],
+        searchText: 'alpha',
+        isBatch: true,
+        batchTotal: 1,
+        batchChildIds: ['h_missing_child'],
+      }],
+      [`runHistory:${parent.id}`]: parent,
+    },
+  }, async (page) => {
+    await waitForReady(page);
+    await page.click('#btnOpenHistory');
+    await waitForCount(page, '#historyList .history-item', 1);
+    await page.click('#historyList .history-item:first-child .history-open');
+    await waitForCount(page, '.history-batch-row', 1);
+    await page.click('.history-batch-open');
+    await waitForText(page, '.history-batch-missing', '기록 없음');
+    assert.strictEqual(await isHidden(page, 'historyDetailView'), false);
+    assert.strictEqual(await isHidden(page, 'historyListView'), true);
+  });
+});

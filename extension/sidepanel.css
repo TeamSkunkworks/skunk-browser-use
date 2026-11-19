@@ -2485,6 +2485,12 @@ textarea.field {
   align-self: flex-start;
 }
 
+.history-batch-missing {
+  align-self: flex-start;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
 .history-fold {
   border: 1px solid var(--line);
   border-radius: 14px;

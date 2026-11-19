@@ -281,7 +281,7 @@ export function createHistoryView({
       if (row.threadId) {
         const openRow = element(doc, 'button', 'btn btn-secondary btn-sm history-batch-open', t('history.batchOpenRow'));
         openRow.type = 'button';
-        openRow.onclick = () => showDetail(row.threadId);
+        openRow.onclick = () => showDetail(row.threadId, openRow);
         item.appendChild(openRow);
       }
       listEl.appendChild(item);
@@ -342,11 +342,17 @@ export function createHistoryView({
     await renderList();
   }
 
-  async function showDetail(id) {
+  async function showDetail(id, triggerEl = null) {
     const seq = ++detailSeq;
     const thread = await store.get(id);
     if (seq !== detailSeq || !isOpen()) return;
     if (!thread) {
+      if (triggerEl) {
+        const hint = element(doc, 'span', 'history-batch-missing', t('history.batchRowMissing'));
+        hint.setAttribute('role', 'status');
+        triggerEl.replaceWith(hint);
+        return;
+      }
       await showList();
       return;
     }

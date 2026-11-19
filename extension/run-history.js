@@ -4,7 +4,7 @@ import { getLocale, t } from './i18n.js';
 export const LEGACY_HISTORY_KEY = 'runHistory';
 export const HISTORY_INDEX_KEY = 'runHistoryIndex';
 export const HISTORY_INDEX_VERSION_KEY = 'runHistoryIndexVersion';
-export const HISTORY_INDEX_VERSION = 5;
+export const HISTORY_INDEX_VERSION = 6;
 export const threadStorageKey = (id) => `runHistory:${id}`;
 export const HISTORY_SETTING_KEYS = ['historyEnabled', 'historyMaskInputs', 'historyMaxEntries', 'historyMaxDays'];
 export const DEFAULT_HISTORY_SETTINGS = Object.freeze({ enabled: true, maskInputs: true, maxEntries: 100, maxDays: 30 });
@@ -14,6 +14,7 @@ export const outcomeLabel = (outcome) => t(`outcome.${outcome in OUTCOME_LABELS 
 
 export const MAX_ENTRIES_CAP = 1000;
 export const MAX_DAYS_CAP = 3650;
+export const TOTAL_THREADS_CAP_MULTIPLIER = 2;
 const DAY_MS = 86400000;
 const MIN_SCRUB_LENGTH = 3;
 const LIMITS = Object.freeze({ goal: 500, result: 4000, action: 300, reason: 600, steps: 100, turns: 20 });
@@ -264,6 +265,7 @@ export function summarizeThread(thread) {
       searchText: rows.map((row) => headChars(row.input, SEARCH_TURN_CHARS)).join('\n').toLowerCase(),
       isBatch: true,
       batchTotal: totalRows,
+      batchChildIds: rows.map((row) => row?.threadId).filter(Boolean),
     };
   }
   const last = turns[turns.length - 1] || {};
@@ -287,20 +289,77 @@ export function summarizeThread(thread) {
     result: headChars(resultTurn?.result, SEARCH_RESULT_CHARS),
     domains: extractThreadDomains(turns),
     searchText: [...new Set(turns.filter((turn) => turn.goal !== goal).map((turn) => headChars(turn.goal, SEARCH_TURN_CHARS)))].join('\n').toLowerCase(),
-    ...(thread?.batchMeta ? { isBatchChild: true } : {}),
+    ...(thread?.batchMeta ? {
+      isBatchChild: true,
+      ...(typeof thread.batchMeta.batchId === 'string' && thread.batchMeta.batchId ? { batchId: thread.batchMeta.batchId } : {}),
+    } : {}),
   };
 }
 
-export function pruneThreads(threads, { maxEntries, maxDays }, now = Date.now()) {
+function isBatchChildEntry(entry) {
+  return Boolean(entry?.isBatchChild || entry?.batchMeta);
+}
+
+function getBatchChildIds(entry) {
+  if (Array.isArray(entry?.batchChildIds)) return entry.batchChildIds.filter(Boolean);
+  if (Array.isArray(entry?.batch?.rows)) return entry.batch.rows.map((row) => row?.threadId).filter(Boolean);
+  return [];
+}
+
+function getBatchId(entry) {
+  return entry?.batchId || entry?.batchMeta?.batchId || null;
+}
+
+export function pruneThreads(threads, { maxEntries, maxDays }, now = Date.now(), { protectedBatchId = null } = {}) {
   const cutoff = now - maxDays * DAY_MS;
+  const maxTotalThreads = Math.max(1, maxEntries) * TOTAL_THREADS_CAP_MULTIPLIER;
   const active = (Array.isArray(threads) ? threads : [])
     .filter((thread) => thread && typeof thread === 'object' && Number(thread.updatedAt) >= cutoff);
+  const childMap = new Map();
+  for (const thread of active) {
+    if (isBatchChildEntry(thread) && thread.id) childMap.set(thread.id, thread);
+  }
   const visible = active
-    .filter((thread) => !thread.isBatchChild && !thread.batchMeta)
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-    .slice(0, maxEntries);
-  const children = active.filter((thread) => thread.isBatchChild || thread.batchMeta);
-  return [...visible, ...children].sort((a, b) => b.updatedAt - a.updatedAt);
+    .filter((thread) => !isBatchChildEntry(thread))
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+  const claimedChildIds = new Set();
+  for (const parent of visible) {
+    for (const cid of getBatchChildIds(parent)) {
+      if (childMap.has(cid)) claimedChildIds.add(cid);
+    }
+  }
+  const units = visible.slice(0, maxEntries).map((parent) => {
+    const children = [];
+    for (const cid of getBatchChildIds(parent)) {
+      const child = childMap.get(cid);
+      if (child) children.push(child);
+    }
+    return { parent, children, size: 1 + children.length };
+  });
+  const orphanChildren = active
+    .filter((thread) => isBatchChildEntry(thread) && !claimedChildIds.has(thread.id))
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+  const protectedOrphans = [];
+  const staleOrphans = [];
+  for (const child of orphanChildren) {
+    if (protectedBatchId && getBatchId(child) === protectedBatchId) protectedOrphans.push(child);
+    else staleOrphans.push(child);
+  }
+  let total = units.reduce((acc, unit) => acc + unit.size, 0) + protectedOrphans.length + staleOrphans.length;
+  while (total > maxTotalThreads && staleOrphans.length) {
+    staleOrphans.pop();
+    total -= 1;
+  }
+  while (total > maxTotalThreads && units.length > (protectedOrphans.length ? 0 : 1)) {
+    const evicted = units.pop();
+    total -= evicted.size;
+  }
+  const kept = [];
+  for (const unit of units) {
+    kept.push(unit.parent, ...unit.children);
+  }
+  kept.push(...protectedOrphans, ...staleOrphans);
+  return kept.sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
 const PERIOD_DAYS = Object.freeze({ '7d': 7, '30d': 30 });
@@ -495,6 +554,12 @@ export class RunHistoryStore {
     const ids = new Set();
     for (const entry of entries) {
       if (!entry?.isBatch) continue;
+      if (Array.isArray(entry.batchChildIds)) {
+        for (const cid of entry.batchChildIds) {
+          if (cid) ids.add(cid);
+        }
+        continue;
+      }
       const parent = await this.readThread(entry.id);
       for (const row of parent?.batch?.rows || []) {
         if (row?.threadId) ids.add(row.threadId);
@@ -507,8 +572,27 @@ export class RunHistoryStore {
     if (entries.length) await this.storage.remove(entries.map((entry) => threadStorageKey(entry.id)));
   }
 
+  async selectQuotaVictims(kept, activeThreadId, protectedBatchId = null) {
+    const claimedChildIds = await this.collectBatchChildIds(kept.filter((entry) => !isBatchChildEntry(entry)));
+    const reversed = [...kept].reverse();
+    const staleOrphan = reversed.find((entry) => entry.id !== activeThreadId
+      && isBatchChildEntry(entry) && !claimedChildIds.has(entry.id)
+      && (!protectedBatchId || getBatchId(entry) !== protectedBatchId));
+    if (staleOrphan) return [staleOrphan];
+    const visibleVictim = reversed.find((entry) => entry.id !== activeThreadId && !isBatchChildEntry(entry));
+    if (visibleVictim) {
+      if (!visibleVictim.isBatch) return [visibleVictim];
+      const childIds = await this.collectBatchChildIds([visibleVictim]);
+      const children = kept.filter((entry) => childIds.has(entry.id) && entry.id !== activeThreadId);
+      return [visibleVictim, ...children];
+    }
+    const fallbackOrphan = reversed.find((entry) => entry.id !== activeThreadId && isBatchChildEntry(entry) && !claimedChildIds.has(entry.id));
+    return fallbackOrphan ? [fallbackOrphan] : [];
+  }
+
   async writeThread(thread, others, settings, now, previousSummary = null) {
-    let kept = pruneThreads([summarizeThread(thread), ...others], settings, now);
+    const protectedBatchId = thread?.batchMeta?.batchId || null;
+    let kept = pruneThreads([summarizeThread(thread), ...others], settings, now, { protectedBatchId });
     let stale = others.filter((entry) => !kept.includes(entry));
     const prunedChildIds = await this.collectBatchChildIds(stale);
     if (prunedChildIds.size) {
@@ -528,14 +612,15 @@ export class RunHistoryStore {
         const remaining = kept.filter((entry) => entry.id !== thread.id);
         if (previousSummary) remaining.push(previousSummary);
         remaining.sort((a, b) => b.updatedAt - a.updatedAt);
-        const victim = isQuotaError(err) && [...kept].reverse().find((entry) => entry.id !== thread.id);
-        if (!victim) {
+        const victims = isQuotaError(err) ? await this.selectQuotaVictims(kept, thread.id, protectedBatchId) : [];
+        if (!victims.length) {
           if (indexNeedsRepair) await this.storage.set({ [HISTORY_INDEX_KEY]: remaining });
           throw err;
         }
-        kept = kept.filter((entry) => entry !== victim);
-        await this.removeThreads([victim]);
-        await this.storage.set({ [HISTORY_INDEX_KEY]: remaining.filter((entry) => entry.id !== victim.id) });
+        const victimIds = new Set(victims.map((entry) => entry.id));
+        kept = kept.filter((entry) => !victimIds.has(entry.id));
+        await this.removeThreads(victims);
+        await this.storage.set({ [HISTORY_INDEX_KEY]: remaining.filter((entry) => !victimIds.has(entry.id)) });
         indexNeedsRepair = false;
       }
     }
