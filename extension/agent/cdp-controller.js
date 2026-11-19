@@ -3671,7 +3671,7 @@ export class CdpController {
         return await withTimeBudget(read(), timeoutMs);
       } catch (err) {
         if (err?.isDeadlineExceeded || err?.isAborted) throw err;
-        return { ok: false, unread: labelOf(cand) };
+        return { ok: false, unread: labelOf(cand), transient: err?.message !== 'frame not readable' };
       }
     };
 
@@ -3757,6 +3757,7 @@ export class CdpController {
 
     const unread = [];
     const results = [];
+    let hasReadFailure = false;
     let realCount = 0;
     let blankCount = 0;
     let uncertainBlankCount = 0;
@@ -3768,6 +3769,7 @@ export class CdpController {
       const cand = rawCandidates[index];
       if (!outcome.ok) {
         if (cand.type === 'frame' && sessionFrames.has(cand.frame.id)) continue;
+        if (outcome.transient) hasReadFailure = true;
         unread.push(outcome.unread);
         continue;
       }
@@ -3805,7 +3807,7 @@ export class CdpController {
       }
     }
 
-    return { visited: results.length, unread, uncertainBlankCount, results, frameParents };
+    return { visited: results.length, unread, uncertainBlankCount, hasReadFailure, results, frameParents };
   }
 
   async childMainFrame(target, commandOptions = {}) {
@@ -4083,7 +4085,7 @@ export class CdpController {
   }
 
   async collectChildFrames(target, snapshot, frameRoles) {
-    const { visited, unread, results, frameParents = new Map() } = await this.eachChildFrame(target, {
+    const { visited, unread, hasReadFailure, results, frameParents = new Map() } = await this.eachChildFrame(target, {
       filter: (frameUrl) => shouldReadChildFrame(frameUrl, snapshot.url, snapshot.crossOriginFrames),
       timeoutMs: FRAME_READ_TIMEOUT_MS,
     }, async (scope, meta) => ({
@@ -4119,9 +4121,10 @@ export class CdpController {
       this.appendFrameText(snapshot, job.meta.url, job.inner.visibleText);
     }
 
+    if (hasReadFailure || jobs.some((job) => job.failed)) snapshot.frameReadIncomplete = true;
+
     if (visited === 0) {
-      const hinted = snapshot.crossOriginFrames || [];
-      for (const hint of hinted) {
+      for (const hint of snapshot.crossOriginFrames || []) {
         if (!unread.includes(hint)) unread.push(hint);
       }
     }
@@ -4284,11 +4287,15 @@ export class CdpController {
     if (snapshot.pdfViewer) {
       snapshot.overflowNote = [snapshot.overflowNote, PDF_VIEWER_NOTE].filter(Boolean).join('\n');
     } else {
-      await this.collectChildFrames(target, snapshot, frameRoles).catch(logIgnored);
+      await this.collectChildFrames(target, snapshot, frameRoles).catch((err) => {
+        logIgnored(err);
+        snapshot.frameReadIncomplete = true;
+      });
     }
-    if (snapshot.customRoleIncomplete) {
+    if (snapshot.customRoleIncomplete || snapshot.frameReadIncomplete) {
       fingerprint = '';
       delete snapshot.customRoleIncomplete;
+      delete snapshot.frameReadIncomplete;
     }
 
     Object.assign(snapshot, this.blockingDialogFields(target));

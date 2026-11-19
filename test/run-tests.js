@@ -17817,6 +17817,139 @@ async function testCustomRoleDiscoveryFailureStillSnapshots() {
   console.log('✓ Custom role discovery failure still returns a snapshot and skips the cache.');
 }
 
+async function testUnreadChildFrameDoesNotCacheSnapshot() {
+  const ctl = new CdpController();
+  ctl.session = { tabId: 1, target: { tabId: 1 }, rootFrameId: 'main' };
+  let mainReads = 0;
+  let frameReads = 0;
+  let failFrameRead = true;
+  let delayFrameReadMs = 0;
+  let failIsolatedWorld = false;
+  let clippingUnknown = false;
+  let crossOriginHints = [];
+  let childCustomRoleIncomplete = false;
+  let frameCount = 1;
+
+  ctl.sendCommand = async (target, method, params) => {
+    if (method === 'Page.getFrameTree') {
+      const childFrames = Array.from({ length: frameCount }, (_, i) => ({
+        frame: { id: `child-${i}`, parentId: 'main', url: `https://frame-${i}.example/` },
+        childFrames: [],
+      }));
+      return { frameTree: { frame: { id: 'main', url: 'https://main.example/' }, childFrames } };
+    }
+    if (method === 'Page.createIsolatedWorld') {
+      if (failIsolatedWorld) throw new Error('Cannot find context');
+      return { executionContextId: Number(params.frameId.replace('child-', '')) + 10 };
+    }
+    return {};
+  };
+  ctl.frameContext = async () => (clippingUnknown ? { x: 0, y: 0, clippingUnknown: true } : { x: 0, y: 0 });
+  ctl.evaluate = async (target, expression, options = {}) => {
+    if (expression.includes('const request =')) return { ok: true, tools: [] };
+    if (expression.includes('inPageSnapshot')) {
+      if (options.contextId) {
+        frameReads += 1;
+        if (failFrameRead) throw new Error('frame read error');
+        if (delayFrameReadMs > 0) await new Promise((resolve) => setTimeout(resolve, delayFrameReadMs));
+        const result = {
+          url: `https://frame-${options.contextId - 10}.example/`,
+          interactiveElements: [{ ref: options.contextId * 100, text: `frame-btn-${options.contextId - 10}`, tag: 'button' }],
+          visibleText: 'frame body',
+        };
+        if (childCustomRoleIncomplete) result.customRoleIncomplete = true;
+        return result;
+      }
+      mainReads += 1;
+      return {
+        url: 'https://main.example/',
+        interactiveElements: [{ ref: 1, text: 'main-btn', tag: 'button' }],
+        visibleText: 'main',
+        crossOriginFrames: crossOriginHints,
+      };
+    }
+    return { fingerprint: 'main', roleCandidateCount: 0, needsExternalFrames: false, url: 'https://main.example/', externalFrameUrls: [] };
+  };
+
+  const first = await ctl.captureSnapshot(1, { tabId: 1 });
+  assert.deepStrictEqual(first.unreadFrames, ['https://frame-0.example/']);
+  assert.equal(ctl.cachedSnapshot, null);
+  assert.equal(ctl.cachedFingerprint, '');
+
+  failFrameRead = false;
+  delayFrameReadMs = FRAME_READ_TIMEOUT_MS + 50;
+  const timedOut = await ctl.captureSnapshot(1, { tabId: 1 });
+  assert.deepStrictEqual(timedOut.unreadFrames, ['https://frame-0.example/']);
+  assert.equal(ctl.cachedSnapshot, null, 'frame read timeout must block caching');
+  assert.equal(ctl.cachedFingerprint, '');
+
+  delayFrameReadMs = 0;
+  const second = await ctl.captureSnapshot(1, { tabId: 1 });
+  assert.equal(frameReads, 3);
+  assert.equal(second.unreadFrames, undefined);
+  assert.ok(second.interactiveElements.some((el) => el.text === 'frame-btn-0'));
+  assert.ok(ctl.cachedSnapshot);
+  assert.ok(ctl.cachedFingerprint);
+
+  await ctl.captureSnapshot(1, { tabId: 1 });
+  assert.equal(mainReads, 3);
+  assert.equal(frameReads, 3);
+
+  ctl.cachedSnapshot = null;
+  ctl.cachedFingerprint = '';
+  childCustomRoleIncomplete = true;
+  await ctl.captureSnapshot(1, { tabId: 1 });
+  assert.equal(ctl.cachedSnapshot, null);
+  assert.equal(ctl.cachedFingerprint, '');
+
+  childCustomRoleIncomplete = false;
+  failIsolatedWorld = true;
+  const mainBeforeUnreadable = mainReads;
+  const unreadable = await ctl.captureSnapshot(1, { tabId: 1 });
+  assert.deepStrictEqual(unreadable.unreadFrames, ['https://frame-0.example/']);
+  assert.ok(ctl.cachedSnapshot, 'structural unreadable frame must still cache');
+  assert.ok(ctl.cachedFingerprint);
+  await ctl.captureSnapshot(1, { tabId: 1 });
+  assert.equal(mainReads, mainBeforeUnreadable + 1, 'second call on structural unreadable frame should hit cache');
+
+  failIsolatedWorld = false;
+  ctl.cachedSnapshot = null;
+  ctl.cachedFingerprint = '';
+  clippingUnknown = true;
+  const mainBeforeClipUnknown = mainReads;
+  const clipUnknownSnap = await ctl.captureSnapshot(1, { tabId: 1 });
+  assert.deepStrictEqual(clipUnknownSnap.unreadFrames, ['https://frame-0.example/']);
+  assert.ok(ctl.cachedSnapshot, 'clippingUnknown must still cache');
+  await ctl.captureSnapshot(1, { tabId: 1 });
+  assert.equal(mainReads, mainBeforeClipUnknown + 1);
+
+  clippingUnknown = false;
+  ctl.cachedSnapshot = null;
+  ctl.cachedFingerprint = '';
+  frameCount = 0;
+  crossOriginHints = ['https://blocked.example/'];
+  const mainBeforeHint = mainReads;
+  const hintedSnap = await ctl.captureSnapshot(1, { tabId: 1 });
+  assert.deepStrictEqual(hintedSnap.unreadFrames, ['https://blocked.example/']);
+  assert.ok(ctl.cachedSnapshot, 'visited===0 with crossOriginFrames must still cache');
+  await ctl.captureSnapshot(1, { tabId: 1 });
+  assert.equal(mainReads, mainBeforeHint + 1);
+
+  crossOriginHints = [];
+  ctl.cachedSnapshot = null;
+  ctl.cachedFingerprint = '';
+  frameCount = MAX_CHILD_FRAMES + 1;
+  const mainBeforeCap = mainReads;
+  const capped = await ctl.captureSnapshot(1, { tabId: 1 });
+  assert.deepStrictEqual(capped.unreadFrames, [`https://frame-${MAX_CHILD_FRAMES}.example/`]);
+  assert.ok(ctl.cachedSnapshot, 'post-read cap-only unreadFrames must not disable caching');
+  assert.ok(ctl.cachedFingerprint);
+  await ctl.captureSnapshot(1, { tabId: 1 });
+  assert.equal(mainReads, mainBeforeCap + 1, 'second call on post-read cap-only page should hit cache');
+
+  console.log('✓ Transient child frame read failures skip cache while structural unreadable and post-read cap-only skips still cache.');
+}
+
 async function testParallelChildFrameReadingAndDeterministicOrder() {
   console.log('\n[TEST] Cross-origin child frames read in parallel with concurrency cap, deterministic ordering, and time budget (#584)...');
 
@@ -19646,6 +19779,7 @@ const TEST_SUITES = [
   ['Frames and manifest', [
     testExternalFrameFingerprintCoverage,
     testCustomRoleDiscoveryFailureStillSnapshots,
+    testUnreadChildFrameDoesNotCacheSnapshot,
     testParallelChildFrameReadingAndDeterministicOrder,
     testChildFrameResolutionBudgetAndOrder,
     testQueryDistinctCrossOriginFrames,
