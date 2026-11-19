@@ -5767,3 +5767,61 @@ run('select 요소의 read { ref }는 value 대신 선택된 옵션의 보이는
     assert.equal(emptyRead.ok, true, JSON.stringify(emptyRead));
     assert.ok(emptyRead.detail.endsWith('\n'), emptyRead.detail);
   }));
+
+run('scroll { ref }가 슬롯된 라이트 DOM 요소에서 shadow 안의 스크롤러를 움직이고 창은 유지한다 (#825)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <body style="margin:0;height:4000px">
+        <div id="host">
+          <button id="slotted-btn" type="button">슬롯 버튼</button>
+        </div>
+        <script>
+          const host = document.getElementById('host');
+          const shadow = host.attachShadow({ mode: 'open' });
+          shadow.innerHTML = '<div id="shadow-scroller" style="height:180px;overflow:auto"><slot></slot><div style="height:1200px">채움</div></div>';
+        </script>
+      </body>
+    `);
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const btn = snapshot.interactiveElements.find((el) => el.id === 'slotted-btn');
+    assert.ok(btn, JSON.stringify(snapshot.interactiveElements));
+
+    const scrolled = await ctl.scroll(TAB_ID, { ref: btn.ref, direction: 'down', amount: 500 });
+    assert.deepEqual(scrolled, { ok: true, target: 'ref', moved: true });
+
+    const shadowScrollTop = await page.evaluate(() =>
+      document.getElementById('host').shadowRoot.getElementById('shadow-scroller').scrollTop);
+    assert.ok(shadowScrollTop > 0, `expected shadow scroller to move, got ${shadowScrollTop}`);
+    assert.equal(await page.evaluate(() => window.scrollY), 0);
+  }));
+
+run('scroll { ref }가 shadow 안 요소에서 host 바깥 스크롤러를 움직이고 창은 유지한다 (#825)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <body style="margin:0;height:4000px">
+        <div style="height:500px">상단 여백</div>
+        <div id="outer-scroller" style="height:180px;overflow:auto">
+          <div id="host"></div>
+          <div style="height:1200px">바깥 채움</div>
+        </div>
+        <script>
+          const host = document.getElementById('host');
+          const shadow = host.attachShadow({ mode: 'open' });
+          shadow.innerHTML = '<button id="shadow-btn" type="button">Shadow 버튼</button>';
+        </script>
+      </body>
+    `);
+    await page.evaluate(() => window.scrollTo(0, 500));
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const btn = snapshot.interactiveElements.find((el) => el.id === 'shadow-btn');
+    assert.ok(btn, JSON.stringify(snapshot.interactiveElements));
+
+    const scrolled = await ctl.scroll(TAB_ID, { ref: btn.ref, direction: 'down', amount: 400 });
+    assert.deepEqual(scrolled, { ok: true, target: 'ref', moved: true });
+
+    const outerScrollTop = await page.evaluate(() => document.getElementById('outer-scroller').scrollTop);
+    assert.ok(outerScrollTop > 0, `expected outer scroller to move, got ${outerScrollTop}`);
+    assert.equal(await page.evaluate(() => window.scrollY), 500);
+  }));
