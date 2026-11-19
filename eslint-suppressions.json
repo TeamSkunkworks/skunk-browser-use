@@ -62,11 +62,6 @@
       "count": 2
     }
   },
-  "extension/agent/page-tools.js": {
-    "no-unused-vars": {
-      "count": 1
-    }
-  },
   "extension/agent/risky-actions.js": {
     "no-unused-vars": {
       "count": 5

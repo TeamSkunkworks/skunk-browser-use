@@ -1,5 +1,6 @@
 import { after, before, test } from 'node:test';
 import assert from 'assert';
+import crypto from 'crypto';
 import fs from 'fs';
 import http from 'http';
 import os from 'os';
@@ -166,7 +167,18 @@ document.addEventListener('mousemove', (e) => { if (e.buttons) window.__events.p
 </script></body></html>`,
   '/drag-scroll-near': dragScrollPage(900, 1050, 2000),
   '/drag-scroll-far': dragScrollPage(50, 2400, 3000),
+  '/drag-label-scroll-far': `<html><body style="margin:0;height:3000px;position:relative">
+<input id="source" data-agy-ref="1" type="checkbox" style="position:absolute;left:20px;top:50px;width:0;height:0;padding:0;border:0;margin:0">
+<label for="source" style="position:absolute;left:20px;top:50px;width:120px;height:40px;background:#eee">source</label>
+<div id="target" data-agy-ref="2" style="position:absolute;left:20px;top:2400px;width:240px;height:200px;background:#cfc">target</div>
+<script>
+window.__events = [];
+for (const type of ['mousedown', 'mouseup']) document.addEventListener(type, (e) => window.__events.push(type + ':' + (e.target.id || e.target.tagName)));
+</script></body></html>`,
   '/quiet': `<html><body><h1>quiet</h1></body></html>`,
+  '/log-document-a': `<html><body><script>console.error('PAGE_A_ERROR');</script></body></html>`,
+  '/log-document-a-no-store': `<html><body><script>console.error('PAGE_A_ERROR');</script></body></html>`,
+  '/log-document-b': `<html><body><script>console.error('PAGE_B_ERROR');</script></body></html>`,
   '/duplicate-controls': `<html><body><main>
 <input aria-label="Search" value="a"><input aria-label="Page" value="1"><select><option value="0">Zero</option></select><input type="checkbox">
 <table>${[1000, 1001].map((id) => `<tr><td>Order #${id} Item</td><td><button>Edit</button><button>Delete</button></td></tr>`).join('')}</table>
@@ -201,6 +213,12 @@ document.getElementById('b').onclick=()=>setTimeout(()=>{const p=document.create
   '/dialog-blur': `<html><body>
 <input id="a" aria-label="first" onblur="alert('blur 경고')"><input id="b" aria-label="second">
 </body></html>`,
+  '/popup-dialog-opener': `<html><body>
+<button id="open" onclick="window.open('/popup','pay','width=420,height=320')">Open</button>
+</body></html>`,
+  '/popup': `<html><body><script>
+setTimeout(() => alert('POPUP_DIALOG'), 300);
+</script></body></html>`,
   '/form': `<html><body>
 <label for="user">Email</label><input id="user" type="email">
 <label for="pw">Password</label><input id="pw" type="password">
@@ -244,7 +262,7 @@ const root = document.querySelector('product-card').attachShadow({ mode: 'open' 
 root.innerHTML = '<main><h2><slot name="name">대체 상품명</slot></h2><p>가격 1,290,000원 배송 무료</p><button>장바구니 담기</button><div id="nested"></div><slot name="empty">기본 배송 안내</slot><p hidden>숨겨진 가격</p></main><div role="status">재고 3개 남음</div>';
 root.querySelector('#nested').attachShadow({ mode: 'open' }).innerHTML = '<p>중첩 상품 설명</p>';
 </script></body></html>`,
-  '/find': `<html><body><main>
+  '/find': `<html><body><a href="#">Contact us for pricing</a><main>
 <div class="row"><a href="/item/0">상품 0</a> <span>가격 0원</span></div>
 <table><tr><td>배송 상태</td></tr></table>
 <h5>공지 제목</h5>
@@ -254,6 +272,7 @@ root.querySelector('#nested').attachShadow({ mode: 'open' }).innerHTML = '<p>중
 <label id="pickup-label">수령 시간</label>
 <select id="pickup-select" aria-labelledby="pickup-label"><option>오전 10시</option></select>
 <input id="password-input" type="password" value="hunter2">
+<button id="contact-btn" type="button">Contact</button>
 </main></body></html>`,
   '/cart-total': `<html><body>
 <p id="preamble">${'상품 안내 문구입니다. '.repeat(40)}</p>
@@ -283,6 +302,16 @@ root.querySelector('#nested').attachShadow({ mode: 'open' }).innerHTML = '<p>중
   '/iframe-host': `<html><body><h1>주문 결제</h1>
 <iframe id="f" src="/frame" style="width:420px;height:220px"></iframe>
 </body></html>`,
+  '/iframe-isolated-host': `<html><body><iframe sandbox="allow-scripts" src="/frame-internal-role"></iframe></body></html>`,
+  '/frame-internal-role': `<html><body><frame-button id="frame-button">Frame publish</frame-button>
+<script>
+customElements.define('frame-button', class extends HTMLElement {
+  constructor() {
+    super();
+    this.attachInternals().role = 'button';
+  }
+});
+</script></body></html>`,
   '/srcdoc-host': `<html><body><button>Reply</button>
 <iframe id="f" srcdoc="<p>Frame body text.</p><button id='subscribe' onclick='document.body.dataset.clicked=Number(document.body.dataset.clicked||0)+1'>Subscribe</button>" style="width:420px;height:220px"></iframe>
 </body></html>`,
@@ -313,6 +342,7 @@ customElements.define('slot-checkbox', SlottedCheckbox);
 <slot-button aria-label="Close dialog"><svg width="12" height="12"></svg></slot-button>
 <script>document.getElementById('delete').addEventListener('click', () => { document.body.dataset.deleted = '1'; });</script>
 </body></html>`,
+  '/done': `<html><body><p>Loading</p></body></html>`,
   '/wait-frame': `<html><body><p>Payment approved</p></body></html>`,
   '/wait-cross-frame': `<html><body><p>Bank confirmed</p></body></html>`,
   '/wait-late': `<html><body><div id="host"></div><script>
@@ -439,6 +469,63 @@ setTimeout(() => {
   '/blind-no-label': `<html><head><style>
   .blind { position: absolute; left: 0; top: 0; width: 1px; height: 1px; margin: 0; padding: 0; border: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 </style></head><body><main><input id="bare" class="blind" type="checkbox"><button>다음</button></main></body></html>`,
+  '/not-visible-click': `<html><body>
+<button style="position:absolute;inset:0 auto auto 0">원점</button>
+<button data-agy-ref="3" style="display:none">숨김</button>
+<button data-agy-ref="4" style="width:0;height:0;padding:0;border:0;display:block"></button>
+<button data-agy-ref="5" style="visibility:hidden">투명하지 않은 숨김</button>
+<script>document.addEventListener('click', () => { document.title = 'clicked'; });</script>
+</body></html>`,
+  '/zero-size-labelled-input': `<html><body>
+<label style="display:inline-block;padding:8px 16px"><input id="wrapped" data-agy-ref="10" type="checkbox" style="width:0;height:0;padding:0;border:0;margin:0"><span>약관 동의</span></label>
+<input id="linked" data-agy-ref="11" type="checkbox" style="width:0;height:0;padding:0;border:0;margin:0"><label for="linked" style="display:inline-block;padding:8px 16px">알림 동의</label>
+<label style="display:none"><input id="hidden-label" data-agy-ref="12" type="checkbox" style="width:0;height:0;padding:0;border:0;margin:0"><span>숨긴 라벨</span></label>
+</body></html>`,
+  '/painted-child-click': `<html><body style="margin:24px">
+<a id="icon-link" data-agy-ref="20" href="#icon" style="position:relative;display:block;width:0;height:0" onclick="event.preventDefault();document.body.dataset.icon='1'"><span style="position:absolute;left:-10px;top:-10px;width:24px;height:24px"></span></a>
+<button id="vis-btn" data-agy-ref="21" style="visibility:hidden;width:80px;height:32px;margin-top:32px" onclick="document.body.dataset.btn='1'"><span style="visibility:visible;display:inline-block;width:40px;height:20px">자식</span></button>
+</body></html>`,
+  '/fixed-header-partial-cover': `<html><body style="margin:0;height:400px">
+<header id="hdr" style="position:fixed;top:0;left:0;right:0;height:220px;z-index:10;background:#eee">헤더</header>
+<button id="pay-btn" data-agy-ref="30" style="position:absolute;top:150px;left:40px;width:160px;height:100px" onclick="document.body.dataset.pay='1'">결제</button>
+<button id="full-covered-btn" data-agy-ref="31" style="position:absolute;top:40px;left:40px;width:160px;height:100px" onclick="document.body.dataset.blocked='1'">가려짐</button>
+<button id="thin-edge-btn" data-agy-ref="32" style="position:absolute;top:122px;left:220px;width:160px;height:100px" onclick="document.body.dataset.thin='1'">얇은 가장자리</button>
+</body></html>`,
+  '/fixed-header-fractional-cover': `<html><body style="margin:0;height:400px">
+<header id="hdr" style="position:fixed;top:0;left:0;right:0;height:220.3px;z-index:10;background:#eee">헤더</header>
+<button id="frac-hit-btn" data-agy-ref="33" style="position:absolute;top:121.4px;left:40px;width:160px;height:100px" onclick="document.body.dataset.frac='1'">소수점 적중</button>
+<button id="frac-miss-btn" data-agy-ref="34" style="position:absolute;top:120.8px;left:220px;width:160px;height:100px" onclick="document.body.dataset.fracBlocked='1'">소수점 가려짐</button>
+</body></html>`,
+  '/fixed-header-fractional-center': `<html><body style="margin:0;height:400px">
+<header id="hdr" style="position:fixed;top:0;left:0;right:0;height:220.3px;z-index:10;background:#eee">헤더</header>
+<button id="frac-center-btn" data-agy-ref="35" style="position:absolute;top:170.4px;left:40px;width:160px;height:100px" onclick="document.body.dataset.fracCenter='1'">소수점 중심</button>
+</body></html>`,
+  '/iframe-fractional-host': `<html><body style="margin:0;height:500px">
+<iframe id="frac-frame" src="/iframe-fractional-child" style="position:absolute;left:20.4px;top:100.6px;width:440px;height:320px;border:0"></iframe>
+</body></html>`,
+  '/iframe-fractional-child': `<html><body style="margin:0;height:320px">
+<header id="hdr" style="position:fixed;top:0;left:0;right:0;height:119.9px;z-index:10;background:#eee">헤더</header>
+<button id="iframe-frac-partial" data-agy-ref="36" style="position:absolute;top:69.6px;left:20px;width:160px;height:100px" onclick="document.body.dataset.iframePartial='1'">프레임 부분 가림</button>
+<button id="iframe-frac-missed" data-agy-ref="37" style="position:absolute;top:20.1px;left:200px;width:160px;height:100px" onclick="document.body.dataset.iframeMissed='1'">프레임 가려짐</button>
+</body></html>`,
+  '/fixed-header-position-sensitive': `<html><body style="margin:0;height:400px">
+<header id="hdr" style="position:fixed;top:0;left:0;right:0;height:220px;z-index:10;background:#eee">헤더</header>
+<input id="range-slider" data-agy-ref="38" type="range" min="0" max="100" value="50" style="position:absolute;top:150px;left:40px;width:160px;height:100px">
+<canvas id="draw-canvas" data-agy-ref="39" width="160" height="100" style="position:absolute;top:150px;left:220px;width:160px;height:100px" onclick="document.body.dataset.canvasClicked='1'"></canvas>
+<select id="multi-select" data-agy-ref="40" multiple size="5" style="position:absolute;top:150px;left:400px;width:160px;height:100px"><option value="A">A</option><option value="B">B</option><option value="C" selected>C</option><option value="D">D</option><option value="E">E</option></select>
+<canvas id="role-canvas" data-agy-ref="49" role="button" width="160" height="100" style="position:absolute;top:150px;left:580px;width:160px;height:100px" onclick="document.body.dataset.roleCanvasClicked='1'"></canvas>
+</body></html>`,
+  '/fixed-header-allowlist': `<html><body style="margin:0;height:400px">
+<header id="hdr" style="position:fixed;top:0;left:0;right:0;height:220px;z-index:10;background:#eee">헤더</header>
+<a id="allow-link" data-agy-ref="41" href="#ok" style="position:absolute;top:150px;left:20px;width:100px;height:100px;display:block" onclick="event.preventDefault();document.body.dataset.link='1'">링크</a>
+<a id="plain-anchor" data-agy-ref="42" style="position:absolute;top:150px;left:130px;width:100px;height:100px;display:block" onclick="document.body.dataset.plainAnchor='1'">일반 앵커</a>
+<details open style="position:absolute;top:150px;left:240px;width:100px"><summary id="allow-summary" data-agy-ref="43" style="width:100px;height:100px;display:block" onclick="document.body.dataset.summary='1'">요약</summary><p>내용</p></details>
+<input id="allow-submit" data-agy-ref="44" type="submit" value="제출" style="position:absolute;top:150px;left:350px;width:100px;height:100px" onclick="event.preventDefault();document.body.dataset.submit='1'">
+<input id="allow-checkbox" data-agy-ref="45" type="checkbox" style="position:absolute;top:150px;left:460px;width:100px;height:100px;margin:0">
+<div id="allow-role-btn" data-agy-ref="46" role="button" tabindex="0" style="position:absolute;top:150px;left:570px;width:100px;height:100px" onclick="document.body.dataset.roleBtn='1'">역할 버튼</div>
+<div id="blocked-role-slider" data-agy-ref="47" role="slider" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" style="position:absolute;top:150px;left:680px;width:100px;height:100px" onclick="document.body.dataset.roleSlider='1'">슬라이더</div>
+<div id="allow-role-switch" data-agy-ref="48" role="switch" aria-checked="false" tabindex="0" style="position:absolute;top:150px;left:790px;width:100px;height:100px" onclick="document.body.dataset.roleSwitch='1'">역할 스위치</div>
+</body></html>`,
   '/hidden-wrapper': `<html><body><main><button>보임</button><div style="opacity: 0"><input type="checkbox" aria-label="숨김 동의"></div><div style="opacity: 0"><p><input type="checkbox" aria-label="깊은 숨김 동의"></p></div></main></body></html>`,
   '/text-panels': `<html><body>
 <nav><a id="t1" href="#">소개</a> <a id="t2" href="#">가격</a></nav>
@@ -453,7 +540,49 @@ for (const [tab, shown, hidden] of [['t1', 'p1', 'p2'], ['t2', 'p2', 'p1']]) {
   });
 }
 </script></body></html>`,
+  '/about-blank-frame': `<html><body>
+<main><p>Main host</p></main>
+<iframe id="blank-empty" style="width:200px;height:60px"></iframe>
+<iframe id="blank-written" style="width:420px;height:180px"></iframe>
+<script>
+const doc = document.getElementById('blank-written').contentDocument;
+doc.open();
+doc.write('<p>BLANK-FRAME-PHRASE</p><table><tr><td>BlankCell</td></tr></table>');
+doc.close();
+</script>
+</body></html>`,
+  '/about-blank-budget': `<html><body>
+<main><p>Main host</p></main>
+${Array.from({ length: 8 }, (_, i) => `<iframe id="blank-${i}" style="width:120px;height:40px"></iframe>`).join('\n')}
+<iframe id="real-after" srcdoc="<p>SRCDOC-AFTER-BLANKS</p><table><tr><td>BudgetCell</td></tr></table>" style="width:420px;height:180px"></iframe>
+</body></html>`,
+  '/about-blank-cap': `<html><body>
+<main><p>Main host</p></main>
+<iframe id="blank-written" style="width:420px;height:180px"></iframe>
+${Array.from({ length: 19 }, (_, i) => `<iframe id="blank-empty-${i}" style="width:120px;height:40px"></iframe>`).join('\n')}
+<script>
+const doc = document.getElementById('blank-written').contentDocument;
+doc.open();
+doc.write('<p>BLANK-CAP-WRITTEN</p>');
+doc.close();
+</script>
+</body></html>`,
+  '/srcdoc-and-blank-frames': `<html><body>
+<main><p>Main host</p></main>
+${Array.from({ length: 5 }, (_, i) => `<iframe id="real-${i}" srcdoc="<p>Srcdoc ${i}</p>" style="width:120px;height:40px"></iframe>`).join('\n')}
+${Array.from({ length: 4 }, (_, i) => `<iframe id="blank-${i}" style="width:120px;height:40px"></iframe>`).join('\n')}
+</body></html>`,
+  '/many-blank-frames': `<html><body>
+<main><p>Main host</p></main>
+${Array.from({ length: 10 }, (_, i) => `<iframe id="blank-${i}" style="width:120px;height:40px"></iframe>`).join('\n')}
+</body></html>`,
+  '/table-frame': `<html><body><p>FRAME-ONLY-PHRASE</p><table><tr><th>Name</th><th>Role</th></tr><tr><td>Ada Lovelace</td><td>Engineer</td></tr></table></body></html>`,
+  '/table-iframe-host': `<html><body><main><p>본문</p></main><iframe id="tf" src="/table-frame" style="width:420px;height:220px"></iframe></body></html>`,
 };
+
+function crossOriginTableHostPage(port) {
+  return `<html><body><main><p>본문</p></main><iframe id="tf" src="http://localhost:${port}/table-frame" style="width:420px;height:220px"></iframe></body></html>`;
+}
 
 function crossOriginHostPage(port) {
   return `<html><body><h1>주문 결제</h1>
@@ -509,37 +638,152 @@ function startServer() {
       res.end('a,b\n1,2\n');
       return;
     }
-    const crossOriginPage = { '/iframe-cross-host': crossOriginHostPage, '/frameset-cross-host': crossOriginFramesetPage, '/wait-scopes': waitScopesPage }[pathname];
+    if (pathname === '/sw.js') {
+      res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(`
+        self.addEventListener('install', () => self.skipWaiting());
+        self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
+        self.addEventListener('fetch', (event) => {
+          const url = new URL(event.request.url);
+          if (url.pathname === '/sw-handled') {
+            console.error('SW_CONSOLE_MARKER');
+            event.respondWith(fetch('/sw-upstream?token=sw-secret'));
+          }
+        });
+      `);
+      return;
+    }
+    if (pathname === '/worker-fetch-marker' || pathname === '/sw-upstream' || pathname === '/frame-api') {
+      res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end('ok');
+      return;
+    }
+    if (pathname === '/oopif-host') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html><iframe src="http://b.test:${req.socket.localPort}/oopif-frame"></iframe>`);
+      return;
+    }
+    if (pathname === '/oopif-frame') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end('<!doctype html><script>setTimeout(() => fetch("/frame-api?token=frame-secret"), 50);</script>');
+      return;
+    }
+    const crossOriginPage = {
+      '/iframe-cross-host': crossOriginHostPage,
+      '/frameset-cross-host': crossOriginFramesetPage,
+      '/wait-scopes': waitScopesPage,
+      '/table-cross-host': crossOriginTableHostPage,
+    }[pathname];
     const html = crossOriginPage ? crossOriginPage(req.socket.localPort) : PAGES[pathname];
     if (!html) {
       res.writeHead(404);
       res.end();
       return;
     }
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    const headers = { 'content-type': 'text/html; charset=utf-8' };
+    if (pathname === '/log-document-a-no-store') headers['cache-control'] = 'no-store';
+    res.writeHead(200, headers);
     res.end(html);
+  });
+  server.on('upgrade', (req, socket) => {
+    const { pathname } = new URL(req.url, 'http://localhost');
+    if (pathname === '/ws-fail') {
+      socket.end('HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n');
+      return;
+    }
+    if (pathname === '/ws-open') {
+      const key = req.headers['sec-websocket-key'];
+      if (!key) {
+        socket.destroy();
+        return;
+      }
+      const accept = crypto
+        .createHash('sha1')
+        .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+        .digest('base64');
+      socket.write(
+        'HTTP/1.1 101 Switching Protocols\r\n'
+        + 'Upgrade: websocket\r\n'
+        + 'Connection: Upgrade\r\n'
+        + `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+      );
+      socket.on('data', (chunk) => {
+        if (chunk.length > 0 && (chunk[0] & 0x0f) === 0x08) {
+          socket.end(Buffer.from([0x88, 0x00]));
+        }
+      });
+      return;
+    }
+    socket.destroy();
   });
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
 }
 
-function installChromeDebuggerShim(session) {
+function installChromeDebuggerShim(session, context = null) {
   const listeners = new Set();
   const rejected = [];
-  const emit = session.emit.bind(session);
-  session.emit = (method, ...args) => {
-    if (typeof method === 'string' && method.includes('.')) {
-      for (const listener of listeners) listener({ tabId: TAB_ID }, method, args[0]);
-    }
-    return emit(method, ...args);
+  const tabs = new Map([[TAB_ID, { id: TAB_ID, openerTabId: undefined, session, attached: false }]]);
+  const tabCreatedListeners = new Set();
+  const tabRemovedListeners = new Set();
+  let nextTabId = TAB_ID + 1;
+  const attachSessionEvents = (tabId, targetSession) => {
+    const emit = targetSession.emit.bind(targetSession);
+    targetSession.emit = (method, ...args) => {
+      if (typeof method === 'string' && method.includes('.') && tabs.get(tabId)?.attached) {
+        for (const listener of listeners) listener({ tabId }, method, args[0]);
+      }
+      return emit(method, ...args);
+    };
   };
+  attachSessionEvents(TAB_ID, session);
+  if (context) {
+    context.on('page', async (popupPage) => {
+      popupPage.on('dialog', () => {});
+      const popupSession = await context.newCDPSession(popupPage).catch(() => null);
+      if (!popupSession) return;
+      const popupTabId = nextTabId++;
+      tabs.set(popupTabId, { id: popupTabId, openerTabId: TAB_ID, session: popupSession, attached: false });
+      attachSessionEvents(popupTabId, popupSession);
+      popupPage.on('close', () => {
+        tabs.delete(popupTabId);
+        for (const listener of tabRemovedListeners) listener(popupTabId);
+      });
+      for (const listener of tabCreatedListeners) listener({ id: popupTabId, openerTabId: TAB_ID });
+    });
+  }
   const runtime = { lastError: undefined };
   globalThis.chrome = {
     runtime,
+    tabs: {
+      query: async () => [...tabs.values()].map(({ id, openerTabId }) => ({ id, openerTabId })),
+      get: async (id) => (tabs.has(id) ? { id, openerTabId: tabs.get(id).openerTabId } : null),
+      onCreated: {
+        addListener: (listener) => tabCreatedListeners.add(listener),
+        removeListener: (listener) => tabCreatedListeners.delete(listener),
+      },
+      onRemoved: {
+        addListener: (listener) => tabRemovedListeners.add(listener),
+        removeListener: (listener) => tabRemovedListeners.delete(listener),
+      },
+    },
     debugger: {
-      attach: async () => {},
-      detach: async () => {},
+      attach: async (target) => {
+        const entry = tabs.get(target?.tabId);
+        if (!entry) throw new Error('No tab with given id');
+        entry.attached = true;
+      },
+      detach: async (target) => {
+        const entry = tabs.get(target?.tabId);
+        if (entry) entry.attached = false;
+      },
       sendCommand(target, method, params, callback) {
-        session.send(method, params).then(
+        const entry = tabs.get(target?.tabId ?? TAB_ID);
+        if (!entry) {
+          runtime.lastError = { message: 'No tab with given id' };
+          try { callback(); } finally { runtime.lastError = undefined; }
+          return;
+        }
+        entry.session.send(method, params).then(
           (result) => callback(result),
           (error) => {
             rejected.push({ method, params, message: error.message });
@@ -593,13 +837,14 @@ async function withController(path, scenario) {
   const context = await browser.newContext();
   const page = await context.newPage();
   page.on('dialog', () => {});
-  installChromeDebuggerShim(await context.newCDPSession(page));
+  const session = await context.newCDPSession(page);
+  installChromeDebuggerShim(session, context);
   const ctl = new CdpController();
   ctl.commandTimeoutMs = COMMAND_TIMEOUT_MS;
   try {
     await ctl.beginSession(TAB_ID);
     await page.goto(base + path);
-    await scenario({ page, ctl });
+    await scenario({ page, ctl, session });
   } finally {
     await ctl.endSession().catch(() => {});
     await context.close();
@@ -1494,6 +1739,25 @@ run('click: 실제 브라우저에서 마우스 이벤트로 버튼이 눌린다
   }),
 );
 
+run('click_at: 뷰포트 밖 좌표를 거부하고 mousedown을 보내지 않는다', () =>
+  withController('/click', async ({ page, ctl }) => {
+    const { width, height } = await page.evaluate(() => {
+      window.__mouseDowns = 0;
+      document.addEventListener('mousedown', () => { window.__mouseDowns++; });
+      return { width: innerWidth, height: innerHeight };
+    });
+    for (const point of [{ x: -1, y: 1 }, { x: 1, y: -1 }, { x: width, y: 1 }, { x: 1, y: height }]) {
+      assert.deepEqual(await ctl.clickAt(TAB_ID, point), { ok: false, reason: 'out_of_view' });
+    }
+    assert.equal(await page.evaluate(() => window.__mouseDowns), 0);
+
+    const box = await page.locator('#b').boundingBox();
+    const result = await ctl.clickAt(TAB_ID, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+    assert.equal(result.ok, true);
+    assert.equal(await page.evaluate(() => window.__mouseDowns), 1);
+  }),
+);
+
 run('click: 호버로 열리는 메뉴는 좌표로 한 번 이동한 뒤 항목이 눌린다', () =>
   withController('/hover-menu', async ({ page, ctl }) => {
     const box = await page.locator('#item').boundingBox();
@@ -1738,6 +2002,29 @@ run('ref 기반 click·type이 blur 대화상자를 만나도 명령 시간 초�
     assert.ok(Date.now() - waitStarted < COMMAND_TIMEOUT_MS, 'wait가 대화상자를 기다리며 멈춤');
     assert.equal(waitBlocked.ok, false);
     assert.equal(waitBlocked.reason, 'dialog_open');
+  }),
+);
+
+run('window.open 팝업의 alert가 열려도 부모 evaluate가 시간 초과 없이 대화상자 오류로 끝나고 dialog 액션으로 닫힌다', () =>
+  withController('/popup-dialog-opener', async ({ page, ctl }) => {
+    await page.evaluate(() => { window.open('/popup', 'pay', 'width=420,height=320'); });
+    await waitUntil(() => Boolean(ctl.pendingDialog), '팝업 대화상자가 열리지 않음');
+    assert.equal(ctl.pendingDialog.message, 'POPUP_DIALOG');
+
+    const started = Date.now();
+    await assert.rejects(ctl.evaluate({ tabId: TAB_ID }, '1+1'), /dialog opened/);
+    assert.ok(Date.now() - started < 300, '부모 evaluate가 팝업 대화상자 때문에 지연됨');
+
+    const blocked = await ctl.runPageScript(TAB_ID, { code: '1+1' });
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.reason, 'dialog_open');
+
+    const ack = await ctl.acknowledgeDialog(TAB_ID, false);
+    assert.equal(ack.ok, true);
+    assert.strictEqual(ctl.pendingDialog, null);
+
+    const after = await ctl.evaluate({ tabId: TAB_ID }, '1+1');
+    assert.equal(after, 2);
   }),
 );
 
@@ -2707,6 +2994,160 @@ run('라벨이 없는 1×1 체크박스는 covered 대신 covered_by_label_missi
   }),
 );
 
+run('숨김 또는 크기가 0인 ref는 not_visible을 반환하고 클릭하지 않는다', () =>
+  withController('/not-visible-click', async ({ page, ctl }) => {
+    for (const ref of ['3', '4', '5']) {
+      assert.deepEqual(await ctl.click(TAB_ID, { ref }), { ok: false, reason: 'not_visible' }, `ref ${ref}`);
+    }
+    assert.equal(await page.title(), '');
+  }),
+);
+
+run('크기가 0인 input이라도 보이는 라벨이 있으면 라벨을 눌러 체크되고, 라벨까지 숨겨졌을 때만 not_visible을 반환한다', () =>
+  withController('/zero-size-labelled-input', async ({ page, ctl }) => {
+    const wrapped = await ctl.click(TAB_ID, { ref: '10' });
+    assert.equal(wrapped.ok, true, JSON.stringify(wrapped));
+    assert.equal(await page.locator('#wrapped').isChecked(), true);
+
+    const linked = await ctl.click(TAB_ID, { ref: '11' });
+    assert.equal(linked.ok, true, JSON.stringify(linked));
+    assert.equal(await page.locator('#linked').isChecked(), true);
+
+    assert.deepEqual(await ctl.click(TAB_ID, { ref: '12' }), { ok: false, reason: 'not_visible' });
+    assert.equal(await page.locator('#hidden-label').isChecked(), false);
+  }),
+);
+
+run('자체 박스가 0×0이거나 visibility:hidden이어도 aim 지점에 보이는 자식이 있으면 클릭된다', () =>
+  withController('/painted-child-click', async ({ page, ctl }) => {
+    const iconClick = await ctl.click(TAB_ID, { ref: '20' });
+    assert.equal(iconClick.ok, true, JSON.stringify(iconClick));
+    assert.equal(await page.evaluate(() => document.body.dataset.icon), '1');
+
+    const btnClick = await ctl.click(TAB_ID, { ref: '21' });
+    assert.equal(btnClick.ok, true, JSON.stringify(btnClick));
+    assert.equal(await page.evaluate(() => document.body.dataset.btn), '1');
+  }),
+);
+
+run('fixed 헤더가 버튼 중앙만 가리면 드러난 영역을 찾아 클릭하고, 완전히 가려진 버튼은 covered를 반환한다', () =>
+  withController('/fixed-header-partial-cover', async ({ page, ctl }) => {
+    const partial = await ctl.click(TAB_ID, { ref: '30' });
+    assert.equal(partial.ok, true, JSON.stringify(partial));
+    assert.equal(await page.evaluate(() => document.body.dataset.pay), '1');
+
+    const full = await ctl.click(TAB_ID, { ref: '31' });
+    assert.equal(full.ok, false, JSON.stringify(full));
+    assert.equal(full.reason, 'covered', JSON.stringify(full));
+    assert.equal(await page.evaluate(() => document.body.dataset.blocked || ''), '');
+
+    const thin = await ctl.click(TAB_ID, { ref: '32' });
+    assert.equal(thin.ok, true, JSON.stringify(thin));
+    assert.equal(await page.evaluate(() => document.body.dataset.thin), '1');
+  }),
+);
+
+run('fixed 헤더 하단이 소수점 좌표여도 반올림된 정수 클릭 좌표 기준으로 적중과 covered를 판정한다', () =>
+  withController('/fixed-header-fractional-cover', async ({ page, ctl }) => {
+    const hit = await ctl.click(TAB_ID, { ref: '33' });
+    assert.equal(hit.ok, true, JSON.stringify(hit));
+    assert.equal(await page.evaluate(() => document.body.dataset.frac), '1');
+
+    const miss = await ctl.click(TAB_ID, { ref: '34' });
+    assert.equal(miss.ok, false, JSON.stringify(miss));
+    assert.equal(miss.reason, 'covered', JSON.stringify(miss));
+    assert.equal(await page.evaluate(() => document.body.dataset.fracBlocked || ''), '');
+  }),
+);
+
+run('fixed 헤더 하단 바로 아래에 중심 y가 걸쳐도 반올림된 클릭 좌표 기준으로 우회해 실제 클릭이 도달한다', () =>
+  withController('/fixed-header-fractional-center', async ({ page, ctl }) => {
+    const res = await ctl.click(TAB_ID, { ref: '35' });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(await page.evaluate(() => document.body.dataset.fracCenter), '1');
+  }),
+);
+
+run('소수점 오프셋 iframe 안 버튼은 최상위 반올림 클릭 좌표 기준으로 적중을 판정해 우회 클릭하고 빗나간 클릭에 ok:true를 반환하지 않는다', () =>
+  withController('/iframe-fractional-host', async ({ page, ctl }) => {
+    const frame = page.frameLocator('#frac-frame');
+
+    const partial = await ctl.click(TAB_ID, { ref: '36' });
+    assert.equal(partial.ok, true, JSON.stringify(partial));
+    assert.equal(await frame.locator('body').evaluate((b) => b.dataset.iframePartial), '1');
+
+    const missed = await ctl.click(TAB_ID, { ref: '37' });
+    assert.equal(missed.ok, false, JSON.stringify(missed));
+    assert.equal(missed.reason, 'covered', JSON.stringify(missed));
+    assert.equal(await frame.locator('body').evaluate((b) => b.dataset.iframeMissed || ''), '');
+  }),
+);
+
+run('input[type=range], canvas, select[multiple]는 아래쪽이 드러나도 중심이 가려지면 우회 클릭하지 않고 covered를 반환한다', () =>
+  withController('/fixed-header-position-sensitive', async ({ page, ctl }) => {
+    const rangeRes = await ctl.click(TAB_ID, { ref: '38' });
+    assert.equal(rangeRes.ok, false, JSON.stringify(rangeRes));
+    assert.equal(rangeRes.reason, 'covered', JSON.stringify(rangeRes));
+    assert.equal(await page.evaluate(() => document.getElementById('range-slider').value), '50');
+
+    const canvasRes = await ctl.click(TAB_ID, { ref: '39' });
+    assert.equal(canvasRes.ok, false, JSON.stringify(canvasRes));
+    assert.equal(canvasRes.reason, 'covered', JSON.stringify(canvasRes));
+    assert.equal(await page.evaluate(() => document.body.dataset.canvasClicked || ''), '');
+
+    const selectRes = await ctl.click(TAB_ID, { ref: '40' });
+    assert.equal(selectRes.ok, false, JSON.stringify(selectRes));
+    assert.equal(selectRes.reason, 'covered', JSON.stringify(selectRes));
+    assert.deepEqual(
+      await page.evaluate(() => Array.from(document.getElementById('multi-select').selectedOptions, (o) => o.value)),
+      ['C'],
+    );
+
+    const roleCanvasRes = await ctl.click(TAB_ID, { ref: '49' });
+    assert.equal(roleCanvasRes.ok, false, JSON.stringify(roleCanvasRes));
+    assert.equal(roleCanvasRes.reason, 'covered', JSON.stringify(roleCanvasRes));
+    assert.equal(await page.evaluate(() => document.body.dataset.roleCanvasClicked || ''), '');
+  }),
+);
+
+run('허용 목록 요소(a[href], summary, input[type=submit], 라벨 없는 checkbox, div[role=button], div[role=switch])는 중심이 가려져도 우회 클릭되고 a(no href)와 role=slider는 covered를 유지한다', () =>
+  withController('/fixed-header-allowlist', async ({ page, ctl }) => {
+    const linkRes = await ctl.click(TAB_ID, { ref: '41' });
+    assert.equal(linkRes.ok, true, JSON.stringify(linkRes));
+    assert.equal(await page.evaluate(() => document.body.dataset.link), '1');
+
+    const plainAnchorRes = await ctl.click(TAB_ID, { ref: '42' });
+    assert.equal(plainAnchorRes.ok, false, JSON.stringify(plainAnchorRes));
+    assert.equal(plainAnchorRes.reason, 'covered', JSON.stringify(plainAnchorRes));
+    assert.equal(await page.evaluate(() => document.body.dataset.plainAnchor || ''), '');
+
+    const summaryRes = await ctl.click(TAB_ID, { ref: '43' });
+    assert.equal(summaryRes.ok, true, JSON.stringify(summaryRes));
+    assert.equal(await page.evaluate(() => document.body.dataset.summary), '1');
+
+    const submitRes = await ctl.click(TAB_ID, { ref: '44' });
+    assert.equal(submitRes.ok, true, JSON.stringify(submitRes));
+    assert.equal(await page.evaluate(() => document.body.dataset.submit), '1');
+
+    const checkboxRes = await ctl.click(TAB_ID, { ref: '45' });
+    assert.equal(checkboxRes.ok, true, JSON.stringify(checkboxRes));
+    assert.equal(await page.evaluate(() => document.getElementById('allow-checkbox').checked), true);
+
+    const roleBtnRes = await ctl.click(TAB_ID, { ref: '46' });
+    assert.equal(roleBtnRes.ok, true, JSON.stringify(roleBtnRes));
+    assert.equal(await page.evaluate(() => document.body.dataset.roleBtn), '1');
+
+    const roleSliderRes = await ctl.click(TAB_ID, { ref: '47' });
+    assert.equal(roleSliderRes.ok, false, JSON.stringify(roleSliderRes));
+    assert.equal(roleSliderRes.reason, 'covered', JSON.stringify(roleSliderRes));
+    assert.equal(await page.evaluate(() => document.body.dataset.roleSlider || ''), '');
+
+    const roleSwitchRes = await ctl.click(TAB_ID, { ref: '48' });
+    assert.equal(roleSwitchRes.ok, true, JSON.stringify(roleSwitchRes));
+    assert.equal(await page.evaluate(() => document.body.dataset.roleSwitch), '1');
+  }),
+);
+
 run('opacity 0인 상위 요소 안의 체크박스는 여전히 관찰 목록에서 빠진다', () =>
   withController('/hidden-wrapper', async ({ ctl }) => {
     const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
@@ -2839,6 +3280,25 @@ run('스냅샷 캐시: 역할도 조작 요소도 없는 본문 패널이 표시
     assert.ok(after.visibleText.includes('월 29,000원부터 시작'), after.visibleText);
     assert.ok(!after.visibleText.includes('무료 체험 14일'), after.visibleText);
     assert.notEqual(pageSignature(after), pageSignature(before), '보이는 본문이 바뀌었는데 페이지 서명이 같다');
+  }),
+);
+
+run('스냅샷 캐시: placeholder만 바뀌어도 캐시 대신 새 관찰을 돌려준다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<input id="q" placeholder="Search">');
+    const before = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.equal(before.interactiveElements.find((el) => el.id === 'q')?.placeholder, 'Search');
+    const cachedFingerprint = ctl.cachedFingerprint;
+    assert.ok(cachedFingerprint);
+
+    await page.evaluate(() => {
+      document.getElementById('q').setAttribute('placeholder', 'Find products');
+    });
+
+    const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.equal(after.interactiveElements.find((el) => el.id === 'q')?.placeholder, 'Find products');
+    assert.notEqual(ctl.cachedFingerprint, cachedFingerprint);
+    assert.notEqual(pageSignature(after), pageSignature(before));
   }),
 );
 
@@ -3286,6 +3746,56 @@ run('중첩 iframe: 두 단계 안 같은 출처 iframe의 요소를 read·hover
   }),
 );
 
+run('wait url + text: URL이 맞아도 Approved가 화면에 나타날 때까지 기다린다', () =>
+  withController('/done', async ({ ctl, page }) => {
+    const conditions = { url: '/done', text: 'Approved' };
+    assert.deepEqual(await ctl.waitFor(TAB_ID, { ...conditions, timeoutMs: 400 }), { ok: false, reason: 'timeout' });
+
+    const pending = ctl.waitFor(TAB_ID, { ...conditions, timeoutMs: 2000 });
+    await page.evaluate(() => {
+      setTimeout(() => { document.querySelector('p').textContent = 'Approved'; }, 250);
+    });
+    assert.equal((await pending).ok, true);
+    assert.equal(await page.locator('p').textContent(), 'Approved');
+    assert.deepEqual(await ctl.waitFor(TAB_ID, { ...conditions, url: '/other', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
+  }),
+);
+
+run('wait url + hidden: URL이 맞아도 대상이 보이면 시간 초과한다', () =>
+  withController('/done', async ({ ctl, page }) => {
+    const conditions = { url: '/done', state: 'hidden' };
+    assert.deepEqual(await ctl.waitFor(TAB_ID, conditions), {
+      ok: false,
+      reason: 'bad_wait',
+      detail: 'wait with state "hidden" requires text or ref',
+    });
+    assert.deepEqual(await ctl.waitFor(TAB_ID, { ...conditions, text: 'Loading', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
+
+    await page.locator('p').evaluate((element) => { element.hidden = true; });
+    assert.equal((await ctl.waitFor(TAB_ID, { ...conditions, text: 'Loading' })).ok, true);
+    assert.deepEqual(await ctl.waitFor(TAB_ID, { ...conditions, url: '/other', text: 'Loading', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
+  }),
+);
+
+run('wait url + ref: URL이 맞아도 ref가 없으면 시간 초과한다', () =>
+  withController('/done', async ({ ctl, page }) => {
+    const conditions = { url: '/done', ref: 1 };
+    assert.deepEqual(await ctl.waitFor(TAB_ID, { ...conditions, timeoutMs: 400 }), { ok: false, reason: 'timeout' });
+
+    await page.locator('p').evaluate((element) => { element.setAttribute('data-agy-ref', '1'); });
+    assert.equal((await ctl.waitFor(TAB_ID, { ...conditions, text: 'Loading', state: 'visible' })).ok, true);
+  }),
+);
+
+run('wait url + text: URL은 본문에서, 텍스트는 iframe에서 찾을 수 있다', () =>
+  withController('/wait-scopes', async ({ ctl }) => {
+    const conditions = { url: '/wait-scopes', text: 'Payment approved' };
+    assert.equal((await ctl.waitFor(TAB_ID, conditions)).ok, true);
+    assert.deepEqual(await ctl.waitFor(TAB_ID, { ...conditions, url: '/other', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
+    assert.deepEqual(await ctl.waitFor(TAB_ID, { ...conditions, state: 'hidden', timeoutMs: 400 }), { ok: false, reason: 'timeout' });
+  }),
+);
+
 run('wait text: shadow root·같은 출처·교차 출처 iframe의 글을 관찰과 같은 기준으로 기다리고 nbsp를 공백으로 본다', () =>
   withController('/wait-scopes', async ({ ctl }) => {
     const waitText = (text, options = {}) => ctl.waitFor(TAB_ID, { text, timeoutMs: 1000, ...options });
@@ -3334,6 +3844,130 @@ run('iframe 본문: 교차 출처 iframe의 글이 관찰·페이지 read에 들
     const after = await ctl.takeSnapshot(TAB_ID);
     const tagged = after.interactiveElements.filter((el) => el.found);
     assert.deepEqual(tagged.map((el) => el.ariaLabel), ['카드 번호'], 'find가 찾은 교차 출처 iframe 입력칸이 다음 관찰에 (found)로 올라오지 않음');
+  }),
+);
+
+function withPaymentTabs(scenario) {
+  return withController('/iframe-cross-host', async ({ page, ctl }) => {
+    const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
+    await frame.evaluate(() => {
+      customElements.define('payment-tab', class extends HTMLElement {
+        constructor() {
+          super();
+          this.attachInternals().role = 'tab';
+        }
+      });
+      const tabs = Array.from({ length: 3 }, (_, index) =>
+        `<payment-tab tabindex="0">Payment tab ${index + 1}</payment-tab>`).join('');
+      document.body.innerHTML = `${tabs}<button>Pay now</button>`;
+    });
+    await scenario(ctl, frame);
+  });
+}
+
+run('캐시 미스 때 교차 출처 iframe의 커스텀 역할을 한 번만 탐색한다', () =>
+  withPaymentTabs(async (ctl, frame) => {
+    const calls = [];
+    const discover = ctl.discoverCustomRoles.bind(ctl);
+    ctl.discoverCustomRoles = (scope) => {
+      calls.push(scope);
+      return discover(scope);
+    };
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    const button = snapshot.interactiveElements.find((element) => element.text === 'Pay now');
+    assert.ok(button?.frameId || button?.sessionId);
+    const scope = await ctl.scopeFor(ctl.session.target, button);
+    assert.equal(calls.filter((call) =>
+      call.contextId === scope.contextId && call.target.sessionId === scope.target.sessionId).length, 1);
+    assert.equal(snapshot.interactiveElements.filter((element) => element.text.startsWith('Payment tab ')).length, 3);
+    assert.ok(ctl.cachedFingerprint);
+
+    await frame.evaluate(() => {
+      document.body.insertAdjacentHTML('beforeend', '<payment-tab tabindex="0">Payment tab 4</payment-tab>');
+    });
+
+    const updated = await ctl.takeSnapshot(TAB_ID);
+    assert.deepEqual(updated.interactiveElements
+      .filter((element) => element.role === 'tab' && element.text.startsWith('Payment tab '))
+      .map((element) => element.text), ['Payment tab 1', 'Payment tab 2', 'Payment tab 3', 'Payment tab 4']);
+  }),
+);
+
+run('교차 출처 iframe의 커스텀 역할 탐색에 실패하면 같은 스냅샷에서 다시 탐색한다', () =>
+  withPaymentTabs(async (ctl) => {
+    const mainScope = await ctl.scopeFor(ctl.session.target);
+    const discover = ctl.discoverCustomRoles.bind(ctl);
+    let childCalls = 0;
+    ctl.discoverCustomRoles = async (scope) => {
+      if ((scope.contextId !== mainScope.contextId || scope.target.sessionId !== mainScope.target.sessionId)
+        && ++childCalls === 1) {
+        return { signature: null, matches: [] };
+      }
+      return discover(scope);
+    };
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    assert.equal(childCalls, 2);
+    assert.deepEqual(snapshot.interactiveElements
+      .filter((element) => element.text.startsWith('Payment tab '))
+      .map((element) => element.text), ['Payment tab 1', 'Payment tab 2', 'Payment tab 3']);
+  }),
+);
+
+run('캐시 미스 때 같은 출처 URL의 샌드박스 iframe에서 커스텀 역할을 한 번만 탐색한다', () =>
+  withController('/iframe-isolated-host', async ({ ctl }) => {
+    const worlds = [];
+    const send = ctl.sendCommand.bind(ctl);
+    ctl.sendCommand = async (target, method, params, ...options) => {
+      const result = await send(target, method, params, ...options);
+      if (method === 'Page.createIsolatedWorld') {
+        worlds.push({ frameId: params.frameId, contextId: result.executionContextId });
+      }
+      return result;
+    };
+    const calls = [];
+    const discover = ctl.discoverCustomRoles.bind(ctl);
+    ctl.discoverCustomRoles = (scope) => {
+      calls.push(scope.contextId);
+      return discover(scope);
+    };
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    const button = snapshot.interactiveElements.find((element) => element.id === 'frame-button');
+    assert.equal(button?.role, 'button');
+    assert.ok(button.frameId);
+    assert.ok(!button.sessionId);
+    const contexts = worlds.filter(({ frameId }) => frameId === button.frameId).map(({ contextId }) => contextId);
+    assert.equal(contexts.length, 2);
+    const [contextId, readContextId] = contexts;
+    assert.ok(contextId);
+    assert.equal(readContextId, contextId);
+    assert.equal(calls.filter((id) => id === contextId).length, 1);
+    assert.ok(ctl.cachedFingerprint);
+  }),
+);
+
+run('iframe 커스텀 역할을 읽지 못한 스냅샷은 캐시하지 않는다', () =>
+  withController('/iframe-isolated-host', async ({ ctl }) => {
+    let rejectResolve = true;
+    const send = ctl.sendCommand.bind(ctl);
+    ctl.sendCommand = (target, method, params, ...options) => {
+      if (method === 'DOM.resolveNode' && params.executionContextId && rejectResolve) {
+        rejectResolve = false;
+        return Promise.reject(new Error('No node with given id found'));
+      }
+      return send(target, method, params, ...options);
+    };
+
+    const incomplete = await ctl.takeSnapshot(TAB_ID);
+    assert.equal(rejectResolve, false);
+    assert.notEqual(incomplete.interactiveElements.find((element) => element.id === 'frame-button')?.role, 'button');
+    assert.equal(ctl.cachedFingerprint, '');
+    assert.equal(ctl.cachedSnapshot, null);
+
+    const recovered = await ctl.takeSnapshot(TAB_ID);
+    assert.equal(recovered.interactiveElements.find((element) => element.id === 'frame-button')?.role, 'button');
+    assert.ok(ctl.cachedFingerprint);
   }),
 );
 
@@ -3539,6 +4173,19 @@ run('find: span·td·h5 안의 텍스트도 찾는다', () =>
       assert.equal(result.detail, `found "${text}" - scrolled into view`, `find가 텍스트 요소를 반환하지 않음: ${query}`);
       assert.equal(result.ref, undefined, `텍스트 전용 요소에 번호가 붙음: ${query}`);
     }
+  }),
+);
+
+run('find: 문서 순서상 앞선 부분 일치보다 정확히 일치하는 요소를 우선한다', () =>
+  withController('/find', async ({ ctl }) => {
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const result = await ctl.find(TAB_ID, { query: 'Contact' });
+    assert.equal(result.ok, true);
+    assert.equal(result.detail, 'found "Contact" - listed in the next observation, tagged (found)');
+    const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const tagged = after.interactiveElements.filter((el) => el.found);
+    assert.deepEqual(tagged.map((el) => el.id), ['contact-btn']);
+    assert.deepEqual(tagged.map((el) => el.text), ['Contact']);
   }),
 );
 
@@ -3980,6 +4627,302 @@ run('console: 미처리 예외는 "Uncaught"가 아니라 실제 메시지를 �
   }),
 );
 
+run('console: 포맷 치환(%s·%d·%o·%c), 객체 preview, undefined/null 원시값, console.trace 스택을 기록한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.evaluate(() => {
+      function traceHelper() {
+        console.trace('traced-call');
+      }
+      console.log('user %s id %d', 'ada', 7);
+      console.log('obj %o', { token: 'sekret', n: 1 });
+      console.log('%cstyled', 'color:red', 'after');
+      console.log('a', undefined, null, NaN, -0, 10n, 'b');
+      console.log({ nested: { a: 1 } });
+      traceHelper();
+      console.error(new Error('boom-stack'));
+    });
+    await waitUntil(() => ctl.consoleLogs.length >= 7, '콘솔 로그 7건이 기록되지 않음');
+    const detail = ctl.consoleDetail();
+    const lines = detail.split('\n');
+    assert.ok(lines.includes('log: user ada id 7'), detail);
+    assert.ok(lines.includes('log: obj {token: "sekret", n: 1}'), detail);
+    assert.ok(lines.includes('log: styled after'), detail);
+    assert.ok(lines.includes('log: a undefined null NaN -0 10n b'), detail);
+    assert.ok(lines.includes('log: {nested: Object}'), detail);
+    assert.ok(lines.some((line) => line.startsWith('trace: traced-call at traceHelper (')), detail);
+    assert.ok(lines.some((line) => line.startsWith('error: Error: boom-stack')), detail);
+  }),
+);
+
+run('logs: 메인 프레임이 새 문서로 이동하면 이전 문서의 콘솔·네트워크 로그를 지운다', () =>
+  withController('/log-document-a', async ({ page, ctl }) => {
+    await waitUntil(() => ctl.consoleDetail() === 'error: PAGE_A_ERROR' &&
+      ctl.networkDetail().split('\n').includes(`GET 200 ${base}/log-document-a`),
+    '첫 문서의 콘솔 오류와 GET 200 응답이 기록되지 않음');
+
+    await page.evaluate(() => {
+      location.hash = 'same-document';
+    });
+    await page.waitForURL('**/log-document-a#same-document');
+    await page.evaluate(() => new Promise((resolve) => {
+      const frame = document.createElement('iframe');
+      frame.onload = resolve;
+      frame.src = '/quiet';
+      document.body.append(frame);
+    }));
+    await waitUntil(() => {
+      const network = ctl.networkDetail().split('\n');
+      return ctl.consoleDetail() === 'error: PAGE_A_ERROR' &&
+        network.includes(`GET 200 ${base}/log-document-a`) &&
+        network.includes(`GET 200 ${base}/quiet`);
+    }, '해시 이동과 iframe 로드 뒤 첫 문서의 로그가 유지되지 않음');
+
+    await page.goto(base + '/log-document-b');
+    await page.evaluate(() => fetch('/slow').then((response) => response.text()));
+    await waitUntil(() => {
+      const network = ctl.networkDetail().split('\n');
+      return ctl.consoleDetail() === 'error: PAGE_B_ERROR' &&
+        network.includes(`GET 200 ${base}/log-document-b`) &&
+        network.includes(`GET 200 ${base}/slow`) &&
+        network.every((line) => !line.includes('/log-document-a') && !line.includes('/quiet'));
+    }, '이동 뒤 새 문서의 콘솔·네트워크 로그만 남지 않음');
+  }),
+);
+
+run('logs: 메인 프레임이 다른 호스트로 이동하면 새 문서의 콘솔·네트워크 로그만 남긴다', () =>
+  withController('/log-document-a', async ({ page, ctl }) => {
+    const previousDocument = `${base}/log-document-a`;
+    await waitUntil(() => ctl.consoleDetail() === 'error: PAGE_A_ERROR' &&
+      ctl.networkDetail().split('\n').includes(`GET 200 ${previousDocument}`),
+    '첫 호스트의 콘솔 오류와 GET 200 응답이 기록되지 않음');
+
+    const nextDocument = new URL('/log-document-b', base);
+    nextDocument.hostname = 'localhost';
+    await page.goto(nextDocument.href);
+
+    await waitUntil(() => {
+      const network = ctl.networkDetail().split('\n');
+      return ctl.consoleDetail() === 'error: PAGE_B_ERROR' &&
+        network.includes(`GET 200 ${nextDocument.href}`) &&
+        !network.some((line) => line.includes(previousDocument));
+    }, '호스트를 바꾼 뒤 새 문서의 콘솔·네트워크 로그만 남지 않음');
+  }),
+);
+
+run('logs: 메인 문서 요청이 실패하면 오류 페이지에 실패한 GET 로그를 남긴다', () =>
+  withController('/log-document-a', async ({ page, ctl, session }) => {
+    const previousDocument = `${base}/log-document-a`;
+    await waitUntil(() => ctl.consoleDetail() === 'error: PAGE_A_ERROR' &&
+      ctl.networkDetail().split('\n').includes(`GET 200 ${previousDocument}`),
+    '이동 전 문서의 콘솔 오류와 GET 200 응답이 기록되지 않음');
+
+    const failedDocument = `${base}/log-document-failed`;
+    await page.route(failedDocument, (route) => route.abort('connectionrefused'));
+    await assert.rejects(page.goto(failedDocument), /net::ERR_CONNECTION_REFUSED/);
+    await waitUntil(async () => {
+      const { frameTree } = await session.send('Page.getFrameTree');
+      return frameTree.frame.unreachableUrl === failedDocument;
+    }, '메인 프레임에 오류 페이지가 열리지 않음');
+
+    assert.equal(ctl.consoleDetail(), '(empty)');
+    assert.equal(ctl.networkDetail(), `GET net::ERR_CONNECTION_REFUSED ${failedDocument}`);
+  }),
+);
+
+run('logs: history.back()으로 이전 문서로 돌아가면 bfcache 복원 여부와 관계없이 다음 문서의 콘솔·네트워크 로그를 지운다', () =>
+  withController('/log-document-a', async ({ page, ctl, session }) => {
+    await waitUntil(() => ctl.consoleDetail() === 'error: PAGE_A_ERROR' &&
+      ctl.networkDetail().split('\n').includes(`GET 200 ${base}/log-document-a`),
+    '첫 문서의 콘솔 오류와 GET 200 응답이 기록되지 않음');
+
+    await page.evaluate(() => {
+      window.__bfcacheRestored = false;
+      window.addEventListener('pageshow', (event) => {
+        if (event.persisted) window.__bfcacheRestored = true;
+      });
+    });
+
+    await page.goto(base + '/log-document-b');
+    await waitUntil(() => ctl.consoleDetail() === 'error: PAGE_B_ERROR' &&
+      ctl.networkDetail().split('\n').includes(`GET 200 ${base}/log-document-b`),
+    '두 번째 문서의 콘솔 오류와 GET 200 응답이 기록되지 않음');
+
+    const mainFrameNavigated = new Promise((resolve) => {
+      const onNavigated = (params) => {
+        if (params?.frame && !params.frame.parentId) {
+          session.off('Page.frameNavigated', onNavigated);
+          resolve(params);
+        }
+      };
+      session.on('Page.frameNavigated', onNavigated);
+    });
+    await Promise.all([
+      mainFrameNavigated,
+      page.waitForURL(`${base}/log-document-a`),
+      page.evaluate(() => history.back()),
+    ]);
+
+    const restoredFromBfcache = await page.evaluate(() => window.__bfcacheRestored === true);
+    if (restoredFromBfcache) {
+      await waitUntil(() => !ctl.consoleDetail().includes('PAGE_B_ERROR') &&
+        !ctl.networkDetail().includes('/log-document-b'),
+      'bfcache 복원 뒤 두 번째 문서의 콘솔·네트워크 로그가 지워지지 않음');
+      assert.equal(ctl.consoleDetail(), '(empty)');
+    } else {
+      await waitUntil(() => ctl.consoleDetail() === 'error: PAGE_A_ERROR' &&
+        ctl.networkDetail().split('\n').includes(`GET 200 ${base}/log-document-a`) &&
+        !ctl.consoleDetail().includes('PAGE_B_ERROR') &&
+        !ctl.networkDetail().includes('/log-document-b'),
+      '뒤로 가기 재로드 뒤 첫 문서의 로그만 남지 않음');
+    }
+  }),
+);
+
+run('logs: history.back()으로 Cache-Control no-store 문서로 돌아가면 재로드된 문서의 콘솔·네트워크 로그만 남긴다', () =>
+  withController('/log-document-a-no-store', async ({ page, ctl, session }) => {
+    await waitUntil(() => ctl.consoleDetail() === 'error: PAGE_A_ERROR' &&
+      ctl.networkDetail().split('\n').includes(`GET 200 ${base}/log-document-a-no-store`),
+    '첫 문서의 콘솔 오류와 GET 200 응답이 기록되지 않음');
+
+    await page.evaluate(() => {
+      window.__bfcacheRestored = false;
+      window.addEventListener('pageshow', (event) => {
+        if (event.persisted) window.__bfcacheRestored = true;
+      });
+    });
+
+    await page.goto(base + '/log-document-b');
+    await waitUntil(() => ctl.consoleDetail() === 'error: PAGE_B_ERROR' &&
+      ctl.networkDetail().split('\n').includes(`GET 200 ${base}/log-document-b`),
+    '두 번째 문서의 콘솔 오류와 GET 200 응답이 기록되지 않음');
+
+    const mainFrameNavigated = new Promise((resolve) => {
+      const onNavigated = (params) => {
+        if (params?.frame && !params.frame.parentId) {
+          session.off('Page.frameNavigated', onNavigated);
+          resolve(params);
+        }
+      };
+      session.on('Page.frameNavigated', onNavigated);
+    });
+    await Promise.all([
+      mainFrameNavigated,
+      page.waitForURL(`${base}/log-document-a-no-store`),
+      page.evaluate(() => history.back()),
+    ]);
+
+    assert.equal(await page.evaluate(() => Boolean(window.__bfcacheRestored)), false);
+    await waitUntil(() => {
+      const network = ctl.networkDetail().split('\n');
+      return ctl.consoleDetail() === 'error: PAGE_A_ERROR' &&
+        network.includes(`GET 200 ${base}/log-document-a-no-store`) &&
+        !ctl.consoleDetail().includes('PAGE_B_ERROR') &&
+        !ctl.networkDetail().includes('/log-document-b');
+    }, 'no-store 문서로 뒤로 가기한 뒤 새 문서의 콘솔·네트워크 로그만 남지 않음');
+  }),
+);
+
+run('console: 메인 세션에서 늦게 도착한 이전 문서의 콘솔 로그와 예외를 버린다', () =>
+  withController('/log-document-a', async ({ page, ctl, session }) => {
+    const oldLog = new Promise((resolve) => session.once('Runtime.consoleAPICalled', resolve));
+    const oldException = new Promise((resolve) => session.once('Runtime.exceptionThrown', resolve));
+    await page.evaluate(() => {
+      console.error('MAIN_PREVIOUS_LOG');
+      setTimeout(() => { throw new Error('MAIN_PREVIOUS_EXCEPTION'); }, 0);
+    });
+    const [log, exception] = await Promise.all([oldLog, oldException]);
+    assert.equal(log.args[0].value, 'MAIN_PREVIOUS_LOG');
+    assert.match(exception.exceptionDetails.exception.description, /MAIN_PREVIOUS_EXCEPTION/);
+    assert.equal(exception.exceptionDetails.executionContextId, log.executionContextId);
+
+    await page.goto(base + '/log-document-b');
+    ctl._boundEvent({ tabId: TAB_ID }, 'Runtime.consoleAPICalled', log);
+    ctl._boundEvent({ tabId: TAB_ID }, 'Runtime.exceptionThrown', exception);
+    assert.equal(ctl.consoleDetail(), 'error: PAGE_B_ERROR');
+  }),
+);
+
+run('console: 메인 프레임 이동 뒤 이전 OOPIF의 콘솔 로그와 예외를 버린다', async () => {
+  const extensionPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../extension').replaceAll('\\', '/');
+  const userDataDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agy-oopif-console-'));
+  let context;
+  try {
+    context = await chromium.launchPersistentContext(userDataDir, {
+      headless: false,
+      args: [
+        '--headless=new',
+        '--site-per-process',
+        `--disable-extensions-except=${extensionPath}`,
+        `--load-extension=${extensionPath}`,
+      ],
+    });
+    const [page] = context.pages();
+    await page.goto(base + '/iframe-cross-host?document=a');
+    const [worker] = context.serviceWorkers();
+    const extensionWorker = worker || await context.waitForEvent('serviceworker', { timeout: 15000 });
+    const extensionPage = await context.newPage();
+    await extensionPage.goto(new URL('sidepanel.html', extensionWorker.url()).href);
+    await extensionPage.evaluate(async (url) => {
+      const { CdpController } = await import('./agent/cdp-controller.js');
+      const tab = (await chrome.tabs.query({})).find((item) => item.url === url);
+      const ctl = new CdpController();
+      await ctl.beginSession(tab.id);
+
+      const heldEvents = [];
+      let previousSessionId;
+      const forward = ctl._boundEvent;
+      chrome.debugger.onEvent.removeListener(forward);
+      ctl._boundEvent = (source, method, params) => {
+        if (source.tabId === tab.id) {
+          if (method === 'Runtime.consoleAPICalled' && params.args[0]?.value === 'OOPIF_IMMEDIATE') {
+            previousSessionId = source.sessionId;
+          } else if (previousSessionId && (
+            (source.sessionId === previousSessionId && (method === 'Runtime.consoleAPICalled' || method === 'Runtime.exceptionThrown')) ||
+            (method === 'Target.detachedFromTarget' && params.sessionId === previousSessionId)
+          )) {
+            heldEvents.push([source, method, params]);
+            return;
+          }
+        }
+        forward(source, method, params);
+      };
+      chrome.debugger.onEvent.addListener(ctl._boundEvent);
+      globalThis.oopifConsole = { ctl, heldEvents, forward };
+    }, page.url());
+
+    const iframeBody = page.locator('iframe').contentFrame().locator('body');
+    await iframeBody.evaluate(() => {
+      console.log('OOPIF_IMMEDIATE');
+      setTimeout(() => {
+        console.log('OOPIF_DELAYED');
+        throw new Error('OOPIF_EXCEPTION');
+      }, 50);
+    });
+    await waitUntil(() => extensionPage.evaluate(() => {
+      const { ctl, heldEvents } = globalThis.oopifConsole;
+      return ctl.consoleDetail().includes('log: OOPIF_IMMEDIATE') &&
+        heldEvents.some(([, method, params]) => method === 'Runtime.consoleAPICalled' && params.args[0]?.value === 'OOPIF_DELAYED') &&
+        heldEvents.some(([, method, params]) => method === 'Runtime.exceptionThrown' && params.exceptionDetails.exception?.description.includes('OOPIF_EXCEPTION'));
+    }), '이전 OOPIF의 콘솔 이벤트를 받지 못했습니다');
+
+    await page.goto(base + '/iframe-cross-host?document=b');
+    await iframeBody.evaluate(() => console.log('OOPIF_CURRENT'));
+    await waitUntil(() => extensionPage.evaluate(() => globalThis.oopifConsole.ctl.consoleDetail().includes('log: OOPIF_CURRENT')),
+      '현재 OOPIF의 콘솔 로그를 받지 못했습니다');
+
+    const detail = await extensionPage.evaluate(() => {
+      const { ctl, heldEvents, forward } = globalThis.oopifConsole;
+      for (const event of heldEvents) forward(...event);
+      return ctl.consoleDetail();
+    });
+    assert.match(detail, /log: OOPIF_CURRENT/);
+    assert.doesNotMatch(detail, /OOPIF_(IMMEDIATE|DELAYED|EXCEPTION)/);
+  } finally {
+    await context?.close();
+    await fs.promises.rm(userDataDir, { recursive: true, force: true });
+  }
+});
+
 run('network: 연결에 실패한 요청은 시작 줄에 URL을 남기고 오류 사유로 갱신되며 중복 줄이 생기지 않는다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.evaluate(() => fetch('http://127.0.0.1:1/api/orders').catch(() => {}));
@@ -3988,6 +4931,173 @@ run('network: 연결에 실패한 요청은 시작 줄에 URL을 남기고 오�
       { method: 'GET', url: 'http://127.0.0.1:1/api/orders', status: 'net::ERR_UNSAFE_PORT' },
     ], JSON.stringify(ctl.networkLogs));
   }),
+);
+
+run('network: WebSocket 핸드셰이크 실패와 열린 연결을 쿼리 없이 기록하고 열린 WebSocket이 대기를 막지 않는다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const wsBase = base.replace(/^http:/, 'ws:');
+    await page.evaluate(async (origin) => {
+      await new Promise((resolve) => {
+        const failed = new WebSocket(`${origin}/ws-fail?access_token=secret`);
+        failed.onerror = () => resolve();
+        failed.onclose = () => resolve();
+      });
+      await new Promise((resolve, reject) => {
+        const opened = new WebSocket(`${origin}/ws-open?access_token=secret`);
+        window.__openWs = opened;
+        opened.onopen = () => resolve();
+        opened.onerror = () => reject(new Error('ws-open failed'));
+      });
+    }, wsBase);
+
+    await waitUntil(() => {
+      const detail = ctl.networkDetail();
+      return detail.includes(`WS Error during WebSocket handshake: Unexpected response code: 200 ${wsBase}/ws-fail`)
+        && detail.includes(`WS 101 ${wsBase}/ws-open`);
+    }, 'WebSocket 로그가 기록되지 않음');
+
+    const detail = ctl.networkDetail();
+    assert.ok(!detail.includes('access_token'), detail);
+    assert.ok(!detail.includes('secret'), detail);
+    assert.ok(detail.includes(`WS Error during WebSocket handshake: Unexpected response code: 200 ${wsBase}/ws-fail`), detail);
+    assert.ok(detail.includes(`WS 101 ${wsBase}/ws-open`), detail);
+
+    assert.ok(!detail.includes(`WS 101 ${wsBase}/ws-open (closed)`), detail);
+
+    const settle = await ctl.waitForSettle(TAB_ID, { quietMs: 80, timeoutMs: 800 });
+    assert.equal(settle, 'quiet');
+
+    await page.evaluate(() => window.__openWs?.close());
+    await waitUntil(() => ctl.networkDetail().includes(`WS 101 ${wsBase}/ws-open (closed)`), 'WebSocket 종료 표시가 기록되지 않음');
+    assert.ok(ctl.networkDetail().includes(`WS 101 ${wsBase}/ws-open (closed)`));
+  }),
+);
+
+async function withExtensionController(initialPath, scenario, options = {}) {
+  const extensionPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../extension');
+  let userDataDir;
+  let context;
+  try {
+    userDataDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agy-worker-log-'));
+    context = await chromium.launchPersistentContext(userDataDir, {
+      channel: 'chromium',
+      headless: true,
+      args: [
+        '--headless=new',
+        `--disable-extensions-except=${extensionPath}`,
+        `--load-extension=${extensionPath}`,
+        ...(options.args || []),
+      ],
+    });
+    const [page] = context.pages();
+    await page.goto(base + initialPath);
+    const [worker] = context.serviceWorkers();
+    const extensionWorker = worker || await context.waitForEvent('serviceworker', { timeout: 15000 });
+    const extensionPage = await context.newPage();
+    await extensionPage.goto(new URL('sidepanel.html', extensionWorker.url()).href);
+    await extensionPage.evaluate(async (url) => {
+      const { CdpController } = await import('./agent/cdp-controller.js');
+      const tab = (await chrome.tabs.query({})).find((item) => item.url === url);
+      const ctl = new CdpController();
+      await ctl.beginSession(tab.id);
+      globalThis.__extWorkerTest = { ctl, tabId: tab.id };
+    }, page.url());
+    await scenario({ page, extensionPage });
+  } finally {
+    await context?.close();
+    if (userDataDir) await fs.promises.rm(userDataDir, { recursive: true, force: true });
+  }
+}
+
+run('worker: 전용 워커의 console.error와 fetch가 consoleDetail·networkDetail에 기록되고 쿼리 비밀은 가려지며 settle을 막지 않는다', () =>
+  withExtensionController('/quiet', async ({ page, extensionPage }) => {
+    await page.evaluate((origin) => {
+      const code = `
+        console.error('WORKER_CONSOLE_MARKER');
+        fetch(${JSON.stringify(origin)} + '/worker-fetch-marker?token=worker-secret');
+        self.onmessage = () => fetch(${JSON.stringify(origin)} + '/poll').catch(() => {});
+      `;
+      const blobUrl = URL.createObjectURL(new Blob([code], { type: 'application/javascript' }));
+      globalThis.__testWorker = new Worker(blobUrl);
+    }, base);
+
+    await waitUntil(() => extensionPage.evaluate((origin) => {
+      const { ctl } = globalThis.__extWorkerTest;
+      return ctl.consoleDetail().includes('error: WORKER_CONSOLE_MARKER') &&
+        ctl.networkDetail().includes(`GET 200 ${origin}/worker-fetch-marker`);
+    }, base), '전용 워커의 콘솔/네트워크 로그가 기록되지 않았습니다');
+
+    const since = await extensionPage.evaluate(() => Date.now());
+    await page.evaluate(() => { globalThis.__testWorker.postMessage('poll'); });
+    await waitUntil(() => extensionPage.evaluate((origin) =>
+      globalThis.__extWorkerTest.ctl.networkDetail().includes(`GET ${origin}/poll`), base),
+    '전용 워커의 /poll 요청이 기록되지 않았습니다');
+
+    await page.bringToFront();
+    const { networkDetail, blockingCount, settleOutcome } = await extensionPage.evaluate(async (afterTs) => {
+      const { ctl, tabId } = globalThis.__extWorkerTest;
+      const blockingCount = ctl.blockingRequestCount({ since: afterTs, now: Date.now() });
+      const settleOutcome = await ctl.waitForSettle(tabId, { since: afterTs, timeoutMs: 800, quietMs: 100 });
+      return { networkDetail: ctl.networkDetail(), blockingCount, settleOutcome };
+    }, since);
+    assert.doesNotMatch(networkDetail, /worker-secret/);
+    assert.equal(blockingCount, 0);
+    assert.equal(settleOutcome, 'quiet');
+    await page.evaluate(() => { globalThis.__testWorker?.terminate(); });
+  }),
+);
+
+run('service_worker: 활성화된 서비스 워커의 console.error와 내부 fetch가 탐색 뒤에도 기록되고 쿼리 비밀은 가려진다', () =>
+  withExtensionController('/quiet', async ({ page, extensionPage }) => {
+    await page.evaluate(async () => {
+      await navigator.serviceWorker.register('/sw.js');
+      await navigator.serviceWorker.ready;
+      if (!navigator.serviceWorker.controller) {
+        await new Promise((resolve) => {
+          navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true });
+        });
+      }
+      await fetch('/sw-handled');
+    });
+
+    await waitUntil(() => extensionPage.evaluate((origin) => {
+      const { ctl } = globalThis.__extWorkerTest;
+      return ctl.consoleDetail().includes('error: SW_CONSOLE_MARKER') &&
+        ctl.networkDetail().includes(`GET 200 ${origin}/sw-handled`) &&
+        ctl.networkDetail().includes(`GET 200 ${origin}/sw-upstream`);
+    }, base), '서비스 워커의 콘솔/네트워크 로그가 기록되지 않았습니다');
+
+    const firstNetwork = await extensionPage.evaluate(() => globalThis.__extWorkerTest.ctl.networkDetail());
+    assert.doesNotMatch(firstNetwork, /sw-secret/);
+
+    await page.goto(base + '/log-document-b');
+    await page.evaluate(() => fetch('/sw-handled'));
+
+    await waitUntil(() => extensionPage.evaluate((origin) => {
+      const { ctl } = globalThis.__extWorkerTest;
+      return ctl.consoleDetail().includes('error: SW_CONSOLE_MARKER') &&
+        ctl.networkDetail().includes(`GET 200 ${origin}/sw-upstream`);
+    }, base), '탐색 뒤 서비스 워커의 콘솔/네트워크 로그가 기록되지 않았습니다');
+  }),
+);
+
+run('oopif: 교차 사이트 iframe의 fetch가 networkDetail에 상태 코드와 함께 기록되고 쿼리 비밀은 가려지며 프레임 문서 행은 중복되지 않는다 (#840)', () =>
+  withExtensionController('/quiet', async ({ page, extensionPage }) => {
+    const port = server.address().port;
+    const frameOrigin = `http://b.test:${port}`;
+    await page.goto(`http://a.test:${port}/oopif-host`);
+
+    await waitUntil(() => extensionPage.evaluate((origin) => {
+      const { ctl } = globalThis.__extWorkerTest;
+      return ctl.networkDetail().includes(`GET 200 ${origin}/frame-api`);
+    }, frameOrigin), '교차 사이트 iframe의 /frame-api 요청이 networkDetail에 기록되지 않았습니다');
+
+    const networkDetail = await extensionPage.evaluate(() => globalThis.__extWorkerTest.ctl.networkDetail());
+    assert.ok(networkDetail.includes(`GET 200 ${frameOrigin}/frame-api`), networkDetail);
+    assert.doesNotMatch(networkDetail, /token=/);
+    const frameDocRows = networkDetail.split('\n').filter((line) => line.includes(`${frameOrigin}/oopif-frame`));
+    assert.equal(frameDocRows.length, 1, `프레임 문서 요청이 중복 기록되었습니다:\n${networkDetail}`);
+  }, { args: ['--host-resolver-rules=MAP *.test 127.0.0.1'] }),
 );
 
 run('beginSession: 브라우저가 거부하는 CDP 명령을 보내지 않는다', async () => {
@@ -4102,11 +5212,11 @@ run('save_pdf: 현재 페이지를 PDF로 저장하고 결과 및 다운로드 �
     try {
       const res = await ctl.savePdf(TAB_ID, { landscape: false, printBackground: true, filename: 'test-print.pdf' });
       assert.equal(res.ok, true, JSON.stringify(res));
-      assert.match(res.detail, /^completed test-print\.pdf \(2 pages\)/);
+      assert.match(res.detail, /^unconfirmed test-print\.pdf \(2 pages\)/);
       assert.deepEqual(downloadClicks, ['test-print.pdf']);
-      assert.ok(ctl.downloads.some((d) => d.state === 'completed' && d.filename === 'test-print.pdf (2 pages)'));
+      assert.ok(ctl.downloads.some((d) => d.state === 'unconfirmed' && d.filename === 'test-print.pdf (2 pages)'));
       const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      assert.match(snapshot.downloadText, /^completed test-print\.pdf \(2 pages\)/m);
+      assert.match(snapshot.downloadText, /^unconfirmed test-print\.pdf \(2 pages\)/m);
     } finally {
       delete globalThis.document;
     }
@@ -4156,11 +5266,83 @@ run('drag: 마우스 이벤트만 듣는 요소는 mousedown·mousemove·mouseup
   }),
 );
 
+run('drag: 도중에 명령이 실패해도 페이지가 mouseup을 받는다', () =>
+  withController('/mouse-drag', async ({ page, ctl }) => {
+    const failure = new Error('simulated mid-drag failure');
+    const sendCommand = ctl.sendCommand.bind(ctl);
+    let moves = 0;
+    ctl.sendCommand = async (target, method, params, ...options) => {
+      if (method === 'Input.dispatchMouseEvent' && params.type === 'mouseMoved' && params.buttons === 1 && ++moves === 2) {
+        throw failure;
+      }
+      return sendCommand(target, method, params, ...options);
+    };
+
+    await assert.rejects(ctl.drag(TAB_ID, { x: 40, y: 40, toX: 300, toY: 200 }), (error) => error === failure);
+    assert.deepEqual(await page.evaluate(() => window.__events), ['mousedown', 'move', 'mouseup']);
+  }),
+);
+
+run('drag: 이동을 마쳐도 mouseReleased 명령이 실패하면 원래 오류를 전달한다', () =>
+  withController('/mouse-drag', async ({ page, ctl }) => {
+    const failure = new Error('simulated mouseReleased failure');
+    const sendCommand = ctl.sendCommand.bind(ctl);
+    let releaseAttempts = 0;
+    ctl.sendCommand = async (target, method, params, ...options) => {
+      if (method === 'Input.dispatchMouseEvent' && params.type === 'mouseReleased') {
+        releaseAttempts += 1;
+        throw failure;
+      }
+      return sendCommand(target, method, params, ...options);
+    };
+
+    await assert.rejects(ctl.drag(TAB_ID, { x: 40, y: 40, toX: 300, toY: 200 }), (error) => error === failure);
+    assert.equal(releaseAttempts, 1);
+    const events = await page.evaluate(() => window.__events);
+    assert.deepEqual(events, ['mousedown', ...Array(8).fill('move')]);
+  }),
+);
+
+run('drag: 이동과 버튼 놓기가 모두 실패해도 이동 오류를 전달한다', () =>
+  withController('/mouse-drag', async ({ ctl }) => {
+    const moveFailure = new Error('simulated mid-drag failure');
+    const releaseFailure = new Error('simulated mouseReleased failure');
+    const sendCommand = ctl.sendCommand.bind(ctl);
+    let moves = 0;
+    let releaseAttempts = 0;
+    ctl.sendCommand = async (target, method, params, ...options) => {
+      if (method === 'Input.dispatchMouseEvent') {
+        if (params.type === 'mouseMoved' && params.buttons === 1 && ++moves === 2) {
+          throw moveFailure;
+        }
+        if (params.type === 'mouseReleased') {
+          releaseAttempts += 1;
+          throw releaseFailure;
+        }
+      }
+      return sendCommand(target, method, params, ...options);
+    };
+
+    await assert.rejects(ctl.drag(TAB_ID, { x: 40, y: 40, toX: 300, toY: 200 }), (error) => error === moveFailure);
+    assert.equal(releaseAttempts, 1);
+  }),
+);
+
 run('drag: toRef 스크롤로 ref가 화면 밖으로 밀리면 누르지 않고 source_scrolled_out_of_view를 반환한다', () =>
   withController('/drag-scroll-far', async ({ page, ctl }) => {
     const result = await ctl.drag(TAB_ID, { ref: 1, toRef: 2 });
     assert.deepEqual(result, { ok: false, reason: 'source_scrolled_out_of_view' });
     assert.deepEqual(await page.evaluate(() => window.__events), []);
+  }),
+);
+
+run('drag: 0×0 input의 라벨이 toRef 스크롤로 화면 밖으로 밀리면 scroll:false 경로는 out_of_view, drag는 source_scrolled_out_of_view를 반환한다', () =>
+  withController('/drag-label-scroll-far', async ({ page, ctl }) => {
+    const result = await ctl.drag(TAB_ID, { ref: 1, toRef: 2 });
+    assert.deepEqual(result, { ok: false, reason: 'source_scrolled_out_of_view' });
+    assert.deepEqual(await page.evaluate(() => window.__events), []);
+    const resolved = await ctl.withSession(TAB_ID, (target) => ctl.resolveRefPoint(target, { ref: 1, scroll: false }));
+    assert.deepEqual(resolved, { ok: false, reason: 'out_of_view' });
   }),
 );
 
@@ -4629,6 +5811,49 @@ run('표 추출: 머리글의 아이콘 글리프는 제거하고 머리글만 �
     assert.deepStrictEqual(tableRows(result.detail), [['이름'], ['둘'], ['셋']]);
   }));
 
+run('표 추출 shadow: open shadow root 안의 보이는 표만 고르고 숨긴 shadow 표는 건너뛴다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<div id="hidden-host" style="display:none"></div><div id="visible-host"></div>');
+    await page.evaluate(() => {
+      document.getElementById('hidden-host').attachShadow({ mode: 'open' }).innerHTML = '<table><tr><th>숨김</th></tr><tr><td>값</td></tr></table>';
+      document.getElementById('visible-host').attachShadow({ mode: 'open' }).innerHTML = '<table><tr><th>Item</th><th>Qty</th></tr><tr><td>ShadowBolt</td><td>3</td></tr></table>';
+    });
+    const result = await ctl.extractTable(TAB_ID, {});
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepStrictEqual(tableRows(result.detail), [['Item', 'Qty'], ['ShadowBolt', '3']]);
+    assert.ok(endsTable(result.detail), result.detail);
+  }));
+
+run('표 추출 iframe: 같은 출처 http iframe, srcdoc iframe, 교차 출처 iframe의 표를 추출한다', () =>
+  withController('/table-iframe-host', async ({ page, ctl }) => {
+    const httpResult = await ctl.extractTable(TAB_ID, {});
+    assert.equal(httpResult.ok, true, JSON.stringify(httpResult));
+    assert.deepStrictEqual(tableRows(httpResult.detail), [['Name', 'Role'], ['Ada Lovelace', 'Engineer']]);
+    assert.ok(endsTable(httpResult.detail), httpResult.detail);
+
+    await page.setContent('<main><p>SRCDOC-PHRASE</p></main><iframe srcdoc="<table><tr><th>Item</th><th>Count</th></tr><tr><td>Widget</td><td>42</td></tr></table>" style="width:420px;height:220px"></iframe>');
+    const srcdocResult = await ctl.extractTable(TAB_ID, {});
+    assert.equal(srcdocResult.ok, true, JSON.stringify(srcdocResult));
+    assert.deepStrictEqual(tableRows(srcdocResult.detail), [['Item', 'Count'], ['Widget', '42']]);
+    assert.ok(endsTable(srcdocResult.detail), srcdocResult.detail);
+  }));
+
+run('표 추출 cross-origin iframe: 교차 출처 iframe 세션에서 표를 추출한다', () =>
+  withController('/table-cross-host', async ({ ctl }) => {
+    const result = await ctl.extractTable(TAB_ID, {});
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepStrictEqual(tableRows(result.detail), [['Name', 'Role'], ['Ada Lovelace', 'Engineer']]);
+    assert.ok(endsTable(result.detail), result.detail);
+  }));
+
+run('표 추출 모달 iframe: 열린 modal이 있으면 배경 iframe의 표를 반환하지 않는다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<iframe srcdoc="<table><tr><th>FrameHead</th></tr><tr><td>FrameCell</td></tr></table>" style="width:420px;height:220px"></iframe><dialog id="modal"><p>Modal content</p><button>OK</button></dialog>');
+    await page.evaluate(() => document.getElementById('modal').showModal());
+    const result = await ctl.extractTable(TAB_ID, {});
+    assert.deepStrictEqual(result, { ok: false, reason: 'no_table' });
+  }));
+
 run('업로드: multiple이 아닌 input에 여러 파일은 거절하고 accept에 맞지 않는 파일은 설정하지 않는다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent('<input id="single" type="file"><input id="multi" type="file" multiple><input id="pdf" type="file" accept=".pdf">');
@@ -4738,6 +5963,182 @@ run('업로드: 다중 점 확장자를 허용하고 change에서 열린 대화�
     }
   }));
 
+run('업로드: webkitdirectory 입력에 폴더를 올리면 첨부된 파일 수와 목록을 기준으로 성공을 보고한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-webkitdir-'));
+    const folder = path.join(rootDir, 'docdir');
+    const emptyFolder = path.join(rootDir, 'emptydir');
+    try {
+      fs.mkdirSync(folder);
+      fs.mkdirSync(emptyFolder);
+      fs.writeFileSync(path.join(folder, 'first.txt'), 'one');
+      fs.writeFileSync(path.join(folder, 'second.txt'), 'two');
+      await page.setContent('<input id="dir" type="file" webkitdirectory accept=".txt"><input id="empty" type="file" webkitdirectory>');
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refOf = (id) => snapshot.interactiveElements.find((el) => el.id === id).ref;
+
+      const blocked = await ctl.upload(TAB_ID, {
+        ref: refOf('dir'),
+        path: folder,
+        allowedContext: `Upload ${path.join(rootDir, 'otherdir')}`,
+      });
+      assert.deepStrictEqual(blocked, { ok: false, reason: 'path_not_allowed' });
+
+      const uploaded = await ctl.upload(TAB_ID, {
+        ref: refOf('dir'),
+        path: folder,
+        allowedContext: `Upload ${folder}`,
+      });
+      assert.equal(uploaded.ok, true, JSON.stringify(uploaded));
+      assert.deepStrictEqual(uploaded.target, { id: 'dir', name: '', ref: String(refOf('dir')) });
+      const attached = await page.$eval('#dir', (input) => Array.from(input.files, (f) => f.webkitRelativePath).sort());
+      assert.deepStrictEqual(attached, ['docdir/first.txt', 'docdir/second.txt']);
+
+      const empty = await ctl.upload(TAB_ID, {
+        ref: refOf('empty'),
+        path: emptyFolder,
+        allowedContext: `Upload ${emptyFolder}`,
+      });
+      assert.deepStrictEqual(empty, { ok: false, reason: 'upload_not_applied' });
+    } finally {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+  }));
+
+run('업로드: webkitdirectory 입력도 허용되지 않은 파일 형식과 빈 폴더가 섞인 다중 업로드를 거절한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-webkitdir-reject-'));
+    const mixedFolder = path.join(rootDir, 'mixeddir');
+    const filledFolder = path.join(rootDir, 'filleddir');
+    const emptyFolder = path.join(rootDir, 'emptydir');
+    try {
+      fs.mkdirSync(mixedFolder);
+      fs.mkdirSync(filledFolder);
+      fs.mkdirSync(emptyFolder);
+      fs.writeFileSync(path.join(mixedFolder, 'note.txt'), 'ok');
+      fs.writeFileSync(path.join(mixedFolder, 'payload.bin'), 'bad');
+      fs.writeFileSync(path.join(filledFolder, 'only.txt'), 'ok');
+      await page.setContent('<input id="accept-dir" type="file" webkitdirectory accept=".txt"><input id="multi-dir" type="file" webkitdirectory multiple>');
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refOf = (id) => snapshot.interactiveElements.find((el) => el.id === id).ref;
+
+      const rejectedAccept = await ctl.upload(TAB_ID, {
+        ref: refOf('accept-dir'),
+        path: mixedFolder,
+        allowedContext: `Upload ${mixedFolder}`,
+      });
+      assert.deepStrictEqual(rejectedAccept, { ok: false, reason: 'file_type_not_accepted' });
+      assert.equal(await page.$eval('#accept-dir', (input) => input.files.length), 0);
+
+      const rejectedPartial = await ctl.upload(TAB_ID, {
+        ref: refOf('multi-dir'),
+        files: [filledFolder, emptyFolder],
+        allowedContext: `Upload ${filledFolder} and ${emptyFolder}`,
+      });
+      assert.deepStrictEqual(rejectedPartial, { ok: false, reason: 'upload_not_applied' });
+      assert.equal(await page.$eval('#multi-dir', (input) => input.files.length), 0);
+    } finally {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+  }));
+
+run('업로드: accept=".txt" webkitdirectory 입력에 OS 메타 파일이 섞인 폴더를 올리면 거절하고 입력을 비운다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-webkitdir-meta-'));
+    const metaFolder = path.join(rootDir, 'metadir');
+    try {
+      fs.mkdirSync(metaFolder);
+      fs.writeFileSync(path.join(metaFolder, 'note.txt'), 'ok');
+      fs.writeFileSync(path.join(metaFolder, '.DS_Store'), 'meta');
+      fs.writeFileSync(path.join(metaFolder, 'desktop.ini'), 'meta');
+      fs.writeFileSync(path.join(metaFolder, 'Thumbs.db'), 'meta');
+      await page.setContent('<input id="accept-meta-dir" type="file" webkitdirectory accept=".txt">');
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const ref = snapshot.interactiveElements.find((el) => el.id === 'accept-meta-dir').ref;
+
+      const rejected = await ctl.upload(TAB_ID, {
+        ref,
+        path: metaFolder,
+        allowedContext: `Upload ${metaFolder}`,
+      });
+      assert.deepStrictEqual(rejected, { ok: false, reason: 'file_type_not_accepted' });
+      assert.equal(await page.$eval('#accept-meta-dir', (input) => input.files.length), 0);
+    } finally {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+  }));
+
+run('업로드: 존재하지 않는 파일이나 디렉터리를 일반 file input에 올리면 file_not_found를 반환하고 입력을 비운다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-upload-missing-'));
+    const existing = path.join(dir, 'existing.txt');
+    const empty = path.join(dir, 'empty.txt');
+    const missing = path.join(dir, 'missing.txt');
+    const subDir = path.join(dir, 'subdir');
+    try {
+      fs.writeFileSync(existing, 'hello');
+      fs.writeFileSync(empty, '');
+      fs.mkdirSync(subDir);
+      await page.setContent('<input id="single" type="file"><input id="multi" type="file" multiple>');
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const refOf = (id) => snapshot.interactiveElements.find((el) => el.id === id).ref;
+      const filesLen = (id) => page.evaluate((target) => document.getElementById(target).files.length, id);
+
+      const missingRes = await ctl.upload(TAB_ID, { ref: refOf('single'), path: missing });
+      assert.deepStrictEqual(missingRes, { ok: false, reason: 'file_not_found' });
+      assert.equal(await filesLen('single'), 0);
+
+      const emptyRes = await ctl.upload(TAB_ID, { ref: refOf('single'), path: empty });
+      assert.equal(emptyRes.ok, true, JSON.stringify(emptyRes));
+      assert.equal(await filesLen('single'), 1);
+
+      const existingRes = await ctl.upload(TAB_ID, { ref: refOf('single'), path: existing });
+      assert.equal(existingRes.ok, true, JSON.stringify(existingRes));
+      assert.equal(await filesLen('single'), 1);
+
+      const overwriteMissing = await ctl.upload(TAB_ID, { ref: refOf('single'), path: missing });
+      assert.deepStrictEqual(overwriteMissing, { ok: false, reason: 'file_not_found' });
+      assert.equal(await filesLen('single'), 0);
+
+      const dirRes = await ctl.upload(TAB_ID, { ref: refOf('single'), path: subDir });
+      assert.deepStrictEqual(dirRes, { ok: false, reason: 'file_not_found' });
+      assert.equal(await filesLen('single'), 0);
+
+      const partialMissing = await ctl.upload(TAB_ID, { ref: refOf('multi'), files: [existing, missing] });
+      assert.deepStrictEqual(partialMissing, { ok: false, reason: 'file_not_found' });
+      assert.equal(await filesLen('multi'), 0);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }));
+
+run('capturePanelShot: 1920×1080·DPR 2 화면을 크기 상한 안에서 캡처한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await ctl.sendCommand({ tabId: TAB_ID }, 'Emulation.setDeviceMetricsOverride', {
+      width: 1920,
+      height: 1080,
+      deviceScaleFactor: 2,
+      mobile: false,
+    });
+    await page.setContent('<body style="margin:0"><canvas width="1920" height="1080" style="display:block"></canvas></body>');
+    await page.$eval('canvas', (canvas) => {
+      const ctx = canvas.getContext('2d');
+      const image = ctx.createImageData(canvas.width, canvas.height);
+      let seed = 1;
+      for (let i = 0; i < image.data.length; i += 4) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        image.data[i] = image.data[i + 1] = image.data[i + 2] = seed >>> 24;
+        image.data[i + 3] = 255;
+      }
+      ctx.putImageData(image, 0, 0);
+    });
+
+    const shot = await ctl.capturePanelShot(TAB_ID);
+    assert.ok(shot.length > 0 && shot.length <= 250000, `Panel JPEG length: ${shot.length}`);
+    const size = jpegPixelSize(bytesFromBase64(shot));
+    assert.deepStrictEqual(size, { width: 1024, height: 576 });
+  }));
+
 run('captureModelShot: DPR 2 화면에서도 출력 이미지의 긴 변이 1024px 상한을 넘지 않는다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent('<body style="margin:0;height:3000px"><h1>Scrollable</h1></body>');
@@ -4799,4 +6200,393 @@ run('이미지맵(<img usemap> + <area href>) 링크를 수집해 관찰과 클�
     const clicked = await ctl.click(TAB_ID, { ref: area.ref });
     assert.equal(clicked.ok, true, JSON.stringify(clicked));
     assert.equal(await page.evaluate(() => window.__clickedArea), 'area1');
+  }));
+
+run('contentDocument로 내용을 쓴 about:blank iframe은 wait visible·find·read에 포함되고 wait hidden은 시간 초과한다', () =>
+  withController('/about-blank-frame', async ({ ctl }) => {
+    const visible = await ctl.waitFor(TAB_ID, { text: 'BLANK-FRAME-PHRASE', timeoutMs: 1000 });
+    assert.equal(visible.ok, true, JSON.stringify(visible));
+    assert.equal(visible.detail, 'visible');
+
+    const hidden = await ctl.waitFor(TAB_ID, { text: 'BLANK-FRAME-PHRASE', state: 'hidden', timeoutMs: 300 });
+    assert.equal(hidden.ok, false, JSON.stringify(hidden));
+    assert.equal(hidden.reason, 'timeout');
+
+    const found = await ctl.find(TAB_ID, { query: 'BLANK-FRAME-PHRASE' });
+    assert.equal(found.ok, true, JSON.stringify(found));
+
+    const foundCell = await ctl.find(TAB_ID, { query: 'BlankCell' });
+    assert.equal(foundCell.ok, true, JSON.stringify(foundCell));
+
+    const read = await ctl.readText(TAB_ID, {});
+    assert.equal(read.ok, true, JSON.stringify(read));
+    assert.ok(read.detail.includes('BLANK-FRAME-PHRASE'), read.detail);
+    assert.ok(read.detail.includes('BlankCell'), read.detail);
+    assert.ok(!read.detail.includes('읽지 못한 프레임'), read.detail);
+  }));
+
+run('빈 about:blank iframe 8개 뒤에 있는 srcdoc iframe도 예산에 밀리지 않고 read·find·wait 대상이 된다', () =>
+  withController('/about-blank-budget', async ({ ctl }) => {
+    const visible = await ctl.waitFor(TAB_ID, { text: 'SRCDOC-AFTER-BLANKS', timeoutMs: 1000 });
+    assert.equal(visible.ok, true, JSON.stringify(visible));
+    assert.equal(visible.detail, 'visible');
+
+    const hidden = await ctl.waitFor(TAB_ID, { text: 'SRCDOC-AFTER-BLANKS', state: 'hidden', timeoutMs: 300 });
+    assert.equal(hidden.ok, false, JSON.stringify(hidden));
+    assert.equal(hidden.reason, 'timeout');
+
+    const found = await ctl.find(TAB_ID, { query: 'SRCDOC-AFTER-BLANKS' });
+    assert.equal(found.ok, true, JSON.stringify(found));
+
+    const read = await ctl.readText(TAB_ID, {});
+    assert.equal(read.ok, true, JSON.stringify(read));
+    assert.ok(read.detail.includes('SRCDOC-AFTER-BLANKS'), read.detail);
+    assert.ok(read.detail.includes('BudgetCell'), read.detail);
+    assert.ok(!read.detail.includes('읽지 못한 프레임'), read.detail);
+  }));
+
+run('about:blank iframe이 상한을 넘겨도 상한 밖 빈 프레임은 평가하지 않고 상한 안의 작성된 blank 프레임은 읽는다', () =>
+  withController('/about-blank-cap', async ({ ctl }) => {
+    const origSendCommand = ctl.sendCommand.bind(ctl);
+    let isolatedWorldCalls = 0;
+    ctl.sendCommand = (target, method, params, timeoutMs, commandOptions) => {
+      if (method === 'Page.createIsolatedWorld') isolatedWorldCalls += 1;
+      return origSendCommand(target, method, params, timeoutMs, commandOptions);
+    };
+    const read = await ctl.readText(TAB_ID, {});
+    assert.equal(read.ok, true, JSON.stringify(read));
+    assert.ok(read.detail.includes('BLANK-CAP-WRITTEN'), read.detail);
+    assert.ok(!read.detail.includes('읽지 못한 프레임'), read.detail);
+    assert.ok(isolatedWorldCalls < 20, `expected blank cap to limit isolated world calls, got ${isolatedWorldCalls}`);
+  }));
+
+run('srcdoc 5개와 빈 about:blank 4개 페이지에서 없는 문구로 wait hidden이 성공하고 read에 읽지 못한 프레임 안내가 붙지 않는다', () =>
+  withController('/srcdoc-and-blank-frames', async ({ ctl }) => {
+    const hidden = await ctl.waitFor(TAB_ID, { text: 'NON_EXISTENT_PHRASE', state: 'hidden', timeoutMs: 300 });
+    assert.equal(hidden.ok, true, JSON.stringify(hidden));
+    assert.equal(hidden.detail, 'hidden');
+
+    const read = await ctl.readText(TAB_ID, {});
+    assert.equal(read.ok, true, JSON.stringify(read));
+    assert.ok(!read.detail.includes('읽지 못한 프레임'), read.detail);
+  }));
+
+run('빈 about:blank iframe 10개 페이지에서 없는 문구로 wait hidden이 성공하고 read에 읽지 못한 프레임 안내가 붙지 않는다', () =>
+  withController('/many-blank-frames', async ({ ctl }) => {
+    const hidden = await ctl.waitFor(TAB_ID, { text: 'NON_EXISTENT_PHRASE', state: 'hidden', timeoutMs: 300 });
+    assert.equal(hidden.ok, true, JSON.stringify(hidden));
+    assert.equal(hidden.detail, 'hidden');
+
+    const read = await ctl.readText(TAB_ID, {});
+    assert.equal(read.ok, true, JSON.stringify(read));
+    assert.ok(!read.detail.includes('읽지 못한 프레임'), read.detail);
+  }));
+
+run('Page.crash 이후 evaluate는 응답 시간 초과를 기다리지 않고 탭 렌더러 충돌로 즉시 실패한다', () =>
+  withController('/quiet', async ({ ctl, session }) => {
+    const crashed = new Promise((resolve) => {
+      session.once('Inspector.targetCrashed', resolve);
+    });
+    session.send('Page.crash').catch(() => {});
+    await crashed;
+
+    const startedAt = Date.now();
+    await assert.rejects(
+      ctl.evaluate({ tabId: TAB_ID }, 'location.href'),
+      (err) => {
+        assert.match(err.message, /탭 렌더러 충돌/);
+        assert.doesNotMatch(err.message, /응답 시간 초과/);
+        return true;
+      },
+    );
+    const elapsedMs = Date.now() - startedAt;
+    assert.ok(elapsedMs < COMMAND_TIMEOUT_MS, `Expected immediate failure, took ${elapsedMs}ms`);
+  }));
+
+run('Page.crash 이후 내비게이션으로 복구되면 evaluate가 다시 성공한다', () =>
+  withController('/quiet', async ({ ctl, session }) => {
+    const crashed = new Promise((resolve) => {
+      session.once('Inspector.targetCrashed', resolve);
+    });
+    session.send('Page.crash').catch(() => {});
+    await crashed;
+
+    await assert.rejects(
+      ctl.evaluate({ tabId: TAB_ID }, 'location.href'),
+      (err) => {
+        assert.match(err.message, /탭 렌더러 충돌/);
+        assert.doesNotMatch(err.message, /응답 시간 초과/);
+        return true;
+      },
+    );
+
+    const loaded = new Promise((resolve) => {
+      session.once('Page.loadEventFired', resolve);
+    });
+    await session.send('Page.navigate', { url: `${base}/quiet` });
+    await loaded;
+
+    assert.equal(await ctl.evaluate({ tabId: TAB_ID }, 'document.body.textContent.trim()'), 'quiet');
+  }));
+
+run('select 요소의 read { ref }는 value 대신 선택된 옵션의 보이는 글과 다른 value를 반환한다 (#828)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <select id="country" aria-label="Country">
+        <option value="us">United States</option>
+        <option value="kr" selected>Korea, Republic of</option>
+      </select>
+      <select id="same" aria-label="Color">
+        <option value="Red" selected>Red</option>
+      </select>
+      <select id="multi" aria-label="Countries" multiple>
+        <option value="kr" selected>Korea, Republic of</option>
+        <option value="jp" selected>Japan</option>
+        <option value="us">United States</option>
+      </select>
+      <select id="empty" aria-label="Empty" multiple>
+        <option value="a">Alpha</option>
+      </select>
+    `);
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refById = (id) => snapshot.interactiveElements.find((el) => el.id === id)?.ref;
+
+    const countryRead = await ctl.readText(TAB_ID, { ref: refById('country') });
+    assert.equal(countryRead.ok, true, JSON.stringify(countryRead));
+    assert.ok(countryRead.detail.endsWith('\nKorea, Republic of (value=kr)'), countryRead.detail);
+
+    const sameRead = await ctl.readText(TAB_ID, { ref: refById('same') });
+    assert.equal(sameRead.ok, true, JSON.stringify(sameRead));
+    assert.ok(sameRead.detail.endsWith('\nRed'), sameRead.detail);
+
+    const multiRead = await ctl.readText(TAB_ID, { ref: refById('multi') });
+    assert.equal(multiRead.ok, true, JSON.stringify(multiRead));
+    assert.ok(multiRead.detail.endsWith('\nKorea, Republic of (value=kr), Japan (value=jp)'), multiRead.detail);
+
+    const emptyRead = await ctl.readText(TAB_ID, { ref: refById('empty') });
+    assert.equal(emptyRead.ok, true, JSON.stringify(emptyRead));
+    assert.ok(emptyRead.detail.endsWith('\n'), emptyRead.detail);
+  }));
+
+run('scroll { ref }가 슬롯된 라이트 DOM 요소에서 shadow 안의 스크롤러를 움직이고 창은 유지한다 (#825)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <body style="margin:0;height:4000px">
+        <div id="host">
+          <button id="slotted-btn" type="button">슬롯 버튼</button>
+        </div>
+        <script>
+          const host = document.getElementById('host');
+          const shadow = host.attachShadow({ mode: 'open' });
+          shadow.innerHTML = '<div id="shadow-scroller" style="height:180px;overflow:auto"><slot></slot><div style="height:1200px">채움</div></div>';
+        </script>
+      </body>
+    `);
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const btn = snapshot.interactiveElements.find((el) => el.id === 'slotted-btn');
+    assert.ok(btn, JSON.stringify(snapshot.interactiveElements));
+
+    const scrolled = await ctl.scroll(TAB_ID, { ref: btn.ref, direction: 'down', amount: 500 });
+    assert.deepEqual(scrolled, { ok: true, target: 'ref', moved: true });
+
+    const shadowScrollTop = await page.evaluate(() =>
+      document.getElementById('host').shadowRoot.getElementById('shadow-scroller').scrollTop);
+    assert.ok(shadowScrollTop > 0, `expected shadow scroller to move, got ${shadowScrollTop}`);
+    assert.equal(await page.evaluate(() => window.scrollY), 0);
+  }));
+
+run('scroll { ref }가 shadow 안 요소에서 host 바깥 스크롤러를 움직이고 창은 유지한다 (#825)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <body style="margin:0;height:4000px">
+        <div style="height:500px">상단 여백</div>
+        <div id="outer-scroller" style="height:180px;overflow:auto">
+          <div id="host"></div>
+          <div style="height:1200px">바깥 채움</div>
+        </div>
+        <script>
+          const host = document.getElementById('host');
+          const shadow = host.attachShadow({ mode: 'open' });
+          shadow.innerHTML = '<button id="shadow-btn" type="button">Shadow 버튼</button>';
+        </script>
+      </body>
+    `);
+    await page.evaluate(() => window.scrollTo(0, 500));
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const btn = snapshot.interactiveElements.find((el) => el.id === 'shadow-btn');
+    assert.ok(btn, JSON.stringify(snapshot.interactiveElements));
+
+    const scrolled = await ctl.scroll(TAB_ID, { ref: btn.ref, direction: 'down', amount: 400 });
+    assert.deepEqual(scrolled, { ok: true, target: 'ref', moved: true });
+
+    const outerScrollTop = await page.evaluate(() => document.getElementById('outer-scroller').scrollTop);
+    assert.ok(outerScrollTop > 0, `expected outer scroller to move, got ${outerScrollTop}`);
+    assert.equal(await page.evaluate(() => window.scrollY), 500);
+  }));
+
+run('form_input: change 리스너가 값을 되돌리는 제어 select는 not_applied로 실패하고 원래 값을 유지한다 (#827)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <select id="single" aria-label="Single">
+        <option value="a" selected>A</option>
+        <option value="b">B</option>
+      </select>
+      <select id="controlled" aria-label="Controlled">
+        <option value="a" selected>A</option>
+        <option value="b">B</option>
+      </select>
+      <select id="multi" aria-label="Multi" multiple>
+        <option value="a" selected>A</option>
+        <option value="b">B</option>
+      </select>
+      <script>
+        document.getElementById('single').addEventListener('change', (event) => {
+          event.target.value = 'a';
+        });
+        document.getElementById('controlled').addEventListener('change', (event) => {
+          const target = event.target;
+          requestAnimationFrame(() => { target.value = target.value; });
+        });
+        document.getElementById('multi').addEventListener('change', (event) => {
+          for (const opt of event.target.options) opt.selected = opt.value === 'a';
+        });
+      </script>
+    `);
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refById = (id) => snapshot.interactiveElements.find((el) => el.id === id)?.ref;
+
+    const reverted = await ctl.formInput(TAB_ID, { ref: refById('single'), option: 'B' });
+    assert.deepEqual(reverted, { ok: false, reason: 'not_applied' });
+    assert.equal(await page.locator('#single').inputValue(), 'a');
+
+    const multiReverted = await ctl.formInput(TAB_ID, { ref: refById('multi'), option: ['A', 'B'] });
+    assert.deepEqual(multiReverted, { ok: false, reason: 'not_applied' });
+    assert.deepEqual(
+      await page.evaluate(() => Array.from(document.getElementById('multi').selectedOptions, (o) => o.value)),
+      ['a'],
+    );
+
+    const applied = await ctl.formInput(TAB_ID, { ref: refById('controlled'), option: 'B' });
+    assert.deepEqual(applied, { ok: true, detail: 'value=b' });
+    assert.equal(await page.locator('#controlled').inputValue(), 'b');
+  }));
+
+run('hover: border와 padding이 있는 같은 출처 iframe에 frameId를 넘겨도 오프셋을 두 번 더하지 않는다 (#824)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <body style="margin:0">
+        <iframe id="f" src="/quiet" style="position:absolute;left:160px;top:80px;width:300px;height:180px;border:10px solid #000;padding:8px"></iframe>
+      </body>
+    `);
+    await page.waitForFunction(() => {
+      const frame = document.getElementById('f');
+      return Boolean(frame?.contentDocument?.body);
+    });
+    const childFrame = page.frames().find((frame) => frame !== page.mainFrame());
+    assert.ok(childFrame, '같은 출처 iframe을 찾지 못했습니다');
+    await childFrame.setContent(`
+      <body style="margin:0">
+        <button id="b" type="button" style="position:absolute;left:40px;top:30px;width:80px;height:36px">Tip</button>
+        <script>
+          window.__trustedMouseoverTargets = [];
+          document.addEventListener('mouseover', (event) => {
+            if (event.isTrusted) window.__trustedMouseoverTargets.push(event.target.id || event.target.tagName);
+          }, true);
+        </script>
+      </body>
+    `);
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const tip = snapshot.interactiveElements.find((el) => el.text === 'Tip');
+    assert.ok(tip, JSON.stringify(snapshot.interactiveElements));
+
+    const tree = await ctl.sendCommand({ tabId: TAB_ID }, 'Page.getFrameTree', {});
+    const frameId = tree.frameTree.childFrames[0]?.frame?.id;
+    assert.ok(frameId, '자식 프레임 ID를 얻지 못했습니다');
+
+    const movedPoints = [];
+    const originalSendCommand = chrome.debugger.sendCommand;
+    chrome.debugger.sendCommand = (target, method, params, callback) => {
+      if (method === 'Input.dispatchMouseEvent' && params?.type === 'mouseMoved') {
+        movedPoints.push({ x: params.x, y: params.y });
+      }
+      return originalSendCommand(target, method, params, callback);
+    };
+    try {
+      const hovered = await ctl.hover(TAB_ID, { ref: tip.ref, frameId });
+      assert.equal(hovered.ok, true, JSON.stringify(hovered));
+      assert.equal(hovered.x, 258);
+      assert.equal(hovered.y, 146);
+    } finally {
+      chrome.debugger.sendCommand = originalSendCommand;
+    }
+
+    assert.deepEqual(movedPoints, [{ x: 258, y: 146 }]);
+    const trustedTargets = await childFrame.evaluate(() => window.__trustedMouseoverTargets);
+    assert.ok(trustedTargets.includes('b'), `trusted mouseover가 버튼에 닿지 않았습니다: ${JSON.stringify(trustedTargets)}`);
+  }));
+
+run('click·drag: 조상 transform·iframe zoom·iframe transform이 있는 같은 출처 iframe에서도 버튼 click과 ref→toRef drag가 정확히 닿는다 (#823)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const cases = [
+      {
+        name: 'ancestor-transform',
+        hostHtml: '<body style="margin:0"><div style="position:absolute;left:20px;top:10px;transform:scale(2);transform-origin:0 0"><iframe id="f" src="/quiet" style="width:260px;height:180px;border:4px solid #000;padding:4px"></iframe></div></body>',
+      },
+      {
+        name: 'iframe-zoom',
+        hostHtml: '<body style="margin:0"><iframe id="f" src="/quiet" style="position:absolute;left:20px;top:10px;width:260px;height:180px;border:4px solid #000;padding:4px;zoom:2"></iframe></body>',
+      },
+      {
+        name: 'iframe-transform',
+        hostHtml: '<body style="margin:0"><iframe id="f" src="/quiet" style="position:absolute;left:20px;top:10px;width:260px;height:180px;border:4px solid #000;padding:4px;transform:scale(2);transform-origin:0 0"></iframe></body>',
+      },
+    ];
+
+    for (const scenario of cases) {
+      await page.setContent(scenario.hostHtml);
+      await page.waitForFunction(() => Boolean(document.getElementById('f')?.contentDocument?.body));
+      const childFrame = page.frames().find((frame) => frame !== page.mainFrame());
+      assert.ok(childFrame, `${scenario.name}: 같은 출처 iframe을 찾지 못했습니다`);
+      await childFrame.setContent(`
+        <body style="margin:0">
+          <button id="b" type="button" style="position:absolute;left:40px;top:20px;width:80px;height:32px" onclick="window.__clicked = true">Hit</button>
+          <div id="src" role="button" tabindex="0" draggable="true" style="position:absolute;left:20px;top:90px;width:70px;height:36px">Drag</div>
+          <div id="dst" role="button" tabindex="0" style="position:absolute;left:150px;top:90px;width:80px;height:36px">Drop</div>
+          <script>
+            window.__clicked = false;
+            const src = document.getElementById('src');
+            const dst = document.getElementById('dst');
+            src.addEventListener('dragstart', (event) => {
+              event.dataTransfer.setData('text/plain', 'card');
+            });
+            dst.addEventListener('dragover', (event) => {
+              event.preventDefault();
+            });
+            dst.addEventListener('drop', (event) => {
+              event.preventDefault();
+              document.body.dataset.dropped = event.dataTransfer.getData('text/plain');
+            });
+          </script>
+        </body>
+      `);
+
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const hitBtn = snapshot.interactiveElements.find((el) => el.text === 'Hit');
+      const dragSrc = snapshot.interactiveElements.find((el) => el.text === 'Drag');
+      const dropDst = snapshot.interactiveElements.find((el) => el.text === 'Drop');
+      assert.ok(hitBtn && dragSrc && dropDst, `${scenario.name}: ${JSON.stringify(snapshot.interactiveElements)}`);
+
+      const clicked = await ctl.click(TAB_ID, { ref: hitBtn.ref });
+      assert.equal(clicked.ok, true, `${scenario.name} click: ${JSON.stringify(clicked)}`);
+      assert.equal(await childFrame.evaluate(() => window.__clicked), true, `${scenario.name}: onclick이 발생하지 않았습니다`);
+
+      const dragged = await ctl.drag(TAB_ID, { ref: dragSrc.ref, toRef: dropDst.ref });
+      assert.equal(dragged.ok, true, `${scenario.name} drag: ${JSON.stringify(dragged)}`);
+      assert.equal(await childFrame.evaluate(() => document.body.dataset.dropped), 'card', `${scenario.name}: drop에 도달하지 않았습니다`);
+    }
   }));

@@ -18,6 +18,7 @@ import {
 } from './risky-actions.js';
 import { normalizeUserNote } from '../user-instructions.js';
 import { mcpGoalActionError, mcpGoalHostAllowed, normalizeMcpAllowedHosts } from '../mcp-policy.js';
+import { LIMIT_OUTCOME } from './limit-outcomes.js';
 
 export { pageSignature, stallSignature };
 
@@ -118,7 +119,10 @@ const RETRY_REASON_MESSAGES = Object.freeze({
   timeout: '기다리는 동안 조건이 맞지 않았습니다 (timeout). 다음 스텝에서 다시 봅니다.',
   no_site_tools: '이 페이지는 사이트 도구를 등록하지 않았습니다. 다음 스텝에서 ref로 진행합니다.',
   disabled: '요소가 비활성이라 클릭하지 않았습니다 (disabled). 활성화된 다른 컨트롤을 사용하세요.',
+  not_visible: '요소가 화면에 표시되지 않습니다 (not_visible). 다음 스텝에서 다시 봅니다.',
   bad_point: '좌표가 유효하지 않아 실행하지 않았습니다 (bad_point). 유한한 숫자 좌표나 유효한 ref로 다시 선택하세요.',
+  out_of_view: '좌표가 현재 화면 밖이라 클릭하지 않았습니다 (out_of_view). scroll로 해당 위치를 화면 안에 넣은 뒤 다시 관찰하세요.',
+  viewport_unavailable: '현재 화면 크기를 읽지 못해 클릭하지 않았습니다 (viewport_unavailable). 페이지를 다시 관찰한 뒤 시도하세요.',
   needs_checked: '체크박스·라디오는 checked: true 또는 false가 필요합니다 (needs_checked). 텍스트나 option으로는 상태가 바뀌지 않습니다.',
   value_rejected: '입력값이 요청과 다르게 저장되었거나 거부되었습니다 (value_rejected). 결과의 실제 값을 확인하고 숫자·날짜 형식과 maxlength 제한에 맞는 값으로 다시 입력하세요.',
   [PAGE_UNCONTROLLABLE]: `${PAGE_UNCONTROLLABLE}. 뒤로 가거나 다른 탭으로 바꿀 수 있습니다.`,
@@ -130,11 +134,13 @@ const RETRY_REASON_MESSAGES = Object.freeze({
   needs_text: '이 입력 동작에는 문자열 text가 필요합니다 (needs_text). text 값을 지정해 다시 시도하세요.',
   needs_multiple: '단일 선택 상자에는 하나의 옵션만 지정할 수 있습니다 (needs_multiple). option 값을 하나로 줄여 다시 선택하세요.',
   not_editable: '대상이 편집 가능한 입력 요소가 아닙니다 (not_editable). 활성화된 입력칸이나 적절한 ref를 선택하세요.',
+  not_applied: '입력이나 선택이 요소에 반영되지 않았습니다 (not_applied). 요소 상태와 값을 다시 확인해 시도하세요.',
   not_cleared: '입력칸의 기존 값이 비워지지 않았습니다 (not_cleared). 입력 방식이나 다른 ref를 확인하세요.',
   secret_values_registered: '등록된 비밀 값이 있어 JavaScript·콘솔·네트워크 읽기를 실행하지 않았습니다 (secret_values_registered). 브라우저 조작 액션이나 일반 읽기를 사용하세요.',
   unknown_key: '지원하지 않는 키 이름입니다 (unknown_key). 유효한 키 이름으로 다시 시도하세요.',
   unknown_modifier: '지원하지 않는 보조 키입니다 (unknown_modifier). 유효한 보조 키 이름으로 다시 시도하세요.',
   upload_not_applied: '파일 업로드가 입력 요소에 반영되지 않았습니다 (upload_not_applied). 파일 입력 요소를 다시 확인해 시도하세요.',
+  file_not_found: '업로드할 파일을 찾지 못했거나 일반 파일이 아닙니다 (file_not_found). 파일 경로를 확인해 다시 시도하세요.',
   file_type_not_accepted: '이 파일 입력 요소가 허용하지 않는 파일 형식입니다 (file_type_not_accepted). 허용되는 확장자나 파일 형식을 확인하세요.',
   path_not_allowed: '허용되지 않은 파일 경로라 업로드하지 않았습니다 (path_not_allowed). 허용된 작업 경로의 파일을 사용하세요.',
   size_limit_exceeded: '파일 또는 응답 크기가 허용 한도를 넘었습니다 (size_limit_exceeded). 범위를 줄이거나 다른 방법으로 시도하세요.',
@@ -281,7 +287,7 @@ export function describeRunResult(result) {
   }
   return {
     ok: false,
-    ...(result?.outcome ? { outcome: result.outcome } : {}),
+    outcome: result?.outcome || 'error',
     text: result?.reason || '작업이 중단되었습니다.',
     metrics,
   };
@@ -440,6 +446,7 @@ export class AgentLoop {
     this.pauseWaiter = null;
     this.turnAbortController = null;
     this.stopReason = '';
+    this.stopOutcome = 'stopped';
     this.currentStep = 0;
     this.stepOffset = 0;
     this.history = [];
@@ -657,8 +664,11 @@ export class AgentLoop {
     this.onStatusChange({ status: 'running', text: '작업 진행 중' });
   }
 
-  stop(reason = '') {
-    this.stopReason = reason;
+  stop(reason = '', outcome = 'stopped') {
+    if (!this.isStopped) {
+      this.stopReason = reason;
+      this.stopOutcome = outcome;
+    }
     this.isStopped = true;
     this.isRunning = false;
     this.pauseRequested = false;
@@ -677,7 +687,7 @@ export class AgentLoop {
     const lastSuccess = successSteps[successSteps.length - 1];
     if (successSteps.length > 0) {
       const lastNote = lastSuccess?.reason ? ` (마지막 작업: ${clipSnippet(lastSuccess.reason, 60)})` : '';
-      return `${successSteps.length}개 액션을 완료했습니다${lastNote}. `;
+      return ` ${successSteps.length}개 액션을 완료했습니다${lastNote}.`;
     }
     return '';
   }
@@ -762,7 +772,7 @@ export class AgentLoop {
     if (!(this.maxTokens > 0 && this.totalTokens >= this.maxTokens)) return '';
     return this.isScheduled
       ? `예약 실행 토큰 예산(${this.maxTokens})에 도달하여 작업을 중단했습니다.`
-      : `토큰 예산(${this.maxTokens})에 도달했습니다. ${this.formatProgressSummary()}이어서 할까요?`;
+      : `토큰 예산(${this.maxTokens})에 도달했습니다.${this.formatProgressSummary()}`;
   }
 
   stopForTokenBudget(snapshot, reason) {
@@ -776,7 +786,7 @@ export class AgentLoop {
     });
     this.onStatusChange({ status: 'error', text: reason });
     this.stop();
-    return { success: false, reason };
+    return { success: false, outcome: LIMIT_OUTCOME.BUDGET, reason };
   }
 
   async refreshSecretVault() {
@@ -795,6 +805,7 @@ export class AgentLoop {
     this.isRunning = true;
     this.isStopped = false;
     this.stopReason = '';
+    this.stopOutcome = 'stopped';
     this.pauseRequested = false;
     this.isPaused = false;
     this.pendingUserNote = '';
@@ -804,7 +815,9 @@ export class AgentLoop {
     this.safeStatus = 'starting';
     try {
       const result = await this.runLoop(options);
-      return this.secretVault.redact({ ...result, metrics: this.runMetrics() });
+      const reply = this.secretVault.redact({ ...result, metrics: this.runMetrics() });
+      if (!result.success) reply.outcome = result.outcome || 'error';
+      return reply;
     } catch (error) {
       this.safeStatus = this.isStopped ? 'stopped' : 'error';
       throw error;
@@ -900,7 +913,7 @@ export class AgentLoop {
     onConfirmPlan,
   }) {
     await this.refreshSecretVault();
-    if (this.isStopped) return { success: false, reason: this.stopReason || '작업이 중지되었습니다.' };
+    if (this.isStopped) return { success: false, outcome: this.stopOutcome, reason: this.stopReason || '작업이 중지되었습니다.' };
     goal = this.secretVault.redact(goal);
     threadContext = this.secretVault.redact(threadContext);
     userInstructions = this.secretVault.redact(userInstructions);
@@ -993,7 +1006,7 @@ export class AgentLoop {
     this.replayInputValues = [];
     this.replayRecordingInvalid = Boolean(resume);
     await this.rememberOpenTabs();
-    if (this.isStopped) return { success: false, reason: this.stopReason || '작업이 중지되었습니다.' };
+    if (this.isStopped) return { success: false, outcome: this.stopOutcome, reason: this.stopReason || '작업이 중지되었습니다.' };
 
     this.onStatusChange({ status: 'running', text: '작업 진행 중' });
 
@@ -1010,7 +1023,7 @@ export class AgentLoop {
         if (this.maxSteps && this.currentStep - this.stepOffset >= this.maxSteps) {
           const reason = this.isScheduled
             ? `예약 실행 최대 스텝(${this.maxSteps})에 도달하여 작업을 중단했습니다.`
-            : `최대 스텝(${this.maxSteps})에 도달했습니다. ${this.formatProgressSummary()}이어서 할까요?`;
+            : `최대 스텝(${this.maxSteps})에 도달했습니다.${this.formatProgressSummary()}`;
           this.onStepLog({
             step: this.currentStep,
             url: '',
@@ -1021,13 +1034,13 @@ export class AgentLoop {
           });
           this.onStatusChange({ status: 'error', text: reason });
           this.stop();
-          return { success: false, reason };
+          return { success: false, outcome: LIMIT_OUTCOME.STEPS, reason };
         }
 
         if (this.maxDurationMs && (Date.now() - this.runStartedAt) >= this.maxDurationMs) {
           const reason = this.isScheduled
             ? `예약 실행 최대 제한 시간(${Math.round(this.maxDurationMs / 1000)}초)에 도달하여 작업을 중단했습니다.`
-            : `최대 실행 시간을 초과했습니다. ${this.formatProgressSummary()}이어서 할까요?`;
+            : `최대 실행 시간을 초과했습니다.${this.formatProgressSummary()}`;
           this.onStepLog({
             step: this.currentStep,
             url: '',
@@ -1038,7 +1051,7 @@ export class AgentLoop {
           });
           this.onStatusChange({ status: 'error', text: reason });
           this.stop();
-          return { success: false, reason };
+          return { success: false, outcome: LIMIT_OUTCOME.TIME, reason };
         }
 
         const stepBackup = {
@@ -1082,7 +1095,7 @@ export class AgentLoop {
           if (decision.status !== 'allow') {
             const reason = decision.reason || '미확인 출처에서 실행을 계속하지 않고 중지했습니다.';
             this.stop(reason);
-            return { success: false, ...(decision.status === 'needs_confirm' ? { outcome: 'needs_confirm' } : {}), reason };
+            return { success: false, outcome: decision.status === 'needs_confirm' ? 'needs_confirm' : 'stopped', reason };
           }
         }
         this.lastObservedOrigin = observedOrigin;
@@ -1165,7 +1178,7 @@ export class AgentLoop {
         if (this.maxReadChunks && this.consecutiveReadChunks >= this.maxReadChunks) {
           const reason = this.isScheduled
             ? `읽기 청크가 ${this.consecutiveReadChunks}회 연속되어 한도에 도달하여 작업을 중단했습니다.`
-            : `읽기 청크가 ${this.consecutiveReadChunks}회 연속되어 한도에 도달했습니다. ${this.formatProgressSummary()}이어서 할까요?`;
+            : `읽기 청크가 ${this.consecutiveReadChunks}회 연속되어 한도에 도달했습니다.${this.formatProgressSummary()}`;
           this.onStepLog({
             step: this.currentStep,
             url: snapshot.url,
@@ -1176,13 +1189,13 @@ export class AgentLoop {
           });
           this.onStatusChange({ status: 'error', text: reason });
           this.stop();
-          return { success: false, reason };
+          return { success: false, outcome: LIMIT_OUTCOME.READ_CHUNKS, reason };
         }
 
         if (this.maxUnchangedSteps && this.consecutiveUnchangedSignatures >= this.maxUnchangedSteps) {
           const reason = this.isScheduled
             ? `페이지 변화 없는 상태가 ${this.consecutiveUnchangedSignatures}스텝 연속 지속되어 작업을 중단했습니다.`
-            : `페이지 변화 없는 상태가 ${this.consecutiveUnchangedSignatures}스텝 연속 지속되었습니다. ${this.formatProgressSummary()}이어서 할까요?`;
+            : `페이지 변화 없는 상태가 ${this.consecutiveUnchangedSignatures}스텝 연속 지속되었습니다.${this.formatProgressSummary()}`;
           this.onStepLog({
             step: this.currentStep,
             url: snapshot.url,
@@ -1193,7 +1206,7 @@ export class AgentLoop {
           });
           this.onStatusChange({ status: 'error', text: reason });
           this.stop();
-          return { success: false, reason };
+          return { success: false, outcome: LIMIT_OUTCOME.STALL, reason };
         }
 
         this.lastElements = snapshot.interactiveElements || [];
@@ -1313,6 +1326,10 @@ export class AgentLoop {
           }
           await this.waitPanelShot(shotPromise);
           if (this.isStopped) break;
+          if (e?.outcome === 'stopped') {
+            this.stop(e.message);
+            break;
+          }
           throw new Error('agy CLI 질의 실패: ' + e.message);
         } finally {
           removeAbortListener();
@@ -1349,7 +1366,7 @@ export class AgentLoop {
             status: '실패',
           });
           this.stop();
-          return { success: false, reason: bridgeResponse.error };
+          return { success: false, reason: error };
         }
 
         const action = bridgeResponse.action;
@@ -1433,7 +1450,7 @@ export class AgentLoop {
           return { success: false, outcome: 'needs_confirm', reason: riskyDecision.reason };
         }
         if (riskyDecision.status === 'stop') {
-          return { success: false, reason: riskyDecision.reason };
+          return { success: false, outcome: 'stopped', reason: riskyDecision.reason };
         }
         if (riskyDecision.status === 'skip') {
           continue;
@@ -1478,7 +1495,7 @@ export class AgentLoop {
         }
       }
 
-      return { success: false, reason: this.stopReason || '작업이 중지되었습니다.' };
+      return { success: false, outcome: this.stopOutcome, reason: this.stopReason || '작업이 중지되었습니다.' };
     } finally {
       this.detachScheduledActivation();
       this.detachScheduledActivation = () => {};
@@ -1522,7 +1539,7 @@ export class AgentLoop {
         return { aborted: true, outcome: 'needs_confirm', reason: riskyDecision.reason };
       }
       if (riskyDecision.status === 'stop') {
-        return { aborted: true, reason: riskyDecision.reason };
+        return { aborted: true, outcome: 'stopped', reason: riskyDecision.reason };
       }
       if (riskyDecision.status === 'skip') {
         if (i < total - 1) {
@@ -1950,7 +1967,7 @@ export class AgentLoop {
   async returnToLiveTab(closedTabId) {
     const tab = await this.findReturnTab();
     if (!tab?.id) {
-      if (this.isScheduled) this.stop(NO_OWNED_TAB_REASON);
+      if (this.isScheduled) this.stop(NO_OWNED_TAB_REASON, 'error');
       return null;
     }
     this.targetTabId = tab.id;
@@ -2434,7 +2451,7 @@ export class AgentLoop {
             ? await this.findReturnTab()
             : await this.activeTabInWindow(closing?.windowId);
           if (!next?.id) {
-            if (this.isScheduled) this.stop(NO_OWNED_TAB_REASON);
+            if (this.isScheduled) this.stop(NO_OWNED_TAB_REASON, 'error');
             return { ok: false, reason: this.isScheduled ? NO_OWNED_TAB_REASON : 'no_tab' };
           }
           if (!this.isScheduled) await ignoreErrorAsync(() => chrome.tabs.update(next.id, { active: true }));

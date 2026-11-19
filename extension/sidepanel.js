@@ -5,6 +5,7 @@ import { BridgeClient } from './bridge-client.js';
 import { CdpController } from './agent/cdp-controller.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from './agent/scheduler.js';
 import { AgentLoop, describeRunResult } from './agent/agent-loop.js';
+import { LIMIT_OUTCOME } from './agent/limit-outcomes.js';
 import { MASKED_REPLAY_VALUE, buildReplayScript, replayInputSlots } from './agent/replay.js';
 import { METRICS_COLUMNS, describeTokenSuffix, formatDuration } from './agent/run-metrics.js';
 import { fillMetricsRows } from './metrics-table.js';
@@ -1236,7 +1237,7 @@ async function executeAgentTurn(goal, turn, options) {
     const runPreviewPlan = !isScheduled && storedPreviewPlan === true;
 
 
-    if (options.mcpRun?.cancelled) throw new Error(t('mcp.refusal.stopped'));
+    if (options.mcpRun?.cancelled) throw Object.assign(new Error(t('mcp.refusal.stopped')), { outcome: 'stopped' });
     loop = new AgentLoop({
       cdpController,
       isScheduled,
@@ -1262,7 +1263,9 @@ async function executeAgentTurn(goal, turn, options) {
       onPauseStateChange: (pauseState) => updateTurnPauseUI(turn, isScheduled, pauseState),
     });
 
-    if (options.mcpRun && !mcpRuns.bind(options.mcpRun, loop)) throw new Error(t('mcp.refusal.stopped'));
+    if (options.mcpRun && !mcpRuns.bind(options.mcpRun, loop)) {
+      throw Object.assign(new Error(t('mcp.refusal.stopped')), { outcome: 'stopped' });
+    }
     currentAgentLoop = loop;
     const result = await loop.start({
       goal: runGoal,
@@ -1313,21 +1316,14 @@ async function executeAgentTurn(goal, turn, options) {
     };
     if (reply.ok) {
       renderInThreadDone(reply.text, turn);
-    } else if (reply.outcome === 'needs_confirm') {
-      const confirmLabel = t('outcome.needs_confirm');
-      renderInThreadError(reply.text, turn, {
-        outcome: 'needs_confirm',
-        title: confirmLabel,
-        badge: confirmLabel,
-        tone: 'neutral',
-      });
     } else {
-      renderInThreadError(reply.text, turn);
+      renderInThreadError(reply.text, turn, { outcome: reply.outcome, canContinue: !isScheduled });
     }
     options?.onComplete?.(reply);
   } catch (err) {
-    renderInThreadError(err.message, turn);
-    options?.onComplete?.({ ok: false, text: secretVault.redact(err.message), metrics: null });
+    const outcome = loop?.isStopped ? (loop.stopOutcome || 'stopped') : (err.outcome || 'error');
+    renderInThreadError(err.message, turn, { outcome });
+    options?.onComplete?.({ ok: false, outcome, text: secretVault.redact(err.message), metrics: null });
   } finally {
     if (options.useSelectedTab) selectedTargetTabId = null;
     if (currentAgentLoop === loop) currentAgentLoop = null;
@@ -2279,23 +2275,26 @@ function promptUserRiskyConfirmation(turn, info) {
   });
 }
 
+const LIMIT_OUTCOMES = new Set(Object.values(LIMIT_OUTCOME));
+
 function renderInThreadError(errorMessage, turn, options = {}) {
   errorMessage = secretVault.redact(errorMessage);
   if (!turn || turn.isComplete) return;
   turn.isComplete = true;
   turn.errorText = String(errorMessage || '');
-  const stopped = /중지/.test(String(errorMessage || '')) || errorMessage === t('mcp.refusal.stopped');
-  const promptContinue = /이어서 할까요/.test(String(errorMessage || ''));
-  const title = options.title || t(promptContinue ? 'outcome.paused' : (stopped ? 'turn.errorTitleStopped' : 'turn.errorTitleAborted'));
-  turn.outcome = options.outcome || (promptContinue ? 'paused' : (stopped && !options.title ? 'stopped' : 'error'));
-  turn.failureLabel = options.badge || t(promptContinue ? 'outcome.paused' : (stopped ? 'turn.stoppedLabel' : 'turn.abortedLabel'));
+  const outcome = options.outcome || 'error';
+  const limitReached = LIMIT_OUTCOMES.has(outcome);
+  const promptContinue = limitReached && options.canContinue;
+  turn.outcome = limitReached ? (promptContinue ? 'paused' : 'error') : outcome;
+  const title = options.title || t(`outcome.${limitReached && !promptContinue ? 'error' : outcome}`);
+  turn.failureLabel = options.badge || t(`outcome.${turn.outcome}`);
   const neutral = turn.outcome === 'stopped' || turn.outcome === 'paused' || turn.outcome === 'needs_confirm' || options.tone === 'neutral';
 
   const row = document.createElement('div');
   row.className = neutral ? 'turn-error is-neutral' : 'turn-error';
   row.setAttribute('role', neutral ? 'status' : 'alert');
   row.innerHTML = `
-    <span class="turn-error-icon">${icon(turn.outcome === 'stopped' ? 'stop' : promptContinue ? 'info' : neutral ? 'info' : 'alert', 15)}</span>
+    <span class="turn-error-icon">${icon(turn.outcome === 'stopped' ? 'stop' : neutral ? 'info' : 'alert', 15)}</span>
     <div class="turn-error-body">
       <span class="turn-error-title">${escapeHtml(title)}</span>
       <span class="turn-error-text">${escapeHtml(errorMessage)}</span>

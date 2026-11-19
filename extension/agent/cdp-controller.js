@@ -8,6 +8,9 @@ import { createSecretVault } from '../secret-values.js';
 
 export { PAGE_FINGERPRINT_SCRIPT };
 
+const PANEL_SHOT_MAX_SIDE = 1024;
+const PANEL_SHOT_MAX_LENGTH = 250000;
+
 function logIgnored(error) {
   console.debug('CDP command ignored:', error?.message || error);
 }
@@ -72,6 +75,21 @@ export function modifierBits(modifiers) {
 const DIALOG_EXEMPT_METHODS = new Set(['Page.handleJavaScriptDialog', 'Target.getTargetInfo']);
 
 const LONG_LIVED_REQUEST_TYPES = new Set(['EventSource', 'WebSocket', 'Ping']);
+const FRAME_TARGET_TYPES = new Set(['iframe', 'page']);
+const WORKER_TARGET_TYPES = new Set(['worker', 'service_worker']);
+
+function isFrameTargetType(type) {
+  return FRAME_TARGET_TYPES.has(type);
+}
+
+function isWorkerTargetType(type) {
+  return WORKER_TARGET_TYPES.has(type);
+}
+
+function networkRequestKey(sessionId, requestId) {
+  if (!requestId) return '';
+  return sessionId ? `${sessionId}:${requestId}` : requestId;
+}
 const SETTLE_TIMEOUT_MS = 3000;
 const SETTLE_REPEAT_TIMEOUT_MS = 1000;
 const SETTLE_STALE_REQUEST_MS = 1000;
@@ -82,6 +100,11 @@ const SETTLE_POLL_MIN_MS = 5;
 export function hiddenSettleDelayMs(idle, quietMs) {
   if (!(idle >= 0) || idle >= quietMs) return SETTLE_POLL_MS;
   return Math.min(SETTLE_POLL_MS, Math.max(SETTLE_POLL_MIN_MS, quietMs - idle));
+}
+
+function isClickCoordinate(value) {
+  return (typeof value === 'number' || (typeof value === 'string' && value.trim() !== ''))
+    && Number.isFinite(Number(value));
 }
 
 function hoverMoveBeforeClick(x, y, modifiers) {
@@ -235,20 +258,26 @@ function frameOffsetSource() {
     function frameOffsetOf(doc) {
       let x = 0;
       let y = 0;
+      let scaleX = 1;
+      let scaleY = 1;
       let depth = 0;
       let view = doc && doc.defaultView;
       while (view && view.frameElement && depth < 16) {
         const frame = view.frameElement;
         const box = frame.getBoundingClientRect();
         const style = frame.ownerDocument.defaultView.getComputedStyle(frame);
-        const scaleX = frame.offsetWidth > 0 ? box.width / frame.offsetWidth : 1;
-        const scaleY = frame.offsetHeight > 0 ? box.height / frame.offsetHeight : 1;
-        x += box.x + ((frame.clientLeft || 0) + (parseFloat(style.paddingLeft) || 0)) * scaleX;
-        y += box.y + ((frame.clientTop || 0) + (parseFloat(style.paddingTop) || 0)) * scaleY;
+        const frameScaleX = frame.offsetWidth > 0 ? box.width / frame.offsetWidth : 1;
+        const frameScaleY = frame.offsetHeight > 0 ? box.height / frame.offsetHeight : 1;
+        const padX = ((frame.clientLeft || 0) + (parseFloat(style.paddingLeft) || 0)) * frameScaleX;
+        const padY = ((frame.clientTop || 0) + (parseFloat(style.paddingTop) || 0)) * frameScaleY;
+        x = box.x + padX + x * frameScaleX;
+        y = box.y + padY + y * frameScaleY;
+        scaleX *= frameScaleX;
+        scaleY *= frameScaleY;
         view = frame.ownerDocument.defaultView;
         depth += 1;
       }
-      return { x, y, depth };
+      return { x, y, scaleX, scaleY, depth };
     }
   `;
 }
@@ -313,11 +342,20 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
     const target = host || el;
     if (${scroll}) ignoreError(() => { target.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
     highlight(target);
-    const frame = frameOffsetOf(el.ownerDocument);
     const rect = (host && areaRectOf(el, host)) || el.getBoundingClientRect();
-    let aim = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
     const view = el.ownerDocument.defaultView;
-    if (!${scroll} && (aim.x < 0 || aim.y < 0 || aim.x >= view.innerWidth || aim.y >= view.innerHeight)) return { ok: false, reason: 'out_of_view' };
+    function boxVisible(node, box) {
+      if (!box || box.width <= 0 || box.height <= 0) return false;
+      const style = ignoreError(() => view.getComputedStyle(node), null);
+      return style?.display !== 'none' && style?.visibility !== 'hidden';
+    }
+    const targetVisible = boxVisible(target, rect);
+    const frame = frameOffsetOf(el.ownerDocument);
+    let aim = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    function outOfView(point) {
+      return !${scroll} && (point.x < 0 || point.y < 0 || point.x >= view.innerWidth || point.y >= view.innerHeight);
+    }
+    if (targetVisible && outOfView(aim)) return { ok: false, reason: 'out_of_view' };
     function deepFromPoint(doc, px, py) {
       if (!doc || typeof doc.elementFromPoint !== 'function') return null;
       let node = doc.elementFromPoint(px, py);
@@ -354,27 +392,122 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
       if (!hitOwns(top, root.host)) return false;
       return hitOwns(root.elementsFromPoint(point.x, point.y)[0], el);
     }
-    function labelOwning(top, input) {
+    function findLabel(input, predicate) {
       const labels = input.labels ? Array.from(input.labels) : [];
-      return labels.find((label) => hitOwns(top, label)) || null;
+      return labels.find((label) => boxVisible(label, label.getBoundingClientRect()) && (!predicate || predicate(label))) || null;
+    }
+    function clickPointOf(point) {
+      return {
+        x: Math.round(point.x * frame.scaleX + frame.x),
+        y: Math.round(point.y * frame.scaleY + frame.y),
+        frameOffsetApplied: frame.depth > 0,
+      };
     }
     function aimPoint() {
-      return { x: Math.round(aim.x + frame.x), y: Math.round(aim.y + frame.y), frameOffsetApplied: frame.depth > 0 };
+      return clickPointOf(aim);
+    }
+    function localHitPoint(point) {
+      const top = clickPointOf(point);
+      return {
+        x: frame.scaleX ? (top.x - frame.x) / frame.scaleX : point.x,
+        y: frame.scaleY ? (top.y - frame.y) / frame.scaleY : point.y,
+      };
     }
     const coverable = el.ownerDocument === document || Boolean(el.ownerDocument && el.ownerDocument.elementFromPoint);
-    const top = deepFromPoint(el.ownerDocument, aim.x, aim.y);
-    if (coverable && !hitOwns(top, el) && !(host && hitOwns(top, host)) && !slottedHitOwns(top, target, aim)) {
-      const label = labelOwning(top, el);
-      if (!label) {
-        const type = (el.getAttribute('type') || '').toLowerCase();
-        const toggle = el.tagName === 'INPUT' && (type === 'checkbox' || type === 'radio');
-        const unlabeled = toggle && !(el.labels && el.labels.length);
-        return { ok: false, reason: unlabeled ? 'covered_by_label_missing' : 'covered', ...aimPoint() };
+    function hitsTargetAt(point) {
+      const p = localHitPoint(point);
+      const hit = deepFromPoint(el.ownerDocument, p.x, p.y);
+      return {
+        hit,
+        ok: hitOwns(hit, el) || (host && hitOwns(hit, host)) || slottedHitOwns(hit, target, p),
+      };
+    }
+    function findUncoveredPoint() {
+      const hasView = view && typeof view.innerWidth === 'number' && typeof view.innerHeight === 'number';
+      const left = hasView ? Math.max(rect.x, 0) : rect.x;
+      const right = hasView ? Math.min(rect.x + rect.width, view.innerWidth) : rect.x + rect.width;
+      const topY = hasView ? Math.max(rect.y, 0) : rect.y;
+      const bottomY = hasView ? Math.min(rect.y + rect.height, view.innerHeight) : rect.y + rect.height;
+      const w = right - left;
+      const h = bottomY - topY;
+      if (w <= 0 || h <= 0) return null;
+      const xs = [];
+      const ys = [];
+      function collect(start, len, list) {
+        const edge = Math.min(1, len / 4);
+        const pad = Math.min(3, len / 4);
+        const raw = [
+          start + len * 0.5,
+          start + len * 0.25,
+          start + len * 0.75,
+          start + len * 0.1,
+          start + len * 0.9,
+          start + pad,
+          start + len - pad,
+          start + edge,
+          start + len - edge,
+          Math.ceil(start),
+          Math.floor(start + len - 1e-6),
+        ];
+        for (const v of raw) {
+          const rounded = Math.round(v);
+          if (rounded >= start && rounded < start + len && !list.includes(rounded)) list.push(rounded);
+        }
+        if (list.length === 0) list.push(Math.round(start + len / 2));
       }
-      const box = label.getBoundingClientRect();
-      aim = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-      if (!hitOwns(deepFromPoint(el.ownerDocument, aim.x, aim.y), label)) {
-        return { ok: false, reason: 'covered', ...aimPoint() };
+      collect(left, w, xs);
+      collect(topY, h, ys);
+      for (const y of ys) {
+        for (const x of xs) {
+          if (x === aim.x && y === aim.y) continue;
+          const pt = { x, y };
+          if (hitsTargetAt(pt).ok) return pt;
+        }
+      }
+      return null;
+    }
+    const { hit: top, ok: hitTarget } = hitsTargetAt(aim);
+    if (!hitTarget && (!targetVisible || coverable)) {
+      const label = (coverable ? findLabel(el, (candidate) => hitOwns(top, candidate)) : null)
+        || (!targetVisible ? findLabel(el) : null);
+      if (!label) {
+        if (!targetVisible) return { ok: false, reason: 'not_visible' };
+        const tag = (el.tagName || '').toUpperCase();
+        const type = (el.getAttribute('type') || '').toLowerCase();
+        const role = (el.getAttribute('role') || '').trim().toLowerCase().split(/\\s+/)[0];
+        const positionDependent = Boolean(host)
+          || tag === 'CANVAS'
+          || tag === 'SELECT'
+          || tag === 'TEXTAREA'
+          || tag === 'AREA'
+          || (tag === 'INPUT' && type === 'range');
+        const allowUncovered = !positionDependent && (
+          tag === 'BUTTON'
+          || (tag === 'A' && el.hasAttribute('href'))
+          || tag === 'SUMMARY'
+          || (tag === 'INPUT' && ['button', 'submit', 'reset', 'checkbox', 'radio'].includes(type))
+          || ['button', 'link', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option'].includes(role)
+        );
+        const uncovered = allowUncovered ? findUncoveredPoint() : null;
+        if (uncovered) {
+          aim = uncovered;
+        } else {
+          const toggle = tag === 'INPUT' && (type === 'checkbox' || type === 'radio');
+          const unlabeled = toggle && !(el.labels && el.labels.length);
+          return { ok: false, reason: unlabeled ? 'covered_by_label_missing' : 'covered', ...aimPoint() };
+        }
+      } else {
+        if (!targetVisible && ${scroll}) {
+          ignoreError(() => { label.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
+        }
+        const box = label.getBoundingClientRect();
+        if (!boxVisible(label, box)) return { ok: false, reason: 'not_visible' };
+        aim = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+        if (outOfView(aim)) return { ok: false, reason: 'out_of_view' };
+        const labelHit = localHitPoint(aim);
+        if (coverable && !hitOwns(deepFromPoint(el.ownerDocument, labelHit.x, labelHit.y), label)) {
+          return { ok: false, reason: 'covered', ...aimPoint() };
+        }
       }
     }
     ignoreError(() => el.focus({ preventScroll: ${!scroll} }));
@@ -523,18 +656,18 @@ export function buildFormInputScript(ref, text, option, checked) {
     const checked = ${checkedJson};
     ignoreError(() => { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
     ignoreError(() => el.focus());
+    const nextFrame = () => new Promise((resolve) => {
+      const timer = setTimeout(resolve, 100);
+      requestAnimationFrame(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
     const type = (el.getAttribute('type') || '').toLowerCase();
     if (type === 'checkbox' || type === 'radio') {
       if (typeof checked !== 'boolean') return { ok: false, reason: 'needs_checked' };
       if (el.checked === checked) return { ok: true, checked: !!el.checked };
       el.click();
-      const nextFrame = () => new Promise((resolve) => {
-        const timer = setTimeout(resolve, 100);
-        requestAnimationFrame(() => {
-          clearTimeout(timer);
-          resolve();
-        });
-      });
       return nextFrame().then(nextFrame).then(() => (
         el.checked === checked ? { ok: true, checked: !!el.checked } : { ok: false, reason: 'not_applied' }
       ));
@@ -575,9 +708,22 @@ export function buildFormInputScript(ref, text, option, checked) {
       }
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
-      return el.multiple
-        ? { ok: true, detail: 'values=' + JSON.stringify(Array.from(el.selectedOptions, (item) => item.value)) }
-        : { ok: true, value: el.value };
+      const selectedItems = Array.from(selected);
+      return nextFrame().then(nextFrame).then(() => {
+        if (el.isConnected === false) return { ok: false, reason: 'not_applied' };
+        const current = el.selectedOptions
+          ? Array.from(el.selectedOptions)
+          : Array.from(el.options || []).filter((item) => item.selected);
+        const applied = current.length === selected.size && (
+          selectedItems.every((item) => item.isConnected !== false)
+            ? current.every((item) => selected.has(item))
+            : selectedItems.every((item) => current.some((cur) => cur.value === item.value && (cur.label === item.label || cur.text === item.text)))
+        );
+        if (!applied) return { ok: false, reason: 'not_applied' };
+        return el.multiple
+          ? { ok: true, detail: 'values=' + JSON.stringify(current.map((item) => item.value)) }
+          : { ok: true, value: el.value };
+      });
     }
     if (el.isContentEditable || el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
       if (el.readOnly || el.matches(':disabled')) return { ok: false, reason: 'not_editable' };
@@ -734,8 +880,15 @@ export function buildFindScript(query) {
       labels.set(target, text);
     }
     if (!matches.length) return { ok: false, reason: 'not_found' };
-    const withRef = matches.filter((el) => refOf(el));
-    const pool = withRef.length ? withRef : matches;
+    const actionable = matches.filter((el) => listable(el));
+    const scoped = actionable.length ? actionable : matches;
+    function isExactMatch(el) {
+      return [labels.get(el), ...fieldsOf(el, { includeValue: false })].some((field) => clean(field).toLowerCase() === needle);
+    }
+    const exact = scoped.filter(isExactMatch);
+    const preferred = exact.length ? exact : scoped;
+    const withRef = preferred.filter((el) => refOf(el));
+    const pool = withRef.length ? withRef : preferred;
     const containers = new Set();
     for (const el of pool) {
       for (let node = parentOrHost(el); node && !containers.has(node); node = parentOrHost(node)) containers.add(node);
@@ -774,7 +927,7 @@ export function networkIsQuiet({ inflight, lastEventAt, now, quietMs }) {
 }
 
 export function requestBlocksSettle(request, { since = 0, now = Date.now(), staleMs = SETTLE_STALE_REQUEST_MS } = {}) {
-  if (!request || LONG_LIVED_REQUEST_TYPES.has(request.type)) return false;
+  if (!request || request.worker || LONG_LIVED_REQUEST_TYPES.has(request.type)) return false;
   if (request.startedAt < since) return false;
   return request.type === 'Document' || now - request.startedAt < staleMs;
 }
@@ -810,7 +963,7 @@ export function shouldReadChildFrame(frameUrl, pageUrl, blockedHints) {
 }
 
 function readableFrameUrl(frameUrl) {
-  return Boolean(frameUrl) && frameUrl !== 'about:blank';
+  return Boolean(frameUrl);
 }
 
 function withTimeBudget(task, ms) {
@@ -842,18 +995,188 @@ export function formatConsoleRow(row) {
   return `${level}: ${text}`;
 }
 
+const CONSOLE_PREVIEW_LIMIT = 10;
+const CONSOLE_PREVIEW_DEPTH = 2;
+const CONSOLE_COLLECTION_SUBTYPES = new Set(['map', 'set', 'weakmap', 'weakset']);
+const CONSOLE_PREVIEW_SUBTYPES = new Set(['array', 'map', 'set', 'weakmap', 'weakset', 'promise']);
+const CONSOLE_STACK_LIMIT = 5;
+const CONSOLE_LINE_LIMIT = 500;
+const CONSOLE_MIN_STACK_BUDGET = 220;
+const CONSOLE_STACK_FN_LIMIT = 40;
+const CONSOLE_STACK_URL_LIMIT = 60;
+
+function formatConsolePrimitive(obj) {
+  if (!obj || typeof obj !== 'object') return '';
+  if (obj.type === 'undefined') return 'undefined';
+  if (obj.subtype === 'null') return 'null';
+  if (Object.prototype.hasOwnProperty.call(obj, 'value')) return String(obj.value);
+  if (obj.unserializableValue != null) return String(obj.unserializableValue);
+  return obj.description || obj.className || obj.type || '';
+}
+
+function shouldUseConsolePreview(obj) {
+  if (!obj || typeof obj !== 'object') return false;
+  if (obj.type === 'function') return false;
+  return !obj.subtype || CONSOLE_PREVIEW_SUBTYPES.has(obj.subtype);
+}
+
+function formatPreviewProp(prop, depth) {
+  if (!prop || typeof prop !== 'object') return '';
+  if (
+    prop.valuePreview
+    && depth < CONSOLE_PREVIEW_DEPTH
+    && shouldUseConsolePreview(prop)
+    && shouldUseConsolePreview(prop.valuePreview)
+  ) {
+    return formatObjectPreview(prop.valuePreview, depth + 1);
+  }
+  if (prop.type === 'undefined') return 'undefined';
+  if (prop.subtype === 'null') return 'null';
+  if (prop.type === 'function') return 'ƒ';
+  if (prop.type === 'accessor') return '(...)';
+  if (prop.type === 'string') return JSON.stringify(prop.value ?? '');
+  if (CONSOLE_COLLECTION_SUBTYPES.has(prop.subtype)) {
+    return prop.value || prop.description || prop.subtype;
+  }
+  if (prop.value != null) return String(prop.value);
+  return prop.description || prop.valuePreview?.description || prop.subtype || prop.type || '';
+}
+
+function formatObjectPreview(preview, depth = 0) {
+  if (!preview || typeof preview !== 'object') return '';
+  if (!shouldUseConsolePreview(preview)) {
+    return preview.description || preview.value || preview.className || preview.subtype || preview.type || '';
+  }
+  if (Array.isArray(preview.entries)) {
+    const entries = preview.entries.slice(0, CONSOLE_PREVIEW_LIMIT).map((entry) => {
+      const valueText = formatObjectPreview(entry?.value, depth + 1);
+      if (!entry?.key) return valueText;
+      return `${formatObjectPreview(entry.key, depth + 1)} => ${valueText}`;
+    });
+    if (preview.overflow || preview.entries.length > CONSOLE_PREVIEW_LIMIT) entries.push('...');
+    const prefix = preview.description ? `${preview.description} ` : '';
+    return `${prefix}{${entries.join(', ')}}`;
+  }
+  if (CONSOLE_COLLECTION_SUBTYPES.has(preview.subtype)) {
+    return preview.description || preview.value || preview.className || preview.subtype || '';
+  }
+  if (!Array.isArray(preview.properties)) {
+    if (preview.type === 'string') return JSON.stringify(preview.value ?? '');
+    return formatConsolePrimitive(preview);
+  }
+  const props = preview.properties;
+  if (preview.subtype === 'array') {
+    const items = props.slice(0, CONSOLE_PREVIEW_LIMIT).map((prop) => (
+      /^\d+$/.test(prop.name) ? formatPreviewProp(prop, depth) : `${prop.name}: ${formatPreviewProp(prop, depth)}`
+    ));
+    if (preview.overflow || props.length > CONSOLE_PREVIEW_LIMIT) items.push('...');
+    return `[${items.join(', ')}]`;
+  }
+  if (props.length === 0 && !preview.overflow) {
+    return preview.description && preview.description !== 'Object' ? preview.description : '{}';
+  }
+  const items = props.slice(0, CONSOLE_PREVIEW_LIMIT).map((prop) => `${prop.name}: ${formatPreviewProp(prop, depth)}`);
+  if (preview.overflow || props.length > CONSOLE_PREVIEW_LIMIT) items.push('...');
+  return `{${items.join(', ')}}`;
+}
+
+function formatConsoleArg(arg) {
+  if (!arg || typeof arg !== 'object') return '';
+  if (arg.type === 'undefined') return 'undefined';
+  if (arg.subtype === 'null') return 'null';
+  if (Object.prototype.hasOwnProperty.call(arg, 'value')) return String(arg.value);
+  if (arg.unserializableValue != null) return String(arg.unserializableValue);
+  if (arg.preview && shouldUseConsolePreview(arg) && shouldUseConsolePreview(arg.preview)) {
+    return formatObjectPreview(arg.preview, 0);
+  }
+  return arg.description || arg.className || arg.type || '';
+}
+
+function formatConsoleNumberArg(arg, parseFn) {
+  if (!arg || arg.type === 'symbol') return 'NaN';
+  const raw = Object.prototype.hasOwnProperty.call(arg, 'value')
+    ? arg.value
+    : (arg.unserializableValue ?? arg.description);
+  const num = parseFn(raw);
+  return Number.isNaN(num) ? 'NaN' : String(num);
+}
+
+function formatConsoleArgs(args) {
+  if (!Array.isArray(args) || args.length === 0) return '';
+  const first = args[0];
+  if (args.length > 1 && first?.type === 'string' && typeof first.value === 'string' && /%[sdifoOc%]/.test(first.value)) {
+    let argIdx = 1;
+    const formatted = first.value.replace(/%([sdifoOc%])/g, (match, spec) => {
+      if (spec === '%') return '%';
+      if (argIdx >= args.length) return match;
+      const arg = args[argIdx++];
+      if (spec === 'c') return '';
+      if (spec === 'd' || spec === 'i') return formatConsoleNumberArg(arg, (raw) => Number.parseInt(raw, 10));
+      if (spec === 'f') return formatConsoleNumberArg(arg, (raw) => Number.parseFloat(raw));
+      return formatConsoleArg(arg);
+    });
+    const rest = args.slice(argIdx).map(formatConsoleArg);
+    return (formatted ? [formatted, ...rest] : rest).join(' ');
+  }
+  return args.map(formatConsoleArg).join(' ');
+}
+
+function formatConsoleStack(stackTrace, budget = CONSOLE_LINE_LIMIT) {
+  const frames = stackTrace?.callFrames;
+  if (!Array.isArray(frames) || frames.length === 0) return '';
+  const shown = [];
+  let used = 0;
+  const maxFrames = Math.min(frames.length, CONSOLE_STACK_LIMIT);
+  for (let i = 0; i < maxFrames; i += 1) {
+    const frame = frames[i];
+    const fn = clipText(String(frame?.functionName || '(anonymous)').replace(/[\r\n]+/g, ' '), CONSOLE_STACK_FN_LIMIT);
+    const url = frame?.url ? clipText(redactNetUrl(frame.url), CONSOLE_STACK_URL_LIMIT) : '<anonymous>';
+    const line = Number.isFinite(frame?.lineNumber) ? frame.lineNumber + 1 : 0;
+    const col = Number.isFinite(frame?.columnNumber) ? frame.columnNumber + 1 : 0;
+    const entry = `at ${fn} (${url}:${line}:${col})`;
+    const remaining = frames.length - (i + 1);
+    const suffix = remaining > 0 ? ` +${remaining} more` : '';
+    const nextUsed = used + (shown.length > 0 ? 1 : 0) + entry.length;
+    if (nextUsed + suffix.length > budget) break;
+    shown.push(entry);
+    used = nextUsed;
+  }
+  const remaining = frames.length - shown.length;
+  if (remaining > 0) shown.push(`+${remaining} more`);
+  return shown.join(' ');
+}
+
 export function formatNetworkRow(row) {
   const parts = [row.method, row.status, row.url];
   if (row.redirectTo) parts.push(`→ ${row.redirectTo}`);
+  if (row.error) parts.push(row.error);
+  if (row.closed) parts.push('(closed)');
   return parts.filter((part) => part !== '' && part != null).join(' ');
 }
 
 export function redactNetUrl(url) {
   try {
     const parsed = new URL(url);
-    return clipText(`${parsed.origin}${parsed.pathname}`, 180);
+    switch (parsed.protocol) {
+      case 'http:':
+      case 'https:':
+      case 'ws:':
+      case 'wss:':
+        return clipText(`${parsed.origin}${parsed.pathname}`, 180);
+      case 'data:': {
+        const mediaType = /^([a-z\d!#$%&'*+.^_`|~-]+\/[a-z\d!#$%&'*+.^_`|~-]+)(?=,|;[^,]*,)/i.exec(parsed.pathname)?.[1];
+        return clipText(mediaType ? `data:${mediaType}` : 'data:', 180);
+      }
+      case 'blob:':
+        return parsed.origin === 'null' ? 'blob:' : clipText(`blob:${parsed.origin}`, 180);
+      default:
+        return clipText(parsed.protocol, 180);
+    }
   } catch (_) {
-    return clipText(String(url || '').split('?')[0], 180);
+    const fallback = String(url || '');
+    const scheme = /^[a-z][a-z\d+.-]*:/i.exec(fallback.replace(/^[\p{Cc}\s]+|[\t\n\r]/gu, ''))?.[0].toLowerCase();
+    if (scheme) return clipText(scheme, 180);
+    return clipText(fallback.split('?')[0], 180);
   }
 }
 
@@ -892,15 +1215,28 @@ export function buildReadTextScript(ref) {
         }
         return (block ? '\\n' : '') + Array.from(children, (child) => shadowAwareText(child, shown)).join('') + (block ? '\\n' : '');
       }
-      const text = String((tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT')
-        ? (el.value == null ? '' : el.value)
-        : (needsTraversal
-          ? shadowAwareText(el).split('\\n').map((line) => line.replace(/\\s+/g, ' ').trim()).filter(Boolean).join('\\n')
-          : (el.innerText || el.textContent || '')));
+      function selectText(selectEl) {
+        if (!selectEl.selectedOptions) return selectEl.value == null ? '' : String(selectEl.value);
+        return Array.from(selectEl.selectedOptions, (opt) => {
+          const label = String(opt.label || opt.text || opt.textContent || '').trim();
+          const maskedLabel = maskSensitivePlainText(label);
+          if (maskedLabel !== label) return maskedLabel;
+          const val = opt.value == null ? '' : String(opt.value);
+          if (label && val && val !== label) return label + ' (value=' + val + ')';
+          return label || val;
+        }).filter(Boolean).join(', ');
+      }
+      const text = String(tag === 'SELECT'
+        ? selectText(el)
+        : (tag === 'INPUT' || tag === 'TEXTAREA')
+          ? (el.value == null ? '' : el.value)
+          : (needsTraversal
+            ? shadowAwareText(el).split('\\n').map((line) => line.replace(/\\s+/g, ' ').trim()).filter(Boolean).join('\\n')
+            : (el.innerText || el.textContent || '')));
       if (sensitive) {
         return { ok: true, text: text ? ('(filled, ' + text.length + ' chars)') : '', source: 'ref ${cleanRef}' };
       }
-      const masked = (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') ? text : maskSensitivePlainText(text);
+      const masked = (tag === 'INPUT' || tag === 'TEXTAREA') ? text : maskSensitivePlainText(text);
       return { ok: true, text: masked, source: 'ref ${cleanRef}' };
     })()`;
   }
@@ -931,8 +1267,8 @@ export function buildExtractTableScript(ref, options = {}) {
       const el = hit.closest ? hit.closest(TABLE_SELECTOR) : null;
       if (!el || !tableEligible(el)) return { ok: false, reason: 'no_table' };
       const source = 'ref ${cleanRef}';`
-    : `const el = Array.from(document.querySelectorAll(TABLE_SELECTOR)).find(pickable) || null;
-      if (!el) return { ok: false, reason: 'no_table' };
+    : `const el = collectTables(document).find(pickable) || null;
+      if (!el) return { ok: false, reason: 'no_table', hasActiveModal: activeModals.length > 0 };
       const source = 'page';`;
   return `(() => {
     const TABLE_SELECTOR = 'table, [role=table], [role=grid], [role=treegrid]';
@@ -954,8 +1290,17 @@ export function buildExtractTableScript(ref, options = {}) {
       if (!reachableNode(document, node, styleOf)) return false;
       return activeModals.length === 0 || activeModals.some((modal) => insideNode(node, modal));
     };
-    const containsEligibleTable = (node) => typeof node.querySelectorAll === 'function'
-      && Array.from(node.querySelectorAll(TABLE_SELECTOR)).some((child) => child !== node && tableEligible(child));
+    const isTableElement = (node) => node.tagName === 'TABLE' || /^(table|grid|treegrid)$/.test(node.getAttribute?.('role') || '');
+    const collectTables = (root, out = []) => {
+      if (!root || typeof root.querySelectorAll !== 'function') return out;
+      if (root.shadowRoot) collectTables(root.shadowRoot, out);
+      for (const node of root.querySelectorAll('*')) {
+        if (typeof node.matches === 'function' ? node.matches(TABLE_SELECTOR) : isTableElement(node)) out.push(node);
+        if (node.shadowRoot) collectTables(node.shadowRoot, out);
+      }
+      return out;
+    };
+    const containsEligibleTable = (node) => collectTables(node).some((child) => child !== node && tableEligible(child));
     const ownsHeader = (node) => typeof node.querySelectorAll === 'function'
       && Array.from(node.querySelectorAll('th, [role=columnheader]')).some((cell) => cell.closest && cell.closest(TABLE_SELECTOR) === node);
     const pickable = (node) => tableEligible(node) && !(containsEligibleTable(node) && !ownsHeader(node));
@@ -1217,10 +1562,8 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
   return `(() => {
     const want = ${payload};
     ${finder}
-    const href = String(location.href || '');
-    if (want.url) {
-      const matched = href.includes(want.url);
-      return { matched, detail: matched ? ('url contains ' + want.url) : 'url waiting' };
+    if (want.url && !String(location.href || '').includes(want.url)) {
+      return { matched: false, detail: 'url waiting' };
     }
     ${composePageTextSource()}
     function normalizeText(value) {
@@ -1279,7 +1622,10 @@ export function buildWaitProbeScript({ ref, text, url, state } = {}) {
     }
     const present = textOk() && refOk();
     const matched = want.state === 'hidden' ? !present : present;
-    return { matched, present, detail: matched ? want.state : 'waiting' };
+    const detail = matched
+      ? (want.url && !want.text && !want.ref ? 'url contains ' + want.url : want.state)
+      : 'waiting';
+    return { matched, present, urlMatched: true, detail };
   })()`;
 }
 
@@ -1645,7 +1991,12 @@ export function buildHoverScript(ref) {
     el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, clientX: x, clientY: y }));
     el.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, clientX: x, clientY: y }));
     const frame = frameOffsetOf(el.ownerDocument);
-    return { ok: true, x: Math.round(x + frame.x), y: Math.round(y + frame.y) };
+    return {
+      ok: true,
+      x: Math.round(x * frame.scaleX + frame.x),
+      y: Math.round(y * frame.scaleY + frame.y),
+      frameOffsetApplied: frame.depth > 0,
+    };
   })()`;
 }
 
@@ -1831,6 +2182,23 @@ export function isUploadPathAllowed(filePath, { allowedContext = '' } = {}) {
   return false;
 }
 
+function uploadPathBasename(filePath) {
+  const trimmed = String(filePath || '').replace(/[\\/]+$/, '');
+  const parts = trimmed.split(/[\\/]/);
+  return parts[parts.length - 1] || '';
+}
+
+function isUploadApplied(result, clean, webkitdirectory) {
+  if (!result?.changed || !Number.isFinite(result.count)) return false;
+  if (!webkitdirectory) return result.count === clean.length;
+  if (result.count <= 0) return false;
+  const expectedNames = new Set(clean.map(uploadPathBasename).filter(Boolean));
+  if (expectedNames.size === 0) return false;
+  const roots = Array.isArray(result.relativeRoots) ? result.relativeRoots : [];
+  const attachedRoots = new Set(roots);
+  return roots.every((root) => expectedNames.has(root)) && [...expectedNames].every((name) => attachedRoots.has(name));
+}
+
 export function buildScrollRefScript(ref, deltaX, deltaY) {
   const cleanRef = sanitizeRef(ref);
   const x = Number.isFinite(Number(deltaX)) ? Math.trunc(Number(deltaX)) : 0;
@@ -1855,7 +2223,7 @@ export function buildScrollRefScript(ref, deltaX, deltaY) {
       const canY = (style.overflowY === 'auto' || style.overflowY === 'scroll' || style.overflowY === 'overlay') && node.scrollHeight > node.clientHeight + 4;
       const canX = (style.overflowX === 'auto' || style.overflowX === 'scroll' || style.overflowX === 'overlay') && node.scrollWidth > node.clientWidth + 4;
       if ((dy && canY) || (dx && canX)) return scroll(node, 'ref');
-      node = node.parentElement;
+      node = node.assignedSlot || node.parentElement || node.getRootNode()?.host;
     }
     return scroll(window, 'window');
   })()`;
@@ -1972,12 +2340,22 @@ export class CdpController {
     this.storedSecretsByTab = new Map();
     this.frameRefSlots = new Map();
     this.frameRefSeq = 0;
-    this.pendingDialog = null;
+    this.pendingDialogs = new Map();
+    this._manualPendingDialog = null;
+    this.pendingDialogTarget = null;
+    this.popupTabs = new Set();
+    this.popupTabUrls = new Map();
     this.consoleLogs = [];
+    this.frameExecutionContexts = new Set();
+    this.retiredExecutionContexts = new Set();
     this.networkLogs = [];
+    this.networkRowLoaders = new WeakMap();
+    this.documentRequestSessions = new Map();
+    this.mainDocumentLoaderId = null;
     this.downloads = [];
     this.childSessions = new Map();
     this.pendingRequests = new Map();
+    this.discardedRequestIds = new Set();
     this.inflight = 0;
     this.lastNetAt = 0;
     this.slowSettleTabId = null;
@@ -1985,10 +2363,19 @@ export class CdpController {
     this.cachedSnapshot = null;
     this._dialogWaiters = new Set();
     this.dragIntercept = null;
+    this._crashWaiters = new Set();
+    this.sessionCrashed = false;
+  }
+
+  retireExecutionContext(id) {
+    this.retiredExecutionContexts.add(id);
+    if (this.retiredExecutionContexts.size > 1024) {
+      this.retiredExecutionContexts.delete(this.retiredExecutionContexts.values().next().value);
+    }
   }
 
   pushConsole(level, text) {
-    const line = clipText(String(text || '').replace(/[\r\n]+/g, ' '), 500);
+    const line = clipText(String(text || '').replace(/[\r\n]+/g, ' '), CONSOLE_LINE_LIMIT);
     this.consoleLogs.push({ level: String(level || 'log').replace(/[\r\n]+/g, ' '), text: line });
     if (this.consoleLogs.length > 80) this.consoleLogs.shift();
   }
@@ -2004,7 +2391,13 @@ export class CdpController {
     return row;
   }
 
-  noteRequestStart(requestId, type, row) {
+  isDuplicateChildDocumentRequest(sessionId, isWorker, params) {
+    if (!sessionId || isWorker || params?.type !== 'Document' || !params?.requestId) return false;
+    const owner = this.documentRequestSessions?.get(params.requestId);
+    return owner !== undefined && owner !== sessionId;
+  }
+
+  noteRequestStart(requestId, type, row, { worker = false, sessionId = '' } = {}) {
     if (!this.pendingRequests) this.pendingRequests = new Map();
     if (requestId && this.pendingRequests.has(requestId)) {
       this.pendingRequests.get(requestId).row = row;
@@ -2012,10 +2405,16 @@ export class CdpController {
     }
     const now = Date.now();
     const kind = String(type || '');
-    this.pendingRequests.set(requestId || `anon:${this.pendingRequests.size}:${now}`, { startedAt: now, type: kind, row });
+    this.pendingRequests.set(requestId || `anon:${this.pendingRequests.size}:${now}`, {
+      startedAt: now,
+      type: kind,
+      row,
+      worker: Boolean(worker),
+      sessionId,
+    });
     this.inflight = this.pendingRequests.size;
     if (kind === 'Document') this.slowSettleTabId = null;
-    if (!LONG_LIVED_REQUEST_TYPES.has(kind)) this.lastNetAt = now;
+    if (!worker && !LONG_LIVED_REQUEST_TYPES.has(kind)) this.lastNetAt = now;
   }
 
   noteRequestDone(requestId) {
@@ -2023,7 +2422,21 @@ export class CdpController {
     const request = requestId ? this.pendingRequests.get(requestId) : null;
     if (request) this.pendingRequests.delete(requestId);
     this.inflight = this.pendingRequests.size;
-    if (!LONG_LIVED_REQUEST_TYPES.has(request?.type)) this.lastNetAt = Date.now();
+    if (!request?.worker && !LONG_LIVED_REQUEST_TYPES.has(request?.type)) this.lastNetAt = Date.now();
+  }
+
+  clearSessionRequests(sessionId) {
+    if (!sessionId) return;
+    const prefix = `${sessionId}:`;
+    for (const [key, request] of this.pendingRequests || []) {
+      if (request.sessionId === sessionId || key.startsWith(prefix)) {
+        this.pendingRequests.delete(key);
+      }
+    }
+    for (const key of this.discardedRequestIds || []) {
+      if (key.startsWith(prefix)) this.discardedRequestIds.delete(key);
+    }
+    this.inflight = this.pendingRequests?.size || 0;
   }
 
   blockingRequestCount(options) {
@@ -2058,6 +2471,7 @@ export class CdpController {
     const except = options.except;
     const available = [];
     for (const child of this.childSessions.values()) {
+      if (!isFrameTargetType(child.type)) continue;
       if (except?.has(child.sessionId)) continue;
       available.push(child);
     }
@@ -2066,7 +2480,7 @@ export class CdpController {
     if (exact) return exact;
     const want = this.frameUrlKey(url);
     const keyed = [];
-    for (const child of this.childSessions.values()) {
+    for (const child of available) {
       if (child.url && this.frameUrlKey(child.url) === want) keyed.push(child);
     }
     if (keyed.length !== 1) return null;
@@ -2093,44 +2507,134 @@ export class CdpController {
       const msg = String(err?.message || err);
       if (!/already/i.test(msg)) throw err;
     }
-    this.session = { tabId, target, token };
+    const session = { tabId, target, token };
+    this.session = session;
     this.onSessionChange?.(tabId, true);
     this.resetSessionState();
 
     if (chrome.debugger.onEvent?.addListener) {
       this._boundEvent = (source, method, params) => {
-        if (!source || source.tabId !== tabId) return;
+        if (!source) return;
+        const isMainTab = source.tabId === tabId;
+        const isPopupTab = !isMainTab && Boolean(this.popupTabs?.has(source.tabId));
+        if (!isMainTab && !isPopupTab) return;
+        if (method === 'Inspector.targetCrashed') {
+          if (isPopupTab) {
+            this.clearPendingDialog({ tabId: source.tabId });
+            return;
+          }
+          if (!source.sessionId) {
+            this.sessionCrashed = true;
+            this.clearPendingDialog();
+            for (const waiter of this._crashWaiters) {
+              ignoreError(() => { waiter.reject(); });
+            }
+            return;
+          }
+          for (const waiter of this._crashWaiters) {
+            if (waiter.sessionId === source.sessionId) {
+              ignoreError(() => { waiter.reject(); });
+            }
+          }
+          return;
+        }
+        if (method === 'Page.javascriptDialogOpening') {
+          const rawUrl = params?.url || (isPopupTab ? this.popupTabUrls?.get(source.tabId) : '') || '';
+          const redactedUrl = rawUrl ? redactNetUrl(rawUrl) : '';
+          const dialog = params ? { ...params } : { type: 'alert', message: '' };
+          if (isPopupTab) {
+            dialog.tabId = source.tabId;
+            if (redactedUrl) dialog.url = redactedUrl;
+            else delete dialog.url;
+          }
+          const dialogTarget = source.sessionId
+            ? { tabId: source.tabId, sessionId: source.sessionId }
+            : { tabId: source.tabId };
+          const key = this.dialogTargetKey(dialogTarget);
+          this._manualPendingDialog = null;
+          this.pendingDialogs.delete(key);
+          this.pendingDialogs.set(key, { target: dialogTarget, dialog });
+          this.pendingDialogTarget = dialogTarget;
+          for (const waiter of this._dialogWaiters) {
+            ignoreError(() => { waiter(dialog); });
+          }
+          return;
+        }
+        if (method === 'Page.javascriptDialogClosed') {
+          this.clearPendingDialog({ tabId: source.tabId, sessionId: source.sessionId || '' });
+          return;
+        }
+        if (!isMainTab) return;
+        if (method === 'Inspector.targetReloadedAfterCrash' && !source.sessionId) {
+          this.sessionCrashed = false;
+          return;
+        }
         if (method === 'Page.frameNavigated' && !source.sessionId && params?.frame && !params.frame.parentId) {
+          this.sessionCrashed = false;
           for (const key of this.frameRefSlots?.keys() || []) {
             if (key.startsWith(`${tabId}:`)) this.frameRefSlots.delete(key);
           }
           this.cachedFingerprint = '';
           this.cachedSnapshot = null;
-          return;
-        }
-        if (method === 'Page.javascriptDialogOpening') {
-          this.pendingDialog = params || { type: 'alert', message: '' };
-          for (const waiter of this._dialogWaiters) {
-            ignoreError(() => { waiter(this.pendingDialog); });
+          const loaderId = params.frame.loaderId || '';
+          this.mainDocumentLoaderId = loaderId;
+          this.documentRequestSessions?.clear();
+          this.consoleLogs.length = 0;
+          this.networkLogs = this.networkLogs.filter((row) => loaderId && this.networkRowLoaders.get(row) === loaderId);
+          for (const [requestId, { row }] of this.pendingRequests) {
+            if (!loaderId || this.networkRowLoaders.get(row) !== loaderId) {
+              this.pendingRequests.delete(requestId);
+              this.discardedRequestIds.add(requestId);
+            }
           }
+          this.inflight = this.pendingRequests.size;
+          this.lastNetAt = Date.now();
           return;
         }
-        if (method === 'Page.javascriptDialogClosed') {
-          this.pendingDialog = null;
-          this.cachedFingerprint = '';
-          this.cachedSnapshot = null;
-          return;
+        if (!source.sessionId) {
+          if (method === 'Runtime.executionContextCreated') {
+            const context = params?.context;
+            if (context?.id != null) {
+              this.retiredExecutionContexts.delete(context.id);
+              if (context.auxData?.frameId) this.frameExecutionContexts.add(context.id);
+            }
+            return;
+          }
+          if (method === 'Runtime.executionContextDestroyed') {
+            const id = params?.executionContextId;
+            if (this.frameExecutionContexts.delete(id)) this.retireExecutionContext(id);
+            return;
+          }
+          if (method === 'Runtime.executionContextsCleared') {
+            for (const id of this.frameExecutionContexts) this.retireExecutionContext(id);
+            this.frameExecutionContexts.clear();
+            return;
+          }
         }
-        if (method === 'Runtime.consoleAPICalled') {
-          const args = params?.args || [];
-          const text = args.map((arg) => (arg?.value != null ? String(arg.value) : (arg?.description || ''))).join(' ');
-          this.pushConsole(params?.type || 'log', text);
-          return;
-        }
-        if (method === 'Runtime.exceptionThrown') {
-          const details = params?.exceptionDetails || {};
-          const exception = details.exception || {};
-          this.pushConsole('error', exception.description || String(exception.value ?? '') || details.text || 'exception');
+        if (method === 'Runtime.consoleAPICalled' || method === 'Runtime.exceptionThrown') {
+          const childSession = source.sessionId ? this.childSessions.get(source.sessionId) : null;
+          if (source.sessionId && childSession?.type !== 'service_worker' && childSession?.documentLoaderId !== this.mainDocumentLoaderId) return;
+          const contextId = method === 'Runtime.consoleAPICalled'
+            ? params?.executionContextId : params?.exceptionDetails?.executionContextId;
+          if (!source.sessionId && this.retiredExecutionContexts.has(contextId)) return;
+          if (method === 'Runtime.consoleAPICalled') {
+            const type = params?.type || 'log';
+            const rawText = formatConsoleArgs(params?.args).replace(/[\r\n]+/g, ' ');
+            const includeStack = type === 'trace' || type === 'assert';
+            if (includeStack && params?.stackTrace?.callFrames?.length) {
+              const maxTextLen = CONSOLE_LINE_LIMIT - CONSOLE_MIN_STACK_BUDGET - 1;
+              const text = rawText.length > maxTextLen ? clipText(rawText, maxTextLen) : rawText;
+              const stackBudget = text ? CONSOLE_LINE_LIMIT - text.length - 1 : CONSOLE_LINE_LIMIT;
+              const stack = formatConsoleStack(params.stackTrace, stackBudget);
+              this.pushConsole(type, [text, stack].filter(Boolean).join(' '));
+            } else {
+              this.pushConsole(type, rawText);
+            }
+          } else {
+            const details = params?.exceptionDetails || {};
+            const exception = details.exception || {};
+            this.pushConsole('error', exception.description || String(exception.value ?? '') || details.text || 'exception');
+          }
           return;
         }
         if (method === 'Input.dragIntercepted') {
@@ -2138,38 +2642,140 @@ export class CdpController {
           return;
         }
         if (method === 'Network.requestWillBeSent') {
+          const requestKey = networkRequestKey(source.sessionId, params?.requestId);
+          if (this.discardedRequestIds.has(requestKey)) return;
+          const childSession = source.sessionId ? this.childSessions.get(source.sessionId) : null;
+          if (source.sessionId && childSession?.type !== 'service_worker' && childSession?.documentLoaderId !== this.mainDocumentLoaderId) return;
+          const isWorker = isWorkerTargetType(childSession?.type);
+          const url = redactNetUrl(params?.request?.url || '');
+          if (params?.type === 'Document') {
+            if (this.isDuplicateChildDocumentRequest(source.sessionId, isWorker, params)) {
+              if (requestKey) this.discardedRequestIds.add(requestKey);
+              return;
+            }
+            if (!isWorker && params?.requestId) {
+              if (!this.documentRequestSessions) this.documentRequestSessions = new Map();
+              this.documentRequestSessions.set(params.requestId, source.sessionId || '');
+            }
+          }
           const redirect = params?.redirectResponse;
           if (redirect) {
-            const previous = this.pendingRequests?.get(params?.requestId)?.row;
+            const previous = this.pendingRequests?.get(requestKey)?.row;
             if (previous && this.networkLogs.includes(previous)) {
               previous.status = redirect.status || previous.status;
-              previous.redirectTo = redactNetUrl(params?.request?.url || '');
+              previous.redirectTo = url;
             }
           }
           const row = this.pushNetwork({
             method: params?.request?.method || 'GET',
-            url: redactNetUrl(params?.request?.url || ''),
+            url,
             status: '',
           });
-          this.noteRequestStart(params?.requestId, params?.type, row);
+          if (!source.sessionId && params?.loaderId) this.networkRowLoaders.set(row, params.loaderId);
+          this.noteRequestStart(requestKey, params?.type, row, {
+            worker: isWorker,
+            sessionId: source.sessionId || '',
+          });
           return;
         }
         if (method === 'Network.responseReceived') {
+          const requestKey = networkRequestKey(source.sessionId, params?.requestId);
+          if (this.discardedRequestIds.has(requestKey)) return;
+          const childSession = source.sessionId ? this.childSessions.get(source.sessionId) : null;
+          if (source.sessionId && childSession?.type !== 'service_worker' && childSession?.documentLoaderId !== this.mainDocumentLoaderId) return;
+          const isWorker = isWorkerTargetType(childSession?.type);
           const url = redactNetUrl(params?.response?.url || '');
           const status = params?.response?.status || '';
-          const row = this.pendingRequests?.get(params?.requestId)?.row;
+          const row = this.pendingRequests?.get(requestKey)?.row;
           if (row && this.networkLogs.includes(row)) row.status = status;
-          else this.pushNetwork({ method: '', url, status });
+          else if (row || this.mainDocumentLoaderId === null || isWorker ||
+            (!source.sessionId && params?.loaderId && params.loaderId === this.mainDocumentLoaderId)) {
+            if (this.isDuplicateChildDocumentRequest(source.sessionId, isWorker, params)) return;
+            const responseRow = this.pushNetwork({ method: '', url, status });
+            if (!source.sessionId && params?.loaderId) this.networkRowLoaders.set(responseRow, params.loaderId);
+          }
           return;
         }
         if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
+          const requestKey = networkRequestKey(source.sessionId, params?.requestId);
+          if (this.discardedRequestIds.delete(requestKey)) return;
+          const childSession = source.sessionId ? this.childSessions.get(source.sessionId) : null;
+          if (source.sessionId && childSession?.type !== 'service_worker' && childSession?.documentLoaderId !== this.mainDocumentLoaderId) {
+            this.noteRequestDone(requestKey);
+            return;
+          }
+          const row = this.pendingRequests?.get(requestKey)?.row;
           if (method === 'Network.loadingFailed') {
             const status = params?.errorText || 'failed';
-            const row = this.pendingRequests?.get(params?.requestId)?.row;
             if (row && this.networkLogs.includes(row)) row.status = status;
             else this.pushNetwork({ method: 'ERR', url: row?.url || '', status });
           }
-          this.noteRequestDone(params?.requestId);
+          this.noteRequestDone(requestKey);
+          return;
+        }
+        if (method === 'Network.webSocketCreated') {
+          const requestKey = networkRequestKey(source.sessionId, params?.requestId);
+          if (this.discardedRequestIds.has(requestKey)) return;
+          const childSession = source.sessionId ? this.childSessions.get(source.sessionId) : null;
+          const isWorker = isWorkerTargetType(childSession?.type);
+          const row = this.pushNetwork({
+            method: 'WS',
+            url: redactNetUrl(params?.url || ''),
+            status: '',
+          });
+          if (!source.sessionId && this.mainDocumentLoaderId) this.networkRowLoaders.set(row, this.mainDocumentLoaderId);
+          this.noteRequestStart(requestKey, 'WebSocket', row, {
+            worker: isWorker,
+            sessionId: source.sessionId || '',
+          });
+          return;
+        }
+        if (method === 'Network.webSocketWillSendHandshakeRequest') {
+          const requestKey = networkRequestKey(source.sessionId, params?.requestId);
+          if (this.discardedRequestIds.has(requestKey)) return;
+          const existing = this.pendingRequests?.get(requestKey)?.row;
+          if (!existing) {
+            const childSession = source.sessionId ? this.childSessions.get(source.sessionId) : null;
+            const isWorker = isWorkerTargetType(childSession?.type);
+            const row = this.pushNetwork({ method: 'WS', url: '', status: '' });
+            if (!source.sessionId && this.mainDocumentLoaderId) this.networkRowLoaders.set(row, this.mainDocumentLoaderId);
+            this.noteRequestStart(requestKey, 'WebSocket', row, {
+              worker: isWorker,
+              sessionId: source.sessionId || '',
+            });
+          }
+          return;
+        }
+        if (method === 'Network.webSocketHandshakeResponseReceived') {
+          const requestKey = networkRequestKey(source.sessionId, params?.requestId);
+          if (this.discardedRequestIds.has(requestKey)) return;
+          const status = params?.response?.status ?? '';
+          const row = this.pendingRequests?.get(requestKey)?.row;
+          if (row && this.networkLogs.includes(row)) {
+            if (status !== '') row.status = status;
+          } else if (row || this.mainDocumentLoaderId === null) {
+            const responseRow = this.pushNetwork({ method: 'WS', url: row?.url || '', status });
+            if (!source.sessionId && this.mainDocumentLoaderId) this.networkRowLoaders.set(responseRow, this.mainDocumentLoaderId);
+          }
+          return;
+        }
+        if (method === 'Network.webSocketFrameError') {
+          const requestKey = networkRequestKey(source.sessionId, params?.requestId);
+          if (this.discardedRequestIds.has(requestKey)) return;
+          const row = this.pendingRequests?.get(requestKey)?.row;
+          if (row && this.networkLogs.includes(row)) {
+            const error = params?.errorMessage || 'failed';
+            if (row.status === '' || row.status == null) row.status = error;
+            else row.error = error;
+          }
+          return;
+        }
+        if (method === 'Network.webSocketClosed') {
+          const requestKey = networkRequestKey(source.sessionId, params?.requestId);
+          if (this.discardedRequestIds.delete(requestKey)) return;
+          const row = this.pendingRequests?.get(requestKey)?.row;
+          if (row && this.networkLogs.includes(row)) row.closed = true;
+          this.noteRequestDone(requestKey);
           return;
         }
         if (method === 'Page.downloadWillBegin') {
@@ -2195,7 +2801,9 @@ export class CdpController {
           const info = params?.targetInfo || {};
           const sessionId = params?.sessionId;
           if (!sessionId) return;
-          if (info.type !== 'iframe' && info.type !== 'page') return;
+          const isFrame = isFrameTargetType(info.type);
+          const isWorker = isWorkerTargetType(info.type);
+          if (!isFrame && !isWorker) return;
           const known = this.childSessions.get(sessionId);
           if (known?.autoAttach) {
             if (info.url) known.url = info.url;
@@ -2205,30 +2813,62 @@ export class CdpController {
             sessionId,
             url: info.url || '',
             type: info.type,
+            documentLoaderId: source.sessionId
+              ? this.childSessions.get(source.sessionId)?.documentLoaderId
+              : this.mainDocumentLoaderId,
             autoAttach: true,
           });
           const child = { tabId, sessionId };
           this.sendCommand(child, 'Runtime.enable').catch(logIgnored);
-          this.sendCommand(child, 'Page.enable').catch(logIgnored);
-          this.sendCommand(child, 'Target.setAutoAttach', {
-            autoAttach: true,
-            waitForDebuggerOnStart: false,
-            flatten: true,
-          }).catch(logIgnored);
+          this.sendCommand(child, 'Network.enable').catch(logIgnored);
+          if (!isWorker) {
+            this.sendCommand(child, 'Page.enable').catch(logIgnored);
+            this.sendCommand(child, 'Target.setAutoAttach', {
+              autoAttach: true,
+              waitForDebuggerOnStart: false,
+              flatten: true,
+            }).catch(logIgnored);
+          }
           return;
         }
         if (method === 'Target.detachedFromTarget') {
-          if (params?.sessionId) this.childSessions.delete(params.sessionId);
+          const detachedId = params?.sessionId;
+          if (detachedId) {
+            this.childSessions.delete(detachedId);
+            this.clearSessionRequests(detachedId);
+            this.clearPendingDialog({ tabId, sessionId: detachedId });
+          }
         }
       };
       chrome.debugger.onEvent.addListener(this._boundEvent);
     }
     if (chrome.debugger.onDetach?.addListener) {
       this._boundDetach = (source) => {
-        if (!source || source.tabId !== tabId) return;
-        this.noteExternalDetach(tabId);
+        if (!source) return;
+        if (source.tabId === tabId) {
+          this.noteExternalDetach(tabId);
+          return;
+        }
+        this.forgetPopupTab(source.tabId);
       };
       chrome.debugger.onDetach.addListener(this._boundDetach);
+    }
+    if (typeof chrome !== 'undefined' && chrome.tabs?.onCreated?.addListener) {
+      this._boundTabCreated = (tab) => {
+        if (!tab || !Number.isInteger(tab.id)) return;
+        if (tab.openerTabId === tabId || this.popupTabs?.has(tab.openerTabId)) {
+          const initialUrl = tab.url || tab.pendingUrl || '';
+          if (initialUrl) this.popupTabUrls?.set(tab.id, initialUrl);
+          void this.attachPopupTab(tab.id, tabId, session);
+        }
+      };
+      chrome.tabs.onCreated.addListener(this._boundTabCreated);
+    }
+    if (typeof chrome !== 'undefined' && chrome.tabs?.onRemoved?.addListener) {
+      this._boundTabRemoved = (removedTabId) => {
+        this.forgetPopupTab(removedTabId);
+      };
+      chrome.tabs.onRemoved.addListener(this._boundTabRemoved);
     }
 
     await this.sendCommand(target, 'Page.enable').catch(logIgnored);
@@ -2242,6 +2882,123 @@ export class CdpController {
     return token;
   }
 
+  dialogTargetKey(target) {
+    return `${target?.tabId ?? ''}:${target?.sessionId || ''}`;
+  }
+
+  currentPendingDialogEntry() {
+    if (!this.pendingDialogs?.size) return null;
+    let last = null;
+    for (const entry of this.pendingDialogs.values()) last = entry;
+    return last;
+  }
+
+  get pendingDialog() {
+    if (this._manualPendingDialog) return this._manualPendingDialog;
+    return this.currentPendingDialogEntry()?.dialog || null;
+  }
+
+  set pendingDialog(value) {
+    if (!value) {
+      this._manualPendingDialog = null;
+      this.pendingDialogs?.clear();
+      this.pendingDialogTarget = null;
+      return;
+    }
+    if (this.session?.tabId != null) {
+      this._manualPendingDialog = null;
+      const target = { tabId: this.session.tabId };
+      const key = this.dialogTargetKey(target);
+      this.pendingDialogs.delete(key);
+      this.pendingDialogs.set(key, { target, dialog: value });
+      this.pendingDialogTarget = target;
+      return;
+    }
+    this._manualPendingDialog = value;
+  }
+
+  clearPendingDialog(target = null) {
+    if (!target) {
+      this._manualPendingDialog = null;
+      this.pendingDialogs.clear();
+      this.pendingDialogTarget = null;
+      this.cachedFingerprint = '';
+      this.cachedSnapshot = null;
+      return;
+    }
+    let removed = false;
+    if ('sessionId' in target) {
+      removed = this.pendingDialogs.delete(this.dialogTargetKey(target));
+    } else {
+      for (const [key, entry] of this.pendingDialogs) {
+        if (entry.target.tabId === target.tabId) {
+          this.pendingDialogs.delete(key);
+          removed = true;
+        }
+      }
+    }
+    if (!removed) return;
+    this.pendingDialogTarget = this.currentPendingDialogEntry()?.target || null;
+    this.cachedFingerprint = '';
+    this.cachedSnapshot = null;
+  }
+
+  forgetPopupTab(popupTabId) {
+    if (!this.popupTabs?.delete(popupTabId)) return;
+    this.popupTabUrls?.delete(popupTabId);
+    this.clearPendingDialog({ tabId: popupTabId });
+  }
+
+  async attachPopupTab(popupTabId, ownerTabId, session) {
+    if (!Number.isInteger(popupTabId) || popupTabId === ownerTabId) return;
+    if (!this.session || this.session !== session || this.session.tabId !== ownerTabId) return;
+    if (this.popupTabs.has(popupTabId)) return;
+    this.popupTabs.add(popupTabId);
+    const target = { tabId: popupTabId };
+    let abandoned = false;
+    let attachedByUs = false;
+    try {
+      await this.invokeDebugger(async () => {
+        await chrome.debugger.attach(target, '1.3');
+        if (abandoned) {
+          await ignoreErrorAsync(() => chrome.debugger.detach(target));
+          return;
+        }
+        attachedByUs = true;
+      }, 'attach');
+    } catch (err) {
+      abandoned = true;
+      const msg = String(err?.message || err);
+      if (!/already/i.test(msg)) {
+        this.popupTabs.delete(popupTabId);
+        this.popupTabUrls?.delete(popupTabId);
+        return;
+      }
+    }
+    if (!this.session || this.session !== session || this.session.tabId !== ownerTabId || !this.popupTabs.has(popupTabId)) {
+      this.popupTabs.delete(popupTabId);
+      this.popupTabUrls?.delete(popupTabId);
+      if (attachedByUs) await ignoreErrorAsync(() => chrome.debugger.detach(target));
+      return;
+    }
+    if (!this.popupTabUrls?.has(popupTabId) && typeof chrome !== 'undefined' && chrome.tabs?.get) {
+      void ignoreErrorAsync(() => chrome.tabs.get(popupTabId), null).then((tab) => {
+        const tabUrl = tab?.url || tab?.pendingUrl || '';
+        if (tabUrl && this.popupTabs?.has(popupTabId) && !this.popupTabUrls?.has(popupTabId)) {
+          this.popupTabUrls.set(popupTabId, tabUrl);
+        }
+      });
+    }
+    try {
+      await this.sendCommand(target, 'Page.enable');
+    } catch (err) {
+      this.popupTabs.delete(popupTabId);
+      this.popupTabUrls?.delete(popupTabId);
+      if (attachedByUs) await ignoreErrorAsync(() => chrome.debugger.detach(target));
+      console.warn('[cdp-controller] popup Page.enable failed:', err?.message || err);
+    }
+  }
+
   forgetDebuggerListeners() {
     if (this._boundEvent && chrome.debugger?.onEvent?.removeListener) {
       ignoreError(() => chrome.debugger.onEvent.removeListener(this._boundEvent));
@@ -2250,6 +3007,14 @@ export class CdpController {
     if (this._boundDetach && chrome.debugger?.onDetach?.removeListener) {
       ignoreError(() => chrome.debugger.onDetach.removeListener(this._boundDetach));
       this._boundDetach = null;
+    }
+    if (this._boundTabCreated && typeof chrome !== 'undefined' && chrome.tabs?.onCreated?.removeListener) {
+      ignoreError(() => chrome.tabs.onCreated.removeListener(this._boundTabCreated));
+      this._boundTabCreated = null;
+    }
+    if (this._boundTabRemoved && typeof chrome !== 'undefined' && chrome.tabs?.onRemoved?.removeListener) {
+      ignoreError(() => chrome.tabs.onRemoved.removeListener(this._boundTabRemoved));
+      this._boundTabRemoved = null;
     }
   }
 
@@ -2260,8 +3025,13 @@ export class CdpController {
 
   noteExternalDetach(tabId) {
     if (!this.session || this.session.tabId !== tabId) return;
+    const popupTabIds = [...(this.popupTabs || [])];
     this.forgetDebuggerListeners();
     this.clearAttachedSession();
+    for (const popupTabId of popupTabIds) {
+      void ignoreErrorAsync(() => chrome.debugger.detach({ tabId: popupTabId }));
+    }
+    this.onSessionChange?.(tabId, false);
   }
 
   async clearRefs(target) {
@@ -2285,9 +3055,11 @@ export class CdpController {
     };
     const clears = [
       ignoreErrorAsync(sameProcessFrames),
-      ...[...(this.childSessions?.values() || [])].map((child) => ignoreErrorAsync(() => (
-        this.evaluate({ tabId: target.tabId, sessionId: child.sessionId }, expression)
-      ))),
+      ...[...(this.childSessions?.values() || [])]
+        .filter((child) => isFrameTargetType(child.type))
+        .map((child) => ignoreErrorAsync(() => (
+          this.evaluate({ tabId: target.tabId, sessionId: child.sessionId }, expression)
+        ))),
     ];
     let timer;
     const expired = new Promise((resolve) => { timer = setTimeout(resolve, REF_CLEANUP_TIMEOUT_MS); });
@@ -2300,10 +3072,14 @@ export class CdpController {
     const session = this.session;
     if (session) await ignoreErrorAsync(() => this.clearRefs(session.target));
     if (this.session !== session) return;
+    const popupTabIds = [...(this.popupTabs || [])];
     this.forgetDebuggerListeners();
     if (!session) return;
     this.clearAttachedSession();
-    await ignoreErrorAsync(() => this.invokeDebugger(() => chrome.debugger.detach(session.target), 'detach'));
+    await Promise.all([
+      ignoreErrorAsync(() => this.invokeDebugger(() => chrome.debugger.detach(session.target), 'detach')),
+      ...popupTabIds.map((popupTabId) => ignoreErrorAsync(() => chrome.debugger.detach({ tabId: popupTabId }))),
+    ]);
     this.onSessionChange?.(session.tabId, false);
   }
 
@@ -2378,12 +3154,24 @@ export class CdpController {
     return Boolean(this.pendingDialog) && target?.tabId === this.session?.tabId;
   }
 
+  dialogOriginLabel(dialog) {
+    const originTabId = dialog?.tabId;
+    if (originTabId == null || originTabId === this.session?.tabId) return '';
+    const originUrl = dialog?.url ? redactNetUrl(dialog.url) : '';
+    return ` [tab ${originTabId}${originUrl ? `: ${originUrl}` : ''}]`;
+  }
+
   dialogOpenedError(dialog, alreadyOpen) {
-    const err = new Error(`dialog opened: ${dialog?.type || 'alert'} "${dialog?.message || ''}"`);
+    const origin = this.dialogOriginLabel(dialog);
+    const err = new Error(`dialog opened${origin}: ${dialog?.type || 'alert'} "${dialog?.message || ''}"`);
     err.isDialogOpened = true;
     err.alreadyOpen = alreadyOpen;
     err.dialog = dialog;
     return err;
+  }
+
+  targetCrashedError(method) {
+    return new Error(method ? `탭 렌더러 충돌: ${method}` : '탭 렌더러 충돌');
   }
 
   sendCommand(target, method, params = {}, timeoutMs = this.commandTimeoutMs, { deadline, signal } = {}) {
@@ -2400,13 +3188,19 @@ export class CdpController {
         reject(signal?.aborted ? abortError() : timeoutError());
         return;
       }
-      const watchDialog = !DIALOG_EXEMPT_METHODS.has(method) && target?.tabId === this.session?.tabId;
+      const sameSessionTab = Boolean(this.session && target?.tabId === this.session.tabId);
+      if (sameSessionTab && this.sessionCrashed) {
+        reject(this.targetCrashedError(method));
+        return;
+      }
+      const watchDialog = !DIALOG_EXEMPT_METHODS.has(method) && sameSessionTab;
       if (watchDialog && this.pendingDialog) {
         reject(this.dialogOpenedError(this.pendingDialog, true));
         return;
       }
       let settled = false;
       let onDialog = null;
+      let crashWaiter = null;
       const onAbort = () => finish(reject, abortError());
       const timer = setTimeout(() => finish(reject, timeoutError()), Math.min(timeoutMs, remaining));
       const finish = (fn, value) => {
@@ -2414,11 +3208,19 @@ export class CdpController {
         settled = true;
         clearTimeout(timer);
         if (onDialog) this._dialogWaiters.delete(onDialog);
+        if (crashWaiter) this._crashWaiters.delete(crashWaiter);
         signal?.removeEventListener('abort', onAbort);
         if (fn === reject && value instanceof Error) value.message = this.secretVault.redact(value.message);
         fn(value);
       };
       signal?.addEventListener('abort', onAbort, { once: true });
+      if (sameSessionTab) {
+        crashWaiter = {
+          sessionId: target?.sessionId || '',
+          reject: () => finish(reject, this.targetCrashedError(method)),
+        };
+        this._crashWaiters.add(crashWaiter);
+      }
       if (watchDialog) {
         onDialog = (dialog) => finish(reject, this.dialogOpenedError(dialog, false));
         this._dialogWaiters.add(onDialog);
@@ -2439,11 +3241,15 @@ export class CdpController {
 
   dialogOutcome(err) {
     if (!err?.isDialogOpened) return null;
-    const detail = `dialog opened: ${err.dialog?.type || 'alert'} "${err.dialog?.message || ''}"`;
+    const origin = this.dialogOriginLabel(err.dialog);
+    const detail = `dialog opened${origin}: ${err.dialog?.type || 'alert'} "${err.dialog?.message || ''}"`;
+    const extra = origin
+      ? { tabId: err.dialog.tabId, ...(err.dialog.url ? { url: redactNetUrl(err.dialog.url) } : {}) }
+      : {};
     if (err.alreadyOpen) {
-      return { ok: false, reason: 'dialog_open', detail: `${detail} (action not performed; answer it with a dialog action)` };
+      return { ok: false, reason: 'dialog_open', detail: `${detail} (action not performed; answer it with a dialog action)`, ...extra };
     }
-    return { ok: true, dialog: true, detail };
+    return { ok: true, dialog: true, detail, ...extra };
   }
 
   async evaluate(target, expression, { userGesture = false, contextId, timeoutMs = this.commandTimeoutMs, deadline, signal } = {}) {
@@ -2463,22 +3269,6 @@ export class CdpController {
     return result?.result?.value;
   }
 
-  async captureJpeg(target, quality, maxLen, timeoutMs = this.commandTimeoutMs) {
-    let q = quality;
-    let data = '';
-    while (q >= 25) {
-      const shot = await this.sendCommand(target, 'Page.captureScreenshot', {
-        format: 'jpeg',
-        quality: q,
-        captureBeyondViewport: false,
-      }, timeoutMs);
-      data = shot?.data || '';
-      if (!maxLen || data.length <= maxLen) return data;
-      q -= 15;
-    }
-    return '';
-  }
-
   async capturePanelShot(tabId) {
     if (this.panelShotTimeouts >= 2) return '';
     return this.withSession(tabId, async (target) => {
@@ -2488,9 +3278,24 @@ export class CdpController {
           returnByValue: true,
         }, this.panelShotTimeoutMs);
         if (visibility?.result?.value === 'hidden') return '';
-        const image = await this.captureJpeg(target, 40, 250000, this.panelShotTimeoutMs);
+        const clip = await this.#captureViewportClip(target, PANEL_SHOT_MAX_SIDE);
+        if (!clip) return '';
+        for (const quality of [40, 25]) {
+          const shot = await this.sendCommand(target, 'Page.captureScreenshot', {
+            format: 'jpeg',
+            quality,
+            captureBeyondViewport: false,
+            clip,
+          }, this.panelShotTimeoutMs);
+          const data = shot?.data || '';
+          if (data.length <= PANEL_SHOT_MAX_LENGTH) {
+            this.panelShotTimeouts = 0;
+            return data;
+          }
+        }
         this.panelShotTimeouts = 0;
-        return image || '';
+        console.warn(`Panel screenshot exceeded the ${PANEL_SHOT_MAX_LENGTH}-character limit at JPEG quality 25.`);
+        return '';
       } catch (error) {
         if (error.isCommandTimeout) this.panelShotTimeouts += 1;
         return '';
@@ -2498,33 +3303,39 @@ export class CdpController {
     });
   }
 
+  async #captureViewportClip(target, maxSide) {
+    const [metrics, dprResult] = await Promise.all([
+      this.sendCommand(target, 'Page.getLayoutMetrics', {}, this.panelShotTimeoutMs),
+      this.sendCommand(target, 'Runtime.evaluate', {
+        expression: 'window.devicePixelRatio',
+        returnByValue: true,
+      }, this.panelShotTimeoutMs).catch(() => null),
+    ]);
+    const view = metrics?.cssVisualViewport || {};
+    const width = Math.round(view.clientWidth || 0);
+    const height = Math.round(view.clientHeight || 0);
+    if (width <= 0 || height <= 0) return null;
+    const evaluatedDpr = Number(dprResult?.result?.value);
+    const layoutDpr = metrics?.visualViewport?.clientWidth > 0
+      ? metrics.visualViewport.clientWidth / view.clientWidth
+      : 1;
+    const dpr = Number.isFinite(evaluatedDpr) && evaluatedDpr > 0
+      ? evaluatedDpr
+      : (Number.isFinite(layoutDpr) && layoutDpr > 0 ? layoutDpr : 1);
+    const scale = Math.min(1, maxSide / (Math.max(width, height) * dpr));
+    return { x: view.pageX || 0, y: view.pageY || 0, width, height, scale };
+  }
+
   async captureModelShot(tabId) {
     return this.withSession(tabId, async (target) => {
       try {
-        const [metrics, dprResult] = await Promise.all([
-          this.sendCommand(target, 'Page.getLayoutMetrics', {}, this.panelShotTimeoutMs),
-          this.sendCommand(target, 'Runtime.evaluate', {
-            expression: 'window.devicePixelRatio',
-            returnByValue: true,
-          }, this.panelShotTimeoutMs).catch(() => null),
-        ]);
-        const view = metrics?.cssVisualViewport || {};
-        const width = Math.round(view.clientWidth || 0);
-        const height = Math.round(view.clientHeight || 0);
-        if (width <= 0 || height <= 0) return '';
-        const evaluatedDpr = Number(dprResult?.result?.value);
-        const layoutDpr = view.clientWidth > 0 && metrics?.visualViewport?.clientWidth > 0
-          ? metrics.visualViewport.clientWidth / view.clientWidth
-          : 1;
-        const dpr = Number.isFinite(evaluatedDpr) && evaluatedDpr > 0
-          ? evaluatedDpr
-          : (Number.isFinite(layoutDpr) && layoutDpr > 0 ? layoutDpr : 1);
-        const scale = Math.min(1, MODEL_SCREEN_MAX_SIDE / (Math.max(width, height) * dpr));
+        const clip = await this.#captureViewportClip(target, MODEL_SCREEN_MAX_SIDE);
+        if (!clip) return '';
         const shot = await this.sendCommand(target, 'Page.captureScreenshot', {
           format: 'jpeg',
           quality: MODEL_SCREEN_JPEG_QUALITY,
           captureBeyondViewport: false,
-          clip: { x: view.pageX || 0, y: view.pageY || 0, width, height, scale },
+          clip,
         }, this.panelShotTimeoutMs);
         return shot?.data || '';
       } catch (_) {
@@ -2705,6 +3516,8 @@ export class CdpController {
         frameUrl: child.url || '',
       });
     }
+    const isBlankCandidate = (cand) => !cand.frameUrl || cand.frameUrl === 'about:blank';
+    rawCandidates.sort((a, b) => Number(isBlankCandidate(a)) - Number(isBlankCandidate(b)));
 
     const labelOf = (cand) => cand.frameUrl || cand.frame?.id || cand.child?.sessionId || 'frame';
 
@@ -2757,7 +3570,7 @@ export class CdpController {
         if (frameId && readingFrames.has(frameId)) return { skipped: true };
         if (frameId) readingFrames.add(frameId);
         const value = await visit(scope, meta);
-        return { ok: true, value, scope, meta };
+        return { ok: true, value, scope, meta, isBlank: isBlankCandidate(cand) };
       };
       try {
         return await withTimeBudget(read(), timeoutMs);
@@ -2772,7 +3585,8 @@ export class CdpController {
     const sessionFrames = new Set();
     const outcomes = new Map();
     let nextIndex = 0;
-    let successCount = 0;
+    let realSuccessCount = 0;
+    let blankSuccessCount = 0;
     let stopped = false;
 
     const unknownChildUrl = (cand) => cand.type === 'childSession' && (!cand.frameUrl || cand.frameUrl === 'about:blank');
@@ -2785,6 +3599,11 @@ export class CdpController {
         const cand = rawCandidates[index];
         if (!unknownChildUrl(cand) && !filter(cand.frameUrl)) continue;
         if (coveredChild(cand)) continue;
+        if (isBlankCandidate(cand) && filter(cand.frameUrl)) {
+          if (blankSuccessCount >= MAX_CHILD_FRAMES) continue;
+        } else if (realSuccessCount >= MAX_CHILD_FRAMES) {
+          continue;
+        }
         if (cand.type === 'childSession') seenSessions.add(cand.child.sessionId);
         return index;
       }
@@ -2792,13 +3611,14 @@ export class CdpController {
     };
 
     const worker = async () => {
-      while (!stopped && successCount < MAX_CHILD_FRAMES) {
+      while (!stopped) {
         const index = pickNext();
         if (index < 0) return;
         const outcome = await readCandidate(rawCandidates[index]);
         outcomes.set(index, outcome);
         if (!outcome.ok) continue;
-        successCount += 1;
+        if (outcome.isBlank) blankSuccessCount += 1;
+        else realSuccessCount += 1;
         if (outcome.value === true) stopped = true;
       }
     };
@@ -2806,20 +3626,28 @@ export class CdpController {
 
     const unread = [];
     const results = [];
+    let realCount = 0;
+    let blankCount = 0;
     let halt = false;
     for (let index = 0; index < rawCandidates.length; index += 1) {
       const outcome = outcomes.get(index);
       if (!outcome || outcome.skipped) continue;
       if (halt) continue;
+      const cand = rawCandidates[index];
       if (!outcome.ok) {
-        const cand = rawCandidates[index];
         if (cand.type === 'frame' && sessionFrames.has(cand.frame.id)) continue;
         unread.push(outcome.unread);
         continue;
       }
-      if (results.length >= MAX_CHILD_FRAMES) {
-        unread.push(labelOf(rawCandidates[index]));
-        continue;
+      if (outcome.isBlank) {
+        if (blankCount >= MAX_CHILD_FRAMES) continue;
+        blankCount += 1;
+      } else {
+        if (realCount >= MAX_CHILD_FRAMES) {
+          unread.push(labelOf(cand));
+          continue;
+        }
+        realCount += 1;
       }
       results.push(outcome);
       if (outcome.value === true) halt = true;
@@ -2831,6 +3659,7 @@ export class CdpController {
         if (!unknownChildUrl(cand) && !filter(cand.frameUrl)) continue;
         if (cand.type === 'frame' && sessionFrames.has(cand.frame.id)) continue;
         if (coveredChild(cand)) continue;
+        if (isBlankCandidate(cand) && filter(cand.frameUrl)) continue;
         unread.push(labelOf(cand));
       }
     }
@@ -3111,7 +3940,7 @@ export class CdpController {
         refBase: job.refBases[0],
         refBases: job.refBases,
         frameContext: job.frameContext,
-      }) || {};
+      }, job.knownRoles) || {};
     };
     try {
       await withTimeBudget(read(), FRAME_READ_TIMEOUT_MS);
@@ -3120,11 +3949,16 @@ export class CdpController {
     }
   }
 
-  async collectChildFrames(target, snapshot) {
+  async collectChildFrames(target, snapshot, frameRoles) {
     const { visited, unread, results, frameParents = new Map() } = await this.eachChildFrame(target, {
       filter: (frameUrl) => shouldReadChildFrame(frameUrl, snapshot.url, snapshot.crossOriginFrames),
       timeoutMs: FRAME_READ_TIMEOUT_MS,
-    }, async (scope, meta) => ({ scope, meta, refBases: [] }));
+    }, async (scope, meta) => ({
+      scope,
+      meta,
+      refBases: [],
+      knownRoles: frameRoles?.get(scope.contextId ?? scope.target.sessionId),
+    }));
 
     const contexts = new Map();
     const jobs = results.map((item) => ({ ...item.value, frameParents, contexts, viewport: snapshot.viewport }));
@@ -3139,6 +3973,7 @@ export class CdpController {
     }
 
     for (const job of jobs) {
+      if (job.inner?.customRoleIncomplete) snapshot.customRoleIncomplete = true;
       if (job.failed) {
         unread.push(job.meta.url || job.meta.frameId || job.meta.sessionId || 'frame');
         continue;
@@ -3167,7 +4002,13 @@ export class CdpController {
     if (!this.dialogBlocksTarget(target)) return { blockingDialog: null, dialogMessage: '', dialogType: '' };
     const dialogType = this.pendingDialog.type || 'alert';
     const dialogMessage = this.pendingDialog.message || '';
-    return { blockingDialog: { type: dialogType, message: dialogMessage }, dialogMessage, dialogType };
+    const originTabId = this.pendingDialog.tabId;
+    const isPopup = originTabId != null && originTabId !== this.session?.tabId;
+    const originUrl = isPopup && this.pendingDialog.url ? redactNetUrl(this.pendingDialog.url) : '';
+    const blockingDialog = isPopup
+      ? { type: dialogType, message: dialogMessage, tabId: originTabId, ...(originUrl ? { url: originUrl } : {}) }
+      : { type: dialogType, message: dialogMessage };
+    return { blockingDialog, dialogMessage, dialogType };
   }
 
   async dialogSnapshot(tabId, target) {
@@ -3199,7 +4040,7 @@ export class CdpController {
     return {
       url,
       title,
-      visibleText: `[JavaScript dialog open (${dialogFields.dialogType}): ${dialogFields.dialogMessage}]`,
+      visibleText: `[JavaScript dialog open${this.dialogOriginLabel(this.pendingDialog)} (${dialogFields.dialogType}): ${dialogFields.dialogMessage}]`,
       interactiveElements: [],
       overflowNote: '',
       siteTools: [],
@@ -3241,11 +4082,16 @@ export class CdpController {
     const scoped = await this.scopeFor(target);
     let fingerprint = '';
     let discovery = null;
+    const frameRoles = new Map();
     try {
       const script = PAGE_FINGERPRINT_EXTERNAL_SCRIPT;
       const page = await this.evaluateScoped(target, {}, script, scoped);
       const pageFp = page?.fingerprint;
-      const frameFp = [...(this.childSessions?.values() || [])].map((child) => child.url || '').sort().join(',');
+      const frameFp = [...(this.childSessions?.values() || [])]
+        .filter((child) => isFrameTargetType(child.type))
+        .map((child) => child.url || '')
+        .sort()
+        .join(',');
       const keys = [];
       let complete = Boolean(pageFp);
       if (complete && page.needsExternalFrames) {
@@ -3261,6 +4107,7 @@ export class CdpController {
           if (inner?.roleCandidateCount) {
             const childRoles = await this.discoverCustomRoles(scope);
             if (childRoles.signature == null) complete = false;
+            else frameRoles.set(scope.contextId ?? scope.target.sessionId, childRoles);
             childSignature = childRoles.signature || '';
           }
           externalFrameUrls.push(...(inner?.externalFrameUrls || []));
@@ -3298,17 +4145,17 @@ export class CdpController {
       Object.assign(scoped, await this.scopeFor(target));
       snapshot = await this.readDomSnapshot(scoped, { stableRefs: true }) || {};
     }
-    if (snapshot.customRoleIncomplete) {
-      fingerprint = '';
-      delete snapshot.customRoleIncomplete;
-    }
     snapshot.interactiveElements = snapshot.interactiveElements || [];
     snapshot.siteTools = siteToolNames;
 
     if (snapshot.pdfViewer) {
       snapshot.overflowNote = [snapshot.overflowNote, PDF_VIEWER_NOTE].filter(Boolean).join('\n');
     } else {
-      await this.collectChildFrames(target, snapshot).catch(logIgnored);
+      await this.collectChildFrames(target, snapshot, frameRoles).catch(logIgnored);
+    }
+    if (snapshot.customRoleIncomplete) {
+      fingerprint = '';
+      delete snapshot.customRoleIncomplete;
     }
 
     Object.assign(snapshot, this.blockingDialogFields(target));
@@ -3401,8 +4248,7 @@ export class CdpController {
   }
 
   async dispatchClick(target, x, y, { button = 'left', clickCount = 1, modifiers } = {}) {
-    if (![x, y].every((value) => (typeof value === 'number' || (typeof value === 'string' && value.trim() !== ''))
-      && Number.isFinite(Number(value)))) {
+    if (!isClickCoordinate(x) || !isClickCoordinate(y)) {
       return { ok: false, reason: 'bad_point' };
     }
     const px = Math.round(Number(x));
@@ -3445,8 +4291,11 @@ export class CdpController {
         if (!error.isCommandTimeout) throw error;
       });
     };
+    const release = () => this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: endX, y: endY, button: 'left', clickCount: 1, buttons: 0 });
+    let buttonDown = false;
     try {
       await move({ type: 'mouseMoved', x: startX, y: startY });
+      buttonDown = true;
       await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: startX, y: startY, button: 'left', clickCount: 1, buttons: 1 });
       for (let i = 1; i <= steps; i += 1) {
         const x = Math.round(startX + ((endX - startX) * i) / steps);
@@ -3463,18 +4312,41 @@ export class CdpController {
           await this.sendCommand(target, 'Input.dispatchDragEvent', { type, x: endX, y: endY, data: intercept.data });
         }
       }
-      await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: endX, y: endY, button: 'left', clickCount: 1, buttons: 0 });
+      buttonDown = false;
+      await release();
       const mode = html5 ? 'html5 drag dispatched' : 'mouse drag only';
       return { ok: true, detail: `dragged to ${endX},${endY} (${mode})` };
+    } catch (error) {
+      if (buttonDown) await release().catch(logIgnored);
+      throw error;
     } finally {
       await this.sendCommand(target, 'Input.setInterceptDrags', { enabled: false }).catch(logIgnored);
     }
   }
 
+  async dispatchClickInView(target, x, y, options = {}) {
+    if (!isClickCoordinate(x) || !isClickCoordinate(y)) return { ok: false, reason: 'bad_point' };
+    const px = Math.round(Number(x));
+    const py = Math.round(Number(y));
+    let viewport = null;
+    try {
+      viewport = await this.evaluate(target, '({ width: innerWidth, height: innerHeight })');
+    } catch (err) {
+      if (err?.isDialogOpened) throw err;
+    }
+    if (!Number.isFinite(viewport?.width) || viewport.width <= 0 || !Number.isFinite(viewport?.height) || viewport.height <= 0) {
+      return { ok: false, reason: 'viewport_unavailable' };
+    }
+    if (px < 0 || py < 0 || px >= viewport.width || py >= viewport.height) {
+      return { ok: false, reason: 'out_of_view' };
+    }
+    return this.dispatchClick(target, px, py, options);
+  }
+
   async click(tabId, { ref, frameId, sessionId, x, y, button, clickCount, modifiers }) {
     return this.withSession(tabId, async (target) => {
       if (!ref && x != null && y != null) {
-        return this.dispatchClick(target, x, y, { button, clickCount, modifiers });
+        return this.dispatchClickInView(target, x, y, { button, clickCount, modifiers });
       }
       const point = await this.resolveRefPoint(target, { ref, frameId, sessionId, rejectDisabled: true });
       if (!point.ok) return point;
@@ -3538,6 +4410,21 @@ export class CdpController {
     });
   }
 
+  async clearFileInput(target, { nodeId, objectId }) {
+    await this.sendCommand(target, 'DOM.setFileInputFiles', { nodeId, files: [] }).catch((err) => {
+      if (err?.isDialogOpened) throw err;
+      logIgnored(err);
+    });
+    await this.sendCommand(target, 'Runtime.callFunctionOn', {
+      objectId,
+      functionDeclaration: 'function() { if (this.files && this.files.length) this.value = ""; }',
+      returnByValue: true,
+    }).catch((err) => {
+      if (err?.isDialogOpened) throw err;
+      logIgnored(err);
+    });
+  }
+
   async upload(tabId, { ref, path, files, sessionId, frameId, allowedContext } = {}) {
     const list = [];
     if (Array.isArray(files)) {
@@ -3580,7 +4467,7 @@ export class CdpController {
         if (!node?.nodeId) return { ok: false, reason: 'not_found' };
         const inputInfo = await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
           objectId,
-          functionDeclaration: 'function() { return { multiple: !!this.multiple, accept: this.getAttribute("accept") || "" }; }',
+          functionDeclaration: 'function() { return { multiple: !!this.multiple, webkitdirectory: !!this.webkitdirectory, accept: this.getAttribute("accept") || "" }; }',
           returnByValue: true,
         }).catch((err) => {
           if (err?.isDialogOpened) throw err;
@@ -3589,7 +4476,7 @@ export class CdpController {
         const info = inputInfo?.result?.value;
         if (!info) return { ok: false, reason: 'upload_not_applied' };
         if (!info.multiple && clean.length > 1) return { ok: false, reason: 'multiple_not_allowed' };
-        if (findUploadAcceptMismatch(clean, info.accept)) return { ok: false, reason: 'file_type_not_accepted' };
+        if (!info.webkitdirectory && findUploadAcceptMismatch(clean, info.accept)) return { ok: false, reason: 'file_type_not_accepted' };
         const tracking = await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
           objectId,
           functionDeclaration: `function() {
@@ -3610,22 +4497,55 @@ export class CdpController {
         }
         const applied = await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
           objectId: trackerId,
-          functionDeclaration: `function() {
+          functionDeclaration: `async function() {
             const input = this.input;
+            const attached = Array.from(input.files || []);
+            let allReadable = attached.length > 0;
+            for (const file of attached) {
+              if (typeof file?.stream !== 'function') {
+                allReadable = false;
+                break;
+              }
+              let reader = null;
+              try {
+                reader = file.stream().getReader();
+                await reader.read();
+              } catch (_) {
+                allReadable = false;
+                break;
+              } finally {
+                if (reader) {
+                  try { await reader.cancel(); } catch (_) {}
+                }
+              }
+            }
             return {
-              count: input.files ? input.files.length : 0,
+              count: attached.length,
+              allReadable,
+              fileNames: attached.map((file) => String(file.name || '')),
+              relativeRoots: attached.map((file) => String(file.webkitRelativePath || '').split('/')[0] || file.name || ''),
               changed: this.changed,
               target: { id: input.id || '', name: input.name || '', ref: input.getAttribute('data-agy-ref') || '' },
             };
           }`,
           returnByValue: true,
+          awaitPromise: true,
         }).catch((err) => {
           if (err?.isDialogOpened) throw err;
           return null;
         });
         const result = applied?.result?.value;
-        if (!result?.changed || !Number.isFinite(result.count) || result.count !== clean.length) {
+        if (info.webkitdirectory && result?.fileNames?.length && findUploadAcceptMismatch(result.fileNames, info.accept)) {
+          await this.clearFileInput(scoped.target, { nodeId: node.nodeId, objectId });
+          return { ok: false, reason: 'file_type_not_accepted' };
+        }
+        if (!isUploadApplied(result, clean, info.webkitdirectory)) {
+          await this.clearFileInput(scoped.target, { nodeId: node.nodeId, objectId });
           return { ok: false, reason: 'upload_not_applied' };
+        }
+        if (result.allReadable !== true) {
+          await this.clearFileInput(scoped.target, { nodeId: node.nodeId, objectId });
+          return { ok: false, reason: 'file_not_found' };
         }
         const reported = result.target && typeof result.target === 'object' ? result.target : {};
         const target = {
@@ -3652,7 +4572,7 @@ export class CdpController {
   }
 
   async clickAt(tabId, { x, y }) {
-    return this.withSession(tabId, async (target) => this.dispatchClick(target, x, y));
+    return this.withSession(tabId, async (target) => this.dispatchClickInView(target, x, y));
   }
 
   async inspectPoint(tabId, { x, y }) {
@@ -3806,7 +4726,10 @@ export class CdpController {
         if (err?.isDialogOpened) throw err;
         return { ok: false, reason: 'not_found' };
       }
-      const raw = await this.evaluateScoped(target, scopeOptions, expression, scoped);
+      let raw = await this.evaluateScoped(target, scopeOptions, expression, scoped);
+      if (!ref && !raw?.ok && raw?.reason === 'no_table' && !raw?.hasActiveModal) {
+        raw = await this.findInChildFrames(target, expression) || raw;
+      }
       return formatExtractedTable(raw, { format: kind, maxRows: pageRows, maxLength: pageLength, cursor });
     });
   }
@@ -3823,7 +4746,12 @@ export class CdpController {
   async waitFor(tabId, { ref, text, url, state, timeoutMs, frameId, sessionId, signal } = {}) {
     if (signal?.aborted) return { ok: false, reason: 'aborted' };
     const timeout = clampInt(timeoutMs, 200, 15000, 5000);
-    if (!ref && !String(text || '').trim() && !String(url || '').trim()) {
+    const waitText = String(text || '').trim();
+    const waitUrl = String(url || '');
+    if (state === 'hidden' && !ref && !waitText) {
+      return { ok: false, reason: 'bad_wait', detail: 'wait with state "hidden" requires text or ref' };
+    }
+    if (!ref && !waitText && !waitUrl.trim()) {
       if (timeoutMs === undefined || timeoutMs === null || timeoutMs === '') return { ok: false, reason: 'bad_wait' };
       let timer;
       let onAbort;
@@ -3843,7 +4771,7 @@ export class CdpController {
     return this.withSession(tabId, async (target) => {
       const pending = new AbortController();
       const commandOptions = { deadline, signal: pending.signal };
-      const textOnly = !ref && !String(url || '').trim();
+      const checkChildText = !ref && Boolean(waitText);
       let expression;
       try {
         expression = buildWaitProbeScript({ ref, text, url, state });
@@ -3875,7 +4803,7 @@ export class CdpController {
           ]);
           if (signal?.aborted) return { ok: false, reason: 'aborted' };
           if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
-          if (textOnly) {
+          if (checkChildText && (!waitUrl || probe?.urlMatched)) {
             const present = probe?.present || await this.textInChildFrames(target, text, commandOptions);
             if (signal?.aborted) return { ok: false, reason: 'aborted' };
             if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
@@ -4147,7 +5075,7 @@ export class CdpController {
         throw err;
       }
       if (hit?.ok && typeof hit.x === 'number') {
-        const offset = !scoped.local && frameId ? await this.frameOffset(target, frameId) : { x: 0, y: 0 };
+        const offset = !scoped.local && frameId && !hit.frameOffsetApplied ? await this.frameOffset(target, frameId) : { x: 0, y: 0 };
         const inputTarget = scoped.local ? scoped.target : target;
         if (!(await this.isPageHidden(inputTarget))) {
           await this.sendCommand(inputTarget, 'Input.dispatchMouseEvent', {
@@ -4234,14 +5162,14 @@ export class CdpController {
     if (!this.session || this.session.tabId !== tabId) {
       return { ok: false, reason: !this.session ? 'no_session' : 'tab_mismatch' };
     }
-    const dialog = this.pendingDialog;
+    const entry = this.currentPendingDialogEntry();
+    const dialog = entry?.dialog || this.pendingDialog;
+    const target = entry?.target || this.pendingDialogTarget || this.session.target;
     const params = { accept: accept !== false };
     if (dialog?.type === 'prompt' || promptText) params.promptText = String(promptText || '');
     try {
-      await this.sendCommand(this.session.target, 'Page.handleJavaScriptDialog', params);
-      this.pendingDialog = null;
-      this.cachedFingerprint = '';
-      this.cachedSnapshot = null;
+      await this.sendCommand(target, 'Page.handleJavaScriptDialog', params);
+      this.clearPendingDialog({ tabId: target.tabId, sessionId: target.sessionId || '' });
       return { ok: true, detail: accept === false ? 'dismissed' : 'accepted' };
     } catch (err) {
       return { ok: false, reason: err?.message || 'dialog_failed' };
@@ -4261,11 +5189,12 @@ export class CdpController {
           return { ok: false, reason: 'pdf_failed' };
         }
 
-        const decoded = decodeBase64Pdf(data);
+        const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0;
         const byteLimit = clampInt(maxBytes, 1, MAX_PDF_BYTES, MAX_PDF_BYTES);
-        if (decoded.byteLength > byteLimit) {
+        if (Math.floor(data.length * 3 / 4) - padding > byteLimit) {
           return { ok: false, reason: 'size_limit_exceeded' };
         }
+        const decoded = decodeBase64Pdf(data);
 
         const pages = countPdfPages(decoded.binaryString);
 
@@ -4294,8 +5223,8 @@ export class CdpController {
           guid: `pdf-${Date.now()}`,
           filename: `${safeName} (${pageText})`,
           url: redactedUrl,
-          state: 'completed',
-          received: decoded.byteLength,
+          state: 'unconfirmed',
+          received: 0,
           total: decoded.byteLength,
         };
         this.downloads.push(downloadEntry);
