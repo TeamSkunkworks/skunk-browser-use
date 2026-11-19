@@ -48,7 +48,7 @@ function agyPathRow(status) {
   if (!status) return statusFailedRow('agyPath');
   const path = status.agyPath || t('diag.agyPath.unknown');
   if (!status.installed) return row('agyPath', 'fail', path, t('diag.agyPath.guidance'));
-  return row('agyPath', 'ok', `${path} · ${status.agyVersion || t('diag.version.unknown')}`);
+  return row('agyPath', 'ok', path);
 }
 
 function agyLoginRow(status) {

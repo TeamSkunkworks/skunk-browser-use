@@ -28,7 +28,7 @@ function historyStore({ enabled = true, entries = [], error = null } = {}) {
 }
 
 function readyStatus(extra = {}) {
-  return { installed: true, loggedIn: true, agyPath: '/opt/agy', agyVersion: '1.2.3', availableModels: ['m1', 'm2'], ...extra };
+  return { installed: true, loggedIn: true, agyPath: '/opt/agy', availableModels: ['m1', 'm2'], ...extra };
 }
 
 function runEntry(extra = {}) {
@@ -63,9 +63,9 @@ test('reports all six checks in order when the bridge is connected and agy is re
   });
 });
 
-test('shows the agy path with its version and the model count for a ready agy', async () => {
+test('shows the agy path and the model count for a ready agy', async () => {
   const rows = byKey(await run());
-  assert.equal(rows.agyPath.value, '/opt/agy · 1.2.3');
+  assert.equal(rows.agyPath.value, '/opt/agy');
   assert.match(rows.agyLogin.value, /2/);
 });
 
