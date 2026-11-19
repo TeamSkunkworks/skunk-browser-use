@@ -6411,13 +6411,71 @@ async function testPageReading() {
   assert.strictEqual(areaRead.text, 'line');
   const select = {
     tagName: 'SELECT',
-    value: 'red',
-    innerText: 'Red',
-    textContent: 'Red',
+    value: 'kr',
+    innerText: 'Korea, Republic of',
+    textContent: 'Korea, Republic of',
+    selectedOptions: [{ value: 'kr', label: 'Korea, Republic of', text: 'Korea, Republic of' }],
     getAttribute(name) { return name === 'data-agy-ref' ? '5' : null; },
   };
   const selectRead = new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(select));
-  assert.strictEqual(selectRead.text, 'red', 'select read returns the selected value');
+  assert.strictEqual(selectRead.text, 'Korea, Republic of (value=kr)', 'select read returns visible option text with value when different');
+  const sameSelect = {
+    tagName: 'SELECT',
+    value: 'Red',
+    selectedOptions: [{ value: 'Red', label: 'Red', text: 'Red' }],
+    getAttribute(name) { return name === 'data-agy-ref' ? '5' : null; },
+  };
+  assert.strictEqual(new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(sameSelect)).text, 'Red', 'select read omits value when identical to visible text');
+  const multiSelect = {
+    tagName: 'SELECT',
+    value: 'kr',
+    selectedOptions: [
+      { value: 'kr', label: 'Korea, Republic of' },
+      { value: 'jp', text: 'Japan' },
+    ],
+    getAttribute(name) { return name === 'data-agy-ref' ? '5' : null; },
+  };
+  assert.strictEqual(
+    new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(multiSelect)).text,
+    'Korea, Republic of (value=kr), Japan (value=jp)',
+    'select read formats multiple selected options',
+  );
+  const emptySelect = {
+    tagName: 'SELECT',
+    value: '',
+    selectedOptions: [],
+    getAttribute(name) { return name === 'data-agy-ref' ? '5' : null; },
+  };
+  assert.strictEqual(new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(emptySelect)).text, '', 'select read returns empty string when nothing is selected');
+  const placeholderSelect = {
+    tagName: 'SELECT',
+    value: '',
+    selectedOptions: [{ value: '', label: '-- Choose --' }],
+    getAttribute(name) { return name === 'data-agy-ref' ? '5' : null; },
+  };
+  assert.strictEqual(new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(placeholderSelect)).text, '-- Choose --', 'select read omits empty value');
+  const sensitiveSelect = {
+    tagName: 'SELECT',
+    value: 'a1',
+    selectedOptions: [{ value: 'a1', label: '계좌번호: 110-123-456789' }],
+    getAttribute(name) { return name === 'data-agy-ref' ? '5' : null; },
+  };
+  assert.strictEqual(
+    new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(sensitiveSelect)).text,
+    '계좌번호: (filled, 14 chars)',
+    'select read masks sensitive option label',
+  );
+  const cardSelect = {
+    tagName: 'SELECT',
+    value: '1234567890123456',
+    selectedOptions: [{ value: '1234567890123456', label: '카드번호 1234-5678-9012-3456' }],
+    getAttribute(name) { return name === 'data-agy-ref' ? '5' : null; },
+  };
+  assert.strictEqual(
+    new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(cardSelect)).text,
+    '카드번호 (filled, 19 chars)',
+    'select read masks sensitive card option label and omits value',
+  );
   const button = {
     tagName: 'BUTTON',
     value: 'ignored',

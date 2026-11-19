@@ -5727,3 +5727,43 @@ run('Page.crash 이후 내비게이션으로 복구되면 evaluate가 다시 성
 
     assert.equal(await ctl.evaluate({ tabId: TAB_ID }, 'document.body.textContent.trim()'), 'quiet');
   }));
+
+run('select 요소의 read { ref }는 value 대신 선택된 옵션의 보이는 글과 다른 value를 반환한다 (#828)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <select id="country" aria-label="Country">
+        <option value="us">United States</option>
+        <option value="kr" selected>Korea, Republic of</option>
+      </select>
+      <select id="same" aria-label="Color">
+        <option value="Red" selected>Red</option>
+      </select>
+      <select id="multi" aria-label="Countries" multiple>
+        <option value="kr" selected>Korea, Republic of</option>
+        <option value="jp" selected>Japan</option>
+        <option value="us">United States</option>
+      </select>
+      <select id="empty" aria-label="Empty" multiple>
+        <option value="a">Alpha</option>
+      </select>
+    `);
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refById = (id) => snapshot.interactiveElements.find((el) => el.id === id)?.ref;
+
+    const countryRead = await ctl.readText(TAB_ID, { ref: refById('country') });
+    assert.equal(countryRead.ok, true, JSON.stringify(countryRead));
+    assert.ok(countryRead.detail.endsWith('\nKorea, Republic of (value=kr)'), countryRead.detail);
+
+    const sameRead = await ctl.readText(TAB_ID, { ref: refById('same') });
+    assert.equal(sameRead.ok, true, JSON.stringify(sameRead));
+    assert.ok(sameRead.detail.endsWith('\nRed'), sameRead.detail);
+
+    const multiRead = await ctl.readText(TAB_ID, { ref: refById('multi') });
+    assert.equal(multiRead.ok, true, JSON.stringify(multiRead));
+    assert.ok(multiRead.detail.endsWith('\nKorea, Republic of (value=kr), Japan (value=jp)'), multiRead.detail);
+
+    const emptyRead = await ctl.readText(TAB_ID, { ref: refById('empty') });
+    assert.equal(emptyRead.ok, true, JSON.stringify(emptyRead));
+    assert.ok(emptyRead.detail.endsWith('\n'), emptyRead.detail);
+  }));
