@@ -5,6 +5,8 @@
 ## [Unreleased]
 
 - `wait`의 `hidden` 조건에서 읽지 못한 자식 프레임이 있을 때 성공 응답과 함께 `unreadFrames` 목록 및 `[읽지 못한 프레임: ...]` 안내를 반환해 미확인 프레임을 알리도록 수정했습니다. (#1057)
+- 드래그 도중 명령이 실패해도 마우스 왼쪽 버튼을 놓도록 수정 (#985)
+- `window.open` 팝업 창에서 열린 `alert`·`confirm`·`prompt` 대화상자도 `pendingDialog`로 감지해 진행 중이거나 이후에 보내는 부모 탭 명령이 제한 시간까지 기다리지 않고 대화상자 오류로 즉시 끝나며, `dialog` 액션이 해당 팝업 세션의 대화상자를 수락·거절합니다. 팝업 대화상자가 닫히거나 팝업 탭이 종료·분리되면 대기 상태를 정리합니다. `openerTabId`만으로는 `window.open`과 일반 링크를 구분할 수 없어, 세션 실행 중에 세션 탭(또는 추적 중인 팝업 탭)을 `openerTabId`로 두고 새로 열린 `target="_blank"` 링크 탭에도 `chrome.debugger`가 연결되어 세션 종료 시까지 디버깅 안내 배너가 표시될 수 있습니다. (#842)
 - 교차 사이트 iframe(OOPIF) 자식 세션에도 `Network.enable`을 걸어 프레임 내부 요청을 상태 코드와 함께 `read_network`에 기록하고 URL 쿼리를 제거하며, 부모 세션이 이미 기록한 프레임 문서 요청은 중복 남기지 않고 세션 분리 시 대기 중인 요청을 정리하도록 수정했습니다. (#840)
 - `read_network`에 WebSocket 생성·핸드셰이크 응답 상태·프레임 오류·종료를 쿼리와 조각을 제거한 URL로 기록하고, 열린 WebSocket이 페이지 안정화 대기를 막지 않도록 수정했습니다. (#839)
 - 전용 워커(`worker`)와 서비스 워커(`service_worker`) 타깃도 자동 부착해 `Runtime.enable`과 `Network.enable`을 걸고, 워커의 `console.error`와 네트워크 요청을 `redactNetUrl`로 가린 뒤 `read_console`과 `read_network`에 함께 기록하도록 수정했습니다. 워커 요청은 `waitForSettle`을 막지 않으며 세션 분리 시 함께 정리됩니다. (#838)

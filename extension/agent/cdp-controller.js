@@ -2314,7 +2314,11 @@ export class CdpController {
   resetSessionState() {
     this.frameRefSlots = new Map();
     this.frameRefSeq = 0;
-    this.pendingDialog = null;
+    this.pendingDialogs = new Map();
+    this._manualPendingDialog = null;
+    this.pendingDialogTarget = null;
+    this.popupTabs = new Set();
+    this.popupTabUrls = new Map();
     this.consoleLogs = [];
     this.frameExecutionContexts = new Set();
     this.retiredExecutionContexts = new Set();
@@ -2477,19 +2481,25 @@ export class CdpController {
       const msg = String(err?.message || err);
       if (!/already/i.test(msg)) throw err;
     }
-    this.session = { tabId, target, token };
+    const session = { tabId, target, token };
+    this.session = session;
     this.onSessionChange?.(tabId, true);
     this.resetSessionState();
 
     if (chrome.debugger.onEvent?.addListener) {
       this._boundEvent = (source, method, params) => {
-        if (!source || source.tabId !== tabId) return;
+        if (!source) return;
+        const isMainTab = source.tabId === tabId;
+        const isPopupTab = !isMainTab && Boolean(this.popupTabs?.has(source.tabId));
+        if (!isMainTab && !isPopupTab) return;
         if (method === 'Inspector.targetCrashed') {
+          if (isPopupTab) {
+            this.clearPendingDialog({ tabId: source.tabId });
+            return;
+          }
           if (!source.sessionId) {
             this.sessionCrashed = true;
-            this.pendingDialog = null;
-            this.cachedFingerprint = '';
-            this.cachedSnapshot = null;
+            this.clearPendingDialog();
             for (const waiter of this._crashWaiters) {
               ignoreError(() => { waiter.reject(); });
             }
@@ -2502,6 +2512,33 @@ export class CdpController {
           }
           return;
         }
+        if (method === 'Page.javascriptDialogOpening') {
+          const rawUrl = params?.url || (isPopupTab ? this.popupTabUrls?.get(source.tabId) : '') || '';
+          const redactedUrl = rawUrl ? redactNetUrl(rawUrl) : '';
+          const dialog = params ? { ...params } : { type: 'alert', message: '' };
+          if (isPopupTab) {
+            dialog.tabId = source.tabId;
+            if (redactedUrl) dialog.url = redactedUrl;
+            else delete dialog.url;
+          }
+          const dialogTarget = source.sessionId
+            ? { tabId: source.tabId, sessionId: source.sessionId }
+            : { tabId: source.tabId };
+          const key = this.dialogTargetKey(dialogTarget);
+          this._manualPendingDialog = null;
+          this.pendingDialogs.delete(key);
+          this.pendingDialogs.set(key, { target: dialogTarget, dialog });
+          this.pendingDialogTarget = dialogTarget;
+          for (const waiter of this._dialogWaiters) {
+            ignoreError(() => { waiter(dialog); });
+          }
+          return;
+        }
+        if (method === 'Page.javascriptDialogClosed') {
+          this.clearPendingDialog({ tabId: source.tabId, sessionId: source.sessionId || '' });
+          return;
+        }
+        if (!isMainTab) return;
         if (method === 'Inspector.targetReloadedAfterCrash' && !source.sessionId) {
           this.sessionCrashed = false;
           return;
@@ -2526,19 +2563,6 @@ export class CdpController {
           }
           this.inflight = this.pendingRequests.size;
           this.lastNetAt = Date.now();
-          return;
-        }
-        if (method === 'Page.javascriptDialogOpening') {
-          this.pendingDialog = params || { type: 'alert', message: '' };
-          for (const waiter of this._dialogWaiters) {
-            ignoreError(() => { waiter(this.pendingDialog); });
-          }
-          return;
-        }
-        if (method === 'Page.javascriptDialogClosed') {
-          this.pendingDialog = null;
-          this.cachedFingerprint = '';
-          this.cachedSnapshot = null;
           return;
         }
         if (!source.sessionId) {
@@ -2786,6 +2810,7 @@ export class CdpController {
           if (detachedId) {
             this.childSessions.delete(detachedId);
             this.clearSessionRequests(detachedId);
+            this.clearPendingDialog({ tabId, sessionId: detachedId });
           }
         }
       };
@@ -2793,10 +2818,31 @@ export class CdpController {
     }
     if (chrome.debugger.onDetach?.addListener) {
       this._boundDetach = (source) => {
-        if (!source || source.tabId !== tabId) return;
-        this.noteExternalDetach(tabId);
+        if (!source) return;
+        if (source.tabId === tabId) {
+          this.noteExternalDetach(tabId);
+          return;
+        }
+        this.forgetPopupTab(source.tabId);
       };
       chrome.debugger.onDetach.addListener(this._boundDetach);
+    }
+    if (typeof chrome !== 'undefined' && chrome.tabs?.onCreated?.addListener) {
+      this._boundTabCreated = (tab) => {
+        if (!tab || !Number.isInteger(tab.id)) return;
+        if (tab.openerTabId === tabId || this.popupTabs?.has(tab.openerTabId)) {
+          const initialUrl = tab.url || tab.pendingUrl || '';
+          if (initialUrl) this.popupTabUrls?.set(tab.id, initialUrl);
+          void this.attachPopupTab(tab.id, tabId, session);
+        }
+      };
+      chrome.tabs.onCreated.addListener(this._boundTabCreated);
+    }
+    if (typeof chrome !== 'undefined' && chrome.tabs?.onRemoved?.addListener) {
+      this._boundTabRemoved = (removedTabId) => {
+        this.forgetPopupTab(removedTabId);
+      };
+      chrome.tabs.onRemoved.addListener(this._boundTabRemoved);
     }
 
     await this.sendCommand(target, 'Page.enable').catch(logIgnored);
@@ -2810,6 +2856,123 @@ export class CdpController {
     return token;
   }
 
+  dialogTargetKey(target) {
+    return `${target?.tabId ?? ''}:${target?.sessionId || ''}`;
+  }
+
+  currentPendingDialogEntry() {
+    if (!this.pendingDialogs?.size) return null;
+    let last = null;
+    for (const entry of this.pendingDialogs.values()) last = entry;
+    return last;
+  }
+
+  get pendingDialog() {
+    if (this._manualPendingDialog) return this._manualPendingDialog;
+    return this.currentPendingDialogEntry()?.dialog || null;
+  }
+
+  set pendingDialog(value) {
+    if (!value) {
+      this._manualPendingDialog = null;
+      this.pendingDialogs?.clear();
+      this.pendingDialogTarget = null;
+      return;
+    }
+    if (this.session?.tabId != null) {
+      this._manualPendingDialog = null;
+      const target = { tabId: this.session.tabId };
+      const key = this.dialogTargetKey(target);
+      this.pendingDialogs.delete(key);
+      this.pendingDialogs.set(key, { target, dialog: value });
+      this.pendingDialogTarget = target;
+      return;
+    }
+    this._manualPendingDialog = value;
+  }
+
+  clearPendingDialog(target = null) {
+    if (!target) {
+      this._manualPendingDialog = null;
+      this.pendingDialogs.clear();
+      this.pendingDialogTarget = null;
+      this.cachedFingerprint = '';
+      this.cachedSnapshot = null;
+      return;
+    }
+    let removed = false;
+    if ('sessionId' in target) {
+      removed = this.pendingDialogs.delete(this.dialogTargetKey(target));
+    } else {
+      for (const [key, entry] of this.pendingDialogs) {
+        if (entry.target.tabId === target.tabId) {
+          this.pendingDialogs.delete(key);
+          removed = true;
+        }
+      }
+    }
+    if (!removed) return;
+    this.pendingDialogTarget = this.currentPendingDialogEntry()?.target || null;
+    this.cachedFingerprint = '';
+    this.cachedSnapshot = null;
+  }
+
+  forgetPopupTab(popupTabId) {
+    if (!this.popupTabs?.delete(popupTabId)) return;
+    this.popupTabUrls?.delete(popupTabId);
+    this.clearPendingDialog({ tabId: popupTabId });
+  }
+
+  async attachPopupTab(popupTabId, ownerTabId, session) {
+    if (!Number.isInteger(popupTabId) || popupTabId === ownerTabId) return;
+    if (!this.session || this.session !== session || this.session.tabId !== ownerTabId) return;
+    if (this.popupTabs.has(popupTabId)) return;
+    this.popupTabs.add(popupTabId);
+    const target = { tabId: popupTabId };
+    let abandoned = false;
+    let attachedByUs = false;
+    try {
+      await this.invokeDebugger(async () => {
+        await chrome.debugger.attach(target, '1.3');
+        if (abandoned) {
+          await ignoreErrorAsync(() => chrome.debugger.detach(target));
+          return;
+        }
+        attachedByUs = true;
+      }, 'attach');
+    } catch (err) {
+      abandoned = true;
+      const msg = String(err?.message || err);
+      if (!/already/i.test(msg)) {
+        this.popupTabs.delete(popupTabId);
+        this.popupTabUrls?.delete(popupTabId);
+        return;
+      }
+    }
+    if (!this.session || this.session !== session || this.session.tabId !== ownerTabId || !this.popupTabs.has(popupTabId)) {
+      this.popupTabs.delete(popupTabId);
+      this.popupTabUrls?.delete(popupTabId);
+      if (attachedByUs) await ignoreErrorAsync(() => chrome.debugger.detach(target));
+      return;
+    }
+    if (!this.popupTabUrls?.has(popupTabId) && typeof chrome !== 'undefined' && chrome.tabs?.get) {
+      void ignoreErrorAsync(() => chrome.tabs.get(popupTabId), null).then((tab) => {
+        const tabUrl = tab?.url || tab?.pendingUrl || '';
+        if (tabUrl && this.popupTabs?.has(popupTabId) && !this.popupTabUrls?.has(popupTabId)) {
+          this.popupTabUrls.set(popupTabId, tabUrl);
+        }
+      });
+    }
+    try {
+      await this.sendCommand(target, 'Page.enable');
+    } catch (err) {
+      this.popupTabs.delete(popupTabId);
+      this.popupTabUrls?.delete(popupTabId);
+      if (attachedByUs) await ignoreErrorAsync(() => chrome.debugger.detach(target));
+      console.warn('[cdp-controller] popup Page.enable failed:', err?.message || err);
+    }
+  }
+
   forgetDebuggerListeners() {
     if (this._boundEvent && chrome.debugger?.onEvent?.removeListener) {
       ignoreError(() => chrome.debugger.onEvent.removeListener(this._boundEvent));
@@ -2818,6 +2981,14 @@ export class CdpController {
     if (this._boundDetach && chrome.debugger?.onDetach?.removeListener) {
       ignoreError(() => chrome.debugger.onDetach.removeListener(this._boundDetach));
       this._boundDetach = null;
+    }
+    if (this._boundTabCreated && typeof chrome !== 'undefined' && chrome.tabs?.onCreated?.removeListener) {
+      ignoreError(() => chrome.tabs.onCreated.removeListener(this._boundTabCreated));
+      this._boundTabCreated = null;
+    }
+    if (this._boundTabRemoved && typeof chrome !== 'undefined' && chrome.tabs?.onRemoved?.removeListener) {
+      ignoreError(() => chrome.tabs.onRemoved.removeListener(this._boundTabRemoved));
+      this._boundTabRemoved = null;
     }
   }
 
@@ -2828,8 +2999,12 @@ export class CdpController {
 
   noteExternalDetach(tabId) {
     if (!this.session || this.session.tabId !== tabId) return;
+    const popupTabIds = [...(this.popupTabs || [])];
     this.forgetDebuggerListeners();
     this.clearAttachedSession();
+    for (const popupTabId of popupTabIds) {
+      void ignoreErrorAsync(() => chrome.debugger.detach({ tabId: popupTabId }));
+    }
     this.onSessionChange?.(tabId, false);
   }
 
@@ -2871,10 +3046,14 @@ export class CdpController {
     const session = this.session;
     if (session) await ignoreErrorAsync(() => this.clearRefs(session.target));
     if (this.session !== session) return;
+    const popupTabIds = [...(this.popupTabs || [])];
     this.forgetDebuggerListeners();
     if (!session) return;
     this.clearAttachedSession();
-    await ignoreErrorAsync(() => this.invokeDebugger(() => chrome.debugger.detach(session.target), 'detach'));
+    await Promise.all([
+      ignoreErrorAsync(() => this.invokeDebugger(() => chrome.debugger.detach(session.target), 'detach')),
+      ...popupTabIds.map((popupTabId) => ignoreErrorAsync(() => chrome.debugger.detach({ tabId: popupTabId }))),
+    ]);
     this.onSessionChange?.(session.tabId, false);
   }
 
@@ -2949,8 +3128,16 @@ export class CdpController {
     return Boolean(this.pendingDialog) && target?.tabId === this.session?.tabId;
   }
 
+  dialogOriginLabel(dialog) {
+    const originTabId = dialog?.tabId;
+    if (originTabId == null || originTabId === this.session?.tabId) return '';
+    const originUrl = dialog?.url ? redactNetUrl(dialog.url) : '';
+    return ` [tab ${originTabId}${originUrl ? `: ${originUrl}` : ''}]`;
+  }
+
   dialogOpenedError(dialog, alreadyOpen) {
-    const err = new Error(`dialog opened: ${dialog?.type || 'alert'} "${dialog?.message || ''}"`);
+    const origin = this.dialogOriginLabel(dialog);
+    const err = new Error(`dialog opened${origin}: ${dialog?.type || 'alert'} "${dialog?.message || ''}"`);
     err.isDialogOpened = true;
     err.alreadyOpen = alreadyOpen;
     err.dialog = dialog;
@@ -3028,11 +3215,15 @@ export class CdpController {
 
   dialogOutcome(err) {
     if (!err?.isDialogOpened) return null;
-    const detail = `dialog opened: ${err.dialog?.type || 'alert'} "${err.dialog?.message || ''}"`;
+    const origin = this.dialogOriginLabel(err.dialog);
+    const detail = `dialog opened${origin}: ${err.dialog?.type || 'alert'} "${err.dialog?.message || ''}"`;
+    const extra = origin
+      ? { tabId: err.dialog.tabId, ...(err.dialog.url ? { url: redactNetUrl(err.dialog.url) } : {}) }
+      : {};
     if (err.alreadyOpen) {
-      return { ok: false, reason: 'dialog_open', detail: `${detail} (action not performed; answer it with a dialog action)` };
+      return { ok: false, reason: 'dialog_open', detail: `${detail} (action not performed; answer it with a dialog action)`, ...extra };
     }
-    return { ok: true, dialog: true, detail };
+    return { ok: true, dialog: true, detail, ...extra };
   }
 
   async evaluate(target, expression, { userGesture = false, contextId, timeoutMs = this.commandTimeoutMs, deadline, signal } = {}) {
@@ -3777,7 +3968,13 @@ export class CdpController {
     if (!this.dialogBlocksTarget(target)) return { blockingDialog: null, dialogMessage: '', dialogType: '' };
     const dialogType = this.pendingDialog.type || 'alert';
     const dialogMessage = this.pendingDialog.message || '';
-    return { blockingDialog: { type: dialogType, message: dialogMessage }, dialogMessage, dialogType };
+    const originTabId = this.pendingDialog.tabId;
+    const isPopup = originTabId != null && originTabId !== this.session?.tabId;
+    const originUrl = isPopup && this.pendingDialog.url ? redactNetUrl(this.pendingDialog.url) : '';
+    const blockingDialog = isPopup
+      ? { type: dialogType, message: dialogMessage, tabId: originTabId, ...(originUrl ? { url: originUrl } : {}) }
+      : { type: dialogType, message: dialogMessage };
+    return { blockingDialog, dialogMessage, dialogType };
   }
 
   async dialogSnapshot(tabId, target) {
@@ -3809,7 +4006,7 @@ export class CdpController {
     return {
       url,
       title,
-      visibleText: `[JavaScript dialog open (${dialogFields.dialogType}): ${dialogFields.dialogMessage}]`,
+      visibleText: `[JavaScript dialog open${this.dialogOriginLabel(this.pendingDialog)} (${dialogFields.dialogType}): ${dialogFields.dialogMessage}]`,
       interactiveElements: [],
       overflowNote: '',
       siteTools: [],
@@ -4060,8 +4257,11 @@ export class CdpController {
         if (!error.isCommandTimeout) throw error;
       });
     };
+    const release = () => this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: endX, y: endY, button: 'left', clickCount: 1, buttons: 0 });
+    let buttonDown = false;
     try {
       await move({ type: 'mouseMoved', x: startX, y: startY });
+      buttonDown = true;
       await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: startX, y: startY, button: 'left', clickCount: 1, buttons: 1 });
       for (let i = 1; i <= steps; i += 1) {
         const x = Math.round(startX + ((endX - startX) * i) / steps);
@@ -4078,9 +4278,13 @@ export class CdpController {
           await this.sendCommand(target, 'Input.dispatchDragEvent', { type, x: endX, y: endY, data: intercept.data });
         }
       }
-      await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: endX, y: endY, button: 'left', clickCount: 1, buttons: 0 });
+      buttonDown = false;
+      await release();
       const mode = html5 ? 'html5 drag dispatched' : 'mouse drag only';
       return { ok: true, detail: `dragged to ${endX},${endY} (${mode})` };
+    } catch (error) {
+      if (buttonDown) await release().catch(logIgnored);
+      throw error;
     } finally {
       await this.sendCommand(target, 'Input.setInterceptDrags', { enabled: false }).catch(logIgnored);
     }
@@ -4913,14 +5117,14 @@ export class CdpController {
     if (!this.session || this.session.tabId !== tabId) {
       return { ok: false, reason: !this.session ? 'no_session' : 'tab_mismatch' };
     }
-    const dialog = this.pendingDialog;
+    const entry = this.currentPendingDialogEntry();
+    const dialog = entry?.dialog || this.pendingDialog;
+    const target = entry?.target || this.pendingDialogTarget || this.session.target;
     const params = { accept: accept !== false };
     if (dialog?.type === 'prompt' || promptText) params.promptText = String(promptText || '');
     try {
-      await this.sendCommand(this.session.target, 'Page.handleJavaScriptDialog', params);
-      this.pendingDialog = null;
-      this.cachedFingerprint = '';
-      this.cachedSnapshot = null;
+      await this.sendCommand(target, 'Page.handleJavaScriptDialog', params);
+      this.clearPendingDialog({ tabId: target.tabId, sessionId: target.sessionId || '' });
       return { ok: true, detail: accept === false ? 'dismissed' : 'accepted' };
     } catch (err) {
       return { ok: false, reason: err?.message || 'dialog_failed' };
