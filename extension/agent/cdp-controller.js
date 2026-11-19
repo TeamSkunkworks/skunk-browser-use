@@ -1736,11 +1736,12 @@ export function formatExtractedTable(raw, { format = 'tsv', maxRows, maxLength, 
   const tail = truncated ? `cursor=${end}.${paging.digest}` : (renderedOnly ? 'rendered_only' : 'end');
   const cellClip = sliced.clipped || raw.table?.bounded ? ' clipped=cells' : '';
   const columnClip = raw.table?.columnsBounded ? ' clipped=columns' : '';
+  const headersToken = Array.isArray(raw.table?.headers) ? '' : ' headers=none';
   const frameUrl = raw.frame ? redactNetUrl(raw.frame.url) : '';
   const source = raw.frame ? (frameUrl ? `frame ${frameUrl}` : 'frame') : raw.source;
   return {
     ok: true,
-    detail: `source=${source} format=${kind} ${range}${declaredText}${rowindex}${coverageText}${cellClip}${columnClip} ${tail}\n${sliced.content}`,
+    detail: `source=${source} format=${kind} ${range}${declaredText}${rowindex}${coverageText}${cellClip}${columnClip}${headersToken} ${tail}\n${sliced.content}`,
   };
 }
 
@@ -6343,7 +6344,8 @@ export class CdpController {
     const mimeType = DOWNLOAD_MIME_TYPES[fmt];
     if (!mimeType) return { ok: false, reason: 'bad_format' };
     if (typeof content !== 'string') return { ok: false, reason: 'no_source_result' };
-    const byteLength = utf8ByteLength(content);
+    const payload = fmt === 'csv' ? `\uFEFF${content}` : content;
+    const byteLength = utf8ByteLength(payload);
     const byteLimit = clampInt(maxBytes, 1, MAX_DOWNLOAD_BYTES, MAX_DOWNLOAD_BYTES);
     if (byteLength > byteLimit) {
       return { ok: false, reason: 'size_limit_exceeded' };
@@ -6359,8 +6361,8 @@ export class CdpController {
     }
     const safeName = sanitizeDownloadFilename(filename, fmt, targetTitle);
     const blob = typeof Blob !== 'undefined'
-      ? new Blob([content], { type: mimeType })
-      : (typeof Buffer !== 'undefined' ? Buffer.from(content, 'utf8') : content);
+      ? new Blob([payload], { type: mimeType })
+      : (typeof Buffer !== 'undefined' ? Buffer.from(payload, 'utf8') : payload);
     if (!saveBlobToFile(blob, safeName)) return { ok: false, reason: 'download_failed' };
     const downloadEntry = {
       guid: `download-${Date.now()}`,

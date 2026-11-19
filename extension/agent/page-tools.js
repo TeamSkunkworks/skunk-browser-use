@@ -324,6 +324,7 @@ export function parseExtractedTableDetail(detail) {
   const hasCursor = tokens.some((t) => t.startsWith('cursor='));
   const renderedOnly = tokens.includes('rendered_only') || tokens.includes('coverage=rendered_only');
   const clipped = tokens.some((t) => t.startsWith('clipped='));
+  const noHeaders = tokens.includes('headers=none');
   const reachedEnd = tokens[tokens.length - 1] === 'end';
   const complete = reachedEnd && !hasCursor && !renderedOnly && !clipped;
   if (formatMatch[1] === 'json') {
@@ -331,7 +332,7 @@ export function parseExtractedTableDetail(detail) {
       const parsed = JSON.parse(body);
       if (!parsed || !Array.isArray(parsed.rows)) return null;
       return {
-        headers: Array.isArray(parsed.headers) ? parsed.headers.map((c) => String(c ?? '')) : null,
+        headers: !noHeaders && Array.isArray(parsed.headers) ? parsed.headers.map((c) => String(c ?? '')) : null,
         rows: parsed.rows.map((row) => (Array.isArray(row) ? row.map((c) => String(c ?? '')) : [])),
         complete,
         hasCursor,
@@ -345,8 +346,8 @@ export function parseExtractedTableDetail(detail) {
   if (!body) return { headers: null, rows: [], complete, hasCursor, renderedOnly, clipped };
   const lines = body.split('\n').map((line) => line.split('\t'));
   return {
-    headers: lines[0] || null,
-    rows: lines.slice(1),
+    headers: noHeaders ? null : (lines[0] || null),
+    rows: noHeaders ? lines : lines.slice(1),
     complete,
     hasCursor,
     renderedOnly,

@@ -20926,6 +20926,7 @@ async function testSaveDownloadAction() {
   const previousCreateObjectURL = globalThis.URL?.createObjectURL;
   const previousRevokeObjectURL = globalThis.URL?.revokeObjectURL;
   const downloadedBlobs = [];
+  const readBlobUtf8 = async (blob) => Buffer.from(await blob.arrayBuffer()).toString('utf8');
   globalThis.chrome = {
     ...previousChrome,
     tabs: {
@@ -21007,11 +21008,13 @@ async function testSaveDownloadAction() {
     }, null);
     assert.strictEqual(csvRes.ok, true);
     assert.strictEqual(savedCalls[0].content, "Name,Formula,Amount\r\nAlice,'=SUM(A1),-42.5\r\nBob,'+cmd,+10%");
+    assert.strictEqual(await readBlobUtf8(downloadedBlobs[0].blob), `\uFEFF${savedCalls[0].content}`);
     assert.strictEqual(downloadedBlobs[0].filename, 'bad_name_1.csv');
 
     const mdRes = await loop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'md' }, null);
     assert.strictEqual(mdRes.ok, true);
     assert.strictEqual(savedCalls[1].content, '| Name | Formula | Amount |\n| --- | --- | --- |\n| Alice | =SUM(A1) | -42.5 |\n| Bob | +cmd | +10% |');
+    assert.strictEqual(await readBlobUtf8(downloadedBlobs[1].blob), savedCalls[1].content);
 
     const jsonRes = await loop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'json' }, null);
     assert.strictEqual(jsonRes.ok, true);
@@ -21019,11 +21022,56 @@ async function testSaveDownloadAction() {
       headers: ['Name', 'Formula', 'Amount'],
       rows: [['Alice', '=SUM(A1)', '-42.5'], ['Bob', '+cmd', '+10%']],
     });
+    assert.strictEqual(await readBlobUtf8(downloadedBlobs[2].blob), savedCalls[2].content);
 
     await loop.dispatchAction({ action: 'read' }, null);
     const readTsvRes = await loop.dispatchAction({ action: 'save_download', source: 'read', format: 'tsv' }, null);
     assert.strictEqual(readTsvRes.ok, true);
     assert.strictEqual(savedCalls[3].content, "'=1+1\r\nNormal line");
+    assert.strictEqual(await readBlobUtf8(downloadedBlobs[3].blob), savedCalls[3].content);
+
+    const headerlessRaw = {
+      ok: true,
+      source: 'page',
+      paging: { total: 2, digest: '00000001' },
+      table: { headers: null, rows: [['Alice', '10'], ['Bob', '20']] },
+    };
+    const headerlessTsv = formatExtractedTable(headerlessRaw, { format: 'tsv' });
+    assert.match(headerlessTsv.detail, /\bheaders=none\b/);
+    const headerlessJson = formatExtractedTable(headerlessRaw, { format: 'json' });
+    assert.match(headerlessJson.detail, /\bheaders=none\b/);
+    let nextHeaderless = headerlessTsv;
+    const headerlessSaved = [];
+    const headerlessLoop = new AgentLoop({
+      cdpController: {
+        extractTable: async () => nextHeaderless,
+        saveDownload: async (tabId, params) => {
+          headerlessSaved.push(params);
+          return cdp.saveDownload(tabId, params);
+        },
+      },
+    });
+    headerlessLoop.targetTabId = 42;
+    await headerlessLoop.dispatchAction({ action: 'extract_table' }, null);
+    const headerlessToJson = await headerlessLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'json' }, null);
+    assert.strictEqual(headerlessToJson.ok, true);
+    assert.deepEqual(JSON.parse(headerlessSaved[0].content), {
+      headers: null,
+      rows: [['Alice', '10'], ['Bob', '20']],
+    });
+    const headerlessToCsv = await headerlessLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null);
+    assert.strictEqual(headerlessToCsv.ok, true);
+    assert.strictEqual(headerlessSaved[1].content, 'Alice,10\r\nBob,20');
+    assert.strictEqual(await readBlobUtf8(downloadedBlobs[downloadedBlobs.length - 1].blob), '\uFEFFAlice,10\r\nBob,20');
+
+    nextHeaderless = headerlessJson;
+    await headerlessLoop.dispatchAction({ action: 'extract_table', format: 'json' }, null);
+    const headerlessJsonToJson = await headerlessLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'json' }, null);
+    assert.strictEqual(headerlessJsonToJson.ok, true);
+    assert.deepEqual(JSON.parse(headerlessSaved[2].content), {
+      headers: null,
+      rows: [['Alice', '10'], ['Bob', '20']],
+    });
 
     loop.secretVault = createSecretVault([{ name: 'pw', value: 'super-secret', domains: ['example.com'] }]);
     assert.deepEqual(
@@ -21051,6 +21099,8 @@ async function testSaveDownloadAction() {
 
     const directOversized = await cdp.saveDownload(42, { content: 'a'.repeat(MAX_DOWNLOAD_BYTES + 1), format: 'md' });
     assert.deepEqual(directOversized, { ok: false, reason: 'size_limit_exceeded' });
+    const csvBomOversized = await cdp.saveDownload(42, { content: 'a'.repeat(MAX_DOWNLOAD_BYTES - 1), format: 'csv' });
+    assert.deepEqual(csvBomOversized, { ok: false, reason: 'size_limit_exceeded' });
 
     let nextTableDetail = 'source=page format=tsv rows=1-2 of 5 cursor=2.abc\nA\tB\n1\t2';
     let nextReadDetail = 'source=page offset=0 length=5 cursor=5.xyz\nhello';
