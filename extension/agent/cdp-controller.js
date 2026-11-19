@@ -1199,7 +1199,7 @@ export function buildExtractTableScript(ref, options = {}) {
       if (!el || !tableEligible(el)) return { ok: false, reason: 'no_table' };
       const source = 'ref ${cleanRef}';`
     : `const el = collectTables(document).find(pickable) || null;
-      if (!el) return { ok: false, reason: 'no_table' };
+      if (!el) return { ok: false, reason: 'no_table', hasActiveModal: activeModals.length > 0 };
       const source = 'page';`;
   return `(() => {
     const TABLE_SELECTOR = 'table, [role=table], [role=grid], [role=treegrid]';
@@ -4279,7 +4279,7 @@ export class CdpController {
         return { ok: false, reason: 'not_found' };
       }
       let raw = await this.evaluateScoped(target, scopeOptions, expression, scoped);
-      if (!ref && !raw?.ok && raw?.reason === 'no_table') {
+      if (!ref && !raw?.ok && raw?.reason === 'no_table' && !raw?.hasActiveModal) {
         raw = await this.findInChildFrames(target, expression) || raw;
       }
       return formatExtractedTable(raw, { format: kind, maxRows: pageRows, maxLength: pageLength, cursor });

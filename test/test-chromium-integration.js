@@ -5245,6 +5245,14 @@ run('표 추출 cross-origin iframe: 교차 출처 iframe 세션에서 표를 �
     assert.ok(endsTable(result.detail), result.detail);
   }));
 
+run('표 추출 모달 iframe: 열린 modal이 있으면 배경 iframe의 표를 반환하지 않는다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<iframe srcdoc="<table><tr><th>FrameHead</th></tr><tr><td>FrameCell</td></tr></table>" style="width:420px;height:220px"></iframe><dialog id="modal"><p>Modal content</p><button>OK</button></dialog>');
+    await page.evaluate(() => document.getElementById('modal').showModal());
+    const result = await ctl.extractTable(TAB_ID, {});
+    assert.deepStrictEqual(result, { ok: false, reason: 'no_table' });
+  }));
+
 run('업로드: multiple이 아닌 input에 여러 파일은 거절하고 accept에 맞지 않는 파일은 설정하지 않는다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent('<input id="single" type="file"><input id="multi" type="file" multiple><input id="pdf" type="file" accept=".pdf">');
