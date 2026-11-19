@@ -7,13 +7,13 @@ import os from 'os';
 import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { chromium } from 'playwright';
-import { CdpController, FRAME_READ_TIMEOUT_MS, MAX_BLANK_FRAME_PROBES } from '../extension/agent/cdp-controller.js';
+import { CdpController, FRAME_READ_TIMEOUT_MS, MAX_BLANK_FRAME_PROBES, scrubSnapshotOutput } from '../extension/agent/cdp-controller.js';
 import { pageIdentities } from '../bridge/agy-client.js';
 import { createSecretVault } from '../extension/secret-values.js';
 import { CONTEXT_ROW_TEXT_LIMIT, formatObservationLine, formatObservationLines, getSnapshotScript } from '../extension/agent/dom-snapshot.js';
 import { pageControlFailureReason, PAGE_UNCONTROLLABLE } from '../extension/agent/agent-loop.js';
 import { bytesFromBase64, jpegPixelSize } from '../extension/agent/gif-frames.js';
-import { PAGE_FINGERPRINT_SCRIPT, pageSignature } from '../extension/agent/page-fingerprint.js';
+import { PAGE_FINGERPRINT_SCRIPT, pageSignature, stallSignature } from '../extension/agent/page-fingerprint.js';
 import { classifyRiskyAction, createRiskyState, isSamePointTarget } from '../extension/agent/risky-actions.js';
 import { MODEL_SCREEN_MAX_SIDE } from '../extension/agent/screen-capture.js';
 
@@ -3979,6 +3979,65 @@ run('스냅샷 캐시: placeholder만 바뀌어도 캐시 대신 새 관찰을 �
     assert.equal(after.interactiveElements.find((el) => el.id === 'q')?.placeholder, 'Find products');
     assert.notEqual(ctl.cachedFingerprint, cachedFingerprint);
     assert.notEqual(pageSignature(after), pageSignature(before));
+  }),
+);
+
+run('스톨 판정: title·alt 단독 변화와 일반 th aria-sort 변화를 감지하고 th는 관찰에 추가하지 않는다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <button id="save-btn" title="Save draft">Save</button>
+      <a id="home-link" href="/home" alt="Old logo">Home</a>
+      <table><thead><tr><th id="col-name" aria-sort="ascending">Name</th></tr></thead><tbody><tr><td>Alice</td></tr></tbody></table>
+    `);
+    const initial = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.equal(initial.interactiveElements.find((el) => el.id === 'save-btn')?.title, 'Save draft');
+    assert.equal(initial.interactiveElements.find((el) => el.id === 'home-link')?.alt, 'Old logo');
+    assert.equal(initial.interactiveElements.some((el) => el.tag === 'th'), false);
+    const fp1 = ctl.cachedFingerprint;
+
+    await page.evaluate(() => {
+      document.getElementById('save-btn').setAttribute('title', 'Save and publish');
+    });
+    const afterTitle = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.equal(afterTitle.interactiveElements.find((el) => el.id === 'save-btn')?.title, 'Save and publish');
+    assert.notEqual(ctl.cachedFingerprint, fp1);
+    assert.notEqual(pageSignature(afterTitle), pageSignature(initial));
+    assert.notEqual(stallSignature(afterTitle), stallSignature(initial));
+    const fp2 = ctl.cachedFingerprint;
+
+    await page.evaluate(() => {
+      document.getElementById('home-link').setAttribute('alt', 'New logo');
+    });
+    const afterAlt = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.equal(afterAlt.interactiveElements.find((el) => el.id === 'home-link')?.alt, 'New logo');
+    assert.notEqual(ctl.cachedFingerprint, fp2);
+    assert.notEqual(pageSignature(afterAlt), pageSignature(afterTitle));
+    assert.notEqual(stallSignature(afterAlt), stallSignature(afterTitle));
+    const fp3 = ctl.cachedFingerprint;
+
+    await page.evaluate(() => {
+      document.getElementById('col-name').setAttribute('aria-sort', 'descending');
+    });
+    const afterSort = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.equal(afterSort.interactiveElements.some((el) => el.tag === 'th'), false);
+    assert.notEqual(ctl.cachedFingerprint, fp3);
+    assert.notEqual(pageSignature(afterSort), pageSignature(afterAlt));
+    assert.notEqual(stallSignature(afterSort), stallSignature(afterAlt));
+  }),
+);
+
+run('스냅샷 스크러빙: title과 alt의 저장된 비밀 값도 placeholder처럼 가린다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <button id="btn" title="Hint sec-value-1">Go</button>
+      <a id="lnk" href="/home" alt="Logo sec-value-1">Home</a>
+      <input id="inp" placeholder="Enter sec-value-1">
+    `);
+    const raw = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const snap = scrubSnapshotOutput(raw, ['sec-value-1']);
+    assert.equal(snap.interactiveElements.find((el) => el.id === 'btn')?.title, 'Hint (filled, 11 chars)');
+    assert.equal(snap.interactiveElements.find((el) => el.id === 'lnk')?.alt, 'Logo (filled, 11 chars)');
+    assert.equal(snap.interactiveElements.find((el) => el.id === 'inp')?.placeholder, 'Enter (filled, 11 chars)');
   }),
 );
 
