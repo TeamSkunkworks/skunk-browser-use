@@ -722,9 +722,9 @@ test('storedSecretsByTab clears on top-level Page.frameNavigated and stays on ch
   const listeners = [];
   globalThis.chrome = {
     debugger: {
-      attach: async () => {},
-      detach: async () => {},
-      sendCommand: async () => ({}),
+      attach: (_target, _version, cb) => { cb?.(); return Promise.resolve(); },
+      detach: (_target, cb) => { cb?.(); return Promise.resolve(); },
+      sendCommand: (_target, _method, _params, cb) => { cb?.({}); return Promise.resolve({}); },
       onEvent: { addListener: (fn) => listeners.push(fn), removeListener: () => {} },
       onDetach: { addListener: () => {}, removeListener: () => {} },
     },
@@ -742,6 +742,49 @@ test('storedSecretsByTab clears on top-level Page.frameNavigated and stays on ch
 
     listeners[0]({ tabId: 1 }, 'Page.frameNavigated', { frame: { id: 'main', loaderId: 'l2' } });
     assert.equal(controller.storedSecretValuesForTab(1, LOGIN).length, 0);
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+});
+
+test('storedSecretsByTab keeps secrets on same-origin top-level Page.frameNavigated and clears on cross-origin', async () => {
+  const previousChrome = globalThis.chrome;
+  const listeners = [];
+  globalThis.chrome = {
+    debugger: {
+      attach: (_target, _version, cb) => { cb?.(); return Promise.resolve(); },
+      detach: (_target, cb) => { cb?.(); return Promise.resolve(); },
+      sendCommand: (_target, _method, _params, cb) => { cb?.({}); return Promise.resolve({}); },
+      onEvent: { addListener: (fn) => listeners.push(fn), removeListener: () => {} },
+      onDetach: { addListener: () => {}, removeListener: () => {} },
+    },
+  };
+  try {
+    const controller = new CdpController();
+    await controller.beginSession(1);
+    const stored = new Map();
+    controller.storedSecretsByTab.set(1, stored);
+    controller.rememberStoredSecrets(stored, 'm1', [SECRET], { tag: 'input', id: 'pw' }, ['login.example.com'], 'login.example.com', 'https://login.example.com');
+
+    listeners[0]({ tabId: 1 }, 'Page.frameNavigated', { frame: { id: 'main', loaderId: 'l2', url: 'https://login.example.com/retry?err=1' } });
+    assert.equal(controller.storedSecretValuesForTab(1, 'https://login.example.com/retry?err=1').length, 1);
+    assert.equal(controller.storedSecretValuesForTab(1, 'https://other.example.com/frame').length, 0);
+
+    listeners[0]({ tabId: 1 }, 'Page.frameNavigated', { frame: { id: 'main', loaderId: 'l3', url: 'https://login.example.com:443/retry-2' } });
+    assert.equal(controller.storedSecretValuesForTab(1, LOGIN).length, 1);
+
+    for (const crossOriginUrl of [
+      'https://login.example.com:8443/retry',
+      'http://login.example.com/retry',
+      'https://other.example.com/retry',
+    ]) {
+      const resetStored = new Map();
+      controller.storedSecretsByTab.set(1, resetStored);
+      controller.rememberStoredSecrets(resetStored, 'm1', [SECRET], { tag: 'input', id: 'pw' }, ['login.example.com'], 'login.example.com', 'https://login.example.com');
+      listeners[0]({ tabId: 1 }, 'Page.frameNavigated', { frame: { id: 'main', loaderId: 'l4', url: crossOriginUrl } });
+      assert.equal(controller.storedSecretsByTab.has(1), false, `expected clear on ${crossOriginUrl}`);
+      assert.equal(controller.storedSecretValuesForTab(1, LOGIN).length, 0);
+    }
   } finally {
     globalThis.chrome = previousChrome;
   }
@@ -775,9 +818,9 @@ test('storedSecretsByTab clears when a tab is closed via chrome.tabs.onRemoved',
   const removedListeners = [];
   globalThis.chrome = {
     debugger: {
-      attach: async () => {},
-      detach: async () => {},
-      sendCommand: async () => ({}),
+      attach: (_target, _version, cb) => { cb?.(); return Promise.resolve(); },
+      detach: (_target, cb) => { cb?.(); return Promise.resolve(); },
+      sendCommand: (_target, _method, _params, cb) => { cb?.({}); return Promise.resolve({}); },
       onEvent: { addListener: () => {}, removeListener: () => {} },
       onDetach: { addListener: () => {}, removeListener: () => {} },
     },
