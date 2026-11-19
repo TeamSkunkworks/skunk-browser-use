@@ -618,3 +618,42 @@ test('a Space key press does not check the focused form destination', async () =
   const loop = focusedFormLoop('https://pay.example.com/checkout', { riskyHostRules: [{ host: 'pay.example.com', mode: 'block' }] });
   assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'press_key', key: 'Space' }), { status: 'allow' });
 });
+
+test('a confirm rule on the focused form destination names the destination host on the card', async () => {
+  const infos = [];
+  const loop = focusedFormLoop('https://pay.example.com/checkout', {
+    riskyHostRules: [{ host: 'pay.example.com', mode: 'confirm' }],
+    onConfirmRisky: async (info) => {
+      infos.push(info);
+      return 'skip';
+    },
+  });
+  assert.deepEqual(await enforce(loop, SHOP_URL, ENTER_KEY), { status: 'skip' });
+  assert.equal(infos[0].kind, 'press_key');
+  assert.equal(infos[0].targetHost, 'pay.example.com');
+});
+
+test('a block rule on the focused form destination names the destination host in the block reason', async () => {
+  const loop = focusedFormLoop('https://checkout.pay.example.com/checkout', {
+    riskyHostRules: [{ host: 'pay.example.com', mode: 'block', includeSubdomains: true }],
+  });
+  const res = await enforce(loop, SHOP_URL, ENTER_KEY);
+  assert.equal(res.status, 'blocked');
+  assert.match(res.reason, /차단 규칙\(pay\.example\.com\)/);
+  assert.match(res.reason, /키보드로 동작 실행\(목적지 checkout\.pay\.example\.com\)/);
+});
+
+test('read-only actions between host-rule blocks do not reset the blocked streak', async () => {
+  const loop = loopWith({ riskyHostRules: [{ host: 'shop.example.com', mode: 'block' }] });
+  const blocked = () => enforce(loop, SHOP_URL, { action: 'click', ref: 2 }, PAY_BUTTON);
+  const read = () => loop.recordSuccess(snapshotAt(SHOP_URL), { action: 'read' }, '', undefined);
+  assert.equal((await blocked()).status, 'blocked');
+  read();
+  assert.equal((await blocked()).status, 'blocked');
+  read();
+  const res = await blocked();
+  assert.equal(res.status, 'stop');
+  assert.match(res.reason, /3회 연속 시도되어 작업을 종료합니다/);
+  assert.equal(loop.isStopped, true);
+  assert.equal(loop.stopOutcome, 'error');
+});
