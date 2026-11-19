@@ -7681,6 +7681,138 @@ run('select 요소의 read { ref }와 snapshot은 LRM·U+2063·U+202E·결합기
     }
   }));
 
+run('select 요소의 read { ref }와 snapshot은 PUA·Hangul filler·Braille blank·U+FFFC·특수기호·이모지로 나뉜 카드번호를 마스킹하고 날짜·시간·문자 사이 짧은 숫자는 유지한다 (#1141)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const puaCard = '4111\uE0001111\uE0001111\uE0001111';
+    const hangulFillerCard = '4111\u31641111\u31641111\u31641111';
+    const choseongFillerCard = '4111\u115F1111\u115F1111\u115F1111';
+    const brailleBlankCard = '4111\u28001111\u28001111\u28001111';
+    const objReplCard = '4111\uFFFC1111\uFFFC1111\uFFFC1111';
+    const mixedPunctCard = '4111*1111~1111^1111';
+    const emojiCard = '4111\u{1F4B3}1111\u{1F4B3}1111\u{1F4B3}1111';
+    const dateTime = '2026-11-19 10:00';
+    const slashDate = '2026/11/19';
+    const timeOnly = '10:00:30';
+    const shortLabel = '123-456';
+    const letterSeparated = 'Item 12 of 34';
+
+    await page.setContent(`
+      <select id="card-pua" aria-label="PuaCard">
+        <option value="${puaCard}" selected>${puaCard}</option>
+      </select>
+      <select id="card-hangul-filler" aria-label="HangulFillerCard">
+        <option value="${hangulFillerCard}" selected>${hangulFillerCard}</option>
+      </select>
+      <select id="card-choseong-filler" aria-label="ChoseongFillerCard">
+        <option value="${choseongFillerCard}" selected>${choseongFillerCard}</option>
+      </select>
+      <select id="card-braille" aria-label="BrailleCard">
+        <option value="${brailleBlankCard}" selected>${brailleBlankCard}</option>
+      </select>
+      <select id="card-obj-repl" aria-label="ObjReplCard">
+        <option value="${objReplCard}" selected>${objReplCard}</option>
+      </select>
+      <select id="card-mixed-punct" aria-label="MixedPunctCard">
+        <option value="${mixedPunctCard}" selected>${mixedPunctCard}</option>
+      </select>
+      <select id="card-emoji" aria-label="EmojiCard">
+        <option value="${emojiCard}" selected>${emojiCard}</option>
+      </select>
+      <select id="slot-datetime" aria-label="DateTimeSlot">
+        <option value="${dateTime}" selected>${dateTime}</option>
+      </select>
+      <select id="slot-slash-date" aria-label="SlashDateSlot">
+        <option value="${slashDate}" selected>${slashDate}</option>
+      </select>
+      <select id="slot-time" aria-label="TimeSlot">
+        <option value="${timeOnly}" selected>${timeOnly}</option>
+      </select>
+      <select id="short-label" aria-label="ShortLabel">
+        <option value="${shortLabel}" selected>${shortLabel}</option>
+      </select>
+      <select id="letter-separated" aria-label="LetterSeparated">
+        <option value="${letterSeparated}" selected>${letterSeparated}</option>
+      </select>
+      <select id="snap-general" aria-label="SnapGeneral">
+        <option value="${puaCard}" selected>${puaCard}</option>
+        <option value="${hangulFillerCard}">${hangulFillerCard}</option>
+        <option value="${choseongFillerCard}">${choseongFillerCard}</option>
+        <option value="${brailleBlankCard}">${brailleBlankCard}</option>
+        <option value="${objReplCard}">${objReplCard}</option>
+        <option value="${mixedPunctCard}">${mixedPunctCard}</option>
+        <option value="${emojiCard}">${emojiCard}</option>
+        <option value="${dateTime}">${dateTime}</option>
+      </select>
+      <select id="snap-general-visible" aria-label="SnapGeneralVisible">
+        <option value="${slashDate}" selected>${slashDate}</option>
+        <option value="${timeOnly}">${timeOnly}</option>
+        <option value="${shortLabel}">${shortLabel}</option>
+        <option value="${letterSeparated}">${letterSeparated}</option>
+      </select>
+    `);
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refById = (id) => snapshot.interactiveElements.find((el) => el.id === id)?.ref;
+
+    for (const [id, len] of [
+      ['card-pua', 19],
+      ['card-hangul-filler', 19],
+      ['card-choseong-filler', 19],
+      ['card-braille', 19],
+      ['card-obj-repl', 19],
+      ['card-mixed-punct', 19],
+      ['card-emoji', 22],
+    ]) {
+      const readRes = await ctl.readText(TAB_ID, { ref: refById(id) });
+      assert.equal(readRes.ok, true, JSON.stringify(readRes));
+      assert.ok(readRes.detail.endsWith(`\n(filled, ${len} chars)`), `${id}: ${readRes.detail}`);
+    }
+
+    for (const [id, expected] of [
+      ['slot-datetime', dateTime],
+      ['slot-slash-date', slashDate],
+      ['slot-time', timeOnly],
+      ['short-label', shortLabel],
+      ['letter-separated', letterSeparated],
+    ]) {
+      const readRes = await ctl.readText(TAB_ID, { ref: refById(id) });
+      assert.equal(readRes.ok, true, JSON.stringify(readRes));
+      assert.ok(readRes.detail.endsWith(`\n${expected}`), `${id}: ${readRes.detail}`);
+    }
+
+    const snapGeneral = snapshot.interactiveElements.find((el) => el.id === 'snap-general');
+    assert.ok(snapGeneral, JSON.stringify(snapshot.interactiveElements));
+    assert.equal(snapGeneral.value, '(filled, 16 chars)');
+    assert.deepEqual(snapGeneral.options, [
+      '(filled, 16 chars)',
+      '(filled, 19 chars)',
+      '(filled, 19 chars)',
+      '(filled, 19 chars)',
+      '(filled, 19 chars)',
+      '(filled, 19 chars)',
+      '(filled, 22 chars)',
+      dateTime,
+    ]);
+
+    const snapVisible = snapshot.interactiveElements.find((el) => el.id === 'snap-general-visible');
+    assert.ok(snapVisible, JSON.stringify(snapshot.interactiveElements));
+    assert.equal(snapVisible.value, slashDate);
+    assert.deepEqual(snapVisible.options, [
+      slashDate,
+      timeOnly,
+      shortLabel,
+      letterSeparated,
+    ]);
+
+    const formatted = formatObservationLines(snapshot.interactiveElements);
+    for (const masked of [puaCard, hangulFillerCard, choseongFillerCard, brailleBlankCard, objReplCard, mixedPunctCard, emojiCard]) {
+      assert.ok(!formatted.includes(masked), formatted);
+    }
+    for (const visible of [dateTime, slashDate, timeOnly, shortLabel, letterSeparated]) {
+      assert.ok(formatted.includes(visible), formatted);
+    }
+  }));
+
 run('scroll { ref }가 슬롯된 라이트 DOM 요소에서 shadow 안의 스크롤러를 움직이고 창은 유지한다 (#825)', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent(`
