@@ -3834,7 +3834,7 @@ export class CdpController {
         if (!contextId) throw new Error('no frame context');
         return {
           scope: { target, contextId },
-          meta: { frameId: cand.frame.id, sessionId: '', url: cand.frameUrl },
+          meta: { frameId: cand.frame.id, sessionId: '', url: cand.frameUrl, frameParents },
         };
       } catch (err) {
         if (err?.isDeadlineExceeded || err?.isAborted) throw err;
@@ -5092,6 +5092,56 @@ export class CdpController {
     });
   }
 
+  async isFrameInActiveModal(target, frameId, frameParents) {
+    if (!frameId) return false;
+    const chain = [];
+    const seen = new Set();
+    let current = frameId;
+    while (current && !seen.has(current) && frameParents?.get(current)) {
+      seen.add(current);
+      chain.push(current);
+      current = frameParents.get(current);
+    }
+    if (!chain.length) chain.push(frameId);
+    const topFrameId = chain[chain.length - 1];
+    for (const id of chain) {
+      let owner;
+      try {
+        owner = await this.sendCommand(target, 'DOM.getFrameOwner', { frameId: id });
+      } catch {
+        return false;
+      }
+      if (!owner?.backendNodeId) return false;
+      let objectId;
+      try {
+        const resolved = await this.sendCommand(target, 'DOM.resolveNode', { backendNodeId: owner.backendNodeId });
+        objectId = resolved?.object?.objectId;
+        if (!objectId) return false;
+        const result = await this.sendCommand(target, 'Runtime.callFunctionOn', {
+          objectId,
+          functionDeclaration: `function (requireModal) {
+            ${pageModalHelpersSource()}
+            const doc = this.ownerDocument;
+            if (!doc?.defaultView) return false;
+            const styleOf = styleFor(doc);
+            if (!reachableNode(doc, this, styleOf)) return false;
+            if (!requireModal) return true;
+            const activeModals = activeModalsIn(doc, styleOf);
+            return activeModals.some((modal) => insideNode(this, modal));
+          }`,
+          arguments: [{ value: id === topFrameId }],
+          returnByValue: true,
+        });
+        if (result?.exceptionDetails || !result?.result?.value) return false;
+      } catch {
+        return false;
+      } finally {
+        if (objectId) await ignoreErrorAsync(() => this.sendCommand(target, 'Runtime.releaseObject', { objectId }));
+      }
+    }
+    return true;
+  }
+
   async extractTable(tabId, { ref, cursor, maxRows, maxLength, format, frameId, sessionId } = {}) {
     const kind = format || 'tsv';
     if (kind !== 'tsv' && kind !== 'json') return { ok: false, reason: 'bad_format' };
@@ -5115,8 +5165,15 @@ export class CdpController {
         return { ok: false, reason: 'not_found' };
       }
       let raw = await this.evaluateScoped(target, scopeOptions, expression, scoped);
-      if (!ref && !raw?.ok && raw?.reason === 'no_table' && !raw?.hasActiveModal) {
-        raw = await this.findInChildFrames(target, expression) || raw;
+      if (!ref && !raw?.ok && raw?.reason === 'no_table') {
+        if (!raw?.hasActiveModal) {
+          raw = await this.findInChildFrames(target, expression) || raw;
+        } else {
+          raw = await this.findInChildFrames(target, async (_scope, meta) => {
+            if (meta.sessionId || !meta.frameId) return null;
+            return (await this.isFrameInActiveModal(target, meta.frameId, meta.frameParents)) ? expression : null;
+          }) || raw;
+        }
       }
       return formatExtractedTable(raw, { format: kind, maxRows: pageRows, maxLength: pageLength, cursor });
     });
@@ -5283,6 +5340,7 @@ export class CdpController {
     let found = null;
     await this.eachChildFrame(target, { filter: readableFrameUrl, concurrency: 1 }, async (scope, meta) => {
       const script = typeof scriptOrBuilder === 'function' ? await scriptOrBuilder(scope, meta) : scriptOrBuilder;
+      if (!script) return false;
       const result = await this.evaluate(scope.target, script, { contextId: scope.contextId });
       if (!accept(result)) return false;
       found = { ...result, frame: { frameId: meta.frameId, sessionId: meta.sessionId, url: meta.url } };
