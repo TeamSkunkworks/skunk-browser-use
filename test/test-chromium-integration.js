@@ -7374,6 +7374,78 @@ run('select 요소의 read { ref }와 snapshot은 NBSP·탭·en dash·전각 숫
     assert.ok(formatted.includes('\uFF11\uFF12\uFF13\u00A0\uFF14\uFF15\uFF16'), formatted);
   }));
 
+run('select 요소의 read { ref }와 snapshot은 연속·혼합 구분자와 보이지 않는 문자 우회 카드번호를 마스킹하고 공백 두 칸 날짜·시간은 유지한다 (#1131)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <select id="card-double-hyphen" aria-label="DoubleHyphenCard">
+        <option value="4111--1111--1111--1111" selected>4111--1111--1111--1111</option>
+      </select>
+      <select id="card-double-space" aria-label="DoubleSpaceCard">
+        <option value="4111  1111  1111  1111" selected></option>
+      </select>
+      <select id="card-nbsp-hyphen" aria-label="NbspHyphenCard">
+        <option value="4111\u00A0-\u00A01111\u00A0-\u00A01111\u00A0-\u00A01111" selected>4111\u00A0-\u00A01111\u00A0-\u00A01111\u00A0-\u00A01111</option>
+      </select>
+      <select id="card-zwsp" aria-label="ZwspCard">
+        <option value="4111\u200B1111\u200B1111\u200B1111" selected>4111\u200B1111\u200B1111\u200B1111</option>
+      </select>
+      <select id="card-invisible-mix" aria-label="InvisibleMixCard">
+        <option value="4111\u00AD1111\u200C1111\u200D\u2060\uFEFF1111" selected>4111\u00AD1111\u200C1111\u200D\u2060\uFEFF1111</option>
+      </select>
+      <select id="slot-double-space" aria-label="DoubleSpaceSlot">
+        <option value="2026-11-19  10:00" selected></option>
+      </select>
+      <select id="snap-repro" aria-label="SnapRepro">
+        <option value="4111--1111--1111--1111" selected>4111--1111--1111--1111</option>
+        <option value="4111  1111  1111  1111"></option>
+        <option value="4111\u00A0-\u00A01111\u00A0-\u00A01111\u00A0-\u00A01111">4111\u00A0-\u00A01111\u00A0-\u00A01111\u00A0-\u00A01111</option>
+        <option value="4111\u200B1111\u200B1111\u200B1111">4111\u200B1111\u200B1111\u200B1111</option>
+        <option value="4111\u00AD1111\u200C1111\u200D\u2060\uFEFF1111">4111\u00AD1111\u200C1111\u200D\u2060\uFEFF1111</option>
+        <option value="2026-11-19  10:00"></option>
+      </select>
+    `);
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refById = (id) => snapshot.interactiveElements.find((el) => el.id === id)?.ref;
+
+    const expectedReadLengths = [
+      ['card-double-hyphen', 22],
+      ['card-double-space', 22],
+      ['card-nbsp-hyphen', 25],
+      ['card-zwsp', 19],
+      ['card-invisible-mix', 21],
+    ];
+    for (const [id, len] of expectedReadLengths) {
+      const readRes = await ctl.readText(TAB_ID, { ref: refById(id) });
+      assert.equal(readRes.ok, true, JSON.stringify(readRes));
+      assert.ok(readRes.detail.endsWith(`\n(filled, ${len} chars)`), `${id}: ${readRes.detail}`);
+    }
+
+    const slotRead = await ctl.readText(TAB_ID, { ref: refById('slot-double-space') });
+    assert.equal(slotRead.ok, true, JSON.stringify(slotRead));
+    assert.ok(slotRead.detail.endsWith('\n2026-11-19  10:00'), slotRead.detail);
+
+    const snapRepro = snapshot.interactiveElements.find((el) => el.id === 'snap-repro');
+    assert.ok(snapRepro, JSON.stringify(snapshot.interactiveElements));
+    assert.equal(snapRepro.value, '(filled, 22 chars)');
+    assert.deepEqual(snapRepro.options, [
+      '(filled, 22 chars)',
+      '(filled, 22 chars)',
+      '(filled, 25 chars)',
+      '(filled, 19 chars)',
+      '(filled, 21 chars)',
+      '2026-11-19  10:00',
+    ]);
+
+    const formatted = formatObservationLines(snapshot.interactiveElements);
+    assert.ok(!formatted.includes('4111--1111--1111--1111'), formatted);
+    assert.ok(!formatted.includes('4111  1111  1111  1111'), formatted);
+    assert.ok(!formatted.includes('4111\u00A0-\u00A01111\u00A0-\u00A01111\u00A0-\u00A01111'), formatted);
+    assert.ok(!formatted.includes('4111\u200B1111\u200B1111\u200B1111'), formatted);
+    assert.ok(!formatted.includes('4111\u00AD1111\u200C1111\u200D\u2060\uFEFF1111'), formatted);
+    assert.ok(formatted.includes('2026-11-19  10:00'), formatted);
+  }));
+
 run('scroll { ref }가 슬롯된 라이트 DOM 요소에서 shadow 안의 스크롤러를 움직이고 창은 유지한다 (#825)', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent(`

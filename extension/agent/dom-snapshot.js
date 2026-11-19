@@ -656,13 +656,14 @@ const DATE_TIME_VALUE_RE = /^(?:\d{4}([-/.])(?:0?[1-9]|1[0-2])\1(?:0?[1-9]|[12]\
 
 export function hasLongDigitRun(value) {
   const normalized = String(value || '')
+    .replace(/[\u00AD\u200B-\u200D\u2060\uFEFF]/g, '')
     .replace(/[\uFF10-\uFF19]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
-    .replace(/[\s\u00A0\u2007\u202F]/g, ' ')
+    .replace(/\s+/g, ' ')
     .replace(/[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g, '-')
     .trim();
   if (DATE_TIME_VALUE_RE.test(normalized)) return false;
-  const digitRuns = normalized.match(/\d+(?:[ ./_,:-]\d+)*/g) || [];
-  return digitRuns.some((run) => run.replace(/[ ./_,:-]/g, '').length >= 10);
+  const digitRuns = normalized.match(/\d+(?:[ ./_,:-]+\d+)*/g) || [];
+  return digitRuns.some((run) => run.replace(/[ ./_,:-]+/g, '').length >= 10);
 }
 
 export function maskSelectValue(value) {
