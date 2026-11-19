@@ -2423,6 +2423,33 @@ run('도메인 제한 비밀 값은 허용되지 않은 자식 프레임과 문�
   }),
 );
 
+run('도메인 제한 없는 비밀 값도 입력한 호스트의 프레임에만 전달되고 다른 호스트 프레임에는 전달되지 않는다', () =>
+  withController('/secret-domainless-frame-isolation', async ({ page, ctl }) => {
+    const port = new URL(base).port;
+    await page.setContent(`<label for="main-pin">Main PIN</label><input id="main-pin">
+<iframe src="http://localhost:${port}/cross-host"></iframe>`);
+    ctl.secretVault = createSecretVault([{ name: 'pin', value: 'sec-pin-1', domains: [] }]);
+    await ctl.takeSnapshot(TAB_ID);
+    const refs = await readRefs(page);
+    assert.equal((await ctl.type(TAB_ID, { ref: refs['main-pin'], text: '{{secret:pin}}' })).ok, true);
+
+    const seen = [];
+    const evaluate = ctl.evaluate.bind(ctl);
+    ctl.evaluate = async (target, expression, options) => {
+      if (expression.includes('sec-pin-1')) {
+        seen.push({ sessionId: target.sessionId || '', contextId: options?.contextId });
+      }
+      return evaluate(target, expression, options);
+    };
+
+    await ctl.takeSnapshot(TAB_ID);
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].sessionId, '');
+    assert.equal(ctl.storedSecretValuesForTab(TAB_ID, base).length, 1);
+    assert.equal(ctl.storedSecretValuesForTab(TAB_ID, `http://localhost:${port}/cross-host`).length, 0);
+  }),
+);
+
 run('type 비우기는 Backspace가 막힌 편집기와 날짜 입력도 직접 비우고 값을 확인한다', () =>
   withController('/clear-fallback', async ({ page, ctl }) => {
     await page.setContent(`<div id="editor" contenteditable="true">keep</div>

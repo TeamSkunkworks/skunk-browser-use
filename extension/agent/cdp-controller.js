@@ -5022,6 +5022,13 @@ export class CdpController {
       ? domainSets.reduce((acc, list) => acc.filter((host) => list.includes(host)))
       : [];
     const url = await this.evaluate(scoped.target, 'location.href', { contextId: scoped.contextId });
+    let entryHost = '';
+    try {
+      entryHost = new URL(url).hostname;
+    } catch {
+      entryHost = '';
+    }
+    scoped.secretEntryHost = entryHost;
     return Object.fromEntries(Object.entries(redacted).map(([key, value]) => [
       key,
       Array.isArray(value) ? value.map((item) => this.secretVault.resolve(item, url)) : this.secretVault.resolve(value, url),
@@ -5034,7 +5041,8 @@ export class CdpController {
     const entries = [];
     const seen = new Set();
     for (const stored of storedSecrets.values()) {
-      if (!isSecretAllowedForUrl(stored.domains, frameUrl)) continue;
+      const allowedDomains = stored.domains?.length ? stored.domains : (stored.entryHost ? [stored.entryHost] : null);
+      if (!allowedDomains || !isSecretAllowedForUrl(allowedDomains, frameUrl)) continue;
       for (const value of stored.values) {
         const entry = stored.identity ? { value, ...stored.identity } : { value };
         const key = JSON.stringify(entry);
@@ -5046,16 +5054,22 @@ export class CdpController {
     return entries;
   }
 
-  rememberStoredSecrets(storedSecrets, marker, values, identity = null, domains = null) {
+  rememberStoredSecrets(storedSecrets, marker, values, identity = null, domains = null, entryHost = '') {
     for (const value of values || []) {
       if (!value) continue;
       let stored = storedSecrets.get(marker);
       if (!stored) {
-        stored = { values: new Set(), identity: identity || null, domains: Array.isArray(domains) ? [...domains] : [] };
+        stored = {
+          values: new Set(),
+          identity: identity || null,
+          domains: Array.isArray(domains) ? [...domains] : [],
+          entryHost: typeof entryHost === 'string' ? entryHost : '',
+        };
         storedSecrets.set(marker, stored);
       } else {
         if (identity) stored.identity = identity;
         if (Array.isArray(domains)) stored.domains = [...domains];
+        if (typeof entryHost === 'string' && entryHost) stored.entryHost = entryHost;
       }
       stored.values.add(value);
     }
@@ -5108,7 +5122,7 @@ export class CdpController {
       const typed = !focused?.directValue && !scoped.secretInput;
       if (!typed) {
         const committed = await this.evaluate(scoped.target, buildCommitValueScript(ref, expectedText, secretMarker), { userGesture: true, contextId: scoped.contextId });
-        if (secretMarker) this.rememberStoredSecrets(storedSecrets, secretMarker, committed?.storedSecretValues, committed?.secretIdentity, scoped.secretDomains);
+        if (secretMarker) this.rememberStoredSecrets(storedSecrets, secretMarker, committed?.storedSecretValues, committed?.secretIdentity, scoped.secretDomains, scoped.secretEntryHost);
         if (!committed?.ok) return valueFailure(committed, 'not_applied');
       } else {
         if (append === true && !focused?.richText) {
@@ -5118,7 +5132,7 @@ export class CdpController {
       }
       await this.evaluate(scoped.target, buildSettledReadValueScript(ref), { contextId: scoped.contextId });
       const check = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildTypedTextCheckScript(ref, expectedText, focused?.previousValue, typed, scoped.secretInput, replacePlain), { contextId: scoped.contextId }), null);
-      if (secretMarker) this.rememberStoredSecrets(storedSecrets, secretMarker, check?.storedSecretValues, check?.secretIdentity, scoped.secretDomains);
+      if (secretMarker) this.rememberStoredSecrets(storedSecrets, secretMarker, check?.storedSecretValues, check?.secretIdentity, scoped.secretDomains, scoped.secretEntryHost);
       if (storedSecrets?.delete(check?.clearedMarker)) this.cachedSnapshot = null;
       detail = check?.detail;
       if (!check?.applied) return valueFailure(check, 'not_applied');

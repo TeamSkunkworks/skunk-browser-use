@@ -688,27 +688,33 @@ test('readDomSnapshot passes stored secrets only to frames allowed by secret dom
   };
   const scoped = { target: { tabId: 1 }, contextId: 7 };
   await controller.resolveSecretInput(scoped, { text: '{{secret:pw}}' });
+  const pinScoped = { target: { tabId: 1 }, contextId: 8 };
+  await controller.resolveSecretInput(pinScoped, { text: '{{secret:pin}}' });
   const stored = new Map();
   controller.storedSecretsByTab.set(1, stored);
-  controller.rememberStoredSecrets(stored, 'm1', [SECRET], { tag: 'input', id: 'pw' }, scoped.secretDomains);
-  controller.rememberStoredSecrets(stored, 'm2', [OTHER], { tag: 'input', id: 'pin' }, []);
+  controller.rememberStoredSecrets(stored, 'm1', [SECRET], { tag: 'input', id: 'pw' }, scoped.secretDomains, scoped.secretEntryHost);
+  controller.rememberStoredSecrets(stored, 'm2', [OTHER], { tag: 'input', id: 'pin' }, pinScoped.secretDomains, pinScoped.secretEntryHost);
   currentUrl = 'https://other.example.com/frame';
 
   await controller.readDomSnapshot({ target: { tabId: 1 }, contextId: 1 }, { frameUrl: 'https://login.example.com/app' });
   assert.equal(evaluated[0].includes(SECRET), true);
   assert.equal(evaluated[0].includes(OTHER), true);
 
-  await controller.readDomSnapshot({ target: { tabId: 1 }, contextId: 2 }, { frameUrl: 'https://other.example.com/frame' });
-  assert.equal(evaluated[1].includes(SECRET), false);
+  await controller.readDomSnapshot({ target: { tabId: 1 }, contextId: 2 }, { frameUrl: 'https://login.example.com/subframe' });
+  assert.equal(evaluated[1].includes(SECRET), true);
   assert.equal(evaluated[1].includes(OTHER), true);
 
-  await controller.readDomSnapshot({ target: { tabId: 1 }, contextId: 3 }, { frameUrl: 'about:blank' });
+  await controller.readDomSnapshot({ target: { tabId: 1 }, contextId: 3 }, { frameUrl: 'https://other.example.com/frame' });
   assert.equal(evaluated[2].includes(SECRET), false);
   assert.equal(evaluated[2].includes(OTHER), false);
 
-  await controller.readDomSnapshot({ target: { tabId: 1 }, contextId: 4 }, {});
+  await controller.readDomSnapshot({ target: { tabId: 1 }, contextId: 4 }, { frameUrl: 'about:blank' });
   assert.equal(evaluated[3].includes(SECRET), false);
-  assert.equal(evaluated[3].includes(OTHER), true);
+  assert.equal(evaluated[3].includes(OTHER), false);
+
+  await controller.readDomSnapshot({ target: { tabId: 1 }, contextId: 5 }, {});
+  assert.equal(evaluated[4].includes(SECRET), false);
+  assert.equal(evaluated[4].includes(OTHER), false);
 });
 
 test('storedSecretsByTab clears on top-level Page.frameNavigated and stays on child frame navigation', async () => {
