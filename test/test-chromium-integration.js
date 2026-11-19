@@ -6763,7 +6763,7 @@ run('업로드: 연결되지 않은 버튼은 같은 form의 다른 input을 선
         for (const id of ['cover', 'resume']) document.getElementById(id).addEventListener('change', () => window.changes[id]++);
       </script>`);
     const file = path.resolve('test/test-comment-policy.js');
-    assert.deepStrictEqual(await ctl.upload(TAB_ID, { ref: 2, path: file }), { ok: false, reason: 'not_found' });
+    assert.deepStrictEqual(await ctl.upload(TAB_ID, { ref: 2, path: file }), { ok: false, reason: 'drop_not_dispatched' });
     assert.deepStrictEqual(await page.evaluate(() => window.changes), { cover: 0, resume: 0 });
     const direct = await ctl.upload(TAB_ID, { ref: 3, path: file });
     assert.equal(direct.ok, true, JSON.stringify(direct));
@@ -6774,6 +6774,178 @@ run('업로드: 연결되지 않은 버튼은 같은 form의 다른 input을 선
     assert.equal(linked.ok, true, JSON.stringify(linked));
     assert.equal(linked.target.id, 'cover');
     assert.deepStrictEqual(await page.evaluate(() => window.changes), { cover: 1, resume: 1 });
+  }));
+
+run('업로드: file input이 없는 드롭 영역에 drag/drop으로 파일을 전달하고, drop 처리가 없으면 drop_not_dispatched·drop_unverified를 반환한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-drop-upload-'));
+    const first = path.join(dir, 'hello.txt');
+    const second = path.join(dir, 'second.txt');
+    try {
+      fs.writeFileSync(first, 'drop-one');
+      fs.writeFileSync(second, 'drop-two');
+      await page.setContent(`
+        <input id="hid" type="file" hidden accept=".txt,.pdf" data-agy-ref="51">
+        <div id="dropzone" data-agy-ref="52" style="width:120px;height:60px">drop here</div>
+        <div id="plain" data-agy-ref="53" style="width:120px;height:60px">no drop</div>
+        <div id="locked-drop" aria-disabled="true" data-agy-ref="54" style="width:120px;height:60px">disabled</div>
+        <div id="dragover-only" data-agy-ref="55" style="width:120px;height:60px">dragover only</div>
+        <div id="highlight-no-cancel" data-agy-ref="57" style="width:120px;height:60px">highlight no cancel</div>
+        <button id="global-btn" type="button" data-agy-ref="56">button</button>
+        <script>
+          window.events = [];
+          window.dropped = [];
+          const hid = document.getElementById('hid');
+          hid.addEventListener('change', () => window.events.push('hid:' + hid.files.length));
+          const zone = document.getElementById('dropzone');
+          zone.addEventListener('dragenter', (e) => window.events.push('dragenter:' + e.dataTransfer.types.includes('Files')));
+          zone.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            window.events.push('dragover:' + e.dataTransfer.items.length);
+          });
+          zone.addEventListener('drop', async (e) => {
+            e.preventDefault();
+            const list = Array.from(e.dataTransfer.files || []);
+            window.dropped = await Promise.all(list.map(async (f) => ({ name: f.name, text: await f.text() })));
+            window.events.push('drop:' + list.length);
+          });
+          document.getElementById('dragover-only').addEventListener('dragover', (e) => {
+            e.preventDefault();
+          });
+          window.highlightEvents = [];
+          const highlightNoCancel = document.getElementById('highlight-no-cancel');
+          highlightNoCancel.addEventListener('dragenter', () => {
+            highlightNoCancel.classList.add('drag-over');
+            window.highlightEvents.push('dragenter');
+          });
+          highlightNoCancel.addEventListener('dragleave', () => {
+            highlightNoCancel.classList.remove('drag-over');
+            window.highlightEvents.push('dragleave');
+          });
+        </script>`);
+      const uploaded = await ctl.upload(TAB_ID, { ref: 52, files: [first, second] });
+      assert.equal(uploaded.ok, true, JSON.stringify(uploaded));
+      assert.match(uploaded.detail, /drop handler read 2 file\(s\); acceptance not verified/);
+      assert.deepStrictEqual(uploaded.target, { id: 'dropzone', name: '', ref: '52' });
+      assert.deepStrictEqual(
+        await page.evaluate(() => ({
+          events: window.events,
+          dropped: window.dropped,
+          hidCount: document.getElementById('hid').files.length,
+          inputCount: document.querySelectorAll('input[type="file"]').length,
+        })),
+        {
+          events: ['dragenter:true', 'dragover:2', 'drop:2'],
+          dropped: [
+            { name: 'hello.txt', text: 'drop-one' },
+            { name: 'second.txt', text: 'drop-two' },
+          ],
+          hidCount: 0,
+          inputCount: 1,
+        },
+      );
+
+      const rejected = await ctl.upload(TAB_ID, { ref: 53, path: first });
+      assert.deepStrictEqual(rejected, { ok: false, reason: 'drop_not_dispatched' });
+      assert.equal(await page.evaluate(() => document.querySelectorAll('input[type="file"]').length), 1);
+
+      const dragoverOnlyRes = await ctl.upload(TAB_ID, { ref: 55, path: first });
+      assert.deepStrictEqual(dragoverOnlyRes, { ok: false, reason: 'drop_unverified' });
+
+      const highlightNoCancelRes = await ctl.upload(TAB_ID, { ref: 57, path: first });
+      assert.deepStrictEqual(highlightNoCancelRes, { ok: false, reason: 'drop_not_dispatched' });
+      assert.deepStrictEqual(
+        await page.evaluate(() => ({
+          hasClass: document.getElementById('highlight-no-cancel').classList.contains('drag-over'),
+          events: window.highlightEvents,
+        })),
+        { hasClass: false, events: ['dragenter', 'dragleave'] },
+      );
+
+      const disabledRes = await ctl.upload(TAB_ID, { ref: 54, path: first });
+      assert.deepStrictEqual(disabledRes, { ok: false, reason: 'disabled' });
+
+      const hiddenRes = await ctl.upload(TAB_ID, { ref: 51, path: first });
+      assert.equal(hiddenRes.ok, true, JSON.stringify(hiddenRes));
+      assert.equal(await page.evaluate(() => document.getElementById('hid').files.length), 1);
+
+      await page.evaluate(() => {
+        document.addEventListener('dragover', (e) => e.preventDefault());
+        document.addEventListener('drop', (e) => e.preventDefault());
+      });
+      const globalBtnRes = await ctl.upload(TAB_ID, { ref: 56, path: first });
+      assert.deepStrictEqual(globalBtnRes, { ok: false, reason: 'drop_unverified' });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }));
+
+run('업로드: 드롭 시 document change 리스너로 파일이 새지 않고 getData 전용 정렬 드롭은 drop_unverified를 반환한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-drop-guard-'));
+    const first = path.join(dir, 'sample.txt');
+    try {
+      fs.writeFileSync(first, 'guard-test');
+      await page.setContent(`
+        <div id="accept-zone" data-agy-ref="61" style="width:120px;height:60px">accept</div>
+        <div id="reject-zone" data-agy-ref="62" style="width:120px;height:60px">reject</div>
+        <div id="sortable-zone" data-agy-ref="63" style="width:120px;height:60px">sortable</div>
+        <div id="items-zone" data-agy-ref="64" style="width:120px;height:60px">items</div>
+        <script>
+          window.docChanges = [];
+          window.acceptedFiles = [];
+          window.sortableDrops = 0;
+          window.itemsFileNames = [];
+          document.addEventListener('change', (e) => {
+            window.docChanges.push({
+              tag: e.target && e.target.tagName,
+              count: e.target && e.target.files ? e.target.files.length : 0,
+            });
+          });
+          const acceptZone = document.getElementById('accept-zone');
+          acceptZone.addEventListener('dragover', (e) => e.preventDefault());
+          acceptZone.addEventListener('drop', (e) => {
+            e.preventDefault();
+            window.acceptedFiles = Array.from(e.dataTransfer.files || []).map((f) => f.name);
+          });
+          const sortableZone = document.getElementById('sortable-zone');
+          sortableZone.addEventListener('dragover', (e) => e.preventDefault());
+          sortableZone.addEventListener('drop', (e) => {
+            e.preventDefault();
+            e.dataTransfer.getData('text/plain');
+            void e.dataTransfer.items.length;
+            window.sortableDrops += 1;
+          });
+          const itemsZone = document.getElementById('items-zone');
+          itemsZone.addEventListener('dragover', (e) => e.preventDefault());
+          itemsZone.addEventListener('drop', (e) => {
+            e.preventDefault();
+            const file = e.dataTransfer.items[0] && e.dataTransfer.items[0].getAsFile();
+            if (file) window.itemsFileNames.push(file.name);
+          });
+        </script>`);
+
+      const rejected = await ctl.upload(TAB_ID, { ref: 62, path: first });
+      assert.deepStrictEqual(rejected, { ok: false, reason: 'drop_not_dispatched' });
+      assert.deepStrictEqual(await page.evaluate(() => window.docChanges), []);
+
+      const sortableRes = await ctl.upload(TAB_ID, { ref: 63, path: first });
+      assert.deepStrictEqual(sortableRes, { ok: false, reason: 'drop_unverified' });
+      assert.equal(await page.evaluate(() => window.sortableDrops), 1);
+      assert.deepStrictEqual(await page.evaluate(() => window.docChanges), []);
+
+      const accepted = await ctl.upload(TAB_ID, { ref: 61, path: first });
+      assert.equal(accepted.ok, true, JSON.stringify(accepted));
+      assert.deepStrictEqual(await page.evaluate(() => window.acceptedFiles), ['sample.txt']);
+      assert.deepStrictEqual(await page.evaluate(() => window.docChanges), []);
+
+      const itemsAccepted = await ctl.upload(TAB_ID, { ref: 64, path: first });
+      assert.equal(itemsAccepted.ok, true, JSON.stringify(itemsAccepted));
+      assert.deepStrictEqual(await page.evaluate(() => window.itemsFileNames), ['sample.txt']);
+      assert.deepStrictEqual(await page.evaluate(() => window.docChanges), []);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   }));
 
 run('업로드: 다중 점 확장자를 허용하고 change에서 열린 대화상자를 보고한다', () =>

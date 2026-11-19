@@ -140,6 +140,8 @@ const RETRY_REASON_MESSAGES = Object.freeze({
   unknown_key: '지원하지 않는 키 이름입니다 (unknown_key). 유효한 키 이름으로 다시 시도하세요.',
   unknown_modifier: '지원하지 않는 보조 키입니다 (unknown_modifier). 유효한 보조 키 이름으로 다시 시도하세요.',
   upload_not_applied: '파일 업로드가 입력 요소에 반영되지 않았습니다 (upload_not_applied). 파일 입력 요소를 다시 확인해 시도하세요.',
+  drop_not_dispatched: '드롭 대상이 dragover를 수락하지 않아 drop 이벤트를 전달하지 않았습니다 (drop_not_dispatched). 페이지에 아무 파일도 전달되지 않았으므로 file input이나 다른 드롭 영역을 찾으세요.',
+  drop_unverified: 'drop 이벤트를 전달했지만 페이지의 동기 파일 읽기나 기본 동작 취소를 확인하지 못했습니다 (drop_unverified). 페이지가 비동기로 파일을 이미 처리했을 수 있으므로 바로 다시 시도하지 말고 먼저 화면 상태를 확인하세요.',
   file_not_found: '업로드할 파일을 찾지 못했거나 일반 파일이 아닙니다 (file_not_found). 파일 경로를 확인해 다시 시도하세요.',
   file_type_not_accepted: '이 파일 입력 요소가 허용하지 않는 파일 형식입니다 (file_type_not_accepted). 허용되는 확장자나 파일 형식을 확인하세요.',
   path_not_allowed: '허용되지 않은 파일 경로라 업로드하지 않았습니다 (path_not_allowed). 허용된 작업 경로의 파일을 사용하세요.',
@@ -160,6 +162,9 @@ const RETRY_REASON_MESSAGES = Object.freeze({
 function formatRetryFailureReason(actionType, reason) {
   if (LOCAL_ACTIONS.includes(actionType)) {
     return `로컬 동작 ${actionType} 실행에 실패했습니다 (${reason}). 다음 스텝에서 다시 시도합니다.`;
+  }
+  if (reason === 'disabled' && actionType === 'upload') {
+    return '대상이 비활성 상태라 업로드하지 않았습니다 (disabled). 활성화된 다른 파일 입력 요소나 드롭 영역을 사용하세요.';
   }
   if (Object.hasOwn(RETRY_REASON_MESSAGES, reason)) {
     return RETRY_REASON_MESSAGES[reason];

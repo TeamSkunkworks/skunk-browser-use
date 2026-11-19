@@ -1888,6 +1888,14 @@ export function buildFileInputScript(ref) {
   })()`;
 }
 
+export function buildDropTargetScript(ref) {
+  const cleanRef = sanitizeRef(ref);
+  return `(() => {
+    ${findRefSource(cleanRef)}
+    return findRef();
+  })()`;
+}
+
 export function buildFindSearchScript() {
   return `(() => {
     ${ignoreErrorSource()}
@@ -5056,6 +5064,218 @@ export class CdpController {
     });
   }
 
+  async uploadToDropTarget(scoped, targetObjectId, clean) {
+    let tempInputObjectId = '';
+    let mainTargetObjectId = '';
+    try {
+      if (scoped.contextId) {
+        const described = await this.sendCommand(scoped.target, 'DOM.describeNode', { objectId: targetObjectId }).catch(logIgnored);
+        const backendNodeId = described?.node?.backendNodeId;
+        if (backendNodeId) {
+          const resolved = await this.sendCommand(scoped.target, 'DOM.resolveNode', { backendNodeId }).catch(logIgnored);
+          mainTargetObjectId = resolved?.object?.objectId || '';
+        }
+      }
+      const effectiveTargetObjectId = mainTargetObjectId || targetObjectId;
+      const prep = await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
+        objectId: effectiveTargetObjectId,
+        functionDeclaration: `function() {
+          ${controlDisabled.toString()}
+          if (controlDisabled(this)) return 'disabled';
+          const doc = this.ownerDocument || document;
+          const input = doc.createElement('input');
+          input.type = 'file';
+          input.multiple = true;
+          return input;
+        }`,
+        returnByValue: false,
+      }).catch((err) => {
+        if (err?.isDialogOpened) throw err;
+        return null;
+      });
+      if (prep?.result?.value === 'disabled') return { ok: false, reason: 'disabled' };
+      tempInputObjectId = prep?.result?.objectId || '';
+      if (!tempInputObjectId || prep?.result?.subtype === 'null') return { ok: false, reason: 'upload_not_applied' };
+      try {
+        await this.sendCommand(scoped.target, 'DOM.setFileInputFiles', { objectId: tempInputObjectId, files: clean });
+      } catch (err) {
+        if (err?.isDialogOpened) throw err;
+        return { ok: false, reason: 'upload_not_applied' };
+      }
+      const dropped = await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
+        objectId: effectiveTargetObjectId,
+        arguments: [{ objectId: tempInputObjectId }],
+        functionDeclaration: `async function(tempInput) {
+          const attached = Array.from((tempInput && tempInput.files) || []);
+          if (attached.length !== ${clean.length}) return { accepted: false, count: attached.length };
+          let allReadable = attached.length > 0;
+          for (const file of attached) {
+            if (typeof file?.stream !== 'function') {
+              allReadable = false;
+              break;
+            }
+            let reader = null;
+            try {
+              reader = file.stream().getReader();
+              await reader.read();
+            } catch (_) {
+              allReadable = false;
+              break;
+            } finally {
+              if (reader) {
+                try { await reader.cancel(); } catch (_) {}
+              }
+            }
+          }
+          if (!allReadable) return { allReadable: false };
+          const doc = this.ownerDocument || document;
+          const win = doc.defaultView || window;
+          try { this.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); } catch (_) {}
+          const rect = typeof this.getBoundingClientRect === 'function' ? this.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
+          const clientX = rect.left + rect.width / 2;
+          const clientY = rect.top + rect.height / 2;
+          const dt = new win.DataTransfer();
+          for (const file of attached) dt.items.add(file);
+          let inDrop = false;
+          let filesRead = false;
+          const dtProto = win.DataTransfer && win.DataTransfer.prototype;
+          const filesDesc = dtProto ? Object.getOwnPropertyDescriptor(dtProto, 'files') : null;
+          const origFiles = dt.files;
+          const origItems = dt.items;
+          const ProxyCtor = win.Proxy || Proxy;
+          const wrapItem = (item) => {
+            if (!item || typeof item !== 'object') return item;
+            return new ProxyCtor(item, {
+              get(target, prop) {
+                const value = Reflect.get(target, prop, target);
+                if (typeof value !== 'function') return value;
+                if (prop === 'getAsFile' || prop === 'webkitGetAsEntry') {
+                  return (...args) => {
+                    if (inDrop && target.kind === 'file') filesRead = true;
+                    return value.apply(target, args);
+                  };
+                }
+                return value.bind(target);
+              },
+            });
+          };
+          const itemsProxy = origItems
+            ? (() => {
+                const wrapper = {
+                  get length() {
+                    return origItems.length;
+                  },
+                  item(index) {
+                    return wrapItem(origItems[index]);
+                  },
+                  add(...args) {
+                    return origItems.add(...args);
+                  },
+                  remove(...args) {
+                    return origItems.remove(...args);
+                  },
+                  clear() {
+                    return origItems.clear();
+                  },
+                  [Symbol.iterator]: function* () {
+                    for (let i = 0; i < origItems.length; i += 1) {
+                      yield wrapItem(origItems[i]);
+                    }
+                  },
+                };
+                for (let i = 0; i < origItems.length; i += 1) {
+                  Object.defineProperty(wrapper, i, {
+                    enumerable: true,
+                    get: () => wrapItem(origItems[i]),
+                  });
+                }
+                return wrapper;
+              })()
+            : origItems;
+          Object.defineProperty(dt, 'files', {
+            configurable: true,
+            enumerable: true,
+            get() {
+              if (inDrop) filesRead = true;
+              return filesDesc && filesDesc.get ? filesDesc.get.call(this) : origFiles;
+            },
+          });
+          Object.defineProperty(dt, 'items', {
+            configurable: true,
+            enumerable: true,
+            get() {
+              return itemsProxy;
+            },
+          });
+          const init = { bubbles: true, cancelable: true, composed: true, dataTransfer: dt, clientX, clientY, view: win };
+          this.dispatchEvent(new win.DragEvent('dragenter', init));
+          const overEvent = new win.DragEvent('dragover', init);
+          this.dispatchEvent(overEvent);
+          let dropCanceled = false;
+          if (overEvent.defaultPrevented) {
+            const dropEvent = new win.DragEvent('drop', init);
+            inDrop = true;
+            try {
+              this.dispatchEvent(dropEvent);
+            } finally {
+              inDrop = false;
+            }
+            dropCanceled = dropEvent.defaultPrevented;
+          } else {
+            this.dispatchEvent(new win.DragEvent('dragleave', init));
+          }
+          return {
+            accepted: Boolean(overEvent.defaultPrevented && dropCanceled && filesRead),
+            dropDispatched: Boolean(overEvent.defaultPrevented),
+            count: attached.length,
+            target: {
+              id: this.id || '',
+              name: (this.getAttribute && this.getAttribute('name')) || this.name || '',
+              ref: (this.getAttribute && this.getAttribute('data-agy-ref')) || '',
+            },
+          };
+        }`,
+        returnByValue: true,
+        awaitPromise: true,
+      }).catch((err) => {
+        if (err?.isDialogOpened) throw err;
+        return null;
+      });
+      const result = dropped?.result?.value;
+      if (!result) {
+        return {
+          ok: false,
+          reason: 'drop_unverified',
+          detail: 'drop dispatch result could not be read; the page may already have processed the files, check the screen before retrying',
+        };
+      }
+      if (result.allReadable === false) return { ok: false, reason: 'file_not_found' };
+      if (result.count !== clean.length) return { ok: false, reason: 'upload_not_applied' };
+      if (!result.accepted) {
+        return { ok: false, reason: result.dropDispatched ? 'drop_unverified' : 'drop_not_dispatched' };
+      }
+      const reported = result.target && typeof result.target === 'object' ? result.target : {};
+      const target = {
+        id: clipText(reported.id || '', 80),
+        name: clipText(reported.name || '', 80),
+        ref: reported.ref || '',
+      };
+      return {
+        ok: true,
+        acceptance_verified: false,
+        detail: `drop handler read ${result.count} file(s); acceptance not verified; target ${JSON.stringify(target)}`,
+        target,
+      };
+    } finally {
+      if (mainTargetObjectId) {
+        await this.sendCommand(scoped.target, 'Runtime.releaseObject', { objectId: mainTargetObjectId }).catch(logIgnored);
+      }
+      if (tempInputObjectId) {
+        await this.sendCommand(scoped.target, 'Runtime.releaseObject', { objectId: tempInputObjectId }).catch(logIgnored);
+      }
+    }
+  }
+
   async upload(tabId, { ref, path, files, sessionId, frameId, allowedContext } = {}) {
     const list = [];
     if (Array.isArray(files)) {
@@ -5072,8 +5292,10 @@ export class CdpController {
       }
     }
     let expression;
+    let dropTargetExpression;
     try {
       expression = buildFileInputScript(ref);
+      dropTargetExpression = buildDropTargetScript(ref);
     } catch (_) {
       return { ok: false, reason: 'bad_ref' };
     }
@@ -5082,6 +5304,7 @@ export class CdpController {
       if (!scopedResult.ok) return scopedResult;
       const scoped = scopedResult.scoped;
       let objectId = '';
+      let targetObjectId = '';
       let trackerId = '';
       try {
         await this.sendCommand(scoped.target, 'DOM.getDocument', { depth: 0, pierce: true }).catch(logIgnored);
@@ -5093,12 +5316,23 @@ export class CdpController {
         });
         if (evaluated?.exceptionDetails) return { ok: false, reason: 'not_found' };
         objectId = evaluated?.result?.objectId || '';
-        if (!objectId || evaluated?.result?.subtype === 'null') return { ok: false, reason: 'not_found' };
+        if (!objectId || evaluated?.result?.subtype === 'null') {
+          const targetEval = await this.sendCommand(scoped.target, 'Runtime.evaluate', {
+            expression: dropTargetExpression,
+            returnByValue: false,
+            awaitPromise: true,
+            ...(scoped.contextId ? { contextId: scoped.contextId } : {}),
+          });
+          if (targetEval?.exceptionDetails) return { ok: false, reason: 'not_found' };
+          targetObjectId = targetEval?.result?.objectId || '';
+          if (!targetObjectId || targetEval?.result?.subtype === 'null') return { ok: false, reason: 'not_found' };
+          return await this.uploadToDropTarget(scoped, targetObjectId, clean);
+        }
         const node = await this.sendCommand(scoped.target, 'DOM.requestNode', { objectId });
         if (!node?.nodeId) return { ok: false, reason: 'not_found' };
         const inputInfo = await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
           objectId,
-          functionDeclaration: 'function() { return { multiple: !!this.multiple, webkitdirectory: !!this.webkitdirectory, accept: this.getAttribute("accept") || "" }; }',
+          functionDeclaration: `function() { ${controlDisabled.toString()} return { multiple: !!this.multiple, webkitdirectory: !!this.webkitdirectory, accept: this.getAttribute("accept") || "", disabled: controlDisabled(this) }; }`,
           returnByValue: true,
         }).catch((err) => {
           if (err?.isDialogOpened) throw err;
@@ -5106,6 +5340,7 @@ export class CdpController {
         });
         const info = inputInfo?.result?.value;
         if (!info) return { ok: false, reason: 'upload_not_applied' };
+        if (info.disabled) return { ok: false, reason: 'disabled' };
         if (!info.multiple && clean.length > 1) return { ok: false, reason: 'multiple_not_allowed' };
         if (!info.webkitdirectory && findUploadAcceptMismatch(clean, info.accept)) return { ok: false, reason: 'file_type_not_accepted' };
         const tracking = await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
@@ -5198,6 +5433,7 @@ export class CdpController {
           await this.sendCommand(scoped.target, 'Runtime.releaseObject', { objectId: trackerId }).catch(logIgnored);
         }
         if (objectId) await this.sendCommand(scoped.target, 'Runtime.releaseObject', { objectId }).catch(logIgnored);
+        if (targetObjectId) await this.sendCommand(scoped.target, 'Runtime.releaseObject', { objectId: targetObjectId }).catch(logIgnored);
       }
     });
   }
