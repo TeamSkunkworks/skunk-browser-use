@@ -5091,10 +5091,8 @@ export class CdpController {
       if (prep?.result?.value === 'disabled') return { ok: false, reason: 'disabled' };
       tempInputObjectId = prep?.result?.objectId || '';
       if (!tempInputObjectId || prep?.result?.subtype === 'null') return { ok: false, reason: 'upload_not_applied' };
-      const tempNode = await this.sendCommand(scoped.target, 'DOM.requestNode', { objectId: tempInputObjectId });
-      if (!tempNode?.nodeId) return { ok: false, reason: 'upload_not_applied' };
       try {
-        await this.sendCommand(scoped.target, 'DOM.setFileInputFiles', { nodeId: tempNode.nodeId, files: clean });
+        await this.sendCommand(scoped.target, 'DOM.setFileInputFiles', { objectId: tempInputObjectId, files: clean });
       } catch (err) {
         if (err?.isDialogOpened) throw err;
         return { ok: false, reason: 'upload_not_applied' };
@@ -5248,7 +5246,12 @@ export class CdpController {
         name: clipText(reported.name || '', 80),
         ref: reported.ref || '',
       };
-      return { ok: true, detail: `drop handler read ${result.count} file(s); acceptance not verified; target ${JSON.stringify(target)}`, target };
+      return {
+        ok: true,
+        acceptance_verified: false,
+        detail: `drop handler read ${result.count} file(s); acceptance not verified; target ${JSON.stringify(target)}`,
+        target,
+      };
     } finally {
       if (mainTargetObjectId) {
         await this.sendCommand(scoped.target, 'Runtime.releaseObject', { objectId: mainTargetObjectId }).catch(logIgnored);

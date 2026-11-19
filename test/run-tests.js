@@ -1261,6 +1261,7 @@ async function testSensitiveDataMasking() {
         const decl = String(params.functionDeclaration || '');
         if (decl.includes('createElement(\'input\')')) {
           if (dropState.disabled) return { result: { value: 'disabled' } };
+          if (dropState.missingTempInput) return { result: { subtype: 'null', value: null } };
           return { result: { objectId: 'temp-input-1' } };
         }
         if (decl.includes('DataTransfer')) {
@@ -1342,7 +1343,6 @@ async function testSensitiveDataMasking() {
           return { result: { value } };
         }
       }
-      if (method === 'DOM.requestNode') return { nodeId: 88 };
       return {};
     };
     return { controller, commands, calls, dispatched };
@@ -1352,6 +1352,12 @@ async function testSensitiveDataMasking() {
     await dropMissing.controller.upload(1, { ref: 52, path: '/tmp/a.txt' }),
     { ok: false, reason: 'not_found' },
   );
+  const dropMissingTemp = uploadDropController({ missingTempInput: true });
+  assert.deepStrictEqual(
+    await dropMissingTemp.controller.upload(1, { ref: 52, path: '/tmp/a.txt' }),
+    { ok: false, reason: 'upload_not_applied' },
+  );
+  assert.ok(!dropMissingTemp.commands.includes('DOM.setFileInputFiles'));
   const dropDisabled = uploadDropController({ disabled: true });
   assert.deepStrictEqual(
     await dropDisabled.controller.upload(1, { ref: 52, path: '/tmp/a.txt' }),
@@ -1370,11 +1376,13 @@ async function testSensitiveDataMasking() {
   });
   const dropOk = await dropAccepted.controller.upload(1, { ref: 52, files: ['/tmp/a.txt', '/tmp/b.txt'] });
   assert.equal(dropOk.ok, true, JSON.stringify(dropOk));
+  assert.strictEqual(dropOk.acceptance_verified, false);
   assert.deepStrictEqual(dropOk.target, { id: 'dropzone', name: '', ref: '52' });
   assert.ok(dropOk.detail.includes('drop handler read 2 file(s); acceptance not verified'));
   assert.ok(dropOk.detail.includes(JSON.stringify({ id: 'dropzone', name: '', ref: '52' })));
   assert.deepStrictEqual(dropAccepted.dispatched, ['dragenter', 'dragover', 'drop']);
-  assert.ok(dropAccepted.calls.some((c) => c.method === 'DOM.setFileInputFiles' && c.params.nodeId === 88));
+  assert.ok(dropAccepted.calls.some((c) => c.method === 'DOM.setFileInputFiles' && c.params.objectId === 'temp-input-1'));
+  assert.ok(!dropAccepted.commands.includes('DOM.requestNode'));
   assert.ok(dropAccepted.calls.some((c) => c.method === 'Runtime.releaseObject' && c.params.objectId === 'temp-input-1'));
   assert.ok(dropAccepted.calls.some((c) => c.method === 'Runtime.releaseObject' && c.params.objectId === 'drop-target-1'));
 
