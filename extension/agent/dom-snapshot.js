@@ -973,7 +973,7 @@ function isSensitiveInputGroup(el) {
 export const SECRET_INPUT_ATTRIBUTE = 'data-agy-secret-input';
 const storedSecretValues = null;
 
-function secretFieldIdentity(el) {
+export function secretFieldIdentity(el) {
   if (!el || el.nodeType !== 1 || typeof el.getAttribute !== 'function') return null;
   const tag = String(el.tagName || '').toLowerCase();
   const id = el.id || el.getAttribute('id') || '';
@@ -984,9 +984,28 @@ function secretFieldIdentity(el) {
   return { tag, id, name, ariaLabel, placeholder };
 }
 
+export function matchesSecretFieldIdentity(el, entry) {
+  if (!el || el.nodeType !== 1 || !entry) return false;
+  const tag = String(el.tagName || '').toLowerCase();
+  if (entry.tag && entry.tag !== tag) return false;
+  const id = el.id || el.getAttribute?.('id') || '';
+  const name = el.getAttribute?.('name') || '';
+  if (entry.id || entry.name) {
+    if ((entry.id && id && entry.id !== id) || (entry.name && name && entry.name !== name)) return false;
+    return Boolean((entry.id && entry.id === id) || (entry.name && entry.name === name));
+  }
+  const ariaLabel = el.getAttribute?.('aria-label') || '';
+  const placeholder = el.getAttribute?.('placeholder') || '';
+  if (entry.ariaLabel || entry.placeholder) {
+    if (id || name) return false;
+    if ((entry.ariaLabel && ariaLabel && entry.ariaLabel !== ariaLabel) || (entry.placeholder && placeholder && entry.placeholder !== placeholder)) return false;
+    return Boolean((entry.ariaLabel && entry.ariaLabel === ariaLabel) || (entry.placeholder && placeholder && entry.placeholder === placeholder));
+  }
+  return false;
+}
+
 function matchesStoredSecret(el, value) {
   if (!storedSecretValues || typeof value !== 'string' || !value) return false;
-  const tag = String(el.tagName || '').toLowerCase();
   const id = el.id || el.getAttribute?.('id') || '';
   const name = el.getAttribute?.('name') || '';
   const ariaLabel = el.getAttribute?.('aria-label') || '';
@@ -997,16 +1016,8 @@ function matchesStoredSecret(el, value) {
       continue;
     }
     if (!entry || entry.value !== value) continue;
-    if (entry.tag && entry.tag !== tag) continue;
-    if (entry.id || entry.name) {
-      if ((entry.id && id && entry.id !== id) || (entry.name && name && entry.name !== name)) continue;
-      if ((entry.id && entry.id === id) || (entry.name && entry.name === name)) return true;
-      continue;
-    }
-    if (entry.ariaLabel || entry.placeholder) {
-      if (id || name) continue;
-      if ((entry.ariaLabel && ariaLabel && entry.ariaLabel !== ariaLabel) || (entry.placeholder && placeholder && entry.placeholder !== placeholder)) continue;
-      if ((entry.ariaLabel && entry.ariaLabel === ariaLabel) || (entry.placeholder && entry.placeholder === placeholder)) return true;
+    if (entry.id || entry.name || entry.ariaLabel || entry.placeholder) {
+      if (matchesSecretFieldIdentity(el, entry)) return true;
       continue;
     }
     if (!id && !name && !ariaLabel && !placeholder && value.length >= 4) return true;
@@ -1193,7 +1204,7 @@ export function areaLayoutHelpersSource() {
 }
 
 export function labelHelpersSource(secretValues = []) {
-  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, pseudoTextOf, hiddenStyle, parentNodeOf, childNodesOf, hiddenElement, skippedElement, visibilityHidden, isEmbeddedValueControl, flatTextOf, nameContentOf, nameTextOf, nodeLabel, labelScope, accessibleName, accessibleNameOf, sensitiveFieldFlags, isDesignModeEditor, isEditableElement, isValueControl, isActionControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, secretFieldIdentity, matchesStoredSecret, sensitiveValueFlags, isSensitiveValue, sensitiveControlFlags, isSensitiveValueControl, sensitiveTextAncestorFlags, hasInheritedSensitiveAncestor, maskSensitiveText, maskSensitivePlainText, resolvedHrefOf, resolvedFormActionOf, imageMapHostOf, areaRectOf, elementRectOf];
+  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, pseudoTextOf, hiddenStyle, parentNodeOf, childNodesOf, hiddenElement, skippedElement, visibilityHidden, isEmbeddedValueControl, flatTextOf, nameContentOf, nameTextOf, nodeLabel, labelScope, accessibleName, accessibleNameOf, sensitiveFieldFlags, isDesignModeEditor, isEditableElement, isValueControl, isActionControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, secretFieldIdentity, matchesSecretFieldIdentity, matchesStoredSecret, sensitiveValueFlags, isSensitiveValue, sensitiveControlFlags, isSensitiveValueControl, sensitiveTextAncestorFlags, hasInheritedSensitiveAncestor, maskSensitiveText, maskSensitivePlainText, resolvedHrefOf, resolvedFormActionOf, imageMapHostOf, areaRectOf, elementRectOf];
   return [
     textHelpersSource(),
     `const SECRET_INPUT_ATTRIBUTE = ${JSON.stringify(SECRET_INPUT_ATTRIBUTE)};`,

@@ -2285,6 +2285,173 @@ run('secret 치환은 비밀번호의 개행을 브라우저 setter 규칙에 �
   }),
 );
 
+run('beforeinput을 취소하고 자체 모델에 붙이는 편집기에서도 비밀 참조 입력은 일반 입력과 같은 성공과 저장값을 반환한다 (#986)', () =>
+  withController('/secret-model-editor', async ({ page, ctl }) => {
+    await page.setContent(`<div id="plain-ce" contenteditable="true" aria-label="일반 편집기"></div>
+<div id="secret-ce" contenteditable="true" aria-label="비밀 편집기"></div>
+<script>
+for (const id of ['plain-ce', 'secret-ce']) {
+  const el = document.getElementById(id);
+  let model = '';
+  el.addEventListener('beforeinput', (e) => {
+    e.preventDefault();
+    if (e.inputType === 'insertText') {
+      model += e.data ?? '';
+      el.textContent = model;
+    }
+  });
+}
+</script>`);
+    ctl.secretVault = createSecretVault([{ name: 'k', value: 'sec-value-1', domains: [] }]);
+    await ctl.takeSnapshot(TAB_ID);
+    const refs = await readRefs(page);
+    const plainResult = await ctl.type(TAB_ID, { ref: refs['plain-ce'], text: 'sec-value-1' });
+    const secretResult = await ctl.type(TAB_ID, { ref: refs['secret-ce'], text: '{{secret:k}}' });
+    assert.deepEqual(secretResult, { ok: true });
+    assert.deepEqual(secretResult, plainResult);
+    assert.equal(await page.textContent('#secret-ce'), 'sec-value-1');
+    assert.equal(await page.textContent('#secret-ce'), await page.textContent('#plain-ce'));
+    const stored = ctl.storedSecretValuesForTab(TAB_ID, base);
+    assert.equal(stored.find((entry) => entry.id === 'secret-ce')?.value, stored.find((entry) => entry.id === 'plain-ce')?.value);
+    assert.equal(stored.find((entry) => entry.id === 'secret-ce')?.value, await page.textContent('#plain-ce'));
+  }),
+);
+
+run('input 이벤트에서 입력칸이 새 요소로 교체돼도 비밀 값을 기억하고 이후 관찰에서 평문을 가린다 (#986)', () =>
+  withController('/secret-replace-on-input', async ({ page, ctl }) => {
+    await page.setContent(`<input id="pw" aria-label="비밀번호">
+<input id="pw-blur" name="pw-blur" aria-label="포커스 없는 비밀번호">
+<script>
+document.getElementById('pw').addEventListener('input', (e) => {
+  const next = document.createElement('input');
+  next.id = 'pw-replaced';
+  next.setAttribute('aria-label', '비밀번호');
+  next.value = e.target.value;
+  e.target.replaceWith(next);
+  next.focus();
+});
+document.getElementById('pw-blur').addEventListener('input', (e) => {
+  const next = document.createElement('input');
+  next.id = 'pw-blur';
+  next.name = 'pw-blur';
+  next.setAttribute('aria-label', '포커스 없는 비밀번호');
+  next.className = 'replaced-unfocused';
+  next.value = e.target.value;
+  e.target.replaceWith(next);
+});
+</script>`);
+    ctl.secretVault = createSecretVault([{ name: 'k', value: 'sec-value-1', domains: [] }]);
+    await ctl.takeSnapshot(TAB_ID);
+    const refs = await readRefs(page);
+
+    const focusedResult = await ctl.type(TAB_ID, { ref: refs.pw, text: '{{secret:k}}' });
+    assert.deepEqual(focusedResult, { ok: true });
+    assert.equal(await page.inputValue('#pw-replaced'), 'sec-value-1');
+    assert.equal(await page.getAttribute('#pw-replaced', 'data-agy-ref'), String(refs.pw));
+
+    const unfocusedResult = await ctl.type(TAB_ID, { ref: refs['pw-blur'], text: '{{secret:k}}' });
+    assert.deepEqual(unfocusedResult, { ok: true });
+    assert.equal(await page.inputValue('.replaced-unfocused'), 'sec-value-1');
+    assert.equal(await page.getAttribute('.replaced-unfocused', 'data-agy-ref'), String(refs['pw-blur']));
+    assert.deepEqual(
+      ctl.storedSecretValuesForTab(TAB_ID, base).map((entry) => entry.value),
+      ['sec-value-1', 'sec-value-1'],
+    );
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    const rows = formatObservationLines(snapshot.interactiveElements);
+    assert.doesNotMatch(`${rows}\n${snapshot.visibleText}`, /sec-value-1/);
+    assert.match(rows, /textbox "비밀번호" value="\(filled, 11 chars\)"/);
+    assert.match(rows, /textbox "포커스 없는 비밀번호" value="\(filled, 11 chars\)"/);
+
+    const retryResult = await ctl.type(TAB_ID, { ref: refs['pw-blur'], text: 'updated-plain' });
+    assert.deepEqual(retryResult, { ok: true, detail: 'replaced 11 chars' });
+    assert.equal(await page.inputValue('.replaced-unfocused'), 'updated-plain');
+  }),
+);
+
+run('속성 없는 입력칸이 input 이벤트에서 교체돼도 성공을 반환하고 ref와 마스킹을 유지한다 (#986)', () =>
+  withController('/secret-replace-plain-input', async ({ page, ctl }) => {
+    await page.setContent(`<input class="plain-focused">
+<input class="plain-x">
+<script>
+document.querySelector('.plain-focused').addEventListener('input', (e) => {
+  const next = document.createElement('input');
+  next.className = 'plain-focused-next';
+  next.value = e.target.value;
+  e.target.replaceWith(next);
+  next.focus();
+});
+document.querySelector('.plain-x').addEventListener('input', (e) => {
+  const next = document.createElement('input');
+  next.className = 'plain-x-next';
+  next.value = e.target.value;
+  e.target.replaceWith(next);
+});
+</script>`);
+    ctl.secretVault = createSecretVault([{ name: 'k', value: 'sec-value-1', domains: [] }]);
+    await ctl.takeSnapshot(TAB_ID);
+    const focusedRef = await page.getAttribute('.plain-focused', 'data-agy-ref');
+    const unfocusedRef = await page.getAttribute('.plain-x', 'data-agy-ref');
+
+    const focusedResult = await ctl.type(TAB_ID, { ref: focusedRef, text: '{{secret:k}}' });
+    assert.deepEqual(focusedResult, { ok: true });
+    assert.equal(await page.inputValue('.plain-focused-next'), 'sec-value-1');
+    assert.equal(await page.getAttribute('.plain-focused-next', 'data-agy-ref'), String(focusedRef));
+
+    const unfocusedResult = await ctl.type(TAB_ID, { ref: unfocusedRef, text: '{{secret:k}}' });
+    assert.deepEqual(unfocusedResult, { ok: true });
+    assert.equal(await page.inputValue('.plain-x-next'), 'sec-value-1');
+    assert.equal(await page.getAttribute('.plain-x-next', 'data-agy-ref'), String(unfocusedRef));
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    const rows = formatObservationLines(snapshot.interactiveElements);
+    assert.doesNotMatch(`${rows}\n${snapshot.visibleText}`, /sec-value-1/);
+    assert.match(rows, /value="\(filled, 11 chars\)"/);
+  }),
+);
+
+run('줄바꿈이 든 비밀을 교체되는 단일 줄 입력칸에 입력해도 관찰에 평문을 노출하지 않는다 (#986)', () =>
+  withController('/secret-replace-newline-input', async ({ page, ctl }) => {
+    await page.setContent(`<input class="plain-nl">
+<input class="plain-nl-dup">
+<script>
+document.querySelector('.plain-nl').addEventListener('input', (e) => {
+  const next = document.createElement('input');
+  next.className = 'plain-nl-next';
+  next.value = e.target.value;
+  e.target.replaceWith(next);
+});
+document.querySelector('.plain-nl-dup').addEventListener('input', (e) => {
+  for (const cls of ['plain-nl-dup-a', 'plain-nl-dup-b']) {
+    const next = document.createElement('input');
+    next.className = cls;
+    next.value = e.target.value;
+    if (cls === 'plain-nl-dup-a') e.target.replaceWith(next);
+    else document.body.appendChild(next);
+  }
+});
+</script>`);
+    ctl.secretVault = createSecretVault([{ name: 'k', value: 'sec\nvalue-1', domains: [] }]);
+    await ctl.takeSnapshot(TAB_ID);
+    const singleRef = await page.getAttribute('.plain-nl', 'data-agy-ref');
+    const dupRef = await page.getAttribute('.plain-nl-dup', 'data-agy-ref');
+
+    const singleResult = await ctl.type(TAB_ID, { ref: singleRef, text: '{{secret:k}}' });
+    assert.deepEqual(singleResult, { ok: true });
+    assert.equal(await page.inputValue('.plain-nl-next'), 'sec value-1');
+    assert.equal(await page.getAttribute('.plain-nl-next', 'data-agy-ref'), String(singleRef));
+
+    await ctl.type(TAB_ID, { ref: dupRef, text: '{{secret:k}}' });
+    assert.equal(await page.inputValue('.plain-nl-dup-a'), 'sec value-1');
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    const rows = formatObservationLines(snapshot.interactiveElements);
+    assert.doesNotMatch(`${rows}\n${snapshot.visibleText}`, /sec value-1|sec\\nvalue-1|sec\nvalue-1/);
+    assert.match(rows, /value="\(filled, 11 chars\)"/);
+  }),
+);
+
 run('type은 비밀 참조가 잘리거나 거부되면 실제 값 대신 길이만 반환한다', () =>
   withController('/secret-maxlength', async ({ page, ctl }) => {
     await page.setContent(`<input name="note" maxlength="5" data-agy-ref="1">

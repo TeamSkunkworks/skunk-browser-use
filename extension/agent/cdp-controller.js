@@ -1,4 +1,4 @@
-import { areaLayoutHelpersSource, clearAgyRefs, CLIPPED_ELEMENTS_NOTE, COLLAPSED_ELEMENTS_NOTE, collectCustomElements, composePageTextSource, controlDisabled, CUSTOM_GRID_ROLES, CUSTOM_INTERACTIVE_ROLES, customRoleCountExpression, customRolePagePrelude, describedCustomRole, FRAME_TEXT_LIMIT, frameTextBlock, getFrameContextScript, getSnapshotScript, INTERACTIVE_QUERY, labelHelpersSource, PDF_VIEWER_NOTE, pageModalHelpersSource, redactSensitiveBodyText, SECRET_INPUT_ATTRIBUTE, stripPrivateUse, viewportGapOf } from './dom-snapshot.js';
+import { areaLayoutHelpersSource, clearAgyRefs, CLIPPED_ELEMENTS_NOTE, COLLAPSED_ELEMENTS_NOTE, collectCustomElements, composePageTextSource, controlDisabled, CUSTOM_GRID_ROLES, CUSTOM_INTERACTIVE_ROLES, customRoleCountExpression, customRolePagePrelude, describedCustomRole, FRAME_TEXT_LIMIT, frameTextBlock, getFrameContextScript, getSnapshotScript, INTERACTIVE_QUERY, labelHelpersSource, PDF_VIEWER_NOTE, pageModalHelpersSource, redactSensitiveBodyText, SECRET_INPUT_ATTRIBUTE, secretFieldIdentity, stripPrivateUse, viewportGapOf } from './dom-snapshot.js';
 import { bytesFromBase64, jpegPixelSize } from './gif-frames.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from './ignore-error.js';
 import { createInteractionScope } from './interaction-scope.js';
@@ -584,6 +584,7 @@ export function buildFocusAndSelectScript(ref, append = false) {
   return `(() => {
     ${findRefSource(cleanRef)}
     ${highlightSource('#6366f1', '0 0 10px rgba(99, 102, 241, 0.6)', 700)}
+    ${secretFieldIdentity.toString()}
     const el = findRef();
     if (!el) return { ok: false, reason: 'not_found' };
     if (el.readOnly || el.matches(':disabled')) return { ok: false, reason: 'not_editable' };
@@ -605,15 +606,20 @@ export function buildFocusAndSelectScript(ref, append = false) {
         if (${append === true}) s.collapseToEnd();
       }
     }
-    return { ok: true, previousValue, secretMarker: el.getAttribute(${JSON.stringify(SECRET_INPUT_ATTRIBUTE)}), directValue: el.tagName === 'INPUT' && ['date', 'datetime-local', 'month', 'week', 'time', 'color', 'range'].includes(el.type), richText: el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && !!el.isContentEditable };
+    return { ok: true, previousValue, tagName: el.tagName, secretMarker: el.getAttribute(${JSON.stringify(SECRET_INPUT_ATTRIBUTE)}), secretIdentity: secretFieldIdentity(el), directValue: el.tagName === 'INPUT' && ['date', 'datetime-local', 'month', 'week', 'time', 'color', 'range'].includes(el.type), richText: el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && !!el.isContentEditable };
   })()`;
 }
 
+function normalizeInputTextForTag(tagName, text) {
+  if (tagName === 'INPUT') return text.replace(/(?:\r\n|\r|\n)+$/, '').replace(/\r\n|\r|\n/g, ' ');
+  if (tagName === 'TEXTAREA') return text.replace(/\r\n|\r/g, '\n');
+  return text;
+}
+
 function expectedStoredValueSource() {
-  return `function normalizeInputText(el, text) {
-      if (el.tagName === 'INPUT') return text.replace(/\\r\\n|\\r|\\n/g, ' ');
-      if (el.tagName === 'TEXTAREA') return text.replace(/\\r\\n|\\r/g, '\\n');
-      return text;
+  return `${normalizeInputTextForTag.toString()}
+    function normalizeInputText(el, text) {
+      return normalizeInputTextForTag(el.tagName, text);
     }
     function clipInputText(el, text) {
       const normalized = normalizeInputText(el, text);
@@ -2020,37 +2026,132 @@ export function buildSettledReadValueScript(ref) {
   })()`;
 }
 
-export function buildTypedTextCheckScript(ref, text, previousValue, typed = true, secretInput = false, replacePlain = false) {
+export function buildTypedTextCheckScript(ref, text, previousValue, typed = true, secretInput = false, replacePlain = false, secretMarker = '', expectedIdentity = null, expectedTag = '') {
   const cleanRef = sanitizeRef(ref);
   const textJson = JSON.stringify(text ?? '');
   const previousJson = JSON.stringify(previousValue ?? '');
   const typedJson = typed ? 'true' : 'false';
+  const expectedIdentityJson = JSON.stringify(expectedIdentity || null);
+  const expectedTagJson = JSON.stringify(expectedTag || '');
   return `(() => {
     ${findRefSource(cleanRef)}
     ${shownValueSource(secretInput)}
     ${expectedStoredValueSource()}
     ${clearSecretMarker.toString()}
-    const el = findRef();
-    if (!el) return { ok: false, applied: false, editable: false };
+    function deepActiveElement(doc) {
+      let active = doc?.activeElement || null;
+      while (active) {
+        if (active.shadowRoot?.activeElement) {
+          active = active.shadowRoot.activeElement;
+          continue;
+        }
+        if ((active.tagName === 'IFRAME' || active.tagName === 'FRAME') && active.contentDocument) {
+          const inner = ignoreError(() => deepActiveElement(active.contentDocument), null);
+          if (inner) return inner;
+        }
+        break;
+      }
+      return active;
+    }
     const text = ${textJson};
     const typed = ${typedJson};
-    const finish = (applied, value) => ({
-      ...(${Boolean(secretInput)} ? { storedSecretValues: [value], secretIdentity: secretFieldIdentity(el) } : {}),
-      ...(applied && ${replacePlain} && value !== ${previousJson} ? { clearedMarker: clearSecretMarker(el) } : {}),
-    });
-    if (el.isContentEditable) {
-      const squash = (value) => String(value || '').replace(/\\s+/g, '');
-      const value = el.innerText || '';
-      const applied = squash(value) === squash(text);
-      return { ok: true, applied, editable: true, ...finish(applied, el.textContent || ''), ...(applied ? {} : { reason: 'value_rejected', value: shownValue(el, value) }) };
+    const expectedIdentity = ${expectedIdentityJson};
+    const expectedTag = ${expectedTagJson};
+    function evaluateTarget(el) {
+      if (!el) return { applied: false, editable: false, value: '', shown: '', truncated: false };
+      if (el.isContentEditable) {
+        const squash = (value) => String(value || '').replace(/\\s+/g, '');
+        const inner = el.innerText || '';
+        const applied = squash(inner) === squash(text);
+        return { applied, editable: true, value: el.textContent || '', shown: shownValue(el, inner), truncated: false };
+      }
+      const value = String(('value' in el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') ? el.value : el.textContent) || '');
+      const normalized = typed ? normalizeInputText(el, text) : text;
+      const truncated = el.maxLength >= 0 && normalized.length > el.maxLength;
+      const applied = matchesStoredValue(el, text, value, typed) && (!truncated || (value !== '' && value !== ${previousJson}));
+      return { applied, editable: false, value, shown: shownValue(el, value), truncated };
     }
-    const value = String(('value' in el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') ? el.value : el.textContent) || '');
-    const normalized = typed ? normalizeInputText(el, text) : text;
-    const truncated = el.maxLength >= 0 && normalized.length > el.maxLength;
-    const applied = matchesStoredValue(el, text, value, typed) && (!truncated || (value !== '' && value !== ${previousJson}));
-    const shown = shownValue(el, value);
-    return { ok: true, applied, editable: false, ...finish(applied, value),
-      ...(!applied ? { reason: 'value_rejected', value: shown } : truncated ? { detail: 'truncated by maxlength ' + el.maxLength + ': ' + JSON.stringify(shown) } : {}) };
+    function findReplacementByIdentity(root) {
+      if (!root || !expectedIdentity || typeof root.querySelectorAll !== 'function') return null;
+      const nodes = root.querySelectorAll(expectedIdentity.tag || '*');
+      for (const node of nodes) {
+        if (!node.hasAttribute('data-agy-ref') && matchesSecretFieldIdentity(node, expectedIdentity) && evaluateTarget(node).applied) return node;
+      }
+      const hosts = root.querySelectorAll('*');
+      for (const node of hosts) {
+        if (node.shadowRoot) {
+          const inner = findReplacementByIdentity(node.shadowRoot);
+          if (inner) return inner;
+        }
+      }
+      const frames = root.querySelectorAll('iframe, frame');
+      for (const frame of frames) {
+        const inner = ignoreError(() => frame.contentDocument && findReplacementByIdentity(frame.contentDocument), null);
+        if (inner) return inner;
+      }
+      return null;
+    }
+    function collectReplacementsByValue(root, matches) {
+      if (!root || typeof root.querySelectorAll !== 'function' || matches.length > 1) return;
+      const nodes = root.querySelectorAll(expectedTag);
+      for (const node of nodes) {
+        if (node.hasAttribute('data-agy-ref')) continue;
+        if (!(node.tagName === 'INPUT' || node.tagName === 'TEXTAREA' || node.isContentEditable)) continue;
+        if (evaluateTarget(node).applied) {
+          matches.push(node);
+          if (matches.length > 1) return;
+        }
+      }
+      const hosts = root.querySelectorAll('*');
+      for (const node of hosts) {
+        if (node.shadowRoot) {
+          collectReplacementsByValue(node.shadowRoot, matches);
+          if (matches.length > 1) return;
+        }
+      }
+      const frames = root.querySelectorAll('iframe, frame');
+      for (const frame of frames) {
+        ignoreError(() => frame.contentDocument && collectReplacementsByValue(frame.contentDocument, matches), null);
+        if (matches.length > 1) return;
+      }
+    }
+    function findUniqueReplacementByValue(root) {
+      if (!expectedTag) return null;
+      const matches = [];
+      collectReplacementsByValue(root, matches);
+      return matches.length === 1 ? matches[0] : null;
+    }
+    const refEl = findRef();
+    let el = refEl;
+    if (!el) {
+      const active = deepActiveElement(document);
+      if (active && !active.hasAttribute('data-agy-ref') && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable) && evaluateTarget(active).applied) {
+        el = active;
+      } else if (expectedIdentity) {
+        el = findReplacementByIdentity(document);
+      } else {
+        el = findUniqueReplacementByValue(document);
+      }
+    }
+    if (!el) return { ok: false, applied: false, editable: false };
+    const result = evaluateTarget(el);
+    if (!refEl && result.applied) {
+      el.setAttribute('data-agy-ref', ${JSON.stringify(cleanRef)});
+    }
+    const finish = (applied, value) => {
+      if (${Boolean(secretMarker)} && value && (applied || (refEl && value !== ${previousJson}))) {
+        el.setAttribute(${JSON.stringify(SECRET_INPUT_ATTRIBUTE)}, ${JSON.stringify(secretMarker)});
+      }
+      return {
+        ...(${Boolean(secretInput)} && (refEl || applied) ? { storedSecretValues: [value], secretIdentity: secretFieldIdentity(el) } : {}),
+        ...(applied && ${replacePlain} && value !== ${previousJson} ? { clearedMarker: clearSecretMarker(el) } : {}),
+      };
+    };
+    if (result.editable) {
+      return { ok: true, applied: result.applied, editable: true, ...finish(result.applied, result.value), ...(result.applied ? {} : { reason: 'value_rejected', value: result.shown }) };
+    }
+    return { ok: true, applied: result.applied, editable: false, ...finish(result.applied, result.value),
+      ...(!result.applied ? { reason: 'value_rejected', value: result.shown } : result.truncated ? { detail: 'truncated by maxlength ' + el.maxLength + ': ' + JSON.stringify(result.shown) } : {}) };
   })()`;
 }
 
@@ -5303,20 +5404,25 @@ export class CdpController {
       if ((replacePlain ? current?.value : current) !== '') return { ok: false, reason: 'not_cleared' };
       if (storedSecrets?.delete(current?.clearedMarker)) this.cachedSnapshot = null;
     } else if (text) {
-      const typed = !focused?.directValue && !scoped.secretInput;
+      const typed = !focused?.directValue;
       if (!typed) {
         const committed = await this.evaluate(scoped.target, buildCommitValueScript(ref, expectedText, secretMarker), { userGesture: true, contextId: scoped.contextId });
-        if (secretMarker) this.rememberStoredSecrets(storedSecrets, secretMarker, committed?.storedSecretValues, committed?.secretIdentity, scoped.secretDomains, scoped.secretEntryHost);
+        if (secretMarker) this.rememberStoredSecrets(storedSecrets, secretMarker, committed?.storedSecretValues, committed?.secretIdentity || focused?.secretIdentity, scoped.secretDomains, scoped.secretEntryHost);
         if (!committed?.ok) return valueFailure(committed, 'not_applied');
       } else {
         if (append === true && !focused?.richText) {
           await dispatchKeyPress((params) => this.sendCommand(scoped.target, 'Input.dispatchKeyEvent', params), 'End');
         }
         await this.sendCommand(scoped.target, 'Input.insertText', { text });
+        if (secretMarker) {
+          const normalizedExpectedText = normalizeInputTextForTag(focused?.tagName, expectedText);
+          const remembered = normalizedExpectedText === expectedText ? [expectedText] : [normalizedExpectedText, expectedText];
+          this.rememberStoredSecrets(storedSecrets, secretMarker, remembered, focused?.secretIdentity, scoped.secretDomains, scoped.secretEntryHost);
+        }
       }
       await this.evaluate(scoped.target, buildSettledReadValueScript(ref), { contextId: scoped.contextId });
-      const check = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildTypedTextCheckScript(ref, expectedText, focused?.previousValue, typed, scoped.secretInput, replacePlain), { contextId: scoped.contextId }), null);
-      if (secretMarker) this.rememberStoredSecrets(storedSecrets, secretMarker, check?.storedSecretValues, check?.secretIdentity, scoped.secretDomains, scoped.secretEntryHost);
+      const check = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildTypedTextCheckScript(ref, expectedText, focused?.previousValue, typed, scoped.secretInput, replacePlain, secretMarker, focused?.secretIdentity, focused?.tagName), { contextId: scoped.contextId }), null);
+      if (secretMarker) this.rememberStoredSecrets(storedSecrets, secretMarker, check?.storedSecretValues, check?.secretIdentity || focused?.secretIdentity, scoped.secretDomains, scoped.secretEntryHost);
       if (storedSecrets?.delete(check?.clearedMarker)) this.cachedSnapshot = null;
       detail = check?.detail;
       if (!check?.applied) return valueFailure(check, 'not_applied');
