@@ -2507,7 +2507,7 @@ export function buildScrollRefScript(ref, deltaX, deltaY) {
       }
       const isScroller = (dy && isScrollableAxis(node, style, 'y')) || (dx && isScrollableAxis(node, style, 'x'));
       if (isScroller && !blockedScroller) blockedScroller = node;
-      if (isModalBoundary(node) || style.position === 'fixed' || (style.position === 'sticky' && Boolean(blockedScroller))) {
+      if (isModalBoundary(node) || (style.position === 'fixed' && Boolean(blockedScroller))) {
         return scroll(blockedScroller || node, 'ref');
       }
       node = node.assignedSlot || node.parentElement || node.getRootNode()?.host;

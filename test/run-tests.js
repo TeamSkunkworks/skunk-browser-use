@@ -19757,6 +19757,38 @@ function testScrollRefCrossesShadowBoundaries() {
     assert.strictEqual(outerScroller.scrollTop, 300);
     assert.strictEqual(win.scrollY, 0);
   }
+
+  {
+    const fixedHeader = makeBox({ position: 'fixed' });
+    const btn = makeBox({ parentElement: fixedHeader });
+    const doc = {
+      documentElement: makeBox(),
+      querySelector: (sel) => (sel === '[data-agy-ref="17"]' ? btn : null),
+      querySelectorAll: () => [],
+    };
+    const win = makeWin(500);
+    const res = runScrollRef(17, 300, doc, win);
+    assert.deepStrictEqual(res, { ok: true, target: 'window', moved: true });
+    assert.strictEqual(win.scrollY, 800);
+  }
+
+  {
+    const docEl = makeBox();
+    const body = makeBox({ parentElement: docEl });
+    const stickyWrapper = makeBox({ position: 'sticky', parentElement: body });
+    const innerScroller = makeBox({ overflowY: 'auto', scrollHeight: 1000, clientHeight: 200, scrollTop: 800, parentElement: stickyWrapper });
+    const btn = makeBox({ parentElement: innerScroller });
+    const doc = {
+      documentElement: docEl,
+      querySelector: (sel) => (sel === '[data-agy-ref="18"]' ? btn : null),
+      querySelectorAll: () => [],
+    };
+    const win = makeWin(500);
+    const res = runScrollRef(18, 300, doc, win);
+    assert.deepStrictEqual(res, { ok: true, target: 'window', moved: true });
+    assert.strictEqual(innerScroller.scrollTop, 800);
+    assert.strictEqual(win.scrollY, 800);
+  }
 }
 
 async function testHoverFrameOffsetApplied() {
