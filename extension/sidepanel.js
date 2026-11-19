@@ -284,7 +284,7 @@ function renderExecScope() {
   renderModelScreenAvailability();
   if (!composerScopeSelect) return;
   composerScopeSelect.value = execScope;
-  composerScopeChip?.classList.toggle('is-elevated', execScope !== DEFAULT_EXEC_SCOPE);
+  composerScopeChip?.classList.toggle('is-elevated', isWiderScope(execScope, DEFAULT_EXEC_SCOPE));
 }
 
 function radioValue(name) {

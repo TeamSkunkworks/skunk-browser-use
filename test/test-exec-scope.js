@@ -83,15 +83,21 @@ const TINY_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYP
 
 function testScopeDefinitions() {
   console.log('\n[TEST] execution scopes normalize and list their local actions...');
-  assert.deepStrictEqual(EXEC_SCOPES, ['browser', 'local-read', 'full']);
+  assert.deepStrictEqual(EXEC_SCOPES, ['read-only', 'browser', 'local-read', 'full']);
   assert.strictEqual(normalizeExecScope(undefined), 'browser');
   assert.strictEqual(normalizeExecScope('shell'), 'browser');
+  assert.strictEqual(normalizeExecScope('read-only'), 'read-only');
   assert.strictEqual(normalizeExecScope('full'), 'full');
+  assert.deepStrictEqual([...localActionsFor('read-only')], []);
   assert.deepStrictEqual([...localActionsFor('browser')], []);
   assert.deepStrictEqual([...localActionsFor('local-read')], ['system_info', 'list_dir', 'read_file']);
   assert.deepStrictEqual([...localActionsFor('full')], ['system_info', 'list_dir', 'read_file', 'write_file', 'shell']);
+  assert.strictEqual(isWiderScope('browser', 'read-only'), true);
+  assert.strictEqual(isWiderScope('local-read', 'read-only'), true);
   assert.strictEqual(isWiderScope('local-read', 'browser'), true);
   assert.strictEqual(isWiderScope('full', 'local-read'), true);
+  assert.strictEqual(isWiderScope('read-only', 'browser'), false);
+  assert.strictEqual(isWiderScope('read-only', 'read-only'), false);
   assert.strictEqual(isWiderScope('browser', 'full'), false);
   assert.strictEqual(isWiderScope('full', 'full'), false);
   console.log('✓ scope lists, normalization, and widening checks pass.');
@@ -99,6 +105,54 @@ function testScopeDefinitions() {
 
 function testScopedActionValidation() {
   console.log('\n[TEST] each scope accepts only its own actions...');
+  const readOnlyAllowed = [
+    { action: 'snapshot' },
+    { action: 'read' },
+    { action: 'extract_table' },
+    { action: 'find', query: 'price' },
+    { action: 'find_search' },
+    { action: 'list_tabs' },
+    { action: 'list_tools' },
+    { action: 'read_console' },
+    { action: 'read_network' },
+    { action: 'wait', timeoutMs: 500 },
+    { action: 'scroll', direction: 'down', amount: 300 },
+    { action: 'hover', ref: 1 },
+    { action: 'done', message: 'summary' },
+  ];
+  for (const payload of readOnlyAllowed) {
+    assert.strictEqual(extractAndValidateAction(JSON.stringify({ ...payload, reason: 'ok' }), 'read-only').action, payload.action);
+  }
+  const readOnlyDisallowed = [
+    { action: 'click', ref: 1 },
+    { action: 'click_at', x: 10, y: 20 },
+    { action: 'double_click', ref: 1 },
+    { action: 'right_click', ref: 1 },
+    { action: 'drag', ref: 1, toRef: 2 },
+    { action: 'type', ref: 1, text: 'hi' },
+    { action: 'form_input', ref: 1, text: 'hi' },
+    { action: 'press_key', key: 'Enter' },
+    { action: 'navigate', url: 'https://example.com' },
+    { action: 'new_tab', url: 'https://example.com' },
+    { action: 'close_tab' },
+    { action: 'switch_tab', tabId: 1 },
+    { action: 'history', go: 'back' },
+    { action: 'javascript', code: 'return 1' },
+    { action: 'upload', ref: 1, path: '/tmp/a.txt' },
+    { action: 'dialog', accept: true },
+    { action: 'save_pdf' },
+    { action: 'call_tool', tool: 'search' },
+    { action: 'batch', actions: [{ action: 'scroll', direction: 'down', amount: 100 }] },
+    { action: 'system_info' },
+    { action: 'list_dir', path: '/tmp' },
+    { action: 'read_file', path: '/tmp/x' },
+    { action: 'write_file', path: '/tmp/x', content: 'x' },
+    { action: 'shell', command: 'echo 1' },
+  ];
+  for (const payload of readOnlyDisallowed) {
+    assert.throws(() => extractAndValidateAction(JSON.stringify({ ...payload, reason: 'no' }), 'read-only'), /not allowed/, payload.action);
+  }
+
   const browserOnly = ['system_info', 'list_dir', 'read_file', 'write_file', 'shell'];
   for (const name of browserOnly) {
     assert.throws(() => extractAndValidateAction(JSON.stringify({ action: name, path: '/tmp/x', command: 'x', content: 'x' }), 'browser'), /not allowed/, name);
@@ -130,6 +184,22 @@ function testScopedActionValidation() {
 
 function testScopedSchemaAndPreamble() {
   console.log('\n[TEST] schema and preamble follow the scope...');
+  const readOnlyBrowserSchema = actionSchemaFor('read-only');
+  assert.strictEqual(batchActionsFor('read-only').size, 0);
+  assert.strictEqual(readOnlyBrowserSchema.properties.actions, undefined);
+  assert.ok(readOnlyBrowserSchema.properties.action.enum.includes('snapshot'));
+  assert.ok(!readOnlyBrowserSchema.properties.action.enum.includes('click'));
+  assert.ok(!readOnlyBrowserSchema.properties.action.enum.includes('navigate'));
+  assert.ok(!readOnlyBrowserSchema.properties.action.enum.includes('batch'));
+
+  const readOnlyBrowser = buildSessionPreamble({ goal: 'G', scope: 'read-only' });
+  assert.ok(readOnlyBrowser.includes('This run is read-only.'));
+  assert.ok(!readOnlyBrowser.includes('- click {'));
+  assert.ok(!readOnlyBrowser.includes('- navigate {'));
+  assert.ok(!readOnlyBrowser.includes('- javascript {'));
+  assert.ok(!readOnlyBrowser.includes('- batch {'));
+  assert.ok(readOnlyBrowser.includes('- extract_table {'));
+
   assert.deepStrictEqual(actionSchemaFor('browser'), ACTION_SCHEMA);
   const fullSchema = actionSchemaFor('full');
   assert.ok(fullSchema.properties.action.enum.includes('shell'));
@@ -774,6 +844,67 @@ async function testBridgeLocalActionProtocol() {
   console.log('✓ denied local actions are refused by the bridge and allowed ones run.');
 }
 
+async function testBridgeRejectsWiderQueryScope() {
+  console.log('\n[TEST] the bridge rejects query_action messages that widen the run scope...');
+  const startedScopes = [];
+  setSessionFactory((msg) => {
+    startedScopes.push(msg.scope);
+    return {
+      turns: 0,
+      async start() {},
+      async ask() {
+        return { action: { action: 'snapshot' }, attempt: 1, usage: null, timings: { modelMs: 1 } };
+      },
+      async close() {},
+    };
+  });
+  const bridge = await startBridge(0);
+  const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/`, wsAuth(bridge.token));
+  await new Promise((resolve) => ws.on('open', resolve));
+  const query = (payload) => new Promise((resolve) => {
+    const onMessage = (data) => {
+      const msg = JSON.parse(data.toString());
+      if (msg.type === 'action_result' && msg.id === payload.id) {
+        ws.off('message', onMessage);
+        resolve(msg);
+      }
+    };
+    ws.on('message', onMessage);
+    ws.send(JSON.stringify({
+      type: 'query_action',
+      url: 'https://example.com',
+      goal: 'g',
+      interactiveElements: [],
+      ...payload,
+    }));
+  });
+  try {
+    const first = await query({ id: 'q-ro-1', runId: 'ro-run', scope: 'read-only', step: 1 });
+    assert.strictEqual(first.success, true);
+
+    const widened = await query({ id: 'q-ro-wider', runId: 'ro-run', scope: 'browser', step: 2 });
+    assert.strictEqual(widened.success, false);
+    assert.match(widened.error, /Scope "browser" is wider than the "read-only" scope of the run/);
+    assert.deepStrictEqual(startedScopes, ['read-only']);
+
+    const same = await query({ id: 'q-ro-same', runId: 'ro-run', scope: 'read-only', step: 2 });
+    assert.strictEqual(same.success, true);
+
+    const browserRun = await query({ id: 'q-br-1', runId: 'browser-run', scope: 'browser', step: 1 });
+    assert.strictEqual(browserRun.success, true);
+
+    const narrowed = await query({ id: 'q-br-narrow', runId: 'browser-run', scope: 'read-only', step: 2 });
+    assert.strictEqual(narrowed.success, true);
+  } finally {
+    resetSessionFactory();
+    ws.close();
+    bridge.server.close();
+    for (const client of wss.clients) client.terminate();
+    await closeAllSessions();
+  }
+  console.log('✓ wider query_action scopes are rejected while same or narrower scopes are allowed.');
+}
+
 async function testStoppedQueuedLocalActionNeverStarts() {
   console.log('\n[TEST] a local action queued behind a stop is rejected before its shell starts...');
   ensureMockAgy();
@@ -1068,6 +1199,7 @@ async function testSecretTokenFileIsProtected() {
 
 async function testImageViewerOnlyWithAttachmentsOutsideBrowser() {
   console.log('\n[TEST] image attachments open the view tool only for local-read and full runs...');
+  assert.strictEqual(imageAttachmentsAllowed('read-only'), false);
   assert.strictEqual(imageAttachmentsAllowed('browser'), false);
   assert.strictEqual(imageAttachmentsAllowed('local-read'), true);
   assert.strictEqual(imageAttachmentsAllowed('full'), true);
@@ -1094,6 +1226,10 @@ async function testImageViewerOnlyWithAttachmentsOutsideBrowser() {
   } finally {
     await plain.close();
   }
+
+  const refusedReadOnly = new AgySession({ scope: 'read-only', attachments: [image], agyPath: process.env.AGY_PATH });
+  await assert.rejects(refusedReadOnly.start(), (err) => err.message === IMAGE_ATTACHMENT_SCOPE_MESSAGE);
+  assert.strictEqual(refusedReadOnly.dir, '', 'The refusal happens before any session directory exists');
 
   const refused = new AgySession({ scope: 'browser', attachments: [image], agyPath: process.env.AGY_PATH });
   await assert.rejects(refused.start(), (err) => err.message === IMAGE_ATTACHMENT_SCOPE_MESSAGE);
@@ -1198,6 +1334,7 @@ for (const fn of [
   testLocalReadsAreNotStalls,
   testLocalFailureRecovery,
   testBridgeLocalActionProtocol,
+  testBridgeRejectsWiderQueryScope,
   testStoppedQueuedLocalActionNeverStarts,
   testFailedLocalActionReportsFailure,
   testStoppedShellReportsFailure,
