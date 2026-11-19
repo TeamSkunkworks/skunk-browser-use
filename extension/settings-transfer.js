@@ -3,12 +3,13 @@ import { t } from './i18n.js';
 import { LOCALE_PREFERENCES } from './i18n.js';
 import { MAX_DAYS_CAP, MAX_ENTRIES_CAP } from './run-history.js';
 import { normalizeReplayPath } from './agent/replay.js';
+import { normalizeResultSchema } from './agent/result-schema.js';
 import { normalizeSiteNotes } from './site-notes.js';
 
 export const SETTINGS_FILE_FORMAT = 'agy-browser-use-settings';
 export const SETTINGS_FILE_VERSION = 1;
 
-const SHORTCUT_OPTIONAL_FIELDS = Object.freeze(['maxTokens', 'closeTabsOnSuccess', 'notifyOnChangeOnly', 'saveOnComplete', 'replayPath']);
+const SHORTCUT_OPTIONAL_FIELDS = Object.freeze(['maxTokens', 'closeTabsOnSuccess', 'notifyOnChangeOnly', 'saveOnComplete', 'replayPath', 'resultSchema']);
 const SHORTCUT_IMPORT_FIELDS = Object.freeze(['title', 'schedule', ...SHORTCUT_OPTIONAL_FIELDS]);
 
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -92,7 +93,13 @@ function parseShortcutEntry(entry, index) {
   }
   const shortcut = { command: entry.command, prompt: entry.prompt };
   for (const key of SHORTCUT_IMPORT_FIELDS) {
-    if (Object.prototype.hasOwnProperty.call(entry, key)) shortcut[key] = entry[key];
+    if (!Object.prototype.hasOwnProperty.call(entry, key)) continue;
+    if (key === 'resultSchema') {
+      const schema = normalizeResultSchema(entry.resultSchema);
+      if (schema) shortcut.resultSchema = schema;
+    } else {
+      shortcut[key] = entry[key];
+    }
   }
   return shortcut;
 }

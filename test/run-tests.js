@@ -24,6 +24,7 @@ import { createSecretVault } from '../extension/secret-values.js';
 import { buildExtractTableScript, formatExtractedTable } from '../extension/agent/cdp-controller.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
 import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature, stallSignature, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE, FAILURE_REASON_CAP } from '../extension/agent/agent-loop.js';
+import { formatResultSchemaInstruction, parseResultJson, parseResultSchemaInput, validateResultSchema, validateStructuredAnswer } from '../extension/agent/result-schema.js';
 import { MODEL_SCREEN_MAX_BYTES, MODEL_SCREEN_MAX_FRAMES_PER_RUN } from '../extension/agent/screen-capture.js';
 import { getPageFingerprintScript, pageChangeKey, controlKey, hashText } from '../extension/agent/page-fingerprint.js';
 import { createStepMetric, applyBridgeMetrics, summarizeRunMetrics, formatTokenCount, formatSeconds, describeTokenSuffix, formatDuration, metricsTableRows, METRICS_COLUMNS } from '../extension/agent/run-metrics.js';
@@ -22629,6 +22630,174 @@ async function testDragFailureReleasesAtLastMove() {
   assert.notDeepStrictEqual({ x: released[0].x, y: released[0].y }, { x: 300, y: 200 });
 }
 
+async function testResultSchemaValidation() {
+  const valid = validateResultSchema({
+    fields: {
+      title: { type: 'string', required: true },
+      price: { type: 'number' },
+      inStock: { type: 'boolean', required: false },
+      tags: { type: 'array' },
+      meta: { type: 'object' },
+    },
+  });
+  assert.strictEqual(valid.ok, true);
+  assert.deepStrictEqual(valid.schema.fields.price, { type: 'number', required: false });
+
+  assert.strictEqual(validateResultSchema(null).ok, false);
+  assert.strictEqual(validateResultSchema([]).ok, false);
+  assert.strictEqual(validateResultSchema({ fields: {} }).ok, false);
+  assert.strictEqual(validateResultSchema({ fields: { a: { type: 'string' } }, extra: true }).ok, false);
+  assert.strictEqual(validateResultSchema({ fields: { a: { type: 'date' } } }).ok, false);
+  assert.strictEqual(validateResultSchema({ fields: { a: { type: 'string', required: 'yes' } } }).ok, false);
+  assert.strictEqual(validateResultSchema({ fields: { ' bad ': { type: 'string' } } }).ok, false);
+  assert.strictEqual(validateResultSchema({ fields: { ['__proto__']: { type: 'string' } } }).ok, false);
+  const protoSchema = JSON.parse('{"fields":{"__proto__":{"type":"string"}}}');
+  assert.strictEqual(validateResultSchema(protoSchema).ok, false);
+  assert.strictEqual(validateResultSchema({ fields: { constructor: { type: 'string' } } }).ok, false);
+
+  const tooMany = {};
+  for (let i = 0; i < 51; i++) tooMany[`f${i}`] = { type: 'string' };
+  assert.strictEqual(validateResultSchema({ fields: tooMany }).ok, false);
+
+  assert.deepStrictEqual(parseResultSchemaInput('   '), { ok: true, schema: null });
+  assert.strictEqual(parseResultSchemaInput('{bad').ok, false);
+  assert.strictEqual(parseResultSchemaInput('{"fields":{"ok":{"type":"boolean","required":true}}}').ok, true);
+}
+
+async function testResultSchemaParsingAndTypeChecks() {
+  const schema = {
+    fields: {
+      name: { type: 'string', required: true },
+      count: { type: 'number', required: true },
+      active: { type: 'boolean', required: false },
+      items: { type: 'array', required: false },
+      meta: { type: 'object', required: false },
+    },
+  };
+
+  assert.strictEqual(parseResultJson('{"name":"a"}').ok, true);
+  assert.strictEqual(parseResultJson('```json\n{"name":"a"}\n```').ok, true);
+  assert.strictEqual(parseResultJson('Here is JSON:\n```json\n{"name":"a"}\n```').ok, false);
+  assert.strictEqual(parseResultJson('```\n{"name":"a"}\n```').ok, false);
+  assert.strictEqual(parseResultJson('```json\n{"name":"a"}\n```\n```json\n{"name":"b"}\n```').ok, false);
+  assert.strictEqual(parseResultJson('[1, 2]').ok, false);
+
+  const okRes = validateStructuredAnswer('```json\n{"name":"item","count":3,"active":true,"items":["x"],"meta":{"k":1}}\n```', schema);
+  assert.deepStrictEqual(okRes, {
+    ok: true,
+    value: { name: 'item', count: 3, active: true, items: ['x'], meta: { k: 1 } },
+  });
+
+  const optionalOmitted = validateStructuredAnswer('{"name":"item","count":0}', schema);
+  assert.deepStrictEqual(optionalOmitted, { ok: true, value: { name: 'item', count: 0 } });
+
+  const extraKey = validateStructuredAnswer('{"name":"item","count":1,"extra":"nope"}', schema);
+  assert.strictEqual(extraKey.ok, false);
+  assert.match(extraKey.reason, /Unexpected field "extra"/);
+
+  const missingReq = validateStructuredAnswer('{"name":"item"}', schema);
+  assert.strictEqual(missingReq.ok, false);
+  assert.match(missingReq.reason, /Missing required field "count"/);
+
+  const wrongTypes = validateStructuredAnswer('{"name":123,"count":"1","active":1,"items":{},"meta":null}', schema);
+  assert.strictEqual(wrongTypes.ok, false);
+  assert.strictEqual(wrongTypes.errors.length, 5);
+
+  const instr = formatResultSchemaInstruction(schema, 'Missing required field "count".');
+  assert.match(instr, /untrusted data/);
+  assert.match(instr, /Missing required field "count"/);
+}
+
+async function testAgentLoopResultSchemaRetryAndSecrets() {
+  const previousChrome = globalThis.chrome;
+  globalThis.chrome = {
+    storage: previousChrome.storage,
+    tabs: {
+      get: async (id) => ({ id, url: 'https://example.com', title: 'Ex' }),
+      group: async () => 1,
+      query: async () => [{ id: 1, url: 'https://example.com', active: true }],
+    },
+    tabGroups: {
+      get: async () => ({ id: 1 }),
+      update: async () => {},
+    },
+  };
+  try {
+    await globalThis.chrome.storage.local.set({
+      secretValues: [{ name: 'API_KEY', value: 'super-secret-123', domains: ['example.com'] }],
+    });
+    const schema = { fields: { title: { type: 'string', required: true }, count: { type: 'number', required: true } } };
+    const fakeCdp = {
+      async beginSession() { return 'token'; },
+      async endSession() {},
+      async takeSnapshot() {
+        return { url: 'https://example.com', title: 'Ex', visibleText: 'hi', interactiveElements: [] };
+      },
+      async waitForSettle() {},
+    };
+
+    let queries = [];
+    const loopSuccessAfterRetry = new AgentLoop({
+      cdpController: fakeCdp,
+      onStepLog: () => {},
+      onStatusChange: () => {},
+    });
+    const okResult = await loopSuccessAfterRetry.start({
+      goal: 'Extract title and count',
+      targetTabId: 1,
+      resultSchema: schema,
+      bridgeClient: {
+        async queryAction(payload) {
+          queries.push(payload);
+          if (queries.length === 1) {
+            return { success: true, action: { action: 'done', message: 'not json' } };
+          }
+          return { success: true, action: { action: 'done', message: '```json\n{"title":"key super-secret-123","count":2}\n```' } };
+        },
+      },
+    });
+    assert.strictEqual(queries.length, 2);
+    assert.ok(queries[1].resultSchemaError);
+    assert.strictEqual(okResult.success, true);
+    assert.deepStrictEqual(okResult.structured, { ok: true, value: { title: 'key {{secret:API_KEY}}', count: 2 } });
+    assert.ok(okResult.message.includes('{{secret:API_KEY}}'));
+    assert.ok(!okResult.message.includes('super-secret-123'));
+
+    queries = [];
+    const stepLogs = [];
+    const loopStillInvalid = new AgentLoop({
+      cdpController: fakeCdp,
+      onStepLog: (entry) => stepLogs.push(entry),
+      onStatusChange: () => {},
+    });
+    const failResult = await loopStillInvalid.start({
+      goal: 'Extract title and count',
+      targetTabId: 1,
+      resultSchema: schema,
+      bridgeClient: {
+        async queryAction(payload) {
+          queries.push(payload);
+          return { success: true, action: { action: 'done', message: 'plain text answer' } };
+        },
+      },
+    });
+    assert.strictEqual(queries.length, 2);
+    assert.strictEqual(failResult.success, true);
+    assert.strictEqual(failResult.message, 'plain text answer');
+    assert.strictEqual(failResult.structured.ok, false);
+    assert.strictEqual(stepLogs.at(-1).structured.ok, false);
+
+    const loopBadSchema = new AgentLoop({ cdpController: fakeCdp });
+    await assert.rejects(
+      () => loopBadSchema.start({ goal: 'x', targetTabId: 1, resultSchema: { fields: {} }, bridgeClient: { async queryAction() {} } }),
+      RangeError,
+    );
+    await globalThis.chrome.storage.local.clear();
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+}
+
 const TEST_SUITES = [
   ['Frames and manifest', [
     testExternalFrameFingerprintCoverage,
@@ -22911,6 +23080,9 @@ const TEST_SUITES = [
     testSaveDownloadAction,
     testScrollRefCrossesShadowBoundaries,
     testDragFailureReleasesAtLastMove,
+    testResultSchemaValidation,
+    testResultSchemaParsingAndTypeChecks,
+    testAgentLoopResultSchemaRetryAndSecrets,
   ]],
 ];
 

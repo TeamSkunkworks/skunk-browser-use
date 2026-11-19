@@ -742,6 +742,14 @@ test('MCP validates required goals, budgets, hostnames, and cancellation ids str
     goal: 'read', allowedHosts: ['example.com'], maxSteps: 1, maxTokens: Number.MAX_SAFE_INTEGER,
   });
   assert.equal(validateToolArguments('run_goal', { goal: 'x'.repeat(500) }).ok, true);
+  assert.equal(validateToolArguments('run_goal', { goal: 'read', resultSchema: { fields: {} } }).ok, false);
+  assert.equal(validateToolArguments('run_goal', { goal: 'read', resultSchema: { fields: { x: { type: 'date' } } } }).ok, false);
+  assert.deepEqual(validateToolArguments('run_goal', {
+    goal: 'read',
+    resultSchema: { fields: { title: { type: 'string', required: true }, count: { type: 'number' } } },
+  }).args.resultSchema, {
+    fields: { title: { type: 'string', required: true }, count: { type: 'number', required: false } },
+  });
   for (const runId of ['', ' ', 'x'.repeat(101), null, 1]) {
     assert.equal(validateToolArguments('cancel_run', { runId }).ok, false);
   }

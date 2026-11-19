@@ -20,6 +20,7 @@ import { normalizeUserNote } from '../user-instructions.js';
 import { SITE_NOTES_KEY, normalizeSiteNotes, siteNoteForUrl } from '../site-notes.js';
 import { mcpGoalActionError, mcpGoalHostAllowed, normalizeMcpAllowedHosts } from '../mcp-policy.js';
 import { LIMIT_OUTCOME } from './limit-outcomes.js';
+import { normalizeResultSchema, validateStructuredAnswer } from './result-schema.js';
 
 export { pageSignature, stallSignature };
 
@@ -307,7 +308,12 @@ function pageLogs(snapshot) {
 export function describeRunResult(result) {
   const metrics = result?.metrics || null;
   if (result?.success) {
-    return { ok: true, text: result.message || '목표를 성공적으로 완수했습니다.', metrics };
+    return {
+      ok: true,
+      text: result.message || '목표를 성공적으로 완수했습니다.',
+      ...(result.structured !== undefined ? { structured: result.structured } : {}),
+      metrics,
+    };
   }
   return {
     ok: false,
@@ -942,6 +948,7 @@ export class AgentLoop {
     onConfirmRisky,
     previewPlanBeforeRun,
     onConfirmPlan,
+    resultSchema,
   }) {
     await this.refreshSecretVault();
     if (siteNotes !== undefined) {
@@ -951,6 +958,7 @@ export class AgentLoop {
       this.siteNotes = normalizeSiteNotes(storedSiteNotes?.[SITE_NOTES_KEY]);
     }
     if (this.isStopped) return { success: false, outcome: this.stopOutcome, reason: this.stopReason || '작업이 중지되었습니다.' };
+    this.resultSchema = normalizeResultSchema(resultSchema);
     goal = this.secretVault.redact(goal);
     threadContext = this.secretVault.redact(threadContext);
     userInstructions = this.secretVault.redact(userInstructions);
@@ -1410,11 +1418,29 @@ export class AgentLoop {
         const modelReason = [action.reason, bridgeResponse.reasoning].filter(Boolean).join('\n');
 
         if (actionType === 'done') {
-          await this.releaseDebugger();
-          await this.closeUnactivatedOwnedTabs();
-          const answer = (action.message || action.answer || action.text || action.result || '').trim()
+          let answer = (action.message || action.answer || action.text || action.result || '').trim()
             || action.reason
             || '목표를 성공적으로 완수했습니다.';
+          let followups = action.followups;
+          let thought = modelReason || action.reason || '';
+          let structured;
+          if (this.resultSchema) {
+            const validation = validateStructuredAnswer(answer, this.resultSchema);
+            if (validation.ok) {
+              structured = validation;
+              answer = JSON.stringify(validation.value, null, 2);
+            } else {
+              this.onStatusChange({ status: 'thinking', text: '응답 형식 재요청 중...' });
+              const retried = await this.retryStructuredDone(snapshot, logs, repeat.repeatNote, answer, validation);
+              if (this.isStopped) break;
+              answer = retried.answer;
+              structured = retried.structured;
+              if (retried.followups !== undefined) followups = retried.followups;
+              if (retried.thought) thought = [thought, retried.thought].filter(Boolean).join('\n');
+            }
+          }
+          await this.releaseDebugger();
+          await this.closeUnactivatedOwnedTabs();
           const leftNotice = await this.openedTabsLeftNotice();
           const finalAnswer = leftNotice ? `${answer}\n\n${leftNotice}` : answer;
           this.onStepLog({
@@ -1422,9 +1448,10 @@ export class AgentLoop {
             url: snapshot.url,
             action: 'done',
             message: finalAnswer,
-            followups: action.followups,
+            followups,
+            ...(structured !== undefined ? { structured } : {}),
             reason: finalAnswer,
-            thought: modelReason || action.reason || '',
+            thought,
             badge: 'done',
             status: '완료',
             screenshot: snapshot.screenshot,
@@ -1433,7 +1460,12 @@ export class AgentLoop {
           this.stop();
           let savedPath = !this.replayRecordingInvalid ? normalizeReplayPath({ version: 1, steps: this.replaySteps }) : null;
           if (savedPath && replayPathContainsInput(savedPath, this.replayInputValues)) savedPath = null;
-          return { success: true, message: finalAnswer, replayPath: savedPath };
+          return {
+            success: true,
+            message: finalAnswer,
+            ...(structured !== undefined ? { structured } : {}),
+            replayPath: savedPath,
+          };
         }
 
         const budgetReason = this.tokenBudgetReason();
@@ -2104,7 +2136,46 @@ export class AgentLoop {
     return this.lastElements.find((el) => String(el.ref) === String(ref)) || null;
   }
 
-  buildActionQuery(snapshot, logs, repeatNote, { attachments, lastResults, screenshot, userNote, planOnly }) {
+  async retryStructuredDone(snapshot, logs, repeatNote, initialAnswer, initialValidation) {
+    const fallback = {
+      answer: initialAnswer,
+      structured: { ok: false, reason: initialValidation.reason, errors: initialValidation.errors },
+      followups: undefined,
+      thought: '',
+    };
+    const queryAbortController = new AbortController();
+    this.turnAbortController = queryAbortController;
+    try {
+      const retryResponse = this.secretVault.redact(await this.bridgeClient.queryAction(
+        this.buildActionQuery(snapshot, logs, repeatNote, {
+          resultSchemaError: initialValidation.reason,
+        }),
+        { signal: queryAbortController.signal },
+      ));
+      const tokens = Number(retryResponse?.usage?.totalTokens || retryResponse?.usage?.total_tokens || retryResponse?.tokens || 0);
+      if (tokens > 0) this.totalTokens += tokens;
+      if (this.isStopped || !retryResponse?.success) return fallback;
+      const retryAction = retryResponse.action;
+      if (retryAction?.action?.toLowerCase() !== 'done') return fallback;
+      const retryAnswer = (retryAction.message || retryAction.answer || retryAction.text || retryAction.result || '').trim()
+        || initialAnswer;
+      const retryValidation = validateStructuredAnswer(retryAnswer, this.resultSchema);
+      return {
+        answer: retryValidation.ok ? JSON.stringify(retryValidation.value, null, 2) : retryAnswer,
+        structured: retryValidation,
+        followups: retryAction.followups,
+        thought: [retryAction.reason, retryResponse.reasoning].filter(Boolean).join('\n'),
+      };
+    } catch {
+      return fallback;
+    } finally {
+      if (this.turnAbortController === queryAbortController) {
+        this.turnAbortController = null;
+      }
+    }
+  }
+
+  buildActionQuery(snapshot, logs, repeatNote, { attachments, lastResults, screenshot, userNote, planOnly, resultSchemaError }) {
     return this.secretVault.redact({
       goal: this.goal,
       attachments,
@@ -2140,6 +2211,8 @@ export class AgentLoop {
       siteNote: siteNoteForUrl(this.siteNotes, snapshot?.url),
       userNote,
       planOnly,
+      resultSchema: this.resultSchema || undefined,
+      resultSchemaError: resultSchemaError || undefined,
     });
   }
 

@@ -1,4 +1,5 @@
 import { normalizeMcpAllowedHosts } from '../extension/mcp-policy.js';
+import { validateResultSchema } from '../extension/agent/result-schema.js';
 
 export const MCP_PROTOCOL_VERSION = '2024-11-05';
 export const MCP_PROTOCOL_VERSIONS = Object.freeze(['2024-11-05', '2025-03-26', '2025-06-18']);
@@ -45,6 +46,7 @@ export const MCP_TOOLS = Object.freeze([
         maxSteps: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
         maxTokens: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
         allowedHosts: { type: 'array', items: { type: 'string', minLength: 1 }, description: '이동을 허용할 정확한 호스트 이름 목록. 생략하거나 비우면 현재 탭만 사용합니다.' },
+        resultSchema: { type: 'object', description: '선택적 출력 JSON 스키마. { "fields": { "<name>": { "type": "string"|"number"|"boolean"|"array"|"object", "required": true|false } } }' },
       },
       required: ['goal'],
       additionalProperties: false,
@@ -167,6 +169,11 @@ export function validateToolArguments(name, args) {
     }
     if (Object.hasOwn(args, 'allowedHosts')) {
       try { next.allowedHosts = normalizeMcpAllowedHosts(args.allowedHosts); } catch (err) { return { ok: false, error: err.message }; }
+    }
+    if (Object.hasOwn(args, 'resultSchema')) {
+      const checked = validateResultSchema(args.resultSchema);
+      if (!checked.ok) return { ok: false, error: checked.error };
+      next.resultSchema = checked.schema;
     }
     return { ok: true, args: next };
   }

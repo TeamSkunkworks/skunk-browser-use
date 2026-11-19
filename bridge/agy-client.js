@@ -10,6 +10,7 @@ import { normalizeUserInstructions, normalizeUserNote } from '../extension/user-
 import { normalizeSiteNotePayload } from '../extension/site-notes.js';
 import { LOCAL_ACTIONS, LOCAL_READ_ACTIONS, localActionsFor, normalizeExecScope } from '../extension/agent/exec-scope.js';
 import { pickDefaultModel } from '../extension/model-options.js';
+import { formatResultSchemaInstruction } from '../extension/agent/result-schema.js';
 
 export const READ_ONLY_ACTIONS = Object.freeze([
   'snapshot',
@@ -1605,6 +1606,8 @@ export function buildObservation({
   droppedSiteNoteHost,
   previousTurnDiscarded,
   planOnly,
+  resultSchema,
+  resultSchemaError,
 }) {
   const logs = selectPageLogs({ history, consoleText, networkText, shownLogFailures });
   const formattedLastResult = formatLastActionResult(lastResults);
@@ -1692,6 +1695,15 @@ ${fenceUntrusted(pageParts.join('\n'))}
   if (planOnly) {
     prompt += `\nPLAN ONLY MODE (DO NOT EXECUTE ANY BROWSER ACTION): Do not return a browser action yet. Reply with a JSON object containing only your execution plan: ${PLAN_RESPONSE_SHAPE}.\n`;
   } else {
+    if (resultSchema) {
+      let schemaInstruction = '';
+      try {
+        schemaInstruction = formatResultSchemaInstruction(resultSchema, resultSchemaError);
+      } catch {
+        schemaInstruction = '';
+      }
+      if (schemaInstruction) prompt += `\n${schemaInstruction}\n`;
+    }
     prompt += `\nReply with the next action.\n`;
   }
   return prompt;
