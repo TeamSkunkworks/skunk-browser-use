@@ -656,8 +656,17 @@ const DATE_TIME_VALUE_RE = /^(?:\d{4}([-/.])(?:0?[1-9]|1[0-2])\1(?:0?[1-9]|[12]\
 
 export function hasLongDigitRun(value) {
   const normalized = String(value || '')
-    .replace(/[\u00AD\u200B-\u200D\u2060\uFEFF]/g, '')
-    .replace(/[\uFF10-\uFF19]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+    .normalize('NFKC')
+    .replace(/[\p{Mn}\p{Me}\p{Cf}]/gu, '')
+    .replace(/(?![0-9])\p{Nd}/gu, (ch) => {
+      let cp = ch.codePointAt(0);
+      let offset = 0;
+      while (cp > 0 && /^\p{Nd}$/u.test(String.fromCodePoint(cp - 1))) {
+        cp -= 1;
+        offset += 1;
+      }
+      return String(offset % 10);
+    })
     .replace(/\s+/g, ' ')
     .replace(/[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g, '-')
     .trim();

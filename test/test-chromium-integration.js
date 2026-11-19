@@ -535,6 +535,16 @@ setTimeout(() => {
 <label id="visible-label" style="position:absolute;top:10px;left:20px;width:160px;height:240px;display:block;background:#fafafa"><input id="cb-visible-label" data-agy-ref="1" type="checkbox" style="width:16px;height:16px;margin:0"> 보이는 라벨</label>
 <label id="covered-label" style="position:absolute;top:10px;left:220px;width:160px;height:60px;display:block;background:#fafafa"><input id="cb-covered-label" data-agy-ref="2" type="checkbox" style="width:16px;height:16px;margin:0"> 가려진 라벨</label>
 </body></html>`,
+  '/iframe-ancestor-for-label-host': `<html><body style="margin:0;height:500px">
+<header id="hdr" style="position:fixed;top:0;left:0;right:0;height:160px;z-index:10;background:#eee">상위 헤더</header>
+<iframe id="for-label-frame" src="/iframe-ancestor-for-label-child" style="position:absolute;left:20px;top:60px;width:440px;height:320px;border:0"></iframe>
+</body></html>`,
+  '/iframe-ancestor-for-label-child': `<html><body style="margin:0;height:320px">
+<input id="cb-visible-for" data-agy-ref="1" type="checkbox" style="position:absolute;top:10px;left:20px;width:16px;height:16px;margin:0">
+<label for="cb-visible-for" style="position:absolute;top:110px;left:20px;width:160px;height:120px;display:block;background:#fafafa">보이는 for 라벨</label>
+<input id="cb-covered-for" data-agy-ref="2" type="checkbox" style="position:absolute;top:10px;left:220px;width:16px;height:16px;margin:0">
+<label for="cb-covered-for" style="position:absolute;top:10px;left:240px;width:160px;height:60px;display:block;background:#fafafa">가려진 for 라벨</label>
+</body></html>`,
   '/fixed-header-position-sensitive': `<html><body style="margin:0;height:400px">
 <header id="hdr" style="position:fixed;top:0;left:0;right:0;height:220px;z-index:10;background:#eee">헤더</header>
 <input id="range-slider" data-agy-ref="38" type="range" min="0" max="100" value="50" style="position:absolute;top:150px;left:40px;width:160px;height:100px">
@@ -3735,6 +3745,21 @@ run('상위 문서 고정 헤더가 같은 출처 iframe 안 체크박스를 가
     assert.equal(coveredRes.ok, false, JSON.stringify(coveredRes));
     assert.equal(coveredRes.reason, 'covered', JSON.stringify(coveredRes));
     assert.equal(await frame.locator('#cb-covered-label').isChecked(), false);
+  }),
+);
+
+run('상위 문서 고정 헤더가 같은 출처 iframe 안 체크박스를 가려도 for= 로 연결된 형제 label이 보이면 label을 눌러 토글되고, label까지 가려지면 covered를 반환한다', () =>
+  withController('/iframe-ancestor-for-label-host', async ({ page, ctl }) => {
+    const frame = page.frameLocator('#for-label-frame');
+
+    const visibleRes = await ctl.click(TAB_ID, { ref: '1' });
+    assert.equal(visibleRes.ok, true, JSON.stringify(visibleRes));
+    assert.equal(await frame.locator('#cb-visible-for').isChecked(), true);
+
+    const coveredRes = await ctl.click(TAB_ID, { ref: '2' });
+    assert.equal(coveredRes.ok, false, JSON.stringify(coveredRes));
+    assert.equal(coveredRes.reason, 'covered', JSON.stringify(coveredRes));
+    assert.equal(await frame.locator('#cb-covered-for').isChecked(), false);
   }),
 );
 
@@ -7483,6 +7508,177 @@ run('select 요소의 read { ref }와 snapshot은 연속·혼합 구분자와 �
     assert.ok(!formatted.includes('4111\u200B1111\u200B1111\u200B1111'), formatted);
     assert.ok(!formatted.includes('4111\u00AD1111\u200C1111\u200D\u2060\uFEFF1111'), formatted);
     assert.ok(formatted.includes('2026-11-19  10:00'), formatted);
+  }));
+
+run('select 요소의 read { ref }와 snapshot은 전각 쉼표·마침표·슬래시 구분 및 아라비아-인도 숫자 카드번호를 마스킹하고 날짜·시간과 짧은 라벨은 유지한다 (#1136)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const fwComma = '4111\uFF0C1111\uFF0C1111\uFF0C1111';
+    const fwPeriod = '4111\uFF0E1111\uFF0E1111\uFF0E1111';
+    const fwSlash = '4111\uFF0F1111\uFF0F1111\uFF0F1111';
+    const arabicIndic = '\u0664\u0661\u0661\u0661-\u0661\u0661\u0661\u0661-\u0661\u0661\u0661\u0661-\u0661\u0661\u0661\u0661';
+    const extArabicIndic = '\u06F4\u06F1\u06F1\u06F1 \u06F1\u06F1\u06F1\u06F1 \u06F1\u06F1\u06F1\u06F1 \u06F1\u06F1\u06F1\u06F1';
+    const slashDate = '2026/11/19';
+    const dotDate = '2026.11.19';
+    const fwSlashDateTime = '2026\uFF0F11\uFF0F19 10:00';
+    const shortFw = '123\uFF0C456';
+    const shortArabic = '\u0661\u0662\u0663-\u0664\u0665\u0666';
+
+    await page.setContent(`
+      <select id="card-fw-comma" aria-label="FwCommaCard">
+        <option value="${fwComma}" selected>${fwComma}</option>
+      </select>
+      <select id="card-fw-period" aria-label="FwPeriodCard">
+        <option value="${fwPeriod}" selected>${fwPeriod}</option>
+      </select>
+      <select id="card-fw-slash" aria-label="FwSlashCard">
+        <option value="${fwSlash}" selected>${fwSlash}</option>
+      </select>
+      <select id="card-arabic-indic" aria-label="ArabicIndicCard">
+        <option value="${arabicIndic}" selected>${arabicIndic}</option>
+      </select>
+      <select id="card-ext-arabic" aria-label="ExtArabicCard">
+        <option value="${extArabicIndic}" selected>${extArabicIndic}</option>
+      </select>
+      <select id="slot-slash" aria-label="SlashSlot">
+        <option value="${slashDate}" selected>${slashDate}</option>
+      </select>
+      <select id="slot-dot" aria-label="DotSlot">
+        <option value="${dotDate}" selected>${dotDate}</option>
+      </select>
+      <select id="slot-fw-slash" aria-label="FwSlashSlot">
+        <option value="${fwSlashDateTime}" selected>${fwSlashDateTime}</option>
+      </select>
+      <select id="short-fw" aria-label="ShortFw">
+        <option value="${shortFw}" selected>${shortFw}</option>
+      </select>
+      <select id="short-arabic" aria-label="ShortArabic">
+        <option value="${shortArabic}" selected>${shortArabic}</option>
+      </select>
+      <select id="snap-nfkc" aria-label="SnapNfkc">
+        <option value="${fwComma}" selected>${fwComma}</option>
+        <option value="${fwPeriod}">${fwPeriod}</option>
+        <option value="${fwSlash}">${fwSlash}</option>
+        <option value="${arabicIndic}">${arabicIndic}</option>
+        <option value="${extArabicIndic}">${extArabicIndic}</option>
+        <option value="${slashDate}">${slashDate}</option>
+        <option value="${shortFw}">${shortFw}</option>
+      </select>
+      <select id="snap-nfkc-extra" aria-label="SnapNfkcExtra">
+        <option value="${dotDate}" selected>${dotDate}</option>
+        <option value="${fwSlashDateTime}">${fwSlashDateTime}</option>
+        <option value="${shortArabic}">${shortArabic}</option>
+      </select>
+    `);
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refById = (id) => snapshot.interactiveElements.find((el) => el.id === id)?.ref;
+
+    for (const id of ['card-fw-comma', 'card-fw-period', 'card-fw-slash', 'card-arabic-indic', 'card-ext-arabic']) {
+      const readRes = await ctl.readText(TAB_ID, { ref: refById(id) });
+      assert.equal(readRes.ok, true, JSON.stringify(readRes));
+      assert.ok(readRes.detail.endsWith('\n(filled, 19 chars)'), `${id}: ${readRes.detail}`);
+    }
+
+    for (const [id, expected] of [
+      ['slot-slash', slashDate],
+      ['slot-dot', dotDate],
+      ['slot-fw-slash', fwSlashDateTime],
+      ['short-fw', shortFw],
+      ['short-arabic', shortArabic],
+    ]) {
+      const readRes = await ctl.readText(TAB_ID, { ref: refById(id) });
+      assert.equal(readRes.ok, true, JSON.stringify(readRes));
+      assert.ok(readRes.detail.endsWith(`\n${expected}`), `${id}: ${readRes.detail}`);
+    }
+
+    const snapNfkc = snapshot.interactiveElements.find((el) => el.id === 'snap-nfkc');
+    assert.ok(snapNfkc, JSON.stringify(snapshot.interactiveElements));
+    assert.equal(snapNfkc.value, '(filled, 19 chars)');
+    assert.deepEqual(snapNfkc.options, [
+      '(filled, 19 chars)',
+      '(filled, 19 chars)',
+      '(filled, 19 chars)',
+      '(filled, 19 chars)',
+      '(filled, 19 chars)',
+      slashDate,
+      shortFw,
+    ]);
+
+    const snapNfkcExtra = snapshot.interactiveElements.find((el) => el.id === 'snap-nfkc-extra');
+    assert.ok(snapNfkcExtra, JSON.stringify(snapshot.interactiveElements));
+    assert.equal(snapNfkcExtra.value, dotDate);
+    assert.deepEqual(snapNfkcExtra.options, [
+      dotDate,
+      fwSlashDateTime,
+      shortArabic,
+    ]);
+
+    const formatted = formatObservationLines(snapshot.interactiveElements);
+    for (const masked of [fwComma, fwPeriod, fwSlash, arabicIndic, extArabicIndic]) {
+      assert.ok(!formatted.includes(masked), formatted);
+    }
+    for (const visible of [slashDate, dotDate, fwSlashDateTime, shortFw, shortArabic]) {
+      assert.ok(formatted.includes(visible), formatted);
+    }
+  }));
+
+run('select 요소의 read { ref }와 snapshot은 LRM·U+2063·U+202E·결합기호·VS16으로 나뉜 카드번호도 마스킹한다 (#1136)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const lrmCard = '4111\u200E1111\u200E1111\u200E1111';
+    const invSepCard = '4111\u20631111\u20631111\u20631111';
+    const bidiCard = '4111\u202E1111\u202E1111\u202E1111';
+    const combiningCard = '4111\u03001111\u03001111\u03001111';
+    const vs16Card = '4111\uFE0F1111\uFE0F1111\uFE0F1111';
+
+    await page.setContent(`
+      <select id="card-lrm" aria-label="LrmCard">
+        <option value="${lrmCard}" selected>${lrmCard}</option>
+      </select>
+      <select id="card-inv-sep" aria-label="InvSepCard">
+        <option value="${invSepCard}" selected>${invSepCard}</option>
+      </select>
+      <select id="card-bidi" aria-label="BidiCard">
+        <option value="${bidiCard}" selected>${bidiCard}</option>
+      </select>
+      <select id="card-combining" aria-label="CombiningCard">
+        <option value="${combiningCard}" selected>${combiningCard}</option>
+      </select>
+      <select id="card-vs16" aria-label="Vs16Card">
+        <option value="${vs16Card}" selected>${vs16Card}</option>
+      </select>
+      <select id="snap-invisible" aria-label="SnapInvisible">
+        <option value="${lrmCard}" selected>${lrmCard}</option>
+        <option value="${invSepCard}">${invSepCard}</option>
+        <option value="${bidiCard}">${bidiCard}</option>
+        <option value="${combiningCard}">${combiningCard}</option>
+        <option value="${vs16Card}">${vs16Card}</option>
+      </select>
+    `);
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refById = (id) => snapshot.interactiveElements.find((el) => el.id === id)?.ref;
+
+    for (const id of ['card-lrm', 'card-inv-sep', 'card-bidi', 'card-combining', 'card-vs16']) {
+      const readRes = await ctl.readText(TAB_ID, { ref: refById(id) });
+      assert.equal(readRes.ok, true, JSON.stringify(readRes));
+      assert.ok(readRes.detail.endsWith('\n(filled, 19 chars)'), `${id}: ${readRes.detail}`);
+    }
+
+    const snapInvisible = snapshot.interactiveElements.find((el) => el.id === 'snap-invisible');
+    assert.ok(snapInvisible, JSON.stringify(snapshot.interactiveElements));
+    assert.equal(snapInvisible.value, '(filled, 19 chars)');
+    assert.deepEqual(snapInvisible.options, [
+      '(filled, 19 chars)',
+      '(filled, 19 chars)',
+      '(filled, 19 chars)',
+      '(filled, 19 chars)',
+      '(filled, 19 chars)',
+    ]);
+
+    const formatted = formatObservationLines(snapshot.interactiveElements);
+    for (const masked of [lrmCard, invSepCard, bidiCard, combiningCard, vs16Card]) {
+      assert.ok(!formatted.includes(masked), formatted);
+    }
   }));
 
 run('scroll { ref }가 슬롯된 라이트 DOM 요소에서 shadow 안의 스크롤러를 움직이고 창은 유지한다 (#825)', () =>
