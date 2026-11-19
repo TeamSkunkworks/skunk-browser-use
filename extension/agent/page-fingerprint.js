@@ -73,6 +73,7 @@ export function pageChangeKey(parts) {
     hashText(bodyText),
     hashText(visibleText),
     hash,
+    ...(input.thSortStates ? [hashText(String(input.thSortStates))] : []),
   ].join('|');
 }
 
@@ -118,6 +119,8 @@ function controlFromObservation(el) {
     text: item.text || '',
     value: item.value || '',
     placeholder: item.placeholder || '',
+    alt: item.alt || '',
+    title: item.title || '',
   };
 }
 
@@ -154,6 +157,7 @@ export function pageSignature(snapshot, { normalizeVolatile = false } = {}) {
     textSample: visibleText,
     controls: elements.map(controlFromObservation),
     bodyText: overflowNote ? `${visibleText}\n${overflowNote}` : visibleText,
+    thSortStates: snapshot?.thSortStates || '',
   });
 }
 
@@ -190,7 +194,7 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
     return JSON.stringify([clip.left, clip.right, clip.top, clip.bottom, clip.collapsed]);
   }
   const blockedBy = (${createInteractionScope.toString()})();
-  const CONTROL_SELECTOR = 'button,a,input,textarea,select,summary,[role],[tabindex],[onclick],[contenteditable],[data-agy-ref]';
+  const CONTROL_SELECTOR = 'button,a,input,textarea,select,summary,th[aria-sort],[role],[tabindex],[onclick],[contenteditable],[data-agy-ref]';
   ${customRolePagePrelude()}
   let framesLeft = PAGE_FRAME_LIMIT;
   let unreadableFrame = false;
