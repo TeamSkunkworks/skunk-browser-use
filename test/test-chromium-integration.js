@@ -559,7 +559,13 @@ ${Array.from({ length: 4 }, (_, i) => `<iframe id="blank-${i}" style="width:120p
 <main><p>Main host</p></main>
 ${Array.from({ length: 10 }, (_, i) => `<iframe id="blank-${i}" style="width:120px;height:40px"></iframe>`).join('\n')}
 </body></html>`,
+  '/table-frame': `<html><body><p>FRAME-ONLY-PHRASE</p><table><tr><th>Name</th><th>Role</th></tr><tr><td>Ada Lovelace</td><td>Engineer</td></tr></table></body></html>`,
+  '/table-iframe-host': `<html><body><main><p>본문</p></main><iframe id="tf" src="/table-frame" style="width:420px;height:220px"></iframe></body></html>`,
 };
+
+function crossOriginTableHostPage(port) {
+  return `<html><body><main><p>본문</p></main><iframe id="tf" src="http://localhost:${port}/table-frame" style="width:420px;height:220px"></iframe></body></html>`;
+}
 
 function crossOriginHostPage(port) {
   return `<html><body><h1>주문 결제</h1>
@@ -615,7 +621,12 @@ function startServer() {
       res.end('a,b\n1,2\n');
       return;
     }
-    const crossOriginPage = { '/iframe-cross-host': crossOriginHostPage, '/frameset-cross-host': crossOriginFramesetPage, '/wait-scopes': waitScopesPage }[pathname];
+    const crossOriginPage = {
+      '/iframe-cross-host': crossOriginHostPage,
+      '/frameset-cross-host': crossOriginFramesetPage,
+      '/wait-scopes': waitScopesPage,
+      '/table-cross-host': crossOriginTableHostPage,
+    }[pathname];
     const html = crossOriginPage ? crossOriginPage(req.socket.localPort) : PAGES[pathname];
     if (!html) {
       res.writeHead(404);
@@ -5197,6 +5208,49 @@ run('표 추출: 머리글의 아이콘 글리프는 제거하고 머리글만 �
     assert.equal(result.ok, true, JSON.stringify(result));
     assert.doesNotMatch(result.detail, /[\uE000-\uF8FF]/);
     assert.deepStrictEqual(tableRows(result.detail), [['이름'], ['둘'], ['셋']]);
+  }));
+
+run('표 추출 shadow: open shadow root 안의 보이는 표만 고르고 숨긴 shadow 표는 건너뛴다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<div id="hidden-host" style="display:none"></div><div id="visible-host"></div>');
+    await page.evaluate(() => {
+      document.getElementById('hidden-host').attachShadow({ mode: 'open' }).innerHTML = '<table><tr><th>숨김</th></tr><tr><td>값</td></tr></table>';
+      document.getElementById('visible-host').attachShadow({ mode: 'open' }).innerHTML = '<table><tr><th>Item</th><th>Qty</th></tr><tr><td>ShadowBolt</td><td>3</td></tr></table>';
+    });
+    const result = await ctl.extractTable(TAB_ID, {});
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepStrictEqual(tableRows(result.detail), [['Item', 'Qty'], ['ShadowBolt', '3']]);
+    assert.ok(endsTable(result.detail), result.detail);
+  }));
+
+run('표 추출 iframe: 같은 출처 http iframe, srcdoc iframe, 교차 출처 iframe의 표를 추출한다', () =>
+  withController('/table-iframe-host', async ({ page, ctl }) => {
+    const httpResult = await ctl.extractTable(TAB_ID, {});
+    assert.equal(httpResult.ok, true, JSON.stringify(httpResult));
+    assert.deepStrictEqual(tableRows(httpResult.detail), [['Name', 'Role'], ['Ada Lovelace', 'Engineer']]);
+    assert.ok(endsTable(httpResult.detail), httpResult.detail);
+
+    await page.setContent('<main><p>SRCDOC-PHRASE</p></main><iframe srcdoc="<table><tr><th>Item</th><th>Count</th></tr><tr><td>Widget</td><td>42</td></tr></table>" style="width:420px;height:220px"></iframe>');
+    const srcdocResult = await ctl.extractTable(TAB_ID, {});
+    assert.equal(srcdocResult.ok, true, JSON.stringify(srcdocResult));
+    assert.deepStrictEqual(tableRows(srcdocResult.detail), [['Item', 'Count'], ['Widget', '42']]);
+    assert.ok(endsTable(srcdocResult.detail), srcdocResult.detail);
+  }));
+
+run('표 추출 cross-origin iframe: 교차 출처 iframe 세션에서 표를 추출한다', () =>
+  withController('/table-cross-host', async ({ ctl }) => {
+    const result = await ctl.extractTable(TAB_ID, {});
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepStrictEqual(tableRows(result.detail), [['Name', 'Role'], ['Ada Lovelace', 'Engineer']]);
+    assert.ok(endsTable(result.detail), result.detail);
+  }));
+
+run('표 추출 모달 iframe: 열린 modal이 있으면 배경 iframe의 표를 반환하지 않는다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<iframe srcdoc="<table><tr><th>FrameHead</th></tr><tr><td>FrameCell</td></tr></table>" style="width:420px;height:220px"></iframe><dialog id="modal"><p>Modal content</p><button>OK</button></dialog>');
+    await page.evaluate(() => document.getElementById('modal').showModal());
+    const result = await ctl.extractTable(TAB_ID, {});
+    assert.deepStrictEqual(result, { ok: false, reason: 'no_table' });
   }));
 
 run('업로드: multiple이 아닌 input에 여러 파일은 거절하고 accept에 맞지 않는 파일은 설정하지 않는다', () =>
