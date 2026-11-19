@@ -2145,9 +2145,13 @@ export function buildScrollRefScript(ref, deltaX, deltaY) {
     let node = el;
     while (node && node !== document.documentElement) {
       const style = window.getComputedStyle(node);
-      const canY = (style.overflowY === 'auto' || style.overflowY === 'scroll' || style.overflowY === 'overlay') && node.scrollHeight > node.clientHeight + 4;
-      const canX = (style.overflowX === 'auto' || style.overflowX === 'scroll' || style.overflowX === 'overlay') && node.scrollWidth > node.clientWidth + 4;
-      if ((dy && canY) || (dx && canX)) return scroll(node, 'ref');
+      const canY = (style.overflowY === 'auto' || style.overflowY === 'scroll' || style.overflowY === 'overlay') &&
+        node.scrollHeight > node.clientHeight + 4 &&
+        (dy > 0 ? node.scrollTop + node.clientHeight < node.scrollHeight - 1 : dy < 0 && node.scrollTop > 0);
+      const canX = (style.overflowX === 'auto' || style.overflowX === 'scroll' || style.overflowX === 'overlay') &&
+        node.scrollWidth > node.clientWidth + 4 &&
+        (dx > 0 ? node.scrollLeft + node.clientWidth < node.scrollWidth - 1 : dx < 0 && node.scrollLeft > 0);
+      if (canY || canX) return scroll(node, 'ref');
       node = node.assignedSlot || node.parentElement || node.getRootNode()?.host;
     }
     return scroll(window, 'window');

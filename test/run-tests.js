@@ -18146,13 +18146,13 @@ function testScrollRefCrossesShadowBoundaries() {
     return new Function('window', 'document', `return (${script});`)(windowObj, rootDocument);
   };
 
-  const makeBox = ({ overflowY = 'visible', scrollHeight = 100, clientHeight = 100, parentElement = null, assignedSlot = null, host = null, shadowRoot = null } = {}) => ({
+  const makeBox = ({ overflowY = 'visible', scrollHeight = 100, clientHeight = 100, scrollTop = 0, parentElement = null, assignedSlot = null, host = null, shadowRoot = null } = {}) => ({
     style: { overflowY, overflowX: 'visible' },
     scrollHeight,
     clientHeight,
     scrollWidth: 100,
     clientWidth: 100,
-    scrollTop: 0,
+    scrollTop,
     scrollLeft: 0,
     parentElement,
     assignedSlot,
@@ -18163,7 +18163,6 @@ function testScrollRefCrossesShadowBoundaries() {
     },
   });
 
-  // Case 1: slotted light-DOM element scrolls shadow-internal scroller via assignedSlot
   {
     const shadowScroller = makeBox({ overflowY: 'auto', scrollHeight: 1000, clientHeight: 200 });
     const slotEl = makeBox({ parentElement: shadowScroller });
@@ -18188,7 +18187,6 @@ function testScrollRefCrossesShadowBoundaries() {
     assert.strictEqual(win.scrollY, 0);
   }
 
-  // Case 2: element inside shadow root crosses host to scroll outer light-DOM scroller
   {
     const outerScroller = makeBox({ overflowY: 'auto', scrollHeight: 1000, clientHeight: 200 });
     const hostEl = makeBox({ parentElement: outerScroller });
@@ -18213,6 +18211,35 @@ function testScrollRefCrossesShadowBoundaries() {
     const res = runScrollRef(11, 400, doc, win);
     assert.deepStrictEqual(res, { ok: true, target: 'ref', moved: true });
     assert.strictEqual(outerScroller.scrollTop, 400);
+    assert.strictEqual(win.scrollY, 500);
+  }
+
+  {
+    const outerScroller = makeBox({ overflowY: 'auto', scrollHeight: 1000, clientHeight: 200 });
+    const hostEl = makeBox({ parentElement: outerScroller });
+    const shadowScroller = makeBox({ overflowY: 'auto', scrollHeight: 1000, clientHeight: 200, scrollTop: 800, host: hostEl });
+    const shadowBtn = makeBox({ parentElement: shadowScroller, host: hostEl });
+    hostEl.shadowRoot = {
+      querySelector: (sel) => (sel === '[data-agy-ref="13"]' ? shadowBtn : null),
+      querySelectorAll: () => [],
+    };
+    const doc = {
+      documentElement: makeBox(),
+      querySelector: () => null,
+      querySelectorAll: () => [hostEl],
+    };
+    const win = {
+      scrollX: 0,
+      scrollY: 500,
+      getComputedStyle: (el) => el.style,
+      scrollBy({ top }) {
+        this.scrollY += top;
+      },
+    };
+    const res = runScrollRef(13, 300, doc, win);
+    assert.deepStrictEqual(res, { ok: true, target: 'ref', moved: true });
+    assert.strictEqual(shadowScroller.scrollTop, 800);
+    assert.strictEqual(outerScroller.scrollTop, 300);
     assert.strictEqual(win.scrollY, 500);
   }
 }

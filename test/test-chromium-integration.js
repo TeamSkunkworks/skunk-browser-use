@@ -5825,3 +5825,34 @@ run('scroll { ref }가 shadow 안 요소에서 host 바깥 스크롤러를 움�
     assert.ok(outerScrollTop > 0, `expected outer scroller to move, got ${outerScrollTop}`);
     assert.equal(await page.evaluate(() => window.scrollY), 500);
   }));
+
+run('scroll { ref }가 바닥에 닿은 shadow 안 스크롤러를 건너뛰고 바깥 스크롤러를 움직인다 (#825)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <body style="margin:0;height:4000px">
+        <div style="height:500px">상단 여백</div>
+        <div id="outer-scroller" style="height:180px;overflow:auto">
+          <div id="host"></div>
+          <div style="height:1200px">바깥 채움</div>
+        </div>
+        <script>
+          const host = document.getElementById('host');
+          const shadow = host.attachShadow({ mode: 'open' });
+          shadow.innerHTML = '<div id="shadow-scroller" style="height:120px;overflow:auto"><div style="height:600px">위쪽 채움</div><button id="shadow-btn" type="button">Shadow 버튼</button></div>';
+          shadow.getElementById('shadow-scroller').scrollTop = 10000;
+        </script>
+      </body>
+    `);
+    await page.evaluate(() => window.scrollTo(0, 500));
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const btn = snapshot.interactiveElements.find((el) => el.id === 'shadow-btn');
+    assert.ok(btn, JSON.stringify(snapshot.interactiveElements));
+
+    const scrolled = await ctl.scroll(TAB_ID, { ref: btn.ref, direction: 'down', amount: 400 });
+    assert.deepEqual(scrolled, { ok: true, target: 'ref', moved: true });
+
+    const outerScrollTop = await page.evaluate(() => document.getElementById('outer-scroller').scrollTop);
+    assert.ok(outerScrollTop > 0, `expected outer scroller to move, got ${outerScrollTop}`);
+    assert.equal(await page.evaluate(() => window.scrollY), 500);
+  }));
