@@ -1378,12 +1378,14 @@ export function buildReadTextScript(ref, storedSecretValues = []) {
         }
         return (block ? '\\n' : '') + Array.from(children, (child) => shadowAwareText(child, shown)).join('') + (block ? '\\n' : '');
       }
+      function hasLongDigitRun(value) {
+        const digitRuns = String(value || '').match(/\\d+(?:[ ./_,:-]\\d+)*/g) || [];
+        return digitRuns.some((run) => run.replace(/[ ./_,:-]/g, '').length >= 10);
+      }
       function maskSelectValue(value) {
         const raw = String(value || '');
         if (!raw) return '';
-        if (hasSensitivePlainTextKeyword(raw)) return maskSensitiveText(raw);
-        const digitRuns = raw.match(/\\d+(?:[ ./_,:-]\\d+)*/g) || [];
-        if (digitRuns.some((run) => run.replace(/[ ./_,:-]/g, '').length >= 10)) {
+        if (hasSensitivePlainTextKeyword(raw) || hasLongDigitRun(raw)) {
           return maskSensitiveText(raw);
         }
         return raw;
@@ -1400,7 +1402,10 @@ export function buildReadTextScript(ref, storedSecretValues = []) {
             if (label && val && val !== label) return label + ' (value=' + val + ')';
             return label || val;
           }
-          const maskedLabel = maskSensitivePlainText(label);
+          const plainMaskedLabel = maskSensitivePlainText(label);
+          const maskedLabel = hasLongDigitRun(plainMaskedLabel)
+            ? maskSensitiveText(plainMaskedLabel)
+            : plainMaskedLabel;
           if (maskedLabel !== label) return maskedLabel;
           const maskedVal = maskSelectValue(val);
           if (label && val && val !== label) return label + ' (value=' + maskedVal + ')';
@@ -5367,7 +5372,7 @@ export class CdpController {
 
   async textInChildFrames(target, text, commandOptions = {}) {
     const expression = buildWaitProbeScript({ text, state: 'visible' });
-    const { unread = [], uncertainBlankCount = 0, results = [] } = await this.eachChildFrame(target, { filter: readableFrameUrl, ...commandOptions }, async (scope) => {
+    const { unread = [], uncertainBlankCount = 0, results = [] } = await this.eachChildFrame(target, { filter: readableFrameUrl, timeoutMs: FRAME_READ_TIMEOUT_MS, ...commandOptions }, async (scope) => {
       const probe = await this.evaluate(scope.target, expression, { contextId: scope.contextId, ...commandOptions });
       return Boolean(probe?.present);
     });
