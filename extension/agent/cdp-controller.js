@@ -2474,12 +2474,42 @@ export function buildScrollRefScript(ref, deltaX, deltaY) {
       const afterY = kind === 'window' ? window.scrollY : target.scrollTop;
       return { ok: true, target: kind, moved: beforeX !== afterX || beforeY !== afterY };
     };
+    const isScrollableAxis = (node, style, axis) => {
+      const overflow = axis === 'y' ? style.overflowY : style.overflowX;
+      if (overflow !== 'auto' && overflow !== 'scroll' && overflow !== 'overlay') return false;
+      return axis === 'y'
+        ? node.scrollHeight > node.clientHeight + 4
+        : node.scrollWidth > node.clientWidth + 4;
+    };
+    const canMoveAxis = (node, style, axis, delta) => {
+      if (!delta || !isScrollableAxis(node, style, axis)) return false;
+      if (axis === 'y') {
+        return delta > 0 ? node.scrollTop + node.clientHeight < node.scrollHeight - 1 : node.scrollTop > 0;
+      }
+      return delta > 0 ? node.scrollLeft + node.clientWidth < node.scrollWidth - 1 : node.scrollLeft > 0;
+    };
+    const isModalBoundary = (node) => {
+      if (!node) return false;
+      if (node.tagName === 'DIALOG' && node.hasAttribute?.('open')) return true;
+      if (node.getAttribute?.('aria-modal') === 'true') return true;
+      try {
+        return Boolean(node.matches?.('dialog:modal'));
+      } catch {
+        return false;
+      }
+    };
+    let blockedScroller = null;
     let node = el;
     while (node && node !== document.documentElement) {
       const style = window.getComputedStyle(node);
-      const canY = (style.overflowY === 'auto' || style.overflowY === 'scroll' || style.overflowY === 'overlay') && node.scrollHeight > node.clientHeight + 4;
-      const canX = (style.overflowX === 'auto' || style.overflowX === 'scroll' || style.overflowX === 'overlay') && node.scrollWidth > node.clientWidth + 4;
-      if ((dy && canY) || (dx && canX)) return scroll(node, 'ref');
+      if (canMoveAxis(node, style, 'y', dy) || canMoveAxis(node, style, 'x', dx)) {
+        return scroll(node, 'ref');
+      }
+      const isScroller = (dy && isScrollableAxis(node, style, 'y')) || (dx && isScrollableAxis(node, style, 'x'));
+      if (isScroller && !blockedScroller) blockedScroller = node;
+      if (isModalBoundary(node) || style.position === 'fixed' || (style.position === 'sticky' && Boolean(blockedScroller))) {
+        return scroll(blockedScroller || node, 'ref');
+      }
       node = node.assignedSlot || node.parentElement || node.getRootNode()?.host;
     }
     return scroll(window, 'window');
