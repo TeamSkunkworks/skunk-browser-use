@@ -1178,7 +1178,7 @@ export function buildReadTextScript(ref) {
       if (sensitive) {
         return { ok: true, text: text ? ('(filled, ' + text.length + ' chars)') : '', source: 'ref ${cleanRef}' };
       }
-      const masked = (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') ? text : maskSensitivePlainText(text);
+      const masked = (tag === 'INPUT' || tag === 'TEXTAREA') ? text : maskSensitivePlainText(text);
       return { ok: true, text: masked, source: 'ref ${cleanRef}' };
     })()`;
   }

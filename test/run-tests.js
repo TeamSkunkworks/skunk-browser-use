@@ -6454,6 +6454,17 @@ async function testPageReading() {
     getAttribute(name) { return name === 'data-agy-ref' ? '5' : null; },
   };
   assert.strictEqual(new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(placeholderSelect)).text, '-- Choose --', 'select read omits empty value');
+  const sensitiveSelect = {
+    tagName: 'SELECT',
+    value: 'a1',
+    selectedOptions: [{ value: 'a1', label: '계좌번호: 110-123-456789' }],
+    getAttribute(name) { return name === 'data-agy-ref' ? '5' : null; },
+  };
+  assert.strictEqual(
+    new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(sensitiveSelect)).text,
+    '계좌번호: (filled, 14 chars) (value=a1)',
+    'select read masks sensitive option label',
+  );
   const button = {
     tagName: 'BUTTON',
     value: 'ignored',
