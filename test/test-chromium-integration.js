@@ -492,6 +492,14 @@ setTimeout(() => {
 <button id="iframe-frac-partial" data-agy-ref="36" style="position:absolute;top:69.6px;left:20px;width:160px;height:100px" onclick="document.body.dataset.iframePartial='1'">프레임 부분 가림</button>
 <button id="iframe-frac-missed" data-agy-ref="37" style="position:absolute;top:20.1px;left:200px;width:160px;height:100px" onclick="document.body.dataset.iframeMissed='1'">프레임 가려짐</button>
 </body></html>`,
+  '/iframe-ancestor-covered-host': `<html><body style="margin:0;height:500px">
+<header id="hdr" style="position:fixed;top:0;left:0;right:0;height:200px;z-index:10;background:#eee">상위 헤더</header>
+<iframe id="anc-frame" src="/iframe-ancestor-covered-child" style="position:absolute;left:20px;top:60px;width:440px;height:320px;border:0"></iframe>
+</body></html>`,
+  '/iframe-ancestor-covered-child': `<html><body style="margin:0;height:320px">
+<button id="anc-full-covered" data-agy-ref="50" style="position:absolute;top:20px;left:20px;width:160px;height:100px" onclick="document.body.dataset.ancFull='1'">전체 가림</button>
+<button id="anc-partial-covered" data-agy-ref="51" style="position:absolute;top:80px;left:200px;width:160px;height:100px" onclick="document.body.dataset.ancPartial='1'">부분 가림</button>
+</body></html>`,
   '/fixed-header-position-sensitive': `<html><body style="margin:0;height:400px">
 <header id="hdr" style="position:fixed;top:0;left:0;right:0;height:220px;z-index:10;background:#eee">헤더</header>
 <input id="range-slider" data-agy-ref="38" type="range" min="0" max="100" value="50" style="position:absolute;top:150px;left:40px;width:160px;height:100px">
@@ -2913,6 +2921,21 @@ run('소수점 오프셋 iframe 안 버튼은 최상위 반올림 클릭 좌표 
     assert.equal(missed.ok, false, JSON.stringify(missed));
     assert.equal(missed.reason, 'covered', JSON.stringify(missed));
     assert.equal(await frame.locator('body').evaluate((b) => b.dataset.iframeMissed || ''), '');
+  }),
+);
+
+run('상위 문서 고정 헤더가 같은 출처 iframe 안 버튼을 가리면 covered를 반환해 클릭하지 않고, 일부만 가리면 드러난 지점을 클릭한다', () =>
+  withController('/iframe-ancestor-covered-host', async ({ page, ctl }) => {
+    const frame = page.frameLocator('#anc-frame');
+
+    const fullCovered = await ctl.click(TAB_ID, { ref: '50' });
+    assert.equal(fullCovered.ok, false, JSON.stringify(fullCovered));
+    assert.equal(fullCovered.reason, 'covered', JSON.stringify(fullCovered));
+    assert.equal(await frame.locator('body').evaluate((b) => b.dataset.ancFull || ''), '');
+
+    const partialCovered = await ctl.click(TAB_ID, { ref: '51' });
+    assert.equal(partialCovered.ok, true, JSON.stringify(partialCovered));
+    assert.equal(await frame.locator('body').evaluate((b) => b.dataset.ancPartial), '1');
   }),
 );
 

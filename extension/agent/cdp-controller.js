@@ -261,23 +261,30 @@ function frameOffsetSource() {
       let scaleX = 1;
       let scaleY = 1;
       let depth = 0;
+      const frames = [];
       let view = doc && doc.defaultView;
       while (view && view.frameElement && depth < 16) {
         const frame = view.frameElement;
+        const parentDoc = frame.ownerDocument;
+        const parentView = parentDoc && parentDoc.defaultView;
+        if (!parentDoc || !parentView) break;
         const box = frame.getBoundingClientRect();
-        const style = frame.ownerDocument.defaultView.getComputedStyle(frame);
+        const style = parentView.getComputedStyle(frame);
         const frameScaleX = frame.offsetWidth > 0 ? box.width / frame.offsetWidth : 1;
         const frameScaleY = frame.offsetHeight > 0 ? box.height / frame.offsetHeight : 1;
         const padX = ((frame.clientLeft || 0) + (parseFloat(style.paddingLeft) || 0)) * frameScaleX;
         const padY = ((frame.clientTop || 0) + (parseFloat(style.paddingTop) || 0)) * frameScaleY;
-        x = box.x + padX + x * frameScaleX;
-        y = box.y + padY + y * frameScaleY;
+        const stepX = box.x + padX;
+        const stepY = box.y + padY;
+        x = stepX + x * frameScaleX;
+        y = stepY + y * frameScaleY;
         scaleX *= frameScaleX;
         scaleY *= frameScaleY;
-        view = frame.ownerDocument.defaultView;
+        frames.push({ frame, doc: parentDoc, x: stepX, y: stepY, scaleX: frameScaleX, scaleY: frameScaleY });
+        view = parentView;
         depth += 1;
       }
-      return { x, y, scaleX, scaleY, depth };
+      return { x, y, scaleX, scaleY, depth, frames };
     }
   `;
 }
@@ -414,13 +421,26 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
       };
     }
     const coverable = el.ownerDocument === document || Boolean(el.ownerDocument && el.ownerDocument.elementFromPoint);
+    function ancestorsClearAt(p) {
+      let px = p.x;
+      let py = p.y;
+      for (const step of frame.frames) {
+        px = step.x + px * step.scaleX;
+        py = step.y + py * step.scaleY;
+        if (!step.doc || typeof step.doc.elementFromPoint !== 'function') continue;
+        const ancestorHit = deepFromPoint(step.doc, px, py);
+        if (!hitOwns(ancestorHit, step.frame)) return { hit: ancestorHit, ok: false };
+      }
+      return { hit: null, ok: true };
+    }
     function hitsTargetAt(point) {
       const p = localHitPoint(point);
       const hit = deepFromPoint(el.ownerDocument, p.x, p.y);
-      return {
-        hit,
-        ok: hitOwns(hit, el) || (host && hitOwns(hit, host)) || slottedHitOwns(hit, target, p),
-      };
+      const localOk = hitOwns(hit, el) || (host && hitOwns(hit, host)) || slottedHitOwns(hit, target, p);
+      if (!localOk) return { hit, ok: false };
+      const ancestor = ancestorsClearAt(p);
+      if (!ancestor.ok) return { hit: ancestor.hit, ok: false };
+      return { hit, ok: true };
     }
     function findUncoveredPoint() {
       const hasView = view && typeof view.innerWidth === 'number' && typeof view.innerHeight === 'number';
@@ -505,7 +525,7 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
         aim = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
         if (outOfView(aim)) return { ok: false, reason: 'out_of_view' };
         const labelHit = localHitPoint(aim);
-        if (coverable && !hitOwns(deepFromPoint(el.ownerDocument, labelHit.x, labelHit.y), label)) {
+        if (coverable && (!hitOwns(deepFromPoint(el.ownerDocument, labelHit.x, labelHit.y), label) || !ancestorsClearAt(labelHit).ok)) {
           return { ok: false, reason: 'covered', ...aimPoint() };
         }
       }

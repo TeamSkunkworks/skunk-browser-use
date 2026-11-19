@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 같은 출처 iframe 안 요소의 ref를 클릭·드래그할 때 iframe 내부 문서뿐 아니라 각 조상 문서 좌표에서도 해당 프레임 요소가 실제로 맞는지 확인해, 상위 문서의 고정 헤더 등이 iframe 영역을 가리면 드러난 지점을 찾아 클릭하고 전부 가려진 경우 `covered`를 반환하도록 수정했습니다. (#1060)
 - 교차 사이트 iframe(OOPIF) 자식 세션에도 `Network.enable`을 걸어 프레임 내부 요청을 상태 코드와 함께 `read_network`에 기록하고 URL 쿼리를 제거하며, 부모 세션이 이미 기록한 프레임 문서 요청은 중복 남기지 않고 세션 분리 시 대기 중인 요청을 정리하도록 수정했습니다. (#840)
 - `read_network`에 WebSocket 생성·핸드셰이크 응답 상태·프레임 오류·종료를 쿼리와 조각을 제거한 URL로 기록하고, 열린 WebSocket이 페이지 안정화 대기를 막지 않도록 수정했습니다. (#839)
 - 전용 워커(`worker`)와 서비스 워커(`service_worker`) 타깃도 자동 부착해 `Runtime.enable`과 `Network.enable`을 걸고, 워커의 `console.error`와 네트워크 요청을 `redactNetUrl`로 가린 뒤 `read_console`과 `read_network`에 함께 기록하도록 수정했습니다. 워커 요청은 `waitForSettle`을 막지 않으며 세션 분리 시 함께 정리됩니다. (#838)
