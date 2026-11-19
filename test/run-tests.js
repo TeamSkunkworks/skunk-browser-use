@@ -17028,6 +17028,61 @@ async function testIgnoreErrorHelpersAndInjectedScriptScope() {
     FakeObserver,
   );
   const outcome = await Promise.race([settled, new Promise((resolve) => setTimeout(() => resolve('hung'), 1000))]);
+  {
+    const runSelectScript = (revertOnChange) => {
+      let selectedIndex = 0;
+      const makeOpt = (idx, value, label) => ({
+        value,
+        label,
+        text: label,
+        disabled: false,
+        isConnected: true,
+        closest: () => null,
+        get selected() { return selectedIndex === idx; },
+        set selected(val) { if (val) selectedIndex = idx; else if (selectedIndex === idx) selectedIndex = -1; },
+      });
+      const options = [makeOpt(0, 'a', 'A'), makeOpt(1, 'b', 'B')];
+      const selectEl = {
+        tagName: 'SELECT',
+        multiple: false,
+        options,
+        isConnected: true,
+        get selectedOptions() { return options.filter((o) => o.selected); },
+        get value() { return (options.find((o) => o.selected) || options[0]).value; },
+        getAttribute: () => null,
+        matches: () => false,
+        scrollIntoView: () => {},
+        focus: () => {},
+        dispatchEvent(ev) {
+          if (ev.type === 'change' && revertOnChange) {
+            options[0].selected = true;
+          }
+          return true;
+        },
+      };
+      const fakeDoc = {
+        querySelector: () => selectEl,
+        querySelectorAll: () => [],
+      };
+      const script = buildFormInputScript(2, '', 'B', null);
+      return new Function(
+        'document',
+        'requestAnimationFrame',
+        'Event',
+        `return ${script}`,
+      )(
+        fakeDoc,
+        (cb) => setTimeout(cb, 0),
+        class FakeEvent { constructor(type, init) { this.type = type; this.bubbles = Boolean(init?.bubbles); } },
+      ).then((res) => ({ res, value: selectEl.value }));
+    };
+    const reverted = await runSelectScript(true);
+    assert.deepStrictEqual(reverted.res, { ok: false, reason: 'not_applied' });
+    assert.strictEqual(reverted.value, 'a');
+    const applied = await runSelectScript(false);
+    assert.deepStrictEqual(applied.res, { ok: true, value: 'b' });
+    assert.strictEqual(applied.value, 'b');
+  }
   assert.strictEqual(outcome, 'quiet');
   assert.strictEqual(disconnected, 1);
   assert.strictEqual(scrollListenersAdded, 1);
