@@ -6711,6 +6711,7 @@ run('업로드: file input이 없는 드롭 영역에 drag/drop으로 파일을 
         <div id="plain" data-agy-ref="53" style="width:120px;height:60px">no drop</div>
         <div id="locked-drop" aria-disabled="true" data-agy-ref="54" style="width:120px;height:60px">disabled</div>
         <div id="dragover-only" data-agy-ref="55" style="width:120px;height:60px">dragover only</div>
+        <div id="highlight-no-cancel" data-agy-ref="57" style="width:120px;height:60px">highlight no cancel</div>
         <button id="global-btn" type="button" data-agy-ref="56">button</button>
         <script>
           window.events = [];
@@ -6731,6 +6732,16 @@ run('업로드: file input이 없는 드롭 영역에 drag/drop으로 파일을 
           });
           document.getElementById('dragover-only').addEventListener('dragover', (e) => {
             e.preventDefault();
+          });
+          window.highlightEvents = [];
+          const highlightNoCancel = document.getElementById('highlight-no-cancel');
+          highlightNoCancel.addEventListener('dragenter', () => {
+            highlightNoCancel.classList.add('drag-over');
+            window.highlightEvents.push('dragenter');
+          });
+          highlightNoCancel.addEventListener('dragleave', () => {
+            highlightNoCancel.classList.remove('drag-over');
+            window.highlightEvents.push('dragleave');
           });
         </script>`);
       const uploaded = await ctl.upload(TAB_ID, { ref: 52, files: [first, second] });
@@ -6760,6 +6771,16 @@ run('업로드: file input이 없는 드롭 영역에 drag/drop으로 파일을 
 
       const dragoverOnlyRes = await ctl.upload(TAB_ID, { ref: 55, path: first });
       assert.deepStrictEqual(dragoverOnlyRes, { ok: false, reason: 'upload_not_applied' });
+
+      const highlightNoCancelRes = await ctl.upload(TAB_ID, { ref: 57, path: first });
+      assert.deepStrictEqual(highlightNoCancelRes, { ok: false, reason: 'upload_not_applied' });
+      assert.deepStrictEqual(
+        await page.evaluate(() => ({
+          hasClass: document.getElementById('highlight-no-cancel').classList.contains('drag-over'),
+          events: window.highlightEvents,
+        })),
+        { hasClass: false, events: ['dragenter', 'dragleave'] },
+      );
 
       const disabledRes = await ctl.upload(TAB_ID, { ref: 54, path: first });
       assert.deepStrictEqual(disabledRes, { ok: false, reason: 'disabled' });

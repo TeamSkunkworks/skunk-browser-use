@@ -5107,99 +5107,97 @@ export class CdpController {
         objectId: effectiveTargetObjectId,
         arguments: [{ objectId: tempInputObjectId }],
         functionDeclaration: `async function(tempInput) {
-          try {
-            const attached = Array.from((tempInput && tempInput.files) || []);
-            if (attached.length !== ${clean.length}) return { accepted: false, count: attached.length };
-            let allReadable = attached.length > 0;
-            for (const file of attached) {
-              if (typeof file?.stream !== 'function') {
-                allReadable = false;
-                break;
-              }
-              let reader = null;
-              try {
-                reader = file.stream().getReader();
-                await reader.read();
-              } catch (_) {
-                allReadable = false;
-                break;
-              } finally {
-                if (reader) {
-                  try { await reader.cancel(); } catch (_) {}
-                }
+          const attached = Array.from((tempInput && tempInput.files) || []);
+          if (attached.length !== ${clean.length}) return { accepted: false, count: attached.length };
+          let allReadable = attached.length > 0;
+          for (const file of attached) {
+            if (typeof file?.stream !== 'function') {
+              allReadable = false;
+              break;
+            }
+            let reader = null;
+            try {
+              reader = file.stream().getReader();
+              await reader.read();
+            } catch (_) {
+              allReadable = false;
+              break;
+            } finally {
+              if (reader) {
+                try { await reader.cancel(); } catch (_) {}
               }
             }
-            if (!allReadable) return { allReadable: false };
-            const doc = this.ownerDocument || document;
-            const win = doc.defaultView || window;
-            try { this.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); } catch (_) {}
-            const rect = typeof this.getBoundingClientRect === 'function' ? this.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
-            const clientX = rect.left + rect.width / 2;
-            const clientY = rect.top + rect.height / 2;
-            const dt = new win.DataTransfer();
-            for (const file of attached) dt.items.add(file);
-            let inDrop = false;
-            let filesRead = false;
-            const dtProto = win.DataTransfer && win.DataTransfer.prototype;
-            const filesDesc = dtProto ? Object.getOwnPropertyDescriptor(dtProto, 'files') : null;
-            const itemsDesc = dtProto ? Object.getOwnPropertyDescriptor(dtProto, 'items') : null;
-            const origFiles = dt.files;
-            const origItems = dt.items;
-            const origGetData = typeof dt.getData === 'function' ? dt.getData : null;
-            Object.defineProperty(dt, 'files', {
-              configurable: true,
-              enumerable: true,
-              get() {
-                if (inDrop) filesRead = true;
-                return filesDesc && filesDesc.get ? filesDesc.get.call(this) : origFiles;
-              },
-            });
-            Object.defineProperty(dt, 'items', {
-              configurable: true,
-              enumerable: true,
-              get() {
-                if (inDrop) filesRead = true;
-                return itemsDesc && itemsDesc.get ? itemsDesc.get.call(this) : origItems;
-              },
-            });
-            if (origGetData) {
-              Object.defineProperty(dt, 'getData', {
-                configurable: true,
-                enumerable: true,
-                writable: true,
-                value(...args) {
-                  if (inDrop) filesRead = true;
-                  return origGetData.apply(this, args);
-                },
-              });
-            }
-            const init = { bubbles: true, cancelable: true, composed: true, dataTransfer: dt, clientX, clientY, view: win };
-            this.dispatchEvent(new win.DragEvent('dragenter', init));
-            const overEvent = new win.DragEvent('dragover', init);
-            this.dispatchEvent(overEvent);
-            let dropCanceled = false;
-            if (overEvent.defaultPrevented) {
-              const dropEvent = new win.DragEvent('drop', init);
-              inDrop = true;
-              try {
-                this.dispatchEvent(dropEvent);
-              } finally {
-                inDrop = false;
-              }
-              dropCanceled = dropEvent.defaultPrevented;
-            }
-            return {
-              accepted: Boolean(overEvent.defaultPrevented && dropCanceled && filesRead),
-              count: attached.length,
-              target: {
-                id: this.id || '',
-                name: (this.getAttribute && this.getAttribute('name')) || this.name || '',
-                ref: (this.getAttribute && this.getAttribute('data-agy-ref')) || '',
-              },
-            };
-          } finally {
-            if (tempInput && tempInput.parentNode) tempInput.parentNode.removeChild(tempInput);
           }
+          if (!allReadable) return { allReadable: false };
+          const doc = this.ownerDocument || document;
+          const win = doc.defaultView || window;
+          try { this.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); } catch (_) {}
+          const rect = typeof this.getBoundingClientRect === 'function' ? this.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
+          const clientX = rect.left + rect.width / 2;
+          const clientY = rect.top + rect.height / 2;
+          const dt = new win.DataTransfer();
+          for (const file of attached) dt.items.add(file);
+          let inDrop = false;
+          let filesRead = false;
+          const dtProto = win.DataTransfer && win.DataTransfer.prototype;
+          const filesDesc = dtProto ? Object.getOwnPropertyDescriptor(dtProto, 'files') : null;
+          const itemsDesc = dtProto ? Object.getOwnPropertyDescriptor(dtProto, 'items') : null;
+          const origFiles = dt.files;
+          const origItems = dt.items;
+          const origGetData = typeof dt.getData === 'function' ? dt.getData : null;
+          Object.defineProperty(dt, 'files', {
+            configurable: true,
+            enumerable: true,
+            get() {
+              if (inDrop) filesRead = true;
+              return filesDesc && filesDesc.get ? filesDesc.get.call(this) : origFiles;
+            },
+          });
+          Object.defineProperty(dt, 'items', {
+            configurable: true,
+            enumerable: true,
+            get() {
+              if (inDrop) filesRead = true;
+              return itemsDesc && itemsDesc.get ? itemsDesc.get.call(this) : origItems;
+            },
+          });
+          if (origGetData) {
+            Object.defineProperty(dt, 'getData', {
+              configurable: true,
+              enumerable: true,
+              writable: true,
+              value(...args) {
+                if (inDrop) filesRead = true;
+                return origGetData.apply(this, args);
+              },
+            });
+          }
+          const init = { bubbles: true, cancelable: true, composed: true, dataTransfer: dt, clientX, clientY, view: win };
+          this.dispatchEvent(new win.DragEvent('dragenter', init));
+          const overEvent = new win.DragEvent('dragover', init);
+          this.dispatchEvent(overEvent);
+          let dropCanceled = false;
+          if (overEvent.defaultPrevented) {
+            const dropEvent = new win.DragEvent('drop', init);
+            inDrop = true;
+            try {
+              this.dispatchEvent(dropEvent);
+            } finally {
+              inDrop = false;
+            }
+            dropCanceled = dropEvent.defaultPrevented;
+          } else {
+            this.dispatchEvent(new win.DragEvent('dragleave', init));
+          }
+          return {
+            accepted: Boolean(overEvent.defaultPrevented && dropCanceled && filesRead),
+            count: attached.length,
+            target: {
+              id: this.id || '',
+              name: (this.getAttribute && this.getAttribute('name')) || this.name || '',
+              ref: (this.getAttribute && this.getAttribute('data-agy-ref')) || '',
+            },
+          };
         }`,
         returnByValue: true,
         awaitPromise: true,
@@ -5217,7 +5215,7 @@ export class CdpController {
         name: clipText(reported.name || '', 80),
         ref: reported.ref || '',
       };
-      return { ok: true, detail: `uploaded ${result.count} file(s); drop ${JSON.stringify(target)}`, target };
+      return { ok: true, detail: `dropped ${result.count} file(s) onto target ${JSON.stringify(target)}; page read the files`, target };
     } finally {
       if (mainTargetObjectId) {
         await this.sendCommand(scoped.target, 'Runtime.releaseObject', { objectId: mainTargetObjectId }).catch(logIgnored);

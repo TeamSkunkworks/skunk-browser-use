@@ -1373,7 +1373,8 @@ async function testSensitiveDataMasking() {
   const dropOk = await dropAccepted.controller.upload(1, { ref: 52, files: ['/tmp/a.txt', '/tmp/b.txt'] });
   assert.equal(dropOk.ok, true, JSON.stringify(dropOk));
   assert.deepStrictEqual(dropOk.target, { id: 'dropzone', name: '', ref: '52' });
-  assert.ok(dropOk.detail.includes('uploaded 2 file(s); drop'));
+  assert.ok(dropOk.detail.includes('dropped 2 file(s) onto target'));
+  assert.ok(dropOk.detail.includes('page read the files'));
   assert.deepStrictEqual(dropAccepted.dispatched, ['dragenter', 'dragover', 'drop']);
   assert.ok(dropAccepted.calls.some((c) => c.method === 'DOM.setFileInputFiles' && c.params.nodeId === 88));
   assert.ok(dropAccepted.calls.some((c) => c.method === 'Runtime.releaseObject' && c.params.objectId === 'temp-input-1'));
@@ -1404,7 +1405,7 @@ async function testSensitiveDataMasking() {
     await dropNoDragoverCancel.controller.upload(1, { ref: 52, path: '/tmp/a.txt' }),
     { ok: false, reason: 'upload_not_applied' },
   );
-  assert.deepStrictEqual(dropNoDragoverCancel.dispatched, ['dragenter', 'dragover']);
+  assert.deepStrictEqual(dropNoDragoverCancel.dispatched, ['dragenter', 'dragover', 'dragleave']);
 
   const dropDragoverOnly = uploadDropController({
     onDragOver: (e) => e.preventDefault(),
