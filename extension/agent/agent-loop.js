@@ -12,6 +12,7 @@ import {
   createRiskyState,
   crossOriginDestinationUrls,
   hostDisplayOf,
+  isEnterKeyPress,
   isSamePointTarget,
   markRiskyAllowed,
   normalizeAllowedHosts,
@@ -133,6 +134,7 @@ const DOWNLOAD_INVALIDATING_ACTIONS = new Set([
 const DEFAULT_MAX_READ_CHUNKS = 24;
 const AGENT_TAB_GROUP_TITLE = 'agy-browser-use';
 const BATCH_TYPING_QUIET_MS = 50;
+const MAX_CONSECUTIVE_BLOCKED_ACTIONS = 3;
 const NO_OWNED_TAB_REASON = '예약 실행이 소유한 대체 탭이 없어 작업을 중단했습니다.';
 
 export const PAGE_UNCONTROLLABLE = '이 페이지에서는 조작할 수 없습니다';
@@ -546,6 +548,7 @@ export class AgentLoop {
     this.observeFailures = { key: '', count: 0 };
     this.observeFailureReason = '';
     this.consecutiveFailures = { key: '', count: 0 };
+    this.blockedStreak = 0;
     this.consecutiveUnchangedSignatures = 0;
     this.consecutiveReadChunks = 0;
     this.lastSignature = '';
@@ -1086,6 +1089,7 @@ export class AgentLoop {
     this.observeFailures = { key: '', count: 0 };
     this.observeFailureReason = '';
     this.consecutiveFailures = { key: '', count: 0 };
+    this.blockedStreak = 0;
     this.consecutiveUnchangedSignatures = 0;
     this.consecutiveReadChunks = 0;
     this.lastSignature = '';
@@ -1561,7 +1565,7 @@ export class AgentLoop {
           return { success: false, outcome: 'needs_confirm', reason: riskyDecision.reason };
         }
         if (riskyDecision.status === 'stop') {
-          return { success: false, outcome: 'stopped', reason: riskyDecision.reason };
+          return { success: false, outcome: this.stopOutcome, reason: riskyDecision.reason };
         }
         if (riskyDecision.status === 'skip' || riskyDecision.status === 'blocked') {
           continue;
@@ -1650,7 +1654,7 @@ export class AgentLoop {
         return { aborted: true, outcome: 'needs_confirm', reason: riskyDecision.reason };
       }
       if (riskyDecision.status === 'stop') {
-        return { aborted: true, outcome: 'stopped', reason: riskyDecision.reason };
+        return { aborted: true, outcome: this.stopOutcome, reason: riskyDecision.reason };
       }
       if (riskyDecision.status === 'skip' || riskyDecision.status === 'blocked') {
         if (i < total - 1) {
@@ -1777,6 +1781,7 @@ export class AgentLoop {
 
   recordSuccess(snapshot, action, modelReason, outcome) {
     this.consecutiveFailures = { key: '', count: 0 };
+    this.blockedStreak = 0;
     const actionType = action?.action?.toLowerCase() || '';
     const yielded = this.yieldsNewResult(action, outcome?.detail);
     if (outcome?.detail) {
@@ -1801,6 +1806,7 @@ export class AgentLoop {
   recordFailure(snapshot, action, reason, detail) {
     this.activeReplay = null;
     this.replayRecordingInvalid = true;
+    this.blockedStreak = 0;
     const actionType = action?.action?.toLowerCase() || '';
     if (detail) this.lastResults.push({ action: actionType, detail: typeof detail === 'string' ? detail : JSON.stringify(detail) });
     const actionKey = LOCAL_ACTIONS.includes(actionType)
@@ -1899,7 +1905,7 @@ export class AgentLoop {
 
   async enforceRiskyAction(snapshot, action, targetElement) {
     const actionType = action?.action?.toLowerCase() || '';
-    if (!this.confirmRiskyActions && this.riskyHostRules.length === 0) {
+    if (!this.confirmRiskyActions && !this.riskyHostRules.some((rule) => rule.mode !== 'allow')) {
       return { status: 'allow' };
     }
     const pageUrl = actionType === 'observe_origin' ? action.url : snapshot?.url || '';
@@ -1917,6 +1923,10 @@ export class AgentLoop {
       && action?.y != null;
     if (needsPointInspect && typeof this.cdpController?.inspectPoint === 'function') {
       inspectedElement = await ignoreErrorAsync(() => this.cdpController.inspectPoint(this.targetTabId, { x: action.x, y: action.y }), null);
+    }
+    let focusedFormAction = null;
+    if (this.riskyHostRules.length > 0 && isEnterKeyPress(action) && typeof this.cdpController?.focusedEnterFormAction === 'function') {
+      focusedFormAction = await ignoreErrorAsync(() => this.cdpController.focusedEnterFormAction(this.targetTabId), null);
     }
     const classified = classifyRiskyAction({
       action,
@@ -1937,6 +1947,7 @@ export class AgentLoop {
       inspectedElement,
       currentUrl: snapshot?.url || '',
       normalizeUrl,
+      focusedFormAction,
     });
     const destinationRestriction = riskyDestinationRestriction(this.riskyHostRules, destinationUrls);
     if (!classified && destinationRestriction?.mode === 'block') {
@@ -2033,6 +2044,7 @@ export class AgentLoop {
 
   skipRiskyAction(snapshot, action, { skipReason, stepReason }) {
     this.consecutiveFailures = { key: '', count: 0 };
+    this.blockedStreak = 0;
     this.replayRecordingInvalid = true;
     this.activeReplay = null;
     this.recordHistory(snapshot, action, 'skipped', skipReason);
@@ -2054,16 +2066,24 @@ export class AgentLoop {
       this.consecutiveFailures = { key: '', count: 0 };
       this.replayRecordingInvalid = true;
       this.activeReplay = null;
+      this.blockedStreak += 1;
       this.recordHistory(snapshot, action, 'skipped', reason);
     }
+    const capped = this.blockedStreak >= MAX_CONSECUTIVE_BLOCKED_ACTIONS;
+    const stepReason = capped ? `호스트 차단 규칙(${rule.host})에 걸린 동작이 ${MAX_CONSECUTIVE_BLOCKED_ACTIONS}회 연속 시도되어 작업을 종료합니다: ${risky.actionLabel}` : reason;
     this.onStepLog({
       step: this.currentStep,
       url: pageUrl,
       action: this.formatStepActionLabel(action),
-      reason,
+      reason: stepReason,
       badge: 'blocked',
-      status: '차단됨',
+      status: capped ? '실패로 종료' : '차단됨',
     });
+    if (capped) {
+      this.onStatusChange({ status: 'error', text: stepReason });
+      this.stop(stepReason, 'error');
+      return { status: 'stop', reason: stepReason };
+    }
     this.onStatusChange({ status: 'running', text: `Step ${this.currentStep} 차단됨` });
     return { status: 'blocked', reason };
   }
