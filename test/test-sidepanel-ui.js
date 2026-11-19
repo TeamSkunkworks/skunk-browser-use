@@ -3555,6 +3555,7 @@ run('단축키 일괄 실행: 여러 줄 입력 모드에서 50행 제한과 con
 
     await submitGoal(page, '후속 질문');
     await waitForText(page, '.turn-answer', '완료: 후속 질문');
+    assert.strictEqual(await page.locator('#messageStream .user-msg').count(), 1);
     const followUp = received.filter((m) => m.type === 'query_action').at(-1);
     assert.ok(followUp.conversationId);
     assert.strictEqual(batchConvIds.includes(followUp.conversationId), false);

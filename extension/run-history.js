@@ -293,10 +293,14 @@ export function summarizeThread(thread) {
 
 export function pruneThreads(threads, { maxEntries, maxDays }, now = Date.now()) {
   const cutoff = now - maxDays * DAY_MS;
-  return (Array.isArray(threads) ? threads : [])
-    .filter((thread) => thread && typeof thread === 'object' && Number(thread.updatedAt) >= cutoff)
+  const active = (Array.isArray(threads) ? threads : [])
+    .filter((thread) => thread && typeof thread === 'object' && Number(thread.updatedAt) >= cutoff);
+  const visible = active
+    .filter((thread) => !thread.isBatchChild && !thread.batchMeta)
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .slice(0, maxEntries);
+  const children = active.filter((thread) => thread.isBatchChild || thread.batchMeta);
+  return [...visible, ...children].sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
 const PERIOD_DAYS = Object.freeze({ '7d': 7, '30d': 30 });
@@ -487,13 +491,33 @@ export class RunHistoryStore {
     return null;
   }
 
+  async collectBatchChildIds(entries) {
+    const ids = new Set();
+    for (const entry of entries) {
+      if (!entry?.isBatch) continue;
+      const parent = await this.readThread(entry.id);
+      for (const row of parent?.batch?.rows || []) {
+        if (row?.threadId) ids.add(row.threadId);
+      }
+    }
+    return ids;
+  }
+
   async removeThreads(entries) {
     if (entries.length) await this.storage.remove(entries.map((entry) => threadStorageKey(entry.id)));
   }
 
   async writeThread(thread, others, settings, now, previousSummary = null) {
     let kept = pruneThreads([summarizeThread(thread), ...others], settings, now);
-    const stale = others.filter((entry) => !kept.includes(entry));
+    let stale = others.filter((entry) => !kept.includes(entry));
+    const prunedChildIds = await this.collectBatchChildIds(stale);
+    if (prunedChildIds.size) {
+      const prunedChildren = kept.filter((entry) => prunedChildIds.has(entry.id));
+      if (prunedChildren.length) {
+        kept = kept.filter((entry) => !prunedChildIds.has(entry.id));
+        stale = [...stale, ...prunedChildren];
+      }
+    }
     await this.removeThreads(stale);
     let indexNeedsRepair = stale.length > 0;
     for (;;) {
@@ -594,9 +618,16 @@ export class RunHistoryStore {
     await this.ensureMigrated();
     return this.withLock(async () => {
       const index = await this.readIndex();
-      const next = index.filter((entry) => entry.id !== id);
+      const target = index.find((entry) => entry.id === id);
+      const removeIds = new Set([id]);
+      if (target?.isBatch) {
+        for (const childId of await this.collectBatchChildIds([target])) {
+          removeIds.add(childId);
+        }
+      }
+      const next = index.filter((entry) => !removeIds.has(entry.id));
       if (next.length !== index.length) await this.storage.set({ [HISTORY_INDEX_KEY]: next });
-      await this.storage.remove(threadStorageKey(id));
+      await this.storage.remove([...removeIds].map((entryId) => threadStorageKey(entryId)));
       return next;
     });
   }
@@ -616,8 +647,16 @@ export class RunHistoryStore {
     const settings = await this.getSettings();
     return this.withLock(async () => {
       const index = await this.readIndex();
-      const kept = pruneThreads(index, settings, now);
-      const expired = index.filter((entry) => !kept.includes(entry));
+      let kept = pruneThreads(index, settings, now);
+      let expired = index.filter((entry) => !kept.includes(entry));
+      const prunedChildIds = await this.collectBatchChildIds(expired);
+      if (prunedChildIds.size) {
+        const prunedChildren = kept.filter((entry) => prunedChildIds.has(entry.id));
+        if (prunedChildren.length) {
+          kept = kept.filter((entry) => !prunedChildIds.has(entry.id));
+          expired = [...expired, ...prunedChildren];
+        }
+      }
       if (expired.length) {
         await this.storage.set({ [HISTORY_INDEX_KEY]: kept });
         await this.removeThreads(expired);

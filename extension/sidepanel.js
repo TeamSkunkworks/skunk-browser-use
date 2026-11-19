@@ -374,6 +374,7 @@ let preparingImageCount = 0;
 let chatGeneration = 0;
 let threadTurns = [];
 let historyThreadId = null;
+let pendingBatchViewReset = false;
 const runHistoryStore = new RunHistoryStore();
 let secretVault = createSecretVault([]);
 let secretVaultLoaded = false;
@@ -1192,6 +1193,11 @@ function updateTurnPauseUI(turn, isScheduled, pauseState) {
 }
 
 function prepareSubmitUI(goal, options) {
+  if (pendingBatchViewReset && !options?.batchMeta && !options?.isScheduled && !options?.mcp) {
+    pendingBatchViewReset = false;
+    messageStream.innerHTML = '';
+    currentTurnElements = null;
+  }
   if (options.fromComposer) {
     promptInput.value = '';
     resizePromptInput();
@@ -1590,6 +1596,7 @@ function startNewChat() {
   composerShortcut = null;
   clearComposerRetry();
   historyThreadId = null;
+  pendingBatchViewReset = false;
   conversationId = newConversationId();
   currentTurnElements = null;
   clearPendingImages();
@@ -2669,6 +2676,7 @@ async function runBatchShortcut(item, rows, options = {}) {
       conversationId = newConversationId();
       threadTurns = [];
       historyThreadId = null;
+      pendingBatchViewReset = true;
     }
     const batchRows = results.map((row) => ({
       ...row,

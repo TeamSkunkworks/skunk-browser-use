@@ -16,6 +16,7 @@ import {
   RunHistoryStore,
   searchThreads,
   summarizeThread,
+  threadStorageKey,
 } from '../extension/run-history.js';
 import { formatHistoryExport } from '../extension/history-export.js';
 
@@ -264,6 +265,170 @@ test('RunHistoryStore.recordBatch stores parent summary and stays compatible wit
     const json = JSON.parse(formatHistoryExport([parent], 'json'));
     assert.equal(json.threads[0].batch.rows.length, 2);
     assert.ok(HISTORY_INDEX_KEY);
+  } finally {
+    globalThis.chrome = prevChrome;
+  }
+});
+
+test('50-row batch does not evict 100 existing visible entries and prunes children when parent is pruned', async () => {
+  const prevChrome = globalThis.chrome;
+  globalThis.chrome = createMockChromeStorage();
+  try {
+    const store = new RunHistoryStore();
+    const existingIds = [];
+    for (let i = 1; i <= 100; i += 1) {
+      const saved = await store.recordTurn({
+        threadId: null,
+        turn: {
+          goal: `existing ${i}`,
+          startedAt: i * 10,
+          endedAt: i * 10 + 5,
+          outcome: 'done',
+          result: `ok ${i}`,
+          stepCount: 1,
+          steps: [],
+        },
+        now: i * 10 + 5,
+      });
+      existingIds.push(saved.id);
+    }
+
+    const childRows = [];
+    for (let r = 1; r <= 50; r += 1) {
+      const ts = 10000 + r * 10;
+      const child = await store.recordTurn({
+        threadId: null,
+        batchMeta: { batchId: 'b_cap', rowIndex: r, totalRows: 50, input: `row ${r}` },
+        turn: {
+          goal: `row ${r}`,
+          startedAt: ts,
+          endedAt: ts + 5,
+          outcome: 'done',
+          result: `res ${r}`,
+          stepCount: 1,
+          steps: [],
+        },
+        now: ts + 5,
+      });
+      childRows.push({
+        index: r,
+        input: `row ${r}`,
+        status: 'done',
+        outcome: 'done',
+        result: `res ${r}`,
+        stepCount: 1,
+        threadId: child.id,
+      });
+    }
+
+    const parent = await store.recordBatch({
+      goal: '/batch · 일괄 실행 (50행)',
+      command: '/batch',
+      totalRows: 50,
+      rows: childRows,
+      outcome: 'done',
+      createdAt: 10000,
+      now: 11000,
+    });
+
+    const visibleList = await store.list();
+    assert.equal(visibleList.length, 100);
+    assert.equal(visibleList[0].id, parent.id);
+    for (const oldId of existingIds.slice(1)) {
+      assert.ok(visibleList.some((entry) => entry.id === oldId));
+      assert.ok(await store.get(oldId));
+    }
+    assert.equal(await store.get(existingIds[0]), null);
+    for (const row of childRows) {
+      assert.ok(await store.get(row.threadId));
+    }
+
+    for (let j = 1; j <= 100; j += 1) {
+      const ts = 20000 + j * 10;
+      await store.recordTurn({
+        threadId: null,
+        turn: {
+          goal: `newer ${j}`,
+          startedAt: ts,
+          endedAt: ts + 5,
+          outcome: 'done',
+          result: `ok ${j}`,
+          stepCount: 1,
+          steps: [],
+        },
+        now: ts + 5,
+      });
+    }
+
+    assert.equal(await store.get(parent.id), null);
+    const backing = await globalThis.chrome.storage.local.get(null);
+    assert.equal(backing[threadStorageKey(parent.id)], undefined);
+    for (const row of childRows) {
+      assert.equal(await store.get(row.threadId), null);
+      assert.equal(backing[threadStorageKey(row.threadId)], undefined);
+    }
+    assert.equal(backing[HISTORY_INDEX_KEY].some((entry) => entry.id === parent.id || entry.isBatchChild), false);
+  } finally {
+    globalThis.chrome = prevChrome;
+  }
+});
+
+test('RunHistoryStore.remove deletes batch parent along with all child threads and index entries', async () => {
+  const prevChrome = globalThis.chrome;
+  globalThis.chrome = createMockChromeStorage();
+  try {
+    const store = new RunHistoryStore();
+    const keep = await store.recordTurn({
+      threadId: null,
+      turn: {
+        goal: 'keep me',
+        startedAt: 500,
+        endedAt: 600,
+        outcome: 'done',
+        result: 'kept',
+        stepCount: 1,
+        steps: [],
+      },
+      now: 600,
+    });
+    const child1 = await store.recordTurn({
+      threadId: null,
+      batchMeta: { batchId: 'b_del', rowIndex: 1, totalRows: 2, input: 'one' },
+      turn: { goal: 'one', startedAt: 1000, endedAt: 1100, outcome: 'done', result: 'r1', stepCount: 1, steps: [] },
+      now: 1100,
+    });
+    const child2 = await store.recordTurn({
+      threadId: null,
+      batchMeta: { batchId: 'b_del', rowIndex: 2, totalRows: 2, input: 'two' },
+      turn: { goal: 'two', startedAt: 1200, endedAt: 1300, outcome: 'done', result: 'r2', stepCount: 1, steps: [] },
+      now: 1300,
+    });
+    const parent = await store.recordBatch({
+      goal: '/del · 일괄 실행 (2행)',
+      command: '/del',
+      totalRows: 2,
+      rows: [
+        { index: 1, input: 'one', status: 'done', outcome: 'done', result: 'r1', stepCount: 1, threadId: child1.id },
+        { index: 2, input: 'two', status: 'done', outcome: 'done', result: 'r2', stepCount: 1, threadId: child2.id },
+      ],
+      outcome: 'done',
+      createdAt: 1000,
+      now: 1400,
+    });
+
+    await store.remove(parent.id);
+
+    const list = await store.list();
+    assert.deepEqual(list.map((entry) => entry.id), [keep.id]);
+    assert.equal(await store.get(parent.id), null);
+    assert.equal(await store.get(child1.id), null);
+    assert.equal(await store.get(child2.id), null);
+    const backing = await globalThis.chrome.storage.local.get(null);
+    assert.deepEqual(backing[HISTORY_INDEX_KEY].map((entry) => entry.id), [keep.id]);
+    assert.equal(backing[threadStorageKey(parent.id)], undefined);
+    assert.equal(backing[threadStorageKey(child1.id)], undefined);
+    assert.equal(backing[threadStorageKey(child2.id)], undefined);
+    assert.ok(backing[threadStorageKey(keep.id)]);
   } finally {
     globalThis.chrome = prevChrome;
   }
