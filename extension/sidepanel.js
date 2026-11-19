@@ -926,6 +926,7 @@ async function runDiagnostics(force) {
   try {
     const rows = await runConnectionDiagnostics({
       bridgeClient,
+      connect: () => connectBridgeOnce(true),
       fetchBridgeToken,
       checkStatus: verifyAgyStatus,
       historyStore: runHistoryStore,

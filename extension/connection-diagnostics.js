@@ -4,6 +4,7 @@ import { outcomeLabel } from './run-history.js';
 
 const STATE_DOT_CLASS = Object.freeze({ ok: 'online', warn: 'warning', fail: 'offline', skip: '' });
 const BUDGET_WARN_RATIO = 0.8;
+const SUCCESS_OUTCOME = 'done';
 const LOGIN_FAILURE_KEYS = Object.freeze({
   notLoggedIn: ['diag.login.notLoggedIn', 'diag.login.guidance'],
   timeout: ['diag.login.timeout', 'diag.login.timeoutGuidance'],
@@ -15,11 +16,10 @@ const skippedRow = (key) => row(key, 'skip', t('diag.skip.needBridge'));
 const statusFailedRow = (key) => row(key, 'fail', t('diag.status.failed'), t('diag.status.guidance'));
 const recency = (entry) => Number(entry.updatedAt) || Number(entry.startedAt) || 0;
 
-async function connectBridge(bridgeClient) {
+async function connectBridge(bridgeClient, connect) {
   if (bridgeClient.isConnected) return true;
   try {
-    await bridgeClient.connect();
-    return true;
+    return Boolean(await connect());
   } catch {
     return false;
   }
@@ -65,13 +65,15 @@ function latestEntry(entries) {
   return entries.reduce((latest, entry) => (!latest || recency(entry) > recency(latest) ? entry : latest), null);
 }
 
-async function readLatestRun(historyStore) {
+async function readRuns(historyStore) {
   try {
     const { enabled } = await historyStore.getSettings();
-    if (!enabled) return { status: 'off', latest: null };
-    return { status: 'ok', latest: latestEntry(await historyStore.list()) };
+    if (!enabled) return { status: 'off', latest: null, manual: null };
+    const entries = await historyStore.list();
+    const manual = entries.filter((entry) => !entry.scheduled);
+    return { status: 'ok', latest: latestEntry(entries), manual: latestEntry(manual) };
   } catch {
-    return { status: 'error', latest: null };
+    return { status: 'error', latest: null, manual: null };
   }
 }
 
@@ -86,32 +88,37 @@ function usageRow({ status, latest }) {
   }));
 }
 
-function budgetRow({ status, latest }, tokenBudget) {
+function budgetRow({ status, manual }, tokenBudget) {
   if (!tokenBudget) return row('budget', 'ok', t('diag.budget.none'));
   if (status === 'error') return row('budget', 'skip', t('diag.usage.readFailed'));
-  if (!latest?.hasTokens || latest.scheduled) {
+  if (!manual?.hasTokens) {
     return row('budget', 'skip', t('diag.budget.noUsage', { budget: formatTokenCount(tokenBudget) }));
   }
-  const used = latest.totalTokens;
+  const used = manual.totalTokens;
   const value = t('diag.budget.used', { used: formatTokenCount(used), budget: formatTokenCount(tokenBudget) });
-  if (used >= tokenBudget) return row('budget', 'fail', value, t('diag.budget.exceededGuidance'));
+  if (used >= tokenBudget) {
+    return manual.outcome === SUCCESS_OUTCOME
+      ? row('budget', 'warn', value, t('diag.budget.doneAtLimitGuidance'))
+      : row('budget', 'fail', value, t('diag.budget.exceededGuidance'));
+  }
   if (used >= tokenBudget * BUDGET_WARN_RATIO) return row('budget', 'warn', value, t('diag.budget.nearGuidance'));
   return row('budget', 'ok', value);
 }
 
 export async function runConnectionDiagnostics({
   bridgeClient,
+  connect,
   fetchBridgeToken,
   checkStatus,
   historyStore,
   tokenBudget = null,
   force = false,
 }) {
-  const connected = await connectBridge(bridgeClient);
+  const connected = await connectBridge(bridgeClient, connect);
   const status = connected ? await checkStatus({ force }) : undefined;
   const [token, run] = await Promise.all([
     tokenRow(bridgeClient, fetchBridgeToken, connected),
-    readLatestRun(historyStore),
+    readRuns(historyStore),
   ]);
   return [
     bridgeRow(connected),

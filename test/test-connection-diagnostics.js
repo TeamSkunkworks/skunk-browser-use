@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { runConnectionDiagnostics } from '../extension/connection-diagnostics.js';
+import { t } from '../extension/i18n.js';
+import { formatTokenCount } from '../extension/agent/run-metrics.js';
 
 const LOCAL_TOKEN = 'local-token-value';
 const ROW_KEYS = ['bridge', 'token', 'agyPath', 'agyLogin', 'usage', 'budget'];
@@ -15,6 +17,15 @@ function bridge({ connected = true, connectError = null, token = LOCAL_TOKEN } =
     },
   };
   return client;
+}
+
+async function connectClient(client) {
+  try {
+    await client.connect();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function historyStore({ enabled = true, entries = [], error = null } = {}) {
@@ -36,8 +47,10 @@ function runEntry(extra = {}) {
 }
 
 function run(overrides = {}) {
+  const bridgeClient = overrides.bridgeClient ?? bridge();
   return runConnectionDiagnostics({
-    bridgeClient: bridge(),
+    bridgeClient,
+    connect: () => connectClient(bridgeClient),
     fetchBridgeToken: async () => LOCAL_TOKEN,
     checkStatus: async () => readyStatus(),
     historyStore: historyStore(),
@@ -98,6 +111,23 @@ test('reconnects once and runs the agy check when the connection succeeds on ret
   assert.equal(statusCalls, 1);
   assert.equal(rows.bridge.state, 'ok');
   assert.equal(rows.agyLogin.state, 'ok');
+});
+
+test('recovers a changed token through the connect dependency and shows the token as matching', async () => {
+  let connectCalls = 0;
+  const bridgeClient = bridge({ connected: false, connectError: new Error('refused'), token: 'stale-token' });
+  const rows = byKey(await run({
+    bridgeClient,
+    connect: async () => {
+      connectCalls += 1;
+      bridgeClient.token = LOCAL_TOKEN;
+      bridgeClient.isConnected = true;
+      return true;
+    },
+  }));
+  assert.equal(connectCalls, 1);
+  assert.equal(rows.bridge.state, 'ok');
+  assert.equal(rows.token.state, 'ok');
 });
 
 test('marks the token as a mismatch when the served token differs from the client token', async () => {
@@ -167,16 +197,28 @@ test('fails both agy rows when the status check returns nothing', async () => {
   assert.equal(rows.agyLogin.state, 'fail');
 });
 
-test('warns near the token budget and fails at or over it', async () => {
-  const budgetState = (totalTokens, tokenBudget = 10000) => run({
-    tokenBudget,
-    historyStore: historyStore({ entries: [runEntry({ totalTokens })] }),
+test('warns near the token budget and fails at or over it when the run did not finish', async () => {
+  const budgetState = (totalTokens, outcome = 'error') => run({
+    tokenBudget: 10000,
+    historyStore: historyStore({ entries: [runEntry({ totalTokens, outcome })] }),
   }).then((rows) => byKey(rows).budget.state);
 
   assert.equal(await budgetState(7999), 'ok');
   assert.equal(await budgetState(8000), 'warn');
   assert.equal(await budgetState(9999), 'warn');
   assert.equal(await budgetState(10000), 'fail');
+});
+
+test('warns instead of failing when a finished run reached the budget', async () => {
+  const budgetRow = (totalTokens) => run({
+    tokenBudget: 10000,
+    historyStore: historyStore({ entries: [runEntry({ totalTokens, outcome: 'done' })] }),
+  }).then((rows) => byKey(rows).budget);
+
+  const atBudget = await budgetRow(10000);
+  assert.equal(atBudget.state, 'warn');
+  assert.equal(atBudget.guidance, t('diag.budget.doneAtLimitGuidance'));
+  assert.equal((await budgetRow(12000)).state, 'warn');
 });
 
 test('compares the budget against the most recently updated run', async () => {
@@ -193,7 +235,21 @@ test('compares the budget against the most recently updated run', async () => {
   assert.equal(rows.usage.state, 'ok');
 });
 
-test('skips the budget comparison when the latest run is scheduled', async () => {
+test('compares the budget against the latest manual run when a newer run is scheduled', async () => {
+  const rows = byKey(await run({
+    tokenBudget: 10000,
+    historyStore: historyStore({
+      entries: [
+        runEntry({ totalTokens: 9000, updatedAt: 1, outcome: 'error' }),
+        runEntry({ totalTokens: 99999, updatedAt: 5, scheduled: true }),
+      ],
+    }),
+  }));
+  assert.equal(rows.budget.state, 'warn');
+  assert.ok(rows.usage.value.includes(formatTokenCount(99999)));
+});
+
+test('skips the budget comparison when every run is scheduled', async () => {
   const rows = byKey(await run({
     tokenBudget: 10000,
     historyStore: historyStore({ entries: [runEntry({ totalTokens: 99999, scheduled: true })] }),
