@@ -46,11 +46,15 @@ export function createSecretVault(input) {
   const byName = new Map(entries.map((entry) => [entry.name, entry]));
   const byValue = [...entries].sort((left, right) => right.value.length - left.value.length);
   const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const values = byValue.length ? new RegExp(byValue.map((entry) => escape(entry.value)).join('|'), 'g') : null;
   const references = new Map();
   for (const entry of byValue) {
-    if (!references.has(entry.value)) references.set(entry.value, `{{secret:${entry.name}}}`);
+    const reference = `{{secret:${entry.name}}}`;
+    for (const form of [entry.value, JSON.stringify(entry.value).slice(1, -1)]) {
+      if (!references.has(form)) references.set(form, reference);
+    }
   }
+  const forms = [...references.keys()].sort((left, right) => right.length - left.length);
+  const values = forms.length ? new RegExp(forms.map(escape).join('|'), 'g') : null;
   function redact(value) {
     if (!values) return value;
     if (typeof value === 'string') {

@@ -2,7 +2,7 @@ import { formatConsoleRow, formatNetworkRow, isUploadPathAllowed } from './cdp-c
 import { ignoreErrorAsync } from './ignore-error.js';
 import { hashText, pageSignature, stallSignature } from './page-fingerprint.js';
 import { clipSnippet, clipText, formatDownloadContent, MAX_DOWNLOAD_BYTES, parseExtractedTableBody, publicPageUrl, utf8ByteLength } from './page-tools.js';
-import { applyBridgeMetrics, createStepMetric, summarizeRunMetrics } from './run-metrics.js';
+import { accumulateBridgeMetrics, applyBridgeMetrics, createStepMetric, summarizeRunMetrics } from './run-metrics.js';
 import { LOCAL_ACTIONS, normalizeExecScope } from './exec-scope.js';
 import { modelScreenAllowed, modelScreenFrameFits, shouldSendModelFrame } from './screen-capture.js';
 import { captureReplayStep, normalizeReplayPath, replayGuard, replayPathContainsInput, resolveReplayAction, sameReplayGuard } from './replay.js';
@@ -20,6 +20,7 @@ import { normalizeUserNote } from '../user-instructions.js';
 import { SITE_NOTES_KEY, normalizeSiteNotes, siteNoteForUrl } from '../site-notes.js';
 import { mcpGoalActionError, mcpGoalHostAllowed, normalizeMcpAllowedHosts } from '../mcp-policy.js';
 import { LIMIT_OUTCOME } from './limit-outcomes.js';
+import { normalizeResultSchema, validateStructuredAnswer } from './result-schema.js';
 
 export { pageSignature, stallSignature };
 
@@ -41,6 +42,12 @@ function redactUrlsInText(value) {
     const suffix = match.slice(trimmed.length);
     return `${publicPageUrl(trimmed)}${suffix}`;
   });
+}
+
+function redactStructuredValue(vault, value) {
+  if (Array.isArray(value)) return value.map((item) => redactStructuredValue(vault, item));
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [vault.redact(key), redactStructuredValue(vault, item)]));
+  return vault.redact(value);
 }
 
 const STALL_EXEMPT = new Set([
@@ -304,10 +311,32 @@ function pageLogs(snapshot) {
   return { consoleText, networkText };
 }
 
+function extractDoneAnswer(action, resultSchema) {
+  const candidates = [action?.message, action?.answer, action?.text, action?.result];
+  if (!resultSchema) {
+    const raw = candidates.find(Boolean);
+    return typeof raw === 'string' ? raw.trim() : '';
+  }
+  for (const raw of candidates) {
+    if (typeof raw === 'string' && raw.trim()) return raw.trim();
+    if (raw !== null && typeof raw === 'object') {
+      const text = JSON.stringify(raw);
+      if (text) return text;
+    }
+  }
+  return '';
+}
+
 export function describeRunResult(result) {
   const metrics = result?.metrics || null;
   if (result?.success) {
-    return { ok: true, text: result.message || '목표를 성공적으로 완수했습니다.', metrics };
+    return {
+      ok: true,
+      text: result.message || '목표를 성공적으로 완수했습니다.',
+      ...(result.notice ? { notice: result.notice } : {}),
+      ...(result.structured !== undefined ? { structured: result.structured } : {}),
+      metrics,
+    };
   }
   return {
     ok: false,
@@ -942,6 +971,7 @@ export class AgentLoop {
     onConfirmRisky,
     previewPlanBeforeRun,
     onConfirmPlan,
+    resultSchema,
   }) {
     await this.refreshSecretVault();
     if (siteNotes !== undefined) {
@@ -951,6 +981,7 @@ export class AgentLoop {
       this.siteNotes = normalizeSiteNotes(storedSiteNotes?.[SITE_NOTES_KEY]);
     }
     if (this.isStopped) return { success: false, outcome: this.stopOutcome, reason: this.stopReason || '작업이 중지되었습니다.' };
+    this.resultSchema = normalizeResultSchema(resultSchema);
     goal = this.secretVault.redact(goal);
     threadContext = this.secretVault.redact(threadContext);
     userInstructions = this.secretVault.redact(userInstructions);
@@ -1037,7 +1068,7 @@ export class AgentLoop {
     this.clearDownloadSources();
     this.totalTokens = 0;
     this.lastElements = [];
-    this.activeReplay = resume ? null : normalizeReplayPath(replayPath);
+    this.activeReplay = resume || this.resultSchema ? null : normalizeReplayPath(replayPath);
     this.replayIndex = 0;
     this.replayPending = null;
     this.replaySteps = [];
@@ -1317,38 +1348,24 @@ export class AgentLoop {
         this.lastResults = [];
         const stepAttachments = replayAction ? undefined : this.takePendingAttachments();
         const currentUserNote = replayAction ? '' : normalizeUserNote(this.secretVault.redact(this.takePendingUserNote()));
+        const stepQueryOptions = {
+          attachments: stepAttachments,
+          lastResults: currentLastResults,
+          screenshot: modelFrame,
+          userNote: currentUserNote,
+        };
         const queryAbortController = new AbortController();
         this.turnAbortController = queryAbortController;
-        let removeAbortListener = () => {};
-        const queryAbortPromise = new Promise((_, reject) => {
-          const rejectAbort = () => reject(Object.assign(new Error('질의가 취소되었습니다.'), {
-            name: 'AbortError',
-            aborted: true,
-            reason: queryAbortController.signal.reason,
-          }));
-          if (queryAbortController.signal.aborted) {
-            rejectAbort();
-            return;
-          }
-          queryAbortController.signal.addEventListener('abort', rejectAbort, { once: true });
-          removeAbortListener = () => queryAbortController.signal.removeEventListener('abort', rejectAbort);
-        });
 
         const queryStartedAt = Date.now();
         const queryPromise = replayAction ? Promise.resolve({ success: true, action: replayAction }) : this.bridgeClient.queryAction(
-          this.buildActionQuery(snapshot, logs, repeat.repeatNote, {
-            attachments: stepAttachments,
-            lastResults: currentLastResults,
-            screenshot: modelFrame,
-            userNote: currentUserNote,
-          }),
+          this.buildActionQuery(snapshot, logs, repeat.repeatNote, stepQueryOptions),
           { signal: queryAbortController.signal },
         );
-        queryPromise.catch(() => {});
         const shotPromise = this.startPanelShot(snapshot);
         let bridgeResponse;
         try {
-          bridgeResponse = this.secretVault.redact(await Promise.race([queryPromise, queryAbortPromise]));
+          bridgeResponse = await this.raceTurnQuery(queryAbortController, queryPromise);
         } catch (e) {
           if (this.isStopped) {
             shotPromise.discard();
@@ -1367,11 +1384,6 @@ export class AgentLoop {
             break;
           }
           throw new Error('agy CLI 질의 실패: ' + e.message);
-        } finally {
-          removeAbortListener();
-          if (this.turnAbortController === queryAbortController) {
-            this.turnAbortController = null;
-          }
         }
         this.stepMetric.queryMs = replayAction ? 0 : Date.now() - queryStartedAt;
         applyBridgeMetrics(this.stepMetric, bridgeResponse);
@@ -1390,19 +1402,7 @@ export class AgentLoop {
             await this.enterPause();
             continue;
           }
-          const error = bridgeResponse.error || '행동 결정 실패';
-          const exhausted = this.tokenBudgetReason();
-          if (exhausted) return this.stopForTokenBudget(snapshot, `실패 사유: ${error}\n${exhausted}`);
-          this.onStepLog({
-            step: this.currentStep,
-            url: snapshot.url,
-            action: 'error',
-            reason: error,
-            badge: 'blocked',
-            status: '실패',
-          });
-          this.stop();
-          return { success: false, reason: error };
+          return this.failStepQuery(snapshot, bridgeResponse.error || '행동 결정 실패');
         }
 
         const action = bridgeResponse.action;
@@ -1410,30 +1410,77 @@ export class AgentLoop {
         const modelReason = [action.reason, bridgeResponse.reasoning].filter(Boolean).join('\n');
 
         if (actionType === 'done') {
-          await this.releaseDebugger();
-          await this.closeUnactivatedOwnedTabs();
-          const answer = (action.message || action.answer || action.text || action.result || '').trim()
+          let answer = extractDoneAnswer(action, this.resultSchema)
             || action.reason
             || '목표를 성공적으로 완수했습니다.';
+          let followups = action.followups;
+          let thought = modelReason || action.reason || '';
+          let structured;
+          if (this.resultSchema) {
+            const validation = validateStructuredAnswer(answer, this.resultSchema);
+            if (validation.ok) {
+              structured = { ...validation, value: redactStructuredValue(this.secretVault, validation.value) };
+              answer = JSON.stringify(structured.value, null, 2);
+            } else {
+              this.onStatusChange({ status: 'thinking', text: '응답 형식 재요청 중...' });
+              let retried;
+              try {
+                retried = await this.retryStructuredDone(snapshot, logs, repeat.repeatNote, answer, validation, stepQueryOptions);
+              } catch (e) {
+                if (this.isStopped) break;
+                if (this.pauseRequested || (e?.aborted && e?.reason === 'paused')) {
+                  this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
+                  await this.enterPause();
+                  continue;
+                }
+                if (e?.outcome === 'stopped') {
+                  this.stop(e.message);
+                  break;
+                }
+                throw new Error('agy CLI 질의 실패: ' + e.message);
+              }
+              if (this.isStopped || retried.stopped) break;
+              if (retried.paused) {
+                this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
+                await this.enterPause();
+                continue;
+              }
+              answer = this.secretVault.redact(retried.answer);
+              structured = this.secretVault.redact(retried.structured);
+              if (retried.followups !== undefined) followups = retried.followups;
+              if (retried.thought) thought = [thought, retried.thought].filter(Boolean).join('\n');
+            }
+          }
+          await this.releaseDebugger();
+          await this.closeUnactivatedOwnedTabs();
           const leftNotice = await this.openedTabsLeftNotice();
-          const finalAnswer = leftNotice ? `${answer}\n\n${leftNotice}` : answer;
+          const schemaNotice = leftNotice && this.resultSchema ? leftNotice : '';
+          const finalAnswer = leftNotice && !this.resultSchema ? `${answer}\n\n${leftNotice}` : answer;
           this.onStepLog({
             step: this.currentStep,
             url: snapshot.url,
             action: 'done',
             message: finalAnswer,
-            followups: action.followups,
+            ...(schemaNotice ? { notice: schemaNotice } : {}),
+            followups,
+            ...(structured !== undefined ? { structured } : {}),
             reason: finalAnswer,
-            thought: modelReason || action.reason || '',
+            thought,
             badge: 'done',
             status: '완료',
             screenshot: snapshot.screenshot,
           });
           this.onStatusChange({ status: 'done', text: '목표 달성 완료' });
           this.stop();
-          let savedPath = !this.replayRecordingInvalid ? normalizeReplayPath({ version: 1, steps: this.replaySteps }) : null;
+          let savedPath = !this.replayRecordingInvalid && !this.resultSchema ? normalizeReplayPath({ version: 1, steps: this.replaySteps }) : null;
           if (savedPath && replayPathContainsInput(savedPath, this.replayInputValues)) savedPath = null;
-          return { success: true, message: finalAnswer, replayPath: savedPath };
+          return {
+            success: true,
+            message: finalAnswer,
+            ...(schemaNotice ? { notice: schemaNotice } : {}),
+            ...(structured !== undefined ? { structured } : {}),
+            replayPath: savedPath,
+          };
         }
 
         const budgetReason = this.tokenBudgetReason();
@@ -2104,7 +2151,105 @@ export class AgentLoop {
     return this.lastElements.find((el) => String(el.ref) === String(ref)) || null;
   }
 
-  buildActionQuery(snapshot, logs, repeatNote, { attachments, lastResults, screenshot, userNote, planOnly }) {
+  async raceTurnQuery(queryAbortController, queryPromise) {
+    let removeAbortListener = () => {};
+    const queryAbortPromise = new Promise((_, reject) => {
+      const rejectAbort = () => reject(Object.assign(new Error('질의가 취소되었습니다.'), {
+        name: 'AbortError',
+        aborted: true,
+        reason: queryAbortController.signal.reason,
+      }));
+      if (queryAbortController.signal.aborted) {
+        rejectAbort();
+        return;
+      }
+      queryAbortController.signal.addEventListener('abort', rejectAbort, { once: true });
+      removeAbortListener = () => queryAbortController.signal.removeEventListener('abort', rejectAbort);
+    });
+    queryPromise.catch(() => {});
+    try {
+      return this.secretVault.redact(await Promise.race([queryPromise, queryAbortPromise]));
+    } finally {
+      removeAbortListener();
+      if (this.turnAbortController === queryAbortController) {
+        this.turnAbortController = null;
+      }
+    }
+  }
+
+  failStepQuery(snapshot, error) {
+    const exhausted = this.tokenBudgetReason();
+    if (exhausted) return this.stopForTokenBudget(snapshot, `실패 사유: ${error}\n${exhausted}`);
+    this.onStepLog({
+      step: this.currentStep,
+      url: snapshot.url,
+      action: 'error',
+      reason: error,
+      badge: 'blocked',
+      status: '실패',
+    });
+    this.stop();
+    return { success: false, reason: error };
+  }
+
+  withRetryFailure(fallback, error) {
+    const message = this.secretVault.redact(typeof error === 'string' ? error : error?.message) || '알 수 없는 오류';
+    return { ...fallback, structured: { ...fallback.structured, reason: `재요청 실패: ${message}` } };
+  }
+
+  async retryStructuredDone(snapshot, logs, repeatNote, initialAnswer, initialValidation, stepQueryOptions = {}) {
+    const fallback = {
+      answer: initialAnswer,
+      structured: { ok: false, reason: initialValidation.reason, errors: initialValidation.errors },
+      followups: undefined,
+      thought: '',
+    };
+    if (this.tokenBudgetReason()) return fallback;
+    const queryAbortController = new AbortController();
+    this.turnAbortController = queryAbortController;
+    const queryStartedAt = Date.now();
+    const queryPromise = this.bridgeClient.queryAction(
+      this.buildActionQuery(snapshot, logs, repeatNote, {
+        ...stepQueryOptions,
+        resultSchemaError: initialValidation.reason,
+      }),
+      { signal: queryAbortController.signal },
+    );
+    let retryResponse;
+    try {
+      retryResponse = await this.raceTurnQuery(queryAbortController, queryPromise);
+    } catch (e) {
+      if (this.isStopped || this.pauseRequested || e?.aborted || e?.outcome === 'stopped') {
+        throw e;
+      }
+      return this.withRetryFailure(fallback, e);
+    }
+    if (this.stepMetric) {
+      this.stepMetric.queryMs += Date.now() - queryStartedAt;
+      accumulateBridgeMetrics(this.stepMetric, retryResponse);
+      this.emitMetrics();
+    }
+    const tokens = Number(retryResponse?.usage?.totalTokens || retryResponse?.usage?.total_tokens || retryResponse?.tokens || 0);
+    if (tokens > 0) this.totalTokens += tokens;
+    if (this.isStopped) return { stopped: true };
+    if (!retryResponse?.success) {
+      if (retryResponse?.paused) return { paused: true };
+      return this.withRetryFailure(fallback, retryResponse?.error);
+    }
+    const retryAction = retryResponse.action;
+    if (retryAction?.action?.toLowerCase() !== 'done') return fallback;
+    const retryAnswer = extractDoneAnswer(retryAction, this.resultSchema) || retryAction.reason || initialAnswer;
+    const retryValidation = validateStructuredAnswer(retryAnswer, this.resultSchema);
+    const retryStructured = retryValidation.ok ? { ...retryValidation, value: redactStructuredValue(this.secretVault, retryValidation.value) } : retryValidation;
+    return {
+      answer: retryStructured.ok ? JSON.stringify(retryStructured.value, null, 2) : retryAnswer,
+      structured: retryStructured,
+      followups: retryAction.followups,
+      thought: [retryAction.reason, retryResponse.reasoning].filter(Boolean).join('\n'),
+    };
+  }
+
+  buildActionQuery(snapshot, logs, repeatNote, { attachments, lastResults, screenshot, userNote, planOnly, resultSchemaError }) {
     return this.secretVault.redact({
       goal: this.goal,
       attachments,
@@ -2140,6 +2285,8 @@ export class AgentLoop {
       siteNote: siteNoteForUrl(this.siteNotes, snapshot?.url),
       userNote,
       planOnly,
+      resultSchema: this.resultSchema || undefined,
+      resultSchemaError: resultSchemaError || undefined,
     });
   }
 

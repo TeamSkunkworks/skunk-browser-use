@@ -32,6 +32,21 @@ export function applyBridgeMetrics(metric, response) {
   }
 }
 
+export function accumulateBridgeMetrics(metric, response) {
+  if (!metric) return;
+  const extra = createStepMetric(metric.step);
+  applyBridgeMetrics(extra, response);
+  metric.queueMs += extra.queueMs;
+  metric.sessionMs += extra.sessionMs;
+  metric.modelMs += extra.modelMs;
+  if (!extra.usage) return;
+  if (!metric.usage) {
+    metric.usage = extra.usage;
+    return;
+  }
+  for (const key of USAGE_KEYS) metric.usage[key] += extra.usage[key];
+}
+
 export function summarizeRunMetrics(steps, durationMs = 0) {
   const list = Array.isArray(steps) ? steps : [];
   const totals = { steps: list.length, durationMs: finiteOr(durationMs), tokenReports: 0 };

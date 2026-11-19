@@ -5,6 +5,7 @@ import { BridgeClient } from './bridge-client.js';
 import { CdpController } from './agent/cdp-controller.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from './agent/scheduler.js';
 import { AgentLoop, describeRunResult } from './agent/agent-loop.js';
+import { parseResultSchemaInput } from './agent/result-schema.js';
 import { LIMIT_OUTCOME } from './agent/limit-outcomes.js';
 import { MASKED_REPLAY_VALUE, buildReplayScript, replayInputSlots } from './agent/replay.js';
 import { METRICS_COLUMNS, describeTokenSuffix, formatDuration } from './agent/run-metrics.js';
@@ -158,6 +159,7 @@ const btnCancelSiteNote = document.getElementById('btnCancelSiteNote');
 const schedCmd = document.getElementById('schedCmd');
 const schedTitle = document.getElementById('schedTitle');
 const schedPrompt = document.getElementById('schedPrompt');
+const schedResultSchema = document.getElementById('schedResultSchema');
 const schedType = document.getElementById('schedType');
 const schedTimeField = document.getElementById('schedTimeField');
 const schedTime = document.getElementById('schedTime');
@@ -434,7 +436,7 @@ const historyView = createHistoryView({
   prepareExport: (threads) => secretVault.redact(threads),
   canRetryStep: () => !runActive && !currentAgentLoop?.isRunning,
   onRetryStep: (turn, entry) => {
-    composerRetry = { step: entry.step - 1, retryStep: entry.step };
+    composerRetry = { step: entry.step - 1, retryStep: entry.step, resultSchema: turn.resultSchema || null };
     composerShortcut = null;
     selectedTargetTabId = null;
     refreshActiveTab();
@@ -1238,6 +1240,7 @@ async function executeAgentTurn(goal, turn, options) {
     ? []
     : threadTurns.filter((entry) => entry !== resumed?.entry).slice(-4);
   const replayPath = resumed ? null : options?.replayPath || null;
+  const resultSchema = options?.resultSchema ?? resumed?.resultSchema ?? null;
 
   const isScheduled = Boolean(options?.isScheduled);
   const mcp = options?.mcp === true;
@@ -1334,6 +1337,7 @@ async function executeAgentTurn(goal, turn, options) {
       allowRisky: options?.allowRisky === true,
       allowedHosts: options?.allowedHosts || [],
       confirmedOrigins: options?.confirmedOrigins || resumed?.confirmedOrigins || [],
+      resultSchema,
     });
     const reply = redactReply(describeRunResult(result));
     turn.replayPath = reply.ok && !resumed ? result.replayPath || null : null;
@@ -1351,9 +1355,10 @@ async function executeAgentTurn(goal, turn, options) {
       entry,
       allowedHosts: [...(loop.allowedHosts || [])],
       confirmedOrigins: [...(loop.riskyState?.confirmedOrigins || [])],
+      resultSchema,
     };
     if (reply.ok) {
-      renderInThreadDone(reply.text, turn);
+      renderInThreadDone(reply.text, turn, undefined, reply.structured, reply.notice);
     } else {
       renderInThreadError(reply.text, turn, { outcome: reply.outcome, canContinue: !isScheduled });
     }
@@ -1392,6 +1397,7 @@ async function executeAgentTurn(goal, turn, options) {
       metrics: turn.runMetrics,
       model: selectedModel(),
       effort: selectedEffort(),
+      ...(resultSchema ? { resultSchema } : {}),
     });
     const savedThread = await saveTurnToHistory(turn, {
       goal,
@@ -1437,7 +1443,12 @@ async function executeAgentTurn(goal, turn, options) {
 }
 
 function redactReply(reply) {
-  return { ...reply, text: secretVault.redact(reply.text) };
+  return {
+    ...reply,
+    text: secretVault.redact(reply.text),
+    ...(reply.notice ? { notice: secretVault.redact(reply.notice) } : {}),
+    ...(reply.structured !== undefined ? { structured: secretVault.redact(reply.structured) } : {}),
+  };
 }
 
 async function saveTurnToHistory(turn, { goal, isScheduled, shortcutId, turnData, forceNewThread = false, batchMeta = null }) {
@@ -1469,7 +1480,7 @@ async function saveTurnToHistory(turn, { goal, isScheduled, shortcutId, turnData
 }
 
 function composerReplayPathFor(goal) {
-  if (!composerShortcut || goal !== composerShortcut.prompt) return null;
+  if (!composerShortcut || goal !== composerShortcut.prompt || composerShortcut.resultSchema) return null;
   return composerShortcut.replayPath;
 }
 
@@ -1549,9 +1560,17 @@ async function handleUserSubmit(promptText, options = {}) {
   if (!valid) return false;
   const retry = fromComposer ? composerRetry : null;
   if (retry) {
-    options.resumeFrom = { step: retry.step, history: [], historyRetry: true };
+    options.resumeFrom = {
+      step: retry.step,
+      history: [],
+      historyRetry: true,
+      ...(retry.resultSchema ? { resultSchema: retry.resultSchema } : {}),
+    };
   }
   const replayPath = fromComposer ? (retry ? null : composerReplayPathFor(goal)) : options.replayPath || null;
+  const resultSchema = fromComposer
+    ? (retry ? retry.resultSchema || null : (!composerShortcut || goal !== composerShortcut.prompt ? null : composerShortcut.resultSchema || null))
+    : options.resultSchema || null;
   const replayInputs = replayPath && fromComposer ? collectReplayInputs(replayPath) : options.replayInputs || {};
   if (replayInputs === null) {
     if (!options.mcpRun) submitGate.leave();
@@ -1565,7 +1584,7 @@ async function handleUserSubmit(promptText, options = {}) {
   if (fromComposer && allowedHostsInput) allowedHostsInput.value = '';
   runActive = true;
   const turn = prepareSubmitUI(goal, { ...options, attachments, fromComposer });
-  await executeAgentTurn(goal, turn, { ...options, allowedHosts, attachments, replayPath, replayInputs });
+  await executeAgentTurn(goal, turn, { ...options, allowedHosts, attachments, replayPath, replayInputs, resultSchema });
   return true;
 }
 
@@ -1829,6 +1848,10 @@ function wireTurnControls(turn) {
     formReplay = turn.replayPath ? { prompt: (turn.goal || '').trim(), replayPath: turn.replayPath } : null;
     if (schedPrompt) schedPrompt.value = turn.goal || currentAgentLoop?.goal || '';
     if (schedTitle) schedTitle.value = t('turn.savedTitlePrefix') + (turn.goal || '').slice(0, 20);
+    if (schedResultSchema) {
+      const schema = turn.resumeFrom?.resultSchema;
+      schedResultSchema.value = schema ? JSON.stringify(schema, null, 2) : '';
+    }
     if (schedCmd) {
       schedCmd.value = await scheduler.suggestTaskCommand();
       schedCmd.focus();
@@ -2069,6 +2092,7 @@ function redactStepEntry(entry) {
     reason: secretVault.redact(entry.reason),
     thought: secretVault.redact(entry.thought),
     message: secretVault.redact(entry.message),
+    ...(entry.notice ? { notice: secretVault.redact(entry.notice) } : {}),
   };
 }
 
@@ -2083,7 +2107,7 @@ function handleStepLog(rawEntry, turn) {
   }
 
   if (entry.badge === 'done') {
-    renderInThreadDone(entry.message || entry.reason || t('turn.doneFallback'), turn, entry.followups);
+    renderInThreadDone(entry.message || entry.reason || t('turn.doneFallback'), turn, entry.followups, entry.structured, entry.notice);
     return;
   }
 
@@ -2167,7 +2191,30 @@ function renderFollowups(turn, followups) {
   turn.cardsContainer.appendChild(list);
 }
 
-function renderInThreadDone(message, turn, followups) {
+function renderSchemaFailureBadge(turn, structured) {
+  if (!structured || structured.ok !== false) return;
+  if (turn.cardsContainer.querySelector('.turn-schema-error')) return;
+  const badge = document.createElement('div');
+  badge.className = 'turn-schema-error';
+  badge.setAttribute('role', 'status');
+  badge.textContent = structured.reason
+    ? `${t('turn.schemaValidationFailed')}: ${secretVault.redact(structured.reason)}`
+    : t('turn.schemaValidationFailed');
+  turn.cardsContainer.insertBefore(badge, turn.doneCard || null);
+}
+
+function renderDoneNotice(turn, notice, message) {
+  const text = typeof notice === 'string' ? secretVault.redact(notice.trim()) : '';
+  if (!text || (typeof message === 'string' && message.includes(text))) return;
+  if (turn.cardsContainer.querySelector('.turn-done-notice')) return;
+  const el = document.createElement('div');
+  el.className = 'turn-done-notice';
+  el.setAttribute('role', 'status');
+  el.textContent = text;
+  turn.cardsContainer.insertBefore(el, turn.doneCard?.nextSibling || null);
+}
+
+function renderInThreadDone(message, turn, followups, structured, notice) {
   message = secretVault.redact(message);
   if (turn.doneCard) {
     if (message && message !== DONE_FALLBACK_MESSAGE && message !== t('turn.doneFallback')) {
@@ -2176,6 +2223,8 @@ function renderInThreadDone(message, turn, followups) {
       turn.answerText = message;
       turn.resultLive.textContent = turn.doneCard.textContent;
     }
+    renderSchemaFailureBadge(turn, structured);
+    renderDoneNotice(turn, notice, message);
     renderFollowups(turn, followups);
     return;
   }
@@ -2189,6 +2238,8 @@ function renderInThreadDone(message, turn, followups) {
   turn.answerText = message;
   turn.doneCard = answer;
   turn.cardsContainer.appendChild(answer);
+  renderSchemaFailureBadge(turn, structured);
+  renderDoneNotice(turn, notice, message);
   syncTableTools(turn);
   renderFollowups(turn, followups);
   turn.resultLive.textContent = answer.textContent;
@@ -2374,6 +2425,7 @@ function renderInThreadError(errorMessage, turn, options = {}) {
           resumeFrom: turn.resumeFrom,
           allowedHosts: turn.resumeFrom?.allowedHosts,
           confirmedOrigins: turn.resumeFrom?.confirmedOrigins,
+          resultSchema: turn.resumeFrom?.resultSchema,
         });
       };
     }
@@ -2423,7 +2475,7 @@ function describeShortcutMeta(item) {
   if (item.notifyOnChangeOnly === true) parts.push(t('sched.notifyChanges'));
   if (item.saveOnComplete === true) parts.push(t('sched.saveFile'));
   if (item.schedule?.enabled && item.allowRisky === true) parts.push(t('risk.scheduleAllowed'));
-  if (item.replayPath) parts.push(t('sched.meta.replay'));
+  if (item.replayPath && !item.resultSchema) parts.push(t('sched.meta.replay'));
   return parts.join(' · ');
 }
 
@@ -2589,12 +2641,16 @@ function selectSlashItem(item) {
     openSlashFill(item, range);
     return;
   }
-  insertSlashPrompt(item.prompt, range, item.replayPath);
+  insertSlashPrompt(item.prompt, range, { replayPath: item.replayPath, resultSchema: item.resultSchema });
 }
 
-function insertSlashPrompt(text, range, replayPath) {
+function insertSlashPrompt(text, range, meta) {
+  const replayPath = typeof meta === 'string' ? meta : (meta?.replayPath || null);
+  const resultSchema = typeof meta === 'object' ? (meta?.resultSchema || null) : null;
   promptInput.setRangeText(text, range.start, range.end, 'end');
-  composerShortcut = replayPath ? { prompt: String(text || '').trim(), replayPath } : null;
+  composerShortcut = (replayPath || resultSchema)
+    ? { prompt: String(text || '').trim(), replayPath, resultSchema }
+    : null;
   clearComposerRetry();
   if (!composerShortcut && promptInput.value.trim().length > 0) maybePrepareSession();
   resizePromptInput();
@@ -2654,6 +2710,7 @@ async function runBatchShortcut(item, rows, options = {}) {
           const started = await handleUserSubmit(row.prompt, {
             note: t('slash.batchRowNote', { command: item.command, row: row.index, total: rows.length }),
             allowedHosts,
+            ...(item.resultSchema ? { resultSchema: item.resultSchema } : {}),
             forceNewThread: true,
             isolateConversation: true,
             clearViewOnStart: !rowStarted,
@@ -2867,7 +2924,7 @@ function openSlashFill(item, range) {
         error.textContent = resolved.error;
         return;
       }
-      insertSlashPrompt(resolved.text, range, null);
+      insertSlashPrompt(resolved.text, range, { replayPath: null, resultSchema: item.resultSchema });
       return;
     }
 
@@ -3075,7 +3132,13 @@ async function handleCreateShortcut() {
   await refreshSecretVault();
   const title = secretVault.redact(schedTitle.value.trim());
   const prompt = secretVault.redact(schedPrompt.value.trim());
-  const replayPath = formReplay && formReplay.prompt === prompt ? formReplay.replayPath : null;
+  const parsedSchema = parseResultSchemaInput(schedResultSchema?.value || '');
+  if (!parsedSchema.ok) {
+    showFormError(parsedSchema.error);
+    return;
+  }
+  const resultSchema = parsedSchema.schema;
+  const replayPath = !resultSchema && formReplay && formReplay.prompt === prompt ? formReplay.replayPath : null;
   const sType = radioValue('schedType') || 'none';
   const scheduled = sType !== 'none';
   const runsGoal = schedRunsGoal(sType);
@@ -3106,6 +3169,7 @@ async function handleCreateShortcut() {
       command: cmd.startsWith('/') ? cmd : '/' + cmd,
       title: title || cmd,
       prompt,
+      resultSchema,
       replayPath,
       maxTokens,
       closeTabsOnSuccess,
@@ -3134,6 +3198,7 @@ async function handleCreateShortcut() {
   schedCmd.value = '';
   schedTitle.value = '';
   schedPrompt.value = '';
+  if (schedResultSchema) schedResultSchema.value = '';
   if (schedMaxTokens) schedMaxTokens.value = '';
   if (schedCloseTabs) schedCloseTabs.checked = false;
   if (schedNotifyChanges) schedNotifyChanges.checked = false;
@@ -3665,6 +3730,7 @@ function submitMcpShortcut(shortcut, run) {
   return submitMcpExecution(resolved.text, {
     note: mcpNotice('run_shortcut', { command: shortcut.command }),
     ...(budget ? { maxTokens: budget } : {}),
+    ...(shortcut.resultSchema ? { resultSchema: shortcut.resultSchema } : {}),
   }, run);
 }
 
@@ -3710,11 +3776,12 @@ async function handleIncomingMcp(msg) {
         return secretVault.redact(await cdpController.takeSnapshot(currentTab.id));
       },
       submit: (shortcut) => submitMcpShortcut(shortcut, run),
-      submitGoal: ({ goal, maxSteps, maxTokens, allowedHosts }) => submitMcpExecution(goal, {
+      submitGoal: ({ goal, maxSteps, maxTokens, allowedHosts, resultSchema }) => submitMcpExecution(goal, {
         mcpGoal: true,
         maxSteps,
         maxTokens,
         allowedHosts,
+        resultSchema,
         note: mcpNotice('run_goal'),
       }, run),
     });

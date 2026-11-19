@@ -84,6 +84,12 @@ test('goal arguments reject unsafe limits and hosts before submitting', async ()
   assert.equal(submissions, 0);
   const accepted = await handleMcpPanelRequest({ tool: 'run_goal', args: { goal: ' Read ', maxSteps: 2, maxTokens: 100, allowedHosts: ['EXAMPLE.com', 'example.com'] } }, deps);
   assert.deepEqual(accepted.result, { goal: 'Read', maxSteps: 2, maxTokens: 100, allowedHosts: ['example.com'] });
+  assert.equal((await handleMcpPanelRequest({ tool: 'run_goal', args: { goal: 'Read', resultSchema: { fields: {} } } }, deps)).ok, false);
+  const withSchema = await handleMcpPanelRequest({
+    tool: 'run_goal',
+    args: { goal: 'Read', resultSchema: { fields: { title: { type: 'string', required: true } } } },
+  }, deps);
+  assert.deepEqual(withSchema.result.resultSchema, { fields: { title: { type: 'string', required: true } } });
   assert.deepEqual(normalizeMcpAllowedHosts(undefined), []);
 });
 
