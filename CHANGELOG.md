@@ -4,6 +4,9 @@
 
 ## [Unreleased]
 
+- 스톨 판정 서명에 관찰 대상 요소의 `aria-invalid`·`aria-sort`와 `placeholder` 단독 변화를 반영해 이 속성만 바뀐 스텝을 무변화로 오인하지 않도록 수정했습니다. (#1078)
+- 교차 사이트 iframe(OOPIF) 자식 세션에서 `Document`·`XHR`·`Fetch`·`EventSource`·`WebSocket`만 `read_network`와 안정화 대기에 반영하고 이미지·스크립트·비콘 등은 제외하도록 수정했습니다. (#1082)
+
 - `read { ref }`가 `<select>` 옵션의 `label`과 `value`가 같을 때도 `label`에 10자리 이상 ASCII 숫자 묶음이 포함되면 평문 대신 `(filled, N chars)` 형태로 마스킹하도록 수정했습니다. (#1115)
 - `transform`이나 `zoom`이 적용된 iframe(중첩 포함) 안 요소의 관찰 좌표(`rect`)에도 프레임 배율을 곱해 `inViewport`와 `direction`을 실제 뷰포트 기준으로 계산하도록 수정했습니다. (#1077)
 - `scroll { ref }`가 요청 방향의 끝에 닿은 스크롤러를 건너뛰고 상위 스크롤러나 창을 움직이도록 수정했습니다. 다만 열린 모달·대화상자(`dialog[open]`·`aria-modal="true"`)나 `fixed` 오버레이 안의 스크롤러가 끝에 닿았을 때는 그 경계를 넘어 뒤쪽 페이지를 스크롤하지 않고 그 자리에서 멈춥니다. (#1073)

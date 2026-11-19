@@ -80,6 +80,15 @@ function stateHas(state, name) {
   return String(state || '').split(',').includes(name);
 }
 
+function stateValue(state, name) {
+  const prefix = `${name}=`;
+  for (const part of String(state || '').split(',')) {
+    if (part === name) return 'true';
+    if (part.startsWith(prefix)) return part.slice(prefix.length);
+  }
+  return '';
+}
+
 function controlFromObservation(el) {
   const item = el || {};
   const rect = item.rect || {};
@@ -100,12 +109,15 @@ function controlFromObservation(el) {
     selected: stateHas(item.state, 'selected'),
     readonly: stateHas(item.state, 'readonly'),
     required: stateHas(item.state, 'required'),
+    invalid: stateValue(item.state, 'invalid'),
+    sort: stateValue(item.state, 'sort'),
     shown,
     top: rect.y != null ? rect.y : rect.top,
     left: rect.x != null ? rect.x : rect.left,
     label: item.ariaLabel || item.placeholder || item.text || item.name || '',
     text: item.text || '',
     value: item.value || '',
+    placeholder: item.placeholder || '',
   };
 }
 
