@@ -2001,16 +2001,35 @@ export function buildTypedTextCheckScript(ref, text, previousValue, typed = true
     ${shownValueSource(secretInput)}
     ${expectedStoredValueSource()}
     ${clearSecretMarker.toString()}
-    const el = findRef();
+    function deepActiveElement(doc) {
+      let active = doc?.activeElement || null;
+      while (active) {
+        if (active.shadowRoot?.activeElement) {
+          active = active.shadowRoot.activeElement;
+          continue;
+        }
+        if ((active.tagName === 'IFRAME' || active.tagName === 'FRAME') && active.contentDocument) {
+          const inner = ignoreError(() => deepActiveElement(active.contentDocument), null);
+          if (inner) return inner;
+        }
+        break;
+      }
+      return active;
+    }
+    const refEl = findRef();
+    const el = refEl || (${Boolean(secretMarker)} ? (() => {
+      const active = deepActiveElement(document);
+      return active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable) ? active : null;
+    })() : null);
     if (!el) return { ok: false, applied: false, editable: false };
     const text = ${textJson};
     const typed = ${typedJson};
     const finish = (applied, value) => {
-      if (${Boolean(secretMarker)} && value && (applied || value !== ${previousJson})) {
+      if (${Boolean(secretMarker)} && value && (applied || (refEl && value !== ${previousJson}))) {
         el.setAttribute(${JSON.stringify(SECRET_INPUT_ATTRIBUTE)}, ${JSON.stringify(secretMarker)});
       }
       return {
-        ...(${Boolean(secretInput)} ? { storedSecretValues: [value], secretIdentity: secretFieldIdentity(el) } : {}),
+        ...(${Boolean(secretInput)} && (refEl || applied) ? { storedSecretValues: [value], secretIdentity: secretFieldIdentity(el) } : {}),
         ...(applied && ${replacePlain} && value !== ${previousJson} ? { clearedMarker: clearSecretMarker(el) } : {}),
       };
     };
@@ -5154,6 +5173,7 @@ export class CdpController {
           await dispatchKeyPress((params) => this.sendCommand(scoped.target, 'Input.dispatchKeyEvent', params), 'End');
         }
         await this.sendCommand(scoped.target, 'Input.insertText', { text });
+        if (secretMarker) this.rememberStoredSecrets(storedSecrets, secretMarker, [expectedText], null, scoped.secretDomains, scoped.secretEntryHost);
       }
       await this.evaluate(scoped.target, buildSettledReadValueScript(ref), { contextId: scoped.contextId });
       const check = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildTypedTextCheckScript(ref, expectedText, focused?.previousValue, typed, scoped.secretInput, replacePlain, secretMarker), { contextId: scoped.contextId }), null);

@@ -2264,6 +2264,53 @@ for (const id of ['plain-ce', 'secret-ce']) {
     assert.deepEqual(secretResult, plainResult);
     assert.equal(await page.textContent('#secret-ce'), 'sec-value-1');
     assert.equal(await page.textContent('#secret-ce'), await page.textContent('#plain-ce'));
+    const stored = ctl.storedSecretValuesForTab(TAB_ID, base);
+    assert.equal(stored.find((entry) => entry.id === 'secret-ce')?.value, stored.find((entry) => entry.id === 'plain-ce')?.value);
+    assert.equal(stored.find((entry) => entry.id === 'secret-ce')?.value, await page.textContent('#plain-ce'));
+  }),
+);
+
+run('input 이벤트에서 입력칸이 새 요소로 교체돼도 비밀 값을 기억하고 이후 관찰에서 평문을 가린다 (#986)', () =>
+  withController('/secret-replace-on-input', async ({ page, ctl }) => {
+    await page.setContent(`<input id="pw" aria-label="비밀번호">
+<input id="pw-blur" placeholder="포커스 없음">
+<script>
+document.getElementById('pw').addEventListener('input', (e) => {
+  const next = document.createElement('input');
+  next.id = 'pw-replaced';
+  next.setAttribute('aria-label', '비밀번호');
+  next.value = e.target.value;
+  e.target.replaceWith(next);
+  next.focus();
+});
+document.getElementById('pw-blur').addEventListener('input', (e) => {
+  const next = document.createElement('input');
+  next.className = 'replaced-unfocused';
+  next.value = e.target.value;
+  e.target.replaceWith(next);
+});
+</script>`);
+    ctl.secretVault = createSecretVault([{ name: 'k', value: 'sec-value-1', domains: [] }]);
+    await ctl.takeSnapshot(TAB_ID);
+    const refs = await readRefs(page);
+
+    const focusedResult = await ctl.type(TAB_ID, { ref: refs.pw, text: '{{secret:k}}' });
+    assert.deepEqual(focusedResult, { ok: true });
+    assert.equal(await page.inputValue('#pw-replaced'), 'sec-value-1');
+    assert.deepEqual(
+      ctl.storedSecretValuesForTab(TAB_ID, base).map((entry) => entry.value),
+      ['sec-value-1'],
+    );
+
+    const unfocusedResult = await ctl.type(TAB_ID, { ref: refs['pw-blur'], text: '{{secret:k}}' });
+    assert.deepEqual(unfocusedResult, { ok: false, reason: 'not_applied' });
+    assert.equal(await page.inputValue('.replaced-unfocused'), 'sec-value-1');
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    const rows = formatObservationLines(snapshot.interactiveElements);
+    assert.doesNotMatch(`${rows}\n${snapshot.visibleText}`, /sec-value-1/);
+    assert.match(rows, /textbox "비밀번호" value="\(filled, 11 chars\)"/);
+    assert.match(rows, /textbox "" value="\(filled, 11 chars\)"/);
   }),
 );
 
