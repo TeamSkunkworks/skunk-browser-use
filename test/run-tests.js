@@ -686,11 +686,48 @@ async function testSensitiveDataMasking() {
       list[0] = el;
       return list;
     };
-    for (const [name, value] of [['aria-checked', 'true'], ['aria-pressed', 'true'], ['aria-selected', 'true'], ['aria-current', 'page'], ['aria-disabled', 'true'], ['aria-readonly', 'true'], ['aria-required', 'true']]) {
+    for (const [name, value] of [
+      ['aria-checked', 'true'],
+      ['aria-checked', 'mixed'],
+      ['aria-pressed', 'true'],
+      ['aria-selected', 'true'],
+      ['aria-current', 'page'],
+      ['aria-disabled', 'true'],
+      ['aria-readonly', 'true'],
+      ['aria-required', 'true'],
+      ['aria-invalid', 'true'],
+      ['aria-sort', 'ascending'],
+      ['placeholder', 'Search'],
+      ['alt', 'Logo'],
+      ['title', 'Help'],
+    ]) {
       assert.notStrictEqual(
         fingerprintOf(ariaAt({ [name]: value })),
         fingerprintOf(ariaAt({})),
-        `${name} changes must change the fingerprint`,
+        `${name}=${value} changes must change the fingerprint`,
+      );
+    }
+    assert.notStrictEqual(
+      fingerprintOf(ariaAt({ 'aria-checked': 'mixed' })),
+      fingerprintOf(ariaAt({ 'aria-checked': 'true' })),
+      'aria-checked=mixed must differ from aria-checked=true',
+    );
+    assert.notStrictEqual(
+      fingerprintOf(ariaAt({ 'aria-checked': 'mixed' })),
+      fingerprintOf(ariaAt({ 'aria-checked': 'false' })),
+      'aria-checked=mixed must differ from aria-checked=false',
+    );
+    for (const [name, beforeVal, afterVal] of [
+      ['placeholder', 'old', 'new'],
+      ['alt', 'old', 'new'],
+      ['title', 'old', 'new'],
+      ['aria-invalid', 'false', 'true'],
+      ['aria-sort', 'ascending', 'descending'],
+    ]) {
+      assert.notStrictEqual(
+        fingerprintOf(ariaAt({ [name]: afterVal })),
+        fingerprintOf(ariaAt({ [name]: beforeVal })),
+        `${name} value changes must change the fingerprint`,
       );
     }
     const prefix = '상품 안내 문구입니다. '.repeat(40);

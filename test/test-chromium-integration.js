@@ -3054,6 +3054,25 @@ run('스냅샷 캐시: 역할도 조작 요소도 없는 본문 패널이 표시
   }),
 );
 
+run('스냅샷 캐시: placeholder만 바뀌어도 캐시 대신 새 관찰을 돌려준다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<input id="q" placeholder="Search">');
+    const before = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.equal(before.interactiveElements.find((el) => el.id === 'q')?.placeholder, 'Search');
+    const cachedFingerprint = ctl.cachedFingerprint;
+    assert.ok(cachedFingerprint);
+
+    await page.evaluate(() => {
+      document.getElementById('q').setAttribute('placeholder', 'Find products');
+    });
+
+    const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.equal(after.interactiveElements.find((el) => el.id === 'q')?.placeholder, 'Find products');
+    assert.notEqual(ctl.cachedFingerprint, cachedFingerprint);
+    assert.notEqual(pageSignature(after), pageSignature(before));
+  }),
+);
+
 run('라벨은 연결된 컨트롤에만 적용하고 내부 링크·버튼 이름을 보존한다', () =>
   withController('/label-links', async ({ ctl }) => {
     const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });

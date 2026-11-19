@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 페이지 지문에 `placeholder`·`alt`·`title`·`aria-invalid`·`aria-sort`와 `mixed`를 포함한 `aria-checked` 원본 값을 반영해, 이 속성만 바뀌었을 때 관찰 캐시가 이전 결과를 돌려주지 않고 새 관찰로 갱신하도록 수정했습니다. (#852)
 - `transform`이나 `zoom`이 적용된 같은 출처 iframe 또는 그 조상 안의 요소를 `click`·`drag`·`hover`할 때 프레임 내부 좌표에도 프레임 크기 비율(`box.width / offsetWidth` 등)을 곱해 부모 뷰포트 좌표로 변환하도록 수정했습니다. (#823)
 - `hover`가 `frameId`와 함께 같은 출처 iframe 요소를 가리킬 때 이미 적용된 부모 프레임 오프셋을 다시 더하지 않도록 수정해 실제 포인터 이동과 trusted `mouseover`가 대상 요소에 정확히 닿도록 했습니다. (#824)
 - `scroll { ref }`가 조상 스크롤러를 찾을 때 `assignedSlot`과 shadow host 경계까지 따라 올라가 슬롯된 라이트 DOM 요소의 shadow 내부 스크롤러와 shadow 내부 요소의 바깥 스크롤러를 움직이도록 수정했습니다. (#825)
