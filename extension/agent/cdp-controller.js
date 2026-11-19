@@ -2636,30 +2636,43 @@ export class CdpController {
           return;
         }
         if (method === 'Network.webSocketCreated') {
-          if (this.discardedRequestIds.has(params?.requestId)) return;
+          const requestKey = networkRequestKey(source.sessionId, params?.requestId);
+          if (this.discardedRequestIds.has(requestKey)) return;
+          const childSession = source.sessionId ? this.childSessions.get(source.sessionId) : null;
+          const isWorker = isWorkerTargetType(childSession?.type);
           const row = this.pushNetwork({
             method: 'WS',
             url: redactNetUrl(params?.url || ''),
             status: '',
           });
           if (!source.sessionId && this.mainDocumentLoaderId) this.networkRowLoaders.set(row, this.mainDocumentLoaderId);
-          this.noteRequestStart(params?.requestId, 'WebSocket', row);
+          this.noteRequestStart(requestKey, 'WebSocket', row, {
+            worker: isWorker,
+            sessionId: source.sessionId || '',
+          });
           return;
         }
         if (method === 'Network.webSocketWillSendHandshakeRequest') {
-          if (this.discardedRequestIds.has(params?.requestId)) return;
-          const existing = this.pendingRequests?.get(params?.requestId)?.row;
+          const requestKey = networkRequestKey(source.sessionId, params?.requestId);
+          if (this.discardedRequestIds.has(requestKey)) return;
+          const existing = this.pendingRequests?.get(requestKey)?.row;
           if (!existing) {
+            const childSession = source.sessionId ? this.childSessions.get(source.sessionId) : null;
+            const isWorker = isWorkerTargetType(childSession?.type);
             const row = this.pushNetwork({ method: 'WS', url: '', status: '' });
             if (!source.sessionId && this.mainDocumentLoaderId) this.networkRowLoaders.set(row, this.mainDocumentLoaderId);
-            this.noteRequestStart(params?.requestId, 'WebSocket', row);
+            this.noteRequestStart(requestKey, 'WebSocket', row, {
+              worker: isWorker,
+              sessionId: source.sessionId || '',
+            });
           }
           return;
         }
         if (method === 'Network.webSocketHandshakeResponseReceived') {
-          if (this.discardedRequestIds.has(params?.requestId)) return;
+          const requestKey = networkRequestKey(source.sessionId, params?.requestId);
+          if (this.discardedRequestIds.has(requestKey)) return;
           const status = params?.response?.status ?? '';
-          const row = this.pendingRequests?.get(params?.requestId)?.row;
+          const row = this.pendingRequests?.get(requestKey)?.row;
           if (row && this.networkLogs.includes(row)) {
             if (status !== '') row.status = status;
           } else if (row || this.mainDocumentLoaderId === null) {
@@ -2669,9 +2682,10 @@ export class CdpController {
           return;
         }
         if (method === 'Network.webSocketFrameError') {
-          if (this.discardedRequestIds.has(params?.requestId)) return;
+          const requestKey = networkRequestKey(source.sessionId, params?.requestId);
+          if (this.discardedRequestIds.has(requestKey)) return;
           const status = params?.errorMessage || 'failed';
-          const row = this.pendingRequests?.get(params?.requestId)?.row;
+          const row = this.pendingRequests?.get(requestKey)?.row;
           if (row && this.networkLogs.includes(row)) row.status = status;
           else {
             const errRow = this.pushNetwork({ method: 'WS', url: row?.url || '', status });
@@ -2680,13 +2694,14 @@ export class CdpController {
           return;
         }
         if (method === 'Network.webSocketClosed') {
-          if (this.discardedRequestIds.delete(params?.requestId)) return;
-          const row = this.pendingRequests?.get(params?.requestId)?.row;
+          const requestKey = networkRequestKey(source.sessionId, params?.requestId);
+          if (this.discardedRequestIds.delete(requestKey)) return;
+          const row = this.pendingRequests?.get(requestKey)?.row;
           if (row && this.networkLogs.includes(row)) {
             if (!row.status) row.status = 'closed';
             else if (typeof row.status === 'number') row.closed = true;
           }
-          this.noteRequestDone(params?.requestId);
+          this.noteRequestDone(requestKey);
           return;
         }
         if (method === 'Page.downloadWillBegin') {

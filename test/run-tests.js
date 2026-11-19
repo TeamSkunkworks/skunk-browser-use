@@ -18583,6 +18583,65 @@ async function testWebSocketNetworkLogs() {
   }
 }
 
+async function testWorkerSessionDetachClearsWebSocketAndFetch() {
+  const hadChrome = Object.prototype.hasOwnProperty.call(globalThis, 'chrome');
+  const previousChrome = globalThis.chrome;
+  let listener = null;
+  globalThis.chrome = {
+    ...(previousChrome || {}),
+    runtime: { lastError: null },
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: (_target, _method, _params, cb) => cb({}),
+      onEvent: {
+        addListener(fn) { listener = fn; },
+        removeListener() {},
+      },
+    },
+  };
+  const ctl = new CdpController();
+  try {
+    await ctl.beginSession(103);
+
+    listener({ tabId: 103 }, 'Target.attachedToTarget', {
+      sessionId: 'worker-1',
+      targetInfo: { type: 'worker', url: 'https://example.com/worker.js' },
+    });
+
+    listener({ tabId: 103, sessionId: 'worker-1' }, 'Network.webSocketCreated', {
+      requestId: 'ws-worker-1',
+      url: 'wss://example.com/worker-ws',
+    });
+    listener({ tabId: 103, sessionId: 'worker-1' }, 'Network.webSocketWillSendHandshakeRequest', {
+      requestId: 'ws-worker-1',
+      request: { headers: {} },
+    });
+    listener({ tabId: 103, sessionId: 'worker-1' }, 'Network.webSocketHandshakeResponseReceived', {
+      requestId: 'ws-worker-1',
+      response: { status: 101, statusText: 'Switching Protocols', headers: {} },
+    });
+
+    listener({ tabId: 103, sessionId: 'worker-1' }, 'Network.requestWillBeSent', {
+      requestId: 'fetch-worker-1',
+      type: 'Fetch',
+      request: { method: 'GET', url: 'https://example.com/api/data' },
+    });
+
+    assert.strictEqual(ctl.pendingRequests.size, 2);
+    assert.strictEqual(ctl.inflight, 2);
+
+    listener({ tabId: 103 }, 'Target.detachedFromTarget', { sessionId: 'worker-1' });
+
+    assert.strictEqual(ctl.pendingRequests.size, 0);
+    assert.strictEqual(ctl.inflight, 0);
+  } finally {
+    await ctl.endSession().catch(() => {});
+    if (hadChrome) globalThis.chrome = previousChrome;
+    else delete globalThis.chrome;
+  }
+}
+
 const TEST_SUITES = [
   ['Frames and manifest', [
     testExternalFrameFingerprintCoverage,
@@ -18601,6 +18660,7 @@ const TEST_SUITES = [
     testPublicPageUrl,
     testSensitiveDataMasking,
     testWebSocketNetworkLogs,
+    testWorkerSessionDetachClearsWebSocketAndFetch,
   ]],
   ['Scheduler and shortcuts', [
     testSchedulerAndShortcuts,
