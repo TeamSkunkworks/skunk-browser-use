@@ -7453,6 +7453,16 @@ function testFindPrefersExactMatch() {
   );
   assert.strictEqual(refExact.getAttribute('data-agy-found'), '1');
   assert.strictEqual(plainExact.scrolled, false);
+
+  const headingExact = findElement('h2', {}, { innerText: 'Contact', ownText: 'Contact' });
+  const linkPartial = findElement('a', { href: '/contact', 'data-agy-ref': '5' }, { innerText: 'Contact us' });
+  assert.deepStrictEqual(
+    runFindScript('Contact', [findElement('main', {}, { children: [headingExact, linkPartial] })]),
+    { ok: true, listed: true, blocked: false, text: 'Contact us' },
+  );
+  assert.strictEqual(linkPartial.getAttribute('data-agy-found'), '1');
+  assert.strictEqual(linkPartial.scrolled, true);
+  assert.strictEqual(headingExact.scrolled, false);
   console.log('✓ find prefers exact normalized matches and falls back to partial matches.');
 }
 
