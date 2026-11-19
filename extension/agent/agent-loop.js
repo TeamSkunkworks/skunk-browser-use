@@ -1950,7 +1950,7 @@ export class AgentLoop {
     const rule = riskyHostRuleForAction(this.riskyHostRules, risky, pageUrl, destinationRestriction);
     if (rule?.mode === 'block') return this.blockRiskyAction(snapshot, pageUrl, action, risky, rule);
     if (rule?.mode !== 'confirm' && !this.confirmRiskyActions) return { status: 'allow' };
-    if (!this.isScheduled && rule?.mode === 'allow' && riskyAllowCoversAction(risky, pageUrl)) {
+    if (!this.isScheduled && rule?.mode === 'allow' && riskyAllowCoversAction(risky, pageUrl, destinationUrls)) {
       if (await this.pointTargetChanged(action, needsPointInspect, inspectedElement)) {
         return this.skipRiskyAction(snapshot, action, CHANGED_POINT_SKIP);
       }

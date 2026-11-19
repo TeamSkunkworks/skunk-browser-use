@@ -79,8 +79,9 @@ export function riskyHostBlocksRunStart(rules, tabUrl) {
     : rules.some((rule) => rule.mode === 'block');
 }
 
-export function riskyAllowCoversAction(risky, pageUrl) {
+export function riskyAllowCoversAction(risky, pageUrl, crossOriginUrls = []) {
   return ALLOW_COVERED_KINDS.has(risky.kind)
     && Boolean(riskyHostnameOf(pageUrl))
-    && risky.targetHost === hostDisplayOf(pageUrl);
+    && risky.targetHost === hostDisplayOf(pageUrl)
+    && crossOriginUrls.length === 0;
 }

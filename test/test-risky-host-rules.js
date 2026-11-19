@@ -16,6 +16,8 @@ import {
 const SHOP_URL = 'https://shop.example.com/cart';
 const PAY_BUTTON = { ref: 2, tag: 'button', text: '결제하기', flags: {} };
 const NEXT_BUTTON = { ref: 3, tag: 'button', text: '다음', flags: {} };
+const ENTER_FIELD = { ref: 4, tag: 'input', type: 'text', text: '', ariaLabel: '수량', flags: {}, enterFormAction: 'https://pay.example.com/checkout' };
+const ENTER_SUBMIT = { action: 'type', ref: 4, text: '2', press_enter: true };
 
 function snapshotAt(url) {
   return { url, title: '', visibleText: '', interactiveElements: [] };
@@ -113,6 +115,7 @@ test('riskyHostRuleForAction checks the destination host for every action kind',
 test('riskyAllowCoversAction covers only same-host interactions on a known http page', () => {
   const click = { kind: 'risky_click', targetHost: 'shop.example.com' };
   assert.equal(riskyAllowCoversAction(click, SHOP_URL), true);
+  assert.equal(riskyAllowCoversAction(click, SHOP_URL, ['http://shop.example.com/pay']), false);
   assert.equal(riskyAllowCoversAction({ ...click, kind: 'payment_input' }, SHOP_URL), true);
   assert.equal(riskyAllowCoversAction({ ...click, kind: 'new_origin' }, SHOP_URL), false);
   assert.equal(riskyAllowCoversAction({ ...click, kind: 'javascript' }, SHOP_URL), false);
@@ -180,6 +183,59 @@ test('an allow rule skips the card for a risky click on the same host even with 
   });
   assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'click', ref: 2 }, PAY_BUTTON), { status: 'allow' });
   assert.deepEqual(prompts, []);
+});
+
+test('an allow rule does not cover a link that only changes the scheme to http', async () => {
+  const prompts = [];
+  const loop = loopWith({
+    confirmRiskyActions: true,
+    riskyHostRules: [{ host: 'shop.example.com', mode: 'allow' }],
+    onConfirmRisky: async (info) => {
+      prompts.push(info.kind);
+      return 'skip';
+    },
+  });
+  const downgradeLink = { ref: 2, tag: 'a', text: '결제하기', flags: {}, resolvedHref: 'http://shop.example.com/pay' };
+  assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'click', ref: 2 }, downgradeLink), { status: 'skip' });
+  assert.deepEqual(prompts, ['risky_click']);
+});
+
+test('an allow rule still skips the card for a risky link to the same origin', async () => {
+  const loop = loopWith({
+    confirmRiskyActions: true,
+    riskyHostRules: [{ host: 'shop.example.com', mode: 'allow' }],
+    onConfirmRisky: async () => 'stop',
+  });
+  const sameOriginLink = { ref: 2, tag: 'a', text: '결제하기', flags: {}, resolvedHref: 'https://shop.example.com/pay' };
+  assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'click', ref: 2 }, sameOriginLink), { status: 'allow' });
+});
+
+test('a block rule on the form destination refuses Enter submit from a text field', async () => {
+  const loop = loopWith({ riskyHostRules: [{ host: 'pay.example.com', mode: 'block' }] });
+  const res = await enforce(loop, SHOP_URL, ENTER_SUBMIT, ENTER_FIELD);
+  assert.equal(res.status, 'blocked');
+  assert.match(res.reason, /차단 규칙\(pay\.example\.com\)/);
+  assert.match(res.reason, /입력 후 Enter 제출/);
+});
+
+test('Enter submit into a form on the same origin keeps the press_enter card', async () => {
+  const prompts = [];
+  const loop = loopWith({
+    confirmRiskyActions: true,
+    riskyHostRules: [{ host: 'pay.example.com', mode: 'block' }],
+    onConfirmRisky: async (info) => {
+      prompts.push(info.kind);
+      return 'skip';
+    },
+  });
+  const sameOriginField = { ...ENTER_FIELD, enterFormAction: 'https://shop.example.com/search' };
+  assert.deepEqual(await enforce(loop, SHOP_URL, ENTER_SUBMIT, sameOriginField), { status: 'skip' });
+  assert.deepEqual(prompts, ['press_enter']);
+});
+
+test('clicking a text field does not check the form destination it would submit to', async () => {
+  const loop = loopWith({ riskyHostRules: [{ host: 'pay.example.com', mode: 'block' }] });
+  assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'click', ref: 4 }, ENTER_FIELD), { status: 'allow' });
 });
 
 test('an allow rule does not skip the card for a cross-host navigation', async () => {

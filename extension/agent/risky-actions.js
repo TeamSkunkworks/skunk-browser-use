@@ -181,6 +181,7 @@ function linkDestinationUrls(action, { targetElement, inspectedElement, currentU
     return [typeof normalizeUrl === 'function' ? normalizeUrl(action.url) : action.url];
   }
   if (actionType === 'observe_origin') return [action.url];
+  if (actionType === 'type' && Boolean(action.press_enter)) return [safeLinkHref(targetElement?.enterFormAction)];
   if (!LINK_CLICK_ACTIONS.has(actionType)) return [];
   const hasRef = action?.ref !== undefined && action?.ref !== null && action?.ref !== '';
   const element = hasRef ? targetElement : inspectedElement;
