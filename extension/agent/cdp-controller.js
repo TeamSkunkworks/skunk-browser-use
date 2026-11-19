@@ -4258,7 +4258,7 @@ export class CdpController {
 
   async readDomSnapshot(scope, options, known = null) {
     const tabId = scope.target.tabId;
-    if (this.storedSecretsByTab.get(tabId)?.size) {
+    if (scope.contextId && this.storedSecretsByTab.get(tabId)?.size) {
       const frameUrl = options?.frameUrl || scope.url || await this.frameUrlForScope(scope);
       const storedSecretValues = this.storedSecretValuesForTab(tabId, frameUrl);
       if (storedSecretValues.length) {
@@ -4562,8 +4562,9 @@ export class CdpController {
   }
 
   async evaluateScoped(target, scopeOptions, expression, scoped, options = {}) {
+    const build = typeof expression === 'function' ? expression : () => expression;
     try {
-      return await this.evaluate(scoped.target, expression, { ...options, contextId: scoped.contextId });
+      return await this.evaluate(scoped.target, await build(scoped), { ...options, contextId: scoped.contextId });
     } catch (err) {
       if (
         !scoped.contextId
@@ -4576,7 +4577,7 @@ export class CdpController {
       }
       const fresh = await this.scopeFor(target, { ...scopeOptions, deadline: options.deadline, signal: options.signal });
       Object.assign(scoped, fresh);
-      return this.evaluate(fresh.target, expression, { ...options, contextId: fresh.contextId });
+      return this.evaluate(fresh.target, await build(fresh), { ...options, contextId: fresh.contextId });
     }
   }
 
@@ -5071,8 +5072,9 @@ export class CdpController {
     const hasSecrets = Boolean(this.storedSecretsByTab.get(target.tabId)?.size);
     const blocks = [];
     const { unread, uncertainBlankCount = 0, results = [] } = await this.eachChildFrame(target, { filter: readableFrameUrl, timeoutMs: FRAME_READ_TIMEOUT_MS }, async (scope, meta) => {
-      const frameUrl = hasSecrets ? (meta.url || await this.frameUrlForScope(scope)) : '';
-      const storedSecretValues = hasSecrets ? this.storedSecretValuesForTab(target.tabId, frameUrl) : [];
+      const useSecrets = hasSecrets && Boolean(scope.contextId);
+      const frameUrl = useSecrets ? (meta.url || await this.frameUrlForScope(scope)) : '';
+      const storedSecretValues = useSecrets ? this.storedSecretValuesForTab(target.tabId, frameUrl) : [];
       const read = await this.evaluate(scope.target, buildReadTextScript(undefined, storedSecretValues), { contextId: scope.contextId });
       const body = String(read?.text || '').trim();
       return body ? frameTextBlock(meta.url, body) : '';
@@ -5087,9 +5089,9 @@ export class CdpController {
   async readText(tabId, { ref, cursor, maxLength, frameId, sessionId } = {}) {
     return this.withSession(tabId, async (target) => {
       const hasSecrets = Boolean(this.storedSecretsByTab.get(tabId)?.size);
-      let expression;
+      let baseExpression;
       try {
-        expression = buildReadTextScript(ref);
+        baseExpression = buildReadTextScript(ref);
       } catch (_) {
         return { ok: false, reason: 'bad_ref' };
       }
@@ -5101,11 +5103,12 @@ export class CdpController {
         if (err?.isDialogOpened) throw err;
         return { ok: false, reason: 'not_found' };
       }
-      if (hasSecrets) {
-        const frameUrl = await this.frameUrlForScope(scoped);
-        expression = buildReadTextScript(ref, this.storedSecretValuesForTab(tabId, frameUrl));
-      }
-      const raw = await this.evaluateScoped(target, scopeOptions, expression, scoped);
+      const buildExpression = async (scope) => {
+        if (!hasSecrets || !scope.contextId) return baseExpression;
+        const frameUrl = await this.frameUrlForScope(scope);
+        return buildReadTextScript(ref, this.storedSecretValuesForTab(tabId, frameUrl));
+      };
+      const raw = await this.evaluateScoped(target, scopeOptions, buildExpression, scoped);
       if (!raw?.ok) return { ok: false, reason: raw?.reason || 'not_found' };
       let text = String(raw.text ?? '');
       if (ref && (frameId || sessionId)) {
@@ -5388,13 +5391,21 @@ export class CdpController {
     return this.withSession(tabId, async (target) => {
       const hasSecrets = Boolean(this.storedSecretsByTab.get(tabId)?.size);
       const scoped = await this.scopeFor(target);
-      const mainUrl = hasSecrets ? await this.frameUrlForScope(scoped) : '';
-      const script = buildFindScript(query, hasSecrets ? this.storedSecretValuesForTab(tabId, mainUrl) : []);
-      let result = await this.evaluateScoped(target, {}, script, scoped);
+      const buildScript = async (scope) => {
+        if (!hasSecrets || !scope.contextId) return buildFindScript(query, []);
+        const url = await this.frameUrlForScope(scope);
+        return buildFindScript(query, this.storedSecretValuesForTab(tabId, url));
+      };
+      let result = await this.evaluateScoped(target, {}, buildScript, scoped);
       if (!result?.ok && result?.reason !== 'empty') {
         const frameScript = hasSecrets
-          ? async (scope, meta) => buildFindScript(query, this.storedSecretValuesForTab(tabId, meta.url || await this.frameUrlForScope(scope)))
-          : script;
+          ? async (scope, meta) => buildFindScript(
+            query,
+            scope.contextId
+              ? this.storedSecretValuesForTab(tabId, meta.url || await this.frameUrlForScope(scope))
+              : [],
+          )
+          : buildFindScript(query, []);
         result = await this.findInChildFrames(target, frameScript) || result;
       }
       if (!result?.ok) return { ok: false, reason: result?.reason || 'not_found' };

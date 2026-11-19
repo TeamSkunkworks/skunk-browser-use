@@ -808,3 +808,116 @@ test('storedSecretsByTab clears when a tab is closed via chrome.tabs.onRemoved',
     globalThis.chrome = previousChrome;
   }
 });
+
+function createObservationHarness({ failIsolatedWorld = false, childSession = false, loseContextThenFallback = false } = {}) {
+  const controller = new CdpController();
+  const stored = new Map();
+  controller.storedSecretsByTab.set(1, stored);
+  controller.rememberStoredSecrets(stored, 'm1', [SECRET], { tag: 'input', id: 'pw' }, ['login.example.com'], 'login.example.com');
+  controller.withSession = async (_tabId, fn) => fn({ tabId: 1 });
+  if (childSession) {
+    controller.childSessions = new Map([
+      ['child-1', { sessionId: 'child-1', type: 'iframe', url: LOGIN }],
+    ]);
+  }
+  let worldAttempts = 0;
+  controller.sendCommand = async (target, method) => {
+    if (method === 'Page.getFrameTree') {
+      if (target.sessionId) {
+        return { frameTree: { frame: { id: 'child-frame', parentId: 'main-frame', url: LOGIN }, childFrames: [] } };
+      }
+      return { frameTree: { frame: { id: 'main-frame', url: LOGIN }, childFrames: [] } };
+    }
+    if (method === 'Page.createIsolatedWorld') {
+      worldAttempts += 1;
+      if (failIsolatedWorld || (loseContextThenFallback && worldAttempts > 1)) {
+        throw new Error('isolated world creation failed');
+      }
+      return { executionContextId: 7 };
+    }
+    return {};
+  };
+  const evaluations = [];
+  let evalCount = 0;
+  controller.evaluate = async (target, expression, options = {}) => {
+    evaluations.push({ target, expression, contextId: options.contextId });
+    if (expression === 'location.href') return LOGIN;
+    if (expression.includes('buildSiteToolScript') || expression.includes('no_site_tools')) {
+      return { ok: false, reason: 'no_site_tools' };
+    }
+    if (expression.includes('roleCandidateCount')) {
+      return { url: LOGIN, fingerprint: 'fp-1', needsExternalFrames: false, roleCandidateCount: 0 };
+    }
+    if (loseContextThenFallback && evalCount++ === 0 && options.contextId === 7 && (expression.includes('__readText') || expression.includes('findMatch') || expression.includes('interactiveElements') || expression.length > 500)) {
+      const err = new Error('Cannot find context with specified id');
+      throw err;
+    }
+    if (expression.includes('interactiveElements')) {
+      return { url: LOGIN, title: 'Login', visibleText: 'hi', interactiveElements: [] };
+    }
+    if (expression.includes('__agy_find') || expression.includes('listed')) {
+      if (childSession && !target.sessionId) return { ok: false, reason: 'not_found' };
+      return { ok: true, text: 'Submit', listed: true };
+    }
+    return { ok: true, source: 'body', text: 'Login text' };
+  };
+  return { controller, evaluations };
+}
+
+test('observation paths do not pass storedSecretValues into main-world fallback when isolated world creation fails', async () => {
+  const { controller, evaluations } = createObservationHarness({ failIsolatedWorld: true });
+
+  const snapshot = await controller.takeSnapshot(1);
+  assert.equal(snapshot.url, LOGIN);
+  const read = await controller.readText(1, {});
+  assert.equal(read.ok, true);
+  const found = await controller.find(1, { query: 'Submit' });
+  assert.equal(found.ok, true);
+
+  assert.equal(evaluations.some((entry) => entry.contextId !== undefined), false);
+  for (const entry of evaluations) {
+    assert.equal(entry.expression.includes(SECRET), false, 'secret plaintext leaked into main-world evaluation');
+  }
+});
+
+test('observation paths pass storedSecretValues when isolated world creation succeeds', async () => {
+  const { controller, evaluations } = createObservationHarness({ failIsolatedWorld: false });
+
+  await controller.takeSnapshot(1);
+  await controller.readText(1, {});
+  await controller.find(1, { query: 'Submit' });
+
+  const isolatedWithSecret = evaluations.filter((entry) => entry.contextId === 7 && entry.expression.includes(SECRET));
+  assert.equal(isolatedWithSecret.length >= 3, true);
+  const mainWorldWithSecret = evaluations.filter((entry) => entry.contextId == null && entry.expression.includes(SECRET));
+  assert.equal(mainWorldWithSecret.length, 0);
+});
+
+test('child-session observation paths without an isolated world contextId do not receive storedSecretValues', async () => {
+  const { controller, evaluations } = createObservationHarness({ failIsolatedWorld: false, childSession: true });
+
+  await controller.takeSnapshot(1);
+  await controller.readText(1, {});
+  await controller.find(1, { query: 'Submit' });
+
+  const childSessionEvals = evaluations.filter((entry) => entry.target?.sessionId === 'child-1');
+  assert.equal(childSessionEvals.length > 0, true);
+  for (const entry of childSessionEvals) {
+    assert.equal(entry.contextId, undefined);
+    assert.equal(entry.expression.includes(SECRET), false, 'secret plaintext leaked into childSession main-world evaluation');
+  }
+});
+
+test('evaluateScoped retry falling back to main world does not pass storedSecretValues', async () => {
+  const { controller: readCtl, evaluations: readEvals } = createObservationHarness({ loseContextThenFallback: true });
+  const read = await readCtl.readText(1, {});
+  assert.equal(read.ok, true);
+  const readMainWorld = readEvals.filter((entry) => entry.contextId == null && entry.expression.includes(SECRET));
+  assert.equal(readMainWorld.length, 0);
+
+  const { controller: findCtl, evaluations: findEvals } = createObservationHarness({ loseContextThenFallback: true });
+  const found = await findCtl.find(1, { query: 'Submit' });
+  assert.equal(found.ok, true);
+  const findMainWorld = findEvals.filter((entry) => entry.contextId == null && entry.expression.includes(SECRET));
+  assert.equal(findMainWorld.length, 0);
+});
