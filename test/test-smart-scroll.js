@@ -91,11 +91,11 @@ test('ref scroll preserves requested distances and reports movement at boundarie
     assert.deepEqual(await position(), [400, 100, 300]);
     assert.deepEqual(await run(-100, -300), { ok: true, target: 'ref', moved: true });
     assert.deepEqual(await position(), [400, 0, 0]);
-    assert.deepEqual(await run(0, -300), { ok: true, target: 'window', moved: true });
-    assert.deepEqual(await position(), [100, 0, 0]);
+    assert.deepEqual(await run(0, -300), { ok: true, target: 'ref', moved: false });
+    assert.deepEqual(await position(), [400, 0, 0]);
     assert.deepEqual(await run(0, 1000), { ok: true, target: 'ref', moved: true });
-    assert.deepEqual(await position(), [100, 0, 600]);
-    assert.deepEqual(await run(0, 300), { ok: true, target: 'window', moved: true });
+    assert.deepEqual(await position(), [400, 0, 600]);
+    assert.deepEqual(await run(0, 300), { ok: true, target: 'ref', moved: false });
     assert.deepEqual(await position(), [400, 0, 600]);
     await page.evaluate(() => document.getElementById('outer').setAttribute('data-agy-ref', '2'));
     assert.deepEqual(await run(0, -300, 2), { ok: true, target: 'ref', moved: true });
