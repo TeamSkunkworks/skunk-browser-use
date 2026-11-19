@@ -95,6 +95,7 @@ export function modifierBits(modifiers) {
 const DIALOG_EXEMPT_METHODS = new Set(['Page.handleJavaScriptDialog', 'Target.getTargetInfo']);
 
 const LONG_LIVED_REQUEST_TYPES = new Set(['EventSource', 'WebSocket', 'Ping']);
+const OOPIF_NETWORK_RESOURCE_TYPES = new Set(['Document', 'XHR', 'Fetch', 'EventSource', 'WebSocket']);
 const FRAME_TARGET_TYPES = new Set(['iframe', 'page']);
 const WORKER_TARGET_TYPES = new Set(['worker', 'service_worker']);
 
@@ -104,6 +105,11 @@ function isFrameTargetType(type) {
 
 function isWorkerTargetType(type) {
   return WORKER_TARGET_TYPES.has(type);
+}
+
+function shouldTrackChildNetworkType(source, childSession, type) {
+  if (!source?.sessionId || !isFrameTargetType(childSession?.type)) return true;
+  return OOPIF_NETWORK_RESOURCE_TYPES.has(type);
 }
 
 function networkRequestKey(sessionId, requestId) {
@@ -3010,6 +3016,10 @@ export class CdpController {
           if (this.discardedRequestIds.has(requestKey)) return;
           const childSession = source.sessionId ? this.childSessions.get(source.sessionId) : null;
           if (source.sessionId && childSession?.type !== 'service_worker' && childSession?.documentLoaderId !== this.mainDocumentLoaderId) return;
+          if (!shouldTrackChildNetworkType(source, childSession, params?.type)) {
+            if (requestKey) this.discardedRequestIds.add(requestKey);
+            return;
+          }
           const isWorker = isWorkerTargetType(childSession?.type);
           const url = redactNetUrl(params?.request?.url || '');
           if (params?.type === 'Document') {
@@ -3047,6 +3057,10 @@ export class CdpController {
           if (this.discardedRequestIds.has(requestKey)) return;
           const childSession = source.sessionId ? this.childSessions.get(source.sessionId) : null;
           if (source.sessionId && childSession?.type !== 'service_worker' && childSession?.documentLoaderId !== this.mainDocumentLoaderId) return;
+          if (!this.pendingRequests?.has(requestKey) && !shouldTrackChildNetworkType(source, childSession, params?.type)) {
+            if (requestKey) this.discardedRequestIds.add(requestKey);
+            return;
+          }
           const isWorker = isWorkerTargetType(childSession?.type);
           const url = redactNetUrl(params?.response?.url || '');
           const status = params?.response?.status || '';
@@ -3068,6 +3082,7 @@ export class CdpController {
             this.noteRequestDone(requestKey);
             return;
           }
+          if (source.sessionId && isFrameTargetType(childSession?.type) && !this.pendingRequests?.has(requestKey)) return;
           const row = this.pendingRequests?.get(requestKey)?.row;
           if (method === 'Network.loadingFailed') {
             const status = params?.errorText || 'failed';

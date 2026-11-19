@@ -738,6 +738,31 @@ function startServer() {
       res.end('<!doctype html><script>setTimeout(() => fetch("/frame-api?token=frame-secret"), 50);</script>');
       return;
     }
+    if (pathname === '/oopif-pixel.gif') {
+      res.writeHead(200, { 'content-type': 'image/gif', 'cache-control': 'no-store' });
+      res.end(Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64'));
+      return;
+    }
+    if (pathname === '/oopif-noisy-host') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html><iframe src="http://b.test:${req.socket.localPort}/oopif-noisy-frame"></iframe>`);
+      return;
+    }
+    if (pathname === '/oopif-noisy-frame') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html><script>
+        let count = 0;
+        const loadPixel = () => {
+          const img = new Image();
+          img.src = '/oopif-pixel.gif?n=' + (++count);
+          window.__oopifPixelCount = count;
+        };
+        loadPixel();
+        setInterval(loadPixel, 40);
+        setTimeout(() => fetch('/frame-api?from=noisy'), 30);
+      </script>`);
+      return;
+    }
     if (pathname === '/secret-echo') {
       const chunks = [];
       req.on('data', (chunk) => chunks.push(chunk));
@@ -5700,6 +5725,39 @@ run('oopif: 교차 사이트 iframe의 fetch가 networkDetail에 상태 코드�
     assert.doesNotMatch(networkDetail, /token=/);
     const frameDocRows = networkDetail.split('\n').filter((line) => line.includes(`${frameOrigin}/oopif-frame`));
     assert.equal(frameDocRows.length, 1, `프레임 문서 요청이 중복 기록되었습니다:\n${networkDetail}`);
+  }, { args: ['--host-resolver-rules=MAP *.test 127.0.0.1'] }),
+);
+
+run('oopif: 교차 사이트 iframe이 이미지를 반복 로드해도 부모 waitForSettle이 quiet로 완료되고 이미지 요청은 networkDetail에 남지 않는다 (#1082)', () =>
+  withExtensionController('/quiet', async ({ page, extensionPage }) => {
+    const port = server.address().port;
+    const frameOrigin = `http://b.test:${port}`;
+    await page.goto(`http://a.test:${port}/oopif-noisy-host`);
+
+    await waitUntil(() => extensionPage.evaluate((origin) => {
+      const { ctl } = globalThis.__extWorkerTest;
+      return ctl.networkDetail().includes(`GET 200 ${origin}/frame-api`);
+    }, frameOrigin), '교차 사이트 iframe의 /frame-api 요청이 networkDetail에 기록되지 않았습니다');
+
+    await waitUntil(async () => {
+      const frame = page.frames().find((f) => f.url().includes('/oopif-noisy-frame'));
+      return frame ? await frame.evaluate(() => (window.__oopifPixelCount || 0) >= 3) : false;
+    }, '교차 사이트 iframe이 이미지를 반복 로드하지 않았습니다');
+
+    await page.bringToFront();
+    const since = await extensionPage.evaluate(() => Date.now());
+    await waitUntil(async () => {
+      const frame = page.frames().find((f) => f.url().includes('/oopif-noisy-frame'));
+      return frame ? await frame.evaluate(() => (window.__oopifPixelCount || 0) >= 6) : false;
+    }, 'since 이후에도 교차 사이트 iframe이 이미지를 반복 로드하지 않았습니다');
+    const { settleOutcome, networkDetail } = await extensionPage.evaluate(async (afterTs) => {
+      const { ctl, tabId } = globalThis.__extWorkerTest;
+      const settleOutcome = await ctl.waitForSettle(tabId, { since: afterTs, timeoutMs: 2500, quietMs: 200 });
+      return { settleOutcome, networkDetail: ctl.networkDetail() };
+    }, since);
+    assert.equal(settleOutcome, 'quiet', `이미지를 반복 로드하는 OOPIF 때문에 settle이 끝나지 않았습니다: ${settleOutcome}`);
+    assert.ok(!networkDetail.includes('/oopif-pixel.gif'), `OOPIF 이미지 요청이 networkDetail에 기록되었습니다:\n${networkDetail}`);
+    assert.ok(networkDetail.includes(`GET 200 ${frameOrigin}/frame-api`), networkDetail);
   }, { args: ['--host-resolver-rules=MAP *.test 127.0.0.1'] }),
 );
 
