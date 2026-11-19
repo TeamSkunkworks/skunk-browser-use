@@ -844,6 +844,67 @@ async function testBridgeLocalActionProtocol() {
   console.log('✓ denied local actions are refused by the bridge and allowed ones run.');
 }
 
+async function testBridgeRejectsWiderQueryScope() {
+  console.log('\n[TEST] the bridge rejects query_action messages that widen the run scope...');
+  const startedScopes = [];
+  setSessionFactory((msg) => {
+    startedScopes.push(msg.scope);
+    return {
+      turns: 0,
+      async start() {},
+      async ask() {
+        return { action: { action: 'snapshot' }, attempt: 1, usage: null, timings: { modelMs: 1 } };
+      },
+      async close() {},
+    };
+  });
+  const bridge = await startBridge(0);
+  const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/`, wsAuth(bridge.token));
+  await new Promise((resolve) => ws.on('open', resolve));
+  const query = (payload) => new Promise((resolve) => {
+    const onMessage = (data) => {
+      const msg = JSON.parse(data.toString());
+      if (msg.type === 'action_result' && msg.id === payload.id) {
+        ws.off('message', onMessage);
+        resolve(msg);
+      }
+    };
+    ws.on('message', onMessage);
+    ws.send(JSON.stringify({
+      type: 'query_action',
+      url: 'https://example.com',
+      goal: 'g',
+      interactiveElements: [],
+      ...payload,
+    }));
+  });
+  try {
+    const first = await query({ id: 'q-ro-1', runId: 'ro-run', scope: 'read-only', step: 1 });
+    assert.strictEqual(first.success, true);
+
+    const widened = await query({ id: 'q-ro-wider', runId: 'ro-run', scope: 'browser', step: 2 });
+    assert.strictEqual(widened.success, false);
+    assert.match(widened.error, /Scope "browser" is wider than the "read-only" scope of the run/);
+    assert.deepStrictEqual(startedScopes, ['read-only']);
+
+    const same = await query({ id: 'q-ro-same', runId: 'ro-run', scope: 'read-only', step: 2 });
+    assert.strictEqual(same.success, true);
+
+    const browserRun = await query({ id: 'q-br-1', runId: 'browser-run', scope: 'browser', step: 1 });
+    assert.strictEqual(browserRun.success, true);
+
+    const narrowed = await query({ id: 'q-br-narrow', runId: 'browser-run', scope: 'read-only', step: 2 });
+    assert.strictEqual(narrowed.success, true);
+  } finally {
+    resetSessionFactory();
+    ws.close();
+    bridge.server.close();
+    for (const client of wss.clients) client.terminate();
+    await closeAllSessions();
+  }
+  console.log('✓ wider query_action scopes are rejected while same or narrower scopes are allowed.');
+}
+
 async function testStoppedQueuedLocalActionNeverStarts() {
   console.log('\n[TEST] a local action queued behind a stop is rejected before its shell starts...');
   ensureMockAgy();
@@ -1273,6 +1334,7 @@ for (const fn of [
   testLocalReadsAreNotStalls,
   testLocalFailureRecovery,
   testBridgeLocalActionProtocol,
+  testBridgeRejectsWiderQueryScope,
   testStoppedQueuedLocalActionNeverStarts,
   testFailedLocalActionReportsFailure,
   testStoppedShellReportsFailure,
