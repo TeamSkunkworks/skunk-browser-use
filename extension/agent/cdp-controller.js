@@ -2913,6 +2913,7 @@ export class CdpController {
     }
     if (typeof chrome !== 'undefined' && chrome.tabs?.onRemoved?.addListener) {
       this._boundTabRemoved = (removedTabId) => {
+        this.storedSecretsByTab?.delete(removedTabId);
         this.forgetPopupTab(removedTabId);
       };
       chrome.tabs.onRemoved.addListener(this._boundTabRemoved);
@@ -5041,10 +5042,10 @@ export class CdpController {
     const entries = [];
     const seen = new Set();
     for (const stored of storedSecrets.values()) {
-      const allowedDomains = stored.domains?.length ? stored.domains : (stored.entryHost ? [stored.entryHost] : null);
-      if (!allowedDomains || !isSecretAllowedForUrl(allowedDomains, frameUrl)) continue;
-      for (const value of stored.values) {
-        const entry = stored.identity ? { value, ...stored.identity } : { value };
+      for (const item of stored.values.values()) {
+        const allowedDomains = item.domains?.length ? item.domains : (item.entryHost ? [item.entryHost] : null);
+        if (!allowedDomains || !isSecretAllowedForUrl(allowedDomains, frameUrl)) continue;
+        const entry = stored.identity ? { value: item.value, ...stored.identity } : { value: item.value };
         const key = JSON.stringify(entry);
         if (seen.has(key)) continue;
         seen.add(key);
@@ -5055,23 +5056,26 @@ export class CdpController {
   }
 
   rememberStoredSecrets(storedSecrets, marker, values, identity = null, domains = null, entryHost = '') {
+    const normalizedDomains = Array.isArray(domains) ? [...domains] : [];
+    const normalizedEntryHost = typeof entryHost === 'string' ? entryHost : '';
     for (const value of values || []) {
       if (!value) continue;
       let stored = storedSecrets.get(marker);
       if (!stored) {
         stored = {
-          values: new Set(),
+          values: new Map(),
           identity: identity || null,
-          domains: Array.isArray(domains) ? [...domains] : [],
-          entryHost: typeof entryHost === 'string' ? entryHost : '',
         };
         storedSecrets.set(marker, stored);
-      } else {
-        if (identity) stored.identity = identity;
-        if (Array.isArray(domains)) stored.domains = [...domains];
-        if (typeof entryHost === 'string' && entryHost) stored.entryHost = entryHost;
+      } else if (identity) {
+        stored.identity = identity;
       }
-      stored.values.add(value);
+      const scopeKey = JSON.stringify([value, normalizedDomains, normalizedEntryHost]);
+      stored.values.set(scopeKey, {
+        value,
+        domains: normalizedDomains,
+        entryHost: normalizedEntryHost,
+      });
     }
   }
 

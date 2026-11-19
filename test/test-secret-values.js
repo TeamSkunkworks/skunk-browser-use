@@ -746,3 +746,65 @@ test('storedSecretsByTab clears on top-level Page.frameNavigated and stays on ch
     globalThis.chrome = previousChrome;
   }
 });
+
+test('rememberStoredSecrets keeps domain and entryHost scope per secret value on the same marker', () => {
+  const controller = new CdpController();
+  const stored = new Map();
+  controller.storedSecretsByTab.set(1, stored);
+  controller.rememberStoredSecrets(stored, 'm1', ['pw-secret-1'], { tag: 'input', id: 'pw' }, ['a.example'], 'a.example');
+  controller.rememberStoredSecrets(stored, 'm1', ['pw-secret-2'], { tag: 'input', id: 'pw' }, ['c.example'], 'c.example');
+  controller.rememberStoredSecrets(stored, 'm1', ['pw-secret-3'], { tag: 'input', id: 'pw' }, [], 'd.example');
+
+  assert.deepEqual(
+    controller.storedSecretValuesForTab(1, 'https://a.example/login').map((entry) => entry.value),
+    ['pw-secret-1'],
+  );
+  assert.deepEqual(
+    controller.storedSecretValuesForTab(1, 'https://c.example/login').map((entry) => entry.value),
+    ['pw-secret-2'],
+  );
+  assert.deepEqual(
+    controller.storedSecretValuesForTab(1, 'https://d.example/login').map((entry) => entry.value),
+    ['pw-secret-3'],
+  );
+  assert.deepEqual(controller.storedSecretValuesForTab(1, 'https://other.example/login'), []);
+});
+
+test('storedSecretsByTab clears when a tab is closed via chrome.tabs.onRemoved', async () => {
+  const previousChrome = globalThis.chrome;
+  const removedListeners = [];
+  globalThis.chrome = {
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: async () => ({}),
+      onEvent: { addListener: () => {}, removeListener: () => {} },
+      onDetach: { addListener: () => {}, removeListener: () => {} },
+    },
+    tabs: {
+      onCreated: { addListener: () => {}, removeListener: () => {} },
+      onRemoved: { addListener: (fn) => removedListeners.push(fn), removeListener: () => {} },
+    },
+  };
+  try {
+    const controller = new CdpController();
+    await controller.beginSession(1);
+    const storedTab1 = new Map();
+    controller.storedSecretsByTab.set(1, storedTab1);
+    controller.rememberStoredSecrets(storedTab1, 'm1', [SECRET], null, ['login.example.com']);
+    const storedTab2 = new Map();
+    controller.storedSecretsByTab.set(2, storedTab2);
+    controller.rememberStoredSecrets(storedTab2, 'm2', [OTHER], null, ['login.example.com']);
+
+    assert.equal(controller.storedSecretValuesForTab(1, LOGIN).length, 1);
+    assert.equal(controller.storedSecretValuesForTab(2, LOGIN).length, 1);
+
+    removedListeners[0](1);
+    assert.equal(controller.storedSecretsByTab.has(1), false);
+    assert.equal(controller.storedSecretValuesForTab(1, LOGIN).length, 0);
+    assert.equal(controller.storedSecretsByTab.has(2), true);
+    assert.equal(controller.storedSecretValuesForTab(2, LOGIN).length, 1);
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+});
