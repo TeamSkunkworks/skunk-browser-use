@@ -1,7 +1,7 @@
 import { formatConsoleRow, formatNetworkRow, isUploadPathAllowed } from './cdp-controller.js';
 import { ignoreErrorAsync } from './ignore-error.js';
 import { hashText, pageSignature, stallSignature } from './page-fingerprint.js';
-import { clipSnippet, clipText, publicPageUrl } from './page-tools.js';
+import { clipSnippet, clipText, formatDownloadContent, MAX_DOWNLOAD_BYTES, parseExtractedTableDetail, parseReadDetail, publicPageUrl, utf8ByteLength } from './page-tools.js';
 import { applyBridgeMetrics, createStepMetric, summarizeRunMetrics } from './run-metrics.js';
 import { LOCAL_ACTIONS, normalizeExecScope } from './exec-scope.js';
 import { modelScreenAllowed, modelScreenFrameFits, shouldSendModelFrame } from './screen-capture.js';
@@ -149,6 +149,7 @@ const RETRY_REASON_MESSAGES = Object.freeze({
   pdf_failed: '페이지 PDF 생성에 실패했습니다 (pdf_failed). 페이지 상태를 확인한 뒤 다시 시도하세요.',
   download_failed: '파일 다운로드 저장에 실패했습니다 (download_failed). 대상 페이지나 권한을 확인해 다시 시도하세요.',
   no_table: '추출할 표를 찾지 못했습니다 (no_table). 다른 영역이나 read 액션을 사용하세요.',
+  no_source_result: '이번 실행에서 먼저 성공한 extract_table 또는 read 결과가 없어 저장하지 못했습니다 (no_source_result). 먼저 표 추출이나 읽기를 실행하세요.',
   bad_format: '지원하지 않는 출력 형식입니다 (bad_format). 유효한 format 값을 지정하세요.',
   invalid_cursor: '유효하지 않은 커서 값입니다 (invalid_cursor). 이전 결과의 커서나 처음 위치로 다시 읽으세요.',
   mcp_host_not_allowed: 'MCP 목표에서 허용되지 않은 호스트입니다 (mcp_host_not_allowed). 허용된 도메인에서 진행하세요.',
@@ -478,6 +479,7 @@ export class AgentLoop {
     this.stallActionKeys = [];
     this.lastResults = [];
     this.lastResultByAction = {};
+    this.lastDownloadSources = { extract_table: null, read: null };
     this.totalTokens = 0;
     this.panelShotTimeouts = 0;
     this.panelShotPending = false;
@@ -1005,6 +1007,7 @@ export class AgentLoop {
     this.stallActionKeys = [];
     this.lastResults = [];
     this.lastResultByAction = {};
+    this.lastDownloadSources = { extract_table: null, read: null };
     this.totalTokens = 0;
     this.lastElements = [];
     this.activeReplay = resume ? null : normalizeReplayPath(replayPath);
@@ -2252,16 +2255,22 @@ export class AgentLoop {
       case 'read_network':
         return { ok: true, detail: this.cdpController.networkDetail?.() || '(empty)' };
 
-      case 'read':
-        return this.cdpController.readText(tabId, {
+      case 'read': {
+        const result = await this.cdpController.readText(tabId, {
           ref: action.ref,
           cursor: action.cursor || '',
           maxLength: action.maxLength,
           ...frame,
         });
+        if (result?.ok) {
+          const parsed = parseReadDetail(result.detail);
+          if (parsed) this.lastDownloadSources.read = parsed;
+        }
+        return result;
+      }
 
-      case 'extract_table':
-        return this.cdpController.extractTable(tabId, {
+      case 'extract_table': {
+        const result = await this.cdpController.extractTable(tabId, {
           ref: action.ref,
           cursor: action.cursor || '',
           maxRows: action.maxRows,
@@ -2269,6 +2278,12 @@ export class AgentLoop {
           format: action.format,
           ...frame,
         });
+        if (result?.ok) {
+          const parsed = parseExtractedTableDetail(result.detail);
+          if (parsed) this.lastDownloadSources.extract_table = parsed;
+        }
+        return result;
+      }
 
       case 'wait':
         return this.cdpController.waitFor(tabId, {
@@ -2298,6 +2313,24 @@ export class AgentLoop {
           filename: action.filename,
           maxBytes: action.maxBytes,
         });
+
+      case 'save_download': {
+        if (this.secretVault.entries.length) return { ok: false, reason: 'secret_values_registered' };
+        const source = String(action.source || '').trim().toLowerCase();
+        if (source !== 'extract_table' && source !== 'read') return { ok: false, reason: 'bad_args' };
+        const format = String(action.format || '').trim().toLowerCase();
+        if (!['csv', 'tsv', 'json', 'md'].includes(format)) return { ok: false, reason: 'bad_format' };
+        const data = this.lastDownloadSources?.[source];
+        if (!data) return { ok: false, reason: 'no_source_result' };
+        const content = formatDownloadContent(source, data, format);
+        if (content == null) return { ok: false, reason: 'bad_format' };
+        if (utf8ByteLength(content) > MAX_DOWNLOAD_BYTES) return { ok: false, reason: 'size_limit_exceeded' };
+        return this.cdpController.saveDownload(tabId, {
+          content,
+          format,
+          filename: action.filename,
+        });
+      }
 
       case 'history': {
         const go = String(action.go || '').toLowerCase();

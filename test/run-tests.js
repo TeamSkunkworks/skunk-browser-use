@@ -19,7 +19,8 @@ import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
 import { maskSensitiveText, maskSensitivePlainText, sensitiveFieldFlags, sensitiveValueFlags, labelHelpersSource, getSnapshotScript, composePageText, formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
-import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capText, capTextOnce, capTextWithin, textHelpersSource, serializePageValue, countPdfPages, sanitizePdfFilename, decodeBase64Pdf, MAX_PDF_BYTES } from '../extension/agent/page-tools.js';
+import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capText, capTextOnce, capTextWithin, textHelpersSource, serializePageValue, countPdfPages, sanitizeDownloadFilename, sanitizePdfFilename, decodeBase64Pdf, MAX_PDF_BYTES, MAX_DOWNLOAD_BYTES } from '../extension/agent/page-tools.js';
+import { createSecretVault } from '../extension/secret-values.js';
 import { buildExtractTableScript, formatExtractedTable } from '../extension/agent/cdp-controller.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
 import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature, stallSignature, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE, FAILURE_REASON_CAP } from '../extension/agent/agent-loop.js';
@@ -2814,7 +2815,7 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)`;
     scroll: {}, press_key: { key: 'Enter' }, hover: { ref: 1 }, navigate: { url: 'https://example.com' }, find: { query: 'a' },
     list_tabs: {}, switch_tab: { tabId: 1 }, new_tab: { url: 'https://example.com' }, close_tab: {}, javascript: { code: 'return 1' },
     read_console: {}, read_network: {}, dialog: { accept: true }, read: {}, wait: { text: 'Ready' }, history: { go: 'back' },
-    find_search: {}, list_tools: {}, call_tool: { tool: 'add' }, save_pdf: {}, done: { message: 'ok' },
+    find_search: {}, list_tools: {}, call_tool: { tool: 'add' }, save_pdf: {}, save_download: { source: 'extract_table', format: 'csv' }, done: { message: 'ok' },
   };
   const allowed = Object.keys(minimalArgs);
   for (const act of allowed) {
@@ -20889,6 +20890,175 @@ async function testSavePdfAction() {
   console.log('✓ save_pdf action, page counting, filename sanitization and size limits verified.');
 }
 
+async function testSaveDownloadAction() {
+  console.log('\n[TEST] save_download validation, source restriction, formula guard, size cap and secret refusal...');
+
+  const browserSchema = actionSchemaFor('browser');
+  assert.ok(browserSchema.properties.action.enum.includes('save_download'));
+  assert.ok(!browserSchema.properties.action.enum.includes('shell'));
+  assert.ok(!browserSchema.properties.action.enum.includes('write_file'));
+
+  const validTableCsv = extractAndValidateAction(JSON.stringify({
+    action: 'save_download',
+    source: 'EXTRACT_TABLE',
+    format: 'CSV',
+    filename: 'report:2026/11',
+    reason: 'Save extracted table',
+  }), 'browser');
+  assert.strictEqual(validTableCsv.action, 'save_download');
+  assert.strictEqual(validTableCsv.source, 'extract_table');
+  assert.strictEqual(validTableCsv.format, 'csv');
+  assert.strictEqual(validTableCsv.filename, 'report:2026/11');
+
+  assert.throws(() => extractAndValidateAction(JSON.stringify({ action: 'save_download', format: 'csv' })));
+  assert.throws(() => extractAndValidateAction(JSON.stringify({ action: 'save_download', source: 'literal', format: 'csv' })));
+  assert.throws(() => extractAndValidateAction(JSON.stringify({ action: 'save_download', source: 'read', format: 'xlsx' })));
+
+  assert.strictEqual(sanitizeDownloadFilename('path/to:file?.csv', 'csv'), 'path_to_file_.csv');
+  assert.strictEqual(sanitizeDownloadFilename('summary', 'md'), 'summary.md');
+  assert.strictEqual(sanitizeDownloadFilename('', 'json', 'Sales Report'), 'Sales Report.json');
+
+  const savedCalls = [];
+  const cdp = new CdpController();
+  const previousChrome = globalThis.chrome;
+  const previousDocument = globalThis.document;
+  const previousCreateObjectURL = globalThis.URL?.createObjectURL;
+  const previousRevokeObjectURL = globalThis.URL?.revokeObjectURL;
+  const downloadedBlobs = [];
+  globalThis.chrome = {
+    ...previousChrome,
+    tabs: { get: async () => ({ id: 42, url: 'https://example.com/table?token=abc', title: 'Example Table' }) },
+  };
+  globalThis.URL.createObjectURL = (blob) => {
+    downloadedBlobs.push({ blob });
+    return 'blob:save-download-test';
+  };
+  globalThis.URL.revokeObjectURL = () => {};
+  globalThis.document = {
+    createElement: () => ({
+      href: '',
+      download: '',
+      click() {
+        downloadedBlobs[downloadedBlobs.length - 1].filename = this.download;
+      },
+      remove() {},
+    }),
+    body: { appendChild: () => {} },
+  };
+
+  try {
+    const loop = new AgentLoop({
+      isScheduled: true,
+      scope: 'browser',
+      cdpController: {
+        extractTable: async () => ({
+          ok: true,
+          detail: 'source=page format=tsv rows=1-2 of 2 end\nName\tFormula\tAmount\nAlice\t=SUM(A1)\t-42.5\nBob\t+cmd\t+10%',
+        }),
+        readText: async () => ({
+          ok: true,
+          detail: 'source=page offset=0 length=16 end\n=1+1\nNormal line',
+        }),
+        saveDownload: async (tabId, params) => {
+          savedCalls.push({ tabId, ...params });
+          return cdp.saveDownload(tabId, params);
+        },
+      },
+    });
+    loop.targetTabId = 42;
+
+    assert.deepEqual(
+      await loop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv', text: 'arbitrary' }, null),
+      { ok: false, reason: 'no_source_result' },
+    );
+    assert.strictEqual(savedCalls.length, 0);
+
+    const staleLoop = new AgentLoop({
+      cdpController: {
+        extractTable: async () => ({ ok: true, detail: 'stale: the table changed' }),
+        readText: async () => ({ ok: true, detail: 'stale: the page changed' }),
+        saveDownload: async () => ({ ok: true, detail: 'ok' }),
+      },
+    });
+    await staleLoop.dispatchAction({ action: 'extract_table' }, null);
+    await staleLoop.dispatchAction({ action: 'read' }, null);
+    assert.deepEqual(
+      await staleLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null),
+      { ok: false, reason: 'no_source_result' },
+    );
+    assert.deepEqual(
+      await staleLoop.dispatchAction({ action: 'save_download', source: 'read', format: 'md' }, null),
+      { ok: false, reason: 'no_source_result' },
+    );
+
+    const tableRes = await loop.dispatchAction({ action: 'extract_table' }, null);
+    assert.strictEqual(tableRes.ok, true);
+
+    const csvRes = await loop.dispatchAction({
+      action: 'save_download',
+      source: 'extract_table',
+      format: 'csv',
+      filename: 'bad/name:1',
+      text: 'should_never_be_saved',
+    }, null);
+    assert.strictEqual(csvRes.ok, true);
+    assert.strictEqual(savedCalls[0].content, "Name,Formula,Amount\r\nAlice,'=SUM(A1),-42.5\r\nBob,'+cmd,+10%");
+    assert.strictEqual(downloadedBlobs[0].filename, 'bad_name_1.csv');
+
+    const mdRes = await loop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'md' }, null);
+    assert.strictEqual(mdRes.ok, true);
+    assert.strictEqual(savedCalls[1].content, '| Name | Formula | Amount |\n| --- | --- | --- |\n| Alice | =SUM(A1) | -42.5 |\n| Bob | +cmd | +10% |');
+
+    const jsonRes = await loop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'json' }, null);
+    assert.strictEqual(jsonRes.ok, true);
+    assert.deepEqual(JSON.parse(savedCalls[2].content), {
+      headers: ['Name', 'Formula', 'Amount'],
+      rows: [['Alice', '=SUM(A1)', '-42.5'], ['Bob', '+cmd', '+10%']],
+    });
+
+    await loop.dispatchAction({ action: 'read' }, null);
+    const readTsvRes = await loop.dispatchAction({ action: 'save_download', source: 'read', format: 'tsv' }, null);
+    assert.strictEqual(readTsvRes.ok, true);
+    assert.strictEqual(savedCalls[3].content, "'=1+1\r\nNormal line");
+
+    loop.secretVault = createSecretVault([{ name: 'pw', value: 'super-secret', domains: ['example.com'] }]);
+    assert.deepEqual(
+      await loop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null),
+      { ok: false, reason: 'secret_values_registered' },
+    );
+    loop.secretVault = createSecretVault([]);
+
+    const oversizedLoop = new AgentLoop({
+      cdpController: {
+        readText: async () => ({
+          ok: true,
+          detail: `source=page offset=0 length=${MAX_DOWNLOAD_BYTES + 10} end\n${'a'.repeat(MAX_DOWNLOAD_BYTES + 10)}`,
+        }),
+        saveDownload: async () => {
+          throw new Error('should not be called');
+        },
+      },
+    });
+    await oversizedLoop.dispatchAction({ action: 'read' }, null);
+    assert.deepEqual(
+      await oversizedLoop.dispatchAction({ action: 'save_download', source: 'read', format: 'md' }, null),
+      { ok: false, reason: 'size_limit_exceeded' },
+    );
+
+    const directOversized = await cdp.saveDownload(42, { content: 'a'.repeat(MAX_DOWNLOAD_BYTES + 1), format: 'md' });
+    assert.deepEqual(directOversized, { ok: false, reason: 'size_limit_exceeded' });
+  } finally {
+    globalThis.chrome = previousChrome;
+    globalThis.document = previousDocument;
+    if (previousCreateObjectURL !== undefined) globalThis.URL.createObjectURL = previousCreateObjectURL;
+    else delete globalThis.URL.createObjectURL;
+    if (previousRevokeObjectURL !== undefined) globalThis.URL.revokeObjectURL = previousRevokeObjectURL;
+    else delete globalThis.URL.revokeObjectURL;
+  }
+
+  console.log('✓ save_download validation, source restriction, formula guard, size cap and secret refusal verified.');
+}
+
 function testScrollRefCrossesShadowBoundaries() {
   const runScrollRef = (ref, dy, rootDocument, windowObj) => {
     const script = buildScrollRefScript(ref, 0, dy);
@@ -22239,6 +22409,7 @@ const TEST_SUITES = [
     testRunHistorySearchAndFormatting,
     testModifierBits,
     testSavePdfAction,
+    testSaveDownloadAction,
     testScrollRefCrossesShadowBoundaries,
     testDragFailureReleasesAtLastMove,
   ]],

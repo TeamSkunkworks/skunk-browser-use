@@ -3,7 +3,7 @@ import { bytesFromBase64, jpegPixelSize } from './gif-frames.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from './ignore-error.js';
 import { createInteractionScope } from './interaction-scope.js';
 import { getPageFingerprintScript, PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
-import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, countPdfPages, decodeBase64Pdf, formatSearchDetail, formatToolsDetail, MAX_PDF_BYTES, pageTextCapInline, sanitizePdfFilename, saveBlobToFile, sliceRead, sliceTable, textHelpersSource } from './page-tools.js';
+import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, countPdfPages, decodeBase64Pdf, DOWNLOAD_MIME_TYPES, formatSearchDetail, formatToolsDetail, MAX_DOWNLOAD_BYTES, MAX_PDF_BYTES, pageTextCapInline, sanitizeDownloadFilename, sanitizePdfFilename, saveBlobToFile, sliceRead, sliceTable, textHelpersSource, utf8ByteLength } from './page-tools.js';
 import { MODEL_SCREEN_JPEG_QUALITY, MODEL_SCREEN_MAX_SIDE, modelScreenFrameFits } from './screen-capture.js';
 import { createSecretVault, isSecretAllowedForUrl } from '../secret-values.js';
 
@@ -6336,5 +6336,43 @@ export class CdpController {
         return { ok: false, reason: err?.message || 'pdf_failed' };
       }
     });
+  }
+
+  async saveDownload(tabId, { content, format, filename, maxBytes } = {}) {
+    const fmt = String(format || '').trim().toLowerCase();
+    const mimeType = DOWNLOAD_MIME_TYPES[fmt];
+    if (!mimeType) return { ok: false, reason: 'bad_format' };
+    if (typeof content !== 'string') return { ok: false, reason: 'no_source_result' };
+    const byteLength = utf8ByteLength(content);
+    const byteLimit = clampInt(maxBytes, 1, MAX_DOWNLOAD_BYTES, MAX_DOWNLOAD_BYTES);
+    if (byteLength > byteLimit) {
+      return { ok: false, reason: 'size_limit_exceeded' };
+    }
+    let targetUrl = '';
+    let targetTitle = '';
+    if (typeof chrome !== 'undefined' && chrome.tabs?.get && Number.isInteger(tabId)) {
+      const tab = await ignoreErrorAsync(() => chrome.tabs.get(tabId), null);
+      if (tab) {
+        targetUrl = tab.url || '';
+        targetTitle = tab.title || '';
+      }
+    }
+    const safeName = sanitizeDownloadFilename(filename, fmt, targetTitle);
+    const blob = typeof Blob !== 'undefined'
+      ? new Blob([content], { type: mimeType })
+      : (typeof Buffer !== 'undefined' ? Buffer.from(content, 'utf8') : content);
+    if (!saveBlobToFile(blob, safeName)) return { ok: false, reason: 'download_failed' };
+    const downloadEntry = {
+      guid: `download-${Date.now()}`,
+      filename: safeName,
+      url: redactNetUrl(targetUrl),
+      state: 'unconfirmed',
+      received: 0,
+      total: byteLength,
+    };
+    this.downloads.push(downloadEntry);
+    if (this.downloads.length > 20) this.downloads.shift();
+    const detail = [downloadEntry.state, downloadEntry.filename, downloadEntry.url].filter(Boolean).join(' ');
+    return { ok: true, detail };
   }
 }
