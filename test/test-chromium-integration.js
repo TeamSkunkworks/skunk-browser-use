@@ -2423,6 +2423,41 @@ document.getElementById('pw').addEventListener('input', (e) => {
   }),
 );
 
+run('빈 입력칸으로 교체될 때 같은 값을 가진 기존 무관한 필드에 ref나 비밀 마커를 붙이지 않는다 (#1102)', async () => {
+  for (const useSecret of [false, true]) {
+    await withController(`/replace-empty-unrelated-${useSecret ? 'secret' : 'plain'}`, async ({ page, ctl }) => {
+      await page.setContent(`<input id="a" aria-label="도시">
+<script>
+document.getElementById('a').addEventListener('input', (e) => {
+  const next = document.createElement('input');
+  next.id = 'a2';
+  next.setAttribute('aria-label', '도시');
+  e.target.replaceWith(next);
+});
+</script>`);
+      if (useSecret) {
+        ctl.secretVault = createSecretVault([{ name: 'city', value: 'Seoul', domains: [] }]);
+      }
+      await ctl.takeSnapshot(TAB_ID);
+      const refs = await readRefs(page);
+      await page.evaluate(() => {
+        const unrelated = document.createElement('input');
+        unrelated.id = 'city2';
+        unrelated.setAttribute('aria-label', '배송지 도시');
+        unrelated.value = 'Seoul';
+        document.body.appendChild(unrelated);
+      });
+
+      const result = await ctl.type(TAB_ID, { ref: refs.a, text: useSecret ? '{{secret:city}}' : 'Seoul' });
+      assert.deepEqual(result, { ok: false, reason: 'not_applied' });
+      assert.equal(await page.inputValue('#a2'), '');
+      assert.equal(await page.getAttribute('#a2', 'data-agy-ref'), null);
+      assert.equal(await page.getAttribute('#city2', 'data-agy-ref'), null);
+      assert.equal(await page.getAttribute('#city2', 'data-agy-secret-input'), null);
+    });
+  }
+});
+
 run('속성 없는 입력칸이 input 이벤트에서 교체돼도 성공을 반환하고 ref와 마스킹을 유지한다 (#986)', () =>
   withController('/secret-replace-plain-input', async ({ page, ctl }) => {
     await page.setContent(`<input class="plain-focused">
