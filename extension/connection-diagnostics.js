@@ -89,6 +89,7 @@ function usageRow({ status, latest }) {
 
 function budgetRow({ status, manual }, tokenBudget) {
   if (!tokenBudget) return row('budget', 'ok', t('diag.budget.none'));
+  if (status === 'off') return row('budget', 'skip', t('diag.usage.historyOff'));
   if (status === 'error') return row('budget', 'skip', t('diag.usage.readFailed'));
   const used = manual?.lastTurnTokens;
   if (!Number.isFinite(used)) {

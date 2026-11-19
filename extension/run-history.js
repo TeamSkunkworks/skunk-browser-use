@@ -264,7 +264,7 @@ export function summarizeThread(thread) {
       durationMs: Math.max(0, updatedAt - startedAt),
       totalTokens: sum(tokenRows, (row) => row.totalTokens),
       hasTokens: tokenRows.length > 0,
-    lastTurnTokens: lastRow?.hasTokens ? Number(lastRow.totalTokens) || 0 : null,
+      lastTurnTokens: lastRow?.hasTokens ? Number(lastRow.totalTokens) || 0 : null,
       result: headChars(rows.map((row) => `#${row.index} ${row.input}: ${row.result || row.status}`).join('\n'), SEARCH_RESULT_CHARS),
       domains: [],
       searchText: rows.map((row) => headChars(row.input, SEARCH_TURN_CHARS)).join('\n').toLowerCase(),

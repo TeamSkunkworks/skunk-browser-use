@@ -296,6 +296,7 @@ test('skips usage and budget when run history is turned off', async () => {
   }));
   assert.equal(rows.usage.state, 'skip');
   assert.equal(rows.budget.state, 'skip');
+  assert.equal(rows.budget.value, t('diag.usage.historyOff'));
 });
 
 test('fails the usage row and skips the budget row when run history cannot be read', async () => {
