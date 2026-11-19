@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 교차 사이트 iframe(OOPIF) 문서 요청 중복 제거를 이벤트 도착 순서와 무관하게 대칭으로 처리해 자식 이벤트가 먼저 와도 한 행만 남기고 소유 세션 정보를 유지하도록 수정했습니다. (#1083)
 - 스톨 판정 서명에 관찰 대상 요소의 `aria-invalid`·`aria-sort`와 `placeholder` 단독 변화를 반영해 이 속성만 바뀐 스텝을 무변화로 오인하지 않도록 수정했습니다. (#1078)
 - 교차 사이트 iframe(OOPIF) 자식 세션에서 `Document`·`XHR`·`Fetch`·`EventSource`·`WebSocket`만 `read_network`와 안정화 대기에 반영하고 이미지·스크립트·비콘 등은 제외하도록 수정했습니다. (#1082)
 

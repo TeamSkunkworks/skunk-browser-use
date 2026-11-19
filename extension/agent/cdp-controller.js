@@ -2759,9 +2759,9 @@ export class CdpController {
   }
 
   isDuplicateChildDocumentRequest(sessionId, isWorker, params) {
-    if (!sessionId || isWorker || params?.type !== 'Document' || !params?.requestId) return false;
+    if (isWorker || params?.type !== 'Document' || !params?.requestId) return false;
     const owner = this.documentRequestSessions?.get(params.requestId);
-    return owner !== undefined && owner !== sessionId;
+    return owner !== undefined && owner !== (sessionId || '');
   }
 
   noteRequestStart(requestId, type, row, { worker = false, sessionId = '' } = {}) {
