@@ -9774,6 +9774,495 @@ async function testDialogOpeningRacesInputAndAvoidsEvaluateOnSnapshot() {
   }
   console.log('✓ Dialog opening races input and snapshot avoids evaluate.');
 }
+async function testPopupTabDialogDetectionAndCleanup() {
+  console.log('\n[TEST] Popup tab dialog interrupts parent commands, targets popup on acknowledge, and clears on close...');
+  const previous = globalThis.chrome;
+  let eventListener = null;
+  let tabCreatedListener = null;
+  let tabRemovedListener = null;
+  const attached = new Set();
+  const detached = [];
+  const commandLog = [];
+  let heldEvalCb = null;
+  globalThis.chrome = {
+    runtime: { lastError: null },
+    tabs: {
+      query: async () => [{ id: 4 }],
+      get: async (id) => ({ id, url: 'http://example.com', title: 'Parent' }),
+      onCreated: {
+        addListener(fn) { tabCreatedListener = fn; },
+        removeListener() { tabCreatedListener = null; },
+      },
+      onRemoved: {
+        addListener(fn) { tabRemovedListener = fn; },
+        removeListener() { tabRemovedListener = null; },
+      },
+    },
+    debugger: {
+      attach: async (target) => { attached.add(target.tabId); },
+      detach: async (target) => {
+        attached.delete(target.tabId);
+        detached.push(target.tabId);
+      },
+      sendCommand: (target, method, params, cb) => {
+        commandLog.push({ target, method, params });
+        if (method === 'Runtime.evaluate' && target.tabId === 4) {
+          heldEvalCb = cb;
+          return;
+        }
+        cb({});
+      },
+      onEvent: {
+        addListener(fn) { eventListener = fn; },
+        removeListener() { eventListener = null; },
+      },
+    },
+  };
+  try {
+    const cdp = new CdpController();
+    cdp.commandTimeoutMs = 1000;
+    await cdp.beginSession(4);
+    assert.ok(tabCreatedListener && tabRemovedListener);
+
+    tabCreatedListener({ id: 12, openerTabId: 4 });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(attached.has(12), 'popup tab should be attached');
+    assert.ok(commandLog.some((c) => c.target.tabId === 12 && c.method === 'Page.enable'));
+
+    const inflightEval = cdp.runPageScript(4, { code: '1+1' });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(heldEvalCb, 'parent evaluate should be in flight');
+
+    eventListener({ tabId: 12 }, 'Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: 'Popup confirm?',
+      url: 'https://user:pass@popup.example.com/pay?token=secret#frag',
+    });
+    const evalOutcome = await inflightEval;
+    assert.strictEqual(evalOutcome.ok, true);
+    assert.strictEqual(evalOutcome.dialog, true);
+    assert.strictEqual(evalOutcome.tabId, 12);
+    assert.strictEqual(evalOutcome.url, 'https://popup.example.com/pay');
+    assert.ok(evalOutcome.detail.includes('[tab 12: https://popup.example.com/pay]'));
+    assert.strictEqual(cdp.pendingDialog?.message, 'Popup confirm?');
+
+    const blocked = await cdp.runPageScript(4, { code: '1+1' });
+    assert.strictEqual(blocked.ok, false);
+    assert.strictEqual(blocked.reason, 'dialog_open');
+    assert.strictEqual(blocked.tabId, 12);
+    assert.strictEqual(blocked.url, 'https://popup.example.com/pay');
+    assert.ok(blocked.detail.includes('[tab 12: https://popup.example.com/pay]'));
+
+    const snap = await cdp.takeSnapshot(4, { vision: false });
+    assert.deepStrictEqual(snap.blockingDialog, {
+      type: 'confirm',
+      message: 'Popup confirm?',
+      tabId: 12,
+      url: 'https://popup.example.com/pay',
+    });
+
+    const ack = await cdp.acknowledgeDialog(4, false);
+    assert.strictEqual(ack.ok, true);
+    assert.strictEqual(ack.detail, 'dismissed');
+    const handleCmd = commandLog.find((c) => c.method === 'Page.handleJavaScriptDialog');
+    assert.strictEqual(handleCmd?.target.tabId, 12);
+    assert.strictEqual(handleCmd?.params.accept, false);
+    assert.strictEqual(cdp.pendingDialog, null);
+
+    eventListener({ tabId: 12 }, 'Page.javascriptDialogOpening', { type: 'alert', message: 'Closing soon' });
+    assert.strictEqual(cdp.pendingDialog?.message, 'Closing soon');
+    tabRemovedListener(12);
+    assert.strictEqual(cdp.pendingDialog, null);
+
+    tabCreatedListener({ id: 15, openerTabId: 4 });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(attached.has(15));
+
+    if (heldEvalCb) heldEvalCb({ result: { value: { ok: true, value: 2 } } });
+    await cdp.endSession();
+    assert.ok(detached.includes(15), 'endSession should detach popup tabs');
+  } finally {
+    globalThis.chrome = previous;
+  }
+  console.log('✓ Popup tab dialog interrupts parent commands, targets popup on acknowledge, and clears on close.');
+}
+async function testConcurrentMainAndPopupDialogsKeepRemainingPending() {
+  console.log('\n[TEST] Concurrent main and popup dialogs keep the unhandled dialog pending...');
+  const previous = globalThis.chrome;
+  let eventListener = null;
+  let tabCreatedListener = null;
+  const commandLog = [];
+  globalThis.chrome = {
+    runtime: { lastError: null },
+    tabs: {
+      query: async () => [{ id: 4 }],
+      get: async (id) => ({ id, url: 'http://example.com', title: 'Parent' }),
+      onCreated: {
+        addListener(fn) { tabCreatedListener = fn; },
+        removeListener() { tabCreatedListener = null; },
+      },
+      onRemoved: {
+        addListener() {},
+        removeListener() {},
+      },
+    },
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: (target, method, params, cb) => {
+        commandLog.push({ target, method, params });
+        cb({});
+      },
+      onEvent: {
+        addListener(fn) { eventListener = fn; },
+        removeListener() { eventListener = null; },
+      },
+    },
+  };
+  try {
+    const cdp = new CdpController();
+    cdp.commandTimeoutMs = 1000;
+    await cdp.beginSession(4);
+    tabCreatedListener({ id: 12, openerTabId: 4 });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    eventListener({ tabId: 4 }, 'Page.javascriptDialogOpening', { type: 'alert', message: 'Main alert' });
+    eventListener({ tabId: 12 }, 'Page.javascriptDialogOpening', { type: 'confirm', message: 'Popup confirm?' });
+    assert.strictEqual(cdp.pendingDialog?.message, 'Popup confirm?');
+
+    const firstAck = await cdp.acknowledgeDialog(4, false);
+    assert.strictEqual(firstAck.ok, true);
+    assert.strictEqual(commandLog.filter((c) => c.method === 'Page.handleJavaScriptDialog').at(-1)?.target.tabId, 12);
+
+    assert.strictEqual(cdp.pendingDialog?.message, 'Main alert');
+    assert.strictEqual(cdp.hasBlockingDialog(), true);
+
+    await assert.rejects(
+      () => cdp.sendCommand({ tabId: 4 }, 'Runtime.evaluate', { expression: '1+1' }),
+      (err) => Boolean(err?.isDialogOpened && err?.alreadyOpen),
+    );
+
+    const secondAck = await cdp.acknowledgeDialog(4, true);
+    assert.strictEqual(secondAck.ok, true);
+    assert.strictEqual(commandLog.filter((c) => c.method === 'Page.handleJavaScriptDialog').at(-1)?.target.tabId, 4);
+    assert.strictEqual(cdp.pendingDialog, null);
+    assert.strictEqual(cdp.hasBlockingDialog(), false);
+
+    await cdp.endSession();
+  } finally {
+    globalThis.chrome = previous;
+  }
+  console.log('✓ Concurrent main and popup dialogs keep the unhandled dialog pending.');
+}
+async function testSameTabReentryDoesNotDropPopupAttach() {
+  console.log('\n[TEST] Same-tab beginSession re-entry during popup attach keeps popup attached...');
+  const previous = globalThis.chrome;
+  let eventListener = null;
+  let tabCreatedListener = null;
+  let releasePopupAttach = null;
+  const detached = [];
+  const commandLog = [];
+  globalThis.chrome = {
+    runtime: { lastError: null },
+    tabs: {
+      query: async () => [{ id: 4 }],
+      get: async (id) => ({ id, url: 'http://example.com', title: 'Parent' }),
+      onCreated: {
+        addListener(fn) { tabCreatedListener = fn; },
+        removeListener() { tabCreatedListener = null; },
+      },
+      onRemoved: {
+        addListener() {},
+        removeListener() {},
+      },
+    },
+    debugger: {
+      attach: (target) => {
+        if (target.tabId === 12 || target.tabId === 13) {
+          return new Promise((resolve) => { releasePopupAttach = resolve; });
+        }
+        return Promise.resolve();
+      },
+      detach: async (target) => { detached.push(target.tabId); },
+      sendCommand: (target, method, params, cb) => {
+        commandLog.push({ target, method, params });
+        cb({});
+      },
+      onEvent: {
+        addListener(fn) { eventListener = fn; },
+        removeListener() { eventListener = null; },
+      },
+    },
+  };
+  try {
+    const cdp = new CdpController();
+    await cdp.beginSession(4);
+
+    tabCreatedListener({ id: 12, openerTabId: 4 });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(releasePopupAttach);
+
+    await cdp.beginSession(4);
+    releasePopupAttach();
+    releasePopupAttach = null;
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.ok(!detached.includes(12), 'same-tab re-entry must not detach popup');
+    assert.ok(cdp.popupTabs.has(12), 'popup tab must stay tracked');
+    assert.ok(commandLog.some((c) => c.target.tabId === 12 && c.method === 'Page.enable'));
+
+    eventListener({ tabId: 12 }, 'Page.javascriptDialogOpening', { type: 'alert', message: 'Still attached' });
+    assert.strictEqual(cdp.pendingDialog?.message, 'Still attached');
+
+    tabCreatedListener({ id: 13, openerTabId: 4 });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(releasePopupAttach);
+    await cdp.endSession();
+    releasePopupAttach();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(detached.includes(13), 'ending session must detach stale popup');
+    assert.ok(!cdp.popupTabs.has(13), 'stale popup must be removed from popupTabs');
+  } finally {
+    globalThis.chrome = previous;
+  }
+  console.log('✓ Same-tab beginSession re-entry during popup attach keeps popup attached.');
+}
+async function testPopupAttachTimeoutDetachesLateSuccess() {
+  console.log('\n[TEST] Popup attach timeout detaches late attach success...');
+  const previous = globalThis.chrome;
+  let tabCreatedListener = null;
+  const attached = new Set();
+  const detached = [];
+  globalThis.chrome = {
+    runtime: { lastError: null },
+    tabs: {
+      get: async (id) => ({ id, url: 'http://example.com', title: 'Parent' }),
+      onCreated: {
+        addListener(fn) { tabCreatedListener = fn; },
+        removeListener() { tabCreatedListener = null; },
+      },
+      onRemoved: {
+        addListener() {},
+        removeListener() {},
+      },
+    },
+    debugger: {
+      attach: async (target) => {
+        if (target.tabId === 12) {
+          await new Promise((resolve) => setTimeout(resolve, 120));
+        }
+        attached.add(target.tabId);
+      },
+      detach: async (target) => {
+        attached.delete(target.tabId);
+        detached.push(target.tabId);
+      },
+      sendCommand: (target, method, params, cb) => {
+        cb({});
+      },
+      onEvent: {
+        addListener() {},
+        removeListener() {},
+      },
+    },
+  };
+  try {
+    const cdp = new CdpController();
+    cdp.commandTimeoutMs = 40;
+    await cdp.beginSession(4);
+    assert.ok(attached.has(4));
+
+    tabCreatedListener({ id: 12, openerTabId: 4 });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    assert.ok(!cdp.popupTabs.has(12), 'timed-out popup must not remain tracked');
+    assert.ok(detached.includes(12), 'late attach success must be detached');
+    assert.ok(!attached.has(12), 'late-attached popup must not stay attached');
+
+    await cdp.endSession();
+    assert.strictEqual(attached.size, 0, 'nothing should remain attached after endSession');
+  } finally {
+    globalThis.chrome = previous;
+  }
+  console.log('✓ Popup attach timeout detaches late attach success.');
+}
+async function testUnrelatedTabDoesNotAttachAndDialogIgnored() {
+  console.log('\n[TEST] Pre-existing descendant and unrelated tabs are not attached and their dialogs are ignored...');
+  const previous = globalThis.chrome;
+  let eventListener = null;
+  let tabCreatedListener = null;
+  const attached = [];
+  globalThis.chrome = {
+    runtime: { lastError: null },
+    tabs: {
+      query: async () => [{ id: 4 }, { id: 10, openerTabId: 4 }],
+      get: async (id) => ({ id, url: 'http://example.com', title: 'Parent' }),
+      onCreated: {
+        addListener(fn) { tabCreatedListener = fn; },
+        removeListener() { tabCreatedListener = null; },
+      },
+      onRemoved: {
+        addListener() {},
+        removeListener() {},
+      },
+    },
+    debugger: {
+      attach: async (target) => { attached.push(target.tabId); },
+      detach: async () => {},
+      sendCommand: (target, method, params, cb) => { cb({}); },
+      onEvent: {
+        addListener(fn) { eventListener = fn; },
+        removeListener() { eventListener = null; },
+      },
+    },
+  };
+  try {
+    const cdp = new CdpController();
+    await cdp.beginSession(4);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.deepStrictEqual(attached, [4], 'pre-existing descendant tab must not be attached on beginSession');
+    assert.ok(!cdp.popupTabs.has(10));
+
+    tabCreatedListener({ id: 20, openerTabId: 99 });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepStrictEqual(attached, [4], 'unrelated newly created tab must not be attached');
+
+    eventListener({ tabId: 10 }, 'Page.javascriptDialogOpening', { type: 'alert', message: 'Pre-existing tab' });
+    eventListener({ tabId: 20 }, 'Page.javascriptDialogOpening', { type: 'alert', message: 'Unrelated tab' });
+    assert.strictEqual(cdp.pendingDialog, null);
+    assert.strictEqual(cdp.hasBlockingDialog(), false);
+
+    await cdp.endSession();
+  } finally {
+    globalThis.chrome = previous;
+  }
+  console.log('✓ Pre-existing descendant and unrelated tabs are not attached and their dialogs are ignored.');
+}
+async function testPopupAlreadyAttachedPageEnableFailureUntracksAndWarns() {
+  console.log('\n[TEST] Already-attached popup with Page.enable failure untracks tab and logs warning...');
+  const previous = globalThis.chrome;
+  const originalWarn = console.warn;
+  let tabCreatedListener = null;
+  const warnings = [];
+  const detached = [];
+  console.warn = (...args) => { warnings.push(args.join(' ')); };
+  globalThis.chrome = {
+    runtime: { lastError: null },
+    tabs: {
+      get: async (id) => ({ id, url: 'http://example.com', title: 'Parent' }),
+      onCreated: {
+        addListener(fn) { tabCreatedListener = fn; },
+        removeListener() { tabCreatedListener = null; },
+      },
+      onRemoved: {
+        addListener() {},
+        removeListener() {},
+      },
+    },
+    debugger: {
+      attach: async (target) => {
+        if (target.tabId === 12) {
+          throw new Error('Another debugger is already attached to the tab with id: 12.');
+        }
+      },
+      detach: async (target) => { detached.push(target.tabId); },
+      sendCommand: (target, method, params, cb) => {
+        if (target.tabId === 12 && method === 'Page.enable') {
+          globalThis.chrome.runtime.lastError = { message: 'Cannot access tab' };
+          cb();
+          globalThis.chrome.runtime.lastError = null;
+          return;
+        }
+        cb({});
+      },
+      onEvent: {
+        addListener() {},
+        removeListener() {},
+      },
+    },
+  };
+  try {
+    const cdp = new CdpController();
+    await cdp.beginSession(4);
+
+    tabCreatedListener({ id: 12, openerTabId: 4 });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.ok(!cdp.popupTabs.has(12), 'popup tab must be removed from popupTabs when Page.enable fails');
+    assert.ok(!detached.includes(12), 'already-attached popup must not be detached on Page.enable failure');
+    assert.ok(warnings.length > 0, 'Page.enable failure on popup must log a warning');
+
+    await cdp.endSession();
+  } finally {
+    console.warn = originalWarn;
+    globalThis.chrome = previous;
+  }
+  console.log('✓ Already-attached popup with Page.enable failure untracks tab and logs warning.');
+}
+async function testPopupAttachPageEnableFailureDetachesWhenAttachedByUs() {
+  console.log('\n[TEST] Popup attached by us with Page.enable failure detaches, untracks, and warns...');
+  const previous = globalThis.chrome;
+  const originalWarn = console.warn;
+  let tabCreatedListener = null;
+  const warnings = [];
+  const attached = new Set();
+  const detached = [];
+  console.warn = (...args) => { warnings.push(args.join(' ')); };
+  globalThis.chrome = {
+    runtime: { lastError: null },
+    tabs: {
+      get: async (id) => ({ id, url: 'http://example.com', title: 'Parent' }),
+      onCreated: {
+        addListener(fn) { tabCreatedListener = fn; },
+        removeListener() { tabCreatedListener = null; },
+      },
+      onRemoved: {
+        addListener() {},
+        removeListener() {},
+      },
+    },
+    debugger: {
+      attach: async (target) => { attached.add(target.tabId); },
+      detach: async (target) => {
+        attached.delete(target.tabId);
+        detached.push(target.tabId);
+      },
+      sendCommand: (target, method, params, cb) => {
+        if (target.tabId === 12 && method === 'Page.enable') {
+          globalThis.chrome.runtime.lastError = { message: 'Cannot access tab' };
+          cb();
+          globalThis.chrome.runtime.lastError = null;
+          return;
+        }
+        cb({});
+      },
+      onEvent: {
+        addListener() {},
+        removeListener() {},
+      },
+    },
+  };
+  try {
+    const cdp = new CdpController();
+    await cdp.beginSession(4);
+
+    tabCreatedListener({ id: 12, openerTabId: 4 });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.ok(!cdp.popupTabs.has(12), 'popup tab must be removed from popupTabs when Page.enable fails');
+    assert.ok(detached.includes(12), 'popup attached by us must be detached on Page.enable failure');
+    assert.ok(!attached.has(12), 'popup must not stay attached after Page.enable failure');
+    assert.ok(warnings.length > 0, 'Page.enable failure on popup must log a warning');
+
+    await cdp.endSession();
+    assert.strictEqual(attached.size, 0, 'no tabs should remain attached after endSession');
+  } finally {
+    console.warn = originalWarn;
+    globalThis.chrome = previous;
+  }
+  console.log('✓ Popup attached by us with Page.enable failure detaches, untracks, and warns.');
+}
 async function testDialogOpeningRacesEvaluateAndSnapshotCapture() {
   console.log('\n[TEST] Dialog opening during evaluate or snapshot capture is reported immediately...');
   const previous = globalThis.chrome;
@@ -18881,6 +19370,13 @@ const TEST_SUITES = [
     testDialogClosedClearsPending,
     testAcknowledgeDialogKeepsPendingStateOnFailure,
     testDialogOpeningRacesInputAndAvoidsEvaluateOnSnapshot,
+    testPopupTabDialogDetectionAndCleanup,
+    testConcurrentMainAndPopupDialogsKeepRemainingPending,
+    testSameTabReentryDoesNotDropPopupAttach,
+    testPopupAttachTimeoutDetachesLateSuccess,
+    testUnrelatedTabDoesNotAttachAndDialogIgnored,
+    testPopupAlreadyAttachedPageEnableFailureUntracksAndWarns,
+    testPopupAttachPageEnableFailureDetachesWhenAttachedByUs,
     testDialogOpeningRacesEvaluateAndSnapshotCapture,
     testShadowClickNotCovered,
     testExternalDebuggerDetach,
