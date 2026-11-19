@@ -654,6 +654,27 @@ kbd {
   user-select: text;
 }
 
+.turn-schema-error {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--danger, #f87171);
+  background: color-mix(in srgb, var(--danger, #f87171) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--danger, #f87171) 35%, transparent);
+}
+
+.turn-done-notice {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-muted, #94a3b8);
+}
+
 .turn-answer > * + * {
   margin-top: 12px;
 }

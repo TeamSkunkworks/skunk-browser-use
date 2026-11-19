@@ -153,6 +153,15 @@ test('previewPlanBeforeRun is exported but never imported', () => {
   }
 });
 
+test('parse rejects a shortcut with an invalid resultSchema using a Korean error', () => {
+  const text = JSON.stringify({
+    format: SETTINGS_FILE_FORMAT,
+    version: SETTINGS_FILE_VERSION,
+    shortcuts: [{ command: '/bad', prompt: 'run', resultSchema: { fields: {} } }],
+  });
+  assert.throws(() => parseSettingsFile(text), /[가-힣]/);
+});
+
 test('riskyHostRules is never exported and an imported riskyHostRules entry is ignored', () => {
   const exported = buildSettingsExport({ ...storedSettings, riskyHostRules: [{ host: 'shop.example.com', mode: 'allow', includeSubdomains: true }] }, [], exportedAt);
   assert.equal(Object.hasOwn(exported.settings, 'riskyHostRules'), false);

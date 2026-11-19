@@ -1,4 +1,5 @@
 import { normalizeReplayPath } from './replay.js';
+import { normalizeResultSchema } from './result-schema.js';
 import { shortcutPromptError } from '../shortcut-template.js';
 
 let sharedWriteChain = Promise.resolve();
@@ -62,6 +63,13 @@ function assignReplayPath(record, shortcut, previous) {
   const replayPath = provided ? normalizeReplayPath(shortcut.replayPath) : null;
   if (replayPath) record.replayPath = replayPath;
   else delete record.replayPath;
+}
+
+function assignResultSchema(record, shortcut) {
+  if (!Object.prototype.hasOwnProperty.call(shortcut, 'resultSchema')) return;
+  const schema = normalizeResultSchema(shortcut.resultSchema);
+  if (schema) record.resultSchema = schema;
+  else delete record.resultSchema;
 }
 
 function toMillis(d) {
@@ -297,6 +305,7 @@ function upsertShortcut(list, shortcut, now) {
     assignSaveOnComplete(next, shortcut);
     assignAllowRisky(next, shortcut);
     assignReplayPath(next, shortcut, existing);
+    assignResultSchema(next, shortcut);
     if (watchReset) delete next.lastDigest;
     list[existingIdx] = next;
   } else {
@@ -314,6 +323,7 @@ function upsertShortcut(list, shortcut, now) {
     assignSaveOnComplete(created, shortcut);
     assignAllowRisky(created, shortcut);
     assignReplayPath(created, shortcut, null);
+    assignResultSchema(created, shortcut);
     list.push(created);
   }
 }

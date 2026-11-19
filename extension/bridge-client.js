@@ -35,6 +35,8 @@ const QUERY_ACTION_FIELDS = [
   'siteNote',
   'userNote',
   'planOnly',
+  'resultSchema',
+  'resultSchemaError',
 ];
 
 const QUERY_ACTION_HISTORY_LIMIT = 8;

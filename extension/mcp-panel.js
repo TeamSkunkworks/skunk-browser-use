@@ -4,6 +4,7 @@ import { t } from './i18n.js';
 import { searchThreads } from './run-history.js';
 import { DEFAULT_EXEC_SCOPE } from './agent/exec-scope.js';
 import { normalizeMcpAllowedHosts } from './mcp-policy.js';
+import { validateResultSchema } from './agent/result-schema.js';
 
 export const MCP_TOOL_NAMES = Object.freeze(['run_shortcut', 'run_goal', 'cancel_run', 'get_run_status', 'get_run_history', 'observe_current_tab']);
 export const MCP_RUN_SCOPE = DEFAULT_EXEC_SCOPE;
@@ -209,13 +210,20 @@ export function formatObservation(snapshot) {
 
 export function formatRunResult(reply) {
   const metrics = reply?.metrics || {};
-  return {
+  const result = {
     ok: Boolean(reply?.ok),
     text: reply?.text || '',
     steps: Number(metrics.steps) || 0,
     durationMs: Number(metrics.durationMs) || 0,
     totalTokens: Number(metrics.totalTokens) || 0,
   };
+  if (reply?.structured !== undefined) {
+    result.structured = reply.structured;
+  }
+  if (reply?.notice) {
+    result.notice = reply.notice;
+  }
+  return result;
 }
 
 export async function handleMcpPanelRequest(msg, deps) {
@@ -236,9 +244,20 @@ export async function handleMcpPanelRequest(msg, deps) {
     for (const key of ['maxSteps', 'maxTokens']) {
       if (args[key] !== undefined && (!Number.isSafeInteger(args[key]) || args[key] <= 0)) return { ok: false, error: t('mcp.error.invalidBudget', { key }) };
     }
+    let resultSchema;
+    if (args.resultSchema !== undefined) {
+      const checked = validateResultSchema(args.resultSchema);
+      if (!checked.ok) return { ok: false, error: checked.error };
+      resultSchema = checked.schema;
+    }
     try {
       const allowedHosts = normalizeMcpAllowedHosts(args.allowedHosts);
-      return deps.submitGoal({ ...args, goal: args.goal.trim(), allowedHosts });
+      return deps.submitGoal({
+        ...args,
+        goal: args.goal.trim(),
+        allowedHosts,
+        ...(resultSchema ? { resultSchema } : {}),
+      });
     } catch (error) {
       return { ok: false, error: error.message };
     }

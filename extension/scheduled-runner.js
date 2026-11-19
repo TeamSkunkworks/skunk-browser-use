@@ -249,6 +249,7 @@ export function createScheduledRunner({
       notifyOnChangeOnly: shortcut.notifyOnChangeOnly === true,
       saveOnComplete: shortcut.saveOnComplete === true,
       ...(shortcut.replayPath && text === shortcut.prompt ? { replayPath: shortcut.replayPath } : {}),
+      ...(shortcut.resultSchema ? { resultSchema: shortcut.resultSchema } : {}),
       shortcutId,
       shortcutTitle: shortcut.title || shortcut.command,
       onStarted,
