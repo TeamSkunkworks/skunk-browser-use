@@ -131,7 +131,7 @@ export function formatRawResponse(result) {
     if (typeof result.structured_output === 'string') return result.structured_output;
     try {
       return JSON.stringify(result.structured_output);
-    } catch (_) {
+    } catch {
       return String(result.structured_output);
     }
   }
@@ -171,7 +171,7 @@ function urlOrigin(url) {
   try {
     const parsed = new URL(url);
     return parsed.origin && parsed.origin !== 'null' ? parsed.origin : '';
-  } catch (_) {
+  } catch {
     return '';
   }
 }
@@ -218,7 +218,7 @@ export function cleanupDir(dirPath) {
     fs.rmSync(dirPath, { recursive: true, force: true });
     pendingTempDirs.delete(dirPath);
     return true;
-  } catch (_) {
+  } catch {
     pendingTempDirs.add(dirPath);
     return false;
   }

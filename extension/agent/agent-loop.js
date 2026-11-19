@@ -271,7 +271,7 @@ function urlsEqualIgnoreHash(a, b) {
     urlA.hash = '';
     urlB.hash = '';
     return urlA.href === urlB.href;
-  } catch (_) {
+  } catch {
     return String(a).split('#')[0] === String(b).split('#')[0];
   }
 }
@@ -507,7 +507,7 @@ export class AgentLoop {
             await chrome.tabs.group({ tabIds: [tabId], groupId: this.agentGroupId });
             return this.agentGroupId;
           }
-        } catch (_) {
+        } catch {
           this.agentGroupId = null;
         }
       }
@@ -1027,8 +1027,6 @@ export class AgentLoop {
     if (this.isStopped) return { success: false, outcome: this.stopOutcome, reason: this.stopReason || '작업이 중지되었습니다.' };
 
     this.onStatusChange({ status: 'running', text: '작업 진행 중' });
-
-    const startTime = this.runStartedAt;
 
     try {
       while (this.isRunning && !this.isStopped) {
@@ -1931,7 +1929,7 @@ export class AgentLoop {
     let tabs = [];
     try {
       tabs = await chrome.tabs.query({});
-    } catch (_) {
+    } catch {
       return;
     }
     const spawned = tabs.filter((tab) => tab.openerTabId === this.targetTabId && !this.knownTabIds.has(tab.id));
@@ -1953,7 +1951,7 @@ export class AgentLoop {
       await new Promise((resolve) => setTimeout(resolve, 400));
       try {
         tab = await chrome.tabs.get(tab.id);
-      } catch (_) {
+      } catch {
         return;
       }
     }
@@ -2201,7 +2199,7 @@ export class AgentLoop {
     if (this.mcpAllowedHosts.length && ['click', 'double_click'].includes(type) && targetElement?.href) {
       try {
         return this.goalTabError({ id: tab.id, url: new URL(targetElement.href, tab.url).href });
-      } catch (_) {
+      } catch {
         return 'mcp_host_not_allowed';
       }
     }

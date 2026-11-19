@@ -56,7 +56,7 @@ async function driveLines() {
     try {
       const stats = await fs.promises.statfs(root);
       lines.push(`  ${root} ${formatBytes(stats.bavail * stats.bsize)} free of ${formatBytes(stats.blocks * stats.bsize)}`);
-    } catch (_) {}
+    } catch {}
   }
   return lines.length > 0 ? lines : ['  (none)'];
 }
@@ -89,7 +89,7 @@ async function fileId(file) {
     const stats = await fs.promises.stat(file, { bigint: true });
     if (stats.ino === 0n || stats.ino === 0) return null;
     return `${stats.dev}:${stats.ino}`;
-  } catch (_) {
+  } catch {
     return null;
   }
 }
@@ -100,7 +100,7 @@ async function sameFile(a, b) {
   if (left && right) return left === right;
   try {
     return samePath(await fs.promises.realpath(a), await fs.promises.realpath(b));
-  } catch (_) {
+  } catch {
     return false;
   }
 }
@@ -119,7 +119,7 @@ async function isDirectoryEntry(dir, entry) {
   if (!entry.isSymbolicLink()) return false;
   try {
     return (await fs.promises.stat(path.join(dir, entry.name))).isDirectory();
-  } catch (_) {
+  } catch {
     return false;
   }
 }
@@ -174,7 +174,7 @@ function detectFileEncoding(bytes, truncated) {
   try {
     new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: truncated });
     return { encoding: 'utf-8', bomLength: 0 };
-  } catch (_) {}
+  } catch {}
   const text = new TextDecoder('euc-kr').decode(bytes, { stream: truncated });
   if (looksBinary(text)) throw new Error(BINARY_ERROR);
   return { encoding: 'euc-kr', bomLength: 0, note: CP949_NOTE };
@@ -374,7 +374,7 @@ function killShell(child) {
   }
   try {
     process.kill(-child.pid, 'SIGKILL');
-  } catch (_) {}
+  } catch {}
 }
 
 function appendCapped(current, text) {

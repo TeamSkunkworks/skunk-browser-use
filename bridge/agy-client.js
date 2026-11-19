@@ -161,7 +161,7 @@ export function agyLaunch(agyPath, args, platform = process.platform) {
 
 export function spawnAgy(agyPath, args, options = {}) {
   const spec = agyLaunch(agyPath, args);
-  const { shell, windowsVerbatimArguments, env, ...rest } = options;
+  const { env, ...rest } = options;
   const childEnv = spec.envPatch
     ? { ...(env || process.env), ...spec.envPatch }
     : env;
@@ -211,7 +211,7 @@ function taskkillTree(pid, onDone) {
       stdio: 'ignore',
       timeout: TASKKILL_TIMEOUT_MS,
     });
-  } catch (_) {
+  } catch {
     onDone();
     return;
   }
@@ -232,11 +232,11 @@ export function killProcessTree(proc, signal) {
     if (typeof proc.kill === 'function') {
       try {
         proc.kill(signal);
-      } catch (_) {}
+      } catch {}
     } else if (isValidPid(pid)) {
       try {
         process.kill(pid, signal || 'SIGTERM');
-      } catch (_) {}
+      } catch {}
     }
   };
   if (process.platform === 'win32' && isValidPid(pid) && !hasExited(proc)) {
@@ -742,7 +742,7 @@ function extractValidated(rawOutput, normalize) {
     if (agyJson && typeof agyJson.response === 'string') {
       responseText = agyJson.response;
     }
-  } catch (_) {
+  } catch {
   }
 
   let firstFailure = null;
@@ -1011,7 +1011,7 @@ export function parseStreamLine(line) {
   if (!clean.startsWith('{')) return null;
   try {
     return JSON.parse(clean);
-  } catch (_) {
+  } catch {
     return null;
   }
 }

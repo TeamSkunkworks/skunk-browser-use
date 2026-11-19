@@ -44,7 +44,7 @@ export function createStatusVerifier({
         }
       }
       return status;
-    } catch (err) {
+    } catch {
       if (seq >= lastAppliedSeq) {
         lastAppliedSeq = seq;
         onBadgeChange?.(t('agy.badge.checkFailed'), 'warning');

@@ -11,7 +11,7 @@ import WebSocket from 'ws';
 
 import http from 'http';
 import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, armIdleClose, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession, armStandbySession, closeStandbySession, standbySessions, STANDBY_IDLE_LIMIT_MS } from '../bridge/server.js';
-import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, logFailureLines, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree, PAGE_LOG_LIMIT, stripAnsi, pageIdentities } from '../bridge/agy-client.js';
+import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, logFailureLines, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree, stripAnsi, pageIdentities } from '../bridge/agy-client.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
 import { buildFocusAndSelectScript, buildSettleScript, buildSettleWatchScript, buildSettleReadScript, buildSettleStopScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildDropTargetScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, formatConsoleRow, networkIsQuiet, hiddenSettleDelayMs, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, findUploadAcceptMismatch, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, scrubSnapshotOutput, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_BLANK_FRAME_PROBES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
@@ -19,7 +19,7 @@ import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
 import { maskSensitiveText, maskSensitivePlainText, sensitiveFieldFlags, sensitiveValueFlags, labelHelpersSource, getSnapshotScript, composePageText, formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
-import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capText, capTextOnce, capTextWithin, textHelpersSource, serializePageValue, countPdfPages, sanitizePdfFilename, decodeBase64Pdf, MAX_PDF_BYTES } from '../extension/agent/page-tools.js';
+import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capTextOnce, capTextWithin, textHelpersSource, serializePageValue, countPdfPages, sanitizePdfFilename, decodeBase64Pdf } from '../extension/agent/page-tools.js';
 import { buildExtractTableScript, formatExtractedTable } from '../extension/agent/cdp-controller.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
 import { AgentLoop, nextRepeatState, describeRunResult, normalizeUrl, pageSignature, stallSignature, pageControlFailureReason, PAGE_UNCONTROLLABLE, PAGE_UNREADABLE, FAILURE_REASON_CAP } from '../extension/agent/agent-loop.js';
@@ -27,7 +27,7 @@ import { MODEL_SCREEN_MAX_BYTES, MODEL_SCREEN_MAX_FRAMES_PER_RUN } from '../exte
 import { getPageFingerprintScript, pageChangeKey, controlKey, hashText } from '../extension/agent/page-fingerprint.js';
 import { createStepMetric, applyBridgeMetrics, summarizeRunMetrics, formatTokenCount, formatSeconds, describeTokenSuffix, formatDuration, metricsTableRows, METRICS_COLUMNS } from '../extension/agent/run-metrics.js';
 import { buildMetricsTable } from '../extension/metrics-table.js';
-import { HISTORY_INDEX_KEY, HISTORY_INDEX_VERSION, HISTORY_INDEX_VERSION_KEY, LEGACY_HISTORY_KEY, RunHistoryStore, buildTurnRecord, formatDateTime, maskInputAction, normalizeHistorySettings, pruneThreads, scrubValues, searchThreads, summarizeThread, threadStorageKey } from '../extension/run-history.js';
+import { HISTORY_INDEX_KEY, HISTORY_INDEX_VERSION, HISTORY_INDEX_VERSION_KEY, LEGACY_HISTORY_KEY, RunHistoryStore, buildTurnRecord, formatDateTime, maskInputAction, normalizeHistorySettings, pruneThreads, scrubValues, searchThreads, summarizeThread } from '../extension/run-history.js';
 import { BridgeClient, buildQueryActionPayload } from '../extension/bridge-client.js';
 import { USER_IMAGE_MAX_BYTES, USER_IMAGE_MAX_COUNT, base64ByteLength, isUserImageType, normalizeUserImages, userImageFileNames } from '../extension/user-images.js';
 import { USER_INSTRUCTIONS_LIMIT, USER_NOTE_LIMIT, instructionsForRun, normalizeUserInstructions, normalizeUserNote } from '../extension/user-instructions.js';
@@ -36,7 +36,7 @@ import { createSubmitGate, evaluateSubmitPrerequisites } from '../extension/subm
 import { slashQuery } from '../extension/slash-query.js';
 import { parseShortcutTemplate, resolveShortcutPrompt, shortcutPromptError } from '../extension/shortcut-template.js';
 import { headerTabId } from '../extension/header-tab.js';
-import { AgySession, AgySessionError, addUsage, shouldReanchor, REANCHOR_TURN_LIMIT, NAVIGATE_ACTIONS, RESULT_SILENCE_LIMIT_MS, formatRawResponse, logRejected, isProcessAlive, isolateHomeEnabled } from '../bridge/agy-session.js';
+import { AgySession, AgySessionError, addUsage, shouldReanchor, REANCHOR_TURN_LIMIT, RESULT_SILENCE_LIMIT_MS, formatRawResponse, isProcessAlive, isolateHomeEnabled } from '../bridge/agy-session.js';
 import { isDevMode, printableText, devLogFilePath, resetDevLog } from '../bridge/dev-log.js';
 import { createScheduledDispatcher, createScheduledRunner } from '../extension/scheduled-runner.js';
 import { createStatusVerifier } from '../extension/status-verifier.js';
@@ -5807,8 +5807,6 @@ function testGifObjectUrls() {
   // Edge Case 5: Release callback does not revoke new URL if reassigned before load/error fires
   const imgReassigned = fakeGifImg();
   const urlOld = assignGifObjectUrl(imgReassigned, new Blob(['old']), api);
-  // Manual snapshot of old listener callback
-  const oldReleaseListener = imgReassigned.dataset.gifObjectUrl;
   const urlNew = assignGifObjectUrl(imgReassigned, new Blob(['new']), api);
   assert.strictEqual(api.live.has(urlOld), false);
   assert.strictEqual(api.live.has(urlNew), true);
@@ -7974,7 +7972,7 @@ async function testObservationGaps() {
 
   const originalEvaluate = cdp.evaluate.bind(cdp);
   let evalAttempts = 0;
-  cdp.evaluate = async (target, expression, options) => {
+  cdp.evaluate = async (_target, _expression, options) => {
     evalAttempts += 1;
     if (evalAttempts === 1) throw new Error('Cannot find context with specified id');
     return { recovered: options?.contextId };
@@ -7985,7 +7983,7 @@ async function testObservationGaps() {
   assert.strictEqual(scopedState.contextId, 9);
   assert.strictEqual(evalAttempts, 2);
   evalAttempts = 0;
-  cdp.evaluate = async (target, expression, options) => {
+  cdp.evaluate = async () => {
     evalAttempts += 1;
     if (evalAttempts === 1) throw new Error('Cannot find context with specified id');
     return { ok: true, text: 'recovered-text', source: 'body' };
@@ -7993,7 +7991,7 @@ async function testObservationGaps() {
   const recoveredRead = await cdp.readText(12);
   assert.strictEqual(recoveredRead.ok, true);
   evalAttempts = 0;
-  cdp.evaluate = async (target, expression, options) => {
+  cdp.evaluate = async () => {
     evalAttempts += 1;
     if (evalAttempts === 1) throw new Error('Cannot find context with specified id');
     return { ok: true, source: 'body', controls: [], links: [] };
@@ -8001,7 +7999,7 @@ async function testObservationGaps() {
   const recoveredSearch = await cdp.findSearch(12);
   assert.strictEqual(recoveredSearch.ok, true);
   evalAttempts = 0;
-  cdp.evaluate = async (target, expression, options) => {
+  cdp.evaluate = async () => {
     evalAttempts += 1;
     if (evalAttempts === 1) throw new Error('Cannot find context with specified id');
     return { ok: true, text: 'query', listed: true };
@@ -8009,7 +8007,7 @@ async function testObservationGaps() {
   const recoveredFind = await cdp.find(12, { query: 'query' });
   assert.strictEqual(recoveredFind.ok, true);
   evalAttempts = 0;
-  cdp.evaluate = async (target, expression, options) => {
+  cdp.evaluate = async () => {
     evalAttempts += 1;
     if (evalAttempts === 1) throw new Error('Cannot find context with specified id');
     return { ok: true };
@@ -9958,7 +9956,6 @@ async function testAgyStdoutMultibyteSplitAndStderr() {
   proc.stderr = new PassThrough();
   proc.stdin = { write(_l, cb) { cb(); }, end() {}, destroyed: false };
   proc.kill = () => {};
-  const client = await import('../bridge/agy-client.js');
   const session = new AgySession({ goal: '요약', agyPath: 'agy' });
   session.proc = proc;
   session.dead = false;
@@ -10053,7 +10050,6 @@ async function testUnrecoverableQueryErrorClosesSession() {
   await new Promise((resolve) => ws.on('open', resolve));
   const serverWs = [...wss.clients].find((c) => c.readyState === 1) || [...wss.clients][0];
   let killed = false;
-  let askCount = 0;
   const fakeSession = {
     runId: 'run-1',
     proc: {
@@ -10062,12 +10058,11 @@ async function testUnrecoverableQueryErrorClosesSession() {
     },
     async start() {},
     async ask() {
-      askCount += 1;
       throw new Error('unrecoverable failure');
     },
     async close() {
       if (this.proc) {
-        try { this.proc.kill(); } catch (_) {}
+        try { this.proc.kill(); } catch {}
         this.proc = null;
       }
     },
@@ -10100,16 +10095,13 @@ async function testUnrecoverableQueryErrorClosesSession() {
   assert.strictEqual(fakeSession.proc, null);
   assert.strictEqual(sessions.has(serverWs), false);
 
-  let secondSessionStarted = false;
   const newFakeSession = {
     runId: 'run-1',
     proc: {
       stdin: { end() {} },
       kill() {},
     },
-    async start() {
-      secondSessionStarted = true;
-    },
+    async start() {},
     async ask() {
       return { action: { action: 'done' }, attempt: 1 };
     },
@@ -10451,28 +10443,20 @@ async function testSessionCloseWaitsForExitAndCleansTempDir() {
 
     failRm = false;
     const nextSession = new AgySession({ goal: 'next' });
-    const dummyProc = {
-      stdout: { on() {} },
-      stderr: { on() {} },
-      on() {},
-    };
-    const origSpawn = nextSession.proc;
     const nextSessionDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-browser-dummy-'));
     nextSession.dir = nextSessionDir;
-    const client = await import('../bridge/agy-client.js');
-    const origSpawnAgy = client.spawnAgy;
     try {
       await nextSession.start();
-      if (nextSession.proc?.kill) try { nextSession.proc.kill(); } catch (_) {}
-    } catch (_) {}
+      if (nextSession.proc?.kill) try { nextSession.proc.kill(); } catch {}
+    } catch {}
     assert.strictEqual(fs.existsSync(retryDir), false);
     if (nextSession.dir && fs.existsSync(nextSession.dir)) {
-      try { origRmSync(nextSession.dir, { recursive: true, force: true }); } catch (_) {}
+      try { origRmSync(nextSession.dir, { recursive: true, force: true }); } catch {}
     }
   } finally {
     fs.rmSync = origRmSync;
     if (fs.existsSync(retryDir)) {
-      try { origRmSync(retryDir, { recursive: true, force: true }); } catch (_) {}
+      try { origRmSync(retryDir, { recursive: true, force: true }); } catch {}
     }
   }
   console.log('✓ close() waits for exit and startup retries cleaning pending directories.');
@@ -11432,7 +11416,7 @@ async function waitForPidFile(pidFile, timeoutMs = 5000) {
     try {
       const pid = parseInt(fs.readFileSync(pidFile, 'utf8').trim(), 10);
       if (Number.isInteger(pid) && pid > 0) return pid;
-    } catch (_) {}
+    } catch {}
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   return null;
@@ -13943,10 +13927,10 @@ async function testBridgeDevLogJsonlFile() {
       assert.strictEqual(warnCount, 1, 'Warns exactly once on write failures without throwing');
     } finally {
       console.warn = originalWarn;
-      try { fs.rmSync(barrierFile, { force: true }); } catch (_) {}
+      try { fs.rmSync(barrierFile, { force: true }); } catch {}
     }
   } finally {
-    try { fs.rmSync(tempLogPath, { force: true }); } catch (_) {}
+    try { fs.rmSync(tempLogPath, { force: true }); } catch {}
     resetDevLog();
   }
 
@@ -15489,7 +15473,7 @@ async function testBridgeTokenSyncAndMismatch() {
   let failed = false;
   try {
     await client.connect();
-  } catch (_) {
+  } catch {
     failed = true;
   }
   assert.strictEqual(failed, true, 'Connecting with an outdated token fails');
@@ -16200,7 +16184,7 @@ async function testAgentLoopBatchExecution() {
     let currentTab = { id: 101, url: 'https://example.com/page' };
     globalThis.chrome = {
       tabs: {
-        get: async (id) => currentTab,
+        get: async () => currentTab,
         query: async () => [currentTab],
       },
     };

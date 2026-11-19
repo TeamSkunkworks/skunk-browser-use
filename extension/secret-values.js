@@ -9,7 +9,7 @@ export function isValidSecretDomain(domain) {
   if (typeof domain !== 'string' || !/^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/.test(domain)) return false;
   try {
     return new URL(`https://${domain}`).hostname === domain;
-  } catch (_) {
+  } catch {
     return false;
   }
 }
@@ -35,7 +35,7 @@ export function isSecretAllowedForUrl(domains, url) {
   let target;
   try {
     target = new URL(url);
-  } catch (_) {
+  } catch {
     return false;
   }
   return ['http:', 'https:'].includes(target.protocol) && (!domains?.length || domains.includes(target.hostname));

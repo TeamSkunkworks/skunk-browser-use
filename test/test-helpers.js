@@ -14,7 +14,7 @@ export function isolateTempDir() {
   process.on('exit', () => {
     try {
       fs.rmSync(dir, { recursive: true, force: true });
-    } catch (_) {}
+    } catch {}
   });
   return scratchTmpDir;
 }

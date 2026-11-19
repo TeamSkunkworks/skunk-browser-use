@@ -112,7 +112,7 @@ class MockCdpController {
     });
   }
 
-  async acknowledgeDialog(tabId, accept, promptText) {
+  async acknowledgeDialog(tabId, accept) {
     this.dialogs = (this.dialogs || 0) + 1;
     if (this.failDialog) {
       if (typeof this.failDialog === 'number') {
@@ -279,7 +279,7 @@ function setupMockChrome(tabs, windows = [{ id: 1, type: 'normal', focused: true
         if (!tabsMap.has(id)) throw new Error('Tab not found');
         return tabsMap.get(id);
       },
-      group: async ({ tabIds, groupId }) => groupId || 999,
+      group: async ({ groupId }) => groupId || 999,
       create: async ({ url, openerTabId, windowId = 1 }) => {
         const tab = { id: 8000 + tabsMap.size, url: url || 'about:blank', title: 'New tab', active: true, openerTabId, windowId };
         tabsMap.set(tab.id, tab);
@@ -1851,7 +1851,7 @@ test('Scenarios 36-41d: tab switching, popups, tab loss and scheduled tab owners
   chrome.tabs.get = async (id) => {
     try {
       return await realTabsGet(id);
-    } catch (_) {
+    } catch {
       throw new Error(`No tab with id: ${id}.`);
     }
   };

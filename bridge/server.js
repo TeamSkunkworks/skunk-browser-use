@@ -7,7 +7,7 @@ import { spawnSync } from 'child_process';
 import { WebSocketServer, WebSocket } from 'ws';
 import { fileURLToPath } from 'url';
 import { getAgyStatus, invalidateAgyStatusCache, isAgyLoginFailure } from './agy-client.js';
-import { AgySession, AgySessionError, cleanupStaleDirs, shouldReanchor, REANCHOR_TURN_LIMIT, isProcessAlive } from './agy-session.js';
+import { AgySession, AgySessionError, cleanupStaleDirs, shouldReanchor, REANCHOR_TURN_LIMIT } from './agy-session.js';
 import { isDevMode, devLog } from './dev-log.js';
 import { runLocalAction } from './local-actions.js';
 import { IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, isWiderScope, normalizeExecScope } from '../extension/agent/exec-scope.js';
@@ -306,7 +306,7 @@ async function handleMcpHttp(req, res) {
   let message;
   try {
     message = JSON.parse(raw.toString('utf8') || 'null');
-  } catch (_) {
+  } catch {
     mcpJson(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
     return;
   }
@@ -944,12 +944,12 @@ server.on('upgrade', (req, socket, head) => {
   });
 });
 
-wss.on('connection', (ws, req) => {
+wss.on('connection', (ws) => {
   ws.on('message', guardMessageHandler((raw) => {
     let msg;
     try {
       msg = JSON.parse(raw.toString());
-    } catch (e) {
+    } catch {
       return ws.send(JSON.stringify({ type: 'error', error: 'Invalid JSON message' }));
     }
 

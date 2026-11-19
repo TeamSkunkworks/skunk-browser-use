@@ -115,7 +115,7 @@ function validWatch(sched) {
   if (sched.condition != null && !validWatchCondition(sched.condition, sched.phrase)) return false;
   try {
     return new URL(sched.url).protocol === 'https:';
-  } catch (_) {
+  } catch {
     return false;
   }
 }
