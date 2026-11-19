@@ -1269,7 +1269,7 @@ async function executeAgentTurn(goal, turn, options) {
     const runPreviewPlan = !isScheduled && storedPreviewPlan === true;
 
 
-    if (options.mcpRun?.cancelled) throw Object.assign(new Error(t('mcp.refusal.stopped')), { outcome: 'stopped' });
+    if (options.mcpRun?.cancelled || (options.batchMeta && activeBatch?.cancelled)) throw Object.assign(new Error(t('mcp.refusal.stopped')), { outcome: 'stopped' });
     loop = new AgentLoop({
       cdpController,
       isScheduled,
@@ -2631,12 +2631,12 @@ async function runBatchShortcut(item, rows, options = {}) {
   const batchId = `b_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const batchState = { cancelled: false };
   activeBatch = batchState;
-  runHistoryStore.setActiveBatchId(batchId);
-  setRunningUI(true);
-  const createdAt = Date.now();
-  await refreshSecretVault().catch(() => {});
-
   try {
+    runHistoryStore.setActiveBatchId(batchId);
+    setRunningUI(true);
+    const createdAt = Date.now();
+    await refreshSecretVault().catch(() => {});
+
     let results;
     let stopReason = null;
     try {

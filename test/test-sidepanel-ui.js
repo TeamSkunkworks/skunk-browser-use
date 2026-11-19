@@ -3627,6 +3627,61 @@ run('단축키 일괄 실행: 중지 버튼을 누르면 현재 행과 남은 �
   });
 });
 
+run('단축키 일괄 실행: 행 준비 중 중지를 누르면 그 행을 보내지 않고 묶음 결과를 중지로 남긴다', () => {
+  const received = [];
+  return openSidepanel({
+    storage: {
+      savedShortcuts: [{ id: 's1', command: '/check', title: '점검', prompt: '{{item}} 확인' }],
+    },
+    bridge: bridgeHandler((ws, msg) => {
+      received.push(msg);
+      ws.send(JSON.stringify({
+        type: 'action_result',
+        id: msg.id,
+        success: true,
+        action: { action: 'done', message: `완료: ${msg.goal}` },
+        usage: { totalTokens: 10 },
+      }));
+    }),
+  }, async (page) => {
+    await waitForReady(page);
+    await page.evaluate(() => {
+      const local = window.chrome.storage.local;
+      const read = local.get.bind(local);
+      let maxStepsReads = 0;
+      local.get = async (keys) => {
+        if (Array.isArray(keys) && keys.includes('interactiveMaxSteps')) {
+          maxStepsReads += 1;
+          if (maxStepsReads === 2) await new Promise((resolve) => { window.__releaseSecondRowPrep = resolve; });
+        }
+        return read(keys);
+      };
+    });
+
+    await page.fill('#promptInput', '/ch');
+    await page.waitForFunction(() => !document.getElementById('slashPopup').classList.contains('hidden'), null, { timeout: WAIT_MS });
+    await page.press('#promptInput', 'Enter');
+    await page.waitForSelector('.slash-fill-batch-check');
+    await page.check('.slash-fill-batch-check');
+    await page.fill('.slash-fill-textarea', 'first\nsecond');
+    await page.click('.slash-fill button[type="submit"]');
+
+    await page.waitForFunction(() => typeof window.__releaseSecondRowPrep === 'function', null, { timeout: WAIT_MS });
+    await page.click('#btnStop');
+    await page.evaluate(() => window.__releaseSecondRowPrep());
+    await page.waitForFunction(() => document.getElementById('btnStop').classList.contains('hidden'), null, { timeout: WAIT_MS });
+
+    assert.deepStrictEqual(received.filter((m) => m.type === 'query_action').map((m) => m.goal), ['first 확인']);
+    assert.strictEqual(await page.evaluate(async () => Object.values(await chrome.storage.local.get(null)).find((v) => v?.batch)?.batch.outcome), 'stopped');
+
+    await page.click('#btnOpenHistory');
+    await waitForCount(page, '#historyList .history-item', 1);
+    await page.click('#historyList .history-item:first-child .history-open');
+    await waitForCount(page, '.history-batch-row', 2);
+    assert.deepStrictEqual(await page.locator('.history-batch-row .history-outcome').allTextContents(), ['성공', '중지']);
+  });
+});
+
 run('단축키 일괄 실행: 1행 배치도 허용 호스트를 적용하고, 잘못된 호스트나 실행 중 제출 시 입력과 팝업을 유지한다', () => {
   let queries = 0;
   return openSidepanel({
