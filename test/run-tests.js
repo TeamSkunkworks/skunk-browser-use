@@ -997,11 +997,39 @@ async function testSensitiveDataMasking() {
       'an input value change must change the signature',
     );
     const stateAt = (state) => elements.map((el, i) => (i === 50 ? { ...el, state } : el));
-    for (const state of ['pressed', 'selected', 'checked', 'readonly', 'required']) {
+    for (const state of ['pressed', 'selected', 'checked', 'readonly', 'required', 'invalid', 'sort=ascending']) {
       assert.notStrictEqual(
         pageSignature(snap(stateAt(state), bodyBefore)),
         pageSignature(snap(elements, bodyBefore)),
         `a ${state} control must change the signature`,
+      );
+      assert.notStrictEqual(
+        stallSignature(snap(stateAt(state), bodyBefore)),
+        stallSignature(snap(elements, bodyBefore)),
+        `a ${state} control must change the stall signature`,
+      );
+    }
+    assert.notStrictEqual(
+      pageSignature(snap(stateAt('sort=ascending'), bodyBefore)),
+      pageSignature(snap(stateAt('sort=descending'), bodyBefore)),
+      'changing aria-sort direction must change the signature',
+    );
+    for (const [label, beforeItem, afterItem] of [
+      ['placeholder', { tag: 'input', role: 'textbox', ariaLabel: 'Search', placeholder: 'old' }, { tag: 'input', role: 'textbox', ariaLabel: 'Search', placeholder: 'new' }],
+      ['invalid', { tag: 'input', role: 'textbox', ariaLabel: 'Email', state: '' }, { tag: 'input', role: 'textbox', ariaLabel: 'Email', state: 'invalid' }],
+      ['sort', { tag: 'th', role: 'columnheader', text: 'Name', state: 'sort=ascending' }, { tag: 'th', role: 'columnheader', text: 'Name', state: 'sort=descending' }],
+    ]) {
+      const beforeList = elements.map((el, i) => (i === 50 ? { ...el, ...beforeItem } : el));
+      const afterList = elements.map((el, i) => (i === 50 ? { ...el, ...afterItem } : el));
+      assert.notStrictEqual(
+        pageSignature(snap(afterList, bodyBefore)),
+        pageSignature(snap(beforeList, bodyBefore)),
+        `${label}-only changes must change the page signature`,
+      );
+      assert.notStrictEqual(
+        stallSignature(snap(afterList, bodyBefore)),
+        stallSignature(snap(beforeList, bodyBefore)),
+        `${label}-only changes must change the stall signature`,
       );
     }
     assert.strictEqual(
@@ -15689,6 +15717,48 @@ async function testUnchangingRepetitionAndInteractiveCaps() {
     assert.ok(limitedRes.reason.includes('작업을 중단했습니다'));
     assert.ok(!limitedRes.reason.includes('페이지 변화'));
     assert.strictEqual(limitedRes.outcome, 'paused_read_chunks');
+
+    let attrTurns = 0;
+    const attrSnapshots = [
+      { url: tab.url, visibleText: 'Form', interactiveElements: [{ ref: 1, tag: 'input', role: 'textbox', ariaLabel: 'Email', placeholder: 'name@example.com', state: '' }] },
+      { url: tab.url, visibleText: 'Form', interactiveElements: [{ ref: 1, tag: 'input', role: 'textbox', ariaLabel: 'Email', placeholder: 'name@example.com', state: '' }] },
+      { url: tab.url, visibleText: 'Form', interactiveElements: [{ ref: 1, tag: 'input', role: 'textbox', ariaLabel: 'Email', placeholder: 'name@example.com', state: 'invalid' }] },
+      { url: tab.url, visibleText: 'Form', interactiveElements: [{ ref: 1, tag: 'input', role: 'textbox', ariaLabel: 'Email', placeholder: 'name@example.com', state: 'invalid' }] },
+      { url: tab.url, visibleText: 'Form', interactiveElements: [{ ref: 1, tag: 'input', role: 'textbox', ariaLabel: 'Email', placeholder: 'Enter valid email', state: 'invalid' }] },
+      { url: tab.url, visibleText: 'Form', interactiveElements: [{ ref: 1, tag: 'input', role: 'textbox', ariaLabel: 'Email', placeholder: 'Enter valid email', state: 'invalid' }] },
+    ];
+    const attrStreaks = [];
+    let attrLoop;
+    const attrCdp = {
+      async takeSnapshot() {
+        const idx = Math.min(attrTurns, attrSnapshots.length - 1);
+        return attrSnapshots[idx];
+      },
+      async click() { return { ok: true }; },
+      hasBlockingDialog() { return false; },
+    };
+    const bridgeAttr = {
+      async queryAction() {
+        attrStreaks.push(attrLoop.consecutiveUnchangedSignatures);
+        attrTurns += 1;
+        if (attrTurns <= 5) {
+          return { success: true, action: { action: 'click', ref: 1, reason: `Attr step ${attrTurns}` } };
+        }
+        return { success: true, action: { action: 'done', message: 'completed' } };
+      },
+    };
+    attrLoop = new AgentLoop({
+      cdpController: attrCdp,
+      isScheduled: false,
+      maxUnchangedSteps: 2,
+    });
+    const attrRes = await attrLoop.start({
+      goal: 'aria-invalid 및 placeholder 변경 스톨 초기화 테스트',
+      targetTabId: 201,
+      bridgeClient: bridgeAttr,
+    });
+    assert.strictEqual(attrRes.success, true);
+    assert.deepStrictEqual(attrStreaks, [0, 1, 0, 1, 0, 1]);
   } finally {
     globalThis.chrome = previousChrome;
   }
