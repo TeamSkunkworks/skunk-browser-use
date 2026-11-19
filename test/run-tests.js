@@ -19737,24 +19737,49 @@ function testScrollRefCrossesShadowBoundaries() {
     return new Function('window', 'document', `return (${script});`)(windowObj, rootDocument);
   };
 
-  const makeBox = ({ overflowY = 'visible', scrollHeight = 100, clientHeight = 100, parentElement = null, assignedSlot = null, host = null, shadowRoot = null } = {}) => ({
-    style: { overflowY, overflowX: 'visible' },
+  const makeBox = ({
+    overflowY = 'visible',
+    position = 'static',
+    tagName = 'DIV',
+    open = false,
+    ariaModal = null,
+    scrollHeight = 100,
+    clientHeight = 100,
+    scrollTop = 0,
+    parentElement = null,
+    assignedSlot = null,
+    host = null,
+    shadowRoot = null,
+  } = {}) => ({
+    tagName,
+    style: { overflowY, overflowX: 'visible', position },
     scrollHeight,
     clientHeight,
     scrollWidth: 100,
     clientWidth: 100,
-    scrollTop: 0,
+    scrollTop,
     scrollLeft: 0,
     parentElement,
     assignedSlot,
     shadowRoot,
+    hasAttribute: (attr) => attr === 'open' && open,
+    getAttribute: (attr) => (attr === 'aria-modal' ? ariaModal : null),
     getRootNode: () => (host ? { host } : { host: undefined }),
     scrollBy({ top }) {
-      this.scrollTop += top;
+      const next = Math.max(0, Math.min(this.scrollHeight - this.clientHeight, this.scrollTop + top));
+      this.scrollTop = next;
     },
   });
 
-  // Case 1: slotted light-DOM element scrolls shadow-internal scroller via assignedSlot
+  const makeWin = (scrollY = 0) => ({
+    scrollX: 0,
+    scrollY,
+    getComputedStyle: (el) => el.style,
+    scrollBy({ top }) {
+      this.scrollY += top;
+    },
+  });
+
   {
     const shadowScroller = makeBox({ overflowY: 'auto', scrollHeight: 1000, clientHeight: 200 });
     const slotEl = makeBox({ parentElement: shadowScroller });
@@ -19765,21 +19790,13 @@ function testScrollRefCrossesShadowBoundaries() {
       querySelector: (sel) => (sel === '[data-agy-ref="9"]' ? slottedBtn : null),
       querySelectorAll: () => [],
     };
-    const win = {
-      scrollX: 0,
-      scrollY: 0,
-      getComputedStyle: (el) => el.style,
-      scrollBy({ top }) {
-        this.scrollY += top;
-      },
-    };
+    const win = makeWin(0);
     const res = runScrollRef(9, 300, doc, win);
     assert.deepStrictEqual(res, { ok: true, target: 'ref', moved: true });
     assert.strictEqual(shadowScroller.scrollTop, 300);
     assert.strictEqual(win.scrollY, 0);
   }
 
-  // Case 2: element inside shadow root crosses host to scroll outer light-DOM scroller
   {
     const outerScroller = makeBox({ overflowY: 'auto', scrollHeight: 1000, clientHeight: 200 });
     const hostEl = makeBox({ parentElement: outerScroller });
@@ -19793,18 +19810,115 @@ function testScrollRefCrossesShadowBoundaries() {
       querySelector: () => null,
       querySelectorAll: () => [hostEl],
     };
-    const win = {
-      scrollX: 0,
-      scrollY: 500,
-      getComputedStyle: (el) => el.style,
-      scrollBy({ top }) {
-        this.scrollY += top;
-      },
-    };
+    const win = makeWin(500);
     const res = runScrollRef(11, 400, doc, win);
     assert.deepStrictEqual(res, { ok: true, target: 'ref', moved: true });
     assert.strictEqual(outerScroller.scrollTop, 400);
     assert.strictEqual(win.scrollY, 500);
+  }
+
+  {
+    const outerScroller = makeBox({ overflowY: 'auto', scrollHeight: 1000, clientHeight: 200 });
+    const hostEl = makeBox({ parentElement: outerScroller });
+    const shadowScroller = makeBox({ overflowY: 'auto', scrollHeight: 1000, clientHeight: 200, scrollTop: 800, host: hostEl });
+    const shadowBtn = makeBox({ parentElement: shadowScroller, host: hostEl });
+    hostEl.shadowRoot = {
+      querySelector: (sel) => (sel === '[data-agy-ref="13"]' ? shadowBtn : null),
+      querySelectorAll: () => [],
+    };
+    const doc = {
+      documentElement: makeBox(),
+      querySelector: () => null,
+      querySelectorAll: () => [hostEl],
+    };
+    const win = makeWin(500);
+    const res = runScrollRef(13, 300, doc, win);
+    assert.deepStrictEqual(res, { ok: true, target: 'ref', moved: true });
+    assert.strictEqual(shadowScroller.scrollTop, 800);
+    assert.strictEqual(outerScroller.scrollTop, 300);
+    assert.strictEqual(win.scrollY, 500);
+  }
+
+  {
+    const outerScroller = makeBox({ overflowY: 'auto', scrollHeight: 1000, clientHeight: 200 });
+    const modal = makeBox({ tagName: 'DIV', ariaModal: 'true', parentElement: outerScroller });
+    const modalScroller = makeBox({ overflowY: 'auto', scrollHeight: 1000, clientHeight: 200, scrollTop: 800, parentElement: modal });
+    const btn = makeBox({ parentElement: modalScroller });
+    const doc = {
+      documentElement: makeBox(),
+      querySelector: (sel) => (sel === '[data-agy-ref="14"]' ? btn : null),
+      querySelectorAll: () => [],
+    };
+    const win = makeWin(500);
+    const res = runScrollRef(14, 300, doc, win);
+    assert.deepStrictEqual(res, { ok: true, target: 'ref', moved: false });
+    assert.strictEqual(modalScroller.scrollTop, 800);
+    assert.strictEqual(outerScroller.scrollTop, 0);
+    assert.strictEqual(win.scrollY, 500);
+  }
+
+  {
+    const fixedOverlay = makeBox({ position: 'fixed' });
+    const fixedScroller = makeBox({ overflowY: 'auto', scrollHeight: 1000, clientHeight: 200, scrollTop: 800, parentElement: fixedOverlay });
+    const btn = makeBox({ parentElement: fixedScroller });
+    const doc = {
+      documentElement: makeBox(),
+      querySelector: (sel) => (sel === '[data-agy-ref="15"]' ? btn : null),
+      querySelectorAll: () => [],
+    };
+    const win = makeWin(500);
+    const res = runScrollRef(15, 300, doc, win);
+    assert.deepStrictEqual(res, { ok: true, target: 'ref', moved: false });
+    assert.strictEqual(fixedScroller.scrollTop, 800);
+    assert.strictEqual(win.scrollY, 500);
+  }
+
+  {
+    const outerScroller = makeBox({ overflowY: 'auto', scrollHeight: 1000, clientHeight: 200 });
+    const stickyHeader = makeBox({ position: 'sticky', parentElement: outerScroller });
+    const btn = makeBox({ parentElement: stickyHeader });
+    const doc = {
+      documentElement: makeBox(),
+      querySelector: (sel) => (sel === '[data-agy-ref="16"]' ? btn : null),
+      querySelectorAll: () => [],
+    };
+    const win = makeWin(0);
+    const res = runScrollRef(16, 300, doc, win);
+    assert.deepStrictEqual(res, { ok: true, target: 'ref', moved: true });
+    assert.strictEqual(outerScroller.scrollTop, 300);
+    assert.strictEqual(win.scrollY, 0);
+  }
+
+  {
+    const fixedHeader = makeBox({ position: 'fixed' });
+    const btn = makeBox({ parentElement: fixedHeader });
+    const doc = {
+      documentElement: makeBox(),
+      querySelector: (sel) => (sel === '[data-agy-ref="17"]' ? btn : null),
+      querySelectorAll: () => [],
+    };
+    const win = makeWin(500);
+    const res = runScrollRef(17, 300, doc, win);
+    assert.deepStrictEqual(res, { ok: true, target: 'window', moved: true });
+    assert.strictEqual(win.scrollY, 800);
+  }
+
+  {
+    const docEl = makeBox();
+    const body = makeBox({ parentElement: docEl });
+    const stickyWrapper = makeBox({ position: 'sticky', parentElement: body });
+    const innerScroller = makeBox({ overflowY: 'auto', scrollHeight: 1000, clientHeight: 200, scrollTop: 800, parentElement: stickyWrapper });
+    const btn = makeBox({ parentElement: innerScroller });
+    const doc = {
+      documentElement: docEl,
+      querySelector: (sel) => (sel === '[data-agy-ref="18"]' ? btn : null),
+      querySelectorAll: () => [],
+    };
+    const win = makeWin(500);
+    const res = runScrollRef(18, 300, doc, win);
+    assert.deepStrictEqual(res, { ok: true, target: 'window', moved: true });
+    assert.strictEqual(innerScroller.scrollTop, 800);
+    assert.strictEqual(win.scrollY, 800);
   }
 }
 
