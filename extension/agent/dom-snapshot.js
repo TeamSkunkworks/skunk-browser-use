@@ -1382,16 +1382,22 @@ function createAncestorClipping(styleOf) {
       right: clipX ? left + width : Infinity,
       top: clipY ? top : -Infinity,
       bottom: clipY ? top + height : Infinity,
+      scaleX,
+      scaleY,
       collapsed: (clipX && width <= 0) || (clipY && height <= 0) || collapsedPanels.has(el),
     };
   }
 
-  function intersectClips(a, b, offsetX = 0, offsetY = 0) {
+  function scaleBound(value, scale, offset) {
+    return Number.isFinite(value) ? value * scale + offset : value;
+  }
+
+  function intersectClips(a, b, offsetX = 0, offsetY = 0, scaleX = 1, scaleY = 1) {
     return {
-      left: Math.max(a.left, b.left + offsetX),
-      right: Math.min(a.right, b.right + offsetX),
-      top: Math.max(a.top, b.top + offsetY),
-      bottom: Math.min(a.bottom, b.bottom + offsetY),
+      left: Math.max(a.left, scaleBound(b.left, scaleX, offsetX)),
+      right: Math.min(a.right, scaleBound(b.right, scaleX, offsetX)),
+      top: Math.max(a.top, scaleBound(b.top, scaleY, offsetY)),
+      bottom: Math.min(a.bottom, scaleBound(b.bottom, scaleY, offsetY)),
       collapsed: a.collapsed || b.collapsed,
     };
   }
@@ -1481,7 +1487,7 @@ export function getFrameContextScript() {
       }
     }
     const box = clipBoxOf(this, true, true, true);
-    return { x: box.left, y: box.top, clip: intersectClips(ancestorClipOf(this), box) };
+    return { x: box.left, y: box.top, scaleX: box.scaleX, scaleY: box.scaleY, clip: intersectClips(ancestorClipOf(this), box) };
   }`;
 }
 
@@ -1544,9 +1550,9 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
 
     const { unboundedClip, registerCollapsedPanels, clipBoxOf, intersectClips, ancestorClipOf } = createAncestorClipping(computedStyleOf);
 
-    function visibilityGapOf(el, rect, offsetX, offsetY, outerClip) {
+    function visibilityGapOf(el, rect, offsetX, offsetY, outerClip, scaleX = 1, scaleY = 1) {
       if (zeroAreaClip(computedStyleOf(el))) return { direction: 'clipped', distance: 0 };
-      const clip = intersectClips(outerClip, ancestorClipOf(el), offsetX, offsetY);
+      const clip = intersectClips(outerClip, ancestorClipOf(el), offsetX, offsetY, scaleX, scaleY);
       const left = Math.max(rect.left, clip.left);
       const right = Math.min(rect.right, clip.right);
       const top = Math.max(rect.top, clip.top);
@@ -1831,7 +1837,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       const crossOriginFrames = [];
       let omittedBlocked = 0;
 
-      function consider(el, offsetX, offsetY, outerClip) {
+      function consider(el, offsetX, offsetY, outerClip, scaleX = 1, scaleY = 1) {
         if (!el || el.nodeType !== 1 || seen.has(el)) return;
         seen.add(el);
         const areaHost = el.tagName === 'AREA' ? imageMapHostOf(el) : null;
@@ -1841,15 +1847,17 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
           const raw = areaHost ? areaRectOf(el, areaHost) : el.getBoundingClientRect();
           const rawTop = raw.top != null ? raw.top : (raw.y || 0);
           const rawLeft = raw.left != null ? raw.left : (raw.x || 0);
+          const rawRight = raw.right != null ? raw.right : rawLeft + (raw.width || 0);
+          const rawBottom = raw.bottom != null ? raw.bottom : rawTop + (raw.height || 0);
           rect = {
-            x: (raw.x || 0) + offsetX,
-            y: (raw.y || 0) + offsetY,
-            width: raw.width,
-            height: raw.height,
-            top: rawTop + offsetY,
-            left: rawLeft + offsetX,
-            bottom: (raw.bottom != null ? raw.bottom : rawTop + (raw.height || 0)) + offsetY,
-            right: (raw.right != null ? raw.right : rawLeft + (raw.width || 0)) + offsetX,
+            x: (raw.x || 0) * scaleX + offsetX,
+            y: (raw.y || 0) * scaleY + offsetY,
+            width: (raw.width || 0) * scaleX,
+            height: (raw.height || 0) * scaleY,
+            top: rawTop * scaleY + offsetY,
+            left: rawLeft * scaleX + offsetX,
+            bottom: rawBottom * scaleY + offsetY,
+            right: rawRight * scaleX + offsetX,
           };
         } catch (e) {
           return;
@@ -1863,7 +1871,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
           return;
         }
         const hidden = fileInput && !laidOut;
-        const gap = hidden ? { direction: '', distance: 0 } : visibilityGapOf(layoutEl, rect, offsetX, offsetY, outerClip);
+        const gap = hidden ? { direction: '', distance: 0 } : visibilityGapOf(layoutEl, rect, offsetX, offsetY, outerClip, scaleX, scaleY);
         candidates.push({
           el,
           rect,
@@ -1892,11 +1900,11 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         }
       }
 
-      function walkRoot(root, offsetX, offsetY, outerClip = unboundedClip) {
+      function walkRoot(root, offsetX, offsetY, outerClip = unboundedClip, scaleX = 1, scaleY = 1) {
         if (!root || typeof root.querySelectorAll !== 'function') return;
         registerCollapsedTree(root);
         if (root.nodeType === 9 && root.designMode?.toLowerCase() === 'on') {
-          consider(root.body || root.documentElement, offsetX || 0, offsetY || 0, outerClip);
+          consider(root.body || root.documentElement, offsetX || 0, offsetY || 0, outerClip, scaleX, scaleY);
         }
         let nodes = [];
         try {
@@ -1905,12 +1913,12 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
           nodes = [];
         }
         for (const el of nodes) {
-          consider(el, offsetX || 0, offsetY || 0, outerClip);
+          consider(el, offsetX || 0, offsetY || 0, outerClip, scaleX, scaleY);
         }
         const hosts = rootNodes.get(root) || [];
         for (const host of hosts) {
-          if (interactiveCustomRole(host, customElementRoles)) consider(host, offsetX || 0, offsetY || 0, outerClip);
-          if (host && host.shadowRoot) walkRoot(host.shadowRoot, offsetX || 0, offsetY || 0, outerClip);
+          if (interactiveCustomRole(host, customElementRoles)) consider(host, offsetX || 0, offsetY || 0, outerClip, scaleX, scaleY);
+          if (host && host.shadowRoot) walkRoot(host.shadowRoot, offsetX || 0, offsetY || 0, outerClip, scaleX, scaleY);
         }
         let frames = [];
         try {
@@ -1924,9 +1932,16 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
           try {
             if (frame.contentDocument) {
               const box = clipBoxOf(frame, true, true, true);
-              const inherited = intersectClips(outerClip, ancestorClipOf(frame), offsetX || 0, offsetY || 0);
-              const frameClip = intersectClips(inherited, box, offsetX || 0, offsetY || 0);
-              walkRoot(frame.contentDocument, (offsetX || 0) + box.left, (offsetY || 0) + box.top, frameClip);
+              const inherited = intersectClips(outerClip, ancestorClipOf(frame), offsetX || 0, offsetY || 0, scaleX, scaleY);
+              const frameClip = intersectClips(inherited, box, offsetX || 0, offsetY || 0, scaleX, scaleY);
+              walkRoot(
+                frame.contentDocument,
+                (offsetX || 0) + box.left * scaleX,
+                (offsetY || 0) + box.top * scaleY,
+                frameClip,
+                scaleX * box.scaleX,
+                scaleY * box.scaleY,
+              );
             } else {
               crossOriginFrames.push(frameLabel(frame));
             }
@@ -1936,7 +1951,14 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         }
       }
 
-      walkRoot(document, FRAME_CONTEXT?.x || 0, FRAME_CONTEXT?.y || 0, FRAME_CONTEXT?.clip || unboundedClip);
+      walkRoot(
+        document,
+        FRAME_CONTEXT?.x || 0,
+        FRAME_CONTEXT?.y || 0,
+        FRAME_CONTEXT?.clip || unboundedClip,
+        FRAME_CONTEXT?.scaleX ?? 1,
+        FRAME_CONTEXT?.scaleY ?? 1,
+      );
 
       const view = viewportSize();
       const byOrder = (a, b) => a.order - b.order;

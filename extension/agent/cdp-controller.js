@@ -3802,14 +3802,24 @@ export class CdpController {
       const local = await this.localFrameContext(target, frameId);
       const parentId = frameParents.get(frameId);
       const parent = parentId ? await this.frameContext(target, parentId, frameParents, contexts) : { x: 0, y: 0 };
-      const context = { x: local.x + parent.x, y: local.y + parent.y };
+      const parentScaleX = parent.scaleX ?? 1;
+      const parentScaleY = parent.scaleY ?? 1;
+      const scaleX = parentScaleX * (local.scaleX ?? 1);
+      const scaleY = parentScaleY * (local.scaleY ?? 1);
+      const context = {
+        x: parent.x + local.x * parentScaleX,
+        y: parent.y + local.y * parentScaleY,
+      };
+      if (scaleX !== 1) context.scaleX = scaleX;
+      if (scaleY !== 1) context.scaleY = scaleY;
       if (local.clippingUnknown || parent.clippingUnknown) context.clippingUnknown = true;
       if (local.clip) {
+        const scaleBound = (value, scale, offset) => (Number.isFinite(value) ? value * scale + offset : value);
         context.clip = {
-          left: Math.max(parent.clip?.left ?? -Infinity, local.clip.left + parent.x),
-          right: Math.min(parent.clip?.right ?? Infinity, local.clip.right + parent.x),
-          top: Math.max(parent.clip?.top ?? -Infinity, local.clip.top + parent.y),
-          bottom: Math.min(parent.clip?.bottom ?? Infinity, local.clip.bottom + parent.y),
+          left: Math.max(parent.clip?.left ?? -Infinity, scaleBound(local.clip.left, parentScaleX, parent.x)),
+          right: Math.min(parent.clip?.right ?? Infinity, scaleBound(local.clip.right, parentScaleX, parent.x)),
+          top: Math.max(parent.clip?.top ?? -Infinity, scaleBound(local.clip.top, parentScaleY, parent.y)),
+          bottom: Math.min(parent.clip?.bottom ?? Infinity, scaleBound(local.clip.bottom, parentScaleY, parent.y)),
           collapsed: Boolean(parent.clip?.collapsed || local.clip.collapsed),
         };
       } else if (parent.clip) {
@@ -3832,16 +3842,26 @@ export class CdpController {
   }
 
   absorbFrameElements(snapshot, inner, offset, meta) {
+    const offsetX = offset?.x || 0;
+    const offsetY = offset?.y || 0;
+    const scaleX = offset?.scaleX ?? 1;
+    const scaleY = offset?.scaleY ?? 1;
     for (const el of inner?.interactiveElements || []) {
       if (meta.frameId) el.frameId = meta.frameId;
       if (meta.sessionId) el.sessionId = meta.sessionId;
       if (el.rect && !meta.frameContext) {
+        const x = (el.rect.x || 0) * scaleX + offsetX;
+        const y = (el.rect.y || 0) * scaleY + offsetY;
+        const width = (el.rect.width || 0) * scaleX;
+        const height = (el.rect.height || 0) * scaleY;
         el.rect = {
           ...el.rect,
-          x: (el.rect.x || 0) + offset.x,
-          y: (el.rect.y || 0) + offset.y,
-          centerX: (el.rect.centerX || 0) + offset.x,
-          centerY: (el.rect.centerY || 0) + offset.y,
+          x,
+          y,
+          width,
+          height,
+          centerX: el.rect.centerX != null ? el.rect.centerX * scaleX + offsetX : x + width / 2,
+          centerY: el.rect.centerY != null ? el.rect.centerY * scaleY + offsetY : y + height / 2,
         };
         if (!el.hidden && el.direction !== 'clipped' && el.direction !== 'collapsed') {
           const gap = viewportGapOf(el.rect, snapshot.viewport);

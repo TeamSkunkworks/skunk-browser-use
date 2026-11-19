@@ -19482,6 +19482,106 @@ async function testChildFrameElementsUseParentViewport() {
   console.log('✓ Child frame elements are labeled and sorted against the parent viewport.');
 }
 
+async function testScaledFrameElementsUseScaledRectAndViewport() {
+  console.log('\n[TEST] Scaled frame elements scale rect, compose nested frames, and recompute viewport status (#1077)...');
+
+  const ctl = new CdpController();
+  const snapshot = {
+    url: 'https://example.com/app',
+    viewport: { width: 1280, height: 800 },
+    interactiveElements: [],
+  };
+
+  ctl.absorbFrameElements(snapshot, {
+    interactiveElements: [
+      {
+        ref: 1001,
+        role: 'button',
+        text: 'Inside half scale',
+        tag: 'button',
+        inViewport: false,
+        direction: 'below',
+        rect: { x: 40, y: 1200, width: 100, height: 40, centerX: 90, centerY: 1220 },
+      },
+      {
+        ref: 1002,
+        role: 'button',
+        text: 'Below half scale',
+        tag: 'button',
+        inViewport: false,
+        direction: 'below',
+        rect: { x: 40, y: 1500, width: 100, height: 40, centerX: 90, centerY: 1520 },
+      },
+    ],
+  }, { x: 40, y: 100, scaleX: 0.5, scaleY: 0.5 }, { frameId: 'frame-half', sessionId: 's-half' });
+
+  const inside = snapshot.interactiveElements.find((el) => el.text === 'Inside half scale');
+  assert.deepStrictEqual(inside.rect, { x: 60, y: 700, width: 50, height: 20, centerX: 85, centerY: 710 });
+  assert.equal(inside.inViewport, true);
+  assert.equal(inside.direction, '');
+
+  const below = snapshot.interactiveElements.find((el) => el.text === 'Below half scale');
+  assert.deepStrictEqual(below.rect, { x: 60, y: 850, width: 50, height: 20, centerX: 85, centerY: 860 });
+  assert.equal(below.inViewport, false);
+  assert.equal(below.direction, 'below');
+
+  ctl.absorbFrameElements(snapshot, {
+    interactiveElements: [
+      {
+        ref: 3001,
+        role: 'button',
+        text: 'Below double scale',
+        tag: 'button',
+        inViewport: true,
+        direction: '',
+        rect: { x: 20, y: 400, width: 80, height: 30, centerX: 60, centerY: 415 },
+      },
+    ],
+  }, { x: 20, y: 50, scaleX: 2, scaleY: 2 }, { frameId: 'frame-double', sessionId: 's-double' });
+
+  const doubled = snapshot.interactiveElements.find((el) => el.text === 'Below double scale');
+  assert.deepStrictEqual(doubled.rect, { x: 60, y: 850, width: 160, height: 60, centerX: 140, centerY: 880 });
+  assert.equal(doubled.inViewport, false);
+  assert.equal(doubled.direction, 'below');
+
+  const frameParents = new Map([
+    ['root', ''],
+    ['outer', 'root'],
+    ['inner', 'outer'],
+  ]);
+  ctl.localFrameContext = async (_target, frameId) => {
+    if (frameId === 'outer') {
+      return {
+        x: 20,
+        y: 40,
+        scaleX: 0.5,
+        scaleY: 0.5,
+        clip: { left: 20, right: 520, top: 40, bottom: 540, collapsed: false },
+      };
+    }
+    if (frameId === 'inner') {
+      return {
+        x: 100,
+        y: 200,
+        scaleX: 0.5,
+        scaleY: 0.5,
+        clip: { left: 100, right: 700, top: 200, bottom: 800, collapsed: false },
+      };
+    }
+    throw new Error(`unexpected frame ${frameId}`);
+  };
+  const composed = await ctl.frameContext({ tabId: 1 }, 'inner', frameParents, new Map());
+  assert.deepStrictEqual(composed, {
+    x: 70,
+    y: 140,
+    scaleX: 0.25,
+    scaleY: 0.25,
+    clip: { left: 70, right: 370, top: 140, bottom: 440, collapsed: false },
+  });
+
+  console.log('✓ Scaled frame elements and nested frame contexts apply and compose scale.');
+}
+
 async function testOutOfProcessFrameOffsetUsesOwnerFrame() {
   console.log('\n[TEST] Out-of-process child frames take their offset from the parent frame owner (#590)...');
 
@@ -20355,6 +20455,7 @@ const TEST_SUITES = [
     testWaitHiddenReportsUnreadChildFrames,
     testEmptyBlankFramesDoNotConsumeBlankCap,
     testChildFrameElementsUseParentViewport,
+    testScaledFrameElementsUseScaledRectAndViewport,
     testOutOfProcessFrameOffsetUsesOwnerFrame,
     testHoverFrameOffsetApplied,
     testScaledFrameOffsetApplied,
