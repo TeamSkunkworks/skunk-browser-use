@@ -590,7 +590,7 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
         const labelAncestor = labelLocalOk ? ancestorsClearAt(labelHit) : { ok: false, outOfView: false };
         if (!labelLocalOk || !labelAncestor.ok) {
           if (labelAncestor.outOfView && !${scroll}) return { ok: false, reason: 'out_of_view' };
-          return { ok: false, reason: 'covered', ...clickPointOf(labelAim) };
+          return { ok: false, reason: 'covered' };
         }
       }
       return { ok: true, point: labelAim };
@@ -605,6 +605,7 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
         aim = labelResult.point;
       } else {
         if (!targetVisible) return labelResult || { ok: false, reason: 'not_visible' };
+        if (labelResult && labelResult.reason !== 'covered') return labelResult;
         const tag = (el.tagName || '').toUpperCase();
         const type = (el.getAttribute('type') || '').toLowerCase();
         const role = (el.getAttribute('role') || '').trim().toLowerCase().split(/\\s+/)[0];

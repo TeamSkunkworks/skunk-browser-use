@@ -20755,8 +20755,8 @@ async function testIframeAncestorCoverageCheck() {
   const labelChildDoc = {
     defaultView: labelChildWin,
     querySelector: (sel) => {
-      if (String(sel).includes('15')) return visibleCheckbox;
-      if (String(sel).includes('16')) return coveredCheckbox;
+      if (sel === '[data-agy-ref="15"]') return visibleCheckbox;
+      if (sel === '[data-agy-ref="16"]') return coveredCheckbox;
       return null;
     },
     elementFromPoint: (px, py) => {
@@ -20798,7 +20798,7 @@ async function testIframeAncestorCoverageCheck() {
   };
   const partialLabelChildDoc = {
     defaultView: labelChildWin,
-    querySelector: (sel) => (String(sel).includes('17') ? partialCheckbox : null),
+    querySelector: (sel) => (sel === '[data-agy-ref="17"]' ? partialCheckbox : null),
     elementFromPoint: (px, py) => {
       if (px >= 20 && px < 36 && py >= 90 && py < 106) return partialCheckbox;
       if (px >= 20 && px < 180 && py >= 0 && py < 120) return partialLabel;
@@ -20811,6 +20811,38 @@ async function testIframeAncestorCoverageCheck() {
   assert.strictEqual(partialLabelRes.ok, true);
   assert.strictEqual(partialLabelRes.x, 48);
   assert.ok(partialLabelRes.y >= 160 && partialLabelRes.y < 166, `expected uncovered checkbox y in [160, 166), got ${partialLabelRes.y}`);
+
+  let outOfViewLabelCheckbox;
+  const outOfViewLabel = {
+    tagName: 'LABEL',
+    scrollIntoView() {},
+    getBoundingClientRect: () => ({ x: 20, y: 10, width: 160, height: 700 }),
+    contains: (node) => node === outOfViewLabelCheckbox,
+  };
+  outOfViewLabelCheckbox = {
+    tagName: 'INPUT',
+    getAttribute: (name) => (name === 'type' ? 'checkbox' : null),
+    hasAttribute: () => false,
+    scrollIntoView() {},
+    focus() {},
+    getBoundingClientRect: () => ({ x: 20, y: 10, width: 16, height: 16 }),
+    labels: [outOfViewLabel],
+    style: {},
+  };
+  const outOfViewLabelChildDoc = {
+    defaultView: labelChildWin,
+    querySelector: (sel) => (sel === '[data-agy-ref="18"]' ? outOfViewLabelCheckbox : null),
+    elementFromPoint: (px, py) => {
+      if (px >= 20 && px < 36 && py >= 10 && py < 26) return outOfViewLabelCheckbox;
+      if (px >= 20 && px < 180 && py >= 10 && py < 710) return outOfViewLabel;
+      return null;
+    },
+  };
+  outOfViewLabelCheckbox.ownerDocument = outOfViewLabelChildDoc;
+
+  const outOfViewLabelRes = new Function('document', 'window', `return ${buildResolveAndClickScript(18, { scroll: false })}`)(outOfViewLabelChildDoc, labelChildWin);
+  assert.strictEqual(outOfViewLabelRes.ok, false);
+  assert.strictEqual(outOfViewLabelRes.reason, 'out_of_view');
 }
 
 async function testWebSocketNetworkLogs() {
