@@ -3507,6 +3507,66 @@ async function testOverlappingConnectSettles() {
   console.log('✓ Both connect callers settle when the socket opens or fails.');
 }
 
+function lastStatusId(socket) {
+  return socket.FakeWebSocket.latest.sent.filter((msg) => msg.type === 'check_status').at(-1).id;
+}
+
+function answerStatus(socket, id, reply) {
+  socket.FakeWebSocket.latest.onmessage({ data: JSON.stringify({ type: 'status_result', id, ...reply }) });
+}
+
+async function testStatusTimeoutKeepsLateResult() {
+  console.log('\n[TEST] A status timeout does not block a real result that arrives later...');
+  const socket = installFakeWebSocket();
+  try {
+    const client = new BridgeClient({ token: 't', statusTimeoutMs: 40 });
+    await client.connect();
+    const states = [];
+    const verifier = createStatusVerifier({
+      bridgeClient: client,
+      onStateChange: (state) => states.push(state),
+      onBadgeChange: () => {},
+    });
+    const forced = verifier.verify({ force: true });
+    const forcedId = lastStatusId(socket);
+    await verifier.verify();
+    assert.deepStrictEqual(states, ['error']);
+    answerStatus(socket, forcedId, { installed: true, loggedIn: true, availableModels: ['m1'] });
+    await forced;
+    assert.deepStrictEqual(states, ['error', 'ready']);
+  } finally {
+    socket.restore();
+  }
+  console.log('✓ A timed-out status check still lets the older real result through.');
+}
+
+async function testStatusVerifierKeepsNewestResult() {
+  console.log('\n[TEST] An older status result does not overwrite a newer one...');
+  const socket = installFakeWebSocket();
+  try {
+    const client = new BridgeClient({ token: 't' });
+    await client.connect();
+    const states = [];
+    const verifier = createStatusVerifier({
+      bridgeClient: client,
+      onStateChange: (state) => states.push(state),
+      onBadgeChange: () => {},
+    });
+    const older = verifier.verify({ force: true });
+    const olderId = lastStatusId(socket);
+    const newer = verifier.verify();
+    const newerId = lastStatusId(socket);
+    answerStatus(socket, newerId, { installed: true, loggedIn: false });
+    await newer;
+    answerStatus(socket, olderId, { installed: true, loggedIn: true, availableModels: ['m1'] });
+    await older;
+    assert.deepStrictEqual(states, ['notLoggedIn']);
+  } finally {
+    socket.restore();
+  }
+  console.log('✓ An older status result arriving late is ignored after a newer one applied.');
+}
+
 async function testBridgeClientReconnectsWhenEndpointChanges() {
   console.log('\n[TEST] Changing the bridge port or token reconnects instead of keeping the old socket...');
   const previous = globalThis.WebSocket;
@@ -15477,6 +15537,35 @@ async function testBridgeHostAndStatusGuard() {
   console.log('✓ Bridge Host validation, /status auth and status cache verified.');
 }
 
+async function testForcedStatusWaitsForInflightCheck() {
+  console.log('\n[TEST] Forced agy status check waits for in-flight check...');
+  const prevAgyPath = process.env.AGY_PATH;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'slow-agy-'));
+  const eventLog = path.join(tmpDir, 'events.log');
+  const slowScript = path.join(tmpDir, 'agy-slow.js');
+  fs.writeFileSync(slowScript, `#!/usr/bin/env node\nconst fs = require('fs');\nconst log = ${JSON.stringify(eventLog)};\nfs.appendFileSync(log, 'start\\n');\nsetTimeout(() => {\n  fs.appendFileSync(log, 'end\\n');\n  console.log('gemini-3.8-flash-low Gemini 3.8 Flash (Low)');\n}, 200);\n`);
+  let slowAgy = slowScript;
+  if (process.platform === 'win32') {
+    slowAgy = path.join(tmpDir, 'agy.cmd');
+    fs.writeFileSync(slowAgy, `@echo off\r\n"${process.execPath}" "${slowScript}"\r\n`);
+  } else {
+    fs.chmodSync(slowScript, 0o755);
+  }
+  process.env.AGY_PATH = slowAgy;
+  resetAgyStatusCache();
+  try {
+    await Promise.all([getAgyStatus(), getAgyStatus({ force: true })]);
+    const events = fs.readFileSync(eventLog, 'utf8').trim().split('\n');
+    assert.deepStrictEqual(events, ['start', 'end', 'start', 'end'], 'forced check must not overlap the in-flight check');
+  } finally {
+    if (prevAgyPath === undefined) delete process.env.AGY_PATH;
+    else process.env.AGY_PATH = prevAgyPath;
+    resetAgyStatusCache();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+  console.log('✓ Forced agy status check waits for in-flight check verified.');
+}
+
 async function testBridgeTokenSyncAndMismatch() {
   console.log('\n[TEST] Bridge token sync on mismatch and recovery...');
   const bridge = await startBridge(0);
@@ -17618,6 +17707,40 @@ async function testBridgeClientConcurrentCheckStatusWithUniqueIdsResolvesBoth() 
   client.ws?.close();
   bridge.server.close();
   console.log('✓ Concurrent checkAgyStatus calls send unique request ids and both resolve.');
+}
+
+async function testForcedStatusCheckOutlivesDefaultTimeout() {
+  console.log('\n[TEST] Forced agy status check is not cut off at the default status timeout...');
+  const { mock } = await import('node:test');
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const socket = installFakeWebSocket();
+  try {
+    const client = new BridgeClient({ token: 't' });
+    await client.connect();
+    mock.timers.enable({ apis: ['setTimeout'] });
+    const plain = trackSettlement(client.checkAgyStatus());
+    const forced = trackSettlement(client.checkAgyStatus({ force: true }));
+    const forcedRequest = socket.FakeWebSocket.latest.sent.at(-1);
+    mock.timers.tick(17000);
+    await flush();
+    assert.strictEqual(plain.status, 'rejected');
+    assert.match(plain.error.message, /상태 확인 응답 시간 초과/);
+    assert.strictEqual(forced.status, 'pending', 'A forced check outlives the default timeout while it queues behind an agy check');
+    mock.timers.tick(15000);
+    await flush();
+    assert.strictEqual(forced.status, 'pending', 'A forced check still waits for its reply after 32s');
+    socket.FakeWebSocket.latest.onmessage({
+      data: JSON.stringify({ type: 'status_result', id: forcedRequest.id, installed: true, loggedIn: true }),
+    });
+    await flush();
+    assert.strictEqual(forced.status, 'resolved');
+    assert.strictEqual(forced.value.loggedIn, true);
+    assert.strictEqual(client.pendingRequests.size, 0);
+  } finally {
+    mock.timers.reset();
+    socket.restore();
+  }
+  console.log('✓ Forced status checks wait past the default timeout for a queued agy check.');
 }
 
 async function testQueryActionSendsOnlyBridgeFieldsAndRecentHistory() {
@@ -23429,6 +23552,8 @@ const TEST_SUITES = [
     testDescribeRunResultMapping,
     testReplyDoesNotHang,
     testOverlappingConnectSettles,
+    testStatusTimeoutKeepsLateResult,
+    testStatusVerifierKeepsNewestResult,
     testBridgeClientReconnectsWhenEndpointChanges,
     testIdlessBridgeErrorRejectsQuery,
     testGifObjectUrls,
@@ -23473,6 +23598,7 @@ const TEST_SUITES = [
     testScheduledRunOnlyExecutedOnceWithMultiplePanels,
     testScheduledRunLockPreventsConcurrentExecution,
     testBridgeHostAndStatusGuard,
+    testForcedStatusWaitsForInflightCheck,
     testBridgeTokenSyncAndMismatch,
     testGetOrCreateSharedToken,
     testConfigurableBridgePort,
@@ -23512,6 +23638,7 @@ const TEST_SUITES = [
     testAgentTabGroupFollowsTabWindow,
     testBridgeInitOrderConcurrentStatusCheckDoesNotTimeout,
     testBridgeClientConcurrentCheckStatusWithUniqueIdsResolvesBoth,
+    testForcedStatusCheckOutlivesDefaultTimeout,
     testQueryActionSendsOnlyBridgeFieldsAndRecentHistory,
     testPauseAbortKeepsRunSessionAlive,
     testStatusCheckDoesNotBlockBehindRunningQuery,

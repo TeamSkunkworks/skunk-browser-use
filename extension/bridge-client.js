@@ -61,6 +61,8 @@ export function buildQueryActionPayload(params) {
   return payload;
 }
 
+const FORCE_STATUS_TIMEOUT_MS = 35000;
+
 export class BridgeClient {
   constructor({ host = '127.0.0.1', port = 8765, token = '', queryTimeoutMs = 390000, statusTimeoutMs = 17000 } = {}) {
     this.host = host;
@@ -237,8 +239,8 @@ export class BridgeClient {
       };
 
       const timeout = setTimeout(() => {
-        finish(reject, new Error('agy 상태 확인 응답 시간 초과'));
-      }, this.statusTimeoutMs);
+        finish(reject, Object.assign(new Error('agy 상태 확인 응답 시간 초과'), { code: 'status_timeout' }));
+      }, force ? Math.max(this.statusTimeoutMs, FORCE_STATUS_TIMEOUT_MS) : this.statusTimeoutMs);
 
       this.pendingRequests.set(id, {
         kind: 'status',

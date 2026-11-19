@@ -41,6 +41,7 @@ import { createSiteNoteSettings } from './site-note-settings.js';
 import { createRiskyHostSettings } from './risky-host-settings.js';
 import { createSecretSettings, loadSecretEntries } from './secret-settings.js';
 import { parseAllowedHosts } from './agent/risky-actions.js';
+import { renderDiagnosticRows, runConnectionDiagnostics } from './connection-diagnostics.js';
 import { RISKY_HOST_RULES_KEY, normalizeRiskyHostRules, riskyHostBlocksRunStart } from './risky-host-rules.js';
 let previewPlanBeforeRun = false;
 let activeBatch = null;
@@ -108,6 +109,10 @@ const drawerPortError = document.getElementById('drawerPortError');
 const btnSaveDrawerPort = document.getElementById('btnSaveDrawerPort');
 const drawerTokenInput = document.getElementById('drawerTokenInput');
 const btnSaveDrawerToken = document.getElementById('btnSaveDrawerToken');
+const btnRunDiagnostics = document.getElementById('btnRunDiagnostics');
+const btnRunDiagnosticsForce = document.getElementById('btnRunDiagnosticsForce');
+const diagResult = document.getElementById('diagResult');
+const diagTableBody = document.getElementById('diagTableBody');
 const advancedConnection = document.getElementById('advancedConnection');
 const drawerVisionToggle = document.getElementById('drawerVisionToggle');
 const drawerModelScreenToggle = document.getElementById('drawerModelScreenToggle');
@@ -930,6 +935,32 @@ async function retryConnection() {
     await verifyAgyStatus({ force: true });
   } else {
     await connectBridge();
+  }
+}
+
+let diagnosticsRunning = false;
+
+async function runDiagnostics(force) {
+  if (diagnosticsRunning) return;
+  diagnosticsRunning = true;
+  btnRunDiagnostics.disabled = true;
+  btnRunDiagnosticsForce.disabled = true;
+  try {
+    const rows = await runConnectionDiagnostics({
+      bridgeClient,
+      connect: () => connectBridgeOnce(true),
+      fetchBridgeToken,
+      checkStatus: verifyAgyStatus,
+      historyStore: runHistoryStore,
+      tokenBudget: positiveTokenBudget(drawerMaxTokensInput.value),
+      force,
+    });
+    renderDiagnosticRows(diagTableBody, rows);
+    diagResult.classList.remove('hidden');
+  } finally {
+    diagnosticsRunning = false;
+    btnRunDiagnostics.disabled = false;
+    btnRunDiagnosticsForce.disabled = false;
   }
 }
 
@@ -3501,6 +3532,8 @@ function setupSettingsDrawerListeners() {
       connectBridge();
     }
   };
+  btnRunDiagnostics.onclick = () => runDiagnostics(false);
+  btnRunDiagnosticsForce.onclick = () => runDiagnostics(true);
 
   if (drawerVisionToggle) {
     drawerVisionToggle.onchange = async () => {
