@@ -17,6 +17,7 @@ import {
   recordInitialOrigin,
 } from './risky-actions.js';
 import { normalizeUserNote } from '../user-instructions.js';
+import { SITE_NOTES_KEY, normalizeSiteNotes, siteNoteForUrl } from '../site-notes.js';
 import { mcpGoalActionError, mcpGoalHostAllowed, normalizeMcpAllowedHosts } from '../mcp-policy.js';
 import { LIMIT_OUTCOME } from './limit-outcomes.js';
 
@@ -443,6 +444,7 @@ export class AgentLoop {
     this.pauseRequested = false;
     this.isPaused = false;
     this.pendingUserNote = '';
+    this.siteNotes = [];
     this.pauseWaiter = null;
     this.turnAbortController = null;
     this.stopReason = '';
@@ -812,6 +814,7 @@ export class AgentLoop {
     this.pauseRequested = false;
     this.isPaused = false;
     this.pendingUserNote = '';
+    this.siteNotes = [];
     this.pauseWaiter = null;
     this.turnAbortController = null;
     this.abortController = new AbortController();
@@ -905,6 +908,7 @@ export class AgentLoop {
     closeTabsOnSuccess,
     attachments,
     userInstructions,
+    siteNotes,
     replayPath,
     replayInputs,
     confirmRiskyActions,
@@ -916,6 +920,12 @@ export class AgentLoop {
     onConfirmPlan,
   }) {
     await this.refreshSecretVault();
+    if (siteNotes !== undefined) {
+      this.siteNotes = normalizeSiteNotes(siteNotes);
+    } else {
+      const storedSiteNotes = await globalThis.chrome?.storage?.local?.get(SITE_NOTES_KEY);
+      this.siteNotes = normalizeSiteNotes(storedSiteNotes?.[SITE_NOTES_KEY]);
+    }
     if (this.isStopped) return { success: false, outcome: this.stopOutcome, reason: this.stopReason || '작업이 중지되었습니다.' };
     goal = this.secretVault.redact(goal);
     threadContext = this.secretVault.redact(threadContext);
@@ -2045,6 +2055,7 @@ export class AgentLoop {
       mcpGoal: this.mcpGoal ? true : undefined,
       allowedHosts: this.mcpGoal ? this.mcpAllowedHosts : undefined,
       userInstructions: this.userInstructions,
+      siteNote: siteNoteForUrl(this.siteNotes, snapshot?.url),
       userNote,
       planOnly,
     });

@@ -36,6 +36,7 @@ import { IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, normalizeExecS
 import { userImageFileNames } from '../extension/user-images.js';
 import { MODEL_SCREEN_MAX_FRAMES_PER_RUN, modelScreenFrameFits } from '../extension/agent/screen-capture.js';
 import { normalizeUserInstructions } from '../extension/user-instructions.js';
+import { normalizeSiteNotePayload } from '../extension/site-notes.js';
 
 const STDERR_LIMIT = 4096;
 const STDERR_MESSAGE_LIMIT = 500;
@@ -321,6 +322,8 @@ export class AgySession {
     this.turns = 0;
     this.cumulativeUsage = null;
     this.lastUrl = '';
+    this.activeSiteNoteHost = '';
+    this.activeSiteNoteText = '';
     this.observedProc = null;
     this.silenceLimitMs = RESULT_SILENCE_LIMIT_MS;
     this.spawnedAt = 0;
@@ -337,6 +340,8 @@ export class AgySession {
     this.newRunPending = true;
     this.seenStep = null;
     this.lastUrl = '';
+    this.activeSiteNoteHost = '';
+    this.activeSiteNoteText = '';
     this.textKey = '';
     this.pageKey = '';
     this.textReuses = 0;
@@ -607,9 +612,19 @@ export class AgySession {
     const elementLines = elementLineMap(params?.interactiveElements);
     const elementDelta = pageUnchanged || previousTurnDiscarded ? null : this.elementDeltaFor(params, elementLines);
     const shownLogFailures = bypassReuse ? null : this.shownLogFailures;
+    const currentSiteNote = normalizeSiteNotePayload(params?.siteNote);
+    let observationSiteNote = null;
+    let droppedSiteNoteHost = '';
+    if (this.introduced) {
+      if (currentSiteNote && (currentSiteNote.host !== this.activeSiteNoteHost || currentSiteNote.note !== this.activeSiteNoteText)) {
+        observationSiteNote = currentSiteNote;
+      } else if (!currentSiteNote && this.activeSiteNoteHost) {
+        droppedSiteNoteHost = this.activeSiteNoteHost;
+      }
+    }
     const parts = [{
       kind: 'observation',
-      text: buildObservation({ ...params, compactText, seenStep, pageUnchanged, unchangedSinceStep: this.pageStep, textUnchanged, textSinceStep: this.textStep, elementDelta, screenFile, shownLogFailures, previousTurnDiscarded }),
+      text: buildObservation({ ...params, compactText, seenStep, pageUnchanged, unchangedSinceStep: this.pageStep, textUnchanged, textSinceStep: this.textStep, elementDelta, screenFile, shownLogFailures, previousTurnDiscarded, siteNote: observationSiteNote, droppedSiteNoteHost }),
     }];
     if (!this.introduced) {
       let sessionNote;
@@ -627,6 +642,7 @@ export class AgySession {
           scope: this.scope,
           attachmentFiles: userImageFileNames(this.attachments),
           userInstructions: this.userInstructions,
+          siteNote: currentSiteNote,
         }),
       });
     } else if (this.newRunPending) {
@@ -641,6 +657,8 @@ export class AgySession {
         this.newRunPending = false;
         this.seenStep = latestHistoryStep(params?.history);
         this.lastUrl = params?.url || '';
+        this.activeSiteNoteHost = currentSiteNote?.host || '';
+        this.activeSiteNoteText = currentSiteNote?.note || '';
         this.observedProc = this.proc;
         if (textUnchanged) {
           this.textReuses += 1;

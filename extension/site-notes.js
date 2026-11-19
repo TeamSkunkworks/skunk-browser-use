@@ -1,0 +1,69 @@
+import { clipText } from './agent/page-tools.js';
+import { isValidSecretDomain } from './secret-values.js';
+
+export const SITE_NOTES_KEY = 'siteNotes';
+export const SITE_NOTES_MAX_ENTRIES = 30;
+export const SITE_NOTE_LIMIT = 400;
+
+export function normalizeSiteHost(raw) {
+  const host = String(raw ?? '').trim().toLowerCase();
+  return isValidSecretDomain(host) ? host : '';
+}
+
+export function normalizeSiteNoteText(value) {
+  const text = String(value ?? '').replace(/\r\n/g, '\n').trim();
+  if (!text) return '';
+  return clipText(text, SITE_NOTE_LIMIT);
+}
+
+function normalizeUpdatedAt(value) {
+  if (Number.isFinite(value) && value >= 0) return Math.floor(value);
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed) && parsed >= 0) return Math.floor(parsed);
+  }
+  return 0;
+}
+
+export function normalizeSiteNotes(entries) {
+  if (!Array.isArray(entries)) return [];
+  const byHost = new Map();
+  for (const entry of entries) {
+    const host = normalizeSiteHost(entry?.host);
+    const note = normalizeSiteNoteText(entry?.note);
+    if (!host || !note) continue;
+    const updatedAt = normalizeUpdatedAt(entry?.updatedAt);
+    const existing = byHost.get(host);
+    if (!existing || updatedAt >= existing.updatedAt) {
+      byHost.set(host, { host, note, updatedAt });
+    }
+  }
+  return [...byHost.values()].slice(0, SITE_NOTES_MAX_ENTRIES);
+}
+
+export function hostFromUrl(url) {
+  if (typeof url !== 'string' || !url) return '';
+  let target;
+  try {
+    target = new URL(url);
+  } catch {
+    return '';
+  }
+  if (!['http:', 'https:'].includes(target.protocol)) return '';
+  return normalizeSiteHost(target.hostname);
+}
+
+export function siteNoteForUrl(siteNotes, url) {
+  const host = hostFromUrl(url);
+  if (!host) return null;
+  const match = normalizeSiteNotes(siteNotes).find((entry) => entry.host === host);
+  return match ? { host: match.host, note: match.note } : null;
+}
+
+export function normalizeSiteNotePayload(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  const host = normalizeSiteHost(entry.host);
+  const note = normalizeSiteNoteText(entry.note);
+  if (!host || !note) return null;
+  return { host, note };
+}
