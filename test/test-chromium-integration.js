@@ -8395,11 +8395,16 @@ run('자식 프레임 읽기가 제한 시간을 넘기면 스냅샷을 캐시�
     const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
     const readDomSnapshot = ctl.readDomSnapshot.bind(ctl);
     let childReadCalls = 0;
+    let delayedRead = null;
     ctl.readDomSnapshot = async (scope, options, known) => {
       if (options?.refBases) {
         childReadCalls += 1;
         if (childReadCalls === 1) {
-          await new Promise((resolve) => setTimeout(resolve, FRAME_READ_TIMEOUT_MS + 300));
+          delayedRead = (async () => {
+            await new Promise((resolve) => setTimeout(resolve, FRAME_READ_TIMEOUT_MS + 300));
+            return readDomSnapshot(scope, options, known);
+          })();
+          return delayedRead;
         }
       }
       return readDomSnapshot(scope, options, known);
@@ -8423,6 +8428,7 @@ run('자식 프레임 읽기가 제한 시간을 넘기면 스냅샷을 캐시�
       assert.equal(childReadCalls, 2);
       assert.ok(third.interactiveElements.some((el) => el.text === '결제'));
     } finally {
+      await delayedRead?.catch(() => {});
       ctl.readDomSnapshot = readDomSnapshot;
     }
   }),
