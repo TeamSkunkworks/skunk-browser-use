@@ -738,6 +738,18 @@ function startServer() {
       res.end('<!doctype html><script>setTimeout(() => fetch("/frame-api?token=frame-secret"), 50);</script>');
       return;
     }
+    if (pathname === '/secret-echo') {
+      const chunks = [];
+      req.on('data', (chunk) => chunks.push(chunk));
+      req.on('end', () => {
+        const body = Buffer.concat(chunks).toString('utf8');
+        const code = new URLSearchParams(body).get('code') || new URL(req.url, 'http://localhost').searchParams.get('code') || '';
+        const escaped = code.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end(`<!doctype html><form action="/secret-echo" method="POST"><label for="code">Code</label><input id="code" name="code" value="${escaped}"><p>Validation failed</p></form>`);
+      });
+      return;
+    }
     const crossOriginPage = {
       '/iframe-cross-host': crossOriginHostPage,
       '/frameset-cross-host': crossOriginFramesetPage,
@@ -2802,10 +2814,39 @@ run('도메인 제한 비밀 값은 허용되지 않은 자식 프레임과 문�
     assert.equal(ctl.storedSecretValuesForTab(TAB_ID, `http://localhost:${port}/cross-host`).length, 0);
 
     seen.length = 0;
-    await page.goto(`${base}/secret-after-nav`);
+    await page.goto(`http://localhost:${port}/secret-after-nav`);
     assert.equal(ctl.storedSecretValuesForTab(TAB_ID, base).length, 0);
     await ctl.takeSnapshot(TAB_ID);
     assert.equal(seen.length, 0);
+  }),
+);
+
+run('같은 출처 폼 제출 뒤 서버가 비밀 값을 input에 다시 채워도 스냅샷이 길이를 가려 표시한다', () =>
+  withController('/secret-same-origin-form-echo', async ({ page, ctl }) => {
+    const port = new URL(base).port;
+    await page.setContent(`<form action="/secret-echo" method="POST">
+  <label for="code">Code</label>
+  <input id="code" name="code">
+  <button id="submit" type="submit">Submit</button>
+</form>`);
+    ctl.secretVault = createSecretVault([{ name: 'code', value: 'sec-echo-987', domains: [] }]);
+    await ctl.takeSnapshot(TAB_ID);
+    const refs = await readRefs(page);
+    assert.equal((await ctl.type(TAB_ID, { ref: refs.code, text: '{{secret:code}}' })).ok, true);
+
+    await Promise.all([
+      page.waitForURL(/\/secret-echo/),
+      ctl.click(TAB_ID, { ref: refs.submit }),
+    ]);
+
+    const afterSubmit = await ctl.takeSnapshot(TAB_ID);
+    const snapshotText = JSON.stringify(afterSubmit);
+    assert.equal(snapshotText.includes('sec-echo-987'), false);
+    assert.equal(snapshotText.includes('(filled, 12 chars)'), true);
+    assert.equal(ctl.storedSecretValuesForTab(TAB_ID, base).length, 1);
+
+    await page.goto(`http://localhost:${port}/secret-after-nav`);
+    assert.equal(ctl.storedSecretValuesForTab(TAB_ID, base).length, 0);
   }),
 );
 
@@ -7653,5 +7694,93 @@ run('snapshot: transform: scale(0.5)·zoom·중첩 스케일 iframe 안 요소�
     assert.ok(nestedBtn, JSON.stringify(nestedSnapshot.interactiveElements));
     assert.equal(nestedBtn.inViewport, true, JSON.stringify(nestedBtn));
     assert.equal(nestedBtn.direction, '', JSON.stringify(nestedBtn));
+run('scroll { ref }가 바닥에 닿은 안쪽 스크롤러를 건너뛰고 바깥 스크롤러를 움직인다 (#1073)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <body style="margin:0;height:4000px">
+        <div style="height:500px">상단 여백</div>
+        <div id="outer-scroller" style="height:220px;overflow:auto">
+          <div id="inner-scroller" style="height:120px;overflow:auto">
+            <div style="height:500px">위쪽 채움</div>
+            <button id="inner-btn" type="button">안쪽 버튼</button>
+          </div>
+          <div style="height:1200px">바깥 채움</div>
+        </div>
+        <script>
+          document.getElementById('inner-scroller').scrollTop = 10000;
+        </script>
+      </body>
+    `);
+    await page.evaluate(() => window.scrollTo(0, 500));
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const btn = snapshot.interactiveElements.find((el) => el.id === 'inner-btn');
+    assert.ok(btn, JSON.stringify(snapshot.interactiveElements));
+
+    const scrolled = await ctl.scroll(TAB_ID, { ref: btn.ref, direction: 'down', amount: 300 });
+    assert.deepEqual(scrolled, { ok: true, target: 'ref', moved: true });
+
+    const outerScrollTop = await page.evaluate(() => document.getElementById('outer-scroller').scrollTop);
+    assert.ok(outerScrollTop > 0, `expected outer scroller to move, got ${outerScrollTop}`);
+    assert.equal(await page.evaluate(() => window.scrollY), 500);
+  }),
+);
+
+run('scroll { ref }가 열린 aria-modal 대화상자 안에서 끝에 닿은 스크롤러를 넘겨 뒤쪽 페이지를 스크롤하지 않는다 (#1073)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <body style="margin:0;height:4000px">
+        <div style="height:2500px">뒤쪽 페이지</div>
+        <div role="dialog" aria-modal="true" style="position:absolute;top:520px;left:40px;width:300px;background:#fff;padding:16px;z-index:10">
+          <div id="modal-scroller" style="height:120px;overflow:auto">
+            <div style="height:500px">대화상자 위쪽</div>
+            <button id="modal-btn" type="button">대화상자 버튼</button>
+          </div>
+        </div>
+        <script>
+          document.getElementById('modal-scroller').scrollTop = 10000;
+        </script>
+      </body>
+    `);
+    await page.evaluate(() => window.scrollTo(0, 500));
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const btn = snapshot.interactiveElements.find((el) => el.id === 'modal-btn');
+    assert.ok(btn, JSON.stringify(snapshot.interactiveElements));
+
+    const scrolled = await ctl.scroll(TAB_ID, { ref: btn.ref, direction: 'down', amount: 300 });
+    assert.deepEqual(scrolled, { ok: true, target: 'ref', moved: false });
+    assert.equal(await page.evaluate(() => window.scrollY), 500);
+  }),
+);
+
+run('scroll { ref }가 끝에 닿지 않은 안쪽 스크롤러는 그대로 안쪽을 움직인다 (#1073)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <body style="margin:0;height:4000px">
+        <div style="height:500px">상단 여백</div>
+        <div id="outer-scroller" style="height:220px;overflow:auto">
+          <div id="inner-scroller" style="height:120px;overflow:auto">
+            <button id="inner-btn" type="button">안쪽 버튼</button>
+            <div style="height:600px">아래쪽 채움</div>
+          </div>
+          <div style="height:1200px">바깥 채움</div>
+        </div>
+      </body>
+    `);
+    await page.evaluate(() => window.scrollTo(0, 500));
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const btn = snapshot.interactiveElements.find((el) => el.id === 'inner-btn');
+    assert.ok(btn, JSON.stringify(snapshot.interactiveElements));
+
+    const scrolled = await ctl.scroll(TAB_ID, { ref: btn.ref, direction: 'down', amount: 200 });
+    assert.deepEqual(scrolled, { ok: true, target: 'ref', moved: true });
+
+    const innerScrollTop = await page.evaluate(() => document.getElementById('inner-scroller').scrollTop);
+    const outerScrollTop = await page.evaluate(() => document.getElementById('outer-scroller').scrollTop);
+    assert.ok(innerScrollTop > 0, `expected inner scroller to move, got ${innerScrollTop}`);
+    assert.equal(outerScrollTop, 0);
+    assert.equal(await page.evaluate(() => window.scrollY), 500);
   }),
 );
