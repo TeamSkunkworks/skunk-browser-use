@@ -1995,8 +1995,8 @@ export class AgentLoop {
     return tab?.url || null;
   }
 
-  async storeDownloadSource(source, action, tabId, result) {
-    if (!result?.ok) {
+  storeDownloadSource(source, action, tabId, result, url = null) {
+    if (!result?.ok || this.secretVault?.entries?.length > 0) {
       this.lastDownloadSources[source] = null;
       this.downloadSourceInvalidated[source] = false;
       return;
@@ -2014,7 +2014,7 @@ export class AgentLoop {
       parsed.fromCursor = true;
     }
     parsed.tabId = tabId ?? null;
-    parsed.url = await this.currentTabUrl(tabId);
+    parsed.url = url ?? null;
     this.lastDownloadSources[source] = parsed;
     this.downloadSourceInvalidated[source] = false;
   }
@@ -2325,18 +2325,22 @@ export class AgentLoop {
         return { ok: true, detail: this.cdpController.networkDetail?.() || '(empty)' };
 
       case 'read': {
-        const result = await this.cdpController.readText(tabId, {
+        const sourceTabId = tabId;
+        const sourceUrl = await this.currentTabUrl(sourceTabId);
+        const result = await this.cdpController.readText(sourceTabId, {
           ref: action.ref,
           cursor: action.cursor || '',
           maxLength: action.maxLength,
           ...frame,
         });
-        await this.storeDownloadSource('read', action, tabId, result);
+        this.storeDownloadSource('read', action, sourceTabId, result, sourceUrl);
         return result;
       }
 
       case 'extract_table': {
-        const result = await this.cdpController.extractTable(tabId, {
+        const sourceTabId = tabId;
+        const sourceUrl = await this.currentTabUrl(sourceTabId);
+        const result = await this.cdpController.extractTable(sourceTabId, {
           ref: action.ref,
           cursor: action.cursor || '',
           maxRows: action.maxRows,
@@ -2344,7 +2348,7 @@ export class AgentLoop {
           format: action.format,
           ...frame,
         });
-        await this.storeDownloadSource('extract_table', action, tabId, result);
+        this.storeDownloadSource('extract_table', action, sourceTabId, result, sourceUrl);
         return result;
       }
 

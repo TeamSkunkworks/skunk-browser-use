@@ -21078,7 +21078,19 @@ async function testSaveDownloadAction() {
       await loop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null),
       { ok: false, reason: 'secret_values_registered' },
     );
+    await loop.dispatchAction({ action: 'extract_table' }, null);
+    assert.strictEqual(loop.lastDownloadSources.extract_table, null);
+    await loop.dispatchAction({ action: 'read' }, null);
+    assert.strictEqual(loop.lastDownloadSources.read, null);
     loop.secretVault = createSecretVault([]);
+    assert.deepEqual(
+      await loop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null),
+      { ok: false, reason: 'no_source_result' },
+    );
+    assert.deepEqual(
+      await loop.dispatchAction({ action: 'save_download', source: 'read', format: 'md' }, null),
+      { ok: false, reason: 'no_source_result' },
+    );
 
     const oversizedLoop = new AgentLoop({
       cdpController: {
@@ -21264,6 +21276,44 @@ async function testSaveDownloadAction() {
       detail: 'page changed since extraction, extract again',
     });
     assert.strictEqual(urlCheckLoop.lastDownloadSources.extract_table, null);
+
+    const redirectDuringReadLoop = new AgentLoop({
+      cdpController: {
+        extractTable: async () => {
+          currentTabUrl = 'https://example.com/after-redirect';
+          return {
+            ok: true,
+            detail: 'source=page format=tsv rows=1-1 of 1 end\nCol\nVal',
+          };
+        },
+        readText: async () => {
+          currentTabUrl = 'https://example.com/after-read-redirect';
+          return {
+            ok: true,
+            detail: 'source=page offset=0 length=5 end\nhello',
+          };
+        },
+        saveDownload: async (tabId, params) => cdp.saveDownload(tabId, params),
+      },
+    });
+    redirectDuringReadLoop.targetTabId = currentTabId;
+    currentTabUrl = 'https://example.com/before-redirect';
+    await redirectDuringReadLoop.dispatchAction({ action: 'extract_table' }, null);
+    assert.strictEqual(redirectDuringReadLoop.lastDownloadSources.extract_table.url, 'https://example.com/before-redirect');
+    assert.deepEqual(
+      await redirectDuringReadLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null),
+      { ok: false, reason: 'no_source_result', detail: 'page changed since extraction, extract again' },
+    );
+    assert.strictEqual(redirectDuringReadLoop.lastDownloadSources.extract_table, null);
+
+    currentTabUrl = 'https://example.com/before-read-redirect';
+    await redirectDuringReadLoop.dispatchAction({ action: 'read' }, null);
+    assert.strictEqual(redirectDuringReadLoop.lastDownloadSources.read.url, 'https://example.com/before-read-redirect');
+    assert.deepEqual(
+      await redirectDuringReadLoop.dispatchAction({ action: 'save_download', source: 'read', format: 'md' }, null),
+      { ok: false, reason: 'no_source_result', detail: 'page changed since extraction, extract again' },
+    );
+    assert.strictEqual(redirectDuringReadLoop.lastDownloadSources.read, null);
 
     let clickResult = { ok: true };
     const domChangeLoop = new AgentLoop({
