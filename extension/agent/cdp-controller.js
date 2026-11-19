@@ -1736,12 +1736,20 @@ export function formatExtractedTable(raw, { format = 'tsv', maxRows, maxLength, 
   const tail = truncated ? `cursor=${end}.${paging.digest}` : (renderedOnly ? 'rendered_only' : 'end');
   const cellClip = sliced.clipped || raw.table?.bounded ? ' clipped=cells' : '';
   const columnClip = raw.table?.columnsBounded ? ' clipped=columns' : '';
-  const headersToken = Array.isArray(raw.table?.headers) ? '' : ' headers=none';
+  const hasHeaders = Array.isArray(raw.table?.headers);
+  const headersToken = hasHeaders ? '' : ' headers=none';
+  const clipped = Boolean(sliced.clipped || raw.table?.bounded || raw.table?.columnsBounded);
   const frameUrl = raw.frame ? redactNetUrl(raw.frame.url) : '';
   const source = raw.frame ? (frameUrl ? `frame ${frameUrl}` : 'frame') : raw.source;
   return {
     ok: true,
     detail: `source=${source} format=${kind} ${range}${declaredText}${rowindex}${coverageText}${cellClip}${columnClip}${headersToken} ${tail}\n${sliced.content}`,
+    download: {
+      format: kind,
+      complete: !truncated && !renderedOnly && !clipped,
+      hasHeaders,
+      body: sliced.content,
+    },
   };
 }
 
@@ -5587,6 +5595,10 @@ export class CdpController {
       return {
         ok: true,
         detail: `source=${raw.source} offset=${sliced.offset} length=${sliced.length} ${tail}\n${sliced.content}`,
+        download: {
+          complete: !sliced.truncated,
+          text: sliced.content,
+        },
       };
     });
   }

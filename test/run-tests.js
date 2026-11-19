@@ -19,7 +19,7 @@ import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
 import { maskSensitiveText, maskSensitivePlainText, sensitiveFieldFlags, sensitiveValueFlags, labelHelpersSource, getSnapshotScript, composePageText, formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
-import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capText, capTextOnce, capTextWithin, textHelpersSource, serializePageValue, countPdfPages, sanitizeDownloadFilename, sanitizePdfFilename, decodeBase64Pdf, MAX_PDF_BYTES, MAX_DOWNLOAD_BYTES } from '../extension/agent/page-tools.js';
+import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capText, capTextOnce, capTextWithin, textHelpersSource, serializePageValue, countPdfPages, sanitizeDownloadFilename, sanitizePdfFilename, decodeBase64Pdf, parseExtractedTableDetail, parseReadDetail, MAX_PDF_BYTES, MAX_DOWNLOAD_BYTES } from '../extension/agent/page-tools.js';
 import { createSecretVault } from '../extension/secret-values.js';
 import { buildExtractTableScript, formatExtractedTable } from '../extension/agent/cdp-controller.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
@@ -21072,6 +21072,130 @@ async function testSaveDownloadAction() {
       headers: null,
       rows: [['Alice', '10'], ['Bob', '20']],
     });
+
+    const trickyFrameUrl = 'https://example.com/format=json/cursor=1/end?token=secret#frag';
+    const frameVariants = [
+      {
+        label: 'tsv with headers',
+        raw: {
+          ok: true,
+          source: 'page',
+          frame: { frameId: 'f1', sessionId: '', url: trickyFrameUrl },
+          paging: { total: 2, digest: '00000002' },
+          table: { headers: ['Name', 'Score'], rows: [['Alice', '10'], ['Bob', '20']] },
+        },
+        extractFormat: 'tsv',
+        saveFormat: 'csv',
+        expected: 'Name,Score\r\nAlice,10\r\nBob,20',
+      },
+      {
+        label: 'json with headers',
+        raw: {
+          ok: true,
+          source: 'page',
+          frame: { frameId: 'f1', sessionId: '', url: trickyFrameUrl },
+          paging: { total: 2, digest: '00000002' },
+          table: { headers: ['Name', 'Score'], rows: [['Alice', '10'], ['Bob', '20']] },
+        },
+        extractFormat: 'json',
+        saveFormat: 'json',
+        expected: JSON.stringify({ headers: ['Name', 'Score'], rows: [['Alice', '10'], ['Bob', '20']] }, null, 2),
+      },
+      {
+        label: 'tsv without headers',
+        raw: {
+          ok: true,
+          source: 'page',
+          frame: { frameId: 'f1', sessionId: '', url: trickyFrameUrl },
+          paging: { total: 2, digest: '00000002' },
+          table: { headers: null, rows: [['Alice', '10'], ['Bob', '20']] },
+        },
+        extractFormat: 'tsv',
+        saveFormat: 'json',
+        expected: JSON.stringify({ headers: null, rows: [['Alice', '10'], ['Bob', '20']] }, null, 2),
+      },
+      {
+        label: 'json without headers',
+        raw: {
+          ok: true,
+          source: 'page',
+          frame: { frameId: 'f1', sessionId: '', url: trickyFrameUrl },
+          paging: { total: 2, digest: '00000002' },
+          table: { headers: null, rows: [['Alice', '10'], ['Bob', '20']] },
+        },
+        extractFormat: 'json',
+        saveFormat: 'csv',
+        expected: 'Alice,10\r\nBob,20',
+      },
+    ];
+    for (const variant of frameVariants) {
+      const formatted = formatExtractedTable(variant.raw, { format: variant.extractFormat });
+      assert.match(formatted.detail, /^source=frame https:\/\/example\.com\/format=json\/cursor=1\/end /);
+      const frameSaved = [];
+      const frameLoop = new AgentLoop({
+        cdpController: {
+          extractTable: async () => formatted,
+          saveDownload: async (tabId, params) => {
+            frameSaved.push(params);
+            return cdp.saveDownload(tabId, params);
+          },
+        },
+      });
+      frameLoop.targetTabId = 42;
+      await frameLoop.dispatchAction({ action: 'extract_table', format: variant.extractFormat }, null);
+      const savedRes = await frameLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: variant.saveFormat }, null);
+      assert.strictEqual(savedRes.ok, true, variant.label);
+      assert.strictEqual(frameSaved[0].content, variant.expected, variant.label);
+    }
+
+    const trickyIncompleteFrame = formatExtractedTable({
+      ok: true,
+      source: 'page',
+      frame: { frameId: 'f1', sessionId: '', url: trickyFrameUrl },
+      paging: { total: 2, digest: '00000002' },
+      table: { headers: ['A', 'B'], rows: [['1', '2'], ['3', '4']] },
+    }, { format: 'tsv', maxRows: 1 });
+    assert.match(trickyIncompleteFrame.detail, /cursor=1\.00000002$/m);
+    const trickyIncompleteLoop = new AgentLoop({
+      cdpController: {
+        extractTable: async () => trickyIncompleteFrame,
+        saveDownload: async () => {
+          throw new Error('should not save incomplete frame table');
+        },
+      },
+    });
+    trickyIncompleteLoop.targetTabId = 42;
+    await trickyIncompleteLoop.dispatchAction({ action: 'extract_table', maxRows: 1 }, null);
+    const trickyIncompleteRes = await trickyIncompleteLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null);
+    assert.strictEqual(trickyIncompleteRes.ok, false);
+    assert.strictEqual(trickyIncompleteRes.reason, 'incomplete_source');
+
+    const fallbackParsedTable = parseExtractedTableDetail(
+      'source=frame https://example.com/format=json/cursor=1/end format=tsv rows=1-2 of 2 end\nName\tScore\nAlice\t10\nBob\t20',
+    );
+    assert.deepEqual(fallbackParsedTable, {
+      headers: ['Name', 'Score'],
+      rows: [['Alice', '10'], ['Bob', '20']],
+      complete: true,
+      hasCursor: false,
+      renderedOnly: false,
+      clipped: false,
+    });
+    const fallbackIncompleteTable = parseExtractedTableDetail(
+      'source=frame https://example.com/format=json/cursor=1/end format=tsv rows=1-1 of 2 cursor=1.abc\nName\tScore\nAlice\t10',
+    );
+    assert.strictEqual(fallbackIncompleteTable.complete, false);
+    assert.strictEqual(fallbackIncompleteTable.hasCursor, true);
+    const fallbackRead = parseReadDetail(
+      'source=frame https://example.com/format=json/cursor=1/end offset=0 length=5 cursor=5.xyz\nhello',
+    );
+    assert.strictEqual(fallbackRead.complete, false);
+    assert.strictEqual(fallbackRead.hasCursor, true);
+    const fallbackCompleteRead = parseReadDetail(
+      'source=frame https://example.com/format=json/cursor=1/end offset=0 length=5 end\nhello',
+    );
+    assert.strictEqual(fallbackCompleteRead.complete, true);
+    assert.strictEqual(fallbackCompleteRead.hasCursor, false);
 
     loop.secretVault = createSecretVault([{ name: 'pw', value: 'super-secret', domains: ['example.com'] }]);
     assert.deepEqual(

@@ -1,7 +1,7 @@
 import { formatConsoleRow, formatNetworkRow, isUploadPathAllowed } from './cdp-controller.js';
 import { ignoreErrorAsync } from './ignore-error.js';
 import { hashText, pageSignature, stallSignature } from './page-fingerprint.js';
-import { clipSnippet, clipText, formatDownloadContent, MAX_DOWNLOAD_BYTES, parseExtractedTableDetail, parseReadDetail, publicPageUrl, utf8ByteLength } from './page-tools.js';
+import { clipSnippet, clipText, formatDownloadContent, MAX_DOWNLOAD_BYTES, parseExtractedTableBody, parseExtractedTableDetail, parseReadDetail, publicPageUrl, utf8ByteLength } from './page-tools.js';
 import { applyBridgeMetrics, createStepMetric, summarizeRunMetrics } from './run-metrics.js';
 import { LOCAL_ACTIONS, normalizeExecScope } from './exec-scope.js';
 import { modelScreenAllowed, modelScreenFrameFits, shouldSendModelFrame } from './screen-capture.js';
@@ -2001,9 +2001,30 @@ export class AgentLoop {
       this.downloadSourceInvalidated[source] = false;
       return;
     }
-    const parsed = source === 'read'
-      ? parseReadDetail(result.detail)
-      : parseExtractedTableDetail(result.detail);
+    let parsed = null;
+    if (result.download) {
+      if (source === 'read') {
+        parsed = {
+          text: String(result.download.text ?? ''),
+          complete: Boolean(result.download.complete),
+        };
+      } else {
+        const body = parseExtractedTableBody(result.download.body, {
+          format: result.download.format,
+          hasHeaders: result.download.hasHeaders !== false,
+        });
+        if (body) {
+          parsed = {
+            ...body,
+            complete: Boolean(result.download.complete),
+          };
+        }
+      }
+    } else {
+      parsed = source === 'read'
+        ? parseReadDetail(result.detail)
+        : parseExtractedTableDetail(result.detail);
+    }
     if (!parsed) {
       this.lastDownloadSources[source] = null;
       this.downloadSourceInvalidated[source] = false;
