@@ -5240,14 +5240,15 @@ export class CdpController {
       const result = dropped?.result?.value;
       if (!result) return { ok: false, reason: 'upload_not_applied' };
       if (result.allReadable === false) return { ok: false, reason: 'file_not_found' };
-      if (!result.accepted || result.count !== clean.length) return { ok: false, reason: 'upload_not_applied' };
+      if (result.count !== clean.length) return { ok: false, reason: 'upload_not_applied' };
+      if (!result.accepted) return { ok: false, reason: 'drop_not_accepted' };
       const reported = result.target && typeof result.target === 'object' ? result.target : {};
       const target = {
         id: clipText(reported.id || '', 80),
         name: clipText(reported.name || '', 80),
         ref: reported.ref || '',
       };
-      return { ok: true, detail: `dropped ${result.count} file(s) onto target ${JSON.stringify(target)}; page read the files`, target };
+      return { ok: true, detail: `drop handler read ${result.count} file(s); acceptance not verified; target ${JSON.stringify(target)}`, target };
     } finally {
       if (mainTargetObjectId) {
         await this.sendCommand(scoped.target, 'Runtime.releaseObject', { objectId: mainTargetObjectId }).catch(logIgnored);

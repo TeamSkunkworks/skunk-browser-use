@@ -4,7 +4,7 @@
 
 ## [Unreleased]
 
-- 연결된 file input이 없는 드롭 영역에 `upload`를 실행하면 임시 숨김 file input으로 파일을 읽어 대상 중심에 `dragenter`·`dragover`·`drop` 이벤트(`dragover`가 취소되지 않으면 `dragleave`)를 전달한 뒤 임시 input을 제거하고, `dragover`와 `drop`이 모두 `preventDefault()`로 취소되며 `drop` 핸들러가 전달 중에 `dataTransfer`의 파일(`files`·`items`·`getData`)을 실제로 읽지 않으면 페이지의 다른 input을 추정하지 않고 `upload_not_applied`를 반환하도록 수정했습니다(`drop` 이후 비동기로 파일을 읽는 경우는 감지하지 않으며, 페이지가 파일을 읽은 뒤 크기·형식 검사 등으로 거절해도 수락으로 판정하고 드롭 이벤트가 버블링되어 `document` 수준 리스너도 파일을 받을 수 있습니다). (#835)
+- 연결된 file input이 없는 드롭 영역에 `upload`를 실행하면 임시 숨김 file input으로 파일을 읽어 대상 중심에 `dragenter`·`dragover`·`drop` 이벤트(`dragover`가 취소되지 않으면 `dragleave`)를 전달하고, `dragover`와 `drop`이 모두 `preventDefault()`로 취소되며 `drop` 핸들러가 전달 중에 `dataTransfer`의 파일(`files`·`items`·`getData`)을 실제로 읽지 않으면 페이지의 다른 input을 추정하지 않고 `drop_not_accepted`를 반환하도록 수정했습니다(`drop_not_accepted`로 실패해도 `preventDefault()` 누락이나 `drop` 이후 비동기 읽기처럼 페이지의 `drop` 핸들러가 이미 실행되었을 수 있고, 핸들러가 파일을 읽었더라도 실제 수락 여부는 검증할 수 없어 `detail`에는 핸들러가 파일을 읽었다는 사실만 보고하며 드롭 이벤트가 버블링되어 `document` 수준 리스너도 파일을 받을 수 있습니다). (#835)
 - 페이지 관찰(`collectChildFrames`)에서도 확인 상한(32회)을 넘겨 확인하지 못한 `about:blank` 자식 프레임을 `overflowNote`에 `[about:blank 프레임 N개 확인 못 함]`으로 알리도록 수정했습니다. 상한 안의 빈 프레임은 기존과 같이 보고하지 않으며, 내용이 있는 `about:blank` 프레임은 스냅샷 본문에서 이미 읽으므로 추가 스냅샷 읽기를 실행하지 않습니다. (#1137)
 - 같은 출처 iframe 안 체크박스·라디오가 상위 문서 헤더에 가려질 때 감싸는 label뿐 아니라 `for=`로 연결된 형제 label(`el.labels`)도 후보로 삼고, 첫 번째 label 중심이 가려져 있으면 다음 label까지 이어서 확인해 토글하도록 수정했습니다. (#1135)
 - `window.open` 팝업 초기 대화상자 한계와 관련해 `Target.setAutoAttach`(`waitForDebuggerOnStart`) 및 `MAIN` 월드 `document_start` 래핑 대안의 실제 Chromium 검증 결과를 `README.md`에 추가했습니다. (#1106)

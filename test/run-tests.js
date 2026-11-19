@@ -1336,13 +1336,11 @@ async function testSensitiveDataMasking() {
               }));
           const mockTempInput = {
             files: dropState.countMismatch ? [] : filesForInput,
-            parentNode: { removeChild() {} },
           };
           const fn = new Function(`return (${decl})`)();
           const value = await fn.call(mockTarget, mockTempInput);
           return { result: { value } };
         }
-        if (decl.includes('removeChild')) return {};
       }
       if (method === 'DOM.requestNode') return { nodeId: 88 };
       return {};
@@ -1373,8 +1371,8 @@ async function testSensitiveDataMasking() {
   const dropOk = await dropAccepted.controller.upload(1, { ref: 52, files: ['/tmp/a.txt', '/tmp/b.txt'] });
   assert.equal(dropOk.ok, true, JSON.stringify(dropOk));
   assert.deepStrictEqual(dropOk.target, { id: 'dropzone', name: '', ref: '52' });
-  assert.ok(dropOk.detail.includes('dropped 2 file(s) onto target'));
-  assert.ok(dropOk.detail.includes('page read the files'));
+  assert.ok(dropOk.detail.includes('drop handler read 2 file(s); acceptance not verified'));
+  assert.ok(dropOk.detail.includes(JSON.stringify({ id: 'dropzone', name: '', ref: '52' })));
   assert.deepStrictEqual(dropAccepted.dispatched, ['dragenter', 'dragover', 'drop']);
   assert.ok(dropAccepted.calls.some((c) => c.method === 'DOM.setFileInputFiles' && c.params.nodeId === 88));
   assert.ok(dropAccepted.calls.some((c) => c.method === 'Runtime.releaseObject' && c.params.objectId === 'temp-input-1'));
@@ -1391,10 +1389,9 @@ async function testSensitiveDataMasking() {
   });
   assert.deepStrictEqual(
     await dropNoRead.controller.upload(1, { ref: 52, path: '/tmp/a.txt' }),
-    { ok: false, reason: 'upload_not_applied' },
+    { ok: false, reason: 'drop_not_accepted' },
   );
   assert.ok(dropNoRead.calls.some((c) => c.method === 'Runtime.releaseObject' && c.params.objectId === 'temp-input-1'));
-  assert.ok(!dropNoRead.calls.some((c) => c.method === 'Runtime.callFunctionOn' && String(c.params?.functionDeclaration || '').includes('appendChild')));
 
   const dropNoDragoverCancel = uploadDropController({
     onDrop: (e) => {
@@ -1404,7 +1401,7 @@ async function testSensitiveDataMasking() {
   });
   assert.deepStrictEqual(
     await dropNoDragoverCancel.controller.upload(1, { ref: 52, path: '/tmp/a.txt' }),
-    { ok: false, reason: 'upload_not_applied' },
+    { ok: false, reason: 'drop_not_accepted' },
   );
   assert.deepStrictEqual(dropNoDragoverCancel.dispatched, ['dragenter', 'dragover', 'dragleave']);
 
@@ -1416,7 +1413,7 @@ async function testSensitiveDataMasking() {
   });
   assert.deepStrictEqual(
     await dropDragoverOnly.controller.upload(1, { ref: 52, path: '/tmp/a.txt' }),
-    { ok: false, reason: 'upload_not_applied' },
+    { ok: false, reason: 'drop_not_accepted' },
   );
 
   const dropViaGetData = uploadDropController({
@@ -1429,7 +1426,7 @@ async function testSensitiveDataMasking() {
   });
   assert.deepStrictEqual(
     await dropViaGetData.controller.upload(1, { ref: 52, path: '/tmp/a.txt' }),
-    { ok: false, reason: 'upload_not_applied' },
+    { ok: false, reason: 'drop_not_accepted' },
   );
 
   const dropCountMismatch = uploadDropController({ countMismatch: true });
