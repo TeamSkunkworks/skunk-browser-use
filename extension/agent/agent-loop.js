@@ -16,6 +16,7 @@ import {
   originKeyOf,
   recordInitialOrigin,
 } from './risky-actions.js';
+import { normalizeRiskyHostRules, riskyAllowCoversAction, riskyHostRuleForAction } from '../risky-host-rules.js';
 import { normalizeUserNote } from '../user-instructions.js';
 import { SITE_NOTES_KEY, normalizeSiteNotes, siteNoteForUrl } from '../site-notes.js';
 import { mcpGoalActionError, mcpGoalHostAllowed, normalizeMcpAllowedHosts } from '../mcp-policy.js';
@@ -429,6 +430,7 @@ export class AgentLoop {
     confirmRiskyActions = false,
     allowRisky = false,
     allowedHosts = [],
+    riskyHostRules = [],
     onConfirmRisky = null,
     previewPlanBeforeRun = false,
     onConfirmPlan = null,
@@ -454,6 +456,7 @@ export class AgentLoop {
     this.confirmRiskyActions = confirmRiskyActions === true;
     this.allowRisky = allowRisky === true;
     this.allowedHosts = normalizeAllowedHosts(allowedHosts);
+    this.riskyHostRules = normalizeRiskyHostRules(riskyHostRules);
     this.onConfirmRisky = typeof onConfirmRisky === 'function' ? onConfirmRisky : null;
     this.previewPlanBeforeRun = previewPlanBeforeRun === true;
     this.onConfirmPlan = typeof onConfirmPlan === 'function' ? onConfirmPlan : null;
@@ -938,6 +941,7 @@ export class AgentLoop {
     confirmRiskyActions,
     allowRisky,
     allowedHosts,
+    riskyHostRules,
     confirmedOrigins,
     onConfirmRisky,
     previewPlanBeforeRun,
@@ -975,6 +979,7 @@ export class AgentLoop {
     if (confirmRiskyActions !== undefined) this.confirmRiskyActions = confirmRiskyActions === true;
     if (allowRisky !== undefined) this.allowRisky = allowRisky === true;
     if (allowedHosts !== undefined) this.allowedHosts = mcpGoal ? [] : normalizeAllowedHosts(allowedHosts);
+    if (riskyHostRules !== undefined) this.riskyHostRules = normalizeRiskyHostRules(riskyHostRules);
     if (onConfirmRisky !== undefined) this.onConfirmRisky = typeof onConfirmRisky === 'function' ? onConfirmRisky : null;
     if (previewPlanBeforeRun !== undefined) this.previewPlanBeforeRun = previewPlanBeforeRun === true;
     if (onConfirmPlan !== undefined) this.onConfirmPlan = typeof onConfirmPlan === 'function' ? onConfirmPlan : null;
@@ -1488,7 +1493,7 @@ export class AgentLoop {
         if (riskyDecision.status === 'stop') {
           return { success: false, outcome: 'stopped', reason: riskyDecision.reason };
         }
-        if (riskyDecision.status === 'skip') {
+        if (riskyDecision.status === 'skip' || riskyDecision.status === 'blocked') {
           continue;
         }
 
@@ -1577,9 +1582,10 @@ export class AgentLoop {
       if (riskyDecision.status === 'stop') {
         return { aborted: true, outcome: 'stopped', reason: riskyDecision.reason };
       }
-      if (riskyDecision.status === 'skip') {
+      if (riskyDecision.status === 'skip' || riskyDecision.status === 'blocked') {
         if (i < total - 1) {
-          this.recordBatchInterruption(snapshot, `Stopped after ${i + 1}/${total} actions: user skipped risky action. Remaining actions were not run.`);
+          const cause = riskyDecision.status === 'blocked' ? 'host rule blocked risky action' : 'user skipped risky action';
+          this.recordBatchInterruption(snapshot, `Stopped after ${i + 1}/${total} actions: ${cause}. Remaining actions were not run.`);
         }
         return { ok: false };
       }
@@ -1822,10 +1828,11 @@ export class AgentLoop {
   }
 
   async enforceRiskyAction(snapshot, action, targetElement) {
-    if (!this.confirmRiskyActions) {
+    const actionType = action?.action?.toLowerCase() || '';
+    if (!this.confirmRiskyActions && this.riskyHostRules.length === 0) {
       return { status: 'allow' };
     }
-    const actionType = action?.action?.toLowerCase() || '';
+    const pageUrl = actionType === 'observe_origin' ? action.url : snapshot?.url || '';
     let closingTab = null;
     if (actionType === 'close_tab' && typeof chrome !== 'undefined' && chrome.tabs?.get) {
       const closingId = Number(action.tabId) || this.targetTabId;
@@ -1856,7 +1863,11 @@ export class AgentLoop {
       normalizeUrl,
     });
     if (!risky) return { status: 'allow' };
-    if (this.isScheduled && this.allowRisky && isScheduledRiskAllowed(risky.kind)) {
+    const rule = riskyHostRuleForAction(this.riskyHostRules, risky, pageUrl);
+    if (rule?.mode === 'block') return this.blockRiskyAction(snapshot, pageUrl, action, risky, rule);
+    if (rule?.mode !== 'confirm' && !this.confirmRiskyActions) return { status: 'allow' };
+    if (rule?.mode === 'allow' && riskyAllowCoversAction(risky, pageUrl)) return { status: 'allow' };
+    if (rule?.mode !== 'confirm' && this.isScheduled && this.allowRisky && isScheduledRiskAllowed(risky.kind)) {
       return { status: 'allow' };
     }
     const formattedAction = this.formatStepActionLabel(action);
@@ -1941,6 +1952,26 @@ export class AgentLoop {
     const stopReason = '사용자가 실행을 중지했습니다.';
     this.stop(stopReason);
     return { status: 'stop', reason: stopReason };
+  }
+
+  blockRiskyAction(snapshot, pageUrl, action, risky, rule) {
+    const reason = `호스트 차단 규칙(${rule.host})에 걸려 ${risky.actionLabel} 동작을 실행하지 않았습니다. 이 동작을 다시 시도하지 말고 다른 방법을 찾거나 사용자에게 안내하세요.`;
+    if (action?.action?.toLowerCase() !== 'observe_origin') {
+      this.consecutiveFailures = { key: '', count: 0 };
+      this.replayRecordingInvalid = true;
+      this.activeReplay = null;
+      this.recordHistory(snapshot, action, 'skipped', reason);
+    }
+    this.onStepLog({
+      step: this.currentStep,
+      url: pageUrl,
+      action: this.formatStepActionLabel(action),
+      reason,
+      badge: 'blocked',
+      status: '차단됨',
+    });
+    this.onStatusChange({ status: 'running', text: `Step ${this.currentStep} 차단됨` });
+    return { status: 'blocked', reason };
   }
 
   async maybeFollowOpenedTab(snapshotBefore) {

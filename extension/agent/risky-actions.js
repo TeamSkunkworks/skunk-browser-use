@@ -154,6 +154,7 @@ function checkOriginChange(destUrl, currentUrl, state) {
   return {
     destOrigin,
     targetHost: hostDisplayOf(destUrl),
+    hostname: destHostname,
     detail: publicPageUrl(destUrl),
   };
 }
@@ -194,6 +195,7 @@ export function classifyRiskyAction({
       action: actionType,
       actionLabel: actionType === 'observe_origin' ? '페이지가 이동한 미확인 출처에서 계속하기' : actionType === 'new_tab' ? '새 탭에서 새 출처로 이동' : '새 출처로 이동',
       targetHost: originCheck.targetHost,
+      hostname: originCheck.hostname,
       detail: originCheck.detail,
       originKey: originCheck.destOrigin,
     };
