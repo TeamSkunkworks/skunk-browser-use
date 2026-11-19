@@ -1159,11 +1159,22 @@ export function buildReadTextScript(ref) {
         }
         return (block ? '\\n' : '') + Array.from(children, (child) => shadowAwareText(child, shown)).join('') + (block ? '\\n' : '');
       }
-      const text = String((tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT')
-        ? (el.value == null ? '' : el.value)
-        : (needsTraversal
-          ? shadowAwareText(el).split('\\n').map((line) => line.replace(/\\s+/g, ' ').trim()).filter(Boolean).join('\\n')
-          : (el.innerText || el.textContent || '')));
+      function selectText(selectEl) {
+        if (!selectEl.selectedOptions) return selectEl.value == null ? '' : String(selectEl.value);
+        return Array.from(selectEl.selectedOptions, (opt) => {
+          const label = String(opt.label || opt.text || opt.textContent || '').trim();
+          const val = opt.value == null ? '' : String(opt.value);
+          if (label && val && val !== label) return label + ' (value=' + val + ')';
+          return label || val;
+        }).filter(Boolean).join(', ');
+      }
+      const text = String(tag === 'SELECT'
+        ? selectText(el)
+        : (tag === 'INPUT' || tag === 'TEXTAREA')
+          ? (el.value == null ? '' : el.value)
+          : (needsTraversal
+            ? shadowAwareText(el).split('\\n').map((line) => line.replace(/\\s+/g, ' ').trim()).filter(Boolean).join('\\n')
+            : (el.innerText || el.textContent || '')));
       if (sensitive) {
         return { ok: true, text: text ? ('(filled, ' + text.length + ' chars)') : '', source: 'ref ${cleanRef}' };
       }
