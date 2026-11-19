@@ -1764,9 +1764,10 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
           .map((control) => {
             const value = stripPrivateUse(control.value || control.textContent || '').replace(/\s+/g, ' ').trim();
             const flags = sensitiveValueFlags(control, accessibleName(control, control.getAttribute('aria-label')));
-            return { value, sensitive: isSensitiveValue(flags) };
+            const regularSensitive = Boolean(flags?.isPassword || flags?.isPayment || flags?.isIdentity);
+            return { value, sensitive: isSensitiveValue(flags), regularSensitive };
           })
-          .filter(({ value }) => value && value.length >= 2)
+          .filter(({ value, regularSensitive }) => value && (regularSensitive || value.length >= 2))
           .sort((a, b) => b.value.length - a.value.length));
       }
       for (const { value, sensitive } of contextValues.get(container)) {

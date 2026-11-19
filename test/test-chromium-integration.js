@@ -2315,7 +2315,7 @@ run('비밀 참조로 채운 입력칸을 일반 텍스트로 교체하면 관�
 run('한 글자 비밀 입력값은 다른 입력칸을 가리거나 라벨 숫자를 지우지 않는다', () =>
   withController('/secret-short-value', async ({ page, ctl }) => {
     await page.setContent(`<fieldset><legend>Step 1: Item 10</legend>
-<label for="otp1">Code</label><input id="otp1" maxlength="1">
+<label for="slot1">Code</label><input id="slot1" maxlength="1">
 <label for="qty">Quantity</label><input id="qty" value="1">
 </fieldset>
 <fieldset><legend>Step 2: Item 20</legend>
@@ -2324,14 +2324,27 @@ run('한 글자 비밀 입력값은 다른 입력칸을 가리거나 라벨 숫�
     ctl.secretVault = createSecretVault([{ name: 'otp', value: '123', domains: [] }]);
     await ctl.takeSnapshot(TAB_ID);
     const refs = await readRefs(page);
-    assert.equal((await ctl.type(TAB_ID, { ref: refs.otp1, text: '{{secret:otp}}' })).ok, true);
+    assert.equal((await ctl.type(TAB_ID, { ref: refs.slot1, text: '{{secret:otp}}' })).ok, true);
 
     const { interactiveElements } = await ctl.takeSnapshot(TAB_ID);
     const rows = formatObservationLines(interactiveElements);
     assert.match(rows, /textbox "Code" value="\(filled, 1 chars\)"/);
     assert.match(rows, /textbox "Quantity" group "Step 1: Item 10" value="1"/);
-    assert.match((await ctl.readText(TAB_ID, { ref: refs.otp1 })).detail, /\n\(filled, 1 chars\)$/);
+    assert.match((await ctl.readText(TAB_ID, { ref: refs.slot1 })).detail, /\n\(filled, 1 chars\)$/);
     assert.match((await ctl.readText(TAB_ID, { ref: refs.qty })).detail, /\n1$/);
+  }),
+);
+
+run('한 글자 비밀번호 입력값은 그룹 라벨에서 계속 가린다', () =>
+  withController('/password-short-value-context', async ({ page, ctl }) => {
+    await page.setContent(`<fieldset><legend>Item 1 code 1</legend>
+<input type="password" aria-label="Digit" maxlength="1" value="1">
+<input type="text" aria-label="Digit">
+</fieldset>`);
+    const { interactiveElements } = await ctl.takeSnapshot(TAB_ID);
+    const rows = formatObservationLines(interactiveElements);
+    assert.doesNotMatch(rows, /Item 1 code 1/);
+    assert.match(rows, /group "Item code"/);
   }),
 );
 
