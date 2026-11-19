@@ -16171,6 +16171,46 @@ async function testUnchangingRepetitionAndInteractiveCaps() {
   console.log('✓ Interactive caps and unchanging repetition termination verified.');
 }
 
+async function testDoneAnswerWithoutResultSchemaUsesReason() {
+  console.log('\n[TEST] AgentLoop done answer without resultSchema falls back to reason...');
+  const previousChrome = globalThis.chrome;
+  try {
+    const tab = { id: 301, url: 'https://example.com/done' };
+    globalThis.chrome = {
+      tabs: {
+        get: async () => tab,
+        query: async () => [tab],
+      },
+    };
+    const cdp = {
+      async takeSnapshot() {
+        return {
+          url: tab.url,
+          visibleText: 'Done Page',
+          interactiveElements: [{ ref: 1, tag: 'button', text: 'Search' }],
+        };
+      },
+      hasBlockingDialog() { return false; },
+    };
+    const bridgeClient = {
+      async queryAction() {
+        return { success: true, action: { action: 'done', message: false, reason: '검색 결과 없음' } };
+      },
+    };
+    const loop = new AgentLoop({ cdpController: cdp, isScheduled: false, maxUnchangedSteps: 6 });
+    const res = await loop.start({
+      goal: 'done 답변 원래 동작 확인',
+      targetTabId: 301,
+      bridgeClient,
+    });
+    assert.strictEqual(res.success, true);
+    assert.strictEqual(res.message, '검색 결과 없음');
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+  console.log('✓ Done answers without resultSchema fall back to the reason when message is not a string.');
+}
+
 async function testAgentLoopBatchExecution() {
   console.log('\n[TEST] AgentLoop batch execution, interruption, and failure handling...');
   const previousChrome = globalThis.chrome;
@@ -23381,6 +23421,7 @@ const TEST_SUITES = [
     testLoopFailureCapAndScheduledCaps,
     testLongCallToolFailureStaysBounded,
     testUnchangingRepetitionAndInteractiveCaps,
+    testDoneAnswerWithoutResultSchemaUsesReason,
     testAgentLoopBatchExecution,
     testNormalizeUrlUnit,
     testAgentLoopNavigateNormalize,

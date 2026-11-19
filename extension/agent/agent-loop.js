@@ -311,8 +311,12 @@ function pageLogs(snapshot) {
   return { consoleText, networkText };
 }
 
-function extractDoneAnswer(action) {
+function extractDoneAnswer(action, resultSchema) {
   const candidates = [action?.message, action?.answer, action?.text, action?.result];
+  if (!resultSchema) {
+    const raw = candidates.find(Boolean);
+    return typeof raw === 'string' ? raw.trim() : '';
+  }
   for (const raw of candidates) {
     if (raw === null || raw === undefined) continue;
     const text = typeof raw === 'string' ? raw.trim() : (JSON.stringify(raw) || '');
@@ -1404,7 +1408,7 @@ export class AgentLoop {
         const modelReason = [action.reason, bridgeResponse.reasoning].filter(Boolean).join('\n');
 
         if (actionType === 'done') {
-          let answer = extractDoneAnswer(action)
+          let answer = extractDoneAnswer(action, this.resultSchema)
             || action.reason
             || '목표를 성공적으로 완수했습니다.';
           let followups = action.followups;
@@ -2232,7 +2236,7 @@ export class AgentLoop {
     }
     const retryAction = retryResponse.action;
     if (retryAction?.action?.toLowerCase() !== 'done') return fallback;
-    const retryAnswer = extractDoneAnswer(retryAction) || retryAction.reason || initialAnswer;
+    const retryAnswer = extractDoneAnswer(retryAction, this.resultSchema) || retryAction.reason || initialAnswer;
     const retryValidation = validateStructuredAnswer(retryAnswer, this.resultSchema);
     const retryStructured = retryValidation.ok ? { ...retryValidation, value: redactStructuredValue(this.secretVault, retryValidation.value) } : retryValidation;
     return {
