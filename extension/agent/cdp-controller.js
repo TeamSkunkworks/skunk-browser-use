@@ -2161,7 +2161,7 @@ export function buildScrollRefScript(ref, deltaX, deltaY) {
       const canY = (style.overflowY === 'auto' || style.overflowY === 'scroll' || style.overflowY === 'overlay') && node.scrollHeight > node.clientHeight + 4;
       const canX = (style.overflowX === 'auto' || style.overflowX === 'scroll' || style.overflowX === 'overlay') && node.scrollWidth > node.clientWidth + 4;
       if ((dy && canY) || (dx && canX)) return scroll(node, 'ref');
-      node = node.parentElement;
+      node = node.assignedSlot || node.parentElement || node.getRootNode()?.host;
     }
     return scroll(window, 'window');
   })()`;
