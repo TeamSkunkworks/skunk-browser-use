@@ -1,7 +1,7 @@
 import { formatConsoleRow, formatNetworkRow, isUploadPathAllowed } from './cdp-controller.js';
 import { ignoreErrorAsync } from './ignore-error.js';
 import { hashText, pageSignature, stallSignature } from './page-fingerprint.js';
-import { clipSnippet, clipText, formatDownloadContent, MAX_DOWNLOAD_BYTES, parseExtractedTableBody, parseExtractedTableDetail, parseReadDetail, publicPageUrl, utf8ByteLength } from './page-tools.js';
+import { clipSnippet, clipText, formatDownloadContent, MAX_DOWNLOAD_BYTES, parseExtractedTableBody, publicPageUrl, utf8ByteLength } from './page-tools.js';
 import { applyBridgeMetrics, createStepMetric, summarizeRunMetrics } from './run-metrics.js';
 import { LOCAL_ACTIONS, normalizeExecScope } from './exec-scope.js';
 import { modelScreenAllowed, modelScreenFrameFits, shouldSendModelFrame } from './screen-capture.js';
@@ -282,7 +282,7 @@ export function nextRepeatState(state, signature, exactSignature = signature) {
 }
 
 function urlsEqualIgnoreHash(a, b) {
-  if (!a || !b) return a === b;
+  if (!a || !b) return false;
   try {
     const urlA = new URL(a);
     const urlB = new URL(b);
@@ -2028,10 +2028,6 @@ export class AgentLoop {
           };
         }
       }
-    } else {
-      parsed = source === 'read'
-        ? parseReadDetail(result.detail)
-        : parseExtractedTableDetail(result.detail);
     }
     if (!parsed) {
       this.lastDownloadSources[source] = null;

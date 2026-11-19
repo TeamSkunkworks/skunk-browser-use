@@ -19,7 +19,7 @@ import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
 import { maskSensitiveText, maskSensitivePlainText, sensitiveFieldFlags, sensitiveValueFlags, labelHelpersSource, getSnapshotScript, composePageText, formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
-import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capTextOnce, capTextWithin, textHelpersSource, serializePageValue, countPdfPages, sanitizeDownloadFilename, sanitizePdfFilename, decodeBase64Pdf, parseExtractedTableDetail, parseReadDetail, MAX_DOWNLOAD_BYTES } from '../extension/agent/page-tools.js';
+import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capTextOnce, capTextWithin, textHelpersSource, serializePageValue, countPdfPages, sanitizeDownloadFilename, sanitizePdfFilename, decodeBase64Pdf, MAX_DOWNLOAD_BYTES } from '../extension/agent/page-tools.js';
 import { createSecretVault } from '../extension/secret-values.js';
 import { buildExtractTableScript, formatExtractedTable } from '../extension/agent/cdp-controller.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
@@ -20955,10 +20955,20 @@ async function testSaveDownloadAction() {
         extractTable: async () => ({
           ok: true,
           detail: 'source=page format=tsv rows=1-2 of 2 end\nName\tFormula\tAmount\nAlice\t=SUM(A1)\t-42.5\nBob\t+cmd\t+10%',
+          download: {
+            format: 'tsv',
+            complete: true,
+            hasHeaders: true,
+            body: 'Name\tFormula\tAmount\nAlice\t=SUM(A1)\t-42.5\nBob\t+cmd\t+10%',
+          },
         }),
         readText: async () => ({
           ok: true,
           detail: 'source=page offset=0 length=16 end\n=1+1\nNormal line',
+          download: {
+            complete: true,
+            text: '=1+1\nNormal line',
+          },
         }),
         saveDownload: async (tabId, params) => {
           savedCalls.push({ tabId, ...params });
@@ -21166,33 +21176,6 @@ async function testSaveDownloadAction() {
     assert.strictEqual(trickyIncompleteRes.ok, false);
     assert.strictEqual(trickyIncompleteRes.reason, 'incomplete_source');
 
-    const fallbackParsedTable = parseExtractedTableDetail(
-      'source=frame https://example.com/format=json/cursor=1/end format=tsv rows=1-2 of 2 end\nName\tScore\nAlice\t10\nBob\t20',
-    );
-    assert.deepEqual(fallbackParsedTable, {
-      headers: ['Name', 'Score'],
-      rows: [['Alice', '10'], ['Bob', '20']],
-      complete: true,
-      hasCursor: false,
-      renderedOnly: false,
-      clipped: false,
-    });
-    const fallbackIncompleteTable = parseExtractedTableDetail(
-      'source=frame https://example.com/format=json/cursor=1/end format=tsv rows=1-1 of 2 cursor=1.abc\nName\tScore\nAlice\t10',
-    );
-    assert.strictEqual(fallbackIncompleteTable.complete, false);
-    assert.strictEqual(fallbackIncompleteTable.hasCursor, true);
-    const fallbackRead = parseReadDetail(
-      'source=frame https://example.com/format=json/cursor=1/end offset=0 length=5 cursor=5.xyz\nhello',
-    );
-    assert.strictEqual(fallbackRead.complete, false);
-    assert.strictEqual(fallbackRead.hasCursor, true);
-    const fallbackCompleteRead = parseReadDetail(
-      'source=frame https://example.com/format=json/cursor=1/end offset=0 length=5 end\nhello',
-    );
-    assert.strictEqual(fallbackCompleteRead.complete, true);
-    assert.strictEqual(fallbackCompleteRead.hasCursor, false);
-
     loop.secretVault = createSecretVault([{ name: 'pw', value: 'super-secret', domains: ['example.com'] }]);
     assert.deepEqual(
       await loop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null),
@@ -21212,17 +21195,20 @@ async function testSaveDownloadAction() {
       { ok: false, reason: 'no_source_result' },
     );
 
+    const oversizedText = 'a'.repeat(MAX_DOWNLOAD_BYTES + 10);
     const oversizedLoop = new AgentLoop({
       cdpController: {
         readText: async () => ({
           ok: true,
-          detail: `source=page offset=0 length=${MAX_DOWNLOAD_BYTES + 10} end\n${'a'.repeat(MAX_DOWNLOAD_BYTES + 10)}`,
+          detail: `source=page offset=0 length=${MAX_DOWNLOAD_BYTES + 10} end\n${oversizedText}`,
+          download: { complete: true, text: oversizedText },
         }),
         saveDownload: async () => {
           throw new Error('should not be called');
         },
       },
     });
+    oversizedLoop.targetTabId = 42;
     await oversizedLoop.dispatchAction({ action: 'read' }, null);
     assert.deepEqual(
       await oversizedLoop.dispatchAction({ action: 'save_download', source: 'read', format: 'md' }, null),
@@ -21238,8 +21224,16 @@ async function testSaveDownloadAction() {
     let nextReadDetail = 'source=page offset=0 length=5 cursor=5.xyz\nhello';
     const completenessLoop = new AgentLoop({
       cdpController: {
-        extractTable: async () => ({ ok: true, detail: nextTableDetail }),
-        readText: async () => ({ ok: true, detail: nextReadDetail }),
+        extractTable: async () => ({
+          ok: true,
+          detail: nextTableDetail,
+          download: { format: 'tsv', complete: false, hasHeaders: true, body: 'A\tB\n1\t2' },
+        }),
+        readText: async () => ({
+          ok: true,
+          detail: nextReadDetail,
+          download: { complete: false, text: 'hello' },
+        }),
         saveDownload: async () => {
           throw new Error('should not save incomplete or cleared source');
         },
@@ -21298,17 +21292,24 @@ async function testSaveDownloadAction() {
     let staleMode = false;
     const staleAfterSuccessLoop = new AgentLoop({
       cdpController: {
-        extractTable: async () => ({
-          ok: true,
-          detail: staleMode ? 'stale: the table changed' : 'source=page format=tsv rows=1-1 of 1 end\nH\nV',
-        }),
-        readText: async () => ({
-          ok: true,
-          detail: staleMode ? 'stale: the page changed' : 'source=page offset=0 length=2 end\nhi',
-        }),
+        extractTable: async () => (staleMode
+          ? { ok: true, detail: 'stale: the table changed' }
+          : {
+              ok: true,
+              detail: 'source=page format=tsv rows=1-1 of 1 end\nH\nV',
+              download: { format: 'tsv', complete: true, hasHeaders: true, body: 'H\nV' },
+            }),
+        readText: async () => (staleMode
+          ? { ok: true, detail: 'stale: the page changed' }
+          : {
+              ok: true,
+              detail: 'source=page offset=0 length=2 end\nhi',
+              download: { complete: true, text: 'hi' },
+            }),
         saveDownload: async () => ({ ok: true, detail: 'ok' }),
       },
     });
+    staleAfterSuccessLoop.targetTabId = 42;
     await staleAfterSuccessLoop.dispatchAction({ action: 'extract_table' }, null);
     await staleAfterSuccessLoop.dispatchAction({ action: 'read' }, null);
     staleMode = true;
@@ -21327,15 +21328,31 @@ async function testSaveDownloadAction() {
       cdpController: {
         extractTable: async ({ cursor }) => {
           if (!cursor) {
-            return { ok: true, detail: 'source=page format=tsv rows=1-2 of 4 cursor=2.abc\nA\tB\n1\t2' };
+            return {
+              ok: true,
+              detail: 'source=page format=tsv rows=1-2 of 4 cursor=2.abc\nA\tB\n1\t2',
+              download: { format: 'tsv', complete: false, hasHeaders: true, body: 'A\tB\n1\t2' },
+            };
           }
-          return { ok: true, detail: 'source=page format=tsv rows=3-4 of 4 end\nA\tB\n3\t4' };
+          return {
+            ok: true,
+            detail: 'source=page format=tsv rows=3-4 of 4 end\nA\tB\n3\t4',
+            download: { format: 'tsv', complete: true, hasHeaders: true, body: 'A\tB\n3\t4' },
+          };
         },
         readText: async ({ cursor }) => {
           if (!cursor) {
-            return { ok: true, detail: 'source=page offset=0 length=5 cursor=5.xyz\nhello' };
+            return {
+              ok: true,
+              detail: 'source=page offset=0 length=5 cursor=5.xyz\nhello',
+              download: { complete: false, text: 'hello' },
+            };
           }
-          return { ok: true, detail: 'source=page offset=5 length=6 end\n world' };
+          return {
+            ok: true,
+            detail: 'source=page offset=5 length=6 end\n world',
+            download: { complete: true, text: ' world' },
+          };
         },
         saveDownload: async () => {
           throw new Error('should not save multi-page continuation result');
@@ -21367,6 +21384,7 @@ async function testSaveDownloadAction() {
         extractTable: async () => ({
           ok: true,
           detail: 'source=page format=tsv rows=1-1 of 1 end\nCol\nVal',
+          download: { format: 'tsv', complete: true, hasHeaders: true, body: 'Col\nVal' },
         }),
         saveDownload: async (tabId, params) => cdp.saveDownload(tabId, params),
       },
@@ -21397,6 +21415,25 @@ async function testSaveDownloadAction() {
     });
     assert.strictEqual(urlCheckLoop.lastDownloadSources.extract_table, null);
 
+    currentTabUrl = null;
+    const nullUrlLoop = new AgentLoop({
+      cdpController: {
+        extractTable: async () => ({
+          ok: true,
+          detail: 'source=page format=tsv rows=1-1 of 1 end\nCol\nVal',
+          download: { format: 'tsv', complete: true, hasHeaders: true, body: 'Col\nVal' },
+        }),
+        saveDownload: async () => {
+          throw new Error('should not save when tab URL lookup fails');
+        },
+      },
+    });
+    nullUrlLoop.targetTabId = currentTabId;
+    await nullUrlLoop.dispatchAction({ action: 'extract_table' }, null);
+    const nullUrlSave = await nullUrlLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null);
+    assert.strictEqual(nullUrlSave.ok, false);
+    assert.strictEqual(nullUrlSave.reason, 'no_source_result');
+
     const redirectDuringReadLoop = new AgentLoop({
       cdpController: {
         extractTable: async () => {
@@ -21404,6 +21441,7 @@ async function testSaveDownloadAction() {
           return {
             ok: true,
             detail: 'source=page format=tsv rows=1-1 of 1 end\nCol\nVal',
+            download: { format: 'tsv', complete: true, hasHeaders: true, body: 'Col\nVal' },
           };
         },
         readText: async () => {
@@ -21411,6 +21449,7 @@ async function testSaveDownloadAction() {
           return {
             ok: true,
             detail: 'source=page offset=0 length=5 end\nhello',
+            download: { complete: true, text: 'hello' },
           };
         },
         saveDownload: async (tabId, params) => cdp.saveDownload(tabId, params),
@@ -21441,10 +21480,12 @@ async function testSaveDownloadAction() {
         extractTable: async () => ({
           ok: true,
           detail: 'source=page format=tsv rows=1-1 of 1 end\nCol\nVal',
+          download: { format: 'tsv', complete: true, hasHeaders: true, body: 'Col\nVal' },
         }),
         readText: async () => ({
           ok: true,
           detail: 'source=page offset=0 length=5 end\nhello',
+          download: { complete: true, text: 'hello' },
         }),
         click: async () => clickResult,
         type: async () => ({ ok: true }),

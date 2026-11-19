@@ -335,52 +335,6 @@ export function parseExtractedTableBody(body, { format = 'tsv', hasHeaders = tru
   };
 }
 
-export function parseExtractedTableDetail(detail) {
-  if (typeof detail !== 'string' || !detail.startsWith('source=')) return null;
-  const firstNl = detail.indexOf('\n');
-  if (firstNl === -1) return null;
-  const headerLine = detail.slice(0, firstNl);
-  const body = detail.slice(firstNl + 1);
-  const tokens = headerLine.trim().split(/\s+/);
-  const metaStart = (tokens[0] === 'source=ref' || (tokens[0] === 'source=frame' && tokens[1] && !tokens[1].startsWith('format='))) ? 2 : 1;
-  const metaTokens = tokens.slice(metaStart);
-  const formatToken = metaTokens.find((t) => t === 'format=tsv' || t === 'format=json');
-  if (!formatToken) return null;
-  const format = formatToken === 'format=json' ? 'json' : 'tsv';
-  const hasCursor = metaTokens.some((t) => t.startsWith('cursor='));
-  const renderedOnly = metaTokens.includes('rendered_only') || metaTokens.includes('coverage=rendered_only');
-  const clipped = metaTokens.some((t) => t.startsWith('clipped='));
-  const hasHeaders = !metaTokens.includes('headers=none');
-  const reachedEnd = metaTokens[metaTokens.length - 1] === 'end';
-  const complete = reachedEnd && !hasCursor && !renderedOnly && !clipped;
-  const parsedBody = parseExtractedTableBody(body, { format, hasHeaders });
-  if (!parsedBody) return null;
-  return {
-    ...parsedBody,
-    complete,
-    hasCursor,
-    renderedOnly,
-    clipped,
-  };
-}
-
-export function parseReadDetail(detail) {
-  if (typeof detail !== 'string' || !detail.startsWith('source=')) return null;
-  const firstNl = detail.indexOf('\n');
-  if (firstNl === -1) return null;
-  const headerLine = detail.slice(0, firstNl);
-  const tokens = headerLine.trim().split(/\s+/);
-  const metaStart = (tokens[0] === 'source=ref' || (tokens[0] === 'source=frame' && tokens[1] && !tokens[1].startsWith('offset='))) ? 2 : 1;
-  const metaTokens = tokens.slice(metaStart);
-  const hasCursor = metaTokens.some((t) => t.startsWith('cursor='));
-  const reachedEnd = metaTokens[metaTokens.length - 1] === 'end';
-  return {
-    text: detail.slice(firstNl + 1),
-    complete: reachedEnd && !hasCursor,
-    hasCursor,
-  };
-}
-
 export function formatDownloadContent(source, data, format) {
   const fmt = String(format || '').trim().toLowerCase();
   if (!['csv', 'tsv', 'json', 'md'].includes(fmt)) return null;
