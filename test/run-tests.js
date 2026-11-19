@@ -20973,6 +20973,245 @@ async function testIframeAncestorCoverageCheck() {
   const scrolledOutRes = new Function('document', 'window', `return ${buildResolveAndClickScript(14, { scroll: false })}`)(scrolledChildDoc, scrolledChildWin);
   assert.strictEqual(scrolledOutRes.ok, false);
   assert.strictEqual(scrolledOutRes.reason, 'out_of_view');
+
+  const labelFrameDoc = {
+    defaultView: { getComputedStyle: () => ({ paddingLeft: '0px', paddingTop: '0px' }) },
+    elementFromPoint: (_px, py) => (py < 160 ? header : labelFrame),
+  };
+  const labelFrame = {
+    offsetWidth: 440,
+    offsetHeight: 320,
+    clientLeft: 0,
+    clientTop: 0,
+    getBoundingClientRect: () => ({ x: 20, y: 60, width: 440, height: 320 }),
+    ownerDocument: labelFrameDoc,
+  };
+  const labelChildWin = {
+    frameElement: labelFrame,
+    innerWidth: 440,
+    innerHeight: 320,
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+  };
+  let visibleCheckbox;
+  const visibleLabel = {
+    tagName: 'LABEL',
+    scrollIntoView() {},
+    getBoundingClientRect: () => ({ x: 20, y: 10, width: 160, height: 240 }),
+    contains: (node) => node === visibleCheckbox,
+  };
+  visibleCheckbox = {
+    tagName: 'INPUT',
+    getAttribute: (name) => (name === 'type' ? 'checkbox' : null),
+    hasAttribute: () => false,
+    scrollIntoView() {},
+    focus() {},
+    getBoundingClientRect: () => ({ x: 20, y: 10, width: 16, height: 16 }),
+    labels: [visibleLabel],
+    style: {},
+  };
+  let coveredCheckbox;
+  const coveredLabel = {
+    tagName: 'LABEL',
+    scrollIntoView() {},
+    getBoundingClientRect: () => ({ x: 220, y: 10, width: 160, height: 60 }),
+    contains: (node) => node === coveredCheckbox,
+  };
+  coveredCheckbox = {
+    tagName: 'INPUT',
+    getAttribute: (name) => (name === 'type' ? 'checkbox' : null),
+    hasAttribute: () => false,
+    scrollIntoView() {},
+    focus() {},
+    getBoundingClientRect: () => ({ x: 220, y: 10, width: 16, height: 16 }),
+    labels: [coveredLabel],
+    style: {},
+  };
+  const labelChildDoc = {
+    defaultView: labelChildWin,
+    querySelector: (sel) => {
+      if (sel === '[data-agy-ref="15"]') return visibleCheckbox;
+      if (sel === '[data-agy-ref="16"]') return coveredCheckbox;
+      return null;
+    },
+    elementFromPoint: (px, py) => {
+      if (px >= 20 && px < 36 && py >= 10 && py < 26) return visibleCheckbox;
+      if (px >= 20 && px < 180 && py >= 10 && py < 250) return visibleLabel;
+      if (px >= 220 && px < 236 && py >= 10 && py < 26) return coveredCheckbox;
+      if (px >= 220 && px < 380 && py >= 10 && py < 70) return coveredLabel;
+      return null;
+    },
+  };
+  visibleCheckbox.ownerDocument = labelChildDoc;
+  coveredCheckbox.ownerDocument = labelChildDoc;
+
+  const labelFallbackRes = new Function('document', 'window', `return ${buildResolveAndClickScript(15)}`)(labelChildDoc, labelChildWin);
+  assert.strictEqual(labelFallbackRes.ok, true);
+  assert.strictEqual(labelFallbackRes.x, 120);
+  assert.strictEqual(labelFallbackRes.y, 190);
+
+  const labelCoveredRes = new Function('document', 'window', `return ${buildResolveAndClickScript(16)}`)(labelChildDoc, labelChildWin);
+  assert.strictEqual(labelCoveredRes.ok, false);
+  assert.strictEqual(labelCoveredRes.reason, 'covered');
+
+  let partialCheckbox;
+  const partialLabel = {
+    tagName: 'LABEL',
+    scrollIntoView() {},
+    getBoundingClientRect: () => ({ x: 20, y: 0, width: 160, height: 120 }),
+    contains: (node) => node === partialCheckbox,
+  };
+  partialCheckbox = {
+    tagName: 'INPUT',
+    getAttribute: (name) => (name === 'type' ? 'checkbox' : null),
+    hasAttribute: () => false,
+    scrollIntoView() {},
+    focus() {},
+    getBoundingClientRect: () => ({ x: 20, y: 90, width: 16, height: 16 }),
+    labels: [partialLabel],
+    style: {},
+  };
+  const partialLabelChildDoc = {
+    defaultView: labelChildWin,
+    querySelector: (sel) => (sel === '[data-agy-ref="17"]' ? partialCheckbox : null),
+    elementFromPoint: (px, py) => {
+      if (px >= 20 && px < 36 && py >= 90 && py < 106) return partialCheckbox;
+      if (px >= 20 && px < 180 && py >= 0 && py < 120) return partialLabel;
+      return null;
+    },
+  };
+  partialCheckbox.ownerDocument = partialLabelChildDoc;
+
+  const partialLabelRes = new Function('document', 'window', `return ${buildResolveAndClickScript(17)}`)(partialLabelChildDoc, labelChildWin);
+  assert.strictEqual(partialLabelRes.ok, true);
+  assert.strictEqual(partialLabelRes.x, 48);
+  assert.ok(partialLabelRes.y >= 160 && partialLabelRes.y < 166, `expected uncovered checkbox y in [160, 166), got ${partialLabelRes.y}`);
+
+  let outOfViewLabelCheckbox;
+  const outOfViewLabel = {
+    tagName: 'LABEL',
+    scrollIntoView() {},
+    getBoundingClientRect: () => ({ x: 20, y: 10, width: 160, height: 700 }),
+    contains: (node) => node === outOfViewLabelCheckbox,
+  };
+  outOfViewLabelCheckbox = {
+    tagName: 'INPUT',
+    getAttribute: (name) => (name === 'type' ? 'checkbox' : null),
+    hasAttribute: () => false,
+    scrollIntoView() {},
+    focus() {},
+    getBoundingClientRect: () => ({ x: 20, y: 10, width: 16, height: 16 }),
+    labels: [outOfViewLabel],
+    style: {},
+  };
+  const outOfViewLabelChildDoc = {
+    defaultView: labelChildWin,
+    querySelector: (sel) => (sel === '[data-agy-ref="18"]' ? outOfViewLabelCheckbox : null),
+    elementFromPoint: (px, py) => {
+      if (px >= 20 && px < 36 && py >= 10 && py < 26) return outOfViewLabelCheckbox;
+      if (px >= 20 && px < 180 && py >= 10 && py < 710) return outOfViewLabel;
+      return null;
+    },
+  };
+  outOfViewLabelCheckbox.ownerDocument = outOfViewLabelChildDoc;
+
+  const outOfViewLabelRes = new Function('document', 'window', `return ${buildResolveAndClickScript(18, { scroll: false })}`)(outOfViewLabelChildDoc, labelChildWin);
+  assert.strictEqual(outOfViewLabelRes.ok, false);
+  assert.strictEqual(outOfViewLabelRes.reason, 'out_of_view');
+
+  let coveredRange;
+  const rangeLabel = {
+    tagName: 'LABEL',
+    scrollIntoView() {},
+    getBoundingClientRect: () => ({ x: 20, y: 10, width: 160, height: 240 }),
+    contains: (node) => node === coveredRange,
+  };
+  coveredRange = {
+    tagName: 'INPUT',
+    getAttribute: (name) => (name === 'type' ? 'range' : null),
+    hasAttribute: () => false,
+    scrollIntoView() {},
+    focus() {},
+    getBoundingClientRect: () => ({ x: 20, y: 10, width: 120, height: 20 }),
+    labels: [rangeLabel],
+    style: {},
+  };
+  const rangeLabelChildDoc = {
+    defaultView: labelChildWin,
+    querySelector: (sel) => (sel === '[data-agy-ref="19"]' ? coveredRange : null),
+    elementFromPoint: (px, py) => {
+      if (px >= 20 && px < 140 && py >= 10 && py < 30) return coveredRange;
+      if (px >= 20 && px < 180 && py >= 10 && py < 250) return rangeLabel;
+      return null;
+    },
+  };
+  coveredRange.ownerDocument = rangeLabelChildDoc;
+
+  const rangeLabelRes = new Function('document', 'window', `return ${buildResolveAndClickScript(19)}`)(rangeLabelChildDoc, labelChildWin);
+  assert.strictEqual(rangeLabelRes.ok, false);
+  assert.strictEqual(rangeLabelRes.reason, 'covered');
+
+  let coveredTextarea;
+  const textareaLabel = {
+    tagName: 'LABEL',
+    scrollIntoView() {},
+    getBoundingClientRect: () => ({ x: 20, y: 10, width: 160, height: 240 }),
+    contains: (node) => node === coveredTextarea,
+  };
+  coveredTextarea = {
+    tagName: 'TEXTAREA',
+    getAttribute: () => null,
+    hasAttribute: () => false,
+    scrollIntoView() {},
+    focus() {},
+    getBoundingClientRect: () => ({ x: 20, y: 10, width: 120, height: 20 }),
+    labels: [textareaLabel],
+    style: {},
+  };
+  const textareaLabelChildDoc = {
+    defaultView: labelChildWin,
+    querySelector: (sel) => (sel === '[data-agy-ref="20"]' ? coveredTextarea : null),
+    elementFromPoint: (px, py) => {
+      if (px >= 20 && px < 180 && py >= 10 && py < 250) return textareaLabel;
+      return null;
+    },
+  };
+  coveredTextarea.ownerDocument = textareaLabelChildDoc;
+
+  const textareaLabelRes = new Function('document', 'window', `return ${buildResolveAndClickScript(20)}`)(textareaLabelChildDoc, labelChildWin);
+  assert.strictEqual(textareaLabelRes.ok, true);
+  assert.strictEqual(textareaLabelRes.x, 120);
+  assert.strictEqual(textareaLabelRes.y, 190);
+
+  let coveredSelect;
+  const selectLabel = {
+    tagName: 'LABEL',
+    scrollIntoView() {},
+    getBoundingClientRect: () => ({ x: 20, y: 10, width: 160, height: 240 }),
+    contains: (node) => node === coveredSelect,
+  };
+  coveredSelect = {
+    tagName: 'SELECT',
+    getAttribute: () => null,
+    hasAttribute: () => false,
+    scrollIntoView() {},
+    focus() {},
+    getBoundingClientRect: () => ({ x: 20, y: 10, width: 120, height: 20 }),
+    labels: [selectLabel],
+    style: {},
+  };
+  const selectLabelChildDoc = {
+    defaultView: labelChildWin,
+    querySelector: (sel) => (sel === '[data-agy-ref="21"]' ? coveredSelect : null),
+    elementFromPoint: (px, py) => {
+      if (px >= 20 && px < 180 && py >= 10 && py < 250) return selectLabel;
+      return null;
+    },
+  };
+  coveredSelect.ownerDocument = selectLabelChildDoc;
+
+  const selectLabelRes = new Function('document', 'window', `return ${buildResolveAndClickScript(21)}`)(selectLabelChildDoc, labelChildWin);
+  assert.strictEqual(selectLabelRes.ok, false);
+  assert.strictEqual(selectLabelRes.reason, 'covered');
 }
 
 async function testWebSocketNetworkLogs() {

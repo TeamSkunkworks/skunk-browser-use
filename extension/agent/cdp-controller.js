@@ -474,21 +474,21 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
         px = step.x + px * step.scaleX;
         py = step.y + py * step.scaleY;
         if (!step.doc || typeof step.doc.elementFromPoint !== 'function') continue;
-        if (pointOutOfView(px, py, step.doc.defaultView)) return { hit: null, ok: false, outOfView: true };
+        if (pointOutOfView(px, py, step.doc.defaultView)) return { ok: false, outOfView: true };
         const ancestorHit = deepFromPoint(step.doc, px, py);
-        if (!ancestorHit) return { hit: null, ok: false, outOfView: true };
-        if (!hitOwns(ancestorHit, step.frame)) return { hit: ancestorHit, ok: false, outOfView: false };
+        if (!ancestorHit) return { ok: false, outOfView: true };
+        if (!hitOwns(ancestorHit, step.frame)) return { ok: false, outOfView: false };
       }
-      return { hit: null, ok: true, outOfView: false };
+      return { ok: true, outOfView: false };
     }
     function hitsTargetAt(point) {
       const p = localHitPoint(point);
       const hit = deepFromPoint(el.ownerDocument, p.x, p.y);
       const localOk = hitOwns(hit, el) || (host && hitOwns(hit, host)) || slottedHitOwns(hit, target, p);
-      if (!localOk) return { hit, ok: false, outOfView: false };
+      if (!localOk) return { localHit: hit, ok: false, outOfView: false };
       const ancestor = ancestorsClearAt(p);
-      if (!ancestor.ok) return { hit: ancestor.hit, ok: false, outOfView: ancestor.outOfView };
-      return { hit, ok: true, outOfView: false };
+      if (!ancestor.ok) return { localHit: hit, ok: false, outOfView: ancestor.outOfView };
+      return { localHit: hit, ok: true, outOfView: false };
     }
     function findUncoveredPoint() {
       const hasView = view && typeof view.innerWidth === 'number' && typeof view.innerHeight === 'number';
@@ -576,22 +576,49 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
       }
       return { point: null, outOfView: !anyInView };
     }
-    const { hit: top, ok: hitTarget, outOfView: hitOutOfView } = hitsTargetAt(aim);
+    function resolveLabelAim(label) {
+      if (!targetVisible && ${scroll}) {
+        ignoreError(() => { label.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
+      }
+      const box = label.getBoundingClientRect();
+      if (!boxVisible(label, box)) return { ok: false, reason: 'not_visible' };
+      const labelAim = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+      if (outOfView(labelAim)) return { ok: false, reason: 'out_of_view' };
+      if (coverable) {
+        const labelHit = localHitPoint(labelAim);
+        const labelLocalOk = hitOwns(deepFromPoint(el.ownerDocument, labelHit.x, labelHit.y), label);
+        const labelAncestor = labelLocalOk ? ancestorsClearAt(labelHit) : { ok: false, outOfView: false };
+        if (!labelLocalOk || !labelAncestor.ok) {
+          if (labelAncestor.outOfView && !${scroll}) return { ok: false, reason: 'out_of_view' };
+          return { ok: false, reason: 'covered' };
+        }
+      }
+      return { ok: true, point: labelAim };
+    }
+    const { localHit, ok: hitTarget, outOfView: hitOutOfView } = hitsTargetAt(aim);
     if (!hitTarget && (!targetVisible || coverable)) {
       if (targetVisible && hitOutOfView && !${scroll}) return { ok: false, reason: 'out_of_view' };
-      const label = (coverable ? findLabel(el, (candidate) => hitOwns(top, candidate)) : null)
-        || (!targetVisible ? findLabel(el) : null);
-      if (!label) {
-        if (!targetVisible) return { ok: false, reason: 'not_visible' };
-        const tag = (el.tagName || '').toUpperCase();
-        const type = (el.getAttribute('type') || '').toLowerCase();
-        const role = (el.getAttribute('role') || '').trim().toLowerCase().split(/\\s+/)[0];
-        const positionDependent = Boolean(host)
-          || tag === 'CANVAS'
-          || tag === 'SELECT'
-          || tag === 'TEXTAREA'
-          || tag === 'AREA'
-          || (tag === 'INPUT' && type === 'range');
+      const tag = (el.tagName || '').toUpperCase();
+      const type = (el.getAttribute('type') || '').toLowerCase();
+      const role = (el.getAttribute('role') || '').trim().toLowerCase().split(/\\s+/)[0];
+      const positionDependent = Boolean(host)
+        || tag === 'CANVAS'
+        || tag === 'SELECT'
+        || tag === 'TEXTAREA'
+        || tag === 'AREA'
+        || (tag === 'INPUT' && type === 'range');
+      const skipLabelRoute = tag === 'SELECT' || (tag === 'INPUT' && type === 'range');
+      const useLabel = !targetVisible || !skipLabelRoute;
+      const label = useLabel
+        ? ((coverable ? findLabel(el, (candidate) => hitOwns(localHit, candidate)) : null)
+          || (!targetVisible ? findLabel(el) : null))
+        : null;
+      const labelResult = label ? resolveLabelAim(label) : null;
+      if (labelResult && labelResult.ok) {
+        aim = labelResult.point;
+      } else {
+        if (!targetVisible) return labelResult || { ok: false, reason: 'not_visible' };
+        if (labelResult && labelResult.reason !== 'covered') return labelResult;
         const allowUncovered = !positionDependent && (
           tag === 'BUTTON'
           || (tag === 'A' && el.hasAttribute('href'))
@@ -609,23 +636,6 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
           const toggle = tag === 'INPUT' && (type === 'checkbox' || type === 'radio');
           const unlabeled = toggle && !(el.labels && el.labels.length);
           return { ok: false, reason: unlabeled ? 'covered_by_label_missing' : 'covered', ...aimPoint() };
-        }
-      } else {
-        if (!targetVisible && ${scroll}) {
-          ignoreError(() => { label.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
-        }
-        const box = label.getBoundingClientRect();
-        if (!boxVisible(label, box)) return { ok: false, reason: 'not_visible' };
-        aim = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-        if (outOfView(aim)) return { ok: false, reason: 'out_of_view' };
-        const labelHit = localHitPoint(aim);
-        if (coverable) {
-          const labelLocalOk = hitOwns(deepFromPoint(el.ownerDocument, labelHit.x, labelHit.y), label);
-          const labelAncestor = labelLocalOk ? ancestorsClearAt(labelHit) : { ok: false, outOfView: false };
-          if (!labelLocalOk || !labelAncestor.ok) {
-            if (labelAncestor.outOfView && !${scroll}) return { ok: false, reason: 'out_of_view' };
-            return { ok: false, reason: 'covered', ...aimPoint() };
-          }
         }
       }
     }

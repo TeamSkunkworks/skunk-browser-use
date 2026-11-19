@@ -527,6 +527,14 @@ setTimeout(() => {
 <button id="anc-full-covered" data-agy-ref="50" style="position:absolute;top:20px;left:20px;width:160px;height:100px" onclick="document.body.dataset.ancFull='1'">전체 가림</button>
 <button id="anc-partial-covered" data-agy-ref="51" style="position:absolute;top:80px;left:200px;width:160px;height:100px" onclick="document.body.dataset.ancPartial='1'">부분 가림</button>
 </body></html>`,
+  '/iframe-ancestor-label-host': `<html><body style="margin:0;height:500px">
+<header id="hdr" style="position:fixed;top:0;left:0;right:0;height:160px;z-index:10;background:#eee">상위 헤더</header>
+<iframe id="label-frame" src="/iframe-ancestor-label-child" style="position:absolute;left:20px;top:60px;width:440px;height:320px;border:0"></iframe>
+</body></html>`,
+  '/iframe-ancestor-label-child': `<html><body style="margin:0;height:320px">
+<label id="visible-label" style="position:absolute;top:10px;left:20px;width:160px;height:240px;display:block;background:#fafafa"><input id="cb-visible-label" data-agy-ref="1" type="checkbox" style="width:16px;height:16px;margin:0"> 보이는 라벨</label>
+<label id="covered-label" style="position:absolute;top:10px;left:220px;width:160px;height:60px;display:block;background:#fafafa"><input id="cb-covered-label" data-agy-ref="2" type="checkbox" style="width:16px;height:16px;margin:0"> 가려진 라벨</label>
+</body></html>`,
   '/fixed-header-position-sensitive': `<html><body style="margin:0;height:400px">
 <header id="hdr" style="position:fixed;top:0;left:0;right:0;height:220px;z-index:10;background:#eee">헤더</header>
 <input id="range-slider" data-agy-ref="38" type="range" min="0" max="100" value="50" style="position:absolute;top:150px;left:40px;width:160px;height:100px">
@@ -3708,6 +3716,21 @@ run('상위 문서 고정 헤더가 같은 출처 iframe 안 버튼을 가리면
     const partialCovered = await ctl.click(TAB_ID, { ref: '51' });
     assert.equal(partialCovered.ok, true, JSON.stringify(partialCovered));
     assert.equal(await frame.locator('body').evaluate((b) => b.dataset.ancPartial), '1');
+  }),
+);
+
+run('상위 문서 고정 헤더가 같은 출처 iframe 안 체크박스를 가려도 연결된 label이 보이면 label을 눌러 토글되고, label까지 가려지면 covered를 반환한다', () =>
+  withController('/iframe-ancestor-label-host', async ({ page, ctl }) => {
+    const frame = page.frameLocator('#label-frame');
+
+    const visibleRes = await ctl.click(TAB_ID, { ref: '1' });
+    assert.equal(visibleRes.ok, true, JSON.stringify(visibleRes));
+    assert.equal(await frame.locator('#cb-visible-label').isChecked(), true);
+
+    const coveredRes = await ctl.click(TAB_ID, { ref: '2' });
+    assert.equal(coveredRes.ok, false, JSON.stringify(coveredRes));
+    assert.equal(coveredRes.reason, 'covered', JSON.stringify(coveredRes));
+    assert.equal(await frame.locator('#cb-covered-label').isChecked(), false);
   }),
 );
 
