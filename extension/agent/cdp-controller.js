@@ -1138,6 +1138,7 @@ function formatConsoleStack(stackTrace, budget = CONSOLE_LINE_LIMIT) {
 export function formatNetworkRow(row) {
   const parts = [row.method, row.status, row.url];
   if (row.redirectTo) parts.push(`→ ${row.redirectTo}`);
+  if (row.error) parts.push(row.error);
   if (row.closed) parts.push('(closed)');
   return parts.filter((part) => part !== '' && part != null).join(' ');
 }
@@ -2684,12 +2685,11 @@ export class CdpController {
         if (method === 'Network.webSocketFrameError') {
           const requestKey = networkRequestKey(source.sessionId, params?.requestId);
           if (this.discardedRequestIds.has(requestKey)) return;
-          const status = params?.errorMessage || 'failed';
           const row = this.pendingRequests?.get(requestKey)?.row;
-          if (row && this.networkLogs.includes(row)) row.status = status;
-          else {
-            const errRow = this.pushNetwork({ method: 'WS', url: row?.url || '', status });
-            if (!source.sessionId && this.mainDocumentLoaderId) this.networkRowLoaders.set(errRow, this.mainDocumentLoaderId);
+          if (row && this.networkLogs.includes(row)) {
+            const error = params?.errorMessage || 'failed';
+            if (row.status === '' || row.status == null) row.status = error;
+            else row.error = error;
           }
           return;
         }
@@ -2697,10 +2697,7 @@ export class CdpController {
           const requestKey = networkRequestKey(source.sessionId, params?.requestId);
           if (this.discardedRequestIds.delete(requestKey)) return;
           const row = this.pendingRequests?.get(requestKey)?.row;
-          if (row && this.networkLogs.includes(row)) {
-            if (!row.status) row.status = 'closed';
-            else if (typeof row.status === 'number') row.closed = true;
-          }
+          if (row && this.networkLogs.includes(row)) row.closed = true;
           this.noteRequestDone(requestKey);
           return;
         }

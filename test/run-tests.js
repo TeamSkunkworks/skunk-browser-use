@@ -18566,14 +18566,34 @@ async function testWebSocketNetworkLogs() {
     });
     listener({ tabId: 102 }, 'Network.webSocketClosed', { requestId: 'ws-3' });
 
+    listener({ tabId: 102 }, 'Network.webSocketCreated', {
+      requestId: 'ws-4',
+      url: 'wss://example.com/x?token=hidden',
+    });
+    listener({ tabId: 102 }, 'Network.webSocketHandshakeResponseReceived', {
+      requestId: 'ws-4',
+      response: { status: 101, statusText: 'Switching Protocols', headers: {} },
+    });
+    listener({ tabId: 102 }, 'Network.webSocketFrameError', {
+      requestId: 'ws-4',
+      errorMessage: 'Invalid frame header',
+    });
+    listener({ tabId: 102 }, 'Network.webSocketClosed', { requestId: 'ws-4' });
+
+    listener({ tabId: 102 }, 'Network.webSocketFrameError', {
+      requestId: 'ws-unknown',
+      errorMessage: 'Should be ignored',
+    });
+
     const detail = ctl.networkDetail();
     assert.ok(!detail.includes('access_token'), detail);
     assert.ok(!detail.includes('secret'), detail);
     assert.ok(!detail.includes('hidden'), detail);
     assert.deepStrictEqual(detail.split('\n'), [
       'WS 101 ws://127.0.0.1:53570/ws (closed)',
-      'WS Error during WebSocket handshake: Unexpected response code: 200 wss://example.com/socket',
-      'WS closed wss://example.com/early',
+      'WS Error during WebSocket handshake: Unexpected response code: 200 wss://example.com/socket (closed)',
+      'WS wss://example.com/early (closed)',
+      'WS 101 wss://example.com/x Invalid frame header (closed)',
     ]);
     assert.strictEqual(ctl.pendingRequests.size, 0);
   } finally {
