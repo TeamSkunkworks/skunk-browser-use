@@ -7302,6 +7302,78 @@ run('일반 select의 snapshot options와 selectedValue도 10자리 이상 숫�
     assert.ok(formatted.includes('Normal'), formatted);
   }));
 
+run('select 요소의 read { ref }와 snapshot은 NBSP·탭·en dash·전각 숫자 카드번호를 마스킹하고 날짜·시간과 짧은 라벨은 유지한다 (#1131)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <select id="card-nbsp" aria-label="NbspCard">
+        <option value="4111\u00A01111\u00A01111\u00A01111" selected>4111\u00A01111\u00A01111\u00A01111</option>
+      </select>
+      <select id="card-tab" aria-label="TabCard">
+        <option value="4111\t1111\t1111\t1111" selected></option>
+      </select>
+      <select id="card-endash" aria-label="EnDashCard">
+        <option value="4111\u20131111\u20131111\u20131111" selected>4111\u20131111\u20131111\u20131111</option>
+      </select>
+      <select id="card-fullwidth" aria-label="FullwidthCard">
+        <option value="\uFF14\uFF11\uFF11\uFF11\uFF0D\uFF11\uFF11\uFF11\uFF11\uFF0D\uFF11\uFF11\uFF11\uFF11\uFF0D\uFF11\uFF11\uFF11\uFF11" selected>\uFF14\uFF11\uFF11\uFF11\uFF0D\uFF11\uFF11\uFF11\uFF11\uFF0D\uFF11\uFF11\uFF11\uFF11\uFF0D\uFF11\uFF11\uFF11\uFF11</option>
+      </select>
+      <select id="slot-unicode" aria-label="UnicodeSlot">
+        <option value="\uFF12\uFF10\uFF12\uFF16\u2013\uFF11\uFF11\u2013\uFF11\uFF19\u00A010:00" selected>\uFF12\uFF10\uFF12\uFF16\u2013\uFF11\uFF11\u2013\uFF11\uFF19\u00A010:00</option>
+      </select>
+      <select id="short-unicode" aria-label="ShortUnicode">
+        <option value="\uFF11\uFF12\uFF13\u00A0\uFF14\uFF15\uFF16" selected>\uFF11\uFF12\uFF13\u00A0\uFF14\uFF15\uFF16</option>
+      </select>
+      <select id="snap-unicode" aria-label="SnapUnicode">
+        <option value="4111\u00A01111\u00A01111\u00A01111" selected>4111\u00A01111\u00A01111\u00A01111</option>
+        <option value="4111\u20131111\u20131111\u20131111">4111\u20131111\u20131111\u20131111</option>
+        <option value="\uFF14\uFF11\uFF11\uFF11\uFF0D\uFF11\uFF11\uFF11\uFF11\uFF0D\uFF11\uFF11\uFF11\uFF11\uFF0D\uFF11\uFF11\uFF11\uFF11">\uFF14\uFF11\uFF11\uFF11\uFF0D\uFF11\uFF11\uFF11\uFF11\uFF0D\uFF11\uFF11\uFF11\uFF11\uFF0D\uFF11\uFF11\uFF11\uFF11</option>
+        <option value="\uFF12\uFF10\uFF12\uFF16\u2013\uFF11\uFF11\u2013\uFF11\uFF19\u00A010:00">\uFF12\uFF10\uFF12\uFF16\u2013\uFF11\uFF11\u2013\uFF11\uFF19\u00A010:00</option>
+        <option value="\uFF11\uFF12\uFF13\u00A0\uFF14\uFF15\uFF16">\uFF11\uFF12\uFF13\u00A0\uFF14\uFF15\uFF16</option>
+      </select>
+    `);
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refById = (id) => snapshot.interactiveElements.find((el) => el.id === id)?.ref;
+
+    for (const id of ['card-nbsp', 'card-tab', 'card-endash', 'card-fullwidth']) {
+      const readRes = await ctl.readText(TAB_ID, { ref: refById(id) });
+      assert.equal(readRes.ok, true, JSON.stringify(readRes));
+      assert.ok(readRes.detail.endsWith('\n(filled, 19 chars)'), `${id}: ${readRes.detail}`);
+    }
+
+    const slotRead = await ctl.readText(TAB_ID, { ref: refById('slot-unicode') });
+    assert.equal(slotRead.ok, true, JSON.stringify(slotRead));
+    assert.ok(slotRead.detail.endsWith('\n\uFF12\uFF10\uFF12\uFF16\u2013\uFF11\uFF11\u2013\uFF11\uFF19\u00A010:00'), slotRead.detail);
+
+    const shortRead = await ctl.readText(TAB_ID, { ref: refById('short-unicode') });
+    assert.equal(shortRead.ok, true, JSON.stringify(shortRead));
+    assert.ok(shortRead.detail.endsWith('\n\uFF11\uFF12\uFF13\u00A0\uFF14\uFF15\uFF16'), shortRead.detail);
+
+    const cardTabSnap = snapshot.interactiveElements.find((el) => el.id === 'card-tab');
+    assert.ok(cardTabSnap, JSON.stringify(snapshot.interactiveElements));
+    assert.equal(cardTabSnap.value, '(filled, 19 chars)');
+    assert.deepEqual(cardTabSnap.options, ['(filled, 19 chars)']);
+
+    const snapUnicode = snapshot.interactiveElements.find((el) => el.id === 'snap-unicode');
+    assert.ok(snapUnicode, JSON.stringify(snapshot.interactiveElements));
+    assert.equal(snapUnicode.value, '(filled, 19 chars)');
+    assert.deepEqual(snapUnicode.options, [
+      '(filled, 19 chars)',
+      '(filled, 19 chars)',
+      '(filled, 19 chars)',
+      '\uFF12\uFF10\uFF12\uFF16\u2013\uFF11\uFF11\u2013\uFF11\uFF19\u00A010:00',
+      '\uFF11\uFF12\uFF13\u00A0\uFF14\uFF15\uFF16',
+    ]);
+
+    const formatted = formatObservationLines(snapshot.interactiveElements);
+    assert.ok(!formatted.includes('4111\u00A01111\u00A01111\u00A01111'), formatted);
+    assert.ok(!formatted.includes('4111\t1111\t1111\t1111'), formatted);
+    assert.ok(!formatted.includes('4111\u20131111\u20131111\u20131111'), formatted);
+    assert.ok(!formatted.includes('\uFF14\uFF11\uFF11\uFF11\uFF0D\uFF11\uFF11\uFF11\uFF11\uFF0D\uFF11\uFF11\uFF11\uFF11\uFF0D\uFF11\uFF11\uFF11\uFF11'), formatted);
+    assert.ok(formatted.includes('\uFF12\uFF10\uFF12\uFF16\u2013\uFF11\uFF11\u2013\uFF11\uFF19\u00A010:00'), formatted);
+    assert.ok(formatted.includes('\uFF11\uFF12\uFF13\u00A0\uFF14\uFF15\uFF16'), formatted);
+  }));
+
 run('scroll { ref }가 슬롯된 라이트 DOM 요소에서 shadow 안의 스크롤러를 움직이고 창은 유지한다 (#825)', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent(`
