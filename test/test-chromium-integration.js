@@ -6704,7 +6704,7 @@ run('업로드: 연결되지 않은 버튼은 같은 form의 다른 input을 선
         for (const id of ['cover', 'resume']) document.getElementById(id).addEventListener('change', () => window.changes[id]++);
       </script>`);
     const file = path.resolve('test/test-comment-policy.js');
-    assert.deepStrictEqual(await ctl.upload(TAB_ID, { ref: 2, path: file }), { ok: false, reason: 'drop_not_accepted' });
+    assert.deepStrictEqual(await ctl.upload(TAB_ID, { ref: 2, path: file }), { ok: false, reason: 'drop_not_dispatched' });
     assert.deepStrictEqual(await page.evaluate(() => window.changes), { cover: 0, resume: 0 });
     const direct = await ctl.upload(TAB_ID, { ref: 3, path: file });
     assert.equal(direct.ok, true, JSON.stringify(direct));
@@ -6717,7 +6717,7 @@ run('업로드: 연결되지 않은 버튼은 같은 form의 다른 input을 선
     assert.deepStrictEqual(await page.evaluate(() => window.changes), { cover: 1, resume: 1 });
   }));
 
-run('업로드: file input이 없는 드롭 영역에 drag/drop으로 파일을 전달하고, drop 처리가 없으면 drop_not_accepted를 반환한다', () =>
+run('업로드: file input이 없는 드롭 영역에 drag/drop으로 파일을 전달하고, drop 처리가 없으면 drop_not_dispatched·drop_unverified를 반환한다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-drop-upload-'));
     const first = path.join(dir, 'hello.txt');
@@ -6787,14 +6787,14 @@ run('업로드: file input이 없는 드롭 영역에 drag/drop으로 파일을 
       );
 
       const rejected = await ctl.upload(TAB_ID, { ref: 53, path: first });
-      assert.deepStrictEqual(rejected, { ok: false, reason: 'drop_not_accepted' });
+      assert.deepStrictEqual(rejected, { ok: false, reason: 'drop_not_dispatched' });
       assert.equal(await page.evaluate(() => document.querySelectorAll('input[type="file"]').length), 1);
 
       const dragoverOnlyRes = await ctl.upload(TAB_ID, { ref: 55, path: first });
-      assert.deepStrictEqual(dragoverOnlyRes, { ok: false, reason: 'drop_not_accepted' });
+      assert.deepStrictEqual(dragoverOnlyRes, { ok: false, reason: 'drop_unverified' });
 
       const highlightNoCancelRes = await ctl.upload(TAB_ID, { ref: 57, path: first });
-      assert.deepStrictEqual(highlightNoCancelRes, { ok: false, reason: 'drop_not_accepted' });
+      assert.deepStrictEqual(highlightNoCancelRes, { ok: false, reason: 'drop_not_dispatched' });
       assert.deepStrictEqual(
         await page.evaluate(() => ({
           hasClass: document.getElementById('highlight-no-cancel').classList.contains('drag-over'),
@@ -6815,13 +6815,13 @@ run('업로드: file input이 없는 드롭 영역에 drag/drop으로 파일을 
         document.addEventListener('drop', (e) => e.preventDefault());
       });
       const globalBtnRes = await ctl.upload(TAB_ID, { ref: 56, path: first });
-      assert.deepStrictEqual(globalBtnRes, { ok: false, reason: 'drop_not_accepted' });
+      assert.deepStrictEqual(globalBtnRes, { ok: false, reason: 'drop_unverified' });
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   }));
 
-run('업로드: 드롭 시 document change 리스너로 파일이 새지 않고 getData 전용 정렬 드롭은 drop_not_accepted를 반환한다', () =>
+run('업로드: 드롭 시 document change 리스너로 파일이 새지 않고 getData 전용 정렬 드롭은 drop_unverified를 반환한다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-drop-guard-'));
     const first = path.join(dir, 'sample.txt');
@@ -6867,11 +6867,11 @@ run('업로드: 드롭 시 document change 리스너로 파일이 새지 않고 
         </script>`);
 
       const rejected = await ctl.upload(TAB_ID, { ref: 62, path: first });
-      assert.deepStrictEqual(rejected, { ok: false, reason: 'drop_not_accepted' });
+      assert.deepStrictEqual(rejected, { ok: false, reason: 'drop_not_dispatched' });
       assert.deepStrictEqual(await page.evaluate(() => window.docChanges), []);
 
       const sortableRes = await ctl.upload(TAB_ID, { ref: 63, path: first });
-      assert.deepStrictEqual(sortableRes, { ok: false, reason: 'drop_not_accepted' });
+      assert.deepStrictEqual(sortableRes, { ok: false, reason: 'drop_unverified' });
       assert.equal(await page.evaluate(() => window.sortableDrops), 1);
       assert.deepStrictEqual(await page.evaluate(() => window.docChanges), []);
 

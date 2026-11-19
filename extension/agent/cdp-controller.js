@@ -5221,6 +5221,7 @@ export class CdpController {
           }
           return {
             accepted: Boolean(overEvent.defaultPrevented && dropCanceled && filesRead),
+            dropDispatched: Boolean(overEvent.defaultPrevented),
             count: attached.length,
             target: {
               id: this.id || '',
@@ -5239,7 +5240,9 @@ export class CdpController {
       if (!result) return { ok: false, reason: 'upload_not_applied' };
       if (result.allReadable === false) return { ok: false, reason: 'file_not_found' };
       if (result.count !== clean.length) return { ok: false, reason: 'upload_not_applied' };
-      if (!result.accepted) return { ok: false, reason: 'drop_not_accepted' };
+      if (!result.accepted) {
+        return { ok: false, reason: result.dropDispatched ? 'drop_unverified' : 'drop_not_dispatched' };
+      }
       const reported = result.target && typeof result.target === 'object' ? result.target : {};
       const target = {
         id: clipText(reported.id || '', 80),
