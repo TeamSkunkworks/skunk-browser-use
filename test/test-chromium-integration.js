@@ -7694,6 +7694,9 @@ run('snapshot: transform: scale(0.5)·zoom·중첩 스케일 iframe 안 요소�
     assert.ok(nestedBtn, JSON.stringify(nestedSnapshot.interactiveElements));
     assert.equal(nestedBtn.inViewport, true, JSON.stringify(nestedBtn));
     assert.equal(nestedBtn.direction, '', JSON.stringify(nestedBtn));
+  }),
+);
+
 run('scroll { ref }가 바닥에 닿은 안쪽 스크롤러를 건너뛰고 바깥 스크롤러를 움직인다 (#1073)', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent(`
