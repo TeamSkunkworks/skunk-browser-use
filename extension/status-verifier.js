@@ -44,9 +44,9 @@ export function createStatusVerifier({
         }
       }
       return status;
-    } catch {
+    } catch (err) {
       if (seq >= lastAppliedSeq) {
-        lastAppliedSeq = seq;
+        if (err?.code !== 'status_timeout') lastAppliedSeq = seq;
         onBadgeChange?.(t('agy.badge.checkFailed'), 'warning');
         onStateChange?.('error');
       }

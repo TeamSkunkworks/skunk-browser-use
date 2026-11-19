@@ -41,6 +41,34 @@ function withStorage(fn, seed = {}) {
   });
 }
 
+test('summarizeThread keeps the last turn tokens next to the thread total', () => {
+  const withTokens = (totalTokens) => ({ metrics: { totals: { tokenReports: 1, totalTokens } } });
+  const multiTurn = summarizeThread({
+    id: 't3',
+    goal: '여러 턴',
+    turns: [
+      { goal: '여러 턴', outcome: 'done', steps: [], ...withTokens(6000) },
+      { goal: '후속 질문', outcome: 'done', steps: [], ...withTokens(4000) },
+    ],
+  });
+  assert.equal(multiTurn.totalTokens, 10000);
+  assert.equal(multiTurn.lastTurnTokens, 4000);
+
+  const unreported = summarizeThread({ id: 't4', goal: '토큰 없음', turns: [{ goal: '토큰 없음', outcome: 'done', steps: [] }] });
+  assert.equal(unreported.lastTurnTokens, null);
+
+  const batch = summarizeThread({
+    id: 'b1',
+    batch: {
+      rows: [
+        { index: 1, input: 'a', status: 'done', totalTokens: 500, hasTokens: true },
+        { index: 2, input: 'b', status: 'done', totalTokens: 300, hasTokens: true },
+      ],
+    },
+  });
+  assert.equal(batch.lastTurnTokens, 300);
+});
+
 test('summarizeThread stores 80-char result head and up to 8 navigation hosts', () => {
   const longResult = `${'r'.repeat(79)}😀tail_hidden`;
   const navSteps = Array.from({ length: 10 }, (_, i) => ({
