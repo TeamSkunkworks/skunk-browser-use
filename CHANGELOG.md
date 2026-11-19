@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- `read { ref }`가 `<select>` 옵션의 `value`와 `label`에서 `YYYY-MM-DD HH:MM` 등 날짜·시간 형태는 10자리 이상 숫자 묶음 마스킹 대상에서 제외해 그대로 표시하고, 공백·하이픈으로 구분된 카드번호 등은 계속 가려지도록 수정했습니다. (#1116)
 - 스톨 판정 서명에 관찰 대상 요소의 `aria-invalid`·`aria-sort`와 `placeholder` 단독 변화를 반영해 이 속성만 바뀐 스텝을 무변화로 오인하지 않도록 수정했습니다. (#1078)
 - 교차 사이트 iframe(OOPIF) 자식 세션에서 `Document`·`XHR`·`Fetch`·`EventSource`·`WebSocket`만 `read_network`와 안정화 대기에 반영하고 이미지·스크립트·비콘 등은 제외하도록 수정했습니다. (#1082)
 

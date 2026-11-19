@@ -7212,6 +7212,50 @@ run('select 요소의 read { ref }는 label과 value가 같은 10자리 이상 �
     assert.ok(shortRead.detail.endsWith('\nRed'), shortRead.detail);
   }));
 
+run('select 요소의 read { ref }는 날짜·시간 옵션 값과 라벨을 그대로 표시하고 공백·하이픈 카드번호는 계속 마스킹한다 (#1116)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <select id="slot-labeled" aria-label="Slot">
+        <option value="2026-11-19 10:00" selected>10:00</option>
+      </select>
+      <select id="slot-empty" aria-label="EmptySlot">
+        <option value="2026-11-19 10:00" selected></option>
+      </select>
+      <select id="slot-iso" aria-label="IsoSlot">
+        <option value="2026-11-19T10:00:00+09:00" selected>2026-11-19T10:00:00+09:00</option>
+      </select>
+      <select id="card-spaced" aria-label="SpacedCard">
+        <option value="4111 1111 1111 1111" selected>Card</option>
+      </select>
+      <select id="card-dashed" aria-label="DashedCard">
+        <option value="4111-1111-1111-1111" selected>4111-1111-1111-1111</option>
+      </select>
+    `);
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refById = (id) => snapshot.interactiveElements.find((el) => el.id === id)?.ref;
+
+    const labeledRead = await ctl.readText(TAB_ID, { ref: refById('slot-labeled') });
+    assert.equal(labeledRead.ok, true, JSON.stringify(labeledRead));
+    assert.ok(labeledRead.detail.endsWith('\n10:00 (value=2026-11-19 10:00)'), labeledRead.detail);
+
+    const emptyRead = await ctl.readText(TAB_ID, { ref: refById('slot-empty') });
+    assert.equal(emptyRead.ok, true, JSON.stringify(emptyRead));
+    assert.ok(emptyRead.detail.endsWith('\n2026-11-19 10:00'), emptyRead.detail);
+
+    const isoRead = await ctl.readText(TAB_ID, { ref: refById('slot-iso') });
+    assert.equal(isoRead.ok, true, JSON.stringify(isoRead));
+    assert.ok(isoRead.detail.endsWith('\n2026-11-19T10:00:00+09:00'), isoRead.detail);
+
+    const spacedCardRead = await ctl.readText(TAB_ID, { ref: refById('card-spaced') });
+    assert.equal(spacedCardRead.ok, true, JSON.stringify(spacedCardRead));
+    assert.ok(spacedCardRead.detail.endsWith('\nCard (value=(filled, 19 chars))'), spacedCardRead.detail);
+
+    const dashedCardRead = await ctl.readText(TAB_ID, { ref: refById('card-dashed') });
+    assert.equal(dashedCardRead.ok, true, JSON.stringify(dashedCardRead));
+    assert.ok(dashedCardRead.detail.endsWith('\n(filled, 19 chars)'), dashedCardRead.detail);
+  }));
+
 run('scroll { ref }가 슬롯된 라이트 DOM 요소에서 shadow 안의 스크롤러를 움직이고 창은 유지한다 (#825)', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent(`

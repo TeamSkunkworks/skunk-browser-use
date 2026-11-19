@@ -6945,6 +6945,29 @@ async function testPageReading() {
     '(filled, 16 chars), (filled, 14 chars), 123456789, Red',
     'select read masks 10+ digit runs in option labels when label equals value while keeping short labels visible',
   );
+  const dateTimeAndCardSelect = {
+    tagName: 'SELECT',
+    value: '2026-11-19 10:00',
+    selectedOptions: [
+      { value: '2026-11-19 10:00', label: '10:00' },
+      { value: '2026-11-19 10:00', label: '' },
+      { value: '2026-11-19 10:00', label: '2026-11-19 10:00' },
+      { value: '2026/11/19 10:00:00', label: '2026/11/19 10:00:00' },
+      { value: '2026.11.19T10:00:00.123Z', label: 'ISO' },
+      { value: '2026-11-19T10:00:00+09:00', label: 'KST' },
+      { value: '10:00:00.123456+09:00', label: '10:00:00.123456+09:00' },
+      { value: '4111 1111 1111 1111', label: 'Card' },
+      { value: '4111-1111-1111-1111', label: 'Card' },
+      { value: '4111 1111 1111 1111', label: '4111 1111 1111 1111' },
+      { value: '4111-1111-1111-1111', label: '4111-1111-1111-1111' },
+    ],
+    getAttribute(name) { return name === 'data-agy-ref' ? '5' : null; },
+  };
+  assert.strictEqual(
+    new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(dateTimeAndCardSelect)).text,
+    '10:00 (value=2026-11-19 10:00), 2026-11-19 10:00, 2026-11-19 10:00, 2026/11/19 10:00:00, ISO (value=2026.11.19T10:00:00.123Z), KST (value=2026-11-19T10:00:00+09:00), 10:00:00.123456+09:00, Card (value=(filled, 19 chars)), Card (value=(filled, 19 chars)), (filled, 19 chars), (filled, 19 chars)',
+    'select read keeps date-time values and labels readable while masking spaced or dashed card numbers',
+  );
   const button = {
     tagName: 'BUTTON',
     value: 'ignored',
