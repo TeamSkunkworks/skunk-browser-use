@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- `window.open` 팝업이 로드 중 동기 스크립트에서 `alert`·`confirm`·`prompt`를 띄워 확장 디버거 attach와 `Page.enable` 완료 전에 대화상자가 열리면 감지되지 않고 부모 명령이 `commandTimeoutMs`(60초)까지 기다린 뒤 시간 초과로 끝나며 `dialog` 액션으로 처리할 수 없는 알려진 한계(실제 Chromium에서 팝업 스크립트 실행 전 일시 정지 불가 및 시간 초과 폴백 시 `No dialog is showing` 반환으로 실패한 우회 시도와 사용자 직접 닫기 안내 포함)를 `README.md`에 문서화했습니다. (#1085)
 - 모델용 스크린샷을 찍은 뒤 `click_at`과 `double_click`·`right_click`·`drag`의 좌표 입력이 이번 관찰에 첨부된 스크린샷 이미지 픽셀을 기준으로 동작하도록 실제 캡처된 JPEG 크기에서 구한 탭별 이미지-CSS 배율(`scale`)로 CSS 픽셀로 변환해 실행하고(`devicePixelRatio != 1` 화면에서도 캡처 크기·메타데이터·좌표 변환이 일치하며 긴 변이 1024px을 넘지 않도록 보정), 배율이 적용된 경우 성공 `detail`(`lastResults`·기록)에 변환 매핑(`image (x, y) -> css (x, y)`)을 남깁니다. 캡처 실패·크기 초과·프레임 상한 등으로 이번 관찰에 스크린샷이 첨부되지 않으면 이전 배율을 지워 뷰포트 CSS 픽셀로 해석하며, 프롬프트와 관찰 안내에 스크린샷 좌표계·이미지 크기·배율을 명시하도록 수정했습니다. (#833)
 - 스냅샷 수집 중 읽지 못한 iframe을 `unreadFrames`·`overflowNote`·페이지 지문에 기록할 때 `redactNetUrl`로 쿼리와 조각을 지워 출처와 경로만 남기도록 수정했습니다. (#973)
 - `about:blank` 자식 프레임을 탐색할 때 각 프레임 자신의 실행 컨텍스트에서 비어 있는지 직접 확인해 빈 프레임이 읽기 예산(성공 기준 8회)을 깎지 않도록 하고, 빈 프레임 확인(probe) 횟수는 별도 상한(32회)으로 제한해 뒤쪽의 작성된 `about:blank` iframe도 `read`·`find`·`wait`에서 읽도록 수정했습니다. 상한(8회)을 넘어 건너뛴 `about:blank` 프레임 중 내용이 확인된 프레임만 `[읽지 못한 프레임]` 안내와 `wait hidden`의 `unreadFrames`로 보고하고, 확인 상한(32회)을 넘어 내용을 확인하지 못한 불확실한 프레임은 개별 항목 대신 `[about:blank 프레임 N개 확인 못 함]`으로 묶어 알립니다. (#1059)
