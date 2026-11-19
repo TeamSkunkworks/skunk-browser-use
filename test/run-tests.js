@@ -7400,6 +7400,85 @@ async function testObservationGaps() {
     1,
     'parent-reported frame document request is not duplicated by the iframe child session',
   );
+  assert.strictEqual(cdp.documentRequestSessions.get('doc-1'), '');
+  assert.strictEqual(cdp.inflight, 0);
+
+  listener({ tabId: 12 }, 'Network.requestWillBeSent', {
+    requestId: 'doc-parent-first',
+    type: 'Document',
+    request: { method: 'GET', url: 'https://nested.example/parent-first' },
+  });
+  assert.strictEqual(cdp.inflight, 1);
+  assert.strictEqual(cdp.documentRequestSessions.get('doc-parent-first'), '');
+  listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.requestWillBeSent', {
+    requestId: 'doc-parent-first',
+    type: 'Document',
+    request: { method: 'GET', url: 'https://nested.example/parent-first' },
+  });
+  assert.strictEqual(cdp.inflight, 1);
+  assert.strictEqual(cdp.documentRequestSessions.get('doc-parent-first'), '');
+  listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.responseReceived', {
+    requestId: 'doc-parent-first',
+    type: 'Document',
+    response: { url: 'https://nested.example/parent-first', status: 200 },
+  });
+  listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.loadingFinished', { requestId: 'doc-parent-first' });
+  assert.strictEqual(cdp.inflight, 1, 'finishing dropped child duplicate does not decrement inflight');
+  assert.strictEqual(cdp.pendingRequests.size, 1);
+  listener({ tabId: 12 }, 'Network.responseReceived', {
+    requestId: 'doc-parent-first',
+    type: 'Document',
+    response: { url: 'https://nested.example/parent-first', status: 200 },
+  });
+  listener({ tabId: 12 }, 'Network.loadingFinished', { requestId: 'doc-parent-first' });
+  assert.strictEqual(cdp.inflight, 0);
+  assert.strictEqual(cdp.pendingRequests.size, 0);
+  const parentFirstRows = cdp.networkLogs.filter((row) => row.url === 'https://nested.example/parent-first');
+  assert.strictEqual(parentFirstRows.length, 1);
+  assert.strictEqual(parentFirstRows[0].status, 200);
+
+  listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.requestWillBeSent', {
+    requestId: 'doc-child-first',
+    type: 'Document',
+    request: { method: 'GET', url: 'https://nested.example/child-first' },
+  });
+  assert.strictEqual(cdp.inflight, 1);
+  assert.strictEqual(cdp.documentRequestSessions.get('doc-child-first'), 'grand-child');
+  listener({ tabId: 12 }, 'Network.requestWillBeSent', {
+    requestId: 'doc-child-first',
+    type: 'Document',
+    request: { method: 'GET', url: 'https://nested.example/child-first' },
+  });
+  assert.strictEqual(cdp.inflight, 1);
+  assert.strictEqual(
+    cdp.documentRequestSessions.get('doc-child-first'),
+    'grand-child',
+    'parent duplicate does not overwrite child session ownership',
+  );
+  listener({ tabId: 12 }, 'Network.responseReceived', {
+    requestId: 'doc-child-first',
+    type: 'Document',
+    response: { url: 'https://nested.example/child-first', status: 200 },
+  });
+  listener({ tabId: 12 }, 'Network.loadingFinished', { requestId: 'doc-child-first' });
+  assert.strictEqual(cdp.inflight, 1, 'finishing dropped parent duplicate does not decrement inflight');
+  assert.strictEqual(cdp.pendingRequests.size, 1);
+  listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.responseReceived', {
+    requestId: 'doc-child-first',
+    type: 'Document',
+    response: { url: 'https://nested.example/child-first', status: 200 },
+  });
+  listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.loadingFinished', { requestId: 'doc-child-first' });
+  assert.strictEqual(cdp.inflight, 0);
+  assert.strictEqual(cdp.pendingRequests.size, 0);
+  assert.strictEqual(cdp.documentRequestSessions.get('doc-child-first'), 'grand-child');
+  const childFirstRows = cdp.networkLogs.filter((row) => row.url === 'https://nested.example/child-first');
+  assert.strictEqual(
+    childFirstRows.length,
+    1,
+    'child-reported frame document request is not duplicated by the parent session',
+  );
+  assert.strictEqual(childFirstRows[0].status, 200);
 
   listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.requestWillBeSent', {
     requestId: 'sub-1',
@@ -19424,6 +19503,68 @@ async function testWaitHiddenReportsUnreadChildFrames() {
   console.log('✓ wait hidden reports unread child frames and leaves all-read / visible behavior unchanged.');
 }
 
+async function testWaitHiddenTimesOutStalledChildFrame() {
+  console.log('\n[TEST] wait hidden times out a stalled child frame per-frame and reports it unread (#1088)...');
+
+  const createStalledController = ({ respectDeadline = false } = {}) => {
+    const ctl = new CdpController();
+    ctl.withSession = async (_tabId, fn) => fn({ tabId: 1 });
+    ctl.childSessions = new Map([
+      ['s0', { type: 'iframe', sessionId: 's0', url: 'https://frame-0.example/page?token=secret' }],
+      ['s1', { type: 'iframe', sessionId: 's1', url: 'https://frame-1.example/page?token=secret' }],
+    ]);
+    ctl.sendCommand = async (target, method) => {
+      if (method === 'Page.getFrameTree') {
+        if (target.sessionId) {
+          const child = ctl.childSessions.get(target.sessionId);
+          return { frameTree: { frame: { id: `fid-${target.sessionId}`, url: child?.url || '' } } };
+        }
+        return { frameTree: { frame: { id: 'root', url: 'https://main.example/' }, childFrames: [] } };
+      }
+      if (method === 'Page.createIsolatedWorld') return { executionContextId: 1 };
+      throw new Error(`unexpected ${method}`);
+    };
+    ctl.evaluate = async (target, _expr, opts = {}) => {
+      if (!target.sessionId) return { present: false, matched: false };
+      if (target.sessionId === 's1') {
+        if (!respectDeadline || !opts.deadline) return new Promise(() => {});
+        const left = Math.max(0, opts.deadline - Date.now());
+        return new Promise((_, reject) => {
+          const timer = setTimeout(() => {
+            reject(Object.assign(new Error('deadline exceeded'), { isDeadlineExceeded: true }));
+          }, left);
+          timer.unref?.();
+        });
+      }
+      return { present: false };
+    };
+    return ctl;
+  };
+
+  const stalledCtl = createStalledController();
+  const startedAt = Date.now();
+  const hiddenResult = await stalledCtl.waitFor(1, { text: 'TARGET', state: 'hidden', timeoutMs: 5000 });
+  const elapsed = Date.now() - startedAt;
+  assert.deepStrictEqual(hiddenResult, {
+    ok: true,
+    unreadFrames: ['https://frame-1.example/page'],
+    detail: 'hidden (읽은 프레임 기준)\n[읽지 못한 프레임: https://frame-1.example/page]',
+  });
+  assert.ok(elapsed >= FRAME_READ_TIMEOUT_MS - 100 && elapsed < 3500, `expected elapsed near ${FRAME_READ_TIMEOUT_MS}ms, got ${elapsed}ms`);
+
+  const deadlineCtl = createStalledController({ respectDeadline: true });
+  const shortDeadlineStart = Date.now();
+  const shortDeadlineResult = await deadlineCtl.waitFor(1, { text: 'TARGET', state: 'hidden', timeoutMs: 300 });
+  const shortElapsed = Date.now() - shortDeadlineStart;
+  assert.deepStrictEqual(shortDeadlineResult, { ok: false, reason: 'timeout' });
+  assert.ok(shortElapsed < FRAME_READ_TIMEOUT_MS, `expected overall deadline < ${FRAME_READ_TIMEOUT_MS}ms, got ${shortElapsed}ms`);
+
+  const visibleResult = await deadlineCtl.waitFor(1, { text: 'TARGET', timeoutMs: 1800 });
+  assert.deepStrictEqual(visibleResult, { ok: false, reason: 'timeout' });
+
+  console.log('✓ wait hidden times out stalled child frame per-frame and preserves overall wait deadline.');
+}
+
 async function testEmptyBlankFramesDoNotConsumeBlankCap() {
   console.log('\n[TEST] empty about:blank frames do not consume the blank cap and capped blanks are reported unread (#1059)...');
 
@@ -20780,6 +20921,7 @@ const TEST_SUITES = [
     testChildFrameResolutionBudgetAndOrder,
     testQueryDistinctCrossOriginFrames,
     testWaitHiddenReportsUnreadChildFrames,
+    testWaitHiddenTimesOutStalledChildFrame,
     testEmptyBlankFramesDoNotConsumeBlankCap,
     testChildFrameElementsUseParentViewport,
     testScaledFrameElementsUseScaledRectAndViewport,
