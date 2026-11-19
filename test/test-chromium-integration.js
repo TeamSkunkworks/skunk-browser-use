@@ -6407,6 +6407,7 @@ run('표 추출 shadow: open shadow root 안의 보이는 표만 고르고 숨�
     });
     const result = await ctl.extractTable(TAB_ID, {});
     assert.equal(result.ok, true, JSON.stringify(result));
+    assert.ok(result.detail.startsWith('source=page '), result.detail);
     assert.deepStrictEqual(tableRows(result.detail), [['Item', 'Qty'], ['ShadowBolt', '3']]);
     assert.ok(endsTable(result.detail), result.detail);
   }));
@@ -6415,12 +6416,14 @@ run('표 추출 iframe: 같은 출처 http iframe, srcdoc iframe, 교차 출처 
   withController('/table-iframe-host', async ({ page, ctl }) => {
     const httpResult = await ctl.extractTable(TAB_ID, {});
     assert.equal(httpResult.ok, true, JSON.stringify(httpResult));
+    assert.ok(httpResult.detail.startsWith(`source=frame ${base}/table-frame `), httpResult.detail);
     assert.deepStrictEqual(tableRows(httpResult.detail), [['Name', 'Role'], ['Ada Lovelace', 'Engineer']]);
     assert.ok(endsTable(httpResult.detail), httpResult.detail);
 
     await page.setContent('<main><p>SRCDOC-PHRASE</p></main><iframe srcdoc="<table><tr><th>Item</th><th>Count</th></tr><tr><td>Widget</td><td>42</td></tr></table>" style="width:420px;height:220px"></iframe>');
     const srcdocResult = await ctl.extractTable(TAB_ID, {});
     assert.equal(srcdocResult.ok, true, JSON.stringify(srcdocResult));
+    assert.ok(srcdocResult.detail.startsWith('source=frame about: '), srcdocResult.detail);
     assert.deepStrictEqual(tableRows(srcdocResult.detail), [['Item', 'Count'], ['Widget', '42']]);
     assert.ok(endsTable(srcdocResult.detail), srcdocResult.detail);
   }));
@@ -6429,6 +6432,9 @@ run('표 추출 cross-origin iframe: 교차 출처 iframe 세션에서 표를 �
   withController('/table-cross-host', async ({ ctl }) => {
     const result = await ctl.extractTable(TAB_ID, {});
     assert.equal(result.ok, true, JSON.stringify(result));
+    const crossBase = new URL(base);
+    crossBase.hostname = 'localhost';
+    assert.ok(result.detail.startsWith(`source=frame ${crossBase.origin}/table-frame `), result.detail);
     assert.deepStrictEqual(tableRows(result.detail), [['Name', 'Role'], ['Ada Lovelace', 'Engineer']]);
     assert.ok(endsTable(result.detail), result.detail);
   }));
@@ -6451,6 +6457,7 @@ run('표 추출 모달 내부 iframe: 열린 modal(role=dialog aria-modal) 안�
     );
     const result = await ctl.extractTable(TAB_ID, {});
     assert.equal(result.ok, true, JSON.stringify(result));
+    assert.ok(result.detail.startsWith('source=frame about: '), result.detail);
     assert.deepStrictEqual(tableRows(result.detail), [['ModalCol', 'Value'], ['InnerRow', '99']]);
     assert.ok(endsTable(result.detail), result.detail);
   }));
