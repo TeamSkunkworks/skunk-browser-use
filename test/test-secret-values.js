@@ -671,3 +671,72 @@ test('a save keeps stored entries that the loader hides so they are not erased',
     harness.restore();
   }
 });
+
+test('readDomSnapshot passes stored secrets only to frames allowed by secret domains', async () => {
+  const controller = new CdpController();
+  controller.secretVault = createSecretVault([
+    { name: 'pw', value: SECRET, domains: ['login.example.com'] },
+    { name: 'pin', value: OTHER, domains: [] },
+  ]);
+  const evaluated = [];
+  let currentUrl = 'https://login.example.com/app';
+  controller.discoverCustomRoles = async () => ({ matches: [], signature: '' });
+  controller.evaluate = async (_target, expression) => {
+    if (expression === 'location.href') return currentUrl;
+    evaluated.push(expression);
+    return { interactiveElements: [] };
+  };
+  const scoped = { target: { tabId: 1 }, contextId: 7 };
+  await controller.resolveSecretInput(scoped, { text: '{{secret:pw}}' });
+  const stored = new Map();
+  controller.storedSecretsByTab.set(1, stored);
+  controller.rememberStoredSecrets(stored, 'm1', [SECRET], { tag: 'input', id: 'pw' }, scoped.secretDomains);
+  controller.rememberStoredSecrets(stored, 'm2', [OTHER], { tag: 'input', id: 'pin' }, []);
+  currentUrl = 'https://other.example.com/frame';
+
+  await controller.readDomSnapshot({ target: { tabId: 1 }, contextId: 1 }, { frameUrl: 'https://login.example.com/app' });
+  assert.equal(evaluated[0].includes(SECRET), true);
+  assert.equal(evaluated[0].includes(OTHER), true);
+
+  await controller.readDomSnapshot({ target: { tabId: 1 }, contextId: 2 }, { frameUrl: 'https://other.example.com/frame' });
+  assert.equal(evaluated[1].includes(SECRET), false);
+  assert.equal(evaluated[1].includes(OTHER), true);
+
+  await controller.readDomSnapshot({ target: { tabId: 1 }, contextId: 3 }, { frameUrl: 'about:blank' });
+  assert.equal(evaluated[2].includes(SECRET), false);
+  assert.equal(evaluated[2].includes(OTHER), false);
+
+  await controller.readDomSnapshot({ target: { tabId: 1 }, contextId: 4 }, {});
+  assert.equal(evaluated[3].includes(SECRET), false);
+  assert.equal(evaluated[3].includes(OTHER), true);
+});
+
+test('storedSecretsByTab clears on top-level Page.frameNavigated and stays on child frame navigation', async () => {
+  const previousChrome = globalThis.chrome;
+  const listeners = [];
+  globalThis.chrome = {
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: async () => ({}),
+      onEvent: { addListener: (fn) => listeners.push(fn), removeListener: () => {} },
+      onDetach: { addListener: () => {}, removeListener: () => {} },
+    },
+  };
+  try {
+    const controller = new CdpController();
+    await controller.beginSession(1);
+    const stored = new Map();
+    controller.storedSecretsByTab.set(1, stored);
+    controller.rememberStoredSecrets(stored, 'm1', [SECRET], null, ['login.example.com']);
+    assert.equal(controller.storedSecretValuesForTab(1, LOGIN).length, 1);
+
+    listeners[0]({ tabId: 1 }, 'Page.frameNavigated', { frame: { id: 'child', parentId: 'main', loaderId: 'l1' } });
+    assert.equal(controller.storedSecretValuesForTab(1, LOGIN).length, 1);
+
+    listeners[0]({ tabId: 1 }, 'Page.frameNavigated', { frame: { id: 'main', loaderId: 'l2' } });
+    assert.equal(controller.storedSecretValuesForTab(1, LOGIN).length, 0);
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+});

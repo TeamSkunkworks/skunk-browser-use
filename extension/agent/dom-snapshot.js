@@ -1765,13 +1765,13 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
             const value = stripPrivateUse(control.value || control.textContent || '').replace(/\s+/g, ' ').trim();
             const flags = sensitiveValueFlags(control, accessibleName(control, control.getAttribute('aria-label')));
             const regularSensitive = Boolean(flags?.isPassword || flags?.isPayment || flags?.isIdentity);
-            return { value, sensitive: isSensitiveValue(flags), regularSensitive };
+            return { value, regularSensitive };
           })
           .filter(({ value, regularSensitive }) => value && (regularSensitive || value.length >= 2))
           .sort((a, b) => b.value.length - a.value.length));
       }
-      for (const { value, sensitive } of contextValues.get(container)) {
-        text = sensitive ? text.split(value).join('') : removeContextText(text, value);
+      for (const { value, regularSensitive } of contextValues.get(container)) {
+        text = regularSensitive ? text.split(value).join('') : removeContextText(text, value);
       }
       text = clipText(text.replace(/\s+/g, ' ').trim(), 30);
       return text ? { kind: groupName ? 'group' : 'in', text } : undefined;

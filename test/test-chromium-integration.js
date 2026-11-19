@@ -2361,6 +2361,68 @@ run('한 글자 비밀번호 입력값은 그룹 라벨에서 계속 가린다',
   }),
 );
 
+run('저장된 비밀 값은 그룹 라벨에서 부분 문자열이 아니라 단어 단위로만 지운다', () =>
+  withController('/secret-context-boundary', async ({ page, ctl }) => {
+    await page.setContent(`<fieldset><legend>Item 20x</legend>
+<label for="a">Code A</label><input id="a" maxlength="2">
+<label for="b">Note</label><input id="b">
+</fieldset>
+<fieldset><legend>Item 120</legend>
+<label for="c">Code B</label><input id="c" maxlength="2">
+<label for="d">Note</label><input id="d">
+</fieldset>
+<fieldset><legend>Item 20 code</legend>
+<label for="e">Code C</label><input id="e" maxlength="2">
+<label for="f">Note</label><input id="f">
+</fieldset>`);
+    ctl.secretVault = createSecretVault([{ name: 'pin', value: '209', domains: [] }]);
+    await ctl.takeSnapshot(TAB_ID);
+    const refs = await readRefs(page);
+    assert.equal((await ctl.type(TAB_ID, { ref: refs.a, text: '{{secret:pin}}' })).ok, true);
+    assert.equal((await ctl.type(TAB_ID, { ref: refs.c, text: '{{secret:pin}}' })).ok, true);
+    assert.equal((await ctl.type(TAB_ID, { ref: refs.e, text: '{{secret:pin}}' })).ok, true);
+
+    const { interactiveElements } = await ctl.takeSnapshot(TAB_ID);
+    const rows = formatObservationLines(interactiveElements);
+    assert.match(rows, /textbox "Note" group "Item 20x"/);
+    assert.match(rows, /textbox "Note" group "Item 120"/);
+    assert.match(rows, /textbox "Note" group "Item code"/);
+  }),
+);
+
+run('도메인 제한 비밀 값은 허용되지 않은 자식 프레임과 문서 이동 후 스냅샷에 전달되지 않는다', () =>
+  withController('/secret-frame-isolation', async ({ page, ctl }) => {
+    const port = new URL(base).port;
+    await page.setContent(`<label for="main-pw">Main PW</label><input id="main-pw">
+<iframe src="http://localhost:${port}/cross-host"></iframe>`);
+    ctl.secretVault = createSecretVault([{ name: 'k', value: 'sec-value-1', domains: ['127.0.0.1'] }]);
+    await ctl.takeSnapshot(TAB_ID);
+    const refs = await readRefs(page);
+    assert.equal((await ctl.type(TAB_ID, { ref: refs['main-pw'], text: '{{secret:k}}' })).ok, true);
+
+    const seen = [];
+    const evaluate = ctl.evaluate.bind(ctl);
+    ctl.evaluate = async (target, expression, options) => {
+      if (expression.includes('sec-value-1')) {
+        seen.push({ sessionId: target.sessionId || '', contextId: options?.contextId });
+      }
+      return evaluate(target, expression, options);
+    };
+
+    await ctl.takeSnapshot(TAB_ID);
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].sessionId, '');
+    assert.equal(ctl.storedSecretValuesForTab(TAB_ID, base).length, 1);
+    assert.equal(ctl.storedSecretValuesForTab(TAB_ID, `http://localhost:${port}/cross-host`).length, 0);
+
+    seen.length = 0;
+    await page.goto(`${base}/secret-after-nav`);
+    assert.equal(ctl.storedSecretValuesForTab(TAB_ID, base).length, 0);
+    await ctl.takeSnapshot(TAB_ID);
+    assert.equal(seen.length, 0);
+  }),
+);
+
 run('type 비우기는 Backspace가 막힌 편집기와 날짜 입력도 직접 비우고 값을 확인한다', () =>
   withController('/clear-fallback', async ({ page, ctl }) => {
     await page.setContent(`<div id="editor" contenteditable="true">keep</div>

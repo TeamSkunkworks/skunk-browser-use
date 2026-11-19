@@ -4,7 +4,7 @@ import { createInteractionScope } from './interaction-scope.js';
 import { getPageFingerprintScript, PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
 import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, countPdfPages, decodeBase64Pdf, formatSearchDetail, formatToolsDetail, MAX_PDF_BYTES, pageTextCapInline, sanitizePdfFilename, saveBlobToFile, sliceRead, sliceTable, textHelpersSource } from './page-tools.js';
 import { MODEL_SCREEN_JPEG_QUALITY, MODEL_SCREEN_MAX_SIDE } from './screen-capture.js';
-import { createSecretVault } from '../secret-values.js';
+import { createSecretVault, isSecretAllowedForUrl } from '../secret-values.js';
 
 export { PAGE_FINGERPRINT_SCRIPT };
 
@@ -2608,6 +2608,9 @@ export class CdpController {
           this.clearPendingDialog({ tabId: source.tabId, sessionId: source.sessionId || '' });
           return;
         }
+        if (method === 'Page.frameNavigated' && !source.sessionId && params?.frame && !params.frame.parentId) {
+          this.storedSecretsByTab.delete(source.tabId);
+        }
         if (!isMainTab) return;
         if (method === 'Inspector.targetReloadedAfterCrash' && !source.sessionId) {
           this.sessionCrashed = false;
@@ -3951,10 +3954,18 @@ export class CdpController {
     }
   }
 
+  async frameUrlForScope(scope) {
+    return await ignoreErrorAsync(() => this.evaluate(scope.target, 'location.href', { contextId: scope.contextId }), '') || '';
+  }
+
   async readDomSnapshot(scope, options, known = null) {
-    const storedSecretValues = this.storedSecretValuesForTab(scope.target.tabId);
-    if (storedSecretValues.length) {
-      options = { ...options, storedSecretValues };
+    const tabId = scope.target.tabId;
+    if (this.storedSecretsByTab.get(tabId)?.size) {
+      const frameUrl = options?.frameUrl || scope.url || await this.frameUrlForScope(scope);
+      const storedSecretValues = this.storedSecretValuesForTab(tabId, frameUrl);
+      if (storedSecretValues.length) {
+        options = { ...options, storedSecretValues };
+      }
     }
     const found = known || await this.discoverCustomRoles(scope);
     if (!found.matches?.length) {
@@ -3980,6 +3991,7 @@ export class CdpController {
         refBase: job.refBases[0],
         refBases: job.refBases,
         frameContext: job.frameContext,
+        frameUrl: job.meta?.url || '',
       }, job.knownRoles) || {};
     };
     try {
@@ -4121,11 +4133,13 @@ export class CdpController {
     const siteToolNames = siteTools?.ok ? siteTools.tools.map((tool) => tool.name).slice(0, 12) : [];
     const scoped = await this.scopeFor(target);
     let fingerprint = '';
+    let pageUrl = '';
     let discovery = null;
     const frameRoles = new Map();
     try {
       const script = PAGE_FINGERPRINT_EXTERNAL_SCRIPT;
       const page = await this.evaluateScoped(target, {}, script, scoped);
+      pageUrl = page?.url || '';
       const pageFp = page?.fingerprint;
       const frameFp = [...(this.childSessions?.values() || [])]
         .filter((child) => isFrameTargetType(child.type))
@@ -4179,7 +4193,7 @@ export class CdpController {
 
     let snapshot;
     try {
-      snapshot = await this.readDomSnapshot(scoped, { stableRefs: true }, discovery) || {};
+      snapshot = await this.readDomSnapshot(scoped, { stableRefs: true, frameUrl: pageUrl }, discovery) || {};
     } catch (err) {
       if (!scoped.contextId || err?.isDialogOpened || err?.isCommandTimeout || err?.isAborted || !isContextLostError(err)) throw err;
       Object.assign(scoped, await this.scopeFor(target));
@@ -4692,9 +4706,12 @@ export class CdpController {
     });
   }
 
-  async readFrameTexts(target, storedSecretValues = []) {
+  async readFrameTexts(target) {
+    const hasSecrets = Boolean(this.storedSecretsByTab.get(target.tabId)?.size);
     const blocks = [];
     const { unread, results = [] } = await this.eachChildFrame(target, { filter: readableFrameUrl, timeoutMs: FRAME_READ_TIMEOUT_MS }, async (scope, meta) => {
+      const frameUrl = hasSecrets ? (meta.url || await this.frameUrlForScope(scope)) : '';
+      const storedSecretValues = hasSecrets ? this.storedSecretValuesForTab(target.tabId, frameUrl) : [];
       const read = await this.evaluate(scope.target, buildReadTextScript(undefined, storedSecretValues), { contextId: scope.contextId });
       const body = String(read?.text || '').trim();
       return body ? frameTextBlock(meta.url, body) : '';
@@ -4708,10 +4725,10 @@ export class CdpController {
 
   async readText(tabId, { ref, cursor, maxLength, frameId, sessionId } = {}) {
     return this.withSession(tabId, async (target) => {
-      const storedSecretValues = this.storedSecretValuesForTab(tabId);
+      const hasSecrets = Boolean(this.storedSecretsByTab.get(tabId)?.size);
       let expression;
       try {
-        expression = buildReadTextScript(ref, storedSecretValues);
+        expression = buildReadTextScript(ref);
       } catch (_) {
         return { ok: false, reason: 'bad_ref' };
       }
@@ -4723,6 +4740,10 @@ export class CdpController {
         if (err?.isDialogOpened) throw err;
         return { ok: false, reason: 'not_found' };
       }
+      if (hasSecrets) {
+        const frameUrl = await this.frameUrlForScope(scoped);
+        expression = buildReadTextScript(ref, this.storedSecretValuesForTab(tabId, frameUrl));
+      }
       const raw = await this.evaluateScoped(target, scopeOptions, expression, scoped);
       if (!raw?.ok) return { ok: false, reason: raw?.reason || 'not_found' };
       let text = String(raw.text ?? '');
@@ -4730,7 +4751,7 @@ export class CdpController {
         text = redactSensitiveBodyText(text);
       }
       if (!ref) {
-        text = [text, await this.readFrameTexts(target, storedSecretValues)].filter(Boolean).join('\n');
+        text = [text, await this.readFrameTexts(target)].filter(Boolean).join('\n');
       }
       const sliced = sliceRead(text, { cursor, maxLength });
       if (sliced.invalid) return { ok: false, reason: 'invalid_cursor' };
@@ -4929,9 +4950,10 @@ export class CdpController {
     });
   }
 
-  async findInChildFrames(target, script, accept = (result) => Boolean(result?.ok)) {
+  async findInChildFrames(target, scriptOrBuilder, accept = (result) => Boolean(result?.ok)) {
     let found = null;
     await this.eachChildFrame(target, { filter: readableFrameUrl, concurrency: 1 }, async (scope, meta) => {
+      const script = typeof scriptOrBuilder === 'function' ? await scriptOrBuilder(scope, meta) : scriptOrBuilder;
       const result = await this.evaluate(scope.target, script, { contextId: scope.contextId });
       if (!accept(result)) return false;
       found = { ...result, frame: { frameId: meta.frameId, sessionId: meta.sessionId, url: meta.url } };
@@ -4942,11 +4964,16 @@ export class CdpController {
 
   async find(tabId, { query }) {
     return this.withSession(tabId, async (target) => {
-      const script = buildFindScript(query, this.storedSecretValuesForTab(tabId));
+      const hasSecrets = Boolean(this.storedSecretsByTab.get(tabId)?.size);
       const scoped = await this.scopeFor(target);
+      const mainUrl = hasSecrets ? await this.frameUrlForScope(scoped) : '';
+      const script = buildFindScript(query, hasSecrets ? this.storedSecretValuesForTab(tabId, mainUrl) : []);
       let result = await this.evaluateScoped(target, {}, script, scoped);
       if (!result?.ok && result?.reason !== 'empty') {
-        result = await this.findInChildFrames(target, script) || result;
+        const frameScript = hasSecrets
+          ? async (scope, meta) => buildFindScript(query, this.storedSecretValuesForTab(tabId, meta.url || await this.frameUrlForScope(scope)))
+          : script;
+        result = await this.findInChildFrames(target, frameScript) || result;
       }
       if (!result?.ok) return { ok: false, reason: result?.reason || 'not_found' };
       const text = result.text || '';
@@ -4979,6 +5006,21 @@ export class CdpController {
       scoped.contextId = world.executionContextId;
     }
     scoped.secretInput = true;
+    const resolvedNames = new Set();
+    const collectSecretNames = (value) => {
+      if (typeof value !== 'string') return;
+      for (const match of value.matchAll(/\{\{secret:([^{}]+)\}\}/g)) resolvedNames.add(match[1]);
+    };
+    for (const value of Object.values(redacted)) {
+      if (Array.isArray(value)) value.forEach(collectSecretNames);
+      else collectSecretNames(value);
+    }
+    const domainSets = [...resolvedNames]
+      .map((name) => this.secretVault.entries.find((entry) => entry.name === name)?.domains || [])
+      .filter((domains) => domains.length > 0);
+    scoped.secretDomains = domainSets.length
+      ? domainSets.reduce((acc, list) => acc.filter((host) => list.includes(host)))
+      : [];
     const url = await this.evaluate(scoped.target, 'location.href', { contextId: scoped.contextId });
     return Object.fromEntries(Object.entries(redacted).map(([key, value]) => [
       key,
@@ -4986,12 +5028,13 @@ export class CdpController {
     ]));
   }
 
-  storedSecretValuesForTab(tabId) {
+  storedSecretValuesForTab(tabId, frameUrl = '') {
     const storedSecrets = this.storedSecretsByTab.get(tabId);
     if (!storedSecrets?.size) return [];
     const entries = [];
     const seen = new Set();
     for (const stored of storedSecrets.values()) {
+      if (!isSecretAllowedForUrl(stored.domains, frameUrl)) continue;
       for (const value of stored.values) {
         const entry = stored.identity ? { value, ...stored.identity } : { value };
         const key = JSON.stringify(entry);
@@ -5003,15 +5046,16 @@ export class CdpController {
     return entries;
   }
 
-  rememberStoredSecrets(storedSecrets, marker, values, identity = null) {
+  rememberStoredSecrets(storedSecrets, marker, values, identity = null, domains = null) {
     for (const value of values || []) {
       if (!value) continue;
       let stored = storedSecrets.get(marker);
       if (!stored) {
-        stored = { values: new Set(), identity: identity || null };
+        stored = { values: new Set(), identity: identity || null, domains: Array.isArray(domains) ? [...domains] : [] };
         storedSecrets.set(marker, stored);
-      } else if (identity) {
-        stored.identity = identity;
+      } else {
+        if (identity) stored.identity = identity;
+        if (Array.isArray(domains)) stored.domains = [...domains];
       }
       stored.values.add(value);
     }
@@ -5064,7 +5108,7 @@ export class CdpController {
       const typed = !focused?.directValue && !scoped.secretInput;
       if (!typed) {
         const committed = await this.evaluate(scoped.target, buildCommitValueScript(ref, expectedText, secretMarker), { userGesture: true, contextId: scoped.contextId });
-        if (secretMarker) this.rememberStoredSecrets(storedSecrets, secretMarker, committed?.storedSecretValues, committed?.secretIdentity);
+        if (secretMarker) this.rememberStoredSecrets(storedSecrets, secretMarker, committed?.storedSecretValues, committed?.secretIdentity, scoped.secretDomains);
         if (!committed?.ok) return valueFailure(committed, 'not_applied');
       } else {
         if (append === true && !focused?.richText) {
@@ -5074,7 +5118,7 @@ export class CdpController {
       }
       await this.evaluate(scoped.target, buildSettledReadValueScript(ref), { contextId: scoped.contextId });
       const check = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildTypedTextCheckScript(ref, expectedText, focused?.previousValue, typed, scoped.secretInput, replacePlain), { contextId: scoped.contextId }), null);
-      if (secretMarker) this.rememberStoredSecrets(storedSecrets, secretMarker, check?.storedSecretValues, check?.secretIdentity);
+      if (secretMarker) this.rememberStoredSecrets(storedSecrets, secretMarker, check?.storedSecretValues, check?.secretIdentity, scoped.secretDomains);
       if (storedSecrets?.delete(check?.clearedMarker)) this.cachedSnapshot = null;
       detail = check?.detail;
       if (!check?.applied) return valueFailure(check, 'not_applied');
