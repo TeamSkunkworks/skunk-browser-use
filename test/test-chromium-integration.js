@@ -7230,6 +7230,12 @@ run('select 요소의 read { ref }는 날짜·시간 옵션 값과 라벨을 그
       <select id="card-dashed" aria-label="DashedCard">
         <option value="4111-1111-1111-1111" selected>4111-1111-1111-1111</option>
       </select>
+      <select id="card-with-date" aria-label="CardWithDate">
+        <option value="41111111 2026-11-19 1111" selected>41111111 2026-11-19 1111</option>
+      </select>
+      <select id="card-with-time" aria-label="CardWithTime">
+        <option value="411111 10:00 111111" selected>411111 10:00 111111</option>
+      </select>
     `);
 
     const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
@@ -7254,6 +7260,14 @@ run('select 요소의 read { ref }는 날짜·시간 옵션 값과 라벨을 그
     const dashedCardRead = await ctl.readText(TAB_ID, { ref: refById('card-dashed') });
     assert.equal(dashedCardRead.ok, true, JSON.stringify(dashedCardRead));
     assert.ok(dashedCardRead.detail.endsWith('\n(filled, 19 chars)'), dashedCardRead.detail);
+
+    const cardWithDateRead = await ctl.readText(TAB_ID, { ref: refById('card-with-date') });
+    assert.equal(cardWithDateRead.ok, true, JSON.stringify(cardWithDateRead));
+    assert.ok(cardWithDateRead.detail.endsWith('\n(filled, 24 chars)'), cardWithDateRead.detail);
+
+    const cardWithTimeRead = await ctl.readText(TAB_ID, { ref: refById('card-with-time') });
+    assert.equal(cardWithTimeRead.ok, true, JSON.stringify(cardWithTimeRead));
+    assert.ok(cardWithTimeRead.detail.endsWith('\n(filled, 19 chars)'), cardWithTimeRead.detail);
   }));
 
 run('scroll { ref }가 슬롯된 라이트 DOM 요소에서 shadow 안의 스크롤러를 움직이고 창은 유지한다 (#825)', () =>
