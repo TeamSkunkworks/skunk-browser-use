@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- `read { ref }`와 스냅샷(`takeSnapshot`)의 `<select>` 긴 숫자 묶음 마스킹 판정(`hasLongDigitRun`)에서 NFKC 정규화와 유니코드 십진 숫자(`\p{Nd}`) 변환·무시 가능 문자 제거 뒤 글자(`\p{L}`)와 숫자가 아닌 모든 문자를 구분자로 취급해, PUA(`U+E000`–`U+F8FF`)·한글 채움 문자(`U+3164`·`U+115F`·`U+1160`)·점자 공백(`U+2800`)·`U+FFFC`·혼합 특수기호·이모지로 나뉜 카드번호 등도 평문으로 노출되지 않도록 수정했습니다. (날짜·시간 단독 값과 문자 사이의 짧은 숫자는 그대로 유지합니다.) (#1141)
 - 같은 출처 iframe 안 체크박스·라디오가 상위 문서 헤더에 가려질 때 감싸는 label뿐 아니라 `for=`로 연결된 형제 label(`el.labels`)도 후보로 삼고, 첫 번째 label 중심이 가려져 있으면 다음 label까지 이어서 확인해 토글하도록 수정했습니다. (#1135)
 - `window.open` 팝업 초기 대화상자 한계와 관련해 `Target.setAutoAttach`(`waitForDebuggerOnStart`) 및 `MAIN` 월드 `document_start` 래핑 대안의 실제 Chromium 검증 결과를 `README.md`에 추가했습니다. (#1106)
 - 상한을 넘긴 `about:blank` 자식 프레임을 프레임 종류와 상관없이 `[about:blank 프레임 N개 확인 못 함]`으로 묶어 `read`·`find`·`wait`에서 일관되게 알리고, 읽지 못한 `about:blank` 프레임은 `about:blank #N` 순번 라벨로 구분하도록 수정했습니다. (#1098)

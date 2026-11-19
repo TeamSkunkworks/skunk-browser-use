@@ -657,7 +657,7 @@ const DATE_TIME_VALUE_RE = /^(?:\d{4}([-/.])(?:0?[1-9]|1[0-2])\1(?:0?[1-9]|[12]\
 export function hasLongDigitRun(value) {
   const normalized = String(value || '')
     .normalize('NFKC')
-    .replace(/[\p{Mn}\p{Me}\p{Cf}]/gu, '')
+    .replace(/[\p{Mn}\p{Me}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, '')
     .replace(/(?![0-9])\p{Nd}/gu, (ch) => {
       let cp = ch.codePointAt(0);
       let offset = 0;
@@ -671,8 +671,8 @@ export function hasLongDigitRun(value) {
     .replace(/[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g, '-')
     .trim();
   if (DATE_TIME_VALUE_RE.test(normalized)) return false;
-  const digitRuns = normalized.match(/\d+(?:[ ./_,:-]+\d+)*/g) || [];
-  return digitRuns.some((run) => run.replace(/[ ./_,:-]+/g, '').length >= 10);
+  const digitRuns = normalized.match(/\d+(?:[^\p{L}\d]+\d+)*/gu) || [];
+  return digitRuns.some((run) => run.replace(/\D+/g, '').length >= 10);
 }
 
 export function maskSelectValue(value) {
