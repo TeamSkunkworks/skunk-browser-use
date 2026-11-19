@@ -588,6 +588,16 @@ doc.write('<p>BLANK-FRAME-PHRASE</p><table><tr><td>BlankCell</td></tr></table>')
 doc.close();
 </script>
 </body></html>`,
+  '/about-blank-frame-secret': `<html><body>
+<main><p>Main host</p></main>
+<iframe id="blank-written" style="width:420px;height:180px"></iframe>
+<script>
+const doc = document.getElementById('blank-written').contentDocument;
+doc.open();
+doc.write('<p>BLANK-SECRET-PHRASE</p><p>card 4111 1111 1111 1111</p>');
+doc.close();
+</script>
+</body></html>`,
   '/about-blank-budget': `<html><body>
 <main><p>Main host</p></main>
 ${Array.from({ length: 8 }, (_, i) => `<iframe id="blank-${i}" style="width:120px;height:40px"></iframe>`).join('\n')}
@@ -7387,6 +7397,19 @@ run('페이지 관찰(takeSnapshot)은 확인 상한을 넘긴 about:blank 프�
   });
 });
 
+run('contentDocument로 쓴 about:blank iframe 내용은 스냅샷에 한 번만 들어가고 카드 번호는 가려진다', async () => {
+  await withController('/about-blank-frame', async ({ ctl }) => {
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    assert.equal(snapshot.visibleText.split('BLANK-FRAME-PHRASE').length - 1, 1, snapshot.visibleText);
+    assert.ok(snapshot.visibleText.includes('BlankCell'), snapshot.visibleText);
+  });
+  await withController('/about-blank-frame-secret', async ({ ctl }) => {
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    assert.ok(snapshot.visibleText.includes('BLANK-SECRET-PHRASE'), snapshot.visibleText);
+    assert.ok(!snapshot.visibleText.includes('4111 1111 1111 1111'), snapshot.visibleText);
+  });
+});
+
 run('Page.crash 이후 evaluate는 응답 시간 초과를 기다리지 않고 탭 렌더러 충돌로 즉시 실패한다', () =>
   withController('/quiet', async ({ ctl, session }) => {
     const crashed = new Promise((resolve) => {
@@ -8372,11 +8395,16 @@ run('자식 프레임 읽기가 제한 시간을 넘기면 스냅샷을 캐시�
     const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
     const readDomSnapshot = ctl.readDomSnapshot.bind(ctl);
     let childReadCalls = 0;
+    let delayedRead = null;
     ctl.readDomSnapshot = async (scope, options, known) => {
       if (options?.refBases) {
         childReadCalls += 1;
         if (childReadCalls === 1) {
-          await new Promise((resolve) => setTimeout(resolve, FRAME_READ_TIMEOUT_MS + 300));
+          delayedRead = (async () => {
+            await new Promise((resolve) => setTimeout(resolve, FRAME_READ_TIMEOUT_MS + 300));
+            return readDomSnapshot(scope, options, known);
+          })();
+          return delayedRead;
         }
       }
       return readDomSnapshot(scope, options, known);
@@ -8400,6 +8428,7 @@ run('자식 프레임 읽기가 제한 시간을 넘기면 스냅샷을 캐시�
       assert.equal(childReadCalls, 2);
       assert.ok(third.interactiveElements.some((el) => el.text === '결제'));
     } finally {
+      await delayedRead?.catch(() => {});
       ctl.readDomSnapshot = readDomSnapshot;
     }
   }),
