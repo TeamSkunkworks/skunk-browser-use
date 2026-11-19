@@ -20778,6 +20778,39 @@ async function testIframeAncestorCoverageCheck() {
   const labelCoveredRes = new Function('document', 'window', `return ${buildResolveAndClickScript(16)}`)(labelChildDoc, labelChildWin);
   assert.strictEqual(labelCoveredRes.ok, false);
   assert.strictEqual(labelCoveredRes.reason, 'covered');
+
+  let partialCheckbox;
+  const partialLabel = {
+    tagName: 'LABEL',
+    scrollIntoView() {},
+    getBoundingClientRect: () => ({ x: 20, y: 0, width: 160, height: 120 }),
+    contains: (node) => node === partialCheckbox,
+  };
+  partialCheckbox = {
+    tagName: 'INPUT',
+    getAttribute: (name) => (name === 'type' ? 'checkbox' : null),
+    hasAttribute: () => false,
+    scrollIntoView() {},
+    focus() {},
+    getBoundingClientRect: () => ({ x: 20, y: 90, width: 16, height: 16 }),
+    labels: [partialLabel],
+    style: {},
+  };
+  const partialLabelChildDoc = {
+    defaultView: labelChildWin,
+    querySelector: (sel) => (String(sel).includes('17') ? partialCheckbox : null),
+    elementFromPoint: (px, py) => {
+      if (px >= 20 && px < 36 && py >= 90 && py < 106) return partialCheckbox;
+      if (px >= 20 && px < 180 && py >= 0 && py < 120) return partialLabel;
+      return null;
+    },
+  };
+  partialCheckbox.ownerDocument = partialLabelChildDoc;
+
+  const partialLabelRes = new Function('document', 'window', `return ${buildResolveAndClickScript(17)}`)(partialLabelChildDoc, labelChildWin);
+  assert.strictEqual(partialLabelRes.ok, true);
+  assert.strictEqual(partialLabelRes.x, 48);
+  assert.ok(partialLabelRes.y >= 160 && partialLabelRes.y < 166, `expected uncovered checkbox y in [160, 166), got ${partialLabelRes.y}`);
 }
 
 async function testWebSocketNetworkLogs() {
