@@ -1198,7 +1198,7 @@ export function buildExtractTableScript(ref, options = {}) {
       const el = hit.closest ? hit.closest(TABLE_SELECTOR) : null;
       if (!el || !tableEligible(el)) return { ok: false, reason: 'no_table' };
       const source = 'ref ${cleanRef}';`
-    : `const el = Array.from(document.querySelectorAll(TABLE_SELECTOR)).find(pickable) || null;
+    : `const el = collectTables(document).find(pickable) || null;
       if (!el) return { ok: false, reason: 'no_table' };
       const source = 'page';`;
   return `(() => {
@@ -1221,8 +1221,17 @@ export function buildExtractTableScript(ref, options = {}) {
       if (!reachableNode(document, node, styleOf)) return false;
       return activeModals.length === 0 || activeModals.some((modal) => insideNode(node, modal));
     };
-    const containsEligibleTable = (node) => typeof node.querySelectorAll === 'function'
-      && Array.from(node.querySelectorAll(TABLE_SELECTOR)).some((child) => child !== node && tableEligible(child));
+    const isTableElement = (node) => node.tagName === 'TABLE' || /^(table|grid|treegrid)$/.test(node.getAttribute?.('role') || '');
+    const collectTables = (root, out = []) => {
+      if (!root || typeof root.querySelectorAll !== 'function') return out;
+      if (root.shadowRoot) collectTables(root.shadowRoot, out);
+      for (const node of root.querySelectorAll('*')) {
+        if (typeof node.matches === 'function' ? node.matches(TABLE_SELECTOR) : isTableElement(node)) out.push(node);
+        if (node.shadowRoot) collectTables(node.shadowRoot, out);
+      }
+      return out;
+    };
+    const containsEligibleTable = (node) => collectTables(node).some((child) => child !== node && tableEligible(child));
     const ownsHeader = (node) => typeof node.querySelectorAll === 'function'
       && Array.from(node.querySelectorAll('th, [role=columnheader]')).some((cell) => cell.closest && cell.closest(TABLE_SELECTOR) === node);
     const pickable = (node) => tableEligible(node) && !(containsEligibleTable(node) && !ownsHeader(node));
@@ -4269,7 +4278,10 @@ export class CdpController {
         if (err?.isDialogOpened) throw err;
         return { ok: false, reason: 'not_found' };
       }
-      const raw = await this.evaluateScoped(target, scopeOptions, expression, scoped);
+      let raw = await this.evaluateScoped(target, scopeOptions, expression, scoped);
+      if (!ref && !raw?.ok && raw?.reason === 'no_table') {
+        raw = await this.findInChildFrames(target, expression) || raw;
+      }
       return formatExtractedTable(raw, { format: kind, maxRows: pageRows, maxLength: pageLength, cursor });
     });
   }

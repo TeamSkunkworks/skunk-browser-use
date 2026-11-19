@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- `extract_table`에 `ref`를 지정하지 않았을 때도 open shadow root와 자식 iframe(같은 출처·`srcdoc`·교차 출처) 안의 보이는 표를 찾도록 수정했습니다. (#830)
 - `find`가 조작 가능한 요소 중에서 문서 순서상 앞선 부분 일치 요소보다 라벨(`aria-label`, `title` 등)이나 정규화된 글 전체가 검색어와 정확히 일치하는 요소를 우선 선택하고, 정확히 일치하는 요소가 없을 때만 부분 일치로 대체하도록 수정했습니다. (#968)
 - `upload`가 존재하지 않는 파일 경로나 일반 `<input type="file">`에 전달된 디렉터리를 `ok: true`로 보고하지 않도록 첨부된 `File`의 실제 읽기 가능 여부를 검증하고, 읽을 수 없으면 `input.files`를 비운 뒤 `file_not_found`를 반환하도록 수정했습니다. (#981)
 - `read_console`(`Runtime.consoleAPICalled`)에서 `%s`·`%d`·`%i`·`%f`·`%o`·`%O`·`%c` 포맷 문자열을 치환하고(`%c` 스타일 인자는 제거), 객체 인자의 CDP `preview` 속성과 `undefined`·`null` 원시값을 그대로 기록하며 `console.trace` 및 `console.assert` 호출의 스택 프레임을 제한된 길이로 포함하도록 수정했습니다. (#836)
