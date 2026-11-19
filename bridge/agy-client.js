@@ -479,7 +479,11 @@ const ACTION_PROPERTIES = {
     enum: ['csv', 'tsv', 'json', 'md'],
     description: 'extract_table accepts only tsv/json; csv and md are save_download only',
   },
-  source: { type: 'string', enum: ['extract_table', 'read'] },
+  source: {
+    type: 'string',
+    enum: ['extract_table', 'read'],
+    description: 'save_download only: saves a single complete extract_table (up to 1000 rows / 20000 chars) or read (up to 20000 chars) result from one call; accumulating cursor pages is not supported',
+  },
   maxRows: { type: 'integer' },
   timeoutMs: { type: 'integer' },
   state: { type: 'string', enum: ['visible', 'hidden'] },
@@ -1093,7 +1097,7 @@ Allowed actions:
 - read_console
 - read_network
 - save_pdf { landscape?, printBackground?, filename?, maxBytes? } saves the current page as a PDF file
-- save_download { source, format, filename? } saves the last successful extract_table or read result of this run as a file. source is extract_table or read; format is csv, tsv, json, or md.
+- save_download { source, format, filename? } saves the last successful extract_table or read result of this run as a file. source is extract_table or read; format is csv, tsv, json, or md. Only a single complete result that fits in one call can be saved (extract_table up to 1000 rows / 20000 chars, read up to 20000 chars); accumulating cursor pages is not supported.
 - read { ref?, cursor?, maxLength? } reads rendered text in sentence-sized chunks. Pass cursor back to continue. If the result says stale, call read again with no cursor.
 - extract_table { ref?, format?, maxRows?, cursor?, maxLength? } reads a table or grid (HTML table or role=table/grid) as rows. format is tsv (default) or json. The first page starts with the header row. Pass cursor back to continue with the next rows. coverage=rendered_only means the page rendered only some rows; it is not an output limit. clipped=columns means columns past the limit were omitted. clipped=cells means cell text was shortened. If the result says stale, call extract_table again with no cursor.
 - wait { text?, ref?, url?, state?, timeoutMs? } waits for the text or ref to be visible (or hidden when state is hidden). If url is given, the URL must also contain it. Use text or ref with state: 'hidden'. With only url, it waits for a URL match; with only timeoutMs, it waits that long. timeoutMs defaults to 5000 and is at most 15000.

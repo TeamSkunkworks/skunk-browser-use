@@ -2398,11 +2398,11 @@ export class AgentLoop {
         if (!data.complete) {
           const detail = data.fromCursor
             ? (source === 'read'
-              ? 'incomplete source: read was a continuation call with cursor, so only the last chunk is stored. Rerun read from the start without cursor with a larger maxLength (or a narrower ref) so the full result fits in one call, then save.'
-              : 'incomplete source: extract_table was a continuation call with cursor, so only the last page is stored. Rerun extract_table from the start without cursor with a larger maxRows/maxLength (or a narrower ref) so the full result fits in one call, then save.')
+              ? 'incomplete source: continuation (cursor) results cannot be saved because only the last chunk is stored. Rerun read from the start without cursor, narrowing the target with ref (and/or raising maxLength up to 20000) so the whole result fits in one call, then save.'
+              : 'incomplete source: continuation (cursor) results cannot be saved because only the last page is stored. Rerun extract_table from the start without cursor, narrowing the target with ref (and/or raising maxRows up to 1000 / maxLength up to 20000) so the whole result fits in one call, then save.')
             : (source === 'read'
-              ? 'incomplete source: read did not reach the end (has cursor). Read to the end or narrow the target ref before saving.'
-              : 'incomplete source: extract_table did not reach the end or was clipped. Read to the end or narrow the target before saving.');
+              ? 'incomplete source: read did not reach the end (has cursor), and continuation (cursor) results cannot be saved. Rerun read from the start without cursor, narrowing the target with ref (and/or raising maxLength up to 20000) so the whole result fits in one call, then save.'
+              : 'incomplete source: extract_table did not reach the end or was clipped/rendered_only, and continuation (cursor) results cannot be saved. Rerun extract_table from the start without cursor, narrowing the target with ref (and/or raising maxRows up to 1000 / maxLength up to 20000) so the whole result fits in one call, then save.');
           return { ok: false, reason: 'incomplete_source', detail };
         }
         const content = formatDownloadContent(source, data, format);

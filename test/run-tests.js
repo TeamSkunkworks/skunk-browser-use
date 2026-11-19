@@ -21119,28 +21119,37 @@ async function testSaveDownloadAction() {
     const cursorTableSave = await completenessLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null);
     assert.strictEqual(cursorTableSave.ok, false);
     assert.strictEqual(cursorTableSave.reason, 'incomplete_source');
-    assert.match(cursorTableSave.detail, /end|narrow/i);
+    assert.match(cursorTableSave.detail, /without cursor/i);
+    assert.match(cursorTableSave.detail, /maxRows up to 1000/i);
+    assert.match(cursorTableSave.detail, /maxLength up to 20000/i);
+    assert.doesNotMatch(cursorTableSave.detail, /read to the end/i);
 
     nextTableDetail = 'source=page format=tsv rows=1-2 of 2 clipped=cells end\nA\tB\n1\t2';
     await completenessLoop.dispatchAction({ action: 'extract_table' }, null);
     const clippedCellsSave = await completenessLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null);
     assert.strictEqual(clippedCellsSave.reason, 'incomplete_source');
+    assert.match(clippedCellsSave.detail, /without cursor/i);
+    assert.match(clippedCellsSave.detail, /maxRows up to 1000/i);
 
     nextTableDetail = 'source=page format=tsv rows=1-2 of 2 clipped=columns end\nA\tB\n1\t2';
     await completenessLoop.dispatchAction({ action: 'extract_table' }, null);
     const clippedColsSave = await completenessLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null);
     assert.strictEqual(clippedColsSave.reason, 'incomplete_source');
+    assert.match(clippedColsSave.detail, /without cursor/i);
 
     nextTableDetail = 'source=page format=tsv rows=1-2 of 2 declared_rows=10 coverage=rendered_only warning=rendered_rows_only rendered_only\nA\tB\n1\t2';
     await completenessLoop.dispatchAction({ action: 'extract_table' }, null);
     const renderedOnlySave = await completenessLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null);
     assert.strictEqual(renderedOnlySave.reason, 'incomplete_source');
+    assert.match(renderedOnlySave.detail, /without cursor/i);
 
     await completenessLoop.dispatchAction({ action: 'read' }, null);
     const cursorReadSave = await completenessLoop.dispatchAction({ action: 'save_download', source: 'read', format: 'md' }, null);
     assert.strictEqual(cursorReadSave.ok, false);
     assert.strictEqual(cursorReadSave.reason, 'incomplete_source');
-    assert.match(cursorReadSave.detail, /end|narrow/i);
+    assert.match(cursorReadSave.detail, /without cursor/i);
+    assert.match(cursorReadSave.detail, /maxLength up to 20000/i);
+    assert.doesNotMatch(cursorReadSave.detail, /read to the end/i);
 
     await loop.dispatchAction({ action: 'extract_table' }, null);
     await loop.dispatchAction({ action: 'read' }, null);
