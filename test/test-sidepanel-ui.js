@@ -3578,6 +3578,39 @@ run('단축키 일괄 실행: 여러 줄 입력 모드에서 50행 제한과 con
   });
 });
 
+run('단축키 일괄 실행: 묶음을 연속으로 두 번 실행하면 두 번째 묶음의 카드만 메시지 영역에 남는다', () => {
+  return openSidepanel({
+    storage: {
+      savedShortcuts: [{ id: 's1', command: '/check', title: '점검', prompt: '{{item}} 확인' }],
+    },
+    bridge: bridgeHandler((ws, msg) => {
+      ws.send(JSON.stringify({
+        type: 'action_result',
+        id: msg.id,
+        success: true,
+        action: { action: 'done', message: `완료: ${msg.goal}` },
+        usage: { totalTokens: 10 },
+      }));
+    }),
+  }, async (page) => {
+    await waitForReady(page);
+    for (const [rows, lastAnswer] of [['first\nsecond', '완료: second 확인'], ['third\nfourth', '완료: fourth 확인']]) {
+      await page.fill('#promptInput', '/ch');
+      await page.waitForFunction(() => !document.getElementById('slashPopup').classList.contains('hidden'), null, { timeout: WAIT_MS });
+      await page.press('#promptInput', 'Enter');
+      await page.waitForSelector('.slash-fill-batch-check');
+      await page.check('.slash-fill-batch-check');
+      await page.fill('.slash-fill-textarea', rows);
+      await page.click('.slash-fill button[type="submit"]');
+      await waitForText(page, '.turn-answer', lastAnswer);
+      await page.waitForFunction(() => document.getElementById('btnStop').classList.contains('hidden'), null, { timeout: WAIT_MS });
+    }
+
+    assert.deepStrictEqual(await page.locator('.turn-answer').allTextContents(), ['완료: third 확인', '완료: fourth 확인']);
+    assert.strictEqual(await page.locator('#messageStream .user-msg').count(), 2);
+  });
+});
+
 run('단축키 일괄 실행: 중지 버튼을 누르면 현재 행과 남은 행을 멈추고 기록에 실행 안 함으로 남긴다', () => {
   const received = [];
   let secondStarted;

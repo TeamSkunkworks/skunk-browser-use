@@ -1193,11 +1193,15 @@ function updateTurnPauseUI(turn, isScheduled, pauseState) {
   }
 }
 
+function clearMessageArea() {
+  messageStream.innerHTML = '';
+  currentTurnElements = null;
+}
+
 function prepareSubmitUI(goal, options) {
-  if (pendingBatchViewReset && !options?.batchMeta && !options?.isScheduled && !options?.mcp) {
+  if (options?.clearViewOnStart || (pendingBatchViewReset && !options?.batchMeta && !options?.isScheduled && !options?.mcp)) {
     pendingBatchViewReset = false;
-    messageStream.innerHTML = '';
-    currentTurnElements = null;
+    clearMessageArea();
   }
   if (options.fromComposer) {
     promptInput.value = '';
@@ -1599,14 +1603,13 @@ function startNewChat() {
   preparingImageCount = 0;
   bridgeClient.endConversation(conversationId);
   preparedStandby = false;
-  messageStream.innerHTML = '';
+  clearMessageArea();
   threadTurns = [];
   composerShortcut = null;
   clearComposerRetry();
   historyThreadId = null;
   pendingBatchViewReset = false;
   conversationId = newConversationId();
-  currentTurnElements = null;
   clearPendingImages();
   promptInput.value = '';
   resizePromptInput();
@@ -2653,6 +2656,7 @@ async function runBatchShortcut(item, rows, options = {}) {
             allowedHosts,
             forceNewThread: true,
             isolateConversation: true,
+            clearViewOnStart: !rowStarted,
             batchMeta: {
               batchId,
               rowIndex: row.index,
