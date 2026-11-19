@@ -18074,7 +18074,7 @@ async function testWaitHiddenReportsUnreadChildFrames() {
   assert.deepStrictEqual(cappedHidden, {
     ok: true,
     unreadFrames: [`https://frame-${MAX_CHILD_FRAMES}.example/page`],
-    detail: `hidden\n[읽지 못한 프레임: https://frame-${MAX_CHILD_FRAMES}.example/page]`,
+    detail: `hidden (읽은 프레임 기준)\n[읽지 못한 프레임: https://frame-${MAX_CHILD_FRAMES}.example/page]`,
   });
 
   const cappedVisible = await capped.waitFor(1, { text: 'TARGET', timeoutMs: 250 });
@@ -18085,7 +18085,7 @@ async function testWaitHiddenReportsUnreadChildFrames() {
   assert.deepStrictEqual(failedHidden, {
     ok: true,
     unreadFrames: ['https://frame-1.example/page'],
-    detail: 'hidden\n[읽지 못한 프레임: https://frame-1.example/page]',
+    detail: 'hidden (읽은 프레임 기준)\n[읽지 못한 프레임: https://frame-1.example/page]',
   });
 
   const allRead = createController(3);

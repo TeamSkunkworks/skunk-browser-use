@@ -6063,7 +6063,7 @@ run('실제 자식 프레임 상한을 넘긴 프레임에 텍스트가 있을 �
     assert.equal(hidden.ok, true, JSON.stringify(hidden));
     assert.equal(hidden.unreadFrames?.length, 1, JSON.stringify(hidden));
     assert.ok(hidden.unreadFrames[0].endsWith('/table-frame'), JSON.stringify(hidden));
-    assert.ok(hidden.detail.startsWith('hidden\n[읽지 못한 프레임: '), hidden.detail);
+    assert.ok(hidden.detail.startsWith('hidden (읽은 프레임 기준)\n[읽지 못한 프레임: '), hidden.detail);
     assert.ok(hidden.detail.includes('/table-frame'), hidden.detail);
   }));
 
@@ -6082,22 +6082,6 @@ run('빈 about:blank iframe 10개 페이지에서 없는 문구로 wait hidden�
     const read = await ctl.readText(TAB_ID, {});
     assert.equal(read.ok, true, JSON.stringify(read));
     assert.ok(!read.detail.includes('읽지 못한 프레임'), read.detail);
-  }));
-
-run('실제 자식 프레임 상한을 넘긴 프레임에 텍스트가 있을 때 wait hidden은 성공과 함께 읽지 못한 프레임을 보고하고, 모든 프레임을 읽으면 보고하지 않는다', () =>
-  withController('/real-frame-cap-hidden', async ({ ctl }) => {
-    const hidden = await ctl.waitFor(TAB_ID, { text: 'FRAME-ONLY-PHRASE', state: 'hidden', timeoutMs: 300 });
-    assert.equal(hidden.ok, true, JSON.stringify(hidden));
-    assert.equal(hidden.unreadFrames?.length, 1, JSON.stringify(hidden));
-    assert.ok(hidden.unreadFrames[0].endsWith('/table-frame'), JSON.stringify(hidden));
-    assert.ok(hidden.detail.startsWith('hidden\n[읽지 못한 프레임: '), hidden.detail);
-    assert.ok(hidden.detail.includes('/table-frame'), hidden.detail);
-  }));
-
-run('모든 자식 프레임을 읽은 상태에서 없는 문구로 wait hidden이 성공하면 unreadFrames를 보고하지 않는다', () =>
-  withController('/table-iframe-host', async ({ ctl }) => {
-    const hidden = await ctl.waitFor(TAB_ID, { text: 'NON_EXISTENT_PHRASE', state: 'hidden', timeoutMs: 300 });
-    assert.deepEqual(hidden, { ok: true, detail: 'hidden' });
   }));
 
 run('Page.crash 이후 evaluate는 응답 시간 초과를 기다리지 않고 탭 렌더러 충돌로 즉시 실패한다', () =>

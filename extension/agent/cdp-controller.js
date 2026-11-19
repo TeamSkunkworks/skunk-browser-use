@@ -4580,7 +4580,7 @@ export class CdpController {
                 return {
                   ok: true,
                   unreadFrames,
-                  detail: `hidden\n[읽지 못한 프레임: ${unreadFrames.join(', ')}]`,
+                  detail: `hidden (읽은 프레임 기준)\n[읽지 못한 프레임: ${unreadFrames.join(', ')}]`,
                 };
               }
               return { ok: true, detail: state === 'hidden' ? 'hidden' : 'visible' };
