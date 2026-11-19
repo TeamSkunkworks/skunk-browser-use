@@ -1,5 +1,6 @@
 import { after, before, test } from 'node:test';
 import assert from 'assert';
+import crypto from 'crypto';
 import fs from 'fs';
 import http from 'http';
 import os from 'os';
@@ -657,6 +658,37 @@ function startServer() {
     if (pathname === '/log-document-a-no-store') headers['cache-control'] = 'no-store';
     res.writeHead(200, headers);
     res.end(html);
+  });
+  server.on('upgrade', (req, socket) => {
+    const { pathname } = new URL(req.url, 'http://localhost');
+    if (pathname === '/ws-fail') {
+      socket.end('HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n');
+      return;
+    }
+    if (pathname === '/ws-open') {
+      const key = req.headers['sec-websocket-key'];
+      if (!key) {
+        socket.destroy();
+        return;
+      }
+      const accept = crypto
+        .createHash('sha1')
+        .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+        .digest('base64');
+      socket.write(
+        'HTTP/1.1 101 Switching Protocols\r\n'
+        + 'Upgrade: websocket\r\n'
+        + 'Connection: Upgrade\r\n'
+        + `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+      );
+      socket.on('data', (chunk) => {
+        if (chunk.length > 0 && (chunk[0] & 0x0f) === 0x08) {
+          socket.end(Buffer.from([0x88, 0x00]));
+        }
+      });
+      return;
+    }
+    socket.destroy();
   });
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
 }
@@ -4597,6 +4629,46 @@ run('network: 연결에 실패한 요청은 시작 줄에 URL을 남기고 오�
     assert.deepStrictEqual(ctl.networkLogs.filter((row) => row.url.includes('/api/orders')), [
       { method: 'GET', url: 'http://127.0.0.1:1/api/orders', status: 'net::ERR_UNSAFE_PORT' },
     ], JSON.stringify(ctl.networkLogs));
+  }),
+);
+
+run('network: WebSocket 핸드셰이크 실패와 열린 연결을 쿼리 없이 기록하고 열린 WebSocket이 대기를 막지 않는다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const wsBase = base.replace(/^http:/, 'ws:');
+    await page.evaluate(async (origin) => {
+      await new Promise((resolve) => {
+        const failed = new WebSocket(`${origin}/ws-fail?access_token=secret`);
+        failed.onerror = () => resolve();
+        failed.onclose = () => resolve();
+      });
+      await new Promise((resolve, reject) => {
+        const opened = new WebSocket(`${origin}/ws-open?access_token=secret`);
+        window.__openWs = opened;
+        opened.onopen = () => resolve();
+        opened.onerror = () => reject(new Error('ws-open failed'));
+      });
+    }, wsBase);
+
+    await waitUntil(() => {
+      const detail = ctl.networkDetail();
+      return detail.includes(`WS Error during WebSocket handshake: Unexpected response code: 200 ${wsBase}/ws-fail`)
+        && detail.includes(`WS 101 ${wsBase}/ws-open`);
+    }, 'WebSocket 로그가 기록되지 않음');
+
+    const detail = ctl.networkDetail();
+    assert.ok(!detail.includes('access_token'), detail);
+    assert.ok(!detail.includes('secret'), detail);
+    assert.ok(detail.includes(`WS Error during WebSocket handshake: Unexpected response code: 200 ${wsBase}/ws-fail`), detail);
+    assert.ok(detail.includes(`WS 101 ${wsBase}/ws-open`), detail);
+
+    assert.ok(!detail.includes(`WS 101 ${wsBase}/ws-open (closed)`), detail);
+
+    const settle = await ctl.waitForSettle(TAB_ID, { quietMs: 80, timeoutMs: 800 });
+    assert.equal(settle, 'quiet');
+
+    await page.evaluate(() => window.__openWs?.close());
+    await waitUntil(() => ctl.networkDetail().includes(`WS 101 ${wsBase}/ws-open (closed)`), 'WebSocket 종료 표시가 기록되지 않음');
+    assert.ok(ctl.networkDetail().includes(`WS 101 ${wsBase}/ws-open (closed)`));
   }),
 );
 

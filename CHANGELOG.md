@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- `read_network`에 WebSocket 생성·핸드셰이크 응답 상태·프레임 오류·종료를 쿼리와 조각을 제거한 URL로 기록하고, 열린 WebSocket이 페이지 안정화 대기를 막지 않도록 수정했습니다. (#839)
 - 전용 워커(`worker`)와 서비스 워커(`service_worker`) 타깃도 자동 부착해 `Runtime.enable`과 `Network.enable`을 걸고, 워커의 `console.error`와 네트워크 요청을 `redactNetUrl`로 가린 뒤 `read_console`과 `read_network`에 함께 기록하도록 수정했습니다. 워커 요청은 `waitForSettle`을 막지 않으며 세션 분리 시 함께 정리됩니다. (#838)
 - 페이지 지문에 `placeholder`·`alt`·`title`·`aria-invalid`·`aria-sort`와 `mixed`를 포함한 `aria-checked` 원본 값을 반영해, 이 속성만 바뀌었을 때 관찰 캐시가 이전 결과를 돌려주지 않고 새 관찰로 갱신하도록 수정했습니다. (#852)
 - `transform`이나 `zoom`이 적용된 같은 출처 iframe 또는 그 조상 안의 요소를 `click`·`drag`·`hover`할 때 프레임 내부 좌표에도 프레임 크기 비율(`box.width / offsetWidth` 등)을 곱해 부모 뷰포트 좌표로 변환하도록 수정했습니다. (#823)
