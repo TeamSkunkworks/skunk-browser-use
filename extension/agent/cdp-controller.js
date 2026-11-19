@@ -4597,7 +4597,7 @@ export class CdpController {
       let complete = Boolean(pageFp);
       if (complete && page.needsExternalFrames) {
         const externalFrameUrls = [...(page.externalFrameUrls || [])];
-        const { visited, unread } = await this.eachChildFrame(target, {
+        const { visited, hasReadFailure } = await this.eachChildFrame(target, {
           concurrency: 1,
           timeoutMs: FRAME_READ_TIMEOUT_MS,
           filter: (frameUrl) => shouldReadChildFrame(frameUrl, page.url, externalFrameUrls),
@@ -4614,7 +4614,7 @@ export class CdpController {
           externalFrameUrls.push(...(inner?.externalFrameUrls || []));
           keys.push([meta.frameId, meta.sessionId, meta.url, inner?.fingerprint, childSignature]);
         });
-        if (!visited || visited >= MAX_CHILD_FRAMES || unread.length) complete = false;
+        if (!visited || hasReadFailure) complete = false;
       }
       if (complete && page?.roleCandidateCount) {
         discovery = await this.discoverCustomRoles(scoped);
