@@ -5873,3 +5873,58 @@ run('form_input: change 리스너가 값을 되돌리는 제어 select는 not_ap
     assert.deepEqual(applied, { ok: true, detail: 'value=b' });
     assert.equal(await page.locator('#controlled').inputValue(), 'b');
   }));
+
+run('hover: border와 padding이 있는 같은 출처 iframe에 frameId를 넘겨도 오프셋을 두 번 더하지 않는다 (#824)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <body style="margin:0">
+        <iframe id="f" src="/quiet" style="position:absolute;left:160px;top:80px;width:300px;height:180px;border:10px solid #000;padding:8px"></iframe>
+      </body>
+    `);
+    await page.waitForFunction(() => {
+      const frame = document.getElementById('f');
+      return Boolean(frame?.contentDocument?.body);
+    });
+    const childFrame = page.frames().find((frame) => frame !== page.mainFrame());
+    assert.ok(childFrame, '같은 출처 iframe을 찾지 못했습니다');
+    await childFrame.setContent(`
+      <body style="margin:0">
+        <button id="b" type="button" style="position:absolute;left:40px;top:30px;width:80px;height:36px">Tip</button>
+        <script>
+          window.__trustedMouseoverTargets = [];
+          document.addEventListener('mouseover', (event) => {
+            if (event.isTrusted) window.__trustedMouseoverTargets.push(event.target.id || event.target.tagName);
+          }, true);
+        </script>
+      </body>
+    `);
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const tip = snapshot.interactiveElements.find((el) => el.text === 'Tip');
+    assert.ok(tip, JSON.stringify(snapshot.interactiveElements));
+
+    const tree = await ctl.sendCommand({ tabId: TAB_ID }, 'Page.getFrameTree', {});
+    const frameId = tree.frameTree.childFrames[0]?.frame?.id;
+    assert.ok(frameId, '자식 프레임 ID를 얻지 못했습니다');
+
+    const movedPoints = [];
+    const originalSendCommand = chrome.debugger.sendCommand;
+    chrome.debugger.sendCommand = (target, method, params, callback) => {
+      if (method === 'Input.dispatchMouseEvent' && params?.type === 'mouseMoved') {
+        movedPoints.push({ x: params.x, y: params.y });
+      }
+      return originalSendCommand(target, method, params, callback);
+    };
+    try {
+      const hovered = await ctl.hover(TAB_ID, { ref: tip.ref, frameId });
+      assert.equal(hovered.ok, true, JSON.stringify(hovered));
+      assert.equal(hovered.x, 258);
+      assert.equal(hovered.y, 146);
+    } finally {
+      chrome.debugger.sendCommand = originalSendCommand;
+    }
+
+    assert.deepEqual(movedPoints, [{ x: 258, y: 146 }]);
+    const trustedTargets = await childFrame.evaluate(() => window.__trustedMouseoverTargets);
+    assert.ok(trustedTargets.includes('b'), `trusted mouseover가 버튼에 닿지 않았습니다: ${JSON.stringify(trustedTargets)}`);
+  }));

@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- `hover`가 `frameId`와 함께 같은 출처 iframe 요소를 가리킬 때 이미 적용된 부모 프레임 오프셋을 다시 더하지 않도록 수정해 실제 포인터 이동과 trusted `mouseover`가 대상 요소에 정확히 닿도록 했습니다. (#824)
 - `scroll { ref }`가 조상 스크롤러를 찾을 때 `assignedSlot`과 shadow host 경계까지 따라 올라가 슬롯된 라이트 DOM 요소의 shadow 내부 스크롤러와 shadow 내부 요소의 바깥 스크롤러를 움직이도록 수정했습니다. (#825)
 - `form_input`이 `<select>`에서 `input`·`change` 이벤트를 보낸 뒤 두 프레임을 기다려 실제 선택된 옵션이 요청한 옵션과 다르면(예: `change` 리스너가 값을 되돌리는 제어 select) `ok: true` 대신 `not_applied`로 실패하도록 수정했습니다. (#827)
 - `read { ref }`가 `<select>` 요소에서 `el.value` 대신 선택된 옵션의 보이는 글(`label` 또는 `text`)을 반환하고, 보이는 글과 `value`가 다르면 `(value=...)`를 함께 표시하며, 민감한 옵션 라벨은 마스킹해 `value`를 덧붙이지 않고 다중 선택과 미선택도 처리하도록 수정했습니다. (#828)

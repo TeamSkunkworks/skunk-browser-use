@@ -18272,6 +18272,85 @@ function testScrollRefCrossesShadowBoundaries() {
   }
 }
 
+async function testHoverFrameOffsetApplied() {
+  const previousMouseEvent = globalThis.MouseEvent;
+  globalThis.MouseEvent = function MouseEvent(type, init) {
+    this.type = type;
+    this.init = init;
+  };
+  try {
+    const topTarget = {
+      scrollIntoView() {},
+      getBoundingClientRect: () => ({ x: 10, y: 20, width: 80, height: 30 }),
+      dispatchEvent() {},
+      style: {},
+    };
+    const topWin = {};
+    const topDoc = {
+      defaultView: topWin,
+      querySelector: (sel) => (String(sel).includes('1') ? topTarget : null),
+    };
+    topTarget.ownerDocument = topDoc;
+    const topHit = new Function('document', `return ${buildHoverScript(1)}`)(topDoc);
+    assert.deepStrictEqual(topHit, { ok: true, x: 50, y: 35, frameOffsetApplied: false });
+
+    const frameElement = {
+      offsetWidth: 300,
+      offsetHeight: 180,
+      clientLeft: 10,
+      clientTop: 10,
+      getBoundingClientRect: () => ({ x: 160, y: 80, width: 300, height: 180 }),
+      ownerDocument: {
+        defaultView: {
+          getComputedStyle: () => ({ paddingLeft: '8px', paddingTop: '8px' }),
+        },
+      },
+    };
+    const childTarget = {
+      scrollIntoView() {},
+      getBoundingClientRect: () => ({ x: 40, y: 30, width: 80, height: 36 }),
+      dispatchEvent() {},
+      style: {},
+    };
+    const childDoc = {
+      defaultView: { frameElement },
+      querySelector: (sel) => (String(sel).includes('8') ? childTarget : null),
+    };
+    childTarget.ownerDocument = childDoc;
+    const sameOriginHit = new Function('document', `return ${buildHoverScript(8)}`)(childDoc);
+    assert.deepStrictEqual(sameOriginHit, { ok: true, x: 258, y: 146, frameOffsetApplied: true });
+  } finally {
+    if (previousMouseEvent) globalThis.MouseEvent = previousMouseEvent;
+    else delete globalThis.MouseEvent;
+  }
+
+  for (const scenario of [
+    { name: 'same-origin', hit: { ok: true, x: 258, y: 146, frameOffsetApplied: true }, expectFrameOffset: false, expectedMove: { x: 258, y: 146 } },
+    { name: 'cross-origin', hit: { ok: true, x: 80, y: 48, frameOffsetApplied: false }, expectFrameOffset: true, expectedMove: { x: 258, y: 146 } },
+  ]) {
+    const ctl = new CdpController();
+    const calls = [];
+    let frameOffsetCalls = 0;
+    ctl.withSession = async (_tabId, fn) => fn({ tabId: 1 });
+    ctl.scopeStrict = async (target) => ({ ok: true, scoped: { local: false, target, contextId: 1 } });
+    ctl.evaluate = async () => scenario.hit;
+    ctl.frameOffset = async () => {
+      frameOffsetCalls += 1;
+      return { x: 178, y: 98 };
+    };
+    ctl.isPageHidden = async () => false;
+    ctl.sendCommand = async (_target, method, params) => {
+      calls.push({ method, params });
+      return {};
+    };
+    const res = await ctl.hover(1, { ref: 8, frameId: 'frame-1' });
+    assert.strictEqual(res.ok, true, scenario.name);
+    assert.strictEqual(frameOffsetCalls, scenario.expectFrameOffset ? 1 : 0, scenario.name);
+    const move = calls.find((c) => c.method === 'Input.dispatchMouseEvent' && c.params?.type === 'mouseMoved');
+    assert.deepStrictEqual(move?.params, { type: 'mouseMoved', ...scenario.expectedMove }, scenario.name);
+  }
+}
+
 const TEST_SUITES = [
   ['Frames and manifest', [
     testExternalFrameFingerprintCoverage,
@@ -18281,6 +18360,7 @@ const TEST_SUITES = [
     testQueryDistinctCrossOriginFrames,
     testChildFrameElementsUseParentViewport,
     testOutOfProcessFrameOffsetUsesOwnerFrame,
+    testHoverFrameOffsetApplied,
     testManifest,
   ]],
   ['URL redaction and masking', [

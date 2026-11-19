@@ -1934,7 +1934,7 @@ export function buildHoverScript(ref) {
     el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, clientX: x, clientY: y }));
     el.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, clientX: x, clientY: y }));
     const frame = frameOffsetOf(el.ownerDocument);
-    return { ok: true, x: Math.round(x + frame.x), y: Math.round(y + frame.y) };
+    return { ok: true, x: Math.round(x + frame.x), y: Math.round(y + frame.y), frameOffsetApplied: frame.depth > 0 };
   })()`;
 }
 
@@ -4628,7 +4628,7 @@ export class CdpController {
         throw err;
       }
       if (hit?.ok && typeof hit.x === 'number') {
-        const offset = !scoped.local && frameId ? await this.frameOffset(target, frameId) : { x: 0, y: 0 };
+        const offset = !scoped.local && frameId && !hit.frameOffsetApplied ? await this.frameOffset(target, frameId) : { x: 0, y: 0 };
         const inputTarget = scoped.local ? scoped.target : target;
         if (!(await this.isPageHidden(inputTarget))) {
           await this.sendCommand(inputTarget, 'Input.dispatchMouseEvent', {
