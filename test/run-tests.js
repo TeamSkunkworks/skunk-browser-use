@@ -6730,8 +6730,8 @@ async function testPageReading() {
   };
   assert.strictEqual(
     new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(sensitiveValueSelect)).text,
-    'Bank (value=계좌번호: (filled, 14 chars))',
-    'select read masks sensitive keyword value after =',
+    'Bank (value=(filled, 20 chars))',
+    'select read masks option value containing a sensitive keyword',
   );
   const digitCardValueSelect = {
     tagName: 'SELECT',
@@ -6757,8 +6757,9 @@ async function testPageReading() {
   );
   const ordinaryNumericSelect = {
     tagName: 'SELECT',
-    value: '2',
+    value: 'kr',
     selectedOptions: [
+      { value: 'kr', label: 'Country' },
       { value: '2', label: 'Two' },
       { value: '2026-11-19', label: 'Today' },
       { value: 'a=b', label: 'KeyValue' },
@@ -6769,7 +6770,7 @@ async function testPageReading() {
   };
   assert.strictEqual(
     new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(ordinaryNumericSelect)).text,
-    'Two (value=2), Today (value=2026-11-19), KeyValue (value=a=b), Nine (value=123456789), Ten (value=(filled, 10 chars))',
+    'Country (value=kr), Two (value=2), Today (value=2026-11-19), KeyValue (value=a=b), Nine (value=123456789), Ten (value=(filled, 10 chars))',
     'select read keeps ordinary short/9-digit/key-value values visible and masks 10+ digit boundary',
   );
   const equalsSegmentSelect = {
@@ -6783,9 +6784,32 @@ async function testPageReading() {
   };
   assert.strictEqual(
     new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(equalsSegmentSelect)).text,
-    'Bank (value=x=계좌번호: (filled, 14 chars)), Visa (value=card=(filled, 16 chars))',
-    'select read masks sensitive keyword and long digit segments after =',
+    'Bank (value=(filled, 22 chars)), Visa (value=(filled, 21 chars))',
+    'select read masks values with sensitive keywords or 10+ digit runs after =',
   );
+  const delimitedValueCases = [
+    ['ko 계좌번호 110-123-456789', 'Bank', 'Bank (value=(filled, 22 chars))'],
+    ['opt:계좌번호: 110-123-456789', 'Bank', 'Bank (value=(filled, 24 chars))'],
+    ['x-계좌번호: 110-123-456789', 'Bank', 'Bank (value=(filled, 22 chars))'],
+    ['bank_계좌번호: 110-123-456789', 'Bank', 'Bank (value=(filled, 25 chars))'],
+    ['[계좌번호] 110-123-456789', 'Bank', 'Bank (value=(filled, 21 chars))'],
+    ['card:1234567890123456', 'Visa', 'Visa (value=(filled, 21 chars))'],
+    ['id-1234567890123456', 'Visa', 'Visa (value=(filled, 19 chars))'],
+    ['1234567890123456-A', 'Visa', 'Visa (value=(filled, 18 chars))'],
+  ];
+  for (const [value, label, expected] of delimitedValueCases) {
+    const delimitedSelect = {
+      tagName: 'SELECT',
+      value,
+      selectedOptions: [{ value, label }],
+      getAttribute(name) { return name === 'data-agy-ref' ? '5' : null; },
+    };
+    assert.strictEqual(
+      new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(delimitedSelect)).text,
+      expected,
+      `select read masks delimited sensitive value ${value}`,
+    );
+  }
   const sensitivePinSelect = {
     tagName: 'SELECT',
     value: '1234567890123456',

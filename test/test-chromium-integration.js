@@ -7031,7 +7031,7 @@ run('select 요소의 read { ref }는 (value=...) 안의 민감 키워드와 긴
 
     const bankRead = await ctl.readText(TAB_ID, { ref: refById('bank') });
     assert.equal(bankRead.ok, true, JSON.stringify(bankRead));
-    assert.ok(bankRead.detail.endsWith('\nBank (value=계좌번호: (filled, 14 chars))'), bankRead.detail);
+    assert.ok(bankRead.detail.endsWith('\nBank (value=(filled, 20 chars))'), bankRead.detail);
 
     const visaRead = await ctl.readText(TAB_ID, { ref: refById('visa') });
     assert.equal(visaRead.ok, true, JSON.stringify(visaRead));

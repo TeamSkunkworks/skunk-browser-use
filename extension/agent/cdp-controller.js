@@ -1362,25 +1362,13 @@ export function buildReadTextScript(ref, storedSecretValues = []) {
         }
         return (block ? '\\n' : '') + Array.from(children, (child) => shadowAwareText(child, shown)).join('') + (block ? '\\n' : '');
       }
-      function maskSelectSegment(segment) {
-        const raw = String(segment || '');
-        if (!raw) return '';
-        const trimmed = raw.trim();
-        const maskedPlain = maskSensitivePlainText(trimmed);
-        if (maskedPlain !== trimmed) return maskedPlain;
-        if (/^\\d+(?:[ -]\\d+)*$/.test(trimmed) && trimmed.replace(/[ -]/g, '').length >= 10) {
-          return maskSensitiveText(trimmed);
-        }
-        return raw;
-      }
       function maskSelectValue(value) {
         const raw = String(value || '');
         if (!raw) return '';
-        const masked = maskSelectSegment(raw);
-        if (masked !== raw) return masked;
-        if (raw.includes('=')) {
-          const joined = raw.split('=').map(maskSelectSegment).join('=');
-          if (joined !== raw) return joined;
+        if (hasSensitivePlainTextKeyword(raw)) return maskSensitiveText(raw);
+        const digitRuns = raw.match(/\\d+(?:[ -]\\d+)*/g) || [];
+        if (digitRuns.some((run) => run.replace(/[ -]/g, '').length >= 10)) {
+          return maskSensitiveText(raw);
         }
         return raw;
       }
