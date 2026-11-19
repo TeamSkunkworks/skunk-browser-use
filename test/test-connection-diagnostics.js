@@ -200,7 +200,7 @@ test('fails both agy rows when the status check returns nothing', async () => {
 test('warns near the token budget and fails at or over it when the run did not finish', async () => {
   const budgetState = (totalTokens, outcome = 'error') => run({
     tokenBudget: 10000,
-    historyStore: historyStore({ entries: [runEntry({ totalTokens, outcome })] }),
+    historyStore: historyStore({ entries: [runEntry({ totalTokens, lastTurnTokens: totalTokens, outcome })] }),
   }).then((rows) => byKey(rows).budget.state);
 
   assert.equal(await budgetState(7999), 'ok');
@@ -212,7 +212,7 @@ test('warns near the token budget and fails at or over it when the run did not f
 test('warns instead of failing when a finished run reached the budget', async () => {
   const budgetRow = (totalTokens) => run({
     tokenBudget: 10000,
-    historyStore: historyStore({ entries: [runEntry({ totalTokens, outcome: 'done' })] }),
+    historyStore: historyStore({ entries: [runEntry({ totalTokens, lastTurnTokens: totalTokens, outcome: 'done' })] }),
   }).then((rows) => byKey(rows).budget);
 
   const atBudget = await budgetRow(10000);
@@ -226,8 +226,8 @@ test('compares the budget against the most recently updated run', async () => {
     tokenBudget: 10000,
     historyStore: historyStore({
       entries: [
-        runEntry({ totalTokens: 100, updatedAt: 1 }),
-        runEntry({ totalTokens: 9000, updatedAt: 5, outcome: 'error' }),
+        runEntry({ totalTokens: 100, lastTurnTokens: 100, updatedAt: 1 }),
+        runEntry({ totalTokens: 9000, lastTurnTokens: 9000, updatedAt: 5, outcome: 'error' }),
       ],
     }),
   }));
@@ -240,13 +240,33 @@ test('compares the budget against the latest manual run when a newer run is sche
     tokenBudget: 10000,
     historyStore: historyStore({
       entries: [
-        runEntry({ totalTokens: 9000, updatedAt: 1, outcome: 'error' }),
+        runEntry({ totalTokens: 9000, lastTurnTokens: 9000, updatedAt: 1, outcome: 'error' }),
         runEntry({ totalTokens: 99999, updatedAt: 5, scheduled: true }),
       ],
     }),
   }));
   assert.equal(rows.budget.state, 'warn');
   assert.ok(rows.usage.value.includes(formatTokenCount(99999)));
+});
+
+test('compares the budget against the last turn of the latest manual run, not the thread total', async () => {
+  const rows = byKey(await run({
+    tokenBudget: 10000,
+    historyStore: historyStore({
+      entries: [runEntry({ totalTokens: 25000, lastTurnTokens: 4000, updatedAt: 5, outcome: 'error' })],
+    }),
+  }));
+  assert.equal(rows.budget.state, 'ok');
+  assert.equal(rows.budget.value, t('diag.budget.used', { used: formatTokenCount(4000), budget: formatTokenCount(10000) }));
+  assert.ok(rows.usage.value.includes(formatTokenCount(25000)));
+});
+
+test('skips the budget when the latest manual run has no last-turn tokens', async () => {
+  const rows = byKey(await run({
+    tokenBudget: 10000,
+    historyStore: historyStore({ entries: [runEntry({ totalTokens: 9000, lastTurnTokens: null, outcome: 'error' })] }),
+  }));
+  assert.equal(rows.budget.state, 'skip');
 });
 
 test('skips the budget comparison when every run is scheduled', async () => {

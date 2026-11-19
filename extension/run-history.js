@@ -4,7 +4,7 @@ import { getLocale, t } from './i18n.js';
 export const LEGACY_HISTORY_KEY = 'runHistory';
 export const HISTORY_INDEX_KEY = 'runHistoryIndex';
 export const HISTORY_INDEX_VERSION_KEY = 'runHistoryIndexVersion';
-export const HISTORY_INDEX_VERSION = 6;
+export const HISTORY_INDEX_VERSION = 7;
 export const threadStorageKey = (id) => `runHistory:${id}`;
 export const HISTORY_SETTING_KEYS = ['historyEnabled', 'historyMaskInputs', 'historyMaxEntries', 'historyMaxDays'];
 export const DEFAULT_HISTORY_SETTINGS = Object.freeze({ enabled: true, maskInputs: true, maxEntries: 100, maxDays: 30 });
@@ -249,6 +249,7 @@ export function summarizeThread(thread) {
     const startedAt = Number(thread.createdAt) || 0;
     const updatedAt = Number(thread.updatedAt) || startedAt;
     const tokenRows = rows.filter((row) => row?.hasTokens);
+    const lastRow = rows[rows.length - 1];
     return {
       id: thread.id || '',
       goal,
@@ -263,6 +264,7 @@ export function summarizeThread(thread) {
       durationMs: Math.max(0, updatedAt - startedAt),
       totalTokens: sum(tokenRows, (row) => row.totalTokens),
       hasTokens: tokenRows.length > 0,
+    lastTurnTokens: lastRow?.hasTokens ? Number(lastRow.totalTokens) || 0 : null,
       result: headChars(rows.map((row) => `#${row.index} ${row.input}: ${row.result || row.status}`).join('\n'), SEARCH_RESULT_CHARS),
       domains: [],
       searchText: rows.map((row) => headChars(row.input, SEARCH_TURN_CHARS)).join('\n').toLowerCase(),
@@ -289,6 +291,7 @@ export function summarizeThread(thread) {
     durationMs: sum(turns, (turn) => turn.durationMs),
     totalTokens: sum(tokenTurns, (turn) => turn.metrics.totals.totalTokens),
     hasTokens: tokenTurns.length > 0,
+    lastTurnTokens: last.metrics?.totals?.tokenReports ? Number(last.metrics.totals.totalTokens) || 0 : null,
     result: headChars(resultTurn?.result, SEARCH_RESULT_CHARS),
     domains: extractThreadDomains(turns),
     searchText: [...new Set(turns.filter((turn) => turn.goal !== goal).map((turn) => headChars(turn.goal, SEARCH_TURN_CHARS)))].join('\n').toLowerCase(),

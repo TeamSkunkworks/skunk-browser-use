@@ -15477,6 +15477,35 @@ async function testBridgeHostAndStatusGuard() {
   console.log('✓ Bridge Host validation, /status auth and status cache verified.');
 }
 
+async function testForcedStatusWaitsForInflightCheck() {
+  console.log('\n[TEST] Forced agy status check waits for in-flight check...');
+  const prevAgyPath = process.env.AGY_PATH;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'slow-agy-'));
+  const eventLog = path.join(tmpDir, 'events.log');
+  const slowScript = path.join(tmpDir, 'agy-slow.js');
+  fs.writeFileSync(slowScript, `#!/usr/bin/env node\nconst fs = require('fs');\nconst log = ${JSON.stringify(eventLog)};\nfs.appendFileSync(log, 'start\\n');\nsetTimeout(() => {\n  fs.appendFileSync(log, 'end\\n');\n  console.log('gemini-3.8-flash-low Gemini 3.8 Flash (Low)');\n}, 200);\n`);
+  let slowAgy = slowScript;
+  if (process.platform === 'win32') {
+    slowAgy = path.join(tmpDir, 'agy.cmd');
+    fs.writeFileSync(slowAgy, `@echo off\r\n"${process.execPath}" "${slowScript}"\r\n`);
+  } else {
+    fs.chmodSync(slowScript, 0o755);
+  }
+  process.env.AGY_PATH = slowAgy;
+  resetAgyStatusCache();
+  try {
+    await Promise.all([getAgyStatus(), getAgyStatus({ force: true })]);
+    const events = fs.readFileSync(eventLog, 'utf8').trim().split('\n');
+    assert.deepStrictEqual(events, ['start', 'end', 'start', 'end'], 'forced check must not overlap the in-flight check');
+  } finally {
+    if (prevAgyPath === undefined) delete process.env.AGY_PATH;
+    else process.env.AGY_PATH = prevAgyPath;
+    resetAgyStatusCache();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+  console.log('✓ Forced agy status check waits for in-flight check verified.');
+}
+
 async function testBridgeTokenSyncAndMismatch() {
   console.log('\n[TEST] Bridge token sync on mismatch and recovery...');
   const bridge = await startBridge(0);
@@ -23473,6 +23502,7 @@ const TEST_SUITES = [
     testScheduledRunOnlyExecutedOnceWithMultiplePanels,
     testScheduledRunLockPreventsConcurrentExecution,
     testBridgeHostAndStatusGuard,
+    testForcedStatusWaitsForInflightCheck,
     testBridgeTokenSyncAndMismatch,
     testGetOrCreateSharedToken,
     testConfigurableBridgePort,

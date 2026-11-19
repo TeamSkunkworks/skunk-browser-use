@@ -91,10 +91,10 @@ function usageRow({ status, latest }) {
 function budgetRow({ status, manual }, tokenBudget) {
   if (!tokenBudget) return row('budget', 'ok', t('diag.budget.none'));
   if (status === 'error') return row('budget', 'skip', t('diag.usage.readFailed'));
-  if (!manual?.hasTokens) {
+  const used = manual?.lastTurnTokens;
+  if (!Number.isFinite(used)) {
     return row('budget', 'skip', t('diag.budget.noUsage', { budget: formatTokenCount(tokenBudget) }));
   }
-  const used = manual.totalTokens;
   const value = t('diag.budget.used', { used: formatTokenCount(used), budget: formatTokenCount(tokenBudget) });
   if (used >= tokenBudget) {
     return manual.outcome === SUCCESS_OUTCOME

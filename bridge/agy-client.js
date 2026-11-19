@@ -326,9 +326,11 @@ export function isAgyLoginFailure(text) {
   return LOGIN_HINT_PATTERN.test(String(text || ''));
 }
 
-function refreshAgyStatus(now) {
-  if (statusInflight) return statusInflight;
-  const pending = checkAgyStatus().then((value) => {
+function refreshAgyStatus(now, force = false) {
+  if (statusInflight && !force) return statusInflight;
+  const previous = statusInflight;
+  const check = previous ? previous.catch(() => {}).then(() => checkAgyStatus()) : checkAgyStatus();
+  const pending = check.then((value) => {
     if (statusInflight === pending) {
       statusCache = { value, at: now() };
       statusInflight = null;
@@ -351,7 +353,7 @@ export async function getAgyStatus({ force = false, now = Date.now } = {}) {
       return statusCache.value;
     }
   }
-  return refreshAgyStatus(now);
+  return refreshAgyStatus(now, force);
 }
 
 function firstOutputLine(...texts) {
