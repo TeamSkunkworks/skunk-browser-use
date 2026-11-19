@@ -18624,6 +18624,7 @@ async function testEmptyBlankFramesDoNotConsumeBlankCap() {
             accessibleEmpty: blankConfigs.length - accessibleNonEmpty,
             accessibleNonEmpty,
             inaccessibleBlank: 0,
+            states: blankConfigs.map((cfg) => (cfg.nonEmpty ? 'nonEmpty' : 'empty')),
           };
         }
         return { present: false, matched: false };
@@ -18669,7 +18670,6 @@ async function testEmptyBlankFramesDoNotConsumeBlankCap() {
       hasTarget: index === MAX_CHILD_FRAMES + 1,
       text: `BLANK-${index}`,
     })),
-    { withSummary: false },
   );
   const cappedOutcome = await cappedNonEmpty.ctl.eachChildFrame({ tabId: 1 }, {
     filter: (url) => Boolean(url),
@@ -18677,6 +18677,7 @@ async function testEmptyBlankFramesDoNotConsumeBlankCap() {
   }, async (_scope, meta) => meta.frameId);
   assert.equal(cappedOutcome.visited, MAX_CHILD_FRAMES);
   assert.deepStrictEqual(cappedOutcome.unread, ['about:blank', 'about:blank']);
+  assert.equal(cappedOutcome.uncertainBlankCount, 0);
 
   const cappedHidden = await cappedNonEmpty.ctl.waitFor(1, { text: 'TARGET', state: 'hidden', timeoutMs: 300 });
   assert.deepStrictEqual(cappedHidden, {
@@ -18704,14 +18705,45 @@ async function testEmptyBlankFramesDoNotConsumeBlankCap() {
   });
 
   const nullSummaryEmpty = createBlankController(
-    Array.from({ length: 20 }, () => ({ nonEmpty: false })),
+    Array.from({ length: 30 }, () => ({ nonEmpty: false })),
     { withSummary: false },
   );
   const nullSummaryOutcome = await nullSummaryEmpty.ctl.eachChildFrame({ tabId: 1 }, {
     filter: (url) => Boolean(url),
   }, async () => assert.fail('empty blank frame should not be visited'));
   assert.equal(nullSummaryOutcome.visited, 0);
+  assert.deepStrictEqual(nullSummaryOutcome.unread, []);
+  assert.equal(nullSummaryOutcome.uncertainBlankCount, 30 - MAX_CHILD_FRAMES);
   assert.ok(nullSummaryEmpty.getIsolatedWorldCalls() <= MAX_CHILD_FRAMES, `expected at most ${MAX_CHILD_FRAMES} isolated world calls, got ${nullSummaryEmpty.getIsolatedWorldCalls()}`);
+
+  const nullSummaryReadText = await nullSummaryEmpty.ctl.readFrameTexts({ tabId: 1 });
+  assert.equal(nullSummaryReadText, `[about:blank 프레임 ${30 - MAX_CHILD_FRAMES}개 확인 못 함]`);
+
+  const nullSummaryHidden = await nullSummaryEmpty.ctl.waitFor(1, { text: 'TARGET', state: 'hidden', timeoutMs: 300 });
+  assert.deepStrictEqual(nullSummaryHidden, {
+    ok: true,
+    uncertainBlankCount: 30 - MAX_CHILD_FRAMES,
+    detail: `hidden (읽은 프레임 기준)\n[about:blank 프레임 ${30 - MAX_CHILD_FRAMES}개 확인 못 함]`,
+  });
+
+  const manyEmptyThenOneContent = createBlankController([
+    ...Array.from({ length: 30 }, () => ({ nonEmpty: false })),
+    { nonEmpty: true, hasTarget: true, text: 'TRAILING-CONTENT' },
+  ]);
+  const manyEmptyThenOneOutcome = await manyEmptyThenOneContent.ctl.eachChildFrame({ tabId: 1 }, {
+    filter: (url) => Boolean(url),
+    concurrency: 1,
+  }, async (scope, meta) => ({
+    frameId: meta.frameId,
+    read: await manyEmptyThenOneContent.ctl.evaluate(scope.target, 'read', { contextId: scope.contextId }),
+  }));
+  assert.equal(manyEmptyThenOneOutcome.visited, 1);
+  assert.deepStrictEqual(manyEmptyThenOneOutcome.unread, []);
+  assert.equal(manyEmptyThenOneOutcome.uncertainBlankCount, 0);
+  assert.equal(manyEmptyThenOneOutcome.results[0].value.frameId, 'blank-30');
+  assert.equal(manyEmptyThenOneOutcome.results[0].value.read.text, 'TRAILING-CONTENT');
+  assert.ok(manyEmptyThenOneContent.getIsolatedWorldCalls() <= MAX_CHILD_FRAMES, `expected at most ${MAX_CHILD_FRAMES} isolated world calls, got ${manyEmptyThenOneContent.getIsolatedWorldCalls()}`);
+  assert.equal(manyEmptyThenOneContent.getIsolatedWorldCalls(), 1);
 
   console.log('✓ empty about:blank frames do not consume the blank cap and capped blanks are reported unread.');
 }
