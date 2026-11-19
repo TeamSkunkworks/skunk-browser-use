@@ -366,8 +366,7 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
       }
       return false;
     }
-    function outOfView(point) {
-      if (${scroll}) return false;
+    function pointOutsideViews(point) {
       if (pointOutOfView(point.x, point.y, view)) return true;
       let px = point.x;
       let py = point.y;
@@ -377,6 +376,10 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
         if (pointOutOfView(px, py, step.doc && step.doc.defaultView)) return true;
       }
       return false;
+    }
+    function outOfView(point) {
+      if (${scroll}) return false;
+      return pointOutsideViews(point);
     }
     if (targetVisible && outOfView(aim)) return { ok: false, reason: 'out_of_view' };
     function deepFromPoint(doc, px, py) {
@@ -468,7 +471,7 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
       const bottomY = hasView ? Math.min(rect.y + rect.height, view.innerHeight) : rect.y + rect.height;
       const w = right - left;
       const h = bottomY - topY;
-      if (w <= 0 || h <= 0) return null;
+      if (w <= 0 || h <= 0) return { point: null, outOfView: true };
       const xs = [];
       const ys = [];
       function collect(start, len, list) {
@@ -495,14 +498,17 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
       }
       collect(left, w, xs);
       collect(topY, h, ys);
+      let anyInView = !hitOutOfView && !pointOutsideViews(aim);
       for (const y of ys) {
         for (const x of xs) {
           if (x === aim.x && y === aim.y) continue;
           const pt = { x, y };
-          if (hitsTargetAt(pt).ok) return pt;
+          const hitResult = hitsTargetAt(pt);
+          if (hitResult.ok) return { point: pt, outOfView: false };
+          if (!hitResult.outOfView && !pointOutsideViews(pt)) anyInView = true;
         }
       }
-      return null;
+      return { point: null, outOfView: !anyInView };
     }
     const { hit: top, ok: hitTarget, outOfView: hitOutOfView } = hitsTargetAt(aim);
     if (!hitTarget && (!targetVisible || coverable)) {
@@ -527,10 +533,13 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
           || (tag === 'INPUT' && ['button', 'submit', 'reset', 'checkbox', 'radio'].includes(type))
           || ['button', 'link', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option'].includes(role)
         );
-        const uncovered = allowUncovered ? findUncoveredPoint() : null;
-        if (uncovered) {
-          aim = uncovered;
+        const uncoveredResult = allowUncovered
+          ? findUncoveredPoint()
+          : { point: null, outOfView: hitOutOfView || pointOutsideViews(aim) };
+        if (uncoveredResult.point) {
+          aim = uncoveredResult.point;
         } else {
+          if (uncoveredResult.outOfView) return { ok: false, reason: 'out_of_view' };
           const toggle = tag === 'INPUT' && (type === 'checkbox' || type === 'radio');
           const unlabeled = toggle && !(el.labels && el.labels.length);
           return { ok: false, reason: unlabeled ? 'covered_by_label_missing' : 'covered', ...aimPoint() };
@@ -3624,7 +3633,7 @@ export class CdpController {
         return await withTimeBudget(read(), timeoutMs);
       } catch (err) {
         if (err?.isDeadlineExceeded || err?.isAborted) throw err;
-        return { ok: false, unread: labelOf(cand) };
+        return { ok: false, unread: labelOf(cand), transient: err?.message !== 'frame not readable' };
       }
     };
 
@@ -3674,6 +3683,7 @@ export class CdpController {
 
     const unread = [];
     const results = [];
+    let hasReadFailure = false;
     let realCount = 0;
     let blankCount = 0;
     let halt = false;
@@ -3684,6 +3694,7 @@ export class CdpController {
       const cand = rawCandidates[index];
       if (!outcome.ok) {
         if (cand.type === 'frame' && sessionFrames.has(cand.frame.id)) continue;
+        if (outcome.transient) hasReadFailure = true;
         unread.push(outcome.unread);
         continue;
       }
@@ -3712,7 +3723,7 @@ export class CdpController {
       }
     }
 
-    return { visited: results.length, unread, results, frameParents };
+    return { visited: results.length, unread, hasReadFailure, results, frameParents };
   }
 
   async childMainFrame(target, commandOptions = {}) {
@@ -4003,7 +4014,7 @@ export class CdpController {
   }
 
   async collectChildFrames(target, snapshot, frameRoles) {
-    const { visited, unread, results, frameParents = new Map() } = await this.eachChildFrame(target, {
+    const { visited, unread, hasReadFailure, results, frameParents = new Map() } = await this.eachChildFrame(target, {
       filter: (frameUrl) => shouldReadChildFrame(frameUrl, snapshot.url, snapshot.crossOriginFrames),
       timeoutMs: FRAME_READ_TIMEOUT_MS,
     }, async (scope, meta) => ({
@@ -4039,9 +4050,10 @@ export class CdpController {
       this.appendFrameText(snapshot, job.meta.url, job.inner.visibleText);
     }
 
+    if (hasReadFailure || jobs.some((job) => job.failed)) snapshot.frameReadIncomplete = true;
+
     if (visited === 0) {
-      const hinted = snapshot.crossOriginFrames || [];
-      for (const hint of hinted) {
+      for (const hint of snapshot.crossOriginFrames || []) {
         if (!unread.includes(hint)) unread.push(hint);
       }
     }
@@ -4206,11 +4218,15 @@ export class CdpController {
     if (snapshot.pdfViewer) {
       snapshot.overflowNote = [snapshot.overflowNote, PDF_VIEWER_NOTE].filter(Boolean).join('\n');
     } else {
-      await this.collectChildFrames(target, snapshot, frameRoles).catch(logIgnored);
+      await this.collectChildFrames(target, snapshot, frameRoles).catch((err) => {
+        logIgnored(err);
+        snapshot.frameReadIncomplete = true;
+      });
     }
-    if (snapshot.customRoleIncomplete) {
+    if (snapshot.customRoleIncomplete || snapshot.frameReadIncomplete) {
       fingerprint = '';
       delete snapshot.customRoleIncomplete;
+      delete snapshot.frameReadIncomplete;
     }
 
     Object.assign(snapshot, this.blockingDialogFields(target));
