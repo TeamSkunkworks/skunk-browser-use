@@ -612,6 +612,10 @@ document.getElementById('blank-written-late').contentDocument.body.innerHTML =
   '<p>LATE-BLANK-PHRASE</p><table><tr><td>LateBlankCell</td></tr></table>';
 </script>
 </body></html>`,
+  '/blank-probe-cap': `<html><body>
+<main><p>Main host</p></main>
+${Array.from({ length: 35 }, (_, i) => `<iframe id="blank-probe-${i}" style="width:20px;height:20px"></iframe>`).join('\n')}
+</body></html>`,
   '/non-empty-blank-cap': `<html><body>
 <main><p>Main host</p></main>
 ${Array.from({ length: 10 }, (_, i) => `<iframe id="blank-written-${i}" style="width:200px;height:60px"></iframe>`).join('\n')}
@@ -7094,6 +7098,18 @@ run('DOM 순서와 Page.getFrameTree 순서가 달라도 각 about:blank 프레�
     assert.ok(read.detail.includes('OrderCell'), read.detail);
     assert.ok(!read.detail.includes('읽지 못한 프레임'), read.detail);
   }));
+
+run('페이지 관찰(takeSnapshot)은 확인 상한을 넘긴 about:blank 프레임을 overflowNote에 알리고 상한 안의 빈·비빈 about:blank는 알리지 않는다', async () => {
+  await withController('/blank-probe-cap', async ({ ctl }) => {
+    const overCap = await ctl.takeSnapshot(TAB_ID);
+    assert.ok(overCap.overflowNote.includes('[about:blank 프레임 3개 확인 못 함]'), overCap.overflowNote);
+  });
+  await withController('/non-empty-blank-cap', async ({ ctl }) => {
+    const underCap = await ctl.takeSnapshot(TAB_ID);
+    assert.ok(!underCap.overflowNote.includes('about:blank 프레임'), underCap.overflowNote);
+    assert.ok(!underCap.overflowNote.includes('읽지 못한 프레임'), underCap.overflowNote);
+  });
+});
 
 run('Page.crash 이후 evaluate는 응답 시간 초과를 기다리지 않고 탭 렌더러 충돌로 즉시 실패한다', () =>
   withController('/quiet', async ({ ctl, session }) => {

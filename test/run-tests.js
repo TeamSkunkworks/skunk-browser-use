@@ -20022,6 +20022,128 @@ async function testEmptyBlankFramesDoNotConsumeBlankCap() {
   console.log('✓ empty about:blank frames do not consume the blank cap and capped blanks are reported unread.');
 }
 
+async function testCollectChildFramesReportsBeyondCapBlankFrames() {
+  console.log('\n[TEST] collectChildFrames notes beyond-cap about:blank frames without reading under-cap blanks (#1137)...');
+
+  const createObsBlankController = ({ crossCount = 0, blankConfigs = [] } = {}) => {
+    const ctl = new CdpController();
+    ctl.withSession = async (_tabId, fn) => fn({ tabId: 1 });
+    ctl.childSessions = new Map();
+    ctl.frameContext = async () => ({ x: 0, y: 0 });
+    const crossFrames = Array.from({ length: crossCount }, (_, index) => ({
+      id: `cross-${index}`,
+      url: `https://cross-${index}.test/`,
+    }));
+    const blankFrames = blankConfigs.map((_, index) => ({
+      id: `blank-${index}`,
+      url: 'about:blank',
+    }));
+    let blankProbeCalls = 0;
+    const readSnapshotFrameUrls = [];
+    ctl.sendCommand = async (_target, method, params) => {
+      if (method === 'Page.getFrameTree') {
+        return {
+          frameTree: {
+            frame: { id: 'root', url: 'https://main.example/' },
+            childFrames: [...crossFrames, ...blankFrames].map((frame) => ({ frame })),
+          },
+        };
+      }
+      if (method === 'Page.createIsolatedWorld') {
+        if (params.frameId.startsWith('cross-')) {
+          return { executionContextId: 100 + Number(params.frameId.split('-')[1]) };
+        }
+        if (params.frameId.startsWith('blank-')) {
+          blankProbeCalls += 1;
+          return { executionContextId: 1000 + Number(params.frameId.split('-')[1]) };
+        }
+      }
+      throw new Error(`unexpected ${method}`);
+    };
+    ctl.evaluate = async (_target, expression, options = {}) => {
+      if (options.contextId >= 1000 && expression.includes('isNonEmptyBlankDoc')) {
+        return Boolean(blankConfigs[options.contextId - 1000]?.nonEmpty);
+      }
+      throw new Error(`unexpected evaluate context=${options.contextId}`);
+    };
+    ctl.readSnapshotFrame = async (_target, job) => {
+      readSnapshotFrameUrls.push(job.meta.url);
+      job.inner = {
+        interactiveElements: [{
+          text: `Cross ${job.meta.frameId}`,
+          tag: 'button',
+          rect: { x: 1, y: 1, width: 10, height: 10, centerX: 6, centerY: 6 },
+        }],
+        visibleText: `body ${job.meta.frameId}`,
+      };
+      job.offset = { x: 0, y: 0 };
+      job.frameContext = { x: 0, y: 0 };
+    };
+    return {
+      ctl,
+      getBlankProbeCalls: () => blankProbeCalls,
+      getReadSnapshotFrameUrls: () => readSnapshotFrameUrls,
+    };
+  };
+
+  const makeSnapshot = () => ({
+    url: 'https://main.example/',
+    viewport: { width: 1280, height: 800 },
+    interactiveElements: [],
+    crossOriginFrames: [],
+    visibleText: '',
+    overflowNote: '',
+  });
+
+  const underCap = createObsBlankController({
+    crossCount: MAX_CHILD_FRAMES + 1,
+    blankConfigs: Array.from({ length: 3 }, () => ({ nonEmpty: false })),
+  });
+  const underCapSnap = makeSnapshot();
+  await underCap.ctl.collectChildFrames({ tabId: 1 }, underCapSnap);
+  assert.deepStrictEqual(underCapSnap.unreadFrames, [`https://cross-${MAX_CHILD_FRAMES}.test/`]);
+  assert.strictEqual(underCapSnap.overflowNote, `읽지 못한 프레임: https://cross-${MAX_CHILD_FRAMES}.test/`);
+  assert.strictEqual(underCap.getBlankProbeCalls(), 3);
+  assert.ok(underCap.getReadSnapshotFrameUrls().every((url) => url !== 'about:blank'));
+
+  const nonEmptyUnderCap = createObsBlankController({
+    crossCount: 0,
+    blankConfigs: Array.from({ length: 3 }, () => ({ nonEmpty: true })),
+  });
+  const nonEmptySnap = makeSnapshot();
+  await nonEmptyUnderCap.ctl.collectChildFrames({ tabId: 1 }, nonEmptySnap);
+  assert.strictEqual(nonEmptySnap.unreadFrames, undefined);
+  assert.strictEqual(nonEmptySnap.overflowNote, '');
+  assert.deepStrictEqual(nonEmptyUnderCap.getReadSnapshotFrameUrls(), []);
+
+  const overCapWithCross = createObsBlankController({
+    crossCount: MAX_CHILD_FRAMES + 1,
+    blankConfigs: Array.from({ length: MAX_BLANK_FRAME_PROBES + 3 }, () => ({ nonEmpty: false })),
+  });
+  const overCapSnap = makeSnapshot();
+  await overCapWithCross.ctl.collectChildFrames({ tabId: 1 }, overCapSnap);
+  assert.deepStrictEqual(overCapSnap.unreadFrames, [`https://cross-${MAX_CHILD_FRAMES}.test/`]);
+  assert.strictEqual(
+    overCapSnap.overflowNote,
+    `읽지 못한 프레임: https://cross-${MAX_CHILD_FRAMES}.test/\n[about:blank 프레임 3개 확인 못 함]`,
+  );
+  assert.strictEqual(overCapWithCross.getBlankProbeCalls(), MAX_BLANK_FRAME_PROBES);
+  assert.ok(overCapWithCross.getReadSnapshotFrameUrls().every((url) => url !== 'about:blank'));
+
+  const overCapBlankOnly = createObsBlankController({
+    crossCount: 0,
+    blankConfigs: Array.from({ length: MAX_BLANK_FRAME_PROBES + 2 }, () => ({ nonEmpty: false })),
+  });
+  const blankOnlySnap = makeSnapshot();
+  await overCapBlankOnly.ctl.collectChildFrames({ tabId: 1 }, blankOnlySnap);
+  assert.strictEqual(blankOnlySnap.unreadFrames, undefined);
+  assert.strictEqual(blankOnlySnap.overflowNote, '[about:blank 프레임 2개 확인 못 함]');
+  assert.strictEqual(overCapBlankOnly.getBlankProbeCalls(), MAX_BLANK_FRAME_PROBES);
+  assert.deepStrictEqual(overCapBlankOnly.getReadSnapshotFrameUrls(), []);
+
+  console.log('✓ collectChildFrames reports beyond-cap about:blank frames and omits confirmed-empty blanks.');
+}
+
 async function testChildFrameElementsUseParentViewport() {
   console.log('\n[TEST] Child frame elements are classified against the parent viewport (#590)...');
 
@@ -21413,6 +21535,7 @@ const TEST_SUITES = [
     testWaitHiddenReportsUnreadChildFrames,
     testWaitHiddenTimesOutStalledChildFrame,
     testEmptyBlankFramesDoNotConsumeBlankCap,
+    testCollectChildFramesReportsBeyondCapBlankFrames,
     testChildFrameElementsUseParentViewport,
     testScaledFrameElementsUseScaledRectAndViewport,
     testOutOfProcessFrameOffsetUsesOwnerFrame,
