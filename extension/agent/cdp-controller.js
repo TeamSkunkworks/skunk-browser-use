@@ -607,11 +607,8 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
         || tag === 'TEXTAREA'
         || tag === 'AREA'
         || (tag === 'INPUT' && type === 'range');
-      const labelMeaningless = Boolean(host)
-        || tag === 'CANVAS'
-        || tag === 'AREA'
-        || (tag === 'INPUT' && type === 'range');
-      const useLabel = !targetVisible || !labelMeaningless;
+      const skipLabelRoute = tag === 'SELECT' || (tag === 'INPUT' && type === 'range');
+      const useLabel = !targetVisible || !skipLabelRoute;
       const label = useLabel
         ? ((coverable ? findLabel(el, (candidate) => hitOwns(localHit, candidate)) : null)
           || (!targetVisible ? findLabel(el) : null))

@@ -21101,9 +21101,8 @@ async function testIframeAncestorCoverageCheck() {
   coveredSelect.ownerDocument = selectLabelChildDoc;
 
   const selectLabelRes = new Function('document', 'window', `return ${buildResolveAndClickScript(21)}`)(selectLabelChildDoc, labelChildWin);
-  assert.strictEqual(selectLabelRes.ok, true);
-  assert.strictEqual(selectLabelRes.x, 120);
-  assert.strictEqual(selectLabelRes.y, 190);
+  assert.strictEqual(selectLabelRes.ok, false);
+  assert.strictEqual(selectLabelRes.reason, 'covered');
 }
 
 async function testWebSocketNetworkLogs() {
