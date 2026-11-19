@@ -46,7 +46,7 @@ export const MCP_TOOLS = Object.freeze([
         maxSteps: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
         maxTokens: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
         allowedHosts: { type: 'array', items: { type: 'string', minLength: 1 }, description: '이동을 허용할 정확한 호스트 이름 목록. 생략하거나 비우면 현재 탭만 사용합니다.' },
-        resultSchema: { type: 'object', description: '선택적 출력 JSON 스키마. { "fields": { "<name>": { "type": "string"|"number"|"boolean"|"array"|"object", "required": true|false } } }' },
+        resultSchema: { type: 'object', description: '선택적 출력 JSON 스키마. { "fields": { "<name>": { "type": "string"|"number"|"boolean"|"array"|"object", "required": true|false } } }. 최상위 `ok`는 실행 완료 여부이며, 스키마 충족 여부는 `structured.ok`로 확인합니다.' },
       },
       required: ['goal'],
       additionalProperties: false,
@@ -94,6 +94,7 @@ const MCP_INSTRUCTIONS = [
   'Open the agy-browser-use side panel before calling tools.',
   'Only run_shortcut, run_goal, cancel_run, get_run_status, get_run_history, and observe_current_tab are available.',
   'Runs use browser scope, appear in the panel, and only one run may be active. Goals without allowedHosts stay in the current tab.',
+  'For run_goal, the top-level ok reports whether the run completed; check structured.ok for resultSchema validation.',
   'Shell, file read, and file write tools are not exposed.',
   '사이드 패널이 열려 있어야 합니다. 단축어 실행은 브라우저 범위로 고정되고 패널에 표시되며 한 번에 하나만 실행됩니다.',
 ].join(' ');

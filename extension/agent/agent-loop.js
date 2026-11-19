@@ -318,9 +318,11 @@ function extractDoneAnswer(action, resultSchema) {
     return typeof raw === 'string' ? raw.trim() : '';
   }
   for (const raw of candidates) {
-    if (raw === null || raw === undefined) continue;
-    const text = typeof raw === 'string' ? raw.trim() : (JSON.stringify(raw) || '');
-    if (text) return text;
+    if (typeof raw === 'string' && raw.trim()) return raw.trim();
+    if (raw !== null && typeof raw === 'object') {
+      const text = JSON.stringify(raw);
+      if (text) return text;
+    }
   }
   return '';
 }
