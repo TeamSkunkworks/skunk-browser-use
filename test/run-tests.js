@@ -11,9 +11,9 @@ import WebSocket from 'ws';
 
 import http from 'http';
 import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, armIdleClose, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession, armStandbySession, closeStandbySession, standbySessions, STANDBY_IDLE_LIMIT_MS } from '../bridge/server.js';
-import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, logFailureLines, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree, PAGE_LOG_LIMIT, stripAnsi } from '../bridge/agy-client.js';
+import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, logFailureLines, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree, PAGE_LOG_LIMIT, stripAnsi, pageIdentities } from '../bridge/agy-client.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
-import { buildFocusAndSelectScript, buildSettleScript, buildSettleWatchScript, buildSettleReadScript, buildSettleStopScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, formatConsoleRow, networkIsQuiet, hiddenSettleDelayMs, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, findUploadAcceptMismatch, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp-controller.js';
+import { buildFocusAndSelectScript, buildSettleScript, buildSettleWatchScript, buildSettleReadScript, buildSettleStopScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, formatConsoleRow, networkIsQuiet, hiddenSettleDelayMs, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, findUploadAcceptMismatch, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_BLANK_FRAME_PROBES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
@@ -178,6 +178,7 @@ function testRedactNetUrl() {
   // 3. Malformed/invalid URL triggering catch block (fallback string splitting on ?)
   assert.strictEqual(redactNetUrl('not_a_url?token=secret#x'), 'not_a_url');
   assert.strictEqual(redactNetUrl('/relative/path?key=val'), '/relative/path');
+  assert.strictEqual(redactNetUrl('/relative/path#frag'), '/relative/path');
   assert.strictEqual(redactNetUrl('https://user:pass@exa mple.com/path?token=secret'), 'https:');
   assert.strictEqual(redactNetUrl('https://user:pass@example.com:99999/path#token=secret'), 'https:');
   assert.strictEqual(redactNetUrl('\0 \tDa\nta://[secret'), 'data:');
@@ -17950,6 +17951,108 @@ async function testUnreadChildFrameDoesNotCacheSnapshot() {
   console.log('✓ Transient child frame read failures skip cache while structural unreadable and post-read cap-only skips still cache.');
 }
 
+async function testUnreadFrameUrlQueryFragmentRedaction() {
+  const ctl = new CdpController();
+  ctl.session = { tabId: 1, target: { tabId: 1 }, rootFrameId: 'main' };
+  let mode = 'unreadable';
+  let crossOriginHints = [];
+
+  ctl.sendCommand = async (target, method, params) => {
+    if (method === 'Page.getFrameTree') {
+      const childFrames = mode === 'visited-zero'
+        ? []
+        : [{
+          frame: {
+            id: 'child-0',
+            parentId: 'main',
+            url: mode === 'same-origin-match'
+              ? 'https://main.example/widget?access_token=SECRET123#frag'
+              : 'https://frame-0.example/widget?access_token=SECRET123#frag',
+          },
+          childFrames: [],
+        }];
+      return { frameTree: { frame: { id: 'main', url: 'https://main.example/' }, childFrames } };
+    }
+    if (method === 'Page.createIsolatedWorld') {
+      if (mode === 'unreadable' && params?.frameId === 'child-0') throw new Error('Cannot find context');
+      return { executionContextId: params?.frameId === 'child-0' ? 10 : 1 };
+    }
+    return {};
+  };
+  ctl.frameContext = async () => (mode === 'clipping-unknown' ? { x: 0, y: 0, clippingUnknown: true } : { x: 0, y: 0 });
+  ctl.evaluate = async (target, expression, options = {}) => {
+    if (expression.includes('const request =')) return { ok: true, tools: [] };
+    if (expression.includes('inPageSnapshot')) {
+      if (options.contextId === 10) {
+        if (mode === 'job-failed') throw new Error('frame read error');
+        return {
+          url: mode === 'same-origin-match'
+            ? 'https://main.example/widget?access_token=SECRET123#frag'
+            : 'https://frame-0.example/widget?access_token=SECRET123#frag',
+          interactiveElements: [{ ref: 100, text: 'frame-btn', tag: 'button' }],
+          visibleText: 'frame body',
+        };
+      }
+      return {
+        url: 'https://main.example/',
+        interactiveElements: [{ ref: 1, text: 'main-btn', tag: 'button' }],
+        visibleText: 'main',
+        crossOriginFrames: crossOriginHints,
+      };
+    }
+    return { fingerprint: 'main', roleCandidateCount: 0, needsExternalFrames: false, url: 'https://main.example/', externalFrameUrls: [] };
+  };
+
+  const assertRedacted = (snapshot, expectedUrl) => {
+    assert.deepStrictEqual(snapshot.unreadFrames, [expectedUrl]);
+    assert.ok(snapshot.overflowNote.includes(expectedUrl), snapshot.overflowNote);
+    assert.ok(!snapshot.overflowNote.includes('access_token'), snapshot.overflowNote);
+    assert.ok(!snapshot.overflowNote.includes('SECRET123'), snapshot.overflowNote);
+    assert.ok(!snapshot.overflowNote.includes('#frag'), snapshot.overflowNote);
+    const identity = pageIdentities({
+      url: snapshot.url,
+      interactiveElements: snapshot.interactiveElements,
+      snapshotText: snapshot.visibleText,
+      overflowNote: snapshot.overflowNote,
+    });
+    assert.ok(identity.elements.includes(expectedUrl), identity.elements);
+    assert.ok(!identity.elements.includes('access_token'), identity.elements);
+    assert.ok(!identity.elements.includes('SECRET123'), identity.elements);
+    assert.ok(!identity.elements.includes('#frag'), identity.elements);
+  };
+
+  assertRedacted(await ctl.captureSnapshot(1, { tabId: 1 }), 'https://frame-0.example/widget');
+
+  mode = 'job-failed';
+  ctl.cachedSnapshot = null;
+  ctl.cachedFingerprint = '';
+  assertRedacted(await ctl.captureSnapshot(1, { tabId: 1 }), 'https://frame-0.example/widget');
+
+  mode = 'clipping-unknown';
+  ctl.cachedSnapshot = null;
+  ctl.cachedFingerprint = '';
+  assertRedacted(await ctl.captureSnapshot(1, { tabId: 1 }), 'https://frame-0.example/widget');
+
+  mode = 'visited-zero';
+  crossOriginHints = ['https://blocked.example/embed?access_token=SECRET123#frag'];
+  ctl.cachedSnapshot = null;
+  ctl.cachedFingerprint = '';
+  const hintSnap = await ctl.captureSnapshot(1, { tabId: 1 });
+  assertRedacted(hintSnap, 'https://blocked.example/embed');
+  assert.deepStrictEqual(hintSnap.crossOriginFrames, ['https://blocked.example/embed']);
+
+  mode = 'same-origin-match';
+  crossOriginHints = ['https://main.example/widget?access_token=SECRET123#frag'];
+  ctl.cachedSnapshot = null;
+  ctl.cachedFingerprint = '';
+  const matchedSnap = await ctl.captureSnapshot(1, { tabId: 1 });
+  assert.equal(matchedSnap.unreadFrames, undefined);
+  assert.ok(matchedSnap.interactiveElements.some((el) => el.text === 'frame-btn'));
+  assert.deepStrictEqual(matchedSnap.crossOriginFrames, ['https://main.example/widget']);
+
+  console.log('✓ Unread frame labels redact query strings and fragments across snapshot paths without breaking cross-origin matching.');
+}
+
 async function testParallelChildFrameReadingAndDeterministicOrder() {
   console.log('\n[TEST] Cross-origin child frames read in parallel with concurrency cap, deterministic ordering, and time budget (#584)...');
 
@@ -18628,8 +18731,8 @@ async function testQueryDistinctCrossOriginFrames() {
     snapshot.interactiveElements.map((el) => el.text),
     Array.from({ length: MAX_CHILD_FRAMES }, (_, index) => `Frame button ${index}`),
   );
-  assert.deepEqual(snapshot.unreadFrames, [frameUrl(MAX_CHILD_FRAMES)]);
-  assert.ok(snapshot.overflowNote.includes(`읽지 못한 프레임: ${frameUrl(MAX_CHILD_FRAMES)}`), snapshot.overflowNote);
+  assert.deepEqual(snapshot.unreadFrames, [redactNetUrl(frameUrl(MAX_CHILD_FRAMES))]);
+  assert.ok(snapshot.overflowNote.includes(`읽지 못한 프레임: ${redactNetUrl(frameUrl(MAX_CHILD_FRAMES))}`), snapshot.overflowNote);
 
   const visibleCtl = frameController({ children: sessions(5) });
   visibleCtl.frameContext = async () => ({ x: 0, y: 0 });
@@ -18721,6 +18824,214 @@ async function testWaitHiddenReportsUnreadChildFrames() {
   );
 
   console.log('✓ wait hidden reports unread child frames and leaves all-read / visible behavior unchanged.');
+}
+
+async function testEmptyBlankFramesDoNotConsumeBlankCap() {
+  console.log('\n[TEST] empty about:blank frames do not consume the blank cap and capped blanks are reported unread (#1059)...');
+
+  const createBlankController = (blankConfigs, { withSummary = true } = {}) => {
+    const ctl = new CdpController();
+    ctl.withSession = async (_tabId, fn) => fn({ tabId: 1 });
+    ctl.childSessions = new Map();
+    const treeFrames = blankConfigs.map((_, index) => ({ id: `blank-${index}`, url: 'about:blank' }));
+    let isolatedWorldCalls = 0;
+    ctl.sendCommand = async (_target, method, params) => {
+      if (method === 'Page.getFrameTree') {
+        return {
+          frameTree: {
+            frame: { id: 'root', url: 'https://main.example/' },
+            childFrames: treeFrames.map((frame) => ({ frame })),
+          },
+        };
+      }
+      if (method === 'Page.createIsolatedWorld') {
+        if (params.frameId === 'root') return { executionContextId: 1 };
+        isolatedWorldCalls += 1;
+        return { executionContextId: Number(params.frameId.split('-')[1]) + 100 };
+      }
+      throw new Error(`unexpected ${method}`);
+    };
+    ctl.evaluate = async (target, expression, options = {}) => {
+      if (!options.contextId || options.contextId === 1) {
+        if (expression.includes('accessibleNonEmpty')) {
+          if (!withSummary) return null;
+          const accessibleNonEmpty = blankConfigs.filter((cfg) => cfg.nonEmpty).length;
+          return {
+            accessibleEmpty: blankConfigs.length - accessibleNonEmpty,
+            accessibleNonEmpty,
+            inaccessibleBlank: 0,
+            states: blankConfigs.map((cfg) => (cfg.nonEmpty ? 'nonEmpty' : 'empty')),
+          };
+        }
+        return { present: false, matched: false };
+      }
+      const index = options.contextId - 100;
+      const cfg = blankConfigs[index];
+      if (cfg?.timeout) throw new Error('timeout');
+      if (expression.includes('isNonEmptyBlankDoc')) return Boolean(cfg?.nonEmpty);
+      return { present: Boolean(cfg?.hasTarget), text: cfg?.text || '' };
+    };
+    return { ctl, getIsolatedWorldCalls: () => isolatedWorldCalls };
+  };
+
+  const trailingWritten = createBlankController([
+    ...Array.from({ length: MAX_CHILD_FRAMES }, () => ({ nonEmpty: false })),
+    { nonEmpty: true, hasTarget: true, text: 'NINTH-BLANK-TEXT' },
+  ]);
+  const trailingOutcome = await trailingWritten.ctl.eachChildFrame({ tabId: 1 }, {
+    filter: (url) => Boolean(url),
+    concurrency: 1,
+  }, async (scope, meta) => ({
+    frameId: meta.frameId,
+    read: await trailingWritten.ctl.evaluate(scope.target, 'read', { contextId: scope.contextId }),
+  }));
+  assert.equal(trailingOutcome.visited, 1);
+  assert.deepStrictEqual(trailingOutcome.unread, []);
+  assert.equal(trailingOutcome.results[0].value.frameId, `blank-${MAX_CHILD_FRAMES}`);
+  assert.equal(trailingOutcome.results[0].value.read.text, 'NINTH-BLANK-TEXT');
+
+  const trailingHidden = await trailingWritten.ctl.waitFor(1, { text: 'TARGET', state: 'hidden', timeoutMs: 250 });
+  assert.deepStrictEqual(trailingHidden, { ok: false, reason: 'timeout' });
+
+  const allEmpty = createBlankController(Array.from({ length: 12 }, () => ({ nonEmpty: false })));
+  const allEmptyOutcome = await allEmpty.ctl.eachChildFrame({ tabId: 1 }, {
+    filter: (url) => Boolean(url),
+  }, async () => assert.fail('empty blank frame should not be visited'));
+  assert.equal(allEmptyOutcome.visited, 0);
+  assert.deepStrictEqual(allEmptyOutcome.unread, []);
+  assert.equal(allEmpty.getIsolatedWorldCalls(), 12);
+
+  const cappedNonEmpty = createBlankController(
+    Array.from({ length: MAX_CHILD_FRAMES + 2 }, (_, index) => ({
+      nonEmpty: true,
+      hasTarget: index === MAX_CHILD_FRAMES + 1,
+      text: `BLANK-${index}`,
+    })),
+  );
+  const cappedOutcome = await cappedNonEmpty.ctl.eachChildFrame({ tabId: 1 }, {
+    filter: (url) => Boolean(url),
+    concurrency: 1,
+  }, async (_scope, meta) => meta.frameId);
+  assert.equal(cappedOutcome.visited, MAX_CHILD_FRAMES);
+  assert.deepStrictEqual(cappedOutcome.unread, ['about:blank', 'about:blank']);
+  assert.equal(cappedOutcome.uncertainBlankCount, 0);
+
+  const cappedHidden = await cappedNonEmpty.ctl.waitFor(1, { text: 'TARGET', state: 'hidden', timeoutMs: 300 });
+  assert.deepStrictEqual(cappedHidden, {
+    ok: true,
+    unreadFrames: ['about:', 'about:'],
+    detail: 'hidden (읽은 프레임 기준)\n[읽지 못한 프레임: about:, about:]',
+  });
+
+  const nonEmptyThenEmpty = createBlankController([
+    ...Array.from({ length: MAX_CHILD_FRAMES + 1 }, () => ({ nonEmpty: true })),
+    ...Array.from({ length: 2 }, () => ({ nonEmpty: false })),
+  ]);
+  const nonEmptyThenEmptyOutcome = await nonEmptyThenEmpty.ctl.eachChildFrame({ tabId: 1 }, {
+    filter: (url) => Boolean(url),
+    concurrency: 1,
+  }, async (_scope, meta) => meta.frameId);
+  assert.equal(nonEmptyThenEmptyOutcome.visited, MAX_CHILD_FRAMES);
+  assert.deepStrictEqual(nonEmptyThenEmptyOutcome.unread, ['about:blank']);
+
+  const nonEmptyThenEmptyHidden = await nonEmptyThenEmpty.ctl.waitFor(1, { text: 'TARGET', state: 'hidden', timeoutMs: 300 });
+  assert.deepStrictEqual(nonEmptyThenEmptyHidden, {
+    ok: true,
+    unreadFrames: ['about:'],
+    detail: 'hidden (읽은 프레임 기준)\n[읽지 못한 프레임: about:]',
+  });
+
+  const nullSummaryEmptyTotal = MAX_BLANK_FRAME_PROBES + 8;
+  const nullSummaryEmpty = createBlankController(
+    Array.from({ length: nullSummaryEmptyTotal }, () => ({ nonEmpty: false })),
+    { withSummary: false },
+  );
+  const nullSummaryOutcome = await nullSummaryEmpty.ctl.eachChildFrame({ tabId: 1 }, {
+    filter: (url) => Boolean(url),
+  }, async () => assert.fail('empty blank frame should not be visited'));
+  assert.equal(nullSummaryOutcome.visited, 0);
+  assert.deepStrictEqual(nullSummaryOutcome.unread, []);
+  assert.equal(nullSummaryOutcome.uncertainBlankCount, nullSummaryEmptyTotal - MAX_BLANK_FRAME_PROBES);
+  assert.ok(nullSummaryEmpty.getIsolatedWorldCalls() <= MAX_BLANK_FRAME_PROBES, `expected at most ${MAX_BLANK_FRAME_PROBES} isolated world calls, got ${nullSummaryEmpty.getIsolatedWorldCalls()}`);
+
+  const nullSummaryReadText = await nullSummaryEmpty.ctl.readFrameTexts({ tabId: 1 });
+  assert.equal(nullSummaryReadText, `[about:blank 프레임 ${nullSummaryEmptyTotal - MAX_BLANK_FRAME_PROBES}개 확인 못 함]`);
+
+  const nullSummaryHidden = await nullSummaryEmpty.ctl.waitFor(1, { text: 'TARGET', state: 'hidden', timeoutMs: 300 });
+  assert.deepStrictEqual(nullSummaryHidden, {
+    ok: true,
+    uncertainBlankCount: nullSummaryEmptyTotal - MAX_BLANK_FRAME_PROBES,
+    detail: `hidden (읽은 프레임 기준)\n[about:blank 프레임 ${nullSummaryEmptyTotal - MAX_BLANK_FRAME_PROBES}개 확인 못 함]`,
+  });
+
+  const timeoutThenEight = createBlankController([
+    { nonEmpty: true, timeout: true },
+    ...Array.from({ length: MAX_CHILD_FRAMES }, (_, index) => ({ nonEmpty: true, text: `OK-${index}` })),
+  ]);
+  const timeoutThenEightOutcome = await timeoutThenEight.ctl.eachChildFrame({ tabId: 1 }, {
+    filter: (url) => Boolean(url),
+    concurrency: 1,
+  }, async (_scope, meta) => meta.frameId);
+  assert.equal(timeoutThenEightOutcome.visited, MAX_CHILD_FRAMES);
+  assert.equal(timeoutThenEightOutcome.hasReadFailure, true);
+  assert.deepStrictEqual(timeoutThenEightOutcome.unread, ['about:blank']);
+  assert.deepStrictEqual(
+    timeoutThenEightOutcome.results.map((entry) => entry.value),
+    Array.from({ length: MAX_CHILD_FRAMES }, (_, index) => `blank-${index + 1}`),
+  );
+
+  const fallbackEmptyThenContent = createBlankController([
+    ...Array.from({ length: 10 }, () => ({ nonEmpty: false })),
+    { nonEmpty: true, hasTarget: true, text: 'FALLBACK-CONTENT' },
+  ], { withSummary: false });
+  const fallbackEmptyThenContentOutcome = await fallbackEmptyThenContent.ctl.eachChildFrame({ tabId: 1 }, {
+    filter: (url) => Boolean(url),
+    concurrency: 1,
+  }, async (scope, meta) => ({
+    frameId: meta.frameId,
+    read: await fallbackEmptyThenContent.ctl.evaluate(scope.target, 'read', { contextId: scope.contextId }),
+  }));
+  assert.equal(fallbackEmptyThenContentOutcome.visited, 1);
+  assert.deepStrictEqual(fallbackEmptyThenContentOutcome.unread, []);
+  assert.equal(fallbackEmptyThenContentOutcome.uncertainBlankCount, 0);
+  assert.equal(fallbackEmptyThenContentOutcome.results[0].value.frameId, 'blank-10');
+  assert.equal(fallbackEmptyThenContentOutcome.results[0].value.read.text, 'FALLBACK-CONTENT');
+  assert.equal(fallbackEmptyThenContent.getIsolatedWorldCalls(), 11);
+  assert.ok(fallbackEmptyThenContent.getIsolatedWorldCalls() <= MAX_BLANK_FRAME_PROBES);
+
+  const fallbackOverProbeCap = createBlankController([
+    ...Array.from({ length: MAX_BLANK_FRAME_PROBES + 5 }, () => ({ nonEmpty: false })),
+    { nonEmpty: true, hasTarget: true, text: 'BEYOND-PROBE-CAP' },
+  ], { withSummary: false });
+  const fallbackOverProbeCapOutcome = await fallbackOverProbeCap.ctl.eachChildFrame({ tabId: 1 }, {
+    filter: (url) => Boolean(url),
+    concurrency: 1,
+  }, async (_scope, meta) => meta.frameId);
+  assert.equal(fallbackOverProbeCapOutcome.visited, 0);
+  assert.deepStrictEqual(fallbackOverProbeCapOutcome.unread, []);
+  assert.equal(fallbackOverProbeCapOutcome.uncertainBlankCount, 6);
+  assert.equal(fallbackOverProbeCap.getIsolatedWorldCalls(), MAX_BLANK_FRAME_PROBES);
+
+  const manyEmptyThenOneContent = createBlankController([
+    ...Array.from({ length: 30 }, () => ({ nonEmpty: false })),
+    { nonEmpty: true, hasTarget: true, text: 'TRAILING-CONTENT' },
+  ]);
+  const manyEmptyThenOneOutcome = await manyEmptyThenOneContent.ctl.eachChildFrame({ tabId: 1 }, {
+    filter: (url) => Boolean(url),
+    concurrency: 1,
+  }, async (scope, meta) => ({
+    frameId: meta.frameId,
+    read: await manyEmptyThenOneContent.ctl.evaluate(scope.target, 'read', { contextId: scope.contextId }),
+  }));
+  assert.equal(manyEmptyThenOneOutcome.visited, 1);
+  assert.deepStrictEqual(manyEmptyThenOneOutcome.unread, []);
+  assert.equal(manyEmptyThenOneOutcome.uncertainBlankCount, 0);
+  assert.equal(manyEmptyThenOneOutcome.results[0].value.frameId, 'blank-30');
+  assert.equal(manyEmptyThenOneOutcome.results[0].value.read.text, 'TRAILING-CONTENT');
+  assert.ok(manyEmptyThenOneContent.getIsolatedWorldCalls() <= MAX_BLANK_FRAME_PROBES, `expected at most ${MAX_BLANK_FRAME_PROBES} isolated world calls, got ${manyEmptyThenOneContent.getIsolatedWorldCalls()}`);
+  assert.equal(manyEmptyThenOneContent.getIsolatedWorldCalls(), 31);
+
+  console.log('✓ empty about:blank frames do not consume the blank cap and capped blanks are reported unread.');
 }
 
 async function testChildFrameElementsUseParentViewport() {
@@ -19622,10 +19933,12 @@ const TEST_SUITES = [
     testExternalFrameFingerprintCoverage,
     testCustomRoleDiscoveryFailureStillSnapshots,
     testUnreadChildFrameDoesNotCacheSnapshot,
+    testUnreadFrameUrlQueryFragmentRedaction,
     testParallelChildFrameReadingAndDeterministicOrder,
     testChildFrameResolutionBudgetAndOrder,
     testQueryDistinctCrossOriginFrames,
     testWaitHiddenReportsUnreadChildFrames,
+    testEmptyBlankFramesDoNotConsumeBlankCap,
     testChildFrameElementsUseParentViewport,
     testOutOfProcessFrameOffsetUsesOwnerFrame,
     testHoverFrameOffsetApplied,
