@@ -1378,8 +1378,11 @@ export function buildReadTextScript(ref, storedSecretValues = []) {
         }
         return (block ? '\\n' : '') + Array.from(children, (child) => shadowAwareText(child, shown)).join('') + (block ? '\\n' : '');
       }
+      const DATE_TIME_VALUE_RE = /^(?:\\d{4}([-/.])(?:0?[1-9]|1[0-2])\\1(?:0?[1-9]|[12]\\d|3[01])(?:[Tt ](?:[01]?\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d{1,9})?)?(?:[Zz]|[+-](?:[01]\\d|2[0-3]):?[0-5]\\d)?)?|(?:[01]?\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d{1,9})?)?(?:[Zz]|[+-](?:[01]\\d|2[0-3]):?[0-5]\\d)?)$/;
       function hasLongDigitRun(value) {
-        const digitRuns = String(value || '').match(/\\d+(?:[ ./_,:-]\\d+)*/g) || [];
+        const trimmed = String(value || '').trim();
+        if (DATE_TIME_VALUE_RE.test(trimmed)) return false;
+        const digitRuns = trimmed.match(/\\d+(?:[ ./_,:-]\\d+)*/g) || [];
         return digitRuns.some((run) => run.replace(/[ ./_,:-]/g, '').length >= 10);
       }
       function maskSelectValue(value) {
