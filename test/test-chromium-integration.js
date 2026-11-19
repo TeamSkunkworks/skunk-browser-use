@@ -622,6 +622,26 @@ function startServer() {
       res.end('a,b\n1,2\n');
       return;
     }
+    if (pathname === '/sw.js') {
+      res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(`
+        self.addEventListener('install', () => self.skipWaiting());
+        self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
+        self.addEventListener('fetch', (event) => {
+          const url = new URL(event.request.url);
+          if (url.pathname === '/sw-handled') {
+            console.error('SW_CONSOLE_MARKER');
+            event.respondWith(fetch('/sw-upstream?token=sw-secret'));
+          }
+        });
+      `);
+      return;
+    }
+    if (pathname === '/worker-fetch-marker' || pathname === '/sw-upstream') {
+      res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end('ok');
+      return;
+    }
     const crossOriginPage = {
       '/iframe-cross-host': crossOriginHostPage,
       '/frameset-cross-host': crossOriginFramesetPage,
@@ -4649,6 +4669,113 @@ run('network: WebSocket 핸드셰이크 실패와 열린 연결을 쿼리 없이
     await page.evaluate(() => window.__openWs?.close());
     await waitUntil(() => ctl.networkDetail().includes(`WS 101 ${wsBase}/ws-open (closed)`), 'WebSocket 종료 표시가 기록되지 않음');
     assert.ok(ctl.networkDetail().includes(`WS 101 ${wsBase}/ws-open (closed)`));
+  }),
+);
+
+async function withExtensionController(initialPath, scenario) {
+  const extensionPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../extension');
+  let userDataDir;
+  let context;
+  try {
+    userDataDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agy-worker-log-'));
+    context = await chromium.launchPersistentContext(userDataDir, {
+      channel: 'chromium',
+      headless: true,
+      args: [
+        '--headless=new',
+        `--disable-extensions-except=${extensionPath}`,
+        `--load-extension=${extensionPath}`,
+      ],
+    });
+    const [page] = context.pages();
+    await page.goto(base + initialPath);
+    const [worker] = context.serviceWorkers();
+    const extensionWorker = worker || await context.waitForEvent('serviceworker', { timeout: 15000 });
+    const extensionPage = await context.newPage();
+    await extensionPage.goto(new URL('sidepanel.html', extensionWorker.url()).href);
+    await extensionPage.evaluate(async (url) => {
+      const { CdpController } = await import('./agent/cdp-controller.js');
+      const tab = (await chrome.tabs.query({})).find((item) => item.url === url);
+      const ctl = new CdpController();
+      await ctl.beginSession(tab.id);
+      globalThis.__extWorkerTest = { ctl, tabId: tab.id };
+    }, page.url());
+    await scenario({ page, extensionPage });
+  } finally {
+    await context?.close();
+    if (userDataDir) await fs.promises.rm(userDataDir, { recursive: true, force: true });
+  }
+}
+
+run('worker: 전용 워커의 console.error와 fetch가 consoleDetail·networkDetail에 기록되고 쿼리 비밀은 가려지며 settle을 막지 않는다', () =>
+  withExtensionController('/quiet', async ({ page, extensionPage }) => {
+    await page.evaluate((origin) => {
+      const code = `
+        console.error('WORKER_CONSOLE_MARKER');
+        fetch(${JSON.stringify(origin)} + '/worker-fetch-marker?token=worker-secret');
+        self.onmessage = () => fetch(${JSON.stringify(origin)} + '/poll').catch(() => {});
+      `;
+      const blobUrl = URL.createObjectURL(new Blob([code], { type: 'application/javascript' }));
+      globalThis.__testWorker = new Worker(blobUrl);
+    }, base);
+
+    await waitUntil(() => extensionPage.evaluate((origin) => {
+      const { ctl } = globalThis.__extWorkerTest;
+      return ctl.consoleDetail().includes('error: WORKER_CONSOLE_MARKER') &&
+        ctl.networkDetail().includes(`GET 200 ${origin}/worker-fetch-marker`);
+    }, base), '전용 워커의 콘솔/네트워크 로그가 기록되지 않았습니다');
+
+    const since = await extensionPage.evaluate(() => Date.now());
+    await page.evaluate(() => { globalThis.__testWorker.postMessage('poll'); });
+    await waitUntil(() => extensionPage.evaluate((origin) =>
+      globalThis.__extWorkerTest.ctl.networkDetail().includes(`GET ${origin}/poll`), base),
+    '전용 워커의 /poll 요청이 기록되지 않았습니다');
+
+    await page.bringToFront();
+    const { networkDetail, blockingCount, settleOutcome } = await extensionPage.evaluate(async (afterTs) => {
+      const { ctl, tabId } = globalThis.__extWorkerTest;
+      const blockingCount = ctl.blockingRequestCount({ since: afterTs, now: Date.now() });
+      const settleOutcome = await ctl.waitForSettle(tabId, { since: afterTs, timeoutMs: 800, quietMs: 100 });
+      return { networkDetail: ctl.networkDetail(), blockingCount, settleOutcome };
+    }, since);
+    assert.doesNotMatch(networkDetail, /worker-secret/);
+    assert.equal(blockingCount, 0);
+    assert.equal(settleOutcome, 'quiet');
+    await page.evaluate(() => { globalThis.__testWorker?.terminate(); });
+  }),
+);
+
+run('service_worker: 활성화된 서비스 워커의 console.error와 내부 fetch가 탐색 뒤에도 기록되고 쿼리 비밀은 가려진다', () =>
+  withExtensionController('/quiet', async ({ page, extensionPage }) => {
+    await page.evaluate(async () => {
+      await navigator.serviceWorker.register('/sw.js');
+      await navigator.serviceWorker.ready;
+      if (!navigator.serviceWorker.controller) {
+        await new Promise((resolve) => {
+          navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true });
+        });
+      }
+      await fetch('/sw-handled');
+    });
+
+    await waitUntil(() => extensionPage.evaluate((origin) => {
+      const { ctl } = globalThis.__extWorkerTest;
+      return ctl.consoleDetail().includes('error: SW_CONSOLE_MARKER') &&
+        ctl.networkDetail().includes(`GET 200 ${origin}/sw-handled`) &&
+        ctl.networkDetail().includes(`GET 200 ${origin}/sw-upstream`);
+    }, base), '서비스 워커의 콘솔/네트워크 로그가 기록되지 않았습니다');
+
+    const firstNetwork = await extensionPage.evaluate(() => globalThis.__extWorkerTest.ctl.networkDetail());
+    assert.doesNotMatch(firstNetwork, /sw-secret/);
+
+    await page.goto(base + '/log-document-b');
+    await page.evaluate(() => fetch('/sw-handled'));
+
+    await waitUntil(() => extensionPage.evaluate((origin) => {
+      const { ctl } = globalThis.__extWorkerTest;
+      return ctl.consoleDetail().includes('error: SW_CONSOLE_MARKER') &&
+        ctl.networkDetail().includes(`GET 200 ${origin}/sw-upstream`);
+    }, base), '탐색 뒤 서비스 워커의 콘솔/네트워크 로그가 기록되지 않았습니다');
   }),
 );
 

@@ -75,6 +75,21 @@ export function modifierBits(modifiers) {
 const DIALOG_EXEMPT_METHODS = new Set(['Page.handleJavaScriptDialog', 'Target.getTargetInfo']);
 
 const LONG_LIVED_REQUEST_TYPES = new Set(['EventSource', 'WebSocket', 'Ping']);
+const FRAME_TARGET_TYPES = new Set(['iframe', 'page']);
+const WORKER_TARGET_TYPES = new Set(['worker', 'service_worker']);
+
+function isFrameTargetType(type) {
+  return FRAME_TARGET_TYPES.has(type);
+}
+
+function isWorkerTargetType(type) {
+  return WORKER_TARGET_TYPES.has(type);
+}
+
+function networkRequestKey(sessionId, requestId) {
+  if (!requestId) return '';
+  return sessionId ? `${sessionId}:${requestId}` : requestId;
+}
 const SETTLE_TIMEOUT_MS = 3000;
 const SETTLE_REPEAT_TIMEOUT_MS = 1000;
 const SETTLE_STALE_REQUEST_MS = 1000;
@@ -901,7 +916,7 @@ export function networkIsQuiet({ inflight, lastEventAt, now, quietMs }) {
 }
 
 export function requestBlocksSettle(request, { since = 0, now = Date.now(), staleMs = SETTLE_STALE_REQUEST_MS } = {}) {
-  if (!request || LONG_LIVED_REQUEST_TYPES.has(request.type)) return false;
+  if (!request || request.worker || LONG_LIVED_REQUEST_TYPES.has(request.type)) return false;
   if (request.startedAt < since) return false;
   return request.type === 'Document' || now - request.startedAt < staleMs;
 }
@@ -2344,7 +2359,7 @@ export class CdpController {
     return row;
   }
 
-  noteRequestStart(requestId, type, row) {
+  noteRequestStart(requestId, type, row, { worker = false, sessionId = '' } = {}) {
     if (!this.pendingRequests) this.pendingRequests = new Map();
     if (requestId && this.pendingRequests.has(requestId)) {
       this.pendingRequests.get(requestId).row = row;
@@ -2352,10 +2367,16 @@ export class CdpController {
     }
     const now = Date.now();
     const kind = String(type || '');
-    this.pendingRequests.set(requestId || `anon:${this.pendingRequests.size}:${now}`, { startedAt: now, type: kind, row });
+    this.pendingRequests.set(requestId || `anon:${this.pendingRequests.size}:${now}`, {
+      startedAt: now,
+      type: kind,
+      row,
+      worker: Boolean(worker),
+      sessionId,
+    });
     this.inflight = this.pendingRequests.size;
     if (kind === 'Document') this.slowSettleTabId = null;
-    if (!LONG_LIVED_REQUEST_TYPES.has(kind)) this.lastNetAt = now;
+    if (!worker && !LONG_LIVED_REQUEST_TYPES.has(kind)) this.lastNetAt = now;
   }
 
   noteRequestDone(requestId) {
@@ -2363,7 +2384,21 @@ export class CdpController {
     const request = requestId ? this.pendingRequests.get(requestId) : null;
     if (request) this.pendingRequests.delete(requestId);
     this.inflight = this.pendingRequests.size;
-    if (!LONG_LIVED_REQUEST_TYPES.has(request?.type)) this.lastNetAt = Date.now();
+    if (!request?.worker && !LONG_LIVED_REQUEST_TYPES.has(request?.type)) this.lastNetAt = Date.now();
+  }
+
+  clearSessionRequests(sessionId) {
+    if (!sessionId) return;
+    const prefix = `${sessionId}:`;
+    for (const [key, request] of this.pendingRequests || []) {
+      if (request.sessionId === sessionId || key.startsWith(prefix)) {
+        this.pendingRequests.delete(key);
+      }
+    }
+    for (const key of this.discardedRequestIds || []) {
+      if (key.startsWith(prefix)) this.discardedRequestIds.delete(key);
+    }
+    this.inflight = this.pendingRequests?.size || 0;
   }
 
   blockingRequestCount(options) {
@@ -2398,6 +2433,7 @@ export class CdpController {
     const except = options.except;
     const available = [];
     for (const child of this.childSessions.values()) {
+      if (!isFrameTargetType(child.type)) continue;
       if (except?.has(child.sessionId)) continue;
       available.push(child);
     }
@@ -2406,7 +2442,7 @@ export class CdpController {
     if (exact) return exact;
     const want = this.frameUrlKey(url);
     const keyed = [];
-    for (const child of this.childSessions.values()) {
+    for (const child of available) {
       if (child.url && this.frameUrlKey(child.url) === want) keyed.push(child);
     }
     if (keyed.length !== 1) return null;
@@ -2517,7 +2553,8 @@ export class CdpController {
           }
         }
         if (method === 'Runtime.consoleAPICalled' || method === 'Runtime.exceptionThrown') {
-          if (source.sessionId && this.childSessions.get(source.sessionId)?.documentLoaderId !== this.mainDocumentLoaderId) return;
+          const childSession = source.sessionId ? this.childSessions.get(source.sessionId) : null;
+          if (source.sessionId && childSession?.type !== 'service_worker' && childSession?.documentLoaderId !== this.mainDocumentLoaderId) return;
           const contextId = method === 'Runtime.consoleAPICalled'
             ? params?.executionContextId : params?.exceptionDetails?.executionContextId;
           if (!source.sessionId && this.retiredExecutionContexts.has(contextId)) return;
@@ -2546,10 +2583,13 @@ export class CdpController {
           return;
         }
         if (method === 'Network.requestWillBeSent') {
-          if (this.discardedRequestIds.has(params?.requestId)) return;
+          const requestKey = networkRequestKey(source.sessionId, params?.requestId);
+          if (this.discardedRequestIds.has(requestKey)) return;
+          const childSession = source.sessionId ? this.childSessions.get(source.sessionId) : null;
+          const isWorker = isWorkerTargetType(childSession?.type);
           const redirect = params?.redirectResponse;
           if (redirect) {
-            const previous = this.pendingRequests?.get(params?.requestId)?.row;
+            const previous = this.pendingRequests?.get(requestKey)?.row;
             if (previous && this.networkLogs.includes(previous)) {
               previous.status = redirect.status || previous.status;
               previous.redirectTo = redactNetUrl(params?.request?.url || '');
@@ -2561,16 +2601,22 @@ export class CdpController {
             status: '',
           });
           if (!source.sessionId && params?.loaderId) this.networkRowLoaders.set(row, params.loaderId);
-          this.noteRequestStart(params?.requestId, params?.type, row);
+          this.noteRequestStart(requestKey, params?.type, row, {
+            worker: isWorker,
+            sessionId: source.sessionId || '',
+          });
           return;
         }
         if (method === 'Network.responseReceived') {
-          if (this.discardedRequestIds.has(params?.requestId)) return;
+          const requestKey = networkRequestKey(source.sessionId, params?.requestId);
+          if (this.discardedRequestIds.has(requestKey)) return;
+          const childSession = source.sessionId ? this.childSessions.get(source.sessionId) : null;
+          const isWorker = isWorkerTargetType(childSession?.type);
           const url = redactNetUrl(params?.response?.url || '');
           const status = params?.response?.status || '';
-          const row = this.pendingRequests?.get(params?.requestId)?.row;
+          const row = this.pendingRequests?.get(requestKey)?.row;
           if (row && this.networkLogs.includes(row)) row.status = status;
-          else if (row || this.mainDocumentLoaderId === null ||
+          else if (row || this.mainDocumentLoaderId === null || isWorker ||
             (!source.sessionId && params?.loaderId && params.loaderId === this.mainDocumentLoaderId)) {
             const responseRow = this.pushNetwork({ method: '', url, status });
             if (!source.sessionId && params?.loaderId) this.networkRowLoaders.set(responseRow, params.loaderId);
@@ -2578,14 +2624,15 @@ export class CdpController {
           return;
         }
         if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
-          if (this.discardedRequestIds.delete(params?.requestId)) return;
-          const row = this.pendingRequests?.get(params?.requestId)?.row;
+          const requestKey = networkRequestKey(source.sessionId, params?.requestId);
+          if (this.discardedRequestIds.delete(requestKey)) return;
+          const row = this.pendingRequests?.get(requestKey)?.row;
           if (method === 'Network.loadingFailed') {
             const status = params?.errorText || 'failed';
             if (row && this.networkLogs.includes(row)) row.status = status;
             else this.pushNetwork({ method: 'ERR', url: row?.url || '', status });
           }
-          this.noteRequestDone(params?.requestId);
+          this.noteRequestDone(requestKey);
           return;
         }
         if (method === 'Network.webSocketCreated') {
@@ -2665,7 +2712,9 @@ export class CdpController {
           const info = params?.targetInfo || {};
           const sessionId = params?.sessionId;
           if (!sessionId) return;
-          if (info.type !== 'iframe' && info.type !== 'page') return;
+          const isFrame = isFrameTargetType(info.type);
+          const isWorker = isWorkerTargetType(info.type);
+          if (!isFrame && !isWorker) return;
           const known = this.childSessions.get(sessionId);
           if (known?.autoAttach) {
             if (info.url) known.url = info.url;
@@ -2682,16 +2731,24 @@ export class CdpController {
           });
           const child = { tabId, sessionId };
           this.sendCommand(child, 'Runtime.enable').catch(logIgnored);
-          this.sendCommand(child, 'Page.enable').catch(logIgnored);
-          this.sendCommand(child, 'Target.setAutoAttach', {
-            autoAttach: true,
-            waitForDebuggerOnStart: false,
-            flatten: true,
-          }).catch(logIgnored);
+          if (isWorker) {
+            this.sendCommand(child, 'Network.enable').catch(logIgnored);
+          } else {
+            this.sendCommand(child, 'Page.enable').catch(logIgnored);
+            this.sendCommand(child, 'Target.setAutoAttach', {
+              autoAttach: true,
+              waitForDebuggerOnStart: false,
+              flatten: true,
+            }).catch(logIgnored);
+          }
           return;
         }
         if (method === 'Target.detachedFromTarget') {
-          if (params?.sessionId) this.childSessions.delete(params.sessionId);
+          const detachedId = params?.sessionId;
+          if (detachedId) {
+            this.childSessions.delete(detachedId);
+            this.clearSessionRequests(detachedId);
+          }
         }
       };
       chrome.debugger.onEvent.addListener(this._boundEvent);
@@ -2759,9 +2816,11 @@ export class CdpController {
     };
     const clears = [
       ignoreErrorAsync(sameProcessFrames),
-      ...[...(this.childSessions?.values() || [])].map((child) => ignoreErrorAsync(() => (
-        this.evaluate({ tabId: target.tabId, sessionId: child.sessionId }, expression)
-      ))),
+      ...[...(this.childSessions?.values() || [])]
+        .filter((child) => isFrameTargetType(child.type))
+        .map((child) => ignoreErrorAsync(() => (
+          this.evaluate({ tabId: target.tabId, sessionId: child.sessionId }, expression)
+        ))),
     ];
     let timer;
     const expired = new Promise((resolve) => { timer = setTimeout(resolve, REF_CLEANUP_TIMEOUT_MS); });
@@ -3752,7 +3811,11 @@ export class CdpController {
       const script = PAGE_FINGERPRINT_EXTERNAL_SCRIPT;
       const page = await this.evaluateScoped(target, {}, script, scoped);
       const pageFp = page?.fingerprint;
-      const frameFp = [...(this.childSessions?.values() || [])].map((child) => child.url || '').sort().join(',');
+      const frameFp = [...(this.childSessions?.values() || [])]
+        .filter((child) => isFrameTargetType(child.type))
+        .map((child) => child.url || '')
+        .sort()
+        .join(',');
       const keys = [];
       let complete = Boolean(pageFp);
       if (complete && page.needsExternalFrames) {
