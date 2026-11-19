@@ -1163,6 +1163,8 @@ export function buildReadTextScript(ref) {
         if (!selectEl.selectedOptions) return selectEl.value == null ? '' : String(selectEl.value);
         return Array.from(selectEl.selectedOptions, (opt) => {
           const label = String(opt.label || opt.text || opt.textContent || '').trim();
+          const maskedLabel = maskSensitivePlainText(label);
+          if (maskedLabel !== label) return maskedLabel;
           const val = opt.value == null ? '' : String(opt.value);
           if (label && val && val !== label) return label + ' (value=' + val + ')';
           return label || val;

@@ -6462,8 +6462,19 @@ async function testPageReading() {
   };
   assert.strictEqual(
     new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(sensitiveSelect)).text,
-    '계좌번호: (filled, 14 chars) (value=a1)',
+    '계좌번호: (filled, 14 chars)',
     'select read masks sensitive option label',
+  );
+  const cardSelect = {
+    tagName: 'SELECT',
+    value: '1234567890123456',
+    selectedOptions: [{ value: '1234567890123456', label: '카드번호 1234-5678-9012-3456' }],
+    getAttribute(name) { return name === 'data-agy-ref' ? '5' : null; },
+  };
+  assert.strictEqual(
+    new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(cardSelect)).text,
+    '카드번호 (filled, 19 chars)',
+    'select read masks sensitive card option label and omits value',
   );
   const button = {
     tagName: 'BUTTON',
