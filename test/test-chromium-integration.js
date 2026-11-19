@@ -637,9 +637,19 @@ function startServer() {
       `);
       return;
     }
-    if (pathname === '/worker-fetch-marker' || pathname === '/sw-upstream') {
+    if (pathname === '/worker-fetch-marker' || pathname === '/sw-upstream' || pathname === '/frame-api') {
       res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
       res.end('ok');
+      return;
+    }
+    if (pathname === '/oopif-host') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html><iframe src="http://b.test:${req.socket.localPort}/oopif-frame"></iframe>`);
+      return;
+    }
+    if (pathname === '/oopif-frame') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end('<!doctype html><script>setTimeout(() => fetch("/frame-api?token=frame-secret"), 50);</script>');
       return;
     }
     const crossOriginPage = {
@@ -4672,7 +4682,7 @@ run('network: WebSocket 핸드셰이크 실패와 열린 연결을 쿼리 없이
   }),
 );
 
-async function withExtensionController(initialPath, scenario) {
+async function withExtensionController(initialPath, scenario, options = {}) {
   const extensionPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../extension');
   let userDataDir;
   let context;
@@ -4685,6 +4695,7 @@ async function withExtensionController(initialPath, scenario) {
         '--headless=new',
         `--disable-extensions-except=${extensionPath}`,
         `--load-extension=${extensionPath}`,
+        ...(options.args || []),
       ],
     });
     const [page] = context.pages();
@@ -4777,6 +4788,25 @@ run('service_worker: 활성화된 서비스 워커의 console.error와 내부 fe
         ctl.networkDetail().includes(`GET 200 ${origin}/sw-upstream`);
     }, base), '탐색 뒤 서비스 워커의 콘솔/네트워크 로그가 기록되지 않았습니다');
   }),
+);
+
+run('oopif: 교차 사이트 iframe의 fetch가 networkDetail에 상태 코드와 함께 기록되고 쿼리 비밀은 가려지며 프레임 문서 행은 중복되지 않는다 (#840)', () =>
+  withExtensionController('/quiet', async ({ page, extensionPage }) => {
+    const port = server.address().port;
+    const frameOrigin = `http://b.test:${port}`;
+    await page.goto(`http://a.test:${port}/oopif-host`);
+
+    await waitUntil(() => extensionPage.evaluate((origin) => {
+      const { ctl } = globalThis.__extWorkerTest;
+      return ctl.networkDetail().includes(`GET 200 ${origin}/frame-api`);
+    }, frameOrigin), '교차 사이트 iframe의 /frame-api 요청이 networkDetail에 기록되지 않았습니다');
+
+    const networkDetail = await extensionPage.evaluate(() => globalThis.__extWorkerTest.ctl.networkDetail());
+    assert.ok(networkDetail.includes(`GET 200 ${frameOrigin}/frame-api`), networkDetail);
+    assert.doesNotMatch(networkDetail, /token=/);
+    const frameDocRows = networkDetail.split('\n').filter((line) => line.includes(`${frameOrigin}/oopif-frame`));
+    assert.equal(frameDocRows.length, 1, `프레임 문서 요청이 중복 기록되었습니다:\n${networkDetail}`);
+  }, { args: ['--host-resolver-rules=MAP *.test 127.0.0.1'] }),
 );
 
 run('beginSession: 브라우저가 거부하는 CDP 명령을 보내지 않는다', async () => {

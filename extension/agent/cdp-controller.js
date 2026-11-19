@@ -2320,6 +2320,7 @@ export class CdpController {
     this.retiredExecutionContexts = new Set();
     this.networkLogs = [];
     this.networkRowLoaders = new WeakMap();
+    this.documentRequestSessions = new Map();
     this.mainDocumentLoaderId = null;
     this.downloads = [];
     this.childSessions = new Map();
@@ -2358,6 +2359,12 @@ export class CdpController {
     this.networkLogs.push(row);
     if (this.networkLogs.length > 80) this.networkLogs.shift();
     return row;
+  }
+
+  isDuplicateChildDocumentRequest(sessionId, isWorker, params) {
+    if (!sessionId || isWorker || params?.type !== 'Document' || !params?.requestId) return false;
+    const owner = this.documentRequestSessions?.get(params.requestId);
+    return owner !== undefined && owner !== sessionId;
   }
 
   noteRequestStart(requestId, type, row, { worker = false, sessionId = '' } = {}) {
@@ -2508,6 +2515,7 @@ export class CdpController {
           this.cachedSnapshot = null;
           const loaderId = params.frame.loaderId || '';
           this.mainDocumentLoaderId = loaderId;
+          this.documentRequestSessions?.clear();
           this.consoleLogs.length = 0;
           this.networkLogs = this.networkLogs.filter((row) => loaderId && this.networkRowLoaders.get(row) === loaderId);
           for (const [requestId, { row }] of this.pendingRequests) {
@@ -2587,18 +2595,30 @@ export class CdpController {
           const requestKey = networkRequestKey(source.sessionId, params?.requestId);
           if (this.discardedRequestIds.has(requestKey)) return;
           const childSession = source.sessionId ? this.childSessions.get(source.sessionId) : null;
+          if (source.sessionId && childSession?.type !== 'service_worker' && childSession?.documentLoaderId !== this.mainDocumentLoaderId) return;
           const isWorker = isWorkerTargetType(childSession?.type);
+          const url = redactNetUrl(params?.request?.url || '');
+          if (params?.type === 'Document') {
+            if (this.isDuplicateChildDocumentRequest(source.sessionId, isWorker, params)) {
+              if (requestKey) this.discardedRequestIds.add(requestKey);
+              return;
+            }
+            if (!isWorker && params?.requestId) {
+              if (!this.documentRequestSessions) this.documentRequestSessions = new Map();
+              this.documentRequestSessions.set(params.requestId, source.sessionId || '');
+            }
+          }
           const redirect = params?.redirectResponse;
           if (redirect) {
             const previous = this.pendingRequests?.get(requestKey)?.row;
             if (previous && this.networkLogs.includes(previous)) {
               previous.status = redirect.status || previous.status;
-              previous.redirectTo = redactNetUrl(params?.request?.url || '');
+              previous.redirectTo = url;
             }
           }
           const row = this.pushNetwork({
             method: params?.request?.method || 'GET',
-            url: redactNetUrl(params?.request?.url || ''),
+            url,
             status: '',
           });
           if (!source.sessionId && params?.loaderId) this.networkRowLoaders.set(row, params.loaderId);
@@ -2612,6 +2632,7 @@ export class CdpController {
           const requestKey = networkRequestKey(source.sessionId, params?.requestId);
           if (this.discardedRequestIds.has(requestKey)) return;
           const childSession = source.sessionId ? this.childSessions.get(source.sessionId) : null;
+          if (source.sessionId && childSession?.type !== 'service_worker' && childSession?.documentLoaderId !== this.mainDocumentLoaderId) return;
           const isWorker = isWorkerTargetType(childSession?.type);
           const url = redactNetUrl(params?.response?.url || '');
           const status = params?.response?.status || '';
@@ -2619,6 +2640,7 @@ export class CdpController {
           if (row && this.networkLogs.includes(row)) row.status = status;
           else if (row || this.mainDocumentLoaderId === null || isWorker ||
             (!source.sessionId && params?.loaderId && params.loaderId === this.mainDocumentLoaderId)) {
+            if (this.isDuplicateChildDocumentRequest(source.sessionId, isWorker, params)) return;
             const responseRow = this.pushNetwork({ method: '', url, status });
             if (!source.sessionId && params?.loaderId) this.networkRowLoaders.set(responseRow, params.loaderId);
           }
@@ -2627,6 +2649,11 @@ export class CdpController {
         if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
           const requestKey = networkRequestKey(source.sessionId, params?.requestId);
           if (this.discardedRequestIds.delete(requestKey)) return;
+          const childSession = source.sessionId ? this.childSessions.get(source.sessionId) : null;
+          if (source.sessionId && childSession?.type !== 'service_worker' && childSession?.documentLoaderId !== this.mainDocumentLoaderId) {
+            this.noteRequestDone(requestKey);
+            return;
+          }
           const row = this.pendingRequests?.get(requestKey)?.row;
           if (method === 'Network.loadingFailed') {
             const status = params?.errorText || 'failed';
@@ -2743,9 +2770,8 @@ export class CdpController {
           });
           const child = { tabId, sessionId };
           this.sendCommand(child, 'Runtime.enable').catch(logIgnored);
-          if (isWorker) {
-            this.sendCommand(child, 'Network.enable').catch(logIgnored);
-          } else {
+          this.sendCommand(child, 'Network.enable').catch(logIgnored);
+          if (!isWorker) {
             this.sendCommand(child, 'Page.enable').catch(logIgnored);
             this.sendCommand(child, 'Target.setAutoAttach', {
               autoAttach: true,

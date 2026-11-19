@@ -6913,6 +6913,124 @@ async function testObservationGaps() {
   assert.ok(childAttach, 'nested iframe sessions re-arm auto-attach');
   assert.strictEqual(childAttach.params.flatten, true);
   assert.strictEqual(childAttach.params.autoAttach, true);
+  assert.ok(
+    calls.some((call) => call.method === 'Network.enable' && call.sessionId === 'grand-child'),
+    'iframe child sessions enable Network',
+  );
+
+  listener({ tabId: 12 }, 'Network.requestWillBeSent', {
+    requestId: 'doc-1',
+    type: 'Document',
+    request: { method: 'GET', url: 'https://nested.example/c' },
+  });
+  listener({ tabId: 12 }, 'Network.responseReceived', {
+    requestId: 'doc-1',
+    type: 'Document',
+    response: { url: 'https://nested.example/c', status: 200 },
+  });
+  listener({ tabId: 12 }, 'Network.loadingFinished', { requestId: 'doc-1' });
+  listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.requestWillBeSent', {
+    requestId: 'doc-1',
+    type: 'Document',
+    request: { method: 'GET', url: 'https://nested.example/c' },
+  });
+  listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.responseReceived', {
+    requestId: 'doc-1',
+    type: 'Document',
+    response: { url: 'https://nested.example/c', status: 200 },
+  });
+  listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.loadingFinished', { requestId: 'doc-1' });
+  assert.strictEqual(
+    cdp.networkLogs.filter((row) => row.url === 'https://nested.example/c').length,
+    1,
+    'parent-reported frame document request is not duplicated by the iframe child session',
+  );
+
+  listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.requestWillBeSent', {
+    requestId: 'sub-1',
+    type: 'Fetch',
+    request: { method: 'GET', url: 'https://nested.example/frame-api?token=frame-secret' },
+  });
+  assert.strictEqual(cdp.inflight, 1, 'iframe subrequest counts as in-flight');
+  assert.strictEqual(cdp.blockingRequestCount({ since: 0, now: Date.now() }), 1, 'iframe subrequest counts toward settle');
+  listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.responseReceived', {
+    requestId: 'sub-1',
+    type: 'Fetch',
+    response: { url: 'https://nested.example/frame-api?token=frame-secret', status: 200 },
+  });
+  listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.loadingFinished', { requestId: 'sub-1' });
+  assert.strictEqual(cdp.inflight, 0);
+  assert.ok(cdp.networkDetail().includes('GET 200 https://nested.example/frame-api'));
+  assert.doesNotMatch(cdp.networkDetail(), /token=/);
+
+  listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.requestWillBeSent', {
+    requestId: 'sub-2',
+    type: 'Fetch',
+    request: { method: 'GET', url: 'https://nested.example/pending' },
+  });
+  assert.strictEqual(cdp.inflight, 1);
+  listener({ tabId: 12 }, 'Target.detachedFromTarget', { sessionId: 'grand-child' });
+  assert.strictEqual(cdp.inflight, 0, 'detaching an iframe child session clears its pending requests');
+
+  for (const [sessionId, requestId, url] of [
+    ['iframe-same-1', 'same-doc-1', 'https://nested.example/same'],
+    ['iframe-same-2', 'same-doc-2', 'https://nested.example/same'],
+    ['iframe-embed-1', 'embed-doc-1', 'https://nested.example/embed?id=1'],
+    ['iframe-embed-2', 'embed-doc-2', 'https://nested.example/embed?id=2'],
+  ]) {
+    listener({ tabId: 12 }, 'Target.attachedToTarget', {
+      sessionId,
+      targetInfo: { type: 'iframe', url },
+    });
+    listener({ tabId: 12 }, 'Network.requestWillBeSent', {
+      requestId,
+      type: 'Document',
+      request: { method: 'GET', url },
+    });
+    listener({ tabId: 12 }, 'Network.responseReceived', {
+      requestId,
+      type: 'Document',
+      response: { url, status: 200 },
+    });
+    listener({ tabId: 12 }, 'Network.loadingFinished', { requestId });
+    listener({ tabId: 12, sessionId }, 'Network.requestWillBeSent', {
+      requestId,
+      type: 'Document',
+      request: { method: 'GET', url },
+    });
+    listener({ tabId: 12, sessionId }, 'Network.responseReceived', {
+      requestId,
+      type: 'Document',
+      response: { url, status: 200 },
+    });
+    listener({ tabId: 12, sessionId }, 'Network.loadingFinished', { requestId });
+  }
+  listener({ tabId: 12, sessionId: 'iframe-embed-2' }, 'Network.responseReceived', {
+    requestId: 'embed-doc-2',
+    type: 'Document',
+    response: { url: 'https://nested.example/embed?id=2', status: 200 },
+  });
+  listener({ tabId: 12, sessionId: 'iframe-embed-2' }, 'Network.requestWillBeSent', {
+    requestId: 'embed-doc-3',
+    type: 'Document',
+    request: { method: 'GET', url: 'https://nested.example/embed?id=3' },
+  });
+  listener({ tabId: 12, sessionId: 'iframe-embed-2' }, 'Network.responseReceived', {
+    requestId: 'embed-doc-3',
+    type: 'Document',
+    response: { url: 'https://nested.example/embed?id=3', status: 200 },
+  });
+  listener({ tabId: 12, sessionId: 'iframe-embed-2' }, 'Network.loadingFinished', { requestId: 'embed-doc-3' });
+  assert.strictEqual(
+    cdp.networkLogs.filter((row) => row.url === 'https://nested.example/same').length,
+    2,
+    'two OOPIF iframes with the same src keep one document row each without duplicating parent-reported requests',
+  );
+  assert.strictEqual(
+    cdp.networkLogs.filter((row) => row.url === 'https://nested.example/embed').length,
+    3,
+    'distinct query-parameterized OOPIF iframe documents are not collapsed by redacted URL',
+  );
 
   listener({ tabId: 12 }, 'Network.requestWillBeSent', {
     requestId: 'req-1',
