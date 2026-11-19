@@ -584,6 +584,25 @@ ${Array.from({ length: 4 }, (_, i) => `<iframe id="blank-${i}" style="width:120p
 <main><p>Main host</p></main>
 ${Array.from({ length: 10 }, (_, i) => `<iframe id="blank-${i}" style="width:120px;height:40px"></iframe>`).join('\n')}
 </body></html>`,
+  '/empty-blanks-before-written': `<html><body>
+<main><p>Main host</p></main>
+${Array.from({ length: 10 }, (_, i) => `<iframe id="blank-empty-${i}" style="width:120px;height:40px"></iframe>`).join('\n')}
+<iframe id="blank-written-late" style="width:420px;height:180px"></iframe>
+<script>
+document.getElementById('blank-written-late').contentDocument.body.innerHTML =
+  '<p>LATE-BLANK-PHRASE</p><table><tr><td>LateBlankCell</td></tr></table>';
+</script>
+</body></html>`,
+  '/non-empty-blank-cap': `<html><body>
+<main><p>Main host</p></main>
+${Array.from({ length: 10 }, (_, i) => `<iframe id="blank-written-${i}" style="width:200px;height:60px"></iframe>`).join('\n')}
+<script>
+for (let i = 0; i < 10; i += 1) {
+  document.getElementById('blank-written-' + i).contentDocument.body.innerHTML =
+    '<p>NON-EMPTY-BLANK-' + i + '</p>';
+}
+</script>
+</body></html>`,
   '/real-frame-cap-hidden': `<html><body>
 <main><p>Main host</p></main>
 ${Array.from({ length: 8 }, (_, i) => `<iframe id="real-${i}" srcdoc="<p>Real ${i}</p>" style="width:120px;height:40px"></iframe>`).join('\n')}
@@ -6243,6 +6262,43 @@ run('빈 about:blank iframe 10개 페이지에서 없는 문구로 wait hidden�
     const read = await ctl.readText(TAB_ID, {});
     assert.equal(read.ok, true, JSON.stringify(read));
     assert.ok(!read.detail.includes('읽지 못한 프레임'), read.detail);
+  }));
+
+run('빈 about:blank iframe 10개 뒤에 있는 작성된 about:blank iframe도 상한을 소모하지 않아 read·find·wait 대상이 된다', () =>
+  withController('/empty-blanks-before-written', async ({ ctl }) => {
+    const visible = await ctl.waitFor(TAB_ID, { text: 'LATE-BLANK-PHRASE', timeoutMs: 1000 });
+    assert.equal(visible.ok, true, JSON.stringify(visible));
+    assert.equal(visible.detail, 'visible');
+
+    const hidden = await ctl.waitFor(TAB_ID, { text: 'LATE-BLANK-PHRASE', state: 'hidden', timeoutMs: 300 });
+    assert.equal(hidden.ok, false, JSON.stringify(hidden));
+    assert.equal(hidden.reason, 'timeout');
+
+    const found = await ctl.find(TAB_ID, { query: 'LATE-BLANK-PHRASE' });
+    assert.equal(found.ok, true, JSON.stringify(found));
+
+    const foundCell = await ctl.find(TAB_ID, { query: 'LateBlankCell' });
+    assert.equal(foundCell.ok, true, JSON.stringify(foundCell));
+
+    const read = await ctl.readText(TAB_ID, {});
+    assert.equal(read.ok, true, JSON.stringify(read));
+    assert.ok(read.detail.includes('LATE-BLANK-PHRASE'), read.detail);
+    assert.ok(read.detail.includes('LateBlankCell'), read.detail);
+    assert.ok(!read.detail.includes('읽지 못한 프레임'), read.detail);
+  }));
+
+run('내용이 있는 about:blank iframe이 상한(8)을 넘기면 건너뛴 프레임을 읽지 못한 프레임 안내와 wait hidden unreadFrames로 보고한다', () =>
+  withController('/non-empty-blank-cap', async ({ ctl }) => {
+    const read = await ctl.readText(TAB_ID, {});
+    assert.equal(read.ok, true, JSON.stringify(read));
+    assert.ok(read.detail.includes('NON-EMPTY-BLANK-0'), read.detail);
+    assert.ok(read.detail.includes('[읽지 못한 프레임: about:'), read.detail);
+
+    const hidden = await ctl.waitFor(TAB_ID, { text: 'NON-EMPTY-BLANK-9', state: 'hidden', timeoutMs: 300 });
+    assert.equal(hidden.ok, true, JSON.stringify(hidden));
+    assert.equal(hidden.unreadFrames?.length, 2, JSON.stringify(hidden));
+    assert.deepEqual(hidden.unreadFrames, ['about:', 'about:']);
+    assert.ok(hidden.detail.startsWith('hidden (읽은 프레임 기준)\n[읽지 못한 프레임: about:'), hidden.detail);
   }));
 
 run('Page.crash 이후 evaluate는 응답 시간 초과를 기다리지 않고 탭 렌더러 충돌로 즉시 실패한다', () =>

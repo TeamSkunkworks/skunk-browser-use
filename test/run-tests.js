@@ -18590,6 +18590,104 @@ async function testWaitHiddenReportsUnreadChildFrames() {
   console.log('✓ wait hidden reports unread child frames and leaves all-read / visible behavior unchanged.');
 }
 
+async function testEmptyBlankFramesDoNotConsumeBlankCap() {
+  console.log('\n[TEST] empty about:blank frames do not consume the blank cap and capped blanks are reported unread (#1059)...');
+
+  const createBlankController = (blankConfigs, { withSummary = true } = {}) => {
+    const ctl = new CdpController();
+    ctl.withSession = async (_tabId, fn) => fn({ tabId: 1 });
+    ctl.childSessions = new Map();
+    const treeFrames = blankConfigs.map((_, index) => ({ id: `blank-${index}`, url: 'about:blank' }));
+    let isolatedWorldCalls = 0;
+    ctl.sendCommand = async (_target, method, params) => {
+      if (method === 'Page.getFrameTree') {
+        return {
+          frameTree: {
+            frame: { id: 'root', url: 'https://main.example/' },
+            childFrames: treeFrames.map((frame) => ({ frame })),
+          },
+        };
+      }
+      if (method === 'Page.createIsolatedWorld') {
+        if (params.frameId === 'root') return { executionContextId: 1 };
+        isolatedWorldCalls += 1;
+        return { executionContextId: Number(params.frameId.split('-')[1]) + 100 };
+      }
+      throw new Error(`unexpected ${method}`);
+    };
+    ctl.evaluate = async (target, expression, options = {}) => {
+      if (!options.contextId || options.contextId === 1) {
+        if (expression.includes('accessibleNonEmpty')) {
+          if (!withSummary) return null;
+          const accessibleNonEmpty = blankConfigs.filter((cfg) => cfg.nonEmpty).length;
+          return {
+            accessibleEmpty: blankConfigs.length - accessibleNonEmpty,
+            accessibleNonEmpty,
+            inaccessibleBlank: 0,
+          };
+        }
+        return { present: false, matched: false };
+      }
+      const index = options.contextId - 100;
+      const cfg = blankConfigs[index];
+      if (expression.includes('isNonEmptyBlankDoc')) return Boolean(cfg?.nonEmpty);
+      return { present: Boolean(cfg?.hasTarget), text: cfg?.text || '' };
+    };
+    return { ctl, getIsolatedWorldCalls: () => isolatedWorldCalls };
+  };
+
+  const trailingWritten = createBlankController([
+    ...Array.from({ length: MAX_CHILD_FRAMES }, () => ({ nonEmpty: false })),
+    { nonEmpty: true, hasTarget: true, text: 'NINTH-BLANK-TEXT' },
+  ]);
+  const trailingOutcome = await trailingWritten.ctl.eachChildFrame({ tabId: 1 }, {
+    filter: (url) => Boolean(url),
+    concurrency: 1,
+  }, async (scope, meta) => ({
+    frameId: meta.frameId,
+    read: await trailingWritten.ctl.evaluate(scope.target, 'read', { contextId: scope.contextId }),
+  }));
+  assert.equal(trailingOutcome.visited, 1);
+  assert.deepStrictEqual(trailingOutcome.unread, []);
+  assert.equal(trailingOutcome.results[0].value.frameId, `blank-${MAX_CHILD_FRAMES}`);
+  assert.equal(trailingOutcome.results[0].value.read.text, 'NINTH-BLANK-TEXT');
+
+  const trailingHidden = await trailingWritten.ctl.waitFor(1, { text: 'TARGET', state: 'hidden', timeoutMs: 250 });
+  assert.deepStrictEqual(trailingHidden, { ok: false, reason: 'timeout' });
+
+  const allEmpty = createBlankController(Array.from({ length: 12 }, () => ({ nonEmpty: false })));
+  const allEmptyOutcome = await allEmpty.ctl.eachChildFrame({ tabId: 1 }, {
+    filter: (url) => Boolean(url),
+  }, async () => assert.fail('empty blank frame should not be visited'));
+  assert.equal(allEmptyOutcome.visited, 0);
+  assert.deepStrictEqual(allEmptyOutcome.unread, []);
+  assert.equal(allEmpty.getIsolatedWorldCalls(), 0);
+
+  const cappedNonEmpty = createBlankController(
+    Array.from({ length: MAX_CHILD_FRAMES + 2 }, (_, index) => ({
+      nonEmpty: true,
+      hasTarget: index === MAX_CHILD_FRAMES + 1,
+      text: `BLANK-${index}`,
+    })),
+    { withSummary: false },
+  );
+  const cappedOutcome = await cappedNonEmpty.ctl.eachChildFrame({ tabId: 1 }, {
+    filter: (url) => Boolean(url),
+    concurrency: 1,
+  }, async (_scope, meta) => meta.frameId);
+  assert.equal(cappedOutcome.visited, MAX_CHILD_FRAMES);
+  assert.deepStrictEqual(cappedOutcome.unread, ['about:blank', 'about:blank']);
+
+  const cappedHidden = await cappedNonEmpty.ctl.waitFor(1, { text: 'TARGET', state: 'hidden', timeoutMs: 300 });
+  assert.deepStrictEqual(cappedHidden, {
+    ok: true,
+    unreadFrames: ['about:', 'about:'],
+    detail: 'hidden (읽은 프레임 기준)\n[읽지 못한 프레임: about:, about:]',
+  });
+
+  console.log('✓ empty about:blank frames do not consume the blank cap and capped blanks are reported unread.');
+}
+
 async function testChildFrameElementsUseParentViewport() {
   console.log('\n[TEST] Child frame elements are classified against the parent viewport (#590)...');
 
@@ -19492,6 +19590,7 @@ const TEST_SUITES = [
     testChildFrameResolutionBudgetAndOrder,
     testQueryDistinctCrossOriginFrames,
     testWaitHiddenReportsUnreadChildFrames,
+    testEmptyBlankFramesDoNotConsumeBlankCap,
     testChildFrameElementsUseParentViewport,
     testOutOfProcessFrameOffsetUsesOwnerFrame,
     testHoverFrameOffsetApplied,

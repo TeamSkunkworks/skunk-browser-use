@@ -999,6 +999,59 @@ function readableFrameUrl(frameUrl) {
   return Boolean(frameUrl);
 }
 
+function isNonEmptyBlankDoc(doc) {
+  const root = doc?.body || doc?.documentElement;
+  if (!root) return false;
+  if (String(root.innerText ?? root.textContent ?? '').trim()) return true;
+  return Boolean(root.querySelector('input, textarea, select, button, a, img, svg, canvas, video, audio, iframe, frame, object, embed, [role], [tabindex], [contenteditable]'));
+}
+
+function blankFrameNonEmptyExpression() {
+  return `((${isNonEmptyBlankDoc.toString()})(document))`;
+}
+
+function blankFrameSummaryExpression() {
+  return `((isNonEmptyDoc) => {
+    let accessibleEmpty = 0;
+    let accessibleNonEmpty = 0;
+    let inaccessibleBlank = 0;
+    const isBlankUrl = (url) => !url || url === 'about:blank';
+    const seen = new Set();
+    const walk = (doc) => {
+      if (!doc || seen.has(doc)) return;
+      seen.add(doc);
+      const frames = doc.querySelectorAll ? doc.querySelectorAll('iframe, frame') : [];
+      for (const el of frames) {
+        let childDoc = null;
+        try {
+          childDoc = el.contentDocument;
+        } catch (_) {
+          childDoc = null;
+        }
+        const rawSrc = el.getAttribute('src');
+        const isBlankAttr = rawSrc === null || isBlankUrl(rawSrc.trim());
+        if (!childDoc) {
+          if (isBlankAttr && el.getAttribute('srcdoc') === null) inaccessibleBlank += 1;
+          continue;
+        }
+        let childUrl = '';
+        try {
+          childUrl = childDoc.URL || '';
+        } catch (_) {
+          childUrl = '';
+        }
+        if (isBlankUrl(childUrl)) {
+          if (isNonEmptyDoc(childDoc)) accessibleNonEmpty += 1;
+          else accessibleEmpty += 1;
+        }
+        walk(childDoc);
+      }
+    };
+    walk(document);
+    return { accessibleEmpty, accessibleNonEmpty, inaccessibleBlank };
+  })(${isNonEmptyBlankDoc.toString()})`;
+}
+
 function withTimeBudget(task, ms) {
   if (!ms) return task;
   let timer = null;
@@ -3587,8 +3640,16 @@ export class CdpController {
         const frameId = meta.ownerFrameId || meta.frameId;
         if (frameId && readingFrames.has(frameId)) return { skipped: true };
         if (frameId) readingFrames.add(frameId);
+        const isBlank = isBlankCandidate(cand);
+        if (isBlank) {
+          const nonEmpty = await this.evaluate(scope.target, blankFrameNonEmptyExpression(), {
+            contextId: scope.contextId,
+            ...commandOptions,
+          });
+          if (!nonEmpty) return { skipped: true, emptyBlank: true };
+        }
         const value = await visit(scope, meta);
-        return { ok: true, value, scope, meta, isBlank: isBlankCandidate(cand) };
+        return { ok: true, value, scope, meta, isBlank };
       };
       try {
         return await withTimeBudget(read(), timeoutMs);
@@ -3607,8 +3668,31 @@ export class CdpController {
     let blankSuccessCount = 0;
     let stopped = false;
 
+    const blankFrameCandidates = rawCandidates.filter(
+      (cand) => cand.type === 'frame' && isBlankCandidate(cand) && filter(cand.frameUrl),
+    );
+    let blankSummary = null;
+    if (blankFrameCandidates.length) {
+      try {
+        const summary = await this.evaluate(target, blankFrameSummaryExpression(), commandOptions);
+        if (summary && typeof summary.accessibleNonEmpty === 'number' && typeof summary.accessibleEmpty === 'number') {
+          const total = summary.accessibleEmpty + summary.accessibleNonEmpty;
+          blankSummary = {
+            accessibleNonEmpty: summary.accessibleNonEmpty,
+            exact: summary.inaccessibleBlank === 0 && total === blankFrameCandidates.length,
+          };
+        }
+      } catch (err) {
+        if (err?.isDeadlineExceeded || err?.isAborted) throw err;
+        blankSummary = null;
+      }
+    }
+
     const unknownChildUrl = (cand) => cand.type === 'childSession' && (!cand.frameUrl || cand.frameUrl === 'about:blank');
     const coveredChild = (cand) => cand.type === 'childSession' && seenSessions.has(cand.child.sessionId);
+    const blankKnownExhausted = () => Boolean(
+      blankSummary?.exact && blankSuccessCount >= blankSummary.accessibleNonEmpty,
+    );
 
     const pickNext = () => {
       while (nextIndex < rawCandidates.length) {
@@ -3619,6 +3703,7 @@ export class CdpController {
         if (coveredChild(cand)) continue;
         if (isBlankCandidate(cand) && filter(cand.frameUrl)) {
           if (blankSuccessCount >= MAX_CHILD_FRAMES) continue;
+          if (cand.type === 'frame' && blankKnownExhausted()) continue;
         } else if (realSuccessCount >= MAX_CHILD_FRAMES) {
           continue;
         }
@@ -3658,7 +3743,10 @@ export class CdpController {
         continue;
       }
       if (outcome.isBlank) {
-        if (blankCount >= MAX_CHILD_FRAMES) continue;
+        if (blankCount >= MAX_CHILD_FRAMES) {
+          unread.push(labelOf(cand));
+          continue;
+        }
         blankCount += 1;
       } else {
         if (realCount >= MAX_CHILD_FRAMES) {
@@ -3677,7 +3765,7 @@ export class CdpController {
         if (!unknownChildUrl(cand) && !filter(cand.frameUrl)) continue;
         if (cand.type === 'frame' && sessionFrames.has(cand.frame.id)) continue;
         if (coveredChild(cand)) continue;
-        if (isBlankCandidate(cand) && filter(cand.frameUrl)) continue;
+        if (isBlankCandidate(cand) && filter(cand.frameUrl) && cand.type === 'frame' && blankKnownExhausted()) continue;
         unread.push(labelOf(cand));
       }
     }
