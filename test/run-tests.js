@@ -20875,6 +20875,70 @@ async function testIframeAncestorCoverageCheck() {
   const rangeLabelRes = new Function('document', 'window', `return ${buildResolveAndClickScript(19)}`)(rangeLabelChildDoc, labelChildWin);
   assert.strictEqual(rangeLabelRes.ok, false);
   assert.strictEqual(rangeLabelRes.reason, 'covered');
+
+  let coveredTextarea;
+  const textareaLabel = {
+    tagName: 'LABEL',
+    scrollIntoView() {},
+    getBoundingClientRect: () => ({ x: 20, y: 10, width: 160, height: 240 }),
+    contains: (node) => node === coveredTextarea,
+  };
+  coveredTextarea = {
+    tagName: 'TEXTAREA',
+    getAttribute: () => null,
+    hasAttribute: () => false,
+    scrollIntoView() {},
+    focus() {},
+    getBoundingClientRect: () => ({ x: 20, y: 10, width: 120, height: 20 }),
+    labels: [textareaLabel],
+    style: {},
+  };
+  const textareaLabelChildDoc = {
+    defaultView: labelChildWin,
+    querySelector: (sel) => (sel === '[data-agy-ref="20"]' ? coveredTextarea : null),
+    elementFromPoint: (px, py) => {
+      if (px >= 20 && px < 180 && py >= 10 && py < 250) return textareaLabel;
+      return null;
+    },
+  };
+  coveredTextarea.ownerDocument = textareaLabelChildDoc;
+
+  const textareaLabelRes = new Function('document', 'window', `return ${buildResolveAndClickScript(20)}`)(textareaLabelChildDoc, labelChildWin);
+  assert.strictEqual(textareaLabelRes.ok, true);
+  assert.strictEqual(textareaLabelRes.x, 120);
+  assert.strictEqual(textareaLabelRes.y, 190);
+
+  let coveredSelect;
+  const selectLabel = {
+    tagName: 'LABEL',
+    scrollIntoView() {},
+    getBoundingClientRect: () => ({ x: 20, y: 10, width: 160, height: 240 }),
+    contains: (node) => node === coveredSelect,
+  };
+  coveredSelect = {
+    tagName: 'SELECT',
+    getAttribute: () => null,
+    hasAttribute: () => false,
+    scrollIntoView() {},
+    focus() {},
+    getBoundingClientRect: () => ({ x: 20, y: 10, width: 120, height: 20 }),
+    labels: [selectLabel],
+    style: {},
+  };
+  const selectLabelChildDoc = {
+    defaultView: labelChildWin,
+    querySelector: (sel) => (sel === '[data-agy-ref="21"]' ? coveredSelect : null),
+    elementFromPoint: (px, py) => {
+      if (px >= 20 && px < 180 && py >= 10 && py < 250) return selectLabel;
+      return null;
+    },
+  };
+  coveredSelect.ownerDocument = selectLabelChildDoc;
+
+  const selectLabelRes = new Function('document', 'window', `return ${buildResolveAndClickScript(21)}`)(selectLabelChildDoc, labelChildWin);
+  assert.strictEqual(selectLabelRes.ok, true);
+  assert.strictEqual(selectLabelRes.x, 120);
+  assert.strictEqual(selectLabelRes.y, 190);
 }
 
 async function testWebSocketNetworkLogs() {

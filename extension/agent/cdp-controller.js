@@ -607,7 +607,12 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
         || tag === 'TEXTAREA'
         || tag === 'AREA'
         || (tag === 'INPUT' && type === 'range');
-      const label = !(targetVisible && positionDependent)
+      const labelMeaningless = Boolean(host)
+        || tag === 'CANVAS'
+        || tag === 'AREA'
+        || (tag === 'INPUT' && type === 'range');
+      const useLabel = !targetVisible || !labelMeaningless;
+      const label = useLabel
         ? ((coverable ? findLabel(el, (candidate) => hitOwns(localHit, candidate)) : null)
           || (!targetVisible ? findLabel(el) : null))
         : null;
