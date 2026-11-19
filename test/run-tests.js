@@ -18738,6 +18738,45 @@ async function testIframeAncestorCoverageCheck() {
   const nestedRes = new Function('document', 'window', `return ${buildResolveAndClickScript(13)}`)(innerDoc, innerWin);
   assert.strictEqual(nestedRes.ok, false);
   assert.strictEqual(nestedRes.reason, 'covered');
+
+  let scrolledFrame;
+  const scrolledTopDoc = {
+    defaultView: { innerWidth: 1280, innerHeight: 720, getComputedStyle: () => ({ paddingLeft: '0px', paddingTop: '0px' }) },
+    elementFromPoint: (_px, py) => (py < 0 ? null : scrolledFrame),
+  };
+  scrolledFrame = {
+    offsetWidth: 400,
+    offsetHeight: 300,
+    clientLeft: 0,
+    clientTop: 0,
+    getBoundingClientRect: () => ({ x: 20, y: -150, width: 400, height: 300 }),
+    ownerDocument: scrolledTopDoc,
+  };
+  const scrolledChildWin = {
+    frameElement: scrolledFrame,
+    innerWidth: 400,
+    innerHeight: 300,
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+  };
+  const scrolledBtn = {
+    tagName: 'BUTTON',
+    getAttribute: () => null,
+    hasAttribute: () => false,
+    scrollIntoView() {},
+    focus() {},
+    getBoundingClientRect: () => ({ x: 20, y: 20, width: 120, height: 40 }),
+    style: {},
+  };
+  const scrolledChildDoc = {
+    defaultView: scrolledChildWin,
+    querySelector: (sel) => (String(sel).includes('14') ? scrolledBtn : null),
+    elementFromPoint: () => scrolledBtn,
+  };
+  scrolledBtn.ownerDocument = scrolledChildDoc;
+
+  const scrolledOutRes = new Function('document', 'window', `return ${buildResolveAndClickScript(14, { scroll: false })}`)(scrolledChildDoc, scrolledChildWin);
+  assert.strictEqual(scrolledOutRes.ok, false);
+  assert.strictEqual(scrolledOutRes.reason, 'out_of_view');
 }
 
 async function testWebSocketNetworkLogs() {
