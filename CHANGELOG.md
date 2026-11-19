@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 연결된 file input이 없는 드롭 영역에 `upload`를 실행하면 DOM에 붙이지 않은 임시 file input으로 파일을 읽어 대상 중심에 `dragenter`·`dragover`·`drop` 이벤트를 전달하되, `dragover`가 취소되지 않으면 `dragleave`만 전달하고 `drop`은 보내지 않은 채 페이지의 다른 input을 추정하지 않고 `drop_not_dispatched`를 반환하도록 수정했습니다. `drop`을 전달했지만 핸들러가 `preventDefault()`를 호출하지 않거나 전달 중에 `dataTransfer.files` 또는 `items[i].getAsFile()`·`webkitGetAsEntry()`로 파일을 읽지 않으면(`getData()`는 문자열만 반환하므로 파일 읽기로 치지 않음) `drop_unverified`를 반환합니다(`drop_unverified`는 페이지가 비동기로 파일을 이미 처리했을 수 있어 재시도 전 화면 상태를 확인해야 하며, 핸들러가 파일을 읽었더라도 실제 수락 여부는 검증할 수 없어 `detail`에는 핸들러가 파일을 읽었다는 사실만 보고하고 `acceptance_verified: false`를 함께 반환하며 드롭 이벤트가 버블링되어 `document` 수준 리스너도 파일을 받을 수 있습니다). (#835)
 - 설정 서랍에 호스트별 선호 메모(`siteNotes`, 최대 30개·메모당 400자)를 추가·수정·삭제하고 설정 백업에 포함할 수 있도록 하고, 대화형·예약 실행 모두 현재(전용) 탭 호스트가 정확히 일치할 때만 전역 지침 뒤에 `Site notes for <host>`로 붙이되 다른 사이트로 이동하면 그 스텝부터 해제·교체하며 비밀 값 가림을 적용하도록 했습니다. (#877)
 
 - 관찰 데이터(`describe`·`interactiveList`)와 `scrubSnapshotOutput`에 요소의 `title`·`alt`를 `placeholder`와 같은 방식으로 싣고 가리며, 일반 `<th aria-sort>` 정렬 상태와 함께 스톨 판정 서명에 반영해 이 속성만 바뀐 스텝도 무변화로 오인하지 않도록 수정했습니다. (#1122)
