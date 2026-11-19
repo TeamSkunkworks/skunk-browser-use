@@ -2361,6 +2361,12 @@ export class CdpController {
     return row;
   }
 
+  isDuplicateChildDocumentRequest(sessionId, isWorker, params) {
+    if (!sessionId || isWorker || params?.type !== 'Document' || !params?.requestId) return false;
+    const owner = this.documentRequestSessions?.get(params.requestId);
+    return owner !== undefined && owner !== sessionId;
+  }
+
   noteRequestStart(requestId, type, row, { worker = false, sessionId = '' } = {}) {
     if (!this.pendingRequests) this.pendingRequests = new Map();
     if (requestId && this.pendingRequests.has(requestId)) {
@@ -2593,23 +2599,13 @@ export class CdpController {
           const isWorker = isWorkerTargetType(childSession?.type);
           const url = redactNetUrl(params?.request?.url || '');
           if (params?.type === 'Document') {
-            const sessionKey = source.sessionId || '';
-            const owner = params?.requestId ? this.documentRequestSessions?.get(params.requestId) : undefined;
-            const duplicateFromParent = Boolean(
-              source.sessionId && !isWorker && (
-                (owner !== undefined && owner !== sessionKey) ||
-                (!childSession?.initialDocSeen && url && this.networkLogs.some((item) => item.url === url))
-              ),
-            );
-            if (duplicateFromParent) {
-              if (childSession) childSession.initialDocSeen = true;
+            if (this.isDuplicateChildDocumentRequest(source.sessionId, isWorker, params)) {
               if (requestKey) this.discardedRequestIds.add(requestKey);
               return;
             }
-            if (childSession && !isWorker) childSession.initialDocSeen = true;
             if (!isWorker && params?.requestId) {
               if (!this.documentRequestSessions) this.documentRequestSessions = new Map();
-              this.documentRequestSessions.set(params.requestId, sessionKey);
+              this.documentRequestSessions.set(params.requestId, source.sessionId || '');
             }
           }
           const redirect = params?.redirectResponse;
@@ -2644,12 +2640,7 @@ export class CdpController {
           if (row && this.networkLogs.includes(row)) row.status = status;
           else if (row || this.mainDocumentLoaderId === null || isWorker ||
             (!source.sessionId && params?.loaderId && params.loaderId === this.mainDocumentLoaderId)) {
-            if (source.sessionId && !isWorker && params?.type === 'Document') {
-              const owner = params?.requestId ? this.documentRequestSessions?.get(params.requestId) : undefined;
-              if ((owner !== undefined && owner !== source.sessionId) || this.networkLogs.some((item) => item.url === url)) {
-                return;
-              }
-            }
+            if (this.isDuplicateChildDocumentRequest(source.sessionId, isWorker, params)) return;
             const responseRow = this.pushNetwork({ method: '', url, status });
             if (!source.sessionId && params?.loaderId) this.networkRowLoaders.set(responseRow, params.loaderId);
           }
