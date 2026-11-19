@@ -6252,6 +6252,20 @@ run('표 추출 모달 iframe: 열린 modal이 있으면 배경 iframe의 표를
     assert.deepStrictEqual(result, { ok: false, reason: 'no_table' });
   }));
 
+run('표 추출 모달 내부 iframe: 열린 modal(role=dialog aria-modal) 안의 같은 출처 iframe 표를 추출한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(
+      '<table><tr><th>Outside</th></tr><tr><td>Background</td></tr></table>'
+      + '<div role="dialog" aria-modal="true" style="position:fixed;inset:0;background:rgba(0,0,0,0.4)">'
+      + '<iframe srcdoc="<table><tr><th>ModalCol</th><th>Value</th></tr><tr><td>InnerRow</td><td>99</td></tr></table>" style="width:420px;height:220px"></iframe>'
+      + '</div>',
+    );
+    const result = await ctl.extractTable(TAB_ID, {});
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepStrictEqual(tableRows(result.detail), [['ModalCol', 'Value'], ['InnerRow', '99']]);
+    assert.ok(endsTable(result.detail), result.detail);
+  }));
+
 run('업로드: multiple이 아닌 input에 여러 파일은 거절하고 accept에 맞지 않는 파일은 설정하지 않는다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent('<input id="single" type="file"><input id="multi" type="file" multiple><input id="pdf" type="file" accept=".pdf">');
