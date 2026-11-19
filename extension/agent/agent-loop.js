@@ -2037,6 +2037,7 @@ export class AgentLoop {
       lastResults,
       screenToModel: this.screenToModel,
       screenshot,
+      screenMeta: screenshot ? this.cdpController.getModelShotInfo?.(this.targetTabId) || undefined : undefined,
       mcp: this.mcp ? true : undefined,
       mcpGoal: this.mcpGoal ? true : undefined,
       allowedHosts: this.mcpGoal ? this.mcpAllowedHosts : undefined,

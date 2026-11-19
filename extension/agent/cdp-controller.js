@@ -2437,6 +2437,7 @@ export class CdpController {
     this.dragIntercept = null;
     this._crashWaiters = new Set();
     this.sessionCrashed = false;
+    this.modelShots = new Map();
   }
 
   retireExecutionContext(id) {
@@ -3354,8 +3355,9 @@ export class CdpController {
           returnByValue: true,
         }, this.panelShotTimeoutMs);
         if (visibility?.result?.value === 'hidden') return '';
-        const clip = await this.#captureViewportClip(target, PANEL_SHOT_MAX_SIDE);
-        if (!clip) return '';
+        const meta = await this.#captureViewportMeta(target, PANEL_SHOT_MAX_SIDE);
+        if (!meta) return '';
+        const clip = meta.clip;
         for (const quality of [40, 25]) {
           const shot = await this.sendCommand(target, 'Page.captureScreenshot', {
             format: 'jpeg',
@@ -3379,7 +3381,7 @@ export class CdpController {
     });
   }
 
-  async #captureViewportClip(target, maxSide) {
+  async #captureViewportMeta(target, maxSide) {
     const [metrics, dprResult] = await Promise.all([
       this.sendCommand(target, 'Page.getLayoutMetrics', {}, this.panelShotTimeoutMs),
       this.sendCommand(target, 'Runtime.evaluate', {
@@ -3399,21 +3401,58 @@ export class CdpController {
       ? evaluatedDpr
       : (Number.isFinite(layoutDpr) && layoutDpr > 0 ? layoutDpr : 1);
     const scale = Math.min(1, maxSide / (Math.max(width, height) * dpr));
-    return { x: view.pageX || 0, y: view.pageY || 0, width, height, scale };
+    const imageScale = dpr * scale;
+    return {
+      clip: { x: view.pageX || 0, y: view.pageY || 0, width, height, scale },
+      imageScale,
+      imageWidth: Math.round(width * imageScale),
+      imageHeight: Math.round(height * imageScale),
+      viewportWidth: width,
+      viewportHeight: height,
+    };
+  }
+
+  getModelShotInfo(tabId) {
+    return this.modelShots?.get(tabId) || null;
+  }
+
+  modelPointToCss(tabId, x, y) {
+    if (!isClickCoordinate(x) || !isClickCoordinate(y)) return null;
+    const nx = Number(x);
+    const ny = Number(y);
+    const shot = this.modelShots?.get(tabId);
+    const scale = Number.isFinite(shot?.scale) && shot.scale > 0 ? shot.scale : 1;
+    return {
+      requestedX: nx,
+      requestedY: ny,
+      cssX: Math.round(nx / scale),
+      cssY: Math.round(ny / scale),
+      scale,
+    };
   }
 
   async captureModelShot(tabId) {
     return this.withSession(tabId, async (target) => {
       try {
-        const clip = await this.#captureViewportClip(target, MODEL_SCREEN_MAX_SIDE);
-        if (!clip) return '';
+        const meta = await this.#captureViewportMeta(target, MODEL_SCREEN_MAX_SIDE);
+        if (!meta) return '';
         const shot = await this.sendCommand(target, 'Page.captureScreenshot', {
           format: 'jpeg',
           quality: MODEL_SCREEN_JPEG_QUALITY,
           captureBeyondViewport: false,
-          clip,
+          clip: meta.clip,
         }, this.panelShotTimeoutMs);
-        return shot?.data || '';
+        const data = shot?.data || '';
+        if (data) {
+          this.modelShots.set(tabId, {
+            scale: meta.imageScale,
+            imageWidth: meta.imageWidth,
+            imageHeight: meta.imageHeight,
+            viewportWidth: meta.viewportWidth,
+            viewportHeight: meta.viewportHeight,
+          });
+        }
+        return data;
       } catch (_) {
         return '';
       }
@@ -4436,9 +4475,10 @@ export class CdpController {
   }
 
   async dispatchClickInView(target, x, y, options = {}) {
-    if (!isClickCoordinate(x) || !isClickCoordinate(y)) return { ok: false, reason: 'bad_point' };
-    const px = Math.round(Number(x));
-    const py = Math.round(Number(y));
+    const point = this.modelPointToCss(target?.tabId, x, y);
+    if (!point) return { ok: false, reason: 'bad_point' };
+    const px = point.cssX;
+    const py = point.cssY;
     let viewport = null;
     try {
       viewport = await this.evaluate(target, '({ width: innerWidth, height: innerHeight })');
@@ -4451,7 +4491,15 @@ export class CdpController {
     if (px < 0 || py < 0 || px >= viewport.width || py >= viewport.height) {
       return { ok: false, reason: 'out_of_view' };
     }
-    return this.dispatchClick(target, px, py, options);
+    const result = await this.dispatchClick(target, px, py, options);
+    if (!result?.ok) return result;
+    return {
+      ...result,
+      requestedX: point.requestedX,
+      requestedY: point.requestedY,
+      cssX: px,
+      cssY: py,
+    };
   }
 
   async click(tabId, { ref, frameId, sessionId, x, y, button, clickCount, modifiers }) {
@@ -4477,6 +4525,7 @@ export class CdpController {
     return this.withSession(tabId, async (target) => {
       let x1;
       let y1;
+      let startPoint = null;
       let inputTarget = target;
       if (params.ref) {
         const start = await this.resolveRefPoint(target, params);
@@ -4485,11 +4534,14 @@ export class CdpController {
         y1 = start.y;
         inputTarget = start.inputTarget || target;
       } else {
-        x1 = Number(params.x);
-        y1 = Number(params.y);
+        startPoint = this.modelPointToCss(tabId, params.x, params.y);
+        if (!startPoint) return { ok: false, reason: 'bad_point' };
+        x1 = startPoint.cssX;
+        y1 = startPoint.cssY;
       }
       let x2;
       let y2;
+      let endPoint = null;
       if (params.toRef) {
         const end = await this.resolveRefPoint(target, {
           ref: params.toRef,
@@ -4511,13 +4563,30 @@ export class CdpController {
           y1 = settled.y;
         }
       } else {
-        x2 = Number(params.toX);
-        y2 = Number(params.toY);
+        endPoint = this.modelPointToCss(tabId, params.toX, params.toY);
+        if (!endPoint) return { ok: false, reason: 'bad_point' };
+        x2 = endPoint.cssX;
+        y2 = endPoint.cssY;
       }
       if (![x1, y1, x2, y2].every((value) => Number.isFinite(value))) {
         return { ok: false, reason: 'bad_point' };
       }
-      return this.dispatchDrag(inputTarget, x1, y1, x2, y2);
+      const result = await this.dispatchDrag(inputTarget, x1, y1, x2, y2);
+      if (!result?.ok) return result;
+      const coords = {};
+      if (startPoint) {
+        coords.requestedX = startPoint.requestedX;
+        coords.requestedY = startPoint.requestedY;
+        coords.cssX = startPoint.cssX;
+        coords.cssY = startPoint.cssY;
+      }
+      if (endPoint) {
+        coords.requestedToX = endPoint.requestedX;
+        coords.requestedToY = endPoint.requestedY;
+        coords.toCssX = endPoint.cssX;
+        coords.toCssY = endPoint.cssY;
+      }
+      return Object.keys(coords).length ? { ...result, ...coords } : result;
     });
   }
 
@@ -4687,9 +4756,10 @@ export class CdpController {
   }
 
   async inspectPoint(tabId, { x, y }) {
-    const nx = Number(x);
-    const ny = Number(y);
-    if (!Number.isFinite(nx) || !Number.isFinite(ny)) return null;
+    const point = this.modelPointToCss(tabId, x, y);
+    if (!point) return null;
+    const nx = point.cssX;
+    const ny = point.cssY;
     try {
       return await this.withSession(tabId, async (target) => {
         const res = await this.evaluate(target, `(() => {
