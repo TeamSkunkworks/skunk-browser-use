@@ -19436,7 +19436,7 @@ async function testQueryDistinctCrossOriginFrames() {
     };
     const unreadUnknown = await readFrames(unavailable);
     assert.deepEqual(unreadUnknown.seen, []);
-    assert.deepEqual(unreadUnknown.outcome.unread, [initialUrl || 'unknown-session']);
+    assert.deepEqual(unreadUnknown.outcome.unread, [initialUrl ? 'about:blank #1' : 'unknown-session']);
   }
 
   const drifted = await readFrames(frameController({
@@ -19518,7 +19518,7 @@ async function testQueryDistinctCrossOriginFrames() {
       frameUrl(MAX_CHILD_FRAMES),
       frameUrl(MAX_CHILD_FRAMES + 1),
       frameUrl(MAX_CHILD_FRAMES + 2),
-      initialUrl || 'unknown-session',
+      initialUrl ? 'about:blank #1' : 'unknown-session',
     ]);
   }
 
@@ -19792,14 +19792,14 @@ async function testEmptyBlankFramesDoNotConsumeBlankCap() {
     concurrency: 1,
   }, async (_scope, meta) => meta.frameId);
   assert.equal(cappedOutcome.visited, MAX_CHILD_FRAMES);
-  assert.deepStrictEqual(cappedOutcome.unread, ['about:blank', 'about:blank']);
+  assert.deepStrictEqual(cappedOutcome.unread, ['about:blank #9', 'about:blank #10']);
   assert.equal(cappedOutcome.uncertainBlankCount, 0);
 
   const cappedHidden = await cappedNonEmpty.ctl.waitFor(1, { text: 'TARGET', state: 'hidden', timeoutMs: 300 });
   assert.deepStrictEqual(cappedHidden, {
     ok: true,
-    unreadFrames: ['about:', 'about:'],
-    detail: 'hidden (읽은 프레임 기준)\n[읽지 못한 프레임: about:, about:]',
+    unreadFrames: ['about:blank #9', 'about:blank #10'],
+    detail: 'hidden (읽은 프레임 기준)\n[읽지 못한 프레임: about:blank #9, about:blank #10]',
   });
 
   const nonEmptyThenEmpty = createBlankController([
@@ -19811,13 +19811,13 @@ async function testEmptyBlankFramesDoNotConsumeBlankCap() {
     concurrency: 1,
   }, async (_scope, meta) => meta.frameId);
   assert.equal(nonEmptyThenEmptyOutcome.visited, MAX_CHILD_FRAMES);
-  assert.deepStrictEqual(nonEmptyThenEmptyOutcome.unread, ['about:blank']);
+  assert.deepStrictEqual(nonEmptyThenEmptyOutcome.unread, ['about:blank #9']);
 
   const nonEmptyThenEmptyHidden = await nonEmptyThenEmpty.ctl.waitFor(1, { text: 'TARGET', state: 'hidden', timeoutMs: 300 });
   assert.deepStrictEqual(nonEmptyThenEmptyHidden, {
     ok: true,
-    unreadFrames: ['about:'],
-    detail: 'hidden (읽은 프레임 기준)\n[읽지 못한 프레임: about:]',
+    unreadFrames: ['about:blank #9'],
+    detail: 'hidden (읽은 프레임 기준)\n[읽지 못한 프레임: about:blank #9]',
   });
 
   const nullSummaryEmptyTotal = MAX_BLANK_FRAME_PROBES + 8;
@@ -19853,7 +19853,7 @@ async function testEmptyBlankFramesDoNotConsumeBlankCap() {
   }, async (_scope, meta) => meta.frameId);
   assert.equal(timeoutThenEightOutcome.visited, MAX_CHILD_FRAMES);
   assert.equal(timeoutThenEightOutcome.hasReadFailure, true);
-  assert.deepStrictEqual(timeoutThenEightOutcome.unread, ['about:blank']);
+  assert.deepStrictEqual(timeoutThenEightOutcome.unread, ['about:blank #1']);
   assert.deepStrictEqual(
     timeoutThenEightOutcome.results.map((entry) => entry.value),
     Array.from({ length: MAX_CHILD_FRAMES }, (_, index) => `blank-${index + 1}`),
@@ -19909,6 +19909,115 @@ async function testEmptyBlankFramesDoNotConsumeBlankCap() {
   assert.equal(manyEmptyThenOneOutcome.results[0].value.read.text, 'TRAILING-CONTENT');
   assert.ok(manyEmptyThenOneContent.getIsolatedWorldCalls() <= MAX_BLANK_FRAME_PROBES, `expected at most ${MAX_BLANK_FRAME_PROBES} isolated world calls, got ${manyEmptyThenOneContent.getIsolatedWorldCalls()}`);
   assert.equal(manyEmptyThenOneContent.getIsolatedWorldCalls(), 31);
+
+  const childSessionBlankTotal = MAX_BLANK_FRAME_PROBES + 3;
+  const childSessionBlankCtl = new CdpController();
+  childSessionBlankCtl.childSessions = new Map(
+    Array.from({ length: childSessionBlankTotal }, (_, index) => [
+      `blank-session-${index}`,
+      { type: 'iframe', sessionId: `blank-session-${index}`, url: 'about:blank' },
+    ]),
+  );
+  childSessionBlankCtl.sendCommand = async (target, method) => {
+    if (method === 'Page.getFrameTree') {
+      if (target.sessionId) return { frameTree: { frame: { id: `frame-${target.sessionId}`, url: 'about:blank' } } };
+      return { frameTree: { frame: { id: 'root', url: 'https://example.com/' }, childFrames: [] } };
+    }
+    return {};
+  };
+  childSessionBlankCtl.evaluate = async () => false;
+  const childSessionBlankOutcome = await childSessionBlankCtl.eachChildFrame({ tabId: 1 }, {
+    filter: (url) => Boolean(url),
+    concurrency: 1,
+  }, async () => assert.fail('empty childSession blank frame should not be visited'));
+  assert.equal(childSessionBlankOutcome.visited, 0);
+  assert.deepStrictEqual(childSessionBlankOutcome.unread, []);
+  assert.equal(childSessionBlankOutcome.uncertainBlankCount, 3);
+
+  const cappedReadText = await cappedNonEmpty.ctl.readFrameTexts({ tabId: 1 });
+  assert.ok(cappedReadText.includes('[읽지 못한 프레임: about:blank #9, about:blank #10]'), cappedReadText);
+
+  const lateBlankCtl = new CdpController();
+  lateBlankCtl.childSessions = new Map([
+    ['late-blank-session', { type: 'iframe', sessionId: 'late-blank-session', url: 'https://example.com/loading' }],
+  ]);
+  lateBlankCtl.sendCommand = async (target, method) => {
+    if (method === 'Page.getFrameTree') {
+      if (target.sessionId) return { frameTree: { frame: { id: 'late-blank-frame', url: 'about:blank' } } };
+      return { frameTree: { frame: { id: 'root', url: 'https://example.com/' }, childFrames: [] } };
+    }
+    return {};
+  };
+  lateBlankCtl.evaluate = async () => true;
+  const lateBlankLabels = [];
+  const lateBlankOutcome = await lateBlankCtl.eachChildFrame({ tabId: 1 }, {
+    filter: (url) => Boolean(url),
+    concurrency: 1,
+  }, async (_scope, meta) => {
+    lateBlankLabels.push(meta.label);
+    throw new Error('late blank read failed');
+  });
+  assert.deepStrictEqual(lateBlankLabels, ['about:blank #1']);
+  assert.deepStrictEqual(lateBlankOutcome.unread, ['about:blank #1']);
+
+  const twoLateBlankCtl = new CdpController();
+  twoLateBlankCtl.childSessions = new Map([
+    ['late-blank-1', { type: 'iframe', sessionId: 'late-blank-1', url: 'https://example.com/loading-1' }],
+    ['late-blank-2', { type: 'iframe', sessionId: 'late-blank-2', url: 'https://example.com/loading-2' }],
+  ]);
+  twoLateBlankCtl.sendCommand = async (target, method) => {
+    if (method === 'Page.getFrameTree') {
+      if (target.sessionId) {
+        return { frameTree: { frame: { id: `frame-${target.sessionId}`, url: 'about:blank' } } };
+      }
+      return {
+        frameTree: {
+          frame: { id: 'root', url: 'https://example.com/' },
+          childFrames: [{ frame: { id: 'initial-blank', url: 'about:blank' } }],
+        },
+      };
+    }
+    if (method === 'Page.createIsolatedWorld') {
+      return { executionContextId: 1 };
+    }
+    return {};
+  };
+  twoLateBlankCtl.evaluate = async () => true;
+  const twoLateBlankLabels = [];
+  const twoLateBlankOutcome = await twoLateBlankCtl.eachChildFrame({ tabId: 1 }, {
+    filter: (url) => Boolean(url),
+    concurrency: 1,
+  }, async (_scope, meta) => {
+    twoLateBlankLabels.push(meta.label);
+    if (meta.sessionId) throw new Error('late blank read failed');
+    return 'ok';
+  });
+  assert.deepStrictEqual(twoLateBlankLabels, ['about:blank #2', 'about:blank #3', 'about:blank #1']);
+  assert.deepStrictEqual(twoLateBlankOutcome.unread, ['about:blank #2', 'about:blank #3']);
+
+  const findBlankCtl = new CdpController();
+  findBlankCtl.withSession = async (tabId, fn) => fn({ tabId });
+  findBlankCtl.scopeFor = async (target) => ({ target, contextId: undefined });
+  findBlankCtl.evaluateScoped = async () => ({ ok: false, reason: 'not_found' });
+  findBlankCtl.childSessions = new Map(
+    Array.from({ length: MAX_BLANK_FRAME_PROBES + 3 }, (_, index) => [
+      `find-blank-${index}`,
+      { type: 'iframe', sessionId: `find-blank-${index}`, url: 'about:blank' },
+    ]),
+  );
+  findBlankCtl.sendCommand = async (target, method) => {
+    if (method === 'Page.getFrameTree') {
+      if (target.sessionId) return { frameTree: { frame: { id: `frame-${target.sessionId}`, url: 'about:blank' } } };
+      return { frameTree: { frame: { id: 'root', url: 'https://example.com/' }, childFrames: [] } };
+    }
+    return {};
+  };
+  findBlankCtl.evaluate = async () => false;
+  const findBlankResult = await findBlankCtl.find(1, { query: 'missing' });
+  assert.strictEqual(findBlankResult.ok, false);
+  assert.strictEqual(findBlankResult.reason, 'not_found');
+  assert.strictEqual(findBlankResult.uncertainBlankCount, 3);
+  assert.strictEqual(findBlankResult.detail, '[about:blank 프레임 3개 확인 못 함]');
 
   console.log('✓ empty about:blank frames do not consume the blank cap and capped blanks are reported unread.');
 }

@@ -1121,9 +1121,15 @@ function readableFrameUrl(frameUrl) {
   return Boolean(frameUrl);
 }
 
+function redactFrameLabel(label) {
+  const text = String(label || '');
+  if (/^about:blank #\d+$/.test(text)) return text;
+  return redactNetUrl(text);
+}
+
 function unreadFrameNotes(unread, uncertainBlankCount = 0) {
   const notes = [];
-  if (unread?.length) notes.push(`[읽지 못한 프레임: ${unread.map((url) => redactNetUrl(url)).join(', ')}]`);
+  if (unread?.length) notes.push(`[읽지 못한 프레임: ${unread.map((url) => redactFrameLabel(url)).join(', ')}]`);
   if (uncertainBlankCount > 0) notes.push(`[about:blank 프레임 ${uncertainBlankCount}개 확인 못 함]`);
   return notes;
 }
@@ -3978,8 +3984,23 @@ export class CdpController {
     }
     const isBlankCandidate = (cand) => !cand.frameUrl || cand.frameUrl === 'about:blank';
     rawCandidates.sort((a, b) => Number(isBlankCandidate(a)) - Number(isBlankCandidate(b)));
+    let blankOrder = 0;
+    const ensureBlankOrder = (cand) => {
+      if (!cand.blankOrder && isBlankCandidate(cand)) {
+        blankOrder += 1;
+        cand.blankOrder = blankOrder;
+      }
+    };
+    for (const cand of rawCandidates) {
+      ensureBlankOrder(cand);
+    }
 
-    const labelOf = (cand) => cand.frameUrl || cand.frame?.id || cand.child?.sessionId || 'frame';
+    const labelOf = (cand) => {
+      if (cand.blankOrder && (cand.frameUrl === 'about:blank' || (!cand.frameUrl && cand.type === 'frame'))) {
+        return `about:blank #${cand.blankOrder}`;
+      }
+      return cand.frameUrl || cand.frame?.id || cand.child?.sessionId || 'frame';
+    };
 
     const childScope = (sessionId) => ({ target: { tabId: target.tabId, sessionId }, contextId: undefined });
 
@@ -3989,13 +4010,14 @@ export class CdpController {
         const mainFrame = await this.childMainFrame(scope.target, commandOptions);
         if (!mainFrame && unknownChildUrl(cand)) throw new Error('frame URL unavailable');
         if (mainFrame?.url) cand.frameUrl = cand.child.url = mainFrame.url;
+        ensureBlankOrder(cand);
         if (mainFrame?.id && !frameParents.has(mainFrame.id)) {
           const parentId = mainFrame.parentId || tree?.frameTree?.frame?.id;
           if (parentId) frameParents.set(mainFrame.id, parentId);
         }
         return {
           scope,
-          meta: { frameId: '', ownerFrameId: mainFrame?.id || '', sessionId: cand.child.sessionId, url: cand.frameUrl },
+          meta: { frameId: '', ownerFrameId: mainFrame?.id || '', sessionId: cand.child.sessionId, url: cand.frameUrl, label: labelOf(cand) },
         };
       }
       try {
@@ -4007,7 +4029,7 @@ export class CdpController {
         if (!contextId) throw new Error('no frame context');
         return {
           scope: { target, contextId },
-          meta: { frameId: cand.frame.id, sessionId: '', url: cand.frameUrl, frameParents },
+          meta: { frameId: cand.frame.id, sessionId: '', url: cand.frameUrl, label: labelOf(cand), frameParents },
         };
       } catch (err) {
         if (err?.isDeadlineExceeded || err?.isAborted) throw err;
@@ -4016,7 +4038,7 @@ export class CdpController {
         seenSessions.add(child.sessionId);
         return {
           scope: childScope(child.sessionId),
-          meta: { frameId: cand.frame.id, sessionId: child.sessionId, url: cand.frameUrl },
+          meta: { frameId: cand.frame.id, sessionId: child.sessionId, url: cand.frameUrl, label: labelOf(cand) },
         };
       }
     };
@@ -4145,13 +4167,13 @@ export class CdpController {
         if (!unknownChildUrl(cand) && !filter(cand.frameUrl)) continue;
         if (cand.type === 'frame' && sessionFrames.has(cand.frame.id)) continue;
         if (coveredChild(cand)) continue;
-        if (isBlankCandidate(cand) && filter(cand.frameUrl) && cand.type === 'frame') {
+        if (isBlankCandidate(cand) && filter(cand.frameUrl)) {
           uncertainBlankCount += 1;
           continue;
         }
         const label = labelOf(cand);
         unread.push(label);
-        if (!(isBlankCandidate(cand) && filter(cand.frameUrl))) capSkipped.push(label);
+        capSkipped.push(label);
       }
     }
 
@@ -4458,7 +4480,7 @@ export class CdpController {
       refBases: [],
       knownRoles: frameRoles?.get(scope.contextId ?? scope.target.sessionId),
     }));
-    const unread = rawUnread.map((label) => redactNetUrl(label));
+    const unread = rawUnread.map((label) => redactFrameLabel(label));
 
     const contexts = new Map();
     const jobs = results.map((item) => ({ ...item.value, frameParents, contexts, viewport: snapshot.viewport }));
@@ -4475,11 +4497,11 @@ export class CdpController {
     for (const job of jobs) {
       if (job.inner?.customRoleIncomplete) snapshot.customRoleIncomplete = true;
       if (job.failed) {
-        unread.push(redactNetUrl(job.meta.url || job.meta.frameId || job.meta.sessionId || 'frame'));
+        unread.push(redactFrameLabel(job.meta.label || job.meta.url || job.meta.frameId || job.meta.sessionId || 'frame'));
         continue;
       }
       if (job.offset?.clippingUnknown) {
-        const label = redactNetUrl(job.meta.url || job.meta.frameId || job.meta.sessionId || 'frame');
+        const label = redactFrameLabel(job.meta.label || job.meta.url || job.meta.frameId || job.meta.sessionId || 'frame');
         if (!unread.includes(label)) unread.push(label);
       }
       this.absorbFrameElements(snapshot, job.inner, job.offset, { frameId: job.meta.frameId, sessionId: job.meta.sessionId, frameContext: job.frameContext });
@@ -5371,12 +5393,14 @@ export class CdpController {
       let raw = await this.evaluateScoped(target, scopeOptions, expression, scoped);
       if (!ref && !raw?.ok && raw?.reason === 'no_table') {
         if (!raw?.hasActiveModal) {
-          raw = await this.findInChildFrames(target, expression) || raw;
+          const childRaw = await this.findInChildFrames(target, expression);
+          if (childRaw?.ok) raw = childRaw;
         } else {
-          raw = await this.findInChildFrames(target, async (_scope, meta) => {
+          const childRaw = await this.findInChildFrames(target, async (_scope, meta) => {
             if (meta.sessionId || !meta.frameId) return null;
             return (await this.isFrameInActiveModal(target, meta.frameId, meta.frameParents)) ? expression : null;
-          }) || raw;
+          });
+          if (childRaw?.ok) raw = childRaw;
         }
       }
       return formatExtractedTable(raw, { format: kind, maxRows: pageRows, maxLength: pageLength, cursor });
@@ -5464,7 +5488,7 @@ export class CdpController {
             const matched = state === 'hidden' ? !present : present;
             if (matched) {
               if (state === 'hidden' && (childResult.unread.length || childResult.uncertainBlankCount > 0)) {
-                const unreadFrames = childResult.unread.map((frameUrl) => redactNetUrl(frameUrl));
+                const unreadFrames = childResult.unread.map((frameUrl) => redactFrameLabel(frameUrl));
                 const notes = unreadFrameNotes(childResult.unread, childResult.uncertainBlankCount);
                 return {
                   ok: true,
@@ -5508,7 +5532,8 @@ export class CdpController {
       const scoped = await this.scopeFor(target);
       let result = await this.evaluateScoped(target, {}, script, scoped);
       if (!result?.fields?.length) {
-        result = await this.findInChildFrames(target, script, (candidate) => Boolean(candidate?.ok && candidate.fields?.length)) || result;
+        const childResult = await this.findInChildFrames(target, script, (candidate) => Boolean(candidate?.ok && candidate.fields?.length));
+        if (childResult?.ok) result = childResult;
       }
       if (!result?.ok) return { ok: false, reason: result?.reason || 'search_failed' };
       return { ok: true, detail: formatSearchDetail(result) };
@@ -5542,7 +5567,7 @@ export class CdpController {
 
   async findInChildFrames(target, scriptOrBuilder, accept = (result) => Boolean(result?.ok)) {
     let found = null;
-    await this.eachChildFrame(target, { filter: readableFrameUrl, concurrency: 1 }, async (scope, meta) => {
+    const { unread = [], uncertainBlankCount = 0 } = await this.eachChildFrame(target, { filter: readableFrameUrl, concurrency: 1 }, async (scope, meta) => {
       const script = typeof scriptOrBuilder === 'function' ? await scriptOrBuilder(scope, meta) : scriptOrBuilder;
       if (!script) return false;
       const result = await this.evaluate(scope.target, script, { contextId: scope.contextId });
@@ -5550,7 +5575,16 @@ export class CdpController {
       found = { ...result, frame: { frameId: meta.frameId, sessionId: meta.sessionId, url: meta.url } };
       return true;
     });
-    return found;
+    if (found) return found;
+    if (!unread.length && !uncertainBlankCount) return null;
+    const unreadFrames = unread.map((frameUrl) => redactFrameLabel(frameUrl));
+    const notes = unreadFrameNotes(unread, uncertainBlankCount);
+    return {
+      ok: false,
+      ...(unreadFrames.length ? { unreadFrames } : {}),
+      ...(uncertainBlankCount > 0 ? { uncertainBlankCount } : {}),
+      ...(notes.length ? { detail: notes.join('\n') } : {}),
+    };
   }
 
   async find(tabId, { query }) {
@@ -5573,10 +5607,28 @@ export class CdpController {
           }
           : buildFindScript(query, []);
         const childResult = await this.findInChildFrames(target, frameScript);
-        if (childResult) result = childResult;
-        else matchedChildFrame = null;
+        if (childResult?.ok) result = childResult;
+        else {
+          matchedChildFrame = null;
+          if (childResult) {
+            result = {
+              ...result,
+              ...(childResult.unreadFrames ? { unreadFrames: childResult.unreadFrames } : {}),
+              ...(childResult.uncertainBlankCount > 0 ? { uncertainBlankCount: childResult.uncertainBlankCount } : {}),
+              ...(childResult.detail ? { detail: [result?.detail, childResult.detail].filter(Boolean).join('\n') } : {}),
+            };
+          }
+        }
       }
-      if (!result?.ok) return { ok: false, reason: result?.reason || 'not_found' };
+      if (!result?.ok) {
+        return {
+          ok: false,
+          reason: result?.reason || 'not_found',
+          ...(result?.unreadFrames ? { unreadFrames: result.unreadFrames } : {}),
+          ...(result?.uncertainBlankCount > 0 ? { uncertainBlankCount: result.uncertainBlankCount } : {}),
+          ...(result?.detail ? { detail: result.detail } : {}),
+        };
+      }
       let text = result.text || '';
       if (hasSecrets && text) {
         if (matchedChildFrame && !matchedChildFrame.scope?.contextId) {
