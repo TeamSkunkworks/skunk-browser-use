@@ -3507,6 +3507,66 @@ async function testOverlappingConnectSettles() {
   console.log('✓ Both connect callers settle when the socket opens or fails.');
 }
 
+function lastStatusId(socket) {
+  return socket.FakeWebSocket.latest.sent.filter((msg) => msg.type === 'check_status').at(-1).id;
+}
+
+function answerStatus(socket, id, reply) {
+  socket.FakeWebSocket.latest.onmessage({ data: JSON.stringify({ type: 'status_result', id, ...reply }) });
+}
+
+async function testStatusTimeoutKeepsLateResult() {
+  console.log('\n[TEST] A status timeout does not block a real result that arrives later...');
+  const socket = installFakeWebSocket();
+  try {
+    const client = new BridgeClient({ token: 't', statusTimeoutMs: 40 });
+    await client.connect();
+    const states = [];
+    const verifier = createStatusVerifier({
+      bridgeClient: client,
+      onStateChange: (state) => states.push(state),
+      onBadgeChange: () => {},
+    });
+    const forced = verifier.verify({ force: true });
+    const forcedId = lastStatusId(socket);
+    await verifier.verify();
+    assert.deepStrictEqual(states, ['error']);
+    answerStatus(socket, forcedId, { installed: true, loggedIn: true, availableModels: ['m1'] });
+    await forced;
+    assert.deepStrictEqual(states, ['error', 'ready']);
+  } finally {
+    socket.restore();
+  }
+  console.log('✓ A timed-out status check still lets the older real result through.');
+}
+
+async function testStatusVerifierKeepsNewestResult() {
+  console.log('\n[TEST] An older status result does not overwrite a newer one...');
+  const socket = installFakeWebSocket();
+  try {
+    const client = new BridgeClient({ token: 't' });
+    await client.connect();
+    const states = [];
+    const verifier = createStatusVerifier({
+      bridgeClient: client,
+      onStateChange: (state) => states.push(state),
+      onBadgeChange: () => {},
+    });
+    const older = verifier.verify({ force: true });
+    const olderId = lastStatusId(socket);
+    const newer = verifier.verify();
+    const newerId = lastStatusId(socket);
+    answerStatus(socket, newerId, { installed: true, loggedIn: false });
+    await newer;
+    answerStatus(socket, olderId, { installed: true, loggedIn: true, availableModels: ['m1'] });
+    await older;
+    assert.deepStrictEqual(states, ['notLoggedIn']);
+  } finally {
+    socket.restore();
+  }
+  console.log('✓ An older status result arriving late is ignored after a newer one applied.');
+}
+
 async function testBridgeClientReconnectsWhenEndpointChanges() {
   console.log('\n[TEST] Changing the bridge port or token reconnects instead of keeping the old socket...');
   const previous = globalThis.WebSocket;
@@ -23492,6 +23552,8 @@ const TEST_SUITES = [
     testDescribeRunResultMapping,
     testReplyDoesNotHang,
     testOverlappingConnectSettles,
+    testStatusTimeoutKeepsLateResult,
+    testStatusVerifierKeepsNewestResult,
     testBridgeClientReconnectsWhenEndpointChanges,
     testIdlessBridgeErrorRejectsQuery,
     testGifObjectUrls,
