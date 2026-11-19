@@ -19957,8 +19957,43 @@ async function testEmptyBlankFramesDoNotConsumeBlankCap() {
     lateBlankLabels.push(meta.label);
     throw new Error('late blank read failed');
   });
-  assert.deepStrictEqual(lateBlankLabels, ['about:blank']);
-  assert.deepStrictEqual(lateBlankOutcome.unread, ['about:blank']);
+  assert.deepStrictEqual(lateBlankLabels, ['about:blank #1']);
+  assert.deepStrictEqual(lateBlankOutcome.unread, ['about:blank #1']);
+
+  const twoLateBlankCtl = new CdpController();
+  twoLateBlankCtl.childSessions = new Map([
+    ['late-blank-1', { type: 'iframe', sessionId: 'late-blank-1', url: 'https://example.com/loading-1' }],
+    ['late-blank-2', { type: 'iframe', sessionId: 'late-blank-2', url: 'https://example.com/loading-2' }],
+  ]);
+  twoLateBlankCtl.sendCommand = async (target, method) => {
+    if (method === 'Page.getFrameTree') {
+      if (target.sessionId) {
+        return { frameTree: { frame: { id: `frame-${target.sessionId}`, url: 'about:blank' } } };
+      }
+      return {
+        frameTree: {
+          frame: { id: 'root', url: 'https://example.com/' },
+          childFrames: [{ frame: { id: 'initial-blank', url: 'about:blank' } }],
+        },
+      };
+    }
+    if (method === 'Page.createIsolatedWorld') {
+      return { executionContextId: 1 };
+    }
+    return {};
+  };
+  twoLateBlankCtl.evaluate = async () => true;
+  const twoLateBlankLabels = [];
+  const twoLateBlankOutcome = await twoLateBlankCtl.eachChildFrame({ tabId: 1 }, {
+    filter: (url) => Boolean(url),
+    concurrency: 1,
+  }, async (_scope, meta) => {
+    twoLateBlankLabels.push(meta.label);
+    if (meta.sessionId) throw new Error('late blank read failed');
+    return 'ok';
+  });
+  assert.deepStrictEqual(twoLateBlankLabels, ['about:blank #2', 'about:blank #3', 'about:blank #1']);
+  assert.deepStrictEqual(twoLateBlankOutcome.unread, ['about:blank #2', 'about:blank #3']);
 
   const findBlankCtl = new CdpController();
   findBlankCtl.withSession = async (tabId, fn) => fn({ tabId });

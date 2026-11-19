@@ -3975,11 +3975,14 @@ export class CdpController {
     const isBlankCandidate = (cand) => !cand.frameUrl || cand.frameUrl === 'about:blank';
     rawCandidates.sort((a, b) => Number(isBlankCandidate(a)) - Number(isBlankCandidate(b)));
     let blankOrder = 0;
-    for (const cand of rawCandidates) {
-      if (isBlankCandidate(cand)) {
+    const ensureBlankOrder = (cand) => {
+      if (!cand.blankOrder && isBlankCandidate(cand)) {
         blankOrder += 1;
         cand.blankOrder = blankOrder;
       }
+    };
+    for (const cand of rawCandidates) {
+      ensureBlankOrder(cand);
     }
 
     const labelOf = (cand) => {
@@ -3997,6 +4000,7 @@ export class CdpController {
         const mainFrame = await this.childMainFrame(scope.target, commandOptions);
         if (!mainFrame && unknownChildUrl(cand)) throw new Error('frame URL unavailable');
         if (mainFrame?.url) cand.frameUrl = cand.child.url = mainFrame.url;
+        ensureBlankOrder(cand);
         if (mainFrame?.id && !frameParents.has(mainFrame.id)) {
           const parentId = mainFrame.parentId || tree?.frameTree?.frame?.id;
           if (parentId) frameParents.set(mainFrame.id, parentId);
