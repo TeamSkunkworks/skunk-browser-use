@@ -102,7 +102,7 @@ export function createHistoryView({
           const type = format === 'json' ? 'application/json;charset=utf-8' : 'text/markdown;charset=utf-8';
           const extension = format === 'json' ? 'json' : 'md';
           downloadBlob(new Blob([content], { type }), `agy-history-${Date.now()}.${extension}`);
-        } catch (_) {
+        } catch {
           status.textContent = t('history.exportFailed');
         } finally {
           buttons.forEach((item) => { item.disabled = false; });

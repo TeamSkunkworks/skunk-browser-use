@@ -65,7 +65,7 @@ export function customElementState(el) {
   if (typeof el.hasAttribute !== 'function' || el.hasAttribute('role')) return '';
   try {
     if (typeof el.matches === 'function' && el.matches(':defined')) return 'defined';
-  } catch (e) {
+  } catch {
     return '';
   }
   return 'undefined';
@@ -104,7 +104,7 @@ export function collectCustomElements(root = document) {
       if (el.localName === 'iframe' || el.localName === 'frame') {
         try {
           if (el.contentDocument) roots.push(el.contentDocument);
-        } catch (e) {}
+        } catch {}
       }
     }
   }
@@ -138,7 +138,7 @@ function inertNode(node) {
 function nativeModalNode(node) {
   try {
     return Boolean(node?.matches?.('dialog:modal'));
-  } catch (e) {
+  } catch {
     return false;
   }
 }
@@ -271,7 +271,7 @@ function activeModalsIn(doc, styleOf = styleFor(doc)) {
   let modals = [];
   try {
     modals = Array.from(doc.querySelectorAll('dialog, [aria-modal="true"]')).filter((node) => reachableNode(doc, node, styleOf) && modalDialogNode(node));
-  } catch (e) {}
+  } catch {}
   return selectActiveModalNodes(doc, modals, styleOf);
 }
 
@@ -329,10 +329,10 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
       let regions = [];
       let main = null;
       let modals = [];
-      try { regions = Array.from(doc.querySelectorAll(liveQuery)).filter((node) => !isInert(node)); } catch (e) {}
-      try { main = doc.querySelector(mainQuery); } catch (e) {}
+      try { regions = Array.from(doc.querySelectorAll(liveQuery)).filter((node) => !isInert(node)); } catch {}
+      try { main = doc.querySelector(mainQuery); } catch {}
       if (main && isInert(main)) main = null;
-      try { modals = Array.from(doc.querySelectorAll('dialog, [aria-modal="true"]')).filter(isModalDialog); } catch (e) { modals = regions.filter(isModalDialog); }
+      try { modals = Array.from(doc.querySelectorAll('dialog, [aria-modal="true"]')).filter(isModalDialog); } catch { modals = regions.filter(isModalDialog); }
       return { regions, main, modals: selectActiveModals(modals) };
     }
     if (!hasShadowRoot(doc.body)) {
@@ -341,7 +341,7 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
       try {
         regions = Array.from(doc.querySelectorAll(liveQuery)).filter(isReachable);
         main = Array.from(doc.querySelectorAll(mainQuery)).find(isReachable) || null;
-      } catch (e) {}
+      } catch {}
       return { regions, main, modals: activeModalsIn(doc, styleOf) };
     }
     const regions = [];
@@ -357,7 +357,7 @@ export function composePageText(doc, { limit = Infinity, liveLimit = Infinity } 
       }
       for (const child of childrenOf(node)) visit(child, inert);
     }
-    try { visit(doc.body); } catch (e) {}
+    try { visit(doc.body); } catch {}
     return { regions, main, modals: selectActiveModals(modals) };
   }
 
@@ -628,10 +628,10 @@ export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity,
   const blocks = [];
   function visit(root) {
     let frames = [];
-    try { frames = Array.from(root.querySelectorAll('iframe, frame')); } catch (e) {}
+    try { frames = Array.from(root.querySelectorAll('iframe, frame')); } catch {}
     for (const frame of frames) {
       let inner = null;
-      try { inner = frame.contentDocument; } catch (e) { inner = null; }
+      try { inner = frame.contentDocument; } catch { inner = null; }
       if (!inner) continue;
       const box = frame.getBoundingClientRect();
       if (!(box.width >= 1 && box.height >= 1)) continue;
@@ -797,7 +797,7 @@ function computedStyleOf(node) {
       const win = node?.ownerDocument?.defaultView || (typeof window !== 'undefined' ? window : null);
       if (win && typeof win.getComputedStyle === 'function') style = win.getComputedStyle(node);
     }
-  } catch (e) {}
+  } catch {}
   if (node && typeof node === 'object') cache.set(node, style);
   return style;
 }
@@ -936,7 +936,7 @@ function accessibleNameOf(el, ariaLabel, embeddedValues = false) {
     const ids = labelledBy.split(/\s+/);
     for (let i = 0; i < ids.length; i += 1) {
       let node = null;
-      try { node = scope.getElementById(ids[i]); } catch (e) { node = null; }
+      try { node = scope.getElementById(ids[i]); } catch { node = null; }
       const text = nodeLabel(node, embeddedValues);
       if (text) parts.push(text);
     }
@@ -953,7 +953,7 @@ function accessibleNameOf(el, ariaLabel, embeddedValues = false) {
     if (parts.length) return clipText(parts.join(' '), 80);
   }
   let wrapping = null;
-  try { wrapping = typeof el.closest === 'function' ? el.closest('label') : null; } catch (e) { wrapping = null; }
+  try { wrapping = typeof el.closest === 'function' ? el.closest('label') : null; } catch { wrapping = null; }
   const wrappingText = wrapping && (wrapping.control === el || (!wrapping.control && isEditableElement(el)))
     ? nodeLabel(wrapping, false, isEditableElement(el) ? el : null)
     : '';
@@ -1190,7 +1190,7 @@ function resolvedHrefOf(el) {
   if (!href) return '';
   try {
     return new URL(href, el.baseURI).href;
-  } catch (_) {
+  } catch {
     return '';
   }
 }
@@ -1204,7 +1204,7 @@ function resolvedFormActionOf(el) {
   const action = el.hasAttribute('formaction') ? el.getAttribute('formaction') : form.getAttribute('action');
   try {
     return new URL(action || el.ownerDocument.URL, el.baseURI).href;
-  } catch (_) {
+  } catch {
     return '';
   }
 }
@@ -1406,25 +1406,25 @@ export function clearAgyRefs(root, seen, keep) {
   if (!root || seen.has(root) || typeof root.querySelectorAll !== 'function') return;
   seen.add(root);
   if (!keep && root.defaultView) {
-    try { delete root.defaultView[Symbol.for('agy.refCounter')]; } catch (e) {}
+    try { delete root.defaultView[Symbol.for('agy.refCounter')]; } catch {}
   }
   try {
     root.querySelectorAll('[data-agy-ref],[data-agy-found]').forEach((el) => {
       if (!keep || !keep.has(el)) el.removeAttribute('data-agy-ref');
       el.removeAttribute('data-agy-found');
     });
-  } catch (e) {}
+  } catch {}
   let hosts = [];
-  try { hosts = Array.from(root.querySelectorAll('*')); } catch (e) {}
+  try { hosts = Array.from(root.querySelectorAll('*')); } catch {}
   for (const host of hosts) {
     if (host && host.shadowRoot) clearAgyRefs(host.shadowRoot, seen, keep);
   }
   let frames = [];
-  try { frames = Array.from(root.querySelectorAll('iframe, frame')); } catch (e) {}
+  try { frames = Array.from(root.querySelectorAll('iframe, frame')); } catch {}
   for (const frame of frames) {
     try {
       if (frame && frame.contentDocument) clearAgyRefs(frame.contentDocument, seen, keep);
-    } catch (e) {}
+    } catch {}
   }
 }
 
@@ -1432,7 +1432,7 @@ export function controlDisabled(el) {
   if (!el) return false;
   try {
     if (typeof el.matches === 'function' && el.matches(':disabled')) return true;
-  } catch (e) {}
+  } catch {}
   return Boolean(el.disabled) || (typeof el.getAttribute === 'function' && el.getAttribute('aria-disabled') === 'true');
 }
 
@@ -1668,7 +1668,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         const label = node.getAttribute ? clipText(String(node.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim(), 40) : '';
         const kind = role || tag;
         return label ? `${kind} "${label}"` : kind;
-      } catch (e) {
+      } catch {
         return '';
       }
     }
@@ -1712,7 +1712,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         let active = (el.ownerDocument || document).activeElement;
         while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement;
         if (active === el) bits.push('focused');
-      } catch (e) {}
+      } catch {}
       const pressed = el.getAttribute('aria-pressed');
       if (pressed === 'true') bits.push('pressed');
       else if (pressed === 'false' || pressed === 'mixed') bits.push(`pressed=${pressed}`);
@@ -1914,14 +1914,14 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
     function frameLabel(frame) {
       try {
         if (frame && frame.src) return String(frame.src);
-      } catch (e) {}
+      } catch {}
       try {
         const attr = frame && frame.getAttribute && frame.getAttribute('src');
         if (attr) return String(attr);
-      } catch (e) {}
+      } catch {}
       try {
         if (frame && frame.hasAttribute && frame.hasAttribute('srcdoc')) return 'about:srcdoc';
-      } catch (e) {}
+      } catch {}
       return 'cross-origin-frame';
     }
 
@@ -1953,7 +1953,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
             bottom: rawBottom * scaleY + offsetY,
             right: rawRight * scaleX + offsetX,
           };
-        } catch (e) {
+        } catch {
           return;
         }
         const fileInput = el.tagName === 'INPUT' && el.type === 'file';
@@ -1986,7 +1986,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         let hosts = [];
         try {
           hosts = root.querySelectorAll('*');
-        } catch (e) {
+        } catch {
           hosts = [];
         }
         rootNodes.set(root, hosts);
@@ -2004,7 +2004,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         let nodes = [];
         try {
           nodes = Array.from(root.querySelectorAll(interactiveQuery));
-        } catch (e) {
+        } catch {
           nodes = [];
         }
         for (const el of nodes) {
@@ -2029,7 +2029,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         let frames = [];
         try {
           frames = Array.from(root.querySelectorAll('iframe, frame'));
-        } catch (e) {
+        } catch {
           frames = [];
         }
         for (const frame of frames) {
@@ -2051,7 +2051,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
             } else {
               crossOriginFrames.push(frameLabel(frame));
             }
-          } catch (e) {
+          } catch {
             crossOriginFrames.push(frameLabel(frame));
           }
         }
@@ -2096,7 +2096,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       if (!STABLE_REFS) {
         clearAgyRefs(document, new Set());
         return list.map((candidate, index) => {
-          try { candidate.el.setAttribute('data-agy-ref', String(index + 1)); } catch (e) {}
+          try { candidate.el.setAttribute('data-agy-ref', String(index + 1)); } catch {}
           return index + 1;
         });
       }
@@ -2133,11 +2133,11 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
       }
       clearAgyRefs(document, new Set(), new Set(list.map((candidate) => candidate.el)));
       assigned.forEach((ref, index) => {
-        try { list[index].el.setAttribute('data-agy-ref', String(ref)); } catch (e) {}
+        try { list[index].el.setAttribute('data-agy-ref', String(ref)); } catch {}
       });
       try {
         Object.defineProperty(window, counterKey, { value: next, writable: true, configurable: true });
-      } catch (e) {}
+      } catch {}
       return assigned;
     }
 

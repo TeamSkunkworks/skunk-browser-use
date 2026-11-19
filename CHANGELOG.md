@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 코드 전반에서 사용하지 않는 변수·매개변수·`catch` 바인딩을 정리해 `eslint-suppressions.json`의 `no-unused-vars` 억제 항목(185건)을 모두 제거하고, `test/test-lint.js`에 억제 총합 상한(16건)과 `no-unused-vars` 재유입 방지 검사를 추가했습니다. (#943)
+
 - 입력창 실행 범위 칩에 `read-only`(읽기 전용) 범위를 추가해 조회·대기·스크롤·호버·완료 동작만 허용하고, 클릭·입력·이동·`javascript`·`upload`·`dialog`·탭 전환·열기·닫기·`save_pdf`·`batch`·로컬 동작과 이미지 첨부를 브리지에서 거부하며, 브라우저 이상으로 범위를 넓힐 때만 확인 대화상자를 띄우도록 했습니다. (#889)
 
 - 연결된 file input이 없는 드롭 영역에 `upload`를 실행하면 DOM에 붙이지 않은 임시 file input으로 파일을 읽어 대상 중심에 `dragenter`·`dragover`·`drop` 이벤트를 전달하되, `dragover`가 취소되지 않으면 `dragleave`만 전달하고 `drop`은 보내지 않은 채 페이지의 다른 input을 추정하지 않고 `drop_not_dispatched`를 반환하도록 수정했습니다. `drop`을 전달했지만 핸들러가 `preventDefault()`를 호출하지 않거나 전달 중에 `dataTransfer.files` 또는 `items[i].getAsFile()`·`webkitGetAsEntry()`로 파일을 읽지 않으면(`getData()`는 문자열만 반환하므로 파일 읽기로 치지 않음) `drop_unverified`를 반환합니다(`drop_unverified`는 페이지가 비동기로 파일을 이미 처리했을 수 있어 재시도 전 화면 상태를 확인해야 하며, 핸들러가 파일을 읽었더라도 실제 수락 여부는 검증할 수 없어 `detail`에는 핸들러가 파일을 읽었다는 사실만 보고하고 `acceptance_verified: false`를 함께 반환하며 드롭 이벤트가 버블링되어 `document` 수준 리스너도 파일을 받을 수 있습니다). (#835)

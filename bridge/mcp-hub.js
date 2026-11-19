@@ -77,7 +77,7 @@ function send(ws, message) {
   try {
     ws.send(JSON.stringify(message));
     return true;
-  } catch (_) {
+  } catch {
     return false;
   }
 }
@@ -145,7 +145,7 @@ export function forwardMcpProgress(msg, ws) {
   const status = safeRunStatus(msg.status);
   if (!status) return false;
   if (typeof req.onProgress === 'function') {
-    try { req.onProgress(status); } catch (_) {}
+    try { req.onProgress(status); } catch {}
   }
   return true;
 }

@@ -1096,7 +1096,7 @@ export function frameUrlKey(url) {
   try {
     const parsed = new URL(url);
     return `${parsed.origin}${parsed.pathname}`;
-  } catch (_) {
+  } catch {
     return String(url || '');
   }
 }
@@ -1356,7 +1356,7 @@ export function redactNetUrl(url) {
       default:
         return clipText(parsed.protocol, 180);
     }
-  } catch (_) {
+  } catch {
     const fallback = String(url || '');
     const scheme = /^[a-z][a-z\d+.-]*:/i.exec(fallback.replace(/^[\p{Cc}\s]+|[\t\n\r]/gu, ''))?.[0].toLowerCase();
     if (scheme) return clipText(scheme, 180);
@@ -3799,7 +3799,7 @@ export class CdpController {
           });
         }
         return data;
-      } catch (_) {
+      } catch {
         return '';
       }
     });
@@ -3814,7 +3814,7 @@ export class CdpController {
       const quad = box?.model?.content || box?.model?.border;
       if (!quad || quad.length < 2) return { x: 0, y: 0 };
       return { x: Math.round(quad[0]), y: Math.round(quad[1]) };
-    } catch (_) {
+    } catch {
       return { x: 0, y: 0 };
     }
   }
@@ -3827,7 +3827,7 @@ export class CdpController {
       let owner;
       try {
         owner = await this.sendCommand(ownerTarget, 'DOM.getFrameOwner', { frameId });
-      } catch (_) {
+      } catch {
         continue;
       }
       if (!owner?.backendNodeId) continue;
@@ -3843,7 +3843,7 @@ export class CdpController {
           });
           if (!result?.exceptionDetails && result?.result?.value?.clip) return result.result.value;
         }
-      } catch (_) {
+      } catch {
       } finally {
         if (objectId) await ignoreErrorAsync(() => this.sendCommand(ownerTarget, 'Runtime.releaseObject', { objectId }));
       }
@@ -3865,7 +3865,7 @@ export class CdpController {
             clippingUnknown: true,
           };
         }
-      } catch (_) {
+      } catch {
       }
     }
     return { x: 0, y: 0, clippingUnknown: true };
@@ -4500,7 +4500,7 @@ export class CdpController {
     };
     try {
       await withTimeBudget(read(), FRAME_READ_TIMEOUT_MS);
-    } catch (_) {
+    } catch {
       job.failed = true;
     }
   }
@@ -4700,7 +4700,7 @@ export class CdpController {
         if (discovery.signature == null) complete = false;
       }
       fingerprint = complete ? JSON.stringify([tabId, pageFp, frameFp, keys, discovery?.signature || '']) : '';
-    } catch (_) {
+    } catch {
       fingerprint = '';
       discovery = null;
     }
@@ -5296,7 +5296,7 @@ export class CdpController {
     try {
       expression = buildFileInputScript(ref);
       dropTargetExpression = buildDropTargetScript(ref);
-    } catch (_) {
+    } catch {
       return { ok: false, reason: 'bad_ref' };
     }
     return this.withSession(tabId, async (target) => {
@@ -5479,7 +5479,7 @@ export class CdpController {
         })()`);
         return res && typeof res === 'object' ? res : null;
       });
-    } catch (_) {
+    } catch {
       return null;
     }
   }
@@ -5548,7 +5548,7 @@ export class CdpController {
       let baseExpression;
       try {
         baseExpression = buildReadTextScript(ref);
-      } catch (_) {
+      } catch {
         return { ok: false, reason: 'bad_ref' };
       }
       const scopeOptions = ref ? { sessionId, frameId } : {};
@@ -5651,7 +5651,7 @@ export class CdpController {
       let expression;
       try {
         expression = buildExtractTableScript(ref, { start: parsed.start, maxRows: pageRows, maxLength: pageLength });
-      } catch (_) {
+      } catch {
         return { ok: false, reason: 'bad_ref' };
       }
       const scopeOptions = ref ? { sessionId, frameId } : {};
@@ -5724,7 +5724,7 @@ export class CdpController {
       let expression;
       try {
         expression = buildWaitProbeScript({ ref, text, url, state });
-      } catch (_) {
+      } catch {
         return { ok: false, reason: 'bad_ref' };
       }
       const scopeOptions = { ...(ref ? { sessionId, frameId } : {}), ...commandOptions };
@@ -6072,7 +6072,7 @@ export class CdpController {
       let current = null;
       try {
         current = await this.evaluate(scoped.target, buildReadValueScript(ref, replacePlain), { contextId: scoped.contextId });
-      } catch (_) {
+      } catch {
         return { ok: false, reason: 'not_cleared' };
       }
       if ((replacePlain ? current?.value : current) !== '') return { ok: false, reason: 'not_cleared' };

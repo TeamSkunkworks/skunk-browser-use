@@ -20,7 +20,7 @@ function normalizeHostToken(raw) {
   if (/[^\x00-\x7f]/.test(host) && !/[\s/:?#@*]/.test(host)) {
     try {
       host = new URL(`https://${host}`).hostname;
-    } catch (_) {}
+    } catch {}
   }
   if (/[\s/:?#@*]/.test(host) || !HOST_PATTERN.test(host)) return '';
   return host;
@@ -59,7 +59,7 @@ export function originKeyOf(rawUrl) {
     const url = new URL(rawUrl);
     if (url.origin && url.origin !== 'null') return url.origin.toLowerCase();
     return `${url.protocol}//${url.host}${url.pathname}`.toLowerCase();
-  } catch (_) {
+  } catch {
     return '';
   }
 }
@@ -71,7 +71,7 @@ export function hostDisplayOf(rawUrl) {
     if (url.host) return url.host.toLowerCase();
     if (url.protocol === 'file:') return '로컬 파일 (file://)';
     return url.protocol ? `${url.protocol}//${url.pathname}` : rawUrl;
-  } catch (_) {
+  } catch {
     return rawUrl;
   }
 }
@@ -147,7 +147,7 @@ function checkOriginChange(destUrl, currentUrl, state) {
     const parsed = new URL(destUrl);
     destHostname = parsed.hostname.toLowerCase();
     isWebScheme = parsed.protocol === 'http:' || parsed.protocol === 'https:';
-  } catch (_) {}
+  } catch {}
   if (state?.allowedHosts?.size > 0 && isWebScheme && destHostname && state.allowedHosts.has(destHostname)) {
     return null;
   }
@@ -163,7 +163,7 @@ function safeLinkHref(href, base) {
   try {
     const { protocol, href: resolved } = new URL(href, base || undefined);
     return protocol === 'http:' || protocol === 'https:' || protocol === 'file:' ? resolved : '';
-  } catch (_) {
+  } catch {
     return '';
   }
 }

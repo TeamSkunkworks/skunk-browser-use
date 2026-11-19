@@ -146,7 +146,7 @@ export function postRpc(token, message, onNotification = () => {}) {
               if (respond && value.id === message.id) response = value;
             } else if (respond && token !== undefined && value.method === 'notifications/progress'
               && value.params?.progressToken === token) onNotification(value);
-          } catch (_) { malformed = true; }
+          } catch { malformed = true; }
         };
         res.on('data', (chunk) => {
           buffer += chunk;
@@ -167,7 +167,7 @@ export function postRpc(token, message, onNotification = () => {}) {
         res.on('end', () => {
           const text = Buffer.concat(chunks).toString('utf8');
           if (!text) { resolve(null); return; }
-          try { resolve(withRequestId(JSON.parse(text), message)); } catch (_) {
+          try { resolve(withRequestId(JSON.parse(text), message)); } catch {
             resolve(respond ? rpcError(message.id, -32000, '브리지 응답을 해석하지 못했습니다.') : null);
           }
         });
@@ -195,7 +195,7 @@ export async function runMcpStdio({
     let message;
     try {
       message = JSON.parse(text);
-    } catch (_) {
+    } catch {
       write(rpcError(null, -32700, 'Parse error'));
       return;
     }

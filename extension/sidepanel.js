@@ -761,7 +761,7 @@ async function refreshHistorySummary() {
     const [entries, settings] = await Promise.all([runHistoryStore.list(), runHistoryStore.getSettings()]);
     if (seq !== historySummarySeq) return;
     renderHistorySummary(historySummary, entries, settings);
-  } catch (_) {
+  } catch {
     if (seq === historySummarySeq) historySummary.textContent = t('settings.historySummaryFailed');
   }
 }
@@ -780,7 +780,7 @@ async function fetchBridgeToken() {
     if (resp.status === 401 || resp.status === 403) {
       return { mismatch: true };
     }
-  } catch (_) {}
+  } catch {}
   return null;
 }
 
@@ -797,7 +797,7 @@ function scheduleAutoReconnect() {
           await chrome.storage.local.set({ bridgeToken: fetched });
         }
         await connectBridge(true);
-      } catch (_) {}
+      } catch {}
 
       if (!bridgeClient.isConnected) {
         reconnectDelayMs = Math.min(reconnectDelayMs * 2, 30000);
@@ -831,7 +831,7 @@ async function connectBridgeOnce(silent) {
     setBridgeIndicator(true);
     await verifyAgyStatus();
     return true;
-  } catch (err) {
+  } catch {
     const fetched = await fetchBridgeToken();
     if (typeof fetched === 'string' && fetched !== bridgeClient.token) {
       bridgeClient.setToken(fetched);
@@ -847,7 +847,7 @@ async function connectBridgeOnce(silent) {
         setBridgeIndicator(true);
         await verifyAgyStatus();
         return true;
-      } catch (_) {
+      } catch {
         tokenMismatch = true;
       }
     } else if (fetched?.mismatch || (typeof fetched === 'string' && fetched === bridgeClient.token)) {
@@ -926,7 +926,7 @@ function showTabIcon(tab, container = contextIcon) {
 function tabDomain(tab) {
   try {
     return new URL(tab.url).hostname || tab.url;
-  } catch (_) {
+  } catch {
     return tab.url || 'browser';
   }
 }
@@ -978,7 +978,7 @@ async function openTabPicker() {
     }
     tabPickerStatus.textContent = t(tabs.length ? 'tabPicker.hint' : 'tabPicker.empty');
     btnResetTargetTab.focus();
-  } catch (_) {
+  } catch {
     tabPickerStatus.textContent = t('tabPicker.failed');
   }
 }
@@ -991,7 +991,7 @@ async function refreshActiveTab() {
       if (boundTabId) {
         try {
           active = await chrome.tabs.get(boundTabId);
-        } catch (_) {
+        } catch {
           active = null;
         }
       } else {
@@ -1016,7 +1016,7 @@ async function refreshActiveTab() {
     if (running) {
       try {
         tab = await chrome.tabs.get(tabId);
-      } catch (_) {
+      } catch {
         tab = currentTab?.id === tabId ? currentTab : null;
       }
     }
@@ -1031,7 +1031,7 @@ async function refreshActiveTab() {
     if (!running && selectedTargetTabId) {
       try {
         tab = await chrome.tabs.get(selectedTargetTabId);
-      } catch (_) {
+      } catch {
         contextHost.textContent = t('tab.oneShotClosed');
         tabContextPill.title = t('tab.closedTitle');
         showTabIcon(null);
@@ -1044,7 +1044,7 @@ async function refreshActiveTab() {
     const label = t(oneShot ? 'tab.oneShotLabel' : 'composer.targetTab');
     tabContextPill.title = tab.title ? `${label} · ${tab.title}` : label;
     showTabIcon(tab);
-  } catch (err) {
+  } catch {
     contextHost.textContent = t('tab.error');
   }
 }
@@ -1089,7 +1089,7 @@ async function validateSubmitPrerequisites(goal, options) {
       const tab = await chrome.tabs.create({ url: 'about:blank', active: false });
       if (!tab?.id) throw new Error('no_tab');
       options.targetTabId = tab.id;
-    } catch (_) {
+    } catch {
       submitGate.leave();
       options.onRefused?.('scheduled_tab_failed');
       return false;
@@ -1105,7 +1105,7 @@ async function validateSubmitPrerequisites(goal, options) {
       try {
         const tab = await chrome.tabs.get(selectedTargetTabId);
         options.targetTabId = tab.id;
-      } catch (_) {
+      } catch {
         options.targetTabId = null;
       }
     } else {
@@ -1431,7 +1431,7 @@ async function saveTurnToHistory(turn, { goal, isScheduled, shortcutId, turnData
     });
     if (thread && !isScheduled) historyThreadId = thread.id;
     return thread;
-  } catch (_) {
+  } catch {
     return null;
   }
 }
@@ -1487,7 +1487,7 @@ async function handleUserSubmit(promptText, options = {}) {
     setAttachmentHint(t('attach.checkingAgy'));
     try {
       await agyCheckPending;
-    } catch (_) {
+    } catch {
     } finally {
       submitAwaitingCheck = false;
       setAttachmentHint('');
@@ -1964,7 +1964,7 @@ async function finishRunGif(turn) {
     turn.recording.classList.remove('hidden');
     turn.tools.classList.remove('hidden');
     turn.tools.querySelector('.tool-recording').classList.remove('hidden');
-  } catch (_) {}
+  } catch {}
 }
 
 function attachStepShot(turn, entry) {
@@ -3305,7 +3305,7 @@ function setupBackgroundCommunication() {
             type: attached ? 'PANEL_DEBUGGER_ATTACHED' : 'PANEL_DEBUGGER_DETACHED',
             tabId,
           });
-        } catch (_) {}
+        } catch {}
       };
       if (cdpController.session) cdpController.onSessionChange(cdpController.session.tabId, true);
       bgPort.onMessage.addListener((message) => {
@@ -3319,7 +3319,7 @@ function setupBackgroundCommunication() {
                 shortcutId: message.shortcut.id,
                 ...resp,
               });
-            } catch (_) {}
+            } catch {}
           });
         }
         if (message?.type === 'OPEN_SCHEDULED_HISTORY') openScheduledHistory(message);
@@ -3330,8 +3330,8 @@ function setupBackgroundCommunication() {
       });
       try {
         bgPort.postMessage({ type: 'SCHEDULED_HISTORY_READY' });
-      } catch (_) {}
-    } catch (_) {
+      } catch {}
+    } catch {
       bgPort = null;
     }
   }

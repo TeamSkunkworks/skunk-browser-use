@@ -116,7 +116,7 @@ async function findChrome(candidates = CHROME_PATHS, loadPlaywright = () => impo
     const { chromium } = await loadPlaywright();
     const executablePath = chromium.executablePath();
     if (executablePath && fs.existsSync(executablePath)) return executablePath;
-  } catch (_) {}
+  } catch {}
   throw new Error('Chrome or Edge not found; set CHROME_PATH');
 }
 
@@ -142,7 +142,7 @@ async function startChrome() {
     await new Promise((resolve) => setTimeout(resolve, 100));
     try {
       if (fs.existsSync(portFile)) lines = fs.readFileSync(portFile, 'utf8').split('\n').filter(Boolean);
-    } catch (_) {}
+    } catch {}
   }
   return { proc, profile, url: `ws://127.0.0.1:${lines[0]}${lines[1]}` };
 }
@@ -965,12 +965,12 @@ describe('observation masking on real Chrome', () => {
       try {
         fs.rmSync(chrome.profile, { recursive: true, force: true });
         break;
-      } catch (_) {
+      } catch {
         await new Promise((resolve) => setTimeout(resolve, 200));
       }
     }
     if (fs.existsSync(chrome.profile)) {
-      try { fs.rmSync(chrome.profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch (_) {}
+      try { fs.rmSync(chrome.profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch {}
     }
   });
 

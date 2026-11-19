@@ -107,7 +107,7 @@ export function createScheduledNotifications({
     try {
       const [tab] = await chromeApi.tabs.query({ active: true, lastFocusedWindow: true });
       return positiveInteger(tab?.id);
-    } catch (_) {
+    } catch {
       return null;
     }
   }
@@ -124,7 +124,7 @@ export function createScheduledNotifications({
   async function clearNotification(id) {
     try {
       await chromeApi.notifications.clear(id);
-    } catch (_) {}
+    } catch {}
   }
 
   function deliverNavigation(tabId) {

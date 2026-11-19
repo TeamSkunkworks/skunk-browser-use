@@ -1008,7 +1008,7 @@ async function assertDebuggerAccess(httpUrl) {
         const finish = () => {
           if (settled) return;
           settled = true;
-          try { chrome.tabs.onUpdated.removeListener(onUpdated); } catch (_) {}
+          try { chrome.tabs.onUpdated.removeListener(onUpdated); } catch {}
           resolve();
         };
         const onUpdated = (tabId, info) => {
@@ -1020,7 +1020,7 @@ async function assertDebuggerAccess(httpUrl) {
       const current = await chrome.tabs.get(tab.id);
       try {
         await chrome.debugger.attach({ tabId: tab.id }, '1.3');
-        try { await chrome.debugger.detach({ tabId: tab.id }); } catch (_) {}
+        try { await chrome.debugger.detach({ tabId: tab.id }); } catch {}
         return { ok: true, message: '', url: current.url || url };
       } catch (error) {
         return { ok: false, message: String(error && error.message ? error.message : error), url: current.url || url };
@@ -1126,7 +1126,7 @@ async function assertPdfViewerObservation(pdfUrl) {
         const finish = () => {
           if (settled) return;
           settled = true;
-          try { chrome.tabs.onUpdated.removeListener(onUpdated); } catch (_) {}
+          try { chrome.tabs.onUpdated.removeListener(onUpdated); } catch {}
           resolve();
         };
         const onUpdated = (tabId, info) => {

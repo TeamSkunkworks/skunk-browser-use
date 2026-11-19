@@ -7,6 +7,19 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const MAX_ESLINT_SUPPRESSIONS = 16;
+
+test('eslint-suppressions.json has no no-unused-vars entries and stays within cap', () => {
+  const suppressions = JSON.parse(readFileSync(path.join(root, 'eslint-suppressions.json'), 'utf8'));
+  let total = 0;
+  for (const [file, rules] of Object.entries(suppressions)) {
+    assert.equal(rules['no-unused-vars'], undefined, `${file} must not suppress no-unused-vars`);
+    for (const entry of Object.values(rules)) {
+      total += entry.count || 0;
+    }
+  }
+  assert.ok(total <= MAX_ESLINT_SUPPRESSIONS, `eslint-suppressions.json total (${total}) exceeds cap (${MAX_ESLINT_SUPPRESSIONS})`);
+});
 
 test('lint rejects unimported files with syntax errors or unused bindings and prunes stale suppressions', () => {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'lint-regression-'));

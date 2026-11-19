@@ -109,7 +109,7 @@ function extractThreadDomains(turns) {
             if (domains.length >= MAX_INDEX_DOMAINS) return domains;
           }
         }
-      } catch (_) {}
+      } catch {}
     }
   }
   return domains;

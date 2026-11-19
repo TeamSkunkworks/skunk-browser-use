@@ -55,7 +55,7 @@ export async function prepareUserImage(file) {
   let bitmap;
   try {
     bitmap = await createImageBitmap(file);
-  } catch (_) {
+  } catch {
     throw new Error(t('images.unreadable'));
   }
 

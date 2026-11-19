@@ -121,7 +121,7 @@ export function createScheduledDispatcher({
       unsubscribe = subscribe(finish);
       try {
         send(finish);
-      } catch (_) {
+      } catch {
         finish(false);
       }
     });
@@ -340,5 +340,5 @@ export function notifyScheduledRunFinished({ shortcutId, title, outcome, threadI
   if (!runtime?.sendMessage) return;
   try {
     runtime.sendMessage({ type: 'SCHEDULED_RUN_FINISHED', shortcutId, title, outcome, threadId, tabId, notifyOnChangeOnly, comparisonStatus, watchReason })?.catch?.(() => {});
-  } catch (_) {}
+  } catch {}
 }
