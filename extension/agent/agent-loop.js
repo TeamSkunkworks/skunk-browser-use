@@ -33,6 +33,15 @@ export function isScheduledRiskAllowed(kind) {
   return SCHEDULED_ALLOWED_RISK_KINDS.has(kind);
 }
 
+const CHANGED_POINT_SKIP = Object.freeze({
+  skipReason: '실행 직전에 클릭 대상을 다시 확인하지 못했거나 대상이 바뀌어 이번 동작을 실행하지 않았습니다. 이 동작을 다시 시도하지 말고 새 스냅샷에서 대상을 다시 확인하세요.',
+  stepReason: '실행 직전에 클릭 대상을 다시 확인하지 못했거나 대상이 바뀌어 실행하지 않았습니다.',
+});
+const USER_SKIP = Object.freeze({
+  skipReason: '사용자가 이번 동작을 건너뛰었습니다. 이 동작을 다시 시도하지 말고 다른 방법을 찾거나 사용자에게 안내하세요.',
+  stepReason: '사용자 확인에서 이번 동작을 건너뛰었습니다.',
+});
+
 const URL_OR_QUERY_HOST_IN_TEXT = /(?:\b(?:[a-z][a-z\d+.-]*:\/\/[^\s"'`<>()[\]{}]*|(?:localhost|(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z\d](?:[a-z\d-]*[a-z\d])?)(?::\d+)?(?:\/[^\s"'`<>()[\]{}?#]*)?[?#][^\s"'`<>()[\]{}]*)|(?<![^\s"'`<>()[\]{}])\/[^\s"'`<>()[\]{}?#]+[?#][^\s"'`<>()[\]{}]*)/gi;
 
 function redactUrlsInText(value) {
@@ -1866,7 +1875,12 @@ export class AgentLoop {
     const rule = riskyHostRuleForAction(this.riskyHostRules, risky, pageUrl);
     if (rule?.mode === 'block') return this.blockRiskyAction(snapshot, pageUrl, action, risky, rule);
     if (rule?.mode !== 'confirm' && !this.confirmRiskyActions) return { status: 'allow' };
-    if (rule?.mode === 'allow' && riskyAllowCoversAction(risky, pageUrl)) return { status: 'allow' };
+    if (rule?.mode === 'allow' && riskyAllowCoversAction(risky, pageUrl)) {
+      if (await this.pointTargetChanged(action, needsPointInspect, inspectedElement)) {
+        return this.skipRiskyAction(snapshot, action, CHANGED_POINT_SKIP);
+      }
+      return { status: 'allow' };
+    }
     if (rule?.mode !== 'confirm' && this.isScheduled && this.allowRisky && isScheduledRiskAllowed(risky.kind)) {
       return { status: 'allow' };
     }
@@ -1922,27 +1936,9 @@ export class AgentLoop {
       }
       return { status: 'stop', reason: this.stopReason || stopReason };
     }
-    const pointChanged = decision === 'allow'
-      && needsPointInspect
-      && !isSamePointTarget(inspectedElement, await ignoreErrorAsync(() => this.cdpController?.inspectPoint?.(this.targetTabId, { x: action.x, y: action.y }), null));
+    const pointChanged = decision === 'allow' && await this.pointTargetChanged(action, needsPointInspect, inspectedElement);
     if (decision === 'skip' || pointChanged) {
-      this.consecutiveFailures = { key: '', count: 0 };
-      this.replayRecordingInvalid = true;
-      this.activeReplay = null;
-      const skipReason = pointChanged
-        ? '확인 뒤 클릭 대상을 다시 확인하지 못했거나 대상이 바뀌어 이번 동작을 실행하지 않았습니다. 이 동작을 다시 시도하지 말고 새 스냅샷에서 대상을 다시 확인하세요.'
-        : '사용자가 이번 동작을 건너뛰었습니다. 이 동작을 다시 시도하지 말고 다른 방법을 찾거나 사용자에게 안내하세요.';
-      this.recordHistory(snapshot, action, 'skipped', skipReason);
-      this.onStepLog({
-        step: this.currentStep,
-        url: snapshot?.url || '',
-        action: formattedAction,
-        reason: pointChanged ? '확인 후 클릭 대상을 다시 확인하지 못했거나 대상이 바뀌어 실행하지 않았습니다.' : '사용자 확인에서 이번 동작을 건너뛰었습니다.',
-        badge: 'auto',
-        status: '건너뜀',
-      });
-      this.onStatusChange({ status: 'running', text: `Step ${this.currentStep} 건너뜀` });
-      return { status: 'skip' };
+      return this.skipRiskyAction(snapshot, action, pointChanged ? CHANGED_POINT_SKIP : USER_SKIP);
     }
     if (decision === 'allow') {
       markRiskyAllowed(this.riskyState, risky);
@@ -1952,6 +1948,29 @@ export class AgentLoop {
     const stopReason = '사용자가 실행을 중지했습니다.';
     this.stop(stopReason);
     return { status: 'stop', reason: stopReason };
+  }
+
+  async pointTargetChanged(action, needsPointInspect, inspectedElement) {
+    if (!needsPointInspect) return false;
+    const current = await ignoreErrorAsync(() => this.cdpController?.inspectPoint?.(this.targetTabId, { x: action.x, y: action.y }), null);
+    return !isSamePointTarget(inspectedElement, current);
+  }
+
+  skipRiskyAction(snapshot, action, { skipReason, stepReason }) {
+    this.consecutiveFailures = { key: '', count: 0 };
+    this.replayRecordingInvalid = true;
+    this.activeReplay = null;
+    this.recordHistory(snapshot, action, 'skipped', skipReason);
+    this.onStepLog({
+      step: this.currentStep,
+      url: snapshot?.url || '',
+      action: this.formatStepActionLabel(action),
+      reason: stepReason,
+      badge: 'auto',
+      status: '건너뜀',
+    });
+    this.onStatusChange({ status: 'running', text: `Step ${this.currentStep} 건너뜀` });
+    return { status: 'skip' };
   }
 
   blockRiskyAction(snapshot, pageUrl, action, risky, rule) {

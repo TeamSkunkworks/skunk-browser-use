@@ -227,3 +227,58 @@ test('a block rule on the destination of observe_origin refuses the origin chang
   const res = await enforce(loop, '', { action: 'observe_origin', url: 'https://pay.example.com/checkout' });
   assert.equal(res.status, 'blocked');
 });
+
+const CANCEL_POINT = { tag: 'button', text: '취소', flags: {} };
+
+test('an allow rule skips a coordinate click whose target changes before it runs', async () => {
+  const inspected = [PAY_BUTTON, CANCEL_POINT];
+  const prompts = [];
+  const loop = loopWith({
+    confirmRiskyActions: true,
+    riskyHostRules: [{ host: 'shop.example.com', mode: 'allow' }],
+    cdpController: { inspectPoint: async () => inspected.shift() ?? null },
+    onConfirmRisky: async (info) => {
+      prompts.push(info.kind);
+      return 'allow';
+    },
+  });
+  assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'click_at', x: 10, y: 20 }), { status: 'skip' });
+  assert.deepEqual(prompts, []);
+});
+
+test('an allow rule runs a coordinate click without a card when the target is unchanged', async () => {
+  const prompts = [];
+  const loop = loopWith({
+    confirmRiskyActions: true,
+    riskyHostRules: [{ host: 'shop.example.com', mode: 'allow' }],
+    cdpController: { inspectPoint: async () => ({ ...PAY_BUTTON }) },
+    onConfirmRisky: async (info) => {
+      prompts.push(info.kind);
+      return 'allow';
+    },
+  });
+  assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'click_at', x: 10, y: 20 }), { status: 'allow' });
+  assert.deepEqual(prompts, []);
+});
+
+test('riskyAllowCoversAction leaves unverified clicks, unverified inputs, and history navigation to confirm', () => {
+  for (const kind of ['unverified_click', 'unverified_input', 'history_navigation']) {
+    assert.equal(riskyAllowCoversAction({ kind, targetHost: 'shop.example.com' }, SHOP_URL), false, kind);
+  }
+});
+
+test('an allow rule still asks before unnamed clicks, unverified inputs, and history navigation', async () => {
+  const prompts = [];
+  const loop = loopWith({
+    confirmRiskyActions: true,
+    riskyHostRules: [{ host: 'shop.example.com', mode: 'allow' }],
+    onConfirmRisky: async (info) => {
+      prompts.push(info.kind);
+      return 'skip';
+    },
+  });
+  assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'click', ref: 3 }), { status: 'skip' });
+  assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'type', ref: 4, text: 'hello' }), { status: 'skip' });
+  assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'history', go: 'back' }), { status: 'skip' });
+  assert.deepEqual(prompts, ['unverified_click', 'unverified_input', 'history_navigation']);
+});

@@ -1158,7 +1158,11 @@ async function validateSubmitPrerequisites(goal, options) {
   if (options.mcpGoal) {
     const tab = await chrome.tabs.get(options.targetTabId).catch(() => null);
     const stored = await chrome.storage.local.get(RISKY_HOST_RULES_KEY);
-    if (matchRiskyHostRule(normalizeRiskyHostRules(stored[RISKY_HOST_RULES_KEY]), riskyHostnameOf(tab?.url))?.mode === 'block') {
+    const rules = normalizeRiskyHostRules(stored[RISKY_HOST_RULES_KEY]);
+    const blocked = tab?.url
+      ? matchRiskyHostRule(rules, riskyHostnameOf(tab.url))?.mode === 'block'
+      : rules.some((rule) => rule.mode === 'block');
+    if (blocked) {
       options.onRefused?.('risky_host_blocked');
       return false;
     }
