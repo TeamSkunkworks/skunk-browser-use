@@ -7189,6 +7189,29 @@ run('select 요소의 read { ref }는 (value=...) 안의 민감 키워드와 긴
     assert.ok(qtyRead.detail.endsWith('\nTwo (value=2)'), qtyRead.detail);
   }));
 
+run('select 요소의 read { ref }는 label과 value가 같은 10자리 이상 숫자 옵션도 마스킹하고 일반 라벨은 유지한다 (#1115)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <select id="same-card" aria-label="Card">
+        <option value="4111111111111111" selected>4111111111111111</option>
+      </select>
+      <select id="same-short" aria-label="Color">
+        <option value="Red" selected>Red</option>
+      </select>
+    `);
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refById = (id) => snapshot.interactiveElements.find((el) => el.id === id)?.ref;
+
+    const cardRead = await ctl.readText(TAB_ID, { ref: refById('same-card') });
+    assert.equal(cardRead.ok, true, JSON.stringify(cardRead));
+    assert.ok(cardRead.detail.endsWith('\n(filled, 16 chars)'), cardRead.detail);
+
+    const shortRead = await ctl.readText(TAB_ID, { ref: refById('same-short') });
+    assert.equal(shortRead.ok, true, JSON.stringify(shortRead));
+    assert.ok(shortRead.detail.endsWith('\nRed'), shortRead.detail);
+  }));
+
 run('scroll { ref }가 슬롯된 라이트 DOM 요소에서 shadow 안의 스크롤러를 움직이고 창은 유지한다 (#825)', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent(`
