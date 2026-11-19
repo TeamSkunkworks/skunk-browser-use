@@ -5367,7 +5367,7 @@ export class CdpController {
 
   async textInChildFrames(target, text, commandOptions = {}) {
     const expression = buildWaitProbeScript({ text, state: 'visible' });
-    const { unread = [], uncertainBlankCount = 0, results = [] } = await this.eachChildFrame(target, { filter: readableFrameUrl, ...commandOptions }, async (scope) => {
+    const { unread = [], uncertainBlankCount = 0, results = [] } = await this.eachChildFrame(target, { filter: readableFrameUrl, timeoutMs: FRAME_READ_TIMEOUT_MS, ...commandOptions }, async (scope) => {
       const probe = await this.evaluate(scope.target, expression, { contextId: scope.contextId, ...commandOptions });
       return Boolean(probe?.present);
     });
