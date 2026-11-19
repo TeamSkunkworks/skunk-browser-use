@@ -617,18 +617,18 @@ export function buildFormInputScript(ref, text, option, checked) {
     const checked = ${checkedJson};
     ignoreError(() => { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
     ignoreError(() => el.focus());
+    const nextFrame = () => new Promise((resolve) => {
+      const timer = setTimeout(resolve, 100);
+      requestAnimationFrame(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
     const type = (el.getAttribute('type') || '').toLowerCase();
     if (type === 'checkbox' || type === 'radio') {
       if (typeof checked !== 'boolean') return { ok: false, reason: 'needs_checked' };
       if (el.checked === checked) return { ok: true, checked: !!el.checked };
       el.click();
-      const nextFrame = () => new Promise((resolve) => {
-        const timer = setTimeout(resolve, 100);
-        requestAnimationFrame(() => {
-          clearTimeout(timer);
-          resolve();
-        });
-      });
       return nextFrame().then(nextFrame).then(() => (
         el.checked === checked ? { ok: true, checked: !!el.checked } : { ok: false, reason: 'not_applied' }
       ));
@@ -669,9 +669,22 @@ export function buildFormInputScript(ref, text, option, checked) {
       }
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
-      return el.multiple
-        ? { ok: true, detail: 'values=' + JSON.stringify(Array.from(el.selectedOptions, (item) => item.value)) }
-        : { ok: true, value: el.value };
+      const selectedItems = Array.from(selected);
+      return nextFrame().then(nextFrame).then(() => {
+        if (el.isConnected === false) return { ok: false, reason: 'not_applied' };
+        const current = el.selectedOptions
+          ? Array.from(el.selectedOptions)
+          : Array.from(el.options || []).filter((item) => item.selected);
+        const applied = current.length === selected.size && (
+          selectedItems.every((item) => item.isConnected !== false)
+            ? current.every((item) => selected.has(item))
+            : selectedItems.every((item) => current.some((cur) => cur.value === item.value && (cur.label === item.label || cur.text === item.text)))
+        );
+        if (!applied) return { ok: false, reason: 'not_applied' };
+        return el.multiple
+          ? { ok: true, detail: 'values=' + JSON.stringify(current.map((item) => item.value)) }
+          : { ok: true, value: el.value };
+      });
     }
     if (el.isContentEditable || el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
       if (el.readOnly || el.matches(':disabled')) return { ok: false, reason: 'not_editable' };

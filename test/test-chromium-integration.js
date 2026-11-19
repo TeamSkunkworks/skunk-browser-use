@@ -5767,3 +5767,51 @@ run('select 요소의 read { ref }는 value 대신 선택된 옵션의 보이는
     assert.equal(emptyRead.ok, true, JSON.stringify(emptyRead));
     assert.ok(emptyRead.detail.endsWith('\n'), emptyRead.detail);
   }));
+
+run('form_input: change 리스너가 값을 되돌리는 제어 select는 not_applied로 실패하고 원래 값을 유지한다 (#827)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <select id="single" aria-label="Single">
+        <option value="a" selected>A</option>
+        <option value="b">B</option>
+      </select>
+      <select id="controlled" aria-label="Controlled">
+        <option value="a" selected>A</option>
+        <option value="b">B</option>
+      </select>
+      <select id="multi" aria-label="Multi" multiple>
+        <option value="a" selected>A</option>
+        <option value="b">B</option>
+      </select>
+      <script>
+        document.getElementById('single').addEventListener('change', (event) => {
+          event.target.value = 'a';
+        });
+        document.getElementById('controlled').addEventListener('change', (event) => {
+          const target = event.target;
+          requestAnimationFrame(() => { target.value = target.value; });
+        });
+        document.getElementById('multi').addEventListener('change', (event) => {
+          for (const opt of event.target.options) opt.selected = opt.value === 'a';
+        });
+      </script>
+    `);
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refById = (id) => snapshot.interactiveElements.find((el) => el.id === id)?.ref;
+
+    const reverted = await ctl.formInput(TAB_ID, { ref: refById('single'), option: 'B' });
+    assert.deepEqual(reverted, { ok: false, reason: 'not_applied' });
+    assert.equal(await page.locator('#single').inputValue(), 'a');
+
+    const multiReverted = await ctl.formInput(TAB_ID, { ref: refById('multi'), option: ['A', 'B'] });
+    assert.deepEqual(multiReverted, { ok: false, reason: 'not_applied' });
+    assert.deepEqual(
+      await page.evaluate(() => Array.from(document.getElementById('multi').selectedOptions, (o) => o.value)),
+      ['a'],
+    );
+
+    const applied = await ctl.formInput(TAB_ID, { ref: refById('controlled'), option: 'B' });
+    assert.deepEqual(applied, { ok: true, detail: 'value=b' });
+    assert.equal(await page.locator('#controlled').inputValue(), 'b');
+  }));
