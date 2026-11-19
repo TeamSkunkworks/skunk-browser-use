@@ -3644,6 +3644,7 @@ export class CdpController {
 
     const unread = [];
     const results = [];
+    let hasReadFailure = false;
     let realCount = 0;
     let blankCount = 0;
     let halt = false;
@@ -3654,6 +3655,7 @@ export class CdpController {
       const cand = rawCandidates[index];
       if (!outcome.ok) {
         if (cand.type === 'frame' && sessionFrames.has(cand.frame.id)) continue;
+        hasReadFailure = true;
         unread.push(outcome.unread);
         continue;
       }
@@ -3682,7 +3684,7 @@ export class CdpController {
       }
     }
 
-    return { visited: results.length, unread, results, frameParents };
+    return { visited: results.length, unread, hasReadFailure, results, frameParents };
   }
 
   async childMainFrame(target, commandOptions = {}) {
@@ -3960,7 +3962,7 @@ export class CdpController {
   }
 
   async collectChildFrames(target, snapshot, frameRoles) {
-    const { visited, unread, results, frameParents = new Map() } = await this.eachChildFrame(target, {
+    const { visited, unread, hasReadFailure, results, frameParents = new Map() } = await this.eachChildFrame(target, {
       filter: (frameUrl) => shouldReadChildFrame(frameUrl, snapshot.url, snapshot.crossOriginFrames),
       timeoutMs: FRAME_READ_TIMEOUT_MS,
     }, async (scope, meta) => ({
@@ -3969,6 +3971,7 @@ export class CdpController {
       refBases: [],
       knownRoles: frameRoles?.get(scope.contextId ?? scope.target.sessionId),
     }));
+    if (hasReadFailure) snapshot.frameReadIncomplete = true;
 
     const contexts = new Map();
     const jobs = results.map((item) => ({ ...item.value, frameParents, contexts, viewport: snapshot.viewport }));
@@ -3985,10 +3988,12 @@ export class CdpController {
     for (const job of jobs) {
       if (job.inner?.customRoleIncomplete) snapshot.customRoleIncomplete = true;
       if (job.failed) {
+        snapshot.frameReadIncomplete = true;
         unread.push(job.meta.url || job.meta.frameId || job.meta.sessionId || 'frame');
         continue;
       }
       if (job.offset?.clippingUnknown) {
+        snapshot.frameReadIncomplete = true;
         const label = job.meta.url || job.meta.frameId || job.meta.sessionId || 'frame';
         if (!unread.includes(label)) unread.push(label);
       }
@@ -3998,6 +4003,7 @@ export class CdpController {
 
     if (visited === 0) {
       const hinted = snapshot.crossOriginFrames || [];
+      if (hinted.length) snapshot.frameReadIncomplete = true;
       for (const hint of hinted) {
         if (!unread.includes(hint)) unread.push(hint);
       }
@@ -4161,11 +4167,15 @@ export class CdpController {
     if (snapshot.pdfViewer) {
       snapshot.overflowNote = [snapshot.overflowNote, PDF_VIEWER_NOTE].filter(Boolean).join('\n');
     } else {
-      await this.collectChildFrames(target, snapshot, frameRoles).catch(logIgnored);
+      await this.collectChildFrames(target, snapshot, frameRoles).catch((err) => {
+        logIgnored(err);
+        snapshot.frameReadIncomplete = true;
+      });
     }
-    if (snapshot.customRoleIncomplete) {
+    if (snapshot.customRoleIncomplete || snapshot.frameReadIncomplete) {
       fingerprint = '';
       delete snapshot.customRoleIncomplete;
+      delete snapshot.frameReadIncomplete;
     }
 
     Object.assign(snapshot, this.blockingDialogFields(target));
