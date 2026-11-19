@@ -603,6 +603,17 @@ for (let i = 0; i < 10; i += 1) {
 }
 </script>
 </body></html>`,
+  '/non-empty-blank-cap-with-trailing-empty': `<html><body>
+<main><p>Main host</p></main>
+${Array.from({ length: 9 }, (_, i) => `<iframe id="blank-written-${i}" style="width:200px;height:60px"></iframe>`).join('\n')}
+${Array.from({ length: 2 }, (_, i) => `<iframe id="blank-empty-${i}" style="width:120px;height:40px"></iframe>`).join('\n')}
+<script>
+for (let i = 0; i < 9; i += 1) {
+  document.getElementById('blank-written-' + i).contentDocument.body.innerHTML =
+    '<p>NON-EMPTY-BLANK-' + i + '</p>';
+}
+</script>
+</body></html>`,
   '/real-frame-cap-hidden': `<html><body>
 <main><p>Main host</p></main>
 ${Array.from({ length: 8 }, (_, i) => `<iframe id="real-${i}" srcdoc="<p>Real ${i}</p>" style="width:120px;height:40px"></iframe>`).join('\n')}
@@ -6299,6 +6310,19 @@ run('내용이 있는 about:blank iframe이 상한(8)을 넘기면 건너뛴 프
     assert.equal(hidden.unreadFrames?.length, 2, JSON.stringify(hidden));
     assert.deepEqual(hidden.unreadFrames, ['about:', 'about:']);
     assert.ok(hidden.detail.startsWith('hidden (읽은 프레임 기준)\n[읽지 못한 프레임: about:'), hidden.detail);
+  }));
+
+run('상한(8)을 넘긴 비어 있지 않은 about:blank iframe 뒤에 빈 about:blank가 이어져도 빈 프레임은 읽지 못한 프레임으로 보고하지 않는다', () =>
+  withController('/non-empty-blank-cap-with-trailing-empty', async ({ ctl }) => {
+    const read = await ctl.readText(TAB_ID, {});
+    assert.equal(read.ok, true, JSON.stringify(read));
+    assert.ok(read.detail.includes('NON-EMPTY-BLANK-0'), read.detail);
+    assert.ok(read.detail.includes('[읽지 못한 프레임: about:]'), read.detail);
+
+    const hidden = await ctl.waitFor(TAB_ID, { text: 'NON-EMPTY-BLANK-8', state: 'hidden', timeoutMs: 300 });
+    assert.equal(hidden.ok, true, JSON.stringify(hidden));
+    assert.deepEqual(hidden.unreadFrames, ['about:']);
+    assert.equal(hidden.detail, 'hidden (읽은 프레임 기준)\n[읽지 못한 프레임: about:]');
   }));
 
 run('Page.crash 이후 evaluate는 응답 시간 초과를 기다리지 않고 탭 렌더러 충돌로 즉시 실패한다', () =>

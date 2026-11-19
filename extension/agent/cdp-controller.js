@@ -3666,6 +3666,7 @@ export class CdpController {
     let nextIndex = 0;
     let realSuccessCount = 0;
     let blankSuccessCount = 0;
+    let blankEvaluatedCount = 0;
     let stopped = false;
 
     const blankFrameCandidates = rawCandidates.filter(
@@ -3676,10 +3677,13 @@ export class CdpController {
       try {
         const summary = await this.evaluate(target, blankFrameSummaryExpression(), commandOptions);
         if (summary && typeof summary.accessibleNonEmpty === 'number' && typeof summary.accessibleEmpty === 'number') {
+          const inaccessibleBlank = typeof summary.inaccessibleBlank === 'number' ? summary.inaccessibleBlank : 0;
           const total = summary.accessibleEmpty + summary.accessibleNonEmpty;
           blankSummary = {
+            accessibleEmpty: summary.accessibleEmpty,
             accessibleNonEmpty: summary.accessibleNonEmpty,
-            exact: summary.inaccessibleBlank === 0 && total === blankFrameCandidates.length,
+            accounted: total + inaccessibleBlank === blankFrameCandidates.length,
+            exact: inaccessibleBlank === 0 && total === blankFrameCandidates.length,
           };
         }
       } catch (err) {
@@ -3702,8 +3706,13 @@ export class CdpController {
         if (!unknownChildUrl(cand) && !filter(cand.frameUrl)) continue;
         if (coveredChild(cand)) continue;
         if (isBlankCandidate(cand) && filter(cand.frameUrl)) {
-          if (blankSuccessCount >= MAX_CHILD_FRAMES) continue;
-          if (cand.type === 'frame' && blankKnownExhausted()) continue;
+          if (blankSummary?.exact) {
+            if (blankSuccessCount >= MAX_CHILD_FRAMES) continue;
+            if (cand.type === 'frame' && blankKnownExhausted()) continue;
+          } else {
+            if (blankEvaluatedCount >= MAX_CHILD_FRAMES) continue;
+            blankEvaluatedCount += 1;
+          }
         } else if (realSuccessCount >= MAX_CHILD_FRAMES) {
           continue;
         }
@@ -3731,6 +3740,7 @@ export class CdpController {
     const results = [];
     let realCount = 0;
     let blankCount = 0;
+    let blankFailureCount = 0;
     let halt = false;
     for (let index = 0; index < rawCandidates.length; index += 1) {
       const outcome = outcomes.get(index);
@@ -3739,6 +3749,7 @@ export class CdpController {
       const cand = rawCandidates[index];
       if (!outcome.ok) {
         if (cand.type === 'frame' && sessionFrames.has(cand.frame.id)) continue;
+        if (cand.type === 'frame' && isBlankCandidate(cand) && filter(cand.frameUrl)) blankFailureCount += 1;
         unread.push(outcome.unread);
         continue;
       }
@@ -3759,13 +3770,19 @@ export class CdpController {
       if (outcome.value === true) halt = true;
     }
     if (!halt) {
+      let remainingUnknownBlankUnread = blankSummary?.accounted
+        ? Math.max(0, blankFrameCandidates.length - blankSummary.accessibleEmpty - blankSuccessCount - blankFailureCount)
+        : Infinity;
       for (let index = 0; index < rawCandidates.length; index += 1) {
         if (outcomes.has(index)) continue;
         const cand = rawCandidates[index];
         if (!unknownChildUrl(cand) && !filter(cand.frameUrl)) continue;
         if (cand.type === 'frame' && sessionFrames.has(cand.frame.id)) continue;
         if (coveredChild(cand)) continue;
-        if (isBlankCandidate(cand) && filter(cand.frameUrl) && cand.type === 'frame' && blankKnownExhausted()) continue;
+        if (isBlankCandidate(cand) && filter(cand.frameUrl) && cand.type === 'frame') {
+          if (blankKnownExhausted() || remainingUnknownBlankUnread <= 0) continue;
+          remainingUnknownBlankUnread -= 1;
+        }
         unread.push(labelOf(cand));
       }
     }
