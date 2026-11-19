@@ -2410,6 +2410,47 @@ document.getElementById('pw').addEventListener('input', (e) => {
   }),
 );
 
+run('식별자가 없는 입력칸에 3자 비밀 값을 입력한 뒤 페이지가 다시 렌더링해도 평문을 가리고 부분 일치는 유지한다 (#1094)', () =>
+  withController('/secret-identityless-short-rerender', async ({ page, ctl }) => {
+    await page.setContent(`<div id="secret-host"><input class="target"></div>
+<input class="unrelated" value="x-tok-y">
+<button id="rerender">Rerender</button>
+<script>
+document.getElementById('rerender').addEventListener('click', () => {
+  const host = document.getElementById('secret-host');
+  const next = document.createElement('input');
+  next.className = 'target-rerendered';
+  next.value = 'tok';
+  host.replaceChildren(next);
+});
+</script>`);
+    ctl.secretVault = createSecretVault([{ name: 'k', value: 'tok', domains: [] }]);
+    await ctl.takeSnapshot(TAB_ID);
+    const targetRef = await page.getAttribute('input.target', 'data-agy-ref');
+    const rerenderRef = await page.getAttribute('#rerender', 'data-agy-ref');
+
+    const typed = await ctl.type(TAB_ID, { ref: targetRef, text: '{{secret:k}}' });
+    assert.deepEqual(typed, { ok: true });
+    assert.equal(await page.inputValue('input.target'), 'tok');
+
+    await ctl.click(TAB_ID, { ref: rerenderRef });
+    assert.equal(await page.inputValue('input.target-rerendered'), 'tok');
+    assert.equal(await page.getAttribute('input.target-rerendered', 'data-agy-ref'), null);
+    assert.equal(await page.getAttribute('input.target-rerendered', 'data-agy-secret-input'), null);
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    const rows = formatObservationLines(snapshot.interactiveElements);
+    assert.match(rows, /value="\(filled, 3 chars\)"/);
+    assert.match(rows, /textbox "x-tok-y"/);
+    assert.doesNotMatch(`${rows}\n${snapshot.visibleText}`, /value="tok"/);
+
+    const rerenderedRef = await page.getAttribute('input.target-rerendered', 'data-agy-ref');
+    const unrelatedRef = await page.getAttribute('input.unrelated', 'data-agy-ref');
+    assert.match((await ctl.readText(TAB_ID, { ref: rerenderedRef })).detail, /\n\(filled, 3 chars\)$/);
+    assert.match((await ctl.readText(TAB_ID, { ref: unrelatedRef })).detail, /\nx-tok-y$/);
+  }),
+);
+
 run('포커스 이동 없이 id·name이 바뀐 요소로 교체돼도 일반 텍스트 입력이 성공하고 ref를 유지한다 (#1102)', () =>
   withController('/plain-replace-renamed-input', async ({ page, ctl }) => {
     await page.setContent(`<input id="pw" name="pw" aria-label="사용자 이름">
@@ -6366,6 +6407,7 @@ run('표 추출 shadow: open shadow root 안의 보이는 표만 고르고 숨�
     });
     const result = await ctl.extractTable(TAB_ID, {});
     assert.equal(result.ok, true, JSON.stringify(result));
+    assert.ok(result.detail.startsWith('source=page '), result.detail);
     assert.deepStrictEqual(tableRows(result.detail), [['Item', 'Qty'], ['ShadowBolt', '3']]);
     assert.ok(endsTable(result.detail), result.detail);
   }));
@@ -6374,12 +6416,14 @@ run('표 추출 iframe: 같은 출처 http iframe, srcdoc iframe, 교차 출처 
   withController('/table-iframe-host', async ({ page, ctl }) => {
     const httpResult = await ctl.extractTable(TAB_ID, {});
     assert.equal(httpResult.ok, true, JSON.stringify(httpResult));
+    assert.ok(httpResult.detail.startsWith(`source=frame ${base}/table-frame `), httpResult.detail);
     assert.deepStrictEqual(tableRows(httpResult.detail), [['Name', 'Role'], ['Ada Lovelace', 'Engineer']]);
     assert.ok(endsTable(httpResult.detail), httpResult.detail);
 
     await page.setContent('<main><p>SRCDOC-PHRASE</p></main><iframe srcdoc="<table><tr><th>Item</th><th>Count</th></tr><tr><td>Widget</td><td>42</td></tr></table>" style="width:420px;height:220px"></iframe>');
     const srcdocResult = await ctl.extractTable(TAB_ID, {});
     assert.equal(srcdocResult.ok, true, JSON.stringify(srcdocResult));
+    assert.ok(srcdocResult.detail.startsWith('source=frame about: '), srcdocResult.detail);
     assert.deepStrictEqual(tableRows(srcdocResult.detail), [['Item', 'Count'], ['Widget', '42']]);
     assert.ok(endsTable(srcdocResult.detail), srcdocResult.detail);
   }));
@@ -6388,6 +6432,9 @@ run('표 추출 cross-origin iframe: 교차 출처 iframe 세션에서 표를 �
   withController('/table-cross-host', async ({ ctl }) => {
     const result = await ctl.extractTable(TAB_ID, {});
     assert.equal(result.ok, true, JSON.stringify(result));
+    const crossBase = new URL(base);
+    crossBase.hostname = 'localhost';
+    assert.ok(result.detail.startsWith(`source=frame ${crossBase.origin}/table-frame `), result.detail);
     assert.deepStrictEqual(tableRows(result.detail), [['Name', 'Role'], ['Ada Lovelace', 'Engineer']]);
     assert.ok(endsTable(result.detail), result.detail);
   }));
@@ -6410,6 +6457,7 @@ run('표 추출 모달 내부 iframe: 열린 modal(role=dialog aria-modal) 안�
     );
     const result = await ctl.extractTable(TAB_ID, {});
     assert.equal(result.ok, true, JSON.stringify(result));
+    assert.ok(result.detail.startsWith('source=frame about: '), result.detail);
     assert.deepStrictEqual(tableRows(result.detail), [['ModalCol', 'Value'], ['InnerRow', '99']]);
     assert.ok(endsTable(result.detail), result.detail);
   }));
