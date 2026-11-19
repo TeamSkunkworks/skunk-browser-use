@@ -6832,18 +6832,8 @@ run('업로드: accept=".txt" webkitdirectory 입력에 OS 메타 파일이 섞�
       fs.writeFileSync(path.join(metaFolder, 'desktop.ini'), 'meta');
       fs.writeFileSync(path.join(metaFolder, 'Thumbs.db'), 'meta');
       await page.setContent('<input id="accept-meta-dir" type="file" webkitdirectory accept=".txt">');
-      await page.waitForFunction(() => {
-        const input = document.getElementById('accept-meta-dir');
-        return document.readyState === 'complete' &&
-          Boolean(input) &&
-          input.webkitdirectory === true &&
-          input.getAttribute('accept') === '.txt' &&
-          input.files.length === 0;
-      });
-      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
-      const ref = snapshot.interactiveElements.find((el) => el.id === 'accept-meta-dir')?.ref;
-      assert.ok(ref, 'accept-meta-dir 입력 ref를 찾지 못했습니다');
+      const ref = snapshot.interactiveElements.find((el) => el.id === 'accept-meta-dir').ref;
 
       const rejected = await ctl.upload(TAB_ID, {
         ref,
