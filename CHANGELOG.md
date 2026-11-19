@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- `find`가 조작 가능한 요소 중에서 문서 순서상 앞선 부분 일치 요소보다 라벨(`aria-label`, `title` 등)이나 정규화된 글 전체가 검색어와 정확히 일치하는 요소를 우선 선택하고, 정확히 일치하는 요소가 없을 때만 부분 일치로 대체하도록 수정했습니다. (#968)
 - `upload`가 존재하지 않는 파일 경로나 일반 `<input type="file">`에 전달된 디렉터리를 `ok: true`로 보고하지 않도록 첨부된 `File`의 실제 읽기 가능 여부를 검증하고, 읽을 수 없으면 `input.files`를 비운 뒤 `file_not_found`를 반환하도록 수정했습니다. (#981)
 - `read_console`(`Runtime.consoleAPICalled`)에서 `%s`·`%d`·`%i`·`%f`·`%o`·`%O`·`%c` 포맷 문자열을 치환하고(`%c` 스타일 인자는 제거), 객체 인자의 CDP `preview` 속성과 `undefined`·`null` 원시값을 그대로 기록하며 `console.trace` 및 `console.assert` 호출의 스택 프레임을 제한된 길이로 포함하도록 수정했습니다. (#836)
 - 고정 헤더 등으로 `button`, `a[href]`, `summary`, `input[type="button"|"submit"|"reset"|"checkbox"|"radio"]` 요소의 중앙이 가려졌을 때, 라벨 리다이렉트가 없으면 뷰포트 안의 요소 사각형 내부 샘플 지점(중심·격자·가장자리 안쪽 지점)을 탐색해 드러난 지점을 클릭하도록 수정했습니다. 샘플 지점 중 대상을 맞히는 지점이 없거나 `input[type="range"]`, `canvas`, `<select multiple>` 등 허용 목록 밖의 요소는 중심이 가려졌을 때 우회 탐색 없이 그대로 `covered`를 반환합니다. (#832)

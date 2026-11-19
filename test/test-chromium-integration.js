@@ -255,7 +255,7 @@ const root = document.querySelector('product-card').attachShadow({ mode: 'open' 
 root.innerHTML = '<main><h2><slot name="name">대체 상품명</slot></h2><p>가격 1,290,000원 배송 무료</p><button>장바구니 담기</button><div id="nested"></div><slot name="empty">기본 배송 안내</slot><p hidden>숨겨진 가격</p></main><div role="status">재고 3개 남음</div>';
 root.querySelector('#nested').attachShadow({ mode: 'open' }).innerHTML = '<p>중첩 상품 설명</p>';
 </script></body></html>`,
-  '/find': `<html><body><main>
+  '/find': `<html><body><a href="#">Contact us for pricing</a><main>
 <div class="row"><a href="/item/0">상품 0</a> <span>가격 0원</span></div>
 <table><tr><td>배송 상태</td></tr></table>
 <h5>공지 제목</h5>
@@ -265,6 +265,7 @@ root.querySelector('#nested').attachShadow({ mode: 'open' }).innerHTML = '<p>중
 <label id="pickup-label">수령 시간</label>
 <select id="pickup-select" aria-labelledby="pickup-label"><option>오전 10시</option></select>
 <input id="password-input" type="password" value="hunter2">
+<button id="contact-btn" type="button">Contact</button>
 </main></body></html>`,
   '/cart-total': `<html><body>
 <p id="preamble">${'상품 안내 문구입니다. '.repeat(40)}</p>
@@ -3789,6 +3790,19 @@ run('find: span·td·h5 안의 텍스트도 찾는다', () =>
       assert.equal(result.detail, `found "${text}" - scrolled into view`, `find가 텍스트 요소를 반환하지 않음: ${query}`);
       assert.equal(result.ref, undefined, `텍스트 전용 요소에 번호가 붙음: ${query}`);
     }
+  }),
+);
+
+run('find: 문서 순서상 앞선 부분 일치보다 정확히 일치하는 요소를 우선한다', () =>
+  withController('/find', async ({ ctl }) => {
+    await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const result = await ctl.find(TAB_ID, { query: 'Contact' });
+    assert.equal(result.ok, true);
+    assert.equal(result.detail, 'found "Contact" - listed in the next observation, tagged (found)');
+    const after = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const tagged = after.interactiveElements.filter((el) => el.found);
+    assert.deepEqual(tagged.map((el) => el.id), ['contact-btn']);
+    assert.deepEqual(tagged.map((el) => el.text), ['Contact']);
   }),
 );
 

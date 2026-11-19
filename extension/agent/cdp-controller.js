@@ -828,8 +828,15 @@ export function buildFindScript(query) {
       labels.set(target, text);
     }
     if (!matches.length) return { ok: false, reason: 'not_found' };
-    const withRef = matches.filter((el) => refOf(el));
-    const pool = withRef.length ? withRef : matches;
+    const actionable = matches.filter((el) => listable(el));
+    const scoped = actionable.length ? actionable : matches;
+    function isExactMatch(el) {
+      return [labels.get(el), ...fieldsOf(el, { includeValue: false })].some((field) => clean(field).toLowerCase() === needle);
+    }
+    const exact = scoped.filter(isExactMatch);
+    const preferred = exact.length ? exact : scoped;
+    const withRef = preferred.filter((el) => refOf(el));
+    const pool = withRef.length ? withRef : preferred;
     const containers = new Set();
     for (const el of pool) {
       for (let node = parentOrHost(el); node && !containers.has(node); node = parentOrHost(node)) containers.add(node);
