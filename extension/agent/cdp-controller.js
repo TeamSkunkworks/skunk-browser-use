@@ -4041,7 +4041,7 @@ export class CdpController {
             ...commandOptions,
           });
           if (!nonEmpty) return { skipped: true, emptyBlank: true };
-          if (probeOnly) return { ok: false, unread: labelOf(cand), transient: false };
+          if (probeOnly) return { ok: false, unread: labelOf(cand), transient: false, capSkipped: true };
         }
         const value = await visit(scope, meta);
         return { ok: true, value, scope, meta, isBlank };
@@ -4104,6 +4104,7 @@ export class CdpController {
     await Promise.all(Array.from({ length: Math.min(concurrency, rawCandidates.length) }, worker));
 
     const unread = [];
+    const capSkipped = [];
     const results = [];
     let hasReadFailure = false;
     let realCount = 0;
@@ -4119,17 +4120,22 @@ export class CdpController {
         if (cand.type === 'frame' && sessionFrames.has(cand.frame.id)) continue;
         if (outcome.transient) hasReadFailure = true;
         unread.push(outcome.unread);
+        if (outcome.capSkipped) capSkipped.push(outcome.unread);
         continue;
       }
       if (outcome.isBlank) {
         if (blankCount >= MAX_CHILD_FRAMES) {
-          unread.push(labelOf(cand));
+          const label = labelOf(cand);
+          unread.push(label);
+          capSkipped.push(label);
           continue;
         }
         blankCount += 1;
       } else {
         if (realCount >= MAX_CHILD_FRAMES) {
-          unread.push(labelOf(cand));
+          const label = labelOf(cand);
+          unread.push(label);
+          capSkipped.push(label);
           continue;
         }
         realCount += 1;
@@ -4148,11 +4154,13 @@ export class CdpController {
           uncertainBlankCount += 1;
           continue;
         }
-        unread.push(labelOf(cand));
+        const label = labelOf(cand);
+        unread.push(label);
+        if (!(isBlankCandidate(cand) && filter(cand.frameUrl))) capSkipped.push(label);
       }
     }
 
-    return { visited: results.length, unread, uncertainBlankCount, hasReadFailure, results, frameParents };
+    return { visited: results.length, unread, capSkipped, uncertainBlankCount, hasReadFailure, results, frameParents };
   }
 
   async childMainFrame(target, commandOptions = {}) {
@@ -4597,7 +4605,7 @@ export class CdpController {
       let complete = Boolean(pageFp);
       if (complete && page.needsExternalFrames) {
         const externalFrameUrls = [...(page.externalFrameUrls || [])];
-        const { visited, hasReadFailure } = await this.eachChildFrame(target, {
+        const { visited, unread = [], capSkipped = [], hasReadFailure } = await this.eachChildFrame(target, {
           concurrency: 1,
           timeoutMs: FRAME_READ_TIMEOUT_MS,
           filter: (frameUrl) => shouldReadChildFrame(frameUrl, page.url, externalFrameUrls),
@@ -4614,7 +4622,17 @@ export class CdpController {
           externalFrameUrls.push(...(inner?.externalFrameUrls || []));
           keys.push([meta.frameId, meta.sessionId, meta.url, inner?.fingerprint, childSignature]);
         });
-        if (!visited || hasReadFailure) complete = false;
+        const capCounts = new Map();
+        for (const item of capSkipped) capCounts.set(item, (capCounts.get(item) || 0) + 1);
+        const hasNonCapUnread = unread.some((item) => {
+          const remaining = capCounts.get(item) || 0;
+          if (remaining > 0) {
+            capCounts.set(item, remaining - 1);
+            return false;
+          }
+          return true;
+        });
+        if (!visited || hasReadFailure || hasNonCapUnread) complete = false;
       }
       if (complete && page?.roleCandidateCount) {
         discovery = await this.discoverCustomRoles(scoped);

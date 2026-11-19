@@ -18420,6 +18420,7 @@ async function testExternalFrameFingerprintCoverage() {
     return {
       visited: mode === 'limit' ? 8 : 1,
       unread: mode === 'unread' ? ['https://missing.example/'] : mode === 'limit' ? ['https://capped.example/'] : [],
+      capSkipped: mode === 'limit' ? ['https://capped.example/'] : [],
       hasReadFailure: mode === 'unread',
     };
   };
@@ -18674,6 +18675,72 @@ async function testExternalFramePreReadCapStillCachesSnapshot() {
   assert.equal(ctl.cachedFingerprint, '');
 
   console.log('✓ External frame pre-read caches 9+ cross-origin frames at cap and skips cache on read failure.');
+}
+
+async function testExternalFramePreReadPartialUnreadableDoesNotCacheSnapshot() {
+  const ctl = new CdpController();
+  ctl.session = { tabId: 1, target: { tabId: 1 }, rootFrameId: 'main' };
+  let externalFrameUrls = ['https://frame-0.example/', 'https://frame-1.example/'];
+  let unreadableIndex = 1;
+  let mainReads = 0;
+
+  ctl.sendCommand = async (target, method, params) => {
+    if (method === 'Page.getFrameTree') {
+      const childFrames = externalFrameUrls.map((url, i) => ({
+        frame: { id: `child-${i}`, parentId: 'main', url },
+        childFrames: [],
+      }));
+      return { frameTree: { frame: { id: 'main', url: 'https://main.example/' }, childFrames } };
+    }
+    if (method === 'Page.createIsolatedWorld') {
+      const index = Number(params.frameId.replace('child-', ''));
+      if (index === unreadableIndex) throw new Error('Cannot find context');
+      return { executionContextId: index + 10 };
+    }
+    return {};
+  };
+  ctl.frameContext = async () => ({ x: 0, y: 0 });
+  ctl.evaluate = async (target, expression, options = {}) => {
+    if (expression.includes('const request =')) return { ok: true, tools: [] };
+    if (options.contextId) {
+      const index = options.contextId - 10;
+      if (expression.includes('inPageSnapshot')) {
+        return {
+          url: externalFrameUrls[index],
+          interactiveElements: [{ ref: options.contextId * 100, text: `frame-btn-${index}`, tag: 'button' }],
+          visibleText: `frame-${index}`,
+        };
+      }
+      return { fingerprint: `child-fp-${index}`, roleCandidateCount: 0, needsExternalFrames: false, url: externalFrameUrls[index], externalFrameUrls: [] };
+    }
+    if (expression.includes('inPageSnapshot')) {
+      mainReads += 1;
+      return {
+        url: 'https://main.example/',
+        interactiveElements: [{ ref: 1, text: 'main-btn', tag: 'button' }],
+        visibleText: 'main',
+        crossOriginFrames: externalFrameUrls,
+      };
+    }
+    return { fingerprint: 'main', roleCandidateCount: 0, needsExternalFrames: true, url: 'https://main.example/', externalFrameUrls };
+  };
+
+  const partial = await ctl.captureSnapshot(1, { tabId: 1 });
+  assert.deepStrictEqual(partial.unreadFrames, ['https://frame-1.example/']);
+  assert.equal(ctl.cachedSnapshot, null, '2 external frames with 1 structurally unreadable must not cache');
+  assert.equal(ctl.cachedFingerprint, '');
+
+  unreadableIndex = -1;
+  externalFrameUrls = Array.from({ length: MAX_CHILD_FRAMES + 1 }, (_, i) => `https://frame-${i}.example/`);
+  const mainBeforeCap = mainReads;
+  const capped = await ctl.captureSnapshot(1, { tabId: 1 });
+  assert.deepStrictEqual(capped.unreadFrames, [externalFrameUrls[MAX_CHILD_FRAMES]]);
+  assert.ok(ctl.cachedSnapshot, 'cap-only skip in pre-read must still cache');
+  assert.ok(ctl.cachedFingerprint);
+  await ctl.captureSnapshot(1, { tabId: 1 });
+  assert.equal(mainReads, mainBeforeCap + 1, 'second call on cap-only pre-read should hit cache');
+
+  console.log('✓ External frame pre-read rejects cache on partial structural unreadable and caches cap-only skips.');
 }
 
 async function testUnreadFrameUrlQueryFragmentRedaction() {
@@ -20965,6 +21032,7 @@ const TEST_SUITES = [
     testCustomRoleDiscoveryFailureStillSnapshots,
     testUnreadChildFrameDoesNotCacheSnapshot,
     testExternalFramePreReadCapStillCachesSnapshot,
+    testExternalFramePreReadPartialUnreadableDoesNotCacheSnapshot,
     testUnreadFrameUrlQueryFragmentRedaction,
     testParallelChildFrameReadingAndDeterministicOrder,
     testChildFrameResolutionBudgetAndOrder,
