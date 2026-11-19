@@ -492,6 +492,16 @@ setTimeout(() => {
 <button id="full-covered-btn" data-agy-ref="31" style="position:absolute;top:40px;left:40px;width:160px;height:100px" onclick="document.body.dataset.blocked='1'">가려짐</button>
 <button id="thin-edge-btn" data-agy-ref="32" style="position:absolute;top:122px;left:220px;width:160px;height:100px" onclick="document.body.dataset.thin='1'">얇은 가장자리</button>
 </body></html>`,
+  '/thin-strip-between-samples': `<html><body style="margin:0;height:400px">
+<div style="position:fixed;top:0;left:0;right:0;height:145px;z-index:10;background:#eee"></div>
+<div style="position:fixed;top:150px;left:0;right:0;height:70px;z-index:10;background:#eee"></div>
+<div style="position:fixed;top:145px;left:220px;width:160px;height:5px;z-index:10;background:#ddd"></div>
+<button id="strip-row-btn" data-agy-ref="52" style="position:absolute;top:100px;left:40px;width:160px;height:100px" onclick="document.body.dataset.stripRow='1'">가로 얇은 띠</button>
+<button id="strip-none-btn" data-agy-ref="53" style="position:absolute;top:100px;left:220px;width:160px;height:100px" onclick="document.body.dataset.stripNone='1'">완전 가림</button>
+<button id="strip-col-btn" data-agy-ref="54" style="position:absolute;top:220px;left:40px;width:160px;height:100px" onclick="document.body.dataset.stripCol='1'">세로 얇은 띠</button>
+<div style="position:fixed;top:220px;left:0;width:104px;height:100px;z-index:10;background:#eee"></div>
+<div style="position:fixed;top:220px;left:109px;right:0;height:100px;z-index:10;background:#eee"></div>
+</body></html>`,
   '/fixed-header-fractional-cover': `<html><body style="margin:0;height:400px">
 <header id="hdr" style="position:fixed;top:0;left:0;right:0;height:220.3px;z-index:10;background:#eee">헤더</header>
 <button id="frac-hit-btn" data-agy-ref="33" style="position:absolute;top:121.4px;left:40px;width:160px;height:100px" onclick="document.body.dataset.frac='1'">소수점 적중</button>
@@ -3402,6 +3412,23 @@ run('fixed 헤더가 버튼 중앙만 가리면 드러난 영역을 찾아 클�
     const thin = await ctl.click(TAB_ID, { ref: '32' });
     assert.equal(thin.ok, true, JSON.stringify(thin));
     assert.equal(await page.evaluate(() => document.body.dataset.thin), '1');
+  }),
+);
+
+run('샘플 격자 사이에만 5px 띠가 드러난 100px 버튼도 행·열 스캔으로 찾아 클릭하고 전부 가려진 버튼은 covered를 유지한다', () =>
+  withController('/thin-strip-between-samples', async ({ page, ctl }) => {
+    const rowHit = await ctl.click(TAB_ID, { ref: '52' });
+    assert.equal(rowHit.ok, true, JSON.stringify(rowHit));
+    assert.equal(await page.evaluate(() => document.body.dataset.stripRow), '1');
+
+    const fullCovered = await ctl.click(TAB_ID, { ref: '53' });
+    assert.equal(fullCovered.ok, false, JSON.stringify(fullCovered));
+    assert.equal(fullCovered.reason, 'covered', JSON.stringify(fullCovered));
+    assert.equal(await page.evaluate(() => document.body.dataset.stripNone || ''), '');
+
+    const colHit = await ctl.click(TAB_ID, { ref: '54' });
+    assert.equal(colHit.ok, true, JSON.stringify(colHit));
+    assert.equal(await page.evaluate(() => document.body.dataset.stripCol), '1');
   }),
 );
 
