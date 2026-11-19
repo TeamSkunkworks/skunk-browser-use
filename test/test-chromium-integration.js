@@ -5947,3 +5947,64 @@ run('hover: border와 padding이 있는 같은 출처 iframe에 frameId를 넘�
     const trustedTargets = await childFrame.evaluate(() => window.__trustedMouseoverTargets);
     assert.ok(trustedTargets.includes('b'), `trusted mouseover가 버튼에 닿지 않았습니다: ${JSON.stringify(trustedTargets)}`);
   }));
+
+run('click·drag: 조상 transform·iframe zoom·iframe transform이 있는 같은 출처 iframe에서도 버튼 click과 ref→toRef drag가 정확히 닿는다 (#823)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const cases = [
+      {
+        name: 'ancestor-transform',
+        hostHtml: '<body style="margin:0"><div style="position:absolute;left:20px;top:10px;transform:scale(2);transform-origin:0 0"><iframe id="f" src="/quiet" style="width:260px;height:180px;border:4px solid #000;padding:4px"></iframe></div></body>',
+      },
+      {
+        name: 'iframe-zoom',
+        hostHtml: '<body style="margin:0"><iframe id="f" src="/quiet" style="position:absolute;left:20px;top:10px;width:260px;height:180px;border:4px solid #000;padding:4px;zoom:2"></iframe></body>',
+      },
+      {
+        name: 'iframe-transform',
+        hostHtml: '<body style="margin:0"><iframe id="f" src="/quiet" style="position:absolute;left:20px;top:10px;width:260px;height:180px;border:4px solid #000;padding:4px;transform:scale(2);transform-origin:0 0"></iframe></body>',
+      },
+    ];
+
+    for (const scenario of cases) {
+      await page.setContent(scenario.hostHtml);
+      await page.waitForFunction(() => Boolean(document.getElementById('f')?.contentDocument?.body));
+      const childFrame = page.frames().find((frame) => frame !== page.mainFrame());
+      assert.ok(childFrame, `${scenario.name}: 같은 출처 iframe을 찾지 못했습니다`);
+      await childFrame.setContent(`
+        <body style="margin:0">
+          <button id="b" type="button" style="position:absolute;left:40px;top:20px;width:80px;height:32px" onclick="window.__clicked = true">Hit</button>
+          <div id="src" role="button" tabindex="0" draggable="true" style="position:absolute;left:20px;top:90px;width:70px;height:36px">Drag</div>
+          <div id="dst" role="button" tabindex="0" style="position:absolute;left:150px;top:90px;width:80px;height:36px">Drop</div>
+          <script>
+            window.__clicked = false;
+            const src = document.getElementById('src');
+            const dst = document.getElementById('dst');
+            src.addEventListener('dragstart', (event) => {
+              event.dataTransfer.setData('text/plain', 'card');
+            });
+            dst.addEventListener('dragover', (event) => {
+              event.preventDefault();
+            });
+            dst.addEventListener('drop', (event) => {
+              event.preventDefault();
+              document.body.dataset.dropped = event.dataTransfer.getData('text/plain');
+            });
+          </script>
+        </body>
+      `);
+
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const hitBtn = snapshot.interactiveElements.find((el) => el.text === 'Hit');
+      const dragSrc = snapshot.interactiveElements.find((el) => el.text === 'Drag');
+      const dropDst = snapshot.interactiveElements.find((el) => el.text === 'Drop');
+      assert.ok(hitBtn && dragSrc && dropDst, `${scenario.name}: ${JSON.stringify(snapshot.interactiveElements)}`);
+
+      const clicked = await ctl.click(TAB_ID, { ref: hitBtn.ref });
+      assert.equal(clicked.ok, true, `${scenario.name} click: ${JSON.stringify(clicked)}`);
+      assert.equal(await childFrame.evaluate(() => window.__clicked), true, `${scenario.name}: onclick이 발생하지 않았습니다`);
+
+      const dragged = await ctl.drag(TAB_ID, { ref: dragSrc.ref, toRef: dropDst.ref });
+      assert.equal(dragged.ok, true, `${scenario.name} drag: ${JSON.stringify(dragged)}`);
+      assert.equal(await childFrame.evaluate(() => document.body.dataset.dropped), 'card', `${scenario.name}: drop에 도달하지 않았습니다`);
+    }
+  }));
