@@ -20699,6 +20699,85 @@ async function testIframeAncestorCoverageCheck() {
   const scrolledOutRes = new Function('document', 'window', `return ${buildResolveAndClickScript(14, { scroll: false })}`)(scrolledChildDoc, scrolledChildWin);
   assert.strictEqual(scrolledOutRes.ok, false);
   assert.strictEqual(scrolledOutRes.reason, 'out_of_view');
+
+  const labelFrameDoc = {
+    defaultView: { getComputedStyle: () => ({ paddingLeft: '0px', paddingTop: '0px' }) },
+    elementFromPoint: (_px, py) => (py < 160 ? header : labelFrame),
+  };
+  const labelFrame = {
+    offsetWidth: 440,
+    offsetHeight: 320,
+    clientLeft: 0,
+    clientTop: 0,
+    getBoundingClientRect: () => ({ x: 20, y: 60, width: 440, height: 320 }),
+    ownerDocument: labelFrameDoc,
+  };
+  const labelChildWin = {
+    frameElement: labelFrame,
+    innerWidth: 440,
+    innerHeight: 320,
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+  };
+  let visibleCheckbox;
+  const visibleLabel = {
+    tagName: 'LABEL',
+    scrollIntoView() {},
+    getBoundingClientRect: () => ({ x: 20, y: 10, width: 160, height: 240 }),
+    contains: (node) => node === visibleCheckbox,
+  };
+  visibleCheckbox = {
+    tagName: 'INPUT',
+    getAttribute: (name) => (name === 'type' ? 'checkbox' : null),
+    hasAttribute: () => false,
+    scrollIntoView() {},
+    focus() {},
+    getBoundingClientRect: () => ({ x: 20, y: 10, width: 16, height: 16 }),
+    labels: [visibleLabel],
+    style: {},
+  };
+  let coveredCheckbox;
+  const coveredLabel = {
+    tagName: 'LABEL',
+    scrollIntoView() {},
+    getBoundingClientRect: () => ({ x: 220, y: 10, width: 160, height: 60 }),
+    contains: (node) => node === coveredCheckbox,
+  };
+  coveredCheckbox = {
+    tagName: 'INPUT',
+    getAttribute: (name) => (name === 'type' ? 'checkbox' : null),
+    hasAttribute: () => false,
+    scrollIntoView() {},
+    focus() {},
+    getBoundingClientRect: () => ({ x: 220, y: 10, width: 16, height: 16 }),
+    labels: [coveredLabel],
+    style: {},
+  };
+  const labelChildDoc = {
+    defaultView: labelChildWin,
+    querySelector: (sel) => {
+      if (String(sel).includes('15')) return visibleCheckbox;
+      if (String(sel).includes('16')) return coveredCheckbox;
+      return null;
+    },
+    elementFromPoint: (px, py) => {
+      if (px >= 20 && px < 36 && py >= 10 && py < 26) return visibleCheckbox;
+      if (px >= 20 && px < 180 && py >= 10 && py < 250) return visibleLabel;
+      if (px >= 220 && px < 236 && py >= 10 && py < 26) return coveredCheckbox;
+      if (px >= 220 && px < 380 && py >= 10 && py < 70) return coveredLabel;
+      return null;
+    },
+  };
+  visibleCheckbox.ownerDocument = labelChildDoc;
+  coveredCheckbox.ownerDocument = labelChildDoc;
+
+  const labelFallbackRes = new Function('document', 'window', `return ${buildResolveAndClickScript(15)}`)(labelChildDoc, labelChildWin);
+  assert.strictEqual(labelFallbackRes.ok, true);
+  assert.strictEqual(labelFallbackRes.x, 120);
+  assert.strictEqual(labelFallbackRes.y, 190);
+
+  const labelCoveredRes = new Function('document', 'window', `return ${buildResolveAndClickScript(16)}`)(labelChildDoc, labelChildWin);
+  assert.strictEqual(labelCoveredRes.ok, false);
+  assert.strictEqual(labelCoveredRes.reason, 'covered');
 }
 
 async function testWebSocketNetworkLogs() {

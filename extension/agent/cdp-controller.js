@@ -485,10 +485,10 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
       const p = localHitPoint(point);
       const hit = deepFromPoint(el.ownerDocument, p.x, p.y);
       const localOk = hitOwns(hit, el) || (host && hitOwns(hit, host)) || slottedHitOwns(hit, target, p);
-      if (!localOk) return { hit, ok: false, outOfView: false };
+      if (!localOk) return { hit, localHit: hit, ok: false, outOfView: false };
       const ancestor = ancestorsClearAt(p);
-      if (!ancestor.ok) return { hit: ancestor.hit, ok: false, outOfView: ancestor.outOfView };
-      return { hit, ok: true, outOfView: false };
+      if (!ancestor.ok) return { hit: ancestor.hit, localHit: hit, ok: false, outOfView: ancestor.outOfView };
+      return { hit, localHit: hit, ok: true, outOfView: false };
     }
     function findUncoveredPoint() {
       const hasView = view && typeof view.innerWidth === 'number' && typeof view.innerHeight === 'number';
@@ -576,10 +576,10 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
       }
       return { point: null, outOfView: !anyInView };
     }
-    const { hit: top, ok: hitTarget, outOfView: hitOutOfView } = hitsTargetAt(aim);
+    const { localHit, ok: hitTarget, outOfView: hitOutOfView } = hitsTargetAt(aim);
     if (!hitTarget && (!targetVisible || coverable)) {
       if (targetVisible && hitOutOfView && !${scroll}) return { ok: false, reason: 'out_of_view' };
-      const label = (coverable ? findLabel(el, (candidate) => hitOwns(top, candidate)) : null)
+      const label = (coverable ? findLabel(el, (candidate) => hitOwns(localHit, candidate)) : null)
         || (!targetVisible ? findLabel(el) : null);
       if (!label) {
         if (!targetVisible) return { ok: false, reason: 'not_visible' };
