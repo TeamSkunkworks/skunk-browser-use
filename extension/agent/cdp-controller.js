@@ -5237,7 +5237,13 @@ export class CdpController {
         return null;
       });
       const result = dropped?.result?.value;
-      if (!result) return { ok: false, reason: 'upload_not_applied' };
+      if (!result) {
+        return {
+          ok: false,
+          reason: 'drop_unverified',
+          detail: 'drop dispatch result could not be read; the page may already have processed the files, check the screen before retrying',
+        };
+      }
       if (result.allReadable === false) return { ok: false, reason: 'file_not_found' };
       if (result.count !== clean.length) return { ok: false, reason: 'upload_not_applied' };
       if (!result.accepted) {

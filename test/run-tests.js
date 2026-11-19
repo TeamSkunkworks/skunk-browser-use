@@ -1265,6 +1265,7 @@ async function testSensitiveDataMasking() {
           return { result: { objectId: 'temp-input-1' } };
         }
         if (decl.includes('DataTransfer')) {
+          if (dropState.dispatchFail) throw new Error('Execution context was destroyed');
           class FakeDataTransfer {
             constructor() {
               const list = [];
@@ -1448,6 +1449,13 @@ async function testSensitiveDataMasking() {
     await dropUnreadable.controller.upload(1, { ref: 52, path: '/tmp/missing.txt' }),
     { ok: false, reason: 'file_not_found' },
   );
+
+  const dropDispatchFail = uploadDropController({ dispatchFail: true });
+  const dropDispatchFailRes = await dropDispatchFail.controller.upload(1, { ref: 52, path: '/tmp/a.txt' });
+  assert.strictEqual(dropDispatchFailRes.ok, false);
+  assert.strictEqual(dropDispatchFailRes.reason, 'drop_unverified');
+  assert.ok(typeof dropDispatchFailRes.detail === 'string' && dropDispatchFailRes.detail.includes('check the screen before retrying'));
+  assert.ok(dropDispatchFail.calls.some((c) => c.method === 'Runtime.releaseObject' && c.params.objectId === 'temp-input-1'));
   const stalled = nextRepeatState({ previousSignature: 'same', lastActionType: 'click', lastActionRef: 4, streakAction: 'click 4', unchangedStreak: 1 }, 'same');
   assert.ok(stalled.repeatNote.includes('did not change'));
   assert.strictEqual(stalled.unchangedStreak, 2);
