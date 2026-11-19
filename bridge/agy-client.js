@@ -190,6 +190,7 @@ export function readAgyVersion(agyPath, { timeout = 15000 } = {}) {
 const TASKKILL_TIMEOUT_MS = 5000;
 const AGY_STATUS_TIMEOUT_MS = 15000;
 const AGY_STATUS_DETAIL_LENGTH = 200;
+const AGY_VERSION_TIMEOUT_MS = 5000;
 const LOGIN_HINT_PATTERN = /sign in|not logged in|agy login|로그인/i;
 
 function isValidPid(pid) {
@@ -369,6 +370,18 @@ function failedAgyStatus({ installed, reason, error }) {
   return { installed, loggedIn: false, error, reason, availableModels: [] };
 }
 
+let agyVersionMemo = { path: null, version: '' };
+
+function agyVersionFor(agyPath) {
+  if (agyVersionMemo.path !== agyPath || !agyVersionMemo.version) {
+    agyVersionMemo = {
+      path: agyPath,
+      version: firstOutputLine(readAgyVersion(agyPath, { timeout: AGY_VERSION_TIMEOUT_MS }) || ''),
+    };
+  }
+  return agyVersionMemo.version;
+}
+
 export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS } = {}) {
   const agyPath = findAgyPath();
 
@@ -385,7 +398,7 @@ export async function checkAgyStatus({ timeoutMs = AGY_STATUS_TIMEOUT_MS } = {})
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve(status);
+      resolve({ ...status, agyPath, agyVersion: agyVersionFor(agyPath) });
     };
 
     try {

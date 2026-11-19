@@ -1,0 +1,228 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { runConnectionDiagnostics } from '../extension/connection-diagnostics.js';
+
+const LOCAL_TOKEN = 'local-token-value';
+const ROW_KEYS = ['bridge', 'token', 'agyPath', 'agyLogin', 'usage', 'budget'];
+
+function bridge({ connected = true, connectError = null, token = LOCAL_TOKEN } = {}) {
+  const client = {
+    isConnected: connected,
+    token,
+    connect: async () => {
+      if (connectError) throw connectError;
+      client.isConnected = true;
+    },
+  };
+  return client;
+}
+
+function historyStore({ enabled = true, entries = [], error = null } = {}) {
+  return {
+    getSettings: async () => ({ enabled }),
+    list: async () => {
+      if (error) throw error;
+      return entries;
+    },
+  };
+}
+
+function readyStatus(extra = {}) {
+  return { installed: true, loggedIn: true, agyPath: '/opt/agy', agyVersion: '1.2.3', availableModels: ['m1', 'm2'], ...extra };
+}
+
+function runEntry(extra = {}) {
+  return { hasTokens: true, scheduled: false, outcome: 'done', updatedAt: 1, totalTokens: 0, ...extra };
+}
+
+function run(overrides = {}) {
+  return runConnectionDiagnostics({
+    bridgeClient: bridge(),
+    fetchBridgeToken: async () => LOCAL_TOKEN,
+    checkStatus: async () => readyStatus(),
+    historyStore: historyStore(),
+    tokenBudget: null,
+    ...overrides,
+  });
+}
+
+function byKey(rows) {
+  return Object.fromEntries(rows.map((row) => [row.key, row]));
+}
+
+test('reports all six checks in order when the bridge is connected and agy is ready', async () => {
+  const rows = await run();
+  assert.deepEqual(rows.map((row) => row.key), ROW_KEYS);
+  assert.deepEqual(Object.fromEntries(rows.map((row) => [row.key, row.state])), {
+    bridge: 'ok',
+    token: 'ok',
+    agyPath: 'ok',
+    agyLogin: 'ok',
+    usage: 'skip',
+    budget: 'ok',
+  });
+});
+
+test('shows the agy path with its version and the model count for a ready agy', async () => {
+  const rows = byKey(await run());
+  assert.equal(rows.agyPath.value, '/opt/agy · 1.2.3');
+  assert.match(rows.agyLogin.value, /2/);
+});
+
+test('marks the bridge failed and skips the agy checks when the connection cannot be opened', async () => {
+  let statusCalls = 0;
+  const rows = byKey(await run({
+    bridgeClient: bridge({ connected: false, connectError: new Error('refused') }),
+    fetchBridgeToken: async () => 'different-token',
+    checkStatus: async () => {
+      statusCalls += 1;
+      return readyStatus();
+    },
+  }));
+  assert.equal(statusCalls, 0);
+  assert.equal(rows.bridge.state, 'fail');
+  assert.ok(rows.bridge.guidance);
+  assert.equal(rows.agyPath.state, 'skip');
+  assert.equal(rows.agyLogin.state, 'skip');
+});
+
+test('reconnects once and runs the agy check when the connection succeeds on retry', async () => {
+  let statusCalls = 0;
+  const rows = byKey(await run({
+    bridgeClient: bridge({ connected: false }),
+    checkStatus: async () => {
+      statusCalls += 1;
+      return readyStatus();
+    },
+  }));
+  assert.equal(statusCalls, 1);
+  assert.equal(rows.bridge.state, 'ok');
+  assert.equal(rows.agyLogin.state, 'ok');
+});
+
+test('marks the token as a mismatch when the served token differs from the client token', async () => {
+  const rows = byKey(await run({
+    bridgeClient: bridge({ connected: false, connectError: new Error('refused') }),
+    fetchBridgeToken: async () => 'other-token',
+  }));
+  assert.equal(rows.token.state, 'fail');
+  assert.ok(rows.token.guidance);
+});
+
+test('treats a missing served token as unknown instead of a mismatch', async () => {
+  const rows = byKey(await run({
+    bridgeClient: bridge({ connected: false, connectError: new Error('refused') }),
+    fetchBridgeToken: async () => null,
+  }));
+  assert.equal(rows.token.state, 'skip');
+});
+
+test('never exposes either token value in any row', async () => {
+  const rows = await run({
+    bridgeClient: bridge({ connected: false, connectError: new Error('refused'), token: 'SECRET-CLIENT-TOKEN' }),
+    fetchBridgeToken: async () => 'SECRET-SERVED-TOKEN',
+  });
+  const serialized = JSON.stringify(rows);
+  assert.ok(!serialized.includes('SECRET-CLIENT-TOKEN'));
+  assert.ok(!serialized.includes('SECRET-SERVED-TOKEN'));
+});
+
+test('passes force through to the status check', async () => {
+  const calls = [];
+  const checkStatus = async (options) => {
+    calls.push(options);
+    return readyStatus();
+  };
+  await run({ checkStatus, force: true });
+  await run({ checkStatus });
+  assert.deepEqual(calls, [{ force: true }, { force: false }]);
+});
+
+test('fails the login row with a distinct value for each login failure reason', async () => {
+  const reasons = ['notLoggedIn', 'timeout', 'noModels'];
+  const values = [];
+  for (const reason of reasons) {
+    const row = byKey(await run({
+      checkStatus: async () => readyStatus({ loggedIn: false, reason }),
+    })).agyLogin;
+    assert.equal(row.state, 'fail');
+    assert.ok(row.guidance);
+    values.push(row.value);
+  }
+  assert.equal(new Set(values).size, reasons.length);
+});
+
+test('reports a missing agy install as a failed path row and a skipped login row', async () => {
+  const rows = byKey(await run({
+    checkStatus: async () => ({ installed: false, loggedIn: false, reason: 'notInstalled', agyPath: '/missing/agy' }),
+  }));
+  assert.equal(rows.agyPath.state, 'fail');
+  assert.equal(rows.agyPath.value, '/missing/agy');
+  assert.equal(rows.agyLogin.state, 'skip');
+});
+
+test('fails both agy rows when the status check returns nothing', async () => {
+  const rows = byKey(await run({ checkStatus: async () => undefined }));
+  assert.equal(rows.agyPath.state, 'fail');
+  assert.equal(rows.agyLogin.state, 'fail');
+});
+
+test('warns near the token budget and fails at or over it', async () => {
+  const budgetState = (totalTokens, tokenBudget = 10000) => run({
+    tokenBudget,
+    historyStore: historyStore({ entries: [runEntry({ totalTokens })] }),
+  }).then((rows) => byKey(rows).budget.state);
+
+  assert.equal(await budgetState(7999), 'ok');
+  assert.equal(await budgetState(8000), 'warn');
+  assert.equal(await budgetState(9999), 'warn');
+  assert.equal(await budgetState(10000), 'fail');
+});
+
+test('compares the budget against the most recently updated run', async () => {
+  const rows = byKey(await run({
+    tokenBudget: 10000,
+    historyStore: historyStore({
+      entries: [
+        runEntry({ totalTokens: 100, updatedAt: 1 }),
+        runEntry({ totalTokens: 9000, updatedAt: 5, outcome: 'error' }),
+      ],
+    }),
+  }));
+  assert.equal(rows.budget.state, 'warn');
+  assert.equal(rows.usage.state, 'ok');
+});
+
+test('skips the budget comparison when the latest run is scheduled', async () => {
+  const rows = byKey(await run({
+    tokenBudget: 10000,
+    historyStore: historyStore({ entries: [runEntry({ totalTokens: 99999, scheduled: true })] }),
+  }));
+  assert.equal(rows.budget.state, 'skip');
+});
+
+test('skips usage and budget when run history is turned off', async () => {
+  const rows = byKey(await run({
+    tokenBudget: 10000,
+    historyStore: historyStore({ enabled: false }),
+  }));
+  assert.equal(rows.usage.state, 'skip');
+  assert.equal(rows.budget.state, 'skip');
+});
+
+test('fails the usage row and skips the budget row when run history cannot be read', async () => {
+  const rows = byKey(await run({
+    tokenBudget: 10000,
+    historyStore: historyStore({ error: new Error('db unavailable') }),
+  }));
+  assert.equal(rows.usage.state, 'fail');
+  assert.equal(rows.budget.state, 'skip');
+});
+
+test('reports no budget as ok when no token budget is configured', async () => {
+  const rows = byKey(await run({
+    tokenBudget: null,
+    historyStore: historyStore({ entries: [runEntry({ totalTokens: 999999 })] }),
+  }));
+  assert.equal(rows.budget.state, 'ok');
+});

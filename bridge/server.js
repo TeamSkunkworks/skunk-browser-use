@@ -1026,6 +1026,8 @@ wss.on('connection', (ws) => {
               details: status.details,
               availableModels: status.availableModels || [],
               defaultModel: pickDefaultModel(status.availableModels),
+              agyPath: status.agyPath,
+              agyVersion: status.agyVersion,
             }));
           }
         } catch (err) {

@@ -242,6 +242,34 @@
         </section>
 
         <section class="settings-section">
+          <h3 class="section-label" data-i18n="diag.section">연결 진단</h3>
+          <div class="card">
+            <div class="row row-stack">
+              <div class="row-text">
+                <span class="row-label" data-i18n="diag.title">브리지·agy·토큰 점검</span>
+                <span class="row-hint" data-i18n="diag.hint">연결 진단은 캐시된 agy 상태를 씁니다. 강제 확인은 캐시를 버리고 agy를 다시 실행합니다.</span>
+              </div>
+              <div class="row-controls">
+                <button type="button" id="btnRunDiagnostics" class="btn btn-secondary" data-i18n="diag.run">연결 진단</button>
+                <button type="button" id="btnRunDiagnosticsForce" class="btn btn-secondary" data-i18n="diag.forceRun">강제 확인</button>
+              </div>
+            </div>
+            <div class="hidden" id="diagResult">
+              <table class="history-summary-table">
+                <thead>
+                  <tr>
+                    <th scope="col" data-i18n="diag.col.item">항목</th>
+                    <th scope="col" data-i18n="diag.col.state">상태</th>
+                    <th scope="col" data-i18n="diag.col.detail">내용</th>
+                  </tr>
+                </thead>
+                <tbody id="diagTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <section class="settings-section">
           <h3 class="section-label" data-i18n="settings.section.run">실행</h3>
           <div class="card">
             <div class="row">
