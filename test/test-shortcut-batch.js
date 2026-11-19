@@ -842,3 +842,86 @@ test('selectQuotaVictims fallbackOrphan protects in-progress batch rows when no 
     globalThis.chrome = prevChrome;
   }
 });
+
+test('RunHistoryStore.remove ignores batch child ids and preserves parent and sibling rows', async () => {
+  const prevChrome = globalThis.chrome;
+  globalThis.chrome = createMockChromeStorage();
+  try {
+    const store = new RunHistoryStore();
+    const child1 = await store.recordTurn({
+      threadId: null,
+      batchMeta: { batchId: 'b_keep_child', rowIndex: 1, totalRows: 2, input: 'one' },
+      turn: { goal: 'one', startedAt: 1000, endedAt: 1100, outcome: 'done', result: 'r1', stepCount: 1, steps: [] },
+      now: 1100,
+    });
+    const child2 = await store.recordTurn({
+      threadId: null,
+      batchMeta: { batchId: 'b_keep_child', rowIndex: 2, totalRows: 2, input: 'two' },
+      turn: { goal: 'two', startedAt: 1200, endedAt: 1300, outcome: 'done', result: 'r2', stepCount: 1, steps: [] },
+      now: 1300,
+    });
+    const parent = await store.recordBatch({
+      goal: '/keep · 일괄 실행 (2행)',
+      command: '/keep',
+      totalRows: 2,
+      rows: [
+        { index: 1, input: 'one', status: 'done', outcome: 'done', result: 'r1', stepCount: 1, threadId: child1.id },
+        { index: 2, input: 'two', status: 'done', outcome: 'done', result: 'r2', stepCount: 1, threadId: child2.id },
+      ],
+      outcome: 'done',
+      createdAt: 1000,
+      now: 1400,
+    });
+
+    await store.remove(child1.id);
+
+    assert.ok(await store.get(child1.id));
+    assert.ok(await store.get(child2.id));
+    assert.ok(await store.get(parent.id));
+    assert.deepEqual((await store.list()).map((entry) => entry.id), [parent.id]);
+  } finally {
+    globalThis.chrome = prevChrome;
+  }
+});
+
+test('RunHistoryStore.prune protects activeBatchId children when maxEntries is lowered mid-batch', async () => {
+  const prevChrome = globalThis.chrome;
+  globalThis.chrome = createMockChromeStorage({ historyMaxEntries: 100, historyMaxDays: 30 });
+  try {
+    const store = new RunHistoryStore();
+    for (let i = 1; i <= 10; i += 1) {
+      await store.recordTurn({
+        threadId: null,
+        turn: { goal: `old ${i}`, startedAt: i * 10, endedAt: i * 10 + 5, outcome: 'done', result: 'ok', stepCount: 1, steps: [] },
+        now: i * 10 + 5,
+      });
+    }
+
+    store.setActiveBatchId('b_running');
+    const childIds = [];
+    for (let r = 1; r <= 30; r += 1) {
+      const ts = 1000 + r * 10;
+      const child = await store.recordTurn({
+        threadId: null,
+        batchMeta: { batchId: 'b_running', rowIndex: r, totalRows: 30, input: `row ${r}` },
+        turn: { goal: `row ${r}`, startedAt: ts, endedAt: ts + 5, outcome: 'done', result: `ok ${r}`, stepCount: 1, steps: [] },
+        now: ts + 5,
+      });
+      childIds.push(child.id);
+    }
+
+    await globalThis.chrome.storage.local.set({ historyMaxEntries: 10 });
+    await store.prune(5000);
+
+    for (const id of childIds) {
+      assert.ok(await store.get(id), `expected active batch child ${id} to survive prune`);
+    }
+
+    store.setActiveBatchId(null);
+    await store.prune(6000);
+    const remaining = await Promise.all(childIds.map((id) => store.get(id)));
+    assert.ok(remaining.filter(Boolean).length < childIds.length);
+  } finally {
+    globalThis.chrome = prevChrome;
+  }
+});

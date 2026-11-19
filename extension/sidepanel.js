@@ -2631,6 +2631,7 @@ async function runBatchShortcut(item, rows, options = {}) {
   const batchId = `b_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const batchState = { cancelled: false };
   activeBatch = batchState;
+  runHistoryStore.setActiveBatchId(batchId);
   setRunningUI(true);
   const createdAt = Date.now();
   await refreshSecretVault().catch(() => {});
@@ -2711,6 +2712,7 @@ async function runBatchShortcut(item, rows, options = {}) {
       if (err?.message) setAttachmentHint(err.message);
     }
   } finally {
+    runHistoryStore.setActiveBatchId(null);
     if (activeBatch === batchState) {
       activeBatch = null;
       setRunningUI(false);

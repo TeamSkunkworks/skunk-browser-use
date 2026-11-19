@@ -3906,3 +3906,110 @@ run('단축키 일괄 실행: 자식 스레드가 없으면 회차 보기 클릭
     assert.strictEqual(await isHidden(page, 'historyListView'), true);
   });
 });
+
+run('단축키 일괄 실행: 자식 회차 상세에서는 삭제 버튼을 숨기고 부모 상세에서만 삭제를 허용한다', () => {
+  return openSidepanel({
+    storage: {
+      savedShortcuts: [{ id: 's1', command: '/check', title: '점검', prompt: '{{item}} 확인' }],
+    },
+    bridge: bridgeHandler((ws, msg) => {
+      ws.send(JSON.stringify({
+        type: 'action_result',
+        id: msg.id,
+        success: true,
+        action: { action: 'done', message: `완료: ${msg.goal}` },
+        usage: { totalTokens: 10 },
+      }));
+    }),
+  }, async (page) => {
+    await waitForReady(page);
+    await page.fill('#promptInput', '/ch');
+    await page.waitForFunction(() => !document.getElementById('slashPopup').classList.contains('hidden'), null, { timeout: WAIT_MS });
+    await page.press('#promptInput', 'Enter');
+    await page.waitForSelector('.slash-fill-batch-check');
+    await page.check('.slash-fill-batch-check');
+    await page.fill('.slash-fill-textarea', 'alpha\nbeta');
+    await page.click('.slash-fill button[type="submit"]');
+
+    await waitForText(page, '.turn-answer', '완료: beta 확인');
+    await page.waitForFunction(() => document.getElementById('btnStop').classList.contains('hidden'), null, { timeout: WAIT_MS });
+
+    await page.click('#btnOpenHistory');
+    await waitForCount(page, '#historyList .history-item', 1);
+    await page.click('#historyList .history-item:first-child .history-open');
+    await waitForCount(page, '.history-batch-row', 2);
+    assert.strictEqual(await page.locator('.history-detail-actions button', { hasText: '삭제' }).count(), 1);
+
+    await page.click('.history-batch-row:first-child .history-batch-open');
+    await waitForText(page, '.history-detail-goal', 'alpha 확인');
+    assert.strictEqual(await page.locator('.history-detail-actions button', { hasText: '삭제' }).count(), 0);
+    assert.strictEqual(await page.locator('.history-detail-actions button', { hasText: '입력창에 불러오기' }).count(), 1);
+  });
+});
+
+run('단축키 일괄 실행: 실행 중 보관 개수를 낮춰도 진행 중 묶음 자식은 삭제되지 않는다', () => {
+  return openSidepanel({
+    storage: {
+      savedShortcuts: [{ id: 's1', command: '/check', title: '점검', prompt: '{{item}} 확인' }],
+      historyMaxEntries: 100,
+    },
+    bridge: bridgeHandler((ws, msg) => {
+      ws.send(JSON.stringify({
+        type: 'action_result',
+        id: msg.id,
+        success: true,
+        action: { action: 'done', message: `완료: ${msg.goal}` },
+        usage: { totalTokens: 10 },
+      }));
+    }),
+  }, async (page) => {
+    await waitForReady(page);
+    await page.evaluate(() => {
+      const origSet = chrome.storage.local.set.bind(chrome.storage.local);
+      let pausedFirstRow = false;
+      chrome.storage.local.set = async (items) => {
+        const isFirstRowChild = !pausedFirstRow && Object.values(items).some((v) => v && typeof v === 'object' && v.batchMeta?.rowIndex === 1);
+        if (isFirstRowChild) {
+          pausedFirstRow = true;
+          const result = await origSet(items);
+          window.__firstRowSaved = true;
+          await new Promise((resolve) => { window.__releaseAfterPrune = resolve; });
+          return result;
+        }
+        return origSet(items);
+      };
+    });
+
+    await page.fill('#promptInput', '/ch');
+    await page.waitForFunction(() => !document.getElementById('slashPopup').classList.contains('hidden'), null, { timeout: WAIT_MS });
+    await page.press('#promptInput', 'Enter');
+    await page.waitForSelector('.slash-fill-batch-check');
+    await page.check('.slash-fill-batch-check');
+    await page.fill('.slash-fill-textarea', 'row1\nrow2\nrow3');
+    await page.click('.slash-fill button[type="submit"]');
+
+    await page.waitForFunction(() => window.__firstRowSaved === true, null, { timeout: WAIT_MS });
+
+    await page.click('#btnOpenSettings');
+    await page.waitForFunction(() => !document.getElementById('settingsDrawer').classList.contains('hidden'), null, { timeout: WAIT_MS });
+    await page.fill('#drawerHistoryMaxEntriesInput', '1');
+    await page.dispatchEvent('#drawerHistoryMaxEntriesInput', 'change');
+    await page.waitForFunction(async () => {
+      const { historyMaxEntries } = await chrome.storage.local.get('historyMaxEntries');
+      return historyMaxEntries === 1;
+    }, null, { timeout: WAIT_MS });
+    await page.click('#btnCloseSettings');
+
+    await page.evaluate(() => window.__releaseAfterPrune?.());
+    await waitForText(page, '.turn-answer', '완료: row3 확인');
+    await page.waitForFunction(() => document.getElementById('btnStop').classList.contains('hidden'), null, { timeout: WAIT_MS });
+
+    await page.click('#btnOpenHistory');
+    await waitForCount(page, '#historyList .history-item', 1);
+    await page.click('#historyList .history-item:first-child .history-open');
+    await waitForCount(page, '.history-batch-row', 3);
+    assert.strictEqual(await page.locator('.history-batch-open').count(), 3);
+    await page.click('.history-batch-row:first-child .history-batch-open');
+    await waitForText(page, '.history-detail-goal', 'row1 확인');
+  });
+});

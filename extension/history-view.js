@@ -311,13 +311,15 @@ export function createHistoryView({
       };
       actions.append(reuse);
     }
-    const remove = element(doc, 'button', 'btn btn-secondary btn-sm', t('history.delete'));
-    remove.type = 'button';
-    remove.onclick = async () => {
-      await store.remove(summary.id);
-      await showList();
-    };
-    actions.append(remove);
+    if (!thread?.batchMeta && !summary.isBatchChild) {
+      const remove = element(doc, 'button', 'btn btn-secondary btn-sm', t('history.delete'));
+      remove.type = 'button';
+      remove.onclick = async () => {
+        await store.remove(summary.id);
+        await showList();
+      };
+      actions.append(remove);
+    }
     head.appendChild(actions);
     head.appendChild(exportActions(async () => {
       const current = await store.get(thread.id);

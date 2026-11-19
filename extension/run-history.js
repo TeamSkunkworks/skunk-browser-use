@@ -455,6 +455,14 @@ function newThreadId(now) {
 }
 
 export class RunHistoryStore {
+  constructor() {
+    this.activeBatchId = null;
+  }
+
+  setActiveBatchId(batchId) {
+    this.activeBatchId = typeof batchId === 'string' && batchId ? batchId : null;
+  }
+
   get storage() {
     return globalThis.chrome?.storage?.local || null;
   }
@@ -608,7 +616,7 @@ export class RunHistoryStore {
   }
 
   async writeThread(thread, others, settings, now, previousSummary = null) {
-    const protectedBatchId = thread?.batchMeta?.batchId || null;
+    const protectedBatchId = thread?.batchMeta?.batchId || this.activeBatchId || null;
     let kept = pruneThreads([summarizeThread(thread), ...others], settings, now, { protectedBatchId });
     let stale = others.filter((entry) => !kept.includes(entry));
     const prunedChildIds = await this.collectBatchChildIds(stale);
@@ -734,6 +742,9 @@ export class RunHistoryStore {
     return this.withLock(async () => {
       const index = await this.readIndex();
       const target = index.find((entry) => entry.id === id);
+      if (isBatchChildEntry(target) || (!target && isBatchChildEntry(await this.readThread(id)))) {
+        return index;
+      }
       const removeIds = new Set([id]);
       if (target?.isBatch) {
         for (const childId of await this.collectBatchChildIds([target])) {
@@ -756,13 +767,14 @@ export class RunHistoryStore {
     });
   }
 
-  async prune(now = Date.now()) {
+  async prune(now = Date.now(), { protectedBatchId = null } = {}) {
     if (!this.storage) return [];
     await this.ensureMigrated();
     const settings = await this.getSettings();
     return this.withLock(async () => {
       const index = await this.readIndex();
-      let kept = pruneThreads(index, settings, now);
+      const batchId = protectedBatchId || this.activeBatchId || null;
+      let kept = pruneThreads(index, settings, now, { protectedBatchId: batchId });
       let expired = index.filter((entry) => !kept.includes(entry));
       const prunedChildIds = await this.collectBatchChildIds(expired);
       if (prunedChildIds.size) {
