@@ -1,5 +1,6 @@
 import { createInteractionScope } from './interaction-scope.js';
 import { capTextWithin, clipText, snapCut, textHelpersSource } from './page-tools.js';
+import { SECRET_VALUE_MIN_LENGTH } from '../secret-values.js';
 
 export const PAGE_TEXT_LIMIT = 4000;
 export const LIVE_TEXT_LIMIT = 1000;
@@ -1020,7 +1021,7 @@ function matchesStoredSecret(el, value) {
       if (matchesSecretFieldIdentity(el, entry)) return true;
       continue;
     }
-    if (!id && !name && !ariaLabel && !placeholder && value.length >= 4) return true;
+    if (!id && !name && !ariaLabel && !placeholder && value.length >= SECRET_VALUE_MIN_LENGTH) return true;
   }
   return false;
 }
@@ -1208,6 +1209,7 @@ export function labelHelpersSource(secretValues = []) {
   return [
     textHelpersSource(),
     `const SECRET_INPUT_ATTRIBUTE = ${JSON.stringify(SECRET_INPUT_ATTRIBUTE)};`,
+    `const SECRET_VALUE_MIN_LENGTH = ${JSON.stringify(SECRET_VALUE_MIN_LENGTH)};`,
     `const storedSecretValues = ${secretValues.length ? JSON.stringify(secretValues) : 'null'};`,
     fns.map((fn) => fn.toString()).join('\n'),
   ].join('\n');

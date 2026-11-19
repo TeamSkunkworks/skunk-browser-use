@@ -18,7 +18,7 @@ import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
 import { revokeGifObjectUrl, assignGifObjectUrl, revokeGifUrlsUnder } from '../extension/gif-object-url.js';
-import { maskSensitiveText, maskSensitivePlainText, sensitiveFieldFlags, sensitiveValueFlags, getSnapshotScript, composePageText, formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
+import { maskSensitiveText, maskSensitivePlainText, sensitiveFieldFlags, sensitiveValueFlags, labelHelpersSource, getSnapshotScript, composePageText, formatObservationLine, formatObservationLines } from '../extension/agent/dom-snapshot.js';
 import { clampInt, sliceRead, sliceTable, textDigest, formatSearchDetail, formatToolsDetail, publicPageUrl, clipText, capText, capTextOnce, capTextWithin, textHelpersSource, serializePageValue, countPdfPages, sanitizePdfFilename, decodeBase64Pdf, MAX_PDF_BYTES } from '../extension/agent/page-tools.js';
 import { buildExtractTableScript, formatExtractedTable } from '../extension/agent/cdp-controller.js';
 import { DuplicateShortcutError, SchedulerManager, positiveTokenBudget } from '../extension/agent/scheduler.js';
@@ -360,6 +360,26 @@ async function testSensitiveDataMasking() {
   for (const [el, label, expected] of valueFlagsCases) {
     assert.deepStrictEqual(sensitiveValueFlags(el, label), expected);
   }
+
+  const secretHelpers = (entries) => new Function(`
+    ${labelHelpersSource(entries)}
+    return { sensitiveValueFlags };
+  `)();
+  const identitylessInput = (value) => ({
+    nodeType: 1,
+    tagName: 'INPUT',
+    type: 'text',
+    value,
+    getAttribute: (name) => (name === 'type' ? 'text' : null),
+    hasAttribute: () => false,
+  });
+  const storedObjectHelpers = secretHelpers([{ value: 'tok' }, { value: 'to' }]);
+  assert.strictEqual(Boolean(storedObjectHelpers.sensitiveValueFlags(identitylessInput('tok'), '').isSecret), true);
+  assert.strictEqual(Boolean(storedObjectHelpers.sensitiveValueFlags(identitylessInput('x-tok-y'), '').isSecret), false);
+  assert.strictEqual(Boolean(storedObjectHelpers.sensitiveValueFlags(identitylessInput('to'), '').isSecret), false);
+  const storedStringHelpers = secretHelpers(['tok', 'tok4']);
+  assert.strictEqual(Boolean(storedStringHelpers.sensitiveValueFlags(identitylessInput('tok'), '').isSecret), false);
+  assert.strictEqual(Boolean(storedStringHelpers.sensitiveValueFlags(identitylessInput('tok4'), '').isSecret), true);
 
   // In-page getSnapshotScript evaluation test (verifies inPageSnapshot has zero ReferenceErrors in isolated tab context)
   const snapshotScript = getSnapshotScript();
