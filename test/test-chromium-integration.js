@@ -508,6 +508,14 @@ setTimeout(() => {
 <button id="iframe-frac-partial" data-agy-ref="36" style="position:absolute;top:69.6px;left:20px;width:160px;height:100px" onclick="document.body.dataset.iframePartial='1'">프레임 부분 가림</button>
 <button id="iframe-frac-missed" data-agy-ref="37" style="position:absolute;top:20.1px;left:200px;width:160px;height:100px" onclick="document.body.dataset.iframeMissed='1'">프레임 가려짐</button>
 </body></html>`,
+  '/iframe-ancestor-covered-host': `<html><body style="margin:0;height:500px">
+<header id="hdr" style="position:fixed;top:0;left:0;right:0;height:200px;z-index:10;background:#eee">상위 헤더</header>
+<iframe id="anc-frame" src="/iframe-ancestor-covered-child" style="position:absolute;left:20px;top:60px;width:440px;height:320px;border:0"></iframe>
+</body></html>`,
+  '/iframe-ancestor-covered-child': `<html><body style="margin:0;height:320px">
+<button id="anc-full-covered" data-agy-ref="50" style="position:absolute;top:20px;left:20px;width:160px;height:100px" onclick="document.body.dataset.ancFull='1'">전체 가림</button>
+<button id="anc-partial-covered" data-agy-ref="51" style="position:absolute;top:80px;left:200px;width:160px;height:100px" onclick="document.body.dataset.ancPartial='1'">부분 가림</button>
+</body></html>`,
   '/fixed-header-position-sensitive': `<html><body style="margin:0;height:400px">
 <header id="hdr" style="position:fixed;top:0;left:0;right:0;height:220px;z-index:10;background:#eee">헤더</header>
 <input id="range-slider" data-agy-ref="38" type="range" min="0" max="100" value="50" style="position:absolute;top:150px;left:40px;width:160px;height:100px">
@@ -575,6 +583,11 @@ ${Array.from({ length: 4 }, (_, i) => `<iframe id="blank-${i}" style="width:120p
   '/many-blank-frames': `<html><body>
 <main><p>Main host</p></main>
 ${Array.from({ length: 10 }, (_, i) => `<iframe id="blank-${i}" style="width:120px;height:40px"></iframe>`).join('\n')}
+</body></html>`,
+  '/real-frame-cap-hidden': `<html><body>
+<main><p>Main host</p></main>
+${Array.from({ length: 8 }, (_, i) => `<iframe id="real-${i}" srcdoc="<p>Real ${i}</p>" style="width:120px;height:40px"></iframe>`).join('\n')}
+<iframe id="beyond-cap" src="/table-frame" style="width:200px;height:80px"></iframe>
 </body></html>`,
   '/table-frame': `<html><body><p>FRAME-ONLY-PHRASE</p><table><tr><th>Name</th><th>Role</th></tr><tr><td>Ada Lovelace</td><td>Engineer</td></tr></table></body></html>`,
   '/table-iframe-host': `<html><body><main><p>본문</p></main><iframe id="tf" src="/table-frame" style="width:420px;height:220px"></iframe></body></html>`,
@@ -3122,6 +3135,21 @@ run('소수점 오프셋 iframe 안 버튼은 최상위 반올림 클릭 좌표 
     assert.equal(missed.ok, false, JSON.stringify(missed));
     assert.equal(missed.reason, 'covered', JSON.stringify(missed));
     assert.equal(await frame.locator('body').evaluate((b) => b.dataset.iframeMissed || ''), '');
+  }),
+);
+
+run('상위 문서 고정 헤더가 같은 출처 iframe 안 버튼을 가리면 covered를 반환해 클릭하지 않고, 일부만 가리면 드러난 지점을 클릭한다', () =>
+  withController('/iframe-ancestor-covered-host', async ({ page, ctl }) => {
+    const frame = page.frameLocator('#anc-frame');
+
+    const fullCovered = await ctl.click(TAB_ID, { ref: '50' });
+    assert.equal(fullCovered.ok, false, JSON.stringify(fullCovered));
+    assert.equal(fullCovered.reason, 'covered', JSON.stringify(fullCovered));
+    assert.equal(await frame.locator('body').evaluate((b) => b.dataset.ancFull || ''), '');
+
+    const partialCovered = await ctl.click(TAB_ID, { ref: '51' });
+    assert.equal(partialCovered.ok, true, JSON.stringify(partialCovered));
+    assert.equal(await frame.locator('body').evaluate((b) => b.dataset.ancPartial), '1');
   }),
 );
 
@@ -6311,6 +6339,22 @@ run('srcdoc 5개와 빈 about:blank 4개 페이지에서 없는 문구로 wait h
     const read = await ctl.readText(TAB_ID, {});
     assert.equal(read.ok, true, JSON.stringify(read));
     assert.ok(!read.detail.includes('읽지 못한 프레임'), read.detail);
+  }));
+
+run('실제 자식 프레임 상한을 넘긴 프레임에 텍스트가 있을 때 wait hidden은 성공과 함께 읽지 못한 프레임을 보고하고, 모든 프레임을 읽으면 보고하지 않는다', () =>
+  withController('/real-frame-cap-hidden', async ({ ctl }) => {
+    const hidden = await ctl.waitFor(TAB_ID, { text: 'FRAME-ONLY-PHRASE', state: 'hidden', timeoutMs: 300 });
+    assert.equal(hidden.ok, true, JSON.stringify(hidden));
+    assert.equal(hidden.unreadFrames?.length, 1, JSON.stringify(hidden));
+    assert.ok(hidden.unreadFrames[0].endsWith('/table-frame'), JSON.stringify(hidden));
+    assert.ok(hidden.detail.startsWith('hidden (읽은 프레임 기준)\n[읽지 못한 프레임: '), hidden.detail);
+    assert.ok(hidden.detail.includes('/table-frame'), hidden.detail);
+  }));
+
+run('모든 자식 프레임을 읽은 상태에서 없는 문구로 wait hidden이 성공하면 unreadFrames를 보고하지 않는다', () =>
+  withController('/table-iframe-host', async ({ ctl }) => {
+    const hidden = await ctl.waitFor(TAB_ID, { text: 'NON_EXISTENT_PHRASE', state: 'hidden', timeoutMs: 300 });
+    assert.deepEqual(hidden, { ok: true, detail: 'hidden' });
   }));
 
 run('빈 about:blank iframe 10개 페이지에서 없는 문구로 wait hidden이 성공하고 read에 읽지 못한 프레임 안내가 붙지 않는다', () =>

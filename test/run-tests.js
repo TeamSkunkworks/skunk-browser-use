@@ -18529,6 +18529,67 @@ async function testQueryDistinctCrossOriginFrames() {
   console.log('✓ Query-distinct cross-origin frames stay distinct and capped frames stay unread.');
 }
 
+async function testWaitHiddenReportsUnreadChildFrames() {
+  console.log('\n[TEST] wait hidden reports unread child frames instead of silently succeeding (#1057)...');
+
+  const createController = (childCount, { failSessionId = '', visibleInSessionId = '' } = {}) => {
+    const ctl = new CdpController();
+    ctl.withSession = async (_tabId, fn) => fn({ tabId: 1 });
+    ctl.childSessions = new Map(Array.from({ length: childCount }, (_, index) => {
+      const sessionId = `s${index}`;
+      return [sessionId, { type: 'iframe', sessionId, url: `https://frame-${index}.example/page?token=secret` }];
+    }));
+    ctl.sendCommand = async (target, method) => {
+      if (method === 'Page.getFrameTree') {
+        if (target.sessionId) {
+          const child = ctl.childSessions.get(target.sessionId);
+          return { frameTree: { frame: { id: `fid-${target.sessionId}`, url: child?.url || '' } } };
+        }
+        return { frameTree: { frame: { id: 'root', url: 'https://main.example/' }, childFrames: [] } };
+      }
+      if (method === 'Page.createIsolatedWorld') return { executionContextId: 1 };
+      throw new Error(`unexpected ${method}`);
+    };
+    ctl.evaluate = async (target) => {
+      if (!target.sessionId) return { present: false, matched: false };
+      if (target.sessionId === failSessionId) throw new Error('execution context destroyed');
+      return { present: target.sessionId === visibleInSessionId };
+    };
+    return ctl;
+  };
+
+  const capped = createController(MAX_CHILD_FRAMES + 1, { visibleInSessionId: `s${MAX_CHILD_FRAMES}` });
+  const cappedHidden = await capped.waitFor(1, { text: 'TARGET', state: 'hidden', timeoutMs: 400 });
+  assert.deepStrictEqual(cappedHidden, {
+    ok: true,
+    unreadFrames: [`https://frame-${MAX_CHILD_FRAMES}.example/page`],
+    detail: `hidden (읽은 프레임 기준)\n[읽지 못한 프레임: https://frame-${MAX_CHILD_FRAMES}.example/page]`,
+  });
+
+  const cappedVisible = await capped.waitFor(1, { text: 'TARGET', timeoutMs: 250 });
+  assert.deepStrictEqual(cappedVisible, { ok: false, reason: 'timeout' });
+
+  const failed = createController(2, { failSessionId: 's1' });
+  const failedHidden = await failed.waitFor(1, { text: 'TARGET', state: 'hidden', timeoutMs: 400 });
+  assert.deepStrictEqual(failedHidden, {
+    ok: true,
+    unreadFrames: ['https://frame-1.example/page'],
+    detail: 'hidden (읽은 프레임 기준)\n[읽지 못한 프레임: https://frame-1.example/page]',
+  });
+
+  const allRead = createController(3);
+  const allReadHidden = await allRead.waitFor(1, { text: 'TARGET', state: 'hidden', timeoutMs: 400 });
+  assert.deepStrictEqual(allReadHidden, { ok: true, detail: 'hidden' });
+
+  const visibleInRead = createController(3, { visibleInSessionId: 's1' });
+  assert.deepStrictEqual(
+    await visibleInRead.waitFor(1, { text: 'TARGET', timeoutMs: 400 }),
+    { ok: true, detail: 'visible' },
+  );
+
+  console.log('✓ wait hidden reports unread child frames and leaves all-read / visible behavior unchanged.');
+}
+
 async function testChildFrameElementsUseParentViewport() {
   console.log('\n[TEST] Child frame elements are classified against the parent viewport (#590)...');
 
@@ -19114,6 +19175,160 @@ async function testScaledFrameOffsetApplied() {
   }
 }
 
+async function testIframeAncestorCoverageCheck() {
+  const header = { tagName: 'HEADER' };
+  const topDoc = {
+    defaultView: { getComputedStyle: () => ({ paddingLeft: '0px', paddingTop: '0px' }) },
+    elementFromPoint: (_px, py) => (py < 180 ? header : frame),
+  };
+  const frame = {
+    offsetWidth: 400,
+    offsetHeight: 300,
+    clientLeft: 0,
+    clientTop: 0,
+    getBoundingClientRect: () => ({ x: 20, y: 60, width: 400, height: 300 }),
+    ownerDocument: topDoc,
+  };
+  const childWin = {
+    frameElement: frame,
+    innerWidth: 400,
+    innerHeight: 300,
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+  };
+  const coveredBtn = {
+    tagName: 'BUTTON',
+    getAttribute: () => null,
+    hasAttribute: () => false,
+    scrollIntoView() {},
+    focus() {},
+    getBoundingClientRect: () => ({ x: 20, y: 20, width: 120, height: 80 }),
+    style: {},
+  };
+  const partialBtn = {
+    tagName: 'BUTTON',
+    getAttribute: () => null,
+    hasAttribute: () => false,
+    scrollIntoView() {},
+    focus() {},
+    getBoundingClientRect: () => ({ x: 20, y: 80, width: 120, height: 100 }),
+    style: {},
+  };
+  const childDoc = {
+    defaultView: childWin,
+    querySelector: (sel) => {
+      if (String(sel).includes('11')) return coveredBtn;
+      if (String(sel).includes('12')) return partialBtn;
+      return null;
+    },
+    elementFromPoint: (px, py) => {
+      if (px >= 20 && px < 140 && py >= 20 && py < 100) return coveredBtn;
+      if (px >= 20 && px < 140 && py >= 80 && py < 180) return partialBtn;
+      return null;
+    },
+  };
+  coveredBtn.ownerDocument = childDoc;
+  partialBtn.ownerDocument = childDoc;
+
+  const coveredRes = new Function('document', 'window', `return ${buildResolveAndClickScript(11)}`)(childDoc, childWin);
+  assert.strictEqual(coveredRes.ok, false);
+  assert.strictEqual(coveredRes.reason, 'covered');
+
+  const partialRes = new Function('document', 'window', `return ${buildResolveAndClickScript(12)}`)(childDoc, childWin);
+  assert.strictEqual(partialRes.ok, true);
+  assert.ok(partialRes.y >= 180, `expected uncovered y >= 180, got ${partialRes.y}`);
+
+  const topOverlay = { tagName: 'DIV' };
+  const nestedTopDoc = {
+    defaultView: { getComputedStyle: () => ({ paddingLeft: '0px', paddingTop: '0px' }) },
+    elementFromPoint: () => topOverlay,
+  };
+  const outerFrame = {
+    offsetWidth: 500,
+    offsetHeight: 400,
+    clientLeft: 0,
+    clientTop: 0,
+    getBoundingClientRect: () => ({ x: 10, y: 10, width: 500, height: 400 }),
+    ownerDocument: nestedTopDoc,
+  };
+  let innerFrame;
+  const middleDoc = {
+    defaultView: { frameElement: outerFrame, getComputedStyle: () => ({ paddingLeft: '0px', paddingTop: '0px' }) },
+    elementFromPoint: () => innerFrame,
+  };
+  innerFrame = {
+    offsetWidth: 300,
+    offsetHeight: 200,
+    clientLeft: 0,
+    clientTop: 0,
+    getBoundingClientRect: () => ({ x: 20, y: 20, width: 300, height: 200 }),
+    ownerDocument: middleDoc,
+  };
+  const innerWin = {
+    frameElement: innerFrame,
+    innerWidth: 300,
+    innerHeight: 200,
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+  };
+  const innerBtn = {
+    tagName: 'BUTTON',
+    getAttribute: () => null,
+    hasAttribute: () => false,
+    scrollIntoView() {},
+    focus() {},
+    getBoundingClientRect: () => ({ x: 10, y: 10, width: 80, height: 40 }),
+    style: {},
+  };
+  const innerDoc = {
+    defaultView: innerWin,
+    querySelector: (sel) => (String(sel).includes('13') ? innerBtn : null),
+    elementFromPoint: () => innerBtn,
+  };
+  innerBtn.ownerDocument = innerDoc;
+
+  const nestedRes = new Function('document', 'window', `return ${buildResolveAndClickScript(13)}`)(innerDoc, innerWin);
+  assert.strictEqual(nestedRes.ok, false);
+  assert.strictEqual(nestedRes.reason, 'covered');
+
+  let scrolledFrame;
+  const scrolledTopDoc = {
+    defaultView: { innerWidth: 1280, innerHeight: 720, getComputedStyle: () => ({ paddingLeft: '0px', paddingTop: '0px' }) },
+    elementFromPoint: (_px, py) => (py < 0 ? null : scrolledFrame),
+  };
+  scrolledFrame = {
+    offsetWidth: 400,
+    offsetHeight: 300,
+    clientLeft: 0,
+    clientTop: 0,
+    getBoundingClientRect: () => ({ x: 20, y: -150, width: 400, height: 300 }),
+    ownerDocument: scrolledTopDoc,
+  };
+  const scrolledChildWin = {
+    frameElement: scrolledFrame,
+    innerWidth: 400,
+    innerHeight: 300,
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+  };
+  const scrolledBtn = {
+    tagName: 'BUTTON',
+    getAttribute: () => null,
+    hasAttribute: () => false,
+    scrollIntoView() {},
+    focus() {},
+    getBoundingClientRect: () => ({ x: 20, y: 20, width: 120, height: 40 }),
+    style: {},
+  };
+  const scrolledChildDoc = {
+    defaultView: scrolledChildWin,
+    querySelector: (sel) => (String(sel).includes('14') ? scrolledBtn : null),
+    elementFromPoint: () => scrolledBtn,
+  };
+  scrolledBtn.ownerDocument = scrolledChildDoc;
+
+  const scrolledOutRes = new Function('document', 'window', `return ${buildResolveAndClickScript(14, { scroll: false })}`)(scrolledChildDoc, scrolledChildWin);
+  assert.strictEqual(scrolledOutRes.ok, false);
+  assert.strictEqual(scrolledOutRes.reason, 'out_of_view');
+}
+
 async function testWebSocketNetworkLogs() {
   const hadChrome = Object.prototype.hasOwnProperty.call(globalThis, 'chrome');
   const previousChrome = globalThis.chrome;
@@ -19276,10 +19491,12 @@ const TEST_SUITES = [
     testParallelChildFrameReadingAndDeterministicOrder,
     testChildFrameResolutionBudgetAndOrder,
     testQueryDistinctCrossOriginFrames,
+    testWaitHiddenReportsUnreadChildFrames,
     testChildFrameElementsUseParentViewport,
     testOutOfProcessFrameOffsetUsesOwnerFrame,
     testHoverFrameOffsetApplied,
     testScaledFrameOffsetApplied,
+    testIframeAncestorCoverageCheck,
     testManifest,
   ]],
   ['URL redaction and masking', [
