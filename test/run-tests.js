@@ -23050,6 +23050,78 @@ async function testAgentLoopResultSchemaRetryAbortAndError() {
   }
 }
 
+async function testResultSchemaRunSkipsSavedReplay() {
+  const previousChrome = globalThis.chrome;
+  const tab = { id: 1, windowId: 1, url: 'https://example.com/task', title: 'Task' };
+  globalThis.chrome = {
+    storage: previousChrome.storage,
+    tabs: { get: async () => tab, query: async () => [tab] },
+  };
+  try {
+    const makeCdp = () => {
+      const actions = [];
+      let completed = false;
+      const cdp = {
+        beginSession: async () => {},
+        endSession: async () => {},
+        takeSnapshot: async () => ({
+          url: tab.url,
+          title: tab.title,
+          visibleText: completed ? 'Complete' : 'Ready',
+          interactiveElements: completed ? [] : [{ ref: 1, tag: 'button', role: 'button', ariaLabel: 'Confirm', text: 'Confirm', value: '', context: { kind: 'region', text: 'Task' }, flags: {} }],
+        }),
+        click: async (_tab, params) => {
+          actions.push(params);
+          completed = true;
+          return { ok: true };
+        },
+        runPageScript: async () => ({ ok: true, detail: 'Script complete' }),
+      };
+      return { actions, cdp };
+    };
+    const recording = makeCdp();
+    let recordSteps = 0;
+    const recorded = await new AgentLoop({ cdpController: recording.cdp }).start({
+      goal: 'Confirm task',
+      targetTabId: 1,
+      vision: false,
+      bridgeClient: {
+        queryAction: async () => ({
+          success: true,
+          action: recordSteps++ === 0 ? { action: 'click', ref: 1 } : { action: 'done', message: 'Recorded answer' },
+        }),
+        stop() {},
+      },
+    });
+    assert.strictEqual(recorded.success, true);
+    assert.ok(recorded.replayPath);
+
+    const replay = makeCdp();
+    const queries = [];
+    const result = await new AgentLoop({ cdpController: replay.cdp }).start({
+      goal: 'Confirm task',
+      targetTabId: 1,
+      vision: false,
+      resultSchema: { fields: { ok: { type: 'boolean', required: true } } },
+      replayPath: recorded.replayPath,
+      bridgeClient: {
+        queryAction: async (query) => {
+          queries.push(query);
+          return { success: true, action: { action: 'done', message: '{"ok":true}' } };
+        },
+        stop() {},
+      },
+    });
+    assert.strictEqual(result.success, true);
+    assert.deepStrictEqual(replay.actions, []);
+    assert.strictEqual(queries.length, 1);
+    assert.deepStrictEqual(result.structured, { ok: true, value: { ok: true } });
+    assert.strictEqual(result.replayPath, null);
+  } finally {
+    globalThis.chrome = previousChrome;
+  }
+}
+
 const TEST_SUITES = [
   ['Frames and manifest', [
     testExternalFrameFingerprintCoverage,
@@ -23336,6 +23408,7 @@ const TEST_SUITES = [
     testResultSchemaParsingAndTypeChecks,
     testAgentLoopResultSchemaRetryAndSecrets,
     testAgentLoopResultSchemaRetryAbortAndError,
+    testResultSchemaRunSkipsSavedReplay,
   ]],
 ];
 

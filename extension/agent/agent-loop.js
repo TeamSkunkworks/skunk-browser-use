@@ -1056,7 +1056,7 @@ export class AgentLoop {
     this.clearDownloadSources();
     this.totalTokens = 0;
     this.lastElements = [];
-    this.activeReplay = resume ? null : normalizeReplayPath(replayPath);
+    this.activeReplay = resume || this.resultSchema ? null : normalizeReplayPath(replayPath);
     this.replayIndex = 0;
     this.replayPending = null;
     this.replaySteps = [];
@@ -1460,7 +1460,7 @@ export class AgentLoop {
           });
           this.onStatusChange({ status: 'done', text: '목표 달성 완료' });
           this.stop();
-          let savedPath = !this.replayRecordingInvalid ? normalizeReplayPath({ version: 1, steps: this.replaySteps }) : null;
+          let savedPath = !this.replayRecordingInvalid && !this.resultSchema ? normalizeReplayPath({ version: 1, steps: this.replaySteps }) : null;
           if (savedPath && replayPathContainsInput(savedPath, this.replayInputValues)) savedPath = null;
           return {
             success: true,
