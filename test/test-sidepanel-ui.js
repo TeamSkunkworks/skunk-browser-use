@@ -3846,6 +3846,77 @@ run('단축키 일괄 실행: 행 시작이 거부되면 현지화된 거절 사
   });
 });
 
+run('단축키 일괄 실행: 첫 행이 탭 없음으로 거절되면 현재 대화와 화면을 유지한다', () => {
+  const received = [];
+  const ended = [];
+  return openSidepanel({
+    storage: {
+      savedShortcuts: [{ id: 's1', command: '/check', title: '점검', prompt: '{{item}} 확인' }],
+    },
+    bridge: bridgeHandler((ws, msg) => {
+      received.push(msg);
+      ws.send(JSON.stringify({
+        type: 'action_result',
+        id: msg.id,
+        success: true,
+        action: { action: 'done', message: `완료: ${msg.goal}` },
+        usage: { totalTokens: 10 },
+      }));
+    }, (_ws, msg) => {
+      if (msg.type === 'end_conversation') ended.push(msg.conversationId);
+    }),
+  }, async (page) => {
+    await waitForReady(page);
+    await submitGoal(page, '첫 질문');
+    await waitForText(page, '.turn-answer', '완료: 첫 질문');
+    await page.waitForFunction(() => document.getElementById('btnStop').classList.contains('hidden'), null, { timeout: WAIT_MS });
+    const firstConversationId = received[0].conversationId;
+    const threadId = await waitForThreadId(page);
+
+    await page.evaluate(() => {
+      const { get, query } = chrome.tabs;
+      window.__agyTabsGone = true;
+      chrome.tabs.get = async (id) => {
+        if (window.__agyTabsGone) throw new Error('tab gone');
+        return get(id);
+      };
+      chrome.tabs.query = async (queryInfo) => (window.__agyTabsGone ? [] : query(queryInfo));
+    });
+
+    await page.fill('#promptInput', '/ch');
+    await page.waitForFunction(() => !document.getElementById('slashPopup').classList.contains('hidden'), null, { timeout: WAIT_MS });
+    await page.press('#promptInput', 'Enter');
+    await page.waitForSelector('.slash-fill-batch-check');
+    await page.check('.slash-fill-batch-check');
+    await page.fill('.slash-fill-textarea', 'first\nsecond');
+    await page.click('.slash-fill button[type="submit"]');
+
+    await waitForText(page, '.turn-error-text', '대상 탭을 찾을 수 없습니다');
+    await page.waitForFunction(() => document.getElementById('btnStop').classList.contains('hidden'), null, { timeout: WAIT_MS });
+    await page.evaluate(() => { window.__agyTabsGone = false; });
+
+    await submitGoal(page, '후속 질문');
+    await waitForText(page, '.turn-answer', '완료: 후속 질문');
+
+    assert.deepStrictEqual(received.map((msg) => msg.goal), ['첫 질문', '후속 질문']);
+    assert.strictEqual(ended.includes(firstConversationId), false);
+    const followUp = received.at(-1);
+    assert.strictEqual(followUp.conversationId, firstConversationId);
+    assert.deepStrictEqual(followUp.threadContext.map((entry) => entry.goal), ['첫 질문']);
+    assert.strictEqual(await page.locator('.turn-answer', { hasText: '완료: 첫 질문' }).count(), 1);
+
+    await page.waitForFunction(async (key) => {
+      const data = await chrome.storage.local.get(key);
+      return data[key]?.turns?.length === 2;
+    }, `runHistory:${threadId}`, { timeout: WAIT_MS });
+    const turnGoals = await page.evaluate(async (key) => {
+      const data = await chrome.storage.local.get(key);
+      return data[key].turns.map((turn) => turn.goal);
+    }, `runHistory:${threadId}`);
+    assert.deepStrictEqual(turnGoals, ['첫 질문', '후속 질문']);
+  });
+});
+
 run('단축키 일괄 실행: 행 사이 저장 중에도 실행 UI를 유지하고 Enter/전송 버튼 일반 전송을 차단한다', () => {
   return openSidepanel({
     storage: {

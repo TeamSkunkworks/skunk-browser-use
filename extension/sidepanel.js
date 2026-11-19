@@ -2639,6 +2639,7 @@ async function runBatchShortcut(item, rows, options = {}) {
 
     let results;
     let stopReason = null;
+    let rowStarted = false;
     try {
       ({ results, stopReason } = await runBatchSequentially({
         rows,
@@ -2661,6 +2662,7 @@ async function runBatchShortcut(item, rows, options = {}) {
             onComplete: (info) => { reply = info; },
             onRefused: (reason) => { refusedReason = reason; },
             onSaved: (thread) => { savedThread = thread; },
+            onStarted: () => { rowStarted = true; },
           });
           if (!started) {
             return {
@@ -2686,12 +2688,10 @@ async function runBatchShortcut(item, rows, options = {}) {
         },
       }));
     } finally {
-      bridgeClient.endConversation(conversationId);
-      preparedStandby = false;
-      conversationId = newConversationId();
-      threadTurns = [];
-      historyThreadId = null;
-      pendingBatchViewReset = true;
+      if (rowStarted) {
+        historyThreadId = null;
+        pendingBatchViewReset = true;
+      }
     }
     const batchRows = results.map((row) => ({
       ...row,
