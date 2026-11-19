@@ -668,6 +668,13 @@ kbd {
   border: 1px solid color-mix(in srgb, var(--danger, #f87171) 35%, transparent);
 }
 
+.turn-done-notice {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-muted, #94a3b8);
+}
+
 .turn-answer > * + * {
   margin-top: 12px;
 }

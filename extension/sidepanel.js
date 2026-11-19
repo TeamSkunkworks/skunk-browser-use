@@ -1341,7 +1341,7 @@ async function executeAgentTurn(goal, turn, options) {
       resultSchema,
     };
     if (reply.ok) {
-      renderInThreadDone(reply.text, turn, undefined, reply.structured);
+      renderInThreadDone(reply.text, turn, undefined, reply.structured, reply.notice);
     } else {
       renderInThreadError(reply.text, turn, { outcome: reply.outcome, canContinue: !isScheduled });
     }
@@ -1412,7 +1412,11 @@ async function executeAgentTurn(goal, turn, options) {
 }
 
 function redactReply(reply) {
-  return { ...reply, text: secretVault.redact(reply.text) };
+  return {
+    ...reply,
+    text: secretVault.redact(reply.text),
+    ...(reply.notice ? { notice: secretVault.redact(reply.notice) } : {}),
+  };
 }
 
 async function saveTurnToHistory(turn, { goal, isScheduled, shortcutId, turnData }) {
@@ -2048,6 +2052,7 @@ function redactStepEntry(entry) {
     reason: secretVault.redact(entry.reason),
     thought: secretVault.redact(entry.thought),
     message: secretVault.redact(entry.message),
+    ...(entry.notice ? { notice: secretVault.redact(entry.notice) } : {}),
   };
 }
 
@@ -2062,7 +2067,7 @@ function handleStepLog(rawEntry, turn) {
   }
 
   if (entry.badge === 'done') {
-    renderInThreadDone(entry.message || entry.reason || t('turn.doneFallback'), turn, entry.followups, entry.structured);
+    renderInThreadDone(entry.message || entry.reason || t('turn.doneFallback'), turn, entry.followups, entry.structured, entry.notice);
     return;
   }
 
@@ -2158,7 +2163,18 @@ function renderSchemaFailureBadge(turn, structured) {
   turn.cardsContainer.insertBefore(badge, turn.doneCard || null);
 }
 
-function renderInThreadDone(message, turn, followups, structured) {
+function renderDoneNotice(turn, notice, message) {
+  const text = typeof notice === 'string' ? secretVault.redact(notice.trim()) : '';
+  if (!text || (typeof message === 'string' && message.includes(text))) return;
+  if (turn.cardsContainer.querySelector('.turn-done-notice')) return;
+  const el = document.createElement('div');
+  el.className = 'turn-done-notice';
+  el.setAttribute('role', 'status');
+  el.textContent = text;
+  turn.cardsContainer.insertBefore(el, turn.doneCard?.nextSibling || null);
+}
+
+function renderInThreadDone(message, turn, followups, structured, notice) {
   message = secretVault.redact(message);
   if (turn.doneCard) {
     if (message && message !== DONE_FALLBACK_MESSAGE && message !== t('turn.doneFallback')) {
@@ -2168,6 +2184,7 @@ function renderInThreadDone(message, turn, followups, structured) {
       turn.resultLive.textContent = turn.doneCard.textContent;
     }
     renderSchemaFailureBadge(turn, structured);
+    renderDoneNotice(turn, notice, message);
     renderFollowups(turn, followups);
     return;
   }
@@ -2182,6 +2199,7 @@ function renderInThreadDone(message, turn, followups, structured) {
   turn.doneCard = answer;
   turn.cardsContainer.appendChild(answer);
   renderSchemaFailureBadge(turn, structured);
+  renderDoneNotice(turn, notice, message);
   syncTableTools(turn);
   renderFollowups(turn, followups);
   turn.resultLive.textContent = answer.textContent;

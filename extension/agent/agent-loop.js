@@ -305,12 +305,23 @@ function pageLogs(snapshot) {
   return { consoleText, networkText };
 }
 
+function extractDoneAnswer(action) {
+  const candidates = [action?.message, action?.answer, action?.text, action?.result];
+  for (const raw of candidates) {
+    if (raw === null || raw === undefined) continue;
+    const text = typeof raw === 'string' ? raw.trim() : (JSON.stringify(raw) || '');
+    if (text) return text;
+  }
+  return '';
+}
+
 export function describeRunResult(result) {
   const metrics = result?.metrics || null;
   if (result?.success) {
     return {
       ok: true,
       text: result.message || '목표를 성공적으로 완수했습니다.',
+      ...(result.notice ? { notice: result.notice } : {}),
       ...(result.structured !== undefined ? { structured: result.structured } : {}),
       metrics,
     };
@@ -1387,7 +1398,7 @@ export class AgentLoop {
         const modelReason = [action.reason, bridgeResponse.reasoning].filter(Boolean).join('\n');
 
         if (actionType === 'done') {
-          let answer = (action.message || action.answer || action.text || action.result || '').trim()
+          let answer = extractDoneAnswer(action)
             || action.reason
             || '목표를 성공적으로 완수했습니다.';
           let followups = action.followups;
@@ -1440,6 +1451,7 @@ export class AgentLoop {
             url: snapshot.url,
             action: 'done',
             message: finalAnswer,
+            ...(leftNotice ? { notice: leftNotice } : {}),
             followups,
             ...(structured !== undefined ? { structured } : {}),
             reason: finalAnswer,
@@ -1455,6 +1467,7 @@ export class AgentLoop {
           return {
             success: true,
             message: finalAnswer,
+            ...(leftNotice ? { notice: leftNotice } : {}),
             ...(structured !== undefined ? { structured } : {}),
             replayPath: savedPath,
           };
@@ -2185,18 +2198,25 @@ export class AgentLoop {
       }),
       { signal: queryAbortController.signal },
     );
-    const retryResponse = await this.raceTurnQuery(queryAbortController, queryPromise);
+    let retryResponse;
+    try {
+      retryResponse = await this.raceTurnQuery(queryAbortController, queryPromise);
+    } catch (e) {
+      if (this.isStopped || this.pauseRequested || e?.aborted || e?.outcome === 'stopped') {
+        throw e;
+      }
+      return fallback;
+    }
     const tokens = Number(retryResponse?.usage?.totalTokens || retryResponse?.usage?.total_tokens || retryResponse?.tokens || 0);
     if (tokens > 0) this.totalTokens += tokens;
     if (this.isStopped) return { stopped: true };
     if (!retryResponse?.success) {
       if (retryResponse?.paused) return { paused: true };
-      return { failed: true, error: retryResponse?.error || '행동 결정 실패' };
+      return fallback;
     }
     const retryAction = retryResponse.action;
     if (retryAction?.action?.toLowerCase() !== 'done') return fallback;
-    const retryAnswer = (retryAction.message || retryAction.answer || retryAction.text || retryAction.result || '').trim()
-      || initialAnswer;
+    const retryAnswer = extractDoneAnswer(retryAction) || initialAnswer;
     const retryValidation = validateStructuredAnswer(retryAnswer, this.resultSchema);
     return {
       answer: retryValidation.ok ? JSON.stringify(retryValidation.value, null, 2) : retryAnswer,

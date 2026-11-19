@@ -1696,12 +1696,7 @@ ${fenceUntrusted(pageParts.join('\n'))}
     prompt += `\nPLAN ONLY MODE (DO NOT EXECUTE ANY BROWSER ACTION): Do not return a browser action yet. Reply with a JSON object containing only your execution plan: ${PLAN_RESPONSE_SHAPE}.\n`;
   } else {
     if (resultSchema) {
-      let schemaInstruction = '';
-      try {
-        schemaInstruction = formatResultSchemaInstruction(resultSchema, resultSchemaError, { fence: fenceUntrusted });
-      } catch {
-        schemaInstruction = '';
-      }
+      const schemaInstruction = formatResultSchemaInstruction(resultSchema, resultSchemaError, { fence: fenceUntrusted });
       if (schemaInstruction) prompt += `\n${schemaInstruction}\n`;
     }
     prompt += `\nReply with the next action.\n`;

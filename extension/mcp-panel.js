@@ -219,6 +219,9 @@ export function formatRunResult(reply) {
   if (reply?.structured !== undefined) {
     result.structured = reply.structured;
   }
+  if (reply?.notice) {
+    result.notice = reply.notice;
+  }
   return result;
 }
 
