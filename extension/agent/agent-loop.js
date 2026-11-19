@@ -44,6 +44,12 @@ function redactUrlsInText(value) {
   });
 }
 
+function redactStructuredValue(vault, value) {
+  if (Array.isArray(value)) return value.map((item) => redactStructuredValue(vault, item));
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [vault.redact(key), redactStructuredValue(vault, item)]));
+  return vault.redact(value);
+}
+
 const STALL_EXEMPT = new Set([
   'scroll',
   'hover',
@@ -1407,8 +1413,8 @@ export class AgentLoop {
           if (this.resultSchema) {
             const validation = validateStructuredAnswer(answer, this.resultSchema);
             if (validation.ok) {
-              structured = validation;
-              answer = JSON.stringify(validation.value, null, 2);
+              structured = { ...validation, value: redactStructuredValue(this.secretVault, validation.value) };
+              answer = JSON.stringify(structured.value, null, 2);
             } else {
               this.onStatusChange({ status: 'thinking', text: '응답 형식 재요청 중...' });
               let retried;
@@ -2228,9 +2234,10 @@ export class AgentLoop {
     if (retryAction?.action?.toLowerCase() !== 'done') return fallback;
     const retryAnswer = extractDoneAnswer(retryAction) || retryAction.reason || initialAnswer;
     const retryValidation = validateStructuredAnswer(retryAnswer, this.resultSchema);
+    const retryStructured = retryValidation.ok ? { ...retryValidation, value: redactStructuredValue(this.secretVault, retryValidation.value) } : retryValidation;
     return {
-      answer: retryValidation.ok ? JSON.stringify(retryValidation.value, null, 2) : retryAnswer,
-      structured: retryValidation,
+      answer: retryStructured.ok ? JSON.stringify(retryStructured.value, null, 2) : retryAnswer,
+      structured: retryStructured,
       followups: retryAction.followups,
       thought: [retryAction.reason, retryResponse.reasoning].filter(Boolean).join('\n'),
     };

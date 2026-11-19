@@ -1416,6 +1416,7 @@ function redactReply(reply) {
     ...reply,
     text: secretVault.redact(reply.text),
     ...(reply.notice ? { notice: secretVault.redact(reply.notice) } : {}),
+    ...(reply.structured !== undefined ? { structured: secretVault.redact(reply.structured) } : {}),
   };
 }
 

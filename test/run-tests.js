@@ -22910,6 +22910,28 @@ async function testAgentLoopResultSchemaRetryAndSecrets() {
       () => loopBadSchema.start({ goal: 'x', targetTabId: 1, resultSchema: { fields: {} }, bridgeClient: { async queryAction() {} } }),
       RangeError,
     );
+
+    const quoteSecret = 'a"b\\c-secret';
+    const escapedQuoteSecret = JSON.stringify(quoteSecret).slice(1, -1);
+    await globalThis.chrome.storage.local.set({
+      secretValues: [{ name: 'QUOTE_KEY', value: quoteSecret, domains: ['example.com'] }],
+    });
+    const quoteLoop = new AgentLoop({ cdpController: fakeCdp, onStepLog: () => {}, onStatusChange: () => {} });
+    const quoteResult = await quoteLoop.start({
+      goal: 'Extract quoted value',
+      targetTabId: 1,
+      resultSchema: { fields: { t: { type: 'string', required: true } } },
+      bridgeClient: {
+        async queryAction() {
+          return { success: true, action: { action: 'done', message: `{"t":"${escapedQuoteSecret}"}` } };
+        },
+      },
+    });
+    assert.strictEqual(quoteResult.success, true);
+    assert.deepStrictEqual(quoteResult.structured, { ok: true, value: { t: '{{secret:QUOTE_KEY}}' } });
+    assert.deepStrictEqual(JSON.parse(quoteResult.message), { t: '{{secret:QUOTE_KEY}}' });
+    assert.ok(!quoteResult.message.includes(quoteSecret));
+    assert.ok(!quoteResult.message.includes(escapedQuoteSecret));
     await globalThis.chrome.storage.local.clear();
   } finally {
     globalThis.chrome = previousChrome;
