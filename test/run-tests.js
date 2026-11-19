@@ -6901,6 +6901,22 @@ async function testPageReading() {
     '(filled, 29 chars)',
     'sensitive select read reports original unmasked length',
   );
+  const sameLongDigitSelect = {
+    tagName: 'SELECT',
+    value: '4111111111111111',
+    selectedOptions: [
+      { value: '4111111111111111', label: '4111111111111111' },
+      { value: '110-123-456789', label: '110-123-456789' },
+      { value: '123456789', label: '123456789' },
+      { value: 'Red', label: 'Red' },
+    ],
+    getAttribute(name) { return name === 'data-agy-ref' ? '5' : null; },
+  };
+  assert.strictEqual(
+    new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(sameLongDigitSelect)).text,
+    '(filled, 16 chars), (filled, 14 chars), 123456789, Red',
+    'select read masks 10+ digit runs in option labels when label equals value while keeping short labels visible',
+  );
   const button = {
     tagName: 'BUTTON',
     value: 'ignored',
