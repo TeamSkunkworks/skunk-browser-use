@@ -22798,6 +22798,35 @@ async function testAgentLoopResultSchemaRetryAndSecrets() {
   }
 }
 
+function testSidepanelResultSchemaPropagation() {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'extension', 'sidepanel.js'), 'utf8');
+  assert.strictEqual(source.includes('composerResultSchemaFor'), false);
+
+  const submitStart = source.indexOf('async function handleUserSubmit(');
+  const submitEnd = source.indexOf('\nfunction ', submitStart);
+  const submitBody = source.slice(submitStart, submitEnd);
+  const captureIdx = submitBody.indexOf('composerShortcut.resultSchema');
+  const clearIdx = submitBody.indexOf('if (fromComposer) composerShortcut = null;');
+  const execCallIdx = submitBody.indexOf('await executeAgentTurn(');
+  assert.ok(captureIdx > 0 && captureIdx < clearIdx, 'resultSchema must be captured before clearing composerShortcut');
+  assert.ok(execCallIdx > clearIdx, 'executeAgentTurn must be called after capture');
+  assert.ok(
+    /await executeAgentTurn\([^)]*resultSchema/.test(submitBody.slice(execCallIdx)),
+    'handleUserSubmit must pass resultSchema to executeAgentTurn',
+  );
+
+  const execStart = source.indexOf('async function executeAgentTurn(');
+  const execEnd = source.indexOf('\nasync function ', execStart + 1);
+  const execBody = source.slice(execStart, execEnd);
+  const resumeFromMatch = execBody.match(/turn\.resumeFrom\s*=\s*\{[\s\S]*?\};/);
+  assert.ok(resumeFromMatch && resumeFromMatch[0].includes('resultSchema'), 'turn.resumeFrom must store resultSchema');
+
+  const continueIdx = source.indexOf("handleUserSubmit(t('turn.continuePrompt')");
+  assert.ok(continueIdx > 0);
+  const continueCall = source.slice(continueIdx, source.indexOf('});', continueIdx) + 3);
+  assert.ok(continueCall.includes('resultSchema: turn.resumeFrom?.resultSchema'), 'continue must forward turn.resumeFrom.resultSchema');
+}
+
 const TEST_SUITES = [
   ['Frames and manifest', [
     testExternalFrameFingerprintCoverage,
@@ -23083,6 +23112,7 @@ const TEST_SUITES = [
     testResultSchemaValidation,
     testResultSchemaParsingAndTypeChecks,
     testAgentLoopResultSchemaRetryAndSecrets,
+    testSidepanelResultSchemaPropagation,
   ]],
 ];
 

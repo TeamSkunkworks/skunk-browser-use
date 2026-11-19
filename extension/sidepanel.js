@@ -1225,6 +1225,7 @@ async function executeAgentTurn(goal, turn, options) {
   }
   const priorTurns = resumed?.historyRetry ? [] : threadTurns.filter((entry) => entry !== resumed?.entry).slice(-4);
   const replayPath = resumed ? null : options?.replayPath || null;
+  const resultSchema = options?.resultSchema ?? resumed?.resultSchema ?? null;
 
   const isScheduled = Boolean(options?.isScheduled);
   const mcp = options?.mcp === true;
@@ -1321,7 +1322,7 @@ async function executeAgentTurn(goal, turn, options) {
       allowRisky: options?.allowRisky === true,
       allowedHosts: options?.allowedHosts || [],
       confirmedOrigins: options?.confirmedOrigins || resumed?.confirmedOrigins || [],
-      resultSchema: options?.resultSchema ?? composerResultSchemaFor(runGoal),
+      resultSchema,
     });
     const reply = redactReply(describeRunResult(result));
     turn.replayPath = reply.ok && !resumed ? result.replayPath || null : null;
@@ -1337,6 +1338,7 @@ async function executeAgentTurn(goal, turn, options) {
       entry,
       allowedHosts: [...(loop.allowedHosts || [])],
       confirmedOrigins: [...(loop.riskyState?.confirmedOrigins || [])],
+      resultSchema,
     };
     if (reply.ok) {
       renderInThreadDone(reply.text, turn, undefined, reply.structured);
@@ -1444,11 +1446,6 @@ function composerReplayPathFor(goal) {
   return composerShortcut.replayPath;
 }
 
-function composerResultSchemaFor(goal) {
-  if (!composerShortcut || goal !== composerShortcut.prompt) return null;
-  return composerShortcut.resultSchema || null;
-}
-
 function isUsableReplayValue(value) {
   const text = value.trim();
   return text !== '' && !text.includes(MASKED_INPUT) && !MASKED_REPLAY_VALUE.test(text);
@@ -1522,6 +1519,9 @@ async function handleUserSubmit(promptText, options = {}) {
     options.resumeFrom = { step: retry.step, history: [], historyRetry: true };
   }
   const replayPath = fromComposer ? (retry ? null : composerReplayPathFor(goal)) : options.replayPath || null;
+  const resultSchema = fromComposer
+    ? (retry || !composerShortcut || goal !== composerShortcut.prompt ? null : composerShortcut.resultSchema || null)
+    : options.resultSchema || null;
   const replayInputs = replayPath && fromComposer ? collectReplayInputs(replayPath) : options.replayInputs || {};
   if (replayInputs === null) {
     if (!options.mcpRun) submitGate.leave();
@@ -1535,7 +1535,7 @@ async function handleUserSubmit(promptText, options = {}) {
   if (fromComposer && allowedHostsInput) allowedHostsInput.value = '';
   runActive = true;
   const turn = prepareSubmitUI(goal, { ...options, attachments, fromComposer });
-  await executeAgentTurn(goal, turn, { ...options, allowedHosts, attachments, replayPath, replayInputs });
+  await executeAgentTurn(goal, turn, { ...options, allowedHosts, attachments, replayPath, replayInputs, resultSchema });
   return true;
 }
 
@@ -2357,6 +2357,7 @@ function renderInThreadError(errorMessage, turn, options = {}) {
           resumeFrom: turn.resumeFrom,
           allowedHosts: turn.resumeFrom?.allowedHosts,
           confirmedOrigins: turn.resumeFrom?.confirmedOrigins,
+          resultSchema: turn.resumeFrom?.resultSchema,
         });
       };
     }
