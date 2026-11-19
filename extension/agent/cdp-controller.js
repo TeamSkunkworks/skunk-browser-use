@@ -1111,9 +1111,15 @@ function readableFrameUrl(frameUrl) {
   return Boolean(frameUrl);
 }
 
+function redactFrameLabel(label) {
+  const text = String(label || '');
+  if (/^about:blank #\d+$/.test(text)) return text;
+  return redactNetUrl(text);
+}
+
 function unreadFrameNotes(unread, uncertainBlankCount = 0) {
   const notes = [];
-  if (unread?.length) notes.push(`[읽지 못한 프레임: ${unread.map((url) => redactNetUrl(url)).join(', ')}]`);
+  if (unread?.length) notes.push(`[읽지 못한 프레임: ${unread.map((url) => redactFrameLabel(url)).join(', ')}]`);
   if (uncertainBlankCount > 0) notes.push(`[about:blank 프레임 ${uncertainBlankCount}개 확인 못 함]`);
   return notes;
 }
@@ -3986,8 +3992,20 @@ export class CdpController {
     }
     const isBlankCandidate = (cand) => !cand.frameUrl || cand.frameUrl === 'about:blank';
     rawCandidates.sort((a, b) => Number(isBlankCandidate(a)) - Number(isBlankCandidate(b)));
+    let blankOrder = 0;
+    for (const cand of rawCandidates) {
+      if (isBlankCandidate(cand)) {
+        blankOrder += 1;
+        cand.blankOrder = blankOrder;
+      }
+    }
 
-    const labelOf = (cand) => cand.frameUrl || cand.frame?.id || cand.child?.sessionId || 'frame';
+    const labelOf = (cand) => {
+      if (cand.frameUrl === 'about:blank' || (!cand.frameUrl && cand.type === 'frame')) {
+        return `about:blank #${cand.blankOrder}`;
+      }
+      return cand.frameUrl || cand.frame?.id || cand.child?.sessionId || 'frame';
+    };
 
     const childScope = (sessionId) => ({ target: { tabId: target.tabId, sessionId }, contextId: undefined });
 
@@ -4003,7 +4021,7 @@ export class CdpController {
         }
         return {
           scope,
-          meta: { frameId: '', ownerFrameId: mainFrame?.id || '', sessionId: cand.child.sessionId, url: cand.frameUrl },
+          meta: { frameId: '', ownerFrameId: mainFrame?.id || '', sessionId: cand.child.sessionId, url: cand.frameUrl, label: labelOf(cand) },
         };
       }
       try {
@@ -4015,7 +4033,7 @@ export class CdpController {
         if (!contextId) throw new Error('no frame context');
         return {
           scope: { target, contextId },
-          meta: { frameId: cand.frame.id, sessionId: '', url: cand.frameUrl, frameParents },
+          meta: { frameId: cand.frame.id, sessionId: '', url: cand.frameUrl, label: labelOf(cand), frameParents },
         };
       } catch (err) {
         if (err?.isDeadlineExceeded || err?.isAborted) throw err;
@@ -4024,7 +4042,7 @@ export class CdpController {
         seenSessions.add(child.sessionId);
         return {
           scope: childScope(child.sessionId),
-          meta: { frameId: cand.frame.id, sessionId: child.sessionId, url: cand.frameUrl },
+          meta: { frameId: cand.frame.id, sessionId: child.sessionId, url: cand.frameUrl, label: labelOf(cand) },
         };
       }
     };
@@ -4153,13 +4171,13 @@ export class CdpController {
         if (!unknownChildUrl(cand) && !filter(cand.frameUrl)) continue;
         if (cand.type === 'frame' && sessionFrames.has(cand.frame.id)) continue;
         if (coveredChild(cand)) continue;
-        if (isBlankCandidate(cand) && filter(cand.frameUrl) && cand.type === 'frame') {
+        if (isBlankCandidate(cand) && filter(cand.frameUrl)) {
           uncertainBlankCount += 1;
           continue;
         }
         const label = labelOf(cand);
         unread.push(label);
-        if (!(isBlankCandidate(cand) && filter(cand.frameUrl))) capSkipped.push(label);
+        capSkipped.push(label);
       }
     }
 
@@ -4457,7 +4475,7 @@ export class CdpController {
   }
 
   async collectChildFrames(target, snapshot, frameRoles) {
-    const { visited, unread: rawUnread, hasReadFailure, results, frameParents = new Map() } = await this.eachChildFrame(target, {
+    const { visited, unread: rawUnread, uncertainBlankCount = 0, hasReadFailure, results, frameParents = new Map() } = await this.eachChildFrame(target, {
       filter: (frameUrl) => shouldReadChildFrame(frameUrl, snapshot.url, snapshot.crossOriginFrames),
       timeoutMs: FRAME_READ_TIMEOUT_MS,
     }, async (scope, meta) => ({
@@ -4466,7 +4484,7 @@ export class CdpController {
       refBases: [],
       knownRoles: frameRoles?.get(scope.contextId ?? scope.target.sessionId),
     }));
-    const unread = rawUnread.map((label) => redactNetUrl(label));
+    const unread = rawUnread.map((label) => redactFrameLabel(label));
 
     const contexts = new Map();
     const jobs = results.map((item) => ({ ...item.value, frameParents, contexts, viewport: snapshot.viewport }));
@@ -4483,11 +4501,11 @@ export class CdpController {
     for (const job of jobs) {
       if (job.inner?.customRoleIncomplete) snapshot.customRoleIncomplete = true;
       if (job.failed) {
-        unread.push(redactNetUrl(job.meta.url || job.meta.frameId || job.meta.sessionId || 'frame'));
+        unread.push(redactFrameLabel(job.meta.label || job.meta.url || job.meta.frameId || job.meta.sessionId || 'frame'));
         continue;
       }
       if (job.offset?.clippingUnknown) {
-        const label = redactNetUrl(job.meta.url || job.meta.frameId || job.meta.sessionId || 'frame');
+        const label = redactFrameLabel(job.meta.label || job.meta.url || job.meta.frameId || job.meta.sessionId || 'frame');
         if (!unread.includes(label)) unread.push(label);
       }
       this.absorbFrameElements(snapshot, job.inner, job.offset, { frameId: job.meta.frameId, sessionId: job.meta.sessionId, frameContext: job.frameContext });
@@ -4502,9 +4520,12 @@ export class CdpController {
         if (!unread.includes(label)) unread.push(label);
       }
     }
-    if (unread.length) {
-      snapshot.unreadFrames = unread;
-      snapshot.overflowNote = [snapshot.overflowNote, `읽지 못한 프레임: ${unread.join(', ')}`].filter(Boolean).join('\n');
+    if (unread.length) snapshot.unreadFrames = unread;
+    const frameNotes = [];
+    if (unread.length) frameNotes.push(`읽지 못한 프레임: ${unread.join(', ')}`);
+    if (uncertainBlankCount > 0) frameNotes.push(`[about:blank 프레임 ${uncertainBlankCount}개 확인 못 함]`);
+    if (frameNotes.length) {
+      snapshot.overflowNote = [snapshot.overflowNote, ...frameNotes].filter(Boolean).join('\n');
     }
   }
 
@@ -5472,7 +5493,7 @@ export class CdpController {
             const matched = state === 'hidden' ? !present : present;
             if (matched) {
               if (state === 'hidden' && (childResult.unread.length || childResult.uncertainBlankCount > 0)) {
-                const unreadFrames = childResult.unread.map((frameUrl) => redactNetUrl(frameUrl));
+                const unreadFrames = childResult.unread.map((frameUrl) => redactFrameLabel(frameUrl));
                 const notes = unreadFrameNotes(childResult.unread, childResult.uncertainBlankCount);
                 return {
                   ok: true,

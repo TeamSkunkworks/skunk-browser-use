@@ -7033,13 +7033,13 @@ run('내용이 있는 about:blank iframe이 상한(8)을 넘기면 건너뛴 프
     const read = await ctl.readText(TAB_ID, {});
     assert.equal(read.ok, true, JSON.stringify(read));
     assert.ok(read.detail.includes('NON-EMPTY-BLANK-0'), read.detail);
-    assert.ok(read.detail.includes('[읽지 못한 프레임: about:'), read.detail);
+    assert.ok(read.detail.includes('[읽지 못한 프레임: about:blank #9, about:blank #10]'), read.detail);
 
     const hidden = await ctl.waitFor(TAB_ID, { text: 'NON-EMPTY-BLANK-9', state: 'hidden', timeoutMs: 300 });
     assert.equal(hidden.ok, true, JSON.stringify(hidden));
     assert.equal(hidden.unreadFrames?.length, 2, JSON.stringify(hidden));
-    assert.deepEqual(hidden.unreadFrames, ['about:', 'about:']);
-    assert.ok(hidden.detail.startsWith('hidden (읽은 프레임 기준)\n[읽지 못한 프레임: about:'), hidden.detail);
+    assert.deepEqual(hidden.unreadFrames, ['about:blank #9', 'about:blank #10']);
+    assert.ok(hidden.detail.startsWith('hidden (읽은 프레임 기준)\n[읽지 못한 프레임: about:blank #9, about:blank #10]'), hidden.detail);
   }));
 
 run('상한(8)을 넘긴 비어 있지 않은 about:blank iframe 뒤에 빈 about:blank가 이어져도 빈 프레임은 읽지 못한 프레임으로 보고하지 않는다', () =>
@@ -7047,12 +7047,12 @@ run('상한(8)을 넘긴 비어 있지 않은 about:blank iframe 뒤에 빈 abou
     const read = await ctl.readText(TAB_ID, {});
     assert.equal(read.ok, true, JSON.stringify(read));
     assert.ok(read.detail.includes('NON-EMPTY-BLANK-0'), read.detail);
-    assert.ok(read.detail.includes('[읽지 못한 프레임: about:]'), read.detail);
+    assert.ok(read.detail.includes('[읽지 못한 프레임: about:blank #9]'), read.detail);
 
     const hidden = await ctl.waitFor(TAB_ID, { text: 'NON-EMPTY-BLANK-8', state: 'hidden', timeoutMs: 300 });
     assert.equal(hidden.ok, true, JSON.stringify(hidden));
-    assert.deepEqual(hidden.unreadFrames, ['about:']);
-    assert.equal(hidden.detail, 'hidden (읽은 프레임 기준)\n[읽지 못한 프레임: about:]');
+    assert.deepEqual(hidden.unreadFrames, ['about:blank #9']);
+    assert.equal(hidden.detail, 'hidden (읽은 프레임 기준)\n[읽지 못한 프레임: about:blank #9]');
   }));
 
 run('DOM 순서와 Page.getFrameTree 순서가 달라도 각 about:blank 프레임을 자기 컨텍스트에서 판별해 내용을 읽는다', () =>
