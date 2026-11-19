@@ -158,6 +158,49 @@ test('AgySession switches site notes per step after navigation', async () => {
   assert.ok(sentPrompts[2].includes('Site notes for pay.example.com:\n카드 선택만 해'));
 });
 
+test('AgySession releases previous host note on direct A(note) -> B(note) switch and keeps A -> A quiet', async () => {
+  const session = new AgySession({ goal: '결제', agyPath: 'agy' });
+  session.proc = { exitCode: null, killed: false };
+  const sentPrompts = [];
+  session.exchange = async (parts, _signal, onCommit) => {
+    onCommit();
+    sentPrompts.push(parts.map((p) => p.text).join('\n'));
+    return { action: 'wait', timeoutMs: 100 };
+  };
+
+  await session.turn({
+    step: 1,
+    url: 'https://shop.example.com/item',
+    title: 'Shop',
+    snapshotText: 'Item',
+    interactiveElements: [],
+    siteNote: { host: 'shop.example.com', note: '장바구니까지만' },
+  });
+  assert.ok(sentPrompts[0].includes('Site notes for shop.example.com:\n장바구니까지만'));
+
+  await session.turn({
+    step: 2,
+    url: 'https://shop.example.com/cart',
+    title: 'Cart',
+    snapshotText: 'Cart',
+    interactiveElements: [],
+    siteNote: { host: 'shop.example.com', note: '장바구니까지만' },
+  });
+  assert.ok(!sentPrompts[1].includes('no longer apply on this host.'));
+  assert.ok(!sentPrompts[1].includes('Site notes for shop.example.com:'));
+
+  await session.turn({
+    step: 3,
+    url: 'https://pay.example.com/checkout',
+    title: 'Pay',
+    snapshotText: 'Pay',
+    interactiveElements: [],
+    siteNote: { host: 'pay.example.com', note: '카드 선택만 해' },
+  });
+  assert.ok(sentPrompts[2].includes('Site notes for shop.example.com no longer apply on this host.'));
+  assert.ok(sentPrompts[2].includes('Site notes for pay.example.com:\n카드 선택만 해'));
+});
+
 test('buildObservation formats siteNote and droppedSiteNoteHost in trusted zone', () => {
   const withNote = buildObservation({
     step: 2,

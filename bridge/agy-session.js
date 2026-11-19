@@ -616,10 +616,11 @@ export class AgySession {
     let observationSiteNote = null;
     let droppedSiteNoteHost = '';
     if (this.introduced) {
+      if (this.activeSiteNoteHost && this.activeSiteNoteHost !== (currentSiteNote?.host || '')) {
+        droppedSiteNoteHost = this.activeSiteNoteHost;
+      }
       if (currentSiteNote && (currentSiteNote.host !== this.activeSiteNoteHost || currentSiteNote.note !== this.activeSiteNoteText)) {
         observationSiteNote = currentSiteNote;
-      } else if (!currentSiteNote && this.activeSiteNoteHost) {
-        droppedSiteNoteHost = this.activeSiteNoteHost;
       }
     }
     const parts = [{

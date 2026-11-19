@@ -1589,7 +1589,8 @@ ${fenceUntrusted(pageParts.join('\n'))}
   const matchedSiteNote = normalizeSiteNotePayload(siteNote);
   if (matchedSiteNote) {
     prompt += `\nSite notes for ${matchedSiteNote.host}:\n${matchedSiteNote.note}\n`;
-  } else if (droppedSiteNoteHost) {
+  }
+  if (droppedSiteNoteHost) {
     prompt += `\nSite notes for ${droppedSiteNoteHost} no longer apply on this host.\n`;
   }
   if (recentHistory.lines.length) {
