@@ -20144,6 +20144,51 @@ async function testCollectChildFramesReportsBeyondCapBlankFrames() {
   console.log('✓ collectChildFrames reports beyond-cap about:blank frames and omits confirmed-empty blanks.');
 }
 
+async function testCollectChildFramesTransientBlankProbeFailure() {
+  console.log('\n[TEST] collectChildFrames counts transient about:blank probe failures as uncertain without marking snapshot incomplete (#1137)...');
+
+  const ctl = new CdpController();
+  ctl.withSession = async (_tabId, fn) => fn({ tabId: 1 });
+  ctl.childSessions = new Map();
+  ctl.frameContext = async () => ({ x: 0, y: 0 });
+  ctl.sendCommand = async (_target, method, params) => {
+    if (method === 'Page.getFrameTree') {
+      return {
+        frameTree: {
+          frame: { id: 'root', url: 'https://main.example/' },
+          childFrames: [{ frame: { id: 'blank-0', url: 'about:blank' } }],
+        },
+      };
+    }
+    if (method === 'Page.createIsolatedWorld' && params.frameId === 'blank-0') {
+      return { executionContextId: 1000 };
+    }
+    throw new Error(`unexpected ${method}`);
+  };
+  ctl.evaluate = async (_target, expression, options = {}) => {
+    if (options.contextId === 1000 && expression.includes('isNonEmptyBlankDoc')) {
+      throw new Error('Execution context was destroyed.');
+    }
+    throw new Error(`unexpected evaluate context=${options.contextId}`);
+  };
+
+  const snapshot = {
+    url: 'https://main.example/',
+    viewport: { width: 1280, height: 800 },
+    interactiveElements: [],
+    crossOriginFrames: [],
+    visibleText: '',
+    overflowNote: '',
+  };
+
+  await ctl.collectChildFrames({ tabId: 1 }, snapshot);
+  assert.strictEqual(snapshot.frameReadIncomplete, undefined);
+  assert.strictEqual(snapshot.unreadFrames, undefined);
+  assert.strictEqual(snapshot.overflowNote, '[about:blank 프레임 1개 확인 못 함]');
+
+  console.log('✓ collectChildFrames transient about:blank probe failure does not mark frameReadIncomplete or unreadFrames.');
+}
+
 async function testChildFrameElementsUseParentViewport() {
   console.log('\n[TEST] Child frame elements are classified against the parent viewport (#590)...');
 
@@ -21536,6 +21581,7 @@ const TEST_SUITES = [
     testWaitHiddenTimesOutStalledChildFrame,
     testEmptyBlankFramesDoNotConsumeBlankCap,
     testCollectChildFramesReportsBeyondCapBlankFrames,
+    testCollectChildFramesTransientBlankProbeFailure,
     testChildFrameElementsUseParentViewport,
     testScaledFrameElementsUseScaledRectAndViewport,
     testOutOfProcessFrameOffsetUsesOwnerFrame,

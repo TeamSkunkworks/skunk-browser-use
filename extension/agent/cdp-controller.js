@@ -4080,6 +4080,9 @@ export class CdpController {
         return await withTimeBudget(read(), timeoutMs);
       } catch (err) {
         if (err?.isDeadlineExceeded || err?.isAborted) throw err;
+        if (probeBlanks && skipBlankVisit && isBlankCandidate(cand)) {
+          return { ok: false, uncertainBlank: true };
+        }
         return { ok: false, unread: labelOf(cand), transient: err?.message !== 'frame not readable' };
       }
     };
@@ -4145,6 +4148,10 @@ export class CdpController {
       const cand = rawCandidates[index];
       if (!outcome.ok) {
         if (cand.type === 'frame' && sessionFrames.has(cand.frame.id)) continue;
+        if (outcome.uncertainBlank) {
+          uncertainBlankCount += 1;
+          continue;
+        }
         if (outcome.transient) hasReadFailure = true;
         unread.push(outcome.unread);
         if (outcome.capSkipped) capSkipped.push(outcome.unread);
