@@ -7581,6 +7581,65 @@ run('select 요소의 read { ref }와 snapshot은 전각 쉼표·마침표·슬�
     }
   }));
 
+run('select 요소의 read { ref }와 snapshot은 LRM·U+2063·U+202E·결합기호·VS16으로 나뉜 카드번호도 마스킹한다 (#1136)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const lrmCard = '4111\u200E1111\u200E1111\u200E1111';
+    const invSepCard = '4111\u20631111\u20631111\u20631111';
+    const bidiCard = '4111\u202E1111\u202E1111\u202E1111';
+    const combiningCard = '4111\u03001111\u03001111\u03001111';
+    const vs16Card = '4111\uFE0F1111\uFE0F1111\uFE0F1111';
+
+    await page.setContent(`
+      <select id="card-lrm" aria-label="LrmCard">
+        <option value="${lrmCard}" selected>${lrmCard}</option>
+      </select>
+      <select id="card-inv-sep" aria-label="InvSepCard">
+        <option value="${invSepCard}" selected>${invSepCard}</option>
+      </select>
+      <select id="card-bidi" aria-label="BidiCard">
+        <option value="${bidiCard}" selected>${bidiCard}</option>
+      </select>
+      <select id="card-combining" aria-label="CombiningCard">
+        <option value="${combiningCard}" selected>${combiningCard}</option>
+      </select>
+      <select id="card-vs16" aria-label="Vs16Card">
+        <option value="${vs16Card}" selected>${vs16Card}</option>
+      </select>
+      <select id="snap-invisible" aria-label="SnapInvisible">
+        <option value="${lrmCard}" selected>${lrmCard}</option>
+        <option value="${invSepCard}">${invSepCard}</option>
+        <option value="${bidiCard}">${bidiCard}</option>
+        <option value="${combiningCard}">${combiningCard}</option>
+        <option value="${vs16Card}">${vs16Card}</option>
+      </select>
+    `);
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refById = (id) => snapshot.interactiveElements.find((el) => el.id === id)?.ref;
+
+    for (const id of ['card-lrm', 'card-inv-sep', 'card-bidi', 'card-combining', 'card-vs16']) {
+      const readRes = await ctl.readText(TAB_ID, { ref: refById(id) });
+      assert.equal(readRes.ok, true, JSON.stringify(readRes));
+      assert.ok(readRes.detail.endsWith('\n(filled, 19 chars)'), `${id}: ${readRes.detail}`);
+    }
+
+    const snapInvisible = snapshot.interactiveElements.find((el) => el.id === 'snap-invisible');
+    assert.ok(snapInvisible, JSON.stringify(snapshot.interactiveElements));
+    assert.equal(snapInvisible.value, '(filled, 19 chars)');
+    assert.deepEqual(snapInvisible.options, [
+      '(filled, 19 chars)',
+      '(filled, 19 chars)',
+      '(filled, 19 chars)',
+      '(filled, 19 chars)',
+      '(filled, 19 chars)',
+    ]);
+
+    const formatted = formatObservationLines(snapshot.interactiveElements);
+    for (const masked of [lrmCard, invSepCard, bidiCard, combiningCard, vs16Card]) {
+      assert.ok(!formatted.includes(masked), formatted);
+    }
+  }));
+
 run('scroll { ref }가 슬롯된 라이트 DOM 요소에서 shadow 안의 스크롤러를 움직이고 창은 유지한다 (#825)', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent(`
