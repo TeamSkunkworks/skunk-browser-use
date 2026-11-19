@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- `extract_table`이 자식 iframe에서 찾은 표를 보고할 때 `source=page` 대신 출처와 경로만 남긴 프레임 URL(`source=frame ...`)을 함께 표시하도록 수정했습니다. (#1069)
 - ref 클릭 우회 지점 탐색에서 고정 샘플 격자에 걸리지 않는 얇은 노출 띠도 제한된 행·열 스캔으로 찾아 클릭하도록 보강했습니다. (#1062)
 - 열린 modal(`dialog`·`aria-modal`) 안의 같은 출처 iframe에 있는 표도 `extract_table`이 찾도록 수정했습니다. (#1068)
 - `window.open` 팝업에서 디버거 attach와 `Page.enable` 완료 전에 열린 대화상자는 감지되지 않는 알려진 한계를 `README.md`에 문서화했습니다. (#1085)

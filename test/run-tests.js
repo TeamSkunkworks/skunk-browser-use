@@ -6223,6 +6223,34 @@ async function testPageReading() {
   assert.strictEqual(excludedHidden.table.coverage.renderedOnly, false, 'a hidden row excluded from aria-rowindex is not a virtual window');
   assert.doesNotMatch(formatExtractedTable(excludedHidden).detail, /rendered_only/);
   assert.match(formatExtractedTable(excludedHidden).detail, / end\n/);
+  assert.ok(formatExtractedTable(excludedHidden).detail.startsWith('source=page '), 'main-page table keeps source=page');
+  assert.ok(
+    formatExtractedTable({ ...excludedHidden, source: 'ref 12' }).detail.startsWith('source=ref 12 '),
+    'ref-targeted table keeps source=ref',
+  );
+  const frameFormatted = formatExtractedTable({
+    ...excludedHidden,
+    frame: { frameId: 'f1', sessionId: '', url: 'https://user:pass@example.com/sub/frame?token=secret#frag' },
+  });
+  assert.ok(
+    frameFormatted.detail.startsWith('source=frame https://example.com/sub/frame '),
+    'child-frame table reports redacted frame origin and path',
+  );
+  assert.ok(!frameFormatted.detail.includes('token=secret') && !frameFormatted.detail.includes('user:pass') && !frameFormatted.detail.includes('#frag'));
+  assert.ok(
+    formatExtractedTable({
+      ...excludedHidden,
+      frame: { frameId: 'f2', sessionId: '', url: 'about:srcdoc' },
+    }).detail.startsWith('source=frame about: '),
+    'srcdoc child-frame table reports redacted about: scheme',
+  );
+  assert.ok(
+    formatExtractedTable({
+      ...excludedHidden,
+      frame: { frameId: 'f3', sessionId: 's3', url: '' },
+    }).detail.startsWith('source=frame '),
+    'child-frame table with empty URL falls back to source=frame',
+  );
   const countedHidden = extractIndexed([
     indexedRow('숨김', 'TD', 1, { hidden: true }),
     indexedRow('이름', 'TH', 2),

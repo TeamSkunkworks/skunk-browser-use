@@ -1691,9 +1691,11 @@ export function formatExtractedTable(raw, { format = 'tsv', maxRows, maxLength, 
   const tail = truncated ? `cursor=${end}.${paging.digest}` : (renderedOnly ? 'rendered_only' : 'end');
   const cellClip = sliced.clipped || raw.table?.bounded ? ' clipped=cells' : '';
   const columnClip = raw.table?.columnsBounded ? ' clipped=columns' : '';
+  const frameUrl = raw.frame ? redactNetUrl(raw.frame.url) : '';
+  const source = raw.frame ? (frameUrl ? `frame ${frameUrl}` : 'frame') : raw.source;
   return {
     ok: true,
-    detail: `source=${raw.source} format=${kind} ${range}${declaredText}${rowindex}${coverageText}${cellClip}${columnClip} ${tail}\n${sliced.content}`,
+    detail: `source=${source} format=${kind} ${range}${declaredText}${rowindex}${coverageText}${cellClip}${columnClip} ${tail}\n${sliced.content}`,
   };
 }
 
