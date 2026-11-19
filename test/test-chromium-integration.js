@@ -6634,6 +6634,7 @@ run('최상위 뷰포트 밖으로 일부 나간 같은 출처 iframe 안 버튼
 
     const aboveClick = await ctl.click(TAB_ID, { ref: aboveTop.ref });
     assert.equal(aboveClick.ok, false, JSON.stringify(aboveClick));
+    assert.equal(aboveClick.reason, 'out_of_view', JSON.stringify(aboveClick));
     assert.equal(await fixedTopFrame.evaluate(() => window.__aboveClicked || 0), 0);
 
     const fixedLeftFrame = await setupFrame(
