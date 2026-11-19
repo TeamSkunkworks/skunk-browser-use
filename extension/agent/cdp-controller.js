@@ -3594,7 +3594,7 @@ export class CdpController {
         return await withTimeBudget(read(), timeoutMs);
       } catch (err) {
         if (err?.isDeadlineExceeded || err?.isAborted) throw err;
-        return { ok: false, unread: labelOf(cand) };
+        return { ok: false, unread: labelOf(cand), transient: err?.message !== 'frame not readable' };
       }
     };
 
@@ -3655,7 +3655,7 @@ export class CdpController {
       const cand = rawCandidates[index];
       if (!outcome.ok) {
         if (cand.type === 'frame' && sessionFrames.has(cand.frame.id)) continue;
-        hasReadFailure = true;
+        if (outcome.transient) hasReadFailure = true;
         unread.push(outcome.unread);
         continue;
       }
@@ -3971,7 +3971,6 @@ export class CdpController {
       refBases: [],
       knownRoles: frameRoles?.get(scope.contextId ?? scope.target.sessionId),
     }));
-    if (hasReadFailure) snapshot.frameReadIncomplete = true;
 
     const contexts = new Map();
     const jobs = results.map((item) => ({ ...item.value, frameParents, contexts, viewport: snapshot.viewport }));
@@ -3988,12 +3987,10 @@ export class CdpController {
     for (const job of jobs) {
       if (job.inner?.customRoleIncomplete) snapshot.customRoleIncomplete = true;
       if (job.failed) {
-        snapshot.frameReadIncomplete = true;
         unread.push(job.meta.url || job.meta.frameId || job.meta.sessionId || 'frame');
         continue;
       }
       if (job.offset?.clippingUnknown) {
-        snapshot.frameReadIncomplete = true;
         const label = job.meta.url || job.meta.frameId || job.meta.sessionId || 'frame';
         if (!unread.includes(label)) unread.push(label);
       }
@@ -4001,10 +3998,10 @@ export class CdpController {
       this.appendFrameText(snapshot, job.meta.url, job.inner.visibleText);
     }
 
+    if (hasReadFailure || jobs.some((job) => job.failed)) snapshot.frameReadIncomplete = true;
+
     if (visited === 0) {
-      const hinted = snapshot.crossOriginFrames || [];
-      if (hinted.length) snapshot.frameReadIncomplete = true;
-      for (const hint of hinted) {
+      for (const hint of snapshot.crossOriginFrames || []) {
         if (!unread.includes(hint)) unread.push(hint);
       }
     }
