@@ -7060,6 +7060,36 @@ run('select 요소의 read { ref }는 value 대신 선택된 옵션의 보이는
     assert.ok(emptyRead.detail.endsWith('\n'), emptyRead.detail);
   }));
 
+run('select 요소의 read { ref }는 (value=...) 안의 민감 키워드와 긴 숫자열을 마스킹하고 일반 값은 유지한다 (#1070)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <select id="bank" aria-label="Bank">
+        <option value="계좌번호: 110-123-456789" selected>Bank</option>
+      </select>
+      <select id="visa" aria-label="Card">
+        <option value="1234567890123456" selected>Visa</option>
+      </select>
+      <select id="qty" aria-label="Quantity">
+        <option value="2" selected>Two</option>
+      </select>
+    `);
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refById = (id) => snapshot.interactiveElements.find((el) => el.id === id)?.ref;
+
+    const bankRead = await ctl.readText(TAB_ID, { ref: refById('bank') });
+    assert.equal(bankRead.ok, true, JSON.stringify(bankRead));
+    assert.ok(bankRead.detail.endsWith('\nBank (value=(filled, 20 chars))'), bankRead.detail);
+
+    const visaRead = await ctl.readText(TAB_ID, { ref: refById('visa') });
+    assert.equal(visaRead.ok, true, JSON.stringify(visaRead));
+    assert.ok(visaRead.detail.endsWith('\nVisa (value=(filled, 16 chars))'), visaRead.detail);
+
+    const qtyRead = await ctl.readText(TAB_ID, { ref: refById('qty') });
+    assert.equal(qtyRead.ok, true, JSON.stringify(qtyRead));
+    assert.ok(qtyRead.detail.endsWith('\nTwo (value=2)'), qtyRead.detail);
+  }));
+
 run('scroll { ref }가 슬롯된 라이트 DOM 요소에서 shadow 안의 스크롤러를 움직이고 창은 유지한다 (#825)', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent(`
