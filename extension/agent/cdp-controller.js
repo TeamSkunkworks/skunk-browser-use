@@ -33,6 +33,16 @@ function isEvaluationError(error) {
   return Boolean(error?.isEvaluationError) || String(error?.message || '').startsWith('CDP evaluation error:');
 }
 
+function parseSecretOrigin(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return '';
+  try {
+    const { origin } = new URL(rawUrl);
+    return origin && origin !== 'null' ? origin.toLowerCase() : '';
+  } catch {
+    return '';
+  }
+}
+
 function evaluationError(details, fallback) {
   const detail = details ? JSON.stringify(details) : '';
   return new Error(detail ? `${fallback}: ${detail}` : fallback);
@@ -2868,7 +2878,7 @@ export class CdpController {
           return;
         }
         if (method === 'Page.frameNavigated' && !source.sessionId && params?.frame && !params.frame.parentId) {
-          this.storedSecretsByTab.delete(source.tabId);
+          this.retainSameOriginStoredSecrets(source.tabId, params.frame.url);
         }
         if (!isMainTab) return;
         if (method === 'Inspector.targetReloadedAfterCrash' && !source.sessionId) {
@@ -5528,6 +5538,7 @@ export class CdpController {
       entryHost = '';
     }
     scoped.secretEntryHost = entryHost;
+    scoped.secretEntryOrigin = parseSecretOrigin(url);
     return Object.fromEntries(Object.entries(redacted).map(([key, value]) => [
       key,
       Array.isArray(value) ? value.map((item) => this.secretVault.resolve(item, url)) : this.secretVault.resolve(value, url),
@@ -5553,9 +5564,29 @@ export class CdpController {
     return entries;
   }
 
-  rememberStoredSecrets(storedSecrets, marker, values, identity = null, domains = null, entryHost = '') {
+  retainSameOriginStoredSecrets(tabId, frameUrl = '') {
+    const storedSecrets = this.storedSecretsByTab.get(tabId);
+    if (!storedSecrets?.size) return;
+    const navigatedOrigin = parseSecretOrigin(frameUrl);
+    if (!navigatedOrigin) {
+      this.storedSecretsByTab.delete(tabId);
+      return;
+    }
+    for (const [marker, stored] of storedSecrets) {
+      for (const [scopeKey, item] of stored.values) {
+        if (!item.entryOrigin || item.entryOrigin !== navigatedOrigin) {
+          stored.values.delete(scopeKey);
+        }
+      }
+      if (!stored.values.size) storedSecrets.delete(marker);
+    }
+    if (!storedSecrets.size) this.storedSecretsByTab.delete(tabId);
+  }
+
+  rememberStoredSecrets(storedSecrets, marker, values, identity = null, domains = null, entryHost = '', entryOrigin = '') {
     const normalizedDomains = Array.isArray(domains) ? [...domains] : [];
     const normalizedEntryHost = typeof entryHost === 'string' ? entryHost : '';
+    const normalizedEntryOrigin = parseSecretOrigin(entryOrigin);
     for (const value of values || []) {
       if (!value) continue;
       let stored = storedSecrets.get(marker);
@@ -5568,11 +5599,12 @@ export class CdpController {
       } else if (identity) {
         stored.identity = identity;
       }
-      const scopeKey = JSON.stringify([value, normalizedDomains, normalizedEntryHost]);
+      const scopeKey = JSON.stringify([value, normalizedDomains, normalizedEntryHost, normalizedEntryOrigin]);
       stored.values.set(scopeKey, {
         value,
         domains: normalizedDomains,
         entryHost: normalizedEntryHost,
+        entryOrigin: normalizedEntryOrigin,
       });
     }
   }
@@ -5625,7 +5657,7 @@ export class CdpController {
       const typed = !focused?.directValue;
       if (!typed) {
         const committed = await this.evaluate(scoped.target, buildCommitValueScript(ref, expectedText, secretMarker), { userGesture: true, contextId: scoped.contextId });
-        if (secretMarker) this.rememberStoredSecrets(storedSecrets, secretMarker, committed?.storedSecretValues, committed?.secretIdentity || focused?.secretIdentity, scoped.secretDomains, scoped.secretEntryHost);
+        if (secretMarker) this.rememberStoredSecrets(storedSecrets, secretMarker, committed?.storedSecretValues, committed?.secretIdentity || focused?.secretIdentity, scoped.secretDomains, scoped.secretEntryHost, scoped.secretEntryOrigin);
         if (!committed?.ok) return valueFailure(committed, 'not_applied');
       } else {
         if (append === true && !focused?.richText) {
@@ -5635,7 +5667,7 @@ export class CdpController {
         if (secretMarker) {
           const normalizedExpectedText = normalizeInputTextForTag(focused?.tagName, expectedText);
           const remembered = normalizedExpectedText === expectedText ? [expectedText] : [normalizedExpectedText, expectedText];
-          this.rememberStoredSecrets(storedSecrets, secretMarker, remembered, focused?.secretIdentity, scoped.secretDomains, scoped.secretEntryHost);
+          this.rememberStoredSecrets(storedSecrets, secretMarker, remembered, focused?.secretIdentity, scoped.secretDomains, scoped.secretEntryHost, scoped.secretEntryOrigin);
         }
       }
       await this.evaluate(scoped.target, buildSettledReadValueScript(ref), { contextId: scoped.contextId });
@@ -5643,7 +5675,7 @@ export class CdpController {
         ? { ...focused.secretIdentity, ...(focused.inputType ? { type: focused.inputType } : {}) }
         : null;
       const check = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildTypedTextCheckScript(ref, expectedText, focused?.previousValue, typed, scoped.secretInput, replacePlain, secretMarker, expectedIdentity, focused?.tagName, preTypeToken), { contextId: scoped.contextId }), null);
-      if (secretMarker) this.rememberStoredSecrets(storedSecrets, secretMarker, check?.storedSecretValues, check?.secretIdentity || focused?.secretIdentity, scoped.secretDomains, scoped.secretEntryHost);
+      if (secretMarker) this.rememberStoredSecrets(storedSecrets, secretMarker, check?.storedSecretValues, check?.secretIdentity || focused?.secretIdentity, scoped.secretDomains, scoped.secretEntryHost, scoped.secretEntryOrigin);
       if (storedSecrets?.delete(check?.clearedMarker)) this.cachedSnapshot = null;
       detail = check?.detail;
       if (!check?.applied) return valueFailure(check, 'not_applied');
