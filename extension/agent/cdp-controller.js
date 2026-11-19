@@ -366,8 +366,7 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
       }
       return false;
     }
-    function outOfView(point) {
-      if (${scroll}) return false;
+    function pointOutsideViews(point) {
       if (pointOutOfView(point.x, point.y, view)) return true;
       let px = point.x;
       let py = point.y;
@@ -377,6 +376,10 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
         if (pointOutOfView(px, py, step.doc && step.doc.defaultView)) return true;
       }
       return false;
+    }
+    function outOfView(point) {
+      if (${scroll}) return false;
+      return pointOutsideViews(point);
     }
     if (targetVisible && outOfView(aim)) return { ok: false, reason: 'out_of_view' };
     function deepFromPoint(doc, px, py) {
@@ -468,7 +471,7 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
       const bottomY = hasView ? Math.min(rect.y + rect.height, view.innerHeight) : rect.y + rect.height;
       const w = right - left;
       const h = bottomY - topY;
-      if (w <= 0 || h <= 0) return null;
+      if (w <= 0 || h <= 0) return { point: null, outOfView: true };
       const xs = [];
       const ys = [];
       function collect(start, len, list) {
@@ -495,14 +498,17 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
       }
       collect(left, w, xs);
       collect(topY, h, ys);
+      let anyInView = !hitOutOfView && !pointOutsideViews(aim);
       for (const y of ys) {
         for (const x of xs) {
           if (x === aim.x && y === aim.y) continue;
           const pt = { x, y };
-          if (hitsTargetAt(pt).ok) return pt;
+          const hitResult = hitsTargetAt(pt);
+          if (hitResult.ok) return { point: pt, outOfView: false };
+          if (!hitResult.outOfView && !pointOutsideViews(pt)) anyInView = true;
         }
       }
-      return null;
+      return { point: null, outOfView: !anyInView };
     }
     const { hit: top, ok: hitTarget, outOfView: hitOutOfView } = hitsTargetAt(aim);
     if (!hitTarget && (!targetVisible || coverable)) {
@@ -527,10 +533,13 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
           || (tag === 'INPUT' && ['button', 'submit', 'reset', 'checkbox', 'radio'].includes(type))
           || ['button', 'link', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option'].includes(role)
         );
-        const uncovered = allowUncovered ? findUncoveredPoint() : null;
-        if (uncovered) {
-          aim = uncovered;
+        const uncoveredResult = allowUncovered
+          ? findUncoveredPoint()
+          : { point: null, outOfView: hitOutOfView || pointOutsideViews(aim) };
+        if (uncoveredResult.point) {
+          aim = uncoveredResult.point;
         } else {
+          if (uncoveredResult.outOfView) return { ok: false, reason: 'out_of_view' };
           const toggle = tag === 'INPUT' && (type === 'checkbox' || type === 'radio');
           const unlabeled = toggle && !(el.labels && el.labels.length);
           return { ok: false, reason: unlabeled ? 'covered_by_label_missing' : 'covered', ...aimPoint() };
