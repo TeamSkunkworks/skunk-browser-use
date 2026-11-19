@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- `window.open` 팝업 초기 대화상자 한계와 관련해 `Target.setAutoAttach`(`waitForDebuggerOnStart`) 및 `MAIN` 월드 `document_start` 래핑 대안의 실제 Chromium 검증 결과를 `README.md`에 추가했습니다. (#1106)
+
 - 같은 출처 iframe 안 체크박스가 상위 문서 헤더에 가려져도 연결된 label이 보이면 label을 눌러 토글하도록 수정했습니다. (#1089)
 - 교차 출처 프레임이 8개 이상인 페이지에서 상한 도달만으로 스냅샷 캐시가 막히지 않도록 수정했습니다. 읽기 실패나 구조적으로 읽지 못한 프레임이 있으면 지금처럼 캐시를 건너뜁니다. (#1093)
 - 스냅샷(`takeSnapshot`)의 일반 `<select>` 옵션(`options`·`value`)에도 `read { ref }`와 같은 10자리 이상 숫자 묶음 마스킹 규칙(날짜·시간 단독 값 예외 포함)을 적용해 카드번호 등이 평문으로 노출되지 않도록 수정했습니다. (#1124)
