@@ -21212,6 +21212,112 @@ async function testIframeAncestorCoverageCheck() {
   const selectLabelRes = new Function('document', 'window', `return ${buildResolveAndClickScript(21)}`)(selectLabelChildDoc, labelChildWin);
   assert.strictEqual(selectLabelRes.ok, false);
   assert.strictEqual(selectLabelRes.reason, 'covered');
+
+  const siblingLabel = {
+    tagName: 'LABEL',
+    scrollIntoView() {},
+    getBoundingClientRect: () => ({ x: 20, y: 110, width: 160, height: 140 }),
+    contains: () => false,
+  };
+  const siblingCheckbox = {
+    tagName: 'INPUT',
+    getAttribute: (name) => (name === 'type' ? 'checkbox' : null),
+    hasAttribute: () => false,
+    scrollIntoView() {},
+    focus() {},
+    getBoundingClientRect: () => ({ x: 20, y: 10, width: 16, height: 16 }),
+    labels: [siblingLabel],
+    style: {},
+  };
+  const siblingLabelChildDoc = {
+    defaultView: labelChildWin,
+    querySelector: (sel) => (sel === '[data-agy-ref="22"]' ? siblingCheckbox : null),
+    elementFromPoint: (px, py) => {
+      if (px >= 20 && px < 36 && py >= 10 && py < 26) return siblingCheckbox;
+      if (px >= 20 && px < 180 && py >= 110 && py < 250) return siblingLabel;
+      return null;
+    },
+  };
+  siblingCheckbox.ownerDocument = siblingLabelChildDoc;
+
+  const siblingLabelRes = new Function('document', 'window', `return ${buildResolveAndClickScript(22)}`)(siblingLabelChildDoc, labelChildWin);
+  assert.strictEqual(siblingLabelRes.ok, true);
+  assert.strictEqual(siblingLabelRes.x, 120);
+  assert.strictEqual(siblingLabelRes.y, 240);
+
+  const firstCoveredLabel = {
+    tagName: 'LABEL',
+    scrollIntoView() {},
+    getBoundingClientRect: () => ({ x: 20, y: 10, width: 160, height: 60 }),
+    contains: () => false,
+  };
+  const secondVisibleLabel = {
+    tagName: 'LABEL',
+    scrollIntoView() {},
+    getBoundingClientRect: () => ({ x: 20, y: 120, width: 160, height: 120 }),
+    contains: () => false,
+  };
+  const multiLabelCheckbox = {
+    tagName: 'INPUT',
+    getAttribute: (name) => (name === 'type' ? 'checkbox' : null),
+    hasAttribute: () => false,
+    scrollIntoView() {},
+    focus() {},
+    getBoundingClientRect: () => ({ x: 20, y: 10, width: 16, height: 16 }),
+    labels: [firstCoveredLabel, secondVisibleLabel],
+    style: {},
+  };
+  const multiLabelChildDoc = {
+    defaultView: labelChildWin,
+    querySelector: (sel) => (sel === '[data-agy-ref="23"]' ? multiLabelCheckbox : null),
+    elementFromPoint: (px, py) => {
+      if (px >= 20 && px < 36 && py >= 10 && py < 26) return multiLabelCheckbox;
+      if (px >= 20 && px < 180 && py >= 10 && py < 70) return firstCoveredLabel;
+      if (px >= 20 && px < 180 && py >= 120 && py < 240) return secondVisibleLabel;
+      return null;
+    },
+  };
+  multiLabelCheckbox.ownerDocument = multiLabelChildDoc;
+
+  const multiLabelRes = new Function('document', 'window', `return ${buildResolveAndClickScript(23)}`)(multiLabelChildDoc, labelChildWin);
+  assert.strictEqual(multiLabelRes.ok, true);
+  assert.strictEqual(multiLabelRes.x, 120);
+  assert.strictEqual(multiLabelRes.y, 240);
+
+  const sameDocOverlay = {
+    tagName: 'DIV',
+    contains: () => false,
+  };
+  const sameDocForLabel = {
+    tagName: 'LABEL',
+    scrollIntoView() {},
+    getBoundingClientRect: () => ({ x: 200, y: 120, width: 160, height: 100 }),
+    contains: () => false,
+  };
+  const sameDocOverlayCheckbox = {
+    tagName: 'INPUT',
+    getAttribute: (name) => (name === 'type' ? 'checkbox' : null),
+    hasAttribute: () => false,
+    scrollIntoView() {},
+    focus() {},
+    getBoundingClientRect: () => ({ x: 20, y: 120, width: 16, height: 16 }),
+    labels: [sameDocForLabel],
+    style: {},
+  };
+  const sameDocOverlayChildDoc = {
+    defaultView: labelChildWin,
+    querySelector: (sel) => (sel === '[data-agy-ref="24"]' ? sameDocOverlayCheckbox : null),
+    elementFromPoint: (px, py) => {
+      if (px >= 20 && px < 36 && py >= 120 && py < 136) return sameDocOverlay;
+      if (px >= 200 && px < 360 && py >= 120 && py < 220) return sameDocForLabel;
+      return null;
+    },
+  };
+  sameDocOverlayCheckbox.ownerDocument = sameDocOverlayChildDoc;
+
+  const sameDocOverlayRes = new Function('document', 'window', `return ${buildResolveAndClickScript(24)}`)(sameDocOverlayChildDoc, labelChildWin);
+  assert.strictEqual(sameDocOverlayRes.ok, false);
+  assert.strictEqual(sameDocOverlayRes.reason, 'covered');
 }
 
 async function testWebSocketNetworkLogs() {
