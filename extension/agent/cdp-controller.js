@@ -623,7 +623,7 @@ export function buildCommitValueScript(ref, text, secretMarker = '') {
     const secretMarker = ${JSON.stringify(secretMarker)};
     let writtenValue;
     const readValue = () => ('value' in el ? el.value : (el.textContent || ''));
-    const secretResult = (value) => writtenValue === undefined ? {} : { storedSecretValues: [writtenValue, value] };
+    const secretResult = (value) => writtenValue === undefined ? {} : { storedSecretValues: [writtenValue, value], secretIdentity: secretFieldIdentity(el) };
     const rejected = () => {
       const value = readValue();
       return { ok: false, reason: 'value_rejected', value: shownValue(el, value), ...secretResult(value) };
@@ -733,11 +733,11 @@ export function buildFormInputScript(ref, text, option, checked) {
   })()`;
 }
 
-export function buildFindScript(query) {
+export function buildFindScript(query, storedSecretValues = []) {
   const needle = JSON.stringify(clipText(String(query || ''), 200));
   return `(() => {
     ${ignoreErrorSource()}
-    ${labelHelpersSource()}
+    ${labelHelpersSource(storedSecretValues)}
     const needle = ${needle}.replace(/\\s+/g, ' ').trim().toLowerCase();
     if (!needle) return { ok: false, reason: 'empty' };
     const SKIPPED_TEXT_PARENTS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'CANVAS', 'VIDEO', 'AUDIO', 'IFRAME']);
@@ -1180,11 +1180,11 @@ export function redactNetUrl(url) {
   }
 }
 
-export function buildReadTextScript(ref) {
+export function buildReadTextScript(ref, storedSecretValues = []) {
   if (ref) {
     const cleanRef = sanitizeRef(ref);
     return `(() => {
-      ${labelHelpersSource()}
+      ${labelHelpersSource(storedSecretValues)}
       ${findRefSource(cleanRef)}
       const el = findRef();
       if (!el) return { ok: false, reason: 'not_found' };
@@ -1241,7 +1241,7 @@ export function buildReadTextScript(ref) {
     })()`;
   }
   return `(() => {
-    ${composePageTextSource()}
+    ${composePageTextSource({ storedSecretValues })}
     return { ok: true, text: composePageText(document), source: 'page' };
   })()`;
 }
@@ -1953,7 +1953,7 @@ export function buildTypedTextCheckScript(ref, text, previousValue, typed = true
     const text = ${textJson};
     const typed = ${typedJson};
     const finish = (applied, value) => ({
-      ...(${Boolean(secretInput)} ? { storedSecretValues: [value] } : {}),
+      ...(${Boolean(secretInput)} ? { storedSecretValues: [value], secretIdentity: secretFieldIdentity(el) } : {}),
       ...(applied && ${replacePlain} && value !== ${previousJson} ? { clearedMarker: clearSecretMarker(el) } : {}),
     });
     if (el.isContentEditable) {
@@ -3908,13 +3908,9 @@ export class CdpController {
   }
 
   async readDomSnapshot(scope, options, known = null) {
-    const storedSecrets = this.storedSecretsByTab.get(scope.target.tabId);
-    if (storedSecrets?.size) {
-      const values = new Set();
-      for (const stored of storedSecrets.values()) {
-        for (const value of stored) values.add(value);
-      }
-      options = { ...options, storedSecretValues: [...values] };
+    const storedSecretValues = this.storedSecretValuesForTab(scope.target.tabId);
+    if (storedSecretValues.length) {
+      options = { ...options, storedSecretValues };
     }
     const found = known || await this.discoverCustomRoles(scope);
     if (!found.matches?.length) {
@@ -4652,10 +4648,10 @@ export class CdpController {
     });
   }
 
-  async readFrameTexts(target) {
+  async readFrameTexts(target, storedSecretValues = []) {
     const blocks = [];
     const { unread, results = [] } = await this.eachChildFrame(target, { filter: readableFrameUrl, timeoutMs: FRAME_READ_TIMEOUT_MS }, async (scope, meta) => {
-      const read = await this.evaluate(scope.target, buildReadTextScript(), { contextId: scope.contextId });
+      const read = await this.evaluate(scope.target, buildReadTextScript(undefined, storedSecretValues), { contextId: scope.contextId });
       const body = String(read?.text || '').trim();
       return body ? frameTextBlock(meta.url, body) : '';
     });
@@ -4668,9 +4664,10 @@ export class CdpController {
 
   async readText(tabId, { ref, cursor, maxLength, frameId, sessionId } = {}) {
     return this.withSession(tabId, async (target) => {
+      const storedSecretValues = this.storedSecretValuesForTab(tabId);
       let expression;
       try {
-        expression = buildReadTextScript(ref);
+        expression = buildReadTextScript(ref, storedSecretValues);
       } catch (_) {
         return { ok: false, reason: 'bad_ref' };
       }
@@ -4689,7 +4686,7 @@ export class CdpController {
         text = redactSensitiveBodyText(text);
       }
       if (!ref) {
-        text = [text, await this.readFrameTexts(target)].filter(Boolean).join('\n');
+        text = [text, await this.readFrameTexts(target, storedSecretValues)].filter(Boolean).join('\n');
       }
       const sliced = sliceRead(text, { cursor, maxLength });
       if (sliced.invalid) return { ok: false, reason: 'invalid_cursor' };
@@ -4887,7 +4884,7 @@ export class CdpController {
 
   async find(tabId, { query }) {
     return this.withSession(tabId, async (target) => {
-      const script = buildFindScript(query);
+      const script = buildFindScript(query, this.storedSecretValuesForTab(tabId));
       const scoped = await this.scopeFor(target);
       let result = await this.evaluateScoped(target, {}, script, scoped);
       if (!result?.ok && result?.reason !== 'empty') {
@@ -4931,15 +4928,34 @@ export class CdpController {
     ]));
   }
 
-  rememberStoredSecrets(storedSecrets, marker, values) {
+  storedSecretValuesForTab(tabId) {
+    const storedSecrets = this.storedSecretsByTab.get(tabId);
+    if (!storedSecrets?.size) return [];
+    const entries = [];
+    const seen = new Set();
+    for (const stored of storedSecrets.values()) {
+      for (const value of stored.values) {
+        const entry = stored.identity ? { value, ...stored.identity } : { value };
+        const key = JSON.stringify(entry);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        entries.push(entry);
+      }
+    }
+    return entries;
+  }
+
+  rememberStoredSecrets(storedSecrets, marker, values, identity = null) {
     for (const value of values || []) {
       if (!value) continue;
       let stored = storedSecrets.get(marker);
       if (!stored) {
-        stored = new Set();
+        stored = { values: new Set(), identity: identity || null };
         storedSecrets.set(marker, stored);
+      } else if (identity) {
+        stored.identity = identity;
       }
-      stored.add(value);
+      stored.values.add(value);
     }
   }
 
@@ -4990,7 +5006,7 @@ export class CdpController {
       const typed = !focused?.directValue && !scoped.secretInput;
       if (!typed) {
         const committed = await this.evaluate(scoped.target, buildCommitValueScript(ref, expectedText, secretMarker), { userGesture: true, contextId: scoped.contextId });
-        if (secretMarker) this.rememberStoredSecrets(storedSecrets, secretMarker, committed?.storedSecretValues);
+        if (secretMarker) this.rememberStoredSecrets(storedSecrets, secretMarker, committed?.storedSecretValues, committed?.secretIdentity);
         if (!committed?.ok) return valueFailure(committed, 'not_applied');
       } else {
         if (append === true && !focused?.richText) {
@@ -5000,7 +5016,7 @@ export class CdpController {
       }
       await this.evaluate(scoped.target, buildSettledReadValueScript(ref), { contextId: scoped.contextId });
       const check = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildTypedTextCheckScript(ref, expectedText, focused?.previousValue, typed, scoped.secretInput, replacePlain), { contextId: scoped.contextId }), null);
-      if (secretMarker) this.rememberStoredSecrets(storedSecrets, secretMarker, check?.storedSecretValues);
+      if (secretMarker) this.rememberStoredSecrets(storedSecrets, secretMarker, check?.storedSecretValues, check?.secretIdentity);
       if (storedSecrets?.delete(check?.clearedMarker)) this.cachedSnapshot = null;
       detail = check?.detail;
       if (!check?.applied) return valueFailure(check, 'not_applied');

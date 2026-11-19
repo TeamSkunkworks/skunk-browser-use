@@ -2284,6 +2284,12 @@ run('type·form_input으로 넣은 비밀 값은 잘린 채 새 입력 요소에
     const updated = await ctl.takeSnapshot(TAB_ID);
     assert.match(updated.visibleText, /입력칸 갱신 완료/);
     assertMasked(updated);
+    const updatedRefs = await readRefs(page);
+    const readMemo = await ctl.readText(TAB_ID, { ref: updatedRefs.memo });
+    assert.equal(readMemo.ok, true);
+    assert.match(readMemo.detail, /\n\(filled, 5 chars\)$/);
+    assert.doesNotMatch(JSON.stringify(readMemo), /sec-v/);
+    assert.deepEqual(await ctl.find(TAB_ID, { query: 'sec-v' }), { ok: false, reason: 'not_found' });
   }),
 );
 
@@ -2303,6 +2309,29 @@ run('비밀 참조로 채운 입력칸을 일반 텍스트로 교체하면 관�
     const rows = formatObservationLines(interactiveElements);
     assert.match(rows, /textbox "메모" value="plain"/);
     assert.match(rows, /textbox "다른 칸" value="sec-v"/);
+  }),
+);
+
+run('한 글자 비밀 입력값은 다른 입력칸을 가리거나 라벨 숫자를 지우지 않는다', () =>
+  withController('/secret-short-value', async ({ page, ctl }) => {
+    await page.setContent(`<fieldset><legend>Step 1: Item 10</legend>
+<label for="otp1">Code</label><input id="otp1" maxlength="1">
+<label for="qty">Quantity</label><input id="qty" value="1">
+</fieldset>
+<fieldset><legend>Step 2: Item 20</legend>
+<label for="qty2">Quantity</label><input id="qty2" value="2">
+</fieldset>`);
+    ctl.secretVault = createSecretVault([{ name: 'otp', value: '123', domains: [] }]);
+    await ctl.takeSnapshot(TAB_ID);
+    const refs = await readRefs(page);
+    assert.equal((await ctl.type(TAB_ID, { ref: refs.otp1, text: '{{secret:otp}}' })).ok, true);
+
+    const { interactiveElements } = await ctl.takeSnapshot(TAB_ID);
+    const rows = formatObservationLines(interactiveElements);
+    assert.match(rows, /textbox "Code" value="\(filled, 1 chars\)"/);
+    assert.match(rows, /textbox "Quantity" group "Step 1: Item 10" value="1"/);
+    assert.match((await ctl.readText(TAB_ID, { ref: refs.otp1 })).detail, /\n\(filled, 1 chars\)$/);
+    assert.match((await ctl.readText(TAB_ID, { ref: refs.qty })).detail, /\n1$/);
   }),
 );
 

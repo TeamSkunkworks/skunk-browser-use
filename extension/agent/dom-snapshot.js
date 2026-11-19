@@ -281,9 +281,9 @@ export function pageModalHelpersSource() {
   return pageModalHelpers.map((fn) => fn.toString()).join('\n');
 }
 
-export function composePageTextSource({ includeLabelHelpers = true } = {}) {
+export function composePageTextSource({ includeLabelHelpers = true, storedSecretValues = [] } = {}) {
   return [
-    includeLabelHelpers ? labelHelpersSource() : '',
+    includeLabelHelpers ? labelHelpersSource(storedSecretValues) : '',
     modalOnlyHelpers.map((fn) => fn.toString()).join('\n'),
     zeroAreaClip.toString(),
     `  const composePageText = ${composePageText.toString()};`,
@@ -973,11 +973,52 @@ function isSensitiveInputGroup(el) {
 export const SECRET_INPUT_ATTRIBUTE = 'data-agy-secret-input';
 const storedSecretValues = null;
 
+function secretFieldIdentity(el) {
+  if (!el || el.nodeType !== 1 || typeof el.getAttribute !== 'function') return null;
+  const tag = String(el.tagName || '').toLowerCase();
+  const id = el.id || el.getAttribute('id') || '';
+  const name = el.getAttribute('name') || '';
+  const ariaLabel = el.getAttribute('aria-label') || '';
+  const placeholder = el.getAttribute('placeholder') || '';
+  if (!id && !name && !ariaLabel && !placeholder) return null;
+  return { tag, id, name, ariaLabel, placeholder };
+}
+
+function matchesStoredSecret(el, value) {
+  if (!storedSecretValues || typeof value !== 'string' || !value) return false;
+  const tag = String(el.tagName || '').toLowerCase();
+  const id = el.id || el.getAttribute?.('id') || '';
+  const name = el.getAttribute?.('name') || '';
+  const ariaLabel = el.getAttribute?.('aria-label') || '';
+  const placeholder = el.getAttribute?.('placeholder') || '';
+  for (const entry of storedSecretValues) {
+    if (typeof entry === 'string') {
+      if (value.length >= 4 && entry === value) return true;
+      continue;
+    }
+    if (!entry || entry.value !== value) continue;
+    if (entry.tag && entry.tag !== tag) continue;
+    if (entry.id || entry.name) {
+      if ((entry.id && id && entry.id !== id) || (entry.name && name && entry.name !== name)) continue;
+      if ((entry.id && entry.id === id) || (entry.name && entry.name === name)) return true;
+      continue;
+    }
+    if (entry.ariaLabel || entry.placeholder) {
+      if (id || name) continue;
+      if ((entry.ariaLabel && ariaLabel && entry.ariaLabel !== ariaLabel) || (entry.placeholder && placeholder && entry.placeholder !== placeholder)) continue;
+      if ((entry.ariaLabel && entry.ariaLabel === ariaLabel) || (entry.placeholder && entry.placeholder === placeholder)) return true;
+      continue;
+    }
+    if (!id && !name && !ariaLabel && !placeholder && value.length >= 4) return true;
+  }
+  return false;
+}
+
 export function sensitiveValueFlags(el, label) {
   const flags = ownSensitiveValueFlags(el, label);
   if (!flags.isPassword && isSingleCharacterInput(el) && isSensitiveInputGroup(el)) flags.isPassword = true;
   if (el.hasAttribute?.(SECRET_INPUT_ATTRIBUTE) ||
-      (storedSecretValues && storedSecretValues.has(isEmbeddedValueControl(el) ? el.value : el.isContentEditable ? el.textContent : undefined))) {
+      matchesStoredSecret(el, isEmbeddedValueControl(el) ? el.value : el.isContentEditable ? el.textContent : undefined)) {
     flags.isSecret = true;
   }
   return flags;
@@ -1152,11 +1193,11 @@ export function areaLayoutHelpersSource() {
 }
 
 export function labelHelpersSource(secretValues = []) {
-  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, pseudoTextOf, hiddenStyle, parentNodeOf, childNodesOf, hiddenElement, skippedElement, visibilityHidden, isEmbeddedValueControl, flatTextOf, nameContentOf, nameTextOf, nodeLabel, labelScope, accessibleName, accessibleNameOf, sensitiveFieldFlags, isDesignModeEditor, isEditableElement, isValueControl, isActionControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, sensitiveValueFlags, isSensitiveValue, sensitiveControlFlags, isSensitiveValueControl, sensitiveTextAncestorFlags, hasInheritedSensitiveAncestor, maskSensitiveText, maskSensitivePlainText, resolvedHrefOf, resolvedFormActionOf, imageMapHostOf, areaRectOf, elementRectOf];
+  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, pseudoTextOf, hiddenStyle, parentNodeOf, childNodesOf, hiddenElement, skippedElement, visibilityHidden, isEmbeddedValueControl, flatTextOf, nameContentOf, nameTextOf, nodeLabel, labelScope, accessibleName, accessibleNameOf, sensitiveFieldFlags, isDesignModeEditor, isEditableElement, isValueControl, isActionControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, secretFieldIdentity, matchesStoredSecret, sensitiveValueFlags, isSensitiveValue, sensitiveControlFlags, isSensitiveValueControl, sensitiveTextAncestorFlags, hasInheritedSensitiveAncestor, maskSensitiveText, maskSensitivePlainText, resolvedHrefOf, resolvedFormActionOf, imageMapHostOf, areaRectOf, elementRectOf];
   return [
     textHelpersSource(),
     `const SECRET_INPUT_ATTRIBUTE = ${JSON.stringify(SECRET_INPUT_ATTRIBUTE)};`,
-    `const storedSecretValues = ${secretValues.length ? `new Set(${JSON.stringify(secretValues)})` : 'null'};`,
+    `const storedSecretValues = ${secretValues.length ? JSON.stringify(secretValues) : 'null'};`,
     fns.map((fn) => fn.toString()).join('\n'),
   ].join('\n');
 }
@@ -1725,7 +1766,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
             const flags = sensitiveValueFlags(control, accessibleName(control, control.getAttribute('aria-label')));
             return { value, sensitive: isSensitiveValue(flags) };
           })
-          .filter(({ value, sensitive }) => value && (sensitive || value.length >= 2))
+          .filter(({ value }) => value && value.length >= 2)
           .sort((a, b) => b.value.length - a.value.length));
       }
       for (const { value, sensitive } of contextValues.get(container)) {
