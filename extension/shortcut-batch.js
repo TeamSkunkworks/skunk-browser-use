@@ -3,6 +3,19 @@ import { resolveShortcutPrompt } from './shortcut-template.js';
 
 export const MAX_BATCH_ROWS = 50;
 
+const BATCH_REFUSAL_KEYS = Object.freeze({
+  bridge_offline: 'refuse.bridgeOffline',
+  agy_not_ready: 'refuse.agyNotReady',
+  no_tab: 'refuse.noTab',
+  busy: 'refuse.busy',
+});
+
+export function formatBatchRefusalReason(reason) {
+  if (!reason || reason === 'stopped') return '';
+  const key = BATCH_REFUSAL_KEYS[reason];
+  return key ? t(key) : String(reason);
+}
+
 export function parseBatchRows(rawText) {
   return String(rawText ?? '')
     .split(/\r?\n/)

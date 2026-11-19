@@ -19,7 +19,7 @@ import { assignGifObjectUrl, revokeGifUrlsUnder } from './gif-object-url.js';
 import { createSubmitGate, evaluateSubmitPrerequisites } from './submit-gate.js';
 import { slashQuery } from './slash-query.js';
 import { parseShortcutTemplate, resolveShortcutPrompt } from './shortcut-template.js';
-import { prepareBatchRuns, runBatchSequentially, summarizeBatchOutcome } from './shortcut-batch.js';
+import { formatBatchRefusalReason, prepareBatchRuns, runBatchSequentially, summarizeBatchOutcome } from './shortcut-batch.js';
 import { headerTabId } from './header-tab.js';
 import { containsSecretReference, createScheduledRunner, notifyScheduledRunFinished } from './scheduled-runner.js';
 import { watchTextExpression } from './scheduled-watch.js';
@@ -2647,7 +2647,7 @@ async function runBatchShortcut(item, rows, options = {}) {
             return {
               ok: false,
               outcome: refusedReason === 'stopped' ? 'stopped' : 'error',
-              text: refusedReason || '',
+              text: formatBatchRefusalReason(refusedReason),
               threadId: null,
               abortBatch: true,
             };

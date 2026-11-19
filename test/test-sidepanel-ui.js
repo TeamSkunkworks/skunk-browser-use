@@ -3561,11 +3561,19 @@ run('단축키 일괄 실행: 여러 줄 입력 모드에서 50행 제한과 con
     assert.deepStrictEqual(followUp.threadContext, []);
 
     await page.click('#btnOpenHistory');
+    await waitForCount(page, '#historyList .history-item', 2);
     await waitForText(page, '#historyList .history-tag', '일괄 3행');
     await page.click('#historyList .history-item:has(.history-tag) .history-open');
     await waitForCount(page, '.history-batch-row', 3);
     assert.deepStrictEqual(await page.locator('.history-batch-input').allTextContents(), ['good1', 'bad', 'good2']);
     assert.deepStrictEqual(await page.locator('.history-batch-row .history-outcome').allTextContents(), ['성공', '실패', '성공']);
+    const batchActionLabels = await page.locator('.history-detail-actions button').allTextContents();
+    assert.strictEqual(batchActionLabels.includes('입력창에 불러오기'), false);
+
+    await page.locator('.history-batch-open').first().click();
+    await waitForText(page, '.history-detail-goal', 'good1 확인');
+    const childActionLabels = await page.locator('.history-detail-actions button').allTextContents();
+    assert.strictEqual(childActionLabels.includes('입력창에 불러오기'), true);
   });
 });
 
@@ -3610,6 +3618,7 @@ run('단축키 일괄 실행: 중지 버튼을 누르면 현재 행과 남은 �
     assert.deepStrictEqual(goals, ['first 확인', 'second 확인']);
 
     await page.click('#btnOpenHistory');
+    await waitForCount(page, '#historyList .history-item', 1);
     await waitForText(page, '#historyList .history-tag', '일괄 3행');
     await page.click('#historyList .history-item:first-child .history-open');
     await waitForCount(page, '.history-batch-row', 3);
@@ -3738,5 +3747,45 @@ run('단축키 일괄 실행: recordBatch 저장 실패 시 unhandled rejection 
 
     await submitGoal(page, '복구 후 실행');
     await waitForText(page, '.turn-answer', '완료: 복구 후 실행');
+  });
+});
+
+run('단축키 일괄 실행: 행 시작이 거부되면 현지화된 거절 사유를 남기고 묶음을 중단한다', () => {
+  return openSidepanel({
+    storage: {
+      savedShortcuts: [{ id: 's1', command: '/check', title: '점검', prompt: '{{item}} 확인' }],
+    },
+    bridge: bridgeHandler((ws, msg) => {
+      ws.send(JSON.stringify({
+        type: 'action_result',
+        id: msg.id,
+        success: true,
+        action: { action: 'done', message: `완료: ${msg.goal}` },
+        usage: { totalTokens: 10 },
+      }));
+      setTimeout(() => ws.close(), 30);
+    }),
+  }, async (page) => {
+    await waitForReady(page);
+    await page.fill('#promptInput', '/ch');
+    await page.waitForFunction(() => !document.getElementById('slashPopup').classList.contains('hidden'), null, { timeout: WAIT_MS });
+    await page.press('#promptInput', 'Enter');
+    await page.waitForSelector('.slash-fill-batch-check');
+    await page.check('.slash-fill-batch-check');
+    await page.fill('.slash-fill-textarea', 'first\nsecond\nthird');
+    await page.click('.slash-fill button[type="submit"]');
+
+    await waitForText(page, '.turn-answer', '완료: first 확인');
+    await page.waitForFunction(() => document.getElementById('btnStop').classList.contains('hidden'), null, { timeout: WAIT_MS });
+
+    await page.click('#btnOpenHistory');
+    await waitForCount(page, '#historyList .history-item', 1);
+    await waitForText(page, '#historyList .history-tag', '일괄 3행');
+    await page.click('#historyList .history-item:first-child .history-open');
+    await waitForCount(page, '.history-batch-row', 3);
+    assert.deepStrictEqual(await page.locator('.history-batch-row .history-outcome').allTextContents(), ['성공', '실패', '실행 안 함']);
+    const errorText = await page.locator('.history-batch-row').nth(1).locator('.history-turn-error').textContent();
+    assert.match(errorText, /브리지 서버에 연결되어 있지 않아/);
+    assert.doesNotMatch(errorText, /bridge_offline/);
   });
 });

@@ -4,7 +4,7 @@ import { getLocale, t } from './i18n.js';
 export const LEGACY_HISTORY_KEY = 'runHistory';
 export const HISTORY_INDEX_KEY = 'runHistoryIndex';
 export const HISTORY_INDEX_VERSION_KEY = 'runHistoryIndexVersion';
-export const HISTORY_INDEX_VERSION = 4;
+export const HISTORY_INDEX_VERSION = 5;
 export const threadStorageKey = (id) => `runHistory:${id}`;
 export const HISTORY_SETTING_KEYS = ['historyEnabled', 'historyMaskInputs', 'historyMaxEntries', 'historyMaxDays'];
 export const DEFAULT_HISTORY_SETTINGS = Object.freeze({ enabled: true, maskInputs: true, maxEntries: 100, maxDays: 30 });
@@ -287,6 +287,7 @@ export function summarizeThread(thread) {
     result: headChars(resultTurn?.result, SEARCH_RESULT_CHARS),
     domains: extractThreadDomains(turns),
     searchText: [...new Set(turns.filter((turn) => turn.goal !== goal).map((turn) => headChars(turn.goal, SEARCH_TURN_CHARS)))].join('\n').toLowerCase(),
+    ...(thread?.batchMeta ? { isBatchChild: true } : {}),
   };
 }
 
@@ -341,13 +342,13 @@ function matchesFilter(entry, active) {
 }
 
 export function searchThreads(entries, query, filters = {}) {
-  const list = Array.isArray(entries) ? entries : [];
+  const list = (Array.isArray(entries) ? entries : [])
+    .filter((entry) => entry && !entry.isBatchChild && !entry.batchMeta);
   const terms = String(query ?? '').toLowerCase().split(/\s+/).filter(Boolean);
   const now = Number.isFinite(filters?.now) ? filters.now : Date.now();
   const active = normalizeFilters(filters, now);
   if (!terms.length && !active) return list;
   return list.filter((entry) => {
-    if (!entry) return false;
     if (active && !matchesFilter(entry, active)) return false;
     if (!terms.length) return true;
     const domains = Array.isArray(entry.domains) ? entry.domains.join(' ') : '';
@@ -398,7 +399,8 @@ export class RunHistoryStore {
   async list() {
     if (!this.storage) return [];
     await this.ensureMigrated();
-    return structuredClone(await this.readIndex());
+    const index = await this.readIndex();
+    return structuredClone(index.filter((entry) => !entry?.isBatchChild && !entry?.batchMeta));
   }
 
   async get(id) {

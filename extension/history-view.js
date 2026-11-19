@@ -302,19 +302,22 @@ export function createHistoryView({
     head.appendChild(meta);
 
     const actions = element(doc, 'div', 'history-detail-actions');
-    const reuse = element(doc, 'button', 'btn btn-secondary btn-sm', t('history.reuse'));
-    reuse.type = 'button';
-    reuse.onclick = () => {
-      close();
-      onReuseGoal?.(summary.goal);
-    };
+    if (!summary.isBatch) {
+      const reuse = element(doc, 'button', 'btn btn-secondary btn-sm', t('history.reuse'));
+      reuse.type = 'button';
+      reuse.onclick = () => {
+        close();
+        onReuseGoal?.(summary.goal);
+      };
+      actions.append(reuse);
+    }
     const remove = element(doc, 'button', 'btn btn-secondary btn-sm', t('history.delete'));
     remove.type = 'button';
     remove.onclick = async () => {
       await store.remove(summary.id);
       await showList();
     };
-    actions.append(reuse, remove);
+    actions.append(remove);
     head.appendChild(actions);
     head.appendChild(exportActions(async () => {
       const current = await store.get(thread.id);

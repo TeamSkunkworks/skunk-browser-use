@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
-import { setLocale } from '../extension/i18n.js';
+import { setLocale, t } from '../extension/i18n.js';
 import {
   MAX_BATCH_ROWS,
+  formatBatchRefusalReason,
   parseBatchRows,
   prepareBatchRuns,
   runBatchSequentially,
@@ -10,6 +11,8 @@ import {
 } from '../extension/shortcut-batch.js';
 import {
   HISTORY_INDEX_KEY,
+  HISTORY_INDEX_VERSION,
+  HISTORY_INDEX_VERSION_KEY,
   RunHistoryStore,
   searchThreads,
   summarizeThread,
@@ -153,6 +156,52 @@ test('runBatchSequentially stops remaining rows when cancelled', async () => {
   assert.equal(summarizeBatchOutcome(results), 'stopped');
 });
 
+test('formatBatchRefusalReason maps refusal keys to localized refuse.* messages', () => {
+  setLocale('ko');
+  assert.equal(formatBatchRefusalReason('bridge_offline'), t('refuse.bridgeOffline'));
+  assert.equal(formatBatchRefusalReason('agy_not_ready'), t('refuse.agyNotReady'));
+  assert.equal(formatBatchRefusalReason('no_tab'), t('refuse.noTab'));
+  assert.equal(formatBatchRefusalReason('busy'), t('refuse.busy'));
+  assert.equal(formatBatchRefusalReason('stopped'), '');
+  assert.equal(formatBatchRefusalReason(''), '');
+
+  setLocale('en');
+  assert.equal(formatBatchRefusalReason('bridge_offline'), t('refuse.bridgeOffline'));
+  assert.match(formatBatchRefusalReason('bridge_offline'), /bridge server/i);
+});
+
+test('runBatchSequentially aborts remaining rows when a row is refused with abortBatch', async () => {
+  const ran = [];
+  const { results, cancelled } = await runBatchSequentially({
+    rows: [
+      { index: 1, input: 'a', prompt: 'run a' },
+      { index: 2, input: 'b', prompt: 'run b' },
+      { index: 3, input: 'c', prompt: 'run c' },
+    ],
+    runRow: async (row) => {
+      ran.push(row.input);
+      if (row.input === 'b') {
+        return {
+          ok: false,
+          outcome: 'error',
+          text: formatBatchRefusalReason('bridge_offline'),
+          threadId: null,
+          abortBatch: true,
+        };
+      }
+      return { ok: true, outcome: 'done', text: 'ok', threadId: 't1' };
+    },
+  });
+
+  assert.equal(cancelled, true);
+  assert.deepEqual(ran, ['a', 'b']);
+  assert.deepEqual(results.map((r) => r.status), ['done', 'error', 'cancelled']);
+  assert.equal(results[1].result, t('refuse.bridgeOffline'));
+  assert.equal(results[2].outcome, 'stopped');
+  assert.equal(results[2].threadId, null);
+  assert.equal(summarizeBatchOutcome(results), 'stopped');
+});
+
 test('RunHistoryStore.recordBatch stores parent summary and stays compatible with search and export', async () => {
   const prevChrome = globalThis.chrome;
   globalThis.chrome = createMockChromeStorage();
@@ -189,12 +238,23 @@ test('RunHistoryStore.recordBatch stores parent summary and stays compatible wit
     });
 
     const list = await store.list();
+    assert.equal(list.length, 1);
+    assert.equal(list.some((item) => item.id === child.id), false);
     const parentSummary = list.find((item) => item.id === parent.id);
     assert.equal(parentSummary.isBatch, true);
     assert.equal(parentSummary.batchTotal, 2);
     assert.equal(parentSummary.outcome, 'error');
     assert.equal(searchThreads(list, 'beta').length, 1);
+    const combined = [summarizeThread(child), summarizeThread(parent)];
+    assert.deepEqual(searchThreads(combined, 'alpha').map((item) => item.id), [parent.id]);
+    assert.equal((await store.get(child.id))?.id, child.id);
     assert.equal(summarizeThread(parent).isBatch, true);
+
+    const backing = await globalThis.chrome.storage.local.get(null);
+    assert.equal(backing[HISTORY_INDEX_VERSION_KEY], HISTORY_INDEX_VERSION);
+    await globalThis.chrome.storage.local.set({ [HISTORY_INDEX_VERSION_KEY]: HISTORY_INDEX_VERSION - 1 });
+    const migratedList = await store.list();
+    assert.deepEqual(migratedList.map((item) => item.id), [parent.id]);
 
     const md = formatHistoryExport([parent], 'markdown');
     assert.match(md, /일괄 실행 행/);
