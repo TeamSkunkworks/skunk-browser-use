@@ -5489,6 +5489,31 @@ run('drag: 도중에 명령이 실패해도 페이지가 mouseup을 받는다', 
   }),
 );
 
+run('drag: 도중 실패 시 페이지는 목적지가 아닌 마지막 이동 좌표에서 mouseup을 받는다', () =>
+  withController('/mouse-drag', async ({ page, ctl }) => {
+    await page.evaluate(() => {
+      window.__mouseupCoords = [];
+      document.addEventListener('mouseup', (e) => window.__mouseupCoords.push({ x: e.clientX, y: e.clientY }));
+    });
+    const failure = new Error('simulated mid-drag failure');
+    const sendCommand = ctl.sendCommand.bind(ctl);
+    let moves = 0;
+    let lastMove = null;
+    ctl.sendCommand = async (target, method, params, ...options) => {
+      if (method === 'Input.dispatchMouseEvent' && params.type === 'mouseMoved' && params.buttons === 1) {
+        if (++moves === 2) throw failure;
+        lastMove = { x: params.x, y: params.y };
+      }
+      return sendCommand(target, method, params, ...options);
+    };
+
+    await assert.rejects(ctl.drag(TAB_ID, { x: 40, y: 40, toX: 300, toY: 200 }), (error) => error === failure);
+    const mouseupCoords = await page.evaluate(() => window.__mouseupCoords);
+    assert.deepEqual(mouseupCoords, [lastMove]);
+    assert.notDeepEqual(mouseupCoords[0], { x: 300, y: 200 });
+  }),
+);
+
 run('drag: 이동을 마쳐도 mouseReleased 명령이 실패하면 원래 오류를 전달한다', () =>
   withController('/mouse-drag', async ({ page, ctl }) => {
     const failure = new Error('simulated mouseReleased failure');
