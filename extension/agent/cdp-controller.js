@@ -1132,6 +1132,8 @@ export function redactNetUrl(url) {
     switch (parsed.protocol) {
       case 'http:':
       case 'https:':
+      case 'ws:':
+      case 'wss:':
         return clipText(`${parsed.origin}${parsed.pathname}`, 180);
       case 'data:': {
         const mediaType = /^([a-z\d!#$%&'*+.^_`|~-]+\/[a-z\d!#$%&'*+.^_`|~-]+)(?=,|;[^,]*,)/i.exec(parsed.pathname)?.[1];
@@ -2582,6 +2584,57 @@ export class CdpController {
             if (row && this.networkLogs.includes(row)) row.status = status;
             else this.pushNetwork({ method: 'ERR', url: row?.url || '', status });
           }
+          this.noteRequestDone(params?.requestId);
+          return;
+        }
+        if (method === 'Network.webSocketCreated') {
+          if (this.discardedRequestIds.has(params?.requestId)) return;
+          const row = this.pushNetwork({
+            method: 'WS',
+            url: redactNetUrl(params?.url || ''),
+            status: '',
+          });
+          if (!source.sessionId && this.mainDocumentLoaderId) this.networkRowLoaders.set(row, this.mainDocumentLoaderId);
+          this.noteRequestStart(params?.requestId, 'WebSocket', row);
+          return;
+        }
+        if (method === 'Network.webSocketWillSendHandshakeRequest') {
+          if (this.discardedRequestIds.has(params?.requestId)) return;
+          const existing = this.pendingRequests?.get(params?.requestId)?.row;
+          if (!existing) {
+            const row = this.pushNetwork({ method: 'WS', url: '', status: '' });
+            if (!source.sessionId && this.mainDocumentLoaderId) this.networkRowLoaders.set(row, this.mainDocumentLoaderId);
+            this.noteRequestStart(params?.requestId, 'WebSocket', row);
+          }
+          return;
+        }
+        if (method === 'Network.webSocketHandshakeResponseReceived') {
+          if (this.discardedRequestIds.has(params?.requestId)) return;
+          const status = params?.response?.status ?? '';
+          const row = this.pendingRequests?.get(params?.requestId)?.row;
+          if (row && this.networkLogs.includes(row)) {
+            if (status !== '') row.status = status;
+          } else if (row || this.mainDocumentLoaderId === null) {
+            const responseRow = this.pushNetwork({ method: 'WS', url: row?.url || '', status });
+            if (!source.sessionId && this.mainDocumentLoaderId) this.networkRowLoaders.set(responseRow, this.mainDocumentLoaderId);
+          }
+          return;
+        }
+        if (method === 'Network.webSocketFrameError') {
+          if (this.discardedRequestIds.has(params?.requestId)) return;
+          const status = params?.errorMessage || 'failed';
+          const row = this.pendingRequests?.get(params?.requestId)?.row;
+          if (row && this.networkLogs.includes(row)) row.status = status;
+          else {
+            const errRow = this.pushNetwork({ method: 'WS', url: row?.url || '', status });
+            if (!source.sessionId && this.mainDocumentLoaderId) this.networkRowLoaders.set(errRow, this.mainDocumentLoaderId);
+          }
+          return;
+        }
+        if (method === 'Network.webSocketClosed') {
+          if (this.discardedRequestIds.delete(params?.requestId)) return;
+          const row = this.pendingRequests?.get(params?.requestId)?.row;
+          if (row && this.networkLogs.includes(row) && !row.status) row.status = 'closed';
           this.noteRequestDone(params?.requestId);
           return;
         }
