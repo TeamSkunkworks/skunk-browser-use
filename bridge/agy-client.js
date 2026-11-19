@@ -494,7 +494,7 @@ const ACTION_PROPERTIES = {
   format: {
     type: 'string',
     enum: ['csv', 'tsv', 'json', 'md'],
-    description: 'extract_table accepts only tsv/json; csv and md are save_download only',
+    description: 'extract_table outputs tsv/json (csv and md are treated as tsv); save_download writes csv/tsv/json/md',
   },
   source: {
     type: 'string',
@@ -861,7 +861,16 @@ const TYPED_ARG_RULES = {
     direction: oneOfArg(['down', 'up', 'left', 'right']),
   },
   wait: { state: oneOfArg(['visible', 'hidden']) },
-  extract_table: { format: oneOfArg(['tsv', 'json']) },
+  extract_table: {
+    format: {
+      ok: (value) => typeof value === 'string' && ['tsv', 'json', 'csv', 'md'].includes(value.trim().toLowerCase()),
+      normalize: (value) => {
+        const lower = value.trim().toLowerCase();
+        return lower === 'csv' || lower === 'md' ? 'tsv' : lower;
+      },
+      need: 'one of "tsv", "json", "csv", "md"',
+    },
+  },
   save_download: {
     source: oneOfArg(['extract_table', 'read']),
     format: oneOfArg(['csv', 'tsv', 'json', 'md']),

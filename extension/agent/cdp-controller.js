@@ -1700,9 +1700,17 @@ export function buildExtractTableScript(ref, options = {}) {
   })()`;
 }
 
+function normalizeExtractTableFormat(format) {
+  const kind = typeof format === 'string' ? format.trim().toLowerCase() : (format || 'tsv');
+  if (!kind) return 'tsv';
+  if (kind === 'csv' || kind === 'md') return 'tsv';
+  if (kind === 'tsv' || kind === 'json') return kind;
+  return null;
+}
+
 export function formatExtractedTable(raw, { format = 'tsv', maxRows, maxLength, cursor } = {}) {
-  const kind = format || 'tsv';
-  if (kind !== 'tsv' && kind !== 'json') return { ok: false, reason: 'bad_format' };
+  const kind = normalizeExtractTableFormat(format);
+  if (!kind) return { ok: false, reason: 'bad_format' };
   const parsed = tableCursor(cursor);
   if (parsed.invalid) return { ok: false, reason: 'invalid_cursor' };
   if (!raw?.ok) return { ok: false, reason: raw?.reason || 'not_found' };
@@ -5654,8 +5662,8 @@ export class CdpController {
   }
 
   async extractTable(tabId, { ref, cursor, maxRows, maxLength, format, frameId, sessionId } = {}) {
-    const kind = format || 'tsv';
-    if (kind !== 'tsv' && kind !== 'json') return { ok: false, reason: 'bad_format' };
+    const kind = normalizeExtractTableFormat(format);
+    if (!kind) return { ok: false, reason: 'bad_format' };
     const parsed = tableCursor(cursor);
     if (parsed.invalid) return { ok: false, reason: 'invalid_cursor' };
     const pageRows = clampInt(maxRows, 1, 1000, 1000);

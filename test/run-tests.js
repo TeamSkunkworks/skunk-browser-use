@@ -6577,6 +6577,13 @@ async function testPageReading() {
   assert.ok(!trailingSpan.table.columnsBounded, 'a rowspan past the last row is not a dropped column');
   assert.deepStrictEqual(trailingSpan.table.rows, [['끝', '1']]);
 
+  const csvTable = formatExtractedTable({ ok: true, source: 'page', paging: { offset: 0, total: 1, digest: '00000001' }, table: { headers: ['A'], rows: [['1']] } }, { format: 'csv' });
+  assert.strictEqual(csvTable.ok, true);
+  assert.strictEqual(csvTable.download?.format, 'tsv');
+  const mdTable = formatExtractedTable({ ok: true, source: 'page', paging: { offset: 0, total: 1, digest: '00000001' }, table: { headers: ['A'], rows: [['1']] } }, { format: 'md' });
+  assert.strictEqual(mdTable.ok, true);
+  assert.strictEqual(mdTable.download?.format, 'tsv');
+
   for (const scope of ['browser', 'local-read', 'full']) {
     const schema = actionSchemaFor(scope);
     assert.ok(schema.properties.action.enum.includes('extract_table'), `${scope}: extract_table is a top-level action`);
@@ -6585,6 +6592,11 @@ async function testPageReading() {
     assert.strictEqual(single.action, 'extract_table');
     assert.strictEqual(single.format, 'json');
     assert.strictEqual(single.maxRows, 5);
+    const csvNormalized = extractAndValidateAction({ action: 'extract_table', format: 'csv', reason: 'read the table' }, scope);
+    assert.strictEqual(csvNormalized.action, 'extract_table');
+    assert.strictEqual(csvNormalized.format, 'tsv');
+    const mdNormalized = extractAndValidateAction({ action: 'extract_table', format: 'MD', reason: 'read the table' }, scope);
+    assert.strictEqual(mdNormalized.format, 'tsv');
     assert.throws(
       () => extractAndValidateAction({ action: 'batch', reason: 'two tables', actions: [{ action: 'extract_table' }, { action: 'extract_table' }] }, scope),
       /not allowed inside batch/,
