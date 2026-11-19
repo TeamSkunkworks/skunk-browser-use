@@ -1366,21 +1366,21 @@ export function buildReadTextScript(ref, storedSecretValues = []) {
         const raw = String(value || '');
         if (!raw) return '';
         if (hasSensitivePlainTextKeyword(raw)) return maskSensitiveText(raw);
-        const digitRuns = raw.match(/\\d+(?:[ ./-]\\d+)*/g) || [];
-        if (digitRuns.some((run) => run.replace(/[ ./-]/g, '').length >= 10)) {
+        const digitRuns = raw.match(/\\d+(?:[ ./_,:-]\\d+)*/g) || [];
+        if (digitRuns.some((run) => run.replace(/[ ./_,:-]/g, '').length >= 10)) {
           return maskSensitiveText(raw);
         }
         return raw;
       }
-      function selectText(selectEl, mask = true) {
+      function selectText(selectEl, keepRaw = false) {
         if (!selectEl.selectedOptions) {
           const val = selectEl.value == null ? '' : String(selectEl.value);
-          return mask ? maskSelectValue(val) : val;
+          return keepRaw ? val : maskSelectValue(val);
         }
         return Array.from(selectEl.selectedOptions, (opt) => {
           const label = String(opt.label || opt.text || opt.textContent || '').trim();
           const val = opt.value == null ? '' : String(opt.value);
-          if (!mask) {
+          if (keepRaw) {
             if (label && val && val !== label) return label + ' (value=' + val + ')';
             return label || val;
           }
@@ -1392,7 +1392,7 @@ export function buildReadTextScript(ref, storedSecretValues = []) {
         }).filter(Boolean).join(', ');
       }
       const text = String(tag === 'SELECT'
-        ? selectText(el, !sensitive)
+        ? selectText(el, sensitive)
         : (tag === 'INPUT' || tag === 'TEXTAREA')
           ? (el.value == null ? '' : el.value)
           : (needsTraversal

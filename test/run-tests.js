@@ -6799,6 +6799,9 @@ async function testPageReading() {
     ['x-pin:1234', 'Option', 'Option (value=(filled, 10 chars))'],
     ['4111.1111.1111.1111', 'Visa', 'Visa (value=(filled, 19 chars))'],
     ['4111/1111/1111/1111', 'Visa', 'Visa (value=(filled, 19 chars))'],
+    ['4111_1111_1111_1111', 'Visa', 'Visa (value=(filled, 19 chars))'],
+    ['4111,1111,1111,1111', 'Visa', 'Visa (value=(filled, 19 chars))'],
+    ['4111:1111:1111:1111', 'Visa', 'Visa (value=(filled, 19 chars))'],
   ];
   for (const [value, label, expected] of delimitedValueCases) {
     const delimitedSelect = {
@@ -6821,6 +6824,10 @@ async function testPageReading() {
       { value: 'shipping', label: 'Shipping' },
       { value: 'opt-pinned', label: 'Pinned' },
       { value: '계좌이체', label: 'Transfer' },
+      { value: '암호화 방식', label: 'Cipher' },
+      { value: '만료일순', label: 'Sort' },
+      { value: '유효기간 무제한', label: 'Term' },
+      { value: '인증 코드 받기', label: 'Verify' },
       { value: '2026.11.19', label: 'DotDate' },
       { value: '2026/11/19', label: 'SlashDate' },
     ],
@@ -6828,7 +6835,7 @@ async function testPageReading() {
   };
   assert.strictEqual(
     new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(nonSensitiveKeywordSelect)).text,
-    'Express (2-day) (value=express), Shipping (value=shipping), Pinned (value=opt-pinned), Transfer (value=계좌이체), DotDate (value=2026.11.19), SlashDate (value=2026/11/19)',
+    'Express (2-day) (value=express), Shipping (value=shipping), Pinned (value=opt-pinned), Transfer (value=계좌이체), Cipher (value=암호화 방식), Sort (value=만료일순), Term (value=유효기간 무제한), Verify (value=인증 코드 받기), DotDate (value=2026.11.19), SlashDate (value=2026/11/19)',
     'select read keeps ordinary values with keyword substrings and short dot/slash numbers visible',
   );
   const sensitivePinSelect = {

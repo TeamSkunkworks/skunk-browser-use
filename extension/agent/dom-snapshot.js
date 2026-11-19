@@ -651,11 +651,17 @@ export function maskSensitiveText(text) {
   return `(filled, ${text.length} chars)`;
 }
 
-const SENSITIVE_PLAIN_TEXT_KEYWORDS = String.raw`(?:social[\s_-]+security[\s_-]+number|one[\s_-]*time[\s_-]*code|(?:credit|debit)[\s_-]*card|card[\s_-]*(?:number|no|num|exp(?:iry|iration)?|cvc|cvv|code)|security[\s_-]*code|account[\s_-]*(?:number|no|num)|driver[\s_-]*license|passport(?:[\s_-]*(?:number|no|num))?|exp(?:iry|iration|ire)?[\s_-]*(?:date|month|year)?|mot[\s_-]+de[\s_-]+passe|contraseña|passwort|kennwort|password|passwd|passcode|pwd|otp|pin|cvc|cvv|iban|rrn|ssn|비밀번호|패스워드|비번|암호|인증[ \t]*(?:번호|코드|문자)|보안[ \t]*(?:문자|코드)|(?:신용|체크|법인)[ \t]*카드|카드[ \t]*번호|만료[ \t]*일|유효[ \t]*기간|계좌(?:[ \t]*번호)?|주민(?:등록)?(?:[ \t]*번호)?|외국인[ \t]*등록(?:[ \t]*번호)?|운전[ \t]*면허(?:[ \t]*번호)?|여권(?:[ \t]*번호)?|密码|密碼|パスワード)`;
+const SENSITIVE_LATIN_KEYWORDS = String.raw`social[\s_-]+security[\s_-]+number|one[\s_-]*time[\s_-]*code|(?:credit|debit)[\s_-]*card|card[\s_-]*(?:number|no|num|exp(?:iry|iration)?|cvc|cvv|code)|security[\s_-]*code|account[\s_-]*(?:number|no|num)|driver[\s_-]*license|passport(?:[\s_-]*(?:number|no|num))?|exp(?:iry|iration|ire)?[\s_-]*(?:date|month|year)?|mot[\s_-]+de[\s_-]+passe|contraseña|passwort|kennwort|password|passwd|passcode|pwd|otp|pin|cvc|cvv|iban|rrn|ssn`;
+const SENSITIVE_KOREAN_VALUE_KEYWORDS = String.raw`비밀번호|패스워드|비번|인증[ \t]*번호|카드[ \t]*번호|계좌[ \t]*번호|주민(?:[ \t]*등록)?[ \t]*번호|외국인[ \t]*등록[ \t]*번호|운전[ \t]*면허[ \t]*번호|여권[ \t]*번호`;
+const SENSITIVE_CJK_KEYWORDS = String.raw`密码|密碼|パスワード`;
+const SENSITIVE_PLAIN_TEXT_KEYWORDS = String.raw`(?:${SENSITIVE_LATIN_KEYWORDS}|비밀번호|패스워드|비번|암호|인증[ \t]*(?:번호|코드|문자)|보안[ \t]*(?:문자|코드)|(?:신용|체크|법인)[ \t]*카드|카드[ \t]*번호|만료[ \t]*일|유효[ \t]*기간|계좌(?:[ \t]*번호)?|주민(?:등록)?(?:[ \t]*번호)?|외국인[ \t]*등록(?:[ \t]*번호)?|운전[ \t]*면허(?:[ \t]*번호)?|여권(?:[ \t]*번호)?|${SENSITIVE_CJK_KEYWORDS})`;
 
-export function hasSensitivePlainTextKeyword(text) {
+function hasSensitivePlainTextKeyword(text) {
   if (typeof text !== 'string' || !text) return false;
-  const pattern = /(?<![a-z])(?:social[\s_-]+security[\s_-]+number|one[\s_-]*time[\s_-]*code|(?:credit|debit)[\s_-]*card|card[\s_-]*(?:number|no|num|exp(?:iry|iration)?|cvc|cvv|code)|security[\s_-]*code|account[\s_-]*(?:number|no|num)|driver[\s_-]*license|passport(?:[\s_-]*(?:number|no|num))?|exp(?:iry|iration|ire)?[\s_-]*(?:date|month|year)?|mot[\s_-]+de[\s_-]+passe|contraseña|passwort|kennwort|password|passwd|passcode|pwd|otp|pin|cvc|cvv|iban|rrn|ssn)(?![a-z])|비밀번호|패스워드|비번|암호|인증[ \t]*(?:번호|코드|문자)|보안[ \t]*(?:문자|코드)|(?:신용|체크|법인)[ \t]*카드|카드[ \t]*번호|만료[ \t]*일|유효[ \t]*기간|계좌[ \t]*번호|주민(?:등록)?[ \t]*번호|외국인[ \t]*등록(?:[ \t]*번호)?|운전[ \t]*면허(?:[ \t]*번호)?|여권(?:[ \t]*번호)?|密码|密碼|パスワード/i;
+  const pattern = new RegExp(
+    `(?<![a-z])(?:${SENSITIVE_LATIN_KEYWORDS})(?![a-z])|${SENSITIVE_KOREAN_VALUE_KEYWORDS}|${SENSITIVE_CJK_KEYWORDS}`,
+    'i',
+  );
   return pattern.test(text);
 }
 
@@ -1219,6 +1225,9 @@ export function labelHelpersSource(secretValues = []) {
   return [
     textHelpersSource(),
     `const SECRET_INPUT_ATTRIBUTE = ${JSON.stringify(SECRET_INPUT_ATTRIBUTE)};`,
+    `const SENSITIVE_LATIN_KEYWORDS = ${JSON.stringify(SENSITIVE_LATIN_KEYWORDS)};`,
+    `const SENSITIVE_KOREAN_VALUE_KEYWORDS = ${JSON.stringify(SENSITIVE_KOREAN_VALUE_KEYWORDS)};`,
+    `const SENSITIVE_CJK_KEYWORDS = ${JSON.stringify(SENSITIVE_CJK_KEYWORDS)};`,
     `const SENSITIVE_PLAIN_TEXT_KEYWORDS = ${JSON.stringify(SENSITIVE_PLAIN_TEXT_KEYWORDS)};`,
     `const storedSecretValues = ${secretValues.length ? JSON.stringify(secretValues) : 'null'};`,
     fns.map((fn) => fn.toString()).join('\n'),
