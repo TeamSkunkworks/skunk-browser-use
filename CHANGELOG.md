@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 페이지 지문에 `placeholder`·`alt`·`title`·`aria-invalid`·`aria-sort`와 `mixed`를 포함한 `aria-checked` 원본 값을 반영해, 이 속성만 바뀌었을 때 관찰 캐시가 이전 결과를 돌려주지 않고 새 관찰로 갱신하도록 수정했습니다. (#852)
 - `hover`가 `frameId`와 함께 같은 출처 iframe 요소를 가리킬 때 이미 적용된 부모 프레임 오프셋을 다시 더하지 않도록 수정해 실제 포인터 이동과 trusted `mouseover`가 대상 요소에 정확히 닿도록 했습니다. (#824)
 - `scroll { ref }`가 조상 스크롤러를 찾을 때 `assignedSlot`과 shadow host 경계까지 따라 올라가 슬롯된 라이트 DOM 요소의 shadow 내부 스크롤러와 shadow 내부 요소의 바깥 스크롤러를 움직이도록 수정했습니다. (#825)
 - `form_input`이 `<select>`에서 `input`·`change` 이벤트를 보낸 뒤 두 프레임을 기다려 실제 선택된 옵션이 요청한 옵션과 다르면(예: `change` 리스너가 값을 되돌리는 제어 select) `ok: true` 대신 `not_applied`로 실패하도록 수정했습니다. (#827)
