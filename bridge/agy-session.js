@@ -340,8 +340,6 @@ export class AgySession {
     this.newRunPending = true;
     this.seenStep = null;
     this.lastUrl = '';
-    this.activeSiteNoteHost = '';
-    this.activeSiteNoteText = '';
     this.textKey = '';
     this.pageKey = '';
     this.textReuses = 0;
