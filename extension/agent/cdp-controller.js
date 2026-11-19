@@ -243,20 +243,26 @@ function frameOffsetSource() {
     function frameOffsetOf(doc) {
       let x = 0;
       let y = 0;
+      let scaleX = 1;
+      let scaleY = 1;
       let depth = 0;
       let view = doc && doc.defaultView;
       while (view && view.frameElement && depth < 16) {
         const frame = view.frameElement;
         const box = frame.getBoundingClientRect();
         const style = frame.ownerDocument.defaultView.getComputedStyle(frame);
-        const scaleX = frame.offsetWidth > 0 ? box.width / frame.offsetWidth : 1;
-        const scaleY = frame.offsetHeight > 0 ? box.height / frame.offsetHeight : 1;
-        x += box.x + ((frame.clientLeft || 0) + (parseFloat(style.paddingLeft) || 0)) * scaleX;
-        y += box.y + ((frame.clientTop || 0) + (parseFloat(style.paddingTop) || 0)) * scaleY;
+        const frameScaleX = frame.offsetWidth > 0 ? box.width / frame.offsetWidth : 1;
+        const frameScaleY = frame.offsetHeight > 0 ? box.height / frame.offsetHeight : 1;
+        const padX = ((frame.clientLeft || 0) + (parseFloat(style.paddingLeft) || 0)) * frameScaleX;
+        const padY = ((frame.clientTop || 0) + (parseFloat(style.paddingTop) || 0)) * frameScaleY;
+        x = box.x + padX + x * frameScaleX;
+        y = box.y + padY + y * frameScaleY;
+        scaleX *= frameScaleX;
+        scaleY *= frameScaleY;
         view = frame.ownerDocument.defaultView;
         depth += 1;
       }
-      return { x, y, depth };
+      return { x, y, scaleX, scaleY, depth };
     }
   `;
 }
@@ -376,14 +382,21 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
       return labels.find((label) => boxVisible(label, label.getBoundingClientRect()) && (!predicate || predicate(label))) || null;
     }
     function clickPointOf(point) {
-      return { x: Math.round(point.x + frame.x), y: Math.round(point.y + frame.y), frameOffsetApplied: frame.depth > 0 };
+      return {
+        x: Math.round(point.x * frame.scaleX + frame.x),
+        y: Math.round(point.y * frame.scaleY + frame.y),
+        frameOffsetApplied: frame.depth > 0,
+      };
     }
     function aimPoint() {
       return clickPointOf(aim);
     }
     function localHitPoint(point) {
       const top = clickPointOf(point);
-      return { x: top.x - frame.x, y: top.y - frame.y };
+      return {
+        x: frame.scaleX ? (top.x - frame.x) / frame.scaleX : point.x,
+        y: frame.scaleY ? (top.y - frame.y) / frame.scaleY : point.y,
+      };
     }
     const coverable = el.ownerDocument === document || Boolean(el.ownerDocument && el.ownerDocument.elementFromPoint);
     function hitsTargetAt(point) {
@@ -1934,7 +1947,12 @@ export function buildHoverScript(ref) {
     el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, clientX: x, clientY: y }));
     el.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, clientX: x, clientY: y }));
     const frame = frameOffsetOf(el.ownerDocument);
-    return { ok: true, x: Math.round(x + frame.x), y: Math.round(y + frame.y), frameOffsetApplied: frame.depth > 0 };
+    return {
+      ok: true,
+      x: Math.round(x * frame.scaleX + frame.x),
+      y: Math.round(y * frame.scaleY + frame.y),
+      frameOffsetApplied: frame.depth > 0,
+    };
   })()`;
 }
 

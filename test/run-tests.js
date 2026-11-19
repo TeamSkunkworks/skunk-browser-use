@@ -18351,6 +18351,123 @@ async function testHoverFrameOffsetApplied() {
   }
 }
 
+async function testScaledFrameOffsetApplied() {
+  const previousMouseEvent = globalThis.MouseEvent;
+  globalThis.MouseEvent = class {
+    constructor(type, init = {}) {
+      this.type = type;
+      Object.assign(this, init);
+    }
+  };
+  try {
+    const outerFrame = {
+      offsetWidth: 400,
+      offsetHeight: 300,
+      clientLeft: 0,
+      clientTop: 0,
+      getBoundingClientRect: () => ({ x: 20, y: 10, width: 600, height: 450 }),
+      ownerDocument: {
+        defaultView: {
+          getComputedStyle: () => ({ paddingLeft: '0px', paddingTop: '0px' }),
+        },
+      },
+    };
+    const innerFrame = {
+      offsetWidth: 200,
+      offsetHeight: 100,
+      clientLeft: 5,
+      clientTop: 5,
+      getBoundingClientRect: () => ({ x: 40, y: 30, width: 400, height: 200 }),
+      ownerDocument: {
+        defaultView: {
+          frameElement: outerFrame,
+          getComputedStyle: () => ({ paddingLeft: '5px', paddingTop: '5px' }),
+        },
+      },
+    };
+    const scaledFrame = {
+      offsetWidth: 300,
+      offsetHeight: 180,
+      clientLeft: 10,
+      clientTop: 10,
+      getBoundingClientRect: () => ({ x: 100, y: 50, width: 600, height: 360 }),
+      ownerDocument: {
+        defaultView: {
+          getComputedStyle: () => ({ paddingLeft: '8px', paddingTop: '8px' }),
+        },
+      },
+    };
+
+    const elementFromPointCalls = [];
+    const childTarget = {
+      tagName: 'BUTTON',
+      getAttribute: () => null,
+      hasAttribute: () => false,
+      scrollIntoView() {},
+      focus() {},
+      getBoundingClientRect: () => ({ x: 40, y: 30, width: 80, height: 36 }),
+      dispatchEvent() {},
+      style: {},
+    };
+    const childWin = {
+      frameElement: scaledFrame,
+      innerWidth: 300,
+      innerHeight: 180,
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+    };
+    const childDoc = {
+      defaultView: childWin,
+      querySelector: (sel) => (String(sel).includes('8') ? childTarget : null),
+      elementFromPoint: (px, py) => {
+        elementFromPointCalls.push({ px, py });
+        return childTarget;
+      },
+    };
+    childTarget.ownerDocument = childDoc;
+
+    const hoverHit = new Function('document', `return ${buildHoverScript(8)}`)(childDoc);
+    assert.deepStrictEqual(hoverHit, { ok: true, x: 296, y: 182, frameOffsetApplied: true });
+
+    const clickHit = new Function('document', 'window', `return ${buildResolveAndClickScript(8)}`)(childDoc, childWin);
+    assert.deepStrictEqual(clickHit, { ok: true, x: 296, y: 182, frameOffsetApplied: true });
+    assert.deepStrictEqual(elementFromPointCalls, [{ px: 80, py: 48 }]);
+
+    const nestedCalls = [];
+    const nestedTarget = {
+      tagName: 'BUTTON',
+      getAttribute: () => null,
+      hasAttribute: () => false,
+      scrollIntoView() {},
+      focus() {},
+      getBoundingClientRect: () => ({ x: 10, y: 20, width: 40, height: 20 }),
+      dispatchEvent() {},
+      style: {},
+    };
+    const nestedWin = {
+      frameElement: innerFrame,
+      innerWidth: 200,
+      innerHeight: 100,
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+    };
+    const nestedDoc = {
+      defaultView: nestedWin,
+      querySelector: (sel) => (String(sel).includes('9') ? nestedTarget : null),
+      elementFromPoint: (px, py) => {
+        nestedCalls.push({ px, py });
+        return nestedTarget;
+      },
+    };
+    nestedTarget.ownerDocument = nestedDoc;
+
+    const nestedClickHit = new Function('document', 'window', `return ${buildResolveAndClickScript(9)}`)(nestedDoc, nestedWin);
+    assert.deepStrictEqual(nestedClickHit, { ok: true, x: 200, y: 175, frameOffsetApplied: true });
+    assert.deepStrictEqual(nestedCalls, [{ px: 30, py: 30 }]);
+  } finally {
+    if (previousMouseEvent) globalThis.MouseEvent = previousMouseEvent;
+    else delete globalThis.MouseEvent;
+  }
+}
+
 const TEST_SUITES = [
   ['Frames and manifest', [
     testExternalFrameFingerprintCoverage,
@@ -18361,6 +18478,7 @@ const TEST_SUITES = [
     testChildFrameElementsUseParentViewport,
     testOutOfProcessFrameOffsetUsesOwnerFrame,
     testHoverFrameOffsetApplied,
+    testScaledFrameOffsetApplied,
     testManifest,
   ]],
   ['URL redaction and masking', [
