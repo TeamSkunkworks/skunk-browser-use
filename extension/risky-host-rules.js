@@ -62,9 +62,21 @@ export function matchRiskyHostRule(rules, hostname) {
   return rules.reduce((strongest, rule) => (ruleMatchesHost(rule, hostname) ? strongerRule(strongest, rule) : strongest), null);
 }
 
-export function riskyHostRuleForAction(rules, risky, pageUrl) {
+export function riskyDestinationRestriction(rules, destinationUrls) {
+  const rule = destinationUrls.reduce((strongest, url) => strongerRule(strongest, matchRiskyHostRule(rules, riskyHostnameOf(url))), null);
+  return rule?.mode === 'allow' ? null : rule;
+}
+
+export function riskyHostRuleForAction(rules, risky, pageUrl, destinationRestriction = null) {
   const hostnames = [riskyHostnameOf(pageUrl), risky.hostname];
-  return hostnames.reduce((strongest, hostname) => strongerRule(strongest, matchRiskyHostRule(rules, hostname)), null);
+  const pageRule = hostnames.reduce((strongest, hostname) => strongerRule(strongest, matchRiskyHostRule(rules, hostname)), null);
+  return strongerRule(pageRule, destinationRestriction);
+}
+
+export function riskyHostBlocksRunStart(rules, tabUrl) {
+  return tabUrl
+    ? matchRiskyHostRule(rules, riskyHostnameOf(tabUrl))?.mode === 'block'
+    : rules.some((rule) => rule.mode === 'block');
 }
 
 export function riskyAllowCoversAction(risky, pageUrl) {

@@ -10,13 +10,14 @@ import { createSecretVault } from '../secret-values.js';
 import {
   classifyRiskyAction,
   createRiskyState,
+  crossOriginDestinationUrls,
   isSamePointTarget,
   markRiskyAllowed,
   normalizeAllowedHosts,
   originKeyOf,
   recordInitialOrigin,
 } from './risky-actions.js';
-import { normalizeRiskyHostRules, riskyAllowCoversAction, riskyHostRuleForAction } from '../risky-host-rules.js';
+import { normalizeRiskyHostRules, riskyAllowCoversAction, riskyDestinationRestriction, riskyHostRuleForAction } from '../risky-host-rules.js';
 import { normalizeUserNote } from '../user-instructions.js';
 import { SITE_NOTES_KEY, normalizeSiteNotes, siteNoteForUrl } from '../site-notes.js';
 import { mcpGoalActionError, mcpGoalHostAllowed, normalizeMcpAllowedHosts } from '../mcp-policy.js';
@@ -42,6 +43,7 @@ const USER_SKIP = Object.freeze({
   skipReason: '사용자가 이번 동작을 건너뛰었습니다. 이 동작을 다시 시도하지 말고 다른 방법을 찾거나 사용자에게 안내하세요.',
   stepReason: '사용자 확인에서 이번 동작을 건너뛰었습니다.',
 });
+const DESTINATION_BLOCK_RISK = Object.freeze({ actionLabel: '차단 목적지로의 이동' });
 
 const URL_OR_QUERY_HOST_IN_TEXT = /(?:\b(?:[a-z][a-z\d+.-]*:\/\/[^\s"'`<>()[\]{}]*|(?:localhost|(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z\d](?:[a-z\d-]*[a-z\d])?)(?::\d+)?(?:\/[^\s"'`<>()[\]{}?#]*)?[?#][^\s"'`<>()[\]{}]*)|(?<![^\s"'`<>()[\]{}])\/[^\s"'`<>()[\]{}?#]+[?#][^\s"'`<>()[\]{}]*)/gi;
 
@@ -1918,11 +1920,21 @@ export class AgentLoop {
       secretCount: this.secretVault.entries.length,
       normalizeUrl,
     });
-    if (!risky) return { status: 'allow' };
-    const rule = riskyHostRuleForAction(this.riskyHostRules, risky, pageUrl);
+    const destinationRestriction = riskyDestinationRestriction(this.riskyHostRules, crossOriginDestinationUrls(action, {
+      targetElement,
+      inspectedElement,
+      currentUrl: snapshot?.url || '',
+      normalizeUrl,
+    }));
+    if (!risky) {
+      return destinationRestriction?.mode === 'block'
+        ? this.blockRiskyAction(snapshot, pageUrl, action, DESTINATION_BLOCK_RISK, destinationRestriction)
+        : { status: 'allow' };
+    }
+    const rule = riskyHostRuleForAction(this.riskyHostRules, risky, pageUrl, destinationRestriction);
     if (rule?.mode === 'block') return this.blockRiskyAction(snapshot, pageUrl, action, risky, rule);
     if (rule?.mode !== 'confirm' && !this.confirmRiskyActions) return { status: 'allow' };
-    if (rule?.mode === 'allow' && riskyAllowCoversAction(risky, pageUrl)) {
+    if (!this.isScheduled && rule?.mode === 'allow' && riskyAllowCoversAction(risky, pageUrl)) {
       if (await this.pointTargetChanged(action, needsPointInspect, inspectedElement)) {
         return this.skipRiskyAction(snapshot, action, CHANGED_POINT_SKIP);
       }

@@ -173,6 +173,30 @@ function safeLinkHref(href, base) {
   }
 }
 
+const LINK_CLICK_ACTIONS = new Set(['click', 'double_click', 'click_at', 'right_click']);
+
+function linkDestinationUrls(action, { targetElement, inspectedElement, currentUrl, normalizeUrl }) {
+  const actionType = action?.action?.toLowerCase();
+  if (actionType === 'navigate' || actionType === 'new_tab') {
+    return [typeof normalizeUrl === 'function' ? normalizeUrl(action.url) : action.url];
+  }
+  if (actionType === 'observe_origin') return [action.url];
+  if (!LINK_CLICK_ACTIONS.has(actionType)) return [];
+  const hasRef = action?.ref !== undefined && action?.ref !== null && action?.ref !== '';
+  const element = hasRef ? targetElement : inspectedElement;
+  if (!element) return [];
+  const resolvedHref = typeof element.resolvedHref === 'string'
+    ? safeLinkHref(element.resolvedHref)
+    : safeLinkHref(element.href, currentUrl);
+  return [resolvedHref, safeLinkHref(element.resolvedFormAction)];
+}
+
+export function crossOriginDestinationUrls(action, { targetElement = null, inspectedElement = null, currentUrl = '', normalizeUrl } = {}) {
+  const currentOrigin = originKeyOf(currentUrl);
+  return linkDestinationUrls(action, { targetElement, inspectedElement, currentUrl, normalizeUrl })
+    .filter((url) => originKeyOf(url) && originKeyOf(url) !== currentOrigin);
+}
+
 export function classifyRiskyAction({
   action,
   targetElement,

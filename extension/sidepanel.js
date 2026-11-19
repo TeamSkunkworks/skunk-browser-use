@@ -41,7 +41,7 @@ import { createSiteNoteSettings } from './site-note-settings.js';
 import { createRiskyHostSettings } from './risky-host-settings.js';
 import { createSecretSettings, loadSecretEntries } from './secret-settings.js';
 import { parseAllowedHosts } from './agent/risky-actions.js';
-import { RISKY_HOST_RULES_KEY, matchRiskyHostRule, normalizeRiskyHostRules, riskyHostnameOf } from './risky-host-rules.js';
+import { RISKY_HOST_RULES_KEY, normalizeRiskyHostRules, riskyHostBlocksRunStart } from './risky-host-rules.js';
 let previewPlanBeforeRun = false;
 let activeBatch = null;
 
@@ -1161,9 +1161,7 @@ async function validateSubmitPrerequisites(goal, options) {
     const tab = await chrome.tabs.get(options.targetTabId).catch(() => null);
     const stored = await chrome.storage.local.get(RISKY_HOST_RULES_KEY);
     const rules = normalizeRiskyHostRules(stored[RISKY_HOST_RULES_KEY]);
-    const blocked = tab?.url
-      ? matchRiskyHostRule(rules, riskyHostnameOf(tab.url))?.mode === 'block'
-      : rules.some((rule) => rule.mode === 'block');
+    const blocked = riskyHostBlocksRunStart(rules, tab?.url);
     if (blocked) {
       options.onRefused?.('risky_host_blocked');
       return false;
