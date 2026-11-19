@@ -114,6 +114,7 @@ function hoverMoveBeforeClick(x, y, modifiers) {
 const REF_CLEANUP_TIMEOUT_MS = 1000;
 const PAGE_FINGERPRINT_EXTERNAL_SCRIPT = getPageFingerprintScript({ externalFrames: true });
 export const MAX_CHILD_FRAMES = 8;
+export const MAX_BLANK_FRAME_PROBES = MAX_CHILD_FRAMES * 4;
 export const MAX_FRAME_CONCURRENCY = 4;
 export const CUSTOM_ROLE_ELEMENT_LIMIT = 16;
 export const FRAME_READ_TIMEOUT_MS = 1500;
@@ -1025,42 +1026,49 @@ function blankFrameSummaryExpression() {
     const states = [];
     const isBlankUrl = (url) => !url || url === 'about:blank';
     const seen = new Set();
-    const walk = (doc) => {
-      if (!doc || seen.has(doc)) return;
-      seen.add(doc);
-      const frames = doc.querySelectorAll ? doc.querySelectorAll('iframe, frame') : [];
-      for (const el of frames) {
-        let childDoc = null;
-        try {
-          childDoc = el.contentDocument;
-        } catch (_) {
-          childDoc = null;
-        }
-        const rawSrc = el.getAttribute('src');
-        const isBlankAttr = rawSrc === null || isBlankUrl(rawSrc.trim());
-        if (!childDoc) {
-          if (isBlankAttr && el.getAttribute('srcdoc') === null) {
-            inaccessibleBlank += 1;
-            states.push('inaccessible');
+    const walk = (root) => {
+      if (!root || seen.has(root)) return;
+      seen.add(root);
+      const elements = root.querySelectorAll ? root.querySelectorAll('*') : [];
+      for (const el of elements) {
+        const tag = (el.localName || '').toLowerCase();
+        if (tag === 'iframe' || tag === 'frame') {
+          let childDoc = null;
+          try {
+            childDoc = el.contentDocument;
+          } catch (_) {
+            childDoc = null;
           }
+          const rawSrc = el.getAttribute('src');
+          const isBlankAttr = rawSrc === null || isBlankUrl(rawSrc.trim());
+          if (!childDoc) {
+            if (isBlankAttr && el.getAttribute('srcdoc') === null) {
+              inaccessibleBlank += 1;
+              states.push('inaccessible');
+            }
+            continue;
+          }
+          let childUrl = '';
+          try {
+            childUrl = childDoc.URL || '';
+          } catch (_) {
+            childUrl = '';
+          }
+          if (isBlankUrl(childUrl)) {
+            if (isNonEmptyDoc(childDoc)) {
+              accessibleNonEmpty += 1;
+              states.push('nonEmpty');
+            } else {
+              accessibleEmpty += 1;
+              states.push('empty');
+            }
+          }
+          walk(childDoc);
           continue;
         }
-        let childUrl = '';
-        try {
-          childUrl = childDoc.URL || '';
-        } catch (_) {
-          childUrl = '';
+        if (el.shadowRoot) {
+          walk(el.shadowRoot);
         }
-        if (isBlankUrl(childUrl)) {
-          if (isNonEmptyDoc(childDoc)) {
-            accessibleNonEmpty += 1;
-            states.push('nonEmpty');
-          } else {
-            accessibleEmpty += 1;
-            states.push('empty');
-          }
-        }
-        walk(childDoc);
       }
     };
     walk(document);
@@ -3730,7 +3738,8 @@ export class CdpController {
         if (isBlankCandidate(cand) && filter(cand.frameUrl)) {
           if (cand.blankState === 'empty') continue;
           if (blankSummary?.exact && blankKnownExhausted()) continue;
-          if (blankEvaluatedCount >= MAX_CHILD_FRAMES) continue;
+          if (blankSuccessCount >= MAX_CHILD_FRAMES) continue;
+          if (blankEvaluatedCount >= MAX_BLANK_FRAME_PROBES) continue;
           blankEvaluatedCount += 1;
         } else if (realSuccessCount >= MAX_CHILD_FRAMES) {
           continue;

@@ -13,7 +13,7 @@ import http from 'http';
 import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, armIdleClose, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession, armStandbySession, closeStandbySession, standbySessions, STANDBY_IDLE_LIMIT_MS } from '../bridge/server.js';
 import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, logFailureLines, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree, PAGE_LOG_LIMIT, stripAnsi } from '../bridge/agy-client.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
-import { buildFocusAndSelectScript, buildSettleScript, buildSettleWatchScript, buildSettleReadScript, buildSettleStopScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, formatConsoleRow, networkIsQuiet, hiddenSettleDelayMs, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, findUploadAcceptMismatch, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp-controller.js';
+import { buildFocusAndSelectScript, buildSettleScript, buildSettleWatchScript, buildSettleReadScript, buildSettleStopScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, formatConsoleRow, networkIsQuiet, hiddenSettleDelayMs, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, findUploadAcceptMismatch, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_BLANK_FRAME_PROBES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
 import { encodeGifInWorker } from '../extension/agent/gif-worker-client.js';
 import { GIF_FRAME_DELAY_CS, GIF_MAX_FRAMES, GIF_MAX_WIDTH, gifBitmapOptions, gifFrameSize, jpegFrameSize, jpegPixelSize, rasterizeGifFrames } from '../extension/agent/gif-frames.js';
@@ -18764,6 +18764,7 @@ async function testEmptyBlankFramesDoNotConsumeBlankCap() {
       }
       const index = options.contextId - 100;
       const cfg = blankConfigs[index];
+      if (cfg?.timeout) throw new Error('timeout');
       if (expression.includes('isNonEmptyBlankDoc')) return Boolean(cfg?.nonEmpty);
       return { present: Boolean(cfg?.hasTarget), text: cfg?.text || '' };
     };
@@ -18837,8 +18838,9 @@ async function testEmptyBlankFramesDoNotConsumeBlankCap() {
     detail: 'hidden (읽은 프레임 기준)\n[읽지 못한 프레임: about:]',
   });
 
+  const nullSummaryEmptyTotal = MAX_BLANK_FRAME_PROBES + 8;
   const nullSummaryEmpty = createBlankController(
-    Array.from({ length: 30 }, () => ({ nonEmpty: false })),
+    Array.from({ length: nullSummaryEmptyTotal }, () => ({ nonEmpty: false })),
     { withSummary: false },
   );
   const nullSummaryOutcome = await nullSummaryEmpty.ctl.eachChildFrame({ tabId: 1 }, {
@@ -18846,18 +18848,66 @@ async function testEmptyBlankFramesDoNotConsumeBlankCap() {
   }, async () => assert.fail('empty blank frame should not be visited'));
   assert.equal(nullSummaryOutcome.visited, 0);
   assert.deepStrictEqual(nullSummaryOutcome.unread, []);
-  assert.equal(nullSummaryOutcome.uncertainBlankCount, 30 - MAX_CHILD_FRAMES);
-  assert.ok(nullSummaryEmpty.getIsolatedWorldCalls() <= MAX_CHILD_FRAMES, `expected at most ${MAX_CHILD_FRAMES} isolated world calls, got ${nullSummaryEmpty.getIsolatedWorldCalls()}`);
+  assert.equal(nullSummaryOutcome.uncertainBlankCount, nullSummaryEmptyTotal - MAX_BLANK_FRAME_PROBES);
+  assert.ok(nullSummaryEmpty.getIsolatedWorldCalls() <= MAX_BLANK_FRAME_PROBES, `expected at most ${MAX_BLANK_FRAME_PROBES} isolated world calls, got ${nullSummaryEmpty.getIsolatedWorldCalls()}`);
 
   const nullSummaryReadText = await nullSummaryEmpty.ctl.readFrameTexts({ tabId: 1 });
-  assert.equal(nullSummaryReadText, `[about:blank 프레임 ${30 - MAX_CHILD_FRAMES}개 확인 못 함]`);
+  assert.equal(nullSummaryReadText, `[about:blank 프레임 ${nullSummaryEmptyTotal - MAX_BLANK_FRAME_PROBES}개 확인 못 함]`);
 
   const nullSummaryHidden = await nullSummaryEmpty.ctl.waitFor(1, { text: 'TARGET', state: 'hidden', timeoutMs: 300 });
   assert.deepStrictEqual(nullSummaryHidden, {
     ok: true,
-    uncertainBlankCount: 30 - MAX_CHILD_FRAMES,
-    detail: `hidden (읽은 프레임 기준)\n[about:blank 프레임 ${30 - MAX_CHILD_FRAMES}개 확인 못 함]`,
+    uncertainBlankCount: nullSummaryEmptyTotal - MAX_BLANK_FRAME_PROBES,
+    detail: `hidden (읽은 프레임 기준)\n[about:blank 프레임 ${nullSummaryEmptyTotal - MAX_BLANK_FRAME_PROBES}개 확인 못 함]`,
   });
+
+  const timeoutThenEight = createBlankController([
+    { nonEmpty: true, timeout: true },
+    ...Array.from({ length: MAX_CHILD_FRAMES }, (_, index) => ({ nonEmpty: true, text: `OK-${index}` })),
+  ]);
+  const timeoutThenEightOutcome = await timeoutThenEight.ctl.eachChildFrame({ tabId: 1 }, {
+    filter: (url) => Boolean(url),
+    concurrency: 1,
+  }, async (_scope, meta) => meta.frameId);
+  assert.equal(timeoutThenEightOutcome.visited, MAX_CHILD_FRAMES);
+  assert.equal(timeoutThenEightOutcome.hasReadFailure, true);
+  assert.deepStrictEqual(timeoutThenEightOutcome.unread, ['about:blank']);
+  assert.deepStrictEqual(
+    timeoutThenEightOutcome.results.map((entry) => entry.value),
+    Array.from({ length: MAX_CHILD_FRAMES }, (_, index) => `blank-${index + 1}`),
+  );
+
+  const fallbackEmptyThenContent = createBlankController([
+    ...Array.from({ length: 10 }, () => ({ nonEmpty: false })),
+    { nonEmpty: true, hasTarget: true, text: 'FALLBACK-CONTENT' },
+  ], { withSummary: false });
+  const fallbackEmptyThenContentOutcome = await fallbackEmptyThenContent.ctl.eachChildFrame({ tabId: 1 }, {
+    filter: (url) => Boolean(url),
+    concurrency: 1,
+  }, async (scope, meta) => ({
+    frameId: meta.frameId,
+    read: await fallbackEmptyThenContent.ctl.evaluate(scope.target, 'read', { contextId: scope.contextId }),
+  }));
+  assert.equal(fallbackEmptyThenContentOutcome.visited, 1);
+  assert.deepStrictEqual(fallbackEmptyThenContentOutcome.unread, []);
+  assert.equal(fallbackEmptyThenContentOutcome.uncertainBlankCount, 0);
+  assert.equal(fallbackEmptyThenContentOutcome.results[0].value.frameId, 'blank-10');
+  assert.equal(fallbackEmptyThenContentOutcome.results[0].value.read.text, 'FALLBACK-CONTENT');
+  assert.equal(fallbackEmptyThenContent.getIsolatedWorldCalls(), 11);
+  assert.ok(fallbackEmptyThenContent.getIsolatedWorldCalls() <= MAX_BLANK_FRAME_PROBES);
+
+  const fallbackOverProbeCap = createBlankController([
+    ...Array.from({ length: MAX_BLANK_FRAME_PROBES + 5 }, () => ({ nonEmpty: false })),
+    { nonEmpty: true, hasTarget: true, text: 'BEYOND-PROBE-CAP' },
+  ], { withSummary: false });
+  const fallbackOverProbeCapOutcome = await fallbackOverProbeCap.ctl.eachChildFrame({ tabId: 1 }, {
+    filter: (url) => Boolean(url),
+    concurrency: 1,
+  }, async (_scope, meta) => meta.frameId);
+  assert.equal(fallbackOverProbeCapOutcome.visited, 0);
+  assert.deepStrictEqual(fallbackOverProbeCapOutcome.unread, []);
+  assert.equal(fallbackOverProbeCapOutcome.uncertainBlankCount, 6);
+  assert.equal(fallbackOverProbeCap.getIsolatedWorldCalls(), MAX_BLANK_FRAME_PROBES);
 
   const manyEmptyThenOneContent = createBlankController([
     ...Array.from({ length: 30 }, () => ({ nonEmpty: false })),
