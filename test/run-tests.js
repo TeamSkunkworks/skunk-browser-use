@@ -7375,6 +7375,85 @@ async function testObservationGaps() {
     1,
     'parent-reported frame document request is not duplicated by the iframe child session',
   );
+  assert.strictEqual(cdp.documentRequestSessions.get('doc-1'), '');
+  assert.strictEqual(cdp.inflight, 0);
+
+  listener({ tabId: 12 }, 'Network.requestWillBeSent', {
+    requestId: 'doc-parent-first',
+    type: 'Document',
+    request: { method: 'GET', url: 'https://nested.example/parent-first' },
+  });
+  assert.strictEqual(cdp.inflight, 1);
+  assert.strictEqual(cdp.documentRequestSessions.get('doc-parent-first'), '');
+  listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.requestWillBeSent', {
+    requestId: 'doc-parent-first',
+    type: 'Document',
+    request: { method: 'GET', url: 'https://nested.example/parent-first' },
+  });
+  assert.strictEqual(cdp.inflight, 1);
+  assert.strictEqual(cdp.documentRequestSessions.get('doc-parent-first'), '');
+  listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.responseReceived', {
+    requestId: 'doc-parent-first',
+    type: 'Document',
+    response: { url: 'https://nested.example/parent-first', status: 200 },
+  });
+  listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.loadingFinished', { requestId: 'doc-parent-first' });
+  assert.strictEqual(cdp.inflight, 1, 'finishing dropped child duplicate does not decrement inflight');
+  assert.strictEqual(cdp.pendingRequests.size, 1);
+  listener({ tabId: 12 }, 'Network.responseReceived', {
+    requestId: 'doc-parent-first',
+    type: 'Document',
+    response: { url: 'https://nested.example/parent-first', status: 200 },
+  });
+  listener({ tabId: 12 }, 'Network.loadingFinished', { requestId: 'doc-parent-first' });
+  assert.strictEqual(cdp.inflight, 0);
+  assert.strictEqual(cdp.pendingRequests.size, 0);
+  const parentFirstRows = cdp.networkLogs.filter((row) => row.url === 'https://nested.example/parent-first');
+  assert.strictEqual(parentFirstRows.length, 1);
+  assert.strictEqual(parentFirstRows[0].status, 200);
+
+  listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.requestWillBeSent', {
+    requestId: 'doc-child-first',
+    type: 'Document',
+    request: { method: 'GET', url: 'https://nested.example/child-first' },
+  });
+  assert.strictEqual(cdp.inflight, 1);
+  assert.strictEqual(cdp.documentRequestSessions.get('doc-child-first'), 'grand-child');
+  listener({ tabId: 12 }, 'Network.requestWillBeSent', {
+    requestId: 'doc-child-first',
+    type: 'Document',
+    request: { method: 'GET', url: 'https://nested.example/child-first' },
+  });
+  assert.strictEqual(cdp.inflight, 1);
+  assert.strictEqual(
+    cdp.documentRequestSessions.get('doc-child-first'),
+    'grand-child',
+    'parent duplicate does not overwrite child session ownership',
+  );
+  listener({ tabId: 12 }, 'Network.responseReceived', {
+    requestId: 'doc-child-first',
+    type: 'Document',
+    response: { url: 'https://nested.example/child-first', status: 200 },
+  });
+  listener({ tabId: 12 }, 'Network.loadingFinished', { requestId: 'doc-child-first' });
+  assert.strictEqual(cdp.inflight, 1, 'finishing dropped parent duplicate does not decrement inflight');
+  assert.strictEqual(cdp.pendingRequests.size, 1);
+  listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.responseReceived', {
+    requestId: 'doc-child-first',
+    type: 'Document',
+    response: { url: 'https://nested.example/child-first', status: 200 },
+  });
+  listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.loadingFinished', { requestId: 'doc-child-first' });
+  assert.strictEqual(cdp.inflight, 0);
+  assert.strictEqual(cdp.pendingRequests.size, 0);
+  assert.strictEqual(cdp.documentRequestSessions.get('doc-child-first'), 'grand-child');
+  const childFirstRows = cdp.networkLogs.filter((row) => row.url === 'https://nested.example/child-first');
+  assert.strictEqual(
+    childFirstRows.length,
+    1,
+    'child-reported frame document request is not duplicated by the parent session',
+  );
+  assert.strictEqual(childFirstRows[0].status, 200);
 
   listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.requestWillBeSent', {
     requestId: 'sub-1',
