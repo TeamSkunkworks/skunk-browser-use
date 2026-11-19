@@ -6722,6 +6722,53 @@ async function testPageReading() {
     '카드번호 (filled, 19 chars)',
     'select read masks sensitive card option label and omits value',
   );
+  const sensitiveValueSelect = {
+    tagName: 'SELECT',
+    value: '계좌번호: 110-123-456789',
+    selectedOptions: [{ value: '계좌번호: 110-123-456789', label: 'Bank' }],
+    getAttribute(name) { return name === 'data-agy-ref' ? '5' : null; },
+  };
+  assert.strictEqual(
+    new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(sensitiveValueSelect)).text,
+    'Bank (value=계좌번호: (filled, 14 chars))',
+    'select read masks sensitive keyword value after =',
+  );
+  const digitCardValueSelect = {
+    tagName: 'SELECT',
+    value: '1234567890123456',
+    selectedOptions: [{ value: '1234567890123456', label: 'Visa' }],
+    getAttribute(name) { return name === 'data-agy-ref' ? '5' : null; },
+  };
+  assert.strictEqual(
+    new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(digitCardValueSelect)).text,
+    'Visa (value=(filled, 16 chars))',
+    'select read masks long digit-only option value',
+  );
+  const formattedAccountValueSelect = {
+    tagName: 'SELECT',
+    value: '110-123-456789',
+    selectedOptions: [{ value: '110-123-456789', label: 'Bank' }],
+    getAttribute(name) { return name === 'data-agy-ref' ? '5' : null; },
+  };
+  assert.strictEqual(
+    new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(formattedAccountValueSelect)).text,
+    'Bank (value=(filled, 14 chars))',
+    'select read masks formatted account-like option value',
+  );
+  const ordinaryNumericSelect = {
+    tagName: 'SELECT',
+    value: '2',
+    selectedOptions: [
+      { value: '2', label: 'Two' },
+      { value: '2026-11-19', label: 'Today' },
+    ],
+    getAttribute(name) { return name === 'data-agy-ref' ? '5' : null; },
+  };
+  assert.strictEqual(
+    new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(ordinaryNumericSelect)).text,
+    'Two (value=2), Today (value=2026-11-19)',
+    'select read keeps ordinary short numeric and date values visible',
+  );
   const button = {
     tagName: 'BUTTON',
     value: 'ignored',
