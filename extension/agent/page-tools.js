@@ -320,6 +320,12 @@ export function parseExtractedTableDetail(detail) {
   const body = detail.slice(firstNl + 1);
   const formatMatch = /\bformat=(tsv|json)\b/.exec(headerLine);
   if (!formatMatch) return null;
+  const tokens = headerLine.trim().split(/\s+/);
+  const hasCursor = tokens.some((t) => t.startsWith('cursor='));
+  const renderedOnly = tokens.includes('rendered_only') || tokens.includes('coverage=rendered_only');
+  const clipped = tokens.some((t) => t.startsWith('clipped='));
+  const reachedEnd = tokens[tokens.length - 1] === 'end';
+  const complete = reachedEnd && !hasCursor && !renderedOnly && !clipped;
   if (formatMatch[1] === 'json') {
     try {
       const parsed = JSON.parse(body);
@@ -327,16 +333,24 @@ export function parseExtractedTableDetail(detail) {
       return {
         headers: Array.isArray(parsed.headers) ? parsed.headers.map((c) => String(c ?? '')) : null,
         rows: parsed.rows.map((row) => (Array.isArray(row) ? row.map((c) => String(c ?? '')) : [])),
+        complete,
+        hasCursor,
+        renderedOnly,
+        clipped,
       };
     } catch {
       return null;
     }
   }
-  if (!body) return { headers: null, rows: [] };
+  if (!body) return { headers: null, rows: [], complete, hasCursor, renderedOnly, clipped };
   const lines = body.split('\n').map((line) => line.split('\t'));
   return {
     headers: lines[0] || null,
     rows: lines.slice(1),
+    complete,
+    hasCursor,
+    renderedOnly,
+    clipped,
   };
 }
 
@@ -344,7 +358,15 @@ export function parseReadDetail(detail) {
   if (typeof detail !== 'string' || !detail.startsWith('source=')) return null;
   const firstNl = detail.indexOf('\n');
   if (firstNl === -1) return null;
-  return { text: detail.slice(firstNl + 1) };
+  const headerLine = detail.slice(0, firstNl);
+  const tokens = headerLine.trim().split(/\s+/);
+  const hasCursor = tokens.some((t) => t.startsWith('cursor='));
+  const reachedEnd = tokens[tokens.length - 1] === 'end';
+  return {
+    text: detail.slice(firstNl + 1),
+    complete: reachedEnd && !hasCursor,
+    hasCursor,
+  };
 }
 
 export function formatDownloadContent(source, data, format) {

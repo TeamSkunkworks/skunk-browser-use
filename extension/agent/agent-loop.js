@@ -1962,6 +1962,10 @@ export class AgentLoop {
     followedEntry.reason = `페이지가 연 새 탭을 따라갔습니다 (${publicPageUrl(tab.url)}). 이전 페이지: ${publicPageUrl(snapshotBefore?.url)}`;
   }
 
+  clearDownloadSources() {
+    this.lastDownloadSources = { extract_table: null, read: null };
+  }
+
   moveTargetTab(tab) {
     if (this.targetTabId && this.targetTabId !== tab.id) {
       this.returnTabIds = this.returnTabIds.filter((id) => id !== tab.id);
@@ -1969,6 +1973,7 @@ export class AgentLoop {
     }
     this.targetTabId = tab.id;
     this.targetWindowId = tab.windowId;
+    this.clearDownloadSources();
   }
 
   ownsScheduledTab(tabId) {
@@ -1983,6 +1988,7 @@ export class AgentLoop {
     }
     this.targetTabId = tab.id;
     this.targetWindowId = tab.windowId;
+    this.clearDownloadSources();
     await this.deferDebugger(tab.id);
     await this.ensureAgentTabGroup(tab.id);
     this.history.push({
@@ -2262,10 +2268,7 @@ export class AgentLoop {
           maxLength: action.maxLength,
           ...frame,
         });
-        if (result?.ok) {
-          const parsed = parseReadDetail(result.detail);
-          if (parsed) this.lastDownloadSources.read = parsed;
-        }
+        this.lastDownloadSources.read = result?.ok ? parseReadDetail(result.detail) : null;
         return result;
       }
 
@@ -2278,10 +2281,7 @@ export class AgentLoop {
           format: action.format,
           ...frame,
         });
-        if (result?.ok) {
-          const parsed = parseExtractedTableDetail(result.detail);
-          if (parsed) this.lastDownloadSources.extract_table = parsed;
-        }
+        this.lastDownloadSources.extract_table = result?.ok ? parseExtractedTableDetail(result.detail) : null;
         return result;
       }
 
@@ -2322,6 +2322,12 @@ export class AgentLoop {
         if (!['csv', 'tsv', 'json', 'md'].includes(format)) return { ok: false, reason: 'bad_format' };
         const data = this.lastDownloadSources?.[source];
         if (!data) return { ok: false, reason: 'no_source_result' };
+        if (!data.complete) {
+          const detail = source === 'read'
+            ? 'incomplete source: read did not reach the end (has cursor). Read to the end or narrow the target ref before saving.'
+            : 'incomplete source: extract_table did not reach the end or was clipped. Read to the end or narrow the target before saving.';
+          return { ok: false, reason: 'incomplete_source', detail };
+        }
         const content = formatDownloadContent(source, data, format);
         if (content == null) return { ok: false, reason: 'bad_format' };
         if (utf8ByteLength(content) > MAX_DOWNLOAD_BYTES) return { ok: false, reason: 'size_limit_exceeded' };
@@ -2344,6 +2350,7 @@ export class AgentLoop {
             if (!String(error?.message || error).includes('Cannot find a next page in history')) throw error;
             return { ok: false, reason: 'no_history' };
           }
+          this.clearDownloadSources();
           return { ok: true, detail: 'back' };
         }
         if (go === 'forward') {
@@ -2354,10 +2361,12 @@ export class AgentLoop {
             if (!String(error?.message || error).includes('Cannot find a next page in history')) throw error;
             return { ok: false, reason: 'no_history' };
           }
+          this.clearDownloadSources();
           return { ok: true, detail: 'forward' };
         }
         if (go !== 'reload' || !chrome.tabs.reload) return { ok: false, reason: go === 'reload' ? 'tabs_unavailable' : 'bad_history' };
         await chrome.tabs.reload(tabId);
+        this.clearDownloadSources();
         return { ok: true, detail: 'reload' };
       }
 
@@ -2499,6 +2508,7 @@ export class AgentLoop {
           if (!this.isScheduled) await ignoreErrorAsync(() => chrome.tabs.update(next.id, { active: true }));
           this.targetTabId = next.id;
           this.targetWindowId = next.windowId;
+          this.clearDownloadSources();
           await this.deferDebugger(next.id);
           if (!this.isScheduled) await this.ensureAgentTabGroup(next.id);
           return { ok: true, detail: `closed ${id}; switched to ${next.id}` };
@@ -2518,6 +2528,7 @@ export class AgentLoop {
           return { ok: false, reason: 'tabs_unavailable' };
         }
         await chrome.tabs.update(tabId, { url: dest });
+        this.clearDownloadSources();
         return { ok: true };
       }
 

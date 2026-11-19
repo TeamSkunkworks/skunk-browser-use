@@ -20927,7 +20927,10 @@ async function testSaveDownloadAction() {
   const downloadedBlobs = [];
   globalThis.chrome = {
     ...previousChrome,
-    tabs: { get: async () => ({ id: 42, url: 'https://example.com/table?token=abc', title: 'Example Table' }) },
+    tabs: {
+      get: async () => ({ id: 42, url: 'https://example.com/table?token=abc', title: 'Example Table' }),
+      update: async (id, opts) => ({ id, windowId: 1, url: opts?.url || 'https://example.com' }),
+    },
   };
   globalThis.URL.createObjectURL = (blob) => {
     downloadedBlobs.push({ blob });
@@ -21047,6 +21050,86 @@ async function testSaveDownloadAction() {
 
     const directOversized = await cdp.saveDownload(42, { content: 'a'.repeat(MAX_DOWNLOAD_BYTES + 1), format: 'md' });
     assert.deepEqual(directOversized, { ok: false, reason: 'size_limit_exceeded' });
+
+    let nextTableDetail = 'source=page format=tsv rows=1-2 of 5 cursor=2.abc\nA\tB\n1\t2';
+    let nextReadDetail = 'source=page offset=0 length=5 cursor=5.xyz\nhello';
+    const completenessLoop = new AgentLoop({
+      cdpController: {
+        extractTable: async () => ({ ok: true, detail: nextTableDetail }),
+        readText: async () => ({ ok: true, detail: nextReadDetail }),
+        saveDownload: async () => {
+          throw new Error('should not save incomplete or cleared source');
+        },
+      },
+    });
+    completenessLoop.targetTabId = 42;
+
+    await completenessLoop.dispatchAction({ action: 'extract_table' }, null);
+    const cursorTableSave = await completenessLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null);
+    assert.strictEqual(cursorTableSave.ok, false);
+    assert.strictEqual(cursorTableSave.reason, 'incomplete_source');
+    assert.match(cursorTableSave.detail, /end|narrow/i);
+
+    nextTableDetail = 'source=page format=tsv rows=1-2 of 2 clipped=cells end\nA\tB\n1\t2';
+    await completenessLoop.dispatchAction({ action: 'extract_table' }, null);
+    const clippedCellsSave = await completenessLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null);
+    assert.strictEqual(clippedCellsSave.reason, 'incomplete_source');
+
+    nextTableDetail = 'source=page format=tsv rows=1-2 of 2 clipped=columns end\nA\tB\n1\t2';
+    await completenessLoop.dispatchAction({ action: 'extract_table' }, null);
+    const clippedColsSave = await completenessLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null);
+    assert.strictEqual(clippedColsSave.reason, 'incomplete_source');
+
+    nextTableDetail = 'source=page format=tsv rows=1-2 of 2 declared_rows=10 coverage=rendered_only warning=rendered_rows_only rendered_only\nA\tB\n1\t2';
+    await completenessLoop.dispatchAction({ action: 'extract_table' }, null);
+    const renderedOnlySave = await completenessLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null);
+    assert.strictEqual(renderedOnlySave.reason, 'incomplete_source');
+
+    await completenessLoop.dispatchAction({ action: 'read' }, null);
+    const cursorReadSave = await completenessLoop.dispatchAction({ action: 'save_download', source: 'read', format: 'md' }, null);
+    assert.strictEqual(cursorReadSave.ok, false);
+    assert.strictEqual(cursorReadSave.reason, 'incomplete_source');
+    assert.match(cursorReadSave.detail, /end|narrow/i);
+
+    await loop.dispatchAction({ action: 'extract_table' }, null);
+    await loop.dispatchAction({ action: 'read' }, null);
+    await loop.dispatchAction({ action: 'navigate', url: 'https://example.com/other' }, null);
+    assert.deepEqual(
+      await loop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null),
+      { ok: false, reason: 'no_source_result' },
+    );
+    assert.deepEqual(
+      await loop.dispatchAction({ action: 'save_download', source: 'read', format: 'md' }, null),
+      { ok: false, reason: 'no_source_result' },
+    );
+
+    let staleMode = false;
+    const staleAfterSuccessLoop = new AgentLoop({
+      cdpController: {
+        extractTable: async () => ({
+          ok: true,
+          detail: staleMode ? 'stale: the table changed' : 'source=page format=tsv rows=1-1 of 1 end\nH\nV',
+        }),
+        readText: async () => ({
+          ok: true,
+          detail: staleMode ? 'stale: the page changed' : 'source=page offset=0 length=2 end\nhi',
+        }),
+        saveDownload: async () => ({ ok: true, detail: 'ok' }),
+      },
+    });
+    await staleAfterSuccessLoop.dispatchAction({ action: 'extract_table' }, null);
+    await staleAfterSuccessLoop.dispatchAction({ action: 'read' }, null);
+    staleMode = true;
+    await staleAfterSuccessLoop.dispatchAction({ action: 'extract_table' }, null);
+    await staleAfterSuccessLoop.dispatchAction({ action: 'read' }, null);
+    assert.deepEqual(
+      await staleAfterSuccessLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null),
+      { ok: false, reason: 'no_source_result' },
+    );
+    assert.deepEqual(
+      await staleAfterSuccessLoop.dispatchAction({ action: 'save_download', source: 'read', format: 'md' }, null),
+      { ok: false, reason: 'no_source_result' },
+    );
   } finally {
     globalThis.chrome = previousChrome;
     globalThis.document = previousDocument;
