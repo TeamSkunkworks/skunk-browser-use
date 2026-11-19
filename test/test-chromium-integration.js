@@ -7022,6 +7022,7 @@ run('click_at: 1600x900 뷰포트에서 모델 스크린샷(scale 0.64) 이후 �
     assert.equal(cssClick.requestedY, 60);
     assert.equal(cssClick.cssX, 1440);
     assert.equal(cssClick.cssY, 60);
+    assert.equal(cssClick.detail, undefined);
     assert.equal(await page.evaluate(() => window.__btnClicks || 0), 1);
 
     const shot = await ctl.captureModelShot(TAB_ID);
@@ -7038,6 +7039,24 @@ run('click_at: 1600x900 뷰포트에서 모델 스크린샷(scale 0.64) 이후 �
     assert.equal(imageClick.requestedY, 38);
     assert.equal(imageClick.cssX, 1441);
     assert.equal(imageClick.cssY, 59);
+    assert.equal(imageClick.detail, 'image (922, 38) -> css (1441, 59)');
     assert.equal(await page.evaluate(() => window.__btnClicks || 0), 2);
+
+    const origSendCommand = ctl.sendCommand.bind(ctl);
+    ctl.sendCommand = async (target, method, params, timeoutMs) => {
+      if (method === 'Page.captureScreenshot') throw new Error('simulated capture failure');
+      return origSendCommand(target, method, params, timeoutMs);
+    };
+    const failedShot = await ctl.captureModelShot(TAB_ID);
+    ctl.sendCommand = origSendCommand;
+    assert.equal(failedShot, '');
+    assert.equal(ctl.getModelShotInfo(TAB_ID), null);
+
+    const postFailCssClick = await ctl.clickAt(TAB_ID, { x: 1440, y: 60 });
+    assert.equal(postFailCssClick.ok, true, JSON.stringify(postFailCssClick));
+    assert.equal(postFailCssClick.cssX, 1440);
+    assert.equal(postFailCssClick.cssY, 60);
+    assert.equal(postFailCssClick.detail, undefined);
+    assert.equal(await page.evaluate(() => window.__btnClicks || 0), 3);
   }),
 );

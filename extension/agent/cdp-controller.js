@@ -3,7 +3,7 @@ import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from './ignore-error
 import { createInteractionScope } from './interaction-scope.js';
 import { getPageFingerprintScript, PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
 import { ACTION_RESULT_CAP, capTextOnce, clampInt, clipText, countPdfPages, decodeBase64Pdf, formatSearchDetail, formatToolsDetail, MAX_PDF_BYTES, pageTextCapInline, sanitizePdfFilename, saveBlobToFile, sliceRead, sliceTable, textHelpersSource } from './page-tools.js';
-import { MODEL_SCREEN_JPEG_QUALITY, MODEL_SCREEN_MAX_SIDE } from './screen-capture.js';
+import { MODEL_SCREEN_JPEG_QUALITY, MODEL_SCREEN_MAX_SIDE, modelScreenFrameFits } from './screen-capture.js';
 import { createSecretVault, isSecretAllowedForUrl } from '../secret-values.js';
 
 export { PAGE_FINGERPRINT_SCRIPT };
@@ -3412,15 +3412,19 @@ export class CdpController {
     };
   }
 
+  clearModelShot(tabId) {
+    this.modelShots.delete(tabId);
+  }
+
   getModelShotInfo(tabId) {
-    return this.modelShots?.get(tabId) || null;
+    return this.modelShots.get(tabId) || null;
   }
 
   modelPointToCss(tabId, x, y) {
     if (!isClickCoordinate(x) || !isClickCoordinate(y)) return null;
     const nx = Number(x);
     const ny = Number(y);
-    const shot = this.modelShots?.get(tabId);
+    const shot = this.modelShots.get(tabId);
     const scale = Number.isFinite(shot?.scale) && shot.scale > 0 ? shot.scale : 1;
     return {
       requestedX: nx,
@@ -3432,6 +3436,7 @@ export class CdpController {
   }
 
   async captureModelShot(tabId) {
+    this.clearModelShot(tabId);
     return this.withSession(tabId, async (target) => {
       try {
         const meta = await this.#captureViewportMeta(target, MODEL_SCREEN_MAX_SIDE);
@@ -3443,7 +3448,7 @@ export class CdpController {
           clip: meta.clip,
         }, this.panelShotTimeoutMs);
         const data = shot?.data || '';
-        if (data) {
+        if (data && modelScreenFrameFits(data)) {
           this.modelShots.set(tabId, {
             scale: meta.imageScale,
             imageWidth: meta.imageWidth,
@@ -4474,8 +4479,8 @@ export class CdpController {
     }
   }
 
-  async dispatchClickInView(target, x, y, options = {}) {
-    const point = this.modelPointToCss(target?.tabId, x, y);
+  async dispatchClickInView(tabId, target, x, y, options = {}) {
+    const point = this.modelPointToCss(tabId, x, y);
     if (!point) return { ok: false, reason: 'bad_point' };
     const px = point.cssX;
     const py = point.cssY;
@@ -4493,8 +4498,12 @@ export class CdpController {
     }
     const result = await this.dispatchClick(target, px, py, options);
     if (!result?.ok) return result;
+    const detail = point.scale !== 1
+      ? `image (${point.requestedX}, ${point.requestedY}) -> css (${px}, ${py})`
+      : undefined;
     return {
       ...result,
+      ...(detail ? { detail } : {}),
       requestedX: point.requestedX,
       requestedY: point.requestedY,
       cssX: px,
@@ -4505,7 +4514,7 @@ export class CdpController {
   async click(tabId, { ref, frameId, sessionId, x, y, button, clickCount, modifiers }) {
     return this.withSession(tabId, async (target) => {
       if (!ref && x != null && y != null) {
-        return this.dispatchClickInView(target, x, y, { button, clickCount, modifiers });
+        return this.dispatchClickInView(tabId, target, x, y, { button, clickCount, modifiers });
       }
       const point = await this.resolveRefPoint(target, { ref, frameId, sessionId, rejectDisabled: true });
       if (!point.ok) return point;
@@ -4574,19 +4583,29 @@ export class CdpController {
       const result = await this.dispatchDrag(inputTarget, x1, y1, x2, y2);
       if (!result?.ok) return result;
       const coords = {};
+      const conversions = [];
       if (startPoint) {
         coords.requestedX = startPoint.requestedX;
         coords.requestedY = startPoint.requestedY;
         coords.cssX = startPoint.cssX;
         coords.cssY = startPoint.cssY;
+        if (startPoint.scale !== 1) {
+          conversions.push(`image (${startPoint.requestedX}, ${startPoint.requestedY}) -> css (${startPoint.cssX}, ${startPoint.cssY})`);
+        }
       }
       if (endPoint) {
         coords.requestedToX = endPoint.requestedX;
         coords.requestedToY = endPoint.requestedY;
         coords.toCssX = endPoint.cssX;
         coords.toCssY = endPoint.cssY;
+        if (endPoint.scale !== 1) {
+          conversions.push(`to image (${endPoint.requestedX}, ${endPoint.requestedY}) -> css (${endPoint.cssX}, ${endPoint.cssY})`);
+        }
       }
-      return Object.keys(coords).length ? { ...result, ...coords } : result;
+      const detail = conversions.length > 0
+        ? (result.detail ? `${result.detail} (${conversions.join(', ')})` : conversions.join(', '))
+        : result.detail;
+      return Object.keys(coords).length ? { ...result, ...(detail ? { detail } : {}), ...coords } : result;
     });
   }
 
@@ -4752,7 +4771,7 @@ export class CdpController {
   }
 
   async clickAt(tabId, { x, y }) {
-    return this.withSession(tabId, async (target) => this.dispatchClickInView(target, x, y));
+    return this.withSession(tabId, async (target) => this.dispatchClickInView(tabId, target, x, y));
   }
 
   async inspectPoint(tabId, { x, y }) {
