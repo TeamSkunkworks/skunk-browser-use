@@ -22959,6 +22959,7 @@ async function testAgentLoopResultSchemaRetryAbortAndError() {
     assert.strictEqual(throwFallback.success, true);
     assert.strictEqual(throwFallback.message, 'bad');
     assert.strictEqual(throwFallback.structured.ok, false);
+    assert.strictEqual(throwFallback.structured.reason, '재요청 실패: bridge down');
 
     let failedRespCalls = 0;
     const loopRetryFailed = new AgentLoop({ cdpController: fakeCdp, onStepLog: () => {}, onStatusChange: () => {} });
@@ -22978,6 +22979,7 @@ async function testAgentLoopResultSchemaRetryAbortAndError() {
     assert.strictEqual(failedRespFallback.success, true);
     assert.strictEqual(failedRespFallback.message, 'bad');
     assert.strictEqual(failedRespFallback.structured.ok, false);
+    assert.strictEqual(failedRespFallback.structured.reason, '재요청 실패: query failed');
 
     let budgetCalls = 0;
     const loopBudgetExhausted = new AgentLoop({ cdpController: fakeCdp, onStepLog: () => {}, onStatusChange: () => {} });

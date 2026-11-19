@@ -1447,7 +1447,7 @@ async function saveTurnToHistory(turn, { goal, isScheduled, shortcutId, turnData
 }
 
 function composerReplayPathFor(goal) {
-  if (!composerShortcut || goal !== composerShortcut.prompt) return null;
+  if (!composerShortcut || goal !== composerShortcut.prompt || composerShortcut.resultSchema) return null;
   return composerShortcut.replayPath;
 }
 
@@ -2435,7 +2435,7 @@ function describeShortcutMeta(item) {
   if (item.notifyOnChangeOnly === true) parts.push(t('sched.notifyChanges'));
   if (item.saveOnComplete === true) parts.push(t('sched.saveFile'));
   if (item.schedule?.enabled && item.allowRisky === true) parts.push(t('risk.scheduleAllowed'));
-  if (item.replayPath) parts.push(t('sched.meta.replay'));
+  if (item.replayPath && !item.resultSchema) parts.push(t('sched.meta.replay'));
   return parts.join(' · ');
 }
 
@@ -2873,7 +2873,7 @@ async function handleCreateShortcut() {
     return;
   }
   const resultSchema = parsedSchema.schema;
-  const replayPath = formReplay && formReplay.prompt === prompt ? formReplay.replayPath : null;
+  const replayPath = !resultSchema && formReplay && formReplay.prompt === prompt ? formReplay.replayPath : null;
   const sType = radioValue('schedType') || 'none';
   const scheduled = sType !== 'none';
   const runsGoal = schedRunsGoal(sType);

@@ -2180,6 +2180,11 @@ export class AgentLoop {
     return { success: false, reason: error };
   }
 
+  withRetryFailure(fallback, error) {
+    const message = this.secretVault.redact(typeof error === 'string' ? error : error?.message) || '알 수 없는 오류';
+    return { ...fallback, structured: { ...fallback.structured, reason: `재요청 실패: ${message}` } };
+  }
+
   async retryStructuredDone(snapshot, logs, repeatNote, initialAnswer, initialValidation, stepQueryOptions = {}) {
     const fallback = {
       answer: initialAnswer,
@@ -2205,7 +2210,7 @@ export class AgentLoop {
       if (this.isStopped || this.pauseRequested || e?.aborted || e?.outcome === 'stopped') {
         throw e;
       }
-      return fallback;
+      return this.withRetryFailure(fallback, e);
     }
     if (this.stepMetric) {
       this.stepMetric.queryMs += Date.now() - queryStartedAt;
@@ -2217,7 +2222,7 @@ export class AgentLoop {
     if (this.isStopped) return { stopped: true };
     if (!retryResponse?.success) {
       if (retryResponse?.paused) return { paused: true };
-      return fallback;
+      return this.withRetryFailure(fallback, retryResponse?.error);
     }
     const retryAction = retryResponse.action;
     if (retryAction?.action?.toLowerCase() !== 'done') return fallback;
