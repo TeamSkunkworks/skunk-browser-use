@@ -4,7 +4,6 @@ import { outcomeLabel } from './run-history.js';
 
 const STATE_DOT_CLASS = Object.freeze({ ok: 'online', warn: 'warning', fail: 'offline', skip: '' });
 const BUDGET_WARN_RATIO = 0.8;
-const SUCCESS_OUTCOME = 'done';
 const LOGIN_FAILURE_KEYS = Object.freeze({
   notLoggedIn: ['diag.login.notLoggedIn', 'diag.login.guidance'],
   timeout: ['diag.login.timeout', 'diag.login.timeoutGuidance'],
@@ -96,11 +95,7 @@ function budgetRow({ status, manual }, tokenBudget) {
     return row('budget', 'skip', t('diag.budget.noUsage', { budget: formatTokenCount(tokenBudget) }));
   }
   const value = t('diag.budget.used', { used: formatTokenCount(used), budget: formatTokenCount(tokenBudget) });
-  if (used >= tokenBudget) {
-    return manual.outcome === SUCCESS_OUTCOME
-      ? row('budget', 'warn', value, t('diag.budget.doneAtLimitGuidance'))
-      : row('budget', 'fail', value, t('diag.budget.exceededGuidance'));
-  }
+  if (used >= tokenBudget) return row('budget', 'warn', value, t('diag.budget.atLimitGuidance'));
   if (used >= tokenBudget * BUDGET_WARN_RATIO) return row('budget', 'warn', value, t('diag.budget.nearGuidance'));
   return row('budget', 'ok', value);
 }
@@ -115,7 +110,8 @@ export async function runConnectionDiagnostics({
   force = false,
 }) {
   const connected = await connectBridge(bridgeClient, connect);
-  const status = connected ? await checkStatus({ force }) : undefined;
+  let status = connected ? await checkStatus({ force }) : undefined;
+  if (connected && !status) status = await checkStatus({ force: false });
   const [token, run] = await Promise.all([
     tokenRow(bridgeClient, fetchBridgeToken, connected),
     readRuns(historyStore),

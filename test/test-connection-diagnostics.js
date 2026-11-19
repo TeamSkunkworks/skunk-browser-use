@@ -197,7 +197,19 @@ test('fails both agy rows when the status check returns nothing', async () => {
   assert.equal(rows.agyLogin.state, 'fail');
 });
 
-test('warns near the token budget and fails at or over it when the run did not finish', async () => {
+test('reads the agy status again when a newer check overlapped the first one', async () => {
+  const calls = [];
+  const checkStatus = async (options) => {
+    calls.push(options);
+    return options.force ? undefined : readyStatus();
+  };
+  const rows = byKey(await run({ checkStatus, force: true }));
+  assert.deepEqual(calls, [{ force: true }, { force: false }]);
+  assert.equal(rows.agyPath.state, 'ok');
+  assert.equal(rows.agyLogin.state, 'ok');
+});
+
+test('warns near the token budget and at or over it without failing the budget row', async () => {
   const budgetState = (totalTokens, outcome = 'error') => run({
     tokenBudget: 10000,
     historyStore: historyStore({ entries: [runEntry({ totalTokens, lastTurnTokens: totalTokens, outcome })] }),
@@ -206,10 +218,10 @@ test('warns near the token budget and fails at or over it when the run did not f
   assert.equal(await budgetState(7999), 'ok');
   assert.equal(await budgetState(8000), 'warn');
   assert.equal(await budgetState(9999), 'warn');
-  assert.equal(await budgetState(10000), 'fail');
+  assert.equal(await budgetState(10000), 'warn');
 });
 
-test('warns instead of failing when a finished run reached the budget', async () => {
+test('warns when a finished run reached the budget', async () => {
   const budgetRow = (totalTokens) => run({
     tokenBudget: 10000,
     historyStore: historyStore({ entries: [runEntry({ totalTokens, lastTurnTokens: totalTokens, outcome: 'done' })] }),
@@ -217,7 +229,7 @@ test('warns instead of failing when a finished run reached the budget', async ()
 
   const atBudget = await budgetRow(10000);
   assert.equal(atBudget.state, 'warn');
-  assert.equal(atBudget.guidance, t('diag.budget.doneAtLimitGuidance'));
+  assert.equal(atBudget.guidance, t('diag.budget.atLimitGuidance'));
   assert.equal((await budgetRow(12000)).state, 'warn');
 });
 
