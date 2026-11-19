@@ -652,7 +652,53 @@ export function maskSensitiveText(text) {
   return `(filled, ${text.length} chars)`;
 }
 
-const DATE_TIME_VALUE_RE = /^(?:\d{4}([-/.])(?:0?[1-9]|1[0-2])\1(?:0?[1-9]|[12]\d|3[01])(?:[Tt ](?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,9})?)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?)?|(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,9})?)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?)$/;
+const DATE_PART_RE = /^(?:\d{4}([-/.])(?:1[0-2]|0?[1-9])\1(?:[12]\d|3[01]|0?[1-9])(?!\d)|(?:1[0-2]|0?[1-9])([-/.])(?:[12]\d|3[01]|0?[1-9])\2\d{4}(?!\d)|(?:[12]\d|3[01]|0?[1-9])([-/.])(?:1[0-2]|0?[1-9])\3\d{4}(?!\d))/;
+const TIME_PART_RE = /^(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,9})?)?(?!\d)/;
+const TIMEZONE_PART_RE = /^(?:(?:\s*(?:[Zz](?![A-Za-z0-9])|[+-](?:[01]\d|2[0-3]):?[0-5]\d(?!\d)))|(?:\s+(?!to(?:\s|$))[A-Za-z]{2,6}(?![A-Za-z0-9]))|(?:\s*\([A-Za-z_]+(?:\/[A-Za-z_-]+)+\)))/;
+const RANGE_SEP_RE = /^(?:\s*[-~@]\s*|\s+to\s+)/i;
+
+function consumeDateTimeWithTz(str) {
+  let rest = null;
+  const dateMatch = DATE_PART_RE.exec(str);
+  if (dateMatch) {
+    rest = str.slice(dateMatch[0].length);
+    if (!/^[Tt ]/.test(rest)) return rest;
+    const timeMatch = TIME_PART_RE.exec(rest.slice(1));
+    if (!timeMatch) return rest;
+    rest = rest.slice(1 + timeMatch[0].length);
+  } else {
+    const timeMatch = TIME_PART_RE.exec(str);
+    if (!timeMatch) return null;
+    rest = str.slice(timeMatch[0].length);
+  }
+  const tzMatch = TIMEZONE_PART_RE.exec(rest);
+  if (tzMatch) {
+    rest = rest.slice(tzMatch[0].length);
+  }
+  return rest;
+}
+
+function isExemptDateTimeValue(normalized) {
+  let rest = consumeDateTimeWithTz(normalized);
+  if (rest === null) return false;
+  if (rest) {
+    const sepMatch = RANGE_SEP_RE.exec(rest);
+    if (sepMatch) {
+      const afterSecond = consumeDateTimeWithTz(rest.slice(sepMatch[0].length));
+      if (afterSecond === null) return false;
+      rest = afterSecond;
+    }
+  }
+  if (rest) {
+    const parenDate = /^\s*\(([^)]+)\)$/.exec(rest);
+    if (!parenDate) return false;
+    const inner = parenDate[1].trim();
+    const innerMatch = DATE_PART_RE.exec(inner);
+    if (!innerMatch || innerMatch[0].length !== inner.length) return false;
+    rest = '';
+  }
+  return rest === '';
+}
 
 export function hasLongDigitRun(value) {
   const normalized = String(value || '')
@@ -670,7 +716,7 @@ export function hasLongDigitRun(value) {
     .replace(/\s+/g, ' ')
     .replace(/[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g, '-')
     .trim();
-  if (DATE_TIME_VALUE_RE.test(normalized)) return false;
+  if (isExemptDateTimeValue(normalized)) return false;
   const digitRuns = normalized.match(/\d+(?:[^\p{L}\d]+\d+)*/gu) || [];
   return digitRuns.some((run) => run.replace(/\D+/g, '').length >= 10);
 }
@@ -1259,7 +1305,7 @@ export function areaLayoutHelpersSource() {
 }
 
 export function labelHelpersSource(secretValues = []) {
-  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, pseudoTextOf, hiddenStyle, parentNodeOf, childNodesOf, hiddenElement, skippedElement, visibilityHidden, isEmbeddedValueControl, flatTextOf, nameContentOf, nameTextOf, nodeLabel, labelScope, accessibleName, accessibleNameOf, sensitiveFieldFlags, isDesignModeEditor, isEditableElement, isValueControl, isActionControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, secretFieldIdentity, matchesSecretFieldIdentity, matchesStoredSecret, sensitiveValueFlags, isSensitiveValue, sensitiveControlFlags, isSensitiveValueControl, sensitiveTextAncestorFlags, hasInheritedSensitiveAncestor, hasSensitivePlainTextKeyword, maskSensitiveText, maskSensitivePlainText, hasLongDigitRun, maskSelectValue, maskSelectOptionLabel, resolvedHrefOf, resolvedFormActionOf, imageMapHostOf, areaRectOf, elementRectOf];
+  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, pseudoTextOf, hiddenStyle, parentNodeOf, childNodesOf, hiddenElement, skippedElement, visibilityHidden, isEmbeddedValueControl, flatTextOf, nameContentOf, nameTextOf, nodeLabel, labelScope, accessibleName, accessibleNameOf, sensitiveFieldFlags, isDesignModeEditor, isEditableElement, isValueControl, isActionControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, secretFieldIdentity, matchesSecretFieldIdentity, matchesStoredSecret, sensitiveValueFlags, isSensitiveValue, sensitiveControlFlags, isSensitiveValueControl, sensitiveTextAncestorFlags, hasInheritedSensitiveAncestor, hasSensitivePlainTextKeyword, maskSensitiveText, maskSensitivePlainText, consumeDateTimeWithTz, isExemptDateTimeValue, hasLongDigitRun, maskSelectValue, maskSelectOptionLabel, resolvedHrefOf, resolvedFormActionOf, imageMapHostOf, areaRectOf, elementRectOf];
   return [
     textHelpersSource(),
     `const SECRET_INPUT_ATTRIBUTE = ${JSON.stringify(SECRET_INPUT_ATTRIBUTE)};`,
@@ -1268,7 +1314,10 @@ export function labelHelpersSource(secretValues = []) {
     `const SENSITIVE_CJK_KEYWORDS = ${JSON.stringify(SENSITIVE_CJK_KEYWORDS)};`,
     `const SENSITIVE_PLAIN_TEXT_KEYWORDS = ${JSON.stringify(SENSITIVE_PLAIN_TEXT_KEYWORDS)};`,
     `const SECRET_VALUE_MIN_LENGTH = ${JSON.stringify(SECRET_VALUE_MIN_LENGTH)};`,
-    `const DATE_TIME_VALUE_RE = ${DATE_TIME_VALUE_RE};`,
+    `const DATE_PART_RE = ${DATE_PART_RE};`,
+    `const TIME_PART_RE = ${TIME_PART_RE};`,
+    `const TIMEZONE_PART_RE = ${TIMEZONE_PART_RE};`,
+    `const RANGE_SEP_RE = ${RANGE_SEP_RE};`,
     `const storedSecretValues = ${secretValues.length ? JSON.stringify(secretValues) : 'null'};`,
     fns.map((fn) => fn.toString()).join('\n'),
   ].join('\n');

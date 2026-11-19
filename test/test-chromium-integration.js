@@ -7813,6 +7813,87 @@ run('select 요소의 read { ref }와 snapshot은 PUA·Hangul filler·Braille bl
     }
   }));
 
+run('select 요소의 read { ref }와 snapshot은 날짜·시간 범위와 시간대 표기는 유지하고 여분 숫자·카드번호·가격 범위·전화번호는 마스킹한다 (#1132)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const visibleValues = [
+      ['range-hm', '2026-11-19 10:00 ~ 11:00'],
+      ['dt-kst', '2026/11/19 10:00:00 KST'],
+      ['dt-iana', '2026-11-19 10:00 (Asia/Seoul)'],
+      ['dt-offset', '2026-11-19 10:00 +09:00'],
+      ['date-dash', '2026-11-19 - 2026-11-22'],
+      ['date-dot-dash', '2026.11.19 - 2026.11.20'],
+      ['date-dot-tilde', '2026.11.19 ~ 2026.11.25'],
+      ['date-at-time', '11/19/2026 @ 10:00'],
+      ['time-paren-date', '10:00 ~ 12:00 (2026-11-19)'],
+    ];
+    const maskedValues = [
+      ['leak-date', '41111111 2026-11-19 1111'],
+      ['leak-time', '411111 10:00 111111'],
+      ['card-dash', '4111-1111-1111-1111'],
+      ['price-range', '10000 ~ 20000'],
+      ['phone-seoul', '(02) 1234-5678'],
+      ['date-dash-digits', '2026-11-19-1234'],
+      ['tz-without-time', '2026-11-19 +0900'],
+    ];
+
+    const singleSelects = [...visibleValues, ...maskedValues]
+      .map(([id, val]) => `<select id="${id}" aria-label="${id}"><option value="${val}" selected>${val}</option></select>`)
+      .join('\n');
+    const buildOptions = (items) => items
+      .map(([, val], idx) => `<option value="${val}"${idx === 0 ? ' selected' : ''}>${val}</option>`)
+      .join('\n');
+    const visibleFirst = visibleValues.slice(0, 8);
+    const visibleRest = visibleValues.slice(8);
+
+    await page.setContent(`
+      ${singleSelects}
+      <select id="snap-visible" aria-label="SnapVisible">${buildOptions(visibleFirst)}</select>
+      <select id="snap-visible-2" aria-label="SnapVisible2">${buildOptions(visibleRest)}</select>
+      <select id="snap-masked" aria-label="SnapMasked">${buildOptions(maskedValues)}</select>
+    `);
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refById = (id) => snapshot.interactiveElements.find((el) => el.id === id)?.ref;
+
+    for (const [id, val] of visibleValues) {
+      const readRes = await ctl.readText(TAB_ID, { ref: refById(id) });
+      assert.equal(readRes.ok, true, JSON.stringify(readRes));
+      assert.ok(readRes.detail.endsWith(`\n${val}`), `${id}: ${readRes.detail}`);
+    }
+
+    for (const [id, val] of maskedValues) {
+      const readRes = await ctl.readText(TAB_ID, { ref: refById(id) });
+      assert.equal(readRes.ok, true, JSON.stringify(readRes));
+      assert.ok(readRes.detail.endsWith(`\n(filled, ${val.length} chars)`), `${id}: ${readRes.detail}`);
+    }
+
+    const snapVisible = snapshot.interactiveElements.find((el) => el.id === 'snap-visible');
+    assert.ok(snapVisible, JSON.stringify(snapshot.interactiveElements));
+    assert.equal(snapVisible.value, visibleFirst[0][1]);
+    assert.deepEqual(snapVisible.options, visibleFirst.map(([, val]) => val));
+
+    const snapVisible2 = snapshot.interactiveElements.find((el) => el.id === 'snap-visible-2');
+    assert.ok(snapVisible2, JSON.stringify(snapshot.interactiveElements));
+    assert.equal(snapVisible2.value, visibleRest[0][1]);
+    assert.deepEqual(snapVisible2.options, visibleRest.map(([, val]) => val));
+
+    const snapMasked = snapshot.interactiveElements.find((el) => el.id === 'snap-masked');
+    assert.ok(snapMasked, JSON.stringify(snapshot.interactiveElements));
+    assert.equal(snapMasked.value, `(filled, ${maskedValues[0][1].length} chars)`);
+    assert.deepEqual(
+      snapMasked.options,
+      maskedValues.map(([, val]) => `(filled, ${val.length} chars)`),
+    );
+
+    const formatted = formatObservationLines(snapshot.interactiveElements);
+    for (const [, val] of visibleValues) {
+      assert.ok(formatted.includes(val), formatted);
+    }
+    for (const [, val] of maskedValues) {
+      assert.ok(!formatted.includes(val), formatted);
+    }
+  }));
+
 run('scroll { ref }가 슬롯된 라이트 DOM 요소에서 shadow 안의 스크롤러를 움직이고 창은 유지한다 (#825)', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent(`
