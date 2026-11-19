@@ -726,12 +726,7 @@ export class AgentLoop {
     }
     if (this.mcpGoal || !shouldSendModelFrame({ enabled: this.screenToModel, framesSent: this.modelFrames })) return undefined;
     const data = await ignoreErrorAsync(() => this.cdpController.captureModelShot(this.targetTabId), '');
-    if (!modelScreenFrameFits(data)) {
-      if (typeof this.cdpController?.clearModelShot === 'function') {
-        this.cdpController.clearModelShot(this.targetTabId);
-      }
-      return undefined;
-    }
+    if (!modelScreenFrameFits(data)) return undefined;
     this.modelFrames += 1;
     return { mimeType: 'image/jpeg', data };
   }

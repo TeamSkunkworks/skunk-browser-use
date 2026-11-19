@@ -120,7 +120,7 @@ test('captureModelShot scales clip by devicePixelRatio so physical output stays 
     y: 2000,
     width: 1280,
     height: 800,
-    scale: MODEL_SCREEN_MAX_SIDE / (1280 * 2),
+    scale: MODEL_SCREEN_MAX_SIDE / 1280,
   });
 
   calls.length = 0;
@@ -131,7 +131,7 @@ test('captureModelShot scales clip by devicePixelRatio so physical output stays 
   dprResponse = Promise.reject(new Error('eval failed'));
   await ctl.captureModelShot(7);
   const fallbackCall = calls.find((call) => call.method === 'Page.captureScreenshot');
-  assert.equal(fallbackCall.params.clip.scale, MODEL_SCREEN_MAX_SIDE / (1280 * 2));
+  assert.equal(fallbackCall.params.clip.scale, MODEL_SCREEN_MAX_SIDE / 1280);
 
   calls.length = 0;
   metricsResponse = {
@@ -141,5 +141,5 @@ test('captureModelShot scales clip by devicePixelRatio so physical output stays 
   dprResponse = Promise.resolve({ result: { value: 2 } });
   await ctl.captureModelShot(7);
   const smallCall = calls.find((call) => call.method === 'Page.captureScreenshot');
-  assert.equal(smallCall.params.clip.scale, 1);
+  assert.equal(smallCall.params.clip.scale, 2);
 });

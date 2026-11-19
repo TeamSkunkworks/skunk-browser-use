@@ -1,4 +1,5 @@
 import { areaLayoutHelpersSource, clearAgyRefs, CLIPPED_ELEMENTS_NOTE, COLLAPSED_ELEMENTS_NOTE, collectCustomElements, composePageTextSource, controlDisabled, CUSTOM_GRID_ROLES, CUSTOM_INTERACTIVE_ROLES, customRoleCountExpression, customRolePagePrelude, describedCustomRole, FRAME_TEXT_LIMIT, frameTextBlock, getFrameContextScript, getSnapshotScript, INTERACTIVE_QUERY, labelHelpersSource, PDF_VIEWER_NOTE, pageModalHelpersSource, redactSensitiveBodyText, SECRET_INPUT_ATTRIBUTE, stripPrivateUse, viewportGapOf } from './dom-snapshot.js';
+import { bytesFromBase64, jpegPixelSize } from './gif-frames.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from './ignore-error.js';
 import { createInteractionScope } from './interaction-scope.js';
 import { getPageFingerprintScript, PAGE_FINGERPRINT_SCRIPT } from './page-fingerprint.js';
@@ -17,6 +18,15 @@ function logIgnored(error) {
 
 function isContextLostError(error) {
   return /Cannot find context with specified id|Execution context was destroyed|Cannot find default execution context/i.test(String(error?.message || ''));
+}
+
+function decodedJpegSize(data) {
+  if (typeof data !== 'string' || !data) return null;
+  try {
+    return jpegPixelSize(bytesFromBase64(data));
+  } catch {
+    return null;
+  }
 }
 
 function isEvaluationError(error) {
@@ -3441,18 +3451,35 @@ export class CdpController {
       try {
         const meta = await this.#captureViewportMeta(target, MODEL_SCREEN_MAX_SIDE);
         if (!meta) return '';
-        const shot = await this.sendCommand(target, 'Page.captureScreenshot', {
-          format: 'jpeg',
-          quality: MODEL_SCREEN_JPEG_QUALITY,
-          captureBeyondViewport: false,
-          clip: meta.clip,
-        }, this.panelShotTimeoutMs);
-        const data = shot?.data || '';
+        const capture = async (scale) => {
+          const shot = await this.sendCommand(target, 'Page.captureScreenshot', {
+            format: 'jpeg',
+            quality: MODEL_SCREEN_JPEG_QUALITY,
+            captureBeyondViewport: false,
+            clip: { ...meta.clip, scale },
+          }, this.panelShotTimeoutMs);
+          return shot?.data || '';
+        };
+        let data = await capture(meta.imageScale);
+        let size = decodedJpegSize(data);
+        if (size && Math.max(size.width, size.height) > MODEL_SCREEN_MAX_SIDE) {
+          const adjustedScale = meta.imageScale * (MODEL_SCREEN_MAX_SIDE / Math.max(size.width, size.height));
+          const retried = await capture(adjustedScale);
+          if (retried) {
+            data = retried;
+            size = decodedJpegSize(data);
+          }
+        }
         if (data && modelScreenFrameFits(data)) {
+          const imageWidth = size ? size.width : meta.imageWidth;
+          const imageHeight = size ? size.height : meta.imageHeight;
+          const actualScale = size
+            ? (size.width >= size.height ? size.width / meta.viewportWidth : size.height / meta.viewportHeight)
+            : meta.imageScale;
           this.modelShots.set(tabId, {
-            scale: meta.imageScale,
-            imageWidth: meta.imageWidth,
-            imageHeight: meta.imageHeight,
+            scale: actualScale,
+            imageWidth,
+            imageHeight,
             viewportWidth: meta.viewportWidth,
             viewportHeight: meta.viewportHeight,
           });
