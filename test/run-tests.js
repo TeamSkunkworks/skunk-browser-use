@@ -11,7 +11,7 @@ import WebSocket from 'ws';
 
 import http from 'http';
 import { startBridge, summarizeTurnMetrics, isAllowedHost, DEFAULT_EXTENSION_ID, tokensMatch, maskToken, getOrCreateSharedToken, closeAllSessions, rememberSession, closeSession, armIdleClose, sessions, wss, installBridgeShutdown, extractWsToken, isAllowedExtensionOrigin, getAllowedExtensionOrigins, setSessionFactory, resetSessionFactory, askSession, armStandbySession, closeStandbySession, standbySessions, STANDBY_IDLE_LIMIT_MS } from '../bridge/server.js';
-import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, logFailureLines, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree, PAGE_LOG_LIMIT, stripAnsi } from '../bridge/agy-client.js';
+import { checkAgyStatus, getAgyStatus, resetAgyStatusCache, invalidateAgyStatusCache, isAgyLoginFailure, cachedAvailableModels, extractAndValidateAction, actionSchemaFor, buildObservation, buildSessionPreamble, logFailureLines, THREAD_GOAL_LENGTH, THREAD_RESULT_LENGTH, formatLastActionResult, parseAvailableModels, parseStreamLine, actionFromResultEvent, reasoningFromStreamEvent, findAgyPath, agyLaunch, spawnAgy, killProcessTree, PAGE_LOG_LIMIT, stripAnsi, pageIdentities } from '../bridge/agy-client.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from '../extension/agent/ignore-error.js';
 import { buildFocusAndSelectScript, buildSettleScript, buildSettleWatchScript, buildSettleReadScript, buildSettleStopScript, buildReadValueScript, buildHoverScript, buildScrollRefScript, buildSmartScrollScript, buildResolveAndClickScript, buildFormInputScript, buildFindScript, buildPageScript, buildReadTextScript, buildWaitProbeScript, buildFileInputScript, buildFindSearchScript, buildSiteToolScript, flattenFrameTree, formatConsoleRow, networkIsQuiet, hiddenSettleDelayMs, requestBlocksSettle, shouldReadChildFrame, redactNetUrl, isAbsolutePath, findUploadAcceptMismatch, isUploadPathAllowed, PAGE_FINGERPRINT_SCRIPT, CdpController, keyDescriptor, modifierBits, splitKeyCombo, MAX_CHILD_FRAMES, MAX_BLANK_FRAME_PROBES, MAX_FRAME_CONCURRENCY, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp-controller.js';
 import { encodeGif } from '../extension/agent/gif-encoder.js';
@@ -179,6 +179,7 @@ function testRedactNetUrl() {
   // 3. Malformed/invalid URL triggering catch block (fallback string splitting on ?)
   assert.strictEqual(redactNetUrl('not_a_url?token=secret#x'), 'not_a_url');
   assert.strictEqual(redactNetUrl('/relative/path?key=val'), '/relative/path');
+  assert.strictEqual(redactNetUrl('/relative/path#frag'), '/relative/path');
   assert.strictEqual(redactNetUrl('https://user:pass@exa mple.com/path?token=secret'), 'https:');
   assert.strictEqual(redactNetUrl('https://user:pass@example.com:99999/path#token=secret'), 'https:');
   assert.strictEqual(redactNetUrl('\0 \tDa\nta://[secret'), 'data:');
@@ -18156,6 +18157,108 @@ async function testUnreadChildFrameDoesNotCacheSnapshot() {
   console.log('✓ Transient child frame read failures skip cache while structural unreadable and post-read cap-only skips still cache.');
 }
 
+async function testUnreadFrameUrlQueryFragmentRedaction() {
+  const ctl = new CdpController();
+  ctl.session = { tabId: 1, target: { tabId: 1 }, rootFrameId: 'main' };
+  let mode = 'unreadable';
+  let crossOriginHints = [];
+
+  ctl.sendCommand = async (target, method, params) => {
+    if (method === 'Page.getFrameTree') {
+      const childFrames = mode === 'visited-zero'
+        ? []
+        : [{
+          frame: {
+            id: 'child-0',
+            parentId: 'main',
+            url: mode === 'same-origin-match'
+              ? 'https://main.example/widget?access_token=SECRET123#frag'
+              : 'https://frame-0.example/widget?access_token=SECRET123#frag',
+          },
+          childFrames: [],
+        }];
+      return { frameTree: { frame: { id: 'main', url: 'https://main.example/' }, childFrames } };
+    }
+    if (method === 'Page.createIsolatedWorld') {
+      if (mode === 'unreadable' && params?.frameId === 'child-0') throw new Error('Cannot find context');
+      return { executionContextId: params?.frameId === 'child-0' ? 10 : 1 };
+    }
+    return {};
+  };
+  ctl.frameContext = async () => (mode === 'clipping-unknown' ? { x: 0, y: 0, clippingUnknown: true } : { x: 0, y: 0 });
+  ctl.evaluate = async (target, expression, options = {}) => {
+    if (expression.includes('const request =')) return { ok: true, tools: [] };
+    if (expression.includes('inPageSnapshot')) {
+      if (options.contextId === 10) {
+        if (mode === 'job-failed') throw new Error('frame read error');
+        return {
+          url: mode === 'same-origin-match'
+            ? 'https://main.example/widget?access_token=SECRET123#frag'
+            : 'https://frame-0.example/widget?access_token=SECRET123#frag',
+          interactiveElements: [{ ref: 100, text: 'frame-btn', tag: 'button' }],
+          visibleText: 'frame body',
+        };
+      }
+      return {
+        url: 'https://main.example/',
+        interactiveElements: [{ ref: 1, text: 'main-btn', tag: 'button' }],
+        visibleText: 'main',
+        crossOriginFrames: crossOriginHints,
+      };
+    }
+    return { fingerprint: 'main', roleCandidateCount: 0, needsExternalFrames: false, url: 'https://main.example/', externalFrameUrls: [] };
+  };
+
+  const assertRedacted = (snapshot, expectedUrl) => {
+    assert.deepStrictEqual(snapshot.unreadFrames, [expectedUrl]);
+    assert.ok(snapshot.overflowNote.includes(expectedUrl), snapshot.overflowNote);
+    assert.ok(!snapshot.overflowNote.includes('access_token'), snapshot.overflowNote);
+    assert.ok(!snapshot.overflowNote.includes('SECRET123'), snapshot.overflowNote);
+    assert.ok(!snapshot.overflowNote.includes('#frag'), snapshot.overflowNote);
+    const identity = pageIdentities({
+      url: snapshot.url,
+      interactiveElements: snapshot.interactiveElements,
+      snapshotText: snapshot.visibleText,
+      overflowNote: snapshot.overflowNote,
+    });
+    assert.ok(identity.elements.includes(expectedUrl), identity.elements);
+    assert.ok(!identity.elements.includes('access_token'), identity.elements);
+    assert.ok(!identity.elements.includes('SECRET123'), identity.elements);
+    assert.ok(!identity.elements.includes('#frag'), identity.elements);
+  };
+
+  assertRedacted(await ctl.captureSnapshot(1, { tabId: 1 }), 'https://frame-0.example/widget');
+
+  mode = 'job-failed';
+  ctl.cachedSnapshot = null;
+  ctl.cachedFingerprint = '';
+  assertRedacted(await ctl.captureSnapshot(1, { tabId: 1 }), 'https://frame-0.example/widget');
+
+  mode = 'clipping-unknown';
+  ctl.cachedSnapshot = null;
+  ctl.cachedFingerprint = '';
+  assertRedacted(await ctl.captureSnapshot(1, { tabId: 1 }), 'https://frame-0.example/widget');
+
+  mode = 'visited-zero';
+  crossOriginHints = ['https://blocked.example/embed?access_token=SECRET123#frag'];
+  ctl.cachedSnapshot = null;
+  ctl.cachedFingerprint = '';
+  const hintSnap = await ctl.captureSnapshot(1, { tabId: 1 });
+  assertRedacted(hintSnap, 'https://blocked.example/embed');
+  assert.deepStrictEqual(hintSnap.crossOriginFrames, ['https://blocked.example/embed']);
+
+  mode = 'same-origin-match';
+  crossOriginHints = ['https://main.example/widget?access_token=SECRET123#frag'];
+  ctl.cachedSnapshot = null;
+  ctl.cachedFingerprint = '';
+  const matchedSnap = await ctl.captureSnapshot(1, { tabId: 1 });
+  assert.equal(matchedSnap.unreadFrames, undefined);
+  assert.ok(matchedSnap.interactiveElements.some((el) => el.text === 'frame-btn'));
+  assert.deepStrictEqual(matchedSnap.crossOriginFrames, ['https://main.example/widget']);
+
+  console.log('✓ Unread frame labels redact query strings and fragments across snapshot paths without breaking cross-origin matching.');
+}
+
 async function testParallelChildFrameReadingAndDeterministicOrder() {
   console.log('\n[TEST] Cross-origin child frames read in parallel with concurrency cap, deterministic ordering, and time budget (#584)...');
 
@@ -18834,8 +18937,8 @@ async function testQueryDistinctCrossOriginFrames() {
     snapshot.interactiveElements.map((el) => el.text),
     Array.from({ length: MAX_CHILD_FRAMES }, (_, index) => `Frame button ${index}`),
   );
-  assert.deepEqual(snapshot.unreadFrames, [frameUrl(MAX_CHILD_FRAMES)]);
-  assert.ok(snapshot.overflowNote.includes(`읽지 못한 프레임: ${frameUrl(MAX_CHILD_FRAMES)}`), snapshot.overflowNote);
+  assert.deepEqual(snapshot.unreadFrames, [redactNetUrl(frameUrl(MAX_CHILD_FRAMES))]);
+  assert.ok(snapshot.overflowNote.includes(`읽지 못한 프레임: ${redactNetUrl(frameUrl(MAX_CHILD_FRAMES))}`), snapshot.overflowNote);
 
   const visibleCtl = frameController({ children: sessions(5) });
   visibleCtl.frameContext = async () => ({ x: 0, y: 0 });
@@ -20036,6 +20139,7 @@ const TEST_SUITES = [
     testExternalFrameFingerprintCoverage,
     testCustomRoleDiscoveryFailureStillSnapshots,
     testUnreadChildFrameDoesNotCacheSnapshot,
+    testUnreadFrameUrlQueryFragmentRedaction,
     testParallelChildFrameReadingAndDeterministicOrder,
     testChildFrameResolutionBudgetAndOrder,
     testQueryDistinctCrossOriginFrames,

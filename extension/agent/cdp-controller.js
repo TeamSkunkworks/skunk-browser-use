@@ -1248,7 +1248,7 @@ export function redactNetUrl(url) {
     const fallback = String(url || '');
     const scheme = /^[a-z][a-z\d+.-]*:/i.exec(fallback.replace(/^[\p{Cc}\s]+|[\t\n\r]/gu, ''))?.[0].toLowerCase();
     if (scheme) return clipText(scheme, 180);
-    return clipText(fallback.split('?')[0], 180);
+    return clipText(fallback.split(/[?#]/)[0], 180);
   }
 }
 
@@ -4098,7 +4098,7 @@ export class CdpController {
   }
 
   async collectChildFrames(target, snapshot, frameRoles) {
-    const { visited, unread, hasReadFailure, results, frameParents = new Map() } = await this.eachChildFrame(target, {
+    const { visited, unread: rawUnread, hasReadFailure, results, frameParents = new Map() } = await this.eachChildFrame(target, {
       filter: (frameUrl) => shouldReadChildFrame(frameUrl, snapshot.url, snapshot.crossOriginFrames),
       timeoutMs: FRAME_READ_TIMEOUT_MS,
     }, async (scope, meta) => ({
@@ -4107,6 +4107,7 @@ export class CdpController {
       refBases: [],
       knownRoles: frameRoles?.get(scope.contextId ?? scope.target.sessionId),
     }));
+    const unread = rawUnread.map((label) => redactNetUrl(label));
 
     const contexts = new Map();
     const jobs = results.map((item) => ({ ...item.value, frameParents, contexts, viewport: snapshot.viewport }));
@@ -4123,11 +4124,11 @@ export class CdpController {
     for (const job of jobs) {
       if (job.inner?.customRoleIncomplete) snapshot.customRoleIncomplete = true;
       if (job.failed) {
-        unread.push(job.meta.url || job.meta.frameId || job.meta.sessionId || 'frame');
+        unread.push(redactNetUrl(job.meta.url || job.meta.frameId || job.meta.sessionId || 'frame'));
         continue;
       }
       if (job.offset?.clippingUnknown) {
-        const label = job.meta.url || job.meta.frameId || job.meta.sessionId || 'frame';
+        const label = redactNetUrl(job.meta.url || job.meta.frameId || job.meta.sessionId || 'frame');
         if (!unread.includes(label)) unread.push(label);
       }
       this.absorbFrameElements(snapshot, job.inner, job.offset, { frameId: job.meta.frameId, sessionId: job.meta.sessionId, frameContext: job.frameContext });
@@ -4138,7 +4139,8 @@ export class CdpController {
 
     if (visited === 0) {
       for (const hint of snapshot.crossOriginFrames || []) {
-        if (!unread.includes(hint)) unread.push(hint);
+        const label = redactNetUrl(hint);
+        if (!unread.includes(label)) unread.push(label);
       }
     }
     if (unread.length) {
@@ -4306,6 +4308,9 @@ export class CdpController {
         logIgnored(err);
         snapshot.frameReadIncomplete = true;
       });
+    }
+    if (Array.isArray(snapshot.crossOriginFrames)) {
+      snapshot.crossOriginFrames = snapshot.crossOriginFrames.map((hint) => redactNetUrl(hint));
     }
     if (snapshot.customRoleIncomplete || snapshot.frameReadIncomplete) {
       fingerprint = '';

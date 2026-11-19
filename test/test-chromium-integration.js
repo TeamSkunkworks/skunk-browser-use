@@ -8,6 +8,7 @@ import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { chromium } from 'playwright';
 import { CdpController, FRAME_READ_TIMEOUT_MS, MAX_BLANK_FRAME_PROBES } from '../extension/agent/cdp-controller.js';
+import { pageIdentities } from '../bridge/agy-client.js';
 import { createSecretVault } from '../extension/secret-values.js';
 import { CONTEXT_ROW_TEXT_LIMIT, formatObservationLine, formatObservationLines, getSnapshotScript } from '../extension/agent/dom-snapshot.js';
 import { pageControlFailureReason, PAGE_UNCONTROLLABLE } from '../extension/agent/agent-loop.js';
@@ -7058,5 +7059,54 @@ run('click_at: 1600x900 뷰포트에서 모델 스크린샷(scale 0.64) 이후 �
     assert.equal(postFailCssClick.cssY, 60);
     assert.equal(postFailCssClick.detail, undefined);
     assert.equal(await page.evaluate(() => window.__btnClicks || 0), 3);
+  }),
+);
+
+run('읽지 못한 교차 출처 iframe의 overflowNote와 페이지 지문에 쿼리·조각(access_token)을 남기지 않는다 (#973)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const port = new URL(base).port;
+    const crossOriginOrigin = `http://localhost:${port}`;
+    await page.setContent(`
+      <html><body>
+        <h1>Main</h1>
+        <iframe id="secret-frame" src="${crossOriginOrigin}/quiet?access_token=SECRET123#frag" style="width:320px;height:200px"></iframe>
+      </body></html>
+    `);
+    await page.waitForFunction(() => Boolean(document.getElementById('secret-frame')));
+    const deadline = Date.now() + 5000;
+    while (page.frames().length < 2 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+
+    const readDomSnapshot = ctl.readDomSnapshot.bind(ctl);
+    ctl.readDomSnapshot = async (scope, options, known) => {
+      if (options?.refBases) {
+        await new Promise((resolve) => setTimeout(resolve, FRAME_READ_TIMEOUT_MS + 300));
+      }
+      return readDomSnapshot(scope, options, known);
+    };
+    try {
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const expectedFrameUrl = `${crossOriginOrigin}/quiet`;
+      assert.deepEqual(snapshot.unreadFrames, [expectedFrameUrl]);
+      assert.ok(snapshot.overflowNote.includes(expectedFrameUrl), snapshot.overflowNote);
+      assert.ok(!snapshot.overflowNote.includes('access_token'), snapshot.overflowNote);
+      assert.ok(!snapshot.overflowNote.includes('SECRET123'), snapshot.overflowNote);
+      assert.ok(!snapshot.overflowNote.includes('#frag'), snapshot.overflowNote);
+      assert.ok(!JSON.stringify(snapshot.crossOriginFrames || []).includes('SECRET123'));
+
+      const identity = pageIdentities({
+        url: snapshot.url,
+        interactiveElements: snapshot.interactiveElements,
+        snapshotText: snapshot.visibleText,
+        overflowNote: snapshot.overflowNote,
+      });
+      assert.ok(identity.elements.includes(expectedFrameUrl), identity.elements);
+      assert.ok(!identity.elements.includes('access_token'), identity.elements);
+      assert.ok(!identity.elements.includes('SECRET123'), identity.elements);
+      assert.ok(!identity.elements.includes('#frag'), identity.elements);
+    } finally {
+      ctl.readDomSnapshot = readDomSnapshot;
+    }
   }),
 );
