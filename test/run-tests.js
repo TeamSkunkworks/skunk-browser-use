@@ -22832,11 +22832,14 @@ async function testAgentLoopResultSchemaRetryAndSecrets() {
 
     queries = [];
     const stepLogs = [];
+    let latestMetrics = null;
     const loopStillInvalid = new AgentLoop({
       cdpController: fakeCdp,
       onStepLog: (entry) => stepLogs.push(entry),
       onStatusChange: () => {},
+      onMetrics: (metrics) => { latestMetrics = metrics; },
     });
+    loopStillInvalid.openedTabsLeftNotice = async () => '이번 실행이 연 탭 1개가 남아 있어요.';
     const failResult = await loopStillInvalid.start({
       goal: 'Extract title and count',
       targetTabId: 1,
@@ -22844,15 +22847,42 @@ async function testAgentLoopResultSchemaRetryAndSecrets() {
       bridgeClient: {
         async queryAction(payload) {
           queries.push(payload);
-          return { success: true, action: { action: 'done', message: 'plain text answer' } };
+          if (queries.length === 1) {
+            return {
+              success: true,
+              action: { action: 'done', message: 'first invalid answer' },
+              usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+              timings: { queueMs: 2, sessionMs: 3, modelMs: 4 },
+            };
+          }
+          return {
+            success: true,
+            action: { action: 'done', message: 'second invalid answer' },
+            usage: { inputTokens: 20, outputTokens: 8, totalTokens: 28 },
+            timings: { queueMs: 1, sessionMs: 2, modelMs: 6 },
+          };
         },
       },
     });
     assert.strictEqual(queries.length, 2);
     assert.strictEqual(failResult.success, true);
-    assert.strictEqual(failResult.message, 'plain text answer');
+    assert.strictEqual(failResult.message, 'second invalid answer');
+    const describedFail = describeRunResult(failResult);
+    assert.strictEqual(describedFail.text, 'second invalid answer');
+    assert.strictEqual(describedFail.structured.ok, false);
+    assert.strictEqual(describedFail.notice, '이번 실행이 연 탭 1개가 남아 있어요.');
+    assert.ok(!failResult.message.includes('이번 실행이 연 탭'));
     assert.strictEqual(failResult.structured.ok, false);
     assert.strictEqual(stepLogs.at(-1).structured.ok, false);
+    assert.strictEqual(stepLogs.at(-1).notice, '이번 실행이 연 탭 1개가 남아 있어요.');
+    assert.strictEqual(loopStillInvalid.totalTokens, 43);
+    assert.strictEqual(latestMetrics.totals.totalTokens, 43);
+    assert.strictEqual(latestMetrics.totals.inputTokens, 30);
+    assert.strictEqual(latestMetrics.totals.outputTokens, 13);
+    assert.strictEqual(latestMetrics.totals.queueMs, 3);
+    assert.strictEqual(latestMetrics.totals.sessionMs, 5);
+    assert.strictEqual(latestMetrics.totals.modelMs, 10);
+    assert.ok(latestMetrics.totals.queryMs >= 0);
 
     const loopBadSchema = new AgentLoop({ cdpController: fakeCdp });
     await assert.rejects(

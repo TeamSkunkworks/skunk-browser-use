@@ -2,7 +2,7 @@ import { formatConsoleRow, formatNetworkRow, isUploadPathAllowed } from './cdp-c
 import { ignoreErrorAsync } from './ignore-error.js';
 import { hashText, pageSignature, stallSignature } from './page-fingerprint.js';
 import { clipSnippet, clipText, formatDownloadContent, MAX_DOWNLOAD_BYTES, parseExtractedTableBody, publicPageUrl, utf8ByteLength } from './page-tools.js';
-import { applyBridgeMetrics, createStepMetric, summarizeRunMetrics } from './run-metrics.js';
+import { accumulateBridgeMetrics, applyBridgeMetrics, createStepMetric, summarizeRunMetrics } from './run-metrics.js';
 import { LOCAL_ACTIONS, normalizeExecScope } from './exec-scope.js';
 import { modelScreenAllowed, modelScreenFrameFits, shouldSendModelFrame } from './screen-capture.js';
 import { captureReplayStep, normalizeReplayPath, replayGuard, replayPathContainsInput, resolveReplayAction, sameReplayGuard } from './replay.js';
@@ -1433,9 +1433,6 @@ export class AgentLoop {
                 await this.enterPause();
                 continue;
               }
-              if (retried.failed) {
-                return this.failStepQuery(snapshot, retried.error);
-              }
               answer = retried.answer;
               structured = retried.structured;
               if (retried.followups !== undefined) followups = retried.followups;
@@ -1445,7 +1442,7 @@ export class AgentLoop {
           await this.releaseDebugger();
           await this.closeUnactivatedOwnedTabs();
           const leftNotice = await this.openedTabsLeftNotice();
-          const finalAnswer = leftNotice && !structured?.ok ? `${answer}\n\n${leftNotice}` : answer;
+          const finalAnswer = leftNotice && !this.resultSchema ? `${answer}\n\n${leftNotice}` : answer;
           this.onStepLog({
             step: this.currentStep,
             url: snapshot.url,
@@ -2191,6 +2188,7 @@ export class AgentLoop {
     };
     const queryAbortController = new AbortController();
     this.turnAbortController = queryAbortController;
+    const queryStartedAt = Date.now();
     const queryPromise = this.bridgeClient.queryAction(
       this.buildActionQuery(snapshot, logs, repeatNote, {
         ...stepQueryOptions,
@@ -2207,6 +2205,11 @@ export class AgentLoop {
       }
       return fallback;
     }
+    if (this.stepMetric) {
+      this.stepMetric.queryMs += Date.now() - queryStartedAt;
+      accumulateBridgeMetrics(this.stepMetric, retryResponse);
+      this.emitMetrics();
+    }
     const tokens = Number(retryResponse?.usage?.totalTokens || retryResponse?.usage?.total_tokens || retryResponse?.tokens || 0);
     if (tokens > 0) this.totalTokens += tokens;
     if (this.isStopped) return { stopped: true };
@@ -2216,7 +2219,7 @@ export class AgentLoop {
     }
     const retryAction = retryResponse.action;
     if (retryAction?.action?.toLowerCase() !== 'done') return fallback;
-    const retryAnswer = extractDoneAnswer(retryAction) || initialAnswer;
+    const retryAnswer = extractDoneAnswer(retryAction) || retryAction.reason || initialAnswer;
     const retryValidation = validateStructuredAnswer(retryAnswer, this.resultSchema);
     return {
       answer: retryValidation.ok ? JSON.stringify(retryValidation.value, null, 2) : retryAnswer,
