@@ -4,7 +4,7 @@ import { getLocale, t } from './i18n.js';
 export const LEGACY_HISTORY_KEY = 'runHistory';
 export const HISTORY_INDEX_KEY = 'runHistoryIndex';
 export const HISTORY_INDEX_VERSION_KEY = 'runHistoryIndexVersion';
-export const HISTORY_INDEX_VERSION = 4;
+export const HISTORY_INDEX_VERSION = 6;
 export const threadStorageKey = (id) => `runHistory:${id}`;
 export const HISTORY_SETTING_KEYS = ['historyEnabled', 'historyMaskInputs', 'historyMaxEntries', 'historyMaxDays'];
 export const DEFAULT_HISTORY_SETTINGS = Object.freeze({ enabled: true, maskInputs: true, maxEntries: 100, maxDays: 30 });
@@ -14,6 +14,7 @@ export const outcomeLabel = (outcome) => t(`outcome.${outcome in OUTCOME_LABELS 
 
 export const MAX_ENTRIES_CAP = 1000;
 export const MAX_DAYS_CAP = 3650;
+export const TOTAL_THREADS_CAP_MULTIPLIER = 2;
 const DAY_MS = 86400000;
 const MIN_SCRUB_LENGTH = 3;
 const LIMITS = Object.freeze({ goal: 500, result: 4000, action: 300, reason: 600, steps: 100, turns: 20 });
@@ -235,6 +236,41 @@ export function compareScheduledResults(previous, current) {
 
 export function summarizeThread(thread) {
   const turns = Array.isArray(thread?.turns) ? thread.turns : [];
+  if (thread?.batch) {
+    const rows = Array.isArray(thread.batch.rows) ? thread.batch.rows : [];
+    const totalRows = Number(thread.batch.totalRows) || rows.length;
+    const outcome = thread.batch.outcome
+      || (rows.some((row) => row.status === 'stopped' || row.status === 'cancelled')
+        ? 'stopped'
+        : rows.some((row) => row.status === 'error')
+          ? 'error'
+          : rows.length > 0 && rows.every((row) => row.status === 'done') ? 'done' : 'error');
+    const goal = thread.goal || thread.batch.command || '';
+    const startedAt = Number(thread.createdAt) || 0;
+    const updatedAt = Number(thread.updatedAt) || startedAt;
+    const tokenRows = rows.filter((row) => row?.hasTokens);
+    return {
+      id: thread.id || '',
+      goal,
+      scheduled: false,
+      shortcutId: null,
+      startedAt,
+      updatedAt,
+      outcome,
+      label: '',
+      turnCount: rows.length,
+      stepCount: sum(rows, (row) => row.stepCount),
+      durationMs: Math.max(0, updatedAt - startedAt),
+      totalTokens: sum(tokenRows, (row) => row.totalTokens),
+      hasTokens: tokenRows.length > 0,
+      result: headChars(rows.map((row) => `#${row.index} ${row.input}: ${row.result || row.status}`).join('\n'), SEARCH_RESULT_CHARS),
+      domains: [],
+      searchText: rows.map((row) => headChars(row.input, SEARCH_TURN_CHARS)).join('\n').toLowerCase(),
+      isBatch: true,
+      batchTotal: totalRows,
+      batchChildIds: rows.map((row) => row?.threadId).filter(Boolean),
+    };
+  }
   const last = turns[turns.length - 1] || {};
   const resultTurn = [...turns].reverse().find((turn) => typeof turn?.result === 'string' && turn.result.trim()) || last;
   const tokenTurns = turns.filter((turn) => turn.metrics?.totals?.tokenReports);
@@ -256,15 +292,91 @@ export function summarizeThread(thread) {
     result: headChars(resultTurn?.result, SEARCH_RESULT_CHARS),
     domains: extractThreadDomains(turns),
     searchText: [...new Set(turns.filter((turn) => turn.goal !== goal).map((turn) => headChars(turn.goal, SEARCH_TURN_CHARS)))].join('\n').toLowerCase(),
+    ...(thread?.batchMeta ? {
+      isBatchChild: true,
+      ...(typeof thread.batchMeta.batchId === 'string' && thread.batchMeta.batchId ? { batchId: thread.batchMeta.batchId } : {}),
+    } : {}),
   };
 }
 
-export function pruneThreads(threads, { maxEntries, maxDays }, now = Date.now()) {
+function isBatchChildEntry(entry) {
+  return Boolean(entry?.isBatchChild || entry?.batchMeta);
+}
+
+function getBatchChildIds(entry) {
+  if (Array.isArray(entry?.batchChildIds)) return entry.batchChildIds.filter(Boolean);
+  if (Array.isArray(entry?.batch?.rows)) return entry.batch.rows.map((row) => row?.threadId).filter(Boolean);
+  return [];
+}
+
+function getBatchId(entry) {
+  return entry?.batchId || entry?.batchMeta?.batchId || null;
+}
+
+function isBatchUnit(entry) {
+  return Boolean(entry?.isBatch || entry?.batch);
+}
+
+export function pruneThreads(threads, { maxEntries, maxDays }, now = Date.now(), { protectedBatchId = null } = {}) {
   const cutoff = now - maxDays * DAY_MS;
-  return (Array.isArray(threads) ? threads : [])
-    .filter((thread) => thread && typeof thread === 'object' && Number(thread.updatedAt) >= cutoff)
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-    .slice(0, maxEntries);
+  const maxTotalThreads = Math.max(1, maxEntries) * TOTAL_THREADS_CAP_MULTIPLIER;
+  const active = (Array.isArray(threads) ? threads : [])
+    .filter((thread) => thread && typeof thread === 'object' && Number(thread.updatedAt) >= cutoff);
+  const childMap = new Map();
+  for (const thread of active) {
+    if (isBatchChildEntry(thread) && thread.id) childMap.set(thread.id, thread);
+  }
+  const visible = active
+    .filter((thread) => !isBatchChildEntry(thread))
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+  const claimedChildIds = new Set();
+  for (const parent of visible) {
+    for (const cid of getBatchChildIds(parent)) {
+      if (childMap.has(cid)) claimedChildIds.add(cid);
+    }
+  }
+  const units = visible.slice(0, maxEntries).map((parent) => {
+    const children = [];
+    for (const cid of getBatchChildIds(parent)) {
+      const child = childMap.get(cid);
+      if (child) children.push(child);
+    }
+    return { parent, children, size: 1 + children.length };
+  });
+  const orphanChildren = active
+    .filter((thread) => isBatchChildEntry(thread) && !claimedChildIds.has(thread.id))
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+  const protectedOrphans = [];
+  const staleOrphans = [];
+  for (const child of orphanChildren) {
+    if (protectedBatchId && getBatchId(child) === protectedBatchId) protectedOrphans.push(child);
+    else staleOrphans.push(child);
+  }
+  let total = units.reduce((acc, unit) => acc + unit.size, 0) + staleOrphans.length;
+  while (total > maxTotalThreads && staleOrphans.length) {
+    staleOrphans.pop();
+    total -= 1;
+  }
+  let batchCount = units.filter((unit) => isBatchUnit(unit.parent)).length;
+  while (total > maxTotalThreads && batchCount > 1) {
+    let oldestBatchIdx = -1;
+    for (let i = units.length - 1; i >= 0; i -= 1) {
+      if (isBatchUnit(units[i].parent)) {
+        oldestBatchIdx = i;
+        break;
+      }
+    }
+    if (oldestBatchIdx < 0) break;
+    const [evicted] = units.splice(oldestBatchIdx, 1);
+    total -= evicted.size;
+    batchCount -= 1;
+  }
+  const kept = [];
+  for (const unit of units) {
+    kept.push(unit.parent, ...unit.children);
+  }
+  kept.push(...protectedOrphans, ...staleOrphans);
+  return kept.sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
 const PERIOD_DAYS = Object.freeze({ '7d': 7, '30d': 30 });
@@ -310,13 +422,13 @@ function matchesFilter(entry, active) {
 }
 
 export function searchThreads(entries, query, filters = {}) {
-  const list = Array.isArray(entries) ? entries : [];
+  const list = (Array.isArray(entries) ? entries : [])
+    .filter((entry) => entry && !entry.isBatchChild && !entry.batchMeta);
   const terms = String(query ?? '').toLowerCase().split(/\s+/).filter(Boolean);
   const now = Number.isFinite(filters?.now) ? filters.now : Date.now();
   const active = normalizeFilters(filters, now);
   if (!terms.length && !active) return list;
   return list.filter((entry) => {
-    if (!entry) return false;
     if (active && !matchesFilter(entry, active)) return false;
     if (!terms.length) return true;
     const domains = Array.isArray(entry.domains) ? entry.domains.join(' ') : '';
@@ -345,6 +457,14 @@ function newThreadId(now) {
 }
 
 export class RunHistoryStore {
+  constructor() {
+    this.activeBatchId = null;
+  }
+
+  setActiveBatchId(batchId) {
+    this.activeBatchId = typeof batchId === 'string' && batchId ? batchId : null;
+  }
+
   get storage() {
     return globalThis.chrome?.storage?.local || null;
   }
@@ -367,7 +487,8 @@ export class RunHistoryStore {
   async list() {
     if (!this.storage) return [];
     await this.ensureMigrated();
-    return structuredClone(await this.readIndex());
+    const index = await this.readIndex();
+    return structuredClone(index.filter((entry) => !entry?.isBatchChild && !entry?.batchMeta));
   }
 
   async get(id) {
@@ -454,13 +575,60 @@ export class RunHistoryStore {
     return null;
   }
 
+  async collectBatchChildIds(entries) {
+    const ids = new Set();
+    for (const entry of entries) {
+      if (!entry?.isBatch) continue;
+      if (Array.isArray(entry.batchChildIds)) {
+        for (const cid of entry.batchChildIds) {
+          if (cid) ids.add(cid);
+        }
+        continue;
+      }
+      const parent = await this.readThread(entry.id);
+      for (const row of parent?.batch?.rows || []) {
+        if (row?.threadId) ids.add(row.threadId);
+      }
+    }
+    return ids;
+  }
+
   async removeThreads(entries) {
     if (entries.length) await this.storage.remove(entries.map((entry) => threadStorageKey(entry.id)));
   }
 
+  async selectQuotaVictims(kept, activeThreadId, protectedBatchId = null) {
+    const claimedChildIds = await this.collectBatchChildIds(kept.filter((entry) => !isBatchChildEntry(entry)));
+    const reversed = [...kept].reverse();
+    const staleOrphan = reversed.find((entry) => entry.id !== activeThreadId
+      && isBatchChildEntry(entry) && !claimedChildIds.has(entry.id)
+      && (!protectedBatchId || getBatchId(entry) !== protectedBatchId));
+    if (staleOrphan) return [staleOrphan];
+    const visibleVictim = reversed.find((entry) => entry.id !== activeThreadId && !isBatchChildEntry(entry));
+    if (visibleVictim) {
+      if (!visibleVictim.isBatch) return [visibleVictim];
+      const childIds = await this.collectBatchChildIds([visibleVictim]);
+      const children = kept.filter((entry) => childIds.has(entry.id) && entry.id !== activeThreadId);
+      return [visibleVictim, ...children];
+    }
+    const fallbackOrphan = reversed.find((entry) => entry.id !== activeThreadId
+      && isBatchChildEntry(entry) && !claimedChildIds.has(entry.id)
+      && (!protectedBatchId || getBatchId(entry) !== protectedBatchId));
+    return fallbackOrphan ? [fallbackOrphan] : [];
+  }
+
   async writeThread(thread, others, settings, now, previousSummary = null) {
-    let kept = pruneThreads([summarizeThread(thread), ...others], settings, now);
-    const stale = others.filter((entry) => !kept.includes(entry));
+    const protectedBatchId = thread?.batchMeta?.batchId || this.activeBatchId || null;
+    let kept = pruneThreads([summarizeThread(thread), ...others], settings, now, { protectedBatchId });
+    let stale = others.filter((entry) => !kept.includes(entry));
+    const prunedChildIds = await this.collectBatchChildIds(stale);
+    if (prunedChildIds.size) {
+      const prunedChildren = kept.filter((entry) => prunedChildIds.has(entry.id));
+      if (prunedChildren.length) {
+        kept = kept.filter((entry) => !prunedChildIds.has(entry.id));
+        stale = [...stale, ...prunedChildren];
+      }
+    }
     await this.removeThreads(stale);
     let indexNeedsRepair = stale.length > 0;
     for (;;) {
@@ -471,20 +639,21 @@ export class RunHistoryStore {
         const remaining = kept.filter((entry) => entry.id !== thread.id);
         if (previousSummary) remaining.push(previousSummary);
         remaining.sort((a, b) => b.updatedAt - a.updatedAt);
-        const victim = isQuotaError(err) && [...kept].reverse().find((entry) => entry.id !== thread.id);
-        if (!victim) {
+        const victims = isQuotaError(err) ? await this.selectQuotaVictims(kept, thread.id, protectedBatchId) : [];
+        if (!victims.length) {
           if (indexNeedsRepair) await this.storage.set({ [HISTORY_INDEX_KEY]: remaining });
           throw err;
         }
-        kept = kept.filter((entry) => entry !== victim);
-        await this.removeThreads([victim]);
-        await this.storage.set({ [HISTORY_INDEX_KEY]: remaining.filter((entry) => entry.id !== victim.id) });
+        const victimIds = new Set(victims.map((entry) => entry.id));
+        kept = kept.filter((entry) => !victimIds.has(entry.id));
+        await this.removeThreads(victims);
+        await this.storage.set({ [HISTORY_INDEX_KEY]: remaining.filter((entry) => !victimIds.has(entry.id)) });
         indexNeedsRepair = false;
       }
     }
   }
 
-  async recordTurn({ threadId = null, scheduled = false, shortcutId = null, turn, now = Date.now() }) {
+  async recordTurn({ threadId = null, scheduled = false, shortcutId = null, batchMeta = null, turn, now = Date.now() }) {
     if (!this.storage) return null;
     const settings = await this.getSettings();
     if (!settings.enabled) return null;
@@ -499,6 +668,7 @@ export class RunHistoryStore {
         goal: record.goal,
         scheduled: Boolean(scheduled),
         shortcutId: typeof shortcutId === 'string' ? shortcutId : null,
+        ...(batchMeta ? { batchMeta: structuredClone(batchMeta) } : {}),
         createdAt: record.startedAt || now,
         updatedAt: now,
         turns: [],
@@ -516,14 +686,76 @@ export class RunHistoryStore {
     });
   }
 
+  async recordBatch({ threadId = null, goal, command = '', totalRows = 0, rows = [], outcome = 'error', createdAt, now = Date.now() }) {
+    if (!this.storage) return null;
+    const settings = await this.getSettings();
+    if (!settings.enabled) return null;
+    const clippedRows = (Array.isArray(rows) ? rows : []).map((row) => ({
+      index: Number(row.index) || 0,
+      input: clip(row.input, LIMITS.goal),
+      status: row.status || 'error',
+      outcome: row.outcome || 'error',
+      result: clip(row.result, LIMITS.result),
+      stepCount: Number(row.stepCount) || 0,
+      totalTokens: row.hasTokens ? (Number(row.totalTokens) || 0) : 0,
+      hasTokens: Boolean(row.hasTokens),
+      threadId: row.threadId || null,
+    }));
+    await this.ensureMigrated();
+    return this.withLock(async () => {
+      const index = await this.readIndex();
+      const indexById = new Map(index.map((entry) => [entry.id, entry]));
+      const resolvedRows = clippedRows.map((row) => {
+        if (row.hasTokens || !row.threadId) return row;
+        const childSummary = indexById.get(row.threadId);
+        if (!childSummary?.hasTokens) return row;
+        return {
+          ...row,
+          totalTokens: Number(childSummary.totalTokens) || 0,
+          hasTokens: true,
+        };
+      });
+      const known = Boolean(threadId && index.some((entry) => entry.id === threadId));
+      const existing = known ? await this.readThread(threadId) : null;
+      const thread = {
+        id: existing ? existing.id : newThreadId(now),
+        goal: clip(goal || command, LIMITS.goal),
+        scheduled: false,
+        shortcutId: null,
+        createdAt: Number(createdAt) || existing?.createdAt || now,
+        updatedAt: now,
+        turns: [],
+        batch: {
+          command: String(command || ''),
+          totalRows: Number(totalRows) || resolvedRows.length,
+          outcome: outcome || 'error',
+          rows: resolvedRows,
+        },
+      };
+      await this.writeThread(thread, index.filter((entry) => entry.id !== thread.id), settings, now,
+        existing ? index.find((entry) => entry.id === thread.id) : null);
+      return thread;
+    });
+  }
+
   async remove(id) {
     if (!this.storage) return [];
     await this.ensureMigrated();
     return this.withLock(async () => {
       const index = await this.readIndex();
-      const next = index.filter((entry) => entry.id !== id);
+      const target = index.find((entry) => entry.id === id);
+      if (isBatchChildEntry(target) || (!target && isBatchChildEntry(await this.readThread(id)))) {
+        return index;
+      }
+      const removeIds = new Set([id]);
+      if (target?.isBatch) {
+        for (const childId of await this.collectBatchChildIds([target])) {
+          removeIds.add(childId);
+        }
+      }
+      const next = index.filter((entry) => !removeIds.has(entry.id));
       if (next.length !== index.length) await this.storage.set({ [HISTORY_INDEX_KEY]: next });
-      await this.storage.remove(threadStorageKey(id));
+      await this.storage.remove([...removeIds].map((entryId) => threadStorageKey(entryId)));
       return next;
     });
   }
@@ -537,14 +769,23 @@ export class RunHistoryStore {
     });
   }
 
-  async prune(now = Date.now()) {
+  async prune(now = Date.now(), { protectedBatchId = null } = {}) {
     if (!this.storage) return [];
     await this.ensureMigrated();
     const settings = await this.getSettings();
     return this.withLock(async () => {
       const index = await this.readIndex();
-      const kept = pruneThreads(index, settings, now);
-      const expired = index.filter((entry) => !kept.includes(entry));
+      const batchId = protectedBatchId || this.activeBatchId || null;
+      let kept = pruneThreads(index, settings, now, { protectedBatchId: batchId });
+      let expired = index.filter((entry) => !kept.includes(entry));
+      const prunedChildIds = await this.collectBatchChildIds(expired);
+      if (prunedChildIds.size) {
+        const prunedChildren = kept.filter((entry) => prunedChildIds.has(entry.id));
+        if (prunedChildren.length) {
+          kept = kept.filter((entry) => !prunedChildIds.has(entry.id));
+          expired = [...expired, ...prunedChildren];
+        }
+      }
       if (expired.length) {
         await this.storage.set({ [HISTORY_INDEX_KEY]: kept });
         await this.removeThreads(expired);

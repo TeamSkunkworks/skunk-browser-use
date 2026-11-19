@@ -1326,6 +1326,45 @@ kbd {
   gap: 8px;
 }
 
+.slash-fill-mode {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.slash-fill-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.slash-fill-slot-select {
+  width: auto;
+  min-width: 110px;
+}
+
+.slash-fill-textarea {
+  resize: vertical;
+  min-height: 76px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.slash-fill-warning {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--warning, #d97706);
+  padding: 6px 8px;
+  border-radius: 8px;
+  background-color: var(--raised);
+}
+
 .composer {
   padding: 14px 10px 10px 16px;
   border: 1px solid var(--line);
@@ -2402,6 +2441,75 @@ textarea.field {
   line-height: 20px;
   color: var(--text-2);
   word-break: break-word;
+}
+
+.history-batch {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.history-batch-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.history-batch-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.history-batch-row {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.history-batch-row-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.history-batch-index {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-3);
+  flex-shrink: 0;
+}
+
+.history-batch-input {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--text-1);
+  word-break: break-word;
+}
+
+.history-batch-result {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.history-batch-open {
+  align-self: flex-start;
+}
+
+.history-batch-missing {
+  align-self: flex-start;
+  font-size: 12px;
+  color: var(--text-3);
 }
 
 .history-fold {
