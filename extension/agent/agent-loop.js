@@ -1808,8 +1808,8 @@ export class AgentLoop {
   recordFailure(snapshot, action, reason, detail) {
     this.activeReplay = null;
     this.replayRecordingInvalid = true;
-    this.blockedStreak = 0;
     const actionType = action?.action?.toLowerCase() || '';
+    if (!BLOCK_STREAK_KEEPING_ACTIONS.has(actionType)) this.blockedStreak = 0;
     if (detail) this.lastResults.push({ action: actionType, detail: typeof detail === 'string' ? detail : JSON.stringify(detail) });
     const actionKey = LOCAL_ACTIONS.includes(actionType)
       ? JSON.stringify([actionType, action.path, action.command, action.cwd, reason])

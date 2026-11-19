@@ -233,6 +233,28 @@ test('Enter submit into a form on the same origin keeps the press_enter card', a
   assert.deepEqual(prompts, ['press_enter']);
 });
 
+test('a confirm rule on both the page and the form destination names the destination host on the card', async () => {
+  const infos = [];
+  const loop = loopWith({
+    riskyHostRules: [{ host: 'shop.example.com', mode: 'confirm' }, { host: 'pay.example.com', mode: 'confirm' }],
+    onConfirmRisky: async (info) => {
+      infos.push(info);
+      return 'skip';
+    },
+  });
+  assert.deepEqual(await enforce(loop, SHOP_URL, ENTER_SUBMIT, ENTER_FIELD), { status: 'skip' });
+  assert.equal(infos[0].kind, 'press_enter');
+  assert.equal(infos[0].targetHost, 'pay.example.com');
+});
+
+test('a block rule on both the page and the form destination names the destination host in the block reason', async () => {
+  const loop = loopWith({ riskyHostRules: [{ host: 'shop.example.com', mode: 'block' }, { host: 'pay.example.com', mode: 'block' }] });
+  const res = await enforce(loop, SHOP_URL, ENTER_SUBMIT, ENTER_FIELD);
+  assert.equal(res.status, 'blocked');
+  assert.match(res.reason, /차단 규칙\(pay\.example\.com\)/);
+  assert.match(res.reason, /목적지 pay\.example\.com/);
+});
+
 test('clicking a text field does not check the form destination it would submit to', async () => {
   const loop = loopWith({ riskyHostRules: [{ host: 'pay.example.com', mode: 'block' }] });
   assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'click', ref: 4 }, ENTER_FIELD), { status: 'allow' });
@@ -651,6 +673,21 @@ test('read-only actions between host-rule blocks do not reset the blocked streak
   read();
   assert.equal((await blocked()).status, 'blocked');
   read();
+  const res = await blocked();
+  assert.equal(res.status, 'stop');
+  assert.match(res.reason, /3회 연속 시도되어 작업을 종료합니다/);
+  assert.equal(loop.isStopped, true);
+  assert.equal(loop.stopOutcome, 'error');
+});
+
+test('failing read-only actions between host-rule blocks do not reset the blocked streak', async () => {
+  const loop = loopWith({ riskyHostRules: [{ host: 'shop.example.com', mode: 'block' }] });
+  const blocked = () => enforce(loop, SHOP_URL, { action: 'click', ref: 2 }, PAY_BUTTON);
+  const failedFind = () => loop.recordFailure(snapshotAt(SHOP_URL), { action: 'find', text: '결제' }, 'not_found');
+  assert.equal((await blocked()).status, 'blocked');
+  failedFind();
+  assert.equal((await blocked()).status, 'blocked');
+  failedFind();
   const res = await blocked();
   assert.equal(res.status, 'stop');
   assert.match(res.reason, /3회 연속 시도되어 작업을 종료합니다/);

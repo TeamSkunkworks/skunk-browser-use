@@ -70,7 +70,7 @@ export function riskyDestinationRestriction(rules, destinationUrls) {
 export function riskyHostRuleForAction(rules, risky, pageUrl, destinationRestriction = null) {
   const hostnames = [riskyHostnameOf(pageUrl), risky.hostname];
   const pageRule = hostnames.reduce((strongest, hostname) => strongerRule(strongest, matchRiskyHostRule(rules, hostname)), null);
-  return strongerRule(pageRule, destinationRestriction);
+  return strongerRule(destinationRestriction, pageRule);
 }
 
 export function riskyHostBlocksRunStart(rules, tabUrl) {
