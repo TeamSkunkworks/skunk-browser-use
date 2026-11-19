@@ -21255,6 +21255,77 @@ async function testSaveDownloadAction() {
       detail: 'page changed since extraction, extract again',
     });
     assert.strictEqual(urlCheckLoop.lastDownloadSources.extract_table, null);
+
+    let clickResult = { ok: true };
+    const domChangeLoop = new AgentLoop({
+      cdpController: {
+        extractTable: async () => ({
+          ok: true,
+          detail: 'source=page format=tsv rows=1-1 of 1 end\nCol\nVal',
+        }),
+        readText: async () => ({
+          ok: true,
+          detail: 'source=page offset=0 length=5 end\nhello',
+        }),
+        click: async () => clickResult,
+        type: async () => ({ ok: true }),
+        formInput: async () => ({ ok: true }),
+        runPageScript: async () => ({ ok: true, detail: 'ok' }),
+        pressKey: async () => ({ ok: true }),
+        scroll: async () => ({ ok: true }),
+        find: async () => ({ ok: true, detail: 'found' }),
+        waitFor: async () => ({ ok: true }),
+        savePdf: async () => ({ ok: true, detail: 'saved.pdf' }),
+        saveDownload: async (tabId, params) => cdp.saveDownload(tabId, params),
+      },
+    });
+    domChangeLoop.targetTabId = currentTabId;
+
+    await domChangeLoop.dispatchAction({ action: 'extract_table' }, null);
+    await domChangeLoop.dispatchAction({ action: 'read' }, null);
+    await domChangeLoop.dispatchAction({ action: 'find', query: 'Val' }, null);
+    await domChangeLoop.dispatchAction({ action: 'wait', text: 'Val' }, null);
+    await domChangeLoop.dispatchAction({ action: 'snapshot' }, null);
+    await domChangeLoop.dispatchAction({ action: 'save_pdf' }, null);
+    const readOnlySave = await domChangeLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null);
+    assert.strictEqual(readOnlySave.ok, true);
+    const readOnlyTextSave = await domChangeLoop.dispatchAction({ action: 'save_download', source: 'read', format: 'md' }, null);
+    assert.strictEqual(readOnlyTextSave.ok, true);
+
+    await domChangeLoop.dispatchAction({ action: 'click', ref: 'e1' }, null);
+    assert.strictEqual(domChangeLoop.lastDownloadSources.extract_table, null);
+    assert.strictEqual(domChangeLoop.lastDownloadSources.read, null);
+    assert.deepEqual(
+      await domChangeLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null),
+      { ok: false, reason: 'no_source_result', detail: 'page may have changed since extraction, extract again' },
+    );
+    assert.deepEqual(
+      await domChangeLoop.dispatchAction({ action: 'save_download', source: 'read', format: 'md' }, null),
+      { ok: false, reason: 'no_source_result', detail: 'page may have changed since extraction, extract again' },
+    );
+
+    clickResult = { ok: false, reason: 'stale_ref' };
+    await domChangeLoop.dispatchAction({ action: 'extract_table' }, null);
+    await domChangeLoop.dispatchAction({ action: 'click', ref: 'e1' }, null);
+    assert.deepEqual(
+      await domChangeLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null),
+      { ok: false, reason: 'no_source_result', detail: 'page may have changed since extraction, extract again' },
+    );
+
+    for (const mutatingAction of [
+      { action: 'type', ref: 'e1', text: 'abc' },
+      { action: 'form_input', ref: 'e1', option: 'opt1' },
+      { action: 'javascript', code: '1+1' },
+      { action: 'press_key', key: 'Enter' },
+      { action: 'scroll', direction: 'down' },
+    ]) {
+      await domChangeLoop.dispatchAction({ action: 'extract_table' }, null);
+      await domChangeLoop.dispatchAction(mutatingAction, null);
+      assert.deepEqual(
+        await domChangeLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null),
+        { ok: false, reason: 'no_source_result', detail: 'page may have changed since extraction, extract again' },
+      );
+    }
   } finally {
     globalThis.chrome = previousChrome;
     globalThis.document = previousDocument;

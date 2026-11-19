@@ -81,6 +81,23 @@ const RESULT_ACTIONS = new Set([
   'shell',
 ]);
 
+const DOWNLOAD_INVALIDATING_ACTIONS = new Set([
+  'click',
+  'double_click',
+  'right_click',
+  'click_at',
+  'drag',
+  'type',
+  'form_input',
+  'press_key',
+  'upload',
+  'hover',
+  'scroll',
+  'javascript',
+  'dialog',
+  'call_tool',
+]);
+
 const DEFAULT_MAX_READ_CHUNKS = 24;
 const AGENT_TAB_GROUP_TITLE = 'agy-browser-use';
 const BATCH_TYPING_QUIET_MS = 50;
@@ -479,7 +496,7 @@ export class AgentLoop {
     this.stallActionKeys = [];
     this.lastResults = [];
     this.lastResultByAction = {};
-    this.lastDownloadSources = { extract_table: null, read: null };
+    this.clearDownloadSources();
     this.totalTokens = 0;
     this.panelShotTimeouts = 0;
     this.panelShotPending = false;
@@ -1007,7 +1024,7 @@ export class AgentLoop {
     this.stallActionKeys = [];
     this.lastResults = [];
     this.lastResultByAction = {};
-    this.lastDownloadSources = { extract_table: null, read: null };
+    this.clearDownloadSources();
     this.totalTokens = 0;
     this.lastElements = [];
     this.activeReplay = resume ? null : normalizeReplayPath(replayPath);
@@ -1962,7 +1979,13 @@ export class AgentLoop {
     followedEntry.reason = `페이지가 연 새 탭을 따라갔습니다 (${publicPageUrl(tab.url)}). 이전 페이지: ${publicPageUrl(snapshotBefore?.url)}`;
   }
 
-  clearDownloadSources() {
+  clearDownloadSources({ pageMayHaveChanged = false } = {}) {
+    const prev = this.lastDownloadSources || {};
+    const prevInvalidated = this.downloadSourceInvalidated || {};
+    this.downloadSourceInvalidated = {
+      extract_table: pageMayHaveChanged ? Boolean(prev.extract_table || prevInvalidated.extract_table) : false,
+      read: pageMayHaveChanged ? Boolean(prev.read || prevInvalidated.read) : false,
+    };
     this.lastDownloadSources = { extract_table: null, read: null };
   }
 
@@ -1975,6 +1998,7 @@ export class AgentLoop {
   async storeDownloadSource(source, action, tabId, result) {
     if (!result?.ok) {
       this.lastDownloadSources[source] = null;
+      this.downloadSourceInvalidated[source] = false;
       return;
     }
     const parsed = source === 'read'
@@ -1982,6 +2006,7 @@ export class AgentLoop {
       : parseExtractedTableDetail(result.detail);
     if (!parsed) {
       this.lastDownloadSources[source] = null;
+      this.downloadSourceInvalidated[source] = false;
       return;
     }
     if (String(action?.cursor || '').trim()) {
@@ -1991,6 +2016,7 @@ export class AgentLoop {
     parsed.tabId = tabId ?? null;
     parsed.url = await this.currentTabUrl(tabId);
     this.lastDownloadSources[source] = parsed;
+    this.downloadSourceInvalidated[source] = false;
   }
 
   moveTargetTab(tab) {
@@ -2247,6 +2273,16 @@ export class AgentLoop {
       sessionId: targetElement?.sessionId,
     };
 
+    try {
+      return await this.dispatchActionSwitch(action, targetElement, actionType, tabId, frame);
+    } finally {
+      if (DOWNLOAD_INVALIDATING_ACTIONS.has(actionType)) {
+        this.clearDownloadSources({ pageMayHaveChanged: true });
+      }
+    }
+  }
+
+  async dispatchActionSwitch(action, targetElement, actionType, tabId, frame) {
     switch (actionType) {
       case 'snapshot':
         return { ok: true };
@@ -2348,7 +2384,12 @@ export class AgentLoop {
         const format = String(action.format || '').trim().toLowerCase();
         if (!['csv', 'tsv', 'json', 'md'].includes(format)) return { ok: false, reason: 'bad_format' };
         const data = this.lastDownloadSources?.[source];
-        if (!data) return { ok: false, reason: 'no_source_result' };
+        if (!data) {
+          if (this.downloadSourceInvalidated?.[source]) {
+            return { ok: false, reason: 'no_source_result', detail: 'page may have changed since extraction, extract again' };
+          }
+          return { ok: false, reason: 'no_source_result' };
+        }
         const currentUrl = await this.currentTabUrl(tabId);
         if (data.tabId !== (tabId ?? null) || !urlsEqualIgnoreHash(data.url, currentUrl)) {
           this.lastDownloadSources[source] = null;
