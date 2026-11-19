@@ -5693,13 +5693,33 @@ run('worker: 전용 워커의 console.error와 fetch가 consoleDetail·networkDe
   withExtensionController('/quiet', async ({ page, extensionPage }) => {
     await page.evaluate((origin) => {
       const code = `
-        console.error('WORKER_CONSOLE_MARKER');
-        fetch(${JSON.stringify(origin)} + '/worker-fetch-marker?token=worker-secret');
-        self.onmessage = () => fetch(${JSON.stringify(origin)} + '/poll').catch(() => {});
+        self.onmessage = (event) => {
+          if (event.data === 'start') {
+            console.error('WORKER_CONSOLE_MARKER');
+            fetch(${JSON.stringify(origin)} + '/worker-fetch-marker?token=worker-secret');
+            return;
+          }
+          if (event.data === 'poll') {
+            fetch(${JSON.stringify(origin)} + '/poll').catch(() => {});
+          }
+        };
       `;
       const blobUrl = URL.createObjectURL(new Blob([code], { type: 'application/javascript' }));
       globalThis.__testWorker = new Worker(blobUrl);
     }, base);
+
+    await waitUntil(() => extensionPage.evaluate(() => {
+      const { ctl } = globalThis.__extWorkerTest;
+      return Array.from(ctl.childSessions.values()).some((child) => child.type === 'worker');
+    }), '전용 워커 세션이 childSessions에 등록되지 않았습니다');
+
+    await extensionPage.evaluate(async () => {
+      const { ctl, tabId } = globalThis.__extWorkerTest;
+      const worker = Array.from(ctl.childSessions.values()).find((child) => child.type === 'worker');
+      await ctl.sendCommand({ tabId, sessionId: worker.sessionId }, 'Runtime.evaluate', { expression: '1' });
+    });
+
+    await page.evaluate(() => { globalThis.__testWorker.postMessage('start'); });
 
     await waitUntil(() => extensionPage.evaluate((origin) => {
       const { ctl } = globalThis.__extWorkerTest;
@@ -8157,11 +8177,19 @@ run('자식 프레임 읽기가 제한 시간을 넘기면 스냅샷을 캐시�
 run('최상위 뷰포트 밖으로 일부 나간 같은 출처 iframe 안 버튼 ref 클릭은 뷰포트 안 지점을 클릭하거나 out_of_view 등 실패를 반환한다 (#1061)', () =>
   withController('/quiet', async ({ page, ctl }) => {
     const setupFrame = async (hostHtml, childHtml) => {
+      await page.evaluate(() => window.scrollTo(0, 0));
       await page.setContent(hostHtml);
-      await page.waitForFunction(() => Boolean(document.getElementById('f')?.contentDocument?.body));
+      await page.waitForFunction(() => {
+        const frame = document.getElementById('f');
+        return frame?.contentDocument?.readyState === 'complete' &&
+          frame.contentWindow?.location?.pathname === '/quiet' &&
+          Boolean(frame.contentDocument.body);
+      });
       const childFrame = page.frames().find((frame) => frame !== page.mainFrame());
       assert.ok(childFrame, '같은 출처 iframe을 찾지 못했습니다');
       await childFrame.setContent(childHtml);
+      await childFrame.waitForFunction(() => Boolean(document.querySelector('button')));
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       return childFrame;
     };
 
