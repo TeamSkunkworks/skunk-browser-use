@@ -53,6 +53,17 @@ function turnMarkdown(turn, index) {
   return lines.join('\n\n');
 }
 
+function batchMarkdown(batch) {
+  const rows = Array.isArray(batch?.rows) ? batch.rows : [];
+  if (!rows.length) return [];
+  const lines = [`### 일괄 실행 행 (${batch.totalRows || rows.length}행)`];
+  for (const row of rows) {
+    const statusLabel = row.status === 'cancelled' ? '실행 안 함' : (OUTCOME_LABELS[row.outcome || row.status] || row.status);
+    lines.push(`- #${row.index} \`${String(row.input ?? '').replaceAll('`', "'")}\` — ${statusLabel}${row.result ? `\n\n${block(row.result)}` : ''}`);
+  }
+  return lines;
+}
+
 export function formatHistoryExport(threads, format) {
   if (format === 'json') return JSON.stringify({ version: 1, threads }, null, 2) + '\n';
   return ['# 대화·실행 기록', ...threads.map((thread, index) => [
@@ -61,6 +72,7 @@ export function formatHistoryExport(threads, format) {
     `- 생성: ${timestamp(thread.createdAt)}`,
     `- 갱신: ${timestamp(thread.updatedAt)}`,
     `- 예약 실행: ${thread.scheduled ? '예' : '아니요'}`,
+    ...(thread.batch ? batchMarkdown(thread.batch) : []),
     ...(thread.turns || []).map(turnMarkdown),
   ].join('\n\n'))].join('\n\n') + '\n';
 }

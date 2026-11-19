@@ -150,6 +150,7 @@ export function createHistoryView({
     ].filter(Boolean).join(' · ');
     const metaLine = element(doc, 'span', 'history-meta', meta);
     if (summary.scheduled) metaLine.prepend(element(doc, 'span', 'history-tag', t('history.scheduledTag')));
+    if (summary.isBatch) metaLine.prepend(element(doc, 'span', 'history-tag', t('history.batchTag', { count: summary.batchTotal })));
 
     open.append(head, metaLine);
     item.append(
@@ -260,6 +261,35 @@ export function createHistoryView({
     return section;
   }
 
+  function buildBatchRows(batch) {
+    const rows = Array.isArray(batch?.rows) ? batch.rows : [];
+    const section = element(doc, 'section', 'history-batch');
+    section.appendChild(element(doc, 'h4', 'history-batch-title', t('history.batchRowsTitle', { count: batch.totalRows || rows.length })));
+    const listEl = element(doc, 'ol', 'history-batch-rows');
+    for (const row of rows) {
+      const item = element(doc, 'li', 'history-batch-row');
+      const header = element(doc, 'div', 'history-batch-row-head');
+      header.appendChild(element(doc, 'span', 'history-batch-index', `#${row.index}`));
+      header.appendChild(element(doc, 'span', 'history-batch-input', row.input));
+      const label = row.status === 'cancelled' ? t('history.batchCancelled') : '';
+      const tone = row.outcome || (row.status === 'cancelled' ? 'stopped' : row.status);
+      header.appendChild(outcomePill(doc, tone, label));
+      item.appendChild(header);
+      if (row.result) {
+        item.appendChild(element(doc, 'p', row.status === 'done' ? 'history-batch-result' : 'history-turn-error', row.result));
+      }
+      if (row.threadId) {
+        const openRow = element(doc, 'button', 'btn btn-secondary btn-sm history-batch-open', t('history.batchOpenRow'));
+        openRow.type = 'button';
+        openRow.onclick = () => showDetail(row.threadId, openRow);
+        item.appendChild(openRow);
+      }
+      listEl.appendChild(item);
+    }
+    section.appendChild(listEl);
+    return section;
+  }
+
   function buildDetail(thread) {
     const summary = summarizeThread(thread);
     const wrapper = element(doc, 'div', 'history-detail');
@@ -268,22 +298,28 @@ export function createHistoryView({
     head.appendChild(element(doc, 'h3', 'history-detail-goal', summary.goal));
     const meta = element(doc, 'span', 'history-meta', formatDateTime(summary.startedAt));
     if (summary.scheduled) meta.prepend(element(doc, 'span', 'history-tag', t('history.scheduledTag')));
+    if (summary.isBatch) meta.prepend(element(doc, 'span', 'history-tag', t('history.batchTag', { count: summary.batchTotal })));
     head.appendChild(meta);
 
     const actions = element(doc, 'div', 'history-detail-actions');
-    const reuse = element(doc, 'button', 'btn btn-secondary btn-sm', t('history.reuse'));
-    reuse.type = 'button';
-    reuse.onclick = () => {
-      close();
-      onReuseGoal?.(summary.goal);
-    };
-    const remove = element(doc, 'button', 'btn btn-secondary btn-sm', t('history.delete'));
-    remove.type = 'button';
-    remove.onclick = async () => {
-      await store.remove(summary.id);
-      await showList();
-    };
-    actions.append(reuse, remove);
+    if (!summary.isBatch) {
+      const reuse = element(doc, 'button', 'btn btn-secondary btn-sm', t('history.reuse'));
+      reuse.type = 'button';
+      reuse.onclick = () => {
+        close();
+        onReuseGoal?.(summary.goal);
+      };
+      actions.append(reuse);
+    }
+    if (!thread?.batchMeta && !summary.isBatchChild) {
+      const remove = element(doc, 'button', 'btn btn-secondary btn-sm', t('history.delete'));
+      remove.type = 'button';
+      remove.onclick = async () => {
+        await store.remove(summary.id);
+        await showList();
+      };
+      actions.append(remove);
+    }
     head.appendChild(actions);
     head.appendChild(exportActions(async () => {
       const current = await store.get(thread.id);
@@ -291,6 +327,7 @@ export function createHistoryView({
     }));
     wrapper.appendChild(head);
 
+    if (thread.batch) wrapper.appendChild(buildBatchRows(thread.batch));
     for (const turn of thread.turns || []) wrapper.appendChild(buildTurn(turn));
     if (summary.scheduled && summary.outcome === 'done') wrapper.appendChild(buildComparison(thread.comparison));
     return wrapper;
@@ -307,11 +344,17 @@ export function createHistoryView({
     await renderList();
   }
 
-  async function showDetail(id) {
+  async function showDetail(id, triggerEl = null) {
     const seq = ++detailSeq;
     const thread = await store.get(id);
     if (seq !== detailSeq || !isOpen()) return;
     if (!thread) {
+      if (triggerEl) {
+        const hint = element(doc, 'span', 'history-batch-missing', t('history.batchRowMissing'));
+        hint.setAttribute('role', 'status');
+        triggerEl.replaceWith(hint);
+        return;
+      }
       await showList();
       return;
     }
