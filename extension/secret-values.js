@@ -30,6 +30,17 @@ export function normalizeSecretValues(entries) {
   });
 }
 
+export function isSecretAllowedForUrl(domains, url) {
+  if (typeof url !== 'string' || !url) return false;
+  let target;
+  try {
+    target = new URL(url);
+  } catch (_) {
+    return false;
+  }
+  return ['http:', 'https:'].includes(target.protocol) && (!domains?.length || domains.includes(target.hostname));
+}
+
 export function createSecretVault(input) {
   const entries = normalizeSecretValues(input);
   const byName = new Map(entries.map((entry) => [entry.name, entry]));
@@ -56,13 +67,7 @@ export function createSecretVault(input) {
     return redacted.replace(SECRET_REFERENCE, (_, name) => {
       const entry = byName.get(name);
       if (!entry) throw new Error('secret_not_found');
-      let target;
-      try {
-        target = new URL(url);
-      } catch (_) {
-        throw new Error('secret_domain_not_allowed');
-      }
-      if (!['http:', 'https:'].includes(target.protocol) || (entry.domains.length && !entry.domains.includes(target.hostname))) throw new Error('secret_domain_not_allowed');
+      if (!isSecretAllowedForUrl(entry.domains, url)) throw new Error('secret_domain_not_allowed');
       return entry.value;
     });
   }

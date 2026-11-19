@@ -2284,6 +2284,218 @@ run('secret 치환은 비밀번호의 개행을 브라우저 setter 규칙에 �
   }),
 );
 
+run('type은 비밀 참조가 잘리거나 거부되면 실제 값 대신 길이만 반환한다', () =>
+  withController('/secret-maxlength', async ({ page, ctl }) => {
+    await page.setContent(`<input name="note" maxlength="5" data-agy-ref="1">
+<input name="empty" maxlength="0" data-agy-ref="2">`);
+    ctl.secretVault = createSecretVault([{ name: 'k', value: 'sec-value-1', domains: [] }]);
+    const input = page.locator('[name="note"]');
+    const args = { ref: '1', text: '{{secret:k}}' };
+
+    const truncated = await ctl.type(TAB_ID, args);
+    assert.ok(!JSON.stringify(truncated).includes('sec-v'));
+    assert.deepEqual(truncated, { ok: true, detail: 'truncated by maxlength 5: "(filled, 5 chars)"' });
+    assert.equal(await input.inputValue(), 'sec-v');
+
+    await input.evaluate((el) => el.addEventListener('input', () => { el.value = el.value.slice(0, 4); }, { once: true }));
+    const rejected = await ctl.type(TAB_ID, args);
+    assert.deepEqual(rejected, { ok: false, reason: 'value_rejected', value: '(filled, 4 chars)' });
+    assert.equal(await input.inputValue(), 'sec-');
+
+    const empty = await ctl.type(TAB_ID, { ...args, ref: '2' });
+    assert.deepEqual(empty, { ok: false, reason: 'value_rejected', value: '' });
+    assert.equal(await page.locator('[name="empty"]').inputValue(), '');
+  }),
+);
+
+run('type·form_input으로 넣은 비밀 값은 잘린 채 새 입력 요소에 복원돼도 관찰에서 가린다', () =>
+  withController('/secret-maxlength', async ({ page, ctl }) => {
+    await page.setContent(`<input id="unnamed" maxlength="5">
+<label for="memo">메모</label><input id="memo" maxlength="5">`);
+    ctl.secretVault = createSecretVault([{ name: 'k', value: 'sec-value-1', domains: [] }]);
+    await ctl.takeSnapshot(TAB_ID);
+    const refs = await readRefs(page);
+    const text = '{{secret:k}}';
+
+    assert.equal((await ctl.type(TAB_ID, { ref: refs.unnamed, text })).ok, true);
+    assert.equal((await ctl.formInput(TAB_ID, { ref: refs.memo, text })).ok, true);
+    assert.equal(await page.inputValue('#unnamed'), 'sec-v');
+    assert.equal(await page.inputValue('#memo'), 'sec-v');
+
+    const assertMasked = (snapshot) => {
+      const rows = formatObservationLines(snapshot.interactiveElements);
+      assert.doesNotMatch(`${rows}\n${snapshot.visibleText}`, /sec-v/);
+      assert.match(rows, /textbox "" value="\(filled, 5 chars\)"/);
+      assert.match(rows, /textbox "메모" value="\(filled, 5 chars\)"/);
+    };
+    assertMasked(await ctl.takeSnapshot(TAB_ID));
+
+    await page.$$eval('input', (inputs) => {
+      for (const old of inputs) {
+        const input = document.createElement('input');
+        input.id = old.id;
+        input.maxLength = old.maxLength;
+        input.value = old.value;
+        old.replaceWith(input);
+      }
+      document.body.append('입력칸 갱신 완료');
+    });
+    const updated = await ctl.takeSnapshot(TAB_ID);
+    assert.match(updated.visibleText, /입력칸 갱신 완료/);
+    assertMasked(updated);
+    const updatedRefs = await readRefs(page);
+    const readMemo = await ctl.readText(TAB_ID, { ref: updatedRefs.memo });
+    assert.equal(readMemo.ok, true);
+    assert.match(readMemo.detail, /\n\(filled, 5 chars\)$/);
+    assert.doesNotMatch(JSON.stringify(readMemo), /sec-v/);
+    assert.deepEqual(await ctl.find(TAB_ID, { query: 'sec-v' }), { ok: false, reason: 'not_found' });
+  }),
+);
+
+run('비밀 참조로 채운 입력칸을 일반 텍스트로 교체하면 관찰에 새 값을 표시한다', () =>
+  withController('/secret-replaced', async ({ page, ctl }) => {
+    await page.setContent(`<label for="memo">메모</label><input id="memo" maxlength="5">
+<label for="other">다른 칸</label><input id="other">`);
+    ctl.secretVault = createSecretVault([{ name: 'k', value: 'sec-value-1', domains: [] }]);
+    await ctl.takeSnapshot(TAB_ID);
+    const { memo: ref } = await readRefs(page);
+    assert.equal((await ctl.type(TAB_ID, { ref, text: '{{secret:k}}' })).ok, true);
+    assert.equal((await ctl.type(TAB_ID, { ref, text: 'plain' })).ok, true);
+
+    assert.equal(await page.locator('#memo').getAttribute('data-agy-secret-input'), null);
+    await page.locator('#other').fill('sec-v');
+    const { interactiveElements } = await ctl.takeSnapshot(TAB_ID);
+    const rows = formatObservationLines(interactiveElements);
+    assert.match(rows, /textbox "메모" value="plain"/);
+    assert.match(rows, /textbox "다른 칸" value="sec-v"/);
+  }),
+);
+
+run('한 글자 비밀 입력값은 다른 입력칸을 가리거나 라벨 숫자를 지우지 않는다', () =>
+  withController('/secret-short-value', async ({ page, ctl }) => {
+    await page.setContent(`<fieldset><legend>Step 1: Item 10</legend>
+<label for="slot1">Code</label><input id="slot1" maxlength="1">
+<label for="qty">Quantity</label><input id="qty" value="1">
+</fieldset>
+<fieldset><legend>Step 2: Item 20</legend>
+<label for="qty2">Quantity</label><input id="qty2" value="2">
+</fieldset>`);
+    ctl.secretVault = createSecretVault([{ name: 'otp', value: '123', domains: [] }]);
+    await ctl.takeSnapshot(TAB_ID);
+    const refs = await readRefs(page);
+    assert.equal((await ctl.type(TAB_ID, { ref: refs.slot1, text: '{{secret:otp}}' })).ok, true);
+
+    const { interactiveElements } = await ctl.takeSnapshot(TAB_ID);
+    const rows = formatObservationLines(interactiveElements);
+    assert.match(rows, /textbox "Code" value="\(filled, 1 chars\)"/);
+    assert.match(rows, /textbox "Quantity" group "Step 1: Item 10" value="1"/);
+    assert.match((await ctl.readText(TAB_ID, { ref: refs.slot1 })).detail, /\n\(filled, 1 chars\)$/);
+    assert.match((await ctl.readText(TAB_ID, { ref: refs.qty })).detail, /\n1$/);
+  }),
+);
+
+run('한 글자 비밀번호 입력값은 그룹 라벨에서 계속 가린다', () =>
+  withController('/password-short-value-context', async ({ page, ctl }) => {
+    await page.setContent(`<fieldset><legend>Item 1 code 1</legend>
+<input type="password" aria-label="Digit" maxlength="1" value="1">
+<input type="text" aria-label="Digit">
+</fieldset>`);
+    const { interactiveElements } = await ctl.takeSnapshot(TAB_ID);
+    const rows = formatObservationLines(interactiveElements);
+    assert.doesNotMatch(rows, /Item 1 code 1/);
+    assert.match(rows, /group "Item code"/);
+  }),
+);
+
+run('저장된 비밀 값은 그룹 라벨에서 부분 문자열이 아니라 단어 단위로만 지운다', () =>
+  withController('/secret-context-boundary', async ({ page, ctl }) => {
+    await page.setContent(`<fieldset><legend>Item 20x</legend>
+<label for="a">Code A</label><input id="a" maxlength="2">
+<label for="b">Note</label><input id="b">
+</fieldset>
+<fieldset><legend>Item 120</legend>
+<label for="c">Code B</label><input id="c" maxlength="2">
+<label for="d">Note</label><input id="d">
+</fieldset>
+<fieldset><legend>Item 20 code</legend>
+<label for="e">Code C</label><input id="e" maxlength="2">
+<label for="f">Note</label><input id="f">
+</fieldset>`);
+    ctl.secretVault = createSecretVault([{ name: 'pin', value: '209', domains: [] }]);
+    await ctl.takeSnapshot(TAB_ID);
+    const refs = await readRefs(page);
+    assert.equal((await ctl.type(TAB_ID, { ref: refs.a, text: '{{secret:pin}}' })).ok, true);
+    assert.equal((await ctl.type(TAB_ID, { ref: refs.c, text: '{{secret:pin}}' })).ok, true);
+    assert.equal((await ctl.type(TAB_ID, { ref: refs.e, text: '{{secret:pin}}' })).ok, true);
+
+    const { interactiveElements } = await ctl.takeSnapshot(TAB_ID);
+    const rows = formatObservationLines(interactiveElements);
+    assert.match(rows, /textbox "Note" group "Item 20x"/);
+    assert.match(rows, /textbox "Note" group "Item 120"/);
+    assert.match(rows, /textbox "Note" group "Item code"/);
+  }),
+);
+
+run('도메인 제한 비밀 값은 허용되지 않은 자식 프레임과 문서 이동 후 스냅샷에 전달되지 않는다', () =>
+  withController('/secret-frame-isolation', async ({ page, ctl }) => {
+    const port = new URL(base).port;
+    await page.setContent(`<label for="main-pw">Main PW</label><input id="main-pw">
+<iframe src="http://localhost:${port}/cross-host"></iframe>`);
+    ctl.secretVault = createSecretVault([{ name: 'k', value: 'sec-value-1', domains: ['127.0.0.1'] }]);
+    await ctl.takeSnapshot(TAB_ID);
+    const refs = await readRefs(page);
+    assert.equal((await ctl.type(TAB_ID, { ref: refs['main-pw'], text: '{{secret:k}}' })).ok, true);
+
+    const seen = [];
+    const evaluate = ctl.evaluate.bind(ctl);
+    ctl.evaluate = async (target, expression, options) => {
+      if (expression.includes('sec-value-1')) {
+        seen.push({ sessionId: target.sessionId || '', contextId: options?.contextId });
+      }
+      return evaluate(target, expression, options);
+    };
+
+    await ctl.takeSnapshot(TAB_ID);
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].sessionId, '');
+    assert.equal(ctl.storedSecretValuesForTab(TAB_ID, base).length, 1);
+    assert.equal(ctl.storedSecretValuesForTab(TAB_ID, `http://localhost:${port}/cross-host`).length, 0);
+
+    seen.length = 0;
+    await page.goto(`${base}/secret-after-nav`);
+    assert.equal(ctl.storedSecretValuesForTab(TAB_ID, base).length, 0);
+    await ctl.takeSnapshot(TAB_ID);
+    assert.equal(seen.length, 0);
+  }),
+);
+
+run('도메인 제한 없는 비밀 값도 입력한 호스트의 프레임에만 전달되고 다른 호스트 프레임에는 전달되지 않는다', () =>
+  withController('/secret-domainless-frame-isolation', async ({ page, ctl }) => {
+    const port = new URL(base).port;
+    await page.setContent(`<label for="main-pin">Main PIN</label><input id="main-pin">
+<iframe src="http://localhost:${port}/cross-host"></iframe>`);
+    ctl.secretVault = createSecretVault([{ name: 'pin', value: 'sec-pin-1', domains: [] }]);
+    await ctl.takeSnapshot(TAB_ID);
+    const refs = await readRefs(page);
+    assert.equal((await ctl.type(TAB_ID, { ref: refs['main-pin'], text: '{{secret:pin}}' })).ok, true);
+
+    const seen = [];
+    const evaluate = ctl.evaluate.bind(ctl);
+    ctl.evaluate = async (target, expression, options) => {
+      if (expression.includes('sec-pin-1')) {
+        seen.push({ sessionId: target.sessionId || '', contextId: options?.contextId });
+      }
+      return evaluate(target, expression, options);
+    };
+
+    await ctl.takeSnapshot(TAB_ID);
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].sessionId, '');
+    assert.equal(ctl.storedSecretValuesForTab(TAB_ID, base).length, 1);
+    assert.equal(ctl.storedSecretValuesForTab(TAB_ID, `http://localhost:${port}/cross-host`).length, 0);
+  }),
+);
+
 run('type 비우기는 Backspace가 막힌 편집기와 날짜 입력도 직접 비우고 값을 확인한다', () =>
   withController('/clear-fallback', async ({ page, ctl }) => {
     await page.setContent(`<div id="editor" contenteditable="true">keep</div>
@@ -6702,5 +6914,95 @@ run('자식 프레임 읽기가 제한 시간을 넘기면 스냅샷을 캐시�
     } finally {
       ctl.readDomSnapshot = readDomSnapshot;
     }
+  }),
+);
+
+run('최상위 뷰포트 밖으로 일부 나간 같은 출처 iframe 안 버튼 ref 클릭은 뷰포트 안 지점을 클릭하거나 out_of_view 등 실패를 반환한다 (#1061)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const setupFrame = async (hostHtml, childHtml) => {
+      await page.setContent(hostHtml);
+      await page.waitForFunction(() => Boolean(document.getElementById('f')?.contentDocument?.body));
+      const childFrame = page.frames().find((frame) => frame !== page.mainFrame());
+      assert.ok(childFrame, '같은 출처 iframe을 찾지 못했습니다');
+      await childFrame.setContent(childHtml);
+      return childFrame;
+    };
+
+    const fixedTopFrame = await setupFrame(
+      '<body style="margin:0"><iframe id="f" src="/quiet" style="position:fixed;left:20px;top:-80px;width:420px;height:220px;border:0"></iframe></body>',
+      `<body style="margin:0">
+        <button id="straddle" type="button" style="position:absolute;left:20px;top:40px;width:160px;height:60px" onclick="window.__straddleClicked = (window.__straddleClicked || 0) + 1">StraddleTop</button>
+        <button id="above" type="button" style="position:absolute;left:200px;top:10px;width:160px;height:50px" onclick="window.__aboveClicked = (window.__aboveClicked || 0) + 1">AboveTop</button>
+      </body>`,
+    );
+
+    let snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const straddleTop = snapshot.interactiveElements.find((el) => el.text === 'StraddleTop');
+    const aboveTop = snapshot.interactiveElements.find((el) => el.text === 'AboveTop');
+    assert.ok(straddleTop && aboveTop, JSON.stringify(snapshot.interactiveElements));
+
+    const straddleNoScroll = await ctl.withSession(TAB_ID, (target) =>
+      ctl.resolveRefPoint(target, { ref: straddleTop.ref, scroll: false, rejectDisabled: true }),
+    );
+    assert.equal(straddleNoScroll.ok, false, JSON.stringify(straddleNoScroll));
+    assert.equal(straddleNoScroll.reason, 'out_of_view', JSON.stringify(straddleNoScroll));
+
+    const straddleClick = await ctl.click(TAB_ID, { ref: straddleTop.ref });
+    assert.equal(straddleClick.ok, true, JSON.stringify(straddleClick));
+    assert.equal(await fixedTopFrame.evaluate(() => window.__straddleClicked), 1);
+
+    const aboveNoScroll = await ctl.withSession(TAB_ID, (target) =>
+      ctl.resolveRefPoint(target, { ref: aboveTop.ref, scroll: false, rejectDisabled: true }),
+    );
+    assert.equal(aboveNoScroll.ok, false, JSON.stringify(aboveNoScroll));
+    assert.equal(aboveNoScroll.reason, 'out_of_view', JSON.stringify(aboveNoScroll));
+
+    const aboveClick = await ctl.click(TAB_ID, { ref: aboveTop.ref });
+    assert.equal(aboveClick.ok, false, JSON.stringify(aboveClick));
+    assert.equal(aboveClick.reason, 'out_of_view', JSON.stringify(aboveClick));
+    assert.equal(await fixedTopFrame.evaluate(() => window.__aboveClicked || 0), 0);
+
+    const fixedLeftFrame = await setupFrame(
+      '<body style="margin:0"><iframe id="f" src="/quiet" style="position:fixed;left:-80px;top:120px;width:220px;height:200px;border:0"></iframe></body>',
+      `<body style="margin:0">
+        <button id="straddle-left" type="button" style="position:absolute;left:40px;top:20px;width:60px;height:50px" onclick="window.__leftClicked = (window.__leftClicked || 0) + 1">StraddleLeft</button>
+      </body>`,
+    );
+
+    snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const straddleLeft = snapshot.interactiveElements.find((el) => el.text === 'StraddleLeft');
+    assert.ok(straddleLeft, JSON.stringify(snapshot.interactiveElements));
+
+    const leftNoScroll = await ctl.withSession(TAB_ID, (target) =>
+      ctl.resolveRefPoint(target, { ref: straddleLeft.ref, scroll: false, rejectDisabled: true }),
+    );
+    assert.equal(leftNoScroll.ok, false, JSON.stringify(leftNoScroll));
+    assert.equal(leftNoScroll.reason, 'out_of_view', JSON.stringify(leftNoScroll));
+
+    const leftClick = await ctl.click(TAB_ID, { ref: straddleLeft.ref });
+    assert.equal(leftClick.ok, true, JSON.stringify(leftClick));
+    assert.equal(await fixedLeftFrame.evaluate(() => window.__leftClicked), 1);
+
+    const scrolledFrame = await setupFrame(
+      '<body style="margin:0;height:2000px"><iframe id="f" src="/quiet" style="position:absolute;left:20px;top:300px;width:420px;height:220px;border:0"></iframe></body>',
+      `<body style="margin:0">
+        <button id="scrolled-straddle" type="button" style="position:absolute;left:20px;top:40px;width:160px;height:60px" onclick="window.__scrolledClicked = (window.__scrolledClicked || 0) + 1">ScrolledStraddle</button>
+      </body>`,
+    );
+    await page.evaluate(() => window.scrollTo(0, 380));
+
+    snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const scrolledStraddle = snapshot.interactiveElements.find((el) => el.text === 'ScrolledStraddle');
+    assert.ok(scrolledStraddle, JSON.stringify(snapshot.interactiveElements));
+
+    const scrolledNoScroll = await ctl.withSession(TAB_ID, (target) =>
+      ctl.resolveRefPoint(target, { ref: scrolledStraddle.ref, scroll: false, rejectDisabled: true }),
+    );
+    assert.equal(scrolledNoScroll.ok, false, JSON.stringify(scrolledNoScroll));
+    assert.equal(scrolledNoScroll.reason, 'out_of_view', JSON.stringify(scrolledNoScroll));
+
+    const scrolledClick = await ctl.click(TAB_ID, { ref: scrolledStraddle.ref });
+    assert.equal(scrolledClick.ok, true, JSON.stringify(scrolledClick));
+    assert.equal(await scrolledFrame.evaluate(() => window.__scrolledClicked), 1);
   }),
 );
