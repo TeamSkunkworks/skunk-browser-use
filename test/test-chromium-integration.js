@@ -2238,6 +2238,35 @@ run('secret 치환은 비밀번호의 개행을 브라우저 setter 규칙에 �
   }),
 );
 
+run('beforeinput을 취소하고 자체 모델에 붙이는 편집기에서도 비밀 참조 입력은 일반 입력과 같은 성공과 저장값을 반환한다 (#986)', () =>
+  withController('/secret-model-editor', async ({ page, ctl }) => {
+    await page.setContent(`<div id="plain-ce" contenteditable="true" aria-label="일반 편집기"></div>
+<div id="secret-ce" contenteditable="true" aria-label="비밀 편집기"></div>
+<script>
+for (const id of ['plain-ce', 'secret-ce']) {
+  const el = document.getElementById(id);
+  let model = '';
+  el.addEventListener('beforeinput', (e) => {
+    e.preventDefault();
+    if (e.inputType === 'insertText') {
+      model += e.data ?? '';
+      el.textContent = model;
+    }
+  });
+}
+</script>`);
+    ctl.secretVault = createSecretVault([{ name: 'k', value: 'sec-value-1', domains: [] }]);
+    await ctl.takeSnapshot(TAB_ID);
+    const refs = await readRefs(page);
+    const plainResult = await ctl.type(TAB_ID, { ref: refs['plain-ce'], text: 'sec-value-1' });
+    const secretResult = await ctl.type(TAB_ID, { ref: refs['secret-ce'], text: '{{secret:k}}' });
+    assert.deepEqual(secretResult, { ok: true });
+    assert.deepEqual(secretResult, plainResult);
+    assert.equal(await page.textContent('#secret-ce'), 'sec-value-1');
+    assert.equal(await page.textContent('#secret-ce'), await page.textContent('#plain-ce'));
+  }),
+);
+
 run('type은 비밀 참조가 잘리거나 거부되면 실제 값 대신 길이만 반환한다', () =>
   withController('/secret-maxlength', async ({ page, ctl }) => {
     await page.setContent(`<input name="note" maxlength="5" data-agy-ref="1">

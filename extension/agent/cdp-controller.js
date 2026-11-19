@@ -600,7 +600,7 @@ export function buildFocusAndSelectScript(ref, append = false) {
 
 function expectedStoredValueSource() {
   return `function normalizeInputText(el, text) {
-      if (el.tagName === 'INPUT') return text.replace(/\\r\\n|\\r|\\n/g, ' ');
+      if (el.tagName === 'INPUT') return text.replace(/(?:\\r\\n|\\r|\\n)+$/, '').replace(/\\r\\n|\\r|\\n/g, ' ');
       if (el.tagName === 'TEXTAREA') return text.replace(/\\r\\n|\\r/g, '\\n');
       return text;
     }
@@ -1991,7 +1991,7 @@ export function buildSettledReadValueScript(ref) {
   })()`;
 }
 
-export function buildTypedTextCheckScript(ref, text, previousValue, typed = true, secretInput = false, replacePlain = false) {
+export function buildTypedTextCheckScript(ref, text, previousValue, typed = true, secretInput = false, replacePlain = false, secretMarker = '') {
   const cleanRef = sanitizeRef(ref);
   const textJson = JSON.stringify(text ?? '');
   const previousJson = JSON.stringify(previousValue ?? '');
@@ -2005,10 +2005,15 @@ export function buildTypedTextCheckScript(ref, text, previousValue, typed = true
     if (!el) return { ok: false, applied: false, editable: false };
     const text = ${textJson};
     const typed = ${typedJson};
-    const finish = (applied, value) => ({
-      ...(${Boolean(secretInput)} ? { storedSecretValues: [value], secretIdentity: secretFieldIdentity(el) } : {}),
-      ...(applied && ${replacePlain} && value !== ${previousJson} ? { clearedMarker: clearSecretMarker(el) } : {}),
-    });
+    const finish = (applied, value) => {
+      if (${Boolean(secretMarker)} && value && (applied || value !== ${previousJson})) {
+        el.setAttribute(${JSON.stringify(SECRET_INPUT_ATTRIBUTE)}, ${JSON.stringify(secretMarker)});
+      }
+      return {
+        ...(${Boolean(secretInput)} ? { storedSecretValues: [value], secretIdentity: secretFieldIdentity(el) } : {}),
+        ...(applied && ${replacePlain} && value !== ${previousJson} ? { clearedMarker: clearSecretMarker(el) } : {}),
+      };
+    };
     if (el.isContentEditable) {
       const squash = (value) => String(value || '').replace(/\\s+/g, '');
       const value = el.innerText || '';
@@ -5139,7 +5144,7 @@ export class CdpController {
       if ((replacePlain ? current?.value : current) !== '') return { ok: false, reason: 'not_cleared' };
       if (storedSecrets?.delete(current?.clearedMarker)) this.cachedSnapshot = null;
     } else if (text) {
-      const typed = !focused?.directValue && !scoped.secretInput;
+      const typed = !focused?.directValue;
       if (!typed) {
         const committed = await this.evaluate(scoped.target, buildCommitValueScript(ref, expectedText, secretMarker), { userGesture: true, contextId: scoped.contextId });
         if (secretMarker) this.rememberStoredSecrets(storedSecrets, secretMarker, committed?.storedSecretValues, committed?.secretIdentity, scoped.secretDomains, scoped.secretEntryHost);
@@ -5151,7 +5156,7 @@ export class CdpController {
         await this.sendCommand(scoped.target, 'Input.insertText', { text });
       }
       await this.evaluate(scoped.target, buildSettledReadValueScript(ref), { contextId: scoped.contextId });
-      const check = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildTypedTextCheckScript(ref, expectedText, focused?.previousValue, typed, scoped.secretInput, replacePlain), { contextId: scoped.contextId }), null);
+      const check = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildTypedTextCheckScript(ref, expectedText, focused?.previousValue, typed, scoped.secretInput, replacePlain, secretMarker), { contextId: scoped.contextId }), null);
       if (secretMarker) this.rememberStoredSecrets(storedSecrets, secretMarker, check?.storedSecretValues, check?.secretIdentity, scoped.secretDomains, scoped.secretEntryHost);
       if (storedSecrets?.delete(check?.clearedMarker)) this.cachedSnapshot = null;
       detail = check?.detail;
