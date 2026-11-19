@@ -5693,13 +5693,33 @@ run('worker: 전용 워커의 console.error와 fetch가 consoleDetail·networkDe
   withExtensionController('/quiet', async ({ page, extensionPage }) => {
     await page.evaluate((origin) => {
       const code = `
-        console.error('WORKER_CONSOLE_MARKER');
-        fetch(${JSON.stringify(origin)} + '/worker-fetch-marker?token=worker-secret');
-        self.onmessage = () => fetch(${JSON.stringify(origin)} + '/poll').catch(() => {});
+        self.onmessage = (event) => {
+          if (event.data === 'start') {
+            console.error('WORKER_CONSOLE_MARKER');
+            fetch(${JSON.stringify(origin)} + '/worker-fetch-marker?token=worker-secret');
+            return;
+          }
+          if (event.data === 'poll') {
+            fetch(${JSON.stringify(origin)} + '/poll').catch(() => {});
+          }
+        };
       `;
       const blobUrl = URL.createObjectURL(new Blob([code], { type: 'application/javascript' }));
       globalThis.__testWorker = new Worker(blobUrl);
     }, base);
+
+    await waitUntil(() => extensionPage.evaluate(() => {
+      const { ctl } = globalThis.__extWorkerTest;
+      return Array.from(ctl.childSessions.values()).some((child) => child.type === 'worker');
+    }), '전용 워커 세션이 childSessions에 등록되지 않았습니다');
+
+    await extensionPage.evaluate(async () => {
+      const { ctl, tabId } = globalThis.__extWorkerTest;
+      const worker = Array.from(ctl.childSessions.values()).find((child) => child.type === 'worker');
+      await ctl.sendCommand({ tabId, sessionId: worker.sessionId }, 'Runtime.evaluate', { expression: '1' });
+    });
+
+    await page.evaluate(() => { globalThis.__testWorker.postMessage('start'); });
 
     await waitUntil(() => extensionPage.evaluate((origin) => {
       const { ctl } = globalThis.__extWorkerTest;
@@ -7853,6 +7873,219 @@ run('select 요소의 read { ref }와 snapshot은 LRM·U+2063·U+202E·결합기
     }
   }));
 
+run('select 요소의 read { ref }와 snapshot은 PUA·Hangul filler·Braille blank·U+FFFC·특수기호·이모지로 나뉜 카드번호를 마스킹하고 날짜·시간·문자 사이 짧은 숫자는 유지한다 (#1141)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const puaCard = '4111\uE0001111\uE0001111\uE0001111';
+    const hangulFillerCard = '4111\u31641111\u31641111\u31641111';
+    const choseongFillerCard = '4111\u115F1111\u115F1111\u115F1111';
+    const brailleBlankCard = '4111\u28001111\u28001111\u28001111';
+    const objReplCard = '4111\uFFFC1111\uFFFC1111\uFFFC1111';
+    const mixedPunctCard = '4111*1111~1111^1111';
+    const emojiCard = '4111\u{1F4B3}1111\u{1F4B3}1111\u{1F4B3}1111';
+    const dateTime = '2026-11-19 10:00';
+    const slashDate = '2026/11/19';
+    const timeOnly = '10:00:30';
+    const shortLabel = '123-456';
+    const letterSeparated = 'Item 12 of 34';
+
+    await page.setContent(`
+      <select id="card-pua" aria-label="PuaCard">
+        <option value="${puaCard}" selected>${puaCard}</option>
+      </select>
+      <select id="card-hangul-filler" aria-label="HangulFillerCard">
+        <option value="${hangulFillerCard}" selected>${hangulFillerCard}</option>
+      </select>
+      <select id="card-choseong-filler" aria-label="ChoseongFillerCard">
+        <option value="${choseongFillerCard}" selected>${choseongFillerCard}</option>
+      </select>
+      <select id="card-braille" aria-label="BrailleCard">
+        <option value="${brailleBlankCard}" selected>${brailleBlankCard}</option>
+      </select>
+      <select id="card-obj-repl" aria-label="ObjReplCard">
+        <option value="${objReplCard}" selected>${objReplCard}</option>
+      </select>
+      <select id="card-mixed-punct" aria-label="MixedPunctCard">
+        <option value="${mixedPunctCard}" selected>${mixedPunctCard}</option>
+      </select>
+      <select id="card-emoji" aria-label="EmojiCard">
+        <option value="${emojiCard}" selected>${emojiCard}</option>
+      </select>
+      <select id="slot-datetime" aria-label="DateTimeSlot">
+        <option value="${dateTime}" selected>${dateTime}</option>
+      </select>
+      <select id="slot-slash-date" aria-label="SlashDateSlot">
+        <option value="${slashDate}" selected>${slashDate}</option>
+      </select>
+      <select id="slot-time" aria-label="TimeSlot">
+        <option value="${timeOnly}" selected>${timeOnly}</option>
+      </select>
+      <select id="short-label" aria-label="ShortLabel">
+        <option value="${shortLabel}" selected>${shortLabel}</option>
+      </select>
+      <select id="letter-separated" aria-label="LetterSeparated">
+        <option value="${letterSeparated}" selected>${letterSeparated}</option>
+      </select>
+      <select id="snap-general" aria-label="SnapGeneral">
+        <option value="${puaCard}" selected>${puaCard}</option>
+        <option value="${hangulFillerCard}">${hangulFillerCard}</option>
+        <option value="${choseongFillerCard}">${choseongFillerCard}</option>
+        <option value="${brailleBlankCard}">${brailleBlankCard}</option>
+        <option value="${objReplCard}">${objReplCard}</option>
+        <option value="${mixedPunctCard}">${mixedPunctCard}</option>
+        <option value="${emojiCard}">${emojiCard}</option>
+        <option value="${dateTime}">${dateTime}</option>
+      </select>
+      <select id="snap-general-visible" aria-label="SnapGeneralVisible">
+        <option value="${slashDate}" selected>${slashDate}</option>
+        <option value="${timeOnly}">${timeOnly}</option>
+        <option value="${shortLabel}">${shortLabel}</option>
+        <option value="${letterSeparated}">${letterSeparated}</option>
+      </select>
+    `);
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refById = (id) => snapshot.interactiveElements.find((el) => el.id === id)?.ref;
+
+    for (const [id, len] of [
+      ['card-pua', 19],
+      ['card-hangul-filler', 19],
+      ['card-choseong-filler', 19],
+      ['card-braille', 19],
+      ['card-obj-repl', 19],
+      ['card-mixed-punct', 19],
+      ['card-emoji', 22],
+    ]) {
+      const readRes = await ctl.readText(TAB_ID, { ref: refById(id) });
+      assert.equal(readRes.ok, true, JSON.stringify(readRes));
+      assert.ok(readRes.detail.endsWith(`\n(filled, ${len} chars)`), `${id}: ${readRes.detail}`);
+    }
+
+    for (const [id, expected] of [
+      ['slot-datetime', dateTime],
+      ['slot-slash-date', slashDate],
+      ['slot-time', timeOnly],
+      ['short-label', shortLabel],
+      ['letter-separated', letterSeparated],
+    ]) {
+      const readRes = await ctl.readText(TAB_ID, { ref: refById(id) });
+      assert.equal(readRes.ok, true, JSON.stringify(readRes));
+      assert.ok(readRes.detail.endsWith(`\n${expected}`), `${id}: ${readRes.detail}`);
+    }
+
+    const snapGeneral = snapshot.interactiveElements.find((el) => el.id === 'snap-general');
+    assert.ok(snapGeneral, JSON.stringify(snapshot.interactiveElements));
+    assert.equal(snapGeneral.value, '(filled, 16 chars)');
+    assert.deepEqual(snapGeneral.options, [
+      '(filled, 16 chars)',
+      '(filled, 19 chars)',
+      '(filled, 19 chars)',
+      '(filled, 19 chars)',
+      '(filled, 19 chars)',
+      '(filled, 19 chars)',
+      '(filled, 22 chars)',
+      dateTime,
+    ]);
+
+    const snapVisible = snapshot.interactiveElements.find((el) => el.id === 'snap-general-visible');
+    assert.ok(snapVisible, JSON.stringify(snapshot.interactiveElements));
+    assert.equal(snapVisible.value, slashDate);
+    assert.deepEqual(snapVisible.options, [
+      slashDate,
+      timeOnly,
+      shortLabel,
+      letterSeparated,
+    ]);
+
+    const formatted = formatObservationLines(snapshot.interactiveElements);
+    for (const masked of [puaCard, hangulFillerCard, choseongFillerCard, brailleBlankCard, objReplCard, mixedPunctCard, emojiCard]) {
+      assert.ok(!formatted.includes(masked), formatted);
+    }
+    for (const visible of [dateTime, slashDate, timeOnly, shortLabel, letterSeparated]) {
+      assert.ok(formatted.includes(visible), formatted);
+    }
+  }));
+
+run('select 요소의 read { ref }와 snapshot은 날짜·시간 범위와 시간대 표기는 유지하고 여분 숫자·카드번호·가격 범위·전화번호는 마스킹한다 (#1132)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const visibleValues = [
+      ['range-hm', '2026-11-19 10:00 ~ 11:00'],
+      ['dt-kst', '2026/11/19 10:00:00 KST'],
+      ['dt-iana', '2026-11-19 10:00 (Asia/Seoul)'],
+      ['dt-offset', '2026-11-19 10:00 +09:00'],
+      ['date-dash', '2026-11-19 - 2026-11-22'],
+      ['date-dot-dash', '2026.11.19 - 2026.11.20'],
+      ['date-dot-tilde', '2026.11.19 ~ 2026.11.25'],
+      ['date-at-time', '11/19/2026 @ 10:00'],
+      ['time-paren-date', '10:00 ~ 12:00 (2026-11-19)'],
+    ];
+    const maskedValues = [
+      ['leak-date', '41111111 2026-11-19 1111'],
+      ['leak-time', '411111 10:00 111111'],
+      ['card-dash', '4111-1111-1111-1111'],
+      ['price-range', '10000 ~ 20000'],
+      ['phone-seoul', '(02) 1234-5678'],
+      ['date-dash-digits', '2026-11-19-1234'],
+      ['tz-without-time', '2026-11-19 +0900'],
+    ];
+
+    const singleSelects = [...visibleValues, ...maskedValues]
+      .map(([id, val]) => `<select id="${id}" aria-label="${id}"><option value="${val}" selected>${val}</option></select>`)
+      .join('\n');
+    const buildOptions = (items) => items
+      .map(([, val], idx) => `<option value="${val}"${idx === 0 ? ' selected' : ''}>${val}</option>`)
+      .join('\n');
+    const visibleFirst = visibleValues.slice(0, 8);
+    const visibleRest = visibleValues.slice(8);
+
+    await page.setContent(`
+      ${singleSelects}
+      <select id="snap-visible" aria-label="SnapVisible">${buildOptions(visibleFirst)}</select>
+      <select id="snap-visible-2" aria-label="SnapVisible2">${buildOptions(visibleRest)}</select>
+      <select id="snap-masked" aria-label="SnapMasked">${buildOptions(maskedValues)}</select>
+    `);
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refById = (id) => snapshot.interactiveElements.find((el) => el.id === id)?.ref;
+
+    for (const [id, val] of visibleValues) {
+      const readRes = await ctl.readText(TAB_ID, { ref: refById(id) });
+      assert.equal(readRes.ok, true, JSON.stringify(readRes));
+      assert.ok(readRes.detail.endsWith(`\n${val}`), `${id}: ${readRes.detail}`);
+    }
+
+    for (const [id, val] of maskedValues) {
+      const readRes = await ctl.readText(TAB_ID, { ref: refById(id) });
+      assert.equal(readRes.ok, true, JSON.stringify(readRes));
+      assert.ok(readRes.detail.endsWith(`\n(filled, ${val.length} chars)`), `${id}: ${readRes.detail}`);
+    }
+
+    const snapVisible = snapshot.interactiveElements.find((el) => el.id === 'snap-visible');
+    assert.ok(snapVisible, JSON.stringify(snapshot.interactiveElements));
+    assert.equal(snapVisible.value, visibleFirst[0][1]);
+    assert.deepEqual(snapVisible.options, visibleFirst.map(([, val]) => val));
+
+    const snapVisible2 = snapshot.interactiveElements.find((el) => el.id === 'snap-visible-2');
+    assert.ok(snapVisible2, JSON.stringify(snapshot.interactiveElements));
+    assert.equal(snapVisible2.value, visibleRest[0][1]);
+    assert.deepEqual(snapVisible2.options, visibleRest.map(([, val]) => val));
+
+    const snapMasked = snapshot.interactiveElements.find((el) => el.id === 'snap-masked');
+    assert.ok(snapMasked, JSON.stringify(snapshot.interactiveElements));
+    assert.equal(snapMasked.value, `(filled, ${maskedValues[0][1].length} chars)`);
+    assert.deepEqual(
+      snapMasked.options,
+      maskedValues.map(([, val]) => `(filled, ${val.length} chars)`),
+    );
+
+    const formatted = formatObservationLines(snapshot.interactiveElements);
+    for (const [, val] of visibleValues) {
+      assert.ok(formatted.includes(val), formatted);
+    }
+    for (const [, val] of maskedValues) {
+      assert.ok(!formatted.includes(val), formatted);
+    }
+  }));
+
 run('scroll { ref }가 슬롯된 라이트 DOM 요소에서 shadow 안의 스크롤러를 움직이고 창은 유지한다 (#825)', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent(`
@@ -8116,11 +8349,19 @@ run('자식 프레임 읽기가 제한 시간을 넘기면 스냅샷을 캐시�
 run('최상위 뷰포트 밖으로 일부 나간 같은 출처 iframe 안 버튼 ref 클릭은 뷰포트 안 지점을 클릭하거나 out_of_view 등 실패를 반환한다 (#1061)', () =>
   withController('/quiet', async ({ page, ctl }) => {
     const setupFrame = async (hostHtml, childHtml) => {
+      await page.evaluate(() => window.scrollTo(0, 0));
       await page.setContent(hostHtml);
-      await page.waitForFunction(() => Boolean(document.getElementById('f')?.contentDocument?.body));
+      await page.waitForFunction(() => {
+        const frame = document.getElementById('f');
+        return frame?.contentDocument?.readyState === 'complete' &&
+          frame.contentWindow?.location?.pathname === '/quiet' &&
+          Boolean(frame.contentDocument.body);
+      });
       const childFrame = page.frames().find((frame) => frame !== page.mainFrame());
       assert.ok(childFrame, '같은 출처 iframe을 찾지 못했습니다');
       await childFrame.setContent(childHtml);
+      await childFrame.waitForFunction(() => Boolean(document.querySelector('button')));
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       return childFrame;
     };
 
