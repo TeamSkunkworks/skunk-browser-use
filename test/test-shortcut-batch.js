@@ -21,6 +21,7 @@ import {
   threadStorageKey,
 } from '../extension/run-history.js';
 import { formatHistoryExport } from '../extension/history-export.js';
+import { summarizeHistoryPeriod } from '../extension/history-summary.js';
 
 afterEach(() => setLocale('ko'));
 
@@ -175,7 +176,7 @@ test('formatBatchRefusalReason maps refusal keys to localized refuse.* messages'
 
 test('runBatchSequentially aborts remaining rows when a row is refused with abortBatch', async () => {
   const ran = [];
-  const { results, cancelled } = await runBatchSequentially({
+  const { results, cancelled, stopReason } = await runBatchSequentially({
     rows: [
       { index: 1, input: 'a', prompt: 'run a' },
       { index: 2, input: 'b', prompt: 'run b' },
@@ -197,12 +198,74 @@ test('runBatchSequentially aborts remaining rows when a row is refused with abor
   });
 
   assert.equal(cancelled, true);
+  assert.equal(stopReason, 'refused');
   assert.deepEqual(ran, ['a', 'b']);
   assert.deepEqual(results.map((r) => r.status), ['done', 'error', 'cancelled']);
   assert.equal(results[1].result, t('refuse.bridgeOffline'));
   assert.equal(results[2].outcome, 'stopped');
   assert.equal(results[2].threadId, null);
-  assert.equal(summarizeBatchOutcome(results), 'stopped');
+  assert.equal(summarizeBatchOutcome(results, stopReason), 'error');
+});
+
+test('runBatchSequentially distinguishes user stop from refusal on first or last row and preserves done rows', async () => {
+  const firstRefusal = await runBatchSequentially({
+    rows: [
+      { index: 1, input: 'a', prompt: 'run a' },
+      { index: 2, input: 'b', prompt: 'run b' },
+    ],
+    runRow: async () => ({
+      ok: false,
+      outcome: 'error',
+      text: formatBatchRefusalReason('bridge_offline'),
+      threadId: null,
+      abortBatch: true,
+    }),
+  });
+  assert.equal(firstRefusal.stopReason, 'refused');
+  assert.deepEqual(firstRefusal.results.map((r) => r.status), ['error', 'cancelled']);
+  assert.equal(summarizeBatchOutcome(firstRefusal.results, firstRefusal.stopReason), 'error');
+
+  const lastRefusal = await runBatchSequentially({
+    rows: [
+      { index: 1, input: 'a', prompt: 'run a' },
+      { index: 2, input: 'b', prompt: 'run b' },
+    ],
+    runRow: async (row) => {
+      if (row.index === 1) return { ok: true, outcome: 'done', text: 'ok', threadId: 't1' };
+      return {
+        ok: false,
+        outcome: 'error',
+        text: formatBatchRefusalReason('no_tab'),
+        threadId: null,
+        abortBatch: true,
+      };
+    },
+  });
+  assert.equal(lastRefusal.stopReason, 'refused');
+  assert.deepEqual(lastRefusal.results.map((r) => r.status), ['done', 'error']);
+  assert.equal(summarizeBatchOutcome(lastRefusal.results, lastRefusal.stopReason), 'error');
+
+  let stopPressed = false;
+  const stoppedAfterDone = await runBatchSequentially({
+    rows: [
+      { index: 1, input: 'a', prompt: 'run a' },
+      { index: 2, input: 'b', prompt: 'run b' },
+      { index: 3, input: 'c', prompt: 'run c' },
+    ],
+    isCancelled: () => stopPressed,
+    runRow: async (row) => {
+      if (row.index === 1) {
+        stopPressed = true;
+        return { ok: true, outcome: 'done', text: 'finished 1', threadId: 't1' };
+      }
+      return { ok: true, outcome: 'done', text: 'should not run', threadId: 't2' };
+    },
+  });
+  assert.equal(stoppedAfterDone.cancelled, true);
+  assert.equal(stoppedAfterDone.stopReason, 'user');
+  assert.deepEqual(stoppedAfterDone.results.map((r) => r.status), ['done', 'cancelled', 'cancelled']);
+  assert.equal(stoppedAfterDone.results[0].outcome, 'done');
+  assert.equal(summarizeBatchOutcome(stoppedAfterDone.results, stoppedAfterDone.stopReason), 'stopped');
 });
 
 test('RunHistoryStore.recordBatch stores parent summary and stays compatible with search and export', async () => {
@@ -560,6 +623,221 @@ test('quota fallback removes a whole batch together with its children', async ()
     assert.equal(backing[threadStorageKey(parent.id)], undefined);
     assert.equal(backing[threadStorageKey(child1.id)], undefined);
     assert.equal(backing[threadStorageKey(child2.id)], undefined);
+  } finally {
+    globalThis.chrome = prevChrome;
+  }
+});
+
+test('low maxEntries=10 with 10 existing entries and 50-row batch keeps all 10 existing during batch and keeps newest batch', async () => {
+  const prevChrome = globalThis.chrome;
+  globalThis.chrome = createMockChromeStorage({ historyMaxEntries: 10, historyMaxDays: 30 });
+  try {
+    const store = new RunHistoryStore();
+    const existingIds = [];
+    for (let i = 1; i <= 10; i += 1) {
+      const saved = await store.recordTurn({
+        threadId: null,
+        turn: { goal: `existing ${i}`, startedAt: i * 10, endedAt: i * 10 + 5, outcome: 'done', result: 'ok', stepCount: 1, steps: [] },
+        now: i * 10 + 5,
+      });
+      existingIds.push(saved.id);
+    }
+
+    const childRows = [];
+    for (let r = 1; r <= 50; r += 1) {
+      const ts = 5000 + r * 10;
+      const child = await store.recordTurn({
+        threadId: null,
+        batchMeta: { batchId: 'b_low_max', rowIndex: r, totalRows: 50, input: `row ${r}` },
+        turn: { goal: `row ${r}`, startedAt: ts, endedAt: ts + 5, outcome: 'done', result: 'ok', stepCount: 1, steps: [] },
+        now: ts + 5,
+      });
+      childRows.push({ index: r, input: `row ${r}`, status: 'done', outcome: 'done', result: 'ok', stepCount: 1, threadId: child.id });
+    }
+
+    const duringList = await store.list();
+    assert.equal(duringList.length, 10);
+    for (const id of existingIds) {
+      assert.ok(duringList.some((entry) => entry.id === id));
+      assert.ok(await store.get(id));
+    }
+
+    const parent = await store.recordBatch({
+      goal: '/low · 50',
+      command: '/low',
+      totalRows: 50,
+      rows: childRows,
+      outcome: 'done',
+      createdAt: 5000,
+      now: 6000,
+    });
+
+    const afterList = await store.list();
+    assert.equal(afterList.length, 10);
+    assert.equal(afterList[0].id, parent.id);
+    for (const id of existingIds.slice(1)) {
+      assert.ok(afterList.some((entry) => entry.id === id));
+    }
+    for (const row of childRows) {
+      assert.ok(await store.get(row.threadId));
+    }
+
+    const normalEntries = Array.from({ length: 5 }, (_, i) => ({
+      id: `n_${i + 1}`,
+      updatedAt: 9000 + i * 10,
+    }));
+    const batch1Children = Array.from({ length: 10 }, (_, i) => ({
+      id: `b1_c${i + 1}`,
+      updatedAt: 1000 + i,
+      isBatchChild: true,
+    }));
+    const batch1Parent = {
+      id: 'b1_p',
+      updatedAt: 1100,
+      isBatch: true,
+      batchChildIds: batch1Children.map((c) => c.id),
+    };
+    const batch2Children = Array.from({ length: 10 }, (_, i) => ({
+      id: `b2_c${i + 1}`,
+      updatedAt: 2000 + i,
+      isBatchChild: true,
+    }));
+    const batch2Parent = {
+      id: 'b2_p',
+      updatedAt: 2100,
+      isBatch: true,
+      batchChildIds: batch2Children.map((c) => c.id),
+    };
+    const pruned = pruneThreads(
+      [...normalEntries, batch1Parent, ...batch1Children, batch2Parent, ...batch2Children],
+      { maxEntries: 10, maxDays: 30 },
+      10000,
+    );
+    for (const normal of normalEntries) {
+      assert.ok(pruned.some((e) => e.id === normal.id));
+    }
+    assert.equal(pruned.some((e) => e.id === 'b1_p' || e.id.startsWith('b1_c')), false);
+    assert.ok(pruned.some((e) => e.id === 'b2_p'));
+    for (const c of batch2Children) {
+      assert.ok(pruned.some((e) => e.id === c.id));
+    }
+  } finally {
+    globalThis.chrome = prevChrome;
+  }
+});
+
+test('batch parent summary aggregates child token totals for history-summary', async () => {
+  const prevChrome = globalThis.chrome;
+  globalThis.chrome = createMockChromeStorage();
+  try {
+    const store = new RunHistoryStore();
+    const now = Date.UTC(2026, 10, 6, 12);
+    const child1 = await store.recordTurn({
+      threadId: null,
+      batchMeta: { batchId: 'b_tok', rowIndex: 1, totalRows: 3, input: 'r1' },
+      turn: {
+        goal: 'r1',
+        startedAt: now - 3000,
+        endedAt: now - 2500,
+        outcome: 'done',
+        result: 'ok1',
+        stepCount: 1,
+        steps: [],
+        metrics: { totals: { totalTokens: 120, tokenReports: 1 } },
+      },
+      now: now - 2500,
+    });
+    const child2 = await store.recordTurn({
+      threadId: null,
+      batchMeta: { batchId: 'b_tok', rowIndex: 2, totalRows: 3, input: 'r2' },
+      turn: {
+        goal: 'r2',
+        startedAt: now - 2000,
+        endedAt: now - 1500,
+        outcome: 'done',
+        result: 'ok2',
+        stepCount: 1,
+        steps: [],
+        metrics: { totals: { totalTokens: 80, tokenReports: 1 } },
+      },
+      now: now - 1500,
+    });
+    const parent = await store.recordBatch({
+      goal: '/tok · 3',
+      command: '/tok',
+      totalRows: 3,
+      rows: [
+        { index: 1, input: 'r1', status: 'done', outcome: 'done', result: 'ok1', stepCount: 1, threadId: child1.id },
+        { index: 2, input: 'r2', status: 'done', outcome: 'done', result: 'ok2', stepCount: 1, threadId: child2.id },
+        { index: 3, input: 'r3', status: 'cancelled', outcome: 'stopped', result: '', stepCount: 0, threadId: null },
+      ],
+      outcome: 'stopped',
+      createdAt: now - 3000,
+      now: now - 1000,
+    });
+
+    const list = await store.list();
+    assert.equal(list.length, 1);
+    assert.equal(list[0].id, parent.id);
+    assert.equal(list[0].hasTokens, true);
+    assert.equal(list[0].totalTokens, 200);
+
+    const [all] = summarizeHistoryPeriod(list, 7, now);
+    assert.equal(all.count, 1);
+    assert.equal(all.tokenCount, 1);
+    assert.equal(all.totalTokens, 200);
+    assert.equal(all.medianTokens, 200);
+  } finally {
+    globalThis.chrome = prevChrome;
+  }
+});
+
+test('selectQuotaVictims fallbackOrphan protects in-progress batch rows when no visible entries exist', async () => {
+  const prevChrome = globalThis.chrome;
+  const base = createMockChromeStorage();
+  const origSet = base.storage.local.set.bind(base.storage.local);
+  let failRow2 = false;
+  base.storage.local.set = async (items) => {
+    if (failRow2 && Object.keys(items).some((k) => k.startsWith('runHistory:h_'))) {
+      throw new Error('QUOTA_BYTES quota exceeded');
+    }
+    return origSet(items);
+  };
+  globalThis.chrome = base;
+  try {
+    const store = new RunHistoryStore();
+    const row1 = await store.recordTurn({
+      threadId: null,
+      batchMeta: { batchId: 'b_prot', rowIndex: 1, totalRows: 2, input: 'r1' },
+      turn: { goal: 'r1', startedAt: 100, endedAt: 110, outcome: 'done', result: 'ok', stepCount: 1, steps: [] },
+      now: 110,
+    });
+
+    const victimsProtected = await store.selectQuotaVictims(
+      [summarizeThread(row1)],
+      'h_active',
+      'b_prot',
+    );
+    assert.deepEqual(victimsProtected, []);
+
+    const victimsOther = await store.selectQuotaVictims(
+      [summarizeThread(row1)],
+      'h_active',
+      'b_other',
+    );
+    assert.deepEqual(victimsOther.map((v) => v.id), [row1.id]);
+
+    failRow2 = true;
+    await assert.rejects(
+      () => store.recordTurn({
+        threadId: null,
+        batchMeta: { batchId: 'b_prot', rowIndex: 2, totalRows: 2, input: 'r2' },
+        turn: { goal: 'r2', startedAt: 200, endedAt: 210, outcome: 'done', result: 'ok', stepCount: 1, steps: [] },
+        now: 210,
+      }),
+      /QUOTA_BYTES/,
+    );
+    assert.ok(await store.get(row1.id));
   } finally {
     globalThis.chrome = prevChrome;
   }

@@ -2637,8 +2637,9 @@ async function runBatchShortcut(item, rows, options = {}) {
 
   try {
     let results;
+    let stopReason = null;
     try {
-      ({ results } = await runBatchSequentially({
+      ({ results, stopReason } = await runBatchSequentially({
         rows,
         isCancelled: () => batchState.cancelled,
         runRow: async (row) => {
@@ -2670,11 +2671,15 @@ async function runBatchShortcut(item, rows, options = {}) {
             };
           }
           const savedTurn = savedThread?.turns?.at(-1);
+          const tokenTotals = savedTurn?.metrics?.totals;
+          const hasTokens = Boolean(tokenTotals?.tokenReports);
           return {
             ok: Boolean(reply?.ok),
             outcome: reply?.ok ? 'done' : (reply?.outcome || 'error'),
             text: reply?.text || '',
             stepCount: savedTurn?.stepCount || 0,
+            totalTokens: hasTokens ? (Number(tokenTotals.totalTokens) || 0) : 0,
+            hasTokens,
             threadId: savedThread?.id ?? null,
           };
         },
@@ -2698,7 +2703,7 @@ async function runBatchShortcut(item, rows, options = {}) {
         command: item.command,
         totalRows: rows.length,
         rows: batchRows,
-        outcome: summarizeBatchOutcome(batchRows),
+        outcome: summarizeBatchOutcome(batchRows, stopReason),
         createdAt,
         now: Date.now(),
       });

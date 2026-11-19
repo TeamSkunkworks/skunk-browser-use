@@ -246,6 +246,7 @@ export function summarizeThread(thread) {
     const goal = thread.goal || thread.batch.command || '';
     const startedAt = Number(thread.createdAt) || 0;
     const updatedAt = Number(thread.updatedAt) || startedAt;
+    const tokenRows = rows.filter((row) => row?.hasTokens);
     return {
       id: thread.id || '',
       goal,
@@ -258,8 +259,8 @@ export function summarizeThread(thread) {
       turnCount: rows.length,
       stepCount: sum(rows, (row) => row.stepCount),
       durationMs: Math.max(0, updatedAt - startedAt),
-      totalTokens: 0,
-      hasTokens: false,
+      totalTokens: sum(tokenRows, (row) => row.totalTokens),
+      hasTokens: tokenRows.length > 0,
       result: headChars(rows.map((row) => `#${row.index} ${row.input}: ${row.result || row.status}`).join('\n'), SEARCH_RESULT_CHARS),
       domains: [],
       searchText: rows.map((row) => headChars(row.input, SEARCH_TURN_CHARS)).join('\n').toLowerCase(),
@@ -310,6 +311,10 @@ function getBatchId(entry) {
   return entry?.batchId || entry?.batchMeta?.batchId || null;
 }
 
+function isBatchUnit(entry) {
+  return Boolean(entry?.isBatch || entry?.batch);
+}
+
 export function pruneThreads(threads, { maxEntries, maxDays }, now = Date.now(), { protectedBatchId = null } = {}) {
   const cutoff = now - maxDays * DAY_MS;
   const maxTotalThreads = Math.max(1, maxEntries) * TOTAL_THREADS_CAP_MULTIPLIER;
@@ -345,14 +350,24 @@ export function pruneThreads(threads, { maxEntries, maxDays }, now = Date.now(),
     if (protectedBatchId && getBatchId(child) === protectedBatchId) protectedOrphans.push(child);
     else staleOrphans.push(child);
   }
-  let total = units.reduce((acc, unit) => acc + unit.size, 0) + protectedOrphans.length + staleOrphans.length;
+  let total = units.reduce((acc, unit) => acc + unit.size, 0) + staleOrphans.length;
   while (total > maxTotalThreads && staleOrphans.length) {
     staleOrphans.pop();
     total -= 1;
   }
-  while (total > maxTotalThreads && units.length > (protectedOrphans.length ? 0 : 1)) {
-    const evicted = units.pop();
+  let batchCount = units.filter((unit) => isBatchUnit(unit.parent)).length;
+  while (total > maxTotalThreads && batchCount > 1) {
+    let oldestBatchIdx = -1;
+    for (let i = units.length - 1; i >= 0; i -= 1) {
+      if (isBatchUnit(units[i].parent)) {
+        oldestBatchIdx = i;
+        break;
+      }
+    }
+    if (oldestBatchIdx < 0) break;
+    const [evicted] = units.splice(oldestBatchIdx, 1);
     total -= evicted.size;
+    batchCount -= 1;
   }
   const kept = [];
   for (const unit of units) {
@@ -586,7 +601,9 @@ export class RunHistoryStore {
       const children = kept.filter((entry) => childIds.has(entry.id) && entry.id !== activeThreadId);
       return [visibleVictim, ...children];
     }
-    const fallbackOrphan = reversed.find((entry) => entry.id !== activeThreadId && isBatchChildEntry(entry) && !claimedChildIds.has(entry.id));
+    const fallbackOrphan = reversed.find((entry) => entry.id !== activeThreadId
+      && isBatchChildEntry(entry) && !claimedChildIds.has(entry.id)
+      && (!protectedBatchId || getBatchId(entry) !== protectedBatchId));
     return fallbackOrphan ? [fallbackOrphan] : [];
   }
 
@@ -670,11 +687,24 @@ export class RunHistoryStore {
       outcome: row.outcome || 'error',
       result: clip(row.result, LIMITS.result),
       stepCount: Number(row.stepCount) || 0,
+      totalTokens: row.hasTokens ? (Number(row.totalTokens) || 0) : 0,
+      hasTokens: Boolean(row.hasTokens),
       threadId: row.threadId || null,
     }));
     await this.ensureMigrated();
     return this.withLock(async () => {
       const index = await this.readIndex();
+      const indexById = new Map(index.map((entry) => [entry.id, entry]));
+      const resolvedRows = clippedRows.map((row) => {
+        if (row.hasTokens || !row.threadId) return row;
+        const childSummary = indexById.get(row.threadId);
+        if (!childSummary?.hasTokens) return row;
+        return {
+          ...row,
+          totalTokens: Number(childSummary.totalTokens) || 0,
+          hasTokens: true,
+        };
+      });
       const known = Boolean(threadId && index.some((entry) => entry.id === threadId));
       const existing = known ? await this.readThread(threadId) : null;
       const thread = {
@@ -687,9 +717,9 @@ export class RunHistoryStore {
         turns: [],
         batch: {
           command: String(command || ''),
-          totalRows: Number(totalRows) || clippedRows.length,
+          totalRows: Number(totalRows) || resolvedRows.length,
           outcome: outcome || 'error',
-          rows: clippedRows,
+          rows: resolvedRows,
         },
       };
       await this.writeThread(thread, index.filter((entry) => entry.id !== thread.id), settings, now,

@@ -49,8 +49,10 @@ export function prepareBatchRuns({
   return { ok: true, rows: prepared };
 }
 
-export function summarizeBatchOutcome(rows) {
+export function summarizeBatchOutcome(rows, stopReason = null) {
   const list = Array.isArray(rows) ? rows : [];
+  if (stopReason === 'user') return 'stopped';
+  if (stopReason === 'refused') return 'error';
   if (list.some((row) => row.status === 'stopped' || row.status === 'cancelled')) return 'stopped';
   if (list.some((row) => row.status === 'error')) return 'error';
   if (list.length > 0 && list.every((row) => row.status === 'done')) return 'done';
@@ -66,11 +68,13 @@ export async function runBatchSequentially({
 }) {
   const results = [];
   let cancelled = false;
+  let stopReason = null;
 
   for (let i = 0; i < rows.length; i += 1) {
     const row = rows[i];
     if (isCancelled()) {
       cancelled = true;
+      stopReason = 'user';
       for (let j = i; j < rows.length; j += 1) {
         const skipped = {
           index: rows[j].index,
@@ -78,6 +82,9 @@ export async function runBatchSequentially({
           status: 'cancelled',
           outcome: 'stopped',
           result: '',
+          stepCount: 0,
+          totalTokens: 0,
+          hasTokens: false,
           threadId: null,
         };
         results.push(skipped);
@@ -94,20 +101,26 @@ export async function runBatchSequentially({
       outcomeInfo = { ok: false, outcome: 'error', text: err?.message || '', threadId: null };
     }
 
-    const stopped = outcomeInfo?.outcome === 'stopped' || isCancelled();
+    const rowStopped = outcomeInfo?.outcome === 'stopped';
     const record = {
       index: row.index,
       input: row.input,
-      status: stopped ? 'stopped' : outcomeInfo?.ok ? 'done' : 'error',
-      outcome: stopped ? 'stopped' : outcomeInfo?.outcome || (outcomeInfo?.ok ? 'done' : 'error'),
+      status: rowStopped ? 'stopped' : outcomeInfo?.ok ? 'done' : 'error',
+      outcome: rowStopped ? 'stopped' : outcomeInfo?.outcome || (outcomeInfo?.ok ? 'done' : 'error'),
       result: String(outcomeInfo?.text ?? ''),
+      stepCount: Number(outcomeInfo?.stepCount) || 0,
+      totalTokens: Number(outcomeInfo?.totalTokens) || 0,
+      hasTokens: Boolean(outcomeInfo?.hasTokens),
       threadId: outcomeInfo?.threadId ?? null,
     };
     results.push(record);
     onRowFinish?.(record, i, rows.length);
 
-    if (stopped || outcomeInfo?.abortBatch) {
+    const userStopped = rowStopped || (isCancelled() && i < rows.length - 1);
+    const refused = Boolean(outcomeInfo?.abortBatch) && !userStopped;
+    if (userStopped || refused) {
       cancelled = true;
+      stopReason = userStopped ? 'user' : 'refused';
       for (let j = i + 1; j < rows.length; j += 1) {
         const skipped = {
           index: rows[j].index,
@@ -115,6 +128,9 @@ export async function runBatchSequentially({
           status: 'cancelled',
           outcome: 'stopped',
           result: '',
+          stepCount: 0,
+          totalTokens: 0,
+          hasTokens: false,
           threadId: null,
         };
         results.push(skipped);
@@ -124,5 +140,5 @@ export async function runBatchSequentially({
     }
   }
 
-  return { results, cancelled };
+  return { results, cancelled, stopReason };
 }
