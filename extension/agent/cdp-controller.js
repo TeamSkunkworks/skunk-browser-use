@@ -2647,7 +2647,7 @@ export function scrubSecretText(text, secretEntries = []) {
       .filter((val) => typeof val === 'string' && val.length > 0),
   )].sort((a, b) => b.length - a.length);
   if (!values.length) return text;
-  const pattern = new RegExp(values.map((val) => val.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
+  const pattern = new RegExp(`(?<![\\p{L}\\p{N}])(?:${values.map((val) => val.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})(?![\\p{L}\\p{N}])`, 'gu');
   return text.replace(pattern, (match) => `(filled, ${match.length} chars)`);
 }
 

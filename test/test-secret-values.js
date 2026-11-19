@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { AgentLoop } from '../extension/agent/agent-loop.js';
-import { CdpController } from '../extension/agent/cdp-controller.js';
+import { CdpController, scrubSecretText, scrubSnapshotOutput } from '../extension/agent/cdp-controller.js';
 import { createSecretVault, normalizeSecretValues } from '../extension/secret-values.js';
 import { buildTurnRecord } from '../extension/run-history.js';
 import { createSecretSettings, parseSecretDomains } from '../extension/secret-settings.js';
@@ -1018,4 +1018,43 @@ test('extension-side fallback scrubbing respects per-value domain scope', async 
 
   const snapshot = await controller.takeSnapshot(1);
   assert.equal(snapshot.visibleText.includes(SECRET), true);
+});
+
+test('scrubSecretText replaces stored secrets only as whole tokens', () => {
+  const shortSecret = [{ name: 'pin', value: '123', domains: [] }];
+  assert.equal(scrubSecretText('1234', shortSecret), '1234');
+  assert.equal(scrubSecretText('A123B', shortSecret), 'A123B');
+  assert.equal(scrubSecretText('가123나', shortSecret), '가123나');
+  assert.equal(scrubSecretText('123', shortSecret), '(filled, 3 chars)');
+  assert.equal(scrubSecretText('PIN: 123, other 1234 and A123B', shortSecret), 'PIN: (filled, 3 chars), other 1234 and A123B');
+  assert.equal(scrubSecretText('value="123"', shortSecret), 'value="(filled, 3 chars)"');
+
+  const longerSecret = [{ name: 'pw', value: SECRET, domains: [] }, { name: 'pin', value: '123', domains: [] }];
+  assert.equal(
+    scrubSecretText(`Token ${SECRET} and PIN 123 (not 1234)`, longerSecret),
+    `Token (filled, ${SECRET.length} chars) and PIN (filled, 3 chars) (not 1234)`,
+  );
+});
+
+test('scrubSnapshotOutput masks standalone and exact field-value secrets without masking substrings inside words or numbers', () => {
+  const entries = [{ name: 'pin', value: '123', domains: [] }, { name: 'pw', value: SECRET, domains: [] }];
+  const snapshot = {
+    title: `Account ${SECRET}`,
+    visibleText: 'PIN 123 vs 1234 and A123B',
+    interactiveElements: [
+      { ref: 1, tag: 'input', type: 'text', value: '123', text: '123' },
+      { ref: 2, tag: 'input', type: 'text', value: '1234', text: '1234' },
+      { ref: 3, tag: 'input', type: 'password', value: SECRET, text: SECRET },
+    ],
+  };
+
+  const scrubbed = scrubSnapshotOutput(snapshot, entries);
+  assert.equal(scrubbed.title, `Account (filled, ${SECRET.length} chars)`);
+  assert.equal(scrubbed.visibleText, 'PIN (filled, 3 chars) vs 1234 and A123B');
+  assert.equal(scrubbed.interactiveElements[0].value, '(filled, 3 chars)');
+  assert.equal(scrubbed.interactiveElements[0].text, '(filled, 3 chars)');
+  assert.equal(scrubbed.interactiveElements[1].value, '1234');
+  assert.equal(scrubbed.interactiveElements[1].text, '1234');
+  assert.equal(scrubbed.interactiveElements[2].value, `(filled, ${SECRET.length} chars)`);
+  assert.equal(scrubbed.interactiveElements[2].text, `(filled, ${SECRET.length} chars)`);
 });
