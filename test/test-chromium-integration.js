@@ -7,7 +7,7 @@ import os from 'os';
 import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { chromium } from 'playwright';
-import { CdpController } from '../extension/agent/cdp-controller.js';
+import { CdpController, FRAME_READ_TIMEOUT_MS } from '../extension/agent/cdp-controller.js';
 import { createSecretVault } from '../extension/secret-values.js';
 import { CONTEXT_ROW_TEXT_LIMIT, formatObservationLine, formatObservationLines, getSnapshotScript } from '../extension/agent/dom-snapshot.js';
 import { pageControlFailureReason, PAGE_UNCONTROLLABLE } from '../extension/agent/agent-loop.js';
@@ -6553,3 +6553,41 @@ run('click·drag: 조상 transform·iframe zoom·iframe transform이 있는 같�
       assert.equal(await childFrame.evaluate(() => document.body.dataset.dropped), 'card', `${scenario.name}: drop에 도달하지 않았습니다`);
     }
   }));
+
+run('자식 프레임 읽기가 제한 시간을 넘기면 스냅샷을 캐시하지 않아 다음 관찰에서 다시 읽는다 (#1000)', () =>
+  withController('/iframe-cross-host', async ({ page, ctl }) => {
+    const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
+    const readDomSnapshot = ctl.readDomSnapshot.bind(ctl);
+    let childReadCalls = 0;
+    ctl.readDomSnapshot = async (scope, options, known) => {
+      if (options?.refBases) {
+        childReadCalls += 1;
+        if (childReadCalls === 1) {
+          await new Promise((resolve) => setTimeout(resolve, FRAME_READ_TIMEOUT_MS + 300));
+        }
+      }
+      return readDomSnapshot(scope, options, known);
+    };
+    try {
+      const first = await ctl.takeSnapshot(TAB_ID);
+      assert.equal(childReadCalls, 1);
+      assert.ok(first.unreadFrames?.includes(frame.url()), JSON.stringify(first.unreadFrames));
+      assert.ok(!first.interactiveElements.some((el) => el.text === '결제'));
+      assert.equal(ctl.cachedSnapshot, null);
+      assert.equal(ctl.cachedFingerprint, '');
+
+      const second = await ctl.takeSnapshot(TAB_ID);
+      assert.equal(childReadCalls, 2);
+      assert.ok(!second.unreadFrames?.length, JSON.stringify(second.unreadFrames));
+      assert.ok(second.interactiveElements.some((el) => el.text === '결제'));
+      assert.ok(ctl.cachedSnapshot);
+      assert.ok(ctl.cachedFingerprint);
+
+      const third = await ctl.takeSnapshot(TAB_ID);
+      assert.equal(childReadCalls, 2);
+      assert.ok(third.interactiveElements.some((el) => el.text === '결제'));
+    } finally {
+      ctl.readDomSnapshot = readDomSnapshot;
+    }
+  }),
+);
