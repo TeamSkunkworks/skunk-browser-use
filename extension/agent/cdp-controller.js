@@ -1123,6 +1123,7 @@ function formatConsoleStack(stackTrace, budget = CONSOLE_LINE_LIMIT) {
 export function formatNetworkRow(row) {
   const parts = [row.method, row.status, row.url];
   if (row.redirectTo) parts.push(`→ ${row.redirectTo}`);
+  if (row.closed) parts.push('(closed)');
   return parts.filter((part) => part !== '' && part != null).join(' ');
 }
 
@@ -2634,7 +2635,10 @@ export class CdpController {
         if (method === 'Network.webSocketClosed') {
           if (this.discardedRequestIds.delete(params?.requestId)) return;
           const row = this.pendingRequests?.get(params?.requestId)?.row;
-          if (row && this.networkLogs.includes(row) && !row.status) row.status = 'closed';
+          if (row && this.networkLogs.includes(row)) {
+            if (!row.status) row.status = 'closed';
+            else if (typeof row.status === 'number') row.closed = true;
+          }
           this.noteRequestDone(params?.requestId);
           return;
         }

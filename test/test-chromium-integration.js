@@ -661,6 +661,11 @@ function startServer() {
         + 'Connection: Upgrade\r\n'
         + `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
       );
+      socket.on('data', (chunk) => {
+        if (chunk.length > 0 && (chunk[0] & 0x0f) === 0x08) {
+          socket.end(Buffer.from([0x88, 0x00]));
+        }
+      });
       return;
     }
     socket.destroy();
@@ -4636,10 +4641,14 @@ run('network: WebSocket 핸드셰이크 실패와 열린 연결을 쿼리 없이
     assert.ok(detail.includes(`WS Error during WebSocket handshake: Unexpected response code: 200 ${wsBase}/ws-fail`), detail);
     assert.ok(detail.includes(`WS 101 ${wsBase}/ws-open`), detail);
 
+    assert.ok(!detail.includes(`WS 101 ${wsBase}/ws-open (closed)`), detail);
+
     const settle = await ctl.waitForSettle(TAB_ID, { quietMs: 80, timeoutMs: 800 });
     assert.equal(settle, 'quiet');
 
     await page.evaluate(() => window.__openWs?.close());
+    await waitUntil(() => ctl.networkDetail().includes(`WS 101 ${wsBase}/ws-open (closed)`), 'WebSocket 종료 표시가 기록되지 않음');
+    assert.ok(ctl.networkDetail().includes(`WS 101 ${wsBase}/ws-open (closed)`));
   }),
 );
 

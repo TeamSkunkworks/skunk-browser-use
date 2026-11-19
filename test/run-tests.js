@@ -18542,7 +18542,9 @@ async function testWebSocketNetworkLogs() {
       response: { status: 101, statusText: 'Switching Protocols', headers: {} },
     });
     assert.strictEqual(ctl.blockingRequestCount(), 0);
+    assert.strictEqual(ctl.networkDetail(), 'WS 101 ws://127.0.0.1:53570/ws');
     listener({ tabId: 102 }, 'Network.webSocketClosed', { requestId: 'ws-1' });
+    assert.strictEqual(ctl.networkDetail(), 'WS 101 ws://127.0.0.1:53570/ws (closed)');
 
     listener({ tabId: 102 }, 'Network.webSocketCreated', {
       requestId: 'ws-2',
@@ -18569,7 +18571,7 @@ async function testWebSocketNetworkLogs() {
     assert.ok(!detail.includes('secret'), detail);
     assert.ok(!detail.includes('hidden'), detail);
     assert.deepStrictEqual(detail.split('\n'), [
-      'WS 101 ws://127.0.0.1:53570/ws',
+      'WS 101 ws://127.0.0.1:53570/ws (closed)',
       'WS Error during WebSocket handshake: Unexpected response code: 200 wss://example.com/socket',
       'WS closed wss://example.com/early',
     ]);
