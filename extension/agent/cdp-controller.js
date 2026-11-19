@@ -114,6 +114,7 @@ function hoverMoveBeforeClick(x, y, modifiers) {
 const REF_CLEANUP_TIMEOUT_MS = 1000;
 const PAGE_FINGERPRINT_EXTERNAL_SCRIPT = getPageFingerprintScript({ externalFrames: true });
 export const MAX_CHILD_FRAMES = 8;
+export const MAX_BLANK_FRAME_PROBES = MAX_CHILD_FRAMES * 4;
 export const MAX_FRAME_CONCURRENCY = 4;
 export const CUSTOM_ROLE_ELEMENT_LIMIT = 16;
 export const FRAME_READ_TIMEOUT_MS = 1500;
@@ -1017,6 +1018,24 @@ export function shouldReadChildFrame(frameUrl, pageUrl, blockedHints) {
 
 function readableFrameUrl(frameUrl) {
   return Boolean(frameUrl);
+}
+
+function unreadFrameNotes(unread, uncertainBlankCount = 0) {
+  const notes = [];
+  if (unread?.length) notes.push(`[읽지 못한 프레임: ${unread.map((url) => redactNetUrl(url)).join(', ')}]`);
+  if (uncertainBlankCount > 0) notes.push(`[about:blank 프레임 ${uncertainBlankCount}개 확인 못 함]`);
+  return notes;
+}
+
+function isNonEmptyBlankDoc(doc) {
+  const root = doc?.body || doc?.documentElement;
+  if (!root) return false;
+  if (String(root.innerText ?? root.textContent ?? '').trim()) return true;
+  return Boolean(root.querySelector('input, textarea, select, button, a, img, svg, canvas, video, audio, iframe, frame, object, embed, [role], [tabindex], [contenteditable]'));
+}
+
+function blankFrameNonEmptyExpression() {
+  return `((${isNonEmptyBlankDoc.toString()})(document))`;
 }
 
 function withTimeBudget(task, ms) {
@@ -3618,7 +3637,7 @@ export class CdpController {
       }
     };
 
-    const readCandidate = async (cand) => {
+    const readCandidate = async (cand, { probeOnly = false } = {}) => {
       const read = async () => {
         const { scope, meta } = await resolveScope(cand);
         if (cand.type === 'childSession' && !filter(cand.frameUrl)) return { skipped: true };
@@ -3626,8 +3645,17 @@ export class CdpController {
         const frameId = meta.ownerFrameId || meta.frameId;
         if (frameId && readingFrames.has(frameId)) return { skipped: true };
         if (frameId) readingFrames.add(frameId);
+        const isBlank = isBlankCandidate(cand);
+        if (isBlank) {
+          const nonEmpty = await this.evaluate(scope.target, blankFrameNonEmptyExpression(), {
+            contextId: scope.contextId,
+            ...commandOptions,
+          });
+          if (!nonEmpty) return { skipped: true, emptyBlank: true };
+          if (probeOnly) return { ok: false, unread: labelOf(cand), transient: false };
+        }
         const value = await visit(scope, meta);
-        return { ok: true, value, scope, meta, isBlank: isBlankCandidate(cand) };
+        return { ok: true, value, scope, meta, isBlank };
       };
       try {
         return await withTimeBudget(read(), timeoutMs);
@@ -3644,6 +3672,7 @@ export class CdpController {
     let nextIndex = 0;
     let realSuccessCount = 0;
     let blankSuccessCount = 0;
+    let blankEvaluatedCount = 0;
     let stopped = false;
 
     const unknownChildUrl = (cand) => cand.type === 'childSession' && (!cand.frameUrl || cand.frameUrl === 'about:blank');
@@ -3657,22 +3686,26 @@ export class CdpController {
         if (!unknownChildUrl(cand) && !filter(cand.frameUrl)) continue;
         if (coveredChild(cand)) continue;
         if (isBlankCandidate(cand) && filter(cand.frameUrl)) {
-          if (blankSuccessCount >= MAX_CHILD_FRAMES) continue;
-        } else if (realSuccessCount >= MAX_CHILD_FRAMES) {
+          if (blankEvaluatedCount >= MAX_BLANK_FRAME_PROBES) continue;
+          blankEvaluatedCount += 1;
+          if (cand.type === 'childSession') seenSessions.add(cand.child.sessionId);
+          return { index, probeOnly: blankSuccessCount >= MAX_CHILD_FRAMES };
+        }
+        if (realSuccessCount >= MAX_CHILD_FRAMES) {
           continue;
         }
         if (cand.type === 'childSession') seenSessions.add(cand.child.sessionId);
-        return index;
+        return { index, probeOnly: false };
       }
-      return -1;
+      return null;
     };
 
     const worker = async () => {
       while (!stopped) {
-        const index = pickNext();
-        if (index < 0) return;
-        const outcome = await readCandidate(rawCandidates[index]);
-        outcomes.set(index, outcome);
+        const next = pickNext();
+        if (!next) return;
+        const outcome = await readCandidate(rawCandidates[next.index], { probeOnly: next.probeOnly });
+        outcomes.set(next.index, outcome);
         if (!outcome.ok) continue;
         if (outcome.isBlank) blankSuccessCount += 1;
         else realSuccessCount += 1;
@@ -3686,6 +3719,7 @@ export class CdpController {
     let hasReadFailure = false;
     let realCount = 0;
     let blankCount = 0;
+    let uncertainBlankCount = 0;
     let halt = false;
     for (let index = 0; index < rawCandidates.length; index += 1) {
       const outcome = outcomes.get(index);
@@ -3699,7 +3733,10 @@ export class CdpController {
         continue;
       }
       if (outcome.isBlank) {
-        if (blankCount >= MAX_CHILD_FRAMES) continue;
+        if (blankCount >= MAX_CHILD_FRAMES) {
+          unread.push(labelOf(cand));
+          continue;
+        }
         blankCount += 1;
       } else {
         if (realCount >= MAX_CHILD_FRAMES) {
@@ -3718,12 +3755,15 @@ export class CdpController {
         if (!unknownChildUrl(cand) && !filter(cand.frameUrl)) continue;
         if (cand.type === 'frame' && sessionFrames.has(cand.frame.id)) continue;
         if (coveredChild(cand)) continue;
-        if (isBlankCandidate(cand) && filter(cand.frameUrl)) continue;
+        if (isBlankCandidate(cand) && filter(cand.frameUrl) && cand.type === 'frame') {
+          uncertainBlankCount += 1;
+          continue;
+        }
         unread.push(labelOf(cand));
       }
     }
 
-    return { visited: results.length, unread, hasReadFailure, results, frameParents };
+    return { visited: results.length, unread, uncertainBlankCount, hasReadFailure, results, frameParents };
   }
 
   async childMainFrame(target, commandOptions = {}) {
@@ -4726,7 +4766,7 @@ export class CdpController {
   async readFrameTexts(target) {
     const hasSecrets = Boolean(this.storedSecretsByTab.get(target.tabId)?.size);
     const blocks = [];
-    const { unread, results = [] } = await this.eachChildFrame(target, { filter: readableFrameUrl, timeoutMs: FRAME_READ_TIMEOUT_MS }, async (scope, meta) => {
+    const { unread, uncertainBlankCount = 0, results = [] } = await this.eachChildFrame(target, { filter: readableFrameUrl, timeoutMs: FRAME_READ_TIMEOUT_MS }, async (scope, meta) => {
       const frameUrl = hasSecrets ? (meta.url || await this.frameUrlForScope(scope)) : '';
       const storedSecretValues = hasSecrets ? this.storedSecretValuesForTab(target.tabId, frameUrl) : [];
       const read = await this.evaluate(scope.target, buildReadTextScript(undefined, storedSecretValues), { contextId: scope.contextId });
@@ -4736,7 +4776,7 @@ export class CdpController {
     for (const item of results) {
       if (item.value) blocks.push(item.value);
     }
-    if (unread.length) blocks.push(`[읽지 못한 프레임: ${unread.map((url) => redactNetUrl(url)).join(', ')}]`);
+    blocks.push(...unreadFrameNotes(unread, uncertainBlankCount));
     return blocks.join('\n');
   }
 
@@ -4815,13 +4855,14 @@ export class CdpController {
 
   async textInChildFrames(target, text, commandOptions = {}) {
     const expression = buildWaitProbeScript({ text, state: 'visible' });
-    const { unread = [], results = [] } = await this.eachChildFrame(target, { filter: readableFrameUrl, ...commandOptions }, async (scope) => {
+    const { unread = [], uncertainBlankCount = 0, results = [] } = await this.eachChildFrame(target, { filter: readableFrameUrl, ...commandOptions }, async (scope) => {
       const probe = await this.evaluate(scope.target, expression, { contextId: scope.contextId, ...commandOptions });
       return Boolean(probe?.present);
     });
     return {
       present: results.some((item) => Boolean(item.value)),
       unread,
+      uncertainBlankCount,
     };
   }
 
@@ -4892,12 +4933,14 @@ export class CdpController {
             const present = Boolean(probe?.present || childResult.present);
             const matched = state === 'hidden' ? !present : present;
             if (matched) {
-              if (state === 'hidden' && childResult.unread.length) {
+              if (state === 'hidden' && (childResult.unread.length || childResult.uncertainBlankCount > 0)) {
                 const unreadFrames = childResult.unread.map((frameUrl) => redactNetUrl(frameUrl));
+                const notes = unreadFrameNotes(childResult.unread, childResult.uncertainBlankCount);
                 return {
                   ok: true,
-                  unreadFrames,
-                  detail: `hidden (읽은 프레임 기준)\n[읽지 못한 프레임: ${unreadFrames.join(', ')}]`,
+                  ...(unreadFrames.length ? { unreadFrames } : {}),
+                  ...(childResult.uncertainBlankCount > 0 ? { uncertainBlankCount: childResult.uncertainBlankCount } : {}),
+                  detail: `hidden (읽은 프레임 기준)\n${notes.join('\n')}`,
                 };
               }
               return { ok: true, detail: state === 'hidden' ? 'hidden' : 'visible' };
