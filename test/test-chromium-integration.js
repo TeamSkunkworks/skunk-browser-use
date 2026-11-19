@@ -588,6 +588,16 @@ doc.write('<p>BLANK-FRAME-PHRASE</p><table><tr><td>BlankCell</td></tr></table>')
 doc.close();
 </script>
 </body></html>`,
+  '/about-blank-frame-secret': `<html><body>
+<main><p>Main host</p></main>
+<iframe id="blank-written" style="width:420px;height:180px"></iframe>
+<script>
+const doc = document.getElementById('blank-written').contentDocument;
+doc.open();
+doc.write('<p>BLANK-SECRET-PHRASE</p><p>card 4111 1111 1111 1111</p>');
+doc.close();
+</script>
+</body></html>`,
   '/about-blank-budget': `<html><body>
 <main><p>Main host</p></main>
 ${Array.from({ length: 8 }, (_, i) => `<iframe id="blank-${i}" style="width:120px;height:40px"></iframe>`).join('\n')}
@@ -7384,6 +7394,19 @@ run('페이지 관찰(takeSnapshot)은 확인 상한을 넘긴 about:blank 프�
     const underCap = await ctl.takeSnapshot(TAB_ID);
     assert.ok(!underCap.overflowNote.includes('about:blank 프레임'), underCap.overflowNote);
     assert.ok(!underCap.overflowNote.includes('읽지 못한 프레임'), underCap.overflowNote);
+  });
+});
+
+run('contentDocument로 쓴 about:blank iframe 내용은 스냅샷에 한 번만 들어가고 카드 번호는 가려진다', async () => {
+  await withController('/about-blank-frame', async ({ ctl }) => {
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    assert.equal(snapshot.visibleText.split('BLANK-FRAME-PHRASE').length - 1, 1, snapshot.visibleText);
+    assert.ok(snapshot.visibleText.includes('BlankCell'), snapshot.visibleText);
+  });
+  await withController('/about-blank-frame-secret', async ({ ctl }) => {
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    assert.ok(snapshot.visibleText.includes('BLANK-SECRET-PHRASE'), snapshot.visibleText);
+    assert.ok(!snapshot.visibleText.includes('4111 1111 1111 1111'), snapshot.visibleText);
   });
 });
 
