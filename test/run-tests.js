@@ -18529,6 +18529,67 @@ async function testQueryDistinctCrossOriginFrames() {
   console.log('✓ Query-distinct cross-origin frames stay distinct and capped frames stay unread.');
 }
 
+async function testWaitHiddenReportsUnreadChildFrames() {
+  console.log('\n[TEST] wait hidden reports unread child frames instead of silently succeeding (#1057)...');
+
+  const createController = (childCount, { failSessionId = '', visibleInSessionId = '' } = {}) => {
+    const ctl = new CdpController();
+    ctl.withSession = async (_tabId, fn) => fn({ tabId: 1 });
+    ctl.childSessions = new Map(Array.from({ length: childCount }, (_, index) => {
+      const sessionId = `s${index}`;
+      return [sessionId, { type: 'iframe', sessionId, url: `https://frame-${index}.example/page?token=secret` }];
+    }));
+    ctl.sendCommand = async (target, method) => {
+      if (method === 'Page.getFrameTree') {
+        if (target.sessionId) {
+          const child = ctl.childSessions.get(target.sessionId);
+          return { frameTree: { frame: { id: `fid-${target.sessionId}`, url: child?.url || '' } } };
+        }
+        return { frameTree: { frame: { id: 'root', url: 'https://main.example/' }, childFrames: [] } };
+      }
+      if (method === 'Page.createIsolatedWorld') return { executionContextId: 1 };
+      throw new Error(`unexpected ${method}`);
+    };
+    ctl.evaluate = async (target) => {
+      if (!target.sessionId) return { present: false, matched: false };
+      if (target.sessionId === failSessionId) throw new Error('execution context destroyed');
+      return { present: target.sessionId === visibleInSessionId };
+    };
+    return ctl;
+  };
+
+  const capped = createController(MAX_CHILD_FRAMES + 1, { visibleInSessionId: `s${MAX_CHILD_FRAMES}` });
+  const cappedHidden = await capped.waitFor(1, { text: 'TARGET', state: 'hidden', timeoutMs: 400 });
+  assert.deepStrictEqual(cappedHidden, {
+    ok: true,
+    unreadFrames: [`https://frame-${MAX_CHILD_FRAMES}.example/page`],
+    detail: `hidden (읽은 프레임 기준)\n[읽지 못한 프레임: https://frame-${MAX_CHILD_FRAMES}.example/page]`,
+  });
+
+  const cappedVisible = await capped.waitFor(1, { text: 'TARGET', timeoutMs: 250 });
+  assert.deepStrictEqual(cappedVisible, { ok: false, reason: 'timeout' });
+
+  const failed = createController(2, { failSessionId: 's1' });
+  const failedHidden = await failed.waitFor(1, { text: 'TARGET', state: 'hidden', timeoutMs: 400 });
+  assert.deepStrictEqual(failedHidden, {
+    ok: true,
+    unreadFrames: ['https://frame-1.example/page'],
+    detail: 'hidden (읽은 프레임 기준)\n[읽지 못한 프레임: https://frame-1.example/page]',
+  });
+
+  const allRead = createController(3);
+  const allReadHidden = await allRead.waitFor(1, { text: 'TARGET', state: 'hidden', timeoutMs: 400 });
+  assert.deepStrictEqual(allReadHidden, { ok: true, detail: 'hidden' });
+
+  const visibleInRead = createController(3, { visibleInSessionId: 's1' });
+  assert.deepStrictEqual(
+    await visibleInRead.waitFor(1, { text: 'TARGET', timeoutMs: 400 }),
+    { ok: true, detail: 'visible' },
+  );
+
+  console.log('✓ wait hidden reports unread child frames and leaves all-read / visible behavior unchanged.');
+}
+
 async function testChildFrameElementsUseParentViewport() {
   console.log('\n[TEST] Child frame elements are classified against the parent viewport (#590)...');
 
@@ -19276,6 +19337,7 @@ const TEST_SUITES = [
     testParallelChildFrameReadingAndDeterministicOrder,
     testChildFrameResolutionBudgetAndOrder,
     testQueryDistinctCrossOriginFrames,
+    testWaitHiddenReportsUnreadChildFrames,
     testChildFrameElementsUseParentViewport,
     testOutOfProcessFrameOffsetUsesOwnerFrame,
     testHoverFrameOffsetApplied,

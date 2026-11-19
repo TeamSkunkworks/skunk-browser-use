@@ -576,6 +576,11 @@ ${Array.from({ length: 4 }, (_, i) => `<iframe id="blank-${i}" style="width:120p
 <main><p>Main host</p></main>
 ${Array.from({ length: 10 }, (_, i) => `<iframe id="blank-${i}" style="width:120px;height:40px"></iframe>`).join('\n')}
 </body></html>`,
+  '/real-frame-cap-hidden': `<html><body>
+<main><p>Main host</p></main>
+${Array.from({ length: 8 }, (_, i) => `<iframe id="real-${i}" srcdoc="<p>Real ${i}</p>" style="width:120px;height:40px"></iframe>`).join('\n')}
+<iframe id="beyond-cap" src="/table-frame" style="width:200px;height:80px"></iframe>
+</body></html>`,
   '/table-frame': `<html><body><p>FRAME-ONLY-PHRASE</p><table><tr><th>Name</th><th>Role</th></tr><tr><td>Ada Lovelace</td><td>Engineer</td></tr></table></body></html>`,
   '/table-iframe-host': `<html><body><main><p>본문</p></main><iframe id="tf" src="/table-frame" style="width:420px;height:220px"></iframe></body></html>`,
 };
@@ -6188,6 +6193,22 @@ run('srcdoc 5개와 빈 about:blank 4개 페이지에서 없는 문구로 wait h
     const read = await ctl.readText(TAB_ID, {});
     assert.equal(read.ok, true, JSON.stringify(read));
     assert.ok(!read.detail.includes('읽지 못한 프레임'), read.detail);
+  }));
+
+run('실제 자식 프레임 상한을 넘긴 프레임에 텍스트가 있을 때 wait hidden은 성공과 함께 읽지 못한 프레임을 보고하고, 모든 프레임을 읽으면 보고하지 않는다', () =>
+  withController('/real-frame-cap-hidden', async ({ ctl }) => {
+    const hidden = await ctl.waitFor(TAB_ID, { text: 'FRAME-ONLY-PHRASE', state: 'hidden', timeoutMs: 300 });
+    assert.equal(hidden.ok, true, JSON.stringify(hidden));
+    assert.equal(hidden.unreadFrames?.length, 1, JSON.stringify(hidden));
+    assert.ok(hidden.unreadFrames[0].endsWith('/table-frame'), JSON.stringify(hidden));
+    assert.ok(hidden.detail.startsWith('hidden (읽은 프레임 기준)\n[읽지 못한 프레임: '), hidden.detail);
+    assert.ok(hidden.detail.includes('/table-frame'), hidden.detail);
+  }));
+
+run('모든 자식 프레임을 읽은 상태에서 없는 문구로 wait hidden이 성공하면 unreadFrames를 보고하지 않는다', () =>
+  withController('/table-iframe-host', async ({ ctl }) => {
+    const hidden = await ctl.waitFor(TAB_ID, { text: 'NON_EXISTENT_PHRASE', state: 'hidden', timeoutMs: 300 });
+    assert.deepEqual(hidden, { ok: true, detail: 'hidden' });
   }));
 
 run('빈 about:blank iframe 10개 페이지에서 없는 문구로 wait hidden이 성공하고 read에 읽지 못한 프레임 안내가 붙지 않는다', () =>

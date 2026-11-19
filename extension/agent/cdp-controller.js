@@ -4702,11 +4702,14 @@ export class CdpController {
 
   async textInChildFrames(target, text, commandOptions = {}) {
     const expression = buildWaitProbeScript({ text, state: 'visible' });
-    const { results = [] } = await this.eachChildFrame(target, { filter: readableFrameUrl, ...commandOptions }, async (scope) => {
+    const { unread = [], results = [] } = await this.eachChildFrame(target, { filter: readableFrameUrl, ...commandOptions }, async (scope) => {
       const probe = await this.evaluate(scope.target, expression, { contextId: scope.contextId, ...commandOptions });
       return Boolean(probe?.present);
     });
-    return results.some((item) => Boolean(item.value));
+    return {
+      present: results.some((item) => Boolean(item.value)),
+      unread,
+    };
   }
 
   async waitFor(tabId, { ref, text, url, state, timeoutMs, frameId, sessionId, signal } = {}) {
@@ -4770,11 +4773,22 @@ export class CdpController {
           if (signal?.aborted) return { ok: false, reason: 'aborted' };
           if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
           if (checkChildText && (!waitUrl || probe?.urlMatched)) {
-            const present = probe?.present || await this.textInChildFrames(target, text, commandOptions);
+            const childResult = probe?.present ? { present: false, unread: [] } : await this.textInChildFrames(target, text, commandOptions);
             if (signal?.aborted) return { ok: false, reason: 'aborted' };
             if (Date.now() >= deadline) return { ok: false, reason: 'timeout' };
+            const present = Boolean(probe?.present || childResult.present);
             const matched = state === 'hidden' ? !present : present;
-            if (matched) return { ok: true, detail: state === 'hidden' ? 'hidden' : 'visible' };
+            if (matched) {
+              if (state === 'hidden' && childResult.unread.length) {
+                const unreadFrames = childResult.unread.map((frameUrl) => redactNetUrl(frameUrl));
+                return {
+                  ok: true,
+                  unreadFrames,
+                  detail: `hidden (읽은 프레임 기준)\n[읽지 못한 프레임: ${unreadFrames.join(', ')}]`,
+                };
+              }
+              return { ok: true, detail: state === 'hidden' ? 'hidden' : 'visible' };
+            }
           } else if (probe?.matched) {
             return { ok: true, detail: probe.detail || 'matched' };
           }
