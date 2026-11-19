@@ -1393,7 +1393,8 @@ async function testSensitiveDataMasking() {
     await dropNoRead.controller.upload(1, { ref: 52, path: '/tmp/a.txt' }),
     { ok: false, reason: 'upload_not_applied' },
   );
-  assert.ok(dropNoRead.calls.some((c) => c.method === 'Runtime.callFunctionOn' && String(c.params?.functionDeclaration || '').includes('removeChild')));
+  assert.ok(dropNoRead.calls.some((c) => c.method === 'Runtime.releaseObject' && c.params.objectId === 'temp-input-1'));
+  assert.ok(!dropNoRead.calls.some((c) => c.method === 'Runtime.callFunctionOn' && String(c.params?.functionDeclaration || '').includes('appendChild')));
 
   const dropNoDragoverCancel = uploadDropController({
     onDrop: (e) => {
@@ -1422,11 +1423,14 @@ async function testSensitiveDataMasking() {
     onDragOver: (e) => e.preventDefault(),
     onDrop: (e) => {
       e.preventDefault();
-      e.dataTransfer.getData('Files');
+      e.dataTransfer.getData('text/plain');
+      void e.dataTransfer.items.length;
     },
   });
-  const dropViaGetDataRes = await dropViaGetData.controller.upload(1, { ref: 52, path: '/tmp/a.txt' });
-  assert.equal(dropViaGetDataRes.ok, true, JSON.stringify(dropViaGetDataRes));
+  assert.deepStrictEqual(
+    await dropViaGetData.controller.upload(1, { ref: 52, path: '/tmp/a.txt' }),
+    { ok: false, reason: 'upload_not_applied' },
+  );
 
   const dropCountMismatch = uploadDropController({ countMismatch: true });
   assert.deepStrictEqual(

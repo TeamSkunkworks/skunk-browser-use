@@ -6800,6 +6800,74 @@ run('업로드: file input이 없는 드롭 영역에 drag/drop으로 파일을 
     }
   }));
 
+run('업로드: 드롭 시 document change 리스너로 파일이 새지 않고 getData 전용 정렬 드롭은 upload_not_applied를 반환한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-drop-guard-'));
+    const first = path.join(dir, 'sample.txt');
+    try {
+      fs.writeFileSync(first, 'guard-test');
+      await page.setContent(`
+        <div id="accept-zone" data-agy-ref="61" style="width:120px;height:60px">accept</div>
+        <div id="reject-zone" data-agy-ref="62" style="width:120px;height:60px">reject</div>
+        <div id="sortable-zone" data-agy-ref="63" style="width:120px;height:60px">sortable</div>
+        <div id="items-zone" data-agy-ref="64" style="width:120px;height:60px">items</div>
+        <script>
+          window.docChanges = [];
+          window.acceptedFiles = [];
+          window.sortableDrops = 0;
+          window.itemsFileNames = [];
+          document.addEventListener('change', (e) => {
+            window.docChanges.push({
+              tag: e.target && e.target.tagName,
+              count: e.target && e.target.files ? e.target.files.length : 0,
+            });
+          });
+          const acceptZone = document.getElementById('accept-zone');
+          acceptZone.addEventListener('dragover', (e) => e.preventDefault());
+          acceptZone.addEventListener('drop', (e) => {
+            e.preventDefault();
+            window.acceptedFiles = Array.from(e.dataTransfer.files || []).map((f) => f.name);
+          });
+          const sortableZone = document.getElementById('sortable-zone');
+          sortableZone.addEventListener('dragover', (e) => e.preventDefault());
+          sortableZone.addEventListener('drop', (e) => {
+            e.preventDefault();
+            e.dataTransfer.getData('text/plain');
+            void e.dataTransfer.items.length;
+            window.sortableDrops += 1;
+          });
+          const itemsZone = document.getElementById('items-zone');
+          itemsZone.addEventListener('dragover', (e) => e.preventDefault());
+          itemsZone.addEventListener('drop', (e) => {
+            e.preventDefault();
+            const file = e.dataTransfer.items[0] && e.dataTransfer.items[0].getAsFile();
+            if (file) window.itemsFileNames.push(file.name);
+          });
+        </script>`);
+
+      const rejected = await ctl.upload(TAB_ID, { ref: 62, path: first });
+      assert.deepStrictEqual(rejected, { ok: false, reason: 'upload_not_applied' });
+      assert.deepStrictEqual(await page.evaluate(() => window.docChanges), []);
+
+      const sortableRes = await ctl.upload(TAB_ID, { ref: 63, path: first });
+      assert.deepStrictEqual(sortableRes, { ok: false, reason: 'upload_not_applied' });
+      assert.equal(await page.evaluate(() => window.sortableDrops), 1);
+      assert.deepStrictEqual(await page.evaluate(() => window.docChanges), []);
+
+      const accepted = await ctl.upload(TAB_ID, { ref: 61, path: first });
+      assert.equal(accepted.ok, true, JSON.stringify(accepted));
+      assert.deepStrictEqual(await page.evaluate(() => window.acceptedFiles), ['sample.txt']);
+      assert.deepStrictEqual(await page.evaluate(() => window.docChanges), []);
+
+      const itemsAccepted = await ctl.upload(TAB_ID, { ref: 64, path: first });
+      assert.equal(itemsAccepted.ok, true, JSON.stringify(itemsAccepted));
+      assert.deepStrictEqual(await page.evaluate(() => window.itemsFileNames), ['sample.txt']);
+      assert.deepStrictEqual(await page.evaluate(() => window.docChanges), []);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }));
+
 run('업로드: 다중 점 확장자를 허용하고 change에서 열린 대화상자를 보고한다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-upload-'));

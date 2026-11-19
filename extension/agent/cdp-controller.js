@@ -5078,13 +5078,9 @@ export class CdpController {
           ${controlDisabled.toString()}
           if (controlDisabled(this)) return 'disabled';
           const doc = this.ownerDocument || document;
-          const host = doc.body || doc.documentElement;
-          if (!host) return null;
           const input = doc.createElement('input');
           input.type = 'file';
           input.multiple = true;
-          input.style.display = 'none';
-          host.appendChild(input);
           return input;
         }`,
         returnByValue: false,
@@ -5141,10 +5137,58 @@ export class CdpController {
           let filesRead = false;
           const dtProto = win.DataTransfer && win.DataTransfer.prototype;
           const filesDesc = dtProto ? Object.getOwnPropertyDescriptor(dtProto, 'files') : null;
-          const itemsDesc = dtProto ? Object.getOwnPropertyDescriptor(dtProto, 'items') : null;
           const origFiles = dt.files;
           const origItems = dt.items;
-          const origGetData = typeof dt.getData === 'function' ? dt.getData : null;
+          const ProxyCtor = win.Proxy || Proxy;
+          const wrapItem = (item) => {
+            if (!item || typeof item !== 'object') return item;
+            return new ProxyCtor(item, {
+              get(target, prop) {
+                const value = Reflect.get(target, prop, target);
+                if (typeof value !== 'function') return value;
+                if (prop === 'getAsFile' || prop === 'webkitGetAsEntry') {
+                  return (...args) => {
+                    if (inDrop && target.kind === 'file') filesRead = true;
+                    return value.apply(target, args);
+                  };
+                }
+                return value.bind(target);
+              },
+            });
+          };
+          const itemsProxy = origItems
+            ? (() => {
+                const wrapper = {
+                  get length() {
+                    return origItems.length;
+                  },
+                  item(index) {
+                    return wrapItem(origItems[index]);
+                  },
+                  add(...args) {
+                    return origItems.add(...args);
+                  },
+                  remove(...args) {
+                    return origItems.remove(...args);
+                  },
+                  clear() {
+                    return origItems.clear();
+                  },
+                  [Symbol.iterator]: function* () {
+                    for (let i = 0; i < origItems.length; i += 1) {
+                      yield wrapItem(origItems[i]);
+                    }
+                  },
+                };
+                for (let i = 0; i < origItems.length; i += 1) {
+                  Object.defineProperty(wrapper, i, {
+                    enumerable: true,
+                    get: () => wrapItem(origItems[i]),
+                  });
+                }
+                return wrapper;
+              })()
+            : origItems;
           Object.defineProperty(dt, 'files', {
             configurable: true,
             enumerable: true,
@@ -5157,21 +5201,9 @@ export class CdpController {
             configurable: true,
             enumerable: true,
             get() {
-              if (inDrop) filesRead = true;
-              return itemsDesc && itemsDesc.get ? itemsDesc.get.call(this) : origItems;
+              return itemsProxy;
             },
           });
-          if (origGetData) {
-            Object.defineProperty(dt, 'getData', {
-              configurable: true,
-              enumerable: true,
-              writable: true,
-              value(...args) {
-                if (inDrop) filesRead = true;
-                return origGetData.apply(this, args);
-              },
-            });
-          }
           const init = { bubbles: true, cancelable: true, composed: true, dataTransfer: dt, clientX, clientY, view: win };
           this.dispatchEvent(new win.DragEvent('dragenter', init));
           const overEvent = new win.DragEvent('dragover', init);
@@ -5221,10 +5253,6 @@ export class CdpController {
         await this.sendCommand(scoped.target, 'Runtime.releaseObject', { objectId: mainTargetObjectId }).catch(logIgnored);
       }
       if (tempInputObjectId) {
-        await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
-          objectId: tempInputObjectId,
-          functionDeclaration: 'function() { if (this.parentNode) this.parentNode.removeChild(this); }',
-        }).catch(logIgnored);
         await this.sendCommand(scoped.target, 'Runtime.releaseObject', { objectId: tempInputObjectId }).catch(logIgnored);
       }
     }
