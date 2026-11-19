@@ -135,7 +135,7 @@ function postToReadyPanels(tabId, message) {
     try {
       port.postMessage(message);
       delivered = true;
-    } catch (_) {}
+    } catch {}
   }
   return delivered;
 }

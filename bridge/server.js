@@ -7,7 +7,7 @@ import { spawnSync } from 'child_process';
 import { WebSocketServer, WebSocket } from 'ws';
 import { fileURLToPath } from 'url';
 import { getAgyStatus, invalidateAgyStatusCache, isAgyLoginFailure } from './agy-client.js';
-import { AgySession, AgySessionError, cleanupStaleDirs, shouldReanchor, REANCHOR_TURN_LIMIT, isProcessAlive } from './agy-session.js';
+import { AgySession, AgySessionError, cleanupStaleDirs, shouldReanchor, REANCHOR_TURN_LIMIT } from './agy-session.js';
 import { isDevMode, devLog } from './dev-log.js';
 import { runLocalAction } from './local-actions.js';
 import { IMAGE_ATTACHMENT_SCOPE_MESSAGE, imageAttachmentsAllowed, isWiderScope, normalizeExecScope } from '../extension/agent/exec-scope.js';
@@ -206,6 +206,19 @@ function clientRunScope(ws, runId) {
   return clientRuns.get(ws)?.get(runId) ?? null;
 }
 
+function assertScopeNotWider(ws, runId, scope, { requireRun = false } = {}) {
+  const normalized = normalizeExecScope(scope);
+  const runScope = clientRunScope(ws, runId);
+  if (!runScope) {
+    if (requireRun) throw new Error('No run in progress for this local action');
+    return normalized;
+  }
+  if (isWiderScope(normalized, runScope)) {
+    throw new Error(`Scope "${normalized}" is wider than the "${runScope}" scope of the run`);
+  }
+  return normalized;
+}
+
 function forgetClientRun(ws, runId) {
   clientRuns.get(ws)?.delete(runId);
   unmarkRunPaused(ws, runId);
@@ -293,7 +306,7 @@ async function handleMcpHttp(req, res) {
   let message;
   try {
     message = JSON.parse(raw.toString('utf8') || 'null');
-  } catch (_) {
+  } catch {
     mcpJson(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
     return;
   }
@@ -931,12 +944,12 @@ server.on('upgrade', (req, socket, head) => {
   });
 });
 
-wss.on('connection', (ws, req) => {
+wss.on('connection', (ws) => {
   ws.on('message', guardMessageHandler((raw) => {
     let msg;
     try {
       msg = JSON.parse(raw.toString());
-    } catch (e) {
+    } catch {
       return ws.send(JSON.stringify({ type: 'error', error: 'Invalid JSON message' }));
     }
 
@@ -975,6 +988,20 @@ wss.on('connection', (ws, req) => {
     }
 
     if (msg.type === 'query_action') {
+      try {
+        assertScopeNotWider(ws, msg.runId, msg.scope);
+      } catch (err) {
+        console.log(`[Bridge] Step ${msg.step ?? '?'} rejected: ${err.message}`);
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({
+            type: 'action_result',
+            id: msg.id,
+            success: false,
+            error: err.message,
+          }));
+        }
+        return;
+      }
       unmarkRunPaused(ws, msg.runId || '');
       registerClientRun(ws, msg.runId, msg.scope);
     }
@@ -1088,11 +1115,7 @@ wss.on('connection', (ws, req) => {
             throw new Error('Operation aborted by user');
           }
           if (restriction) throw new Error('Local actions are forbidden for MCP goals');
-          const runScope = clientRunScope(ws, msg.runId);
-          if (!runScope) throw new Error('No run in progress for this local action');
-          if (isWiderScope(scope, runScope)) {
-            throw new Error(`Scope "${scope}" is wider than the "${runScope}" scope of the run`);
-          }
+          assertScopeNotWider(ws, msg.runId, scope, { requireRun: true });
           const detail = await runLocalAction(msg.action, { scope, signal: abortCtrl.signal });
           console.log(`[Bridge] Local action ${name} (scope ${scope})`);
           if (ws.readyState === WebSocket.OPEN) {

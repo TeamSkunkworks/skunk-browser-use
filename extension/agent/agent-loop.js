@@ -17,6 +17,7 @@ import {
   recordInitialOrigin,
 } from './risky-actions.js';
 import { normalizeUserNote } from '../user-instructions.js';
+import { SITE_NOTES_KEY, normalizeSiteNotes, siteNoteForUrl } from '../site-notes.js';
 import { mcpGoalActionError, mcpGoalHostAllowed, normalizeMcpAllowedHosts } from '../mcp-policy.js';
 import { LIMIT_OUTCOME } from './limit-outcomes.js';
 
@@ -288,7 +289,7 @@ function urlsEqualIgnoreHash(a, b) {
     urlA.hash = '';
     urlB.hash = '';
     return urlA.href === urlB.href;
-  } catch (_) {
+  } catch {
     return String(a).split('#')[0] === String(b).split('#')[0];
   }
 }
@@ -466,6 +467,7 @@ export class AgentLoop {
     this.pauseRequested = false;
     this.isPaused = false;
     this.pendingUserNote = '';
+    this.siteNotes = [];
     this.pauseWaiter = null;
     this.turnAbortController = null;
     this.stopReason = '';
@@ -524,7 +526,7 @@ export class AgentLoop {
             await chrome.tabs.group({ tabIds: [tabId], groupId: this.agentGroupId });
             return this.agentGroupId;
           }
-        } catch (_) {
+        } catch {
           this.agentGroupId = null;
         }
       }
@@ -836,6 +838,7 @@ export class AgentLoop {
     this.pauseRequested = false;
     this.isPaused = false;
     this.pendingUserNote = '';
+    this.siteNotes = [];
     this.pauseWaiter = null;
     this.turnAbortController = null;
     this.abortController = new AbortController();
@@ -929,6 +932,7 @@ export class AgentLoop {
     closeTabsOnSuccess,
     attachments,
     userInstructions,
+    siteNotes,
     replayPath,
     replayInputs,
     confirmRiskyActions,
@@ -940,6 +944,12 @@ export class AgentLoop {
     onConfirmPlan,
   }) {
     await this.refreshSecretVault();
+    if (siteNotes !== undefined) {
+      this.siteNotes = normalizeSiteNotes(siteNotes);
+    } else {
+      const storedSiteNotes = await globalThis.chrome?.storage?.local?.get(SITE_NOTES_KEY);
+      this.siteNotes = normalizeSiteNotes(storedSiteNotes?.[SITE_NOTES_KEY]);
+    }
     if (this.isStopped) return { success: false, outcome: this.stopOutcome, reason: this.stopReason || '작업이 중지되었습니다.' };
     goal = this.secretVault.redact(goal);
     threadContext = this.secretVault.redact(threadContext);
@@ -1037,8 +1047,6 @@ export class AgentLoop {
     if (this.isStopped) return { success: false, outcome: this.stopOutcome, reason: this.stopReason || '작업이 중지되었습니다.' };
 
     this.onStatusChange({ status: 'running', text: '작업 진행 중' });
-
-    const startTime = this.runStartedAt;
 
     try {
       while (this.isRunning && !this.isStopped) {
@@ -1941,7 +1949,7 @@ export class AgentLoop {
     let tabs = [];
     try {
       tabs = await chrome.tabs.query({});
-    } catch (_) {
+    } catch {
       return;
     }
     const spawned = tabs.filter((tab) => tab.openerTabId === this.targetTabId && !this.knownTabIds.has(tab.id));
@@ -1963,7 +1971,7 @@ export class AgentLoop {
       await new Promise((resolve) => setTimeout(resolve, 400));
       try {
         tab = await chrome.tabs.get(tab.id);
-      } catch (_) {
+      } catch {
         return;
       }
     }
@@ -2133,6 +2141,7 @@ export class AgentLoop {
       mcpGoal: this.mcpGoal ? true : undefined,
       allowedHosts: this.mcpGoal ? this.mcpAllowedHosts : undefined,
       userInstructions: this.userInstructions,
+      siteNote: siteNoteForUrl(this.siteNotes, snapshot?.url),
       userNote,
       planOnly,
     });
@@ -2273,7 +2282,7 @@ export class AgentLoop {
     if (this.mcpAllowedHosts.length && ['click', 'double_click'].includes(type) && targetElement?.href) {
       try {
         return this.goalTabError({ id: tab.id, url: new URL(targetElement.href, tab.url).href });
-      } catch (_) {
+      } catch {
         return 'mcp_host_not_allowed';
       }
     }

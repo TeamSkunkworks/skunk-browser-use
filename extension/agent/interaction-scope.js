@@ -14,7 +14,7 @@ export function createInteractionScope() {
   function isPopoverOpen(node) {
     try {
       return Boolean(node.matches?.(':popover-open'));
-    } catch (e) {
+    } catch {
       return false;
     }
   }
@@ -103,7 +103,7 @@ export function createInteractionScope() {
             ? !isTopmostAtVisibleCenter(node, aria)
             : !isTopmostAtVisibleCenter(node, overlays, chain)) return 'modal';
       }
-      try { node = doc.defaultView?.frameElement; } catch (e) { node = null; }
+      try { node = doc.defaultView?.frameElement; } catch { node = null; }
     }
     return '';
   };

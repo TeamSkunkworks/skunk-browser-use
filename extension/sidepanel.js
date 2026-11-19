@@ -35,6 +35,7 @@ import { createMcpRunController, formatRunResult, handleMcpPanelRequest, mcpNoti
 import { USER_INSTRUCTIONS_LIMIT, instructionsForRun } from './user-instructions.js';
 import { EXPORTED_SETTING_KEYS, buildSettingsExport, parseSettingsFile } from './settings-transfer.js';
 import { createSecretVault } from './secret-values.js';
+import { createSiteNoteSettings } from './site-note-settings.js';
 import { createSecretSettings, loadSecretEntries } from './secret-settings.js';
 import { parseAllowedHosts } from './agent/risky-actions.js';
 let previewPlanBeforeRun = false;
@@ -145,6 +146,13 @@ const secretDomains = document.getElementById('secretDomains');
 const secretFormError = document.getElementById('secretFormError');
 const btnSaveSecret = document.getElementById('btnSaveSecret');
 const btnCancelSecret = document.getElementById('btnCancelSecret');
+const siteNoteList = document.getElementById('siteNoteList');
+const siteNoteHost = document.getElementById('siteNoteHost');
+const siteNoteText = document.getElementById('siteNoteText');
+const siteNoteCount = document.getElementById('siteNoteCount');
+const siteNoteFormError = document.getElementById('siteNoteFormError');
+const btnSaveSiteNote = document.getElementById('btnSaveSiteNote');
+const btnCancelSiteNote = document.getElementById('btnCancelSiteNote');
 const schedCmd = document.getElementById('schedCmd');
 const schedTitle = document.getElementById('schedTitle');
 const schedPrompt = document.getElementById('schedPrompt');
@@ -276,7 +284,7 @@ function renderExecScope() {
   renderModelScreenAvailability();
   if (!composerScopeSelect) return;
   composerScopeSelect.value = execScope;
-  composerScopeChip?.classList.toggle('is-elevated', execScope !== DEFAULT_EXEC_SCOPE);
+  composerScopeChip?.classList.toggle('is-elevated', isWiderScope(execScope, DEFAULT_EXEC_SCOPE));
 }
 
 function radioValue(name) {
@@ -380,6 +388,17 @@ const secretSettings = createSecretSettings({
   onChange: (entries) => {
     secretVault = createSecretVault(entries);
     secretVaultLoaded = true;
+  },
+});
+const siteNoteSettings = createSiteNoteSettings({
+  elements: {
+    list: siteNoteList,
+    hostInput: siteNoteHost,
+    noteInput: siteNoteText,
+    count: siteNoteCount,
+    error: siteNoteFormError,
+    saveButton: btnSaveSiteNote,
+    cancelButton: btnCancelSiteNote,
   },
 });
 async function refreshSecretVault() {
@@ -581,6 +600,7 @@ function renderLocale() {
   setConnectionState(currentConnectionState);
   if (agyBadgeKey) setAgyBadge(t(agyBadgeKey), agyBadgeTone);
   secretSettings.refresh();
+  siteNoteSettings.refresh();
   historyView.refresh();
   if (composerRetry) setAttachmentHint('');
   renderAttachmentStrip();
@@ -654,6 +674,7 @@ async function init() {
   scheduledSaveFileNoticeShown = stored.scheduledSaveFileNoticeShown === true;
   renderUserInstructionsCount();
   await secretSettings.load();
+  await siteNoteSettings.load();
   chrome.storage?.onChanged?.addListener((changes, area) => {
     if (area !== 'local') return;
     if (changes.userInstructions && document.activeElement !== drawerUserInstructions) {
@@ -740,7 +761,7 @@ async function refreshHistorySummary() {
     const [entries, settings] = await Promise.all([runHistoryStore.list(), runHistoryStore.getSettings()]);
     if (seq !== historySummarySeq) return;
     renderHistorySummary(historySummary, entries, settings);
-  } catch (_) {
+  } catch {
     if (seq === historySummarySeq) historySummary.textContent = t('settings.historySummaryFailed');
   }
 }
@@ -759,7 +780,7 @@ async function fetchBridgeToken() {
     if (resp.status === 401 || resp.status === 403) {
       return { mismatch: true };
     }
-  } catch (_) {}
+  } catch {}
   return null;
 }
 
@@ -776,7 +797,7 @@ function scheduleAutoReconnect() {
           await chrome.storage.local.set({ bridgeToken: fetched });
         }
         await connectBridge(true);
-      } catch (_) {}
+      } catch {}
 
       if (!bridgeClient.isConnected) {
         reconnectDelayMs = Math.min(reconnectDelayMs * 2, 30000);
@@ -810,7 +831,7 @@ async function connectBridgeOnce(silent) {
     setBridgeIndicator(true);
     await verifyAgyStatus();
     return true;
-  } catch (err) {
+  } catch {
     const fetched = await fetchBridgeToken();
     if (typeof fetched === 'string' && fetched !== bridgeClient.token) {
       bridgeClient.setToken(fetched);
@@ -826,7 +847,7 @@ async function connectBridgeOnce(silent) {
         setBridgeIndicator(true);
         await verifyAgyStatus();
         return true;
-      } catch (_) {
+      } catch {
         tokenMismatch = true;
       }
     } else if (fetched?.mismatch || (typeof fetched === 'string' && fetched === bridgeClient.token)) {
@@ -905,7 +926,7 @@ function showTabIcon(tab, container = contextIcon) {
 function tabDomain(tab) {
   try {
     return new URL(tab.url).hostname || tab.url;
-  } catch (_) {
+  } catch {
     return tab.url || 'browser';
   }
 }
@@ -957,7 +978,7 @@ async function openTabPicker() {
     }
     tabPickerStatus.textContent = t(tabs.length ? 'tabPicker.hint' : 'tabPicker.empty');
     btnResetTargetTab.focus();
-  } catch (_) {
+  } catch {
     tabPickerStatus.textContent = t('tabPicker.failed');
   }
 }
@@ -970,7 +991,7 @@ async function refreshActiveTab() {
       if (boundTabId) {
         try {
           active = await chrome.tabs.get(boundTabId);
-        } catch (_) {
+        } catch {
           active = null;
         }
       } else {
@@ -995,7 +1016,7 @@ async function refreshActiveTab() {
     if (running) {
       try {
         tab = await chrome.tabs.get(tabId);
-      } catch (_) {
+      } catch {
         tab = currentTab?.id === tabId ? currentTab : null;
       }
     }
@@ -1010,7 +1031,7 @@ async function refreshActiveTab() {
     if (!running && selectedTargetTabId) {
       try {
         tab = await chrome.tabs.get(selectedTargetTabId);
-      } catch (_) {
+      } catch {
         contextHost.textContent = t('tab.oneShotClosed');
         tabContextPill.title = t('tab.closedTitle');
         showTabIcon(null);
@@ -1023,7 +1044,7 @@ async function refreshActiveTab() {
     const label = t(oneShot ? 'tab.oneShotLabel' : 'composer.targetTab');
     tabContextPill.title = tab.title ? `${label} · ${tab.title}` : label;
     showTabIcon(tab);
-  } catch (err) {
+  } catch {
     contextHost.textContent = t('tab.error');
   }
 }
@@ -1068,7 +1089,7 @@ async function validateSubmitPrerequisites(goal, options) {
       const tab = await chrome.tabs.create({ url: 'about:blank', active: false });
       if (!tab?.id) throw new Error('no_tab');
       options.targetTabId = tab.id;
-    } catch (_) {
+    } catch {
       submitGate.leave();
       options.onRefused?.('scheduled_tab_failed');
       return false;
@@ -1084,7 +1105,7 @@ async function validateSubmitPrerequisites(goal, options) {
       try {
         const tab = await chrome.tabs.get(selectedTargetTabId);
         options.targetTabId = tab.id;
-      } catch (_) {
+      } catch {
         options.targetTabId = null;
       }
     } else {
@@ -1410,7 +1431,7 @@ async function saveTurnToHistory(turn, { goal, isScheduled, shortcutId, turnData
     });
     if (thread && !isScheduled) historyThreadId = thread.id;
     return thread;
-  } catch (_) {
+  } catch {
     return null;
   }
 }
@@ -1466,7 +1487,7 @@ async function handleUserSubmit(promptText, options = {}) {
     setAttachmentHint(t('attach.checkingAgy'));
     try {
       await agyCheckPending;
-    } catch (_) {
+    } catch {
     } finally {
       submitAwaitingCheck = false;
       setAttachmentHint('');
@@ -1944,7 +1965,7 @@ async function finishRunGif(turn) {
     turn.recording.classList.remove('hidden');
     turn.tools.classList.remove('hidden');
     turn.tools.querySelector('.tool-recording').classList.remove('hidden');
-  } catch (_) {}
+  } catch {}
 }
 
 function attachStepShot(turn, entry) {
@@ -3000,6 +3021,7 @@ async function applyImportedSettings(settings) {
   renderEffortOptions();
   renderExecScope();
   await loadHistorySettings();
+  if (settings.siteNotes !== undefined) await siteNoteSettings.load();
   const sessionChanged = ['preferredModel', 'preferredEffort', 'execScope'].some((key) => settings[key] !== undefined);
   if (sessionChanged) {
     preparedStandby = false;
@@ -3284,7 +3306,7 @@ function setupBackgroundCommunication() {
             type: attached ? 'PANEL_DEBUGGER_ATTACHED' : 'PANEL_DEBUGGER_DETACHED',
             tabId,
           });
-        } catch (_) {}
+        } catch {}
       };
       if (cdpController.session) cdpController.onSessionChange(cdpController.session.tabId, true);
       bgPort.onMessage.addListener((message) => {
@@ -3298,7 +3320,7 @@ function setupBackgroundCommunication() {
                 shortcutId: message.shortcut.id,
                 ...resp,
               });
-            } catch (_) {}
+            } catch {}
           });
         }
         if (message?.type === 'OPEN_SCHEDULED_HISTORY') openScheduledHistory(message);
@@ -3309,8 +3331,8 @@ function setupBackgroundCommunication() {
       });
       try {
         bgPort.postMessage({ type: 'SCHEDULED_HISTORY_READY' });
-      } catch (_) {}
-    } catch (_) {
+      } catch {}
+    } catch {
       bgPort = null;
     }
   }

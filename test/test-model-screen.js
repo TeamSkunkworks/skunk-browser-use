@@ -30,7 +30,7 @@ test('model frames over the byte cap are skipped', () => {
   assert.equal(modelScreenFrameFits(oversized), false);
 });
 
-test('standby with screen capture is claimed only by a run that also requests it', async (t) => {
+test('standby with screen capture is claimed only by a run that also requests it', async () => {
   setSessionFactory((options) => ({
     ...options, proc: { exitCode: null }, dead: false, viewsImages: Boolean(options.screenToModel),
     async start() {},

@@ -79,7 +79,7 @@ function postMcp(port, body, { token = '', origin = '', method = 'POST', accept 
       res.on('end', () => {
         const text = chunks.join('');
         let json = null;
-        try { json = text ? JSON.parse(text) : null; } catch (_) { json = null; }
+        try { json = text ? JSON.parse(text) : null; } catch { json = null; }
         resolve({ status: res.statusCode, headers: res.headers, text, json });
       });
     });

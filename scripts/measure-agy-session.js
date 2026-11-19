@@ -27,7 +27,7 @@ function parseOptions(argv) {
 function parseJson(line) {
   try {
     return JSON.parse(line);
-  } catch (_) {
+  } catch {
     return null;
   }
 }

@@ -15,7 +15,7 @@ export function normalizeMcpAllowedHosts(value = []) {
   return [...new Set(value.map((host) => {
     if (typeof host !== 'string' || !host || /[\s/\\?#@*%]/u.test(host)) throw new Error('allowedHosts에는 정확한 호스트 이름만 사용할 수 있습니다.');
     let url;
-    try { url = new URL(`https://${host}`); } catch (_) { throw new Error('allowedHosts의 호스트 이름이 올바르지 않습니다.'); }
+    try { url = new URL(`https://${host}`); } catch { throw new Error('allowedHosts의 호스트 이름이 올바르지 않습니다.'); }
     if (!url.hostname || url.port || url.host !== url.hostname || (host.includes(':') && !/^\[[0-9a-f:.]+\]$/i.test(host))) {
       throw new Error('allowedHosts에는 포트나 URL을 사용할 수 없습니다.');
     }
@@ -38,7 +38,7 @@ export function mcpGoalHostAllowed(value, allowedHosts) {
     const url = new URL(value);
     return (url.protocol === 'https:' || url.protocol === 'http:')
       && !url.username && !url.password && allowedHosts.includes(url.hostname);
-  } catch (_) {
+  } catch {
     return false;
   }
 }

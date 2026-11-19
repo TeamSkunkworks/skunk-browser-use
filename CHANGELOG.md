@@ -6,7 +6,13 @@
 
 - 브라우저 범위(예약 실행 포함)에서 이번 실행 중 마지막으로 성공한 `extract_table` 또는 `read` 결과를 `csv`·`tsv`·`json`·`md` 파일로 저장하는 `save_download` 액션을 추가했습니다. 한 번의 호출에서 끝까지 읽고 잘리지 않은 단일 결과만 저장하며(`extract_table` 최대 1000행·20000자, `read` 최대 20000자, `incomplete_source`; `cursor` 페이지 누적 저장은 아직 지원하지 않습니다(#1156)), 페이지·탭 전환이나 같은 탭 내 URL 변경(해시 제외)·`stale`·실패 응답 뒤에는 이전 소스를 비우고 `no_source_result`를 반환합니다. 또한 `click`·`type`·`form_input`·`javascript` 등 페이지를 바꿀 수 있는 액션이 실행되면 성공 여부와 무관하게 두 소스를 모두 비우므로, 같은 URL에서 DOM을 바꾼 뒤 저장하려면 다시 추출해야 합니다. CSV·TSV(`json`·`md` 제외) 저장 시 `extract_table` 셀이나 `read` 줄이 `=`·`+`·`-`·`@` 등 수식 문자로 시작하면(단독 숫자 제외) 앞에 작은따옴표(`'`)를 붙이며(예: `"- item"` → `"'- item"`), 파일 크기는 2MB로 제한하고 비밀 값이 등록된 동안에는 실행을 거부합니다. (#881)
 
+- 코드 전반에서 사용하지 않는 변수·매개변수·`catch` 바인딩을 정리해 `eslint-suppressions.json`의 `no-unused-vars` 억제 항목(185건)을 모두 제거하고, `test/test-lint.js`에 억제 총합 상한(16건)과 `no-unused-vars` 재유입 방지 검사를 추가했습니다. (#943)
+
+- 입력창 실행 범위 칩에 `read-only`(읽기 전용) 범위를 추가해 조회·대기·스크롤·호버·완료 동작만 허용하고, 클릭·입력·이동·`javascript`·`upload`·`dialog`·탭 전환·열기·닫기·`save_pdf`·`batch`·로컬 동작과 이미지 첨부를 브리지에서 거부하며, 브라우저 이상으로 범위를 넓힐 때만 확인 대화상자를 띄우도록 했습니다. (#889)
+
 - 연결된 file input이 없는 드롭 영역에 `upload`를 실행하면 DOM에 붙이지 않은 임시 file input으로 파일을 읽어 대상 중심에 `dragenter`·`dragover`·`drop` 이벤트를 전달하되, `dragover`가 취소되지 않으면 `dragleave`만 전달하고 `drop`은 보내지 않은 채 페이지의 다른 input을 추정하지 않고 `drop_not_dispatched`를 반환하도록 수정했습니다. `drop`을 전달했지만 핸들러가 `preventDefault()`를 호출하지 않거나 전달 중에 `dataTransfer.files` 또는 `items[i].getAsFile()`·`webkitGetAsEntry()`로 파일을 읽지 않으면(`getData()`는 문자열만 반환하므로 파일 읽기로 치지 않음) `drop_unverified`를 반환합니다(`drop_unverified`는 페이지가 비동기로 파일을 이미 처리했을 수 있어 재시도 전 화면 상태를 확인해야 하며, 핸들러가 파일을 읽었더라도 실제 수락 여부는 검증할 수 없어 `detail`에는 핸들러가 파일을 읽었다는 사실만 보고하고 `acceptance_verified: false`를 함께 반환하며 드롭 이벤트가 버블링되어 `document` 수준 리스너도 파일을 받을 수 있습니다). (#835)
+- 설정 서랍에 호스트별 선호 메모(`siteNotes`, 최대 30개·메모당 400자)를 추가·수정·삭제하고 설정 백업에 포함할 수 있도록 하고, 대화형·예약 실행 모두 현재(전용) 탭 호스트가 정확히 일치할 때만 전역 지침 뒤에 `Site notes for <host>`로 붙이되 다른 사이트로 이동하면 그 스텝부터 해제·교체하며 비밀 값 가림을 적용하도록 했습니다. (#877)
+
 - 관찰 데이터(`describe`·`interactiveList`)와 `scrubSnapshotOutput`에 요소의 `title`·`alt`를 `placeholder`와 같은 방식으로 싣고 가리며, 일반 `<th aria-sort>` 정렬 상태와 함께 스톨 판정 서명에 반영해 이 속성만 바뀐 스텝도 무변화로 오인하지 않도록 수정했습니다. (#1122)
 - `read { ref }`와 스냅샷(`takeSnapshot`)의 `<select>` 긴 숫자 묶음 마스킹 예외(`hasLongDigitRun`)가 단독 날짜·시간뿐 아니라 `~`, `-`, `–`, `—`, `to`, `@`로 이어진 날짜·시간 범위와 시간대(`KST`, `+09:00`, `(Asia/Seoul)` 등), 괄호 날짜 표기(`10:00 ~ 12:00 (2026-11-19)`)까지 그대로 남기도록 확장했습니다. 여분 숫자가 섞인 문자열과 카드번호·가격 범위(`10000 ~ 20000`)·전화번호는 계속 마스킹합니다. (#1132)
 - 페이지 관찰(`collectChildFrames`)에서도 확인 상한(32회)을 넘겨 확인하지 못한 `about:blank` 자식 프레임을 `overflowNote`에 `[about:blank 프레임 N개 확인 못 함]`으로 알리도록 수정했습니다. 상한 안의 빈 프레임은 기존과 같이 보고하지 않으며, 내용이 있는 `about:blank` 프레임은 스냅샷 본문에서 이미 읽으므로 추가 스냅샷 읽기를 실행하지 않습니다. (#1137)

@@ -32,7 +32,7 @@ export function pagePath(url) {
   try {
     const parsed = new URL(url);
     return `${parsed.origin}${parsed.pathname}`;
-  } catch (_) {
+  } catch {
     return '';
   }
 }

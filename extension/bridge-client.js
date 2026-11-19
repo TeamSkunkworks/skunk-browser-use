@@ -1,4 +1,5 @@
 import { normalizeUserInstructions, normalizeUserNote } from './user-instructions.js';
+import { normalizeSiteNotePayload } from './site-notes.js';
 
 const QUERY_ACTION_FIELDS = [
   'goal',
@@ -31,6 +32,7 @@ const QUERY_ACTION_FIELDS = [
   'mcpGoal',
   'allowedHosts',
   'userInstructions',
+  'siteNote',
   'userNote',
   'planOnly',
 ];
@@ -48,6 +50,9 @@ export function buildQueryActionPayload(params) {
   const userInstructions = normalizeUserInstructions(payload.userInstructions);
   if (userInstructions) payload.userInstructions = userInstructions;
   else delete payload.userInstructions;
+  const siteNote = normalizeSiteNotePayload(payload.siteNote);
+  if (siteNote) payload.siteNote = siteNote;
+  else delete payload.siteNote;
   const userNote = normalizeUserNote(payload.userNote);
   if (userNote) payload.userNote = userNote;
   else delete payload.userNote;
@@ -91,7 +96,7 @@ export class BridgeClient {
       this.ws.onerror = null;
       this.ws.onclose = null;
       this.ws.onmessage = null;
-      try { this.ws.close(); } catch (_) {}
+      try { this.ws.close(); } catch {}
       this.ws = null;
       const pending = [...this.pendingRequests.values()];
       this.pendingRequests.clear();
@@ -165,7 +170,7 @@ export class BridgeClient {
       let msg;
       try {
         msg = JSON.parse(event.data);
-      } catch (_) {
+      } catch {
         return;
       }
 
@@ -281,7 +286,7 @@ export class BridgeClient {
           if (this.ws && this.ws.readyState === WebSocket.OPEN) {
             this.ws.send(JSON.stringify({ type: 'stop' }));
           }
-        } catch (_) {}
+        } catch {}
         finish(reject, new Error('agy 응답이 제한 시간 안에 오지 않았습니다.'));
       }, this.queryTimeoutMs);
 
@@ -291,7 +296,7 @@ export class BridgeClient {
           if (signal.reason !== 'stopped' && this.ws && this.ws.readyState === WebSocket.OPEN) {
             try {
               this.ws.send(JSON.stringify({ type: 'abort_query', queryId: id, runId: params?.runId }));
-            } catch (_) {}
+            } catch {}
           }
           finish(reject, abortedError());
         };
@@ -361,24 +366,24 @@ export class BridgeClient {
   stop() {
     const id = 'stop_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      try { this.ws.send(JSON.stringify({ type: 'stop', id })); } catch (_) {}
+      try { this.ws.send(JSON.stringify({ type: 'stop', id })); } catch {}
     }
     this.failQueries(Object.assign(new Error('작업이 중지되었습니다.'), { outcome: 'stopped' }));
   }
 
   endRun(runId) {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      try { this.ws.send(JSON.stringify({ type: 'end_run', runId })); } catch (_) {}
+      try { this.ws.send(JSON.stringify({ type: 'end_run', runId })); } catch {}
     }
   }
   pauseRun(runId) {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      try { this.ws.send(JSON.stringify({ type: 'pause_run', runId })); } catch (_) {}
+      try { this.ws.send(JSON.stringify({ type: 'pause_run', runId })); } catch {}
     }
   }
   endConversation(conversationId) {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      try { this.ws.send(JSON.stringify({ type: 'end_conversation', conversationId })); } catch (_) {}
+      try { this.ws.send(JSON.stringify({ type: 'end_conversation', conversationId })); } catch {}
     }
   }
   prepareSession({ model, effort, scope, conversationId, url, screenToModel, userInstructions } = {}) {
@@ -394,7 +399,7 @@ export class BridgeClient {
           screenToModel,
           userInstructions: normalizeUserInstructions(userInstructions),
         }));
-      } catch (_) {}
+      } catch {}
     }
   }
   send(message) {
@@ -402,7 +407,7 @@ export class BridgeClient {
     try {
       this.ws.send(JSON.stringify(message));
       return true;
-    } catch (_) {
+    } catch {
       return false;
     }
   }
@@ -425,7 +430,7 @@ export class BridgeClient {
 
   disconnect() {
     if (this.ws) {
-      try { this.ws.close(); } catch (_) {}
+      try { this.ws.close(); } catch {}
       this.ws = null;
       this.isConnected = false;
     }

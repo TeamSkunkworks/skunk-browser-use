@@ -117,6 +117,7 @@
           <label class="model-chip scope-chip" id="composerScopeChip" title="실행 범위" data-i18n-title="composer.scope">
             <span class="sr-only" data-i18n="composer.scope">실행 범위</span>
             <select id="composerScopeSelect">
+              <option value="read-only" data-i18n="scope.readOnly">읽기 전용</option>
               <option value="browser" selected data-i18n="scope.browser">브라우저</option>
               <option value="local-read" data-i18n="scope.localRead">로컬 조회</option>
               <option value="full" data-i18n="scope.full">전체 허용</option>
@@ -306,6 +307,30 @@
                 <span class="row-hint" data-i18n="settings.instructionsScheduledHint">켜면 예약 실행에도 같은 지침을 붙입니다</span>
               </div>
               <input type="checkbox" id="drawerUserInstructionsScheduled" class="switch" role="switch">
+            </div>
+          </div>
+        </section>
+
+        <section class="settings-section">
+          <h3 class="section-label" data-i18n="settings.section.siteNotes">사이트별 메모</h3>
+          <p class="section-hint" data-i18n="settings.siteNotesIntro">현재 탭 호스트가 같을 때만 전역 지침 뒤에 붙입니다. 하위 도메인은 자동으로 포함하지 않으며, 예약 실행도 전용 탭 호스트가 같을 때만 적용합니다. (최대 30개, 메모당 400자)</p>
+          <ul class="card shortcut-list" id="siteNoteList"></ul>
+
+          <div class="card shortcut-form">
+            <h4 class="form-title" data-i18n="settings.siteNoteFormTitle">사이트 메모 추가 · 수정</h4>
+            <div class="form-field">
+              <label for="siteNoteHost" data-i18n="settings.siteNoteHost">호스트</label>
+              <input type="text" id="siteNoteHost" class="field field-mono" placeholder="shop.example.com" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="form-field">
+              <label for="siteNoteText" data-i18n="settings.siteNoteText">메모</label>
+              <textarea id="siteNoteText" class="field" rows="2" maxlength="400" placeholder="장바구니까지만 담고 결제는 하지 마" data-i18n-placeholder="settings.siteNotePlaceholder"></textarea>
+              <span class="row-hint" id="siteNoteCount">0/400</span>
+            </div>
+            <p class="form-error hidden" id="siteNoteFormError" role="alert"></p>
+            <div class="form-grid">
+              <button type="button" id="btnCancelSiteNote" class="btn btn-secondary hidden" data-i18n="settings.cancelEdit">편집 취소</button>
+              <button type="button" id="btnSaveSiteNote" class="btn btn-primary" data-i18n="common.save">저장</button>
             </div>
           </div>
         </section>
