@@ -4257,8 +4257,11 @@ export class CdpController {
         if (!error.isCommandTimeout) throw error;
       });
     };
+    const release = () => this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: endX, y: endY, button: 'left', clickCount: 1, buttons: 0 });
+    let buttonDown = false;
     try {
       await move({ type: 'mouseMoved', x: startX, y: startY });
+      buttonDown = true;
       await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: startX, y: startY, button: 'left', clickCount: 1, buttons: 1 });
       for (let i = 1; i <= steps; i += 1) {
         const x = Math.round(startX + ((endX - startX) * i) / steps);
@@ -4275,9 +4278,13 @@ export class CdpController {
           await this.sendCommand(target, 'Input.dispatchDragEvent', { type, x: endX, y: endY, data: intercept.data });
         }
       }
-      await this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: endX, y: endY, button: 'left', clickCount: 1, buttons: 0 });
+      buttonDown = false;
+      await release();
       const mode = html5 ? 'html5 drag dispatched' : 'mouse drag only';
       return { ok: true, detail: `dragged to ${endX},${endY} (${mode})` };
+    } catch (error) {
+      if (buttonDown) await release().catch(logIgnored);
+      throw error;
     } finally {
       await this.sendCommand(target, 'Input.setInterceptDrags', { enabled: false }).catch(logIgnored);
     }

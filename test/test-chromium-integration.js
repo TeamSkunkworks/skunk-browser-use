@@ -5185,6 +5185,68 @@ run('drag: 마우스 이벤트만 듣는 요소는 mousedown·mousemove·mouseup
   }),
 );
 
+run('drag: 도중에 명령이 실패해도 페이지가 mouseup을 받는다', () =>
+  withController('/mouse-drag', async ({ page, ctl }) => {
+    const failure = new Error('simulated mid-drag failure');
+    const sendCommand = ctl.sendCommand.bind(ctl);
+    let moves = 0;
+    ctl.sendCommand = async (target, method, params, ...options) => {
+      if (method === 'Input.dispatchMouseEvent' && params.type === 'mouseMoved' && params.buttons === 1 && ++moves === 2) {
+        throw failure;
+      }
+      return sendCommand(target, method, params, ...options);
+    };
+
+    await assert.rejects(ctl.drag(TAB_ID, { x: 40, y: 40, toX: 300, toY: 200 }), (error) => error === failure);
+    assert.deepEqual(await page.evaluate(() => window.__events), ['mousedown', 'move', 'mouseup']);
+  }),
+);
+
+run('drag: 이동을 마쳐도 mouseReleased 명령이 실패하면 원래 오류를 전달한다', () =>
+  withController('/mouse-drag', async ({ page, ctl }) => {
+    const failure = new Error('simulated mouseReleased failure');
+    const sendCommand = ctl.sendCommand.bind(ctl);
+    let releaseAttempts = 0;
+    ctl.sendCommand = async (target, method, params, ...options) => {
+      if (method === 'Input.dispatchMouseEvent' && params.type === 'mouseReleased') {
+        releaseAttempts += 1;
+        throw failure;
+      }
+      return sendCommand(target, method, params, ...options);
+    };
+
+    await assert.rejects(ctl.drag(TAB_ID, { x: 40, y: 40, toX: 300, toY: 200 }), (error) => error === failure);
+    assert.equal(releaseAttempts, 1);
+    const events = await page.evaluate(() => window.__events);
+    assert.deepEqual(events, ['mousedown', ...Array(8).fill('move')]);
+  }),
+);
+
+run('drag: 이동과 버튼 놓기가 모두 실패해도 이동 오류를 전달한다', () =>
+  withController('/mouse-drag', async ({ ctl }) => {
+    const moveFailure = new Error('simulated mid-drag failure');
+    const releaseFailure = new Error('simulated mouseReleased failure');
+    const sendCommand = ctl.sendCommand.bind(ctl);
+    let moves = 0;
+    let releaseAttempts = 0;
+    ctl.sendCommand = async (target, method, params, ...options) => {
+      if (method === 'Input.dispatchMouseEvent') {
+        if (params.type === 'mouseMoved' && params.buttons === 1 && ++moves === 2) {
+          throw moveFailure;
+        }
+        if (params.type === 'mouseReleased') {
+          releaseAttempts += 1;
+          throw releaseFailure;
+        }
+      }
+      return sendCommand(target, method, params, ...options);
+    };
+
+    await assert.rejects(ctl.drag(TAB_ID, { x: 40, y: 40, toX: 300, toY: 200 }), (error) => error === moveFailure);
+    assert.equal(releaseAttempts, 1);
+  }),
+);
+
 run('drag: toRef 스크롤로 ref가 화면 밖으로 밀리면 누르지 않고 source_scrolled_out_of_view를 반환한다', () =>
   withController('/drag-scroll-far', async ({ page, ctl }) => {
     const result = await ctl.drag(TAB_ID, { ref: 1, toRef: 2 });
