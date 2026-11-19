@@ -1238,11 +1238,17 @@ async function testSensitiveDataMasking() {
     const controller = new CdpController();
     const commands = [];
     const calls = [];
+    const dispatched = [];
+    let attachedFiles = [];
     controller.withSession = async (_tabId, fn) => fn({});
     controller.scopeStrict = async () => ({ ok: true, scoped: { target: {} } });
     controller.sendCommand = async (_target, method, params) => {
       commands.push(method);
       calls.push({ method, params });
+      if (method === 'DOM.setFileInputFiles') {
+        attachedFiles = Array.isArray(params?.files) ? params.files : [];
+        return {};
+      }
       if (method === 'Runtime.evaluate') {
         if (String(params.expression || '').includes('fromControl(')) {
           return { result: { subtype: 'null', value: null } };
@@ -1258,23 +1264,90 @@ async function testSensitiveDataMasking() {
           return { result: { objectId: 'temp-input-1' } };
         }
         if (decl.includes('DataTransfer')) {
-          if (dropState.allReadable === false) return { result: { value: { allReadable: false } } };
-          return {
-            result: {
-              value: {
-                accepted: dropState.accepted !== false,
-                count: dropState.count ?? 1,
-                target: dropState.target || { id: 'dropzone', name: '', ref: '52' },
-              },
+          class FakeDataTransfer {
+            constructor() {
+              const list = [];
+              this._files = list;
+              this._items = {
+                add(file) {
+                  list.push(file);
+                },
+                get length() {
+                  return list.length;
+                },
+              };
+            }
+            get files() {
+              return this._files;
+            }
+            get items() {
+              return this._items;
+            }
+            getData() {
+              return '';
+            }
+          }
+          class FakeDragEvent {
+            constructor(type, init) {
+              this.type = type;
+              this.dataTransfer = init.dataTransfer;
+              this.defaultPrevented = false;
+            }
+            preventDefault() {
+              this.defaultPrevented = true;
+            }
+          }
+          const mockWin = { DataTransfer: FakeDataTransfer, DragEvent: FakeDragEvent };
+          const mockTarget = {
+            id: dropState.target?.id ?? 'dropzone',
+            name: dropState.target?.name ?? '',
+            getAttribute(attr) {
+              if (attr === 'name') return this.name;
+              if (attr === 'data-agy-ref') return dropState.target?.ref ?? '52';
+              return '';
+            },
+            ownerDocument: { defaultView: mockWin },
+            scrollIntoView() {},
+            getBoundingClientRect() {
+              return { left: 0, top: 0, width: 100, height: 50 };
+            },
+            dispatchEvent(event) {
+              dispatched.push(event.type);
+              if (event.type === 'dragover' && dropState.onDragOver) dropState.onDragOver(event);
+              if (event.type === 'drop' && dropState.onDrop) dropState.onDrop(event);
             },
           };
+          const filesForInput = dropState.allReadable === false
+            ? [{ name: 'missing.txt' }]
+            : attachedFiles.map((filePath) => ({
+                name: String(filePath).split('/').pop(),
+                stream() {
+                  return {
+                    getReader() {
+                      return {
+                        async read() {
+                          return { done: false, value: new Uint8Array([1]) };
+                        },
+                        async cancel() {},
+                      };
+                    },
+                  };
+                },
+              }));
+          const mockTempInput = {
+            files: dropState.countMismatch ? [] : filesForInput,
+            parentNode: { removeChild() {} },
+          };
+          const fn = new Function(`return (${decl})`)();
+          const value = await fn.call(mockTarget, mockTempInput);
+          return { result: { value } };
         }
         if (decl.includes('removeChild')) return {};
       }
       if (method === 'DOM.requestNode') return { nodeId: 88 };
       return {};
     };
-    return { controller, commands, calls };
+    return { controller, commands, calls, dispatched };
   };
   const dropMissing = uploadDropController({ missingTarget: true });
   assert.deepStrictEqual(
@@ -1287,20 +1360,79 @@ async function testSensitiveDataMasking() {
     { ok: false, reason: 'disabled' },
   );
   assert.ok(!dropDisabled.commands.includes('DOM.setFileInputFiles'));
-  const dropAccepted = uploadDropController({ accepted: true, count: 2 });
+  const dropAccepted = uploadDropController({
+    onDragOver: (e) => {
+      e.preventDefault();
+      void e.dataTransfer.items.length;
+    },
+    onDrop: (e) => {
+      e.preventDefault();
+      void e.dataTransfer.files.length;
+    },
+  });
   const dropOk = await dropAccepted.controller.upload(1, { ref: 52, files: ['/tmp/a.txt', '/tmp/b.txt'] });
   assert.equal(dropOk.ok, true, JSON.stringify(dropOk));
   assert.deepStrictEqual(dropOk.target, { id: 'dropzone', name: '', ref: '52' });
   assert.ok(dropOk.detail.includes('uploaded 2 file(s); drop'));
+  assert.deepStrictEqual(dropAccepted.dispatched, ['dragenter', 'dragover', 'drop']);
   assert.ok(dropAccepted.calls.some((c) => c.method === 'DOM.setFileInputFiles' && c.params.nodeId === 88));
   assert.ok(dropAccepted.calls.some((c) => c.method === 'Runtime.releaseObject' && c.params.objectId === 'temp-input-1'));
   assert.ok(dropAccepted.calls.some((c) => c.method === 'Runtime.releaseObject' && c.params.objectId === 'drop-target-1'));
-  const dropRejected = uploadDropController({ accepted: false, count: 1 });
+
+  const dropNoRead = uploadDropController({
+    onDragOver: (e) => {
+      e.preventDefault();
+      void e.dataTransfer.items.length;
+    },
+    onDrop: (e) => {
+      e.preventDefault();
+    },
+  });
   assert.deepStrictEqual(
-    await dropRejected.controller.upload(1, { ref: 52, path: '/tmp/a.txt' }),
+    await dropNoRead.controller.upload(1, { ref: 52, path: '/tmp/a.txt' }),
     { ok: false, reason: 'upload_not_applied' },
   );
-  assert.ok(dropRejected.calls.some((c) => c.method === 'Runtime.callFunctionOn' && String(c.params?.functionDeclaration || '').includes('removeChild')));
+  assert.ok(dropNoRead.calls.some((c) => c.method === 'Runtime.callFunctionOn' && String(c.params?.functionDeclaration || '').includes('removeChild')));
+
+  const dropNoDragoverCancel = uploadDropController({
+    onDrop: (e) => {
+      e.preventDefault();
+      void e.dataTransfer.files.length;
+    },
+  });
+  assert.deepStrictEqual(
+    await dropNoDragoverCancel.controller.upload(1, { ref: 52, path: '/tmp/a.txt' }),
+    { ok: false, reason: 'upload_not_applied' },
+  );
+  assert.deepStrictEqual(dropNoDragoverCancel.dispatched, ['dragenter', 'dragover']);
+
+  const dropDragoverOnly = uploadDropController({
+    onDragOver: (e) => e.preventDefault(),
+    onDrop: (e) => {
+      void e.dataTransfer.files.length;
+    },
+  });
+  assert.deepStrictEqual(
+    await dropDragoverOnly.controller.upload(1, { ref: 52, path: '/tmp/a.txt' }),
+    { ok: false, reason: 'upload_not_applied' },
+  );
+
+  const dropViaGetData = uploadDropController({
+    onDragOver: (e) => e.preventDefault(),
+    onDrop: (e) => {
+      e.preventDefault();
+      e.dataTransfer.getData('Files');
+    },
+  });
+  const dropViaGetDataRes = await dropViaGetData.controller.upload(1, { ref: 52, path: '/tmp/a.txt' });
+  assert.equal(dropViaGetDataRes.ok, true, JSON.stringify(dropViaGetDataRes));
+
+  const dropCountMismatch = uploadDropController({ countMismatch: true });
+  assert.deepStrictEqual(
+    await dropCountMismatch.controller.upload(1, { ref: 52, path: '/tmp/a.txt' }),
+    { ok: false, reason: 'upload_not_applied' },
+  );
+
   const dropUnreadable = uploadDropController({ allReadable: false });
   assert.deepStrictEqual(
     await dropUnreadable.controller.upload(1, { ref: 52, path: '/tmp/missing.txt' }),

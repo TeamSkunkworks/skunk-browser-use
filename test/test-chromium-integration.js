@@ -6710,6 +6710,8 @@ run('업로드: file input이 없는 드롭 영역에 drag/drop으로 파일을 
         <div id="dropzone" data-agy-ref="52" style="width:120px;height:60px">drop here</div>
         <div id="plain" data-agy-ref="53" style="width:120px;height:60px">no drop</div>
         <div id="locked-drop" aria-disabled="true" data-agy-ref="54" style="width:120px;height:60px">disabled</div>
+        <div id="dragover-only" data-agy-ref="55" style="width:120px;height:60px">dragover only</div>
+        <button id="global-btn" type="button" data-agy-ref="56">button</button>
         <script>
           window.events = [];
           window.dropped = [];
@@ -6726,6 +6728,9 @@ run('업로드: file input이 없는 드롭 영역에 drag/drop으로 파일을 
             const list = Array.from(e.dataTransfer.files || []);
             window.dropped = await Promise.all(list.map(async (f) => ({ name: f.name, text: await f.text() })));
             window.events.push('drop:' + list.length);
+          });
+          document.getElementById('dragover-only').addEventListener('dragover', (e) => {
+            e.preventDefault();
           });
         </script>`);
       const uploaded = await ctl.upload(TAB_ID, { ref: 52, files: [first, second] });
@@ -6753,12 +6758,22 @@ run('업로드: file input이 없는 드롭 영역에 drag/drop으로 파일을 
       assert.deepStrictEqual(rejected, { ok: false, reason: 'upload_not_applied' });
       assert.equal(await page.evaluate(() => document.querySelectorAll('input[type="file"]').length), 1);
 
+      const dragoverOnlyRes = await ctl.upload(TAB_ID, { ref: 55, path: first });
+      assert.deepStrictEqual(dragoverOnlyRes, { ok: false, reason: 'upload_not_applied' });
+
       const disabledRes = await ctl.upload(TAB_ID, { ref: 54, path: first });
       assert.deepStrictEqual(disabledRes, { ok: false, reason: 'disabled' });
 
       const hiddenRes = await ctl.upload(TAB_ID, { ref: 51, path: first });
       assert.equal(hiddenRes.ok, true, JSON.stringify(hiddenRes));
       assert.equal(await page.evaluate(() => document.getElementById('hid').files.length), 1);
+
+      await page.evaluate(() => {
+        document.addEventListener('dragover', (e) => e.preventDefault());
+        document.addEventListener('drop', (e) => e.preventDefault());
+      });
+      const globalBtnRes = await ctl.upload(TAB_ID, { ref: 56, path: first });
+      assert.deepStrictEqual(globalBtnRes, { ok: false, reason: 'upload_not_applied' });
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
