@@ -1429,6 +1429,18 @@ run('form submit destinations are captured for snapshots and point inspection', 
     const after = await ctl.inspectPoint(TAB_ID, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
     assert.equal(isSamePointTarget(before, after), false);
   }));
+
+run('포커스된 입력란이 속한 폼의 목적지를 읽고, 폼 밖이나 포커스가 없으면 빈 값을 준다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent('<form id="f" action="https://external.example/submit"><input id="field" type="text"></form><input id="loose" type="text">');
+    await page.locator('#field').focus();
+    assert.equal(await ctl.focusedEnterFormAction(TAB_ID), 'https://external.example/submit');
+    await page.locator('#loose').focus();
+    assert.equal(await ctl.focusedEnterFormAction(TAB_ID), '');
+    await page.evaluate(() => document.activeElement?.blur());
+    assert.equal(await ctl.focusedEnterFormAction(TAB_ID), '');
+  }));
+
 run('shadow root 안에서만 바뀐 화면은 스냅샷 캐시를 무효화한다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent('<div id="host"></div>');
