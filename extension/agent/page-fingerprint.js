@@ -109,8 +109,8 @@ function controlFromObservation(el) {
     selected: stateHas(item.state, 'selected'),
     readonly: stateHas(item.state, 'readonly'),
     required: stateHas(item.state, 'required'),
-    invalid: item.invalid || stateValue(item.state, 'invalid'),
-    sort: item.sort || stateValue(item.state, 'sort'),
+    invalid: stateValue(item.state, 'invalid'),
+    sort: stateValue(item.state, 'sort'),
     shown,
     top: rect.y != null ? rect.y : rect.top,
     left: rect.x != null ? rect.x : rect.left,
@@ -118,8 +118,6 @@ function controlFromObservation(el) {
     text: item.text || '',
     value: item.value || '',
     placeholder: item.placeholder || '',
-    alt: item.alt || '',
-    title: item.title || '',
   };
 }
 

@@ -1016,18 +1016,11 @@ async function testSensitiveDataMasking() {
     );
     for (const [label, beforeItem, afterItem] of [
       ['placeholder', { tag: 'input', role: 'textbox', ariaLabel: 'Search', placeholder: 'old' }, { tag: 'input', role: 'textbox', ariaLabel: 'Search', placeholder: 'new' }],
-      ['alt', { tag: 'img', ariaLabel: 'Logo', alt: 'old' }, { tag: 'img', ariaLabel: 'Logo', alt: 'new' }],
-      ['title', { tag: 'button', role: 'button', text: 'Save', title: 'old' }, { tag: 'button', role: 'button', text: 'Save', title: 'new' }],
-      ['invalid', { tag: 'input', role: 'textbox', invalid: 'false' }, { tag: 'input', role: 'textbox', invalid: 'true' }],
-      ['sort', { tag: 'th', role: 'columnheader', sort: 'ascending' }, { tag: 'th', role: 'columnheader', sort: 'descending' }],
+      ['invalid', { tag: 'input', role: 'textbox', ariaLabel: 'Email', state: '' }, { tag: 'input', role: 'textbox', ariaLabel: 'Email', state: 'invalid' }],
+      ['sort', { tag: 'th', role: 'columnheader', text: 'Name', state: 'sort=ascending' }, { tag: 'th', role: 'columnheader', text: 'Name', state: 'sort=descending' }],
     ]) {
       const beforeList = elements.map((el, i) => (i === 50 ? { ...el, ...beforeItem } : el));
       const afterList = elements.map((el, i) => (i === 50 ? { ...el, ...afterItem } : el));
-      assert.strictEqual(
-        pageSignature(snap(beforeList, bodyBefore)),
-        pageSignature(snap(beforeList, bodyBefore)),
-        `unchanged ${label} must keep the signature`,
-      );
       assert.notStrictEqual(
         pageSignature(snap(afterList, bodyBefore)),
         pageSignature(snap(beforeList, bodyBefore)),
@@ -15625,12 +15618,12 @@ async function testUnchangingRepetitionAndInteractiveCaps() {
 
     let attrTurns = 0;
     const attrSnapshots = [
-      { url: tab.url, visibleText: 'Form', interactiveElements: [{ ref: 1, tag: 'input', role: 'textbox', ariaLabel: 'Email', state: '', title: 'Enter email' }] },
-      { url: tab.url, visibleText: 'Form', interactiveElements: [{ ref: 1, tag: 'input', role: 'textbox', ariaLabel: 'Email', state: '', title: 'Enter email' }] },
-      { url: tab.url, visibleText: 'Form', interactiveElements: [{ ref: 1, tag: 'input', role: 'textbox', ariaLabel: 'Email', state: 'invalid', title: 'Enter email' }] },
-      { url: tab.url, visibleText: 'Form', interactiveElements: [{ ref: 1, tag: 'input', role: 'textbox', ariaLabel: 'Email', state: 'invalid', title: 'Enter email' }] },
-      { url: tab.url, visibleText: 'Form', interactiveElements: [{ ref: 1, tag: 'input', role: 'textbox', ariaLabel: 'Email', state: 'invalid', title: 'Invalid email format' }] },
-      { url: tab.url, visibleText: 'Form', interactiveElements: [{ ref: 1, tag: 'input', role: 'textbox', ariaLabel: 'Email', state: 'invalid', title: 'Invalid email format' }] },
+      { url: tab.url, visibleText: 'Form', interactiveElements: [{ ref: 1, tag: 'input', role: 'textbox', ariaLabel: 'Email', placeholder: 'name@example.com', state: '' }] },
+      { url: tab.url, visibleText: 'Form', interactiveElements: [{ ref: 1, tag: 'input', role: 'textbox', ariaLabel: 'Email', placeholder: 'name@example.com', state: '' }] },
+      { url: tab.url, visibleText: 'Form', interactiveElements: [{ ref: 1, tag: 'input', role: 'textbox', ariaLabel: 'Email', placeholder: 'name@example.com', state: 'invalid' }] },
+      { url: tab.url, visibleText: 'Form', interactiveElements: [{ ref: 1, tag: 'input', role: 'textbox', ariaLabel: 'Email', placeholder: 'name@example.com', state: 'invalid' }] },
+      { url: tab.url, visibleText: 'Form', interactiveElements: [{ ref: 1, tag: 'input', role: 'textbox', ariaLabel: 'Email', placeholder: 'Enter valid email', state: 'invalid' }] },
+      { url: tab.url, visibleText: 'Form', interactiveElements: [{ ref: 1, tag: 'input', role: 'textbox', ariaLabel: 'Email', placeholder: 'Enter valid email', state: 'invalid' }] },
     ];
     const attrStreaks = [];
     let attrLoop;
@@ -15658,7 +15651,7 @@ async function testUnchangingRepetitionAndInteractiveCaps() {
       maxUnchangedSteps: 2,
     });
     const attrRes = await attrLoop.start({
-      goal: 'aria-invalid 및 title 변경 스톨 초기화 테스트',
+      goal: 'aria-invalid 및 placeholder 변경 스톨 초기화 테스트',
       targetTabId: 201,
       bridgeClient: bridgeAttr,
     });
