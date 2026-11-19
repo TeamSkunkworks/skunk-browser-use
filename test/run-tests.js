@@ -158,6 +158,8 @@ function testRedactNetUrl() {
   // 1. Valid URL with query and fragment
   assert.strictEqual(redactNetUrl('https://example.com/path?token=secret#x'), 'https://example.com/path');
   assert.strictEqual(redactNetUrl('https://user:pass@example.com/path?token=secret#x'), 'https://example.com/path');
+  assert.strictEqual(redactNetUrl('ws://127.0.0.1:53570/ws?access_token=secret#frag'), 'ws://127.0.0.1:53570/ws');
+  assert.strictEqual(redactNetUrl('wss://user:pass@example.com/socket?token=secret#x'), 'wss://example.com/socket');
   assert.strictEqual(redactNetUrl('data:text/html,<h1>secret-token-abc</h1>'), 'data:text/html');
   assert.strictEqual(redactNetUrl(' DATA:text/plain;charset=utf-8;base64,c2VjcmV0'), 'data:text/plain');
   assert.strictEqual(redactNetUrl('data:,secret'), 'data:');
@@ -686,11 +688,48 @@ async function testSensitiveDataMasking() {
       list[0] = el;
       return list;
     };
-    for (const [name, value] of [['aria-checked', 'true'], ['aria-pressed', 'true'], ['aria-selected', 'true'], ['aria-current', 'page'], ['aria-disabled', 'true'], ['aria-readonly', 'true'], ['aria-required', 'true']]) {
+    for (const [name, value] of [
+      ['aria-checked', 'true'],
+      ['aria-checked', 'mixed'],
+      ['aria-pressed', 'true'],
+      ['aria-selected', 'true'],
+      ['aria-current', 'page'],
+      ['aria-disabled', 'true'],
+      ['aria-readonly', 'true'],
+      ['aria-required', 'true'],
+      ['aria-invalid', 'true'],
+      ['aria-sort', 'ascending'],
+      ['placeholder', 'Search'],
+      ['alt', 'Logo'],
+      ['title', 'Help'],
+    ]) {
       assert.notStrictEqual(
         fingerprintOf(ariaAt({ [name]: value })),
         fingerprintOf(ariaAt({})),
-        `${name} changes must change the fingerprint`,
+        `${name}=${value} changes must change the fingerprint`,
+      );
+    }
+    assert.notStrictEqual(
+      fingerprintOf(ariaAt({ 'aria-checked': 'mixed' })),
+      fingerprintOf(ariaAt({ 'aria-checked': 'true' })),
+      'aria-checked=mixed must differ from aria-checked=true',
+    );
+    assert.notStrictEqual(
+      fingerprintOf(ariaAt({ 'aria-checked': 'mixed' })),
+      fingerprintOf(ariaAt({ 'aria-checked': 'false' })),
+      'aria-checked=mixed must differ from aria-checked=false',
+    );
+    for (const [name, beforeVal, afterVal] of [
+      ['placeholder', 'old', 'new'],
+      ['alt', 'old', 'new'],
+      ['title', 'old', 'new'],
+      ['aria-invalid', 'false', 'true'],
+      ['aria-sort', 'ascending', 'descending'],
+    ]) {
+      assert.notStrictEqual(
+        fingerprintOf(ariaAt({ [name]: afterVal })),
+        fingerprintOf(ariaAt({ [name]: beforeVal })),
+        `${name} value changes must change the fingerprint`,
       );
     }
     const prefix = '상품 안내 문구입니다. '.repeat(40);
@@ -1045,10 +1084,12 @@ async function testSensitiveDataMasking() {
   const uploadInputController = (inputState) => {
     const controller = new CdpController();
     const commands = [];
+    const calls = [];
     controller.withSession = async (_tabId, fn) => fn({});
     controller.scopeStrict = async () => ({ ok: true, scoped: { target: {} } });
     controller.sendCommand = async (_target, method, params) => {
       commands.push(method);
+      calls.push({ method, params });
       const stage = method === 'DOM.setFileInputFiles' ? 'set'
         : method === 'Runtime.callFunctionOn' ? (params.objectId === 'tracker-1' ? 'count' : 'info') : '';
       if (stage && inputState.dialogAt === stage) {
@@ -1063,12 +1104,12 @@ async function testSensitiveDataMasking() {
         if (isCount && inputState.countFails) throw new Error('count failed');
         if (!isCount && inputState.infoFails) throw new Error('info failed');
         return isCount
-          ? { result: { value: { count: inputState.filesAfter, changed: inputState.changed !== false, target: inputState.target || { id: 'file', name: '', ref: '2' } } } }
+          ? { result: { value: { count: inputState.filesAfter, allReadable: params.awaitPromise === true && inputState.allReadable !== false, changed: inputState.changed !== false, target: inputState.target || { id: 'file', name: '', ref: '2' } } } }
           : { result: { value: { multiple: inputState.multiple, accept: inputState.accept } } };
       }
       return {};
     };
-    return { controller, commands };
+    return { controller, commands, calls };
   };
   const singleInput = uploadInputController({ multiple: false, accept: '', filesAfter: 1 });
   assert.deepStrictEqual(
@@ -1118,6 +1159,18 @@ async function testSensitiveDataMasking() {
   assert.deepStrictEqual(
     await unchangedInput.controller.upload(1, { ref: 2, path: '/tmp/a.txt' }),
     { ok: false, reason: 'upload_not_applied' },
+  );
+  const unreadableInput = uploadInputController({ multiple: false, accept: '', filesAfter: 1, allReadable: false });
+  assert.deepStrictEqual(
+    await unreadableInput.controller.upload(1, { ref: 2, path: '/tmp/missing.txt' }),
+    { ok: false, reason: 'file_not_found' },
+  );
+  assert.deepStrictEqual(
+    unreadableInput.calls.filter((call) => call.method === 'DOM.setFileInputFiles').map((call) => call.params.files),
+    [['/tmp/missing.txt'], []],
+  );
+  assert.ok(
+    unreadableInput.calls.some((call) => call.method === 'Runtime.callFunctionOn' && String(call.params?.functionDeclaration || '').includes('this.value = ""')),
   );
   for (const dialogAt of ['info', 'set', 'count']) {
     for (const alreadyOpen of [false, true]) {
@@ -3998,6 +4051,365 @@ async function testConsoleNewlinesStaySingleLine() {
   console.log('✓ Console newlines and CRs are collapsed to single lines.');
 }
 
+async function testConsoleFormattingPreviewPrimitivesAndTrace() {
+  console.log('\n[TEST] Console formats %s/%d/%i/%f/%o/%O/%c, object previews, primitives, and trace stacks...');
+  const hadChrome = Object.prototype.hasOwnProperty.call(globalThis, 'chrome');
+  const previousChrome = globalThis.chrome;
+  let listener = null;
+  globalThis.chrome = {
+    ...(previousChrome || {}),
+    runtime: { lastError: null },
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: (_target, _method, _params, cb) => cb({}),
+      onEvent: {
+        addListener(fn) { listener = fn; },
+        removeListener() {},
+      },
+    },
+  };
+  const ctl = new CdpController();
+  try {
+    await ctl.beginSession(101);
+    listener({ tabId: 101 }, 'Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [
+        { type: 'string', value: 'user %s id %d int %i flt %f' },
+        { type: 'string', value: 'ada' },
+        { type: 'number', value: 7.9 },
+        { type: 'string', value: '42px' },
+        { type: 'number', value: 3.5 },
+      ],
+    });
+    listener({ tabId: 101 }, 'Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [
+        { type: 'string', value: 'obj %o %O' },
+        {
+          type: 'object',
+          description: 'Object',
+          preview: {
+            type: 'object',
+            description: 'Object',
+            overflow: false,
+            properties: [
+              { name: 'token', type: 'string', value: 'sekret' },
+              { name: 'n', type: 'number', value: '1' },
+            ],
+          },
+        },
+        {
+          type: 'object',
+          subtype: 'array',
+          description: 'Array(2)',
+          preview: {
+            type: 'object',
+            subtype: 'array',
+            description: 'Array(2)',
+            overflow: false,
+            properties: [
+              { name: '0', type: 'number', value: '1' },
+              { name: '1', type: 'string', value: 'x' },
+            ],
+          },
+        },
+      ],
+    });
+    listener({ tabId: 101 }, 'Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [
+        { type: 'string', value: '%cstyled' },
+        { type: 'string', value: 'color:red' },
+        { type: 'string', value: 'after' },
+      ],
+    });
+    listener({ tabId: 101 }, 'Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [
+        { type: 'string', value: 'a' },
+        { type: 'undefined' },
+        { type: 'object', subtype: 'null', value: null },
+        { type: 'number', unserializableValue: 'NaN', description: 'NaN' },
+        { type: 'number', unserializableValue: '-0', description: '-0' },
+        { type: 'bigint', unserializableValue: '10n', description: '10n' },
+        { type: 'string', value: 'b' },
+      ],
+    });
+    listener({ tabId: 101 }, 'Runtime.consoleAPICalled', {
+      type: 'trace',
+      args: [{ type: 'string', value: 'traced-call' }],
+      stackTrace: {
+        callFrames: [
+          { functionName: 'inner', url: 'https://example.com/app.js?secret=1', lineNumber: 9, columnNumber: 4 },
+          { functionName: 'outer', url: 'https://example.com/app.js?secret=1', lineNumber: 4, columnNumber: 2 },
+          { functionName: 'f3', url: '', lineNumber: 0, columnNumber: 0 },
+          { functionName: 'f4', url: '', lineNumber: 1, columnNumber: 0 },
+          { functionName: 'f5', url: '', lineNumber: 2, columnNumber: 0 },
+          { functionName: 'f6', url: '', lineNumber: 3, columnNumber: 0 },
+        ],
+      },
+    });
+    const longUrl = `https://cdn.example.com/${'segment/'.repeat(25)}bundle.js?token=abc`;
+    listener({ tabId: 101 }, 'Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [
+        { type: 'string', value: '100%% done %s' },
+        { type: 'string', value: 'x' },
+      ],
+    });
+    listener({ tabId: 101 }, 'Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [
+        { type: 'string', value: '100%%' },
+        { type: 'string', value: 'x' },
+      ],
+    });
+    listener({ tabId: 101 }, 'Runtime.consoleAPICalled', {
+      type: 'trace',
+      args: [{ type: 'string', value: 'long-trace' }],
+      stackTrace: {
+        callFrames: Array.from({ length: 7 }, (_, idx) => ({
+          functionName: `longFunctionName_${idx}_${'x'.repeat(30)}`,
+          url: longUrl,
+          lineNumber: idx,
+          columnNumber: idx + 1,
+        })),
+      },
+    });
+    listener({ tabId: 101 }, 'Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [
+        { type: 'string', value: 'nested' },
+        {
+          type: 'object',
+          subtype: 'map',
+          description: 'Map(1)',
+          preview: {
+            type: 'object',
+            subtype: 'map',
+            description: 'Map(1)',
+            overflow: false,
+            properties: [{ name: 'size', type: 'number', value: '1' }],
+            entries: [
+              {
+                key: { type: 'string', value: 'k' },
+                value: {
+                  type: 'object',
+                  subtype: 'map',
+                  description: 'Map(1)',
+                  overflow: true,
+                  properties: [{ name: 'size', type: 'number', value: '1' }],
+                },
+              },
+            ],
+          },
+        },
+        {
+          type: 'object',
+          subtype: 'set',
+          description: 'Set(1)',
+          preview: {
+            type: 'object',
+            subtype: 'set',
+            description: 'Set(1)',
+            overflow: false,
+            properties: [{ name: 'size', type: 'number', value: '1' }],
+            entries: [
+              {
+                value: {
+                  type: 'object',
+                  subtype: 'set',
+                  description: 'Set(2)',
+                  overflow: true,
+                  properties: [{ name: 'size', type: 'number', value: '2' }],
+                },
+              },
+            ],
+          },
+        },
+      ],
+    });
+    listener({ tabId: 101 }, 'Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [
+        { type: 'string', value: 'props' },
+        {
+          type: 'object',
+          description: 'Object',
+          preview: {
+            type: 'object',
+            description: 'Object',
+            overflow: false,
+            properties: [
+              { name: 'x', type: 'accessor' },
+              { name: 'f', type: 'function', value: '' },
+              { name: 'm', type: 'object', subtype: 'map', value: 'Map(2)' },
+              { name: 's', type: 'object', subtype: 'set', description: 'Set(3)' },
+            ],
+          },
+        },
+      ],
+    });
+    listener({ tabId: 101 }, 'Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [
+        { type: 'string', value: 'subtypes' },
+        {
+          type: 'object',
+          subtype: 'node',
+          className: 'HTMLDivElement',
+          description: 'div#x.a.b',
+          preview: {
+            type: 'object',
+            subtype: 'node',
+            description: 'div#x.a.b',
+            overflow: true,
+            properties: [
+              { name: 'align', type: 'string', value: '' },
+              { name: 'title', type: 'string', value: '' },
+              { name: 'lang', type: 'string', value: '' },
+              { name: 'translate', type: 'boolean', value: 'true' },
+            ],
+          },
+        },
+        {
+          type: 'object',
+          subtype: 'typedarray',
+          className: 'Uint8Array',
+          description: 'Uint8Array(2)',
+          preview: {
+            type: 'object',
+            subtype: 'typedarray',
+            description: 'Uint8Array(2)',
+            overflow: false,
+            properties: [
+              { name: '0', type: 'number', value: '1' },
+              { name: '1', type: 'number', value: '2' },
+              { name: 'buffer', type: 'object', subtype: 'arraybuffer', value: 'ArrayBuffer(2)' },
+              { name: 'byteLength', type: 'number', value: '2' },
+            ],
+          },
+        },
+        {
+          type: 'object',
+          subtype: 'promise',
+          className: 'Promise',
+          description: 'Promise',
+          preview: {
+            type: 'object',
+            subtype: 'promise',
+            description: 'Promise',
+            overflow: false,
+            properties: [
+              { name: '[[PromiseState]]', type: 'string', value: 'fulfilled' },
+              { name: '[[PromiseResult]]', type: 'number', value: '1' },
+            ],
+          },
+        },
+      ],
+    });
+    listener({ tabId: 101 }, 'Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [
+        { type: 'string', value: 'nested-subtypes' },
+        {
+          type: 'object',
+          description: 'Object',
+          preview: {
+            type: 'object',
+            description: 'Object',
+            overflow: false,
+            properties: [
+              {
+                name: 'el',
+                type: 'object',
+                subtype: 'node',
+                valuePreview: {
+                  type: 'object',
+                  subtype: 'node',
+                  description: 'div#x.a.b',
+                  overflow: true,
+                  properties: [{ name: 'align', type: 'string', value: '' }],
+                },
+              },
+              {
+                name: 'buf',
+                type: 'object',
+                subtype: 'typedarray',
+                value: 'Uint8Array(2)',
+                valuePreview: {
+                  type: 'object',
+                  subtype: 'typedarray',
+                  description: 'Uint8Array(2)',
+                  overflow: false,
+                  properties: [{ name: '0', type: 'number', value: '1' }],
+                },
+              },
+            ],
+          },
+        },
+        {
+          type: 'object',
+          subtype: 'set',
+          description: 'Set(2)',
+          preview: {
+            type: 'object',
+            subtype: 'set',
+            description: 'Set(2)',
+            overflow: false,
+            properties: [{ name: 'size', type: 'number', value: '2' }],
+            entries: [
+              {
+                value: {
+                  type: 'object',
+                  subtype: 'node',
+                  description: 'div#x.a.b',
+                  overflow: true,
+                  properties: [{ name: 'align', type: 'string', value: '' }],
+                },
+              },
+              {
+                value: {
+                  type: 'object',
+                  subtype: 'typedarray',
+                  description: 'Uint8Array(2)',
+                  overflow: false,
+                  properties: [{ name: '0', type: 'number', value: '1' }],
+                },
+              },
+            ],
+          },
+        },
+      ],
+    });
+    const detail = ctl.consoleDetail();
+    const lines = detail.split('\n');
+    assert.strictEqual(lines[0], 'log: user ada id 7 int 42 flt 3.5');
+    assert.strictEqual(lines[1], 'log: obj {token: "sekret", n: 1} [1, "x"]');
+    assert.strictEqual(lines[2], 'log: styled after');
+    assert.strictEqual(lines[3], 'log: a undefined null NaN -0 10n b');
+    assert.ok(lines[4].startsWith('trace: traced-call at inner (https://example.com/app.js:10:5) at outer (https://example.com/app.js:5:3)'));
+    assert.ok(lines[4].includes('+1 more'));
+    assert.ok(!lines[4].includes('secret=1'));
+    assert.strictEqual(lines[5], 'log: 100% done x');
+    assert.strictEqual(lines[6], 'log: 100% x');
+    assert.ok(lines[7].startsWith('trace: long-trace at '));
+    assert.match(lines[7], /\+\d+ more$/);
+    assert.ok(!lines[7].includes('token=abc'));
+    assert.strictEqual(lines[8], 'log: nested Map(1) {"k" => Map(1)} Set(1) {Set(2)}');
+    assert.strictEqual(lines[9], 'log: props {x: (...), f: ƒ, m: Map(2), s: Set(3)}');
+    assert.strictEqual(lines[10], 'log: subtypes div#x.a.b Uint8Array(2) {[[PromiseState]]: "fulfilled", [[PromiseResult]]: 1}');
+    assert.strictEqual(lines[11], 'log: nested-subtypes {el: div#x.a.b, buf: Uint8Array(2)} Set(2) {div#x.a.b, Uint8Array(2)}');
+    assert.ok(lines.every((line) => line.length <= 520));
+  } finally {
+    await ctl.endSession().catch(() => {});
+    if (hadChrome) globalThis.chrome = previousChrome;
+    else delete globalThis.chrome;
+  }
+  console.log('✓ Console formatting, object previews, primitives, and trace stacks verified.');
+}
+
 function testBatchActionNormalization() {
   console.log('\n[TEST] batch actions are normalized...');
   const batch = extractAndValidateAction(JSON.stringify({
@@ -6038,13 +6450,71 @@ async function testPageReading() {
   assert.strictEqual(areaRead.text, 'line');
   const select = {
     tagName: 'SELECT',
-    value: 'red',
-    innerText: 'Red',
-    textContent: 'Red',
+    value: 'kr',
+    innerText: 'Korea, Republic of',
+    textContent: 'Korea, Republic of',
+    selectedOptions: [{ value: 'kr', label: 'Korea, Republic of', text: 'Korea, Republic of' }],
     getAttribute(name) { return name === 'data-agy-ref' ? '5' : null; },
   };
   const selectRead = new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(select));
-  assert.strictEqual(selectRead.text, 'red', 'select read returns the selected value');
+  assert.strictEqual(selectRead.text, 'Korea, Republic of (value=kr)', 'select read returns visible option text with value when different');
+  const sameSelect = {
+    tagName: 'SELECT',
+    value: 'Red',
+    selectedOptions: [{ value: 'Red', label: 'Red', text: 'Red' }],
+    getAttribute(name) { return name === 'data-agy-ref' ? '5' : null; },
+  };
+  assert.strictEqual(new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(sameSelect)).text, 'Red', 'select read omits value when identical to visible text');
+  const multiSelect = {
+    tagName: 'SELECT',
+    value: 'kr',
+    selectedOptions: [
+      { value: 'kr', label: 'Korea, Republic of' },
+      { value: 'jp', text: 'Japan' },
+    ],
+    getAttribute(name) { return name === 'data-agy-ref' ? '5' : null; },
+  };
+  assert.strictEqual(
+    new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(multiSelect)).text,
+    'Korea, Republic of (value=kr), Japan (value=jp)',
+    'select read formats multiple selected options',
+  );
+  const emptySelect = {
+    tagName: 'SELECT',
+    value: '',
+    selectedOptions: [],
+    getAttribute(name) { return name === 'data-agy-ref' ? '5' : null; },
+  };
+  assert.strictEqual(new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(emptySelect)).text, '', 'select read returns empty string when nothing is selected');
+  const placeholderSelect = {
+    tagName: 'SELECT',
+    value: '',
+    selectedOptions: [{ value: '', label: '-- Choose --' }],
+    getAttribute(name) { return name === 'data-agy-ref' ? '5' : null; },
+  };
+  assert.strictEqual(new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(placeholderSelect)).text, '-- Choose --', 'select read omits empty value');
+  const sensitiveSelect = {
+    tagName: 'SELECT',
+    value: 'a1',
+    selectedOptions: [{ value: 'a1', label: '계좌번호: 110-123-456789' }],
+    getAttribute(name) { return name === 'data-agy-ref' ? '5' : null; },
+  };
+  assert.strictEqual(
+    new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(sensitiveSelect)).text,
+    '계좌번호: (filled, 14 chars)',
+    'select read masks sensitive option label',
+  );
+  const cardSelect = {
+    tagName: 'SELECT',
+    value: '1234567890123456',
+    selectedOptions: [{ value: '1234567890123456', label: '카드번호 1234-5678-9012-3456' }],
+    getAttribute(name) { return name === 'data-agy-ref' ? '5' : null; },
+  };
+  assert.strictEqual(
+    new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(cardSelect)).text,
+    '카드번호 (filled, 19 chars)',
+    'select read masks sensitive card option label and omits value',
+  );
   const button = {
     tagName: 'BUTTON',
     value: 'ignored',
@@ -6409,7 +6879,7 @@ async function testObservationGaps() {
       if (method === 'Runtime.callFunctionOn') {
         const declaration = String(params?.functionDeclaration || '');
         if (declaration.includes('addEventListener')) cb({ result: { objectId: 'upload-tracker' } });
-        else if (declaration.includes('input.files')) cb({ result: { value: { count: lastSetFileCount, changed: true, target: { id: '', name: '', ref: '4' } } } });
+        else if (declaration.includes('input.files')) cb({ result: { value: { count: lastSetFileCount, allReadable: params?.awaitPromise === true, changed: true, target: { id: '', name: '', ref: '4' } } } });
         else cb({ result: { value: { multiple: true, accept: '' } } });
         return;
       }
@@ -6443,6 +6913,124 @@ async function testObservationGaps() {
   assert.ok(childAttach, 'nested iframe sessions re-arm auto-attach');
   assert.strictEqual(childAttach.params.flatten, true);
   assert.strictEqual(childAttach.params.autoAttach, true);
+  assert.ok(
+    calls.some((call) => call.method === 'Network.enable' && call.sessionId === 'grand-child'),
+    'iframe child sessions enable Network',
+  );
+
+  listener({ tabId: 12 }, 'Network.requestWillBeSent', {
+    requestId: 'doc-1',
+    type: 'Document',
+    request: { method: 'GET', url: 'https://nested.example/c' },
+  });
+  listener({ tabId: 12 }, 'Network.responseReceived', {
+    requestId: 'doc-1',
+    type: 'Document',
+    response: { url: 'https://nested.example/c', status: 200 },
+  });
+  listener({ tabId: 12 }, 'Network.loadingFinished', { requestId: 'doc-1' });
+  listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.requestWillBeSent', {
+    requestId: 'doc-1',
+    type: 'Document',
+    request: { method: 'GET', url: 'https://nested.example/c' },
+  });
+  listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.responseReceived', {
+    requestId: 'doc-1',
+    type: 'Document',
+    response: { url: 'https://nested.example/c', status: 200 },
+  });
+  listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.loadingFinished', { requestId: 'doc-1' });
+  assert.strictEqual(
+    cdp.networkLogs.filter((row) => row.url === 'https://nested.example/c').length,
+    1,
+    'parent-reported frame document request is not duplicated by the iframe child session',
+  );
+
+  listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.requestWillBeSent', {
+    requestId: 'sub-1',
+    type: 'Fetch',
+    request: { method: 'GET', url: 'https://nested.example/frame-api?token=frame-secret' },
+  });
+  assert.strictEqual(cdp.inflight, 1, 'iframe subrequest counts as in-flight');
+  assert.strictEqual(cdp.blockingRequestCount({ since: 0, now: Date.now() }), 1, 'iframe subrequest counts toward settle');
+  listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.responseReceived', {
+    requestId: 'sub-1',
+    type: 'Fetch',
+    response: { url: 'https://nested.example/frame-api?token=frame-secret', status: 200 },
+  });
+  listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.loadingFinished', { requestId: 'sub-1' });
+  assert.strictEqual(cdp.inflight, 0);
+  assert.ok(cdp.networkDetail().includes('GET 200 https://nested.example/frame-api'));
+  assert.doesNotMatch(cdp.networkDetail(), /token=/);
+
+  listener({ tabId: 12, sessionId: 'grand-child' }, 'Network.requestWillBeSent', {
+    requestId: 'sub-2',
+    type: 'Fetch',
+    request: { method: 'GET', url: 'https://nested.example/pending' },
+  });
+  assert.strictEqual(cdp.inflight, 1);
+  listener({ tabId: 12 }, 'Target.detachedFromTarget', { sessionId: 'grand-child' });
+  assert.strictEqual(cdp.inflight, 0, 'detaching an iframe child session clears its pending requests');
+
+  for (const [sessionId, requestId, url] of [
+    ['iframe-same-1', 'same-doc-1', 'https://nested.example/same'],
+    ['iframe-same-2', 'same-doc-2', 'https://nested.example/same'],
+    ['iframe-embed-1', 'embed-doc-1', 'https://nested.example/embed?id=1'],
+    ['iframe-embed-2', 'embed-doc-2', 'https://nested.example/embed?id=2'],
+  ]) {
+    listener({ tabId: 12 }, 'Target.attachedToTarget', {
+      sessionId,
+      targetInfo: { type: 'iframe', url },
+    });
+    listener({ tabId: 12 }, 'Network.requestWillBeSent', {
+      requestId,
+      type: 'Document',
+      request: { method: 'GET', url },
+    });
+    listener({ tabId: 12 }, 'Network.responseReceived', {
+      requestId,
+      type: 'Document',
+      response: { url, status: 200 },
+    });
+    listener({ tabId: 12 }, 'Network.loadingFinished', { requestId });
+    listener({ tabId: 12, sessionId }, 'Network.requestWillBeSent', {
+      requestId,
+      type: 'Document',
+      request: { method: 'GET', url },
+    });
+    listener({ tabId: 12, sessionId }, 'Network.responseReceived', {
+      requestId,
+      type: 'Document',
+      response: { url, status: 200 },
+    });
+    listener({ tabId: 12, sessionId }, 'Network.loadingFinished', { requestId });
+  }
+  listener({ tabId: 12, sessionId: 'iframe-embed-2' }, 'Network.responseReceived', {
+    requestId: 'embed-doc-2',
+    type: 'Document',
+    response: { url: 'https://nested.example/embed?id=2', status: 200 },
+  });
+  listener({ tabId: 12, sessionId: 'iframe-embed-2' }, 'Network.requestWillBeSent', {
+    requestId: 'embed-doc-3',
+    type: 'Document',
+    request: { method: 'GET', url: 'https://nested.example/embed?id=3' },
+  });
+  listener({ tabId: 12, sessionId: 'iframe-embed-2' }, 'Network.responseReceived', {
+    requestId: 'embed-doc-3',
+    type: 'Document',
+    response: { url: 'https://nested.example/embed?id=3', status: 200 },
+  });
+  listener({ tabId: 12, sessionId: 'iframe-embed-2' }, 'Network.loadingFinished', { requestId: 'embed-doc-3' });
+  assert.strictEqual(
+    cdp.networkLogs.filter((row) => row.url === 'https://nested.example/same').length,
+    2,
+    'two OOPIF iframes with the same src keep one document row each without duplicating parent-reported requests',
+  );
+  assert.strictEqual(
+    cdp.networkLogs.filter((row) => row.url === 'https://nested.example/embed').length,
+    3,
+    'distinct query-parameterized OOPIF iframe documents are not collapsed by redacted URL',
+  );
 
   listener({ tabId: 12 }, 'Network.requestWillBeSent', {
     requestId: 'req-1',
@@ -7032,6 +7620,65 @@ function testFindTagsMatchForNextObservation() {
   assert.strictEqual(pwInput.getAttribute('data-agy-found'), null);
   assert.strictEqual(pwInput.scrolled, false);
   console.log('✓ find tags a control for the next observation and assigns no ref.');
+}
+
+function testFindPrefersExactMatch() {
+  console.log('\n[TEST 11d] find prefers exact normalized matches before partial matches...');
+  const partialLink = findElement('a', { href: '#', 'data-agy-ref': '1' }, { innerText: 'Contact us for pricing' });
+  const exactBtn = findElement('button', { 'data-agy-ref': '2' }, { innerText: 'Contact' });
+  const main = findElement('main', {}, { children: [partialLink, exactBtn] });
+  assert.deepStrictEqual(runFindScript('Contact', [main]), { ok: true, listed: true, blocked: false, text: 'Contact' });
+  assert.strictEqual(exactBtn.getAttribute('data-agy-found'), '1');
+  assert.strictEqual(exactBtn.scrolled, true);
+  assert.strictEqual(partialLink.getAttribute('data-agy-found'), null);
+  assert.strictEqual(partialLink.scrolled, false);
+
+  const partialWithRef = findElement('a', { href: '#', 'data-agy-ref': '1' }, { innerText: 'Contact us for pricing' });
+  const exactWithoutRef = findElement('button', {}, { innerText: '  CONTACT  ' });
+  assert.deepStrictEqual(
+    runFindScript('  contact ', [findElement('main', {}, { children: [partialWithRef, exactWithoutRef] })]),
+    { ok: true, listed: true, blocked: false, text: 'CONTACT' },
+  );
+  assert.strictEqual(exactWithoutRef.getAttribute('data-agy-found'), '1');
+  assert.strictEqual(partialWithRef.getAttribute('data-agy-found'), null);
+
+  const firstPartial = findElement('a', { href: '#', 'data-agy-ref': '1' }, { innerText: 'Contact us for pricing' });
+  const secondPartial = findElement('button', { 'data-agy-ref': '2' }, { innerText: 'Contact support' });
+  assert.deepStrictEqual(
+    runFindScript('Contact', [findElement('main', {}, { children: [firstPartial, secondPartial] })]),
+    { ok: true, listed: true, blocked: false, text: 'Contact us for pricing' },
+  );
+  assert.strictEqual(firstPartial.getAttribute('data-agy-found'), '1');
+  assert.strictEqual(secondPartial.getAttribute('data-agy-found'), null);
+
+  const partialTitleLink = findElement('a', { href: '#', 'data-agy-ref': '1' }, { innerText: 'Close dialog' });
+  const exactTitleBtn = findElement('button', { title: 'Close', 'data-agy-ref': '2' }, { children: [findElement('svg')] });
+  assert.deepStrictEqual(
+    runFindScript('Close', [findElement('main', {}, { children: [partialTitleLink, exactTitleBtn] })]),
+    { ok: true, listed: true, blocked: false, text: 'Close' },
+  );
+  assert.strictEqual(exactTitleBtn.getAttribute('data-agy-found'), '1');
+  assert.strictEqual(partialTitleLink.getAttribute('data-agy-found'), null);
+
+  const plainExact = findElement('span', {}, { innerText: 'Contact', ownText: 'Contact' });
+  const refExact = findElement('button', { 'data-agy-ref': '3' }, { innerText: 'Contact' });
+  assert.deepStrictEqual(
+    runFindScript('Contact', [findElement('main', {}, { children: [plainExact, refExact] })]),
+    { ok: true, listed: true, blocked: false, text: 'Contact' },
+  );
+  assert.strictEqual(refExact.getAttribute('data-agy-found'), '1');
+  assert.strictEqual(plainExact.scrolled, false);
+
+  const headingExact = findElement('h2', {}, { innerText: 'Contact', ownText: 'Contact' });
+  const linkPartial = findElement('a', { href: '/contact', 'data-agy-ref': '5' }, { innerText: 'Contact us' });
+  assert.deepStrictEqual(
+    runFindScript('Contact', [findElement('main', {}, { children: [headingExact, linkPartial] })]),
+    { ok: true, listed: true, blocked: false, text: 'Contact us' },
+  );
+  assert.strictEqual(linkPartial.getAttribute('data-agy-found'), '1');
+  assert.strictEqual(linkPartial.scrolled, true);
+  assert.strictEqual(headingExact.scrolled, false);
+  console.log('✓ find prefers exact normalized matches and falls back to partial matches.');
 }
 
 function testSnapshotFoldDirections() {
@@ -17027,6 +17674,61 @@ async function testIgnoreErrorHelpersAndInjectedScriptScope() {
     FakeObserver,
   );
   const outcome = await Promise.race([settled, new Promise((resolve) => setTimeout(() => resolve('hung'), 1000))]);
+  {
+    const runSelectScript = (revertOnChange) => {
+      let selectedIndex = 0;
+      const makeOpt = (idx, value, label) => ({
+        value,
+        label,
+        text: label,
+        disabled: false,
+        isConnected: true,
+        closest: () => null,
+        get selected() { return selectedIndex === idx; },
+        set selected(val) { if (val) selectedIndex = idx; else if (selectedIndex === idx) selectedIndex = -1; },
+      });
+      const options = [makeOpt(0, 'a', 'A'), makeOpt(1, 'b', 'B')];
+      const selectEl = {
+        tagName: 'SELECT',
+        multiple: false,
+        options,
+        isConnected: true,
+        get selectedOptions() { return options.filter((o) => o.selected); },
+        get value() { return (options.find((o) => o.selected) || options[0]).value; },
+        getAttribute: () => null,
+        matches: () => false,
+        scrollIntoView: () => {},
+        focus: () => {},
+        dispatchEvent(ev) {
+          if (ev.type === 'change' && revertOnChange) {
+            options[0].selected = true;
+          }
+          return true;
+        },
+      };
+      const fakeDoc = {
+        querySelector: () => selectEl,
+        querySelectorAll: () => [],
+      };
+      const script = buildFormInputScript(2, '', 'B', null);
+      return new Function(
+        'document',
+        'requestAnimationFrame',
+        'Event',
+        `return ${script}`,
+      )(
+        fakeDoc,
+        (cb) => setTimeout(cb, 0),
+        class FakeEvent { constructor(type, init) { this.type = type; this.bubbles = Boolean(init?.bubbles); } },
+      ).then((res) => ({ res, value: selectEl.value }));
+    };
+    const reverted = await runSelectScript(true);
+    assert.deepStrictEqual(reverted.res, { ok: false, reason: 'not_applied' });
+    assert.strictEqual(reverted.value, 'a');
+    const applied = await runSelectScript(false);
+    assert.deepStrictEqual(applied.res, { ok: true, value: 'b' });
+    assert.strictEqual(applied.value, 'b');
+  }
   assert.strictEqual(outcome, 'quiet');
   assert.strictEqual(disconnected, 1);
   assert.strictEqual(scrollListenersAdded, 1);
@@ -18139,6 +18841,434 @@ async function testSavePdfAction() {
   console.log('✓ save_pdf action, page counting, filename sanitization and size limits verified.');
 }
 
+function testScrollRefCrossesShadowBoundaries() {
+  const runScrollRef = (ref, dy, rootDocument, windowObj) => {
+    const script = buildScrollRefScript(ref, 0, dy);
+    return new Function('window', 'document', `return (${script});`)(windowObj, rootDocument);
+  };
+
+  const makeBox = ({ overflowY = 'visible', scrollHeight = 100, clientHeight = 100, parentElement = null, assignedSlot = null, host = null, shadowRoot = null } = {}) => ({
+    style: { overflowY, overflowX: 'visible' },
+    scrollHeight,
+    clientHeight,
+    scrollWidth: 100,
+    clientWidth: 100,
+    scrollTop: 0,
+    scrollLeft: 0,
+    parentElement,
+    assignedSlot,
+    shadowRoot,
+    getRootNode: () => (host ? { host } : { host: undefined }),
+    scrollBy({ top }) {
+      this.scrollTop += top;
+    },
+  });
+
+  // Case 1: slotted light-DOM element scrolls shadow-internal scroller via assignedSlot
+  {
+    const shadowScroller = makeBox({ overflowY: 'auto', scrollHeight: 1000, clientHeight: 200 });
+    const slotEl = makeBox({ parentElement: shadowScroller });
+    const hostEl = makeBox({ shadowRoot: { querySelector: () => null, querySelectorAll: () => [] } });
+    const slottedBtn = makeBox({ parentElement: hostEl, assignedSlot: slotEl });
+    const doc = {
+      documentElement: makeBox(),
+      querySelector: (sel) => (sel === '[data-agy-ref="9"]' ? slottedBtn : null),
+      querySelectorAll: () => [],
+    };
+    const win = {
+      scrollX: 0,
+      scrollY: 0,
+      getComputedStyle: (el) => el.style,
+      scrollBy({ top }) {
+        this.scrollY += top;
+      },
+    };
+    const res = runScrollRef(9, 300, doc, win);
+    assert.deepStrictEqual(res, { ok: true, target: 'ref', moved: true });
+    assert.strictEqual(shadowScroller.scrollTop, 300);
+    assert.strictEqual(win.scrollY, 0);
+  }
+
+  // Case 2: element inside shadow root crosses host to scroll outer light-DOM scroller
+  {
+    const outerScroller = makeBox({ overflowY: 'auto', scrollHeight: 1000, clientHeight: 200 });
+    const hostEl = makeBox({ parentElement: outerScroller });
+    const shadowBtn = makeBox({ parentElement: null, host: hostEl });
+    hostEl.shadowRoot = {
+      querySelector: (sel) => (sel === '[data-agy-ref="11"]' ? shadowBtn : null),
+      querySelectorAll: () => [],
+    };
+    const doc = {
+      documentElement: makeBox(),
+      querySelector: () => null,
+      querySelectorAll: () => [hostEl],
+    };
+    const win = {
+      scrollX: 0,
+      scrollY: 500,
+      getComputedStyle: (el) => el.style,
+      scrollBy({ top }) {
+        this.scrollY += top;
+      },
+    };
+    const res = runScrollRef(11, 400, doc, win);
+    assert.deepStrictEqual(res, { ok: true, target: 'ref', moved: true });
+    assert.strictEqual(outerScroller.scrollTop, 400);
+    assert.strictEqual(win.scrollY, 500);
+  }
+}
+
+async function testHoverFrameOffsetApplied() {
+  const previousMouseEvent = globalThis.MouseEvent;
+  globalThis.MouseEvent = function MouseEvent(type, init) {
+    this.type = type;
+    this.init = init;
+  };
+  try {
+    const topTarget = {
+      scrollIntoView() {},
+      getBoundingClientRect: () => ({ x: 10, y: 20, width: 80, height: 30 }),
+      dispatchEvent() {},
+      style: {},
+    };
+    const topWin = {};
+    const topDoc = {
+      defaultView: topWin,
+      querySelector: (sel) => (String(sel).includes('1') ? topTarget : null),
+    };
+    topTarget.ownerDocument = topDoc;
+    const topHit = new Function('document', `return ${buildHoverScript(1)}`)(topDoc);
+    assert.deepStrictEqual(topHit, { ok: true, x: 50, y: 35, frameOffsetApplied: false });
+
+    const frameElement = {
+      offsetWidth: 300,
+      offsetHeight: 180,
+      clientLeft: 10,
+      clientTop: 10,
+      getBoundingClientRect: () => ({ x: 160, y: 80, width: 300, height: 180 }),
+      ownerDocument: {
+        defaultView: {
+          getComputedStyle: () => ({ paddingLeft: '8px', paddingTop: '8px' }),
+        },
+      },
+    };
+    const childTarget = {
+      scrollIntoView() {},
+      getBoundingClientRect: () => ({ x: 40, y: 30, width: 80, height: 36 }),
+      dispatchEvent() {},
+      style: {},
+    };
+    const childDoc = {
+      defaultView: { frameElement },
+      querySelector: (sel) => (String(sel).includes('8') ? childTarget : null),
+    };
+    childTarget.ownerDocument = childDoc;
+    const sameOriginHit = new Function('document', `return ${buildHoverScript(8)}`)(childDoc);
+    assert.deepStrictEqual(sameOriginHit, { ok: true, x: 258, y: 146, frameOffsetApplied: true });
+  } finally {
+    if (previousMouseEvent) globalThis.MouseEvent = previousMouseEvent;
+    else delete globalThis.MouseEvent;
+  }
+
+  for (const scenario of [
+    { name: 'same-origin', hit: { ok: true, x: 258, y: 146, frameOffsetApplied: true }, expectFrameOffset: false, expectedMove: { x: 258, y: 146 } },
+    { name: 'cross-origin', hit: { ok: true, x: 80, y: 48, frameOffsetApplied: false }, expectFrameOffset: true, expectedMove: { x: 258, y: 146 } },
+  ]) {
+    const ctl = new CdpController();
+    const calls = [];
+    let frameOffsetCalls = 0;
+    ctl.withSession = async (_tabId, fn) => fn({ tabId: 1 });
+    ctl.scopeStrict = async (target) => ({ ok: true, scoped: { local: false, target, contextId: 1 } });
+    ctl.evaluate = async () => scenario.hit;
+    ctl.frameOffset = async () => {
+      frameOffsetCalls += 1;
+      return { x: 178, y: 98 };
+    };
+    ctl.isPageHidden = async () => false;
+    ctl.sendCommand = async (_target, method, params) => {
+      calls.push({ method, params });
+      return {};
+    };
+    const res = await ctl.hover(1, { ref: 8, frameId: 'frame-1' });
+    assert.strictEqual(res.ok, true, scenario.name);
+    assert.strictEqual(frameOffsetCalls, scenario.expectFrameOffset ? 1 : 0, scenario.name);
+    const move = calls.find((c) => c.method === 'Input.dispatchMouseEvent' && c.params?.type === 'mouseMoved');
+    assert.deepStrictEqual(move?.params, { type: 'mouseMoved', ...scenario.expectedMove }, scenario.name);
+  }
+}
+
+async function testScaledFrameOffsetApplied() {
+  const previousMouseEvent = globalThis.MouseEvent;
+  globalThis.MouseEvent = class {
+    constructor(type, init = {}) {
+      this.type = type;
+      Object.assign(this, init);
+    }
+  };
+  try {
+    const outerFrame = {
+      offsetWidth: 400,
+      offsetHeight: 300,
+      clientLeft: 0,
+      clientTop: 0,
+      getBoundingClientRect: () => ({ x: 20, y: 10, width: 600, height: 450 }),
+      ownerDocument: {
+        defaultView: {
+          getComputedStyle: () => ({ paddingLeft: '0px', paddingTop: '0px' }),
+        },
+      },
+    };
+    const innerFrame = {
+      offsetWidth: 200,
+      offsetHeight: 100,
+      clientLeft: 5,
+      clientTop: 5,
+      getBoundingClientRect: () => ({ x: 40, y: 30, width: 400, height: 200 }),
+      ownerDocument: {
+        defaultView: {
+          frameElement: outerFrame,
+          getComputedStyle: () => ({ paddingLeft: '5px', paddingTop: '5px' }),
+        },
+      },
+    };
+    const scaledFrame = {
+      offsetWidth: 300,
+      offsetHeight: 180,
+      clientLeft: 10,
+      clientTop: 10,
+      getBoundingClientRect: () => ({ x: 100, y: 50, width: 600, height: 360 }),
+      ownerDocument: {
+        defaultView: {
+          getComputedStyle: () => ({ paddingLeft: '8px', paddingTop: '8px' }),
+        },
+      },
+    };
+
+    const elementFromPointCalls = [];
+    const childTarget = {
+      tagName: 'BUTTON',
+      getAttribute: () => null,
+      hasAttribute: () => false,
+      scrollIntoView() {},
+      focus() {},
+      getBoundingClientRect: () => ({ x: 40, y: 30, width: 80, height: 36 }),
+      dispatchEvent() {},
+      style: {},
+    };
+    const childWin = {
+      frameElement: scaledFrame,
+      innerWidth: 300,
+      innerHeight: 180,
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+    };
+    const childDoc = {
+      defaultView: childWin,
+      querySelector: (sel) => (String(sel).includes('8') ? childTarget : null),
+      elementFromPoint: (px, py) => {
+        elementFromPointCalls.push({ px, py });
+        return childTarget;
+      },
+    };
+    childTarget.ownerDocument = childDoc;
+
+    const hoverHit = new Function('document', `return ${buildHoverScript(8)}`)(childDoc);
+    assert.deepStrictEqual(hoverHit, { ok: true, x: 296, y: 182, frameOffsetApplied: true });
+
+    const clickHit = new Function('document', 'window', `return ${buildResolveAndClickScript(8)}`)(childDoc, childWin);
+    assert.deepStrictEqual(clickHit, { ok: true, x: 296, y: 182, frameOffsetApplied: true });
+    assert.deepStrictEqual(elementFromPointCalls, [{ px: 80, py: 48 }]);
+
+    const nestedCalls = [];
+    const nestedTarget = {
+      tagName: 'BUTTON',
+      getAttribute: () => null,
+      hasAttribute: () => false,
+      scrollIntoView() {},
+      focus() {},
+      getBoundingClientRect: () => ({ x: 10, y: 20, width: 40, height: 20 }),
+      dispatchEvent() {},
+      style: {},
+    };
+    const nestedWin = {
+      frameElement: innerFrame,
+      innerWidth: 200,
+      innerHeight: 100,
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+    };
+    const nestedDoc = {
+      defaultView: nestedWin,
+      querySelector: (sel) => (String(sel).includes('9') ? nestedTarget : null),
+      elementFromPoint: (px, py) => {
+        nestedCalls.push({ px, py });
+        return nestedTarget;
+      },
+    };
+    nestedTarget.ownerDocument = nestedDoc;
+
+    const nestedClickHit = new Function('document', 'window', `return ${buildResolveAndClickScript(9)}`)(nestedDoc, nestedWin);
+    assert.deepStrictEqual(nestedClickHit, { ok: true, x: 200, y: 175, frameOffsetApplied: true });
+    assert.deepStrictEqual(nestedCalls, [{ px: 30, py: 30 }]);
+  } finally {
+    if (previousMouseEvent) globalThis.MouseEvent = previousMouseEvent;
+    else delete globalThis.MouseEvent;
+  }
+}
+
+async function testWebSocketNetworkLogs() {
+  const hadChrome = Object.prototype.hasOwnProperty.call(globalThis, 'chrome');
+  const previousChrome = globalThis.chrome;
+  let listener = null;
+  globalThis.chrome = {
+    ...(previousChrome || {}),
+    runtime: { lastError: null },
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: (_target, _method, _params, cb) => cb({}),
+      onEvent: {
+        addListener(fn) { listener = fn; },
+        removeListener() {},
+      },
+    },
+  };
+  const ctl = new CdpController();
+  try {
+    await ctl.beginSession(102);
+
+    listener({ tabId: 102 }, 'Network.webSocketCreated', {
+      requestId: 'ws-1',
+      url: 'ws://127.0.0.1:53570/ws?access_token=secret#frag',
+    });
+    listener({ tabId: 102 }, 'Network.webSocketWillSendHandshakeRequest', {
+      requestId: 'ws-1',
+      request: { headers: {} },
+    });
+    assert.strictEqual(ctl.blockingRequestCount(), 0);
+    listener({ tabId: 102 }, 'Network.webSocketHandshakeResponseReceived', {
+      requestId: 'ws-1',
+      response: { status: 101, statusText: 'Switching Protocols', headers: {} },
+    });
+    assert.strictEqual(ctl.blockingRequestCount(), 0);
+    assert.strictEqual(ctl.networkDetail(), 'WS 101 ws://127.0.0.1:53570/ws');
+    listener({ tabId: 102 }, 'Network.webSocketClosed', { requestId: 'ws-1' });
+    assert.strictEqual(ctl.networkDetail(), 'WS 101 ws://127.0.0.1:53570/ws (closed)');
+
+    listener({ tabId: 102 }, 'Network.webSocketCreated', {
+      requestId: 'ws-2',
+      url: 'wss://example.com/socket?access_token=secret',
+    });
+    listener({ tabId: 102 }, 'Network.webSocketWillSendHandshakeRequest', {
+      requestId: 'ws-2',
+      request: { headers: {} },
+    });
+    listener({ tabId: 102 }, 'Network.webSocketFrameError', {
+      requestId: 'ws-2',
+      errorMessage: 'Error during WebSocket handshake: Unexpected response code: 200',
+    });
+    listener({ tabId: 102 }, 'Network.webSocketClosed', { requestId: 'ws-2' });
+
+    listener({ tabId: 102 }, 'Network.webSocketCreated', {
+      requestId: 'ws-3',
+      url: 'wss://example.com/early?token=hidden',
+    });
+    listener({ tabId: 102 }, 'Network.webSocketClosed', { requestId: 'ws-3' });
+
+    listener({ tabId: 102 }, 'Network.webSocketCreated', {
+      requestId: 'ws-4',
+      url: 'wss://example.com/x?token=hidden',
+    });
+    listener({ tabId: 102 }, 'Network.webSocketHandshakeResponseReceived', {
+      requestId: 'ws-4',
+      response: { status: 101, statusText: 'Switching Protocols', headers: {} },
+    });
+    listener({ tabId: 102 }, 'Network.webSocketFrameError', {
+      requestId: 'ws-4',
+      errorMessage: 'Invalid frame header',
+    });
+    listener({ tabId: 102 }, 'Network.webSocketClosed', { requestId: 'ws-4' });
+
+    listener({ tabId: 102 }, 'Network.webSocketFrameError', {
+      requestId: 'ws-unknown',
+      errorMessage: 'Should be ignored',
+    });
+
+    const detail = ctl.networkDetail();
+    assert.ok(!detail.includes('access_token'), detail);
+    assert.ok(!detail.includes('secret'), detail);
+    assert.ok(!detail.includes('hidden'), detail);
+    assert.deepStrictEqual(detail.split('\n'), [
+      'WS 101 ws://127.0.0.1:53570/ws (closed)',
+      'WS Error during WebSocket handshake: Unexpected response code: 200 wss://example.com/socket (closed)',
+      'WS wss://example.com/early (closed)',
+      'WS 101 wss://example.com/x Invalid frame header (closed)',
+    ]);
+    assert.strictEqual(ctl.pendingRequests.size, 0);
+  } finally {
+    await ctl.endSession().catch(() => {});
+    if (hadChrome) globalThis.chrome = previousChrome;
+    else delete globalThis.chrome;
+  }
+}
+
+async function testWorkerSessionDetachClearsWebSocketAndFetch() {
+  const hadChrome = Object.prototype.hasOwnProperty.call(globalThis, 'chrome');
+  const previousChrome = globalThis.chrome;
+  let listener = null;
+  globalThis.chrome = {
+    ...(previousChrome || {}),
+    runtime: { lastError: null },
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: (_target, _method, _params, cb) => cb({}),
+      onEvent: {
+        addListener(fn) { listener = fn; },
+        removeListener() {},
+      },
+    },
+  };
+  const ctl = new CdpController();
+  try {
+    await ctl.beginSession(103);
+
+    listener({ tabId: 103 }, 'Target.attachedToTarget', {
+      sessionId: 'worker-1',
+      targetInfo: { type: 'worker', url: 'https://example.com/worker.js' },
+    });
+
+    listener({ tabId: 103, sessionId: 'worker-1' }, 'Network.webSocketCreated', {
+      requestId: 'ws-worker-1',
+      url: 'wss://example.com/worker-ws',
+    });
+    listener({ tabId: 103, sessionId: 'worker-1' }, 'Network.webSocketWillSendHandshakeRequest', {
+      requestId: 'ws-worker-1',
+      request: { headers: {} },
+    });
+    listener({ tabId: 103, sessionId: 'worker-1' }, 'Network.webSocketHandshakeResponseReceived', {
+      requestId: 'ws-worker-1',
+      response: { status: 101, statusText: 'Switching Protocols', headers: {} },
+    });
+
+    listener({ tabId: 103, sessionId: 'worker-1' }, 'Network.requestWillBeSent', {
+      requestId: 'fetch-worker-1',
+      type: 'Fetch',
+      request: { method: 'GET', url: 'https://example.com/api/data' },
+    });
+
+    assert.strictEqual(ctl.pendingRequests.size, 2);
+    assert.strictEqual(ctl.inflight, 2);
+
+    listener({ tabId: 103 }, 'Target.detachedFromTarget', { sessionId: 'worker-1' });
+
+    assert.strictEqual(ctl.pendingRequests.size, 0);
+    assert.strictEqual(ctl.inflight, 0);
+  } finally {
+    await ctl.endSession().catch(() => {});
+    if (hadChrome) globalThis.chrome = previousChrome;
+    else delete globalThis.chrome;
+  }
+}
+
 const TEST_SUITES = [
   ['Frames and manifest', [
     testExternalFrameFingerprintCoverage,
@@ -18148,12 +19278,16 @@ const TEST_SUITES = [
     testQueryDistinctCrossOriginFrames,
     testChildFrameElementsUseParentViewport,
     testOutOfProcessFrameOffsetUsesOwnerFrame,
+    testHoverFrameOffsetApplied,
+    testScaledFrameOffsetApplied,
     testManifest,
   ]],
   ['URL redaction and masking', [
     testRedactNetUrl,
     testPublicPageUrl,
     testSensitiveDataMasking,
+    testWebSocketNetworkLogs,
+    testWorkerSessionDetachClearsWebSocketAndFetch,
   ]],
   ['Scheduler and shortcuts', [
     testSchedulerAndShortcuts,
@@ -18287,6 +19421,7 @@ const TEST_SUITES = [
     testFindPrefersInnerRef,
     testFindMatchesTextNodesInAnyElement,
     testFindTagsMatchForNextObservation,
+    testFindPrefersExactMatch,
     testFormatObservationLine,
     testFormatObservationLinesGroupsRegions,
     testSnapshotFoldDirections,
@@ -18322,6 +19457,7 @@ const TEST_SUITES = [
     testObservationCompactText,
     testPageValuesStayInsideObservationFence,
     testConsoleNewlinesStaySingleLine,
+    testConsoleFormattingPreviewPrimitivesAndTrace,
     testBatchActionNormalization,
     testRequiredActionArgs,
     testNestedArgsHoistedBeforeExecution,
@@ -18400,6 +19536,7 @@ const TEST_SUITES = [
     testRunHistorySearchAndFormatting,
     testModifierBits,
     testSavePdfAction,
+    testScrollRefCrossesShadowBoundaries,
   ]],
 ];
 

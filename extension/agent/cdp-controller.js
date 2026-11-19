@@ -75,6 +75,21 @@ export function modifierBits(modifiers) {
 const DIALOG_EXEMPT_METHODS = new Set(['Page.handleJavaScriptDialog', 'Target.getTargetInfo']);
 
 const LONG_LIVED_REQUEST_TYPES = new Set(['EventSource', 'WebSocket', 'Ping']);
+const FRAME_TARGET_TYPES = new Set(['iframe', 'page']);
+const WORKER_TARGET_TYPES = new Set(['worker', 'service_worker']);
+
+function isFrameTargetType(type) {
+  return FRAME_TARGET_TYPES.has(type);
+}
+
+function isWorkerTargetType(type) {
+  return WORKER_TARGET_TYPES.has(type);
+}
+
+function networkRequestKey(sessionId, requestId) {
+  if (!requestId) return '';
+  return sessionId ? `${sessionId}:${requestId}` : requestId;
+}
 const SETTLE_TIMEOUT_MS = 3000;
 const SETTLE_REPEAT_TIMEOUT_MS = 1000;
 const SETTLE_STALE_REQUEST_MS = 1000;
@@ -243,20 +258,26 @@ function frameOffsetSource() {
     function frameOffsetOf(doc) {
       let x = 0;
       let y = 0;
+      let scaleX = 1;
+      let scaleY = 1;
       let depth = 0;
       let view = doc && doc.defaultView;
       while (view && view.frameElement && depth < 16) {
         const frame = view.frameElement;
         const box = frame.getBoundingClientRect();
         const style = frame.ownerDocument.defaultView.getComputedStyle(frame);
-        const scaleX = frame.offsetWidth > 0 ? box.width / frame.offsetWidth : 1;
-        const scaleY = frame.offsetHeight > 0 ? box.height / frame.offsetHeight : 1;
-        x += box.x + ((frame.clientLeft || 0) + (parseFloat(style.paddingLeft) || 0)) * scaleX;
-        y += box.y + ((frame.clientTop || 0) + (parseFloat(style.paddingTop) || 0)) * scaleY;
+        const frameScaleX = frame.offsetWidth > 0 ? box.width / frame.offsetWidth : 1;
+        const frameScaleY = frame.offsetHeight > 0 ? box.height / frame.offsetHeight : 1;
+        const padX = ((frame.clientLeft || 0) + (parseFloat(style.paddingLeft) || 0)) * frameScaleX;
+        const padY = ((frame.clientTop || 0) + (parseFloat(style.paddingTop) || 0)) * frameScaleY;
+        x = box.x + padX + x * frameScaleX;
+        y = box.y + padY + y * frameScaleY;
+        scaleX *= frameScaleX;
+        scaleY *= frameScaleY;
         view = frame.ownerDocument.defaultView;
         depth += 1;
       }
-      return { x, y, depth };
+      return { x, y, scaleX, scaleY, depth };
     }
   `;
 }
@@ -375,31 +396,118 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
       const labels = input.labels ? Array.from(input.labels) : [];
       return labels.find((label) => boxVisible(label, label.getBoundingClientRect()) && (!predicate || predicate(label))) || null;
     }
+    function clickPointOf(point) {
+      return {
+        x: Math.round(point.x * frame.scaleX + frame.x),
+        y: Math.round(point.y * frame.scaleY + frame.y),
+        frameOffsetApplied: frame.depth > 0,
+      };
+    }
     function aimPoint() {
-      return { x: Math.round(aim.x + frame.x), y: Math.round(aim.y + frame.y), frameOffsetApplied: frame.depth > 0 };
+      return clickPointOf(aim);
+    }
+    function localHitPoint(point) {
+      const top = clickPointOf(point);
+      return {
+        x: frame.scaleX ? (top.x - frame.x) / frame.scaleX : point.x,
+        y: frame.scaleY ? (top.y - frame.y) / frame.scaleY : point.y,
+      };
     }
     const coverable = el.ownerDocument === document || Boolean(el.ownerDocument && el.ownerDocument.elementFromPoint);
-    const top = deepFromPoint(el.ownerDocument, aim.x, aim.y);
-    const hitTarget = hitOwns(top, el) || (host && hitOwns(top, host)) || slottedHitOwns(top, target, aim);
+    function hitsTargetAt(point) {
+      const p = localHitPoint(point);
+      const hit = deepFromPoint(el.ownerDocument, p.x, p.y);
+      return {
+        hit,
+        ok: hitOwns(hit, el) || (host && hitOwns(hit, host)) || slottedHitOwns(hit, target, p),
+      };
+    }
+    function findUncoveredPoint() {
+      const hasView = view && typeof view.innerWidth === 'number' && typeof view.innerHeight === 'number';
+      const left = hasView ? Math.max(rect.x, 0) : rect.x;
+      const right = hasView ? Math.min(rect.x + rect.width, view.innerWidth) : rect.x + rect.width;
+      const topY = hasView ? Math.max(rect.y, 0) : rect.y;
+      const bottomY = hasView ? Math.min(rect.y + rect.height, view.innerHeight) : rect.y + rect.height;
+      const w = right - left;
+      const h = bottomY - topY;
+      if (w <= 0 || h <= 0) return null;
+      const xs = [];
+      const ys = [];
+      function collect(start, len, list) {
+        const edge = Math.min(1, len / 4);
+        const pad = Math.min(3, len / 4);
+        const raw = [
+          start + len * 0.5,
+          start + len * 0.25,
+          start + len * 0.75,
+          start + len * 0.1,
+          start + len * 0.9,
+          start + pad,
+          start + len - pad,
+          start + edge,
+          start + len - edge,
+          Math.ceil(start),
+          Math.floor(start + len - 1e-6),
+        ];
+        for (const v of raw) {
+          const rounded = Math.round(v);
+          if (rounded >= start && rounded < start + len && !list.includes(rounded)) list.push(rounded);
+        }
+        if (list.length === 0) list.push(Math.round(start + len / 2));
+      }
+      collect(left, w, xs);
+      collect(topY, h, ys);
+      for (const y of ys) {
+        for (const x of xs) {
+          if (x === aim.x && y === aim.y) continue;
+          const pt = { x, y };
+          if (hitsTargetAt(pt).ok) return pt;
+        }
+      }
+      return null;
+    }
+    const { hit: top, ok: hitTarget } = hitsTargetAt(aim);
     if (!hitTarget && (!targetVisible || coverable)) {
       const label = (coverable ? findLabel(el, (candidate) => hitOwns(top, candidate)) : null)
         || (!targetVisible ? findLabel(el) : null);
       if (!label) {
         if (!targetVisible) return { ok: false, reason: 'not_visible' };
+        const tag = (el.tagName || '').toUpperCase();
         const type = (el.getAttribute('type') || '').toLowerCase();
-        const toggle = el.tagName === 'INPUT' && (type === 'checkbox' || type === 'radio');
-        const unlabeled = toggle && !(el.labels && el.labels.length);
-        return { ok: false, reason: unlabeled ? 'covered_by_label_missing' : 'covered', ...aimPoint() };
-      }
-      if (!targetVisible && ${scroll}) {
-        ignoreError(() => { label.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
-      }
-      const box = label.getBoundingClientRect();
-      if (!boxVisible(label, box)) return { ok: false, reason: 'not_visible' };
-      aim = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-      if (outOfView(aim)) return { ok: false, reason: 'out_of_view' };
-      if (coverable && !hitOwns(deepFromPoint(el.ownerDocument, aim.x, aim.y), label)) {
-        return { ok: false, reason: 'covered', ...aimPoint() };
+        const role = (el.getAttribute('role') || '').trim().toLowerCase().split(/\\s+/)[0];
+        const positionDependent = Boolean(host)
+          || tag === 'CANVAS'
+          || tag === 'SELECT'
+          || tag === 'TEXTAREA'
+          || tag === 'AREA'
+          || (tag === 'INPUT' && type === 'range');
+        const allowUncovered = !positionDependent && (
+          tag === 'BUTTON'
+          || (tag === 'A' && el.hasAttribute('href'))
+          || tag === 'SUMMARY'
+          || (tag === 'INPUT' && ['button', 'submit', 'reset', 'checkbox', 'radio'].includes(type))
+          || ['button', 'link', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option'].includes(role)
+        );
+        const uncovered = allowUncovered ? findUncoveredPoint() : null;
+        if (uncovered) {
+          aim = uncovered;
+        } else {
+          const toggle = tag === 'INPUT' && (type === 'checkbox' || type === 'radio');
+          const unlabeled = toggle && !(el.labels && el.labels.length);
+          return { ok: false, reason: unlabeled ? 'covered_by_label_missing' : 'covered', ...aimPoint() };
+        }
+      } else {
+        if (!targetVisible && ${scroll}) {
+          ignoreError(() => { label.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
+        }
+        const box = label.getBoundingClientRect();
+        if (!boxVisible(label, box)) return { ok: false, reason: 'not_visible' };
+        aim = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+        if (outOfView(aim)) return { ok: false, reason: 'out_of_view' };
+        const labelHit = localHitPoint(aim);
+        if (coverable && !hitOwns(deepFromPoint(el.ownerDocument, labelHit.x, labelHit.y), label)) {
+          return { ok: false, reason: 'covered', ...aimPoint() };
+        }
       }
     }
     ignoreError(() => el.focus({ preventScroll: ${!scroll} }));
@@ -537,18 +645,18 @@ export function buildFormInputScript(ref, text, option, checked) {
     const checked = ${checkedJson};
     ignoreError(() => { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); });
     ignoreError(() => el.focus());
+    const nextFrame = () => new Promise((resolve) => {
+      const timer = setTimeout(resolve, 100);
+      requestAnimationFrame(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
     const type = (el.getAttribute('type') || '').toLowerCase();
     if (type === 'checkbox' || type === 'radio') {
       if (typeof checked !== 'boolean') return { ok: false, reason: 'needs_checked' };
       if (el.checked === checked) return { ok: true, checked: !!el.checked };
       el.click();
-      const nextFrame = () => new Promise((resolve) => {
-        const timer = setTimeout(resolve, 100);
-        requestAnimationFrame(() => {
-          clearTimeout(timer);
-          resolve();
-        });
-      });
       return nextFrame().then(nextFrame).then(() => (
         el.checked === checked ? { ok: true, checked: !!el.checked } : { ok: false, reason: 'not_applied' }
       ));
@@ -589,9 +697,22 @@ export function buildFormInputScript(ref, text, option, checked) {
       }
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
-      return el.multiple
-        ? { ok: true, detail: 'values=' + JSON.stringify(Array.from(el.selectedOptions, (item) => item.value)) }
-        : { ok: true, value: el.value };
+      const selectedItems = Array.from(selected);
+      return nextFrame().then(nextFrame).then(() => {
+        if (el.isConnected === false) return { ok: false, reason: 'not_applied' };
+        const current = el.selectedOptions
+          ? Array.from(el.selectedOptions)
+          : Array.from(el.options || []).filter((item) => item.selected);
+        const applied = current.length === selected.size && (
+          selectedItems.every((item) => item.isConnected !== false)
+            ? current.every((item) => selected.has(item))
+            : selectedItems.every((item) => current.some((cur) => cur.value === item.value && (cur.label === item.label || cur.text === item.text)))
+        );
+        if (!applied) return { ok: false, reason: 'not_applied' };
+        return el.multiple
+          ? { ok: true, detail: 'values=' + JSON.stringify(current.map((item) => item.value)) }
+          : { ok: true, value: el.value };
+      });
     }
     if (el.isContentEditable || el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
       if (el.readOnly || el.matches(':disabled')) return { ok: false, reason: 'not_editable' };
@@ -748,8 +869,15 @@ export function buildFindScript(query) {
       labels.set(target, text);
     }
     if (!matches.length) return { ok: false, reason: 'not_found' };
-    const withRef = matches.filter((el) => refOf(el));
-    const pool = withRef.length ? withRef : matches;
+    const actionable = matches.filter((el) => listable(el));
+    const scoped = actionable.length ? actionable : matches;
+    function isExactMatch(el) {
+      return [labels.get(el), ...fieldsOf(el, { includeValue: false })].some((field) => clean(field).toLowerCase() === needle);
+    }
+    const exact = scoped.filter(isExactMatch);
+    const preferred = exact.length ? exact : scoped;
+    const withRef = preferred.filter((el) => refOf(el));
+    const pool = withRef.length ? withRef : preferred;
     const containers = new Set();
     for (const el of pool) {
       for (let node = parentOrHost(el); node && !containers.has(node); node = parentOrHost(node)) containers.add(node);
@@ -788,7 +916,7 @@ export function networkIsQuiet({ inflight, lastEventAt, now, quietMs }) {
 }
 
 export function requestBlocksSettle(request, { since = 0, now = Date.now(), staleMs = SETTLE_STALE_REQUEST_MS } = {}) {
-  if (!request || LONG_LIVED_REQUEST_TYPES.has(request.type)) return false;
+  if (!request || request.worker || LONG_LIVED_REQUEST_TYPES.has(request.type)) return false;
   if (request.startedAt < since) return false;
   return request.type === 'Document' || now - request.startedAt < staleMs;
 }
@@ -824,7 +952,7 @@ export function shouldReadChildFrame(frameUrl, pageUrl, blockedHints) {
 }
 
 function readableFrameUrl(frameUrl) {
-  return Boolean(frameUrl) && frameUrl !== 'about:blank';
+  return Boolean(frameUrl);
 }
 
 function withTimeBudget(task, ms) {
@@ -856,9 +984,162 @@ export function formatConsoleRow(row) {
   return `${level}: ${text}`;
 }
 
+const CONSOLE_PREVIEW_LIMIT = 10;
+const CONSOLE_PREVIEW_DEPTH = 2;
+const CONSOLE_COLLECTION_SUBTYPES = new Set(['map', 'set', 'weakmap', 'weakset']);
+const CONSOLE_PREVIEW_SUBTYPES = new Set(['array', 'map', 'set', 'weakmap', 'weakset', 'promise']);
+const CONSOLE_STACK_LIMIT = 5;
+const CONSOLE_LINE_LIMIT = 500;
+const CONSOLE_MIN_STACK_BUDGET = 220;
+const CONSOLE_STACK_FN_LIMIT = 40;
+const CONSOLE_STACK_URL_LIMIT = 60;
+
+function formatConsolePrimitive(obj) {
+  if (!obj || typeof obj !== 'object') return '';
+  if (obj.type === 'undefined') return 'undefined';
+  if (obj.subtype === 'null') return 'null';
+  if (Object.prototype.hasOwnProperty.call(obj, 'value')) return String(obj.value);
+  if (obj.unserializableValue != null) return String(obj.unserializableValue);
+  return obj.description || obj.className || obj.type || '';
+}
+
+function shouldUseConsolePreview(obj) {
+  if (!obj || typeof obj !== 'object') return false;
+  if (obj.type === 'function') return false;
+  return !obj.subtype || CONSOLE_PREVIEW_SUBTYPES.has(obj.subtype);
+}
+
+function formatPreviewProp(prop, depth) {
+  if (!prop || typeof prop !== 'object') return '';
+  if (
+    prop.valuePreview
+    && depth < CONSOLE_PREVIEW_DEPTH
+    && shouldUseConsolePreview(prop)
+    && shouldUseConsolePreview(prop.valuePreview)
+  ) {
+    return formatObjectPreview(prop.valuePreview, depth + 1);
+  }
+  if (prop.type === 'undefined') return 'undefined';
+  if (prop.subtype === 'null') return 'null';
+  if (prop.type === 'function') return 'ƒ';
+  if (prop.type === 'accessor') return '(...)';
+  if (prop.type === 'string') return JSON.stringify(prop.value ?? '');
+  if (CONSOLE_COLLECTION_SUBTYPES.has(prop.subtype)) {
+    return prop.value || prop.description || prop.subtype;
+  }
+  if (prop.value != null) return String(prop.value);
+  return prop.description || prop.valuePreview?.description || prop.subtype || prop.type || '';
+}
+
+function formatObjectPreview(preview, depth = 0) {
+  if (!preview || typeof preview !== 'object') return '';
+  if (!shouldUseConsolePreview(preview)) {
+    return preview.description || preview.value || preview.className || preview.subtype || preview.type || '';
+  }
+  if (Array.isArray(preview.entries)) {
+    const entries = preview.entries.slice(0, CONSOLE_PREVIEW_LIMIT).map((entry) => {
+      const valueText = formatObjectPreview(entry?.value, depth + 1);
+      if (!entry?.key) return valueText;
+      return `${formatObjectPreview(entry.key, depth + 1)} => ${valueText}`;
+    });
+    if (preview.overflow || preview.entries.length > CONSOLE_PREVIEW_LIMIT) entries.push('...');
+    const prefix = preview.description ? `${preview.description} ` : '';
+    return `${prefix}{${entries.join(', ')}}`;
+  }
+  if (CONSOLE_COLLECTION_SUBTYPES.has(preview.subtype)) {
+    return preview.description || preview.value || preview.className || preview.subtype || '';
+  }
+  if (!Array.isArray(preview.properties)) {
+    if (preview.type === 'string') return JSON.stringify(preview.value ?? '');
+    return formatConsolePrimitive(preview);
+  }
+  const props = preview.properties;
+  if (preview.subtype === 'array') {
+    const items = props.slice(0, CONSOLE_PREVIEW_LIMIT).map((prop) => (
+      /^\d+$/.test(prop.name) ? formatPreviewProp(prop, depth) : `${prop.name}: ${formatPreviewProp(prop, depth)}`
+    ));
+    if (preview.overflow || props.length > CONSOLE_PREVIEW_LIMIT) items.push('...');
+    return `[${items.join(', ')}]`;
+  }
+  if (props.length === 0 && !preview.overflow) {
+    return preview.description && preview.description !== 'Object' ? preview.description : '{}';
+  }
+  const items = props.slice(0, CONSOLE_PREVIEW_LIMIT).map((prop) => `${prop.name}: ${formatPreviewProp(prop, depth)}`);
+  if (preview.overflow || props.length > CONSOLE_PREVIEW_LIMIT) items.push('...');
+  return `{${items.join(', ')}}`;
+}
+
+function formatConsoleArg(arg) {
+  if (!arg || typeof arg !== 'object') return '';
+  if (arg.type === 'undefined') return 'undefined';
+  if (arg.subtype === 'null') return 'null';
+  if (Object.prototype.hasOwnProperty.call(arg, 'value')) return String(arg.value);
+  if (arg.unserializableValue != null) return String(arg.unserializableValue);
+  if (arg.preview && shouldUseConsolePreview(arg) && shouldUseConsolePreview(arg.preview)) {
+    return formatObjectPreview(arg.preview, 0);
+  }
+  return arg.description || arg.className || arg.type || '';
+}
+
+function formatConsoleNumberArg(arg, parseFn) {
+  if (!arg || arg.type === 'symbol') return 'NaN';
+  const raw = Object.prototype.hasOwnProperty.call(arg, 'value')
+    ? arg.value
+    : (arg.unserializableValue ?? arg.description);
+  const num = parseFn(raw);
+  return Number.isNaN(num) ? 'NaN' : String(num);
+}
+
+function formatConsoleArgs(args) {
+  if (!Array.isArray(args) || args.length === 0) return '';
+  const first = args[0];
+  if (args.length > 1 && first?.type === 'string' && typeof first.value === 'string' && /%[sdifoOc%]/.test(first.value)) {
+    let argIdx = 1;
+    const formatted = first.value.replace(/%([sdifoOc%])/g, (match, spec) => {
+      if (spec === '%') return '%';
+      if (argIdx >= args.length) return match;
+      const arg = args[argIdx++];
+      if (spec === 'c') return '';
+      if (spec === 'd' || spec === 'i') return formatConsoleNumberArg(arg, (raw) => Number.parseInt(raw, 10));
+      if (spec === 'f') return formatConsoleNumberArg(arg, (raw) => Number.parseFloat(raw));
+      return formatConsoleArg(arg);
+    });
+    const rest = args.slice(argIdx).map(formatConsoleArg);
+    return (formatted ? [formatted, ...rest] : rest).join(' ');
+  }
+  return args.map(formatConsoleArg).join(' ');
+}
+
+function formatConsoleStack(stackTrace, budget = CONSOLE_LINE_LIMIT) {
+  const frames = stackTrace?.callFrames;
+  if (!Array.isArray(frames) || frames.length === 0) return '';
+  const shown = [];
+  let used = 0;
+  const maxFrames = Math.min(frames.length, CONSOLE_STACK_LIMIT);
+  for (let i = 0; i < maxFrames; i += 1) {
+    const frame = frames[i];
+    const fn = clipText(String(frame?.functionName || '(anonymous)').replace(/[\r\n]+/g, ' '), CONSOLE_STACK_FN_LIMIT);
+    const url = frame?.url ? clipText(redactNetUrl(frame.url), CONSOLE_STACK_URL_LIMIT) : '<anonymous>';
+    const line = Number.isFinite(frame?.lineNumber) ? frame.lineNumber + 1 : 0;
+    const col = Number.isFinite(frame?.columnNumber) ? frame.columnNumber + 1 : 0;
+    const entry = `at ${fn} (${url}:${line}:${col})`;
+    const remaining = frames.length - (i + 1);
+    const suffix = remaining > 0 ? ` +${remaining} more` : '';
+    const nextUsed = used + (shown.length > 0 ? 1 : 0) + entry.length;
+    if (nextUsed + suffix.length > budget) break;
+    shown.push(entry);
+    used = nextUsed;
+  }
+  const remaining = frames.length - shown.length;
+  if (remaining > 0) shown.push(`+${remaining} more`);
+  return shown.join(' ');
+}
+
 export function formatNetworkRow(row) {
   const parts = [row.method, row.status, row.url];
   if (row.redirectTo) parts.push(`→ ${row.redirectTo}`);
+  if (row.error) parts.push(row.error);
+  if (row.closed) parts.push('(closed)');
   return parts.filter((part) => part !== '' && part != null).join(' ');
 }
 
@@ -868,6 +1149,8 @@ export function redactNetUrl(url) {
     switch (parsed.protocol) {
       case 'http:':
       case 'https:':
+      case 'ws:':
+      case 'wss:':
         return clipText(`${parsed.origin}${parsed.pathname}`, 180);
       case 'data:': {
         const mediaType = /^([a-z\d!#$%&'*+.^_`|~-]+\/[a-z\d!#$%&'*+.^_`|~-]+)(?=,|;[^,]*,)/i.exec(parsed.pathname)?.[1];
@@ -921,15 +1204,28 @@ export function buildReadTextScript(ref) {
         }
         return (block ? '\\n' : '') + Array.from(children, (child) => shadowAwareText(child, shown)).join('') + (block ? '\\n' : '');
       }
-      const text = String((tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT')
-        ? (el.value == null ? '' : el.value)
-        : (needsTraversal
-          ? shadowAwareText(el).split('\\n').map((line) => line.replace(/\\s+/g, ' ').trim()).filter(Boolean).join('\\n')
-          : (el.innerText || el.textContent || '')));
+      function selectText(selectEl) {
+        if (!selectEl.selectedOptions) return selectEl.value == null ? '' : String(selectEl.value);
+        return Array.from(selectEl.selectedOptions, (opt) => {
+          const label = String(opt.label || opt.text || opt.textContent || '').trim();
+          const maskedLabel = maskSensitivePlainText(label);
+          if (maskedLabel !== label) return maskedLabel;
+          const val = opt.value == null ? '' : String(opt.value);
+          if (label && val && val !== label) return label + ' (value=' + val + ')';
+          return label || val;
+        }).filter(Boolean).join(', ');
+      }
+      const text = String(tag === 'SELECT'
+        ? selectText(el)
+        : (tag === 'INPUT' || tag === 'TEXTAREA')
+          ? (el.value == null ? '' : el.value)
+          : (needsTraversal
+            ? shadowAwareText(el).split('\\n').map((line) => line.replace(/\\s+/g, ' ').trim()).filter(Boolean).join('\\n')
+            : (el.innerText || el.textContent || '')));
       if (sensitive) {
         return { ok: true, text: text ? ('(filled, ' + text.length + ' chars)') : '', source: 'ref ${cleanRef}' };
       }
-      const masked = (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') ? text : maskSensitivePlainText(text);
+      const masked = (tag === 'INPUT' || tag === 'TEXTAREA') ? text : maskSensitivePlainText(text);
       return { ok: true, text: masked, source: 'ref ${cleanRef}' };
     })()`;
   }
@@ -960,8 +1256,8 @@ export function buildExtractTableScript(ref, options = {}) {
       const el = hit.closest ? hit.closest(TABLE_SELECTOR) : null;
       if (!el || !tableEligible(el)) return { ok: false, reason: 'no_table' };
       const source = 'ref ${cleanRef}';`
-    : `const el = Array.from(document.querySelectorAll(TABLE_SELECTOR)).find(pickable) || null;
-      if (!el) return { ok: false, reason: 'no_table' };
+    : `const el = collectTables(document).find(pickable) || null;
+      if (!el) return { ok: false, reason: 'no_table', hasActiveModal: activeModals.length > 0 };
       const source = 'page';`;
   return `(() => {
     const TABLE_SELECTOR = 'table, [role=table], [role=grid], [role=treegrid]';
@@ -983,8 +1279,17 @@ export function buildExtractTableScript(ref, options = {}) {
       if (!reachableNode(document, node, styleOf)) return false;
       return activeModals.length === 0 || activeModals.some((modal) => insideNode(node, modal));
     };
-    const containsEligibleTable = (node) => typeof node.querySelectorAll === 'function'
-      && Array.from(node.querySelectorAll(TABLE_SELECTOR)).some((child) => child !== node && tableEligible(child));
+    const isTableElement = (node) => node.tagName === 'TABLE' || /^(table|grid|treegrid)$/.test(node.getAttribute?.('role') || '');
+    const collectTables = (root, out = []) => {
+      if (!root || typeof root.querySelectorAll !== 'function') return out;
+      if (root.shadowRoot) collectTables(root.shadowRoot, out);
+      for (const node of root.querySelectorAll('*')) {
+        if (typeof node.matches === 'function' ? node.matches(TABLE_SELECTOR) : isTableElement(node)) out.push(node);
+        if (node.shadowRoot) collectTables(node.shadowRoot, out);
+      }
+      return out;
+    };
+    const containsEligibleTable = (node) => collectTables(node).some((child) => child !== node && tableEligible(child));
     const ownsHeader = (node) => typeof node.querySelectorAll === 'function'
       && Array.from(node.querySelectorAll('th, [role=columnheader]')).some((cell) => cell.closest && cell.closest(TABLE_SELECTOR) === node);
     const pickable = (node) => tableEligible(node) && !(containsEligibleTable(node) && !ownsHeader(node));
@@ -1661,7 +1966,12 @@ export function buildHoverScript(ref) {
     el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, clientX: x, clientY: y }));
     el.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, clientX: x, clientY: y }));
     const frame = frameOffsetOf(el.ownerDocument);
-    return { ok: true, x: Math.round(x + frame.x), y: Math.round(y + frame.y) };
+    return {
+      ok: true,
+      x: Math.round(x * frame.scaleX + frame.x),
+      y: Math.round(y * frame.scaleY + frame.y),
+      frameOffsetApplied: frame.depth > 0,
+    };
   })()`;
 }
 
@@ -1888,7 +2198,7 @@ export function buildScrollRefScript(ref, deltaX, deltaY) {
       const canY = (style.overflowY === 'auto' || style.overflowY === 'scroll' || style.overflowY === 'overlay') && node.scrollHeight > node.clientHeight + 4;
       const canX = (style.overflowX === 'auto' || style.overflowX === 'scroll' || style.overflowX === 'overlay') && node.scrollWidth > node.clientWidth + 4;
       if ((dy && canY) || (dx && canX)) return scroll(node, 'ref');
-      node = node.parentElement;
+      node = node.assignedSlot || node.parentElement || node.getRootNode()?.host;
     }
     return scroll(window, 'window');
   })()`;
@@ -2014,6 +2324,7 @@ export class CdpController {
     this.retiredExecutionContexts = new Set();
     this.networkLogs = [];
     this.networkRowLoaders = new WeakMap();
+    this.documentRequestSessions = new Map();
     this.mainDocumentLoaderId = null;
     this.downloads = [];
     this.childSessions = new Map();
@@ -2038,7 +2349,7 @@ export class CdpController {
   }
 
   pushConsole(level, text) {
-    const line = clipText(String(text || '').replace(/[\r\n]+/g, ' '), 500);
+    const line = clipText(String(text || '').replace(/[\r\n]+/g, ' '), CONSOLE_LINE_LIMIT);
     this.consoleLogs.push({ level: String(level || 'log').replace(/[\r\n]+/g, ' '), text: line });
     if (this.consoleLogs.length > 80) this.consoleLogs.shift();
   }
@@ -2054,7 +2365,13 @@ export class CdpController {
     return row;
   }
 
-  noteRequestStart(requestId, type, row) {
+  isDuplicateChildDocumentRequest(sessionId, isWorker, params) {
+    if (!sessionId || isWorker || params?.type !== 'Document' || !params?.requestId) return false;
+    const owner = this.documentRequestSessions?.get(params.requestId);
+    return owner !== undefined && owner !== sessionId;
+  }
+
+  noteRequestStart(requestId, type, row, { worker = false, sessionId = '' } = {}) {
     if (!this.pendingRequests) this.pendingRequests = new Map();
     if (requestId && this.pendingRequests.has(requestId)) {
       this.pendingRequests.get(requestId).row = row;
@@ -2062,10 +2379,16 @@ export class CdpController {
     }
     const now = Date.now();
     const kind = String(type || '');
-    this.pendingRequests.set(requestId || `anon:${this.pendingRequests.size}:${now}`, { startedAt: now, type: kind, row });
+    this.pendingRequests.set(requestId || `anon:${this.pendingRequests.size}:${now}`, {
+      startedAt: now,
+      type: kind,
+      row,
+      worker: Boolean(worker),
+      sessionId,
+    });
     this.inflight = this.pendingRequests.size;
     if (kind === 'Document') this.slowSettleTabId = null;
-    if (!LONG_LIVED_REQUEST_TYPES.has(kind)) this.lastNetAt = now;
+    if (!worker && !LONG_LIVED_REQUEST_TYPES.has(kind)) this.lastNetAt = now;
   }
 
   noteRequestDone(requestId) {
@@ -2073,7 +2396,21 @@ export class CdpController {
     const request = requestId ? this.pendingRequests.get(requestId) : null;
     if (request) this.pendingRequests.delete(requestId);
     this.inflight = this.pendingRequests.size;
-    if (!LONG_LIVED_REQUEST_TYPES.has(request?.type)) this.lastNetAt = Date.now();
+    if (!request?.worker && !LONG_LIVED_REQUEST_TYPES.has(request?.type)) this.lastNetAt = Date.now();
+  }
+
+  clearSessionRequests(sessionId) {
+    if (!sessionId) return;
+    const prefix = `${sessionId}:`;
+    for (const [key, request] of this.pendingRequests || []) {
+      if (request.sessionId === sessionId || key.startsWith(prefix)) {
+        this.pendingRequests.delete(key);
+      }
+    }
+    for (const key of this.discardedRequestIds || []) {
+      if (key.startsWith(prefix)) this.discardedRequestIds.delete(key);
+    }
+    this.inflight = this.pendingRequests?.size || 0;
   }
 
   blockingRequestCount(options) {
@@ -2108,6 +2445,7 @@ export class CdpController {
     const except = options.except;
     const available = [];
     for (const child of this.childSessions.values()) {
+      if (!isFrameTargetType(child.type)) continue;
       if (except?.has(child.sessionId)) continue;
       available.push(child);
     }
@@ -2116,7 +2454,7 @@ export class CdpController {
     if (exact) return exact;
     const want = this.frameUrlKey(url);
     const keyed = [];
-    for (const child of this.childSessions.values()) {
+    for (const child of available) {
       if (child.url && this.frameUrlKey(child.url) === want) keyed.push(child);
     }
     if (keyed.length !== 1) return null;
@@ -2214,6 +2552,7 @@ export class CdpController {
           this.cachedSnapshot = null;
           const loaderId = params.frame.loaderId || '';
           this.mainDocumentLoaderId = loaderId;
+          this.documentRequestSessions?.clear();
           this.consoleLogs.length = 0;
           this.networkLogs = this.networkLogs.filter((row) => loaderId && this.networkRowLoaders.get(row) === loaderId);
           for (const [requestId, { row }] of this.pendingRequests) {
@@ -2247,14 +2586,24 @@ export class CdpController {
           }
         }
         if (method === 'Runtime.consoleAPICalled' || method === 'Runtime.exceptionThrown') {
-          if (source.sessionId && this.childSessions.get(source.sessionId)?.documentLoaderId !== this.mainDocumentLoaderId) return;
+          const childSession = source.sessionId ? this.childSessions.get(source.sessionId) : null;
+          if (source.sessionId && childSession?.type !== 'service_worker' && childSession?.documentLoaderId !== this.mainDocumentLoaderId) return;
           const contextId = method === 'Runtime.consoleAPICalled'
             ? params?.executionContextId : params?.exceptionDetails?.executionContextId;
           if (!source.sessionId && this.retiredExecutionContexts.has(contextId)) return;
           if (method === 'Runtime.consoleAPICalled') {
-            const args = params?.args || [];
-            const text = args.map((arg) => (arg?.value != null ? String(arg.value) : (arg?.description || ''))).join(' ');
-            this.pushConsole(params?.type || 'log', text);
+            const type = params?.type || 'log';
+            const rawText = formatConsoleArgs(params?.args).replace(/[\r\n]+/g, ' ');
+            const includeStack = type === 'trace' || type === 'assert';
+            if (includeStack && params?.stackTrace?.callFrames?.length) {
+              const maxTextLen = CONSOLE_LINE_LIMIT - CONSOLE_MIN_STACK_BUDGET - 1;
+              const text = rawText.length > maxTextLen ? clipText(rawText, maxTextLen) : rawText;
+              const stackBudget = text ? CONSOLE_LINE_LIMIT - text.length - 1 : CONSOLE_LINE_LIMIT;
+              const stack = formatConsoleStack(params.stackTrace, stackBudget);
+              this.pushConsole(type, [text, stack].filter(Boolean).join(' '));
+            } else {
+              this.pushConsole(type, rawText);
+            }
           } else {
             const details = params?.exceptionDetails || {};
             const exception = details.exception || {};
@@ -2267,46 +2616,140 @@ export class CdpController {
           return;
         }
         if (method === 'Network.requestWillBeSent') {
-          if (this.discardedRequestIds.has(params?.requestId)) return;
+          const requestKey = networkRequestKey(source.sessionId, params?.requestId);
+          if (this.discardedRequestIds.has(requestKey)) return;
+          const childSession = source.sessionId ? this.childSessions.get(source.sessionId) : null;
+          if (source.sessionId && childSession?.type !== 'service_worker' && childSession?.documentLoaderId !== this.mainDocumentLoaderId) return;
+          const isWorker = isWorkerTargetType(childSession?.type);
+          const url = redactNetUrl(params?.request?.url || '');
+          if (params?.type === 'Document') {
+            if (this.isDuplicateChildDocumentRequest(source.sessionId, isWorker, params)) {
+              if (requestKey) this.discardedRequestIds.add(requestKey);
+              return;
+            }
+            if (!isWorker && params?.requestId) {
+              if (!this.documentRequestSessions) this.documentRequestSessions = new Map();
+              this.documentRequestSessions.set(params.requestId, source.sessionId || '');
+            }
+          }
           const redirect = params?.redirectResponse;
           if (redirect) {
-            const previous = this.pendingRequests?.get(params?.requestId)?.row;
+            const previous = this.pendingRequests?.get(requestKey)?.row;
             if (previous && this.networkLogs.includes(previous)) {
               previous.status = redirect.status || previous.status;
-              previous.redirectTo = redactNetUrl(params?.request?.url || '');
+              previous.redirectTo = url;
             }
           }
           const row = this.pushNetwork({
             method: params?.request?.method || 'GET',
-            url: redactNetUrl(params?.request?.url || ''),
+            url,
             status: '',
           });
           if (!source.sessionId && params?.loaderId) this.networkRowLoaders.set(row, params.loaderId);
-          this.noteRequestStart(params?.requestId, params?.type, row);
+          this.noteRequestStart(requestKey, params?.type, row, {
+            worker: isWorker,
+            sessionId: source.sessionId || '',
+          });
           return;
         }
         if (method === 'Network.responseReceived') {
-          if (this.discardedRequestIds.has(params?.requestId)) return;
+          const requestKey = networkRequestKey(source.sessionId, params?.requestId);
+          if (this.discardedRequestIds.has(requestKey)) return;
+          const childSession = source.sessionId ? this.childSessions.get(source.sessionId) : null;
+          if (source.sessionId && childSession?.type !== 'service_worker' && childSession?.documentLoaderId !== this.mainDocumentLoaderId) return;
+          const isWorker = isWorkerTargetType(childSession?.type);
           const url = redactNetUrl(params?.response?.url || '');
           const status = params?.response?.status || '';
-          const row = this.pendingRequests?.get(params?.requestId)?.row;
+          const row = this.pendingRequests?.get(requestKey)?.row;
           if (row && this.networkLogs.includes(row)) row.status = status;
-          else if (row || this.mainDocumentLoaderId === null ||
+          else if (row || this.mainDocumentLoaderId === null || isWorker ||
             (!source.sessionId && params?.loaderId && params.loaderId === this.mainDocumentLoaderId)) {
+            if (this.isDuplicateChildDocumentRequest(source.sessionId, isWorker, params)) return;
             const responseRow = this.pushNetwork({ method: '', url, status });
             if (!source.sessionId && params?.loaderId) this.networkRowLoaders.set(responseRow, params.loaderId);
           }
           return;
         }
         if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
-          if (this.discardedRequestIds.delete(params?.requestId)) return;
-          const row = this.pendingRequests?.get(params?.requestId)?.row;
+          const requestKey = networkRequestKey(source.sessionId, params?.requestId);
+          if (this.discardedRequestIds.delete(requestKey)) return;
+          const childSession = source.sessionId ? this.childSessions.get(source.sessionId) : null;
+          if (source.sessionId && childSession?.type !== 'service_worker' && childSession?.documentLoaderId !== this.mainDocumentLoaderId) {
+            this.noteRequestDone(requestKey);
+            return;
+          }
+          const row = this.pendingRequests?.get(requestKey)?.row;
           if (method === 'Network.loadingFailed') {
             const status = params?.errorText || 'failed';
             if (row && this.networkLogs.includes(row)) row.status = status;
             else this.pushNetwork({ method: 'ERR', url: row?.url || '', status });
           }
-          this.noteRequestDone(params?.requestId);
+          this.noteRequestDone(requestKey);
+          return;
+        }
+        if (method === 'Network.webSocketCreated') {
+          const requestKey = networkRequestKey(source.sessionId, params?.requestId);
+          if (this.discardedRequestIds.has(requestKey)) return;
+          const childSession = source.sessionId ? this.childSessions.get(source.sessionId) : null;
+          const isWorker = isWorkerTargetType(childSession?.type);
+          const row = this.pushNetwork({
+            method: 'WS',
+            url: redactNetUrl(params?.url || ''),
+            status: '',
+          });
+          if (!source.sessionId && this.mainDocumentLoaderId) this.networkRowLoaders.set(row, this.mainDocumentLoaderId);
+          this.noteRequestStart(requestKey, 'WebSocket', row, {
+            worker: isWorker,
+            sessionId: source.sessionId || '',
+          });
+          return;
+        }
+        if (method === 'Network.webSocketWillSendHandshakeRequest') {
+          const requestKey = networkRequestKey(source.sessionId, params?.requestId);
+          if (this.discardedRequestIds.has(requestKey)) return;
+          const existing = this.pendingRequests?.get(requestKey)?.row;
+          if (!existing) {
+            const childSession = source.sessionId ? this.childSessions.get(source.sessionId) : null;
+            const isWorker = isWorkerTargetType(childSession?.type);
+            const row = this.pushNetwork({ method: 'WS', url: '', status: '' });
+            if (!source.sessionId && this.mainDocumentLoaderId) this.networkRowLoaders.set(row, this.mainDocumentLoaderId);
+            this.noteRequestStart(requestKey, 'WebSocket', row, {
+              worker: isWorker,
+              sessionId: source.sessionId || '',
+            });
+          }
+          return;
+        }
+        if (method === 'Network.webSocketHandshakeResponseReceived') {
+          const requestKey = networkRequestKey(source.sessionId, params?.requestId);
+          if (this.discardedRequestIds.has(requestKey)) return;
+          const status = params?.response?.status ?? '';
+          const row = this.pendingRequests?.get(requestKey)?.row;
+          if (row && this.networkLogs.includes(row)) {
+            if (status !== '') row.status = status;
+          } else if (row || this.mainDocumentLoaderId === null) {
+            const responseRow = this.pushNetwork({ method: 'WS', url: row?.url || '', status });
+            if (!source.sessionId && this.mainDocumentLoaderId) this.networkRowLoaders.set(responseRow, this.mainDocumentLoaderId);
+          }
+          return;
+        }
+        if (method === 'Network.webSocketFrameError') {
+          const requestKey = networkRequestKey(source.sessionId, params?.requestId);
+          if (this.discardedRequestIds.has(requestKey)) return;
+          const row = this.pendingRequests?.get(requestKey)?.row;
+          if (row && this.networkLogs.includes(row)) {
+            const error = params?.errorMessage || 'failed';
+            if (row.status === '' || row.status == null) row.status = error;
+            else row.error = error;
+          }
+          return;
+        }
+        if (method === 'Network.webSocketClosed') {
+          const requestKey = networkRequestKey(source.sessionId, params?.requestId);
+          if (this.discardedRequestIds.delete(requestKey)) return;
+          const row = this.pendingRequests?.get(requestKey)?.row;
+          if (row && this.networkLogs.includes(row)) row.closed = true;
+          this.noteRequestDone(requestKey);
           return;
         }
         if (method === 'Page.downloadWillBegin') {
@@ -2332,7 +2775,9 @@ export class CdpController {
           const info = params?.targetInfo || {};
           const sessionId = params?.sessionId;
           if (!sessionId) return;
-          if (info.type !== 'iframe' && info.type !== 'page') return;
+          const isFrame = isFrameTargetType(info.type);
+          const isWorker = isWorkerTargetType(info.type);
+          if (!isFrame && !isWorker) return;
           const known = this.childSessions.get(sessionId);
           if (known?.autoAttach) {
             if (info.url) known.url = info.url;
@@ -2349,18 +2794,23 @@ export class CdpController {
           });
           const child = { tabId, sessionId };
           this.sendCommand(child, 'Runtime.enable').catch(logIgnored);
-          this.sendCommand(child, 'Page.enable').catch(logIgnored);
-          this.sendCommand(child, 'Target.setAutoAttach', {
-            autoAttach: true,
-            waitForDebuggerOnStart: false,
-            flatten: true,
-          }).catch(logIgnored);
+          this.sendCommand(child, 'Network.enable').catch(logIgnored);
+          if (!isWorker) {
+            this.sendCommand(child, 'Page.enable').catch(logIgnored);
+            this.sendCommand(child, 'Target.setAutoAttach', {
+              autoAttach: true,
+              waitForDebuggerOnStart: false,
+              flatten: true,
+            }).catch(logIgnored);
+          }
           return;
         }
         if (method === 'Target.detachedFromTarget') {
-          if (params?.sessionId) {
-            this.childSessions.delete(params.sessionId);
-            this.clearPendingDialog({ tabId, sessionId: params.sessionId });
+          const detachedId = params?.sessionId;
+          if (detachedId) {
+            this.childSessions.delete(detachedId);
+            this.clearSessionRequests(detachedId);
+            this.clearPendingDialog({ tabId, sessionId: detachedId });
           }
         }
       };
@@ -2579,9 +3029,11 @@ export class CdpController {
     };
     const clears = [
       ignoreErrorAsync(sameProcessFrames),
-      ...[...(this.childSessions?.values() || [])].map((child) => ignoreErrorAsync(() => (
-        this.evaluate({ tabId: target.tabId, sessionId: child.sessionId }, expression)
-      ))),
+      ...[...(this.childSessions?.values() || [])]
+        .filter((child) => isFrameTargetType(child.type))
+        .map((child) => ignoreErrorAsync(() => (
+          this.evaluate({ tabId: target.tabId, sessionId: child.sessionId }, expression)
+        ))),
     ];
     let timer;
     const expired = new Promise((resolve) => { timer = setTimeout(resolve, REF_CLEANUP_TIMEOUT_MS); });
@@ -3038,6 +3490,8 @@ export class CdpController {
         frameUrl: child.url || '',
       });
     }
+    const isBlankCandidate = (cand) => !cand.frameUrl || cand.frameUrl === 'about:blank';
+    rawCandidates.sort((a, b) => Number(isBlankCandidate(a)) - Number(isBlankCandidate(b)));
 
     const labelOf = (cand) => cand.frameUrl || cand.frame?.id || cand.child?.sessionId || 'frame';
 
@@ -3090,7 +3544,7 @@ export class CdpController {
         if (frameId && readingFrames.has(frameId)) return { skipped: true };
         if (frameId) readingFrames.add(frameId);
         const value = await visit(scope, meta);
-        return { ok: true, value, scope, meta };
+        return { ok: true, value, scope, meta, isBlank: isBlankCandidate(cand) };
       };
       try {
         return await withTimeBudget(read(), timeoutMs);
@@ -3105,7 +3559,8 @@ export class CdpController {
     const sessionFrames = new Set();
     const outcomes = new Map();
     let nextIndex = 0;
-    let successCount = 0;
+    let realSuccessCount = 0;
+    let blankSuccessCount = 0;
     let stopped = false;
 
     const unknownChildUrl = (cand) => cand.type === 'childSession' && (!cand.frameUrl || cand.frameUrl === 'about:blank');
@@ -3118,6 +3573,11 @@ export class CdpController {
         const cand = rawCandidates[index];
         if (!unknownChildUrl(cand) && !filter(cand.frameUrl)) continue;
         if (coveredChild(cand)) continue;
+        if (isBlankCandidate(cand) && filter(cand.frameUrl)) {
+          if (blankSuccessCount >= MAX_CHILD_FRAMES) continue;
+        } else if (realSuccessCount >= MAX_CHILD_FRAMES) {
+          continue;
+        }
         if (cand.type === 'childSession') seenSessions.add(cand.child.sessionId);
         return index;
       }
@@ -3125,13 +3585,14 @@ export class CdpController {
     };
 
     const worker = async () => {
-      while (!stopped && successCount < MAX_CHILD_FRAMES) {
+      while (!stopped) {
         const index = pickNext();
         if (index < 0) return;
         const outcome = await readCandidate(rawCandidates[index]);
         outcomes.set(index, outcome);
         if (!outcome.ok) continue;
-        successCount += 1;
+        if (outcome.isBlank) blankSuccessCount += 1;
+        else realSuccessCount += 1;
         if (outcome.value === true) stopped = true;
       }
     };
@@ -3139,20 +3600,28 @@ export class CdpController {
 
     const unread = [];
     const results = [];
+    let realCount = 0;
+    let blankCount = 0;
     let halt = false;
     for (let index = 0; index < rawCandidates.length; index += 1) {
       const outcome = outcomes.get(index);
       if (!outcome || outcome.skipped) continue;
       if (halt) continue;
+      const cand = rawCandidates[index];
       if (!outcome.ok) {
-        const cand = rawCandidates[index];
         if (cand.type === 'frame' && sessionFrames.has(cand.frame.id)) continue;
         unread.push(outcome.unread);
         continue;
       }
-      if (results.length >= MAX_CHILD_FRAMES) {
-        unread.push(labelOf(rawCandidates[index]));
-        continue;
+      if (outcome.isBlank) {
+        if (blankCount >= MAX_CHILD_FRAMES) continue;
+        blankCount += 1;
+      } else {
+        if (realCount >= MAX_CHILD_FRAMES) {
+          unread.push(labelOf(cand));
+          continue;
+        }
+        realCount += 1;
       }
       results.push(outcome);
       if (outcome.value === true) halt = true;
@@ -3164,6 +3633,7 @@ export class CdpController {
         if (!unknownChildUrl(cand) && !filter(cand.frameUrl)) continue;
         if (cand.type === 'frame' && sessionFrames.has(cand.frame.id)) continue;
         if (coveredChild(cand)) continue;
+        if (isBlankCandidate(cand) && filter(cand.frameUrl)) continue;
         unread.push(labelOf(cand));
       }
     }
@@ -3436,7 +3906,7 @@ export class CdpController {
         refBase: job.refBases[0],
         refBases: job.refBases,
         frameContext: job.frameContext,
-      }) || {};
+      }, job.knownRoles) || {};
     };
     try {
       await withTimeBudget(read(), FRAME_READ_TIMEOUT_MS);
@@ -3445,11 +3915,16 @@ export class CdpController {
     }
   }
 
-  async collectChildFrames(target, snapshot) {
+  async collectChildFrames(target, snapshot, frameRoles) {
     const { visited, unread, results, frameParents = new Map() } = await this.eachChildFrame(target, {
       filter: (frameUrl) => shouldReadChildFrame(frameUrl, snapshot.url, snapshot.crossOriginFrames),
       timeoutMs: FRAME_READ_TIMEOUT_MS,
-    }, async (scope, meta) => ({ scope, meta, refBases: [] }));
+    }, async (scope, meta) => ({
+      scope,
+      meta,
+      refBases: [],
+      knownRoles: frameRoles?.get(scope.contextId ?? scope.target.sessionId),
+    }));
 
     const contexts = new Map();
     const jobs = results.map((item) => ({ ...item.value, frameParents, contexts, viewport: snapshot.viewport }));
@@ -3464,6 +3939,7 @@ export class CdpController {
     }
 
     for (const job of jobs) {
+      if (job.inner?.customRoleIncomplete) snapshot.customRoleIncomplete = true;
       if (job.failed) {
         unread.push(job.meta.url || job.meta.frameId || job.meta.sessionId || 'frame');
         continue;
@@ -3572,11 +4048,16 @@ export class CdpController {
     const scoped = await this.scopeFor(target);
     let fingerprint = '';
     let discovery = null;
+    const frameRoles = new Map();
     try {
       const script = PAGE_FINGERPRINT_EXTERNAL_SCRIPT;
       const page = await this.evaluateScoped(target, {}, script, scoped);
       const pageFp = page?.fingerprint;
-      const frameFp = [...(this.childSessions?.values() || [])].map((child) => child.url || '').sort().join(',');
+      const frameFp = [...(this.childSessions?.values() || [])]
+        .filter((child) => isFrameTargetType(child.type))
+        .map((child) => child.url || '')
+        .sort()
+        .join(',');
       const keys = [];
       let complete = Boolean(pageFp);
       if (complete && page.needsExternalFrames) {
@@ -3592,6 +4073,7 @@ export class CdpController {
           if (inner?.roleCandidateCount) {
             const childRoles = await this.discoverCustomRoles(scope);
             if (childRoles.signature == null) complete = false;
+            else frameRoles.set(scope.contextId ?? scope.target.sessionId, childRoles);
             childSignature = childRoles.signature || '';
           }
           externalFrameUrls.push(...(inner?.externalFrameUrls || []));
@@ -3629,17 +4111,17 @@ export class CdpController {
       Object.assign(scoped, await this.scopeFor(target));
       snapshot = await this.readDomSnapshot(scoped, { stableRefs: true }) || {};
     }
-    if (snapshot.customRoleIncomplete) {
-      fingerprint = '';
-      delete snapshot.customRoleIncomplete;
-    }
     snapshot.interactiveElements = snapshot.interactiveElements || [];
     snapshot.siteTools = siteToolNames;
 
     if (snapshot.pdfViewer) {
       snapshot.overflowNote = [snapshot.overflowNote, PDF_VIEWER_NOTE].filter(Boolean).join('\n');
     } else {
-      await this.collectChildFrames(target, snapshot).catch(logIgnored);
+      await this.collectChildFrames(target, snapshot, frameRoles).catch(logIgnored);
+    }
+    if (snapshot.customRoleIncomplete) {
+      fingerprint = '';
+      delete snapshot.customRoleIncomplete;
     }
 
     Object.assign(snapshot, this.blockingDialogFields(target));
@@ -3974,11 +4456,31 @@ export class CdpController {
         }
         const applied = await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
           objectId: trackerId,
-          functionDeclaration: `function() {
+          functionDeclaration: `async function() {
             const input = this.input;
             const attached = Array.from(input.files || []);
+            let allReadable = attached.length > 0;
+            for (const file of attached) {
+              if (typeof file?.stream !== 'function') {
+                allReadable = false;
+                break;
+              }
+              let reader = null;
+              try {
+                reader = file.stream().getReader();
+                await reader.read();
+              } catch (_) {
+                allReadable = false;
+                break;
+              } finally {
+                if (reader) {
+                  try { await reader.cancel(); } catch (_) {}
+                }
+              }
+            }
             return {
               count: attached.length,
+              allReadable,
               fileNames: attached.map((file) => String(file.name || '')),
               relativeRoots: attached.map((file) => String(file.webkitRelativePath || '').split('/')[0] || file.name || ''),
               changed: this.changed,
@@ -3986,6 +4488,7 @@ export class CdpController {
             };
           }`,
           returnByValue: true,
+          awaitPromise: true,
         }).catch((err) => {
           if (err?.isDialogOpened) throw err;
           return null;
@@ -3998,6 +4501,10 @@ export class CdpController {
         if (!isUploadApplied(result, clean, info.webkitdirectory)) {
           await this.clearFileInput(scoped.target, { nodeId: node.nodeId, objectId });
           return { ok: false, reason: 'upload_not_applied' };
+        }
+        if (result.allReadable !== true) {
+          await this.clearFileInput(scoped.target, { nodeId: node.nodeId, objectId });
+          return { ok: false, reason: 'file_not_found' };
         }
         const reported = result.target && typeof result.target === 'object' ? result.target : {};
         const target = {
@@ -4178,7 +4685,10 @@ export class CdpController {
         if (err?.isDialogOpened) throw err;
         return { ok: false, reason: 'not_found' };
       }
-      const raw = await this.evaluateScoped(target, scopeOptions, expression, scoped);
+      let raw = await this.evaluateScoped(target, scopeOptions, expression, scoped);
+      if (!ref && !raw?.ok && raw?.reason === 'no_table' && !raw?.hasActiveModal) {
+        raw = await this.findInChildFrames(target, expression) || raw;
+      }
       return formatExtractedTable(raw, { format: kind, maxRows: pageRows, maxLength: pageLength, cursor });
     });
   }
@@ -4499,7 +5009,7 @@ export class CdpController {
         throw err;
       }
       if (hit?.ok && typeof hit.x === 'number') {
-        const offset = !scoped.local && frameId ? await this.frameOffset(target, frameId) : { x: 0, y: 0 };
+        const offset = !scoped.local && frameId && !hit.frameOffsetApplied ? await this.frameOffset(target, frameId) : { x: 0, y: 0 };
         const inputTarget = scoped.local ? scoped.target : target;
         if (!(await this.isPageHidden(inputTarget))) {
           await this.sendCommand(inputTarget, 'Input.dispatchMouseEvent', {
