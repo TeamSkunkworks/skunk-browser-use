@@ -233,6 +233,39 @@ export function compareScheduledResults(previous, current) {
 
 export function summarizeThread(thread) {
   const turns = Array.isArray(thread?.turns) ? thread.turns : [];
+  if (thread?.batch) {
+    const rows = Array.isArray(thread.batch.rows) ? thread.batch.rows : [];
+    const totalRows = Number(thread.batch.totalRows) || rows.length;
+    const outcome = thread.batch.outcome
+      || (rows.some((row) => row.status === 'stopped' || row.status === 'cancelled')
+        ? 'stopped'
+        : rows.some((row) => row.status === 'error')
+          ? 'error'
+          : rows.length > 0 && rows.every((row) => row.status === 'done') ? 'done' : 'error');
+    const goal = thread.goal || thread.batch.command || '';
+    const startedAt = Number(thread.createdAt) || 0;
+    const updatedAt = Number(thread.updatedAt) || startedAt;
+    return {
+      id: thread.id || '',
+      goal,
+      scheduled: false,
+      shortcutId: null,
+      startedAt,
+      updatedAt,
+      outcome,
+      label: '',
+      turnCount: rows.length,
+      stepCount: sum(rows, (row) => row.stepCount),
+      durationMs: Math.max(0, updatedAt - startedAt),
+      totalTokens: 0,
+      hasTokens: false,
+      result: headChars(rows.map((row) => `#${row.index} ${row.input}: ${row.result || row.status}`).join('\n'), SEARCH_RESULT_CHARS),
+      domains: [],
+      searchText: rows.map((row) => headChars(row.input, SEARCH_TURN_CHARS)).join('\n').toLowerCase(),
+      isBatch: true,
+      batchTotal: totalRows,
+    };
+  }
   const last = turns[turns.length - 1] || {};
   const resultTurn = [...turns].reverse().find((turn) => typeof turn?.result === 'string' && turn.result.trim()) || last;
   const tokenTurns = turns.filter((turn) => turn.metrics?.totals?.tokenReports);
@@ -482,7 +515,7 @@ export class RunHistoryStore {
     }
   }
 
-  async recordTurn({ threadId = null, scheduled = false, shortcutId = null, turn, now = Date.now() }) {
+  async recordTurn({ threadId = null, scheduled = false, shortcutId = null, batchMeta = null, turn, now = Date.now() }) {
     if (!this.storage) return null;
     const settings = await this.getSettings();
     if (!settings.enabled) return null;
@@ -497,6 +530,7 @@ export class RunHistoryStore {
         goal: record.goal,
         scheduled: Boolean(scheduled),
         shortcutId: typeof shortcutId === 'string' ? shortcutId : null,
+        ...(batchMeta ? { batchMeta: structuredClone(batchMeta) } : {}),
         createdAt: record.startedAt || now,
         updatedAt: now,
         turns: [],
@@ -508,6 +542,45 @@ export class RunHistoryStore {
       } else {
         delete thread.comparison;
       }
+      await this.writeThread(thread, index.filter((entry) => entry.id !== thread.id), settings, now,
+        existing ? index.find((entry) => entry.id === thread.id) : null);
+      return thread;
+    });
+  }
+
+  async recordBatch({ threadId = null, goal, command = '', totalRows = 0, rows = [], outcome = 'error', createdAt, now = Date.now() }) {
+    if (!this.storage) return null;
+    const settings = await this.getSettings();
+    if (!settings.enabled) return null;
+    const clippedRows = (Array.isArray(rows) ? rows : []).map((row) => ({
+      index: Number(row.index) || 0,
+      input: clip(row.input, LIMITS.goal),
+      status: row.status || 'error',
+      outcome: row.outcome || 'error',
+      result: clip(row.result, LIMITS.result),
+      stepCount: Number(row.stepCount) || 0,
+      threadId: row.threadId || null,
+    }));
+    await this.ensureMigrated();
+    return this.withLock(async () => {
+      const index = await this.readIndex();
+      const known = Boolean(threadId && index.some((entry) => entry.id === threadId));
+      const existing = known ? await this.readThread(threadId) : null;
+      const thread = {
+        id: existing ? existing.id : newThreadId(now),
+        goal: clip(goal || command, LIMITS.goal),
+        scheduled: false,
+        shortcutId: null,
+        createdAt: Number(createdAt) || existing?.createdAt || now,
+        updatedAt: now,
+        turns: [],
+        batch: {
+          command: String(command || ''),
+          totalRows: Number(totalRows) || clippedRows.length,
+          outcome: outcome || 'error',
+          rows: clippedRows,
+        },
+      };
       await this.writeThread(thread, index.filter((entry) => entry.id !== thread.id), settings, now,
         existing ? index.find((entry) => entry.id === thread.id) : null);
       return thread;
