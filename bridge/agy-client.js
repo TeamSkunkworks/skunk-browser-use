@@ -1698,7 +1698,7 @@ ${fenceUntrusted(pageParts.join('\n'))}
     if (resultSchema) {
       let schemaInstruction = '';
       try {
-        schemaInstruction = formatResultSchemaInstruction(resultSchema, resultSchemaError);
+        schemaInstruction = formatResultSchemaInstruction(resultSchema, resultSchemaError, { fence: fenceUntrusted });
       } catch {
         schemaInstruction = '';
       }

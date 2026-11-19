@@ -1325,38 +1325,24 @@ export class AgentLoop {
         this.lastResults = [];
         const stepAttachments = replayAction ? undefined : this.takePendingAttachments();
         const currentUserNote = replayAction ? '' : normalizeUserNote(this.secretVault.redact(this.takePendingUserNote()));
+        const stepQueryOptions = {
+          attachments: stepAttachments,
+          lastResults: currentLastResults,
+          screenshot: modelFrame,
+          userNote: currentUserNote,
+        };
         const queryAbortController = new AbortController();
         this.turnAbortController = queryAbortController;
-        let removeAbortListener = () => {};
-        const queryAbortPromise = new Promise((_, reject) => {
-          const rejectAbort = () => reject(Object.assign(new Error('질의가 취소되었습니다.'), {
-            name: 'AbortError',
-            aborted: true,
-            reason: queryAbortController.signal.reason,
-          }));
-          if (queryAbortController.signal.aborted) {
-            rejectAbort();
-            return;
-          }
-          queryAbortController.signal.addEventListener('abort', rejectAbort, { once: true });
-          removeAbortListener = () => queryAbortController.signal.removeEventListener('abort', rejectAbort);
-        });
 
         const queryStartedAt = Date.now();
         const queryPromise = replayAction ? Promise.resolve({ success: true, action: replayAction }) : this.bridgeClient.queryAction(
-          this.buildActionQuery(snapshot, logs, repeat.repeatNote, {
-            attachments: stepAttachments,
-            lastResults: currentLastResults,
-            screenshot: modelFrame,
-            userNote: currentUserNote,
-          }),
+          this.buildActionQuery(snapshot, logs, repeat.repeatNote, stepQueryOptions),
           { signal: queryAbortController.signal },
         );
-        queryPromise.catch(() => {});
         const shotPromise = this.startPanelShot(snapshot);
         let bridgeResponse;
         try {
-          bridgeResponse = this.secretVault.redact(await Promise.race([queryPromise, queryAbortPromise]));
+          bridgeResponse = await this.raceTurnQuery(queryAbortController, queryPromise);
         } catch (e) {
           if (this.isStopped) {
             shotPromise.discard();
@@ -1375,11 +1361,6 @@ export class AgentLoop {
             break;
           }
           throw new Error('agy CLI 질의 실패: ' + e.message);
-        } finally {
-          removeAbortListener();
-          if (this.turnAbortController === queryAbortController) {
-            this.turnAbortController = null;
-          }
         }
         this.stepMetric.queryMs = replayAction ? 0 : Date.now() - queryStartedAt;
         applyBridgeMetrics(this.stepMetric, bridgeResponse);
@@ -1398,19 +1379,7 @@ export class AgentLoop {
             await this.enterPause();
             continue;
           }
-          const error = bridgeResponse.error || '행동 결정 실패';
-          const exhausted = this.tokenBudgetReason();
-          if (exhausted) return this.stopForTokenBudget(snapshot, `실패 사유: ${error}\n${exhausted}`);
-          this.onStepLog({
-            step: this.currentStep,
-            url: snapshot.url,
-            action: 'error',
-            reason: error,
-            badge: 'blocked',
-            status: '실패',
-          });
-          this.stop();
-          return { success: false, reason: error };
+          return this.failStepQuery(snapshot, bridgeResponse.error || '행동 결정 실패');
         }
 
         const action = bridgeResponse.action;
@@ -1431,8 +1400,31 @@ export class AgentLoop {
               answer = JSON.stringify(validation.value, null, 2);
             } else {
               this.onStatusChange({ status: 'thinking', text: '응답 형식 재요청 중...' });
-              const retried = await this.retryStructuredDone(snapshot, logs, repeat.repeatNote, answer, validation);
-              if (this.isStopped) break;
+              let retried;
+              try {
+                retried = await this.retryStructuredDone(snapshot, logs, repeat.repeatNote, answer, validation, stepQueryOptions);
+              } catch (e) {
+                if (this.isStopped) break;
+                if (this.pauseRequested || (e?.aborted && e?.reason === 'paused')) {
+                  this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
+                  await this.enterPause();
+                  continue;
+                }
+                if (e?.outcome === 'stopped') {
+                  this.stop(e.message);
+                  break;
+                }
+                throw new Error('agy CLI 질의 실패: ' + e.message);
+              }
+              if (this.isStopped || retried.stopped) break;
+              if (retried.paused) {
+                this.restoreStepState(stepBackup, { lastResults: currentLastResults, attachments: stepAttachments, userNote: currentUserNote });
+                await this.enterPause();
+                continue;
+              }
+              if (retried.failed) {
+                return this.failStepQuery(snapshot, retried.error);
+              }
               answer = retried.answer;
               structured = retried.structured;
               if (retried.followups !== undefined) followups = retried.followups;
@@ -2136,7 +2128,48 @@ export class AgentLoop {
     return this.lastElements.find((el) => String(el.ref) === String(ref)) || null;
   }
 
-  async retryStructuredDone(snapshot, logs, repeatNote, initialAnswer, initialValidation) {
+  async raceTurnQuery(queryAbortController, queryPromise) {
+    let removeAbortListener = () => {};
+    const queryAbortPromise = new Promise((_, reject) => {
+      const rejectAbort = () => reject(Object.assign(new Error('질의가 취소되었습니다.'), {
+        name: 'AbortError',
+        aborted: true,
+        reason: queryAbortController.signal.reason,
+      }));
+      if (queryAbortController.signal.aborted) {
+        rejectAbort();
+        return;
+      }
+      queryAbortController.signal.addEventListener('abort', rejectAbort, { once: true });
+      removeAbortListener = () => queryAbortController.signal.removeEventListener('abort', rejectAbort);
+    });
+    queryPromise.catch(() => {});
+    try {
+      return this.secretVault.redact(await Promise.race([queryPromise, queryAbortPromise]));
+    } finally {
+      removeAbortListener();
+      if (this.turnAbortController === queryAbortController) {
+        this.turnAbortController = null;
+      }
+    }
+  }
+
+  failStepQuery(snapshot, error) {
+    const exhausted = this.tokenBudgetReason();
+    if (exhausted) return this.stopForTokenBudget(snapshot, `실패 사유: ${error}\n${exhausted}`);
+    this.onStepLog({
+      step: this.currentStep,
+      url: snapshot.url,
+      action: 'error',
+      reason: error,
+      badge: 'blocked',
+      status: '실패',
+    });
+    this.stop();
+    return { success: false, reason: error };
+  }
+
+  async retryStructuredDone(snapshot, logs, repeatNote, initialAnswer, initialValidation, stepQueryOptions = {}) {
     const fallback = {
       answer: initialAnswer,
       structured: { ok: false, reason: initialValidation.reason, errors: initialValidation.errors },
@@ -2145,34 +2178,32 @@ export class AgentLoop {
     };
     const queryAbortController = new AbortController();
     this.turnAbortController = queryAbortController;
-    try {
-      const retryResponse = this.secretVault.redact(await this.bridgeClient.queryAction(
-        this.buildActionQuery(snapshot, logs, repeatNote, {
-          resultSchemaError: initialValidation.reason,
-        }),
-        { signal: queryAbortController.signal },
-      ));
-      const tokens = Number(retryResponse?.usage?.totalTokens || retryResponse?.usage?.total_tokens || retryResponse?.tokens || 0);
-      if (tokens > 0) this.totalTokens += tokens;
-      if (this.isStopped || !retryResponse?.success) return fallback;
-      const retryAction = retryResponse.action;
-      if (retryAction?.action?.toLowerCase() !== 'done') return fallback;
-      const retryAnswer = (retryAction.message || retryAction.answer || retryAction.text || retryAction.result || '').trim()
-        || initialAnswer;
-      const retryValidation = validateStructuredAnswer(retryAnswer, this.resultSchema);
-      return {
-        answer: retryValidation.ok ? JSON.stringify(retryValidation.value, null, 2) : retryAnswer,
-        structured: retryValidation,
-        followups: retryAction.followups,
-        thought: [retryAction.reason, retryResponse.reasoning].filter(Boolean).join('\n'),
-      };
-    } catch {
-      return fallback;
-    } finally {
-      if (this.turnAbortController === queryAbortController) {
-        this.turnAbortController = null;
-      }
+    const queryPromise = this.bridgeClient.queryAction(
+      this.buildActionQuery(snapshot, logs, repeatNote, {
+        ...stepQueryOptions,
+        resultSchemaError: initialValidation.reason,
+      }),
+      { signal: queryAbortController.signal },
+    );
+    const retryResponse = await this.raceTurnQuery(queryAbortController, queryPromise);
+    const tokens = Number(retryResponse?.usage?.totalTokens || retryResponse?.usage?.total_tokens || retryResponse?.tokens || 0);
+    if (tokens > 0) this.totalTokens += tokens;
+    if (this.isStopped) return { stopped: true };
+    if (!retryResponse?.success) {
+      if (retryResponse?.paused) return { paused: true };
+      return { failed: true, error: retryResponse?.error || '행동 결정 실패' };
     }
+    const retryAction = retryResponse.action;
+    if (retryAction?.action?.toLowerCase() !== 'done') return fallback;
+    const retryAnswer = (retryAction.message || retryAction.answer || retryAction.text || retryAction.result || '').trim()
+      || initialAnswer;
+    const retryValidation = validateStructuredAnswer(retryAnswer, this.resultSchema);
+    return {
+      answer: retryValidation.ok ? JSON.stringify(retryValidation.value, null, 2) : retryAnswer,
+      structured: retryValidation,
+      followups: retryAction.followups,
+      thought: [retryAction.reason, retryResponse.reasoning].filter(Boolean).join('\n'),
+    };
   }
 
   buildActionQuery(snapshot, logs, repeatNote, { attachments, lastResults, screenshot, userNote, planOnly, resultSchemaError }) {
