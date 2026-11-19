@@ -1195,18 +1195,30 @@ function resolvedHrefOf(el) {
   }
 }
 
-function resolvedFormActionOf(el) {
+function isSubmitControl(el) {
   const tag = String(el?.tagName || '').toLowerCase();
   const type = String(el?.type || '').toLowerCase();
-  if (!(tag === 'button' && type === 'submit') && !(tag === 'input' && (type === 'submit' || type === 'image'))) return '';
-  const form = el.form;
-  if (!form) return '';
-  const action = el.hasAttribute('formaction') ? el.getAttribute('formaction') : form.getAttribute('action');
+  return (tag === 'button' && type === 'submit') || (tag === 'input' && (type === 'submit' || type === 'image'));
+}
+
+function formSubmitActionOf(submitter, form, base) {
+  const action = submitter.hasAttribute('formaction') ? submitter.getAttribute('formaction') : form.getAttribute('action');
   try {
-    return new URL(action || el.ownerDocument.URL, el.baseURI).href;
+    return new URL(action || base.ownerDocument.URL, base.baseURI).href;
   } catch {
     return '';
   }
+}
+
+function resolvedFormActionOf(el) {
+  if (!isSubmitControl(el) || !el.form) return '';
+  return formSubmitActionOf(el, el.form, el);
+}
+
+function enterFormActionOf(el) {
+  if (String(el?.tagName || '').toLowerCase() !== 'input' || !el.form) return '';
+  const submitter = Array.from(el.form.elements).find(isSubmitControl) ?? el.form;
+  return formSubmitActionOf(submitter, el.form, el);
 }
 
 
@@ -1305,7 +1317,7 @@ export function areaLayoutHelpersSource() {
 }
 
 export function labelHelpersSource(secretValues = []) {
-  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, pseudoTextOf, hiddenStyle, parentNodeOf, childNodesOf, hiddenElement, skippedElement, visibilityHidden, isEmbeddedValueControl, flatTextOf, nameContentOf, nameTextOf, nodeLabel, labelScope, accessibleName, accessibleNameOf, sensitiveFieldFlags, isDesignModeEditor, isEditableElement, isValueControl, isActionControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, secretFieldIdentity, matchesSecretFieldIdentity, matchesStoredSecret, sensitiveValueFlags, isSensitiveValue, sensitiveControlFlags, isSensitiveValueControl, sensitiveTextAncestorFlags, hasInheritedSensitiveAncestor, hasSensitivePlainTextKeyword, maskSensitiveText, maskSensitivePlainText, consumeDateTimeWithTz, isExemptDateTimeValue, hasLongDigitRun, maskSelectValue, maskSelectOptionLabel, resolvedHrefOf, resolvedFormActionOf, imageMapHostOf, areaRectOf, elementRectOf];
+  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, pseudoTextOf, hiddenStyle, parentNodeOf, childNodesOf, hiddenElement, skippedElement, visibilityHidden, isEmbeddedValueControl, flatTextOf, nameContentOf, nameTextOf, nodeLabel, labelScope, accessibleName, accessibleNameOf, sensitiveFieldFlags, isDesignModeEditor, isEditableElement, isValueControl, isActionControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, secretFieldIdentity, matchesSecretFieldIdentity, matchesStoredSecret, sensitiveValueFlags, isSensitiveValue, sensitiveControlFlags, isSensitiveValueControl, sensitiveTextAncestorFlags, hasInheritedSensitiveAncestor, hasSensitivePlainTextKeyword, maskSensitiveText, maskSensitivePlainText, consumeDateTimeWithTz, isExemptDateTimeValue, hasLongDigitRun, maskSelectValue, maskSelectOptionLabel, resolvedHrefOf, resolvedFormActionOf, isSubmitControl, formSubmitActionOf, enterFormActionOf, imageMapHostOf, areaRectOf, elementRectOf];
   return [
     textHelpersSource(),
     `const SECRET_INPUT_ATTRIBUTE = ${JSON.stringify(SECRET_INPUT_ATTRIBUTE)};`,
@@ -1821,6 +1833,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         href,
         resolvedHref: resolvedHrefOf(el),
         resolvedFormAction: resolvedFormActionOf(el),
+        enterFormAction: enterFormActionOf(el),
         name,
         id,
         inViewport: !direction,
@@ -2163,6 +2176,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         href: item.href,
         resolvedHref: item.resolvedHref,
         resolvedFormAction: item.resolvedFormAction,
+        enterFormAction: item.enterFormAction,
         name: item.name,
         id: item.id,
         inViewport: item.inViewport,

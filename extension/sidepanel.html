@@ -340,6 +340,40 @@
         </section>
 
         <section class="settings-section">
+          <h3 class="section-label" data-i18n="settings.section.riskyHosts">호스트별 위험 동작 규칙</h3>
+          <p class="section-hint" data-i18n="settings.riskyHostsIntro">에이전트가 시도하는 위험 동작에만 적용해요. 같은 호스트에 규칙이 여러 개 걸리면 차단, 항상 확인, 허용 순으로 우선해요. 허용은 그 호스트에서 위험 이름 클릭, 결제·신원 입력, Enter·Space 키, 업로드, 드래그, 대화상자 수락의 확인 카드만 생략해요. 이름 없는 클릭, 대상을 확인하지 못한 입력, 뒤로·앞으로 이동, 다른 사이트로 이동, 스크립트 실행, 사이트 도구, 탭 닫기는 계속 확인해요. 네트워크 방화벽이 아니라서 페이지가 직접 여는 요청이나 리디렉션은 막지 못해요. (최대 100개)</p>
+          <ul class="card shortcut-list" id="riskyHostList"></ul>
+
+          <div class="card shortcut-form">
+            <h4 class="form-title" data-i18n="riskyHost.formTitle">호스트 규칙 추가 · 변경</h4>
+            <div class="form-field">
+              <label for="riskyHostInput" data-i18n="riskyHost.host">호스트</label>
+              <input type="text" id="riskyHostInput" class="field field-mono" placeholder="shop.example.com" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="form-field">
+              <label for="riskyHostMode" data-i18n="riskyHost.mode">동작</label>
+              <select id="riskyHostMode" class="field">
+                <option value="allow" data-i18n="riskyHost.mode.allow">허용</option>
+                <option value="block" data-i18n="riskyHost.mode.block">차단</option>
+                <option value="confirm" data-i18n="riskyHost.mode.confirm">항상 확인</option>
+              </select>
+            </div>
+            <div class="row">
+              <div class="row-text">
+                <label class="row-label" for="riskyHostSubdomains" data-i18n="riskyHost.subdomains">하위 도메인 포함</label>
+                <span class="row-hint" data-i18n="riskyHost.subdomainsHint">끄면 입력한 호스트에만 적용해요</span>
+              </div>
+              <input type="checkbox" id="riskyHostSubdomains" class="switch" role="switch">
+            </div>
+            <p class="form-error hidden" id="riskyHostFormError" role="alert"></p>
+            <div class="form-grid">
+              <button type="button" id="btnClearRiskyHost" class="btn btn-secondary" data-i18n="riskyHost.clear">입력 지우기</button>
+              <button type="button" id="btnSaveRiskyHost" class="btn btn-primary" data-i18n="riskyHost.save">규칙 저장</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="settings-section">
           <h3 class="section-label" data-i18n="settings.section.siteNotes">사이트별 메모</h3>
           <p class="section-hint" data-i18n="settings.siteNotesIntro">현재 탭 호스트가 같을 때만 전역 지침 뒤에 붙입니다. 하위 도메인은 자동으로 포함하지 않으며, 예약 실행도 전용 탭 호스트가 같을 때만 적용합니다. (최대 30개, 메모당 400자)</p>
           <ul class="card shortcut-list" id="siteNoteList"></ul>
