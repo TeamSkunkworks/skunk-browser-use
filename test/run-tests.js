@@ -19936,35 +19936,53 @@ async function testEmptyBlankFramesDoNotConsumeBlankCap() {
 
   const cappedReadText = await cappedNonEmpty.ctl.readFrameTexts({ tabId: 1 });
   assert.ok(cappedReadText.includes('[읽지 못한 프레임: about:blank #9, about:blank #10]'), cappedReadText);
-  assert.strictEqual(redactNetUrl('about:blank'), 'about:');
 
-  const obsCtl = new CdpController();
-  obsCtl.eachChildFrame = async () => ({
-    visited: 0,
-    unread: ['about:blank #9'],
-    uncertainBlankCount: 4,
-    hasReadFailure: false,
-    results: [],
-    frameParents: new Map(),
+  const lateBlankCtl = new CdpController();
+  lateBlankCtl.childSessions = new Map([
+    ['late-blank-session', { type: 'iframe', sessionId: 'late-blank-session', url: 'https://example.com/loading' }],
+  ]);
+  lateBlankCtl.sendCommand = async (target, method) => {
+    if (method === 'Page.getFrameTree') {
+      if (target.sessionId) return { frameTree: { frame: { id: 'late-blank-frame', url: 'about:blank' } } };
+      return { frameTree: { frame: { id: 'root', url: 'https://example.com/' }, childFrames: [] } };
+    }
+    return {};
+  };
+  lateBlankCtl.evaluate = async () => true;
+  const lateBlankLabels = [];
+  const lateBlankOutcome = await lateBlankCtl.eachChildFrame({ tabId: 1 }, {
+    filter: (url) => Boolean(url),
+    concurrency: 1,
+  }, async (_scope, meta) => {
+    lateBlankLabels.push(meta.label);
+    throw new Error('late blank read failed');
   });
-  const obsSnapshot = { url: 'https://example.com/', overflowNote: '', crossOriginFrames: [] };
-  await obsCtl.collectChildFrames({ tabId: 1 }, obsSnapshot);
-  assert.deepStrictEqual(obsSnapshot.unreadFrames, ['about:blank #9']);
-  assert.strictEqual(obsSnapshot.overflowNote, '읽지 못한 프레임: about:blank #9\n[about:blank 프레임 4개 확인 못 함]');
+  assert.deepStrictEqual(lateBlankLabels, ['about:blank']);
+  assert.deepStrictEqual(lateBlankOutcome.unread, ['about:blank']);
 
-  const obsBlankOnlyCtl = new CdpController();
-  obsBlankOnlyCtl.eachChildFrame = async () => ({
-    visited: 0,
-    unread: [],
-    uncertainBlankCount: 2,
-    hasReadFailure: false,
-    results: [],
-    frameParents: new Map(),
-  });
-  const obsBlankOnlySnapshot = { url: 'https://example.com/', overflowNote: '', crossOriginFrames: [] };
-  await obsBlankOnlyCtl.collectChildFrames({ tabId: 1 }, obsBlankOnlySnapshot);
-  assert.strictEqual(obsBlankOnlySnapshot.unreadFrames, undefined);
-  assert.strictEqual(obsBlankOnlySnapshot.overflowNote, '[about:blank 프레임 2개 확인 못 함]');
+  const findBlankCtl = new CdpController();
+  findBlankCtl.withSession = async (tabId, fn) => fn({ tabId });
+  findBlankCtl.scopeFor = async (target) => ({ target, contextId: undefined });
+  findBlankCtl.evaluateScoped = async () => ({ ok: false, reason: 'not_found' });
+  findBlankCtl.childSessions = new Map(
+    Array.from({ length: MAX_BLANK_FRAME_PROBES + 3 }, (_, index) => [
+      `find-blank-${index}`,
+      { type: 'iframe', sessionId: `find-blank-${index}`, url: 'about:blank' },
+    ]),
+  );
+  findBlankCtl.sendCommand = async (target, method) => {
+    if (method === 'Page.getFrameTree') {
+      if (target.sessionId) return { frameTree: { frame: { id: `frame-${target.sessionId}`, url: 'about:blank' } } };
+      return { frameTree: { frame: { id: 'root', url: 'https://example.com/' }, childFrames: [] } };
+    }
+    return {};
+  };
+  findBlankCtl.evaluate = async () => false;
+  const findBlankResult = await findBlankCtl.find(1, { query: 'missing' });
+  assert.strictEqual(findBlankResult.ok, false);
+  assert.strictEqual(findBlankResult.reason, 'not_found');
+  assert.strictEqual(findBlankResult.uncertainBlankCount, 3);
+  assert.strictEqual(findBlankResult.detail, '[about:blank 프레임 3개 확인 못 함]');
 
   console.log('✓ empty about:blank frames do not consume the blank cap and capped blanks are reported unread.');
 }
