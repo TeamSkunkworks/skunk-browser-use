@@ -3944,7 +3944,15 @@ export class CdpController {
   }
 
   async eachChildFrame(target, options = {}, visit) {
-    const { filter = () => true, concurrency: requestedConcurrency, timeoutMs = 0, deadline, signal } = options;
+    const {
+      filter = () => true,
+      probeBlanks = false,
+      skipBlankVisit = false,
+      concurrency: requestedConcurrency,
+      timeoutMs = 0,
+      deadline,
+      signal,
+    } = options;
     const commandOptions = { deadline, signal };
     const concurrency = clampInt(requestedConcurrency, 1, MAX_CHILD_FRAMES, MAX_FRAME_CONCURRENCY);
 
@@ -4048,10 +4056,14 @@ export class CdpController {
       }
     };
 
+    const unknownChildUrl = (cand) => cand.type === 'childSession' && (!cand.frameUrl || cand.frameUrl === 'about:blank');
+    const coveredChild = (cand) => cand.type === 'childSession' && seenSessions.has(cand.child.sessionId);
+    const matchesCandidate = (cand) => filter(cand.frameUrl) || (probeBlanks && isBlankCandidate(cand));
+
     const readCandidate = async (cand, { probeOnly = false } = {}) => {
       const read = async () => {
         const { scope, meta } = await resolveScope(cand);
-        if (cand.type === 'childSession' && !filter(cand.frameUrl)) return { skipped: true };
+        if (cand.type === 'childSession' && !matchesCandidate(cand)) return { skipped: true };
         if (cand.type === 'childSession' && meta.ownerFrameId) sessionFrames.add(meta.ownerFrameId);
         const frameId = meta.ownerFrameId || meta.frameId;
         if (frameId && readingFrames.has(frameId)) return { skipped: true };
@@ -4063,6 +4075,7 @@ export class CdpController {
             ...commandOptions,
           });
           if (!nonEmpty) return { skipped: true, emptyBlank: true };
+          if (skipBlankVisit) return { skipped: true };
           if (probeOnly) return { ok: false, unread: labelOf(cand), transient: false, capSkipped: true };
         }
         const value = await visit(scope, meta);
@@ -4072,6 +4085,9 @@ export class CdpController {
         return await withTimeBudget(read(), timeoutMs);
       } catch (err) {
         if (err?.isDeadlineExceeded || err?.isAborted) throw err;
+        if (probeBlanks && skipBlankVisit && isBlankCandidate(cand)) {
+          return { ok: false, uncertainBlank: true };
+        }
         return { ok: false, unread: labelOf(cand), transient: err?.message !== 'frame not readable' };
       }
     };
@@ -4086,17 +4102,14 @@ export class CdpController {
     let blankEvaluatedCount = 0;
     let stopped = false;
 
-    const unknownChildUrl = (cand) => cand.type === 'childSession' && (!cand.frameUrl || cand.frameUrl === 'about:blank');
-    const coveredChild = (cand) => cand.type === 'childSession' && seenSessions.has(cand.child.sessionId);
-
     const pickNext = () => {
       while (nextIndex < rawCandidates.length) {
         const index = nextIndex;
         nextIndex += 1;
         const cand = rawCandidates[index];
-        if (!unknownChildUrl(cand) && !filter(cand.frameUrl)) continue;
+        if (!unknownChildUrl(cand) && !matchesCandidate(cand)) continue;
         if (coveredChild(cand)) continue;
-        if (isBlankCandidate(cand) && filter(cand.frameUrl)) {
+        if (isBlankCandidate(cand) && matchesCandidate(cand)) {
           if (blankEvaluatedCount >= MAX_BLANK_FRAME_PROBES) continue;
           blankEvaluatedCount += 1;
           if (cand.type === 'childSession') seenSessions.add(cand.child.sessionId);
@@ -4140,6 +4153,10 @@ export class CdpController {
       const cand = rawCandidates[index];
       if (!outcome.ok) {
         if (cand.type === 'frame' && sessionFrames.has(cand.frame.id)) continue;
+        if (outcome.uncertainBlank) {
+          uncertainBlankCount += 1;
+          continue;
+        }
         if (outcome.transient) hasReadFailure = true;
         unread.push(outcome.unread);
         if (outcome.capSkipped) capSkipped.push(outcome.unread);
@@ -4169,10 +4186,10 @@ export class CdpController {
       for (let index = 0; index < rawCandidates.length; index += 1) {
         if (outcomes.has(index)) continue;
         const cand = rawCandidates[index];
-        if (!unknownChildUrl(cand) && !filter(cand.frameUrl)) continue;
+        if (!unknownChildUrl(cand) && !matchesCandidate(cand)) continue;
         if (cand.type === 'frame' && sessionFrames.has(cand.frame.id)) continue;
         if (coveredChild(cand)) continue;
-        if (isBlankCandidate(cand) && filter(cand.frameUrl)) {
+        if (isBlankCandidate(cand) && matchesCandidate(cand)) {
           uncertainBlankCount += 1;
           continue;
         }
@@ -4476,8 +4493,10 @@ export class CdpController {
   }
 
   async collectChildFrames(target, snapshot, frameRoles) {
-    const { visited, unread: rawUnread, hasReadFailure, results, frameParents = new Map() } = await this.eachChildFrame(target, {
+    const { visited, unread: rawUnread, uncertainBlankCount = 0, hasReadFailure, results, frameParents = new Map() } = await this.eachChildFrame(target, {
       filter: (frameUrl) => shouldReadChildFrame(frameUrl, snapshot.url, snapshot.crossOriginFrames),
+      probeBlanks: true,
+      skipBlankVisit: true,
       timeoutMs: FRAME_READ_TIMEOUT_MS,
     }, async (scope, meta) => ({
       scope,
@@ -4521,9 +4540,16 @@ export class CdpController {
         if (!unread.includes(label)) unread.push(label);
       }
     }
+    const notes = [];
     if (unread.length) {
       snapshot.unreadFrames = unread;
-      snapshot.overflowNote = [snapshot.overflowNote, `읽지 못한 프레임: ${unread.join(', ')}`].filter(Boolean).join('\n');
+      notes.push(`읽지 못한 프레임: ${unread.join(', ')}`);
+    }
+    if (uncertainBlankCount > 0) {
+      notes.push(...unreadFrameNotes([], uncertainBlankCount));
+    }
+    if (notes.length) {
+      snapshot.overflowNote = [snapshot.overflowNote, ...notes].filter(Boolean).join('\n');
     }
   }
 
