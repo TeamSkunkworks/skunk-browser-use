@@ -618,8 +618,9 @@ export function buildResolveAndClickScript(ref, { scroll = true, rejectDisabled 
   })()`;
 }
 
-export function buildFocusAndSelectScript(ref, append = false) {
+export function buildFocusAndSelectScript(ref, append = false, preTypeToken = '') {
   const cleanRef = sanitizeRef(ref);
+  const preTypeTokenJson = JSON.stringify(preTypeToken || '');
   return `(() => {
     ${findRefSource(cleanRef)}
     ${highlightSource('#6366f1', '0 0 10px rgba(99, 102, 241, 0.6)', 700)}
@@ -645,7 +646,26 @@ export function buildFocusAndSelectScript(ref, append = false) {
         if (${append === true}) s.collapseToEnd();
       }
     }
-    return { ok: true, previousValue, tagName: el.tagName, secretMarker: el.getAttribute(${JSON.stringify(SECRET_INPUT_ATTRIBUTE)}), secretIdentity: secretFieldIdentity(el), directValue: el.tagName === 'INPUT' && ['date', 'datetime-local', 'month', 'week', 'time', 'color', 'range'].includes(el.type), richText: el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && !!el.isContentEditable };
+    const preTypeToken = ${preTypeTokenJson};
+    if (preTypeToken) {
+      const storeKey = Symbol.for('agy.preTypeEditables');
+      const store = globalThis[storeKey] || (globalThis[storeKey] = new Map());
+      if (store.size > 16) store.clear();
+      const existing = new WeakSet();
+      const recordExisting = (root) => {
+        if (!root || typeof root.querySelectorAll !== 'function') return;
+        for (const node of root.querySelectorAll(el.tagName)) existing.add(node);
+        for (const node of root.querySelectorAll('*')) {
+          if (node.shadowRoot) recordExisting(node.shadowRoot);
+        }
+        for (const frame of root.querySelectorAll('iframe, frame')) {
+          ignoreError(() => frame.contentDocument && recordExisting(frame.contentDocument), null);
+        }
+      };
+      recordExisting(document);
+      store.set(preTypeToken, existing);
+    }
+    return { ok: true, previousValue, tagName: el.tagName, inputType: el.tagName === 'INPUT' ? String(el.type || '').toLowerCase() : '', secretMarker: el.getAttribute(${JSON.stringify(SECRET_INPUT_ATTRIBUTE)}), secretIdentity: secretFieldIdentity(el), directValue: el.tagName === 'INPUT' && ['date', 'datetime-local', 'month', 'week', 'time', 'color', 'range'].includes(el.type), richText: el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && !!el.isContentEditable };
   })()`;
 }
 
@@ -2065,13 +2085,14 @@ export function buildSettledReadValueScript(ref) {
   })()`;
 }
 
-export function buildTypedTextCheckScript(ref, text, previousValue, typed = true, secretInput = false, replacePlain = false, secretMarker = '', expectedIdentity = null, expectedTag = '') {
+export function buildTypedTextCheckScript(ref, text, previousValue, typed = true, secretInput = false, replacePlain = false, secretMarker = '', expectedIdentity = null, expectedTag = '', preTypeToken = '') {
   const cleanRef = sanitizeRef(ref);
   const textJson = JSON.stringify(text ?? '');
   const previousJson = JSON.stringify(previousValue ?? '');
   const typedJson = typed ? 'true' : 'false';
   const expectedIdentityJson = JSON.stringify(expectedIdentity || null);
   const expectedTagJson = JSON.stringify(expectedTag || '');
+  const preTypeTokenJson = JSON.stringify(preTypeToken || '');
   return `(() => {
     ${findRefSource(cleanRef)}
     ${shownValueSource(secretInput)}
@@ -2096,6 +2117,10 @@ export function buildTypedTextCheckScript(ref, text, previousValue, typed = true
     const typed = ${typedJson};
     const expectedIdentity = ${expectedIdentityJson};
     const expectedTag = ${expectedTagJson};
+    const preTypeToken = ${preTypeTokenJson};
+    const preTypeStore = preTypeToken ? globalThis[Symbol.for('agy.preTypeEditables')] : null;
+    const preTypeNodes = preTypeStore ? (preTypeStore.get(preTypeToken) || null) : null;
+    if (preTypeStore) preTypeStore.delete(preTypeToken);
     function evaluateTarget(el) {
       if (!el) return { applied: false, editable: false, value: '', shown: '', truncated: false };
       if (el.isContentEditable) {
@@ -2130,35 +2155,45 @@ export function buildTypedTextCheckScript(ref, text, previousValue, typed = true
       }
       return null;
     }
-    function collectReplacementsByValue(root, matches) {
-      if (!root || typeof root.querySelectorAll !== 'function' || matches.length > 1) return;
+    function matchesReplacementHints(node) {
+      if (!expectedIdentity) return true;
+      if (expectedIdentity.ariaLabel && (node.getAttribute('aria-label') || '') !== expectedIdentity.ariaLabel) return false;
+      if (expectedIdentity.placeholder && (node.getAttribute('placeholder') || '') !== expectedIdentity.placeholder) return false;
+      if (expectedIdentity.type && (node.tagName === 'INPUT' ? String(node.type || '').toLowerCase() : '') !== expectedIdentity.type) return false;
+      return true;
+    }
+    function collectNewEditables(root, newEditables) {
+      if (!root || typeof root.querySelectorAll !== 'function' || newEditables.length > 1) return;
       const nodes = root.querySelectorAll(expectedTag);
       for (const node of nodes) {
         if (node.hasAttribute('data-agy-ref')) continue;
+        if (preTypeNodes?.has(node)) continue;
         if (!(node.tagName === 'INPUT' || node.tagName === 'TEXTAREA' || node.isContentEditable)) continue;
-        if (evaluateTarget(node).applied) {
-          matches.push(node);
-          if (matches.length > 1) return;
-        }
+        newEditables.push(node);
+        if (newEditables.length > 1) return;
       }
       const hosts = root.querySelectorAll('*');
       for (const node of hosts) {
         if (node.shadowRoot) {
-          collectReplacementsByValue(node.shadowRoot, matches);
-          if (matches.length > 1) return;
+          collectNewEditables(node.shadowRoot, newEditables);
+          if (newEditables.length > 1) return;
         }
       }
       const frames = root.querySelectorAll('iframe, frame');
       for (const frame of frames) {
-        ignoreError(() => frame.contentDocument && collectReplacementsByValue(frame.contentDocument, matches), null);
-        if (matches.length > 1) return;
+        ignoreError(() => frame.contentDocument && collectNewEditables(frame.contentDocument, newEditables), null);
+        if (newEditables.length > 1) return;
       }
     }
     function findUniqueReplacementByValue(root) {
       if (!expectedTag) return null;
-      const matches = [];
-      collectReplacementsByValue(root, matches);
-      return matches.length === 1 ? matches[0] : null;
+      if (preTypeToken && !preTypeNodes) return null;
+      const newEditables = [];
+      collectNewEditables(root, newEditables);
+      if (newEditables.length !== 1) return null;
+      const candidate = newEditables[0];
+      if (!matchesReplacementHints(candidate)) return null;
+      return evaluateTarget(candidate).applied ? candidate : null;
     }
     const refEl = findRef();
     let el = refEl;
@@ -2166,10 +2201,8 @@ export function buildTypedTextCheckScript(ref, text, previousValue, typed = true
       const active = deepActiveElement(document);
       if (active && !active.hasAttribute('data-agy-ref') && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable) && evaluateTarget(active).applied) {
         el = active;
-      } else if (expectedIdentity) {
-        el = findReplacementByIdentity(document);
       } else {
-        el = findUniqueReplacementByValue(document);
+        el = findReplacementByIdentity(document) ?? findUniqueReplacementByValue(document);
       }
     }
     if (!el) return { ok: false, applied: false, editable: false };
@@ -5466,9 +5499,10 @@ export class CdpController {
   }
 
   async typeInScope(scoped, { ref, text, append = false, pressEnter = false }) {
+    const preTypeToken = text ? crypto.randomUUID() : '';
     let focused;
     try {
-      focused = await this.evaluate(scoped.target, buildFocusAndSelectScript(ref, append), { userGesture: true, contextId: scoped.contextId });
+      focused = await this.evaluate(scoped.target, buildFocusAndSelectScript(ref, append, preTypeToken), { userGesture: true, contextId: scoped.contextId });
     } catch (err) {
       if (err?.isDialogOpened) throw err;
       if (isContextLostError(err)) {
@@ -5526,7 +5560,10 @@ export class CdpController {
         }
       }
       await this.evaluate(scoped.target, buildSettledReadValueScript(ref), { contextId: scoped.contextId });
-      const check = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildTypedTextCheckScript(ref, expectedText, focused?.previousValue, typed, scoped.secretInput, replacePlain, secretMarker, focused?.secretIdentity, focused?.tagName), { contextId: scoped.contextId }), null);
+      const expectedIdentity = focused?.secretIdentity
+        ? { ...focused.secretIdentity, ...(focused.inputType ? { type: focused.inputType } : {}) }
+        : null;
+      const check = await ignoreErrorAsync(() => this.evaluate(scoped.target, buildTypedTextCheckScript(ref, expectedText, focused?.previousValue, typed, scoped.secretInput, replacePlain, secretMarker, expectedIdentity, focused?.tagName, preTypeToken), { contextId: scoped.contextId }), null);
       if (secretMarker) this.rememberStoredSecrets(storedSecrets, secretMarker, check?.storedSecretValues, check?.secretIdentity || focused?.secretIdentity, scoped.secretDomains, scoped.secretEntryHost);
       if (storedSecrets?.delete(check?.clearedMarker)) this.cachedSnapshot = null;
       detail = check?.detail;
