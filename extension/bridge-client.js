@@ -1,4 +1,5 @@
 import { normalizeUserInstructions, normalizeUserNote } from './user-instructions.js';
+import { normalizeSiteNotePayload } from './site-notes.js';
 
 const QUERY_ACTION_FIELDS = [
   'goal',
@@ -31,6 +32,7 @@ const QUERY_ACTION_FIELDS = [
   'mcpGoal',
   'allowedHosts',
   'userInstructions',
+  'siteNote',
   'userNote',
   'planOnly',
 ];
@@ -48,6 +50,9 @@ export function buildQueryActionPayload(params) {
   const userInstructions = normalizeUserInstructions(payload.userInstructions);
   if (userInstructions) payload.userInstructions = userInstructions;
   else delete payload.userInstructions;
+  const siteNote = normalizeSiteNotePayload(payload.siteNote);
+  if (siteNote) payload.siteNote = siteNote;
+  else delete payload.siteNote;
   const userNote = normalizeUserNote(payload.userNote);
   if (userNote) payload.userNote = userNote;
   else delete payload.userNote;

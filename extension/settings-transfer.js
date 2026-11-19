@@ -3,6 +3,7 @@ import { t } from './i18n.js';
 import { LOCALE_PREFERENCES } from './i18n.js';
 import { MAX_DAYS_CAP, MAX_ENTRIES_CAP } from './run-history.js';
 import { normalizeReplayPath } from './agent/replay.js';
+import { normalizeSiteNotes } from './site-notes.js';
 
 export const SETTINGS_FILE_FORMAT = 'agy-browser-use-settings';
 export const SETTINGS_FILE_VERSION = 1;
@@ -26,6 +27,7 @@ const SETTING_VALIDATORS = Object.freeze({
   historyMaxDays: boundedInteger(MAX_DAYS_CAP),
   confirmRiskyActions: isBoolean,
   previewPlanBeforeRun: isBoolean,
+  siteNotes: Array.isArray,
 });
 
 export const EXPORTED_SETTING_KEYS = Object.freeze(Object.keys(SETTING_VALIDATORS));
@@ -34,7 +36,9 @@ function pickValidSettings(source) {
   const settings = {};
   for (const key of EXPORTED_SETTING_KEYS) {
     const value = source?.[key];
-    if (value !== undefined && SETTING_VALIDATORS[key](value)) settings[key] = value;
+    if (value !== undefined && SETTING_VALIDATORS[key](value)) {
+      settings[key] = key === 'siteNotes' ? normalizeSiteNotes(value) : value;
+    }
   }
   return settings;
 }

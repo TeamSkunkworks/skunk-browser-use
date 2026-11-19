@@ -35,6 +35,7 @@ import { createMcpRunController, formatRunResult, handleMcpPanelRequest, mcpNoti
 import { USER_INSTRUCTIONS_LIMIT, instructionsForRun } from './user-instructions.js';
 import { EXPORTED_SETTING_KEYS, buildSettingsExport, parseSettingsFile } from './settings-transfer.js';
 import { createSecretVault } from './secret-values.js';
+import { createSiteNoteSettings } from './site-note-settings.js';
 import { createSecretSettings, loadSecretEntries } from './secret-settings.js';
 import { parseAllowedHosts } from './agent/risky-actions.js';
 let previewPlanBeforeRun = false;
@@ -145,6 +146,13 @@ const secretDomains = document.getElementById('secretDomains');
 const secretFormError = document.getElementById('secretFormError');
 const btnSaveSecret = document.getElementById('btnSaveSecret');
 const btnCancelSecret = document.getElementById('btnCancelSecret');
+const siteNoteList = document.getElementById('siteNoteList');
+const siteNoteHost = document.getElementById('siteNoteHost');
+const siteNoteText = document.getElementById('siteNoteText');
+const siteNoteCount = document.getElementById('siteNoteCount');
+const siteNoteFormError = document.getElementById('siteNoteFormError');
+const btnSaveSiteNote = document.getElementById('btnSaveSiteNote');
+const btnCancelSiteNote = document.getElementById('btnCancelSiteNote');
 const schedCmd = document.getElementById('schedCmd');
 const schedTitle = document.getElementById('schedTitle');
 const schedPrompt = document.getElementById('schedPrompt');
@@ -382,6 +390,17 @@ const secretSettings = createSecretSettings({
     secretVaultLoaded = true;
   },
 });
+const siteNoteSettings = createSiteNoteSettings({
+  elements: {
+    list: siteNoteList,
+    hostInput: siteNoteHost,
+    noteInput: siteNoteText,
+    count: siteNoteCount,
+    error: siteNoteFormError,
+    saveButton: btnSaveSiteNote,
+    cancelButton: btnCancelSiteNote,
+  },
+});
 async function refreshSecretVault() {
   secretVault = createSecretVault(await loadSecretEntries());
   secretVaultLoaded = true;
@@ -581,6 +600,7 @@ function renderLocale() {
   setConnectionState(currentConnectionState);
   if (agyBadgeKey) setAgyBadge(t(agyBadgeKey), agyBadgeTone);
   secretSettings.refresh();
+  siteNoteSettings.refresh();
   historyView.refresh();
   if (composerRetry) setAttachmentHint('');
   renderAttachmentStrip();
@@ -654,6 +674,7 @@ async function init() {
   scheduledSaveFileNoticeShown = stored.scheduledSaveFileNoticeShown === true;
   renderUserInstructionsCount();
   await secretSettings.load();
+  await siteNoteSettings.load();
   chrome.storage?.onChanged?.addListener((changes, area) => {
     if (area !== 'local') return;
     if (changes.userInstructions && document.activeElement !== drawerUserInstructions) {
@@ -2999,6 +3020,7 @@ async function applyImportedSettings(settings) {
   renderEffortOptions();
   renderExecScope();
   await loadHistorySettings();
+  if (settings.siteNotes !== undefined) await siteNoteSettings.load();
   const sessionChanged = ['preferredModel', 'preferredEffort', 'execScope'].some((key) => settings[key] !== undefined);
   if (sessionChanged) {
     preparedStandby = false;
