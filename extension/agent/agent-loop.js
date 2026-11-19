@@ -1434,7 +1434,7 @@ export class AgentLoop {
           await this.releaseDebugger();
           await this.closeUnactivatedOwnedTabs();
           const leftNotice = await this.openedTabsLeftNotice();
-          const finalAnswer = leftNotice ? `${answer}\n\n${leftNotice}` : answer;
+          const finalAnswer = leftNotice && !structured?.ok ? `${answer}\n\n${leftNotice}` : answer;
           this.onStepLog({
             step: this.currentStep,
             url: snapshot.url,

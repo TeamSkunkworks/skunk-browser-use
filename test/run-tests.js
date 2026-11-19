@@ -17774,6 +17774,11 @@ function testRunHistoryRecordLimits() {
   metrics.totals.steps = 999;
   assert.strictEqual(record.metrics.totals.steps, 150, 'stored metrics are a copy of the live metrics');
   assert.strictEqual(buildTurnRecord({ ...historyTurn(), metrics: null }).metrics, null);
+  const withSchema = buildTurnRecord({
+    ...historyTurn(),
+    resultSchema: { fields: { ok: { type: 'boolean', required: true } } },
+  });
+  assert.deepStrictEqual(withSchema.resultSchema, { fields: { ok: { type: 'boolean', required: true } } });
   console.log('✓ Stored turns are bounded and detached from live state.');
 }
 
@@ -22660,7 +22665,10 @@ async function testResultSchemaValidation() {
   assert.strictEqual(validateResultSchema({ fields: tooMany }).ok, false);
 
   assert.deepStrictEqual(parseResultSchemaInput('   '), { ok: true, schema: null });
-  assert.strictEqual(parseResultSchemaInput('{bad').ok, false);
+  const badJson = parseResultSchemaInput('{bad');
+  assert.strictEqual(badJson.ok, false);
+  assert.match(badJson.error, /[가-힣]/);
+  assert.match(validateResultSchema({ fields: 'nope' }).error, /[가-힣]/);
   assert.strictEqual(parseResultSchemaInput('{"fields":{"ok":{"type":"boolean","required":true}}}').ok, true);
 }
 
@@ -22766,6 +22774,7 @@ async function testAgentLoopResultSchemaRetryAndSecrets() {
       onStepLog: () => {},
       onStatusChange: () => {},
     });
+    loopSuccessAfterRetry.openedTabsLeftNotice = async () => '이번 실행이 연 탭 1개가 남아 있어요.';
     const okResult = await loopSuccessAfterRetry.start({
       goal: 'Extract title and count',
       targetTabId: 1,
@@ -22788,6 +22797,8 @@ async function testAgentLoopResultSchemaRetryAndSecrets() {
     assert.deepStrictEqual(queries[2].lastResults, queries[1].lastResults);
     assert.strictEqual(okResult.success, true);
     assert.deepStrictEqual(okResult.structured, { ok: true, value: { title: 'key {{secret:API_KEY}}', count: 2 } });
+    assert.deepStrictEqual(JSON.parse(okResult.message), { title: 'key {{secret:API_KEY}}', count: 2 });
+    assert.ok(!okResult.message.includes('이번 실행이 연 탭'));
     assert.ok(okResult.message.includes('{{secret:API_KEY}}'));
     assert.ok(!okResult.message.includes('super-secret-123'));
 

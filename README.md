@@ -261,9 +261,9 @@ npm run dev
 
 사이드 패널의 단축키·예약 편집기 또는 MCP `run_goal`에 선택적 `resultSchema`를 지정하면, 최종 답변(`done`)을 자유 텍스트 대신 지정한 JSON 구조로 검증해 받을 수 있습니다.
 
-- 스키마 형식: `{ "fields": { "<이름>": { "type": "string"|"number"|"boolean"|"array"|"object", "required": true|false } } }` (필드 1~50개). 잘못된 타입·빈 필드 목록·50개 초과·올바르지 않은 필드 이름은 실행 전에 거절합니다.
+- 스키마 형식: `{ "fields": { "<이름>": { "type": "string"|"number"|"boolean"|"array"|"object", "required": true|false } } }` (필드 1~50개). 잘못된 타입·빈 필드 목록·50개 초과·올바르지 않은 필드 이름은 실행 전에 거절합니다. `array`·`object` 타입은 최상위 타입만 검사합니다.
 - 응답 파싱 및 엄격 검증: 최종 답변은 순수 JSON 객체 또는 단일 ```` ```json ```` 코드 블록만 허용하며, 스키마에 정의되지 않은 추가 키(unknown key)는 엄격히 거절합니다. 페이지에서 읽은 값은 신뢰할 수 없는 데이터로 취급하며, 기존의 비밀 값 마스킹은 반환된 JSON 값에도 그대로 적용됩니다.
-- 재요청 및 실패 표시: 검증에 실패하면 같은 스텝에서 한 번만 형식을 다시 요청합니다. 재요청 후에도 실패하면 텍스트 답변을 그대로 보여 주되 패널에는 `형식 검증 실패` 표시를 함께 띄우고, 결과 객체에는 `structured: { ok: false, reason, errors }`를 담아 실패를 숨기지 않습니다. 검증을 통과하면 `structured: { ok: true, value }`를 반환합니다.
+- 재요청 및 실패 표시: 검증에 실패하면 같은 스텝에서 한 번만 형식을 다시 요청합니다. 재요청 후에도 실패하면 텍스트 답변을 그대로 보여 주되 패널에는 `형식 검증 실패` 표시를 함께 띄우고, 결과 객체에는 `structured: { ok: false, reason, errors }`를 담아 실패를 숨기지 않습니다. 검증을 통과하면 `structured: { ok: true, value }`를 반환하며 `text`는 순수 JSON으로 유지하므로, MCP 클라이언트는 `structured.value`를 읽어야 합니다.
 
 
 ## ⚠️ 실행 범위와 데이터 전송

@@ -433,7 +433,7 @@ const historyView = createHistoryView({
   prepareExport: (threads) => secretVault.redact(threads),
   canRetryStep: () => !runActive && !currentAgentLoop?.isRunning,
   onRetryStep: (turn, entry) => {
-    composerRetry = { step: entry.step - 1, retryStep: entry.step };
+    composerRetry = { step: entry.step - 1, retryStep: entry.step, resultSchema: turn.resultSchema || null };
     composerShortcut = null;
     selectedTargetTabId = null;
     refreshActiveTab();
@@ -1374,6 +1374,7 @@ async function executeAgentTurn(goal, turn, options) {
       metrics: turn.runMetrics,
       model: selectedModel(),
       effort: selectedEffort(),
+      ...(resultSchema ? { resultSchema } : {}),
     });
     const savedThread = await saveTurnToHistory(turn, { goal, isScheduled, shortcutId: options.shortcutId, turnData });
     if (isScheduled) {
@@ -1516,11 +1517,16 @@ async function handleUserSubmit(promptText, options = {}) {
   if (!valid) return false;
   const retry = fromComposer ? composerRetry : null;
   if (retry) {
-    options.resumeFrom = { step: retry.step, history: [], historyRetry: true };
+    options.resumeFrom = {
+      step: retry.step,
+      history: [],
+      historyRetry: true,
+      ...(retry.resultSchema ? { resultSchema: retry.resultSchema } : {}),
+    };
   }
   const replayPath = fromComposer ? (retry ? null : composerReplayPathFor(goal)) : options.replayPath || null;
   const resultSchema = fromComposer
-    ? (retry || !composerShortcut || goal !== composerShortcut.prompt ? null : composerShortcut.resultSchema || null)
+    ? (retry ? retry.resultSchema || null : (!composerShortcut || goal !== composerShortcut.prompt ? null : composerShortcut.resultSchema || null))
     : options.resultSchema || null;
   const replayInputs = replayPath && fromComposer ? collectReplayInputs(replayPath) : options.replayInputs || {};
   if (replayInputs === null) {
@@ -1798,6 +1804,10 @@ function wireTurnControls(turn) {
     formReplay = turn.replayPath ? { prompt: (turn.goal || '').trim(), replayPath: turn.replayPath } : null;
     if (schedPrompt) schedPrompt.value = turn.goal || currentAgentLoop?.goal || '';
     if (schedTitle) schedTitle.value = t('turn.savedTitlePrefix') + (turn.goal || '').slice(0, 20);
+    if (schedResultSchema) {
+      const schema = turn.resumeFrom?.resultSchema;
+      schedResultSchema.value = schema ? JSON.stringify(schema, null, 2) : '';
+    }
     if (schedCmd) {
       schedCmd.value = await scheduler.suggestTaskCommand();
       schedCmd.focus();

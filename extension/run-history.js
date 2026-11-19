@@ -128,6 +128,7 @@ export function buildTurnRecord({
   model,
   effort,
   maskInputs = true,
+  resultSchema = null,
 }) {
   const logged = Array.isArray(steps) ? steps : [];
   const values = new Set();
@@ -160,6 +161,7 @@ export function buildTurnRecord({
     model: model || '',
     effort: effort || '',
     masked: Boolean(maskInputs),
+    ...(resultSchema ? { resultSchema: structuredClone(resultSchema) } : {}),
   };
 }
 

@@ -42,41 +42,41 @@ function matchesFieldType(value, type) {
 
 export function validateResultSchema(schema) {
   if (!isPlainObject(schema)) {
-    return { ok: false, error: 'resultSchema must be a plain object.' };
+    return { ok: false, error: '결과 스키마(resultSchema)는 JSON 객체여야 합니다.' };
   }
   for (const key of Object.keys(schema)) {
     if (key !== 'fields') {
-      return { ok: false, error: `Unknown resultSchema property: ${key}` };
+      return { ok: false, error: `알 수 없는 resultSchema 속성입니다: ${key}` };
     }
   }
   if (!isPlainObject(schema.fields)) {
-    return { ok: false, error: 'resultSchema.fields must be an object.' };
+    return { ok: false, error: 'resultSchema.fields는 객체여야 합니다.' };
   }
   const entries = Object.entries(schema.fields);
   if (entries.length === 0) {
-    return { ok: false, error: 'resultSchema.fields must define at least one field.' };
+    return { ok: false, error: 'resultSchema.fields에는 필드를 1개 이상 정의해야 합니다.' };
   }
   if (entries.length > RESULT_SCHEMA_MAX_FIELDS) {
-    return { ok: false, error: `resultSchema.fields cannot exceed ${RESULT_SCHEMA_MAX_FIELDS} fields.` };
+    return { ok: false, error: `resultSchema.fields는 ${RESULT_SCHEMA_MAX_FIELDS}개를 초과할 수 없습니다.` };
   }
   const normalizedFields = {};
   for (const [name, spec] of entries) {
     if (!isValidFieldName(name)) {
-      return { ok: false, error: `Invalid field name in resultSchema: ${String(name)}` };
+      return { ok: false, error: `올바르지 않은 resultSchema 필드 이름입니다: ${String(name)}` };
     }
     if (!isPlainObject(spec)) {
-      return { ok: false, error: `Field "${name}" specification must be an object.` };
+      return { ok: false, error: `필드 "${name}"의 정의는 객체여야 합니다.` };
     }
     for (const key of Object.keys(spec)) {
       if (key !== 'type' && key !== 'required') {
-        return { ok: false, error: `Unknown property "${key}" on field "${name}".` };
+        return { ok: false, error: `필드 "${name}"에 알 수 없는 속성 "${key}"이 있습니다.` };
       }
     }
     if (!RESULT_SCHEMA_TYPES.includes(spec.type)) {
-      return { ok: false, error: `Invalid type "${String(spec.type)}" for field "${name}".` };
+      return { ok: false, error: `필드 "${name}"의 타입 "${String(spec.type)}"이 올바르지 않습니다.` };
     }
     if (spec.required !== undefined && typeof spec.required !== 'boolean') {
-      return { ok: false, error: `Field "${name}" required flag must be a boolean.` };
+      return { ok: false, error: `필드 "${name}"의 required 값은 불리언(true/false)이어야 합니다.` };
     }
     normalizedFields[name] = {
       type: spec.type,
@@ -95,14 +95,14 @@ export function normalizeResultSchema(schema) {
 
 export function parseResultSchemaInput(rawText) {
   if (rawText === undefined || rawText === null) return { ok: true, schema: null };
-  if (typeof rawText !== 'string') return { ok: false, error: 'resultSchema input must be text.' };
+  if (typeof rawText !== 'string') return { ok: false, error: '결과 스키마 입력은 문자열이어야 합니다.' };
   const trimmed = rawText.trim();
   if (!trimmed) return { ok: true, schema: null };
   let parsed;
   try {
     parsed = JSON.parse(trimmed);
   } catch (error) {
-    return { ok: false, error: `Invalid resultSchema JSON: ${error.message}` };
+    return { ok: false, error: `결과 스키마 JSON 형식이 올바르지 않습니다: ${error.message}` };
   }
   return validateResultSchema(parsed);
 }
