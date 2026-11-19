@@ -1,7 +1,7 @@
 import { formatConsoleRow, formatNetworkRow, isUploadPathAllowed } from './cdp-controller.js';
 import { ignoreErrorAsync } from './ignore-error.js';
 import { hashText, pageSignature, stallSignature } from './page-fingerprint.js';
-import { clipSnippet, clipText, publicPageUrl } from './page-tools.js';
+import { clipSnippet, clipText, formatDownloadContent, MAX_DOWNLOAD_BYTES, parseExtractedTableBody, publicPageUrl, utf8ByteLength } from './page-tools.js';
 import { applyBridgeMetrics, createStepMetric, summarizeRunMetrics } from './run-metrics.js';
 import { LOCAL_ACTIONS, normalizeExecScope } from './exec-scope.js';
 import { modelScreenAllowed, modelScreenFrameFits, shouldSendModelFrame } from './screen-capture.js';
@@ -82,6 +82,23 @@ const RESULT_ACTIONS = new Set([
   'shell',
 ]);
 
+const DOWNLOAD_INVALIDATING_ACTIONS = new Set([
+  'click',
+  'double_click',
+  'right_click',
+  'click_at',
+  'drag',
+  'type',
+  'form_input',
+  'press_key',
+  'upload',
+  'hover',
+  'scroll',
+  'javascript',
+  'dialog',
+  'call_tool',
+]);
+
 const DEFAULT_MAX_READ_CHUNKS = 24;
 const AGENT_TAB_GROUP_TITLE = 'agy-browser-use';
 const BATCH_TYPING_QUIET_MS = 50;
@@ -150,6 +167,7 @@ const RETRY_REASON_MESSAGES = Object.freeze({
   pdf_failed: '페이지 PDF 생성에 실패했습니다 (pdf_failed). 페이지 상태를 확인한 뒤 다시 시도하세요.',
   download_failed: '파일 다운로드 저장에 실패했습니다 (download_failed). 대상 페이지나 권한을 확인해 다시 시도하세요.',
   no_table: '추출할 표를 찾지 못했습니다 (no_table). 다른 영역이나 read 액션을 사용하세요.',
+  no_source_result: '이번 실행에서 먼저 성공한 extract_table 또는 read 결과가 없어 저장하지 못했습니다 (no_source_result). 먼저 표 추출이나 읽기를 실행하세요.',
   bad_format: '지원하지 않는 출력 형식입니다 (bad_format). 유효한 format 값을 지정하세요.',
   invalid_cursor: '유효하지 않은 커서 값입니다 (invalid_cursor). 이전 결과의 커서나 처음 위치로 다시 읽으세요.',
   mcp_host_not_allowed: 'MCP 목표에서 허용되지 않은 호스트입니다 (mcp_host_not_allowed). 허용된 도메인에서 진행하세요.',
@@ -264,7 +282,7 @@ export function nextRepeatState(state, signature, exactSignature = signature) {
 }
 
 function urlsEqualIgnoreHash(a, b) {
-  if (!a || !b) return a === b;
+  if (!a || !b) return false;
   try {
     const urlA = new URL(a);
     const urlB = new URL(b);
@@ -480,6 +498,7 @@ export class AgentLoop {
     this.stallActionKeys = [];
     this.lastResults = [];
     this.lastResultByAction = {};
+    this.clearDownloadSources();
     this.totalTokens = 0;
     this.panelShotTimeouts = 0;
     this.panelShotPending = false;
@@ -1015,6 +1034,7 @@ export class AgentLoop {
     this.stallActionKeys = [];
     this.lastResults = [];
     this.lastResultByAction = {};
+    this.clearDownloadSources();
     this.totalTokens = 0;
     this.lastElements = [];
     this.activeReplay = resume ? null : normalizeReplayPath(replayPath);
@@ -1967,6 +1987,63 @@ export class AgentLoop {
     followedEntry.reason = `페이지가 연 새 탭을 따라갔습니다 (${publicPageUrl(tab.url)}). 이전 페이지: ${publicPageUrl(snapshotBefore?.url)}`;
   }
 
+  clearDownloadSources({ pageMayHaveChanged = false } = {}) {
+    const prev = this.lastDownloadSources || {};
+    const prevInvalidated = this.downloadSourceInvalidated || {};
+    this.downloadSourceInvalidated = {
+      extract_table: pageMayHaveChanged ? Boolean(prev.extract_table || prevInvalidated.extract_table) : false,
+      read: pageMayHaveChanged ? Boolean(prev.read || prevInvalidated.read) : false,
+    };
+    this.lastDownloadSources = { extract_table: null, read: null };
+  }
+
+  async currentTabUrl(tabId) {
+    if (typeof chrome === 'undefined' || !chrome.tabs?.get || !tabId) return null;
+    const tab = await ignoreErrorAsync(() => chrome.tabs.get(tabId), null);
+    return tab?.url || null;
+  }
+
+  storeDownloadSource(source, action, tabId, result, url = null) {
+    if (!result?.ok || this.secretVault?.entries?.length > 0) {
+      this.lastDownloadSources[source] = null;
+      this.downloadSourceInvalidated[source] = false;
+      return;
+    }
+    let parsed = null;
+    if (result.download) {
+      if (source === 'read') {
+        parsed = {
+          text: String(result.download.text ?? ''),
+          complete: Boolean(result.download.complete),
+        };
+      } else {
+        const body = parseExtractedTableBody(result.download.body, {
+          format: result.download.format,
+          hasHeaders: result.download.hasHeaders !== false,
+        });
+        if (body) {
+          parsed = {
+            ...body,
+            complete: Boolean(result.download.complete),
+          };
+        }
+      }
+    }
+    if (!parsed) {
+      this.lastDownloadSources[source] = null;
+      this.downloadSourceInvalidated[source] = false;
+      return;
+    }
+    if (String(action?.cursor || '').trim()) {
+      parsed.complete = false;
+      parsed.fromCursor = true;
+    }
+    parsed.tabId = tabId ?? null;
+    parsed.url = url ?? null;
+    this.lastDownloadSources[source] = parsed;
+    this.downloadSourceInvalidated[source] = false;
+  }
+
   moveTargetTab(tab) {
     if (this.targetTabId && this.targetTabId !== tab.id) {
       this.returnTabIds = this.returnTabIds.filter((id) => id !== tab.id);
@@ -1974,6 +2051,7 @@ export class AgentLoop {
     }
     this.targetTabId = tab.id;
     this.targetWindowId = tab.windowId;
+    this.clearDownloadSources();
   }
 
   ownsScheduledTab(tabId) {
@@ -1988,6 +2066,7 @@ export class AgentLoop {
     }
     this.targetTabId = tab.id;
     this.targetWindowId = tab.windowId;
+    this.clearDownloadSources();
     await this.deferDebugger(tab.id);
     await this.ensureAgentTabGroup(tab.id);
     this.history.push({
@@ -2220,6 +2299,16 @@ export class AgentLoop {
       sessionId: targetElement?.sessionId,
     };
 
+    try {
+      return await this.dispatchActionSwitch(action, targetElement, actionType, tabId, frame);
+    } finally {
+      if (DOWNLOAD_INVALIDATING_ACTIONS.has(actionType)) {
+        this.clearDownloadSources({ pageMayHaveChanged: true });
+      }
+    }
+  }
+
+  async dispatchActionSwitch(action, targetElement, actionType, tabId, frame) {
     switch (actionType) {
       case 'snapshot':
         return { ok: true };
@@ -2261,16 +2350,23 @@ export class AgentLoop {
       case 'read_network':
         return { ok: true, detail: this.cdpController.networkDetail?.() || '(empty)' };
 
-      case 'read':
-        return this.cdpController.readText(tabId, {
+      case 'read': {
+        const sourceTabId = tabId;
+        const sourceUrl = await this.currentTabUrl(sourceTabId);
+        const result = await this.cdpController.readText(sourceTabId, {
           ref: action.ref,
           cursor: action.cursor || '',
           maxLength: action.maxLength,
           ...frame,
         });
+        this.storeDownloadSource('read', action, sourceTabId, result, sourceUrl);
+        return result;
+      }
 
-      case 'extract_table':
-        return this.cdpController.extractTable(tabId, {
+      case 'extract_table': {
+        const sourceTabId = tabId;
+        const sourceUrl = await this.currentTabUrl(sourceTabId);
+        const result = await this.cdpController.extractTable(sourceTabId, {
           ref: action.ref,
           cursor: action.cursor || '',
           maxRows: action.maxRows,
@@ -2278,6 +2374,9 @@ export class AgentLoop {
           format: action.format,
           ...frame,
         });
+        this.storeDownloadSource('extract_table', action, sourceTabId, result, sourceUrl);
+        return result;
+      }
 
       case 'wait':
         return this.cdpController.waitFor(tabId, {
@@ -2308,6 +2407,44 @@ export class AgentLoop {
           maxBytes: action.maxBytes,
         });
 
+      case 'save_download': {
+        if (this.secretVault.entries.length) return { ok: false, reason: 'secret_values_registered' };
+        const source = String(action.source || '').trim().toLowerCase();
+        if (source !== 'extract_table' && source !== 'read') return { ok: false, reason: 'bad_args' };
+        const format = String(action.format || '').trim().toLowerCase();
+        if (!['csv', 'tsv', 'json', 'md'].includes(format)) return { ok: false, reason: 'bad_format' };
+        const data = this.lastDownloadSources?.[source];
+        if (!data) {
+          if (this.downloadSourceInvalidated?.[source]) {
+            return { ok: false, reason: 'no_source_result', detail: 'page may have changed since extraction, extract again' };
+          }
+          return { ok: false, reason: 'no_source_result' };
+        }
+        const currentUrl = await this.currentTabUrl(tabId);
+        if (data.tabId !== (tabId ?? null) || !urlsEqualIgnoreHash(data.url, currentUrl)) {
+          this.lastDownloadSources[source] = null;
+          return { ok: false, reason: 'no_source_result', detail: 'page changed since extraction, extract again' };
+        }
+        if (!data.complete) {
+          const detail = data.fromCursor
+            ? (source === 'read'
+              ? 'incomplete source: continuation (cursor) results cannot be saved because only the last chunk is stored. Rerun read from the start without cursor, narrowing the target with ref (and/or raising maxLength up to 20000) so the whole result fits in one call, then save.'
+              : 'incomplete source: continuation (cursor) results cannot be saved because only the last page is stored. Rerun extract_table from the start without cursor, narrowing the target with ref (and/or raising maxRows up to 1000 / maxLength up to 20000) so the whole result fits in one call, then save.')
+            : (source === 'read'
+              ? 'incomplete source: read did not reach the end (has cursor), and continuation (cursor) results cannot be saved. Rerun read from the start without cursor, narrowing the target with ref (and/or raising maxLength up to 20000) so the whole result fits in one call, then save.'
+              : 'incomplete source: extract_table did not reach the end or was clipped/rendered_only, and continuation (cursor) results cannot be saved. Rerun extract_table from the start without cursor, narrowing the target with ref (and/or raising maxRows up to 1000 / maxLength up to 20000) so the whole result fits in one call, then save.');
+          return { ok: false, reason: 'incomplete_source', detail };
+        }
+        const content = formatDownloadContent(source, data, format);
+        if (content == null) return { ok: false, reason: 'bad_format' };
+        if (utf8ByteLength(content) > MAX_DOWNLOAD_BYTES) return { ok: false, reason: 'size_limit_exceeded' };
+        return this.cdpController.saveDownload(tabId, {
+          content,
+          format,
+          filename: action.filename,
+        });
+      }
+
       case 'history': {
         const go = String(action.go || '').toLowerCase();
         if (!go) return { ok: false, reason: 'bad_args' };
@@ -2320,6 +2457,7 @@ export class AgentLoop {
             if (!String(error?.message || error).includes('Cannot find a next page in history')) throw error;
             return { ok: false, reason: 'no_history' };
           }
+          this.clearDownloadSources();
           return { ok: true, detail: 'back' };
         }
         if (go === 'forward') {
@@ -2330,10 +2468,12 @@ export class AgentLoop {
             if (!String(error?.message || error).includes('Cannot find a next page in history')) throw error;
             return { ok: false, reason: 'no_history' };
           }
+          this.clearDownloadSources();
           return { ok: true, detail: 'forward' };
         }
         if (go !== 'reload' || !chrome.tabs.reload) return { ok: false, reason: go === 'reload' ? 'tabs_unavailable' : 'bad_history' };
         await chrome.tabs.reload(tabId);
+        this.clearDownloadSources();
         return { ok: true, detail: 'reload' };
       }
 
@@ -2475,6 +2615,7 @@ export class AgentLoop {
           if (!this.isScheduled) await ignoreErrorAsync(() => chrome.tabs.update(next.id, { active: true }));
           this.targetTabId = next.id;
           this.targetWindowId = next.windowId;
+          this.clearDownloadSources();
           await this.deferDebugger(next.id);
           if (!this.isScheduled) await this.ensureAgentTabGroup(next.id);
           return { ok: true, detail: `closed ${id}; switched to ${next.id}` };
@@ -2494,6 +2635,7 @@ export class AgentLoop {
           return { ok: false, reason: 'tabs_unavailable' };
         }
         await chrome.tabs.update(tabId, { url: dest });
+        this.clearDownloadSources();
         return { ok: true };
       }
 

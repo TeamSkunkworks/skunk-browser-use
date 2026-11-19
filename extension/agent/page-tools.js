@@ -1,4 +1,5 @@
 import { ignoreError } from './ignore-error.js';
+import { serializeTableRows } from '../answer-tables.js';
 
 export function textDigest(text) {
   let hash = 2166136261;
@@ -253,6 +254,14 @@ export function publicPageUrl(url) {
 }
 
 export const MAX_PDF_BYTES = 50 * 1024 * 1024;
+export const MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024;
+
+export const DOWNLOAD_MIME_TYPES = Object.freeze({
+  csv: 'text/csv;charset=utf-8',
+  tsv: 'text/tab-separated-values;charset=utf-8',
+  json: 'application/json;charset=utf-8',
+  md: 'text/markdown;charset=utf-8',
+});
 
 export function countPdfPages(pdfString) {
   if (typeof pdfString !== 'string') return 1;
@@ -278,7 +287,8 @@ export function countPdfPages(pdfString) {
   return 1;
 }
 
-export function sanitizePdfFilename(filename, targetTitle = '') {
+export function sanitizeDownloadFilename(filename, extension, targetTitle = '') {
+  const ext = String(extension || '').replace(/^\./, '').toLowerCase();
   let name = String(filename || '').trim();
   if (name) {
     name = name.replace(/[/\\?%*:|"<>]/g, '_').trim();
@@ -292,10 +302,79 @@ export function sanitizePdfFilename(filename, targetTitle = '') {
   if (!name) {
     name = `page-${Date.now()}`;
   }
-  if (!/\.pdf$/i.test(name)) {
-    name += '.pdf';
+  if (ext && !name.toLowerCase().endsWith(`.${ext}`)) {
+    name += `.${ext}`;
   }
   return name;
+}
+
+export function sanitizePdfFilename(filename, targetTitle = '') {
+  return sanitizeDownloadFilename(filename, 'pdf', targetTitle);
+}
+
+export function parseExtractedTableBody(body, { format = 'tsv', hasHeaders = true } = {}) {
+  const text = String(body ?? '');
+  if (format === 'json') {
+    try {
+      const parsed = JSON.parse(text);
+      if (!parsed || !Array.isArray(parsed.rows)) return null;
+      return {
+        headers: hasHeaders && Array.isArray(parsed.headers) ? parsed.headers.map((c) => String(c ?? '')) : null,
+        rows: parsed.rows.map((row) => (Array.isArray(row) ? row.map((c) => String(c ?? '')) : [])),
+      };
+    } catch {
+      return null;
+    }
+  }
+  if (format !== 'tsv') return null;
+  if (!text) return { headers: null, rows: [] };
+  const lines = text.split('\n').map((line) => line.split('\t'));
+  return {
+    headers: hasHeaders ? (lines[0] || null) : null,
+    rows: hasHeaders ? lines.slice(1) : lines,
+  };
+}
+
+export function formatDownloadContent(source, data, format) {
+  const fmt = String(format || '').trim().toLowerCase();
+  if (!['csv', 'tsv', 'json', 'md'].includes(fmt)) return null;
+  if (source === 'extract_table') {
+    const rows = Array.isArray(data?.rows) ? data.rows : [];
+    const headers = Array.isArray(data?.headers) ? data.headers : null;
+    if (fmt === 'csv' || fmt === 'tsv') {
+      return serializeTableRows([...(headers ? [headers] : []), ...rows], fmt === 'csv' ? ',' : '\t');
+    }
+    if (fmt === 'json') {
+      return JSON.stringify({ headers, rows }, null, 2);
+    }
+    const escapeMd = (cell) => String(cell ?? '').replace(/\r\n?/g, '\n').replace(/\n/g, ' ').replace(/\|/g, '\\|');
+    const head = headers || (rows[0] ? rows[0].map(() => '') : null);
+    if (!head) return '';
+    const sep = head.map(() => '---');
+    return [head, sep, ...rows].map((row) => `| ${row.map(escapeMd).join(' | ')} |`).join('\n');
+  }
+  if (source === 'read') {
+    const text = String(data?.text ?? '');
+    if (fmt === 'csv' || fmt === 'tsv') {
+      return serializeTableRows(text.split(/\r?\n/).map((line) => [line]), fmt === 'csv' ? ',' : '\t');
+    }
+    if (fmt === 'json') {
+      return JSON.stringify({ source: 'read', text }, null, 2);
+    }
+    return text;
+  }
+  return null;
+}
+
+export function utf8ByteLength(text) {
+  const value = String(text ?? '');
+  if (typeof TextEncoder !== 'undefined') {
+    return new TextEncoder().encode(value).byteLength;
+  }
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.byteLength(value, 'utf8');
+  }
+  return value.length;
 }
 
 export function decodeBase64Pdf(base64) {
