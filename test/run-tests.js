@@ -20134,6 +20134,36 @@ async function testWorkerSessionDetachClearsWebSocketAndFetch() {
   }
 }
 
+async function testDragFailureReleasesAtLastMove() {
+  const ctl = new CdpController();
+  ctl.isPageHidden = async () => false;
+  const dispatched = [];
+  const failure = new Error('simulated second move failure');
+  let dragMoves = 0;
+  let lastSuccessfulMove = null;
+  ctl.sendCommand = async (_target, method, params) => {
+    if (method === 'Input.dispatchMouseEvent') {
+      if (params.type === 'mouseMoved' && params.buttons === 1) {
+        dragMoves += 1;
+        if (dragMoves === 2) throw failure;
+        lastSuccessfulMove = { x: params.x, y: params.y };
+      }
+      dispatched.push({ ...params });
+    }
+    return {};
+  };
+
+  await assert.rejects(
+    ctl.dispatchDrag({ tabId: 1 }, 40, 40, 300, 200),
+    (error) => error === failure,
+  );
+  assert.ok(lastSuccessfulMove);
+  const released = dispatched.filter((event) => event.type === 'mouseReleased');
+  assert.strictEqual(released.length, 1);
+  assert.deepStrictEqual({ x: released[0].x, y: released[0].y }, lastSuccessfulMove);
+  assert.notDeepStrictEqual({ x: released[0].x, y: released[0].y }, { x: 300, y: 200 });
+}
+
 const TEST_SUITES = [
   ['Frames and manifest', [
     testExternalFrameFingerprintCoverage,
@@ -20408,6 +20438,7 @@ const TEST_SUITES = [
     testModifierBits,
     testSavePdfAction,
     testScrollRefCrossesShadowBoundaries,
+    testDragFailureReleasesAtLastMove,
   ]],
 ];
 

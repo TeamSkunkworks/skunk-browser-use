@@ -4573,13 +4573,21 @@ export class CdpController {
     const endY = Math.round(Number(y2) || 0);
     this.dragIntercept = null;
     await this.sendCommand(target, 'Input.setInterceptDrags', { enabled: true }).catch(logIgnored);
+    let lastX = startX;
+    let lastY = startY;
     const move = async (params) => {
-      if (!hidden) return this.sendCommand(target, 'Input.dispatchMouseEvent', params);
-      await this.sendCommand(target, 'Input.dispatchMouseEvent', params, 50).catch((error) => {
-        if (!error.isCommandTimeout) throw error;
-      });
+      if (hidden) {
+        await this.sendCommand(target, 'Input.dispatchMouseEvent', params, 50).catch((error) => {
+          if (!error.isCommandTimeout) throw error;
+        });
+      } else {
+        await this.sendCommand(target, 'Input.dispatchMouseEvent', params);
+      }
+      // Hidden-tab mouseMoved timeouts are swallowed because Chromium withholds the frame ack even though the pointer still moves, so record the sent position on any non-throwing move.
+      lastX = params.x;
+      lastY = params.y;
     };
-    const release = () => this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: endX, y: endY, button: 'left', clickCount: 1, buttons: 0 });
+    const release = (x, y) => this.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1, buttons: 0 });
     let buttonDown = false;
     try {
       await move({ type: 'mouseMoved', x: startX, y: startY });
@@ -4601,11 +4609,11 @@ export class CdpController {
         }
       }
       buttonDown = false;
-      await release();
+      await release(endX, endY);
       const mode = html5 ? 'html5 drag dispatched' : 'mouse drag only';
       return { ok: true, detail: `dragged to ${endX},${endY} (${mode})` };
     } catch (error) {
-      if (buttonDown) await release().catch(logIgnored);
+      if (buttonDown) await release(lastX, lastY).catch(logIgnored);
       throw error;
     } finally {
       await this.sendCommand(target, 'Input.setInterceptDrags', { enabled: false }).catch(logIgnored);
