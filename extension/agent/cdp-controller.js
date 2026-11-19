@@ -1362,19 +1362,37 @@ export function buildReadTextScript(ref, storedSecretValues = []) {
         }
         return (block ? '\\n' : '') + Array.from(children, (child) => shadowAwareText(child, shown)).join('') + (block ? '\\n' : '');
       }
-      function selectText(selectEl) {
-        if (!selectEl.selectedOptions) return selectEl.value == null ? '' : String(selectEl.value);
+      function maskSelectValue(value) {
+        const raw = String(value || '');
+        if (!raw) return '';
+        if (hasSensitivePlainTextKeyword(raw)) return maskSensitiveText(raw);
+        const digitRuns = raw.match(/\\d+(?:[ ./_,:-]\\d+)*/g) || [];
+        if (digitRuns.some((run) => run.replace(/[ ./_,:-]/g, '').length >= 10)) {
+          return maskSensitiveText(raw);
+        }
+        return raw;
+      }
+      function selectText(selectEl, keepRaw = false) {
+        if (!selectEl.selectedOptions) {
+          const val = selectEl.value == null ? '' : String(selectEl.value);
+          return keepRaw ? val : maskSelectValue(val);
+        }
         return Array.from(selectEl.selectedOptions, (opt) => {
           const label = String(opt.label || opt.text || opt.textContent || '').trim();
+          const val = opt.value == null ? '' : String(opt.value);
+          if (keepRaw) {
+            if (label && val && val !== label) return label + ' (value=' + val + ')';
+            return label || val;
+          }
           const maskedLabel = maskSensitivePlainText(label);
           if (maskedLabel !== label) return maskedLabel;
-          const val = opt.value == null ? '' : String(opt.value);
-          if (label && val && val !== label) return label + ' (value=' + val + ')';
-          return label || val;
+          const maskedVal = maskSelectValue(val);
+          if (label && val && val !== label) return label + ' (value=' + maskedVal + ')';
+          return label || maskedVal;
         }).filter(Boolean).join(', ');
       }
       const text = String(tag === 'SELECT'
-        ? selectText(el)
+        ? selectText(el, sensitive)
         : (tag === 'INPUT' || tag === 'TEXTAREA')
           ? (el.value == null ? '' : el.value)
           : (needsTraversal
@@ -2609,6 +2627,51 @@ export function buildSettleReadScript() {
 
 export function buildSettleStopScript() {
   return settleWatchStopSource();
+}
+
+export function scrubSecretText(text, secretEntries = []) {
+  if (typeof text !== 'string' || !text || !Array.isArray(secretEntries) || !secretEntries.length) return text;
+  const values = [...new Set(
+    secretEntries
+      .map((entry) => (typeof entry === 'string' ? entry : entry?.value))
+      .filter((val) => typeof val === 'string' && val.length > 0),
+  )].sort((a, b) => b.length - a.length);
+  if (!values.length) return text;
+  const pattern = new RegExp(values.map((val) => val.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
+  return text.replace(pattern, (match) => `(filled, ${match.length} chars)`);
+}
+
+export function scrubSnapshotOutput(snapshot, secretEntries = []) {
+  if (!snapshot || typeof snapshot !== 'object' || !Array.isArray(secretEntries) || !secretEntries.length) return snapshot;
+  const scrub = (val) => scrubSecretText(val, secretEntries);
+  const scrubContext = (context) => {
+    if (typeof context === 'string') return scrub(context);
+    if (context && typeof context === 'object' && typeof context.text === 'string') {
+      return { ...context, text: scrub(context.text) };
+    }
+    return context;
+  };
+  const interactiveElements = Array.isArray(snapshot.interactiveElements)
+    ? snapshot.interactiveElements.map((item) => {
+      if (!item || typeof item !== 'object') return item;
+      return {
+        ...item,
+        ...(typeof item.text === 'string' ? { text: scrub(item.text) } : {}),
+        ...(typeof item.value === 'string' ? { value: scrub(item.value) } : {}),
+        ...(typeof item.ariaLabel === 'string' ? { ariaLabel: scrub(item.ariaLabel) } : {}),
+        ...(typeof item.placeholder === 'string' ? { placeholder: scrub(item.placeholder) } : {}),
+        ...(item.context !== undefined ? { context: scrubContext(item.context) } : {}),
+        ...(Array.isArray(item.options) ? { options: item.options.map((opt) => (typeof opt === 'string' ? scrub(opt) : opt)) } : {}),
+      };
+    })
+    : snapshot.interactiveElements;
+  return {
+    ...snapshot,
+    ...(typeof snapshot.title === 'string' ? { title: scrub(snapshot.title) } : {}),
+    ...(typeof snapshot.visibleText === 'string' ? { visibleText: scrub(snapshot.visibleText) } : {}),
+    ...(typeof snapshot.overflowNote === 'string' ? { overflowNote: scrub(snapshot.overflowNote) } : {}),
+    interactiveElements,
+  };
 }
 
 export class CdpController {
@@ -4288,7 +4351,8 @@ export class CdpController {
 
   async readDomSnapshot(scope, options, known = null) {
     const tabId = scope.target.tabId;
-    if (this.storedSecretsByTab.get(tabId)?.size) {
+    const hasSecrets = Boolean(this.storedSecretsByTab.get(tabId)?.size);
+    if (scope.contextId && hasSecrets) {
       const frameUrl = options?.frameUrl || scope.url || await this.frameUrlForScope(scope);
       const storedSecretValues = this.storedSecretValuesForTab(tabId, frameUrl);
       if (storedSecretValues.length) {
@@ -4296,13 +4360,15 @@ export class CdpController {
       }
     }
     const found = known || await this.discoverCustomRoles(scope);
-    if (!found.matches?.length) {
-      const value = await this.evaluate(scope.target, getSnapshotScript(options), { contextId: scope.contextId });
-      if (value && found.signature == null) value.customRoleIncomplete = true;
-      return value;
-    }
-    const value = await this.snapshotWithMatches(scope, options, found.matches);
+    const value = !found.matches?.length
+      ? await this.evaluate(scope.target, getSnapshotScript(options), { contextId: scope.contextId })
+      : await this.snapshotWithMatches(scope, options, found.matches);
     if (value && found.signature == null) value.customRoleIncomplete = true;
+    if (!scope.contextId && hasSecrets && value) {
+      const frameUrl = options?.frameUrl || scope.url || value.url || await this.frameUrlForScope(scope);
+      const scrubSecretValues = this.storedSecretValuesForTab(tabId, frameUrl);
+      if (scrubSecretValues.length) return scrubSnapshotOutput(value, scrubSecretValues);
+    }
     return value;
   }
 
@@ -4592,8 +4658,9 @@ export class CdpController {
   }
 
   async evaluateScoped(target, scopeOptions, expression, scoped, options = {}) {
+    const build = typeof expression === 'function' ? expression : () => expression;
     try {
-      return await this.evaluate(scoped.target, expression, { ...options, contextId: scoped.contextId });
+      return await this.evaluate(scoped.target, await build(scoped), { ...options, contextId: scoped.contextId });
     } catch (err) {
       if (
         !scoped.contextId
@@ -4606,7 +4673,7 @@ export class CdpController {
       }
       const fresh = await this.scopeFor(target, { ...scopeOptions, deadline: options.deadline, signal: options.signal });
       Object.assign(scoped, fresh);
-      return this.evaluate(fresh.target, expression, { ...options, contextId: fresh.contextId });
+      return this.evaluate(fresh.target, await build(fresh), { ...options, contextId: fresh.contextId });
     }
   }
 
@@ -4687,7 +4754,6 @@ export class CdpController {
       } else {
         await this.sendCommand(target, 'Input.dispatchMouseEvent', params);
       }
-      // Hidden-tab mouseMoved timeouts are swallowed because Chromium withholds the frame ack even though the pointer still moves, so record the sent position on any non-throwing move.
       lastX = params.x;
       lastY = params.y;
     };
@@ -5101,10 +5167,15 @@ export class CdpController {
     const hasSecrets = Boolean(this.storedSecretsByTab.get(target.tabId)?.size);
     const blocks = [];
     const { unread, uncertainBlankCount = 0, results = [] } = await this.eachChildFrame(target, { filter: readableFrameUrl, timeoutMs: FRAME_READ_TIMEOUT_MS }, async (scope, meta) => {
-      const frameUrl = hasSecrets ? (meta.url || await this.frameUrlForScope(scope)) : '';
-      const storedSecretValues = hasSecrets ? this.storedSecretValuesForTab(target.tabId, frameUrl) : [];
+      const useSecrets = hasSecrets && Boolean(scope.contextId);
+      const frameUrl = useSecrets ? (meta.url || await this.frameUrlForScope(scope)) : '';
+      const storedSecretValues = useSecrets ? this.storedSecretValuesForTab(target.tabId, frameUrl) : [];
       const read = await this.evaluate(scope.target, buildReadTextScript(undefined, storedSecretValues), { contextId: scope.contextId });
-      const body = String(read?.text || '').trim();
+      let body = String(read?.text || '').trim();
+      if (hasSecrets && !scope.contextId && body) {
+        const scrubUrl = meta.url || await this.frameUrlForScope(scope);
+        body = scrubSecretText(body, this.storedSecretValuesForTab(target.tabId, scrubUrl));
+      }
       return body ? frameTextBlock(meta.url, body) : '';
     });
     for (const item of results) {
@@ -5117,9 +5188,9 @@ export class CdpController {
   async readText(tabId, { ref, cursor, maxLength, frameId, sessionId } = {}) {
     return this.withSession(tabId, async (target) => {
       const hasSecrets = Boolean(this.storedSecretsByTab.get(tabId)?.size);
-      let expression;
+      let baseExpression;
       try {
-        expression = buildReadTextScript(ref);
+        baseExpression = buildReadTextScript(ref);
       } catch (_) {
         return { ok: false, reason: 'bad_ref' };
       }
@@ -5131,13 +5202,18 @@ export class CdpController {
         if (err?.isDialogOpened) throw err;
         return { ok: false, reason: 'not_found' };
       }
-      if (hasSecrets) {
-        const frameUrl = await this.frameUrlForScope(scoped);
-        expression = buildReadTextScript(ref, this.storedSecretValuesForTab(tabId, frameUrl));
-      }
-      const raw = await this.evaluateScoped(target, scopeOptions, expression, scoped);
+      const buildExpression = async (scope) => {
+        if (!hasSecrets || !scope.contextId) return baseExpression;
+        const frameUrl = await this.frameUrlForScope(scope);
+        return buildReadTextScript(ref, this.storedSecretValuesForTab(tabId, frameUrl));
+      };
+      const raw = await this.evaluateScoped(target, scopeOptions, buildExpression, scoped);
       if (!raw?.ok) return { ok: false, reason: raw?.reason || 'not_found' };
       let text = String(raw.text ?? '');
+      if (hasSecrets && !scoped.contextId && text) {
+        const frameUrl = await this.frameUrlForScope(scoped);
+        text = scrubSecretText(text, this.storedSecretValuesForTab(tabId, frameUrl));
+      }
       if (ref && (frameId || sessionId)) {
         text = redactSensitiveBodyText(text);
       }
@@ -5418,17 +5494,35 @@ export class CdpController {
     return this.withSession(tabId, async (target) => {
       const hasSecrets = Boolean(this.storedSecretsByTab.get(tabId)?.size);
       const scoped = await this.scopeFor(target);
-      const mainUrl = hasSecrets ? await this.frameUrlForScope(scoped) : '';
-      const script = buildFindScript(query, hasSecrets ? this.storedSecretValuesForTab(tabId, mainUrl) : []);
-      let result = await this.evaluateScoped(target, {}, script, scoped);
+      const buildScript = async (scope) => {
+        if (!hasSecrets || !scope.contextId) return buildFindScript(query, []);
+        const url = await this.frameUrlForScope(scope);
+        return buildFindScript(query, this.storedSecretValuesForTab(tabId, url));
+      };
+      let result = await this.evaluateScoped(target, {}, buildScript, scoped);
+      let matchedChildFrame = null;
       if (!result?.ok && result?.reason !== 'empty') {
         const frameScript = hasSecrets
-          ? async (scope, meta) => buildFindScript(query, this.storedSecretValuesForTab(tabId, meta.url || await this.frameUrlForScope(scope)))
-          : script;
-        result = await this.findInChildFrames(target, frameScript) || result;
+          ? async (scope, meta) => {
+            const url = meta.url || await this.frameUrlForScope(scope);
+            matchedChildFrame = { scope, url };
+            return buildFindScript(query, scope.contextId ? this.storedSecretValuesForTab(tabId, url) : []);
+          }
+          : buildFindScript(query, []);
+        const childResult = await this.findInChildFrames(target, frameScript);
+        if (childResult) result = childResult;
+        else matchedChildFrame = null;
       }
       if (!result?.ok) return { ok: false, reason: result?.reason || 'not_found' };
-      const text = result.text || '';
+      let text = result.text || '';
+      if (hasSecrets && text) {
+        if (matchedChildFrame && !matchedChildFrame.scope?.contextId) {
+          text = scrubSecretText(text, this.storedSecretValuesForTab(tabId, matchedChildFrame.url));
+        } else if (!matchedChildFrame && !scoped.contextId) {
+          const url = await this.frameUrlForScope(scoped);
+          text = scrubSecretText(text, this.storedSecretValuesForTab(tabId, url));
+        }
+      }
       if (result.blocked) return { ok: true, detail: `found "${text}" - blocked by inert content or an open modal dialog, so it is not listed in the next observation` };
       if (!result.listed) return { ok: true, detail: `found "${text}" - scrolled into view` };
       this.cachedSnapshot = null;

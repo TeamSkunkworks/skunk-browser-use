@@ -6770,6 +6770,137 @@ async function testPageReading() {
     '카드번호 (filled, 19 chars)',
     'select read masks sensitive card option label and omits value',
   );
+  const sensitiveValueSelect = {
+    tagName: 'SELECT',
+    value: '계좌번호: 110-123-456789',
+    selectedOptions: [{ value: '계좌번호: 110-123-456789', label: 'Bank' }],
+    getAttribute(name) { return name === 'data-agy-ref' ? '5' : null; },
+  };
+  assert.strictEqual(
+    new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(sensitiveValueSelect)).text,
+    'Bank (value=(filled, 20 chars))',
+    'select read masks option value containing a sensitive keyword',
+  );
+  const digitCardValueSelect = {
+    tagName: 'SELECT',
+    value: '1234567890123456',
+    selectedOptions: [{ value: '1234567890123456', label: 'Visa' }],
+    getAttribute(name) { return name === 'data-agy-ref' ? '5' : null; },
+  };
+  assert.strictEqual(
+    new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(digitCardValueSelect)).text,
+    'Visa (value=(filled, 16 chars))',
+    'select read masks long digit-only option value',
+  );
+  const formattedAccountValueSelect = {
+    tagName: 'SELECT',
+    value: '110-123-456789',
+    selectedOptions: [{ value: '110-123-456789', label: 'Bank' }],
+    getAttribute(name) { return name === 'data-agy-ref' ? '5' : null; },
+  };
+  assert.strictEqual(
+    new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(formattedAccountValueSelect)).text,
+    'Bank (value=(filled, 14 chars))',
+    'select read masks formatted account-like option value',
+  );
+  const ordinaryNumericSelect = {
+    tagName: 'SELECT',
+    value: 'kr',
+    selectedOptions: [
+      { value: 'kr', label: 'Country' },
+      { value: '2', label: 'Two' },
+      { value: '2026-11-19', label: 'Today' },
+      { value: 'a=b', label: 'KeyValue' },
+      { value: '123456789', label: 'Nine' },
+      { value: '1234567890', label: 'Ten' },
+    ],
+    getAttribute(name) { return name === 'data-agy-ref' ? '5' : null; },
+  };
+  assert.strictEqual(
+    new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(ordinaryNumericSelect)).text,
+    'Country (value=kr), Two (value=2), Today (value=2026-11-19), KeyValue (value=a=b), Nine (value=123456789), Ten (value=(filled, 10 chars))',
+    'select read keeps ordinary short/9-digit/key-value values visible and masks 10+ digit boundary',
+  );
+  const equalsSegmentSelect = {
+    tagName: 'SELECT',
+    value: 'x=계좌번호: 110-123-456789',
+    selectedOptions: [
+      { value: 'x=계좌번호: 110-123-456789', label: 'Bank' },
+      { value: 'card=1234567890123456', label: 'Visa' },
+    ],
+    getAttribute(name) { return name === 'data-agy-ref' ? '5' : null; },
+  };
+  assert.strictEqual(
+    new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(equalsSegmentSelect)).text,
+    'Bank (value=(filled, 22 chars)), Visa (value=(filled, 21 chars))',
+    'select read masks values with sensitive keywords or 10+ digit runs after =',
+  );
+  const delimitedValueCases = [
+    ['ko 계좌번호 110-123-456789', 'Bank', 'Bank (value=(filled, 22 chars))'],
+    ['opt:계좌번호: 110-123-456789', 'Bank', 'Bank (value=(filled, 24 chars))'],
+    ['x-계좌번호: 110-123-456789', 'Bank', 'Bank (value=(filled, 22 chars))'],
+    ['bank_계좌번호: 110-123-456789', 'Bank', 'Bank (value=(filled, 25 chars))'],
+    ['[계좌번호] 110-123-456789', 'Bank', 'Bank (value=(filled, 21 chars))'],
+    ['card:1234567890123456', 'Visa', 'Visa (value=(filled, 21 chars))'],
+    ['id-1234567890123456', 'Visa', 'Visa (value=(filled, 19 chars))'],
+    ['1234567890123456-A', 'Visa', 'Visa (value=(filled, 18 chars))'],
+    ['x-pin:1234', 'Option', 'Option (value=(filled, 10 chars))'],
+    ['4111.1111.1111.1111', 'Visa', 'Visa (value=(filled, 19 chars))'],
+    ['4111/1111/1111/1111', 'Visa', 'Visa (value=(filled, 19 chars))'],
+    ['4111_1111_1111_1111', 'Visa', 'Visa (value=(filled, 19 chars))'],
+    ['4111,1111,1111,1111', 'Visa', 'Visa (value=(filled, 19 chars))'],
+    ['4111:1111:1111:1111', 'Visa', 'Visa (value=(filled, 19 chars))'],
+  ];
+  for (const [value, label, expected] of delimitedValueCases) {
+    const delimitedSelect = {
+      tagName: 'SELECT',
+      value,
+      selectedOptions: [{ value, label }],
+      getAttribute(name) { return name === 'data-agy-ref' ? '5' : null; },
+    };
+    assert.strictEqual(
+      new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(delimitedSelect)).text,
+      expected,
+      `select read masks delimited sensitive value ${value}`,
+    );
+  }
+  const nonSensitiveKeywordSelect = {
+    tagName: 'SELECT',
+    value: 'express',
+    selectedOptions: [
+      { value: 'express', label: 'Express (2-day)' },
+      { value: 'shipping', label: 'Shipping' },
+      { value: 'opt-pinned', label: 'Pinned' },
+      { value: '계좌이체', label: 'Transfer' },
+      { value: '암호화 방식', label: 'Cipher' },
+      { value: '만료일순', label: 'Sort' },
+      { value: '유효기간 무제한', label: 'Term' },
+      { value: '인증 코드 받기', label: 'Verify' },
+      { value: '2026.11.19', label: 'DotDate' },
+      { value: '2026/11/19', label: 'SlashDate' },
+    ],
+    getAttribute(name) { return name === 'data-agy-ref' ? '5' : null; },
+  };
+  assert.strictEqual(
+    new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(nonSensitiveKeywordSelect)).text,
+    'Express (2-day) (value=express), Shipping (value=shipping), Pinned (value=opt-pinned), Transfer (value=계좌이체), Cipher (value=암호화 방식), Sort (value=만료일순), Term (value=유효기간 무제한), Verify (value=인증 코드 받기), DotDate (value=2026.11.19), SlashDate (value=2026/11/19)',
+    'select read keeps ordinary values with keyword substrings and short dot/slash numbers visible',
+  );
+  const sensitivePinSelect = {
+    tagName: 'SELECT',
+    value: '1234567890123456',
+    selectedOptions: [{ value: '1234567890123456', label: 'Visa' }],
+    getAttribute(name) {
+      if (name === 'data-agy-ref') return '5';
+      if (name === 'name') return 'pin';
+      return null;
+    },
+  };
+  assert.strictEqual(
+    new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(sensitivePinSelect)).text,
+    '(filled, 29 chars)',
+    'sensitive select read reports original unmasked length',
+  );
   const button = {
     tagName: 'BUTTON',
     value: 'ignored',
