@@ -22884,6 +22884,27 @@ async function testAgentLoopResultSchemaRetryAndSecrets() {
     assert.strictEqual(latestMetrics.totals.modelMs, 10);
     assert.ok(latestMetrics.totals.queryMs >= 0);
 
+    const plainStepLogs = [];
+    const loopWithoutSchema = new AgentLoop({
+      cdpController: fakeCdp,
+      onStepLog: (entry) => plainStepLogs.push(entry),
+      onStatusChange: () => {},
+    });
+    loopWithoutSchema.openedTabsLeftNotice = async () => '이번 실행이 연 탭 1개가 남아 있어요.';
+    const plainResult = await loopWithoutSchema.start({
+      goal: 'Plain run',
+      targetTabId: 1,
+      bridgeClient: {
+        async queryAction() {
+          return { success: true, action: { action: 'done', message: 'plain answer' } };
+        },
+      },
+    });
+    assert.strictEqual(plainResult.success, true);
+    assert.strictEqual(plainResult.message, 'plain answer\n\n이번 실행이 연 탭 1개가 남아 있어요.');
+    assert.strictEqual('notice' in plainResult, false);
+    assert.strictEqual('notice' in plainStepLogs.at(-1), false);
+
     const loopBadSchema = new AgentLoop({ cdpController: fakeCdp });
     await assert.rejects(
       () => loopBadSchema.start({ goal: 'x', targetTabId: 1, resultSchema: { fields: {} }, bridgeClient: { async queryAction() {} } }),
@@ -22957,6 +22978,29 @@ async function testAgentLoopResultSchemaRetryAbortAndError() {
     assert.strictEqual(failedRespFallback.success, true);
     assert.strictEqual(failedRespFallback.message, 'bad');
     assert.strictEqual(failedRespFallback.structured.ok, false);
+
+    let budgetCalls = 0;
+    const loopBudgetExhausted = new AgentLoop({ cdpController: fakeCdp, onStepLog: () => {}, onStatusChange: () => {} });
+    const budgetFallback = await loopBudgetExhausted.start({
+      goal: 'Extract title',
+      targetTabId: 1,
+      maxTokens: 10,
+      resultSchema: schema,
+      bridgeClient: {
+        async queryAction() {
+          budgetCalls += 1;
+          return {
+            success: true,
+            action: { action: 'done', message: 'bad' },
+            usage: { totalTokens: 15 },
+          };
+        },
+      },
+    });
+    assert.strictEqual(budgetCalls, 1);
+    assert.strictEqual(budgetFallback.success, true);
+    assert.strictEqual(budgetFallback.message, 'bad');
+    assert.strictEqual(budgetFallback.structured.ok, false);
 
     let pauseCalls = 0;
     const statuses = [];

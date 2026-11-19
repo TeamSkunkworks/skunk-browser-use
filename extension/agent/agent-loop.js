@@ -1442,13 +1442,14 @@ export class AgentLoop {
           await this.releaseDebugger();
           await this.closeUnactivatedOwnedTabs();
           const leftNotice = await this.openedTabsLeftNotice();
+          const schemaNotice = leftNotice && this.resultSchema ? leftNotice : '';
           const finalAnswer = leftNotice && !this.resultSchema ? `${answer}\n\n${leftNotice}` : answer;
           this.onStepLog({
             step: this.currentStep,
             url: snapshot.url,
             action: 'done',
             message: finalAnswer,
-            ...(leftNotice ? { notice: leftNotice } : {}),
+            ...(schemaNotice ? { notice: schemaNotice } : {}),
             followups,
             ...(structured !== undefined ? { structured } : {}),
             reason: finalAnswer,
@@ -1464,7 +1465,7 @@ export class AgentLoop {
           return {
             success: true,
             message: finalAnswer,
-            ...(leftNotice ? { notice: leftNotice } : {}),
+            ...(schemaNotice ? { notice: schemaNotice } : {}),
             ...(structured !== undefined ? { structured } : {}),
             replayPath: savedPath,
           };
@@ -2186,6 +2187,7 @@ export class AgentLoop {
       followups: undefined,
       thought: '',
     };
+    if (this.tokenBudgetReason()) return fallback;
     const queryAbortController = new AbortController();
     this.turnAbortController = queryAbortController;
     const queryStartedAt = Date.now();
