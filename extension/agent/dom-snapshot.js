@@ -652,6 +652,29 @@ export function maskSensitiveText(text) {
   return `(filled, ${text.length} chars)`;
 }
 
+const DATE_TIME_VALUE_RE = /^(?:\d{4}([-/.])(?:0?[1-9]|1[0-2])\1(?:0?[1-9]|[12]\d|3[01])(?:[Tt ](?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,9})?)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?)?|(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,9})?)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?)$/;
+
+export function hasLongDigitRun(value) {
+  const trimmed = String(value || '').trim();
+  if (DATE_TIME_VALUE_RE.test(trimmed)) return false;
+  const digitRuns = trimmed.match(/\d+(?:[ ./_,:-]\d+)*/g) || [];
+  return digitRuns.some((run) => run.replace(/[ ./_,:-]/g, '').length >= 10);
+}
+
+export function maskSelectValue(value) {
+  const raw = String(value || '');
+  if (!raw) return '';
+  if (hasSensitivePlainTextKeyword(raw) || hasLongDigitRun(raw)) {
+    return maskSensitiveText(raw);
+  }
+  return raw;
+}
+
+export function maskSelectOptionLabel(label) {
+  const plainMasked = maskSensitivePlainText(label);
+  return hasLongDigitRun(plainMasked) ? maskSensitiveText(plainMasked) : plainMasked;
+}
+
 const SENSITIVE_LATIN_KEYWORDS = String.raw`social[\s_-]+security[\s_-]+number|one[\s_-]*time[\s_-]*code|(?:credit|debit)[\s_-]*card|card[\s_-]*(?:number|no|num|exp(?:iry|iration)?|cvc|cvv|code)|security[\s_-]*code|account[\s_-]*(?:number|no|num)|driver[\s_-]*license|passport(?:[\s_-]*(?:number|no|num))?|exp(?:iry|iration|ire)?[\s_-]*(?:date|month|year)?|mot[\s_-]+de[\s_-]+passe|contraseña|passwort|kennwort|password|passwd|passcode|pwd|otp|pin|cvc|cvv|iban|rrn|ssn`;
 const SENSITIVE_KOREAN_VALUE_KEYWORDS = String.raw`비밀번호|패스워드|비번|인증[ \t]*번호|카드[ \t]*번호|계좌[ \t]*번호|주민(?:[ \t]*등록)?[ \t]*번호|외국인[ \t]*등록[ \t]*번호|운전[ \t]*면허[ \t]*번호|여권[ \t]*번호`;
 const SENSITIVE_CJK_KEYWORDS = String.raw`密码|密碼|パスワード`;
@@ -1222,7 +1245,7 @@ export function areaLayoutHelpersSource() {
 }
 
 export function labelHelpersSource(secretValues = []) {
-  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, pseudoTextOf, hiddenStyle, parentNodeOf, childNodesOf, hiddenElement, skippedElement, visibilityHidden, isEmbeddedValueControl, flatTextOf, nameContentOf, nameTextOf, nodeLabel, labelScope, accessibleName, accessibleNameOf, sensitiveFieldFlags, isDesignModeEditor, isEditableElement, isValueControl, isActionControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, secretFieldIdentity, matchesSecretFieldIdentity, matchesStoredSecret, sensitiveValueFlags, isSensitiveValue, sensitiveControlFlags, isSensitiveValueControl, sensitiveTextAncestorFlags, hasInheritedSensitiveAncestor, hasSensitivePlainTextKeyword, maskSensitiveText, maskSensitivePlainText, resolvedHrefOf, resolvedFormActionOf, imageMapHostOf, areaRectOf, elementRectOf];
+  const fns = [stripPrivateUse, asText, skippedTag, svgTitle, computedStyleOf, pseudoTextOf, hiddenStyle, parentNodeOf, childNodesOf, hiddenElement, skippedElement, visibilityHidden, isEmbeddedValueControl, flatTextOf, nameContentOf, nameTextOf, nodeLabel, labelScope, accessibleName, accessibleNameOf, sensitiveFieldFlags, isDesignModeEditor, isEditableElement, isValueControl, isActionControl, ownSensitiveValueFlags, isSingleCharacterInput, isSensitiveInputGroup, secretFieldIdentity, matchesSecretFieldIdentity, matchesStoredSecret, sensitiveValueFlags, isSensitiveValue, sensitiveControlFlags, isSensitiveValueControl, sensitiveTextAncestorFlags, hasInheritedSensitiveAncestor, hasSensitivePlainTextKeyword, maskSensitiveText, maskSensitivePlainText, hasLongDigitRun, maskSelectValue, maskSelectOptionLabel, resolvedHrefOf, resolvedFormActionOf, imageMapHostOf, areaRectOf, elementRectOf];
   return [
     textHelpersSource(),
     `const SECRET_INPUT_ATTRIBUTE = ${JSON.stringify(SECRET_INPUT_ATTRIBUTE)};`,
@@ -1231,6 +1254,7 @@ export function labelHelpersSource(secretValues = []) {
     `const SENSITIVE_CJK_KEYWORDS = ${JSON.stringify(SENSITIVE_CJK_KEYWORDS)};`,
     `const SENSITIVE_PLAIN_TEXT_KEYWORDS = ${JSON.stringify(SENSITIVE_PLAIN_TEXT_KEYWORDS)};`,
     `const SECRET_VALUE_MIN_LENGTH = ${JSON.stringify(SECRET_VALUE_MIN_LENGTH)};`,
+    `const DATE_TIME_VALUE_RE = ${DATE_TIME_VALUE_RE};`,
     `const storedSecretValues = ${secretValues.length ? JSON.stringify(secretValues) : 'null'};`,
     fns.map((fn) => fn.toString()).join('\n'),
   ].join('\n');
@@ -1688,13 +1712,16 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
           if (shown.length >= 8) break;
           if (!shown.includes(opt)) shown.push(opt);
         }
-        options = all.filter((opt) => shown.includes(opt)).map((opt) => asText(String(opt.label || opt.text || opt.value || '')));
+        const optionText = (opt) => {
+          if (sensitive) return maskSensitiveText(asText(String(opt.label || opt.text || opt.value || '')));
+          const label = asText(String(opt.label || opt.text || ''));
+          return label ? maskSelectOptionLabel(label) : maskSelectValue(asText(String(opt.value || '')));
+        };
+        options = all.filter((opt) => shown.includes(opt)).map(optionText);
         optionCount = all.length;
-        selectedValue = selected.map((opt) => opt.label || opt.text || opt.value || '').join('|');
-        if (sensitive) {
-          options = options.map(maskSensitiveText);
-          selectedValue = maskSensitiveText(selectedValue);
-        }
+        selectedValue = sensitive
+          ? maskSensitiveText(selected.map((opt) => opt.label || opt.text || opt.value || '').join('|'))
+          : selected.map(optionText).join('|');
       }
       let value = tag === 'select' ? selectedValue : (tag === 'input' || tag === 'textarea' || isValueControl(el)) ? text : '';
       let min;

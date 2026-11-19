@@ -7270,6 +7270,38 @@ run('select 요소의 read { ref }는 날짜·시간 옵션 값과 라벨을 그
     assert.ok(cardWithTimeRead.detail.endsWith('\n(filled, 19 chars)'), cardWithTimeRead.detail);
   }));
 
+run('일반 select의 snapshot options와 selectedValue도 10자리 이상 숫자를 마스킹하고 날짜·시간과 일반 옵션은 유지한다 (#1124)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <select id="mixed" aria-label="Choice">
+        <option value="4111111111111111" selected>4111111111111111</option>
+        <option value="2026-11-19 10:00">2026-11-19 10:00</option>
+        <option value="normal">Normal</option>
+      </select>
+      <select id="empty-label" aria-label="Slot">
+        <option value="4111-1111-1111-1111" selected></option>
+        <option value="2026-11-19 10:00"></option>
+      </select>
+    `);
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const mixed = snapshot.interactiveElements.find((el) => el.id === 'mixed');
+    assert.ok(mixed, JSON.stringify(snapshot.interactiveElements));
+    assert.equal(mixed.value, '(filled, 16 chars)');
+    assert.deepEqual(mixed.options, ['(filled, 16 chars)', '2026-11-19 10:00', 'Normal']);
+
+    const emptyLabel = snapshot.interactiveElements.find((el) => el.id === 'empty-label');
+    assert.ok(emptyLabel, JSON.stringify(snapshot.interactiveElements));
+    assert.equal(emptyLabel.value, '(filled, 19 chars)');
+    assert.deepEqual(emptyLabel.options, ['(filled, 19 chars)', '2026-11-19 10:00']);
+
+    const formatted = formatObservationLines(snapshot.interactiveElements);
+    assert.ok(!formatted.includes('4111111111111111'), formatted);
+    assert.ok(!formatted.includes('4111-1111-1111-1111'), formatted);
+    assert.ok(formatted.includes('2026-11-19 10:00'), formatted);
+    assert.ok(formatted.includes('Normal'), formatted);
+  }));
+
 run('scroll { ref }가 슬롯된 라이트 DOM 요소에서 shadow 안의 스크롤러를 움직이고 창은 유지한다 (#825)', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent(`
