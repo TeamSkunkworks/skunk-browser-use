@@ -7446,6 +7446,108 @@ async function testObservationGaps() {
     'distinct query-parameterized OOPIF iframe documents are not collapsed by redacted URL',
   );
 
+  listener({ tabId: 12 }, 'Target.attachedToTarget', {
+    sessionId: 'oopif-scope',
+    targetInfo: { type: 'iframe', url: 'https://widget.example/embed' },
+  });
+  const logsBeforeOopifScope = cdp.networkLogs.length;
+  cdp.lastNetAt = 0;
+  for (const [requestId, type, url] of [
+    ['oopif-img', 'Image', 'https://widget.example/pixel.png'],
+    ['oopif-script', 'Script', 'https://widget.example/sdk.js'],
+    ['oopif-ping', 'Ping', 'https://widget.example/beacon'],
+  ]) {
+    listener({ tabId: 12, sessionId: 'oopif-scope' }, 'Network.requestWillBeSent', {
+      requestId,
+      type,
+      request: { method: type === 'Ping' ? 'POST' : 'GET', url },
+    });
+    listener({ tabId: 12, sessionId: 'oopif-scope' }, 'Network.responseReceived', {
+      requestId,
+      type,
+      response: { url, status: 200 },
+    });
+  }
+  listener({ tabId: 12, sessionId: 'oopif-scope' }, 'Network.loadingFinished', { requestId: 'oopif-img' });
+  listener({ tabId: 12, sessionId: 'oopif-scope' }, 'Network.loadingFailed', {
+    requestId: 'oopif-script',
+    errorText: 'net::ERR_ABORTED',
+  });
+  listener({ tabId: 12, sessionId: 'oopif-scope' }, 'Network.loadingFinished', { requestId: 'oopif-ping' });
+  listener({ tabId: 12, sessionId: 'oopif-scope' }, 'Network.loadingFailed', {
+    requestId: 'oopif-unseen-img',
+    errorText: 'net::ERR_FAILED',
+  });
+  assert.strictEqual(cdp.networkLogs.length, logsBeforeOopifScope, 'OOPIF image/script/beacon requests are excluded from networkLogs');
+  assert.strictEqual(cdp.inflight, 0, 'OOPIF image/script/beacon requests do not change inflight');
+  assert.strictEqual(cdp.blockingRequestCount({ since: 0, now: Date.now() }), 0, 'OOPIF image/script/beacon requests do not block settle');
+  assert.strictEqual(cdp.lastNetAt, 0, 'OOPIF ignored requests and their completions do not update lastNetAt');
+
+  for (const [requestId, type, url] of [
+    ['oopif-doc', 'Document', 'https://widget.example/page'],
+    ['oopif-xhr', 'XHR', 'https://widget.example/xhr'],
+    ['oopif-fetch', 'Fetch', 'https://widget.example/fetch'],
+  ]) {
+    listener({ tabId: 12, sessionId: 'oopif-scope' }, 'Network.requestWillBeSent', {
+      requestId,
+      type,
+      request: { method: 'GET', url },
+    });
+  }
+  assert.strictEqual(cdp.inflight, 3, 'OOPIF Document/XHR/Fetch requests count toward inflight');
+  assert.strictEqual(cdp.blockingRequestCount({ since: 0, now: Date.now() }), 3, 'OOPIF Document/XHR/Fetch requests count toward settle');
+  assert.ok(cdp.lastNetAt > 0, 'OOPIF Document/XHR/Fetch requests update lastNetAt');
+  for (const [requestId, type, url] of [
+    ['oopif-doc', 'Document', 'https://widget.example/page'],
+    ['oopif-xhr', 'XHR', 'https://widget.example/xhr'],
+    ['oopif-fetch', 'Fetch', 'https://widget.example/fetch'],
+  ]) {
+    listener({ tabId: 12, sessionId: 'oopif-scope' }, 'Network.responseReceived', {
+      requestId,
+      type,
+      response: { url, status: 200 },
+    });
+    listener({ tabId: 12, sessionId: 'oopif-scope' }, 'Network.loadingFinished', { requestId });
+  }
+  assert.strictEqual(cdp.inflight, 0, 'OOPIF Document/XHR/Fetch completions restore inflight to 0');
+  for (const url of ['https://widget.example/page', 'https://widget.example/xhr', 'https://widget.example/fetch']) {
+    assert.ok(cdp.networkLogs.some((row) => row.url === url && row.status === 200), `OOPIF ${url} recorded in networkLogs`);
+  }
+
+  cdp.lastNetAt = 0;
+  listener({ tabId: 12, sessionId: 'oopif-scope' }, 'Network.requestWillBeSent', {
+    requestId: 'oopif-sse',
+    type: 'EventSource',
+    request: { method: 'GET', url: 'https://widget.example/events' },
+  });
+  listener({ tabId: 12, sessionId: 'oopif-scope' }, 'Network.webSocketCreated', {
+    requestId: 'oopif-ws',
+    url: 'wss://widget.example/ws',
+  });
+  assert.strictEqual(cdp.blockingRequestCount({ since: 0, now: Date.now() }), 0, 'OOPIF EventSource/WebSocket do not block settle');
+  assert.strictEqual(cdp.lastNetAt, 0, 'OOPIF EventSource/WebSocket do not update lastNetAt');
+  assert.ok(cdp.networkLogs.some((row) => row.url === 'https://widget.example/events'), 'OOPIF EventSource recorded in networkLogs');
+  assert.ok(cdp.networkLogs.some((row) => row.method === 'WS' && row.url === 'wss://widget.example/ws'), 'OOPIF WebSocket recorded in networkLogs');
+  listener({ tabId: 12, sessionId: 'oopif-scope' }, 'Network.loadingFinished', { requestId: 'oopif-sse' });
+  listener({ tabId: 12, sessionId: 'oopif-scope' }, 'Network.webSocketClosed', { requestId: 'oopif-ws' });
+  assert.strictEqual(cdp.inflight, 0);
+
+  listener({ tabId: 12 }, 'Network.requestWillBeSent', {
+    requestId: 'top-img',
+    type: 'Image',
+    request: { method: 'GET', url: 'https://example.com/hero.png' },
+  });
+  assert.strictEqual(cdp.inflight, 1, 'top-frame Image request still counts toward inflight');
+  assert.strictEqual(cdp.blockingRequestCount({ since: 0, now: Date.now() }), 1, 'top-frame Image request still counts toward settle');
+  listener({ tabId: 12 }, 'Network.responseReceived', {
+    requestId: 'top-img',
+    type: 'Image',
+    response: { url: 'https://example.com/hero.png', status: 200 },
+  });
+  listener({ tabId: 12 }, 'Network.loadingFinished', { requestId: 'top-img' });
+  assert.strictEqual(cdp.inflight, 0);
+  assert.ok(cdp.networkLogs.some((row) => row.url === 'https://example.com/hero.png' && row.status === 200), 'top-frame Image still recorded in networkLogs');
+
   listener({ tabId: 12 }, 'Network.requestWillBeSent', {
     requestId: 'req-1',
     request: { method: 'GET', url: 'https://example.com/save' },
