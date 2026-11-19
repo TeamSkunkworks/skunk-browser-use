@@ -7101,6 +7101,36 @@ run('select 요소의 read { ref }는 value 대신 선택된 옵션의 보이는
     assert.ok(emptyRead.detail.endsWith('\n'), emptyRead.detail);
   }));
 
+run('select 요소의 read { ref }는 (value=...) 안의 민감 키워드와 긴 숫자열을 마스킹하고 일반 값은 유지한다 (#1070)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <select id="bank" aria-label="Bank">
+        <option value="계좌번호: 110-123-456789" selected>Bank</option>
+      </select>
+      <select id="visa" aria-label="Card">
+        <option value="1234567890123456" selected>Visa</option>
+      </select>
+      <select id="qty" aria-label="Quantity">
+        <option value="2" selected>Two</option>
+      </select>
+    `);
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const refById = (id) => snapshot.interactiveElements.find((el) => el.id === id)?.ref;
+
+    const bankRead = await ctl.readText(TAB_ID, { ref: refById('bank') });
+    assert.equal(bankRead.ok, true, JSON.stringify(bankRead));
+    assert.ok(bankRead.detail.endsWith('\nBank (value=(filled, 20 chars))'), bankRead.detail);
+
+    const visaRead = await ctl.readText(TAB_ID, { ref: refById('visa') });
+    assert.equal(visaRead.ok, true, JSON.stringify(visaRead));
+    assert.ok(visaRead.detail.endsWith('\nVisa (value=(filled, 16 chars))'), visaRead.detail);
+
+    const qtyRead = await ctl.readText(TAB_ID, { ref: refById('qty') });
+    assert.equal(qtyRead.ok, true, JSON.stringify(qtyRead));
+    assert.ok(qtyRead.detail.endsWith('\nTwo (value=2)'), qtyRead.detail);
+  }));
+
 run('scroll { ref }가 슬롯된 라이트 DOM 요소에서 shadow 안의 스크롤러를 움직이고 창은 유지한다 (#825)', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent(`
@@ -7583,5 +7613,96 @@ run('읽지 못한 교차 출처 iframe의 overflowNote와 페이지 지문에 �
     } finally {
       ctl.readDomSnapshot = readDomSnapshot;
     }
+  }),
+);
+
+run('scroll { ref }가 바닥에 닿은 안쪽 스크롤러를 건너뛰고 바깥 스크롤러를 움직인다 (#1073)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <body style="margin:0;height:4000px">
+        <div style="height:500px">상단 여백</div>
+        <div id="outer-scroller" style="height:220px;overflow:auto">
+          <div id="inner-scroller" style="height:120px;overflow:auto">
+            <div style="height:500px">위쪽 채움</div>
+            <button id="inner-btn" type="button">안쪽 버튼</button>
+          </div>
+          <div style="height:1200px">바깥 채움</div>
+        </div>
+        <script>
+          document.getElementById('inner-scroller').scrollTop = 10000;
+        </script>
+      </body>
+    `);
+    await page.evaluate(() => window.scrollTo(0, 500));
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const btn = snapshot.interactiveElements.find((el) => el.id === 'inner-btn');
+    assert.ok(btn, JSON.stringify(snapshot.interactiveElements));
+
+    const scrolled = await ctl.scroll(TAB_ID, { ref: btn.ref, direction: 'down', amount: 300 });
+    assert.deepEqual(scrolled, { ok: true, target: 'ref', moved: true });
+
+    const outerScrollTop = await page.evaluate(() => document.getElementById('outer-scroller').scrollTop);
+    assert.ok(outerScrollTop > 0, `expected outer scroller to move, got ${outerScrollTop}`);
+    assert.equal(await page.evaluate(() => window.scrollY), 500);
+  }),
+);
+
+run('scroll { ref }가 열린 aria-modal 대화상자 안에서 끝에 닿은 스크롤러를 넘겨 뒤쪽 페이지를 스크롤하지 않는다 (#1073)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <body style="margin:0;height:4000px">
+        <div style="height:2500px">뒤쪽 페이지</div>
+        <div role="dialog" aria-modal="true" style="position:absolute;top:520px;left:40px;width:300px;background:#fff;padding:16px;z-index:10">
+          <div id="modal-scroller" style="height:120px;overflow:auto">
+            <div style="height:500px">대화상자 위쪽</div>
+            <button id="modal-btn" type="button">대화상자 버튼</button>
+          </div>
+        </div>
+        <script>
+          document.getElementById('modal-scroller').scrollTop = 10000;
+        </script>
+      </body>
+    `);
+    await page.evaluate(() => window.scrollTo(0, 500));
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const btn = snapshot.interactiveElements.find((el) => el.id === 'modal-btn');
+    assert.ok(btn, JSON.stringify(snapshot.interactiveElements));
+
+    const scrolled = await ctl.scroll(TAB_ID, { ref: btn.ref, direction: 'down', amount: 300 });
+    assert.deepEqual(scrolled, { ok: true, target: 'ref', moved: false });
+    assert.equal(await page.evaluate(() => window.scrollY), 500);
+  }),
+);
+
+run('scroll { ref }가 끝에 닿지 않은 안쪽 스크롤러는 그대로 안쪽을 움직인다 (#1073)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <body style="margin:0;height:4000px">
+        <div style="height:500px">상단 여백</div>
+        <div id="outer-scroller" style="height:220px;overflow:auto">
+          <div id="inner-scroller" style="height:120px;overflow:auto">
+            <button id="inner-btn" type="button">안쪽 버튼</button>
+            <div style="height:600px">아래쪽 채움</div>
+          </div>
+          <div style="height:1200px">바깥 채움</div>
+        </div>
+      </body>
+    `);
+    await page.evaluate(() => window.scrollTo(0, 500));
+
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const btn = snapshot.interactiveElements.find((el) => el.id === 'inner-btn');
+    assert.ok(btn, JSON.stringify(snapshot.interactiveElements));
+
+    const scrolled = await ctl.scroll(TAB_ID, { ref: btn.ref, direction: 'down', amount: 200 });
+    assert.deepEqual(scrolled, { ok: true, target: 'ref', moved: true });
+
+    const innerScrollTop = await page.evaluate(() => document.getElementById('inner-scroller').scrollTop);
+    const outerScrollTop = await page.evaluate(() => document.getElementById('outer-scroller').scrollTop);
+    assert.ok(innerScrollTop > 0, `expected inner scroller to move, got ${innerScrollTop}`);
+    assert.equal(outerScrollTop, 0);
+    assert.equal(await page.evaluate(() => window.scrollY), 500);
   }),
 );

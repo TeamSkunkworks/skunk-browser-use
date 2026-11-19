@@ -1372,19 +1372,37 @@ export function buildReadTextScript(ref, storedSecretValues = []) {
         }
         return (block ? '\\n' : '') + Array.from(children, (child) => shadowAwareText(child, shown)).join('') + (block ? '\\n' : '');
       }
-      function selectText(selectEl) {
-        if (!selectEl.selectedOptions) return selectEl.value == null ? '' : String(selectEl.value);
+      function maskSelectValue(value) {
+        const raw = String(value || '');
+        if (!raw) return '';
+        if (hasSensitivePlainTextKeyword(raw)) return maskSensitiveText(raw);
+        const digitRuns = raw.match(/\\d+(?:[ ./_,:-]\\d+)*/g) || [];
+        if (digitRuns.some((run) => run.replace(/[ ./_,:-]/g, '').length >= 10)) {
+          return maskSensitiveText(raw);
+        }
+        return raw;
+      }
+      function selectText(selectEl, keepRaw = false) {
+        if (!selectEl.selectedOptions) {
+          const val = selectEl.value == null ? '' : String(selectEl.value);
+          return keepRaw ? val : maskSelectValue(val);
+        }
         return Array.from(selectEl.selectedOptions, (opt) => {
           const label = String(opt.label || opt.text || opt.textContent || '').trim();
+          const val = opt.value == null ? '' : String(opt.value);
+          if (keepRaw) {
+            if (label && val && val !== label) return label + ' (value=' + val + ')';
+            return label || val;
+          }
           const maskedLabel = maskSensitivePlainText(label);
           if (maskedLabel !== label) return maskedLabel;
-          const val = opt.value == null ? '' : String(opt.value);
-          if (label && val && val !== label) return label + ' (value=' + val + ')';
-          return label || val;
+          const maskedVal = maskSelectValue(val);
+          if (label && val && val !== label) return label + ' (value=' + maskedVal + ')';
+          return label || maskedVal;
         }).filter(Boolean).join(', ');
       }
       const text = String(tag === 'SELECT'
-        ? selectText(el)
+        ? selectText(el, sensitive)
         : (tag === 'INPUT' || tag === 'TEXTAREA')
           ? (el.value == null ? '' : el.value)
           : (needsTraversal
@@ -2484,12 +2502,42 @@ export function buildScrollRefScript(ref, deltaX, deltaY) {
       const afterY = kind === 'window' ? window.scrollY : target.scrollTop;
       return { ok: true, target: kind, moved: beforeX !== afterX || beforeY !== afterY };
     };
+    const isScrollableAxis = (node, style, axis) => {
+      const overflow = axis === 'y' ? style.overflowY : style.overflowX;
+      if (overflow !== 'auto' && overflow !== 'scroll' && overflow !== 'overlay') return false;
+      return axis === 'y'
+        ? node.scrollHeight > node.clientHeight + 4
+        : node.scrollWidth > node.clientWidth + 4;
+    };
+    const canMoveAxis = (node, style, axis, delta) => {
+      if (!delta || !isScrollableAxis(node, style, axis)) return false;
+      if (axis === 'y') {
+        return delta > 0 ? node.scrollTop + node.clientHeight < node.scrollHeight - 1 : node.scrollTop > 0;
+      }
+      return delta > 0 ? node.scrollLeft + node.clientWidth < node.scrollWidth - 1 : node.scrollLeft > 0;
+    };
+    const isModalBoundary = (node) => {
+      if (!node) return false;
+      if (node.tagName === 'DIALOG' && node.hasAttribute?.('open')) return true;
+      if (node.getAttribute?.('aria-modal') === 'true') return true;
+      try {
+        return Boolean(node.matches?.('dialog:modal'));
+      } catch {
+        return false;
+      }
+    };
+    let blockedScroller = null;
     let node = el;
     while (node && node !== document.documentElement) {
       const style = window.getComputedStyle(node);
-      const canY = (style.overflowY === 'auto' || style.overflowY === 'scroll' || style.overflowY === 'overlay') && node.scrollHeight > node.clientHeight + 4;
-      const canX = (style.overflowX === 'auto' || style.overflowX === 'scroll' || style.overflowX === 'overlay') && node.scrollWidth > node.clientWidth + 4;
-      if ((dy && canY) || (dx && canX)) return scroll(node, 'ref');
+      if (canMoveAxis(node, style, 'y', dy) || canMoveAxis(node, style, 'x', dx)) {
+        return scroll(node, 'ref');
+      }
+      const isScroller = (dy && isScrollableAxis(node, style, 'y')) || (dx && isScrollableAxis(node, style, 'x'));
+      if (isScroller && !blockedScroller) blockedScroller = node;
+      if (isModalBoundary(node) || (style.position === 'fixed' && Boolean(blockedScroller))) {
+        return scroll(blockedScroller || node, 'ref');
+      }
       node = node.assignedSlot || node.parentElement || node.getRootNode()?.host;
     }
     return scroll(window, 'window');
@@ -4716,7 +4764,6 @@ export class CdpController {
       } else {
         await this.sendCommand(target, 'Input.dispatchMouseEvent', params);
       }
-      // Hidden-tab mouseMoved timeouts are swallowed because Chromium withholds the frame ack even though the pointer still moves, so record the sent position on any non-throwing move.
       lastX = params.x;
       lastY = params.y;
     };
