@@ -7616,6 +7616,87 @@ run('읽지 못한 교차 출처 iframe의 overflowNote와 페이지 지문에 �
   }),
 );
 
+run('snapshot: transform: scale(0.5)·zoom·중첩 스케일 iframe 안 요소의 inViewport와 direction이 배율을 반영한다 (#1077)', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setViewportSize({ width: 800, height: 600 });
+
+    const singleScenarios = [
+      {
+        name: 'transform-half',
+        hostHtml: '<body style="margin:0"><iframe id="f" src="/quiet" style="position:absolute;left:0;top:0;width:600px;height:1400px;border:0;transform:scale(0.5);transform-origin:0 0"></iframe></body>',
+        expectInsideViewport: true,
+        expectBelowDirection: 'below',
+      },
+      {
+        name: 'zoom-half',
+        hostHtml: '<body style="margin:0"><iframe id="f" src="/quiet" style="position:absolute;left:0;top:0;width:600px;height:1400px;border:0;zoom:0.5"></iframe></body>',
+        expectInsideViewport: true,
+        expectBelowDirection: 'below',
+      },
+    ];
+
+    for (const scenario of singleScenarios) {
+      await page.setContent(scenario.hostHtml);
+      await page.waitForFunction(() => Boolean(document.getElementById('f')?.contentDocument?.body));
+      const childFrame = page.frames().find((frame) => frame !== page.mainFrame());
+      assert.ok(childFrame, `${scenario.name}: 같은 출처 iframe을 찾지 못했습니다`);
+      await childFrame.setContent(`
+        <body style="margin:0">
+          <button id="inside" type="button" style="position:absolute;left:40px;top:800px;width:120px;height:40px">InsideScaled</button>
+          <button id="below" type="button" style="position:absolute;left:40px;top:1300px;width:120px;height:40px">BelowScaled</button>
+        </body>
+      `);
+
+      const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+      const insideBtn = snapshot.interactiveElements.find((el) => el.text === 'InsideScaled');
+      const belowBtn = snapshot.interactiveElements.find((el) => el.text === 'BelowScaled');
+      assert.ok(insideBtn && belowBtn, `${scenario.name}: ${JSON.stringify(snapshot.interactiveElements)}`);
+      assert.equal(insideBtn.inViewport, scenario.expectInsideViewport, `${scenario.name} inside: ${JSON.stringify(insideBtn)}`);
+      assert.equal(insideBtn.direction, '', `${scenario.name} inside direction: ${JSON.stringify(insideBtn)}`);
+      assert.equal(belowBtn.inViewport, false, `${scenario.name} below: ${JSON.stringify(belowBtn)}`);
+      assert.equal(belowBtn.direction, scenario.expectBelowDirection, `${scenario.name} below direction: ${JSON.stringify(belowBtn)}`);
+    }
+
+    await page.setContent(
+      '<body style="margin:0"><iframe id="f" src="/quiet" style="position:absolute;left:0;top:0;width:400px;height:400px;border:0;transform:scale(2);transform-origin:0 0"></iframe></body>',
+    );
+    await page.waitForFunction(() => Boolean(document.getElementById('f')?.contentDocument?.body));
+    const enlargedFrame = page.frames().find((frame) => frame !== page.mainFrame());
+    await enlargedFrame.setContent(`
+      <body style="margin:0">
+        <button id="outside" type="button" style="position:absolute;left:40px;top:320px;width:100px;height:40px">OutsideZoomed</button>
+      </body>
+    `);
+    const enlargedSnapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const outsideBtn = enlargedSnapshot.interactiveElements.find((el) => el.text === 'OutsideZoomed');
+    assert.ok(outsideBtn, JSON.stringify(enlargedSnapshot.interactiveElements));
+    assert.equal(outsideBtn.inViewport, false, JSON.stringify(outsideBtn));
+    assert.equal(outsideBtn.direction, 'below', JSON.stringify(outsideBtn));
+
+    await page.setContent(
+      '<body style="margin:0"><iframe id="outer" src="/quiet" style="position:absolute;left:0;top:0;width:1000px;height:1800px;border:0;transform:scale(0.5);transform-origin:0 0"></iframe></body>',
+    );
+    await page.waitForFunction(() => Boolean(document.getElementById('outer')?.contentDocument?.body));
+    const outerFrame = page.frames().find((frame) => frame !== page.mainFrame());
+    await outerFrame.setContent(
+      '<body style="margin:0"><iframe id="inner" src="/quiet" style="position:absolute;left:40px;top:400px;width:800px;height:1200px;border:0;transform:scale(0.5);transform-origin:0 0"></iframe></body>',
+    );
+    await outerFrame.waitForFunction(() => Boolean(document.getElementById('inner')?.contentDocument?.body));
+    const innerFrame = outerFrame.childFrames()[0];
+    assert.ok(innerFrame, '중첩 iframe을 찾지 못했습니다');
+    await innerFrame.setContent(`
+      <body style="margin:0">
+        <button id="nested" type="button" style="position:absolute;left:40px;top:800px;width:160px;height:80px">NestedScaled</button>
+      </body>
+    `);
+    const nestedSnapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const nestedBtn = nestedSnapshot.interactiveElements.find((el) => el.text === 'NestedScaled');
+    assert.ok(nestedBtn, JSON.stringify(nestedSnapshot.interactiveElements));
+    assert.equal(nestedBtn.inViewport, true, JSON.stringify(nestedBtn));
+    assert.equal(nestedBtn.direction, '', JSON.stringify(nestedBtn));
+  }),
+);
+
 run('scroll { ref }가 바닥에 닿은 안쪽 스크롤러를 건너뛰고 바깥 스크롤러를 움직인다 (#1073)', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent(`
