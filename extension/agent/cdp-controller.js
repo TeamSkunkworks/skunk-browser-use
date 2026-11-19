@@ -1362,8 +1362,8 @@ export function buildReadTextScript(ref, storedSecretValues = []) {
         }
         return (block ? '\\n' : '') + Array.from(children, (child) => shadowAwareText(child, shown)).join('') + (block ? '\\n' : '');
       }
-      function maskSelectValue(value) {
-        const raw = String(value || '');
+      function maskSelectSegment(segment) {
+        const raw = String(segment || '');
         if (!raw) return '';
         const trimmed = raw.trim();
         const maskedPlain = maskSensitivePlainText(trimmed);
@@ -1373,20 +1373,38 @@ export function buildReadTextScript(ref, storedSecretValues = []) {
         }
         return raw;
       }
-      function selectText(selectEl) {
-        if (!selectEl.selectedOptions) return selectEl.value == null ? '' : maskSelectValue(selectEl.value);
+      function maskSelectValue(value) {
+        const raw = String(value || '');
+        if (!raw) return '';
+        const masked = maskSelectSegment(raw);
+        if (masked !== raw) return masked;
+        if (raw.includes('=')) {
+          const joined = raw.split('=').map(maskSelectSegment).join('=');
+          if (joined !== raw) return joined;
+        }
+        return raw;
+      }
+      function selectText(selectEl, mask = true) {
+        if (!selectEl.selectedOptions) {
+          const val = selectEl.value == null ? '' : String(selectEl.value);
+          return mask ? maskSelectValue(val) : val;
+        }
         return Array.from(selectEl.selectedOptions, (opt) => {
           const label = String(opt.label || opt.text || opt.textContent || '').trim();
+          const val = opt.value == null ? '' : String(opt.value);
+          if (!mask) {
+            if (label && val && val !== label) return label + ' (value=' + val + ')';
+            return label || val;
+          }
           const maskedLabel = maskSensitivePlainText(label);
           if (maskedLabel !== label) return maskedLabel;
-          const val = opt.value == null ? '' : String(opt.value);
           const maskedVal = maskSelectValue(val);
           if (label && val && val !== label) return label + ' (value=' + maskedVal + ')';
           return label || maskedVal;
         }).filter(Boolean).join(', ');
       }
       const text = String(tag === 'SELECT'
-        ? selectText(el)
+        ? selectText(el, !sensitive)
         : (tag === 'INPUT' || tag === 'TEXTAREA')
           ? (el.value == null ? '' : el.value)
           : (needsTraversal
@@ -4667,7 +4685,6 @@ export class CdpController {
       } else {
         await this.sendCommand(target, 'Input.dispatchMouseEvent', params);
       }
-      // Hidden-tab mouseMoved timeouts are swallowed because Chromium withholds the frame ack even though the pointer still moves, so record the sent position on any non-throwing move.
       lastX = params.x;
       lastY = params.y;
     };

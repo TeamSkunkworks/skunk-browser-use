@@ -6761,13 +6761,45 @@ async function testPageReading() {
     selectedOptions: [
       { value: '2', label: 'Two' },
       { value: '2026-11-19', label: 'Today' },
+      { value: 'a=b', label: 'KeyValue' },
+      { value: '123456789', label: 'Nine' },
+      { value: '1234567890', label: 'Ten' },
     ],
     getAttribute(name) { return name === 'data-agy-ref' ? '5' : null; },
   };
   assert.strictEqual(
     new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(ordinaryNumericSelect)).text,
-    'Two (value=2), Today (value=2026-11-19)',
-    'select read keeps ordinary short numeric and date values visible',
+    'Two (value=2), Today (value=2026-11-19), KeyValue (value=a=b), Nine (value=123456789), Ten (value=(filled, 10 chars))',
+    'select read keeps ordinary short/9-digit/key-value values visible and masks 10+ digit boundary',
+  );
+  const equalsSegmentSelect = {
+    tagName: 'SELECT',
+    value: 'x=계좌번호: 110-123-456789',
+    selectedOptions: [
+      { value: 'x=계좌번호: 110-123-456789', label: 'Bank' },
+      { value: 'card=1234567890123456', label: 'Visa' },
+    ],
+    getAttribute(name) { return name === 'data-agy-ref' ? '5' : null; },
+  };
+  assert.strictEqual(
+    new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(equalsSegmentSelect)).text,
+    'Bank (value=x=계좌번호: (filled, 14 chars)), Visa (value=card=(filled, 16 chars))',
+    'select read masks sensitive keyword and long digit segments after =',
+  );
+  const sensitivePinSelect = {
+    tagName: 'SELECT',
+    value: '1234567890123456',
+    selectedOptions: [{ value: '1234567890123456', label: 'Visa' }],
+    getAttribute(name) {
+      if (name === 'data-agy-ref') return '5';
+      if (name === 'name') return 'pin';
+      return null;
+    },
+  };
+  assert.strictEqual(
+    new Function('document', `return ${buildReadTextScript(5)}`)(controlDoc(sensitivePinSelect)).text,
+    '(filled, 29 chars)',
+    'sensitive select read reports original unmasked length',
   );
   const button = {
     tagName: 'BUTTON',
