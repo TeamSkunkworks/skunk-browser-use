@@ -1,5 +1,5 @@
 import { isValidSecretDomain } from './secret-values.js';
-import { hostDisplayOf } from './agent/risky-actions.js';
+import { hostDisplayOf, normalizeHostname } from './agent/risky-actions.js';
 
 export const RISKY_HOST_RULES_KEY = 'riskyHostRules';
 export const RISKY_HOST_RULES_MAX = 100;
@@ -13,7 +13,7 @@ export function normalizeRiskyHost(raw) {
   if (!token || /[\s/:?#@*\\]/.test(token)) return '';
   let host;
   try {
-    host = new URL(`https://${token}`).hostname;
+    host = normalizeHostname(new URL(`https://${token}`).hostname);
   } catch {
     return '';
   }
@@ -41,7 +41,7 @@ export function normalizeRiskyHostRules(entries) {
 export function riskyHostnameOf(rawUrl) {
   try {
     const url = new URL(String(rawUrl ?? ''));
-    return url.protocol === 'http:' || url.protocol === 'https:' ? url.hostname : '';
+    return url.protocol === 'http:' || url.protocol === 'https:' ? normalizeHostname(url.hostname) : '';
   } catch {
     return '';
   }
@@ -63,7 +63,7 @@ export function matchRiskyHostRule(rules, hostname) {
 }
 
 export function riskyHostRuleForAction(rules, risky, pageUrl) {
-  const hostnames = risky.kind === 'new_origin' ? [riskyHostnameOf(pageUrl), risky.hostname] : [riskyHostnameOf(pageUrl)];
+  const hostnames = [riskyHostnameOf(pageUrl), risky.hostname];
   return hostnames.reduce((strongest, hostname) => strongerRule(strongest, matchRiskyHostRule(rules, hostname)), null);
 }
 

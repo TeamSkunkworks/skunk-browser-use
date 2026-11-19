@@ -76,6 +76,10 @@ export function hostDisplayOf(rawUrl) {
   }
 }
 
+export function normalizeHostname(hostname) {
+  return String(hostname ?? '').toLowerCase().replace(/\.+$/, '');
+}
+
 export function elementTargetName(targetElement) {
   if (!targetElement || typeof targetElement !== 'object') return '';
   return String(
@@ -154,7 +158,7 @@ function checkOriginChange(destUrl, currentUrl, state) {
   return {
     destOrigin,
     targetHost: hostDisplayOf(destUrl),
-    hostname: destHostname,
+    hostname: isWebScheme ? normalizeHostname(destHostname) : '',
     detail: publicPageUrl(destUrl),
   };
 }
@@ -318,6 +322,7 @@ export function classifyRiskyAction({
         action: actionType,
         actionLabel: '위험 동작 클릭',
         targetHost: (crossOriginForm || crossOriginLink)?.targetHost || hostDisplayOf(currentUrl),
+        hostname: (crossOriginForm || crossOriginLink)?.hostname,
         detail: targetName || (hasRef ? `ref ${action.ref}` : ''),
       };
     }
@@ -327,6 +332,7 @@ export function classifyRiskyAction({
         action: actionType,
         actionLabel: '새 출처 양식 제출',
         targetHost: crossOriginForm.targetHost,
+        hostname: crossOriginForm.hostname,
         detail: crossOriginForm.detail,
         originKey: crossOriginForm.destOrigin,
       };
@@ -337,6 +343,7 @@ export function classifyRiskyAction({
         action: actionType,
         actionLabel: '새 출처 링크 클릭',
         targetHost: crossOriginLink.targetHost,
+        hostname: crossOriginLink.hostname,
         detail: crossOriginLink.detail,
         originKey: crossOriginLink.destOrigin,
       };
