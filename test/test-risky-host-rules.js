@@ -392,6 +392,46 @@ test('a confirm rule on a confirmed destination asks before a risky click on the
   assert.deepEqual(prompts, ['risky_click']);
 });
 
+const PAY_CHECKOUT = 'https://pay.example.com/checkout';
+const PAY_LINK = { ref: 2, tag: 'a', text: '이동', flags: {}, resolvedHref: PAY_CHECKOUT };
+
+function confirmedPayLoop(options = {}) {
+  const loop = loopWith({ riskyHostRules: [{ host: 'pay.example.com', mode: 'confirm' }], ...options });
+  loop.riskyState = createRiskyState({ confirmedOrigins: ['https://pay.example.com'] });
+  return loop;
+}
+
+test('a confirm rule asks every time a confirmed destination is reached', async () => {
+  const prompts = [];
+  const loop = confirmedPayLoop({
+    onConfirmRisky: async (info) => {
+      prompts.push(`${info.kind} ${info.targetHost}`);
+      return 'allow';
+    },
+  });
+  assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'navigate', url: PAY_CHECKOUT }), { status: 'allow' });
+  assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'click', ref: 2 }, PAY_LINK), { status: 'allow' });
+  assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'navigate', url: PAY_CHECKOUT }), { status: 'allow' });
+  assert.deepEqual(prompts, Array(3).fill('host_rule_confirm pay.example.com'));
+});
+
+test('a scheduled run stops at a confirm rule on a confirmed destination, even when allowRisky is on', async () => {
+  const prompts = [];
+  for (const [action, target] of [[{ action: 'navigate', url: PAY_CHECKOUT }, null], [{ action: 'click', ref: 2 }, PAY_LINK]]) {
+    const loop = confirmedPayLoop({
+      isScheduled: true,
+      allowRisky: true,
+      onConfirmRisky: async () => {
+        prompts.push('called');
+        return 'allow';
+      },
+    });
+    assert.equal((await enforce(loop, SHOP_URL, action, target)).status, 'needs_confirm');
+    assert.equal(loop.isStopped, true);
+  }
+  assert.deepEqual(prompts, []);
+});
+
 test('a block rule on the current host leaves same-origin navigation alone', async () => {
   const loop = loopWith({ riskyHostRules: [{ host: 'shop.example.com', mode: 'block' }] });
   assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'navigate', url: 'https://shop.example.com/checkout' }), { status: 'allow' });

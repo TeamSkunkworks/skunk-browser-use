@@ -11,13 +11,14 @@ import {
   classifyRiskyAction,
   createRiskyState,
   crossOriginDestinationUrls,
+  hostDisplayOf,
   isSamePointTarget,
   markRiskyAllowed,
   normalizeAllowedHosts,
   originKeyOf,
   recordInitialOrigin,
 } from './risky-actions.js';
-import { normalizeRiskyHostRules, riskyAllowCoversAction, riskyDestinationRestriction, riskyHostRuleForAction } from '../risky-host-rules.js';
+import { matchRiskyHostRule, normalizeRiskyHostRules, riskyAllowCoversAction, riskyDestinationRestriction, riskyHostnameOf, riskyHostRuleForAction } from '../risky-host-rules.js';
 import { normalizeUserNote } from '../user-instructions.js';
 import { SITE_NOTES_KEY, normalizeSiteNotes, siteNoteForUrl } from '../site-notes.js';
 import { mcpGoalActionError, mcpGoalHostAllowed, normalizeMcpAllowedHosts } from '../mcp-policy.js';
@@ -44,6 +45,17 @@ const USER_SKIP = Object.freeze({
   stepReason: '사용자 확인에서 이번 동작을 건너뛰었습니다.',
 });
 const DESTINATION_BLOCK_RISK = Object.freeze({ actionLabel: '차단 목적지로의 이동' });
+
+function hostRuleConfirmRisk(actionType, url) {
+  return {
+    kind: 'host_rule_confirm',
+    action: actionType,
+    actionLabel: '항상 확인 목적지로의 이동',
+    targetHost: hostDisplayOf(url),
+    hostname: riskyHostnameOf(url),
+    detail: publicPageUrl(url),
+  };
+}
 
 const URL_OR_QUERY_HOST_IN_TEXT = /(?:\b(?:[a-z][a-z\d+.-]*:\/\/[^\s"'`<>()[\]{}]*|(?:localhost|(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z\d](?:[a-z\d-]*[a-z\d])?)(?::\d+)?(?:\/[^\s"'`<>()[\]{}?#]*)?[?#][^\s"'`<>()[\]{}]*)|(?<![^\s"'`<>()[\]{}])\/[^\s"'`<>()[\]{}?#]+[?#][^\s"'`<>()[\]{}]*)/gi;
 
@@ -1906,7 +1918,7 @@ export class AgentLoop {
     if (needsPointInspect && typeof this.cdpController?.inspectPoint === 'function') {
       inspectedElement = await ignoreErrorAsync(() => this.cdpController.inspectPoint(this.targetTabId, { x: action.x, y: action.y }), null);
     }
-    const risky = classifyRiskyAction({
+    const classified = classifyRiskyAction({
       action,
       targetElement,
       inspectedElement,
@@ -1920,17 +1932,21 @@ export class AgentLoop {
       secretCount: this.secretVault.entries.length,
       normalizeUrl,
     });
-    const destinationRestriction = riskyDestinationRestriction(this.riskyHostRules, crossOriginDestinationUrls(action, {
+    const destinationUrls = crossOriginDestinationUrls(action, {
       targetElement,
       inspectedElement,
       currentUrl: snapshot?.url || '',
       normalizeUrl,
-    }));
-    if (!risky) {
-      return destinationRestriction?.mode === 'block'
-        ? this.blockRiskyAction(snapshot, pageUrl, action, DESTINATION_BLOCK_RISK, destinationRestriction)
-        : { status: 'allow' };
+    });
+    const destinationRestriction = riskyDestinationRestriction(this.riskyHostRules, destinationUrls);
+    if (!classified && destinationRestriction?.mode === 'block') {
+      return this.blockRiskyAction(snapshot, pageUrl, action, DESTINATION_BLOCK_RISK, destinationRestriction);
     }
+    const confirmDestination = destinationRestriction?.mode === 'confirm'
+      ? destinationUrls.find((url) => matchRiskyHostRule(this.riskyHostRules, riskyHostnameOf(url))?.mode === 'confirm')
+      : null;
+    const risky = classified ?? (confirmDestination ? hostRuleConfirmRisk(actionType, confirmDestination) : null);
+    if (!risky) return { status: 'allow' };
     const rule = riskyHostRuleForAction(this.riskyHostRules, risky, pageUrl, destinationRestriction);
     if (rule?.mode === 'block') return this.blockRiskyAction(snapshot, pageUrl, action, risky, rule);
     if (rule?.mode !== 'confirm' && !this.confirmRiskyActions) return { status: 'allow' };
