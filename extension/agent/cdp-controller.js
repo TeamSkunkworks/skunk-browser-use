@@ -2127,10 +2127,8 @@ export function buildTypedTextCheckScript(ref, text, previousValue, typed = true
       const active = deepActiveElement(document);
       if (active && !active.hasAttribute('data-agy-ref') && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable) && evaluateTarget(active).applied) {
         el = active;
-      } else if (expectedIdentity) {
-        el = findReplacementByIdentity(document);
       } else {
-        el = findUniqueReplacementByValue(document);
+        el = findReplacementByIdentity(document) ?? findUniqueReplacementByValue(document);
       }
     }
     if (!el) return { ok: false, applied: false, editable: false };
