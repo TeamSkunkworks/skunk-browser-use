@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- `window.open` 팝업 초기 대화상자 한계와 관련해 `Target.setAutoAttach`(`waitForDebuggerOnStart`) 및 `MAIN` 월드 `document_start` 래핑 대안의 실제 Chromium 검증 결과를 `README.md`에 추가했습니다. (#1106)
 - 상한을 넘긴 `about:blank` 자식 프레임을 프레임 종류와 상관없이 `[about:blank 프레임 N개 확인 못 함]`으로 묶어 `read`·`find`·`wait`에서 일관되게 알리고, 읽지 못한 `about:blank` 프레임은 `about:blank #N` 순번 라벨로 구분하도록 수정했습니다. (#1098)
 - 같은 출처 iframe 안 체크박스가 상위 문서 헤더에 가려져도 연결된 label이 보이면 label을 눌러 토글하도록 수정했습니다. (#1089)
 - `read { ref }`와 스냅샷(`takeSnapshot`)의 `<select>` 긴 숫자 묶음 마스킹 판정(`hasLongDigitRun`) 전에 전각 숫자를 ASCII로 바꾸고 NBSP·탭 등 유니코드 공백과 en dash 등 대시류 문자를 구분자로 정규화해, 해당 문자로 나뉜 카드번호 등도 평문으로 노출되지 않도록 수정했습니다. (날짜·시간 단독 값 예외는 정규화된 문자에서도 유지합니다.) (#1131)
