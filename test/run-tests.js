@@ -22972,6 +22972,28 @@ async function testAgentLoopResultSchemaRetryAndSecrets() {
     assert.deepStrictEqual(JSON.parse(quoteResult.message), { t: '{{secret:QUOTE_KEY}}' });
     assert.ok(!quoteResult.message.includes(quoteSecret));
     assert.ok(!quoteResult.message.includes(escapedQuoteSecret));
+    let quoteFailCalls = 0;
+    const quoteFailLoop = new AgentLoop({ cdpController: fakeCdp, onStepLog: () => {}, onStatusChange: () => {} });
+    const quoteFailResult = await quoteFailLoop.start({
+      goal: 'Extract quoted value',
+      targetTabId: 1,
+      resultSchema: { fields: { t: { type: 'string', required: true } } },
+      bridgeClient: {
+        async queryAction() {
+          quoteFailCalls += 1;
+          return { success: true, action: { action: 'done', message: `{"t":"ok","${escapedQuoteSecret}":1}` } };
+        },
+      },
+    });
+    assert.strictEqual(quoteFailCalls, 2);
+    assert.strictEqual(quoteFailResult.success, true);
+    assert.strictEqual(quoteFailResult.structured.ok, false);
+    assert.ok(quoteFailResult.structured.reason.includes('{{secret:QUOTE_KEY}}'));
+    assert.ok(quoteFailResult.message.includes('{{secret:QUOTE_KEY}}'));
+    for (const exposed of [quoteFailResult.message, JSON.stringify(quoteFailResult.structured)]) {
+      assert.ok(!exposed.includes(quoteSecret));
+      assert.ok(!exposed.includes(escapedQuoteSecret));
+    }
     await globalThis.chrome.storage.local.clear();
   } finally {
     globalThis.chrome = previousChrome;

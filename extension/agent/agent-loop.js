@@ -1443,8 +1443,8 @@ export class AgentLoop {
                 await this.enterPause();
                 continue;
               }
-              answer = retried.answer;
-              structured = retried.structured;
+              answer = this.secretVault.redact(retried.answer);
+              structured = this.secretVault.redact(retried.structured);
               if (retried.followups !== undefined) followups = retried.followups;
               if (retried.thought) thought = [thought, retried.thought].filter(Boolean).join('\n');
             }
