@@ -2508,6 +2508,74 @@ run('설정 백업: 내보낸 설정과 단축키를 다시 가져오면 복원�
   }),
 );
 
+run('설정 백업: 가져온 사이트 메모는 확인 후 기존 메모와 합치고, 거부하면 기존 메모를 그대로 둔다', () =>
+  openSidepanel({ storage: { siteNotes: [
+    { host: 'keep.example.com', note: '기존 유지', updatedAt: 1 },
+    { host: 'shop.example.com', note: '기존 쇼핑몰', updatedAt: 2 },
+  ] } }, async (page) => {
+    await page.click('#btnOpenSettings');
+    const importSettings = (siteNotes) => page.setInputFiles('#settingsImportInput', {
+      name: 'settings.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({
+        format: 'agy-browser-use-settings',
+        version: 1,
+        settings: { siteNotes },
+        shortcuts: [],
+      })),
+    });
+    const storedSiteNotes = () => page.evaluate(async () => (await chrome.storage.local.get('siteNotes')).siteNotes);
+    const imported = [{ host: 'Shop.Example.com', note: '가져온 쇼핑몰', updatedAt: 3 }];
+
+    page.once('dialog', (dialog) => dialog.dismiss());
+    await importSettings(imported);
+    await waitForText(page, '#settingsTransferStatus', '설정 0개와 단축키 0개를 가져왔습니다.');
+    assert.deepStrictEqual(await storedSiteNotes(), [
+      { host: 'keep.example.com', note: '기존 유지', updatedAt: 1 },
+      { host: 'shop.example.com', note: '기존 쇼핑몰', updatedAt: 2 },
+    ]);
+
+    page.once('dialog', (dialog) => {
+      assert.match(dialog.message(), /사이트 메모 1개를 가져옵니다\. 기존 메모 2개와 합치고, 같은 사이트의 기존 메모 1개는 가져온 내용으로 바꿉니다\./);
+      return dialog.accept();
+    });
+    await importSettings(imported);
+    await waitForText(page, '#settingsTransferStatus', '설정 1개와 단축키 0개를 가져왔습니다.');
+    assert.deepStrictEqual(await storedSiteNotes(), [
+      { host: 'shop.example.com', note: '가져온 쇼핑몰', updatedAt: 3 },
+      { host: 'keep.example.com', note: '기존 유지', updatedAt: 1 },
+    ]);
+  }),
+);
+
+run('설정 백업: 사이트 메모 상한으로 빠지는 기존 메모 수를 확인 창에 표시하고, 승인하면 가장 오래 갱신된 메모를 뺀다', () =>
+  openSidepanel({ storage: { siteNotes: Array.from({ length: 30 }, (_, i) => ({ host: `old-${i}.example.com`, note: `기존 ${i}`, updatedAt: i + 1 })) } }, async (page) => {
+    await page.click('#btnOpenSettings');
+    let message = '';
+    page.once('dialog', (dialog) => {
+      message = dialog.message();
+      return dialog.accept();
+    });
+    await page.setInputFiles('#settingsImportInput', {
+      name: 'settings.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({
+        format: 'agy-browser-use-settings',
+        version: 1,
+        settings: { siteNotes: [{ host: 'new.example.com', note: '새 메모', updatedAt: 100 }] },
+        shortcuts: [],
+      })),
+    });
+    await waitForText(page, '#settingsTransferStatus', '설정 1개와 단축키 0개를 가져왔습니다.');
+    assert.match(message, /사이트 메모 1개를 가져옵니다\. 기존 메모 30개와 합치고, 같은 사이트의 기존 메모 0개는 가져온 내용으로 바꿉니다\. .*가장 오래 갱신된 기존 메모 1개가 목록에서 빠집니다/);
+    const stored = await page.evaluate(async () => (await chrome.storage.local.get('siteNotes')).siteNotes);
+    assert.strictEqual(stored.length, 30);
+    assert.strictEqual(stored[0].host, 'new.example.com');
+    assert.strictEqual(stored.some((entry) => entry.host === 'old-0.example.com'), false);
+    assert.strictEqual(stored.some((entry) => entry.host === 'old-1.example.com'), true);
+  }),
+);
+
 run('단축키: 반복을 켜야 끝나면 전용 탭 닫기가 보이고, 켠 예약만 저장한다', () =>
   openSidepanel({}, async (page) => {
     await page.click('#btnOpenSettings');

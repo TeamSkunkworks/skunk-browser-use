@@ -41,6 +41,25 @@ export function normalizeSiteNotes(entries) {
   return [...byHost.values()].slice(0, SITE_NOTES_MAX_ENTRIES);
 }
 
+export function mergeSiteNotes(existing, imported) {
+  const incoming = normalizeSiteNotes(imported);
+  const incomingHosts = new Set(incoming.map((entry) => entry.host));
+  const kept = normalizeSiteNotes(existing).filter((entry) => !incomingHosts.has(entry.host));
+  const byRecency = [...kept].sort((a, b) => b.updatedAt - a.updatedAt);
+  const retained = new Set(byRecency.slice(0, SITE_NOTES_MAX_ENTRIES - incoming.length));
+  return normalizeSiteNotes([...incoming, ...kept.filter((entry) => retained.has(entry))]);
+}
+
+export function countDroppedSiteNotes(existing, merged) {
+  const mergedHosts = new Set(merged.map((entry) => entry.host));
+  return normalizeSiteNotes(existing).filter((entry) => !mergedHosts.has(entry.host)).length;
+}
+
+export function countReplacedSiteNotes(existing, imported) {
+  const importedHosts = new Set(normalizeSiteNotes(imported).map((entry) => entry.host));
+  return normalizeSiteNotes(existing).filter((entry) => importedHosts.has(entry.host)).length;
+}
+
 export function hostFromUrl(url) {
   if (typeof url !== 'string' || !url) return '';
   let target;
@@ -66,4 +85,9 @@ export function normalizeSiteNotePayload(entry) {
   const note = normalizeSiteNoteText(entry.note);
   if (!host || !note) return null;
   return { host, note };
+}
+
+export function withSiteNotesLock(task) {
+  if (globalThis.navigator?.locks?.request) return globalThis.navigator.locks.request('agy-site-notes', task);
+  return task();
 }

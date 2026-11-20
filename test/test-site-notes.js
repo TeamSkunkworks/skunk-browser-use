@@ -8,10 +8,14 @@ import { buildSettingsExport, parseSettingsFile } from '../extension/settings-tr
 import {
   SITE_NOTES_MAX_ENTRIES,
   SITE_NOTE_LIMIT,
+  countDroppedSiteNotes,
+  countReplacedSiteNotes,
   hostFromUrl,
+  mergeSiteNotes,
   normalizeSiteHost,
   normalizeSiteNotes,
   siteNoteForUrl,
+  withSiteNotesLock,
 } from '../extension/site-notes.js';
 
 test('siteNotes storage normalization enforces 30 entries, 400 chars, exact lowercased host, and drops empty/invalid entries', () => {
@@ -46,6 +50,71 @@ test('siteNotes storage normalization enforces 30 entries, 400 chars, exact lowe
   assert.strictEqual(capped.length, SITE_NOTES_MAX_ENTRIES);
   assert.strictEqual(capped[0].host, 'site-0.example.com');
   assert.strictEqual(capped[29].host, 'site-29.example.com');
+});
+
+test('mergeSiteNotes lets imported notes replace the same host, keeps other existing notes, and drops the least recently updated existing notes past the cap', () => {
+  const existing = [
+    { host: 'keep.example.com', note: '기존 유지', updatedAt: 1 },
+    { host: 'shop.example.com', note: '기존 쇼핑몰', updatedAt: 2 },
+  ];
+  assert.deepStrictEqual(mergeSiteNotes(existing, [{ host: 'Shop.EXAMPLE.com', note: '가져온 쇼핑몰', updatedAt: 3 }]), [
+    { host: 'shop.example.com', note: '가져온 쇼핑몰', updatedAt: 3 },
+    { host: 'keep.example.com', note: '기존 유지', updatedAt: 1 },
+  ]);
+  assert.deepStrictEqual(mergeSiteNotes(existing, []), existing);
+
+  const full = Array.from({ length: SITE_NOTES_MAX_ENTRIES }, (_, i) => ({
+    host: `old-${i}.example.com`,
+    note: `old ${i}`,
+    updatedAt: i + 1,
+  }));
+  const merged = mergeSiteNotes(full, [
+    { host: 'new.example.com', note: '새 메모', updatedAt: 100 },
+    { host: 'old-0.example.com', note: '가져온 메모', updatedAt: 100 },
+  ]);
+  assert.strictEqual(merged.length, SITE_NOTES_MAX_ENTRIES);
+  assert.deepStrictEqual(merged.slice(0, 2), [
+    { host: 'new.example.com', note: '새 메모', updatedAt: 100 },
+    { host: 'old-0.example.com', note: '가져온 메모', updatedAt: 100 },
+  ]);
+  assert.strictEqual(merged.some((entry) => entry.host === 'old-1.example.com'), false);
+  assert.strictEqual(merged[merged.length - 1].host, 'old-29.example.com');
+});
+
+test('countDroppedSiteNotes counts only existing notes the cap removes, not same-host replacements', () => {
+  const existing = Array.from({ length: SITE_NOTES_MAX_ENTRIES }, (_, i) => ({
+    host: `old-${i}.example.com`,
+    note: `old ${i}`,
+    updatedAt: i + 1,
+  }));
+  const replaced = mergeSiteNotes(existing, [{ host: 'old-0.example.com', note: '가져온 메모', updatedAt: 100 }]);
+  assert.strictEqual(countDroppedSiteNotes(existing, replaced), 0);
+  const capped = mergeSiteNotes(existing, [{ host: 'new.example.com', note: '새 메모', updatedAt: 100 }]);
+  assert.strictEqual(countDroppedSiteNotes(existing, capped), 1);
+  assert.strictEqual(capped.some((entry) => entry.host === 'old-0.example.com'), false);
+  const allReplaced = mergeSiteNotes(existing, Array.from({ length: SITE_NOTES_MAX_ENTRIES }, (_, i) => ({
+    host: `new-${i}.example.com`,
+    note: `new ${i}`,
+    updatedAt: 100 + i,
+  })));
+  assert.strictEqual(countDroppedSiteNotes(existing, allReplaced), SITE_NOTES_MAX_ENTRIES);
+  assert.strictEqual(countDroppedSiteNotes(existing, existing), 0);
+  assert.strictEqual(countDroppedSiteNotes([], capped), 0);
+});
+
+test('countReplacedSiteNotes counts existing notes whose host an imported note takes over', () => {
+  const existing = [
+    { host: 'keep.example.com', note: '기존 유지', updatedAt: 1 },
+    { host: 'shop.example.com', note: '기존 쇼핑몰', updatedAt: 2 },
+  ];
+  assert.strictEqual(countReplacedSiteNotes(existing, [{ host: 'Shop.EXAMPLE.com', note: '가져온 쇼핑몰', updatedAt: 3 }]), 1);
+  assert.strictEqual(countReplacedSiteNotes(existing, [
+    { host: 'shop.example.com', note: '가져온 쇼핑몰', updatedAt: 3 },
+    { host: 'SHOP.example.com', note: '또 가져온 쇼핑몰', updatedAt: 4 },
+  ]), 1);
+  assert.strictEqual(countReplacedSiteNotes(existing, [{ host: 'new.example.com', note: '새 메모', updatedAt: 3 }]), 0);
+  assert.strictEqual(countReplacedSiteNotes(existing, []), 0);
+  assert.strictEqual(countReplacedSiteNotes([], [{ host: 'shop.example.com', note: '가져온 쇼핑몰', updatedAt: 3 }]), 0);
 });
 
 test('siteNoteForUrl matches exact host only without automatic subdomain matching', () => {
@@ -409,5 +478,31 @@ test('AgentLoop attaches siteNote for scheduled runs on matching host, drops aft
     assert.strictEqual('siteNote' in buildQueryActionPayload(queries[1]), false);
   } finally {
     globalThis.chrome = prevChrome;
+  }
+});
+
+test('withSiteNotesLock takes the agy-site-notes lock when available and runs the task directly otherwise', async () => {
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const requested = [];
+  try {
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        locks: {
+          request: (name, task) => {
+            requested.push(name);
+            return task();
+          },
+        },
+      },
+    });
+    assert.strictEqual(await withSiteNotesLock(async () => 'locked'), 'locked');
+    assert.deepStrictEqual(requested, ['agy-site-notes']);
+
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {} });
+    assert.strictEqual(await withSiteNotesLock(async () => 'unlocked'), 'unlocked');
+    assert.deepStrictEqual(requested, ['agy-site-notes']);
+  } finally {
+    Object.defineProperty(globalThis, 'navigator', originalNavigator);
   }
 });
