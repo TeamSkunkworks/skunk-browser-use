@@ -6964,6 +6964,7 @@ run('업로드: file input이 없는 드롭 영역에 drag/drop으로 파일을 
       assert.equal(uploaded.ok, true, JSON.stringify(uploaded));
       assert.match(uploaded.detail, /drop handler read 2 file\(s\); acceptance not verified/);
       assert.deepStrictEqual(uploaded.target, { id: 'dropzone', name: '', ref: '52' });
+      assert.equal(uploaded.read_by, 'target');
       assert.deepStrictEqual(
         await page.evaluate(() => ({
           events: window.events,
@@ -7080,6 +7081,52 @@ run('업로드: 드롭 시 document change 리스너로 파일이 새지 않고 
       assert.equal(itemsAccepted.ok, true, JSON.stringify(itemsAccepted));
       assert.deepStrictEqual(await page.evaluate(() => window.itemsFileNames), ['sample.txt']);
       assert.deepStrictEqual(await page.evaluate(() => window.docChanges), []);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }));
+
+run('업로드: document 수준 drop 리스너만 파일을 읽으면 read_by를 document로 표시하고, 대상 리스너가 읽으면 target으로 표시한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-drop-document-'));
+    const first = path.join(dir, 'doc-listener.txt');
+    try {
+      fs.writeFileSync(first, 'document-read');
+      await page.setContent(`
+        <div id="doc-zone" data-agy-ref="71" style="width:120px;height:60px">document listener zone</div>
+        <div id="target-zone" data-agy-ref="72" style="width:120px;height:60px">target listener zone</div>
+        <script>
+          window.documentReads = [];
+          window.targetReads = [];
+          document.addEventListener('dragover', (e) => e.preventDefault());
+          document.addEventListener('drop', (e) => {
+            e.preventDefault();
+            window.documentReads.push(Array.from(e.dataTransfer.files || []).map((f) => f.name));
+          });
+          const targetZone = document.getElementById('target-zone');
+          targetZone.addEventListener('dragover', (e) => e.preventDefault());
+          targetZone.addEventListener('drop', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            window.targetReads.push(Array.from(e.dataTransfer.files || []).map((f) => f.name));
+          });
+        </script>`);
+
+      const documentRes = await ctl.upload(TAB_ID, { ref: 71, path: first });
+      assert.equal(documentRes.ok, true, JSON.stringify(documentRes));
+      assert.equal(documentRes.acceptance_verified, false);
+      assert.equal(documentRes.read_by, 'document');
+      assert.match(documentRes.detail, /document-level drop listener read 1 file\(s\)/);
+      assert.deepStrictEqual(documentRes.target, { id: 'doc-zone', name: '', ref: '71' });
+
+      const targetRes = await ctl.upload(TAB_ID, { ref: 72, path: first });
+      assert.equal(targetRes.ok, true, JSON.stringify(targetRes));
+      assert.equal(targetRes.read_by, 'target');
+      assert.match(targetRes.detail, /drop handler read 1 file\(s\); acceptance not verified/);
+      assert.deepStrictEqual(
+        await page.evaluate(() => ({ documentReads: window.documentReads, targetReads: window.targetReads })),
+        { documentReads: [['doc-listener.txt']], targetReads: [['doc-listener.txt']] },
+      );
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
