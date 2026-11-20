@@ -1502,9 +1502,23 @@ export function controlDisabled(el) {
 
 export function iconAltTextOf(el) {
   if (typeof el.querySelectorAll !== 'function') return '';
+  const hiddenImage = (img) => {
+    for (let node = img; node; node = node.parentElement) {
+      if (typeof node.getAttribute === 'function' && node.getAttribute('aria-hidden') === 'true') return true;
+      if (node === el) break;
+    }
+    if (typeof img.getBoundingClientRect === 'function') {
+      const rect = img.getBoundingClientRect();
+      if (rect.width < 1 || rect.height < 1) return true;
+    }
+    const view = img.ownerDocument?.defaultView;
+    const style = typeof view?.getComputedStyle === 'function' ? view.getComputedStyle(img) : null;
+    return Boolean(style && ['hidden', 'collapse'].includes(style.visibility));
+  };
   const alts = [];
   for (const img of el.querySelectorAll('img[alt], input[type="image" i][alt]')) {
     if (alts.length >= 5) break;
+    if (hiddenImage(img)) continue;
     const alt = String(img.getAttribute('alt') || '').replace(/\s+/g, ' ').trim();
     if (alt) alts.push(Array.from(alt).slice(0, 80).join(''));
   }

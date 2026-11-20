@@ -4,7 +4,7 @@
 
 ## [Unreleased]
 
-- 버튼이나 링크 안 아이콘 이미지(`<img alt>`, `<input type="image" alt>`)의 `alt`만 바뀌어도 화면 변화가 없는 것으로 오인해 스톨 판정으로 작업을 멈추던 문제를 고쳤습니다. 이제 컨트롤마다 `iconAlt`를 기록하고 스냅샷 판정과 페이지 지문이 모두 이 값을 비교합니다. 아이콘 이미지는 컨트롤당 5개까지, 각 `alt`는 80자까지만 읽습니다. 민감한 컨트롤의 `iconAlt`는 `text`와 같은 규칙으로 가리며, 모델에 보내는 관찰 문장에는 넣지 않습니다. (#1149)
+- 버튼이나 링크 안 아이콘 이미지(`<img alt>`, `<input type="image" alt>`)의 `alt`만 바뀌어도 화면 변화가 없는 것으로 오인해 스톨 판정으로 작업을 멈추던 문제를 고쳤습니다. 이제 컨트롤마다 `iconAlt`를 기록하고 스냅샷 판정과 페이지 지문이 모두 이 값을 비교합니다. 숨겨진 이미지(`display:none`, `hidden`, `aria-hidden="true"`, 크기 0, `visibility:hidden`)는 건너뛰어 `iconAlt`에 넣지 않습니다. 컨트롤당 5개까지 세는 상한도 보이는 이미지에만 적용하며, 각 `alt`는 80자까지만 읽습니다. 민감한 컨트롤의 `iconAlt`는 `isSecret`이면 빈 문자열로 두고, 그 밖의 민감 컨트롤이면 `(filled, N chars)`로 가립니다. 반면 `text`는 `isSecret` 컨트롤도 `(filled, N chars)`로 적으므로 `iconAlt`와 규칙이 다릅니다. 모델에 보내는 관찰 문장에는 넣지 않습니다. (#1149)
 
 - 스냅샷의 `[frame ...]` label이 URL의 `?`와 `#` 뒤만 잘라 적던 탓에, userinfo(`user:pass@`)나 `blob:`·`data:` 뒤 내용이 그대로 보이던 문제를 고쳤습니다. 이제 스냅샷도 `read`와 같은 `redactNetUrl` 규칙으로 label을 가려 두 경로가 같은 기준의 label을 씁니다. `about:blank`와 `about:srcdoc`은 가리지 않고 그대로 둡니다. 그 밖의 `about:` URL은 `?`와 `#` 앞부분만 남깁니다. 그 외 스킴(`file:`, `chrome-extension:` 등)은 스킴만 남겨 `읽지 못한 프레임` 안내에서 구별되지 않을 수 있습니다. (#1186)
 

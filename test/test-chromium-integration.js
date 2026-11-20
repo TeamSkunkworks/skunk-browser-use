@@ -4126,6 +4126,41 @@ run('스톨 판정: 버튼과 링크 안 아이콘 이미지의 alt만 바뀌어
   }),
 );
 
+run('스톨 판정: 숨겨진 아이콘 이미지는 alt가 바뀌어도 무시하고, 상한 5개는 보이는 이미지만 센다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <button id="icon-btn">
+        <img id="hidden-1" alt="Slide 1" style="display:none">
+        <img id="hidden-2" alt="Slide 2" hidden>
+        <img id="hidden-3" alt="Slide 3" aria-hidden="true" style="width:16px;height:16px">
+        <img id="hidden-4" alt="Slide 4" style="width:0;height:0">
+        <img id="hidden-5" alt="Slide 5" style="visibility:hidden;width:16px;height:16px">
+        <img id="cart-icon" alt="Cart icon" style="width:16px;height:16px">Cart
+      </button>
+    `);
+    const initial = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.equal(initial.interactiveElements.find((el) => el.id === 'icon-btn')?.iconAlt, 'Cart icon');
+    const fp1 = ctl.cachedFingerprint;
+
+    await page.evaluate(() => {
+      for (let i = 1; i <= 5; i++) document.getElementById(`hidden-${i}`).setAttribute('alt', `Changed slide ${i}`);
+    });
+    const afterHidden = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.equal(afterHidden.interactiveElements.find((el) => el.id === 'icon-btn')?.iconAlt, 'Cart icon');
+    assert.equal(ctl.cachedFingerprint, fp1);
+    assert.equal(stallSignature(afterHidden), stallSignature(initial));
+    const fp2 = ctl.cachedFingerprint;
+
+    await page.evaluate(() => {
+      document.getElementById('cart-icon').setAttribute('alt', 'Cart page icon');
+    });
+    const afterCart = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.equal(afterCart.interactiveElements.find((el) => el.id === 'icon-btn')?.iconAlt, 'Cart page icon');
+    assert.notEqual(ctl.cachedFingerprint, fp2);
+    assert.notEqual(stallSignature(afterCart), stallSignature(afterHidden));
+  }),
+);
+
 run('스냅샷 스크러빙: title과 alt의 저장된 비밀 값도 placeholder처럼 가린다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent(`
