@@ -3448,9 +3448,7 @@ async function testReplyDoesNotHang() {
     const status = client.checkAgyStatus();
     client.stop();
     await assert.rejects(stopped, /작업이 중지되었습니다/);
-    socket.FakeWebSocket.latest.onmessage({
-      data: JSON.stringify({ type: 'status_result', installed: true, loggedIn: true }),
-    });
+    answerStatus(socket, lastStatusId(socket), { installed: true, loggedIn: true });
     const statusReply = await status;
     assert.strictEqual(statusReply.installed, true, 'Stop must not cancel an agy status check');
     assert.strictEqual(client.isConnected, true, 'Stop keeps the bridge socket open');
@@ -3538,6 +3536,75 @@ async function testStatusTimeoutKeepsLateResult() {
     socket.restore();
   }
   console.log('✓ A timed-out status check still lets the older real result through.');
+}
+
+async function testLateStatusResultForTimedOutCheckIsDropped() {
+  console.log('\n[TEST] A late status result for a timed-out check does not resolve a newer check...');
+  const { mock } = await import('node:test');
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const socket = installFakeWebSocket();
+  try {
+    const client = new BridgeClient({ token: 't', statusTimeoutMs: 40 });
+    await client.connect();
+    mock.timers.enable({ apis: ['setTimeout'] });
+    const timedOut = trackSettlement(client.checkAgyStatus());
+    const timedOutId = lastStatusId(socket);
+    mock.timers.tick(40);
+    await flush();
+    assert.strictEqual(timedOut.status, 'rejected');
+    assert.match(timedOut.error.message, /상태 확인 응답 시간 초과/);
+    const newer = trackSettlement(client.checkAgyStatus());
+    const newerId = lastStatusId(socket);
+    assert.notStrictEqual(newerId, timedOutId);
+    answerStatus(socket, timedOutId, { installed: false, loggedIn: false });
+    await flush();
+    assert.strictEqual(newer.status, 'pending', 'A late reply for a timed-out check must not resolve a newer check');
+    answerStatus(socket, newerId, { installed: true, loggedIn: true });
+    await flush();
+    assert.strictEqual(newer.status, 'resolved');
+    assert.strictEqual(newer.value.loggedIn, true);
+    assert.strictEqual(client.pendingRequests.size, 0);
+  } finally {
+    mock.timers.reset();
+    socket.restore();
+  }
+  console.log('✓ A late status result for a timed-out check is dropped and a newer check resolves with its own reply.');
+}
+
+async function testStatusResultWithoutStatusIdResolvesNothing() {
+  console.log('\n[TEST] A status result without a matching status id resolves nothing...');
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const socket = installFakeWebSocket();
+  try {
+    const client = new BridgeClient({ token: 't' });
+    await client.connect();
+    const status = trackSettlement(client.checkAgyStatus());
+    const statusId = lastStatusId(socket);
+    const query = trackSettlement(client.queryAction({ goal: '요약해줘' }));
+    const queryId = socket.FakeWebSocket.latest.sent.at(-1).id;
+    socket.FakeWebSocket.latest.onmessage({
+      data: JSON.stringify({ type: 'status_result', installed: true, loggedIn: true }),
+    });
+    socket.FakeWebSocket.latest.onmessage({
+      data: JSON.stringify({ type: 'status_result', id: queryId, installed: true, loggedIn: true }),
+    });
+    await flush();
+    assert.strictEqual(status.status, 'pending');
+    assert.strictEqual(query.status, 'pending');
+    answerStatus(socket, statusId, { installed: true, loggedIn: true });
+    socket.FakeWebSocket.latest.onmessage({
+      data: JSON.stringify({ type: 'action_result', id: queryId, success: true, action: { action: 'done' } }),
+    });
+    await flush();
+    assert.strictEqual(status.status, 'resolved');
+    assert.strictEqual(status.value.loggedIn, true);
+    assert.strictEqual(query.status, 'resolved');
+    assert.strictEqual(query.value.success, true);
+    assert.strictEqual(client.pendingRequests.size, 0);
+  } finally {
+    socket.restore();
+  }
+  console.log('✓ Status results without a matching status id are dropped and leave the query waiting.');
 }
 
 async function testStatusVerifierKeepsNewestResult() {
@@ -5345,9 +5412,7 @@ async function testIdlessBridgeErrorRejectsQuery() {
     socket.FakeWebSocket.latest.onmessage({
       data: JSON.stringify({ type: 'stopped', id: stopMsg.id }),
     });
-    socket.FakeWebSocket.latest.onmessage({
-      data: JSON.stringify({ type: 'status_result', installed: true, loggedIn: true }),
-    });
+    answerStatus(socket, lastStatusId(socket), { installed: true, loggedIn: true });
     assert.strictEqual((await status).installed, true);
   } finally {
     socket.restore();
@@ -23644,6 +23709,8 @@ const TEST_SUITES = [
     testReplyDoesNotHang,
     testOverlappingConnectSettles,
     testStatusTimeoutKeepsLateResult,
+    testLateStatusResultForTimedOutCheckIsDropped,
+    testStatusResultWithoutStatusIdResolvesNothing,
     testStatusVerifierKeepsNewestResult,
     testBridgeClientReconnectsWhenEndpointChanges,
     testIdlessBridgeErrorRejectsQuery,

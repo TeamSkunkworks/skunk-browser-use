@@ -195,19 +195,9 @@ export class BridgeClient {
         } else if (!msg.id) {
           this.failQueries(error);
         }
-      } else if (msg.type === 'status_result') {
-        let handler = msg.id ? this.pendingRequests.get(msg.id) : null;
-        if (!handler) {
-          for (const req of this.pendingRequests.values()) {
-            if (req.kind === 'status') {
-              handler = req;
-              break;
-            }
-          }
-        }
-        if (handler) {
-          handler.resolve(msg);
-        }
+      } else if (msg.type === 'status_result' && msg.id) {
+        const handler = this.pendingRequests.get(msg.id);
+        if (handler?.kind === 'status') handler.resolve(msg);
       } else if (msg.type === 'pong') {
         const handler = this.pendingRequests.get('ping');
         if (handler) {
