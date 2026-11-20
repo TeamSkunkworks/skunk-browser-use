@@ -1364,6 +1364,7 @@ async function testSensitiveDataMasking() {
             },
             dispatchEvent(event) {
               dispatched.push(event.type);
+              event.currentTarget = this;
               if (event.type === 'dragover' && dropState.onDragOver) dropState.onDragOver(event);
               if (event.type === 'drop' && dropState.onDrop) dropState.onDrop(event);
             },
@@ -1427,6 +1428,7 @@ async function testSensitiveDataMasking() {
   const dropOk = await dropAccepted.controller.upload(1, { ref: 52, files: ['/tmp/a.txt', '/tmp/b.txt'] });
   assert.equal(dropOk.ok, true, JSON.stringify(dropOk));
   assert.strictEqual(dropOk.acceptance_verified, false);
+  assert.equal(dropOk.read_by, 'target');
   assert.deepStrictEqual(dropOk.target, { id: 'dropzone', name: '', ref: '52' });
   assert.ok(dropOk.detail.includes('drop handler read 2 file(s); acceptance not verified'));
   assert.ok(dropOk.detail.includes(JSON.stringify({ id: 'dropzone', name: '', ref: '52' })));

@@ -5116,8 +5116,15 @@ export class CdpController {
           const clientY = rect.top + rect.height / 2;
           const dt = new win.DataTransfer();
           for (const file of attached) dt.items.add(file);
-          let inDrop = false;
-          let filesRead = false;
+          let activeDrop = null;
+          let readBy = '';
+          const globalNodes = [win, doc, doc.documentElement, doc.body];
+          const noteFilesRead = () => {
+            if (!activeDrop) return;
+            const fromGlobal = activeDrop.currentTarget !== this && globalNodes.includes(activeDrop.currentTarget);
+            if (!fromGlobal) readBy = 'target';
+            else if (!readBy) readBy = 'document';
+          };
           const dtProto = win.DataTransfer && win.DataTransfer.prototype;
           const filesDesc = dtProto ? Object.getOwnPropertyDescriptor(dtProto, 'files') : null;
           const origFiles = dt.files;
@@ -5131,7 +5138,7 @@ export class CdpController {
                 if (typeof value !== 'function') return value;
                 if (prop === 'getAsFile' || prop === 'webkitGetAsEntry') {
                   return (...args) => {
-                    if (inDrop && target.kind === 'file') filesRead = true;
+                    if (target.kind === 'file') noteFilesRead();
                     return value.apply(target, args);
                   };
                 }
@@ -5176,7 +5183,7 @@ export class CdpController {
             configurable: true,
             enumerable: true,
             get() {
-              if (inDrop) filesRead = true;
+              noteFilesRead();
               return filesDesc && filesDesc.get ? filesDesc.get.call(this) : origFiles;
             },
           });
@@ -5194,19 +5201,20 @@ export class CdpController {
           let dropCanceled = false;
           if (overEvent.defaultPrevented) {
             const dropEvent = new win.DragEvent('drop', init);
-            inDrop = true;
+            activeDrop = dropEvent;
             try {
               this.dispatchEvent(dropEvent);
             } finally {
-              inDrop = false;
+              activeDrop = null;
             }
             dropCanceled = dropEvent.defaultPrevented;
           } else {
             this.dispatchEvent(new win.DragEvent('dragleave', init));
           }
           return {
-            accepted: Boolean(overEvent.defaultPrevented && dropCanceled && filesRead),
+            accepted: Boolean(overEvent.defaultPrevented && dropCanceled && readBy),
             dropDispatched: Boolean(overEvent.defaultPrevented),
+            read_by: readBy,
             count: attached.length,
             target: {
               id: this.id || '',
@@ -5240,10 +5248,15 @@ export class CdpController {
         name: clipText(reported.name || '', 80),
         ref: reported.ref || '',
       };
+      const readBy = result.read_by === 'document' ? 'document' : 'target';
+      const reader = readBy === 'document'
+        ? `document-level drop listener read ${result.count} file(s), so the target may not be the element that received them`
+        : `drop handler read ${result.count} file(s)`;
       return {
         ok: true,
         acceptance_verified: false,
-        detail: `drop handler read ${result.count} file(s); acceptance not verified; target ${JSON.stringify(target)}`,
+        read_by: readBy,
+        detail: `${reader}; acceptance not verified; target ${JSON.stringify(target)}`,
         target,
       };
     } finally {
