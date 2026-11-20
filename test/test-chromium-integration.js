@@ -1456,15 +1456,33 @@ run('form submit destinations are captured for snapshots and point inspection', 
     assert.equal(isSamePointTarget(before, after), false);
   }));
 
-run('포커스된 입력란이 속한 폼의 목적지를 읽고, 폼 밖이나 포커스가 없으면 빈 값을 준다', () =>
+run('키 입력 목적지: 포커스된 요소의 폼과 링크 목적지를 읽고, 폼 밖이나 포커스가 없으면 빈 값을 준다', () =>
   withController('/quiet', async ({ page, ctl }) => {
-    await page.setContent('<form id="f" action="https://external.example/submit"><input id="field" type="text"></form><input id="loose" type="text">');
+    await page.setContent('<form id="f" action="https://external.example/submit"><input id="field" type="text"><button id="go" type="submit">Go</button></form><input id="loose" type="text"><a id="link" href="https://external.example/next">next</a>');
     await page.locator('#field').focus();
-    assert.equal(await ctl.focusedEnterFormAction(TAB_ID), 'https://external.example/submit');
+    assert.equal(await ctl.focusedKeyDestination(TAB_ID, { key: 'Enter' }), 'https://external.example/submit');
+    assert.equal(await ctl.focusedKeyDestination(TAB_ID, { key: 'Space' }), '');
+    await page.locator('#go').focus();
+    assert.equal(await ctl.focusedKeyDestination(TAB_ID, { key: 'Space' }), 'https://external.example/submit');
+    await page.locator('#link').focus();
+    assert.equal(await ctl.focusedKeyDestination(TAB_ID, { key: 'Enter' }), 'https://external.example/next');
+    assert.equal(await ctl.focusedKeyDestination(TAB_ID, { key: 'Space' }), '');
     await page.locator('#loose').focus();
-    assert.equal(await ctl.focusedEnterFormAction(TAB_ID), '');
+    assert.equal(await ctl.focusedKeyDestination(TAB_ID, { key: 'Enter' }), '');
     await page.evaluate(() => document.activeElement?.blur());
-    assert.equal(await ctl.focusedEnterFormAction(TAB_ID), '');
+    assert.equal(await ctl.focusedKeyDestination(TAB_ID, { key: 'Enter' }), '');
+  }));
+
+run('키 입력 목적지: 같은 출처 iframe 안의 포커스는 안쪽 폼을 읽고, 교차 출처 iframe 안의 포커스는 null을 준다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`<iframe id="same" srcdoc='<form action="https://external.example/submit"><input id="field" type="text"></form>'></iframe><iframe id="cross" src="http://localhost:${new URL(base).port}/quiet"></iframe>`);
+    await page.frameLocator('#same').locator('#field').focus();
+    assert.equal(await ctl.focusedKeyDestination(TAB_ID, { key: 'Enter' }), 'https://external.example/submit');
+    await page.frame({ url: /localhost/ }).evaluate(() => {
+      document.body.innerHTML = '<input id="field" type="text">';
+      document.getElementById('field').focus();
+    });
+    assert.equal(await ctl.focusedKeyDestination(TAB_ID, { key: 'Enter' }), null);
   }));
 
 run('shadow root 안에서만 바뀐 화면은 스냅샷 캐시를 무효화한다', () =>

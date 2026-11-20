@@ -546,9 +546,9 @@ test('riskyHostBlocksRunStart refuses an MCP run only when the current tab host 
   assert.equal(riskyHostBlocksRunStart(normalizeRiskyHostRules([{ host: 'shop.example.com', mode: 'confirm' }]), undefined), false);
 });
 
-function focusedFormLoop(focusedFormAction, options = {}) {
+function focusedDestinationLoop(focusedDestination, options = {}) {
   return loopWith({
-    cdpController: { focusedEnterFormAction: async () => focusedFormAction },
+    cdpController: { focusedKeyDestination: async () => focusedDestination },
     ...options,
   });
 }
@@ -607,25 +607,30 @@ test('an allow-only host rule with the global confirm setting off skips the risk
 });
 
 test('a block rule on the focused form destination refuses an Enter key press', async () => {
-  const loop = focusedFormLoop('https://pay.example.com/checkout', { riskyHostRules: [{ host: 'pay.example.com', mode: 'block' }] });
+  const loop = focusedDestinationLoop('https://pay.example.com/checkout', { riskyHostRules: [{ host: 'pay.example.com', mode: 'block' }] });
   const res = await enforce(loop, SHOP_URL, ENTER_KEY);
   assert.equal(res.status, 'blocked');
   assert.match(res.reason, /차단 규칙\(pay\.example\.com\)/);
 });
 
-test('an Enter key press with an unreadable focused element is not checked against the destination rules', async () => {
-  const loop = focusedFormLoop(null, { riskyHostRules: [{ host: 'pay.example.com', mode: 'block' }] });
+test('an Enter key press with an unreadable focused element is allowed and logged as unchecked', async () => {
+  const logs = [];
+  const loop = focusedDestinationLoop(null, { riskyHostRules: [{ host: 'pay.example.com', mode: 'block' }], onStepLog: (entry) => logs.push(entry) });
   assert.deepEqual(await enforce(loop, SHOP_URL, ENTER_KEY), { status: 'allow' });
+  assert.equal(logs.length, 1);
+  assert.equal(logs[0].badge, 'auto');
+  assert.equal(logs[0].status, '목적지 미확인');
+  assert.match(logs[0].reason, /차단·항상 확인 규칙으로 확인하지 못했습니다/);
 });
 
 test('an Enter key press into a same-origin form is not checked against the destination rules', async () => {
-  const loop = focusedFormLoop('https://shop.example.com/search', { riskyHostRules: [{ host: 'pay.example.com', mode: 'block' }] });
+  const loop = focusedDestinationLoop('https://shop.example.com/search', { riskyHostRules: [{ host: 'pay.example.com', mode: 'block' }] });
   assert.deepEqual(await enforce(loop, SHOP_URL, ENTER_KEY), { status: 'allow' });
 });
 
 test('a confirm rule on the focused form destination asks before an Enter key press', async () => {
   const prompts = [];
-  const loop = focusedFormLoop('https://pay.example.com/checkout', {
+  const loop = focusedDestinationLoop('https://pay.example.com/checkout', {
     riskyHostRules: [{ host: 'pay.example.com', mode: 'confirm' }],
     onConfirmRisky: async (info) => {
       prompts.push(info.kind);
@@ -636,14 +641,21 @@ test('a confirm rule on the focused form destination asks before an Enter key pr
   assert.deepEqual(prompts, ['press_key']);
 });
 
-test('a Space key press does not check the focused form destination', async () => {
-  const loop = focusedFormLoop('https://pay.example.com/checkout', { riskyHostRules: [{ host: 'pay.example.com', mode: 'block' }] });
+test('a block rule on the focused submit button destination refuses a Space key press', async () => {
+  const loop = focusedDestinationLoop('https://pay.example.com/checkout', { riskyHostRules: [{ host: 'pay.example.com', mode: 'block' }] });
+  const res = await enforce(loop, SHOP_URL, { action: 'press_key', key: 'Space' });
+  assert.equal(res.status, 'blocked');
+  assert.match(res.reason, /차단 규칙\(pay\.example\.com\)/);
+});
+
+test('a Space key press on a focused text input or link is allowed under a block rule', async () => {
+  const loop = focusedDestinationLoop('', { riskyHostRules: [{ host: 'pay.example.com', mode: 'block' }] });
   assert.deepEqual(await enforce(loop, SHOP_URL, { action: 'press_key', key: 'Space' }), { status: 'allow' });
 });
 
 test('a confirm rule on the focused form destination names the destination host on the card', async () => {
   const infos = [];
-  const loop = focusedFormLoop('https://pay.example.com/checkout', {
+  const loop = focusedDestinationLoop('https://pay.example.com/checkout', {
     riskyHostRules: [{ host: 'pay.example.com', mode: 'confirm' }],
     onConfirmRisky: async (info) => {
       infos.push(info);
@@ -656,7 +668,7 @@ test('a confirm rule on the focused form destination names the destination host 
 });
 
 test('a block rule on the focused form destination names the destination host in the block reason', async () => {
-  const loop = focusedFormLoop('https://checkout.pay.example.com/checkout', {
+  const loop = focusedDestinationLoop('https://checkout.pay.example.com/checkout', {
     riskyHostRules: [{ host: 'pay.example.com', mode: 'block', includeSubdomains: true }],
   });
   const res = await enforce(loop, SHOP_URL, ENTER_KEY);

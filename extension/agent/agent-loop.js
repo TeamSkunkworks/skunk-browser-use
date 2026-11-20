@@ -12,8 +12,9 @@ import {
   createRiskyState,
   crossOriginDestinationUrls,
   hostDisplayOf,
-  isEnterKeyPress,
+  isActivationKeyPress,
   isSamePointTarget,
+  isSpaceKeyPress,
   markRiskyAllowed,
   normalizeAllowedHosts,
   originKeyOf,
@@ -1931,9 +1932,20 @@ export class AgentLoop {
     if (needsPointInspect && typeof this.cdpController?.inspectPoint === 'function') {
       inspectedElement = await ignoreErrorAsync(() => this.cdpController.inspectPoint(this.targetTabId, { x: action.x, y: action.y }), null);
     }
-    let focusedFormAction = null;
-    if (this.riskyHostRules.length > 0 && isEnterKeyPress(action) && typeof this.cdpController?.focusedEnterFormAction === 'function') {
-      focusedFormAction = await ignoreErrorAsync(() => this.cdpController.focusedEnterFormAction(this.targetTabId), null);
+    let focusedDestination = null;
+    if (this.riskyHostRules.length > 0 && isActivationKeyPress(action) && typeof this.cdpController?.focusedKeyDestination === 'function') {
+      const key = isSpaceKeyPress(action) ? 'Space' : 'Enter';
+      focusedDestination = await ignoreErrorAsync(() => this.cdpController.focusedKeyDestination(this.targetTabId, { key }), null);
+      if (focusedDestination === null && this.riskyHostRules.some((rule) => rule.mode !== 'allow')) {
+        this.onStepLog({
+          step: this.currentStep,
+          url: snapshot?.url || '',
+          action: this.formatStepActionLabel(action),
+          reason: '포커스된 요소를 읽지 못해 이 키 입력의 목적지를 차단·항상 확인 규칙으로 확인하지 못했습니다.',
+          badge: 'auto',
+          status: '목적지 미확인',
+        });
+      }
     }
     const classified = classifyRiskyAction({
       action,
@@ -1954,7 +1966,7 @@ export class AgentLoop {
       inspectedElement,
       currentUrl: snapshot?.url || '',
       normalizeUrl,
-      focusedFormAction,
+      focusedDestination,
     });
     const destinationRestriction = riskyDestinationRestriction(this.riskyHostRules, destinationUrls);
     const destinationHost = destinationRestriction

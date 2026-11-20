@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import {
   classifyRiskyAction,
   createRiskyState,
+  crossOriginDestinationUrls,
+  isActivationKeyPress,
   isSamePointTarget,
   markRiskyAllowed,
   normalizeAllowedHosts,
@@ -452,6 +454,25 @@ test('press_key confirms when the activation key has surrounding whitespace or a
   for (const key of [' Enter', 'Enter ', 'Enter\n', 'Control+ Enter', '\r', '\n', ' ', undefined, null, '']) {
     assert.equal(classifyRiskyAction({ action: { action: 'press_key', key }, currentUrl })?.kind, 'press_key');
   }
+});
+
+test('isActivationKeyPress covers Enter and Space presses only', () => {
+  for (const key of ['Enter', 'Return', 'NumpadEnter', 'Space', 'Spacebar', ' ', 'Control+Space']) {
+    assert.equal(isActivationKeyPress({ action: 'press_key', key }), true, key);
+  }
+  for (const key of ['Tab', 'Escape', 'Control+a', '', undefined]) {
+    assert.equal(isActivationKeyPress({ action: 'press_key', key }), false, String(key));
+  }
+  assert.equal(isActivationKeyPress({ action: 'click', key: 'Space' }), false);
+});
+
+test('crossOriginDestinationUrls uses the focused destination for Enter and Space presses only', () => {
+  const currentUrl = 'https://shop.example.com/cart';
+  const focusedDestination = 'https://pay.example.com/checkout';
+  for (const key of ['Enter', 'Space']) {
+    assert.deepEqual(crossOriginDestinationUrls({ action: 'press_key', key }, { currentUrl, normalizeUrl, focusedDestination }), [focusedDestination]);
+  }
+  assert.deepEqual(crossOriginDestinationUrls({ action: 'press_key', key: 'Tab' }, { currentUrl, normalizeUrl, focusedDestination }), []);
 });
 
 test('whitespace-only click names are nameless and need confirmation', () => {
