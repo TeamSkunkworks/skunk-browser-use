@@ -2536,7 +2536,7 @@ run('설정 백업: 가져온 사이트 메모는 확인 후 기존 메모와 �
     ]);
 
     page.once('dialog', (dialog) => {
-      assert.match(dialog.message(), /사이트 메모 1개를 가져옵니다\. 기존 메모 2개와 합치고/);
+      assert.match(dialog.message(), /사이트 메모 1개를 가져옵니다\. 기존 메모 2개와 합치고, 같은 사이트의 기존 메모 1개는 가져온 내용으로 바꿉니다\./);
       return dialog.accept();
     });
     await importSettings(imported);
@@ -2567,7 +2567,7 @@ run('설정 백업: 사이트 메모 상한으로 빠지는 기존 메모 수를
       })),
     });
     await waitForText(page, '#settingsTransferStatus', '설정 1개와 단축키 0개를 가져왔습니다.');
-    assert.match(message, /사이트 메모 1개를 가져옵니다\. 기존 메모 30개와 합치고.*가장 오래 갱신된 기존 메모 1개가 목록에서 빠집니다/);
+    assert.match(message, /사이트 메모 1개를 가져옵니다\. 기존 메모 30개와 합치고, 같은 사이트의 기존 메모 0개는 가져온 내용으로 바꿉니다\. .*가장 오래 갱신된 기존 메모 1개가 목록에서 빠집니다/);
     const stored = await page.evaluate(async () => (await chrome.storage.local.get('siteNotes')).siteNotes);
     assert.strictEqual(stored.length, 30);
     assert.strictEqual(stored[0].host, 'new.example.com');

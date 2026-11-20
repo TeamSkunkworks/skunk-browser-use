@@ -9,6 +9,7 @@ import {
   SITE_NOTES_MAX_ENTRIES,
   SITE_NOTE_LIMIT,
   countDroppedSiteNotes,
+  countReplacedSiteNotes,
   hostFromUrl,
   mergeSiteNotes,
   normalizeSiteHost,
@@ -98,6 +99,21 @@ test('countDroppedSiteNotes counts only existing notes the cap removes, not same
   assert.strictEqual(countDroppedSiteNotes(existing, allReplaced), SITE_NOTES_MAX_ENTRIES);
   assert.strictEqual(countDroppedSiteNotes(existing, existing), 0);
   assert.strictEqual(countDroppedSiteNotes([], capped), 0);
+});
+
+test('countReplacedSiteNotes counts existing notes whose host an imported note takes over', () => {
+  const existing = [
+    { host: 'keep.example.com', note: '기존 유지', updatedAt: 1 },
+    { host: 'shop.example.com', note: '기존 쇼핑몰', updatedAt: 2 },
+  ];
+  assert.strictEqual(countReplacedSiteNotes(existing, [{ host: 'Shop.EXAMPLE.com', note: '가져온 쇼핑몰', updatedAt: 3 }]), 1);
+  assert.strictEqual(countReplacedSiteNotes(existing, [
+    { host: 'shop.example.com', note: '가져온 쇼핑몰', updatedAt: 3 },
+    { host: 'SHOP.example.com', note: '또 가져온 쇼핑몰', updatedAt: 4 },
+  ]), 1);
+  assert.strictEqual(countReplacedSiteNotes(existing, [{ host: 'new.example.com', note: '새 메모', updatedAt: 3 }]), 0);
+  assert.strictEqual(countReplacedSiteNotes(existing, []), 0);
+  assert.strictEqual(countReplacedSiteNotes([], [{ host: 'shop.example.com', note: '가져온 쇼핑몰', updatedAt: 3 }]), 0);
 });
 
 test('siteNoteForUrl matches exact host only without automatic subdomain matching', () => {
