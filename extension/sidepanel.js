@@ -1382,6 +1382,7 @@ async function executeAgentTurn(goal, turn, options) {
     if (options.mcpRun && !mcpRuns.bind(options.mcpRun, loop)) {
       throw Object.assign(new Error(t('mcp.refusal.stopped')), { outcome: 'stopped' });
     }
+    hideExtractSaveTools();
     currentAgentLoop = loop;
     const result = await loop.start({
       goal: runGoal,
@@ -1459,6 +1460,7 @@ async function executeAgentTurn(goal, turn, options) {
     else setRunningUI(false);
     if (!options.mcpRun) submitGate.leave();
     turn.card.classList.remove('is-paused');
+    showExtractSaveTool(turn, loop);
     finishTurn(turn);
     await refreshSecretVault().catch(() => {});
     const endedAt = Date.now();
@@ -1829,10 +1831,12 @@ function createAssistantTurn() {
       <button type="button" class="tool-btn tool-copy" data-i18n-aria-label="turn.copyAnswer" data-i18n-title="turn.copyAnswer">${icon('copy', 16)}</button>
       <button type="button" class="tool-btn tool-copy-table hidden" data-i18n-aria-label="turn.copyTableAria" data-i18n-title="turn.copyTableTitle">${icon('copy', 16)}<span data-i18n="turn.copyTableAria"></span></button>
       <button type="button" class="tool-btn tool-save-csv hidden" data-i18n-aria-label="turn.saveCsvAria" data-i18n-title="turn.saveCsvTitle">${icon('download', 16)}<span data-i18n="turn.saveCsvAria"></span></button>
+      <button type="button" class="tool-btn tool-save-extract hidden" data-i18n-aria-label="turn.saveExtractAria" data-i18n-title="turn.saveExtractTitle">${icon('download', 16)}<span data-i18n="turn.saveExtractAria"></span></button>
       <button type="button" class="tool-btn tool-save">${icon('bookmark', 16)}<span data-i18n="turn.saveShortcut"></span></button>
       <button type="button" class="tool-btn tool-recording hidden" data-i18n-aria-label="turn.recording" data-i18n-title="turn.recording" aria-pressed="true">${icon('film', 16)}</button>
       <button type="button" class="tool-btn tool-logs" data-i18n-aria-label="turn.logsAria" data-i18n-title="turn.logsTitle" aria-pressed="false">${icon('terminal', 16)}</button>
     </div>
+    <div class="turn-save-notice hidden" role="status"></div>
     <div class="turn-recording hidden">
       <button type="button" class="recording-thumb" data-i18n-aria-label="turn.recordingEnlarge" data-i18n-title="turn.enlarge"><img class="run-gif" data-i18n-alt="turn.recording" hidden /></button>
       <div class="recording-info">
@@ -1877,6 +1881,7 @@ function createAssistantTurn() {
     actionTimeline: turnCard.querySelector('.step-list'),
     cardsContainer: turnCard.querySelector('.turn-result'),
     tools: turnCard.querySelector('.turn-tools'),
+    saveNotice: turnCard.querySelector('.turn-save-notice'),
     recording: turnCard.querySelector('.turn-recording'),
     recordingMeta: turnCard.querySelector('.recording-meta'),
     logs: turnCard.querySelector('.turn-logs'),
@@ -1892,6 +1897,7 @@ function createAssistantTurn() {
     gifFrames: [],
     gifBlob: null,
     answerText: '',
+    extractLoop: null,
     replayPath: null,
     startedAt: Date.now(),
     step: 0,
@@ -1920,6 +1926,8 @@ function wireTurnControls(turn) {
     const csv = serializeAnswerTables(turn.doneCard, ',');
     downloadBlob(new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' }), `agy-tables-${Date.now()}.csv`);
   };
+  const saveExtractBtn = turn.tools.querySelector('.tool-save-extract');
+  saveExtractBtn.onclick = () => saveExtractedResult(turn, saveExtractBtn);
 
   turn.tools.querySelector('.tool-save').onclick = async () => {
     openSettingsDrawer();
@@ -1963,6 +1971,62 @@ function syncTableTools(turn) {
   const hasTable = Boolean(turn.doneCard?.querySelector('table'));
   for (const button of turn.tools.querySelectorAll('.tool-copy-table, .tool-save-csv')) {
     button.classList.toggle('hidden', !hasTable);
+  }
+}
+
+let visibleExtractSaveTurn = null;
+
+function showExtractSaveTool(turn, loop) {
+  turn.extractLoop = loop;
+  const visible = Boolean(loop?.availableDownloadSource());
+  turn.tools.querySelector('.tool-save-extract').classList.toggle('hidden', !visible);
+  visibleExtractSaveTurn = visible ? turn : null;
+}
+
+function hideExtractSaveTools() {
+  for (const button of messageStream.querySelectorAll('.tool-save-extract')) button.classList.add('hidden');
+  visibleExtractSaveTurn = null;
+}
+
+function hideExtractSaveToolOnTabChange(tabId) {
+  const turn = visibleExtractSaveTurn;
+  if (!turn || turn.extractLoop?.targetTabId !== tabId) return;
+  turn.tools.querySelector('.tool-save-extract').classList.add('hidden');
+  visibleExtractSaveTurn = null;
+}
+
+function formatExtractTime(ms) {
+  return new Date(ms).toLocaleTimeString(numberLocale(), { hour: '2-digit', minute: '2-digit' });
+}
+
+function saveExtractMessage(result, storedAt) {
+  if (result?.ok) return t('turn.saveExtractDone', { time: formatExtractTime(storedAt) });
+  if (result?.reason === 'no_source_result') return t(result.detail ? 'turn.saveExtractPageChanged' : 'turn.saveExtractNoSource');
+  if (result?.reason === 'tab_closed') return t('turn.saveExtractTabClosed');
+  if (result?.reason === 'incomplete_source') return t('turn.saveExtractIncomplete');
+  if (result?.reason === 'secret_values_registered') return t('turn.saveExtractSecret');
+  if (result?.reason === 'size_limit_exceeded') return t('turn.saveExtractTooLarge');
+  return t('turn.saveExtractFailed');
+}
+
+async function saveExtractedResult(turn, button) {
+  const loop = turn.extractLoop;
+  const source = loop?.availableDownloadSource();
+  if (!source || runActive || currentAgentLoop?.isRunning) return;
+  const storedAt = loop.availableDownloadSourceStoredAt();
+  button.disabled = true;
+  try {
+    const result = await loop.refreshSecretVault()
+      .then(() => loop.saveDownloadFromSource(loop.targetTabId, {
+        source,
+        format: source === 'extract_table' ? 'csv' : 'md',
+      }))
+      .catch((error) => ({ ok: false, reason: secretVault.redact(error?.message || 'unknown') }));
+    turn.saveNotice.textContent = saveExtractMessage(result, storedAt);
+    turn.saveNotice.classList.remove('hidden');
+  } finally {
+    button.disabled = false;
+    showExtractSaveTool(turn, loop);
   }
 }
 
@@ -3883,6 +3947,7 @@ function setupTabListeners() {
     }
   });
   chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+    if (changeInfo.url) hideExtractSaveToolOnTabChange(tabId);
     const watched = headerTabId({
       running: Boolean(currentAgentLoop?.isRunning && currentAgentLoop.targetTabId),
       targetTabId: currentAgentLoop?.targetTabId,
