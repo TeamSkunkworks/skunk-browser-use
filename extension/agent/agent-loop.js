@@ -2000,7 +2000,7 @@ export class AgentLoop {
       : null;
     const knownRisk = classified ?? (confirmDestination ? hostRuleConfirmRisk(actionType, confirmDestination) : null);
     const knownRule = knownRisk ? riskyHostRuleForAction(this.riskyHostRules, knownRisk, pageUrl, destinationRestriction) : null;
-    const unverifiedDestination = destinationUnverified && knownRule?.mode !== 'block' && knownRule?.mode !== 'confirm';
+    const unverifiedDestination = destinationUnverified && knownRule?.mode !== 'block';
     const risky = unverifiedDestination ? unverifiedDestinationRisk(actionType, focusedKey) : knownRisk;
     if (!risky) return { status: 'allow' };
     const rule = unverifiedDestination ? UNVERIFIED_DESTINATION_RULE : knownRule;

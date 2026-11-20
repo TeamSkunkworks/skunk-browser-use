@@ -657,6 +657,21 @@ test('an allow rule on the page host does not skip the card for an unreadable En
   assert.deepEqual(prompts, ['unverified_destination']);
 });
 
+test('a page-host confirm rule names the unverified destination on the card for an unreadable Enter key press', async () => {
+  const prompts = [];
+  const loop = focusedDestinationLoop(null, {
+    riskyHostRules: [{ host: 'shop.example.com', mode: 'confirm' }],
+    onConfirmRisky: async (info) => {
+      prompts.push(info);
+      return 'skip';
+    },
+  });
+  assert.deepEqual(await enforce(loop, SHOP_URL, ENTER_KEY), { status: 'skip' });
+  assert.equal(prompts.length, 1);
+  assert.equal(prompts[0].kind, 'unverified_destination');
+  assert.equal(prompts[0].targetHost, '목적지 미확인');
+});
+
 test('an unreadable focused element runs an Enter key press without asking when the only rules are allow rules', async () => {
   const prompts = [];
   const loop = focusedDestinationLoop(null, {
