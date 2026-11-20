@@ -214,6 +214,9 @@ return redactFrameLabel;`)();
     ['about:srcdoc', 'about:srcdoc'],
     ['about:blank', 'about:blank'],
     ['about:blank #3', 'about:blank #3'],
+    ['about:invalid#zClosurez', 'about:invalid'],
+    ['about:blank?x=1', 'about:blank'],
+    ['ABOUT:invalid?x=1#y', 'ABOUT:invalid'],
   ];
   for (const [url, expected] of cases) {
     assert.strictEqual(redactFrameLabel(url), expected);

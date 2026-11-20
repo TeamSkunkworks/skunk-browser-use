@@ -625,6 +625,7 @@ export function redactSensitiveBodyText(text) {
 export function redactFrameLabel(label) {
   const text = String(label || '');
   if (/^about:blank(?: #\d+)?$/.test(text) || text === SRCDOC_FRAME_LABEL) return text;
+  if (/^about:/i.test(text)) return clipText(text.split(/[?#]/)[0], 180);
   return redactNetUrl(text) || 'frame';
 }
 
