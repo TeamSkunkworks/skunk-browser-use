@@ -1,5 +1,5 @@
 import { createInteractionScope } from './interaction-scope.js';
-import { capTextWithin, clipText, snapCut, textHelpersSource } from './page-tools.js';
+import { capTextWithin, clipText, redactNetUrl, snapCut, textHelpersSource } from './page-tools.js';
 import { SECRET_VALUE_MIN_LENGTH } from '../secret-values.js';
 
 export const PAGE_TEXT_LIMIT = 4000;
@@ -622,12 +622,19 @@ export function redactSensitiveBodyText(text) {
   return out;
 }
 
-function frameTextLabel(url) {
-  return clipText(String(url || '').split(/[?#]/)[0], 180) || 'frame';
+export function redactFrameLabel(label) {
+  const text = String(label || '');
+  if (/^about:blank(?: #\d+)?$/.test(text) || text === SRCDOC_FRAME_LABEL) return text;
+  if (/^about:/i.test(text)) return clipText(text.split(/[?#]/)[0], 180);
+  return redactNetUrl(text) || 'frame';
+}
+
+export function frameLabelHelpersSource() {
+  return [redactNetUrl, redactFrameLabel].map((fn) => fn.toString()).join('\n');
 }
 
 export function frameTextBlock(url, text) {
-  return `[frame ${frameTextLabel(url)}]\n${redactSensitiveBodyText(text)}`;
+  return `[frame ${redactFrameLabel(url)}]\n${redactSensitiveBodyText(text)}`;
 }
 
 export function formatUnreadFrameLabels(labels) {
@@ -675,7 +682,7 @@ export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity,
         const text = composePageText(inner, { limit, liveLimit });
         if (text) blocks.push(frameTextBlock(inner.URL, text));
       } else if (!blank) {
-        skipped.push(frameTextLabel(inner.URL));
+        skipped.push(redactFrameLabel(inner.URL));
       } else if (probes < maxProbes) {
         probes += 1;
         if (isNonEmptyFrameDoc(inner)) skipped.push(`about:blank #${blankOrder}`);
@@ -1646,7 +1653,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
   const createInteractionScope = ${createInteractionScope.toString()};
   ${composePageTextSource({ includeLabelHelpers: false })}
   const redactSensitiveBodyText = ${redactSensitiveBodyText.toString()};
-  const frameTextLabel = ${frameTextLabel.toString()};
+  ${frameLabelHelpersSource()}
   const frameTextBlock = ${frameTextBlock.toString()};
   const formatUnreadFrameLabels = ${formatUnreadFrameLabels.toString()};
   const unreadFramesNote = ${unreadFramesNote.toString()};
