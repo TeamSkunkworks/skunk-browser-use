@@ -619,30 +619,53 @@ export function redactSensitiveBodyText(text) {
   return out;
 }
 
+function frameTextLabel(url) {
+  return clipText(String(url || '').split(/[?#]/)[0], 180) || 'frame';
+}
+
 export function frameTextBlock(url, text) {
-  const label = clipText(String(url || '').split(/[?#]/)[0], 180) || 'frame';
-  return `[frame ${label}]\n${redactSensitiveBodyText(text)}`;
+  return `[frame ${frameTextLabel(url)}]\n${redactSensitiveBodyText(text)}`;
+}
+
+export function unreadFramesNote(labels) {
+  return `[읽지 못한 프레임: ${labels.join(', ')}]`;
 }
 
 export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity, max = Infinity } = {}) {
   const blocks = [];
+  const skipped = [];
+  let blankOrder = 0;
+  function isBlankFrame(frame, inner) {
+    if (inner.URL === 'about:blank') return true;
+    const src = String(frame.getAttribute?.('src') || '').trim();
+    const initial = (src === '' || src === 'about:blank') && frame.getAttribute?.('srcdoc') == null;
+    return Boolean(inner.URL) && initial && inner.URL === frame.ownerDocument?.URL;
+  }
   function visit(root) {
-    let frames = [];
-    try { frames = Array.from(root.querySelectorAll('iframe, frame')); } catch {}
-    for (const frame of frames) {
+    let nodes = [];
+    try { nodes = Array.from(root.querySelectorAll('*')); } catch {}
+    for (const node of nodes) {
+      if (node.shadowRoot) visit(node.shadowRoot);
+      const tag = String(node.tagName || '').toUpperCase();
+      if (tag !== 'IFRAME' && tag !== 'FRAME') continue;
       let inner = null;
-      try { inner = frame.contentDocument; } catch { inner = null; }
+      try { inner = node.contentDocument; } catch { inner = null; }
       if (!inner) continue;
-      const box = frame.getBoundingClientRect();
+      const blank = isBlankFrame(node, inner);
+      if (blank) blankOrder += 1;
+      const box = node.getBoundingClientRect();
       if (!(box.width >= 1 && box.height >= 1)) continue;
       if (blocks.length < max) {
         const text = composePageText(inner, { limit, liveLimit });
         if (text) blocks.push(frameTextBlock(inner.URL, text));
+      } else if (composePageText(inner, { limit, liveLimit })) {
+        skipped.push(blank ? `about:blank #${blankOrder}` : frameTextLabel(inner.URL));
       }
       visit(inner);
     }
   }
   visit(doc);
+  if (skipped.length) blocks.push(unreadFramesNote(skipped));
   return blocks;
 }
 
@@ -1601,7 +1624,9 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
   const createInteractionScope = ${createInteractionScope.toString()};
   ${composePageTextSource({ includeLabelHelpers: false })}
   const redactSensitiveBodyText = ${redactSensitiveBodyText.toString()};
+  const frameTextLabel = ${frameTextLabel.toString()};
   const frameTextBlock = ${frameTextBlock.toString()};
+  const unreadFramesNote = ${unreadFramesNote.toString()};
   const composeFrameTexts = ${composeFrameTexts.toString()};
   const controlDisabled = ${controlDisabled.toString()};
   const clearAgyRefs = ${clearAgyRefs.toString()};

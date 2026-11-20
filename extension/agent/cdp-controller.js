@@ -1,4 +1,4 @@
-import { areaLayoutHelpersSource, clearAgyRefs, CLIPPED_ELEMENTS_NOTE, COLLAPSED_ELEMENTS_NOTE, collectCustomElements, composePageTextSource, controlDisabled, CUSTOM_GRID_ROLES, CUSTOM_INTERACTIVE_ROLES, customRoleCountExpression, customRolePagePrelude, describedCustomRole, FRAME_TEXT_LIMIT, frameTextBlock, getFrameContextScript, getSnapshotScript, INTERACTIVE_QUERY, labelHelpersSource, PDF_VIEWER_NOTE, pageModalHelpersSource, redactSensitiveBodyText, SECRET_INPUT_ATTRIBUTE, secretFieldIdentity, stripPrivateUse, viewportGapOf } from './dom-snapshot.js';
+import { areaLayoutHelpersSource, clearAgyRefs, CLIPPED_ELEMENTS_NOTE, COLLAPSED_ELEMENTS_NOTE, collectCustomElements, composePageTextSource, controlDisabled, CUSTOM_GRID_ROLES, CUSTOM_INTERACTIVE_ROLES, customRoleCountExpression, customRolePagePrelude, describedCustomRole, FRAME_TEXT_LIMIT, frameTextBlock, getFrameContextScript, getSnapshotScript, INTERACTIVE_QUERY, labelHelpersSource, PDF_VIEWER_NOTE, pageModalHelpersSource, redactSensitiveBodyText, SECRET_INPUT_ATTRIBUTE, secretFieldIdentity, stripPrivateUse, unreadFramesNote, viewportGapOf } from './dom-snapshot.js';
 import { bytesFromBase64, jpegPixelSize } from './gif-frames.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from './ignore-error.js';
 import { createInteractionScope } from './interaction-scope.js';
@@ -1134,7 +1134,7 @@ function redactFrameLabel(label) {
 
 function unreadFrameNotes(unread, uncertainBlankCount = 0) {
   const notes = [];
-  if (unread?.length) notes.push(`[읽지 못한 프레임: ${unread.map((url) => redactFrameLabel(url)).join(', ')}]`);
+  if (unread?.length) notes.push(unreadFramesNote(unread.map((url) => redactFrameLabel(url))));
   if (uncertainBlankCount > 0) notes.push(`[about:blank 프레임 ${uncertainBlankCount}개 확인 못 함]`);
   return notes;
 }

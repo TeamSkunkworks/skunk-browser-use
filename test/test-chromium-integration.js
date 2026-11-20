@@ -680,6 +680,19 @@ ${Array.from({ length: 8 }, (_, i) => `<iframe id="real-${i}" srcdoc="<p>Real ${
 </body></html>`,
   '/table-frame': `<html><body><p>FRAME-ONLY-PHRASE</p><table><tr><th>Name</th><th>Role</th></tr><tr><td>Ada Lovelace</td><td>Engineer</td></tr></table></body></html>`,
   '/table-iframe-host': `<html><body><main><p>본문</p></main><iframe id="tf" src="/table-frame" style="width:420px;height:220px"></iframe></body></html>`,
+  '/shadow-root-frames': `<html><body>
+<main><p>Main host</p></main>
+<div id="srcdoc-host"></div>
+<div id="blank-host"></div>
+<script>
+document.getElementById('srcdoc-host').attachShadow({ mode: 'open' }).innerHTML =
+  '<iframe srcdoc="<p>SHADOW-SRCDOC-PHRASE</p>" style="width:200px;height:60px"></iframe>';
+const blankFrame = document.createElement('iframe');
+blankFrame.style.width = '200px';
+blankFrame.style.height = '60px';
+document.getElementById('blank-host').attachShadow({ mode: 'open' }).appendChild(blankFrame);
+blankFrame.contentDocument.body.innerHTML = '<p>SHADOW-BLANK-PHRASE</p>';
+</script></body></html>`,
 };
 
 function crossOriginTableHostPage(port) {
@@ -7419,6 +7432,32 @@ run('contentDocument로 쓴 about:blank iframe 내용은 스냅샷에 한 번만
     const snapshot = await ctl.takeSnapshot(TAB_ID);
     assert.ok(snapshot.visibleText.includes('BLANK-SECRET-PHRASE'), snapshot.visibleText);
     assert.ok(!snapshot.visibleText.includes('4111 1111 1111 1111'), snapshot.visibleText);
+  });
+});
+
+run('open shadow root 안의 srcdoc과 about:blank iframe 내용도 스냅샷과 read에 한 번씩 들어간다', () =>
+  withController('/shadow-root-frames', async ({ ctl }) => {
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    assert.equal(snapshot.visibleText.split('SHADOW-SRCDOC-PHRASE').length - 1, 1, snapshot.visibleText);
+    assert.equal(snapshot.visibleText.split('SHADOW-BLANK-PHRASE').length - 1, 1, snapshot.visibleText);
+
+    const read = await ctl.readText(TAB_ID, {});
+    assert.equal(read.ok, true, JSON.stringify(read));
+    assert.ok(read.detail.includes('SHADOW-SRCDOC-PHRASE'), read.detail);
+    assert.ok(read.detail.includes('SHADOW-BLANK-PHRASE'), read.detail);
+  }));
+
+run('스냅샷은 상한(8)을 넘긴 about:blank iframe을 visibleText에 읽지 못한 프레임 안내로 알리고 빈 frame은 알리지 않는다', async () => {
+  await withController('/non-empty-blank-cap', async ({ ctl }) => {
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    assert.ok(snapshot.visibleText.includes('NON-EMPTY-BLANK-7'), snapshot.visibleText);
+    assert.ok(!snapshot.visibleText.includes('NON-EMPTY-BLANK-8'), snapshot.visibleText);
+    assert.ok(snapshot.visibleText.includes('[읽지 못한 프레임: about:blank #9, about:blank #10]'), snapshot.visibleText);
+  });
+  await withController('/non-empty-blank-cap-with-trailing-empty', async ({ ctl }) => {
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    assert.ok(snapshot.visibleText.includes('[읽지 못한 프레임: about:blank #9]'), snapshot.visibleText);
+    assert.ok(!snapshot.visibleText.includes('about:blank #10'), snapshot.visibleText);
   });
 });
 
