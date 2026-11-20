@@ -5502,16 +5502,26 @@ export class CdpController {
     }
   }
 
-  async focusedEnterFormAction(tabId) {
+  async focusedKeyDestination(tabId, { key }) {
     try {
       return await this.withSession(tabId, async (target) => {
         const res = await this.evaluate(target, `(() => {
           ${labelHelpersSource()}
           let el = document.activeElement;
-          while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
-          return el ? resolvedFormActionOf(el) || enterFormActionOf(el) : '';
+          while (el) {
+            while (el.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+            if (!/^(?:iframe|frame)$/i.test(el.tagName)) break;
+            const doc = el.contentDocument;
+            if (!doc) return null;
+            el = doc.activeElement;
+          }
+          if (!el) return '';
+          const formAction = resolvedFormActionOf(el);
+          if (${key === 'Space'}) return formAction;
+          if (el.matches('a[href], area[href]')) return resolvedHrefOf(el);
+          return formAction || enterFormActionOf(el);
         })()`);
-        return typeof res === 'string' ? res : '';
+        return typeof res === 'string' ? res : null;
       });
     } catch {
       return null;
