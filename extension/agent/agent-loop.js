@@ -72,7 +72,10 @@ function redactUrlsInText(value) {
 function redactStructuredValue(vault, value) {
   if (Array.isArray(value)) return value.map((item) => redactStructuredValue(vault, item));
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [vault.redact(key), redactStructuredValue(vault, item)]));
-  return vault.redact(value);
+  if (typeof value === 'string') return vault.redact(value);
+  const text = JSON.stringify(value);
+  const masked = vault.redact(text);
+  return masked === text ? value : masked;
 }
 
 const STALL_EXEMPT = new Set([
@@ -1397,9 +1400,9 @@ export class AgentLoop {
           { signal: queryAbortController.signal },
         );
         const shotPromise = this.startPanelShot(snapshot);
-        let bridgeResponse;
+        let rawBridgeResponse;
         try {
-          bridgeResponse = await this.raceTurnQuery(queryAbortController, queryPromise);
+          rawBridgeResponse = await this.raceTurnQuery(queryAbortController, queryPromise);
         } catch (e) {
           if (this.isStopped) {
             shotPromise.discard();
@@ -1419,6 +1422,7 @@ export class AgentLoop {
           }
           throw new Error('agy CLI 질의 실패: ' + e.message);
         }
+        const bridgeResponse = this.secretVault.redact(rawBridgeResponse);
         this.stepMetric.queryMs = replayAction ? 0 : Date.now() - queryStartedAt;
         applyBridgeMetrics(this.stepMetric, bridgeResponse);
         this.emitMetrics();
@@ -1451,9 +1455,13 @@ export class AgentLoop {
           let thought = modelReason || action.reason || '';
           let structured;
           if (this.resultSchema) {
-            const validation = validateStructuredAnswer(answer, this.resultSchema);
+            const rawAction = rawBridgeResponse.action;
+            const validation = this.validateDoneAnswer(
+              extractDoneAnswer(rawAction, this.resultSchema) || rawAction.reason || answer,
+              answer,
+            );
             if (validation.ok) {
-              structured = { ...validation, value: redactStructuredValue(this.secretVault, validation.value) };
+              structured = validation;
               answer = JSON.stringify(structured.value, null, 2);
             } else {
               this.onStatusChange({ status: 'thinking', text: '응답 형식 재요청 중...' });
@@ -2274,7 +2282,7 @@ export class AgentLoop {
     });
     queryPromise.catch(() => {});
     try {
-      return this.secretVault.redact(await Promise.race([queryPromise, queryAbortPromise]));
+      return await Promise.race([queryPromise, queryAbortPromise]);
     } finally {
       removeAbortListener();
       if (this.turnAbortController === queryAbortController) {
@@ -2303,6 +2311,12 @@ export class AgentLoop {
     return { ...fallback, structured: { ...fallback.structured, reason: `재요청 실패: ${message}` } };
   }
 
+  validateDoneAnswer(rawAnswer, redactedAnswer) {
+    const rawValidation = validateStructuredAnswer(rawAnswer, this.resultSchema);
+    const validation = rawValidation.ok ? rawValidation : validateStructuredAnswer(redactedAnswer, this.resultSchema);
+    return validation.ok ? { ...validation, value: redactStructuredValue(this.secretVault, validation.value) } : validation;
+  }
+
   async retryStructuredDone(snapshot, logs, repeatNote, initialAnswer, initialValidation, stepQueryOptions = {}) {
     const fallback = {
       answer: initialAnswer,
@@ -2321,15 +2335,16 @@ export class AgentLoop {
       }),
       { signal: queryAbortController.signal },
     );
-    let retryResponse;
+    let rawRetryResponse;
     try {
-      retryResponse = await this.raceTurnQuery(queryAbortController, queryPromise);
+      rawRetryResponse = await this.raceTurnQuery(queryAbortController, queryPromise);
     } catch (e) {
       if (this.isStopped || this.pauseRequested || e?.aborted || e?.outcome === 'stopped') {
         throw e;
       }
       return this.withRetryFailure(fallback, e);
     }
+    const retryResponse = this.secretVault.redact(rawRetryResponse);
     if (this.stepMetric) {
       this.stepMetric.queryMs += Date.now() - queryStartedAt;
       accumulateBridgeMetrics(this.stepMetric, retryResponse);
@@ -2345,8 +2360,11 @@ export class AgentLoop {
     const retryAction = retryResponse.action;
     if (retryAction?.action?.toLowerCase() !== 'done') return fallback;
     const retryAnswer = extractDoneAnswer(retryAction, this.resultSchema) || retryAction.reason || initialAnswer;
-    const retryValidation = validateStructuredAnswer(retryAnswer, this.resultSchema);
-    const retryStructured = retryValidation.ok ? { ...retryValidation, value: redactStructuredValue(this.secretVault, retryValidation.value) } : retryValidation;
+    const rawRetryAction = rawRetryResponse.action;
+    const retryStructured = this.validateDoneAnswer(
+      extractDoneAnswer(rawRetryAction, this.resultSchema) || rawRetryAction.reason || retryAnswer,
+      retryAnswer,
+    );
     return {
       answer: retryStructured.ok ? JSON.stringify(retryStructured.value, null, 2) : retryAnswer,
       structured: retryStructured,

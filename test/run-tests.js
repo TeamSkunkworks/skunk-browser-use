@@ -23177,6 +23177,88 @@ async function testAgentLoopResultSchemaRetryAndSecrets() {
   }
 }
 
+async function testResultSchemaSecretLiteralAnswers() {
+  const previousChrome = globalThis.chrome;
+  globalThis.chrome = {
+    storage: previousChrome.storage,
+    tabs: {
+      get: async (id) => ({ id, url: 'https://example.com', title: 'Ex' }),
+      group: async () => 1,
+      query: async () => [{ id: 1, url: 'https://example.com', active: true }],
+    },
+    tabGroups: {
+      get: async () => ({ id: 1 }),
+      update: async () => {},
+    },
+  };
+  try {
+    await globalThis.chrome.storage.local.set({
+      secretValues: [
+        { name: 'FLAG', value: 'true', domains: ['example.com'] },
+        { name: 'YEAR', value: '2024', domains: ['example.com'] },
+      ],
+    });
+    const schema = { fields: { done: { type: 'boolean', required: true }, year: { type: 'number', required: true } } };
+    const fakeCdp = {
+      async beginSession() { return 'token'; },
+      async endSession() {},
+      async takeSnapshot() {
+        return { url: 'https://example.com', title: 'Ex', visibleText: 'hi', interactiveElements: [] };
+      },
+      async waitForSettle() {},
+    };
+    const masked = { done: '{{secret:FLAG}}', year: '{{secret:YEAR}}' };
+    const runWith = async (answers) => {
+      const queries = [];
+      const stepLogs = [];
+      const loop = new AgentLoop({
+        cdpController: fakeCdp,
+        onStepLog: (entry) => stepLogs.push(entry),
+        onStatusChange: () => {},
+      });
+      const result = await loop.start({
+        goal: 'Extract the flag and year',
+        targetTabId: 1,
+        resultSchema: schema,
+        bridgeClient: {
+          async queryAction(payload) {
+            queries.push(payload);
+            return { success: true, action: { action: 'done', message: answers[queries.length - 1] } };
+          },
+        },
+      });
+      return { queries, stepLogs, result };
+    };
+
+    const direct = await runWith(['{"done": true, "year": 2024}']);
+    assert.strictEqual(direct.queries.length, 1);
+    assert.strictEqual(direct.result.success, true);
+    assert.deepStrictEqual(direct.result.structured, { ok: true, value: masked });
+    assert.deepStrictEqual(JSON.parse(direct.result.message), masked);
+    assert.deepStrictEqual(direct.stepLogs.at(-1).structured, direct.result.structured);
+    assert.ok(!JSON.stringify(direct.stepLogs).includes('2024'));
+
+    const retried = await runWith(['{"done": true, "year": 2024, }', '{"done": true, "year": 2024}']);
+    assert.strictEqual(retried.queries.length, 2);
+    assert.ok(retried.queries[1].resultSchemaError);
+    assert.ok(!retried.queries[1].resultSchemaError.includes('2024'));
+    assert.strictEqual(retried.result.success, true);
+    assert.deepStrictEqual(retried.result.structured, { ok: true, value: masked });
+    assert.deepStrictEqual(JSON.parse(retried.result.message), masked);
+    assert.ok(!JSON.stringify(retried.stepLogs).includes('2024'));
+
+    const failed = await runWith(['{"done": true, "year": 2024, }', '{"done": true, "year": 2024, }']);
+    assert.strictEqual(failed.queries.length, 2);
+    assert.strictEqual(failed.result.success, true);
+    assert.strictEqual(failed.result.structured.ok, false);
+    assert.ok(!JSON.stringify([failed.result.message, failed.result.structured, failed.stepLogs]).includes('2024'));
+    assert.ok(!failed.result.message.includes('true'));
+  } finally {
+    await globalThis.chrome.storage.local.clear();
+    globalThis.chrome = previousChrome;
+  }
+}
+
 async function testAgentLoopResultSchemaRetryAbortAndError() {
   const previousChrome = globalThis.chrome;
   globalThis.chrome = {
@@ -23676,6 +23758,7 @@ const TEST_SUITES = [
     testResultSchemaValidation,
     testResultSchemaParsingAndTypeChecks,
     testAgentLoopResultSchemaRetryAndSecrets,
+    testResultSchemaSecretLiteralAnswers,
     testAgentLoopResultSchemaRetryAbortAndError,
     testResultSchemaRunSkipsSavedReplay,
   ]],
