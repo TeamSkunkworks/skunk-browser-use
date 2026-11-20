@@ -2185,6 +2185,7 @@ export class AgentLoop {
       read: pageMayHaveChanged ? Boolean(prev.read || prevInvalidated.read) : false,
     };
     this.lastDownloadSources = { extract_table: null, read: null };
+    this.lastDownloadSourceKind = '';
   }
 
   async currentTabUrl(tabId) {
@@ -2230,14 +2231,20 @@ export class AgentLoop {
     }
     parsed.tabId = tabId ?? null;
     parsed.url = url ?? null;
+    parsed.storedAt = Date.now();
     this.lastDownloadSources[source] = parsed;
     this.downloadSourceInvalidated[source] = false;
+    if (parsed.complete) this.lastDownloadSourceKind = source;
   }
 
   availableDownloadSource() {
-    if (this.lastDownloadSources?.extract_table?.complete) return 'extract_table';
-    if (this.lastDownloadSources?.read?.complete) return 'read';
-    return '';
+    const source = this.lastDownloadSourceKind;
+    return source && this.lastDownloadSources?.[source]?.complete ? source : '';
+  }
+
+  availableDownloadSourceStoredAt() {
+    const source = this.availableDownloadSource();
+    return source ? this.lastDownloadSources[source].storedAt : null;
   }
 
   async saveDownloadFromSource(tabId, { source: rawSource, format: rawFormat, filename }) {

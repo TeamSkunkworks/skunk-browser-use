@@ -21881,7 +21881,7 @@ async function testSaveDownloadAction() {
       await panelLoop.saveDownloadFromSource(43, { source: 'extract_table', format: 'csv' }),
       { ok: false, reason: 'no_source_result', detail: 'page changed since extraction, extract again' },
     );
-    assert.strictEqual(panelLoop.availableDownloadSource(), 'read');
+    assert.strictEqual(panelLoop.availableDownloadSource(), '');
     assert.strictEqual((await panelLoop.saveDownloadFromSource(42, { source: 'read', format: 'md' })).ok, true);
 
     panelLoop.secretVault = createSecretVault([{ name: 'pw', value: 'super-secret', domains: ['example.com'] }]);
@@ -21890,6 +21890,28 @@ async function testSaveDownloadAction() {
       { ok: false, reason: 'secret_values_registered' },
     );
     panelLoop.secretVault = createSecretVault([]);
+
+    const readLastLoop = new AgentLoop({
+      cdpController: {
+        extractTable: async () => ({
+          ok: true,
+          detail: 'source=page format=tsv rows=1-2 of 2 end\nName\tAmount\nAlice\t1',
+          download: { format: 'tsv', complete: true, hasHeaders: true, body: 'Name\tAmount\nAlice\t1' },
+        }),
+        readText: async () => ({
+          ok: true,
+          detail: 'source=page offset=0 length=5 end\nhello',
+          download: { complete: true, text: 'hello' },
+        }),
+      },
+    });
+    readLastLoop.targetTabId = 42;
+    await readLastLoop.dispatchAction({ action: 'extract_table' }, null);
+    assert.strictEqual(readLastLoop.availableDownloadSource(), 'extract_table');
+    const beforeRead = Date.now();
+    await readLastLoop.dispatchAction({ action: 'read' }, null);
+    assert.strictEqual(readLastLoop.availableDownloadSource(), 'read');
+    assert.ok(readLastLoop.availableDownloadSourceStoredAt() >= beforeRead);
 
     const incompleteLoop = new AgentLoop({
       cdpController: {
