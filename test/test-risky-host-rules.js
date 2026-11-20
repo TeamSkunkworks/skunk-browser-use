@@ -613,14 +613,80 @@ test('a block rule on the focused form destination refuses an Enter key press', 
   assert.match(res.reason, /차단 규칙\(pay\.example\.com\)/);
 });
 
-test('an Enter key press with an unreadable focused element is allowed and logged as unchecked', async () => {
+test('an Enter key press with an unreadable focused element asks before running under a block rule', async () => {
   const logs = [];
-  const loop = focusedDestinationLoop(null, { riskyHostRules: [{ host: 'pay.example.com', mode: 'block' }], onStepLog: (entry) => logs.push(entry) });
-  assert.deepEqual(await enforce(loop, SHOP_URL, ENTER_KEY), { status: 'allow' });
-  assert.equal(logs.length, 1);
+  const prompts = [];
+  const loop = focusedDestinationLoop(null, {
+    riskyHostRules: [{ host: 'pay.example.com', mode: 'block' }],
+    onStepLog: (entry) => logs.push(entry),
+    onConfirmRisky: async (info) => {
+      prompts.push(info.kind);
+      return 'skip';
+    },
+  });
+  assert.deepEqual(await enforce(loop, SHOP_URL, ENTER_KEY), { status: 'skip' });
+  assert.deepEqual(prompts, ['unverified_destination']);
   assert.equal(logs[0].badge, 'auto');
   assert.equal(logs[0].status, '목적지 미확인');
-  assert.match(logs[0].reason, /차단·항상 확인 규칙으로 확인하지 못했습니다/);
+  assert.match(logs[0].reason, /이 키 입력의 목적지를 확인하지 못했습니다/);
+});
+
+test('an unreadable focused element asks before an Enter key press under a confirm rule', async () => {
+  const prompts = [];
+  const loop = focusedDestinationLoop(null, {
+    riskyHostRules: [{ host: 'pay.example.com', mode: 'confirm' }],
+    onConfirmRisky: async (info) => {
+      prompts.push(info.kind);
+      return 'allow';
+    },
+  });
+  assert.deepEqual(await enforce(loop, SHOP_URL, ENTER_KEY), { status: 'allow' });
+  assert.deepEqual(prompts, ['unverified_destination']);
+});
+
+test('an allow rule on the page host does not skip the card for an unreadable Enter key press when a block rule exists', async () => {
+  const prompts = [];
+  const loop = focusedDestinationLoop(null, {
+    riskyHostRules: [{ host: 'shop.example.com', mode: 'allow' }, { host: 'pay.example.com', mode: 'block' }],
+    onConfirmRisky: async (info) => {
+      prompts.push(info.kind);
+      return 'skip';
+    },
+  });
+  assert.deepEqual(await enforce(loop, SHOP_URL, ENTER_KEY), { status: 'skip' });
+  assert.deepEqual(prompts, ['unverified_destination']);
+});
+
+test('an unreadable focused element runs an Enter key press without asking when the only rules are allow rules', async () => {
+  const prompts = [];
+  const loop = focusedDestinationLoop(null, {
+    riskyHostRules: [{ host: 'shop.example.com', mode: 'allow' }],
+    onConfirmRisky: async (info) => {
+      prompts.push(info.kind);
+      return 'skip';
+    },
+  });
+  assert.deepEqual(await enforce(loop, SHOP_URL, ENTER_KEY), { status: 'allow' });
+  assert.deepEqual(prompts, []);
+});
+
+test('a scheduled run stops at an unreadable Enter key press even when allowRisky is on', async () => {
+  const loop = focusedDestinationLoop(null, {
+    isScheduled: true,
+    allowRisky: true,
+    riskyHostRules: [{ host: 'pay.example.com', mode: 'block' }],
+  });
+  const res = await enforce(loop, SHOP_URL, ENTER_KEY);
+  assert.equal(res.status, 'needs_confirm');
+  assert.equal(loop.isStopped, true);
+});
+
+test('an approved Enter key press with an unreadable focused element runs when the destination is still unreadable', async () => {
+  const loop = focusedDestinationLoop(null, {
+    riskyHostRules: [{ host: 'pay.example.com', mode: 'block' }],
+    onConfirmRisky: async () => 'allow',
+  });
+  assert.deepEqual(await enforce(loop, SHOP_URL, ENTER_KEY), { status: 'allow' });
 });
 
 test('an Enter key press into a same-origin form is not checked against the destination rules', async () => {

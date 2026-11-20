@@ -52,6 +52,7 @@ const USER_SKIP = Object.freeze({
   stepReason: '사용자 확인에서 이번 동작을 건너뛰었습니다.',
 });
 const DESTINATION_BLOCK_RISK = Object.freeze({ actionLabel: '차단 목적지로의 이동' });
+const UNVERIFIED_DESTINATION_RULE = Object.freeze({ mode: 'confirm' });
 
 function hostRuleConfirmRisk(actionType, url) {
   return {
@@ -61,6 +62,16 @@ function hostRuleConfirmRisk(actionType, url) {
     targetHost: hostDisplayOf(url),
     hostname: riskyHostnameOf(url),
     detail: publicPageUrl(url),
+  };
+}
+
+function unverifiedDestinationRisk(actionType, focusedKey) {
+  return {
+    kind: 'unverified_destination',
+    action: actionType,
+    actionLabel: '목적지를 확인하지 못한 키 입력',
+    targetHost: '목적지 미확인',
+    detail: focusedKey,
   };
 }
 
@@ -1940,15 +1951,17 @@ export class AgentLoop {
     }
     let focusedKey = null;
     let focusedDestination = null;
+    let destinationUnverified = false;
     if (this.riskyHostRules.length > 0 && isActivationKeyPress(action) && typeof this.cdpController?.focusedKeyDestination === 'function') {
       focusedKey = isSpaceKeyPress(action) ? 'Space' : 'Enter';
       focusedDestination = await ignoreErrorAsync(() => this.cdpController.focusedKeyDestination(this.targetTabId, { key: focusedKey }), null);
-      if (focusedDestination === null && this.riskyHostRules.some((rule) => rule.mode !== 'allow')) {
+      destinationUnverified = focusedDestination === null && this.riskyHostRules.some((rule) => rule.mode !== 'allow');
+      if (destinationUnverified) {
         this.onStepLog({
           step: this.currentStep,
           url: snapshot?.url || '',
           action: this.formatStepActionLabel(action),
-          reason: '포커스된 요소를 읽지 못해 이 키 입력의 목적지를 차단·항상 확인 규칙으로 확인하지 못했습니다.',
+          reason: '포커스된 요소를 읽지 못해 이 키 입력의 목적지를 확인하지 못했습니다.',
           badge: 'auto',
           status: '목적지 미확인',
         });
@@ -1985,9 +1998,12 @@ export class AgentLoop {
     const confirmDestination = destinationRestriction?.mode === 'confirm'
       ? destinationUrls.find((url) => matchRiskyHostRule(this.riskyHostRules, riskyHostnameOf(url))?.mode === 'confirm')
       : null;
-    const risky = classified ?? (confirmDestination ? hostRuleConfirmRisk(actionType, confirmDestination) : null);
+    const knownRisk = classified ?? (confirmDestination ? hostRuleConfirmRisk(actionType, confirmDestination) : null);
+    const knownRule = knownRisk ? riskyHostRuleForAction(this.riskyHostRules, knownRisk, pageUrl, destinationRestriction) : null;
+    const unverifiedDestination = destinationUnverified && knownRule?.mode !== 'block' && knownRule?.mode !== 'confirm';
+    const risky = unverifiedDestination ? unverifiedDestinationRisk(actionType, focusedKey) : knownRisk;
     if (!risky) return { status: 'allow' };
-    const rule = riskyHostRuleForAction(this.riskyHostRules, risky, pageUrl, destinationRestriction);
+    const rule = unverifiedDestination ? UNVERIFIED_DESTINATION_RULE : knownRule;
     const destinationDecides = Boolean(destinationRestriction) && rule === destinationRestriction;
     const shownRisk = destinationDecides ? { ...risky, targetHost: destinationHost } : risky;
     if (rule?.mode === 'block') return this.blockRiskyAction(snapshot, pageUrl, action, risky, rule, destinationDecides ? destinationHost : '');
