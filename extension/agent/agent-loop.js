@@ -219,6 +219,7 @@ const RETRY_REASON_MESSAGES = Object.freeze({
   mcp_action_not_allowed: 'MCP 목표에서는 허용되지 않는 액션입니다 (mcp_action_not_allowed). 다른 브라우저 액션을 사용하세요.',
   tabs_unavailable: '브라우저 탭 제어 기능을 사용할 수 없습니다 (tabs_unavailable). 현재 페이지에서 진행하거나 다시 시도하세요.',
   tab_not_found: '대상 탭을 찾지 못했습니다 (tab_not_found). list_tabs로 열린 탭을 다시 확인하세요.',
+  tab_closed: '저장할 탭이 닫혀 있어 저장하지 못했습니다 (tab_closed). list_tabs로 열린 탭을 다시 확인하세요.',
   bad_args: '액션 인자가 올바르지 않습니다 (bad_args). 필요한 파라미터 형식을 확인해 다시 시도하세요.',
 });
 
@@ -2185,6 +2186,7 @@ export class AgentLoop {
       read: pageMayHaveChanged ? Boolean(prev.read || prevInvalidated.read) : false,
     };
     this.lastDownloadSources = { extract_table: null, read: null };
+    this.lastDownloadSourceKind = '';
   }
 
   async currentTabUrl(tabId) {
@@ -2230,8 +2232,60 @@ export class AgentLoop {
     }
     parsed.tabId = tabId ?? null;
     parsed.url = url ?? null;
+    parsed.storedAt = Date.now();
     this.lastDownloadSources[source] = parsed;
     this.downloadSourceInvalidated[source] = false;
+    if (parsed.complete) this.lastDownloadSourceKind = source;
+  }
+
+  availableDownloadSource() {
+    const last = this.lastDownloadSourceKind;
+    if (last && this.lastDownloadSources?.[last]?.complete) return last;
+    return ['extract_table', 'read'].find((source) => this.lastDownloadSources?.[source]?.complete) ?? '';
+  }
+
+  availableDownloadSourceStoredAt() {
+    const source = this.availableDownloadSource();
+    return source ? this.lastDownloadSources[source].storedAt : null;
+  }
+
+  async saveDownloadFromSource(tabId, { source: rawSource, format: rawFormat, filename }) {
+    if (this.secretVault.entries.length) return { ok: false, reason: 'secret_values_registered' };
+    const source = String(rawSource || '').trim().toLowerCase();
+    if (source !== 'extract_table' && source !== 'read') return { ok: false, reason: 'bad_args' };
+    const format = String(rawFormat || '').trim().toLowerCase();
+    if (!['csv', 'tsv', 'json', 'md'].includes(format)) return { ok: false, reason: 'bad_format' };
+    const data = this.lastDownloadSources?.[source];
+    if (!data) {
+      if (this.downloadSourceInvalidated?.[source]) {
+        return { ok: false, reason: 'no_source_result', detail: 'page may have changed since extraction, extract again' };
+      }
+      return { ok: false, reason: 'no_source_result' };
+    }
+    const currentUrl = await this.currentTabUrl(tabId);
+    if (!currentUrl) return { ok: false, reason: 'tab_closed' };
+    if (data.tabId !== (tabId ?? null) || !urlsEqualIgnoreHash(data.url, currentUrl)) {
+      this.lastDownloadSources[source] = null;
+      return { ok: false, reason: 'no_source_result', detail: 'page changed since extraction, extract again' };
+    }
+    if (!data.complete) {
+      const detail = data.fromCursor
+        ? (source === 'read'
+          ? 'incomplete source: continuation (cursor) results cannot be saved because only the last chunk is stored. Rerun read from the start without cursor, narrowing the target with ref (and/or raising maxLength up to 20000) so the whole result fits in one call, then save.'
+          : 'incomplete source: continuation (cursor) results cannot be saved because only the last page is stored. Rerun extract_table from the start without cursor, narrowing the target with ref (and/or raising maxRows up to 1000 / maxLength up to 20000) so the whole result fits in one call, then save.')
+        : (source === 'read'
+          ? 'incomplete source: read did not reach the end (has cursor), and continuation (cursor) results cannot be saved. Rerun read from the start without cursor, narrowing the target with ref (and/or raising maxLength up to 20000) so the whole result fits in one call, then save.'
+          : 'incomplete source: extract_table did not reach the end or was clipped/rendered_only, and continuation (cursor) results cannot be saved. Rerun extract_table from the start without cursor, narrowing the target with ref (and/or raising maxRows up to 1000 / maxLength up to 20000) so the whole result fits in one call, then save.');
+      return { ok: false, reason: 'incomplete_source', detail };
+    }
+    const content = formatDownloadContent(source, data, format);
+    if (content == null) return { ok: false, reason: 'bad_format' };
+    if (utf8ByteLength(content) > MAX_DOWNLOAD_BYTES) return { ok: false, reason: 'size_limit_exceeded' };
+    return this.cdpController.saveDownload(tabId, {
+      content,
+      format,
+      filename,
+    });
   }
 
   moveTargetTab(tab) {
@@ -2717,43 +2771,12 @@ export class AgentLoop {
           maxBytes: action.maxBytes,
         });
 
-      case 'save_download': {
-        if (this.secretVault.entries.length) return { ok: false, reason: 'secret_values_registered' };
-        const source = String(action.source || '').trim().toLowerCase();
-        if (source !== 'extract_table' && source !== 'read') return { ok: false, reason: 'bad_args' };
-        const format = String(action.format || '').trim().toLowerCase();
-        if (!['csv', 'tsv', 'json', 'md'].includes(format)) return { ok: false, reason: 'bad_format' };
-        const data = this.lastDownloadSources?.[source];
-        if (!data) {
-          if (this.downloadSourceInvalidated?.[source]) {
-            return { ok: false, reason: 'no_source_result', detail: 'page may have changed since extraction, extract again' };
-          }
-          return { ok: false, reason: 'no_source_result' };
-        }
-        const currentUrl = await this.currentTabUrl(tabId);
-        if (data.tabId !== (tabId ?? null) || !urlsEqualIgnoreHash(data.url, currentUrl)) {
-          this.lastDownloadSources[source] = null;
-          return { ok: false, reason: 'no_source_result', detail: 'page changed since extraction, extract again' };
-        }
-        if (!data.complete) {
-          const detail = data.fromCursor
-            ? (source === 'read'
-              ? 'incomplete source: continuation (cursor) results cannot be saved because only the last chunk is stored. Rerun read from the start without cursor, narrowing the target with ref (and/or raising maxLength up to 20000) so the whole result fits in one call, then save.'
-              : 'incomplete source: continuation (cursor) results cannot be saved because only the last page is stored. Rerun extract_table from the start without cursor, narrowing the target with ref (and/or raising maxRows up to 1000 / maxLength up to 20000) so the whole result fits in one call, then save.')
-            : (source === 'read'
-              ? 'incomplete source: read did not reach the end (has cursor), and continuation (cursor) results cannot be saved. Rerun read from the start without cursor, narrowing the target with ref (and/or raising maxLength up to 20000) so the whole result fits in one call, then save.'
-              : 'incomplete source: extract_table did not reach the end or was clipped/rendered_only, and continuation (cursor) results cannot be saved. Rerun extract_table from the start without cursor, narrowing the target with ref (and/or raising maxRows up to 1000 / maxLength up to 20000) so the whole result fits in one call, then save.');
-          return { ok: false, reason: 'incomplete_source', detail };
-        }
-        const content = formatDownloadContent(source, data, format);
-        if (content == null) return { ok: false, reason: 'bad_format' };
-        if (utf8ByteLength(content) > MAX_DOWNLOAD_BYTES) return { ok: false, reason: 'size_limit_exceeded' };
-        return this.cdpController.saveDownload(tabId, {
-          content,
-          format,
+      case 'save_download':
+        return this.saveDownloadFromSource(tabId, {
+          source: action.source,
+          format: action.format,
           filename: action.filename,
         });
-      }
 
       case 'history': {
         const go = String(action.go || '').toLowerCase();
