@@ -4052,12 +4052,12 @@ run('스톨 판정: title·alt 단독 변화와 일반 th aria-sort 변화를 �
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent(`
       <button id="save-btn" title="Save draft">Save</button>
-      <a id="home-link" href="/home" alt="Old logo">Home</a>
+      <input id="logo-image" type="image" alt="Old logo" style="width:24px;height:24px">
       <table><thead><tr><th id="col-name" aria-sort="ascending">Name</th></tr></thead><tbody><tr><td>Alice</td></tr></tbody></table>
     `);
     const initial = await ctl.takeSnapshot(TAB_ID, { vision: false });
     assert.equal(initial.interactiveElements.find((el) => el.id === 'save-btn')?.title, 'Save draft');
-    assert.equal(initial.interactiveElements.find((el) => el.id === 'home-link')?.alt, 'Old logo');
+    assert.equal(initial.interactiveElements.find((el) => el.id === 'logo-image')?.alt, 'Old logo');
     assert.equal(initial.interactiveElements.some((el) => el.tag === 'th'), false);
     const fp1 = ctl.cachedFingerprint;
 
@@ -4072,10 +4072,10 @@ run('스톨 판정: title·alt 단독 변화와 일반 th aria-sort 변화를 �
     const fp2 = ctl.cachedFingerprint;
 
     await page.evaluate(() => {
-      document.getElementById('home-link').setAttribute('alt', 'New logo');
+      document.getElementById('logo-image').setAttribute('alt', 'New logo');
     });
     const afterAlt = await ctl.takeSnapshot(TAB_ID, { vision: false });
-    assert.equal(afterAlt.interactiveElements.find((el) => el.id === 'home-link')?.alt, 'New logo');
+    assert.equal(afterAlt.interactiveElements.find((el) => el.id === 'logo-image')?.alt, 'New logo');
     assert.notEqual(ctl.cachedFingerprint, fp2);
     assert.notEqual(pageSignature(afterAlt), pageSignature(afterTitle));
     assert.notEqual(stallSignature(afterAlt), stallSignature(afterTitle));
@@ -4092,18 +4092,89 @@ run('스톨 판정: title·alt 단독 변화와 일반 th aria-sort 변화를 �
   }),
 );
 
+run('스톨 판정: 버튼과 링크 안 아이콘 이미지의 alt만 바뀌어도 페이지 변화로 감지한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <button id="save-btn"><img id="save-icon" alt="Save icon">Save</button>
+      <a id="home-link" href="/home"><img id="home-icon" alt="Home icon">Home</a>
+    `);
+    const initial = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const saveBefore = initial.interactiveElements.find((el) => el.id === 'save-btn');
+    assert.equal(saveBefore?.iconAlt, 'Save icon');
+    const fp1 = ctl.cachedFingerprint;
+
+    await page.evaluate(() => {
+      document.getElementById('save-icon').setAttribute('alt', 'Save draft icon');
+    });
+    const afterSave = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    const saveAfter = afterSave.interactiveElements.find((el) => el.id === 'save-btn');
+    assert.equal(saveAfter?.iconAlt, 'Save draft icon');
+    assert.equal(saveAfter?.ariaLabel, saveBefore?.ariaLabel);
+    assert.notEqual(ctl.cachedFingerprint, fp1);
+    assert.notEqual(pageSignature(afterSave), pageSignature(initial));
+    assert.notEqual(stallSignature(afterSave), stallSignature(initial));
+    const fp2 = ctl.cachedFingerprint;
+
+    await page.evaluate(() => {
+      document.getElementById('home-icon').setAttribute('alt', 'Home page icon');
+    });
+    const afterHome = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.equal(afterHome.interactiveElements.find((el) => el.id === 'home-link')?.iconAlt, 'Home page icon');
+    assert.notEqual(ctl.cachedFingerprint, fp2);
+    assert.notEqual(pageSignature(afterHome), pageSignature(afterSave));
+    assert.notEqual(stallSignature(afterHome), stallSignature(afterSave));
+  }),
+);
+
+run('스톨 판정: 숨겨진 아이콘 이미지는 alt가 바뀌어도 무시하고, 상한 5개는 보이는 이미지만 센다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <button id="icon-btn">
+        <img id="hidden-1" alt="Slide 1" style="display:none">
+        <img id="hidden-2" alt="Slide 2" hidden>
+        <img id="hidden-3" alt="Slide 3" aria-hidden="true" style="width:16px;height:16px">
+        <img id="hidden-4" alt="Slide 4" style="width:0;height:0">
+        <img id="hidden-5" alt="Slide 5" style="visibility:hidden;width:16px;height:16px">
+        <img id="cart-icon" alt="Cart icon" style="width:16px;height:16px">Cart
+      </button>
+    `);
+    const initial = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.equal(initial.interactiveElements.find((el) => el.id === 'icon-btn')?.iconAlt, 'Cart icon');
+    const fp1 = ctl.cachedFingerprint;
+
+    await page.evaluate(() => {
+      for (let i = 1; i <= 5; i++) document.getElementById(`hidden-${i}`).setAttribute('alt', `Changed slide ${i}`);
+    });
+    const afterHidden = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.equal(afterHidden.interactiveElements.find((el) => el.id === 'icon-btn')?.iconAlt, 'Cart icon');
+    assert.equal(ctl.cachedFingerprint, fp1);
+    assert.equal(stallSignature(afterHidden), stallSignature(initial));
+    const fp2 = ctl.cachedFingerprint;
+
+    await page.evaluate(() => {
+      document.getElementById('cart-icon').setAttribute('alt', 'Cart page icon');
+    });
+    const afterCart = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.equal(afterCart.interactiveElements.find((el) => el.id === 'icon-btn')?.iconAlt, 'Cart page icon');
+    assert.notEqual(ctl.cachedFingerprint, fp2);
+    assert.notEqual(stallSignature(afterCart), stallSignature(afterHidden));
+  }),
+);
+
 run('스냅샷 스크러빙: title과 alt의 저장된 비밀 값도 placeholder처럼 가린다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent(`
       <button id="btn" title="Hint sec-value-1">Go</button>
       <a id="lnk" href="/home" alt="Logo sec-value-1">Home</a>
       <input id="inp" placeholder="Enter sec-value-1">
+      <button id="icon-btn"><img alt="Icon sec-value-1">Go</button>
     `);
     const raw = await ctl.takeSnapshot(TAB_ID, { vision: false });
     const snap = scrubSnapshotOutput(raw, ['sec-value-1']);
     assert.equal(snap.interactiveElements.find((el) => el.id === 'btn')?.title, 'Hint (filled, 11 chars)');
     assert.equal(snap.interactiveElements.find((el) => el.id === 'lnk')?.alt, 'Logo (filled, 11 chars)');
     assert.equal(snap.interactiveElements.find((el) => el.id === 'inp')?.placeholder, 'Enter (filled, 11 chars)');
+    assert.equal(snap.interactiveElements.find((el) => el.id === 'icon-btn')?.iconAlt, 'Icon (filled, 11 chars)');
   }),
 );
 
