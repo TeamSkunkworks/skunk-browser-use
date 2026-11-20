@@ -2548,6 +2548,34 @@ run('설정 백업: 가져온 사이트 메모는 확인 후 기존 메모와 �
   }),
 );
 
+run('설정 백업: 사이트 메모 상한으로 빠지는 기존 메모 수를 확인 창에 표시하고, 승인하면 가장 오래 갱신된 메모를 뺀다', () =>
+  openSidepanel({ storage: { siteNotes: Array.from({ length: 30 }, (_, i) => ({ host: `old-${i}.example.com`, note: `기존 ${i}`, updatedAt: i + 1 })) } }, async (page) => {
+    await page.click('#btnOpenSettings');
+    let message = '';
+    page.once('dialog', (dialog) => {
+      message = dialog.message();
+      return dialog.accept();
+    });
+    await page.setInputFiles('#settingsImportInput', {
+      name: 'settings.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({
+        format: 'agy-browser-use-settings',
+        version: 1,
+        settings: { siteNotes: [{ host: 'new.example.com', note: '새 메모', updatedAt: 100 }] },
+        shortcuts: [],
+      })),
+    });
+    await waitForText(page, '#settingsTransferStatus', '설정 1개와 단축키 0개를 가져왔습니다.');
+    assert.match(message, /사이트 메모 1개를 가져옵니다\. 기존 메모 30개와 합치고.*가장 오래 갱신된 기존 메모 1개가 목록에서 빠집니다/);
+    const stored = await page.evaluate(async () => (await chrome.storage.local.get('siteNotes')).siteNotes);
+    assert.strictEqual(stored.length, 30);
+    assert.strictEqual(stored[0].host, 'new.example.com');
+    assert.strictEqual(stored.some((entry) => entry.host === 'old-0.example.com'), false);
+    assert.strictEqual(stored.some((entry) => entry.host === 'old-1.example.com'), true);
+  }),
+);
+
 run('단축키: 반복을 켜야 끝나면 전용 탭 닫기가 보이고, 켠 예약만 저장한다', () =>
   openSidepanel({}, async (page) => {
     await page.click('#btnOpenSettings');

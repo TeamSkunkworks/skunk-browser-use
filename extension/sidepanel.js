@@ -36,7 +36,7 @@ import { modelScreenAllowed } from './agent/screen-capture.js';
 import { createMcpRunController, formatRunResult, handleMcpPanelRequest, mcpNotice, mcpRefusalText } from './mcp-panel.js';
 import { USER_INSTRUCTIONS_LIMIT, instructionsForRun } from './user-instructions.js';
 import { EXPORTED_SETTING_KEYS, buildSettingsExport, parseSettingsFile } from './settings-transfer.js';
-import { SITE_NOTES_KEY, mergeSiteNotes, normalizeSiteNotes } from './site-notes.js';
+import { SITE_NOTES_KEY, countDroppedSiteNotes, mergeSiteNotes, normalizeSiteNotes } from './site-notes.js';
 import { createSecretVault } from './secret-values.js';
 import { createSiteNoteSettings } from './site-note-settings.js';
 import { createRiskyHostSettings } from './risky-host-settings.js';
@@ -3515,7 +3515,10 @@ async function handleImportSettingsFile() {
     }
     if (settings.siteNotes !== undefined) {
       const importedCount = settings.siteNotes.length;
-      if (importedCount === 0 || !globalThis.confirm(t('backup.siteNotesConfirm', { count: importedCount, existing: (await readStoredSiteNotes()).length }))) {
+      const existing = await readStoredSiteNotes();
+      const dropped = countDroppedSiteNotes(existing, mergeSiteNotes(existing, settings.siteNotes));
+      const key = dropped > 0 ? 'backup.siteNotesConfirmDrop' : 'backup.siteNotesConfirm';
+      if (importedCount === 0 || !globalThis.confirm(t(key, { count: importedCount, existing: existing.length, dropped }))) {
         delete settings.siteNotes;
       }
     }

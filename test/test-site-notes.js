@@ -8,6 +8,7 @@ import { buildSettingsExport, parseSettingsFile } from '../extension/settings-tr
 import {
   SITE_NOTES_MAX_ENTRIES,
   SITE_NOTE_LIMIT,
+  countDroppedSiteNotes,
   hostFromUrl,
   mergeSiteNotes,
   normalizeSiteHost,
@@ -76,6 +77,27 @@ test('mergeSiteNotes lets imported notes replace the same host, keeps other exis
   ]);
   assert.strictEqual(merged.some((entry) => entry.host === 'old-1.example.com'), false);
   assert.strictEqual(merged[merged.length - 1].host, 'old-29.example.com');
+});
+
+test('countDroppedSiteNotes counts only existing notes the cap removes, not same-host replacements', () => {
+  const existing = Array.from({ length: SITE_NOTES_MAX_ENTRIES }, (_, i) => ({
+    host: `old-${i}.example.com`,
+    note: `old ${i}`,
+    updatedAt: i + 1,
+  }));
+  const replaced = mergeSiteNotes(existing, [{ host: 'old-0.example.com', note: '가져온 메모', updatedAt: 100 }]);
+  assert.strictEqual(countDroppedSiteNotes(existing, replaced), 0);
+  const capped = mergeSiteNotes(existing, [{ host: 'new.example.com', note: '새 메모', updatedAt: 100 }]);
+  assert.strictEqual(countDroppedSiteNotes(existing, capped), 1);
+  assert.strictEqual(capped.some((entry) => entry.host === 'old-0.example.com'), false);
+  const allReplaced = mergeSiteNotes(existing, Array.from({ length: SITE_NOTES_MAX_ENTRIES }, (_, i) => ({
+    host: `new-${i}.example.com`,
+    note: `new ${i}`,
+    updatedAt: 100 + i,
+  })));
+  assert.strictEqual(countDroppedSiteNotes(existing, allReplaced), SITE_NOTES_MAX_ENTRIES);
+  assert.strictEqual(countDroppedSiteNotes(existing, existing), 0);
+  assert.strictEqual(countDroppedSiteNotes([], capped), 0);
 });
 
 test('siteNoteForUrl matches exact host only without automatic subdomain matching', () => {

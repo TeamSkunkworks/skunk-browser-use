@@ -50,6 +50,11 @@ export function mergeSiteNotes(existing, imported) {
   return normalizeSiteNotes([...incoming, ...kept.filter((entry) => retained.has(entry))]);
 }
 
+export function countDroppedSiteNotes(existing, merged) {
+  const mergedHosts = new Set(merged.map((entry) => entry.host));
+  return normalizeSiteNotes(existing).filter((entry) => !mergedHosts.has(entry.host)).length;
+}
+
 export function hostFromUrl(url) {
   if (typeof url !== 'string' || !url) return '';
   let target;
