@@ -1348,7 +1348,7 @@ async function testSensitiveDataMasking() {
               this.defaultPrevented = true;
             }
           }
-          const mockWin = { DataTransfer: FakeDataTransfer, DragEvent: FakeDragEvent };
+          const mockWin = { DataTransfer: FakeDataTransfer, DragEvent: FakeDragEvent, innerWidth: 1280, innerHeight: 720, getComputedStyle: () => ({ display: 'block', visibility: 'visible' }) };
           const mockTarget = {
             id: dropState.target?.id ?? 'dropzone',
             name: dropState.target?.name ?? '',
@@ -1357,7 +1357,7 @@ async function testSensitiveDataMasking() {
               if (attr === 'data-agy-ref') return dropState.target?.ref ?? '52';
               return '';
             },
-            ownerDocument: { defaultView: mockWin },
+            ownerDocument: { defaultView: mockWin, elementFromPoint: () => mockTarget },
             scrollIntoView() {},
             getBoundingClientRect() {
               return { left: 0, top: 0, width: 100, height: 50 };
