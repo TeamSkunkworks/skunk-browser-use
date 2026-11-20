@@ -9,6 +9,7 @@ import {
   SITE_NOTES_MAX_ENTRIES,
   SITE_NOTE_LIMIT,
   hostFromUrl,
+  mergeSiteNotes,
   normalizeSiteHost,
   normalizeSiteNotes,
   siteNoteForUrl,
@@ -46,6 +47,35 @@ test('siteNotes storage normalization enforces 30 entries, 400 chars, exact lowe
   assert.strictEqual(capped.length, SITE_NOTES_MAX_ENTRIES);
   assert.strictEqual(capped[0].host, 'site-0.example.com');
   assert.strictEqual(capped[29].host, 'site-29.example.com');
+});
+
+test('mergeSiteNotes lets imported notes replace the same host, keeps other existing notes, and drops the least recently updated existing notes past the cap', () => {
+  const existing = [
+    { host: 'keep.example.com', note: '기존 유지', updatedAt: 1 },
+    { host: 'shop.example.com', note: '기존 쇼핑몰', updatedAt: 2 },
+  ];
+  assert.deepStrictEqual(mergeSiteNotes(existing, [{ host: 'Shop.EXAMPLE.com', note: '가져온 쇼핑몰', updatedAt: 3 }]), [
+    { host: 'shop.example.com', note: '가져온 쇼핑몰', updatedAt: 3 },
+    { host: 'keep.example.com', note: '기존 유지', updatedAt: 1 },
+  ]);
+  assert.deepStrictEqual(mergeSiteNotes(existing, []), existing);
+
+  const full = Array.from({ length: SITE_NOTES_MAX_ENTRIES }, (_, i) => ({
+    host: `old-${i}.example.com`,
+    note: `old ${i}`,
+    updatedAt: i + 1,
+  }));
+  const merged = mergeSiteNotes(full, [
+    { host: 'new.example.com', note: '새 메모', updatedAt: 100 },
+    { host: 'old-0.example.com', note: '가져온 메모', updatedAt: 100 },
+  ]);
+  assert.strictEqual(merged.length, SITE_NOTES_MAX_ENTRIES);
+  assert.deepStrictEqual(merged.slice(0, 2), [
+    { host: 'new.example.com', note: '새 메모', updatedAt: 100 },
+    { host: 'old-0.example.com', note: '가져온 메모', updatedAt: 100 },
+  ]);
+  assert.strictEqual(merged.some((entry) => entry.host === 'old-1.example.com'), false);
+  assert.strictEqual(merged[merged.length - 1].host, 'old-29.example.com');
 });
 
 test('siteNoteForUrl matches exact host only without automatic subdomain matching', () => {

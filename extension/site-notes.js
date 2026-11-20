@@ -41,6 +41,15 @@ export function normalizeSiteNotes(entries) {
   return [...byHost.values()].slice(0, SITE_NOTES_MAX_ENTRIES);
 }
 
+export function mergeSiteNotes(existing, imported) {
+  const incoming = normalizeSiteNotes(imported);
+  const incomingHosts = new Set(incoming.map((entry) => entry.host));
+  const kept = normalizeSiteNotes(existing).filter((entry) => !incomingHosts.has(entry.host));
+  const byRecency = [...kept].sort((a, b) => b.updatedAt - a.updatedAt);
+  const retained = new Set(byRecency.slice(0, SITE_NOTES_MAX_ENTRIES - incoming.length));
+  return normalizeSiteNotes([...incoming, ...kept.filter((entry) => retained.has(entry))]);
+}
+
 export function hostFromUrl(url) {
   if (typeof url !== 'string' || !url) return '';
   let target;

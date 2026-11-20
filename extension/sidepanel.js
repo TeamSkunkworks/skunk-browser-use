@@ -36,6 +36,7 @@ import { modelScreenAllowed } from './agent/screen-capture.js';
 import { createMcpRunController, formatRunResult, handleMcpPanelRequest, mcpNotice, mcpRefusalText } from './mcp-panel.js';
 import { USER_INSTRUCTIONS_LIMIT, instructionsForRun } from './user-instructions.js';
 import { EXPORTED_SETTING_KEYS, buildSettingsExport, parseSettingsFile } from './settings-transfer.js';
+import { SITE_NOTES_KEY, mergeSiteNotes, normalizeSiteNotes } from './site-notes.js';
 import { createSecretVault } from './secret-values.js';
 import { createSiteNoteSettings } from './site-note-settings.js';
 import { createRiskyHostSettings } from './risky-host-settings.js';
@@ -3499,6 +3500,11 @@ async function applyImportedSettings(settings) {
   }
 }
 
+async function readStoredSiteNotes() {
+  const stored = await chrome.storage.local.get(SITE_NOTES_KEY);
+  return normalizeSiteNotes(stored[SITE_NOTES_KEY]);
+}
+
 async function handleImportSettingsFile() {
   const file = settingsImportInput.files?.[0];
   if (!file) return;
@@ -3507,7 +3513,14 @@ async function handleImportSettingsFile() {
     if (settings.execScope && isWiderScope(settings.execScope, execScope) && !globalThis.confirm(t(`scope.confirm.${settings.execScope}`))) {
       delete settings.execScope;
     }
+    if (settings.siteNotes !== undefined) {
+      const importedCount = settings.siteNotes.length;
+      if (importedCount === 0 || !globalThis.confirm(t('backup.siteNotesConfirm', { count: importedCount, existing: (await readStoredSiteNotes()).length }))) {
+        delete settings.siteNotes;
+      }
+    }
     const list = await scheduler.importShortcuts(shortcuts);
+    if (settings.siteNotes !== undefined) settings.siteNotes = mergeSiteNotes(await readStoredSiteNotes(), settings.siteNotes);
     await chrome.storage.local.set(settings);
     await applyImportedSettings(settings);
     await renderShortcutsList();
