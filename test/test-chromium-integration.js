@@ -7018,6 +7018,86 @@ run('업로드: file input이 없는 드롭 영역에 drag/drop으로 파일을 
     }
   }));
 
+run('업로드: 드롭 대상이 다른 요소에 가려지면 covered, 보이지 않으면 not_visible을 반환하고 drag 이벤트를 보내지 않는다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-drop-occlusion-'));
+    const first = path.join(dir, 'hello.txt');
+    try {
+      fs.writeFileSync(first, 'drop-one');
+      await page.setContent(`
+        <div id="covered-zone" data-agy-ref="71" style="width:120px;height:60px">covered</div>
+        <div id="hidden-zone" data-agy-ref="72" style="width:120px;height:60px;visibility:hidden">hidden</div>
+        <div id="modal" style="position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,0.5)"></div>
+        <script>
+          window.events = [];
+          for (const id of ['covered-zone', 'hidden-zone']) {
+            const zone = document.getElementById(id);
+            for (const type of ['dragenter', 'dragover', 'drop']) {
+              zone.addEventListener(type, () => window.events.push(id + ':' + type));
+            }
+          }
+        </script>`);
+      assert.deepStrictEqual(await ctl.upload(TAB_ID, { ref: 71, path: first }), { ok: false, reason: 'covered' });
+      assert.deepStrictEqual(await ctl.upload(TAB_ID, { ref: 72, path: first }), { ok: false, reason: 'not_visible' });
+      assert.deepStrictEqual(
+        await page.evaluate(() => ({ events: window.events, scrollY: window.scrollY })),
+        { events: [], scrollY: 0 },
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }));
+
+run('업로드: 드롭 대상이 일부만 가려지면 가려지지 않은 지점에 drop하고, 화면 밖 대상은 스크롤한 뒤 drop한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-drop-partial-'));
+    const first = path.join(dir, 'hello.txt');
+    try {
+      fs.writeFileSync(first, 'drop-one');
+      await page.setContent(`
+        <div style="position:relative;width:200px;height:100px">
+          <div id="partial-zone" data-agy-ref="73" style="position:absolute;inset:0">partial</div>
+          <div id="partial-cover" style="position:absolute;left:40px;top:10px;width:80px;height:50px;background:#000;z-index:1"></div>
+        </div>
+        <div style="height:1500px"></div>
+        <div id="far-zone" data-agy-ref="74" style="width:120px;height:60px">far</div>
+        <script>
+          window.events = [];
+          window.dropPoints = {};
+          for (const id of ['partial-zone', 'far-zone']) {
+            const zone = document.getElementById(id);
+            zone.addEventListener('dragover', (e) => e.preventDefault());
+            zone.addEventListener('drop', (e) => {
+              e.preventDefault();
+              const list = Array.from(e.dataTransfer.files || []);
+              window.dropPoints[id] = { x: e.clientX, y: e.clientY };
+              window.events.push(id + ':drop:' + list.length);
+            });
+          }
+        </script>`);
+      const partial = await ctl.upload(TAB_ID, { ref: 73, path: first });
+      assert.equal(partial.ok, true, JSON.stringify(partial));
+      assert.equal(partial.read_by, 'target');
+      assert.deepStrictEqual(
+        await page.evaluate(() => {
+          const r = document.getElementById('partial-cover').getBoundingClientRect();
+          const p = window.dropPoints['partial-zone'];
+          return { coveredByCover: p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom };
+        }),
+        { coveredByCover: false },
+      );
+
+      const far = await ctl.upload(TAB_ID, { ref: 74, path: first });
+      assert.equal(far.ok, true, JSON.stringify(far));
+      assert.deepStrictEqual(
+        await page.evaluate(() => ({ scrolled: window.scrollY > 0, events: window.events })),
+        { scrolled: true, events: ['partial-zone:drop:1', 'far-zone:drop:1'] },
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }));
+
 run('업로드: 드롭 시 document change 리스너로 파일이 새지 않고 getData 전용 정렬 드롭은 drop_unverified를 반환한다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-drop-guard-'));
