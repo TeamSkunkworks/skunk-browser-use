@@ -1500,8 +1500,17 @@ export function controlDisabled(el) {
   return Boolean(el.disabled) || (typeof el.getAttribute === 'function' && el.getAttribute('aria-disabled') === 'true');
 }
 
-export function iconAltTextOf(el) {
+export function iconAltTextOf(el, ancestorClipOf) {
   if (typeof el.querySelectorAll !== 'function') return '';
+  const clippedOut = (img, rect) => {
+    const clip = ancestorClipOf(img);
+    if (clip.collapsed) return true;
+    const left = Math.max(rect.left, clip.left);
+    const right = Math.min(rect.right, clip.right);
+    const top = Math.max(rect.top, clip.top);
+    const bottom = Math.min(rect.bottom, clip.bottom);
+    return right <= left || bottom <= top;
+  };
   const hiddenImage = (img) => {
     for (let node = img; node; node = node.parentElement) {
       if (typeof node.getAttribute === 'function' && node.getAttribute('aria-hidden') === 'true') return true;
@@ -1510,6 +1519,7 @@ export function iconAltTextOf(el) {
     if (typeof img.getBoundingClientRect === 'function') {
       const rect = img.getBoundingClientRect();
       if (rect.width < 1 || rect.height < 1) return true;
+      if (ancestorClipOf && clippedOut(img, rect)) return true;
     }
     const view = img.ownerDocument?.defaultView;
     const style = typeof view?.getComputedStyle === 'function' ? view.getComputedStyle(img) : null;
@@ -1864,7 +1874,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         text = '(filled, ' + text.length + ' chars)';
       }
 
-      let iconAlt = asText(iconAltTextOf(el));
+      let iconAlt = asText(iconAltTextOf(el, ancestorClipOf));
       if (flags.isSecret) iconAlt = '';
       else if (sensitive && iconAlt) iconAlt = '(filled, ' + iconAlt.length + ' chars)';
 

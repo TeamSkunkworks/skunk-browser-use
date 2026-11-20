@@ -266,7 +266,7 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
         value: el.value == null ? '' : String(el.value),
         placeholder: el.getAttribute('placeholder') || '',
         alt: el.getAttribute('alt') || '',
-        iconAlt: iconAltTextOf(el),
+        iconAlt: iconAltTextOf(el, ancestorClipOf),
         title: el.getAttribute('title') || '',
       });
     }

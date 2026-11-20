@@ -4161,6 +4161,44 @@ run('스톨 판정: 숨겨진 아이콘 이미지는 alt가 바뀌어도 무시�
   }),
 );
 
+run('스톨 판정: overflow로 잘려 화면에 없는 아이콘 이미지는 alt가 바뀌어도 무시하고, 보이는 이미지만 기록한다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <button id="carousel-btn">Visible text<span style="display:block;overflow:hidden;width:40px;height:20px;white-space:nowrap"><img id="slide-a" alt="Slide A" style="width:40px;height:20px"><img id="slide-b" alt="Slide B" style="position:relative;left:200px;width:40px;height:20px"></span></button>
+    `);
+    const initial = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.equal(initial.interactiveElements.find((el) => el.id === 'carousel-btn')?.iconAlt, 'Slide A');
+    const fp1 = ctl.cachedFingerprint;
+
+    await page.evaluate(() => {
+      document.getElementById('slide-b').setAttribute('alt', 'Slide B changed');
+    });
+    const afterClipped = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.equal(afterClipped.interactiveElements.find((el) => el.id === 'carousel-btn')?.iconAlt, 'Slide A');
+    assert.equal(ctl.cachedFingerprint, fp1);
+    assert.equal(stallSignature(afterClipped), stallSignature(initial));
+    const fp2 = ctl.cachedFingerprint;
+
+    await page.evaluate(() => {
+      document.getElementById('slide-a').setAttribute('alt', 'Slide A changed');
+    });
+    const afterVisible = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.equal(afterVisible.interactiveElements.find((el) => el.id === 'carousel-btn')?.iconAlt, 'Slide A changed');
+    assert.notEqual(ctl.cachedFingerprint, fp2);
+    assert.notEqual(stallSignature(afterVisible), stallSignature(afterClipped));
+  }),
+);
+
+run('스톨 판정: overflow로 잘린 아이콘 이미지는 DOM 순서가 앞서도 상한 5개를 차지하지 않는다', () =>
+  withController('/quiet', async ({ page, ctl }) => {
+    await page.setContent(`
+      <button id="icon-btn"><span style="display:block;overflow:hidden;width:40px;height:20px;white-space:nowrap"><img alt="Slide 1" style="position:relative;left:200px;width:40px;height:20px"><img alt="Slide 2" style="position:relative;left:200px;width:40px;height:20px"><img alt="Slide 3" style="position:relative;left:200px;width:40px;height:20px"><img alt="Slide 4" style="position:relative;left:200px;width:40px;height:20px"><img alt="Slide 5" style="position:relative;left:200px;width:40px;height:20px"></span><img id="cart-icon" alt="Cart icon" style="width:16px;height:16px">Cart</button>
+    `);
+    const snapshot = await ctl.takeSnapshot(TAB_ID, { vision: false });
+    assert.equal(snapshot.interactiveElements.find((el) => el.id === 'icon-btn')?.iconAlt, 'Cart icon');
+  }),
+);
+
 run('스냅샷 스크러빙: title과 alt의 저장된 비밀 값도 placeholder처럼 가린다', () =>
   withController('/quiet', async ({ page, ctl }) => {
     await page.setContent(`
