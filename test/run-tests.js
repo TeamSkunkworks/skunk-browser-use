@@ -21838,6 +21838,75 @@ async function testSaveDownloadAction() {
         { ok: false, reason: 'no_source_result', detail: 'page may have changed since extraction, extract again' },
       );
     }
+
+    const panelCsvCalls = [];
+    const panelLoop = new AgentLoop({
+      cdpController: {
+        extractTable: async () => ({
+          ok: true,
+          detail: 'source=page format=tsv rows=1-2 of 2 end\nName\tAmount\nAlice\t=SUM(A1)',
+          download: { format: 'tsv', complete: true, hasHeaders: true, body: 'Name\tAmount\nAlice\t=SUM(A1)' },
+        }),
+        readText: async () => ({
+          ok: true,
+          detail: 'source=page offset=0 length=5 end\nhello',
+          download: { complete: true, text: 'hello' },
+        }),
+        saveDownload: async (tabId, params) => {
+          panelCsvCalls.push({ tabId, ...params });
+          return cdp.saveDownload(tabId, params);
+        },
+      },
+    });
+    panelLoop.targetTabId = 42;
+    assert.strictEqual(panelLoop.availableDownloadSource(), '');
+    await panelLoop.dispatchAction({ action: 'read' }, null);
+    assert.strictEqual(panelLoop.availableDownloadSource(), 'read');
+    await panelLoop.dispatchAction({ action: 'extract_table' }, null);
+    assert.strictEqual(panelLoop.availableDownloadSource(), 'extract_table');
+
+    const panelCsv = await panelLoop.saveDownloadFromSource(42, { source: 'extract_table', format: 'csv' });
+    const actionCsv = await panelLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null);
+    assert.strictEqual(panelCsv.ok, true);
+    assert.strictEqual(actionCsv.ok, true);
+    assert.strictEqual(panelCsvCalls.length, 2);
+    assert.strictEqual(panelCsvCalls[0].content, panelCsvCalls[1].content);
+    assert.strictEqual(panelCsvCalls[0].format, 'csv');
+
+    assert.deepEqual(
+      await panelLoop.saveDownloadFromSource(42, { source: 'read', format: 'xlsx' }),
+      { ok: false, reason: 'bad_format' },
+    );
+    assert.deepEqual(
+      await panelLoop.saveDownloadFromSource(43, { source: 'extract_table', format: 'csv' }),
+      { ok: false, reason: 'no_source_result', detail: 'page changed since extraction, extract again' },
+    );
+    assert.strictEqual(panelLoop.availableDownloadSource(), 'read');
+    assert.strictEqual((await panelLoop.saveDownloadFromSource(42, { source: 'read', format: 'md' })).ok, true);
+
+    panelLoop.secretVault = createSecretVault([{ name: 'pw', value: 'super-secret', domains: ['example.com'] }]);
+    assert.deepEqual(
+      await panelLoop.saveDownloadFromSource(42, { source: 'read', format: 'md' }),
+      { ok: false, reason: 'secret_values_registered' },
+    );
+    panelLoop.secretVault = createSecretVault([]);
+
+    const incompleteLoop = new AgentLoop({
+      cdpController: {
+        readText: async () => ({
+          ok: true,
+          detail: 'source=page offset=0 length=5 cursor=5.xyz\nhello',
+          download: { complete: false, text: 'hello' },
+        }),
+        saveDownload: async () => {
+          throw new Error('incomplete source must not be saved');
+        },
+      },
+    });
+    incompleteLoop.targetTabId = 42;
+    await incompleteLoop.dispatchAction({ action: 'read' }, null);
+    assert.strictEqual(incompleteLoop.availableDownloadSource(), '');
+    assert.strictEqual((await incompleteLoop.saveDownloadFromSource(42, { source: 'read', format: 'md' })).reason, 'incomplete_source');
   } finally {
     globalThis.chrome = previousChrome;
     globalThis.document = previousDocument;

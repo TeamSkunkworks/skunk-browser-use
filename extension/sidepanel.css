@@ -668,7 +668,8 @@ kbd {
   border: 1px solid color-mix(in srgb, var(--danger, #f87171) 35%, transparent);
 }
 
-.turn-done-notice {
+.turn-done-notice,
+.turn-save-notice {
   margin-top: 8px;
   font-size: 12px;
   line-height: 18px;
