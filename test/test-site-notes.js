@@ -15,6 +15,7 @@ import {
   normalizeSiteHost,
   normalizeSiteNotes,
   siteNoteForUrl,
+  withSiteNotesLock,
 } from '../extension/site-notes.js';
 
 test('siteNotes storage normalization enforces 30 entries, 400 chars, exact lowercased host, and drops empty/invalid entries', () => {
@@ -477,5 +478,31 @@ test('AgentLoop attaches siteNote for scheduled runs on matching host, drops aft
     assert.strictEqual('siteNote' in buildQueryActionPayload(queries[1]), false);
   } finally {
     globalThis.chrome = prevChrome;
+  }
+});
+
+test('withSiteNotesLock takes the agy-site-notes lock when available and runs the task directly otherwise', async () => {
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const requested = [];
+  try {
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        locks: {
+          request: (name, task) => {
+            requested.push(name);
+            return task();
+          },
+        },
+      },
+    });
+    assert.strictEqual(await withSiteNotesLock(async () => 'locked'), 'locked');
+    assert.deepStrictEqual(requested, ['agy-site-notes']);
+
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {} });
+    assert.strictEqual(await withSiteNotesLock(async () => 'unlocked'), 'unlocked');
+    assert.deepStrictEqual(requested, ['agy-site-notes']);
+  } finally {
+    Object.defineProperty(globalThis, 'navigator', originalNavigator);
   }
 });

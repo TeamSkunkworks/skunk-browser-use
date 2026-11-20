@@ -36,7 +36,7 @@ import { modelScreenAllowed } from './agent/screen-capture.js';
 import { createMcpRunController, formatRunResult, handleMcpPanelRequest, mcpNotice, mcpRefusalText } from './mcp-panel.js';
 import { USER_INSTRUCTIONS_LIMIT, instructionsForRun } from './user-instructions.js';
 import { EXPORTED_SETTING_KEYS, buildSettingsExport, parseSettingsFile } from './settings-transfer.js';
-import { SITE_NOTES_KEY, countDroppedSiteNotes, countReplacedSiteNotes, mergeSiteNotes, normalizeSiteNotes } from './site-notes.js';
+import { SITE_NOTES_KEY, countDroppedSiteNotes, countReplacedSiteNotes, mergeSiteNotes, normalizeSiteNotes, withSiteNotesLock } from './site-notes.js';
 import { createSecretVault } from './secret-values.js';
 import { createSiteNoteSettings } from './site-note-settings.js';
 import { createRiskyHostSettings } from './risky-host-settings.js';
@@ -3524,8 +3524,14 @@ async function handleImportSettingsFile() {
       }
     }
     const list = await scheduler.importShortcuts(shortcuts);
-    if (settings.siteNotes !== undefined) settings.siteNotes = mergeSiteNotes(await readStoredSiteNotes(), settings.siteNotes);
-    await chrome.storage.local.set(settings);
+    const { siteNotes, ...otherSettings } = settings;
+    await chrome.storage.local.set(otherSettings);
+    if (siteNotes !== undefined) {
+      await withSiteNotesLock(async () => {
+        const merged = mergeSiteNotes(await readStoredSiteNotes(), siteNotes);
+        await chrome.storage.local.set({ [SITE_NOTES_KEY]: merged });
+      });
+    }
     await applyImportedSettings(settings);
     await renderShortcutsList();
     const added = list.slice(list.length - shortcuts.length);

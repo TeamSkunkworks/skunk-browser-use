@@ -86,3 +86,8 @@ export function normalizeSiteNotePayload(entry) {
   if (!host || !note) return null;
   return { host, note };
 }
+
+export function withSiteNotesLock(task) {
+  if (globalThis.navigator?.locks?.request) return globalThis.navigator.locks.request('agy-site-notes', task);
+  return task();
+}

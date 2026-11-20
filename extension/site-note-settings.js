@@ -6,6 +6,7 @@ import {
   normalizeSiteHost,
   normalizeSiteNoteText,
   normalizeSiteNotes,
+  withSiteNotesLock,
 } from './site-notes.js';
 
 export function createSiteNoteSettings({ elements, onChange = () => {} }) {
@@ -63,10 +64,7 @@ export function createSiteNoteSettings({ elements, onChange = () => {} }) {
       applyEntries(normalized);
       return true;
     };
-    if (navigator.locks?.request) {
-      return navigator.locks.request('agy-site-notes', task);
-    }
-    return task();
+    return withSiteNotesLock(task);
   }
 
   async function handleSave() {
