@@ -124,6 +124,8 @@ const SETTLE_POLL_MS = 40;
 const SETTLE_POLL_MIN_MS = 5;
 const UPLOAD_DIRECTORY_WAIT_MS = 5000;
 const UPLOAD_DIRECTORY_POLL_MS = 25;
+const UPLOAD_DIRECTORY_GUARD_MS = 30000;
+const UPLOAD_DIRECTORY_GUARD_KEY = 'agy.uploadDirectoryGuard';
 
 export function hiddenSettleDelayMs(idle, quietMs) {
   if (!(idle >= 0) || idle >= quietMs) return SETTLE_POLL_MS;
@@ -2772,6 +2774,7 @@ export class CdpController {
     this.secretVault = createSecretVault([]);
     this.session = null;
     this.commandTimeoutMs = 60000;
+    this.uploadDirectoryWaitMs = UPLOAD_DIRECTORY_WAIT_MS;
     this.panelShotTimeoutMs = 4000;
     this.panelShotTimeouts = 0;
     this._boundEvent = null;
@@ -5120,6 +5123,36 @@ export class CdpController {
     });
   }
 
+  async guardLateDirectoryEnumeration(target, objectId, clean) {
+    const names = clean.map(uploadPathBasename).filter(Boolean);
+    await this.sendCommand(target, 'Runtime.callFunctionOn', {
+      objectId,
+      functionDeclaration: `function(names) {
+        const key = Symbol.for('${UPLOAD_DIRECTORY_GUARD_KEY}');
+        const input = this;
+        const expected = new Set(names);
+        const disarm = () => {
+          input.removeEventListener('change', listener, true);
+          clearTimeout(timer);
+          if (input[key] === disarm) delete input[key];
+        };
+        const listener = (event) => {
+          if (event.target !== input || !input.files || input.files.length === 0) return;
+          const roots = Array.from(input.files, (file) => String(file.webkitRelativePath || '').split('/')[0] || file.name || '');
+          disarm();
+          if (roots.every((root) => expected.has(root))) input.value = '';
+        };
+        const timer = setTimeout(disarm, ${UPLOAD_DIRECTORY_GUARD_MS});
+        input.addEventListener('change', listener, true);
+        input[key] = disarm;
+      }`,
+      arguments: [{ value: names }],
+    }).catch((err) => {
+      if (err?.isDialogOpened) throw err;
+      logIgnored(err);
+    });
+  }
+
   async uploadToDropTarget(scoped, targetObjectId, clean) {
     let tempInputObjectId = '';
     let mainTargetObjectId = '';
@@ -5419,6 +5452,8 @@ export class CdpController {
         const tracking = await this.sendCommand(scoped.target, 'Runtime.callFunctionOn', {
           objectId,
           functionDeclaration: `function() {
+            const previousGuard = this[Symbol.for('${UPLOAD_DIRECTORY_GUARD_KEY}')];
+            if (typeof previousGuard === 'function') previousGuard();
             const tracker = { input: this, changed: false };
             tracker.listener = (event) => { if (event.target === this) tracker.changed = true; };
             this.addEventListener('change', tracker.listener, true);
@@ -5439,7 +5474,7 @@ export class CdpController {
           functionDeclaration: `async function() {
             const input = this.input;
             if (input.webkitdirectory) {
-              const deadline = Date.now() + ${UPLOAD_DIRECTORY_WAIT_MS};
+              const deadline = Date.now() + ${this.uploadDirectoryWaitMs};
               while (!this.changed && Date.now() < deadline) {
                 await new Promise((resolve) => setTimeout(resolve, ${UPLOAD_DIRECTORY_POLL_MS}));
               }
@@ -5486,6 +5521,7 @@ export class CdpController {
           return { ok: false, reason: 'file_type_not_accepted' };
         }
         if (!isUploadApplied(result, clean, info.webkitdirectory)) {
+          if (info.webkitdirectory && !result?.changed) await this.guardLateDirectoryEnumeration(scoped.target, objectId, clean);
           await this.clearFileInput(scoped.target, { nodeId: node.nodeId, objectId });
           return { ok: false, reason: 'upload_not_applied' };
         }
