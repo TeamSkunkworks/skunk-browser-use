@@ -6,7 +6,9 @@ export const PAGE_TEXT_LIMIT = 4000;
 export const LIVE_TEXT_LIMIT = 1000;
 export const FRAME_TEXT_LIMIT = 1000;
 export const MAX_FRAME_TEXTS = 8;
-export const MAX_OVER_CAP_FRAME_PROBES = MAX_FRAME_TEXTS * 4;
+export const MAX_FRAME_PROBES = MAX_FRAME_TEXTS * 4;
+export const UNREAD_FRAME_LABEL_LIMIT = 5;
+export const SRCDOC_FRAME_LABEL = 'about:srcdoc';
 export const CONTEXT_ROW_TEXT_LIMIT = 300;
 export const PDF_VIEWER_NOTE = "This tab shows a PDF in Chrome's viewer, and its text cannot be read from the page. Do not click viewer controls (print, download, save to Drive) unless the goal asks for them.";
 export const BACKGROUND_TAB_NOTE = 'This tab is in the background, so Chrome has paused its rendering. Lazy-loaded content (infinite lists, lazy images and sections) does not load while it stays hidden, so scrolling will not add new items here.';
@@ -628,8 +630,14 @@ export function frameTextBlock(url, text) {
   return `[frame ${frameTextLabel(url)}]\n${redactSensitiveBodyText(text)}`;
 }
 
+export function formatUnreadFrameLabels(labels) {
+  const shown = labels.slice(0, UNREAD_FRAME_LABEL_LIMIT);
+  const hidden = labels.length - shown.length;
+  return hidden > 0 ? `${shown.join(', ')} 외 ${hidden}개` : shown.join(', ');
+}
+
 export function unreadFramesNote(labels) {
-  return `[읽지 못한 프레임: ${labels.join(', ')}]`;
+  return `[읽지 못한 프레임: ${formatUnreadFrameLabels(labels)}]`;
 }
 
 export function uncheckedBlankFramesNote(count) {
@@ -1640,6 +1648,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
   const redactSensitiveBodyText = ${redactSensitiveBodyText.toString()};
   const frameTextLabel = ${frameTextLabel.toString()};
   const frameTextBlock = ${frameTextBlock.toString()};
+  const formatUnreadFrameLabels = ${formatUnreadFrameLabels.toString()};
   const unreadFramesNote = ${unreadFramesNote.toString()};
   const uncheckedBlankFramesNote = ${uncheckedBlankFramesNote.toString()};
   const isNonEmptyFrameDoc = ${isNonEmptyFrameDoc.toString()};
@@ -1655,7 +1664,9 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
   const LIVE_TEXT_LIMIT = ${LIVE_TEXT_LIMIT};
   const FRAME_TEXT_LIMIT = ${FRAME_TEXT_LIMIT};
   const MAX_FRAME_TEXTS = ${MAX_FRAME_TEXTS};
-  const MAX_OVER_CAP_FRAME_PROBES = ${MAX_OVER_CAP_FRAME_PROBES};
+  const MAX_FRAME_PROBES = ${MAX_FRAME_PROBES};
+  const UNREAD_FRAME_LABEL_LIMIT = ${UNREAD_FRAME_LABEL_LIMIT};
+  const SRCDOC_FRAME_LABEL = ${JSON.stringify(SRCDOC_FRAME_LABEL)};
   const CONTEXT_ROW_TEXT_LIMIT = ${CONTEXT_ROW_TEXT_LIMIT};
   const BACKGROUND_TAB_NOTE = ${JSON.stringify(BACKGROUND_TAB_NOTE)};
   const CLIPPED_ELEMENTS_NOTE = ${JSON.stringify(CLIPPED_ELEMENTS_NOTE)};
@@ -1975,7 +1986,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         if (attr) return String(attr);
       } catch {}
       try {
-        if (frame && frame.hasAttribute && frame.hasAttribute('srcdoc')) return 'about:srcdoc';
+        if (frame && frame.hasAttribute && frame.hasAttribute('srcdoc')) return SRCDOC_FRAME_LABEL;
       } catch {}
       return 'cross-origin-frame';
     }
@@ -2246,7 +2257,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
 
     const visibleText = asText([
       composePageText(document, { limit: PAGE_TEXT_LIMIT, liveLimit: LIVE_TEXT_LIMIT }),
-      ...composeFrameTexts(document, { limit: FRAME_TEXT_LIMIT, liveLimit: FRAME_TEXT_LIMIT, max: MAX_FRAME_TEXTS, maxProbes: MAX_OVER_CAP_FRAME_PROBES }),
+      ...composeFrameTexts(document, { limit: FRAME_TEXT_LIMIT, liveLimit: FRAME_TEXT_LIMIT, max: MAX_FRAME_TEXTS, maxProbes: MAX_FRAME_PROBES }),
     ].filter(Boolean).join('\n'));
 
     const offscreenNotes = [

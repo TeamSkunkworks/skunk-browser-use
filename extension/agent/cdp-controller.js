@@ -1,4 +1,4 @@
-import { areaLayoutHelpersSource, clearAgyRefs, CLIPPED_ELEMENTS_NOTE, COLLAPSED_ELEMENTS_NOTE, collectCustomElements, composePageTextSource, controlDisabled, CUSTOM_GRID_ROLES, CUSTOM_INTERACTIVE_ROLES, customRoleCountExpression, customRolePagePrelude, describedCustomRole, FRAME_TEXT_LIMIT, frameTextBlock, getFrameContextScript, getSnapshotScript, INTERACTIVE_QUERY, isNonEmptyFrameDoc, labelHelpersSource, PDF_VIEWER_NOTE, pageModalHelpersSource, redactSensitiveBodyText, SECRET_INPUT_ATTRIBUTE, secretFieldIdentity, stripPrivateUse, uncheckedBlankFramesNote, unreadFramesNote, viewportGapOf } from './dom-snapshot.js';
+import { areaLayoutHelpersSource, clearAgyRefs, CLIPPED_ELEMENTS_NOTE, COLLAPSED_ELEMENTS_NOTE, collectCustomElements, composePageTextSource, controlDisabled, CUSTOM_GRID_ROLES, CUSTOM_INTERACTIVE_ROLES, customRoleCountExpression, customRolePagePrelude, describedCustomRole, formatUnreadFrameLabels, FRAME_TEXT_LIMIT, frameTextBlock, getFrameContextScript, getSnapshotScript, INTERACTIVE_QUERY, isNonEmptyFrameDoc, labelHelpersSource, MAX_FRAME_PROBES, PDF_VIEWER_NOTE, pageModalHelpersSource, redactSensitiveBodyText, SECRET_INPUT_ATTRIBUTE, secretFieldIdentity, SRCDOC_FRAME_LABEL, stripPrivateUse, uncheckedBlankFramesNote, unreadFramesNote, viewportGapOf } from './dom-snapshot.js';
 import { bytesFromBase64, jpegPixelSize } from './gif-frames.js';
 import { ignoreError, ignoreErrorAsync, ignoreErrorSource } from './ignore-error.js';
 import { createInteractionScope } from './interaction-scope.js';
@@ -142,7 +142,6 @@ function hoverMoveBeforeClick(x, y, modifiers) {
 const REF_CLEANUP_TIMEOUT_MS = 1000;
 const PAGE_FINGERPRINT_EXTERNAL_SCRIPT = getPageFingerprintScript({ externalFrames: true });
 export const MAX_CHILD_FRAMES = 8;
-export const MAX_BLANK_FRAME_PROBES = MAX_CHILD_FRAMES * 4;
 export const MAX_FRAME_CONCURRENCY = 4;
 export const CUSTOM_ROLE_ELEMENT_LIMIT = 16;
 export const FRAME_READ_TIMEOUT_MS = 1500;
@@ -1118,7 +1117,7 @@ export function frameListed(frameUrl, pageUrl, hints) {
 
 export function shouldReadChildFrame(frameUrl, pageUrl, blockedHints) {
   if (!frameUrl || frameUrl === 'about:blank') return false;
-  if (frameUrl === 'about:srcdoc') return frameListed(frameUrl, pageUrl, blockedHints);
+  if (frameUrl === SRCDOC_FRAME_LABEL) return frameListed(frameUrl, pageUrl, blockedHints);
   const crossOrigin = ignoreError(() => new URL(frameUrl).origin !== new URL(pageUrl).origin, true);
   if (crossOrigin) return true;
   return frameListed(frameUrl, pageUrl, blockedHints);
@@ -1130,7 +1129,7 @@ function readableFrameUrl(frameUrl) {
 
 function redactFrameLabel(label) {
   const text = String(label || '');
-  if (/^about:blank #\d+$/.test(text)) return text;
+  if (/^about:blank #\d+$/.test(text) || text === SRCDOC_FRAME_LABEL) return text;
   return redactNetUrl(text);
 }
 
@@ -4135,7 +4134,7 @@ export class CdpController {
         if (!unknownChildUrl(cand) && !matchesCandidate(cand)) continue;
         if (coveredChild(cand)) continue;
         if (isBlankCandidate(cand) && matchesCandidate(cand)) {
-          if (blankEvaluatedCount >= MAX_BLANK_FRAME_PROBES) continue;
+          if (blankEvaluatedCount >= MAX_FRAME_PROBES) continue;
           blankEvaluatedCount += 1;
           if (cand.type === 'childSession') seenSessions.add(cand.child.sessionId);
           return { index, probeOnly: blankSuccessCount >= MAX_CHILD_FRAMES };
@@ -4561,14 +4560,14 @@ export class CdpController {
 
     if (visited === 0) {
       for (const hint of snapshot.crossOriginFrames || []) {
-        const label = redactNetUrl(hint);
+        const label = redactFrameLabel(hint);
         if (!unread.includes(label)) unread.push(label);
       }
     }
     const notes = [];
     if (unread.length) {
       snapshot.unreadFrames = unread;
-      notes.push(`읽지 못한 프레임: ${unread.join(', ')}`);
+      notes.push(`읽지 못한 프레임: ${formatUnreadFrameLabels(unread)}`);
     }
     if (uncertainBlankCount > 0) {
       notes.push(...unreadFrameNotes([], uncertainBlankCount));
