@@ -24,7 +24,7 @@ import { normalizeUserNote } from '../user-instructions.js';
 import { SITE_NOTES_KEY, normalizeSiteNotes, siteNoteForUrl } from '../site-notes.js';
 import { mcpGoalActionError, mcpGoalHostAllowed, normalizeMcpAllowedHosts } from '../mcp-policy.js';
 import { LIMIT_OUTCOME } from './limit-outcomes.js';
-import { normalizeResultSchema, validateStructuredAnswer } from './result-schema.js';
+import { normalizeResultSchema, parseResultJson, validateResultAgainstSchema, validateStructuredAnswer } from './result-schema.js';
 
 export { pageSignature, stallSignature };
 
@@ -2311,12 +2311,22 @@ export class AgentLoop {
   validateDoneAnswer(rawAction, fallbackAnswer) {
     const rawText = extractDoneAnswer(rawAction, this.resultSchema) || rawAction?.reason || fallbackAnswer;
     const answer = this.secretVault.redact(rawText);
-    const rawValidation = validateStructuredAnswer(rawText, this.resultSchema);
-    const validation = rawValidation.ok ? rawValidation : validateStructuredAnswer(answer, this.resultSchema);
+    const checked = this.validateDoneText(rawText, answer);
     return {
       answer,
-      validation: validation.ok ? { ...validation, value: redactStructuredValue(this.secretVault, validation.value) } : validation,
+      validation: checked.ok
+        ? { ...checked, value: redactStructuredValue(this.secretVault, checked.value) }
+        : { ok: false, reason: this.secretVault.redact(checked.reason), errors: checked.errors.map((error) => this.secretVault.redact(error)) },
     };
+  }
+
+  validateDoneText(rawText, redactedText) {
+    const parsed = parseResultJson(rawText);
+    if (!parsed.ok) return validateStructuredAnswer(redactedText, this.resultSchema);
+    const rawValidation = validateResultAgainstSchema(parsed.value, this.resultSchema);
+    if (rawValidation.ok) return rawValidation;
+    const keysRedacted = Object.fromEntries(Object.entries(parsed.value).map(([key, item]) => [this.secretVault.redact(key), item]));
+    return validateResultAgainstSchema(keysRedacted, this.resultSchema);
   }
 
   async retryStructuredDone(snapshot, logs, repeatNote, initialAnswer, initialValidation, stepQueryOptions = {}) {

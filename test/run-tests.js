@@ -23345,6 +23345,86 @@ async function testResultSchemaSecretLiteralAnswers() {
   }
 }
 
+async function testResultSchemaSecretFailureReasons() {
+  const previousChrome = globalThis.chrome;
+  globalThis.chrome = {
+    storage: previousChrome.storage,
+    tabs: {
+      get: async (id) => ({ id, url: 'https://example.com', title: 'Ex' }),
+      group: async () => 1,
+      query: async () => [{ id: 1, url: 'https://example.com', active: true }],
+    },
+    tabGroups: {
+      get: async () => ({ id: 1 }),
+      update: async () => {},
+    },
+  };
+  try {
+    const longSecret = `LONGSECRET${'x'.repeat(60)}`;
+    await globalThis.chrome.storage.local.set({
+      secretValues: [
+        { name: 'FLAG', value: 'true', domains: ['example.com'] },
+        { name: 'YEAR', value: '2024', domains: ['example.com'] },
+        { name: 'KEYNAME', value: 'leakkey', domains: ['example.com'] },
+        { name: 'LONG', value: longSecret, domains: ['example.com'] },
+      ],
+    });
+    const schema = { fields: { done: { type: 'boolean', required: true }, year: { type: 'number', required: true } } };
+    const fakeCdp = {
+      async beginSession() { return 'token'; },
+      async endSession() {},
+      async takeSnapshot() {
+        return { url: 'https://example.com', title: 'Ex', visibleText: 'hi', interactiveElements: [] };
+      },
+      async waitForSettle() {},
+    };
+    const runWith = async (answers) => {
+      const queries = [];
+      const loop = new AgentLoop({
+        cdpController: fakeCdp,
+        onStepLog: () => {},
+        onStatusChange: () => {},
+      });
+      const result = await loop.start({
+        goal: 'Extract the flag and year',
+        targetTabId: 1,
+        resultSchema: schema,
+        bridgeClient: {
+          async queryAction(payload) {
+            queries.push(payload);
+            return { success: true, action: { action: 'done', message: answers[queries.length - 1] } };
+          },
+        },
+      });
+      return { queries, result };
+    };
+
+    const extraReason = '스키마에 없는 필드 "extra"가 있습니다.';
+    const schemaExtra = await runWith([{ done: true, year: 2024, extra: 1 }, { done: true, year: 2024, extra: 1 }]);
+    assert.strictEqual(schemaExtra.queries.length, 2);
+    assert.ok(schemaExtra.queries[1].resultSchemaError.includes(extraReason));
+    assert.ok(!/2024|true/.test(schemaExtra.queries[1].resultSchemaError));
+    assert.strictEqual(schemaExtra.result.structured.ok, false);
+    assert.strictEqual(schemaExtra.result.structured.reason, extraReason);
+    assert.ok(!/2024|true/.test(JSON.stringify(schemaExtra.result.structured)));
+
+    const keyName = await runWith([{ leakkey: 1 }, { leakkey: 1 }]);
+    assert.strictEqual(keyName.queries.length, 2);
+    assert.ok(keyName.queries[1].resultSchemaError.includes('{{secret:KEYNAME}}'));
+    assert.ok(!keyName.queries[1].resultSchemaError.includes('leakkey'));
+    assert.ok(!JSON.stringify(keyName.result.structured).includes('leakkey'));
+
+    const longKey = `${'a'.repeat(40)}${longSecret}`;
+    const longKeyLeak = await runWith([{ [longKey]: 1 }, { [longKey]: 1 }]);
+    assert.strictEqual(longKeyLeak.queries.length, 2);
+    assert.ok(longKeyLeak.queries[1].resultSchemaError.includes('{{secret:LONG}}'));
+    assert.ok(!JSON.stringify([longKeyLeak.queries[1].resultSchemaError, longKeyLeak.result.structured]).includes('LONGSECRET'));
+  } finally {
+    await globalThis.chrome.storage.local.clear();
+    globalThis.chrome = previousChrome;
+  }
+}
+
 async function testAgentLoopResultSchemaRetryAbortAndError() {
   const previousChrome = globalThis.chrome;
   globalThis.chrome = {
@@ -23847,6 +23927,7 @@ const TEST_SUITES = [
     testResultSchemaParsingAndTypeChecks,
     testAgentLoopResultSchemaRetryAndSecrets,
     testResultSchemaSecretLiteralAnswers,
+    testResultSchemaSecretFailureReasons,
     testAgentLoopResultSchemaRetryAbortAndError,
     testResultSchemaRunSkipsSavedReplay,
   ]],
