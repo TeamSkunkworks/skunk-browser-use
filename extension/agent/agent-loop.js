@@ -1455,19 +1455,16 @@ export class AgentLoop {
           let thought = modelReason || action.reason || '';
           let structured;
           if (this.resultSchema) {
-            const rawAction = rawBridgeResponse.action;
-            const validation = this.validateDoneAnswer(
-              extractDoneAnswer(rawAction, this.resultSchema) || rawAction.reason || answer,
-              answer,
-            );
-            if (validation.ok) {
-              structured = validation;
+            const checked = this.validateDoneAnswer(rawBridgeResponse.action, answer);
+            if (checked.validation.ok) {
+              structured = checked.validation;
               answer = JSON.stringify(structured.value, null, 2);
             } else {
+              answer = checked.answer;
               this.onStatusChange({ status: 'thinking', text: '응답 형식 재요청 중...' });
               let retried;
               try {
-                retried = await this.retryStructuredDone(snapshot, logs, repeat.repeatNote, answer, validation, stepQueryOptions);
+                retried = await this.retryStructuredDone(snapshot, logs, repeat.repeatNote, answer, checked.validation, stepQueryOptions);
               } catch (e) {
                 if (this.isStopped) break;
                 if (this.pauseRequested || (e?.aborted && e?.reason === 'paused')) {
@@ -2311,10 +2308,15 @@ export class AgentLoop {
     return { ...fallback, structured: { ...fallback.structured, reason: `재요청 실패: ${message}` } };
   }
 
-  validateDoneAnswer(rawAnswer, redactedAnswer) {
-    const rawValidation = validateStructuredAnswer(rawAnswer, this.resultSchema);
-    const validation = rawValidation.ok ? rawValidation : validateStructuredAnswer(redactedAnswer, this.resultSchema);
-    return validation.ok ? { ...validation, value: redactStructuredValue(this.secretVault, validation.value) } : validation;
+  validateDoneAnswer(rawAction, fallbackAnswer) {
+    const rawText = extractDoneAnswer(rawAction, this.resultSchema) || rawAction?.reason || fallbackAnswer;
+    const answer = this.secretVault.redact(rawText);
+    const rawValidation = validateStructuredAnswer(rawText, this.resultSchema);
+    const validation = rawValidation.ok ? rawValidation : validateStructuredAnswer(answer, this.resultSchema);
+    return {
+      answer,
+      validation: validation.ok ? { ...validation, value: redactStructuredValue(this.secretVault, validation.value) } : validation,
+    };
   }
 
   async retryStructuredDone(snapshot, logs, repeatNote, initialAnswer, initialValidation, stepQueryOptions = {}) {
@@ -2359,15 +2361,10 @@ export class AgentLoop {
     }
     const retryAction = retryResponse.action;
     if (retryAction?.action?.toLowerCase() !== 'done') return fallback;
-    const retryAnswer = extractDoneAnswer(retryAction, this.resultSchema) || retryAction.reason || initialAnswer;
-    const rawRetryAction = rawRetryResponse.action;
-    const retryStructured = this.validateDoneAnswer(
-      extractDoneAnswer(rawRetryAction, this.resultSchema) || rawRetryAction.reason || retryAnswer,
-      retryAnswer,
-    );
+    const retryChecked = this.validateDoneAnswer(rawRetryResponse.action, initialAnswer);
     return {
-      answer: retryStructured.ok ? JSON.stringify(retryStructured.value, null, 2) : retryAnswer,
-      structured: retryStructured,
+      answer: retryChecked.validation.ok ? JSON.stringify(retryChecked.validation.value, null, 2) : retryChecked.answer,
+      structured: retryChecked.validation,
       followups: retryAction.followups,
       thought: [retryAction.reason, retryResponse.reasoning].filter(Boolean).join('\n'),
     };

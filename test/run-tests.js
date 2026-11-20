@@ -23261,6 +23261,7 @@ async function testResultSchemaSecretLiteralAnswers() {
       secretValues: [
         { name: 'FLAG', value: 'true', domains: ['example.com'] },
         { name: 'YEAR', value: '2024', domains: ['example.com'] },
+        { name: 'KEYNAME', value: 'leakkey', domains: ['example.com'] },
       ],
     });
     const schema = { fields: { done: { type: 'boolean', required: true }, year: { type: 'number', required: true } } };
@@ -23318,6 +23319,26 @@ async function testResultSchemaSecretLiteralAnswers() {
     assert.strictEqual(failed.result.structured.ok, false);
     assert.ok(!JSON.stringify([failed.result.message, failed.result.structured, failed.stepLogs]).includes('2024'));
     assert.ok(!failed.result.message.includes('true'));
+
+    const objectForm = await runWith([
+      { done: true, year: 2024, extra: 1 },
+      { done: true, year: 2024, extra: 1 },
+    ]);
+    assert.strictEqual(objectForm.queries.length, 2);
+    assert.ok(objectForm.queries[1].resultSchemaError);
+    assert.strictEqual(objectForm.result.structured.ok, false);
+    assert.ok(!/2024|true/.test(objectForm.queries[1].resultSchemaError));
+    assert.ok(!/2024|true/.test(JSON.stringify([objectForm.result.message, objectForm.result.structured, objectForm.stepLogs])));
+
+    const keyLeak = await runWith([{ leakkey: 1 }, { leakkey: 1 }]);
+    assert.strictEqual(keyLeak.queries.length, 2);
+    assert.ok(keyLeak.queries[1].resultSchemaError.includes('{{secret:KEYNAME}}'));
+    assert.strictEqual(keyLeak.result.structured.ok, false);
+    assert.ok(!JSON.stringify([keyLeak.queries[1].resultSchemaError, keyLeak.result, keyLeak.stepLogs]).includes('leakkey'));
+
+    const fractional = await runWith(['{"done": true, "year": 2024.0}']);
+    assert.strictEqual(fractional.queries.length, 1);
+    assert.deepStrictEqual(fractional.result.structured, { ok: true, value: masked });
   } finally {
     await globalThis.chrome.storage.local.clear();
     globalThis.chrome = previousChrome;

@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 구조화 답변(`resultSchema`)이 객체형 `done.message`로 올 때 숫자·불리언 값이나 키 이름이 비밀 값과 같으면 검증 실패 사유, 재요청 프롬프트, 표시 답변에 원문이 남을 수 있던 문제를 고쳤습니다. 이제 원문을 문자열 기준으로 가린 뒤 검증 결과와 표시 답변을 만듭니다. (#1177)
+
 - 브리지가 끊긴 상태에서 연결 진단의 **강제 확인**을 누르면 agy 상태 확인이 세 번 나가던 문제를 고쳐, 연결 직후의 일반 확인을 건너뛰고 강제 확인 한 번만 실행하도록 했습니다. (#1172)
 
 - 페이지 관찰(`takeSnapshot`)이 열린(open) shadow root 안의 `about:blank`·`srcdoc` iframe 내용을 빠뜨리던 문제를 고쳤습니다. 스냅샷은 이제 shadow root 안의 iframe도 DOM 순서대로 읽습니다. 프레임 상한(8개)을 넘긴 프레임은 말없이 빠지지 않도록 `visibleText` 끝에 `[읽지 못한 프레임: about:blank #9, about:blank #10]` 형식의 안내로 알립니다. 상한 밖 srcdoc·same-origin 프레임은 내용을 확인하지 않고 바로 안내에 넣습니다. `about:blank` 프레임만 빈 내용 확인을 최대 32개까지 하며, 빈 `about:blank` 프레임은 안내에 넣지 않습니다. 확인 상한을 넘긴 `about:blank` 프레임은 `[about:blank 프레임 N개 확인 못 함]`으로 개수만 알립니다. (#1167)
