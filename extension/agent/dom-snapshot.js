@@ -666,10 +666,12 @@ export function composeFrameTexts(doc, { limit = Infinity, liveLimit = Infinity,
       if (blocks.length < max) {
         const text = composePageText(inner, { limit, liveLimit });
         if (text) blocks.push(frameTextBlock(inner.URL, text));
+      } else if (!blank) {
+        skipped.push(frameTextLabel(inner.URL));
       } else if (probes < maxProbes) {
         probes += 1;
-        if (isNonEmptyFrameDoc(inner)) skipped.push(blank ? `about:blank #${blankOrder}` : frameTextLabel(inner.URL));
-      } else if (blank) {
+        if (isNonEmptyFrameDoc(inner)) skipped.push(`about:blank #${blankOrder}`);
+      } else {
         uncheckedBlank += 1;
       }
       visit(inner);

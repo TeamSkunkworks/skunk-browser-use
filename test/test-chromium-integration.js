@@ -666,6 +666,10 @@ document.querySelectorAll('iframe').forEach((frame, i) => {
 });
 </script>
 </body></html>`,
+  '/srcdoc-frames-over-cap': `<html><body>
+<main><p>Main host</p></main>
+${Array.from({ length: MAX_FRAME_TEXTS + MAX_OVER_CAP_FRAME_PROBES + 1 }, (_, i) => `<iframe id="srcdoc-${i}" srcdoc="<p>SRC-${i}</p>" style="width:200px;height:60px"></iframe>`).join('\n')}
+</body></html>`,
   '/about-blank-order-mismatch': `<html><body>
 <main><p>Main host</p></main>
 <div id="anchor"></div>
@@ -7452,8 +7456,8 @@ run('open shadow root 안의 srcdoc과 about:blank iframe 내용도 스냅샷과
 
     const read = await ctl.readText(TAB_ID, {});
     assert.equal(read.ok, true, JSON.stringify(read));
-    assert.ok(read.detail.includes('SHADOW-SRCDOC-PHRASE'), read.detail);
-    assert.ok(read.detail.includes('SHADOW-BLANK-PHRASE'), read.detail);
+    assert.equal(read.detail.split('SHADOW-SRCDOC-PHRASE').length - 1, 1, read.detail);
+    assert.equal(read.detail.split('SHADOW-BLANK-PHRASE').length - 1, 1, read.detail);
   }));
 
 run('스냅샷은 상한(8)을 넘긴 about:blank iframe을 visibleText에 읽지 못한 프레임 안내로 알리고 빈 frame은 알리지 않는다', async () => {
@@ -7477,6 +7481,20 @@ run('상한(8) 밖의 about:blank iframe은 확인 상한을 넘기면 확인하
     assert.ok(snapshot.visibleText.includes(`about:blank #${lastProbed}]`), snapshot.visibleText);
     assert.ok(!snapshot.visibleText.includes(`about:blank #${lastProbed + 1}`), snapshot.visibleText);
     assert.ok(snapshot.visibleText.includes('[about:blank 프레임 1개 확인 못 함]'), snapshot.visibleText);
+  }));
+
+run('상한(8)과 확인 예산(32)을 넘는 srcdoc iframe도 상한 밖 프레임을 모두 읽지 못한 프레임 안내에 넣는다', () =>
+  withController('/srcdoc-frames-over-cap', async ({ ctl }) => {
+    const snapshot = await ctl.takeSnapshot(TAB_ID);
+    assert.ok(snapshot.visibleText.includes('SRC-7'), snapshot.visibleText);
+    assert.ok(!snapshot.visibleText.includes('SRC-8'), snapshot.visibleText);
+    const snapshotNotice = snapshot.visibleText.match(/\[읽지 못한 프레임: ([^\]]*)\]/)?.[1].split(', ') ?? [];
+    assert.equal(snapshotNotice.length, MAX_OVER_CAP_FRAME_PROBES + 1, snapshot.visibleText);
+
+    const read = await ctl.readText(TAB_ID, {});
+    assert.equal(read.ok, true, JSON.stringify(read));
+    const readNotice = read.detail.match(/\[읽지 못한 프레임: ([^\]]*)\]/)?.[1].split(', ') ?? [];
+    assert.equal(readNotice.length, MAX_OVER_CAP_FRAME_PROBES + 1, read.detail);
   }));
 
 run('Page.crash 이후 evaluate는 응답 시간 초과를 기다리지 않고 탭 렌더러 충돌로 즉시 실패한다', () =>

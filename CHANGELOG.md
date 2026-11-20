@@ -4,7 +4,7 @@
 
 ## [Unreleased]
 
-- 페이지 관찰(`takeSnapshot`)이 열린(open) shadow root 안의 `about:blank`·`srcdoc` iframe 내용을 빠뜨리던 문제를 고쳤습니다. 스냅샷은 이제 shadow root 안의 iframe도 DOM 순서대로 읽습니다. 프레임 상한(8개)을 넘긴 내용 있는 프레임은 말없이 빠지던 것을, `visibleText` 끝에 `[읽지 못한 프레임: about:blank #9, about:blank #10]` 형식의 안내로 알리도록 했습니다. 내용이 없는 빈 프레임은 안내에 넣지 않습니다. 상한 밖 프레임의 내용 확인은 최대 32개까지만 하고, 그 뒤에 남은 about:blank 프레임은 `[about:blank 프레임 N개 확인 못 함]`으로 개수만 알립니다. (#1167)
+- 페이지 관찰(`takeSnapshot`)이 열린(open) shadow root 안의 `about:blank`·`srcdoc` iframe 내용을 빠뜨리던 문제를 고쳤습니다. 스냅샷은 이제 shadow root 안의 iframe도 DOM 순서대로 읽습니다. 프레임 상한(8개)을 넘긴 프레임은 말없이 빠지지 않도록 `visibleText` 끝에 `[읽지 못한 프레임: about:blank #9, about:blank #10]` 형식의 안내로 알립니다. 상한 밖 srcdoc·same-origin 프레임은 내용을 확인하지 않고 바로 안내에 넣습니다. `about:blank` 프레임만 빈 내용 확인을 최대 32개까지 하며, 빈 `about:blank` 프레임은 안내에 넣지 않습니다. 확인 상한을 넘긴 `about:blank` 프레임은 `[about:blank 프레임 N개 확인 못 함]`으로 개수만 알립니다. (#1167)
 
 - 구조화 답변(`resultSchema`)에서 비밀 값이 `true`·`2024`처럼 JSON 리터럴과 같으면 형식 검증이 실패하던 문제를 고쳤습니다. 이제 검증은 가리기 전 원문으로 하고, 통과한 값에만 비밀 값 마스킹을 적용해 `structured.value`에 반환합니다. 숫자·불리언 답변 값이 비밀 값과 같으면(JSON 파싱 뒤 비교해 `2024.0`도 포함) `"{{secret:이름}}"` 문자열로 가리므로 `structured.value`의 number·boolean 자리에 문자열이 올 수 있으며, 의도된 과잉 가림이니 MCP 클라이언트는 타입 값을 읽을 때 이를 감안해야 합니다. (#1163)
 
