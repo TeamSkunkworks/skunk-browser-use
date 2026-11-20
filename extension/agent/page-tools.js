@@ -253,6 +253,32 @@ export function publicPageUrl(url) {
   return bare.replace(/^([a-z][a-z\d+.-]*:\/\/)[^/]*@/i, '$1');
 }
 
+export function redactNetUrl(url) {
+  try {
+    const parsed = new URL(url);
+    switch (parsed.protocol) {
+      case 'http:':
+      case 'https:':
+      case 'ws:':
+      case 'wss:':
+        return clipText(`${parsed.origin}${parsed.pathname}`, 180);
+      case 'data:': {
+        const mediaType = /^([a-z\d!#$%&'*+.^_`|~-]+\/[a-z\d!#$%&'*+.^_`|~-]+)(?=,|;[^,]*,)/i.exec(parsed.pathname)?.[1];
+        return clipText(mediaType ? `data:${mediaType}` : 'data:', 180);
+      }
+      case 'blob:':
+        return parsed.origin === 'null' ? 'blob:' : clipText(`blob:${parsed.origin}`, 180);
+      default:
+        return clipText(parsed.protocol, 180);
+    }
+  } catch {
+    const fallback = String(url || '');
+    const scheme = /^[a-z][a-z\d+.-]*:/i.exec(fallback.replace(/^[\p{Cc}\s]+|[\t\n\r]/gu, ''))?.[0].toLowerCase();
+    if (scheme) return clipText(scheme, 180);
+    return clipText(fallback.split(/[?#]/)[0], 180);
+  }
+}
+
 export const MAX_PDF_BYTES = 50 * 1024 * 1024;
 export const MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024;
 
