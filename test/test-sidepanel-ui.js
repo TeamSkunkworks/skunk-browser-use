@@ -348,6 +348,23 @@ function countingBridge(connections, handler) {
   };
 }
 
+function recordStatusChecks(checks) {
+  return (ws) => {
+    ws.onMessage((raw) => {
+      const msg = JSON.parse(String(raw));
+      if (msg.type !== 'check_status') return;
+      checks.push(msg);
+      ws.send(JSON.stringify({
+        type: 'status_result',
+        id: msg.id,
+        installed: true,
+        loggedIn: true,
+        availableModels: ['gemini-3.8-flash'],
+      }));
+    });
+  };
+}
+
 async function backgroundInert(page) {
   return page.evaluate(() => Object.fromEntries(
     ['header', 'main', 'footer'].map((tag) => [tag, document.querySelector(`.app > ${tag}`).inert]),
@@ -2162,6 +2179,28 @@ run('설정 서랍 포트: 범위 밖·소수·빈 값은 오류를 보여 주�
     await page.keyboard.press('Escape');
     await submitGoal(page, GOAL);
     await waitForText(page, '.turn-answer', '연결 확인 완료');
+  });
+});
+
+run('연결 진단 강제 확인: 연결이 끊긴 상태에서 연결하면 agy 상태 확인을 강제로 한 번만 보낸다', async () => {
+  const port = await getFreePort();
+  const checks = [];
+  await openSidepanel({ bridgePort: port }, async (page) => {
+    await page.waitForFunction(() => document.getElementById('bridgeDot').classList.contains('offline'), null, { timeout: WAIT_MS });
+    await page.routeWebSocket(`ws://127.0.0.1:${port}/`, recordStatusChecks(checks));
+    await page.click('#btnOpenSettings');
+    await page.click('#btnRunDiagnosticsForce');
+    await page.waitForFunction(() => !document.getElementById('diagResult').classList.contains('hidden'), null, { timeout: WAIT_MS });
+    assert.deepStrictEqual(checks.map((msg) => msg.force), [true], '강제 연결 진단은 agy 상태 확인을 강제로 한 번만 보내야 합니다');
+  });
+});
+
+run('일반 연결: 연결하면 agy 상태 확인을 강제 없이 보낸다', async () => {
+  const checks = [];
+  await openSidepanel({ bridge: recordStatusChecks(checks) }, async (page) => {
+    await waitForReady(page);
+    assert.strictEqual(checks.length > 0, true, '일반 연결이 agy 상태 확인을 보내지 않았습니다');
+    assert.strictEqual(checks.every((msg) => msg.force === false), true, '일반 연결이 agy 상태를 강제로 확인했습니다');
   });
 });
 
