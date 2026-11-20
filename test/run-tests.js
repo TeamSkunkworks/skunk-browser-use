@@ -6656,8 +6656,8 @@ async function testPageReading() {
     formatExtractedTable({
       ...excludedHidden,
       frame: { frameId: 'f2', sessionId: '', url: 'about:srcdoc' },
-    }).detail.startsWith('source=frame about: '),
-    'srcdoc child-frame table reports redacted about: scheme',
+    }).detail.startsWith('source=frame about:srcdoc '),
+    'srcdoc child-frame table keeps the about:srcdoc label',
   );
   assert.ok(
     formatExtractedTable({
@@ -19197,6 +19197,7 @@ async function testUnreadChildFrameDoesNotCacheSnapshot() {
   ctl.cachedFingerprint = '';
   const srcdocHinted = await ctl.captureSnapshot(1, { tabId: 1 });
   assert.deepStrictEqual(srcdocHinted.unreadFrames, ['about:srcdoc']);
+  assert.deepStrictEqual(srcdocHinted.crossOriginFrames, ['about:srcdoc']);
 
   crossOriginHints = [];
   ctl.cachedSnapshot = null;

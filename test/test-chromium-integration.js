@@ -6701,7 +6701,7 @@ run('표 추출 iframe: 같은 출처 http iframe, srcdoc iframe, 교차 출처 
     await page.setContent('<main><p>SRCDOC-PHRASE</p></main><iframe srcdoc="<table><tr><th>Item</th><th>Count</th></tr><tr><td>Widget</td><td>42</td></tr></table>" style="width:420px;height:220px"></iframe>');
     const srcdocResult = await ctl.extractTable(TAB_ID, {});
     assert.equal(srcdocResult.ok, true, JSON.stringify(srcdocResult));
-    assert.ok(srcdocResult.detail.startsWith('source=frame about: '), srcdocResult.detail);
+    assert.ok(srcdocResult.detail.startsWith('source=frame about:srcdoc '), srcdocResult.detail);
     assert.deepStrictEqual(tableRows(srcdocResult.detail), [['Item', 'Count'], ['Widget', '42']]);
     assert.ok(endsTable(srcdocResult.detail), srcdocResult.detail);
   }));
@@ -6735,7 +6735,7 @@ run('표 추출 모달 내부 iframe: 열린 modal(role=dialog aria-modal) 안�
     );
     const result = await ctl.extractTable(TAB_ID, {});
     assert.equal(result.ok, true, JSON.stringify(result));
-    assert.ok(result.detail.startsWith('source=frame about: '), result.detail);
+    assert.ok(result.detail.startsWith('source=frame about:srcdoc '), result.detail);
     assert.deepStrictEqual(tableRows(result.detail), [['ModalCol', 'Value'], ['InnerRow', '99']]);
     assert.ok(endsTable(result.detail), result.detail);
   }));

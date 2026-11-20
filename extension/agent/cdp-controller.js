@@ -1741,7 +1741,7 @@ export function formatExtractedTable(raw, { format = 'tsv', maxRows, maxLength, 
   const hasHeaders = Array.isArray(raw.table?.headers);
   const headersToken = hasHeaders ? '' : ' headers=none';
   const clipped = Boolean(sliced.clipped || raw.table?.bounded || raw.table?.columnsBounded);
-  const frameUrl = raw.frame ? redactNetUrl(raw.frame.url) : '';
+  const frameUrl = raw.frame ? redactFrameLabel(raw.frame.url) : '';
   const source = raw.frame ? (frameUrl ? `frame ${frameUrl}` : 'frame') : raw.source;
   return {
     ok: true,
@@ -4748,7 +4748,7 @@ export class CdpController {
       });
     }
     if (Array.isArray(snapshot.crossOriginFrames)) {
-      snapshot.crossOriginFrames = snapshot.crossOriginFrames.map((hint) => redactNetUrl(hint));
+      snapshot.crossOriginFrames = snapshot.crossOriginFrames.map((hint) => redactFrameLabel(hint));
     }
     if (snapshot.customRoleIncomplete || snapshot.frameReadIncomplete) {
       fingerprint = '';
