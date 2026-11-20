@@ -1500,6 +1500,17 @@ export function controlDisabled(el) {
   return Boolean(el.disabled) || (typeof el.getAttribute === 'function' && el.getAttribute('aria-disabled') === 'true');
 }
 
+export function iconAltTextOf(el) {
+  if (typeof el.querySelectorAll !== 'function') return '';
+  const alts = [];
+  for (const img of el.querySelectorAll('img[alt], input[type="image" i][alt]')) {
+    if (alts.length >= 5) break;
+    const alt = String(img.getAttribute('alt') || '').replace(/\s+/g, ' ').trim();
+    if (alt) alts.push(Array.from(alt).slice(0, 80).join(''));
+  }
+  return alts.join(' | ');
+}
+
 function createAncestorClipping(styleOf) {
   const unboundedClip = { left: -Infinity, right: Infinity, top: -Infinity, bottom: Infinity, collapsed: false };
   const clipCache = new WeakMap();
@@ -1661,6 +1672,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
   const isNonEmptyFrameDoc = ${isNonEmptyFrameDoc.toString()};
   const composeFrameTexts = ${composeFrameTexts.toString()};
   const controlDisabled = ${controlDisabled.toString()};
+  const iconAltTextOf = ${iconAltTextOf.toString()};
   const clearAgyRefs = ${clearAgyRefs.toString()};
   const viewportGapOf = ${viewportGapOf.toString()};
   const observationKeyOf = ${observationKeyOf.toString()};
@@ -1838,6 +1850,10 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         text = '(filled, ' + text.length + ' chars)';
       }
 
+      let iconAlt = asText(iconAltTextOf(el));
+      if (flags.isSecret) iconAlt = '';
+      else if (sensitive && iconAlt) iconAlt = '(filled, ' + iconAlt.length + ' chars)';
+
       let options;
       let optionCount;
       let selectedValue = '';
@@ -1888,6 +1904,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         placeholder,
         title,
         alt,
+        iconAlt,
         maxLength: (tag === 'input' || tag === 'textarea') && el.maxLength >= 0 ? el.maxLength : undefined,
         ariaLabel,
         href,
@@ -2232,6 +2249,7 @@ export function getSnapshotScript({ stableRefs = false, refBase = 0, refBases = 
         placeholder: item.placeholder,
         title: item.title,
         alt: item.alt,
+        iconAlt: item.iconAlt,
         ariaLabel: item.ariaLabel,
         href: item.href,
         resolvedHref: item.resolvedHref,

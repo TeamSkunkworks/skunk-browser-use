@@ -1,4 +1,4 @@
-import { ancestorClippingHelpersSource, controlDisabled, customRolePagePrelude } from './dom-snapshot.js';
+import { ancestorClippingHelpersSource, controlDisabled, customRolePagePrelude, iconAltTextOf } from './dom-snapshot.js';
 import { createInteractionScope } from './interaction-scope.js';
 
 export const PAGE_CHANGE_CONTROL_LIMIT = 3000;
@@ -44,6 +44,7 @@ export function controlKey(control) {
     value,
     item.placeholder || '',
     item.alt || '',
+    item.iconAlt || '',
     item.title || '',
   ].join('|');
 }
@@ -120,6 +121,7 @@ function controlFromObservation(el) {
     value: item.value || '',
     placeholder: item.placeholder || '',
     alt: item.alt || '',
+    iconAlt: item.iconAlt || '',
     title: item.title || '',
   };
 }
@@ -181,6 +183,7 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
   const controlKey = ${controlKey.toString()};
   const pageChangeKey = ${pageChangeKey.toString()};
   const controlDisabled = ${controlDisabled.toString()};
+  const iconAltTextOf = ${iconAltTextOf.toString()};
   ${ancestorClippingHelpersSource()}
   const styles = new WeakMap();
   const styleOf = (el) => {
@@ -263,6 +266,7 @@ export function getPageFingerprintScript({ externalFrames = false } = {}) {
         value: el.value == null ? '' : String(el.value),
         placeholder: el.getAttribute('placeholder') || '',
         alt: el.getAttribute('alt') || '',
+        iconAlt: iconAltTextOf(el),
         title: el.getAttribute('title') || '',
       });
     }
