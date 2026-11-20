@@ -21743,7 +21743,7 @@ async function testSaveDownloadAction() {
           download: { format: 'tsv', complete: true, hasHeaders: true, body: 'Col\nVal' },
         }),
         saveDownload: async () => {
-          throw new Error('should not save when tab URL lookup fails');
+          throw new Error('should not save when the target tab is gone');
         },
       },
     });
@@ -21751,7 +21751,8 @@ async function testSaveDownloadAction() {
     await nullUrlLoop.dispatchAction({ action: 'extract_table' }, null);
     const nullUrlSave = await nullUrlLoop.dispatchAction({ action: 'save_download', source: 'extract_table', format: 'csv' }, null);
     assert.strictEqual(nullUrlSave.ok, false);
-    assert.strictEqual(nullUrlSave.reason, 'no_source_result');
+    assert.strictEqual(nullUrlSave.reason, 'tab_closed');
+    assert.strictEqual(nullUrlLoop.lastDownloadSources.extract_table.complete, true);
 
     const redirectDuringReadLoop = new AgentLoop({
       cdpController: {
@@ -21908,7 +21909,7 @@ async function testSaveDownloadAction() {
       await panelLoop.saveDownloadFromSource(43, { source: 'extract_table', format: 'csv' }),
       { ok: false, reason: 'no_source_result', detail: 'page changed since extraction, extract again' },
     );
-    assert.strictEqual(panelLoop.availableDownloadSource(), '');
+    assert.strictEqual(panelLoop.availableDownloadSource(), 'read');
     assert.strictEqual((await panelLoop.saveDownloadFromSource(42, { source: 'read', format: 'md' })).ok, true);
 
     panelLoop.secretVault = createSecretVault([{ name: 'pw', value: 'super-secret', domains: ['example.com'] }]);
@@ -21956,6 +21957,34 @@ async function testSaveDownloadAction() {
     await incompleteLoop.dispatchAction({ action: 'read' }, null);
     assert.strictEqual(incompleteLoop.availableDownloadSource(), '');
     assert.strictEqual((await incompleteLoop.saveDownloadFromSource(42, { source: 'read', format: 'md' })).reason, 'incomplete_source');
+
+    for (const [secondRead, secondReadResult] of [
+      [{ action: 'read' }, { ok: false, reason: 'download_failed' }],
+      [
+        { action: 'read', cursor: '5.xyz' },
+        { ok: true, detail: 'source=page offset=5 length=5 end\nworld', download: { complete: true, text: 'world' } },
+      ],
+    ]) {
+      let nextRead = null;
+      const fallbackLoop = new AgentLoop({
+        cdpController: {
+          extractTable: async () => ({
+            ok: true,
+            detail: 'source=page format=tsv rows=1-1 of 1 end\nCol\nVal',
+            download: { format: 'tsv', complete: true, hasHeaders: true, body: 'Col\nVal' },
+          }),
+          readText: async () => nextRead,
+        },
+      });
+      fallbackLoop.targetTabId = 42;
+      await fallbackLoop.dispatchAction({ action: 'extract_table' }, null);
+      nextRead = { ok: true, detail: 'source=page offset=0 length=5 end\nhello', download: { complete: true, text: 'hello' } };
+      await fallbackLoop.dispatchAction({ action: 'read' }, null);
+      assert.strictEqual(fallbackLoop.availableDownloadSource(), 'read');
+      nextRead = secondReadResult;
+      await fallbackLoop.dispatchAction(secondRead, null);
+      assert.strictEqual(fallbackLoop.availableDownloadSource(), 'extract_table');
+    }
   } finally {
     globalThis.chrome = previousChrome;
     globalThis.document = previousDocument;

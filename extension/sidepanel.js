@@ -2002,10 +2002,11 @@ function formatExtractTime(ms) {
 function saveExtractMessage(result, storedAt) {
   if (result?.ok) return t('turn.saveExtractDone', { time: formatExtractTime(storedAt) });
   if (result?.reason === 'no_source_result') return t(result.detail ? 'turn.saveExtractPageChanged' : 'turn.saveExtractNoSource');
+  if (result?.reason === 'tab_closed') return t('turn.saveExtractTabClosed');
   if (result?.reason === 'incomplete_source') return t('turn.saveExtractIncomplete');
   if (result?.reason === 'secret_values_registered') return t('turn.saveExtractSecret');
   if (result?.reason === 'size_limit_exceeded') return t('turn.saveExtractTooLarge');
-  return t('turn.saveExtractFailed', { reason: result?.reason || 'unknown' });
+  return t('turn.saveExtractFailed');
 }
 
 async function saveExtractedResult(turn, button) {

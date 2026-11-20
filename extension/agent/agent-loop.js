@@ -219,6 +219,7 @@ const RETRY_REASON_MESSAGES = Object.freeze({
   mcp_action_not_allowed: 'MCP 목표에서는 허용되지 않는 액션입니다 (mcp_action_not_allowed). 다른 브라우저 액션을 사용하세요.',
   tabs_unavailable: '브라우저 탭 제어 기능을 사용할 수 없습니다 (tabs_unavailable). 현재 페이지에서 진행하거나 다시 시도하세요.',
   tab_not_found: '대상 탭을 찾지 못했습니다 (tab_not_found). list_tabs로 열린 탭을 다시 확인하세요.',
+  tab_closed: '저장할 탭이 닫혀 있어 저장하지 못했습니다 (tab_closed). list_tabs로 열린 탭을 다시 확인하세요.',
   bad_args: '액션 인자가 올바르지 않습니다 (bad_args). 필요한 파라미터 형식을 확인해 다시 시도하세요.',
 });
 
@@ -2238,8 +2239,9 @@ export class AgentLoop {
   }
 
   availableDownloadSource() {
-    const source = this.lastDownloadSourceKind;
-    return source && this.lastDownloadSources?.[source]?.complete ? source : '';
+    const last = this.lastDownloadSourceKind;
+    if (last && this.lastDownloadSources?.[last]?.complete) return last;
+    return ['extract_table', 'read'].find((source) => this.lastDownloadSources?.[source]?.complete) ?? '';
   }
 
   availableDownloadSourceStoredAt() {
@@ -2261,6 +2263,7 @@ export class AgentLoop {
       return { ok: false, reason: 'no_source_result' };
     }
     const currentUrl = await this.currentTabUrl(tabId);
+    if (!currentUrl) return { ok: false, reason: 'tab_closed' };
     if (data.tabId !== (tabId ?? null) || !urlsEqualIgnoreHash(data.url, currentUrl)) {
       this.lastDownloadSources[source] = null;
       return { ok: false, reason: 'no_source_result', detail: 'page changed since extraction, extract again' };
